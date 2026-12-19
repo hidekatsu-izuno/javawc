@@ -5,7 +5,7 @@ use super::*;
 use crate::wasm::bytecode::{collections::Class as C, compiler, documents::cast};
 use Builtin::Collections as Coll;
 use DirectiveKind::*;
-type Code = Vec<W<'static>>;
+use crate::wasm::bytecode::Code;
 const EMPTY: BlockType = BlockType::Empty;
 const VERSION: Builtin = Builtin::Language(Class::ModuleVersion);
 

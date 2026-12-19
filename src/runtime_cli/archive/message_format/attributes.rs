@@ -1,5 +1,6 @@
 //! Attribute spans use UTF-16 offsets. Field zero is MessageFormat.Field.ARGUMENT,
 //! followed by the NumberFormat.Field ordinals shared with the Wasm side.
+use crate::runtime_cli::MutexExt;
 use super::*;
 use std::sync::{Mutex, MutexGuard};
 
@@ -79,12 +80,8 @@ pub(in crate::runtime_cli::archive) fn runs<'a, T>(
     caller: &'a Caller<'_, T>,
     handle: &'a Handle,
 ) -> Result<MutexGuard<'a, Runs>> {
-    Ok(handle
-        .data(caller)?
-        .and_then(|v| v.downcast_ref::<Mutex<Runs>>())
-        .context("invalid format runs")?
-        .lock()
-        .expect("format runs"))
+    Ok(crate::runtime_cli::archive::host_ref::<Mutex<Runs>, _>(caller, &handle, "invalid format runs")?
+        .lock_unpoisoned())
 }
 
 pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {

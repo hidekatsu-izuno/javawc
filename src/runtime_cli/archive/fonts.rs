@@ -15,13 +15,10 @@ use javawc::wasm::archive_runtime::{self as abi, Import};
 use std::sync::{Arc, OnceLock};
 use wasmtime::{Caller, ExternRef, Linker, Result, Rooted, error::Context};
 
-type Handle = Rooted<ExternRef>;
+use crate::runtime_cli::archive::Handle;
 
 fn get<'a, V: 'static, T>(caller: &'a Caller<'_, T>, handle: &Handle) -> Result<&'a V> {
-    handle
-        .data(caller)?
-        .and_then(|v| v.downcast_ref())
-        .context("invalid font handle")
+    crate::runtime_cli::archive::host_ref(caller, &handle, "invalid font handle")
 }
 
 // Resolve logical names without passing application strings to the filesystem.

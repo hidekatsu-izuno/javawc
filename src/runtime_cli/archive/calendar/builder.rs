@@ -1,4 +1,5 @@
 //! Builder parameters survive build(). Each result owns a fresh Calendar.
+use crate::runtime_cli::MutexExt;
 use super::super::http::{GuestArray, units};
 use super::*;
 use abi::builder as op;
@@ -183,10 +184,7 @@ impl Calendar {
 }
 
 fn builder<'a, T>(caller: &'a Caller<'_, T>, handle: &Handle) -> Result<&'a Mutex<Builder>> {
-    handle
-        .data(caller)?
-        .and_then(|v| v.downcast_ref())
-        .context("invalid Calendar.Builder handle")
+    crate::runtime_cli::archive::host_ref(caller, &handle, "invalid Calendar.Builder handle")
 }
 
 pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
@@ -219,8 +217,7 @@ pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
                 }
             }
             Ok(builder(&caller, &handle)?
-                .lock()
-                .unwrap()
+                .lock_unpoisoned()
                 .set(operation, value, &pairs)
                 .err()
                 .unwrap_or(abi::OK))
@@ -241,10 +238,9 @@ pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
                 "gregory"
             };
             let extension = locale::calendar_type(&mut caller, &location)?;
-            let mut calendar = state(&caller, &target)?.lock().unwrap();
+            let mut calendar = state(&caller, &target)?.lock_unpoisoned();
             let result = builder(&caller, &handle)?
-                .lock()
-                .unwrap()
+                .lock_unpoisoned()
                 .apply(&mut calendar, extension.as_deref().unwrap_or(default));
             Ok(result.unwrap_or_else(|status| if status < 0 { status } else { op::BAD_ARGUMENT }))
         },

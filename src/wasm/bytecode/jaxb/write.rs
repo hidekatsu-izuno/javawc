@@ -17,7 +17,7 @@ const FIELDS: &str = "(Ljava/lang/Object;Ljavax/xml/stream/XMLStreamWriter;Ljava
 const STR: &str = "(Ljava/lang/String;)V";
 const TWO: &str = "(Ljava/lang/String;Ljava/lang/String;)V";
 const EMPTY: BlockType = BlockType::Empty;
-type Code = Vec<W<'static>>;
+use crate::wasm::bytecode::Code;
 
 runtime_methods! {
     [pub(super) fn] class,name,descriptor=>Op;
@@ -106,7 +106,9 @@ pub(super) fn emit<R: Read + Seek>(
             ]);
             write_type(class, &model, l, c)?;
             c.push(W::End);
+            handlers::notify(class, Some(model.id), 1, None, "beforeMarshal", l, c)?;
             fields(class, &model, l, c)?;
+            handlers::notify(class, Some(model.id), 1, None, "afterMarshal", l, c)?;
             c.push(W::Return);
             c.push(W::End);
             c.push(W::End);
@@ -209,7 +211,9 @@ pub(super) fn emit<R: Read + Seek>(
     c.push(W::LocalGet(1));
     l.type_test(element, c);
     c.push(W::If(EMPTY));
+    handlers::notify(class, None, 1, None, "beforeMarshal", l, c)?;
     wrapped(class, l, c)?;
+    handlers::notify(class, None, 1, None, "afterMarshal", l, c)?;
     c.extend([W::Return, W::End]);
     for model in binding::models(l)?.into_iter().filter(|m| m.root) {
         c.push(W::LocalGet(1));
@@ -217,7 +221,10 @@ pub(super) fn emit<R: Read + Seek>(
         c.push(W::If(EMPTY));
         binding::allowed(class, &model, l, c)?;
         c.push(W::If(EMPTY));
+        // The RI dispatches both the document root and its content.
+        handlers::notify(class, Some(model.id), 1, None, "beforeMarshal", l, c)?;
         write(class, &model, l, c)?;
+        handlers::notify(class, Some(model.id), 1, None, "afterMarshal", l, c)?;
         c.extend([W::Return, W::End, W::End]);
     }
     binding::fail(

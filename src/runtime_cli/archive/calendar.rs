@@ -1,5 +1,6 @@
 //! Mutable native state for Calendar and GregorianCalendar.
 
+use crate::runtime_cli::MutexExt;
 pub(super) mod civil;
 mod builder;
 mod names;
@@ -24,7 +25,7 @@ use self::civil::{
 };
 use super::{Runtime, date_format, legacy_time_zone, locale};
 
-type Handle = Rooted<ExternRef>;
+use crate::runtime_cli::archive::Handle;
 type CalendarResult<T> = std::result::Result<T, i32>;
 
 const ERA: usize = 0;
@@ -155,7 +156,7 @@ pub(super) fn link<T: 'static>(
         MODULE,
         Import::CalendarCopy.name(),
         |mut caller: Caller<'_, T>, handle: Handle| -> Result<Handle> {
-            let copy = state(&caller, &handle)?.lock().unwrap().clone();
+            let copy = state(&caller, &handle)?.lock_unpoisoned().clone();
             ExternRef::new(&mut caller, Mutex::new(copy))
         },
     )?;
@@ -166,7 +167,7 @@ pub(super) fn link<T: 'static>(
          handle: Handle,
          zone: legacy_time_zone::Handle|
          -> Result<Handle> {
-            let mut copy = state(&caller, &handle)?.lock().unwrap().clone();
+            let mut copy = state(&caller, &handle)?.lock_unpoisoned().clone();
             copy.zone = legacy_time_zone::state(&caller, &zone)?;
             ExternRef::new(&mut caller, Mutex::new(copy))
         },
@@ -176,7 +177,7 @@ pub(super) fn link<T: 'static>(
         Import::CalendarSetZone.name(),
         |caller: Caller<'_, T>, handle: Handle, zone: legacy_time_zone::Handle| -> Result<()> {
             let zone = legacy_time_zone::state(&caller, &zone)?;
-            let mut calendar = state(&caller, &handle)?.lock().unwrap();
+            let mut calendar = state(&caller, &handle)?.lock_unpoisoned();
             calendar.zone = zone;
             calendar.complete = false;
             calendar.partial = false;
@@ -193,7 +194,7 @@ pub(super) fn link<T: 'static>(
          field: i32,
          value: i64|
          -> Result<(i64, i32)> {
-            let mut state = state(&caller, &handle)?.lock().unwrap();
+            let mut state = state(&caller, &handle)?.lock_unpoisoned();
             Ok(match state.operation(op, field, value) {
                 Ok(value) => (value, abi::OK),
                 Err(status) => (0, status),
@@ -205,11 +206,11 @@ pub(super) fn link<T: 'static>(
         Import::CalendarCompare.name(),
         |caller: Caller<'_, T>, a: Handle, b: Handle, op: i32| -> Result<(i32, i32)> {
             // Release each lock before opening the next handle, including self-comparisons.
-            let a = state(&caller, &a)?.lock().unwrap().clone();
-            let b = state(&caller, &b)?.lock().unwrap().clone();
+            let a = state(&caller, &a)?.lock_unpoisoned().clone();
+            let b = state(&caller, &b)?.lock_unpoisoned().clone();
             if op != abi::COMPARE_TIME {
-                let a_zone = a.zone.lock().unwrap().clone();
-                let b_zone = b.zone.lock().unwrap().clone();
+                let a_zone = a.zone.lock_unpoisoned().clone();
+                let b_zone = b.zone.lock_unpoisoned().clone();
                 let equal = a.kind == b.kind
                     && a.lenient == b.lenient
                     && a.first_day == b.first_day
@@ -242,10 +243,7 @@ fn calendar_symbols<T>(
 }
 
 fn state<'a, T>(caller: &'a Caller<'_, T>, handle: &Handle) -> Result<&'a Mutex<Calendar>> {
-    handle
-        .data(caller)?
-        .and_then(|value| value.downcast_ref())
-        .context("invalid Calendar handle")
+    crate::runtime_cli::archive::host_ref(caller, &handle, "invalid Calendar handle")
 }
 
 #[derive(Clone)]
@@ -448,7 +446,7 @@ impl Calendar {
             abi::HASH => {
                 let time = self.normalized_time()?;
                 let clock_hash = (time ^ (time >> 32)) as i32;
-                let zone = self.zone.lock().unwrap().raw_at(Timestamp::UNIX_EPOCH) as i32;
+                let zone = self.zone.lock_unpoisoned().raw_at(Timestamp::UNIX_EPOCH) as i32;
                 let settings = i32::from(self.lenient)
                     | (self.first_day as i32) << 1
                     | (self.min_days as i32) << 4
@@ -648,7 +646,7 @@ impl Calendar {
     }
 
     fn offsets(&self, instant: i64, overrides: [Option<i64>; 2]) -> [i64; 2] {
-        let [raw, dst] = self.zone.lock().unwrap().offsets(instant);
+        let [raw, dst] = self.zone.lock_unpoisoned().offsets(instant);
         [overrides[0].unwrap_or(raw), overrides[1].unwrap_or(dst)]
     }
 
@@ -773,7 +771,7 @@ impl Calendar {
     }
 
     fn resolve_wall(&self, day: i64, in_day: i64, overrides: [Option<i64>; 2]) -> i64 {
-        let zone = self.zone.lock().unwrap();
+        let zone = self.zone.lock_unpoisoned();
         if zone.is_simple() {
             // GregorianCalendar queries non-IANA zones using local standard time.
             let wall = day.wrapping_mul(DAY).wrapping_add(in_day);

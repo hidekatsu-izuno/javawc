@@ -10,7 +10,7 @@ use super::super::{GuestArray, Handle, Node, comparison, stored};
 use super::{Failure, pointer, required};
 use crate::runtime_cli::archive::{http::char_array, object::PayloadAllocator};
 
-type GuestRef = Option<Rooted<EqRef>>;
+use crate::runtime_cli::archive::GuestRef;
 type ResultParts = (i32, Option<Handle>, GuestRef, Option<GuestArray>);
 type Compare = TypedFunc<(GuestRef, GuestRef, GuestRef), i32>;
 

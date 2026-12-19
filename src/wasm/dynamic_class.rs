@@ -722,6 +722,9 @@ pub enum ProxyRejection {
     Hidden = 4,
     Sealed = 5,
     Invisible = 6,
+    PrivateLoader = 7,
+    PrivatePackage = 8,
+    ModuleAccess = 9,
 }
 
 pub const PROXY_CLASS_KIND: i32 = 64;

@@ -113,6 +113,9 @@ fn decode<T>(
     let bytes = buffer.as_slice();
     let format = ImageFormat::from_magic(bytes);
     let tiff = release >= 9 && tiff::magic(bytes);
+    if format == ImageFormat::Bmp && bmp::profile_eof(bytes) {
+        return Ok((template, 0, 0, bmp::PROFILE_EOF));
+    }
     if format == ImageFormat::Bmp
         && let Some(raster) = bmp::Raster::open(bytes)
         && (palette.enabled() || raster.colors.is_empty())

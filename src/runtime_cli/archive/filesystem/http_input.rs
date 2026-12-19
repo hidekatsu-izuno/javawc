@@ -1,10 +1,11 @@
 //! Demand-driven HTTP request bodies backed by WASI files.
 
+use crate::runtime_cli::MutexExt;
 use std::sync::Mutex;
 
 use hyper::body::Bytes;
 use javawc::wasm::archive_runtime::{Import, MODULE, http_file as abi};
-use wasmtime::{Caller, ExternRef, Linker, Result, Rooted, error::Context};
+use wasmtime::{Caller, ExternRef, Linker, Result, error::Context};
 use wasmtime_wasi::p2::{DynInputStream, StreamError};
 
 use super::{
@@ -14,7 +15,7 @@ use super::{
 use crate::runtime_cli::http_io::{GuestBytes, bytes_array};
 
 const CHUNK: usize = 16 * 1024;
-type Handle = Rooted<ExternRef>;
+use crate::runtime_cli::archive::Handle;
 
 pub(super) fn link<T: 'static>(
     linker: &mut Linker<T>,
@@ -72,7 +73,7 @@ pub(super) fn link<T: 'static>(
         MODULE,
         Import::RequestHttpFile.name(),
         |caller: Caller<'_, T>, handle: Handle, amount: i64, initial: i32| -> Result<i32> {
-            let mut input = input(&caller, &handle)?.lock().unwrap();
+            let mut input = input(&caller, &handle)?.lock_unpoisoned();
             Ok(i32::from(input.request(amount, initial != 0)))
         },
     )?;
@@ -80,7 +81,7 @@ pub(super) fn link<T: 'static>(
         MODULE,
         Import::ReadHttpFile.name(),
         |mut caller: Caller<'_, T>, handle: Handle, template: GuestArray| {
-            let (event, data) = input(&caller, &handle)?.lock().unwrap().next(CHUNK)?;
+            let (event, data) = input(&caller, &handle)?.lock_unpoisoned().next(CHUNK)?;
             let data = data
                 .map(|data| bytes_array(&mut caller, &template, &data))
                 .transpose()?;
@@ -94,7 +95,7 @@ pub(super) fn link<T: 'static>(
             let capacity = i32::try_from(buffer.len(&caller)?)?;
             wasmtime::ensure!(capacity > 0, "empty HTTP file buffer");
             let dest = GuestBytes::new(&caller, &buffer, 0, capacity)?;
-            let (event, data) = input(&caller, &handle)?.lock().unwrap().next(dest.len())?;
+            let (event, data) = input(&caller, &handle)?.lock_unpoisoned().next(dest.len())?;
             let Some(data) = data else {
                 return Ok((event, 0));
             };
@@ -106,7 +107,7 @@ pub(super) fn link<T: 'static>(
         MODULE,
         Import::CloseHttpFile.name(),
         |caller: Caller<'_, T>, handle: Handle| {
-            input(&caller, &handle)?.lock().unwrap().close();
+            input(&caller, &handle)?.lock_unpoisoned().close();
             Ok(())
         },
     )?;
@@ -131,10 +132,7 @@ async fn open(location: Location) -> Result<DynInputStream> {
 }
 
 fn input<'a, T>(caller: &'a Caller<'_, T>, handle: &Handle) -> Result<&'a Mutex<Input>> {
-    handle
-        .data(caller)?
-        .and_then(|data| data.downcast_ref())
-        .context("invalid HTTP file subscription")
+    crate::runtime_cli::archive::host_ref(caller, &handle, "invalid HTTP file subscription")
 }
 
 struct Input {

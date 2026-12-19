@@ -1,5 +1,6 @@
 //! Compile a restricted XSLT 1.0 instruction tree. The compiled sheet owns no
 //! references to the source DOM or to a particular transformation's result.
+use crate::runtime_cli::MutexExt;
 mod expression;
 mod fragment;
 mod keys;
@@ -1166,12 +1167,12 @@ pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
             let instance = data::<Instance, _>(&caller, &sheet)?;
             let result = instance.sheet.apply_localized(
                 xml(&caller, &input)?,
-                &instance.parameters.lock().expect("XSLT parameters"),
+                &instance.parameters.lock_unpoisoned(),
                 &sort::Locale {
                     release: 25,
                     parts: Default::default(),
                 },
-                &mut instance.state.lock().expect("XSLT translet"),
+                &mut instance.state.lock_unpoisoned(),
             );
             result
                 .map(|result| ExternRef::new(&mut caller, Node::Xml(result)))
@@ -1190,9 +1191,9 @@ pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
             let instance = data::<Instance, _>(&caller, &sheet)?;
             let result = instance.sheet.apply_localized(
                 xml(&caller, &input)?,
-                &instance.parameters.lock().expect("XSLT parameters"),
+                &instance.parameters.lock_unpoisoned(),
                 &sort::Locale { release, parts },
-                &mut instance.state.lock().expect("XSLT translet"),
+                &mut instance.state.lock_unpoisoned(),
             );
             result
                 .map(|result| ExternRef::new(&mut caller, Node::Xml(result)))
@@ -1227,7 +1228,7 @@ pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
                 options.properties.clone_from(&sheet.sheet.output);
                 options.text_defaults = options.explicit("method") == Some("text");
                 if reset != 0 {
-                    sheet.parameters.lock().expect("XSLT parameters").clear()
+                    sheet.parameters.lock_unpoisoned().clear()
                 }
             }
             ExternRef::new(&mut caller, Arc::new(Mutex::new(options)))
@@ -1254,8 +1255,7 @@ pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
             });
             data::<Instance, _>(&caller, &sheet)?
                 .parameters
-                .lock()
-                .expect("XSLT parameters")
+                .lock_unpoisoned()
                 .insert(key, value);
             Ok(())
         },
@@ -1267,8 +1267,7 @@ pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
             if let Some(handle) = sheet {
                 data::<Instance, _>(&caller, &handle)?
                     .parameters
-                    .lock()
-                    .expect("XSLT parameters")
+                    .lock_unpoisoned()
                     .clear()
             }
             Ok(())

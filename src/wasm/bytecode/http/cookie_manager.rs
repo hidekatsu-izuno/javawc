@@ -237,7 +237,12 @@ fn manager_get<R: Read + Seek>(
         W::Call(to_array),
         W::LocalSet(ARRAY),
     ]);
-    cookie_store::select(SELECT, 1, None, Some(ARRAY), linker, code);
+    let order = if linker.classes.target_release() <= 11 {
+        SELECT_LEGACY
+    } else {
+        SELECT
+    };
+    cookie_store::select(order, 1, None, Some(ARRAY), linker, code);
     code.extend([
         W::LocalSet(ARRAY),
         W::Drop,

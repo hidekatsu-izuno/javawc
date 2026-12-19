@@ -121,6 +121,10 @@ pub(in crate::wasm::bytecode) fn slot(builtin: Builtin, name: &str) -> Option<u3
         (Builtin::IoException(io::Class::OptionalData), "eof") => io::OPTIONAL_EOF,
         (Builtin::IoException(io::Class::OptionalData), "length") => io::OPTIONAL_LENGTH,
         (Builtin::Crypto(CryptoClass::InterruptedIo), "bytesTransferred") => io::BYTES_TRANSFERRED,
+        (Builtin::Crypto(CryptoClass::SealedObject), "encodedParams") => 0,
+        (Builtin::Crypto(CryptoClass::SealedObject), "encryptedContent") => 1,
+        (Builtin::Crypto(CryptoClass::SealedObject), "sealAlg") => 2,
+        (Builtin::Crypto(CryptoClass::SealedObject), "paramsAlg") => 3,
         (Builtin::IoException(io::Class::InvalidClass), "classname") => io::INVALID_CLASS_NAME,
         (Builtin::IoException(io::Class::WriteAborted), "detail") => io::ABORT_DETAIL,
         _ => return None,
@@ -411,6 +415,16 @@ pub(in crate::wasm::bytecode) fn descriptor(builtin: Builtin, release: u16) -> O
             false,
         ),
         Language(LanguageClass::Management(Management::Jmx(k))) => return jmx_wire::descriptor(k),
+        Crypto(CryptoClass::SealedObject) => (
+            4482838265551344752,
+            &[
+                ("encodedParams", "[B"),
+                ("encryptedContent", "[B"),
+                ("paramsAlg", "Ljava/lang/String;"),
+                ("sealAlg", "Ljava/lang/String;"),
+            ],
+            false,
+        ),
         _ => return None,
     };
     Some(Descriptor {

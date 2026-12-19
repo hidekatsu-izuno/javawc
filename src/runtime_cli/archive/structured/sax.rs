@@ -23,7 +23,7 @@ use super::{
 };
 use crate::runtime_cli::archive::object::{Payload, PayloadAllocator};
 
-type GuestRef = Option<Rooted<EqRef>>;
+use crate::runtime_cli::archive::GuestRef;
 type EventGuest = TypedFunc<(GuestRef, i32, GuestRef, i32, i32), GuestRef>;
 
 pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {

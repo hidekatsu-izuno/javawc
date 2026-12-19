@@ -1,4 +1,5 @@
 //! The Linux user namespace on descriptors opened beneath a guest preopen.
+use crate::runtime_cli::MutexExt;
 use super::*;
 use crate::runtime_cli::{
     archive::http::char_array,
@@ -51,11 +52,8 @@ pub(super) fn link<T: 'static>(
          chars: GuestArray,
          bytes: Option<GuestArray>| {
             let next = {
-                let iter = handle
-                    .data(&caller)?
-                    .and_then(|d| d.downcast_ref::<Mutex<Option<native::Iter>>>())
-                    .ok_or_else(|| wasmtime::format_err!("invalid attribute cursor"))?;
-                let mut iter = iter.lock().unwrap_or_else(|e| e.into_inner());
+                let iter = crate::runtime_cli::archive::host_ref::<Mutex<Option<native::Iter>>, _>(&caller, &handle, "invalid attribute cursor")?;
+                let mut iter = iter.lock_unpoisoned();
                 let next = iter.as_mut().and_then(|iter| iter.next(bytes.is_some()));
                 // Close the descriptor on completion or failure without waiting for GC.
                 if !matches!(next, Some(Ok(_))) {

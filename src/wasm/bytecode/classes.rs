@@ -2842,7 +2842,11 @@ impl<R> Classes<R> {
             Builtin::Language(super::language::Class::FieldVarHandle) => {
                 super::language::var_handle::fields::FIELDS
             }
-            Builtin::Language(Module) => &[PAYLOAD, PAYLOAD, ValType::I32],
+            Builtin::Language(Module) => &[
+                PAYLOAD, PAYLOAD, ValType::I32, // name, loader, platform ID
+                PAYLOAD, PAYLOAD, // defining layer and resolved module
+                PAYLOAD, PAYLOAD, PAYLOAD, // reads, exports, opens
+            ],
             Builtin::Language(super::language::Class::LayerController) => &[PAYLOAD],
             Builtin::Language(ModuleLayer | super::language::Class::Configuration) => {
                 &[ValType::I32, PAYLOAD, PAYLOAD, PAYLOAD]
@@ -2937,50 +2941,11 @@ impl<R> Classes<R> {
             Builtin::Prefs(class) => class.fields(),
             Builtin::Beans(class) => class.fields(),
             Builtin::Sql(class) => class.fields(),
-            Builtin::Jgss(class) => class.fields(),
-            Builtin::Catalog(class) => class.fields(),
-            Builtin::Datatype(class) => class.fields(),
-            Builtin::Xpath(class) => class.fields(),
-            Builtin::Auth(class) => class.fields(),
-            Builtin::Login(class) => class.fields(),
-            Builtin::Sasl(class) => class.fields(),
-            Builtin::Kerberos(class) => class.fields(),
-            Builtin::LegacyCert(class) => class.fields(),
-            Builtin::RowMeta(class) => class.fields(),
-            Builtin::RowBase(class) => class.fields(),
-            Builtin::RowSerial(class) => class.fields(),
-            Builtin::RowSet(class) => class.fields(),
-            Builtin::Script(class) => class.fields(),
-            Builtin::Renderable(class) => class.fields(),
-            Builtin::BeanContext(class) => class.fields(),
-            Builtin::Opcodes(class) => class.fields(),
-            Builtin::Instruction(class) => class.fields(),
-            Builtin::MemberEntry(class) => class.fields(),
-            Builtin::ImageSpi(class) => class.fields(),
-            Builtin::ImageMeta(class) => class.fields(),
-            Builtin::ImageStream(class) => class.fields(),
-            Builtin::Accessibility(class) => class.fields(),
+            builtin if builtin.is_standard_package() => builtin.standard_fields().unwrap(),
             Builtin::WebSocket(class) => class.fields(),
             Builtin::WebSocketServer(class) => class.fields(),
-            Builtin::CdiEvent(class) => class.fields(),
-            Builtin::Transaction(class) => class.fields(),
-            Builtin::CdiLiteral(class) => class.fields(),
-            Builtin::CdiSpi(class) => class.fields(),
-            Builtin::Cdi(class) => class.fields(),
             Builtin::Jaxb(class) => class.fields(),
             Builtin::BeanValidation(class) => class.fields(),
-            Builtin::JndiName(class) => class.fields(),
-            Builtin::JndiDir(class) => class.fields(),
-            Builtin::Jndi(class) => class.fields(),
-            Builtin::JndiEvent(class) => class.fields(),
-            Builtin::JndiLdap(class) => class.fields(),
-            Builtin::PrintService(class) => class.fields(),
-            Builtin::PrintDoc(class) => class.fields(),
-            Builtin::PrintAttr(class) => class.fields(),
-            Builtin::AwtPrint(class) => class.fields(),
-            Builtin::SoundClip(class) => class.fields(),
-            Builtin::Sampled(class) => class.fields(),
-            Builtin::Midi(class) => class.fields(),
             Builtin::Foreign(class) => class.fields(),
             Builtin::Desktop(class) => class.fields(),
             Builtin::ZipReader(class) => class.fields(),
@@ -3094,6 +3059,26 @@ impl<R> Classes<R> {
         name: &str,
         descriptor: &str,
     ) -> Option<BuiltinMethod> {
+        // Browser class files use peer types in method descriptors. Look up
+        // the original interface declaration but keep the peer signature
+        // for virtual dispatch to the guest's AccessibleAWTComponent.
+        let descriptor = if self.browser_names.is_some()
+            && self.name(class) == "javax/accessibility/AccessibleComponent"
+        {
+            match descriptor {
+                "()Ljavawc/browser/View$Cursor;" => "()Ljava/awt/Cursor;",
+                "(Ljavawc/browser/View$Cursor;)V" => "(Ljava/awt/Cursor;)V",
+                "(Ljava/awt/Font;)Ljavawc/browser/View$FontMetrics;" => {
+                    "(Ljava/awt/Font;)Ljava/awt/FontMetrics;"
+                }
+                "()Ljavawc/browser/View$Dimension;" => "()Ljava/awt/Dimension;",
+                "(Ljavawc/browser/View$Dimension;)V" => "(Ljava/awt/Dimension;)V",
+                "(Ljavawc/browser/View$FocusListener;)V" => "(Ljava/awt/event/FocusListener;)V",
+                other => other,
+            }
+        } else {
+            descriptor
+        };
         let method = self.builtin(class)?.method(name, descriptor)?;
         method.available(self.target.release()).then_some(method)
     }

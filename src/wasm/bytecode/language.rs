@@ -1177,14 +1177,16 @@ impl Method {
             "()Ljava/lang/ModuleLayer;",
             Self::ModuleLayer(layer::Method::GetLayer),
         ),
-        (Builtin::Language(Class::ModuleLayer), "defineModules", "(Ljava/lang/module/Configuration;Ljava/util/function/Function;)Ljava/lang/ModuleLayer;", Self::ModuleLayer(layer::Method::Define{associated:false,mapping:true})),
-        (Builtin::Language(Class::ModuleLayer), "defineModulesWithOneLoader", "(Ljava/lang/module/Configuration;Ljava/lang/ClassLoader;)Ljava/lang/ModuleLayer;", Self::ModuleLayer(layer::Method::Define{associated:false,mapping:false})),
-        (Builtin::Language(Class::ModuleLayer), "defineModulesWithManyLoaders", "(Ljava/lang/module/Configuration;Ljava/lang/ClassLoader;)Ljava/lang/ModuleLayer;", Self::ModuleLayer(layer::Method::Define{associated:false,mapping:false})),
-        (Builtin::Language(Class::Configuration), "resolve", "(Ljava/lang/module/ModuleFinder;Ljava/lang/module/ModuleFinder;Ljava/util/Collection;)Ljava/lang/module/Configuration;", Self::ModuleLayer(layer::Method::Resolve(false))),
-        (Builtin::Language(Class::ModuleLayer), "defineModules", "(Ljava/lang/module/Configuration;Ljava/util/List;Ljava/util/function/Function;)Ljava/lang/ModuleLayer$Controller;", Self::ModuleLayer(layer::Method::Define{associated:true,mapping:true})),
-        (Builtin::Language(Class::ModuleLayer), "defineModulesWithOneLoader", "(Ljava/lang/module/Configuration;Ljava/util/List;Ljava/lang/ClassLoader;)Ljava/lang/ModuleLayer$Controller;", Self::ModuleLayer(layer::Method::Define{associated:true,mapping:false})),
-        (Builtin::Language(Class::ModuleLayer), "defineModulesWithManyLoaders", "(Ljava/lang/module/Configuration;Ljava/util/List;Ljava/lang/ClassLoader;)Ljava/lang/ModuleLayer$Controller;", Self::ModuleLayer(layer::Method::Define{associated:true,mapping:false})),
-        (Builtin::Language(Class::Configuration), "resolve", "(Ljava/lang/module/ModuleFinder;Ljava/util/List;Ljava/lang/module/ModuleFinder;Ljava/util/Collection;)Ljava/lang/module/Configuration;", Self::ModuleLayer(layer::Method::Resolve(true))),
+        (Builtin::Language(Class::ModuleLayer), "defineModules", "(Ljava/lang/module/Configuration;Ljava/util/function/Function;)Ljava/lang/ModuleLayer;", Self::ModuleLayer(layer::Method::Define{associated:false,mapping:true,many:false})),
+        (Builtin::Language(Class::ModuleLayer), "defineModulesWithOneLoader", "(Ljava/lang/module/Configuration;Ljava/lang/ClassLoader;)Ljava/lang/ModuleLayer;", Self::ModuleLayer(layer::Method::Define{associated:false,mapping:false,many:false})),
+        (Builtin::Language(Class::ModuleLayer), "defineModulesWithManyLoaders", "(Ljava/lang/module/Configuration;Ljava/lang/ClassLoader;)Ljava/lang/ModuleLayer;", Self::ModuleLayer(layer::Method::Define{associated:false,mapping:false,many:true})),
+        (Builtin::Language(Class::Configuration), "resolve", "(Ljava/lang/module/ModuleFinder;Ljava/lang/module/ModuleFinder;Ljava/util/Collection;)Ljava/lang/module/Configuration;", Self::ModuleLayer(layer::Method::Resolve(false, false))),
+        (Builtin::Language(Class::Configuration), "resolveAndBind", "(Ljava/lang/module/ModuleFinder;Ljava/lang/module/ModuleFinder;Ljava/util/Collection;)Ljava/lang/module/Configuration;", Self::ModuleLayer(layer::Method::Resolve(false, true))),
+        (Builtin::Language(Class::ModuleLayer), "defineModules", "(Ljava/lang/module/Configuration;Ljava/util/List;Ljava/util/function/Function;)Ljava/lang/ModuleLayer$Controller;", Self::ModuleLayer(layer::Method::Define{associated:true,mapping:true,many:false})),
+        (Builtin::Language(Class::ModuleLayer), "defineModulesWithOneLoader", "(Ljava/lang/module/Configuration;Ljava/util/List;Ljava/lang/ClassLoader;)Ljava/lang/ModuleLayer$Controller;", Self::ModuleLayer(layer::Method::Define{associated:true,mapping:false,many:false})),
+        (Builtin::Language(Class::ModuleLayer), "defineModulesWithManyLoaders", "(Ljava/lang/module/Configuration;Ljava/util/List;Ljava/lang/ClassLoader;)Ljava/lang/ModuleLayer$Controller;", Self::ModuleLayer(layer::Method::Define{associated:true,mapping:false,many:true})),
+        (Builtin::Language(Class::Configuration), "resolve", "(Ljava/lang/module/ModuleFinder;Ljava/util/List;Ljava/lang/module/ModuleFinder;Ljava/util/Collection;)Ljava/lang/module/Configuration;", Self::ModuleLayer(layer::Method::Resolve(true, false))),
+        (Builtin::Language(Class::Configuration), "resolveAndBind", "(Ljava/lang/module/ModuleFinder;Ljava/util/List;Ljava/lang/module/ModuleFinder;Ljava/util/Collection;)Ljava/lang/module/Configuration;", Self::ModuleLayer(layer::Method::Resolve(true, true))),
         (Builtin::Language(Class::LayerController), "layer", "()Ljava/lang/ModuleLayer;", Self::ModuleLayer(layer::Method::Controlled)),
         (Builtin::Language(Class::LayerController), "addReads", "(Ljava/lang/Module;Ljava/lang/Module;)Ljava/lang/ModuleLayer$Controller;", Self::ModuleLayer(layer::Method::Change(module::Update::Read))),
         (Builtin::Language(Class::LayerController), "addOpens", "(Ljava/lang/Module;Ljava/lang/String;Ljava/lang/Module;)Ljava/lang/ModuleLayer$Controller;", Self::ModuleLayer(layer::Method::Change(module::Update::Open))),
@@ -2577,7 +2579,7 @@ impl Method {
                 Self::HexFormat(method) => method.flags(),
                 Self::ModuleLayer(layer::Method::Abstract) => ABSTRACT,
                 Self::ModuleLayer(layer::Method::Compose | layer::Method::Finder) => STATIC | crate::java::classfile::VARARGS,
-                Self::ModuleLayer(layer::Method::Instance(_) | layer::Method::SystemFinder | layer::Method::Define { associated:true,.. } | layer::Method::Resolve(true)) => {
+                Self::ModuleLayer(layer::Method::Instance(_) | layer::Method::SystemFinder | layer::Method::Define { associated:true,.. } | layer::Method::Resolve(true, _)) => {
                     STATIC
                 }
                 Self::ModuleLayer(_) => 0,
@@ -2986,7 +2988,7 @@ impl Method {
                 locals = vec![ValType::I32];
             }
             Self::ModuleUpdate(op) => return module::update(op, None, linker, code),
-            Self::ModuleQuery(query) => locals = query.emit(class, linker, &mut code),
+            Self::ModuleQuery(query) => locals = query.emit(class, linker, &mut code)?,
             Self::ModuleLayer(method) => locals = method.emit(class, linker, &mut code)?,
             Self::ResolvedModule(method) => locals = method.emit(class, linker, &mut code)?,
             Self::ModuleMetadata(method) => locals = method.emit(class, linker, &mut code)?,

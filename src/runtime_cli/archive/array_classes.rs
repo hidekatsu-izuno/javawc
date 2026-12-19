@@ -992,16 +992,30 @@ pub(super) fn link<T: 'static>(
     )?;
     linker.func_wrap(
         MODULE,
+        Import::RegisterProxyFields.name(),
+        move |mut caller: Caller<'_, T>, class: Rooted<StructRef>, fields: Option<Func>| {
+            let id = class
+                .payload_field(&mut caller, MIRROR_ID as usize)?
+                .unwrap_i32();
+            let fields = fields.context("missing proxy field declarations")?;
+            with_classes(&mut caller, runtime, |classes, _| {
+                classes.proxies.register_fields(id, fields);
+                Ok(())
+            })
+        },
+    )?;
+    linker.func_wrap(
+        MODULE,
         Import::ReadProxyExecutables.name(),
         move |mut caller: Caller<'_, T>,
               class: Rooted<StructRef>,
-              constructors: i32,
+              kind: i32,
               public: i32| {
             let id = class
                 .payload_field(&mut caller, MIRROR_ID as usize)?
                 .unwrap_i32();
             let read = with_classes(&mut caller, runtime, |classes, _| {
-                Ok(classes.proxies.executables(id, constructors != 0))
+                Ok(classes.proxies.declarations(id, kind))
             })?;
             match read {
                 Some(read) => {

@@ -62,10 +62,7 @@ pub(super) fn link<T: 'static>(
               value: i32|
               -> Result<(i64, Handle)> {
             let mut pending = if let Some(handle) = previous {
-                handle
-                    .data(&caller)?
-                    .and_then(|data| data.downcast_ref::<Pending>())
-                    .context("invalid Date components")?
+                crate::runtime_cli::archive::host_ref::<Pending, _>(&caller, &handle, "invalid Date components")?
                     .clone()
             } else {
                 let cal = legacy_default_calendar(runtime(caller.data_mut()));

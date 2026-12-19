@@ -1,5 +1,6 @@
 //! Candidate certification paths discovered through OpenSSL.
 
+use crate::runtime_cli::MutexExt;
 use openssl::{
     stack::Stack,
     x509::{
@@ -105,7 +106,7 @@ fn find<T>(
             return Ok(None);
         }
         let search = state::<Search, _>(caller, &handle)?;
-        let mut search = search.lock().expect("certificate path search");
+        let mut search = search.lock_unpoisoned();
         search.next(target, &candidates, &anchors, depth, time)?
     } else {
         build(target, &candidates, &anchors, depth, time)?

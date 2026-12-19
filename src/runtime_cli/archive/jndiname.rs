@@ -3,8 +3,8 @@
 use super::http::{GuestArray, char_array, units};
 use javawc::wasm::archive_runtime::{Import, MODULE};
 use std::sync::Arc;
-use wasmtime::{Caller, ExternRef, Linker, Result, Rooted, error::Context};
-type Handle = Rooted<ExternRef>;
+use wasmtime::{Caller, ExternRef, Linker, Result};
+use crate::runtime_cli::archive::Handle;
 #[derive(Clone, Default)]
 struct Name {
     parts: Arc<Vec<String>>,
@@ -277,10 +277,7 @@ impl Name {
     }
 }
 fn object<'a, T>(caller: &'a Caller<'_, T>, handle: &Handle) -> Result<&'a Name> {
-    handle
-        .data(caller)?
-        .and_then(|v| v.downcast_ref())
-        .context("invalid JNDI name")
+    crate::runtime_cli::archive::host_ref(caller, &handle, "invalid JNDI name")
 }
 pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
     linker.func_wrap(

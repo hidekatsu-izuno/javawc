@@ -1,5 +1,6 @@
 //! OpenSSL decoding for certificates and revocation lists in framed streams.
 
+use crate::runtime_cli::MutexExt;
 use openssl::{
     pkcs7::Pkcs7,
     x509::{X509, X509Crl},
@@ -17,7 +18,7 @@ pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
         Import::CertificateBlockDecode.name(),
         |mut caller: Caller<'_, T>, handle: Handle, crl: i32| {
             let block = state::<Block, _>(&caller, &handle)?;
-            let block = block.lock().expect("certificate block");
+            let block = block.lock_unpoisoned();
             let bytes = block.bytes();
             if crl != 0 {
                 X509Crl::from_der(bytes)
@@ -40,7 +41,7 @@ pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
          array: GuestArray,
          prototype: Rooted<StructRef>| {
             let block = state::<Block, _>(&caller, &handle)?;
-            let values = parse_crls(block.lock().expect("certificate block").bytes());
+            let values = parse_crls(block.lock_unpoisoned().bytes());
             values
                 .map(|crls| certificate_array(&mut caller, &array, &prototype, crls))
                 .transpose()
@@ -54,7 +55,7 @@ pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
          array: GuestArray,
          prototype: Rooted<StructRef>| {
             let block = state::<Block, _>(&caller, &handle)?;
-            let values = parse_pkcs7(block.lock().expect("certificate block").bytes());
+            let values = parse_pkcs7(block.lock_unpoisoned().bytes());
             values
                 .map(|certs| certificate_array(&mut caller, &array, &prototype, certs))
                 .transpose()

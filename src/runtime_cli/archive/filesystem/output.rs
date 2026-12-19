@@ -1,9 +1,10 @@
 //! Writable streams over the application's WASI directory capabilities.
 
+use crate::runtime_cli::MutexExt;
 use std::sync::{Arc, Mutex};
 
 use javawc::wasm::archive_runtime::{Import, MODULE, filesystem::output as abi};
-use wasmtime::{Caller, ExternRef, Linker, Result, Rooted, component::Resource, error::Context};
+use wasmtime::{Caller, ExternRef, Linker, Result, component::Resource};
 use wasmtime_wasi::{
     filesystem::{Descriptor, File},
     p2::{DynOutputStream, FsError, bindings::filesystem::types::HostDescriptor},
@@ -15,7 +16,7 @@ use super::{
 };
 use crate::runtime_cli::{archive::http::GuestArray, http_io::GuestBytes};
 
-type Handle = Rooted<ExternRef>;
+use crate::runtime_cli::archive::Handle;
 type Stream = Arc<Mutex<Option<OutputFile>>>;
 
 pub(super) fn link<T: 'static>(
@@ -76,7 +77,7 @@ pub(super) fn link<T: 'static>(
          -> Result<i32> {
             let empty = array.is_some() && length == 0;
             let stream = stream(&caller, &handle)?.clone();
-            let mut stream = stream.lock().unwrap();
+            let mut stream = stream.lock_unpoisoned();
             let Some(file) = stream.as_mut() else {
                 return Ok(if empty { abi::OK } else { abi::CLOSED });
             };
@@ -112,7 +113,7 @@ pub(super) fn link<T: 'static>(
         MODULE,
         Import::NioOutputClose.name(),
         |caller: Caller<'_, T>, handle: Handle| {
-            stream(&caller, &handle)?.lock().unwrap().take();
+            stream(&caller, &handle)?.lock_unpoisoned().take();
             Ok(())
         },
     )?;
@@ -120,10 +121,7 @@ pub(super) fn link<T: 'static>(
 }
 
 fn stream<'a, T>(caller: &'a Caller<'_, T>, handle: &Handle) -> Result<&'a Stream> {
-    handle
-        .data(caller)?
-        .and_then(|data| data.downcast_ref())
-        .context("invalid file output stream")
+    crate::runtime_cli::archive::host_ref(caller, &handle, "invalid file output stream")
 }
 
 pub(super) fn write_new(location: Location, bytes: Vec<u8>) -> std::result::Result<(), ErrorCode> {

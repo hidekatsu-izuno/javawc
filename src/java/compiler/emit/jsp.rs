@@ -73,6 +73,7 @@ pub(crate) enum Part {
     UseBean(String, Scope, Option<String>, String, Vec<Part>),
     GetProperty(String, String),
     SetProperty(String, String, Value),
+    SetPropertyBody(String, String, Vec<Part>),
     AllProperties(String, String),
     ParameterProperty(String, String, String),
     CustomTag(Box<CustomTag>),
@@ -491,6 +492,28 @@ fn frame(code: &mut Code, locals: &[VerificationType]) {
     }]);
 }
 
+// A named attribute is rendered exactly once, before evaluating the
+// enclosing action. Literal text needs no temporary output buffer.
+fn attribute_body(
+    body: &[Part],
+    pool: &mut Pool,
+    get: &mut Code,
+    helpers: &mut Helpers<'_>,
+    locals: &[VerificationType],
+    max_locals: &mut u16,
+) -> Result<Value> {
+    Ok(match body {
+        [] => Value::Literal(String::new()),
+        [Part::Text(s)] if s.len() <= 30000 => Value::Literal(s.clone()),
+        _ => {
+            capture::rendered(body, pool, get, helpers, locals, max_locals)?;
+            let slot = u16::try_from(locals.len())?;
+            get.local(0x3a, slot, 1, 0)?;
+            Value::Saved(slot)
+        }
+    })
+}
+
 // A forward returns from the entire page, even inside a conditional.
 fn render(
     pool: &mut Pool,
@@ -519,6 +542,10 @@ fn render(
             Part::AllProperties(id, owner) => property::parameters(id, owner, pool, get, helpers)?,
             Part::SetProperty(id, key, value) => {
                 property::set_jsp(id, key, value, pool, get, helpers)?
+            }
+            Part::SetPropertyBody(id, key, body) => {
+                let value = attribute_body(body, pool, get, helpers, locals, max_locals)?;
+                property::set_jsp(id, key, &value, pool, get, helpers)?
             }
             Part::GetProperty(id, key) => {
                 sink.load(get)?;
@@ -786,16 +813,7 @@ fn render(
                 let page = match page {
                     ActionValue::Direct(value) => value,
                     ActionValue::Body(body) => {
-                        saved = match body.as_slice() {
-                            [] => Value::Literal(String::new()),
-                            [Part::Text(s)] if s.len() <= 30000 => Value::Literal(s.clone()),
-                            _ => {
-                                capture::rendered(body, pool, get, helpers, locals, max_locals)?;
-                                let slot = u16::try_from(locals.len())?;
-                                get.local(0x3a, slot, 1, 0)?;
-                                Value::Saved(slot)
-                            }
-                        };
+                        saved = attribute_body(body, pool, get, helpers, locals, max_locals)?;
                         &saved
                     }
                 };

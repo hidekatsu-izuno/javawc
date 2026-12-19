@@ -51,7 +51,7 @@ use super::{
 };
 
 type Token = Rooted<ExternRef>;
-type Object = Rooted<StructRef>;
+use crate::runtime_cli::archive::Object;
 
 struct Prepared {
     id: i32,
@@ -462,10 +462,7 @@ pub(super) fn link<T: 'static>(
               loader: Object,
               thread: i64,
               chars: GuestArray| {
-            let prepared = token
-                .data(&caller)?
-                .and_then(|value| value.downcast_ref::<Prepared>())
-                .context("invalid class definition")?;
+            let prepared = crate::runtime_cli::archive::host_ref::<Prepared, _>(&caller, &token, "invalid class definition")?;
             let (id, class) = (prepared.id, Arc::clone(&prepared.class));
             if !class.is_hidden()
                 && active_definition(&mut caller, state, &loader, thread, class.name())?
@@ -510,10 +507,7 @@ pub(super) fn link<T: 'static>(
               loader: Object,
               thread: i64,
               chars: GuestArray| {
-            let prepared = token
-                .data(&caller)?
-                .and_then(|value| value.downcast_ref::<Prepared>())
-                .context("invalid class definition")?;
+            let prepared = crate::runtime_cli::archive::host_ref::<Prepared, _>(&caller, &token, "invalid class definition")?;
             let class = Arc::clone(&prepared.class);
             let name = if index < 0 {
                 class.superclass()
@@ -538,10 +532,7 @@ pub(super) fn link<T: 'static>(
         MODULE,
         Import::EndDefinedClass.name(),
         move |mut caller: Caller<'_, T>, token: Token| {
-            let id = token
-                .data(&caller)?
-                .and_then(|value| value.downcast_ref::<Prepared>())
-                .context("invalid class definition")?
+            let id = crate::runtime_cli::archive::host_ref::<Prepared, _>(&caller, &token, "invalid class definition")?
                 .id;
             let active = &mut state(caller.data_mut()).defined_classes.active;
             let index = active
@@ -556,10 +547,7 @@ pub(super) fn link<T: 'static>(
         MODULE,
         Import::PreparedClassKind.name(),
         move |caller: Caller<'_, T>, token: Token| {
-            let prepared = token
-                .data(&caller)?
-                .and_then(|value| value.downcast_ref::<Prepared>())
-                .context("invalid class definition")?;
+            let prepared = crate::runtime_cli::archive::host_ref::<Prepared, _>(&caller, &token, "invalid class definition")?;
             Ok(prepared.class.kind_flags())
         },
     )?;
@@ -567,10 +555,7 @@ pub(super) fn link<T: 'static>(
         MODULE,
         Import::PreparedHiddenClassName.name(),
         move |mut caller: Caller<'_, T>, token: Token, chars: GuestArray| {
-            let prepared = token
-                .data(&caller)?
-                .and_then(|value| value.downcast_ref::<Prepared>())
-                .context("invalid class definition")?;
+            let prepared = crate::runtime_cli::archive::host_ref::<Prepared, _>(&caller, &token, "invalid class definition")?;
             let name = prepared.class.hidden_name(prepared.id);
             char_array(&mut caller, &chars, name.encode_utf16())
         },
@@ -579,10 +564,7 @@ pub(super) fn link<T: 'static>(
         MODULE,
         Import::PreparedClassModifiers.name(),
         |caller: Caller<'_, T>, token: Token| {
-            let prepared = token
-                .data(&caller)?
-                .and_then(|value| value.downcast_ref::<Prepared>())
-                .context("invalid class definition")?;
+            let prepared = crate::runtime_cli::archive::host_ref::<Prepared, _>(&caller, &token, "invalid class definition")?;
             Ok(i32::from(prepared.class.modifiers()))
         },
     )?;
@@ -590,10 +572,7 @@ pub(super) fn link<T: 'static>(
         MODULE,
         Import::PreparedClassInterface.name(),
         move |mut caller: Caller<'_, T>, token: Token, index: i32, chars: GuestArray| {
-            let prepared = token
-                .data(&caller)?
-                .and_then(|value| value.downcast_ref::<Prepared>())
-                .context("invalid class definition")?;
+            let prepared = crate::runtime_cli::archive::host_ref::<Prepared, _>(&caller, &token, "invalid class definition")?;
             let class = Arc::clone(&prepared.class);
             class
                 .interface(index as usize)
@@ -606,10 +585,7 @@ pub(super) fn link<T: 'static>(
         Import::PreparedClassSamePackage.name(),
         move |mut caller: Caller<'_, T>, token: Token, parent: GuestArray| {
             let binary = String::from_utf16_lossy(&units(&mut caller, &parent)?);
-            let prepared = token
-                .data(&caller)?
-                .and_then(|value| value.downcast_ref::<Prepared>())
-                .context("invalid class definition")?;
+            let prepared = crate::runtime_cli::archive::host_ref::<Prepared, _>(&caller, &token, "invalid class definition")?;
             let package = |name: &str, separator| {
                 name.rsplit_once(separator)
                     .map_or(String::new(), |(package, _)| package.replace('/', "."))
@@ -625,10 +601,7 @@ pub(super) fn link<T: 'static>(
         move |mut caller: Caller<'_, T>, token: Token, mirror: Object| {
             let id = linkage::linkage_id(&mut caller, state, mirror)?;
             let mirror = WeakGcRef::new(&mut caller, mirror.to_anyref())?;
-            let prepared = token
-                .data(&caller)?
-                .and_then(|value| value.downcast_ref::<Prepared>())
-                .context("invalid class definition")?;
+            let prepared = crate::runtime_cli::archive::host_ref::<Prepared, _>(&caller, &token, "invalid class definition")?;
             prepared
                 .supertypes
                 .lock()
@@ -691,10 +664,7 @@ pub(super) fn link<T: 'static>(
         MODULE,
         Import::PublishDefinedClass.name(),
         move |mut caller: Caller<'_, T>, token: Token, mirror: Object| -> Result<()> {
-            let prepared = token
-                .data(&caller)?
-                .and_then(|value| value.downcast_ref::<Prepared>())
-                .context("invalid class definition")?;
+            let prepared = crate::runtime_cli::archive::host_ref::<Prepared, _>(&caller, &token, "invalid class definition")?;
             let (id, class) = (prepared.id, prepared.class.clone());
             let resolver = prepared.resolver.clone();
             let mut dependencies = std::mem::take(
@@ -1752,7 +1722,7 @@ fn merge_class_annotations<T>(
     annotation_type: Option<Func>,
     policy: Option<Func>,
 ) -> Result<GuestArray> {
-    type Reference = Option<Rooted<EqRef>>;
+    use crate::runtime_cli::archive::GuestRef as Reference;
     let declared = declared
         .context("missing declaration annotation reader")?
         .typed::<Reference, Reference>(&caller)?;

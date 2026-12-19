@@ -578,6 +578,7 @@ fn read<R: Read + Seek>(
             W::Call(virtual_call(input, "close", "()V", linker)?),
         ]);
     }
+    check_profile(KIND, linker, code);
     code.extend([
         W::LocalGet(KIND),
         W::I32Const(0),
@@ -656,6 +657,17 @@ fn jpeg_options<R: Read + Seek>(
     throw(IO_ERROR, l, b);
     b.extend([W::End, W::End, W::End, W::LocalGet(scratch), cast(array)]);
     Ok(())
+}
+
+fn check_profile<R: Read + Seek>(status: u32, l: &mut Linker<R>, b: &mut Vec<W<'static>>) {
+    b.extend([
+        W::LocalGet(status),
+        W::I32Const(crate::wasm::archive_runtime::image_storage::PROFILE_EOF),
+        W::I32Eq,
+        W::If(BlockType::Empty),
+    ]);
+    throw(Builtin::EOFException, l, b);
+    b.push(W::End);
 }
 
 fn write<R: Read + Seek>(

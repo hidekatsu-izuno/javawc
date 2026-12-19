@@ -71,6 +71,7 @@ pub(super) fn open<R: Read + Seek>(
         W::RefIsNull,
         W::If(BlockType::Empty),
     ]);
+    check_profile(7, l, b);
     throw(IO_ERROR, l, b);
     b.push(W::End);
     for i in 0..3 {

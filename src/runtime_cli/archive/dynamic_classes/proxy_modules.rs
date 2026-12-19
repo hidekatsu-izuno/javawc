@@ -273,20 +273,29 @@ pub(super) fn link<T: 'static>(
             )
         },
     )?;
-    linker.func_wrap(
-        MODULE,
-        Import::CheckProxyInterfacesAccess.name(),
-        move |mut caller: Caller<'_, T>, owner: Object, interfaces: GuestArray, release: i32| {
-            let mirrors = interfaces.elems(&mut caller)?.collect::<Vec<_>>();
-            Ok(i32::from(check_private_interfaces(
-                &mut caller,
-                state,
-                owner,
-                mirrors,
-                release,
-            )?))
-        },
-    )?;
+    // Previously compiled images expect a boolean. New images need
+    // the index so that Java can name the rejected interface.
+    for (name, legacy) in [
+        ("check-proxy-interfaces-access", true),
+        (Import::CheckProxyInterfacesAccess.name(), false),
+    ] {
+        linker.func_wrap(
+            MODULE,
+            name,
+            move |mut caller: Caller<'_, T>,
+                  owner: Object,
+                  interfaces: GuestArray,
+                  release: i32| {
+                let mirrors = interfaces.elems(&mut caller)?.collect::<Vec<_>>();
+                let denied = denied_interface(&mut caller, state, owner, mirrors, release)?;
+                Ok(if legacy {
+                    i32::from(denied.is_none())
+                } else {
+                    denied.map_or(-1, |index| index as i32)
+                })
+            },
+        )?;
+    }
     Ok(())
 }
 
@@ -304,19 +313,19 @@ pub(super) fn same_class_module<T>(
     }
 }
 
-pub(super) fn check_private_interfaces<T>(
+pub(super) fn denied_interface<T>(
     caller: &mut Caller<'_, T>,
     state: fn(&mut T) -> &mut Runtime,
     owner: Object,
     mirrors: Vec<Val>,
     release: i32,
-) -> Result<bool> {
+) -> Result<Option<usize>> {
     if release < 9 {
-        return Ok(true);
+        return Ok(None);
     }
     let owner_module =
         class_module(caller, owner)?.context("missing module of non-public proxy interface")?;
-    for (module, package) in members(caller, mirrors)? {
+    for (index, (module, package)) in members(caller, mirrors)?.into_iter().enumerate() {
         if owner_module.same(caller, &module)? {
             continue;
         }
@@ -332,7 +341,7 @@ pub(super) fn check_private_interfaces<T>(
                 .is_some_and(|reads| reads.allows(module.name.as_deref()))
         });
         if !readable {
-            return Ok(false);
+            return Ok(Some(index));
         }
         let exported = module.name.as_deref().is_none_or(|name| {
             archives
@@ -347,7 +356,7 @@ pub(super) fn check_private_interfaces<T>(
                     modules.is_private_open(caller, &module, &package)
                 })?)
         {
-            return Ok(false);
+            return Ok(Some(index));
         }
     }
     if release >= 17 && owner_module.name.is_some() {
@@ -357,7 +366,7 @@ pub(super) fn check_private_interfaces<T>(
             modules.open_private(caller, owner_module, package)
         })?;
     }
-    Ok(true)
+    Ok(None)
 }
 
 pub(super) fn package_access<T>(
@@ -706,6 +715,11 @@ fn new_module<T>(
             Val::AnyRef(name.map(|name| name.to_anyref())),
             Val::AnyRef(loader),
             Val::I32(id),
+            Val::AnyRef(None),
+            Val::AnyRef(None),
+            Val::AnyRef(None),
+            Val::AnyRef(None),
+            Val::AnyRef(None),
         ],
     )
 }

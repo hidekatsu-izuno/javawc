@@ -92,6 +92,17 @@ pub(in crate::wasm::bytecode) fn declared<R: Read + Seek>(
         documents::virtual_call(Builtin::Class, "getName", "()Ljava/lang/String;", linker)?;
     let hash = documents::virtual_call(Builtin::String, "hashCode", "()I", linker)?;
     let mut code = Vec::new();
+    read_proxy_executables(class, Kind::Field, public, linker, &mut code);
+    code.extend([
+        W::LocalTee(OUTPUT),
+        W::RefIsNull,
+        W::I32Eqz,
+        W::If(BlockType::Empty),
+        W::LocalGet(OUTPUT),
+        W::RefCastNonNull(HeapType::Concrete(fields)),
+        W::Return,
+        W::End,
+    ]);
     declaration_owner(class, LENGTH, linker, &mut code);
     code.push(W::I32Const(i32::from(public)));
     for array in [integers, refs, chars] {
@@ -283,12 +294,9 @@ pub(in crate::wasm::bytecode::reflection) fn metadata(
         | Operation::MemberAccessFlags(Some(member::Location::Field)) => FLAGS,
         _ => return,
     };
-    code.extend([
-        W::LocalGet(1),
-        W::I32Const(dynamic_class::FIELD_ID_LIMIT),
-        W::I32LtS,
-        W::If(BlockType::Empty),
-    ]);
+    // A proxy field has an image-local ID but its declaring class name
+    // (and hence its hash code) is assigned only when the mirror is interned.
+    if_inline_metadata(field, OWNER, code);
     documents::field(field, slot, 0, code);
     match operation {
         Operation::Modifiers => code.extend([W::I32Const(0xffff), W::I32And]),
@@ -312,7 +320,7 @@ pub(in crate::wasm::bytecode::reflection) fn metadata(
         }
         _ => {}
     }
-    code.extend([W::Return, W::End]);
+    code.extend([W::Return, W::End, W::End]);
 }
 
 pub(in crate::wasm::bytecode) fn access<R: Read + Seek>(

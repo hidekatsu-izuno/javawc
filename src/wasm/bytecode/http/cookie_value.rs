@@ -240,7 +240,7 @@ impl Method {
                 let objects = linker.classes.load("[Ljava/lang/Object;")?;
                 let witness = linker.builtin_instance(Builtin::Http(HttpCookie));
                 invoke(
-                    PARSE,
+                    PARSE | (i32::from(linker.classes.target_release()) << PROFILE_SHIFT),
                     W::LocalGet(0),
                     W::StructNewDefault(witness),
                     empty_array(objects),

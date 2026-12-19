@@ -1,5 +1,6 @@
 //! Track signed entries while a JarInputStream advances through its local headers.
 
+use crate::runtime_cli::MutexExt;
 use openssl::x509::X509;
 use std::sync::Mutex;
 
@@ -94,10 +95,7 @@ fn verifier<'a, T>(
     caller: &'a Caller<'_, T>,
     handle: &Handle,
 ) -> wasmtime::Result<&'a Mutex<Verifier>> {
-    handle
-        .data(caller)?
-        .and_then(|value| value.downcast_ref())
-        .ok_or_else(|| wasmtime::format_err!("invalid signed JarInputStream state"))
+    crate::runtime_cli::archive::host_ref(caller, &handle, "invalid signed JarInputStream state")
 }
 
 pub(in crate::runtime_cli::archive::filesystem::zip_file) fn link<T: 'static>(
@@ -131,7 +129,7 @@ pub(in crate::runtime_cli::archive::filesystem::zip_file) fn link<T: 'static>(
             let units = units(&mut caller, &name)?;
             let name = String::from_utf16_lossy(&units);
             Ok(status(
-                verifier(&caller, &handle)?.lock().unwrap().begin(&name),
+                verifier(&caller, &handle)?.lock_unpoisoned().begin(&name),
             ))
         },
     )?;
@@ -144,11 +142,11 @@ pub(in crate::runtime_cli::archive::filesystem::zip_file) fn link<T: 'static>(
          offset: i32,
          count: i32| {
             if count < 0 {
-                return Ok(status(verifier(&caller, &handle)?.lock().unwrap().finish()));
+                return Ok(status(verifier(&caller, &handle)?.lock_unpoisoned().finish()));
             }
             if count == 0
                 || matches!(
-                    verifier(&caller, &handle)?.lock().unwrap().active,
+                    verifier(&caller, &handle)?.lock_unpoisoned().active,
                     Active::None
                 )
             {
@@ -159,7 +157,7 @@ pub(in crate::runtime_cli::archive::filesystem::zip_file) fn link<T: 'static>(
             let mut bytes = vec![0; source.len()];
             source.copy_to(&mut caller, 0, &mut bytes)?;
             Ok(status(
-                verifier(&caller, &handle)?.lock().unwrap().update(&bytes),
+                verifier(&caller, &handle)?.lock_unpoisoned().update(&bytes),
             ))
         },
     )?;
@@ -174,7 +172,7 @@ fn chains<T: 'static>(
     inner: GuestArray,
     certificate: Rooted<StructRef>,
 ) -> wasmtime::Result<Option<GuestArray>> {
-    let signers = verifier(&caller, &handle)?.lock().unwrap().signer.take();
+    let signers = verifier(&caller, &handle)?.lock_unpoisoned().signer.take();
     let Some(signers) = signers else {
         return Ok(None);
     };

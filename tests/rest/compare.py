@@ -12,6 +12,9 @@ form = {"Content-Type": "application/x-www-form-urlencoded"}
 # Assert the binding contract directly, independently of the comparison server.
 # Each entry pairs a request with its expected response entity on success.
 contract = [
+    # Jakarta REST 4.0 §3.7.2 step 2(f) ranks explicit patterns ahead
+    # of default captures. Jersey 4.0.0 selects the generic route here.
+    (("GET", "/api/books/codes/0042", {}, 200), b"number:42"),
     (("GET", "/api/books/cookie", {}, 200), b"null:2"),
     (("GET", "/api/books/cookie", {"Cookie": "user=Alice; id=12"}, 200), b"Alice:12"),
     (("GET", "/api/books/cookie", {"Cookie": 'user="Bob"; id=3'}, 200), b"Bob:3"),
@@ -42,6 +45,28 @@ contract = [
     (("GET", "/api/books/choice", {"Accept": "text/html;q=0"}, 406), None),
 ]
 requests = [
+    ("GET", "/api/books/number/0042", {}, 200),
+    ("GET", "/api/books/number/7", {}, 404),
+    ("GET", "/api/books/number/12345", {}, 404),
+    ("GET", "/api/books/codes/7", {}, 200),
+    ("GET", "/api/books/codes/north", {}, 200),
+    ("GET", "/api/books/codes/12345", {}, 200),
+    ("GET", "/api/books/codes/eu/2025-09.txt", {}, 200),
+    ("GET", "/api/books/codes/us/2025-9.txt", {}, 404),
+    ("GET", "/api/books/codes/us/2025-09Xtxt", {}, 404),
+    ("GET", "/api/books/files/lib/path/a.jar/info", {}, 200),
+    ("GET", "/api/books/files/lib/path/a.jar/missing", {}, 404),
+    ("GET", "/api/books/edition/v3/part-12", {}, 200),
+    ("GET", "/api/books/edition/v3/part-abc", {}, 404),
+    ("GET", "/api/collections/one/items/42", {"Accept": "text/plain"}, 200),
+    ("GET", "/api/collections/two/items/12", {"Accept": "application/json"}, 200),
+    ("GET", "/api/collections/one/items/latest", {}, 200),
+    ("GET", "/api/collections/demo/summary", {}, 200),
+    ("GET", "/api/collections/red%20fox/authors/Ada/books/11", {}, 200),
+    ("GET", "/api/collections/one/items/bad", {"Accept": "text/plain"}, 404),
+    ("GET", "/api/collections/one/other/42", {}, 404),
+    ("GET", "/api/collections/one/items/42/extra", {}, 404),
+    ("GET", "/api/collections/one", {}, 404),
     ("GET", "/api/injected/9", {}, 200),
     ("GET", "/api/injected/9000000000?page=4&lang=ja&extra=abc", {"X-Version": "7", "X-Tag": "book", "Cookie": "user=Sam"}, 200),
     ("GET", "/api/injected/10", {}, 200),

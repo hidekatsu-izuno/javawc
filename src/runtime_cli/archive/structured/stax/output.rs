@@ -1,5 +1,6 @@
 //! Streaming output keeps only open elements and their namespace bindings.
 //! The guest writes each returned chunk after the state lock has been released.
+use crate::runtime_cli::MutexExt;
 use super::*;
 use abi::output::*;
 use std::fmt::Write as _;
@@ -193,8 +194,7 @@ pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
             let mut read = |a: Option<GuestArray>| a.map(|a| string(&mut caller, &a)).transpose();
             let args = [read(p)?, read(u)?, read(n)?, read(v)?];
             let result = data::<Mutex<Writer>, _>(&caller, &state)?
-                .lock()
-                .expect("StAX writer")
+                .lock_unpoisoned()
                 .write(op, args);
             result
                 .map(|s| char_array(&mut caller, &template, s.encode_utf16()))

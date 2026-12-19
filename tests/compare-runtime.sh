@@ -3515,7 +3515,16 @@ if [[ ${1:-} == --calendar-eras || ${1:-} == --provider-eras ]]; then
     if [[ $1 == --provider-eras ]]; then probe=ProviderTextProbe; fi
     compare_probe "$probe"
     dir="$work/$probe"
-    mapfile -t tags < <(cut -f1 "src/runtime_data/date-format-$version.tsv")
+    mapfile -t tags < <(python3 -c '
+import sys, zipfile
+rel = int(sys.argv[1])
+bit = 1 << [8, 11, 17, 21, 25].index(rel)
+with zipfile.ZipFile("src/runtime_data/date-format.zip") as zf:
+    for line in zf.read("date-format-releases.tsv").decode("utf-8").splitlines():
+        mask, rest = line.split("\t", 1)
+        if int(mask, 16) & bit:
+            print(rest.split("\t", 1)[0])
+' "$version")
     "$reference_java" -Dfile.encoding=UTF-8 -jar "$dir/app.jar" "${tags[@]}" >"$dir/names-reference"
     "$cli" run "$dir/app.wasm" -- "${tags[@]}" >"$dir/names-actual"
     diff -u "$dir/names-reference" "$dir/names-actual"

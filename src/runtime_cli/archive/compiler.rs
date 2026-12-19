@@ -207,10 +207,7 @@ pub(super) fn link<T: 'static>(
          index: i32,
          chars: GuestArray,
          bytes: GuestArray| {
-            let outputs = outputs
-                .data(&caller)?
-                .and_then(|data| data.downcast_ref::<Vec<ClassOutput>>())
-                .context("invalid Java compiler output batch")?;
+            let outputs = crate::runtime_cli::archive::host_ref::<Vec<ClassOutput>, _>(&caller, &outputs, "invalid Java compiler output batch")?;
             let Some(output) = outputs.get(index as usize) else {
                 return Ok((-1, None, None));
             };
@@ -355,7 +352,8 @@ fn compile_guest_task<T>(
 }
 
 fn java_version(release: i32) -> Result<JavaVersion> {
-    release.to_string().parse().map_err(wasmtime::Error::msg)
+    JavaVersion::from_release_i32(release)
+        .ok_or_else(|| wasmtime::Error::msg("expected a Java version of 8, 11, 17, 21, or 25"))
 }
 
 fn guest_strings<T>(caller: &mut Caller<'_, T>, array: &GuestArray) -> Result<Vec<Vec<u16>>> {

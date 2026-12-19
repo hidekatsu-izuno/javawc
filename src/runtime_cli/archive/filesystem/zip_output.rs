@@ -1,15 +1,16 @@
 //! ZIP framing. Compressed data and its CRC are produced by the guest's Deflater.
 
+use crate::runtime_cli::MutexExt;
 use std::{collections::HashSet, sync::Mutex};
 
 use javawc::wasm::archive_runtime::{Import, MODULE, zip_file as abi};
 use jiff::{Timestamp, tz::TimeZone};
-use wasmtime::{Caller, ExternRef, Linker, Result, Rooted, error::Context};
+use wasmtime::{Caller, ExternRef, Linker, Result};
 
 use super::{GuestArray, Runtime, char_array, units};
 use crate::runtime_cli::http_io::{GuestBytes, bytes_array};
 
-type Handle = Rooted<ExternRef>;
+use crate::runtime_cli::archive::Handle;
 type Frame = (Option<GuestArray>, Option<GuestArray>);
 const STORED: u16 = 0;
 const DESCRIPTOR: u16 = 8;
@@ -162,7 +163,7 @@ pub(super) fn link<T: 'static>(
          crc: i64,
          template: GuestArray,
          chars: GuestArray| {
-            let value = writer(&caller, &handle)?.lock().unwrap().end(
+            let value = writer(&caller, &handle)?.lock_unpoisoned().end(
                 size as u64,
                 compressed as u64,
                 crc as u32,
@@ -177,7 +178,7 @@ pub(super) fn link<T: 'static>(
             let mut comment = read_bytes(&mut caller, comment)?;
             comment.truncate(u16::MAX as usize);
             let bytes = {
-                let mut out = writer(&caller, &handle)?.lock().unwrap();
+                let mut out = writer(&caller, &handle)?.lock_unpoisoned();
                 let index = out.central.as_ref().map_or(0, |central| central.cursor);
                 if let Some(entry) = out.entries.get_mut(index) {
                     entry.comment = std::mem::take(&mut comment);
@@ -194,7 +195,7 @@ pub(super) fn link<T: 'static>(
         Import::ZipOutputFinish.name(),
         |mut caller: Caller<'_, T>, handle: Handle, comment, template: GuestArray| {
             let comment = read_bytes(&mut caller, comment)?;
-            let bytes = writer(&caller, &handle)?.lock().unwrap().finish(&comment);
+            let bytes = writer(&caller, &handle)?.lock_unpoisoned().finish(&comment);
             bytes
                 .map(|bytes| bytes_array(&mut caller, &template, &bytes))
                 .transpose()
@@ -204,10 +205,7 @@ pub(super) fn link<T: 'static>(
 }
 
 fn writer<'a, T>(caller: &'a Caller<'_, T>, handle: &Handle) -> Result<&'a Mutex<Writer>> {
-    handle
-        .data(caller)?
-        .and_then(|data| data.downcast_ref())
-        .context("invalid ZIP output stream")
+    crate::runtime_cli::archive::host_ref(caller, &handle, "invalid ZIP output stream")
 }
 
 fn read_bytes<T>(caller: &mut Caller<'_, T>, array: Option<GuestArray>) -> Result<Vec<u8>> {
@@ -549,8 +547,7 @@ fn begin<T>(
         offset: 0,
     };
     let value = writer(&caller, &handle)?
-        .lock()
-        .unwrap()
+        .lock_unpoisoned()
         .start(logical_name, entry);
     frame(&mut caller, &template, &display, value)
 }

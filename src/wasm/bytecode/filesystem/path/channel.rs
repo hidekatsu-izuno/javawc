@@ -33,8 +33,8 @@ use crate::{
         bytecode::{
             Body, collections, concurrent,
             documents::{field, nonnull, throw, virtual_call},
-            exceptions::{Builtin, PAYLOAD, io},
-            link::Linker,
+            exceptions::{self, Builtin, PAYLOAD, TAG, io},
+            link::{Linker, NULL_REF},
             nio, sam, streams, threads,
         },
     },
@@ -231,6 +231,8 @@ pub(in crate::wasm::bytecode) enum Method {
     Init,
     Close,
     IsOpen,
+    Begin,
+    End,
     Open(bool),
     ProviderOpen(bool),
     Transfer { read: bool, positioned: bool },
@@ -289,6 +291,8 @@ impl Method {
         (Class::Channel(AbstractInterruptible | File), "<init>", "()V") => Self::Init,
         (Class::Channel(AbstractInterruptible), "close", "()V") => Self::Close,
         (Class::Channel(AbstractInterruptible), "isOpen", "()Z") => Self::IsOpen,
+        (Class::Channel(AbstractInterruptible), "begin", "()V") => Self::Begin,
+        (Class::Channel(AbstractInterruptible), "end", "(Z)V") => Self::End,
         (Class::Channel(AbstractInterruptible), "implCloseChannel", "()V") => Self::AbstractClose,
         (Class::Channel(File), "open", OPEN_ARRAY) => Self::Open(false),
         (Class::Channel(File), "open", OPEN_SET) => Self::Open(true),
@@ -326,6 +330,7 @@ impl Method {
             Self::Abstract => PUBLIC | ABSTRACT,
             Self::AbstractClose => PROTECTED | ABSTRACT,
             Self::Init | Self::State(abi::CLOSE) => PROTECTED,
+            Self::Begin | Self::End => PROTECTED | FINAL,
             Self::Close | Self::IsOpen | Self::FullVector(_) => PUBLIC | FINAL,
             Self::Open(_) => PUBLIC | STATIC | VARARGS,
             Self::ProviderOpen(_) => PUBLIC | VARARGS,
@@ -392,6 +397,101 @@ impl Method {
                         W::End,
                     ]);
                 }
+            }
+            Self::Begin => {
+                const CURRENT: u32 = 1;
+                const FAILURE: u32 = 2;
+                let channel = linker.classes.load_builtin(builtin(AbstractInterruptible));
+                let thread = linker.classes.load_builtin(Builtin::Thread);
+                let target = MethodRef {
+                    class: AbstractInterruptible.name().into(),
+                    name: "implCloseChannel".into(),
+                    descriptor: "()V".into(),
+                };
+                let (close, _) = linker.virtual_call(channel, &target, false)?;
+                let io_error = linker.classes.load_builtin(Builtin::IOException);
+                code.extend([W::Call(linker.current_thread()), W::LocalSet(CURRENT)]);
+                field(thread, threads::INTERRUPTED, CURRENT, &mut code);
+                field(channel, CLOSED, 0, &mut code);
+                code.extend([
+                    W::I32Eqz,
+                    W::I32And,
+                    W::If(BlockType::Empty),
+                    W::LocalGet(0),
+                    cast(channel),
+                    W::I32Const(3),
+                    W::StructSet {
+                        struct_type_index: channel,
+                        field_index: CLOSED,
+                    },
+                    W::Block(BlockType::Empty),
+                ]);
+                exceptions::open_catch(&mut code);
+                code.extend([W::LocalGet(0), W::Call(close), W::Br(2)]);
+                exceptions::close_catch(&mut code);
+                code.push(W::LocalTee(FAILURE));
+                linker.type_test(io_error, &mut code);
+                code.extend([
+                    W::I32Eqz,
+                    W::If(BlockType::Empty),
+                    W::LocalGet(FAILURE),
+                    W::Throw(TAG),
+                    W::End,
+                    W::End,
+                    W::Else,
+                ]);
+                threads::store(thread, CURRENT, threads::IO_CHANNEL, W::LocalGet(0), &mut code);
+                code.push(W::End);
+                locals.extend([PAYLOAD, PAYLOAD]);
+            }
+            Self::End => {
+                const CURRENT: u32 = 2;
+                const REGISTERED: u32 = 3;
+                let channel = linker.classes.load_builtin(builtin(AbstractInterruptible));
+                let thread = linker.classes.load_builtin(Builtin::Thread);
+                code.extend([W::Call(linker.current_thread()), W::LocalSet(CURRENT)]);
+                field(thread, threads::IO_CHANNEL, CURRENT, &mut code);
+                code.extend([
+                    W::LocalGet(0),
+                    W::RefEq,
+                    W::LocalTee(REGISTERED),
+                    W::If(BlockType::Empty),
+                ]);
+                threads::store(
+                    thread,
+                    CURRENT,
+                    threads::IO_CHANNEL,
+                    W::RefNull(NULL_REF),
+                    &mut code,
+                );
+                code.push(W::End);
+                field(channel, CLOSED, 0, &mut code);
+                code.extend([
+                    W::I32Const(2),
+                    W::I32And,
+                    W::If(BlockType::Empty),
+                    W::LocalGet(0),
+                    cast(channel),
+                    W::I32Const(1),
+                    W::StructSet {
+                        struct_type_index: channel,
+                        field_index: CLOSED,
+                    },
+                ]);
+                throw(builtin(ClosedByInterrupt), linker, &mut code);
+                code.push(W::End);
+                code.extend([W::LocalGet(REGISTERED), W::I32Eqz]);
+                field(thread, threads::INTERRUPTED, CURRENT, &mut code);
+                code.push(W::I32And);
+                field(channel, CLOSED, 0, &mut code);
+                code.extend([W::I32Const(1), W::I32And, W::I32And, W::If(BlockType::Empty)]);
+                throw(builtin(ClosedByInterrupt), linker, &mut code);
+                code.extend([W::End, W::LocalGet(1), W::I32Eqz]);
+                field(channel, CLOSED, 0, &mut code);
+                code.extend([W::I32Const(1), W::I32And, W::I32And, W::If(BlockType::Empty)]);
+                throw(builtin(AsyncClose), linker, &mut code);
+                code.push(W::End);
+                locals.extend([PAYLOAD, ValType::I32]);
             }
             Self::Open(true) => provider_open("newFileChannel", OPEN_SET, linker, &mut code)?,
             Self::Open(false) => {

@@ -14,7 +14,7 @@ const SYSTEM: Builtin = Builtin::NioPath(JrtSystem);
 const PROVIDER_TYPE: Builtin = Builtin::NioPath(JrtProvider);
 pub(super) const PATH_TYPE: Builtin = Builtin::NioPath(JrtPath);
 const ATTR: Builtin = Builtin::NioPath(JrtAttributes);
-const NIL: W<'static> = W::RefNull(NULL_REF);
+use crate::wasm::bytecode::NIL;
 const I: ValType = ValType::I32;
 const STATE: u32 = 1;
 const SHARED: i32 = 0;

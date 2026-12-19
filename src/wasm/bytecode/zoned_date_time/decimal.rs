@@ -9,7 +9,7 @@ const RESULT: &str = "()Ljava/time/format/DecimalStyle;";
 const OF: &str = "(Ljava/util/Locale;)Ljava/time/format/DecimalStyle;";
 const CHANGE: &str = "(C)Ljava/time/format/DecimalStyle;";
 const EQ: &str = "(Ljava/lang/Object;)Z";
-type Code = Vec<W<'static>>;
+use crate::wasm::bytecode::Code;
 
 pub(super) fn standard<R: Read + Seek>(l: &mut Linker<R>, c: &mut Code) {
     let slot = l.object_constant(STYLE_TYPE, "STANDARD");

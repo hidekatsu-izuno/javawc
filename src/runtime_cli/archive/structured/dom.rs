@@ -1,5 +1,6 @@
 //! XML DOM backed by fastxml parsing and a mutable document arena.
 
+use crate::runtime_cli::MutexExt;
 use std::{
     collections::HashMap,
     sync::{Arc, Mutex, Weak},
@@ -1094,7 +1095,7 @@ impl Xml {
 
     fn document(tree: Tree) -> Self {
         let tree = Arc::new(Mutex::new(tree));
-        let document = tree.lock().expect("DOM tree").handle(&tree, 0);
+        let document = tree.lock_unpoisoned().handle(&tree, 0);
         document
     }
 
@@ -1104,7 +1105,7 @@ impl Xml {
     }
 
     fn location(&self) -> Location {
-        self.location.lock().expect("DOM node location").clone()
+        self.location.lock_unpoisoned().clone()
     }
 
     fn at_location(&self, at: &Location, tree: &Tree) -> bool {
@@ -1114,7 +1115,7 @@ impl Xml {
     fn with_tree<R>(&self, access: impl FnOnce(&Location, &mut Tree) -> R) -> R {
         loop {
             let at = self.location();
-            let mut tree = at.tree.lock().expect("DOM tree");
+            let mut tree = at.tree.lock_unpoisoned();
             if self.at_location(&at, &tree) {
                 return access(&at, &mut tree);
             }
@@ -1574,7 +1575,7 @@ impl List {
     }
 
     fn with_items<R>(&self, at: &Location, tree: &Tree, access: impl FnOnce(&[Id]) -> R) -> R {
-        let mut cached = self.cached.lock().expect("DOM NodeList");
+        let mut cached = self.cached.lock_unpoisoned();
         if let Some(items) = &*cached
             && items.revision == tree.revision
             && items.tree.as_ptr() == Arc::as_ptr(&at.tree)
@@ -1719,7 +1720,7 @@ pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
             }
             if op == doc::LS_FILTER_NEXT {
                 let cursor = data::<Mutex<ls_filter::Cursor>, _>(&caller, &node)?;
-                let (kind, id) = cursor.lock().expect("LS filter").next(index)?;
+                let (kind, id) = cursor.lock_unpoisoned().next(index)?;
                 return Ok((kind, id, None));
             }
             let name = input(&mut caller, name)?;

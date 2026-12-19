@@ -3,7 +3,7 @@
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use javawc::wasm::archive_runtime::{self as abi, Import, cookie::*};
-use wasmtime::{Caller, Linker, Result, Rooted, StructRef, Val, error::Context};
+use wasmtime::{Caller, Linker, Result, Val, error::Context};
 
 use super::{GuestArray, array, array_field, char_array, string, struct_like, structure};
 use crate::runtime_cli::archive::{
@@ -13,7 +13,7 @@ use crate::runtime_cli::archive::{
     object::Payload as _,
 };
 
-pub(super) type Object = Rooted<StructRef>;
+pub(super) use crate::runtime_cli::archive::Object;
 type Outcome = (i32, Option<GuestArray>, Option<Object>);
 
 pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
@@ -56,13 +56,18 @@ fn operate<T>(
                 });
             }
         }
-        PARSE => {
+        op if op & 0xff == PARSE => {
+            let release = match op >> PROFILE_SHIFT {
+                0 => 25,
+                profile @ (8 | 11 | 17 | 21 | 25) => profile,
+                _ => wasmtime::bail!("invalid HttpCookie date profile"),
+            };
             let input = first.context("missing HttpCookie.parse input")?;
             let witness = second.context("missing HttpCookie witness")?;
             let objects = template.context("missing HttpCookie list witness")?;
             let chars = array_field(&mut caller, &input, 0)?;
             let header = string(&mut caller, &chars)?;
-            let cookies = match parse(&header) {
+            let cookies = match parse(&header, release) {
                 Ok(cookies) => cookies,
                 Err(code) => return Ok((code, None, None)),
             };
@@ -293,7 +298,7 @@ fn unquote(value: &str) -> &str {
     value
 }
 
-pub(super) fn parse(header: &str) -> std::result::Result<Vec<Cookie>, i32> {
+fn parse(header: &str, release: i32) -> std::result::Result<Vec<Cookie>, i32> {
     let lower = header.to_ascii_lowercase();
     let version = i32::from(
         !lower.contains("expires=")
@@ -310,7 +315,7 @@ pub(super) fn parse(header: &str) -> std::result::Result<Vec<Cookie>, i32> {
     };
     let header = &header[start..];
     if version == 0 {
-        return parse_one(header, version).map(|cookie| vec![cookie]);
+        return parse_one(header, version, release).map(|cookie| vec![cookie]);
     }
     let mut quoted = false;
     header
@@ -320,11 +325,11 @@ pub(super) fn parse(header: &str) -> std::result::Result<Vec<Cookie>, i32> {
             }
             character == ',' && !quoted
         })
-        .map(|value| parse_one(value, version))
+        .map(|value| parse_one(value, version, release))
         .collect()
 }
 
-fn parse_one(header: &str, version: i32) -> std::result::Result<Cookie, i32> {
+fn parse_one(header: &str, version: i32, release: i32) -> std::result::Result<Cookie, i32> {
     let mut fields = header.split(';').filter(|part| !part.is_empty());
     let pair = fields.next().ok_or(EMPTY_HEADER)?;
     let (name, value) = pair.split_once('=').ok_or(INVALID_PAIR)?;
@@ -365,9 +370,11 @@ fn parse_one(header: &str, version: i32) -> std::result::Result<Cookie, i32> {
                 }
             }
             "expires" if cookie.max_age == -1 => {
-                cookie.max_age = value.and_then(expiry).map_or(0, |expires| {
-                    expires.saturating_sub(cookie.created).max(0) / 1000
-                });
+                cookie.max_age = value
+                    .and_then(|text| expiry(text, release))
+                    .map_or(0, |expires| {
+                        expires.saturating_sub(cookie.created).max(0) / 1000
+                    });
             }
             "version" => {
                 if matches!(value.and_then(decimal).and_then(|number| i32::try_from(number).ok()), Some(number) if !matches!(number, 0 | 1))
@@ -442,8 +449,9 @@ const MONTHS: [&str; 12] = [
     "December",
 ];
 
-fn expiry(input: &str) -> Option<i64> {
-    let dates = [Some("-"), Some(" "), None].map(|separator| ExpiryDate::parse(input, separator));
+fn expiry(input: &str, release: i32) -> Option<i64> {
+    let dates =
+        [Some("-"), Some(" "), None].map(|separator| ExpiryDate::parse(input, separator, release));
     // A literal year must get the first chance, including for two-digit input.
     for date in dates.iter().flatten() {
         if let Some(millis) = date.millis(date.year) {
@@ -498,7 +506,7 @@ impl DateOffset {
 }
 
 impl ExpiryDate {
-    fn parse(mut input: &str, separator: Option<&str>) -> Option<Self> {
+    fn parse(mut input: &str, separator: Option<&str>, release: i32) -> Option<Self> {
         let weekday = date_name(&mut input, &WEEKDAYS)?;
         let (day, month) = if let Some(separator) = separator {
             input = input.strip_prefix(", ")?;
@@ -524,7 +532,7 @@ impl ExpiryDate {
             return None;
         }
         let offset = if separator.is_none() {
-            date_offset(input)?
+            date_offset(input, release)?
         } else {
             DateOffset::Fixed(0)
         };
@@ -578,7 +586,7 @@ fn date_name(input: &mut &str, names: &[&str]) -> Option<i64> {
     Some(index as i64 + 1)
 }
 
-fn date_offset(input: &str) -> Option<DateOffset> {
+fn date_offset(input: &str, release: i32) -> Option<DateOffset> {
     let input = input.trim_start_matches([' ', '\t']);
     let prefix = input.get(..3)?;
     if prefix.eq_ignore_ascii_case("UTC") {
@@ -591,7 +599,7 @@ fn date_offset(input: &str) -> Option<DateOffset> {
         if gmt {
             return Some(DateOffset::Fixed(0));
         }
-        return date_format::english_zones()
+        return date_format::english_zones(release, u16::from(input.as_bytes()[0]))
             .filter(|(name, _, _)| {
                 input
                     .get(..name.len())

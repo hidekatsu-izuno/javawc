@@ -1,5 +1,6 @@
 //! Callback state belongs to one evaluation, never to the cached expression.
 //! Neither the DOM nor the frame is locked while running guest code.
+use crate::runtime_cli::MutexExt;
 use super::*;
 use fastxml::{
     NamespaceResolver, XmlNode,
@@ -52,8 +53,7 @@ pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
          index: i32|
          -> Result<Argument> {
             let arg = data::<Shared, _>(&caller, &frame)?
-                .lock()
-                .unwrap()
+                .lock_unpoisoned()
                 .args
                 .get(index as usize)
                 .cloned();
@@ -106,7 +106,7 @@ pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
                 (3, _, None) => Value::Nodes(vec![]),
                 (3, _, Some(handle)) => {
                     let item = xml(&caller, &handle)?.clone();
-                    if let Some(Value::Nodes(nodes)) = &mut state.lock().unwrap().response {
+                    if let Some(Value::Nodes(nodes)) = &mut state.lock_unpoisoned().response {
                         nodes.push(item);
                     }
                     return Ok(());
@@ -118,7 +118,7 @@ pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
             } else {
                 value
             };
-            state.lock().unwrap().response = Some(value);
+            state.lock_unpoisoned().response = Some(value);
             Ok(())
         },
     )?;
@@ -147,7 +147,7 @@ pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
             for (prefix, uri) in compiled
                 .names
                 .iter()
-                .zip(compiled.bindings.lock().unwrap().iter())
+                .zip(compiled.bindings.lock_unpoisoned().iter())
             {
                 ns.register(prefix, uri);
             }
@@ -163,7 +163,7 @@ pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
             let ctx = EvaluationContext::new(context, &document, ns);
             let mut trap = None;
             let mut call = |args: Vec<Value>, arity: i32| {
-                *state.lock().unwrap() = Frame {
+                *state.lock_unpoisoned() = Frame {
                     args,
                     response: None,
                 };
@@ -171,7 +171,7 @@ pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
                     trap = Some(err);
                     return None;
                 }
-                let mut frame = state.lock().unwrap();
+                let mut frame = state.lock_unpoisoned();
                 frame.args.clear();
                 frame.response.take()
             };

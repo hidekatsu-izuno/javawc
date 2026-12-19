@@ -1,14 +1,14 @@
 //! Compile ObjectInputFilter rules once per Java filter instance.
 use javawc::wasm::archive_runtime::{self as abi, Import};
-use wasmtime::{Caller, ExternRef, Linker, Result, Rooted, StructRef, Val, error::Context};
+use wasmtime::{Caller, ExternRef, Linker, Result, Rooted, Val, error::Context};
 
 use super::{
     http::{char_array, units},
     object::{Payload, PayloadAllocator},
 };
 
-type Object = Rooted<StructRef>;
-type Handle = Rooted<ExternRef>;
+use crate::runtime_cli::archive::Object;
+use crate::runtime_cli::archive::Handle;
 
 struct Filter {
     limits: [i64; 4],
@@ -194,10 +194,7 @@ pub(super) fn link<T: 'static>(
          -> Result<i32> {
             let class = class.map(|c| text(&mut caller, &c)).transpose()?;
             let module = module.map(|m| text(&mut caller, &m)).transpose()?;
-            let filter = handle
-                .data(&caller)?
-                .and_then(|data| data.downcast_ref::<Filter>())
-                .context("invalid serial filter")?;
+            let filter = crate::runtime_cli::archive::host_ref::<Filter, _>(&caller, &handle, "invalid serial filter")?;
             let limits = filter.limits;
             if depth < 0
                 || refs < 0

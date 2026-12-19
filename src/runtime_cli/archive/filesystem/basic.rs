@@ -4,11 +4,11 @@ use javawc::wasm::archive_runtime::{
     MODULE,
     filesystem::{basic as abi, file_time::FileTime, path_io},
 };
-use wasmtime::{ExternRef, Rooted};
+use wasmtime::ExternRef;
 
 use super::{Caller, GuestArray, Import, Linker, Location, Result, Runtime, absolute, cwd, units};
 
-type Handle = Rooted<ExternRef>;
+use crate::runtime_cli::archive::Handle;
 
 struct Snapshot {
     size: i64,
@@ -184,10 +184,7 @@ fn location(runtime: &Runtime, path: &[u16]) -> Option<Location> {
 }
 
 fn snapshot<'a, T>(caller: &'a Caller<'_, T>, handle: &Handle) -> Result<&'a Snapshot> {
-    handle
-        .data(caller)?
-        .and_then(|data| data.downcast_ref())
-        .ok_or_else(|| wasmtime::format_err!("invalid basic file attributes handle"))
+    crate::runtime_cli::archive::host_ref(caller, &handle, "invalid basic file attributes handle")
 }
 
 #[cfg(target_os = "linux")]

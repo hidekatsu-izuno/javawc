@@ -1,7 +1,7 @@
 //! Selector registration, lookup and channel-side cancellation.
 
 use super::super::super::check_open;
-use super::super::{FD, REGISTRATIONS, cast_heap};
+use super::super::{REGISTRATIONS, cast_heap};
 use super::{
     Kind, builtin, fail_if, field, iterate, key, new_set, next, set_method, store, virtual_call,
 };
@@ -10,7 +10,7 @@ use std::io::{Read, Seek};
 use wasm_encoder::{BlockType, Instruction as W, ValType};
 
 use crate::{
-    java::classfile::{ABSTRACT, FINAL, PUBLIC},
+    java::classfile::{ABSTRACT, FINAL, MethodRef, PUBLIC},
     wasm::bytecode::{
         Body,
         exceptions::PAYLOAD,
@@ -22,6 +22,7 @@ use crate::{
 const KEY_FOR: &str = "(Ljava/nio/channels/Selector;)Ljava/nio/channels/SelectionKey;";
 const REGISTER: &str =
     "(Ljava/nio/channels/Selector;ILjava/lang/Object;)Ljava/nio/channels/SelectionKey;";
+const ABSTRACT_REGISTER: &str = "(Ljava/nio/channels/spi/AbstractSelectableChannel;ILjava/lang/Object;)Ljava/nio/channels/SelectionKey;";
 const SIMPLE: &str = "(Ljava/nio/channels/Selector;I)Ljava/nio/channels/SelectionKey;";
 const ATTACH: &str = "(Ljava/lang/Object;)Ljava/lang/Object;";
 const INTEREST_SET: &str = "(I)Ljava/nio/channels/SelectionKey;";
@@ -125,9 +126,14 @@ fn lookup<R: Read + Seek>(
         W::LocalGet(SET),
     ]);
     iterate(ITERATOR, ITEM, linker, code)?;
-    let key_class = linker.classes.load_builtin(builtin(Kind::NativeKey));
-    field(key_class, key::OWNER, ITEM, code);
     code.extend([
+        W::LocalGet(ITEM),
+        W::Call(virtual_call(
+            builtin(Kind::SelectionKey),
+            "selector",
+            "()Ljava/nio/channels/Selector;",
+            linker,
+        )?),
         W::LocalGet(1),
         W::RefEq,
         W::If(BlockType::Empty),
@@ -150,7 +156,6 @@ fn register<R: Read + Seek>(
     const ATTACHMENT: u32 = 3;
     const FOR_CHANNEL: u32 = 4;
     const NEW_KEY: u32 = 5;
-    const HANDLE: u32 = 6;
 
     code.push(W::LocalGet(0));
     key::check_ops(INTERESTS, linker, code)?;
@@ -158,14 +163,13 @@ fn register<R: Read + Seek>(
     field(channel, super::super::BLOCKING, 0, code);
     fail_if(builtin(Kind::IllegalBlocking), linker, code);
     super::super::super::nonnull(SELECTOR, linker, code);
-    let selector = linker.classes.load_builtin(builtin(Kind::NativeSelector));
+    let selector = linker.classes.load_builtin(builtin(Kind::AbstractSelector));
     code.extend([
         W::LocalGet(SELECTOR),
         W::RefTestNonNull(cast_heap(selector)),
         W::I32Eqz,
     ]);
     fail_if(builtin(Kind::IllegalSelector), linker, code);
-    super::check_open(selector, SELECTOR, linker, code);
     code.extend([
         W::LocalGet(0),
         W::LocalGet(SELECTOR),
@@ -201,23 +205,25 @@ fn register<R: Read + Seek>(
         W::Return,
         W::End,
     ]);
-    let socket = linker.classes.load_builtin(builtin(Kind::Native));
-    let server = linker.classes.load_builtin(builtin(Kind::NativeServer));
+    let register_call = linker
+        .virtual_call(
+            selector,
+            &MethodRef {
+                class: Kind::AbstractSelector.name().into(),
+                name: "register".into(),
+                descriptor: ABSTRACT_REGISTER.into(),
+            },
+            false,
+        )?
+        .0;
     code.extend([
+        W::LocalGet(SELECTOR),
         W::LocalGet(0),
-        W::RefTestNonNull(cast_heap(socket)),
-        W::If(BlockType::Result(ValType::I32)),
+        W::LocalGet(INTERESTS),
+        W::LocalGet(ATTACHMENT),
+        W::Call(register_call),
+        W::LocalSet(NEW_KEY),
     ]);
-    field(socket, FD, 0, code);
-    code.push(W::Else);
-    code.extend([
-        W::LocalGet(0),
-        W::RefTestNonNull(cast_heap(server)),
-        W::I32Eqz,
-    ]);
-    fail_if(builtin(Kind::IllegalSelector), linker, code);
-    field(server, FD, 0, code);
-    code.extend([W::End, W::LocalSet(HANDLE)]);
     field(channel, REGISTRATIONS, 0, code);
     code.extend([
         W::LocalTee(FOR_CHANNEL),
@@ -226,31 +232,20 @@ fn register<R: Read + Seek>(
     ]);
     new_set(channel, FOR_CHANNEL, linker, code)?;
     store(channel, REGISTRATIONS, W::LocalGet(FOR_CHANNEL), code);
-    code.push(W::End);
-    let native_key = linker.builtin_instance(builtin(Kind::NativeKey));
     code.extend([
-        W::LocalGet(ATTACHMENT),
-        W::I32Const(0),
-        W::LocalGet(SELECTOR),
-        W::LocalGet(0),
-        W::LocalGet(HANDLE),
-        W::LocalGet(INTERESTS),
-        W::I32Const(0),
-        W::StructNew(native_key),
-        W::LocalSet(NEW_KEY),
+        W::End,
+        W::LocalGet(NEW_KEY),
+        W::RefIsNull,
+        W::I32Eqz,
+        W::If(BlockType::Empty),
         W::LocalGet(FOR_CHANNEL),
         W::LocalGet(NEW_KEY),
         W::Call(set_method("add", ELEMENT_OP, linker)?),
         W::Drop,
-    ]);
-    field(selector, super::KEYS, SELECTOR, code);
-    code.extend([
-        W::LocalGet(NEW_KEY),
-        W::Call(set_method("add", ELEMENT_OP, linker)?),
-        W::Drop,
+        W::End,
         W::LocalGet(NEW_KEY),
     ]);
-    Ok(vec![PAYLOAD, PAYLOAD, ValType::I32])
+    Ok(vec![PAYLOAD, PAYLOAD])
 }
 
 pub(in crate::wasm::bytecode::filesystem::path::channel::socket) fn require_unregistered<
@@ -264,9 +259,15 @@ pub(in crate::wasm::bytecode::filesystem::path::channel::socket) fn require_unre
     const ITEM: u32 = 3;
     code.extend([W::LocalGet(1), W::If(BlockType::Empty)]);
     channel_keys(channel, ITERATOR, ITEM, linker, code)?;
-    let key_class = linker.classes.load_builtin(builtin(Kind::NativeKey));
-    field(key_class, key::INVALID, ITEM, code);
-    code.push(W::I32Eqz);
+    code.extend([
+        W::LocalGet(ITEM),
+        W::Call(virtual_call(
+            builtin(Kind::SelectionKey),
+            "isValid",
+            "()Z",
+            linker,
+        )?),
+    ]);
     fail_if(builtin(Kind::IllegalBlocking), linker, code);
     next(code);
     code.extend([W::End, W::End]);
@@ -283,8 +284,15 @@ pub(in crate::wasm::bytecode::filesystem::path::channel::socket) fn cancel_chann
     const ITERATOR: u32 = 1;
     const ITEM: u32 = 2;
     channel_keys(channel, ITERATOR, ITEM, linker, code)?;
-    let key_class = linker.classes.load_builtin(builtin(Kind::NativeKey));
-    super::put(key_class, key::INVALID, ITEM, W::I32Const(1), code);
+    code.extend([
+        W::LocalGet(ITEM),
+        W::Call(virtual_call(
+            builtin(Kind::SelectionKey),
+            "cancel",
+            "()V",
+            linker,
+        )?),
+    ]);
     next(code);
     code.push(W::End);
     Ok(())

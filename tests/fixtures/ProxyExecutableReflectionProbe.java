@@ -2,6 +2,7 @@ import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.lang.reflect.Constructor;
+import java.lang.reflect.Field;
 import java.lang.reflect.InvocationHandler;
 import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Method;
@@ -39,6 +40,11 @@ public final class ProxyExecutableReflectionProbe {
         };
         Object proxy = Proxy.newProxyInstance(loader, new Class<?>[] {contract}, handler);
         Class<?> type = proxy.getClass();
+        Field cached = type.getDeclaredField("m3");
+        System.out.println("fields:" + type.getDeclaredFields().length + ":" + type.getFields().length
+                + ":" + (cached.getDeclaringClass() == type) + ":" + (cached.getType() == Method.class)
+                + ":" + Modifier.toString(cached.getModifiers())
+                + ":" + (cached.hashCode() == (type.getName().hashCode() ^ "m3".hashCode())));
         Method declared = type.getDeclaredMethod("call", int.class);
         Method inherited = type.getMethod("call", int.class);
         int matches = 0;

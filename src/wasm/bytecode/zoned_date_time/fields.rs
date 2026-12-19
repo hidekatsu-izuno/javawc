@@ -6,7 +6,7 @@ const LIST: Builtin = Builtin::Collections(Collection::ArrayList);
 const BUILDER_FIELDS: u32 = 1;
 pub(super) const FORMAT_FIELDS: u32 = 6;
 const GET: &str = "(I)Ljava/lang/Object;";
-type Code = Vec<W<'static>>;
+use crate::wasm::bytecode::Code;
 
 pub(super) fn selector(chrono: u32, c: &mut Code) {
     c.extend([

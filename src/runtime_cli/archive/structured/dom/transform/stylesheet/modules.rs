@@ -1,5 +1,6 @@
 //! Load referenced modules through guest JAXP and URL handlers. The host
 //! only computes logical URIs and flattens the resolved declarations.
+use crate::runtime_cli::MutexExt;
 use super::*;
 
 struct Request {
@@ -249,19 +250,16 @@ pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
         abi::MODULE,
         Import::XmlStylesheetRequest.name(),
         |mut caller: Caller<'_, T>, handle: Handle, op: i32, template: GuestArray| {
-            let text = if let Some(cache) = handle
-                .data(&caller)?
-                .and_then(|v| v.downcast_ref::<Mutex<Documents>>())
+            let text = if let Some(cache) = crate::runtime_cli::archive::host_ref_opt::<Mutex<Documents>, _>(&caller, &handle)?
             {
-                let docs = cache.lock().expect("XSLT documents");
+                let docs = cache.lock_unpoisoned();
                 docs.pending
                     .borrow()
                     .front()
                     .and_then(|r| r.field(op, &docs.policy))
             } else {
                 let modules = data::<Mutex<Modules>, _>(&caller, &handle)?
-                    .lock()
-                    .expect("XSLT modules");
+                    .lock_unpoisoned();
                 modules
                     .pending
                     .last()
@@ -280,18 +278,15 @@ pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
          base: Option<GuestArray>|
          -> Result<i32> {
             let base = base.map(|s| string(&mut caller, &s)).transpose()?;
-            if let Some(cache) = handle
-                .data(&caller)?
-                .and_then(|v| v.downcast_ref::<Mutex<Documents>>())
+            if let Some(cache) = crate::runtime_cli::archive::host_ref_opt::<Mutex<Documents>, _>(&caller, &handle)?
             {
-                let mut docs = cache.lock().expect("XSLT documents");
+                let mut docs = cache.lock_unpoisoned();
                 return Ok(i32::from(
                     docs.supply(xml(&caller, &source)?, base).is_some(),
                 ));
             }
             let mut modules = data::<Mutex<Modules>, _>(&caller, &handle)?
-                .lock()
-                .expect("XSLT modules");
+                .lock_unpoisoned();
             Ok(i32::from(
                 modules.supply(xml(&caller, &source)?, base).is_some(),
             ))
@@ -302,8 +297,7 @@ pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
         Import::XmlStylesheetFinish.name(),
         |mut caller: Caller<'_, T>, handle: Handle| {
             let sheet = data::<Mutex<Modules>, _>(&caller, &handle)?
-                .lock()
-                .expect("XSLT modules")
+                .lock_unpoisoned()
                 .compile();
             sheet
                 .map(|sheet| ExternRef::new(&mut caller, Instance::new(Arc::new(sheet))))
@@ -323,14 +317,13 @@ pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
             let parts = crate::runtime_cli::archive::locale::decimal_locale(&mut caller, &locale)?;
             let (result, documents, status) = {
                 let instance = data::<Instance, _>(&caller, &handle)?;
-                let mut state = instance.state.lock().expect("XSLT translet");
+                let mut state = instance.state.lock_unpoisoned();
                 // A first access yields to Java for URIResolver and stream I/O.
                 // Retry against the same input and restore counters before
                 // replaying any instructions already executed.
                 if let Some(cache) = &cache {
                     let mut docs = data::<Mutex<Documents>, _>(&caller, cache)?
-                        .lock()
-                        .expect("XSLT documents");
+                        .lock_unpoisoned();
                     // One document(node-set) can request several resources. Let
                     // Java resolve them in order before replaying the stylesheet.
                     if !docs.pending.get_mut().is_empty() {
@@ -341,7 +334,7 @@ pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
                 let counters = state.counters;
                 let result = instance.sheet.apply_localized(
                     xml(&caller, &source)?,
-                    &instance.parameters.lock().expect("XSLT parameters"),
+                    &instance.parameters.lock_unpoisoned(),
                     &sort::Locale { release, parts },
                     &mut state,
                 );
@@ -357,8 +350,7 @@ pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
             let cache = if let Some(docs) = documents {
                 if let Some(cache) = cache {
                     *data::<Mutex<Documents>, _>(&caller, &cache)?
-                        .lock()
-                        .expect("XSLT documents") = docs;
+                        .lock_unpoisoned() = docs;
                     Some(cache)
                 } else {
                     Some(ExternRef::new(&mut caller, Mutex::new(docs))?)

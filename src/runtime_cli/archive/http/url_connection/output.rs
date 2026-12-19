@@ -1,5 +1,6 @@
 //! Java owns the stream handle; each connection consumes its own request bytes.
 
+use crate::runtime_cli::MutexExt;
 mod streaming;
 
 use super::*;
@@ -44,7 +45,7 @@ impl Output {
     }
 
     pub(super) fn finish(&self) -> Finished {
-        match &mut *self.0.lock().expect("URL request output") {
+        match &mut *self.0.lock_unpoisoned() {
             State::Buffered(state) => {
                 state.closed = true;
                 let body = Bytes::from(std::mem::take(&mut state.bytes));
@@ -55,7 +56,7 @@ impl Output {
     }
 
     pub(super) fn abort(&self) {
-        if let State::Streaming(stream) = &mut *self.0.lock().expect("URL request output") {
+        if let State::Streaming(stream) = &mut *self.0.lock_unpoisoned() {
             stream.abort();
         }
     }
@@ -67,7 +68,7 @@ impl Output {
         offset: i32,
         length: i32,
     ) -> Result<i32> {
-        let mut state = self.0.lock().expect("URL request output");
+        let mut state = self.0.lock_unpoisoned();
         let source = input
             .as_ref()
             .map(|array| GuestBytes::new(&caller, array, offset, length))
@@ -116,7 +117,7 @@ impl Output {
     }
 
     fn control(&self, operation: i32) -> Result<i32> {
-        match (&mut *self.0.lock().expect("URL request output"), operation) {
+        match (&mut *self.0.lock_unpoisoned(), operation) {
             (State::Buffered(state), output::IGNORE_WRITES) => Ok(i32::from(state.closed)),
             (State::Buffered(state), output::CLOSE) => {
                 state.closed = true;
@@ -152,9 +153,7 @@ pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
 }
 
 fn stream<T>(caller: &Caller<'_, T>, reference: &Rooted<ExternRef>) -> Result<Arc<Output>> {
-    reference
-        .data(caller)?
-        .and_then(|value| value.downcast_ref::<Arc<Output>>())
+    crate::runtime_cli::archive::host_ref_opt::<Arc<Output>, _>(caller, &reference)?
         .cloned()
         .context("invalid HTTP URL output stream")
 }

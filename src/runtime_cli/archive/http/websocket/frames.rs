@@ -17,12 +17,12 @@ use tokio::{
     sync::{Notify, mpsc, oneshot},
 };
 use wasmtime::{
-    ArrayRef, Caller, EqRef, Extern, ExternRef, Linker, OwnedRooted, Result, RootScope, Rooted,
+    ArrayRef, Caller, Extern, ExternRef, Linker, OwnedRooted, Result, RootScope, Rooted,
     StoreContextMut, StructRef, TypedFunc, error::Context,
 };
 use wasmtime_wasi::runtime::{self, AbortOnDropJoinHandle};
 
-use crate::runtime_cli::{archive::Runtime, http_io::bytes_array};
+use crate::runtime_cli::{MutexExt, archive::Runtime, http_io::bytes_array};
 
 use super::super::{payload, units};
 use super::{
@@ -31,7 +31,7 @@ use super::{
 };
 
 type Access<T> = fn(&mut T) -> &mut Runtime;
-type Reference = Option<Rooted<EqRef>>;
+use crate::runtime_cli::archive::GuestRef as Reference;
 type EventCallback = TypedFunc<(i32, Reference, Reference, i32), ()>;
 type Failure = (i32, String);
 type WriteResult = std::result::Result<(), Failure>;
@@ -99,7 +99,7 @@ impl SendTask {
     }
 
     fn set(&self, result: WriteResult) {
-        *self.result.lock().expect("WebSocket send result") = Some(result);
+        *self.result.lock_unpoisoned() = Some(result);
         self.complete.store(true, Ordering::Release);
         self.ready.notify_waiters();
     }
@@ -137,18 +137,18 @@ impl Socket {
 
     pub(super) fn abort(&self) {
         {
-            let mut status = self.state.status.lock().expect("WebSocket state");
+            let mut status = self.state.status.lock_unpoisoned();
             status.aborted = true;
             status.input_closed = true;
             status.output_closed = true;
             status.event = None;
         }
-        self.tasks.lock().expect("WebSocket workers").take();
+        self.tasks.lock_unpoisoned().take();
         self.state.ready.notify_waiters();
     }
 
     fn activate(&self) -> bool {
-        let mut status = self.state.status.lock().expect("WebSocket state");
+        let mut status = self.state.status.lock_unpoisoned();
         if status.aborted {
             return false;
         }
@@ -158,7 +158,7 @@ impl Socket {
     }
 
     fn request(&self, amount: i64) {
-        let mut status = self.state.status.lock().expect("WebSocket state");
+        let mut status = self.state.status.lock_unpoisoned();
         status.demand = status
             .demand
             .saturating_add(amount as u64)
@@ -167,7 +167,7 @@ impl Socket {
     }
 
     fn send(&self, kind: u8, data: Vec<u8>, last: bool, parameter: i32, task: Arc<SendTask>) {
-        let mut status = self.state.status.lock().expect("WebSocket state");
+        let mut status = self.state.status.lock_unpoisoned();
         let data_frame = matches!(kind, wire::TEXT | wire::BINARY);
         let control = matches!(kind, wire::PING | wire::PONG);
         if status.output_closed {
@@ -219,7 +219,7 @@ impl Socket {
     }
 
     fn reply(&self, code: u16) {
-        let mut status = self.state.status.lock().expect("WebSocket state");
+        let mut status = self.state.status.lock_unpoisoned();
         if status.aborted {
             return;
         }
@@ -243,12 +243,12 @@ impl Socket {
     }
 
     pub(in crate::runtime_cli::archive) fn ready(&self) -> bool {
-        let status = self.state.status.lock().expect("WebSocket state");
+        let status = self.state.status.lock_unpoisoned();
         status.event.is_some() && !status.delivering
     }
 
     fn take(&self) -> Option<Event> {
-        let mut status = self.state.status.lock().expect("WebSocket state");
+        let mut status = self.state.status.lock_unpoisoned();
         if status.delivering {
             return None;
         }
@@ -260,8 +260,7 @@ impl Socket {
     fn delivered(&self) {
         self.state
             .status
-            .lock()
-            .expect("WebSocket state")
+            .lock_unpoisoned()
             .delivering = false;
         self.state.read.notify_one();
     }
@@ -274,7 +273,7 @@ impl State {
             tokio::pin!(alert);
             alert.as_mut().enable();
             {
-                let status = self.status.lock().expect("WebSocket state");
+                let status = self.status.lock_unpoisoned();
                 if status.input_closed {
                     return false;
                 }
@@ -291,7 +290,7 @@ impl State {
     }
 
     fn publish(&self, event: Event) {
-        let mut status = self.status.lock().expect("WebSocket state");
+        let mut status = self.status.lock_unpoisoned();
         if status.input_closed {
             return;
         }
@@ -315,7 +314,7 @@ impl State {
     async fn protocol_close(&self, code: u16) {
         let (sent, done) = oneshot::channel();
         {
-            let mut status = self.status.lock().expect("WebSocket state");
+            let mut status = self.status.lock_unpoisoned();
             if status.output_closed {
                 return;
             }
@@ -326,7 +325,7 @@ impl State {
     }
 
     fn automatic_pong(&self, payload: &[u8]) {
-        let mut status = self.status.lock().expect("WebSocket state");
+        let mut status = self.status.lock_unpoisoned();
         if status.output_closed {
             return;
         }
@@ -378,7 +377,7 @@ async fn write_frames(
         let mut frame = match command {
             Command::Frame(frame) => frame,
             Command::AutomaticPong => {
-                let mut status = state.status.lock().expect("WebSocket state");
+                let mut status = state.status.lock_unpoisoned();
                 let Some(payload) = status.automatic_pong.take() else {
                     continue;
                 };
@@ -405,9 +404,9 @@ async fn write_frames(
             .await
             .map_err(|error| (status::IO, error.to_string()));
         if frame.data {
-            state.status.lock().expect("WebSocket state").sent_data = false;
+            state.status.lock_unpoisoned().sent_data = false;
         } else if frame.task.is_some() && matches!(frame.opcode, wire::PING | wire::PONG) {
-            state.status.lock().expect("WebSocket state").sent_control = false;
+            state.status.lock_unpoisoned().sent_control = false;
         }
         let error = result.as_ref().err().map(|(_, detail)| detail.clone());
         if let Some(task) = frame.task.take() {
@@ -502,7 +501,7 @@ pub(super) fn link<T: 'static>(linker: &mut Linker<T>, runtime: Access<T>) -> Re
         Import::WebSocketFrameState.name(),
         |caller: Caller<'_, T>, handle: Handle, output: i32| -> Result<i32> {
             let socket = object::<Arc<Socket>, _>(&caller, &handle)?;
-            let state = socket.state.status.lock().expect("WebSocket state");
+            let state = socket.state.status.lock_unpoisoned();
             Ok(i32::from(if output == 0 {
                 state.input_closed
             } else {
@@ -530,7 +529,7 @@ pub(super) fn link<T: 'static>(linker: &mut Linker<T>, runtime: Access<T>) -> Re
         Import::PollWebSocketWrite.name(),
         |mut caller: Caller<'_, T>, handle: Handle, chars: GuestArray| {
             let task = object::<Arc<SendTask>, _>(&caller, &handle)?;
-            let result = task.result.lock().expect("WebSocket send result").take();
+            let result = task.result.lock_unpoisoned().take();
             match result {
                 None => Ok((status::PENDING, None)),
                 Some(Ok(())) => Ok((status::OPEN, None)),

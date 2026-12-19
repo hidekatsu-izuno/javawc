@@ -1,5 +1,12 @@
 //! JCE service contracts, immutable encapsulation results and key generation.
 use super::*;
+mod epki;
+mod kdf;
+mod kem;
+mod sealed;
+mod services;
+pub(super) mod spi;
+use services::*;
 use crate::java::classfile::PROTECTED;
 use crate::wasm::bytecode::{
     collections::constructor, documents::virtual_call_from, instant::static_call, link::NULL_REF,
@@ -7,7 +14,7 @@ use crate::wasm::bytecode::{
 };
 use W::*;
 
-type Code = Vec<W<'static>>;
+use crate::wasm::bytecode::Code;
 const E: BlockType = BlockType::Empty;
 const PROVIDER: Builtin = Builtin::SecurityDomain(Security::Provider);
 const RANDOM: Builtin = Builtin::Crypto(SecureRandom);
@@ -33,10 +40,23 @@ pub(super) enum Op {
     Bytes(u32),
     Key,
     Construct,
+    Service(Class, u8),
+    Agreement(&'static str, &'static str, bool),
+    ExemptionInit(&'static str),
+    Allowed,
+    OutputSize,
+    Blob(u32),
+    NoExemption,
     Open(u8),
+    Policy(bool),
     Read(u32),
     Init(&'static str, bool),
     Generate,
+    Spi(spi::SpiOp),
+    Kdf(kdf::KdfOp),
+    Kem(kem::KemOp),
+    Sealed(sealed::SealedOp),
+    Epki(epki::EpkiOp),
 }
 impl Op {
     runtime_methods! {
@@ -65,6 +85,34 @@ impl Op {
     (Encapsulated,"<init>","(Ljavax/crypto/SecretKey;[B[B)V")=>Self::Encapsulate,
     (Encapsulated,"key",GENERATE)=>Self::Key,
     (Encapsulated,"encapsulation"|"params","()[B")=>Self::Bytes(if name=="params" {2}else{1}),
+    (Cipher,"getMaxAllowedKeyLength","(Ljava/lang/String;)I")=>Self::Policy(false),
+    (Cipher,"getMaxAllowedParameterSpec","(Ljava/lang/String;)Ljava/security/spec/AlgorithmParameterSpec;")=>Self::Policy(true),
+    (KeyAgreement,"<init>","(Ljavax/crypto/KeyAgreementSpi;Ljava/security/Provider;Ljava/lang/String;)V")=>Self::Construct,
+    (KeyAgreement,"getInstance","(Ljava/lang/String;)Ljavax/crypto/KeyAgreement;")=>Self::Service(KeyAgreement,0),
+    (KeyAgreement,"getInstance","(Ljava/lang/String;Ljava/lang/String;)Ljavax/crypto/KeyAgreement;")=>Self::Service(KeyAgreement,1),
+    (KeyAgreement,"getInstance","(Ljava/lang/String;Ljava/security/Provider;)Ljavax/crypto/KeyAgreement;")=>Self::Service(KeyAgreement,2),
+    (ExemptionMechanism,"<init>","(Ljavax/crypto/ExemptionMechanismSpi;Ljava/security/Provider;Ljava/lang/String;)V")=>Self::Construct,
+    (ExemptionMechanism,"getInstance","(Ljava/lang/String;)Ljavax/crypto/ExemptionMechanism;")=>Self::Service(ExemptionMechanism,0),
+    (ExemptionMechanism,"getInstance","(Ljava/lang/String;Ljava/lang/String;)Ljavax/crypto/ExemptionMechanism;")=>Self::Service(ExemptionMechanism,1),
+    (ExemptionMechanism,"getInstance","(Ljava/lang/String;Ljava/security/Provider;)Ljavax/crypto/ExemptionMechanism;")=>Self::Service(ExemptionMechanism,2),
+    (KeyAgreement,"getAlgorithm",STRING)=>Self::Read(ALG),
+    (KeyAgreement | ExemptionMechanism,"getProvider","()Ljava/security/Provider;")=>Self::Read(PROVIDER_ID),
+    (KeyAgreement,"init",KEY | WITH_RANDOM)=>Self::Agreement("engineInit", WITH_RANDOM, descriptor==KEY),
+    (KeyAgreement,"init",SPEC | SPEC_RANDOM)=>Self::Agreement("engineInit", SPEC_RANDOM, descriptor==SPEC),
+    (KeyAgreement,"doPhase",PHASE)=>Self::Agreement("engineDoPhase", PHASE, false),
+    (KeyAgreement,"generateSecret","()[B")=>Self::Agreement("engineGenerateSecret","()[B",false),
+    (KeyAgreement,"generateSecret","([BI)I")=>Self::Agreement("engineGenerateSecret","([BI)I",false),
+    (KeyAgreement,"generateSecret",SECRET)=>Self::Agreement("engineGenerateSecret",SECRET,false),
+    (Cipher,"getExemptionMechanism","()Ljavax/crypto/ExemptionMechanism;")=>Self::NoExemption,
+    (ExemptionMechanism,"getName",STRING)=>Self::Read(ALG),
+    (ExemptionMechanism,"init",KEY)=>Self::ExemptionInit(KEY),
+    (ExemptionMechanism,"init",SPEC)=>Self::ExemptionInit(SPEC),
+    (ExemptionMechanism,"init",PARAMETERS)=>Self::ExemptionInit(PARAMETERS),
+    (ExemptionMechanism,"isCryptoAllowed","(Ljava/security/Key;)Z")=>Self::Allowed,
+    (ExemptionMechanism,"getOutputSize","(I)I")=>Self::OutputSize,
+    (ExemptionMechanism,"genExemptionBlob","()[B")=>Self::Blob(0),
+    (ExemptionMechanism,"genExemptionBlob","([B)I")=>Self::Blob(1),
+    (ExemptionMechanism,"genExemptionBlob","([BI)I")=>Self::Blob(2),
     (KeyGenerator,"<init>","(Ljavax/crypto/KeyGeneratorSpi;Ljava/security/Provider;Ljava/lang/String;)V")=>Self::Construct,
     (KeyGenerator,"getInstance","(Ljava/lang/String;)Ljavax/crypto/KeyGenerator;")=>Self::Open(0),
     (KeyGenerator,"getInstance","(Ljava/lang/String;Ljava/lang/String;)Ljavax/crypto/KeyGenerator;")=>Self::Open(1),
@@ -76,11 +124,41 @@ impl Op {
     (KeyGenerator,"init",PARAM_INIT|"(Ljava/security/spec/AlgorithmParameterSpec;)V")=>Self::Init(PARAM_INIT,descriptor!=PARAM_INIT),
     (KeyGenerator,"generateKey",GENERATE)=>Self::Generate,
     }
+    pub(super) fn find(class: Class, name: &str, descriptor: &str) -> Option<Self> {
+        Self::operation(class, name, descriptor)
+            .or_else(|| spi::SpiOp::operation(class, name, descriptor).map(Self::Spi))
+            .or_else(|| kdf::KdfOp::operation(class, name, descriptor).map(Self::Kdf))
+            .or_else(|| kem::KemOp::operation(class, name, descriptor).map(Self::Kem))
+            .or_else(|| sealed::SealedOp::operation(class, name, descriptor).map(Self::Sealed))
+            .or_else(|| epki::EpkiOp::operation(class, name, descriptor).map(Self::Epki))
+    }
+    pub(super) fn signatures(class: Class) -> impl Iterator<Item = (&'static str, &'static str)> {
+        Self::operation_signatures(class)
+            .chain(spi::SpiOp::operation_signatures(class))
+            .chain(kdf::KdfOp::operation_signatures(class))
+            .chain(kem::KemOp::operation_signatures(class))
+            .chain(sealed::SealedOp::operation_signatures(class))
+            .chain(epki::EpkiOp::operation_signatures(class))
+    }
+    pub(super) fn since(self) -> u16 {
+        match self {
+            Self::Kdf(_) => 25,
+            Self::Kem(_) => 21,
+            Self::Epki(op) => op.since(),
+            _ => 8,
+        }
+    }
     pub(super) fn flags(self) -> u16 {
         match self {
+            Self::Spi(op) => op.flags(),
+            Self::Kdf(op) => op.flags(),
+            Self::Kem(op) => op.flags(),
+            Self::Sealed(op) => op.flags(),
+            Self::Epki(op) => op.flags(),
             Self::Abstract(interface) => ABSTRACT | if interface { PUBLIC } else { PROTECTED },
             Self::Empty(true) | Self::Construct => PROTECTED,
-            Self::Open(_) => PUBLIC | STATIC | FINAL,
+            Self::Service(..) | Self::Open(_) | Self::Policy(_) => PUBLIC | STATIC | FINAL,
+            Self::Agreement(..) | Self::ExemptionInit(_) | Self::Allowed | Self::OutputSize | Self::Blob(_) | Self::NoExemption => PUBLIC | FINAL,
             Self::Read(_) | Self::Init(..) | Self::Generate => PUBLIC | FINAL,
             _ => PUBLIC,
         }
@@ -99,7 +177,18 @@ impl Op {
                     set_field(id, i, [LocalGet(arg)], c);
                 }
             }
+            Self::Service(owner, mode) => return services::open_service(owner, mode, id, l, c),
+            Self::NoExemption => c.push(RefNull(NULL_REF)),
+            Self::Agreement(name, desc, implicit) => return services::agreement(name, desc, implicit, id, l, c),
+            Self::ExemptionInit(_) | Self::Allowed | Self::OutputSize | Self::Blob(_) => services::exemption(self, id, l, c)?,
             Self::Open(mode) => return open(id, mode, l, c),
+            Self::Policy(spec) => return policy(spec, l, c),
+            Self::Spi(op) => return op.emit(id, l, c),
+            Self::Kdf(op) => return op.emit(id, l, c),
+            Self::Kem(op) => return op.emit(id, l, c),
+            Self::Sealed(op) => return op.emit(id, l, c),
+            Self::Epki(op) => return op.emit(id, l, c),
+
             Self::Encapsulate => {
                 nonnull(1, l, c);
                 nonnull(2, l, c);
@@ -130,7 +219,11 @@ impl Op {
                 c.extend([RefIsNull, I32Eqz, If(E)]);
                 field(id, ENGINE, 0, c);
                 c.extend((1..=rng).map(LocalGet));
-                c.extend([Call(virtual_call_from(id, SPI, "engineInit", desc, l)?), Return, End]);
+                c.extend([
+                    Call(virtual_call_from(id, SPI, "engineInit", desc, l)?),
+                    Return,
+                    End,
+                ]);
                 if desc == PARAM_INIT {
                     throw(Builtin::Crypto(InvalidParameters), l, c);
                 } else {
@@ -156,7 +249,13 @@ impl Op {
                 c.extend([RefIsNull, I32Eqz, If(E)]);
                 field(id, ENGINE, 0, c);
                 c.extend([
-                    Call(virtual_call_from(id, SPI, "engineGenerateKey", GENERATE, l)?),
+                    Call(virtual_call_from(
+                        id,
+                        SPI,
+                        "engineGenerateKey",
+                        GENERATE,
+                        l,
+                    )?),
                     Return,
                     End,
                 ]);
@@ -370,4 +469,92 @@ fn open<R: Read + Seek>(
         StructNew(generator),
     ]);
     Ok(vec![PAYLOAD; 2])
+}
+
+fn sun_provider<R: Read + Seek>(id: u32, l: &mut Linker<R>, c: &mut Code) -> Result<()> {
+    c.extend([
+        literal("SunJCE", l),
+        Call(static_call(
+            id,
+            Builtin::SecurityDomain(Security::Security),
+            "getProvider",
+            "(Ljava/lang/String;)Ljava/security/Provider;",
+            l,
+        )?),
+    ]);
+    Ok(())
+}
+
+// The runtime follows the default unlimited JCE policy. Syntax is checked
+// independently of whether a provider offers the requested transformation.
+fn policy<R: Read + Seek>(spec: bool, l: &mut Linker<R>, c: &mut Code) -> Result<Vec<ValType>> {
+    nonnull(0, l, c);
+    let find = virtual_call(Builtin::String, "indexOf", "(II)I", l)?;
+    c.extend([
+        LocalGet(0),
+        Call(virtual_call(
+            Builtin::String,
+            "trim",
+            "()Ljava/lang/String;",
+            l,
+        )?),
+        LocalTee(0),
+        Call(virtual_call(Builtin::String, "isEmpty", "()Z", l)?),
+    ]);
+    fail_if(Builtin::Crypto(NoAlgorithm), l, c);
+    c.extend([
+        LocalGet(0),
+        Call(virtual_call(
+            Builtin::String,
+            "toUpperCase",
+            "()Ljava/lang/String;",
+            l,
+        )?),
+        literal("SHA-512/", l),
+        Call(virtual_call(
+            Builtin::String,
+            "indexOf",
+            "(Ljava/lang/String;)I",
+            l,
+        )?),
+        LocalSet(1),
+        LocalGet(0),
+        I32Const(47),
+        LocalGet(1),
+        I32Const(8),
+        I32Add,
+        I32Const(0),
+        LocalGet(1),
+        I32Const(0),
+        I32GeS,
+        Select,
+        Call(find),
+        LocalTee(1),
+        I32Eqz,
+    ]);
+    fail_if(Builtin::Crypto(NoAlgorithm), l, c);
+    c.extend([
+        LocalGet(1),
+        I32Const(0),
+        I32GtS,
+        If(E),
+        LocalGet(0),
+        I32Const(47),
+        LocalGet(1),
+        I32Const(1),
+        I32Add,
+        Call(find),
+        I32Const(0),
+        I32LtS,
+    ]);
+    fail_if(Builtin::Crypto(NoAlgorithm), l, c);
+    c.extend([
+        End,
+        if spec {
+            RefNull(NULL_REF)
+        } else {
+            I32Const(i32::MAX)
+        },
+    ]);
+    Ok(vec![ValType::I32])
 }

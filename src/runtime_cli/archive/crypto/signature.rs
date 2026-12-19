@@ -1,5 +1,6 @@
 //! OpenSSL signing state for guest JCA objects.
 
+use crate::runtime_cli::MutexExt;
 pub(super) mod keys;
 
 use foreign_types::ForeignTypeRef;
@@ -530,7 +531,7 @@ pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
                 None
             };
             let Some(key) = key else { return Ok(sig::KEY) };
-            let result = state.lock().expect("signature state").initialize(key);
+            let result = state.lock_unpoisoned().initialize(key);
             Ok(result.err().unwrap_or(OK))
         },
     )?;
@@ -551,7 +552,7 @@ pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
                 return Ok(sig::PARAMETERS);
             };
             let state = state::<State, _>(&caller, &handle)?;
-            let result = state.lock().expect("signature state").set_pss(parameters);
+            let result = state.lock_unpoisoned().set_pss(parameters);
             Ok(result.err().unwrap_or(OK))
         },
     )?;
@@ -560,7 +561,7 @@ pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
         Import::SignatureState.name(),
         |caller: Caller<'_, T>, handle: Handle| {
             let state = state::<State, _>(&caller, &handle)?;
-            let direction = state.lock().expect("signature state").direction();
+            let direction = state.lock_unpoisoned().direction();
             Ok(direction)
         },
     )?;
@@ -573,7 +574,7 @@ pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
          start: i32,
          count: i32| {
             let state = state::<State, _>(&caller, &handle)?;
-            let mut state = state.lock().expect("signature state");
+            let mut state = state.lock_unpoisoned();
             let Some(input) = input else {
                 return Ok(state.update(&[start as u8]).err().unwrap_or(OK));
             };
@@ -593,7 +594,7 @@ pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
          size: i32,
          template: GuestArray| {
             let state = state::<State, _>(&caller, &handle)?;
-            let mut state = state.lock().expect("signature state");
+            let mut state = state.lock_unpoisoned();
             if direction == sig::VERIFY {
                 let Some(array) = array else {
                     return Ok((sig::FAILED, 0, None));

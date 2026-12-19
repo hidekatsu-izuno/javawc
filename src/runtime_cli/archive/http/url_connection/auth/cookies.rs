@@ -1,5 +1,6 @@
 //! Drive legacy cookie callbacks while the URLConnection lock is released.
 
+use crate::runtime_cli::MutexExt;
 use std::{future::Future, pin::pin, sync::Arc};
 
 use wasmtime::Rooted;
@@ -44,8 +45,7 @@ pub(super) fn drive<T: 'static>(
     loop {
         let open_stream = {
             let state = connection(caller, handle)?
-                .lock()
-                .expect("HTTP URL connection");
+                .lock_unpoisoned();
             if state.response.is_some() || state.receiving {
                 return Ok(Result::Challenge(None));
             }
@@ -59,16 +59,14 @@ pub(super) fn drive<T: 'static>(
             };
             if let Some(status) = status {
                 let mut state = connection(caller, handle)?
-                    .lock()
-                    .expect("HTTP URL connection");
+                    .lock_unpoisoned();
                 state.save_response(Err(status));
                 return Ok(failure.map_or(Result::Challenge(None), Result::Failure));
             }
         }
         let work = {
             let mut state = connection(caller, handle)?
-                .lock()
-                .expect("HTTP URL connection");
+                .lock_unpoisoned();
             match state.receive_plan() {
                 Ok(plan) => {
                     state.receiving = true;
@@ -110,8 +108,7 @@ pub(super) fn drive<T: 'static>(
             };
             {
                 let mut state = connection(caller, handle)?
-                    .lock()
-                    .expect("HTTP URL connection");
+                    .lock_unpoisoned();
                 if !state.receiving {
                     return Ok(Result::Challenge(None));
                 }
@@ -131,8 +128,7 @@ pub(super) fn drive<T: 'static>(
             }
         }
         let mut state = connection(caller, handle)?
-            .lock()
-            .expect("HTTP URL connection");
+            .lock_unpoisoned();
         let pending = step(&mut state, cache, true);
         if pending.is_some() || state.response.is_some() {
             return Ok(Result::Challenge(pending));

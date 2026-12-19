@@ -325,5 +325,6 @@ pub(super) fn methods(class: super::Class) -> &'static [(&'static str, &'static 
                 "(Ljava/lang/invoke/TypeDescriptor$OfField;)Ljava/lang/classfile/TypeKind;",
             ),
         ],
+        other => super::options::methods(other),
     }
 }

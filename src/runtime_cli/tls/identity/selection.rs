@@ -1,5 +1,6 @@
 //! Pause OpenSSL while a Java X.509 key manager chooses local credentials.
 
+use crate::runtime_cli::MutexExt;
 use std::sync::{Arc, LazyLock, Mutex};
 
 use openssl::{
@@ -55,7 +56,7 @@ pub(super) fn select(ssl: &mut SslRef) -> Result<i32, ErrorStack> {
         // This transport has no Java callback dispatcher.
         return Ok(0);
     };
-    let mut selection = selection.lock().expect("TLS key selection");
+    let mut selection = selection.lock_unpoisoned();
     match &*selection {
         State::New => {
             let request = Request::read(ssl)?;
@@ -115,7 +116,7 @@ impl Request {
 
 pub(in crate::runtime_cli) fn claim(ssl: &SslRef) -> Option<(Task, Request)> {
     let state = state(ssl)?;
-    let mut selection = state.lock().expect("TLS key selection");
+    let mut selection = state.lock_unpoisoned();
     if !matches!(*selection, State::Pending(_)) {
         return None;
     }
@@ -134,7 +135,7 @@ pub(in crate::runtime_cli) fn claim(ssl: &SslRef) -> Option<(Task, Request)> {
 pub(in crate::runtime_cli) fn waiting(ssl: &SslRef) -> bool {
     state(ssl).is_some_and(|state| {
         matches!(
-            *state.lock().expect("TLS key selection"),
+            *state.lock_unpoisoned(),
             State::Pending(_) | State::Issued
         )
     })
@@ -143,7 +144,7 @@ pub(in crate::runtime_cli) fn waiting(ssl: &SslRef) -> bool {
 pub(in crate::runtime_cli) fn ready(ssl: &SslRef) -> bool {
     state(ssl).is_some_and(|state| {
         matches!(
-            *state.lock().expect("TLS key selection"),
+            *state.lock_unpoisoned(),
             State::Selected(_) | State::Failed
         )
     })
@@ -178,7 +179,7 @@ impl Task {
     }
 
     fn finish(&self, outcome: State) {
-        let mut state = self.state.lock().expect("TLS key selection");
+        let mut state = self.state.lock_unpoisoned();
         if matches!(*state, State::Issued) {
             *state = outcome;
         }

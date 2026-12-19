@@ -9,7 +9,7 @@ use std::{
 };
 use wasmtime::{EqRef, Func, OwnedRooted, RootScope, Rooted, StructRef, TypedFunc, error::Context};
 
-type Guest = Option<Rooted<EqRef>>;
+use crate::runtime_cli::archive::GuestRef as Guest;
 type Event = TypedFunc<(Guest, i32, i32), Guest>;
 const REJECT: i32 = 2;
 const SKIP: i32 = 3;

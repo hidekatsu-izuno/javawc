@@ -1,6 +1,6 @@
 use javawc::wasm::archive_runtime::{self as abi, Import};
 use wasmtime::{
-    ArrayRef, ArrayRefPre, Caller, Linker, Result, Rooted, StructRef, Val, error::Context,
+    ArrayRef, ArrayRefPre, Caller, Linker, Result, Rooted, Val, error::Context,
 };
 
 use super::{
@@ -23,7 +23,7 @@ mod week;
 
 type Characters = Vec<u16>;
 type Array = Rooted<ArrayRef>;
-type Object = Rooted<StructRef>;
+use crate::runtime_cli::archive::Object;
 
 const UNDERSCORE: u16 = b'_' as u16;
 

@@ -1,3 +1,4 @@
+use crate::runtime_cli::MutexExt;
 use crate::runtime_cli::archive::object::{Payload as _, PayloadType as _};
 
 use std::collections::BTreeMap;
@@ -123,7 +124,7 @@ pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
         |mut caller: Caller<'_, T>, store: Handle, alias: GuestArray| {
             let alias = string(&mut caller, &alias)?;
             let store = state::<KeyStore, _>(&caller, &store)?;
-            let store = store.lock().expect("keystore");
+            let store = store.lock_unpoisoned();
             let entry = store.lookup(&alias, |_| true);
             Ok(match entry.map(|entry| &entry.contents) {
                 Some(EntryContents::Private { .. }) => jca::STORE_PRIVATE_KEY,
@@ -142,7 +143,7 @@ pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
             let alias = string(&mut caller, &alias)?;
             let password = password_units(&mut caller, password_array)?;
             let store = state::<KeyStore, _>(&caller, &store)?;
-            let store = store.lock().expect("keystore");
+            let store = store.lock_unpoisoned();
             let entry = store.lookup(&alias, |entry| {
                 matches!(&entry.contents, EntryContents::Private { .. })
             });
@@ -166,7 +167,7 @@ pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
             let mut keys = BTreeMap::new();
             if let Some(store) = store {
                 let store = state::<KeyStore, _>(&caller, &store)?;
-                let store = store.lock().expect("keystore");
+                let store = store.lock_unpoisoned();
                 if store.size().is_none() {
                     return Ok((jca::UNINITIALIZED, None));
                 }
@@ -225,7 +226,7 @@ pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
                     .map(|entry| entry.certificates.clone())
             } else {
                 let store = state::<KeyStore, _>(&caller, &handle)?;
-                let store = store.lock().expect("keystore");
+                let store = store.lock_unpoisoned();
                 match store.lookup(&alias, |entry| {
                     matches!(&entry.contents, EntryContents::Private { .. })
                 }) {

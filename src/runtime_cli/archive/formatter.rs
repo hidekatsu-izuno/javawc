@@ -15,7 +15,7 @@ use super::{
 };
 use abi::pattern::{self, Failure, Flags, Part, Spec};
 
-type Handle = Rooted<ExternRef>;
+use crate::runtime_cli::archive::Handle;
 type Error = (Option<GuestArray>, Option<GuestArray>, i32, i32);
 
 pub(super) fn link<T: 'static>(

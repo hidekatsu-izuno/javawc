@@ -33,14 +33,9 @@ const CASES: [&[u8]; 5] = [
 ];
 
 pub(super) fn release_index(release: i32) -> Result<usize> {
-    Ok(match release {
-        8 => 0,
-        11 => 1,
-        17 => 2,
-        21 => 3,
-        25 => 4,
-        _ => bail!("case mapping for unsupported Java release {release}"),
-    })
+    javawc::java::JavaVersion::from_release_i32(release)
+        .map(javawc::java::JavaVersion::index)
+        .ok_or_else(|| wasmtime::format_err!("case mapping for unsupported Java release {release}"))
 }
 
 const fn u32_at(record: &[u8], offset: usize) -> u32 {

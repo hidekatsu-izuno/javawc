@@ -4,11 +4,11 @@ use super::adaptation::{GET_KEY, SET_KEY, SET_ONE};
 use super::*;
 use crate::wasm::bytecode::{
     collections,
-    documents::{Class as D, nonnull},
+    documents::{Class as D, nonnull, virtual_call_from},
     instant::static_call,
 };
 
-type Code = Vec<W<'static>>;
+use crate::wasm::bytecode::Code;
 const EMPTY: BlockType = BlockType::Empty;
 const READER: &str = "()Lorg/xml/sax/XMLReader;";
 const HOOK: &str = "(Lorg/xml/sax/XMLReader;Lorg/xml/sax/InputSource;)Ljava/lang/Object;";
@@ -237,8 +237,8 @@ fn unmarshal<R: Read + Seek>(
     c: &mut Code,
 ) -> Result<Vec<ValType>> {
     let input = Builtin::Document(D::InputSource);
-    let reader = virtual_call(BASE, "getXMLReader", READER, l)?;
-    let hook = virtual_call(BASE, "unmarshal", HOOK, l)?;
+    let reader = virtual_call_from(class, BASE, "getXMLReader", READER, l)?;
+    let hook = virtual_call_from(class, BASE, "unmarshal", HOOK, l)?;
     match desc {
         INPUT => c.extend([
             W::LocalGet(0),

@@ -8,7 +8,7 @@ use super::{
     documents::{self, cast, field, nonnull, throw, virtual_call},
     exceptions::{self, Builtin, PAYLOAD},
     instant::static_call,
-    link::{Linker, NULL_REF},
+    link::Linker,
     printservice,
 };
 use crate::java::classfile::{ABSTRACT, FINAL, INTERFACE, MethodRef, PUBLIC, STATIC};
@@ -18,12 +18,11 @@ use anyhow::Result;
 pub(super) use api::method_exceptions;
 use std::io::{Read, Seek};
 use wasm_encoder::{BlockType, Instruction as W, ValType};
-type Code = Vec<W<'static>>;
+use crate::wasm::bytecode::{Code, NIL};
 const R: ValType = PAYLOAD;
 const I: ValType = ValType::I32;
 const F: ValType = ValType::F64;
 const E: BlockType = BlockType::Empty;
-const NIL: W<'static> = W::RefNull(NULL_REF);
 const PRINT: &str = "(Ljava/awt/Graphics;Ljava/awt/print/PageFormat;I)I";
 const CLONE: &str = "()Ljava/lang/Object;";
 const DEFAULT_PAGE: &str = "()Ljava/awt/print/PageFormat;";

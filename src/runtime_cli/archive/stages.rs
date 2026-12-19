@@ -27,7 +27,7 @@ use super::{
     http::{asynchronous, cookies, handshake, response, upload, websocket},
 };
 
-type Object = Rooted<StructRef>;
+use crate::runtime_cli::archive::Object;
 type Ref = Option<Rooted<EqRef>>;
 type Access<T> = fn(&mut T) -> &mut Runtime;
 

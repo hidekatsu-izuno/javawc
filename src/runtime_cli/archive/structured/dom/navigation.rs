@@ -1,4 +1,5 @@
 //! Tree navigation over live DOM nodes. Namespace bindings are resolved after mutations.
+use crate::runtime_cli::MutexExt;
 use super::*;
 
 impl Tree {
@@ -244,7 +245,7 @@ impl Xml {
             let r = Arc::as_ptr(&right.tree);
             // Lock separate document arenas in address order, then recheck adoption.
             if l == r {
-                let tree = left.tree.lock().expect("DOM tree");
+                let tree = left.tree.lock_unpoisoned();
                 if !self.at_location(&left, &tree) || !other.at_location(&right, &tree) {
                     continue;
                 }
@@ -262,8 +263,8 @@ impl Xml {
             } else {
                 (&right, &left)
             };
-            let first_tree = first.tree.lock().expect("DOM tree");
-            let second_tree = second.tree.lock().expect("DOM tree");
+            let first_tree = first.tree.lock_unpoisoned();
+            let second_tree = second.tree.lock_unpoisoned();
             let (a, b) = if l < r {
                 (&first_tree, &second_tree)
             } else {

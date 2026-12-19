@@ -27,9 +27,7 @@ pub(super) fn read<T>(
     };
     let native_key = anchor.payload_field(&mut *caller, 1)?;
     if let Some(key) = native_key.externref().flatten() {
-        if let Some(key) = key
-            .data(&*caller)?
-            .and_then(|value| value.downcast_ref::<PKey<Public>>())
+        if let Some(key) = crate::runtime_cli::archive::host_ref_opt::<PKey<Public>, _>(&*caller, &key)?
         {
             return Ok(Some(Anchor::NameKey(name, key.clone())));
         }

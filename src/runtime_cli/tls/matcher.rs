@@ -1,5 +1,6 @@
 //! Suspend OpenSSL's ClientHello processing while the Java server checks SNI.
 
+use crate::runtime_cli::MutexExt;
 use std::{
     ptr, slice,
     sync::{Arc, Mutex},
@@ -89,7 +90,7 @@ fn inspect(
         return Ok(ClientHelloResponse::SUCCESS);
     };
     let fingerprint = sha256(extension);
-    let mut current = gate.0.lock().expect("SNI decision");
+    let mut current = gate.0.lock_unpoisoned();
     if let Some(hello) = current
         .as_mut()
         .filter(|hello| hello.extension == fingerprint)
@@ -154,8 +155,7 @@ pub(super) fn extension(ssl: &SslRef, kind: u32) -> Option<&[u8]> {
 pub(in crate::runtime_cli) fn waiting(ssl: &SslRef) -> bool {
     gate(ssl).is_some_and(|gate| {
         gate.0
-            .lock()
-            .expect("SNI decision")
+            .lock_unpoisoned()
             .as_ref()
             .is_some_and(|hello| matches!(hello.decision, Decision::Pending | Decision::Issued))
     }) || alpn::waiting(ssl)
@@ -164,8 +164,7 @@ pub(in crate::runtime_cli) fn waiting(ssl: &SslRef) -> bool {
 pub(in crate::runtime_cli) fn ready(ssl: &SslRef) -> bool {
     gate(ssl).is_some_and(|gate| {
         gate.0
-            .lock()
-            .expect("SNI decision")
+            .lock_unpoisoned()
             .as_ref()
             .is_some_and(|hello| matches!(hello.decision, Decision::Complete { resume: true, .. }))
     }) || alpn::ready(ssl)
@@ -173,7 +172,7 @@ pub(in crate::runtime_cli) fn ready(ssl: &SslRef) -> bool {
 
 pub(in crate::runtime_cli) fn claim(ssl: &SslRef) -> Option<(SniTask, Vec<ServerName>)> {
     let gate = gate(ssl)?;
-    let mut current = gate.0.lock().expect("SNI decision");
+    let mut current = gate.0.lock_unpoisoned();
     let hello = current
         .as_mut()
         .filter(|hello| matches!(hello.decision, Decision::Pending))?;
@@ -189,7 +188,7 @@ pub(in crate::runtime_cli) fn claim(ssl: &SslRef) -> Option<(SniTask, Vec<Server
 
 impl SniTask {
     pub(in crate::runtime_cli) fn complete(&self, outcome: Outcome) {
-        let mut current = self.gate.0.lock().expect("SNI decision");
+        let mut current = self.gate.0.lock_unpoisoned();
         if let Some(hello) = current.as_mut()
             && hello.extension == self.extension
             && matches!(hello.decision, Decision::Issued)

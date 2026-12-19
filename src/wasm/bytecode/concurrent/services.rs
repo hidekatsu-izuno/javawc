@@ -20,7 +20,7 @@ const POLL: &str = "(JLjava/util/concurrent/TimeUnit;)Ljava/util/concurrent/Futu
 const SUBMIT: &str = "(Ljava/util/concurrent/Callable;)Ljava/util/concurrent/Future;";
 const RUN: &str = "(Ljava/lang/Runnable;Ljava/lang/Object;)Ljava/util/concurrent/Future;";
 const E: BlockType = BlockType::Empty;
-type Code = Vec<W<'static>>;
+use crate::wasm::bytecode::Code;
 
 #[derive(Clone, Copy)]
 pub(super) enum Method {

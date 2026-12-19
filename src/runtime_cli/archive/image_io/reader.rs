@@ -281,7 +281,11 @@ pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
             name,
             move |mut c: Caller<'_, T>, input: Rooted<ExternRef>, name: GuestArray| -> Result<_> {
                 let bytes = super::super::structured::take_bytes(&c, &input)?;
-                let Some(src) = Source::open(bytes, &string(&mut c, &name)?, java8) else {
+                let name = string(&mut c, &name)?;
+                if name == "bmp" && bmp::profile_eof(&bytes) {
+                    return Ok((None, bmp::PROFILE_EOF, 0));
+                }
+                let Some(src) = Source::open(bytes, &name, java8) else {
                     return Ok((None, 0, 0));
                 };
                 let (w, h) = (src.width, src.height);

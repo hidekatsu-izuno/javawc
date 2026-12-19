@@ -434,6 +434,7 @@ pub(in crate::wasm::bytecode) fn platform_annotations(
                 RestHttpMethod | RestNameBinding => {
                     return Some(vec![target(&["ANNOTATION_TYPE"]), runtime, documented]);
                 }
+                RestLazy => return Some(vec![target(&["TYPE"]), runtime, documented]),
                 RestSuspended => return Some(vec![target(&["PARAMETER"]), runtime, documented]),
                 Provider => return None,
                 OnOpen | OnClose | OnError | OnMessage => {

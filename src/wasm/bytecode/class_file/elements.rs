@@ -482,6 +482,7 @@ pub(super) fn mapper<R: Read + Seek>(
                     linker,
                 )?),
                 W::I32Const(1),
+                W::I32Const(4),
                 W::StructNew(linker.builtin_instance(StandardMapper.builtin())),
             ]);
             Ok(())

@@ -1,0 +1,120 @@
+//! Default methods that delegate to the application's REST contracts.
+use super::*;
+use crate::wasm::bytecode::{
+    boxing::Primitive,
+    concat::word,
+    documents::{nonnull, virtual_call},
+};
+use W::{Call, I32Eqz, LocalGet, RefIsNull};
+
+const CONFIG: &str = "jakarta/ws/rs/SeBootstrap$Configuration";
+const BUILDER: &str = "jakarta/ws/rs/SeBootstrap$Configuration$Builder";
+const GET: &str = "(Ljava/lang/String;)Ljava/lang/Object;";
+
+pub(super) fn emit<R: Read + Seek>(
+    owner: &str,
+    name: &str,
+    desc: &str,
+    _id: u32,
+    l: &mut Linker<R>,
+    c: &mut Vec<W<'static>>,
+) -> Result<Vec<ValType>> {
+    let receiver = builtin(owner);
+    c.push(LocalGet(0));
+    match (owner, name) {
+        ("jakarta/ws/rs/core/Configuration" | CONFIG, "hasProperty") => {
+            let getter = if owner == CONFIG {
+                "property"
+            } else {
+                "getProperty"
+            };
+            c.extend([
+                LocalGet(1),
+                Call(virtual_call(receiver, getter, GET, l)?),
+                RefIsNull,
+                I32Eqz,
+            ]);
+        }
+        // External configuration objects are provider-specific. The default
+        // implementation leaves the builder unchanged.
+        (BUILDER, "from") => {}
+        (CONFIG | BUILDER, _) => {
+            let key = match name {
+                "protocol" => "jakarta.ws.rs.SeBootstrap.Protocol",
+                "host" => "jakarta.ws.rs.SeBootstrap.Host",
+                "port" => "jakarta.ws.rs.SeBootstrap.Port",
+                "rootPath" => "jakarta.ws.rs.SeBootstrap.RootPath",
+                "sslContext" => "jakarta.ws.rs.SeBootstrap.SSLContext",
+                "sslClientAuthentication" => "jakarta.ws.rs.SeBootstrap.SSLClientAuthentication",
+                _ => anyhow::bail!("unsupported REST configuration method {owner}.{name}{desc}"),
+            };
+            c.push(Call(word(key, l)));
+            if owner == BUILDER {
+                c.extend([LocalGet(1), Call(virtual_call(receiver, "property",
+                    "(Ljava/lang/String;Ljava/lang/Object;)Ljakarta/ws/rs/SeBootstrap$Configuration$Builder;", l)?)]);
+            } else {
+                c.push(Call(virtual_call(receiver, "property", GET, l)?));
+                let target = match name {
+                    "port" => "java/lang/Integer",
+                    "sslContext" => "javax/net/ssl/SSLContext",
+                    "sslClientAuthentication" => {
+                        "jakarta/ws/rs/SeBootstrap$Configuration$SSLClientAuthentication"
+                    }
+                    _ => "java/lang/String",
+                };
+                let ty = l.classes.load(target)?;
+                l.checked_cast(ty, 1, c);
+                if name == "port" {
+                    nonnull(1, l, c);
+                    c.push(Call(virtual_call(
+                        Builtin::Wrapper(Primitive::Int),
+                        "intValue",
+                        "()I",
+                        l,
+                    )?));
+                }
+                return Ok(vec![PAYLOAD]);
+            }
+        }
+        ("jakarta/ws/rs/core/HttpHeaders", "containsHeaderString") => {
+            c.extend([
+                LocalGet(1),
+                Call(word(",", l)),
+                LocalGet(2),
+                Call(virtual_call(
+                    receiver,
+                    name,
+                    "(Ljava/lang/String;Ljava/lang/String;Ljava/util/function/Predicate;)Z",
+                    l,
+                )?),
+            ]);
+        }
+        ("jakarta/ws/rs/core/EntityPart$Builder", "content") => {
+            if desc.starts_with("(Ljava/lang/String;Ljava/io/InputStream;)") {
+                c.extend([
+                    LocalGet(1),
+                    Call(virtual_call(
+                        receiver,
+                        "fileName",
+                        "(Ljava/lang/String;)Ljakarta/ws/rs/core/EntityPart$Builder;",
+                        l,
+                    )?),
+                    LocalGet(2),
+                    Call(virtual_call(
+                        receiver,
+                        "content",
+                        "(Ljava/io/InputStream;)Ljakarta/ws/rs/core/EntityPart$Builder;",
+                        l,
+                    )?),
+                ]);
+            } else {
+                nonnull(1, l, c);
+                c.extend([LocalGet(1),LocalGet(1),
+                    Call(virtual_call(Builtin::Object,"getClass","()Ljava/lang/Class;",l)?),
+                    Call(virtual_call(receiver,"content","(Ljava/lang/Object;Ljava/lang/Class;)Ljakarta/ws/rs/core/EntityPart$Builder;",l)?)]);
+            }
+        }
+        _ => anyhow::bail!("unsupported REST default method {owner}.{name}{desc}"),
+    }
+    Ok(vec![])
+}

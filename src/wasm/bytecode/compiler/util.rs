@@ -6,7 +6,7 @@ use super::super::{
 use super::*;
 use Builtin::{Collections as C, Compiler as Api};
 use wasm_encoder::HeapType;
-const NIL: W<'static> = W::RefNull(NULL_REF);
+use crate::wasm::bytecode::NIL;
 #[derive(Clone, Copy)]
 pub(in crate::wasm::bytecode) enum Method {
     Abstract(bool),

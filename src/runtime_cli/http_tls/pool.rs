@@ -1,5 +1,6 @@
 //! Connections shared by requests from the same Java HTTP client.
 
+use crate::runtime_cli::MutexExt;
 use std::{
     collections::HashMap,
     sync::{Arc, Mutex},
@@ -23,7 +24,7 @@ pub(in crate::runtime_cli) struct Pool {
 impl Pool {
     pub(super) fn slot(&self, authority: &Authority, push: bool) -> Slot {
         let key = (authority.clone(), push);
-        let mut origins = self.origins.lock().expect("HTTP/2 origins");
+        let mut origins = self.origins.lock_unpoisoned();
         if let Some(slot) = origins.get(&key) {
             return Arc::clone(slot);
         }
@@ -41,7 +42,7 @@ impl Pool {
     }
 
     pub(in crate::runtime_cli) fn clear(&self) {
-        self.origins.lock().expect("HTTP/2 origins").clear();
+        self.origins.lock_unpoisoned().clear();
     }
 }
 

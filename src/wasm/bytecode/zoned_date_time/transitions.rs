@@ -1,7 +1,10 @@
 //! Java zone-offset transitions and lookups around a wall time or instant.
 
 use super::*;
+mod custom;
+mod history;
 use crate::wasm::bytecode::{boxing::Primitive, documents::nonnull, http};
+pub(super) use custom::custom_offset;
 
 const TRANSITION: Builtin = Builtin::ZonedDateTime(ZoneOffsetTransition);
 const OFFSET_CLASS: Builtin = Builtin::ZonedDateTime(ZoneOffset);
@@ -17,6 +20,7 @@ pub(super) const FIELDS: &[ValType] = &[ValType::I64, PAYLOAD, PAYLOAD, PAYLOAD]
 #[derive(Clone, Copy)]
 pub(in crate::wasm::bytecode) enum Method {
     Lookup(i32),
+    History(bool),
     Of,
     Read(u32),
     Instant,
@@ -33,6 +37,7 @@ pub(in crate::wasm::bytecode) enum Method {
 impl Method {
     runtime_methods! {
         [pub(super) fn] class, name, descriptor => Self;
+        (ZoneRules, "getTransitions" | "getTransitionRules", "()Ljava/util/List;") => Self::History(name=="getTransitionRules"),
         (ZoneRules, "getTransition", "(Ljava/time/LocalDateTime;)Ljava/time/zone/ZoneOffsetTransition;") => Self::Lookup(abi::TRANSITION_LOCAL),
         (ZoneRules, "nextTransition" | "previousTransition", "(Ljava/time/Instant;)Ljava/time/zone/ZoneOffsetTransition;") =>
             Self::Lookup(if name == "nextTransition" { abi::TRANSITION_NEXT } else { abi::TRANSITION_PREVIOUS }),
@@ -70,6 +75,7 @@ impl Method {
     ) -> Result<Vec<ValType>> {
         let offset = linker.classes.load_builtin(OFFSET_CLASS);
         match self {
+            Self::History(last) => return history::emit(class, last, linker, code),
             Self::Lookup(mode) => return lookup(class, mode, linker, code),
             Self::Of => return of(offset, linker, code),
             Self::Read(slot) => field(class, slot, 0, code),
@@ -111,7 +117,8 @@ impl Method {
                 emit_span(class, offset, code);
                 code.extend([
                     W::I64Const(0),
-                    W::I64LtS,
+                    // Equal offsets are possible through a recurring rule.
+                    W::I64LeS,
                     W::LocalGet(1),
                     W::RefIsNull,
                     W::I32Eqz,
@@ -222,6 +229,10 @@ fn lookup<R: Read + Seek>(
     const AFTER_SECONDS: u32 = 4;
     const BEFORE_OFFSET: u32 = 5;
 
+    field(class, 3, 0, code);
+    code.extend([W::RefIsNull, W::I32Eqz, W::If(BlockType::Empty)]);
+    let extra = custom::lookup(class, mode, false, linker, code)?;
+    code.push(W::End);
     code.extend([W::LocalGet(ARGUMENT), W::RefIsNull, W::If(BlockType::Empty)]);
     field(class, rules::RULE_ZONE, 0, code);
     rules::zone_text(linker, code)?;
@@ -277,7 +288,9 @@ fn lookup<R: Read + Seek>(
     ]);
     new_offset(AFTER_SECONDS, linker, code)?;
     code.push(W::StructNew(linker.builtin_instance(TRANSITION)));
-    Ok(vec![ValType::I64, ValType::I32, ValType::I32, PAYLOAD])
+    let mut locals = vec![ValType::I64, ValType::I32, ValType::I32, PAYLOAD];
+    locals.extend(extra);
+    Ok(locals)
 }
 
 fn emit_span(class: u32, offset: u32, code: &mut Vec<W<'static>>) {

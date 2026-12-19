@@ -20,7 +20,7 @@ use anyhow::Result;
 pub(super) use api::{CODES, Class};
 use std::io::{Read, Seek};
 use wasm_encoder::{BlockType, HeapType, Instruction as W, ValType};
-type Code = Vec<W<'static>>;
+use crate::wasm::bytecode::Code;
 const E: BlockType = BlockType::Empty;
 
 impl Class {

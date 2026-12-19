@@ -14,10 +14,7 @@ pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
         MODULE,
         Import::DecimalPattern.name(),
         |mut caller: Caller<'_, T>, reference: Handle, template: GuestArray| {
-            let pattern = reference
-                .data(&caller)?
-                .and_then(|data| data.downcast_ref::<Decimal>())
-                .context("invalid DecimalFormat handle")?
+            let pattern = crate::runtime_cli::archive::host_ref::<Decimal, _>(&caller, &reference, "invalid DecimalFormat handle")?
                 .pattern();
             char_array(&mut caller, &template, pattern.encode_utf16())
         },
@@ -90,10 +87,7 @@ pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
                 );
                 ExternRef::new(&mut caller, base)?
             };
-            let decimal = reference
-                .data(&caller)?
-                .and_then(|state| state.downcast_ref::<Decimal>())
-                .context("invalid DecimalFormat handle")?;
+            let decimal = crate::runtime_cli::archive::host_ref::<Decimal, _>(&caller, &reference, "invalid DecimalFormat handle")?;
             let old = decimal.setting(key).context("invalid decimal setting")?;
             if set == 0 || old == value {
                 return Ok((reference, old));
@@ -156,10 +150,7 @@ pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
          coefficient: Handle,
          scale: i32| {
             let symbols = decimal_symbols::format_symbols(&caller, &symbols)?;
-            let decimal = reference
-                .data(&caller)?
-                .and_then(|state| state.downcast_ref::<Decimal>())
-                .context("invalid DecimalFormat handle")?;
+            let decimal = crate::runtime_cli::archive::host_ref::<Decimal, _>(&caller, &reference, "invalid DecimalFormat handle")?;
             let value = super::super::big_integer::value(&caller, &coefficient)?;
             let digits = super::super::big_integer::render(value, 10)
                 .context("decimal coefficient conversion failed")?;
@@ -177,10 +168,7 @@ pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
                   bits: i64,
                   fractional: i32| {
         let symbols = decimal_symbols::format_symbols(&caller, &symbols)?;
-        let decimal = reference
-            .data(&caller)?
-            .and_then(|state| state.downcast_ref::<Decimal>())
-            .context("invalid DecimalFormat handle")?;
+        let decimal = crate::runtime_cli::archive::host_ref::<Decimal, _>(&caller, &reference, "invalid DecimalFormat handle")?;
         let number = if fractional != 0 {
             Number::Float(f64::from_bits(bits as u64))
         } else {
@@ -219,10 +207,7 @@ pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
          -> Result<(i64, i32, i32, Option<Handle>)> {
             let source = units(&mut caller, &input)?;
             let symbols = decimal_symbols::format_symbols(&caller, &symbols)?;
-            let decimal = reference
-                .data(&caller)?
-                .and_then(|state| state.downcast_ref::<Decimal>())
-                .context("invalid DecimalFormat handle")?;
+            let decimal = crate::runtime_cli::archive::host_ref::<Decimal, _>(&caller, &reference, "invalid DecimalFormat handle")?;
             let parsed = source
                 .get(start as usize..)
                 .and_then(|tail| decimal.parse(&symbols, tail, integer != 0, exact != 0));
@@ -266,10 +251,7 @@ fn render_fields<T>(
     runs: Option<Handle>,
 ) -> Result<(Option<GuestArray>, i32, i32)> {
     let symbols = decimal_symbols::format_symbols(&caller, &symbols)?;
-    let decimal = reference
-        .data(&caller)?
-        .and_then(|state| state.downcast_ref::<Decimal>())
-        .context("invalid DecimalFormat handle")?;
+    let decimal = crate::runtime_cli::archive::host_ref::<Decimal, _>(&caller, &reference, "invalid DecimalFormat handle")?;
     let mut pos = if runs.is_some() {
         Position::all()
     } else {

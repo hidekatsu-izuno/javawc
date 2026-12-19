@@ -1,5 +1,6 @@
 //! Immutable Java HTTP header lookups and value semantics.
 
+use crate::runtime_cli::MutexExt;
 use std::borrow::Cow;
 use std::sync::Mutex;
 
@@ -223,8 +224,7 @@ fn link_factory<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
                 })
                 .collect::<Result<Vec<_>>>()?;
             let valid = state_ref(&caller, &state)?
-                .lock()
-                .expect("HTTP headers builder")
+                .lock_unpoisoned()
                 .add(name, values);
             Ok(i32::from(valid))
         },
@@ -238,8 +238,7 @@ fn link_factory<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
          chars: GuestArray| {
             let headers = std::mem::take(
                 &mut state_ref(&caller, &state)?
-                    .lock()
-                    .expect("HTTP headers builder")
+                    .lock_unpoisoned()
                     .accepted,
             );
             let mut entries = Vec::new();

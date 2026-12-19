@@ -3,9 +3,9 @@ use super::*;
 use javawc::wasm::archive_runtime::bidi as op;
 use std::fmt::Write;
 use unicode_bidi::{BidiClass::*, Level, bidi_class, utf16::ParagraphBidiInfo};
-use wasmtime::{ExternRef, Rooted, error::Context};
+use wasmtime::ExternRef;
 
-type Handle = Rooted<ExternRef>;
+use crate::runtime_cli::archive::Handle;
 
 struct Layout {
     text: Vec<u16>,
@@ -163,10 +163,7 @@ impl Layout {
     }
 }
 fn layout<'a, T>(caller: &'a Caller<'_, T>, handle: &'a Handle) -> Result<&'a Layout> {
-    handle
-        .data(caller)?
-        .and_then(|v| v.downcast_ref())
-        .context("invalid Bidi handle")
+    crate::runtime_cli::archive::host_ref(caller, &handle, "invalid Bidi handle")
 }
 pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
     linker.func_wrap(

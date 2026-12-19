@@ -21,7 +21,7 @@ struct Entry {
     target: Target,
 }
 
-type Reference = Option<Rooted<EqRef>>;
+use crate::runtime_cli::archive::GuestRef as Reference;
 
 #[derive(Clone)]
 enum Target {

@@ -5,6 +5,16 @@ mod literal;
 mod servlet_api;
 mod validation;
 
+pub(in crate::wasm::bytecode) fn read_compiler_table(name: &str) -> String {
+    const ARCHIVE: &[u8] = include_bytes!("../../runtime_data/compiler-tables.zip");
+    let mut zip = zip::ZipArchive::new(std::io::Cursor::new(ARCHIVE))
+        .expect("embedded compiler tables archive");
+    let mut file = zip.by_name(name).expect("embedded compiler table entry");
+    let mut text = String::with_capacity(file.size() as usize);
+    std::io::Read::read_to_string(&mut file, &mut text).expect("reading embedded compiler table");
+    text
+}
+
 use std::collections::BTreeMap;
 
 use crate::java::classfile::{
@@ -85,6 +95,7 @@ pub(crate) struct PlatformField {
 pub(super) use literal::Field as LiteralField;
 
 pub(crate) fn platform_class_signature(owner: &str, release: u16) -> Option<&'static str> {
+    if let Some(class) = super::rest::lookup(owner) { return class.signature(); }
     if let Some(sig) = super::jaxb::signatures::class(owner) { return Some(sig); }
     if owner.starts_with("jakarta/enterprise/") && let Some(sig)=super::cdiliteral::class_signature(owner){return Some(sig);}
     if let Some(signature) = generic_signatures::lookup(owner, "-", "-", release) {
@@ -179,6 +190,7 @@ pub(crate) fn platform_method_signature(
     descriptor: &str,
     release: u16,
 ) -> Option<&'static str> {
+    if let Some(class) = super::rest::lookup(owner) { return class.find(name, descriptor)?.signature(); }
     if let Some(sig) = super::jaxb::signatures::method(owner, name, descriptor) { return Some(sig); }
     if let Some(owner) = owner.strip_prefix("jakarta/validation/")
         && let Some(signature) = validation::method(owner, name, descriptor)
@@ -1143,6 +1155,57 @@ pub(crate) fn platform_method_signature(
                 Some("()Ljava/lang/ref/Reference<+TT;>;")
             };
         }
+        ("javax/xml/crypto/dsig/keyinfo/KeyInfo", "getContent", _) |
+        ("javax/xml/crypto/dsig/keyinfo/PGPData", "getExternalElements", _) =>
+            return Some("()Ljava/util/List<Ljavax/xml/crypto/XMLStructure;>;"),
+        ("javax/xml/crypto/dsig/keyinfo/X509Data", "getContent", _) => return Some("()Ljava/util/List<*>;"),
+        ("javax/xml/crypto/dsig/keyinfo/RetrievalMethod", "getTransforms", _) =>
+            return Some("()Ljava/util/List<Ljavax/xml/crypto/dsig/Transform;>;"),
+        ("javax/xml/crypto/dsig/keyinfo/KeyInfoFactory", "newKeyInfo", d) =>
+            return Some(if d.contains("Ljava/lang/String;") {
+                "(Ljava/util/List<+Ljavax/xml/crypto/XMLStructure;>;Ljava/lang/String;)Ljavax/xml/crypto/dsig/keyinfo/KeyInfo;"
+            } else {
+                "(Ljava/util/List<+Ljavax/xml/crypto/XMLStructure;>;)Ljavax/xml/crypto/dsig/keyinfo/KeyInfo;"
+            }),
+        ("javax/xml/crypto/dsig/keyinfo/KeyInfoFactory", "newX509Data", _) =>
+            return Some("(Ljava/util/List<*>;)Ljavax/xml/crypto/dsig/keyinfo/X509Data;"),
+        ("javax/xml/crypto/dsig/keyinfo/KeyInfoFactory", "newPGPData", d) if d.contains("Ljava/util/List;") =>
+            return Some(if d.starts_with("([B[B") {
+                "([B[BLjava/util/List<+Ljavax/xml/crypto/XMLStructure;>;)Ljavax/xml/crypto/dsig/keyinfo/PGPData;"
+            } else {
+                "([BLjava/util/List<+Ljavax/xml/crypto/XMLStructure;>;)Ljavax/xml/crypto/dsig/keyinfo/PGPData;"
+            }),
+        ("javax/xml/crypto/dsig/keyinfo/KeyInfoFactory", "newRetrievalMethod", d) if d.contains("Ljava/util/List;") =>
+            return Some("(Ljava/lang/String;Ljava/lang/String;Ljava/util/List<+Ljavax/xml/crypto/dsig/Transform;>;)Ljavax/xml/crypto/dsig/keyinfo/RetrievalMethod;"),
+        ("javax/xml/crypto/dsig/spec/ExcC14NParameterSpec", "<init>", "(Ljava/util/List;)V") => return Some("(Ljava/util/List<Ljava/lang/String;>;)V"),
+        ("javax/xml/crypto/dsig/spec/ExcC14NParameterSpec", "getPrefixList", _) => return Some("()Ljava/util/List<Ljava/lang/String;>;"),
+        ("javax/xml/crypto/dsig/spec/XPathFilter2ParameterSpec", "<init>", _) => return Some("(Ljava/util/List<Ljavax/xml/crypto/dsig/spec/XPathType;>;)V"),
+        ("javax/xml/crypto/dsig/spec/XPathFilter2ParameterSpec", "getXPathList", _) => return Some("()Ljava/util/List<Ljavax/xml/crypto/dsig/spec/XPathType;>;"),
+        ("javax/xml/crypto/dsig/spec/XPathFilterParameterSpec" | "javax/xml/crypto/dsig/spec/XPathType", "getNamespaceMap", _) =>
+            return Some("()Ljava/util/Map<Ljava/lang/String;Ljava/lang/String;>;"),
+        ("javax/xml/crypto/dsig/spec/XPathFilterParameterSpec", "<init>", d) if d.contains("Ljava/util/Map;") =>
+            return Some("(Ljava/lang/String;Ljava/util/Map<Ljava/lang/String;Ljava/lang/String;>;)V"),
+        ("javax/xml/crypto/dsig/spec/XPathType", "<init>", d) if d.contains("Ljava/util/Map;") =>
+            return Some("(Ljava/lang/String;Ljavax/xml/crypto/dsig/spec/XPathType$Filter;Ljava/util/Map<Ljava/lang/String;Ljava/lang/String;>;)V"),
+        ("java/time/zone/ZoneRulesProvider", "getAvailableZoneIds" | "provideZoneIds", "()Ljava/util/Set;")
+        | ("java/time/ZoneId", "getAvailableZoneIds", "()Ljava/util/Set;") => {
+            return Some("()Ljava/util/Set<Ljava/lang/String;>;");
+        }
+        ("java/time/zone/ZoneRulesProvider", "getVersions" | "provideVersions", "(Ljava/lang/String;)Ljava/util/NavigableMap;") => {
+            return Some("(Ljava/lang/String;)Ljava/util/NavigableMap<Ljava/lang/String;Ljava/time/zone/ZoneRules;>;");
+        }
+        ("java/time/zone/ZoneRules", "of", "(Ljava/time/ZoneOffset;Ljava/time/ZoneOffset;Ljava/util/List;Ljava/util/List;Ljava/util/List;)Ljava/time/zone/ZoneRules;") => {
+            return Some("(Ljava/time/ZoneOffset;Ljava/time/ZoneOffset;Ljava/util/List<Ljava/time/zone/ZoneOffsetTransition;>;Ljava/util/List<Ljava/time/zone/ZoneOffsetTransition;>;Ljava/util/List<Ljava/time/zone/ZoneOffsetTransitionRule;>;)Ljava/time/zone/ZoneRules;");
+        }
+        ("java/time/zone/ZoneRules", "getTransitions", "()Ljava/util/List;") => {
+            return Some("()Ljava/util/List<Ljava/time/zone/ZoneOffsetTransition;>;");
+        }
+        ("java/time/zone/ZoneRules", "getTransitionRules", "()Ljava/util/List;") => {
+            return Some("()Ljava/util/List<Ljava/time/zone/ZoneOffsetTransitionRule;>;");
+        }
+        ("java/time/zone/ZoneRules", "getValidOffsets", "(Ljava/time/LocalDateTime;)Ljava/util/List;") => {
+            return Some("(Ljava/time/LocalDateTime;)Ljava/util/List<Ljava/time/ZoneOffset;>;");
+        }
         ("java/time/ZoneId", "of", "(Ljava/lang/String;Ljava/util/Map;)Ljava/time/ZoneId;") => {
             return Some(
                 "(Ljava/lang/String;Ljava/util/Map<Ljava/lang/String;Ljava/lang/String;>;)Ljava/time/ZoneId;",
@@ -1303,6 +1366,9 @@ pub(crate) fn platform_method_exceptions(
     descriptor: &str,
     release: u16,
 ) -> &'static [&'static str] {
+    if let Some(class) = super::rest::lookup(owner) {
+        return class.find(name, descriptor).map_or(&[], |method| method.exceptions());
+    }
     if owner == "java/lang/invoke/StringConcatFactory" && matches!(name, "makeConcat" | "makeConcatWithConstants") {
         return &["java/lang/invoke/StringConcatException"];
     }
@@ -1318,11 +1384,14 @@ pub(crate) fn platform_method_exceptions(
         return &["java/io/IOException"];
     }
     if matches!((owner, name),
+        ("jakarta/xml/bind/JAXBContext", "createMarshaller" | "createUnmarshaller" | "newInstance") |
+        ("jakarta/xml/bind/JAXBContextFactory", "createContext") |
+        ("jakarta/xml/bind/Binder", "updateXML" | "updateJAXB") |
         ("jakarta/xml/bind/util/JAXBSource" | "jakarta/xml/bind/util/JAXBResult", "<init>") |
         ("jakarta/xml/bind/util/JAXBResult" | "jakarta/xml/bind/UnmarshallerHandler", "getResult")) {
         return &["jakarta/xml/bind/JAXBException"];
     }
-    if matches!(owner, "jakarta/xml/bind/Marshaller" | "jakarta/xml/bind/Unmarshaller"
+    if matches!(owner, "jakarta/xml/bind/Binder" | "jakarta/xml/bind/Marshaller" | "jakarta/xml/bind/Unmarshaller"
         | "jakarta/xml/bind/helpers/AbstractMarshallerImpl" | "jakarta/xml/bind/helpers/AbstractUnmarshallerImpl") {
         match name {
             "getJavaEncoding" => return &["java/io/UnsupportedEncodingException"],
@@ -1332,7 +1401,7 @@ pub(crate) fn platform_method_exceptions(
             _ => {}
         }
     }
-    if owner == "jakarta/xml/bind/SchemaOutputResolver" && name == "createOutput" {
+    if matches!((owner,name), ("jakarta/xml/bind/SchemaOutputResolver","createOutput") | ("jakarta/xml/bind/JAXBContext","generateSchema")) {
         return &["java/io/IOException"];
     }
     match (owner, name) {
@@ -1359,6 +1428,23 @@ pub(crate) fn platform_method_exceptions(
         ("jakarta/servlet/jsp/JspWriter", "print" | "println" | "newLine" | "clear" | "clearBuffer" | "flush" | "close")
         | ("jakarta/servlet/jsp/tagext/BodyContent", "flush" | "writeOut")
     ) {
+        return &["java/io/IOException"];
+    }
+    match (owner,name) {
+        ("javax/xml/crypto/dsig/keyinfo/KeyInfoFactory", "getInstance") if descriptor.starts_with("(Ljava/lang/String;Ljava/lang/String;") => return &["java/security/NoSuchProviderException"],
+        ("javax/xml/crypto/dsig/keyinfo/KeyInfoFactory", "newKeyValue") | ("javax/xml/crypto/dsig/keyinfo/KeyValue","getPublicKey") => return &["java/security/KeyException"],
+        ("javax/xml/crypto/dsig/keyinfo/KeyInfoFactory", "unmarshalKeyInfo") | ("javax/xml/crypto/dsig/keyinfo/KeyInfo","marshal") => return &["javax/xml/crypto/MarshalException"],
+        ("javax/xml/crypto/dsig/keyinfo/RetrievalMethod","dereference") => return &["javax/xml/crypto/URIReferenceException"],
+        _ => {}
+    }
+    if owner == "java/util/logging/StreamHandler" && name == "setEncoding" {
+        return &["java/io/UnsupportedEncodingException"];
+    }
+    if owner == "javax/crypto/Cipher" && matches!(name, "getMaxAllowedKeyLength" | "getMaxAllowedParameterSpec") {
+        return &["java/security/NoSuchAlgorithmException"];
+    }
+    if matches!(owner,"javax/crypto/CipherInputStream" | "javax/crypto/CipherOutputStream")
+        && matches!(name,"read" | "skip" | "available" | "write" | "flush" | "close") {
         return &["java/io/IOException"];
     }
     if owner == "javax/xml/crypto/dsig/TransformService" {
@@ -1574,6 +1660,7 @@ pub(crate) fn platform_method_exceptions(
             "call",
             "(Ljava/util/concurrent/Callable;)Ljava/lang/Object;",
         ) => return &["java/lang/Exception"],
+        ("java/util/logging/FileHandler" | "java/util/logging/SocketHandler", "<init>", _) => return &["java/io/IOException"],
         ("java/util/logging/Handler", "setEncoding", "(Ljava/lang/String;)V") => {
             return if release < 25 {
                 &[
@@ -2467,7 +2554,8 @@ pub(crate) fn platform_method_exceptions(
         )
         | (
             "java/util/concurrent/locks/Condition"
-            | "java/util/concurrent/locks/AbstractQueuedSynchronizer$ConditionObject",
+            | "java/util/concurrent/locks/AbstractQueuedSynchronizer$ConditionObject"
+            | "java/util/concurrent/locks/AbstractQueuedLongSynchronizer$ConditionObject",
             "await" | "awaitNanos" | "awaitUntil",
             _,
         )
@@ -2814,50 +2902,12 @@ pub(super) fn access(builtin: Builtin, release: u16) -> u16 {
     if let Builtin::Sql(class) = builtin {
         return class.access();
     }
-    if let Builtin::Jgss(class) = builtin { return class.access(); }
-    if let Builtin::Catalog(class) = builtin { return class.access(); }
-    if let Builtin::Datatype(class) = builtin { return class.access(); }
-    if let Builtin::Xpath(class) = builtin { return class.access(); }
-    if let Builtin::Auth(class) = builtin { return class.access(); }
-    if let Builtin::Login(class) = builtin { return class.access(); }
-    if let Builtin::Sasl(class) = builtin { return class.access(); }
-    if let Builtin::Kerberos(class) = builtin { return class.access(); }
-    if let Builtin::LegacyCert(class) = builtin { return class.access(); }
-    if let Builtin::RowMeta(class) = builtin { return class.access(); }
-    if let Builtin::RowBase(class) = builtin { return class.access(); }
-    if let Builtin::RowSerial(class) = builtin { return class.access(); }
-    if let Builtin::RowSet(class) = builtin { return class.access(); }
-    if let Builtin::Script(class) = builtin { return class.access(); }
-    if let Builtin::Renderable(class) = builtin { return class.access(); }
-    if let Builtin::BeanContext(class) = builtin { return class.access(); }
-    if let Builtin::Opcodes(class) = builtin { return class.access(); }
-    if let Builtin::Instruction(class) = builtin { return class.access(); }
-    if let Builtin::MemberEntry(class) = builtin { return class.access(); }
-    if let Builtin::ImageSpi(class) = builtin { return class.access(); }
-    if let Builtin::ImageMeta(class) = builtin { return class.access(); }
-    if let Builtin::ImageStream(class) = builtin { return class.access(); }
-    if let Builtin::Accessibility(class) = builtin { return class.access(); }
+    if let Some(access) = builtin.standard_access() { return access; }
+    if let Builtin::Rest(class) = builtin { return class.access(); }
     if let Builtin::WebSocket(class) = builtin { return class.access(); }
     if let Builtin::WebSocketServer(class) = builtin { return class.access(); }
-    if let Builtin::CdiEvent(class) = builtin { return class.access(); }
-    if let Builtin::Transaction(class) = builtin { return class.access(); }
-    if let Builtin::CdiLiteral(class) = builtin { return class.access(); }
-    if let Builtin::CdiSpi(class) = builtin { return class.access(); }
-    if let Builtin::Cdi(class) = builtin { return class.access(); }
     if let Builtin::Jaxb(class) = builtin { return class.access(); }
     if let Builtin::BeanValidation(class) = builtin { return class.access(); }
-    if let Builtin::JndiName(class) = builtin { return class.access(); }
-    if let Builtin::JndiDir(class) = builtin { return class.access(); }
-    if let Builtin::Jndi(class) = builtin { return class.access(); }
-    if let Builtin::JndiEvent(class) = builtin { return class.access(); }
-    if let Builtin::JndiLdap(class) = builtin { return class.access(); }
-    if let Builtin::PrintService(class) = builtin { return class.access(); }
-    if let Builtin::PrintDoc(class) = builtin { return class.access(); }
-    if let Builtin::PrintAttr(class) = builtin { return class.access(); }
-    if let Builtin::AwtPrint(class) = builtin { return class.access(); }
-    if let Builtin::SoundClip(class) = builtin { return class.access(); }
-    if let Builtin::Sampled(class) = builtin { return class.access(); }
-    if let Builtin::Midi(class) = builtin { return class.access(); }
     if let Builtin::Foreign(class) = builtin {
         return class.access();
     }
@@ -3141,50 +3191,12 @@ pub(super) fn interfaces(builtin: Builtin, release: u16) -> Vec<Builtin> {
         Builtin::Prefs(class) => class.interfaces().to_vec(),
         Builtin::Beans(class) => class.interfaces().to_vec(),
         Builtin::Sql(class) => class.interfaces(),
-        Builtin::Jgss(class) => class.interfaces().to_vec(),
-        Builtin::Catalog(class) => class.interfaces().to_vec(),
-        Builtin::Datatype(class) => class.interfaces().to_vec(),
-        Builtin::Xpath(class) => class.interfaces().to_vec(),
-        Builtin::Auth(class) => class.interfaces().to_vec(),
-        Builtin::Login(class) => class.interfaces().to_vec(),
-        Builtin::Sasl(class) => class.interfaces().to_vec(),
-        Builtin::Kerberos(class) => class.interfaces().to_vec(),
-        Builtin::LegacyCert(class) => class.interfaces().to_vec(),
-        Builtin::RowMeta(class) => class.interfaces(),
-        Builtin::RowBase(class) => class.interfaces(),
-        Builtin::RowSerial(class) => class.interfaces(),
-        Builtin::RowSet(class) => class.interfaces(),
-        Builtin::Script(class) => class.interfaces(),
-        Builtin::Renderable(class) => class.interfaces(),
-        Builtin::BeanContext(class) => class.interfaces(),
-        Builtin::Opcodes(class) => class.interfaces(),
-        Builtin::Instruction(class) => class.interfaces(),
-        Builtin::MemberEntry(class) => class.interfaces(),
-        Builtin::ImageSpi(class) => class.interfaces(),
-        Builtin::ImageMeta(class) => class.interfaces(),
-        Builtin::ImageStream(class) => class.interfaces(),
-        Builtin::Accessibility(class) => class.interfaces(),
+        builtin if builtin.is_standard_package() => builtin.standard_interfaces().unwrap(),
+        Builtin::Rest(class) => class.interfaces(),
         Builtin::WebSocket(class) => class.interfaces(),
         Builtin::WebSocketServer(class) => class.interfaces(),
-        Builtin::CdiEvent(class) => class.interfaces(),
-        Builtin::Transaction(class) => class.interfaces(),
-        Builtin::CdiLiteral(class) => class.interfaces(),
-        Builtin::CdiSpi(class) => class.interfaces(),
-        Builtin::Cdi(class) => class.interfaces(),
         Builtin::Jaxb(class) => class.interfaces(),
         Builtin::BeanValidation(class) => class.interfaces(),
-        Builtin::JndiName(class) => class.interfaces(),
-        Builtin::JndiDir(class) => class.interfaces(),
-        Builtin::Jndi(class) => class.interfaces(),
-        Builtin::JndiEvent(class) => class.interfaces(),
-        Builtin::JndiLdap(class) => class.interfaces(),
-        Builtin::PrintService(class) => class.interfaces(),
-        Builtin::PrintDoc(class) => class.interfaces(),
-        Builtin::PrintAttr(class) => class.interfaces(),
-        Builtin::AwtPrint(class) => class.interfaces(),
-        Builtin::SoundClip(class) => class.interfaces(),
-        Builtin::Sampled(class) => class.interfaces(),
-        Builtin::Midi(class) => class.interfaces(),
         Builtin::Foreign(class) => class.interfaces().to_vec(),
         Builtin::Desktop(class) => class.interfaces().to_vec(),
         Builtin::ZipReader(
@@ -3654,6 +3666,7 @@ pub(super) fn members(builtin: Builtin, kind: MemberKind, release: u16) -> Vec<(
                 (PROTECTED, "eos", "Z"),
             ],
             Builtin::Crypto(super::crypto::Class::InterruptedIo) => &[(PUBLIC, "bytesTransferred", "I")],
+            Builtin::Crypto(super::crypto::Class::SealedObject) => &[(PROTECTED, "encodedParams", "[B")],
             Builtin::IoException(exceptions::io::Class::InvalidClass) => &[(PUBLIC, "classname", "Ljava/lang/String;")],
             Builtin::IoException(exceptions::io::Class::WriteAborted) => &[(PUBLIC, "detail", "Ljava/lang/Exception;")],
             Builtin::IoException(exceptions::io::Class::OptionalData) => {
@@ -3793,7 +3806,9 @@ pub(super) fn members(builtin: Builtin, kind: MemberKind, release: u16) -> Vec<(
         let descriptors: Vec<String> = match builtin {
             Builtin::InputStream | Builtin::OutputStream => vec!["()V".into()],
             Builtin::ZonedDateTime(
-                super::zoned_date_time::Class::Clock | super::zoned_date_time::Class::AbstractChronology,
+                super::zoned_date_time::Class::Clock
+                | super::zoned_date_time::Class::AbstractChronology
+                | super::zoned_date_time::Class::ZoneRulesProvider,
             ) => vec!["()V".into()],
             Builtin::Naming(class) => super::naming::Method::operation_signatures(class)
                 .filter(|&(name, _)| name == CONSTRUCTOR)
@@ -3828,97 +3843,20 @@ pub(super) fn members(builtin: Builtin, kind: MemberKind, release: u16) -> Vec<(
                 .filter(|&(name, _)| name == CONSTRUCTOR)
                 .map(|(_, descriptor)| descriptor.into())
                 .collect(),
-            Builtin::Jgss(class) => super::jgss::Method::signatures(class)
-                .filter(|&(name, _)| name == CONSTRUCTOR)
-                .map(|(_, descriptor)| descriptor.to_owned())
-                .collect(),
-            Builtin::Catalog(class) => super::catalog::Method::signatures(class)
-                .filter(|&(name, _)| name == CONSTRUCTOR)
-                .map(|(_, descriptor)| descriptor.to_owned())
-                .collect(),
             Builtin::Datatype(super::datatype::Class::ConfigException) => throwable,
-            Builtin::Datatype(class) => super::datatype::Method::signatures(class)
-                .filter(|&(name, _)| name == CONSTRUCTOR)
-                .map(|(_, descriptor)| descriptor.to_owned())
-                .collect(),
             Builtin::Xpath(super::xpath::Class::Factory)=>vec!["()V".to_owned()],
             Builtin::Xpath(_) => throwable,
             Builtin::Auth(super::auth::Class::RefreshFailed) => throwable,
-            Builtin::Auth(class) => super::auth::Method::signatures(class)
-                .filter(|&(name, _)| name == CONSTRUCTOR)
-                .map(|(_, descriptor)| descriptor.to_owned())
-                .collect(),
             Builtin::Login(class) if class.is_exception()=>throwable,
             Builtin::LegacyCert(class) if class.is_exception()=>throwable,
-            Builtin::Login(class) => super::login::Method::signatures(class)
+            builtin if builtin.is_standard_package() => builtin
+                .standard_signatures()
+                .unwrap()
+                .into_iter()
                 .filter(|&(name, _)| name == CONSTRUCTOR)
                 .map(|(_, descriptor)| descriptor.to_owned())
                 .collect(),
-            Builtin::Sasl(class) => super::sasl::Method::signatures(class)
-                .filter(|&(name, _)| name == CONSTRUCTOR)
-                .map(|(_, descriptor)| descriptor.to_owned())
-                .collect(),
-            Builtin::Kerberos(class) => super::kerberos::Method::signatures(class)
-                .filter(|&(name, _)| name == CONSTRUCTOR)
-                .map(|(_, descriptor)| descriptor.to_owned())
-                .collect(),
-            Builtin::LegacyCert(class) => super::legacycert::Method::signatures(class)
-                .filter(|&(name, _)| name == CONSTRUCTOR)
-                .map(|(_, descriptor)| descriptor.to_owned())
-                .collect(),
-            Builtin::RowMeta(class) => super::rowmeta::Method::signatures(class)
-                .filter(|&(name, _)| name == CONSTRUCTOR)
-                .map(|(_, descriptor)| descriptor.to_owned())
-                .collect(),
-            Builtin::RowBase(class) => super::rowbase::Method::signatures(class)
-                .filter(|&(name, _)| name == CONSTRUCTOR)
-                .map(|(_, descriptor)| descriptor.to_owned())
-                .collect(),
-            Builtin::RowSerial(class) => super::rowserial::Method::signatures(class)
-                .filter(|&(name, _)| name == CONSTRUCTOR)
-                .map(|(_, descriptor)| descriptor.to_owned())
-                .collect(),
-            Builtin::RowSet(class) => super::rowset::Method::signatures(class)
-                .filter(|&(name, _)| name == CONSTRUCTOR)
-                .map(|(_, descriptor)| descriptor.to_owned())
-                .collect(),
-            Builtin::Script(class) => super::script::Method::signatures(class)
-                .filter(|&(name, _)| name == CONSTRUCTOR)
-                .map(|(_, descriptor)| descriptor.to_owned())
-                .collect(),
-            Builtin::Renderable(class) => super::renderable::Method::signatures(class)
-                .filter(|&(name, _)| name == CONSTRUCTOR)
-                .map(|(_, descriptor)| descriptor.to_owned())
-                .collect(),
-            Builtin::BeanContext(class) => super::beancontext::Method::signatures(class)
-                .filter(|&(name, _)| name == CONSTRUCTOR)
-                .map(|(_, descriptor)| descriptor.to_owned())
-                .collect(),
-            Builtin::Opcodes(class) => super::opcodes::Method::signatures(class)
-                .filter(|&(name, _)| name == CONSTRUCTOR)
-                .map(|(_, descriptor)| descriptor.to_owned())
-                .collect(),
-            Builtin::Instruction(class) => super::instruction::Method::signatures(class)
-                .filter(|&(name, _)| name == CONSTRUCTOR)
-                .map(|(_, descriptor)| descriptor.to_owned())
-                .collect(),
-            Builtin::MemberEntry(class) => super::memberentry::Method::signatures(class)
-                .filter(|&(name, _)| name == CONSTRUCTOR)
-                .map(|(_, descriptor)| descriptor.to_owned())
-                .collect(),
-            Builtin::ImageSpi(class) => super::imagespi::Method::signatures(class)
-                .filter(|&(name, _)| name == CONSTRUCTOR)
-                .map(|(_, descriptor)| descriptor.to_owned())
-                .collect(),
-            Builtin::ImageMeta(class) => super::imagemeta::Method::signatures(class)
-                .filter(|&(name, _)| name == CONSTRUCTOR)
-                .map(|(_, descriptor)| descriptor.to_owned())
-                .collect(),
-            Builtin::ImageStream(class) => super::imagestream::Method::signatures(class)
-                .filter(|&(name, _)| name == CONSTRUCTOR)
-                .map(|(_, descriptor)| descriptor.to_owned())
-                .collect(),
-            Builtin::Accessibility(class) => super::accessibility::Method::signatures(class)
+            Builtin::Rest(class) => class.signatures()
                 .filter(|&(name, _)| name == CONSTRUCTOR)
                 .map(|(_, descriptor)| descriptor.to_owned())
                 .collect(),
@@ -3930,80 +3868,12 @@ pub(super) fn members(builtin: Builtin, kind: MemberKind, release: u16) -> Vec<(
                 .filter(|&(name, _)| name == CONSTRUCTOR)
                 .map(|(_, descriptor)| descriptor.to_owned())
                 .collect(),
-            Builtin::CdiEvent(class) => super::cdievent::Method::signatures(class)
-                .filter(|&(name, _)| name == CONSTRUCTOR)
-                .map(|(_, descriptor)| descriptor.to_owned())
-                .collect(),
-            Builtin::Transaction(class) => super::transaction::Method::signatures(class)
-                .filter(|&(name, _)| name == CONSTRUCTOR)
-                .map(|(_, descriptor)| descriptor.to_owned())
-                .collect(),
-            Builtin::CdiLiteral(class) => super::cdiliteral::Method::signatures(class)
-                .filter(|&(name, _)| name == CONSTRUCTOR)
-                .map(|(_, descriptor)| descriptor.to_owned())
-                .collect(),
-            Builtin::CdiSpi(class) => super::cdi::spi::Method::signatures(class)
-                .filter(|&(name, _)| name == CONSTRUCTOR)
-                .map(|(_, descriptor)| descriptor.to_owned())
-                .collect(),
-            Builtin::Cdi(class) => super::cdi::Method::signatures(class)
-                .filter(|&(name, _)| name == CONSTRUCTOR)
-                .map(|(_, descriptor)| descriptor.to_owned())
-                .collect(),
             Builtin::Jaxb(class) => super::jaxb::Method::signatures(class)
                 .filter(|&(name, _)| name == CONSTRUCTOR)
                 .map(|(_, descriptor)| descriptor.to_owned())
                 .collect(),
             Builtin::BeanValidation(_) if !throwable.is_empty() => throwable,
             Builtin::BeanValidation(class) => super::bean_validation::Method::operation_signatures(class)
-                .filter(|&(name, _)| name == CONSTRUCTOR)
-                .map(|(_, descriptor)| descriptor.to_owned())
-                .collect(),
-            Builtin::JndiName(class) => super::jndiname::Method::signatures(class)
-                .filter(|&(name, _)| name == CONSTRUCTOR)
-                .map(|(_, descriptor)| descriptor.to_owned())
-                .collect(),
-            Builtin::JndiDir(class) => super::jndidir::Method::signatures(class)
-                .filter(|&(name, _)| name == CONSTRUCTOR)
-                .map(|(_, descriptor)| descriptor.to_owned())
-                .collect(),
-            Builtin::Jndi(class) => super::jndi::Method::signatures(class)
-                .filter(|&(name, _)| name == CONSTRUCTOR)
-                .map(|(_, descriptor)| descriptor.to_owned())
-                .collect(),
-            Builtin::JndiEvent(class) => super::jndievent::Method::signatures(class)
-                .filter(|&(name, _)| name == CONSTRUCTOR)
-                .map(|(_, descriptor)| descriptor.to_owned())
-                .collect(),
-            Builtin::JndiLdap(class) => super::jndildap::Method::signatures(class)
-                .filter(|&(name, _)| name == CONSTRUCTOR)
-                .map(|(_, descriptor)| descriptor.to_owned())
-                .collect(),
-            Builtin::PrintService(class) => super::printservice::Method::signatures(class)
-                .filter(|&(name, _)| name == CONSTRUCTOR)
-                .map(|(_, descriptor)| descriptor.to_owned())
-                .collect(),
-            Builtin::PrintDoc(class) => super::printdoc::Method::signatures(class)
-                .filter(|&(name, _)| name == CONSTRUCTOR)
-                .map(|(_, descriptor)| descriptor.to_owned())
-                .collect(),
-            Builtin::PrintAttr(class) => super::printattr::Method::signatures(class)
-                .filter(|&(name, _)| name == CONSTRUCTOR)
-                .map(|(_, descriptor)| descriptor.to_owned())
-                .collect(),
-            Builtin::AwtPrint(class) => super::awtprint::Method::signatures(class)
-                .filter(|&(name, _)| name == CONSTRUCTOR)
-                .map(|(_, descriptor)| descriptor.to_owned())
-                .collect(),
-            Builtin::SoundClip(class) => super::soundclip::Method::signatures(class)
-                .filter(|&(name, _)| name == CONSTRUCTOR)
-                .map(|(_, descriptor)| descriptor.to_owned())
-                .collect(),
-            Builtin::Sampled(class) => super::sampled::Method::signatures(class)
-                .filter(|&(name, _)| name == CONSTRUCTOR)
-                .map(|(_, descriptor)| descriptor.to_owned())
-                .collect(),
-            Builtin::Midi(class) => super::midi::Method::signatures(class)
                 .filter(|&(name, _)| name == CONSTRUCTOR)
                 .map(|(_, descriptor)| descriptor.to_owned())
                 .collect(),
@@ -4465,6 +4335,7 @@ pub(super) fn object_constants(builtin: Builtin, release: u16) -> Option<&'stati
         } else {
             &["ZERO", "ONE", "TEN"][..]
         }),
+        Builtin::Crypto(super::crypto::Class::XmlXPathFilter) => Some(&["INTERSECT", "SUBTRACT", "UNION"]),
         Builtin::Crypto(super::crypto::Class::XmlSelectorPurpose) => {
             Some(&["SIGN", "VERIFY", "ENCRYPT", "DECRYPT"])
         }

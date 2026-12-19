@@ -9,7 +9,7 @@ const FIELDS: u32 = 7;
 const METHODS: u32 = 8;
 const CTORS: u32 = 9;
 
-type Code = Vec<W<'static>>;
+use crate::wasm::bytecode::Code;
 #[derive(Clone, Copy)]
 struct Scope {
     owner: u32,

@@ -1,5 +1,6 @@
 //! A live HTTP response whose subscriber runs on the owning Wasmtime store.
 
+use crate::runtime_cli::MutexExt;
 use crate::runtime_cli::archive::object::Payload as _;
 
 use std::{
@@ -25,7 +26,7 @@ use super::{
 use crate::runtime_cli::archive::Runtime;
 
 type Access<T> = fn(&mut T) -> &mut Runtime;
-type Reference = Option<Rooted<EqRef>>;
+use crate::runtime_cli::archive::GuestRef as Reference;
 
 pub(in crate::runtime_cli::archive) struct Publisher {
     shared: Arc<Shared>,
@@ -189,7 +190,7 @@ impl Publisher {
     }
 
     fn begin(&self, listener: Arc<Notify>) -> bool {
-        let mut state = self.shared.state.lock().expect("HTTP response publisher");
+        let mut state = self.shared.state.lock_unpoisoned();
         if state.listener.is_some() {
             return false;
         }
@@ -198,7 +199,7 @@ impl Publisher {
     }
 
     fn request(&self, amount: i64) {
-        let mut state = self.shared.state.lock().expect("HTTP response publisher");
+        let mut state = self.shared.state.lock_unpoisoned();
         if state.cancelled {
             return;
         }
@@ -219,7 +220,7 @@ impl Publisher {
     }
 
     fn cancel(&self) -> bool {
-        let mut state = self.shared.state.lock().expect("HTTP response publisher");
+        let mut state = self.shared.state.lock_unpoisoned();
         let was_active = !state.cancelled;
         state.pending = None;
         state.cancelled = true;
@@ -228,7 +229,7 @@ impl Publisher {
     }
 
     pub(super) fn abort(&self) {
-        let mut state = self.shared.state.lock().expect("HTTP response publisher");
+        let mut state = self.shared.state.lock_unpoisoned();
         if !state.cancelled && !matches!(state.end, Some(End::Failure(_) | End::BadDemand(_))) {
             state.pending = None;
             state.end = Some(End::Failure(None));
@@ -238,12 +239,12 @@ impl Publisher {
     }
 
     pub(in crate::runtime_cli::archive) fn ready(&self) -> bool {
-        let state = self.shared.state.lock().expect("HTTP response publisher");
+        let state = self.shared.state.lock_unpoisoned();
         !state.cancelled && (state.pending.is_some() || state.end.is_some())
     }
 
     fn take(&self) -> Option<Signal> {
-        let mut state = self.shared.state.lock().expect("HTTP response publisher");
+        let mut state = self.shared.state.lock_unpoisoned();
         if state.cancelled {
             return None;
         }
@@ -275,7 +276,7 @@ impl Shared {
             tokio::pin!(changed);
             changed.as_mut().enable();
             {
-                let mut state = self.state.lock().expect("HTTP response publisher");
+                let mut state = self.state.lock_unpoisoned();
                 if state.cancelled || state.end.is_some() {
                     return false;
                 }
@@ -294,7 +295,7 @@ impl Shared {
     }
 
     fn finish(&self, end: End) {
-        let mut state = self.state.lock().expect("HTTP response publisher");
+        let mut state = self.state.lock_unpoisoned();
         if state.end.is_none() && !state.cancelled {
             state.end = Some(end);
             state.notify();
@@ -442,9 +443,7 @@ fn publisher<T>(
 ) -> Result<Option<Arc<Publisher>>> {
     handle
         .map(|handle| {
-            handle
-                .data(caller)?
-                .and_then(|data| data.downcast_ref::<Arc<Publisher>>())
+            crate::runtime_cli::archive::host_ref_opt::<Arc<Publisher>, _>(caller, &handle)?
                 .cloned()
                 .context("invalid HTTP response publisher")
         })

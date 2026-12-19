@@ -158,7 +158,7 @@ public class ImageBmpRasterProbe {
     public static void main(String[] args) throws Exception {
         ImageIO.setUseCache(false);
         if (args.length != 0 && args[0].equals("profiles")) {
-            profiles();
+            profiles(args.length > 1);
             return;
         }
         if (args.length != 0 && args[0].equals("bands")) {
@@ -292,22 +292,25 @@ public class ImageBmpRasterProbe {
         }
     }
 
-    static void profiles() throws Exception {
+    static void profiles(boolean numericIcc) throws Exception {
         byte[] linear = Files.readAllBytes(new File("linear.icc").toPath());
         for (int tag : new int[]{0x4c494e4b, 0x4d424544, 3, 4}) {
             byte[] profile = tag == 0x4c494e4b || tag == 3 ? "missing.icc\0".getBytes("US-ASCII") : linear;
             for (int depth : new int[]{1, 4, 8, 16, 24, 32}) {
+                // Numeric 4 uses actual ICC conversion for direct color.
+                if (tag == 4 && depth > 8 && !numericIcc) continue;
                 byte[] src = extended(124, depth, 0, true);
                 ByteBuffer b = ByteBuffer.allocate(src.length + profile.length).order(ByteOrder.LITTLE_ENDIAN);
                 b.put(src).put(profile);
                 b.putInt(2, b.capacity()).putInt(70, tag);
                 b.putInt(126, src.length - 14).putInt(130, profile.length);
                 System.out.println("profile " + tag + "/" + depth);
-                try {
-                    show(ImageIO.read(new ByteArrayInputStream(b.array())));
-                    read(b.array(), false);
-                    read(b.array(), true);
-                } catch (Exception e) { System.out.println(e.getClass().getName()); }
+                for (int mode = 0; mode < 3; mode++) {
+                    try {
+                        if (mode == 0) show(ImageIO.read(new ByteArrayInputStream(b.array())));
+                        else read(b.array(), mode == 2);
+                    } catch (Exception e) { System.out.println(e.getClass().getName()); }
+                }
             }
         }
     }

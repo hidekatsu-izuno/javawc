@@ -13,7 +13,7 @@ use super::{
     documents::{cast, field, nonnull, throw, virtual_call as call},
     exceptions::{Builtin, PAYLOAD},
     instant::static_call,
-    link::{Linker, NULL_REF},
+    link::Linker,
 };
 use crate::java::classfile::{ABSTRACT, MethodRef};
 use Builtin::Midi as B;
@@ -22,14 +22,13 @@ use anyhow::{Context, Result};
 pub(super) use api::Class;
 use std::io::{Read, Seek};
 use wasm_encoder::{BlockType, Instruction as W, ValType};
-type Code = Vec<W<'static>>;
+use crate::wasm::bytecode::{Code, NIL};
 type Entry = (&'static str, &'static str, u16, &'static [&'static str]);
 const R: ValType = PAYLOAD;
 const I: ValType = ValType::I32;
 const J: ValType = ValType::I64;
 const F: ValType = ValType::F32;
 const E: BlockType = BlockType::Empty;
-const NIL: W<'static> = W::RefNull(NULL_REF);
 const VECTOR: Builtin = Builtin::Collections(collections::Class::Vector);
 const INVALID: Builtin = B(InvalidMidiDataException);
 const UNAVAILABLE: Builtin = B(MidiUnavailableException);

@@ -5,10 +5,20 @@ cli=${JAVAWC_CLI:-target/debug/javawc-cli}
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 if (( $# == 0 )); then set -- "${JAVAWC_REFERENCE_JAVA:-java}"; fi
-for probe in ProxyRejectionProbe ProxyDefaultErrorsProbe; do
+for probe in ProxyRejectionProbe ProxyDefaultErrorsProbe ProxySignatureVisibilityProbe; do
     minimum=8
     if [[ $probe == ProxyDefaultErrorsProbe ]]; then minimum=17; fi
-    javac --release "$minimum" -Xlint:-options -d "$work/$probe" "tests/fixtures/$probe.java"
+    if [[ $probe == ProxySignatureVisibilityProbe ]]; then
+        minimum=11
+        javac --release "$minimum" -Xlint:-options -d "$work/$probe" \
+            "tests/fixtures/$probe.java" tests/fixtures/ProxySignatureInterface.java
+        # Only the test's loader may define these classes.
+        for file in "$work/$probe"/{ProxySignatureInterface,ProxySignatureValue,ProxyReturn*}.class; do
+            mv "$file" "${file%.class}.bin"
+        done
+    else
+        javac --release "$minimum" -Xlint:-options -d "$work/$probe" "tests/fixtures/$probe.java"
+    fi
     jar cfe "$work/app.jar" "$probe" -C "$work/$probe" .
     for java in "$@"; do
         version=$("$java" -XshowSettings:properties -version 2>&1 |

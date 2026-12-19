@@ -19,6 +19,10 @@ use crate::wasm::bytecode::{
 use super::Class;
 mod controller;
 mod finder;
+mod install;
+mod loader;
+mod readability;
+mod resolution;
 
 pub(in crate::wasm::bytecode) const BOOT: u32 = 0;
 const MODULES: u32 = 1;
@@ -49,8 +53,12 @@ impl View {
 #[derive(Clone, Copy)]
 pub(in crate::wasm::bytecode) enum Method {
     Abstract,
-    Define { associated: bool, mapping: bool },
-    Resolve(bool),
+    Define {
+        associated: bool,
+        mapping: bool,
+        many: bool,
+    },
+    Resolve(bool, bool),
     Compose,
     FindComposed,
     AllComposed,
@@ -110,10 +118,16 @@ impl Method {
             Self::Define {
                 associated,
                 mapping,
-            } => return controller::define(associated, mapping, linker, code),
-            Self::Resolve(associated) => return controller::resolve(associated, linker, code),
+                many,
+            } => return controller::define(associated, mapping, many, linker, code),
+            Self::Resolve(associated, bind) => {
+                return resolution::emit(associated, bind, class, linker, code);
+            }
             Self::Controlled => field(class, 0, 0, code),
-            Self::Change(_) | Self::EnableNative => controller::change(self, class, linker, code)?,
+            Self::Change(_) | Self::EnableNative => {
+                controller::change(self, class, linker, code)?;
+                return Ok(vec![PAYLOAD; 2]);
+            }
             Self::Compose => return finder::compose(class, linker, code),
             Self::FindComposed => return finder::find(class, linker, code),
             Self::AllComposed => return finder::all(class, linker, code),
@@ -174,9 +188,9 @@ impl Method {
                     W::If(BlockType::Result(PAYLOAD)),
                     W::Call(linker.module_graph(View::Layer, true)),
                     W::Else,
-                    W::RefNull(NULL_REF),
-                    W::End,
                 ]);
+                field(class, super::module::LAYER, 0, code);
+                code.push(W::End);
             }
             Self::Configuration => {
                 field(class, 3, 0, code);
@@ -280,9 +294,10 @@ impl Method {
                     W::If(BlockType::Result(PAYLOAD)),
                     W::Call(concat::word(&names, linker)),
                     W::Else,
-                    W::Call(concat::word("", linker)),
-                    W::End,
                 ]);
+                install::text(view, linker, code)?;
+                code.push(W::End);
+                return Ok(vec![PAYLOAD; 3]);
             }
         }
         Ok(Vec::new())

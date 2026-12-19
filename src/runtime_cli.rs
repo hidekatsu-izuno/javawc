@@ -52,6 +52,26 @@ use javawc::java::{
     binary_archive::{BinaryArchive, ModuleOptions},
 };
 
+pub(crate) trait MutexExt<T> {
+    fn lock_unpoisoned(&self) -> std::sync::MutexGuard<'_, T>;
+    fn get_mut_unpoisoned(&mut self) -> &mut T;
+}
+
+impl<T> MutexExt<T> for std::sync::Mutex<T> {
+    fn lock_unpoisoned(&self) -> std::sync::MutexGuard<'_, T> {
+        self.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    fn get_mut_unpoisoned(&mut self) -> &mut T {
+        self.get_mut()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+}
+
+pub(crate) fn lock_unpoisoned<T>(mutex: &std::sync::Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    mutex.lock_unpoisoned()
+}
+
 fn current_time_millis() -> i64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map_or_else(
         |before| -(before.duration().as_millis() as i64),
@@ -62,19 +82,6 @@ fn current_time_millis() -> i64 {
 pub(super) fn is_assertion_switch(option: &str) -> bool {
     archive::assertions::is_switch(option)
 }
-
-const RUNTIME_HELP: &str = "\
-Usage: javawc-cli run [--no-aot-cache] [-Dkey=value] [--env NAME=VALUE] [--dir HOST[::GUEST]] [--module NAME=PATH] [--invoke EXPORT] <file.wasm> [-- args...]
-       javawc-cli run [--no-aot-cache] [--java-version 8|11|17|21|25] [--enable-preview] [--keep-assertions] [--enable-opentelemetry | --disable-opentelemetry] [--no-javax-to-jakarta] [--module-path PATHS] <app.jar|app.war> [-- args...]
-       javawc-cli serve [--module NAME=PATH] [--no-aot-cache] [-Dkey=value] [--env NAME=VALUE] [--dir HOST[::GUEST]] [--listen ADDRESS] [--handler EXPORT] [--context-path PATH] [--max-locales COUNT] [--realm PATH] [--https-redirect-origin https://HOST[:PORT]] [--tls-cert PEM_CHAIN --tls-key PEM_KEY] <deployment.wasm>
-Use --config FILE to load command options from jwc.config.json.
-For --main-class and --applet-class artifacts, run is headless and serve provides the browser display.
-
-Use --keep-assertions to retain Java assertions when running a JAR or WAR.
-Assertion switches are -ea[:SELECTOR], -da[:SELECTOR], -esa, and -dsa.
-Module launch options are --add-modules, --add-reads, --add-exports, --add-opens, and --enable-native-access.
-For embedded run, --allow-process NAME=ABSOLUTE_PATH maps a Java command to a host executable.
-Set JAVAWC_WASMTIME to select the external Wasmtime executable. Binary archive commands, Servlet, HTTP proxy, Unix filesystem, GC heap, native memory, network, and thread scheduler services use embedded Wasmtime. Core --invoke also uses embedded Wasmtime if the default executable is missing.";
 
 #[cfg(feature = "compiler")]
 pub fn run(action: &str, mut args: impl Iterator<Item = OsString>) -> Result<ExitCode, String> {
@@ -114,7 +121,7 @@ pub fn run(action: &str, mut args: impl Iterator<Item = OsString>) -> Result<Exi
     let mut aot_enabled = true;
     while let Some(arg) = args.next() {
         match arg.to_str() {
-            Some("-h" | "--help") => return crate::show_help(RUNTIME_HELP),
+            Some("-h" | "--help") => return crate::show_help(&crate::cli_config::runtime_help()),
             Some("--") => {
                 trailing.extend(args);
                 break;
@@ -266,7 +273,7 @@ pub fn run(action: &str, mut args: impl Iterator<Item = OsString>) -> Result<Exi
         }
     }
 
-    let module = module.ok_or(RUNTIME_HELP)?;
+    let module = module.ok_or_else(crate::cli_config::runtime_help)?;
     let runtime_arguments = javawc::wasm::archive_runtime::management::RUNTIME_ARGUMENTS_ENV;
     environment.retain(|(name, _)| name != runtime_arguments);
     if !vm_arguments.is_empty() {

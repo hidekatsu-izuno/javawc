@@ -1,5 +1,6 @@
 //! HTTP/2 idle time runs only while the pool owns the connection alone.
 //! Each exchange shares its lease with the upload, response and any pushes.
+use crate::runtime_cli::MutexExt;
 use std::{
     ops::Deref,
     sync::{Arc, Mutex, Weak},
@@ -42,7 +43,7 @@ impl<T: Send + Sync + 'static> Entry<T> {
     }
 
     pub(in crate::runtime_cli) fn matches(&self, check: impl FnOnce(&T) -> bool) -> bool {
-        let state = self.0.lock().expect("HTTP/2 idle state");
+        let state = self.0.lock_unpoisoned();
         state.connection.as_deref().is_some_and(check)
             && state
                 .timer
@@ -54,7 +55,7 @@ impl<T: Send + Sync + 'static> Entry<T> {
         &self,
         check: impl FnOnce(&T) -> bool,
     ) -> Option<Arc<Lease<T>>> {
-        let mut state = self.0.lock().expect("HTTP/2 idle state");
+        let mut state = self.0.lock_unpoisoned();
         let connection = state.connection.as_ref()?.clone();
         if !check(&connection) {
             return None;
@@ -90,7 +91,7 @@ impl<T: Send + Sync + 'static> Drop for Lease<T> {
         let Some(entry) = self.entry.upgrade() else {
             return;
         };
-        let mut state = entry.lock().expect("HTTP/2 idle state");
+        let mut state = entry.lock_unpoisoned();
         state.active -= 1;
         if state.active != 0 {
             return;
@@ -107,7 +108,7 @@ impl<T: Send + Sync + 'static> Drop for Lease<T> {
         let timer = runtime::spawn(async move {
             time::sleep_until(when).await;
             if let Some(entry) = weak.upgrade() {
-                let mut state = entry.lock().expect("HTTP/2 idle state");
+                let mut state = entry.lock_unpoisoned();
                 if state
                     .timer
                     .as_ref()

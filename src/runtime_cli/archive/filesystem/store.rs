@@ -4,11 +4,11 @@ use javawc::wasm::archive_runtime::{
     Import, MODULE,
     filesystem::{path_io, store as abi},
 };
-use wasmtime::{Caller, ExternRef, Linker, Result, Rooted};
+use wasmtime::{Caller, ExternRef, Linker, Result};
 
 use super::{GuestArray, Location, Runtime, absolute, char_array, cwd, units};
 
-type Handle = Rooted<ExternRef>;
+use crate::runtime_cli::archive::Handle;
 
 pub(super) fn link<T: 'static>(
     linker: &mut Linker<T>,
@@ -81,10 +81,7 @@ pub(super) fn link<T: 'static>(
 }
 
 fn store<'a, T>(caller: &'a Caller<'_, T>, handle: &Handle) -> Result<&'a platform::Store> {
-    handle
-        .data(caller)?
-        .and_then(|data| data.downcast_ref())
-        .ok_or_else(|| wasmtime::format_err!("invalid file store handle"))
+    crate::runtime_cli::archive::host_ref(caller, &handle, "invalid file store handle")
 }
 
 #[cfg(target_os = "linux")]

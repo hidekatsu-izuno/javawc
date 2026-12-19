@@ -15,7 +15,7 @@ use super::{
     documents::{cast, field, nonnull, throw, virtual_call},
     exceptions::{Builtin, PAYLOAD},
     instant::static_call,
-    link::{Linker, NULL_REF},
+    link::Linker,
     rowbase, sql, threads,
 };
 use crate::java::classfile::{FINAL, MethodRef, PROTECTED, PUBLIC, STATIC};
@@ -23,7 +23,7 @@ use Class::*;
 use anyhow::Result;
 use std::io::{Read, Seek};
 use wasm_encoder::{BlockType, HeapType, Instruction as W, ValType};
-const NIL: W<'static> = W::RefNull(NULL_REF);
+use crate::wasm::bytecode::NIL;
 const I: ValType = ValType::I32;
 const BASE: Builtin = Builtin::RowBase(rowbase::Class::Base);
 const LIST: Builtin = Builtin::Collections(Coll::ArrayList);

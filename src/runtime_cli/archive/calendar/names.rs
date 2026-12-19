@@ -1,5 +1,6 @@
 //! Resolve a locale once per call and keep borrowed labels until the guest
 //! has populated its own mutable map.
+use crate::runtime_cli::MutexExt;
 use super::*;
 use wasmtime::ArrayRef;
 
@@ -20,7 +21,7 @@ pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
          release: i32,
          map: i32|
          -> Result<(Option<Handle>, i32)> {
-            let kind = match state(&caller, &calendar)?.lock().unwrap().kind {
+            let kind = match state(&caller, &calendar)?.lock_unpoisoned().kind {
                 abi::builder::BUDDHIST => 1,
                 abi::builder::JAPANESE => 2,
                 _ => 0,
@@ -65,10 +66,7 @@ pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
         MODULE,
         Import::CalendarNameEntry.name(),
         |mut caller: Caller<'_, T>, entries: Handle, index: i32, template: Rooted<ArrayRef>| {
-            let table = entries
-                .data(&caller)?
-                .and_then(|data| data.downcast_ref::<Entries>())
-                .context("invalid calendar names handle")?;
+            let table = crate::runtime_cli::archive::host_ref::<Entries, _>(&caller, &entries, "invalid calendar names handle")?;
             let &(value, name) = if table.map {
                 table
                     .labels

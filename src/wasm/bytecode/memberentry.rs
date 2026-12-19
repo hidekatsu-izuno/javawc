@@ -2,8 +2,11 @@
 //! name/descriptor pair retains its Utf8Entry identity across all views.
 mod api;
 mod arguments;
+mod descriptors;
 mod dynamic;
 mod handles;
+mod pool_builder;
+mod pool_entries;
 mod signatures;
 use super::{
     Body, class_file, concat, crypto,
@@ -12,6 +15,7 @@ use super::{
     instant::static_call,
     link::Linker,
 };
+use crate::wasm::bytecode::NIL;
 use Class::*;
 use anyhow::Result;
 pub(super) use api::Class;
@@ -31,25 +35,50 @@ fn contract(name: &str) -> Builtin {
 }
 impl Class {
     pub(super) fn since(self) -> u16 {
-        if self==HandleSymbol || self.name().starts_with("java/lang/constant/") {
+        if matches!(
+            self,
+            ModuleDesc | PackageDesc | ModuleDescImpl | PackageDescImpl
+        ) {
+            21
+        } else if self == HandleSymbol || self.name().starts_with("java/lang/constant/") {
             17
         } else {
             24
         }
     }
     pub(super) fn parent(self) -> Builtin {
-        if self == AsTypeSymbol {
+        if matches!(self, AsTypeSymbol | DynamicConstantSymbol) {
             return Builtin::ClassFileApi(class_file::Class::DynamicConstantDesc);
+        }
+        if self == ConstantPoolException {
+            return Builtin::IllegalArgumentException;
         }
         Builtin::Object
     }
     pub(super) fn fields(self) -> &'static [ValType] {
         match self {
-            ParsedFieldRefEntry | ParsedMethodRefEntry | ParsedInterfaceMethodRefEntry => {
-                &[PAYLOAD, PAYLOAD, INT]
+            ParsedFieldRefEntry
+            | ParsedMethodRefEntry
+            | ParsedInterfaceMethodRefEntry
+            | ParsedNameAndTypeEntry
+            | ParsedBootstrapMethodEntry => &[PAYLOAD, PAYLOAD, PAYLOAD, INT],
+            ParsedInvokeDynamicEntry | ParsedConstantDynamicEntry => {
+                &[PAYLOAD, PAYLOAD, PAYLOAD, INT, INT]
             }
-            ParsedNameAndTypeEntry => &[PAYLOAD, PAYLOAD, INT],
-            ParsedInvokeDynamicEntry => &[PAYLOAD, INT, INT],
+            ParsedMethodHandleEntry => &[INT, PAYLOAD, PAYLOAD, INT],
+            PoolUtf8Entry
+            | PoolClassEntry
+            | PoolStringEntry
+            | ParsedMethodTypeEntry
+            | ParsedModuleEntry
+            | ParsedPackageEntry => &[PAYLOAD, PAYLOAD, INT],
+            PoolIntegerEntry => &[INT, PAYLOAD, INT],
+            PoolFloatEntry => &[ValType::F32, PAYLOAD, INT],
+            PoolLongEntry => &[ValType::I64, PAYLOAD, INT],
+            PoolDoubleEntry => &[ValType::F64, PAYLOAD, INT],
+            PoolIterator => &[PAYLOAD, INT],
+            PoolBuilder => &[PAYLOAD; 5],
+            ModuleDescImpl | PackageDescImpl => &[PAYLOAD],
             ParsedBaseTypeSig | ParsedClassTypeSig | ParsedTypeVarSig | ParsedArrayTypeSig => {
                 &[PAYLOAD]
             }
@@ -105,6 +134,41 @@ impl Method {
             handles::emit(self, class,l,c)?
         } else if self.owner == DynamicCallSiteDesc {
             dynamic::emit(self, class, l, c)?
+        } else if matches!(
+            self.owner,
+            ModuleDesc | PackageDesc | ModuleDescImpl | PackageDescImpl | DynamicConstantSymbol
+        ) {
+            descriptors::emit(self, class, l, c)?
+        } else if matches!(self.owner, ConstantPoolBuilder | PoolBuilder) {
+            pool_builder::emit(self, class, l, c)?
+        } else if matches!(
+            self.owner,
+            ConstantPoolException
+                | ConstantPool
+                | PoolIterator
+                | MethodTypeEntry
+                | ConstantDynamicEntry
+                | PoolUtf8Entry
+                | PoolClassEntry
+                | PoolIntegerEntry
+                | PoolFloatEntry
+                | PoolLongEntry
+                | PoolDoubleEntry
+                | PoolStringEntry
+                | ParsedMethodTypeEntry
+                | ParsedModuleEntry
+                | ParsedPackageEntry
+                | ParsedMethodHandleEntry
+                | ParsedBootstrapMethodEntry
+                | ParsedConstantDynamicEntry
+                | ParsedFieldRefEntry
+                | ParsedMethodRefEntry
+                | ParsedInterfaceMethodRefEntry
+                | ParsedNameAndTypeEntry
+                | ParsedInvokeDynamicEntry
+        ) || (self.owner == InvokeDynamicEntry && self.name == "asSymbol")
+        {
+            pool_entries::emit(self, class, l, c)?
         } else if matches!(self.owner, TypeArg | BoundArg)
             || matches!(
                 self.name,
@@ -116,16 +180,6 @@ impl Method {
             signatures::emit(self, class, l, c)?
         } else {
             match self.name {
-                "owner" => field(class, 0, 0, c),
-                "nameAndType" => field(
-                    class,
-                    u32::from(self.owner != ParsedInvokeDynamicEntry),
-                    0,
-                    c,
-                ),
-                "name" | "type" if self.owner == ParsedNameAndTypeEntry => {
-                    field(class, u32::from(self.name == "type"), 0, c)
-                }
                 "name" | "type" => c.extend([
                     W::LocalGet(0),
                     call(Builtin::MemberEntry(self.owner), "nameAndType", NAT, l)?,
@@ -169,18 +223,6 @@ impl Method {
                         l,
                     )?,
                 ]),
-                "tag" => c.push(W::I32Const(match self.owner {
-                    ParsedFieldRefEntry => 9,
-                    ParsedMethodRefEntry => 10,
-                    ParsedInterfaceMethodRefEntry => 11,
-                    ParsedNameAndTypeEntry => 12,
-                    ParsedInvokeDynamicEntry => 18,
-                    _ => unreachable!(),
-                })),
-                "width" => c.push(W::I32Const(1)),
-                "index" => field(class, 2, 0, c),
-                "bootstrapMethodIndex" => field(class, 1, 0, c),
-                "bootstrap" | "constantPool" => throw(Builtin::UnsupportedOperationException, l, c),
                 _ => unreachable!(),
             }
             vec![]
@@ -247,6 +289,7 @@ pub(super) fn create_member<R: Read + Seek>(
             c.extend([
                 W::LocalGet(name),
                 W::LocalGet(descriptor),
+                NIL,
                 W::I32Const(0),
                 W::StructNew(ty),
             ])
@@ -284,7 +327,7 @@ fn member<R: Read + Seek>(
     let mut emit = |kind: Class, c: &mut Vec<W<'static>>| {
         c.push(W::LocalGet(owner));
         pair(c, nat);
-        c.extend([W::I32Const(0), W::StructNew(kind.ty(l))])
+        c.extend([NIL, W::I32Const(0), W::StructNew(kind.ty(l))])
     };
     if invoke && let Some(flag) = interface {
         c.extend([W::LocalGet(flag), W::If(BlockType::Result(PAYLOAD))]);
@@ -315,8 +358,11 @@ pub(super) fn create_dynamic<R: Read + Seek>(
     c.extend([
         W::LocalGet(name),
         W::LocalGet(descriptor),
+        NIL,
         W::I32Const(0),
         W::StructNew(ParsedNameAndTypeEntry.ty(l)),
+        NIL,
+        NIL,
         W::LocalGet(bootstrap_index),
         W::LocalGet(index),
         W::StructNew(ParsedInvokeDynamicEntry.ty(l)),

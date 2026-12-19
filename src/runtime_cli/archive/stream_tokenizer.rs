@@ -1,13 +1,14 @@
 //! Archive host state for incremental Java stream tokenization.
 
+use crate::runtime_cli::MutexExt;
 use std::sync::Mutex;
 
 use javawc::wasm::archive_runtime::{Import, MODULE, stream_tokenizer::Tokenizer};
-use wasmtime::{Caller, ExternRef, Linker, Result, Rooted, error::Context};
+use wasmtime::{Caller, ExternRef, Linker, Result};
 
 use super::http::{GuestArray, char_array};
 
-type Handle = Rooted<ExternRef>;
+use crate::runtime_cli::archive::Handle;
 
 pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
     linker.func_wrap(
@@ -20,8 +21,7 @@ pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
         Import::StreamTokenizerSet.name(),
         |caller: Caller<'_, T>, token: Handle, operation: i32, low: i32, high: i32| -> Result<()> {
             state(&caller, &token)?
-                .lock()
-                .expect("stream tokenizer")
+                .lock_unpoisoned()
                 .configure(operation, low, high);
             Ok(())
         },
@@ -36,7 +36,7 @@ pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
          current: i32,
          template: GuestArray| {
             let step = {
-                let mut tokenizer = state(&caller, &token)?.lock().expect("stream tokenizer");
+                let mut tokenizer = state(&caller, &token)?.lock_unpoisoned();
                 if begin != 0 {
                     tokenizer.start(current)
                 } else {
@@ -54,7 +54,7 @@ pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
         MODULE,
         Import::StreamTokenizerInfo.name(),
         |caller: Caller<'_, T>, token: Handle, kind: i32| {
-            let tokenizer = state(&caller, &token)?.lock().expect("stream tokenizer");
+            let tokenizer = state(&caller, &token)?.lock_unpoisoned();
             Ok((tokenizer.line(), i32::from(tokenizer.is_quote(kind))))
         },
     )?;
@@ -62,8 +62,5 @@ pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
 }
 
 fn state<'a, T>(caller: &'a Caller<'_, T>, handle: &Handle) -> Result<&'a Mutex<Tokenizer>> {
-    handle
-        .data(caller)?
-        .and_then(|value| value.downcast_ref())
-        .context("invalid stream tokenizer")
+    crate::runtime_cli::archive::host_ref(caller, &handle, "invalid stream tokenizer")
 }

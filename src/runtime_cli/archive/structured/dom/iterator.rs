@@ -1,5 +1,6 @@
 //! NodeIterator removal notifications run before the old sibling links
 //! disappear. Java filters run later, outside the arena lock.
+use crate::runtime_cli::MutexExt;
 use super::*;
 
 pub(super) struct Cursor {
@@ -36,7 +37,7 @@ impl Tree {
     pub(super) fn forget_adopted_iterators(&mut self, moved: &HashMap<Id, Id>) {
         self.iterators.retain(|weak| {
             weak.upgrade().is_some_and(|shared| {
-                let cursor = shared.lock().expect("DOM cursor");
+                let cursor = shared.lock_unpoisoned();
                 !moved.contains_key(&cursor.root) && !moved.contains_key(&cursor.reference)
             })
         });
@@ -48,7 +49,7 @@ impl Tree {
             let Some(shared) = weak.upgrade() else {
                 return false;
             };
-            let mut cursor = shared.lock().expect("DOM cursor");
+            let mut cursor = shared.lock_unpoisoned();
             let inside = std::iter::successors(Some(cursor.reference), |&id| self.nodes[id].parent)
                 .take_while(|&id| id != cursor.root)
                 .any(|id| id == removed);
@@ -99,7 +100,7 @@ pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
         |caller: Caller<'_, T>, handle: Handle| -> Result<(i32, i32, i32)> {
             let shared = data::<Shared, _>(&caller, &handle)?;
             let (node, before) = {
-                let mut cursor = shared.lock().expect("DOM cursor");
+                let mut cursor = shared.lock_unpoisoned();
                 (cursor.pending.take(), cursor.before)
             };
             if let Some(node) = node {
@@ -116,8 +117,7 @@ pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
         |caller: Caller<'_, T>, handle: Handle, node: Handle, before: i32| -> Result<()> {
             let location = xml(&caller, &node)?.location();
             let mut cursor = data::<Shared, _>(&caller, &handle)?
-                .lock()
-                .expect("DOM cursor");
+                .lock_unpoisoned();
             if cursor.tree.as_ptr() == Arc::as_ptr(&location.tree) {
                 cursor.reference = location.id;
             }

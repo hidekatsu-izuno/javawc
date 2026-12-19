@@ -3,7 +3,7 @@
 use super::*;
 use crate::wasm::bytecode::{instant::static_call, streams};
 use W::*;
-type Code = Vec<W<'static>>;
+use crate::wasm::bytecode::Code;
 const E: BlockType = BlockType::Empty;
 const STR: BlockType = BlockType::Result(PAYLOAD);
 const ARRAYS: Builtin = Builtin::Streams(streams::Class::Arrays);

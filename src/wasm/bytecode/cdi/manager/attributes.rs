@@ -3,7 +3,7 @@
 use super::*;
 use crate::wasm::bytecode::{cdiliteral, concat, instant::static_call};
 use spi::{Class as S, call};
-type Code = Vec<W<'static>>;
+use crate::wasm::bytecode::Code;
 const PENDING: u32 = 2;
 const QUALIFIERS: u32 = 3;
 const STEREOTYPES: u32 = 4;

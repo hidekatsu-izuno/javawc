@@ -1,5 +1,5 @@
 use javawc::wasm::archive_runtime::{self as abi, Import, filesystem::matcher as status};
-use wasmtime::{Caller, ExternRef, Linker, Result, Rooted, error::Context};
+use wasmtime::{Caller, ExternRef, Linker, Result, Rooted};
 
 use super::{GuestArray, char_array, units};
 use crate::runtime_cli::archive::regex::CompleteMatch;
@@ -79,10 +79,7 @@ pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
         Import::NioMatcherMatches.name(),
         |mut caller: Caller<'_, T>, regex: Rooted<ExternRef>, path: GuestArray| -> Result<i32> {
             let path = units(&mut caller, &path)?;
-            let regex = regex
-                .data(&caller)?
-                .and_then(|data| data.downcast_ref::<CompleteMatch>())
-                .context("invalid path matcher")?;
+            let regex = crate::runtime_cli::archive::host_ref::<CompleteMatch, _>(&caller, &regex, "invalid path matcher")?;
             Ok(i32::from(regex.matches(&path)))
         },
     )?;

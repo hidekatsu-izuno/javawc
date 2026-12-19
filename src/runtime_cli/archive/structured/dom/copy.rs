@@ -1,3 +1,4 @@
+use crate::runtime_cli::MutexExt;
 use super::{Handle, Node, abi, data, xml};
 use std::sync::{Arc, Mutex};
 use wasmtime::{Caller, ExternRef, Linker, Result};
@@ -127,7 +128,7 @@ impl Tree {
         let Some(source) = self.copy_views.get(&id).and_then(|weak| weak.upgrade()) else {
             return id;
         };
-        let index = source.lock().expect("DOM copy source").id;
+        let index = source.lock_unpoisoned().id;
         if self
             .nodes
             .get(index)
@@ -308,7 +309,7 @@ impl Frame {
             Phase::Notify
         };
         let target = {
-            let mut tree = destination.lock().expect("DOM tree");
+            let mut tree = destination.lock_unpoisoned();
             let id = if matches!(kind, Kind::Document) {
                 0
             } else {
@@ -383,7 +384,7 @@ impl Cursor {
 
     fn next(&mut self, stop: bool) -> Result<(i32, i32, i32, i32)> {
         if let Some(id) = self.active.take() {
-            let mut tree = self.destination.lock().expect("DOM tree");
+            let mut tree = self.destination.lock_unpoisoned();
             if tree.copy_views.remove(&id).is_some() {
                 tree.copy_owners.remove(&id);
                 if !stop && matches!(tree.nodes[id].kind, Kind::Element(..) | Kind::Fragment) {
@@ -435,7 +436,7 @@ impl Cursor {
                     // A shallow clone initially exposes the source's children
                     // and attributes. Imports already own their copied attributes.
                     if !frame.importing && kind != doc::DOCUMENT {
-                        let mut tree = self.destination.lock().expect("DOM tree");
+                        let mut tree = self.destination.lock_unpoisoned();
                         tree.copy_views
                             .insert(dest.id, Arc::downgrade(&frame.source.location));
                         tree.revision += 1;
@@ -535,8 +536,7 @@ pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
         abi::Import::DomCopyNext.name(),
         |caller: Caller<'_, T>, cursor: Handle, stop: i32| {
             data::<Mutex<Cursor>, _>(&caller, &cursor)?
-                .lock()
-                .expect("DOM copy cursor")
+                .lock_unpoisoned()
                 .next(stop != 0)
         },
     )?;

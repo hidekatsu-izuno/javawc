@@ -1,4 +1,5 @@
 //! Local JAXP schema compilation and validation. Never resolve external schema hints.
+use crate::runtime_cli::MutexExt;
 pub(super) mod locations;
 mod qnames;
 mod resolver;
@@ -9,12 +10,11 @@ pub(super) use resolver::EventSources;
 
 fn input<T>(caller: &Caller<'_, T>, handle: &Handle) -> Result<Option<Vec<u8>>> {
     // DOMSource and decoded SAX input already have a namespace-aware tree.
-    if let Some(Node::Xml(xml)) = handle.data(caller)?.and_then(|v| v.downcast_ref::<Node>()) {
+    if let Some(Node::Xml(xml)) = crate::runtime_cli::archive::host_ref_opt::<Node, _>(caller, &handle)? {
         return Ok(xml.schema_source());
     }
     let mut buffer = data::<Input, _>(caller, handle)?
-        .lock()
-        .expect("XML input buffer");
+        .lock_unpoisoned();
     let input = std::mem::replace(&mut *buffer, InputData::Bytes(Vec::new()));
     drop(buffer);
     Ok(match input {
@@ -237,13 +237,11 @@ pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
          flags: i32|
          -> Result<(Option<Handle>, i32)> {
             let dynamic;
-            let schema = if let Some(pool) = schema
-                .data(&caller)?
-                .and_then(|v| v.downcast_ref::<Arc<resolver::Pool>>())
+            let schema = if let Some(pool) = crate::runtime_cli::archive::host_ref_opt::<Arc<resolver::Pool>, _>(&caller, &schema)?
             {
                 // A DocumentBuilder has no Validator resource resolver.
                 let Some(Node::Xml(xml)) =
-                    handle.data(&caller)?.and_then(|v| v.downcast_ref::<Node>())
+                    crate::runtime_cli::archive::host_ref_opt::<Node, _>(&caller, &handle)?
                 else {
                     return Ok((None, -1));
                 };
@@ -342,8 +340,7 @@ pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
             let mut sources = if let Some(prior) = prior {
                 std::mem::take(
                     &mut *data::<Mutex<Sources>, _>(&caller, &prior)?
-                        .lock()
-                        .expect("schema sources"),
+                        .lock_unpoisoned(),
                 )
             } else {
                 Sources::default()

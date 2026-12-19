@@ -134,6 +134,61 @@ async function gridbag(page) {
   near((await resize.boundingBox()).x, (await first.boundingBox()).x);
 }
 
+async function text(page) {
+  const title = page.getByRole("textbox", { name: "Title" });
+  const notes = page.getByRole("textbox", { name: "Notes" });
+  const range = () => title.evaluate(el => [el.selectionStart, el.selectionEnd]);
+  const expect = value => page.getByText(value, { exact: true }).waitFor();
+  assert.deepEqual(await range(), [0, 3]);
+  await title.fill("A😀字");
+  await expect("Edit 1 at 4");
+  await title.evaluate(el => el.setSelectionRange(1, 3, "backward"));
+  await title.press("Enter");
+  await expect("1-3 at 1 😀 edits 1");
+  await notes.focus();
+  await notes.evaluate(el => el.setSelectionRange(9, 13, "forward"));
+  await page.getByRole("button", { name: "Inspect notes" }).click();
+  await expect("9-13 at 13 Line edits 1");
+  await page.waitForFunction(() => document.activeElement.getAttribute("aria-label") === "Title");
+  assert.deepEqual(await range(), [0, 4]);
+}
+
+async function actions(page) {
+  const box = page.getByRole("checkbox", { name: "Notify" });
+  await box.check();
+  await page.getByText("Checked", { exact: true }).waitFor();
+  await box.uncheck();
+  await page.getByText("Unchecked", { exact: true }).waitFor();
+  const preset = page.getByRole("button", { name: "Preset" });
+  await preset.click();
+  await page.getByText("Applied 1").waitFor();
+  const level = page.getByRole("slider", { name: "Level" });
+  assert.equal(await level.inputValue(), "90");
+  const list = page.getByRole("listbox", { name: "Options" });
+  assert.deepEqual(await list.locator("option:checked").allTextContents(), ["Three"]);
+  await level.press("Home");
+  await page.getByText("Adjusted 0").waitFor();
+  await page.getByRole("button", { name: "Apply" }).click();
+  await page.getByText("Applied 2").waitFor();
+}
+
+async function styles(page) {
+  const sample = page.locator("main").getByText("JavaWC", { exact: true });
+  const measure = page.getByRole("button", { name: "Measure" });
+  const appearance = () => sample.evaluate(el => {
+    const s = getComputedStyle(el);
+    return [s.cursor, s.color, s.backgroundColor, s.fontFamily, s.fontSize, s.fontWeight];
+  });
+  assert.deepEqual(await appearance(), ["pointer", "rgb(12, 34, 56)", "rgb(210, 230, 250)", "monospace", "20px", "700"]);
+  const width = Math.round((await sample.boundingBox()).width);
+  await measure.click();
+  await page.getByText(new RegExp("^Width " + width + " height [1-9][0-9]*$")).waitFor();
+  await measure.click();
+  await page.getByText("Cleared").waitFor();
+  assert.equal((await appearance())[0], "crosshair");
+  assert.notEqual((await appearance())[4], "20px");
+}
+
 async function focus(page) {
   const field = name => page.getByRole("textbox", { name });
   const active = name => field(name).evaluate(el => document.activeElement === el);
@@ -241,7 +296,9 @@ async function direction(page) {
 }
 
 async function applet(page) {
-  const button = page.getByRole("button", { name: "Count" });
+  const panel = page.getByRole("region", { name: "Counter" });
+  assert.equal(await panel.getAttribute("aria-description"), "Count clicks and draw a square");
+  const button = panel.getByRole("button", { name: "Count" });
   const pixel = () => page.locator("canvas").evaluate(canvas =>
     Array.from(canvas.getContext("2d").getImageData(22, 73, 1, 1).data));
   assert.deepEqual(await pixel(), [255, 0, 0, 255]);
@@ -249,7 +306,6 @@ async function applet(page) {
   await page.getByText("Count 1").waitFor();
   assert.deepEqual(await pixel(), [0, 0, 255, 255]);
   assert(await button.evaluate(e => e === document.activeElement));
-  const panel = page.locator("main > div");
   await button.press("Shift+Tab");
   await page.getByText("Focus true").waitFor();
   await panel.click({ position: { x: 22, y: 73 } });
@@ -287,6 +343,36 @@ async function main(page) {
   assert.equal(await page.locator("canvas").count(), 0);
 }
 
+async function paintwheel(page) {
+  const pixel = (x, y) => page.locator("canvas").evaluate((canvas, [px, py]) =>
+    Array.from(canvas.getContext("2d").getImageData(px, py, 1, 1).data), [x, y]);
+  assert.deepEqual(await pixel(25, 25), [255, 0, 0, 255]);
+  assert.deepEqual(await pixel(5, 5), [240, 240, 240, 255]);
+  await page.getByRole("button", { name: "Toggle" }).click();
+  await page.getByText("Badge 2", { exact: true }).waitFor();
+  assert.deepEqual(await pixel(25, 25), [0, 0, 255, 255]);
+  assert.deepEqual(await pixel(5, 5), [240, 240, 240, 255]);
+  await page.getByRole("button", { name: "Clear" }).click();
+  await page.getByText("Cleared", { exact: true }).waitFor();
+  assert.deepEqual(await pixel(25, 25), [0, 0, 0, 0]);
+  assert.deepEqual(await pixel(5, 5), [240, 240, 240, 255]);
+  const board = page.locator('[aria-label="Board"]');
+  assert.equal(await board.getAttribute("aria-description"), "Patch canvas board");
+  const box = await board.boundingBox();
+  await page.mouse.move(box.x + 45, box.y + 35);
+  await page.mouse.wheel(0, 200);
+  await page.getByText(/^Wheel 2 units 6 type 0 at /).waitFor();
+  assert.deepEqual(await pixel(85, 25), [0, 180, 0, 255]);
+  assert.deepEqual(await pixel(5, 5), [240, 240, 240, 255]);
+}
+
+async function menuaccess(page) {
+  await page.getByRole("navigation", { name: "Main menu" }).waitFor();
+  await page.getByRole("combobox", { name: "Theme" }).waitFor();
+  await page.getByRole("button", { name: "Trigger" }).click();
+  await page.getByText("Saved 1 Save", { exact: true }).waitFor();
+}
+
 async function check(browser, kind, test) {
   const server = spawn(cli, ["serve", "--listen=127.0.0.1:0", join(work, kind + ".wasm")],
     { stdio: ["ignore", "inherit", "pipe"] });
@@ -316,7 +402,7 @@ async function check(browser, kind, test) {
 (async () => {
   const browser = await chromium.launch({ executablePath: process.env.JAVAWC_CHROMIUM });
   try {
-    for (const [name, test] of Object.entries({ main, controls, applet, menus, frames, cards, gridbag, direction, events, focus })) {
+    for (const [name, test] of Object.entries({ main, controls, applet, menus, frames, cards, gridbag, direction, events, focus, styles, actions, text, menuaccess, paintwheel })) {
       await check(browser, name, test);
     }
   } finally {

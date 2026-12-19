@@ -6,7 +6,7 @@ use javawc::{
     java::JavaVersion,
     wasm::dynamic_class::{self, BuiltinAbi, CompileEntry, MIRROR_NAME, ProxyDefault},
 };
-use wasmtime::{Caller, EqRef, Func, Instance, Linker, Result, Rooted, Val, error::Context};
+use wasmtime::{Caller, Func, Instance, Linker, Result, Rooted, Val, error::Context};
 
 use super::{
     super::{Runtime, WasiAccess, array_classes},
@@ -16,7 +16,7 @@ use super::{
 };
 
 type Adapter = (Instance, Func);
-type Reference = Option<Rooted<EqRef>>;
+use crate::runtime_cli::archive::GuestRef as Reference;
 
 #[derive(Eq, Hash, PartialEq)]
 pub(super) struct Signature {

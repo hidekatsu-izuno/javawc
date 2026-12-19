@@ -1,7 +1,8 @@
+use crate::runtime_cli::MutexExt;
 use std::{collections::HashSet, sync::Mutex};
 
 use javawc::wasm::archive_runtime::{self as abi, Import, string_tokenizer as op};
-use wasmtime::{Caller, ExternRef, Linker, Result, Rooted, error::Context};
+use wasmtime::{Caller, ExternRef, Linker, Result, Rooted};
 
 use super::http::{GuestArray, units};
 
@@ -32,7 +33,7 @@ pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
         Import::StringTokenizerDelimiters.name(),
         |mut caller: Caller<'_, T>, handle: Rooted<ExternRef>, delimiters: Option<GuestArray>| {
             let delimiters = delimiter_set(&mut caller, delimiters)?;
-            let mut tokenizer = state(&caller, &handle)?.lock().expect("string tokenizer");
+            let mut tokenizer = state(&caller, &handle)?.lock_unpoisoned();
             tokenizer.delimiters = delimiters;
             tokenizer.lookahead = None;
             Ok(())
@@ -43,8 +44,7 @@ pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
         Import::StringTokenizerScan.name(),
         |caller: Caller<'_, T>, handle: Rooted<ExternRef>, operation: i32| {
             Ok(state(&caller, &handle)?
-                .lock()
-                .expect("string tokenizer")
+                .lock_unpoisoned()
                 .scan(operation))
         },
     )?;
@@ -98,10 +98,7 @@ fn state<'a, T>(
     caller: &'a Caller<'_, T>,
     handle: &Rooted<ExternRef>,
 ) -> Result<&'a Mutex<Tokenizer>> {
-    handle
-        .data(caller)?
-        .and_then(|state| state.downcast_ref())
-        .context("invalid StringTokenizer reference")
+    crate::runtime_cli::archive::host_ref(caller, &handle, "invalid StringTokenizer reference")
 }
 
 struct Tokenizer {

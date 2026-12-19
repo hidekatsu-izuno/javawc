@@ -1,5 +1,6 @@
 //! Package-oriented input lookup over WASI directories and class-path JARs.
 
+use crate::runtime_cli::MutexExt;
 use std::{
     collections::HashMap,
     io::Cursor,
@@ -13,7 +14,7 @@ use javawc::{
     },
     wasm::archive_runtime::{Import, MODULE, compiler_files as abi},
 };
-use wasmtime::{Caller, ExternRef, Linker, Result, Rooted, error::Context};
+use wasmtime::{Caller, ExternRef, Linker, Result, Rooted};
 use wasmtime_wasi::p2::bindings::filesystem::types::{DescriptorType, ErrorCode};
 
 use super::{
@@ -119,10 +120,7 @@ pub(super) fn link<T: 'static>(
               files: Rooted<ExternRef>,
               index: i32,
               chars: GuestArray| {
-            let batch = files
-                .data(&caller)?
-                .and_then(|data| data.downcast_ref::<Vec<InputFile>>())
-                .context("invalid compiler input search results")?;
+            let batch = crate::runtime_cli::archive::host_ref::<Vec<InputFile>, _>(&caller, &files, "invalid compiler input search results")?;
             let Some(file) = batch.get(index as usize) else {
                 return Ok((-1, None, None, None, None, None));
             };
@@ -164,14 +162,10 @@ pub(super) fn link<T: 'static>(
         MODULE,
         Import::ReadJavaCompilerArchiveMember.name(),
         |mut caller: Caller<'_, T>, token: Rooted<ExternRef>, bytes: GuestArray| {
-            let member = token
-                .data(&caller)?
-                .and_then(|data| data.downcast_ref::<Member>())
-                .context("invalid compiler input file")?;
+            let member = crate::runtime_cli::archive::host_ref::<Member, _>(&caller, &token, "invalid compiler input file")?;
             let data = match &member.source {
                 MemberSource::Jar { jar, index, .. } => jar
-                    .lock()
-                    .expect("compiler archive")
+                    .lock_unpoisoned()
                     .read_entry(0, *index)
                     .ok(),
                 MemberSource::System { module, release } => {
@@ -257,19 +251,19 @@ impl Search {
             Ok(system_files(java_version(self.release)?, &module, &query))
         } else {
             let paths = path_list(caller, self.paths)?;
-            let cache = self
-                .cache
-                .data(&*caller)?
-                .and_then(|cache| cache.downcast_ref::<ArchiveCache>())
-                .context("invalid compiler archive cache")?
-                .clone();
+            let cache = crate::runtime_cli::archive::host_ref::<ArchiveCache, _>(
+                &*caller,
+                &self.cache,
+                "invalid compiler archive cache",
+            )?
+            .clone();
             search(
                 runtime(caller.data_mut()),
                 &paths,
                 &query,
                 self.release,
                 java_version(self.jar_release)?,
-                &mut cache.lock().expect("compiler archive cache"),
+                &mut cache.lock_unpoisoned(),
             )
         };
         match result {
@@ -413,7 +407,7 @@ fn search(
             Ok(DescriptorType::Directory) => directory(runtime, root, query, release, &mut result)?,
             Ok(DescriptorType::RegularFile) => {
                 let jar = archive_view(runtime, root, release, jar_release, cache)?;
-                let archive = jar.lock().expect("compiler archive");
+                let archive = jar.lock_unpoisoned();
                 result.extend(
                     archive.units()[0]
                         .entries

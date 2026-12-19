@@ -1,8 +1,8 @@
 //! Guest selection-key identity, interest, ready operations and attachment.
 
-use super::{Kind, builtin, fail_if, field, store};
+use super::{CANCELLED, Kind, builtin, cast_heap, fail_if, field, new_set, put, set_method, store, virtual_call};
 use crate::{
-    java::classfile::{ABSTRACT, FINAL, PUBLIC},
+    java::classfile::{ABSTRACT, FINAL, PROTECTED, PUBLIC},
     wasm::bytecode::{
         Body,
         exceptions::PAYLOAD,
@@ -12,7 +12,7 @@ use crate::{
 };
 use anyhow::Result;
 use std::io::{Read, Seek};
-use wasm_encoder::{Instruction as W, ValType};
+use wasm_encoder::{BlockType, Instruction as W, ValType};
 
 pub(super) const ATTACHMENT: u32 = 0;
 pub(super) const INVALID: u32 = 1;
@@ -31,6 +31,7 @@ const OBJECT: &str = "()Ljava/lang/Object;";
 
 #[derive(Clone, Copy)]
 pub(in crate::wasm::bytecode) enum Method {
+    Init,
     Abstract,
     Attach,
     Attachment,
@@ -38,6 +39,7 @@ pub(in crate::wasm::bytecode) enum Method {
     Cancel,
     Reference(u32),
     Interests(bool),
+    InterestOp(bool),
     Ready,
     ReadyTest(i32),
 }
@@ -45,12 +47,14 @@ pub(in crate::wasm::bytecode) enum Method {
 impl Method {
     runtime_methods! {
         [pub(super) fn] class, name, descriptor => Self;
+        (Class::Channel(ChannelKind::Socket(Kind::SelectionKey | Kind::AbstractKey)), "<init>", "()V") => Self::Init,
         (Class::Channel(ChannelKind::Socket(Kind::SelectionKey)), "attach", "(Ljava/lang/Object;)Ljava/lang/Object;") => Self::Attach,
         (Class::Channel(ChannelKind::Socket(Kind::SelectionKey)), "attachment", OBJECT) => Self::Attachment,
         (Class::Channel(ChannelKind::Socket(Kind::SelectionKey)), "channel", CHANNEL_TYPE) => Self::Abstract,
         (Class::Channel(ChannelKind::Socket(Kind::SelectionKey)), "selector", OWNER_TYPE) => Self::Abstract,
         (Class::Channel(ChannelKind::Socket(Kind::SelectionKey)), "interestOps" | "readyOps", "()I") => Self::Abstract,
         (Class::Channel(ChannelKind::Socket(Kind::SelectionKey)), "interestOps", INTEREST_SET) => Self::Abstract,
+        (Class::Channel(ChannelKind::Socket(Kind::SelectionKey)), "interestOpsAnd" | "interestOpsOr", "(I)I") => Self::InterestOp(name == "interestOpsOr"),
         (Class::Channel(ChannelKind::Socket(Kind::SelectionKey)), "isValid", "()Z") => Self::Abstract,
         (Class::Channel(ChannelKind::Socket(Kind::SelectionKey)), "cancel", "()V") => Self::Abstract,
         (Class::Channel(ChannelKind::Socket(Kind::SelectionKey)), "isReadable", "()Z") => Self::ReadyTest(1),
@@ -66,8 +70,17 @@ impl Method {
         (Class::Channel(ChannelKind::Socket(Kind::NativeKey)), "readyOps", "()I") => Self::Ready,
     }
 
+    pub(super) fn since(self) -> u16 {
+        if matches!(self, Self::InterestOp(_)) {
+            11
+        } else {
+            8
+        }
+    }
+
     pub(super) fn access(self) -> u16 {
         match self {
+            Self::Init => PROTECTED,
             Self::Abstract => PUBLIC | ABSTRACT,
             Self::Attach | Self::Attachment | Self::Valid | Self::Cancel | Self::ReadyTest(_) => {
                 PUBLIC | FINAL
@@ -86,6 +99,7 @@ impl Method {
         let validity = linker.classes.load_builtin(builtin(Kind::AbstractKey));
         let mut locals = vec![];
         match self {
+            Self::Init => {}
             Self::Abstract => code.push(W::Unreachable),
             Self::Attach => {
                 field(base, ATTACHMENT, 0, &mut code);
@@ -99,7 +113,40 @@ impl Method {
                 field(validity, INVALID, 0, &mut code);
                 code.push(W::I32Eqz);
             }
-            Self::Cancel => store(validity, INVALID, W::I32Const(1), &mut code),
+            Self::Cancel => {
+                const SEL: u32 = 1;
+                const SET: u32 = 2;
+                let abstract_sel = linker.classes.load_builtin(builtin(Kind::AbstractSelector));
+                field(validity, INVALID, 0, &mut code);
+                code.extend([W::I32Eqz, W::If(BlockType::Empty)]);
+                store(validity, INVALID, W::I32Const(1), &mut code);
+                code.extend([
+                    W::LocalGet(0),
+                    W::Call(virtual_call(
+                        builtin(Kind::SelectionKey),
+                        "selector",
+                        OWNER_TYPE,
+                        linker,
+                    )?),
+                    W::LocalTee(SEL),
+                    W::RefTestNonNull(cast_heap(abstract_sel)),
+                    W::If(BlockType::Empty),
+                ]);
+                field(abstract_sel, CANCELLED, SEL, &mut code);
+                code.extend([W::LocalTee(SET), W::RefIsNull, W::If(BlockType::Empty)]);
+                new_set(abstract_sel, SET, linker, &mut code)?;
+                put(abstract_sel, CANCELLED, SEL, W::LocalGet(SET), &mut code);
+                code.extend([
+                    W::End,
+                    W::LocalGet(SET),
+                    W::LocalGet(0),
+                    W::Call(set_method("add", "(Ljava/lang/Object;)Z", linker)?),
+                    W::Drop,
+                    W::End,
+                    W::End,
+                ]);
+                locals.extend([PAYLOAD, PAYLOAD]);
+            }
             Self::Reference(index) => field(class, index, 0, &mut code),
             Self::Interests(update) => {
                 field(class, INVALID, 0, &mut code);
@@ -112,6 +159,30 @@ impl Method {
                 } else {
                     field(class, INTEREST, 0, &mut code);
                 }
+            }
+            Self::InterestOp(or) => {
+                let get_ops =
+                    virtual_call(builtin(Kind::SelectionKey), "interestOps", "()I", linker)?;
+                let set_ops = virtual_call(
+                    builtin(Kind::SelectionKey),
+                    "interestOps",
+                    INTEREST_SET,
+                    linker,
+                )?;
+                code.extend([
+                    W::LocalGet(0),
+                    W::Call(get_ops),
+                    W::LocalTee(2),
+                    W::LocalGet(1),
+                    if or { W::I32Or } else { W::I32And },
+                    W::LocalSet(3),
+                    W::LocalGet(0),
+                    W::LocalGet(3),
+                    W::Call(set_ops),
+                    W::Drop,
+                    W::LocalGet(2),
+                ]);
+                locals.extend([ValType::I32, ValType::I32]);
             }
             Self::Ready => {
                 field(class, INVALID, 0, &mut code);

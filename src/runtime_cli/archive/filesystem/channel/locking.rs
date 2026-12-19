@@ -1,5 +1,6 @@
 //! JVM-wide reservations around platform byte-range locks.
 
+use crate::runtime_cli::MutexExt;
 use std::{
     collections::HashMap,
     sync::{Arc, Mutex},
@@ -38,7 +39,7 @@ pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
         MODULE,
         Import::NioChannelLock.name(),
         |caller: Caller<'_, T>, handle: Handle, position: i64, size: i64, shared: i32| {
-            let mut channel = channel(&caller, &handle)?.lock().unwrap();
+            let mut channel = channel(&caller, &handle)?.lock_unpoisoned();
             if let Some(file) = channel.as_mut() {
                 Ok(file.reserve(position, size, shared != 0))
             } else {
@@ -50,7 +51,7 @@ pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
         MODULE,
         Import::NioChannelLockState.name(),
         |caller: Caller<'_, T>, handle: Handle, token: i64, operation: i32| {
-            let channel = channel(&caller, &handle)?.lock().unwrap();
+            let channel = channel(&caller, &handle)?.lock_unpoisoned();
             let Some(file) = channel.as_ref() else {
                 return Ok(abi::CLOSED);
             };
@@ -90,7 +91,7 @@ impl File {
             self.lock_key = Some(key);
             key
         };
-        let mut table = self.lock_table.lock().unwrap();
+        let mut table = self.lock_table.lock_unpoisoned();
         if table.entries.get(&key).is_some_and(|entries| {
             entries
                 .iter()
@@ -117,7 +118,7 @@ impl File {
         let (Some(key), Descriptor::File(file)) = (self.lock_key, &self.descriptor) else {
             return abi::IO;
         };
-        let mut table = self.lock_table.lock().unwrap();
+        let mut table = self.lock_table.lock_unpoisoned();
         table.state(key, file, token, operation)
     }
 
@@ -125,7 +126,7 @@ impl File {
         let (Some(key), Descriptor::File(file)) = (self.lock_key.take(), &self.descriptor) else {
             return;
         };
-        let mut table = self.lock_table.lock().unwrap();
+        let mut table = self.lock_table.lock_unpoisoned();
         let _ = table.locks.close(&file.file);
         table.remove(key, |entry| entry.owner == owner(file));
     }

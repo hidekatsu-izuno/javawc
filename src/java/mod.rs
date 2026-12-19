@@ -35,6 +35,14 @@ pub enum JavaVersion {
 }
 
 impl JavaVersion {
+    pub const ALL: [Self; 5] = [
+        Self::Java8,
+        Self::Java11,
+        Self::Java17,
+        Self::Java21,
+        Self::Java25,
+    ];
+
     pub const fn release(self) -> u16 {
         match self {
             Self::Java8 => 8,
@@ -44,19 +52,78 @@ impl JavaVersion {
             Self::Java25 => 25,
         }
     }
+
+    pub const fn index(self) -> usize {
+        match self {
+            Self::Java8 => 0,
+            Self::Java11 => 1,
+            Self::Java17 => 2,
+            Self::Java21 => 3,
+            Self::Java25 => 4,
+        }
+    }
+
+    pub const fn from_release(release: u16) -> Option<Self> {
+        match release {
+            8 => Some(Self::Java8),
+            11 => Some(Self::Java11),
+            17 => Some(Self::Java17),
+            21 => Some(Self::Java21),
+            25 => Some(Self::Java25),
+            _ => None,
+        }
+    }
+
+    pub const fn from_release_i32(release: i32) -> Option<Self> {
+        if release < 0 || release > u16::MAX as i32 {
+            None
+        } else {
+            Self::from_release(release as u16)
+        }
+    }
+
+    pub const fn release_index(release: u16) -> Option<usize> {
+        match Self::from_release(release) {
+            Some(version) => Some(version.index()),
+            None => None,
+        }
+    }
 }
 
 impl FromStr for JavaVersion {
     type Err = &'static str;
 
     fn from_str(value: &str) -> Result<Self, Self::Err> {
-        match value {
-            "8" => Ok(Self::Java8),
-            "11" => Ok(Self::Java11),
-            "17" => Ok(Self::Java17),
-            "21" => Ok(Self::Java21),
-            "25" => Ok(Self::Java25),
-            _ => Err("expected a Java version of 8, 11, 17, 21, or 25"),
+        value
+            .parse::<u16>()
+            .ok()
+            .and_then(Self::from_release)
+            .ok_or("expected a Java version of 8, 11, 17, 21, or 25")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::JavaVersion;
+
+    #[test]
+    fn java_version_release_and_index_roundtrip() {
+        for (expected_index, version) in JavaVersion::ALL.into_iter().enumerate() {
+            assert_eq!(version.index(), expected_index);
+            assert_eq!(JavaVersion::from_release(version.release()), Some(version));
+            assert_eq!(
+                JavaVersion::from_release_i32(i32::from(version.release())),
+                Some(version)
+            );
+            assert_eq!(JavaVersion::release_index(version.release()), Some(expected_index));
+            assert_eq!(
+                version.release().to_string().parse::<JavaVersion>(),
+                Ok(version)
+            );
         }
+        assert_eq!(JavaVersion::from_release(9), None);
+        assert_eq!(JavaVersion::from_release_i32(-8), None);
+        assert_eq!(JavaVersion::release_index(12), None);
+        assert!("22".parse::<JavaVersion>().is_err());
     }
 }

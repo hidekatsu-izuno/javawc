@@ -10,6 +10,7 @@ mod cert_selector;
 mod cert_store;
 mod cert_verify;
 mod cipher;
+mod cipher_streams;
 mod constraints;
 mod digest;
 pub(super) mod engine;
@@ -42,6 +43,7 @@ mod trust;
 mod validator;
 mod verification;
 mod xml_signature;
+mod xml_spec;
 
 use std::io::{Read, Seek};
 
@@ -96,7 +98,14 @@ pub(super) enum Class {
     MessageDigestSpi,
     MessageDigestImpl,
     Mac,
+    MacSpi,
     Cipher,
+    CipherSpi,
+    NullCipher,
+    CipherInputStream,
+    CipherOutputStream,
+    SealedObject,
+    EncryptedPrivateKeyInfo,
     IvParameterSpec,
     GcmParameterSpec,
     NoProvider,
@@ -156,13 +165,19 @@ pub(super) enum Class {
     DhPrivateSpec,
     KeyGenerator,
     KeyGeneratorSpi,
+    KeyAgreement,
     KeyAgreementSpi,
     SecretKeyFactorySpi,
+    ExemptionMechanism,
     ExemptionMechanismSpi,
     ExemptionMechanismException,
     DecapsulateException,
+    Kdf,
     KdfParameters,
     KdfSpi,
+    Kem,
+    KemEncapsulator,
+    KemDecapsulator,
     KemSpi,
     EncapsulatorSpi,
     DecapsulatorSpi,
@@ -236,6 +251,13 @@ pub(super) enum Class {
     XmlKeyFactoryImpl,
     XmlKeyInfoImpl,
     XmlKeyValue,
+    XmlPgpData,
+    XmlRetrieval,
+    XmlDsigProvider,
+    XmlPgpImpl,
+    XmlRetrievalImpl,
+    XmlDereferencerImpl,
+    XmlNodeSetImpl,
     XmlKeyValueImpl,
     XmlKeySelector,
     XmlKeySelectorResult,
@@ -243,6 +265,14 @@ pub(super) enum Class {
     XmlSingletonSelector,
     XmlKeySelectorError,
     XmlKeyInfo,
+    XmlXPathType,
+    XmlXPathFilter,
+    XmlXPath1,
+    XmlXPath2,
+    XmlExcC14N,
+    XmlXSLT,
+    XmlHMAC,
+    XmlRSAPSS,
     XmlTransformParameters,
     XmlCanonicalParameters,
     XmlMethodParameters,
@@ -474,7 +504,14 @@ impl Class {
         MessageDigestSpi,
         MessageDigestImpl,
         Mac,
+        MacSpi,
         Cipher,
+        CipherSpi,
+        NullCipher,
+        CipherInputStream,
+        CipherOutputStream,
+        SealedObject,
+        EncryptedPrivateKeyInfo,
         IvParameterSpec,
         GcmParameterSpec,
         NoProvider,
@@ -534,13 +571,19 @@ impl Class {
         DhPrivateSpec,
         KeyGenerator,
         KeyGeneratorSpi,
+        KeyAgreement,
         KeyAgreementSpi,
         SecretKeyFactorySpi,
+        ExemptionMechanism,
         ExemptionMechanismSpi,
         ExemptionMechanismException,
         DecapsulateException,
+        Kdf,
         KdfParameters,
         KdfSpi,
+        Kem,
+        KemEncapsulator,
+        KemDecapsulator,
         KemSpi,
         EncapsulatorSpi,
         DecapsulatorSpi,
@@ -614,6 +657,13 @@ impl Class {
         XmlKeyFactoryImpl,
         XmlKeyInfoImpl,
         XmlKeyValue,
+        XmlPgpData,
+        XmlRetrieval,
+        XmlDsigProvider,
+        XmlPgpImpl,
+        XmlRetrievalImpl,
+        XmlDereferencerImpl,
+        XmlNodeSetImpl,
         XmlKeyValueImpl,
         XmlKeySelector,
         XmlKeySelectorResult,
@@ -621,6 +671,14 @@ impl Class {
         XmlSingletonSelector,
         XmlKeySelectorError,
         XmlKeyInfo,
+        XmlXPathType,
+        XmlXPathFilter,
+        XmlXPath1,
+        XmlXPath2,
+        XmlExcC14N,
+        XmlXSLT,
+        XmlHMAC,
+        XmlRSAPSS,
         XmlTransformParameters,
         XmlCanonicalParameters,
         XmlMethodParameters,
@@ -848,7 +906,14 @@ impl Class {
             MessageDigestSpi => "java/security/MessageDigestSpi",
             MessageDigestImpl => "javawc/internal/OpenSslMessageDigest",
             Mac => "javax/crypto/Mac",
+            MacSpi => "javax/crypto/MacSpi",
             Cipher => "javax/crypto/Cipher",
+            CipherSpi => "javax/crypto/CipherSpi",
+            NullCipher => "javax/crypto/NullCipher",
+            CipherInputStream => "javax/crypto/CipherInputStream",
+            CipherOutputStream => "javax/crypto/CipherOutputStream",
+            SealedObject => "javax/crypto/SealedObject",
+            EncryptedPrivateKeyInfo => "javax/crypto/EncryptedPrivateKeyInfo",
             IvParameterSpec => "javax/crypto/spec/IvParameterSpec",
             GcmParameterSpec => "javax/crypto/spec/GCMParameterSpec",
             NoProvider => "java/security/NoSuchProviderException",
@@ -908,13 +973,19 @@ impl Class {
             DhPrivateSpec => "javax/crypto/spec/DHPrivateKeySpec",
             KeyGenerator => "javax/crypto/KeyGenerator",
             KeyGeneratorSpi => "javax/crypto/KeyGeneratorSpi",
+            KeyAgreement => "javax/crypto/KeyAgreement",
             KeyAgreementSpi => "javax/crypto/KeyAgreementSpi",
             SecretKeyFactorySpi => "javax/crypto/SecretKeyFactorySpi",
+            ExemptionMechanism => "javax/crypto/ExemptionMechanism",
             ExemptionMechanismSpi => "javax/crypto/ExemptionMechanismSpi",
             ExemptionMechanismException => "javax/crypto/ExemptionMechanismException",
             DecapsulateException => "javax/crypto/DecapsulateException",
+            Kdf => "javax/crypto/KDF",
             KdfParameters => "javax/crypto/KDFParameters",
             KdfSpi => "javax/crypto/KDFSpi",
+            Kem => "javax/crypto/KEM",
+            KemEncapsulator => "javax/crypto/KEM$Encapsulator",
+            KemDecapsulator => "javax/crypto/KEM$Decapsulator",
             KemSpi => "javax/crypto/KEMSpi",
             EncapsulatorSpi => "javax/crypto/KEMSpi$EncapsulatorSpi",
             DecapsulatorSpi => "javax/crypto/KEMSpi$DecapsulatorSpi",
@@ -988,6 +1059,13 @@ impl Class {
             XmlKeyFactoryImpl => "javawc/internal/XmlKeyInfoFactory",
             XmlKeyInfoImpl => "javawc/internal/XmlKeyInfo",
             XmlKeyValue => "javax/xml/crypto/dsig/keyinfo/KeyValue",
+            XmlPgpData => "javax/xml/crypto/dsig/keyinfo/PGPData",
+            XmlRetrieval => "javax/xml/crypto/dsig/keyinfo/RetrievalMethod",
+            XmlDsigProvider => "org/jcp/xml/dsig/internal/dom/XMLDSigRI",
+            XmlPgpImpl => "javawc/internal/XmlPGPData",
+            XmlRetrievalImpl => "javawc/internal/XmlRetrievalMethod",
+            XmlDereferencerImpl => "javawc/internal/XmlDereferencer",
+            XmlNodeSetImpl => "javawc/internal/XmlNodeSet",
             XmlKeyValueImpl => "javawc/internal/XmlKeyValue",
             XmlKeySelector => "javax/xml/crypto/KeySelector",
             XmlKeySelectorResult => "javax/xml/crypto/KeySelectorResult",
@@ -995,6 +1073,14 @@ impl Class {
             XmlSingletonSelector => "javawc/internal/XmlSingletonKeySelector",
             XmlKeySelectorError => "javax/xml/crypto/KeySelectorException",
             XmlKeyInfo => "javax/xml/crypto/dsig/keyinfo/KeyInfo",
+            XmlXPathType => "javax/xml/crypto/dsig/spec/XPathType",
+            XmlXPathFilter => "javax/xml/crypto/dsig/spec/XPathType$Filter",
+            XmlXPath1 => "javax/xml/crypto/dsig/spec/XPathFilterParameterSpec",
+            XmlXPath2 => "javax/xml/crypto/dsig/spec/XPathFilter2ParameterSpec",
+            XmlExcC14N => "javax/xml/crypto/dsig/spec/ExcC14NParameterSpec",
+            XmlXSLT => "javax/xml/crypto/dsig/spec/XSLTTransformParameterSpec",
+            XmlHMAC => "javax/xml/crypto/dsig/spec/HMACParameterSpec",
+            XmlRSAPSS => "javax/xml/crypto/dsig/spec/RSAPSSParameterSpec",
             XmlTransformParameters => "javax/xml/crypto/dsig/spec/TransformParameterSpec",
             XmlCanonicalParameters => "javax/xml/crypto/dsig/spec/C14NMethodParameterSpec",
             XmlMethodParameters => "javax/xml/crypto/dsig/spec/SignatureMethodParameterSpec",
@@ -1194,6 +1280,8 @@ impl Class {
     pub fn parent(self) -> Builtin {
         use Builtin::Crypto as Api;
         match self {
+            CipherInputStream => Builtin::FilterInputStream,
+            CipherOutputStream => Builtin::FilterOutputStream,
             HttpsConnection => Builtin::HttpUrlConnection,
             SecurityException => Builtin::Exception,
             DestroyFailed => Builtin::Exception,
@@ -1212,6 +1300,7 @@ impl Class {
             MessageDigestImpl => Api(MessageDigest),
             MessageDigest => Api(MessageDigestSpi),
             XmlFactoryImpl => Api(XmlFactory),
+            XmlDsigProvider => Builtin::SecurityDomain(super::security_domain::Class::Provider),
             XmlKeyFactoryImpl => Api(XmlKeyFactory),
             XmlSingletonSelector => Api(XmlKeySelector),
             XmlDomSign | XmlDomVerify => Api(XmlDomContext),
@@ -1224,6 +1313,7 @@ impl Class {
             ClientHelloTask | KeySelectionTask | TrustCheckTask => Api(TlsTask),
             KeyManagerImpl => Api(X509ExtendedKeyManager),
             TrustManagerImpl | PkixTrustManager => Api(X509ExtendedTrustManager),
+            NullCipher => Api(Cipher),
             InvalidParameter => Builtin::IllegalArgumentException,
             HandshakeEvent | SslSessionBindingEvent => Builtin::Beans(super::beans::Class::EventObject),
             CryptoPrimitive | EngineStatus | HandshakeStatus | RoundingMode | CertPathBasicReason | PkixReason
@@ -1280,6 +1370,7 @@ impl Class {
 
     pub fn access(self) -> u16 {
         match self {
+            XmlXPath1 | XmlXPath2 | XmlExcC14N | XmlXSLT | XmlHMAC | XmlRSAPSS => PUBLIC | FINAL,
             SocketImplFactory | DatagramSocketImplFactory | SocketOptions
             | ManagerFactoryParameters
             | CertPathParameters
@@ -1317,7 +1408,7 @@ impl Class {
             | XmlInfo
             | XmlSignature
             | XmlSigValue
-            | XmlKeyInfo
+            | XmlKeyInfo | XmlPgpData | XmlRetrieval
             | XmlKeyName
             | XmlX509Data
             | XmlIssuerSerial
@@ -1405,8 +1496,8 @@ impl Class {
             HttpsConnection | SslContextSpi | KeyManagerSpi | TrustManagerSpi => PUBLIC | ABSTRACT,
             HostnameVerifier | HandshakeListener => PUBLIC | ABSTRACT | INTERFACE,
             SslConstants => PUBLIC | FINAL,
-            KdfSpi | KeyGeneratorSpi | KeyAgreementSpi | SecretKeyFactorySpi | ExemptionMechanismSpi => PUBLIC | ABSTRACT,
-            Encapsulated => PUBLIC | FINAL,
+            CipherSpi | MacSpi | KdfSpi | KeyGeneratorSpi | KeyAgreementSpi | SecretKeyFactorySpi | ExemptionMechanismSpi => PUBLIC | ABSTRACT,
+            Kdf | Kem | KemEncapsulator | KemDecapsulator | Encapsulated => PUBLIC | FINAL,
             KdfParameters | KemSpi | EncapsulatorSpi | DecapsulatorSpi | HkdfSpec => PUBLIC | ABSTRACT | INTERFACE,
             PSpecified | HkdfBuilder | HkdfExtract | HkdfExpand | HkdfBoth | ChaCha20Spec | EdEcPoint => PUBLIC | FINAL,
             PublicKeyImpl | PrivateKeyImpl => 0,
@@ -1499,6 +1590,9 @@ impl Class {
             PbeKeyImpl => &[Api(PbeKey)],
             SecretKey => &[Api(Key), Api(Destroyable)],
             SecretKeySpec => &[Api(SecretKey), Api(KeySpec)],
+            Mac => &[Builtin::Cloneable],
+            SealedObject => &[Builtin::Serializable],
+            EncryptedPrivateKeyInfo if release >= 25 => &[Api(DerEncodable)],
             IvParameterSpec | GcmParameterSpec => &[Api(AlgorithmParameterSpec)],
             DigestMethod => &[Api(AlgorithmMethod), Api(XmlStructure)],
             DigestParameters => &[Api(AlgorithmParameterSpec)],
@@ -1509,6 +1603,12 @@ impl Class {
             XmlPropertyImpl => &[Api(XmlProperty)],
             XmlPropertiesImpl => &[Api(XmlProperties)],
             XmlObjectImpl => &[Api(XmlObject)],
+            XmlPgpData => &[Api(XmlStructure)],
+            XmlRetrieval => &[Api(XmlUriReference), Api(XmlStructure)],
+            XmlPgpImpl => &[Api(XmlPgpData)],
+            XmlRetrievalImpl => &[Api(XmlRetrieval), Api(XmlDomUri)],
+            XmlDereferencerImpl => &[Api(XmlDereferencer)],
+            XmlNodeSetImpl => &[Api(XmlNodeSet)],
             XmlNodeSet => &[Api(XmlData), Builtin::Collections(super::collections::Class::Iterable)],
             XmlOctets => &[Api(XmlData)],
             XmlDomUri => &[Api(XmlUriReference)],
@@ -1518,7 +1618,9 @@ impl Class {
             XmlReference => &[Api(XmlUriReference), Api(XmlStructure)],
             XmlInfo | XmlSignature | XmlSigValue | XmlKeyInfo | XmlKeyValue => &[Api(XmlStructure)],
             XmlTransformParameters | XmlMethodParameters => &[Api(AlgorithmParameterSpec)],
-            XmlCanonicalParameters => &[Api(XmlTransformParameters)],
+            XmlXPath1 | XmlXPath2 | XmlXSLT | XmlCanonicalParameters => &[Api(XmlTransformParameters)],
+            XmlExcC14N => &[Api(XmlCanonicalParameters)],
+            XmlHMAC | XmlRSAPSS => &[Api(XmlMethodParameters)],
             XmlSignContext | XmlVerifyContext => &[Api(XmlContext)],
             XmlDomContext => &[Api(XmlContext)],
             XmlDomSign => &[Api(XmlSignContext)],
@@ -1585,17 +1687,38 @@ impl Class {
             BigDecimal => &[EXTERN, ValType::I32],
             MathContext => math_context::FIELDS,
             SecureRandom => random::FIELDS,
+            XmlNodeSetImpl => &[PAYLOAD],
+            XmlPgpImpl => &[EXTERN, PAYLOAD],
+            XmlRetrievalImpl => &[EXTERN],
             BigInteger | Certificate | Crl | XmlKeyNameImpl | XmlX509DataImpl
             | XmlIssuerSerialImpl => &[EXTERN],
             XmlDomStructure => &[PAYLOAD],
             MessageDigest => &[EXTERN, PAYLOAD, ValType::I32],
-            Mac => &[EXTERN, PAYLOAD, ValType::I32, ValType::I32],
-            Cipher => &[EXTERN, PAYLOAD],
+            Mac => &[
+                EXTERN,
+                PAYLOAD,
+                ValType::I32,
+                ValType::I32,
+                PAYLOAD,
+                PAYLOAD,
+                PAYLOAD,
+                ValType::I32,
+            ],
+            Cipher => &[EXTERN, PAYLOAD, PAYLOAD, PAYLOAD, ValType::I32],
+            SealedObject => &[PAYLOAD; 4],
+            EncryptedPrivateKeyInfo => &[PAYLOAD; 6],
+            Kdf | Kem => &[PAYLOAD; 3],
+            KemEncapsulator | KemDecapsulator => &[PAYLOAD; 2],
+            CipherInputStream => cipher_streams::INPUT_FIELDS,
+            CipherOutputStream => &[PAYLOAD],
             IvParameterSpec => &[PAYLOAD],
             GcmParameterSpec => &[PAYLOAD, ValType::I32],
             AlgorithmParameters => &[PAYLOAD, ValType::I32, PAYLOAD, ValType::I32],
             XmlDigest | XmlSignatureImpl => &[EXTERN, PAYLOAD],
-            XmlMethodImpl | XmlTransformImpl | XmlCanonicalImpl | XmlSelectorPurpose
+            XmlHMAC => &[ValType::I32],
+            XmlXPathType => &[PAYLOAD; 3],
+            XmlMethodImpl | XmlTransformImpl | XmlCanonicalImpl | XmlXPath1 => &[PAYLOAD; 2],
+            XmlXPathFilter | XmlXPath2 | XmlExcC14N | XmlXSLT | XmlRSAPSS | XmlSelectorPurpose
             | XmlSingletonSelector => &[PAYLOAD],
             XmlReferenceImpl | XmlInfoImpl | XmlSigValueImpl
             | XmlKeyInfoImpl | XmlKeyValueImpl => &[EXTERN],
@@ -1644,6 +1767,8 @@ impl Class {
             PbeParameters => &[PAYLOAD, ValType::I32, PAYLOAD],
             PSource | PSpecified | DesKeySpec | DesEdeKeySpec => &[PAYLOAD],
             Encapsulated => &[PAYLOAD;3],
+            KeyAgreement => &[PAYLOAD; 3],
+            ExemptionMechanism => &[PAYLOAD, PAYLOAD, PAYLOAD, PAYLOAD, ValType::I32],
             KeyGenerator => &[PAYLOAD,PAYLOAD,PAYLOAD,PAYLOAD,PAYLOAD,ValType::I32,ValType::I32],
             OaepSpec => &[PAYLOAD;4],
             ChaCha20Spec | Rc2Spec => &[PAYLOAD, ValType::I32],
@@ -1652,7 +1777,7 @@ impl Class {
             HkdfExpand => &[PAYLOAD, PAYLOAD, ValType::I32],
             HkdfBoth => &[PAYLOAD, PAYLOAD, ValType::I32, PAYLOAD],
             PbeKeySpec => &[PAYLOAD, PAYLOAD, ValType::I32, ValType::I32],
-            SecretKeyFactory => &[PAYLOAD, ValType::I32],
+            SecretKeyFactory => &[PAYLOAD, ValType::I32, PAYLOAD, PAYLOAD],
             PbeKeyImpl => &[PAYLOAD, PAYLOAD, ValType::I32, PAYLOAD, PAYLOAD],
             RawSecretKey => &[PAYLOAD, PAYLOAD, ValType::I32],
             SecretKeySpec => &[PAYLOAD, PAYLOAD],
@@ -1817,6 +1942,7 @@ enum Op {
     SocketImplOp(socket_impl::Method),
     Socket(socket::Op),
     Cipher(cipher::Op),
+    CipherStream(cipher_streams::Method),
     Random(random::Method),
     BigDecimal(big_decimal::Op),
     MathContext(math_context::Op),
@@ -1829,6 +1955,7 @@ enum Op {
     KeySpecs(key_specs::Op),
     Signature(signature::Op),
     XmlSignature(xml_signature::Op),
+    XmlSpec(xml_spec::Op),
 }
 
 #[derive(Clone, Copy)]
@@ -1841,7 +1968,6 @@ impl Method {
     runtime_methods! {
         class, name, descriptor => Op;
         (MessageDigest, "getInstance", "(Ljava/lang/String;)Ljava/security/MessageDigest;") => Op::DigestOpen(jca::HASH),
-        (Mac, "getInstance", "(Ljava/lang/String;)Ljavax/crypto/Mac;") => Op::DigestOpen(jca::HMAC),
         (MessageDigest | Mac | XmlDigest, "getAlgorithm", STRING) => Op::Algorithm,
         (MessageDigest, "getDigestLength", "()I") => Op::Length,
         (Mac, "getMacLength", "()I") => Op::Length,
@@ -1952,13 +2078,16 @@ impl Method {
                     flags: PUBLIC,
                 });
             }
+            if let Some(op) = xml_spec::Op::operation(class, name, descriptor) {
+                return Some(Self { op: Op::XmlSpec(op), flags: PUBLIC });
+            }
             if let Some(operation) = xml_signature::Op::find(class, name, descriptor) {
                 return Some(Self {
                     op: Op::XmlSignature(operation),
                     flags: operation.flags(class),
                 });
             }
-            if let Some(method) = jce::Op::operation(class, name, descriptor) {
+            if let Some(method) = jce::Op::find(class, name, descriptor) {
                 return Some(Self { op: Op::Jce(method), flags: method.flags() });
             }
             if let Some(method) = jsse::Op::operation(class, name, descriptor) {
@@ -1981,6 +2110,9 @@ impl Method {
                     op: Op::Signature(signature),
                     flags: signature.flags(),
                 });
+            }
+            if let Some(stream) = cipher_streams::Method::operation(class, name, descriptor) {
+                return Some(Self { op: Op::CipherStream(stream), flags: stream.flags() });
             }
             if let Some(cipher) = cipher::Op::find(class, name, descriptor) {
                 return Some(Self {
@@ -2152,6 +2284,19 @@ impl Method {
                 | Op::TlsSetDefault => STATIC,
                 Op::Abstract => ABSTRACT,
                 Op::Length | Op::UpdateBuffer if class == MessageDigest => FINAL,
+                Op::Algorithm
+                | Op::Length
+                | Op::InitMac(_)
+                | Op::UpdateByte
+                | Op::UpdateArray(_)
+                | Op::UpdateBuffer
+                | Op::Finish(_)
+                | Op::FinishInto
+                | Op::Reset
+                    if class == Mac =>
+                {
+                    FINAL
+                }
                 _ => 0,
             };
         Some(Self { op, flags })
@@ -2164,15 +2309,20 @@ impl Method {
             .chain(math_context::Op::operation_signatures(class))
             .chain(big_integer::Op::operation_signatures(class))
             .chain(cipher::Op::signatures(class))
+            .chain(cipher_streams::Method::operation_signatures(class))
             .chain(random::Method::operation_signatures(class))
-            .chain(jce::Op::operation_signatures(class))
+            .chain(jce::Op::signatures(class))
             .chain(jsse::Op::operation_signatures(class))
             .chain(cipher_specs::Op::operation_signatures(class))
             .chain(interface_specs::Op::operation_signatures(class))
             .chain(security_interfaces::Op::operation_signatures(class))
-            .chain(key_specs::Op::operation_signatures(class))
+            .chain(
+                key_specs::Op::operation_signatures(class)
+                    .filter(move |&(name, _)| !(class == SecretKeyFactory && name == "getInstance")),
+            )
             .chain(signature::Op::signatures(class))
             .chain(xml_signature::Op::operation_signatures(class))
+            .chain(xml_spec::Op::operation_signatures(class))
             .chain(engine::Op::operation_signatures(class))
             .chain(session::Op::operation_signatures(class))
             .chain(sni::Op::operation_signatures(class))
@@ -2211,6 +2361,7 @@ impl Method {
             Op::ParameterArray(jca::PARAMETERS_GROUPS) | Op::SetParameterArray(jca::PARAMETERS_GROUPS) => 20,
             Op::SecurityInterfaces(operation) => operation.since(),
             Op::KeySpecs(key_specs::Op::DefaultParams | key_specs::Op::Bridge) => 25,
+            Op::Jce(operation) => operation.since(),
             Op::BigInteger(operation) => operation.since(),
             Op::BigDecimal(big_decimal::Op::Context(crate::wasm::archive_runtime::big_decimal::SQRT)) => 9,
             Op::Engine(
@@ -2247,12 +2398,19 @@ impl Method {
         if owner == MessageDigest {
             digest::dispatch(self.op, class, linker, &mut code)?;
         }
+        if owner == Mac {
+            jce::spi::dispatch_mac(self.op, class, linker, &mut code)?;
+        }
+        if owner == SecretKeyFactory {
+            jce::spi::dispatch_secret_key_factory(self.op, class, linker, &mut code)?;
+        }
         match self.op {
             Op::DigestSpi(op) => locals.extend(op.emit(class, linker, &mut code)?),
             Op::BigDecimal(op) => locals.extend(op.emit(class, linker, &mut code)?),
             Op::MathContext(op) => locals.extend(op.emit(class, linker, &mut code)?),
             Op::BigInteger(op) => locals.extend(op.emit(class, owner, linker, &mut code)?),
             Op::Cipher(op) => locals.extend(op.emit(class, owner, linker, &mut code)?),
+            Op::CipherStream(op) => locals.extend(op.emit(class, owner, linker, &mut code)?),
             Op::Random(op) => locals.extend(op.emit(class, linker, &mut code)?),
             Op::Jce(op) => locals.extend(op.emit(class, linker, &mut code)?),
             Op::Jsse(op) => locals.extend(op.emit(class, linker, &mut code)?),
@@ -2261,6 +2419,7 @@ impl Method {
             Op::SecurityInterfaces(op) => locals.extend(op.emit(class, owner, linker, &mut code)?),
             Op::KeySpecs(op) => locals.extend(op.emit(class, owner, linker, &mut code)?),
             Op::Signature(op) => locals.extend(op.emit(class, owner, linker, &mut code)?),
+            Op::XmlSpec(op) => locals.extend(op.emit(class, owner, linker, &mut code)?),
             Op::XmlSignature(op) => locals.extend(op.emit(class, owner, linker, &mut code)?),
             Op::Engine(op) => locals.extend(op.emit(class, owner, linker, &mut code)?),
             Op::Session(op) => locals.extend(op.emit(class, linker, &mut code)?),
@@ -2303,7 +2462,7 @@ impl Method {
             Op::Length => field(class, 2, 0, &mut code),
             Op::InitMac(with_parameters) => {
                 let key = if with_parameters { 3 } else { 2 };
-                locals.push(PAYLOAD);
+                locals.extend([PAYLOAD, PAYLOAD, ValType::I32]);
                 if with_parameters {
                     code.extend([W::LocalGet(2), W::RefIsNull, W::I32Eqz]);
                     fail_if(Builtin::Crypto(InvalidParameters), linker, &mut code);
@@ -2332,6 +2491,9 @@ impl Method {
                     W::Call(linker.import(Import::DigestInit)),
                 ]);
                 fail_if(Builtin::Crypto(InvalidKey), linker, &mut code);
+                clone_array(bytes, key, key + 1, key + 2, false, &mut code);
+                set_field(class, jce::spi::MAC_KEY_BYTES, [W::LocalGet(key + 1)], &mut code);
+                set_field(class, jce::spi::MAC_DIRTY, [W::I32Const(0)], &mut code);
                 set_field(class, 3, [W::I32Const(1)], &mut code);
             }
             Op::UpdateByte => {
@@ -2347,6 +2509,9 @@ impl Method {
                     W::Call(linker.import(Import::DigestUpdate)),
                 ]);
                 fail_if(Builtin::Crypto(ProviderException), linker, &mut code);
+                if mac {
+                    set_field(class, jce::spi::MAC_DIRTY, [W::I32Const(1)], &mut code);
+                }
             }
             Op::UpdateArray(range) => {
                 require_mac(mac, class, linker, &mut code);
@@ -2365,6 +2530,9 @@ impl Method {
                 buffer.set(1, nio::POSITION, &mut code, |code| {
                     buffer.get(1, nio::LIMIT, code);
                 });
+                if mac {
+                    set_field(class, jce::spi::MAC_DIRTY, [W::I32Const(1)], &mut code);
+                }
             }
             Op::Finish(with_input) => {
                 require_mac(mac, class, linker, &mut code);
@@ -2375,6 +2543,9 @@ impl Method {
                 let buffer = if with_input { 2 } else { 1 };
                 locals.push(PAYLOAD);
                 finish(class, bytes, buffer, linker, &mut code);
+                if mac {
+                    set_field(class, jce::spi::MAC_DIRTY, [W::I32Const(0)], &mut code);
+                }
                 code.push(W::LocalGet(buffer));
             }
             Op::FinishInto => {
@@ -2416,6 +2587,9 @@ impl Method {
                     );
                 }
                 finish(class, bytes, result, linker, &mut code);
+                if mac {
+                    set_field(class, jce::spi::MAC_DIRTY, [W::I32Const(0)], &mut code);
+                }
                 code.extend([
                     W::LocalGet(1),
                     cast(bytes),
@@ -2434,6 +2608,9 @@ impl Method {
                 native(class, &mut code);
                 code.push(W::Call(linker.import(Import::DigestReset)));
                 fail_if(Builtin::Crypto(ProviderException), linker, &mut code);
+                if mac {
+                    set_field(class, jce::spi::MAC_DIRTY, [W::I32Const(0)], &mut code);
+                }
             }
             Op::KeyInit(range) => {
                 let bytes = linker.classes.load("[B")?;
@@ -2871,6 +3048,9 @@ fn update<R: Read + Seek>(
     code.push(W::Call(linker.import(Import::DigestUpdate)));
     fail_if(Builtin::Crypto(ProviderException), linker, code);
     if mac {
+        if !finalizing {
+            set_field(class, jce::spi::MAC_DIRTY, [W::I32Const(1)], code);
+        }
         code.push(W::End);
     }
 }

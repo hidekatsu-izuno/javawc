@@ -5,9 +5,9 @@ use javawc::wasm::archive_runtime::ldap_control;
 use super::http::{GuestArray, char_array, units};
 use javawc::wasm::archive_runtime::{Import, MODULE};
 use wasmtime::{
-    ArrayRef, ArrayRefPre, Caller, ExternRef, Linker, Result, Rooted, StorageType, error::Context,
+    ArrayRef, ArrayRefPre, Caller, ExternRef, Linker, Result, StorageType,
 };
-type Handle = Rooted<ExternRef>;
+use crate::runtime_cli::archive::Handle;
 #[derive(Clone, Default)]
 struct Dn {
     original: Option<String>,
@@ -335,9 +335,7 @@ impl Dn {
     }
 }
 fn dn<'a, T>(caller: &'a Caller<'_, T>, h: &Handle) -> Result<&'a Dn> {
-    h.data(caller)?
-        .and_then(|v| v.downcast_ref())
-        .context("invalid LDAP name")
+    crate::runtime_cli::archive::host_ref(caller, &h, "invalid LDAP name")
 }
 pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
     linker.func_wrap(

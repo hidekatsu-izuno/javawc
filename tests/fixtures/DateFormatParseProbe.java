@@ -37,6 +37,11 @@ public final class DateFormatParseProbe {
         positioned("japan-long", http, 0, "Sun, 01 Jan 2040 12:30:45 Japan Standard Time");
         positioned("newfoundland-long", http, 0, "Sun, 01 Jan 2040 12:30:45 Newfoundland Standard Time");
         positioned("utc-zone", http, 0, "Thu, 01 Jan 1970 00:00:00 UTC");
+        for (String name : new String[] {
+                "Nepal Time", "India Standard Time", "Lord Howe Daylight Time", "Lord Howe Standard Time",
+                "Chatham Standard Time", "Chatham Daylight Time", "Marquesas Time", "South Africa Standard Time"}) {
+            positioned(name, formatter("yyyy-MM-dd HH:mm:ss z", "GMT", false), 0, "2040-01-01 12:30:45 " + name);
+        }
         Format generic = http;
         System.out.println("object=" + ((Date) generic.parseObject("Thu, 01 Jan 1970 00:00:01 GMT")).getTime());
 

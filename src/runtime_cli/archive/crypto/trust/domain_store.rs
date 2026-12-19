@@ -1,5 +1,6 @@
 //! Mounted domain keystores composed of native PKCS#12 stores.
 
+use crate::runtime_cli::MutexExt;
 mod configuration;
 
 use super::*;
@@ -229,8 +230,7 @@ impl Plan {
             BTreeMap::new()
         };
         self.loaded
-            .lock()
-            .expect("domain keystore plan")
+            .lock_unpoisoned()
             .insert(member.name.clone(), entries);
         Ok(())
     }
@@ -342,14 +342,14 @@ pub(super) fn link<T: 'static>(
         |caller: Caller<'_, T>, store: Handle, plan: Handle| {
             let plan = object::<Arc<Plan>, _>(&caller, &plan)?;
             let store = state::<KeyStore, _>(&caller, &store)?;
-            let mut store = store.lock().expect("domain keystore");
+            let mut store = store.lock_unpoisoned();
             let domain = store.domain.as_mut().context("domain keystore required")?;
             if let Some(separator) = &plan.separator {
                 domain.separator.clone_from(separator);
             }
             domain
                 .stores
-                .append(&mut plan.loaded.lock().expect("domain keystore plan"));
+                .append(&mut plan.loaded.lock_unpoisoned());
             domain.initialized = true;
             Ok(())
         },

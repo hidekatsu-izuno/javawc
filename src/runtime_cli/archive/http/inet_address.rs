@@ -138,9 +138,7 @@ pub(super) fn link<T: 'static>(
          results: Rooted<ExternRef>,
          index: i32,
          template: GuestArray| {
-            let address = results
-                .data(&caller)?
-                .and_then(|data| data.downcast_ref::<Vec<SocketAddr>>())
+            let address = crate::runtime_cli::archive::host_ref_opt::<Vec<SocketAddr>, _>(&caller, &results)?
                 .and_then(|addresses| addresses.get(index as usize))
                 .copied()
                 .context("invalid address lookup result")?;

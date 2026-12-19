@@ -23,6 +23,7 @@ struct ProxyClass {
     locals: HashMap<i32, i32>,
     runtime_image: Option<(Instance, Func)>,
     executables: Option<[Func; 2]>,
+    fields: Option<Func>,
 }
 
 #[derive(Default)]
@@ -115,6 +116,7 @@ impl ProxyClasses {
                 locals: HashMap::from([(namespace, local)]),
                 runtime_image: None,
                 executables: None,
+                fields: None,
             },
         );
         self.keys.entry(hash).or_default().push(id);
@@ -127,8 +129,19 @@ impl ProxyClasses {
         }
     }
 
-    pub(super) fn executables(&self, id: i32, constructors: bool) -> Option<Func> {
-        Some(self.classes.get(&id)?.executables?[usize::from(constructors)])
+    pub(super) fn register_fields(&mut self, id: i32, fields: Func) {
+        if let Some(class) = self.classes.get_mut(&id) {
+            class.fields.get_or_insert(fields);
+        }
+    }
+
+    pub(super) fn declarations(&self, id: i32, kind: i32) -> Option<Func> {
+        let class = self.classes.get(&id)?;
+        match kind {
+            0 | 1 => Some(class.executables?[kind as usize]),
+            2 => class.fields,
+            _ => None,
+        }
     }
 
     pub(super) fn runtime_image<T>(

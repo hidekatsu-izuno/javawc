@@ -1,5 +1,6 @@
 //! Mutable Java decimal symbols initialized from the release-specific locale data.
 
+use crate::runtime_cli::MutexExt;
 use std::sync::Mutex;
 
 use javawc::wasm::archive_runtime::{Import, MODULE};
@@ -38,8 +39,7 @@ pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
         Import::DecimalSymbolsClone.name(),
         |mut caller: Caller<'_, T>, reference: Handle| {
             let symbols = state(&caller, &reference)?
-                .lock()
-                .expect("decimal symbols")
+                .lock_unpoisoned()
                 .clone();
             ExternRef::new(&mut caller, Mutex::new(symbols))
         },
@@ -48,7 +48,7 @@ pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
         MODULE,
         Import::DecimalSymbolsChar.name(),
         |caller: Caller<'_, T>, reference: Handle, key: i32, value: i32| {
-            let mut symbols = state(&caller, &reference)?.lock().expect("decimal symbols");
+            let mut symbols = state(&caller, &reference)?.lock_unpoisoned();
             let slot = symbols
                 .characters
                 .get_mut(key as usize)
@@ -70,7 +70,7 @@ pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
          template: GuestArray| {
             let value = value.map(|value| units(&mut caller, &value)).transpose()?;
             let previous = {
-                let mut symbols = state(&caller, &reference)?.lock().expect("decimal symbols");
+                let mut symbols = state(&caller, &reference)?.lock_unpoisoned();
                 if set != 0
                     && key == javawc::wasm::archive_runtime::decimal_format::INTERNATIONAL_CURRENCY
                     && let Some(code) = value.as_deref()
@@ -106,7 +106,7 @@ pub(super) fn format_symbols<T>(
     caller: &Caller<'_, T>,
     reference: &Handle,
 ) -> Result<number::Symbols> {
-    let symbols = state(caller, reference)?.lock().expect("decimal symbols");
+    let symbols = state(caller, reference)?.lock_unpoisoned();
     Ok(symbols
         .defaults
         .with_public(symbols.characters, &symbols.texts))
@@ -117,7 +117,7 @@ pub(super) fn number_pattern<T>(
     reference: &Handle,
     style: i32,
 ) -> Result<&'static str> {
-    let symbols = state(caller, reference)?.lock().expect("decimal symbols");
+    let symbols = state(caller, reference)?.lock_unpoisoned();
     symbols
         .defaults
         .number_pattern(style)
@@ -128,8 +128,5 @@ fn state<'a, T>(
     caller: &'a Caller<'_, T>,
     reference: &'a Handle,
 ) -> Result<&'a Mutex<DecimalSymbols>> {
-    reference
-        .data(caller)?
-        .and_then(|data| data.downcast_ref())
-        .context("invalid decimal symbols")
+    crate::runtime_cli::archive::host_ref(caller, &reference, "invalid decimal symbols")
 }

@@ -28,7 +28,7 @@ use super::{
 };
 use engine::{Bounds, EndState, Program};
 
-type Handle = Rooted<ExternRef>;
+use crate::runtime_cli::archive::Handle;
 
 pub(super) struct CompleteMatch(Program);
 
@@ -512,18 +512,13 @@ fn compile<T>(
 }
 
 fn program<T>(caller: &Caller<'_, T>, handle: &Handle) -> Result<Arc<Program>> {
-    handle
-        .data(caller)?
-        .and_then(|state| state.downcast_ref::<Arc<Program>>())
+    crate::runtime_cli::archive::host_ref_opt::<Arc<Program>, _>(caller, &handle)?
         .cloned()
         .context("invalid regex pattern")
 }
 
 fn matcher<'a, T>(caller: &'a Caller<'_, T>, handle: &'a Handle) -> Result<&'a Matcher> {
-    handle
-        .data(caller)?
-        .and_then(|state| state.downcast_ref::<Matcher>())
-        .context("invalid regex matcher")
+    crate::runtime_cli::archive::host_ref::<Matcher, _>(caller, &handle, "invalid regex matcher")
 }
 
 fn matcher_mut<'a, T: 'static>(

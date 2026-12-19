@@ -6,7 +6,7 @@ use super::{
     enums,
     exceptions::{self, Builtin, PAYLOAD, TAG},
     instant::static_call,
-    link::{Linker, NULL_REF},
+    link::Linker,
     sam,
     servlet::deployment::injection::event,
 };
@@ -17,7 +17,7 @@ use anyhow::Result;
 use std::io::{Read, Seek};
 use wasm_encoder::{BlockType, Instruction as W, ValType};
 const R: ValType = PAYLOAD;
-const NIL: W<'static> = W::RefNull(NULL_REF);
+use crate::wasm::bytecode::NIL;
 const MAP: Builtin = Builtin::Collections(collections::Class::HashMap);
 const GET_EXECUTOR: &str = "()Ljava/util/concurrent/Executor;";
 #[derive(Clone, Copy, Eq, PartialEq)]

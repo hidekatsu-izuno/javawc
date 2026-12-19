@@ -5,7 +5,7 @@ use crate::wasm::bytecode::{
     cdi::{self, Class as C},
     documents::{cast, field, nonnull, throw, virtual_call},
 };
-type Code = Vec<W<'static>>;
+use crate::wasm::bytecode::Code;
 const E: BlockType = BlockType::Empty;
 const BIT: u32 = 3;
 const RESULTS: u32 = 4;

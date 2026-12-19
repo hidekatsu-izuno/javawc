@@ -185,9 +185,7 @@ fn from_struct<T>(
     let Some(handle) = handle.externref().flatten() else {
         return Ok(None);
     };
-    Ok(handle
-        .data(&*caller)?
-        .and_then(|data| data.downcast_ref::<Arc<X509Crl>>())
+    Ok(crate::runtime_cli::archive::host_ref_opt::<Arc<X509Crl>, _>(&*caller, &handle)?
         .cloned())
 }
 

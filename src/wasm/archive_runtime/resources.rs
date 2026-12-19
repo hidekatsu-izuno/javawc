@@ -34,6 +34,10 @@ const PLATFORM_KEY: u8 = 4;
 const INDEX_DELTA: u8 = 5;
 const SMALL: usize = 4096;
 
+fn lock_unpoisoned<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
 // Stable across builds even if the order of builtins changes. The record's
 // length and CRC still validate the generated declaration on first access.
 fn platform_key(module: &str, name: &str) -> [u8; 8] {
@@ -47,7 +51,7 @@ fn platform_entry(release: u16, key: [u8; 8]) -> Result<(&'static str, &'static 
     type Catalog = HashMap<[u8; 8], (&'static str, &'static str)>;
     static CATALOGS: OnceLock<Mutex<HashMap<u16, Catalog>>> = OnceLock::new();
     ensure!((8..=25).contains(&release), "unknown platform release");
-    let mut catalogs = CATALOGS.get_or_init(Default::default).lock().unwrap();
+    let mut catalogs = lock_unpoisoned(CATALOGS.get_or_init(Default::default));
     if let std::collections::hash_map::Entry::Vacant(slot) = catalogs.entry(release) {
         let mut catalog = Catalog::new();
         for (module, name) in crate::wasm::platform_resource_names(release) {
@@ -403,7 +407,7 @@ impl ResourceFile {
     }
 
     pub fn read_at(&self, start: usize, target: &mut [u8]) -> Result<()> {
-        let mut records = self.records.lock().unwrap();
+        let mut records = lock_unpoisoned(&self.records);
         let mut written = 0;
         records.visit(self.key, start, target.len(), |part| {
             target[written..written + part.len()].copy_from_slice(&part);
@@ -419,15 +423,15 @@ impl Store {
 
     /// Take ownership of a reconstructed pack so records can share its storage.
     pub fn register_owned(&mut self, section: Bytes) -> Result<()> {
-        self.records.lock().unwrap().register(section)
+        lock_unpoisoned(&self.records).register(section)
     }
 
     pub fn class(&self, key: &[u8; 32], binding: bool) -> Result<Option<Vec<u8>>> {
-        self.records.lock().unwrap().class(key, binding)
+        lock_unpoisoned(&self.records).class(key, binding)
     }
 
     pub fn length(&self, key: i64) -> Result<usize> {
-        self.records.lock().unwrap().length(key)
+        lock_unpoisoned(&self.records).length(key)
     }
 
     pub fn open(&self, key: i64) -> Result<ResourceFile> {
@@ -441,7 +445,7 @@ impl Store {
     /// Read ahead only within the record containing the requested byte. In
     /// particular, damage to the next record must not fail this read.
     pub fn window(&self, key: i64, start: usize, limit: usize) -> Result<Bytes> {
-        let mut records = self.records.lock().unwrap();
+        let mut records = lock_unpoisoned(&self.records);
         let entries = records.tables.get(&key).context("unknown resource table")?;
         let i = entries.partition_point(|&(end, _)| end <= start);
         let &(end, _) = entries.get(i).context("invalid resource position")?;
@@ -453,21 +457,18 @@ impl Store {
     pub fn parts(&self, key: i64, start: usize, len: usize) -> Result<(Bytes, Vec<Bytes>)> {
         let mut first = None;
         let mut rest = Vec::new();
-        self.records
-            .lock()
-            .unwrap()
-            .visit(key, start, len, |part| {
-                if first.is_none() {
-                    first = Some(part);
-                } else {
-                    rest.push(part);
-                }
-            })?;
+        lock_unpoisoned(&self.records).visit(key, start, len, |part| {
+            if first.is_none() {
+                first = Some(part);
+            } else {
+                rest.push(part);
+            }
+        })?;
         Ok((first.unwrap_or_default(), rest))
     }
 
     pub fn read(&self, key: i64, start: usize, len: usize) -> Result<Bytes> {
-        self.records.lock().unwrap().read(key, start, len)
+        lock_unpoisoned(&self.records).read(key, start, len)
     }
 }
 

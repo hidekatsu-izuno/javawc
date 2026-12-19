@@ -10,7 +10,7 @@ use super::{
     documents::{cast, field, nonnull, throw, virtual_call},
     exceptions::{Builtin, PAYLOAD},
     instant::static_call,
-    link::{Linker, NULL_REF},
+    link::Linker,
     sql, streams,
 };
 use crate::java::classfile::{MethodRef, PUBLIC};
@@ -18,7 +18,7 @@ use Class::*;
 use anyhow::{Context, Result};
 use std::io::{Read, Seek};
 use wasm_encoder::{BlockType, HeapType, Instruction as W, ValType};
-const NIL: W<'static> = W::RefNull(NULL_REF);
+use crate::wasm::bytecode::NIL;
 const INT: ValType = ValType::I32;
 const SQL: Builtin = Builtin::Sql(sql::Class::Exception);
 const ERROR: Builtin = Builtin::RowSerial(SerialException);

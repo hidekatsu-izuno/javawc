@@ -9,7 +9,7 @@ use super::{
     documents::{Class as D, cast, field, nonnull, throw, virtual_call},
     exceptions::{Builtin, PAYLOAD},
     instant::static_call,
-    link::{Linker, NULL_REF},
+    link::Linker,
     standard, xml_constants,
 };
 use crate::{
@@ -22,7 +22,7 @@ pub(super) use results::NAMES;
 use std::io::{Read, Seek};
 use wasm_encoder::{BlockType, HeapType, Instruction as W, ValType};
 const EXT: ValType = ValType::Ref(wasm_encoder::RefType::EXTERNREF);
-const NIL: W<'static> = W::RefNull(NULL_REF);
+use crate::wasm::bytecode::NIL;
 const I: ValType = ValType::I32;
 const MODEL: &str = "http://java.sun.com/jaxp/xpath/dom";
 #[derive(Clone, Copy, PartialEq, Eq)]

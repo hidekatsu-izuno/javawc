@@ -1,3 +1,4 @@
+use crate::runtime_cli::MutexExt;
 mod dn;
 
 type Aliases = std::collections::HashMap<String, String>;
@@ -52,9 +53,7 @@ pub(super) fn rfc2253_der(encoded: &[u8]) -> Result<String> {
 }
 
 pub(super) fn from_handle<T>(caller: &Caller<'_, T>, handle: &Handle) -> Result<Option<X509Name>> {
-    let name = handle
-        .data(caller)?
-        .and_then(|value| value.downcast_ref::<Name>());
+    let name = crate::runtime_cli::archive::host_ref_opt::<Name, _>(caller, &handle)?;
     name.map(|name| X509Name::from_der(&name.encoded).map_err(Into::into))
         .transpose()
 }
@@ -376,8 +375,7 @@ pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
                 None => ExternRef::new(&mut caller, AliasTable::default())?,
             };
             object::<AliasTable, _>(&caller, &table)?
-                .lock()
-                .expect("X500 aliases")
+                .lock_unpoisoned()
                 .insert(key, value);
             Ok(table)
         },
@@ -392,7 +390,7 @@ pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
                 .map(|handle| object::<AliasTable, _>(&caller, handle))
                 .transpose()?;
             let name = if let Some(aliases) = aliases {
-                dn::read_mapped(&input, &aliases.lock().expect("X500 aliases"))
+                dn::read_mapped(&input, &aliases.lock_unpoisoned())
             } else {
                 dn::read(&input)
             };
@@ -420,8 +418,7 @@ pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
             let name = object::<Name, _>(&caller, &principal)?;
             let result = if let Some(map) = map {
                 let aliases = object::<AliasTable, _>(&caller, &map)?
-                    .lock()
-                    .expect("X500 aliases");
+                    .lock_unpoisoned();
                 for attr in name.rdns.iter().flatten() {
                     if let Some(keyword) = aliases.get(&attr.oid) {
                         let key = keyword.trim();

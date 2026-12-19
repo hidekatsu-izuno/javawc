@@ -1,5 +1,6 @@
 //! Native JAXP identity transforms over the fastxml DOM.
 
+use crate::runtime_cli::MutexExt;
 mod serializer;
 mod stylesheet;
 
@@ -106,8 +107,7 @@ pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
         |caller: Caller<'_, T>, options: Handle, node: Handle| -> Result<()> {
             let (_, id) = xml(&caller, &node)?.tag_and_id();
             data::<Settings, _>(&caller, &options)?
-                .lock()
-                .expect("XML output properties")
+                .lock_unpoisoned()
                 .omitted
                 .insert(id);
             Ok(())
@@ -121,8 +121,7 @@ pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
             let value = string(&mut caller, &value)?;
             let options = data::<Settings, _>(&caller, &options)?;
             let valid = options
-                .lock()
-                .expect("XML output properties")
+                .lock_unpoisoned()
                 .set(key, value);
             Ok(if valid { tr::OK } else { tr::INVALID })
         },
@@ -134,8 +133,7 @@ pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
             let key = string(&mut caller, &key)?;
             let options = data::<Settings, _>(&caller, &options)?;
             let value = options
-                .lock()
-                .expect("XML output properties")
+                .lock_unpoisoned()
                 .get(&key)
                 .map(|value| value.map(str::to_owned));
             match value {
@@ -158,7 +156,7 @@ pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
          mode: i32,
          template: GuestArray| {
             let options = data::<Settings, _>(&caller, &options)?.clone();
-            let mut options = options.lock().expect("XML output properties");
+            let mut options = options.lock_unpoisoned();
             let dom_source = mode & 2 != 0;
             options.validator_output = mode & doc::WRITE_VALIDATOR != 0;
             let result = if let Some(source) = source {

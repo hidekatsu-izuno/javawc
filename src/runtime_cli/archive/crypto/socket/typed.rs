@@ -1,5 +1,6 @@
 //! Connections made with a Java InetAddress and an optional local binding.
 
+use crate::runtime_cli::MutexExt;
 use super::*;
 use crate::runtime_cli::archive::{http::inet_address::from_octets, object::Payload};
 use javawc::wasm::archive_runtime::http_layout;
@@ -30,7 +31,7 @@ pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
                     tls: None,
                     client: true,
                 });
-                *socket.endpoints.lock().expect("socket addresses") = Some(Endpoints {
+                *socket.endpoints.lock_unpoisoned() = Some(Endpoints {
                     host: peer.ip().to_string(),
                     peer_name: None,
                     peer_object: Some(Arc::new(object)),
@@ -71,8 +72,7 @@ pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
                 let tcp = socket
                     .common
                     .tcp_options
-                    .lock()
-                    .expect("TCP options")
+                    .lock_unpoisoned()
                     .open(address, false)
                     .map_err(io_status)?;
                 tcp.bind(address).map_err(|_| op::BIND)?;
@@ -166,8 +166,7 @@ pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
                 Endpoint::Listener(_) => None,
                 Endpoint::Socket(socket) => socket
                     .endpoints
-                    .lock()
-                    .expect("socket addresses")
+                    .lock_unpoisoned()
                     .as_ref()
                     .and_then(|endpoint| endpoint.peer_object.clone()),
             };

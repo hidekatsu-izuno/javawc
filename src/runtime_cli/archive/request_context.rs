@@ -6,7 +6,7 @@ use std::collections::HashMap;
 use wasmtime::AsContextMut;
 use wasmtime::{Caller, EqRef, Extern, Linker, OwnedRooted, Result, RootScope, Rooted, TypedFunc};
 
-type Guest = Option<Rooted<EqRef>>;
+use crate::runtime_cli::archive::GuestRef as Guest;
 pub(in crate::runtime_cli) type Release = TypedFunc<(Guest, i32), ()>;
 pub(in crate::runtime_cli) type State = Vec<(i32, OwnedRooted<EqRef>)>;
 

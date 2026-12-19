@@ -17,20 +17,11 @@ pub(in crate::wasm::bytecode) struct Field {
 type Table = HashMap<&'static str, Vec<Field>>;
 
 pub(super) fn compile_time(class: &str, release: u16) -> &'static [Field] {
-    static JAVA8: OnceLock<Table> = OnceLock::new();
-    static JAVA11: OnceLock<Table> = OnceLock::new();
-    static JAVA17: OnceLock<Table> = OnceLock::new();
-    static JAVA21: OnceLock<Table> = OnceLock::new();
-    static JAVA25: OnceLock<Table> = OnceLock::new();
-    let table = match release {
-        8 => &JAVA8,
-        11 => &JAVA11,
-        17 => &JAVA17,
-        21 => &JAVA21,
-        25 => &JAVA25,
-        _ => return &[],
+    static TABLES: [OnceLock<Table>; 5] = [const { OnceLock::new() }; 5];
+    let Some(index) = crate::java::JavaVersion::release_index(release) else {
+        return &[];
     };
-    table
+    TABLES[index]
         .get_or_init(|| read(release))
         .get(class)
         .map_or(&[], Vec::as_slice)
@@ -167,7 +158,10 @@ pub(super) fn runtime(builtin: Builtin) -> &'static [Field] {
 
 fn read(release: u16) -> Table {
     let mut table = Table::new();
-    for line in include_str!("../../../runtime_data/platform-constants.tsv").lines() {
+    for line in include_str!("../../../runtime_data/platform-constants.tsv")
+        .lines()
+        .chain(include_str!("../../../runtime_data/rest-constants.tsv").lines())
+    {
         if line.starts_with('#') {
             continue;
         }

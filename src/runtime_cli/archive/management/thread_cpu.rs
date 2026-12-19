@@ -1,5 +1,6 @@
 //! Native CPU time charged to the Java continuation running in each interval.
 
+use crate::runtime_cli::MutexExt;
 use std::{
     collections::HashMap,
     sync::{Arc, Mutex},
@@ -116,7 +117,7 @@ impl Tracking {
     }
 
     pub(in crate::runtime_cli) fn enter(&self) -> Invocation {
-        let mut state = self.0.lock().unwrap();
+        let mut state = self.0.lock_unpoisoned();
         if state.invocations == 0 {
             state.change_thread(Some(MAIN));
         }
@@ -129,7 +130,7 @@ pub(in crate::runtime_cli) struct Invocation(Arc<Mutex<State>>);
 
 impl Drop for Invocation {
     fn drop(&mut self) {
-        let mut state = self.0.lock().unwrap();
+        let mut state = self.0.lock_unpoisoned();
         state.invocations -= 1;
         if state.invocations == 0 {
             state.change_thread(None);
@@ -152,7 +153,7 @@ pub(super) fn link<T: 'static>(
                     -1
                 };
             };
-            let mut state = metrics.0.lock().unwrap();
+            let mut state = metrics.0.lock_unpoisoned();
             match operation {
                 THREAD_CPU_SUPPORTED => i64::from(state.supported),
                 THREAD_CPU_ENABLED => i64::from(state.enabled),
@@ -172,7 +173,7 @@ pub(super) fn link<T: 'static>(
         Import::ThreadCpuSchedule.name(),
         move |mut caller: Caller<'_, T>, phase: i32, java_id: i64| {
             if let Some(metrics) = &runtime(caller.data_mut()).thread_cpu {
-                let mut state = metrics.0.lock().unwrap();
+                let mut state = metrics.0.lock_unpoisoned();
                 match phase {
                     THREAD_CPU_RESUME => state.change_thread(Some(java_id)),
                     THREAD_CPU_PAUSE => state.change_thread(None),

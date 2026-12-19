@@ -83,11 +83,15 @@ pub(super) fn link<T: 'static>(
                 ordinal,
             };
             let image = compile(&mut caller, state, wasi, release, proxy)?;
-            if !signatures_visible(&mut caller, image.0, loader, visible)? {
-                return reject(&mut caller, invalid, Rejection::Argument);
+            if let Some(hidden) = invisible_signature_type(&mut caller, image.0, loader, visible)? {
+                return reject(
+                    &mut caller,
+                    invalid,
+                    Rejection::Interface(Reason::Invisible, hidden, loader),
+                );
             }
             if let Some(private) = private_interface
-                && !super::proxy_modules::check_private_interfaces(
+                && let Some(index) = super::proxy_modules::denied_interface(
                     &mut caller,
                     state,
                     private,
@@ -98,7 +102,15 @@ pub(super) fn link<T: 'static>(
                     release,
                 )?
             {
-                return reject(&mut caller, invalid, Rejection::Argument);
+                return reject(
+                    &mut caller,
+                    invalid,
+                    Rejection::Interface(
+                        Reason::ModuleAccess,
+                        mirrors[index],
+                        Some(private.to_anyref()),
+                    ),
+                );
             }
             let class = manufacture(&mut caller, state, image, loader, module, None, 0)?;
             let image = array_classes::remember_runtime_proxy(&mut caller, state, class, image)?;
@@ -112,14 +124,14 @@ pub(super) fn link<T: 'static>(
     Ok(())
 }
 
-fn signatures_visible<T>(
+fn invisible_signature_type<T>(
     caller: &mut Caller<'_, T>,
     image: Instance,
     loader: Reference,
     visible: Func,
-) -> Result<bool> {
+) -> Result<Option<Object>> {
     let Some(types) = image.get_func(&mut *caller, dynamic_class::RUNTIME_PROXY_TYPES) else {
-        return Ok(true);
+        return Ok(None);
     };
     let mut result = [Val::AnyRef(None)];
     types.call(&mut *caller, &[], &mut result)?;
@@ -132,10 +144,12 @@ fn signatures_visible<T>(
     for class in types {
         visible.call(&mut *caller, &[Val::AnyRef(loader), class], &mut result)?;
         if result[0].unwrap_i32() == 0 {
-            return Ok(false);
+            return Ok(Some(
+                structure(caller, class)?.context("invalid proxy signature mirror")?,
+            ));
         }
     }
-    Ok(true)
+    Ok(None)
 }
 
 fn interface_mirrors<T>(
@@ -224,7 +238,7 @@ fn validate<T>(
                 .copied();
             if !same(caller, loader, defining_loader)? {
                 if release >= 9 {
-                    return Ok(Err(Rejection::Argument));
+                    return reject_interface(Reason::PrivateLoader);
                 }
                 // Java 8 leaves cross-loader access to the VM when defining
                 // the generated class. Nested protected interfaces can carry ACC_PUBLIC.
@@ -235,7 +249,7 @@ fn validate<T>(
                 if package != known_package
                     || !super::proxy_modules::same_class_module(caller, mirror, *known_interface)?
                 {
-                    return Ok(Err(Rejection::Argument));
+                    return reject_interface(Reason::PrivatePackage);
                 }
             } else {
                 private_package = Some((package.into(), mirror));

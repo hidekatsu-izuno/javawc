@@ -26,9 +26,9 @@ pub(in crate::wasm::bytecode) fn declarations<R: Read + Seek>(
         documents::virtual_call(Builtin::Class, "getName", "()Ljava/lang/String;", linker)?;
     let hash = documents::virtual_call(Builtin::String, "hashCode", "()I", linker)?;
     let (owner, call) = match kind {
-        Kind::Method => (Owner::Method, Call::Invoke),
-        Kind::Constructor => (Owner::Constructor, Call::Construct),
-        Kind::Field => unreachable!("proxy executable type"),
+        Kind::Method => (Owner::Method, Some(Call::Invoke)),
+        Kind::Constructor => (Owner::Constructor, Some(Call::Construct)),
+        Kind::Field => (Owner::Field, None),
     };
     let mut emit = |public: bool, code: &mut Vec<W<'static>>| {
         let mut count = 0;
@@ -36,18 +36,29 @@ pub(in crate::wasm::bytecode) fn declarations<R: Read + Seek>(
             if public && member.access & PUBLIC == 0 {
                 continue;
             }
-            code.extend(fields(*id, member, parameters, linker));
+            if kind == Kind::Field {
+                code.extend([
+                    W::I32Const(0),
+                    W::I32Const(*id as i32),
+                    W::Call(member.owner_mirror),
+                    W::Call(member.name),
+                    W::Call(member.result_mirror),
+                    W::I32Const(flags(member, linker)),
+                ]);
+            } else {
+                code.extend(fields(*id, member, parameters, linker));
+            }
             code.extend([
                 W::Call(member.owner_mirror),
                 W::Call(class_name),
                 W::Call(hash),
             ]);
-            if kind == Kind::Method {
+            if kind != Kind::Constructor {
                 code.extend([W::Call(member.name), W::Call(hash), W::I32Xor]);
             }
             code.push(W::StructNew(executable));
-            let adapter = linker.proxy_executable_adapter(*id, call);
-            linked_methods::register_executable(owner, Some(adapter), linker, code);
+            let adapter = call.map(|call| linker.proxy_executable_adapter(*id, call));
+            linked_methods::register_executable(owner, adapter, linker, code);
             code.push(W::RefCastNonNull(HeapType::Concrete(executable)));
             count += 1;
         }
@@ -110,10 +121,6 @@ fn fields<'a, R: Read + Seek>(
     parameters: u32,
     linker: &Linker<R>,
 ) -> impl Iterator<Item = W<'static>> + use<'a, R> {
-    let flags = i32::from(member.access)
-        | (i32::from(member.owner_major) << DECLARING_CLASS_MAJOR_SHIFT)
-        | (i32::from(linker.classes.access(member.owner) & crate::java::classfile::PUBLIC != 0)
-            * PUBLIC_DECLARING_CLASS);
     // The member ID is local to the image that created the cached Method.
     [
         W::I32Const(0),
@@ -130,6 +137,13 @@ fn fields<'a, R: Read + Seek>(
             array_size: member.param_mirrors.len() as u32,
         },
         W::Call(member.result_mirror),
-        W::I32Const(flags),
+        W::I32Const(flags(member, linker)),
     ])
+}
+
+fn flags<R: Read + Seek>(member: &Member, linker: &Linker<R>) -> i32 {
+    i32::from(member.access)
+        | (i32::from(member.owner_major) << DECLARING_CLASS_MAJOR_SHIFT)
+        | (i32::from(linker.classes.access(member.owner) & crate::java::classfile::PUBLIC != 0)
+            * PUBLIC_DECLARING_CLASS)
 }

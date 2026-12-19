@@ -7,9 +7,9 @@ use super::{
     property_permission::action_mask,
 };
 use javawc::wasm::archive_runtime::{Import, MODULE};
-use wasmtime::{Caller, ExternRef, Linker, Result, Rooted, error::Context};
+use wasmtime::{Caller, ExternRef, Linker, Result};
 
-type Handle = Rooted<ExternRef>;
+use crate::runtime_cli::archive::Handle;
 const ACTIONS: &[(&[u8], i32)] = &[
     (b"connect", 1),
     (b"listen", 2),
@@ -89,9 +89,7 @@ impl Grant {
     }
 }
 fn grant<'a, T>(caller: &'a Caller<'_, T>, h: &Handle) -> Result<&'a Grant> {
-    h.data(caller)?
-        .and_then(|v| v.downcast_ref())
-        .context("invalid SocketPermission")
+    crate::runtime_cli::archive::host_ref(caller, &h, "invalid SocketPermission")
 }
 pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
     url::link(linker)?;

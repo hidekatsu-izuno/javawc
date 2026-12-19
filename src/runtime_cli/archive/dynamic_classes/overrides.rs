@@ -31,10 +31,7 @@ pub(super) fn link<T: 'static>(
               superclass: Object,
               metadata: GuestArray,
               chars: GuestArray| {
-            let prepared = token
-                .data(&caller)?
-                .and_then(|value| value.downcast_ref::<Prepared>())
-                .context("invalid class definition")?;
+            let prepared = crate::runtime_cli::archive::host_ref::<Prepared, _>(&caller, &token, "invalid class definition")?;
             let class = Arc::clone(&prepared.class);
             if class.override_signatures().next().is_none() {
                 return Ok(None);

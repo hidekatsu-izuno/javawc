@@ -38,8 +38,8 @@ pub(super) const HANDLER: Builtin = Builtin::Sam(super::sam::INVOCATION_HANDLER)
 const INVOKE: &str =
     "(Ljava/lang/Object;Ljava/lang/reflect/Method;[Ljava/lang/Object;)Ljava/lang/Object;";
 const OBJECT_METHODS: &[(&str, &str)] = &[
-    ("equals", "(Ljava/lang/Object;)Z"),
     ("hashCode", "()I"),
+    ("equals", "(Ljava/lang/Object;)Z"),
     ("toString", "()Ljava/lang/String;"),
 ];
 
@@ -129,7 +129,14 @@ struct ProxyClass {
     private_interface: Option<(u32, u32)>,
 }
 
+pub(super) enum RuntimeDefinition {
+    Class(u32),
+    Missing(MissingType),
+    Incompatible(u32),
+}
+
 struct Definition {
+    cache: std::cell::OnceCell<Vec<MethodRef>>,
     interfaces: Vec<u32>,
     scope: u8,
 }
@@ -146,19 +153,21 @@ impl Plan {
         interfaces: Vec<u32>,
         ordinal: usize,
         linker: &mut Linker<R>,
-    ) -> Result<Option<Result<u32, MissingType>>> {
+    ) -> Result<RuntimeDefinition> {
         let base = linker.classes.load_builtin(Builtin::Proxy);
         for &interface in &interfaces {
             linker
                 .classes
                 .set_linkage_requester(Some(linker.classes.name(interface).into()));
             if let Some(failure) = self.interface_failure(interface, linker)? {
-                return Ok(Some(Err(failure)));
+                return Ok(RuntimeDefinition::Missing(failure));
             }
         }
         linker.classes.set_linkage_requester(None);
-        if !compatible_returns(&interfaces, linker) {
-            return Ok(None);
+        if let Some(message) = return_conflict(&interfaces, linker) {
+            return Ok(RuntimeDefinition::Incompatible(concat::word(
+                &message, linker,
+            )));
         }
         let package_owner = interfaces
             .iter()
@@ -172,11 +181,12 @@ impl Plan {
         self.classes.insert(
             class,
             Definition {
+                cache: Default::default(),
                 interfaces,
                 scope: 0,
             },
         );
-        Ok(Some(Ok(class)))
+        Ok(RuntimeDefinition::Class(class))
     }
 
     pub fn expand<R: Read + Seek>(
@@ -232,7 +242,9 @@ impl Plan {
                     break;
                 }
             }
-            if failure.is_none() && interfaces.len() > 1 && !compatible_returns(&interfaces, linker)
+            if failure.is_none()
+                && interfaces.len() > 1
+                && return_conflict(&interfaces, linker).is_some()
             {
                 continue;
             }
@@ -258,6 +270,7 @@ impl Plan {
                     self.classes.insert(
                         class,
                         Definition {
+                            cache: Default::default(),
                             interfaces: interfaces.clone(),
                             scope,
                         },
@@ -355,6 +368,40 @@ impl Plan {
         })
     }
 
+    // ProxyGenerator assigns the field number when it first encounters a
+    // signature, before grouping covariant methods for bytecode emission.
+    pub fn cached_methods<R: Read + Seek>(&self, class: u32, linker: &Linker<R>) -> &[MethodRef] {
+        self.classes[&class].cache.get_or_init(|| {
+            self.declarations(class, linker)
+                .into_iter()
+                .filter(|(flags, _)| flags & STATIC == 0)
+                .map(|(_, method)| method)
+                .collect()
+        })
+    }
+
+    pub fn fields<R: Read + Seek>(&self, class: u32, linker: &Linker<R>) -> Vec<(u16, MethodRef)> {
+        let flags = PRIVATE
+            | STATIC
+            | if linker.classes.target_release() >= 16 {
+                FINAL
+            } else {
+                0
+            };
+        (0..self.cached_methods(class, linker).len())
+            .map(|index| {
+                (
+                    flags,
+                    MethodRef {
+                        class: linker.classes.name(class).into(),
+                        name: format!("m{index}"),
+                        descriptor: "Ljava/lang/reflect/Method;".into(),
+                    },
+                )
+            })
+            .collect()
+    }
+
     pub fn declarations<R: Read + Seek>(
         &self,
         class: u32,
@@ -450,13 +497,27 @@ fn interface_methods<'a, R: Read + Seek>(
     interface: u32,
     linker: &'a Linker<R>,
 ) -> impl Iterator<Item = (u32, MethodRef)> + 'a {
+    // Keep inherited signatures in the same order as Class.getMethods (Registry::ids).
     std::iter::once(interface)
-        .chain(linker.classes.superinterfaces(interface).iter().copied())
-        .flat_map(|owner| {
+        .chain(
+            linker
+                .classes
+                .superinterfaces(interface)
+                .iter()
+                .rev()
+                .copied(),
+        )
+        .flat_map(move |owner| {
             linker
                 .reflected_declarations(owner, Kind::Method)
                 .into_iter()
-                .filter(|(flags, _)| flags & (PUBLIC | STATIC | PRIVATE) == PUBLIC)
+                // Java 8's generator also caches public static methods from
+                // the direct interface. Static methods are never inherited.
+                .filter(move |(flags, _)| {
+                    flags & (PUBLIC | PRIVATE) == PUBLIC
+                        && (flags & STATIC == 0
+                            || (owner == interface && linker.classes.target_release() == 8))
+                })
                 .map(move |(_, method)| (owner, method))
         })
 }
@@ -586,44 +647,91 @@ pub(super) fn signature_types<R: Read + Seek>(
     Ok(referenced.into_iter().collect())
 }
 
-fn compatible_returns<R: Read + Seek>(interfaces: &[u32], linker: &mut Linker<R>) -> bool {
-    let mut results = BTreeMap::<_, BTreeSet<_>>::new();
+// Preserve encounter order within each signature. The first primitive
+// return and the order of unrelated reference types are observable.
+fn return_conflict<R: Read + Seek>(interfaces: &[u32], linker: &mut Linker<R>) -> Option<String> {
+    let mut groups = BTreeMap::<_, Vec<String>>::new();
     for (_, method) in interfaces
         .iter()
-        .flat_map(|&interface| interface_methods(interface, linker))
+        .flat_map(|&id| interface_methods(id, linker))
     {
         let (parameters, result) = method
             .descriptor
             .split_once(')')
             .expect("method descriptor");
-        results
+        let results = groups
             .entry((method.name, parameters.to_owned()))
-            .or_default()
-            .insert(result.to_owned());
+            .or_default();
+        if !results.iter().any(|r| r == result) {
+            results.push(result.to_owned());
+        }
     }
-    results
-        .into_values()
-        .filter(|results| results.len() > 1)
-        .all(|results| {
-            let classes: Option<Vec<_>> = results
-                .iter()
-                .map(|name| {
-                    let class = if name.starts_with('[') {
-                        name
+    for ((name, parameters), results) in groups {
+        if results.len() < 2 {
+            continue;
+        }
+        let detail =
+            if let Some(primitive) = results.iter().find_map(|r| Primitive::of(r.as_bytes()[0])) {
+                format!("{} and others", primitive.name())
+            } else {
+                // Only the most specific return types are reported. A single
+                // surviving type can implement every declaration in the group.
+                let mut candidates = Vec::new();
+                for result in &results {
+                    let ty = if result.starts_with('[') {
+                        result
                     } else {
-                        name.strip_prefix('L')?.strip_suffix(';')?
+                        &result[1..result.len() - 1]
                     };
-                    linker.classes.load(class).ok()
-                })
-                .collect();
-            classes.is_some_and(|classes| {
-                classes.iter().any(|&result| {
-                    classes
+                    let Ok(id) = linker.classes.load(ty) else {
+                        return Some(format!("unresolved proxy return type: {ty}"));
+                    };
+                    if candidates
                         .iter()
-                        .all(|&other| linker.classes.is_assignable(result, other))
-                })
-            })
-        })
+                        .any(|&old| linker.classes.is_assignable(old, id))
+                    {
+                        continue;
+                    }
+                    let slot = candidates
+                        .iter()
+                        .position(|&old| linker.classes.is_assignable(id, old));
+                    if let Some(slot) = slot {
+                        candidates.retain(|&old| !linker.classes.is_assignable(id, old));
+                        candidates.insert(slot, id);
+                    } else {
+                        candidates.push(id);
+                    }
+                }
+                if candidates.len() == 1 {
+                    continue;
+                }
+                let names = candidates
+                    .into_iter()
+                    .map(|id| {
+                        let prefix = if linker.classes.is_interface(id) {
+                            "interface"
+                        } else {
+                            "class"
+                        };
+                        format!("{prefix} {}", linker.classes.binary_name(id))
+                    })
+                    .collect::<Vec<_>>();
+                format!("[{}]", names.join(", "))
+            };
+        let descriptor = linker.classes.original_descriptor(&parameters);
+        let mut rest = &descriptor[1..];
+        let mut types = Vec::new();
+        while !rest.is_empty() {
+            types.push(
+                super::link::native_type_name(&mut rest).expect("method parameter descriptor"),
+            );
+        }
+        return Some(format!(
+            "methods with same signature {name}({}) but incompatible return types: {detail}",
+            types.join(",")
+        ));
+    }
+    None
 }
 
 #[derive(Clone, Copy)]
@@ -927,10 +1035,23 @@ impl Layout {
                         cast(self.array),
                         W::I32Const(i32::from(runtime.release)),
                         W::Call(check),
-                        W::I32Eqz,
+                        // The interface scan has completed. Reuse its index
+                        // local to retrieve the first inaccessible mirror.
+                        W::LocalTee(temporary - 1),
+                        W::I32Const(0),
+                        W::I32GeS,
                         W::If(BlockType::Empty),
+                        W::I32Const(
+                            crate::wasm::dynamic_class::ProxyRejection::ModuleAccess as i32,
+                        ),
+                        W::LocalGet(1),
+                        cast(self.array),
+                        W::LocalGet(temporary - 1),
+                        W::ArrayGet(self.array),
+                        W::Call(owner),
+                        W::Call(runtime.invalid),
+                        W::Unreachable,
                     ]);
-                    code.extend(exceptions::throw_new(self.invalid));
                     code.extend([W::End, W::I32Const(1), W::GlobalSet(checked), W::End]);
                 }
                 if create {

@@ -284,7 +284,7 @@ fn acquire_sync<R: Read + Seek>(
     Ok(locals)
 }
 
-fn sync_call<R: Read + Seek>(
+pub(super) fn sync_call<R: Read + Seek>(
     class: u32,
     name: &str,
     descriptor: &str,

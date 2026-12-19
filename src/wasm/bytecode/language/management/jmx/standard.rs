@@ -18,7 +18,7 @@ use wasm_encoder::{BlockType, Instruction as W, ValType};
 const BASE: Builtin = builtin(StandardBean);
 const E: BlockType = BlockType::Empty;
 const NULL: W<'static> = RefNull(NULL_REF);
-type Code = Vec<W<'static>>;
+use crate::wasm::bytecode::Code;
 const TEXT: &str = "()Ljava/lang/String;";
 const CLASS: &str = "()Ljava/lang/Class;";
 const INFO: &str = "()Ljavax/management/MBeanInfo;";

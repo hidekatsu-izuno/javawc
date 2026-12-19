@@ -115,6 +115,7 @@ pub(super) enum Class {
     SemaphoreNonfair,
     Condition,
     LockCondition,
+    LongCondition,
     LockQueue,
     LockWaiter,
     Executors,
@@ -239,6 +240,7 @@ impl Class {
         SemaphoreNonfair,
         Condition,
         LockCondition,
+        LongCondition,
         LockQueue,
         LockWaiter,
         Executors,
@@ -401,6 +403,7 @@ impl Class {
             SemaphoreFair => "java/util/concurrent/Semaphore$FairSync",
             SemaphoreNonfair => "java/util/concurrent/Semaphore$NonfairSync",
             Condition => "java/util/concurrent/locks/Condition",
+            LongCondition => "java/util/concurrent/locks/AbstractQueuedLongSynchronizer$ConditionObject",
             LockCondition => {
                 "java/util/concurrent/locks/AbstractQueuedSynchronizer$ConditionObject"
             }
@@ -539,7 +542,7 @@ impl Class {
             ReentrantReadWriteLock => &[Builtin::Concurrent(ReadWriteLock), Builtin::Serializable],
             ReadLock | WriteLock => &[Builtin::Concurrent(Lock), Builtin::Serializable],
             OwnableSynchronizer | QueuedSynchronizer | LongSynchronizer | Semaphore => &[Builtin::Serializable],
-            LockCondition => &[Builtin::Concurrent(Condition), Builtin::Serializable],
+            LongCondition | LockCondition => &[Builtin::Concurrent(Condition), Builtin::Serializable],
             DefaultThreadFactory => &[Builtin::Sam(super::sam::THREAD_FACTORY)],
             DelayedExecutor | ExecutorService => &[Builtin::Sam(super::sam::EXECUTOR)],
             AbstractExecutorService => &[executor::EXECUTOR_SERVICE],
@@ -622,7 +625,7 @@ impl Class {
             | ReentrantReadWriteLock
             | ReadLock
             | WriteLock
-            | LockCondition
+            | LockCondition | LongCondition
             | FutureTask
             | CountDownLatch
             | CyclicBarrier
@@ -704,7 +707,7 @@ impl Class {
             LongSynchronizer => &[PAYLOAD, ValType::I64],
             QueuedSynchronizer => locks::SYNCHRONIZER_FIELDS,
             Semaphore => locks::SEMAPHORE_FIELDS,
-            LockCondition => &[PAYLOAD, PAYLOAD],
+            LongCondition | LockCondition => &[PAYLOAD, PAYLOAD],
             LockQueue => &[PAYLOAD, PAYLOAD, ValType::I32],
             LockWaiter => &[PAYLOAD, PAYLOAD, PAYLOAD, PAYLOAD, ValType::I32],
             DefaultThreadFactory => thread_factory::FIELDS,

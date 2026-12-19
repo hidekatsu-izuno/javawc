@@ -1,5 +1,6 @@
 //! Stateful JCE ciphers backed by the platform EVP implementation.
 
+use crate::runtime_cli::MutexExt;
 mod parameters;
 
 use javawc::wasm::archive_runtime::{self as abi, Import, crypto::cipher as jce};
@@ -538,8 +539,7 @@ pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
                 })
                 .transpose()?;
             let result = state
-                .lock()
-                .expect("cipher state")
+                .lock_unpoisoned()
                 .initialize(operation, &algorithm, key, iv, parameters, tag);
             Ok(result.err().unwrap_or(jce::OK))
         },
@@ -549,7 +549,7 @@ pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
         Import::CipherSize.name(),
         |caller: Caller<'_, T>, handle: Handle, input: i32| {
             let state = state::<State, _>(&caller, &handle)?;
-            let result = state.lock().expect("cipher state").size(input);
+            let result = state.lock_unpoisoned().size(input);
             Ok(match result {
                 Ok(size) => (jce::OK, size),
                 Err(status) => (status, 0),
@@ -561,7 +561,7 @@ pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
         Import::CipherIv.name(),
         |mut caller: Caller<'_, T>, handle: Handle, parameters: i32, template: GuestArray| {
             let state = state::<State, _>(&caller, &handle)?;
-            let state = state.lock().expect("cipher state");
+            let state = state.lock_unpoisoned();
             if let Some(config) = &state.config
                 && !config.iv.is_empty()
             {
@@ -613,7 +613,7 @@ pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
             // transfer owns its output. Release the input before writing back,
             // including when the Java input and output ranges overlap.
             let transfer = |bytes: &[u8]| {
-                let mut state = state.lock().expect("cipher state");
+                let mut state = state.lock_unpoisoned();
                 let result = state.transfer(action, bytes, capacity, nio != 0);
                 // On a failed final, buffered still counts only prior updates.
                 // The tail may already include this input, so do not count it twice.

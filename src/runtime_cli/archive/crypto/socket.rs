@@ -36,6 +36,7 @@ use super::{
     ssl_settings, string,
 };
 use crate::runtime_cli::{
+    MutexExt,
     archive::{http::char_array, structured::take_bytes},
     http_io::{GuestBytes, bytes_array},
     tls::{self, verification},
@@ -265,7 +266,7 @@ impl Socket {
             .unwrap_or(&host);
         let peer_name =
             (!numeric.contains(':') && numeric.parse::<IpAddr>().is_err()).then(|| host.clone());
-        *self.endpoints.lock().expect("socket addresses") = Some(Endpoints {
+        *self.endpoints.lock_unpoisoned() = Some(Endpoints {
             host,
             peer_name,
             peer_object: peer_object.map(Arc::new),
@@ -287,14 +288,13 @@ impl Socket {
         if original
             .common
             .configuration
-            .lock()
-            .expect("socket settings")
+            .lock_unpoisoned()
             .tls
             .is_some()
         {
             return Err(op::ARGUMENT);
         }
-        let endpoints = original.endpoints.lock().expect("socket addresses");
+        let endpoints = original.endpoints.lock_unpoisoned();
         let endpoint = endpoints.as_ref().ok_or(op::UNCONNECTED)?;
         let tcp = endpoint.tcp.as_ref().ok_or(op::CLOSED)?;
         let exclusive = tcp.open_layer().ok_or(op::LAYER_BUSY)?;
@@ -318,8 +318,8 @@ impl Socket {
         let mut socket = Self::new(configuration);
         socket.common.timeout = Arc::clone(&original.common.timeout);
         *socket.phase.get_mut() = Phase::Connected(consumed);
-        *socket.endpoints.get_mut().expect("socket addresses") = Some(new_endpoint);
-        *socket.layer.get_mut().expect("TLS layer") = Some(Layer {
+        *socket.endpoints.get_mut_unpoisoned() = Some(new_endpoint);
+        *socket.layer.get_mut_unpoisoned() = Some(Layer {
             original,
             auto_close,
             dirty: false,
@@ -329,7 +329,7 @@ impl Socket {
     }
 
     fn transport(&self) -> SocketResult<Arc<Transport>> {
-        let endpoints = self.endpoints.lock().expect("socket addresses");
+        let endpoints = self.endpoints.lock_unpoisoned();
         endpoints
             .as_ref()
             .ok_or(op::UNCONNECTED)?
@@ -341,8 +341,7 @@ impl Socket {
     fn secure(&self) -> bool {
         self.common
             .configuration
-            .lock()
-            .expect("socket settings")
+            .lock_unpoisoned()
             .tls
             .is_some()
     }
@@ -412,8 +411,7 @@ impl Socket {
                 let socket = self
                     .common
                     .tcp_options
-                    .lock()
-                    .expect("TCP options")
+                    .lock_unpoisoned()
                     .open(address, false)
                     .map_err(io_status)?;
                 if let Some(local) = local {
@@ -441,8 +439,7 @@ impl Socket {
             let configuration = self
                 .common
                 .configuration
-                .lock()
-                .expect("socket settings")
+                .lock_unpoisoned()
                 .clone();
             if configuration.tls.is_some()
                 && (*self.input.borrow() != InputState::Open || self.output_closed())
@@ -459,7 +456,7 @@ impl Socket {
             if let Some(tls) = &configuration.tls {
                 self.handshake_started.store(true, Ordering::Relaxed);
                 let handshake = {
-                    let endpoints = self.endpoints.lock().expect("socket addresses");
+                    let endpoints = self.endpoints.lock_unpoisoned();
                     tls.ssl(
                         endpoints.as_ref().map(|endpoint| endpoint.host.as_str()),
                         endpoints
@@ -467,7 +464,7 @@ impl Socket {
                             .map_or(-1, |endpoint| i32::from(endpoint.peer.port())),
                         configuration.client,
                         matches!(
-                            *self.peer_check.lock().expect("peer key"),
+                            *self.peer_check.lock_unpoisoned(),
                             PeerCheck::Required
                         ),
                     )
@@ -481,7 +478,7 @@ impl Socket {
                         return Err(status);
                     }
                 };
-                if let Some(layer) = self.layer.lock().expect("TLS layer").as_mut() {
+                if let Some(layer) = self.layer.lock_unpoisoned().as_mut() {
                     layer.dirty = true;
                 }
             } else {
@@ -489,7 +486,7 @@ impl Socket {
             }
         }
         if matches!(
-            *self.peer_check.lock().expect("peer key"),
+            *self.peer_check.lock_unpoisoned(),
             PeerCheck::Pending(_)
         ) {
             // Reentrant I/O must not skip or repeat the outstanding Java decision.
@@ -501,7 +498,7 @@ impl Socket {
                     && let Phase::Handshake(stream) = &*phase
                     && let Some(key) = tls::shares::pending(stream.ssl())
                 {
-                    *self.peer_check.lock().expect("peer key") = PeerCheck::Pending(key);
+                    *self.peer_check.lock_unpoisoned() = PeerCheck::Pending(key);
                     return Err(op::PEER_KEY_TASK);
                 }
                 if error.code() == ErrorCode::WANT_CLIENT_HELLO_CB
@@ -516,7 +513,7 @@ impl Socket {
                 return Err(op::HANDSHAKE);
             }
             if let Phase::Handshake(stream) = &*phase {
-                let mut check = self.peer_check.lock().expect("peer key");
+                let mut check = self.peer_check.lock_unpoisoned();
                 if matches!(*check, PeerCheck::Required) {
                     if let Some(key) = tls::peer_key(stream.ssl()) {
                         if !tls::shares::checked(stream.ssl(), &key) {
@@ -534,16 +531,14 @@ impl Socket {
             }
             let (host, port) = self
                 .endpoints
-                .lock()
-                .expect("socket addresses")
+                .lock_unpoisoned()
                 .as_ref()
                 .map_or((None, -1), |endpoint| {
                     (Some(endpoint.host.clone()), i32::from(endpoint.peer.port()))
                 });
             let handshake = self
                 .handshake_session
-                .lock()
-                .expect("TLS handshake session")
+                .lock_unpoisoned()
                 .take();
             let Phase::Handshake(stream) =
                 std::mem::replace(&mut *phase, Phase::Failed(op::HANDSHAKE))
@@ -561,7 +556,7 @@ impl Socket {
                         return Err(op::HANDSHAKE);
                     }
                 };
-            *self.session.lock().expect("TLS session") = Some(Arc::clone(&session));
+            *self.session.lock_unpoisoned() = Some(Arc::clone(&session));
             let pending = Arc::clone(self.tls_pending.get_or_init(Default::default));
             let channel = wire::TlsChannel { stream, pending };
             *phase = Phase::Open(Streams::new(Box::new(channel), Some(session)));
@@ -586,8 +581,7 @@ impl Socket {
                 };
                 let previous = self
                     .handshake_session
-                    .lock()
-                    .expect("TLS handshake session")
+                    .lock_unpoisoned()
                     .clone();
                 let ready = Arc::new(HandshakeReady::default());
                 let waker = Waker::from(Arc::clone(&ready));
@@ -615,7 +609,7 @@ impl Socket {
     }
 
     fn session(&self) -> Option<Arc<tls::Session>> {
-        self.session.lock().expect("TLS session").clone()
+        self.session.lock_unpoisoned().clone()
     }
 
     fn observe_session(
@@ -632,15 +626,13 @@ impl Socket {
             // A blocking TLS operation may be in progress on this socket.
             return Ok(self
                 .handshake_session
-                .lock()
-                .expect("TLS handshake session")
+                .lock_unpoisoned()
                 .clone()
                 .map(|session| (jca::SESSION_PENDING, session)));
         };
         let mut handshake = self
             .handshake_session
-            .lock()
-            .expect("TLS handshake session");
+            .lock_unpoisoned();
         if !create
             && handshake.is_none()
             && matches!(*phase, Phase::Handshake(_) | Phase::Verifying(_))
@@ -649,7 +641,7 @@ impl Socket {
         }
         match &*phase {
             Phase::Handshake(stream) => {
-                let endpoints = self.endpoints.lock().expect("socket addresses");
+                let endpoints = self.endpoints.lock_unpoisoned();
                 let (host, port) = endpoints.as_ref().map_or((None, -1), |endpoint| {
                     (
                         Some(endpoint.host.as_str()),
@@ -680,8 +672,7 @@ impl Socket {
     fn invalidate_handshake(&self) {
         if let Some(session) = self
             .handshake_session
-            .lock()
-            .expect("TLS handshake session")
+            .lock_unpoisoned()
             .take()
         {
             session.invalidate();
@@ -717,7 +708,7 @@ impl Socket {
         if self.common.is_closed() {
             return op::CLOSED;
         }
-        if self.endpoints.lock().expect("socket addresses").is_none() {
+        if self.endpoints.lock_unpoisoned().is_none() {
             return op::UNCONNECTED;
         }
         if (direction < 0 && *self.input.borrow() != InputState::Open)
@@ -730,8 +721,7 @@ impl Socket {
 
     fn borrows_transport(&self) -> bool {
         self.layer
-            .lock()
-            .expect("TLS layer")
+            .lock_unpoisoned()
             .as_ref()
             .is_some_and(|layer| !layer.auto_close)
     }
@@ -936,14 +926,13 @@ impl Socket {
 
     fn release_transport(&self) -> Option<Arc<Transport>> {
         self.endpoints
-            .lock()
-            .expect("socket addresses")
+            .lock_unpoisoned()
             .as_mut()
             .and_then(|endpoint| endpoint.tcp.take())
     }
 
     fn abort_layer(&self) {
-        let layer = self.layer.lock().expect("TLS layer");
+        let layer = self.layer.lock_unpoisoned();
         if let Some(layer) = layer.as_ref() {
             layer.abort();
         }
@@ -954,7 +943,7 @@ impl Socket {
         // A concurrent close must wait until the TLS layer releases the TCP stream.
         let mut phase = self.phase.lock().await;
         let connection = std::mem::replace(&mut *phase, Phase::Failed(op::CLOSED));
-        let layer = self.layer.lock().expect("TLS layer").take();
+        let layer = self.layer.lock_unpoisoned().take();
         let graceful = layer.as_ref().is_some_and(|layer| !layer.auto_close);
         let result = match connection {
             Phase::Open(streams) => {
@@ -998,7 +987,7 @@ impl Socket {
             Phase::Failed(status) if status == op::HANDSHAKE => Err(op::TLS),
             _ => Ok(()),
         };
-        if self.secure() && self.endpoints.lock().expect("socket addresses").is_some() {
+        if self.secure() && self.endpoints.lock_unpoisoned().is_some() {
             self.input.send_replace(InputState::Shutdown);
             self.output_shutdown.store(true, Ordering::Relaxed);
         }
@@ -1044,8 +1033,7 @@ impl Listener {
                     let bound = self
                         .common
                         .tcp_options
-                        .lock()
-                        .expect("TCP options")
+                        .lock_unpoisoned()
                         .open(address, true)
                         .and_then(|socket| {
                             socket.bind(address)?;
@@ -1054,7 +1042,7 @@ impl Listener {
                     match bound {
                         Ok(bound) => {
                             let address = bound.local_addr().map_err(io_status)?;
-                            *self.local.lock().expect("listener address") = Some(address);
+                            *self.local.lock_unpoisoned() = Some(address);
                             *listener = Some(Arc::new(bound));
                             return Ok(());
                         }
@@ -1080,8 +1068,7 @@ impl Listener {
                 let configuration = self
                     .common
                     .configuration
-                    .lock()
-                    .expect("listener settings")
+                    .lock_unpoisoned()
                     .clone();
                 let socket = Socket::new(configuration);
                 socket.install(
@@ -1166,14 +1153,14 @@ impl Endpoint {
             op::CHECK_PEER_KEY => {
                 let socket = self.socket()?;
                 if !socket.handshake_started.load(Ordering::Relaxed) {
-                    *socket.peer_check.lock().expect("peer key") = PeerCheck::Required;
+                    *socket.peer_check.lock_unpoisoned() = PeerCheck::Required;
                 }
                 0
             }
             op::ACCEPT_PEER_KEY | op::DECLINE_SHARE | op::REJECT_PEER_KEY => {
                 let socket = self.socket()?;
                 let mut phase = in_tokio(socket.phase.lock());
-                let mut check = socket.peer_check.lock().expect("peer key");
+                let mut check = socket.peer_check.lock_unpoisoned();
                 if !matches!(*check, PeerCheck::Pending(_)) {
                     return Ok(op::HANDSHAKE);
                 }
@@ -1198,24 +1185,22 @@ impl Endpoint {
             op::IS_CONNECTED => i32::from(
                 self.socket()?
                     .endpoints
-                    .lock()
-                    .expect("socket addresses")
+                    .lock_unpoisoned()
                     .is_some(),
             ),
             op::IS_BOUND => match self {
                 Self::Socket(socket) => i32::from(
                     socket.bound.get().is_some()
-                        || socket.endpoints.lock().expect("socket addresses").is_some(),
+                        || socket.endpoints.lock_unpoisoned().is_some(),
                 ),
                 Self::Listener(listener) => {
-                    i32::from(listener.local.lock().expect("listener address").is_some())
+                    i32::from(listener.local.lock_unpoisoned().is_some())
                 }
             },
             op::LOCAL_PORT => match self {
                 Self::Socket(socket) => socket
                     .endpoints
-                    .lock()
-                    .expect("socket addresses")
+                    .lock_unpoisoned()
                     .as_ref()
                     .map_or_else(
                         || socket.bound.get().map_or(-1, |a| i32::from(a.port())),
@@ -1223,15 +1208,13 @@ impl Endpoint {
                     ),
                 Self::Listener(listener) => listener
                     .local
-                    .lock()
-                    .expect("listener address")
+                    .lock_unpoisoned()
                     .map_or(-1, |address| i32::from(address.port())),
             },
             op::PEER_PORT => self
                 .socket()?
                 .endpoints
-                .lock()
-                .expect("socket addresses")
+                .lock_unpoisoned()
                 .as_ref()
                 .map_or(0, |address| i32::from(address.peer.port())),
             op::GET_TIMEOUT | op::SET_TIMEOUT if common.is_closed() => op::CLOSED,
@@ -1257,7 +1240,7 @@ impl Endpoint {
                     .map_or_else(|status| status, |_| 0)
             }
             op::GET_CLIENT_MODE => {
-                i32::from(common.configuration.lock().expect("socket settings").client)
+                i32::from(common.configuration.lock_unpoisoned().client)
             }
             op::SET_CLIENT_MODE => {
                 if let Self::Socket(socket) = self {
@@ -1265,9 +1248,9 @@ impl Endpoint {
                     if !matches!(*phase, Phase::Fresh | Phase::Bound(_) | Phase::Connected(_)) {
                         return Ok(op::ARGUMENT);
                     }
-                    common.configuration.lock().expect("socket settings").client = value != 0;
+                    common.configuration.lock_unpoisoned().client = value != 0;
                 } else {
-                    common.configuration.lock().expect("socket settings").client = value != 0;
+                    common.configuration.lock_unpoisoned().client = value != 0;
                 }
                 0
             }
@@ -1283,7 +1266,7 @@ impl Endpoint {
             | op::SET_CLIENT_AUTH
             | op::SET_SESSION_CREATION
             | op::SET_ALPN_SELECTOR => {
-                let mut configuration = common.configuration.lock().expect("socket settings");
+                let mut configuration = common.configuration.lock_unpoisoned();
                 let settings = configuration.tls.as_mut().context("SSL socket settings")?;
                 match operation {
                     op::CONSTRAINT_PROTOCOLS | op::GET_PROTOCOLS => settings.protocols,
@@ -1314,8 +1297,7 @@ impl Endpoint {
             }
             self.common()
                 .tcp_options
-                .lock()
-                .expect("TCP options")
+                .lock_unpoisoned()
                 .control(endpoint, listener, operation, value)
                 .unwrap_or_else(|error| {
                     if error.kind() == io::ErrorKind::InvalidInput {
@@ -1343,10 +1325,7 @@ impl Endpoint {
 }
 
 fn endpoint<'a, T>(caller: &'a Caller<'_, T>, handle: &Handle) -> Result<&'a Endpoint> {
-    handle
-        .data(caller)?
-        .and_then(|data| data.downcast_ref::<Endpoint>())
-        .context("invalid Java socket")
+    crate::runtime_cli::archive::host_ref::<Endpoint, _>(caller, &handle, "invalid Java socket")
 }
 
 // A background task cannot call back into the Wasm store. Retain only
@@ -1375,8 +1354,7 @@ pub(in crate::runtime_cli::archive) fn tls_client<T>(
     let configuration = socket
         .common
         .configuration
-        .lock()
-        .expect("socket settings")
+        .lock_unpoisoned()
         .clone();
     if !configuration.client || configuration.tls.is_none() {
         wasmtime::bail!("expected TLS client configuration");
@@ -1565,7 +1543,7 @@ pub(super) fn link<T: 'static>(
         |mut caller: Caller<'_, T>, handle: Handle| {
             let key = {
                 let socket = endpoint(&caller, &handle)?.socket()?;
-                let check = socket.peer_check.lock().expect("peer key");
+                let check = socket.peer_check.lock_unpoisoned();
                 let PeerCheck::Pending(key) = &*check else {
                     wasmtime::bail!("missing TLS socket peer key");
                 };
@@ -1619,13 +1597,13 @@ pub(super) fn link<T: 'static>(
             };
             let (address, port, host) = match endpoint(&caller, &handle)? {
                 Endpoint::Listener(listener) => {
-                    let Some(address) = *listener.local.lock().expect("listener address") else {
+                    let Some(address) = *listener.local.lock_unpoisoned() else {
                         return Ok((None, -1, 0, None));
                     };
                     (address, i32::from(address.port()), None)
                 }
                 Endpoint::Socket(socket) => {
-                    let endpoints = socket.endpoints.lock().expect("socket addresses");
+                    let endpoints = socket.endpoints.lock_unpoisoned();
                     if peer != 0 {
                         let Some(endpoint) = endpoints.as_ref() else {
                             return Ok((None, -1, 0, None));
@@ -1750,8 +1728,7 @@ pub(super) fn link<T: 'static>(
             let mut configuration = endpoint(&caller, &handle)?
                 .common()
                 .configuration
-                .lock()
-                .expect("socket settings");
+                .lock_unpoisoned();
             let settings = configuration.tls.as_mut().context("SSL socket settings")?;
             Ok(if params == jca::OPTIONS_CONSTRAINED {
                 update.constrain(settings, protocols)
@@ -1773,8 +1750,7 @@ pub(super) fn link<T: 'static>(
             let mut configuration = endpoint(&caller, &handle)?
                 .common()
                 .configuration
-                .lock()
-                .expect("socket settings");
+                .lock_unpoisoned();
             Ok(update.apply(
                 configuration.tls.as_mut().context("SSL socket settings")?,
                 protocols,
@@ -1788,8 +1764,7 @@ pub(super) fn link<T: 'static>(
             let peer = if let Endpoint::Socket(socket) = endpoint(&caller, &handle)? {
                 socket
                     .endpoints
-                    .lock()
-                    .expect("socket addresses")
+                    .lock_unpoisoned()
                     .as_ref()
                     .map(|endpoint| endpoint.host.clone())
             } else {
@@ -1872,8 +1847,7 @@ pub(super) fn link<T: 'static>(
                 let configuration = endpoint(&caller, &handle)?
                     .common()
                     .configuration
-                    .lock()
-                    .expect("socket settings");
+                    .lock_unpoisoned();
                 configuration
                     .tls
                     .as_ref()

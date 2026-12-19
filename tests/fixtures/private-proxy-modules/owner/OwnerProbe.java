@@ -32,6 +32,8 @@ public final class OwnerProbe {
         attempt("late closed", loader, new Class<?>[] {late, closed}, true);
         attempt("prelinked unreadable", loader, new Class<?>[] {Local.class, unreadable}, false);
         attempt("late unreadable", loader, new Class<?>[] {late, unreadable}, true);
+        attempt("prelinked order", loader, new Class<?>[] {unreadable, Local.class, closed}, false);
+        attempt("late order", loader, new Class<?>[] {closed, late, unreadable}, true);
         System.out.println("after checks " + owner.isOpen(pkg, base));
 
         Class<?>[] interfaces = {Local.class, Visible.class, Qualified.class};
@@ -66,7 +68,7 @@ public final class OwnerProbe {
             }
             System.out.println(label + " accepted");
         } catch (IllegalArgumentException expected) {
-            System.out.println(label + " rejected");
+            System.out.println(label + " rejected " + expected.getMessage());
         }
     }
 }

@@ -1,4 +1,5 @@
 //! Inspect TLS 1.3 key shares on the Java store before OpenSSL selects a group.
+use crate::runtime_cli::MutexExt;
 use std::{
     collections::VecDeque,
     ffi::{CStr, CString},
@@ -64,7 +65,7 @@ pub(in crate::runtime_cli) fn decide(ssl: &SslRef, accept: bool) -> bool {
     let Some(state) = offers(ssl) else {
         return false;
     };
-    let mut state = state.lock().expect("TLS key shares");
+    let mut state = state.lock_unpoisoned();
     let Some(share) = state.pending.pop_front() else {
         return false;
     };
@@ -79,8 +80,7 @@ pub(in crate::runtime_cli) fn decide(ssl: &SslRef, accept: bool) -> bool {
 pub(in crate::runtime_cli) fn checked(ssl: &SslRef, key: &PKey<Public>) -> bool {
     offers(ssl).is_some_and(|state| {
         state
-            .lock()
-            .expect("TLS key shares")
+            .lock_unpoisoned()
             .allowed
             .iter()
             .any(|share| key.public_eq(&share.key))
@@ -100,7 +100,7 @@ pub(in crate::runtime_cli) fn inspect(
     let Some(bytes) = extension(ssl, 51) else {
         return Ok(ClientHelloResponse::SUCCESS);
     };
-    let mut state = state.lock().expect("TLS key shares");
+    let mut state = state.lock_unpoisoned();
     let fingerprint = sha256(bytes);
     if state.hello != Some(fingerprint) {
         let Some(shares) = decode(bytes, &state.groups) else {

@@ -8,7 +8,7 @@ use crate::{
         documents::virtual_call,
         exceptions::{self, Builtin, PAYLOAD},
         instant::static_call,
-        link::{Linker, NULL_REF},
+        link::Linker,
         text,
     },
 };
@@ -24,7 +24,7 @@ const LOCALE: Builtin = Builtin::Collections(C::Locale);
 const BUNDLE: Builtin = Builtin::Collections(C::ResourceBundle);
 const FIND: &str = "(Ljakarta/servlet/jsp/PageContext;Ljava/lang/String;)Ljava/lang/Object;";
 const STR: &str = "()Ljava/lang/String;";
-const NIL: W<'static> = W::RefNull(NULL_REF);
+use crate::wasm::bytecode::NIL;
 runtime_methods! {
     [pub(super) fn] class, name, descriptor => Op;
     (JstlLocaleSupport,"<init>","()V") => Op::Noop,

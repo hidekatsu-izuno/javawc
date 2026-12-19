@@ -2,7 +2,7 @@
 use super::*;
 use crate::wasm::bytecode::exceptions;
 use W::*;
-type Code = Vec<W<'static>>;
+use crate::wasm::bytecode::Code;
 const ITER: &str = "()Ljava/util/Iterator;";
 const GET_OBJECT: &str = "()Ljava/lang/Object;";
 const PUT: &str = "(Ljava/lang/Object;Ljava/lang/Object;)Ljava/lang/Object;";

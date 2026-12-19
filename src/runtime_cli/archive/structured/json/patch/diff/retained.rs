@@ -4,7 +4,7 @@ use std::{cmp::Ordering, sync::Arc};
 
 use javawc::wasm::archive_runtime::{Import, MODULE, document as doc};
 use wasmtime::{
-    Caller, EqRef, ExternRef, Func, Linker, Result, Rooted, StructRef, TypedFunc, error::Context,
+    Caller, ExternRef, Func, Linker, Result, Rooted, StructRef, TypedFunc, error::Context,
 };
 
 use super::{member, operation};
@@ -15,7 +15,7 @@ use crate::runtime_cli::archive::structured::json::{
     retained, stored,
 };
 
-type GuestRef = Option<Rooted<EqRef>>;
+use crate::runtime_cli::archive::GuestRef;
 type NumberComparison = TypedFunc<(GuestRef, GuestRef), i32>;
 
 struct Equality {

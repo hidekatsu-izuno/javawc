@@ -21,9 +21,8 @@ pub(in crate::wasm::bytecode) use types::EventTypes;
 pub(super) const SYNC: &str = "Ljakarta/enterprise/event/Observes;";
 pub(super) const ASYNC: &str = "Ljakarta/enterprise/event/ObservesAsync;";
 const EMITTER: Builtin = Builtin::CdiEvent(EventClass::Emitter);
-const NIL: W<'static> = W::RefNull(NULL_REF);
 const E: BlockType = BlockType::Empty;
-type Code = Vec<W<'static>>;
+use crate::wasm::bytecode::{Code, NIL};
 
 pub(super) fn observes(a: &RuntimeAnnotation) -> bool {
     matches!(a.descriptor.as_str(), SYNC | ASYNC)

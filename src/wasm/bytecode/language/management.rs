@@ -10,7 +10,7 @@ mod memory;
 pub(in crate::wasm::bytecode) mod memory_pool;
 pub(in crate::wasm::bytecode) mod object_name;
 pub(in crate::wasm::bytecode) mod open_data;
-mod platform_logging;
+pub(in crate::wasm::bytecode) mod platform_logging;
 mod platform_proxy;
 pub(in crate::wasm::bytecode) mod rmi;
 mod runtime;
@@ -207,7 +207,7 @@ impl Class {
             ))],
             PlatformLoggingBean => &[Builtin::Language(LanguageClass::Management(
                 PlatformLoggingContract,
-            ))],
+            )), Builtin::Logging(crate::wasm::bytecode::logging::jul::Class::LoggingMXBean)],
             MemoryBean => MEMORY_INTERFACES,
             BufferPoolBean => &[Builtin::Language(LanguageClass::Management(BufferPoolContract))],
             MemoryPoolBean => &[Builtin::Language(LanguageClass::Management(

@@ -1,5 +1,6 @@
 //! In-memory Java byte and character streams and their text encodings.
 
+use crate::runtime_cli::MutexExt;
 use std::borrow::Cow;
 use wasmtime::{ArrayRef, ArrayRefPre, AsContextMut, Val};
 
@@ -647,8 +648,7 @@ fn encode_batch<T>(
     let mut packets = Vec::new();
     let result = {
         let mut encoder = data::<Mutex<StreamEncoder>, _>(caller, handle)?
-            .lock()
-            .expect("stream encoder");
+            .lock_unpoisoned();
         match chars {
             Some(chars) => encoder
                 .write_text(&chars, &separator, &mut packets)
@@ -736,11 +736,16 @@ struct Containment {
 fn containment(release: i32, name: &str) -> Option<&'static Containment> {
     use std::{collections::HashMap, sync::OnceLock};
     static TABLES: [OnceLock<HashMap<&str, Containment>>; 5] = [const { OnceLock::new() }; 5];
-    let index = [8, 11, 17, 21, 25].iter().position(|&v| v == release)?;
+    let index = javawc::java::JavaVersion::from_release_i32(release)
+        .map(javawc::java::JavaVersion::index)?;
     TABLES[index].get_or_init(|| {
+        static TEXT: OnceLock<String> = OnceLock::new();
+        let text = TEXT.get_or_init(|| {
+            crate::runtime_cli::archive::release_data::read_runtime_table("charset-containment.tsv")
+        });
         let mut rows = HashMap::new();
         let version = release.to_string();
-        for line in include_str!("../../../runtime_data/charset-containment.tsv").lines().skip(1) {
+        for line in text.lines().skip(1) {
             let mut fields = line.split('\t');
             if !fields.next().unwrap().split(',').any(|s| s == version) {
                 continue;
@@ -782,8 +787,7 @@ pub(super) fn link<T: 'static>(
         Import::StreamWriterEncoding.name(),
         |mut caller: Caller<'_, T>, handle: Handle, template: GuestArray| {
             let name = data::<Mutex<StreamEncoder>, _>(&caller, &handle)?
-                .lock()
-                .expect("stream encoder")
+                .lock_unpoisoned()
                 .name();
             char_array(&mut caller, &template, name.encode_utf16())
         },
@@ -1015,7 +1019,7 @@ pub(super) fn link<T: 'static>(
          offset: i32,
          length: i32| {
             let buffer = data::<Input, _>(&caller, &handle)?.clone();
-            let mut buffer = buffer.lock().expect("stream buffer");
+            let mut buffer = buffer.lock_unpoisoned();
             if let Some(input) = input {
                 return buffer.append(&mut caller, &input, offset, length);
             }
@@ -1031,8 +1035,7 @@ pub(super) fn link<T: 'static>(
         Import::StreamBufferLength.name(),
         |caller: Caller<'_, T>, handle: Handle| {
             let buffer = data::<Input, _>(&caller, &handle)?
-                .lock()
-                .expect("stream buffer");
+                .lock_unpoisoned();
             let length = match &*buffer {
                 InputData::Bytes(bytes) => bytes.len(),
                 InputData::Chars(chars) => chars.len(),
@@ -1045,8 +1048,7 @@ pub(super) fn link<T: 'static>(
         Import::StreamBufferClear.name(),
         |caller: Caller<'_, T>, handle: Handle| {
             let mut buffer = data::<Input, _>(&caller, &handle)?
-                .lock()
-                .expect("stream buffer");
+                .lock_unpoisoned();
             match &mut *buffer {
                 InputData::Bytes(bytes) => bytes.clear(),
                 InputData::Chars(chars) => chars.clear(),
@@ -1059,7 +1061,7 @@ pub(super) fn link<T: 'static>(
         Import::StreamBufferBytes.name(),
         |mut caller: Caller<'_, T>, handle: Handle, template: GuestArray| {
             let buffer = data::<Input, _>(&caller, &handle)?.clone();
-            let lock = buffer.lock().expect("stream buffer");
+            let lock = buffer.lock_unpoisoned();
             let InputData::Bytes(bytes) = &*lock else {
                 wasmtime::bail!("expected a byte stream");
             };
@@ -1080,7 +1082,7 @@ pub(super) fn link<T: 'static>(
                 };
                 let encoding = encoding.for_release(i32::from(release));
                 let buffer = data::<Input, _>(&caller, &handle)?.clone();
-                let lock = buffer.lock().expect("stream buffer");
+                let lock = buffer.lock_unpoisoned();
                 let chars = match &*lock {
                     InputData::Bytes(bytes) => {
                         let chars = decode_chars(encoding, bytes, legacy)?;

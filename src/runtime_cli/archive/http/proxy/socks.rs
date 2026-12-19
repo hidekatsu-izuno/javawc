@@ -1,5 +1,6 @@
 //! SOCKS5 negotiation and SOCKS4 fallback for an explicit URL proxy. The proxy handles only
 //! the TCP stream. HTTP framing and TLS still target the origin.
+use crate::runtime_cli::MutexExt;
 use std::{io, net::IpAddr, sync::Mutex};
 
 use tokio::{
@@ -70,14 +71,14 @@ pub(in crate::runtime_cli) enum Outcome {
 
 impl Route {
     pub(in crate::runtime_cli) fn set_user(&self, user: &str) {
-        self.0.lock().expect("SOCKS state").user = user
+        self.0.lock_unpoisoned().user = user
             .chars()
             .map(|ch| u8::try_from(ch).unwrap_or(b'?'))
             .collect();
     }
 
     pub(in crate::runtime_cli) fn supply_default(&self) -> bool {
-        let mut state = self.0.lock().expect("SOCKS state");
+        let mut state = self.0.lock_unpoisoned();
         let Ok(size) = u8::try_from(state.user.len()) else {
             state.pending = None;
             return false;
@@ -90,13 +91,12 @@ impl Route {
     }
 
     pub(in crate::runtime_cli) fn pending(&self) -> bool {
-        self.0.lock().expect("SOCKS state").pending.is_some()
+        self.0.lock_unpoisoned().pending.is_some()
     }
 
     pub(in crate::runtime_cli) fn peer(&self) -> Option<IpAddr> {
         self.0
-            .lock()
-            .expect("SOCKS state")
+            .lock_unpoisoned()
             .pending
             .as_ref()?
             .stream
@@ -106,11 +106,11 @@ impl Route {
     }
 
     pub(in crate::runtime_cli) fn reset(&self) {
-        self.0.lock().expect("SOCKS state").cancel();
+        self.0.lock_unpoisoned().cancel();
     }
 
     pub(in crate::runtime_cli) fn supply(&self, password: Option<Vec<u8>>) -> bool {
-        let mut state = self.0.lock().expect("SOCKS state");
+        let mut state = self.0.lock_unpoisoned();
         if state.pending.is_none() || password.is_none() {
             state.cancel();
             return false;
@@ -157,7 +157,7 @@ impl Route {
         timeout: Option<time::Duration>,
     ) -> Result<Outcome, Error> {
         let (saved, password) = {
-            let mut state = self.0.lock().expect("SOCKS state");
+            let mut state = self.0.lock_unpoisoned();
             (state.pending.take(), state.password.take())
         };
         let deadline = saved
@@ -185,7 +185,7 @@ impl Route {
                     [5, 255] => return Err(Error::Connect(failure(op::SOCKS_NO_METHOD))),
                     [5, _] => return Err(Error::Connect(failure(op::SOCKS_AUTH_FAILED))),
                     _ => {
-                        let user = self.0.lock().expect("SOCKS state").user.clone();
+                        let user = self.0.lock_unpoisoned().user.clone();
                         request_v4(&mut stream, host, port, &user)
                             .await
                             .map_err(Error::Connect)?;
@@ -196,7 +196,7 @@ impl Route {
             if auth {
                 let Some(packet) = password else {
                     let peer = stream.peer_addr().ok().map(|addr| addr.ip());
-                    self.0.lock().expect("SOCKS state").pending =
+                    self.0.lock_unpoisoned().pending =
                         Some(Pending { stream, deadline });
                     return Ok(Outcome::Password(peer));
                 };

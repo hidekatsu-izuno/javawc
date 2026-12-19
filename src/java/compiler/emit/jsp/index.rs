@@ -4,7 +4,7 @@ use super::{
 };
 use anyhow::Result;
 
-const READ: &str = "(Ljava/lang/Object;Ljava/lang/Object;)Ljava/lang/Object;";
+pub(super) const READ: &str = "(Ljava/lang/Object;Ljava/lang/Object;)Ljava/lang/Object;";
 const INDEX: &str = "(Ljava/lang/Object;)I";
 const LIST: &str = "java/util/List";
 const ARRAY: &str = "java/lang/reflect/Array";
@@ -38,7 +38,12 @@ impl Helpers<'_> {
     }
 }
 
-pub(super) fn read(pool: &mut Pool, code: &mut Code, locals: &mut Vec<Type>) -> Result<()> {
+pub(super) fn read(
+    pool: &mut Pool,
+    code: &mut Code,
+    locals: &mut Vec<Type>,
+    bean_page: Option<&str>,
+) -> Result<()> {
     code.op(&[0x2a], 0, 1)?;
     code.op(&[0xc7, 0, 5], 1, 0)?;
     code.op(&[0x01, 0xb0], 0, 0)?;
@@ -64,6 +69,48 @@ pub(super) fn read(pool: &mut Pool, code: &mut Code, locals: &mut Vec<Type>) -> 
     skip(code, 0x99, locals, found)?;
     super::messages::read_entry(pool, code, locals)?;
     super::iteration::read_status(pool, code, locals, None)?;
+
+    if let Some(page) = bean_page {
+        // A scoped variable can be rebound. Lists and arrays still use
+        // positional indexing, and maps above retain the original key.
+        code.op(&[0x2a], 0, 1)?;
+        code.indexed(0xc1, pool.class(LIST)?, 1, 1)?;
+        code.op(&[0x2a], 0, 1)?;
+        code.indexed(
+            0xb6,
+            pool.member(10, "java/lang/Object", "getClass", "()Ljava/lang/Class;")?,
+            1,
+            1,
+        )?;
+        code.indexed(
+            0xb6,
+            pool.member(10, "java/lang/Class", "isArray", "()Z")?,
+            1,
+            1,
+        )?;
+        code.op(&[0x80], 2, 1)?;
+        let mut property = Code::default();
+        property.op(&[0x2a, 0x2b], 0, 2)?;
+        property.indexed(
+            0xb8,
+            pool.member(
+                10,
+                "java/lang/String",
+                "valueOf",
+                "(Ljava/lang/Object;)Ljava/lang/String;",
+            )?,
+            1,
+            1,
+        )?;
+        property.indexed(
+            0xb8,
+            pool.member(10, page, "readProperty", super::property::READ)?,
+            2,
+            1,
+        )?;
+        property.op(&[0xb0], 1, 0)?;
+        skip(code, 0x9a, locals, property)?;
+    }
 
     code.op(&[0x2b], 0, 1)?;
     code.indexed(

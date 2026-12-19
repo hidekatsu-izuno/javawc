@@ -12,7 +12,7 @@ use super::{
     documents::{cast, field, throw, virtual_call},
     exceptions::{Builtin, PAYLOAD},
     instant::static_call,
-    link::{Linker, NULL_REF},
+    link::Linker,
     threads,
 };
 use Class::*;
@@ -22,7 +22,6 @@ pub(super) use codecs::FORMATS;
 use std::io::{Read, Seek};
 use wasm_encoder::{BlockType, Instruction as W, ValType};
 const INT: ValType = ValType::I32;
-const NIL: W<'static> = W::RefNull(NULL_REF);
 const BAD: Builtin = Builtin::IllegalArgumentException;
 const LIST: Builtin = Builtin::Collections(Coll::ArrayList);
 const MAP: Builtin = Builtin::Collections(Coll::Map);
@@ -33,7 +32,7 @@ const GET: &str = "(Ljava/lang/Object;)Ljava/lang/Object;";
 const PUT: &str = "(Ljava/lang/Object;Ljava/lang/Object;)Ljava/lang/Object;";
 const AT: &str = "(I)Ljava/lang/Object;";
 type Entry = (&'static str, &'static str, u16, &'static [&'static str]);
-type Code = Vec<W<'static>>;
+use crate::wasm::bytecode::{Code, NIL};
 fn api(n: &str) -> Builtin {
     Builtin::by_name(n).unwrap_or_else(|| panic!("missing Image I/O dependency {n}"))
 }

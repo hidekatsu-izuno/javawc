@@ -11,7 +11,7 @@ use super::{
     documents::{cast, field, nonnull, throw},
     exceptions::{self, Builtin, PAYLOAD},
     instant::static_call,
-    link::{Linker, NULL_REF},
+    link::Linker,
 };
 use crate::java::classfile::{
     ABSTRACT, FINAL, INTERFACE, MethodRef, PROTECTED, PUBLIC, STATIC, SYNCHRONIZED, TRANSIENT,
@@ -21,7 +21,7 @@ use anyhow::Result;
 pub(super) use api::{Class, method_exceptions};
 use std::io::{Read, Seek};
 use wasm_encoder::{BlockType, Instruction as W, ValType};
-const NIL: W<'static> = W::RefNull(NULL_REF);
+use crate::wasm::bytecode::NIL;
 const INT: ValType = ValType::I32;
 const MAP: Builtin = Builtin::Collections(Coll::Map);
 const LIST: Builtin = Builtin::Collections(Coll::ArrayList);

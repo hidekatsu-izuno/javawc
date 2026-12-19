@@ -4,10 +4,7 @@ use javawc::wasm::archive_runtime::{Import, MODULE};
 use wasmtime::{Caller, ExternRef, Linker, Result, error::Context};
 
 fn choice<'a, T>(caller: &'a Caller<'_, T>, handle: &'a Handle) -> Result<&'a Choice> {
-    handle
-        .data(caller)?
-        .and_then(|v| v.downcast_ref())
-        .context("invalid ChoiceFormat handle")
+    crate::runtime_cli::archive::host_ref(caller, &handle, "invalid ChoiceFormat handle")
 }
 
 pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {

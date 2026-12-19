@@ -19,7 +19,7 @@ use W::*;
 use anyhow::{Context, Result};
 use std::io::{Read, Seek};
 use wasm_encoder::{BlockType, Instruction as W, ValType};
-type Code = Vec<W<'static>>;
+use crate::wasm::bytecode::Code;
 const LIST: Builtin = Builtin::Collections(Collection::ArrayList);
 const ITER: Builtin = Builtin::Collections(Collection::Iterator);
 const E: BlockType = BlockType::Empty;

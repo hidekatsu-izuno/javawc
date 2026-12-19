@@ -4,11 +4,11 @@ use std::collections::HashSet;
 
 use indexmap::IndexMap;
 use javawc::wasm::{archive_runtime::MODULE, dynamic_class};
-use wasmtime::{Caller, EqRef, Func, Linker, Rooted, TypedFunc, Val, error::Context};
+use wasmtime::{Caller, Func, Linker, TypedFunc, Val, error::Context};
 
 use super::{GuestArray, Import, Object, Payload, Result, array, units};
 
-pub(super) type Reference = Option<Rooted<EqRef>>;
+pub(super) use crate::runtime_cli::archive::GuestRef as Reference;
 pub(super) type ReadReference = TypedFunc<Reference, Reference>;
 type Subtype = TypedFunc<(Reference, Reference), i32>;
 

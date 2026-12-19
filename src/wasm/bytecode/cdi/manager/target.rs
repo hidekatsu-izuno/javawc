@@ -4,7 +4,7 @@ pub(super) mod producer;
 use super::*;
 use attributes::{allocate, invoke};
 use spi::{Class as S, call};
-type Code = Vec<W<'static>>;
+use crate::wasm::bytecode::Code;
 const SITES: u32 = 3;
 const SITE: u32 = 4;
 const MEMBER: u32 = 5;

@@ -23,74 +23,37 @@ use super::{
 };
 use crate::runtime_cli::timezone::configured_zone;
 
-type Handle = Rooted<ExternRef>;
+use crate::runtime_cli::archive::Handle;
 
 pub(in crate::runtime_cli) use parse::servlet_parse_http_date;
 
-// SimpleDateFormat recognizes both short and long names. An explicit
-// daylight name sets DST_OFFSET even on dates outside the summer season.
-pub(super) fn english_zones() -> impl Iterator<Item = (&'static str, &'static str, i64)> {
-    const HOUR: i64 = 3_600_000;
-    [
-        ("UTC", "Coordinated Universal Time", "UTC", 0),
-        ("GMT", "Greenwich Mean Time", "GMT", 0),
-        ("PST", "Pacific Standard Time", "America/Los_Angeles", 0),
-        ("PDT", "Pacific Daylight Time", "America/Los_Angeles", HOUR),
-        ("MST", "Mountain Standard Time", "America/Denver", 0),
-        ("MDT", "Mountain Daylight Time", "America/Denver", HOUR),
-        ("CST", "Central Standard Time", "America/Chicago", 0),
-        ("CDT", "Central Daylight Time", "America/Chicago", HOUR),
-        ("EST", "Eastern Standard Time", "America/New_York", 0),
-        ("EDT", "Eastern Daylight Time", "America/New_York", HOUR),
-        ("AKST", "Alaska Standard Time", "America/Anchorage", 0),
-        ("AKDT", "Alaska Daylight Time", "America/Anchorage", HOUR),
-        ("AST", "Atlantic Standard Time", "America/Halifax", 0),
-        ("ADT", "Atlantic Daylight Time", "America/Halifax", HOUR),
-        ("NST", "Newfoundland Standard Time", "America/St_Johns", 0),
-        (
-            "NDT",
-            "Newfoundland Daylight Time",
-            "America/St_Johns",
-            HOUR,
-        ),
-        ("JST", "Japan Standard Time", "Asia/Tokyo", 0),
-        ("KST", "Korean Standard Time", "Asia/Seoul", 0),
-        ("CET", "Central European Standard Time", "Europe/Paris", 0),
-        ("CEST", "Central European Summer Time", "Europe/Paris", HOUR),
-        (
-            "EET",
-            "Eastern European Standard Time",
-            "Europe/Helsinki",
-            0,
-        ),
-        (
-            "EEST",
-            "Eastern European Summer Time",
-            "Europe/Helsinki",
-            HOUR,
-        ),
-        (
-            "AEST",
-            "Australian Eastern Standard Time",
-            "Australia/Sydney",
-            0,
-        ),
-        (
-            "AEDT",
-            "Australian Eastern Daylight Time",
-            "Australia/Sydney",
-            HOUR,
-        ),
-        ("NZST", "New Zealand Standard Time", "Pacific/Auckland", 0),
-        (
-            "NZDT",
-            "New Zealand Daylight Time",
-            "Pacific/Auckland",
-            HOUR,
-        ),
-    ]
-    .into_iter()
-    .flat_map(|(short, long, zone, dst)| [(short, zone, dst), (long, zone, dst)])
+// DateFormatSymbols resolves ambiguous English names in profile-dependent
+// order. Index names by initial so ordinary parses scan only one small bucket.
+type ZoneName = (&'static str, &'static str, i64);
+
+pub(super) fn english_zones(release: i32, initial: u16) -> impl Iterator<Item = ZoneName> {
+    static TABLES: [OnceLock<[Vec<ZoneName>; 26]>; 5] = [const { OnceLock::new() }; 5];
+    let index = super::string_case::release_index(release).unwrap_or(4);
+    let buckets = TABLES[index].get_or_init(|| {
+        static TEXT: OnceLock<String> = OnceLock::new();
+        let text = TEXT
+            .get_or_init(|| super::release_data::read_runtime_table("english-zone-parse.tsv"));
+        let mut buckets = std::array::from_fn(|_| Vec::new());
+        let version = release.to_string();
+        for row in text.lines().skip(1) {
+            let mut fields = row.split('\t');
+            let name = fields.next().unwrap();
+            let zone = fields.next().unwrap();
+            let daylight = fields.next().unwrap();
+            if fields.next().unwrap().split(',').any(|v| v == version) {
+                let bucket = usize::from(name.as_bytes()[0].to_ascii_uppercase() - b'A');
+                buckets[bucket].push((name, zone, daylight.parse().unwrap()));
+            }
+        }
+        buckets
+    });
+    let first = u8::try_from(initial).unwrap_or_default().to_ascii_uppercase();
+    buckets.get(usize::from(first.wrapping_sub(b'A'))).into_iter().flatten().copied()
 }
 
 fn servlet_date_context() -> DateContext {
@@ -224,7 +187,7 @@ pub(super) fn link<T: 'static>(
          -> Result<_> {
             let live = legacy_time_zone::state(&caller, &zone)?;
             let (text, begin, end) = {
-                let live = live.lock().expect("date format time zone");
+                let live = crate::runtime_cli::lock_unpoisoned(&live);
                 let program = program(&caller, &handle)?;
                 if let Some(handle) = attributes {
                     let mut runs = message_format::attributes::runs(&caller, &handle)?;
@@ -255,7 +218,7 @@ pub(super) fn link<T: 'static>(
          -> Result<(GuestArray, i32, i32)> {
             let live = legacy_time_zone::state(&caller, &zone)?;
             let (text, begin, end) = {
-                let live = live.lock().expect("date format time zone");
+                let live = crate::runtime_cli::lock_unpoisoned(&live);
                 program(&caller, &handle)?.render_in(value, field, Some(&live))
             };
             Ok((char_array(&mut caller, &template, text)?, begin, end))
@@ -399,10 +362,7 @@ impl MessageDate {
 }
 
 fn program<'a, T>(caller: &'a Caller<'_, T>, handle: &Handle) -> Result<&'a Program> {
-    handle
-        .data(caller)?
-        .and_then(|value| value.downcast_ref())
-        .context("invalid date format program")
+    crate::runtime_cli::archive::host_ref(caller, &handle, "invalid date format program")
 }
 
 #[derive(Clone)]
@@ -599,12 +559,17 @@ impl Program {
                 b'a' => (14, Item::Text(symbols.am_pm[(hour / 12) as usize])),
                 b'h' => (15, Item::Number(if hour12 == 0 { 12 } else { hour12 })),
                 b'K' => (16, Item::Number(hour12)),
-                b'z' if active.fixed_name.is_some() => {
-                    (17, Item::Text(active.fixed_name.as_deref().unwrap()))
+                b'z' => {
+                    if let Some(name) = active.fixed_name.as_deref() {
+                        (17, Item::Text(name))
+                    } else if count >= 4 && zone.abbreviation() == "UTC" {
+                        (17, Item::Text(symbols.utc))
+                    } else if count >= 4 && zone.abbreviation() == "GMT" {
+                        (17, Item::Text(symbols.gmt))
+                    } else {
+                        (17, Item::Text(zone.abbreviation()))
+                    }
                 }
-                b'z' if count >= 4 && zone.abbreviation() == "UTC" => (17, Item::Text(symbols.utc)),
-                b'z' if count >= 4 && zone.abbreviation() == "GMT" => (17, Item::Text(symbols.gmt)),
-                b'z' => (17, Item::Text(zone.abbreviation())),
                 b'Z' => (17, Item::Owned(offset_text(offset, 2))),
                 b'X' if offset == 0 => (17, Item::Text("Z")),
                 b'X' => (17, Item::Owned(offset_text(offset, count))),
@@ -663,7 +628,7 @@ fn offset_text(seconds: i32, count: usize) -> String {
 pub(super) fn default_zone(runtime: &Runtime) -> DateZone {
     runtime.legacy_time_zone_default.as_ref().map_or_else(
         || system_zone(runtime),
-        |rules| rules.lock().unwrap().date_zone(),
+        |rules| crate::runtime_cli::lock_unpoisoned(rules).date_zone(),
     )
 }
 
@@ -679,7 +644,7 @@ pub(super) fn system_zone(runtime: &Runtime) -> DateZone {
         };
     }
     let zone = setting.map_or_else(TimeZone::system, |setting| {
-        configured_zone(setting).unwrap_or_else(|| TimeZone::get("GMT").expect("GMT time zone"))
+        configured_zone(setting).unwrap_or_else(|| TimeZone::get("GMT").unwrap_or(TimeZone::UTC))
     });
     DateZone {
         zone,
@@ -730,6 +695,7 @@ struct TimeText {
 }
 
 pub(super) struct Symbols {
+    release: i32,
     pub(super) first_day: i64,
     pub(super) min_days: i64,
     pub(super) calendar: &'static str,
@@ -818,28 +784,40 @@ fn grouped_labels<T: Clone>(
 }
 
 fn locales(release: i32) -> &'static Locales {
-    let index = super::string_case::release_index(release).expect("DateFormat release");
+    const ARCHIVE: &[u8] = include_bytes!("../../runtime_data/date-format.zip");
+    static TEXT: [OnceLock<[String; 6]>; 5] = [const { OnceLock::new() }; 5];
+    let index = super::string_case::release_index(release).unwrap_or(4);
     DATE_SYMBOLS[index].get_or_init(|| {
-        let data = [
-            include_str!("../../runtime_data/date-format-8.tsv"),
-            include_str!("../../runtime_data/date-format-11.tsv"),
-            include_str!("../../runtime_data/date-format-17.tsv"),
-            include_str!("../../runtime_data/date-format-21.tsv"),
-            include_str!("../../runtime_data/date-format-25.tsv"),
-        ][index];
-        let styles = [
-            include_str!("../../runtime_data/date-styles-8.tsv"),
-            include_str!("../../runtime_data/date-styles-11.tsv"),
-            include_str!("../../runtime_data/date-styles-17.tsv"),
-            include_str!("../../runtime_data/date-styles-21.tsv"),
-            include_str!("../../runtime_data/date-styles-25.tsv"),
-        ][index];
+        let [data, styles, modern, names, text, offset_text] = TEXT[index].get_or_init(|| {
+            [
+                super::release_data::read_release_entry(ARCHIVE, "date-format-", release, index),
+                super::release_data::read_release_entry(ARCHIVE, "date-styles-", release, index),
+                super::release_data::read_release_entry(ARCHIVE, "time-styles-", release, index),
+                super::release_data::read_release_entry(ARCHIVE, "time-names-", release, index),
+                super::release_data::read_release_entry(ARCHIVE, "time-text-", release, index),
+                super::release_data::read_release_entry(
+                    ARCHIVE,
+                    "date-time-offset-",
+                    release,
+                    index,
+                ),
+            ]
+        });
+        let (data, styles, modern, names, text, offset_text) = (
+            data.as_str(),
+            styles.as_str(),
+            modern.as_str(),
+            names.as_str(),
+            text.as_str(),
+            offset_text.as_str(),
+        );
         let mut periods = if release >= 17 {
-            grouped_labels(
-                include_str!("../../runtime_data/day-period.tsv"),
-                release,
-                |data| std::sync::Arc::new(DayPeriods::new(data)),
-            )
+            static DAY_PERIOD: OnceLock<String> = OnceLock::new();
+            let text = DAY_PERIOD
+                .get_or_init(|| super::release_data::read_runtime_table("day-period.tsv"));
+            grouped_labels(text.as_str(), release, |data| {
+                std::sync::Arc::new(DayPeriods::new(data))
+            })
         } else {
             HashMap::new()
         };
@@ -853,13 +831,6 @@ fn locales(release: i32) -> &'static Locales {
                 by_tag.insert(tag, patterns.clone());
             }
         }
-        let modern = [
-            include_str!("../../runtime_data/time-styles-8.tsv"),
-            include_str!("../../runtime_data/time-styles-11.tsv"),
-            include_str!("../../runtime_data/time-styles-17.tsv"),
-            include_str!("../../runtime_data/time-styles-21.tsv"),
-            include_str!("../../runtime_data/time-styles-25.tsv"),
-        ][index];
         let mut overrides = HashMap::new();
         for row in modern.lines() {
             let mut fields = row.split('\t');
@@ -868,13 +839,6 @@ fn locales(release: i32) -> &'static Locales {
             let patterns = overrides.entry(tag).or_insert_with(|| by_tag[tag].clone());
             std::sync::Arc::make_mut(patterns)[style] = fields.next().unwrap();
         }
-        let names = [
-            include_str!("../../runtime_data/time-names-8.tsv"),
-            include_str!("../../runtime_data/time-names-11.tsv"),
-            include_str!("../../runtime_data/time-names-17.tsv"),
-            include_str!("../../runtime_data/time-names-21.tsv"),
-            include_str!("../../runtime_data/time-names-25.tsv"),
-        ][index];
         let mut time_names = HashMap::new();
         for row in names.lines() {
             let mut fields = row.split('\t');
@@ -886,13 +850,6 @@ fn locales(release: i32) -> &'static Locales {
             data[slot] = Some(fields.next().unwrap().split('\u{1f}').collect());
         }
         // Each row shares a set of localized labels across equivalent locales.
-        let text = [
-            include_str!("../../runtime_data/time-text-8.tsv"),
-            include_str!("../../runtime_data/time-text-11.tsv"),
-            include_str!("../../runtime_data/time-text-17.tsv"),
-            include_str!("../../runtime_data/time-text-21.tsv"),
-            include_str!("../../runtime_data/time-text-25.tsv"),
-        ][index];
         let mut time_text = HashMap::new();
         for row in text.lines() {
             let mut fields = row.split('\t');
@@ -915,13 +872,7 @@ fn locales(release: i32) -> &'static Locales {
                 time_text.insert(tag, labels.clone());
             }
         }
-        let offsets = [
-            "",
-            "",
-            include_str!("../../runtime_data/date-time-offset-17.tsv"),
-            include_str!("../../runtime_data/date-time-offset-21.tsv"),
-            include_str!("../../runtime_data/date-time-offset-25.tsv"),
-        ][index]
+        let offsets = offset_text
             .lines()
             .filter_map(|line| line.split_once('\t'))
             .collect::<HashMap<_, _>>();
@@ -935,6 +886,7 @@ fn locales(release: i32) -> &'static Locales {
                 (
                     tag,
                     Symbols {
+                        release,
                         first_day: next().parse().unwrap(),
                         min_days: next().parse().unwrap(),
                         calendar: next(),

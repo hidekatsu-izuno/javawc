@@ -12,7 +12,7 @@ use std::{
 
 use javawc::wasm::archive_runtime::{Import, MODULE, stax as abi};
 use wasmtime::{
-    ArrayRef, ArrayRefPre, Caller, EqRef, ExternRef, Func, Linker, Result, Rooted, StructRef, Val,
+    ArrayRef, ArrayRefPre, Caller, ExternRef, Func, Linker, Result, Rooted, StructRef, Val,
     error::Context,
 };
 
@@ -21,7 +21,7 @@ use super::{GuestArray, Handle, char_array, data, string, xml_input};
 use crate::runtime_cli::archive::object::PayloadAllocator;
 
 type State = Arc<Mutex<Cursor>>;
-type GuestRef = Option<Rooted<EqRef>>;
+use crate::runtime_cli::archive::GuestRef;
 
 pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
     output::link(linker)?;

@@ -341,10 +341,7 @@ fn attempt<T>(
     token: Option<Rooted<ExternRef>>,
 ) -> Result<Option<Arc<Attempt>>> {
     let Some(token) = token else { return Ok(None) };
-    let attempt = token
-        .data(caller)?
-        .and_then(|data| data.downcast_ref::<Weak<Attempt>>())
-        .context("invalid HTTP Flow subscriber")?
+    let attempt = crate::runtime_cli::archive::host_ref::<Weak<Attempt>, _>(caller, &token, "invalid HTTP Flow subscriber")?
         .upgrade();
     Ok(attempt.filter(|attempt| !attempt.stopped.load(Ordering::Acquire)))
 }

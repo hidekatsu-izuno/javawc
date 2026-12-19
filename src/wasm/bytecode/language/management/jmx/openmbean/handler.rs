@@ -20,7 +20,7 @@ const OUTPUT: u32 = 9;
 const ARGS: u32 = 2;
 const ROW: u32 = 3;
 const KEY: u32 = 12;
-type Code = Vec<W<'static>>;
+use crate::wasm::bytecode::Code;
 pub(super) fn init<R: Read + Seek>(id: u32, l: &mut Linker<R>, c: &mut Code) {
     c.extend([LocalGet(1), RefIsNull, If(E)]);
     exceptions::throw_new_with_message(

@@ -12,7 +12,7 @@ use super::{
     documents::{cast, field, nonnull, throw, virtual_call},
     exceptions::{Builtin, PAYLOAD},
     instant::static_call,
-    link::{Linker, NULL_REF},
+    link::Linker,
 };
 use crate::{
     java::classfile::{ABSTRACT, MethodRef, PROTECTED},
@@ -24,14 +24,13 @@ use anyhow::{Context, Result};
 pub(super) use api::{Class, object_constants};
 use std::io::{Read, Seek};
 use wasm_encoder::{BlockType, Instruction as W, ValType};
-type Code = Vec<W<'static>>;
+use crate::wasm::bytecode::{Code, NIL};
 type Entry = (&'static str, &'static str, u16, &'static [&'static str]);
 const I: ValType = ValType::I32;
 const J: ValType = ValType::I64;
 const F: ValType = ValType::F32;
 const R: ValType = PAYLOAD;
 const E: BlockType = BlockType::Empty;
-const NIL: W<'static> = W::RefNull(NULL_REF);
 const TEXT: &str = "()Ljava/lang/String;";
 const EQ: &str = "(Ljava/lang/Object;)Z";
 const READ: &str = "([BII)I";

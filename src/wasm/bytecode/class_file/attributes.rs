@@ -3,7 +3,7 @@
 use super::*;
 use crate::wasm::bytecode::memberentry;
 use W::*;
-type Code = Vec<W<'static>>;
+use crate::wasm::bytecode::Code;
 pub(super) fn cached_kind(k: Kind) -> bool {
     matches!(
         k,
@@ -130,10 +130,10 @@ impl Op {
     }
 }
 // Local 1 belongs to the bound-value cache or the factory's source array.
-fn list_locals() -> Vec<ValType> {
+pub(super) fn list_locals() -> Vec<ValType> {
     vec![PAYLOAD, PAYLOAD, ValType::I32, ValType::I32, PAYLOAD]
 }
-fn class_list<R: Read + Seek>(
+pub(super) fn class_list<R: Read + Seek>(
     tag: Option<i32>,
     symbols: bool,
     array: bool,

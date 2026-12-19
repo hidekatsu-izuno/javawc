@@ -728,7 +728,7 @@ impl Layout {
         }
     }
 
-    fn dynamic_lookup(self, index: u32, kind: Kind, code: &mut Vec<W<'static>>) {
+    fn dynamic_lookup(self, index: u32, code: &mut Vec<W<'static>>) {
         use crate::wasm::dynamic_class::{CLASS_ID_BASE, MIRROR_KIND, PROXY_CLASS_KIND};
         code.extend([
             W::LocalGet(index),
@@ -763,11 +763,9 @@ impl Layout {
             }
             code.push(W::I32Or);
         }
-        if kind != Kind::Field {
-            // The class index is local to this image. The kind survives a transfer.
-            code.extend(Self::field(self.class, 0, MIRROR_KIND));
-            code.extend([W::I32Const(PROXY_CLASS_KIND), W::I32And, W::I32Or]);
-        }
+        // The class index is local to this image. The kind survives a transfer.
+        code.extend(Self::field(self.class, 0, MIRROR_KIND));
+        code.extend([W::I32Const(PROXY_CLASS_KIND), W::I32And, W::I32Or]);
     }
 
     pub fn member_id(self, code: &mut Vec<W<'static>>) {
@@ -1504,10 +1502,11 @@ impl Registry {
             };
             let record = self.record_methods.then(|| linker.classes.load_builtin(Builtin::Record));
             for (id, member) in self.members.iter_mut().enumerate().skip(start) {
-                let builtin_fields = portable_fields
+                let shared_fields = portable_fields
                     && member.kind == Kind::Field
-                    && linker.classes.builtin(member.owner).is_some();
-                let portable_calls = builtin_fields.then_some([Call::Get(None), Call::Set(None)]);
+                    && (linker.classes.builtin(member.owner).is_some()
+                        || linker.is_proxy_class(member.owner));
+                let portable_calls = shared_fields.then_some([Call::Get(None), Call::Set(None)]);
                 for call in calls
                     .iter()
                     .copied()
@@ -1676,7 +1675,7 @@ impl Registry {
                 if let Some(enumerate) = defined_helper {
                     layout.class_index(0, &mut code);
                     code.push(W::LocalSet(1));
-                    layout.dynamic_lookup(1, kind, &mut code);
+                    layout.dynamic_lookup(1, &mut code);
                     code.extend([
                         W::If(BlockType::Empty),
                         W::LocalGet(0),
@@ -1853,7 +1852,7 @@ impl Registry {
             code.extend([W::LocalGet(requested), W::Call(verify)]);
         }
         if let Some(defined_lookup) = defined_lookup {
-            layout.dynamic_lookup(requested, kind, code);
+            layout.dynamic_lookup(requested, code);
             code.extend([W::If(BlockType::Empty), W::LocalGet(0), W::LocalGet(1)]);
             if kind == Kind::Method {
                 code.push(W::LocalGet(2));
@@ -2105,53 +2104,18 @@ fn declared_signatures(builtin: Builtin) -> Vec<(String, String)> {
             return methods(super::sql::manager::Method::signatures());
         }
         Builtin::Sql(class) => return methods(super::sql::Method::signatures(class)),
-        Builtin::Jgss(class) => return methods(super::jgss::Method::signatures(class)),
-        Builtin::Catalog(class) => return methods(super::catalog::Method::signatures(class)),
-        Builtin::Datatype(class) => return methods(super::datatype::Method::signatures(class)),
         Builtin::Xpath(class) => return methods(
             super::xpath::Method::signatures(class)
                 .chain(super::exceptions::ThrowableMethod::signatures(builtin)),
         ),
-        Builtin::Auth(class) => return methods(super::auth::Method::signatures(class)),
-        Builtin::Login(class) => return methods(super::login::Method::signatures(class)),
-        Builtin::Sasl(class) => return methods(super::sasl::Method::signatures(class)),
-        Builtin::Kerberos(class) => return methods(super::kerberos::Method::signatures(class)),
-        Builtin::LegacyCert(class) => return methods(super::legacycert::Method::signatures(class)),
-        Builtin::RowMeta(class) => return methods(super::rowmeta::Method::signatures(class)),
-        Builtin::RowBase(class) => return methods(super::rowbase::Method::signatures(class)),
-        Builtin::RowSerial(class) => return methods(super::rowserial::Method::signatures(class)),
-        Builtin::RowSet(class) => return methods(super::rowset::Method::signatures(class)),
-        Builtin::Script(class) => return methods(super::script::Method::signatures(class)),
-        Builtin::Renderable(class) => return methods(super::renderable::Method::signatures(class)),
-        Builtin::BeanContext(class) => return methods(super::beancontext::Method::signatures(class)),
-        Builtin::Opcodes(class) => return methods(super::opcodes::Method::signatures(class)),
-        Builtin::Instruction(class) => return methods(super::instruction::Method::signatures(class)),
-        Builtin::MemberEntry(class) => return methods(super::memberentry::Method::signatures(class)),
-        Builtin::ImageSpi(class) => return methods(super::imagespi::Method::signatures(class)),
-        Builtin::ImageMeta(class) => return methods(super::imagemeta::Method::signatures(class)),
-        Builtin::ImageStream(class) => return methods(super::imagestream::Method::signatures(class)),
-        Builtin::Accessibility(class) => return methods(super::accessibility::Method::signatures(class)),
+        builtin if builtin.is_standard_package() => {
+            return methods(builtin.standard_signatures().unwrap().into_iter());
+        }
+        Builtin::Rest(class) => return methods(class.signatures()),
         Builtin::WebSocket(class) => return methods(super::websocket::Method::signatures(class)),
         Builtin::WebSocketServer(class) => return methods(super::websocket_server::Method::signatures(class)),
-        Builtin::CdiEvent(class) => return methods(super::cdievent::Method::signatures(class)),
-        Builtin::Transaction(class) => return methods(super::transaction::Method::signatures(class)),
-        Builtin::CdiLiteral(class) => return methods(super::cdiliteral::Method::signatures(class)),
-        Builtin::CdiSpi(class) => return methods(super::cdi::spi::Method::signatures(class)),
-        Builtin::Cdi(class) => return methods(super::cdi::Method::signatures(class)),
         Builtin::Jaxb(class) => return methods(super::jaxb::Method::signatures(class)),
         Builtin::BeanValidation(class) => return methods(super::bean_validation::Method::operation_signatures(class)),
-        Builtin::JndiName(class) => return methods(super::jndiname::Method::signatures(class)),
-        Builtin::JndiDir(class) => return methods(super::jndidir::Method::signatures(class)),
-        Builtin::Jndi(class) => return methods(super::jndi::Method::signatures(class)),
-        Builtin::JndiEvent(class) => return methods(super::jndievent::Method::signatures(class)),
-        Builtin::JndiLdap(class) => return methods(super::jndildap::Method::signatures(class)),
-        Builtin::PrintService(class) => return methods(super::printservice::Method::signatures(class)),
-        Builtin::PrintDoc(class) => return methods(super::printdoc::Method::signatures(class)),
-        Builtin::PrintAttr(class) => return methods(super::printattr::Method::signatures(class)),
-        Builtin::AwtPrint(class) => return methods(super::awtprint::Method::signatures(class)),
-        Builtin::SoundClip(class) => return methods(super::soundclip::Method::signatures(class)),
-        Builtin::Sampled(class) => return methods(super::sampled::Method::signatures(class)),
-        Builtin::Midi(class) => return methods(super::midi::Method::signatures(class)),
         Builtin::Foreign(class) => {
             return methods(super::foreign::Method::signatures(class));
         }

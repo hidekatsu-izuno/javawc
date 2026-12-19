@@ -1,7 +1,7 @@
 //! Copy the selected locale’s legacy date symbols into the guest object.
 
 use javawc::wasm::archive_runtime::{Import, MODULE, zoned_date_time as abi};
-use wasmtime::{ArrayRef, ArrayRefPre, Caller, Linker, Result, Rooted, StructRef, Val};
+use wasmtime::{ArrayRef, ArrayRefPre, Caller, Linker, Result, Val};
 
 use super::{char_array, locale, symbols};
 use crate::runtime_cli::archive::{
@@ -9,7 +9,7 @@ use crate::runtime_cli::archive::{
     object::{Payload, PayloadAllocator},
 };
 
-type Object = Rooted<StructRef>;
+use crate::runtime_cli::archive::Object;
 
 pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
     for (import, legacy) in [
@@ -160,11 +160,7 @@ fn zone_name<'a>(
     style: usize,
     legacy: bool,
 ) -> Result<&'a str> {
-    use std::{
-        collections::HashMap,
-        io::{Cursor, Read},
-        sync::OnceLock,
-    };
+    use std::{collections::HashMap, sync::OnceLock};
     type Table = HashMap<&'static str, HashMap<&'static str, &'static str>>;
     static TEXT: [OnceLock<String>; 10] = [const { OnceLock::new() }; 10];
     static NAMES: [OnceLock<Table>; 10] = [const { OnceLock::new() }; 10];
@@ -173,7 +169,8 @@ fn zone_name<'a>(
     {
         return Ok(id);
     }
-    let index = super::super::string_case::release_index(release)? + if legacy { 5 } else { 0 };
+    let release_index = super::super::string_case::release_index(release)?;
+    let index = release_index + if legacy { 5 } else { 0 };
     let names = NAMES[index].get_or_init(|| {
         let text = TEXT[index].get_or_init(|| {
             let bytes: &[u8] = if legacy {
@@ -181,13 +178,7 @@ fn zone_name<'a>(
             } else {
                 include_bytes!("../../../runtime_data/zone-names.zip")
             };
-            let mut zip = zip::ZipArchive::new(Cursor::new(bytes)).expect("embedded zone names");
-            let mut file = zip
-                .by_name(&release.to_string())
-                .expect("zone name profile");
-            let mut text = String::with_capacity(file.size() as usize);
-            file.read_to_string(&mut text).expect("zone name text");
-            text
+            super::super::release_data::read_release_entry(bytes, "", release, release_index)
         });
         let mut table = Table::new();
         for row in text.lines() {
@@ -218,9 +209,13 @@ fn field_name(release: i32, locale: &[String; 4], index: i32) -> Result<&'static
     static TABLES: [OnceLock<Table>; 5] = [const { OnceLock::new() }; 5];
     let slot = super::super::string_case::release_index(release)?;
     let table = TABLES[slot].get_or_init(|| {
+        static TEXT: OnceLock<String> = OnceLock::new();
+        let text = TEXT.get_or_init(|| {
+            super::super::release_data::read_runtime_table("chrono-field-names.tsv")
+        });
         let mut table = Table::new();
         let version = release.to_string();
-        for row in include_str!("../../../runtime_data/chrono-field-names.tsv").lines() {
+        for row in text.lines() {
             let (profile, row) = row.split_once('\t').unwrap();
             if profile != version {
                 continue;

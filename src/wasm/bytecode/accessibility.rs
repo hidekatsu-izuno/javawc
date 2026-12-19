@@ -7,7 +7,7 @@ use super::{
     documents::{cast, field, nonnull, virtual_call},
     exceptions::{Builtin, PAYLOAD},
     instant::static_call,
-    link::{Linker, NULL_REF},
+    link::Linker,
 };
 use crate::java::classfile::MethodRef;
 use Class::*;
@@ -15,7 +15,7 @@ use anyhow::{Context, Result};
 pub(super) use api::{Class, object_constants};
 use std::io::{Read, Seek};
 use wasm_encoder::{BlockType, Instruction as W, ValType};
-const NIL: W<'static> = W::RefNull(NULL_REF);
+use crate::wasm::bytecode::NIL;
 const INT: ValType = ValType::I32;
 const TEXT: &str = "()Ljava/lang/String;";
 const CHANGE: &str = "(Ljava/lang/String;Ljava/lang/Object;Ljava/lang/Object;)V";

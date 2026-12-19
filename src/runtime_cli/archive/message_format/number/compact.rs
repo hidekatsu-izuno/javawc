@@ -10,9 +10,13 @@ struct Row {
     template: OnceLock<Box<Decimal>>,
 }
 static DATA: LazyLock<(Index, Vec<Row>)> = LazyLock::new(|| {
+    static TEXT: OnceLock<String> = OnceLock::new();
+    let text = TEXT.get_or_init(|| {
+        crate::runtime_cli::archive::release_data::read_runtime_table("compact-formats.tsv")
+    });
     let mut index = Index::new();
     let mut rows = Vec::new();
-    for line in include_str!("../../../../runtime_data/compact-formats.tsv").lines() {
+    for line in text.lines() {
         let mut parts = line.splitn(4, '\t');
         let release = parts.next().unwrap().parse().unwrap();
         let long = parts.next() == Some("LONG");

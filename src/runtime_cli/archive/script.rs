@@ -5,7 +5,7 @@ use javawc::wasm::archive_runtime::{Import, MODULE};
 use std::sync::{Mutex, OnceLock};
 use wasmtime::{
     Caller, Config, Engine, Extern, ExternRef, ExternType, Global, Instance, Linker, Module,
-    Mutability, Result, Rooted, Store, StoreLimits, StoreLimitsBuilder, Val, ValType, bail, ensure,
+    Mutability, Result, Store, StoreLimits, StoreLimitsBuilder, Val, ValType, bail, ensure,
     error::Context,
 };
 
@@ -13,7 +13,7 @@ const SOURCE_LIMIT: usize = 1024 * 1024;
 const MEMORY_LIMIT: usize = 16 * 1024 * 1024;
 const FUEL: u64 = 10_000_000;
 const MAX_ARGS: usize = 256;
-type Handle = Rooted<ExternRef>;
+use crate::runtime_cli::archive::Handle;
 type Outcome = (Option<Handle>, i32, Option<GuestArray>);
 
 struct Program {

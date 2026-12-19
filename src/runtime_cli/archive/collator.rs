@@ -24,14 +24,14 @@ use javawc::java::{
     collation::{self, Data, Table, compare, key},
 };
 use javawc::wasm::archive_runtime::{Import, MODULE};
-use wasmtime::{Caller, Linker, Result, Rooted, StructRef, error::Context};
+use wasmtime::{Caller, Linker, Result, Rooted, error::Context};
 
 use super::{
     http::{GuestArray, char_array, char_array_from_slice, units},
     locale,
 };
 
-type Object = Rooted<StructRef>;
+use crate::runtime_cli::archive::Object;
 pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
     cursor::link(linker)?;
     linker.func_wrap(
@@ -159,17 +159,12 @@ fn table(id: i32, release: i32) -> Result<&'static Table> {
     data(release)?
         .tables
         .get(id as usize)
+        .map(std::sync::Arc::as_ref)
         .context("unknown collation table")
 }
 
 pub(super) fn data(release: i32) -> Result<&'static Data> {
-    let version = match release {
-        8 => JavaVersion::Java8,
-        11 => JavaVersion::Java11,
-        17 => JavaVersion::Java17,
-        21 => JavaVersion::Java21,
-        25 => JavaVersion::Java25,
-        _ => wasmtime::bail!("collation for unsupported Java release {release}"),
-    };
+    let version = JavaVersion::from_release_i32(release)
+        .ok_or_else(|| wasmtime::format_err!("collation for unsupported Java release {release}"))?;
     Ok(collation::for_release(version))
 }

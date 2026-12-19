@@ -10,7 +10,7 @@ use super::super::{
     enums,
     exceptions::{self, Builtin, PAYLOAD},
     instant::static_call,
-    link::{Linker, NULL_REF},
+    link::Linker,
 };
 use crate::java::classfile::{ABSTRACT, ENUM, FINAL, INTERFACE, MethodRef, PUBLIC, STATIC};
 use crate::java::classfile::{BRIDGE, SYNTHETIC, VARARGS};
@@ -19,11 +19,10 @@ use Class::*;
 use anyhow::Result;
 use std::io::{Read, Seek};
 use wasm_encoder::{BlockType, Instruction as W, ValType};
-type Code = Vec<W<'static>>;
+use crate::wasm::bytecode::{Code, NIL};
 type Entry = (&'static str, &'static str, u16);
 const R: ValType = PAYLOAD;
 const I: ValType = ValType::I32;
-const NIL: W<'static> = W::RefNull(NULL_REF);
 const E: BlockType = BlockType::Empty;
 
 macro_rules! api {

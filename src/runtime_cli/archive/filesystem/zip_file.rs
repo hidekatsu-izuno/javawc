@@ -15,7 +15,7 @@ use javawc::wasm::archive_runtime::{
     zip_file as abi,
 };
 use wasmtime::{
-    ArrayRef, ArrayRefPre, Caller, ExternRef, Linker, Result, Rooted, Val, error::Context,
+    ArrayRef, ArrayRefPre, Caller, ExternRef, Linker, Result, Val, error::Context,
 };
 use wasmtime_wasi::filesystem::Descriptor;
 use zip::{CompressionMethod, ZipArchive};
@@ -26,11 +26,12 @@ use super::{
     ErrorCode, GuestArray, Location, Runtime, char_array, in_tokio, output::OpenedFile, units,
 };
 use crate::runtime_cli::{
+    MutexExt,
     http_io::{GuestBytes, bytes_array},
     zip_stream::ZipInflater,
 };
 
-type Handle = Rooted<ExternRef>;
+use crate::runtime_cli::archive::Handle;
 type SharedFile = Arc<Mutex<Option<Backing>>>;
 mod directory;
 mod release;
@@ -279,7 +280,7 @@ pub(super) fn link<T: 'static>(
         |mut caller: Caller<'_, T>, handle: Handle, name: GuestArray| {
             let name = String::from_utf16_lossy(&units(&mut caller, &name)?);
             let zip = archive(&caller, &handle)?;
-            let guard = zip.entries.lock().unwrap();
+            let guard = zip.entries.lock_unpoisoned();
             let entries = guard.as_ref().context("closed ZIP metadata")?;
             // getEntry already resolved any version alias and directory suffix.
             let index = match &zip.decoded_names {
@@ -309,7 +310,7 @@ pub(super) fn link<T: 'static>(
         Import::ZipFsAliases.name(),
         |mut caller: Caller<'_, T>, handle: Handle| {
             let aliases = {
-                let guard = archive(&caller, &handle)?.entries.lock().unwrap();
+                let guard = archive(&caller, &handle)?.entries.lock_unpoisoned();
                 guard.as_ref().and_then(|entries| entries.view.as_ref()).map(|view| view.aliases())
             };
             aliases.map(|map| ExternRef::new(&mut caller, map)).transpose()
@@ -320,9 +321,7 @@ pub(super) fn link<T: 'static>(
         Import::ZipFsUriPath.name(),
         |mut caller: Caller<'_, T>, handle: Handle, chars: GuestArray| {
             let path = String::from_utf16_lossy(&units(&mut caller, &chars)?);
-            let aliases = handle.data(&caller)?
-                .and_then(|data| data.downcast_ref::<Arc<release::Aliases>>())
-                .context("invalid ZipFS alias table")?;
+            let aliases = crate::runtime_cli::archive::host_ref::<Arc<release::Aliases>, _>(&caller, &handle, "invalid ZipFS alias table")?;
             let Some((_, version)) = path.strip_prefix('/').and_then(|name| aliases.get(name)) else {
                 return Ok(None);
             };
@@ -339,7 +338,7 @@ pub(super) fn link<T: 'static>(
                 return Ok(-1);
             };
             let zip = archive(&caller, &handle)?;
-            let guard = zip.entries.lock().unwrap();
+            let guard = zip.entries.lock_unpoisoned();
             let entries = guard.as_ref().context("closed ZIP metadata")?;
             if let Some(view) = &entries.view
                 && let Some(index) = view.lookup(&name, directories != 0)
@@ -406,13 +405,10 @@ pub(super) fn link<T: 'static>(
         Import::JarNextName.name(),
         |mut caller: Caller<'_, T>, handle: Handle, cursor: Handle, chars: GuestArray| {
             let next = {
-                let cursor = cursor
-                    .data(&caller)?
-                    .and_then(|data| data.downcast_ref::<Mutex<JarNames>>())
-                    .context("invalid versioned JAR iterator")?;
-                let guard = archive(&caller, &handle)?.entries.lock().unwrap();
+                let cursor = crate::runtime_cli::archive::host_ref::<Mutex<JarNames>, _>(&caller, &cursor, "invalid versioned JAR iterator")?;
+                let guard = archive(&caller, &handle)?.entries.lock_unpoisoned();
                 let entries = guard.as_ref().context("closed ZIP metadata")?;
-                cursor.lock().unwrap().next(entries)?
+                cursor.lock_unpoisoned().next(entries)?
             };
             next.map(|name| char_array(&mut caller, &chars, name.encode_utf16()))
                 .transpose()
@@ -439,7 +435,7 @@ pub(super) fn link<T: 'static>(
                 return Ok(-1);
             }
             let archive = archive(&caller, &handle)?;
-            let guard = archive.entries.lock().unwrap();
+            let guard = archive.entries.lock_unpoisoned();
             let entries = guard.as_ref().context("closed ZIP metadata")?;
             let versions = if directories == VersionedDirectories::All {
                 &archive.versions
@@ -511,7 +507,7 @@ pub(super) fn link<T: 'static>(
         |mut caller: Caller<'_, T>, handle: Handle, chars: GuestArray| {
             let comment = {
                 let zip = archive(&caller, &handle)?;
-                let guard = zip.entries.lock().unwrap();
+                let guard = zip.entries.lock_unpoisoned();
                 let archive = guard.as_ref().context("closed ZIP metadata")?;
                 (!archive.archive.comment().is_empty())
                     .then(|| zip.encoding.decode(archive.archive.comment()).into_owned())
@@ -554,10 +550,10 @@ pub(super) fn link<T: 'static>(
         Import::ZipFileClose.name(),
         move |mut caller: Caller<'_, T>, handle: Handle| {
             let archive = archive(&caller, &handle)?;
-            archive.entries.lock().unwrap().take();
-            archive.file.lock().unwrap().take();
+            archive.entries.lock_unpoisoned().take();
+            archive.file.lock_unpoisoned().take();
             if let Some(cache) = &archive.declarations {
-                cache.lock().unwrap().take();
+                cache.lock_unpoisoned().take();
             }
             if let Some(key) = archive.url_key.get().cloned() {
                 runtime(caller.data_mut()).jar_url_cache.evict(&key);
@@ -578,7 +574,7 @@ pub(super) fn link<T: 'static>(
                 .map(|array| GuestBytes::new(&caller, array, start, len))
                 .transpose()?;
             let mut bytes = vec![0; target.as_ref().map_or(1, |bytes| bytes.len().min(BUFFER))];
-            let result = reader(&caller, &handle)?.lock().unwrap().read(&mut bytes);
+            let result = reader(&caller, &handle)?.lock_unpoisoned().read(&mut bytes);
             let count = match result {
                 Ok(count) => count,
                 Err(status) => return Ok(status),
@@ -595,7 +591,7 @@ pub(super) fn link<T: 'static>(
         MODULE,
         Import::ZipFileStreamState.name(),
         |caller: Caller<'_, T>, handle: Handle, operation: i32, value: i64| {
-            let mut reader = reader(&caller, &handle)?.lock().unwrap();
+            let mut reader = reader(&caller, &handle)?.lock_unpoisoned();
             let status = match operation {
                 abi::AVAILABLE => Ok(reader.available()),
                 abi::SKIP => reader.skip(value),
@@ -615,17 +611,11 @@ pub(super) fn link<T: 'static>(
 }
 
 fn archive<'a, T>(caller: &'a Caller<'_, T>, handle: &Handle) -> Result<&'a Archive> {
-    handle
-        .data(caller)?
-        .and_then(|data| data.downcast_ref())
-        .context("invalid ZIP file")
+    crate::runtime_cli::archive::host_ref(caller, &handle, "invalid ZIP file")
 }
 
 fn reader<'a, T>(caller: &'a Caller<'_, T>, handle: &Handle) -> Result<&'a Mutex<EntryReader>> {
-    handle
-        .data(caller)?
-        .and_then(|data| data.downcast_ref())
-        .context("invalid ZIP entry stream")
+    crate::runtime_cli::archive::host_ref(caller, &handle, "invalid ZIP entry stream")
 }
 
 // Keep at most the last declaration for metadata followed by a stream open.
@@ -749,7 +739,7 @@ impl Archive {
     fn signed_plan(&self, release: i32) -> std::result::Result<&signed::Plan, i32> {
         self.signing
             .get_or_init(|| {
-                let mut entries = self.entries.lock().unwrap();
+                let mut entries = self.entries.lock_unpoisoned();
                 let archive = entries.as_mut().ok_or(signed::Error::Metadata)?;
                 signed::Plan::load(&mut archive.archive, release as u16)
             })
@@ -770,7 +760,7 @@ impl Archive {
                 if reader.declaration.is_some() {
                     // The signature covers the original bytes. Publish signers
                     // only when the client has consumed the declaration.
-                    let mut entries = self.entries.lock().unwrap();
+                    let mut entries = self.entries.lock_unpoisoned();
                     let mut original = entries
                         .as_mut()
                         .ok_or(abi::BAD_ENTRY)?
@@ -933,7 +923,7 @@ impl Archive {
         {
             return Ok(None);
         }
-        let mut cached = cache.lock().unwrap();
+        let mut cached = cache.lock_unpoisoned();
         if let Some(item) = cached.as_ref().filter(|item| item.index == index) {
             return Ok(Some((item.bytes.clone(), item.crc)));
         }
@@ -952,7 +942,7 @@ impl Archive {
     }
 
     fn metadata(&self, index: usize) -> Result<Metadata> {
-        let mut entries = self.entries.lock().unwrap();
+        let mut entries = self.entries.lock_unpoisoned();
         let archive = entries.as_mut().context("closed ZIP metadata")?;
         let logical = index.checked_sub(archive.len()).and_then(|i| archive.view.as_ref()?.extra(i));
         let index = logical.as_ref().map_or(index, |(_, physical)| *physical);
@@ -1000,7 +990,7 @@ impl Archive {
         };
         let mut header = [0; 46];
         file.read_exact(&mut header)?;
-        let dos = u32::from_le_bytes(header[12..16].try_into().unwrap());
+        let dos = u32::from_le_bytes([header[12], header[13], header[14], header[15]]);
         let name_length = u16::from_le_bytes([header[28], header[29]]);
         let extra_length = u16::from_le_bytes([header[30], header[31]]);
         if extra_length == 0 {
@@ -1013,7 +1003,7 @@ impl Archive {
     }
 
     fn reader(&self, index: usize, release: i32) -> Result<(EntryReader, usize)> {
-        let mut guard = self.entries.lock().unwrap();
+        let mut guard = self.entries.lock_unpoisoned();
         let archive = guard.as_mut().context("closed ZIP metadata")?;
         let index = archive.stream_index(index);
         let declaration = self.declaration(archive, index)?.map(|(bytes, _)| bytes);
@@ -1083,7 +1073,7 @@ impl Read for Source {
         if amount == 0 {
             return Ok(0);
         }
-        let guard = self.file.lock().unwrap();
+        let guard = self.file.lock_unpoisoned();
         let count = match guard.as_ref().ok_or(io::ErrorKind::BrokenPipe)? {
             Backing::File(file) => {
                 let mut file = file.as_ref();
@@ -1161,8 +1151,7 @@ impl EntryReader {
                 .map_err(|_| abi::SIGNED_ENTRY)?;
             verification
                 .verified
-                .lock()
-                .unwrap()
+                .lock_unpoisoned()
                 .insert(std::mem::take(&mut verification.name));
             self.verification = None;
         }
@@ -1174,7 +1163,7 @@ impl EntryReader {
     }
 
     fn available(&self) -> i64 {
-        if self.closed || self.file.lock().unwrap().is_none() {
+        if self.closed || self.file.lock_unpoisoned().is_none() {
             0
         } else {
             self.remaining().min(i64::from(i32::MAX))
@@ -1188,7 +1177,7 @@ impl EntryReader {
     }
 
     fn read(&mut self, target: &mut [u8]) -> std::result::Result<usize, i32> {
-        if self.file.lock().unwrap().is_none() {
+        if self.file.lock_unpoisoned().is_none() {
             return Err(if self.deflated {
                 abi::STREAM_CLOSED
             } else if self.release == 8 {

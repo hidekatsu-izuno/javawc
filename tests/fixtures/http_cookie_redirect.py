@@ -17,11 +17,11 @@ class Handler(BaseHTTPRequestHandler):
             self.send_response(302)
             self.send_header("Location", "/private/next")
             self.send_header("Set-Cookie", "sid=before; Path=/; HttpOnly")
-            self.send_header("Set-Cookie", "path=local; Path=/private")
+            self.send_header("Set-Cookie", "path=local; Path=/private; Expires=Sun Jan 01 2040 12:30:45 GMTNepal Time")
             self.send_header("Set-Cookie", "secure=hidden; Secure; Path=/")
         elif self.path == "/private/next":
             self.send_response(200)
-            self.send_header("Set-Cookie", "sid=after; Path=/; HttpOnly")
+            self.send_header("Set-Cookie", "sid=after; Path=/; HttpOnly; Expires=Sun Jan 01 2040 12:30:45 GMTLord Howe Daylight Time")
         elif self.path == "/async":
             self.send_response(200)
             self.send_header("Set-Cookie", "sid=removed; Path=/; Max-Age=0")
@@ -38,10 +38,11 @@ with ThreadingHTTPServer(("127.0.0.1", 0), Handler) as server:
     thread = Thread(target=server.serve_forever, daemon=True)
     thread.start()
     try:
-        subprocess.run([*sys.argv[1:], str(server.server_port)], timeout=45, check=True)
+        subprocess.run([*sys.argv[2:], str(server.server_port)], timeout=45, check=True)
     finally:
         server.shutdown()
         thread.join()
-    expected = [("/start", ""), ("/private/next", "path=local; sid=before"), ("/async", "sid=after")]
+    redirected = "sid=before; path=local" if int(sys.argv[1]) <= 11 else "path=local; sid=before"
+    expected = [("/start", ""), ("/private/next", redirected), ("/async", "sid=after")]
     if server.seen != expected:
         raise AssertionError(server.seen)

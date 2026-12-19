@@ -7,7 +7,7 @@ use crate::{
 
 const PARAMS: &str = "()Ljavax/crypto/spec/DHParameterSpec;";
 const BIG: &str = "()Ljava/math/BigInteger;";
-const NIL: W<'static> = W::RefNull(RefType::EQREF.heap_type);
+use crate::wasm::bytecode::NIL;
 const INVALID: Builtin = Builtin::Crypto(InvalidKeySpec);
 
 #[derive(Clone, Copy)]

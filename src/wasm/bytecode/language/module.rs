@@ -6,6 +6,7 @@ use wasm_encoder::{AbstractHeapType, BlockType, HeapType, Instruction as W, ValT
 use crate::java::classfile::MethodRef;
 use crate::wasm::archive_runtime::Import;
 pub(in crate::wasm::bytecode) use crate::wasm::archive_runtime::module_access::Update;
+mod child;
 mod updates;
 use crate::wasm::bytecode::{
     boxing::Primitive,
@@ -19,6 +20,11 @@ pub(in crate::wasm::bytecode) use updates::{operation, signature, update};
 
 pub(in crate::wasm::bytecode) const LOADER: u32 = 1;
 pub(in crate::wasm::bytecode) const ID: u32 = 2;
+pub(super) const LAYER: u32 = 3;
+pub(super) const RESOLVED: u32 = 4;
+pub(super) const READS: u32 = 5;
+pub(super) const EXPORTS: u32 = 6;
+pub(super) const OPENS: u32 = 7;
 const UNNAMED_ID: i32 = 0;
 
 pub(super) fn to_string<R: Read + Seek>(
@@ -75,7 +81,7 @@ impl Query {
         class: u32,
         linker: &mut Linker<R>,
         code: &mut Vec<W<'static>>,
-    ) -> Vec<ValType> {
+    ) -> Result<Vec<ValType>> {
         nonnull(0, linker, code);
         nonnull(1, linker, code);
         let from = if matches!(
@@ -99,12 +105,32 @@ impl Query {
             W::Return,
             W::End,
         ]);
+        if matches!(self, Self::Package { .. }) {
+            crate::wasm::bytecode::resource::packages::remap_package(linker, code);
+        }
+        // The host graph contains boot modules only. Keep per-layer grants
+        // in WasmGC objects, including in shared runtime images.
+        let mut boot = Vec::new();
+        let mut locals = self.boot(class, from, linker, &mut boot);
+        field(class, LAYER, 0, code);
+        code.extend([W::RefIsNull, W::I32Eqz, W::If(BlockType::Empty)]);
+        let base = from + locals.len() as u32;
+        locals.extend(child::query(self, class, base, linker, code)?);
+        code.extend([W::Return, W::End]);
+        code.extend(boot);
+        Ok(locals)
+    }
+
+    fn boot<R: Read + Seek>(
+        self,
+        class: u32,
+        from: u32,
+        linker: &mut Linker<R>,
+        code: &mut Vec<W<'static>>,
+    ) -> Vec<ValType> {
         // Shared images query the command's resolved graph. Do not also
         // emit a comparison chain for every known package in every image.
         if linker.classes.shared_builtin_state() {
-            if matches!(self, Self::Package { .. }) {
-                crate::wasm::bytecode::resource::packages::remap_package(linker, code);
-            }
             code.extend([W::LocalGet(0), W::RefCastNonNull(STRUCT)]);
             let import = match self {
                 Self::Read => {
@@ -201,7 +227,6 @@ impl Query {
                 vec![ValType::I32, PAYLOAD]
             }
             Self::Package { open, qualified } => {
-                crate::wasm::bytecode::resource::packages::remap_package(linker, code);
                 let other = from + 1;
                 if qualified {
                     field(class, ID, 2, code);

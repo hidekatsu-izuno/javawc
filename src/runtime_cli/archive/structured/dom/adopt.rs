@@ -1,3 +1,4 @@
+use crate::runtime_cli::MutexExt;
 use crate::runtime_cli::archive::object::Payload as _;
 
 use std::{collections::HashMap, mem, sync::Arc};
@@ -20,7 +21,7 @@ impl Xml {
         loop {
             let origin = self.location();
             if Arc::ptr_eq(&origin.tree, &target.tree) {
-                let mut tree = origin.tree.lock().expect("DOM tree");
+                let mut tree = origin.tree.lock_unpoisoned();
                 if !self.at_location(&origin, &tree) {
                     continue;
                 }
@@ -37,12 +38,12 @@ impl Xml {
             // Both arenas stay locked during the transfer. Acquire them in address order.
             let (mut source, mut destination) =
                 if Arc::as_ptr(&origin.tree) < Arc::as_ptr(&target.tree) {
-                    let source = origin.tree.lock().expect("source DOM tree");
-                    let destination = target.tree.lock().expect("destination DOM tree");
+                    let source = origin.tree.lock_unpoisoned();
+                    let destination = target.tree.lock_unpoisoned();
                     (source, destination)
                 } else {
-                    let destination = target.tree.lock().expect("destination DOM tree");
-                    let source = origin.tree.lock().expect("source DOM tree");
+                    let destination = target.tree.lock_unpoisoned();
+                    let source = origin.tree.lock_unpoisoned();
                     (source, destination)
                 };
             if !self.at_location(&origin, &source) {
@@ -82,7 +83,7 @@ impl Xml {
                 source.copy_views.remove(&old);
                 source.copy_owners.remove(&old);
                 if let Some(handle) = entry.handle.upgrade() {
-                    *handle.lock().expect("DOM node location") = Location {
+                    *handle.lock_unpoisoned() = Location {
                         tree: Arc::clone(&target.tree),
                         id: new,
                     };

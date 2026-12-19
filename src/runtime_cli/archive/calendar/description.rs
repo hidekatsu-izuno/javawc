@@ -1,4 +1,5 @@
 //! Render the current state without calling complete() or resolving dates.
+use crate::runtime_cli::MutexExt;
 use super::super::http::{GuestArray, char_array, units};
 use super::*;
 use std::fmt::Write;
@@ -31,7 +32,7 @@ pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
             let mut result = units(&mut caller, &class)?;
             let zone = units(&mut caller, &zone)?;
             {
-                let c = state(&caller, &handle)?.lock().unwrap();
+                let c = state(&caller, &handle)?.lock_unpoisoned();
                 let time = c.time.map_or_else(|| "?".to_owned(), |t| t.to_string());
                 let header = format!(
                     "[time={time},areFieldsSet={},areAllFieldsSet={},lenient={},zone=",

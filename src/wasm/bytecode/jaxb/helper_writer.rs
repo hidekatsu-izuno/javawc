@@ -20,7 +20,7 @@ const DOM: &str = "(Ljava/lang/Object;Lorg/w3c/dom/Node;)V";
 const RESULT: &str = "(Ljava/lang/Object;Ljavax/xml/transform/Result;)V";
 const GET_TEXT: &str = "()Ljava/lang/String;";
 const PUT_TEXT: &str = "(Ljava/lang/String;)V";
-type Code = Vec<W<'static>>;
+use crate::wasm::bytecode::Code;
 
 runtime_methods! {
     [pub(super) fn] class,name,descriptor=>Op;

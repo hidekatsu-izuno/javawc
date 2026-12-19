@@ -630,6 +630,8 @@ if session_probe:
 if pages_probe:
     jsp_cookie_headers = {
         "/cookies.jsp": (),
+        "/cookies.jsp?field=name&write=path&v=%2Ftmp": ("id=first",),
+        "/cookies.jsp?field=httpOnly&write=maxAge&v=23": ("id=first",),
         "/cookies.jsp?key=id": ("id=first; id=second; flag=",),
         "/cookies.jsp?key=ID": ("ID=upper; id=lower",),
         "/cookies.jsp?key=user-id": ("user-id=a=b; id=1",),
@@ -726,6 +728,10 @@ if pages_probe:
         cases += [("GET", "/pageFragmentError.jsp?fragment=" + mode) for mode in ("null", "writer")]
         cases += [("GET", "/pageFileFragments.jsp" + q) for q in ("", "?skip=true")]
         cases += [("GET", "/pageBeanAll.jsp" + q) for q in ("", "?count=7&label=A&label=B&junk=x", "?label=A&count=6&items=first&items=last", "?label=&count=")]
+        cases += [("GET", "/" + page + q) for page in ("pageBeanNamed.jsp", "pageBeanNamed.jspx")
+                  for q in ("", "?q=", "?q=x%26y&label=unused&count=7", "?q=%E6%97%A5%F0%9F%92%BB")]
+        cases += [("GET", "/pageBeanDynamic.jsp?extra=summary&history=order&bad=absent&pos=1&" + q)
+                  for q in ("key=count&v=13&next=7", "key=label&v=red&next=green")]
         cases += [("GET", "/pageBeanLocal.jsp")]
         cases += [("GET", "/pageBean.jspx?q=xml")]
         cases += [("GET", "/pageBean.jsp" + q) for q in ("", "?n=8&label=foo&q=A", "?n=&label=&q=B")]

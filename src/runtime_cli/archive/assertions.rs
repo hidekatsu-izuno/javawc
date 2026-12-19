@@ -3,7 +3,7 @@
 use std::collections::HashMap;
 
 use javawc::wasm::archive_runtime::{ASSERTION_OPTIONS_ENV, Import, MODULE, assertions as abi};
-use wasmtime::{Caller, ExternRef, Linker, Result, Rooted, bail, error::Context};
+use wasmtime::{Caller, ExternRef, Linker, Result, bail, error::Context};
 
 use super::{
     Runtime,
@@ -154,7 +154,7 @@ pub(in crate::runtime_cli) fn enables(option: &str) -> bool {
     )
 }
 
-type Handle = Rooted<ExternRef>;
+use crate::runtime_cli::archive::Handle;
 
 pub(super) fn link<T: 'static>(
     linker: &mut Linker<T>,
@@ -180,10 +180,7 @@ pub(super) fn link<T: 'static>(
             }
             let name = units(&mut caller, &name)?;
             let enabled = if let Some(state) = state {
-                let settings = state
-                    .data(&caller)?
-                    .and_then(|settings| settings.downcast_ref::<Settings>())
-                    .context("invalid class loader assertion state")?;
+                let settings = crate::runtime_cli::archive::host_ref::<Settings, _>(&caller, &state, "invalid class loader assertion state")?;
                 settings
                     .directive_for(&name, false)
                     .unwrap_or(settings.default_enabled)

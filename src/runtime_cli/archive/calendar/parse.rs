@@ -1,5 +1,6 @@
 //! Calendar field establishment for legacy date parsing.
 
+use crate::runtime_cli::MutexExt;
 use super::*;
 
 #[derive(Clone, Copy, Eq, PartialEq)]
@@ -43,7 +44,7 @@ pub(in crate::runtime_cli::archive) fn explicit_century<T>(
     handle: &Handle,
     time: i64,
 ) -> Result<i32> {
-    let mut calendar = state(caller, handle)?.lock().unwrap();
+    let mut calendar = state(caller, handle)?.lock_unpoisoned();
     calendar.set_time(time);
     Ok(calendar.fields[YEAR] as i32)
 }
@@ -53,8 +54,8 @@ pub(in crate::runtime_cli::archive) fn same_zone<T>(
     handle: &Handle,
     id: &str,
 ) -> Result<bool> {
-    let calendar = state(caller, handle)?.lock().unwrap();
-    let current = calendar.zone.lock().unwrap();
+    let calendar = state(caller, handle)?.lock_unpoisoned();
+    let current = calendar.zone.lock_unpoisoned();
     Ok(current.same_zone(&legacy_time_zone::lookup(id)))
 }
 
@@ -66,7 +67,7 @@ pub(in crate::runtime_cli::archive) fn establish<T>(
     ambiguous_year: Option<Field>,
     century_start: i64,
 ) -> Result<CalendarResult<i64>> {
-    let mut calendar = state(caller, handle)?.lock().unwrap();
+    let mut calendar = state(caller, handle)?.lock_unpoisoned();
     let old_zone = zone.map(|id| {
         std::mem::replace(
             &mut calendar.zone,

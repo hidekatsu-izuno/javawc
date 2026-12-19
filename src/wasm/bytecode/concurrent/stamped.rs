@@ -25,7 +25,7 @@ const BOTH: u32 = 5;
 const E: BlockType = BlockType::Empty;
 const J: BlockType = BlockType::Result(ValType::I64);
 const R: BlockType = BlockType::Result(PAYLOAD);
-type Code = Vec<W<'static>>;
+use crate::wasm::bytecode::Code;
 const TIMED: &str = "(JLjava/util/concurrent/TimeUnit;)J";
 const VIEW: &str = "()Ljava/util/concurrent/locks/Lock;";
 const TIMED_VIEW: &str = "(JLjava/util/concurrent/TimeUnit;)Z";

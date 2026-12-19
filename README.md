@@ -255,7 +255,7 @@ and WASI HTTP component deployments support this setting.
 
 ### Serve an AWT application or Applet
 
-The experimental browser display takes a plain JAR. To build the ten
+The experimental browser display takes a plain JAR. To build the fifteen
 examples from this checkout, use a JDK that supports `--release 8`.
 
 ```sh
@@ -314,12 +314,38 @@ After the move, a Java focus traversal policy keeps Tab moving from
 **First** to **Last** to **Move**. Shift+Tab reverses this order.
 Select **Move** again to restore browser navigation.
 
+In `--main-class=demo.BrowserStyles`, hover over **JavaWC** to see its
+hand cursor. Select **Measure** to read the label’s text width and font
+height in CSS pixels. Select it again to clear the overrides and restore
+the cursor inherited from the frame.
+
+In `--main-class=demo.BrowserActions`, toggle **Notify** to see accessible
+state changes. Select **Preset** to select **Three**, raise **Level** to
+90 and activate **Apply** through the Java Accessibility API.
+
+In `--main-class=demo.BrowserText`, edit **Title** and press Enter to see
+the selected text and caret position. Select part of the read-only
+**Notes** field and click **Inspect notes** to report that selection
+and select the entire title from Java.
+
+In `--main-class=demo.BrowserMenuAccess`, click **Trigger** to invoke
+**File > Save** through `MenuItem`'s `AccessibleAction` and verify the
+accessible roles, states, and hierarchy of frames, dialogs, scroll panes,
+choices, and menus.
+
+In `--main-class=demo.BrowserPaintWheel`, use **Toggle**, **Clear**, and
+**Noop** to exercise dirty-rectangle canvas patch updates, and scroll over
+the **Board** canvas to send `MouseWheelEvent` callbacks.
+
 For an Applet, use its class in place of a main method.
 
 ```sh
 javawc-cli compile --applet-class=demo.BrowserApplet sample.jar -o applet.wasm
 javawc-cli serve applet.wasm
 ```
+
+The sample sets the applet’s accessible name to **Counter**. The browser
+exposes it as a named region containing the **Count** button and result.
 
 Open <http://127.0.0.1:8080/>. One browser tab at a time can connect.
 Each connection starts a fresh Java instance. Standard controls use HTML
@@ -485,7 +511,7 @@ remote interfaces packaged with the client. Clients can pass existing service
 proxies as arguments and receive them in return values. Wasmtime builds multi-interface
 proxies on demand. Remote JMX and telemetry export remain pending.
 
-The experimental browser display is outside these counts.
+Browser-mode AWT and Applet display is outside these headless counts.
 Headless rendering, image processing, fonts, print output and JavaBeans
 remain in scope. See [Headless AWT](docs/COMPATIBILITY.md#headless-awt)
 for the boundaries and [the inventory](docs/JAVA_SE_25.md) for counting rules.
@@ -512,13 +538,13 @@ an archive. Java SE packages such as `javax.crypto` retain their original names.
 
 | Package | Types | Methods + constructors | Fields | Runtime notes |
 |---|---:|---:|---:|---|
-| **Java SE 25 total** | 2,811/3,120 | 23,633/27,569 | 4,505/5,429 | 158/158 packages have at least one matching type. |
-| **Jakarta total** | 778/905 | 3,580/4,797 | 395/543 | 61/63 packages have at least one matching type. |
+| **Java SE 25 total** | 2,835/3,120 | 23,846/27,569 | 4,518/5,429 | 158/158 packages have at least one matching type. |
+| **Jakarta total** | 862/905 | 4,311/4,797 | 449/543 | 63/63 packages have at least one matching type. |
 | `jakarta.annotation` | 9/9 | 14/14 | 2/2 | Lifecycle callbacks run in the embedded container. |
 | `jakarta.annotation.security` | 5/5 | 3/3 | — | Role checks use the deployment's configured realm. |
 | `jakarta.annotation.sql` | 2/2 | 19/19 | — |  |
 | `jakarta.decorator` | 2/2 | — | — | Concrete decorators on CDI interface injection sites. Injection and `BeanManager.resolveDecorators` share priority and `beans.xml` ordering. |
-| `jakarta.el` | 33/36 | 195/227 | — | Contexts, imports, bean names and properties, static fields, listeners, lambda expressions, type converters, method metadata, exceptions, and array, list, map, Optional, record, resource bundle and composite resolvers. JSP compilation folds constant expressions. The runtime factory supports type coercion and object literals. Dynamic parsing and standalone ELProcessor evaluation remain pending. |
+| `jakarta.el` | 35/36 | 216/227 | — | `ELManager`, `StandardELContext`, imports, bean names and properties, static fields, listeners, lambda expressions, type converters, method metadata, exceptions, and array, list, map, Optional, record, resource bundle and composite resolvers. JSP compilation folds constant expressions. The runtime factory supports type coercion and object literals. Dynamic parsing and standalone ELProcessor evaluation remain pending. |
 | `jakarta.enterprise.context` | 22/22 | 38/38 | 17/17 | WAR conversations are isolated by HTTP session and retained across async dispatch. |
 | `jakarta.enterprise.context.control` | 2/2 | 2/2 | — | Manual activation tracks the Java thread and owning controller. |
 | `jakarta.enterprise.context.spi` | 4/4 | 9/9 | — | WAR contexts share storage and destruction callbacks with injected proxies. Portable extensions register contexts with `AfterBeanDiscovery.addContext`. Managed beans and producers use the active custom pseudo-scope at injection or lookup. Custom normal-scope proxies select the active context on each method call. Explicit proxy destruction delegates to `AlterableContext`. Custom passivating scopes check managed beans, dependencies and producer results. Object streams reconnect normal-scope client proxies within a deployment. Automatic context persistence remains unsupported. Application-defined `Contextual` keys use Java equality or a passivation ID. Manager-created contexts release dependents obtained via `getInjectableReference`, including lazy provider lookups. |
@@ -565,17 +591,17 @@ an archive. Java SE packages such as `javax.crypto` retain their original names.
 | `jakarta.validation.valueextraction` | 9/9 | 14/14 | — | Built-in extractors, unwrapping and custom extractors registered via services, `Configuration` or `ValidatorContext`. Partial coverage. |
 | `jakarta.websocket` | 42/42 | 144/144 | 16/16 | Client configuration, close codes, send results and provider lookup. Connections require an application provider. |
 | `jakarta.websocket.server` | 8/8 | 37/37 | 4/4 | Endpoint configuration, negotiation and instantiation. HTTP upgrade and frame dispatch are pending. |
-| `jakarta.ws.rs` | 24/45 | 15/179 | 9/25 | Runtime annotations, HTTP method constants and RuntimeType. [WAR dispatch](docs/COMPATIBILITY.md#rest-resource-dispatch) selects methods by `@Consumes` and `@Produces` for the same path and verb. Supports fixed paths and one trailing variable. Discovers inherited and default methods. Resolves REST annotations across overrides, including generic and covariant bridges. Binds path, query, header, cookie and URL-encoded form values to strings, primitives, boxed types, enums and classes with string factories or constructors. Injects resource and nested `@BeanParam` values through public constructors, fields and setters. Handles string, byte array and JSON-P bodies. Validates constrained resources, arguments and return values. |
-| `jakarta.ws.rs.container` | 2/13 | 0/83 | 0/1 | PreMatching and Suspended annotations only. |
-| `jakarta.ws.rs.core` | 1/42 | 0/452 | 0/127 | Context annotation only. |
-| `jakarta.ws.rs.ext` | 1/16 | 0/54 | 0/1 | Provider annotation only. |
-| `jakarta.xml.bind` | 25/30 | 199/252 | 14/14 | Class-based contexts use StAX for fields, JavaBeans properties, [nested objects and repeated elements](docs/COMPATIBILITY.md#jakarta-xml-binding). Legacy `javax.xml.bind` references map to the same runtime. |
+| `jakarta.ws.rs` | 30/45 | 44/179 | 20/25 | SeBootstrap forwards to an explicitly installed RuntimeDelegate. [WAR dispatch](docs/COMPATIBILITY.md#rest-resource-dispatch) selects methods by `@Consumes` and `@Produces` for the same path and verb. Supports multiple path variables, embedded captures and a subset of regular expressions. Discovers inherited and default methods. Resolves REST annotations across overrides, including generic and covariant bridges. Binds path, query, header, cookie and URL-encoded form values to strings, primitives, boxed types, enums and classes with string factories or constructors. Injects resource and nested `@BeanParam` values through public constructors, fields and setters. Handles string, byte array and JSON-P bodies. Validates constrained resources, arguments and return values. |
+| `jakarta.ws.rs.container` | 13/13 | 83/83 | 1/1 | Application filters and callbacks can be invoked directly. Automatic WAR filter registration remains open. |
+| `jakarta.ws.rs.core` | 19/42 | 157/452 | 40/127 | Includes application defaults, HTTP header matching and multipart builder overloads. Response factories and UriBuilder remain open. |
+| `jakarta.ws.rs.ext` | 16/16 | 54/54 | 1/1 | RuntimeDelegate supports explicit installation. Automatic provider discovery remains open. |
+| `jakarta.xml.bind` | 30/30 | 252/252 | 14/14 | [StAX binding](docs/COMPATIBILITY.md#jakarta-xml-binding), DOM root associations and schema generation for supported models. Legacy `javax.xml.bind` uses the same runtime. |
 | `jakarta.xml.bind.annotation` | 40/40 | 67/67 | 10/10 | The compiler reads package defaults from `package-info.class` for namespaces, access and ordering. Typed choices and `xsi:type` use context-specific mappings. |
 | `jakarta.xml.bind.annotation.adapters` | 7/7 | 17/17 | — | The compiler resolves field, package and type annotations and follows generic adapter superclasses. |
 | `jakarta.xml.bind.attachment` | 2/2 | 9/9 | — | Application callbacks provide attachments. The runtime includes a minimal object-backed DataHandler for JAXB. |
-| `jakarta.xml.bind.helpers` | 5/8 | 35/99 | — | Validation events and locators use runtime objects. |
-| `jakarta.xml.bind.util` | 1/3 | 5/10 | — | ValidationEventCollector. |
-| `java.applet` | 4/5 | 45/48 | — | Applet construction throws HeadlessException in headless mode. AudioClip playback is silent. AccessibleApplet is unavailable. |
+| `jakarta.xml.bind.helpers` | 8/8 | 99/99 | — | The abstract helpers dispatch to application overrides and reset null event handlers to the default handler. |
+| `jakarta.xml.bind.util` | 3/3 | 10/10 | — | JAXBSource and JAXBResult bridge JAXB and SAX using in-memory XML buffers. |
+| `java.applet` | 4/5 | 45/48 | — | Applet construction throws HeadlessException in headless mode. AudioClip playback is silent. Browser display mode supports Applet and AccessibleApplet. |
 | `java.awt` | 19/54 | 180/586 | 99/385 | Counts cover the headless runtime. `skia-rs` rasterizes transformed paths and glyphs. Image sampling uses the inverse transform. Clipping supports multiple contours and Bézier curves. |
 | `java.awt.color` | 2/7 | 9/45 | 0/152 |  |
 | `java.awt.font` | 5/20 | 43/216 | 64/199 | Physical fonts use `skrifa` outlines and `harfrust` shaping. Text runs use `unicode-bidi` and `icu_segmenter`. |
@@ -597,7 +623,7 @@ an archive. Java SE packages such as `javax.crypto` retain their original names.
 | `java.lang.instrument` | 6/6 | 28/28 | — | Packaged agent startup, guest class enumeration and transformer registration. No bytecode rewriting. |
 | `java.lang.invoke` | 22/25 | 259/279 | 49/52 | Method handles and dynamic linkage are partial. `findSpecial` supports named and hidden runtime-defined callers with separate Wasm entry points for non-virtual calls. |
 | `java.lang.management` | 20/20 | 159/159 | 13/13 | Compilation counters include Wasmtime compilation. BufferPoolMXBean estimates accumulate direct and mapped allocations because WasmGC does not report reclamation. |
-| `java.lang.module` | 19/19 | 125/136 | 12/12 | Module descriptor construction uses runtime metadata. Service binding during resolution remains partial. |
+| `java.lang.module` | 19/19 | 136/136 | 12/12 | Child configurations bind service providers and check package conflicts and service visibility. Child layers isolate controller grants. Class loading from custom ModuleReader instances remains pending. |
 | `java.lang.ref` | 7/7 | 22/22 | — |  |
 | `java.lang.reflect` | 34/34 | 273/273 | 73/73 | Reflection uses linked metadata and virtual classfiles. Dynamic lookup is partial. |
 | `java.lang.runtime` | 2/3 | 23/24 | — | Record ObjectMethods bootstrap sites are lowered during compilation. Direct ObjectMethods calls remain unsupported. |
@@ -628,14 +654,14 @@ an archive. Java SE packages such as `javax.crypto` retain their original names.
 | `java.time.chrono` | 21/21 | 375/375 | 17/17 |  |
 | `java.time.format` | 8/8 | 73/107 | 34/34 | Numeric fields use Rust parsers and per-release numbering tables. formatTo buffers the output before calling the guest Appendable. |
 | `java.time.temporal` | 16/16 | 115/115 | 58/58 | ChronoField and ISO week labels use per-release locale tables. |
-| `java.time.zone` | 5/6 | 45/62 | 3/3 | The Rust host uses `jiff` with bundled time zone data. |
+| `java.time.zone` | 6/6 | 61/62 | 3/3 | Bundled Jiff data and OpenJDK recurrence rules. Applications can register providers explicitly. |
 | `java.util` | 134/134 | 2,108/2,108 | 126/126 | Rust handles Base64 and UUID text. UUID generation uses OpenSSL. XML properties use `fastxml`. Calendar and Locale display names and Scanner diagnostic symbols use per-release OpenJDK data with lazy loading for Unicode time-zone qualifiers. TimeZone IDs, raw offsets and standard and daylight names use per-release JDK snapshots covering 25 locale tags. Date and JDBC timestamps share the Rust calendar and time zone calculations. With URLClassLoader, ServiceLoader searches visible boot-layer module providers before classpath resources, including mounted JARs. |
 | `java.util.concurrent` | 71/73 | 922/1,157 | 12/12 | Tasks share the cooperative Java scheduler. |
 | `java.util.concurrent.atomic` | 16/16 | 319/319 | — |  |
-| `java.util.concurrent.locks` | 13/14 | 171/201 | — | Locks use the cooperative guest scheduler. |
+| `java.util.concurrent.locks` | 14/14 | 201/201 | — | Conditions use the cooperative scheduler for write locks and both 32-bit and 64-bit synchronizers. |
 | `java.util.function` | 43/43 | 79/79 | — |  |
 | `java.util.jar` | 8/8 | 73/73 | 20/20 | Archive resources are embedded in Wasm. Class resources expose virtual classfiles. |
-| `java.util.logging` | 10/17 | 122/184 | 10/18 |  |
+| `java.util.logging` | 17/17 | 184/184 | 18/18 | File handlers use WASI preopened directories. Custom log managers and some configuration properties remain unsupported. |
 | `java.util.prefs` | 9/9 | 104/104 | 5/5 | [Preferences](docs/COMPATIBILITY.md#preferences) support XML import/export, custom stores and Linux OpenJDK stores on WASI mounts. Listener callbacks are synchronous. |
 | `java.util.random` | 7/7 | 90/90 | — | All 13 OpenJDK generators, including Xoroshiro and Xoshiro. Defaults to `L32X64MixRandom`. |
 | `java.util.regex` | 4/4 | 73/73 | 9/9 | The Rust host uses `regex` with Java-specific handling. Pattern syntax is partial. |
@@ -644,7 +670,7 @@ an archive. Java SE packages such as `javax.crypto` retain their original names.
 | `java.util.zip` | 21/21 | 210/210 | 30/30 | DEFLATE uses `zlib-rs`. |
 | `javax.accessibility` | 28/28 | 186/186 | 163/163 | Headless contexts, relations and localized state names. Swing remains excluded. |
 | `javax.annotation.processing` | 13/13 | 54/54 | 1/1 | Processor contracts and defaults are available to application code. Archive conversion does not run processors. |
-| `javax.crypto` | 21/35 | 109/253 | 8/9 | Platform OpenSSL via the Rust `openssl` crate. |
+| `javax.crypto` | 26/35 | 165/253 | 8/9 | Platform OpenSSL via the Rust `openssl` crate. SunJCE lookup covers supported ciphers, MACs and secret key factories. KeyAgreement requires an application provider. |
 | `javax.crypto.interfaces` | 4/4 | 8/8 | 3/3 | Runtime DH keys use OpenSSL key handles. PBKDF2 uses the platform OpenSSL implementation. |
 | `javax.crypto.spec` | 22/22 | 97/97 | 4/4 | Parameter objects retain guest arrays with defensive copies. Cryptographic operations use platform OpenSSL. |
 | `javax.imageio` | 11/11 | 259/273 | 26/61 | ImageIO reads and writes PNG, JPEG, BMP, WBMP, GIF and classic TIFF (Java 11+). ImageReader supports multiple GIF, JPEG and TIFF images. Writers produce single images. Explicit cache directories must be preopened. |
@@ -684,7 +710,7 @@ an archive. Java SE packages such as `javax.crypto` retain their original names.
 | `javax.script` | 12/12 | 119/119 | 15/15 | Archive providers and a built-in [Wasmtime engine](#run-wasm-from-java). |
 | `javax.security.auth` | 8/8 | 41/41 | — | Subject scope follows the guest thread. Credential sets enforce read-only state. |
 | `javax.security.auth.callback` | 10/10 | 47/47 | 14/14 |  |
-| `javax.security.auth.kerberos` | 8/8 | 91/91 | 7/7 | In-memory tickets and keys. No KDC refresh or keytab file loading. |
+| `javax.security.auth.kerberos` | 8/8 | 91/91 | 7/7 | In-memory tickets and keys. KeyTab reads files from WASI mounts on demand without caching keys. No KDC refresh. |
 | `javax.security.auth.login` | 15/15 | 45/45 | 4/4 | Application-supplied configurations and login modules. No host login configuration. |
 | `javax.security.auth.spi` | 1/1 | 5/5 | — |  |
 | `javax.security.auth.x500` | 2/2 | 18/18 | 3/3 |  |
@@ -696,7 +722,7 @@ an archive. Java SE packages such as `javax.crypto` retain their original names.
 | `javax.sound.sampled` | 34/34 | 219/219 | 45/45 | No mixers. In-memory WAV, AIFF and AU processing. Rust handles PCM, G.711, channel mixing and linear resampling. |
 | `javax.sound.sampled.spi` | 4/4 | 29/29 | — |  |
 | `javax.sql` | 19/19 | 198/198 | — |  |
-| `javax.sql.rowset` | 12/12 | 270/270 | 15/15 | Disconnected rows use WasmGC storage. Database synchronization, XML interchange and joins are incomplete. |
+| `javax.sql.rowset` | 12/12 | 270/270 | 15/15 | Disconnected rows use WasmGC storage. Supports WebRowSet XML interchange, JoinRowSet inner joins and JdbcRowSet queries. Writing changes back to a database remains incomplete. |
 | `javax.sql.rowset.serial` | 10/10 | 135/135 | — |  |
 | `javax.sql.rowset.spi` | 8/8 | 38/38 | 18/18 |  |
 | `javax.tools` | 17/24 | 95/150 | 26/32 | The built-in compiler is a partial Rust implementation. No linked javac. |
@@ -707,15 +733,15 @@ an archive. Java SE packages such as `javax.crypto` retain their original names.
 | `javax.xml.crypto.dom` | 3/3 | 22/22 | — | ID lookup uses the guest DOM. |
 | `javax.xml.crypto.dsig` | 18/18 | 92/98 | 58/58 | OpenSSL handles XML signatures. TransformService lookup uses guest providers. Digest input is retained only when reference caching is enabled. |
 | `javax.xml.crypto.dsig.dom` | 2/2 | 12/12 | — |  |
-| `javax.xml.crypto.dsig.keyinfo` | 6/8 | 18/35 | 5/6 |  |
-| `javax.xml.crypto.dsig.spec` | 4/12 | 0/21 | 0/4 |  |
+| `javax.xml.crypto.dsig.keyinfo` | 8/8 | 35/35 | 6/6 | External key retrieval is unsupported. |
+| `javax.xml.crypto.dsig.spec` | 12/12 | 21/21 | 4/4 | The OpenSSL backend rejects unsupported signature and transform parameters. |
 | `javax.xml.datatype` | 6/6 | 98/98 | 38/38 | Rust calendar and duration arithmetic uses checked, fixed-width integers. Custom provider discovery and arbitrary-precision arithmetic are incomplete. |
 | `javax.xml.namespace` | 2/2 | 13/13 | — |  |
 | `javax.xml.parsers` | 6/6 | 69/90 | — | DOM and SAX use `fastxml`. DocumentBuilder accepts resolver-supplied external DTD streams and validates the resolved DOM against a local compiled XML Schema. |
 | `javax.xml.stream` | 15/15 | 186/197 | 25/27 | Input cursors use `fastxml`. Supports filtered readers, event factories and stream and event writers. Namespace repair is incomplete. |
 | `javax.xml.stream.events` | 14/14 | 59/59 | — | Events from cursor snapshots and XMLEventFactory. |
 | `javax.xml.stream.util` | 4/4 | 66/66 | — | Reader delegates and custom event allocators. |
-| `javax.xml.transform` | 12/12 | 67/73 | 12/12 | XSLT stylesheets are unsupported. |
+| `javax.xml.transform` | 12/12 | 67/73 | 12/12 | Identity transforms and incremental Rust XSLT 1.0 stylesheet support using fastxml DOM and XPath. |
 | `javax.xml.transform.dom` | 3/3 | 20/20 | 2/2 |  |
 | `javax.xml.transform.sax` | 5/5 | 33/33 | 4/4 |  |
 | `javax.xml.transform.stax` | 2/2 | 13/13 | 2/2 |  |
@@ -739,8 +765,8 @@ an archive. Java SE packages such as `javax.crypto` retain their original names.
 
 | Package | Types | Methods + constructors | Fields | Runtime notes |
 |---|---:|---:|---:|---|
-| `jakarta.ws.rs.client` | 0/17 | 0/261 | 0/1 |  |
-| `jakarta.ws.rs.sse` | 0/9 | 0/49 | 0/2 |  |
+| `jakarta.ws.rs.client` | 14/17 | 221/261 | 0/1 | Application implementations provide transport. The runtime supplies reactive invocation bridges. |
+| `jakarta.ws.rs.sse` | 8/9 | 44/49 | 1/2 | Event creation and close defaults delegate to application implementations. SseEventSource.target remains open. |
 
 </details>
 

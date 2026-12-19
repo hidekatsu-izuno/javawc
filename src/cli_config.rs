@@ -18,7 +18,19 @@ struct Config {
     serve: Vec<String>,
 }
 
-// Names of single-valued options are also their override keys.
+// Single source of truth for static CLI options and shared help lines.
+const COMPILE: u8 = 1 << 0;
+const NATIVE: u8 = 1 << 1;
+const INSPECT: u8 = 1 << 2;
+const RUN: u8 = 1 << 3;
+const SERVE: u8 = 1 << 4;
+
+const COMPILING: u8 = COMPILE | NATIVE;
+const LAUNCHER: u8 = COMPILING | RUN;
+const RUNTIME: u8 = RUN | SERVE;
+const ARCHIVE_VERSIONED: u8 = COMPILE | NATIVE | INSPECT | RUN;
+
+#[derive(Clone, Copy)]
 enum Kind {
     Single(&'static str),
     Named(&'static str),
@@ -26,29 +38,124 @@ enum Kind {
     Flag,
 }
 
+struct OptionSpec {
+    name: &'static str,
+    actions: u8,
+    kind: Kind,
+}
+
+const OPTIONS: &[OptionSpec] = &[
+    OptionSpec { name: "--keep-class", actions: NATIVE, kind: Kind::Append },
+    OptionSpec { name: "--cdi-xml-alternatives", actions: COMPILING, kind: Kind::Flag },
+    OptionSpec { name: "--java-version", actions: ARCHIVE_VERSIONED, kind: Kind::Single("java-version") },
+    OptionSpec { name: "--module-path", actions: LAUNCHER, kind: Kind::Single("module-path") },
+    OptionSpec { name: "--enable-opentelemetry", actions: LAUNCHER, kind: Kind::Flag },
+    OptionSpec { name: "--disable-opentelemetry", actions: LAUNCHER, kind: Kind::Flag },
+    OptionSpec { name: "--enable-preview", actions: LAUNCHER, kind: Kind::Flag },
+    OptionSpec { name: "--keep-assertions", actions: LAUNCHER, kind: Kind::Flag },
+    OptionSpec { name: "--javax-to-jakarta", actions: LAUNCHER, kind: Kind::Flag },
+    OptionSpec { name: "--no-javax-to-jakarta", actions: LAUNCHER, kind: Kind::Flag },
+    OptionSpec { name: "-o", actions: COMPILING, kind: Kind::Single("output") },
+    OptionSpec { name: "--output", actions: COMPILING, kind: Kind::Single("output") },
+    OptionSpec { name: "--servlet", actions: COMPILING, kind: Kind::Single("entrypoint") },
+    OptionSpec { name: "--entry", actions: COMPILE, kind: Kind::Single("entrypoint") },
+    OptionSpec { name: "--lifetime-report", actions: COMPILE, kind: Kind::Single("lifetime-report") },
+    OptionSpec { name: "--split-report", actions: COMPILE, kind: Kind::Single("split-report") },
+    OptionSpec { name: "--split-jar", actions: COMPILE, kind: Kind::Append },
+    OptionSpec { name: "--wasi-http-component", actions: COMPILE, kind: Kind::Flag },
+    OptionSpec { name: "--resolve-class-path", actions: INSPECT, kind: Kind::Flag },
+    OptionSpec { name: "--invoke", actions: RUN, kind: Kind::Single("invoke") },
+    OptionSpec { name: "--allow-process", actions: RUN, kind: Kind::Named("allow-process") },
+    OptionSpec { name: "--module", actions: RUNTIME, kind: Kind::Named("module") },
+    OptionSpec { name: "--env", actions: RUNTIME, kind: Kind::Named("env") },
+    OptionSpec { name: "--dir", actions: RUNTIME, kind: Kind::Named("dir") },
+    OptionSpec { name: "--no-aot-cache", actions: RUNTIME, kind: Kind::Flag },
+    OptionSpec { name: "--handler", actions: SERVE, kind: Kind::Single("handler") },
+    OptionSpec { name: "--max-locales", actions: SERVE, kind: Kind::Single("max-locales") },
+    OptionSpec { name: "--context-path", actions: SERVE, kind: Kind::Single("context-path") },
+    OptionSpec { name: "--realm", actions: SERVE, kind: Kind::Single("realm") },
+    OptionSpec { name: "--https-redirect-origin", actions: SERVE, kind: Kind::Single("https-redirect-origin") },
+    OptionSpec { name: "--tls-cert", actions: SERVE, kind: Kind::Single("tls-cert") },
+    OptionSpec { name: "--tls-key", actions: SERVE, kind: Kind::Single("tls-key") },
+];
+
+const RUN_WASM_USAGE: &str = "javawc-cli run [--no-aot-cache] [-Dkey=value] [--env NAME=VALUE] [--dir HOST[::GUEST]] [--allow-process NAME=ABSOLUTE_PATH] [--invoke EXPORT] [--module NAME=PATH] <file.wasm> [-- args...]";
+const RUN_ARCHIVE_USAGE: &str = "javawc-cli run [--no-aot-cache] [--java-version 8|11|17|21|25] [--enable-preview] [--keep-assertions] [--enable-opentelemetry | --disable-opentelemetry] [--javax-to-jakarta | --no-javax-to-jakarta] [--module-path PATHS] <app.jar|app.war> [-- args...]";
+const SERVE_USAGE: &str = "javawc-cli serve [--module NAME=PATH] [--no-aot-cache] [-Dkey=value] [--env NAME=VALUE] [--dir HOST[::GUEST]] [--listen ADDRESS] [--handler EXPORT] [--context-path PATH] [--max-locales COUNT] [--realm PATH] [--https-redirect-origin https://HOST[:PORT]] [--tls-cert PEM_CHAIN --tls-key PEM_KEY] <deployment.wasm>";
+
+pub(crate) fn usage() -> String {
+    format!(
+        "\
+Usage: javawc-cli compile [--java-version 8|11|17|21|25] [--enable-preview] [--keep-assertions] [--enable-opentelemetry | --disable-opentelemetry] [--javax-to-jakarta | --no-javax-to-jakarta] [--module-path PATHS | --entry 'Class.method(I)I' | --servlet CLASS | --applet-class=CLASS | --main-class=CLASS] [--cdi-xml-alternatives] [--wasi-http-component] [--split-jar [NAME=]PATTERN]... [--split-report FILE] [--lifetime-report FILE] <app.jar|app.war> [-o | --output <file.wasm>]
+       javawc-cli native [--java-version 8|11|17|21|25] [--keep-class PATTERN]... [--servlet CLASS] <app.jar|app.war> [-o | --output <executable>]
+       javawc-cli inspect [--resolve-class-path] [--java-version 8|11|17|21|25] <file.jar|file.war>
+       {RUN_WASM_USAGE}
+       {RUN_ARCHIVE_USAGE}
+       {SERVE_USAGE}
+
+Use -Djdk.util.jar.version=N or -Djdk.util.jar.enableMultiRelease=false to select a multi-release JAR view.
+Use -Dloader.config.location=LOCATION to select Spring Boot PropertiesLauncher settings.
+Use -Djava.system.class.loader=CLASS when compiling or directly running an executable JAR.
+For Java 8, -Djava.ext.dirs=PATHS includes extension archives when compiling or running a JAR or WAR.
+Use --config FILE to load command options from jwc.config.json.
+With --main-class or --applet-class, use run for headless execution or serve for a browser display.
+Use --keep-assertions to preserve Java assertions during archive conversion.
+For native, --keep-class matches Java binary names. Use * within a segment or ** across packages.
+Runtime assertion switches are -ea[:SELECTOR], -da[:SELECTOR], -esa, and -dsa.
+Module launch options are --add-modules, --add-reads, --add-exports, --add-opens, and --enable-native-access.
+Servlet components produced by --wasi-http-component require the JavaWC Servlet runtime.
+Package JVM class files in a JAR or WAR before running archive commands."
+    )
+}
+
+pub(crate) fn runtime_help() -> String {
+    format!(
+        "\
+Usage: {RUN_WASM_USAGE}
+       {RUN_ARCHIVE_USAGE}
+       {SERVE_USAGE}
+Use --config FILE to load command options from jwc.config.json.
+For --main-class and --applet-class artifacts, run is headless and serve provides the browser display.
+
+Use --keep-assertions to retain Java assertions when running a JAR or WAR.
+Assertion switches are -ea[:SELECTOR], -da[:SELECTOR], -esa, and -dsa.
+Module launch options are --add-modules, --add-reads, --add-exports, --add-opens, and --enable-native-access.
+For embedded run, --allow-process NAME=ABSOLUTE_PATH maps a Java command to a host executable.
+Set JAVAWC_WASMTIME to select the external Wasmtime executable. Binary archive commands, Servlet, HTTP proxy, Unix filesystem, GC heap, native memory, network, and thread scheduler services use embedded Wasmtime. Core --invoke also uses embedded Wasmtime if the default executable is missing."
+    )
+}
+
+fn action_mask(action: &str) -> u8 {
+    match action {
+        "compile" => COMPILE,
+        "native" => NATIVE,
+        "inspect" => INSPECT,
+        "run" => RUN,
+        "serve" => SERVE,
+        _ => 0,
+    }
+}
+
 fn kind(action: &str, name: &str) -> Option<Kind> {
+    let mask = action_mask(action);
+    if mask == 0 {
+        return None;
+    }
+    if let Some(spec) = OPTIONS
+        .iter()
+        .find(|spec| (spec.actions & mask) != 0 && spec.name == name)
+    {
+        return Some(spec.kind);
+    }
     use Kind::*;
-    let runtime = matches!(action, "run" | "serve");
-    let compiling = matches!(action, "compile" | "native");
-    let launcher = action == "run" || compiling;
+    let runtime = (mask & RUNTIME) != 0;
+    let compiling = (mask & COMPILING) != 0;
+    let launcher = (mask & LAUNCHER) != 0;
     Some(match name {
-        "--keep-class" if action == "native" => Append,
-        "--cdi-xml-alternatives" if compiling => Flag,
-        "--java-version" if action != "serve" => Single("java-version"),
-        s if (compiling || action == "inspect") && crate::archive_property(s).is_some() => Flag,
+        s if (compiling || mask == INSPECT) && crate::archive_property(s).is_some() => Flag,
         s if compiling
             && (s.starts_with("-Djava.ext.dirs=")
                 || s.starts_with("-Djava.system.class.loader=")) =>
-        {
-            Flag
-        }
-        "--module-path" if launcher => Single("module-path"),
-        "--enable-opentelemetry" | "--disable-opentelemetry" if launcher => Flag,
-        "--enable-preview"
-        | "--keep-assertions"
-        | "--javax-to-jakarta"
-        | "--no-javax-to-jakarta"
-            if launcher =>
         {
             Flag
         }
@@ -59,30 +166,11 @@ fn kind(action: &str, name: &str) -> Option<Kind> {
                 Append
             }
         }
-        "-o" | "--output" if compiling => Single("output"),
-        "--servlet" if compiling => Single("entrypoint"),
-        s if action == "compile" && crate::runtime_cli::browser::selector(s).is_some() => Single("entrypoint"),
-        "--entry" if action == "compile" => Single("entrypoint"),
-        "--lifetime-report" if action == "compile" => Single("lifetime-report"),
-        "--split-report" if action == "compile" => Single("split-report"),
-        "--split-jar" if action == "compile" => Append,
-        "--wasi-http-component" if action == "compile" => Flag,
-        "--resolve-class-path" if action == "inspect" => Flag,
-        "--invoke" if action == "run" => Single("invoke"),
-        "--allow-process" if action == "run" => Named("allow-process"),
-        "--module" if runtime => Named("module"),
-        "--env" if runtime => Named("env"),
-        "--dir" if runtime => Named("dir"),
-        "--no-aot-cache" if runtime => Flag,
+        s if mask == COMPILE && crate::runtime_cli::browser::selector(s).is_some() => {
+            Single("entrypoint")
+        }
         s if runtime && (s.starts_with("-D") || crate::runtime_cli::is_assertion_switch(s)) => Flag,
-        s if action == "serve" && crate::runtime_cli::is_listen_option(s) => Single("listen"),
-        "--handler" if action == "serve" => Single("handler"),
-        "--max-locales" if action == "serve" => Single("max-locales"),
-        "--context-path" if action == "serve" => Single("context-path"),
-        "--realm" if action == "serve" => Single("realm"),
-        "--https-redirect-origin" if action == "serve" => Single("https-redirect-origin"),
-        "--tls-cert" if action == "serve" => Single("tls-cert"),
-        "--tls-key" if action == "serve" => Single("tls-key"),
+        s if mask == SERVE && crate::runtime_cli::is_listen_option(s) => Single("listen"),
         _ => return None,
     })
 }
@@ -301,5 +389,39 @@ mod tests {
             defaults("serve", tokens.map(String::from).into(), &overrides).unwrap(),
             ["--dir", "b::/other", "--module", "second=keep.wasm", "-ea"]
         );
+    }
+
+    #[test]
+    fn all_declared_options_appear_in_help_and_resolve_for_permitted_actions() {
+        let main_help = usage();
+        let rt_help = runtime_help();
+        for spec in OPTIONS {
+            assert!(
+                main_help.contains(spec.name),
+                "main usage omits {}",
+                spec.name
+            );
+            if (spec.actions & RUNTIME) != 0 {
+                assert!(
+                    rt_help.contains(spec.name),
+                    "runtime help omits {}",
+                    spec.name
+                );
+            }
+            for (action, bit) in [
+                ("compile", COMPILE),
+                ("native", NATIVE),
+                ("inspect", INSPECT),
+                ("run", RUN),
+                ("serve", SERVE),
+            ] {
+                assert_eq!(
+                    kind(action, spec.name).is_some(),
+                    (spec.actions & bit) != 0,
+                    "mismatch for {action} {}",
+                    spec.name
+                );
+            }
+        }
     }
 }

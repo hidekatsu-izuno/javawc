@@ -9,9 +9,9 @@ mod lookup;
 mod matching;
 mod target;
 use super::*;
-use crate::wasm::bytecode::{link::NULL_REF, servlet::deployment::injection};
+use crate::wasm::bytecode::servlet::deployment::injection;
 
-const NIL: W<'static> = W::RefNull(NULL_REF);
+use crate::wasm::bytecode::NIL;
 
 fn new_queue(array: u32, c: &mut Vec<W<'static>>) {
     // A non-null tail on an empty queue prevents the factory from attaching

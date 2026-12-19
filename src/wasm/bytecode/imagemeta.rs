@@ -10,7 +10,7 @@ use super::{
     documents::{self, cast, field, nonnull, virtual_call},
     exceptions::{self, Builtin, PAYLOAD},
     instant::static_call,
-    link::{Linker, NULL_REF},
+    link::Linker,
 };
 use crate::java::classfile::{ABSTRACT, FINAL, INTERFACE, MethodRef, PROTECTED, PUBLIC};
 use Builtin::ImageMeta as B;
@@ -21,7 +21,6 @@ use std::io::{Read, Seek};
 use wasm_encoder::{BlockType, HeapType, Instruction as W, ValType};
 const I: ValType = ValType::I32;
 const R: ValType = PAYLOAD;
-const NIL: W<'static> = W::RefNull(NULL_REF);
 const E: BlockType = BlockType::Empty;
 const BR: BlockType = BlockType::Result(R);
 const LIST: Builtin = Builtin::Collections(Coll::ArrayList);
@@ -32,7 +31,7 @@ const GET: &str = "(I)Ljava/lang/Object;";
 const ADD: &str = "(Ljava/lang/Object;)Z";
 const BAD: Builtin = Builtin::IllegalArgumentException;
 const STD: &str = "javax_imageio_1.0";
-type Code = Vec<W<'static>>;
+use crate::wasm::bytecode::{Code, NIL};
 #[derive(Clone, Copy, Eq, PartialEq)]
 pub(super) enum Class {
     Metadata,

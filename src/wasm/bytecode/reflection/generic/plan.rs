@@ -32,7 +32,7 @@ use super::super::{Kind, Layout, Member, Registry, Type as Erased, linked_method
 use super::{Annotated, CLASS_ARRAY, Query, TYPE_ARRAY, VARIABLE_ARRAY, types::Class as Generic};
 use metadata::Metadata;
 
-type Code = Vec<W<'static>>;
+use crate::wasm::bytecode::Code;
 type Linked<T> = std::result::Result<T, Failure>;
 
 // Large, single-function metadata tables make the native compiler run

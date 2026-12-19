@@ -17,6 +17,9 @@ pub(in super::super) fn use_bean(
     max: &mut u16,
     sink: Sink,
 ) -> Result<()> {
+    h.properties
+        .declarations
+        .insert(id.into(), (scope, class.unwrap_or(ty).into()));
     let key = Box::new(Value::Literal(id.into()));
     let lookup = match scope {
         Scope::Page => Value::PageAttribute(key),
@@ -128,14 +131,7 @@ pub(in super::super) fn emit_parameters(
     h: &mut Helpers<'_>,
 ) -> Result<()> {
     for (owner, name) in std::mem::take(&mut h.properties.bindings) {
-        let mut hierarchy = vec![owner.as_str()];
-        while let Some(parent) = beans.parents.get(*hierarchy.last().unwrap()) {
-            anyhow::ensure!(
-                !hierarchy.contains(&parent.as_str()),
-                "cyclic JSP bean hierarchy"
-            );
-            hierarchy.push(parent);
-        }
+        let hierarchy = beans.hierarchy(&owner)?;
         let mut code = Code::default();
         let enumeration = "java/util/Enumeration";
         let mut locals = [OBJECT, REQ, enumeration]

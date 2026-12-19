@@ -1,27 +1,25 @@
 //! Archive imports for immutable date-time patterns and locale names.
 
+use crate::runtime_cli::MutexExt;
 use std::{
     collections::HashMap,
     sync::{Arc, Mutex, OnceLock},
 };
 
 use javawc::wasm::archive_runtime::zoned_date_time::pattern::{self, Pattern};
-use wasmtime::{ExternRef, Rooted, StructRef, error::Context};
+use wasmtime::{ExternRef, error::Context};
 
 use super::*;
 use crate::runtime_cli::archive::locale;
 use javawc::wasm::archive_runtime::chrono::{ABSENT, Field};
 
-type Handle = Rooted<ExternRef>;
+use crate::runtime_cli::archive::Handle;
 type TextEntries = Mutex<Vec<pattern::LookupEntry>>;
 
 fn entries<'a, T>(caller: &'a Caller<'_, T>, handle: &Handle) -> Result<&'a TextEntries> {
-    handle
-        .data(caller)?
-        .and_then(|value| value.downcast_ref())
-        .context("invalid date-time text lookup")
+    crate::runtime_cli::archive::host_ref(caller, &handle, "invalid date-time text lookup")
 }
-type Object = Rooted<StructRef>;
+use crate::runtime_cli::archive::Object;
 
 #[derive(Clone)]
 enum Compiled {
@@ -153,7 +151,7 @@ pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
         MODULE,
         Import::ZonedBuilderOptional.name(),
         |caller: Caller<'_, T>, handle: Handle, start: i32| -> Result<i32> {
-            let mut pattern = builder(&caller, &handle)?.lock().unwrap();
+            let mut pattern = builder(&caller, &handle)?.lock_unpoisoned();
             if start != 0 {
                 pattern.optional_start();
                 Ok(1)
@@ -167,8 +165,7 @@ pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
         Import::ZonedBuilderCase.name(),
         |caller: Caller<'_, T>, handle: Handle, insensitive: i32| -> Result<()> {
             builder(&caller, &handle)?
-                .lock()
-                .unwrap()
+                .lock_unpoisoned()
                 .case_insensitive(insensitive != 0);
             Ok(())
         },
@@ -179,7 +176,7 @@ pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
         |mut caller: Caller<'_, T>, handle: Handle, text: GuestArray, pattern: i32| {
             let input = units(&mut caller, &text)?;
             let result = {
-                let mut builder = builder(&caller, &handle)?.lock().unwrap();
+                let mut builder = builder(&caller, &handle)?.lock_unpoisoned();
                 if pattern != 0 {
                     // Older modules pass 1 for a pattern instead of the release.
                     builder.append_for(&input, if pattern == 1 { 25 } else { pattern })
@@ -207,8 +204,7 @@ pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
                 .map(|handle| get(&caller, handle))
                 .transpose()?;
             builder(&caller, &handle)?
-                .lock()
-                .unwrap()
+                .lock_unpoisoned()
                 .append_formatter(child.map(|child| &*child.pattern), style);
             Ok(())
         },
@@ -230,8 +226,7 @@ pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
             let key = (missing == 0).then_some(key);
             let label = text.map(|v| units(&mut caller, &v)).transpose()?;
             entries(&caller, &handle)?
-                .lock()
-                .unwrap()
+                .lock_unpoisoned()
                 .push((key, label));
             Ok(())
         },
@@ -240,8 +235,8 @@ pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
         MODULE,
         Import::ZonedBuilderLookup.name(),
         |caller: Caller<'_, T>, handle: Handle, field: i32, lookup: Handle| -> Result<i32> {
-            let values = std::mem::take(&mut *entries(&caller, &lookup)?.lock().unwrap());
-            let mut builder = builder(&caller, &handle)?.lock().unwrap();
+            let values = std::mem::take(&mut *entries(&caller, &lookup)?.lock_unpoisoned());
+            let mut builder = builder(&caller, &handle)?.lock_unpoisoned();
             let selector = selector(&builder, field)?;
             let success = builder.append_lookup(selector, values);
             Ok(i32::from(success))
@@ -259,7 +254,7 @@ pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
          release: i32,
          template: GuestArray| {
             let result = {
-                let mut builder = builder(&caller, &handle)?.lock().unwrap();
+                let mut builder = builder(&caller, &handle)?.lock_unpoisoned();
                 let field = selector(&builder, field)?;
                 match operation {
                     0 => builder.append_value(field, None),
@@ -302,7 +297,7 @@ pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
          high: i64,
          template: GuestArray| {
             let result = {
-                let mut builder = builder(&caller, &handle)?.lock().unwrap();
+                let mut builder = builder(&caller, &handle)?.lock_unpoisoned();
                 let selector = builder.next_custom();
                 builder.append_fraction_range(selector, min, max, point != 0, (low, high))
             };
@@ -336,8 +331,7 @@ pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
                 )?));
             }
             builder(&caller, &handle)?
-                .lock()
-                .unwrap()
+                .lock_unpoisoned()
                 .append_instant(if explicit == 0 { -2 } else { precision });
             Ok(None)
         },
@@ -359,8 +353,7 @@ pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
         Import::ZonedBuilderOffset.name(),
         |caller: Caller<'_, T>, handle: Handle| -> Result<()> {
             builder(&caller, &handle)?
-                .lock()
-                .unwrap()
+                .lock_unpoisoned()
                 .append_offset_id();
             Ok(())
         },
@@ -370,7 +363,7 @@ pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
         Import::ZonedBuilderFinish.name(),
         |mut caller: Caller<'_, T>, handle: Handle, locale: Object, release: i32| {
             let pattern = {
-                let mut active = builder(&caller, &handle)?.lock().unwrap();
+                let mut active = builder(&caller, &handle)?.lock_unpoisoned();
                 active.close_optionals();
                 active.clone()
             };
@@ -419,7 +412,7 @@ pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
         move |mut caller: Caller<'_, T>, a: i64, b: i64, c: i64, locale: Object, release: i32| {
             let key = [a, b, c];
             let layout = {
-                let mut cache = layouts.lock().unwrap();
+                let mut cache = layouts.lock_unpoisoned();
                 if let Some(layout) = cache.get(&key) {
                     layout.clone()
                 } else {
@@ -713,10 +706,7 @@ fn selector(pattern: &Pattern, index: i32) -> Result<pattern::Selector> {
 }
 
 fn parsed<'a, T>(caller: &'a Caller<'_, T>, value: &Handle) -> Result<&'a pattern::Resolved> {
-    value
-        .data(caller)?
-        .and_then(|data| data.downcast_ref::<pattern::Resolved>())
-        .context("invalid date-time parse result")
+    crate::runtime_cli::archive::host_ref::<pattern::Resolved, _>(caller, &value, "invalid date-time parse result")
 }
 
 fn parsed_field<T>(
@@ -734,17 +724,11 @@ fn parsed_field<T>(
 }
 
 fn builder<'a, T>(caller: &'a Caller<'_, T>, handle: &Handle) -> Result<&'a Mutex<Pattern>> {
-    handle
-        .data(caller)?
-        .and_then(|value| value.downcast_ref())
-        .context("invalid date-time formatter builder")
+    crate::runtime_cli::archive::host_ref(caller, &handle, "invalid date-time formatter builder")
 }
 
 fn get<'a, T>(caller: &'a Caller<'_, T>, handle: &Handle) -> Result<&'a Program> {
-    handle
-        .data(caller)?
-        .and_then(|value| value.downcast_ref())
-        .context("invalid date-time formatter pattern")
+    crate::runtime_cli::archive::host_ref(caller, &handle, "invalid date-time formatter pattern")
 }
 
 fn text<T>(caller: &mut Caller<'_, T>, array: Option<GuestArray>) -> Result<Option<String>> {
@@ -798,16 +782,13 @@ fn step_fields<T>(
     present: i32,
     number: i64,
 ) -> Result<(Option<GuestArray>, Option<GuestArray>, i32, i32)> {
-    let state = state
-        .data(&caller)?
-        .and_then(|v| v.downcast_ref::<FieldRender>())
-        .context("invalid field render cursor")?;
+    let state = crate::runtime_cli::archive::host_ref::<FieldRender, _>(&caller, &state, "invalid field render cursor")?;
     let program = get(&caller, &program)?;
     let step = if let Some(message) = &state.error {
         pattern::RenderStep::Error(message.clone(), false)
     } else {
         program.pattern.advance(
-            &mut state.cursor.lock().unwrap(),
+            &mut state.cursor.lock_unpoisoned(),
             state.value,
             state.available | (present.max(0) & pattern::TEXT_CALENDAR),
             &state.remaining,
@@ -1028,13 +1009,9 @@ fn resume_parse<T>(
     handle: Handle,
     labels: i32,
 ) -> Result<TemporalResult> {
-    let slot = handle
-        .data(&caller)?
-        .and_then(|v| v.downcast_ref::<Mutex<Option<pattern::ProviderParse>>>())
-        .context("invalid date-time parse cursor")?;
+    let slot = crate::runtime_cli::archive::host_ref::<Mutex<Option<pattern::ProviderParse>>, _>(&caller, &handle, "invalid date-time parse cursor")?;
     let mut state = slot
-        .lock()
-        .unwrap()
+        .lock_unpoisoned()
         .take()
         .context("completed date-time parse cursor")?;
     let program = get(&caller, &format)?;
@@ -1045,7 +1022,7 @@ fn resume_parse<T>(
         Some(labels),
     ) {
         Ok(None) => {
-            *slot.lock().unwrap() = Some(state);
+            *slot.lock_unpoisoned() = Some(state);
             Ok((Some(handle), None, pattern::REQUEST_LABELS, None, None))
         }
         done => finish_parse(caller, input, state.text(), done.map(Option::unwrap)),

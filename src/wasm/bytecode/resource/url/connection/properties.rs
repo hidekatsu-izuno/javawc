@@ -3,7 +3,7 @@ use super::*;
 use crate::wasm::bytecode::instant::static_call;
 use collections::Class as C;
 
-type Code = Vec<W<'static>>;
+use crate::wasm::bytecode::Code;
 const OBJECTS: &str = "[Ljava/lang/Object;";
 const EQUALS: &str = "(Ljava/lang/String;)Z";
 

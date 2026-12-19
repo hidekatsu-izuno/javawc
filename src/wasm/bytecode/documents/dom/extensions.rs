@@ -8,7 +8,7 @@ mod load_save;
 pub(in crate::wasm::bytecode::documents) use load_save::filter_event;
 pub(super) mod range;
 mod registry;
-type Code = Vec<W<'static>>;
+use crate::wasm::bytecode::Code;
 
 #[derive(Clone, Copy)]
 pub(in crate::wasm::bytecode::documents) enum Direction {

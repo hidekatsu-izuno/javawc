@@ -1,5 +1,6 @@
 //! Dedicated HTTP/1.1 WebSocket opening handshake and upgraded-stream ownership.
 
+use crate::runtime_cli::MutexExt;
 pub(in crate::runtime_cli::archive) mod frames;
 pub(in crate::runtime_cli) mod wire;
 
@@ -30,7 +31,7 @@ use tokio::{
     time,
 };
 use tokio_openssl::SslStream;
-use wasmtime::{Caller, ExternRef, Linker, Result, Rooted, StructRef, error::Context};
+use wasmtime::{Caller, ExternRef, Linker, Result, Rooted, StructRef};
 use wasmtime_wasi::runtime::{self, AbortOnDropJoinHandle};
 use wasmtime_wasi_http::Error;
 
@@ -56,7 +57,7 @@ const KEY: &str = "sec-websocket-key";
 const PROTOCOL: &str = "sec-websocket-protocol";
 const VERSION_HEADER: &str = "sec-websocket-version";
 
-type Handle = Rooted<ExternRef>;
+use crate::runtime_cli::archive::Handle;
 type Poll = (
     i32,
     i32,
@@ -152,7 +153,7 @@ impl Task {
     }
 
     fn take(&self) -> Option<OpeningJob> {
-        self.job.lock().expect("WebSocket opening task").take()
+        self.job.lock_unpoisoned().take()
     }
 }
 
@@ -452,10 +453,7 @@ fn finish_start<T>(
 }
 
 fn object<'a, V: 'static, T>(caller: &'a Caller<'_, T>, handle: &Handle) -> Result<&'a V> {
-    handle
-        .data(caller)?
-        .and_then(|value| value.downcast_ref::<V>())
-        .context("invalid WebSocket state")
+    crate::runtime_cli::archive::host_ref::<V, _>(caller, &handle, "invalid WebSocket state")
 }
 
 type PollSecurity<'a> = (&'a Rooted<StructRef>, &'a Rooted<StructRef>);

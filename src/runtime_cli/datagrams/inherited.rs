@@ -1,5 +1,6 @@
 //! Capabilities for sockets the command launcher passed as standard input.
 
+use crate::runtime_cli::MutexExt;
 #[cfg(unix)]
 mod unix;
 #[cfg(target_os = "linux")]
@@ -43,7 +44,7 @@ impl NativeSockets {
             let Descriptor::Socket(socket) = entry else {
                 return None;
             };
-            let name = socket.unix_name.lock().unwrap();
+            let name = socket.unix_name.lock_unpoisoned();
             name.as_ref()
                 .filter(|name| name.host_path == host_path)
                 .map(|name| name.guest_path.clone())

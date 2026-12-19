@@ -3,6 +3,7 @@
 package javawc.browser;
 
 import java.awt.Graphics;
+import java.text.BreakIterator;
 import java.awt.image.BufferedImage;
 import java.io.ByteArrayOutputStream;
 import javax.imageio.ImageIO;
@@ -140,6 +141,15 @@ public final class View {
             if (index <= 0 || index > count) continue;
             Component node = nodes[index];
             if (node.acceptsInput()) {
+                if (event[1] == 14 || event[1] == 15) {
+                    if (node instanceof TextComponent) {
+                        if (event[1] == 14) popup = null;
+                        ((TextComponent)node).edit(event[1] - 13, new String(event, 5, length - 5),
+                            event[2], event[3], event[4] != 0);
+                        EventQueue.drain();
+                    }
+                    continue;
+                }
                 String value = new String(event, 2, length - 2);
                 if (event[1] == 1 || event[1] == 3 || event[1] == 7 || event[1] == 9) popup = null;
                 if (event[1] == 6) node.input(value);
@@ -171,6 +181,109 @@ public final class View {
     static void checkDisplay() {
         if (java.awt.GraphicsEnvironment.isHeadless()) throw new java.awt.HeadlessException();
     }
+    public static class Cursor implements java.io.Serializable {
+        private static Cursor[] predefined = new Cursor[14];
+        private static String[] names = {"Default", "Crosshair", "Text", "Wait", "Southwest Resize",
+            "Southeast Resize", "Northwest Resize", "Northeast Resize", "North Resize", "South Resize",
+            "West Resize", "East Resize", "Hand", "Move"};
+        private int type;
+        protected String name;
+        public Cursor(int type) {
+            if (type < 0 || type >= names.length) throw new IllegalArgumentException();
+            this.type = type;
+            name = names[type] + " Cursor";
+        }
+        protected Cursor(String name) { this.name = name; type = -1; }
+        public static Cursor getPredefinedCursor(int type) {
+            if (type < 0 || type >= predefined.length) throw new IllegalArgumentException();
+            if (predefined[type] == null) predefined[type] = new Cursor(type);
+            return predefined[type];
+        }
+        public static Cursor getDefaultCursor() { return getPredefinedCursor(0); }
+        public int getType() { return type; }
+        public String getName() { return name; }
+        public String toString() { return "java.awt.Cursor[" + name + "]"; }
+    }
+    private static String field(String value) {
+        if (value == null) return "";
+        return value.replace('\t', ' ').replace('\r', ' ').replace('\n', ' ');
+    }
+    private static String fontFields(java.awt.Font font) {
+        if (font == null) return "0\t0\t";
+        float size = font.getSize2D();
+        if (Float.isNaN(size) || Float.isInfinite(size) || size < 0) size = 0;
+        if (size > 4096) size = 4096;
+        return font.getStyle() + "\t" + size + "\t" + field(font.getName());
+    }
+    public static class FontMetrics implements java.io.Serializable {
+        private int ascent = -1, descent;
+        private int[] widths;
+        private String previous;
+        private int advance;
+        protected java.awt.Font font;
+        protected FontMetrics(java.awt.Font f) { font = f; }
+        public java.awt.Font getFont() { return font; }
+        private char[] query(String mode, String text, int size) {
+            char[] result = new char[size * 2];
+            String message = "metrics\t" + mode + "\t" + fontFields(font) + "\t" + text;
+            if (exchange(message.toCharArray(), null, result) != result.length)
+                throw new IllegalStateException("browser font measurement unavailable");
+            return result;
+        }
+        private void vertical() { if (ascent < 0) stringWidth("Mg"); }
+        public int getAscent() { vertical(); return ascent; }
+        public int getDescent() { vertical(); return descent; }
+        public int getLeading() { return 0; }
+        public int getHeight() { return getAscent() + getDescent() + getLeading(); }
+        public int getMaxAscent() { return getAscent(); }
+        public int getMaxDescent() { return getDescent(); }
+        public int getMaxDecent() { return getMaxDescent(); }
+        public int getMaxAdvance() { return -1; }
+        public int stringWidth(String text) {
+            if (text == null) throw new NullPointerException();
+            if (text.length() == 0) return 0;
+            if (text.equals(previous)) return advance;
+            char[] result = query("text", text, 3);
+            advance = readInt(result, 0);
+            ascent = readInt(result, 2);
+            descent = readInt(result, 4);
+            previous = text;
+            return advance;
+        }
+        public int charsWidth(char[] data, int offset, int length) {
+            return stringWidth(new String(data, offset, length));
+        }
+        public int bytesWidth(byte[] data, int offset, int length) {
+            if (offset < 0 || length < 0 || offset > data.length - length) throw new IndexOutOfBoundsException();
+            char[] text = new char[length];
+            for (int i = 0; i < length; i++) text[i] = (char)(data[offset + i] & 255);
+            return stringWidth(new String(text));
+        }
+        private void loadWidths() {
+            if (widths != null) return;
+            char[] result = query("widths", "", 256);
+            widths = new int[256];
+            for (int i = 0; i < 256; i++) widths[i] = readInt(result, 2 * i);
+        }
+        public int[] getWidths() {
+            loadWidths();
+            int[] copy = new int[256];
+            System.arraycopy(widths, 0, copy, 0, 256);
+            return copy;
+        }
+        public int charWidth(char c) { return charWidth((int)c); }
+        public int charWidth(int code) {
+            if (code < 0 || code > 1114111) code = 65533;
+            if (code < 256) {
+                loadWidths();
+                return widths[code];
+            }
+            if (code < 65536) return stringWidth(String.valueOf((char)code));
+            int n = code - 65536;
+            return stringWidth(String.valueOf((char)(55296 + (n >> 10))) + (char)(56320 + (n & 1023)));
+        }
+    }
+
     public static abstract class Dimension2D implements Cloneable {
         public abstract double getWidth();
         public abstract double getHeight();
@@ -253,6 +366,37 @@ public final class View {
         public int getButton() { return button; }
         public boolean isPopupTrigger() { return popup; }
         public void translatePoint(int dx, int dy) { x += dx; y += dy; }
+    }
+    public static class MouseWheelEvent extends MouseEvent {
+        public static final int WHEEL_UNIT_SCROLL = 0;
+        public static final int WHEEL_BLOCK_SCROLL = 1;
+        private int scrollType, scrollAmount, wheelRotation;
+        private double preciseWheelRotation;
+        public MouseWheelEvent(Component c, int id, long time, int mods, int x, int y, int clicks,
+                boolean popup, int scrollType, int scrollAmount, int wheelRotation) {
+            this(c, id, time, mods, x, y, 0, 0, clicks, popup, scrollType, scrollAmount, wheelRotation, wheelRotation);
+        }
+        public MouseWheelEvent(Component c, int id, long time, int mods, int x, int y, int xAbs, int yAbs,
+                int clicks, boolean popup, int scrollType, int scrollAmount, int wheelRotation) {
+            this(c, id, time, mods, x, y, xAbs, yAbs, clicks, popup, scrollType, scrollAmount, wheelRotation, wheelRotation);
+        }
+        public MouseWheelEvent(Component c, int id, long time, int mods, int x, int y, int xAbs, int yAbs,
+                int clicks, boolean popup, int scrollType, int scrollAmount, int wheelRotation,
+                double preciseWheelRotation) {
+            super(c, id, time, mods, x, y, clicks, popup, 0);
+            this.scrollType = scrollType;
+            this.scrollAmount = scrollAmount;
+            this.wheelRotation = wheelRotation;
+            this.preciseWheelRotation = preciseWheelRotation;
+        }
+        public int getScrollType() { return scrollType; }
+        public int getScrollAmount() { return scrollAmount; }
+        public int getWheelRotation() { return wheelRotation; }
+        public double getPreciseWheelRotation() { return preciseWheelRotation; }
+        public int getUnitsToScroll() { return scrollType == WHEEL_UNIT_SCROLL ? scrollAmount * wheelRotation : 0; }
+    }
+    public interface MouseWheelListener extends java.util.EventListener {
+        void mouseWheelMoved(MouseWheelEvent e);
     }
     public static class KeyEvent extends InputEvent {
         private int code;
@@ -527,7 +671,8 @@ public final class View {
                 + (trackFocus || focusListeners.size() > 0 ? 8 : 0)
                 + (popupCount > 0 ? 16 : 0)
                 + (isFocusable() ? 0 : 32)
-                + (nativeControl() || explicitFocus ? 64 : 0) + traversalMask();
+                + (nativeControl() || explicitFocus ? 64 : 0) + traversalMask()
+                + (wheelListeners != null && wheelListeners.size() > 0 ? 512 : 0);
         }
         // Fixed-width UTF-16 fields carry event ID, modifiers and input data.
         void input(String data) {
@@ -547,7 +692,26 @@ public final class View {
             } else if (id >= 500 && id <= 506 && data.length() == 6) {
                 dispatchEvent(new MouseEvent(this, id, System.currentTimeMillis(), data.charAt(1),
                     data.charAt(2) - 16384, data.charAt(3) - 16384, data.charAt(4), id == 502 && data.charAt(5) == 3, data.charAt(5)));
+            } else if (id == 507 && data.length() == 7) {
+                dispatchEvent(new MouseWheelEvent(this, id, System.currentTimeMillis(), data.charAt(1),
+                    data.charAt(2) - 16384, data.charAt(3) - 16384, 0, false,
+                    data.charAt(4), data.charAt(5), data.charAt(6) - 16384));
             }
+        }
+        private java.util.ArrayList<MouseWheelListener> wheelListeners;
+        public void addMouseWheelListener(MouseWheelListener l) {
+            if (l == null) return;
+            if (wheelListeners == null) wheelListeners = new java.util.ArrayList<MouseWheelListener>();
+            wheelListeners.add(l);
+        }
+        public void removeMouseWheelListener(MouseWheelListener l) {
+            if (wheelListeners != null && l != null) wheelListeners.remove(l);
+        }
+        public MouseWheelListener[] getMouseWheelListeners() {
+            int n = wheelListeners == null ? 0 : wheelListeners.size();
+            MouseWheelListener[] result = new MouseWheelListener[n];
+            for (int i = 0; i < n; i++) result[i] = wheelListeners.get(i);
+            return result;
         }
         private java.util.ArrayList<ComponentListener> componentListeners;
         public void addComponentListener(ComponentListener l) {
@@ -602,6 +766,10 @@ public final class View {
                     if (id == 506) l.mouseDragged((MouseEvent)e);
                 }
             }
+            if (id == 507 && e instanceof MouseWheelEvent && wheelListeners != null) {
+                MouseWheelListener[] listeners = getMouseWheelListeners();
+                for (int i = 0; i < listeners.length; i++) listeners[i].mouseWheelMoved((MouseWheelEvent)e);
+            }
             if (e instanceof KeyEvent) {
                 for (int i = 0; i < keyListeners.size(); i++) {
                     KeyListener l = keyListeners.get(i);
@@ -622,7 +790,18 @@ public final class View {
         int id, x, y, width, height, columns;
         // Keep browser measurements out of the next layout's CSS inputs.
         private int requestedX, requestedY, requestedWidth, requestedHeight;
-        boolean positioned, checked, dirty = true;
+        boolean positioned, checked, dirty = true, dirtyFull = true;
+        private int dirtyX, dirtyY, dirtyW, dirtyH, lastW, lastH;
+        private BufferedImage backing;
+        private int[] lastPixels;
+        void resetBacking() {
+            backing = null;
+            lastPixels = null;
+            lastW = 0;
+            lastH = 0;
+            dirty = true;
+            dirtyFull = true;
+        }
         boolean enabled = true, visible = true;
         String kind = "component", text = "", region = "", layout = "flow";
         Container parent;
@@ -693,8 +872,9 @@ public final class View {
             public void removeFocusListener(FocusListener l) { owner.removeFocusListener(l); }
             public java.awt.Rectangle getBounds() { return owner.getBounds(); }
             public void setBounds(java.awt.Rectangle r) { owner.setBounds(r); }
-            public Dimension getSize() { return owner.getSize(); }
-            public void setSize(Dimension size) { owner.setSize(size); }
+            // The browser linker maps java.awt.Dimension to View.Dimension.
+            public java.awt.Dimension getSize() { return (java.awt.Dimension)(Object)owner.getSize(); }
+            public void setSize(java.awt.Dimension size) { owner.setSize((Dimension)(Object)size); }
             public java.awt.Point getLocation() { return owner.getLocation(); }
             public void setLocation(java.awt.Point p) { owner.setLocation(p); }
             public java.awt.Point getLocationOnScreen() {
@@ -708,24 +888,40 @@ public final class View {
                 }
                 return p;
             }
-            private java.awt.Color foreground, background;
-            private java.awt.Font font;
-            private java.awt.Cursor cursor;
-            public java.awt.Color getForeground() { return foreground; }
-            public java.awt.Color getBackground() { return background; }
-            public java.awt.Font getFont() { return font; }
-            public java.awt.Cursor getCursor() { return cursor; }
-            public void setForeground(java.awt.Color value) { foreground = value; }
-            public void setBackground(java.awt.Color value) { background = value; }
-            public void setFont(java.awt.Font value) { font = value; }
-            public void setCursor(java.awt.Cursor value) { cursor = value; }
+            public java.awt.Color getForeground() { return owner.getForeground(); }
+            public java.awt.Color getBackground() { return owner.getBackground(); }
+            public java.awt.Font getFont() { return owner.getFont(); }
+            public void setForeground(java.awt.Color value) { owner.setForeground(value); }
+            public void setBackground(java.awt.Color value) { owner.setBackground(value); }
+            public void setFont(java.awt.Font value) { owner.setFont(value); }
+            public java.awt.Cursor getCursor() { return (java.awt.Cursor)(Object)owner.getCursor(); }
+            public void setCursor(java.awt.Cursor value) { owner.setCursor((Cursor)(Object)value); }
             public java.awt.FontMetrics getFontMetrics(java.awt.Font value) {
-                BufferedImage image = new BufferedImage(1, 1, BufferedImage.TYPE_INT_ARGB);
-                Graphics g = image.createGraphics();
-                java.awt.FontMetrics metrics = g.getFontMetrics(value);
-                g.dispose();
-                return metrics;
+                return (java.awt.FontMetrics)(Object)owner.getFontMetrics(value);
             }
+        }
+        private java.awt.Color foreground, background;
+        private java.awt.Font font;
+        private Cursor cursor;
+        public boolean isForegroundSet() { return foreground != null; }
+        public boolean isBackgroundSet() { return background != null; }
+        public boolean isFontSet() { return font != null; }
+        public boolean isCursorSet() { return cursor != null; }
+        boolean inheritsCursor() { return cursor != null || parent != null && parent.inheritsCursor(); }
+        public java.awt.Color getForeground() { return foreground == null && parent != null ? parent.getForeground() : foreground; }
+        public java.awt.Color getBackground() { return background == null && parent != null ? parent.getBackground() : background; }
+        public java.awt.Font getFont() { return font == null && parent != null ? parent.getFont() : font; }
+        public Cursor getCursor() {
+            if (cursor != null) return cursor;
+            return parent == null ? Cursor.getDefaultCursor() : parent.getCursor();
+        }
+        public void setForeground(java.awt.Color value) { foreground = value; repaint(); }
+        public void setBackground(java.awt.Color value) { background = value; repaint(); }
+        public void setFont(java.awt.Font value) { font = value; repaint(); }
+        public void setCursor(Cursor value) { cursor = value; }
+        public FontMetrics getFontMetrics(java.awt.Font value) {
+            if (value == null) throw new NullPointerException();
+            return new FontMetrics(value);
         }
         public Component() {
             if (count == 65535) throw new IllegalStateException("too many browser components");
@@ -860,7 +1056,31 @@ public final class View {
         public boolean isVisible() { return visible; }
         public void setEnabled(boolean v) { enabled = v; if (!v) releaseFocus(); }
         public boolean isEnabled() { return enabled; }
-        public void repaint() { dirty = true; }
+        public void repaint() { dirty = true; dirtyFull = true; }
+        public void repaint(long tm) { repaint(); }
+        public void repaint(int x, int y, int w, int h) {
+            if (w <= 0 || h <= 0) return;
+            if (!dirty) {
+                dirty = true;
+                dirtyFull = false;
+                dirtyX = x; dirtyY = y; dirtyW = w; dirtyH = h;
+            } else if (!dirtyFull) {
+                int x1 = Math.min(dirtyX, x);
+                int y1 = Math.min(dirtyY, y);
+                int x2 = Math.max(dirtyX + dirtyW, x + w);
+                int y2 = Math.max(dirtyY + dirtyH, y + h);
+                dirtyX = x1; dirtyY = y1; dirtyW = x2 - x1; dirtyH = y2 - y1;
+            }
+        }
+        public void repaint(long tm, int x, int y, int w, int h) { repaint(x, y, w, h); }
+        private void sendCanvas(BufferedImage image, int w, int h, int x, int y, int pw, int ph, boolean patch)
+                throws Exception {
+            BufferedImage target = patch ? image.getSubimage(x, y, pw, ph) : image;
+            if (patch) send("patch\t" + id + "\t" + w + "\t" + h + "\t" + x + "\t" + y);
+            ByteArrayOutputStream out = new ByteArrayOutputStream();
+            ImageIO.write(target, "png", out);
+            exchange(null, out.toByteArray(), null);
+        }
         public void paint(Graphics g) {}
         void handle(int op, String value) {}
         void render() throws Exception {
@@ -869,28 +1089,104 @@ public final class View {
             String msg = kind + "\t" + id + "\t" + (host() == null ? 0 : host().id)
                 + "\t" + requestedX + "\t" + requestedY + "\t" + requestedWidth + "\t" + requestedHeight
                 + "\t" + positioned + "\t" + visible + "\t" + enabled + "\t" + checked
-                + "\t" + layout + "\t" + region.replace('\t', ' ') + "\t" + columns
-                + "\t" + (name == null ? "" : name.replace('\t', ' '))
-                + "\t" + (description == null ? "" : description.replace('\t', ' '))
-                + "\t" + text;
+                + "\t" + field(layout) + "\t" + field(region) + "\t" + columns
+                + "\t" + field(name)
+                + "\t" + field(description)
+                + "\t" + (text == null ? "" : text);
             exchange(msg.toCharArray(), null, null);
+            java.awt.Color fg = getForeground();
+            java.awt.Font face = getFont();
+            if (fg != null || background != null || face != null || cursor != null || parent != null && parent.inheritsCursor()) {
+                send("appearance\t" + id + "\t" + (fg == null ? "" : String.valueOf(fg.getRGB()))
+                    + "\t" + (background == null ? "" : String.valueOf(background.getRGB()))
+                    + "\t" + (inheritsCursor() ? getCursor().getType() : -1) + "\t" + fontFields(face));
+            }
             if (orientation != ComponentOrientation.UNKNOWN)
                 send("direction\t" + id + "\t" + (orientation.isLeftToRight() ? "ltr" : "rtl"));
             int mask = inputMask();
             if (mask != 0) send("input\t" + id + "\t" + mask);
             if (dirty && visible && (this instanceof Canvas || this instanceof Applet || kind.equals("component"))) {
+                boolean full = dirtyFull;
+                int reqX = dirtyX, reqY = dirtyY, reqW = dirtyW, reqH = dirtyH;
                 dirty = false;
+                dirtyFull = false;
+                dirtyW = 0;
+                dirtyH = 0;
                 int w = width > 0 ? width : 320;
                 int h = height > 0 ? height : 200;
                 if (w > 4096 || h > 4096) throw new IllegalArgumentException("canvas exceeds 4096");
-                BufferedImage image = new BufferedImage(w, h, BufferedImage.TYPE_INT_ARGB);
-                Graphics g = image.createGraphics();
-                g.setColor(java.awt.Color.black);
-                paint(g);
-                g.dispose();
-                ByteArrayOutputStream out = new ByteArrayOutputStream();
-                ImageIO.write(image, "png", out);
-                exchange(null, out.toByteArray(), null);
+                boolean partial = !full && backing != null && lastPixels != null && w == lastW && h == lastH;
+                if (partial) {
+                    int x1 = Math.max(0, reqX);
+                    int y1 = Math.max(0, reqY);
+                    int x2 = Math.min(w, reqX + reqW);
+                    int y2 = Math.min(h, reqY + reqH);
+                    if (x2 > x1 && y2 > y1) {
+                        int rw = x2 - x1, rh = y2 - y1;
+                        backing.setRGB(x1, y1, rw, rh, new int[rw * rh], 0, rw);
+                        Graphics g = backing.createGraphics();
+                        g.setClip(x1, y1, rw, rh);
+                        if (face != null) g.setFont(face);
+                        g.setColor(fg == null ? java.awt.Color.black : fg);
+                        paint(g);
+                        g.dispose();
+                        int[] region = backing.getRGB(x1, y1, rw, rh, new int[rw * rh], 0, rw);
+                        int minX = rw, minY = rh, maxX = -1, maxY = -1;
+                        for (int row = 0; row < rh; row++) {
+                            int srcOff = row * rw;
+                            int dstOff = (y1 + row) * w + x1;
+                            for (int col = 0; col < rw; col++) {
+                                int px = region[srcOff + col];
+                                if (px != lastPixels[dstOff + col]) {
+                                    lastPixels[dstOff + col] = px;
+                                    if (col < minX) minX = col;
+                                    if (col > maxX) maxX = col;
+                                    if (row < minY) minY = row;
+                                    if (row > maxY) maxY = row;
+                                }
+                            }
+                        }
+                        if (maxX >= minX) {
+                            int pw = maxX - minX + 1, ph = maxY - minY + 1;
+                            sendCanvas(backing, w, h, x1 + minX, y1 + minY, pw, ph, pw < w || ph < h);
+                        }
+                    }
+                } else {
+                    BufferedImage image = new BufferedImage(w, h, BufferedImage.TYPE_INT_ARGB);
+                    Graphics g = image.createGraphics();
+                    if (face != null) g.setFont(face);
+                    g.setColor(fg == null ? java.awt.Color.black : fg);
+                    paint(g);
+                    g.dispose();
+                    int[] pixels = image.getRGB(0, 0, w, h, new int[w * h], 0, w);
+                    if (lastPixels == null || w != lastW || h != lastH) {
+                        backing = image;
+                        lastPixels = pixels;
+                        lastW = w;
+                        lastH = h;
+                        sendCanvas(image, w, h, 0, 0, w, h, false);
+                    } else {
+                        int minX = w, minY = h, maxX = -1, maxY = -1;
+                        for (int row = 0; row < h; row++) {
+                            int off = row * w;
+                            for (int col = 0; col < w; col++) {
+                                int px = pixels[off + col];
+                                if (px != lastPixels[off + col]) {
+                                    lastPixels[off + col] = px;
+                                    if (col < minX) minX = col;
+                                    if (col > maxX) maxX = col;
+                                    if (row < minY) minY = row;
+                                    if (row > maxY) maxY = row;
+                                }
+                            }
+                        }
+                        backing = image;
+                        if (maxX >= minX) {
+                            int pw = maxX - minX + 1, ph = maxY - minY + 1;
+                            sendCanvas(image, w, h, minX, minY, pw, ph, pw < w || ph < h);
+                        }
+                    }
+                }
             }
         }
     }
@@ -1140,6 +1436,14 @@ public final class View {
         }
     }
     public static class ScrollPane extends Container {
+        public static class AccessibleAWTScrollPane extends AccessibleAWTContainer {
+            public AccessibleAWTScrollPane(ScrollPane pane) { super(pane); }
+            public AccessibleRole getAccessibleRole() { return AccessibleRole.SCROLL_PANE; }
+        }
+        public AccessibleContext getAccessibleContext() {
+            if (accessibleContext == null) accessibleContext = new AccessibleAWTScrollPane(this);
+            return accessibleContext;
+        }
         private ScrollPaneAdjustable horizontal = new ScrollPaneAdjustable(this, 0);
         private ScrollPaneAdjustable vertical = new ScrollPaneAdjustable(this, 1);
         private int policy;
@@ -1394,7 +1698,7 @@ public final class View {
             if (manager instanceof CardLayout) child.setVisible(children.size() == 0);
             if (child.isPreferredSizeSet()) child.setSize(child.getPreferredSize());
             child.parent = this;
-            child.repaint();
+            child.resetBacking();
             if (index == -1) children.add(child); else children.add(index, child);
             if (manager instanceof LayoutManager2) ((LayoutManager2)manager).addLayoutComponent(child, constraints);
             notifyContainer(300, child);
@@ -1466,6 +1770,19 @@ public final class View {
         public void windowDeactivated(WindowEvent e) {}
     }
     public static class Window extends Container {
+        public static class AccessibleAWTWindow extends AccessibleAWTContainer {
+            public AccessibleAWTWindow(Window window) { super(window); }
+            public AccessibleRole getAccessibleRole() { return AccessibleRole.WINDOW; }
+            public AccessibleStateSet getAccessibleStateSet() {
+                AccessibleStateSet states = super.getAccessibleStateSet();
+                if (((Window)owner).getFocusOwner() != null) states.add(AccessibleState.ACTIVE);
+                return states;
+            }
+        }
+        public AccessibleContext getAccessibleContext() {
+            if (accessibleContext == null) accessibleContext = new AccessibleAWTWindow(this);
+            return accessibleContext;
+        }
         private java.util.ArrayList<WindowListener> listeners = new java.util.ArrayList<WindowListener>();
         private boolean opened;
         public void addWindowListener(WindowListener l) { if (l != null) listeners.add(l); }
@@ -1547,12 +1864,71 @@ public final class View {
         void remove(MenuComponent child);
     }
     public static class MenuComponent extends Selectable {
+        public static abstract class AccessibleAWTMenuComponent extends AccessibleContext
+                implements java.io.Serializable, AccessibleComponent, AccessibleSelection {
+            protected MenuComponent owner;
+            protected AccessibleAWTMenuComponent(MenuComponent menu) { owner = menu; }
+            public AccessibleSelection getAccessibleSelection() { return this; }
+            public AccessibleRole getAccessibleRole() { return AccessibleRole.AWT_COMPONENT; }
+            public AccessibleStateSet getAccessibleStateSet() { return new AccessibleStateSet(); }
+            public Accessible getAccessibleParent() {
+                Accessible explicit = super.getAccessibleParent();
+                if (explicit != null) return explicit;
+                return owner.owner instanceof Accessible ? (Accessible)owner.owner : null;
+            }
+            public int getAccessibleIndexInParent() {
+                if (owner.owner instanceof MenuComponent) {
+                    return ((MenuComponent)owner.owner).indexOfEntry(owner);
+                }
+                return -1;
+            }
+            public int getAccessibleChildrenCount() { return 0; }
+            public Accessible getAccessibleChild(int i) { return null; }
+            public java.util.Locale getLocale() { return java.util.Locale.getDefault(); }
+            public AccessibleComponent getAccessibleComponent() { return this; }
+            public java.awt.Color getBackground() { return null; }
+            public void setBackground(java.awt.Color c) {}
+            public java.awt.Color getForeground() { return null; }
+            public void setForeground(java.awt.Color c) {}
+            public java.awt.Cursor getCursor() { return null; }
+            public void setCursor(java.awt.Cursor c) {}
+            public java.awt.Font getFont() { return owner.getFont(); }
+            public void setFont(java.awt.Font f) { owner.setFont(f); }
+            public java.awt.FontMetrics getFontMetrics(java.awt.Font f) { return null; }
+            public boolean isEnabled() { return true; }
+            public void setEnabled(boolean b) {}
+            public boolean isVisible() { return true; }
+            public void setVisible(boolean b) {}
+            public boolean isShowing() { return true; }
+            public boolean contains(java.awt.Point p) { return false; }
+            public java.awt.Point getLocationOnScreen() { return null; }
+            public java.awt.Point getLocation() { return null; }
+            public void setLocation(java.awt.Point p) {}
+            public java.awt.Rectangle getBounds() { return null; }
+            public void setBounds(java.awt.Rectangle r) {}
+            public java.awt.Dimension getSize() { return null; }
+            public void setSize(java.awt.Dimension d) {}
+            public Accessible getAccessibleAt(java.awt.Point p) { return null; }
+            public boolean isFocusTraversable() { return true; }
+            public void requestFocus() {}
+            public void addFocusListener(FocusListener l) {}
+            public void removeFocusListener(FocusListener l) {}
+            public int getAccessibleSelectionCount() { return 0; }
+            public Accessible getAccessibleSelection(int i) { return null; }
+            public boolean isAccessibleChildSelected(int i) { return false; }
+            public void addAccessibleSelection(int i) {}
+            public void removeAccessibleSelection(int i) {}
+            public void clearAccessibleSelection() {}
+            public void selectAllAccessibleSelection() {}
+        }
+        public AccessibleContext getAccessibleContext() { return accessibleContext; }
         Component owner;
         private java.util.ArrayList<MenuComponent> entries = new java.util.ArrayList<MenuComponent>();
         public MenuComponent() { checkDisplay(); }
         Component host() { return owner; }
         int sizeOfMenu() { return entries.size(); }
         MenuComponent entry(int i) { return entries.get(i); }
+        int indexOfEntry(MenuComponent item) { return entries.indexOf(item); }
         void insertEntry(MenuComponent child, int i) {
             if (i < 0) throw new IllegalArgumentException();
             Component p = this;
@@ -1577,6 +1953,14 @@ public final class View {
         }
     }
     public static class MenuBar extends MenuComponent implements MenuContainer {
+        public static class AccessibleAWTMenuBar extends AccessibleAWTMenuComponent {
+            protected AccessibleAWTMenuBar(MenuBar bar) { super(bar); }
+            public AccessibleRole getAccessibleRole() { return AccessibleRole.MENU_BAR; }
+        }
+        public AccessibleContext getAccessibleContext() {
+            if (accessibleContext == null) accessibleContext = new AccessibleAWTMenuBar(this);
+            return accessibleContext;
+        }
         private Menu help;
         public MenuBar() { kind = "menubar"; }
         public Menu add(Menu m) { insertEntry(m, sizeOfMenu()); return m; }
@@ -1605,6 +1989,40 @@ public final class View {
         public int hashCode() { return shift ? ~key : key; }
     }
     public static class MenuItem extends MenuComponent {
+        private static class MenuClick implements Runnable {
+            private MenuItem item;
+            private String command;
+            MenuClick(MenuItem m) { item = m; command = m.getActionCommand(); }
+            public void run() { item.fireAction(command); }
+        }
+        public static class AccessibleAWTMenuItem extends AccessibleAWTMenuComponent
+                implements AccessibleAction, AccessibleValue {
+            protected AccessibleAWTMenuItem(MenuItem item) { super(item); }
+            public String getAccessibleName() {
+                String name = super.getAccessibleName();
+                if (name != null) return name;
+                String label = ((MenuItem)owner).getLabel();
+                return label == null ? super.getAccessibleName() : label;
+            }
+            public AccessibleRole getAccessibleRole() { return AccessibleRole.MENU_ITEM; }
+            public AccessibleAction getAccessibleAction() { return this; }
+            public AccessibleValue getAccessibleValue() { return this; }
+            public int getAccessibleActionCount() { return 1; }
+            public String getAccessibleActionDescription(int i) { return i == 0 ? "click" : null; }
+            public boolean doAccessibleAction(int i) {
+                if (i != 0) return false;
+                EventQueue.invokeLater(new MenuClick((MenuItem)owner));
+                return true;
+            }
+            public Number getCurrentAccessibleValue() { return Integer.valueOf(0); }
+            public boolean setCurrentAccessibleValue(Number value) { return false; }
+            public Number getMinimumAccessibleValue() { return Integer.valueOf(0); }
+            public Number getMaximumAccessibleValue() { return Integer.valueOf(0); }
+        }
+        public AccessibleContext getAccessibleContext() {
+            if (accessibleContext == null) accessibleContext = new AccessibleAWTMenuItem(this);
+            return accessibleContext;
+        }
         private MenuShortcut shortcut;
         public MenuItem(String label, MenuShortcut shortcut) { this(label); this.shortcut = shortcut; }
         public MenuShortcut getShortcut() { return shortcut; }
@@ -1621,6 +2039,14 @@ public final class View {
         public void setLabel(String s) { text = s; }
     }
     public static class Menu extends MenuItem implements MenuContainer {
+        public static class AccessibleAWTMenu extends AccessibleAWTMenuItem {
+            protected AccessibleAWTMenu(Menu menu) { super(menu); }
+            public AccessibleRole getAccessibleRole() { return AccessibleRole.MENU; }
+        }
+        public AccessibleContext getAccessibleContext() {
+            if (accessibleContext == null) accessibleContext = new AccessibleAWTMenu(this);
+            return accessibleContext;
+        }
         public Menu() { this(""); }
         public Menu(String label) { super(label); kind = "menu"; }
         public MenuItem add(MenuItem item) { insertEntry(item, sizeOfMenu()); return item; }
@@ -1634,6 +2060,14 @@ public final class View {
         public void removeAll() { while (sizeOfMenu() > 0) remove(sizeOfMenu() - 1); }
     }
     public static class PopupMenu extends Menu {
+        public static class AccessibleAWTPopupMenu extends AccessibleAWTMenu {
+            protected AccessibleAWTPopupMenu(PopupMenu menu) { super(menu); }
+            public AccessibleRole getAccessibleRole() { return AccessibleRole.POPUP_MENU; }
+        }
+        public AccessibleContext getAccessibleContext() {
+            if (accessibleContext == null) accessibleContext = new AccessibleAWTPopupMenu(this);
+            return accessibleContext;
+        }
         Component origin;
         public PopupMenu() { this(""); }
         public PopupMenu(String label) { super(label); kind = "popup"; }
@@ -1650,6 +2084,24 @@ public final class View {
         Component host() { return origin == null ? owner : origin; }
     }
     public static class CheckboxMenuItem extends MenuItem {
+        public static class AccessibleAWTCheckboxMenuItem extends AccessibleAWTMenuItem
+                implements AccessibleAction, AccessibleValue {
+            protected AccessibleAWTCheckboxMenuItem(CheckboxMenuItem item) { super(item); }
+            public AccessibleAction getAccessibleAction() { return this; }
+            public AccessibleValue getAccessibleValue() { return this; }
+            public int getAccessibleActionCount() { return 0; }
+            public String getAccessibleActionDescription(int i) { return null; }
+            public boolean doAccessibleAction(int i) { return false; }
+            public Number getCurrentAccessibleValue() { return null; }
+            public boolean setCurrentAccessibleValue(Number value) { return false; }
+            public Number getMinimumAccessibleValue() { return null; }
+            public Number getMaximumAccessibleValue() { return null; }
+            public AccessibleRole getAccessibleRole() { return AccessibleRole.CHECK_BOX; }
+        }
+        public AccessibleContext getAccessibleContext() {
+            if (accessibleContext == null) accessibleContext = new AccessibleAWTCheckboxMenuItem(this);
+            return accessibleContext;
+        }
         public CheckboxMenuItem() { this("", false); }
         public CheckboxMenuItem(String label) { this(label, false); }
         public CheckboxMenuItem(String label, boolean v) { super(label); kind = "menucheck"; checked = v; }
@@ -1667,7 +2119,25 @@ public final class View {
         }
     }
     public static class Dialog extends Window {
+        public static class AccessibleAWTDialog extends AccessibleAWTWindow {
+            protected AccessibleAWTDialog(Dialog dialog) { super(dialog); }
+            public AccessibleRole getAccessibleRole() { return AccessibleRole.DIALOG; }
+            public AccessibleStateSet getAccessibleStateSet() {
+                AccessibleStateSet states = super.getAccessibleStateSet();
+                Dialog dialog = (Dialog)owner;
+                if (dialog.isModal()) states.add(AccessibleState.MODAL);
+                if (dialog.isResizable()) states.add(AccessibleState.RESIZABLE);
+                return states;
+            }
+        }
+        public AccessibleContext getAccessibleContext() {
+            if (accessibleContext == null) accessibleContext = new AccessibleAWTDialog(this);
+            return accessibleContext;
+        }
         boolean modal;
+        private boolean resizable = true;
+        public boolean isResizable() { return resizable; }
+        public void setResizable(boolean value) { resizable = value; }
         public Dialog(Frame owner) { this(owner, "", false); }
         public Dialog(Frame owner, boolean modal) { this(owner, "", modal); }
         public Dialog(Frame owner, String title) { this(owner, title, false); }
@@ -1709,6 +2179,22 @@ public final class View {
         }
     }
     public static class Frame extends Window implements MenuContainer {
+        public static class AccessibleAWTFrame extends AccessibleAWTWindow {
+            protected AccessibleAWTFrame(Frame frame) { super(frame); }
+            public AccessibleRole getAccessibleRole() { return AccessibleRole.FRAME; }
+            public AccessibleStateSet getAccessibleStateSet() {
+                AccessibleStateSet states = super.getAccessibleStateSet();
+                if (((Frame)owner).isResizable()) states.add(AccessibleState.RESIZABLE);
+                return states;
+            }
+        }
+        public AccessibleContext getAccessibleContext() {
+            if (accessibleContext == null) accessibleContext = new AccessibleAWTFrame(this);
+            return accessibleContext;
+        }
+        private boolean resizable = true;
+        public boolean isResizable() { return resizable; }
+        public void setResizable(boolean value) { resizable = value; }
         private MenuBar bar;
         public MenuBar getMenuBar() { return bar; }
         public void setMenuBar(MenuBar menu) {
@@ -1748,6 +2234,14 @@ public final class View {
         public String getTitle() { return text; }
     }
     public static class Canvas extends Component {
+        public static class AccessibleAWTCanvas extends AccessibleAWTComponent {
+            protected AccessibleAWTCanvas(Canvas canvas) { super(canvas); }
+            public AccessibleRole getAccessibleRole() { return AccessibleRole.CANVAS; }
+        }
+        public AccessibleContext getAccessibleContext() {
+            if (accessibleContext == null) accessibleContext = new AccessibleAWTCanvas(this);
+            return accessibleContext;
+        }
         public Canvas() { kind = "canvas"; }
     }
     public static class Applet extends Panel {
@@ -1771,9 +2265,23 @@ public final class View {
         public void start() {}
         public void stop() {}
         public void destroy() {}
-        public void showStatus(String s) { exchange(("status\t" + s).toCharArray(), null, null); }
+        public void showStatus(String s) {
+            exchange(("status\t" + (s == null ? "" : s)).toCharArray(), null, null);
+        }
     }
     public static class Label extends Component {
+        public static class AccessibleAWTLabel extends AccessibleAWTComponent {
+            public AccessibleAWTLabel(Label label) { super(label); }
+            public String getAccessibleName() {
+                String name = super.getAccessibleName();
+                return name == null ? ((Label)owner).getText() : name;
+            }
+            public AccessibleRole getAccessibleRole() { return AccessibleRole.LABEL; }
+        }
+        public AccessibleContext getAccessibleContext() {
+            if (accessibleContext == null) accessibleContext = new AccessibleAWTLabel(this);
+            return accessibleContext;
+        }
         public Label() { this(""); }
         public Label(String s) { checkDisplay(); kind = "label"; text = s; }
         public String getText() { return text; }
@@ -1800,13 +2308,43 @@ public final class View {
         public void setActionCommand(String s) { command = s; }
         public String getActionCommand() { return command == null ? text : command; }
         void handle(int op, String value) {
-            if (op == 1) {
-                ActionEvent e = new ActionEvent(this, 1001, getActionCommand());
-                for (int i = 0; i < listeners.size(); ++i) listeners.get(i).actionPerformed(e);
-            }
+            if (op == 1) fireAction(getActionCommand());
+        }
+        void fireAction(String action) {
+            ActionEvent e = new ActionEvent(this, 1001, action);
+            ActionListener[] copy = new ActionListener[listeners.size()];
+            for (int i = 0; i < copy.length; i++) copy[i] = listeners.get(i);
+            for (int i = 0; i < copy.length; i++) copy[i].actionPerformed(e);
         }
     }
     public static class Button extends ActionComponent {
+        private static class Click implements Runnable {
+            private Button button;
+            private String command;
+            Click(Button b) { button = b; command = b.getActionCommand(); }
+            public void run() { button.fireAction(command); }
+        }
+        public static class AccessibleAWTButton extends AccessibleAWTComponent
+                implements AccessibleAction, AccessibleValue {
+            public AccessibleAWTButton(Button button) { super(button); }
+            public AccessibleAction getAccessibleAction() { return this; }
+            public AccessibleValue getAccessibleValue() { return this; }
+            public int getAccessibleActionCount() { return 1; }
+            public String getAccessibleActionDescription(int i) { return i == 0 ? "click" : null; }
+            public boolean doAccessibleAction(int i) {
+                if (i != 0) return false;
+                EventQueue.invokeLater(new Click((Button)owner));
+                return true;
+            }
+            public Number getCurrentAccessibleValue() { return Integer.valueOf(0); }
+            public Number getMinimumAccessibleValue() { return Integer.valueOf(0); }
+            public Number getMaximumAccessibleValue() { return Integer.valueOf(0); }
+            public boolean setCurrentAccessibleValue(Number value) { return false; }
+        }
+        public AccessibleContext getAccessibleContext() {
+            if (accessibleContext == null) accessibleContext = new AccessibleAWTButton(this);
+            return accessibleContext;
+        }
         public Button() { this(""); }
         public Button(String s) { checkDisplay(); kind = "button"; text = s; }
         public String getLabel() { return text; }
@@ -1819,6 +2357,81 @@ public final class View {
         public TextEvent(Object source, int id) { super(source, id); }
     }
     public static class TextComponent extends ActionComponent {
+        public static class AccessibleAWTTextComponent extends AccessibleAWTComponent
+                implements AccessibleText, TextListener {
+            public AccessibleAWTTextComponent(TextComponent c) {
+                super(c);
+                c.addTextListener(this);
+            }
+            public AccessibleText getAccessibleText() { return this; }
+            public void textValueChanged(TextEvent e) {
+                firePropertyChange(ACCESSIBLE_TEXT_PROPERTY, null, Integer.valueOf(getCaretPosition()));
+            }
+            public int getCharCount() { return owner.text.length(); }
+            public int getCaretPosition() { return ((TextComponent)owner).getCaretPosition(); }
+            public int getSelectionStart() { return ((TextComponent)owner).getSelectionStart(); }
+            public int getSelectionEnd() { return ((TextComponent)owner).getSelectionEnd(); }
+            public String getSelectedText() {
+                String value = ((TextComponent)owner).getSelectedText();
+                return value.length() == 0 ? null : value;
+            }
+            public int getIndexAtPoint(java.awt.Point p) { return -1; }
+            public java.awt.Rectangle getCharacterBounds(int i) { return null; }
+            public javax.swing.text.AttributeSet getCharacterAttribute(int i) { return null; }
+            public String getAtIndex(int part, int index) { return segment(part, index, 0); }
+            public String getBeforeIndex(int part, int index) { return segment(part, index, -1); }
+            public String getAfterIndex(int part, int index) { return segment(part, index, 1); }
+            private String segment(int part, int index, int direction) {
+                String value = owner.text;
+                int n = value.length();
+                if (index < 0 || index >= n) return null;
+                if (part == AccessibleText.CHARACTER) {
+                    int i = index + direction;
+                    return i < 0 || i >= n ? null : value.substring(i, i + 1);
+                }
+                boolean words = part == AccessibleText.WORD;
+                if (!words && part != AccessibleText.SENTENCE) return null;
+                BreakIterator breaks = words ? BreakIterator.getWordInstance() : BreakIterator.getSentenceInstance();
+                breaks.setText(value);
+                int right = breaks.following(index);
+                if (direction == 0) return value.substring(breaks.previous(), right);
+                if (direction < 0) right = words ? breaks.preceding(index) : breaks.previous();
+                while (right >= 0) {
+                    int next = direction < 0 ? breaks.previous() : breaks.next();
+                    // AWT's forward word/sentence queries exclude the terminal boundary.
+                    if (next < 0 || next == n) return null;
+                    int start = Math.min(right, next);
+                    int end = Math.max(right, next);
+                    if (!words) return value.substring(start, end);
+                    for (int i = start; i < end; i++) {
+                        if (Character.isLetter(value.charAt(i))) return value.substring(start, end);
+                    }
+                    right = next;
+                }
+                return null;
+            }
+        }
+        public AccessibleContext getAccessibleContext() {
+            if (accessibleContext == null) accessibleContext = new AccessibleAWTTextComponent(this);
+            return accessibleContext;
+        }
+        private int selectionStart, selectionEnd, caret;
+        public int getSelectionStart() { return selectionStart; }
+        public int getSelectionEnd() { return selectionEnd; }
+        public int getCaretPosition() { return caret; }
+        public String getSelectedText() { return text.substring(selectionStart, selectionEnd); }
+        public void setSelectionStart(int start) { select(start, selectionEnd); }
+        public void setSelectionEnd(int end) { select(selectionStart, end); }
+        public void setCaretPosition(int position) {
+            if (position < 0) throw new IllegalArgumentException();
+            select(position, position);
+        }
+        public void selectAll() { select(0, text.length()); }
+        public void select(int start, int end) {
+            selectionStart = Math.min(text.length(), Math.max(0, start));
+            selectionEnd = Math.max(selectionStart, Math.min(text.length(), end));
+            caret = selectionEnd;
+        }
         private java.util.ArrayList<TextListener> listeners = new java.util.ArrayList<TextListener>();
         private boolean editable = true;
         int rows, scroll;
@@ -1826,7 +2439,10 @@ public final class View {
         public void removeTextListener(TextListener l) { listeners.remove(l); }
         public void setEditable(boolean v) { editable = v; }
         public boolean isEditable() { return editable; }
-        public void setText(String s) { text = s == null ? "" : s; }
+        public void setText(String s) {
+            text = s == null ? "" : s;
+            select(selectionStart, selectionEnd);
+        }
         public String getText() { return text; }
         public int getColumns() { return columns; }
         public void setColumns(int n) {
@@ -1835,12 +2451,21 @@ public final class View {
         }
         void render() throws Exception {
             super.render();
-            send("edit\t" + id + "\t" + editable + "\t" + rows + "\t" + scroll);
+            send("edit\t" + id + "\t" + editable + "\t" + rows + "\t" + scroll
+                + "\t" + selectionStart + "\t" + selectionEnd + "\t" + caret);
         }
         void handle(int op, String value) {
             if (op != 2 && op != 1) return;
-            if (editable && !text.equals(value)) {
-                text = value;
+            edit(op, value, value.length(), value.length(), false);
+        }
+        void edit(int op, String value, int start, int end, boolean backward) {
+            boolean changed = editable && !text.equals(value);
+            if (changed) text = value;
+            if (editable || text.equals(value)) {
+                select(start, end);
+                if (backward) caret = selectionStart;
+            }
+            if (changed) {
                 TextEvent e = new TextEvent(this, 900);
                 for (int i = 0; i < listeners.size(); i++) listeners.get(i).textValueChanged(e);
             }
@@ -1848,12 +2473,36 @@ public final class View {
         }
     }
     public static class TextField extends TextComponent {
+        public static class AccessibleAWTTextField extends AccessibleAWTTextComponent {
+            public AccessibleAWTTextField(TextField c) { super(c); }
+            public AccessibleStateSet getAccessibleStateSet() {
+                AccessibleStateSet states = super.getAccessibleStateSet();
+                states.add(AccessibleState.SINGLE_LINE);
+                return states;
+            }
+        }
+        public AccessibleContext getAccessibleContext() {
+            if (accessibleContext == null) accessibleContext = new AccessibleAWTTextField(this);
+            return accessibleContext;
+        }
         public TextField() { this("", 0); }
         public TextField(int n) { this("", n); }
         public TextField(String s) { this(s, 0); }
         public TextField(String s, int n) { checkDisplay(); kind = "text"; setText(s); columns = Math.max(0,n); }
     }
     public static class TextArea extends TextComponent {
+        public static class AccessibleAWTTextArea extends AccessibleAWTTextComponent {
+            public AccessibleAWTTextArea(TextArea c) { super(c); }
+            public AccessibleStateSet getAccessibleStateSet() {
+                AccessibleStateSet states = super.getAccessibleStateSet();
+                states.add(AccessibleState.MULTI_LINE);
+                return states;
+            }
+        }
+        public AccessibleContext getAccessibleContext() {
+            if (accessibleContext == null) accessibleContext = new AccessibleAWTTextArea(this);
+            return accessibleContext;
+        }
         public TextArea() { this("", 0, 0); }
         public TextArea(String s) { this(s, 0, 0); }
         public TextArea(int r, int c) { this("", r, c); }
@@ -1869,10 +2518,10 @@ public final class View {
             rows = n;
         }
         public int getScrollbarVisibility() { return scroll; }
-        public void append(String s) { text = text + s; }
+        public void append(String s) { setText(text + s); }
         public void insert(String s, int pos) { replaceRange(s, pos, pos); }
         public void replaceRange(String s, int start, int end) {
-            text = text.substring(0, start) + s + text.substring(end);
+            setText(text.substring(0, start) + s + text.substring(end));
         }
     }
     public interface ItemListener extends java.util.EventListener {
@@ -1916,6 +2565,32 @@ public final class View {
         }
     }
     public static class Checkbox extends Selectable {
+        public static class AccessibleAWTCheckbox extends AccessibleAWTComponent
+                implements ItemListener, AccessibleAction, AccessibleValue {
+            public AccessibleAWTCheckbox(Checkbox box) {
+                super(box);
+                box.addItemListener(this);
+            }
+            public void itemStateChanged(ItemEvent e) {
+                boolean selected = ((Checkbox)owner).getState();
+                firePropertyChange(ACCESSIBLE_STATE_PROPERTY, selected ? null : AccessibleState.CHECKED,
+                    selected ? AccessibleState.CHECKED : null);
+            }
+            // AWT exposes these interfaces but supplies no checkbox action or numeric value.
+            public AccessibleAction getAccessibleAction() { return this; }
+            public AccessibleValue getAccessibleValue() { return this; }
+            public int getAccessibleActionCount() { return 0; }
+            public String getAccessibleActionDescription(int i) { return null; }
+            public boolean doAccessibleAction(int i) { return false; }
+            public Number getCurrentAccessibleValue() { return null; }
+            public Number getMinimumAccessibleValue() { return null; }
+            public Number getMaximumAccessibleValue() { return null; }
+            public boolean setCurrentAccessibleValue(Number value) { return false; }
+        }
+        public AccessibleContext getAccessibleContext() {
+            if (accessibleContext == null) accessibleContext = new AccessibleAWTCheckbox(this);
+            return accessibleContext;
+        }
         CheckboxGroup group;
         public Checkbox() { this("", false); }
         public Checkbox(String s) { this(s, false); }
@@ -2033,8 +2708,10 @@ public final class View {
         void render() throws Exception {
             super.render();
             send("options\t" + id + "\t" + rows + "\t" + multiple + "\t" + marks.length);
-            for (int i = 0; i < marks.length; i++)
-                send("option\t" + id + "\t" + i + "\t" + marks[i] + "\t" + getItem(i));
+            for (int i = 0; i < marks.length; i++) {
+                String item = getItem(i);
+                send("option\t" + id + "\t" + i + "\t" + marks[i] + "\t" + (item == null ? "" : item));
+            }
         }
         void handle(int op, String value) {
             if (op == 1 && kind.equals("list")) {
@@ -2059,6 +2736,18 @@ public final class View {
         catch (NumberFormatException invalid) { return 0; }
     }
     public static class Choice extends Options {
+        public static class AccessibleAWTChoice extends AccessibleAWTComponent implements AccessibleAction {
+            public AccessibleAWTChoice(Choice choice) { super(choice); }
+            public AccessibleAction getAccessibleAction() { return this; }
+            public AccessibleRole getAccessibleRole() { return AccessibleRole.COMBO_BOX; }
+            public int getAccessibleActionCount() { return 0; }
+            public String getAccessibleActionDescription(int i) { return null; }
+            public boolean doAccessibleAction(int i) { return false; }
+        }
+        public AccessibleContext getAccessibleContext() {
+            if (accessibleContext == null) accessibleContext = new AccessibleAWTChoice(this);
+            return accessibleContext;
+        }
         public Choice() { checkDisplay(); kind = "choice"; }
         public void insert(String s, int i) { insertItem(s, Math.min(i, getItemCount())); }
         public void select(String s) {
@@ -2071,6 +2760,81 @@ public final class View {
         }
     }
     public static class List extends Options {
+        public static class AccessibleAWTList extends AccessibleAWTComponent implements AccessibleSelection {
+            public AccessibleAWTList(List list) { super(list); }
+            public AccessibleStateSet getAccessibleStateSet() {
+                AccessibleStateSet states = super.getAccessibleStateSet();
+                if (((List)owner).isMultipleMode()) states.add(AccessibleState.MULTISELECTABLE);
+                return states;
+            }
+            public int getAccessibleChildrenCount() { return ((List)owner).getItemCount(); }
+            public Accessible getAccessibleChild(int index) {
+                if (index < 0 || index >= getAccessibleChildrenCount()) return null;
+                return new AccessibleAWTListChild(this, (List)owner, index);
+            }
+            public AccessibleSelection getAccessibleSelection() { return this; }
+            public int getAccessibleSelectionCount() { return ((List)owner).getSelectedIndexes().length; }
+            public Accessible getAccessibleSelection(int index) {
+                int[] selected = ((List)owner).getSelectedIndexes();
+                if (index < 0 || index >= selected.length) return null;
+                return getAccessibleChild(selected[index]);
+            }
+            public boolean isAccessibleChildSelected(int index) { return ((List)owner).isIndexSelected(index); }
+            public void addAccessibleSelection(int index) { ((List)owner).select(index); }
+            public void removeAccessibleSelection(int index) { ((List)owner).deselect(index); }
+            public void clearAccessibleSelection() {
+                List list = (List)owner;
+                int[] selected = list.getSelectedIndexes();
+                for (int i = 0; i < selected.length; i++) list.deselect(selected[i]);
+            }
+            public void selectAllAccessibleSelection() {
+                for (int i = getAccessibleChildrenCount() - 1; i >= 0; i--) addAccessibleSelection(i);
+            }
+            public static class AccessibleAWTListChild extends AccessibleAWTComponent implements Accessible {
+                private int index;
+                public AccessibleAWTListChild(AccessibleAWTList context, List list, int i) {
+                    super(list);
+                    index = i;
+                    setAccessibleParent(list);
+                }
+                public AccessibleContext getAccessibleContext() { return this; }
+                public AccessibleRole getAccessibleRole() { return AccessibleRole.LIST_ITEM; }
+                public int getAccessibleIndexInParent() { return index; }
+                public String getAccessibleName() {
+                    String name = super.getAccessibleName();
+                    if (name != null) return name;
+                    List list = (List)owner;
+                    return index < list.getItemCount() ? list.getItem(index) : null;
+                }
+                public AccessibleStateSet getAccessibleStateSet() {
+                    AccessibleStateSet states = super.getAccessibleStateSet();
+                    states.remove(AccessibleState.FOCUSABLE);
+                    states.remove(AccessibleState.FOCUSED);
+                    states.add(AccessibleState.SELECTABLE);
+                    if (((List)owner).isIndexSelected(index)) states.add(AccessibleState.SELECTED);
+                    return states;
+                }
+                // Native option elements share a list peer and have no AWT bounds of their own.
+                public boolean isVisible() { return false; }
+                public boolean isShowing() { return false; }
+                public boolean contains(java.awt.Point p) { return false; }
+                public java.awt.Point getLocationOnScreen() { return null; }
+                public java.awt.Point getLocation() { return null; }
+                public void setLocation(java.awt.Point p) {}
+                public java.awt.Rectangle getBounds() { return null; }
+                public void setBounds(java.awt.Rectangle r) {}
+                public java.awt.Dimension getSize() { return null; }
+                public void setSize(java.awt.Dimension d) {}
+                public boolean isFocusTraversable() { return false; }
+                public void requestFocus() {}
+                public void addFocusListener(FocusListener l) {}
+                public void removeFocusListener(FocusListener l) {}
+            }
+        }
+        public AccessibleContext getAccessibleContext() {
+            if (accessibleContext == null) accessibleContext = new AccessibleAWTList(this);
+            return accessibleContext;
+        }
         public List() { this(4); }
         public List(int r) { this(r, false); }
         public List(int r, boolean m) {
@@ -2121,6 +2885,38 @@ public final class View {
         public boolean getValueIsAdjusting() { return adjusting; }
     }
     public static class Scrollbar extends Component implements Adjustable {
+        public static class AccessibleAWTScrollBar extends AccessibleAWTComponent implements AccessibleValue {
+            public AccessibleAWTScrollBar(Scrollbar bar) { super(bar); }
+            public AccessibleStateSet getAccessibleStateSet() {
+                AccessibleStateSet states = super.getAccessibleStateSet();
+                Scrollbar bar = (Scrollbar)owner;
+                states.add(bar.getOrientation() == 1 ? AccessibleState.VERTICAL : AccessibleState.HORIZONTAL);
+                if (bar.getValueIsAdjusting()) states.add(AccessibleState.BUSY);
+                return states;
+            }
+            public AccessibleValue getAccessibleValue() { return this; }
+            public Number getCurrentAccessibleValue() { return Integer.valueOf(((Scrollbar)owner).getValue()); }
+            public Number getMinimumAccessibleValue() { return Integer.valueOf(((Scrollbar)owner).getMinimum()); }
+            public Number getMaximumAccessibleValue() { return Integer.valueOf(((Scrollbar)owner).getMaximum()); }
+            public boolean setCurrentAccessibleValue(Number value) {
+                if (!(value instanceof Integer)) return false;
+                ((Scrollbar)owner).setValue(value.intValue());
+                return true;
+            }
+        }
+        private boolean adjusting;
+        public boolean getValueIsAdjusting() { return adjusting; }
+        public void setValueIsAdjusting(boolean value) {
+            if (adjusting == value) return;
+            adjusting = value;
+            if (accessibleContext != null) accessibleContext.firePropertyChange(
+                AccessibleContext.ACCESSIBLE_STATE_PROPERTY, value ? null : AccessibleState.BUSY,
+                value ? AccessibleState.BUSY : null);
+        }
+        public AccessibleContext getAccessibleContext() {
+            if (accessibleContext == null) accessibleContext = new AccessibleAWTScrollBar(this);
+            return accessibleContext;
+        }
         private java.util.ArrayList<AdjustmentListener> listeners = new java.util.ArrayList<AdjustmentListener>();
         private int direction, value, min, max, amount, unit = 1, block = 10;
         public Scrollbar() { this(1); }
@@ -2135,12 +2931,20 @@ public final class View {
             max = Math.max(min + 1, high);
             if ((long)max - min > 2147483647L) max = min + 2147483647;
             amount = Math.max(1, Math.min(max - min, size));
+            int old = value;
             value = Math.max(min, Math.min(max - amount, v));
+            if (old != value && accessibleContext != null) accessibleContext.firePropertyChange(
+                AccessibleContext.ACCESSIBLE_VALUE_PROPERTY, Integer.valueOf(old), Integer.valueOf(value));
         }
         public int getOrientation() { return direction; }
         public void setOrientation(int d) {
             if (d < 0 || d > 1) throw new IllegalArgumentException();
+            if (direction == d) return;
             direction = d;
+            if (accessibleContext != null) accessibleContext.firePropertyChange(
+                AccessibleContext.ACCESSIBLE_STATE_PROPERTY,
+                d == 1 ? AccessibleState.HORIZONTAL : AccessibleState.VERTICAL,
+                d == 1 ? AccessibleState.VERTICAL : AccessibleState.HORIZONTAL);
         }
         public int getValue() { return value; }
         public int getMinimum() { return min; }
@@ -2166,7 +2970,7 @@ public final class View {
             int old = value;
             setValue(number(s));
             if (old == value) return;
-            AdjustmentEvent e = new AdjustmentEvent(this, 601, 5, value);
+            AdjustmentEvent e = new AdjustmentEvent(this, 601, 5, value, adjusting);
             for (int i = 0; i < listeners.size(); i++) listeners.get(i).adjustmentValueChanged(e);
         }
     }

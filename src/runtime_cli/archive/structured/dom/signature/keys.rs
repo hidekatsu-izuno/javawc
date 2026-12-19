@@ -19,7 +19,18 @@ pub(super) struct KeyInfo {
     pub(super) items: Vec<KeyItem>,
 }
 
+pub(super) struct Pgp {
+    pub id: Option<Vec<u8>>,
+    pub packet: Option<Vec<u8>>,
+}
+pub(super) struct Retrieval {
+    pub uri: String,
+    pub kind: Option<String>,
+    pub transforms: Vec<String>,
+}
 pub(super) enum KeyItem {
+    Pgp(Arc<Pgp>),
+    Retrieval(Arc<Retrieval>),
     Value(PKey<Public>),
     Name(String),
     X509(Arc<X509Data>),
@@ -91,6 +102,29 @@ impl KeyInfo {
         attribute(tree, info, "Id", self.id.as_deref());
         for item in &self.items {
             let key = match item {
+                KeyItem::Pgp(data) => {
+                    let node = element(tree, Some(info), prefix, "PGPData");
+                    if let Some(id) = &data.id {
+                        binary_element(tree, node, prefix, "PGPKeyID", id);
+                    }
+                    if let Some(packet) = &data.packet {
+                        binary_element(tree, node, prefix, "PGPKeyPacket", packet);
+                    }
+                    continue;
+                }
+                KeyItem::Retrieval(data) => {
+                    let node = element(tree, Some(info), prefix, "RetrievalMethod");
+                    attribute(tree, node, "URI", Some(&data.uri));
+                    attribute(tree, node, "Type", data.kind.as_deref());
+                    if !data.transforms.is_empty() {
+                        let list = element(tree, Some(node), prefix, "Transforms");
+                        for uri in &data.transforms {
+                            let item = element(tree, Some(list), prefix, "Transform");
+                            attribute(tree, item, "Algorithm", Some(uri));
+                        }
+                    }
+                    continue;
+                }
                 KeyItem::Value(key) => key,
                 KeyItem::Name(name) => {
                     text_element(tree, info, prefix, "KeyName", name);
@@ -161,6 +195,37 @@ impl KeyInfo {
                     return None;
                 }
                 items.push(KeyItem::Value(read_key(tree, key)?));
+            } else if is_dsig(tree, value, "PGPData") {
+                let mut pgp = Pgp {
+                    id: None,
+                    packet: None,
+                };
+                for item in elements(tree, value) {
+                    if is_dsig(tree, item, "PGPKeyID") {
+                        pgp.id = Some(binary(tree, item)?);
+                    }
+                    if is_dsig(tree, item, "PGPKeyPacket") {
+                        pgp.packet = Some(binary(tree, item)?);
+                    }
+                }
+                items.push(KeyItem::Pgp(Arc::new(pgp)));
+            } else if is_dsig(tree, value, "RetrievalMethod") {
+                let uri = find_attribute(tree, value, "URI")?;
+                let kind = find_attribute(tree, value, "Type");
+                let mut transforms = Vec::new();
+                for list in elements(tree, value) {
+                    if !is_dsig(tree, list, "Transforms") {
+                        return None;
+                    }
+                    for item in elements(tree, list) {
+                        transforms.push(method(tree, item, "Transform", ds::TRANSFORM_ALGORITHM)?);
+                    }
+                }
+                items.push(KeyItem::Retrieval(Arc::new(Retrieval {
+                    uri,
+                    kind,
+                    transforms,
+                })));
             } else if is_dsig(tree, value, "KeyName") {
                 items.push(KeyItem::Name(text(tree, value)?));
             } else if is_dsig(tree, value, "X509Data") {

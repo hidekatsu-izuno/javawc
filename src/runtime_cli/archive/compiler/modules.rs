@@ -1,5 +1,6 @@
 //! Module locations in the Rust standard Java file manager.
 
+use crate::runtime_cli::MutexExt;
 use std::{
     collections::HashMap,
     io::Cursor,
@@ -124,8 +125,7 @@ pub(super) fn link<T: 'static>(
         |mut caller: Caller<'_, T>, cache: Rooted<ExternRef>, parent: GuestArray| {
             let name = text(&mut caller, &parent)?;
             table(&caller, &cache)?
-                .lock()
-                .expect("compiler modules")
+                .lock_unpoisoned()
                 .remove(&name);
             Ok(())
         },
@@ -146,7 +146,7 @@ pub(super) fn link<T: 'static>(
               string: ModuleObject,
               location: ModuleObject| {
             let cache = table(&caller, &cache)?;
-            let mut scopes = cache.lock().expect("compiler modules");
+            let mut scopes = cache.lock_unpoisoned();
             let name = text(&mut caller, &parent)?;
             let roots = path_list(&mut caller, roots)?;
             let input = input.map(|input| text(&mut caller, &input)).transpose()?;
@@ -191,9 +191,7 @@ pub(super) fn link<T: 'static>(
 }
 
 fn table<T>(caller: &Caller<'_, T>, token: &Rooted<ExternRef>) -> Result<ModuleTable> {
-    token
-        .data(caller)?
-        .and_then(|data| data.downcast_ref::<ModuleTable>())
+    crate::runtime_cli::archive::host_ref_opt::<ModuleTable, _>(caller, &token)?
         .cloned()
         .context("invalid compiler module table")
 }

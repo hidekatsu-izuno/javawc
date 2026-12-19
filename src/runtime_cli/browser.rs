@@ -1,4 +1,5 @@
 //! One browser session owns one JavaWC store. Only the server chooses an entry.
+use crate::runtime_cli::MutexExt;
 use super::{
     aot_cache::Cache,
     archive::http::{self, GuestArray, websocket::wire},
@@ -204,9 +205,11 @@ async fn respond(
     tokio::spawn(async move {
         if let Ok(socket) = upgrade.await {
             let (input, events) = mpsc::channel(32);
-            let (output, frames) = mpsc::channel(8);
+            let (output, frames) = mpsc::channel(4);
+            let (metrics, replies) = std::sync::mpsc::sync_channel(1);
             let display = Display {
                 events: Mutex::new(events),
+                replies: Mutex::new(replies),
                 output,
             };
             let worker = std::thread::Builder::new()
@@ -235,7 +238,7 @@ async fn respond(
                 });
             if let Err(error) = worker {
                 eprintln!("browser thread: {error}");
-            } else if let Err(error) = session(TokioIo::new(socket), input, frames).await {
+            } else if let Err(error) = session(TokioIo::new(socket), input, metrics, frames).await {
                 // A browser closing a tab can drop TCP before the close reply.
                 if !error.downcast_ref::<std::io::Error>().is_some_and(|e| matches!(
                     e.kind(), std::io::ErrorKind::BrokenPipe | std::io::ErrorKind::ConnectionReset
@@ -257,6 +260,7 @@ async fn respond(
 type Frame = (u8, Vec<u8>);
 pub(super) struct Display {
     events: Mutex<mpsc::Receiver<Vec<u16>>>,
+    replies: Mutex<std::sync::mpsc::Receiver<Vec<u16>>>,
     output: mpsc::Sender<Frame>,
 }
 
@@ -281,7 +285,7 @@ impl Display {
                     (wire::TEXT, http::string(&mut caller, &text)?.into_bytes())
                 } else if let Some(image) = pixels {
                     let len = image.len(&mut caller)? as usize;
-                    wasmtime::ensure!(len <= 80 * 1024 * 1024, "browser image too large");
+                    wasmtime::ensure!(len <= 32 * 1024 * 1024, "browser image too large");
                     let mut data = vec![0; len];
                     image.copy_i8_range_to_slice(&mut caller, 0, &mut data)?;
                     (wire::BINARY, data)
@@ -289,7 +293,7 @@ impl Display {
                     let Some(buffer) = input else {
                         wasmtime::bail!("missing browser event buffer")
                     };
-                    let Some(event) = display.events.lock().unwrap().blocking_recv() else {
+                    let Some(event) = display.events.lock_unpoisoned().blocking_recv() else {
                         return Ok(-1);
                     };
                     wasmtime::ensure!(
@@ -299,11 +303,19 @@ impl Display {
                     buffer.copy_i16_range_from_slice(&mut caller, 0, &event)?;
                     return Ok(event.len() as i32);
                 };
-                Ok(if display.output.blocking_send(frame).is_ok() {
-                    0
-                } else {
-                    -1
-                })
+                if display.output.blocking_send(frame).is_err() {
+                    return Ok(-1);
+                }
+                // A message with a result buffer is a synchronous font query.
+                // Leave normal input queued for the next event dispatch.
+                let Some(buffer) = input else { return Ok(0) };
+                let reply = display
+                    .replies
+                    .lock_unpoisoned()
+                    .recv_timeout(std::time::Duration::from_secs(15))?;
+                wasmtime::ensure!(reply.len() == buffer.len(&mut caller)? as usize, "invalid font reply");
+                buffer.copy_i16_range_from_slice(&mut caller, 0, &reply)?;
+                Ok(reply.len() as i32)
             },
         )?;
         Ok(())
@@ -314,6 +326,13 @@ impl Display {
 #[serde(untagged)]
 enum BrowserValue {
     Text(String),
+    Metrics(Vec<i32>),
+    Selection {
+        text: String,
+        start: u16,
+        end: u16,
+        backward: bool,
+    },
     Bounds(Vec<(u16, u16, i32, i32, i32, i32)>),
     Grid {
         origin: [i32; 2],
@@ -331,6 +350,15 @@ fn browser_event(text: &str) -> Result<Vec<u16>> {
             event.extend(value.encode_utf16());
             ensure!(event.len() <= 8194, "text exceeds limit");
         }
+        (1 | 2, BrowserValue::Selection { text, start, end, backward }) => {
+            // Preserve the legacy text-only protocol. The guest receives
+            // action/edit plus selection as a single dispatch.
+            event[1] = op + 13;
+            event.extend([start, end, backward as u16]);
+            event.extend(text.encode_utf16());
+            ensure!(event.len() <= 8197, "text exceeds limit");
+            ensure!(start <= end && usize::from(end) <= event.len() - 5, "invalid selection");
+        }
         (11, BrowserValue::Grid { origin, rtl, axes }) => {
             // View.GridBagLayout.measure reads low words first from the char buffer.
             ensure!(axes.iter().all(|a| a.len() <= 4096), "too many grid tracks");
@@ -339,12 +367,19 @@ fn browser_event(text: &str) -> Result<Vec<u16>> {
             }
             event.extend([rtl as u16, axes[0].len() as u16, axes[1].len() as u16]);
             for (size, weight) in axes.into_iter().flatten() {
-                ensure!(size >= 0 && weight >= 0.0, "invalid grid track");
+                ensure!(size >= 0 && weight.is_finite() && weight >= 0.0, "invalid grid track");
                 event.extend([size as u16, (size >> 16) as u16]);
                 let bits = weight.to_bits();
                 for shift in [0, 16, 32, 48] {
                     event.push((bits >> shift) as u16);
                 }
+            }
+        }
+        (13, BrowserValue::Metrics(values)) if id == 0 => {
+            ensure!(matches!(values.len(), 3 | 256), "invalid font metrics count");
+            for n in values {
+                ensure!(n >= 0, "negative font metric");
+                event.extend([n as u16, (n >> 16) as u16]);
             }
         }
         (12, BrowserValue::Bounds(rows)) => {
@@ -365,6 +400,7 @@ fn browser_event(text: &str) -> Result<Vec<u16>> {
 async fn session(
     socket: TokioIo<hyper::upgrade::Upgraded>,
     input: mpsc::Sender<Vec<u16>>,
+    metrics: std::sync::mpsc::SyncSender<Vec<u16>>,
     mut frames: mpsc::Receiver<Frame>,
 ) -> Result<()> {
     use wire::Incoming::*;
@@ -414,9 +450,13 @@ async fn session(
                 }
                 let event = browser_event(&text)?;
                 text.clear();
-                input
-                    .try_send(event)
-                    .context("browser event queue full or closed")?;
+                if event[1] == 13 {
+                    metrics.try_send(event[2..].to_vec()).context("unexpected font metrics")?;
+                } else {
+                    input
+                        .try_send(event)
+                        .context("browser event queue full or closed")?;
+                }
             }
         }
     }

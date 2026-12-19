@@ -1,5 +1,6 @@
 //! The CookieManager default store and its URI-based cookie selection.
 
+use crate::runtime_cli::MutexExt;
 mod index;
 use std::sync::{Arc, Mutex};
 
@@ -48,7 +49,7 @@ fn operate<T>(
         .map(|uri| uri_string(&mut caller, uri))
         .transpose()?;
     let target = uri_text.as_deref().map(target).transpose()?;
-    if matches!(op, PREPARE | POLICY_MATCH | SELECT) {
+    if matches!(op, PREPARE | POLICY_MATCH | SELECT | SELECT_LEGACY) {
         let target = target.context("missing cookie URI")?;
         return match op {
             PREPARE => Ok((
@@ -70,10 +71,11 @@ fn operate<T>(
                     None,
                 ))
             }
-            SELECT => {
+            SELECT | SELECT_LEGACY => {
                 let objects = template.context("missing cookie selection list")?;
                 let text = witness.context("missing cookie output string witness")?;
-                select(&mut caller, &target, &objects, &text).map(|array| (0, Some(array)))
+                select(&mut caller, &target, &objects, &text, op == SELECT_LEGACY)
+                    .map(|array| (0, Some(array)))
             }
             _ => unreachable!(),
         };
@@ -88,7 +90,7 @@ fn operate<T>(
         .downcast_ref::<Store>()
         .context("invalid cookie store")?
         .clone();
-    let mut store = store.lock().expect("HTTP cookie store");
+    let mut store = store.lock_unpoisoned();
     let result = match op {
         ADD | REMOVE => {
             let object = object.context("missing stored cookie")?;
@@ -213,6 +215,7 @@ fn select<T>(
     target: &Target<'_>,
     list: &GuestArray,
     text: &Object,
+    legacy_order: bool,
 ) -> Result<GuestArray> {
     let elements: Vec<_> = list.elems(&mut *caller)?.collect();
     let mut cookies = Vec::<Cookie>::new();
@@ -246,12 +249,14 @@ fn select<T>(
         }
         cookies.push(cookie);
     }
-    cookies.sort_by(|left, right| {
-        let length = |cookie: &Cookie| cookie.path.as_deref().unwrap_or("").encode_utf16().count();
-        length(right)
-            .cmp(&length(left))
-            .then_with(|| left.created.cmp(&right.created))
-    });
+    if legacy_order {
+        legacy_path_order(&mut cookies);
+    } else {
+        cookies.sort_by_cached_key(|cookie| {
+            let length = cookie.path.as_deref().unwrap_or("").encode_utf16().count();
+            (std::cmp::Reverse(length), cookie.created)
+        });
+    }
     let chars = array_field(&mut *caller, text, 0)?;
     let mut values = Vec::new();
     if cookies.first().is_some_and(|cookie| cookie.version > 0) {
@@ -266,4 +271,41 @@ fn select<T>(
         values.push(structure(new_string(caller, text, &chars, &cookie.text())?));
     }
     array(caller, list, &values)
+}
+
+// Java 8 and 11 compare paths only for cookies with the same name.
+// Different names compare equal even between two ordered values, so this
+// relation cannot be passed to Rust's general-purpose sort. Follow the
+// initial run and binary insertion order used by Java for small lists.
+fn legacy_path_order(cookies: &mut [Cookie]) {
+    let before = |a: &Cookie, b: &Cookie| {
+        a.name == b.name
+            && a.path
+                .as_deref()
+                .unwrap_or("")
+                .starts_with(b.path.as_deref().unwrap_or(""))
+    };
+    if cookies.len() < 2 {
+        return;
+    }
+    let descending = before(&cookies[1], &cookies[0]);
+    let mut run = 2;
+    while run < cookies.len() && before(&cookies[run], &cookies[run - 1]) == descending {
+        run += 1;
+    }
+    if descending {
+        cookies[..run].reverse();
+    }
+    for i in run..cookies.len() {
+        let (mut lo, mut hi) = (0, i);
+        while lo < hi {
+            let mid = lo + (hi - lo) / 2;
+            if before(&cookies[i], &cookies[mid]) {
+                hi = mid;
+            } else {
+                lo = mid + 1;
+            }
+        }
+        cookies[lo..=i].rotate_right(1);
+    }
 }

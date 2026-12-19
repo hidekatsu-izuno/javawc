@@ -10,7 +10,7 @@ const PARSE: &str = "(Lorg/xml/sax/InputSource;)V";
 const STRING: &str = "(Ljava/lang/String;)V";
 const WRITER: Builtin = Builtin::Document(D::XmlStreamWriter);
 const EMPTY: BlockType = BlockType::Empty;
-type Code = Vec<W<'static>>;
+use crate::wasm::bytecode::Code;
 
 runtime_methods! {
     [pub(super) fn] class,name,descriptor=>Op;

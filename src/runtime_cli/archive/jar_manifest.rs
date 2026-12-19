@@ -1,9 +1,10 @@
 //! Transfer bounded JAR manifest input and parsed records between Java and Rust.
 
+use crate::runtime_cli::MutexExt;
 use std::sync::Mutex;
 
 use javawc::wasm::archive_runtime::{Import, MODULE, jar_manifest as abi};
-use wasmtime::{Caller, ExternRef, Linker, Result, Rooted, error::Context};
+use wasmtime::{Caller, ExternRef, Linker, Result, Rooted};
 
 use super::http::{GuestArray, char_array, units};
 use crate::runtime_cli::http_io::{GuestBytes, bytes_array};
@@ -27,8 +28,7 @@ pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
             let mut bytes = vec![0; input.len()];
             input.copy_to(&mut caller, 0, &mut bytes)?;
             parser(&caller, &handle)?
-                .lock()
-                .unwrap()
+                .lock_unpoisoned()
                 .push(&bytes, count <= 0);
             Ok(())
         },
@@ -37,7 +37,7 @@ pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
         MODULE,
         Import::JarManifestNext.name(),
         |mut caller: Caller<'_, T>, handle: Rooted<ExternRef>, template: GuestArray| {
-            let record = parser(&caller, &handle)?.lock().unwrap().record();
+            let record = parser(&caller, &handle)?.lock_unpoisoned().record();
             Ok(match record {
                 abi::Record::Attribute(name, value) => (
                     abi::ATTRIBUTE,
@@ -88,8 +88,5 @@ fn parser<'a, T>(
     caller: &'a Caller<'_, T>,
     handle: &Rooted<ExternRef>,
 ) -> Result<&'a Mutex<abi::Parser>> {
-    handle
-        .data(caller)?
-        .and_then(|value| value.downcast_ref::<Mutex<abi::Parser>>())
-        .context("invalid JAR manifest parser handle")
+    crate::runtime_cli::archive::host_ref::<Mutex<abi::Parser>, _>(caller, &handle, "invalid JAR manifest parser handle")
 }

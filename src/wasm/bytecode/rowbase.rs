@@ -10,7 +10,7 @@ use super::{
     documents::{cast, field, nonnull, throw, virtual_call},
     exceptions::{self, Builtin, PAYLOAD},
     instant::static_call,
-    link::{Linker, NULL_REF},
+    link::Linker,
     sql,
 };
 use crate::java::classfile::{ABSTRACT, FINAL, MethodRef, PROTECTED, PUBLIC, STATIC, SYNCHRONIZED};
@@ -19,7 +19,7 @@ use anyhow::Result;
 pub(super) use spi::Globals;
 use std::io::{Read, Seek};
 use wasm_encoder::{BlockType, Instruction as W, ValType};
-const NIL: W<'static> = W::RefNull(NULL_REF);
+use crate::wasm::bytecode::NIL;
 const INT: ValType = ValType::I32;
 const ERROR: Builtin = Builtin::Sql(sql::Class::Exception);
 const UNSUPPORTED: Builtin = Builtin::Sql(sql::Class::FeatureNotSupported);

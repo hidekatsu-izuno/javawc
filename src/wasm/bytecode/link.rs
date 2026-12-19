@@ -599,7 +599,7 @@ enum RuntimeProxyState {
         module: u32,
     },
     Missing(proxy::MissingType),
-    Incompatible,
+    Incompatible(u32),
 }
 
 pub(super) struct Linker<R> {
@@ -654,6 +654,7 @@ pub(super) struct Linker<R> {
     implementations: HashMap<VirtualCall, BTreeMap<u32, DispatchTarget>>,
     uses_exceptions: bool,
     identity_counter: Option<u32>,
+    pub(super) zone_providers: [Option<u32>; 2],
     monitors: Option<u32>,
     thread_contention_globals: Option<threads::contention::Globals>,
     thread_globals: Option<scheduler::Globals>,
@@ -773,6 +774,7 @@ pub(super) struct Linker<R> {
     lambdas: HashMap<u32, lambda::Lambda>,
     pub(super) servlet_lifecycle_flags: HashMap<u32, u32>,
     servlet: Option<deployment::Plan>,
+    pub(super) rest_delegate: Option<u32>,
     jaxb_converter: Option<(u32, u32)>,
     pub(super) jsp_factory: Option<(u32, u32)>,
     servlet_default_locale: Option<(u32, u32)>,
@@ -876,6 +878,7 @@ impl<R: Read + Seek> Linker<R> {
             implementations: HashMap::new(),
             uses_exceptions: false,
             identity_counter: None,
+            zone_providers: [None; 2],
             monitors: None,
             thread_contention_globals: None,
             thread_globals: None,
@@ -995,6 +998,7 @@ impl<R: Read + Seek> Linker<R> {
             lambdas: HashMap::new(),
             servlet_lifecycle_flags: HashMap::new(),
             servlet: None,
+            rest_delegate: None,
             jaxb_converter: None,
             jsp_factory: None,
             servlet_default_locale: None,
@@ -3744,7 +3748,7 @@ impl<R: Read + Seek> Linker<R> {
                         descriptor: "(Ljava/lang/reflect/InvocationHandler;)V".into(),
                     },
                 )],
-                MemberKind::Field => Vec::new(),
+                MemberKind::Field => self.proxies.fields(owner, self),
             };
         }
         if let Some(lambda) = self.lambdas.get(&owner) {
@@ -3913,6 +3917,30 @@ impl<R: Read + Seek> Linker<R> {
         self.classes.allocate(owner)?;
         self.allocated.insert(owner);
         Ok(())
+    }
+
+    pub(super) fn is_proxy_class(&self, class: u32) -> bool {
+        self.proxies.contains(class)
+    }
+
+    pub(super) fn proxy_field_getter(&mut self, member: &Member) -> Result<u32> {
+        let class = member.owner;
+        let index = member
+            .reference
+            .name
+            .strip_prefix('m')
+            .context("invalid proxy cache field")?
+            .parse::<usize>()?;
+        let target = self
+            .proxies
+            .cached_methods(class, self)
+            .get(index)
+            .context("missing proxy cache field")?;
+        let (owner, method) = self
+            .proxies
+            .method(class, &target.name, &target.descriptor, self)
+            .context("missing proxy cache method")?;
+        self.proxy_method_object(class, owner, &method)
     }
 
     pub(super) fn proxy_method_object(
@@ -4500,7 +4528,9 @@ impl<R: Read + Seek> Linker<R> {
     fn module_definition(&mut self, name: &str, loader: W<'static>) -> Definition {
         let builtin = Builtin::Language(super::language::Class::Module);
         let id = self.classes.module_id(name);
-        let fields = [W::Call(concat::word(name, self)), loader, W::I32Const(id)];
+        let fields = [W::Call(concat::word(name, self)), loader, W::I32Const(id)]
+            .into_iter()
+            .chain(std::iter::repeat_n(W::RefNull(NULL_REF), 5));
         if !self.classes.shared_builtin_state() {
             return self.singleton(builtin, fields);
         }
@@ -4923,6 +4953,12 @@ impl<R: Read + Seek> Linker<R> {
                         MemberKind::Constructor,
                     ))),
                     W::Call(self.import(Import::RegisterProxyExecutables)),
+                    W::GlobalGet(global),
+                    W::RefCastNonNull(HeapType::Concrete(mirror)),
+                    W::RefFunc(
+                        self.request(Task::ProxyDeclaredExecutables(class, MemberKind::Field)),
+                    ),
+                    W::Call(self.import(Import::RegisterProxyFields)),
                 ]);
             }
             if self.classes.shared_mirror_id(class).is_some() {
@@ -8461,6 +8497,9 @@ impl<R: Read + Seek> Linker<R> {
             (Builtin::Crypto(super::crypto::Class::InterruptedIo), "bytesTransferred", "I") => {
                 (exceptions::io::BYTES_TRANSFERRED, Value::Int, PUBLIC)
             }
+            (Builtin::Crypto(super::crypto::Class::SealedObject), "encodedParams", "[B") => {
+                (0, Value::Ref(self.classes.load("[B").ok()?), PROTECTED)
+            }
             (Builtin::IoException(exceptions::io::Class::InvalidClass), "classname", "Ljava/lang/String;") => (
                 exceptions::io::INVALID_CLASS_NAME,
                 Value::Ref(self.classes.load_builtin(Builtin::String)),
@@ -10048,7 +10087,7 @@ impl<R: Read + Seek> Linker<R> {
                     code.push(W::StructNew(class));
                 } else if builtin == Builtin::Crypto(super::crypto::Class::EcPoint) {
                     code.push(W::StructNewDefault(class));
-                } else if builtin == Builtin::Crypto(super::crypto::Class::XmlSelectorPurpose) {
+                } else if matches!(builtin, Builtin::Crypto(super::crypto::Class::XmlSelectorPurpose | super::crypto::Class::XmlXPathFilter)) {
                     let text = name.to_ascii_lowercase().encode_utf16().collect::<Vec<_>>();
                     let literal = self.string_literal(&text).1;
                     code.extend([W::Call(literal), W::StructNew(class)]);
@@ -11452,13 +11491,13 @@ fn emit_runtime_proxy<R: Read + Seek>(
     let class = plan.define_runtime(interfaces, proxy.ordinal, &mut linker)?;
     linker.proxies = plan;
     linker.runtime_proxy = Some(match class {
-        Some(Ok(class)) => RuntimeProxyState::Ready {
+        proxy::RuntimeDefinition::Class(class) => RuntimeProxyState::Ready {
             class,
             loader: linker.global(Value::Ref(OBJECT)),
             module: linker.global(Value::Ref(OBJECT)),
         },
-        Some(Err(missing)) => RuntimeProxyState::Missing(missing),
-        None => RuntimeProxyState::Incompatible,
+        proxy::RuntimeDefinition::Missing(missing) => RuntimeProxyState::Missing(missing),
+        proxy::RuntimeDefinition::Incompatible(message) => RuntimeProxyState::Incompatible(message),
     });
     let entry = linker.request(Task::RuntimeProxyCreate);
     let mut exports = vec![(dynamic_class::RUNTIME_PROXY_FACTORY, entry)];
@@ -14249,6 +14288,7 @@ fn emit_with_archive<R: Read + Seek>(
                             W::Call(configuration),
                             W::I32Const(id),
                             W::RefNull(NULL_REF),
+                            W::RefNull(NULL_REF),
                         ],
                     )
                 }
@@ -14844,10 +14884,12 @@ fn emit_with_archive<R: Read + Seek>(
                             locals.push(PAYLOAD);
                             missing.emit(4, &mut code);
                         }
-                        RuntimeProxyState::Incompatible => {
-                            code.extend(exceptions::throw_new(
+                        RuntimeProxyState::Incompatible(message) => {
+                            exceptions::throw_new_with_message(
                                 linker.exception(Builtin::IllegalArgumentException),
-                            ));
+                                W::Call(message),
+                                &mut code,
+                            );
                         }
                     }
                     code.push(W::End);
@@ -19188,143 +19230,14 @@ fn compile_method<R: Read + Seek>(
                     method.emit(class, linker, code)?,
                 ));
             }
-            BuiltinMethod::Jgss(method) => {
+            method if method.is_standard_package() => {
                 return Ok(Definition::Method(
                     signature,
-                    method.emit(class, linker, code)?,
+                    method.standard_emit(class, linker, code).unwrap()?,
                 ));
             }
-            BuiltinMethod::Catalog(method) => {
-                return Ok(Definition::Method(
-                    signature,
-                    method.emit(class, linker, code)?,
-                ));
-            }
-            BuiltinMethod::Datatype(method) => {
-                return Ok(Definition::Method(
-                    signature,
-                    method.emit(class, linker, code)?,
-                ));
-            }
-            BuiltinMethod::Xpath(method) => {
-                return Ok(Definition::Method(
-                    signature,
-                    method.emit(class, linker, code)?,
-                ));
-            }
-            BuiltinMethod::Auth(method) => {
-                return Ok(Definition::Method(
-                    signature,
-                    method.emit(class, linker, code)?,
-                ));
-            }
-            BuiltinMethod::Login(method) => {
-                return Ok(Definition::Method(
-                    signature,
-                    method.emit(class, linker, code)?,
-                ));
-            }
-            BuiltinMethod::Sasl(method) => {
-                return Ok(Definition::Method(
-                    signature,
-                    method.emit(class, linker, code)?,
-                ));
-            }
-            BuiltinMethod::Kerberos(method) => {
-                return Ok(Definition::Method(
-                    signature,
-                    method.emit(class, linker, code)?,
-                ));
-            }
-            BuiltinMethod::LegacyCert(method) => {
-                return Ok(Definition::Method(
-                    signature,
-                    method.emit(class, linker, code)?,
-                ));
-            }
-            BuiltinMethod::RowMeta(method) => {
-                return Ok(Definition::Method(
-                    signature,
-                    method.emit(class, linker, code)?,
-                ));
-            }
-            BuiltinMethod::RowBase(method) => {
-                return Ok(Definition::Method(
-                    signature,
-                    method.emit(class, linker, code)?,
-                ));
-            }
-            BuiltinMethod::RowSerial(method) => {
-                return Ok(Definition::Method(
-                    signature,
-                    method.emit(class, linker, code)?,
-                ));
-            }
-            BuiltinMethod::RowSet(method) => {
-                return Ok(Definition::Method(
-                    signature,
-                    method.emit(class, linker, code)?,
-                ));
-            }
-            BuiltinMethod::Script(method) => {
-                return Ok(Definition::Method(
-                    signature,
-                    method.emit(class, linker, code)?,
-                ));
-            }
-            BuiltinMethod::Renderable(method) => {
-                return Ok(Definition::Method(
-                    signature,
-                    method.emit(class, linker, code)?,
-                ));
-            }
-            BuiltinMethod::BeanContext(method) => {
-                return Ok(Definition::Method(
-                    signature,
-                    method.emit(class, linker, code)?,
-                ));
-            }
-            BuiltinMethod::Opcodes(method) => {
-                return Ok(Definition::Method(
-                    signature,
-                    method.emit(class, linker, code)?,
-                ));
-            }
-            BuiltinMethod::Instruction(method) => {
-                return Ok(Definition::Method(
-                    signature,
-                    method.emit(class, linker, code)?,
-                ));
-            }
-            BuiltinMethod::MemberEntry(method) => {
-                return Ok(Definition::Method(
-                    signature,
-                    method.emit(class, linker, code)?,
-                ));
-            }
-            BuiltinMethod::ImageSpi(method) => {
-                return Ok(Definition::Method(
-                    signature,
-                    method.emit(class, linker, code)?,
-                ));
-            }
-            BuiltinMethod::ImageMeta(method) => {
-                return Ok(Definition::Method(
-                    signature,
-                    method.emit(class, linker, code)?,
-                ));
-            }
-            BuiltinMethod::ImageStream(method) => {
-                return Ok(Definition::Method(
-                    signature,
-                    method.emit(class, linker, code)?,
-                ));
-            }
-            BuiltinMethod::Accessibility(method) => {
-                return Ok(Definition::Method(
-                    signature,
-                    method.emit(class, linker, code)?,
-                ));
+            BuiltinMethod::Rest(method) => {
+                return Ok(Definition::Method(signature, method.emit(class, linker, code)?));
             }
             BuiltinMethod::WebSocket(method) => {
                 return Ok(Definition::Method(
@@ -19338,112 +19251,10 @@ fn compile_method<R: Read + Seek>(
                     method.emit(class, linker, code)?,
                 ));
             }
-            BuiltinMethod::CdiEvent(method) => {
-                return Ok(Definition::Method(
-                    signature,
-                    method.emit(class, linker, code)?,
-                ));
-            }
-            BuiltinMethod::Transaction(method) => {
-                return Ok(Definition::Method(
-                    signature,
-                    method.emit(class, linker, code)?,
-                ));
-            }
-            BuiltinMethod::CdiLiteral(method) => {
-                return Ok(Definition::Method(
-                    signature,
-                    method.emit(class, linker, code)?,
-                ));
-            }
-            BuiltinMethod::CdiSpi(method) => {
-                return Ok(Definition::Method(
-                    signature,
-                    method.emit(class, linker, code)?,
-                ));
-            }
-            BuiltinMethod::Cdi(method) => {
-                return Ok(Definition::Method(
-                    signature,
-                    method.emit(class, linker, code)?,
-                ));
-            }
             BuiltinMethod::Jaxb(method) => {
                 return Ok(Definition::Method(signature, method.emit(class, requested, linker, code)?));
             }
             BuiltinMethod::BeanValidation(method) => {
-                return Ok(Definition::Method(
-                    signature,
-                    method.emit(class, linker, code)?,
-                ));
-            }
-            BuiltinMethod::JndiName(method) => {
-                return Ok(Definition::Method(
-                    signature,
-                    method.emit(class, linker, code)?,
-                ));
-            }
-            BuiltinMethod::JndiDir(method) => {
-                return Ok(Definition::Method(
-                    signature,
-                    method.emit(class, linker, code)?,
-                ));
-            }
-            BuiltinMethod::Jndi(method) => {
-                return Ok(Definition::Method(
-                    signature,
-                    method.emit(class, linker, code)?,
-                ));
-            }
-            BuiltinMethod::JndiEvent(method) => {
-                return Ok(Definition::Method(
-                    signature,
-                    method.emit(class, linker, code)?,
-                ));
-            }
-            BuiltinMethod::JndiLdap(method) => {
-                return Ok(Definition::Method(
-                    signature,
-                    method.emit(class, linker, code)?,
-                ));
-            }
-            BuiltinMethod::PrintService(method) => {
-                return Ok(Definition::Method(
-                    signature,
-                    method.emit(class, linker, code)?,
-                ));
-            }
-            BuiltinMethod::PrintDoc(method) => {
-                return Ok(Definition::Method(
-                    signature,
-                    method.emit(class, linker, code)?,
-                ));
-            }
-            BuiltinMethod::PrintAttr(method) => {
-                return Ok(Definition::Method(
-                    signature,
-                    method.emit(class, linker, code)?,
-                ));
-            }
-            BuiltinMethod::AwtPrint(method) => {
-                return Ok(Definition::Method(
-                    signature,
-                    method.emit(class, linker, code)?,
-                ));
-            }
-            BuiltinMethod::SoundClip(method) => {
-                return Ok(Definition::Method(
-                    signature,
-                    method.emit(class, linker, code)?,
-                ));
-            }
-            BuiltinMethod::Sampled(method) => {
-                return Ok(Definition::Method(
-                    signature,
-                    method.emit(class, linker, code)?,
-                ));
-            }
-            BuiltinMethod::Midi(method) => {
                 return Ok(Definition::Method(
                     signature,
                     method.emit(class, linker, code)?,
@@ -19540,6 +19351,7 @@ fn compile_method<R: Read + Seek>(
             BuiltinMethod::Exit => {
                 code.extend([W::LocalGet(0), W::Call(linker.guest_exit()), W::Unreachable])
             }
+            _ => unreachable!("handled by standard_emit"),
         }
         code.push(W::End);
         return Ok(Definition::Method(signature, Body::new([], code)));

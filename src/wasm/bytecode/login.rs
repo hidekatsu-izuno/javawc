@@ -7,7 +7,7 @@ use super::{
     documents::{cast, field, nonnull, throw, virtual_call},
     exceptions::{self, Builtin, PAYLOAD},
     instant::static_call,
-    link::{Linker, NULL_REF},
+    link::Linker,
     security_domain,
 };
 use crate::java::classfile::{ABSTRACT, FINAL, INTERFACE, PROTECTED, PUBLIC, STATIC};
@@ -15,7 +15,7 @@ use Class::*;
 use anyhow::Result;
 use std::io::{Read, Seek};
 use wasm_encoder::{BlockType, Instruction as W, ValType};
-const NIL: W<'static> = W::RefNull(NULL_REF);
+use crate::wasm::bytecode::NIL;
 const INT: ValType = ValType::I32;
 const LOGIN_ERROR: Builtin = Builtin::Login(LoginException);
 const CFG: Builtin = Builtin::Login(Configuration);

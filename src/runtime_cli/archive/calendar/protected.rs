@@ -1,5 +1,6 @@
 //! Synchronize protected Calendar storage without keeping WasmGC roots
 //! inside native state. Java code can retain both arrays across calls.
+use crate::runtime_cli::MutexExt;
 use super::super::object::Payload;
 use super::*;
 use wasmtime::Val;
@@ -38,7 +39,7 @@ fn sync<T>(
         for (i, value) in fields.iter_mut().enumerate().take(n) {
             *value = i64::from(values.get(&mut caller, i as u32)?.unwrap_i32());
         }
-        let mut c = state(&caller, &handle)?.lock().unwrap();
+        let mut c = state(&caller, &handle)?.lock_unpoisoned();
         c.time = valid.then_some(millis);
         c.last_time = millis;
         c.complete = partial && all;
@@ -47,7 +48,7 @@ fn sync<T>(
         c.fields[..n].copy_from_slice(&fields[..n]);
     } else {
         let (fields, stamps, time, partial, complete, all) = {
-            let c = state(&caller, &handle)?.lock().unwrap();
+            let c = state(&caller, &handle)?.lock_unpoisoned();
             (c.fields, c.stamps, c.time, c.partial, c.complete, c.all_fields)
         };
         for (i, &value) in fields.iter().enumerate().take(n) {

@@ -1,5 +1,6 @@
 //! Incremental text decoding for Java readers and the tool launcher.
 
+use crate::runtime_cli::MutexExt;
 mod charset;
 mod encoder;
 mod input_reader;
@@ -13,7 +14,7 @@ use std::{
 use javawc::wasm::archive_runtime::{
     self as abi, Import, charset_decoder, text_decoder::NEED_BYTES,
 };
-use wasmtime::{ArrayRef, Caller, ExternRef, Linker, Result, Rooted, ensure, error::Context};
+use wasmtime::{ArrayRef, Caller, ExternRef, Linker, Result, Rooted, ensure};
 
 use crate::runtime_cli::http_io::GuestBytes;
 
@@ -64,15 +65,14 @@ pub(super) fn link<T: 'static>(
          count: i32| {
             if count == -1 {
                 return decoder(&caller, &state)?
-                    .lock()
-                    .expect("text decoder")
+                    .lock_unpoisoned()
                     .push(&[], true);
             }
             let source = GuestBytes::new(&caller, &array, 0, count)?;
             // Keep the decoder alive independently of the store while borrowing guest bytes.
             let state = Arc::clone(decoder(&caller, &state)?);
             source.with_range(&mut caller, 0, source.len(), |bytes| {
-                state.lock().expect("text decoder").push(bytes, false)
+                state.lock_unpoisoned().push(bytes, false)
             })?
         },
     )?;
@@ -80,7 +80,7 @@ pub(super) fn link<T: 'static>(
         abi::MODULE,
         Import::Utf8DecoderRead.name(),
         |caller: Caller<'_, T>, state: Rooted<ExternRef>| {
-            let mut state = decoder(&caller, &state)?.lock().expect("text decoder");
+            let mut state = decoder(&caller, &state)?.lock_unpoisoned();
             Ok(match state.output.get(state.cursor).copied() {
                 Some(unit) => {
                     state.cursor += 1;
@@ -96,7 +96,7 @@ pub(super) fn link<T: 'static>(
         Import::TextDecoderLine.name(),
         |mut caller: Caller<'_, T>, state: Rooted<ExternRef>, template: Rooted<ArrayRef>| {
             let state = Arc::clone(decoder(&caller, &state)?);
-            let mut state = state.lock().expect("text decoder");
+            let mut state = state.lock_unpoisoned();
             match state.line() {
                 Line::Complete(units) => char_array_from_slice(&mut caller, &template, &units)
                     .map(|line| (0, Some(line))),
@@ -110,8 +110,7 @@ pub(super) fn link<T: 'static>(
         Import::TextDecoderDiscardLine.name(),
         |caller: Caller<'_, T>, state: Rooted<ExternRef>| -> Result<()> {
             decoder(&caller, &state)?
-                .lock()
-                .expect("text decoder")
+                .lock_unpoisoned()
                 .partial_line
                 .clear();
             Ok(())
@@ -275,10 +274,7 @@ fn decoder<'a, T>(
     caller: &'a Caller<'_, T>,
     state: &Rooted<ExternRef>,
 ) -> Result<&'a Arc<Mutex<Decoder>>> {
-    state
-        .data(caller)?
-        .and_then(|state| state.downcast_ref())
-        .context("invalid text decoder")
+    crate::runtime_cli::archive::host_ref(caller, &state, "invalid text decoder")
 }
 
 struct Decoder {

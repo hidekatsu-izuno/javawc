@@ -18,18 +18,21 @@ use wasm_encoder::{BlockType, Instruction as W, ValType};
 mod adaptation;
 mod adapters;
 mod attachment;
+mod binder;
 mod binding;
 mod convenience;
 mod converter;
 mod dom;
 mod errors;
 mod events;
+mod factory;
 mod handlers;
 mod helper_reader;
 mod helper_writer;
 mod location;
 mod members;
 mod read;
+mod schema;
 pub(super) mod signatures;
 mod util;
 mod write;
@@ -46,6 +49,7 @@ macro_rules! types {
                     Self::JaxbSourceReader => "javawc/internal/JaxbSourceReader",
                     Self::JaxbResultHandler => "javawc/internal/JaxbResultHandler",
                     Self::DataHandler => "jakarta/activation/DataHandler",
+                    Self::BinderImpl => "javawc/internal/JAXBBinder",
                     Self::ContextImpl => "javawc/internal/JAXBContext",
                     Self::WriterImpl => "javawc/internal/JAXBMarshaller",
                     Self::ReaderImpl => "javawc/internal/JAXBUnmarshaller",
@@ -58,6 +62,7 @@ macro_rules! types {
 }
 
 types! {
+    Binder=>"Binder", BinderImpl=>"BinderImpl", JAXBContextFactory=>"JAXBContextFactory",
     JaxbFacade=>"JAXB", JAXBContext=>"JAXBContext", Marshaller=>"Marshaller",Unmarshaller=>"Unmarshaller",
     ContextImpl=>"ContextImpl", WriterImpl=>"WriterImpl", ReaderImpl=>"ReaderImpl",IntrospectorImpl=>"IntrospectorImpl",
     AttachmentMarshaller=>"attachment/AttachmentMarshaller", AttachmentUnmarshaller=>"attachment/AttachmentUnmarshaller",
@@ -108,6 +113,7 @@ impl Class {
         if matches!(
             self,
             ContextImpl
+                | BinderImpl
                 | WriterImpl
                 | ReaderImpl
                 | IntrospectorImpl
@@ -119,6 +125,7 @@ impl Class {
         PUBLIC
             | match self {
                 Marshaller
+                | JAXBContextFactory
                 | Unmarshaller
                 | DatatypeConverterInterface
                 | Element
@@ -131,6 +138,7 @@ impl Class {
                 | PrintConversionEvent
                 | NotIdentifiableEvent => ABSTRACT | INTERFACE,
                 JAXBContext
+                | Binder
                 | AbstractMarshallerImpl
                 | AbstractUnmarshallerImpl
                 | MarshallerListener
@@ -172,11 +180,12 @@ impl Class {
             AbstractUnmarshallerImpl | JaxbSourceReader => &[PAYLOAD; 2],
             JaxbResultHandler => &[PAYLOAD; 4],
             JAXBResult => &[PAYLOAD],
-            ReaderImpl => &[PAYLOAD; 4],
+            BinderImpl | ReaderImpl => &[PAYLOAD; 5],
             WriterImpl => &[
                 PAYLOAD,
                 ValType::I32,
                 ValType::I32,
+                PAYLOAD,
                 PAYLOAD,
                 PAYLOAD,
                 PAYLOAD,
@@ -199,6 +208,7 @@ impl Class {
             JAXBResult => Builtin::Document(super::documents::Class::SaxResult),
             JaxbSourceReader => Builtin::Document(super::documents::Class::SaxFilterImpl),
             JaxbResultHandler => Builtin::Document(super::documents::Class::SaxDefaultHandler),
+            BinderImpl => J(Binder),
             ContextImpl => J(JAXBContext),
             IntrospectorImpl => J(JAXBIntrospector),
             ParseConversionEventImpl | PrintConversionEventImpl | NotIdentifiableEventImpl => {
@@ -247,6 +257,9 @@ enum Op {
     HelperReader,
     HelperWriter,
     Util,
+    Binder,
+    Factory,
+    Schema,
     Handler,
     Attachment,
     Abstract,
@@ -288,6 +301,7 @@ runtime_methods! {
     (JAXBElement,"setNil","(Z)V")=>Op::Set(4),
     (JAXBElement,"isNil"|"isGlobalScope"|"isTypeSubstituted","()Z")=>Op::Element,
     (JAXBPermission,"<init>","(Ljava/lang/String;)V")=>Op::Permission,
+    (JAXBContext|ContextImpl,"generateSchema","(Ljakarta/xml/bind/SchemaOutputResolver;)V")=>Op::Schema,
     (JAXBIntrospector|SchemaOutputResolver,"<init>","()V")=>Op::Noop,
     (JAXBIntrospector,"isElement","(Ljava/lang/Object;)Z")=>Op::Abstract,
     (JAXBIntrospector,"getElementName","(Ljava/lang/Object;)Ljavax/xml/namespace/QName;")=>Op::Abstract,
@@ -313,6 +327,8 @@ impl Method {
             .chain(converter::operation_signatures(class))
             .chain(helper_reader::operation_signatures(class))
             .chain(helper_writer::operation_signatures(class))
+            .chain(binder::operation_signatures(class))
+            .chain(factory::operation_signatures(class))
             .chain(util::operation_signatures(class))
             .chain(handlers::operation_signatures(class))
             .chain(events::operation_signatures(class))
@@ -331,6 +347,8 @@ impl Method {
             .or_else(|| converter::operation(class, name, desc))
             .or_else(|| helper_reader::operation(class, name, desc))
             .or_else(|| helper_writer::operation(class, name, desc))
+            .or_else(|| binder::operation(class, name, desc))
+            .or_else(|| factory::operation(class, name, desc))
             .or_else(|| util::operation(class, name, desc))
             .or_else(|| handlers::operation(class, name, desc))
             .or_else(|| events::operation(class, name, desc))
@@ -343,11 +361,11 @@ impl Method {
         let access = match (class, name) {
             (AbstractMarshallerImpl, _) => helper_writer::flags(name, desc),
             (AbstractUnmarshallerImpl, _) => helper_reader::flags(name, desc),
-            (MarshallerListener | UnmarshallerListener, "<init>") => PROTECTED,
+            (Binder | MarshallerListener | UnmarshallerListener, "<init>") => PROTECTED,
             (JAXBContext, "newInstance") => {
                 PUBLIC
                     | STATIC
-                    | if desc.contains("Map;") {
+                    | if !desc.starts_with("([") || desc.contains("Map;") {
                         0
                     } else {
                         crate::java::classfile::VARARGS
@@ -404,6 +422,9 @@ impl Method {
             Op::Converter => locals = converter::emit(class, m, l, c)?,
             Op::HelperReader => locals = helper_reader::emit(class, m, l, c)?,
             Op::HelperWriter => locals = helper_writer::emit(class, m, l, c)?,
+            Op::Binder => locals = binder::emit(class, m, l, c)?,
+            Op::Factory => locals = factory::emit(class, m, l, c)?,
+            Op::Schema => locals = schema::emit(class, l, c)?,
             Op::Util => locals = util::emit(class, m, l, c)?,
             Op::Handler => locals = handlers::emit(class, m, l, c)?,
             Op::Event => locals = events::emit(class, m, l, c)?,

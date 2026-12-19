@@ -11,7 +11,7 @@ use super::{
     documents::{cast, field, nonnull, throw, virtual_call},
     exceptions::{Builtin, PAYLOAD},
     instant::static_call,
-    link::{Linker, NULL_REF},
+    link::Linker,
     memberentry, opcodes,
 };
 use crate::java::classfile::{ABSTRACT, FINAL, PUBLIC, STATIC};
@@ -20,7 +20,7 @@ use anyhow::Result;
 use api::Class as Kind;
 use std::io::{Read, Seek};
 use wasm_encoder::{BlockType, Instruction as W, ValType};
-const NIL: W<'static> = W::RefNull(NULL_REF);
+use crate::wasm::bytecode::NIL;
 const OP: Builtin = Builtin::Opcodes(opcodes::Class::Opcode);
 const TYPE: Builtin = Builtin::Opcodes(opcodes::Class::TypeKind);
 const BAD: Builtin = Builtin::IllegalArgumentException;

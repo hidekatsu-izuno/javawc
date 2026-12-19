@@ -79,6 +79,7 @@ impl Helpers<'_> {
                 page: ActionValue::Body(body),
                 ..
             }
+            | Part::SetPropertyBody(_, _, body)
             | Part::Transaction(_, _, body)
             | Part::SqlUpdate(_, body)
             | Part::SqlParam(_, body)

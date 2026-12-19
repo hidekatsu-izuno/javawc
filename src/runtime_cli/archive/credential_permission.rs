@@ -1,9 +1,9 @@
 //! Principal requirements in a JAAS PrivateCredentialPermission.
 use super::http::{GuestArray, char_array, units};
 use javawc::wasm::archive_runtime::{Import, MODULE};
-use wasmtime::{Caller, ExternRef, Linker, Result, Rooted, error::Context};
+use wasmtime::{Caller, ExternRef, Linker, Result, error::Context};
 
-type Handle = Rooted<ExternRef>;
+use crate::runtime_cli::archive::Handle;
 const SPACE: u16 = b' ' as u16;
 const QUOTE: u16 = b'"' as u16;
 const STAR: &[u16] = &[b'*' as u16];
@@ -49,9 +49,7 @@ impl Requirements {
     }
 }
 fn requirements<'a, T>(caller: &'a Caller<'_, T>, h: &Handle) -> Result<&'a Requirements> {
-    h.data(caller)?
-        .and_then(|data| data.downcast_ref())
-        .context("expected a private credential permission")
+    crate::runtime_cli::archive::host_ref(caller, &h, "expected a private credential permission")
 }
 pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
     linker.func_wrap(

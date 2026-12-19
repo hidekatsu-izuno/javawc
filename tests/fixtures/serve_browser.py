@@ -154,6 +154,49 @@ def gridbag(ws, frames):
     assert node(frames, "label")[-1] == "First Last"
 
 
+def accessible_text(ws, frames):
+    assert node(frames, "edit")[-3:] == ["0", "3", "3"]
+    state = {"text": "A😀字", "start": 4, "end": 4, "backward": False}
+    frames = send(ws, "text", 2, state, frames=frames)
+    assert node(frames, "label")[-1] == "Edit 1 at 4"
+    state.update(start=1, end=3, backward=True)
+    frames = send(ws, "text", 1, state, frames=frames)
+    assert node(frames, "label")[-1] == "1-3 at 1 😀 edits 1"
+    state.update(text="Line one\nLine two", start=9, end=13, backward=False)
+    frames = send(ws, "area", 2, state, frames=frames)
+    frames = send(ws, "button", 1, frames=frames)
+    assert node(frames, "label")[-1] == "9-13 at 13 Line edits 1"
+    assert node(frames, "edit")[-3:] == ["0", "4", "4"]
+
+
+def actions(ws, frames):
+    for selected, expected in [("true", "Checked"), ("false", "Unchecked")]:
+        frames = send(ws, "checkbox", 3, selected, frames=frames)
+        assert node(frames, "label")[-1] == expected
+    for count in (1, 2):
+        frames = send(ws, "button", 1, frames=frames)
+        assert node(frames, "label")[-1] == f"Applied {count}"
+        assert node(frames, "range")[-1] == "90"
+        options = [s.split("\t") for s in frames if s.startswith("option\t")]
+        assert [row[-1] for row in options if row[3] == "true"] == ["Three"]
+
+
+def styles(ws, frames):
+    button = int(node(frames, "button")[1])
+    click = json.dumps([button, 1, ""])
+    ws.send(click)
+    query = ws.recv().split("\t")
+    assert query[:3] == ["metrics", "text", "1"] and float(query[3]) == 20
+    assert query[4:] == ["Monospaced", "JavaWC"]
+    # An action arriving while Java waits for metrics stays in the input queue.
+    ws.send(click)
+    ws.send(json.dumps([0, 13, [72, 18, 5]]))
+    assert ws.recv().startswith("metrics\twidths\t")
+    ws.send(json.dumps([0, 13, [12] * 256]))
+    assert node(render(ws), "label")[-1] == "Width 72 height 23"
+    assert node(render(ws), "label")[-1] == "Cleared"
+
+
 def focus(ws, frames):
     first, skip, last = [int(s.split("\t")[1]) for s in frames if s.startswith("text\t")]
     button = int(node(frames, "button")[1])
@@ -238,6 +281,54 @@ def direction(ws, frames):
         assert directions == [orientation] * (1 + len(cells))
 
 
+def paint_wheel(ws, frames):
+    def click(label, frames):
+        row = next(
+            r.split("\t")
+            for r in frames
+            if isinstance(r, str) and r.startswith("button\t") and r.split("\t")[-1] == label
+        )
+        ws.send(json.dumps([int(row[1]), 1, ""]))
+        return render(ws)
+
+    canvas = node(frames, "canvas")
+    cid = canvas[1]
+    inp = next(r.split("\t") for r in frames if isinstance(r, str) and r.startswith(f"input\t{cid}\t"))
+    assert int(inp[2]) & 512
+    initial = next(x for x in frames if isinstance(x, bytes))
+    assert initial.startswith(b"\x89PNG")
+    assert not any(isinstance(x, str) and x.startswith("patch\t") for x in frames)
+    # Full repaint with only the 30x30 badge changed emits a cropped patch PNG.
+    frames = click("Toggle", frames)
+    assert node(frames, "label")[-1] == "Badge 2"
+    assert f"patch\t{cid}\t200\t120\t20\t20" in frames, frames
+    patch_img = next(x for x in frames if isinstance(x, bytes))
+    assert patch_img.startswith(b"\x89PNG") and len(patch_img) < len(initial)
+    # Unchanged repaint sends zero binary image frames.
+    frames = click("Noop", frames)
+    assert node(frames, "label")[-1] == "Noop"
+    assert not any(isinstance(x, bytes) for x in frames)
+    # Partial repaint(20, 20, 30, 30) clears the badge via a cropped patch.
+    frames = click("Clear", frames)
+    assert node(frames, "label")[-1] == "Cleared"
+    assert f"patch\t{cid}\t200\t120\t20\t20" in frames
+    assert next(x for x in frames if isinstance(x, bytes)).startswith(b"\x89PNG")
+    # MouseWheelEvent triggers listener and partial repaint at (80, 20, 20, 20).
+    wheel = "".join(map(chr, [507, 0, 16384 + 45, 16384 + 35, 0, 3, 16384 + 2]))
+    frames = send(ws, "canvas", 6, wheel, frames=frames)
+    assert node(frames, "label")[-1] == "Wheel 2 units 6 type 0 at 45,35", frames
+    assert f"patch\t{cid}\t200\t120\t80\t20" in frames
+    assert next(x for x in frames if isinstance(x, bytes)).startswith(b"\x89PNG")
+
+
+def menu_access(ws, frames):
+    assert node(frames, "menubar")[14] == "Main menu"
+    assert node(frames, "choice")[14] == "Theme"
+    assert node(frames, "menuitem")[14] == "Save"
+    frames = send(ws, "button", 1, frames=frames)
+    assert node(frames, "label")[-1] == "Saved 1 Save"
+
+
 def probe(cli, work, name):
     log = work / (name + ".log")
     with log.open("w") as output:
@@ -261,7 +352,17 @@ def probe(cli, work, name):
                 expect_rejection(addr, 409)
                 if name not in ("cards", "direction"):
                     assert node(frames, "label")[-1] == "Waiting"
-                if name == "focus":
+                if name == "paintwheel":
+                    paint_wheel(ws, frames)
+                elif name == "menuaccess":
+                    menu_access(ws, frames)
+                elif name == "text":
+                    accessible_text(ws, frames)
+                elif name == "actions":
+                    actions(ws, frames)
+                elif name == "styles":
+                    styles(ws, frames)
+                elif name == "focus":
                     focus(ws, frames)
                 elif name == "events":
                     component_events(ws, frames)
@@ -278,6 +379,7 @@ def probe(cli, work, name):
                 elif name == "controls":
                     controls(ws, frames)
                 elif name == "applet":
+                    assert node(frames, "applet")[14:16] == ["Counter", "Count clicks and draw a square"]
                     assert "status\tStarted" in frames
                     image = next(x for x in frames if isinstance(x, bytes))
                     assert image.startswith(b"\x89PNG")
@@ -316,5 +418,5 @@ def probe(cli, work, name):
             process.wait(timeout=5)
 
 
-for mode in ("main", "applet", "controls", "menus", "frames", "cards", "gridbag", "direction", "events", "focus"):
+for mode in ("main", "applet", "controls", "menus", "frames", "cards", "gridbag", "direction", "events", "focus", "styles", "actions", "text", "menuaccess", "paintwheel"):
     probe(sys.argv[1], Path(sys.argv[2]), mode)

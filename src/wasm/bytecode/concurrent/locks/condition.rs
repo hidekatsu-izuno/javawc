@@ -10,6 +10,10 @@ const INTERRUPTED: i32 = 2;
 #[derive(Clone, Copy)]
 pub(in crate::wasm::bytecode::concurrent) enum Method {
     New,
+    Init,
+    Owns,
+    Inner(Observation),
+    Sync(Observation),
     Observe(Observation),
     Await(Wait),
     Signal(bool),
@@ -34,21 +38,35 @@ pub(in crate::wasm::bytecode::concurrent) enum Wait {
 impl Method {
     runtime_methods! {
         [pub(super) fn] class, name, descriptor => Self;
-        (Lock | ReentrantLock, "newCondition", CONDITION) => Self::New,
-        (ReentrantLock, "hasWaiters", "(Ljava/util/concurrent/locks/Condition;)Z") => Self::Observe(Observation::HasWaiters),
-        (ReentrantLock, "getWaitQueueLength", "(Ljava/util/concurrent/locks/Condition;)I") => Self::Observe(Observation::Count),
-        (ReentrantLock, "getWaitingThreads", "(Ljava/util/concurrent/locks/Condition;)Ljava/util/Collection;") => Self::Observe(Observation::Threads),
-        (Condition | LockCondition, "await", "()V") => Self::Await(Wait::Interruptibly),
-        (Condition | LockCondition, "awaitUninterruptibly", "()V") => Self::Await(Wait::Uninterruptibly),
-        (Condition | LockCondition, "awaitNanos", "(J)J") => Self::Await(Wait::Nanos),
-        (Condition | LockCondition, "await", TIMED) => Self::Await(Wait::Timed),
-        (Condition | LockCondition, "awaitUntil", "(Ljava/util/Date;)Z") => Self::Await(Wait::Until),
-        (Condition | LockCondition, "signal" | "signalAll", "()V") => Self::Signal(name == "signalAll"),
+        (LockCondition, "<init>", "(Ljava/util/concurrent/locks/AbstractQueuedSynchronizer;)V") => Self::Init,
+        (QueuedSynchronizer, "owns", "(Ljava/util/concurrent/locks/AbstractQueuedSynchronizer$ConditionObject;)Z") => Self::Owns,
+        (QueuedSynchronizer, "hasWaiters", "(Ljava/util/concurrent/locks/AbstractQueuedSynchronizer$ConditionObject;)Z") => Self::Sync(Observation::HasWaiters),
+        (LockCondition | LongCondition, "hasWaiters", "()Z") => Self::Inner(Observation::HasWaiters),
+        (QueuedSynchronizer, "getWaitQueueLength", "(Ljava/util/concurrent/locks/AbstractQueuedSynchronizer$ConditionObject;)I") => Self::Sync(Observation::Count),
+        (LockCondition | LongCondition, "getWaitQueueLength", "()I") => Self::Inner(Observation::Count),
+        (QueuedSynchronizer, "getWaitingThreads", "(Ljava/util/concurrent/locks/AbstractQueuedSynchronizer$ConditionObject;)Ljava/util/Collection;") => Self::Sync(Observation::Threads),
+        (LockCondition | LongCondition, "getWaitingThreads", "()Ljava/util/Collection;") => Self::Inner(Observation::Threads),
+        (LongCondition, "<init>", "(Ljava/util/concurrent/locks/AbstractQueuedLongSynchronizer;)V") => Self::Init,
+        (LongSynchronizer, "owns", "(Ljava/util/concurrent/locks/AbstractQueuedLongSynchronizer$ConditionObject;)Z") => Self::Owns,
+        (LongSynchronizer, "hasWaiters", "(Ljava/util/concurrent/locks/AbstractQueuedLongSynchronizer$ConditionObject;)Z") => Self::Sync(Observation::HasWaiters),
+        (LongSynchronizer, "getWaitQueueLength", "(Ljava/util/concurrent/locks/AbstractQueuedLongSynchronizer$ConditionObject;)I") => Self::Sync(Observation::Count),
+        (LongSynchronizer, "getWaitingThreads", "(Ljava/util/concurrent/locks/AbstractQueuedLongSynchronizer$ConditionObject;)Ljava/util/Collection;") => Self::Sync(Observation::Threads),
+        (Lock | ReentrantLock | WriteLock, "newCondition", CONDITION) => Self::New,
+        (ReentrantLock | ReentrantReadWriteLock, "hasWaiters", "(Ljava/util/concurrent/locks/Condition;)Z") => Self::Observe(Observation::HasWaiters),
+        (ReentrantLock | ReentrantReadWriteLock, "getWaitQueueLength", "(Ljava/util/concurrent/locks/Condition;)I") => Self::Observe(Observation::Count),
+        (ReentrantLock | ReentrantReadWriteLock, "getWaitingThreads", "(Ljava/util/concurrent/locks/Condition;)Ljava/util/Collection;") => Self::Observe(Observation::Threads),
+        (Condition | LockCondition | LongCondition, "await", "()V") => Self::Await(Wait::Interruptibly),
+        (Condition | LockCondition | LongCondition, "awaitUninterruptibly", "()V") => Self::Await(Wait::Uninterruptibly),
+        (Condition | LockCondition | LongCondition, "awaitNanos", "(J)J") => Self::Await(Wait::Nanos),
+        (Condition | LockCondition | LongCondition, "await", TIMED) => Self::Await(Wait::Timed),
+        (Condition | LockCondition | LongCondition, "awaitUntil", "(Ljava/util/Date;)Z") => Self::Await(Wait::Until),
+        (Condition | LockCondition | LongCondition, "signal" | "signalAll", "()V") => Self::Signal(name == "signalAll"),
     }
 
     pub(super) fn flags(self) -> u16 {
         match self {
-            Self::Await(_) | Self::Signal(_) => PUBLIC | FINAL,
+            Self::Inner(_) => PROTECTED | FINAL,
+            Self::Await(_) | Self::Signal(_) | Self::Owns | Self::Sync(_) => PUBLIC | FINAL,
             Self::Observe(Observation::Threads) => PROTECTED,
             _ => PUBLIC,
         }
@@ -61,54 +79,166 @@ impl Method {
         linker: &mut Linker<R>,
         code: &mut Vec<W<'static>>,
     ) -> Result<Vec<ValType>> {
-        Ok(match self {
-            Self::New => {
-                let condition = linker.builtin_instance(Builtin::Concurrent(LockCondition));
-                code.extend([
-                    W::LocalGet(0),
-                    W::RefNull(NULL_REF),
-                    W::StructNew(condition),
-                ]);
-                Vec::new()
+        let _ = layout;
+        let kind = linker.classes.builtin(class);
+        let long = kind == Some(Builtin::Concurrent(LongSynchronizer))
+            || kind == Some(Builtin::Concurrent(LongCondition));
+        let rw = matches!(
+            kind,
+            Some(Builtin::Concurrent(WriteLock | ReentrantReadWriteLock))
+        );
+        let rw_long = linker.classes.target_release() >= 25;
+        let condition = linker.builtin_instance(Builtin::Concurrent(if long || (rw && rw_long) {
+            LongCondition
+        } else {
+            LockCondition
+        }));
+        match self {
+            Self::Init => {
+                store(class, LOCK, 0, W::LocalGet(1), code);
+                Ok(vec![])
             }
-            Self::Observe(observation) => observe(layout, observation, linker, code)?,
-            Self::Await(wait) => wait.emit(layout, class, linker, code)?,
-            Self::Signal(all) => signal(layout, class, all, linker, code),
-        })
+            Self::New => {
+                if rw {
+                    code.extend(get(class, 0, 0));
+                } else {
+                    code.push(W::LocalGet(0));
+                }
+                code.extend([W::RefNull(NULL_REF), W::StructNew(condition)]);
+                Ok(vec![])
+            }
+            Self::Observe(_) | Self::Sync(_) | Self::Owns => {
+                nonnull(1, linker, code);
+                if matches!(self, Self::Observe(_)) {
+                    code.extend([
+                        W::LocalGet(1),
+                        W::RefTestNonNull(wasm_encoder::HeapType::Concrete(condition)),
+                        W::I32Eqz,
+                        W::If(BlockType::Empty),
+                    ]);
+                    raise(Builtin::IllegalArgumentException, "not owner", linker, code);
+                    code.push(W::End);
+                }
+                code.extend(get(condition, LOCK, 1));
+                code.extend([W::LocalGet(0), W::RefEq]);
+                if matches!(self, Self::Owns) {
+                    return Ok(vec![]);
+                }
+                code.extend([W::I32Eqz, W::If(BlockType::Empty)]);
+                raise(Builtin::IllegalArgumentException, "Not owner", linker, code);
+                code.push(W::End);
+                let (Self::Observe(op) | Self::Sync(op)) = self else {
+                    unreachable!()
+                };
+                snapshot(
+                    Layout::for_type(class, linker),
+                    condition,
+                    1,
+                    op,
+                    linker,
+                    code,
+                )
+            }
+            _ => {
+                // ReentrantLock and the write view expose the same public
+                // ConditionObject type as user-defined queued synchronizers.
+                for owner in [ReentrantLock, ReentrantReadWriteLock] {
+                    if long != (owner == ReentrantReadWriteLock && rw_long) {
+                        continue;
+                    }
+                    let layout = Layout::for_lock(Builtin::Concurrent(owner), linker);
+                    code.extend(get(condition, LOCK, 0));
+                    code.extend([
+                        W::RefTestNonNull(wasm_encoder::HeapType::Concrete(layout.lock)),
+                        W::If(BlockType::Empty),
+                    ]);
+                    self.operation_body(layout, condition, linker, code)?;
+                    code.extend([W::Return, W::End]);
+                }
+                let sync = if long {
+                    LongSynchronizer
+                } else {
+                    QueuedSynchronizer
+                };
+                self.operation_body(
+                    Layout::for_lock(Builtin::Concurrent(sync), linker),
+                    condition,
+                    linker,
+                    code,
+                )
+            }
+        }
+    }
+    fn operation_body<R: Read + Seek>(
+        self,
+        layout: Layout,
+        condition: u32,
+        l: &mut Linker<R>,
+        c: &mut Vec<W<'static>>,
+    ) -> Result<Vec<ValType>> {
+        match self {
+            Self::Inner(op) => snapshot(layout, condition, 0, op, l, c),
+            Self::Signal(all) => signal(layout, condition, all, l, c),
+            Self::Await(wait) => wait.emit(layout, condition, l, c),
+            _ => unreachable!(),
+        }
     }
 }
 
-fn observe<R: Read + Seek>(
+fn sync<R: Read + Seek>(layout: Layout, l: &Linker<R>) -> bool {
+    matches!(
+        l.classes.builtin(layout.lock),
+        Some(Builtin::Concurrent(LongSynchronizer | QueuedSynchronizer))
+    )
+}
+fn check_owner<R: Read + Seek>(
     layout: Layout,
-    observation: Observation,
-    linker: &mut Linker<R>,
-    code: &mut Vec<W<'static>>,
+    lock: u32,
+    current: u32,
+    l: &mut Linker<R>,
+    c: &mut Vec<W<'static>>,
+) -> Result<()> {
+    if sync(layout, l) {
+        let held = synchronizer::sync_call(layout.lock, "isHeldExclusively", "()Z", l)?;
+        c.extend([
+            W::LocalGet(lock),
+            W::Call(held),
+            W::I32Eqz,
+            W::If(BlockType::Empty),
+        ]);
+        throw(Builtin::IllegalMonitorStateException, l, c);
+        c.push(W::End);
+    } else {
+        layout.require_owner(lock, current, l, c);
+    }
+    Ok(())
+}
+fn snapshot<R: Read + Seek>(
+    layout: Layout,
+    condition: u32,
+    receiver: u32,
+    op: Observation,
+    l: &mut Linker<R>,
+    c: &mut Vec<W<'static>>,
 ) -> Result<Vec<ValType>> {
-    let condition = linker.builtin_instance(Builtin::Concurrent(LockCondition));
-    nonnull(1, linker, code);
-    code.extend([
-        W::LocalGet(1),
-        W::RefTestNonNull(wasm_encoder::HeapType::Concrete(condition)),
-        W::I32Eqz,
-        W::If(BlockType::Empty),
-    ]);
-    raise(Builtin::IllegalArgumentException, "not owner", linker, code);
-    code.push(W::End);
-    code.extend(get(condition, LOCK, 1));
-    code.extend([W::LocalGet(0), W::RefEq, W::I32Eqz, W::If(BlockType::Empty)]);
-    raise(Builtin::IllegalArgumentException, "Not owner", linker, code);
-    code.extend([W::End, W::Call(linker.current_thread()), W::LocalSet(2)]);
-    layout.require_owner(0, 2, linker, code);
-    code.extend(get(condition, WAITERS, 1));
-    if matches!(observation, Observation::Threads) {
-        // Reuse the owner-check local for iteration after checking ownership.
-        return queue_snapshot(layout, queue::HEAD, queue::NEXT, 2, linker, code);
+    if receiver == 0 {
+        c.extend(get(condition, LOCK, 0));
+        c.push(W::LocalSet(1));
     }
-    queue_count(layout, 2, code);
-    if matches!(observation, Observation::HasWaiters) {
-        code.extend([W::I32Eqz, W::I32Eqz]);
+    c.extend([W::Call(l.current_thread()), W::LocalSet(2)]);
+    check_owner(layout, 1 - receiver, 2, l, c)?;
+    c.extend(get(condition, WAITERS, receiver));
+    let mut locals = vec![PAYLOAD; (1 - receiver) as usize];
+    if matches!(op, Observation::Threads) {
+        locals.extend(queue_snapshot(layout, queue::HEAD, queue::NEXT, 2, l, c)?);
+    } else {
+        queue_count(layout, 2, c);
+        if matches!(op, Observation::HasWaiters) {
+            c.extend([W::I32Eqz, W::I32Eqz]);
+        }
+        locals.push(PAYLOAD);
     }
-    Ok(vec![PAYLOAD])
+    Ok(locals)
 }
 
 fn signal<R: Read + Seek>(
@@ -117,7 +247,7 @@ fn signal<R: Read + Seek>(
     all: bool,
     linker: &mut Linker<R>,
     code: &mut Vec<W<'static>>,
-) -> Vec<ValType> {
+) -> Result<Vec<ValType>> {
     const OWNER: u32 = 1;
     const CURRENT: u32 = 2;
     const WAITING: u32 = 3;
@@ -130,7 +260,7 @@ fn signal<R: Read + Seek>(
         W::Call(linker.current_thread()),
         W::LocalSet(CURRENT),
     ]);
-    layout.require_owner(OWNER, CURRENT, linker, code);
+    check_owner(layout, OWNER, CURRENT, linker, code)?;
     code.extend(get(condition, WAITERS, 0));
     code.extend([
         W::LocalTee(WAITING),
@@ -162,7 +292,7 @@ fn signal<R: Read + Seek>(
             W::End,
         ]);
     }
-    vec![PAYLOAD; 5]
+    Ok(vec![PAYLOAD; 5])
 }
 
 impl Wait {
@@ -201,7 +331,14 @@ impl Wait {
         if interruptible {
             interrupt(layout, lock, current, None, linker, code);
         }
-        layout.require_owner(lock, current, linker, code);
+        check_owner(layout, lock, current, linker, code)?;
+        let custom = sync(layout, linker);
+        let long =
+            linker.classes.builtin(layout.lock) == Some(Builtin::Concurrent(LongSynchronizer));
+        let rw = linker.classes.builtin(layout.lock)
+            == Some(Builtin::Concurrent(ReentrantReadWriteLock));
+        let read_depth = if timed { lock + 9 } else { lock + 7 };
+        let desc = if long { "(J)Z" } else { "(I)Z" };
         require_scheduler(linker, code);
         layout.ensure_queue(condition, WAITERS, 0, conditions, code);
         layout.ensure_queue(layout.lock, super::WAITERS, lock, pending, code);
@@ -213,9 +350,40 @@ impl Wait {
             W::Call(linker.lock_queue(QueueOp::Append)),
         ]);
         code.extend(get(layout.lock, DEPTH, lock));
+        if !long {
+            code.push(W::I64ExtendI32S);
+        }
         code.push(W::LocalSet(depth));
-        store(layout.lock, DEPTH, lock, W::I32Const(0), code);
-        layout.release_owner(lock, linker, code);
+        if custom {
+            let release = synchronizer::sync_call(layout.lock, "release", desc, linker)?;
+            code.extend([W::LocalGet(lock), W::LocalGet(depth)]);
+            if !long {
+                code.push(W::I32WrapI64);
+            }
+            code.extend([
+                W::Call(release),
+                W::I32Eqz,
+                W::If(BlockType::Empty),
+                W::LocalGet(waiter),
+                W::Call(linker.lock_queue(QueueOp::Detach)),
+            ]);
+            throw(Builtin::IllegalMonitorStateException, linker, code);
+            code.push(W::End);
+        } else {
+            if rw {
+                code.extend(get(layout.lock, read_write::READ_TOTAL, lock));
+                code.push(W::LocalSet(read_depth));
+                store(
+                    layout.lock,
+                    read_write::READ_TOTAL,
+                    lock,
+                    W::I32Const(0),
+                    code,
+                );
+            }
+            store(layout.lock, DEPTH, lock, W::I32Const(0), code);
+            layout.release_owner(lock, linker, code);
+        }
 
         // Only a still-enqueued condition waiter can cancel its condition wait.
         // A signal has already transferred the node to the lock's queue.
@@ -264,10 +432,24 @@ impl Wait {
 
         // Reacquisition is uninterruptible and restores the full reentrant depth.
         code.extend([W::Block(BlockType::Empty), W::Loop(BlockType::Empty)]);
-        code.extend(get(layout.lock, OWNER, lock));
-        code.push(W::RefIsNull);
         code.extend(get(layout.queue, queue::HEAD, pending));
-        code.extend([W::LocalGet(waiter), W::RefEq, W::I32And, W::BrIf(1)]);
+        code.extend([W::LocalGet(waiter), W::RefEq, W::If(BlockType::Empty)]);
+        if custom {
+            let acquire = synchronizer::sync_call(layout.lock, "tryAcquire", desc, linker)?;
+            code.extend([W::LocalGet(lock), W::LocalGet(depth)]);
+            if !long {
+                code.push(W::I32WrapI64);
+            }
+            code.push(W::Call(acquire));
+        } else {
+            code.extend(get(layout.lock, OWNER, lock));
+            code.push(W::RefIsNull);
+            if rw {
+                code.extend(get(layout.lock, read_write::READ_TOTAL, lock));
+                code.extend([W::I32Eqz, W::I32And]);
+            }
+        }
+        code.extend([W::BrIf(2), W::End]);
         store(
             layout.thread,
             threads::WAITING_SYNCHRONIZER,
@@ -288,8 +470,25 @@ impl Wait {
             W::LocalGet(waiter),
             W::Call(linker.lock_queue(QueueOp::Detach)),
         ]);
-        set_owner(layout.lock, lock, W::LocalGet(current), linker, code);
-        store(layout.lock, DEPTH, lock, W::LocalGet(depth), code);
+        if !custom {
+            set_owner(layout.lock, lock, W::LocalGet(current), linker, code);
+            code.extend([
+                W::LocalGet(lock),
+                cast(layout.lock),
+                W::LocalGet(depth),
+                W::I32WrapI64,
+                set(layout.lock, DEPTH),
+            ]);
+            if rw {
+                store(
+                    layout.lock,
+                    read_write::READ_TOTAL,
+                    lock,
+                    W::LocalGet(read_depth),
+                    code,
+                );
+            }
+        }
 
         if interruptible {
             code.extend([
@@ -318,10 +517,11 @@ impl Wait {
             _ => {}
         }
         let mut locals = vec![PAYLOAD; 5];
-        locals.extend([ValType::I32; 2]);
+        locals.extend([ValType::I64, ValType::I32]);
         if timed {
             locals.extend([ValType::I64; 2]);
         }
+        locals.push(ValType::I32);
         Ok(locals)
     }
 

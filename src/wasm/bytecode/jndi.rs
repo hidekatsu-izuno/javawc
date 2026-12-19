@@ -6,7 +6,7 @@ use super::{
     concat::word,
     documents::{cast, field, throw, virtual_call as call},
     exceptions::{Builtin, PAYLOAD},
-    link::{Linker, NULL_REF},
+    link::Linker,
 };
 use crate::java::classfile::{ABSTRACT, INTERFACE, MethodRef, PROTECTED, PUBLIC};
 use Builtin::Jndi as B;
@@ -14,7 +14,7 @@ use Class::*;
 use anyhow::{Context, Result};
 use std::io::{Read, Seek};
 use wasm_encoder::{BlockType, Instruction as W, ValType};
-const NIL: W<'static> = W::RefNull(NULL_REF);
+use crate::wasm::bytecode::NIL;
 const E: BlockType = BlockType::Empty;
 const CTX: Builtin = Builtin::Naming(super::naming::Class::Context);
 const FACTORY: &str = "(Ljava/util/Hashtable;)Ljavax/naming/Context;";

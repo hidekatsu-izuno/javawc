@@ -1,5 +1,6 @@
 //! Certificate trust material for Java KeyStore and JSSE.
 
+use crate::runtime_cli::MutexExt;
 use crate::runtime_cli::archive::object::{Payload as _, PayloadAllocator, PayloadType as _};
 
 mod anchor;
@@ -156,9 +157,7 @@ impl Trust {
 }
 
 pub(super) fn object<'a, V: 'static, T>(caller: &'a Caller<'_, T>, ref_: &Handle) -> Result<&'a V> {
-    ref_.data(caller)?
-        .and_then(|data| data.downcast_ref::<V>())
-        .context("invalid TLS state")
+    crate::runtime_cli::archive::host_ref::<V, _>(caller, &ref_, "invalid TLS state")
 }
 
 pub(super) fn manager<'a, T>(caller: &'a Caller<'_, T>, handle: &Handle) -> Result<&'a Trust> {
@@ -306,7 +305,7 @@ pub(super) fn link<T: 'static>(
          password: Option<GuestArray>| {
             let state = state::<KeyStore, _>(&caller, &handle)?;
             let (requested_jks, compatible) = {
-                let state = state.lock().expect("keystore");
+                let state = state.lock_unpoisoned();
                 (state.requested_jks, state.compatible)
             };
             let bytes = stream
@@ -328,7 +327,7 @@ pub(super) fn link<T: 'static>(
                 } else {
                     BTreeMap::new()
                 };
-                state.lock().expect("keystore").initialize_jks(records);
+                state.lock_unpoisoned().initialize_jks(records);
                 return Ok(jca::OK);
             }
             let entries = if let Some(bytes) = bytes {
@@ -341,7 +340,7 @@ pub(super) fn link<T: 'static>(
             } else {
                 BTreeMap::new()
             };
-            let mut state = state.lock().expect("keystore");
+            let mut state = state.lock_unpoisoned();
             state.jks = false;
             state.initialize(entries);
             Ok(jca::OK)
@@ -352,7 +351,7 @@ pub(super) fn link<T: 'static>(
         Import::KeyStoreSize.name(),
         |caller: Caller<'_, T>, handle: Handle| {
             let state = state::<KeyStore, _>(&caller, &handle)?;
-            let state = state.lock().expect("keystore");
+            let state = state.lock_unpoisoned();
             Ok(state.size().map_or(-1, |size| size as i32))
         },
     )?;
@@ -362,7 +361,7 @@ pub(super) fn link<T: 'static>(
         |mut caller: Caller<'_, T>, handle: Handle, alias: GuestArray| {
             let alias = string(&mut caller, &alias)?;
             let store = state::<KeyStore, _>(&caller, &handle)?;
-            let store = store.lock().expect("keystore");
+            let store = store.lock_unpoisoned();
             let date = store.lookup(&alias, |_| true).map(|entry| entry.created);
             Ok((i32::from(date.is_some()), date.unwrap_or_default()))
         },
@@ -377,7 +376,7 @@ pub(super) fn link<T: 'static>(
             let password = password_units(&mut caller, chars)?;
             let state = state::<KeyStore, _>(&caller, &handle)?;
             let encoded = {
-                let state = state.lock().expect("keystore");
+                let state = state.lock_unpoisoned();
                 let Some(entries) = &state.entries else {
                     return Ok((jca::UNINITIALIZED, None));
                 };
@@ -424,7 +423,7 @@ pub(super) fn link<T: 'static>(
                 return Ok(jca::FAILED);
             }
             let state = state::<KeyStore, _>(&caller, &handle)?;
-            let jks = state.lock().expect("keystore").jks;
+            let jks = state.lock_unpoisoned().jks;
             let Some(key) = protect_entry(
                 &mut caller,
                 key,
@@ -435,7 +434,7 @@ pub(super) fn link<T: 'static>(
             else {
                 return Ok(jca::FAILED);
             };
-            let mut state = state.lock().expect("keystore");
+            let mut state = state.lock_unpoisoned();
             let Some((entries, name)) = state.writable(&name) else {
                 return Ok(jca::UNINITIALIZED);
             };
@@ -460,8 +459,7 @@ pub(super) fn link<T: 'static>(
             let alias = string(&mut caller, &alias)?;
             let state = state::<KeyStore, _>(&caller, &handle)?;
             let certificate = state
-                .lock()
-                .expect("keystore")
+                .lock_unpoisoned()
                 .lookup(&alias, |entry| entry.certificate().is_some())
                 .and_then(Entry::certificate)
                 .cloned();
@@ -484,7 +482,7 @@ pub(super) fn link<T: 'static>(
                 .transpose()?
                 .cloned();
             let state = state::<KeyStore, _>(&caller, &handle)?;
-            let mut state = state.lock().expect("keystore");
+            let mut state = state.lock_unpoisoned();
             let bag_alias = state.unqualify_alias(&input_alias).unwrap_or(&input_alias);
             let bag = (!state.jks && cert.is_some())
                 .then(|| pkcs12::Metadata::trusted(bag_alias.to_owned()));
@@ -522,7 +520,7 @@ pub(super) fn link<T: 'static>(
          array: GuestArray| {
             let alias = string(&mut caller, &alias)?;
             let store = state::<KeyStore, _>(&caller, &handle)?;
-            let attributes = store.lock().expect("keystore").entry_attributes(&alias);
+            let attributes = store.lock_unpoisoned().entry_attributes(&alias);
             let array_type = array.ty(&caller)?;
             let array = ArrayRefPre::new(&mut caller, array_type);
             let values = attributes
@@ -541,7 +539,7 @@ pub(super) fn link<T: 'static>(
         |mut caller: Caller<'_, T>, handle: Handle, alias: GuestArray, template: GuestArray| {
             let alias = string(&mut caller, &alias)?;
             let store = state::<KeyStore, _>(&caller, &handle)?;
-            let store = store.lock().expect("keystore");
+            let store = store.lock_unpoisoned();
             store
                 .unqualify_alias(&alias)
                 .map(|alias| char_array(&mut caller, &template, alias.encode_utf16()))
@@ -558,8 +556,7 @@ pub(super) fn link<T: 'static>(
          string: Rooted<StructRef>| {
             let store = state::<KeyStore, _>(&caller, &handle)?;
             let aliases = store
-                .lock()
-                .expect("keystore")
+                .lock_unpoisoned()
                 .entries()
                 .map(|(alias, _)| alias.encode_utf16().collect())
                 .collect();
@@ -627,7 +624,7 @@ pub(super) fn link<T: 'static>(
         |mut caller: Caller<'_, T>, store: Option<Handle>| {
             let trust = if let Some(store) = store {
                 let store = state::<KeyStore, _>(&caller, &store)?;
-                let state = store.lock().expect("keystore");
+                let state = store.lock_unpoisoned();
                 if state.size().is_none() {
                     return Ok(None);
                 }
@@ -839,9 +836,7 @@ fn certificate<T>(
     let Some(handle) = field.externref().flatten() else {
         return Ok(None);
     };
-    Ok(handle
-        .data(&*caller)?
-        .and_then(|data| data.downcast_ref::<X509>())
+    Ok(crate::runtime_cli::archive::host_ref_opt::<X509, _>(&*caller, &handle)?
         .cloned())
 }
 

@@ -1,5 +1,6 @@
 //! Native subprocess capabilities for embedded CLI launches.
 
+use crate::runtime_cli::MutexExt;
 mod exec_options;
 
 use std::{
@@ -11,7 +12,7 @@ use std::{
 };
 
 use javawc::wasm::archive_runtime::{Import, MODULE, process as abi};
-use wasmtime::{AsContextMut, Caller, ExternRef, Linker, Result, Rooted, Val, error::Context};
+use wasmtime::{AsContextMut, Caller, ExternRef, Linker, Result, Val, error::Context};
 
 use super::{
     Runtime,
@@ -20,7 +21,7 @@ use super::{
 use crate::runtime_cli::http_io::GuestBytes;
 
 const PIPE_CAPACITY: usize = 64 * 1024;
-type Handle = Rooted<ExternRef>;
+use crate::runtime_cli::archive::Handle;
 
 #[derive(Clone, Default)]
 pub(in crate::runtime_cli) struct Capabilities {
@@ -164,8 +165,7 @@ pub(super) fn link<T: 'static>(
                 redirects.upstream = Some(
                     process(&caller, &previous)?
                         .child
-                        .lock()
-                        .unwrap()
+                        .lock_unpoisoned()
                         .stdout
                         .take()
                         .context("pipeline source is not available")?,
@@ -188,7 +188,7 @@ pub(super) fn link<T: 'static>(
                 .iter()
                 .filter_map(std::sync::Weak::upgrade)
                 .filter_map(|p| {
-                    let mut child = p.child.lock().unwrap();
+                    let mut child = p.child.lock_unpoisoned();
                     let id = i64::from(child.id());
                     if (if next != 0 { id > pid } else { id == pid })
                         && matches!(child.try_wait(), Ok(None))
@@ -217,7 +217,7 @@ pub(super) fn link<T: 'static>(
                 });
             };
             let p = process(&caller, &handle)?;
-            let mut child = p.child.lock().unwrap();
+            let mut child = p.child.lock_unpoisoned();
             Ok(match op {
                 0 => child.id().into(),
                 1 => i64::from(matches!(child.try_wait(), Ok(None))),
@@ -260,7 +260,7 @@ pub(super) fn link<T: 'static>(
         Import::ProcessStatus.name(),
         |caller: Caller<'_, T>, handle: Handle| -> Result<(i32, i32)> {
             let process = process(&caller, &handle)?;
-            let result = process.child.lock().unwrap().try_wait();
+            let result = process.child.lock_unpoisoned().try_wait();
             Ok(match result {
                 Ok(Some(exit)) => (abi::DONE, status(exit)),
                 Ok(None) => (abi::PENDING, 0),
@@ -275,13 +275,13 @@ pub(super) fn link<T: 'static>(
             let process = process(&caller, &handle)?;
             match action {
                 abi::STDIN => {
-                    process.stdin.lock().unwrap().take();
+                    process.stdin.lock_unpoisoned().take();
                 }
                 abi::STDOUT => process.stdout.close(),
                 abi::STDERR => process.stderr.close(),
                 abi::DESTROY | abi::DESTROY_FORCIBLY | abi::ABORT_STAGE => {
-                    process.stdin.lock().unwrap().take();
-                    let mut child = process.child.lock().unwrap();
+                    process.stdin.lock_unpoisoned().take();
+                    let mut child = process.child.lock_unpoisoned();
                     terminate(&mut child, action != abi::DESTROY);
                     if action == abi::ABORT_STAGE {
                         child.stdout.take();
@@ -346,7 +346,7 @@ pub(super) fn link<T: 'static>(
                 .map(|array| GuestBytes::new(&caller, array, offset, length))
                 .transpose()?;
             let process = process(&caller, &handle)?.stdin.clone();
-            let mut stdin = process.lock().unwrap();
+            let mut stdin = process.lock_unpoisoned();
             let Some(stdin) = &mut *stdin else {
                 return Ok(abi::IO);
             };
@@ -631,9 +631,7 @@ fn terminate(child: &mut Child, force: bool) -> bool {
 }
 
 fn process<'a, T>(caller: &'a Caller<'_, T>, handle: &Handle) -> Result<&'a HostProcess> {
-    handle
-        .data(caller)?
-        .and_then(|data| data.downcast_ref::<Arc<HostProcess>>())
+    crate::runtime_cli::archive::host_ref_opt::<Arc<HostProcess>, _>(caller, &handle)?
         .map(Arc::as_ref)
         .context("invalid subprocess handle")
 }
@@ -698,7 +696,7 @@ struct Pipe(Arc<(Mutex<PipeBuffer>, Condvar)>);
 impl Pipe {
     fn eof() -> Self {
         let pipe = Self::default();
-        pipe.0.0.lock().unwrap().end = Some(abi::EOF);
+        pipe.0.0.lock_unpoisoned().end = Some(abi::EOF);
         pipe
     }
 
@@ -710,7 +708,7 @@ impl Pipe {
             let mut bytes = [0; 8192];
             loop {
                 let result = source.read(&mut bytes);
-                let mut pipe = lock.lock().unwrap();
+                let mut pipe = lock.lock_unpoisoned();
                 match result {
                     Ok(0) => {
                         pipe.end = Some(abi::EOF);
@@ -739,7 +737,7 @@ impl Pipe {
     }
 
     fn available(&self) -> i32 {
-        let pipe = self.0.0.lock().unwrap();
+        let pipe = self.0.0.lock_unpoisoned();
         if pipe.closed {
             abi::IO
         } else {
@@ -748,7 +746,7 @@ impl Pipe {
     }
 
     fn read(&self, size: usize) -> ReadResult {
-        let mut pipe = self.0.0.lock().unwrap();
+        let mut pipe = self.0.0.lock_unpoisoned();
         if pipe.closed {
             return ReadResult::Status(abi::IO);
         }
@@ -762,7 +760,7 @@ impl Pipe {
     }
 
     fn close(&self) {
-        let mut pipe = self.0.0.lock().unwrap();
+        let mut pipe = self.0.0.lock_unpoisoned();
         pipe.closed = true;
         pipe.data.clear();
         self.0.1.notify_one();

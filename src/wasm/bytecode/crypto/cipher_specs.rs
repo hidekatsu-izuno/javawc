@@ -11,7 +11,7 @@ const ARRAYS: Builtin = Builtin::Streams(streams::Class::Arrays);
 const LIST: Builtin = Builtin::Collections(Collection::List);
 const ARG: Builtin = Builtin::IllegalArgumentException;
 const NULL: Builtin = Builtin::NullPointerException;
-type Code = Vec<W<'static>>;
+use crate::wasm::bytecode::Code;
 #[derive(Clone, Copy)]
 pub(super) enum Op {
     Read(u32),

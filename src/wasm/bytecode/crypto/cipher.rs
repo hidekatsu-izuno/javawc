@@ -1,5 +1,7 @@
 //! Cipher and parameter specification methods for compiled Java archives.
 
+mod custom;
+mod identity;
 pub(super) mod parameters;
 
 use std::io::{Read, Seek};
@@ -8,7 +10,7 @@ use anyhow::Result;
 use wasm_encoder::{AbstractHeapType, BlockType, HeapType, Instruction as W, ValType};
 
 use crate::{
-    java::classfile::{FINAL, PUBLIC, STATIC},
+    java::classfile::{FINAL, PROTECTED, PUBLIC, STATIC},
     wasm::archive_runtime::{Import, crypto::cipher as jce},
 };
 
@@ -16,7 +18,10 @@ use super::{
     Builtin, Class, Class::*, EXTERN, Layout, Linker, PAYLOAD, array_length, cast, clone_array,
     copy, fail_if, field, instance, native, nonnull, nonnull_with, set_field, throw, virtual_call,
 };
-use crate::wasm::bytecode::nio::{DIRECT, LIMIT, POSITION};
+use crate::wasm::bytecode::{
+    documents::virtual_call_from,
+    nio::{DIRECT, LIMIT, POSITION},
+};
 
 const NULL: W<'static> = W::RefNull(HeapType::Abstract {
     shared: false,
@@ -59,7 +64,9 @@ impl Arrays {
 
 #[derive(Clone, Copy)]
 pub(super) enum Op {
-    Open(bool),
+    Identity,
+    Construct,
+    Open(u8),
     Algorithm,
     Size(bool),
     Iv(bool),
@@ -67,6 +74,8 @@ pub(super) enum Op {
         parameters: ParameterInput,
         random: bool,
     },
+    InitCert(bool),
+    ToString,
     Array(i32, Arrays),
     Buffer(i32),
     Wrap,
@@ -87,8 +96,11 @@ pub(super) enum ParameterInput {
 impl Op {
     runtime_methods! {
         class, name, descriptor => Self;
-        (Cipher, "getInstance", "(Ljava/lang/String;)Ljavax/crypto/Cipher;") => Self::Open(false),
-        (Cipher, "getInstance", "(Ljava/lang/String;Ljava/lang/String;)Ljavax/crypto/Cipher;") => Self::Open(true),
+        (NullCipher, "<init>", "()V") => Self::Identity,
+        (Cipher, "<init>", "(Ljavax/crypto/CipherSpi;Ljava/security/Provider;Ljava/lang/String;)V") => Self::Construct,
+        (Cipher, "getInstance", "(Ljava/lang/String;)Ljavax/crypto/Cipher;") => Self::Open(0),
+        (Cipher, "getInstance", "(Ljava/lang/String;Ljava/lang/String;)Ljavax/crypto/Cipher;") => Self::Open(1),
+        (Cipher, "getInstance", "(Ljava/lang/String;Ljava/security/Provider;)Ljavax/crypto/Cipher;") => Self::Open(2),
         (Cipher, "getAlgorithm", "()Ljava/lang/String;") => Self::Algorithm,
         (Cipher, "getBlockSize", "()I") => Self::Size(false),
         (Cipher, "getOutputSize", "(I)I") => Self::Size(true),
@@ -100,6 +112,9 @@ impl Op {
         (Cipher, "init", "(ILjava/security/Key;Ljava/security/spec/AlgorithmParameterSpec;Ljava/security/SecureRandom;)V") => Self::Init { parameters: ParameterInput::Spec, random: true },
         (Cipher, "init", "(ILjava/security/Key;Ljava/security/AlgorithmParameters;)V") => Self::Init { parameters: ParameterInput::Object, random: false },
         (Cipher, "init", "(ILjava/security/Key;Ljava/security/AlgorithmParameters;Ljava/security/SecureRandom;)V") => Self::Init { parameters: ParameterInput::Object, random: true },
+        (Cipher, "init", "(ILjava/security/cert/Certificate;)V") => Self::InitCert(false),
+        (Cipher, "init", "(ILjava/security/cert/Certificate;Ljava/security/SecureRandom;)V") => Self::InitCert(true),
+        (Cipher, "toString", "()Ljava/lang/String;") => Self::ToString,
         (Cipher, "update", "([B)[B") => Self::Array(jce::UPDATE, Arrays::Whole),
         (Cipher, "update", "([BII)[B") => Self::Array(jce::UPDATE, Arrays::Range),
         (Cipher, "update", "([BII[B)I") => Self::Array(jce::UPDATE, Arrays::Into),
@@ -136,11 +151,18 @@ impl Op {
     }
 
     pub(super) fn flags(self) -> u16 {
+        if matches!(self, Self::Construct) {
+            return PROTECTED;
+        }
         PUBLIC
             | match self {
-                Self::Open(_) => STATIC,
+                Self::Open(_) => STATIC | FINAL,
                 Self::Parameters(op) => op.flags(),
-                Self::SpecInit(_) | Self::SpecIv | Self::TagLength => 0,
+                Self::Identity
+                | Self::ToString
+                | Self::SpecInit(_)
+                | Self::SpecIv
+                | Self::TagLength => 0,
                 _ => FINAL,
             }
     }
@@ -153,49 +175,56 @@ impl Op {
         code: &mut Vec<W<'static>>,
     ) -> Result<Vec<ValType>> {
         match self {
-            Self::Open(provider) => {
-                let status = if provider { 2 } else { 1 };
-                let handle = status + 1;
-                if provider {
-                    nonnull_with(1, ARGUMENT, linker, code);
-                    chars(1, linker, code)?;
-                    code.push(W::ArrayLen);
-                    code.push(W::I32Eqz);
-                    fail_if(ARGUMENT, linker, code);
-                }
-                nonnull_with(0, Builtin::Crypto(NoAlgorithm), linker, code);
-                chars(0, linker, code)?;
-                if provider {
-                    chars(1, linker, code)?;
-                } else {
-                    code.push(NULL);
-                }
-                code.extend([
-                    W::Call(linker.import(Import::CipherOpen)),
-                    W::LocalSet(handle),
-                ]);
-                checked(
-                    status,
-                    &[
-                        (jce::ALGORITHM, Builtin::Crypto(NoAlgorithm)),
-                        (jce::PADDING, Builtin::Crypto(NoPadding)),
-                        (jce::NO_PROVIDER, Builtin::Crypto(NoProvider)),
-                    ],
-                    linker,
-                    code,
-                );
-                code.extend([
-                    W::LocalGet(handle),
-                    W::LocalGet(0),
-                    W::StructNew(instance(Cipher, linker)),
-                ]);
-                Ok(vec![ValType::I32, EXTERN])
+            Self::Identity => Ok(vec![]),
+            Self::Construct => {
+                custom::construct(class, code);
+                Ok(vec![])
             }
+            Self::Open(mode) => custom::open(mode, class, linker, code),
+            Self::InitCert(random) => custom::init_certificate(class, random, linker, code),
+            Self::ToString => custom::to_string(class, linker, code),
             Self::Algorithm => {
                 field(class, 1, 0, code);
                 Ok(vec![])
             }
             Self::Size(output) => {
+                identity::begin(linker, code);
+                if output {
+                    code.extend([W::LocalGet(1), W::I32Const(0), W::I32LtS]);
+                    fail_if(ARGUMENT, linker, code);
+                    code.push(W::LocalGet(1));
+                } else {
+                    code.push(W::I32Const(1));
+                }
+                code.extend([W::Return, W::End]);
+                custom::is_custom(class, code);
+                code.push(W::If(BlockType::Empty));
+                if output {
+                    custom::require_custom_mode(class, None, linker, code);
+                    code.extend([W::LocalGet(1), W::I32Const(0), W::I32LtS]);
+                    fail_if(ARGUMENT, linker, code);
+                    field(class, custom::SPI_SLOT, 0, code);
+                    code.extend([
+                        W::LocalGet(1),
+                        W::Call(virtual_call_from(
+                            class,
+                            Builtin::Crypto(CipherSpi),
+                            "engineGetOutputSize",
+                            "(I)I",
+                            linker,
+                        )?),
+                    ]);
+                } else {
+                    field(class, custom::SPI_SLOT, 0, code);
+                    code.push(W::Call(virtual_call_from(
+                        class,
+                        Builtin::Crypto(CipherSpi),
+                        "engineGetBlockSize",
+                        "()I",
+                        linker,
+                    )?));
+                }
+                code.extend([W::Return, W::End]);
                 let value = if output { 2 } else { 1 };
                 if output {
                     require_mode(class, None, value, linker, code);
@@ -212,6 +241,38 @@ impl Op {
                 Ok(vec![ValType::I32])
             }
             Self::Iv(parameters) => {
+                identity::begin(linker, code);
+                if parameters {
+                    code.push(NULL);
+                } else {
+                    code.extend([
+                        W::I32Const(8),
+                        W::ArrayNewDefault(linker.classes.load("[B")?),
+                    ]);
+                }
+                code.extend([W::Return, W::End]);
+                custom::is_custom(class, code);
+                code.push(W::If(BlockType::Empty));
+                field(class, custom::SPI_SLOT, 0, code);
+                code.extend([
+                    W::Call(virtual_call_from(
+                        class,
+                        Builtin::Crypto(CipherSpi),
+                        if parameters {
+                            "engineGetParameters"
+                        } else {
+                            "engineGetIV"
+                        },
+                        if parameters {
+                            "()Ljava/security/AlgorithmParameters;"
+                        } else {
+                            "()[B"
+                        },
+                        linker,
+                    )?),
+                    W::Return,
+                    W::End,
+                ]);
                 native(class, code);
                 code.push(W::I32Const(i32::from(parameters)));
                 template(linker.classes.load("[B")?, code);
@@ -230,12 +291,38 @@ impl Op {
             }
             Self::Parameters(op) => op.emit(class, linker, code),
             Self::Init { parameters, random } => {
+                identity::begin(linker, code);
+                code.extend([
+                    W::LocalGet(1),
+                    W::I32Const(1),
+                    W::I32Sub,
+                    W::I32Const(3),
+                    W::I32GtU,
+                ]);
+                fail_if(Builtin::Crypto(InvalidParameter), linker, code);
+                set_field(class, custom::OPMODE_SLOT, [W::LocalGet(1)], code);
+                code.extend([W::Return, W::End]);
+                custom::custom_init(class, parameters, random, linker, code)?;
                 initialize(class, parameters, random, linker, code)
             }
             Self::Array(action, shape) => arrays(class, action, shape, linker, code),
             Self::Buffer(action) => buffers(class, action, linker, code),
-            Self::Wrap => key_transfer(class, jce::WRAP, linker, code),
-            Self::Unwrap => key_transfer(class, jce::UNWRAP, linker, code),
+            Self::Wrap | Self::Unwrap => {
+                identity::begin(linker, code);
+                throw(Builtin::UnsupportedOperationException, linker, code);
+                code.push(W::End);
+                custom::custom_key_transfer(class, matches!(self, Self::Wrap), linker, code)?;
+                key_transfer(
+                    class,
+                    if matches!(self, Self::Wrap) {
+                        jce::WRAP
+                    } else {
+                        jce::UNWRAP
+                    },
+                    linker,
+                    code,
+                )
+            }
             Self::SpecInit(range) => {
                 specification(class, owner == GcmParameterSpec, range, linker, code)
             }
@@ -341,6 +428,7 @@ fn initialize<R: Read + Seek>(
     let tag = key + 4;
     let status = key + 5;
     let bytes = linker.classes.load("[B")?;
+    set_field(class, custom::OPMODE_SLOT, [W::I32Const(0)], code);
     size(class, W::I32Const(jce::CLEAR), status, linker, code);
     code.extend([
         W::LocalGet(1),
@@ -475,6 +563,7 @@ fn initialize<R: Read + Seek>(
         linker,
         code,
     );
+    set_field(class, custom::OPMODE_SLOT, [W::LocalGet(1)], code);
     Ok(vec![
         PAYLOAD,
         PAYLOAD,
@@ -637,7 +726,14 @@ fn arrays<R: Read + Seek>(
     if action == jce::AAD && shape == Arrays::Whole {
         nonnull_with(1, ARGUMENT, linker, code);
     }
+    identity::begin(linker, code);
+    code.push(W::Else);
+    custom::is_custom(class, code);
+    code.push(W::If(BlockType::Empty));
+    custom::require_custom_mode(class, Some(action), linker, code);
+    code.push(W::Else);
     require_mode(class, Some(action), status, linker, code);
+    code.extend([W::End, W::End]);
     let input = !matches!(shape, Arrays::OnlyOutput | Arrays::NoInput);
     let sliced = input && shape != Arrays::Whole;
     if input {
@@ -689,6 +785,8 @@ fn arrays<R: Read + Seek>(
             code.push(W::LocalSet(capacity));
         }
     }
+    identity::arrays(action, shape, bytes, linker, code);
+    custom::custom_arrays(class, action, shape, linker, code)?;
     native(class, code);
     code.push(W::I32Const(action));
     if input {
@@ -742,7 +840,14 @@ fn buffers<R: Read + Seek>(
     let count = status + 1;
     let result = status + 2;
     let layout = Layout::load(linker)?;
+    identity::begin(linker, code);
+    code.push(W::Else);
+    custom::is_custom(class, code);
+    code.push(W::If(BlockType::Empty));
+    custom::require_custom_mode(class, Some(action), linker, code);
+    code.push(W::Else);
     require_mode(class, Some(action), status, linker, code);
+    code.extend([W::End, W::End]);
     nonnull_with(1, ARGUMENT, linker, code);
     if !aad {
         nonnull_with(2, ARGUMENT, linker, code);
@@ -758,6 +863,8 @@ fn buffers<R: Read + Seek>(
         }
         code.extend([W::Return, W::End]);
     }
+    identity::buffers(action, layout, count, linker, code);
+    custom::custom_buffers(class, action, linker, code)?;
     native(class, code);
     code.push(W::I32Const(action));
     layout.positioned_contents(1, code);

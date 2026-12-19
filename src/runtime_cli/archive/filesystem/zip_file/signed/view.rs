@@ -1,5 +1,6 @@
 //! Materialize signer certificate chains for an authenticated JarFile entry.
 
+use crate::runtime_cli::MutexExt;
 use wasmtime::{ArrayRef, ArrayRefPre, Rooted, StructRef, Val};
 use openssl::x509::X509;
 
@@ -19,7 +20,7 @@ pub(in crate::runtime_cli::archive::filesystem::zip_file) fn chains<T: 'static>(
         return Ok(None);
     };
     let archive = archive(&caller, &handle)?;
-    if !archive.verified.lock().unwrap().contains(&name) {
+    if !archive.verified.lock_unpoisoned().contains(&name) {
         return Ok(None);
     }
     let Some(Ok(plan)) = archive.signing.get() else {

@@ -11,7 +11,7 @@ use crate::{
         documents::{cast, field, throw, virtual_call as call, virtual_call_from},
         exceptions::{self, Builtin, PAYLOAD},
         instant::static_call,
-        link::{Linker, NULL_REF},
+        link::Linker,
         threads::local::Class as ThreadLocal,
     },
 };
@@ -19,8 +19,7 @@ use W::*;
 use anyhow::Result;
 use std::io::{Read, Seek};
 use wasm_encoder::{BlockType, HeapType, Instruction as W, ValType};
-type Code = Vec<W<'static>>;
-const NIL: W<'static> = RefNull(NULL_REF);
+use crate::wasm::bytecode::{Code, NIL};
 const E: BlockType = BlockType::Empty;
 const S: Builtin = Builtin::String;
 const SERVER: Builtin = builtin(ServerConnection);

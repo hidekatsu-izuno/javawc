@@ -35,6 +35,7 @@ pub(super) struct Checks {
     fields: Vec<Member>,
     init: Code,
     validator: Option<u16>,
+    patterns: BTreeMap<String, u16>,
 }
 
 pub(super) struct Bound {
@@ -44,8 +45,41 @@ pub(super) struct Bound {
 }
 
 impl Checks {
+    // Pattern is immutable. Share it across HTTP verbs, retaining only
+    // the request-specific matcher in the generated service method.
+    pub(super) fn pattern(
+        &mut self,
+        servlet: &str,
+        pool: &mut Pool,
+        expression: &str,
+    ) -> Result<u16> {
+        if let Some(field) = self.patterns.get(expression) {
+            return Ok(*field);
+        }
+        let name = format!("path{}", self.patterns.len());
+        let descriptor = "Ljava/util/regex/Pattern;";
+        let id = pool.member(9, servlet, &name, descriptor)?;
+        self.fields
+            .push(field(&name, descriptor, PRIVATE | STATIC | FINAL));
+        literal(pool, &mut self.init, expression)?;
+        self.init.indexed(
+            0xb8,
+            pool.member(
+                10,
+                "java/util/regex/Pattern",
+                "compile",
+                "(Ljava/lang/String;)Ljava/util/regex/Pattern;",
+            )?,
+            1,
+            1,
+        )?;
+        self.init.indexed(0xb3, id, 1, 0)?;
+        self.patterns.insert(expression.to_owned(), id);
+        Ok(id)
+    }
+
     pub(super) fn finish(self, methods: &mut Vec<Member>) -> Result<Vec<Member>> {
-        if self.fields.len() > 1 {
+        if self.init.position() != 0 {
             let mut code = self.init;
             code.op(&[0xb1], 0, 0)?;
             let mut init = field("<clinit>", "()V", STATIC);

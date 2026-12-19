@@ -1,5 +1,6 @@
 //! Loopback JRMP registry listener. Only wire values cross the Wasm store
 //! boundary. Never hold the registry lock across network I/O.
+use crate::runtime_cli::MutexExt;
 use super::{LIMIT, encode_name, write_stub};
 use std::{
     collections::{BTreeMap, HashMap},
@@ -79,8 +80,7 @@ impl Registries {
         self.0
             .get(&port)?
             .names
-            .lock()
-            .expect("registry")
+            .lock_unpoisoned()
             .pending
             .pop_first()
     }
@@ -104,7 +104,7 @@ impl Registries {
         let wire = write_stub(&mut stub, host, target, tls, true)
             .ok()
             .map(|_| stub);
-        let mut names = registry.names.lock().expect("registry");
+        let mut names = registry.names.lock_unpoisoned();
         let status = names.change(op, name.clone(), wire);
         if status == 0 {
             names.pending.remove(&name);
@@ -182,7 +182,7 @@ async fn dispatch(socket: &mut TcpStream, names: &Names) -> io::Result<Option<Ve
     response.extend([0; 14]);
     match op {
         1 => {
-            let names = &names.lock().expect("registry").entries;
+            let names = &names.lock_unpoisoned().entries;
             response.extend(b"\x75\x72\x00\x13[Ljava.lang.String;");
             response.extend((-5921575005990323385_i64).to_be_bytes());
             response.extend(b"\x02\x00\x00\x70\x78\x70");
@@ -209,13 +209,13 @@ async fn dispatch(socket: &mut TcpStream, names: &Names) -> io::Result<Option<Ve
                 return Ok(None);
             };
             if op == 2 {
-                match names.lock().expect("registry").entries.get(&name) {
+                match names.lock_unpoisoned().entries.get(&name) {
                     Some(Some(stub)) => response.extend(stub),
                     Some(None) => return Ok(None),
                     None => exception(&mut response, name, super::MISSING),
                 }
             } else {
-                if !names.lock().expect("registry").writable {
+                if !names.lock_unpoisoned().writable {
                     return Ok(None);
                 }
                 let (wire, endpoint) = if op == 4 {
@@ -226,7 +226,7 @@ async fn dispatch(socket: &mut TcpStream, names: &Names) -> io::Result<Option<Ve
                     };
                     (Some(stub), Some(endpoint))
                 };
-                let mut bindings = names.lock().expect("registry");
+                let mut bindings = names.lock_unpoisoned();
                 let status = bindings.change(op, name.clone(), wire);
                 if status == 0 {
                     bindings.pending.insert(name, endpoint);

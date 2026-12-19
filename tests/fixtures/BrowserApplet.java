@@ -1,8 +1,11 @@
 package demo;
 import java.applet.Applet;
 import java.awt.*;
+import javax.accessibility.*;
 
 public class BrowserApplet extends Applet {
+    private class CounterContext extends AccessibleApplet {}
+
     private int clicks;
     private Label result;
     public void init() {
@@ -17,6 +20,36 @@ public class BrowserApplet extends Applet {
         add(b);
         result = new Label("Waiting");
         add(result);
+        AccessibleContext context = getAccessibleContext();
+        if (!(context instanceof AccessibleApplet) || context != getAccessibleContext() ||
+                context.getAccessibleRole() != AccessibleRole.FRAME) throw new AssertionError();
+        if (new CounterContext().getAccessibleRole() != AccessibleRole.FRAME) throw new AssertionError();
+        AccessibleStateSet states = context.getAccessibleStateSet();
+        if (!states.contains(AccessibleState.ACTIVE) || !states.contains(AccessibleState.ENABLED) ||
+                !states.contains(AccessibleState.VISIBLE) || !states.contains(AccessibleState.SHOWING))
+            throw new AssertionError();
+        states.remove(AccessibleState.ACTIVE);
+        if (!context.getAccessibleStateSet().contains(AccessibleState.ACTIVE)) throw new AssertionError();
+        if (context.getAccessibleChildrenCount() != 2 || context.getAccessibleChild(0) != b ||
+                context.getAccessibleChild(1) != result || context.getAccessibleChild(-1) != null ||
+                context.getAccessibleChild(2) != null || context.getAccessibleParent() != null ||
+                context.getAccessibleIndexInParent() != -1) throw new AssertionError();
+        AccessibleContext button = b.getAccessibleContext();
+        if (button.getAccessibleParent() != this || button.getAccessibleIndexInParent() != 0 ||
+                button.getAccessibleRole() != AccessibleRole.PUSH_BUTTON ||
+                !"Count".equals(button.getAccessibleName())) throw new AssertionError();
+        AccessibleComponent component = context.getAccessibleComponent();
+        if (component == null || !component.isEnabled() || component.getBounds().width != 340 ||
+                component.getSize().height != 170)
+            throw new AssertionError();
+        remove(result);
+        if (result.getAccessibleContext().getAccessibleParent() != null ||
+                context.getAccessibleChildrenCount() != 1) throw new AssertionError();
+        add(result);
+        if (result.getAccessibleContext().getAccessibleIndexInParent() != 1)
+            throw new AssertionError();
+        context.setAccessibleName("Counter");
+        context.setAccessibleDescription("Count clicks and draw a square");
         addMouseListener(new java.awt.event.MouseAdapter() {
             public void mouseClicked(java.awt.event.MouseEvent e) {
                 result.setText("Click " + e.getX() + "," + e.getY() + " button " + e.getButton());
@@ -27,8 +60,10 @@ public class BrowserApplet extends Applet {
                 result.setText("Typed " + e.getKeyChar());
             }
         });
-        addFocusListener(new java.awt.event.FocusAdapter() {
+        component.addFocusListener(new java.awt.event.FocusAdapter() {
             public void focusGained(java.awt.event.FocusEvent e) {
+                if (!getAccessibleContext().getAccessibleStateSet().contains(AccessibleState.FOCUSED))
+                    throw new AssertionError();
                 result.setText("Focus " + hasFocus());
             }
         });

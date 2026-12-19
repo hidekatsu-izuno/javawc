@@ -1,5 +1,6 @@
 //! A Java selector runs while OpenSSL is paused in the server ClientHello callback.
 
+use crate::runtime_cli::MutexExt;
 use std::sync::{Arc, LazyLock, Mutex};
 
 use openssl::{
@@ -64,7 +65,7 @@ pub(super) fn inspect(
         return Ok(ClientHelloResponse::SUCCESS);
     };
     let fingerprint = sha256(extension);
-    let mut offer = gate.0.lock().expect("ALPN selector");
+    let mut offer = gate.0.lock_unpoisoned();
     if let Some(offer) = offer
         .as_mut()
         .filter(|offer| offer.fingerprint == fingerprint)
@@ -119,8 +120,7 @@ fn decode(extension: &[u8]) -> Option<Vec<String>> {
 pub(in crate::runtime_cli) fn waiting(ssl: &SslRef) -> bool {
     gate(ssl).is_some_and(|gate| {
         gate.0
-            .lock()
-            .expect("ALPN selector")
+            .lock_unpoisoned()
             .as_ref()
             .is_some_and(|offer| matches!(offer.state, State::Pending | State::Issued))
     })
@@ -129,8 +129,7 @@ pub(in crate::runtime_cli) fn waiting(ssl: &SslRef) -> bool {
 pub(in crate::runtime_cli) fn ready(ssl: &SslRef) -> bool {
     gate(ssl).is_some_and(|gate| {
         gate.0
-            .lock()
-            .expect("ALPN selector")
+            .lock_unpoisoned()
             .as_ref()
             .is_some_and(|offer| matches!(offer.state, State::Complete { resume: true, .. }))
     })
@@ -138,7 +137,7 @@ pub(in crate::runtime_cli) fn ready(ssl: &SslRef) -> bool {
 
 pub(in crate::runtime_cli) fn claim(ssl: &SslRef) -> Option<(Task, Vec<String>)> {
     let gate = gate(ssl)?;
-    let mut current = gate.0.lock().expect("ALPN selector");
+    let mut current = gate.0.lock_unpoisoned();
     let offer = current
         .as_mut()
         .filter(|offer| matches!(offer.state, State::Pending))?;
@@ -154,7 +153,7 @@ pub(in crate::runtime_cli) fn claim(ssl: &SslRef) -> Option<(Task, Vec<String>)>
 
 impl Task {
     pub(in crate::runtime_cli) fn complete(&self, selected: Option<&str>, failed: bool) {
-        let mut current = self.gate.0.lock().expect("ALPN selector");
+        let mut current = self.gate.0.lock_unpoisoned();
         let Some(offer) = current.as_mut().filter(|offer| {
             offer.fingerprint == self.fingerprint && matches!(offer.state, State::Issued)
         }) else {
@@ -181,7 +180,7 @@ impl Task {
 }
 
 pub(super) fn selected(ssl: &SslRef) -> Option<Vec<u8>> {
-    let offer = gate(ssl)?.0.lock().expect("ALPN selector");
+    let offer = gate(ssl)?.0.lock_unpoisoned();
     match &offer.as_ref()?.state {
         State::Complete {
             selection: Selection::Protocol(protocol),
@@ -197,7 +196,7 @@ pub(super) fn selected(ssl: &SslRef) -> Option<Vec<u8>> {
 
 pub(super) fn select<'a>(ssl: &SslRef, offered: &'a [u8]) -> Option<Result<&'a [u8], AlpnError>> {
     let gate = gate(ssl)?;
-    let offer = gate.0.lock().expect("ALPN selector");
+    let offer = gate.0.lock_unpoisoned();
     Some(match offer.as_ref().map(|offer| &offer.state) {
         Some(State::Complete {
             selection: Selection::Protocol(protocol),

@@ -54,6 +54,25 @@ document.addEventListener("pointerdown", e => {
   }
 });
 
+function textState(node) {
+  return {text: node.value, start: node.selectionStart, end: node.selectionEnd,
+    backward: node.selectionDirection === "backward"};
+}
+
+function reportText(node, id, op) {
+  if (node.composing || !node.isConnected) return;
+  const previous = node.editState;
+  if (!previous) {
+    send(id, op, node.value);
+    return;
+  }
+  const state = textState(node);
+  if (op === 2 && state.text === previous.text && state.start === previous.start &&
+      state.end === previous.end && state.backward === previous.backward) return;
+  node.editState = state;
+  send(id, op, state);
+}
+
 function create(kind, id) {
   const tags = {button: "button", text: "input", checkbox: "label", label: "span",
     frame: "section", popup: "nav", menubar: "nav", menu: "details", menuitem: "button", menucheck: "label",
@@ -110,9 +129,19 @@ function create(kind, id) {
   }
   if (kind === "text" || kind === "area") {
     node.maxLength = 8192;
-    node.onchange = () => send(id, 2, node.value);
+    node.onchange = () => reportText(node, id, 2);
+    node.oncompositionstart = () => { node.composing = true; };
+    node.oncompositionend = () => {
+      node.composing = false;
+      if (node.editState) reportText(node, id, 2);
+    };
+    const edit = e => {
+      if (node.editState && !e.isComposing) reportText(node, id, 2);
+    };
+    for (const type of ["input", "select", "selectionchange", "keyup", "pointerup"])
+      node.addEventListener(type, edit);
     node.onkeydown = e => {
-      if (kind === "text" && !e.isComposing && e.key === "Enter") send(id, 1, node.value);
+      if (kind === "text" && !e.isComposing && e.key === "Enter") reportText(node, id, 1);
     };
   }
   if (kind === "checkbox" || kind === "menucheck") {
@@ -244,6 +273,33 @@ function bindInput(node, id, mask) {
       }
     });
   }
+  if (mask & 512) {
+    const signal = node.events.signal;
+    let pending = null;
+    on("wheel", e => {
+      const delta = Math.abs(e.deltaY) >= Math.abs(e.deltaX) ? e.deltaY : e.deltaX;
+      if (!delta) return;
+      const block = e.deltaMode === 2 ? 1 : 0;
+      const amount = block ? 1 : 3;
+      const raw = e.deltaMode === 0 ? delta / 100 : delta;
+      const steps = raw > 0 ? Math.max(1, Math.round(raw)) : Math.min(-1, Math.round(raw));
+      if (!pending) {
+        pending = {mods: modifiers(e), x: position(e.offsetX), y: position(e.offsetY), block, amount, steps};
+        requestAnimationFrame(() => {
+          const batch = pending;
+          pending = null;
+          if (!batch || signal.aborted || !node.isConnected) return;
+          const clamped = Math.max(-16383, Math.min(16383, batch.steps));
+          if (clamped !== 0) emit(507, batch.mods, batch.x, batch.y, batch.block, batch.amount, 16384 + clamped);
+        });
+      } else {
+        pending.mods = modifiers(e);
+        pending.x = position(e.offsetX);
+        pending.y = position(e.offsetY);
+        pending.steps += steps;
+      }
+    });
+  }
   if (mask & 4) {
     function key(e, code) {
       if (e.isComposing) return;
@@ -257,20 +313,102 @@ function bindInput(node, id, mask) {
   }
 }
 
+const cursorNames = ["default", "crosshair", "text", "wait", "sw-resize", "se-resize",
+  "nw-resize", "ne-resize", "n-resize", "s-resize", "w-resize", "e-resize", "pointer", "move"];
+
+const MAX_CANVAS = 4096;
+const VALID_LAYOUTS = new Set(["flow", "border", "grid", "card", "gridbag", "fixed", ""]);
+
+function boundedInt(v, min, max) {
+  const n = Number(v);
+  if (!Number.isInteger(n) || n < min || n > max) return null;
+  return n;
+}
+
+function cssColor(value) {
+  if (!value) return "";
+  const n = Number(value);
+  if (!Number.isFinite(n)) return "";
+  return "rgba(" + [(n >> 16) & 255, (n >> 8) & 255, n & 255, (n >>> 24) / 255].join(",") + ")";
+}
+
+function fontSpec(style, size, name) {
+  if (!Number.isFinite(size) || !(size > 0)) return null;
+  const clamped = Math.min(MAX_CANVAS, size);
+  const logical = new Map([
+    ["dialog", "system-ui"], ["dialoginput", "monospace"], ["serif", "serif"],
+    ["sansserif", "sans-serif"], ["monospaced", "monospace"]
+  ]);
+  const clean = typeof name === "string" ? name : "";
+  const family = logical.get(clean.toLowerCase()) || CSS.escape(clean) || "system-ui";
+  return {
+    italic: (style & 2) ? "italic" : "normal",
+    bold: (style & 1) ? "bold" : "normal",
+    size: clamped + "px",
+    family
+  };
+}
+
+function cssFont(style, size, name) {
+  const spec = fontSpec(style, size, name);
+  if (!spec) return "";
+  return (spec.italic === "italic" ? "italic " : "") + (spec.bold === "bold" ? "bold " : "") + spec.size + " " + spec.family;
+}
+
+function appearance(node, foreground, background, cursor, style, size, name) {
+  node.style.color = cssColor(foreground);
+  node.style.backgroundColor = cssColor(background);
+  node.style.cursor = cursorNames[cursor] || "";
+  const spec = fontSpec(style, size, name);
+  if (spec) {
+    node.style.fontStyle = spec.italic;
+    node.style.fontWeight = spec.bold;
+    node.style.fontSize = spec.size;
+    node.style.fontFamily = spec.family;
+  } else {
+    node.style.fontStyle = node.style.fontWeight = node.style.fontSize = node.style.fontFamily = "";
+  }
+  if (node.tagName === "LABEL") node.firstChild.style.cursor = node.style.cursor;
+}
+
+let measuring;
+function measureFont(data) {
+  const [, mode, style, size, name, ...text] = data.split("\t");
+  if (!measuring) measuring = document.createElement("canvas").getContext("2d");
+  measuring.font = cssFont(+style, +size, name) || "1px system-ui";
+  const pixels = n => +size > 0 ? Math.min(2147483647, Math.max(0, Math.round(n))) : 0;
+  let result;
+  if (mode === "widths") {
+    result = Array.from({length: 256}, (_, i) => pixels(measuring.measureText(String.fromCharCode(i)).width));
+  } else {
+    const metrics = measuring.measureText(text.join("\t"));
+    const sample = measuring.measureText("Mg");
+    result = [pixels(metrics.width), pixels(sample.fontBoundingBoxAscent ?? sample.actualBoundingBoxAscent),
+      pixels(sample.fontBoundingBoxDescent ?? sample.actualBoundingBoxDescent)];
+  }
+  // This is a reply to a blocked guest call, not a new user action.
+  socket.send(JSON.stringify([0, 13, result]));
+}
+
 function update(message) {
   const [kind,id,parent,x,y,w,h,positioned,visible,enabled,checked,layout,region,columns,name,description,...rest] = message.split("\t");
+  if (!kind || !id || description === undefined) return;
   const value = rest.join("\t");
   const node = nodes.get(id) || create(kind, id);
   const owner = nodes.get(parent) || root;
   let container = owner.contentBox || owner;
-  if (kind === "menubar") container = owner.menuBox;
+  if (kind === "menubar") container = owner.menuBox || container;
   if (kind === "popup") {
     container = owner.closest("dialog") || root;
     node.invoker = owner;
-    node.anchorX = +x;
-    node.anchorY = +y;
+    node.anchorX = Number.isFinite(+x) ? +x : 0;
+    node.anchorY = Number.isFinite(+y) ? +y : 0;
   }
   node.awtParent = parent !== "0" && !kind.startsWith("menu") && kind !== "popup" ? +parent : 0;
+  if (node.hasAppearance) {
+    appearance(node, "", "", -1, 0, 0, "");
+    node.hasAppearance = false;
+  }
   node.removeAttribute("dir");
   node.nextMask = 0;
   seen.add(id);
@@ -333,8 +471,9 @@ function update(message) {
     node.removeAttribute("role");
     if (node.textContent !== value) node.textContent = value;
   } else if (kind === "text" || kind === "area") {
-    if (!(node.lastEdit > received)) {
-      if (node.value === node.defaultValue || document.activeElement !== node) node.value = value;
+    if (!node.composing && !(node.lastEdit > received)) {
+      if (node.value !== value && (node.editState || node.value === node.defaultValue ||
+          document.activeElement !== node)) node.value = value;
       node.defaultValue = value;
     }
     if (kind === "text") node.size = +columns || 20;
@@ -353,9 +492,10 @@ function update(message) {
       node.modal = checked === "true";
     }
     const box = node.contentBox || node;
-    if (box.className !== layout) {
+    const safeLayout = VALID_LAYOUTS.has(layout) ? layout : "";
+    if (box.className !== safeLayout) {
       box.style.gridTemplateRows = box.style.gridTemplateColumns = box.style.gap = box.style.justifyContent = box.style.padding = "";
-      box.className = layout;
+      box.className = safeLayout;
     }
   }
   current = node;
@@ -364,8 +504,15 @@ function update(message) {
 // Supplemental messages follow their component in the same render pass.
 function configure(data) {
   const [type, id, a, b, c, ...rest] = data.split("\t");
-  const node = type === "input" ? nodes.get(id) : (nodes.get(id)?.contentBox || nodes.get(id));
+  const target = nodes.get(id);
+  const node = type === "input" ? target : (target?.contentBox || target);
   switch (type) {
+    case "appearance": {
+      if (!target) break;
+      appearance(target, a, b, +c, +rest[0], +rest[1], rest[2]);
+      target.hasAppearance = true;
+      break;
+    }
     case "refresh":
       // Layout callbacks can update the display before the next input.
       // The matching ready restores the current sequence number.
@@ -375,16 +522,36 @@ function configure(data) {
       boundsSequence = +id;
       break;
     case "direction":
-      nodes.get(id).dir = a;
+      if (target && (a === "ltr" || a === "rtl")) target.dir = a;
       break;
     case "focus":
-      requestedFocus = nodes.get(id);
+      if (target) requestedFocus = target;
       break;
     case "input":
-      node.nextMask = +a;
+      if (target) target.nextMask = +a;
       break;
+    case "patch": {
+      if (!target) break;
+      const pw = boundedInt(a, 1, MAX_CANVAS), ph = boundedInt(b, 1, MAX_CANVAS);
+      const px = pw === null ? null : boundedInt(c, 0, pw - 1);
+      const py = ph === null ? null : boundedInt(rest[0], 0, ph - 1);
+      if (pw !== null && ph !== null && px !== null && py !== null) {
+        target.pendingPatch = { w: pw, h: ph, x: px, y: py };
+      }
+      break;
+    }
     case "edit":
+      if (!node) break;
       node.readOnly = a !== "true";
+      // Older guests send no selection and still commit on change or Enter.
+      if (rest.length >= 3 && !node.composing && !(node.lastEdit > received)) {
+        const [start, end, caret] = rest.map(Number);
+        const reverse = start !== end && caret === start;
+        if (node.selectionStart !== start || node.selectionEnd !== end ||
+            (start !== end && (node.selectionDirection === "backward") !== reverse))
+          node.setSelectionRange(start, end, reverse ? "backward" : "forward");
+        node.editState = textState(node);
+      }
       if (node.tagName === "TEXTAREA") {
         node.rows = +b || 2;
         node.wrap = +c === 0 || +c === 2 ? "off" : "soft";
@@ -393,13 +560,13 @@ function configure(data) {
       }
       break;
     case "options":
-      if (node.lastEdit > received) break;
+      if (!node || node.lastEdit > received) break;
       node.multiple = b === "true";
       node.size = +a || 1;
       while (node.options.length > +c) node.remove(node.options.length - 1);
       break;
     case "option": {
-      if (node.lastEdit > received) break;
+      if (!node || node.lastEdit > received) break;
       const option = node.options[+a] || node.appendChild(document.createElement("option"));
       const label = [c, ...rest].join("\t");
       if (option.textContent !== label) option.textContent = label;
@@ -408,13 +575,15 @@ function configure(data) {
       break;
     }
     case "range":
+      if (!node) break;
       node.min = b;
       node.max = c;
       if (!(node.lastEdit > received)) node.value = rest[0];
       node.style.writingMode = +a === 1 ? "vertical-lr" : "horizontal-tb";
       break;
     case "scroll":
-      node.style.overflow = ["auto", "scroll", "hidden"][+a];
+      if (!node) break;
+      node.style.overflow = ["auto", "scroll", "hidden"][+a] || "auto";
       node.allowWheel = b === "true";
       if (c === "true") {
         node.lastPosition = rest.join(",");
@@ -422,15 +591,21 @@ function configure(data) {
       }
       break;
     case "bag":
+      if (!node) break;
       if (a === "false") node.lastGeometry = null;
       gridBags.set(node, {id, report: a !== undefined, cells: [], tracks: [[], []], weights: []});
       node.style.gridTemplateRows = node.style.gridTemplateColumns = "";
       break;
-    case "bagtrack":
-      if (+b >= 4096) throw new RangeError("GridBagLayout exceeds 4096 tracks");
-      gridBags.get(node).tracks[+a][+b] = {size: Math.max(0, +c), weight: Math.max(0, +rest[0])};
+    case "bagtrack": {
+      if (!node || !gridBags.has(node)) break;
+      const axis = boundedInt(a, 0, 1), track = boundedInt(b, 0, 4095);
+      const size = Number(c), weight = Number(rest[0]);
+      if (axis === null || track === null || !Number.isFinite(size) || !Number.isFinite(weight)) break;
+      gridBags.get(node).tracks[axis][track] = {size: Math.max(0, size), weight: Math.max(0, weight)};
       break;
+    }
     case "bagcell": {
+      if (!node || !gridBags.has(node)) break;
       const [w, h, wx, wy, anchor, fill, t, l, bottom, r, px, py, minW = -1, minH = -1, baseline = -1] = rest.map(Number);
       gridBags.get(node).cells.push({
         id: a, grid: [+b, +c], span: [w, h], weight: [wx, wy], anchor, fill,
@@ -440,19 +615,23 @@ function configure(data) {
       break;
     }
     case "cardgap":
-      node.style.padding = b + "px " + a + "px";
+      if (!node) break;
+      node.style.padding = Math.max(0, +b || 0) + "px " + Math.max(0, +a || 0) + "px";
       break;
     case "flow":
+      if (!node) break;
       node.style.justifyContent = ["flex-start", "center", "flex-end", "start", "end"][+a] || "center";
-      node.style.padding = c + "px " + b + "px";
-      node.style.gap = c + "px " + b + "px";
+      node.style.padding = Math.max(0, +c || 0) + "px " + Math.max(0, +b || 0) + "px";
+      node.style.gap = Math.max(0, +c || 0) + "px " + Math.max(0, +b || 0) + "px";
       break;
     case "border":
-      node.style.gap = c + "px " + b + "px";
+      if (!node) break;
+      node.style.gap = Math.max(0, +c || 0) + "px " + Math.max(0, +b || 0) + "px";
       break;
     case "grid":
-      node.style.gridTemplateColumns = "repeat(" + Math.max(1, +a) + ", minmax(0,1fr))";
-      node.style.gap = c + "px " + b + "px";
+      if (!node) break;
+      node.style.gridTemplateColumns = "repeat(" + Math.max(1, Math.min(4096, Math.trunc(+a) || 1)) + ", minmax(0,1fr))";
+      node.style.gap = Math.max(0, +c || 0) + "px " + Math.max(0, +b || 0) + "px";
       break;
     default:
       update(data);
@@ -478,16 +657,33 @@ function reportBounds(sequence) {
 async function render(data) {
   if (data instanceof Blob) {
     const bitmap = await createImageBitmap(data);
-    let canvas = current.querySelector(":scope > canvas");
-    if (!canvas) {
-      canvas = document.createElement("canvas");
-      if (current.className) canvas.className = "backdrop";
-      current.prepend(canvas);
+    try {
+      if (!current || bitmap.width > MAX_CANVAS || bitmap.height > MAX_CANVAS) return;
+      let canvas = current.querySelector(":scope > canvas");
+      if (!canvas) {
+        canvas = document.createElement("canvas");
+        if (current.className) canvas.className = "backdrop";
+        current.prepend(canvas);
+      }
+      const patch = current.pendingPatch;
+      current.pendingPatch = null;
+      if (patch) {
+        if (patch.x + bitmap.width > patch.w || patch.y + bitmap.height > patch.h) return;
+        if (canvas.width !== patch.w || canvas.height !== patch.h) {
+          canvas.width = patch.w;
+          canvas.height = patch.h;
+        }
+        const ctx = canvas.getContext("2d");
+        ctx.clearRect(patch.x, patch.y, bitmap.width, bitmap.height);
+        ctx.drawImage(bitmap, patch.x, patch.y);
+      } else {
+        canvas.width = bitmap.width;
+        canvas.height = bitmap.height;
+        canvas.getContext("2d").drawImage(bitmap, 0, 0);
+      }
+    } finally {
+      bitmap.close();
     }
-    canvas.width = bitmap.width;
-    canvas.height = bitmap.height;
-    canvas.getContext("2d").drawImage(bitmap, 0, 0);
-    bitmap.close();
   } else if (data === "ready") {
     received++;
     for (const [id, node] of nodes) {
@@ -545,6 +741,8 @@ async function render(data) {
     previous.clear();
     ready = true;
     statusLine.textContent = status;
+  } else if (data.startsWith("metrics\t")) {
+    measureFont(data);
   } else if (data.startsWith("status\t")) {
     status = data.slice(7);
   } else {

@@ -1,3 +1,4 @@
+use crate::runtime_cli::MutexExt;
 use std::{
     collections::{HashMap, VecDeque},
     ptr,
@@ -87,29 +88,29 @@ impl Default for SessionContext {
 
 impl SessionContext {
     pub(in crate::runtime_cli) fn size(&self) -> i32 {
-        self.cache.lock().expect("TLS session cache").size
+        self.cache.lock_unpoisoned().size
     }
 
     pub(in crate::runtime_cli) fn set_size(&self, size: i32) {
-        let mut cache = self.cache.lock().expect("TLS session cache");
+        let mut cache = self.cache.lock_unpoisoned();
         cache.size = size;
         cache.prune();
         cache.trim();
     }
 
     pub(in crate::runtime_cli) fn timeout(&self) -> i32 {
-        self.cache.lock().expect("TLS session cache").timeout
+        self.cache.lock_unpoisoned().timeout
     }
 
     pub(in crate::runtime_cli) fn set_timeout(&self, timeout: i32) {
-        let mut cache = self.cache.lock().expect("TLS session cache");
+        let mut cache = self.cache.lock_unpoisoned();
         cache.prune();
         cache.timeout = timeout;
         cache.prune();
     }
 
     pub(in crate::runtime_cli) fn lookup(&self, id: &[u8]) -> Option<Arc<Session>> {
-        let mut cache = self.cache.lock().expect("TLS session cache");
+        let mut cache = self.cache.lock_unpoisoned();
         let timeout = cache.timeout;
         let session = Arc::clone(&cache.sessions.to_back(id)?.session);
         if session.invalid_or_expired(timeout, Instant::now()) {
@@ -120,13 +121,13 @@ impl SessionContext {
     }
 
     pub(in crate::runtime_cli) fn ids(&self) -> Vec<Vec<u8>> {
-        let mut cache = self.cache.lock().expect("TLS session cache");
+        let mut cache = self.cache.lock_unpoisoned();
         cache.prune();
         cache.sessions.keys().cloned().collect()
     }
 
     pub(super) fn insert_with_policy(&self, session: &Arc<Session>, key: Option<Arc<Key>>) {
-        let mut cache = self.cache.lock().expect("TLS session cache");
+        let mut cache = self.cache.lock_unpoisoned();
         cache.remove(&session.id);
         session
             .origin()
@@ -145,7 +146,7 @@ impl SessionContext {
     }
 
     pub(super) fn refresh(&self, session: &Arc<Session>, key: Option<&Arc<Key>>) {
-        let mut cache = self.cache.lock().expect("TLS session cache");
+        let mut cache = self.cache.lock_unpoisoned();
         let timeout = cache.timeout;
         let Some(entry) = cache.sessions.get_mut(session.id()) else {
             return;
@@ -163,7 +164,7 @@ impl SessionContext {
     }
 
     fn remove(&self, session: &Session) {
-        let mut cache = self.cache.lock().expect("TLS session cache");
+        let mut cache = self.cache.lock_unpoisoned();
         if cache
             .sessions
             .get(&session.id)
@@ -174,7 +175,7 @@ impl SessionContext {
     }
 
     pub(super) fn save(&self, session: &Arc<Session>, key: &Arc<Key>, ticket: SslSession) {
-        let mut cache = self.cache.lock().expect("TLS session cache");
+        let mut cache = self.cache.lock_unpoisoned();
         let timeout = cache.timeout;
         let Some(entry) = cache.sessions.get_mut(session.id()) else {
             return;

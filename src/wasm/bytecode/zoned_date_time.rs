@@ -21,6 +21,7 @@ pub(super) use parsed::{
 };
 pub(super) mod resolve_date;
 mod rules;
+mod provider;
 mod short_ids;
 mod transitions;
 mod transition_rule;
@@ -78,6 +79,7 @@ pub(super) enum Class {
     ZoneRegion,
     ZoneOffset,
     ZoneRules,
+    ZoneRulesProvider,
     ZoneOffsetTransition,
     TransitionRule,
     TimeDefinition,
@@ -111,7 +113,7 @@ pub(super) enum Class {
 }
 
 impl Class {
-    pub const ALL: [Self; 40] = [
+    pub const ALL: [Self; 41] = [
         Self::Zoned,
         Self::OffsetDateTime,
         Self::OffsetTime,
@@ -122,6 +124,7 @@ impl Class {
         Self::ZoneRegion,
         Self::ZoneOffset,
         Self::ZoneRules,
+        Self::ZoneRulesProvider,
         Self::ZoneOffsetTransition,
         Self::TransitionRule,
         Self::TimeDefinition,
@@ -170,6 +173,7 @@ impl Class {
             Self::ZoneRegion => "java/time/ZoneRegion",
             Self::ZoneOffset => "java/time/ZoneOffset",
             Self::ZoneRules => "java/time/zone/ZoneRules",
+            Self::ZoneRulesProvider => "java/time/zone/ZoneRulesProvider",
             Self::TransitionRule => "java/time/zone/ZoneOffsetTransitionRule",
             Self::TimeDefinition => "java/time/zone/ZoneOffsetTransitionRule$TimeDefinition",
             Self::ZoneOffsetTransition => "java/time/zone/ZoneOffsetTransition",
@@ -224,7 +228,7 @@ impl Class {
             Self::TextStyle | Self::FormatStyle | Self::SignStyle | Self::ResolverStyle | Self::TimeDefinition => {
                 PUBLIC | FINAL | crate::java::classfile::ENUM
             }
-            Self::ZoneId | Self::AbstractChronology | Self::Clock => PUBLIC | ABSTRACT,
+            Self::ZoneId | Self::AbstractChronology | Self::Clock | Self::ZoneRulesProvider => PUBLIC | ABSTRACT,
             Self::ZoneRegion
             | Self::SystemClock
             | Self::FixedClock
@@ -260,7 +264,7 @@ impl Class {
             Self::OffsetDateTime => &[ValType::I64, ValType::I32, PAYLOAD],
             Self::OffsetTime => &[PAYLOAD, PAYLOAD],
             Self::ZoneRegion => &[PAYLOAD, PAYLOAD],
-            Self::ZoneRules => &[PAYLOAD],
+            Self::ZoneRules => &[PAYLOAD; 5],
             Self::ZoneOffsetTransition => transitions::FIELDS,
             Self::TransitionRule => transition_rule::FIELDS,
             Self::ZoneOffset => &[ValType::I32],
@@ -531,6 +535,7 @@ pub(super) enum Method {
     Timeline(i32),
     Custom(custom::Op),
     Rules(rules::Method),
+    Provider(provider::Method),
     Transition(transitions::Method),
     Rule(transition_rule::Method),
     OffsetValue(offset_values::Method),
@@ -658,6 +663,7 @@ impl Method {
                 arithmetic::Method::operation(class, name, descriptor).map(Self::Arithmetic)
             })
             .or_else(|| transition_rule::Method::operation(class, name, descriptor).map(Self::Rule))
+            .or_else(|| provider::Method::operation(class, name, descriptor).map(Self::Provider))
             .or_else(|| rules::Method::operation(class, name, descriptor).map(Self::Rules))
             .or_else(|| {
                 transitions::Method::operation(class, name, descriptor).map(Self::Transition)
@@ -677,6 +683,7 @@ impl Method {
             .chain(ordering::Method::operation_signatures(class))
             .chain(adjust::Method::operation_signatures(class))
             .chain(arithmetic::Method::operation_signatures(class))
+            .chain(provider::Method::operation_signatures(class))
             .chain(rules::Method::operation_signatures(class))
             .chain(transitions::Method::operation_signatures(class))
             .chain(transition_rule::Method::operation_signatures(class))
@@ -716,6 +723,7 @@ impl Method {
         if let Self::Arithmetic(method) = self {
             return method.access();
         }
+        if let Self::Provider(method) = self { return method.access(); }
         if let Self::Rules(method) = self {
             return method.access();
         }
@@ -769,6 +777,7 @@ impl Method {
             Self::Ordering(method) => locals = method.emit(kind, class, linker, &mut code)?,
             Self::Adjust(method) => locals = method.emit(kind, class, linker, &mut code)?,
             Self::Arithmetic(method) => locals = method.emit(kind, class, linker, &mut code)?,
+            Self::Provider(method) => locals = method.emit(class, linker, &mut code)?,
             Self::Rules(method) => locals = method.emit(class, linker, &mut code)?,
             Self::Rule(method) => locals = method.emit(class, linker, &mut code)?,
             Self::Transition(method) => locals = method.emit(class, linker, &mut code)?,
@@ -932,8 +941,9 @@ impl Method {
                         linker,
                     )?),
                     W::Call(init),
-                    W::LocalGet(0),
                 ]);
+                provider::add_ids(linker, &mut code)?;
+                code.push(W::LocalGet(0));
             }
             Self::ZoneOfAlias => {
                 short_ids::resolve(class, linker, &mut code)?;
@@ -1582,6 +1592,12 @@ fn zone_of<R: Read + Seek>(
         W::I32Eq,
         W::If(BlockType::Empty),
     ]);
+    // Registered regions are eligible only after the offset and syntax
+    // checks. Preserve the original diagnostic for unknown IDs.
+    if !offset_only {
+        locals.push(PAYLOAD);
+        provider::region(4, linker, code)?;
+    }
     for (error, branch) in [
         (RulesError.builtin(), W::Else),
         (Builtin::DateTimeException, W::End),
@@ -1673,6 +1689,22 @@ fn at_instant<R: Read + Seek>(
         W::LocalSet(offset_object),
         W::Else,
     ]);
+    // Custom IDs have no host tzdb record. Query their current rules,
+    // retaining the direct host path for ordinary named regions.
+    provider::is_custom(region_class, 1, linker, code)?;
+    code.extend([
+        W::If(BlockType::Result(PAYLOAD)),
+        W::LocalGet(1),
+        W::Call(virtual_call(ZoneId.builtin(), "getRules", GET_RULES, linker)?),
+        W::LocalGet(seconds),
+        W::LocalGet(nanos),
+        W::I64ExtendI32U,
+        W::Call(instant::static_call(class, Builtin::Instant, "ofEpochSecond", "(JJ)Ljava/time/Instant;", linker)?),
+        W::Call(virtual_call(ZoneRules.builtin(), "getOffset", "(Ljava/time/Instant;)Ljava/time/ZoneOffset;", linker)?),
+        W::LocalTee(offset_object),
+    ]);
+    field(offset_class, TOTAL_SECONDS, offset_object, code);
+    code.extend([W::LocalSet(offset), W::Else]);
     field(region_class, ID, 1, code);
     code.extend([
         cast(string),
@@ -1686,6 +1718,7 @@ fn at_instant<R: Read + Seek>(
         W::LocalSet(offset),
     ]);
     new_offset(offset, linker, code)?;
+    code.push(W::End);
     let check_day = instant::static_call(
         0,
         Builtin::LocalDate(local_date::Class::Date),

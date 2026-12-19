@@ -3,7 +3,7 @@
 use std::sync::{Arc, Mutex};
 
 use javawc::wasm::archive_runtime::{self as abi, Import, filesystem::path_io};
-use wasmtime::{Caller, ExternRef, Linker, Result, Rooted, error::Context};
+use wasmtime::{Caller, ExternRef, Linker, Result, error::Context};
 use wasmtime_wasi::p2::{FsError, bindings::filesystem::types::DirectoryEntryStream};
 
 use super::*;
@@ -13,7 +13,7 @@ struct Cursor {
     entries: Resource<DirectoryEntryStream>,
 }
 
-type Handle = Rooted<ExternRef>;
+use crate::runtime_cli::archive::Handle;
 type OpenDirectory = Arc<Mutex<Option<Cursor>>>;
 
 pub(super) fn link<T: 'static>(
@@ -184,9 +184,7 @@ impl Cursor {
 }
 
 fn directory_handle<T>(caller: &Caller<'_, T>, handle: &Handle) -> Result<OpenDirectory> {
-    handle
-        .data(caller)?
-        .and_then(|data| data.downcast_ref::<OpenDirectory>())
+    crate::runtime_cli::archive::host_ref_opt::<OpenDirectory, _>(caller, &handle)?
         .cloned()
         .context("invalid directory handle")
 }

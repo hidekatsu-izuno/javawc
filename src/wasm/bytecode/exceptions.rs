@@ -78,6 +78,7 @@ pub(super) enum Builtin {
     Opcodes(super::opcodes::Class),
     Instruction(super::instruction::Class),
     MemberEntry(super::memberentry::Class),
+    Rest(super::rest::Class),
     ImageSpi(super::imagespi::Class),
     ImageMeta(super::imagemeta::Class),
     ImageStream(super::imagestream::Class),
@@ -338,8 +339,169 @@ pub(super) enum Builtin {
     NoClassDefFoundError,
 }
 
+macro_rules! standard_package_dispatch {
+    ($(($variant:ident, $($module:ident)::+, $mode:ident)),* $(,)?) => {
+        impl Builtin {
+            fn extend_standard_packages(out: &mut Vec<Self>) {
+                $(out.extend($($module)::+::Class::ALL.iter().copied().map(Self::$variant));)*
+            }
+
+            fn standard_name(self) -> Option<&'static str> {
+                match self {
+                    $(Self::$variant(class) => Some(class.name()),)*
+                    _ => None,
+                }
+            }
+
+            fn standard_since(self) -> Option<u16> {
+                match self {
+                    $(Self::$variant(class) => Some(class.since()),)*
+                    _ => None,
+                }
+            }
+
+            fn standard_parent(self) -> Option<Self> {
+                match self {
+                    $(Self::$variant(class) => Some(class.parent()),)*
+                    _ => None,
+                }
+            }
+
+            fn standard_is_interface(self) -> Option<bool> {
+                match self {
+                    $(Self::$variant(class) => Some(class.access() & crate::java::classfile::INTERFACE != 0),)*
+                    _ => None,
+                }
+            }
+
+            pub(super) fn is_standard_package(self) -> bool {
+                matches!(self, $(Self::$variant(_))|*)
+            }
+
+            pub(super) fn standard_access(self) -> Option<u16> {
+                match self {
+                    $(Self::$variant(class) => Some(class.access()),)*
+                    _ => None,
+                }
+            }
+
+            pub(super) fn standard_interfaces(self) -> Option<Vec<Self>> {
+                match self {
+                    $(Self::$variant(class) => Some(Vec::from(class.interfaces())),)*
+                    _ => None,
+                }
+            }
+
+            pub(super) fn standard_fields(self) -> Option<&'static [ValType]> {
+                match self {
+                    $(Self::$variant(class) => Some(class.fields()),)*
+                    _ => None,
+                }
+            }
+
+            pub(super) fn standard_signatures(self) -> Option<Vec<(&'static str, &'static str)>> {
+                match self {
+                    $(Self::$variant(class) => Some($($module)::+::Method::signatures(class).collect()),)*
+                    _ => None,
+                }
+            }
+
+            fn standard_method(self, name: &str, descriptor: &str) -> Option<Option<BuiltinMethod>> {
+                match self {
+                    $(Self::$variant(class) => standard_package_dispatch!(@method $mode, $variant, $($module)::+, class, name, descriptor),)*
+                    _ => None,
+                }
+            }
+        }
+
+        impl BuiltinMethod {
+            pub(super) fn is_standard_package(&self) -> bool {
+                matches!(self, $(Self::$variant(_))|*)
+            }
+
+            fn standard_since(&self) -> Option<u16> {
+                match self {
+                    $(Self::$variant(method) => Some(method.since()),)*
+                    _ => None,
+                }
+            }
+
+            fn standard_access(&self) -> Option<u16> {
+                match self {
+                    $(Self::$variant(method) => Some(method.access()),)*
+                    _ => None,
+                }
+            }
+
+            pub(super) fn standard_emit<R: std::io::Read + std::io::Seek>(
+                &self,
+                class: u32,
+                linker: &mut super::link::Linker<R>,
+                code: Vec<W<'static>>,
+            ) -> Option<anyhow::Result<super::Body>> {
+                match self {
+                    $(Self::$variant(method) => Some(method.emit(class, linker, code)),)*
+                    _ => None,
+                }
+            }
+        }
+    };
+    (@method strict, $variant:ident, $($module:ident)::+, $class:ident, $name:ident, $descriptor:ident) => {
+        Some($($module)::+::Method::find($class, $name, $descriptor).map(BuiltinMethod::$variant))
+    };
+    (@method fallback, $variant:ident, $($module:ident)::+, $class:ident, $name:ident, $descriptor:ident) => {
+        $($module)::+::Method::find($class, $name, $descriptor).map(|method| Some(BuiltinMethod::$variant(method)))
+    };
+}
+
+standard_package_dispatch! {
+    (Jgss, super::jgss, strict),
+    (Catalog, super::catalog, strict),
+    (Datatype, super::datatype, fallback),
+    (Xpath, super::xpath, fallback),
+    (Auth, super::auth, fallback),
+    (Login, super::login, fallback),
+    (Sasl, super::sasl, fallback),
+    (Kerberos, super::kerberos, fallback),
+    (LegacyCert, super::legacycert, fallback),
+    (RowMeta, super::rowmeta, strict),
+    (RowBase, super::rowbase, strict),
+    (RowSerial, super::rowserial, strict),
+    (RowSet, super::rowset, strict),
+    (Script, super::script, strict),
+    (Renderable, super::renderable, strict),
+    (BeanContext, super::beancontext, strict),
+    (Opcodes, super::opcodes, strict),
+    (Instruction, super::instruction, strict),
+    (MemberEntry, super::memberentry, strict),
+    (ImageSpi, super::imagespi, strict),
+    (ImageMeta, super::imagemeta, strict),
+    (ImageStream, super::imagestream, strict),
+    (Accessibility, super::accessibility, strict),
+    (CdiEvent, super::cdievent, strict),
+    (Transaction, super::transaction, strict),
+    (CdiLiteral, super::cdiliteral, strict),
+    (CdiSpi, super::cdi::spi, strict),
+    (Cdi, super::cdi, strict),
+    (JndiName, super::jndiname, strict),
+    (JndiDir, super::jndidir, strict),
+    (Jndi, super::jndi, strict),
+    (JndiEvent, super::jndievent, strict),
+    (JndiLdap, super::jndildap, strict),
+    (PrintService, super::printservice, strict),
+    (PrintDoc, super::printdoc, strict),
+    (PrintAttr, super::printattr, strict),
+    (AwtPrint, super::awtprint, strict),
+    (SoundClip, super::soundclip, strict),
+    (Sampled, super::sampled, strict),
+    (Midi, super::midi, strict),
+}
+
 impl Builtin {
     pub fn name(self) -> &'static str {
+        if let Some(name) = self.standard_name() {
+            return name;
+        }
         match self {
             Self::Object => "java/lang/Object",
             Self::Objects => "java/util/Objects",
@@ -369,50 +531,11 @@ impl Builtin {
             Self::Prefs(class) => class.name(),
             Self::Beans(class) => class.name(),
             Self::Sql(class) => class.name(),
-            Self::Jgss(class) => class.name(),
-            Self::Catalog(class) => class.name(),
-            Self::Datatype(class) => class.name(),
-            Self::Xpath(class) => class.name(),
-            Self::Auth(class) => class.name(),
-            Self::Login(class) => class.name(),
-            Self::Sasl(class) => class.name(),
-            Self::Kerberos(class) => class.name(),
-            Self::LegacyCert(class) => class.name(),
-            Self::RowMeta(class) => class.name(),
-            Self::RowBase(class) => class.name(),
-            Self::RowSerial(class) => class.name(),
-            Self::RowSet(class) => class.name(),
-            Self::Script(class) => class.name(),
-            Self::Renderable(class) => class.name(),
-            Self::BeanContext(class) => class.name(),
-            Self::Opcodes(class) => class.name(),
-            Self::Instruction(class) => class.name(),
-            Self::MemberEntry(class) => class.name(),
-            Self::ImageSpi(class) => class.name(),
-            Self::ImageMeta(class) => class.name(),
-            Self::ImageStream(class) => class.name(),
-            Self::Accessibility(class) => class.name(),
+            Self::Rest(class) => class.name(),
             Self::WebSocket(class) => class.name(),
             Self::WebSocketServer(class) => class.name(),
-            Self::CdiEvent(class) => class.name(),
-            Self::Transaction(class) => class.name(),
-            Self::CdiLiteral(class) => class.name(),
-            Self::CdiSpi(class) => class.name(),
-            Self::Cdi(class) => class.name(),
             Self::Jaxb(class) => class.name(),
             Self::BeanValidation(class) => class.name(),
-            Self::JndiName(class) => class.name(),
-            Self::JndiDir(class) => class.name(),
-            Self::Jndi(class) => class.name(),
-            Self::JndiEvent(class) => class.name(),
-            Self::JndiLdap(class) => class.name(),
-            Self::PrintService(class) => class.name(),
-            Self::PrintDoc(class) => class.name(),
-            Self::PrintAttr(class) => class.name(),
-            Self::AwtPrint(class) => class.name(),
-            Self::SoundClip(class) => class.name(),
-            Self::Sampled(class) => class.name(),
-            Self::Midi(class) => class.name(),
             Self::Foreign(class) => class.name(),
             Self::Desktop(class) => class.name(),
             Self::ZipReader(class) => class.name(),
@@ -657,6 +780,7 @@ impl Builtin {
             Self::NegativeArraySizeException => "java/lang/NegativeArraySizeException",
             Self::ExceptionInInitializerError => "java/lang/ExceptionInInitializerError",
             Self::NoClassDefFoundError => "java/lang/NoClassDefFoundError",
+            _ => unreachable!("handled by standard_name"),
         }
     }
 
@@ -880,174 +1004,80 @@ impl Builtin {
     ];
 
     pub fn all() -> impl Iterator<Item = Self> {
-        // Balance the two chains so adding SDK packages does not exhaust
-        // rustc's type layout recursion limit in callers of platform::classes.
-        let core = Self::CORE
-            .iter()
-            .copied()
-            .chain(language::Class::all().map(Self::Language))
-            .chain(super::process::Class::ALL.into_iter().map(Self::Process))
-            .chain(
-                super::logging::jul::Class::ALL
-                    .into_iter()
-                    .map(Self::Logging),
-            )
-            .chain(
-                super::logging::system::Class::ALL
-                    .into_iter()
-                    .map(Self::SystemLogging),
-            )
-            .chain(
-                super::formatter::Class::ALL
-                    .into_iter()
-                    .map(Self::Formatter),
-            )
-            .chain(annotation::Class::ALL.iter().copied().map(Self::Annotation))
-            .chain(
+        static ALL: std::sync::OnceLock<Vec<Builtin>> = std::sync::OnceLock::new();
+        ALL.get_or_init(|| {
+            let mut classes = Vec::new();
+            classes.extend(Self::CORE);
+            classes.extend(language::Class::all().map(Self::Language));
+            classes.extend(super::process::Class::ALL.into_iter().map(Self::Process));
+            classes.extend(super::logging::jul::Class::ALL.into_iter().map(Self::Logging));
+            classes.extend(super::logging::system::Class::ALL.into_iter().map(Self::SystemLogging));
+            classes.extend(super::formatter::Class::ALL.into_iter().map(Self::Formatter));
+            classes.extend(annotation::Class::ALL.iter().copied().map(Self::Annotation));
+            classes.extend(
                 annotation::jakarta::Class::all()
                     .map(|class| Self::Annotation(annotation::Class::Jakarta(class))),
-            )
-            .chain(generic::Class::ALL.iter().copied().map(Self::Generic))
-            .chain(compiler::Class::ALL.into_iter().map(Self::Compiler))
-            .chain(super::class_file::Class::all().map(Self::ClassFileApi))
-            .chain(
+            );
+            classes.extend(generic::Class::ALL.iter().copied().map(Self::Generic));
+            classes.extend(compiler::Class::ALL.into_iter().map(Self::Compiler));
+            classes.extend(super::class_file::Class::all().map(Self::ClassFileApi));
+            classes.extend(
                 Primitive::VALUES
                     .into_iter()
                     .chain([Primitive::Void])
                     .map(Self::Wrapper),
-            )
-            .chain(Sam::ALL.iter().copied().map(Self::Sam))
-            .chain(
-                collections::Class::ALL
-                    .iter()
-                    .copied()
-                    .map(Self::Collections),
-            )
-            .chain(services::Class::ALL.into_iter().map(Self::Services))
-            .chain(
-                super::security_domain::Class::ALL
-                    .into_iter()
-                    .map(Self::SecurityDomain),
-            )
-            .chain(streams::Class::ALL.iter().copied().map(Self::Streams))
-            .chain(
-                super::command_line::Class::ALL
-                    .into_iter()
-                    .map(Self::CommandLine),
-            )
-            .chain(io::Class::ALL.iter().copied().map(Self::IoException))
-            .chain(super::resource::serialization::Class::ALL.map(Self::Serialization));
-        let services = http::Class::ALL.iter().copied().map(Self::Http)
-            .chain(concurrent::Class::ALL.iter().copied().map(Self::Concurrent))
-            .chain(super::threads::builder::Class::ALL.map(Self::ThreadBuilder))
-            .chain(
-                super::threads::local::Class::ALL
-                    .into_iter()
-                    .map(Self::ThreadLocal),
-            )
-            .chain(
-                super::references::Class::ALL
-                    .into_iter()
-                    .map(Self::Reference),
-            )
-            .chain(super::text::Class::ALL.iter().copied().map(Self::Text))
-            .chain(super::calendar::Class::ALL.into_iter().map(Self::Calendar))
-            .chain(
-                super::legacy_time_zone::Class::ALL
-                    .into_iter()
-                    .map(Self::LegacyTimeZone),
-            )
-            .chain(
-                super::local_date::Class::ALL
-                    .into_iter()
-                    .map(Self::LocalDate),
-            )
-            .chain(
-                super::zoned_date_time::Class::ALL
-                    .into_iter()
-                    .map(Self::ZonedDateTime),
-            )
-            .chain(Self::additional_classes());
-        core.chain(services)
-    }
-
-    fn additional_classes() -> impl Iterator<Item = Self> {
-        let libraries = super::temporal::Class::ALL.into_iter().map(Self::Temporal)
-            .chain(
+            );
+            classes.extend(Sam::ALL.iter().copied().map(Self::Sam));
+            classes.extend(collections::Class::ALL.iter().copied().map(Self::Collections));
+            classes.extend(services::Class::ALL.into_iter().map(Self::Services));
+            classes.extend(super::security_domain::Class::ALL.into_iter().map(Self::SecurityDomain));
+            classes.extend(streams::Class::ALL.iter().copied().map(Self::Streams));
+            classes.extend(super::command_line::Class::ALL.into_iter().map(Self::CommandLine));
+            classes.extend(io::Class::ALL.iter().copied().map(Self::IoException));
+            classes.extend(super::resource::serialization::Class::ALL.map(Self::Serialization));
+            classes.extend(http::Class::ALL.iter().copied().map(Self::Http));
+            classes.extend(concurrent::Class::ALL.iter().copied().map(Self::Concurrent));
+            classes.extend(super::threads::builder::Class::ALL.map(Self::ThreadBuilder));
+            classes.extend(super::threads::local::Class::ALL.into_iter().map(Self::ThreadLocal));
+            classes.extend(super::references::Class::ALL.into_iter().map(Self::Reference));
+            classes.extend(super::text::Class::ALL.iter().copied().map(Self::Text));
+            classes.extend(super::calendar::Class::ALL.into_iter().map(Self::Calendar));
+            classes.extend(super::legacy_time_zone::Class::ALL.into_iter().map(Self::LegacyTimeZone));
+            classes.extend(super::local_date::Class::ALL.into_iter().map(Self::LocalDate));
+            classes.extend(super::zoned_date_time::Class::ALL.into_iter().map(Self::ZonedDateTime));
+            classes.extend(super::temporal::Class::ALL.into_iter().map(Self::Temporal));
+            classes.extend(
                 crate::wasm::archive_runtime::formatter::Error::ALL
                     .into_iter()
                     .map(Self::FormatError),
-            )
-            .chain(servlet::Class::ALL.iter().copied().map(Self::Servlet))
-            .chain(nio::Class::ALL.iter().copied().map(Self::Nio))
-            .chain(path::Class::ALL.iter().copied().map(Self::NioPath))
-            .chain(super::writers::Class::ALL.into_iter().map(Self::Writer))
-            .chain(base64::Class::ALL.iter().copied().map(Self::Base64))
-            .chain(naming::Class::ALL.iter().copied().map(Self::Naming))
-            .chain(unsupported::Class::ALL.iter().copied().map(Self::Unsupported))
-            .chain(prefs::Class::ALL.iter().copied().map(Self::Prefs))
-            .chain(beans::Class::ALL.iter().copied().map(Self::Beans))
-            .chain(sql::Class::ALL.iter().copied().map(Self::Sql))
-            .chain(super::jgss::Class::ALL.iter().copied().map(Self::Jgss))
-            .chain(super::catalog::Class::ALL.iter().copied().map(Self::Catalog))
-            .chain(super::datatype::Class::ALL.iter().copied().map(Self::Datatype))
-            .chain(super::xpath::Class::ALL.iter().copied().map(Self::Xpath))
-            .chain(super::auth::Class::ALL.iter().copied().map(Self::Auth))
-            .chain(super::login::Class::ALL.iter().copied().map(Self::Login))
-            .chain(super::sasl::Class::ALL.iter().copied().map(Self::Sasl))
-            .chain(super::kerberos::Class::ALL.iter().copied().map(Self::Kerberos))
-            .chain(super::legacycert::Class::ALL.iter().copied().map(Self::LegacyCert))
-            .chain(super::rowmeta::Class::ALL.iter().copied().map(Self::RowMeta))
-            .chain(super::rowbase::Class::ALL.iter().copied().map(Self::RowBase))
-            .chain(super::rowserial::Class::ALL.iter().copied().map(Self::RowSerial))
-            .chain(super::rowset::Class::ALL.iter().copied().map(Self::RowSet));
-        let extensions = super::script::Class::ALL.iter().copied().map(Self::Script)
-            .chain(super::renderable::Class::ALL.iter().copied().map(Self::Renderable))
-            .chain(super::beancontext::Class::ALL.iter().copied().map(Self::BeanContext))
-            .chain(super::opcodes::Class::ALL.iter().copied().map(Self::Opcodes))
-            .chain(super::instruction::Class::ALL.iter().copied().map(Self::Instruction))
-            .chain(super::memberentry::Class::ALL.iter().copied().map(Self::MemberEntry))
-            .chain(super::imagespi::Class::ALL.iter().copied().map(Self::ImageSpi))
-            .chain(super::imagemeta::Class::ALL.iter().copied().map(Self::ImageMeta))
-            .chain(super::imagestream::Class::ALL.iter().copied().map(Self::ImageStream))
-            .chain(super::accessibility::Class::ALL.iter().copied().map(Self::Accessibility))
-            .chain(super::websocket::Class::ALL.iter().copied().map(Self::WebSocket))
-            .chain(super::websocket_server::Class::ALL.iter().copied().map(Self::WebSocketServer))
-            .chain(super::cdievent::Class::ALL.iter().copied().map(Self::CdiEvent))
-            .chain(super::transaction::Class::ALL.iter().copied().map(Self::Transaction))
-            .chain(super::cdiliteral::Class::ALL.iter().copied().map(Self::CdiLiteral))
-            .chain(super::cdi::spi::Class::ALL.iter().copied().map(Self::CdiSpi))
-            .chain(super::cdi::Class::ALL.iter().copied().map(Self::Cdi))
-            .chain(super::jaxb::Class::ALL.iter().copied().map(Self::Jaxb))
-            .chain(super::bean_validation::Class::ALL.iter().copied().map(Self::BeanValidation))
-            .chain(super::jndiname::Class::ALL.iter().copied().map(Self::JndiName))
-            .chain(super::jndidir::Class::ALL.iter().copied().map(Self::JndiDir))
-            .chain(super::jndi::Class::ALL.iter().copied().map(Self::Jndi))
-            .chain(super::jndievent::Class::ALL.iter().copied().map(Self::JndiEvent))
-            .chain(super::jndildap::Class::ALL.iter().copied().map(Self::JndiLdap))
-            .chain(super::printservice::Class::ALL.iter().copied().map(Self::PrintService))
-            .chain(super::printdoc::Class::ALL.iter().copied().map(Self::PrintDoc))
-            .chain(super::printattr::Class::ALL.iter().copied().map(Self::PrintAttr))
-            .chain(super::awtprint::Class::ALL.iter().copied().map(Self::AwtPrint))
-            .chain(super::soundclip::Class::ALL.iter().copied().map(Self::SoundClip))
-            .chain(super::sampled::Class::ALL.iter().copied().map(Self::Sampled))
-            .chain(super::midi::Class::ALL.iter().copied().map(Self::Midi))
-            .chain(foreign::Class::ALL.iter().copied().map(Self::Foreign))
-            .chain(desktop::Class::ALL.iter().copied().map(Self::Desktop))
-            .chain(sql::jdbc::Contract::builtins())
-            .chain(
-                super::zip_reader::Class::ALL
-                    .into_iter()
-                    .map(Self::ZipReader),
-            )
-            .chain(super::crypto::Class::ALL.iter().copied().map(Self::Crypto))
-            .chain(
-                super::documents::Class::ALL
-                    .iter()
-                    .copied()
-                    .map(Self::Document),
             );
-        libraries.chain(extensions).chain([Self::BootJarUrlClassLoader])
+            classes.extend(servlet::Class::ALL.iter().copied().map(Self::Servlet));
+            classes.extend(nio::Class::ALL.iter().copied().map(Self::Nio));
+            classes.extend(path::Class::ALL.iter().copied().map(Self::NioPath));
+            classes.extend(super::writers::Class::ALL.into_iter().map(Self::Writer));
+            classes.extend(base64::Class::ALL.iter().copied().map(Self::Base64));
+            classes.extend(naming::Class::ALL.iter().copied().map(Self::Naming));
+            classes.extend(unsupported::Class::ALL.iter().copied().map(Self::Unsupported));
+            classes.extend(prefs::Class::ALL.iter().copied().map(Self::Prefs));
+            classes.extend(beans::Class::ALL.iter().copied().map(Self::Beans));
+            classes.extend(sql::Class::ALL.iter().copied().map(Self::Sql));
+            Self::extend_standard_packages(&mut classes);
+            classes.extend(super::rest::Class::all().map(Self::Rest));
+            classes.extend(super::websocket::Class::ALL.iter().copied().map(Self::WebSocket));
+            classes.extend(super::websocket_server::Class::ALL.iter().copied().map(Self::WebSocketServer));
+            classes.extend(super::jaxb::Class::ALL.iter().copied().map(Self::Jaxb));
+            classes.extend(super::bean_validation::Class::ALL.iter().copied().map(Self::BeanValidation));
+            classes.extend(foreign::Class::ALL.iter().copied().map(Self::Foreign));
+            classes.extend(desktop::Class::ALL.iter().copied().map(Self::Desktop));
+            classes.extend(sql::jdbc::Contract::builtins());
+            classes.extend(super::zip_reader::Class::ALL.into_iter().map(Self::ZipReader));
+            classes.extend(super::crypto::Class::ALL.iter().copied().map(Self::Crypto));
+            classes.extend(super::documents::Class::ALL.iter().copied().map(Self::Document));
+            classes.push(Self::BootJarUrlClassLoader);
+            classes
+        })
+        .iter()
+        .copied()
     }
 
     // The complete catalogue is shared, while provider selection belongs
@@ -1108,62 +1138,27 @@ impl Builtin {
         )
     }
     pub fn since(self) -> u16 {
+        if let Some(since) = self.standard_since() {
+            return since;
+        }
         use super::crypto::Class as CryptoClass;
         match self {
             Self::Process(super::process::Class::Handle | super::process::Class::Info | super::process::Class::Native | super::process::Class::Snapshot) => return 9,
-            Self::Crypto(CryptoClass::KemSpi | CryptoClass::EncapsulatorSpi | CryptoClass::DecapsulatorSpi
+            Self::Crypto(CryptoClass::Kem | CryptoClass::KemEncapsulator | CryptoClass::KemDecapsulator
+                | CryptoClass::KemSpi | CryptoClass::EncapsulatorSpi | CryptoClass::DecapsulatorSpi
                 | CryptoClass::Encapsulated | CryptoClass::DecapsulateException) => return 21,
-            Self::Crypto(CryptoClass::KdfSpi | CryptoClass::KdfParameters | CryptoClass::HkdfSpec | CryptoClass::HkdfBuilder | CryptoClass::HkdfExpand
+            Self::Crypto(CryptoClass::Kdf | CryptoClass::KdfSpi | CryptoClass::KdfParameters
+                | CryptoClass::HkdfSpec | CryptoClass::HkdfBuilder | CryptoClass::HkdfExpand
                 | CryptoClass::HkdfExtract | CryptoClass::HkdfBoth) => return 25,
             Self::Crypto(CryptoClass::ChaCha20Spec | CryptoClass::XecKey | CryptoClass::XecPrivateKey | CryptoClass::XecPublicKey
                 | CryptoClass::XecPrivateImpl | CryptoClass::XecPublicImpl) => return 11,
             Self::Crypto(CryptoClass::EdEcKey | CryptoClass::EdEcPrivateKey | CryptoClass::EdEcPublicKey
                 | CryptoClass::EdEcPrivateImpl | CryptoClass::EdEcPublicImpl | CryptoClass::EdEcPoint) => return 15,
             Self::Streams(class) if class.is_gatherer() => return 24,
-            Self::Jgss(class) => return class.since(),
-            Self::Catalog(class) => return class.since(),
-            Self::Datatype(class) => return class.since(),
-            Self::Xpath(class) => return class.since(),
-            Self::Auth(class) => return class.since(),
-            Self::Login(class) => return class.since(),
-            Self::Sasl(class) => return class.since(),
-            Self::Kerberos(class) => return class.since(),
-            Self::LegacyCert(class) => return class.since(),
-            Self::RowMeta(class) => return class.since(),
-            Self::RowBase(class) => return class.since(),
-            Self::RowSerial(class) => return class.since(),
-            Self::RowSet(class) => return class.since(),
-            Self::Script(class) => return class.since(),
-            Self::Renderable(class) => return class.since(),
-            Self::BeanContext(class) => return class.since(),
-            Self::Opcodes(class) => return class.since(),
-            Self::Instruction(class) => return class.since(),
-            Self::MemberEntry(class) => return class.since(),
-            Self::ImageSpi(class) => return class.since(),
-            Self::ImageMeta(class) => return class.since(),
-            Self::ImageStream(class) => return class.since(),
-            Self::Accessibility(class) => return class.since(),
             Self::WebSocket(_) => return 8,
             Self::WebSocketServer(_) => return 8,
-            Self::CdiEvent(class) => return class.since(),
-            Self::Transaction(class) => return class.since(),
-            Self::CdiLiteral(class) => return class.since(),
-            Self::CdiSpi(class) => return class.since(),
-            Self::Cdi(class) => return class.since(),
             Self::Jaxb(_) => return 8,
             Self::BeanValidation(_) => return 17,
-            Self::JndiName(class) => return class.since(),
-            Self::JndiDir(class) => return class.since(),
-            Self::Jndi(class) => return class.since(),
-            Self::JndiEvent(class) => return class.since(),
-            Self::JndiLdap(class) => return class.since(),
-            Self::PrintService(class) => return class.since(),
-            Self::PrintDoc(class) => return class.since(),
-            Self::PrintAttr(class) => return class.since(),
-            Self::AwtPrint(class) => return class.since(),
-            Self::SoundClip(class) => return class.since(),
-            Self::Sampled(class) => return class.since(),
-            Self::Midi(class) => return class.since(),
             Self::Foreign(_) | Self::Language(language::Class::SegmentVarHandle) => return 22,
             Self::Compiler(class) => return class.since(),
             Self::Desktop(class) if class.name().starts_with("javax/imageio/plugins/tiff/") => return 9,
@@ -1377,6 +1372,7 @@ impl Builtin {
         ) {
             return 25;
         }
+        if self == Self::Crypto(super::crypto::Class::XmlRSAPSS) { return 17; }
         if self == Self::Crypto(super::crypto::Class::SecureRandomParameters) {
             9
         } else if self == Self::Crypto(super::crypto::Class::NamedParameterSpec) {
@@ -1406,6 +1402,9 @@ impl Builtin {
     }
 
     pub fn parent(self) -> Option<Self> {
+        if let Some(parent) = self.standard_parent() {
+            return Some(parent);
+        }
         match self {
             Self::FormatError(crate::wasm::archive_runtime::formatter::Error::Format) => {
                 Some(Self::IllegalArgumentException)
@@ -1475,50 +1474,11 @@ impl Builtin {
             Self::Prefs(class) => Some(class.parent()),
             Self::Beans(class) => Some(class.parent()),
             Self::Sql(class) => Some(class.parent()),
-            Self::Jgss(class) => Some(class.parent()),
-            Self::Catalog(class) => Some(class.parent()),
-            Self::Datatype(class) => Some(class.parent()),
-            Self::Xpath(class) => Some(class.parent()),
-            Self::Auth(class) => Some(class.parent()),
-            Self::Login(class) => Some(class.parent()),
-            Self::Sasl(class) => Some(class.parent()),
-            Self::Kerberos(class) => Some(class.parent()),
-            Self::LegacyCert(class) => Some(class.parent()),
-            Self::RowMeta(class) => Some(class.parent()),
-            Self::RowBase(class) => Some(class.parent()),
-            Self::RowSerial(class) => Some(class.parent()),
-            Self::RowSet(class) => Some(class.parent()),
-            Self::Script(class) => Some(class.parent()),
-            Self::Renderable(class) => Some(class.parent()),
-            Self::BeanContext(class) => Some(class.parent()),
-            Self::Opcodes(class) => Some(class.parent()),
-            Self::Instruction(class) => Some(class.parent()),
-            Self::MemberEntry(class) => Some(class.parent()),
-            Self::ImageSpi(class) => Some(class.parent()),
-            Self::ImageMeta(class) => Some(class.parent()),
-            Self::ImageStream(class) => Some(class.parent()),
-            Self::Accessibility(class) => Some(class.parent()),
+            Self::Rest(_) => Some(Self::Object),
             Self::WebSocket(class) => Some(class.parent()),
             Self::WebSocketServer(class) => Some(class.parent()),
-            Self::CdiEvent(class) => Some(class.parent()),
-            Self::Transaction(class) => Some(class.parent()),
-            Self::CdiLiteral(class) => Some(class.parent()),
-            Self::CdiSpi(class) => Some(class.parent()),
-            Self::Cdi(class) => Some(class.parent()),
             Self::Jaxb(class) => Some(class.parent()),
             Self::BeanValidation(class) => Some(class.parent()),
-            Self::JndiName(class) => Some(class.parent()),
-            Self::JndiDir(class) => Some(class.parent()),
-            Self::Jndi(class) => Some(class.parent()),
-            Self::JndiEvent(class) => Some(class.parent()),
-            Self::JndiLdap(class) => Some(class.parent()),
-            Self::PrintService(class) => Some(class.parent()),
-            Self::PrintDoc(class) => Some(class.parent()),
-            Self::PrintAttr(class) => Some(class.parent()),
-            Self::AwtPrint(class) => Some(class.parent()),
-            Self::SoundClip(class) => Some(class.parent()),
-            Self::Sampled(class) => Some(class.parent()),
-            Self::Midi(class) => Some(class.parent()),
             Self::Foreign(_) => Some(Self::Object),
             Self::Desktop(class) => Some(class.parent()),
             Self::ZipReader(class) => Some(class.parent()),
@@ -1738,6 +1698,7 @@ impl Builtin {
             Self::ExceptionInInitializerError | Self::NoClassDefFoundError => {
                 Some(Self::LinkageError)
             }
+            _ => unreachable!("handled by standard_parent"),
         }
     }
 
@@ -2046,99 +2007,17 @@ impl Builtin {
         if let Self::Sql(class) = self {
             return sql::Method::find(class, name, descriptor).map(BuiltinMethod::Sql);
         }
-        if let Self::Jgss(class) = self {
-            return super::jgss::Method::find(class, name, descriptor).map(BuiltinMethod::Jgss);
+        if let Some(found) = self.standard_method(name, descriptor) {
+            return found;
         }
-        if let Self::Catalog(class) = self {
-            return super::catalog::Method::find(class, name, descriptor).map(BuiltinMethod::Catalog);
-        }
-        if let Self::Datatype(class) = self
-            && let Some(method) = super::datatype::Method::find(class, name, descriptor)
-        {
-            return Some(BuiltinMethod::Datatype(method));
-        }
-        if let Self::Xpath(class) = self
-            && let Some(method) = super::xpath::Method::find(class, name, descriptor)
-        {
-            return Some(BuiltinMethod::Xpath(method));
-        }
-        if let Self::Auth(class) = self && let Some(method) = super::auth::Method::find(class, name, descriptor) {
-            return Some(BuiltinMethod::Auth(method));
-        }
-        if let Self::Login(class) = self && let Some(method) = super::login::Method::find(class, name, descriptor) {
-            return Some(BuiltinMethod::Login(method));
-        }
-        if let Self::Sasl(class) = self && let Some(method) = super::sasl::Method::find(class, name, descriptor) {
-            return Some(BuiltinMethod::Sasl(method));
-        }
-        if let Self::Kerberos(class) = self && let Some(method) = super::kerberos::Method::find(class, name, descriptor) {
-            return Some(BuiltinMethod::Kerberos(method));
-        }
-        if let Self::LegacyCert(class) = self && let Some(method) = super::legacycert::Method::find(class, name, descriptor) {
-            return Some(BuiltinMethod::LegacyCert(method));
-        }
-        if let Self::RowMeta(class) = self {
-            return super::rowmeta::Method::find(class, name, descriptor).map(BuiltinMethod::RowMeta);
-        }
-        if let Self::RowBase(class) = self {
-            return super::rowbase::Method::find(class, name, descriptor).map(BuiltinMethod::RowBase);
-        }
-        if let Self::RowSerial(class) = self {
-            return super::rowserial::Method::find(class, name, descriptor).map(BuiltinMethod::RowSerial);
-        }
-        if let Self::RowSet(class) = self {
-            return super::rowset::Method::find(class, name, descriptor).map(BuiltinMethod::RowSet);
-        }
-        if let Self::Script(class) = self {
-            return super::script::Method::find(class, name, descriptor).map(BuiltinMethod::Script);
-        }
-        if let Self::Renderable(class) = self {
-            return super::renderable::Method::find(class, name, descriptor).map(BuiltinMethod::Renderable);
-        }
-        if let Self::BeanContext(class) = self {
-            return super::beancontext::Method::find(class, name, descriptor).map(BuiltinMethod::BeanContext);
-        }
-        if let Self::Opcodes(class) = self {
-            return super::opcodes::Method::find(class, name, descriptor).map(BuiltinMethod::Opcodes);
-        }
-        if let Self::Instruction(class) = self {
-            return super::instruction::Method::find(class, name, descriptor).map(BuiltinMethod::Instruction);
-        }
-        if let Self::MemberEntry(class) = self {
-            return super::memberentry::Method::find(class, name, descriptor).map(BuiltinMethod::MemberEntry);
-        }
-        if let Self::ImageSpi(class) = self {
-            return super::imagespi::Method::find(class, name, descriptor).map(BuiltinMethod::ImageSpi);
-        }
-        if let Self::ImageMeta(class) = self {
-            return super::imagemeta::Method::find(class, name, descriptor).map(BuiltinMethod::ImageMeta);
-        }
-        if let Self::ImageStream(class) = self {
-            return super::imagestream::Method::find(class, name, descriptor).map(BuiltinMethod::ImageStream);
-        }
-        if let Self::Accessibility(class) = self {
-            return super::accessibility::Method::find(class, name, descriptor).map(BuiltinMethod::Accessibility);
+        if let Self::Rest(class) = self {
+            return class.find(name, descriptor).map(BuiltinMethod::Rest);
         }
         if let Self::WebSocket(class) = self {
             return super::websocket::Method::find(class, name, descriptor).map(BuiltinMethod::WebSocket);
         }
         if let Self::WebSocketServer(class) = self {
             return super::websocket_server::Method::find(class, name, descriptor).map(BuiltinMethod::WebSocketServer);
-        }
-        if let Self::CdiEvent(class) = self {
-            return super::cdievent::Method::find(class, name, descriptor).map(BuiltinMethod::CdiEvent);
-        }
-        if let Self::Transaction(class) = self {
-            return super::transaction::Method::find(class, name, descriptor).map(BuiltinMethod::Transaction);
-        }
-        if let Self::CdiLiteral(class) = self {
-            return super::cdiliteral::Method::find(class, name, descriptor).map(BuiltinMethod::CdiLiteral);
-        }
-        if let Self::CdiSpi(class) = self {
-            return super::cdi::spi::Method::find(class, name, descriptor).map(BuiltinMethod::CdiSpi);
-        }
-        if let Self::Cdi(class) = self {
-            return super::cdi::Method::find(class, name, descriptor).map(BuiltinMethod::Cdi);
         }
         if let Self::Jaxb(class) = self {
             return super::jaxb::Method::find(class, name, descriptor).map(BuiltinMethod::Jaxb);
@@ -2147,42 +2026,6 @@ impl Builtin {
             return super::bean_validation::Method::find(class, name, descriptor)
                 .map(BuiltinMethod::BeanValidation)
                 .or_else(|| ThrowableMethod::find(self, name, descriptor).map(BuiltinMethod::Throwable));
-        }
-        if let Self::JndiName(class) = self {
-            return super::jndiname::Method::find(class, name, descriptor).map(BuiltinMethod::JndiName);
-        }
-        if let Self::JndiDir(class) = self {
-            return super::jndidir::Method::find(class, name, descriptor).map(BuiltinMethod::JndiDir);
-        }
-        if let Self::Jndi(class) = self {
-            return super::jndi::Method::find(class, name, descriptor).map(BuiltinMethod::Jndi);
-        }
-        if let Self::JndiEvent(class) = self {
-            return super::jndievent::Method::find(class, name, descriptor).map(BuiltinMethod::JndiEvent);
-        }
-        if let Self::JndiLdap(class) = self {
-            return super::jndildap::Method::find(class, name, descriptor).map(BuiltinMethod::JndiLdap);
-        }
-        if let Self::PrintService(class) = self {
-            return super::printservice::Method::find(class, name, descriptor).map(BuiltinMethod::PrintService);
-        }
-        if let Self::PrintDoc(class) = self {
-            return super::printdoc::Method::find(class, name, descriptor).map(BuiltinMethod::PrintDoc);
-        }
-        if let Self::PrintAttr(class) = self {
-            return super::printattr::Method::find(class, name, descriptor).map(BuiltinMethod::PrintAttr);
-        }
-        if let Self::AwtPrint(class) = self {
-            return super::awtprint::Method::find(class, name, descriptor).map(BuiltinMethod::AwtPrint);
-        }
-        if let Self::SoundClip(class) = self {
-            return super::soundclip::Method::find(class, name, descriptor).map(BuiltinMethod::SoundClip);
-        }
-        if let Self::Sampled(class) = self {
-            return super::sampled::Method::find(class, name, descriptor).map(BuiltinMethod::Sampled);
-        }
-        if let Self::Midi(class) = self {
-            return super::midi::Method::find(class, name, descriptor).map(BuiltinMethod::Midi);
         }
         if let Self::Foreign(class) = self {
             return foreign::Method::find(class, name, descriptor).map(BuiltinMethod::Foreign);
@@ -2544,6 +2387,9 @@ impl Builtin {
     }
 
     pub fn is_interface(self) -> bool {
+        if let Some(is_interface) = self.standard_is_interface() {
+            return is_interface;
+        }
         matches!(self, Self::Process(super::process::Class::Handle | super::process::Class::Info))
             || self.is_marker()
             || matches!(self,Self::Serialization(class) if class.access() & crate::java::classfile::INTERFACE != 0)
@@ -2574,50 +2420,11 @@ impl Builtin {
                     | Self::ZipReader(super::zip_reader::Class::Checksum)
             )
             || matches!(self, Self::Collections(class) if class.is_interface())
-            || matches!(self, Self::Jgss(class) if class.access() & crate::java::classfile::INTERFACE != 0)
-            || matches!(self, Self::Catalog(class) if class.access() & crate::java::classfile::INTERFACE != 0)
-            || matches!(self, Self::Datatype(class) if class.access() & crate::java::classfile::INTERFACE != 0)
-            || matches!(self, Self::Xpath(class) if class.access() & crate::java::classfile::INTERFACE != 0)
-            || matches!(self, Self::Auth(class) if class.access() & crate::java::classfile::INTERFACE != 0)
-            || matches!(self, Self::Login(class) if class.access() & crate::java::classfile::INTERFACE != 0)
-            || matches!(self, Self::Sasl(class) if class.access() & crate::java::classfile::INTERFACE != 0)
-            || matches!(self, Self::Kerberos(class) if class.access() & crate::java::classfile::INTERFACE != 0)
-            || matches!(self, Self::LegacyCert(class) if class.access() & crate::java::classfile::INTERFACE != 0)
-            || matches!(self, Self::RowMeta(class) if class.access() & crate::java::classfile::INTERFACE != 0)
-            || matches!(self, Self::RowBase(class) if class.access() & crate::java::classfile::INTERFACE != 0)
-            || matches!(self, Self::RowSerial(class) if class.access() & crate::java::classfile::INTERFACE != 0)
-            || matches!(self, Self::RowSet(class) if class.access() & crate::java::classfile::INTERFACE != 0)
-            || matches!(self, Self::Script(class) if class.access() & crate::java::classfile::INTERFACE != 0)
-            || matches!(self, Self::Renderable(class) if class.access() & crate::java::classfile::INTERFACE != 0)
-            || matches!(self, Self::BeanContext(class) if class.access() & crate::java::classfile::INTERFACE != 0)
-            || matches!(self, Self::Opcodes(class) if class.access() & crate::java::classfile::INTERFACE != 0)
-            || matches!(self, Self::Instruction(class) if class.access() & crate::java::classfile::INTERFACE != 0)
-            || matches!(self, Self::MemberEntry(class) if class.access() & crate::java::classfile::INTERFACE != 0)
-            || matches!(self, Self::ImageSpi(class) if class.access() & crate::java::classfile::INTERFACE != 0)
-            || matches!(self, Self::ImageMeta(class) if class.access() & crate::java::classfile::INTERFACE != 0)
-            || matches!(self, Self::ImageStream(class) if class.access() & crate::java::classfile::INTERFACE != 0)
-            || matches!(self, Self::Accessibility(class) if class.access() & crate::java::classfile::INTERFACE != 0)
+            || matches!(self, Self::Rest(class) if class.access() & crate::java::classfile::INTERFACE != 0)
             || matches!(self, Self::WebSocket(class) if class.access() & crate::java::classfile::INTERFACE != 0)
             || matches!(self, Self::WebSocketServer(class) if class.access() & crate::java::classfile::INTERFACE != 0)
-            || matches!(self, Self::CdiEvent(class) if class.access() & crate::java::classfile::INTERFACE != 0)
-            || matches!(self, Self::Transaction(class) if class.access() & crate::java::classfile::INTERFACE != 0)
-            || matches!(self, Self::CdiLiteral(class) if class.access() & crate::java::classfile::INTERFACE != 0)
-            || matches!(self, Self::CdiSpi(class) if class.access() & crate::java::classfile::INTERFACE != 0)
-            || matches!(self, Self::Cdi(class) if class.access() & crate::java::classfile::INTERFACE != 0)
             || matches!(self, Self::Jaxb(class) if class.access() & crate::java::classfile::INTERFACE != 0)
             || matches!(self, Self::BeanValidation(class) if class.access() & crate::java::classfile::INTERFACE != 0)
-            || matches!(self, Self::JndiName(class) if class.access() & crate::java::classfile::INTERFACE != 0)
-            || matches!(self, Self::JndiDir(class) if class.access() & crate::java::classfile::INTERFACE != 0)
-            || matches!(self, Self::Jndi(class) if class.access() & crate::java::classfile::INTERFACE != 0)
-            || matches!(self, Self::JndiEvent(class) if class.access() & crate::java::classfile::INTERFACE != 0)
-            || matches!(self, Self::JndiLdap(class) if class.access() & crate::java::classfile::INTERFACE != 0)
-            || matches!(self, Self::PrintService(class) if class.access() & crate::java::classfile::INTERFACE != 0)
-            || matches!(self, Self::PrintDoc(class) if class.access() & crate::java::classfile::INTERFACE != 0)
-            || matches!(self, Self::PrintAttr(class) if class.access() & crate::java::classfile::INTERFACE != 0)
-            || matches!(self, Self::AwtPrint(class) if class.access() & crate::java::classfile::INTERFACE != 0)
-            || matches!(self, Self::SoundClip(class) if class.access() & crate::java::classfile::INTERFACE != 0)
-            || matches!(self, Self::Sampled(class) if class.access() & crate::java::classfile::INTERFACE != 0)
-            || matches!(self, Self::Midi(class) if class.access() & crate::java::classfile::INTERFACE != 0)
             || matches!(self, Self::Foreign(class) if class.access() & crate::java::classfile::INTERFACE != 0)
             || matches!(self, Self::Desktop(class) if class.is_interface())
             || matches!(self, Self::ThreadBuilder(class) if class.is_interface())
@@ -2652,7 +2459,7 @@ impl Builtin {
             || matches!(self, Self::Services(services::Class::ProviderInterface))
             || matches!(self, Self::Sql(sql::Class::Contract(_)))
             || matches!(self, Self::Streams(class) if class.is_interface())
-            || matches!(self, Self::Logging(super::logging::jul::Class::Filter))
+            || matches!(self, Self::Logging(super::logging::jul::Class::Filter | super::logging::jul::Class::LoggingMXBean))
             || matches!(
                 self,
                 Self::SystemLogging(super::logging::system::Class::Logger)
@@ -2891,6 +2698,7 @@ pub(super) enum BuiltinMethod {
     Opcodes(super::opcodes::Method),
     Instruction(super::instruction::Method),
     MemberEntry(super::memberentry::Method),
+    Rest(super::rest::Method),
     ImageSpi(super::imagespi::Method),
     ImageMeta(super::imagemeta::Method),
     ImageStream(super::imagestream::Method),
@@ -2967,6 +2775,9 @@ impl BuiltinMethod {
     }
 
     pub fn since(&self) -> u16 {
+        if let Some(since) = self.standard_since() {
+            return since;
+        }
         match self {
             Self::Serialization(super::resource::serialization::Method::Compose(..)
                 | super::resource::serialization::Method::GetFactory
@@ -2976,50 +2787,10 @@ impl BuiltinMethod {
             Self::Process(super::process::Method::DurationWait) => 24,
             Self::Process(super::process::Method::Text(..)) => 17,
             Self::Unsupported(method) => method.since(),
-            Self::Jgss(method) => method.since(),
-            Self::Catalog(method) => method.since(),
-            Self::Datatype(method) => method.since(),
-            Self::Xpath(method) => method.since(),
-            Self::Auth(method) => method.since(),
-            Self::Login(method) => method.since(),
-            Self::Sasl(method) => method.since(),
-            Self::Kerberos(method) => method.since(),
-            Self::LegacyCert(method) => method.since(),
-            Self::RowMeta(method) => method.since(),
-            Self::RowBase(method) => method.since(),
-            Self::RowSerial(method) => method.since(),
-            Self::RowSet(method) => method.since(),
-            Self::Script(method) => method.since(),
-            Self::Renderable(method) => method.since(),
-            Self::BeanContext(method) => method.since(),
-            Self::Opcodes(method) => method.since(),
-            Self::Instruction(method) => method.since(),
-            Self::MemberEntry(method) => method.since(),
-            Self::ImageSpi(method) => method.since(),
-            Self::ImageMeta(method) => method.since(),
-            Self::ImageStream(method) => method.since(),
-            Self::Accessibility(method) => method.since(),
             Self::WebSocket(_) => 8,
             Self::WebSocketServer(_) => 8,
-            Self::CdiEvent(method) => method.since(),
-            Self::Transaction(method) => method.since(),
-            Self::CdiLiteral(method) => method.since(),
-            Self::CdiSpi(method) => method.since(),
-            Self::Cdi(method) => method.since(),
             Self::Jaxb(_) => 8,
             Self::BeanValidation(_) => 17,
-            Self::JndiName(method) => method.since(),
-            Self::JndiDir(method) => method.since(),
-            Self::Jndi(method) => method.since(),
-            Self::JndiEvent(method) => method.since(),
-            Self::JndiLdap(method) => method.since(),
-            Self::PrintService(method) => method.since(),
-            Self::PrintDoc(method) => method.since(),
-            Self::PrintAttr(method) => method.since(),
-            Self::AwtPrint(method) => method.since(),
-            Self::SoundClip(method) => method.since(),
-            Self::Sampled(method) => method.since(),
-            Self::Midi(method) => method.since(),
             Self::Foreign(_) => 22,
             Self::ObjectInput(
                 super::resource::object_input::Method::GetFilter
@@ -3092,6 +2863,9 @@ impl BuiltinMethod {
     }
 
     pub fn access(&self, release: u16) -> u16 {
+        if let Some(access) = self.standard_access() {
+            return access;
+        }
         use crate::java::classfile::{ABSTRACT, FINAL, PROTECTED, PUBLIC, STATIC, SYNCHRONIZED};
         if matches!(self, Self::InvokeProxyDefault) {
             return PUBLIC | STATIC | crate::java::classfile::VARARGS;
@@ -3413,73 +3187,7 @@ impl BuiltinMethod {
         if let Self::Sql(method) = self {
             return method.access();
         }
-        if let Self::Jgss(method) = self {
-            return method.access();
-        }
-        if let Self::Catalog(method) = self {
-            return method.access();
-        }
-        if let Self::Datatype(method) = self {
-            return method.access();
-        }
-        if let Self::Xpath(method) = self {
-            return method.access();
-        }
-        if let Self::Auth(method) = self {
-            return method.access();
-        }
-        if let Self::Login(method) = self {
-            return method.access();
-        }
-        if let Self::Sasl(method) = self {
-            return method.access();
-        }
-        if let Self::Kerberos(method) = self {
-            return method.access();
-        }
-        if let Self::LegacyCert(method) = self {
-            return method.access();
-        }
-        if let Self::RowMeta(method) = self {
-            return method.access();
-        }
-        if let Self::RowBase(method) = self {
-            return method.access();
-        }
-        if let Self::RowSerial(method) = self {
-            return method.access();
-        }
-        if let Self::RowSet(method) = self {
-            return method.access();
-        }
-        if let Self::Script(method) = self {
-            return method.access();
-        }
-        if let Self::Renderable(method) = self {
-            return method.access();
-        }
-        if let Self::BeanContext(method) = self {
-            return method.access();
-        }
-        if let Self::Opcodes(method) = self {
-            return method.access();
-        }
-        if let Self::Instruction(method) = self {
-            return method.access();
-        }
-        if let Self::MemberEntry(method) = self {
-            return method.access();
-        }
-        if let Self::ImageSpi(method) = self {
-            return method.access();
-        }
-        if let Self::ImageMeta(method) = self {
-            return method.access();
-        }
-        if let Self::ImageStream(method) = self {
-            return method.access();
-        }
-        if let Self::Accessibility(method) = self {
+        if let Self::Rest(method) = self {
             return method.access();
         }
         if let Self::WebSocket(method) = self {
@@ -3488,61 +3196,10 @@ impl BuiltinMethod {
         if let Self::WebSocketServer(method) = self {
             return method.access();
         }
-        if let Self::CdiEvent(method) = self {
-            return method.access();
-        }
-        if let Self::Transaction(method) = self {
-            return method.access();
-        }
-        if let Self::CdiLiteral(method) = self {
-            return method.access();
-        }
-        if let Self::CdiSpi(method) = self {
-            return method.access();
-        }
-        if let Self::Cdi(method) = self {
-            return method.access();
-        }
         if let Self::Jaxb(method) = self {
             return method.access();
         }
         if let Self::BeanValidation(method) = self {
-            return method.access();
-        }
-        if let Self::JndiName(method) = self {
-            return method.access();
-        }
-        if let Self::JndiDir(method) = self {
-            return method.access();
-        }
-        if let Self::Jndi(method) = self {
-            return method.access();
-        }
-        if let Self::JndiEvent(method) = self {
-            return method.access();
-        }
-        if let Self::JndiLdap(method) = self {
-            return method.access();
-        }
-        if let Self::PrintService(method) = self {
-            return method.access();
-        }
-        if let Self::PrintDoc(method) = self {
-            return method.access();
-        }
-        if let Self::PrintAttr(method) = self {
-            return method.access();
-        }
-        if let Self::AwtPrint(method) = self {
-            return method.access();
-        }
-        if let Self::SoundClip(method) = self {
-            return method.access();
-        }
-        if let Self::Sampled(method) = self {
-            return method.access();
-        }
-        if let Self::Midi(method) = self {
             return method.access();
         }
         if let Self::Foreign(method) = self {
@@ -3789,4 +3446,31 @@ pub(super) fn get_cause(throwable: u32) -> [W<'static>; 2] {
             field_index: CAUSE_FIELD,
         },
     ]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Builtin;
+    use std::collections::HashSet;
+
+    #[test]
+    fn all_builtins_resolve_metadata_and_lookup() {
+        let mut seen = HashSet::new();
+        for class in Builtin::all() {
+            let name = class.name();
+            assert!(!name.is_empty());
+            assert!(class.since() >= 8);
+            let _ = class.parent();
+            let _ = class.is_interface();
+            if seen.insert(name) {
+                assert!(
+                    Builtin::by_name(name) == Some(class),
+                    "by_name mismatch for {name}"
+                );
+            } else {
+                assert!(Builtin::by_name(name).is_some());
+            }
+        }
+        assert!(seen.len() > 100);
+    }
 }

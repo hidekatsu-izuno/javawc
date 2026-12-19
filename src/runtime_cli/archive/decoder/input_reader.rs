@@ -1,11 +1,12 @@
 //! Buffered byte decoding for InputStreamReader. Java invokes the underlying stream.
 
+use crate::runtime_cli::MutexExt;
 use std::sync::{Arc, Mutex};
 
 use javawc::wasm::archive_runtime::{
     Import, MODULE, charset_decoder as action, input_stream_reader as abi,
 };
-use wasmtime::{Caller, ExternRef, Linker, Result, Rooted, StorageType, ensure, error::Context};
+use wasmtime::{Caller, ExternRef, Linker, Result, StorageType, ensure, error::Context};
 
 use crate::runtime_cli::http_io::GuestBytes;
 
@@ -15,7 +16,7 @@ use crate::runtime_cli::archive::{
     http::{GuestArray, char_array, string},
 };
 
-type Handle = Rooted<ExternRef>;
+use crate::runtime_cli::archive::Handle;
 
 pub(super) fn link<T: 'static>(
     linker: &mut Linker<T>,
@@ -53,7 +54,7 @@ pub(super) fn link<T: 'static>(
         Import::InputReaderPrepare.name(),
         |mut caller: Caller<'_, T>, handle: Handle, buffer: GuestArray| -> Result<i32> {
             let state = reader(&caller, &handle)?;
-            let mut state = state.lock().unwrap();
+            let mut state = state.lock_unpoisoned();
             let remaining = state.input_position;
             state.input.drain(..remaining);
             state.input_position = 0;
@@ -71,7 +72,7 @@ pub(super) fn link<T: 'static>(
          length: i32|
          -> Result<()> {
             let state = reader(&caller, &handle)?;
-            let mut state = state.lock().unwrap();
+            let mut state = state.lock_unpoisoned();
             if length < 0 {
                 state.eof = true;
                 return Ok(());
@@ -152,7 +153,7 @@ pub(super) fn link<T: 'static>(
         Import::InputReaderBuffered.name(),
         |caller: Caller<'_, T>, handle: Handle| -> Result<i32> {
             let state = reader(&caller, &handle)?;
-            let state = state.lock().unwrap();
+            let state = state.lock_unpoisoned();
             Ok(i32::from(
                 state.input_position < state.input.len()
                     || state.output_position < state.output.len(),
@@ -182,16 +183,14 @@ fn read_into<T>(
         matches!(output.ty(&caller)?.element_type(), StorageType::I16),
         "expected reader character array"
     );
-    let answer = state.lock().unwrap().read(count, options, |index, units| {
+    let answer = state.lock_unpoisoned().read(count, options, |index, units| {
         output.copy_i16_range_from_slice(&mut caller, offset + index, units)
     })?;
     Ok(answer)
 }
 
 fn reader<T>(caller: &Caller<'_, T>, handle: &Handle) -> Result<Arc<Mutex<Reader>>> {
-    handle
-        .data(caller)?
-        .and_then(|state| state.downcast_ref())
+    crate::runtime_cli::archive::host_ref_opt(caller, &handle)?
         .cloned()
         .context("invalid input stream reader")
 }

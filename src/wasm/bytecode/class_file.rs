@@ -7,6 +7,7 @@ use annotations::{A, Op};
 mod code;
 pub(in crate::wasm) mod decoded;
 mod elements;
+mod options;
 mod pool;
 mod attributes;
 pub(super) mod handles;
@@ -73,6 +74,15 @@ const TEXT: &str = "()Ljava/lang/String;";
 pub(super) enum Class {
     File,
     Context,
+    ClassFileOption,
+    AttributeMapperOption,
+    ParsedAttributeMapperOption,
+    ClassHierarchyResolverOption,
+    ParsedClassHierarchyResolverOption,
+    ClassHierarchyResolver,
+    ClassHierarchyInfo,
+    HierarchyInfo,
+    HierarchyResolverImpl,
     ClassModel,
     ParsedClass,
     FieldModel,
@@ -144,6 +154,15 @@ impl Class {
     pub(super) const ALL: &[Self] = &[
         File,
         Context,
+        ClassFileOption,
+        AttributeMapperOption,
+        ParsedAttributeMapperOption,
+        ClassHierarchyResolverOption,
+        ParsedClassHierarchyResolverOption,
+        ClassHierarchyResolver,
+        ClassHierarchyInfo,
+        HierarchyInfo,
+        HierarchyResolverImpl,
         ClassModel,
         ParsedClass,
         FieldModel,
@@ -224,6 +243,15 @@ impl Class {
         match self {
             File => "java/lang/classfile/ClassFile",
             Context => "jdk/internal/classfile/impl/ClassFileImpl",
+            ClassFileOption => "java/lang/classfile/ClassFile$Option",
+            AttributeMapperOption => "java/lang/classfile/ClassFile$AttributeMapperOption",
+            ParsedAttributeMapperOption => "javawc/internal/AttributeMapperOptionImpl",
+            ClassHierarchyResolverOption => "java/lang/classfile/ClassFile$ClassHierarchyResolverOption",
+            ParsedClassHierarchyResolverOption => "javawc/internal/ClassHierarchyResolverOptionImpl",
+            ClassHierarchyResolver => "java/lang/classfile/ClassHierarchyResolver",
+            ClassHierarchyInfo => "java/lang/classfile/ClassHierarchyResolver$ClassHierarchyInfo",
+            HierarchyInfo => "javawc/internal/ClassHierarchyInfoImpl",
+            HierarchyResolverImpl => "javawc/internal/ClassHierarchyResolverImpl",
             ClassModel => "java/lang/classfile/ClassModel",
             ParsedClass => "jdk/internal/classfile/impl/ClassImpl",
             FieldModel => "java/lang/classfile/FieldModel",
@@ -302,7 +330,9 @@ impl Class {
                 | ParsedConstant | LiteralValue(_) | Context | ParsedClass | ParsedField | ParsedMethod
                 | ParsedFlags | ParsedClassEntry | ParsedUtf8 | ParsedVersion
                 | ParsedSuperclass | ParsedInterfaces | ParsedInner | Bound(_)
-                | ParsedAnnotation | ParsedElement | ParsedValue(_) => FINAL,
+                | ParsedAnnotation | ParsedElement | ParsedValue(_)
+                | ParsedAttributeMapperOption | ParsedClassHierarchyResolverOption
+                | HierarchyInfo | HierarchyResolverImpl => FINAL,
                 _ => INTERFACE | ABSTRACT,
             }
     }
@@ -333,6 +363,11 @@ impl Class {
             ClassDesc => vec![ConstantDesc.builtin(), OfField.builtin()],
             MethodTypeDesc => vec![ConstantDesc.builtin(), OfMethod.builtin()],
             Context => vec![File.builtin()],
+            AttributeMapperOption | ClassHierarchyResolverOption => vec![ClassFileOption.builtin()],
+            ParsedAttributeMapperOption => vec![AttributeMapperOption.builtin()],
+            ParsedClassHierarchyResolverOption => vec![ClassHierarchyResolverOption.builtin()],
+            HierarchyInfo => vec![ClassHierarchyInfo.builtin()],
+            HierarchyResolverImpl => vec![ClassHierarchyResolver.builtin()],
             ParsedClass => vec![ClassModel.builtin()],
             ParsedField => vec![FieldModel.builtin()],
             ParsedMethod => vec![MethodModel.builtin()],
@@ -378,7 +413,10 @@ impl Class {
     pub fn fields(self) -> &'static [ValType] {
         match self {
             ParsedAnnotation | ParsedElement | ParsedValue(_) => &[STATE_TYPE, ValType::I32],
-            StandardMapper => &[PAYLOAD, ValType::I32],
+            StandardMapper => &[PAYLOAD, ValType::I32, ValType::I32],
+            Context | ParsedAttributeMapperOption | ParsedClassHierarchyResolverOption => &[PAYLOAD],
+            HierarchyInfo => &[ValType::I32, PAYLOAD],
+            HierarchyResolverImpl => &[ValType::I32, PAYLOAD, PAYLOAD],
             ParsedInner => &[ValType::I32, PAYLOAD, PAYLOAD, PAYLOAD],
             Bound(k) if attributes::cached_kind(k) => {
                 &[PAYLOAD, STATE_TYPE, ValType::I32, ValType::I32, PAYLOAD]
@@ -397,7 +435,7 @@ impl Class {
             ],
             Bound(_) => &[PAYLOAD, STATE_TYPE, ValType::I32, ValType::I32],
             ParsedClass => &[
-                STATE_TYPE, PAYLOAD, PAYLOAD, PAYLOAD, PAYLOAD, PAYLOAD, PAYLOAD,
+                STATE_TYPE, PAYLOAD, PAYLOAD, PAYLOAD, PAYLOAD, PAYLOAD, PAYLOAD, PAYLOAD,
             ],
             ParsedField | ParsedMethod => {
                 &[STATE_TYPE, ValType::I32, PAYLOAD, PAYLOAD, PAYLOAD, PAYLOAD]
@@ -427,6 +465,7 @@ impl Class {
 #[derive(Clone, Copy)]
 pub(super) enum Method {
     Of,
+    OptionOp(options::Op),
     AttributeOp(attributes::Op),
     Pool(pool::Op),
     Handles(handles::Op),
@@ -685,8 +724,13 @@ impl Method {
         (ClassFileVersion,"majorVersion"|"minorVersion","()I")=>Self::Abstract,
         (ParsedVersion,"majorVersion","()I")=>Self::Field(0),
         (ParsedVersion,"minorVersion","()I")=>Self::Field(1),
+        (Superclass,"of","(Ljava/lang/classfile/constantpool/ClassEntry;)Ljava/lang/classfile/Superclass;")=>Self::OptionOp(options::Op::SuperclassOf),
         (Superclass,"superclassEntry",ENTRY)=>Self::Abstract,
         (ParsedSuperclass,"superclassEntry",ENTRY)=>Self::Field(0),
+        (Interfaces,"of","(Ljava/util/List;)Ljava/lang/classfile/Interfaces;")=>Self::OptionOp(options::Op::InterfacesOf(false,false)),
+        (Interfaces,"of","([Ljava/lang/classfile/constantpool/ClassEntry;)Ljava/lang/classfile/Interfaces;")=>Self::OptionOp(options::Op::InterfacesOf(false,true)),
+        (Interfaces,"ofSymbols","(Ljava/util/List;)Ljava/lang/classfile/Interfaces;")=>Self::OptionOp(options::Op::InterfacesOf(true,false)),
+        (Interfaces,"ofSymbols","([Ljava/lang/constant/ClassDesc;)Ljava/lang/classfile/Interfaces;")=>Self::OptionOp(options::Op::InterfacesOf(true,true)),
         (Interfaces,"interfaces",LIST)=>Self::Abstract,
         (ParsedInterfaces,"interfaces",LIST)=>Self::Field(0),
         (MethodModel,"code",OPTIONAL)=>Self::Abstract,
@@ -748,6 +792,8 @@ impl Method {
         (StandardMapper,"name",TEXT)=>Self::Field(0),
         (AttributeMapper,"allowMultiple","()Z")=>Self::SingleAttribute,
         (StandardMapper,"allowMultiple","()Z")=>Self::Field(1),
+        (AttributeMapper,"stability","()Ljava/lang/classfile/AttributeMapper$AttributeStability;")=>Self::Abstract,
+        (StandardMapper,"stability","()Ljava/lang/classfile/AttributeMapper$AttributeStability;")=>Self::OptionOp(options::Op::Stability),
         (Attribute,"attributeMapper",MAPPER)=>Self::Abstract,
         (Bound(_),"attributeMapper",MAPPER)=>Self::Mapper,
         (AttributedElement,"findAttribute","(Ljava/lang/classfile/AttributeMapper;)Ljava/util/Optional;")=>Self::Find(false),
@@ -798,10 +844,35 @@ impl Method {
         (Bound(Kind::Code),"maxLocals","()I")=>Self::CodeNumber(abi::MAX_LOCALS),
         (Bound(Kind::Code),"codeLength","()I")=>Self::CodeNumber(abi::CODE_LENGTH),
         (File, "of", CONTEXT) => Self::Of,
+        (File, "of", "([Ljava/lang/classfile/ClassFile$Option;)Ljava/lang/classfile/ClassFile;") => Self::OptionOp(options::Op::OfOptions),
+        (File, "withOptions", "([Ljava/lang/classfile/ClassFile$Option;)Ljava/lang/classfile/ClassFile;") => Self::VarargsAbstract,
+        (Context, "withOptions", "([Ljava/lang/classfile/ClassFile$Option;)Ljava/lang/classfile/ClassFile;") => Self::OptionOp(options::Op::WithOptions),
         (File, "latestMajorVersion", "()I") => Self::Latest(true),
         (File, "latestMinorVersion", "()I") => Self::Latest(false),
         (File, "parse", PARSE) => Self::Abstract,
+        (File, "parse", "(Ljava/nio/file/Path;)Ljava/lang/classfile/ClassModel;") => Self::OptionOp(options::Op::ParsePath),
         (Context, "parse", PARSE) => Self::Parse,
+        (AttributeMapperOption, "of", "(Ljava/util/function/Function;)Ljava/lang/classfile/ClassFile$AttributeMapperOption;") => Self::OptionOp(options::Op::AttrMapperOptionOf),
+        (AttributeMapperOption, "attributeMapper", "()Ljava/util/function/Function;") => Self::Abstract,
+        (ParsedAttributeMapperOption, "attributeMapper", "()Ljava/util/function/Function;") => Self::Field(0),
+        (ClassHierarchyResolverOption, "of", "(Ljava/lang/classfile/ClassHierarchyResolver;)Ljava/lang/classfile/ClassFile$ClassHierarchyResolverOption;") => Self::OptionOp(options::Op::HierarchyOptionOf),
+        (ClassHierarchyResolverOption, "classHierarchyResolver", "()Ljava/lang/classfile/ClassHierarchyResolver;") => Self::Abstract,
+        (ParsedClassHierarchyResolverOption, "classHierarchyResolver", "()Ljava/lang/classfile/ClassHierarchyResolver;") => Self::Field(0),
+        (ClassHierarchyInfo, "ofClass", "(Ljava/lang/constant/ClassDesc;)Ljava/lang/classfile/ClassHierarchyResolver$ClassHierarchyInfo;") => Self::OptionOp(options::Op::InfoOfClass),
+        (ClassHierarchyInfo, "ofInterface", "()Ljava/lang/classfile/ClassHierarchyResolver$ClassHierarchyInfo;") => Self::OptionOp(options::Op::InfoOfInterface),
+        (ClassHierarchyResolver, "defaultResolver", "()Ljava/lang/classfile/ClassHierarchyResolver;") => Self::OptionOp(options::Op::ResolverDefault),
+        (ClassHierarchyResolver, "getClassInfo", "(Ljava/lang/constant/ClassDesc;)Ljava/lang/classfile/ClassHierarchyResolver$ClassHierarchyInfo;") => Self::Abstract,
+        (HierarchyResolverImpl, "getClassInfo", "(Ljava/lang/constant/ClassDesc;)Ljava/lang/classfile/ClassHierarchyResolver$ClassHierarchyInfo;") => Self::OptionOp(options::Op::ResolverGetInfo),
+        (ClassHierarchyResolver, "orElse", "(Ljava/lang/classfile/ClassHierarchyResolver;)Ljava/lang/classfile/ClassHierarchyResolver;") => Self::OptionOp(options::Op::ResolverOrElse),
+        (ClassHierarchyResolver, "cached", "(Ljava/util/function/Supplier;)Ljava/lang/classfile/ClassHierarchyResolver;") => Self::OptionOp(options::Op::ResolverCached(true)),
+        (ClassHierarchyResolver, "cached", "()Ljava/lang/classfile/ClassHierarchyResolver;") => Self::OptionOp(options::Op::ResolverCached(false)),
+        (ClassHierarchyResolver, "of", "(Ljava/util/Collection;Ljava/util/Map;)Ljava/lang/classfile/ClassHierarchyResolver;") => Self::OptionOp(options::Op::ResolverOfMap),
+        (ClassHierarchyResolver, "ofClassLoading", "(Ljava/lang/ClassLoader;)Ljava/lang/classfile/ClassHierarchyResolver;") => Self::OptionOp(options::Op::ResolverOfClassLoading(false)),
+        (ClassHierarchyResolver, "ofClassLoading", "(Ljava/lang/invoke/MethodHandles$Lookup;)Ljava/lang/classfile/ClassHierarchyResolver;") => Self::OptionOp(options::Op::ResolverOfClassLoading(true)),
+        (ClassHierarchyResolver, "ofResourceParsing", "(Ljava/util/function/Function;)Ljava/lang/classfile/ClassHierarchyResolver;") => Self::OptionOp(options::Op::ResolverOfResourceParsing(false)),
+        (ClassHierarchyResolver, "ofResourceParsing", "(Ljava/lang/ClassLoader;)Ljava/lang/classfile/ClassHierarchyResolver;") => Self::OptionOp(options::Op::ResolverOfResourceParsing(true)),
+        (ClassModel, "constantPool", "()Ljava/lang/classfile/constantpool/ConstantPool;") => Self::Abstract,
+        (ParsedClass, "constantPool", "()Ljava/lang/classfile/constantpool/ConstantPool;") => Self::OptionOp(options::Op::ModelConstantPool),
         (ClassModel, "flags", FLAG) => Self::Abstract,
         (FieldModel | MethodModel, "flags", FLAG) => Self::Abstract,
         (ParsedClass | ParsedField | ParsedMethod, "flags", FLAG) => Self::ModelFlags,
@@ -830,10 +901,17 @@ impl Method {
         (ParsedClassEntry, "name", UTF8) => Self::Field(0),
         (ClassEntry, "asInternalName", TEXT) => Self::Abstract,
         (ParsedClassEntry, "asInternalName", TEXT) => Self::InternalName,
+        (ClassEntry, "constantValue", "()Ljava/lang/constant/ConstantDesc;") => Self::OptionOp(options::Op::ClassConstantValue),
+        (ClassEntry, "matches", "(Ljava/lang/constant/ClassDesc;)Z") => Self::Abstract,
+        (ParsedClassEntry, "matches", "(Ljava/lang/constant/ClassDesc;)Z") => Self::OptionOp(options::Op::ClassMatches),
         (Utf8Entry, "stringValue", TEXT) => Self::Abstract,
         (ParsedUtf8, "stringValue" | "toString", TEXT) => Self::Field(0),
         (Utf8Entry, "equalsString", "(Ljava/lang/String;)Z") => Self::Abstract,
         (ParsedUtf8, "equalsString", "(Ljava/lang/String;)Z") => Self::Utf8("equals", "(Ljava/lang/Object;)Z"),
+        (Utf8Entry, "isFieldType", "(Ljava/lang/constant/ClassDesc;)Z") => Self::Abstract,
+        (ParsedUtf8, "isFieldType", "(Ljava/lang/constant/ClassDesc;)Z") => Self::OptionOp(options::Op::Utf8IsFieldType),
+        (Utf8Entry, "isMethodType", "(Ljava/lang/constant/MethodTypeDesc;)Z") => Self::Abstract,
+        (ParsedUtf8, "isMethodType", "(Ljava/lang/constant/MethodTypeDesc;)Z") => Self::OptionOp(options::Op::Utf8IsMethodType),
         (ParsedUtf8, "length", "()I") => Self::Utf8("length", "()I"),
         (ParsedUtf8, "charAt", "(I)C") => Self::Utf8("charAt", "(I)C"),
         (ParsedUtf8, "subSequence", "(II)Ljava/lang/CharSequence;") => Self::Utf8("subSequence", "(II)Ljava/lang/CharSequence;"),
@@ -852,6 +930,7 @@ impl Method {
         PUBLIC
             | match self {
                 Self::AttributeOp(op) => op.access(),
+                Self::OptionOp(op) => op.access(),
                 Self::Handles(op) => op.access(),
                 Self::Pool(pool::Op::Factory(_)) => STATIC,
                 Self::DescriptorValue("enumOf") => STATIC,
@@ -887,6 +966,7 @@ impl Method {
         let locals = match self {
             Self::Bridge(_) => unreachable!(),
             Self::AttributeOp(op) => op.emit(class, receiver, linker, &mut code)?,
+            Self::OptionOp(op) => op.emit(receiver, linker, &mut code)?,
             Self::BootstrapFactory(site) => constants::factory(receiver, site, linker, &mut code)?,
             Self::Handles(op) => op.emit(receiver, linker, &mut code)?,
             Self::Pool(op) => pool::emit(op, class, receiver, linker, &mut code)?,
@@ -902,7 +982,7 @@ impl Method {
             Self::Of => {
                 let context = linker.builtin_instance(Context.builtin());
                 let cache = linker.global(Value::Ref(context));
-                return Ok(resource::singleton(context, cache, []));
+                return Ok(resource::singleton(context, cache, [W::RefNull(NULL_REF)]));
             }
             Self::Latest(major) => {
                 code.push(W::I32Const(if major { abi::LATEST_MAJOR } else { 0 }));
@@ -979,6 +1059,7 @@ impl Method {
                     [
                         W::Call(word(kind.name(), linker)),
                         W::I32Const(i32::from(multiple)),
+                        W::I32Const(options::stability_ordinal(kind)),
                     ],
                 ));
             }
@@ -1241,7 +1322,7 @@ fn parse<R: Read + Seek>(
         code,
     );
     code.extend([W::End, W::LocalGet(2)]);
-    code.extend(std::iter::repeat_n(W::RefNull(NULL_REF), 6));
+    code.extend(std::iter::repeat_n(W::RefNull(NULL_REF), 7));
     code.push(W::StructNew(linker.builtin_instance(ParsedClass.builtin())));
     Ok(vec![STATE_TYPE, ARRAY, PAYLOAD])
 }

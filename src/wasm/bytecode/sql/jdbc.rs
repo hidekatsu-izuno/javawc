@@ -19,8 +19,6 @@ use super::super::{
 };
 use super::{Builtin, Class};
 
-const METHODS: &str = include_str!("../../../runtime_data/jdbc-contracts.tsv");
-
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(in crate::wasm::bytecode) struct Contract(&'static str);
 
@@ -56,8 +54,12 @@ enum Behavior {
 pub(in crate::wasm::bytecode) const ACCESS: u16 = PUBLIC | INTERFACE | ABSTRACT;
 
 static CONTRACTS: LazyLock<BTreeMap<&'static str, Definition>> = LazyLock::new(|| {
+    static TEXT: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    let methods = TEXT.get_or_init(|| {
+        crate::wasm::bytecode::declarations::read_compiler_table("jdbc-contracts.tsv")
+    });
     let mut definitions = BTreeMap::new();
-    for line in METHODS.lines().filter(|line| !line.starts_with('#')) {
+    for line in methods.lines().filter(|line| !line.starts_with('#')) {
         let columns: Vec<_> = line.split('\t').collect();
         match columns.as_slice() {
             ["C", name, since, parents] => {

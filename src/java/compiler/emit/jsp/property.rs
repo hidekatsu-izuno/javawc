@@ -9,7 +9,7 @@ const STRING: &str = "java/lang/String";
 const MAP: &str = "java/util/Map";
 use crate::java::classfile::{ClassFile, INTERFACE, PRIVATE, PUBLIC, STATIC, SYNTHETIC};
 use std::collections::{BTreeMap, BTreeSet};
-const READ: &str = "(Ljava/lang/Object;Ljava/lang/String;)Ljava/lang/Object;";
+pub(super) const READ: &str = "(Ljava/lang/Object;Ljava/lang/String;)Ljava/lang/Object;";
 const WRITE: &str = "(Ljava/lang/Object;Ljava/lang/String;Ljava/lang/Object;)Ljava/lang/Object;";
 
 pub(super) fn read(
@@ -160,7 +160,22 @@ fn helper(
         super::messages::read_entry(pool, code, locals)?;
     }
 
-    for entry @ (setter, key) in properties.keys.union(&properties.cookie_keys) {
+    // Dynamic names must not make every accessor in every dependency reachable.
+    let mut keys: BTreeSet<_> = properties.keys.union(&properties.cookie_keys).collect();
+    if !properties.dynamic[write as usize].is_empty()
+        && let Some(beans) = beans
+    {
+        for (entry, candidates) in &beans.accessors {
+            if entry.0 == write
+                && candidates
+                    .iter()
+                    .any(|a| properties.dynamic[write as usize].contains(&a.owner))
+            {
+                keys.insert(entry);
+            }
+        }
+    }
+    for entry @ (setter, key) in keys {
         if *setter != write {
             continue;
         }
@@ -170,8 +185,13 @@ fn helper(
             None
         };
         let candidates = beans
-            .filter(|_| properties.keys.contains(entry))
-            .and_then(|beans| beans.accessors.get(entry));
+            .and_then(|beans| beans.accessors.get(entry))
+            .into_iter()
+            .flatten()
+            .filter(|a| {
+                properties.keys.contains(entry)
+                    || properties.dynamic[write as usize].contains(&a.owner)
+            });
         let mut named = Code::default();
         if properties.servlet && !write && properties.keys.contains(entry) {
             for getter in servlet_properties::named(key) {
@@ -190,8 +210,9 @@ fn helper(
         if !write && properties.keys.contains(entry) {
             iteration::read_status(pool, &mut named, locals, Some(key))?;
         }
-        let zone = formatting_accessor(write, key);
-        let readonly = (!write)
+        let general = properties.keys.contains(entry);
+        let zone = general.then(|| formatting_accessor(write, key)).flatten();
+        let readonly = (general && !write)
             .then(|| {
                 error_accessor(key)
                     .or_else(|| dom_accessor(key))
@@ -203,7 +224,7 @@ fn helper(
             .iter()
             .chain(zone.iter())
             .chain(readonly.iter())
-            .chain(candidates.into_iter().flatten())
+            .chain(candidates)
         {
             named.op(&[0x2a], 0, 1)?;
             let class = pool.class(&candidate.owner)?;
@@ -479,20 +500,25 @@ fn formatting_accessor(write: bool, key: &str) -> Option<Accessor> {
     ))
 }
 
+// Keep computed cookie keys and fixed property access on the same list.
+const COOKIE_PROPERTIES: &[(&str, &str, &str)] = &[
+    ("name", "Name", "Ljava/lang/String;"),
+    ("value", "Value", "Ljava/lang/String;"),
+    ("comment", "Comment", "Ljava/lang/String;"),
+    ("domain", "Domain", "Ljava/lang/String;"),
+    ("path", "Path", "Ljava/lang/String;"),
+    ("maxAge", "MaxAge", "I"),
+    ("version", "Version", "I"),
+    ("secure", "Secure", "Z"),
+    ("httpOnly", "HttpOnly", "Z"),
+    ("attributes", "Attributes", "Ljava/util/Map;"),
+];
+
 fn cookie_accessor(write: bool, key: &str) -> Option<Accessor> {
-    let (suffix, ty) = match key {
-        "name" if !write => ("Name", "Ljava/lang/String;"),
-        "value" => ("Value", "Ljava/lang/String;"),
-        "comment" => ("Comment", "Ljava/lang/String;"),
-        "domain" => ("Domain", "Ljava/lang/String;"),
-        "path" => ("Path", "Ljava/lang/String;"),
-        "maxAge" => ("MaxAge", "I"),
-        "version" => ("Version", "I"),
-        "secure" => ("Secure", "Z"),
-        "httpOnly" => ("HttpOnly", "Z"),
-        "attributes" if !write => ("Attributes", "Ljava/util/Map;"),
-        _ => return None,
-    };
+    if write && matches!(key, "name" | "attributes") {
+        return None;
+    }
+    let &(_, suffix, ty) = COOKIE_PROPERTIES.iter().find(|(name, _, _)| *name == key)?;
     let prefix = if write {
         "set"
     } else if key == "httpOnly" {
@@ -526,6 +552,18 @@ pub(crate) struct Beans {
 }
 
 impl Beans {
+    fn hierarchy<'a>(&'a self, owner: &'a str) -> Result<Vec<&'a str>> {
+        let mut hierarchy = vec![owner];
+        while let Some(parent) = self.parents.get(*hierarchy.last().unwrap()) {
+            anyhow::ensure!(
+                !hierarchy.contains(&parent.as_str()),
+                "cyclic JSP bean hierarchy"
+            );
+            hierarchy.push(parent);
+        }
+        Ok(hierarchy)
+    }
+
     pub(crate) fn add(&mut self, class: ClassFile) {
         if class.access & (PUBLIC | INTERFACE) != PUBLIC {
             return;
@@ -612,6 +650,8 @@ impl Beans {
 
 #[derive(Default)]
 pub(super) struct Properties {
+    declarations: BTreeMap<String, (Scope, String)>,
+    dynamic: [BTreeSet<String>; 2],
     bindings: BTreeMap<String, String>,
     pub read: bool,
     pub write: bool,
@@ -646,10 +686,15 @@ pub(super) fn indexed_read(
     base: &Value,
     key: &Value,
 ) -> Result<bool> {
-    if !helpers.properties.register_names(base, false, key) {
-        return Ok(false);
+    match helpers.properties.register_names(base, false, key) {
+        Names::Unknown => return Ok(false),
+        Names::Dynamic => {
+            helpers.properties.read = true;
+            helpers.call(pool, code, "readBeanIndex", super::index::READ, 2)?;
+            return Ok(true);
+        }
+        Names::Fixed => helpers.properties.read = true,
     }
-    helpers.properties.read = true;
     code.indexed(0xc0, pool.class(STRING)?, 1, 1)?;
     code.indexed(
         0xb8,
@@ -660,16 +705,50 @@ pub(super) fn indexed_read(
     Ok(true)
 }
 
+pub(super) enum Names {
+    Fixed,
+    Dynamic,
+    Unknown,
+}
+
 impl Properties {
-    pub(super) fn register_names(&mut self, base: &Value, write: bool, key: &Value) -> bool {
+    fn dynamic_owner(&self, base: &Value) -> Option<&str> {
+        let (key, expected) = match base {
+            Value::Lookup(id) => return self.declarations.get(id).map(|(_, ty)| ty.as_str()),
+            Value::PageAttribute(key) => (key, Scope::Page),
+            Value::Attribute(key) => (key, Scope::Request),
+            Value::SessionAttribute(key) => (key, Scope::Session),
+            Value::ApplicationAttribute(key) => (key, Scope::Application),
+            _ => return None,
+        };
+        let Value::Literal(id) = key.as_ref() else {
+            return None;
+        };
+        self.declarations
+            .get(id)
+            .and_then(|(scope, ty)| (*scope == expected).then_some(ty.as_str()))
+    }
+
+    pub(super) fn register_names(&mut self, base: &Value, write: bool, key: &Value) -> Names {
         let mut names = Vec::new();
         if !property_names(key, &mut names) {
-            return false;
+            if matches!(base, Value::Cookie(_)) {
+                self.cookie_keys.extend(
+                    COOKIE_PROPERTIES
+                        .iter()
+                        .map(|(name, _, _)| (write, (*name).into())),
+                );
+            } else if let Some(owner) = self.dynamic_owner(base).map(str::to_owned) {
+                self.dynamic[write as usize].insert(owner);
+            } else {
+                return Names::Unknown;
+            }
+            return Names::Dynamic;
         }
         for name in names {
             self.register(base, write, name);
         }
-        true
+        Names::Fixed
     }
 
     pub(super) fn register(&mut self, base: &Value, write: bool, key: &str) {
@@ -684,7 +763,10 @@ impl Properties {
     }
 
     pub(super) fn needs_beans(&self) -> bool {
-        !self.keys.is_empty() || !self.jsp_keys.is_empty() || !self.bindings.is_empty()
+        !self.keys.is_empty()
+            || !self.jsp_keys.is_empty()
+            || !self.bindings.is_empty()
+            || self.dynamic.iter().any(|owners| !owners.is_empty())
     }
 
     pub(super) fn emit(
@@ -693,6 +775,13 @@ impl Properties {
         beans: Option<&Beans>,
         helpers: &mut Helpers<'_>,
     ) -> Result<()> {
+        if let Some(beans) = beans {
+            for owners in &mut self.dynamic {
+                for owner in std::mem::take(owners) {
+                    owners.extend(beans.hierarchy(&owner)?.into_iter().map(str::to_owned));
+                }
+            }
+        }
         let jsp = Properties {
             keys: std::mem::take(&mut self.jsp_keys),
             ..Default::default()

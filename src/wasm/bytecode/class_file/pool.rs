@@ -2,7 +2,7 @@
 use super::*;
 use crate::wasm::bytecode::{boxing::Primitive, documents::throw, opcodes};
 use W::*;
-type Code = Vec<W<'static>>;
+use crate::wasm::bytecode::Code;
 
 pub(super) const NAMES: [(&str, &str); 5] = [
     (

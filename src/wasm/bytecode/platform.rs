@@ -1,6 +1,6 @@
 //! Names and defining loaders of Java's standard modules.
 
-use std::{collections::HashMap, sync::LazyLock};
+use std::{collections::HashMap, sync::OnceLock};
 
 use super::resource::{PLATFORM, SYSTEM};
 
@@ -81,18 +81,10 @@ fn read_modules(data: &'static str) -> Modules {
 }
 
 fn modules(release: u16) -> Option<&'static Modules> {
-    use crate::java::platform::module_packages;
-    static JAVA11: LazyLock<Modules> = LazyLock::new(|| read_modules(module_packages(11).unwrap()));
-    static JAVA17: LazyLock<Modules> = LazyLock::new(|| read_modules(module_packages(17).unwrap()));
-    static JAVA21: LazyLock<Modules> = LazyLock::new(|| read_modules(module_packages(21).unwrap()));
-    static JAVA25: LazyLock<Modules> = LazyLock::new(|| read_modules(module_packages(25).unwrap()));
-    Some(match release {
-        11 => &JAVA11,
-        17 => &JAVA17,
-        21 => &JAVA21,
-        25 => &JAVA25,
-        _ => return None,
-    })
+    use crate::java::{JavaVersion, platform::module_packages};
+    static TABLES: [OnceLock<Modules>; 4] = [const { OnceLock::new() }; 4];
+    let index = JavaVersion::release_index(release)?.checked_sub(1)?;
+    Some(TABLES[index].get_or_init(|| read_modules(module_packages(release).unwrap())))
 }
 
 pub(super) fn module_of(release: u16, package: &str) -> Option<NamedModule> {

@@ -1,4 +1,5 @@
 //! Resolver callbacks run outside input buffer and DOM locks.
+use crate::runtime_cli::MutexExt;
 use super::super::super::{Input, InputData, result, string, xml_input};
 use super::parameters::{Request, Resource};
 use super::*;
@@ -38,8 +39,7 @@ pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
             let base = uri.map(|v| string(&mut caller, &v)).transpose()?;
             let header = {
                 let input = data::<Input, _>(&caller, &handle)?
-                    .lock()
-                    .expect("XML input");
+                    .lock_unpoisoned();
                 match &*input {
                     InputData::Bytes(bytes)
                         if label.is_none() && std::str::from_utf8(bytes).is_ok() =>
@@ -83,7 +83,7 @@ pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
             let mut read = |h: &Handle, label: Option<GuestArray>| -> Result<_> {
                 let label = label.map(|v| string(&mut caller, &v)).transpose()?;
                 let input = std::mem::replace(
-                    &mut *data::<Input, _>(&caller, h)?.lock().expect("XML input"),
+                    &mut *data::<Input, _>(&caller, h)?.lock_unpoisoned(),
                     InputData::Bytes(Vec::new()),
                 );
                 Ok(decode(&input, label.as_deref()))
@@ -108,7 +108,7 @@ pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
     Ok(())
 }
 
-type Guest = Option<Rooted<EqRef>>;
+use crate::runtime_cli::archive::GuestRef as Guest;
 type Resolve = TypedFunc<(Guest, Guest, Guest, Guest, Guest, Guest), Guest>;
 
 struct Bridge {
@@ -272,8 +272,7 @@ fn parse<T: 'static>(
     let label = label.map(|s| string(&mut caller, &s)).transpose()?;
     let raw = std::mem::replace(
         &mut *data::<Input, _>(&caller, &input)?
-            .lock()
-            .expect("XML input"),
+            .lock_unpoisoned(),
         InputData::Bytes(Vec::new()),
     );
     let Some((text, encoding)) = decode(&raw, label.as_deref()) else {

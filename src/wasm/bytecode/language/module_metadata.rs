@@ -193,6 +193,25 @@ impl Method {
                 return parsed::read(buffer, supplier, linker, code);
             }
             Self::OfModule => {
+                field(class, super::module::RESOLVED, 0, code);
+                code.extend([W::RefIsNull, W::I32Eqz, W::If(BlockType::Empty)]);
+                field(class, super::module::RESOLVED, 0, code);
+                code.extend([
+                    W::Call(virtual_call(
+                        Builtin::Language(Class::ResolvedModule),
+                        "reference",
+                        "()Ljava/lang/module/ModuleReference;",
+                        linker,
+                    )?),
+                    W::Call(virtual_call(
+                        Builtin::Language(Class::ModuleReference),
+                        "descriptor",
+                        "()Ljava/lang/module/ModuleDescriptor;",
+                        linker,
+                    )?),
+                    W::Return,
+                    W::End,
+                ]);
                 if linker.classes.shared_builtin_state() {
                     let descriptor = linker.builtin_instance(Kind::Descriptor.implementation());
                     let template = linker.module_metadata_for(Kind::Descriptor, "java.base");

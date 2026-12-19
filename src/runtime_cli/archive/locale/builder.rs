@@ -5,9 +5,9 @@ use super::{
 };
 use javawc::wasm::archive_runtime::locale_builder::*;
 use std::collections::BTreeMap;
-use wasmtime::{Caller, ExternRef, Linker, Result, Rooted, Val, error::Context};
+use wasmtime::{Caller, ExternRef, Linker, Result, Val, error::Context};
 
-type Handle = Rooted<ExternRef>;
+use crate::runtime_cli::archive::Handle;
 type Syntax = std::result::Result<(), (usize, Vec<u16>)>;
 
 #[derive(Default)]
@@ -36,10 +36,7 @@ pub(super) fn link<T: 'static>(
               chars: Array,
               release: i32| {
             let old = old_language_codes(runtime(caller.data_mut()), release);
-            let builder = handle
-                .data(&caller)?
-                .and_then(|value| value.downcast_ref::<Builder>())
-                .context("missing Locale.Builder state")?;
+            let builder = crate::runtime_cli::archive::host_ref::<Builder, _>(&caller, &handle, "missing Locale.Builder state")?;
             let locale =
                 tag::finish(builder.base.clone(), builder.extensions.clone()).normalized(old);
             write_locale(&mut caller, target, string, &chars, locale)

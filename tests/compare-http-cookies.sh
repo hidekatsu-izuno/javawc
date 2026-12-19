@@ -10,11 +10,11 @@ work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 loopback=()
 if [[ ${1:-} == --loopback ]]; then
-    loopback=(python3 tests/fixtures/http_cookie_redirect.py)
+    loopback=(python3 tests/fixtures/http_cookie_redirect.py "$version")
     shift
 fi
 if (( $# == 0 )); then
-    set -- HttpCookieStoreProbe HttpCookieParseProbe
+    set -- HttpCookieStoreProbe HttpCookieParseProbe HttpCookieOrderProbe
     if ((version >= 11)); then set -- "$@" HttpCookieManagerProbe; fi
 fi
 for probe in "$@"; do

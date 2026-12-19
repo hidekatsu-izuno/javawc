@@ -192,10 +192,7 @@ impl Rule {
 }
 
 fn rule<'a, T>(caller: &'a Caller<'_, T>, handle: &'a Handle) -> Result<&'a Rule> {
-    handle
-        .data(caller)?
-        .and_then(|v| v.downcast_ref())
-        .context("invalid URLPermission")
+    crate::runtime_cli::archive::host_ref(caller, &handle, "invalid URLPermission")
 }
 
 pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {

@@ -1,3 +1,4 @@
+use crate::runtime_cli::MutexExt;
 use std::{
     io::{self, ErrorKind},
     net::SocketAddr,
@@ -43,7 +44,7 @@ impl CommandStreams {
         let Ok(kind @ (Type::STREAM | Type::DGRAM)) = socket.r#type() else {
             return streams;
         };
-        *streams.socket.lock().unwrap() = Some(Arc::new(SocketFile::new(socket, kind)));
+        *streams.socket.lock_unpoisoned() = Some(Arc::new(SocketFile::new(socket, kind)));
         builder
             .stdin(Input(streams.detached[0].clone()))
             .stdout(Output(streams.detached[1].clone(), false))
@@ -54,12 +55,12 @@ impl CommandStreams {
     pub(super) fn detach(&mut self, fd: usize) {
         self.detached[fd].store(true, Relaxed);
         if fd == 0 {
-            *self.socket.lock().unwrap() = None;
+            *self.socket.lock_unpoisoned() = None;
         }
     }
 
     pub(super) fn socket(&self) -> Option<Arc<SocketFile>> {
-        self.socket.lock().unwrap().clone()
+        self.socket.lock_unpoisoned().clone()
     }
 
     pub(super) fn is_detached(&self, fd: usize) -> bool {

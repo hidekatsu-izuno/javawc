@@ -1,5 +1,6 @@
 //! Rule state and host operations for java.util.TimeZone and Calendar.
 
+use crate::runtime_cli::MutexExt;
 mod simple;
 
 use std::sync::{Arc, Mutex};
@@ -18,7 +19,7 @@ use super::{
     http::{GuestArray, char_array, units},
 };
 
-pub(super) type Handle = Rooted<ExternRef>;
+pub(super) use crate::runtime_cli::archive::Handle;
 pub(super) type Shared = Arc<Mutex<Rules>>;
 const DAY_MILLIS: i64 = 86_400_000;
 const TRANSITION_START: i64 = -2_208_988_800_000;
@@ -185,9 +186,7 @@ pub(super) fn shared(zone: date_format::DateZone) -> Shared {
 }
 
 pub(super) fn state<T>(caller: &Caller<'_, T>, handle: &Handle) -> Result<Shared> {
-    handle
-        .data(caller)?
-        .and_then(|data| data.downcast_ref::<Shared>())
+    crate::runtime_cli::archive::host_ref_opt::<Shared, _>(caller, &handle)?
         .cloned()
         .context("invalid Java time zone handle")
 }
@@ -258,7 +257,7 @@ fn short_id(id: &str) -> Option<&'static str> {
 
 fn get_default(runtime: &mut Runtime) -> Rules {
     if let Some(default) = &runtime.legacy_time_zone_default {
-        return default.lock().unwrap().clone();
+        return default.lock_unpoisoned().clone();
     }
     let configured = runtime
         .properties
@@ -336,7 +335,7 @@ pub(super) fn link<T: 'static>(
         Import::ZoneInfoText.name(),
         |mut caller: Caller<'_, T>, handle: Handle, release: i32, chars: GuestArray| {
             let zone = state(&caller, &handle)?;
-            let zone = zone.lock().unwrap();
+            let zone = zone.lock_unpoisoned();
             let id = String::from_utf16_lossy(&zone.id);
             let raw = zone.raw_offset();
             let key = format!("zone/{}", zone.profile_id.unwrap_or(&id));
@@ -412,7 +411,7 @@ pub(super) fn link<T: 'static>(
         MODULE,
         Import::LegacyZoneCopy.name(),
         |mut caller: Caller<'_, T>, handle: Handle| {
-            let copy = state(&caller, &handle)?.lock().unwrap().clone();
+            let copy = state(&caller, &handle)?.lock_unpoisoned().clone();
             ExternRef::new(&mut caller, Arc::new(Mutex::new(copy)))
         },
     )?;
@@ -426,7 +425,7 @@ pub(super) fn link<T: 'static>(
                     Ok(if release == 8 {
                         zone
                     } else {
-                        let copy = zone.lock().unwrap().clone();
+                        let copy = zone.lock_unpoisoned().clone();
                         Arc::new(Mutex::new(copy))
                     })
                 })
@@ -440,7 +439,7 @@ pub(super) fn link<T: 'static>(
         Import::LegacyZoneOp.name(),
         |caller: Caller<'_, T>, handle: Handle, operation: i32, value: i64| -> Result<i32> {
             let zone = state(&caller, &handle)?;
-            let mut zone = zone.lock().unwrap();
+            let mut zone = zone.lock_unpoisoned();
             Ok(match operation {
                 abi::IS_SIMPLE => i32::from(zone.is_simple()),
                 abi::SIMPLE_HASH => zone.simple.as_ref().context("expected SimpleTimeZone")?.hash(&zone, value),
@@ -471,7 +470,7 @@ pub(super) fn link<T: 'static>(
          convert: i32|
          -> Result<GuestArray> {
             let zone = state(&caller, &handle)?;
-            let mut zone = zone.lock().unwrap();
+            let mut zone = zone.lock_unpoisoned();
             if convert != 0 {
                 let id = String::from_utf16_lossy(&zone.id);
                 let id = match id.as_str() {
@@ -491,8 +490,8 @@ pub(super) fn link<T: 'static>(
         MODULE,
         Import::LegacyZoneCompare.name(),
         |caller: Caller<'_, T>, first: Handle, second: Handle, compare_id: i32| -> Result<i32> {
-            let first = state(&caller, &first)?.lock().unwrap().clone();
-            let second = state(&caller, &second)?.lock().unwrap().clone();
+            let first = state(&caller, &first)?.lock_unpoisoned().clone();
+            let second = state(&caller, &second)?.lock_unpoisoned().clone();
             Ok(i32::from(
                 (compare_id == 0 || first.id == second.id) && first.same_rules(&second),
             ))
@@ -516,7 +515,7 @@ pub(super) fn link<T: 'static>(
                 _ => return Ok((0, 1)),
             };
             let zone = state(&caller, &handle)?;
-            let zone = zone.lock().unwrap();
+            let zone = zone.lock_unpoisoned();
             let raw = if zone.is_simple() {
                 zone.raw_offset()
             } else {

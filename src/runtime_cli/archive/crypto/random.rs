@@ -1,18 +1,19 @@
 //! Host entropy and the seeded Java SHA1PRNG sequence.
 
+use crate::runtime_cli::MutexExt;
 use javawc::wasm::archive_runtime::{Import, MODULE, crypto::cipher as jce};
 use openssl::{
     error::ErrorStack,
     rand::rand_bytes,
     sha::{Sha1, sha1},
 };
-use wasmtime::{Caller, ExternRef, Linker, Result, Rooted, error::Context};
+use wasmtime::{Caller, ExternRef, Linker, Result};
 use zeroize::{Zeroize, Zeroizing};
 
 use crate::runtime_cli::{archive::http::GuestArray, http_io::GuestBytes};
 
 const BLOCK: usize = 20;
-type Handle = Rooted<ExternRef>;
+use crate::runtime_cli::archive::Handle;
 
 struct Sha1Prng {
     state: Option<Zeroizing<[u8; BLOCK]>>,
@@ -129,15 +130,12 @@ fn state<'a, T>(
     caller: &'a Caller<'_, T>,
     handle: &'a Handle,
 ) -> Result<&'a std::sync::Mutex<Sha1Prng>> {
-    handle
-        .data(caller)?
-        .and_then(|data| data.downcast_ref())
-        .context("invalid SecureRandom handle")
+    crate::runtime_cli::archive::host_ref(caller, &handle, "invalid SecureRandom handle")
 }
 
 fn add_seed<T>(caller: &Caller<'_, T>, handle: Option<&Handle>, seed: &[u8]) -> Result<()> {
     if let Some(handle) = handle {
-        state(caller, handle)?.lock().unwrap().seed(seed);
+        state(caller, handle)?.lock_unpoisoned().seed(seed);
     } else {
         // Credit entropy only to the operating system, even for a predictable Java seed.
         unsafe { openssl_sys::RAND_add(seed.as_ptr().cast(), seed.len() as i32, 0.0) };
@@ -154,8 +152,7 @@ fn output<T>(
     let mut output = Zeroizing::new(vec![0; length as usize]);
     let result = if let Some(handle) = handle {
         state(caller, handle)?
-            .lock()
-            .unwrap()
+            .lock_unpoisoned()
             .fill(output.as_mut_slice())
     } else {
         rand_bytes(output.as_mut_slice())

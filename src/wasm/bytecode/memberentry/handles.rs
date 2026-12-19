@@ -4,7 +4,7 @@ use super::*;
 use crate::wasm::bytecode::class_file::handles::KIND;
 use crate::wasm::bytecode::language::{lookup, method_handle as mh};
 use W::*;
-type Code = Vec<W<'static>>;
+use crate::wasm::bytecode::Code;
 const E: BlockType = BlockType::Empty;
 const R: BlockType = BlockType::Result(PAYLOAD);
 const HANDLE: Builtin = Builtin::MemberEntry(MethodHandleDesc);
@@ -370,23 +370,28 @@ pub(super) fn emit<Rd: Read + Seek>(
             ]);
         }
         "equals" => {
-            c.extend([
-                LocalGet(1),
-                RefTestNonNull(wasm_encoder::HeapType::Concrete(id)),
-                I32Eqz,
-                If(E),
-                I32Const(0),
-                Return,
-                End,
-            ]);
-            for (slot, owner) in [
-                (KIND_SLOT, KIND),
-                (OWNER, CLASS),
-                (NAME, STRING),
-                (INVOKE, METHOD),
+            let dmhd_ty = l.classes.load_builtin(DIRECT);
+            c.push(LocalGet(1));
+            l.type_test(dmhd_ty, c);
+            c.extend([I32Eqz, If(E), I32Const(0), Return, End]);
+            for (slot, owner, getter, desc) in [
+                (
+                    KIND_SLOT,
+                    KIND,
+                    "kind",
+                    "()Ljava/lang/constant/DirectMethodHandleDesc$Kind;",
+                ),
+                (OWNER, CLASS, "owner", "()Ljava/lang/constant/ClassDesc;"),
+                (NAME, STRING, "methodName", TEXT),
+                (
+                    INVOKE,
+                    METHOD,
+                    "invocationType",
+                    "()Ljava/lang/constant/MethodTypeDesc;",
+                ),
             ] {
                 field(id, slot, 0, c);
-                field(id, slot, 1, c);
+                c.extend([LocalGet(1), call(DIRECT, getter, desc, l)?]);
                 c.push(if slot == KIND_SLOT {
                     RefEq
                 } else {

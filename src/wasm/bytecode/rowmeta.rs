@@ -11,7 +11,7 @@ use super::{
     enums,
     exceptions::{self, Builtin, PAYLOAD},
     instant::static_call,
-    link::{Linker, NULL_REF},
+    link::Linker,
     sql,
 };
 use crate::java::classfile::{ENUM, FINAL, MethodRef, PUBLIC, STATIC};
@@ -26,7 +26,7 @@ const STRING: &str = "Ljava/lang/String;";
 const JDBC: Builtin = Builtin::RowMeta(JdbcType);
 const SQL: Builtin = Builtin::Sql(sql::Class::Exception);
 const INTEGER: Builtin = Builtin::Wrapper(Primitive::Int);
-const NIL: W<'static> = W::RefNull(NULL_REF);
+use crate::wasm::bytecode::NIL;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Class {

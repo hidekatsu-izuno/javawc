@@ -10,7 +10,7 @@ use crate::wasm::bytecode::{
 };
 use W::*;
 use wasm_encoder::HeapType;
-type Code = Vec<W<'static>>;
+use crate::wasm::bytecode::Code;
 const E: BlockType = BlockType::Empty;
 const OPT: Builtin = Builtin::Http(http::Class::Optional);
 const FIND: &str = "(Ljava/lang/String;)Ljava/util/Optional;";

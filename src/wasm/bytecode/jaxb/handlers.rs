@@ -20,6 +20,10 @@ runtime_methods! {
     (WriterImpl|ReaderImpl,"setEventHandler",SET)=>Op::Handler,
     (Marshaller|Unmarshaller,"setSchema","(Ljavax/xml/validation/Schema;)V")=>Op::Abstract,
     (Marshaller|Unmarshaller,"getSchema","()Ljavax/xml/validation/Schema;")=>Op::Abstract,
+    (WriterImpl,"getListener","()Ljakarta/xml/bind/Marshaller$Listener;")=>Op::Get(6),
+    (WriterImpl,"setListener","(Ljakarta/xml/bind/Marshaller$Listener;)V")=>Op::Set(6),
+    (ReaderImpl,"getListener","()Ljakarta/xml/bind/Unmarshaller$Listener;")=>Op::Get(4),
+    (ReaderImpl,"setListener","(Ljakarta/xml/bind/Unmarshaller$Listener;)V")=>Op::Set(4),
     (Marshaller,"getListener","()Ljakarta/xml/bind/Marshaller$Listener;")=>Op::Abstract,
     (Marshaller,"setListener","(Ljakarta/xml/bind/Marshaller$Listener;)V")=>Op::Abstract,
     (Marshaller,"getNode","(Ljava/lang/Object;)Lorg/w3c/dom/Node;")=>Op::Abstract,
@@ -192,4 +196,65 @@ pub(super) fn emit<R: Read + Seek>(
         PAYLOAD,
         ValType::I32,
     ])
+}
+
+// JAXB invokes a bean's lifecycle method before notifying the external
+// listener. Look up the most specific declaration, including private hooks.
+pub(super) fn notify<R: Read + Seek>(
+    class: u32,
+    bean: Option<u32>,
+    target: u32,
+    parent: Option<u32>,
+    name: &str,
+    l: &mut Linker<R>,
+    c: &mut Vec<W<'static>>,
+) -> Result<()> {
+    let (slot, listener, hook, callback) = if parent.is_some() {
+        (
+            4,
+            UnmarshallerListener,
+            "(Ljakarta/xml/bind/Unmarshaller;Ljava/lang/Object;)V",
+            "(Ljava/lang/Object;Ljava/lang/Object;)V",
+        )
+    } else {
+        (
+            6,
+            MarshallerListener,
+            "(Ljakarta/xml/bind/Marshaller;)V",
+            VALUE,
+        )
+    };
+    let mut owner = bean;
+    while let Some(id) = owner {
+        if l.classes.file(id).is_some_and(|file| {
+            file.methods.iter().any(|m| {
+                m.name == name && m.descriptor == hook && m.access & (STATIC | ABSTRACT) == 0
+            })
+        }) {
+            let method = MethodRef {
+                class: l.classes.name(id).into(),
+                name: name.into(),
+                descriptor: hook.into(),
+            };
+            c.extend([W::LocalGet(target), cast(id), W::LocalGet(0)]);
+            if let Some(parent) = parent {
+                c.push(W::LocalGet(parent));
+            }
+            c.push(W::Call(l.special_call(id, &method, false)?.0));
+            break;
+        }
+        owner = l.classes.parent(id);
+    }
+    field(class, slot, 0, c);
+    c.extend([W::RefIsNull, W::I32Eqz, W::If(EMPTY)]);
+    field(class, slot, 0, c);
+    c.push(W::LocalGet(target));
+    if let Some(parent) = parent {
+        c.push(W::LocalGet(parent));
+    }
+    c.extend([
+        W::Call(virtual_call(J(listener), name, callback, l)?),
+        W::End,
+    ]);
+    Ok(())
 }

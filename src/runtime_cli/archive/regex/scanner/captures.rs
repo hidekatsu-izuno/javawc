@@ -12,10 +12,7 @@ pub(super) fn snapshot<T: 'static>(
     descriptor: i32,
     release: i32,
 ) -> Result<(Handle, Handle)> {
-    let source = input
-        .data(&caller)?
-        .and_then(|v| v.downcast_ref::<Vec<u16>>())
-        .context("invalid scanner source")?;
+    let source = crate::runtime_cli::archive::host_ref::<Vec<u16>, _>(&caller, &input, "invalid scanner source")?;
     let text = source
         .get(start as usize..end as usize)
         .context("invalid scanner bounds")?;

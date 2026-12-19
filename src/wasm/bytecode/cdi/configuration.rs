@@ -4,8 +4,7 @@
 pub(in crate::wasm::bytecode) mod point;
 use super::*;
 use spi::{Class as S, call};
-type Code = Vec<W<'static>>;
-const NIL: W<'static> = W::RefNull(super::super::link::NULL_REF);
+use crate::wasm::bytecode::{Code, NIL};
 // ProcessProducer event fields
 // Both lifecycle event types and every Bean view of this declaration
 // share the same mutable reference to the active producer or target.

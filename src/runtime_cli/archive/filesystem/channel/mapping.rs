@@ -1,5 +1,6 @@
 //! Checked, capability-backed mapped byte buffers.
 
+use crate::runtime_cli::MutexExt;
 use std::{io, ops::Range, sync::Mutex};
 
 use javawc::wasm::archive_runtime::{
@@ -26,7 +27,7 @@ pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
         Import::NioChannelMap.name(),
         |mut caller: Caller<'_, T>, handle: Handle, mode: i32, position: i64, size: i64| {
             let mapped = {
-                let channel = open_channel(&caller, &handle)?.lock().unwrap();
+                let channel = open_channel(&caller, &handle)?.lock_unpoisoned();
                 if let Some(file) = channel.as_ref() {
                     in_tokio(file.map(mode, position, size))
                 } else {
@@ -52,7 +53,7 @@ pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
          little: i32,
          write: i32,
          data: i64| {
-            let mapping = region(&caller, &handle)?.lock().unwrap();
+            let mapping = region(&caller, &handle)?.lock_unpoisoned();
             let mapping = mapping
                 .as_ref()
                 .context("empty mapped byte buffer scalar access")?;
@@ -125,7 +126,7 @@ pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
         MODULE,
         Import::NioMappedControl.name(),
         |caller: Caller<'_, T>, handle: Handle, operation: i32, offset: i32, length: i32| {
-            let mut mapping = region(&caller, &handle)?.lock().unwrap();
+            let mut mapping = region(&caller, &handle)?.lock_unpoisoned();
             if operation == abi::RELEASE {
                 mapping.take();
                 return Ok(0);
@@ -216,10 +217,7 @@ fn range_at(mapping: &Mapping, start: usize, length: usize) -> Result<Range<usiz
 }
 
 fn region<'a, T>(caller: &'a Caller<'_, T>, handle: &Handle) -> Result<&'a Region> {
-    handle
-        .data(caller)?
-        .and_then(|data| data.downcast_ref())
-        .context("invalid mapped byte buffer")
+    crate::runtime_cli::archive::host_ref(caller, &handle, "invalid mapped byte buffer")
 }
 
 pub(in crate::runtime_cli) enum Endpoint {
@@ -263,7 +261,7 @@ impl Endpoint {
                 Ok(Some(data))
             }
             Self::Mapped(handle) => {
-                let backing = region(caller, handle)?.lock().unwrap();
+                let backing = region(caller, handle)?.lock_unpoisoned();
                 let mapping = backing.as_ref().context("empty mapped byte buffer read")?;
                 let range = range(mapping, offset, usize::try_from(length)?)?;
                 let mut data = vec![0; range.len()];
@@ -290,7 +288,7 @@ impl Endpoint {
                 Ok(true)
             }
             Self::Mapped(handle) => {
-                let backing = region(caller, handle)?.lock().unwrap();
+                let backing = region(caller, handle)?.lock_unpoisoned();
                 let mapping = backing.as_ref().context("empty mapped byte buffer read")?;
                 let range = range_at(mapping, offset, bytes.len())?;
                 Ok(mapping.read(range.start, bytes).is_ok())
@@ -316,7 +314,7 @@ impl Endpoint {
                 Ok(true)
             }
             Self::Mapped(handle) => {
-                let backing = region(caller, handle)?.lock().unwrap();
+                let backing = region(caller, handle)?.lock_unpoisoned();
                 let mapping = backing.as_ref().context("empty mapped byte buffer write")?;
                 let range = range_at(mapping, offset, bytes.len())?;
                 Ok(mapping.write(range.start, bytes).is_ok())
@@ -342,7 +340,7 @@ fn reversed<T>(
         return Ok(offset > start && offset - start < length);
     }
     let (target_key, offset) = {
-        let target = target.lock().unwrap();
+        let target = target.lock_unpoisoned();
         let target = target.as_ref().context("empty target mapped byte buffer")?;
         let (file, position, shared) = target.file_region();
         if !shared {
@@ -350,7 +348,7 @@ fn reversed<T>(
         }
         (key(file)?, position + offset as u64)
     };
-    let source = source.lock().unwrap();
+    let source = source.lock_unpoisoned();
     let source = source.as_ref().context("empty source mapped byte buffer")?;
     let (file, position, _) = source.file_region();
     let start = position + start as u64;

@@ -41,10 +41,7 @@ pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
          delimiter: Option<Handle>,
          position: i32,
          flags: i32| {
-            let text = input
-                .data(&caller)?
-                .and_then(|input| input.downcast_ref::<Vec<u16>>())
-                .context("invalid scanner source")?;
+            let text = crate::runtime_cli::archive::host_ref::<Vec<u16>, _>(&caller, &input, "invalid scanner source")?;
             let position = usize::try_from(position)?;
             ensure!(position <= text.len(), "invalid scanner position");
             let open = flags & abi::SCANNER_OPEN != 0;

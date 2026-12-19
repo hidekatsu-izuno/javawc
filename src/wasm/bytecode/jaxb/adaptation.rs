@@ -14,7 +14,7 @@ pub(super) const GET_KEY: &str =
 const MAP: Builtin = Builtin::Collections(C::Map);
 const GET: &str = "(Ljava/lang/Object;)Ljava/lang/Object;";
 const PUT: &str = "(Ljava/lang/Object;Ljava/lang/Object;)Ljava/lang/Object;";
-type Code = Vec<W<'static>>;
+use crate::wasm::bytecode::Code;
 
 const ADAPTER: &str = "Ljakarta/xml/bind/annotation/adapters/XmlJavaTypeAdapter;";
 // Only erased descriptors are needed for the wire value and for deciding

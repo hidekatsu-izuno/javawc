@@ -71,6 +71,14 @@ pub(super) fn adapter<R: Read + Seek>(
             Failure::IncompatibleType => Builtin::IllegalArgumentException,
         };
         code.extend(exceptions::throw_new(linker.exception(exception)));
+    } else if linker.is_proxy_class(member.owner) {
+        if call == Call::Get(None) {
+            code.push(W::Call(linker.proxy_field_getter(member)?));
+        } else {
+            code.extend(exceptions::throw_new(
+                linker.exception(Builtin::IllegalAccessException),
+            ));
+        }
     } else if call == Call::Get(None)
         && let Some((_, mirror)) = linker.primitive_type_field(&member.reference, true, false)?
     {

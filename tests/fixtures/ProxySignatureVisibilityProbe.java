@@ -28,20 +28,48 @@ public final class ProxySignatureVisibilityProbe {
             Proxy.newProxyInstance(requester, new Class<?>[]{type}, (p, m, a) -> null);
             throw new AssertionError("invisible signature type was accepted");
         } catch (IllegalArgumentException expected) {
-            System.out.println("rejected-signature");
+            String message = expected.getMessage();
+            String id = " @" + Integer.toHexString(System.identityHashCode(requester));
+            if (message != null && message.endsWith(id)) {
+                message = message.substring(0, message.length() - id.length()) + " @<loader>";
+            }
+            System.out.println("rejected-signature:" + message);
         }
         Object good = Proxy.newProxyInstance(declaring, new Class<?>[]{type}, (p, m, a) -> null);
         System.out.println("accepted:" + (good.getClass().getInterfaces()[0] == type));
         Class<?> a = Class.forName("ProxyReturnInt", false, declaring);
         Class<?> b = Class.forName("ProxyReturnLong", false, declaring);
         try {
-            Proxy.newProxyInstance(declaring, new Class<?>[]{a,b}, (p,m,arguments) -> null);
+            Proxy.newProxyInstance(new ClassLoader(declaring) {}, new Class<?>[]{a}, (p,m,arguments) -> null);
+            throw new AssertionError("private interface accepted from another loader");
+        } catch (IllegalArgumentException expected) {
+            System.out.println("rejected-loader:" + expected.getMessage());
+        }
+        conflict(declaring, a, b);
+        conflict(declaring, b, a);
+        Class<?> number = Class.forName("ProxyReturnNumber", false, declaring);
+        Class<?> integer = Class.forName("ProxyReturnInteger", false, declaring);
+        Class<?> text = Class.forName("ProxyReturnText", false, declaring);
+        conflict(declaring, number, integer, text);
+        conflict(declaring, number, text, integer);
+        conflict(declaring, text, integer, number);
+        Object compatible = Proxy.newProxyInstance(declaring, new Class<?>[]{number, integer},
+                (p,m,arguments) -> null);
+        System.out.println("covariant:" + Proxy.isProxyClass(compatible.getClass()));
+    }
+
+    static void conflict(ClassLoader declaring, Class<?>... types) {
+        try {
+            Proxy.newProxyInstance(declaring, types, (p,m,arguments) -> null);
             throw new AssertionError("incompatible return types were accepted");
         } catch (IllegalArgumentException expected) {
-            System.out.println("rejected-returns");
+            System.out.println("rejected-returns:" + expected.getMessage());
         }
     }
 }
 class ProxySignatureValue {}
 interface ProxyReturnInt { int test(); }
 interface ProxyReturnLong { long test(); }
+interface ProxyReturnNumber { Number select(String[] names, int value); }
+interface ProxyReturnInteger { Integer select(String[] names, int value); }
+interface ProxyReturnText { CharSequence select(String[] names, int value); }

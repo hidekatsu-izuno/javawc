@@ -129,8 +129,13 @@ impl Symbols {
         use std::{collections::HashMap, sync::LazyLock};
         type Key = (i32, &'static str, &'static str);
         static DATA: LazyLock<HashMap<Key, [u16; 9]>> = LazyLock::new(|| {
-            include_str!("../../../runtime_data/decimal-numbering.tsv")
-                .lines()
+            static TEXT: OnceLock<String> = OnceLock::new();
+            TEXT.get_or_init(|| {
+                crate::runtime_cli::archive::release_data::read_runtime_table(
+                    "decimal-numbering.tsv",
+                )
+            })
+            .lines()
                 .map(|row| {
                     let mut cols = row.split('\t');
                     let release = cols.next().unwrap().parse().unwrap();
@@ -282,8 +287,11 @@ static SYMBOLS: LazyLock<HashMap<i32, Locales>> = LazyLock::new(|| {
                 ((release, locale), values)
             })
             .collect();
-    include_str!("../../../runtime_data/decimal-formats.tsv")
-        .lines()
+    static TEXT: OnceLock<String> = OnceLock::new();
+    TEXT.get_or_init(|| {
+        crate::runtime_cli::archive::release_data::read_runtime_table("decimal-formats.tsv")
+    })
+    .lines()
         .map(|line| {
             let fields: Vec<_> = line.split('\t').collect();
             let [

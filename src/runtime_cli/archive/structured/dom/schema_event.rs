@@ -1,4 +1,5 @@
 //! Assemble a namespace-aware validation tree directly from SAX or StAX events.
+use crate::runtime_cli::MutexExt;
 use super::super::{
     string,
     validation::locations::{Ids, Span},
@@ -147,8 +148,7 @@ pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
             let mut read = |a: Option<GuestArray>| a.map(|a| string(&mut caller, &a)).transpose();
             let pair = [read(public)?, read(system)?];
             let mut slot = data::<Mutex<Option<Builder>>, _>(&caller, &handle)?
-                .lock()
-                .expect("schema tree");
+                .lock_unpoisoned();
             let Some(builder) = slot.as_mut() else {
                 return Ok(());
             };
@@ -177,8 +177,7 @@ pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
          -> Result<i32> {
             let value = super::super::char_range(&mut caller, &chars, offset, len)?;
             let mut slot = data::<Mutex<Option<Builder>>, _>(&caller, &handle)?
-                .lock()
-                .expect("schema tree");
+                .lock_unpoisoned();
             let Some(builder) = slot.as_mut() else {
                 return Ok(0);
             };
@@ -224,8 +223,7 @@ pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
             let (prefix, local, uri, value) =
                 (text(prefix)?, text(local)?, text(uri)?, text(value)?);
             let mut slot = data::<Mutex<Option<Builder>>, _>(&caller, &handle)?
-                .lock()
-                .expect("schema tree");
+                .lock_unpoisoned();
             if kind == END_DOCUMENT {
                 let Some(builder) = slot.take() else {
                     return Ok(None);
@@ -253,8 +251,7 @@ pub(in super::super) fn root_snapshot<T>(
     source: &Handle,
 ) -> Result<Option<Xml>> {
     let slot = data::<Mutex<Option<Builder>>, _>(caller, source)?
-        .lock()
-        .expect("schema tree");
+        .lock_unpoisoned();
     let Some(b) = slot.as_ref() else {
         return Ok(None);
     };
@@ -278,8 +275,7 @@ pub(in super::super) fn next_schema<T>(
     )>,
 > {
     let mut slot = data::<Mutex<Option<Builder>>, _>(caller, sink)?
-        .lock()
-        .expect("schema tree");
+        .lock_unpoisoned();
     let Some(b) = slot.as_mut() else {
         return Ok(None);
     };
@@ -303,8 +299,7 @@ pub(in super::super) fn save_sources<T>(
     sources: super::super::validation::EventSources,
 ) -> Result<()> {
     let mut slot = data::<Mutex<Option<Builder>>, _>(caller, sink)?
-        .lock()
-        .expect("schema tree");
+        .lock_unpoisoned();
     if let Some(b) = slot.as_mut() {
         if b.tree.nodes[b.current].parent == Some(0) {
             b.tree.collect_hints(b.current, &mut b.hints);

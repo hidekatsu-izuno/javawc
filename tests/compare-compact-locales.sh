@@ -7,7 +7,18 @@ version=$("$java" -XshowSettings:properties -version 2>&1 |
     awk '/java.specification.version =/ {print $3}')
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
-mapfile -t tags < <(awk -F '\t' -v v="$version" '$1==v {print $3}' src/runtime_data/compact-formats.tsv | tr ',' '\n' | LC_ALL=C sort -u)
+mapfile -t tags < <(python3 -c '
+import sys, zipfile
+v = sys.argv[1]
+with zipfile.ZipFile("src/runtime_data/runtime-tables.zip") as zf:
+    tags = set()
+    for line in zf.read("compact-formats.tsv").decode("utf-8").splitlines():
+        parts = line.split("\t", 3)
+        if parts[0] == v:
+            tags.update(parts[2].split(","))
+    for tag in sorted(tags):
+        print(tag)
+' "$version")
 (( ${#tags[@]} > 0 ))
 javac --release 17 -d "$work/classes" tests/fixtures/CompactLocaleProbe.java
 jar cfe "$work/app.jar" CompactLocaleProbe -C "$work/classes" .

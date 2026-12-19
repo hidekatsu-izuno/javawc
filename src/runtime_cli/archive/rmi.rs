@@ -179,9 +179,7 @@ pub(super) fn link<T: 'static>(
         Import::RmiDgcActive.name(),
         |caller: Caller<'_, T>, handle: Option<Rooted<ExternRef>>| -> Result<i32> {
             let Some(handle) = handle else { return Ok(0) };
-            let owner = handle
-                .data(&caller)?
-                .and_then(|data| data.downcast_ref::<dgc::Owner>());
+            let owner = crate::runtime_cli::archive::host_ref_opt::<dgc::Owner, _>(&caller, &handle)?;
             Ok(i32::from(owner.is_some_and(|sender| !sender.is_closed())))
         },
     )?;

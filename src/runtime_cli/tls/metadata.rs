@@ -1,5 +1,6 @@
 //! The signature schemes and server names exchanged in an OpenSSL handshake.
 
+use crate::runtime_cli::MutexExt;
 pub(in crate::runtime_cli) mod shares;
 
 use std::{
@@ -113,7 +114,7 @@ pub(in crate::runtime_cli) fn prepare(ssl: &mut SslRef, client: bool) -> Result<
 
 pub(super) fn track_offer(ssl: &SslRef) {
     if let Some(state) = METADATA.as_ref().ok().and_then(|index| ssl.ex_data(*index)) {
-        state.lock().expect("TLS handshake metadata").track_offer = true;
+        state.lock_unpoisoned().track_offer = true;
     }
 }
 
@@ -538,7 +539,7 @@ struct Exchange {
 
 pub(in crate::runtime_cli) fn track_exchange(ssl: &SslRef) {
     if let Some(state) = METADATA.as_ref().ok().and_then(|index| ssl.ex_data(*index)) {
-        state.lock().expect("TLS handshake metadata").exchange = Some(Exchange::default());
+        state.lock_unpoisoned().exchange = Some(Exchange::default());
     }
 }
 

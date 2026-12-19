@@ -1,6 +1,7 @@
 //! Zone rules and resolution of a local wall time in a zone.
 
 use super::*;
+mod supplied;
 use crate::wasm::bytecode::legacy_time_zone;
 use crate::wasm::bytecode::{collections, documents::nonnull};
 
@@ -25,6 +26,10 @@ const VALID_OFFSETS: &str = "(Ljava/time/LocalDateTime;)Ljava/util/List;";
 pub(in crate::wasm::bytecode) enum Method {
     Rules(bool),
     FixedRules,
+    Supplied,
+    Equals,
+    Hash,
+    RuleText,
     Fixed,
     Normalize,
     DisplayName,
@@ -47,6 +52,10 @@ impl Method {
         [pub(super) fn] class, name, descriptor => Self;
         (ZoneRegion | ZoneOffset, "getRules", GET_RULES) => Self::Rules(class == ZoneRegion),
         (ZoneRules, "of", "(Ljava/time/ZoneOffset;)Ljava/time/zone/ZoneRules;") => Self::FixedRules,
+        (ZoneRules, "of", "(Ljava/time/ZoneOffset;Ljava/time/ZoneOffset;Ljava/util/List;Ljava/util/List;Ljava/util/List;)Ljava/time/zone/ZoneRules;") => Self::Supplied,
+        (ZoneRules,"equals","(Ljava/lang/Object;)Z") => Self::Equals,
+        (ZoneRules,"hashCode","()I") => Self::Hash,
+        (ZoneRules,"toString",GET_ID) => Self::RuleText,
         (ZoneRules, "isFixedOffset", "()Z") => Self::Fixed,
         (ZoneId, "getDisplayName", DISPLAY_NAME) => Self::DisplayName,
         (ZoneId | ZoneOffset, "normalized", GET_ZONE) => Self::Normalize,
@@ -73,6 +82,7 @@ impl Method {
         PUBLIC
             | match self {
                 Self::FixedRules
+                | Self::Supplied
                 | Self::AtLocal(_)
                 | Self::SystemDefault
                 | Self::Parts(_)
@@ -89,7 +99,12 @@ impl Method {
         code: &mut Vec<W<'static>>,
     ) -> Result<Vec<ValType>> {
         match self {
+            Self::Supplied => supplied::create(class, linker, code),
+            Self::Equals | Self::Hash | Self::RuleText => {
+                supplied::value(self, class, linker, code)
+            }
             Self::Rules(true) => {
+                super::provider::uncached(class, linker, code)?;
                 let rules = linker.builtin_instance(RULES_CLASS);
                 field(class, RULES_SLOT, 0, code);
                 code.extend([
@@ -99,6 +114,10 @@ impl Method {
                     W::LocalGet(0),
                     cast(class),
                     W::LocalGet(0),
+                    W::RefNull(NULL_REF),
+                    W::RefNull(NULL_REF),
+                    W::RefNull(NULL_REF),
+                    W::RefNull(NULL_REF),
                     W::StructNew(rules),
                     W::LocalTee(1),
                     W::StructSet {
@@ -116,11 +135,16 @@ impl Method {
                 }
                 code.extend([
                     W::LocalGet(0),
+                    W::RefNull(NULL_REF),
+                    W::RefNull(NULL_REF),
+                    W::RefNull(NULL_REF),
+                    W::RefNull(NULL_REF),
                     W::StructNew(linker.builtin_instance(RULES_CLASS)),
                 ]);
                 Ok(Vec::new())
             }
             Self::Fixed => {
+                supplied::fixed(class, linker, code)?;
                 field(class, RULE_ZONE, 0, code);
                 zone_text(linker, code)?;
                 code.push(W::Call(linker.import(Import::ZonedRulesFixed)));
@@ -181,8 +205,16 @@ impl Method {
                 code.extend([W::Call(default), W::Call(convert)]);
                 Ok(Vec::new())
             }
-            Self::Offset(local) => offset_at(class, local, linker, code),
+            Self::Offset(local) => {
+                supplied::begin(class, code);
+                let mut extra = transitions::custom_offset(class, local, linker, code)?;
+                code.push(W::End);
+                let mut locals = offset_at(class, local, linker, code)?;
+                locals.append(&mut extra);
+                Ok(locals)
+            }
             Self::StandardOffset | Self::Daylight(_) => {
+                supplied::season(self, class, linker, code)?;
                 if matches!(self, Self::StandardOffset) {
                     return_if_fixed(class, None, linker, code)?;
                 }
@@ -224,7 +256,7 @@ impl Method {
                 } else {
                     code.extend([W::Drop, W::LocalSet(3)]);
                     new_offset(3, linker, code)?;
-                    Ok(vec![PAYLOAD, ValType::I32])
+                    Ok(vec![PAYLOAD, ValType::I32, PAYLOAD])
                 }
             }
             Self::ValidOffsets => valid_offsets(class, linker, code),
@@ -439,6 +471,7 @@ fn valid_offsets<R: Read + Seek>(
         "()Ljava/util/List;",
         linker,
     )?;
+    supplied::valid(class, singleton, empty, linker, code)?;
     return_if_fixed(class, Some(singleton), linker, code)?;
     code.push(W::LocalGet(2));
     zone_text(linker, code)?;
@@ -491,7 +524,13 @@ fn valid_offsets<R: Read + Seek>(
             linker,
         )?));
     }
-    Ok(vec![PAYLOAD, ValType::I32, ValType::I32, ValType::I32])
+    Ok(vec![
+        PAYLOAD,
+        ValType::I32,
+        ValType::I32,
+        ValType::I32,
+        PAYLOAD,
+    ])
 }
 
 fn at_local<R: Read + Seek>(

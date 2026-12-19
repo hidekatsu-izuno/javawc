@@ -1,0 +1,229 @@
+-1192307244|America/La_Paz
+-1325483420|Asia/Kashgar Asia/Urumqi
+-1570084924|Asia/Bangkok Asia/Phnom_Penh Asia/Vientiane Indian/Christmas
+-1577936472|Asia/Dubai Asia/Muscat Indian/Mahe Indian/Reunion
+-1588465800|Africa/Bangui Africa/Brazzaville Africa/Douala Africa/Kinshasa Africa/Lagos Africa/Libreville Africa/Luanda Africa/Malabo Africa/Niamey Africa/Porto-Novo
+-173623200|Pacific/Niue
+-1806674504|Pacific/Tahiti
+-1806676920|Pacific/Marquesas
+-1806678012|Pacific/Gambier
+-1806748788|Pacific/Guadalcanal Pacific/Pohnpei Pacific/Ponape
+-1830383032|Africa/Abidjan Africa/Accra Africa/Bamako Africa/Banjul Africa/Conakry Africa/Dakar Africa/Freetown Africa/Lome Africa/Nouakchott Africa/Ouagadougou Africa/Timbuktu Atlantic/Reykjavik Atlantic/St_Helena Iceland
+-1861879032|Pacific/Midway Pacific/Pago_Pago Pacific/Samoa US/Samoa
+-189415800|Asia/Jakarta
+-189423000|Asia/Jayapura
+-1924999818|Africa/Blantyre Africa/Bujumbura Africa/Gaborone Africa/Harare Africa/Kigali Africa/Lubumbashi Africa/Lusaka Africa/Maputo
+-1946918424|America/Atikokan America/Cayman America/Coral_Harbour America/Panama
+-2177485076|Pacific/Palau
+-2177494324|Pacific/Funafuti Pacific/Majuro Pacific/Tarawa Pacific/Wake Pacific/Wallis
+-2366790512|Antarctica/DumontDUrville Pacific/Chuuk Pacific/Port_Moresby Pacific/Truk Pacific/Yap
+-2524512832|Atlantic/South_Georgia
+-305737200|America/Regina Canada/Saskatchewan
+-315636840|Indian/Kerguelen Indian/Maldives
+-577962000|Asia/Tokyo Japan
+-68659200|America/Creston America/Phoenix US/Arizona
+-71092800|America/Cayenne
+-712150200|Pacific/Honolulu Pacific/Johnston US/Hawaii
+-719636812|Antarctica/Syowa Asia/Aden Asia/Kuwait Asia/Riyadh
+-764145000|Asia/Calcutta Asia/Kolkata
+-765399600|America/Anguilla America/Antigua America/Aruba America/Blanc-Sablon America/Curacao America/Dominica America/Grenada America/Guadeloupe America/Kralendijk America/Lower_Princes America/Marigot America/Montserrat America/Port_of_Spain America/Puerto_Rico America/St_Barthelemy America/St_Kitts America/St_Lucia America/St_Thomas America/St_Vincent America/Tortola America/Virgin
+-766054800|Asia/Makassar Asia/Ujung_Pandang
+-767005200|Asia/Brunei Asia/Kuching
+-778410000|Asia/Rangoon Asia/Yangon Indian/Cocos
+-788932800|Asia/Kabul
+-813223800|Australia/Darwin Australia/North
+-813805200|Africa/Johannesburg Africa/Maseru Africa/Mbabane
+-865305900|Africa/Addis_Ababa Africa/Asmara Africa/Asmera Africa/Dar_es_Salaam Africa/Djibouti Africa/Kampala Africa/Mogadishu Africa/Nairobi Indian/Antananarivo Indian/Comoro Indian/Mayotte
+-9223372036854775808|Etc/GMT Etc/GMT+0 Etc/GMT+1 Etc/GMT+10 Etc/GMT+11 Etc/GMT+12 Etc/GMT+2 Etc/GMT+3 Etc/GMT+4 Etc/GMT+5 Etc/GMT+6 Etc/GMT+7 Etc/GMT+8 Etc/GMT+9 Etc/GMT-0 Etc/GMT-1 Etc/GMT-10 Etc/GMT-11 Etc/GMT-12 Etc/GMT-13 Etc/GMT-14 Etc/GMT-2 Etc/GMT-3 Etc/GMT-4 Etc/GMT-5 Etc/GMT-6 Etc/GMT-7 Etc/GMT-8 Etc/GMT-9 Etc/GMT0 Etc/Greenwich Etc/UCT Etc/UTC Etc/Universal Etc/Zulu GMT GMT0 Greenwich SystemV/AST4 SystemV/CST6 SystemV/EST5 SystemV/HST10 SystemV/MST7 SystemV/PST8 SystemV/YST9 UCT UTC Universal Zulu
+1013907600|America/Noronha Brazil/DeNoronha
+1013911200|America/Fortaleza America/Maceio America/Recife
+1035680400 3,25,7,0,0,3600,7200,7200,10800 10,25,7,0,0,3600,7200,10800,7200|Europe/Riga
+1067130000 3,25,7,0,0,3600,7200,7200,10800 10,25,7,0,0,3600,7200,10800,7200|Europe/Tallinn
+1080424800|Asia/Aqtau Asia/Atyrau Asia/Oral
+1099170000|Asia/Aqtobe
+1099184400 3,25,7,0,0,3600,7200,7200,10800 10,25,7,0,0,3600,7200,10800,7200|Europe/Vilnius
+1111872600|Asia/Bishkek
+1111878000|Asia/Tbilisi
+1145039400|Asia/Colombo
+1154926800|America/Tegucigalpa
+1159678800|America/Guatemala
+1159682400|America/Managua
+1162083600 3,25,7,0,0,3600,0,0,7200 10,25,7,0,0,3600,0,7200,0|Antarctica/Troll
+1191196800|Asia/Baghdad
+1205632800|America/Argentina/Catamarca America/Argentina/ComodRivadavia America/Argentina/Jujuy America/Argentina/La_Rioja America/Argentina/Mendoza America/Argentina/Rio_Gallegos America/Argentina/Salta America/Argentina/San_Juan America/Argentina/Ushuaia America/Catamarca America/Jujuy America/Mendoza
+1214280000|America/Santarem
+1224982800|Africa/Tunis
+1225598400 3,8,7,1,0,7200,-10800,-10800,-7200 11,1,7,1,0,7200,-10800,-7200,-10800|America/Miquelon
+1225602000 3,8,7,1,0,7200,-14400,-14400,-10800 11,1,7,1,0,7200,-14400,-10800,-14400|America/Glace_Bay America/Halifax America/Moncton America/Thule Atlantic/Bermuda Canada/Atlantic
+1225605600 3,8,7,1,0,7200,-18000,-18000,-14400 11,1,7,1,0,7200,-18000,-14400,-18000|America/Detroit America/Fort_Wayne America/Indiana/Indianapolis America/Indiana/Marengo America/Indiana/Petersburg America/Indiana/Vevay America/Indiana/Vincennes America/Indiana/Winamac America/Indianapolis America/Iqaluit America/Kentucky/Louisville America/Kentucky/Monticello America/Louisville America/Montreal America/Nassau America/New_York America/Nipigon America/Pangnirtung America/Thunder_Bay America/Toronto Canada/Eastern EST5EDT US/East-Indiana US/Eastern US/Michigan
+1225609200 3,8,7,1,0,7200,-21600,-21600,-18000 11,1,7,1,0,7200,-21600,-18000,-21600|America/Chicago America/Indiana/Knox America/Indiana/Tell_City America/Knox_IN America/Menominee America/North_Dakota/Center America/North_Dakota/New_Salem America/Rainy_River America/Rankin_Inlet America/Resolute America/Winnipeg CST6CDT Canada/Central US/Central US/Indiana-Starke
+1225612800 3,8,7,1,0,7200,-25200,-25200,-21600 11,1,7,1,0,7200,-25200,-21600,-25200|America/Boise America/Cambridge_Bay America/Denver America/Edmonton America/Inuvik America/Shiprock America/Yellowknife Canada/Mountain MST7MDT Navajo US/Mountain
+1225616400 3,8,7,1,0,7200,-28800,-28800,-25200 11,1,7,1,0,7200,-28800,-25200,-28800|America/Los_Angeles America/Vancouver Canada/Pacific PST8PDT US/Pacific
+1225620000 3,8,7,1,0,7200,-32400,-32400,-28800 11,1,7,1,0,7200,-32400,-28800,-32400|America/Anchorage America/Juneau America/Nome America/Sitka America/Yakutat US/Alaska
+1225623600 3,8,7,1,0,7200,-36000,-36000,-32400 11,1,7,1,0,7200,-36000,-32400,-36000|America/Adak America/Atka US/Aleutian
+1237082400|America/Argentina/Buenos_Aires America/Argentina/Cordoba America/Argentina/Tucuman America/Buenos_Aires America/Cordoba America/Rosario
+1238260500|Australia/Eucla
+1238263200|Australia/Perth Australia/West
+1238274000|Indian/Mauritius
+1253973600 4,1,7,2,0,7200,43200,46800,43200 9,24,7,2,0,7200,43200,43200,46800|Antarctica/McMurdo Antarctica/South_Pole NZ Pacific/Auckland
+1253973600 4,1,7,2,0,9900,45900,49500,45900 9,24,7,2,0,9900,45900,45900,49500|NZ-CHAT Pacific/Chatham
+1254583800 4,1,7,1,0,7200,37800,39600,37800 10,1,7,1,0,7200,37800,37800,39600|Australia/LHI Australia/Lord_Howe
+1254585600 4,1,7,2,0,7200,36000,39600,36000 10,1,7,2,0,7200,36000,36000,39600|Australia/ACT Australia/Canberra Australia/Currie Australia/Hobart Australia/Melbourne Australia/NSW Australia/Sydney Australia/Tasmania Australia/Victoria
+1254587400 4,1,7,2,0,7200,34200,37800,34200 10,1,7,2,0,7200,34200,34200,37800|Australia/Adelaide Australia/Broken_Hill Australia/South Australia/Yancowinna
+1255233600|America/Argentina/San_Luis
+1255809600|Antarctica/Mawson
+1257012000|Asia/Karachi
+1262278800|Asia/Dacca Asia/Dhaka
+1283666400|Atlantic/Stanley
+1301151600|Asia/Anadyr Asia/Kamchatka
+1301169600|Asia/Novokuznetsk
+1301180400|Europe/Samara
+1301184000|Europe/Minsk
+1319925600|Asia/Yerevan
+1320562800 3,8,7,1,0,7200,-21600,-21600,-18000 11,1,7,1,0,7200,-21600,-18000,-21600|America/Matamoros America/North_Dakota/Beulah
+1320570000 3,8,7,1,0,7200,-28800,-28800,-25200 11,1,7,1,0,7200,-28800,-25200,-28800|America/Ensenada America/Santa_Isabel America/Tijuana Mexico/BajaNorte
+1325242800|Pacific/Fakaofo
+1329854400|Antarctica/Davis
+1330221600|America/Bahia
+1349539200 4,1,7,2,0,7200,36000,39600,36000 10,1,7,2,0,7200,36000,36000,39600|Antarctica/Macquarie
+1352003400 3,8,7,1,0,7200,-12600,-12600,-9000 11,1,7,1,0,7200,-12600,-9000,-12600|America/St_Johns Canada/Newfoundland
+1352005200 3,8,7,1,0,7200,-14400,-14400,-10800 11,1,7,1,0,7200,-14400,-10800,-14400|America/Goose_Bay
+1361066400|America/Araguaina
+1364515200|Africa/Tripoli Libya
+1384056000|America/Eirunepe America/Porto_Acre America/Rio_Branco Brazil/Acre
+1414245600|Asia/Srednekolymsk
+1414249200|Asia/Ust-Nera Asia/Vladivostok
+1414252800|Asia/Khandyga Asia/Yakutsk
+1414256400|Asia/Irkutsk
+1414260000|Asia/Krasnoyarsk
+1414263600|Asia/Omsk
+1414267200|Asia/Yekaterinburg
+1414274400|Europe/Kirov Europe/Moscow Europe/Simferopol W-SU
+1414278000|Europe/Kaliningrad
+1414278000 3,23,5,1,0,7200,7200,7200,10800 10,25,7,1,0,7200,7200,10800,7200|Asia/Jerusalem Asia/Tel_Aviv Israel
+1414904400 3,8,7,2,0,0,-18000,-18000,-14400 11,1,7,2,0,0,-18000,-14400,-18000|America/Havana Cuba
+1419696000|Pacific/Bougainville
+1422777600|America/Cancun
+1425787200|America/Montevideo
+1425808800|America/Fort_Nelson
+1445731200|Asia/Baku
+1459008000|Asia/Sakhalin
+1459015200|Asia/Chita
+1459022400|Asia/Barnaul
+1459033200|Europe/Astrakhan Europe/Ulyanovsk
+1459040400|Asia/Istanbul Europe/Istanbul Turkey
+1461427200|Asia/Magadan
+1462086000|America/Caracas
+1464465600|Asia/Tomsk
+1469304000|Asia/Novosibirsk
+1471147200|America/Punta_Arenas Antarctica/Palmer
+1474642800|Asia/Choibalsan Asia/Ulaanbaatar Asia/Ulan_Bator
+1474646400|Asia/Hovd
+1480806000|Europe/Saratov
+1484398800|Pacific/Tongatapu
+1504400400|Africa/Windhoek
+1509483600|Africa/Khartoum
+1525446000|Asia/Pyongyang
+1540688400 3,25,7,0,0,3600,7200,7200,10800 10,25,7,0,0,3600,7200,10800,7200|Asia/Famagusta
+1541311200 3,8,7,1,0,7200,-18000,-18000,-14400 11,1,7,1,0,7200,-18000,-14400,-18000|America/Port-au-Prince
+1545328800|Asia/Qyzylorda
+1546304400|Africa/Sao_Tome
+1550368800|America/Sao_Paulo Brazil/East
+1550372400|America/Campo_Grande America/Cuiaba
+1572760800 3,8,7,1,0,7200,-18000,-18000,-14400 11,1,7,1,0,7200,-18000,-14400,-18000|America/Grand_Turk
+157770000|Africa/Bissau
+1583661600|America/Dawson America/Whitehorse Canada/Yukon
+1601737200 4,1,7,2,0,7200,39600,43200,39600 10,1,7,2,0,7200,39600,39600,43200|Pacific/Norfolk
+1604224800 3,8,7,1,0,7200,-32400,-32400,-28800 11,1,7,1,0,7200,-32400,-28800,-32400|America/Metlakatla
+1609020000|Europe/Volgograd
+1610805600|Pacific/Fiji
+1612126800|Africa/Juba
+1617458400|Pacific/Apia
+1645740000|Asia/Amman
+1648159200|Asia/Damascus
+1648976400|America/Chihuahua
+1663788600|Asia/Tehran Iran
+1667113200|America/Bahia_Banderas America/Merida America/Mexico_City America/Monterrey Mexico/General
+1667116800|America/Mazatlan Mexico/BajaSur
+1678291200|Antarctica/Casey
+1699167600 3,8,7,1,0,7200,-21600,-21600,-18000 11,1,7,1,0,7200,-21600,-18000,-21600|America/Ojinaga
+1699171200 3,8,7,1,0,7200,-25200,-25200,-21600 11,1,7,1,0,7200,-25200,-21600,-25200|America/Ciudad_Juarez
+1702839600|Antarctica/Vostok
+1709229600|Asia/Almaty Asia/Qostanay
+171820800|Asia/Ho_Chi_Minh Asia/Saigon
+1725768000|America/Coyhaique
+1725768000 4,2,7,0,0,10800,-14400,-10800,-14400 9,2,7,0,0,14400,-14400,-14400,-10800|America/Santiago Chile/Continental
+1725768000 4,2,7,0,0,10800,-21600,-18000,-21600 9,2,7,0,0,14400,-21600,-21600,-18000|Chile/EasterIsland Pacific/Easter
+1728187200|America/Asuncion
+1729990800 3,25,7,0,0,3600,-7200,-7200,-3600 10,25,7,0,0,3600,-7200,-3600,-7200|America/Godthab America/Nuuk
+1730408400 4,24,5,1,0,0,7200,7200,10800 10,26,5,1,0,0,7200,10800,7200|Africa/Cairo Egypt
+1761440400 3,25,7,0,0,3600,-7200,-7200,-3600 10,25,7,0,0,3600,-7200,-3600,-7200|America/Scoresbysund
+186120000|Atlantic/Cape_Verde
+218246400|Antarctica/Rothera
+241542000|Pacific/Guam Pacific/Saipan
+247035600 4,24,7,1,0,7200,-14400,-14400,-10800 10,25,7,1,0,7200,-14400,-10800,-14400|SystemV/AST4ADT
+247039200 4,24,7,1,0,7200,-18000,-18000,-14400 10,25,7,1,0,7200,-18000,-14400,-18000|SystemV/EST5EDT
+247042800 4,24,7,1,0,7200,-21600,-21600,-18000 10,25,7,1,0,7200,-21600,-18000,-21600|SystemV/CST6CDT
+247046400 4,24,7,1,0,7200,-25200,-25200,-21600 10,25,7,1,0,7200,-25200,-21600,-25200|SystemV/MST7MDT
+247050000 4,24,7,1,0,7200,-28800,-28800,-25200 10,25,7,1,0,7200,-28800,-25200,-28800|SystemV/PST8PDT
+247053600 4,24,7,1,0,7200,-32400,-32400,-28800 10,25,7,1,0,7200,-32400,-28800,-32400|SystemV/YST9YDT
+287418600|Pacific/Nauru
+307551600|Asia/Taipei
+309292200|Asia/Hong_Kong Asia/Macao Asia/Macau Hongkong
+321314400|Africa/Ndjamena
+338706000|America/Barbados
+338958000|America/Martinique
+357523200|Africa/Algiers
+3703456800|Africa/Casablanca Africa/El_Aaiun
+3717874800 3,24,6,1,0,7200,7200,7200,10800 10,24,6,1,0,7200,7200,10800,7200|Asia/Gaza Asia/Hebron
+378662400|Asia/Kuala_Lumpur Asia/Singapore Singapore
+413874000|America/Belize
+436341600|America/Jamaica Jamaica
+465449400|America/Paramaribo
+504901800|Asia/Kathmandu Asia/Katmandu
+560025000|Asia/Thimbu Asia/Thimphu
+567964800|Asia/Pontianak
+571197600|America/Belem
+571201200|America/Porto_Velho
+591166800|America/El_Salvador
+592333200|Asia/Seoul ROK
+63593070|Africa/Monrovia
+649177200|Asia/Manila
+667992600|Pacific/Rarotonga
+684363600|Asia/Dushanbe
+684867600|Asia/Chongqing Asia/Chungking Asia/Harbin Asia/Shanghai PRC
+686091600|Asia/Samarkand Asia/Tashkent
+695772000|Asia/Ashgabat Asia/Ashkhabad
+699379200|Australia/Brisbane Australia/Queensland
+700635600|America/Costa_Rica
+701841600|America/Guyana
+727790400|Pacific/Efate
+728884800|America/Guayaquil
+728888400|Pacific/Galapagos
+729057600|America/Bogota
+73472400|America/Swift_Current
+73476000|America/Dawson_Creek
+745934400|Kwajalein Pacific/Kwajalein
+761713200|America/Manaus Brazil/West
+76190400|Asia/Bahrain Asia/Qatar
+762883200|Australia/Lindeman
+765172800|America/Lima
+788868000|Pacific/Kiritimati
+788871600|Pacific/Enderbury Pacific/Kanton
+820436400|Indian/Chagos
+820465200|America/Danmarkshavn
+857228400|Pacific/Noumea
+877827600 3,25,7,0,0,3600,-3600,-3600,0 10,25,7,0,0,3600,-3600,0,-3600|Atlantic/Azores
+877827600 3,25,7,0,0,3600,0,0,3600 10,25,7,0,0,3600,0,3600,0|Atlantic/Canary Atlantic/Faeroe Atlantic/Faroe Atlantic/Madeira Eire Europe/Belfast Europe/Dublin Europe/Guernsey Europe/Isle_of_Man Europe/Jersey Europe/Lisbon Europe/London GB GB-Eire Portugal WET
+877827600 3,25,7,0,0,3600,3600,3600,7200 10,25,7,0,0,3600,3600,7200,3600|Africa/Ceuta Arctic/Longyearbyen Atlantic/Jan_Mayen CET Europe/Amsterdam Europe/Andorra Europe/Belgrade Europe/Berlin Europe/Bratislava Europe/Brussels Europe/Budapest Europe/Busingen Europe/Copenhagen Europe/Gibraltar Europe/Ljubljana Europe/Luxembourg Europe/Madrid Europe/Malta Europe/Monaco Europe/Oslo Europe/Paris Europe/Podgorica Europe/Prague Europe/Rome Europe/San_Marino Europe/Sarajevo Europe/Skopje Europe/Stockholm Europe/Tirane Europe/Vaduz Europe/Vatican Europe/Vienna Europe/Warsaw Europe/Zagreb Europe/Zurich MET Poland
+877827600 3,25,7,0,0,3600,7200,7200,10800 10,25,7,0,0,3600,7200,10800,7200|EET Europe/Athens Europe/Helsinki Europe/Kiev Europe/Kyiv Europe/Mariehamn Europe/Uzhgorod Europe/Zaporozhye
+893665800|Pacific/Pitcairn
+909273600 3,25,7,1,0,7200,7200,7200,10800 10,25,7,1,0,10800,7200,10800,7200|Europe/Chisinau Europe/Tiraspol
+909277200 3,25,7,0,0,3600,7200,7200,10800 10,25,7,0,0,3600,7200,10800,7200|Europe/Bucharest Europe/Sofia
+909302400|America/Hermosillo
+915105600|Pacific/Kosrae
+941331600 3,25,7,0,0,3600,7200,7200,10800 10,25,7,0,0,3600,7200,10800,7200|Asia/Nicosia Europe/Nicosia
+969120000|Asia/Dili
+971578800|America/Boa_Vista
+972766800 3,25,7,1,0,0,7200,7200,10800 10,25,7,1,0,0,7200,10800,7200|Asia/Beirut
+975823200|America/Santo_Domingo

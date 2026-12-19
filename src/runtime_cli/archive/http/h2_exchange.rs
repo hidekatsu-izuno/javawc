@@ -1,5 +1,6 @@
 //! Send and receive bodies during an HTTP/2 exchange.
 
+use crate::runtime_cli::MutexExt;
 use std::{
     future::{Future as _, poll_fn},
     pin::{Pin, pin},
@@ -108,7 +109,7 @@ impl PromiseWatch {
         let promises = Arc::new(Mutex::new(promises));
         let pending = promises.clone();
         let worker = wasmtime_wasi::runtime::spawn(poll_fn(move |cx| {
-            pending.lock().expect("HTTP/2 promises").drain(cx)
+            pending.lock_unpoisoned().drain(cx)
         }));
         Self {
             promises,
@@ -121,8 +122,7 @@ impl PromiseWatch {
         // promises ahead of that frame before the body drops its worker.
         let _ = self
             .promises
-            .lock()
-            .expect("HTTP/2 promises")
+            .lock_unpoisoned()
             .drain(&mut Context::from_waker(std::task::Waker::noop()));
     }
 }

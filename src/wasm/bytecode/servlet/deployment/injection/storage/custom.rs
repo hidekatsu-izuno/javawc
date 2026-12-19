@@ -8,9 +8,8 @@ use crate::wasm::bytecode::{
 };
 use BeanScope::*;
 use std::rc::Rc;
-type Code = Vec<W<'static>>;
+use crate::wasm::bytecode::{Code, NIL};
 const E: BlockType = BlockType::Empty;
-const NIL: W<'static> = W::RefNull(NULL_REF);
 const HEAD: u32 = 3;
 const PREV: u32 = 4;
 const ENTRY: u32 = 5;

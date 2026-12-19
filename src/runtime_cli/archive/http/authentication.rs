@@ -1,5 +1,6 @@
 //! Challenge-driven HTTP Basic authentication for origin servers and HTTP proxies.
 
+use crate::runtime_cli::MutexExt;
 use std::sync::Mutex;
 
 use hyper::{
@@ -62,8 +63,7 @@ impl Scope {
 impl Cache {
     fn get(&self, scope: &Scope) -> Option<Credential> {
         self.0
-            .lock()
-            .expect("HTTP authentication cache")
+            .lock_unpoisoned()
             .iter()
             .find(|credential| credential.scope.includes(scope))
             .cloned()
@@ -71,15 +71,14 @@ impl Cache {
 
     fn remove(&self, rejected: &Credential) {
         self.0
-            .lock()
-            .expect("HTTP authentication cache")
+            .lock_unpoisoned()
             .retain(|credential| {
                 credential.scope != rejected.scope || credential.header != rejected.header
             });
     }
 
     fn store(&self, credential: Credential) {
-        let mut entries = self.0.lock().expect("HTTP authentication cache");
+        let mut entries = self.0.lock_unpoisoned();
         entries.retain(|previous| !previous.scope.includes(&credential.scope));
         entries.push(credential);
     }

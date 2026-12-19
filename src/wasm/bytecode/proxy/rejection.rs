@@ -18,7 +18,57 @@ pub(in crate::wasm::bytecode) fn invalid<R: Read + Seek>(
         W::Throw(TAG),
         W::End,
     ];
+    for (reason, text) in [
+        (
+            Reason::PrivateLoader,
+            "non-public interface is not defined by the given loader",
+        ),
+        (
+            Reason::PrivatePackage,
+            "cannot have non-public interfaces in different packages",
+        ),
+    ] {
+        code.extend([
+            W::LocalGet(0),
+            W::I32Const(reason as i32),
+            W::I32Eq,
+            W::If(BlockType::Empty),
+        ]);
+        exceptions::throw_new_with_message(invalid, W::Call(concat::word(text, linker)), &mut code);
+        code.push(W::End);
+    }
     let release = linker.classes.target_release();
+    if release >= 9 {
+        // The two mirrors identify the inaccessible type and the owner of
+        // the non-public proxy package, for both linked and late proxies.
+        code.extend([
+            W::LocalGet(0),
+            W::I32Const(Reason::ModuleAccess as i32),
+            W::I32Eq,
+            W::If(BlockType::Empty),
+        ]);
+        let mut message = Vec::new();
+        field(
+            class,
+            crate::wasm::dynamic_class::MIRROR_MODULE,
+            2,
+            &mut message,
+        );
+        let module = Builtin::Language(crate::wasm::bytecode::language::Class::Module);
+        message.extend([
+            W::Call(virtual_call(
+                module,
+                "toString",
+                "()Ljava/lang/String;",
+                linker,
+            )?),
+            W::Call(concat::word(" can't access ", linker)),
+        ]);
+        field(class, MIRROR_NAME, 1, &mut message);
+        message.push(W::Call(linker.concatenate_strings(3)));
+        exceptions::throw_new_with_detail(invalid, message, &mut code);
+        code.push(W::End);
+    }
     for (reason, text) in [
         (Reason::NotInterface, " is not an interface"),
         (Reason::Duplicate, "repeated interface: "),

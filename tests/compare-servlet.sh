@@ -435,7 +435,7 @@ JSP
 XML
     if [[ $1 == --jsp-tags ]]; then
         javac --release 17 -encoding UTF-8 -cp "$tomcat:$api:$jasper:$el" -d "$work/app/WEB-INF/classes" tests/fixtures/ServletPageObjects.java tests/fixtures/ServletPageContext.java tests/fixtures/PageFunctions.java tests/fixtures/PageBean.java tests/fixtures/PageBeanInputs.java tests/fixtures/PageGreeting.java tests/fixtures/PageRepeat.java tests/fixtures/PageClassic.java
-        cp tests/fixtures/pageBeanLocal.jsp tests/fixtures/pageBeanAll.jsp tests/fixtures/pageBean.jsp tests/fixtures/pageBean.jspx tests/fixtures/pageJava.jsp tests/fixtures/pageJava.jspx "$work/app/"
+        cp tests/fixtures/pageBeanDynamic.jsp tests/fixtures/pageBeanNamed.jsp tests/fixtures/pageBeanNamed.jspx tests/fixtures/pageBeanLocal.jsp tests/fixtures/pageBeanAll.jsp tests/fixtures/pageBean.jsp tests/fixtures/pageBean.jspx tests/fixtures/pageJava.jsp tests/fixtures/pageJava.jspx "$work/app/"
         cp -R tests/fixtures/jsp-files/. "$work/app/"
         cp tests/fixtures/pageFunctions.tld "$work/app/WEB-INF/"
         mkdir -p "$work/tags/META-INF" "$work/app/WEB-INF/lib"

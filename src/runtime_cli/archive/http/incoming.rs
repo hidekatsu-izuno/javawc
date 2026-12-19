@@ -1,5 +1,6 @@
 //! A response body whose connection stays open while Java reads its stream.
 
+use crate::runtime_cli::MutexExt;
 use std::{
     future::poll_fn,
     sync::{Arc, Mutex},
@@ -162,7 +163,7 @@ impl IncomingBody {
 
     pub(super) fn close(&self) {
         self.cancelled.send_replace(true);
-        *self.state.lock().expect("HTTP response stream") = State::Closed;
+        *self.state.lock_unpoisoned() = State::Closed;
     }
 
     fn available(&self) -> usize {
@@ -182,7 +183,7 @@ impl IncomingBody {
         limit: usize,
         deadline: Option<Instant>,
     ) -> Option<std::result::Result<Bytes, ReadError>> {
-        let mut state = self.state.lock().expect("HTTP response stream");
+        let mut state = self.state.lock_unpoisoned();
         let mut cancelled = self.cancelled.subscribe();
         events.wait(async {
             let read = state.fill(true, &mut cancelled);
@@ -275,7 +276,7 @@ pub(super) fn link<T: 'static>(linker: &mut Linker<T>, runtime: Access<T>) -> Re
         Import::HttpBodyFailure.name(),
         |mut caller: Caller<'_, T>, stream: Option<Rooted<ExternRef>>| {
             let body = body(&caller, stream)?;
-            let failure = match *body.state.lock().expect("HTTP response stream") {
+            let failure = match *body.state.lock_unpoisoned() {
                 State::Failed(failure) => Some(failure),
                 _ => None,
             };
@@ -409,9 +410,7 @@ fn read_chunks<T: 'static>(
 
 fn body<T>(caller: &Caller<'_, T>, stream: Option<Rooted<ExternRef>>) -> Result<Arc<IncomingBody>> {
     let stream = stream.context("missing HTTP body reference")?;
-    stream
-        .data(caller)?
-        .and_then(|value| value.downcast_ref::<Arc<IncomingBody>>())
+    crate::runtime_cli::archive::host_ref_opt::<Arc<IncomingBody>, _>(caller, &stream)?
         .cloned()
         .context("invalid HTTP body reference")
 }

@@ -1,5 +1,6 @@
 //! Read ordinary URL bodies through the existing streaming HTTP transport.
 
+use crate::runtime_cli::MutexExt;
 use super::*;
 use http_tls::legacy;
 
@@ -68,7 +69,7 @@ pub(super) struct Redirect {
 
 impl Redirects {
     pub(super) fn record(&self, count: usize, request: &RequestData) {
-        *self.0.lock().expect("URL redirects") = Some(Redirect {
+        *self.0.lock_unpoisoned() = Some(Redirect {
             count,
             address: request.address.clone(),
             method: request.method.clone(),
@@ -77,7 +78,7 @@ impl Redirects {
     }
 
     pub(super) fn take(&self) -> Option<Redirect> {
-        self.0.lock().expect("URL redirects").take()
+        self.0.lock_unpoisoned().take()
     }
 }
 

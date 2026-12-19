@@ -1,12 +1,8 @@
 //! Localized names and composition patterns for the selected Java release.
 
-use std::{
-    io::{Cursor, Read},
-    sync::OnceLock,
-};
+use std::sync::OnceLock;
 
 use wasmtime::Result;
-use zip::ZipArchive;
 
 use super::{
     Locale,
@@ -54,7 +50,9 @@ impl Table {
             Self::Zones => (&ZONES, QUALIFIERS, "tz-"),
         };
         let profile = profiles[index].get_or_init(Profile::default);
-        let text = profile.text.get_or_init(|| read(release, data, prefix));
+        let text = profile.text.get_or_init(|| {
+            super::super::release_data::read_release_entry(data, prefix, release, index)
+        });
         Ok(profile.names.get_or_init(|| Names::new(text)))
     }
 }
@@ -109,17 +107,6 @@ pub(super) fn name(
             None => component,
         },
     )
-}
-
-fn read(release: i32, bytes: &[u8], prefix: &str) -> String {
-    let mut archive = ZipArchive::new(Cursor::new(bytes)).expect("embedded locale name archive");
-    let mut file = archive
-        .by_name(&format!("{prefix}{release}.tsv"))
-        .expect("locale names for the release");
-    let mut text = String::with_capacity(file.size() as usize);
-    file.read_to_string(&mut text)
-        .expect("reading embedded locale names");
-    text
 }
 
 pub(super) fn qualified(

@@ -12,15 +12,23 @@ struct Entry {
 }
 
 static SIGNATURES: LazyLock<HashMap<Key, Vec<Entry>>> = LazyLock::new(|| {
+    static TEXT: std::sync::OnceLock<[String; 7]> = std::sync::OnceLock::new();
+    let files = TEXT.get_or_init(|| {
+        [
+            "collection-signatures.tsv",
+            "cdi-signatures.tsv",
+            "field-signatures.tsv",
+            "http-signatures.tsv",
+            "structured-signatures.tsv",
+            "model-signatures.tsv",
+            "platform-signatures.tsv",
+        ]
+        .map(super::read_compiler_table)
+    });
     let mut table = HashMap::<Key, Vec<Entry>>::new();
-    for row in include_str!("../../../runtime_data/collection-signatures.tsv")
-        .lines()
-        .chain(include_str!("../../../runtime_data/cdi-signatures.tsv").lines())
-        .chain(include_str!("../../../runtime_data/field-signatures.tsv").lines())
-        .chain(include_str!("../../../runtime_data/http-signatures.tsv").lines())
-        .chain(include_str!("../../../runtime_data/structured-signatures.tsv").lines())
-        .chain(include_str!("../../../runtime_data/model-signatures.tsv").lines())
-        .chain(include_str!("../../../runtime_data/platform-signatures.tsv").lines())
+    for row in files
+        .iter()
+        .flat_map(|text| text.lines())
         .filter(|row| !row.starts_with('#'))
     {
         let [owner, name, descriptor, signature, first, last] =

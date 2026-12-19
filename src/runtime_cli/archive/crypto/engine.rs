@@ -1,5 +1,6 @@
 //! Nonblocking TLS records over Java NIO buffers.
 
+use crate::runtime_cli::MutexExt;
 use crate::runtime_cli::archive::object::{Payload as _, PayloadAllocator};
 
 use std::{
@@ -115,7 +116,7 @@ impl HttpEngine {
     pub(in crate::runtime_cli) fn constraints(
         &self,
     ) -> Option<(i32, CipherSuites, tls::HandshakeAlgorithms)> {
-        let engine = self.0.lock().expect("HTTP TLS engine");
+        let engine = self.0.lock_unpoisoned();
         engine.settings.constrained.as_ref().cloned()
     }
 
@@ -134,7 +135,7 @@ impl HttpEngine {
         if trust.is_none() && keys.is_none() {
             return Ok(false);
         }
-        let mut engine = self.0.lock().expect("HTTP TLS engine");
+        let mut engine = self.0.lock_unpoisoned();
         engine.handshake_session = tls::Session::observe(
             ssl,
             engine.peer.as_deref(),
@@ -150,7 +151,7 @@ impl HttpEngine {
     }
 
     pub(in crate::runtime_cli) fn queue_peer_key(&self, ssl: &SslRef) -> Result<bool, ErrorStack> {
-        let mut engine = self.0.lock().expect("HTTP TLS engine");
+        let mut engine = self.0.lock_unpoisoned();
         if !engine.check_peer_key {
             return Ok(false);
         }
@@ -165,7 +166,7 @@ impl HttpEngine {
         &self,
         ssl: &SslRef,
     ) -> Result<Arc<tls::Session>, ErrorStack> {
-        let mut engine = self.0.lock().expect("HTTP TLS engine");
+        let mut engine = self.0.lock_unpoisoned();
         if engine.failed || engine.pending_key.is_some() {
             return Err(ErrorStack::get());
         }
@@ -195,7 +196,7 @@ impl HttpEngine {
 
 impl Drop for HttpEngine {
     fn drop(&mut self) {
-        let mut engine = self.0.lock().expect("HTTP TLS engine");
+        let mut engine = self.0.lock_unpoisoned();
         if let Some(session) = engine.handshake_session.take() {
             session.invalidate();
         }
@@ -842,7 +843,7 @@ fn open<T>(
     port: i32,
 ) -> Result<(i32, Option<Handle>)> {
     let state = state::<Tls, _>(&caller, &context)?;
-    let tls = state.lock().expect("TLS context state");
+    let tls = state.lock_unpoisoned();
     let Some(context) = tls.context.as_deref().cloned() else {
         return Ok((jca::TLS_STATE_ERROR, None));
     };
@@ -870,7 +871,7 @@ pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
         Import::TlsEngineControl.name(),
         |caller: Caller<'_, T>, handle: Handle, operation: i32| {
             let state = state::<Engine, _>(&caller, &handle)?;
-            let result = state.lock().expect("TLS engine").control(operation);
+            let result = state.lock_unpoisoned().control(operation);
             Ok(result)
         },
     )?;
@@ -880,8 +881,7 @@ pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
         |mut caller: Caller<'_, T>, handle: Handle| {
             let state = state::<Engine, _>(&caller, &handle)?;
             let key = state
-                .lock()
-                .expect("TLS engine")
+                .lock_unpoisoned()
                 .pending_key
                 .clone()
                 .context("missing TLS peer key")?;
@@ -911,8 +911,7 @@ pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
             let mut output = [0; PACKET];
             let output = &mut output[..target.len().min(PACKET)];
             let result = state
-                .lock()
-                .expect("TLS engine")
+                .lock_unpoisoned()
                 .transfer(wrap, input, output);
             target.copy_from(&mut caller, 0, &output[..result.produced])?;
             Ok((
@@ -928,7 +927,7 @@ pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
         Import::TlsEngineSession.name(),
         |mut caller: Caller<'_, T>, handle: Handle, template: GuestArray| {
             let state = state::<Engine, _>(&caller, &handle)?;
-            let (protocol, cipher) = state.lock().expect("TLS engine").session();
+            let (protocol, cipher) = state.lock_unpoisoned().session();
             Ok((
                 char_array(&mut caller, &template, protocol.encode_utf16())?,
                 char_array(&mut caller, &template, cipher.encode_utf16())?,
@@ -940,7 +939,7 @@ pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
         Import::TlsEngineSessionCertificates.name(),
         |mut caller: Caller<'_, T>, handle: Handle| {
             let state = state::<Engine, _>(&caller, &handle)?;
-            let session = Arc::clone(&state.lock().expect("TLS engine").session);
+            let session = Arc::clone(&state.lock_unpoisoned().session);
             ExternRef::new(&mut caller, session).map(Some)
         },
     )?;
@@ -956,7 +955,7 @@ pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
             let endpoint = endpoint
                 .map(|chars| string(&mut caller, &chars))
                 .transpose()?;
-            let result = state.lock().expect("TLS engine").configure(
+            let result = state.lock_unpoisoned().configure(
                 protocols,
                 (set_endpoint != 0).then_some(endpoint.as_deref()),
             );
@@ -978,7 +977,7 @@ pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
             else {
                 return Ok(jca::TLS_STATE_ERROR);
             };
-            let mut engine = engine.lock().expect("TLS engine");
+            let mut engine = engine.lock_unpoisoned();
             Ok(if parameters == jca::OPTIONS_CONSTRAINED {
                 update.constrain(&mut engine.settings, protocols)
             } else {
@@ -997,7 +996,7 @@ pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
                 return Ok(jca::TLS_STATE_ERROR);
             };
             let engine = state::<Engine, _>(&caller, &handle)?;
-            let status = update.apply(&mut engine.lock().expect("TLS engine").settings, protocols);
+            let status = update.apply(&mut engine.lock_unpoisoned().settings, protocols);
             Ok(status)
         },
     )?;
@@ -1006,7 +1005,7 @@ pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
         Import::TlsEngineDefaultName.name(),
         |mut caller: Caller<'_, T>, handle: Handle, host: Rooted<StructRef>| {
             let engine = state::<Engine, _>(&caller, &handle)?;
-            let peer = engine.lock().expect("TLS engine").peer.clone();
+            let peer = engine.lock_unpoisoned().peer.clone();
             super::session::sni::default_name(&mut caller, peer.as_deref(), &host)
         },
     )?;
@@ -1020,8 +1019,7 @@ pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
          host: Rooted<StructRef>| {
             let engine = state::<Engine, _>(&caller, &handle)?;
             let task = engine
-                .lock()
-                .expect("TLS engine")
+                .lock_unpoisoned()
                 .stream
                 .as_ref()
                 .and_then(|stream| tls::matcher::claim(stream.ssl()));
@@ -1034,8 +1032,7 @@ pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
         |mut caller: Caller<'_, T>, handle: Handle, array: GuestArray, text: Rooted<StructRef>| {
             let engine = state::<Engine, _>(&caller, &handle)?;
             let task = engine
-                .lock()
-                .expect("TLS engine")
+                .lock_unpoisoned()
                 .stream
                 .as_ref()
                 .and_then(|stream| tls::alpn::claim(stream.ssl()));
@@ -1052,7 +1049,7 @@ pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
          issuers: GuestArray,
          principal: Rooted<StructRef>| {
             let engine = state::<Engine, _>(&caller, &handle)?;
-            let task = engine.lock().expect("TLS engine").claim_key();
+            let task = engine.lock_unpoisoned().claim_key();
             super::key_selection::guest_task(&mut caller, task, types, text, issuers, principal)
         },
     )?;
@@ -1065,7 +1062,7 @@ pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
          certificate: Rooted<StructRef>,
          text: Rooted<StructRef>| {
             let engine = state::<Engine, _>(&caller, &handle)?;
-            let task = engine.lock().expect("TLS engine").claim_verification();
+            let task = engine.lock_unpoisoned().claim_verification();
             super::verification::guest_task(&mut caller, task, array, certificate, text)
         },
     )?;
@@ -1082,13 +1079,12 @@ pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
                 jca::CIPHERS_ENGINE_ENABLED | jca::CIPHERS_ENGINE_SUPPORTED
             ) {
                 state::<Engine, _>(&caller, &handle)?
-                    .lock()
-                    .expect("TLS engine")
+                    .lock_unpoisoned()
                     .settings
                     .suites(source == jca::CIPHERS_ENGINE_SUPPORTED)?
             } else {
                 let context = state::<Tls, _>(&caller, &handle)?;
-                let context = context.lock().expect("TLS context state");
+                let context = context.lock_unpoisoned();
                 let native = context
                     .context
                     .as_ref()
@@ -1109,7 +1105,7 @@ pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
         Import::TlsEngineAlpn.name(),
         |mut caller: Caller<'_, T>, handle: Handle, handshake: i32, template: GuestArray| {
             let state = state::<Engine, _>(&caller, &handle)?;
-            let state = state.lock().expect("TLS engine");
+            let state = state.lock_unpoisoned();
             state
                 .application_protocol(handshake != 0)
                 .map(|value| {
@@ -1124,8 +1120,7 @@ pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
         |mut caller: Caller<'_, T>, handle: Handle, create: i32| {
             let engine = state::<Engine, _>(&caller, &handle)?;
             let view = engine
-                .lock()
-                .expect("TLS engine")
+                .lock_unpoisoned()
                 .observe_session(create != 0)?;
             super::session::observation(&mut caller, view)
         },
@@ -1727,8 +1722,8 @@ mod tests {
             assert_eq!(server.begin(), jca::ENGINE_OK);
             assert_eq!(handshake(&mut client, &mut server), status);
             if status == jca::ENGINE_OK {
-                let server = server.session;
-                let client = client.session;
+                let server = &server.session;
+                let client = &client.session;
                 let asserted = if mode == jca::CLIENT_AUTH_NEED && supply_identity {
                     roots.as_slice()
                 } else {

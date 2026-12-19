@@ -1,32 +1,26 @@
 //! A child layer owns a configuration and snapshots its ordered parents.
-//! The deployment graph currently supplies the named modules. Child
-//! configurations can inherit those modules without defining new ones.
 use super::*;
-use crate::wasm::{
-    archive_runtime::Import,
-    bytecode::{
-        documents::{cast, virtual_call},
-        language::module::Update,
-    },
+use crate::wasm::bytecode::{
+    documents::{cast, virtual_call},
+    language::module::Update,
 };
 const LIST: Builtin = Builtin::Collections(collections::Class::List);
 const LAYER: Builtin = Builtin::Language(Class::ModuleLayer);
 const CONFIG: Builtin = Builtin::Language(Class::Configuration);
 const MODULE: Builtin = Builtin::Language(Class::Module);
 const OPTIONAL: Builtin = Builtin::Http(http::Class::Optional);
-const FINDER: Builtin = Builtin::Language(Class::ModuleFinder);
 const FIND: &str = "(Ljava/lang/String;)Ljava/util/Optional;";
 const PARENT_LIST: &str = "()Ljava/util/List;";
 const GET: &str = "(I)Ljava/lang/Object;";
 const IAE: Builtin = Builtin::IllegalArgumentException;
 
-fn fail_if<R: Read + Seek>(error: Builtin, l: &mut Linker<R>, c: &mut Vec<W<'static>>) {
+pub(super) fn fail_if<R: Read + Seek>(error: Builtin, l: &mut Linker<R>, c: &mut Vec<W<'static>>) {
     c.push(W::If(BlockType::Empty));
     c.extend(exceptions::throw_new(l.exception(error)));
     c.push(W::End);
 }
 
-fn parents<R: Read + Seek>(
+pub(super) fn parents<R: Read + Seek>(
     associated: bool,
     l: &mut Linker<R>,
     c: &mut Vec<W<'static>>,
@@ -59,6 +53,7 @@ fn parents<R: Read + Seek>(
 pub(super) fn define<R: Read + Seek>(
     associated: bool,
     mapping: bool,
+    many: bool,
     l: &mut Linker<R>,
     c: &mut Vec<W<'static>>,
 ) -> Result<Vec<ValType>> {
@@ -119,19 +114,15 @@ pub(super) fn define<R: Read + Seek>(
     // redefined in a child class loader.
     field(l.classes.load_builtin(CONFIG), BOOT, cfg, c);
     fail_if(Builtin::LayerInstantiationException, l, c);
-    c.extend([
-        W::I32Const(0),
-        W::RefNull(NULL_REF),
-        W::LocalGet(3),
-        W::LocalGet(cfg),
-        W::StructNew(l.builtin_instance(LAYER)),
-    ]);
+    install::emit(cfg, mapping, many, l, c)?;
     if associated {
         c.push(W::StructNew(
             l.builtin_instance(Builtin::Language(Class::LayerController)),
         ));
     }
-    Ok(vec![PAYLOAD, PAYLOAD, ValType::I32])
+    let mut locals = vec![PAYLOAD; 22];
+    locals[2] = ValType::I32;
+    Ok(locals)
 }
 
 pub(super) fn inherited<R: Read + Seek>(
@@ -144,6 +135,57 @@ pub(super) fn inherited<R: Read + Seek>(
     nonnull(1, l, c);
     field(class, BOOT, 0, c);
     c.extend([W::I32Eqz, W::If(BlockType::Empty)]);
+    {
+        // Search the local graph before traversing parents.
+        field(class, MODULES, 0, c);
+        c.extend([
+            W::LocalTee(2),
+            W::RefIsNull,
+            W::I32Eqz,
+            W::If(BlockType::Empty),
+            W::LocalGet(2),
+        ]);
+        finder::begin(2, l, c)?;
+        c.extend([
+            W::LocalTee(4),
+            W::Call(virtual_call(
+                if view == View::Configuration {
+                    Builtin::Language(Class::ResolvedModule)
+                } else {
+                    MODULE
+                },
+                if view == View::Configuration {
+                    "name"
+                } else {
+                    "getName"
+                },
+                "()Ljava/lang/String;",
+                l,
+            )?),
+            W::LocalGet(1),
+            W::Call(l.string_equals()),
+            W::If(BlockType::Empty),
+            W::LocalGet(4),
+        ]);
+        if loader {
+            c.push(W::Call(virtual_call(
+                MODULE,
+                "getClassLoader",
+                "()Ljava/lang/ClassLoader;",
+                l,
+            )?));
+        } else {
+            c.push(W::Call(factory(
+                OPTIONAL,
+                "of",
+                "(Ljava/lang/Object;)Ljava/util/Optional;",
+                l,
+            )?));
+        }
+        c.extend([W::Return, W::End]);
+        finder::end(c);
+        c.push(W::End);
+    }
     field(class, PARENTS, 0, c);
     c.extend([
         W::LocalTee(2),
@@ -231,92 +273,6 @@ pub(super) fn finder<R: Read + Seek>(
     Ok(())
 }
 
-pub(super) fn resolve<R: Read + Seek>(
-    associated: bool,
-    l: &mut Linker<R>,
-    c: &mut Vec<W<'static>>,
-) -> Result<Vec<ValType>> {
-    let before = u32::from(!associated);
-    for arg in 0..4 {
-        nonnull(arg, l, c);
-    }
-    parents(associated, l, c)?;
-    c.extend([
-        W::LocalTee(4),
-        W::Call(virtual_call(LIST, "size", "()I", l)?),
-        W::I32Eqz,
-    ]);
-    fail_if(IAE, l, c);
-    let array = l.classes.load("[Ljava/lang/Object;")?;
-    let find = virtual_call(FINDER, "find", FIND, l)?;
-    let present = virtual_call(OPTIONAL, "isPresent", "()Z", l)?;
-    c.extend([
-        W::I32Const(0),
-        W::RefNull(NULL_REF),
-        W::LocalGet(4),
-        W::RefNull(NULL_REF),
-        W::StructNew(l.builtin_instance(CONFIG)),
-        W::LocalSet(5),
-        W::LocalGet(3),
-        W::Call(virtual_call(
-            Builtin::Collections(collections::Class::Collection),
-            "toArray",
-            "()[Ljava/lang/Object;",
-            l,
-        )?),
-        W::LocalSet(6),
-        W::Block(BlockType::Empty),
-        W::Loop(BlockType::Empty),
-        W::LocalGet(7),
-        W::LocalGet(6),
-        cast(array),
-        W::ArrayLen,
-        W::I32GeU,
-        W::BrIf(1),
-        W::LocalGet(6),
-        cast(array),
-        W::LocalGet(7),
-        W::ArrayGet(array),
-        W::LocalSet(8),
-    ]);
-    nonnull(8, l, c);
-    c.extend([
-        W::LocalGet(before),
-        W::LocalGet(8),
-        W::Call(find),
-        W::Call(present),
-    ]);
-    fail_if(Builtin::UnsupportedOperationException, l, c);
-    c.extend([
-        W::LocalGet(5),
-        W::LocalGet(8),
-        W::Call(virtual_call(CONFIG, "findModule", FIND, l)?),
-        W::Call(present),
-        W::I32Eqz,
-        W::If(BlockType::Empty),
-        W::LocalGet(2),
-        W::LocalGet(8),
-        W::Call(find),
-        W::Call(present),
-    ]);
-    fail_if(Builtin::UnsupportedOperationException, l, c);
-    c.extend(exceptions::throw_new(
-        l.exception(Builtin::ModuleFindException),
-    ));
-    c.extend([
-        W::End,
-        W::LocalGet(7),
-        W::I32Const(1),
-        W::I32Add,
-        W::LocalSet(7),
-        W::Br(0),
-        W::End,
-        W::End,
-        W::LocalGet(5),
-    ]);
-    Ok(vec![PAYLOAD, PAYLOAD, PAYLOAD, ValType::I32, PAYLOAD])
-}
-
 pub(super) fn change<R: Read + Seek>(
     method: Method,
     class: u32,
@@ -343,24 +299,7 @@ pub(super) fn change<R: Read + Seek>(
         if op != Update::Read {
             nonnull(3, l, c);
         }
-        // After checking ownership, issue the change with the source as actor.
-        c.extend([
-            W::LocalGet(1),
-            cast(module),
-            W::LocalGet(1),
-            cast(module),
-            W::LocalGet(2),
-        ]);
-        if op == Update::Read {
-            c.extend([cast(module), W::RefNull(HeapType::Concrete(module))]);
-        } else {
-            c.extend([cast(l.runtime_string()), W::LocalGet(3), cast(module)]);
-        }
-        c.extend([
-            W::I32Const(op as i32),
-            W::Call(l.import(Import::UpdateModule)),
-        ]);
-        fail_if(IAE, l, c);
+        install::grant(module, op, l, c)?;
         c.push(W::LocalGet(0));
     } else {
         c.extend(exceptions::throw_new(

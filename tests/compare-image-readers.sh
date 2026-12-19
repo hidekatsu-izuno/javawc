@@ -36,6 +36,9 @@ fi
 if (( $# == 0 )); then set -- "${JAVAWC_REFERENCE_JAVA:-java}"; fi
 javac --release 8 -Xlint:-options -d "$work/classes" "tests/fixtures/$probe.java"
 jar cfe "$work/app.jar" "$probe" -C "$work/classes" .
+if [[ $probe == ImageBmpRasterProbe ]]; then
+    javac --release 8 -Xlint:-options -d "$work/generator" tests/fixtures/ImageBmpProfileWriter.java
+fi
 for java in "$@"; do
     version=$("$java" -XshowSettings:properties -version 2>&1 |
         awk '/java.specification.version =/ { sub(/^1\./, "", $3); print $3 }')
@@ -104,7 +107,11 @@ for java in "$@"; do
         (cd "$ref"; "$java" -Djava.awt.headless=true -jar "$work/app.jar" embedded generate) >"$work/expected"
         "$cli" run --dir "$ref::." "$work/app.wasm" -- embedded >"$work/actual"
         diff -u "$work/expected" "$work/actual"
-        echo "PASS $probe (Java $version, RLE4, RLE8, embedded PNG and JPEG)"
+        (cd "$ref"; "$java" -Djava.awt.headless=true -cp "$work/generator" ImageBmpProfileWriter)
+        (cd "$ref"; "$java" -Djava.awt.headless=true -jar "$work/app.jar" profiles) >"$work/expected"
+        "$cli" run --dir "$ref::." "$work/app.wasm" -- profiles >"$work/actual"
+        diff -u "$work/expected" "$work/actual"
+        echo "PASS $probe (Java $version, RLE4, RLE8, embedded PNG and JPEG, V5 profiles)"
         continue
     fi
     reference_args=("${formats[@]}")

@@ -9,7 +9,7 @@ use super::{
     documents::{cast, field, nonnull, throw, virtual_call},
     exceptions::{self, Builtin, PAYLOAD},
     instant::static_call,
-    link::{Linker, NULL_REF},
+    link::Linker,
     streams,
 };
 use crate::java::classfile::{ABSTRACT, FINAL, INTERFACE, PUBLIC, STATIC};
@@ -20,7 +20,7 @@ pub(super) use oid::{NAME_CONSTANTS, emit_constant};
 use std::io::{Read, Seek};
 use wasm_encoder::{BlockType, HeapType, Instruction as W, ValType};
 const ARRAYS: Builtin = Builtin::Streams(streams::Class::Arrays);
-const NIL: W<'static> = W::RefNull(NULL_REF);
+use crate::wasm::bytecode::NIL;
 const INT: ValType = ValType::I32;
 
 #[derive(Clone, Copy, PartialEq, Eq)]

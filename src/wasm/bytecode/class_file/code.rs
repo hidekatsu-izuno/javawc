@@ -3,7 +3,7 @@ use super::super::{boxing::Primitive, instruction, memberentry, opcodes};
 use super::*;
 use decoded as host;
 use host::Kind as OpKind;
-const NIL: W<'static> = W::RefNull(NULL_REF);
+use crate::wasm::bytecode::NIL;
 const INT: ValType = ValType::I32;
 const PARENT: u32 = 4;
 const ITEMS: u32 = 5;

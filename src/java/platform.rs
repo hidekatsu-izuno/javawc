@@ -2,8 +2,10 @@
 
 use std::{
     collections::{HashMap, HashSet},
-    sync::LazyLock,
+    io::{Cursor, Read},
+    sync::OnceLock,
 };
+use zip::ZipArchive;
 
 use super::classfile::{
     ModuleDescriptor,
@@ -203,48 +205,38 @@ pub(crate) fn readability<'a>(
         .collect()
 }
 
+fn read_platform_entry(name: &str) -> String {
+    const ARCHIVE: &[u8] = include_bytes!("../runtime_data/platform-modules.zip");
+    let mut zip =
+        ZipArchive::new(Cursor::new(ARCHIVE)).expect("embedded OpenJDK platform modules archive");
+    let mut file = zip
+        .by_name(name)
+        .expect("embedded OpenJDK platform modules entry");
+    let mut text = String::with_capacity(file.size() as usize);
+    file.read_to_string(&mut text)
+        .expect("reading embedded OpenJDK platform modules");
+    text
+}
+
 pub(crate) fn system_modules(release: u16) -> Option<&'static SystemModules> {
-    static JAVA11: LazyLock<SystemModules> = LazyLock::new(|| {
-        read_descriptors(
-            include_str!("../runtime_data/module-descriptors-11.tsv"),
-            module_packages(11).unwrap(),
-        )
-    });
-    static JAVA17: LazyLock<SystemModules> = LazyLock::new(|| {
-        read_descriptors(
-            include_str!("../runtime_data/module-descriptors-17.tsv"),
-            module_packages(17).unwrap(),
-        )
-    });
-    static JAVA21: LazyLock<SystemModules> = LazyLock::new(|| {
-        read_descriptors(
-            include_str!("../runtime_data/module-descriptors-21.tsv"),
-            module_packages(21).unwrap(),
-        )
-    });
-    static JAVA25: LazyLock<SystemModules> = LazyLock::new(|| {
-        read_descriptors(
-            include_str!("../runtime_data/module-descriptors-25.tsv"),
-            module_packages(25).unwrap(),
-        )
-    });
-    Some(match release {
-        11 => &JAVA11,
-        17 => &JAVA17,
-        21 => &JAVA21,
-        25 => &JAVA25,
-        _ => return None,
-    })
+    static DESCRIPTORS: [OnceLock<String>; 4] = [const { OnceLock::new() }; 4];
+    static TABLES: [OnceLock<SystemModules>; 4] = [const { OnceLock::new() }; 4];
+    let index = super::JavaVersion::release_index(release)?.checked_sub(1)?;
+    Some(TABLES[index].get_or_init(|| {
+        let data = DESCRIPTORS[index]
+            .get_or_init(|| read_platform_entry(&format!("module-descriptors-{release}.tsv")));
+        read_descriptors(data.as_str(), module_packages(release).unwrap())
+    }))
 }
 
 pub(crate) fn module_packages(release: u16) -> Option<&'static str> {
-    Some(match release {
-        11 => include_str!("../runtime_data/modules-11.tsv"),
-        17 => include_str!("../runtime_data/modules-17.tsv"),
-        21 => include_str!("../runtime_data/modules-21.tsv"),
-        25 => include_str!("../runtime_data/modules-25.tsv"),
-        _ => return None,
-    })
+    static PACKAGES: [OnceLock<String>; 4] = [const { OnceLock::new() }; 4];
+    let index = super::JavaVersion::release_index(release)?.checked_sub(1)?;
+    Some(
+        PACKAGES[index]
+            .get_or_init(|| read_platform_entry(&format!("modules-{release}.tsv")))
+            .as_str(),
+    )
 }
 
 pub(crate) fn has_module(release: u16, name: &str) -> bool {

@@ -16,7 +16,7 @@ const EMPTY: BlockType = BlockType::Empty;
 const KIND: u32 = 2;
 const TMP: u32 = 3;
 const WRAPPER: u32 = 4;
-type Code = Vec<W<'static>>;
+use crate::wasm::bytecode::Code;
 
 runtime_methods! {
     [pub(super) fn] class,name,descriptor=>Op;

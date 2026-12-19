@@ -227,6 +227,7 @@ impl Method {
             Op::ReadRows => locals.extend(super::sql_result::read(class,linker,&mut code)?),
             Op::ResultSupport(limit) => locals.extend(super::sql_result::support(class,limit,linker,&mut code)?),
             Op::ElResolverMethod(resolver) => locals.extend(resolver.emit(class, declaration, linker, &mut code)?),
+            Op::ElStandard(ty) => locals.extend(super::el::standard::emit(ty, class, declaration, linker, &mut code)?),
             Op::El(op) => locals.extend(op.emit(class, linker, &mut code)?),
             Op::ElMetadata { reference, hash } => super::el::metadata(class, reference, hash, linker, &mut code)?,
             Op::StoreFields { start, count } => {

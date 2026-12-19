@@ -12,7 +12,7 @@ const VALUE: u32 = 3;
 const ACTUAL_ID: u32 = 4;
 const REQUIRED_ID: u32 = 5;
 const E: BlockType = BlockType::Empty;
-type Code = Vec<W<'static>>;
+use crate::wasm::bytecode::Code;
 
 #[derive(Default)]
 pub(in crate::wasm::bytecode) struct MatchingTypes {

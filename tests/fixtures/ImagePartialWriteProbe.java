@@ -9,6 +9,8 @@ public class ImagePartialWriteProbe {
         final int limit;
         final IOException failure = new IOException("partial");
         boolean flushed;
+        long writtenEnd;
+        int transfers;
 
         Sink(int limit) {
             this.limit = limit;
@@ -20,9 +22,11 @@ public class ImagePartialWriteProbe {
         public void write(int b) throws IOException {
             if (streamPos >= limit) throw failure;
             streamPos++;
+            writtenEnd = Math.max(writtenEnd, streamPos);
         }
 
         public void write(byte[] b, int off, int len) throws IOException {
+            transfers++;
             for (int i = 0; i < len; i++) write(b[off + i]);
         }
 
@@ -57,6 +61,13 @@ public class ImagePartialWriteProbe {
                 long position = !bulkTiff && format.equals("tiff") && limit >= 46 ? 160 : limit;
                 if (out.getStreamPosition() != position)
                     throw new AssertionError("unexpected position " + out.getStreamPosition());
+                if (format.equals("tiff")) {
+                    int expected = bulkTiff ? limit : Math.min(limit, 46);
+                    if (out.writtenEnd != expected)
+                        throw new AssertionError("written end " + out.writtenEnd + ", expected " + expected);
+                    if (bulkTiff && out.transfers != 1)
+                        throw new AssertionError("TIFF transfers " + out.transfers);
+                }
                 System.out.println(e.getClass().getSimpleName() + " " + e.getMessage() + " "
                         + (e == out.failure || e.getCause() == out.failure) + " "
                         + out.flushed);

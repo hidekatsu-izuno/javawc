@@ -29,17 +29,14 @@ struct Registration {
     cleared_by_user: AtomicBool,
 }
 
-type Handle = Rooted<ExternRef>;
+use crate::runtime_cli::archive::Handle;
 type Object = Rooted<EqRef>;
 
 fn data<'a, T: 'static, U: 'static>(
     caller: &'a Caller<'_, T>,
     handle: &'a Handle,
 ) -> Result<&'a U> {
-    handle
-        .data(caller)?
-        .and_then(|data| data.downcast_ref())
-        .context("invalid Java reference handle")
+    crate::runtime_cli::archive::host_ref(caller, &handle, "invalid Java reference handle")
 }
 
 pub(super) fn link<T: 'static>(

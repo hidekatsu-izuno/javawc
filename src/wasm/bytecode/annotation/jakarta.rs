@@ -55,10 +55,12 @@ pub(in crate::wasm::bytecode) enum Class {
     RestNameBinding,
     RestContext,
     RestProvider,
+    RestLazy,
     RestPreMatching,
     RestSuspended,
     RestConstrainedTo,
     RestRuntimeType,
+    RestSSLClientAuthentication,
     OnOpen,
     OnClose,
     OnError,
@@ -268,10 +270,12 @@ impl Class {
         RestNameBinding,
         RestContext,
         RestProvider,
+        RestLazy,
         RestPreMatching,
         RestSuspended,
         RestConstrainedTo,
         RestRuntimeType,
+        RestSSLClientAuthentication,
         OnOpen,
         OnClose,
         OnError,
@@ -441,9 +445,11 @@ impl Class {
             RestNameBinding => "jakarta/ws/rs/NameBinding",
             RestContext => "jakarta/ws/rs/core/Context",
             RestProvider => "jakarta/ws/rs/ext/Provider",
+            RestLazy => "jakarta/ws/rs/ext/ParamConverter$Lazy",
             RestPreMatching => "jakarta/ws/rs/container/PreMatching",
             RestSuspended => "jakarta/ws/rs/container/Suspended",
             RestConstrainedTo => "jakarta/ws/rs/ConstrainedTo",
+            RestSSLClientAuthentication => "jakarta/ws/rs/SeBootstrap$Configuration$SSLClientAuthentication",
             RestRuntimeType => "jakarta/ws/rs/RuntimeType",
             OnOpen => "jakarta/websocket/OnOpen",
             OnClose => "jakarta/websocket/OnClose",
@@ -608,6 +614,7 @@ impl Class {
                 "UNICODE_CASE",
                 "CANON_EQ",
             ]),
+            RestSSLClientAuthentication => Some(&["NONE", "OPTIONAL", "MANDATORY"]),
             RestRuntimeType => Some(&["CLIENT", "SERVER"]),
             TxType => Some(&[
                 "REQUIRED",
@@ -716,7 +723,7 @@ impl Class {
             NormalScope => &[("passivating", "()Z", False)],
             RestGet | RestHead | RestPost | RestPut | RestPatch | RestDelete | RestOptions
             | RestBeanParam | RestEncoded | RestNameBinding | RestContext | RestProvider
-            | RestPreMatching | RestSuspended | RestRuntimeType => &[],
+            | RestLazy | RestPreMatching | RestSuspended | RestRuntimeType | RestSSLClientAuthentication => &[],
             RestPath | RestApplicationPath | RestPathParam | RestQueryParam | RestMatrixParam
             | RestCookieParam | RestHeaderParam | RestFormParam | RestDefaultValue
             | RestHttpMethod => &[("value", STRING, Required)],
@@ -1082,6 +1089,14 @@ impl Class {
                 (
                     "valueOf",
                     "(Ljava/lang/String;)Ljakarta/ws/rs/RuntimeType;",
+                    Method::ValueOf,
+                ),
+            ],
+            RestSSLClientAuthentication => &[
+                ("values", "()[Ljakarta/ws/rs/SeBootstrap$Configuration$SSLClientAuthentication;", Method::Values),
+                (
+                    "valueOf",
+                    "(Ljava/lang/String;)Ljakarta/ws/rs/SeBootstrap$Configuration$SSLClientAuthentication;",
                     Method::ValueOf,
                 ),
             ],

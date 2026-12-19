@@ -18,27 +18,6 @@ use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
-const USAGE: &str = "\
-Usage: javawc-cli compile [--java-version 8|11|17|21|25] [--enable-preview] [--keep-assertions] [--enable-opentelemetry | --disable-opentelemetry] [--no-javax-to-jakarta] [--module-path PATHS | --entry 'Class.method(I)I' | --servlet CLASS | --applet-class=CLASS | --main-class=CLASS] [--cdi-xml-alternatives] [--wasi-http-component] [--split-jar [NAME=]PATTERN]... [--split-report FILE] [--lifetime-report FILE] <app.jar|app.war> [-o <file.wasm>]
-       javawc-cli native [--java-version 8|11|17|21|25] [--keep-class PATTERN]... [--servlet CLASS] <app.jar|app.war> [-o <executable>]
-       javawc-cli inspect [--resolve-class-path] [--java-version 8|11|17|21|25] <file.jar|file.war>
-       javawc-cli run [--no-aot-cache] [-Dkey=value] [--env NAME=VALUE] [--dir HOST[::GUEST]] [--invoke EXPORT] [--module NAME=PATH] <file.wasm> [-- args...]
-       javawc-cli run [--no-aot-cache] [--java-version 8|11|17|21|25] [--enable-preview] [--keep-assertions] [--enable-opentelemetry | --disable-opentelemetry] [--no-javax-to-jakarta] [--module-path PATHS] <app.jar|app.war> [-- args...]
-       javawc-cli serve [--module NAME=PATH] [--no-aot-cache] [-Dkey=value] [--env NAME=VALUE] [--dir HOST[::GUEST]] [--listen ADDRESS] [--handler EXPORT] [--context-path PATH] [--max-locales COUNT] [--realm PATH] <deployment.wasm>
-
-Use -Djdk.util.jar.version=N or -Djdk.util.jar.enableMultiRelease=false to select a multi-release JAR view.
-Use -Dloader.config.location=LOCATION to select Spring Boot PropertiesLauncher settings.
-Use -Djava.system.class.loader=CLASS when compiling or directly running an executable JAR.
-For Java 8, -Djava.ext.dirs=PATHS includes extension archives when compiling or running a JAR or WAR.
-Use --config FILE to load command options from jwc.config.json.
-With --main-class or --applet-class, use run for headless execution or serve for a browser display.
-Use --keep-assertions to preserve Java assertions during archive conversion.
-For native, --keep-class matches Java binary names. Use * within a segment or ** across packages.
-Runtime assertion switches are -ea[:SELECTOR], -da[:SELECTOR], -esa, and -dsa.
-Module launch options are --add-modules, --add-reads, --add-exports, --add-opens, and --enable-native-access.
-Servlet components produced by --wasi-http-component require the JavaWC Servlet runtime.
-Package JVM class files in a JAR or WAR before running archive commands.";
-
 fn show_help(text: &str) -> Result<ExitCode, String> {
     // A filter such as grep -q can close its end before the last line.
     match writeln!(io::stdout().lock(), "{text}") {
@@ -90,7 +69,7 @@ fn run(args: impl Iterator<Item = OsString>) -> Result<ExitCode, String> {
 
     while let Some(arg) = args.next() {
         match (read_options, arg.to_str()) {
-            (true, Some("--help" | "-h")) => return show_help(USAGE),
+            (true, Some("--help" | "-h")) => return show_help(&cli_config::usage()),
             (true, Some("--")) => read_options = false,
             (true, Some("--java-version")) => {
                 version = args
@@ -161,12 +140,15 @@ fn run(args: impl Iterator<Item = OsString>) -> Result<ExitCode, String> {
                 );
             }
             (true, Some(option)) if archive_property(option).is_some() => {
-                let (name, value) = archive_property(option).unwrap();
-                launch_properties.insert(name.to_owned(), value.to_owned());
+                if let Some((name, value)) = archive_property(option) {
+                    launch_properties.insert(name.to_owned(), value.to_owned());
+                }
             }
             (true, Some(option)) if option.starts_with("-Djava.system.class.loader=") => {
-                let (_, value) = option.split_once('=').unwrap();
-                launch_properties.insert("java.system.class.loader".to_string(), value.to_string());
+                if let Some((_, value)) = option.split_once('=') {
+                    launch_properties
+                        .insert("java.system.class.loader".to_string(), value.to_string());
+                }
             }
             (true, Some(option)) if option.starts_with("-Djava.ext.dirs=") => {
                 extension_dirs = option.strip_prefix("-Djava.ext.dirs=").map(str::to_owned);
@@ -199,7 +181,7 @@ fn run(args: impl Iterator<Item = OsString>) -> Result<ExitCode, String> {
     if module_path.is_some() && (binary_entry.is_some() || servlet.is_some()) {
         return Err("--module-path requires a modular command entry point".into());
     }
-    let path = path.ok_or(USAGE)?;
+    let path = path.ok_or_else(cli_config::usage)?;
     let war = archive_kind(&path).ok_or_else(|| {
         format!(
             "{}: {action} expects a JAR or WAR containing compiled classes",
@@ -511,11 +493,12 @@ fn inspect_archive(mut args: impl Iterator<Item = OsString>) -> Result<ExitCode,
     let mut read_options = true;
     while let Some(arg) = args.next() {
         match (read_options, arg.to_str()) {
-            (true, Some("--help" | "-h")) => return show_help(USAGE),
+            (true, Some("--help" | "-h")) => return show_help(&cli_config::usage()),
             (true, Some("--")) => read_options = false,
             (true, Some(option)) if archive_property(option).is_some() => {
-                let (name, value) = archive_property(option).unwrap();
-                launch_properties.insert(name.to_owned(), value.to_owned());
+                if let Some((name, value)) = archive_property(option) {
+                    launch_properties.insert(name.to_owned(), value.to_owned());
+                }
             }
             (true, Some("--resolve-class-path")) => resolve = true,
             (true, Some("--java-version")) => {

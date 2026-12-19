@@ -34,7 +34,8 @@ const TYPED_SOURCE: &str =
 const INPUT: &str = "(Ljava/io/InputStream;)Ljava/lang/Object;";
 const READER: &str = "(Ljava/io/Reader;)Ljava/lang/Object;";
 const STAX: &str = "(Ljavax/xml/stream/XMLStreamReader;)Ljava/lang/Object;";
-const CHILD: &str = "(Ljavax/xml/stream/XMLStreamReader;Ljava/lang/Class;)Ljava/lang/Object;";
+const CHILD: &str =
+    "(Ljavax/xml/stream/XMLStreamReader;Ljava/lang/Class;Ljava/lang/Object;)Ljava/lang/Object;";
 const TYPED: &str =
     "(Ljavax/xml/stream/XMLStreamReader;Ljava/lang/Class;)Ljakarta/xml/bind/JAXBElement;";
 const XML: Builtin = Builtin::Document(D::XmlStreamReader);
@@ -51,9 +52,10 @@ const TMP: u32 = 7;
 const RESULT: u32 = 8;
 const EVENT: u32 = 9;
 const DEPTH: u32 = 10;
-const LISTS: u32 = DEPTH + 1;
+const PARENT: u32 = DEPTH + 1;
+const LISTS: u32 = PARENT + 1;
 const COLLECTION: Builtin = Builtin::Collections(C::Collection);
-type Code = Vec<W<'static>>;
+use crate::wasm::bytecode::Code;
 
 runtime_methods! {
     [pub(super) fn] class,name,descriptor=>Op;
@@ -91,6 +93,8 @@ pub(super) fn emit<R: Read + Seek>(
     let mut list_count = 0;
     // A child consumes its end tag but leaves advancement to the parent loop.
     if desc == CHILD {
+        // The third argument shares the slot later occupied by the new bean.
+        c.extend([W::LocalGet(BEAN), W::LocalSet(PARENT)]);
         let models = binding::models(l)?;
         resolve_type(class, &models, l, c)?;
         for model in models {
@@ -106,9 +110,9 @@ pub(super) fn emit<R: Read + Seek>(
             c.push(W::End);
         }
         failure(class, "Unknown nested JAXB type", l, c)?;
-        let mut locals = vec![PAYLOAD; 6];
+        let mut locals = vec![PAYLOAD; 5];
         locals.extend([ValType::I32; 2]);
-        locals.extend(vec![PAYLOAD; list_count]);
+        locals.extend(vec![PAYLOAD; 1 + list_count]);
         return Ok(locals);
     }
     nonnull_with(CUR, Builtin::IllegalArgumentException, l, c);
@@ -253,7 +257,7 @@ pub(super) fn emit<R: Read + Seek>(
     ]);
     let mut locals = vec![PAYLOAD; if typed { 6 } else { 7 }];
     locals.extend([ValType::I32; 2]);
-    locals.extend(vec![PAYLOAD; list_count]);
+    locals.extend(vec![PAYLOAD; 1 + list_count]);
     Ok(locals)
 }
 
@@ -588,6 +592,7 @@ fn bind<R: Read + Seek>(class: u32, model: &Model, l: &mut Linker<R>, c: &mut Co
         W::LocalTee(BEAN),
         W::Call(init),
     ]);
+    super::handlers::notify(class, Some(id), BEAN, Some(PARENT), "beforeUnmarshal", l, c)?;
     for prop in model.fields.iter().filter(|p| p.kind == Kind::Attribute) {
         c.extend([
             W::LocalGet(CUR),
@@ -612,6 +617,7 @@ fn bind<R: Read + Seek>(class: u32, model: &Model, l: &mut Linker<R>, c: &mut Co
     } else {
         children(class, model, None, l, c)?;
     }
+    super::handlers::notify(class, Some(id), BEAN, Some(PARENT), "afterUnmarshal", l, c)?;
     c.extend([W::LocalGet(BEAN), W::Return]);
     Ok(())
 }
@@ -626,6 +632,16 @@ fn root<R: Read + Seek>(
     c: &mut Code,
 ) -> Result<()> {
     if typed {
+        let (wrapper, wrap) =
+            collections::constructor(class, Builtin::Jaxb(JAXBElement), super::SHORT, l)?;
+        c.extend([
+            W::StructNewDefault(wrapper),
+            W::LocalTee(RESULT),
+            W::LocalGet(NAME),
+            W::LocalGet(DECLARED),
+            W::RefNull(super::NULL_REF),
+            W::Call(wrap),
+        ]);
         let equals = virtual_call(Builtin::String, "equals", "(Ljava/lang/Object;)Z", l)?;
         c.extend([
             W::LocalGet(CUR),
@@ -665,6 +681,11 @@ fn root<R: Read + Seek>(
             W::LocalGet(0),
             W::LocalGet(CUR),
             W::Call(l.class_mirror(id).1),
+            if typed {
+                W::LocalGet(RESULT)
+            } else {
+                W::RefNull(super::NULL_REF)
+            },
             W::Call(virtual_call(
                 Builtin::Jaxb(ReaderImpl),
                 "readChild",
@@ -678,15 +699,15 @@ fn root<R: Read + Seek>(
         c.push(W::End);
     }
     if typed {
-        let (wrapper, wrap) =
-            collections::constructor(class, Builtin::Jaxb(JAXBElement), super::SHORT, l)?;
         c.extend([
-            W::StructNewDefault(wrapper),
-            W::LocalTee(RESULT),
-            W::LocalGet(NAME),
-            W::LocalGet(DECLARED),
+            W::LocalGet(RESULT),
             W::LocalGet(BEAN),
-            W::Call(wrap),
+            W::Call(virtual_call(
+                Builtin::Jaxb(JAXBElement),
+                "setValue",
+                super::VALUE,
+                l,
+            )?),
         ]);
     } else {
         c.extend([W::LocalGet(BEAN), W::LocalSet(RESULT)]);
@@ -761,6 +782,7 @@ fn children<R: Read + Seek>(
                     W::LocalGet(0),
                     W::LocalGet(CUR),
                     W::Call(l.class_mirror(child).1),
+                    W::LocalGet(BEAN),
                     W::Call(virtual_call(
                         Builtin::Jaxb(ReaderImpl),
                         "readChild",

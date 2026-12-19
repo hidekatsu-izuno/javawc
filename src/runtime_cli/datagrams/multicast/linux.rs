@@ -1,3 +1,4 @@
+use crate::runtime_cli::MutexExt;
 use std::{
     io,
     net::{Ipv4Addr, Ipv6Addr, SocketAddr, SocketAddrV6},
@@ -103,7 +104,7 @@ impl SocketFile {
     ) -> i32 {
         let result = || -> io::Result<()> {
             let address = self.host_address(address, !connect)?;
-            let mut bound = self.udp_bound.lock().unwrap();
+            let mut bound = self.udp_bound.lock_unpoisoned();
             if connect {
                 let before = self.local_ip_address()?;
                 self.socket.connect(&address)?;
@@ -129,8 +130,7 @@ impl SocketFile {
         }
         let original = self
             .udp_bound
-            .lock()
-            .unwrap()
+            .lock_unpoisoned()
             .or_else(|| self.local_ip_address().ok());
         let address = libc::sockaddr {
             sa_family: libc::AF_UNSPEC as _,

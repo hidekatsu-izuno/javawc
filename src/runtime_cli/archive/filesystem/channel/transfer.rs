@@ -1,5 +1,6 @@
 //! Direct transfer between two already-open archive file capabilities.
 
+use crate::runtime_cli::MutexExt;
 use std::sync::Arc;
 
 use javawc::wasm::archive_runtime::{Import, MODULE, filesystem::channel as abi};
@@ -36,8 +37,8 @@ pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
             } else {
                 (peer, receiver)
             };
-            let mut first = first.lock().unwrap();
-            let mut second = second.lock().unwrap();
+            let mut first = first.lock_unpoisoned();
+            let mut second = second.lock_unpoisoned();
             let (receiver, peer) = if receiver_first {
                 (&mut first, &mut second)
             } else {

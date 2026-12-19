@@ -1,5 +1,17 @@
 //! Abstract handlers, filtering and the default console sink.
 
+mod destinations;
+mod extended;
+pub(super) const FILE_FIELDS: &[ValType] = &[
+    PAYLOAD,
+    PAYLOAD,
+    ValType::I64,
+    ValType::I32,
+    ValType::I32,
+    ValType::I32,
+    PAYLOAD,
+];
+pub(super) const SOCKET_FIELDS: &[ValType] = &[PAYLOAD];
 use super::*;
 use super::{
     error_manager::{ERROR, OWNER as ERROR_MANAGER},
@@ -24,10 +36,14 @@ const ERROR_FIELD: u32 = 3;
 const ENCODING_FIELD: u32 = 4;
 const OUTPUT: u32 = 5;
 pub(super) const FIELDS: &[ValType] = &[PAYLOAD; 5];
-pub(super) const STREAM_FIELDS: &[ValType] = &[PAYLOAD];
+pub(super) const STREAM_FIELDS: &[ValType] = &[PAYLOAD, PAYLOAD, ValType::I32];
+pub(super) const MEMORY_FIELDS: &[ValType] =
+    &[PAYLOAD, PAYLOAD, PAYLOAD, ValType::I32, ValType::I32];
 
 #[derive(Clone, Copy)]
 pub(in crate::wasm::bytecode) enum Method {
+    Extra(extended::Method),
+    Destination(destinations::Method),
     Abstract,
     Init,
     ConsoleInit,
@@ -70,14 +86,32 @@ impl Method {
 
     pub(super) fn find(class: Class, name: &str, descriptor: &str) -> Option<Self> {
         Self::operation(class, name, descriptor)
+            .or_else(|| {
+                destinations::Method::operation(class, name, descriptor).map(Self::Destination)
+            })
+            .or_else(|| extended::Method::operation(class, name, descriptor).map(Self::Extra))
     }
 
     pub(super) fn signatures(class: Class) -> impl Iterator<Item = (&'static str, &'static str)> {
         Self::operation_signatures(class)
+            .chain(destinations::Method::operation_signatures(class))
+            .chain(extended::Method::operation_signatures(class))
     }
 
+    pub(super) fn since(self) -> u16 {
+        if matches!(
+            self,
+            Self::Destination(destinations::Method::File(destinations::LONG_LIMIT))
+        ) {
+            9
+        } else {
+            8
+        }
+    }
     pub(super) fn access(self) -> u16 {
         match self {
+            Self::Extra(method) => method.flags(),
+            Self::Destination(method) => method.flags(),
             Self::Abstract => PUBLIC | ABSTRACT,
             Self::Init | Self::Report => PROTECTED,
             Self::Set(_) | Self::Flush | Self::Encoding => PUBLIC | SYNCHRONIZED,
@@ -92,6 +126,8 @@ impl Method {
         code: &mut Vec<W<'static>>,
     ) -> Result<Vec<ValType>> {
         match self {
+            Self::Extra(method) => return method.emit(class, linker, code),
+            Self::Destination(method) => return method.emit(class, linker, code),
             Self::Abstract => code.push(W::Unreachable),
             Self::Init => {
                 let slot = linker.object_constant(Builtin::LoggingLevel, "ALL");
@@ -144,15 +180,7 @@ impl Method {
             Self::Report => return report_error(class, linker, code),
             Self::Encoding => return encoding(class, linker, code),
             Self::Publish => return publish(class, false, linker, code),
-            Self::Flush => {
-                field(class, OUTPUT, 0, code);
-                code.push(W::Call(virtual_call(
-                    Builtin::PrintStream,
-                    "flush",
-                    "()V",
-                    linker,
-                )?));
-            }
+            Self::Flush => return extended::flush(class, linker, code),
         }
         Ok(vec![])
     }
@@ -185,7 +213,11 @@ pub(in crate::wasm::bytecode) fn stream_handler<R: Read + Seek>(
         W::RefNull(crate::wasm::bytecode::link::NULL_REF),
     ]);
     code.extend(output);
-    code.push(W::StructNew(class));
+    code.extend([
+        W::RefNull(crate::wasm::bytecode::link::NULL_REF),
+        W::I32Const(0),
+        W::StructNew(class),
+    ]);
 }
 
 fn encoding<R: Read + Seek>(

@@ -1,5 +1,6 @@
 //! Document markers contain only IDs. The corresponding Java objects live in guest arrays.
 
+use crate::runtime_cli::MutexExt;
 use std::{
     collections::HashMap,
     sync::{
@@ -102,8 +103,7 @@ fn project_builder<T>(
     }
     let ids = {
         let builder = data::<Mutex<Builder>, _>(caller, builder)?
-            .lock()
-            .expect("JSON builder");
+            .lock_unpoisoned();
         match &*builder {
             Builder::Object(values, _) => marker_ids(values.values()),
             Builder::Array(values) => marker_ids(values.iter()),

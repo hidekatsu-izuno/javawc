@@ -1,5 +1,6 @@
 //! HTTP Basic protection spaces for the legacy URLConnection facade.
 
+use crate::runtime_cli::MutexExt;
 #[path = "auth/cookies.rs"]
 pub(super) mod cookie_drive;
 
@@ -143,8 +144,7 @@ impl Target {
 impl Cache {
     fn preempt(&self, target: &Target) -> Option<Entry> {
         self.0
-            .lock()
-            .expect("URL authentication cache")
+            .lock_unpoisoned()
             .iter()
             .rev()
             .filter(|entry| {
@@ -156,8 +156,7 @@ impl Cache {
 
     fn challenge(&self, target: &Target, realm: &str) -> Option<Entry> {
         self.0
-            .lock()
-            .expect("URL authentication cache")
+            .lock_unpoisoned()
             .iter()
             .rev()
             .find(|entry| entry.origin == target.origin && entry.realm == realm)
@@ -166,8 +165,7 @@ impl Cache {
 
     fn remove(&self, entry: &Entry) {
         self.0
-            .lock()
-            .expect("URL authentication cache")
+            .lock_unpoisoned()
             .retain(|value| {
                 value.origin != entry.origin
                     || value.realm != entry.realm
@@ -176,7 +174,7 @@ impl Cache {
     }
 
     fn accept(&self, mut entry: Entry, final_path: &str) {
-        let mut entries = self.0.lock().expect("URL authentication cache");
+        let mut entries = self.0.lock_unpoisoned();
         if let Some(previous) = entries.iter().find(|previous| {
             previous.origin == entry.origin
                 && previous.realm == entry.realm
@@ -416,9 +414,7 @@ fn selected_cache<T: 'static>(
     runtime: fn(&mut T) -> &mut Runtime,
 ) -> Result<Arc<Cache>> {
     if let Some(cache) = cache {
-        cache
-            .data(&*caller)?
-            .and_then(|value| value.downcast_ref::<Arc<Cache>>())
+        crate::runtime_cli::archive::host_ref_opt::<Arc<Cache>, _>(&*caller, &cache)?
             .cloned()
             .context("invalid URL authentication cache")
     } else {
@@ -443,8 +439,7 @@ pub(super) fn link<T: 'static>(
               cache: Option<Rooted<ExternRef>>| {
             let cache = selected_cache(&mut caller, cache, runtime)?;
             let mut connection = connection(&caller, &reference)?
-                .lock()
-                .expect("HTTP URL connection");
+                .lock_unpoisoned();
             if connection.do_output && connection.framing().is_some() {
                 prepare(&mut connection, &cache);
             }
@@ -475,8 +470,7 @@ pub(super) fn link<T: 'static>(
                 };
                 let pending = {
                     let mut state = connection(&caller, &reference)?
-                        .lock()
-                        .expect("HTTP URL connection");
+                        .lock_unpoisoned();
                     if tunnel {
                         if let Some(route) = state.socks() {
                             kind = op::SOCKS_PASSWORD;
@@ -528,8 +522,7 @@ pub(super) fn link<T: 'static>(
                 let cache = selected_cache(&mut caller, cache, runtime)?;
                 let (release, request_names, use_cookies) = {
                     let mut state = connection(&caller, &reference)?
-                        .lock()
-                        .expect("HTTP URL connection");
+                        .lock_unpoisoned();
                     if state.receiving {
                         return Ok((0, None, None, None));
                     }
@@ -564,8 +557,7 @@ pub(super) fn link<T: 'static>(
                 } else {
                     step(
                         &mut connection(&caller, &reference)?
-                            .lock()
-                            .expect("HTTP URL connection"),
+                            .lock_unpoisoned(),
                         &cache,
                         false,
                     )
@@ -581,8 +573,7 @@ pub(super) fn link<T: 'static>(
                     })
                     .transpose()?;
                 let socks = connection(&caller, &reference)?
-                    .lock()
-                    .expect("HTTP URL connection")
+                    .lock_unpoisoned()
                     .socks()
                     .is_some_and(|route| route.pending());
                 Ok((
@@ -604,8 +595,7 @@ pub(super) fn link<T: 'static>(
                 .map(|value| authentication::Password::decode(&mut caller, value))
                 .transpose()?;
             let mut connection = connection(&caller, &reference)?
-                .lock()
-                .expect("HTTP URL connection");
+                .lock_unpoisoned();
             if let Some(route) = connection.socks()
                 && route.pending()
             {

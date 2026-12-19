@@ -4,9 +4,8 @@ use crate::wasm::bytecode::{
     cdi::{self, Class as C},
     documents::{cast, field, nonnull, throw, virtual_call},
 };
-type Code = Vec<W<'static>>;
+use crate::wasm::bytecode::{Code, NIL};
 const E: BlockType = BlockType::Empty;
-const NIL: W<'static> = W::RefNull(NULL_REF);
 const SUPPLIED: u32 = 3;
 const RESULTS: u32 = 4;
 const COUNT: u32 = 5;

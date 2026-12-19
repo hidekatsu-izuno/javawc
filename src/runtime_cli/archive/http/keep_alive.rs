@@ -1,4 +1,5 @@
 //! Per-client idle connections for HTTP/1.1 exchanges.
+use crate::runtime_cli::MutexExt;
 use std::{
     collections::{HashMap, VecDeque},
     pin::Pin,
@@ -107,8 +108,7 @@ impl Connection {
             route
                 .pool
                 .http1_only
-                .lock()
-                .expect("HTTP ALPN results")
+                .lock_unpoisoned()
                 .insert(key.clone(), config.clone());
         }
         Self {
@@ -178,8 +178,7 @@ impl Pool {
             if *prefer_http2
                 && self
                     .http1_only
-                    .lock()
-                    .expect("HTTP ALPN results")
+                    .lock_unpoisoned()
                     .get(&key)
                     .is_some_and(|cached| cached.matches(tls))
             {
@@ -253,12 +252,12 @@ impl Pool {
     }
 
     pub(super) fn clear(&self) {
-        self.http1_only.lock().expect("HTTP ALPN results").clear();
-        self.idle.lock().expect("idle HTTP connections").clear();
+        self.http1_only.lock_unpoisoned().clear();
+        self.idle.lock_unpoisoned().clear();
     }
 
     fn take(&self, destination: &Destination, settings: &expect::Settings) -> Option<Connection> {
-        let mut idle = self.idle.lock().expect("idle HTTP connections");
+        let mut idle = self.idle.lock_unpoisoned();
         let now = Instant::now();
         idle.retain(|entry| entry.expires > now && !entry.connection.driver.is_finished());
         while let Some(index) = idle
@@ -374,14 +373,14 @@ impl Lease {
         let weak = self.pool.clone();
         let expires = Instant::now() + policy.timeout.min(Duration::from_secs(i32::MAX as u64));
         let label = connection.label.token();
-        let mut idle = pool.lock().expect("idle HTTP connections");
+        let mut idle = pool.lock_unpoisoned();
         if policy.maximum > 0 && idle.len() >= policy.maximum {
             idle.pop_front();
         }
         let timer = runtime::spawn(async move {
             time::sleep_until(expires).await;
             if let Some(pool) = weak.upgrade() {
-                pool.lock().expect("idle HTTP connections").retain(|entry| {
+                pool.lock_unpoisoned().retain(|entry| {
                     entry.connection.label.token() != label || entry.expires != expires
                 });
             }

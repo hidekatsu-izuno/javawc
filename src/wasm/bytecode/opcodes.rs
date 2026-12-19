@@ -1,4 +1,5 @@
 //! Final Class-File API enums and their instruction layout.
+mod options;
 mod table;
 mod types;
 use super::{
@@ -18,7 +19,7 @@ use Class::*;
 use anyhow::Result;
 use std::io::{Read, Seek};
 use wasm_encoder::{BlockType, Instruction as W, ValType};
-type Code = Vec<W<'static>>;
+use crate::wasm::bytecode::Code;
 const I: ValType = ValType::I32;
 const R: ValType = PAYLOAD;
 const DECODE: &str = "$javawc$decodeOpcode";
@@ -30,15 +31,53 @@ pub(super) enum Class {
     Kind,
     TypeKind,
     WildcardIndicator,
+    AttributeStability,
+    AttributesProcessingOption,
+    ConstantPoolSharingOption,
+    DeadCodeOption,
+    DeadLabelsOption,
+    DebugElementsOption,
+    LineNumbersOption,
+    ShortJumpsOption,
+    StackMapsOption,
+    TargetType,
+    TypePathKind,
 }
 impl Class {
-    pub(super) const ALL: &[Self] = &[Opcode, Kind, TypeKind, WildcardIndicator];
+    pub(super) const ALL: &[Self] = &[
+        Opcode,
+        Kind,
+        TypeKind,
+        WildcardIndicator,
+        AttributeStability,
+        AttributesProcessingOption,
+        ConstantPoolSharingOption,
+        DeadCodeOption,
+        DeadLabelsOption,
+        DebugElementsOption,
+        LineNumbersOption,
+        ShortJumpsOption,
+        StackMapsOption,
+        TargetType,
+        TypePathKind,
+    ];
     pub(super) fn name(self) -> &'static str {
         match self {
             Opcode => "java/lang/classfile/Opcode",
             Kind => "java/lang/classfile/Opcode$Kind",
             TypeKind => "java/lang/classfile/TypeKind",
             WildcardIndicator => "java/lang/classfile/Signature$TypeArg$Bounded$WildcardIndicator",
+            AttributeStability => "java/lang/classfile/AttributeMapper$AttributeStability",
+            AttributesProcessingOption => "java/lang/classfile/ClassFile$AttributesProcessingOption",
+            ConstantPoolSharingOption => "java/lang/classfile/ClassFile$ConstantPoolSharingOption",
+            DeadCodeOption => "java/lang/classfile/ClassFile$DeadCodeOption",
+            DeadLabelsOption => "java/lang/classfile/ClassFile$DeadLabelsOption",
+            DebugElementsOption => "java/lang/classfile/ClassFile$DebugElementsOption",
+            LineNumbersOption => "java/lang/classfile/ClassFile$LineNumbersOption",
+            ShortJumpsOption => "java/lang/classfile/ClassFile$ShortJumpsOption",
+            StackMapsOption => "java/lang/classfile/ClassFile$StackMapsOption",
+            TargetType => "java/lang/classfile/TypeAnnotation$TargetType",
+            TypePathKind => "java/lang/classfile/TypeAnnotation$TypePathComponent$Kind",
         }
     }
     pub(super) fn since(self) -> u16 {
@@ -48,10 +87,10 @@ impl Class {
         PUBLIC
             | FINAL
             | ENUM
-            | if matches!(self, Kind | WildcardIndicator) {
-                STATIC
-            } else {
+            | if matches!(self, Opcode | TypeKind) {
                 0
+            } else {
+                STATIC
             }
     }
     pub(super) fn parent(self) -> Builtin {
@@ -61,7 +100,17 @@ impl Class {
         &[]
     }
     pub(super) fn interfaces(self) -> Vec<Builtin> {
-        vec![]
+        match self {
+            AttributesProcessingOption
+            | ConstantPoolSharingOption
+            | DeadCodeOption
+            | DeadLabelsOption
+            | DebugElementsOption
+            | LineNumbersOption
+            | ShortJumpsOption
+            | StackMapsOption => vec![Builtin::ClassFileApi(class_file::Class::ClassFileOption)],
+            _ => vec![],
+        }
     }
 }
 
@@ -71,6 +120,17 @@ pub(super) fn constants(class: Class) -> &'static [&'static str] {
         Kind => table::KINDS,
         TypeKind => table::TYPES,
         WildcardIndicator => &["NONE", "EXTENDS", "SUPER"],
+        AttributeStability => options::ATTRIBUTE_STABILITY,
+        AttributesProcessingOption => options::ATTRIBUTES_PROCESSING,
+        ConstantPoolSharingOption => options::CONSTANT_POOL_SHARING,
+        DeadCodeOption => options::DEAD_CODE,
+        DeadLabelsOption => options::DEAD_LABELS,
+        DebugElementsOption => options::DEBUG_ELEMENTS,
+        LineNumbersOption => options::LINE_NUMBERS,
+        ShortJumpsOption => options::SHORT_JUMPS,
+        StackMapsOption => options::STACK_MAPS,
+        TargetType => options::TARGET_TYPES,
+        TypePathKind => options::TYPE_PATH_KINDS,
     }
 }
 pub(super) fn group(index: usize) -> &'static str {
@@ -115,22 +175,28 @@ impl Method {
         let c = &mut code;
         let Self(owner, name) = self;
         let mut locals = vec![];
-        match name {
-            "values" => enums::values(B(owner), l, c)?,
-            "valueOf" => enums::value_of(B(owner), l, c),
-            "bytecode" => lookup(class, table::BYTECODE, l, c)?,
-            "sizeIfFixed" => {
+        match (owner, name) {
+            (_, "values") => enums::values(B(owner), l, c)?,
+            (_, "valueOf") => enums::value_of(B(owner), l, c),
+            (Opcode, "bytecode") => lookup(class, table::BYTECODE, l, c)?,
+            (Opcode, "sizeIfFixed") => {
                 lookup(class, table::SIZE, l, c)?;
                 c.push(W::I32Extend16S)
             }
-            "isWide" => {
+            (TargetType, "targetTypeValue") => lookup(class, options::TARGET_VALUES, l, c)?,
+            (TargetType, "sizeIfFixed") => {
+                lookup(class, options::TARGET_SIZES, l, c)?;
+                c.push(W::I32Extend16S)
+            }
+            (TypePathKind, "tag") => field(class, 1, 0, c),
+            (Opcode, "isWide") => {
                 field(class, 1, 0, c);
                 c.extend([
                     W::I32Const(table::BYTECODE.iter().position(|&x| x > 255).unwrap() as i32),
                     W::I32GeU,
                 ])
             }
-            "kind" => {
+            (Opcode, "kind") => {
                 lookup(class, table::KIND, l, c)?;
                 c.push(W::LocalSet(1));
                 locals.push(I);
@@ -143,7 +209,7 @@ impl Method {
                 );
                 c.push(W::Unreachable)
             }
-            DECODE => {
+            (Opcode, DECODE) => {
                 choices(
                     B(Opcode),
                     0,
@@ -155,7 +221,8 @@ impl Method {
                     l.exception(Builtin::IllegalArgumentException),
                 ));
             }
-            _ => locals = types::emit(name, class, l, c)?,
+            (TypeKind, _) => locals = types::emit(name, class, l, c)?,
+            _ => unreachable!(),
         }
         code.push(W::End);
         Ok(Body::new(locals, code))

@@ -1,5 +1,6 @@
 //! Evaluate a compiled expression on a snapshot of the current Java DOM.
 //! Keep result nodes alive through their original locations, including after detach.
+use crate::runtime_cli::MutexExt;
 mod bindings;
 use super::*;
 use fastxml::xpath::lexer::{Lexer, Token};
@@ -141,7 +142,7 @@ pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
                 .transpose()?;
             let prefix = {
                 let compiled = data::<Compiled, _>(&caller, &expression)?;
-                let mut bindings = compiled.bindings.lock().expect("XPath namespaces");
+                let mut bindings = compiled.bindings.lock_unpoisoned();
                 if let Some(uri) = uri {
                     bindings.push(uri)
                 }

@@ -2,7 +2,7 @@
 use super::super::{boxing::Primitive, collections, documents::cast, language};
 use super::*;
 use Builtin::Compiler as Api;
-const NIL: W<'static> = W::RefNull(NULL_REF);
+use crate::wasm::bytecode::NIL;
 const MODEL_FIELD: u32 = exceptions::THROWABLE_FIELDS.len() as u32;
 
 #[derive(Clone, Copy)]

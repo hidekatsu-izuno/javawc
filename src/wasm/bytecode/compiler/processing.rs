@@ -9,7 +9,7 @@ use crate::java::classfile::{SYNCHRONIZED, VARARGS};
 use Builtin::{Collections as J, Compiler as Api};
 use W::*;
 const E: BlockType = BlockType::Empty;
-type Code = Vec<W<'static>>;
+use crate::wasm::bytecode::Code;
 #[derive(Clone, Copy)]
 pub(in crate::wasm::bytecode) enum Method {
     Abstract(bool),

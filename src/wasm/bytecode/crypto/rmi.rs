@@ -9,7 +9,7 @@ const NEED_AUTH: u32 = 3;
 const CLIENT: &str = "(Ljava/lang/String;I)Ljava/net/Socket;";
 const SERVER: &str = "(I)Ljava/net/ServerSocket;";
 const SET: &str = "([Ljava/lang/String;)V";
-const NIL: W<'static> = W::RefNull(RefType::EQREF.heap_type);
+use crate::wasm::bytecode::NIL;
 const ARRAYS: Builtin = Builtin::Streams(streams::Class::Arrays);
 
 #[derive(Clone, Copy)]

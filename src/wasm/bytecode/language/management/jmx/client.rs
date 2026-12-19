@@ -17,7 +17,7 @@ use W::*;
 use anyhow::Result;
 use std::io::{Read, Seek};
 use wasm_encoder::{BlockType, Instruction as W, ValType};
-type Code = Vec<W<'static>>;
+use crate::wasm::bytecode::Code;
 const E: BlockType = BlockType::Empty;
 const S: Builtin = Builtin::String;
 const SERVER: Builtin = builtin(ServerConnection);

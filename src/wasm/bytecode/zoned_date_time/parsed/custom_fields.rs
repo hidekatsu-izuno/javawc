@@ -9,7 +9,7 @@ const MAP: Builtin = Builtin::Collections(Collection::HashMap);
 const LIST: Builtin = Builtin::Collections(Collection::ArrayList);
 const BOXED: Builtin = Builtin::Wrapper(Primitive::Long);
 const GET: &str = "(Ljava/lang/Object;)Ljava/lang/Object;";
-type Code = Vec<W<'static>>;
+use crate::wasm::bytecode::Code;
 
 pub(super) fn read<R: Read + Seek>(
     class: u32,

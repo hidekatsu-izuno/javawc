@@ -38,6 +38,7 @@ check_rejected() {
 check_rejected Guard "REST providers require runtime integration: example.Guard"
 check_rejected InvalidEntity "multiple REST entity parameters on /api/invalid"
 check_rejected Ambiguous "ambiguous REST mapping doPost /api/ambiguous"
+check_rejected InvalidRegex "invalid REST expression on /api/invalid-regex/"
 check_rejected InvalidParameter "unsupported REST parameter type Lexample/InvalidParameter; on /api/invalid-parameter"
 check_rejected InvalidForm "REST form and entity parameters cannot share the body on /api/invalid-form"
 check_rejected RecursiveBean "recursive REST bean example/RecursiveBean on /api/recursive"

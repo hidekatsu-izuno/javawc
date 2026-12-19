@@ -5,7 +5,7 @@ use std::sync::Arc;
 use indexmap::{IndexMap, map::IntoIter};
 use javawc::wasm::archive_runtime::{Import, MODULE, document as doc};
 use sonic_rs::Value;
-use wasmtime::{Caller, EqRef, ExternRef, Func, Linker, Result, Rooted, TypedFunc, error::Context};
+use wasmtime::{Caller, ExternRef, Func, Linker, Result, TypedFunc, error::Context};
 
 use super::super::{
     GuestArray, Handle, Json, Node, comparison,
@@ -14,7 +14,7 @@ use super::super::{
 };
 use crate::runtime_cli::archive::object::PayloadAllocator;
 
-type GuestRef = Option<Rooted<EqRef>>;
+use crate::runtime_cli::archive::GuestRef;
 type NumberComparison = TypedFunc<(GuestRef, GuestRef), i32>;
 
 struct Output {

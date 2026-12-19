@@ -664,6 +664,7 @@ pub(super) fn emit<R: Read + Seek>(
                     W::LocalGet(1),
                     W::RefNull(NULL_REF), // optional attachment handler
                     W::StructNewDefault(l.builtin_instance(J(DefaultValidationEventHandler))),
+                    W::RefNull(NULL_REF), // optional lifecycle listener
                     W::StructNew(l.builtin_instance(J(kind))),
                 ]);
                 return Ok(vec![PAYLOAD]);

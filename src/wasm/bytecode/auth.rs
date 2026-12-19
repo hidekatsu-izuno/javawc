@@ -4,14 +4,14 @@ use super::{
     crypto::Class as Crypto,
     documents::{cast, field, nonnull, throw, virtual_call},
     exceptions::{self, Builtin, PAYLOAD},
-    link::{Linker, NULL_REF},
+    link::Linker,
 };
 use crate::java::classfile::{ABSTRACT, FINAL, INTERFACE, MethodRef, PUBLIC, STATIC};
 use Class::*;
 use anyhow::Result;
 use std::io::{Read, Seek};
 use wasm_encoder::{BlockType, HeapType, Instruction as W, ValType};
-const NIL: W<'static> = W::RefNull(NULL_REF);
+use crate::wasm::bytecode::NIL;
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Class {
     Subject,

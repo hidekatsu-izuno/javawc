@@ -192,8 +192,5 @@ fn descriptor<'a, T>(
     caller: &'a Caller<'_, T>,
     token: &Rooted<ExternRef>,
 ) -> Result<&'a ParsedModule> {
-    token
-        .data(caller)?
-        .and_then(|data| data.downcast_ref::<ParsedModule>())
-        .context("invalid parsed module descriptor")
+    crate::runtime_cli::archive::host_ref::<ParsedModule, _>(caller, &token, "invalid parsed module descriptor")
 }

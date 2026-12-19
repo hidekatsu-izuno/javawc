@@ -4,6 +4,8 @@ mod rle;
 use super::*;
 use javawc::wasm::archive_runtime::image_storage::GRAY4;
 
+pub(super) use javawc::wasm::archive_runtime::image_storage::PROFILE_EOF;
+
 pub(super) struct Raster<'a> {
     pixels: &'a [u8],
     decoder: Option<rle::Decoder<'a>>,
@@ -13,6 +15,23 @@ pub(super) struct Raster<'a> {
     pub height: i32,
     pub kind: i32,
     pub colors: Vec<i32>,
+}
+
+// OpenJDK checks numeric profile types 3 and 4 after consuming the
+// palette. Its skip is relative to this position, including any padding.
+// Check the range without allocating the declared size or opening a path.
+pub(super) fn profile_eof(bytes: &[u8]) -> bool {
+    if bytes.len() < 138 || !bytes.starts_with(b"BM") {
+        return false;
+    }
+    let word = |i: usize| u32::from_le_bytes(bytes[i..i + 4].try_into().unwrap());
+    if word(14) != 124 || !matches!(word(70), 3 | 4) {
+        return false;
+    }
+    let after_palette = 138 + (word(10).saturating_sub(138) & !3);
+    let skip = (word(126) as i32).saturating_sub(124).max(0);
+    let size = word(130) as i32;
+    size > 0 && u64::from(after_palette) + skip as u64 + size as u64 > bytes.len() as u64
 }
 
 // BI_JPEG and BI_PNG contain a complete, independently oriented image.
@@ -62,8 +81,15 @@ impl<'a> Raster<'a> {
         if short(if core { 22 } else { 26 }) != 1 {
             return None;
         }
-        // Embedded and linked profiles require color management.
-        if dib >= 108 && !matches!(word(70), 0 | 0x73524742 | 0x57696e20) {
+        // OpenJDK treats the Windows LINK and MBED signatures as sRGB.
+        // Numeric 3 uses the same default when linked profiles are disabled.
+        // Numeric 4 is an embedded ICC profile and needs color conversion.
+        if dib >= 108
+            && !matches!(
+                word(70),
+                0..=3 | 0x73524742 | 0x57696e20 | 0x4c494e4b | 0x4d424544
+            )
+        {
             return None;
         }
         let (width, rows, depth, compression) = if core {

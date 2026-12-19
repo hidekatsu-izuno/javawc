@@ -1,5 +1,6 @@
 //! Keep only HTTP data on the transport worker. The polling Wasmtime store
 //! constructs the request and invokes the Java handler.
+use crate::runtime_cli::MutexExt;
 use super::super::{
     Hop, IncomingTransport, RequestData, Transfer, array, array_field, char_array, check_mode,
     entry, finish_body,
@@ -38,7 +39,7 @@ pub(in crate::runtime_cli::archive) struct Queue(Mutex<VecDeque<Arc<Dispatch>>>)
 
 impl Queue {
     pub(in crate::runtime_cli::archive) fn pending(&self) -> bool {
-        !self.0.lock().expect("HTTP push callbacks").is_empty()
+        !self.0.lock_unpoisoned().is_empty()
     }
 }
 
@@ -47,7 +48,7 @@ pub(in crate::runtime_cli::archive) fn pump<T>(
     runtime: fn(&mut T) -> &mut Runtime,
 ) -> Result<bool> {
     let queue = &runtime(store.data_mut()).stages.pushes;
-    let ready = std::mem::take(&mut *queue.0.lock().expect("HTTP push callbacks"));
+    let ready = std::mem::take(&mut *queue.0.lock_unpoisoned());
     let delivered = !ready.is_empty();
     for dispatch in ready {
         let mut scope = RootScope::new(&mut *store);
@@ -112,15 +113,14 @@ impl Dispatch {
             ) else {
                 return;
             };
-            let mut pending = dispatch.pending.lock().expect("HTTP push queue");
+            let mut pending = dispatch.pending.lock_unpoisoned();
             if pending.len() >= 100 {
                 return;
             }
             if pending.is_empty() {
                 queue
                     .0
-                    .lock()
-                    .expect("HTTP push callbacks")
+                    .lock_unpoisoned()
                     .push_back(dispatch.clone());
             }
             pending.push_back(Offer {
@@ -135,7 +135,7 @@ impl Dispatch {
     }
 
     fn deliver<T>(&self, caller: &mut StoreContextMut<'_, T>) -> Result<()> {
-        let offers = std::mem::take(&mut *self.pending.lock().expect("HTTP push queue"));
+        let offers = std::mem::take(&mut *self.pending.lock_unpoisoned());
         let original = self.original.to_rooted(&mut *caller);
         let uri_object = struct_field(caller, &original, abi::http_layout::REQUEST_URI)?;
         let uri_text = struct_field(caller, &uri_object, 0)?;
@@ -235,7 +235,7 @@ impl Dispatch {
             );
             self.delivering.store(false, Ordering::Release);
             // Reject unclaimed streams immediately and make the acceptor one-shot.
-            pending.lock().expect("HTTP push token").take();
+            pending.lock_unpoisoned().take();
             if let Err(error) = result {
                 if !error.is::<wasmtime::ThrownException>() {
                     return Err(error);
@@ -255,7 +255,7 @@ pub(super) fn accept<T>(
 ) -> Result<Option<Rooted<ExternRef>>> {
     check_mode(mode, true)?;
     let token = host_data::<Token, T>(&caller, &token)?;
-    let Some(offer) = token.offer.lock().expect("HTTP push token").take() else {
+    let Some(offer) = token.offer.lock_unpoisoned().take() else {
         return Ok(None);
     };
     let executor = token.executor;

@@ -25,9 +25,7 @@ impl Standard {
         )
     }
     pub(super) fn number<T>(caller: &Caller<'_, T>, handle: &Handle) -> Result<Option<usize>> {
-        Ok(handle
-            .data(caller)?
-            .and_then(|v| v.downcast_ref::<Self>())
+        Ok(crate::runtime_cli::archive::host_ref_opt::<Self, _>(caller, &handle)?
             .map(|s| s.number))
     }
 }

@@ -6,18 +6,15 @@ use std::borrow::Cow;
 
 use javawc::wasm::archive_runtime::{self as abi, Import, big_integer as op};
 use openssl::bn::{BigNum, BigNumContext, BigNumRef};
-use wasmtime::{Caller, ExternRef, Linker, Result, Rooted, error::Context};
+use wasmtime::{Caller, ExternRef, Linker, Result, error::Context};
 
 use super::http::{GuestArray, char_array, units};
 use crate::runtime_cli::http_io::bytes_array;
 
-type Handle = Rooted<ExternRef>;
+use crate::runtime_cli::archive::Handle;
 
 pub(super) fn value<'a, T>(caller: &'a Caller<'_, T>, handle: &Handle) -> Result<&'a BigNum> {
-    handle
-        .data(caller)?
-        .and_then(|value| value.downcast_ref())
-        .context("invalid BigInteger reference")
+    crate::runtime_cli::archive::host_ref(caller, &handle, "invalid BigInteger reference")
 }
 
 pub(super) fn decimal(text: &str) -> Option<BigNum> {

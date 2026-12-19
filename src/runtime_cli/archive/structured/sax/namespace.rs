@@ -1,10 +1,11 @@
 //! NamespaceSupport's scope stack lives as long as its WasmGC owner.
+use crate::runtime_cli::MutexExt;
 use super::*;
 use abi::namespace as op;
 use std::sync::{Arc, Mutex};
 use wasmtime::ExternRef;
 
-type Handle = Rooted<ExternRef>;
+use crate::runtime_cli::archive::Handle;
 const XML: &str = "http://www.w3.org/XML/1998/namespace";
 const XMLNS: &str = "http://www.w3.org/xmlns/2000/";
 
@@ -153,12 +154,8 @@ fn state<'a, T>(
     caller: &'a Caller<'_, T>,
     handle: &Handle,
 ) -> Result<std::sync::MutexGuard<'a, State>> {
-    Ok(handle
-        .data(caller)?
-        .and_then(|v| v.downcast_ref::<Mutex<State>>())
-        .context("invalid namespace context")?
-        .lock()
-        .unwrap())
+    Ok(crate::runtime_cli::archive::host_ref::<Mutex<State>, _>(caller, &handle, "invalid namespace context")?
+        .lock_unpoisoned())
 }
 pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
     linker.func_wrap(

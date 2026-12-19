@@ -1,6 +1,7 @@
 //! Per-mount aliases for a multi-release ZipFS. Raw META-INF paths remain
 //! addressable. A lookup returns the physical index, so streams never need
 //! virtual offsets or a second copy of the selected data.
+use crate::runtime_cli::MutexExt;
 use super::*;
 use javawc::wasm::archive_runtime::jar_manifest::{Parser, Record};
 
@@ -138,7 +139,7 @@ fn select(entries: &Directory, encoding: Encoding, feature: i32) -> Option<View>
 }
 
 pub(super) fn configure(zip: &Archive, release: i32, kind: i32, value: &str) -> i32 {
-    let mut guard = zip.entries.lock().unwrap();
+    let mut guard = zip.entries.lock_unpoisoned();
     let Some(entries) = guard.as_mut() else {
         return abi::RELEASE_IO;
     };

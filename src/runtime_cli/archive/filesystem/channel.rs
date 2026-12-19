@@ -1,5 +1,6 @@
 //! Random-access channels backed by files opened in WASI preopens.
 
+use crate::runtime_cli::MutexExt;
 mod asynchronous;
 pub(in crate::runtime_cli::archive) mod locking;
 mod mapping;
@@ -21,7 +22,7 @@ use javawc::wasm::archive_runtime::{
         output::{APPEND, DSYNC, FILE_OUTPUT_STREAM, SYNC},
     },
 };
-use wasmtime::{Caller, ExternRef, Linker, Result, Rooted, component::Resource, error::Context};
+use wasmtime::{Caller, ExternRef, Linker, Result, component::Resource, error::Context};
 use wasmtime_wasi::{
     filesystem::{Descriptor, OpenMode},
     p2::bindings::filesystem::types::{DescriptorType, HostDescriptor},
@@ -31,7 +32,7 @@ use super::{ErrorCode, Filesystem, Location, copy, in_tokio, output::OpenedFile}
 use crate::runtime_cli::archive::http::GuestArray;
 use mapping::{Backing, Endpoint, logical_offset};
 
-type Handle = Rooted<ExternRef>;
+use crate::runtime_cli::archive::Handle;
 type Channel = Arc<Mutex<Option<File>>>;
 const CHUNK_SIZE: usize = 128 * 1024;
 
@@ -113,7 +114,7 @@ pub(super) fn link<T: 'static>(
             if let Some(fd) = Standard::number(&caller, &handle)? {
                 return Ok(standard::state(runtime(caller.data_mut()), fd, operation));
             }
-            let mut channel = channel(&caller, &handle)?.lock().unwrap();
+            let mut channel = channel(&caller, &handle)?.lock_unpoisoned();
             if operation == abi::CLOSE {
                 channel.take();
                 return Ok(0);
@@ -145,7 +146,7 @@ fn transfer<T>(
         return command.transfer(caller, fd, backing, start, length, offset, read != 0);
     }
     let channel = channel(&caller, &handle)?.clone();
-    let mut channel = channel.lock().unwrap();
+    let mut channel = channel.lock_unpoisoned();
     let Some(file) = channel.as_mut() else {
         return Ok(abi::CLOSED);
     };

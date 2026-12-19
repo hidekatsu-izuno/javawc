@@ -1,22 +1,20 @@
 //! Host-side watch queues. Names are relative to the pinned preopened directory.
+use crate::runtime_cli::MutexExt;
 use super::{GuestArray, Location, Runtime, absolute, char_array, cwd, units};
 use javawc::wasm::archive_runtime::{
     Import, MODULE,
     filesystem::{path_io, watch as op},
 };
 use std::sync::{Mutex, MutexGuard};
-use wasmtime::{Caller, ExternRef, Linker, Result, Rooted};
+use wasmtime::{Caller, ExternRef, Linker, Result};
 
-type Handle = Rooted<ExternRef>;
+use crate::runtime_cli::archive::Handle;
 fn state<'a, T>(
     caller: &'a Caller<'_, T>,
     handle: &Handle,
 ) -> Result<MutexGuard<'a, native::Service>> {
-    let lock = handle
-        .data(caller)?
-        .and_then(|data| data.downcast_ref::<Mutex<native::Service>>())
-        .ok_or_else(|| wasmtime::format_err!("invalid watch service"))?;
-    Ok(lock.lock().unwrap_or_else(|e| e.into_inner()))
+    let lock = crate::runtime_cli::archive::host_ref::<Mutex<native::Service>, _>(caller, &handle, "invalid watch service")?;
+    Ok(lock.lock_unpoisoned())
 }
 const DEFAULT_LIMIT: usize = 512;
 

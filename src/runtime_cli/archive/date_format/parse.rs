@@ -324,7 +324,7 @@ impl Parser<'_> {
                 let named = [(symbols.utc, "UTC", 0), (symbols.gmt, "GMT", 0)];
                 let (name, zone, dst) = named
                     .into_iter()
-                    .chain(english_zones())
+                    .chain(english_zones(symbols.release, *self.source.get(start).ok_or(self.at)?))
                     .filter(|(name, _, _)| starts_with(self.source, self.at, name))
                     .max_by_key(|(name, _, _)| name.encode_utf16().count())
                     .ok_or(self.at)?;

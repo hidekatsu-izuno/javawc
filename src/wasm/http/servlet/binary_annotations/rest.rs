@@ -196,36 +196,8 @@ fn inherit_contract(
     Ok(())
 }
 
-fn pattern(parts: [&str; 3]) -> Result<(String, Option<String>)> {
-    let mut path = String::new();
-    for part in parts {
-        let part = part.trim_matches('/');
-        if !part.is_empty() {
-            path.push('/');
-            path.push_str(part);
-        }
-    }
-    let mut variable = None;
-    ensure!(
-        !path.contains(['*', '?', '#', '\\']) && !path.split('/').any(|s| matches!(s, "." | "..")),
-        "invalid REST path {path}"
-    );
-    if let Some((prefix, tail)) = path.rsplit_once('/')
-        && let Some(key) = tail.strip_prefix('{').and_then(|s| s.strip_suffix('}'))
-    {
-        ensure!(
-            !key.is_empty() && !key.contains([':', '{', '}']),
-            "unsupported REST template {path}"
-        );
-        variable = Some(key.to_owned());
-        path = format!("{prefix}/*");
-    }
-    ensure!(
-        !path.contains(['{', '}']) && valid_pattern(&path),
-        "unsupported REST path {path}"
-    );
-    Ok((path, variable))
-}
+mod template;
+use template::{Pattern, pattern};
 
 fn converter<'a>(
     owner: &str,
@@ -411,7 +383,11 @@ impl Resources {
                 );
                 validate(&attrs)?;
                 let suffix = value(&attrs, PATH)?.unwrap_or_default();
-                let (path, variable) = pattern([&base, &root, &suffix])?;
+                let Pattern {
+                    mapping: path,
+                    tail,
+                    variables,
+                } = pattern([&base, &root, &suffix])?;
                 let (types, result) = crate::wasm::dynamic_class::method_signature(&m.descriptor)
                     .context("invalid REST method descriptor")?;
                 let output = Entity::from_descriptor(result);
@@ -459,7 +435,7 @@ impl Resources {
                     release,
                     opentelemetry: archive.opentelemetry,
                     converters: &mut converters,
-                    variable: variable.as_ref(),
+                    variables: &variables,
                     path: &path,
                     resolve: |owner: &str| {
                         let index =
@@ -505,6 +481,7 @@ impl Resources {
                     validation.types = types.into_iter().map(str::to_owned).collect();
                 }
                 let endpoint = Endpoint {
+                    tail,
                     validation,
                     resource,
                     name: m.name.clone(),
@@ -528,16 +505,22 @@ impl Resources {
                     .entry(verb)
                     .or_default();
                 ensure!(
-                    !candidates
-                        .iter()
-                        .any(|other| other.consumes == endpoint.consumes
-                            && equivalent_offers(&other.media, &endpoint.media)),
+                    !candidates.iter().any(|other| other.tail == endpoint.tail
+                        && other.consumes == endpoint.consumes
+                        && equivalent_offers(&other.media, &endpoint.media)),
                     "ambiguous REST mapping {verb} {path}"
                 );
                 candidates.push(endpoint);
             }
         }
-        for (id, (path, endpoints)) in routes.into_iter().enumerate() {
+        for (id, (path, mut endpoints)) in routes.into_iter().enumerate() {
+            for methods in endpoints.values_mut() {
+                // Prefer literal text to variables. Keep identical templates adjacent
+                // so content negotiation sees only the matching resource methods.
+                methods.sort_by_cached_key(|e| {
+                    (std::cmp::Reverse(e.tail.specificity()), e.tail.clone())
+                });
+            }
             let name = format!("javawc/rest/Resource{id}");
             generated.insert(
                 name.clone(),

@@ -11,7 +11,7 @@ use super::{
     documents::{cast, field, nonnull, throw, virtual_call},
     exceptions::{Builtin, PAYLOAD},
     instant::static_call,
-    link::{Linker, NULL_REF},
+    link::Linker,
     security_domain::Class as Domain,
     standard, streams,
 };
@@ -24,7 +24,7 @@ use anyhow::Result;
 use std::io::{Read, Seek};
 use wasm_encoder::{BlockType, HeapType, Instruction as W, ValType};
 
-const NIL: W<'static> = W::RefNull(NULL_REF);
+use crate::wasm::bytecode::NIL;
 const I: ValType = ValType::I32;
 const R: ValType = PAYLOAD;
 const ARRAYS: Builtin = Builtin::Streams(streams::Class::Arrays);

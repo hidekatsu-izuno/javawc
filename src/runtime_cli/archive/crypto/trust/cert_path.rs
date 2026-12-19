@@ -1,5 +1,6 @@
 //! X.509 certification path encodings over OpenSSL certificate objects.
 
+use crate::runtime_cli::MutexExt;
 mod block;
 mod native;
 
@@ -31,7 +32,7 @@ pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
         |mut caller: Caller<'_, T>, block: Handle, input: GuestArray, count: i32| {
             let bytes = read_bytes(&mut caller, &input, 0, count.max(0))?;
             let block = state::<Block, _>(&caller, &block)?;
-            Ok(block.lock().expect("certificate block").feed(&bytes))
+            Ok(block.lock_unpoisoned().feed(&bytes))
         },
     )?;
     linker.func_wrap(
@@ -72,7 +73,7 @@ pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
          array: GuestArray,
          prototype: Rooted<StructRef>| {
             let block = state::<Block, _>(&caller, &input)?;
-            let bytes = block.lock().expect("certificate block").take();
+            let bytes = block.lock_unpoisoned().take();
             let path = match encoding {
                 PKI_PATH => parse_pki_path(&bytes),
                 PKCS7 => parse_pkcs7(&bytes),

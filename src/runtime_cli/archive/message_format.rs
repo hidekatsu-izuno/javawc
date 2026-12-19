@@ -11,7 +11,7 @@ mod temporal;
 
 use javawc::wasm::archive_runtime::{Import, MODULE, message_format as abi};
 use wasmtime::{
-    ArrayRef, ArrayRefPre, Caller, ExternRef, Linker, Result, Rooted, StructRef, Val,
+    ArrayRef, ArrayRefPre, Caller, ExternRef, Linker, Result, Val,
     error::Context,
 };
 
@@ -25,8 +25,8 @@ use super::{
 use number::{Number, Style, Symbols};
 use pattern::{Format, Part, Program};
 
-type Handle = Rooted<ExternRef>;
-type Object = Rooted<StructRef>;
+use crate::runtime_cli::archive::Handle;
+use crate::runtime_cli::archive::Object;
 
 pub(super) fn formatter_symbols(release: i32, locale: &[String; 4]) -> (char, char, char, usize) {
     number::symbols(release, locale).formatter()
@@ -418,10 +418,7 @@ fn slot_pattern<T>(
 }
 
 fn program<'a, T>(caller: &'a Caller<'_, T>, handle: &'a Handle) -> Result<&'a Program> {
-    handle
-        .data(caller)?
-        .and_then(|data| data.downcast_ref())
-        .context("invalid message format program")
+    crate::runtime_cli::archive::host_ref(caller, &handle, "invalid message format program")
 }
 
 fn date_text<T>(

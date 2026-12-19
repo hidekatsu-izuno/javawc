@@ -1,4 +1,4 @@
-//! Resolved modules and immutable readability sets for the boot configuration.
+//! Resolved modules in the boot configuration and application-defined graphs.
 
 use std::io::{Read, Seek};
 
@@ -19,9 +19,24 @@ const NAME: u32 = 0;
 const CONFIGURATION: u32 = 1;
 const ID: u32 = 2;
 const READS: u32 = 3;
+const REFERENCE: u32 = 4;
 
 pub(in crate::wasm::bytecode) const RESOLVED_FIELDS: &[ValType] =
-    &[PAYLOAD, PAYLOAD, ValType::I32, PAYLOAD];
+    &[PAYLOAD, PAYLOAD, ValType::I32, PAYLOAD, PAYLOAD];
+
+// Boot modules materialize their cached metadata lazily. Child configurations
+// retain the exact reference supplied by the finder, including any overrides.
+fn reference<R: Read + Seek>(class: u32, linker: &mut Linker<R>, code: &mut Vec<W<'static>>) {
+    field(class, REFERENCE, 0, code);
+    code.extend([W::RefIsNull, W::If(BlockType::Result(PAYLOAD))]);
+    field(class, ID, 0, code);
+    code.extend([
+        W::Call(linker.module_metadata(super::module_metadata::Kind::Reference)),
+        W::Else,
+    ]);
+    field(class, REFERENCE, 0, code);
+    code.push(W::End);
+}
 
 #[derive(Clone, Copy)]
 pub(in crate::wasm::bytecode) enum Method {
@@ -46,14 +61,10 @@ impl Method {
             Self::Name => field(class, NAME, 0, code),
             Self::Configuration => field(class, CONFIGURATION, 0, code),
             Self::Reads => return cached(class, READS, code, |code| reads(class, linker, code)),
-            Self::Reference => {
-                field(class, ID, 0, code);
-                code.push(W::Call(
-                    linker.module_metadata(super::module_metadata::Kind::Reference),
-                ));
-            }
+            Self::Reference => reference(class, linker, code),
             Self::Equals => {
-                // Each module ID selects a single cached module reference.
+                // Boot references are unique per ID. Child modules share ID 0
+                // and compare the references within the same configuration.
                 code.extend([
                     W::LocalGet(1),
                     W::RefTestNonNull(wasm_encoder::HeapType::Concrete(class)),
@@ -64,23 +75,35 @@ impl Method {
                     field(class, slot, 1, code);
                     code.push(if slot == ID { W::I32Eq } else { W::RefEq });
                 }
-                code.extend([W::I32And, W::Else, W::I32Const(0), W::End]);
+                code.extend([W::I32And, W::If(BlockType::Result(ValType::I32))]);
+                field(class, REFERENCE, 0, code);
+                field(class, REFERENCE, 1, code);
+                code.extend([
+                    W::Call(factory(
+                        Builtin::Objects,
+                        "equals",
+                        "(Ljava/lang/Object;Ljava/lang/Object;)Z",
+                        linker,
+                    )?),
+                    W::Else,
+                    W::I32Const(0),
+                    W::End,
+                    W::Else,
+                    W::I32Const(0),
+                    W::End,
+                ]);
             }
             Self::Hash => {
                 let hash = factory(
-                    Builtin::System,
-                    "identityHashCode",
+                    Builtin::Objects,
+                    "hashCode",
                     "(Ljava/lang/Object;)I",
                     linker,
                 )?;
                 field(class, CONFIGURATION, 0, code);
                 code.push(W::Call(hash));
-                field(class, ID, 0, code);
-                code.extend([
-                    W::Call(linker.module_metadata(super::module_metadata::Kind::Reference)),
-                    W::Call(hash),
-                    W::I32Xor,
-                ]);
+                reference(class, linker, code);
+                code.extend([W::Call(hash), W::I32Xor]);
             }
             Self::ToString => {
                 let identity = factory(

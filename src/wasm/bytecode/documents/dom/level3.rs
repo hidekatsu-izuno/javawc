@@ -3,7 +3,7 @@ use super::super::virtual_call;
 use super::*;
 use crate::wasm::bytecode::{boxing::Primitive, concat};
 
-type Code = Vec<W<'static>>;
+use crate::wasm::bytecode::Code;
 const DATA: u32 = 4;
 const DATA_OWNER: u32 = 4;
 const CONFIG: u32 = 5;

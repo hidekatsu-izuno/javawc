@@ -40,7 +40,7 @@ const RESOLVE: &str = "(Ljava/util/Map;Ljava/time/temporal/TemporalAccessor;Ljav
 const SUPPORT: &str = "(Ljava/time/temporal/TemporalAccessor;)Z";
 const REFINE: &str = "(Ljava/time/temporal/TemporalAccessor;)Ljava/time/temporal/ValueRange;";
 const EMPTY: BlockType = BlockType::Empty;
-type Code = Vec<W<'static>>;
+use crate::wasm::bytecode::Code;
 
 #[derive(Clone, Copy, PartialEq)]
 enum Kind {

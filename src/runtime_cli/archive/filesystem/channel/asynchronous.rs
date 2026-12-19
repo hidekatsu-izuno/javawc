@@ -1,12 +1,13 @@
 //! Positioned operations executed away from the guest carrier.
 
+use crate::runtime_cli::MutexExt;
 use std::sync::{Arc, Mutex, Weak};
 
 use javawc::wasm::archive_runtime::{
     Import, MODULE,
     filesystem::{asynchronous as abi, channel as errors},
 };
-use wasmtime::{Caller, ExternRef, Linker, Result, error::Context};
+use wasmtime::{Caller, ExternRef, Linker, Result};
 use wasmtime_wasi::{
     filesystem::{Descriptor, File as WasiFile},
     p2::bindings::filesystem::types::HostDescriptor,
@@ -77,7 +78,7 @@ pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
         MODULE,
         Import::NioAsyncFileCancel.name(),
         |caller: Caller<'_, T>, handle: Handle| {
-            let mut job = job(&caller, &handle)?.lock().unwrap();
+            let mut job = job(&caller, &handle)?.lock_unpoisoned();
             if !matches!(*job, Job::Pending) {
                 return Ok(0i32);
             }
@@ -128,7 +129,7 @@ fn poll_transfer<T>(
     start: i32,
 ) -> Result<(i32, i32)> {
     let job = job(&caller, &handle)?.clone();
-    let state = job.lock().unwrap();
+    let state = job.lock_unpoisoned();
     match &*state {
         Job::Pending => Ok((abi::PENDING, 0)),
         Job::Cancelled => Ok((abi::CANCELLED, 0)),
@@ -146,10 +147,7 @@ fn poll_transfer<T>(
 }
 
 fn job<'a, T>(caller: &'a Caller<'_, T>, handle: &Handle) -> Result<&'a SharedJob> {
-    handle
-        .data(caller)?
-        .and_then(|data| data.downcast_ref())
-        .context("invalid asynchronous file operation")
+    crate::runtime_cli::archive::host_ref(caller, &handle, "invalid asynchronous file operation")
 }
 
 fn submit(
@@ -162,7 +160,7 @@ fn submit(
 ) -> Result<SharedJob> {
     let channel = Arc::downgrade(file);
     let opened = {
-        let file = file.lock().unwrap();
+        let file = file.lock_unpoisoned();
         match file.as_ref() {
             None => Err(if inline {
                 abi::ASYNC_CLOSED
@@ -206,7 +204,7 @@ fn submit(
     in_tokio(async move {
         tokio::spawn(async move {
             let result = perform(descriptor, sync, &channel, read, position, length, data).await;
-            let mut job = job.lock().unwrap();
+            let mut job = job.lock_unpoisoned();
             if matches!(*job, Job::Pending) {
                 *job = Job::Done(if open(&channel) {
                     result
@@ -236,7 +234,7 @@ fn submit_lock(channel: &Channel, token: i64) -> SharedJob {
         tokio::spawn(async move {
             let result = loop {
                 let status = channel.upgrade().map_or(errors::CLOSED, |channel| {
-                    let channel = channel.lock().unwrap();
+                    let channel = channel.lock_unpoisoned();
                     let Some(file) = channel.as_ref() else {
                         return errors::CLOSED;
                     };
@@ -258,7 +256,7 @@ fn submit_lock(channel: &Channel, token: i64) -> SharedJob {
                     error => break Err(error),
                 }
             };
-            let mut job = job.lock().unwrap();
+            let mut job = job.lock_unpoisoned();
             if matches!(*job, Job::Pending) {
                 *job = Job::Done(result);
             }
@@ -287,7 +285,7 @@ async fn perform(
 fn open(channel: &ChannelRef) -> bool {
     channel
         .upgrade()
-        .is_some_and(|channel| channel.lock().unwrap().is_some())
+        .is_some_and(|channel| channel.lock_unpoisoned().is_some())
 }
 
 async fn transfer(

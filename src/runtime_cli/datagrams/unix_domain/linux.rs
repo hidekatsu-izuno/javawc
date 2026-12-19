@@ -1,3 +1,4 @@
+use crate::runtime_cli::MutexExt;
 use std::{
     ffi::OsStr,
     io,
@@ -93,7 +94,7 @@ impl Datagrams {
             Ok(socket) => socket,
             Err(error) => return Ok(status(error)),
         };
-        *accepted.unix_name.lock().unwrap() = listener.unix_name.lock().unwrap().clone();
+        *accepted.unix_name.lock_unpoisoned() = listener.unix_name.lock_unpoisoned().clone();
         Ok(self.insert_host_socket(accepted))
     }
 
@@ -105,7 +106,7 @@ impl Datagrams {
         else {
             return abi::FAILED;
         };
-        if !peer && let Some(name) = socket.unix_name.lock().unwrap().as_ref() {
+        if !peer && let Some(name) = socket.unix_name.lock_unpoisoned().as_ref() {
             return address_byte(&name.guest_path, offset);
         }
         let address = if peer {
@@ -147,7 +148,7 @@ impl SocketFile {
         let directory = open_confined(mount, parent, OFlags::DIRECTORY)?;
         let host_path = proc_path(&directory).join(leaf);
         self.socket.bind(&SockAddr::unix(&host_path)?)?;
-        *self.unix_name.lock().unwrap() = Some(Arc::new(BoundName {
+        *self.unix_name.lock_unpoisoned() = Some(Arc::new(BoundName {
             guest_path,
             host_path,
             _directory: directory,

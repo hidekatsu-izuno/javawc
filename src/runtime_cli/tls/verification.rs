@@ -1,5 +1,6 @@
 //! Suspend OpenSSL peer verification until the Java trust manager returns.
 
+use crate::runtime_cli::MutexExt;
 mod server;
 
 pub(in crate::runtime_cli) use server::{Worker, server_gate};
@@ -172,7 +173,7 @@ pub(in crate::runtime_cli) fn waiting(ssl: &SslRef) -> bool {
 impl Gate {
     fn waiting(&self) -> bool {
         matches!(
-            *self.state.lock().expect("certificate verification"),
+            *self.state.lock_unpoisoned(),
             State::Pending(_) | State::Issued
         )
     }
@@ -181,7 +182,7 @@ impl Gate {
 pub(in crate::runtime_cli) fn ready(ssl: &SslRef) -> bool {
     gate(ssl).is_some_and(|gate| {
         matches!(
-            *gate.state.lock().expect("certificate verification"),
+            *gate.state.lock_unpoisoned(),
             State::Decided { resume: true, .. }
         ) || gate
             .server
@@ -218,7 +219,7 @@ pub(in crate::runtime_cli) fn claim(ssl: &SslRef) -> Option<(Task, Request)> {
 }
 
 fn claim_gate(gate: &Arc<Gate>) -> Option<(Task, Request)> {
-    let mut state = gate.state.lock().expect("certificate verification");
+    let mut state = gate.state.lock_unpoisoned();
     if !matches!(*state, State::Pending(_)) {
         return None;
     }
@@ -248,7 +249,7 @@ impl Task {
             self.submit_authorities(None);
             return;
         }
-        let mut state = self.gate.state.lock().expect("certificate verification");
+        let mut state = self.gate.state.lock_unpoisoned();
         if matches!(*state, State::Issued) {
             *state = State::Decided {
                 verdict,
@@ -317,7 +318,7 @@ unsafe fn verify_peer(store: *mut ffi::X509_STORE_CTX) -> c_int {
             REJECTED
         };
     }
-    let mut state = gate.state.lock().expect("certificate verification");
+    let mut state = gate.state.lock_unpoisoned();
     match &mut *state {
         State::Decided { verdict, resume } => {
             *resume = false;

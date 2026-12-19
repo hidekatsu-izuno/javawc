@@ -50,9 +50,24 @@ for line in Path(sys.argv[1]).read_text(encoding='utf-8').splitlines():
 # Offsets point to the string pool, four dictionaries and a style map, then one index
 # per release in the same order as its date-format TSV.
 chunks = [pool] + [b''.join(table) for table in tables] + [b''.join(styles)]
+import zipfile
+
+def read_date_format_tags(version):
+    tsv = data / f'date-format-{version}.tsv'
+    if tsv.exists():
+        return [line.split('\t', 1)[0] for line in tsv.read_text(encoding='utf-8').splitlines()]
+    bit = 1 << versions.index(version)
+    with zipfile.ZipFile(data / 'date-format.zip') as zf:
+        tags = []
+        for line in zf.read('date-format-releases.tsv').decode('utf-8').splitlines():
+            mask, rest = line.split('\t', 1)
+            if int(mask, 16) & bit:
+                tags.append(rest.split('\t', 1)[0])
+        return tags
+
 for version in versions:
-    locales = (data / f'date-format-{version}.tsv').read_text(encoding='utf-8').splitlines()
-    chunks.append(b''.join(indices.pop((version, line.split('\t', 1)[0])) for line in locales))
+    tags = read_date_format_tags(version)
+    chunks.append(b''.join(indices.pop((version, tag)) for tag in tags))
 assert not indices
 # Preserve the four-byte locale record even when one era row has several
 # distinct provider labels for era zero.

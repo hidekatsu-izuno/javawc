@@ -1,5 +1,6 @@
 //! Recurring Java SimpleTimeZone rules. Transition times are milliseconds,
 //! including 24:00, and need not be representable by an IANA offset.
+use crate::runtime_cli::MutexExt;
 use super::*;
 use abi::simple as op;
 use calendar::civil::{CUTOVER, civil, month_length, on_calendar, weekday};
@@ -250,8 +251,7 @@ pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
             }
             let state = state(&caller, &handle)?;
             let result = state
-                .lock()
-                .unwrap()
+                .lock_unpoisoned()
                 .simple
                 .as_mut()
                 .context("expected SimpleTimeZone")?
@@ -267,7 +267,7 @@ pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
         Import::SimpleZoneText.name(),
         |mut caller: Caller<'_, T>, handle: Handle, chars: GuestArray| -> Result<GuestArray> {
             let state = state(&caller, &handle)?;
-            let zone = state.lock().unwrap();
+            let zone = state.lock_unpoisoned();
             let text = zone
                 .simple
                 .as_ref()

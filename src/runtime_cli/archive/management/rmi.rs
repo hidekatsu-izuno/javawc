@@ -1,4 +1,5 @@
 //! Process-local RMI identities. These value operations open no sockets.
+use crate::runtime_cli::MutexExt;
 use crate::runtime_cli::archive::http::{GuestArray, char_array, string};
 use javawc::wasm::archive_runtime::{Import, MODULE};
 use std::{
@@ -22,7 +23,7 @@ fn random() -> Result<i64> {
 
 fn next(kind: i32) -> Result<(i32, i64, i32, i64)> {
     static SEQUENCE: Mutex<Option<Sequence>> = Mutex::new(None);
-    let mut lock = SEQUENCE.lock().expect("RMI identity sequence");
+    let mut lock = SEQUENCE.lock_unpoisoned();
     let seq = match lock.as_mut() {
         Some(seq) => seq,
         None => lock.insert(Sequence {

@@ -22,7 +22,7 @@ const TMP: u32 = 4;
 const ERROR: u32 = 5;
 const SECONDARY: u32 = 6;
 const RESULT: u32 = 7;
-type Code = Vec<W<'static>>;
+use crate::wasm::bytecode::Code;
 
 runtime_methods! {
     [pub(super) fn] class,name,descriptor=>Op;

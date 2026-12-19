@@ -1,11 +1,11 @@
 //! Host imports for archive Java class-file models.
 
 use javawc::wasm::archive_runtime::{Import, MODULE, class_file::ReadModel};
-use wasmtime::{Caller, ExternRef, Linker, Result, Rooted, StorageType, ensure, error::Context};
+use wasmtime::{Caller, ExternRef, Linker, Result, StorageType, ensure, error::Context};
 
 use super::http::{GuestArray, char_array};
 
-type Handle = Rooted<ExternRef>;
+use crate::runtime_cli::archive::Handle;
 
 pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
     super::symbol::link(linker)?;
@@ -76,8 +76,5 @@ pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
 }
 
 fn model<'a, T>(caller: &'a Caller<'_, T>, handle: &Handle) -> Result<&'a ReadModel> {
-    handle
-        .data(caller)?
-        .and_then(|state| state.downcast_ref())
-        .context("invalid classfile model handle")
+    crate::runtime_cli::archive::host_ref(caller, &handle, "invalid classfile model handle")
 }

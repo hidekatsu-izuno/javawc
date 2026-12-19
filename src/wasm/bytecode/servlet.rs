@@ -292,9 +292,19 @@ pub(super) enum Class {
     ElEvaluationListener,
     ElFunctionMapper,
     ElVariableMapper,
+    ElManager,
+    ElProcessor,
+    ElStandardContext,
+    ElFunctions,
+    ElLocalBeans,
     ElFactory,
     ElFactoryImpl,
     ElLiteral,
+    ElValueImpl,
+    ElMethodImpl,
+    ElNode,
+    ElParser,
+    ElEval,
     ElExpression,
     ElMethodExpression,
     ElValueExpression,
@@ -515,9 +525,19 @@ impl Class {
             Self::ElEvaluationListener => "jakarta/el/EvaluationListener",
             Self::ElFunctionMapper => "jakarta/el/FunctionMapper",
             Self::ElVariableMapper => "jakarta/el/VariableMapper",
+            Self::ElManager => "jakarta/el/ELManager",
+            Self::ElProcessor => "jakarta/el/ELProcessor",
+            Self::ElStandardContext => "jakarta/el/StandardELContext",
+            Self::ElFunctions => "javawc/internal/ELFunctions",
+            Self::ElLocalBeans => "javawc/internal/ELLocalBeans",
             Self::ElFactory => "jakarta/el/ExpressionFactory",
             Self::ElFactoryImpl => "javawc/internal/ExpressionFactory",
             Self::ElLiteral => "javawc/internal/LiteralValueExpression",
+            Self::ElValueImpl => "javawc/internal/DynamicValueExpression",
+            Self::ElMethodImpl => "javawc/internal/DynamicMethodExpression",
+            Self::ElNode => "javawc/internal/ElNode",
+            Self::ElParser => "javawc/internal/ElParser",
+            Self::ElEval => "javawc/internal/ElEval",
             Self::ElExpression => "jakarta/el/Expression",
             Self::ElMethodExpression => "jakarta/el/MethodExpression",
             Self::ElValueExpression => "jakarta/el/ValueExpression",
@@ -737,9 +757,19 @@ impl Class {
         Self::ElEvaluationListener,
         Self::ElFunctionMapper,
         Self::ElVariableMapper,
+        Self::ElManager,
+        Self::ElProcessor,
+        Self::ElStandardContext,
+        Self::ElFunctions,
+        Self::ElLocalBeans,
         Self::ElFactory,
         Self::ElFactoryImpl,
         Self::ElLiteral,
+        Self::ElValueImpl,
+        Self::ElMethodImpl,
+        Self::ElNode,
+        Self::ElParser,
+        Self::ElEval,
         Self::ElExpression,
         Self::ElMethodExpression,
         Self::ElValueExpression,
@@ -769,10 +799,11 @@ impl Class {
             Self::JspBase => Builtin::Servlet(Self::Http),
             Self::PageContext => Builtin::Servlet(Self::JspContext),
             Self::TagContext => Builtin::Servlet(Self::PageContext),
-            Self::PageEl => Builtin::Servlet(Self::ElContext),
+            Self::PageEl | Self::ElStandardContext => Builtin::Servlet(Self::ElContext),
+            Self::ElLocalBeans => Builtin::Servlet(Self::ElBeanNameResolver),
             Self::PageResolver | Self::JspImplicitResolver | Self::JspImportResolver | Self::JspScopedResolver | Self::JspNotFoundResolver => Builtin::Servlet(Self::ElResolver),
             Self::PageVariables => Builtin::Servlet(Self::ElVariableMapper),
-            Self::PageFunctions => Builtin::Servlet(Self::ElFunctionMapper),
+            Self::PageFunctions | Self::ElFunctions => Builtin::Servlet(Self::ElFunctionMapper),
             Self::TextFragment | Self::CompiledFragment => Builtin::Servlet(Self::JspFragment),
             Self::JstlPermitted | Self::JstlScriptFree => Builtin::Servlet(Self::TagLibraryValidator),
             Self::JstlLoopSupport | Self::JstlConditional | Self::BodyTagSupport => Builtin::Servlet(Self::TagSupport),
@@ -788,7 +819,8 @@ impl Class {
             Self::HttpRequestWrapper => Builtin::Servlet(Self::RequestWrapper),
             Self::HttpResponseWrapper => Builtin::Servlet(Self::ResponseWrapper),
             Self::ElFactoryImpl => Builtin::Servlet(Self::ElFactory),
-            Self::IndexedValueExpression | Self::IteratedValueExpression | Self::ElLiteral => Builtin::Servlet(Self::ElValueExpression),
+            Self::IndexedValueExpression | Self::IteratedValueExpression | Self::ElLiteral | Self::ElValueImpl => Builtin::Servlet(Self::ElValueExpression),
+            Self::ElMethodImpl => Builtin::Servlet(Self::ElMethodExpression),
             Self::ElMethodExpression | Self::ElValueExpression => Builtin::Servlet(Self::ElExpression),
             Self::ElTypeConverter | Self::ElArrayResolver | Self::ElListResolver | Self::ElMapResolver | Self::ElBundleResolver | Self::ElBeanNameELResolver | Self::ElBeanResolver | Self::ElStaticFieldResolver | Self::ElRecordResolver | Self::ElOptionalResolver | Self::ElCompositeResolver => Builtin::Servlet(Self::ElResolver),
             Self::ElException => Builtin::RuntimeException,
@@ -995,8 +1027,15 @@ impl Class {
             | Self::PageBody
             | Self::PageFactory
             | Self::PageEngineInfo
+            | Self::ElFunctions
+            | Self::ElLocalBeans
             | Self::ElFactoryImpl
             | Self::ElLiteral
+            | Self::ElValueImpl
+            | Self::ElMethodImpl
+            | Self::ElNode
+            | Self::ElParser
+            | Self::ElEval
             | Self::PageApplication
             | Self::TagContext
             | Self::PageEl
@@ -1127,6 +1166,11 @@ impl Class {
             Self::TagSupport => &[PAYLOAD; 4],
             Self::PageApplication => &[PAYLOAD, PAYLOAD, ValType::I32, PAYLOAD],
             Self::ElLiteral => &[PAYLOAD; 3],
+            Self::ElProcessor => &[PAYLOAD; 2],
+            Self::ElValueImpl => &[PAYLOAD, PAYLOAD, PAYLOAD, ValType::I32],
+            Self::ElMethodImpl => &[PAYLOAD, PAYLOAD, PAYLOAD, PAYLOAD, ValType::I32, ValType::I32],
+            Self::ElNode => &[ValType::I32, PAYLOAD, PAYLOAD, PAYLOAD, PAYLOAD],
+            Self::ElParser => &[PAYLOAD, ValType::I32, ValType::I32, PAYLOAD, PAYLOAD, ValType::I32, ValType::I32],
             Self::TagContext => &[PAYLOAD, PAYLOAD, PAYLOAD, ValType::I32],
             Self::PageEl => &[PAYLOAD; 4],
             Self::PageResolver => &[PAYLOAD; 10],
@@ -1147,6 +1191,8 @@ impl Class {
             Self::SqlResultImpl => &[PAYLOAD, PAYLOAD, PAYLOAD, ValType::I32, ValType::I32],
             Self::ElContext => &[ValType::I32, PAYLOAD, PAYLOAD, PAYLOAD, PAYLOAD, PAYLOAD],
             Self::ElImportHandler => &[PAYLOAD; 3],
+            Self::ElStandardContext => &[PAYLOAD; 6],
+            Self::ElManager | Self::ElFunctions | Self::ElLocalBeans => &[PAYLOAD],
             Self::ElArrayResolver | Self::ElListResolver | Self::ElMapResolver | Self::ElBeanResolver => &[ValType::I32],
             Self::ElCompositeResolver => &[PAYLOAD],
             Self::ElClass | Self::ElBeanNameELResolver => &[PAYLOAD],
@@ -1291,6 +1337,7 @@ enum Op {
     ConfigName,
     StoreFields { start: u32, count: u32 },
     El(el::Operation),
+    ElStandard(Class),
     ElResolverMethod(el::Resolver),
     ElMetadata { reference: bool, hash: bool },
     LocalizationInit { explicit_locale: bool },
@@ -2209,7 +2256,8 @@ impl Method {
             || class == TagAttributeInfo && name == "getIdAttribute"
             || class == JspFactory && matches!(name, "getDefaultFactory" | "setDefaultFactory")
             || class == ElFactory && name == "newInstance"
-            || matches!(class, ElIndex | DispatcherType | MappingMatch | SessionTrackingMode)
+            || class == ElManager && name == "getExpressionFactory"
+            || matches!(class, ElIndex | ElEval | DispatcherType | MappingMatch | SessionTrackingMode)
             || matches!(operation, Op::EscapeXml | Op::FormatMessage | Op::FormatLocale(_) | Op::SqlControl(_) | Op::DataSource(sql_source::Method::Resolve | sql_source::Method::Create | sql_source::Method::Isolation) | Op::ReadRows | Op::ResultSupport(_) | Op::RestResponseMedia | Op::RestResourceIndex | Op::Text(abi::SERVLET_PARAMETER | abi::REST_COOKIE | abi::REST_FORM, true))
         {
             PUBLIC | STATIC

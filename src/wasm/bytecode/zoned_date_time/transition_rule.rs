@@ -4,7 +4,7 @@ use super::*;
 use crate::wasm::bytecode::boxing::Primitive;
 use W::*;
 use instant::static_call;
-type Code = Vec<W<'static>>;
+use crate::wasm::bytecode::Code;
 const E: BlockType = BlockType::Empty;
 const R: BlockType = BlockType::Result(PAYLOAD);
 const I: BlockType = BlockType::Result(ValType::I32);

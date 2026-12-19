@@ -2,14 +2,14 @@
 use super::*;
 use crate::java::{
     classfile::FINAL,
-    compiler::emit::rest::{Construction, Injection},
+    compiler::emit::rest::{Capture, Construction, Injection},
 };
 
 pub(super) struct Parameters<'a, F> {
     pub release: u16,
     pub opentelemetry: bool,
     pub converters: &'a mut BTreeMap<String, Converter>,
-    pub variable: Option<&'a String>,
+    pub variables: &'a BTreeMap<String, Capture>,
     pub path: &'a str,
     pub resolve: F,
 }
@@ -119,11 +119,12 @@ impl<F: FnMut(&str) -> Result<ClassFile>> Parameters<'_, F> {
             Some(found)
         };
         let input = if let Some(key) = value(param, "Ljakarta/ws/rs/PathParam;")? {
-            ensure!(
-                Some(&key) == self.variable,
-                "unbound path parameter {key} on {path}"
-            );
-            Input::Path
+            Input::Path(
+                *self
+                    .variables
+                    .get(&key)
+                    .with_context(|| format!("unbound path parameter {key} on {path}"))?,
+            )
         } else if let Some(key) = value(param, "Ljakarta/ws/rs/QueryParam;")? {
             Input::Query(key)
         } else if let Some(key) = value(param, "Ljakarta/ws/rs/CookieParam;")? {

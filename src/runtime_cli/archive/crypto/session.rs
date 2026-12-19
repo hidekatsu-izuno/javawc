@@ -1,5 +1,6 @@
 //! Java session views over the TLS connection's native metadata.
 
+use crate::runtime_cli::MutexExt;
 use crate::runtime_cli::archive::object::{Payload as _, PayloadAllocator, PayloadType as _};
 
 pub(super) mod sni;
@@ -74,10 +75,7 @@ impl Bindings {
 }
 
 pub(super) fn data<'a, S: 'static, T>(caller: &'a Caller<'_, T>, handle: &Handle) -> Result<&'a S> {
-    handle
-        .data(caller)?
-        .and_then(|data| data.downcast_ref::<S>())
-        .context("invalid TLS session reference")
+    crate::runtime_cli::archive::host_ref::<S, _>(caller, &handle, "invalid TLS session reference")
 }
 
 fn session<'a, T>(
@@ -377,7 +375,7 @@ pub(super) fn link<T: 'static>(linker: &mut Linker<T>, runtime: RuntimeAccessor<
         Import::TlsContextFor.name(),
         |mut caller: Caller<'_, T>, context: Handle, server: i32| {
             let tls = state::<Tls, _>(&caller, &context)?;
-            let context = Arc::clone(tls.lock().expect("TLS context").sessions.get(server != 0));
+            let context = Arc::clone(tls.lock_unpoisoned().sessions.get(server != 0));
             ExternRef::new(&mut caller, context)
         },
     )?;

@@ -1,5 +1,6 @@
 //! Compile explicitly supplied grammars. The guest resolves each request
 //! outside the host call so application code may throw or re-enter JAXP.
+use crate::runtime_cli::MutexExt;
 use super::*;
 use std::collections::{HashMap, HashSet};
 
@@ -41,11 +42,11 @@ impl Pool {
         {
             return Some(schema.clone());
         }
-        let last = self.last.lock().expect("last schema").clone()?;
+        let last = self.last.lock_unpoisoned().clone()?;
         if last.0 != ns {
             return None;
         }
-        match self.definitions.lock().expect("schema pool").get(&last)? {
+        match self.definitions.lock_unpoisoned().get(&last)? {
             Definition::Closed(schema) => Some(schema.clone()),
             Definition::Open(..) => None,
         }
@@ -393,7 +394,7 @@ pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
                     Pool {
                         initial: pool.initial.clone(),
                         definitions: pool.definitions.clone(),
-                        last: Mutex::new(pool.last.lock().expect("last schema").clone()),
+                        last: Mutex::new(pool.last.lock_unpoisoned().clone()),
                     }
                 } else {
                     Pool {
@@ -444,7 +445,7 @@ pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
                 let base = id.map(|a| string(&mut caller, &a)).transpose()?;
                 let handle = source.as_ref().context("missing validation input")?;
                 let snapshot;
-                let xml = match handle.data(&caller)?.and_then(|v| v.downcast_ref::<Node>()) {
+                let xml = match crate::runtime_cli::archive::host_ref_opt::<Node, _>(&caller, &handle)? {
                     Some(Node::Xml(xml)) => xml,
                     Some(_) => return Ok((None, 0)),
                     None => {
@@ -482,7 +483,7 @@ pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
                 let cached = pool.get(req.namespace.as_deref().unwrap_or_default());
                 let pending = cached.is_none();
                 if pending {
-                    *pool.last.lock().expect("last schema") = None;
+                    *pool.last.lock_unpoisoned() = None;
                 }
                 let root_key = Some((
                     req.namespace.clone().unwrap_or_default(),
@@ -518,8 +519,7 @@ pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
             let mut batch = if let Some(state) = state {
                 std::mem::take(
                     &mut *data::<Mutex<Compilation>, _>(&caller, &state)?
-                        .lock()
-                        .expect("schema compilation"),
+                        .lock_unpoisoned(),
                 )
             } else {
                 Compilation::default()
@@ -608,17 +608,15 @@ pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
                 {
                     if let Some(root) = batch.open_root {
                         pool.definitions
-                            .lock()
-                            .expect("schema pool")
+                            .lock_unpoisoned()
                             .entry(key)
                             .or_insert(root);
                     } else if !batch.instance.is_some_and(|i| i.wildcard) {
                         pool.definitions
-                            .lock()
-                            .expect("schema pool")
+                            .lock_unpoisoned()
                             .entry(key.clone())
                             .or_insert_with(|| Definition::Closed(schema.clone()));
-                        *pool.last.lock().expect("last schema") = Some(key);
+                        *pool.last.lock_unpoisoned() = Some(key);
                     }
                 }
                 return Ok((Some(ExternRef::new(&mut caller, schema)?), 0));
@@ -648,8 +646,7 @@ pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
                         .zip(batch.root_key.as_ref())
                         .and_then(|(pool, key)| {
                             pool.definitions
-                                .lock()
-                                .expect("schema pool")
+                                .lock_unpoisoned()
                                 .get(key)
                                 .cloned()
                         })
@@ -661,7 +658,7 @@ pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
                         batch.cached = Some(schema);
                         batch.requests.clear();
                         if let Some(pool) = &batch.pool {
-                            *pool.last.lock().expect("last schema") = batch.root_key.clone();
+                            *pool.last.lock_unpoisoned() = batch.root_key.clone();
                         }
                         Some(())
                     }
@@ -690,8 +687,7 @@ pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
         |mut caller: Caller<'_, T>, state: Handle, field: i32, template: GuestArray| {
             let text = {
                 let batch = data::<Mutex<Compilation>, _>(&caller, &state)?
-                    .lock()
-                    .expect("schema compilation");
+                    .lock_unpoisoned();
                 let req = batch.requests.last().context("missing schema request")?;
                 match field {
                     0 => req.namespace.clone(),

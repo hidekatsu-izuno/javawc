@@ -1,3 +1,4 @@
+use crate::runtime_cli::MutexExt;
 use javawc::java::properties::{Entry, Lines};
 use std::sync::Mutex;
 
@@ -161,12 +162,8 @@ pub(super) fn link<T: 'static>(
                     }
                 })
                 .collect::<Vec<_>>();
-            let (entries, malformed) = state
-                .data(&caller)?
-                .and_then(|value| value.downcast_ref::<Mutex<Lines>>())
-                .context("invalid properties loading state")?
-                .lock()
-                .expect("properties tokenizer")
+            let (entries, malformed) = crate::runtime_cli::archive::host_ref::<Mutex<Lines>, _>(&caller, &state, "invalid properties loading state")?
+                .lock_unpoisoned()
                 .feed(&text, count == 0);
             let array = as_guest(&mut caller, &chars, &string, result, entries)?;
             Ok((state, array, i32::from(malformed)))

@@ -1,5 +1,6 @@
 //! Platform OpenSSL state owned by guest Java cryptography objects.
 
+use crate::runtime_cli::MutexExt;
 use crate::runtime_cli::archive::object::Payload as _;
 
 mod alpn;
@@ -38,7 +39,7 @@ use crate::runtime_cli::{
     tls,
 };
 
-type Handle = Rooted<ExternRef>;
+use crate::runtime_cli::archive::Handle;
 
 pub(super) fn strings<T>(
     caller: &mut Caller<'_, T>,
@@ -239,9 +240,7 @@ fn status(result: std::result::Result<(), ErrorStack>) -> i32 {
 }
 
 fn state<S: Send + 'static, T>(caller: &Caller<'_, T>, handle: &Handle) -> Result<Arc<Mutex<S>>> {
-    handle
-        .data(caller)?
-        .and_then(|data| data.downcast_ref::<Arc<Mutex<S>>>())
+    crate::runtime_cli::archive::host_ref_opt::<Arc<Mutex<S>>, _>(caller, &handle)?
         .cloned()
         .context("invalid OpenSSL reference")
 }
@@ -251,7 +250,7 @@ pub(super) fn ssl_context<T>(
     handle: &Handle,
 ) -> Result<Option<(Arc<SslContext>, i32)>> {
     let state = state::<Tls, _>(caller, handle)?;
-    let tls = state.lock().expect("TLS context state");
+    let tls = state.lock_unpoisoned();
     Ok(tls
         .context
         .clone()
@@ -260,7 +259,7 @@ pub(super) fn ssl_context<T>(
 
 fn ssl_settings<T>(caller: &Caller<'_, T>, handle: &Handle) -> Result<Option<settings::Settings>> {
     let state = state::<Tls, _>(caller, handle)?;
-    let tls = state.lock().expect("TLS context state");
+    let tls = state.lock_unpoisoned();
     Ok(tls.context.as_deref().cloned().map(|context| {
         let mut settings = settings::Settings::new(context, tls.protocol.protocols());
         settings.prefer_local_cipher_order = tls.prefer_local_cipher_order;
@@ -326,7 +325,7 @@ fn initialize_tls<T>(
     keys: Keys,
 ) -> Result<i32> {
     let state = state::<Tls, _>(caller, &handle)?;
-    let mut ssl = state.lock().expect("TLS context state");
+    let mut ssl = state.lock_unpoisoned();
     if matches!(ssl.protocol, Protocol::Default) {
         return Ok(jca::FAILED);
     }
@@ -409,7 +408,7 @@ pub(super) fn link<T: 'static>(
             let state = state::<Digest, _>(&caller, &handle)?;
             let length = key.len(&caller)? as i32;
             with_bytes(&mut caller, &key, 0, length, |bytes| {
-                state.lock().expect("digest state").init(bytes)
+                state.lock_unpoisoned().init(bytes)
             })
         },
     )?;
@@ -422,7 +421,7 @@ pub(super) fn link<T: 'static>(
          offset: i32,
          length: i32| {
             let state = state::<Digest, _>(&caller, &handle)?;
-            let mut digest = state.lock().expect("digest state");
+            let mut digest = state.lock_unpoisoned();
             let Some(array) = array else {
                 return Ok(digest.update(&[offset as u8]));
             };
@@ -436,7 +435,7 @@ pub(super) fn link<T: 'static>(
         Import::DigestFinish.name(),
         |mut caller: Caller<'_, T>, handle: Handle, template: GuestArray| {
             let state = state::<Digest, _>(&caller, &handle)?;
-            let (status, output) = state.lock().expect("digest state").finish();
+            let (status, output) = state.lock_unpoisoned().finish();
             let output = output
                 .map(|bytes| bytes_array(&mut caller, &template, &bytes))
                 .transpose()?;
@@ -448,7 +447,7 @@ pub(super) fn link<T: 'static>(
         Import::DigestReset.name(),
         |caller: Caller<'_, T>, handle: Handle| {
             let state = state::<Digest, _>(&caller, &handle)?;
-            let status = state.lock().expect("digest state").reset();
+            let status = state.lock_unpoisoned().reset();
             Ok(status)
         },
     )?;
@@ -491,7 +490,7 @@ pub(super) fn link<T: 'static>(
         Import::TlsProtocols.name(),
         |caller: Caller<'_, T>, handle: Handle| {
             let state = state::<Tls, _>(&caller, &handle)?;
-            let tls = state.lock().expect("TLS context state");
+            let tls = state.lock_unpoisoned();
             Ok(tls.context.as_ref().map_or(0, |_| tls.protocol.protocols()))
         },
     )?;

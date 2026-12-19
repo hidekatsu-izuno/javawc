@@ -197,6 +197,58 @@ public class Books extends BookBase implements BookRoutes, BookBase.Generic<Stri
         return query + ":" + ++calls;
     }
 
+    @Path("collections/{collection}")
+    @Produces("text/plain")
+    public static class CollectionItems {
+        @PathParam("collection") public String collection;
+
+        @GET @Path("items/{item}")
+        public String item(@PathParam("item") int item) {
+            return collection + ":" + item;
+        }
+
+        @GET @Path("items/{item}") @Produces("application/json")
+        public String itemJson(@PathParam("item") int item) {
+            return "[" + item + "]";
+        }
+
+        @GET @Path("items/latest")
+        public String latest() { return "latest:" + collection; }
+
+        @GET @Path("authors/{author}/books/{book}")
+        public String author(@PathParam("book") String book, @PathParam("author") String author) {
+            return collection + ":" + author + ":" + book;
+        }
+
+        @GET @Path("{section}")
+        public String section(@PathParam("section") String section) {
+            return collection + "/" + section;
+        }
+    }
+
+    @GET @Path("codes/{id:[0-9]{2,4}}")
+    public String numeric(@PathParam("id") int id) { return "number:" + id; }
+
+    @GET @Path("number/{id: [0-9]{2,4}}")
+    public String number(@PathParam("id") int id) { return numeric(id); }
+
+    @GET @Path("codes/{code}")
+    public String other(@PathParam("code") String code) { return "other:" + code; }
+
+    @GET @Path("codes/{region:(eu|us)}/{year:\\d{4}}-{month:\\d{2}}.txt")
+    public String report(@PathParam("month") String month, @PathParam("region") String region,
+                         @PathParam("year") int year) {
+        return region + ":" + year + ":" + month;
+    }
+
+    @GET @Path("files/{name:.+}/info")
+    public String file(@PathParam("name") String name) { return "file:" + name; }
+
+    @GET @Path("edition/v{version}/part-{part}")
+    public String part(@PathParam("part") int part, @PathParam("version") String version) {
+        return version + ":" + part;
+    }
+
     @GET @Path("/{id}")
     public String read(@PathParam("id") String id,
                        @HeaderParam("X-Reader") @DefaultValue("guest") String user,

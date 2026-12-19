@@ -50,7 +50,7 @@ impl Store {
     }
 
     fn blocks(&self, key: i64, start: usize, len: usize) -> Result<Option<Blocks>> {
-        let records = self.records.lock().unwrap();
+        let records = super::lock_unpoisoned(&self.records);
         let entries = records.tables.get(&key).context("unknown resource table")?;
         let end = start.checked_add(len).context("resource range overflow")?;
         ensure!(
@@ -92,7 +92,7 @@ impl Blocks {
         if self.start == self.end {
             return Ok(None);
         }
-        let mut records = self.records.lock().unwrap();
+        let mut records = super::lock_unpoisoned(&self.records);
         let (limit, id) = records.tables[&self.key][self.index];
         let record = &mut records.blocks[id];
         let bytes = if record.kind == RAW {

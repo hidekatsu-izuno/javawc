@@ -1,5 +1,6 @@
 //! Track the wire position used for HTTP/1 chunk diagnostics.
 
+use crate::runtime_cli::MutexExt;
 use std::sync::{Arc, Mutex};
 
 const HEAD_LIMIT: usize = 512 * 1024;
@@ -51,7 +52,7 @@ struct Size {
 impl Recording {
     /// Returns true when the remaining reads cannot change the diagnostic.
     pub(super) fn record(&self, mut input: &[u8]) -> bool {
-        let mut phase = self.0.lock().expect("HTTP/1 chunk observation");
+        let mut phase = self.0.lock_unpoisoned();
         while !input.is_empty() {
             match &mut *phase {
                 Phase::Head(head) => {
@@ -94,7 +95,7 @@ impl Recording {
     }
 
     pub(in crate::runtime_cli) fn eof(&self, release: i32) -> Option<Diagnostic> {
-        let phase = self.0.lock().expect("HTTP/1 chunk observation");
+        let phase = self.0.lock_unpoisoned();
         match *phase {
             Phase::Size(_) | Phase::EndCr | Phase::EndLf => Some(Diagnostic::LengthEof),
             Phase::Data(_) | Phase::DataCr | Phase::DataLf => Some(Diagnostic::DataEof),
@@ -104,7 +105,7 @@ impl Recording {
     }
 
     pub(in crate::runtime_cli) fn malformed(&self, release: i32) -> Option<Diagnostic> {
-        let phase = self.0.lock().expect("HTTP/1 chunk observation");
+        let phase = self.0.lock_unpoisoned();
         match *phase {
             Phase::Failed(
                 diagnostic @ (Diagnostic::InvalidSize(_) | Diagnostic::InvalidHeader),
@@ -122,7 +123,7 @@ impl Recording {
     pub(in crate::runtime_cli) fn trailers_rejected(&self, release: i32) -> bool {
         release <= 17
             && matches!(
-                *self.0.lock().expect("HTTP/1 chunk observation"),
+                *self.0.lock_unpoisoned(),
                 Phase::TrailerPrefix | Phase::Trailers
             )
     }

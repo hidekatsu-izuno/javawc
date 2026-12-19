@@ -91,8 +91,28 @@ pub fn compile_binary_browser<R: Read + Seek>(
         "java/awt/Panel$AccessibleAWTPanel",
         "java/awt/Container$AccessibleAWTContainer",
         "java/awt/Component$AccessibleAWTComponent",
+        "java/awt/Button$AccessibleAWTButton",
+        "java/awt/Checkbox$AccessibleAWTCheckbox",
+        "java/awt/Choice$AccessibleAWTChoice",
+        "java/awt/Scrollbar$AccessibleAWTScrollBar",
+        "java/awt/ScrollPane$AccessibleAWTScrollPane",
+        "java/awt/Window$AccessibleAWTWindow",
+        "java/awt/Frame$AccessibleAWTFrame",
+        "java/awt/Dialog$AccessibleAWTDialog",
+        "java/awt/Label$AccessibleAWTLabel",
+        "java/awt/Canvas$AccessibleAWTCanvas",
+        "java/awt/MenuComponent$AccessibleAWTMenuComponent",
+        "java/awt/MenuBar$AccessibleAWTMenuBar",
+        "java/awt/MenuItem$AccessibleAWTMenuItem",
+        "java/awt/Menu$AccessibleAWTMenu",
+        "java/awt/PopupMenu$AccessibleAWTPopupMenu",
+        "java/awt/CheckboxMenuItem$AccessibleAWTCheckboxMenuItem",
+        "java/awt/List$AccessibleAWTList",
+        "java/awt/List$AccessibleAWTList$AccessibleAWTListChild",
         "java/awt/EventQueue",
         "java/awt/Dimension",
+        "java/awt/Cursor",
+        "java/awt/FontMetrics",
         "java/awt/geom/Dimension2D",
         "java/awt/Component",
         "java/awt/ComponentOrientation",
@@ -117,6 +137,9 @@ pub fn compile_binary_browser<R: Read + Seek>(
         "java/awt/Label",
         "java/awt/TextField",
         "java/awt/TextComponent",
+        "java/awt/TextComponent$AccessibleAWTTextComponent",
+        "java/awt/TextField$AccessibleAWTTextField",
+        "java/awt/TextArea$AccessibleAWTTextArea",
         "java/awt/Checkbox",
         "java/awt/CheckboxGroup",
         "java/awt/ItemSelectable",
@@ -149,6 +172,8 @@ pub fn compile_binary_browser<R: Read + Seek>(
         "java/awt/event/InputEvent",
         "java/awt/event/KeyEvent",
         "java/awt/event/MouseEvent",
+        "java/awt/event/MouseWheelEvent",
+        "java/awt/event/MouseWheelListener",
         "java/awt/event/FocusEvent",
         "java/awt/event/MouseListener",
         "java/awt/event/MouseAdapter",
@@ -178,11 +203,19 @@ pub fn compile_binary_browser<R: Read + Seek>(
     let source = VIEW.replace("/* launch */", launch) + declaration;
     let text = source.encode_utf16().collect::<Vec<_>>();
     let release = JavaVersion::Java8;
+    // Accessibility interfaces reference these types in the platform interface.
+    // Supply type declarations for attribution only. The aliases above bind
+    // the AWT signatures to guest classes. Plain text has no attributes.
+    let cursor: Vec<_> = "package java.awt; public class Cursor {}".encode_utf16().collect();
+    let metrics: Vec<_> = "package java.awt; public class FontMetrics {}".encode_utf16().collect();
+    let attributes: Vec<_> = "package javax.swing.text; public interface AttributeSet {}".encode_utf16().collect();
     let classes = emit::compile(
-        &[SourceFile {
-            file_name: "View.java",
-            text: &text,
-        }],
+        &[
+            SourceFile { file_name: "View.java", text: &text },
+            SourceFile { file_name: "Cursor.java", text: &cursor },
+            SourceFile { file_name: "FontMetrics.java", text: &metrics },
+            SourceFile { file_name: "AttributeSet.java", text: &attributes },
+        ],
         release,
         &ClassPath::with_platform(release),
     )
@@ -191,7 +224,7 @@ pub fn compile_binary_browser<R: Read + Seek>(
         "javawc-browser.jar",
         classes
             .into_iter()
-            .filter(|c| c.internal_name != "javawc/browser/Target")
+            .filter(|c| c.internal_name.starts_with("javawc/browser/View"))
             .map(|c| (c.internal_name, c.bytes))
             .collect(),
     )?;

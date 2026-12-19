@@ -1,5 +1,6 @@
 //! CookieHandler and ProxySelector calls dispatched on the owning Wasmtime store.
 
+use crate::runtime_cli::MutexExt;
 #[path = "cookies_legacy.rs"]
 mod legacy;
 
@@ -36,11 +37,11 @@ use crate::runtime_cli::archive::{
 use crate::runtime_cli::http_tls::ResponseHead;
 
 type Access<T> = fn(&mut T) -> &mut Runtime;
-type Reference = Option<Rooted<EqRef>>;
+use crate::runtime_cli::archive::GuestRef as Reference;
 type Callback = TypedFunc<(Reference, Reference, Reference, i32), Reference>;
 type ProxyCallback = TypedFunc<(Reference, Reference), Reference>;
 type ProxyCredentials = TypedFunc<(Reference, Reference, Reference, Reference, i32), Reference>;
-type Object = Rooted<StructRef>;
+use crate::runtime_cli::archive::Object;
 type Selection = std::result::Result<Option<Endpoint>, ()>;
 
 #[derive(Default)]
@@ -142,11 +143,11 @@ impl Cookies {
 
 impl Queue {
     pub(in crate::runtime_cli::archive) fn pending(&self) -> bool {
-        !self.actions.lock().expect("HTTP cookies").is_empty()
+        !self.actions.lock_unpoisoned().is_empty()
     }
 
     fn push(&self, action: Action) {
-        self.actions.lock().expect("HTTP cookies").push_back(action);
+        self.actions.lock_unpoisoned().push_back(action);
         self.ready.notify_waiters();
     }
 }
@@ -551,9 +552,9 @@ pub(in crate::runtime_cli::archive) fn pump<T: 'static>(
     let Some(queue) = runtime(store.data_mut()).cookies.queue() else {
         return Ok(false);
     };
-    let count = queue.actions.lock().expect("HTTP cookies").len();
+    let count = queue.actions.lock_unpoisoned().len();
     for _ in 0..count {
-        let action = queue.actions.lock().expect("HTTP cookies").pop_front();
+        let action = queue.actions.lock_unpoisoned().pop_front();
         match action {
             Some(Action::Call {
                 id,

@@ -442,7 +442,7 @@ fn lookup_all<R: Read + Seek>(
     Ok(vec![PAYLOAD; 2])
 }
 
-pub(super) fn singleton<R: Read + Seek>(linker: &mut Linker<R>, code: &mut Vec<W<'static>>) {
+pub(in crate::wasm::bytecode) fn singleton<R: Read + Seek>(linker: &mut Linker<R>, code: &mut Vec<W<'static>>) {
     let bean = linker.object_constant(FACTORY, "platformLogging").index;
     code.extend([
         W::GlobalGet(bean),

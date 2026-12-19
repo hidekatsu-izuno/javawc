@@ -1,5 +1,6 @@
 //! Range boundaries count UTF-16 units in character data and child nodes
 //! elsewhere. A boundary after the last child is outside the entire subtree.
+use crate::runtime_cli::MutexExt;
 use super::*;
 
 impl Tree {
@@ -136,7 +137,7 @@ pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
             if !Arc::ptr_eq(&a.tree, &b.tree) {
                 return Ok(-2);
             }
-            let tree = a.tree.lock().expect("DOM tree");
+            let tree = a.tree.lock_unpoisoned();
             Ok(tree.compare_points((a.id, from as usize), (b.id, to as usize)))
         },
     )?;
@@ -198,8 +199,7 @@ pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
             let b = xml(&caller, &end)?.location();
             let result = if Arc::ptr_eq(&a.tree, &b.tree) {
                 a.tree
-                    .lock()
-                    .expect("DOM tree")
+                    .lock_unpoisoned()
                     .range_text((a.id, from as usize), (b.id, to as usize))
             } else {
                 Vec::new()
@@ -249,7 +249,7 @@ fn perform_edit<T>(
             edits: Vec::new(),
         });
     }
-    let mut tree = a.tree.lock().expect("DOM tree");
+    let mut tree = a.tree.lock_unpoisoned();
     Ok(
         match tree.edit_range(
             (a.id, from as usize),

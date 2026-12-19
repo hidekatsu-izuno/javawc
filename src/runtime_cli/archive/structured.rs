@@ -1,5 +1,6 @@
 //! Native JSON-P and JAXP document storage for compiled applications.
 
+use crate::runtime_cli::MutexExt;
 mod dom;
 mod dtd_values;
 mod json;
@@ -36,7 +37,7 @@ use self::{dom::Xml, json::Json};
 use super::http::{GuestArray, char_array, string, units};
 use crate::runtime_cli::http_io::bytes_array;
 
-type Handle = Rooted<ExternRef>;
+use crate::runtime_cli::archive::Handle;
 type Input = Arc<Mutex<InputData>>;
 
 enum InputData {
@@ -72,8 +73,7 @@ impl InputData {
 
 pub(super) fn take_bytes<T>(caller: &Caller<'_, T>, handle: &Handle) -> Result<Vec<u8>> {
     let mut input = data::<Input, _>(caller, handle)?
-        .lock()
-        .expect("document buffer");
+        .lock_unpoisoned();
     match &mut *input {
         InputData::Bytes(bytes) => Ok(std::mem::take(bytes)),
         InputData::Chars(_) => wasmtime::bail!("binary stream buffer required"),
@@ -82,8 +82,7 @@ pub(super) fn take_bytes<T>(caller: &Caller<'_, T>, handle: &Handle) -> Result<V
 
 pub(super) fn take_chars<T>(caller: &Caller<'_, T>, handle: &Handle) -> Result<Vec<u16>> {
     let mut input = data::<Input, _>(caller, handle)?
-        .lock()
-        .expect("document buffer");
+        .lock_unpoisoned();
     match &mut *input {
         InputData::Chars(chars) => Ok(std::mem::take(chars)),
         InputData::Bytes(_) => wasmtime::bail!("character stream buffer required"),
@@ -142,8 +141,7 @@ pub(super) fn link<T: 'static>(
         |mut caller: Caller<'_, T>, buffer: Handle, array: GuestArray, length: i32| -> Result<()> {
             let storage = data::<Input, _>(&caller, &buffer)?.clone();
             storage
-                .lock()
-                .expect("document buffer")
+                .lock_unpoisoned()
                 .append(&mut caller, &array, 0, length)
         },
     )?;
@@ -161,8 +159,7 @@ pub(super) fn link<T: 'static>(
         |mut caller: Caller<'_, T>, buffer: Handle, kind: i32| {
             let input = std::mem::replace(
                 &mut *data::<Input, _>(&caller, &buffer)?
-                    .lock()
-                    .expect("document buffer"),
+                    .lock_unpoisoned(),
                 InputData::Bytes(Vec::new()),
             );
             let node = match input {
@@ -195,8 +192,7 @@ pub(super) fn link<T: 'static>(
                 .transpose()?;
             let input = std::mem::replace(
                 &mut *data::<Input, _>(&caller, &handle)?
-                    .lock()
-                    .expect("XML input buffer"),
+                    .lock_unpoisoned(),
                 InputData::Bytes(Vec::new()),
             );
             let xml = match (input, charset) {
@@ -284,10 +280,7 @@ pub(super) fn link<T: 'static>(
 }
 
 fn data<'a, V: 'static, T>(caller: &'a Caller<'_, T>, handle: &Handle) -> Result<&'a V> {
-    handle
-        .data(caller)?
-        .and_then(|data| data.downcast_ref::<V>())
-        .context("invalid document reference")
+    crate::runtime_cli::archive::host_ref::<V, _>(caller, &handle, "invalid document reference")
 }
 
 fn result<T>(caller: &mut Caller<'_, T>, node: Option<Node>) -> Result<(i32, Option<Handle>)> {

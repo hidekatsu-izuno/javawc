@@ -90,6 +90,7 @@ pub(super) mod opcodes;
 pub(super) mod instruction;
 pub(super) mod memberentry;
 pub(super) mod imagespi;
+mod rest;
 pub(super) mod imagemeta;
 pub(super) mod imagestream;
 pub(super) mod accessibility;
@@ -173,6 +174,8 @@ use crate::java::classfile::Number;
 
 use body::Body;
 pub(super) use lower::verify_class;
+pub(in crate::wasm::bytecode) type Code = Vec<W<'static>>;
+pub(in crate::wasm::bytecode) const NIL: W<'static> = W::RefNull(link::NULL_REF);
 
 pub use link::{
     compile_binary_archive, compile_binary_archive_with_namespace, compile_binary_browser, compile_binary_command,

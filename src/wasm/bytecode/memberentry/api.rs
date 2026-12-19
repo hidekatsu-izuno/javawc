@@ -12,6 +12,32 @@ pub(in crate::wasm::bytecode) enum Class {
     MethodHandleEntry,
     BootstrapMethodEntry,
     ConstantPool,
+    ConstantPoolException,
+    MethodTypeEntry,
+    ModuleEntry,
+    PackageEntry,
+    ConstantDynamicEntry,
+    ConstantPoolBuilder,
+    ModuleDesc,
+    PackageDesc,
+    ModuleDescImpl,
+    PackageDescImpl,
+    DynamicConstantSymbol,
+    PoolIterator,
+    PoolBuilder,
+    PoolUtf8Entry,
+    PoolClassEntry,
+    PoolIntegerEntry,
+    PoolFloatEntry,
+    PoolLongEntry,
+    PoolDoubleEntry,
+    PoolStringEntry,
+    ParsedMethodTypeEntry,
+    ParsedModuleEntry,
+    ParsedPackageEntry,
+    ParsedMethodHandleEntry,
+    ParsedBootstrapMethodEntry,
+    ParsedConstantDynamicEntry,
     Signature,
     BaseTypeSig,
     ClassTypeSig,
@@ -51,6 +77,32 @@ impl Class {
         Self::MethodHandleEntry,
         Self::BootstrapMethodEntry,
         Self::ConstantPool,
+        Self::ConstantPoolException,
+        Self::MethodTypeEntry,
+        Self::ModuleEntry,
+        Self::PackageEntry,
+        Self::ConstantDynamicEntry,
+        Self::ConstantPoolBuilder,
+        Self::ModuleDesc,
+        Self::PackageDesc,
+        Self::ModuleDescImpl,
+        Self::PackageDescImpl,
+        Self::DynamicConstantSymbol,
+        Self::PoolIterator,
+        Self::PoolBuilder,
+        Self::PoolUtf8Entry,
+        Self::PoolClassEntry,
+        Self::PoolIntegerEntry,
+        Self::PoolFloatEntry,
+        Self::PoolLongEntry,
+        Self::PoolDoubleEntry,
+        Self::PoolStringEntry,
+        Self::ParsedMethodTypeEntry,
+        Self::ParsedModuleEntry,
+        Self::ParsedPackageEntry,
+        Self::ParsedMethodHandleEntry,
+        Self::ParsedBootstrapMethodEntry,
+        Self::ParsedConstantDynamicEntry,
         Self::Signature,
         Self::BaseTypeSig,
         Self::ClassTypeSig,
@@ -94,6 +146,34 @@ impl Class {
             Self::MethodHandleEntry => "java/lang/classfile/constantpool/MethodHandleEntry",
             Self::BootstrapMethodEntry => "java/lang/classfile/BootstrapMethodEntry",
             Self::ConstantPool => "java/lang/classfile/constantpool/ConstantPool",
+            Self::ConstantPoolException => {
+                "java/lang/classfile/constantpool/ConstantPoolException"
+            }
+            Self::MethodTypeEntry => "java/lang/classfile/constantpool/MethodTypeEntry",
+            Self::ModuleEntry => "java/lang/classfile/constantpool/ModuleEntry",
+            Self::PackageEntry => "java/lang/classfile/constantpool/PackageEntry",
+            Self::ConstantDynamicEntry => "java/lang/classfile/constantpool/ConstantDynamicEntry",
+            Self::ConstantPoolBuilder => "java/lang/classfile/constantpool/ConstantPoolBuilder",
+            Self::ModuleDesc => "java/lang/constant/ModuleDesc",
+            Self::PackageDesc => "java/lang/constant/PackageDesc",
+            Self::ModuleDescImpl => "jdk/internal/constant/ModuleDescImpl",
+            Self::PackageDescImpl => "jdk/internal/constant/PackageDescImpl",
+            Self::DynamicConstantSymbol => "javawc/internal/DynamicConstantSymbol",
+            Self::PoolIterator => "javawc/internal/ConstantPoolIterator",
+            Self::PoolBuilder => "javawc/internal/ConstantPoolBuilderImpl",
+            Self::PoolUtf8Entry => "javawc/internal/PoolUtf8Entry",
+            Self::PoolClassEntry => "javawc/internal/PoolClassEntry",
+            Self::PoolIntegerEntry => "javawc/internal/PoolIntegerEntry",
+            Self::PoolFloatEntry => "javawc/internal/PoolFloatEntry",
+            Self::PoolLongEntry => "javawc/internal/PoolLongEntry",
+            Self::PoolDoubleEntry => "javawc/internal/PoolDoubleEntry",
+            Self::PoolStringEntry => "javawc/internal/PoolStringEntry",
+            Self::ParsedMethodTypeEntry => "javawc/internal/ParsedMethodTypeEntry",
+            Self::ParsedModuleEntry => "javawc/internal/ParsedModuleEntry",
+            Self::ParsedPackageEntry => "javawc/internal/ParsedPackageEntry",
+            Self::ParsedMethodHandleEntry => "javawc/internal/ParsedMethodHandleEntry",
+            Self::ParsedBootstrapMethodEntry => "javawc/internal/ParsedBootstrapMethodEntry",
+            Self::ParsedConstantDynamicEntry => "javawc/internal/ParsedConstantDynamicEntry",
             Self::Signature => "java/lang/classfile/Signature",
             Self::BaseTypeSig => "java/lang/classfile/Signature$BaseTypeSig",
             Self::ClassTypeSig => "java/lang/classfile/Signature$ClassTypeSig",
@@ -134,9 +214,17 @@ impl Class {
             | Self::MethodHandleEntry
             | Self::BootstrapMethodEntry
             | Self::ConstantPool
+            | Self::MethodTypeEntry
+            | Self::ModuleEntry
+            | Self::PackageEntry
+            | Self::ConstantDynamicEntry
+            | Self::ConstantPoolBuilder
+            | Self::ModuleDesc
+            | Self::PackageDesc
             | Self::Signature
             | Self::DirectMethodHandleDesc
             | Self::MethodHandleDesc => 1537,
+            Self::ConstantPoolException => 1,
             Self::BaseTypeSig
             | Self::ClassTypeSig
             | Self::TypeVarSig
@@ -146,7 +234,26 @@ impl Class {
             | Self::TypeArg
             | Self::Bounded
             | Self::Unbounded => 1545,
-            Self::HandleSymbol | Self::AsTypeSymbol => 16,
+            Self::HandleSymbol
+            | Self::AsTypeSymbol
+            | Self::ModuleDescImpl
+            | Self::PackageDescImpl
+            | Self::DynamicConstantSymbol
+            | Self::PoolIterator
+            | Self::PoolBuilder
+            | Self::PoolUtf8Entry
+            | Self::PoolClassEntry
+            | Self::PoolIntegerEntry
+            | Self::PoolFloatEntry
+            | Self::PoolLongEntry
+            | Self::PoolDoubleEntry
+            | Self::PoolStringEntry
+            | Self::ParsedMethodTypeEntry
+            | Self::ParsedModuleEntry
+            | Self::ParsedPackageEntry
+            | Self::ParsedMethodHandleEntry
+            | Self::ParsedBootstrapMethodEntry
+            | Self::ParsedConstantDynamicEntry => 16,
             Self::DynamicCallSiteDesc => 17,
             Self::BoundArg
             | Self::StarArg
@@ -163,7 +270,11 @@ impl Class {
     }
     pub(in crate::wasm::bytecode) fn interfaces(self) -> Vec<Builtin> {
         match self {
-            Self::MemberRefEntry | Self::NameAndTypeEntry | Self::DynamicConstantPoolEntry => {
+            Self::MemberRefEntry
+            | Self::NameAndTypeEntry
+            | Self::DynamicConstantPoolEntry
+            | Self::ModuleEntry
+            | Self::PackageEntry => {
                 vec![contract("java/lang/classfile/constantpool/PoolEntry")]
             }
             Self::FieldRefEntry | Self::MethodRefEntry | Self::InterfaceMethodRefEntry => {
@@ -172,14 +283,50 @@ impl Class {
             Self::InvokeDynamicEntry => vec![contract(
                 "java/lang/classfile/constantpool/DynamicConstantPoolEntry",
             )],
-            Self::MethodHandleEntry => vec![contract(
+            Self::ConstantDynamicEntry => vec![
+                Builtin::MemberEntry(Self::DynamicConstantPoolEntry),
+                contract("java/lang/classfile/constantpool/LoadableConstantEntry"),
+            ],
+            Self::MethodHandleEntry | Self::MethodTypeEntry => vec![contract(
                 "java/lang/classfile/constantpool/LoadableConstantEntry",
             )],
             Self::BootstrapMethodEntry
+            | Self::ConstantPoolException
+            | Self::ModuleDesc
+            | Self::PackageDesc
+            | Self::DynamicConstantSymbol
             | Self::Signature
             | Self::DynamicCallSiteDesc
             | Self::TypeArg => vec![],
             Self::ConstantPool => vec![contract("java/lang/Iterable")],
+            Self::ConstantPoolBuilder => vec![Builtin::MemberEntry(Self::ConstantPool)],
+            Self::ModuleDescImpl => vec![Builtin::MemberEntry(Self::ModuleDesc)],
+            Self::PackageDescImpl => vec![Builtin::MemberEntry(Self::PackageDesc)],
+            Self::PoolIterator => vec![contract("java/util/Iterator")],
+            Self::PoolBuilder => vec![Builtin::MemberEntry(Self::ConstantPoolBuilder)],
+            Self::PoolUtf8Entry => vec![contract("java/lang/classfile/constantpool/Utf8Entry")],
+            Self::PoolClassEntry => vec![contract("java/lang/classfile/constantpool/ClassEntry")],
+            Self::PoolIntegerEntry => {
+                vec![contract("java/lang/classfile/constantpool/IntegerEntry")]
+            }
+            Self::PoolFloatEntry => vec![contract("java/lang/classfile/constantpool/FloatEntry")],
+            Self::PoolLongEntry => vec![contract("java/lang/classfile/constantpool/LongEntry")],
+            Self::PoolDoubleEntry => {
+                vec![contract("java/lang/classfile/constantpool/DoubleEntry")]
+            }
+            Self::PoolStringEntry => {
+                vec![contract("java/lang/classfile/constantpool/StringEntry")]
+            }
+            Self::ParsedMethodTypeEntry => vec![Builtin::MemberEntry(Self::MethodTypeEntry)],
+            Self::ParsedModuleEntry => vec![Builtin::MemberEntry(Self::ModuleEntry)],
+            Self::ParsedPackageEntry => vec![Builtin::MemberEntry(Self::PackageEntry)],
+            Self::ParsedMethodHandleEntry => vec![Builtin::MemberEntry(Self::MethodHandleEntry)],
+            Self::ParsedBootstrapMethodEntry => {
+                vec![Builtin::MemberEntry(Self::BootstrapMethodEntry)]
+            }
+            Self::ParsedConstantDynamicEntry => {
+                vec![Builtin::MemberEntry(Self::ConstantDynamicEntry)]
+            }
             Self::BaseTypeSig | Self::RefTypeSig | Self::ThrowableSig => {
                 vec![contract("java/lang/classfile/Signature")]
             }
@@ -244,7 +391,10 @@ pub(super) fn entries(k: Class) -> &'static [(&'static str, &'static str, u16)] 
         Class::InterfaceMethodRefEntry => {
             &[("typeSymbol", "()Ljava/lang/constant/MethodTypeDesc;", 1)]
         }
-        Class::InvokeDynamicEntry => &[("typeSymbol", "()Ljava/lang/constant/MethodTypeDesc;", 1)],
+        Class::InvokeDynamicEntry => &[
+            ("asSymbol", "()Ljava/lang/constant/DynamicCallSiteDesc;", 1),
+            ("typeSymbol", "()Ljava/lang/constant/MethodTypeDesc;", 1),
+        ],
         Class::NameAndTypeEntry => &[
             (
                 "name",
@@ -317,7 +467,613 @@ pub(super) fn entries(k: Class) -> &'static [(&'static str, &'static str, u16)] 
                 "(ILjava/lang/Class;)Ljava/lang/classfile/constantpool/PoolEntry;",
                 1025,
             ),
+            ("iterator", "()Ljava/util/Iterator;", 1),
             ("size", "()I", 1025),
+        ],
+        Class::ConstantPoolException => &[
+            ("<init>", "()V", 1),
+            ("<init>", "(Ljava/lang/String;)V", 1),
+            ("<init>", "(Ljava/lang/Throwable;)V", 1),
+            ("<init>", "(Ljava/lang/String;Ljava/lang/Throwable;)V", 1),
+        ],
+        Class::MethodTypeEntry => &[
+            ("asSymbol", "()Ljava/lang/constant/MethodTypeDesc;", 1025),
+            ("constantValue", "()Ljava/lang/constant/ConstantDesc;", 1),
+            (
+                "descriptor",
+                "()Ljava/lang/classfile/constantpool/Utf8Entry;",
+                1025,
+            ),
+            ("matches", "(Ljava/lang/constant/MethodTypeDesc;)Z", 1025),
+        ],
+        Class::ModuleEntry => &[
+            ("asSymbol", "()Ljava/lang/constant/ModuleDesc;", 1025),
+            ("matches", "(Ljava/lang/constant/ModuleDesc;)Z", 1025),
+            ("name", "()Ljava/lang/classfile/constantpool/Utf8Entry;", 1025),
+        ],
+        Class::PackageEntry => &[
+            ("asSymbol", "()Ljava/lang/constant/PackageDesc;", 1025),
+            ("matches", "(Ljava/lang/constant/PackageDesc;)Z", 1025),
+            ("name", "()Ljava/lang/classfile/constantpool/Utf8Entry;", 1025),
+        ],
+        Class::ConstantDynamicEntry => &[
+            ("asSymbol", "()Ljava/lang/constant/DynamicConstantDesc;", 1),
+            ("constantValue", "()Ljava/lang/constant/ConstantDesc;", 1),
+            ("typeKind", "()Ljava/lang/classfile/TypeKind;", 1),
+            ("typeSymbol", "()Ljava/lang/constant/ClassDesc;", 1),
+        ],
+        Class::ConstantPoolBuilder => &[
+            (
+                "bsmEntry",
+                "(Ljava/lang/constant/DirectMethodHandleDesc;Ljava/util/List;)Ljava/lang/classfile/BootstrapMethodEntry;",
+                1,
+            ),
+            (
+                "bsmEntry",
+                "(Ljava/lang/classfile/constantpool/MethodHandleEntry;Ljava/util/List;)Ljava/lang/classfile/BootstrapMethodEntry;",
+                1025,
+            ),
+            (
+                "canWriteDirect",
+                "(Ljava/lang/classfile/constantpool/ConstantPool;)Z",
+                1025,
+            ),
+            (
+                "classEntry",
+                "(Ljava/lang/classfile/constantpool/Utf8Entry;)Ljava/lang/classfile/constantpool/ClassEntry;",
+                1025,
+            ),
+            (
+                "classEntry",
+                "(Ljava/lang/constant/ClassDesc;)Ljava/lang/classfile/constantpool/ClassEntry;",
+                1,
+            ),
+            (
+                "constantDynamicEntry",
+                "(Ljava/lang/constant/DynamicConstantDesc;)Ljava/lang/classfile/constantpool/ConstantDynamicEntry;",
+                1,
+            ),
+            (
+                "constantDynamicEntry",
+                "(Ljava/lang/classfile/BootstrapMethodEntry;Ljava/lang/classfile/constantpool/NameAndTypeEntry;)Ljava/lang/classfile/constantpool/ConstantDynamicEntry;",
+                1025,
+            ),
+            (
+                "constantValueEntry",
+                "(Ljava/lang/constant/ConstantDesc;)Ljava/lang/classfile/constantpool/ConstantValueEntry;",
+                1,
+            ),
+            (
+                "doubleEntry",
+                "(D)Ljava/lang/classfile/constantpool/DoubleEntry;",
+                1025,
+            ),
+            (
+                "fieldRefEntry",
+                "(Ljava/lang/classfile/constantpool/ClassEntry;Ljava/lang/classfile/constantpool/NameAndTypeEntry;)Ljava/lang/classfile/constantpool/FieldRefEntry;",
+                1025,
+            ),
+            (
+                "fieldRefEntry",
+                "(Ljava/lang/constant/ClassDesc;Ljava/lang/String;Ljava/lang/constant/ClassDesc;)Ljava/lang/classfile/constantpool/FieldRefEntry;",
+                1,
+            ),
+            (
+                "floatEntry",
+                "(F)Ljava/lang/classfile/constantpool/FloatEntry;",
+                1025,
+            ),
+            (
+                "intEntry",
+                "(I)Ljava/lang/classfile/constantpool/IntegerEntry;",
+                1025,
+            ),
+            (
+                "interfaceMethodRefEntry",
+                "(Ljava/lang/classfile/constantpool/ClassEntry;Ljava/lang/classfile/constantpool/NameAndTypeEntry;)Ljava/lang/classfile/constantpool/InterfaceMethodRefEntry;",
+                1025,
+            ),
+            (
+                "interfaceMethodRefEntry",
+                "(Ljava/lang/constant/ClassDesc;Ljava/lang/String;Ljava/lang/constant/MethodTypeDesc;)Ljava/lang/classfile/constantpool/InterfaceMethodRefEntry;",
+                1,
+            ),
+            (
+                "invokeDynamicEntry",
+                "(Ljava/lang/constant/DynamicCallSiteDesc;)Ljava/lang/classfile/constantpool/InvokeDynamicEntry;",
+                1,
+            ),
+            (
+                "invokeDynamicEntry",
+                "(Ljava/lang/classfile/BootstrapMethodEntry;Ljava/lang/classfile/constantpool/NameAndTypeEntry;)Ljava/lang/classfile/constantpool/InvokeDynamicEntry;",
+                1025,
+            ),
+            (
+                "loadableConstantEntry",
+                "(Ljava/lang/constant/ConstantDesc;)Ljava/lang/classfile/constantpool/LoadableConstantEntry;",
+                1,
+            ),
+            (
+                "longEntry",
+                "(J)Ljava/lang/classfile/constantpool/LongEntry;",
+                1025,
+            ),
+            (
+                "methodHandleEntry",
+                "(Ljava/lang/constant/DirectMethodHandleDesc;)Ljava/lang/classfile/constantpool/MethodHandleEntry;",
+                1,
+            ),
+            (
+                "methodHandleEntry",
+                "(ILjava/lang/classfile/constantpool/MemberRefEntry;)Ljava/lang/classfile/constantpool/MethodHandleEntry;",
+                1025,
+            ),
+            (
+                "methodRefEntry",
+                "(Ljava/lang/classfile/constantpool/ClassEntry;Ljava/lang/classfile/constantpool/NameAndTypeEntry;)Ljava/lang/classfile/constantpool/MethodRefEntry;",
+                1025,
+            ),
+            (
+                "methodRefEntry",
+                "(Ljava/lang/constant/ClassDesc;Ljava/lang/String;Ljava/lang/constant/MethodTypeDesc;)Ljava/lang/classfile/constantpool/MethodRefEntry;",
+                1,
+            ),
+            (
+                "methodTypeEntry",
+                "(Ljava/lang/constant/MethodTypeDesc;)Ljava/lang/classfile/constantpool/MethodTypeEntry;",
+                1025,
+            ),
+            (
+                "methodTypeEntry",
+                "(Ljava/lang/classfile/constantpool/Utf8Entry;)Ljava/lang/classfile/constantpool/MethodTypeEntry;",
+                1025,
+            ),
+            (
+                "moduleEntry",
+                "(Ljava/lang/classfile/constantpool/Utf8Entry;)Ljava/lang/classfile/constantpool/ModuleEntry;",
+                1025,
+            ),
+            (
+                "moduleEntry",
+                "(Ljava/lang/constant/ModuleDesc;)Ljava/lang/classfile/constantpool/ModuleEntry;",
+                1,
+            ),
+            (
+                "nameAndTypeEntry",
+                "(Ljava/lang/classfile/constantpool/Utf8Entry;Ljava/lang/classfile/constantpool/Utf8Entry;)Ljava/lang/classfile/constantpool/NameAndTypeEntry;",
+                1025,
+            ),
+            (
+                "nameAndTypeEntry",
+                "(Ljava/lang/String;Ljava/lang/constant/ClassDesc;)Ljava/lang/classfile/constantpool/NameAndTypeEntry;",
+                1,
+            ),
+            (
+                "nameAndTypeEntry",
+                "(Ljava/lang/String;Ljava/lang/constant/MethodTypeDesc;)Ljava/lang/classfile/constantpool/NameAndTypeEntry;",
+                1,
+            ),
+            (
+                "of",
+                "()Ljava/lang/classfile/constantpool/ConstantPoolBuilder;",
+                9,
+            ),
+            (
+                "of",
+                "(Ljava/lang/classfile/ClassModel;)Ljava/lang/classfile/constantpool/ConstantPoolBuilder;",
+                9,
+            ),
+            (
+                "packageEntry",
+                "(Ljava/lang/classfile/constantpool/Utf8Entry;)Ljava/lang/classfile/constantpool/PackageEntry;",
+                1025,
+            ),
+            (
+                "packageEntry",
+                "(Ljava/lang/constant/PackageDesc;)Ljava/lang/classfile/constantpool/PackageEntry;",
+                1,
+            ),
+            (
+                "stringEntry",
+                "(Ljava/lang/classfile/constantpool/Utf8Entry;)Ljava/lang/classfile/constantpool/StringEntry;",
+                1025,
+            ),
+            (
+                "stringEntry",
+                "(Ljava/lang/String;)Ljava/lang/classfile/constantpool/StringEntry;",
+                1,
+            ),
+            (
+                "utf8Entry",
+                "(Ljava/lang/String;)Ljava/lang/classfile/constantpool/Utf8Entry;",
+                1025,
+            ),
+            (
+                "utf8Entry",
+                "(Ljava/lang/constant/ClassDesc;)Ljava/lang/classfile/constantpool/Utf8Entry;",
+                1,
+            ),
+            (
+                "utf8Entry",
+                "(Ljava/lang/constant/MethodTypeDesc;)Ljava/lang/classfile/constantpool/Utf8Entry;",
+                1,
+            ),
+        ],
+        Class::ModuleDesc => &[
+            ("equals", "(Ljava/lang/Object;)Z", 1025),
+            ("name", TEXT, 1025),
+            ("of", "(Ljava/lang/String;)Ljava/lang/constant/ModuleDesc;", 9),
+        ],
+        Class::PackageDesc => &[
+            ("equals", "(Ljava/lang/Object;)Z", 1025),
+            ("internalName", TEXT, 1025),
+            ("name", TEXT, 1),
+            ("of", "(Ljava/lang/String;)Ljava/lang/constant/PackageDesc;", 9),
+            (
+                "ofInternalName",
+                "(Ljava/lang/String;)Ljava/lang/constant/PackageDesc;",
+                9,
+            ),
+        ],
+        Class::ModuleDescImpl => &[
+            ("equals", "(Ljava/lang/Object;)Z", 1),
+            ("hashCode", "()I", 1),
+            ("name", TEXT, 1),
+            ("toString", TEXT, 1),
+        ],
+        Class::PackageDescImpl => &[
+            ("equals", "(Ljava/lang/Object;)Z", 1),
+            ("hashCode", "()I", 1),
+            ("internalName", TEXT, 1),
+            ("toString", TEXT, 1),
+        ],
+        Class::DynamicConstantSymbol => &[
+            (
+                "resolveConstantDesc",
+                "(Ljava/lang/invoke/MethodHandles$Lookup;)Ljava/lang/Object;",
+                1,
+            ),
+            ("toString", TEXT, 1),
+        ],
+        Class::PoolIterator => &[
+            ("hasNext", "()Z", 1),
+            ("next", "()Ljava/lang/Object;", 1),
+        ],
+        Class::PoolBuilder => &[
+            ("bootstrapMethodCount", "()I", 1),
+            (
+                "bootstrapMethodEntry",
+                "(I)Ljava/lang/classfile/BootstrapMethodEntry;",
+                1,
+            ),
+            (
+                "bsmEntry",
+                "(Ljava/lang/classfile/constantpool/MethodHandleEntry;Ljava/util/List;)Ljava/lang/classfile/BootstrapMethodEntry;",
+                1,
+            ),
+            (
+                "canWriteDirect",
+                "(Ljava/lang/classfile/constantpool/ConstantPool;)Z",
+                1,
+            ),
+            (
+                "classEntry",
+                "(Ljava/lang/classfile/constantpool/Utf8Entry;)Ljava/lang/classfile/constantpool/ClassEntry;",
+                1,
+            ),
+            (
+                "constantDynamicEntry",
+                "(Ljava/lang/classfile/BootstrapMethodEntry;Ljava/lang/classfile/constantpool/NameAndTypeEntry;)Ljava/lang/classfile/constantpool/ConstantDynamicEntry;",
+                1,
+            ),
+            (
+                "doubleEntry",
+                "(D)Ljava/lang/classfile/constantpool/DoubleEntry;",
+                1,
+            ),
+            (
+                "entryByIndex",
+                "(I)Ljava/lang/classfile/constantpool/PoolEntry;",
+                1,
+            ),
+            (
+                "entryByIndex",
+                "(ILjava/lang/Class;)Ljava/lang/classfile/constantpool/PoolEntry;",
+                1,
+            ),
+            (
+                "fieldRefEntry",
+                "(Ljava/lang/classfile/constantpool/ClassEntry;Ljava/lang/classfile/constantpool/NameAndTypeEntry;)Ljava/lang/classfile/constantpool/FieldRefEntry;",
+                1,
+            ),
+            (
+                "floatEntry",
+                "(F)Ljava/lang/classfile/constantpool/FloatEntry;",
+                1,
+            ),
+            (
+                "intEntry",
+                "(I)Ljava/lang/classfile/constantpool/IntegerEntry;",
+                1,
+            ),
+            (
+                "interfaceMethodRefEntry",
+                "(Ljava/lang/classfile/constantpool/ClassEntry;Ljava/lang/classfile/constantpool/NameAndTypeEntry;)Ljava/lang/classfile/constantpool/InterfaceMethodRefEntry;",
+                1,
+            ),
+            (
+                "invokeDynamicEntry",
+                "(Ljava/lang/classfile/BootstrapMethodEntry;Ljava/lang/classfile/constantpool/NameAndTypeEntry;)Ljava/lang/classfile/constantpool/InvokeDynamicEntry;",
+                1,
+            ),
+            (
+                "longEntry",
+                "(J)Ljava/lang/classfile/constantpool/LongEntry;",
+                1,
+            ),
+            (
+                "methodHandleEntry",
+                "(ILjava/lang/classfile/constantpool/MemberRefEntry;)Ljava/lang/classfile/constantpool/MethodHandleEntry;",
+                1,
+            ),
+            (
+                "methodRefEntry",
+                "(Ljava/lang/classfile/constantpool/ClassEntry;Ljava/lang/classfile/constantpool/NameAndTypeEntry;)Ljava/lang/classfile/constantpool/MethodRefEntry;",
+                1,
+            ),
+            (
+                "methodTypeEntry",
+                "(Ljava/lang/constant/MethodTypeDesc;)Ljava/lang/classfile/constantpool/MethodTypeEntry;",
+                1,
+            ),
+            (
+                "methodTypeEntry",
+                "(Ljava/lang/classfile/constantpool/Utf8Entry;)Ljava/lang/classfile/constantpool/MethodTypeEntry;",
+                1,
+            ),
+            (
+                "moduleEntry",
+                "(Ljava/lang/classfile/constantpool/Utf8Entry;)Ljava/lang/classfile/constantpool/ModuleEntry;",
+                1,
+            ),
+            (
+                "nameAndTypeEntry",
+                "(Ljava/lang/classfile/constantpool/Utf8Entry;Ljava/lang/classfile/constantpool/Utf8Entry;)Ljava/lang/classfile/constantpool/NameAndTypeEntry;",
+                1,
+            ),
+            (
+                "packageEntry",
+                "(Ljava/lang/classfile/constantpool/Utf8Entry;)Ljava/lang/classfile/constantpool/PackageEntry;",
+                1,
+            ),
+            ("size", "()I", 1),
+            (
+                "stringEntry",
+                "(Ljava/lang/classfile/constantpool/Utf8Entry;)Ljava/lang/classfile/constantpool/StringEntry;",
+                1,
+            ),
+            (
+                "utf8Entry",
+                "(Ljava/lang/String;)Ljava/lang/classfile/constantpool/Utf8Entry;",
+                1,
+            ),
+        ],
+        Class::PoolUtf8Entry => &[
+            ("charAt", "(I)C", 1),
+            (
+                "constantPool",
+                "()Ljava/lang/classfile/constantpool/ConstantPool;",
+                1,
+            ),
+            ("constantValue", "()Ljava/lang/constant/ConstantDesc;", 1),
+            ("equals", "(Ljava/lang/Object;)Z", 1),
+            ("equalsString", "(Ljava/lang/String;)Z", 1),
+            ("hashCode", "()I", 1),
+            ("index", "()I", 1),
+            ("isFieldType", "(Ljava/lang/constant/ClassDesc;)Z", 1),
+            ("isMethodType", "(Ljava/lang/constant/MethodTypeDesc;)Z", 1),
+            ("length", "()I", 1),
+            ("stringValue", TEXT, 1),
+            ("subSequence", "(II)Ljava/lang/CharSequence;", 1),
+            ("tag", "()I", 1),
+            ("toString", TEXT, 1),
+            ("width", "()I", 1),
+        ],
+        Class::PoolClassEntry => &[
+            ("asInternalName", TEXT, 1),
+            ("asSymbol", "()Ljava/lang/constant/ClassDesc;", 1),
+            (
+                "constantPool",
+                "()Ljava/lang/classfile/constantpool/ConstantPool;",
+                1,
+            ),
+            ("constantValue", "()Ljava/lang/constant/ConstantDesc;", 1),
+            ("equals", "(Ljava/lang/Object;)Z", 1),
+            ("hashCode", "()I", 1),
+            ("index", "()I", 1),
+            ("matches", "(Ljava/lang/constant/ClassDesc;)Z", 1),
+            ("name", UTF, 1),
+            ("tag", "()I", 1),
+            ("typeKind", "()Ljava/lang/classfile/TypeKind;", 1),
+            ("width", "()I", 1),
+        ],
+        Class::PoolIntegerEntry => &[
+            (
+                "constantPool",
+                "()Ljava/lang/classfile/constantpool/ConstantPool;",
+                1,
+            ),
+            ("constantValue", "()Ljava/lang/constant/ConstantDesc;", 1),
+            ("equals", "(Ljava/lang/Object;)Z", 1),
+            ("hashCode", "()I", 1),
+            ("index", "()I", 1),
+            ("intValue", "()I", 1),
+            ("tag", "()I", 1),
+            ("typeKind", "()Ljava/lang/classfile/TypeKind;", 1),
+            ("width", "()I", 1),
+        ],
+        Class::PoolFloatEntry => &[
+            (
+                "constantPool",
+                "()Ljava/lang/classfile/constantpool/ConstantPool;",
+                1,
+            ),
+            ("constantValue", "()Ljava/lang/constant/ConstantDesc;", 1),
+            ("equals", "(Ljava/lang/Object;)Z", 1),
+            ("floatValue", "()F", 1),
+            ("hashCode", "()I", 1),
+            ("index", "()I", 1),
+            ("tag", "()I", 1),
+            ("typeKind", "()Ljava/lang/classfile/TypeKind;", 1),
+            ("width", "()I", 1),
+        ],
+        Class::PoolLongEntry => &[
+            (
+                "constantPool",
+                "()Ljava/lang/classfile/constantpool/ConstantPool;",
+                1,
+            ),
+            ("constantValue", "()Ljava/lang/constant/ConstantDesc;", 1),
+            ("equals", "(Ljava/lang/Object;)Z", 1),
+            ("hashCode", "()I", 1),
+            ("index", "()I", 1),
+            ("longValue", "()J", 1),
+            ("tag", "()I", 1),
+            ("typeKind", "()Ljava/lang/classfile/TypeKind;", 1),
+            ("width", "()I", 1),
+        ],
+        Class::PoolDoubleEntry => &[
+            (
+                "constantPool",
+                "()Ljava/lang/classfile/constantpool/ConstantPool;",
+                1,
+            ),
+            ("constantValue", "()Ljava/lang/constant/ConstantDesc;", 1),
+            ("doubleValue", "()D", 1),
+            ("equals", "(Ljava/lang/Object;)Z", 1),
+            ("hashCode", "()I", 1),
+            ("index", "()I", 1),
+            ("tag", "()I", 1),
+            ("typeKind", "()Ljava/lang/classfile/TypeKind;", 1),
+            ("width", "()I", 1),
+        ],
+        Class::PoolStringEntry => &[
+            (
+                "constantPool",
+                "()Ljava/lang/classfile/constantpool/ConstantPool;",
+                1,
+            ),
+            ("constantValue", "()Ljava/lang/constant/ConstantDesc;", 1),
+            ("equals", "(Ljava/lang/Object;)Z", 1),
+            ("equalsString", "(Ljava/lang/String;)Z", 1),
+            ("hashCode", "()I", 1),
+            ("index", "()I", 1),
+            ("stringValue", TEXT, 1),
+            ("tag", "()I", 1),
+            ("typeKind", "()Ljava/lang/classfile/TypeKind;", 1),
+            ("utf8", UTF, 1),
+            ("width", "()I", 1),
+        ],
+        Class::ParsedMethodTypeEntry => &[
+            ("asSymbol", "()Ljava/lang/constant/MethodTypeDesc;", 1),
+            (
+                "constantPool",
+                "()Ljava/lang/classfile/constantpool/ConstantPool;",
+                1,
+            ),
+            ("descriptor", UTF, 1),
+            ("equals", "(Ljava/lang/Object;)Z", 1),
+            ("hashCode", "()I", 1),
+            ("index", "()I", 1),
+            ("matches", "(Ljava/lang/constant/MethodTypeDesc;)Z", 1),
+            ("tag", "()I", 1),
+            ("typeKind", "()Ljava/lang/classfile/TypeKind;", 1),
+            ("width", "()I", 1),
+        ],
+        Class::ParsedModuleEntry => &[
+            ("asSymbol", "()Ljava/lang/constant/ModuleDesc;", 1),
+            (
+                "constantPool",
+                "()Ljava/lang/classfile/constantpool/ConstantPool;",
+                1,
+            ),
+            ("equals", "(Ljava/lang/Object;)Z", 1),
+            ("hashCode", "()I", 1),
+            ("index", "()I", 1),
+            ("matches", "(Ljava/lang/constant/ModuleDesc;)Z", 1),
+            ("name", UTF, 1),
+            ("tag", "()I", 1),
+            ("width", "()I", 1),
+        ],
+        Class::ParsedPackageEntry => &[
+            ("asSymbol", "()Ljava/lang/constant/PackageDesc;", 1),
+            (
+                "constantPool",
+                "()Ljava/lang/classfile/constantpool/ConstantPool;",
+                1,
+            ),
+            ("equals", "(Ljava/lang/Object;)Z", 1),
+            ("hashCode", "()I", 1),
+            ("index", "()I", 1),
+            ("matches", "(Ljava/lang/constant/PackageDesc;)Z", 1),
+            ("name", UTF, 1),
+            ("tag", "()I", 1),
+            ("width", "()I", 1),
+        ],
+        Class::ParsedMethodHandleEntry => &[
+            ("asSymbol", "()Ljava/lang/constant/DirectMethodHandleDesc;", 1),
+            (
+                "constantPool",
+                "()Ljava/lang/classfile/constantpool/ConstantPool;",
+                1,
+            ),
+            ("equals", "(Ljava/lang/Object;)Z", 1),
+            ("hashCode", "()I", 1),
+            ("index", "()I", 1),
+            ("kind", "()I", 1),
+            (
+                "reference",
+                "()Ljava/lang/classfile/constantpool/MemberRefEntry;",
+                1,
+            ),
+            ("tag", "()I", 1),
+            ("typeKind", "()Ljava/lang/classfile/TypeKind;", 1),
+            ("width", "()I", 1),
+        ],
+        Class::ParsedBootstrapMethodEntry => &[
+            ("arguments", "()Ljava/util/List;", 1),
+            (
+                "bootstrapMethod",
+                "()Ljava/lang/classfile/constantpool/MethodHandleEntry;",
+                1,
+            ),
+            ("bsmIndex", "()I", 1),
+            (
+                "constantPool",
+                "()Ljava/lang/classfile/constantpool/ConstantPool;",
+                1,
+            ),
+            ("equals", "(Ljava/lang/Object;)Z", 1),
+            ("hashCode", "()I", 1),
+        ],
+        Class::ParsedConstantDynamicEntry => &[
+            (
+                "bootstrap",
+                "()Ljava/lang/classfile/BootstrapMethodEntry;",
+                1,
+            ),
+            ("bootstrapMethodIndex", "()I", 1),
+            (
+                "constantPool",
+                "()Ljava/lang/classfile/constantpool/ConstantPool;",
+                1,
+            ),
+            ("equals", "(Ljava/lang/Object;)Z", 1),
+            ("hashCode", "()I", 1),
+            ("index", "()I", 1),
+            ("nameAndType", NAT, 1),
+            ("tag", "()I", 1),
+            ("width", "()I", 1),
         ],
         Class::Signature => &[
             (
@@ -538,6 +1294,8 @@ pub(super) fn entries(k: Class) -> &'static [(&'static str, &'static str, u16)] 
                 "()Ljava/lang/classfile/constantpool/ConstantPool;",
                 1,
             ),
+            ("equals", "(Ljava/lang/Object;)Z", 1),
+            ("hashCode", "()I", 1),
             ("index", "()I", 1),
             (
                 "nameAndType",
@@ -558,6 +1316,8 @@ pub(super) fn entries(k: Class) -> &'static [(&'static str, &'static str, u16)] 
                 "()Ljava/lang/classfile/constantpool/ConstantPool;",
                 1,
             ),
+            ("equals", "(Ljava/lang/Object;)Z", 1),
+            ("hashCode", "()I", 1),
             ("index", "()I", 1),
             (
                 "nameAndType",
@@ -578,6 +1338,8 @@ pub(super) fn entries(k: Class) -> &'static [(&'static str, &'static str, u16)] 
                 "()Ljava/lang/classfile/constantpool/ConstantPool;",
                 1,
             ),
+            ("equals", "(Ljava/lang/Object;)Z", 1),
+            ("hashCode", "()I", 1),
             ("index", "()I", 1),
             (
                 "nameAndType",
@@ -598,6 +1360,8 @@ pub(super) fn entries(k: Class) -> &'static [(&'static str, &'static str, u16)] 
                 "()Ljava/lang/classfile/constantpool/ConstantPool;",
                 1,
             ),
+            ("equals", "(Ljava/lang/Object;)Z", 1),
+            ("hashCode", "()I", 1),
             ("index", "()I", 1),
             ("name", "()Ljava/lang/classfile/constantpool/Utf8Entry;", 1),
             ("tag", "()I", 1),
@@ -616,6 +1380,8 @@ pub(super) fn entries(k: Class) -> &'static [(&'static str, &'static str, u16)] 
                 "()Ljava/lang/classfile/constantpool/ConstantPool;",
                 1,
             ),
+            ("equals", "(Ljava/lang/Object;)Z", 1),
+            ("hashCode", "()I", 1),
             ("index", "()I", 1),
             (
                 "nameAndType",

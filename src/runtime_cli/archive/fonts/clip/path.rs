@@ -1,5 +1,6 @@
 //! Preserve double-precision commands for iteration, transformation and drawing.
 //! Flatten only for scan conversion and geometric intersection.
+use crate::runtime_cli::MutexExt;
 use super::*;
 mod convex;
 use i_overlay::{
@@ -368,8 +369,7 @@ pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
          b: f64|
          -> Result<()> {
             get::<Mutex<Path>, _>(&c, &h)?
-                .lock()
-                .unwrap()
+                .lock_unpoisoned()
                 .commands
                 .push(Segment {
                     kind,
@@ -383,7 +383,7 @@ pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
         Import::GraphicsFinishPath.name(),
         |mut c: Caller<'_, T>, h: Handle| -> Result<_> {
             let path = {
-                let mut builder = get::<Mutex<Path>, _>(&c, &h)?.lock().unwrap();
+                let mut builder = get::<Mutex<Path>, _>(&c, &h)?.lock_unpoisoned();
                 Path {
                     rule: builder.rule,
                     tight: builder.tight,

@@ -6,7 +6,7 @@ cli=${JAVAWC_CLI:-target/debug/javawc-cli}
 repo=${MAVEN_REPO_LOCAL:-$HOME/.m2/repository}
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
-if (( $# == 0 )); then set -- Jaxb{Element,Annotation,Adapter,Attachment,Mtom,HelperReader,HelperWriter,DefaultHandler,Util,Dom,Error,Event,Converter,Adapted,Rules,Property,Choice,Subtype,Schema,Source,Wrapped,Facade,Location,Binding}Probe; fi
+if (( $# == 0 )); then set -- Jaxb{Element,Annotation,Adapter,Attachment,Mtom,HelperReader,HelperWriter,DefaultHandler,Util,Factory,Binder,Listener,GenerateSchema,Dom,Error,Event,Converter,Adapted,Rules,Property,Choice,Subtype,Schema,Source,Wrapped,Facade,Location,Binding}Probe; fi
 failed=0
 for namespace in jakarta javax; do
     if [[ $namespace == jakarta ]]; then
@@ -24,6 +24,7 @@ for namespace in jakarta javax; do
         case "$probe" in
             # Compile callback signatures against the matching Activation API.
             JaxbAttachmentProbe|JaxbMtomProbe) prefix=; compile_cp+=:$activation ;;
+            JaxbFactoryProbe) prefix=; sources+=(jaxbfactory/Item.java jaxbregistry/ObjectFactory.java) ;;
             JaxbRulesProbe) prefix=jaxbrules/ ;;
             JaxbSchemaProbe) prefix=jaxbschema/ ;;
             *) prefix= ;;
@@ -33,9 +34,13 @@ for namespace in jakarta javax; do
             sources+=(package-info.java)
         fi
         for src in "${sources[@]}"; do
+            mkdir -p "$work/$(dirname "$src")"
             sed "s/^import \(static \)\{0,1\}jakarta\.xml\.bind\./import \1$namespace.xml.bind./;s/^import jakarta\.activation\./import $namespace.activation./" "tests/fixtures/$prefix$src" >"$work/$src"
         done
         javac --release 17 -cp "$compile_cp" -d "$path" "${sources[@]/#/$work/}"
+        if [[ $probe == JaxbFactoryProbe ]]; then
+            cp tests/fixtures/jaxbfactory/jaxb.index "$path/jaxbfactory/"
+        fi
         jar cfe "$path.jar" "$main" -C "$path" .
         reference=${JAVAWC_REFERENCE_JAVA:-java}
         runner=()
@@ -50,7 +55,7 @@ for namespace in jakarta javax; do
             if [[ $namespace == jakarta ]]; then mkdir "$work/reference"; fi
             run_args=(--dir "$path.data::/xml" "$path.wasm" -- /xml)
         fi
-        if [[ $probe =~ ^Jaxb(Attachment|Mtom|Util|Binding|Adapted|Property|Choice|Subtype|Schema|Source|Wrapped|Facade|Location|Http|Rules)Probe$ ]]; then
+        if [[ $probe =~ ^Jaxb(Attachment|Mtom|Util|Factory|Binder|Listener|GenerateSchema|Binding|Adapted|Property|Choice|Subtype|Schema|Source|Wrapped|Facade|Location|Http|Rules)Probe$ ]]; then
             # Both namespaces use the same binding semantics as the Jakarta RI.
             if [[ $namespace == jakarta ]]; then
                 ri=$repo/org/glassfish/jaxb

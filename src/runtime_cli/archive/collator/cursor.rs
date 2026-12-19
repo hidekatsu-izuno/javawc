@@ -150,10 +150,7 @@ pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
          strength: i32,
          mode: i32|
          -> Result<i32> {
-            let cursor = handle
-                .data(&caller)?
-                .and_then(|h| h.downcast_ref::<Mutex<Cursor>>())
-                .context("invalid collation cursor")?;
+            let cursor = crate::runtime_cli::archive::host_ref::<Mutex<Cursor>, _>(&caller, &handle, "invalid collation cursor")?;
             let mut cursor = cursor
                 .lock()
                 .map_err(|_| wasmtime::Error::msg("invalid collation cursor state"))?;

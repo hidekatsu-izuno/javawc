@@ -6,7 +6,7 @@ use crate::wasm::bytecode::{
 };
 use W::*;
 const E: BlockType = BlockType::Empty;
-type Code = Vec<W<'static>>;
+use crate::wasm::bytecode::Code;
 
 pub(super) fn currency<R: Read + Seek>(
     class: u32,

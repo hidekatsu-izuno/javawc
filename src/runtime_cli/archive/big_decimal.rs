@@ -6,14 +6,14 @@ use std::{cmp::Ordering, fmt::Write as _};
 
 use javawc::wasm::archive_runtime::{self as abi, Import, big_decimal as op, big_integer as int};
 use openssl::bn::{BigNum, BigNumContext, BigNumRef};
-use wasmtime::{Caller, ExternRef, Linker, Result, Rooted};
+use wasmtime::{Caller, ExternRef, Linker, Result};
 
 use super::{
     big_integer as integer,
     http::{GuestArray, char_array, units},
 };
 
-type Handle = Rooted<ExternRef>;
+use crate::runtime_cli::archive::Handle;
 type Decimal = (BigNum, i32);
 type Arithmetic<T> = std::result::Result<T, i32>;
 

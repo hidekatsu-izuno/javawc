@@ -1,5 +1,6 @@
 //! Pull-driven JSON-P parsing over incremental Java stream reads.
 
+use crate::runtime_cli::MutexExt;
 mod lexer;
 mod model;
 mod tree;
@@ -302,8 +303,7 @@ pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
         |mut caller: Caller<'_, T>, state: Handle, cells: Option<GuestArray>| {
             let mut next = {
                 let mut parser = data::<SharedParser, _>(&caller, &state)?
-                    .lock()
-                    .expect("JSON parser");
+                    .lock_unpoisoned();
                 let Input::Model(model) = &mut parser.input else {
                     bail!("expected a JSON object model parser");
                 };
@@ -312,8 +312,7 @@ pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
             // Resolve carried values without holding a borrow on the Wasmtime caller.
             let original = next.resolve(&mut caller, cells)?;
             let mut parser = data::<SharedParser, _>(&caller, &state)?
-                .lock()
-                .expect("JSON parser");
+                .lock_unpoisoned();
             let Input::Model(model) = &mut parser.input else {
                 bail!("expected a JSON object model parser");
             };
@@ -330,7 +329,7 @@ pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
         Import::JsonParserFeed.name(),
         |mut caller: Caller<'_, T>, state: Handle, array: GuestArray, count: i32| {
             let shared = data::<SharedParser, _>(&caller, &state)?.clone();
-            let mut parser = shared.lock().expect("JSON parser");
+            let mut parser = shared.lock_unpoisoned();
             let Parser { lexer, input, .. } = &mut *parser;
             ensure!(!lexer.eof, "JSON parser already received end of input");
             lexer.compact();
@@ -356,8 +355,7 @@ pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
         Import::JsonParserStep.name(),
         |caller: Caller<'_, T>, state: Handle, operation: i32| {
             let mut parser = data::<SharedParser, _>(&caller, &state)?
-                .lock()
-                .expect("JSON parser");
+                .lock_unpoisoned();
             if let Input::Model(model) = &mut parser.input {
                 return Ok(match operation {
                     abi::HAS_NEXT => i32::from(model.has_next()),
@@ -404,8 +402,7 @@ pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
         |mut caller: Caller<'_, T>, state: Handle, numeric: i32, template: GuestArray| {
             let value = {
                 let parser = data::<SharedParser, _>(&caller, &state)?
-                    .lock()
-                    .expect("JSON parser");
+                    .lock_unpoisoned();
                 if numeric == abi::ERROR_TEXT {
                     parser.duplicate.as_ref().map(|key| {
                         format!("Duplicate key '{key}' is not allowed")
@@ -432,8 +429,7 @@ pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
         Import::JsonParserNumber.name(),
         |caller: Caller<'_, T>, state: Handle, integral: i32| {
             let parser = data::<SharedParser, _>(&caller, &state)?
-                .lock()
-                .expect("JSON parser");
+                .lock_unpoisoned();
             if parser.current != abi::VALUE_NUMBER {
                 return Ok((0, 0i64));
             }
@@ -451,8 +447,7 @@ pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
         Import::JsonParserLocation.name(),
         |caller: Caller<'_, T>, state: Handle, failure: i32| {
             let parser = data::<SharedParser, _>(&caller, &state)?
-                .lock()
-                .expect("JSON parser");
+                .lock_unpoisoned();
             if matches!(parser.input, Input::Model(_)) {
                 return Ok((-1, -1, -1));
             }
@@ -469,8 +464,7 @@ pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
         Import::JsonParserValue.name(),
         |mut caller: Caller<'_, T>, state: Handle, requested: i32| {
             let result = data::<SharedParser, _>(&caller, &state)?
-                .lock()
-                .expect("JSON parser")
+                .lock_unpoisoned()
                 .materialize(requested);
             Ok(match result {
                 Ok(value) => (
@@ -487,8 +481,7 @@ pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
         Import::JsonParserContext.name(),
         |caller: Caller<'_, T>, state: Handle| {
             Ok(data::<SharedParser, _>(&caller, &state)?
-                .lock()
-                .expect("JSON parser")
+                .lock_unpoisoned()
                 .context())
         },
     )?;
@@ -501,8 +494,7 @@ pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
                 "invalid JSON reader key strategy"
             );
             data::<SharedParser, _>(&caller, &state)?
-                .lock()
-                .expect("JSON parser")
+                .lock_unpoisoned()
                 .key_strategy = strategy;
             Ok(())
         },

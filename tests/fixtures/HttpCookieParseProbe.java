@@ -53,6 +53,16 @@ public class HttpCookieParseProbe {
         expiry("Japan long name", "Sun Jan 01 2040 12:30:45 GMTJapan Standard Time", 2209001445L);
         expiry("Central European summer", "Sun Jan 01 2040 12:30:45 GMTCEST", 2209026645L);
         expiry("Newfoundland half hour", "Sun Jan 01 2040 12:30:45 GMTNewfoundland Standard Time", 2209046445L);
+        expiry("Nepal Time", "Sun Jan 01 2040 12:30:45 GMTNepal Time", 2209013145L);
+        expiry("Chatham Standard Time", "Sun Jan 01 2040 12:30:45 GMTChatham Standard Time", 2208987945L);
+        expiry("Chatham Daylight Time", "Sun Jan 01 2040 12:30:45 GMTChatham Daylight Time", 2208984345L);
+        expiry("Lord Howe Standard Time", "Sun Jan 01 2040 12:30:45 GMTLord Howe Standard Time", 2208996045L);
+        expiry("Lord Howe Daylight Time", "Sun Jan 01 2040 12:30:45 GMTLord Howe Daylight Time", 2208994245L);
+        expiry("Marquesas Time", "Sun Jan 01 2040 12:30:45 GMTMarquesas Time", 2209068045L);
+        expiry("South Africa Standard Time", "Sun Jan 01 2040 12:30:45 GMTSouth Africa Standard Time", 2209026645L);
+        expiry("India Standard Time", "Sun Jan 01 2040 12:30:45 GMTIndia Standard Time", 2209014045L);
+        expiry("IST", "Sun Jan 01 2040 12:30:45 GMTIST", 2209026645L);
+        expiry("Singapore Standard Time", "Sun Jan 01 2040 12:30:45 GMTSingapore Standard Time", 2209005045L);
         expiry("unknown zone", "Sun Jan 01 2040 12:30:45 GMTUnknown", 2209033845L);
         expiry("one-digit time", "Sun, 1 Jan 2040 2:3:4 GMT", 2208996184L);
         expiry("inner spaces", "Sun,  01 Jan 2040 12:30:45 GMT", 2209033845L);

@@ -214,7 +214,7 @@ impl Constructor {
         ) || matches!(
             class,
             DateTimeException
-                | ZonedDateTime(super::super::zoned_date_time::Class::UnsupportedField)
+                | ZonedDateTime(super::super::zoned_date_time::Class::UnsupportedField | super::super::zoned_date_time::Class::RulesError)
                 | Document(
                     super::super::documents::Class::JsonError
                         | super::super::documents::Class::JsonGenerationError
@@ -258,7 +258,7 @@ impl Constructor {
                 | ConcurrentModificationException
                 | NoSuchElementException
                 | DateTimeException
-                | ZonedDateTime(super::super::zoned_date_time::Class::UnsupportedField)
+                | ZonedDateTime(super::super::zoned_date_time::Class::UnsupportedField | super::super::zoned_date_time::Class::RulesError)
                 | Error
                 | BootstrapMethodError
                 | LambdaConversionException
@@ -369,6 +369,7 @@ impl Constructor {
                     || matches!(
                         class,
                         LinkageError | ClassNotFoundException | AssertionError | ServiceConfigurationError | StringConcatException
+                            | Crypto(super::super::crypto::Class::DecapsulateException)
                     ) =>
             {
                 (Message::Explicit(1), Some(2))

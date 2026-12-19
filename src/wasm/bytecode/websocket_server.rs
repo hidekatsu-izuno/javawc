@@ -85,7 +85,7 @@ const CONFIGURATOR: Builtin = Builtin::WebSocketServer(Configurator);
 const COLLECTIONS: Builtin = Builtin::Collections(C::Collections);
 const L: Builtin = Builtin::Collections(C::List);
 const EMPTY: BlockType = BlockType::Empty;
-type Code = Vec<W<'static>>;
+use crate::wasm::bytecode::Code;
 const ENDPOINT: u32 = 0;
 const PATH: u32 = 1;
 const ENCODERS: u32 = 2;

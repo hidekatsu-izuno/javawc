@@ -1,5 +1,6 @@
 //! TLS callbacks dispatched on the Wasmtime store that owns the Java managers.
 
+use crate::runtime_cli::MutexExt;
 use crate::runtime_cli::archive::object::Payload as _;
 
 use std::{
@@ -11,7 +12,7 @@ use std::{
 use javawc::wasm::archive_runtime::{self as abi, crypto as jca, http_layout};
 use tokio::sync::{Notify, oneshot};
 use wasmtime::{
-    AsContextMut, Caller, EqRef, Extern, OwnedRooted, Result, RootScope, Rooted, StoreContextMut,
+    AsContextMut, Caller, Extern, OwnedRooted, Result, RootScope, StoreContextMut,
     StructRef, ThrownException, TypedFunc, Val, error::Context,
 };
 
@@ -20,8 +21,8 @@ use crate::runtime_cli::archive::Runtime;
 pub(in crate::runtime_cli) use crate::runtime_cli::archive::crypto::engine::HttpEngine;
 
 type Access<T> = fn(&mut T) -> &mut Runtime;
-type Object = Rooted<StructRef>;
-type Reference = Option<Rooted<EqRef>>;
+use crate::runtime_cli::archive::Object;
+use crate::runtime_cli::archive::GuestRef as Reference;
 
 #[derive(Default)]
 pub(in crate::runtime_cli::archive) struct Handshakes {
@@ -75,13 +76,12 @@ impl Handshakes {
 
 impl Queue {
     pub(in crate::runtime_cli::archive) fn pending(&self) -> bool {
-        !self.actions.lock().expect("HTTP TLS callbacks").is_empty()
+        !self.actions.lock_unpoisoned().is_empty()
     }
 
     fn push(&self, action: Action) {
         self.actions
-            .lock()
-            .expect("HTTP TLS callbacks")
+            .lock_unpoisoned()
             .push_back(action);
         self.ready.notify_waiters();
     }
@@ -210,13 +210,12 @@ pub(in crate::runtime_cli::archive) fn pump<T: 'static>(
     let Some(queue) = runtime(store.data_mut()).handshakes.queue() else {
         return Ok(false);
     };
-    let count = queue.actions.lock().expect("HTTP TLS callbacks").len();
+    let count = queue.actions.lock_unpoisoned().len();
     let mut delivered = false;
     for _ in 0..count {
         let action = queue
             .actions
-            .lock()
-            .expect("HTTP TLS callbacks")
+            .lock_unpoisoned()
             .pop_front();
         match action {
             Some(Action::Run {

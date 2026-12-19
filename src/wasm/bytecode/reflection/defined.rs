@@ -166,7 +166,11 @@ fn read_proxy_executables<R: Read + Seek>(
     code.extend([
         W::LocalGet(0),
         W::RefCastNonNull(HeapType::Concrete(class)),
-        W::I32Const(i32::from(kind == Kind::Constructor)),
+        W::I32Const(match kind {
+            Kind::Method => 0,
+            Kind::Constructor => 1,
+            Kind::Field => 2,
+        }),
         W::I32Const(i32::from(public)),
         W::Call(linker.import(Import::ReadProxyExecutables)),
     ]);
@@ -455,7 +459,7 @@ pub(super) fn metadata(
         Operation::Hash => HASH,
         _ => return,
     };
-    if_inline_metadata(method, code);
+    if_inline_metadata(method, OWNER, code);
     documents::field(method, field, 0, code);
     match operation {
         Operation::ParameterTypes => code.push(W::Call(clone_array.expect("parameter copy"))),
@@ -478,7 +482,7 @@ pub(super) fn access_flags(
     flags: super::member::Flags,
     code: &mut Vec<W<'static>>,
 ) {
-    if_inline_metadata(method, code);
+    if_inline_metadata(method, OWNER, code);
     documents::field(method, MODIFIERS, 0, code);
     code.extend([W::LocalTee(1), W::I32Const(0xffff), W::I32And]);
     flags.select(
@@ -497,13 +501,13 @@ pub(super) fn access_flags(
     code.extend([W::Return, W::End, W::End]);
 }
 
-fn if_inline_metadata(method: u32, code: &mut Vec<W<'static>>) {
+fn if_inline_metadata(member: u32, owner: u32, code: &mut Vec<W<'static>>) {
     code.extend([
         W::LocalGet(0),
-        W::RefTestNonNull(HeapType::Concrete(method)),
+        W::RefTestNonNull(HeapType::Concrete(member)),
         W::If(BlockType::Empty),
     ]);
-    documents::field(method, OWNER, 0, code);
+    documents::field(member, owner, 0, code);
     code.extend([W::RefIsNull, W::I32Eqz, W::If(BlockType::Empty)]);
 }
 

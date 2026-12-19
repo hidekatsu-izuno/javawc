@@ -62,6 +62,28 @@ mod jndiname;
 mod socket_permission;
 mod references;
 mod regex;
+mod release_data;
+
+pub(in crate::runtime_cli::archive) type Handle = wasmtime::Rooted<wasmtime::ExternRef>;
+pub(in crate::runtime_cli::archive) type Object = wasmtime::Rooted<wasmtime::StructRef>;
+pub(in crate::runtime_cli::archive) type GuestRef = Option<wasmtime::Rooted<wasmtime::EqRef>>;
+
+pub(in crate::runtime_cli::archive) fn host_ref_opt<'a, T: 'static, S>(
+    caller: &'a wasmtime::Caller<'_, S>,
+    handle: &Handle,
+) -> wasmtime::Result<Option<&'a T>> {
+    Ok(handle
+        .data(caller)?
+        .and_then(|data| data.downcast_ref::<T>()))
+}
+
+pub(in crate::runtime_cli::archive) fn host_ref<'a, T: 'static, S>(
+    caller: &'a wasmtime::Caller<'_, S>,
+    handle: &Handle,
+    message: &'static str,
+) -> wasmtime::Result<&'a T> {
+    host_ref_opt(caller, handle)?.context(message)
+}
 pub(super) mod request_context;
 pub(super) mod servlet_cookie;
 mod sql_date_time;

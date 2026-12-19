@@ -1,0 +1,11 @@
+<jsp:root xmlns:jsp="http://java.sun.com/JSP/Page" version="3.1">
+  <jsp:directive.page contentType="text/plain;charset=UTF-8" session="false"/>
+  <jsp:output omit-xml-declaration="true"/>
+  <jsp:useBean id="item" class="fixture.PageBean"/>
+  <jsp:setProperty name="item" property="label">
+    <jsp:attribute name="value">left:${param.q}:right</jsp:attribute>
+  </jsp:setProperty>
+  <jsp:getProperty name="item" property="label"/>
+  <jsp:setProperty name="item" property="label"><jsp:attribute name="value"/></jsp:setProperty>
+  <jsp:text>|</jsp:text><jsp:getProperty name="item" property="label"/><jsp:text>|</jsp:text>${item.order}
+</jsp:root>

@@ -78,7 +78,7 @@ impl Store {
     }
 
     pub fn jar_url_kind(&self, index: i64, url: &[u16]) -> Result<Option<(i64, u8)>> {
-        let mut records = self.records.lock().unwrap();
+        let mut records = super::lock_unpoisoned(&self.records);
         let mut lo = 0;
         let mut hi = records.read(index, 0, HEADER)?.get_u32_le() as usize;
         ensure!(

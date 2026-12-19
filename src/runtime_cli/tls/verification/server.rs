@@ -1,5 +1,6 @@
 //! Run a server handshake step off the caller's stack while Java checks the peer.
 
+use crate::runtime_cli::MutexExt;
 use std::sync::{Arc, Condvar, Mutex};
 
 use openssl::{
@@ -58,8 +59,7 @@ impl Server {
     pub(super) fn configure_authorities(&self, ssl: &mut SslRef) -> i32 {
         let mut state = self
             .authorities
-            .lock()
-            .expect("client certificate authorities");
+            .lock_unpoisoned();
         match &mut *state {
             Authorities::New => {
                 *state = Authorities::Pending;
@@ -82,8 +82,7 @@ impl Server {
         matches!(
             *self
                 .authorities
-                .lock()
-                .expect("client certificate authorities"),
+                .lock_unpoisoned(),
             Authorities::Pending | Authorities::Issued
         )
     }
@@ -92,8 +91,7 @@ impl Server {
         matches!(
             *self
                 .authorities
-                .lock()
-                .expect("client certificate authorities"),
+                .lock_unpoisoned(),
             Authorities::Ready(_)
         )
     }
@@ -101,8 +99,7 @@ impl Server {
     pub(super) fn claim_authorities(&self) -> bool {
         let mut state = self
             .authorities
-            .lock()
-            .expect("client certificate authorities");
+            .lock_unpoisoned();
         if matches!(*state, Authorities::Pending) {
             *state = Authorities::Issued;
             true
@@ -122,8 +119,7 @@ impl Server {
 
         let mut state = self
             .authorities
-            .lock()
-            .expect("client certificate authorities");
+            .lock_unpoisoned();
         if matches!(*state, Authorities::Issued) {
             *state = Authorities::Ready(certificates.and_then(|certs| names(certs).ok()));
         }
@@ -131,7 +127,7 @@ impl Server {
 
     pub(super) fn verify(&self, gate: &Gate, ssl: &SslRef, request: Request) -> bool {
         {
-            let mut state = gate.state.lock().expect("certificate verification");
+            let mut state = gate.state.lock_unpoisoned();
             match *state {
                 State::New => *state = State::Pending(request),
                 State::Decided { verdict, .. } => return verdict != Verdict::Reject,
@@ -139,7 +135,7 @@ impl Server {
             }
         }
         // The callback can only wait when a worker owns the OpenSSL stream.
-        let Some(step) = self.step.lock().expect("TLS handshake step").take() else {
+        let Some(step) = self.step.lock_unpoisoned().take() else {
             return false;
         };
         let Ok(session) =
@@ -151,7 +147,7 @@ impl Server {
         if step.notice.send(View { session, alpn }).is_err() {
             return false;
         }
-        let state = gate.state.lock().expect("certificate verification");
+        let state = gate.state.lock_unpoisoned();
         let mut state = self
             .verdict
             .wait_while(state, |state| {
@@ -172,7 +168,7 @@ pub(in crate::runtime_cli) struct ServerGate(Arc<Gate>);
 pub(in crate::runtime_cli) fn server_gate(ssl: &SslRef) -> Option<ServerGate> {
     let gate = gate(ssl)?;
     gate.server.as_ref()?;
-    let state = gate.state.lock().expect("certificate verification");
+    let state = gate.state.lock_unpoisoned();
     matches!(*state, State::New).then(|| ServerGate(Arc::clone(gate)))
 }
 
@@ -195,7 +191,7 @@ impl<T: Send + 'static> Worker<T> {
             .as_ref()
             .expect("server certificate verification");
         let (notice, receiver) = oneshot::channel();
-        *server.step.lock().expect("TLS handshake step") = Some(Step { notice, previous });
+        *server.step.lock_unpoisoned() = Some(Step { notice, previous });
         Self {
             gate,
             notice: Some(receiver),
@@ -232,7 +228,7 @@ impl<T: Send + 'static> Worker<T> {
             .server
             .as_ref()
             .expect("server certificate verification");
-        server.step.lock().expect("TLS handshake step").take();
+        server.step.lock_unpoisoned().take();
         Some(output)
     }
 
@@ -267,7 +263,7 @@ impl<T> Drop for Worker<T> {
 impl<T> Worker<T> {
     fn cancel(&mut self) {
         if std::mem::take(&mut self.running) {
-            let mut state = self.gate.state.lock().expect("certificate verification");
+            let mut state = self.gate.state.lock_unpoisoned();
             *state = State::Cancelled;
             self.gate
                 .server

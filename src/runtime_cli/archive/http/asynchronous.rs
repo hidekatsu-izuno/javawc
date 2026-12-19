@@ -1,5 +1,6 @@
 //! Nonblocking HTTP transfers that keep WasmGC values on the calling store.
 
+use crate::runtime_cli::MutexExt;
 pub(in crate::runtime_cli::archive) mod push;
 use crate::runtime_cli::archive::object::Payload as _;
 
@@ -88,7 +89,7 @@ struct Delivery(Mutex<Option<Arc<Active>>>);
 
 impl Delivery {
     fn release(&self) {
-        self.0.lock().expect("HTTP executor delivery").take();
+        self.0.lock_unpoisoned().take();
     }
 }
 
@@ -120,7 +121,7 @@ impl ClientTasks {
         executor: bool,
         work: impl Future<Output = TransferResult> + Send + 'static,
     ) -> Result<HttpTask> {
-        let mut jobs = self.jobs.lock().expect("HTTP client tasks");
+        let mut jobs = self.jobs.lock_unpoisoned();
         let completed = Arc::new(AtomicBool::new(jobs.shutdown));
         let (job, delivery) = if jobs.shutdown {
             (Job::Closed, None)
@@ -171,7 +172,7 @@ impl ClientTasks {
         self: &Arc<Self>,
         transport: IncomingTransport,
     ) -> std::result::Result<Arc<IncomingBody>, Error> {
-        let mut jobs = self.jobs.lock().expect("HTTP client tasks");
+        let mut jobs = self.jobs.lock_unpoisoned();
         if jobs.cancelled {
             return Err(Error::HttpProtocolError);
         }
@@ -192,7 +193,7 @@ impl ClientTasks {
         self: &Arc<Self>,
         transport: IncomingTransport,
     ) -> std::result::Result<Arc<Publisher>, Error> {
-        let mut jobs = self.jobs.lock().expect("HTTP client tasks");
+        let mut jobs = self.jobs.lock_unpoisoned();
         if jobs.cancelled {
             return Err(Error::HttpProtocolError);
         }
@@ -212,7 +213,7 @@ impl ClientTasks {
 
     fn cancel(&self) {
         let active: Vec<_> = {
-            let mut jobs = self.jobs.lock().expect("HTTP client tasks");
+            let mut jobs = self.jobs.lock_unpoisoned();
             if jobs.cancelled {
                 return;
             }
@@ -247,7 +248,7 @@ impl ClientTasks {
     }
 
     fn shutdown(&self) {
-        let mut jobs = self.jobs.lock().expect("HTTP client tasks");
+        let mut jobs = self.jobs.lock_unpoisoned();
         jobs.shutdown = true;
         if jobs.active.is_empty() {
             self.clear_connections();
@@ -256,7 +257,7 @@ impl ClientTasks {
     }
 
     fn finished(&self, id: u64) {
-        let mut jobs = self.jobs.lock().expect("HTTP client tasks");
+        let mut jobs = self.jobs.lock_unpoisoned();
         jobs.active.remove(&id);
         if jobs.active.is_empty() {
             if jobs.shutdown {
@@ -267,12 +268,12 @@ impl ClientTasks {
     }
 
     fn terminated(&self) -> bool {
-        let jobs = self.jobs.lock().expect("HTTP client tasks");
+        let jobs = self.jobs.lock_unpoisoned();
         jobs.shutdown && jobs.active.is_empty()
     }
 
     fn cancelled(&self) -> bool {
-        self.jobs.lock().expect("HTTP client tasks").cancelled
+        self.jobs.lock_unpoisoned().cancelled
     }
 
     fn clear_connections(&self) {
@@ -283,8 +284,7 @@ impl ClientTasks {
     #[cfg(test)]
     fn idle(&self) -> bool {
         self.jobs
-            .lock()
-            .expect("HTTP client tasks")
+            .lock_unpoisoned()
             .active
             .is_empty()
     }
@@ -368,7 +368,7 @@ impl HttpTask {
     }
 
     fn poll(&self, wait: i64) -> Result<Option<Completion>> {
-        let mut state = self.job.lock().expect("HTTP task");
+        let mut state = self.job.lock_unpoisoned();
         let Job::Transfer(job) = state
             .as_mut()
             .context("HTTP task result already consumed")?
@@ -407,8 +407,7 @@ impl HttpTask {
         self.interrupted.store(true, Ordering::Release);
         if self
             .activation
-            .lock()
-            .expect("HTTP executor admission")
+            .lock_unpoisoned()
             .is_none()
         {
             self.abort_transfer();
@@ -416,7 +415,7 @@ impl HttpTask {
     }
 
     fn abort_transfer(&self) {
-        if let Some(Job::Transfer(job)) = self.job.lock().expect("HTTP task").as_ref() {
+        if let Some(Job::Transfer(job)) = self.job.lock_unpoisoned().as_ref() {
             job.abort();
         }
     }
@@ -426,11 +425,10 @@ impl HttpTask {
         // admission and can run the request after the future is cancelled.
         if interrupt {
             self.activation
-                .lock()
-                .expect("HTTP executor admission")
+                .lock_unpoisoned()
                 .take();
         }
-        if let Some(Job::Transfer(job)) = self.job.lock().expect("HTTP task").take()
+        if let Some(Job::Transfer(job)) = self.job.lock_unpoisoned().take()
             && interrupt
         {
             job.abort();
@@ -443,8 +441,7 @@ impl HttpTask {
     fn activate(&self) {
         if let Some(admit) = self
             .activation
-            .lock()
-            .expect("HTTP executor admission")
+            .lock_unpoisoned()
             .take()
         {
             if self.interrupted.load(Ordering::Acquire) {
@@ -888,10 +885,7 @@ fn host_data<'a, D: 'static, T>(
     caller: &'a Caller<'_, T>,
     reference: &Rooted<ExternRef>,
 ) -> Result<&'a D> {
-    reference
-        .data(caller)?
-        .and_then(|data| data.downcast_ref::<D>())
-        .context("invalid HTTP task reference")
+    crate::runtime_cli::archive::host_ref::<D, _>(caller, &reference, "invalid HTTP task reference")
 }
 
 async fn wait_for<F: Future>(future: F, nanos: i64) -> Option<F::Output> {

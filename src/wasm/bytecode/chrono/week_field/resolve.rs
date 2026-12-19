@@ -14,7 +14,7 @@ const ADD: &str = "(JLjava/time/temporal/TemporalUnit;)Ljava/time/chrono/ChronoL
 const YMD: &str = "(III)Ljava/time/chrono/ChronoLocalDate;";
 const CHECK: &str = "(JLjava/time/temporal/TemporalField;)I";
 const EMPTY: BlockType = BlockType::Empty;
-type Code = Vec<W<'static>>;
+use crate::wasm::bytecode::Code;
 const CHRONO: u32 = 4;
 const RESULT: u32 = 5;
 const DOW: u32 = 6;

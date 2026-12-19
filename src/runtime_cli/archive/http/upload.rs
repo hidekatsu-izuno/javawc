@@ -1,5 +1,6 @@
 //! The transport requests one chunk at a time from the owning Wasmtime store.
 
+use crate::runtime_cli::MutexExt;
 use crate::runtime_cli::archive::object::PayloadType as _;
 
 pub(super) mod flow;
@@ -20,7 +21,7 @@ use hyper::body::{Body, Bytes, Frame, SizeHint};
 use javawc::wasm::archive_runtime as abi;
 use tokio::sync::{Notify, oneshot};
 use wasmtime::{
-    AsContextMut, Caller, EqRef, Extern, OwnedRooted, Result, RootScope, Rooted, StoreContextMut,
+    AsContextMut, Caller, Extern, OwnedRooted, Result, RootScope, StoreContextMut,
     StructRef, ThrownException, TypedFunc, ensure, error::Context as _,
 };
 #[cfg(test)]
@@ -30,8 +31,8 @@ use wasmtime_wasi_http::{Error, WasiBody};
 use super::{super::Runtime, array_field, payload};
 
 type Access<T> = fn(&mut T) -> &mut Runtime;
-type Object = Rooted<StructRef>;
-type Reference = Option<Rooted<EqRef>>;
+use crate::runtime_cli::archive::Object;
+use crate::runtime_cli::archive::GuestRef as Reference;
 type Chunk = std::result::Result<Option<Bytes>, Error>;
 
 #[derive(Default)]
@@ -111,19 +112,18 @@ impl Uploads {
 
 impl Queue {
     pub(in crate::runtime_cli::archive) fn pending(&self) -> bool {
-        !self.actions.lock().expect("HTTP upload queue").is_empty()
+        !self.actions.lock_unpoisoned().is_empty()
     }
 
     fn push(&self, action: Action) {
         self.actions
-            .lock()
-            .expect("HTTP upload queue")
+            .lock_unpoisoned()
             .push_back(action);
         self.ready.notify_waiters();
     }
 
     fn pop(&self) -> Option<Action> {
-        self.actions.lock().expect("HTTP upload queue").pop_front()
+        self.actions.lock_unpoisoned().pop_front()
     }
 }
 
@@ -357,7 +357,7 @@ pub(in crate::runtime_cli::archive) fn pump<T: 'static>(
     };
     // Process a snapshot so polling a Future or running a loop tick stays bounded
     // when the transport asks immediately for the next chunk.
-    let count = queue.actions.lock().expect("HTTP upload queue").len();
+    let count = queue.actions.lock_unpoisoned().len();
     let mut processed = false;
     for _ in 0..count {
         let Some(action) = queue.pop() else { break };

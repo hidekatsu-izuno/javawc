@@ -1,5 +1,6 @@
 //! Delay a request body until the peer accepts its Expect header.
 
+use crate::runtime_cli::MutexExt;
 use std::{
     future::Future as _,
     pin::Pin,
@@ -84,7 +85,7 @@ pub(super) fn install(mut request: Request<WasiBody>, fallback: bool) -> Request
 
 impl Permit {
     pub(super) fn allow(&self) {
-        let mut state = self.0.lock().expect("HTTP continue state");
+        let mut state = self.0.lock_unpoisoned();
         if matches!(state.decision, Decision::Waiting) {
             state.decision = Decision::Send;
             if let Some(wake) = state.wake.take() {
@@ -94,7 +95,7 @@ impl Permit {
     }
 
     pub(super) fn skip_if_waiting(&self) -> bool {
-        let mut state = self.0.lock().expect("HTTP continue state");
+        let mut state = self.0.lock_unpoisoned();
         if matches!(state.decision, Decision::Send) {
             return false;
         }
@@ -103,7 +104,7 @@ impl Permit {
     }
 
     pub(in crate::runtime_cli) fn sent(&self, cx: &Context<'_>) -> bool {
-        let mut state = self.0.lock().expect("HTTP continue state");
+        let mut state = self.0.lock_unpoisoned();
         if state.finished {
             return true;
         }
@@ -119,7 +120,7 @@ impl Permit {
 
     fn finish(&self) {
         let response_reader = {
-            let mut state = self.0.lock().expect("HTTP continue state");
+            let mut state = self.0.lock_unpoisoned();
             state.finished = true;
             state.response_reader.take()
         };
@@ -129,7 +130,7 @@ impl Permit {
     }
 
     fn decision(&self) -> Decision {
-        self.0.lock().expect("HTTP continue state").decision
+        self.0.lock_unpoisoned().decision
     }
 }
 

@@ -89,6 +89,8 @@ pub(in crate::wasm::bytecode) enum Method {
     Loggable,
     Record,
     Message(Message, bool),
+    BundleMessage(Message, bool, bool),
+    Trace(&'static str, Message),
     Shortcut(&'static str, bool),
     Handlers,
     UpdateHandlers(bool),
@@ -105,6 +107,18 @@ impl Method {
         (Logger, "getAnonymousLogger", RESULT) => Self::Anonymous(false),
         (Logger, "getAnonymousLogger", BUNDLE_RESULT) => Self::Anonymous(true),
         (Logger, "getGlobal", RESULT) => Self::Global,
+        (Logger, "entering" | "exiting", "(Ljava/lang/String;Ljava/lang/String;)V") => Self::Trace(if name=="entering"{"ENTRY"}else{"RETURN"},Message::Text),
+        (Logger, "entering" | "exiting", "(Ljava/lang/String;Ljava/lang/String;Ljava/lang/Object;)V") => Self::Trace(if name=="entering"{"ENTRY {0}"}else{"RETURN {0}"},Message::Parameter),
+        (Logger, "entering", "(Ljava/lang/String;Ljava/lang/String;[Ljava/lang/Object;)V") => Self::Trace("ENTRY",Message::Parameters),
+        (Logger, "throwing", "(Ljava/lang/String;Ljava/lang/String;Ljava/lang/Throwable;)V") => Self::Trace("THROW",Message::Thrown),
+        (Logger, "logrb", "(Ljava/util/logging/Level;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;)V") => Self::BundleMessage(Message::Text,true,true),
+        (Logger, "logrb", "(Ljava/util/logging/Level;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/Object;)V") => Self::BundleMessage(Message::Parameter,true,true),
+        (Logger, "logrb", "(Ljava/util/logging/Level;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/Throwable;)V") => Self::BundleMessage(Message::Thrown,true,true),
+        (Logger, "logrb", "(Ljava/util/logging/Level;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;[Ljava/lang/Object;)V") => Self::BundleMessage(Message::Parameters,true,true),
+        (Logger, "logrb", "(Ljava/util/logging/Level;Ljava/lang/String;Ljava/lang/String;Ljava/util/ResourceBundle;Ljava/lang/String;Ljava/lang/Throwable;)V") => Self::BundleMessage(Message::Thrown,true,false),
+        (Logger, "logrb", "(Ljava/util/logging/Level;Ljava/lang/String;Ljava/lang/String;Ljava/util/ResourceBundle;Ljava/lang/String;[Ljava/lang/Object;)V") => Self::BundleMessage(Message::Parameters,true,false),
+        (Logger, "logrb", "(Ljava/util/logging/Level;Ljava/util/ResourceBundle;Ljava/lang/String;Ljava/lang/Throwable;)V") => Self::BundleMessage(Message::Thrown,false,false),
+        (Logger, "logrb", "(Ljava/util/logging/Level;Ljava/util/ResourceBundle;Ljava/lang/String;[Ljava/lang/Object;)V") => Self::BundleMessage(Message::Parameters,false,false),
         (Logger, "getName", STRING) => Self::Read(NAME),
         (Logger, "getLevel", LEVEL) => Self::Read(LEVEL_FIELD),
         (Logger, "setLevel", PUT_LEVEL) => Self::Write(LEVEL_FIELD),
@@ -168,8 +182,18 @@ impl Method {
         }))
     }
 
+    pub(super) fn since(self) -> u16 {
+        if matches!(self, Self::BundleMessage(_, false, _)) {
+            9
+        } else {
+            8
+        }
+    }
     pub(super) fn access(self) -> u16 {
         match self {
+            Self::BundleMessage(Message::Parameters, _, false) => {
+                PUBLIC | crate::java::classfile::VARARGS
+            }
             Self::Init => PROTECTED,
             Self::Global => PUBLIC | STATIC | FINAL,
             Self::Named(_) | Self::Anonymous(_) => PUBLIC | STATIC,
@@ -209,7 +233,13 @@ impl Method {
             Self::Bundle => return set_bundle(class, linker, code),
             Self::Loggable => return is_loggable(class, linker, code),
             Self::Record => return publish(class, linker, code),
-            Self::Message(kind, explicit) => return message(class, kind, explicit, linker, code),
+            Self::Message(kind, explicit) => {
+                return message(class, kind, explicit, None, linker, code);
+            }
+            Self::BundleMessage(kind, explicit, named) => {
+                return message(class, kind, explicit, Some(named), linker, code);
+            }
+            Self::Trace(label, kind) => return trace(class, label, kind, linker, code),
             Self::Shortcut(level, lazy) => {
                 code.push(W::LocalGet(0));
                 level_constant(level, linker, code);
@@ -644,10 +674,11 @@ fn message<R: Read + Seek>(
     class: u32,
     kind: Message,
     explicit: bool,
+    bundle: Option<bool>,
     linker: &mut Linker<R>,
     code: &mut Vec<W<'static>>,
 ) -> Result<Vec<ValType>> {
-    let message = if explicit { 4 } else { 2 };
+    let message = if explicit { 4 } else { 2 } + u32::from(bundle.is_some());
     let extra = message + 1;
     let output = match kind {
         Message::Parameter | Message::Parameters | Message::Thrown | Message::ThrownSupplier => {
@@ -755,6 +786,66 @@ fn message<R: Read + Seek>(
         code,
     );
 
+    if let Some(named) = bundle {
+        let arg = message - 1;
+        code.extend([
+            W::LocalGet(arg),
+            W::RefIsNull,
+            W::I32Eqz,
+            W::If(BlockType::Empty),
+        ]);
+        if named {
+            put(
+                record,
+                output,
+                record::BUNDLE_NAME,
+                [W::LocalGet(arg)],
+                code,
+            );
+            let get = crate::wasm::bytecode::instant::static_call(
+                class,
+                RESOURCE_BUNDLE,
+                "getBundle",
+                "(Ljava/lang/String;)Ljava/util/ResourceBundle;",
+                linker,
+            )?;
+            code.push(W::Block(BlockType::Empty));
+            exceptions::open_catch(code);
+            put(
+                record,
+                output,
+                record::BUNDLE_FIELD,
+                [W::LocalGet(arg), W::Call(get)],
+                code,
+            );
+            code.push(W::Br(2));
+            exceptions::close_catch(code);
+            code.extend([W::Drop, W::End]);
+        } else {
+            put(
+                record,
+                output,
+                record::BUNDLE_FIELD,
+                [W::LocalGet(arg)],
+                code,
+            );
+            let get = virtual_call(RESOURCE_BUNDLE, "getBaseBundleName", STRING, linker)?;
+            put(
+                record,
+                output,
+                record::BUNDLE_NAME,
+                [W::LocalGet(arg), W::Call(get)],
+                code,
+            );
+        }
+        code.extend([
+            W::End,
+            W::LocalGet(0),
+            W::LocalGet(output),
+            W::Call(virtual_call(LOGGER, "log", PUT_RECORD, linker)?),
+        ]);
+        return Ok(vec![PAYLOAD, PAYLOAD]);
+    }
     // Convenience calls use the closest configured bundle in the parent chain.
     code.extend([
         W::LocalGet(0),
@@ -948,4 +1039,105 @@ fn update_handlers<R: Read + Seek>(
     }
     put(class, 0, HANDLERS, [W::LocalGet(result)], code);
     Ok(vec![PAYLOAD, ValType::I32, PAYLOAD, ValType::I32])
+}
+
+fn trace<R: Read + Seek>(
+    class: u32,
+    label: &str,
+    kind: Message,
+    l: &mut Linker<R>,
+    c: &mut Vec<W<'static>>,
+) -> Result<Vec<ValType>> {
+    use W::{Call, LocalGet as Get, LocalSet as Set};
+    c.push(Get(0));
+    level_constant("FINER", l, c);
+    c.extend([Get(1), Get(2), Call(concat::word(label, l))]);
+    let mut locals = vec![];
+    let desc = match kind {
+        Message::Text => {
+            "(Ljava/util/logging/Level;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;)V"
+        }
+        Message::Parameter => {
+            c.push(Get(3));
+            "(Ljava/util/logging/Level;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/Object;)V"
+        }
+        Message::Thrown => {
+            c.push(Get(3));
+            "(Ljava/util/logging/Level;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/Throwable;)V"
+        }
+        _ => {
+            locals.extend([PAYLOAD, ValType::I32]);
+            let array = l.classes.load("[Ljava/lang/Object;")?;
+            let decimal = crate::wasm::bytecode::instant::static_call(
+                class,
+                Builtin::Wrapper(crate::wasm::bytecode::boxing::Primitive::Int),
+                "toString",
+                "(I)Ljava/lang/String;",
+                l,
+            )?;
+            c.extend([
+                Set(4),
+                Get(3),
+                W::RefIsNull,
+                W::I32Eqz,
+                W::If(BlockType::Empty),
+                W::Block(BlockType::Empty),
+                W::Loop(BlockType::Empty),
+                Get(5),
+                Get(3),
+                array_cast(array),
+                W::ArrayLen,
+                W::I32GeU,
+                W::BrIf(1),
+                Get(4),
+                Call(concat::word(" {", l)),
+                Get(5),
+                Call(decimal),
+                Call(concat::word("}", l)),
+                Call(l.concatenate_strings(4)),
+                Set(4),
+                Get(5),
+                W::I32Const(1),
+                W::I32Add,
+                Set(5),
+                W::Br(0),
+                W::End,
+                W::End,
+                W::End,
+                Get(4),
+                Get(3),
+            ]);
+            "(Ljava/util/logging/Level;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;[Ljava/lang/Object;)V"
+        }
+    };
+    c.push(Call(virtual_call(LOGGER, "logp", desc, l)?));
+    Ok(locals)
+}
+pub(super) fn add_registered<R: Read + Seek>(
+    l: &mut Linker<R>,
+    c: &mut Vec<W<'static>>,
+) -> Result<Vec<ValType>> {
+    let logger = l.classes.load_builtin(LOGGER);
+    let registry = l.logging_registry();
+    nonnull(1, l, c);
+    c.extend([
+        W::LocalGet(1),
+        W::Call(virtual_call(LOGGER, "getName", STRING, l)?),
+        W::LocalSet(2),
+    ]);
+    nonnull(2, l, c);
+    lookup_registered(2, 3, l, c);
+    c.extend([
+        W::LocalGet(3),
+        W::RefIsNull,
+        W::I32Eqz,
+        W::If(BlockType::Empty),
+        W::I32Const(0),
+        W::Return,
+        W::End,
+    ]);
+    put(logger, 1, NEXT, [W::GlobalGet(registry.head)], c);
+    put(logger, 1, REGISTERED, [W::I32Const(1)], c);
+    c.extend([W::LocalGet(1), W::GlobalSet(registry.head), W::I32Const(1)]);
+    Ok(vec![PAYLOAD; 2])
 }

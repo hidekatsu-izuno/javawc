@@ -6,7 +6,7 @@ use crate::wasm::bytecode::{
     instant::static_call,
 };
 use W::*;
-type Code = Vec<W<'static>>;
+use crate::wasm::bytecode::Code;
 const E: BlockType = BlockType::Empty;
 use crate::wasm::bytecode::resource::{HTTP_URL_CONNECTION_FIELDS, URL_CONNECTION_FIELDS};
 pub(super) const VERIFIER: u32 =

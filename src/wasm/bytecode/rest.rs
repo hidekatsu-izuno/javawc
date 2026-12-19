@@ -1,0 +1,176 @@
+//! Jakarta REST contracts used by application classes and virtual class files.
+mod client;
+mod core;
+mod delegate;
+mod ext;
+
+use super::{
+    Body,
+    exceptions::{Builtin, PAYLOAD},
+    link::Linker,
+};
+use crate::java::classfile::ABSTRACT;
+use anyhow::Result;
+use std::{
+    io::{Read, Seek},
+    sync::LazyLock,
+};
+use wasm_encoder::{BlockType, Instruction as W, ValType};
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) struct Class(usize);
+#[derive(Clone, Copy)]
+pub(super) struct Method(Class, usize);
+
+struct Interface {
+    access: u16,
+    owner: &'static str,
+    parents: Vec<&'static str>,
+    signature: Option<&'static str>,
+    methods: Vec<Entry>,
+}
+struct Entry {
+    name: &'static str,
+    descriptor: &'static str,
+    access: u16,
+    exceptions: Vec<&'static str>,
+    signature: Option<&'static str>,
+}
+
+fn names(list: &'static str) -> Vec<&'static str> {
+    list.split(',')
+        .filter(|s| !s.is_empty() && *s != "-")
+        .collect()
+}
+
+static API: LazyLock<Vec<Interface>> = LazyLock::new(|| {
+    static TEXT: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    let text = TEXT.get_or_init(|| super::declarations::read_compiler_table("rest-interfaces.tsv"));
+    let mut api: Vec<Interface> = Vec::new();
+    for line in text.lines() {
+        if line.starts_with('#') {
+            continue;
+        }
+        let mut columns = line.split('\t');
+        let owner = columns.next().unwrap();
+        if !owner.is_empty() {
+            api.push(Interface {
+                owner,
+                parents: names(columns.next().unwrap()),
+                signature: columns.next().filter(|s| !s.is_empty() && *s != "-"),
+                access: u16::from_str_radix(columns.next().unwrap(), 16).unwrap(),
+                methods: vec![],
+            });
+            continue;
+        }
+        let interface = api.last_mut().unwrap();
+        let name = columns.next().unwrap();
+        let descriptor = columns.next().unwrap();
+        let access = u16::from_str_radix(columns.next().unwrap(), 16).unwrap();
+        if access & ABSTRACT == 0 && name != "<init>" {
+            let supported = match interface.owner {
+                "jakarta/ws/rs/core/Response" => name == "getHeaders",
+                "jakarta/ws/rs/core/Link" => {
+                    matches!(name, "fromLink" | "fromUri" | "fromUriBuilder" | "valueOf")
+                }
+                "jakarta/ws/rs/SeBootstrap$Instance" => name != "stopOnShutdown",
+                "jakarta/ws/rs/SeBootstrap$Configuration" => {
+                    !matches!(name, "baseUri" | "baseUriBuilder")
+                }
+                "jakarta/ws/rs/core/Response$StatusType" => name != "toEnum",
+                "jakarta/ws/rs/sse/SseEventSource" => name != "target",
+                _ => true,
+            };
+            if !supported {
+                continue;
+            }
+        }
+        interface.methods.push(Entry {
+            name,
+            descriptor,
+            access,
+            exceptions: names(columns.next().unwrap()),
+            signature: columns.next().filter(|s| !s.is_empty() && *s != "-"),
+        });
+    }
+    api
+});
+
+fn builtin(owner: &str) -> Builtin {
+    Builtin::by_name(owner).unwrap_or_else(|| panic!("missing REST dependency {owner}"))
+}
+pub(super) fn lookup(owner: &str) -> Option<Class> {
+    if !owner.starts_with("jakarta/ws/rs/") {
+        return None;
+    }
+    Class::all().find(|k| k.name() == owner)
+}
+impl Class {
+    pub(super) fn all() -> impl Iterator<Item = Self> {
+        (0..API.len()).map(Self)
+    }
+    pub(super) fn access(self) -> u16 {
+        API[self.0].access
+    }
+    pub(super) fn name(self) -> &'static str {
+        API[self.0].owner
+    }
+    pub(super) fn interfaces(self) -> Vec<Builtin> {
+        API[self.0].parents.iter().map(|n| builtin(n)).collect()
+    }
+    pub(super) fn signature(self) -> Option<&'static str> {
+        API[self.0].signature
+    }
+    pub(super) fn find(self, name: &str, desc: &str) -> Option<Method> {
+        API[self.0]
+            .methods
+            .iter()
+            .position(|m| m.name == name && m.descriptor == desc)
+            .map(|i| Method(self, i))
+    }
+    pub(super) fn signatures(self) -> impl Iterator<Item = (&'static str, &'static str)> {
+        API[self.0].methods.iter().map(|m| (m.name, m.descriptor))
+    }
+}
+impl Method {
+    fn entry(self) -> &'static Entry {
+        &API[self.0.0].methods[self.1]
+    }
+    pub(super) fn access(self) -> u16 {
+        self.entry().access
+    }
+    pub(super) fn signature(self) -> Option<&'static str> {
+        self.entry().signature
+    }
+    pub(super) fn exceptions(self) -> &'static [&'static str] {
+        &self.entry().exceptions
+    }
+    pub(super) fn emit<R: Read + Seek>(
+        self,
+        id: u32,
+        l: &mut Linker<R>,
+        mut code: Vec<W<'static>>,
+    ) -> Result<Body> {
+        let owner = self.0.name();
+        let m = self.entry();
+        let locals = if m.access & ABSTRACT != 0 {
+            code.push(W::Unreachable);
+            vec![]
+        } else if m.name == "<init>" {
+            vec![]
+        } else if self.0.access() & crate::java::classfile::INTERFACE == 0
+            || m.access & crate::java::classfile::STATIC != 0
+        {
+            delegate::emit(owner, m.name, m.descriptor, id, l, &mut code)?
+        } else {
+            let emit = match owner.rsplit_once('/').unwrap().0 {
+                "jakarta/ws/rs/container" | "jakarta/ws/rs/ext" => ext::emit::<R>,
+                "jakarta/ws/rs/client" | "jakarta/ws/rs/sse" => client::emit::<R>,
+                _ => core::emit::<R>,
+            };
+            emit(owner, m.name, m.descriptor, id, l, &mut code)?
+        };
+        code.push(W::End);
+        Ok(Body::new(locals, code))
+    }
+}

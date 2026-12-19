@@ -14,7 +14,7 @@ const ALL: u32 = 2;
 const EMPTY: BlockType = BlockType::Empty;
 const OBJ: &str = "()Ljava/lang/Object;";
 const PUT: &str = "(Ljava/lang/Object;Ljava/lang/Object;)Ljava/lang/Object;";
-type Code = Vec<W<'static>>;
+use crate::wasm::bytecode::Code;
 
 pub(super) fn compose<R: Read + Seek>(
     class: u32,
@@ -42,7 +42,7 @@ pub(super) fn compose<R: Read + Seek>(
 }
 
 // Consume a collection and leave each element on the stack for the caller.
-fn begin<R: Read + Seek>(slot: u32, l: &mut Linker<R>, c: &mut Code) -> Result<()> {
+pub(super) fn begin<R: Read + Seek>(slot: u32, l: &mut Linker<R>, c: &mut Code) -> Result<()> {
     c.extend([
         W::Call(virtual_call(
             COLLECTION,
@@ -62,7 +62,7 @@ fn begin<R: Read + Seek>(slot: u32, l: &mut Linker<R>, c: &mut Code) -> Result<(
     ]);
     Ok(())
 }
-fn end(c: &mut Code) {
+pub(super) fn end(c: &mut Code) {
     c.extend([W::Br(0), W::End, W::End]);
 }
 

@@ -44,7 +44,7 @@ mod sequence_default;
 mod violation;
 mod xml;
 
-type Code = Vec<W<'static>>;
+use crate::wasm::bytecode::Code;
 
 #[derive(Clone, Copy)]
 enum PathName {

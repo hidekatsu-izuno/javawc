@@ -2,6 +2,7 @@
 
 mod context;
 mod results;
+mod keyinfo;
 mod service;
 use context::*;
 
@@ -77,9 +78,9 @@ pub(super) enum Op {
     Method(i32, Class),
     List(i32),
     Empty,
-    Null,
     Feature,
     OpenKeyFactory(u8),
+    ExtraKey(keyinfo::Method),
     DomMechanism,
     KeyInfo(bool),
     Name,
@@ -155,6 +156,27 @@ impl Op {
         (XmlFactory, "getKeyInfoFactory", "()Ljavax/xml/crypto/dsig/keyinfo/KeyInfoFactory;") => Self::OpenKeyFactory(2),
         (XmlKeyFactory, "getInstance", "()Ljavax/xml/crypto/dsig/keyinfo/KeyInfoFactory;") => Self::OpenKeyFactory(0),
         (XmlKeyFactory, "getInstance", "(Ljava/lang/String;)Ljavax/xml/crypto/dsig/keyinfo/KeyInfoFactory;") => Self::OpenKeyFactory(1),
+        (XmlKeyFactory, "<init>", "()V") => Self::SelectorInit,
+        (XmlKeyFactory, "getInstance", "(Ljava/lang/String;Ljava/lang/String;)Ljavax/xml/crypto/dsig/keyinfo/KeyInfoFactory;") => Self::ExtraKey(keyinfo::Method::Provider(1)),
+        (XmlKeyFactory, "getInstance", "(Ljava/lang/String;Ljava/security/Provider;)Ljavax/xml/crypto/dsig/keyinfo/KeyInfoFactory;") => Self::ExtraKey(keyinfo::Method::Provider(2)),
+        (XmlKeyFactory, "getProvider", "()Ljava/security/Provider;") => Self::ExtraKey(keyinfo::Method::Provider(0)),
+        (XmlKeyFactory, "getURIDereferencer", "()Ljavax/xml/crypto/URIDereferencer;") => Self::ExtraKey(keyinfo::Method::Resolver),
+        (XmlKeyFactory, "newPGPData", "([B)Ljavax/xml/crypto/dsig/keyinfo/PGPData;") => Self::ExtraKey(keyinfo::Method::Pgp(1)),
+        (XmlKeyFactory, "newPGPData", "([BLjava/util/List;)Ljavax/xml/crypto/dsig/keyinfo/PGPData;") => Self::ExtraKey(keyinfo::Method::Pgp(2)),
+        (XmlKeyFactory, "newPGPData", "([B[BLjava/util/List;)Ljavax/xml/crypto/dsig/keyinfo/PGPData;") => Self::ExtraKey(keyinfo::Method::Pgp(3)),
+        (XmlKeyFactory, "newRetrievalMethod", "(Ljava/lang/String;)Ljavax/xml/crypto/dsig/keyinfo/RetrievalMethod;") => Self::ExtraKey(keyinfo::Method::Retrieval(false)),
+        (XmlKeyFactory, "newRetrievalMethod", "(Ljava/lang/String;Ljava/lang/String;Ljava/util/List;)Ljavax/xml/crypto/dsig/keyinfo/RetrievalMethod;") => Self::ExtraKey(keyinfo::Method::Retrieval(true)),
+        (XmlPgpData | XmlPgpImpl,"getKeyId","()[B") => Self::Value(ds::PGP_ID),
+        (XmlPgpData | XmlPgpImpl,"getKeyPacket","()[B") => Self::Value(ds::PGP_PACKET),
+        (XmlPgpData | XmlPgpImpl,"getExternalElements",GET_LIST) => Self::ExtraKey(keyinfo::Method::External),
+        (XmlRetrieval | XmlRetrievalImpl,"getURI",GET_STRING) => Self::Text(ds::URI),
+        (XmlRetrievalImpl,"getType",GET_STRING) => Self::Text(ds::TYPE),
+        (XmlRetrievalImpl,"getHere",NODE_RESULT) => Self::ExtraKey(keyinfo::Method::Here),
+        (XmlRetrieval | XmlRetrievalImpl,"getTransforms",GET_LIST) => Self::List(ds::TRANSFORMS),
+        (XmlRetrieval | XmlRetrievalImpl,"dereference","(Ljavax/xml/crypto/XMLCryptoContext;)Ljavax/xml/crypto/Data;") => Self::ExtraKey(keyinfo::Method::Dereference),
+        (XmlDereferencerImpl,"dereference","(Ljavax/xml/crypto/URIReference;Ljavax/xml/crypto/XMLCryptoContext;)Ljavax/xml/crypto/Data;") => Self::ExtraKey(keyinfo::Method::Resolve),
+        (XmlNodeSetImpl,"iterator","()Ljava/util/Iterator;") => Self::ExtraKey(keyinfo::Method::Iterator),
+        (XmlKeyInfo | XmlKeyInfoImpl,"marshal","(Ljavax/xml/crypto/XMLStructure;Ljavax/xml/crypto/XMLCryptoContext;)V") => Self::ExtraKey(keyinfo::Method::Marshal),
         (XmlKeyFactory, "getMechanismType", GET_STRING) => Self::DomMechanism,
         (XmlKeyFactory, "newKeyInfo", "(Ljava/util/List;)Ljavax/xml/crypto/dsig/keyinfo/KeyInfo;") => Self::KeyInfo(false),
         (XmlKeyFactory, "newKeyInfo", "(Ljava/util/List;Ljava/lang/String;)Ljavax/xml/crypto/dsig/keyinfo/KeyInfo;") => Self::KeyInfo(true),
@@ -192,7 +214,7 @@ impl Op {
         (XmlFactory, "unmarshalXMLSignature", "(Ljavax/xml/crypto/XMLStructure;)Ljavax/xml/crypto/dsig/XMLSignature;") => Self::Read(true),
         (XmlFactory, "unmarshalXMLSignature", "(Ljavax/xml/crypto/dsig/XMLValidateContext;)Ljavax/xml/crypto/dsig/XMLSignature;") => Self::Read(false),
         (XmlMethodImpl | XmlCanonicalImpl | XmlTransformImpl, "getAlgorithm", GET_STRING) => Self::AlgorithmName,
-        (XmlMethodImpl | XmlCanonicalImpl | XmlTransformImpl, "getParameterSpec", GET_PARAM) => Self::Null,
+        (XmlMethodImpl | XmlCanonicalImpl | XmlTransformImpl, "getParameterSpec", GET_PARAM) => Self::ContextGet(1),
         (XmlDomSign | XmlDomVerify, "<init>", "(Ljava/security/Key;Lorg/w3c/dom/Node;)V") => Self::ContextInit(false),
         (XmlDomSign | XmlDomVerify, "<init>", "(Ljavax/xml/crypto/KeySelector;Lorg/w3c/dom/Node;)V") => Self::ContextInit(false),
         (XmlDomSign, "<init>", "(Ljavax/xml/crypto/KeySelector;Lorg/w3c/dom/Node;Lorg/w3c/dom/Node;)V") => Self::ContextInit(true),
@@ -228,7 +250,7 @@ impl Op {
         (XmlReference | XmlReferenceImpl, "getDigestValue", "()[B") => Self::Value(ds::EXPECTED_DIGEST),
         (XmlReference | XmlReferenceImpl, "getCalculatedDigestValue", "()[B") => Self::Value(ds::CALCULATED_DIGEST),
         (XmlSigValue | XmlSigValueImpl, "getValue", "()[B") => Self::Value(ds::SIGNATURE_VALUE),
-        (XmlFactory | XmlMethodImpl | XmlCanonicalImpl | XmlTransformImpl | XmlSignatureImpl | XmlInfoImpl | XmlReferenceImpl | XmlSigValueImpl | XmlKeyInfoImpl | XmlKeyValueImpl | XmlKeyFactory | XmlKeyNameImpl | XmlX509DataImpl | XmlIssuerSerialImpl | XmlDomStructure | XmlManifestImpl | XmlPropertyImpl | XmlPropertiesImpl | XmlObjectImpl, "isFeatureSupported", "(Ljava/lang/String;)Z") => Self::Feature,
+        (XmlFactory | XmlMethodImpl | XmlCanonicalImpl | XmlTransformImpl | XmlSignatureImpl | XmlInfoImpl | XmlReferenceImpl | XmlSigValueImpl | XmlKeyInfoImpl | XmlKeyValueImpl | XmlKeyFactory | XmlPgpImpl | XmlRetrievalImpl | XmlKeyNameImpl | XmlX509DataImpl | XmlIssuerSerialImpl | XmlDomStructure | XmlManifestImpl | XmlPropertyImpl | XmlPropertiesImpl | XmlObjectImpl, "isFeatureSupported", "(Ljava/lang/String;)Z") => Self::Feature,
     }
 
     pub(super) fn find(class: Class, name: &str, descriptor: &str) -> Option<Self> {
@@ -239,7 +261,7 @@ impl Op {
         match self {
             Self::ContextGet(_) if class == XmlTransformService => PUBLIC | crate::java::classfile::FINAL,
             Self::Abstract => PUBLIC | ABSTRACT,
-            Self::TransformFactory(_) | Self::OpenKeyFactory(0 | 1) | Self::MakeSelector => PUBLIC | STATIC,
+            Self::ExtraKey(keyinfo::Method::Provider(1 | 2)) | Self::TransformFactory(_) | Self::OpenKeyFactory(0 | 1) | Self::MakeSelector => PUBLIC | STATIC,
             Self::SelectorInit => PROTECTED,
             Self::Select if class == XmlKeySelector => PUBLIC | ABSTRACT,
             _ if class.access() & INTERFACE != 0 => PUBLIC | ABSTRACT,
@@ -268,6 +290,7 @@ impl Op {
             Self::Stream(which) => results::stream(class, which, linker, code),
             Self::TransformFactory(mode) => service::resolve(mode, class, linker, code),
             Self::Algorithm(kind) => algorithm(kind, linker, code),
+            Self::ExtraKey(method) => method.emit(class, linker, code),
             Self::OpenKeyFactory(arity) => {
                 if arity == 1 {
                     nonnull(0, linker, code);
@@ -453,6 +476,9 @@ impl Op {
                     code.push(NO_HANDLE);
                 }
                 read_text(class, index, W::I32Const(0), 1, linker, code)?;
+                if result != XmlDigest {
+                    code.push(NONE);
+                }
                 code.push(W::StructNew(instance(result, linker)));
                 Ok(vec![PAYLOAD])
             }
@@ -461,10 +487,6 @@ impl Op {
                 collections::snapshot_list(linker, code, |linker, code| {
                     array_template("[Ljava/lang/Object;", linker, code)
                 })?;
-                Ok(vec![])
-            }
-            Self::Null => {
-                code.push(NONE);
                 Ok(vec![])
             }
             Self::Feature => {
@@ -482,18 +504,20 @@ fn algorithm<R: Read + Seek>(
     code: &mut Vec<W<'static>>,
 ) -> Result<Vec<ValType>> {
     nonnull(1, linker, code);
-    code.extend([W::LocalGet(2), W::RefIsNull, W::I32Eqz]);
-    fail_if(Builtin::Crypto(InvalidParameters), linker, code);
+    code.extend([W::LocalGet(2), W::RefIsNull, W::If(BlockType::Empty)]);
     code.push(W::I32Const(kind));
     text(1, false, linker, code)?;
     code.push(W::Call(linker.import(Import::XmlDsigAlgorithm)));
     fail_if(Builtin::Crypto(NoAlgorithm), linker, code);
+    code.push(W::Else);
+    super::xml_spec::check_algorithm(kind, linker, code);
+    code.push(W::End);
     let class = match kind {
         ds::SIGNATURE_ALGORITHM => XmlMethodImpl,
         ds::CANONICAL_ALGORITHM => XmlCanonicalImpl,
         _ => XmlTransformImpl,
     };
-    code.extend([W::LocalGet(1), W::StructNew(instance(class, linker))]);
+    code.extend([W::LocalGet(1), W::LocalGet(2), W::StructNew(instance(class, linker))]);
     Ok(vec![])
 }
 
@@ -639,6 +663,15 @@ fn signed_info<R: Read + Seek>(
     code: &mut Vec<W<'static>>,
 ) -> Result<Vec<ValType>> {
     let result = if named { 5 } else { 4 };
+    // The native SignedInfo encoding currently carries algorithm URIs only.
+    for (arg, interface) in [(1, XmlCanonical), (2, XmlMethod)] {
+        code.extend([
+            W::LocalGet(arg),
+            W::Call(virtual_call(Builtin::Crypto(interface), "getParameterSpec", GET_PARAM, linker)?),
+            W::RefIsNull, W::I32Eqz,
+        ]);
+        fail_if(UNSUPPORTED, linker, code);
+    }
     method_text(1, linker, code)?;
     method_text(2, linker, code)?;
     list_array(3, false, linker, code)?;
@@ -942,7 +975,7 @@ fn read_list<R: Read + Seek>(
         key_list_item(class, linker, code)?;
     } else {
         read_text(class, ds::CANONICAL_URI, W::LocalGet(3), 4, linker, code)?;
-        code.push(W::StructNew(instance(XmlTransformImpl, linker)));
+        code.extend([NONE, W::StructNew(instance(XmlTransformImpl, linker))]);
     }
     code.extend([
         W::ArraySet(array),
@@ -985,6 +1018,8 @@ fn key_list_item<R: Read + Seek>(
     for (kind, implementation) in [
         (ds::KEY_VALUE_ITEM, XmlKeyValueImpl),
         (ds::NAME_ITEM, XmlKeyNameImpl),
+        (ds::PGP_ITEM, XmlPgpImpl),
+        (ds::RETRIEVAL_ITEM, XmlRetrievalImpl),
         (ds::X509_DATA_ITEM, XmlX509DataImpl),
         (ds::CERTIFICATE_ITEM, CertificateImpl),
         (ds::CRL_ITEM, X509CrlImpl),
@@ -996,6 +1031,9 @@ fn key_list_item<R: Read + Seek>(
             W::I32Eq,
             W::If(BlockType::Empty),
             W::LocalGet(5),
+        ]);
+        if implementation == XmlPgpImpl { code.push(NONE); }
+        code.extend([
             W::StructNew(instance(implementation, linker)),
             W::Br(1),
             W::End,
@@ -1129,6 +1167,7 @@ fn selected_key<R: Read + Seek>(
         code,
     )?;
     code.extend([
+        NONE,
         W::StructNew(instance(XmlMethodImpl, linker)),
         W::LocalGet(1),
         W::Call(virtual_call(

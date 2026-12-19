@@ -1,5 +1,6 @@
 //! Bounded request-body production for URLConnection streaming modes.
 
+use crate::runtime_cli::MutexExt;
 use std::{
     pin::Pin,
     task::{Context as TaskContext, Poll},
@@ -55,8 +56,7 @@ impl Source {
     ) -> std::result::Result<(WasiBody, Option<u64>), Error> {
         let body = self
             .frames
-            .lock()
-            .expect("HTTP URL upload receiver")
+            .lock_unpoisoned()
             .take()
             .ok_or(Error::HttpProtocolError)?;
         Ok((body.boxed_unsync(), self.length))

@@ -15,7 +15,7 @@ use crate::runtime_cli::{
 
 mod ebcdic;
 
-type GuestRef = Option<Rooted<EqRef>>;
+use crate::runtime_cli::archive::GuestRef;
 pub(super) type ReadGuest = TypedFunc<(GuestRef, GuestRef, i32), GuestRef>;
 
 #[derive(Clone, Copy, PartialEq, Eq)]

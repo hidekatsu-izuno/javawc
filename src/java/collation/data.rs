@@ -3,7 +3,7 @@
 use std::{
     collections::BTreeMap,
     io::{BufReader, Cursor, Read},
-    sync::OnceLock,
+    sync::{Arc, OnceLock},
 };
 
 use crate::java::JavaVersion;
@@ -107,7 +107,7 @@ pub struct Profile {
 }
 
 pub struct Data {
-    pub tables: Vec<Table>,
+    pub tables: Vec<Arc<Table>>,
     pub profiles: BTreeMap<String, Profile>,
 }
 
@@ -135,33 +135,21 @@ impl Data {
 }
 
 pub fn for_release(release: JavaVersion) -> &'static Data {
-    const ARCHIVES: [&[u8]; 5] = [
-        include_bytes!("../../runtime_data/collator-8.zip"),
-        include_bytes!("../../runtime_data/collator-11.zip"),
-        include_bytes!("../../runtime_data/collator-17.zip"),
-        include_bytes!("../../runtime_data/collator-21.zip"),
-        include_bytes!("../../runtime_data/collator-25.zip"),
-    ];
-    static DATA: [OnceLock<Data>; 5] = [const { OnceLock::new() }; 5];
-    let index = match release {
-        JavaVersion::Java8 => 0,
-        JavaVersion::Java11 => 1,
-        JavaVersion::Java17 => 2,
-        JavaVersion::Java21 => 3,
-        JavaVersion::Java25 => 4,
-    };
-    DATA[index].get_or_init(|| {
-        let mut zip = ZipArchive::new(Cursor::new(ARCHIVES[index]))
-            .expect("embedded OpenJDK collation archive");
+    const ARCHIVE: &[u8] = include_bytes!("../../runtime_data/collator.zip");
+    static DATA: OnceLock<[Data; 5]> = OnceLock::new();
+    let index = release.index();
+    &DATA.get_or_init(|| {
+        let mut zip =
+            ZipArchive::new(Cursor::new(ARCHIVE)).expect("embedded OpenJDK collation archive");
         let file = zip
             .by_name("collator")
             .expect("embedded OpenJDK collation data");
         let mut input = BufReader::new(file);
-        let data = read(&mut Reader(&mut input)).expect("decoding OpenJDK collation data");
+        let data = read_bundle(&mut Reader(&mut input)).expect("decoding OpenJDK collation data");
         // Read through EOF so the ZIP reader also checks the entry CRC.
         std::io::copy(&mut input, &mut std::io::sink()).expect("checking OpenJDK collation data");
         data
-    })
+    })[index]
 }
 
 struct Reader<'a>(&'a mut dyn Read);
@@ -190,55 +178,54 @@ impl Reader<'_> {
     }
 }
 
-fn read(reader: &mut Reader<'_>) -> Result<Data> {
-    let tables = reader.list(|reader| {
-        let rules = reader.text()?;
-        let [french, reorder] = reader.bytes()?;
-        let max_secondary = reader.short()?;
-        let max_tertiary = reader.short()?;
-        let mut latin1 = [UNMAPPED; 256];
-        let mut weights = Weights::default();
-        loop {
-            let code_point = reader.int()?;
-            if code_point == u32::MAX {
-                break;
-            }
-            let weight = reader.int()?;
-            if let Some(slot) = latin1.get_mut(code_point as usize) {
-                *slot = weight;
-            } else {
-                weights.push(code_point, weight)?;
-            }
+fn read_table(reader: &mut Reader<'_>) -> Result<Table> {
+    let rules = reader.text()?;
+    let [french, reorder] = reader.bytes()?;
+    let max_secondary = reader.short()?;
+    let max_tertiary = reader.short()?;
+    let mut latin1 = [UNMAPPED; 256];
+    let mut weights = Weights::default();
+    loop {
+        let code_point = reader.int()?;
+        if code_point == u32::MAX {
+            break;
         }
-        weights.compact();
-        let expansions = reader.list(|reader| reader.list(Reader::int))?;
-        let contractions = reader.list(|reader| {
-            let candidates = reader.list(|reader| {
-                let text = reader.text()?;
-                let weight = reader.int()?;
-                let [forward] = reader.bytes()?;
-                Ok((Candidate { text, weight }, forward != 0))
-            })?;
-            Ok(candidates
-                .into_iter()
-                .enumerate()
-                .filter_map(|(index, (candidate, forward))| {
-                    (index == 0 || forward).then_some(candidate)
-                })
-                .collect())
+        let weight = reader.int()?;
+        if let Some(slot) = latin1.get_mut(code_point as usize) {
+            *slot = weight;
+        } else {
+            weights.push(code_point, weight)?;
+        }
+    }
+    weights.compact();
+    let expansions = reader.list(|reader| reader.list(Reader::int))?;
+    let contractions = reader.list(|reader| {
+        let candidates = reader.list(|reader| {
+            let text = reader.text()?;
+            let weight = reader.int()?;
+            let [forward] = reader.bytes()?;
+            Ok((Candidate { text, weight }, forward != 0))
         })?;
-        Ok(Table {
-            rules,
-            french: french != 0,
-            reorder: reorder != 0,
-            max_secondary,
-            max_tertiary,
-            latin1,
-            weights,
-            expansions,
-            contractions,
-        })
+        Ok(candidates
+            .into_iter()
+            .enumerate()
+            .filter_map(|(index, (candidate, forward))| (index == 0 || forward).then_some(candidate))
+            .collect())
     })?;
+    Ok(Table {
+        rules,
+        french: french != 0,
+        reorder: reorder != 0,
+        max_secondary,
+        max_tertiary,
+        latin1,
+        weights,
+        expansions,
+        contractions,
+    })
+}
+
+fn read_profiles(reader: &mut Reader<'_>) -> Result<BTreeMap<String, Profile>> {
     let profiles = reader.list(|reader| {
         let locale = String::from_utf16(&reader.text()?).context("collator locale name")?;
         let table = reader.int()? as i32;
@@ -253,10 +240,35 @@ fn read(reader: &mut Reader<'_>) -> Result<Data> {
             },
         ))
     })?;
-    Ok(Data {
-        tables,
-        profiles: profiles.into_iter().collect(),
-    })
+    Ok(profiles.into_iter().collect())
+}
+
+fn read_bundle(reader: &mut Reader<'_>) -> Result<[Data; 5]> {
+    let magic: [u8; 4] = reader.bytes()?;
+    let [version] = reader.bytes()?;
+    anyhow::ensure!(&magic == b"JCOL" && version == 1, "invalid collator bundle header");
+    let pool: Vec<Arc<Table>> = reader.list(|reader| read_table(reader).map(Arc::new))?;
+    let release_count = reader.int()?;
+    anyhow::ensure!(release_count == 5, "unexpected collator release count");
+    let mut slots: [Option<Data>; 5] = [const { None }; 5];
+    for _ in 0..release_count {
+        let release = reader.int()?;
+        let slot = u16::try_from(release)
+            .ok()
+            .and_then(JavaVersion::release_index)
+            .with_context(|| format!("unexpected collator release {release}"))?;
+        let ids = reader.list(Reader::int)?;
+        let mut tables = Vec::with_capacity(ids.len());
+        for id in ids {
+            let table = pool
+                .get(id as usize)
+                .with_context(|| format!("invalid collator table index {id}"))?;
+            tables.push(Arc::clone(table));
+        }
+        let profiles = read_profiles(reader)?;
+        slots[slot] = Some(Data { tables, profiles });
+    }
+    Ok(slots.map(|slot| slot.expect("missing collator release data")))
 }
 
 #[cfg(test)]

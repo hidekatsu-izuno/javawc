@@ -1289,6 +1289,7 @@ dependencies = [
  "idna",
  "indexmap",
  "jiff",
+ "jiff-tzdb",
  "jpeg-decoder",
  "jpeg-encoder",
  "libc",

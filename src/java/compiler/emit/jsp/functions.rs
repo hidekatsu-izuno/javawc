@@ -565,9 +565,14 @@ pub(super) fn helper(
             locals[0] = Type::Object(pool.class("java/lang/Object")?);
             super::formatting::resolve_zone(pool, &mut code, &locals)?;
         }
-        "readIndex" => {
+        "readIndex" | "readBeanIndex" => {
             locals.fill(Type::Object(pool.class("java/lang/Object")?));
-            super::index::read(pool, &mut code, &mut locals)?;
+            super::index::read(
+                pool,
+                &mut code,
+                &mut locals,
+                (name == "readBeanIndex").then_some(owner),
+            )?;
         }
         "cursor" | "hasItem" | "takeItem" | "discardItems" => {
             locals[0] = Type::Object(pool.class("java/lang/Object")?);

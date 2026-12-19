@@ -1,5 +1,6 @@
 //! Invoke Java cookies before a streamed upload and after its single response.
 
+use crate::runtime_cli::MutexExt;
 use wasmtime::{EqRef, Rooted, StructRef};
 
 use crate::runtime_cli::archive::Runtime;
@@ -36,8 +37,7 @@ pub(super) fn link<T: 'static>(
             }
             let plan = {
                 let mut state = connection(&caller, &handle)?
-                    .lock()
-                    .expect("HTTP URL connection");
+                    .lock_unpoisoned();
                 if handler.is_some() && state.framing().is_some() && state.output.is_none() {
                     Plan::CookieHandler(state.release, Arc::new(state.request_header_names.clone()))
                 } else {
@@ -94,8 +94,7 @@ pub(super) fn open<T: 'static>(
 ) -> Result<Open> {
     let (address, headers) = {
         let mut state = connection(caller, handle)?
-            .lock()
-            .expect("HTTP URL connection");
+            .lock_unpoisoned();
         if let Err(status) = state.prepare_output() {
             return Ok(Open::Status(status));
         }
@@ -134,8 +133,7 @@ pub(super) fn open<T: 'static>(
         None
     };
     let mut state = connection(caller, handle)?
-        .lock()
-        .expect("HTTP URL connection");
+        .lock_unpoisoned();
     if !state.receiving {
         return Ok(Open::Status(abi::HTTP_IO_ERROR));
     }

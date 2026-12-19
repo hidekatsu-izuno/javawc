@@ -3,11 +3,11 @@
 use std::collections::HashSet;
 
 use javawc::wasm::archive_runtime::{Import, MODULE, jmx_name as abi};
-use wasmtime::{Caller, ExternRef, Linker, Result, Rooted, error::Context};
+use wasmtime::{Caller, ExternRef, Linker, Result, error::Context};
 
 use crate::runtime_cli::archive::http::{GuestArray, char_array, units};
 
-type Handle = Rooted<ExternRef>;
+use crate::runtime_cli::archive::Handle;
 
 const STAR: u16 = b'*' as u16;
 const QUESTION: u16 = b'?' as u16;

@@ -1,5 +1,6 @@
 //! Ordered, immutable JSON-P values and the builders that produce them.
 
+use crate::runtime_cli::MutexExt;
 mod comparison;
 mod generator;
 mod merge_patch;
@@ -375,8 +376,7 @@ pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
                 Some(payload)
             };
             data::<Mutex<Builder>, _>(&caller, &receiver)?
-                .lock()
-                .expect("JSON builder")
+                .lock_unpoisoned()
                 .update(op, name, index, payload)
         },
     )?;
@@ -385,8 +385,7 @@ pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
         Import::JsonBuilderBuild.name(),
         |mut caller: Caller<'_, T>, handle: Handle| {
             let value = data::<Mutex<Builder>, _>(&caller, &handle)?
-                .lock()
-                .expect("JSON builder")
+                .lock_unpoisoned()
                 .build();
             ExternRef::new(&mut caller, Node::Json(value))
         },

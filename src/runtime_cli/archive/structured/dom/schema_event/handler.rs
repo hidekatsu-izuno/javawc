@@ -1,5 +1,6 @@
 //! Snapshot the PSVI for one SAX callback. A saved TypeInfo must not keep
 //! the source tree or the validator alive.
+use crate::runtime_cli::MutexExt;
 use super::super::super::validation::{self, Diagnostic, Grammar, checked};
 use super::*;
 use schema::{Info, Phase};
@@ -226,8 +227,7 @@ pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
          -> Result<(Option<Handle>, i32, Option<Handle>, i32)> {
             let grammar = data::<Arc<Grammar>, _>(&caller, &schema)?;
             let result = data::<Mutex<Option<Builder>>, _>(&caller, &sink)?
-                .lock()
-                .expect("schema tree")
+                .lock_unpoisoned()
                 .as_mut()
                 .and_then(|b| b.step(grammar, flags));
             let Some((frame, errors)) = result else {

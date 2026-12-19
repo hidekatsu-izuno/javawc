@@ -1,14 +1,9 @@
 //! Currency metadata and localized display data for the selected Java release.
 
-use std::{
-    collections::HashMap,
-    io::{Cursor, Read},
-    sync::OnceLock,
-};
+use std::{collections::HashMap, sync::OnceLock};
 
 use javawc::wasm::archive_runtime::{Import, MODULE};
 use wasmtime::{Caller, Linker, Result};
-use zip::ZipArchive;
 
 use super::{
     Array, Object, char_array,
@@ -134,13 +129,7 @@ fn detailed_errors(release: i32) -> bool {
 fn table(release: i32) -> Result<&'static Table> {
     let index = super::super::string_case::release_index(release)?;
     let text = TEXT[index].get_or_init(|| {
-        let mut zip = ZipArchive::new(Cursor::new(ARCHIVE)).expect("embedded currency archive");
-        let mut file = zip
-            .by_name(&format!("{release}.tsv"))
-            .expect("currency release table");
-        let mut text = String::with_capacity(file.size() as usize);
-        file.read_to_string(&mut text).expect("read currency table");
-        text
+        super::super::release_data::read_release_entry(ARCHIVE, "", release, index)
     });
     Ok(TABLES[index].get_or_init(|| Table::parse(text)))
 }

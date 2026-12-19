@@ -1,5 +1,6 @@
 //! JSON-P generator context and incremental UTF-16 output.
 
+use crate::runtime_cli::MutexExt;
 use std::{collections::VecDeque, sync::Mutex};
 
 use javawc::wasm::archive_runtime::{self, Import, MODULE, document as doc, json_generator as abi};
@@ -311,8 +312,7 @@ pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
             let value = if operation == abi::VALUE {
                 let indent = {
                     let generator = data::<Mutex<Generator>, _>(&caller, &state)?
-                        .lock()
-                        .expect("JSON generator");
+                        .lock_unpoisoned();
                     generator.pretty.then_some(generator.stack.len())
                 };
                 render(&mut caller, kind, bits, text, value, indent)?
@@ -320,8 +320,7 @@ pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
                 None
             };
             Ok(data::<Mutex<Generator>, _>(&caller, &state)?
-                .lock()
-                .expect("JSON generator")
+                .lock_unpoisoned()
                 .step(operation, name.as_deref(), value))
         },
     )?;
@@ -337,8 +336,7 @@ pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
                 usize::try_from(consumed).context("invalid JSON generator output count")?;
             let units = {
                 let mut generator = data::<Mutex<Generator>, _>(&caller, &state)?
-                    .lock()
-                    .expect("JSON generator");
+                    .lock_unpoisoned();
                 if consumed > generator.output.len() {
                     bail!("invalid JSON generator output count");
                 }

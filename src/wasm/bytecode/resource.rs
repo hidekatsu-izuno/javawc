@@ -884,6 +884,11 @@ impl LoaderMethod {
                     W::RefNull(NULL_REF),
                     W::LocalGet(0),
                     W::I32Const(0),
+                    W::RefNull(NULL_REF),
+                    W::RefNull(NULL_REF),
+                    W::RefNull(NULL_REF),
+                    W::RefNull(NULL_REF),
+                    W::RefNull(NULL_REF),
                     W::StructNew(module),
                     W::LocalTee(1),
                     W::StructSet {

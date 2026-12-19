@@ -5,7 +5,7 @@ use crate::runtime_cli::http_io::GuestBytes;
 use fastxml::{Parser, event::XmlEvent};
 use javawc::wasm::archive_runtime::{self as abi, Import};
 use url::Url;
-use wasmtime::{Caller, ExternRef, Linker, Result, Rooted, error::Context};
+use wasmtime::{Caller, ExternRef, Linker, Result, Rooted};
 
 const XMLNS: &str = "urn:oasis:names:tc:entity:xmlns:xml:catalog";
 
@@ -312,10 +312,7 @@ pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
          aux: GuestArray| {
             let id = string(&mut caller, &input)?;
             let other = string(&mut caller, &aux)?;
-            let catalog = handle
-                .data(&caller)?
-                .and_then(|v| v.downcast_ref::<Catalog>())
-                .context("expected an XML catalog")?;
+            let catalog = crate::runtime_cli::archive::host_ref::<Catalog, _>(&caller, &handle, "expected an XML catalog")?;
             catalog
                 .query(op, &id, &other)
                 .map(|value| char_array(&mut caller, &input, value.encode_utf16()))

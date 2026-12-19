@@ -1,4 +1,5 @@
 [
   ["proxy.owner.Local", "proxy.peer.closed.Closed"],
-  ["proxy.owner.Local", "proxy.unreadable.api.Unreadable"]
+  ["proxy.owner.Local", "proxy.unreadable.api.Unreadable"],
+  ["proxy.unreadable.api.Unreadable", "proxy.owner.Local", "proxy.peer.closed.Closed"]
 ]

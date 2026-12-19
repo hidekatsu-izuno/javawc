@@ -47,6 +47,7 @@ enum Action {
     MessageParam(Option<Value>),
     TimeZone(Value),
     Formatting(Box<FormatSpec>),
+    BeanProperty(String, String, Option<Vec<Part>>),
     Dispatch(Dispatch),
     DispatchBody(Vec<(String, Value)>),
     DispatchParam(String, Value),
@@ -141,26 +142,34 @@ impl Page<'_> {
                         || (kind == "setProperty" && key == "*")),
                 "invalid jsp:{kind} name or property"
             );
-            let part = if kind == "getProperty" {
-                Part::GetProperty(id.into(), key.into())
+            let empty = |part| Action::Empty(part, "unexpected JSP property body");
+            let action = if kind == "getProperty" {
+                empty(Part::GetProperty(id.into(), key.into()))
             } else if key == "*" {
                 let owner = self
                     .bean_types
                     .get(id)
                     .context("jsp:setProperty * requires jsp:useBean")?;
-                Part::AllProperties(id.into(), owner.clone())
+                empty(Part::AllProperties(id.into(), owner.clone()))
             } else if let Some(value) = attrs.shift_remove("value") {
-                Part::SetProperty(id.into(), key.into(), self.attribute(value)?)
-            } else {
-                let param = attrs.shift_remove("param").unwrap_or(key);
+                empty(Part::SetProperty(
+                    id.into(),
+                    key.into(),
+                    self.attribute(value)?,
+                ))
+            } else if let Some(param) = attrs.shift_remove("param") {
                 ensure!(
                     !param.contains("${"),
                     "expected static jsp:setProperty param"
                 );
-                Part::ParameterProperty(id.into(), key.into(), param.into())
+                empty(Part::ParameterProperty(id.into(), key.into(), param.into()))
+            } else {
+                // Only default to the same-named request parameter once we
+                // know there is no nested value (even an empty one).
+                Action::BeanProperty(id.into(), key.into(), None)
             };
             ensure!(attrs.is_empty(), "unsupported jsp:{kind} attribute");
-            Action::Empty(part, "unexpected JSP property body")
+            action
         } else if matches!(kind, "doBody" | "invoke")
             && let Some(decl) = &self.tag_file
         {
@@ -249,23 +258,35 @@ impl Page<'_> {
             ensure!(attrs.is_empty(), "unexpected jsp:body attribute");
             Action::DispatchBody(vec![])
         } else if kind == "attribute"
-            && let Some(Action::Dispatch(d)) = parent
+            && let Some(Action::Empty(Part::SetProperty(..) | Part::ParameterProperty(..), _)) =
+                parent
         {
+            bail!("jsp:setProperty cannot combine jsp:attribute with value or param");
+        } else if kind == "attribute"
+            && let Some(Action::BeanProperty(..) | Action::Dispatch(_)) = parent
+        {
+            let (expected, supplied) = match parent {
+                Some(Action::Dispatch(d)) => {
+                    ensure!(
+                        d.params.is_empty() && !d.explicit_body,
+                        "jsp:attribute must precede jsp:body"
+                    );
+                    ("page", d.page.is_some())
+                }
+                Some(Action::BeanProperty(_, _, value)) => ("value", value.is_some()),
+                _ => unreachable!(),
+            };
             ensure!(
-                d.params.is_empty() && !d.explicit_body,
-                "jsp:attribute must precede jsp:body"
+                attrs.shift_remove("name") == Some(expected),
+                "expected jsp:attribute name {expected}"
             );
-            ensure!(
-                attrs.shift_remove("name") == Some("page"),
-                "expected jsp:attribute name page"
-            );
-            ensure!(d.page.is_none(), "duplicate jsp:attribute page");
+            ensure!(!supplied, "duplicate jsp:attribute {expected}");
             let trim = attrs
                 .shift_remove("trim")
                 .unwrap_or("true")
                 .parse::<bool>()?;
             ensure!(attrs.is_empty(), "unsupported jsp:attribute attribute");
-            Action::Attribute("page".into(), None, trim, xml)
+            Action::Attribute(expected.into(), None, trim, xml)
         } else if kind == "element" {
             let name = self.attribute(
                 attrs
@@ -1104,6 +1125,13 @@ impl Page<'_> {
                 }
                 self.parts.push(Part::CustomTag(Box::new(handler)));
             }
+            Action::BeanProperty(id, key, value) => {
+                ensure!(spacing(&body), "unexpected JSP property body");
+                self.parts.push(match value {
+                    Some(parts) => Part::SetPropertyBody(id, key, parts),
+                    None => Part::ParameterProperty(id, key.clone(), key),
+                });
+            }
             Action::Dispatch(d) => {
                 ensure!(spacing(&body), "expected jsp:param or closing tag {tag}");
                 self.parts.push(Part::Dispatch {
@@ -1159,6 +1187,12 @@ impl Page<'_> {
                     {
                         text.truncate(text.trim_end().len());
                     }
+                }
+                if let Some(Action::BeanProperty(_, _, value)) =
+                    self.open.last_mut().map(|o| &mut o.action)
+                {
+                    *value = Some(body);
+                    return Ok(());
                 }
                 if let Some(Action::Dispatch(d)) = self.open.last_mut().map(|o| &mut o.action) {
                     d.page = Some(ActionValue::Body(body));

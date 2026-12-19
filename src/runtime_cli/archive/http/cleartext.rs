@@ -1,5 +1,6 @@
 //! An HTTP/1.1 upgrade transports the first request on HTTP/2 stream 1.
 
+use crate::runtime_cli::MutexExt;
 use std::{
     collections::HashMap,
     sync::{Arc, Mutex},
@@ -43,7 +44,7 @@ pub(in crate::runtime_cli) struct Pool {
 
 impl Pool {
     fn get(&self, origin: &Origin) -> Option<Arc<Lease<Connection>>> {
-        let mut entries = self.origins.lock().expect("cleartext HTTP/2 connections");
+        let mut entries = self.origins.lock_unpoisoned();
         entries.retain(|_, entry| entry.matches(|conn| !conn.driver.is_finished()));
         entries
             .get(origin)?
@@ -53,7 +54,7 @@ impl Pool {
     fn insert(&self, origin: Origin, connection: Entry<Connection>) {
         // Concurrent first requests can both upgrade. Keep the existing live
         // connection for later requests and let the other response own its I/O.
-        let mut entries = self.origins.lock().expect("cleartext HTTP/2 connections");
+        let mut entries = self.origins.lock_unpoisoned();
         if !entries
             .get(&origin)
             .is_some_and(|entry| entry.matches(|conn| !conn.driver.is_finished()))
@@ -63,7 +64,7 @@ impl Pool {
     }
 
     fn remove(&self, origin: &Origin, connection: &Lease<Connection>) {
-        let mut entries = self.origins.lock().expect("cleartext HTTP/2 connections");
+        let mut entries = self.origins.lock_unpoisoned();
         if entries
             .get(origin)
             .is_some_and(|entry| entry.owns(connection))
@@ -75,8 +76,7 @@ impl Pool {
     pub(super) fn clear(&self) {
         self.http1.clear();
         self.origins
-            .lock()
-            .expect("cleartext HTTP/2 connections")
+            .lock_unpoisoned()
             .clear();
     }
 }

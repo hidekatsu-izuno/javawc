@@ -3,7 +3,7 @@
 use super::*;
 use crate::wasm::bytecode::{boxing::Primitive, collections};
 
-const READ_TOTAL: u32 = 4;
+pub(super) const READ_TOTAL: u32 = 4;
 const READ_HOLDS: u32 = 5;
 const READ_VIEW: u32 = 6;
 const WRITE_VIEW: u32 = 7;
@@ -50,6 +50,7 @@ pub(in crate::wasm::bytecode::concurrent) enum Method {
     QueuedThread,
     Queued(Option<bool>),
     ReadCondition,
+    Text,
 }
 
 impl Method {
@@ -66,6 +67,7 @@ impl Method {
         (ReadLock | WriteLock, "tryLock", "()Z") => Self::Acquire(class == ReadLock, Acquire::Immediate),
         (ReadLock | WriteLock, "tryLock", TIMED) => Self::Acquire(class == ReadLock, Acquire::Timed),
         (ReadLock | WriteLock, "unlock", "()V") => Self::Unlock(class == ReadLock),
+        (ReadLock | WriteLock | ReentrantReadWriteLock, "toString", "()Ljava/lang/String;") => Self::Text,
         (ReadLock, "newCondition", CONDITION) => Self::ReadCondition,
         (ReentrantReadWriteLock, "isFair", "()Z") => Self::Fair,
         (ReentrantReadWriteLock, "getReadLockCount", "()I") => Self::ReadCount,
@@ -119,6 +121,7 @@ impl Method {
             }
             Self::Acquire(read, mode) => acquire_view(layout, class, read, mode, linker, code)?,
             Self::Unlock(read) => unlock_view(layout, class, read, linker, code)?,
+            Self::Text => return display(class, layout, linker, code),
             Self::ReadCondition => {
                 throw(Builtin::UnsupportedOperationException, linker, code);
                 Vec::new()
@@ -529,4 +532,79 @@ fn wake<R: Read + Seek>(
 ) {
     code.extend(get(layout.lock, WAITERS, lock));
     code.push(W::Call(linker.lock_queue(QueueOp::WakeFirst)));
+}
+
+fn display<R: Read + Seek>(
+    class: u32,
+    layout: Layout,
+    l: &mut Linker<R>,
+    c: &mut Vec<W<'static>>,
+) -> Result<Vec<ValType>> {
+    let display = l
+        .special_call(
+            class,
+            &MethodRef {
+                class: Builtin::Object.name().into(),
+                name: "toString".into(),
+                descriptor: "()Ljava/lang/String;".into(),
+            },
+            false,
+        )?
+        .0;
+    c.extend([W::LocalGet(0), W::Call(display)]);
+    let view = class != layout.lock;
+    if view {
+        c.extend(get(class, SYNCHRONIZER, 0));
+        c.push(W::LocalSet(1));
+    }
+    if l.classes.builtin(class) == Some(Builtin::Concurrent(WriteLock)) {
+        c.extend(get(layout.lock, OWNER, 1));
+        c.extend([
+            W::LocalTee(1),
+            W::RefIsNull,
+            W::If(BlockType::Result(PAYLOAD)),
+            W::Call(concat::word("[Unlocked]", l)),
+            W::Else,
+            W::Call(concat::word("[Locked by thread ", l)),
+            W::LocalGet(1),
+            W::Call(virtual_call(
+                Builtin::Thread,
+                "getName",
+                "()Ljava/lang/String;",
+                l,
+            )?),
+            W::Call(concat::word("]", l)),
+            W::Call(l.concatenate_strings(3)),
+            W::End,
+            W::Call(l.concatenate_strings(2)),
+        ]);
+    } else {
+        let number = crate::wasm::bytecode::instant::static_call(
+            class,
+            Builtin::Wrapper(Primitive::Int),
+            "toString",
+            "(I)Ljava/lang/String;",
+            l,
+        )?;
+        if !view {
+            c.push(W::Call(concat::word("[Write locks = ", l)));
+            c.extend(get(layout.lock, DEPTH, 0));
+            c.push(W::Call(number));
+        }
+        c.push(W::Call(concat::word(
+            if view {
+                "[Read locks = "
+            } else {
+                ", Read locks = "
+            },
+            l,
+        )));
+        c.extend(get(layout.lock, READ_TOTAL, u32::from(view)));
+        c.extend([
+            W::Call(number),
+            W::Call(concat::word("]", l)),
+            W::Call(l.concatenate_strings(if view { 4 } else { 6 })),
+        ]);
+    }
+    Ok(vec![PAYLOAD])
 }

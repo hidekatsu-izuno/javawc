@@ -1,8 +1,9 @@
 //! Java archive bindings for the DOM signature model.
 
+use crate::runtime_cli::MutexExt;
 use crate::runtime_cli::archive::object::{Payload as _, PayloadType as _};
 
-use super::keys::{IssuerSerial, KeyItem, X509Data, X509Entry};
+use super::keys::{IssuerSerial, KeyItem, Pgp, Retrieval, X509Data, X509Entry};
 use super::*;
 use crate::runtime_cli::archive::{big_integer, crypto::validate_dn};
 use crate::runtime_cli::{
@@ -30,9 +31,7 @@ fn bytes<T>(caller: &mut Caller<'_, T>, value: &GuestArray) -> Result<Vec<u8>> {
 }
 
 fn lookup<'a, V: 'static, T>(caller: &'a Caller<'_, T>, handle: &Handle) -> Result<Option<&'a V>> {
-    Ok(handle
-        .data(caller)?
-        .and_then(|data| data.downcast_ref::<V>()))
+    Ok(crate::runtime_cli::archive::host_ref_opt::<V, _>(caller, &handle)?)
 }
 
 fn algorithms<T>(
@@ -52,6 +51,16 @@ fn algorithms<T>(
             return Ok(None);
         };
         if item.ty(&*caller)?.payload_fields().len() == 0 {
+            return Ok(None);
+        }
+        // A parameterized transform cannot be represented as just a URI.
+        if item.ty(&*caller)?.payload_fields().len() > 1
+            && item
+                .payload_field(&mut *caller, 1)?
+                .anyref()
+                .flatten()
+                .is_some()
+        {
             return Ok(None);
         }
         let field = item.payload_field(&mut *caller, 0)?;
@@ -110,6 +119,10 @@ fn key_items<T>(caller: &mut Caller<'_, T>, array: &GuestArray) -> Result<Option
             items.push(KeyItem::Name(value.clone()));
         } else if let Some(value) = lookup::<Arc<X509Data>, _>(caller, &handle)? {
             items.push(KeyItem::X509(value.clone()));
+        } else if let Some(value) = lookup::<Arc<Pgp>, _>(caller, &handle)? {
+            items.push(KeyItem::Pgp(value.clone()));
+        } else if let Some(value) = lookup::<Arc<Retrieval>, _>(caller, &handle)? {
+            items.push(KeyItem::Retrieval(value.clone()));
         } else {
             return Ok(None);
         }
@@ -190,6 +203,84 @@ pub(in crate::runtime_cli::archive::structured::dom) fn link<T: 'static>(
                 .ok()
                 .filter(keys::supported_key);
             key.map(|key| ExternRef::new(&mut caller, key)).transpose()
+        },
+    )?;
+    linker.func_wrap(
+        abi::MODULE,
+        Import::XmlDsigPgp.name(),
+        |mut caller: Caller<'_, T>, id: Option<GuestArray>, packet: Option<GuestArray>| {
+            let id = id.map(|v| bytes(&mut caller, &v)).transpose()?;
+            let packet = packet.map(|v| bytes(&mut caller, &v)).transpose()?;
+            if id.as_ref().is_some_and(|a| a.len() != 8)
+                || packet.as_ref().is_some_and(|a| {
+                    a.len() < 3 || a[0] & 0xc0 != 0xc0 || (a[0] & 6 != 6 && a[0] & 5 != 5)
+                })
+            {
+                return Ok(None);
+            }
+            Ok(Some(ExternRef::new(
+                &mut caller,
+                Arc::new(Pgp { id, packet }),
+            )?))
+        },
+    )?;
+    linker.func_wrap(
+        abi::MODULE,
+        Import::XmlDsigRetrieval.name(),
+        |mut caller: Caller<'_, T>,
+         uri: GuestArray,
+         kind: Option<GuestArray>,
+         list: Option<GuestArray>| {
+            let uri = string(&mut caller, &uri)?;
+            let kind = string_argument(&mut caller, kind)?;
+            let Some(transforms) = algorithms(&mut caller, list)? else {
+                return Ok(None);
+            };
+            Ok(Some(ExternRef::new(
+                &mut caller,
+                Arc::new(Retrieval {
+                    uri,
+                    kind,
+                    transforms,
+                }),
+            )?))
+        },
+    )?;
+    linker.func_wrap(
+        abi::MODULE,
+        Import::XmlDsigMarshalKey.name(),
+        |mut caller: Caller<'_, T>, info: Handle, parent: Handle, prefix: Option<GuestArray>| {
+            let prefix = string_argument(&mut caller, prefix)?.unwrap_or_default();
+            if !prefix.is_empty()
+                && (!valid_name(&prefix)
+                    || prefix.contains(':')
+                    || matches!(prefix.as_str(), "xml" | "xmlns"))
+            {
+                return Ok(ds::INVALID);
+            }
+            let info = data::<Arc<KeyInfo>, _>(&caller, &info)?;
+            let parent = xml(&caller, &parent)?;
+            let result = parent.with_tree(|at, tree| {
+                info.write(tree, at.id, &prefix)?;
+                let root = tree.children(at.id).last()?;
+                let declaration = if prefix.is_empty() {
+                    "xmlns".to_owned()
+                } else {
+                    format!("xmlns:{prefix}")
+                };
+                tree.set_named_attribute(
+                    root,
+                    Name::namespaced(declaration.into(), Some(XMLNS_NS.into())),
+                    Some(NS.encode_utf16().collect()),
+                    true,
+                );
+                Some(())
+            });
+            Ok(if result.is_some() {
+                ds::OK
+            } else {
+                ds::INVALID
+            })
         },
     )?;
     linker.func_wrap(
@@ -287,6 +378,10 @@ pub(in crate::runtime_cli::archive::structured::dom) fn link<T: 'static>(
             if let Some(info) = lookup::<Arc<KeyInfo>, _>(&caller, &list)?.cloned() {
                 let item = info.items.get(index).context("XML key information index")?;
                 let (kind, handle) = match item {
+                    KeyItem::Pgp(v) => (ds::PGP_ITEM, ExternRef::new(&mut caller, v.clone())?),
+                    KeyItem::Retrieval(v) => {
+                        (ds::RETRIEVAL_ITEM, ExternRef::new(&mut caller, v.clone())?)
+                    }
                     KeyItem::Value(value) => (
                         ds::KEY_VALUE_ITEM,
                         ExternRef::new(&mut caller, value.clone())?,
@@ -470,8 +565,7 @@ pub(in crate::runtime_cli::archive::structured::dom) fn link<T: 'static>(
             let node = xml(&caller, &node)?.clone();
             let ids = match registered {
                 Some(registered) => data::<IdRegistry, _>(&caller, &registered)?
-                    .lock()
-                    .expect("XML IDs")
+                    .lock_unpoisoned()
                     .clone(),
                 None => Vec::new(),
             };
@@ -532,6 +626,13 @@ pub(in crate::runtime_cli::archive::structured::dom) fn link<T: 'static>(
                     }
                     _ => None,
                 }
+            } else if let Some(r) = lookup::<Arc<Retrieval>, _>(&caller, &item)? {
+                match field {
+                    ds::URI => Some(r.uri.as_str()),
+                    ds::TYPE => r.kind.as_deref(),
+                    ds::CANONICAL_URI => r.transforms.get(index as usize).map(String::as_str),
+                    _ => None,
+                }
             } else if let Some(name) = lookup::<String, _>(&caller, &item)? {
                 Some(name.as_str())
             } else if let Some(issuer) = lookup::<Arc<IssuerSerial>, _>(&caller, &item)? {
@@ -556,23 +657,28 @@ pub(in crate::runtime_cli::archive::structured::dom) fn link<T: 'static>(
         abi::MODULE,
         Import::XmlDsigValue.name(),
         |mut caller: Caller<'_, T>, item: Handle, field: i32, template: GuestArray| {
-            let bytes = if field == ds::CANONICAL_BYTES {
+            let bytes = if matches!(field, ds::PGP_ID | ds::PGP_PACKET) {
+                let value = data::<Arc<Pgp>, _>(&caller, &item)?;
+                if field == ds::PGP_ID {
+                    value.id.clone()
+                } else {
+                    value.packet.clone()
+                }
+            } else if field == ds::CANONICAL_BYTES {
                 data::<Arc<Info>, _>(&caller, &item)?
                     .canonical_bytes
-                    .lock()
-                    .expect("XML signed info")
+                    .lock_unpoisoned()
                     .clone()
             } else if field == ds::SIGNATURE_VALUE {
                 let signature = data::<Arc<Signature>, _>(&caller, &item)?;
                 signature
                     .location
-                    .lock()
-                    .expect("XML signature")
+                    .lock_unpoisoned()
                     .as_ref()
                     .map(|(_, value)| value.clone())
             } else {
                 let reference = data::<Arc<Reference>, _>(&caller, &item)?;
-                let digest = reference.values.lock().expect("XML digest");
+                let digest = reference.values.lock_unpoisoned();
                 if field == ds::DIGEST_BYTES {
                     digest.input.clone()
                 } else if field == ds::EXPECTED_DIGEST {
@@ -626,6 +732,8 @@ pub(in crate::runtime_cli::archive::structured::dom) fn link<T: 'static>(
                 data::<Arc<KeyInfo>, _>(&caller, &item)?.items.len()
             } else if field == ds::X509_ENTRIES {
                 data::<Arc<X509Data>, _>(&caller, &item)?.0.len()
+            } else if let Some(r) = lookup::<Arc<Retrieval>, _>(&caller, &item)? {
+                r.transforms.len()
             } else {
                 data::<Arc<Reference>, _>(&caller, &item)?.transforms.len()
             };
@@ -659,7 +767,7 @@ pub(in crate::runtime_cli::archive::structured::dom) fn link<T: 'static>(
                 Some(registry) => data::<IdRegistry, _>(&caller, registry)?.clone(),
                 None => Arc::new(Mutex::new(Vec::new())),
             };
-            ids.lock().expect("XML IDs").push((value, element));
+            ids.lock_unpoisoned().push((value, element));
             let result = match registry {
                 Some(registry) => registry,
                 None => ExternRef::new(&mut caller, ids)?,

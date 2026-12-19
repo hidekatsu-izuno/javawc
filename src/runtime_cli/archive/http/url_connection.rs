@@ -1,5 +1,6 @@
 //! Lazily connected HTTP URL requests and their response metadata.
 
+use crate::runtime_cli::MutexExt;
 mod auth;
 mod cookie_stream;
 mod output;
@@ -642,8 +643,7 @@ pub(super) fn link<T: 'static>(
                 // Older Wasm callers can only issue SERVER callbacks.
                 let rules = proxy::AuthenticationRules::new(&runtime(caller.data_mut()).properties);
                 let mut state = connection(&caller, &reference)?
-                    .lock()
-                    .expect("HTTP URL connection");
+                    .lock_unpoisoned();
                 state.proxy = Some(Arc::new(endpoint));
                 state.proxy_basic = supports_proxy_auth && rules.allows(false, b"Basic");
                 state.tunnel_basic = supports_proxy_auth && rules.allows(true, b"Basic");
@@ -708,8 +708,7 @@ pub(super) fn link<T: 'static>(
         Import::OpenHttpUrlOutput.name(),
         |mut caller: Caller<'_, T>, reference: Rooted<ExternRef>| {
             let stream = connection(&caller, &reference)?
-                .lock()
-                .expect("HTTP URL connection")
+                .lock_unpoisoned()
                 .output();
             match stream {
                 Ok(stream) => Ok((0, Some(ExternRef::new(&mut caller, stream)?))),
@@ -723,8 +722,7 @@ pub(super) fn link<T: 'static>(
         Import::ConfigureHttpUrlOutput.name(),
         |caller: Caller<'_, T>, reference: Rooted<ExternRef>, operation: i32, value: i64| {
             let mut connection = connection(&caller, &reference)?
-                .lock()
-                .expect("HTTP URL connection");
+                .lock_unpoisoned();
             match operation {
                 modes::FIXED_INT => connection.fixed_int = Some(u64::try_from(value)?),
                 modes::FIXED_LONG => connection.fixed_long = Some(u64::try_from(value)?),
@@ -739,8 +737,7 @@ pub(super) fn link<T: 'static>(
         Import::HttpUrlIfModifiedSince.name(),
         |caller: Caller<'_, T>, reference: Rooted<ExternRef>, millis: i64| {
             connection(&caller, &reference)?
-                .lock()
-                .expect("HTTP URL connection")
+                .lock_unpoisoned()
                 .if_modified_since = millis;
             Ok(())
         },
@@ -750,8 +747,7 @@ pub(super) fn link<T: 'static>(
         Import::HttpUrlConnectionNumber.name(),
         |caller: Caller<'_, T>, reference: Rooted<ExternRef>, operation: i32, value: i32| {
             connection(&caller, &reference)?
-                .lock()
-                .expect("HTTP URL connection")
+                .lock_unpoisoned()
                 .number(operation, value)
         },
     )?;
@@ -767,8 +763,7 @@ pub(super) fn link<T: 'static>(
             let key = key.map(|key| string(&mut caller, &key)).transpose()?;
             let value = value.map(|value| string(&mut caller, &value)).transpose()?;
             let (status, output) = connection(&caller, &reference)?
-                .lock()
-                .expect("HTTP URL connection")
+                .lock_unpoisoned()
                 .text(operation, key.as_deref(), value.as_deref())?;
             let output = output
                 .map(|text| char_array(&mut caller, &template, text.encode_utf16()))
@@ -785,8 +780,7 @@ pub(super) fn link<T: 'static>(
          key: i32,
          template: GuestArray| {
             let value = connection(&caller, &reference)?
-                .lock()
-                .expect("HTTP URL connection")
+                .lock_unpoisoned()
                 .response()
                 .ok()
                 .and_then(|response| indexed_header(response, index, key != 0));
@@ -801,8 +795,7 @@ pub(super) fn link<T: 'static>(
         |mut caller: Caller<'_, T>, reference: Rooted<ExternRef>, error_stream: i32| {
             let (status, body) = {
                 let mut connection = connection(&caller, &reference)?
-                    .lock()
-                    .expect("HTTP URL connection");
+                    .lock_unpoisoned();
                 let response = if connection.auth.exhausted {
                     Err(abi::url_auth::TOO_MANY_ATTEMPTS)
                 } else if error_stream != 0 {
@@ -836,8 +829,5 @@ fn connection<'a, T>(
     caller: &'a Caller<'_, T>,
     handle: &Rooted<ExternRef>,
 ) -> Result<&'a Mutex<Connection>> {
-    handle
-        .data(caller)?
-        .and_then(|value| value.downcast_ref())
-        .context("invalid HTTP URL connection")
+    crate::runtime_cli::archive::host_ref(caller, &handle, "invalid HTTP URL connection")
 }

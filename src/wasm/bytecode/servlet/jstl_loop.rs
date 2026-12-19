@@ -14,7 +14,7 @@ use crate::{
         documents::{nonnull, virtual_call},
         exceptions::{self, Builtin, PAYLOAD},
         instant::static_call,
-        link::{Linker, NULL_REF},
+        link::Linker,
     },
 };
 use anyhow::Result;
@@ -41,7 +41,7 @@ const STATUS_DESC: &str = "()Ljakarta/servlet/jsp/jstl/core/LoopTagStatus;";
 const DELIMS: &str = "()Ljava/lang/String;";
 const LOOP: Builtin = Builtin::Servlet(JstlLoopSupport);
 const JSP: Builtin = Builtin::Servlet(JspContext);
-const NIL: W<'static> = W::RefNull(NULL_REF);
+use crate::wasm::bytecode::NIL;
 runtime_methods! {
     [pub(super) fn] class, name, descriptor => Op;
     (JstlLoopSupport,"<init>"|"release"|"doFinally"|"validateBegin"|"validateEnd"|"validateStep","()V") => Op::JstlLoop,

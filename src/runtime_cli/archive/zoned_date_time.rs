@@ -1,6 +1,7 @@
 //! Standalone archive imports for Java zone resolution and date-time formatting.
 
 mod patterns;
+mod recurrence;
 
 use javawc::wasm::archive_runtime::{Import, MODULE, zoned_date_time as abi};
 use wasmtime::{Caller, Linker, Result, ensure};
@@ -122,6 +123,20 @@ pub(super) fn link<T: 'static>(
         |mut caller: Caller<'_, T>, input: GuestArray, seconds: i64, nanos: i32, mode: i32| {
             let zone = zone(&mut caller, &input)?;
             let transition = match mode {
+                abi::TRANSITION_HISTORY => recurrence::schedule(&zone.id).and_then(|schedule| {
+                    if seconds >= schedule.until {
+                        return None;
+                    }
+                    zone.transition(seconds, nanos, true)
+                        .filter(|t| t.seconds <= schedule.until)
+                }),
+                abi::TRANSITION_RULE | abi::TRANSITION_RULE_TIME => {
+                    return Ok(recurrence::rule(
+                        &zone.id,
+                        seconds,
+                        mode == abi::TRANSITION_RULE_TIME,
+                    ));
+                }
                 abi::TRANSITION_LOCAL => zone.local_transition(seconds),
                 abi::TRANSITION_NEXT => zone.transition(seconds, nanos, true),
                 abi::TRANSITION_PREVIOUS => zone.transition(seconds, nanos, false),

@@ -12,7 +12,7 @@ use super::{
     documents::{cast, field, nonnull, virtual_call},
     exceptions::{Builtin, PAYLOAD},
     instant::static_call,
-    link::{Linker, NULL_REF},
+    link::Linker,
     sam,
 };
 use crate::java::classfile::{ABSTRACT, INTERFACE, PROTECTED, PUBLIC, SYNCHRONIZED};
@@ -23,7 +23,6 @@ use std::io::{Read, Seek};
 use wasm_encoder::{BlockType, Instruction as W, ValType};
 const R: ValType = PAYLOAD;
 const I: ValType = ValType::I32;
-const NIL: W<'static> = W::RefNull(NULL_REF);
 const V: Builtin = Builtin::Collections(collections::Class::Vector);
 const AFFINE: Builtin = Builtin::Desktop(Desktop::AffineTransform);
 const RENDERED: Builtin = Builtin::Desktop(Desktop::RenderedImage);
@@ -33,7 +32,7 @@ const ADD: &str = "(Ljava/lang/Object;)V";
 const DRAW: &str = "(Ljava/awt/image/renderable/RenderContext;)Ljava/awt/image/RenderedImage;";
 const DEFAULT: &str = "()Ljava/awt/image/RenderedImage;";
 const EMPTY: BlockType = BlockType::Empty;
-type Code = Vec<W<'static>>;
+use crate::wasm::bytecode::{Code, NIL};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Class {

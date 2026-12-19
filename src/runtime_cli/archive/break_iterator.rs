@@ -19,7 +19,7 @@ use dictionary::Dictionary;
 use grapheme::Grapheme;
 use rules::Rules;
 
-type Handle = Rooted<ExternRef>;
+use crate::runtime_cli::archive::Handle;
 
 struct Boundaries {
     positions: Vec<i32>,
@@ -75,10 +75,7 @@ pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
 }
 
 fn boundaries<'a, T>(caller: &'a Caller<'_, T>, handle: &'a Handle) -> Result<&'a Boundaries> {
-    handle
-        .data(caller)?
-        .and_then(|data| data.downcast_ref())
-        .context("invalid break iterator state")
+    crate::runtime_cli::archive::host_ref(caller, &handle, "invalid break iterator state")
 }
 
 fn scan<T>(

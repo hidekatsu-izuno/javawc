@@ -1,5 +1,6 @@
 //! Records the received HTTP/1 head for legacy URLConnection header indexing.
 
+use crate::runtime_cli::MutexExt;
 use std::{
     future::Future,
     io::{self, IoSlice},
@@ -41,7 +42,7 @@ impl Capture {
     }
 
     fn record(&self, bytes: &[u8]) -> bool {
-        let mut state = self.0.lock().expect("legacy HTTP response head");
+        let mut state = self.0.lock_unpoisoned();
         if state.finished {
             return true;
         }
@@ -71,7 +72,7 @@ impl Capture {
     pub(super) fn attach<T>(self, response: &mut Response<T>) {
         // Hyper has already accepted the response. Recording is only used
         // for Java's names, order and status line, never for message framing.
-        let mut state = self.0.lock().expect("legacy HTTP response head");
+        let mut state = self.0.lock_unpoisoned();
         if let Some(head) = state.finished.then(|| parse(&state.pending)).flatten() {
             response.extensions_mut().insert(head);
         }
@@ -187,7 +188,7 @@ pub(in crate::runtime_cli) struct ReadGate(Arc<Mutex<(bool, Option<Waker>)>>);
 impl ReadGate {
     pub(in crate::runtime_cli) fn enable(&self) {
         let wake = {
-            let mut state = self.0.lock().expect("HTTP upload read gate");
+            let mut state = self.0.lock_unpoisoned();
             state.0 = true;
             state.1.take()
         };
@@ -197,7 +198,7 @@ impl ReadGate {
     }
 
     fn enabled(&self, context: &Context<'_>) -> bool {
-        let mut state = self.0.lock().expect("HTTP upload read gate");
+        let mut state = self.0.lock_unpoisoned();
         if !state.0 {
             state.1 = Some(context.waker().clone());
         }

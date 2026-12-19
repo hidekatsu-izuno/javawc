@@ -5,6 +5,7 @@
 pub(in crate::wasm::bytecode) fn class(owner: &str) -> Option<&'static str> {
     let owner = owner.strip_prefix("jakarta/xml/bind/")?;
     Some(match owner {
+        "Binder" => "<XmlNode:Ljava/lang/Object;>Ljava/lang/Object;",
         "JAXBElement" => "<T:Ljava/lang/Object;>Ljava/lang/Object;Ljava/io/Serializable;",
         "annotation/DomHandler" => {
             "<ElementT:Ljava/lang/Object;ResultT::Ljavax/xml/transform/Result;>Ljava/lang/Object;"
@@ -45,10 +46,63 @@ pub(in crate::wasm::bytecode) fn method(
         _ => owner,
     };
     Some(match (owner, name, desc) {
-        ("Unmarshaller", "unmarshal", "(Lorg/w3c/dom/Node;Ljava/lang/Class;)Ljakarta/xml/bind/JAXBElement;") =>
-            "<T:Ljava/lang/Object;>(Lorg/w3c/dom/Node;Ljava/lang/Class<TT;>;)Ljakarta/xml/bind/JAXBElement<TT;>;",
-        ("Unmarshaller", "unmarshal", "(Ljavax/xml/stream/XMLEventReader;Ljava/lang/Class;)Ljakarta/xml/bind/JAXBElement;") =>
-            "<T:Ljava/lang/Object;>(Ljavax/xml/stream/XMLEventReader;Ljava/lang/Class<TT;>;)Ljakarta/xml/bind/JAXBElement<TT;>;",
+        ("JAXBContext", "createBinder", "()Ljakarta/xml/bind/Binder;") => {
+            "()Ljakarta/xml/bind/Binder<Lorg/w3c/dom/Node;>;"
+        }
+        ("JAXBContext", "createBinder", "(Ljava/lang/Class;)Ljakarta/xml/bind/Binder;") => {
+            "<T:Ljava/lang/Object;>(Ljava/lang/Class<TT;>;)Ljakarta/xml/bind/Binder<TT;>;"
+        }
+        ("JAXBContext", "newInstance", "([Ljava/lang/Class;)Ljakarta/xml/bind/JAXBContext;") => {
+            "([Ljava/lang/Class<*>;)Ljakarta/xml/bind/JAXBContext;"
+        }
+        (
+            "JAXBContext" | "JAXBContextFactory",
+            "newInstance" | "createContext",
+            "([Ljava/lang/Class;Ljava/util/Map;)Ljakarta/xml/bind/JAXBContext;",
+        ) => {
+            "([Ljava/lang/Class<*>;Ljava/util/Map<Ljava/lang/String;*>;)Ljakarta/xml/bind/JAXBContext;"
+        }
+        (
+            "JAXBContext" | "JAXBContextFactory",
+            "newInstance" | "createContext",
+            "(Ljava/lang/String;Ljava/lang/ClassLoader;Ljava/util/Map;)Ljakarta/xml/bind/JAXBContext;",
+        ) => {
+            "(Ljava/lang/String;Ljava/lang/ClassLoader;Ljava/util/Map<Ljava/lang/String;*>;)Ljakarta/xml/bind/JAXBContext;"
+        }
+        (
+            "Binder",
+            "unmarshal",
+            "(Ljava/lang/Object;Ljava/lang/Class;)Ljakarta/xml/bind/JAXBElement;",
+        ) => {
+            "<T:Ljava/lang/Object;>(TXmlNode;Ljava/lang/Class<TT;>;)Ljakarta/xml/bind/JAXBElement<TT;>;"
+        }
+        (
+            "Binder",
+            "unmarshal" | "getJAXBNode" | "updateJAXB",
+            "(Ljava/lang/Object;)Ljava/lang/Object;",
+        ) => "(TXmlNode;)Ljava/lang/Object;",
+        ("Binder", "marshal", _) => "(Ljava/lang/Object;TXmlNode;)V",
+        ("Binder", "updateXML", "(Ljava/lang/Object;Ljava/lang/Object;)Ljava/lang/Object;") => {
+            "(Ljava/lang/Object;TXmlNode;)TXmlNode;"
+        }
+        ("Binder", "updateXML" | "getXMLNode", "(Ljava/lang/Object;)Ljava/lang/Object;") => {
+            "(Ljava/lang/Object;)TXmlNode;"
+        }
+
+        (
+            "Unmarshaller",
+            "unmarshal",
+            "(Lorg/w3c/dom/Node;Ljava/lang/Class;)Ljakarta/xml/bind/JAXBElement;",
+        ) => {
+            "<T:Ljava/lang/Object;>(Lorg/w3c/dom/Node;Ljava/lang/Class<TT;>;)Ljakarta/xml/bind/JAXBElement<TT;>;"
+        }
+        (
+            "Unmarshaller",
+            "unmarshal",
+            "(Ljavax/xml/stream/XMLEventReader;Ljava/lang/Class;)Ljakarta/xml/bind/JAXBElement;",
+        ) => {
+            "<T:Ljava/lang/Object;>(Ljavax/xml/stream/XMLEventReader;Ljava/lang/Class<TT;>;)Ljakarta/xml/bind/JAXBElement<TT;>;"
+        }
         ("JAXB", "unmarshal", super::location::FILE) => {
             "<T:Ljava/lang/Object;>(Ljava/io/File;Ljava/lang/Class<TT;>;)TT;"
         }

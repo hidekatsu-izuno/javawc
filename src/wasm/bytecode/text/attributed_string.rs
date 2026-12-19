@@ -14,7 +14,7 @@ const BEGIN: u32 = 1;
 const END: u32 = 2;
 const INDEX: u32 = 3;
 const RUNS: u32 = 4;
-type Code = Vec<W<'static>>;
+use crate::wasm::bytecode::Code;
 
 #[derive(Clone, Copy)]
 pub(in crate::wasm::bytecode) enum Method {
