@@ -1,5 +1,4 @@
 //! URL images retain their connection until the first pixel request.
-//! BufferedImage sources skip decoding and observe the live raster.
 use super::*;
 use crate::wasm::bytecode::{exceptions, imagestream};
 use wasm_encoder::HeapType;
@@ -14,16 +13,11 @@ const CONSUMERS: u32 = 2;
 pub(in crate::wasm::bytecode) fn source<Rd: Read + Seek>(
     class: u32,
     temp: u32,
-    connection: bool,
     l: &mut Linker<Rd>,
     c: &mut Code,
 ) -> Result<()> {
     vector(class, temp, l, c)?;
-    if connection {
-        c.extend([W::LocalGet(0), NIL]);
-    } else {
-        c.extend([NIL, W::LocalGet(0)]);
-    }
+    c.extend([W::LocalGet(0), NIL]);
     c.extend([
         W::LocalGet(temp),
         W::StructNew(l.builtin_instance(B(UrlSource))),
@@ -39,6 +33,7 @@ pub(super) fn emit<Rd: Read + Seek>(
 ) -> Result<Vec<ValType>> {
     let Method(owner, name, _) = m;
     match name {
+        "decode" if owner == ToolkitImage => scale::decode(class, l, c),
         "decode" => decode(class, l, c),
         "getSource" => {
             field(class, 0, 0, c);
@@ -75,6 +70,21 @@ fn decode<Rd: Read + Seek>(class: u32, l: &mut Linker<Rd>, c: &mut Code) -> Resu
     c.push(W::Block(EMPTY));
     exceptions::open_catch(c);
     c.extend([
+        // Toolkit defers opening URLs and reading byte-array streams until
+        // the same first-pixel request as URLConnection content handlers.
+        W::LocalGet(1),
+        W::RefTestNonNull(HeapType::Concrete(
+            l.classes.load_builtin(Builtin::InputStream),
+        )),
+        W::If(BlockType::Result(R)),
+        W::LocalGet(1),
+        W::Else,
+        W::LocalGet(1),
+        W::RefTestNonNull(HeapType::Concrete(l.classes.load_builtin(Builtin::Url))),
+        W::If(BlockType::Result(R)),
+        W::LocalGet(1),
+        call(Builtin::Url, "openStream", "()Ljava/io/InputStream;", l)?,
+        W::Else,
         W::LocalGet(1),
         call(
             Builtin::UrlConnection,
@@ -82,6 +92,8 @@ fn decode<Rd: Read + Seek>(class: u32, l: &mut Linker<Rd>, c: &mut Code) -> Resu
             "()Ljava/io/InputStream;",
             l,
         )?,
+        W::End,
+        W::End,
         W::LocalSet(2),
         W::StructNewDefault(cache),
         W::LocalTee(3),
@@ -136,10 +148,7 @@ fn dimension<Rd: Read + Seek>(
     l: &mut Linker<Rd>,
     c: &mut Code,
 ) -> Result<Vec<ValType>> {
-    let source = l.builtin_instance(B(UrlSource));
-    field(class, 0, 0, c);
-    c.extend([W::LocalSet(2)]);
-    field(source, PIXELS, 2, c);
+    field(class, PIXELS, 0, c);
     c.extend([
         W::RefIsNull,
         W::If(EMPTY),
@@ -147,8 +156,8 @@ fn dimension<Rd: Read + Seek>(
         W::RefIsNull,
         W::I32Eqz,
         W::If(EMPTY),
-        W::LocalGet(2),
-        call(B(UrlSource), "decode", DECODE, l)?,
+        W::LocalGet(0),
+        call(B(ToolkitImage), "decode", DECODE, l)?,
         W::LocalTee(3),
         W::RefIsNull,
         W::If(EMPTY),
@@ -179,7 +188,7 @@ fn dimension<Rd: Read + Seek>(
         W::Return,
         W::End,
     ]);
-    field(source, PIXELS, 2, c);
+    field(class, PIXELS, 0, c);
     c.push(call(BUFFER, name, "()I", l)?);
     Ok(vec![R, R])
 }

@@ -335,7 +335,13 @@ pub mod watch {
     // Preserve the original three-argument watch-register import. Low bits
     // are event kinds. Old archives have no registration options set.
     pub const CONFIGURABLE_LIMIT: i32 = 1 << 16;
+    // High bits select the interval only on polling hosts. Zero preserves
+    // the two-second default for older archives and Java 21+.
+    pub const POLL_MEDIUM: i32 = 1 << 17;
+    pub const POLL_LOW: i32 = 1 << 18;
+    pub const FILE_TREE: i32 = 1 << 19;
     pub const CHECK_OPEN: i32 = 5;
+    pub const SUPPORTS_TREE: i32 = 6;
     pub const REGISTER_CLOSED: i32 = -100;
     pub const POLL: i32 = 0;
     pub const VALID: i32 = 1;

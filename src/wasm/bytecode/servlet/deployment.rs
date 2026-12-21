@@ -451,13 +451,8 @@ impl Plan {
         let callbacks = deployment
             .deployment_annotations
             .then_some(&deployment.lifecycle);
-        let listeners = listeners::Plan::new(
-            deployment.listeners,
-            callbacks,
-            has_initializers,
-            deployment.context.effective_version.0,
-            linker,
-        )?;
+        let listeners =
+            listeners::Plan::new(deployment.listeners, callbacks, has_initializers, linker)?;
         let request_callbacks = if listeners.has_request() {
             Some(RequestCallbacks {
                 initialize: linker.servlet_phase(Phase::RequestInitialize),

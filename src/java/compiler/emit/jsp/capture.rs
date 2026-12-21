@@ -12,6 +12,45 @@ pub(super) enum Sink {
 }
 
 impl Sink {
+    pub(super) fn out(
+        self,
+        value: &Value,
+        default: Option<&Value>,
+        escape: &Value,
+        saved_flag: Option<u16>,
+        pool: &mut Pool,
+        code: &mut Code,
+        helpers: &mut Helpers<'_>,
+    ) -> Result<()> {
+        if matches!(self, Self::Discard) {
+            code.op(&[0x01], 0, 1)?;
+        } else {
+            self.load(code)?;
+        }
+        value.emit_raw(pool, code, helpers)?;
+        if let Some(default) = default {
+            default.emit(pool, code, helpers)?;
+        } else {
+            code.op(&[0x01], 0, 1)?;
+        }
+        if let Some(slot) = saved_flag {
+            code.local(0x15, slot, 0, 1)?;
+        } else {
+            escape.test(pool, code, helpers)?;
+        }
+        code.indexed(
+            0xb8,
+            pool.member(
+                10,
+                "javawc/internal/JstlFormat",
+                "writeOut",
+                "(Ljava/lang/Object;Ljava/lang/Object;Ljava/lang/String;Z)V",
+            )?,
+            4,
+            0,
+        )
+    }
+
     pub(super) fn load(self, code: &mut Code) -> Result<()> {
         match self {
             Self::Discard => Ok(()),
@@ -111,6 +150,9 @@ impl Capture {
             Self::Set(key, scope) => {
                 helpers.variable(pool, code, locals, key, *scope, Some(&saved))
             }
+            Self::Output(Some(value), escape) if value.object_property() => {
+                sink.out(&saved, None, escape, flag, pool, code, helpers)
+            }
             Self::Output(_, escape) => {
                 sink.load(code)?;
                 saved.emit(pool, code, helpers)?;
@@ -119,6 +161,23 @@ impl Capture {
             }
         }
     }
+}
+
+// Tags with an explicit value still evaluate their bodies for side effects.
+// A forward can end the whole service. The tag's unused trailing code then
+// needs its own verifier frame, just like a captured body below.
+pub(super) fn discarded(
+    body: &[Part],
+    pool: &mut Pool,
+    code: &mut Code,
+    helpers: &mut Helpers<'_>,
+    locals: &[VerificationType],
+    max_locals: &mut u16,
+) -> Result<()> {
+    if !render(pool, code, helpers, body, locals, max_locals, Sink::Discard)? {
+        frame(code, locals);
+    }
+    Ok(())
 }
 
 pub(super) fn trimmed(
@@ -148,7 +207,11 @@ pub(super) fn rendered(
 ) -> Result<()> {
     let slot = u16::try_from(locals.len())?;
     *max_locals = (*max_locals).max(u16::try_from(locals.len() + 1)?);
-    if let [Part::Expression(value)] = body {
+    // A single c:out can still stream a Reader. Bypassing the sink would
+    // coerce the Reader to its object identity instead of consuming it.
+    if let [Part::Expression(value)] = body
+        && !matches!(value, Value::Output { value, .. } if value.object_property())
+    {
         value.emit(pool, code, helpers)?;
     } else {
         let builder = pool.class(BUILDER)?;

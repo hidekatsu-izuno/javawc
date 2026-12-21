@@ -12,6 +12,6 @@ jar cfe "$work/app.jar" FileFiltersProbe -C "$work/classes" .
 mkdir -p "$work/input/files/empty"
 touch "$work/input/files/"{alpha.txt,beta.bin,.hidden,note.txt}
 (cd "$work/input" && "$java" -jar ../app.jar) >"$work/ref"
-"$cli" run --java-version "$version" --dir "$work/input::." "$work/app.jar" >"$work/out"
+"$cli" run --java-version "$version" --allow-dir "$work/input::." "$work/app.jar" >"$work/out"
 diff -u "$work/ref" "$work/out"
 echo "PASS FileFiltersProbe (Java $version)"

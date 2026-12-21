@@ -31,3 +31,13 @@ for mode in absent security security-error override empty separators negative ov
     diff -u "$work/expected" "$work/actual"
     echo "PASS SerialFilterSettingsProbe ($mode, Java $release)"
 done
+
+printf '%s\n' 'jdk.serialFilter=maxarray=7' >"$work/settings"
+for mode in file startup; do
+    options=()
+    if [[ $mode == startup ]]; then options=('-Djdk.serialFilter=maxarray=6'); fi
+    "$java" "-Djava.security.properties=$work/settings" "${options[@]}" -jar "$work/app.jar" >"$work/expected"
+    "$cli" run --allow-dir "$work::/data" -Djava.security.properties=/data/settings "${options[@]}" "$work/app.wasm" >"$work/actual"
+    diff -u "$work/expected" "$work/actual"
+    echo "PASS SerialFilterSettingsProbe ($mode, Java $release)"
+done

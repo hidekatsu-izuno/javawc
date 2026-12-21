@@ -65,7 +65,7 @@ const SYSTEM_LOCAL: u8 = 5;
 const PLATFORM_LOCAL: u8 = 6;
 const SYSTEM_UNNAMED: u8 = 7;
 
-const LOADER_SCOPE: u32 = crate::wasm::dynamic_class::CLASS_LOADER_SCOPE;
+pub(super) const LOADER_SCOPE: u32 = crate::wasm::dynamic_class::CLASS_LOADER_SCOPE;
 const UNNAMED_MODULE: u32 = 1;
 pub(super) const LOADER_PARENT: u32 = 2;
 const LOADER_NAME: u32 = 3;
@@ -1489,9 +1489,9 @@ impl ResourceData {
         let bytes = match body {
             ResourceBody::Data(bytes) => bytes,
             ResourceBody::Library(bytes) => {
-                let start = self.payload.offset();
-                self.payload.library_resource(pack, &address, &bytes)?;
-                let length = self.payload.offset() - start;
+                let (start, length) = self.payload.classpath_range(|payload| {
+                    payload.library_resource(pack, &address, &bytes)
+                })?;
                 return self.record(start, length, flags, address, module, access, source);
             }
         };
@@ -1506,13 +1506,13 @@ impl ResourceData {
                 }
             }
         } else {
-            let start = self.payload.offset();
-            if let Some((release, module, name)) = platform {
-                self.payload.platform(pack, release, module, name, &bytes)?;
-            } else {
-                self.payload.resource(pack, &address, &bytes)?;
-            }
-            start
+            self.payload.classpath_range(|payload| {
+                if let Some((release, module, name)) = platform {
+                    payload.platform(pack, release, module, name, &bytes)
+                } else {
+                    payload.resource(pack, &address, &bytes)
+                }
+            })?.0
         };
         self.record(start, length, flags, address, module, access, source)
     }
@@ -1549,7 +1549,7 @@ impl ResourceData {
     }
 }
 
-fn classpath_address(
+pub(super) fn classpath_address(
     child: Option<&str>,
     logical: bool,
     archive: Option<&str>,

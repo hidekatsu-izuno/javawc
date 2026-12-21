@@ -18,6 +18,6 @@ jar cfem deployment/app.jar LoaderFileCloseProbe manifest -C classes .
 "$cli" compile --java-version "$version" deployment/app.jar -o app.wasm
 mv deployment saved
 mv live.txt runtime/
-"$cli" run --dir runtime::. app.wasm >out
+"$cli" run --allow-dir runtime::. app.wasm >out
 diff -u ref out
 echo "PASS LoaderFileCloseProbe (Java $version)"

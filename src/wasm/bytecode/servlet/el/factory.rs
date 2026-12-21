@@ -6,6 +6,7 @@ use crate::wasm::bytecode::documents::throw;
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(in super::super) enum Action {
     Create,
+    Configured,
     Convert,
     Literal,
     Text,
@@ -44,9 +45,17 @@ impl Action {
     ) -> Result<Vec<ValType>> {
         use Action::*;
         match self {
-            Create => c.push(W::StructNewDefault(
-                l.builtin_instance(Builtin::Servlet(ElFactoryImpl)),
-            )),
+            Create => c.extend([
+                W::RefNull(NULL_REF),
+                W::Call(static_call(
+                    class,
+                    Builtin::Servlet(ElFactory),
+                    "newInstance",
+                    "(Ljava/util/Properties;)Ljakarta/el/ExpressionFactory;",
+                    l,
+                )?),
+            ]),
+            Configured => return provider::create(class, l, c),
             Convert => c.extend([
                 W::LocalGet(1),
                 W::LocalGet(2),

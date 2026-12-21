@@ -305,16 +305,15 @@ pub(super) fn create_component<R: Read + Seek>(
         )?
         .expect("ServletException constructor");
     let (lookup, instantiate) = linker.no_arg_constructor(OBJECT, true)?;
-    linker.classes.load("[Ljava/lang/Class;")?;
-    linker.classes.load("[Ljava/lang/Object;")?;
-    let array = linker.classes.reference_array().expect("reference array");
+    let parameters = linker.classes.load("[Ljava/lang/Class;")?;
+    let array = linker.classes.load("[Ljava/lang/Object;")?;
     code.push(W::Block(BlockType::Empty));
     exceptions::open_catch(code);
     super::super::nio::nonnull(1, linker, code);
     code.extend([
         W::LocalGet(1),
         W::ArrayNewFixed {
-            array_type_index: array,
+            array_type_index: parameters,
             array_size: 0,
         },
         W::Call(lookup),

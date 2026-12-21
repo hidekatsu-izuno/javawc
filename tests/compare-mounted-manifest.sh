@@ -43,6 +43,6 @@ make('lib/c.jar', 'C')
 make('last.jar', 'L')
 PY
 "$java" -jar "$work/app.jar" "file:$work/plugins/" >"$work/ref"
-"$cli" run --dir "$work/plugins::/plugins" "$work/app.wasm" -- file:/plugins/ >"$work/out" || { cat "$work/ref" "$work/out"; exit 1; }
+"$cli" run --allow-dir "$work/plugins::/plugins" "$work/app.wasm" -- file:/plugins/ >"$work/out" || { cat "$work/ref" "$work/out"; exit 1; }
 diff -u "$work/ref" "$work/out"
 echo "PASS MountedManifestProbe (Java $release)"

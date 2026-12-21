@@ -628,6 +628,7 @@ pub(super) fn collector<R: Read + Seek>(
         W::Return,
         W::End,
         W::Else,
+        W::LocalGet(BASE),
         W::LocalGet(SIGNATURE),
         W::LocalGet(LAST),
         W::LocalGet(1),
@@ -637,16 +638,88 @@ pub(super) fn collector<R: Read + Seek>(
             "(ILjava/lang/Class;)Ljava/lang/invoke/MethodType;",
             linker,
         )?),
-    ]);
-    field(class, TARGET, BASE, code);
-    field(class, KIND, BASE, code);
-    code.extend([
-        W::I32Const(0),
-        W::RefNull(NULL_REF),
-        W::StructNew(class),
+        W::Call(virtual_call(HANDLE, "asType", adapt::AS_TYPE, linker)?),
         W::LocalSet(BASE),
         W::End,
     ]);
     wrap(class, BASE, code);
     Ok(vec![PAYLOAD, ValType::I32, PAYLOAD, PAYLOAD])
+}
+
+// A variable-arity wrapper can disclose its underlying member through
+// reference-only views. A standalone asType adapter is still indirect.
+// Stop at any cast, primitive conversion or argument collection boundary.
+pub(super) fn member_target<R: Read + Seek>(
+    slot: u32,
+    target: u32,
+    index: u32,
+    linker: &mut Linker<R>,
+    code: &mut Vec<W<'static>>,
+) -> Result<()> {
+    use W::*;
+    let class = linker.classes.load_builtin(HANDLE);
+    let mt = method_type::BUILTIN;
+    let count = virtual_call(mt, "parameterCount", "()I", linker)?;
+    let param = virtual_call(mt, "parameterType", "(I)Ljava/lang/Class;", linker)?;
+    let returns = virtual_call(mt, "returnType", "()Ljava/lang/Class;", linker)?;
+    let accepts = virtual_call(
+        Builtin::Class,
+        "isAssignableFrom",
+        "(Ljava/lang/Class;)Z",
+        linker,
+    )?;
+    field(class, VARARGS_FLAG, slot, code);
+    code.push(If(BlockType::Empty));
+    field(class, TARGET, slot, code);
+    code.extend([
+        LocalSet(slot),
+        Block(BlockType::Empty),
+        Loop(BlockType::Empty),
+    ]);
+    field(class, KIND, slot, code);
+    code.extend([I32Const(adapt::KIND_ID), I32Ne, BrIf(1)]);
+    field(class, TARGET, slot, code);
+    code.push(LocalSet(target));
+    field(class, VARARGS_FLAG, target, code);
+    code.push(BrIf(1));
+    field(class, TYPE, slot, code);
+    code.push(Call(returns));
+    field(class, TYPE, target, code);
+    code.extend([Call(returns), Call(accepts), I32Eqz, BrIf(1)]);
+    field(class, TYPE, slot, code);
+    code.extend([Call(count), LocalTee(index)]);
+    field(class, TYPE, target, code);
+    code.extend([
+        Call(count),
+        I32Ne,
+        BrIf(1),
+        Block(BlockType::Empty),
+        Loop(BlockType::Empty),
+        LocalGet(index),
+        I32Eqz,
+        BrIf(1),
+        LocalGet(index),
+        I32Const(1),
+        I32Sub,
+        LocalSet(index),
+    ]);
+    for handle in [target, slot] {
+        field(class, TYPE, handle, code);
+        code.extend([LocalGet(index), Call(param)]);
+    }
+    code.extend([
+        Call(accepts),
+        I32Eqz,
+        BrIf(3),
+        Br(0),
+        End,
+        End,
+        LocalGet(target),
+        LocalSet(slot),
+        Br(0),
+        End,
+        End,
+        End,
+    ]);
+    Ok(())
 }

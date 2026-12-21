@@ -8,15 +8,22 @@ const ARRAY_LIST: Builtin = Builtin::Collections(Collection::ArrayList);
 
 pub(super) fn interfaces(kind: Kind) -> Vec<Builtin> {
     let mut types = vec![Attribute.builtin()];
+    if matches!(kind, Kind::RuntimeVisibleTypeAnnotations | Kind::RuntimeInvisibleTypeAnnotations) {
+        types.push(Builtin::by_name("java/lang/classfile/CodeElement").unwrap());
+    }
     let elements: &[Class] = match kind {
         Kind::Code => &[CodeModel],
+        Kind::StackMapTable => {
+            types.push(Builtin::by_name("java/lang/classfile/CodeElement").unwrap());
+            &[]
+        }
         Kind::Exceptions
         | Kind::MethodParameters
         | Kind::AnnotationDefault
         | Kind::RuntimeVisibleParameterAnnotations
         | Kind::RuntimeInvisibleParameterAnnotations => &[MethodElement],
         Kind::ConstantValue => &[FieldElement],
-        Kind::BootstrapMethods => &[],
+        Kind::BootstrapMethods | Kind::CharacterRangeTable | Kind::LineNumberTable | Kind::LocalVariableTable | Kind::LocalVariableTypeTable => &[],
         Kind::Signature
         | Kind::Deprecated
         | Kind::Synthetic
@@ -49,6 +56,23 @@ pub(super) fn attributes<R: Read + Seek>(
     };
     let (array, pos, count, kind, name) = (2, 3, 4, 5, 6);
     let objects = linker.classes.load("[Ljava/lang/Object;")?;
+    let pool = 7;
+    let declaring_class = |linker: &mut Linker<R>, code: &mut Vec<W<'static>>| {
+        match model {
+            ParsedClass => code.push(W::LocalGet(0)),
+            ParsedComponent | Bound(Kind::Code) => {
+                let (parent, slot, owner) = if nested {
+                    (ParsedMethod, 4, MEMBER_PARENT)
+                } else {
+                    (Bound(Kind::Record), MEMBER_PARENT, 5)
+                };
+                field(class, slot, 0, code);
+                let ty = linker.builtin_instance(parent.builtin());
+                code.extend([cast(ty), W::StructGet { struct_type_index: ty, field_index: owner }]);
+            }
+            _ => field(class, MEMBER_PARENT, 0, code),
+        }
+    };
     let category = model.category();
     cached(class, slot, code, |code| {
         collections::snapshot_list(linker, code, |linker, code| {
@@ -68,6 +92,19 @@ pub(super) fn attributes<R: Read + Seek>(
                 W::LocalTee(count),
                 W::ArrayNewDefault(objects),
                 W::LocalSet(array),
+                W::LocalGet(count),
+                W::If(BlockType::Empty),
+            ]);
+            declaring_class(linker, code);
+            code.extend([
+                W::Call(virtual_call(
+                    ParsedClass.builtin(),
+                    "constantPool",
+                    "()Ljava/lang/classfile/constantpool/ConstantPool;",
+                    linker,
+                )?),
+                W::LocalSet(pool),
+                W::End,
                 W::Block(BlockType::Empty),
                 W::Loop(BlockType::Empty),
                 W::LocalGet(pos),
@@ -82,26 +119,35 @@ pub(super) fn attributes<R: Read + Seek>(
                     field(class, member_index, 0, code)
                 }
             };
-            let query = |code: &mut Vec<W<'static>>| {
+            let query = |base, code: &mut Vec<W<'static>>| {
                 field(class, state, 0, code);
                 code.extend([
                     W::RefAsNonNull,
                     W::I32Const(category),
-                    W::I32Const(abi::ATTRIBUTE_BASE),
+                    W::I32Const(base),
                     W::LocalGet(pos),
                     W::I32Add,
                 ]);
                 member(code);
             };
-            query(code);
+            query(abi::ATTRIBUTE_BASE, code);
             code.extend([
                 W::Call(linker.import(Import::ClassFileNumber)),
                 W::LocalSet(kind),
             ]);
-            query(code);
-            chars(linker, code)?;
-            code.push(W::Call(linker.import(Import::ClassFileText)));
-            utf8_entry(linker, code);
+            let entry = virtual_call(
+                ParsedPool.builtin(),
+                "entryByIndex",
+                "(I)Ljava/lang/classfile/constantpool/PoolEntry;",
+                linker,
+            )?;
+            let number = linker.import(Import::ClassFileNumber);
+            let reference = |base, code: &mut Vec<W<'static>>| {
+                code.push(W::LocalGet(pool));
+                query(base, code);
+                code.extend([W::Call(number), W::Call(entry)]);
+            };
+            reference(abi::ATTRIBUTE_NAME_BASE, code);
             code.extend([
                 W::LocalSet(name),
                 W::LocalGet(array),
@@ -113,7 +159,13 @@ pub(super) fn attributes<R: Read + Seek>(
             let construct = |attr: Kind, linker: &mut Linker<R>, code: &mut Vec<W<'static>>| {
                 code.push(W::LocalGet(name));
                 field(class, state, 0, code);
-                code.push(W::I32Const(category));
+                // Repeated debug attributes need the table position as well as
+                // the enclosing method index to resolve individual rows.
+                if matches!(attr, Kind::CharacterRangeTable | Kind::LineNumberTable | Kind::LocalVariableTable | Kind::LocalVariableTypeTable) {
+                    code.push(W::LocalGet(pos));
+                } else {
+                    code.push(W::I32Const(category));
+                }
                 member(code);
                 if attr == Kind::Code {
                     code.extend([
@@ -121,10 +173,60 @@ pub(super) fn attributes<R: Read + Seek>(
                         W::RefNull(NULL_REF),
                         W::RefNull(NULL_REF),
                         W::RefNull(NULL_REF),
+                        W::RefNull(NULL_REF),
                     ]);
                 }
-                if super::attributes::cached_kind(attr) {
+                if attr == Kind::Code {
+                    query(abi::ATTRIBUTE_OFFSET_BASE, code);
+                    code.push(W::Call(number));
+                }
+                if matches!(attr, Kind::RuntimeVisibleTypeAnnotations | Kind::RuntimeInvisibleTypeAnnotations) {
                     code.push(W::RefNull(NULL_REF));
+                    code.push(if nested { W::LocalGet(0) } else { W::RefNull(NULL_REF) });
+                }
+                if matches!(attr, Kind::StackMapTable | Kind::BootstrapMethods) {
+                    code.extend([W::RefNull(NULL_REF), W::LocalGet(0)]);
+                }
+                // These attributes start with a nonzero u2 constant pool index.
+                // Slot 4 also holds the entry supplied by an unbound factory.
+                if matches!(attr, Kind::ModuleHashes | Kind::EnclosingMethod) {
+                    reference(abi::ATTRIBUTE_VALUE_BASE, code);
+                    code.push(W::RefNull(NULL_REF));
+                }
+                if attr == Kind::ModuleResolution {
+                    field(class, state, 0, code);
+                    code.extend([
+                        W::RefAsNonNull, W::I32Const(abi::MODULE_RESOLUTION),
+                        W::I32Const(abi::FLAGS), W::I32Const(0),
+                        W::Call(linker.import(Import::ClassFileNumber)),
+                    ]);
+                }
+                if attr == Kind::Module {
+                    code.extend((0..7).map(|_| W::RefNull(NULL_REF)));
+                    field(class, state, 0, code);
+                    code.extend([
+                        W::RefAsNonNull, W::I32Const(abi::MODULE_INFO), W::I32Const(abi::FLAGS),
+                        W::I32Const(0), W::Call(linker.import(Import::ClassFileNumber)),
+                    ]);
+                }
+                if matches!(
+                    attr,
+                    Kind::ModuleTarget | Kind::SourceID | Kind::CompilationID
+                        | Kind::NestHost | Kind::ModuleMainClass | Kind::SourceFile | Kind::Signature
+                ) {
+                    reference(abi::ATTRIBUTE_VALUE_BASE, code);
+                } else if super::attributes::cached_kind(attr) {
+                    code.push(W::RefNull(NULL_REF));
+                }
+                if super::attributes::has_class_model(attr) {
+                    declaring_class(linker, code);
+                }
+                if matches!(attr, Kind::RuntimeVisibleTypeAnnotations | Kind::RuntimeInvisibleTypeAnnotations) {
+                    query(abi::ATTRIBUTE_OFFSET_BASE, code);
+                    code.push(W::Call(number));
+                }
+                if matches!(attr, Kind::Unknown | Kind::SourceDebugExtension) {
+                    code.push(W::LocalGet(pos));
                 }
                 code.push(W::StructNew(linker.builtin_instance(Bound(attr).builtin())));
             };
@@ -141,6 +243,10 @@ pub(super) fn attributes<R: Read + Seek>(
                 construct(attr, linker, code);
                 code.extend([W::Br(1), W::End]);
             }
+            // Only names not claimed by standard mappers reach the application.
+            // OpenJDK 25 passes no enclosing element for record components.
+            let owner = if model == ParsedComponent { W::RefNull(NULL_REF) } else { W::LocalGet(0) };
+            custom::decode(owner, pool, name, 8, linker, code, |c| query(abi::ATTRIBUTE_OFFSET_BASE, c))?;
             construct(Kind::Unknown, linker, code);
             code.extend([
                 W::End,
@@ -164,6 +270,8 @@ pub(super) fn attributes<R: Read + Seek>(
         ValType::I32,
         ValType::I32,
         ValType::I32,
+        PAYLOAD,
+        PAYLOAD,
         PAYLOAD,
     ])
 }
@@ -255,8 +363,8 @@ pub(super) fn list<R: Read + Seek>(
             }
             ClassElement
         }
-        ParsedField => FieldElement,
-        ParsedMethod => MethodElement,
+        BufferedField | ParsedField => FieldElement,
+        BufferedMethod | ParsedMethod => MethodElement,
         _ => unreachable!(),
     };
     let element_type = linker.classes.load_builtin(element.builtin());
@@ -365,13 +473,14 @@ pub(super) fn traverse<R: Read + Seek>(
     Ok(Vec::new())
 }
 
-pub(super) fn inner_location<R: Read + Seek>(
+pub(super) fn flag_location<R: Read + Seek>(
+    location: &'static str,
     class: u32,
     linker: &mut Linker<R>,
     code: &mut Vec<W<'static>>,
 ) -> Result<()> {
     code.extend([
-        W::Call(word("INNER_CLASS", linker)),
+        W::Call(word(location, linker)),
         W::Call(static_call(
             class,
             access_flag(access_flags::Class::Location),
@@ -383,24 +492,39 @@ pub(super) fn inner_location<R: Read + Seek>(
     Ok(())
 }
 
-pub(super) fn inner_classes<R: Read + Seek>(
+pub(super) fn info_rows<R: Read + Seek>(
+    parameters: bool,
     class: u32,
     linker: &mut Linker<R>,
     code: &mut Vec<W<'static>>,
 ) -> Result<Vec<ValType>> {
-    let (items, count, pos, temp) = (2, 3, 4, 5);
+    let (items, count, pos, temp, pool) = (2, 3, 4, 5, 6);
     let objects = linker.classes.load("[Ljava/lang/Object;")?;
     let query = |property, code: &mut Vec<W<'static>>| {
         field(class, 1, 0, code);
-        code.extend([
-            W::RefAsNonNull,
-            W::I32Const(abi::INNER_CLASS),
-            W::I32Const(property),
-            W::LocalGet(pos),
-        ]);
+        code.push(W::RefAsNonNull);
+        if parameters {
+            let category = match property {
+                abi::COUNT => abi::PARAMETER_COUNT,
+                abi::FLAGS => abi::PARAMETER_FLAGS,
+                abi::DESCRIPTOR_INDEX => abi::PARAMETER_NAME,
+                _ => unreachable!(),
+            };
+            code.push(W::I32Const(category));
+            field(class, 3, 0, code);
+        } else {
+            code.extend([W::I32Const(abi::INNER_CLASS), W::I32Const(property)]);
+        }
+        code.push(W::LocalGet(pos));
     };
     cached(class, 4, code, |code| {
         collections::snapshot_list(linker, code, |linker, code| {
+            attributes::bound_pool(class, linker, code)?;
+            code.push(W::LocalSet(pool));
+            let entry = virtual_call(
+                ParsedPool.builtin(), "entryByIndex",
+                "(I)Ljava/lang/classfile/constantpool/PoolEntry;", linker,
+            )?;
             query(abi::COUNT, code);
             code.extend([
                 W::Call(linker.import(Import::ClassFileNumber)),
@@ -419,32 +543,23 @@ pub(super) fn inner_classes<R: Read + Seek>(
             ]);
             query(abi::FLAGS, code);
             code.push(W::Call(linker.import(Import::ClassFileNumber)));
-            for property in [abi::NAME, abi::SUPER, abi::DESCRIPTOR] {
+            let properties = [abi::NAME_INDEX, abi::SUPER_INDEX, abi::DESCRIPTOR_INDEX];
+            for &property in &properties[if parameters { 2 } else { 0 }..] {
                 query(property, code);
-                chars(linker, code)?;
-                code.push(W::Call(linker.import(Import::ClassFileText)));
-                if property == abi::NAME {
-                    class_entry(linker, code);
-                    continue;
+                code.push(W::Call(linker.import(Import::ClassFileNumber)));
+                let optional_index = property != abi::NAME_INDEX;
+                code.push(W::LocalSet(temp));
+                if optional_index {
+                    code.extend([W::LocalGet(temp), W::If(BlockType::Result(PAYLOAD))]);
                 }
-                code.extend([
-                    W::LocalTee(temp),
-                    W::RefIsNull,
-                    W::If(BlockType::Result(PAYLOAD)),
-                    W::RefNull(NULL_REF),
-                    W::Else,
-                    W::LocalGet(temp),
-                ]);
-                if property == abi::SUPER {
-                    class_entry(linker, code);
-                } else {
-                    utf8_entry(linker, code);
+                code.extend([W::LocalGet(pool), W::LocalGet(temp), W::Call(entry)]);
+                if optional_index {
+                    code.extend([W::Else, W::RefNull(NULL_REF), W::End]);
+                    optional(class, linker, code)?;
                 }
-                code.push(W::End);
-                optional(class, linker, code)?;
             }
             code.extend([
-                W::StructNew(linker.builtin_instance(ParsedInner.builtin())),
+                W::StructNew(linker.builtin_instance(if parameters { ParsedParameter } else { ParsedInner }.builtin())),
                 W::ArraySet(objects),
                 W::LocalGet(pos),
                 W::I32Const(1),
@@ -459,7 +574,7 @@ pub(super) fn inner_classes<R: Read + Seek>(
             Ok(())
         })
     })?;
-    Ok(vec![PAYLOAD, PAYLOAD, ValType::I32, ValType::I32, ARRAY])
+    Ok(vec![PAYLOAD, PAYLOAD, ValType::I32, ValType::I32, ValType::I32, PAYLOAD])
 }
 
 // Standard attributes share the mapper returned by the corresponding

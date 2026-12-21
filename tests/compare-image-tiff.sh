@@ -25,46 +25,46 @@ for java in "$@"; do
     mkdir -p "$ref" "$runtime"
     (cd "$ref"; "$java" -Djava.awt.headless=true -jar "$work/$probe.jar") >"$work/expected"
     "$cli" compile --java-version "$version" "$work/$probe.jar" -o "$work/app.wasm"
-    "$cli" run --dir "$runtime::." "$work/app.wasm" >"$work/actual"
+    "$cli" run --allow-dir "$runtime::." "$work/app.wasm" >"$work/actual"
     diff -u "$work/expected" "$work/actual"
     "$java" -Djava.awt.headless=true -jar "$work/$probe.jar" "$runtime/image1.tif" "$runtime/image2.tif" >"$work/expected"
-    "$cli" run --dir "$ref::." "$work/app.wasm" -- image1.tif image2.tif >"$work/actual"
+    "$cli" run --allow-dir "$ref::." "$work/app.wasm" -- image1.tif image2.tif >"$work/actual"
     diff -u "$work/expected" "$work/actual"
     encodings=(PackBits Deflate LZW TileRaw TilePackBits TileDeflate TileLZW Palette1 Palette2 TilePalette4 TilePalette8 Tables TileTables)
     (cd "$ref"; "$java" -Djava.awt.headless=true -cp "$work/reference" TiffStripWriter "${encodings[@]}")
     files=("${encodings[@]/%/.tif}")
     (cd "$ref"; "$java" -Djava.awt.headless=true -jar "$work/$probe.jar" "${files[@]}") >"$work/expected"
-    "$cli" run --dir "$ref::." "$work/app.wasm" -- "${files[@]}" >"$work/actual"
+    "$cli" run --allow-dir "$ref::." "$work/app.wasm" -- "${files[@]}" >"$work/actual"
     diff -u "$work/expected" "$work/actual"
     lazy=(Deflate.tif TileDeflate.tif TilePalette4.tif TileTables.tif Damaged.tif)
     (cd "$ref"; "$java" -Djava.awt.headless=true -jar "$work/lazy.jar" "${lazy[@]}") >"$work/expected"
     "$cli" compile --java-version "$version" "$work/lazy.jar" -o "$work/lazy.wasm"
-    "$cli" run --dir "$ref::." "$work/lazy.wasm" -- "${lazy[@]}" >"$work/actual"
+    "$cli" run --allow-dir "$ref::." "$work/lazy.wasm" -- "${lazy[@]}" >"$work/actual"
     diff -u "$work/expected" "$work/actual"
     echo "PASS ImageTiffLazyProbe (Java $version)"
     modes=(Raw LZW ZLib Deflate PackBits TileRaw TileLZW TileZLib TileDeflate TilePackBits JPEG TileJPEG Shared TileShared RLE T4 T6 TileRLE TileT4 TileT6)
     mkdir "$ref/write" "$runtime/write"
     (cd "$ref/write"; "$java" -Djava.awt.headless=true -jar "$work/writer.jar" "${modes[@]}") >"$work/expected"
     "$cli" compile --java-version "$version" "$work/writer.jar" -o "$work/writer.wasm"
-    "$cli" run --dir "$runtime/write::." "$work/writer.wasm" -- "${modes[@]}" >"$work/actual"
+    "$cli" run --allow-dir "$runtime/write::." "$work/writer.wasm" -- "${modes[@]}" >"$work/actual"
     diff -u "$work/expected" "$work/actual"
     for dir in "$ref" "$runtime"; do
         (cd "$dir/write"; "$java" -Djava.awt.headless=true -cp "$work/reference" TiffOutputCheck "${modes[@]}") >"$dir/checked"
     done
     diff -u "$ref/checked" "$runtime/checked"
     (cd "$ref/write"; "$java" -Djava.awt.headless=true -jar "$work/writer.jar" ReadJPEG ReadTileJPEG ReadShared ReadTileShared ReadRLE ReadT4 ReadT6 ReadTileRLE ReadTileT4 ReadTileT6) >"$work/expected"
-    "$cli" run --dir "$ref/write::." "$work/writer.wasm" -- ReadJPEG ReadTileJPEG ReadShared ReadTileShared ReadRLE ReadT4 ReadT6 ReadTileRLE ReadTileT4 ReadTileT6 >"$work/actual"
+    "$cli" run --allow-dir "$ref/write::." "$work/writer.wasm" -- ReadJPEG ReadTileJPEG ReadShared ReadTileShared ReadRLE ReadT4 ReadT6 ReadTileRLE ReadTileT4 ReadTileT6 >"$work/actual"
     diff -u "$work/expected" "$work/actual"
     echo "PASS ImageTiffWriterProbe (Java $version)"
     echo "PASS $probe (Java $version)"
     for suite in bands gray; do
         (cd "$ref"; "$java" -Djava.awt.headless=true -jar "$work/$suite.jar") >"$work/expected"
         "$cli" compile --java-version "$version" "$work/$suite.jar" -o "$work/$suite.wasm"
-        "$cli" run --dir "$runtime::." "$work/$suite.wasm" >"$work/actual"
+        "$cli" run --allow-dir "$runtime::." "$work/$suite.wasm" >"$work/actual"
         diff -u "$work/expected" "$work/actual"
         (cd "$runtime"; "$java" -Djava.awt.headless=true -jar "$work/$suite.jar" check) >"$work/actual"
         diff -u "$work/expected" "$work/actual"
-        "$cli" run --dir "$ref::." "$work/$suite.wasm" -- check >"$work/actual"
+        "$cli" run --allow-dir "$ref::." "$work/$suite.wasm" -- check >"$work/actual"
         diff -u "$work/expected" "$work/actual"
         echo "PASS ImageTiff${suite^}Probe (Java $version)"
     done
@@ -74,18 +74,18 @@ for java in "$@"; do
     for file in "${files[@]}"; do cp "$ref/$file" "$runtime/$file"; done
     "$cli" compile --java-version "$version" "$work/palette.jar" -o "$work/palette.wasm"
     (cd "$ref"; "$java" -Djava.awt.headless=true -jar "$work/palette.jar" "${files[@]}") >"$work/expected"
-    "$cli" run --dir "$runtime::." "$work/palette.wasm" -- "${files[@]}" >"$work/actual"
+    "$cli" run --allow-dir "$runtime::." "$work/palette.wasm" -- "${files[@]}" >"$work/actual"
     diff -u "$work/expected" "$work/actual"
     copies=("${files[@]/#/copy-}")
     (cd "$runtime"; "$java" -Djava.awt.headless=true -jar "$work/palette.jar" "${copies[@]}") >"$work/expected"
-    "$cli" run --dir "$ref::." "$work/palette.wasm" -- "${copies[@]}" >"$work/actual"
+    "$cli" run --allow-dir "$ref::." "$work/palette.wasm" -- "${copies[@]}" >"$work/actual"
     diff -u "$work/expected" "$work/actual"
     echo "PASS ImageTiffPaletteProbe (Java $version)"
     inputs=(type2-0123.tif type3-0123.tif type3-0123-tile.tif type3-3012.tif
             Palette1.tif Palette2.tif TilePalette4.tif TilePalette8.tif)
     (cd "$ref"; "$java" -Djava.awt.headless=true -jar "$work/dest.jar" "${inputs[@]}") >"$work/expected"
     "$cli" compile --java-version "$version" "$work/dest.jar" -o "$work/dest.wasm"
-    "$cli" run --dir "$ref::." "$work/dest.wasm" -- "${inputs[@]}" >"$work/actual"
+    "$cli" run --allow-dir "$ref::." "$work/dest.wasm" -- "${inputs[@]}" >"$work/actual"
     diff -u "$work/expected" "$work/actual"
     echo "PASS ImageTiffDestinationProbe (Java $version)"
 done

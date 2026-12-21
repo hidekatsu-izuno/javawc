@@ -16,7 +16,7 @@ for java in "$@"; do
         dir="$work/$version-$charset"
         mkdir -p "$dir/ref" "$dir/out"
         (cd "$dir/ref" && "$java" "-Dfile.encoding=$charset" -jar "$work/app.jar") >"$dir/reference"
-        "$cli" run "-Dfile.encoding=$charset" --dir "$dir/out::." "$work/app.wasm" >"$dir/actual"
+        "$cli" run "-Dfile.encoding=$charset" --allow-dir "$dir/out::." "$work/app.wasm" >"$dir/actual"
         diff -u "$dir/reference" "$dir/actual"
         cmp "$dir/ref/nio.txt" "$dir/out/nio.txt"
         cmp "$dir/ref/default.txt" "$dir/out/default.txt"

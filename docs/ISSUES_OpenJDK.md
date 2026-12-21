@@ -2,6 +2,8 @@
 
 javawc の開発中に見つけた現象を、OpenJDK 単体で再現した結果とともに記録する。ここに記載した項目はプロジェクト内での観測であり、OpenJDK 側での不具合認定や修正状況は未確認。javawc 側の残課題と判断待ちの項目は [PLAN.md](PLAN.md) で管理する。
 
+末尾の[Tomcat の互換性メモ](#tomcat-jsp-param)は JSP コンテナでの観測であり、OpenJDK 単体の再現試験には含めない。
+
 ## 再現方法
 
 リポジトリのルートで、JDK 11 以上の `javac` を使って実行する。引数を省略すると PATH 上の `java` を使う。複数の JDK を照合するには、各 `java` のパスを引数に並べる。
@@ -14,6 +16,7 @@ tools/low-load bash tests/probe-openjdk-issues.sh
 
 | 対象 | 確認した OpenJDK |
 | --- | --- |
+| Matcher の領域末尾とサロゲートペア | 8u514、11.0.33.1、17.0.21.1、21.0.2、25.0.2 |
 | GIF・BMP・JPEG の 2 成分出力 | 8u514、11.0.33.1、17.0.21.1、21.0.2、25.0.2 |
 | TIFF・JRT | 11.0.33.1、17.0.21.1、21.0.2、25.0.2 |
 | ZipFS・XSD・XSLT | 8u514、11.0.33.1、17.0.21.1、21.0.2、25.0.2 |
@@ -54,6 +57,14 @@ java.util.Arrays.parallelSort(a, 1, n + 1, (x, y) -> {
 javawc はロケールに地域がなく文字体系がある場合、今回の候補順から親を確認してキャッシュを使う。地域を戻した後は `sr-Latn` で `-`、`zh-Hans` で `zh_CN` になる。すでに呼び出し元へ返したバンドルの親は変更しない。[回帰テスト](../tests/compare-bundle-script-parent.sh)では javawc のキャッシュを地域変更時に消去せず、毎回キャッシュを消去した OpenJDK 8・11・17・21・25 の結果と照合した。
 
 [Validation の候補選択テスト](../tests/fixtures/ValidationScriptProbe.java) は地域を省略した 2 例を別の JVM で実行し、ロケールの照合とキャッシュの影響を分けて確認する。
+
+<a id="zip-principal-listing"></a>
+
+## OpenJDK 25 の ZipFS で所有者とグループを変更すると子が一覧から外れる
+
+既存の ZIP で、明示的なディレクトリーの直下にファイルを 1 個だけ置く。`enablePosixFileAttributes=true` で開き、そのファイルの `setOwner`、`setGroup` を続けて呼ぶ。OpenJDK 25.0.2 では最初の変更で親の子リストから当該エントリーが外れる。次の変更で `ZipFileSystem.removeFromTree` が空の子リストの先頭に対して `equals` を呼び、`NullPointerException` を送出した。
+
+javawc は所有者とグループをマウント内の属性として管理し、一覧と内容を維持する。閉じた後には引き継がない。[単一の子の回帰試験](../tests/fixtures/ZipPrincipalListingProbe.java) は javawc の期待動作を検査する。
 
 <a id="zip-uri-8"></a>
 
@@ -317,3 +328,52 @@ OpenJDK 25 で上記コードの `encode(BufferedImage.TYPE_USHORT_565_RGB, new 
 ## KeyTab の大きな削除済み領域
 
 [KerberosKeyTabProbe](../tests/fixtures/KerberosKeyTabProbe.java) の `hole` は形式 0x0502 のファイルで、正常な鍵の間に長さ −33,000 とゼロ 33,000 バイトの削除済み領域を挿入する。OpenJDK 8u514 では `exists()` は真だが `getKeys()` は空だった。11・17・21・25 では対象の4件が版番号 300、300、4、1 の順で返った。Java 8 設定の javawc も新しい版に合わせてこの領域を読み飛ばす。[比較スクリプト](../tests/compare-keytab.sh) はこの入力だけ Java 8 の比較先をビルド用 JDK に切り替える。
+
+## OpenJDK 8・11 で Matcher が検索領域の終端を越える
+
+[再現コード](../tests/fixtures/RegexRegionPairProbe.java) で `猫猫😀` に対して `region(1, 3)` を指定すると、絵文字の上位サロゲートだけが領域に入る。`((?:猫|猫猫)+)(😀|x)` を検索したとき、8u514 と 11.0.33.1 は `regionEnd() == 3` にもかかわらず `find()` が成功して `end() == 4` となる。17.0.21.1、21.0.2、25.0.2 は一致しない。javawc は全設定で領域内の UTF-16 コード単位だけを照合し、後者に合わせる。
+
+<a id="tomcat-jsp-param"></a>
+
+## Tomcat の互換性メモ — jsp:attribute で渡した jsp:param の値が分割される
+
+Tomcat 11.0.27 の Jasper は、`jsp:param` の通常の `value` 属性を URL エンコードする一方、`jsp:attribute` の本文で指定した値をそのままクエリーに連結した。次の JSP では、取り込み先の `result.jsp` で `request.getParameter("x")` と `request.getParameter("b")` を確認できる。元のリクエストに同名のパラメーターは含めない。
+
+```jsp
+<jsp:include page="/result.jsp">
+  <jsp:param name="x"><jsp:attribute name="value">a&b=c</jsp:attribute></jsp:param>
+</jsp:include>
+```
+
+| 指定方法 | Tomcat 11.0.27 の追加分 | 取り込み先の値 |
+| --- | --- | --- |
+| `<jsp:param name="x" value="a&b=c"/>` | `x=a%26b%3Dc` | `x` は `a&b=c`、`b` は `null` |
+| 上記の本文形式 | `x=a&b=c` | `x` は `a`、`b` は `c` |
+
+[Jakarta Server Pages 4.0 第5.6節・第5.7節](https://jakarta.ee/specifications/pages/4.0/jakarta-server-pages-spec-4.0)では、パラメーターを転送先の URL に追加する場合、リクエストの文字エンコーディングを使い、名前と値の両方を `application/x-www-form-urlencoded` 形式にするよう定めている。`jsp:attribute` は属性値を指定する別の書式で、この規則の例外にはならない。javawc は両形式とも `a&b=c` を一つの値として渡す。Tomcat 側の不具合認定や修正状況は未確認。
+
+## Tomcat の互換性メモ — jsp:element の属性式で加算が文字列連結になる
+
+OpenJDK 25 と Tomcat 11.0.27 で、Jasper が生成する Java ソースを確認した。次の例では属性式の周りに括弧がなく、開始タグを作る文字列に `first` と `second` が順に連結される。
+
+```jsp
+<% int first = 10; int second = 2; %>
+<jsp:element name="div" total="<%= first + second %>"/>
+```
+
+| 直接指定した属性式 | Tomcat 11.0.27 | javawc のコア Wasm と WASI HTTP |
+|---|---|---|
+| `first + second` | `total="102"` | `total="12"` |
+| さらに `difference="<%= first - second %>"` を追加 | String と int の減算としてコンパイルエラー | `total="12" difference="8"` |
+
+[Jakarta Server Pages 4.0 第1.14.1節と第5.11節](https://jakarta.ee/specifications/pages/4.0/jakarta-server-pages-spec-4.0) は実行時属性値を式の値として扱う。一方、`jsp:element` で直接指定する標準属性は `name` で、出力要素の属性を表す標準の形式は `jsp:attribute`。上記は両処理系が追加で受理する直接指定形式の比較であり、OpenJDK 自体の問題ではない。現在の [javawc の変換処理](../src/wasm/http/servlet/descriptor/pages/scripting/element.rs) は Java 式を括弧で囲んでから連結する。
+
+## Tomcat の互換性メモ — JSPX の tagdependent 本文で XML 属性だけ EL が評価される
+
+Tomcat 11.0.27 の JspC が生成した Java ソースで確認した。`t:run` は [TLD](../tests/fixtures/scriptRaw.tld) で `body-content` に `tagdependent` を指定したタグ。
+
+```xml
+<t:run mode="direct">${param.q}<item key="${param.q}"/></t:run>
+```
+
+JSPX では本文の `${param.q}` は文字列として出力される。一方、`item` の `key` 属性には `PageContextImpl.proprietaryEvaluate` の呼び出しが生成される。本文中の `jsp:expression` は開始タグと終了タグを含めて文字列になる。これは Jasper の翻訳結果に関する観測で、OpenJDK 単体の問題ではない。[Jakarta Server Pages 4.0 第2.2節](https://jakarta.ee/specifications/pages/4.0/jakarta-server-pages-spec-4.0) は `tagdependent` の本文を EL 評価の対象から除外している。第6.3.9節と第6.3.10節では XML テンプレートの要素と属性もテンプレートコンテンツとして説明している。javawc では本文中の XML 属性にも第2.2節の例外を適用し、式を文字列のまま渡す。[比較用 JSPX](../tests/fixtures/scriptRaw.jspx) は同じ式をタグの外にも置き、本文外での評価を確認する。

@@ -18,18 +18,74 @@ pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
                 .transpose()
         },
     )?;
+    linker.func_wrap(
+        abi::MODULE,
+        Import::CertificateUniqueId.name(),
+        |mut caller: Caller<'_, T>, handle: Handle, subject: i32, template: GuestArray| {
+            let encoded = object::<X509, _>(&caller, &handle)?.to_der()?;
+            unique_id(&encoded, subject != 0)
+                .map(|bits| bytes_array(&mut caller, &template, &bits))
+                .transpose()
+        },
+    )?;
+    linker.func_wrap(
+        abi::MODULE,
+        Import::CertificateDescription.name(),
+        |mut caller: Caller<'_, T>, handle: Handle, template: GuestArray| {
+            let description = object::<X509, _>(&caller, &handle)?.to_text()?;
+            crate::runtime_cli::archive::http::char_array(
+                &mut caller,
+                &template,
+                String::from_utf8_lossy(&description).encode_utf16(),
+            )
+        },
+    )?;
     Ok(())
+}
+
+// OpenSSL preserves the optional implicit BIT STRINGs in the encoded
+// TBSCertificate. Unlike KeyUsage they do not have a nine-bit minimum.
+fn unique_id(mut encoded: &[u8], subject: bool) -> Option<Vec<u8>> {
+    use super::super::cert_path::next_element;
+    let (0x30, mut certificate) = next_element(&mut encoded)? else {
+        return None;
+    };
+    let (0x30, mut tbs) = next_element(&mut certificate)? else {
+        return None;
+    };
+    if tbs.first() == Some(&0xa0) {
+        next_element(&mut tbs)?;
+    }
+    // serial, signature, issuer, validity, subject, subjectPublicKeyInfo
+    for _ in 0..6 {
+        next_element(&mut tbs)?;
+    }
+    let wanted = if subject { 0x82 } else { 0x81 };
+    while matches!(tbs.first(), Some(0x81 | 0x82)) {
+        let (tag, value) = next_element(&mut tbs)?;
+        if tag == wanted {
+            return bit_string(value, 0);
+        }
+    }
+    None
 }
 
 fn key_usage(cert: &X509Ref) -> Option<Vec<u8>> {
     let mut encoded = extension(cert, ffi::NID_key_usage)?;
     let (tag, value) = super::super::cert_path::next_element(&mut encoded)?;
+    if tag != 3 || !encoded.is_empty() {
+        return None;
+    }
+    bit_string(value, 9)
+}
+
+fn bit_string(value: &[u8], minimum: usize) -> Option<Vec<u8>> {
     let (&unused, bytes) = value.split_first()?;
-    if tag != 3 || !encoded.is_empty() || unused >= 8 {
+    if unused >= 8 {
         return None;
     }
     let bit_count = (bytes.len() * 8).checked_sub(usize::from(unused))?;
-    let mut result = vec![0; bit_count.max(9)];
+    let mut result = vec![0; bit_count.max(minimum)];
     for (bit, enabled) in result.iter_mut().take(bit_count).enumerate() {
         *enabled = u8::from(bytes[bit / 8] & (0x80 >> (bit % 8)) != 0);
     }
@@ -65,5 +121,23 @@ pub(super) fn extension_at(cert: &X509Ref, index: i32) -> Option<&[u8]> {
             return None;
         }
         Some(std::slice::from_raw_parts(data, len as usize))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::unique_id;
+
+    #[test]
+    fn implicit_identifiers_preserve_bit_counts() {
+        // A minimal DER envelope for the field walker. Six required fields
+        // precede the two optional IMPLICIT BIT STRINGs and extensions.
+        let der = [
+            0x30, 25, 0x30, 23, 2, 1, 1, 0x30, 0, 0x30, 0, 0x30, 0, 0x30, 0, 0x30, 0, 0x81, 2, 5,
+            0xa0, 0x82, 2, 2, 0x48, 0xa3, 0,
+        ];
+        assert_eq!(unique_id(&der, false), Some(vec![1, 0, 1]));
+        assert_eq!(unique_id(&der, true), Some(vec![0, 1, 0, 0, 1, 0]));
+        assert_eq!(unique_id(&der[..16], false), None);
     }
 }

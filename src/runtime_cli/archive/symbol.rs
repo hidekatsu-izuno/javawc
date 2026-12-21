@@ -6,6 +6,39 @@ use wasmtime::{Caller, Linker, Result};
 pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
     linker.func_wrap(
         MODULE,
+        Import::ParseDeclaration.name(),
+        |mut caller: Caller<'_, T>, chars: GuestArray, kind: i32| {
+            let text = String::from_utf16(&units(&mut caller, &chars)?).ok();
+            text.and_then(|s| SignatureParts::parse(kind, &s))
+                .map(|parts| wasmtime::ExternRef::new(&mut caller, parts))
+                .transpose()
+        },
+    )?;
+    linker.func_wrap(
+        MODULE,
+        Import::DeclarationPart.name(),
+        |mut caller: Caller<'_, T>,
+         h: super::Handle,
+         group: i32,
+         index: i32,
+         template: GuestArray|
+         -> Result<(i32, Option<GuestArray>)> {
+            let parts =
+                super::host_ref::<SignatureParts, _>(&caller, &h, "invalid signature handle")?;
+            let Some(items) = parts.group(group) else {
+                return Ok((0, None));
+            };
+            let count = items.len() as i32;
+            let value = items
+                .get(index as usize)
+                .cloned()
+                .map(|s| char_array(&mut caller, &template, s.encode_utf16()))
+                .transpose()?;
+            Ok((count, value))
+        },
+    )?;
+    linker.func_wrap(
+        MODULE,
         Import::SymbolicDescriptor.name(),
         |mut caller: Caller<'_, T>,
          chars: GuestArray,

@@ -1,7 +1,7 @@
 //! Device-space clips with a fast path for convex polygons. Intersect the geometric paths before
 //! normalizing their vertices for the Java2D scan converter.
 use super::*;
-mod path;
+pub(super) mod path;
 use affine::Matrix;
 type Point = [f64; 2];
 type Bounds = (i32, i32, i32, i32);
@@ -199,34 +199,20 @@ impl Clip {
     }
 
     pub(super) fn draw_path(&self, dx: i32, dy: i32) -> skia_rs::prelude::Path {
-        use skia_rs::prelude::{FillType, PathBuilder};
-        let mut b = PathBuilder::new();
-        let point = |[x, y]: Point| ((x + dx as f64) as f32, (y + dy as f64) as f32);
+        use skia_rs::prelude::PathBuilder;
         if let Some(path) = &self.path {
-            if path.rule == 0 {
-                b.fill_type(FillType::EvenOdd);
-            }
-            for seg in &path.commands {
-                let [(x, y), (u, v), (a, z)] = seg.points.map(point);
-                match seg.kind {
-                    0 => b.move_to(x, y),
-                    1 => b.line_to(x, y),
-                    2 => b.quad_to(x, y, u, v),
-                    3 => b.cubic_to(x, y, u, v, a, z),
-                    _ => b.close(),
-                };
-            }
-        } else {
-            for (i, p) in self.vertices.iter().copied().enumerate() {
-                let (x, y) = point(p);
-                if i == 0 {
-                    b.move_to(x, y);
-                } else {
-                    b.line_to(x, y);
-                }
-            }
-            b.close();
+            return path.draw_path(dx, dy);
         }
+        let mut b = PathBuilder::new();
+        for (i, [x, y]) in self.vertices.iter().copied().enumerate() {
+            let (x, y) = ((x + dx as f64) as f32, (y + dy as f64) as f32);
+            if i == 0 {
+                b.move_to(x, y);
+            } else {
+                b.line_to(x, y);
+            }
+        }
+        b.close();
         b.build()
     }
 
@@ -460,4 +446,26 @@ pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
         },
     )?;
     Ok(())
+}
+
+impl path::Path {
+    pub(super) fn draw_path(&self, dx: i32, dy: i32) -> skia_rs::prelude::Path {
+        use skia_rs::prelude::{FillType, PathBuilder};
+        let mut b = PathBuilder::new();
+        let point = |[x, y]: Point| ((x + dx as f64) as f32, (y + dy as f64) as f32);
+        if self.rule == 0 {
+            b.fill_type(FillType::EvenOdd);
+        }
+        for seg in &self.commands {
+            let [(x, y), (u, v), (a, z)] = seg.points.map(point);
+            match seg.kind {
+                0 => b.move_to(x, y),
+                1 => b.line_to(x, y),
+                2 => b.quad_to(x, y, u, v),
+                3 => b.cubic_to(x, y, u, v, a, z),
+                _ => b.close(),
+            };
+        }
+        b.build()
+    }
 }

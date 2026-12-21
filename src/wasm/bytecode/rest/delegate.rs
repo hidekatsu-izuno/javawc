@@ -12,6 +12,16 @@ const CONFIG: &str = "jakarta/ws/rs/SeBootstrap$Configuration";
 const BUILDER: &str = "jakarta/ws/rs/SeBootstrap$Configuration$Builder";
 const CONFIG_FACTORY: &str = "()Ljakarta/ws/rs/SeBootstrap$Configuration$Builder;";
 
+pub(in crate::wasm::bytecode::rest) fn slot<R: Read + Seek>(l: &mut Linker<R>) -> u32 {
+    if let Some(slot) = l.rest_delegate {
+        return slot;
+    }
+    let ty = l.builtin_instance(builtin(DELEGATE));
+    let slot = l.builtin_global("jakarta/ws/rs/ext/RuntimeDelegate/instance", Value::Ref(ty));
+    l.rest_delegate = Some(slot);
+    slot
+}
+
 pub(super) fn emit<R: Read + Seek>(
     owner: &str,
     name: &str,
@@ -22,16 +32,7 @@ pub(super) fn emit<R: Read + Seek>(
 ) -> Result<Vec<ValType>> {
     let delegate = builtin(DELEGATE);
     if owner == DELEGATE {
-        let slot = match l.rest_delegate {
-            Some(slot) => slot,
-            None => {
-                let ty = l.builtin_instance(delegate);
-                let slot =
-                    l.builtin_global("jakarta/ws/rs/ext/RuntimeDelegate/instance", Value::Ref(ty));
-                l.rest_delegate = Some(slot);
-                slot
-            }
-        };
+        let slot = slot(l);
         if name == "setInstance" {
             l.publish_shared_object(0, c);
             c.extend([LocalGet(0), GlobalSet(slot)]);
@@ -130,45 +131,6 @@ pub(super) fn emit<R: Read + Seek>(
                     )?),
                 ]);
             }
-        }
-        "jakarta/ws/rs/core/Link" => {
-            let builder = builtin("jakarta/ws/rs/core/Link$Builder");
-            let (method, sig) = match name {
-                "fromUri" => ("uri", desc),
-                "fromUriBuilder" => ("uriBuilder", desc),
-                "fromLink" => ("link", desc),
-                "valueOf" => (
-                    "link",
-                    "(Ljava/lang/String;)Ljakarta/ws/rs/core/Link$Builder;",
-                ),
-                _ => unreachable!(),
-            };
-            c.extend([
-                Call(virtual_call(
-                    delegate,
-                    "createLinkBuilder",
-                    "()Ljakarta/ws/rs/core/Link$Builder;",
-                    l,
-                )?),
-                LocalTee(1),
-                LocalGet(0),
-                Call(virtual_call(builder, method, sig, l)?),
-                Drop,
-                LocalGet(1),
-            ]);
-            if name == "valueOf" {
-                c.extend([
-                    I32Const(0),
-                    ArrayNewDefault(l.classes.load("[Ljava/lang/Object;")?),
-                    Call(virtual_call(
-                        builder,
-                        "build",
-                        "([Ljava/lang/Object;)Ljakarta/ws/rs/core/Link;",
-                        l,
-                    )?),
-                ]);
-            }
-            return Ok(vec![PAYLOAD]);
         }
         _ => anyhow::bail!("unsupported REST factory {owner}.{name}{desc}"),
     }

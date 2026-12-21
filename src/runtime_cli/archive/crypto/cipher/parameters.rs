@@ -167,6 +167,44 @@ pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
     )?;
     linker.func_wrap(
         abi::MODULE,
+        Import::CipherParametersText.name(),
+        |mut caller: Caller<'_, T>, data: GuestArray, bits: i32, template: GuestArray| {
+            use crate::runtime_cli::archive::http::char_array;
+            use std::fmt::Write;
+            let len = data.len(&caller)? as i32;
+            let bytes = read_bytes(&mut caller, &data, 0, len)?;
+            let mut text = String::from("\n    iv:\n[");
+            for (i, row) in bytes.chunks(16).enumerate() {
+                write!(text, "{:04X}: ", (i * 16) & 65535)?;
+                for j in 0..16 {
+                    if let Some(byte) = row.get(j) {
+                        write!(text, "{byte:02X} ")?;
+                    } else {
+                        text.push_str("   ");
+                    }
+                    if j == 7 {
+                        text.push_str("  ");
+                    }
+                }
+                text.push(' ');
+                for &byte in row {
+                    text.push(if (b' '..=b'z').contains(&byte) {
+                        char::from(byte)
+                    } else {
+                        '.'
+                    });
+                }
+                text.push('\n');
+            }
+            text.push_str("]\n");
+            if bits != 0 {
+                writeln!(text, "tLen(bits):\n{bits}")?;
+            }
+            char_array(&mut caller, &template, text.encode_utf16())
+        },
+    )?;
+    linker.func_wrap(
+        abi::MODULE,
         Import::CipherParametersName.name(),
         |mut caller: Caller<'_, T>, name: GuestArray, provider: Option<GuestArray>| {
             if let Some(provider) = provider

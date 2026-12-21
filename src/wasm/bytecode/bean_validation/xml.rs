@@ -284,11 +284,7 @@ pub(super) fn apply<R: Read + Seek>(
         let mut seen = BTreeSet::new();
         for binary in &spec.extractors {
             let name = binary.replace('.', "/");
-            let Some(slot) = catalogue
-                .providers
-                .iter()
-                .position(|p| p.implementation == name || p.alternates.contains(&name))
-            else {
+            let Some(slot) = extractor::providers::xml_slot(l, &catalogue, &name)? else {
                 throw(ERROR, l, c);
                 break;
             };

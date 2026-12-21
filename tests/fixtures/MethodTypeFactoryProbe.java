@@ -68,10 +68,53 @@ public class MethodTypeFactoryProbe {
             }
         }
 
+        for (int i = 0; i < 13; i++) {
+            Class<?>[] params = new Class<?>[i == 3 || i >= 9 ? 260 : 160];
+            Arrays.fill(params, double.class);
+            try {
+                switch (i) {
+                    case 0: MethodType.genericMethodType(-1); break;
+                    case 1: MethodType.genericMethodType(255, true); break;
+                    case 2: MethodType.methodType(void.class, void.class); break;
+                    case 3: MethodType.methodType(void.class, Arrays.asList(params)); break;
+                    case 4: MethodType.methodType(void.class, params); break;
+                    case 5:
+                        params[159] = null;
+                        MethodType.methodType(void.class, params);
+                        break;
+                    case 6:
+                        params[159] = void.class;
+                        MethodType.methodType(void.class, params);
+                        break;
+                    case 7: MethodType.methodType(void.class, int.class, params); break;
+                    case 8: mixed.insertParameterTypes(1, params); break;
+                    case 9: MethodType.methodType(void.class, params); break;
+                    case 10: MethodType.methodType(void.class, int.class, params); break;
+                    case 11: mixed.appendParameterTypes(params); break;
+                    default:
+                        params[259] = void.class;
+                        mixed.appendParameterTypes(params);
+                }
+            } catch (IllegalArgumentException ex) {
+                System.out.println("validation " + i + " " + ex.getMessage());
+            } catch (NullPointerException ex) {
+                System.out.println("null parameter " + i);
+            }
+        }
+
         Class<?>[] nearLimit = new Class<?>[128];
         Arrays.fill(nearLimit, long.class);
         nearLimit[127] = int.class;
         System.out.println("slot limit " + MethodType.methodType(void.class, nearLimit).parameterCount());
+
+        MethodType base = MethodType.methodType(void.class);
+        MethodType atLimit = base.insertParameterTypes(0, nearLimit);
+        System.out.println("insert limit " + (atLimit == MethodType.methodType(void.class, nearLimit)));
+        try {
+            base.changeReturnType(int.class).appendParameterTypes(double.class).appendParameterTypes(nearLimit);
+        } catch (IllegalArgumentException ex) {
+            System.out.println("combined " + ex.getMessage());
+        }
 
         InputStream input = MethodTypeFactoryProbe.class.getResourceAsStream("/MethodTypeLoaderPayload.bin");
         ByteArrayOutputStream output = new ByteArrayOutputStream();

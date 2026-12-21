@@ -44,7 +44,7 @@ fn emit_bracket<R: Read + Seek>(
     Ok(())
 }
 
-fn emit_context_loader<R: Read + Seek>(
+pub(super) fn emit_context_loader<R: Read + Seek>(
     class: u32,
     l: &mut Linker<R>,
     c: &mut Vec<W<'static>>,
@@ -246,7 +246,7 @@ impl Action {
                 c.extend([W::LocalGet(3), W::I32Const(0)]);
                 emit_context_loader(class, l, c)?;
                 c.extend([
-                    W::Call(l.for_name_lookup()),
+                    W::Call(l.for_name_without_initialization()),
                     W::LocalSet(5),
                     W::LocalGet(5),
                     W::LocalGet(4),
@@ -616,7 +616,7 @@ impl Action {
                     W::LocalGet(3),
                     W::I32Const(0),
                     W::LocalGet(5),
-                    W::Call(l.for_name_lookup()),
+                    W::Call(l.for_name_without_initialization()),
                     W::LocalSet(4),
                     W::Else,
                     // Try java.lang.<name>
@@ -629,7 +629,7 @@ impl Action {
                     W::Call(virtual_call(STR, "concat", "(Ljava/lang/String;)Ljava/lang/String;", l)?),
                     W::I32Const(0),
                     W::LocalGet(5),
-                    W::Call(l.for_name_lookup()),
+                    W::Call(l.for_name_without_initialization()),
                     W::LocalSet(4),
                     W::Br(2),
                 ]);
@@ -696,7 +696,7 @@ impl Action {
                     W::LocalGet(3),
                     W::I32Const(0),
                     W::LocalGet(5),
-                    W::Call(l.for_name_lookup()),
+                    W::Call(l.for_name_without_initialization()),
                     W::LocalSet(4),
                     W::End,
                     W::End,

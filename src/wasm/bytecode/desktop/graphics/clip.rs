@@ -1,5 +1,6 @@
 //! Device-space clips and user-space shape snapshots.
 mod cursor;
+pub(in crate::wasm::bytecode::desktop) mod flatten;
 
 use super::*;
 use crate::wasm::archive_runtime::Import;
@@ -16,6 +17,7 @@ const INTO: &str = "(Ljava/awt/Rectangle;)Ljava/awt/Rectangle;";
 #[derive(Clone, Copy)]
 pub(in crate::wasm::bytecode) enum Method {
     Abstract,
+    Flatten(flatten::Op),
     Viewport,
     Current(bool),
     Alias,
@@ -44,6 +46,15 @@ impl Method {
         (Rectangle2D,"getPathIterator",FLAT)=>Self::Iterator(true,true),
         (ClipShape,"getPathIterator",ITERATE)=>Self::Iterator(false,false),
         (ClipShape,"getPathIterator",FLAT)=>Self::Iterator(false,true),
+        (RectangularShape | Path2D | Area,"getPathIterator",FLAT)=>Self::Flatten(flatten::Op::Shape),
+        (FlatteningPathIterator,"<init>","(Ljava/awt/geom/PathIterator;D)V")=>Self::Flatten(flatten::Op::New(false)),
+        (FlatteningPathIterator,"<init>","(Ljava/awt/geom/PathIterator;DI)V")=>Self::Flatten(flatten::Op::New(true)),
+        (FlatteningPathIterator,"getWindingRule","()I")=>Self::Flatten(flatten::Op::Rule),
+        (FlatteningPathIterator,"getFlatness","()D")=>Self::Flatten(flatten::Op::Flatness),
+        (FlatteningPathIterator,"getRecursionLimit","()I")=>Self::Flatten(flatten::Op::Limit),
+        (FlatteningPathIterator,"next","()V")=>Self::Flatten(flatten::Op::Next),
+        (FlatteningPathIterator,"isDone","()Z")=>Self::Flatten(flatten::Op::Done),
+        (FlatteningPathIterator,"currentSegment","([D)I" | "([F)I")=>Self::Flatten(flatten::Op::Read(descriptor=="([F)I")),
         (PathCursor,"getWindingRule","()I")=>Self::Rule,
         (PathCursor,"isDone","()Z")=>Self::Done,
         (PathCursor,"next","()V")=>Self::Next,
@@ -96,6 +107,7 @@ impl Method {
     ) -> Result<Vec<ValType>> {
         match self {
             Self::Abstract => code.push(W::Unreachable),
+            Self::Flatten(op) => return op.emit(class, linker, code),
             Self::Alias => code.extend([
                 W::LocalGet(0),
                 W::Call(virtual_call(GRAPHICS, "getClipBounds", RECT, linker)?),
@@ -108,7 +120,7 @@ impl Method {
             Self::Done => cursor::done(class, code),
             Self::Next => cursor::next(class, code),
             Self::Read(float) => return cursor::read(class, float, linker, code),
-            Self::Snapshot => return snapshot(class, linker, code),
+            Self::Snapshot => return snapshot(linker, code),
             Self::PreciseBounds => {
                 rectangle::get(class, 0, HANDLE, code);
                 code.extend([
@@ -577,7 +589,6 @@ fn hit<R: Read + Seek>(
 // Invoke Java's iterator once and reuse the coordinate buffer for every
 // segment. All subsequent rendering and transforms operate on this snapshot.
 fn snapshot<R: Read + Seek>(
-    class: u32,
     linker: &mut Linker<R>,
     code: &mut Vec<W<'static>>,
 ) -> Result<Vec<ValType>> {
@@ -630,7 +641,9 @@ fn snapshot<R: Read + Seek>(
         W::LocalGet(builder),
         W::RefAsNonNull,
         W::Call(linker.import(Import::GraphicsFinishPath)),
-        W::StructNew(class),
+        // A flattened shape can be the only allocation of ClipShape.
+        // Register it for virtual getPathIterator dispatch.
+        W::StructNew(linker.builtin_instance(Builtin::Desktop(ClipShape))),
     ]);
     Ok(vec![PAYLOAD, PAYLOAD, ValType::Ref(RefType::EXTERNREF)])
 }

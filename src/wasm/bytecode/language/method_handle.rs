@@ -3,8 +3,10 @@
 mod adapt;
 mod array;
 mod array_factory;
+mod basic;
 pub(in crate::wasm::bytecode) mod binding;
 mod clauses;
+mod describe;
 mod combine;
 pub(in crate::wasm::bytecode) mod direct;
 pub(in crate::wasm::bytecode) mod explicit;
@@ -49,7 +51,8 @@ const AS_TYPE_CACHE: u32 = 4;
 pub(in crate::wasm::bytecode) const FIELDS: &[ValType] =
     &[PAYLOAD, PAYLOAD, ValType::I32, ValType::I32, PAYLOAD];
 const IDENTITY: i32 = 1;
-pub(in crate::wasm::bytecode) const LAYOUT_BASE: i32 = variable::END;
+pub(in crate::wasm::bytecode) const LAYOUT_BASE: i32 = LAMBDA_FACTORY + 1;
+pub(super) const LAMBDA_FACTORY: i32 = variable::END;
 pub(super) const SITE_INVOKER: i32 = clauses::KIND_ID + 1;
 pub(super) const UNINITIALIZED: i32 = SITE_INVOKER + 1;
 pub(super) const FORMAT_TEMPLATE: i32 = UNINITIALIZED + 1;
@@ -63,7 +66,6 @@ const VOID: Type = Type::Primitive(Primitive::Void);
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
 pub(in crate::wasm::bytecode) struct Features {
     defined_special: bool,
-    conflicting_special: bool,
     conflicting_virtual: bool,
     binding: bool,
     permute: bool,
@@ -71,6 +73,7 @@ pub(in crate::wasm::bytecode) struct Features {
     switch_point: bool,
     table_switch: bool,
     pattern: bool,
+    pub(super) lambda_factory: bool,
     string_concat: bool,
     invoker: bool,
     var_invoker: bool,
@@ -137,6 +140,7 @@ pub(in crate::wasm::bytecode) enum Method {
     Collector,
     WithVarargs,
     Describe,
+    DescribeConstable,
     Invoke,
     InvokeList,
     Erased,
@@ -478,6 +482,7 @@ impl Method {
             Self::WithVarargs,
         ),
         (HANDLE, "isVarargsCollector", "()Z", Self::Varargs),
+        (HANDLE, "describeConstable", "()Ljava/util/Optional;", Self::DescribeConstable),
         (HANDLE, "toString", "()Ljava/lang/String;", Self::Describe),
         (HANDLE, "invokeWithArguments", ERASED, Self::Invoke),
         (
@@ -508,6 +513,7 @@ impl Method {
             Self::Invoker(invoker::Mode::VarGeneric | invoker::Mode::VarExact) => 9,
             Self::StringConcat(_) => 9,
             Self::Pattern(_) => 21,
+            Self::DescribeConstable => 12,
             Self::TableSwitch => 17,
             Self::DropReturn => 16,
             Self::Clauses | Self::Loop(_) | Self::CountFromZero | Self::DropToMatch => 9,
@@ -644,6 +650,7 @@ impl Method {
             Self::Find(is_static) => return member::find(class, is_static, None, linker, code),
             Self::Type => field(class, TYPE, 0, code),
             Self::Varargs => field(class, VARARGS_FLAG, 0, code),
+            Self::DescribeConstable => return describe::emit(class, linker, code),
             Self::Describe => {
                 code.push(W::Call(concat::word("MethodHandle", linker)));
                 field(class, TYPE, 0, code);
@@ -714,59 +721,7 @@ impl Method {
                 return Ok(vec![PAYLOAD]);
             }
             Self::Identity | Self::Constant | Self::Zero | Self::Empty => {
-                nonnull(0, linker, code);
-                let identity = matches!(self, Self::Identity);
-                let empty = matches!(self, Self::Empty);
-                let constant = matches!(self, Self::Constant);
-                if identity || constant {
-                    code.extend([
-                        W::LocalGet(0),
-                        W::Call(VOID.mirror(linker)),
-                        W::RefEq,
-                        W::If(BlockType::Empty),
-                    ]);
-                    throw(Builtin::IllegalArgumentException, linker, code);
-                    code.push(W::End);
-                }
-                code.push(W::LocalGet(0));
-                if !empty {
-                    let desc = if identity {
-                        code.push(W::LocalGet(0));
-                        "(Ljava/lang/Class;Ljava/lang/Class;)Ljava/lang/invoke/MethodType;"
-                    } else {
-                        "(Ljava/lang/Class;)Ljava/lang/invoke/MethodType;"
-                    };
-                    code.push(W::Call(static_call(
-                        class,
-                        method_type::BUILTIN,
-                        "methodType",
-                        desc,
-                        linker,
-                    )?));
-                }
-                if identity {
-                    code.push(W::RefNull(NULL_REF));
-                } else {
-                    if empty {
-                        code.extend([
-                            W::LocalGet(0),
-                            W::Call(virtual_call(
-                                method_type::BUILTIN,
-                                "returnType",
-                                "()Ljava/lang/Class;",
-                                linker,
-                            )?),
-                            W::LocalSet(0),
-                        ]);
-                    }
-                    value(0, constant.then_some(1), linker, code)?;
-                }
-                code.extend([
-                    W::I32Const(if identity { IDENTITY } else { 0 }),
-                    W::I32Const(0),
-                    W::RefNull(NULL_REF),
-                    W::StructNew(linker.builtin_instance(HANDLE)),
-                ]);
+                return basic::create(self, class, linker, code);
             }
         }
         Ok(vec![])
@@ -827,6 +782,35 @@ fn value<R: Read + Seek>(
     Ok(())
 }
 
+/// Lambda implementations must identify a method or constructor.
+pub(super) fn is_direct_method<R: Read + Seek>(
+    handle: u32, local: u32, linker: &mut Linker<R>, code: &mut Vec<W<'static>>,
+) {
+    field(handle, KIND, local, code);
+    code.extend([
+        W::I32Const(direct::BASE),
+        W::I32GeS,
+        W::If(BlockType::Result(ValType::I32)),
+    ]);
+    field(handle, KIND, local, code);
+    code.extend([
+        W::I32Const(direct::BASE),
+        W::I32Sub,
+        W::Call(linker.direct_handle_kind()),
+        W::I32Const(5),
+        W::I32GeS,
+        W::Else,
+    ]);
+    field(handle, KIND, local, code);
+    code.extend([
+        W::I32Const(member::STATIC_METHOD),
+        W::I32Sub,
+        W::I32Const(member::CONSTRUCTOR - member::STATIC_METHOD),
+        W::I32LeU,
+        W::End,
+    ]);
+}
+
 pub(in crate::wasm::bytecode) fn dispatch<R: Read + Seek>(
     linker: &mut Linker<R>,
 ) -> Result<(Signature, Body)> {
@@ -866,6 +850,9 @@ pub(in crate::wasm::bytecode) fn dispatch<R: Read + Seek>(
     }
     if reroute {
         code.push(W::End);
+    }
+    if features.lambda_factory {
+        super::lambda_metafactory::dispatch(class, array, &mut locals, linker, code)?;
     }
     if features.string_concat {
         string_concat::dispatch(class, array, &mut locals, linker, code)?;

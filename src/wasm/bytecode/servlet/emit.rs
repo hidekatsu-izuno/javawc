@@ -221,6 +221,7 @@ impl Method {
             Op::PageOutput => locals.extend(super::page_writer::emit(class, declaration, linker, &mut code)?),
             Op::FormatMessage => super::format_locale::format_message(class, linker, &mut code)?,
             Op::EscapeXml => locals.extend(super::escape_xml::emit(linker, &mut code)?),
+            Op::WriteOut => locals.extend(super::escape_xml::write_out(class, linker, &mut code)?),
             Op::FormatLocale(numeric) => locals.extend(super::format_locale::emit(class,numeric,linker,&mut code)?),
             Op::SqlControl(method) => locals.extend(method.emit(linker,&mut code)?),
             Op::DataSource(method) => locals.extend(method.emit(class,linker,&mut code)?),
@@ -425,13 +426,7 @@ impl Method {
                 locals = super::wrappers::is_wrapper_for(class, by_type, linker, &mut code)?;
             }
             Op::RestrictedContext => restricted_context(&mut code, linker),
-            Op::Delegate { api, legacy_guard } => {
-                if legacy_guard {
-                    code.extend(get(class, 1, 0));
-                    code.push(W::If(BlockType::Empty));
-                    restricted_context(&mut code, linker);
-                    code.push(W::End);
-                }
+            Op::Delegate(api) => {
                 code.extend(get(class, 0, 0));
                 let target = linker.classes.load_builtin(Builtin::Servlet(api));
                 let scratch = signature.params.len() as u32;
@@ -570,6 +565,9 @@ impl Method {
                     code.extend(standard::text(index, string, chars));
                 }
                 code.push(W::Call(linker.import(Import::RestResourceIndex)));
+            }
+            Op::RestWriteResponse => {
+                locals = crate::wasm::bytecode::rest::outbound::emit(linker, &mut code)?;
             }
             Op::RestResponseMedia => {
                 let chars = linker.classes.load("[C")?;

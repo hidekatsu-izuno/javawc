@@ -2,7 +2,17 @@
 
 use super::*;
 
+pub(in crate::wasm::bytecode::desktop) mod base;
+mod compatibility;
+pub(super) mod coerce;
+mod component;
+mod components;
+use coerce::DESC as COERCE;
+mod direct;
+pub(super) use direct::CUSTOM as CUSTOM_DIRECT;
+mod discrete;
 mod element;
+mod identity;
 pub(in crate::wasm::bytecode::desktop) mod indexed;
 mod pixel;
 
@@ -72,7 +82,7 @@ const RGBA: &[i32] = &[8, 8, 8, 8];
 const RGB_MASKS: [i32; 4] = [0x00ff_0000, 0x0000_ff00, 0x0000_00ff, 0];
 const RGBA_MASKS: [i32; 4] = [0x00ff_0000, 0x0000_ff00, 0x0000_00ff, 0xff00_0000u32 as i32];
 
-const FORMATS: [Format; 19] = [
+const FORMATS: [Format; storage::XYZ_ALPHA8 as usize] = [
     Format::direct(24, 3, RGB, RGB_MASKS, false),
     Format::direct(32, 3, RGBA, RGBA_MASKS, false),
     Format::direct(32, 3, RGBA, RGBA_MASKS, true),
@@ -95,11 +105,31 @@ const FORMATS: [Format; 19] = [
         cmyk: true,
         ..Format::other(ComponentColorModel, 32, 0, RGBA, false)
     },
+    Format::direct(25, 3, &[8, 8, 8, 1], [0xff0000, 0xff00, 0xff, 0x01000000], false),
+    Format::other(ComponentColorModel, 24, 0, RGB, false),
+    Format::other(ComponentColorModel, 32, 0, RGBA, false),
+    Format::other(ComponentColorModel, 24, 0, RGB, false),
+    Format::other(ComponentColorModel, 32, 0, RGBA, false),
+    Format::other(ComponentColorModel, 24, 0, RGB, false),
+    Format::other(ComponentColorModel, 32, 0, RGBA, false),
 ];
 
 #[derive(Clone, Copy)]
 pub(in crate::wasm::bytecode) enum Method {
+    Convert(components::Op),
+    Coerce,
+    CoerceImage,
+    DirectInit(u32),
+    ComponentInit(bool),
+    BaseInit(base::Init),
+    InitPalette(indexed::Channels),
+    PaletteMask,
+    Identity(bool),
+    Text,
     Model,
+    AlphaRaster,
+    Compatible(bool),
+    CreateCompatible(bool),
     Default,
     Alpha,
     Premultiplied,
@@ -111,6 +141,7 @@ pub(in crate::wasm::bytecode) enum Method {
     Mask(Option<usize>),
     Masks,
     MapSize,
+    Discrete,
     TransparentPixel,
     Valid(bool),
     Palette(Option<i32>),
@@ -124,6 +155,42 @@ pub(in crate::wasm::bytecode) enum Method {
 impl Method {
     runtime_methods! {
         [pub(in crate::wasm::bytecode::desktop) fn] class, name, descriptor => Self;
+        (ColorModel | DirectColorModel | ComponentColorModel, "coerceData", COERCE) => Self::Coerce,
+        (BufferedImage, "coerceData", "(Z)V") => Self::CoerceImage,
+        (ColorModel | DirectColorModel | ComponentColorModel | IndexColorModel,"getComponents","(I[II)[I")=>Self::Convert(components::Op::Unpack(false)),
+        (ColorModel | DirectColorModel | ComponentColorModel | IndexColorModel,"getComponents","(Ljava/lang/Object;[II)[I")=>Self::Convert(components::Op::Unpack(true)),
+        (ColorModel | DirectColorModel | ComponentColorModel | IndexColorModel,"getDataElements","([IILjava/lang/Object;)Ljava/lang/Object;")=>Self::Convert(components::Op::Pack),
+        (ColorModel | ComponentColorModel,"getDataElement","([FI)I")=>Self::Convert(components::Op::FromFloat(true)),
+        (ColorModel | ComponentColorModel,"getDataElements","([FILjava/lang/Object;)Ljava/lang/Object;")=>Self::Convert(components::Op::FromFloat(false)),
+        (ColorModel | ComponentColorModel,"getNormalizedComponents","(Ljava/lang/Object;[FI)[F")=>Self::Convert(components::Op::ToFloat),
+        (ColorModel | ComponentColorModel,"getNormalizedComponents","([II[FI)[F")=>Self::Convert(components::Op::Scale(true)),
+        (ColorModel | ComponentColorModel,"getUnnormalizedComponents","([FI[II)[I")=>Self::Convert(components::Op::Scale(false)),
+        (IndexColorModel,"<init>","(II[BIZ)V")=>Self::InitPalette(indexed::Channels::Bytes(false)),
+        (IndexColorModel,"<init>","(II[BIZI)V")=>Self::InitPalette(indexed::Channels::Bytes(true)),
+        (IndexColorModel,"<init>","(II[IIZII)V")=>Self::InitPalette(indexed::Channels::Packed),
+        (IndexColorModel,"<init>","(II[IIILjava/math/BigInteger;)V")=>Self::InitPalette(indexed::Channels::Masked),
+        (IndexColorModel,"getValidPixels","()Ljava/math/BigInteger;")=>Self::PaletteMask,
+        (ColorModel|ComponentColorModel|PackedColorModel|IndexColorModel,"equals","(Ljava/lang/Object;)Z")=>Self::Identity(false),
+        (ColorModel|ComponentColorModel|PackedColorModel|IndexColorModel,"hashCode","()I")=>Self::Identity(true),
+        (ColorModel|DirectColorModel|IndexColorModel,"toString","()Ljava/lang/String;")=>Self::Text,
+        (IndexColorModel,"<init>","(II[B[B[B)V")=>Self::InitPalette(indexed::Channels::Rgb),
+        (IndexColorModel,"<init>","(II[B[B[BI)V")=>Self::InitPalette(indexed::Channels::Transparent),
+        (IndexColorModel,"<init>","(II[B[B[B[B)V")=>Self::InitPalette(indexed::Channels::Alpha),
+        (ColorModel,"<init>","(I)V")=>Self::BaseInit(base::Init::Simple),
+        (ColorModel,"<init>","(I[ILjava/awt/color/ColorSpace;ZZII)V")=>Self::BaseInit(base::Init::Full),
+        (PackedColorModel,"<init>","(Ljava/awt/color/ColorSpace;I[IIZII)V")=>Self::BaseInit(base::Init::Masks),
+        (PackedColorModel,"<init>","(Ljava/awt/color/ColorSpace;IIIIIZII)V")=>Self::BaseInit(base::Init::Rgb),
+        (ComponentColorModel,"<init>","(Ljava/awt/color/ColorSpace;ZZII)V")=>Self::ComponentInit(false),
+        (ComponentColorModel,"<init>","(Ljava/awt/color/ColorSpace;[IZZII)V")=>Self::ComponentInit(true),
+        (DirectColorModel,"<init>","(IIII)V")=>Self::DirectInit(4),
+        (DirectColorModel,"<init>","(IIIII)V")=>Self::DirectInit(5),
+        (DirectColorModel,"<init>","(Ljava/awt/color/ColorSpace;IIIIIZI)V")=>Self::DirectInit(8),
+        (ColorModel | DirectColorModel | ComponentColorModel | IndexColorModel, "createCompatibleWritableRaster", "(II)Ljava/awt/image/WritableRaster;") => Self::CreateCompatible(true),
+        (ColorModel | PackedColorModel | ComponentColorModel | IndexColorModel, "createCompatibleSampleModel", "(II)Ljava/awt/image/SampleModel;") => Self::CreateCompatible(false),
+        (BufferedImage, "getAlphaRaster", "()Ljava/awt/image/WritableRaster;") => Self::AlphaRaster,
+        (ColorModel | PackedColorModel | ComponentColorModel, "getAlphaRaster", "(Ljava/awt/image/WritableRaster;)Ljava/awt/image/WritableRaster;") => Self::AlphaRaster,
+        (ColorModel | DirectColorModel | ComponentColorModel | IndexColorModel, "isCompatibleRaster", "(Ljava/awt/image/Raster;)Z") => Self::Compatible(true),
+        (ColorModel | PackedColorModel | ComponentColorModel | IndexColorModel, "isCompatibleSampleModel", "(Ljava/awt/image/SampleModel;)Z") => Self::Compatible(false),
         (BufferedImage, "getColorModel", MODEL_RESULT) => Self::Model,
         (RenderedImage, "getColorModel", MODEL_RESULT) => Self::Model,
         (ColorModel, "getRGBdefault", MODEL_RESULT) => Self::Default,
@@ -143,6 +210,7 @@ impl Method {
         (DirectColorModel, "getBlueMask", "()I") => Self::Mask(Some(2)),
         (DirectColorModel, "getAlphaMask", "()I") => Self::Mask(Some(3)),
         (IndexColorModel, "getMapSize", "()I") => Self::MapSize,
+        (IndexColorModel, "convertToIntDiscrete", "(Ljava/awt/image/Raster;Z)Ljava/awt/image/BufferedImage;") => Self::Discrete,
         (IndexColorModel, "getTransparentPixel", "()I") => Self::TransparentPixel,
         (IndexColorModel, "isValid", "()Z") => Self::Valid(false),
         (IndexColorModel, "isValid", "(I)Z") => Self::Valid(true),
@@ -167,10 +235,14 @@ impl Method {
     }
 
     pub(in crate::wasm::bytecode::desktop) fn access(self, class: Class) -> u16 {
+        if matches!(self, Self::BaseInit(base::Init::Full)) { return PROTECTED; }
         PUBLIC
             | match self {
+                Self::Convert(components::Op::Unpack(_)) if class==DirectColorModel => FINAL,
                 Self::Model if class == RenderedImage => ABSTRACT,
                 Self::Default => STATIC,
+                Self::Coerce if class==DirectColorModel => FINAL,
+                Self::CreateCompatible(true) if class == DirectColorModel => FINAL,
                 Self::Alpha
                 | Self::Premultiplied
                 | Self::Transfer
@@ -208,7 +280,21 @@ impl Method {
         ) {
             indexed::property(self, linker, code)?;
         }
+        base::custom(self, class, owner, linker, code)?;
+        direct::custom(self,owner,linker,code)?;
+        if owner==ComponentColorModel { component::custom(self,class,linker,code)?; }
         match self {
+            Self::BaseInit(mode) => return base::initialize(class,mode,linker,code),
+            Self::ComponentInit(explicit) => return component::initialize(class,explicit,linker,code),
+            Self::DirectInit(n) => return direct::initialize(class,n,linker,code),
+            Self::Coerce => return coerce::model(owner,class,linker,code),
+            Self::CoerceImage => return coerce::image(class,linker,code),
+            Self::Convert(op) => return op.emit(owner,linker,code),
+            Self::AlphaRaster => return compatibility::alpha(owner, linker, code),
+            Self::CreateCompatible(raster) => {
+                return compatibility::create(owner, class, raster, linker, code);
+            }
+            Self::Compatible(raster) => return compatibility::check(owner, raster, linker, code),
             Self::Model if owner == RenderedImage => code.push(W::Unreachable),
             Self::Model => {
                 read(class, KIND, code);
@@ -217,19 +303,27 @@ impl Method {
                 return Ok(vec![ValType::I32]);
             }
             Self::Default => default_model(linker, code),
+            Self::InitPalette(mode) => return indexed::initialize(class, mode, linker, code),
             Self::Alpha => return Ok(property(class, |format| format.has_alpha() as i32, code)),
             Self::Premultiplied => {
+                coerce::extra(linker,code);
                 return Ok(property(class, |format| format.premultiplied as i32, code));
             }
             Self::Transparency => {
                 return Ok(property(
                     class,
-                    |format| if format.has_alpha() { 3 } else { 1 },
+                    |format| if format.size == 25 { 2 } else if format.has_alpha() { 3 } else { 1 },
                     code,
                 ));
             }
-            Self::Transfer => return Ok(property(class, |format| format.transfer, code)),
-            Self::Size => return Ok(property(class, |format| format.size, code)),
+            Self::Transfer => {
+                indexed::depth(true, linker, code);
+                return Ok(property(class, |format| format.transfer, code));
+            }
+            Self::Size => {
+                indexed::depth(false, linker, code);
+                return Ok(property(class, |format| format.size, code));
+            }
             Self::Components(false) => return Ok(property(class, Format::components, code)),
             Self::Components(true) => {
                 return Ok(property(
@@ -254,14 +348,13 @@ impl Method {
                 );
                 return Ok(vec![ValType::I32]);
             }
+            Self::Discrete => return discrete::convert(class, linker, code),
             Self::MapSize => map_size(class, code),
             Self::TransparentPixel => code.push(W::I32Const(-1)),
-            Self::Valid(false) => code.push(W::I32Const(1)),
-            Self::Valid(true) => {
-                code.push(W::LocalGet(1));
-                map_size(class, code);
-                code.push(W::I32LtU);
-            }
+            Self::Valid(pixel) => indexed::valid(class,pixel,linker,code)?,
+            Self::PaletteMask => indexed::mask(class,linker,code)?,
+            Self::Identity(hash) => return identity::identity(class,owner,hash,linker,code),
+            Self::Text => identity::text(class,owner,linker,code)?,
             Self::Palette(shift) => return palette_colors(class, shift, linker, code),
             Self::Channel(shift, object) => {
                 let model = Builtin::Desktop(ColorModel);
@@ -291,7 +384,16 @@ impl Method {
                     W::I32And,
                 ]);
             }
-            Self::Rgb(object) => return pixel::rgb(class, object, linker, code),
+            Self::Rgb(object) => {
+                if !object && owner == IndexColorModel {
+                    indexed::explicit_rgb(class, linker, code)?;
+                }
+                let mut locals = pixel::rgb(class, object, linker, code)?;
+                if owner == DirectColorModel {
+                    locals.push(PAYLOAD);
+                }
+                return Ok(locals);
+            }
             Self::Space => {
                 let get_instance = static_call(
                     class,
@@ -300,6 +402,11 @@ impl Method {
                     color_space::LOOKUP,
                     linker,
                 )?;
+                for (base, id) in [(storage::XYZ8, 1001), (storage::LINEAR8, 1004)] {
+                    read(class, FORMAT, code);
+                    code.extend([W::I32Const(base), W::I32Sub, W::I32Const(2), W::I32LtU,
+                        W::If(BlockType::Empty), W::I32Const(id), W::Call(get_instance), W::Return, W::End]);
+                }
                 read(class, FORMAT, code);
                 code.extend([
                     W::I32Const(crate::wasm::archive_runtime::image_storage::CMYK8),
@@ -336,7 +443,12 @@ impl Method {
             ),
             Self::Elements => {
                 let body = code.len();
-                let locals = pixel::encode::emit(class, linker, code)?;
+                let mut locals = pixel::encode::emit(class, linker, code)?;
+                if owner == ComponentColorModel {
+                    locals.extend([PAYLOAD, PAYLOAD]);
+                } else if owner == DirectColorModel {
+                    locals.push(PAYLOAD);
+                }
                 return Ok(if owner == IndexColorModel {
                     crate::wasm::bytecode::documents::synchronize(
                         body,
@@ -366,6 +478,11 @@ fn default_model<R: Read + Seek>(linker: &mut Linker<R>, code: &mut Vec<W<'stati
         W::RefIsNull,
         W::If(BlockType::Empty),
         W::I32Const(PACKED_ARGB),
+    ]);
+    base::defaults(code);
+    code.extend([
+        W::I32Const(0),
+        W::RefNull(crate::wasm::bytecode::link::NULL_REF),
         W::StructNew(direct),
         W::GlobalSet(default),
         W::End,
@@ -396,8 +513,15 @@ pub(super) fn ensure_model<R: Read + Seek>(
         &mut create,
         |class, code| {
             code.push(W::LocalGet(kind));
+            base::defaults(code);
             if class == IndexColorModel {
-                code.push(W::RefNull(crate::wasm::bytecode::link::NULL_REF));
+                let null=crate::wasm::bytecode::link::NULL_REF;
+                code.extend([W::RefNull(null),W::RefNull(null)]);
+            } else {
+                code.push(W::I32Const(0));
+                if class == DirectColorModel {
+                    code.push(W::RefNull(crate::wasm::bytecode::link::NULL_REF));
+                }
             }
             code.push(W::StructNew(
                 linker.builtin_instance(Builtin::Desktop(class)),
@@ -454,7 +578,7 @@ fn list<R: Read + Seek>(
             });
         },
     );
-    Ok(vec![ValType::I32])
+    Ok(vec![ValType::I32, PAYLOAD])
 }
 
 fn indexed_value<R: Read + Seek>(

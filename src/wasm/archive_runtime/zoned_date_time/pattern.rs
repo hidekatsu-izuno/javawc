@@ -15,6 +15,7 @@ use super::super::chrono::week;
 mod offset;
 mod preset;
 mod resolved;
+pub mod zone_names;
 
 pub use layout::{Layout, Plan};
 pub use preset::Preset;
@@ -63,6 +64,7 @@ fn calendar(available: i32) -> Option<i32> {
 }
 
 pub struct Names<'a> {
+    pub locale_tag: &'a str,
     pub week: week::Rule,
     pub calendar_eras: CalendarLabels,
     pub eras: [&'a [&'a str]; 6],
@@ -150,7 +152,7 @@ enum Field {
     Minute,
     Second,
     Fraction,
-    Zone(bool),
+    Zone(u8),
     Offset(u8),
 }
 
@@ -339,8 +341,13 @@ impl Pattern {
                     b'm' if count <= 2 => Field::Minute,
                     b's' if count <= 2 => Field::Second,
                     b'S' if count <= 9 => Field::Fraction,
-                    b'z' if count <= 4 => Field::Zone(false),
-                    b'V' if count == 2 => Field::Zone(true),
+                    b'z' if count <= 4 => Field::Zone(letter),
+                    b'v' if release >= 11 => match count {
+                        1 | 4 => Field::Zone(letter),
+                        _ if release == 11 => return Err("Wrong number of  pattern letters: v".into()),
+                        _ => return Err("Wrong number of pattern letters: v".into()),
+                    },
+                    b'V' if count == 2 => Field::Zone(letter),
                     b'X' | b'x' | b'Z' if count <= 5 => Field::Offset(letter),
                     b'Y' | b'w' | b'W' | b'e' | b'c' | b'F' | b'G' | b'y' | b'u' | b'M' | b'L'
                     | b'd' | b'D' | b'E' | b'H' | b'k' | b'h' | b'K' | b'a' | b'm' | b's'
@@ -1018,16 +1025,25 @@ impl Part {
                     offset::render(value.offset, letter, width, names.offset_prefix).encode_utf16(),
                 );
             }
-            Field::Zone(id_only) => {
+            Field::Zone(letter) => {
                 let id = zone.map_or_else(|| offset_id(value.offset), str::to_owned);
-                let abbreviation = (!id_only && width <= 3)
-                    .then(|| region_rules(&id))
-                    .flatten()
-                    .and_then(|rules| {
-                        let at = Timestamp::from_second(value.seconds).ok()?;
-                        Some(rules.to_offset_info(at).abbreviation().to_owned())
-                    });
-                output.extend(abbreviation.as_deref().unwrap_or(&id).encode_utf16());
+                let label = if letter == b'V' {
+                    None
+                } else {
+                    let generic = letter == b'v' || available & (DATE | TIME) != DATE | TIME;
+                    let base = if generic {
+                        4
+                    } else if region_rules(&id).is_some_and(|rules| {
+                        Timestamp::from_second(value.seconds)
+                            .is_ok_and(|at| rules.to_offset_info(at).dst().is_dst())
+                    }) {
+                        2
+                    } else {
+                        0
+                    };
+                    zone_names::display(release, 'F', names.locale_tag, &id, base + usize::from(width < 4))
+                };
+                output.extend(label.as_deref().unwrap_or(&id).encode_utf16());
             }
             _ => output.extend(format!("{number:0width$}").encode_utf16()),
         }
@@ -1280,7 +1296,7 @@ impl Part {
                 )?;
                 set(&mut fields.offset, value, first)?;
             }
-            Field::Zone(_) => {
+            Field::Zone(letter) => {
                 let length = parser.text[first..]
                     .iter()
                     .take_while(|&&unit| {
@@ -1290,9 +1306,23 @@ impl Part {
                     })
                     .count();
                 let id = String::from_utf16_lossy(&parser.text[first..first + length]);
-                fields.zone =
-                    Some(parse_zone(&id, insensitive).ok_or_else(|| ParseError::syntax(first))?);
-                parser.position += length;
+                let exact = parse_zone(&id, insensitive);
+                // VV accepts only IDs. For textual zones, prefer the longest
+                // name, including ambiguous abbreviations such as CET.
+                if letter != b'V'
+                    && let Some((used, target, later)) = zone_names::parse(
+                        release, names.locale_tag, width < 4, &parser.text[first..], insensitive,
+                    )
+                    && (exact.is_none() || used >= length)
+                {
+                    fields.zone = Some(parse_zone(target, false).ok_or_else(|| ParseError::syntax(first))?);
+                    fields.later_offset = later;
+                    parser.position += used;
+                } else {
+                    fields.zone = Some(exact.ok_or_else(|| ParseError::syntax(first))?);
+                    fields.later_offset = false;
+                    parser.position += length;
+                }
             }
         }
         Ok(())
@@ -1598,6 +1628,7 @@ struct Parsed {
     second: Option<i64>,
     nanos: Option<i32>,
     zone: Option<Zone>,
+    later_offset: bool,
     offset: Option<i32>,
     remaining: Vec<(super::super::chrono::Field, i64)>,
     custom: Vec<(usize, i64, usize)>,

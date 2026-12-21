@@ -94,6 +94,13 @@ impl Page<'_> {
             self.content_type.get_or_insert_with(|| "text/xml".into());
             self.xml_output.implicit_declaration = !wrapped;
         }
+        if wrapped {
+            for ns in root.view().get_namespace_declarations() {
+                if !matches!(ns.get_prefix(), "" | "jsp") {
+                    self.validation.namespace(ns.get_href());
+                }
+            }
+        }
         self.with_namespaces(root, |page| {
             if wrapped {
                 page.xml_children(root, path, 0)
@@ -114,7 +121,10 @@ impl Page<'_> {
         for ns in node.view().get_namespace_declarations() {
             let prefix = ns.get_prefix();
             let old = match self.library(ns.get_href())? {
-                Some(lib) => self.libraries.insert(prefix.to_owned(), lib),
+                Some(lib) => {
+                    self.validation.bind(ns.get_href(), lib);
+                    self.libraries.insert(prefix.to_owned(), lib)
+                }
                 None => self.libraries.remove(prefix),
             };
             saved.push((prefix.to_owned(), old));
@@ -131,6 +141,18 @@ impl Page<'_> {
     }
 
     fn xml_children(&mut self, parent: Node<'_>, path: &str, depth: usize) -> Result<()> {
+        if let Some(explicit) = super::conditional::Open::raw_body(&self.open) {
+            // jsp:attribute and jsp:body delimit the caller's arguments.
+            // Only the contents of the actual body are tag-dependent.
+            let wrapped = !explicit && parent.children().find(|n| !ignorable(*n)).is_some_and(|n| {
+                n.is_element()
+                    && jsp_namespace(&n.view().get_namespace_uri().unwrap_or_default())
+                    && matches!(n.view().get_name().as_str(), "attribute" | "body")
+            });
+            if !wrapped {
+                return self.raw_children(parent, path, depth);
+            }
+        }
         for node in parent.children() {
             if ignorable(node) {
                 continue;
@@ -143,6 +165,26 @@ impl Page<'_> {
             }
             self.with_namespaces(node, |page| page.xml_element(node, path, line, depth + 1))
                 .with_context(|| format!("{path}:{line}"))?;
+        }
+        Ok(())
+    }
+
+    // JSP 4.0 §§2.2 and 6.2.3. Keep XML parsing and whitespace rules,
+    // but never dispatch actions or interpret EL inside a tag-dependent body.
+    fn raw_children(&mut self, parent: Node<'_>, path: &str, depth: usize) -> Result<()> {
+        for node in parent.children() {
+            if node.is_text() {
+                let text = node.view().get_content().unwrap_or_default();
+                if !text.trim_matches([' ', '\t', '\r', '\n']).is_empty()
+                    || (parent.view().get_name() == "text"
+                        && jsp_namespace(&parent.view().get_namespace_uri().unwrap_or_default()))
+                {
+                    self.literal(&text);
+                }
+            } else if node.is_element() {
+                ensure!(depth < 128, "too many nested JSP XML elements");
+                self.markup(node, path, node.view().line().unwrap_or(1), depth + 1, true)?;
+            }
         }
         Ok(())
     }
@@ -160,10 +202,11 @@ impl Page<'_> {
                     && !uri.starts_with("http://java.sun.com/jsp/jstl/"),
                 "unsupported tag library {uri}"
             );
-            return self.markup(node, path, line, depth);
+            return self.markup(node, path, line, depth, false);
         }
         let name = view.get_name();
         let attributes = view.get_attributes();
+        self.validation.attributes(attributes.values().map(String::as_str), true, path, line);
         let attrs: BTreeMap<&str, &str> = attributes
             .iter()
             .map(|(k, v)| (k.as_str(), v.as_str()))
@@ -177,12 +220,34 @@ impl Page<'_> {
         ) = self.library(&uri)?
         {
             let tag = view.qname();
+            // fastxml returns a local name for a unique attribute and a
+            // qualified name for collisions. Keep both distinct from setters.
+            let mut attributes = attributes;
+            let mut namespaces = BTreeMap::new();
+            if matches!(lib, Library::Custom(_)) {
+                let element = node.view().into_node();
+                attributes = attributes
+                    .into_iter()
+                    .map(|(mut key, value)| {
+                        if let Some((prefix, uri)) = element.get_attribute_ns_info(&key) {
+                            if !key.contains(':') {
+                                key = format!("{prefix}:{key}");
+                            }
+                            namespaces.insert(key.clone(), uri);
+                        }
+                        (key, value)
+                    })
+                    .collect();
+            }
             let ordered = attributes
                 .iter()
                 .rev()
                 .map(|(k, v)| (k.as_str(), v.as_str()))
                 .collect();
-            self.open_tag(lib, tag.clone(), &name, ordered, path, line)?;
+            self.open_tag(lib, tag.clone(), &name, ordered, true, path, line)?;
+            if let Some(bindings) = self.open.last_mut().and_then(|o| o.custom_namespaces()) {
+                *bindings = namespaces;
+            }
             self.xml_children(node, path, depth)?;
             return self.close_tag(&tag);
         }
@@ -211,6 +276,25 @@ impl Page<'_> {
                 .rev()
                 .map(|(k, v)| (k.as_str(), v.as_str()))
                 .collect();
+            if name == "attribute"
+                && let Some(&key) = attrs.get("name")
+                && let Some((prefix, _)) = key.split_once(':')
+                && let Some(bindings) = self.open.last_mut().and_then(|o| o.custom_namespaces())
+            {
+                let uri = if prefix == "xml" {
+                    "http://www.w3.org/XML/1998/namespace".to_owned()
+                } else {
+                    std::iter::successors(Some(node.view()), |n| n.get_parent())
+                        .find_map(|n| {
+                            n.get_namespace_declarations()
+                                .into_iter()
+                                .find(|ns| ns.get_prefix() == prefix)
+                                .map(|ns| ns.get_href().to_owned())
+                        })
+                        .with_context(|| format!("unbound jsp:attribute prefix {prefix}"))?
+                };
+                bindings.insert(key.to_owned(), uri);
+            }
             self.open_action(tag.clone(), &name, ordered, path, line, true)?;
             self.xml_children(node, path, depth)?;
             return self.close_tag(&tag);
@@ -220,6 +304,7 @@ impl Page<'_> {
                 attrs.is_empty() && node.children().all(|n| n.is_text() || ignorable(n)),
                 "invalid JSP scripting element"
             );
+            self.validation.script(&name, path, line);
             self.script(&name, &view.get_content().unwrap_or_default())?;
         } else if let Some(kind) = name.strip_prefix("directive.") {
             self.directive(kind, attrs)?;
@@ -249,13 +334,20 @@ impl Page<'_> {
     // Jasper emits local namespace declarations first, then ordinary
     // attributes, each in reverse source order. Only static fragments
     // are XML-quoted. EL results have the same semantics as in body text.
-    fn markup(&mut self, node: Node<'_>, path: &str, mut line: usize, depth: usize) -> Result<()> {
+    fn markup(
+        &mut self,
+        node: Node<'_>,
+        path: &str,
+        mut line: usize,
+        depth: usize,
+        raw: bool,
+    ) -> Result<()> {
         let view = node.view().into_node();
         let tag = view.qname();
         self.literal("<");
         self.literal(&tag);
         for ns in view.get_namespace_declarations().into_iter().rev() {
-            if jsp_namespace(ns.get_href()) || self.library(ns.get_href())?.is_some() {
+            if !raw && (jsp_namespace(ns.get_href()) || self.library(ns.get_href())?.is_some()) {
                 continue;
             }
             self.literal(" xmlns");
@@ -277,17 +369,27 @@ impl Page<'_> {
             }
             self.literal(&key);
             self.literal("=\"");
-            self.template(&value, &mut line, Self::quoted_fragment)?;
+            if raw {
+                self.quoted_fragment(&value);
+            } else {
+                self.template(&value, &mut line, Self::quoted_fragment)?;
+            }
             self.literal("\"");
         }
-        if node
-            .children()
-            .all(|child| child.is_text() && ignorable(child))
-        {
+        let empty = if raw {
+            node.children().next().is_none()
+        } else {
+            node.children().all(|child| child.is_text() && ignorable(child))
+        };
+        if empty {
             self.literal("/>");
         } else {
             self.literal(">");
-            self.xml_children(node, path, depth)?;
+            if raw {
+                self.raw_children(node, path, depth)?;
+            } else {
+                self.xml_children(node, path, depth)?;
+            }
             self.literal("</");
             self.literal(&tag);
             self.literal(">");

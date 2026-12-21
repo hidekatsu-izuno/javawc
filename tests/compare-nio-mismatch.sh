@@ -15,7 +15,7 @@ compare_probe() {
     javac --release "$release" -Xlint:-options -d "$work/$name" "tests/fixtures/$name.java"
     jar cfe "$work/app.jar" "$name" -C "$work/$name" .
     (cd "$work/ref" && "$java" -jar ../app.jar) >"$work/reference"
-    "$cli" run --java-version "$version" --dir "$work/out::." "$work/app.jar" >"$work/actual"
+    "$cli" run --java-version "$version" --allow-dir "$work/out::." "$work/app.jar" >"$work/actual"
     diff -u "$work/reference" "$work/actual"
     echo "PASS $name (Java $version)"
 }

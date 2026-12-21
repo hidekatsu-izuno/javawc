@@ -3,10 +3,17 @@
 use super::*;
 
 pub(super) mod color_model;
+mod attached;
+pub(super) use attached::check_graphics_layout;
+mod description;
 mod composition;
 mod fill;
 mod gray;
 mod line;
+mod lookup;
+mod kernel;
+mod resolution;
+use resolution::{DIM, PROPERTY, Op as Resolution};
 mod palette;
 pub(super) mod raster;
 mod subimage;
@@ -17,10 +24,38 @@ use gray::CONVERT;
 use surface_index::DESCRIPTOR as INDEX_SURFACE;
 
 pub(super) const GRAPHICS_OPERATIONS: Builtin = gray::CONVERSIONS;
+pub(super) const BLIT: i32 = fill::BLIT;
 pub(super) const DRAW_RECTANGLE: &str = fill::DRAW;
 pub(super) const RECTANGLE_ARGS: &str = fill::ARGS;
 pub(super) const DRAW_LINE: &str = line::DRAW;
 pub(super) const LINE_ARGS: &str = line::ARGS;
+
+/// Wrap a tightly packed Canvas surface in a TYPE_INT_ARGB image.
+pub(super) fn canvas_surface(
+    class: u32,
+    image: u32,
+    width: u32,
+    height: u32,
+    pixels: u32,
+    code: &mut Vec<W<'static>>,
+) {
+    code.extend([W::StructNewDefault(class), W::LocalSet(image)]);
+    for (field_index, value) in [
+        (WIDTH, W::LocalGet(width)),
+        (HEIGHT, W::LocalGet(height)),
+        (KIND, W::I32Const(PACKED_ARGB)),
+        (PIXELS, W::LocalGet(pixels)),
+        (SCANLINE, W::LocalGet(width)),
+    ] {
+        code.extend([
+            W::LocalGet(image),
+            W::RefCastNonNull(HeapType::Concrete(class)),
+            value,
+            W::StructSet { struct_type_index: class, field_index },
+        ]);
+    }
+    code.push(W::LocalGet(image));
+}
 
 pub(super) fn color_model_signatures(
     class: Class,
@@ -40,7 +75,7 @@ pub(super) fn raster_signatures(
 
 const WIDTH: u32 = 0;
 const HEIGHT: u32 = 1;
-const KIND: u32 = 2;
+pub(super) const KIND: u32 = 2;
 const PIXELS: u32 = 3;
 const SCANLINE: u32 = 4;
 const PIXEL_BASE: u32 = 5;
@@ -49,6 +84,10 @@ const COLOR: &str = "(II)I";
 const COLORS: &str = "(IIII[III)[I";
 const SET_COLOR: &str = "(III)V";
 const SET_COLORS: &str = "(IIII[III)V";
+// BufferedImageGraphicsConfig uses a 25-bit DirectColorModel for BITMASK.
+// This storage code is private. BufferedImage.getType() returns TYPE_CUSTOM.
+pub(super) const BITMASK: i32 = 20;
+use crate::wasm::archive_runtime::image_storage as storage;
 const PACKED_RGB: i32 = 1;
 const PACKED_ARGB: i32 = 2;
 const PACKED_PREMULTIPLIED: i32 = 3;
@@ -61,9 +100,23 @@ const SHORT_RGB_565: i32 = 8;
 #[derive(Clone, Copy)]
 pub(in crate::wasm::bytecode) enum Method {
     Abstract,
+    BufferBits,
+    LookupBase,
+    LookupInit(bool, bool),
+    LookupTableData,
+    LookupPixel(bool, bool),
+    Resolution(Resolution),
+    KernelInit,
+    KernelData,
+    KernelCopy,
+    KernelOrigin(u32),
     Init,
+    IndexedInit,
+    AttachedInit,
+    Description(Class),
     Dimension(u32),
     Source,
+    Scale,
     Premultiplied,
     Transparency,
     Origin,
@@ -71,6 +124,7 @@ pub(in crate::wasm::bytecode) enum Method {
     Region(bool),
     Subimage,
     Gray(bool),
+    AdjustAlpha,
     Palette(bool),
     Composite,
     Fill,
@@ -81,12 +135,54 @@ pub(in crate::wasm::bytecode) enum Method {
 impl Method {
     runtime_methods! {
         [pub(in crate::wasm::bytecode::desktop) fn] class, name, descriptor => Self;
+        (DataBuffer, "getDataTypeSize", "(I)I") => Self::BufferBits,
+        (LookupTable, "<init>", "(II)V") => Self::LookupBase,
+        (LookupTable, "getOffset", "()I") => Self::Dimension(lookup::OFFSET),
+        (LookupTable, "getNumComponents", "()I") => Self::Dimension(lookup::COMPONENTS),
+        (LookupTable, "lookupPixel", "([I[I)[I") => Self::Abstract,
+        (ByteLookupTable, "<init>", "(I[B)V" | "(I[[B)V") => Self::LookupInit(false,descriptor=="(I[[B)V"),
+        (ShortLookupTable, "<init>", "(I[S)V" | "(I[[S)V") => Self::LookupInit(true,descriptor=="(I[[S)V"),
+        (ByteLookupTable, "getTable", "()[[B") => Self::LookupTableData,
+        (ShortLookupTable, "getTable", "()[[S") => Self::LookupTableData,
+        (ByteLookupTable, "lookupPixel", "([I[I)[I" | "([B[B)[B") => Self::LookupPixel(false,descriptor=="([I[I)[I"),
+        (ShortLookupTable, "lookupPixel", "([I[I)[I" | "([S[S)[S") => Self::LookupPixel(true,descriptor=="([I[I)[I"),
+        (Kernel, "<init>", "(II[F)V") => Self::KernelInit,
+        (Kernel, "getWidth", "()I") => Self::Dimension(WIDTH),
+        (Kernel, "getHeight", "()I") => Self::Dimension(HEIGHT),
+        (Kernel, "getXOrigin", "()I") => Self::KernelOrigin(WIDTH),
+        (Kernel, "getYOrigin", "()I") => Self::KernelOrigin(HEIGHT),
+        (Kernel, "getKernelData", "([F)[F") => Self::KernelData,
+        (Kernel, "clone", "()Ljava/lang/Object;") => Self::KernelCopy,
+        (Image,"getProperty",PROPERTY)=>Self::Abstract,
+        (BufferedImage,"getProperty",PROPERTY | "(Ljava/lang/String;)Ljava/lang/Object;")=>Self::Resolution(Resolution::Property),
+        (RenderedImage,"getProperty","(Ljava/lang/String;)Ljava/lang/Object;")=>Self::Abstract,
+        (RenderedImage,"getPropertyNames","()[Ljava/lang/String;")=>Self::Abstract,
+        (RenderedImage,"getSources","()Ljava/util/Vector;")=>Self::Abstract,
+        (BufferedImage,"getSources","()Ljava/util/Vector;")=>Self::Resolution(Resolution::Names),
+        (BufferedImage,"getPropertyNames","()[Ljava/lang/String;")=>Self::Resolution(Resolution::Names),
+        (MultiResolutionImage,"getResolutionVariant","(DD)Ljava/awt/Image;")=>Self::Abstract,
+        (MultiResolutionImage,"getResolutionVariants","()Ljava/util/List;")=>Self::Abstract,
+        (AbstractMultiResolutionImage,"<init>","()V")=>Self::Resolution(Resolution::Constructor),
+        (AbstractMultiResolutionImage,"getBaseImage","()Ljava/awt/Image;")=>Self::Resolution(Resolution::AbstractBase),
+        (AbstractMultiResolutionImage,"getWidth"|"getHeight",DIM)=>Self::Resolution(Resolution::Delegate(if name == "getWidth" { "getWidth" } else { "getHeight" },DIM,1)),
+        (AbstractMultiResolutionImage,"getProperty",PROPERTY)=>Self::Resolution(Resolution::Delegate("getProperty",PROPERTY,2)),
+        (AbstractMultiResolutionImage,"getSource","()Ljava/awt/image/ImageProducer;")=>Self::Resolution(Resolution::Delegate("getSource","()Ljava/awt/image/ImageProducer;",0)),
+        (AbstractMultiResolutionImage,"getGraphics","()Ljava/awt/Graphics;")=>Self::Resolution(Resolution::Graphics),
+        (BaseMultiResolutionImage,"<init>","([Ljava/awt/Image;)V")=>Self::Resolution(Resolution::Init(false)),
+        (BaseMultiResolutionImage,"<init>","(I[Ljava/awt/Image;)V")=>Self::Resolution(Resolution::Init(true)),
+        (BaseMultiResolutionImage,"getResolutionVariant","(DD)Ljava/awt/Image;")=>Self::Resolution(Resolution::Select),
+        (BaseMultiResolutionImage,"getResolutionVariants","()Ljava/util/List;")=>Self::Resolution(Resolution::Variants),
+        (BaseMultiResolutionImage,"getBaseImage","()Ljava/awt/Image;")=>Self::Resolution(Resolution::Base),
+        (Image,"getScaledInstance","(III)Ljava/awt/Image;")=>Self::Scale,
         (Image,"getSource","()Ljava/awt/image/ImageProducer;")=>Self::Abstract,
+        (BufferedImage | IntegerInterleavedRaster | ShortInterleavedRaster | ByteInterleavedRaster | BytePackedRaster, "toString", "()Ljava/lang/String;") => Self::Description(class),
         (BufferedImage,"getSource","()Ljava/awt/image/ImageProducer;")=>Self::Source,
         (Image, "getWidth" | "getHeight", "(Ljava/awt/image/ImageObserver;)I") => Self::Abstract,
         (RenderedImage, "getWidth" | "getHeight" | "getMinX" | "getMinY", "()I") => Self::Abstract,
         (ImageObserver, "imageUpdate", "(Ljava/awt/Image;IIIII)Z") => Self::Abstract,
         (Transparency, "getTransparency", "()I") => Self::Abstract,
+        (BufferedImage, "<init>", "(IIILjava/awt/image/IndexColorModel;)V") => Self::IndexedInit,
+        (BufferedImage, "<init>", "(Ljava/awt/image/ColorModel;Ljava/awt/image/WritableRaster;ZLjava/util/Hashtable;)V") => Self::AttachedInit,
         (BufferedImage, "<init>", "(III)V") => Self::Init,
         (BufferedImage, "getWidth", "()I" | "(Ljava/awt/image/ImageObserver;)I") => Self::Dimension(WIDTH),
         (BufferedImage, "getHeight", "()I" | "(Ljava/awt/image/ImageObserver;)I") => Self::Dimension(HEIGHT),
@@ -99,6 +195,7 @@ impl Method {
         (BufferedImage, "getRGB", COLORS) => Self::Region(false),
         (BufferedImage, "setRGB", SET_COLORS) => Self::Region(true),
         (BufferedImage, "getSubimage", "(IIII)Ljava/awt/image/BufferedImage;") => Self::Subimage,
+        (ImageColors, "adjustAlpha", "(IILjava/awt/image/ColorModel;Z)I") => Self::AdjustAlpha,
         (ImageColors, "toLinearGray", CONVERT) => Self::Gray(true),
         (ImageColors, "fromLinearGray", CONVERT) => Self::Gray(false),
         (ImageColors, "toPalette", PALETTE_CONVERT) => Self::Palette(true),
@@ -110,10 +207,15 @@ impl Method {
     }
 
     pub(super) fn access(self) -> u16 {
+        if let Self::Resolution(op) = self { return op.access(); }
+        if matches!(self,Self::LookupBase) { return PROTECTED; }
         PUBLIC
             | match self {
                 Self::Abstract => ABSTRACT,
-                Self::Gray(_)
+                Self::LookupTableData => FINAL,
+                Self::BufferBits
+                | Self::AdjustAlpha
+                | Self::Gray(_)
                 | Self::Palette(_)
                 | Self::Composite
                 | Self::Fill
@@ -130,21 +232,65 @@ impl Method {
         code: &mut Vec<W<'static>>,
     ) -> Result<Vec<ValType>> {
         match self {
+            Self::Resolution(op) => return op.emit(class, linker, code),
             Self::Abstract => code.push(W::Unreachable),
+            Self::AdjustAlpha=>return Ok(color_model::coerce::adjust(linker,code)),
+            Self::BufferBits => {
+                for (kind, bits) in [8, 16, 16, 32, 32, 64].into_iter().enumerate() {
+                    code.extend([W::LocalGet(0), W::I32Const(kind as i32), W::I32Eq,
+                        W::If(BlockType::Empty), W::I32Const(bits), W::Return, W::End]);
+                }
+                crate::wasm::bytecode::documents::throw(Builtin::IllegalArgumentException, linker, code);
+            }
+            Self::LookupBase => lookup::initialize(class,2,linker,code),
+            Self::LookupInit(short,multi) => return lookup::table(class,short,multi,linker,code),
+            Self::LookupTableData => read(class,lookup::TABLE,code),
+            Self::LookupPixel(short,integer) => return lookup::pixel(class,short,integer,linker,code),
+            Self::KernelOrigin(slot) => {
+                read(class, slot, code);
+                code.extend([W::I32Const(1), W::I32Sub, W::I32Const(2), W::I32DivS]);
+            }
+            Self::KernelCopy => {
+                // The private coefficient array is immutable after construction.
+                for slot in 0..3 { read(class, slot, code); }
+                code.push(W::StructNew(class));
+            }
+            Self::KernelInit | Self::KernelData => {
+                return kernel::copy(class, matches!(self, Self::KernelInit), linker, code);
+            }
+            Self::Description(owner) => description::emit(class,owner,linker,code)?,
+            Self::AttachedInit => return attached::initialize(class, linker, code),
+            Self::IndexedInit => return palette::initialize_indexed(class, linker, code),
             Self::Init => return initialize(class, linker, code),
+            Self::Scale => return crate::wasm::bytecode::renderable::scale::instance(class,linker,code),
             Self::Source => {
-                crate::wasm::bytecode::renderable::url_image::source(
-                    class, 1, false, linker, code,
+                crate::wasm::bytecode::renderable::offscreen::source(
+                    class, linker, code,
                 )?;
                 return Ok(vec![PAYLOAD]);
             }
             Self::Dimension(KIND) => {
+                attached::direct_type(class, code);
                 raster::model::custom(class, linker, code);
+                attached::original_type(class, code);
+                // A coerced image still reports the type of its original raster.
+                read(class,raster::VIEW,code);
+                code.extend([W::LocalTee(1),W::RefIsNull,W::If(BlockType::Result(ValType::I32))]);
                 public_type(class, 0, code);
+                code.push(W::Else);
+                public_type(linker.classes.load_builtin(Builtin::Desktop(Raster)),1,code);
+                code.push(W::End);
                 return Ok(vec![PAYLOAD]);
             }
             Self::Dimension(field) => read(class, field, code),
-            Self::Premultiplied => premultiplied(FormatField::image(class), code),
+            Self::Premultiplied => {
+                read(class,color_model::MODEL,code);
+                code.extend([W::RefIsNull,W::If(BlockType::Result(ValType::I32))]);
+                premultiplied(FormatField::image(class), code);
+                code.push(W::Else);
+                read(class,color_model::MODEL,code);
+                code.extend([W::Call(virtual_call(Builtin::Desktop(ColorModel),"isAlphaPremultiplied","()Z",linker)?),W::End]);
+            }
             Self::Transparency => {
                 read(class, color_model::MODEL, code);
                 code.extend([W::RefIsNull, W::I32Eqz, W::If(BlockType::Empty)]);
@@ -370,6 +516,10 @@ fn pixel<R: Read + Seek>(
     linker: &mut Linker<R>,
     code: &mut Vec<W<'static>>,
 ) -> Result<Vec<ValType>> {
+    read(class, attached::ORIGINAL, code);
+    code.push(W::If(BlockType::Empty));
+    attached::transfer(class, 1, 2, set.then_some(3), linker, code)?;
+    code.extend([W::Return, W::End]);
     let color = 3;
     let alpha = 4;
     let conversions = conversions(class, set, linker)?;
@@ -404,6 +554,8 @@ fn pixel<R: Read + Seek>(
 
 #[derive(Clone, Copy)]
 struct Conversions {
+    adjust:u32,
+    convert: u32,
     indexed: u32,
     gray: u32,
     palette: u32,
@@ -420,6 +572,8 @@ fn conversions<R: Read + Seek>(
         (gray::READ, palette::READ)
     };
     Ok(Conversions {
+        adjust:static_call(class,gray::CONVERSIONS,"adjustAlpha","(IILjava/awt/image/ColorModel;Z)I",linker)?,
+        convert: linker.import(crate::wasm::archive_runtime::Import::ImageConvertPixel),
         indexed: linker.builtin_instance(Builtin::Desktop(IndexColorModel)),
         gray: static_call(class, gray::CONVERSIONS, gray, CONVERT, linker)?,
         palette: static_call(class, gray::CONVERSIONS, palette, PALETTE_CONVERT, linker)?,
@@ -434,6 +588,30 @@ fn components(
     conversions: Conversions,
     code: &mut Vec<W<'static>>,
 ) {
+    let adjust=|slot, code:&mut Vec<W<'static>>|{
+        format.read(code);
+        code.extend([W::I32Const(gray::GRAY_ALPHA8),W::I32GeU,W::If(BlockType::Empty),W::LocalGet(slot)]);
+        format.read(code);
+        if format.index==KIND {read(format.class,color_model::MODEL,code);}else{code.push(W::LocalGet(0));}
+        code.extend([W::I32Const(i32::from(set)),W::Call(conversions.adjust),W::LocalSet(slot),W::End]);
+    };
+    if !set {adjust(color,code);}
+    format.read(code);
+    code.extend([
+        W::I32Const(storage::RGB8), W::I32GeU, W::If(BlockType::Result(ValType::I32)),
+        W::LocalGet(color),
+    ]);
+    format.read(code);
+    code.extend([W::I32Const(i32::from(set)), W::Call(conversions.convert), W::Else]);
+    format.read(code);
+    code.extend([
+        W::I32Const(BITMASK), W::I32Eq, W::If(BlockType::Result(ValType::I32)),
+        W::LocalGet(color), W::I32Const(0x00ff_ffff), W::I32And,
+        W::LocalGet(color), W::I32Const(if set { 31 } else { 24 }), W::I32ShrU,
+        W::I32Const(1), W::I32And,
+        W::I32Const(if set { 0x0100_0000 } else { -0x0100_0000 }), W::I32Mul,
+        W::I32Or, W::Else,
+    ]);
     premultiplied(format, code);
     code.extend([
         W::If(BlockType::Result(ValType::I32)),
@@ -582,7 +760,8 @@ fn components(
             W::I32Or,
         ]);
     }
-    code.push(W::End);
+    code.extend([W::End, W::End, W::End]);
+    if set {code.push(W::LocalSet(alpha));adjust(alpha,code);code.push(W::LocalGet(alpha));}
 }
 
 fn packed_components(format: FormatField, color: u32, set: bool, code: &mut Vec<W<'static>>) {
@@ -773,24 +952,33 @@ fn region<R: Read + Seek>(
                 W::ArrayGet(array),
                 W::LocalSet(DATA),
             ]);
+            read(class, attached::ORIGINAL, code);
+            code.push(W::If(BlockType::Empty));
+            attached::transfer(class, X, Y, Some(DATA), linker, code)?;
+            code.push(W::Else);
             read(class, PIXELS, code);
             code.push(W::RefCastNonNull(HeapType::Concrete(array)));
             pixel_offset(class, X, Y, linker, code);
             color(code);
-            code.push(W::ArraySet(array));
+            code.extend([W::ArraySet(array), W::End]);
         } else {
+            read(class, attached::ORIGINAL, code);
+            code.push(W::If(BlockType::Empty));
+            attached::transfer(class, X, Y, None, linker, code)?;
+            code.extend([W::LocalSet(DATA), W::Else]);
             read(class, PIXELS, code);
             code.push(W::RefCastNonNull(HeapType::Concrete(array)));
             pixel_offset(class, X, Y, linker, code);
             code.extend([W::ArrayGet(array), W::LocalSet(DATA)]);
+            color(code);
+            code.extend([W::LocalSet(DATA), W::End]);
             check_caller_array(ARRAY, INDEX, linker, code);
             code.extend([
                 W::LocalGet(ARRAY),
                 W::RefCastNonNull(HeapType::Concrete(array)),
                 W::LocalGet(INDEX),
             ]);
-            color(code);
-            code.push(W::ArraySet(array));
+            code.extend([W::LocalGet(DATA), W::ArraySet(array)]);
         }
         code.extend([
             W::LocalGet(COLUMN),

@@ -12,6 +12,110 @@ use wasmtime_wasi_http::p2::{
     types::{HostFutureIncomingResponse, HostOutgoingRequest},
 };
 
+#[test]
+fn preopen_resolution_preserves_priority() {
+    use crate::runtime_cli::unix_filesystem::open::resolve_mount_entry;
+    let mut builder = WasiCtx::builder();
+    for guest in ["/", "/data", "./data/nested/", "/data/nested"] {
+        builder
+            .preopened_dir(".", guest, wasmtime_wasi::FsPerms::ReadWrite)
+            .unwrap();
+    }
+    let mut host = HostState::new(builder.build());
+    let mounts = host.mounts().unwrap();
+    for (path, index, expected) in [
+        ("/database/x", 0, "database/x"),
+        ("./data/nested2/x", 1, "nested2/x"),
+        ("/data/nested/x", 2, "x"),
+        ("data/nested", 2, "."),
+    ] {
+        let (_, dir, suffix) = resolve_mount_entry(mounts, path.as_bytes()).unwrap();
+        assert!(std::ptr::eq(dir, &mounts[index].1));
+        assert_eq!(suffix, expected.as_bytes());
+    }
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+#[ignore = "measure preopen enumeration and small file opens"]
+fn measure_preopen_reuse() {
+    use crate::runtime_cli::unix_filesystem::{
+        mounts,
+        open::{open_at, resolve_mount},
+    };
+    let dir = tempfile::tempdir().unwrap();
+    for n in 0..32 {
+        std::fs::write(dir.path().join(n.to_string()), [0]).unwrap();
+    }
+    for count in [1, 8, 64] {
+        let mut builder = WasiCtx::builder();
+        for n in 0..count {
+            builder
+                .preopened_dir(
+                    dir.path(),
+                    format!("/m{n}"),
+                    wasmtime_wasi::FsPerms::ReadOnly,
+                )
+                .unwrap();
+        }
+        let mut host = HostState::new(builder.build());
+        let paths: Vec<_> = (0..32).map(|n| format!("/m{}/{n}", count - 1)).collect();
+        let mut samples = [Vec::new(), Vec::new()];
+        for round in 0..6 {
+            for mode in [round % 2, 1 - round % 2] {
+                let start = std::time::Instant::now();
+                for path in paths.iter().cycle().take(1024) {
+                    let fresh;
+                    let entries: &[_] = if mode == 0 {
+                        fresh = mounts(&mut host).unwrap();
+                        &fresh
+                    } else {
+                        host.mounts().unwrap()
+                    };
+                    let (base, suffix) = resolve_mount(entries, path.as_bytes()).unwrap();
+                    drop(open_at(base, &suffix, 0, 0).unwrap());
+                }
+                if round > 0 {
+                    samples[mode].push(start.elapsed().as_micros());
+                }
+            }
+        }
+        let [fresh, reused] = samples.map(|mut times| {
+            times.sort_unstable();
+            times[2]
+        });
+        println!("{count} mounts, 1024 opens (us): enumerate {fresh}, reuse {reused}");
+    }
+}
+
+#[test]
+fn preopens_are_reused_only_within_one_context() {
+    use crate::runtime_cli::unix_filesystem::open::resolve_mount_entry;
+    use wasmtime_wasi::FsPerms;
+
+    let mut empty = HostState::new(WasiCtx::builder().build());
+    for count in [1, 8, 64] {
+        let mut builder = WasiCtx::builder();
+        for n in 0..count {
+            builder
+                .preopened_dir(".", format!("/data/{n}"), FsPerms::ReadWrite)
+                .unwrap();
+        }
+        let mut host = HostState::new(builder.build());
+        let mounts = host.mounts().unwrap().clone();
+        assert_eq!(mounts.len(), count);
+        let path = format!("/data/{}/file", count - 1);
+        for _ in 0..100 {
+            let reused = host.mounts().unwrap();
+            assert!(Arc::ptr_eq(reused, &mounts));
+            let (_, dir, suffix) = resolve_mount_entry(reused, path.as_bytes()).unwrap();
+            assert!(std::ptr::eq(dir, &mounts[count - 1].1));
+            assert_eq!(suffix, b"file");
+        }
+        assert!(resolve_mount_entry(empty.mounts().unwrap(), path.as_bytes()).is_err());
+    }
+}
+
 async fn get(state: &mut HostState, scheme: types::Scheme, authority: &str) -> Response<Bytes> {
     let request = state
         .table

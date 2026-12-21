@@ -64,7 +64,7 @@ paths=(jakarta/example/extension/legacy.bin jakarta/annotation/legacy.bin
        jakarta/example/extension/shared.bin javax/xml/parsers/protected.bin
        javax/xml/parsers/ javax/xml/parsers)
 java -jar "$work/app.jar" legacy.bin "${paths[@]}" "${directories[@]}" >"$work/expected"
-"$cli" run --no-javax-to-jakarta "$work/app.jar" -- legacy.bin "${paths[@]}" "${directories[@]}" >"$work/off"
+"$cli" run --disable-javax-to-jakarta "$work/app.jar" -- legacy.bin "${paths[@]}" "${directories[@]}" >"$work/off"
 diff -u "$work/expected" "$work/off"
 java -jar "$work/app.jar" /javax/example/extension/legacy.bin \
     javax/example/extension/legacy.bin javax/annotation/legacy.bin \

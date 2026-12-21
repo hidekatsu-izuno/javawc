@@ -15,12 +15,14 @@ pub(super) fn emit<R: Read + Seek>(
     owner: &str,
     name: &str,
     desc: &str,
-    _id: u32,
+    id: u32,
     l: &mut Linker<R>,
     c: &mut Vec<W<'static>>,
 ) -> Result<Vec<ValType>> {
     let receiver = builtin(owner);
-    c.push(LocalGet(0));
+    if owner != CONFIG || name != "baseUriBuilder" {
+        c.push(LocalGet(0));
+    }
     match (owner, name) {
         ("jakarta/ws/rs/core/Configuration" | CONFIG, "hasProperty") => {
             let getter = if owner == CONFIG {
@@ -38,6 +40,70 @@ pub(super) fn emit<R: Read + Seek>(
         // External configuration objects are provider-specific. The default
         // implementation leaves the builder unchanged.
         (BUILDER, "from") => {}
+        (CONFIG, "baseUri" | "baseUriBuilder") => {
+            let builder = builtin("jakarta/ws/rs/core/UriBuilder");
+            let new = "()Ljakarta/ws/rs/core/UriBuilder;";
+            if name == "baseUri" {
+                c.extend([
+                    Call(virtual_call(receiver, "baseUriBuilder", new, l)?),
+                    W::I32Const(0),
+                    W::ArrayNewDefault(l.classes.load("[Ljava/lang/Object;")?),
+                    Call(virtual_call(
+                        builder,
+                        "build",
+                        "([Ljava/lang/Object;)Ljava/net/URI;",
+                        l,
+                    )?),
+                ]);
+            } else {
+                c.push(Call(crate::wasm::bytecode::instant::static_call(
+                    id,
+                    builder,
+                    "newInstance",
+                    new,
+                    l,
+                )?));
+                for (getter, setter) in [
+                    ("protocol", "scheme"),
+                    ("host", "host"),
+                    ("port", "port"),
+                    ("rootPath", "path"),
+                ] {
+                    let number = getter == "port";
+                    c.extend([
+                        LocalGet(0),
+                        Call(virtual_call(
+                            receiver,
+                            getter,
+                            if number {
+                                "()I"
+                            } else {
+                                "()Ljava/lang/String;"
+                            },
+                            l,
+                        )?),
+                    ]);
+                    if getter == "protocol" {
+                        c.push(Call(virtual_call(
+                            Builtin::String,
+                            "toLowerCase",
+                            "()Ljava/lang/String;",
+                            l,
+                        )?));
+                    }
+                    c.push(Call(virtual_call(
+                        builder,
+                        setter,
+                        if number {
+                            "(I)Ljakarta/ws/rs/core/UriBuilder;"
+                        } else {
+                            "(Ljava/lang/String;)Ljakarta/ws/rs/core/UriBuilder;"
+                        },
+                        l,
+                    )?));
+                }
+            }
+        }
         (CONFIG | BUILDER, _) => {
             let key = match name {
                 "protocol" => "jakarta.ws.rs.SeBootstrap.Protocol",

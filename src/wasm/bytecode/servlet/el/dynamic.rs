@@ -1,7 +1,7 @@
 //! Dynamic ValueExpression and MethodExpression implementations created by
 //! ExpressionFactory from EL text, plus structural equality for ElNode.
 use super::*;
-use crate::wasm::bytecode::{boxing::Primitive, concat::word, documents::throw};
+use crate::wasm::bytecode::{concat::word, documents::throw};
 
 pub(super) const NODE_LITERAL: i32 = 0;
 pub(super) const NODE_COMPOSITE: i32 = 1;
@@ -432,15 +432,7 @@ impl Action {
                 notify(class, "notifyBeforeEvaluation", l, c)?;
                 c.extend(get(class, 4, 0));
                 c.push(W::If(BlockType::Result(PAYLOAD)));
-                // Literal method expression
-                c.extend(get(class, 1, 0));
-                c.extend([
-                    W::Call(l.primitive_mirror(Primitive::Void).1),
-                    W::RefEq,
-                    W::If(BlockType::Result(PAYLOAD)),
-                    W::RefNull(NULL_REF),
-                    W::Else,
-                ]);
+                // A supplied return type always goes through ELContext, including void.
                 c.extend(get(class, 1, 0));
                 c.extend([
                     W::RefIsNull,
@@ -455,7 +447,7 @@ impl Action {
                     W::Else,
                 ]);
                 c.extend(get(class, 0, 0));
-                c.extend([W::End, W::End, W::Else]);
+                c.extend([W::End, W::Else]);
                 // Dynamic method expression
                 c.extend(get(class, 3, 0));
                 c.push(W::LocalGet(1));

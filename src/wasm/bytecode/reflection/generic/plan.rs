@@ -9,7 +9,7 @@ use std::{
 };
 
 use anyhow::Result;
-use wasm_encoder::{BlockType, Instruction as W};
+use wasm_encoder::{BlockType, Encode, Instruction as W};
 
 use crate::java::classfile::{
     ClassNesting, MANDATED, MethodRef, SYNTHETIC,
@@ -18,11 +18,11 @@ use crate::java::classfile::{
 use crate::wasm::{
     archive_runtime::{Import, method_metadata::Owner},
     bytecode::{
-        Body, Value,
+        Body, Signature, Value,
         boxing::Primitive,
         classes::OBJECT,
         concat::word,
-        exceptions::{self, Builtin, TAG},
+        exceptions::{self, Builtin, PAYLOAD, TAG},
         link::{Linker, NULL_REF},
     },
     dynamic_class::CLASS_ID_BASE,
@@ -167,16 +167,39 @@ impl Table {
         &self,
         query: Query,
         rows: impl Iterator<Item = (&'a (u32, u32), &'a Code)> + Clone,
-    ) -> Body {
+    ) -> Code {
         if !query.indexed()
-            && let Some(mut code) = dispatch::dense(rows.clone())
+            && let Some(mut code) = dispatch::shared(rows.clone())
         {
             code.extend(self.fallback.iter().cloned());
             code.push(W::End);
-            return Body::new([], code);
+            return code;
         }
         let mut code = Vec::new();
+        // Group by parameter position so identical recipes across different
+        // executables can share the same dispatch as unindexed queries.
+        let mut covered = BTreeSet::new();
+        let indexed = query.indexed();
+        #[cfg(test)]
+        let indexed = indexed && !crate::wasm::bytecode::link::size_profile::baseline();
+        if indexed {
+            let mut columns = BTreeMap::<u32, Vec<_>>::new();
+            for (&(id, index), value) in rows.clone() {
+                columns.entry(index).or_default().push(((id, 0), value));
+            }
+            for (index, column) in columns {
+                if let Some(shared) = dispatch::shared(column.iter().map(|(key, value)| (key, *value))) {
+                    covered.insert(index);
+                    code.extend([W::LocalGet(1), W::I32Const(index as i32), W::I32Eq, W::If(BlockType::Empty)]);
+                    code.extend(shared);
+                    code.push(W::End);
+                }
+            }
+        }
         for (&(id, index), value) in rows {
+            if covered.contains(&index) {
+                continue;
+            }
             code.extend([W::LocalGet(0), W::I32Const(id as i32), W::I32Eq]);
             if query.indexed() {
                 code.extend([
@@ -192,7 +215,60 @@ impl Table {
         }
         code.extend(self.fallback.iter().cloned());
         code.push(W::End);
-        Body::new([], code)
+        code
+    }
+
+    // The initial bound counts each member separately. After dispatch::shared
+    // has folded identical constructions, adjacent pages can be much smaller.
+    // Limit retries even for a column with a single repeated construction.
+    fn compact_pages(
+        &self,
+        query: Query,
+        ranges: &[(u32, u32)],
+        mut emit: impl FnMut(u32, u32, Code),
+    ) {
+        let page = |first, last| {
+            self.emit_rows(query, self.rows.range((first, 0)..=(last, u32::MAX)))
+        };
+        let mut bytes = Vec::new();
+        let mut size = |code: &Code| {
+            bytes.clear();
+            code.as_slice().encode(&mut bytes);
+            bytes.len()
+        };
+        let mut ranges = ranges
+            .iter()
+            .map(|&(first, last)| (first, last, page(first, last)))
+            .peekable();
+        while let Some((first, mut last, mut code)) = ranges.next() {
+            for _ in 1..4 {
+                if code.len() >= MAX_PAGE_OPERATORS {
+                    break;
+                }
+                #[cfg(test)]
+                if crate::wasm::bytecode::link::size_profile::baseline() {
+                    break;
+                }
+                let Some(&(_, end, ref other)) = ranges.peek() else {
+                    break;
+                };
+                if code.len() + other.len() > MAX_PAGE_OPERATORS {
+                    break;
+                }
+                let joined = page(first, end);
+                // A change in ID density can turn a jump table into a chain
+                // of comparisons. Reject larger instruction or byte counts.
+                if joined.len() > code.len() + other.len()
+                    || size(&joined) >= size(&code) + size(other)
+                {
+                    break;
+                }
+                ranges.next();
+                last = end;
+                code = joined;
+            }
+            emit(first, last, code);
+        }
     }
 }
 
@@ -553,6 +629,43 @@ impl Plan {
         Ok(())
     }
 
+    pub(in crate::wasm::bytecode) fn share_erased(
+        &mut self,
+        members: &[Member],
+        columns: &BTreeSet<super::super::metadata::Column>,
+        wrapper: Option<(u32, u32)>,
+        mut register: impl FnMut(Query, super::super::metadata::Erased) -> u32,
+    ) {
+        use super::super::metadata::{Column, Erased};
+        #[cfg(test)]
+        if crate::wasm::bytecode::link::size_profile::baseline() {
+            return;
+        }
+        for (&query, table) in &mut self.queries {
+            let Some(reader) = Erased::new(query, wrapper, &table.fallback) else {
+                continue;
+            };
+            // Do not add a column, or a loop for a handful of declarations.
+            let column = Column::for_operation(reader.operation()).unwrap();
+            if !columns.contains(&column) || table.rows.len() < 128 {
+                continue;
+            }
+            let matches = |&(id, index): &(u32, u32), value: &Code| {
+                reader.matches(&members[id as usize], index, value)
+            };
+            if table.rows.iter().filter(|(key, row)| matches(key, row)).nth(127).is_none() {
+                continue;
+            }
+            table.rows.retain(|key, row| !matches(key, row));
+            let function = register(query, reader);
+            table.fallback = vec![W::LocalGet(0)];
+            if query.indexed() {
+                table.fallback.push(W::LocalGet(1));
+            }
+            table.fallback.push(W::Call(function));
+        }
+    }
+
     pub(in crate::wasm::bytecode) fn finalize_pages(
         &mut self,
         mut register: impl FnMut(Query, u32, Body) -> u32,
@@ -562,18 +675,24 @@ impl Plan {
             if ranges.len() <= 1 {
                 continue;
             }
-            for (first, last) in ranges {
-                let body = table.emit_rows(query, table.rows.range((first, 0)..=(last, u32::MAX)));
-                table.pages.push((last, register(query, first, body)));
+            let mut pages = Vec::new();
+            table.compact_pages(query, &ranges, |first, last, code| {
+                if first != ranges[0].0 || last != ranges.last().unwrap().1 {
+                    pages.push((last, register(query, first, Body::new([], code))));
+                }
+            });
+            // A single merged page is emitted directly by the query function.
+            if !pages.is_empty() {
+                table.pages = pages;
+                table.rows.clear();
             }
-            table.rows.clear();
         }
     }
 
     pub(in crate::wasm::bytecode) fn emit(&self, query: Query) -> Body {
         let table = &self.queries[&query];
         if table.pages.is_empty() {
-            return table.emit_rows(query, table.rows.iter());
+            return Body::new([], table.emit_rows(query, table.rows.iter()));
         }
         let mut code = Vec::new();
         for &(last, page) in &table.pages {
@@ -1211,13 +1330,45 @@ impl Plan {
 
 fn reflection_type<R: Read + Seek>(kind: Generic, linker: &mut Linker<R>, code: &mut Code) {
     let class = linker.builtin_instance(Builtin::Generic(kind));
+    // Keep the operands (including nested types) at the query site. Only the
+    // allocation and registration are common across otherwise distinct rows.
+    if linker.classes.shared_builtin_state() && Owner::of(kind.name()).is_some() {
+        code.push(W::Call(linker.generic_type_factory(kind)));
+        return;
+    }
     code.push(W::StructNew(class));
     linker.register_reflection_object(class, code);
-    if linker.classes.shared_builtin_state()
-        && let Some(owner) = Owner::of(kind.name())
-    {
-        linked_methods::register(owner, linker, code);
+}
+
+pub(in crate::wasm::bytecode) fn type_factory<R: Read + Seek>(
+    kind: Generic,
+    linker: &mut Linker<R>,
+) -> (Signature, Body) {
+    let class = linker.builtin_instance(Builtin::Generic(kind));
+    let mut params = Vec::new();
+    // Annotated subtypes have the base type, annotations and owner first.
+    let inherited = match kind.parent() {
+        Builtin::Generic(parent) => parent.fields(),
+        _ => &[],
+    };
+    for &field in inherited.iter().chain(kind.fields()) {
+        params.push(match field {
+            wasm_encoder::ValType::I32 => Value::Int,
+            field if field == PAYLOAD => Value::Ref(OBJECT),
+            _ => unreachable!("unexpected generic type field"),
+        });
     }
+    let mut code: Code = (0..params.len() as u32).map(W::LocalGet).collect();
+    code.push(W::StructNew(class));
+    linker.register_reflection_object(class, &mut code);
+    let owner = Owner::of(kind.name()).expect("linked generic metadata");
+    linked_methods::register(owner, linker, &mut code);
+    code.push(W::End);
+    let signature = Signature {
+        params,
+        result: Some(Value::Ref(class)),
+    };
+    (signature, Body::new([], code))
 }
 
 fn declaring_class<R: Read + Seek>(class: u32, linker: &mut Linker<R>) -> Linked<Option<u32>> {

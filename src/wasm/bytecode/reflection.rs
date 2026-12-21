@@ -61,6 +61,11 @@ pub(super) enum Hint {
     IntZero,
     StringLiteral(u32),
     StringSet(u32),
+    // The name belongs to a Method returned by Class.get[Declared]Method.
+    // Do not propagate it as a String hint for the Method object itself.
+    MethodName(u32),
+    MethodNameSet(u32),
+    RecordAccessor,
     ClassLiteral(u32),
     ClassByName(u32),
     ClassSet(u32),
@@ -69,6 +74,9 @@ pub(super) enum Hint {
     ArchiveConstructorOwners(u32),
     LookupParameters(u32),
     ClassBound(u32),
+    // Trusted runtime path: the Class itself is an interface assignable
+    // to the bound. Never inferred from a user implementation's annotationType().
+    InterfaceBound(u32),
 }
 
 const FIELD_PRIMITIVES: [(&str, Primitive); 8] = [
@@ -511,6 +519,8 @@ pub(super) struct Member {
     param_mirrors: Vec<u32>,
     result_mirror: u32,
     pub scoped_resource: Option<super::resource::module::Access>,
+    runtime_method: bool,
+    pub special_adapter: u32,
     pub adapters: BTreeMap<Call, u32>,
 }
 
@@ -632,6 +642,8 @@ impl Member {
             param_mirrors,
             result_mirror,
             scoped_resource,
+            runtime_method: false,
+            special_adapter: 0,
             adapters: BTreeMap::new(),
         })
     }
@@ -791,12 +803,15 @@ pub(super) struct Registry {
     pub layout: Option<Layout>,
     pub invokes: BTreeSet<(u32, Call)>,
     pub unrestricted_invoke: bool,
+    pub(super) invoked_names: BTreeSet<String>,
+    pub(super) invoked_owners: BTreeSet<u32>,
     pub unrestricted_construct: bool,
     pub no_arg_construct: bool,
     pub bean_readers: bool,
     pub bean_arities: u8,
     pub custom_bean_accessors: bool,
     pub record_methods: bool,
+    pub record_accessors: bool,
     pub public_static_methods: bool,
     pub model_operations: bool,
     pub remote_interface: Option<u32>,
@@ -804,6 +819,11 @@ pub(super) struct Registry {
     pub literal_members: Option<(u32, u32)>,
     pub members: Vec<Member>,
     pub access: BTreeMap<u32, Vec<Access>>,
+    runtime_method_metadata: Option<[u32; 4]>,
+    // Preserve explicit lookup hints even after an unbounded query subsumes
+    // them in the metadata registry. These methods should be ready at startup.
+    pub(super) named_methods: BTreeSet<String>,
+    pub(super) method_owners: BTreeSet<u32>,
     caller_adapters: BTreeMap<(u32, u32), u32>,
     shared_adapters: BTreeMap<SharedAdapter, u32>,
     adapter_scan: AdapterScan,
@@ -844,6 +864,9 @@ impl SharedAdapter {
 
 #[derive(Default)]
 struct AdapterScan {
+    eager_hints: usize,
+    invoked_names: usize,
+    invoked_owners: usize,
     members: usize,
     calls: usize,
     invoke_callers: usize,
@@ -853,6 +876,7 @@ struct AdapterScan {
     bean_readers: bool,
     model_operations: bool,
     record_methods: bool,
+    record_accessors: bool,
     public_static_methods: bool,
     remote_interface: Option<u32>,
     annotation_members: Option<u32>,
@@ -875,6 +899,7 @@ struct BoundedQuery {
     kind: Kind,
     base: u32,
     inherited: bool,
+    interfaces_only: bool,
     names: Option<BTreeSet<String>>,
 }
 
@@ -937,6 +962,15 @@ impl Query {
 }
 
 impl Registry {
+    #[cfg(test)]
+    pub(super) fn open_method_query(&self) -> bool {
+        self.queries.get(&Kind::Method).is_some_and(|queries| {
+            queries.iter().any(|q| {
+                q.owners.is_none() && q.names.is_none() && q.parameters.is_none()
+            })
+        })
+    }
+
     pub(super) fn proxy_executables<R: Read + Seek>(
         &mut self,
         owner: u32,
@@ -1136,6 +1170,7 @@ impl Registry {
         kind: Kind,
         base: u32,
         inherited: bool,
+        interfaces_only: bool,
         names: Option<BTreeSet<String>>,
         parameters: Option<String>,
         literal: Option<u32>,
@@ -1147,6 +1182,7 @@ impl Registry {
                 kind,
                 base,
                 inherited,
+                interfaces_only,
                 names,
             })
             .or_default();
@@ -1169,11 +1205,22 @@ impl Registry {
             // this bound if a linked subclass can override annotationType().
             let open = match query.literal {
                 Some(literal) => literal_bound_is_open(classes, literal, query.base),
+                None if query.interfaces_only => false,
                 None => linker.annotation_bound_is_open(query.base),
             };
-            // A runtime-defined subtype can also inherit declarations from
-            // linked interfaces outside the known hierarchy. Keep the name and parameter filters.
-            if open || (query.inherited && linker.runtime_class_definition) {
+            // An unknown implementation of an interface may extend any
+            // linked class. A subinterface can inherit only from interfaces.
+            // For a class bound the superclass chain must include the bound.
+            let dynamic = query.inherited && linker.runtime_class_definition;
+            if open || (dynamic && !query.interfaces_only && classes.is_interface(query.base)) {
+                #[cfg(test)]
+                if query.kind == Kind::Method && query.names.is_none() && query.parameters.is_none() {
+                    super::link::size_profile::widened_lookup(
+                        classes.name(query.base),
+                        open,
+                        dynamic,
+                    );
+                }
                 self.query_parameters(
                     query.kind, None, query.names.clone(), query.parameters.clone(),
                 );
@@ -1181,7 +1228,22 @@ impl Registry {
             }
             let mut pending = BTreeSet::new();
             for &owner in owners {
-                if registered.contains(&owner) || !classes.is_assignable(owner, query.base) {
+                if registered.contains(&owner) {
+                    continue;
+                }
+                // A runtime definition may add an unrelated linked interface
+                // even if no statically known subtype implements it.
+                if dynamic && classes.is_interface(owner) {
+                    pending.insert(owner);
+                    continue;
+                }
+                if query.interfaces_only && !classes.is_interface(owner) {
+                    continue;
+                }
+                if !classes.is_assignable(owner, query.base) {
+                    if dynamic && classes.is_subclass(query.base, owner) {
+                        pending.insert(owner);
+                    }
                     continue;
                 }
                 if query.inherited {
@@ -1380,7 +1442,6 @@ impl Registry {
     }
 
     pub fn enable_records(&mut self, records: Records) {
-        self.query(Kind::Method, None, None);
         self.records = Some(records);
     }
 
@@ -1438,6 +1499,14 @@ impl Registry {
                 }
             }
         }
+        // Accessors added here need parameter and annotation metadata in
+        // this same pass, even if no other method lookup was requested.
+        if let Some(mut records) = self.records.take() {
+            for &owner in &owners {
+                records.scan(owner, self, linker)?;
+            }
+            self.records = Some(records);
+        }
         if let Some(parameters) = &mut self.parameters {
             parameters.scan(&self.members, linker);
         }
@@ -1447,16 +1516,6 @@ impl Registry {
         if let Some(permits) = &mut self.permits {
             for &owner in &owners {
                 permits.scan(owner, linker);
-            }
-        }
-        if let Some(records) = &mut self.records {
-            for owner in owners {
-                let ids = declared_ids(&self.by_owner, owner, Kind::Method);
-                records.scan(
-                    owner,
-                    ids.map(|id| (id, &self.members[id as usize])),
-                    linker,
-                )?;
             }
         }
         let portable_fields = linker.classes.shared_builtin_state();
@@ -1481,7 +1540,11 @@ impl Registry {
                 .map(|rows| rows.iter().filter(|r| !r.is_empty()).count());
             // Calls and their callers only grow during linking. A new one may
             // need adapters for earlier members, so revisit that prefix then.
+            let eager_hints = self.named_methods.len() + self.method_owners.len();
             let start = if self.adapter_scan.calls == calls.len()
+                && self.adapter_scan.eager_hints == eager_hints
+                && self.adapter_scan.invoked_names == self.invoked_names.len()
+                && self.adapter_scan.invoked_owners == self.invoked_owners.len()
                 && self.adapter_scan.invoke_callers == invoke_callers.len()
                 && self.adapter_scan.reader_owners == reader_owners
                 && self.adapter_scan.bean_arities == self.bean_arities
@@ -1489,6 +1552,7 @@ impl Registry {
                 && self.adapter_scan.bean_readers == self.bean_readers
                 && self.adapter_scan.public_static_methods == self.public_static_methods
                 && self.adapter_scan.record_methods == self.record_methods
+                && self.adapter_scan.record_accessors == self.record_accessors
                 && self.adapter_scan.model_operations == self.model_operations
                 && self.adapter_scan.remote_interface == self.remote_interface
                 && self.adapter_scan.annotation_members == self.annotation_members
@@ -1500,6 +1564,12 @@ impl Registry {
             } else {
                 0
             };
+            // Open Method.invoke in a WAR can enumerate the entire SDK. Keep
+            // scoped lookups and already linked adapters on the direct path.
+            let runtime_methods =
+                unrestricted && portable_fields && linker.servlet_deployment().is_some();
+            #[cfg(test)]
+            let runtime_methods = runtime_methods && !super::link::size_profile::baseline();
             let record = self.record_methods.then(|| linker.classes.load_builtin(Builtin::Record));
             for (id, member) in self.members.iter_mut().enumerate().skip(start) {
                 let shared_fields = portable_fields
@@ -1522,6 +1592,9 @@ impl Registry {
                     }
                     if call == Call::Invoke
                         && !unrestricted
+                        && !self.invoked_names.contains(&member.reference.name)
+                        && !self.invoked_owners.contains(&member.owner)
+                        && !(self.record_accessors && member.is_record_accessor(&linker.classes))
                         && !(self.public_static_methods
                             && member.kind == Kind::Method
                             && member.access & PUBLIC != 0
@@ -1585,6 +1658,32 @@ impl Registry {
                     if call.kind().is_none_or(|kind| member.kind == kind)
                         && !member.adapters.contains_key(&call)
                     {
+                        use crate::java::classfile::{FINAL, STATIC};
+                        if runtime_methods
+                            && call == Call::Invoke
+                            && member.access & PUBLIC != 0
+                            && linker.classes.builtin(member.owner).is_some()
+                            && (member.access & (STATIC | FINAL) != 0
+                                || linker.classes.access(member.owner) & FINAL != 0)
+                            && !self.named_methods.contains(&member.reference.name)
+                            && !self.method_owners.contains(&member.owner)
+                            && !builtin_method_uses_caller(
+                                &member.reference,
+                                linker.classes.target_release(),
+                            )
+                        {
+                            use crate::wasm::archive_runtime::method_metadata::{Owner, Query};
+                            self.runtime_method_metadata.get_or_insert_with(|| {
+                                [Query::Owner, Query::Name, Query::ParameterTypes, Query::ReturnType]
+                                    .map(|query| linker.local_reflection_metadata(Owner::Method, query))
+                            });
+                            member.runtime_method = true;
+                            continue;
+                        }
+                        if call == Call::Invoke {
+                            // A later linker pass can discover an explicit lookup.
+                            member.runtime_method = false;
+                        }
                         // Member-specific access checks stay in the dispatcher.
                         // Failing field operations still initialize their declaring class.
                         let shared = SharedAdapter::for_member(member, call, &linker.classes);
@@ -1601,6 +1700,9 @@ impl Registry {
                 }
             }
             self.adapter_scan = AdapterScan {
+                eager_hints,
+                invoked_names: self.invoked_names.len(),
+                invoked_owners: self.invoked_owners.len(),
                 members: self.members.len(),
                 calls: calls.len(),
                 invoke_callers: invoke_callers.len(),
@@ -1610,6 +1712,7 @@ impl Registry {
                 bean_readers: self.bean_readers,
                 model_operations: self.model_operations,
                 record_methods: self.record_methods,
+                record_accessors: self.record_accessors,
                 public_static_methods: self.public_static_methods,
                 remote_interface: self.remote_interface,
                 annotation_members: self.annotation_members,
@@ -1640,7 +1743,7 @@ impl Registry {
         mut code: Vec<W<'static>>,
         defined_helper: Option<u32>,
         clone_defined_parameters: Option<u32>,
-        class_lookup_table: Option<class_lookup::Table>,
+        class_lookup_table: Option<(class_lookup::Table, Option<class_lookup::Table>)>,
         member_metadata: Option<&metadata::Table>,
         verify_class: Option<u32>,
         missing_executable: Option<u32>,
@@ -1658,7 +1761,11 @@ impl Registry {
                     verify_class,
                     missing_executable,
                 );
-                class_lookup::SEARCH_LOCALS.to_vec()
+                let mut locals = class_lookup::SEARCH_LOCALS.to_vec();
+                if class_lookup_table.is_some_and(|(_, common)| common.is_some()) {
+                    locals.extend([PAYLOAD, PAYLOAD]);
+                }
+                locals
             }
             Operation::Enumerate { .. }
             | Operation::DeclaredPublicMethods
@@ -1685,7 +1792,7 @@ impl Registry {
                     ]);
                 }
                 class_lookup_table
-                    .expect("linked reflection enumeration table")
+                    .expect("linked reflection enumeration table").0
                     .enumerate(layout, kind, &self.resolution, &mut code);
                 class_lookup::ENUMERATION_LOCALS.to_vec()
             }
@@ -1698,6 +1805,7 @@ impl Registry {
             }
             Operation::Parameters => self.parameters.as_ref().unwrap().emit(
                 &self.members,
+                member_metadata,
                 layout,
                 defined_helper,
                 &mut code,
@@ -1829,7 +1937,7 @@ impl Registry {
         classes: &Classes<R>,
         code: &mut Vec<W<'static>>,
         defined_lookup: Option<u32>,
-        table: class_lookup::Table,
+        (table, common): (class_lookup::Table, Option<class_lookup::Table>),
         verify_class: Option<u32>,
         missing_executable: Option<u32>,
     ) {
@@ -1872,7 +1980,7 @@ impl Registry {
                 W::End,
             ]);
         }
-        table.search(layout, kind, classes, &self.resolution, code);
+        table.search(layout, kind, classes, &self.resolution, common, code);
         if kind == Kind::Field {
             exceptions::throw_new_with_message(layout.no_field, W::LocalGet(1), code);
         } else {
@@ -2298,7 +2406,7 @@ fn declared_signatures(builtin: Builtin) -> Vec<(String, String)> {
         Builtin::FilterInputStream | Builtin::DigestInputStream => {
             return methods(super::resource::filter::Method::signatures(builtin));
         }
-        Builtin::FilterOutputStream | Builtin::BufferedOutputStream => {
+        Builtin::FilterOutputStream | Builtin::BufferedOutputStream | Builtin::DigestOutputStream => {
             return methods(super::resource::output::Method::signatures(builtin));
         }
         Builtin::DataInputStream => {

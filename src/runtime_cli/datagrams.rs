@@ -122,11 +122,9 @@ fn buffers(
 impl Datagrams {
     fn wasi(&mut self) -> &mut WasiP1Ctx {
         self.wasi.get_or_insert_with(|| {
-            WasiCtx::builder()
-                .inherit_network()
-                .allow_udp(true)
-                .allow_tcp(true)
-                .build_p1()
+            let mut builder = WasiCtx::builder();
+            super::network::configure_nio(&mut builder);
+            builder.build_p1()
         })
     }
 
@@ -137,6 +135,9 @@ impl Datagrams {
     }
 
     pub(super) async fn open(&mut self, ipv6: bool) -> Result<i32> {
+        if !crate::runtime_cli::network::allowed() {
+            return Ok(abi::FAILED);
+        }
         let family = if ipv6 {
             IpAddressFamily::Ipv6
         } else {
@@ -183,6 +184,9 @@ impl Datagrams {
         address: SocketAddr,
         connect: bool,
     ) -> Result<i32> {
+        if !super::network::permits(address) {
+            return Ok(abi::FAILED);
+        }
         #[cfg(unix)]
         if let Some(socket) = self.native.socket(fd) {
             return Ok(socket.endpoint(canonical(address), connect));
@@ -474,6 +478,9 @@ impl Datagrams {
             let Some(address) = read_address(memory, target, target_length)? else {
                 return Ok(abi::FAILED);
             };
+            if !super::network::permits(address) {
+                return Ok(abi::FAILED);
+            }
             Some(canonical(address))
         };
         #[cfg(unix)]

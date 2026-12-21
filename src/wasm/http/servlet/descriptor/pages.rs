@@ -17,6 +17,7 @@ mod lambda;
 mod scripting;
 mod tag_file;
 mod tld;
+mod validation;
 mod xml;
 
 pub(super) fn translate<R: Read + Seek>(
@@ -110,6 +111,7 @@ pub(super) fn translate<R: Read + Seek>(
                 open.tag
             );
         }
+        page.validate_imports(&path)?;
         let buffer = match page.buffer {
             Some(size) => size,
             None => groups(&deployment.jsp_config, &path)
@@ -132,7 +134,9 @@ pub(super) fn translate<R: Read + Seek>(
             page.parts.insert(0, Part::Text(header));
         }
         page.catalog.validate(archive)?;
-        let script_parent = scripts.add(&name, &path, page.scripts, page.session);
+        page.scripts.resolve_setters(&mut beans, || bean_accessors(archive))
+            .with_context(|| format!("resolving JSP setters in {path}"))?;
+        let script_parent = scripts.add(&name, &path, page.scripts, &page.parts, page.session);
         let bytecode = servlet(
             &name,
             archive.target_release(),
@@ -218,6 +222,7 @@ fn buffer_size(value: &str) -> Result<i32> {
 struct Page<'a> {
     bean_types: BTreeMap<String, String>,
     scripts: scripting::Scripts,
+    validation: validation::Source,
     tag_file: Option<tag_file::Declaration>,
     tag_jar: Option<&'a super::fragments::Library>,
     libraries: BTreeMap<String, Library>,
@@ -266,6 +271,7 @@ impl<'a> Page<'a> {
             web,
             config,
             libraries: BTreeMap::new(),
+            validation: validation::Source::default(),
             catalog,
             tag_libraries,
             custom_tags: false,
@@ -468,6 +474,8 @@ impl<'a> Page<'a> {
                     )?;
                     if tag.ends_with('/') {
                         self.close_tag(&name)?;
+                    } else if kind == "body" {
+                        return self.custom_body(tail);
                     }
                     return Ok(tail);
                 }
@@ -485,6 +493,7 @@ impl<'a> Page<'a> {
                     } else {
                         ("scriptlet", body)
                     };
+                    self.validation.script(kind, path, line);
                     self.script(kind, &body.replace("%\\>", "%>"))?;
                     return Ok(tail);
                 }
@@ -529,6 +538,11 @@ impl<'a> Page<'a> {
         } else {
             bail!("missing taglib URI")
         };
+        if let Some(uri) = uri {
+            self.validation.import(uri, library);
+        } else if let Some(dir) = attrs.get("tagdir") {
+            self.validation.import(&format!("urn:jsptagdir:{dir}"), library);
+        }
         ensure!(
             self.libraries
                 .insert(prefix.into(), library)
@@ -834,18 +848,51 @@ impl<'a> Page<'a> {
             self.close_tag(&name)?;
             return Ok(rest);
         }
+        let ordered = ordered_attributes(attrs)?;
+        self.validation.attributes(ordered.values().copied(), false, path, line);
         self.open_tag(
             self.libraries[prefix],
             name.clone(),
             kind,
-            ordered_attributes(attrs)?,
+            ordered,
+            false,
             path,
             line,
         )?;
         if tag.ends_with('/') {
             self.close_tag(&name)?;
+        } else {
+            return self.custom_body(rest);
         }
         Ok(rest)
+    }
+
+    // JSP.1 TagDependentBody. Only the matching end tag delimits the
+    // text. In particular, don't parse includes, comments, EL or Java.
+    fn custom_body<'s>(&mut self, rest: &'s str) -> Result<&'s str> {
+        let Some(explicit) = conditional::Open::raw_body(&self.open) else {
+            return Ok(rest);
+        };
+        if !explicit {
+            let start = rest.trim_start_matches([' ', '\t', '\r', '\n']);
+            if ["<jsp:attribute", "<jsp:body"].iter().any(|prefix| {
+                start.strip_prefix(*prefix).is_some_and(|tail| {
+                    tail.starts_with(['>', '/']) || tail.starts_with(char::is_whitespace)
+                })
+            }) {
+                return Ok(start);
+            }
+        }
+        let tag = &self.open.last().unwrap().tag;
+        for (offset, tail) in rest.match_indices("</") {
+            if let Some(end) = rest[offset + tail.len()..].strip_prefix(tag.as_str())
+                && end.trim_start_matches([' ', '\t', '\r', '\n']).starts_with('>')
+            {
+                self.literal(&rest[..offset]);
+                return Ok(&rest[offset..]);
+            }
+        }
+        bail!("unclosed tagdependent body {tag}")
     }
 
     fn nullable_attribute(&self, text: &str) -> Result<Option<Value>> {

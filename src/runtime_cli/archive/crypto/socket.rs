@@ -22,7 +22,7 @@ use javawc::wasm::archive_runtime::{self as abi, Import, crypto as jca, socket a
 use openssl::ssl::{Error, ErrorCode};
 use tokio::{
     io::{self as tio, AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt},
-    net::{TcpListener, TcpStream, lookup_host},
+    net::{TcpListener, TcpStream},
     sync::{Mutex, Notify, OwnedRwLockReadGuard, OwnedRwLockWriteGuard, watch},
     time,
 };
@@ -357,6 +357,9 @@ impl Socket {
     }
 
     async fn connect(&self, host: &str, port: u16, timeout: i32) -> SocketResult<()> {
+        if !crate::runtime_cli::network::allowed() {
+            return Err(op::CONNECT);
+        }
         self.common
             .waiting(timeout, async {
                 let mut phase = self.phase.lock().await;
@@ -366,7 +369,7 @@ impl Socket {
                 if let Some(proxy) = self.proxy.get() {
                     return proxy.connect(self, &mut phase, host, port, None).await;
                 }
-                let addresses = lookup_host((tls::host_name(host), port))
+                let addresses = crate::runtime_cli::network::endpoints((tls::host_name(host), port))
                     .await
                     .map_err(|_| op::BAD_HOST)?;
                 self.connect_candidates(&mut phase, addresses, None, host, None)
@@ -395,6 +398,10 @@ impl Socket {
     ) -> SocketResult<TcpStream> {
         let mut failure = op::BAD_HOST;
         for address in addresses {
+            if !crate::runtime_cli::network::permits(address) {
+                failure = op::CONNECT;
+                continue;
+            }
             let socket = if let Some(bound) = self.bound.get() {
                 if bound.is_ipv4() != address.is_ipv4() {
                     failure = op::CONNECT;
@@ -415,6 +422,9 @@ impl Socket {
                     .open(address, false)
                     .map_err(io_status)?;
                 if let Some(local) = local {
+                    if !crate::runtime_cli::network::permits(local) {
+                        return Err(op::BIND);
+                    }
                     socket.bind(local).map_err(|_| op::BIND)?;
                 }
                 socket
@@ -1014,6 +1024,9 @@ struct Listener {
 
 impl Listener {
     async fn bind(&self, host: Option<&str>, port: u16, backlog: i32) -> SocketResult<()> {
+        if !crate::runtime_cli::network::allowed() {
+            return Err(op::BIND);
+        }
         self.common
             .waiting(0, async {
                 let mut listener = self.listener.lock().await;
@@ -1021,7 +1034,7 @@ impl Listener {
                     return Err(op::BIND);
                 }
                 let addresses = if let Some(host) = host {
-                    lookup_host((tls::host_name(host), port))
+                    crate::runtime_cli::network::endpoints((tls::host_name(host), port))
                         .await
                         .map_err(|_| op::BAD_HOST)?
                         .collect()
@@ -1030,6 +1043,9 @@ impl Listener {
                 };
                 let mut failure = op::BIND;
                 for address in addresses {
+                    if !crate::runtime_cli::network::permits(address) {
+                        continue;
+                    }
                     let bound = self
                         .common
                         .tcp_options
@@ -1064,7 +1080,12 @@ impl Listener {
         self.common
             .waiting(self.common.timeout(), async {
                 let listener = self.listener.lock().await.clone().ok_or(op::UNCONNECTED)?;
-                let (tcp, peer) = listener.accept().await.map_err(io_status)?;
+                let (tcp, peer) = loop {
+                    let (tcp, peer) = listener.accept().await.map_err(io_status)?;
+                    if crate::runtime_cli::network::permits(peer) {
+                        break (tcp, peer);
+                    }
+                };
                 let configuration = self
                     .common
                     .configuration

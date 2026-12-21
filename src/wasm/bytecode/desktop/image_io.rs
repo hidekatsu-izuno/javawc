@@ -579,6 +579,18 @@ fn read<R: Read + Seek>(
         ]);
     }
     check_profile(KIND, linker, code);
+    // ImageIO.read wraps the reader's ICC component mismatch in IIOException
+    // on recent JDKs. Older releases propagate IllegalArgumentException.
+    if linker.classes.target_release() < 17 {
+        code.extend([
+            W::LocalGet(KIND),
+            W::I32Const(-2),
+            W::I32Eq,
+            W::If(BlockType::Empty),
+        ]);
+        throw(Builtin::IllegalArgumentException, linker, code);
+        code.push(W::End);
+    }
     code.extend([
         W::LocalGet(KIND),
         W::I32Const(0),

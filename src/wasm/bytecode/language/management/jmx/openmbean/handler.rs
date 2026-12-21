@@ -146,12 +146,8 @@ pub(super) fn invoke<R: Read + Seek>(
         LocalGet(2),
         LocalGet(0),
         LocalGet(3),
-        Call(virtual_call(
-            method,
-            "invoke",
-            "(Ljava/lang/Object;[Ljava/lang/Object;)Ljava/lang/Object;",
-            l,
-        )?),
+        // Still inside the getDeclaringClass() == Object.class branch.
+        Call(l.invoke_declared_by(id, obj)?),
         Return,
         End,
     ]);

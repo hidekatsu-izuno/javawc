@@ -4,6 +4,10 @@ mod access;
 mod attributes;
 mod basic;
 mod channel;
+mod configuration;
+pub(super) use configuration::Configuration;
+#[cfg(any(unix, windows))]
+pub(super) use configuration::configuration_base;
 mod delete_on_exit;
 mod directory;
 mod file_permission;
@@ -14,8 +18,8 @@ mod matcher;
 mod move_file;
 mod output;
 mod path;
-mod principal;
 mod preferences;
+mod principal;
 pub(super) use preferences::Store as PreferencesStore;
 mod real_path;
 mod store;
@@ -28,8 +32,8 @@ mod zip_output;
 pub(super) use channel::locking::Shared as ChannelLocks;
 pub(in crate::runtime_cli) use channel::{BufferBacking, BufferEndpoint, buffer_offset};
 pub(super) use delete_on_exit::PendingDeletions;
-pub(super) use zip_file::JarUrlCache;
 pub(in crate::runtime_cli) use temporary::TemporaryDirectory;
+pub(super) use zip_file::JarUrlCache;
 
 use std::{borrow::Cow, time::Duration};
 
@@ -62,6 +66,39 @@ pub(super) fn link<T: 'static>(
     runtime: fn(&mut T) -> &mut Runtime,
     wasi: super::WasiAccess<T>,
 ) -> Result<()> {
+    linker.func_wrap(
+        abi::MODULE,
+        Import::ElConfiguration.name(),
+        move |mut caller: Caller<'_, T>, home: Option<GuestArray>, release: i32|
+              -> Result<(i32, Option<GuestArray>)> {
+            let Some(home) = home else {
+                return Ok((0, None));
+            };
+            let path = units(&mut caller, &home)?;
+            match el_configuration(runtime(caller.data_mut()), path, release) {
+                Ok(Some(value)) => Ok((0, Some(char_array_from_slice(&mut caller, &home, &value)?))),
+                Ok(None) => Ok((0, None)),
+                Err(status) => Ok((status, None)),
+            }
+        },
+    )?;
+    linker.func_wrap(
+        abi::MODULE,
+        Import::LoggingConfiguration.name(),
+        move |mut caller: Caller<'_, T>,
+              explicit: Option<GuestArray>,
+              _home: Option<GuestArray>,
+              release: i32,
+              template: GuestArray|
+              -> Result<Option<GuestArray>> {
+            let path = explicit.map(|a| units(&mut caller, &a)).transpose()?;
+            let Ok(bytes) = logging_configuration(runtime(caller.data_mut()), path, release)
+            else {
+                return Ok(None);
+            };
+            crate::runtime_cli::http_io::bytes_array(&mut caller, &template, &bytes).map(Some)
+        },
+    )?;
     preferences::link(linker, runtime)?;
     watch::link(linker, runtime)?;
     path::link(linker, runtime)?;
@@ -251,6 +288,18 @@ fn cwd(runtime: &Runtime) -> &str {
         .map_or(ROOT, String::as_str)
 }
 
+pub(super) fn settings_path(runtime: &Runtime, name: &str) -> Vec<u16> {
+    let units: Vec<_> = name.encode_utf16().collect();
+    path::collapse_dots(&absolute(&units, cwd(runtime)))
+}
+
+// Canonical paths identify include cycles only. The original guest path
+// always determines which mount grants access to the file.
+pub(super) fn settings_identity(runtime: &Runtime, path: &[u16]) -> String {
+    let path = String::from_utf16_lossy(path);
+    real_path::canonical(runtime, &path).unwrap_or(path)
+}
+
 pub(super) fn normalize(path: &[u16]) -> Vec<u16> {
     let mut normalized = Vec::with_capacity(path.len());
     for &unit in path {
@@ -396,6 +445,115 @@ pub(super) fn download_directory_error(runtime: &Runtime, path: &[u16]) -> Optio
 pub(super) fn guest_exists(runtime: &Runtime, path: &[u16], release: i32) -> bool {
     Location::resolve(runtime, path, release)
         .is_some_and(|location| location.attribute(attribute::EXISTS) != 0)
+}
+
+// Feed Properties.load entries in file order. The caller decides whether
+// entries preceding a malformed escape are usable.
+pub(super) fn read_properties(
+    runtime: &Runtime,
+    source: Configuration<'_>,
+    release: i32,
+    mut accept: impl FnMut(javawc::java::properties::Entry),
+) -> std::result::Result<bool, ErrorCode> {
+    let mut lines = javawc::java::properties::Lines::new(release >= 11);
+    let mut malformed = false;
+    let mut parse = |chunk: Vec<u8>, eof| {
+        if !malformed {
+            let chars: Vec<u16> = chunk.into_iter().map(u16::from).collect();
+            let (entries, invalid) = lines.feed(&chars, eof);
+            malformed = invalid;
+            entries.into_iter().for_each(&mut accept);
+        }
+    };
+    source.chunks(runtime, release, |chunk| parse(chunk, false))?;
+    parse(Vec::new(), true);
+    Ok(malformed)
+}
+
+// EL uses lib even on modular JDKs. Keep the Properties parser and the
+// entire file on the runtime side, returning only the selected class name.
+fn el_configuration(
+    runtime: &Runtime,
+    mut home: Vec<u16>,
+    release: i32,
+) -> std::result::Result<Option<Vec<u16>>, i32> {
+    if home.is_empty() {
+        return Ok(None);
+    }
+    home.extend("/lib/el.properties".encode_utf16());
+    let mut value = None;
+    match read_properties(runtime, Configuration::Guest(&home), release, |(key, entry)| {
+        if key.iter().copied().eq("jakarta.el.ExpressionFactory".encode_utf16()) {
+            value = Some(entry);
+        }
+    }) {
+        Err(ErrorCode::NoEntry | ErrorCode::Access | ErrorCode::NotPermitted
+            | ErrorCode::NotDirectory | ErrorCode::IsDirectory) => return Ok(None),
+        Err(_) => return Err(abi::el_configuration::IO),
+        Ok(true) => return Err(abi::el_configuration::MALFORMED),
+        Ok(false) => {}
+    }
+    Ok(value)
+}
+
+// Only absence of the optional guest override selects the runtime defaults.
+// In particular an empty file counts as a complete configuration.
+fn logging_configuration(
+    runtime: &Runtime,
+    explicit: Option<Vec<u16>>,
+    release: i32,
+) -> std::result::Result<Vec<u8>, ErrorCode> {
+    if let Some(path) = explicit {
+        return read_bytes(runtime, &path, release);
+    }
+    let mut bytes = Vec::new();
+    match Configuration::Logging.chunks(runtime, release, |chunk| bytes.extend(chunk)) {
+        Ok(()) => return Ok(bytes),
+        Err(ErrorCode::NoEntry) => {}
+        Err(error) => return Err(error),
+    }
+    let mut data = include_bytes!("../../runtime_data/logging.properties").to_vec();
+    if release >= 9 {
+        data.extend_from_slice(b"java.util.logging.FileHandler.maxLocks=100\n");
+    }
+    if release <= 11 {
+        data.extend_from_slice(b"com.xyz.foo.level=SEVERE\n");
+    }
+    Ok(data)
+}
+
+/// An explicit guest mount shadows the host even if the file is absent
+/// or inaccessible. Only the OS configuration has a host fallback. All
+/// paths named by it (including keytabs) remain guest paths.
+pub(super) fn default_krb5_config(
+    runtime: &Runtime,
+    home: Option<&str>,
+    release: i32,
+) -> Option<Vec<u8>> {
+    if let Some(home) = home {
+        let dir = if release == 8 {
+            "lib/security"
+        } else {
+            "conf/security"
+        };
+        let path: Vec<_> = format!("{home}/{dir}/krb5.conf").encode_utf16().collect();
+        if let Some(location) = Location::resolve(runtime, &path, release) {
+            match read_location(location) {
+                Err(ErrorCode::NoEntry) => {}
+                result => return result.ok(),
+            }
+        }
+    }
+    const PATH: &str = "/etc/krb5.conf";
+    if let Some(location) = Location::absolute(runtime, PATH) {
+        return read_location(location).ok();
+    }
+    #[cfg(unix)]
+    {
+        std::fs::read(PATH).ok()
+    }
+    #[cfg(not(unix))]
+    None
 }
 
 pub(super) fn read_bytes(

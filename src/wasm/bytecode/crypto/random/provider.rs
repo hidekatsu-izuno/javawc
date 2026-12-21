@@ -46,7 +46,7 @@ pub(super) fn factory<R: Read + Seek>(
     ]);
     platform_instance(Some(1), class, linker, code)?;
     code.extend([W::Return, W::End]);
-    service_instance(class, linker, code)?;
+    service_instance(class, None, linker, code)?;
     Ok(vec![PAYLOAD, PAYLOAD])
 }
 
@@ -186,6 +186,7 @@ fn platform_instance<R: Read + Seek>(
 
 fn service_instance<R: Read + Seek>(
     class: u32,
+    parameters: Option<u32>,
     linker: &mut Linker<R>,
     code: &mut Vec<W<'static>>,
 ) -> Result<()> {
@@ -211,7 +212,7 @@ fn service_instance<R: Read + Seek>(
     code.extend([
         W::End,
         W::LocalGet(service),
-        W::RefNull(NULL_REF),
+        parameters.map_or(W::RefNull(NULL_REF), W::LocalGet),
         W::Call(instantiate),
         W::LocalSet(implementation),
     ]);
@@ -328,4 +329,30 @@ pub(super) fn reference(owner: Builtin, name: &str, descriptor: &str) -> MethodR
         name: name.into(),
         descriptor: descriptor.into(),
     }
+}
+
+// Preserve the existing provider lookup layout (algorithm, provider, service,
+// SPI) while forwarding the caller's request object to Service.newInstance.
+pub(super) fn parameterized<R: Read + Seek>(
+    selection: Selection,
+    linker: &mut Linker<R>,
+    code: &mut Vec<W<'static>>,
+) -> Result<Vec<ValType>> {
+    let class = linker.builtin_instance(SECURE);
+    check_algorithm(true, linker, code);
+    require_parameters(1, linker, code);
+    code.extend([W::LocalGet(1), W::LocalSet(4)]);
+    let preferred = matches!(selection, Selection::Preferred);
+    if preferred {
+        code.extend([
+            W::Call(concat::word("SUN", linker)),
+            W::Call(provider_lookup(class, linker)?),
+            W::LocalSet(1),
+        ]);
+    } else {
+        code.extend([W::LocalGet(2), W::LocalSet(1)]);
+        lookup_provider(selection, class, linker, code)?;
+    }
+    service_instance(class, Some(4), linker, code)?;
+    Ok(vec![PAYLOAD; if preferred { 3 } else { 2 }])
 }

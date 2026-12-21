@@ -3,22 +3,26 @@ use std::{
     io::{Read, Seek},
 };
 
-use wasm_encoder::{CodeSection, FunctionSection, TypeSection, ValType};
+use wasm_encoder::{CodeSection, FunctionSection, ValType};
 
 use super::super::{
     body::{Effect, Emission, FunctionTarget},
+    function_types::FunctionTypes,
     identity,
 };
 use super::{
     Body, Call, DefinedDispatch, Definition, DispatchTarget, Linker, Signature, Task, Value,
 };
 
+mod literals;
+pub(super) use literals::{LiteralPool, LiteralSlots};
+
 const ARMS_PER_FUNCTION: u8 = 64;
 
 #[derive(Clone, Copy, Eq, Hash, PartialEq)]
 enum Kind {
     Reflection(Call),
-    StringLiteral,
+    StringLiteral(Option<u32>),
 }
 
 #[derive(Default)]
@@ -26,6 +30,7 @@ struct Batch {
     arms: u8,
     signature: Option<Signature>,
     bodies: Vec<Body>,
+    literals: Option<LiteralPool>,
 }
 
 #[derive(Eq, Hash, PartialEq)]
@@ -173,7 +178,9 @@ impl Batches {
                     };
                     Some((Kind::Reflection(call), adapter.body.locals()))
                 }
-                Definition::StringLiteral { .. } => Some((Kind::StringLiteral, &[][..])),
+                Definition::StringLiteral { slot, global, .. } => {
+                    Some((Kind::StringLiteral(slot.map(|_| *global)), &[][..]))
+                }
                 _ => None,
             };
             if let Some(key) = key {
@@ -182,7 +189,7 @@ impl Batches {
                     .copied()
                     .filter(|&index| {
                         batches[index].arms < ARMS_PER_FUNCTION
-                            && !(matches!(key.0, Kind::StringLiteral)
+                            && !(matches!(key.0, Kind::StringLiteral(_))
                                 && crate::wasm::split::enabled())
                     })
                     .unwrap_or_else(|| {
@@ -235,21 +242,6 @@ impl Batches {
         self.first + self.batches.len() as u32
     }
 
-    pub fn function_types(&self, type_base: u32, targets: &[FunctionTarget]) -> Vec<u32> {
-        let mut types = vec![0; self.first as usize];
-        // The binary lists imports first, while type declarations are emitted
-        // in definition order. Grouped functions follow all direct definitions.
-        let direct = targets
-            .iter()
-            .zip(&self.emitted)
-            .filter_map(|(target, &emitted)| (emitted && target.arm.is_none()).then_some(target));
-        for (index, target) in direct.enumerate() {
-            types[target.index as usize] = type_base + index as u32;
-        }
-        types.extend((self.first..self.function_count()).map(|index| type_base + index));
-        types
-    }
-
     pub fn push(&mut self, target: FunctionTarget, signature: Signature, body: Body) {
         let batch = &mut self.batches[(target.index - self.first) as usize];
         debug_assert_eq!(target.arm.map(usize::from), Some(batch.bodies.len()));
@@ -257,24 +249,41 @@ impl Batches {
         batch.bodies.push(body);
     }
 
+    pub(super) fn push_literal(
+        &mut self,
+        target: FunctionTarget,
+        data: super::TextData,
+        new_pool: impl FnOnce() -> LiteralPool,
+    ) {
+        let batch = &mut self.batches[(target.index - self.first) as usize];
+        let pool = batch.literals.get_or_insert_with(new_pool);
+        debug_assert_eq!(target.arm.map(usize::from), Some(pool.entries.len()));
+        pool.entries.push(data);
+    }
+
     pub fn emit(
         self,
-        type_base: u32,
         emission: Emission<'_>,
         identity: &mut identity::Layout,
-        types: &mut TypeSection,
+        types: &mut FunctionTypes,
         functions: &mut FunctionSection,
         code: &mut CodeSection,
     ) {
-        for (index, batch) in self.batches.into_iter().enumerate() {
+        for batch in self.batches {
+            if let Some(pool) = batch.literals {
+                debug_assert_eq!(pool.entries.len(), usize::from(batch.arms));
+                functions.function(types.signature(&Signature {
+                    params: vec![Value::Int],
+                    result: Some(Value::Ref(pool.string)),
+                }));
+                code.function(&pool.body().emit(emission, identity).0);
+                continue;
+            }
             debug_assert_eq!(batch.bodies.len(), usize::from(batch.arms));
             let signature = batch.signature.expect("nonempty function batch");
             let selector = (signature.params.len() - 1) as u32;
             let result = signature.result.map(Value::wasm);
-            types
-                .ty()
-                .function(signature.params.into_iter().map(Value::wasm), result);
-            functions.function(type_base + self.first + index as u32);
+            functions.function(types.signature(&signature));
             code.function(&Body::emit_batch(
                 batch.bodies,
                 selector,

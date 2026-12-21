@@ -2,10 +2,7 @@
 
 use javawc::wasm::nio_file_abi as abi;
 use wasmtime::component::Resource;
-use wasmtime_wasi::{
-    filesystem::{Descriptor, Dir, WasiFilesystemView},
-    p2::bindings::filesystem::preopens,
-};
+use wasmtime_wasi::filesystem::{Descriptor, Dir};
 
 use crate::runtime_cli::http_host::HostState;
 
@@ -27,15 +24,7 @@ pub(super) async fn component(
         Err(errno) => return Ok(Err(errno)),
     };
     let base = if is_mount_path(dirfd, &path) {
-        let mut filesystem = state.filesystem();
-        let resources = preopens::Host::get_directories(&mut filesystem)?;
-        let mut mounts = Vec::with_capacity(resources.len());
-        for (handle, name) in resources {
-            if let Descriptor::Dir(dir) = filesystem.table.delete(handle)? {
-                mounts.push((name, dir));
-            }
-        }
-        resolve_mount(&mounts, &path)
+        resolve_mount(state.mounts()?, &path)
     } else {
         let descriptor = directory
             .as_ref()

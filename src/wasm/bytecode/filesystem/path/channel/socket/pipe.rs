@@ -756,9 +756,9 @@ pub(super) fn ready_ops<R: Read + Seek>(
         W::LocalGet(channel_local),
         W::RefTestNonNull(cast_heap(datagram)),
         W::If(BlockType::Result(ValType::I32)),
-        W::LocalGet(interest_local),
-        W::I32Const(4),
-        W::I32And,
+    ]);
+    super::datagram::ready_ops(datagram, channel_local, interest_local, linker, code);
+    code.extend([
         W::Else,
         W::I32Const(0),
         W::End,

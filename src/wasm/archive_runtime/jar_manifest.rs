@@ -3,6 +3,18 @@
 use super::charset_decoder::decode_utf8_with_replacement as utf8;
 use crate::java::manifest::physical_lines;
 
+/// JarFile only searches overlays when the effective feature exceeds 8,
+/// but the search itself includes versions/8. Names are looked up using
+/// canonical decimal spelling, so e.g. "08" cannot supply that overlay.
+pub const BASE_FEATURE: i32 = 8;
+
+pub fn overlay_feature(number: &str) -> Option<i32> {
+    if !matches!(number.as_bytes().first(), Some(b'1'..=b'9')) {
+        return None;
+    }
+    number.parse::<i32>().ok().filter(|&n| n >= BASE_FEATURE)
+}
+
 /// The last JarFileLookup argument normally carries the JDK release.
 /// A nested Spring Boot JarFile uses its own rules on every JDK.
 pub const BOOT_NESTED_LOOKUP: i32 = 0;

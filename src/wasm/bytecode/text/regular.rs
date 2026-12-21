@@ -199,7 +199,7 @@ impl Method {
             Self::Split(limited, delimiters) => {
                 return split(class, limited, delimiters, linker, code);
             }
-            Self::Quote(mode) => quote(mode, linker, code)?,
+            Self::Quote(mode) => return quote(mode, linker, code),
             Self::Pattern => read(class, 0, PATTERN, code),
             Self::MatcherText => matcher_text(class, linker, code)?,
             Self::Step(operation) => return step(class, operation, linker, code),
@@ -396,7 +396,16 @@ fn split<R: Read + Seek>(
         W::I32Const(i32::from(delimiters)),
         W::I32Const(0),
         W::ArrayNewDefault(array),
+        // Pass the actual String for unsplit results. Other CharSequences
+        // still use a fresh template and the snapshot produced by sequence.
+        W::LocalGet(1),
+        W::RefTestNonNull(HeapType::Concrete(string)),
+        W::If(BlockType::Result(PAYLOAD)),
+        W::LocalGet(1),
+        W::Else,
         W::StructNewDefault(string),
+        W::End,
+        cast(string),
         W::Call(linker.import(Import::RegexSplit)),
         cast(array),
     ]);
@@ -407,7 +416,7 @@ fn quote<R: Read + Seek>(
     mode: i32,
     linker: &mut Linker<R>,
     code: &mut Vec<W<'static>>,
-) -> Result<()> {
+) -> Result<Vec<ValType>> {
     let string = linker.runtime_string();
     let chars = linker.classes.load("[C")?;
     nonnull(0, linker, code);
@@ -415,10 +424,27 @@ fn quote<R: Read + Seek>(
     code.extend([
         W::I32Const(mode),
         W::Call(linker.import(Import::RegexQuote)),
-        cast(chars),
-        W::StructNew(string),
     ]);
-    Ok(())
+    if mode == abi::QUOTE_REPLACEMENT {
+        // The runtime returns the original char array when nothing was escaped.
+        // Preserve the input String identity in that case, as OpenJDK does.
+        code.push(W::LocalTee(1));
+        code.extend(standard::text(0, string, chars));
+        code.extend([
+            W::RefEq,
+            W::If(BlockType::Empty),
+            W::LocalGet(0),
+            W::Return,
+            W::End,
+            W::LocalGet(1),
+        ]);
+    }
+    code.extend([cast(chars), W::StructNew(string)]);
+    Ok(if mode == abi::QUOTE_REPLACEMENT {
+        vec![PAYLOAD]
+    } else {
+        vec![]
+    })
 }
 
 fn step<R: Read + Seek>(

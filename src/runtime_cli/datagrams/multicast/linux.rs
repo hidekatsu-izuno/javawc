@@ -32,6 +32,9 @@ pub(super) fn capability(kind: i32) -> bool {
 
 impl Datagrams {
     pub(super) fn open_host_udp(&mut self, ipv6: bool, reuse: bool) -> i32 {
+        if !crate::runtime_cli::network::allowed() {
+            return abi::FAILED;
+        }
         let create = || {
             let domain = if ipv6 { Domain::IPV6 } else { Domain::IPV4 };
             let socket = Socket::new(domain, Type::DGRAM, Some(Protocol::UDP))?;

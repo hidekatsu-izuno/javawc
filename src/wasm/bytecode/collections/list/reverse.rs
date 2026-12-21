@@ -45,7 +45,7 @@ pub(in crate::wasm::bytecode) enum Method {
 impl Method {
     runtime_methods! {
         [pub(super) fn] class, name, descriptor => Self;
-        (List | ImmutableList | List12 | ListN, "reversed", REVERSED) => Self::Create(class == List),
+        (List | CopyOnWriteArrayList | ImmutableList | List12 | ListN, "reversed", REVERSED) => Self::Create(matches!(class, List | CopyOnWriteArrayList)),
         (List, "reversed", SEQUENCED) => Self::Bridge,
         (ReversedList, "reversed", REVERSED) => Self::Base,
         (ReversedList, "size", "()I") => Self::Delegate("size", "()I", false),

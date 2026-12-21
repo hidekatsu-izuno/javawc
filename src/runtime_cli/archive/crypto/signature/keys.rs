@@ -15,6 +15,7 @@ use openssl_sys as ffi;
 use super::*;
 mod components;
 mod dh;
+mod dsa;
 mod specs;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -199,8 +200,54 @@ pub(in crate::runtime_cli::archive::crypto) fn key_name(id: Id) -> &'static str 
 
 pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
     dh::link(linker)?;
+    dsa::link(linker)?;
     specs::link(linker)?;
     components::link(linker)?;
+    linker.func_wrap(
+        abi::MODULE,
+        Import::AgreementAccepts.name(),
+        |caller: Caller<'_, T>, private: Handle, kind: i32| {
+            let id = object::<PKey<Private>, _>(&caller, &private)?.id();
+            Ok(i32::from(match kind {
+                0 => id == Id::DH,
+                1 => id == Id::EC,
+                2 => matches!(id, Id::X25519 | Id::X448),
+                3 => id == Id::X25519,
+                4 => id == Id::X448,
+                _ => false,
+            }))
+        },
+    )?;
+    linker.func_wrap(
+        abi::MODULE,
+        Import::AgreementDerive.name(),
+        |mut caller: Caller<'_, T>, private: Handle, public: Handle, template: GuestArray| {
+            let key = object::<PKey<Private>, _>(&caller, &private)?;
+            let peer = object::<PKey<Public>, _>(&caller, &public)?;
+            if key.id() != peer.id() || !matches!(key.id(), Id::DH | Id::EC | Id::X25519 | Id::X448) {
+                return Ok(None);
+            }
+            let result = (|| {
+                let mut deriver = openssl::derive::Deriver::new(key)?;
+                deriver.set_peer(peer)?;
+                let width = deriver.len()?;
+                let mut bytes = zeroize::Zeroizing::new(vec![0u8; width]);
+                let used = deriver.derive(&mut bytes)?;
+                // JCE DH secrets occupy the modulus width, including leading zeroes.
+                if key.id() == Id::DH && used < width {
+                    bytes.copy_within(..used, width - used);
+                    bytes[..width - used].fill(0);
+                } else {
+                    bytes.truncate(used);
+                }
+                Ok::<_, ErrorStack>(bytes)
+            })();
+            match result {
+                Ok(bytes) if !bytes.is_empty() => bytes_array(&mut caller, &template, &bytes).map(Some),
+                _ => Ok(None),
+            }
+        },
+    )?;
     linker.func_wrap(
         abi::MODULE,
         Import::AsymmetricOpen.name(),
@@ -325,4 +372,21 @@ pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
         },
     )?;
     Ok(())
+}
+
+fn parameter_hex(n: &BigNum) -> String {
+    use std::fmt::Write;
+    let mut text = String::from(if n.is_negative() { "   -" } else { "    " });
+    if n.num_bits() == 0 {
+        text.push_str("00");
+    }
+    for (i, b) in n.to_vec().into_iter().enumerate() {
+        if i > 0 && i % 32 == 0 {
+            text.push_str("\n    ");
+        } else if i > 0 && i % 4 == 0 {
+            text.push(' ');
+        }
+        write!(text, "{b:02x}").unwrap();
+    }
+    text
 }

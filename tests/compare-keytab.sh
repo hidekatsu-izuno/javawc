@@ -22,13 +22,13 @@ for java in "$@"; do
             reference=$(dirname "$(command -v javac)")/java
         fi
         (cd "$ref"; "$reference" -jar "$work/app.jar" "$mode") >"$work/expected"
-        "$cli" run --dir "$guest::." "$work/app.wasm" -- "$mode" >"$work/actual"
+        "$cli" run --allow-dir "$guest::." "$work/app.wasm" -- "$mode" >"$work/actual"
         diff -u "$work/expected" "$work/actual"
         echo "PASS $probe (Java $version, $mode)"
     done
     # javawc discards the old snapshot on corruption, even after a valid read.
     mkdir "$work/update-$version"
-    "$cli" run --dir "$work/update-$version::." "$work/app.wasm" -- replace >"$work/actual"
+    "$cli" run --allow-dir "$work/update-$version::." "$work/app.wasm" -- replace >"$work/actual"
     grep -Fxq fresh "$work/actual"
     echo "PASS $probe (Java $version, replace)"
 done

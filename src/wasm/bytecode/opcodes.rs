@@ -42,6 +42,7 @@ pub(super) enum Class {
     StackMapsOption,
     TargetType,
     TypePathKind,
+    SimpleVerification,
 }
 impl Class {
     pub(super) const ALL: &[Self] = &[
@@ -60,6 +61,7 @@ impl Class {
         StackMapsOption,
         TargetType,
         TypePathKind,
+        SimpleVerification,
     ];
     pub(super) fn name(self) -> &'static str {
         match self {
@@ -77,6 +79,7 @@ impl Class {
             ShortJumpsOption => "java/lang/classfile/ClassFile$ShortJumpsOption",
             StackMapsOption => "java/lang/classfile/ClassFile$StackMapsOption",
             TargetType => "java/lang/classfile/TypeAnnotation$TargetType",
+            SimpleVerification => "java/lang/classfile/attribute/StackMapFrameInfo$SimpleVerificationTypeInfo",
             TypePathKind => "java/lang/classfile/TypeAnnotation$TypePathComponent$Kind",
         }
     }
@@ -101,6 +104,7 @@ impl Class {
     }
     pub(super) fn interfaces(self) -> Vec<Builtin> {
         match self {
+            SimpleVerification => vec![Builtin::ClassFileApi(class_file::Class::VerificationInfo)],
             AttributesProcessingOption
             | ConstantPoolSharingOption
             | DeadCodeOption
@@ -131,6 +135,7 @@ pub(super) fn constants(class: Class) -> &'static [&'static str] {
         StackMapsOption => options::STACK_MAPS,
         TargetType => options::TARGET_TYPES,
         TypePathKind => options::TYPE_PATH_KINDS,
+        SimpleVerification => &["TOP", "INTEGER", "FLOAT", "DOUBLE", "LONG", "NULL", "UNINITIALIZED_THIS"],
     }
 }
 pub(super) fn group(index: usize) -> &'static str {
@@ -188,7 +193,7 @@ impl Method {
                 lookup(class, options::TARGET_SIZES, l, c)?;
                 c.push(W::I32Extend16S)
             }
-            (TypePathKind, "tag") => field(class, 1, 0, c),
+            (TypePathKind | SimpleVerification, "tag") => field(class, 1, 0, c),
             (Opcode, "isWide") => {
                 field(class, 1, 0, c);
                 c.extend([

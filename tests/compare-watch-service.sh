@@ -11,15 +11,15 @@ javac --release 8 -Xlint:-options -d "$work/classes" tests/fixtures/{WatchServic
 jar cfe "$work/app.jar" WatchServiceProbe -C "$work/classes" .
 mkdir "$work/ref" "$work/out"
 (cd "$work/ref" && timeout 30 "$java" -jar ../app.jar) >"$work/reference"
-timeout 30 "$cli" run --java-version "$version" --dir "$work/out::." "$work/app.jar" >"$work/actual"
+timeout 30 "$cli" run --java-version "$version" --allow-dir "$work/out::." "$work/app.jar" >"$work/actual"
 diff -u "$work/reference" "$work/actual"
 mkdir "$work/private"
 ln -s ../private "$work/out/outside"
-timeout 30 "$cli" run --java-version "$version" --dir "$work/out::." "$work/app.jar" -- outside >"$work/denied"
+timeout 30 "$cli" run --java-version "$version" --allow-dir "$work/out::." "$work/app.jar" -- outside >"$work/denied"
 grep -qx 'outside denied' "$work/denied"
 echo "PASS WatchServiceProbe (Java $version)"
 jar cfe "$work/queue.jar" WatchQueueProbe -C "$work/classes" .
 (cd "$work/ref" && timeout 30 "$java" -jar ../queue.jar) >"$work/reference"
-timeout 30 "$cli" run --java-version "$version" --dir "$work/out::." "$work/queue.jar" >"$work/actual"
+timeout 30 "$cli" run --java-version "$version" --allow-dir "$work/out::." "$work/queue.jar" >"$work/actual"
 diff -u "$work/reference" "$work/actual"
 echo "PASS WatchQueueProbe (Java $version)"

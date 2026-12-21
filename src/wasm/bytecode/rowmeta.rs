@@ -37,6 +37,8 @@ pub(super) enum Class {
     Types,
     JdbcType,
     RowIdLifetime,
+    ClientInfoStatus,
+    PseudoColumnUsage,
 }
 impl Class {
     pub(super) const ALL: &[Self] = &[
@@ -47,6 +49,8 @@ impl Class {
         Types,
         JdbcType,
         RowIdLifetime,
+        ClientInfoStatus,
+        PseudoColumnUsage,
     ];
     pub(super) fn name(self) -> &'static str {
         match self {
@@ -57,6 +61,8 @@ impl Class {
             Types => "java/sql/Types",
             JdbcType => "java/sql/JDBCType",
             RowIdLifetime => "java/sql/RowIdLifetime",
+            ClientInfoStatus => "java/sql/ClientInfoStatus",
+            PseudoColumnUsage => "java/sql/PseudoColumnUsage",
         }
     }
     pub(super) fn since(self) -> u16 {
@@ -65,13 +71,15 @@ impl Class {
     pub(super) fn access(self) -> u16 {
         match self {
             Column => FINAL,
-            JdbcType | RowIdLifetime => PUBLIC | ENUM | FINAL,
+            JdbcType | RowIdLifetime | ClientInfoStatus | PseudoColumnUsage => {
+                PUBLIC | ENUM | FINAL
+            }
             _ => PUBLIC,
         }
     }
     pub(super) fn parent(self) -> Builtin {
         match self {
-            JdbcType | RowIdLifetime => Builtin::Enum,
+            JdbcType | RowIdLifetime | ClientInfoStatus | PseudoColumnUsage => Builtin::Enum,
             Warning => SQL,
             Event => Builtin::Beans(beans::Class::EventObject),
             _ => Builtin::Object,
@@ -191,8 +199,12 @@ impl Method {
                 );
                 c.extend([W::End, W::LocalGet(1)])
             }
-            (RowIdLifetime, "values") => enums::values(Builtin::RowMeta(owner), l, c)?,
-            (RowIdLifetime, "valueOf") => enums::value_of(Builtin::RowMeta(owner), l, c),
+            (RowIdLifetime | ClientInfoStatus | PseudoColumnUsage, "values") => {
+                enums::values(Builtin::RowMeta(owner), l, c)?
+            }
+            (RowIdLifetime | ClientInfoStatus | PseudoColumnUsage, "valueOf") => {
+                enums::value_of(Builtin::RowMeta(owner), l, c)
+            }
             (JdbcType, "values") => enums::values(JDBC, l, c)?,
             (JdbcType, "valueOf") if desc.starts_with("(Ljava") => enums::value_of(JDBC, l, c),
             (JdbcType, "valueOf") => {

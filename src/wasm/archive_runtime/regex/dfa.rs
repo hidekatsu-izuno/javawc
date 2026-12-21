@@ -10,11 +10,18 @@ pub const MAX_LEN: usize = 192;
 pub struct Candidates(BTreeSet<Vec<u8>>);
 
 impl Candidates {
-    pub fn add(&mut self, source: &[u16]) -> bool {
+    pub fn add(&mut self, source: &[u16], release: u16) -> bool {
         if !(2..=MAX_LEN).contains(&source.len())
             || !source.iter().all(|&c| c < 128)
             || !source.iter().any(|&c| matches!(c, 43 | 123 | 124))
         {
+            return false;
+        }
+        use crate::java::regex::{linear, parse};
+        let Ok(parsed) = parse::parse(source, 0, i32::from(release)) else {
+            return false;
+        };
+        if linear::plan(&parsed.node) == linear::Plan::General {
             return false;
         }
         let bytes = source.iter().map(|&c| c as u8).collect::<Vec<_>>();

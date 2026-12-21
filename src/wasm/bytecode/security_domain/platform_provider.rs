@@ -75,12 +75,14 @@ impl Method {
         if matches!(self, Self::Providers) {
             code.extend([GlobalGet(registry), RefIsNull, If(E)]);
             sun(class, linker, code)?;
-            jsse::instance(false, linker, code)?;
-            jsse::instance(true, linker, code)?;
+            jsse::instance(Class::SunRsaSign, linker, code)?;
+            jsse::instance(Class::SunEc, linker, code)?;
+            jsse::instance(Class::SunJsse, linker, code)?;
+            jsse::instance(Class::SunJce, linker, code)?;
             code.extend([
                 ArrayNewFixed {
                     array_type_index: array,
-                    array_size: 3,
+                    array_size: 5,
                 },
                 GlobalSet(registry),
                 End,

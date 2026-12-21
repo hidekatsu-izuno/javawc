@@ -21,7 +21,7 @@ use crate::wasm::bytecode::{
 
 use super::{Annotated as AnnotatedQuery, Query};
 
-#[derive(Clone, Copy, Eq, PartialEq)]
+#[derive(Clone, Copy, Eq, Hash, PartialEq)]
 pub(in crate::wasm::bytecode) enum Class {
     Type,
     Parameterized,

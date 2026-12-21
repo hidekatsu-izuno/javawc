@@ -1,5 +1,6 @@
 //! ZipFS metadata stays backed by the central directory. Directories without
 //! their own record are synthesized on demand from the entry-name prefix.
+mod update;
 use super::*;
 use crate::wasm::bytecode::filesystem::path::{access, basic};
 use access::CHECK;
@@ -7,7 +8,7 @@ use basic::{QUERY, TIME, VIEW};
 use named::{DATA, EXTENDED as ZIP_VIEW};
 use posix::{GROUP_GET, OWNER_GET, POSIX_GET};
 const ATTRS: Builtin = Builtin::NioPath(ZipAttributes);
-const BASIC: Builtin = Builtin::NioPath(Class::BasicFile(basic::Kind::Attributes));
+pub(super) const BASIC: Builtin = Builtin::NioPath(Class::BasicFile(basic::Kind::Attributes));
 const GET: &str = "()Ljava/nio/file/attribute/BasicFileAttributes;";
 const SET_TIMES: &str = "(Ljava/nio/file/attribute/FileTime;Ljava/nio/file/attribute/FileTime;Ljava/nio/file/attribute/FileTime;)V";
 const READ: &str =
@@ -24,7 +25,10 @@ pub(in crate::wasm::bytecode) enum Operation {
     PosixView(Class, bool),
     Query(bool),
     ViewRead,
-    SetTimes,
+    SetTimes(Class),
+    SetPermissions(Class),
+    SetNamed,
+    SetPrincipal(Class, u32),
     Size,
     Directory(bool),
     FileKey,
@@ -33,6 +37,7 @@ pub(in crate::wasm::bytecode) enum Operation {
 impl Operation {
     runtime_methods! {
         [pub(super) fn] class,name,descriptor=>Self;
+        (ZipProvider,"setAttribute","(Ljava/nio/file/Path;Ljava/lang/String;Ljava/lang/Object;[Ljava/nio/file/LinkOption;)V")=>Self::SetNamed,
         (ZipProvider,"checkAccess",CHECK)=>Self::Check,
         (ZipProvider,"getFileAttributeView",VIEW)=>Self::Query(true),
         (ZipProvider,"readAttributes",QUERY)=>Self::Query(false),
@@ -43,13 +48,13 @@ impl Operation {
         (ZipPosixAttributes,"owner",OWNER_GET)=>Self::PosixValue(1),
         (ZipPosixAttributes,"group",GROUP_GET)=>Self::PosixValue(2),
         (ZipPosixAttributes,"permissions",SET)=>Self::PosixValue(3),
-        (ZipPosixView,"readAttributes",GET|POSIX_GET)=>Self::PosixView(class,false),
+        (ZipPosixView|ZipOwnerView,"readAttributes",GET|POSIX_GET)=>Self::PosixView(class,false),
         (ZipPosixView|ZipOwnerView,"getOwner",OWNER_GET)=>Self::PosixView(class,true),
-        (ZipPosixView|ZipOwnerView,"setOwner","(Ljava/nio/file/attribute/UserPrincipal;)V")=>Self::SetTimes,
-        (ZipPosixView,"setGroup","(Ljava/nio/file/attribute/GroupPrincipal;)V")=>Self::SetTimes,
-        (ZipPosixView,"setPermissions","(Ljava/util/Set;)V")=>Self::SetTimes,
-        (ZipPosixView,"setTimes",SET_TIMES)=>Self::SetTimes,
-        (ZipView,"setTimes",SET_TIMES)=>Self::SetTimes,
+        (ZipPosixView|ZipOwnerView,"setOwner","(Ljava/nio/file/attribute/UserPrincipal;)V")=>Self::SetPrincipal(class, 1),
+        (ZipPosixView|ZipOwnerView,"setGroup","(Ljava/nio/file/attribute/GroupPrincipal;)V")=>Self::SetPrincipal(class, 2),
+        (ZipPosixView|ZipOwnerView,"setPermissions","(Ljava/util/Set;)V")=>Self::SetPermissions(class),
+        (ZipPosixView|ZipOwnerView,"setTimes",SET_TIMES)=>Self::SetTimes(class),
+        (ZipView,"setTimes",SET_TIMES)=>Self::SetTimes(class),
         (ZipAttributes,"size","()J")=>Self::Size,
         (ZipAttributes,"isRegularFile"|"isDirectory",BOOL)=>Self::Directory(name=="isDirectory"),
         (ZipAttributes,"fileKey","()Ljava/lang/Object;")=>Self::FileKey,
@@ -78,6 +83,19 @@ impl Operation {
             Self::Named => return named(l, c),
             Self::ViewRead => {
                 field(l.builtin_instance(Builtin::NioPath(ZipView)), 0, 0, c);
+                if l.classes.target_release() >= 13 {
+                    c.push(W::LocalSet(1));
+                    posix::if_enabled(1, 2, l, c);
+                    c.extend([
+                        W::LocalGet(1),
+                        W::Call(posix::read(l)?),
+                        W::Return,
+                        W::End,
+                        W::LocalGet(1),
+                        W::Call(snapshot_call(l)?),
+                    ]);
+                    return Ok(vec![PAYLOAD, PAYLOAD]);
+                }
                 c.push(W::Call(snapshot_call(l)?));
             }
             Self::Check | Self::Query(_) => {
@@ -118,11 +136,16 @@ impl Operation {
                 c.extend([W::LocalGet(1), W::Call(snapshot_call(l)?)]);
                 if matches!(self, Self::Check) {
                     c.push(W::Drop);
-                    check_modes(3, l, c)?;
-                    return Ok(vec![ValType::I32]);
+                    field(path, MOUNT, 1, c);
+                    c.push(W::LocalSet(4));
+                    check_modes(3, Some(4), l, c)?;
+                    return Ok(vec![ValType::I32, PAYLOAD]);
                 }
             }
-            Self::SetTimes => throw(Builtin::ReadOnlyFileSystemException, l, c),
+            Self::SetTimes(_) | Self::SetPermissions(_) | Self::SetNamed => {
+                return update::emit(self, l, c);
+            }
+            Self::SetPrincipal(view, slot) => return posix::set_principal(view, slot, l, c),
             Self::FileKey => c.push(W::RefNull(NULL_REF)),
             Self::Size | Self::Directory(_) | Self::Timestamp(_) => {
                 field(attr, 0, 0, c);
@@ -318,7 +341,8 @@ fn named<R: Read + Seek>(l: &mut Linker<R>, c: &mut Vec<W<'static>>) -> Result<V
             W::Call(concat::word(prefix, l)),
             W::Call(starts),
             W::If(BlockType::Empty),
-            W::I32Const(i32::from(prefix == "zip:")),
+            // POSIX and owner views also expose the ZIP entry fields.
+            W::I32Const(i32::from(prefix != "basic:")),
             W::LocalSet(ZIP_VIEW),
             W::I32Const(match prefix {
                 "posix:" => 1,
@@ -471,6 +495,7 @@ fn value<R: Read + Seek>(
 
 pub(super) fn check_modes<R: Read + Seek>(
     index: u32,
+    mount: Option<u32>,
     l: &mut Linker<R>,
     c: &mut Vec<W<'static>>,
 ) -> Result<()> {
@@ -492,9 +517,21 @@ pub(super) fn check_modes<R: Read + Seek>(
         W::ArrayGet(modes),
         W::GlobalGet(read.index),
         W::RefEq,
-        W::I32Eqz,
-        W::If(BlockType::Empty),
     ]);
+    if let Some(mount) = mount {
+        let write = l.object_constant(access::MODE, "WRITE");
+        c.extend([
+            W::LocalGet(2),
+            cast(modes),
+            W::LocalGet(index),
+            W::ArrayGet(modes),
+            W::GlobalGet(write.index),
+            W::RefEq,
+        ]);
+        field(l.builtin_instance(FILE), READ_ONLY, mount, c);
+        c.extend([W::I32Eqz, W::I32And, W::I32Or]);
+    }
+    c.extend([W::I32Eqz, W::If(BlockType::Empty)]);
     throw(Builtin::IoException(io::Class::AccessDenied), l, c);
     c.extend([
         W::End,

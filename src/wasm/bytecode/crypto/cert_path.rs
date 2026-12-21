@@ -47,11 +47,16 @@ pub(super) enum Method {
     FromList,
     Decode(bool),
     Encode(bool),
+    Representation,
+    Substitute(bool, bool),
 }
 
 impl Method {
     runtime_methods! {
         [pub(super) fn] class, _name, _descriptor => Self;
+        (Class::CertPathRep | Class::CertificateRep, "<init>", "(Ljava/lang/String;[B)V") => Self::Representation,
+        (Class::CertPathRep | Class::CertificateRep, "readResolve", "()Ljava/lang/Object;") => Self::Substitute(class == Class::CertPathRep, true),
+        (Class::CertPath | Class::Certificate, "writeReplace", "()Ljava/lang/Object;") => Self::Substitute(class == Class::CertPath, false),
         (Class::CertPath, "<init>", "(Ljava/lang/String;)V") => Self::Init,
         (Class::CertPath, "getType", STRING) => Self::Field(0),
         (Class::CertPath, "equals", "(Ljava/lang/Object;)Z") => Self::Equals,
@@ -71,7 +76,7 @@ impl Method {
 
     pub(super) fn access(self) -> u16 {
         match self {
-            Self::Init => PROTECTED,
+            Self::Init | Self::Representation | Self::Substitute(..) => PROTECTED,
             Self::Abstract => PUBLIC | ABSTRACT,
             _ => PUBLIC,
         }
@@ -85,6 +90,11 @@ impl Method {
     ) -> Result<Vec<ValType>> {
         match self {
             Self::Abstract => code.push(W::Unreachable),
+            Self::Representation => {
+                super::set_field(class, 0, [W::LocalGet(1)], code);
+                super::set_field(class, 1, [W::LocalGet(2)], code);
+            }
+            Self::Substitute(path, read) => return substitute(class, path, read, linker, code),
             Self::Init => {
                 super::set_field(class, 0, [W::LocalGet(1)], code);
             }
@@ -650,4 +660,132 @@ fn encode<R: Read + Seek>(
         EXTERN,
         PAYLOAD,
     ])
+}
+
+// Object streams carry the standard type name and encoded bytes. Resolving
+// the proxy goes through the same CertificateFactory as application code.
+fn substitute<R: Read + Seek>(
+    class: u32,
+    path: bool,
+    read: bool,
+    linker: &mut Linker<R>,
+    code: &mut Vec<W<'static>>,
+) -> Result<Vec<ValType>> {
+    use W::*;
+    let api = if path {
+        BASE
+    } else {
+        Builtin::Crypto(Class::Certificate)
+    };
+    let factory = Builtin::Crypto(Class::CertificateFactory);
+    let rep = Builtin::Crypto(if path {
+        Class::CertPathRep
+    } else {
+        Class::CertificateRep
+    });
+    const TYPE: u32 = 1;
+    const TEMP: u32 = 2;
+    const CAUSE: u32 = 3;
+    const TEXT: u32 = 4;
+    if read {
+        field(class, 0, 0, code);
+    } else {
+        code.extend([
+            LocalGet(0),
+            Call(virtual_call(api, "getType", STRING, linker)?),
+        ]);
+    }
+    code.push(LocalSet(TYPE));
+    exceptions::open_catch(code);
+    code.push(LocalGet(TYPE));
+    if read {
+        let (stream, init) =
+            collections::constructor(class, Builtin::ByteArrayInputStream, "([B)V", linker)?;
+        code.extend([
+            Call(static_call(
+                class,
+                factory,
+                "getInstance",
+                "(Ljava/lang/String;)Ljava/security/cert/CertificateFactory;",
+                linker,
+            )?),
+            StructNewDefault(stream),
+            LocalTee(TEMP),
+        ]);
+        field(class, 1, 0, code);
+        let (method, desc) = if path {
+            (
+                "generateCertPath",
+                "(Ljava/io/InputStream;)Ljava/security/cert/CertPath;",
+            )
+        } else {
+            (
+                "generateCertificate",
+                "(Ljava/io/InputStream;)Ljava/security/cert/Certificate;",
+            )
+        };
+        code.extend([
+            Call(init),
+            LocalGet(TEMP),
+            Call(virtual_call(factory, method, desc, linker)?),
+        ]);
+    } else {
+        code.extend([
+            LocalGet(0),
+            Call(virtual_call(api, "getEncoded", "()[B", linker)?),
+            StructNew(linker.builtin_instance(rep)),
+        ]);
+    }
+    code.push(Return);
+    exceptions::close_catch(code);
+    code.extend([
+        LocalTee(CAUSE),
+        RefTestNonNull(HeapType::Concrete(linker.exception(CERT_ERROR))),
+        I32Eqz,
+        If(BlockType::Empty),
+        LocalGet(CAUSE),
+        Throw(TAG),
+        End,
+    ]);
+    let builder = TextBuilder::start(TEXT, linker, code)?;
+    let title = if path {
+        "java.security.cert.CertPath: "
+    } else {
+        "java.security.cert.Certificate: "
+    };
+    builder.append([Call(word(title, linker))], code);
+    builder.append([LocalGet(TYPE)], code);
+    if !path {
+        builder.append([Call(word(": ", linker))], code);
+        builder.append(
+            [
+                LocalGet(CAUSE),
+                Call(virtual_call(
+                    Builtin::Throwable,
+                    "getMessage",
+                    STRING,
+                    linker,
+                )?),
+            ],
+            code,
+        );
+    }
+    let error = Builtin::IoException(exceptions::io::Class::NotSerializable);
+    let (ty, init) = collections::constructor(class, error, "(Ljava/lang/String;)V", linker)?;
+    code.extend([StructNewDefault(ty), LocalTee(TEMP)]);
+    builder.finish(code);
+    code.extend([Call(init), LocalGet(TEMP)]);
+    if path {
+        code.extend([
+            LocalGet(CAUSE),
+            Call(virtual_call(
+                Builtin::Throwable,
+                "initCause",
+                "(Ljava/lang/Throwable;)Ljava/lang/Throwable;",
+                linker,
+            )?),
+        ]);
+    }
+    code.push(Throw(TAG));
+    Ok(vec![PAYLOAD; 4])
 }

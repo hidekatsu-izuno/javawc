@@ -264,11 +264,27 @@ impl TypeTests {
     ) -> Self {
         let mut implementors = vec![Vec::new(); classes.count() as usize];
         let mut reference_arrays = Vec::new();
+        // A struct ref.test accepts every physical subtype. Only use parents
+        // that participate in this test set (no verification-only layouts).
+        // Arrays use storage supertypes distinct from their Java parents.
+        let mut tested_struct = vec![false; classes.count() as usize];
         for actual in classes.java_types() {
+            let component = classes.component(actual);
+            let inherited = if component.is_none() {
+                tested_struct[actual as usize] = true;
+                classes.parent(actual)
+                    .filter(|&parent| tested_struct[parent as usize])
+                    .map(|parent| classes.superinterfaces(parent))
+            } else {
+                None
+            };
             for &interface in classes.superinterfaces(actual) {
+                if inherited.is_some_and(|interfaces| interfaces.contains(&interface)) {
+                    continue;
+                }
                 implementors[interface as usize].push(actual);
             }
-            if matches!(classes.component(actual), Some(Component::Reference(_))) {
+            if matches!(component, Some(Component::Reference(_))) {
                 reference_arrays.push(actual);
             }
         }

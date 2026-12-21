@@ -30,6 +30,9 @@ pub(super) fn emit<R: Read + Seek>(
     check_registered(class, linker, code)?;
     exceptions::open_catch(code);
     find_parameter_type(class, linker, code)?;
+    // Internal engine types are deliberately hidden from Class.forName.
+    // Resolve only the platform provider's own registered agreement services.
+    native_agreement(class, linker, code);
     implementation_type(class, linker, code)?;
     let old = linker.classes.target_release() < 11;
     if old {
@@ -52,6 +55,53 @@ pub(super) fn emit<R: Read + Seek>(
         PAYLOAD,
         PAYLOAD,
     ])
+}
+
+fn native_agreement<R: Read + Seek>(
+    class: u32,
+    linker: &mut Linker<R>,
+    code: &mut Vec<W<'static>>,
+) {
+    use crypto::Class::{DhAgreement, EcAgreement, X448Agreement, X25519Agreement, XdhAgreement};
+    field(class, TYPE, 0, code);
+    code.extend([
+        W::Call(word("KeyAgreement", linker)),
+        W::Call(linker.string_equals()),
+        W::If(BlockType::Empty),
+    ]);
+    for implementation in [
+        DhAgreement,
+        EcAgreement,
+        XdhAgreement,
+        X25519Agreement,
+        X448Agreement,
+    ] {
+        if linker.classes.target_release() < 11
+            && !matches!(implementation, DhAgreement | EcAgreement)
+        {
+            continue;
+        }
+        let provider = if implementation == DhAgreement {
+            Class::SunJce
+        } else {
+            Class::SunEc
+        };
+        field(class, PROVIDER, 0, code);
+        code.push(W::RefTestNonNull(HeapType::Concrete(
+            linker.classes.load_builtin(provider.builtin()),
+        )));
+        field(class, IMPLEMENTATION, 0, code);
+        code.extend([
+            W::Call(word(&implementation.name().replace('/', "."), linker)),
+            W::Call(linker.string_equals()),
+            W::I32And,
+            W::If(BlockType::Empty),
+            W::StructNewDefault(linker.builtin_instance(Builtin::Crypto(implementation))),
+            W::Return,
+            W::End,
+        ]);
+    }
+    code.push(W::End);
 }
 
 fn check_registered<R: Read + Seek>(

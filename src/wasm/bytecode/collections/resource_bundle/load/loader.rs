@@ -1080,6 +1080,48 @@ fn check_expiration<R: Read + Seek>(
 
 // Only named modules and the application loader can use the prelinked
 // catalogue. An overriding ClassLoader may resolve names differently.
+// A concealed platform class contributes a cause on the first miss only.
+// Run this after archive lookup, inside the normal candidate cache boundary.
+fn platform_failure<R: Read + Seek>(
+    linker: &mut Linker<R>,
+    code: &mut Vec<W<'static>>,
+) -> Result<()> {
+    let string = linker.runtime_string();
+    let chars = linker.classes.load("[C")?;
+    let caller = linker.classes.load_builtin(BUNDLE);
+    let failure = linker.classes.load_builtin(FAILURE);
+    let (ty, init) = constructor(
+        caller,
+        Builtin::IllegalAccessException,
+        "(Ljava/lang/String;)V",
+        linker,
+    )?;
+    code.extend(get(failure, 0, STATE));
+    code.extend([W::RefIsNull, W::If(BlockType::Empty)]);
+    code.extend(standard::text(BASE, string, chars));
+    code.extend([
+        W::I32Const(i32::from(linker.classes.target_release())),
+        W::Call(linker.import(Import::BundleAccessError)),
+        W::LocalTee(STREAM),
+        W::RefIsNull,
+        W::I32Eqz,
+        W::If(BlockType::Empty),
+        W::LocalGet(STATE),
+        cast(failure),
+        W::StructNewDefault(ty),
+        W::LocalTee(CAUGHT),
+        W::LocalGet(STREAM),
+        cast(chars),
+        W::StructNew(string),
+        W::Call(init),
+        W::LocalGet(CAUGHT),
+        set(failure, 0),
+        W::End,
+        W::End,
+    ]);
+    Ok(())
+}
+
 fn indexed<R: Read + Seek>(
     scope: Scope,
     linker: &mut Linker<R>,
@@ -1130,6 +1172,9 @@ fn indexed<R: Read + Seek>(
                 code.push(W::End);
             }
         }
+    }
+    if scope == Scope::Archive && linker.classes.target_release() >= 9 {
+        platform_failure(linker, code)?;
     }
     Ok(())
 }

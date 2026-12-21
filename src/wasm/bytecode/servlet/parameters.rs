@@ -48,7 +48,8 @@ impl Method {
     ) -> Result<Body> {
         let locals = match self {
             Self::Get(mode) => {
-                let named = matches!(mode, abi::FIRST | abi::VALUES);
+                let dispatch = matches!(mode, abi::FIRST | abi::VALUES);
+                let named = dispatch || abi::is_rest_values(mode);
                 let status = 1 + u32::from(named);
                 let result = status + 1;
                 let string = linker.runtime_string();
@@ -70,7 +71,7 @@ impl Method {
                     ]);
                 }
                 code.extend(get(request, 0, 0));
-                code.push(W::I32Const(if named {
+                code.push(W::I32Const(if dispatch {
                     mode | abi::DISPATCH_AWARE
                 } else {
                     mode
@@ -89,7 +90,7 @@ impl Method {
                     W::LocalSet(result),
                     W::LocalSet(status),
                 ]);
-                if named {
+                if dispatch {
                     // Tomcat's dispatch wrapper reads the same arrays exposed
                     // by getParameterMap. The original request returns copies.
                     let map = virtual_call(

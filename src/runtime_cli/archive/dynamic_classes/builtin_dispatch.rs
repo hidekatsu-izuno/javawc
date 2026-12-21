@@ -196,6 +196,7 @@ pub(super) fn bind<T: 'static>(
             dynamic_class::BUILTIN_RECEIVER_MODULE
                 | dynamic_class::VIRTUAL_RECEIVER_MODULE
                 | dynamic_class::BUILTIN_DISPATCH_MODULE
+                | dynamic_class::VIRTUAL_DISPATCH_MODULE
                 | dynamic_class::APPLICATION_BUILTIN_DISPATCH_MODULE
         )
     }) {
@@ -238,7 +239,8 @@ pub(super) fn bind<T: 'static>(
         }
         let call = Call::parse(&key).context("invalid builtin dispatch name")?;
         let application = import.module() == dynamic_class::APPLICATION_BUILTIN_DISPATCH_MODULE;
-        if application && call.dispatch.interface {
+        let shared = import.module() == dynamic_class::VIRTUAL_DISPATCH_MODULE;
+        if (application || shared) && call.dispatch.interface {
             let classes = &mut state(store.data_mut()).defined_classes;
             Arc::make_mut(&mut classes.interface_callbacks)
                 .entry(key.clone())
@@ -265,8 +267,32 @@ pub(super) fn bind<T: 'static>(
                 let (image, entry) = call.application(&mut caller, state, wasi, id, &key)?;
                 return array_classes::call(&mut caller, state, image, entry, args, results);
             }
-            let class = array_classes::portable_builtin(&mut caller, state, object)?
-                .context("unknown builtin receiver class")?;
+            let class = match array_classes::dispatch_receiver(&mut caller, state, object)? {
+                Some(array_classes::DispatchReceiver::Builtin(class)) => class,
+                Some(array_classes::DispatchReceiver::Application(mirror)) if shared => {
+                    let id = linkage::linkage_id(&mut caller, state, mirror)?
+                        .context("missing application receiver class")?;
+                    let (image, entry) = call.application(&mut caller, state, wasi, id, &key)?;
+                    return array_classes::call(&mut caller, state, image, entry, args, results);
+                }
+                _ => return Err(wasmtime::format_err!("unknown builtin receiver class")),
+            };
+            // A default method can call back into a proxy in another image.
+            // Keep method handles and JavaBeans target reflection in the
+            // handler's creating image, including calls from runtime proxies.
+            let event_handler = class == "java/beans/EventHandler";
+            if (event_handler || class == dynamic_class::HANDLE_PROXY_HANDLER || class == dynamic_class::LAMBDA_PROXY_HANDLER)
+                && call.dispatch.name == "invoke"
+                && call.dispatch.descriptor == "(Ljava/lang/Object;Ljava/lang/reflect/Method;[Ljava/lang/Object;)Ljava/lang/Object;"
+            {
+                if array_classes::call_registered_proxy(&mut caller, state, object, args, results)? {
+                    return Ok(());
+                }
+                // Older application images did not register EventHandler.
+                if !event_handler {
+                    wasmtime::bail!("missing method handle proxy origin");
+                }
+            }
             if let Some(owner) = Owner::of(&class)
                 && let Some(query) = owner.find(
                     call.release.release(),

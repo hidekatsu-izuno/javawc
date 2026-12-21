@@ -180,10 +180,15 @@ impl Op {
         (X509Certificate, "getSubjectX500Principal" | "getIssuerX500Principal", "()Ljavax/security/auth/x500/X500Principal;") => Self::Abstract,
         (X509Certificate, "getBasicConstraints", "()I") => Self::Abstract,
         (CertificateImpl, "getBasicConstraints", "()I") => Self::BasicConstraints,
+        (X509Certificate, "getIssuerDN" | "getSubjectDN", "()Ljava/security/Principal;") => Self::Abstract,
+        (CertificateImpl, "getIssuerDN" | "getSubjectDN", "()Ljava/security/Principal;") => Self::CertificatePrincipal(name=="getIssuerDN"),
         (CertificateImpl, "getSubjectX500Principal", "()Ljavax/security/auth/x500/X500Principal;") => Self::CertificatePrincipal(false),
         (CertificateImpl, "getIssuerX500Principal", "()Ljavax/security/auth/x500/X500Principal;") => Self::CertificatePrincipal(true),
         (Principal,"implies","(Ljavax/security/auth/Subject;)Z")=>Self::PrincipalImplies,
         (Principal, "getName", STRING) => Self::Abstract,
+        (Principal, "toString", STRING) => Self::Abstract,
+        (Principal, "equals", "(Ljava/lang/Object;)Z") => Self::Abstract,
+        (Principal, "hashCode", "()I") => Self::Abstract,
         (X500Principal, "<init>", "(Ljava/io/InputStream;)V") => Self::X500Stream,
         (X500Principal, "<init>", "(Ljava/lang/String;Ljava/util/Map;)V") => Self::X500Mapped(true),
         (X500Principal, "getName", "(Ljava/lang/String;Ljava/util/Map;)Ljava/lang/String;") => Self::X500Mapped(false),
@@ -295,7 +300,7 @@ impl Op {
                 return default_security_property(
                     class,
                     KEY_STORE_TYPE_PROPERTY,
-                    "jks",
+                    if linker.classes.target_release() >= 25 { "pkcs12" } else { "jks" },
                     linker,
                     code,
                 );
@@ -309,12 +314,12 @@ impl Op {
                 use crate::wasm::bytecode::security_domain::{
                     KEY_MANAGER_ALGORITHM, TRUST_MANAGER_ALGORITHM, default_security_property,
                 };
-                let (property, fallback) = if key {
+                let property = if key {
                     KEY_MANAGER_ALGORITHM
                 } else {
                     TRUST_MANAGER_ALGORITHM
                 };
-                return default_security_property(class, property, fallback, linker, code);
+                return default_security_property(class, property, "SunX509", linker, code);
             }
             Self::Literal(value) => code.push(literal(value, linker)),
             Self::Load(parameter) => {

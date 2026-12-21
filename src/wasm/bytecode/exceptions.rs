@@ -100,6 +100,7 @@ pub(super) enum Builtin {
     PrintService(super::printservice::Class),
     PrintDoc(super::printdoc::Class),
     PrintAttr(super::printattr::Class),
+    AwtDesktop(super::awtdesktop::Class),
     AwtPrint(super::awtprint::Class),
     SoundClip(super::soundclip::Class),
     Sampled(super::sampled::Class),
@@ -200,6 +201,7 @@ pub(super) enum Builtin {
     NullOutputStream,
     WasiInputStream,
     DigestInputStream,
+    DigestOutputStream,
     ArchiveInputStream,
     ByteArrayInputStream,
     Closeable,
@@ -491,6 +493,7 @@ standard_package_dispatch! {
     (PrintService, super::printservice, strict),
     (PrintDoc, super::printdoc, strict),
     (PrintAttr, super::printattr, strict),
+    (AwtDesktop, super::awtdesktop, strict),
     (AwtPrint, super::awtprint, strict),
     (SoundClip, super::soundclip, strict),
     (Sampled, super::sampled, strict),
@@ -632,6 +635,7 @@ impl Builtin {
             Self::NullInputStream => "java/io/InputStream$1",
             Self::NullOutputStream => "java/io/OutputStream$1",
             Self::WasiInputStream => "javawc/internal/WasiInputStream",
+            Self::DigestOutputStream => "java/security/DigestOutputStream",
             Self::DigestInputStream => "java/security/DigestInputStream",
             Self::ArchiveInputStream => "javawc/internal/ArchiveInputStream",
             Self::ByteArrayInputStream => "java/io/ByteArrayInputStream",
@@ -868,6 +872,7 @@ impl Builtin {
         Self::NullOutputStream,
         Self::WasiInputStream,
         Self::DigestInputStream,
+        Self::DigestOutputStream,
         Self::ArchiveInputStream,
         Self::ByteArrayInputStream,
         Self::Closeable,
@@ -1138,6 +1143,9 @@ impl Builtin {
         )
     }
     pub fn since(self) -> u16 {
+        if self == super::filesystem::path::channel::socket::provider::SELECTOR_HOLDER {
+            return 17;
+        }
         if let Some(since) = self.standard_since() {
             return since;
         }
@@ -1159,8 +1167,9 @@ impl Builtin {
             Self::WebSocketServer(_) => return 8,
             Self::Jaxb(_) => return 8,
             Self::BeanValidation(_) => return 17,
-            Self::Foreign(_) | Self::Language(language::Class::SegmentVarHandle) => return 22,
+            Self::Foreign(_) | Self::Language(language::Class::SegmentVarHandle | language::Class::AdaptedVarHandle) => return 22,
             Self::Compiler(class) => return class.since(),
+            Self::Desktop(desktop::Class::MultiResolutionImage | desktop::Class::AbstractMultiResolutionImage | desktop::Class::BaseMultiResolutionImage) => return 9,
             Self::Desktop(class) if class.name().starts_with("javax/imageio/plugins/tiff/") => return 9,
             Self::Http(http::Class::UnixAddress) => return 16,
             Self::Http(http::Class::UrlHandlerProvider) => return 9,
@@ -1273,6 +1282,7 @@ impl Builtin {
         if self == Self::Document(super::documents::Class::SequenceReader) {
             return 24;
         }
+        if self == Self::Language(language::Class::VarHandleDesc) { return 12; }
         if let Self::ClassFileApi(class) = self {
             use super::class_file::Class::*;
             return match class {
@@ -1373,8 +1383,12 @@ impl Builtin {
             return 25;
         }
         if self == Self::Crypto(super::crypto::Class::XmlRSAPSS) { return 17; }
-        if self == Self::Crypto(super::crypto::Class::SecureRandomParameters) {
+        if matches!(self, Self::Crypto(super::crypto::Class::SecureRandomParameters | super::crypto::Class::DrbgParameters | super::crypto::Class::DrbgCapability | super::crypto::Class::DrbgInstantiation | super::crypto::Class::DrbgNextBytes | super::crypto::Class::DrbgReseed)) {
             9
+        } else if matches!(self, Self::Crypto(super::crypto::Class::EdDsaParameterSpec | super::crypto::Class::EdEcPrivateKeySpec | super::crypto::Class::EdEcPublicKeySpec)) {
+            15
+        } else if matches!(self, Self::Crypto(super::crypto::Class::XecPrivateKeySpec | super::crypto::Class::XecPublicKeySpec)) {
+            11
         } else if self == Self::Crypto(super::crypto::Class::NamedParameterSpec) {
             11
         } else if matches!(
@@ -1387,7 +1401,9 @@ impl Builtin {
                 | Self::FormatError(crate::wasm::archive_runtime::formatter::Error::ArgumentIndex)
         ) {
             16
-        } else if self.name().starts_with("java/util/concurrent/Flow") {
+        } else if self.name().starts_with("java/util/concurrent/Flow")
+            || self.name() == "java/util/concurrent/SubmissionPublisher"
+        {
             9
         } else if self.name().starts_with("java/net/http/")
             || matches!(self, Self::Http(class) if class.name().starts_with("jdk/internal/net/http/")
@@ -1428,12 +1444,14 @@ impl Builtin {
                 language::Class::ArrayVarHandle
                 | language::Class::ByteBufferVarHandle
                 | language::Class::ByteArrayVarHandle
-                | language::Class::FieldVarHandle | language::Class::SegmentVarHandle,
+                | language::Class::FieldVarHandle | language::Class::SegmentVarHandle
+                | language::Class::AdaptedVarHandle,
             ) => Some(Self::Language(language::Class::VarHandle)),
             Self::Language(language::Class::Access(_)) => Some(Self::Enum),
             language::comparator::order::NATURAL => Some(Self::Enum),
             Self::Language(language::Class::Management(class)) => Some(class.parent()),
             Self::Language(language::Class::EnvironmentMap) => Some(language::environment::PARENT),
+            Self::Language(language::Class::VarHandleDesc) => Some(Self::ClassFileApi(super::class_file::Class::DynamicConstantDesc)),
             Self::Language(_) => Some(Self::Object),
             Self::Logging(class) => Some(class.parent()),
             Self::SystemLogging(class) => Some(class.parent()),
@@ -1474,7 +1492,7 @@ impl Builtin {
             Self::Prefs(class) => Some(class.parent()),
             Self::Beans(class) => Some(class.parent()),
             Self::Sql(class) => Some(class.parent()),
-            Self::Rest(_) => Some(Self::Object),
+            Self::Rest(class) => Some(class.parent()),
             Self::WebSocket(class) => Some(class.parent()),
             Self::WebSocketServer(class) => Some(class.parent()),
             Self::Jaxb(class) => Some(class.parent()),
@@ -1564,7 +1582,7 @@ impl Builtin {
             | Self::DataInputStream
             | Self::PlainTextInputStream
             | Self::PushbackInputStream => Some(Self::FilterInputStream),
-            Self::PrintStream | Self::DataOutputStream | Self::BufferedOutputStream => {
+            Self::PrintStream | Self::DataOutputStream | Self::BufferedOutputStream | Self::DigestOutputStream => {
                 Some(Self::FilterOutputStream)
             }
             Self::FilterOutputStream | Self::ObjectOutputStream | Self::ObjectBlockOutputStream => {
@@ -1796,7 +1814,7 @@ impl Builtin {
             return super::resource::filter::Method::find(self, name, descriptor)
                 .map(BuiltinMethod::FilterInput);
         }
-        if matches!(self, Self::FilterOutputStream | Self::BufferedOutputStream) {
+        if matches!(self, Self::FilterOutputStream | Self::BufferedOutputStream | Self::DigestOutputStream) {
             return super::resource::output::Method::operation(self, name, descriptor)
                 .map(BuiltinMethod::FilteredOutput);
         }
@@ -1867,7 +1885,7 @@ impl Builtin {
             ));
         }
         if let Self::ClassFileApi(class) = self
-            && let Some(method) = super::class_file::Method::operation(class, name, descriptor)
+            && let Some(method) = super::class_file::Method::find(class, name, descriptor)
         {
             return Some(BuiltinMethod::ClassFileApi(method));
         }
@@ -2720,6 +2738,7 @@ pub(super) enum BuiltinMethod {
     PrintService(super::printservice::Method),
     PrintDoc(super::printdoc::Method),
     PrintAttr(super::printattr::Method),
+    AwtDesktop(super::awtdesktop::Method),
     AwtPrint(super::awtprint::Method),
     SoundClip(super::soundclip::Method),
     Sampled(super::sampled::Method),
@@ -3263,6 +3282,17 @@ pub(super) const SUPPRESSION_DISABLED: i32 = 2;
 pub(super) const TRACE_DISABLED: i32 = 4;
 pub(super) const TRACE_CAPTURED: i32 = 8;
 pub(super) const IMPLICIT_NPE: i32 = 16;
+
+pub(super) fn implicit_npe(class: u32, detail: W<'static>) -> [W<'static>; 6] {
+    [
+        W::RefNull(super::link::NULL_REF),
+        W::RefNull(super::link::NULL_REF),
+        detail,
+        W::I32Const(IMPLICIT_NPE),
+        W::RefNull(super::link::NULL_REF),
+        W::StructNew(class),
+    ]
+}
 const CAUSE_SET_LATER: i32 = 32;
 pub(super) const THROWABLE_FIELDS: &[ValType] = &[PAYLOAD, PAYLOAD, PAYLOAD, ValType::I32, PAYLOAD];
 

@@ -267,7 +267,7 @@ fn validate_interface<R: Read + Seek>(
             descriptor: "()[Ljava/lang/reflect/Method;".into(),
         },
         false,
-        Some(crate::wasm::bytecode::reflection::Hint::ClassBound(remote)),
+        Some(crate::wasm::bytecode::reflection::Hint::InterfaceBound(remote)),
         [None; 3],
     )?;
     let array = l.classes.reference_array().unwrap();

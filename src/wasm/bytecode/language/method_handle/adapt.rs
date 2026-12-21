@@ -46,7 +46,20 @@ pub(super) fn create<R: Read + Seek>(
         )?),
         W::LocalGet(1),
         W::Call(linker.handle_conversion()),
-        W::Drop,
+        W::RefIsNull,
+    ]);
+    // A compatible trailing array uses the fixed target's adaptation cache.
+    field(class, VARARGS_FLAG, 0, code);
+    code.extend([W::I32And, W::If(BlockType::Empty)]);
+    field(class, TARGET, 0, code);
+    code.extend([
+        W::LocalGet(1),
+        W::Call(virtual_call(HANDLE, "asType", AS_TYPE, linker)?),
+        W::Return,
+        W::End,
+    ]);
+    basic::check_slots(1, false, linker, code);
+    code.extend([
         W::LocalGet(0),
         cast(class),
         W::LocalGet(1),

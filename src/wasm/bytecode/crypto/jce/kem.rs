@@ -152,8 +152,7 @@ impl KemOp {
                         Call(virtual_call(ENC_API, "encapsulate", ENCAPSULATE, l)?),
                     ]);
                 } else {
-                    check_from_to(1, 2, ENC_API, l, c)?;
-                    nonnull(3, l, c);
+                    // KEMSpi owns slice and algorithm validation.
                     field(id, WRAP_SPI, 0, c);
                     c.extend([
                         LocalGet(1),
@@ -164,7 +163,6 @@ impl KemOp {
                 }
             }
             Self::Decapsulate(slice) => {
-                nonnull(1, l, c);
                 if !slice {
                     c.extend([
                         LocalGet(0),
@@ -176,8 +174,7 @@ impl KemOp {
                         Call(virtual_call(DEC_API, "decapsulate", DECAPSULATE, l)?),
                     ]);
                 } else {
-                    check_from_to(2, 3, DEC_API, l, c)?;
-                    nonnull(4, l, c);
+                    // Preserve the provider’s validation order.
                     field(id, WRAP_SPI, 0, c);
                     c.extend([
                         LocalGet(1),
@@ -191,31 +188,6 @@ impl KemOp {
         }
         Ok(vec![])
     }
-}
-
-fn check_from_to<R: Read + Seek>(
-    from: u32,
-    to: u32,
-    owner: Builtin,
-    l: &mut Linker<R>,
-    c: &mut Code,
-) -> Result<()> {
-    c.extend([
-        LocalGet(from),
-        I32Const(0),
-        I32LtS,
-        LocalGet(from),
-        LocalGet(to),
-        I32GtS,
-        I32Or,
-        LocalGet(to),
-        LocalGet(0),
-        Call(virtual_call(owner, "secretSize", "()I", l)?),
-        I32GtS,
-        I32Or,
-    ]);
-    fail_if(Builtin::IndexOutOfBoundsException, l, c);
-    Ok(())
 }
 
 fn open_kem<R: Read + Seek>(

@@ -2,6 +2,7 @@
 //! Path mounts have independent lifetimes even for the same backing file.
 use super::super::channel::Kind;
 use super::*;
+use crate::wasm::archive_runtime::zip_file as abi;
 use crate::wasm::bytecode::{
     documents::{field, throw},
     exceptions::io,
@@ -10,9 +11,11 @@ use crate::wasm::bytecode::{
 mod attributes;
 mod channel;
 mod directory;
+mod edit;
 mod jrt;
 mod mount;
 mod named;
+mod output;
 mod path;
 mod posix;
 mod release;
@@ -40,6 +43,9 @@ const KEY: u32 = 2;
 const SOURCE: u32 = 3;
 const ALIASES: u32 = 6;
 const IMPLICIT: u32 = 7;
+const READ_ONLY: u32 = 8;
+const STORED: u32 = 9;
+const PRINCIPALS: u32 = 10;
 // ZipPath owns a lexical Path and a reference to the mount. Only SOURCE
 // may be passed to host I/O. Entry names never become host paths.
 const LEXICAL: u32 = 0;
@@ -63,6 +69,9 @@ pub(in crate::wasm::bytecode) enum Op {
     Uri,
     Input,
     ReadOnly,
+    ReadOnlyFlag(Class),
+    Change(i32),
+    Transfer(bool),
     Same,
     Channel(Class, &'static str),
     Attribute(attributes::Operation),
@@ -98,10 +107,13 @@ impl Op {
         (ZipProvider,"getPath",URI_PATH)=>Self::Lookup(true),
         (ZipProvider,"newByteChannel",OPEN)=>Self::Input,
         (ZipProvider,"isSameFile","(Ljava/nio/file/Path;Ljava/nio/file/Path;)Z")=>Self::Same,
-        (ZipProvider|JrtProvider,"copy"|"move","(Ljava/nio/file/Path;Ljava/nio/file/Path;[Ljava/nio/file/CopyOption;)V")=>Self::ReadOnly,
-        (ZipProvider|JrtProvider,"createDirectory","(Ljava/nio/file/Path;[Ljava/nio/file/attribute/FileAttribute;)V")=>Self::ReadOnly,
-        (ZipProvider|JrtProvider,"delete","(Ljava/nio/file/Path;)V")=>Self::ReadOnly,
-        (ZipProvider,"setAttribute","(Ljava/nio/file/Path;Ljava/lang/String;Ljava/lang/Object;[Ljava/nio/file/LinkOption;)V")=>Self::ReadOnly,
+        (ZipProvider,"copy"|"move","(Ljava/nio/file/Path;Ljava/nio/file/Path;[Ljava/nio/file/CopyOption;)V")=>Self::Transfer(name=="move"),
+        (JrtProvider,"copy"|"move","(Ljava/nio/file/Path;Ljava/nio/file/Path;[Ljava/nio/file/CopyOption;)V")=>Self::ReadOnly,
+        (ZipSystem|ZipStore,"isReadOnly",BOOL)=>Self::ReadOnlyFlag(class),
+        (ZipProvider,"createDirectory"|"javawcCreateDirectories","(Ljava/nio/file/Path;[Ljava/nio/file/attribute/FileAttribute;)V")=>Self::Change(if name == "createDirectory" { abi::FS_MKDIR } else { abi::FS_MKDIRS }),
+        (ZipProvider,"delete","(Ljava/nio/file/Path;)V")=>Self::Change(abi::FS_DELETE),
+        (JrtProvider,"createDirectory","(Ljava/nio/file/Path;[Ljava/nio/file/attribute/FileAttribute;)V")=>Self::ReadOnly,
+        (JrtProvider,"delete","(Ljava/nio/file/Path;)V")=>Self::ReadOnly,
         (ZipSystem,"provider",PROVIDER)=>Self::Provider,
         (ZipSystem,"isOpen",BOOL)=>Self::IsOpen,
         (ZipSystem,"close","()V")=>Self::Close,
@@ -111,11 +123,11 @@ impl Op {
         (ZipSystem,"toString",STRING)=>Self::Name,
         (ZipPath,"getFileSystem",FS)=>Self::System,
         (ZipPath,"toUri","()Ljava/net/URI;")=>Self::Uri,
-        (ZipChannel|JrtChannel,"isOpen",BOOL)=>Self::Channel(class,"isOpen"),
-        (ZipChannel|JrtChannel,"close","()V")=>Self::Channel(class,"close"),
-        (ZipChannel|JrtChannel,"read"|"write",BUFFER)=>Self::Channel(class,if name=="read" {"read"} else {"write"}),
-        (ZipChannel|JrtChannel,"position"|"size","()J")=>Self::Channel(class,if name=="size" {"size"} else {"position"}),
-        (ZipChannel|JrtChannel,"position"|"truncate",SEEK)=>Self::Channel(class,if name=="position" {"seek"} else {"truncate"}),
+        (ZipChannel|ZipWriteChannel|JrtChannel,"isOpen",BOOL)=>Self::Channel(class,"isOpen"),
+        (ZipChannel|ZipWriteChannel|JrtChannel,"close","()V")=>Self::Channel(class,"close"),
+        (ZipChannel|ZipWriteChannel|JrtChannel,"read"|"write",BUFFER)=>Self::Channel(class,if name=="read" {"read"} else {"write"}),
+        (ZipChannel|ZipWriteChannel|JrtChannel,"position"|"size","()J")=>Self::Channel(class,if name=="size" {"size"} else {"position"}),
+        (ZipChannel|ZipWriteChannel|JrtChannel,"position"|"truncate",SEEK)=>Self::Channel(class,if name=="position" {"seek"} else {"truncate"}),
     }
     pub(super) fn emit<R: Read + Seek>(
         self,
@@ -188,6 +200,14 @@ impl Op {
             Self::System => field(l.builtin_instance(MEMBER), MOUNT, 0, c),
             Self::Lexical(k, n, d) => return path::lexical(Builtin::NioPath(k), n, d, l, c),
             Self::Uri => return path::uri(l, c),
+            Self::Transfer(moving) => return edit::transfer(moving, l, c),
+            Self::Change(op) => return edit::change(op, l, c),
+            Self::ReadOnlyFlag(class) => field(
+                l.builtin_instance(Builtin::NioPath(class)),
+                if class == ZipSystem { READ_ONLY } else { 2 },
+                0,
+                c,
+            ),
             Self::ReadOnly => throw(Builtin::ReadOnlyFileSystemException, l, c),
             Self::Same => return path::same(MEMBER, l, c),
             Self::Input => return channel::open(l, c),

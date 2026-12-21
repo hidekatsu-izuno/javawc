@@ -6,6 +6,8 @@ use crate::wasm::bytecode::{
 use wasm_encoder::BlockType;
 
 const OWNER: Builtin = Builtin::Beans(EventHandler);
+const HANDLER_INVOKE: &str =
+    "(Ljava/lang/Object;Ljava/lang/reflect/Method;[Ljava/lang/Object;)Ljava/lang/Object;";
 const INIT: &str = "(Ljava/lang/Object;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;)V";
 const GETTERS: &str = "(Ljava/lang/Object;Ljava/lang/String;)Ljava/lang/Object;";
 const FIND: &str =
@@ -39,7 +41,7 @@ impl Method {
         (EventHandler, "create", CREATE3) => Self::Create(3),
         (EventHandler, "create", CREATE4) => Self::Create(4),
         (EventHandler, "create", CREATE5) => Self::Create(5),
-        (EventHandler, "invoke", "(Ljava/lang/Object;Ljava/lang/reflect/Method;[Ljava/lang/Object;)Ljava/lang/Object;") => Self::Invoke,
+        (EventHandler, "invoke", HANDLER_INVOKE) => Self::Invoke,
         (EventHandler, "applyGetters", GETTERS) => Self::Getters,
         (EventHandler, "findAction", FIND) => Self::Find,
     }
@@ -57,6 +59,7 @@ impl Method {
                 for i in 0..4 {
                     c.extend(set(class, i, W::LocalGet(i + 1)));
                 }
+                l.prepare_event_handler_proxy();
             }
             Self::Field(i) => c.extend(get(class, i, 0)),
             Self::Create(n) => {
@@ -71,17 +74,26 @@ impl Method {
                 }
                 c.push(W::Call(init));
                 required(0, "listenerInterface must be non-null", l, c);
+                let loader = n + 1;
                 c.extend([
                     W::LocalGet(0),
-                    W::Call(virtual_call(Builtin::Class,"getClassLoader","()Ljava/lang/ClassLoader;",l)?),
+                    W::Call(virtual_call(Builtin::Class, "getClassLoader", "()Ljava/lang/ClassLoader;", l)?),
+                    W::LocalTee(loader),
+                    W::RefIsNull,
+                    W::If(BlockType::Empty),
+                ]);
+                context_or_system_loader(class, loader, l, c)?;
+                c.extend([
+                    W::End,
+                    W::LocalGet(loader),
                     W::LocalGet(0),
                     W::ArrayNewFixed { array_type_index:l.classes.load("[Ljava/lang/Class;")?,array_size:1 },
                     W::LocalGet(n),
                     W::Call(call(class,Builtin::Proxy,"newProxyInstance","(Ljava/lang/ClassLoader;[Ljava/lang/Class;Ljava/lang/reflect/InvocationHandler;)Ljava/lang/Object;",l)?),
                 ]);
-                return Ok(vec![PAYLOAD]);
+                return Ok(vec![PAYLOAD; 2]);
             }
-            Self::Find => return statement::find_action(l, c),
+            Self::Find => return statement::find_action(false, l, c),
             Self::Getters => return getters(class, l, c),
             Self::Invoke => return invoke(class, l, c),
         }
@@ -446,6 +458,18 @@ fn invoke<R: Read + Seek>(
         )?),
         W::LocalTee(METHOD),
         W::RefTestNonNull(HeapType::Concrete(runtime)),
+        W::If(BlockType::Empty),
+        W::LocalGet(METHOD),
+        W::Throw(exceptions::TAG),
+        W::End,
+        W::Else,
+        // Only IllegalAccessException is wrapped at the call site.
+        // Argument conversion and arity failures propagate unchanged.
+        W::LocalGet(METHOD),
+        W::RefTestNonNull(HeapType::Concrete(
+            l.exception(Builtin::IllegalAccessException),
+        )),
+        W::I32Eqz,
         W::If(BlockType::Empty),
         W::LocalGet(METHOD),
         W::Throw(exceptions::TAG),

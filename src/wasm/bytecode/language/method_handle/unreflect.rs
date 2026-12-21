@@ -231,17 +231,8 @@ pub(super) fn exact_mirror<R: Read + Seek>(
 ) -> Result<()> {
     let handle = linker.classes.load_builtin(HANDLE);
     nonnull(slot, linker, code);
-    code.extend([
-        W::LocalGet(slot),
-        W::Call(virtual_call(
-            HANDLE,
-            "asFixedArity",
-            "()Ljava/lang/invoke/MethodHandle;",
-            linker,
-        )?),
-        W::LocalSet(slot),
-        W::Block(BlockType::Result(PAYLOAD)),
-    ]);
+    varargs::member_target(slot, mirror, kind_id, linker, code)?;
+    code.push(W::Block(BlockType::Result(PAYLOAD)));
     field(handle, KIND, slot, code);
     code.extend([
         W::LocalTee(kind_id),

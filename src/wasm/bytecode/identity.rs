@@ -7,12 +7,13 @@ use std::{
 
 use wasm_encoder::{
     AbstractHeapType, BlockType, CodeSection, Function, FunctionSection, HeapType,
-    Instruction as W, RefType, TypeSection, ValType,
+    Instruction as W, RefType, ValType,
 };
 
 use super::{
     Body,
     arrays::ARRAY_HEAP,
+    function_types::FunctionTypes,
     classes::{Classes, OBJECT},
 };
 
@@ -88,21 +89,19 @@ impl Layout {
     pub fn emit<R: Read + Seek>(
         &self,
         classes: &Classes<R>,
-        extra_types: u32,
-        types: &mut TypeSection,
+        types: &mut FunctionTypes,
         functions: &mut FunctionSection,
         code: &mut CodeSection,
     ) {
         let mut constructors: Vec<_> = self.constructors.iter().collect();
         constructors.sort_unstable_by_key(|&(_, index)| index);
-        for (&class, &index) in constructors {
+        for (&class, _) in constructors {
             let fields: Vec<_> = classes.field_types(class).collect();
             let result = ValType::Ref(RefType {
                 nullable: false,
                 heap_type: HeapType::Concrete(class),
             });
-            types.ty().function(fields.iter().copied(), [result]);
-            functions.function(classes.count() + extra_types + index);
+            functions.function(types.intern(fields.iter().copied(), [result]));
             let mut body = Function::new([]);
             body.instruction(&W::RefNull(HEADER_HEAP));
             for field in 0..fields.len() as u32 {

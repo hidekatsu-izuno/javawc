@@ -3,6 +3,7 @@ use super::{dynamic::*, *};
 use crate::wasm::bytecode::{boxing::Primitive, concat::word};
 
 const PARSER: Builtin = Builtin::Servlet(ElParser);
+const CHARACTER: Builtin = Builtin::Wrapper(Primitive::Char);
 const STR: Builtin = Builtin::String;
 const SB: Builtin = Builtin::StringBuilder;
 const NODE_DESC: &str = "()Ljavawc/internal/ElNode;";
@@ -53,42 +54,6 @@ fn throw_el<R: Read + Seek>(msg: &str, l: &mut Linker<R>, c: &mut Vec<W<'static>
         W::Call(word(msg, l)),
         c,
     );
-}
-
-fn emit_is_ident_start(ch: u32, c: &mut Vec<W<'static>>) {
-    c.extend([
-        W::LocalGet(ch),
-        W::I32Const(97), // 'a'
-        W::I32Sub,
-        W::I32Const(25),
-        W::I32LeU,
-        W::LocalGet(ch),
-        W::I32Const(65), // 'A'
-        W::I32Sub,
-        W::I32Const(25),
-        W::I32LeU,
-        W::I32Or,
-        W::LocalGet(ch),
-        W::I32Const(95), // '_'
-        W::I32Eq,
-        W::I32Or,
-        W::LocalGet(ch),
-        W::I32Const(36), // '$'
-        W::I32Eq,
-        W::I32Or,
-    ]);
-}
-
-fn emit_is_ident_part(ch: u32, c: &mut Vec<W<'static>>) {
-    emit_is_ident_start(ch, c);
-    c.extend([
-        W::LocalGet(ch),
-        W::I32Const(48), // '0'
-        W::I32Sub,
-        W::I32Const(9),
-        W::I32LeU,
-        W::I32Or,
-    ]);
 }
 
 fn new_list<R: Read + Seek>(
@@ -186,25 +151,24 @@ fn emit_binary_level<R: Read + Seek>(
         W::I32Const(-1),
         W::LocalSet(3),
     ]);
+    // Matchers consume input. After a symbolic spelling matches, leave
+    // any following keyword for the right operand.
     for (node_kind, matchers) in ops {
-        c.extend([W::LocalGet(3), W::I32Const(0), W::I32LtS, W::If(BlockType::Empty)]);
-        for (idx, m) in matchers.iter().enumerate() {
+        for m in *matchers {
+            c.extend([W::LocalGet(3), W::I32Const(0), W::I32LtS, W::If(BlockType::Empty)]);
             match *m {
                 OpMatch::Two(a, b) => match2(a, b, l, c)?,
                 OpMatch::OneNot(a, b) => match1_not(a, b, l, c)?,
                 OpMatch::Kw(kw) => match_kw(kw, l, c)?,
             }
-            if idx > 0 {
-                c.push(W::I32Or);
-            }
+            c.extend([
+                W::If(BlockType::Empty),
+                W::I32Const(*node_kind),
+                W::LocalSet(3),
+                W::End,
+                W::End,
+            ]);
         }
-        c.extend([
-            W::If(BlockType::Empty),
-            W::I32Const(*node_kind),
-            W::LocalSet(3),
-            W::End,
-            W::End,
-        ]);
     }
     c.extend([
         W::LocalGet(3),
@@ -308,7 +272,7 @@ impl Action {
                 return Ok(vec![ValType::I32]);
             }
             MatchKw => {
-                // 0: this, 1: kw; locals: 2=pos, 3=end, 4=ch
+                // 0: this, 1: kw; locals: 2=pos, 3=end
                 call_self("skipWs", "()V", l, c)?;
                 c.extend(get(class, F_POS, 0));
                 c.push(W::LocalSet(2));
@@ -331,9 +295,16 @@ impl Action {
                 c.extend(get(class, F_LEN, 0));
                 c.extend([W::I32LtS, W::If(BlockType::Empty)]);
                 c.extend(get(class, F_SRC, 0));
-                c.extend([W::LocalGet(3), W::Call(char_at), W::LocalSet(4)]);
-                emit_is_ident_part(4, c);
                 c.extend([
+                    W::LocalGet(3),
+                    W::Call(virtual_call(STR, "codePointAt", "(I)I", l)?),
+                    W::Call(static_call(
+                        class,
+                        CHARACTER,
+                        "isJavaIdentifierPart",
+                        "(I)Z",
+                        l,
+                    )?),
                     W::If(BlockType::Empty),
                     W::I32Const(0),
                     W::Return,
@@ -345,7 +316,7 @@ impl Action {
                     set(class, F_POS),
                     W::I32Const(1),
                 ]);
-                return Ok(vec![ValType::I32; 3]);
+                return Ok(vec![ValType::I32; 2]);
             }
             Match2 => {
                 // 0: this, 1: c0, 2: c1; local 3=pos
@@ -451,7 +422,9 @@ impl Action {
                 return Ok(vec![ValType::I32]);
             }
             ReadIdent => {
-                // locals: 1=start, 2=pos, 3=len, 4=ch
+                // Locals 1..3 are UTF-16 offsets, 4 is the current code point.
+                let point = virtual_call(STR, "codePointAt", "(I)I", l)?;
+                let width = static_call(class, CHARACTER, "charCount", "(I)I", l)?;
                 call_self("skipWs", "()V", l, c)?;
                 c.extend(get(class, F_POS, 0));
                 c.extend([W::LocalTee(1), W::LocalSet(2)]);
@@ -466,16 +439,25 @@ impl Action {
                     W::End,
                 ]);
                 c.extend(get(class, F_SRC, 0));
-                c.extend([W::LocalGet(2), W::Call(char_at), W::LocalSet(4)]);
-                emit_is_ident_start(4, c);
                 c.extend([
+                    W::LocalGet(2),
+                    W::Call(point),
+                    W::LocalTee(4),
+                    W::Call(static_call(
+                        class,
+                        CHARACTER,
+                        "isJavaIdentifierStart",
+                        "(I)Z",
+                        l,
+                    )?),
                     W::I32Eqz,
                     W::If(BlockType::Empty),
                     W::RefNull(NULL_REF),
                     W::Return,
                     W::End,
                     W::LocalGet(2),
-                    W::I32Const(1),
+                    W::LocalGet(4),
+                    W::Call(width),
                     W::I32Add,
                     W::LocalSet(2),
                     W::Block(BlockType::Empty),
@@ -486,13 +468,22 @@ impl Action {
                     W::BrIf(1),
                 ]);
                 c.extend(get(class, F_SRC, 0));
-                c.extend([W::LocalGet(2), W::Call(char_at), W::LocalSet(4)]);
-                emit_is_ident_part(4, c);
                 c.extend([
+                    W::LocalGet(2),
+                    W::Call(point),
+                    W::LocalTee(4),
+                    W::Call(static_call(
+                        class,
+                        CHARACTER,
+                        "isJavaIdentifierPart",
+                        "(I)Z",
+                        l,
+                    )?),
                     W::I32Eqz,
                     W::BrIf(1),
                     W::LocalGet(2),
-                    W::I32Const(1),
+                    W::LocalGet(4),
+                    W::Call(width),
                     W::I32Add,
                     W::LocalSet(2),
                     W::Br(0),
@@ -989,8 +980,13 @@ impl Action {
                     W::End,
                 ]);
                 match1_not(33, 61, l, c)?; // '!' not '!='
+                c.extend([
+                    W::If(BlockType::Result(ValType::I32)),
+                    W::I32Const(1),
+                    W::Else,
+                ]);
                 match_kw("not", l, c)?;
-                c.extend([W::I32Or, W::If(BlockType::Empty)]);
+                c.extend([W::End, W::If(BlockType::Empty)]);
                 call_self("parseUnary", NODE_DESC, l, c)?;
                 c.extend([
                     W::LocalSet(1),

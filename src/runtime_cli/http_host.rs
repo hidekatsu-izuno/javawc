@@ -32,7 +32,10 @@ use super::{
 pub(super) const ROUTING: &str = "javawc:http-routing/proxy";
 const DEFAULT_TIMEOUT: Duration = Duration::from_secs(600);
 
+type Mounts = Arc<[(String, wasmtime_wasi::filesystem::Dir)]>;
+
 pub(super) struct HostState {
+    mounts: Option<Mounts>,
     wasi: WasiCtx,
     http: WasiHttpCtx,
     pub(super) table: ResourceTable,
@@ -56,6 +59,7 @@ impl HostState {
     pub(super) fn new(wasi: WasiCtx) -> Self {
         Self {
             wasi,
+            mounts: None,
             http: WasiHttpCtx::new(),
             table: ResourceTable::new(),
             routing: Routing::default(),
@@ -73,6 +77,15 @@ impl HostState {
             terminal_echo: super::terminal_echo::Echo::default(),
             signals: super::signals::Signals::default(),
         }
+    }
+
+    // Preopens are fixed for this WasiCtx. Keep owned directories, never
+    // ResourceTable indices, and leave each operation's access checks intact.
+    pub(super) fn mounts(&mut self) -> wasmtime::Result<&Mounts> {
+        if self.mounts.is_none() {
+            self.mounts = Some(super::unix_filesystem::mounts(self)?.into());
+        }
+        Ok(self.mounts.as_ref().expect("initialized above"))
     }
 
     pub(super) fn link(linker: &mut Linker<Self>) -> anyhow::Result<()> {
@@ -184,6 +197,9 @@ impl WasiHttpHooks for Routing {
         options: Option<RequestOptions>,
         _finished: Io,
     ) -> Outgoing {
+        if !crate::runtime_cli::network::allowed() {
+            return Box::new(async { Err(Error::HttpRequestDenied) });
+        }
         request.headers_mut().remove(header::PROXY_AUTHENTICATE);
         request.headers_mut().remove(header::PROXY_AUTHORIZATION);
         let route = self.next.take();
@@ -204,6 +220,7 @@ impl WasiHttpHooks for Routing {
             if authority.host().is_empty() || authority.as_str().contains('@') {
                 return Err(Error::HttpRequestUriInvalid);
             }
+            network::check_http_target(request.uri())?;
             // WASI HTTP 0.2 has no version selector. Leave explicit upgrades
             // and CONNECT alone, and never offer h2c to a forward proxy.
             let prefer_h2 = request.method() != Method::CONNECT
@@ -238,6 +255,12 @@ fn component_io(driver: Option<http_tls::Driver>) -> Io {
     })
 }
 
+async fn connect_proxy(authority: &Authority) -> std::io::Result<TcpStream> {
+    let port = authority.port_u16().ok_or(std::io::ErrorKind::InvalidInput)?;
+    let addresses = network::endpoints((super::tls::host_name(authority.host()), port)).await?;
+    TcpStream::connect(addresses.as_slice()).await
+}
+
 async fn send_via_proxy(
     mut request: Request<WasiBody>,
     options: RequestOptions,
@@ -258,7 +281,7 @@ async fn send_via_proxy(
                 .insert(header::PROXY_AUTHORIZATION, authorization);
         }
         let (sender, io) = time::timeout(connect_timeout, async {
-            let stream = TcpStream::connect(route.authority.as_str())
+            let stream = connect_proxy(&route.authority)
                 .await
                 .map_err(Error::Connect)?;
             open(stream).await
@@ -304,7 +327,7 @@ enum Tunnel {
 }
 
 async fn tunnel(route: ProxyRoute, target: Authority) -> Result<Tunnel, Error> {
-    let stream = TcpStream::connect(route.authority.as_str())
+    let stream = connect_proxy(&route.authority)
         .await
         .map_err(Error::Connect)?;
     let (mut sender, connection) = http1::handshake(TokioIo::new(stream)).await?;

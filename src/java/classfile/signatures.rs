@@ -214,3 +214,67 @@ mod tests {
         );
     }
 }
+
+// Retain the original nested type spellings and distinguish an absent class
+// bound from an interface bound. Reflection's flattened bounds lose that detail.
+pub(crate) fn declaration_parts(kind: i32, text: &str) -> Option<[Vec<String>; 4]> {
+    fn ty(p: &mut Parser<'_>, starts: &str) -> Option<String> {
+        let before = p.0;
+        if !starts.contains(before.chars().next()?) {
+            return None;
+        }
+        p.ty(0)?;
+        Some(before[..before.len() - p.0.len()].to_owned())
+    }
+    fn parameter(p: &mut Parser<'_>) -> Option<[Vec<String>; 4]> {
+        let name = p.name()?.to_owned();
+        p.take(':').then_some(())?;
+        let mut bound = vec![];
+        if p.0.starts_with(['L', 'T', '[']) {
+            bound.push(ty(p, "LT[")?);
+        }
+        let mut interfaces = vec![];
+        while p.take(':') {
+            interfaces.push(ty(p, "LT[")?);
+        }
+        Some([vec![name], bound, interfaces, vec![]])
+    }
+    let mut p = Parser(text);
+    if kind == 2 {
+        let result = parameter(&mut p)?;
+        return p.0.is_empty().then_some(result);
+    }
+    let mut params = vec![];
+    if p.take('<') {
+        while !p.take('>') {
+            let before = p.0;
+            parameter(&mut p)?;
+            params.push(before[..before.len() - p.0.len()].to_owned());
+        }
+    }
+    let mut args = vec![];
+    let mut throws = vec![];
+    let result = match kind {
+        0 => {
+            let base = ty(&mut p, "L")?;
+            while !p.0.is_empty() {
+                args.push(ty(&mut p, "L")?);
+            }
+            base
+        }
+        1 => {
+            p.take('(').then_some(())?;
+            while !p.take(')') {
+                args.push(ty(&mut p, "LT[BCDFIJSZ")?);
+            }
+            let result = ty(&mut p, "LT[BCDFIJSZV")?;
+            while p.take('^') {
+                throws.push(ty(&mut p, "LT")?);
+            }
+            result
+        }
+        _ => return None,
+    };
+    p.0.is_empty()
+        .then_some([params, vec![result], args, throws])
+}

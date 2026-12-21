@@ -58,7 +58,10 @@ public class ServletCdiSyntheticObserverProbe extends HttpServlet {
             } else {
                 context.getEvent().site = point.getMember().getName();
             }
-            context.getEvent().trace += params.get("letter", String.class);
+            String letter = params.get("letter", String.class);
+            if (!letter.equals(params.get("letters", String[].class)[0]))
+                throw new AssertionError("observer parameters");
+            context.getEvent().trace += letter;
         }
     }
 
@@ -85,10 +88,12 @@ public class ServletCdiSyntheticObserverProbe extends HttpServlet {
             synthesized = true;
             components.addObserver(Notice.class).declaringClass(Listener.class)
                     .qualifier(Marker.class).priority(20)
-                    .withParam("letter", "B").observeWith(Middle.class);
+                    .withParam("letter", "B").withParam("letters", new String[]{"B"})
+                    .observeWith(Middle.class);
             components.addObserver(Notice.class).declaringClass(Listener.class)
                     .qualifier(Marker.class).priority(40).async(true)
-                    .withParam("letter", "D").observeWith(Middle.class);
+                    .withParam("letter", "D").withParam("letters", new String[]{"D"})
+                    .observeWith(Middle.class);
         }
 
         @Validation public void validate(Messages messages) {

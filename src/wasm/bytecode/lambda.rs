@@ -26,6 +26,11 @@ const MARKERS: i32 = 2;
 const BRIDGES: i32 = 4;
 const VOID: Type = Type::Primitive(Primitive::Void);
 
+// OpenJDK 17 and 21 omit ACC_BRIDGE on additional lambda descriptors.
+pub(super) fn bridge_flag(release: u16) -> u16 {
+    if matches!(release, 17 | 21) { 0 } else { BRIDGE }
+}
+
 pub(super) fn is_bootstrap(site: &DynamicCall<'_>) -> bool {
     site.bootstrap.class == FACTORY
 }
@@ -191,13 +196,7 @@ impl Lambda {
     }
 
     pub fn declarations(&self, class: &str, release: u16) -> Vec<(u16, MethodRef)> {
-        // The lambda proxy generator in OpenJDK 17 and 21 omits
-        // ACC_BRIDGE on the additional altMetafactory descriptors.
-        let bridge = if matches!(release, 17 | 21) {
-            0
-        } else {
-            BRIDGE
-        };
+        let bridge = bridge_flag(release);
         self.descriptors
             .iter()
             .enumerate()
@@ -845,12 +844,7 @@ fn compile_resolved<R: Read + Seek>(
     // attribute. The failure occurs when defining the proxy, after validating
     // the bootstrap arguments, and applies equally to marker interfaces.
     if release >= 17
-        && let Some(&sealed) = interfaces.iter().find(|&&id| {
-            linker
-                .classes
-                .file(id)
-                .is_some_and(|file| file.permitted_subclasses.is_some())
-        })
+        && let Some(&sealed) = interfaces.iter().find(|&&id| linker.classes.is_sealed(id))
     {
         let base = linker.classes.binary_name(sealed);
         let caller = linker.classes.binary_name(owner);

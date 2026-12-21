@@ -1,5 +1,5 @@
 //! Materialization of method code and its immutable instruction views.
-use super::super::{boxing::Primitive, instruction, memberentry, opcodes};
+use super::super::{instruction, opcodes};
 use super::*;
 use decoded as host;
 use host::Kind as OpKind;
@@ -25,6 +25,7 @@ const U: u32 = 15;
 const POS: u32 = 16;
 const CASES: u32 = 17;
 const SIZE: u32 = 18;
+const POOL: u32 = 19;
 const CALLER: Builtin = Builtin::ClassFileApi(Bound(Kind::Code));
 
 fn query(class: u32, p: i32, c: &mut Vec<W<'static>>) {
@@ -40,18 +41,6 @@ fn read<R: Read + Seek>(class: u32, p: i32, l: &mut Linker<R>, c: &mut Vec<W<'st
         W::Call(l.import(Import::ClassFileNumber)),
     ])
 }
-fn text<R: Read + Seek>(
-    class: u32,
-    p: i32,
-    l: &mut Linker<R>,
-    c: &mut Vec<W<'static>>,
-) -> Result<()> {
-    query(class, p, c);
-    c.push(W::LocalGet(INDEX));
-    chars(l, c)?;
-    c.push(W::Call(l.import(Import::ClassFileText)));
-    Ok(())
-}
 fn length<R: Read + Seek>(l: &mut Linker<R>, c: &mut Vec<W<'static>>) -> Result<()> {
     c.extend([
         W::LocalGet(0),
@@ -59,7 +48,7 @@ fn length<R: Read + Seek>(l: &mut Linker<R>, c: &mut Vec<W<'static>>) -> Result<
     ]);
     Ok(())
 }
-fn start(i: u32, n: u32, c: &mut Vec<W<'static>>) {
+pub(super) fn start(i: u32, n: u32, c: &mut Vec<W<'static>>) {
     c.extend([
         W::I32Const(0),
         W::LocalSet(i),
@@ -71,7 +60,7 @@ fn start(i: u32, n: u32, c: &mut Vec<W<'static>>) {
         W::BrIf(1),
     ])
 }
-fn end(i: u32, c: &mut Vec<W<'static>>) {
+pub(super) fn end(i: u32, c: &mut Vec<W<'static>>) {
     c.extend([
         W::LocalGet(i),
         W::I32Const(1),
@@ -89,34 +78,6 @@ pub(super) fn emit<R: Read + Seek>(
     c: &mut Vec<W<'static>>,
 ) -> Result<Vec<ValType>> {
     match n {
-        "width" | "tag" | "typeKind" => {
-            for (id, tag, ty) in [
-                (1, 3, "INT"),
-                (2, 5, "LONG"),
-                (3, 4, "FLOAT"),
-                (4, 6, "DOUBLE"),
-                (5, 8, "REFERENCE"),
-                (6, 7, "REFERENCE"),
-                (0, 17, "REFERENCE"),
-            ] {
-                field(class, 2, 0, c);
-                c.extend([W::I32Const(id), W::I32Eq, W::If(BlockType::Empty)]);
-                match n {
-                    "width" => c.push(W::I32Const(if matches!(id, 2 | 4) { 2 } else { 1 })),
-                    "tag" => c.push(W::I32Const(tag)),
-                    _ => {
-                        let owner = Builtin::Opcodes(opcodes::Class::TypeKind);
-                        let t = l.builtin_instance(owner);
-                        c.extend([
-                            W::Call(l.initialize(t)),
-                            W::GlobalGet(l.object_constant(owner, ty).index),
-                        ])
-                    }
-                }
-                c.extend([W::Return, W::End])
-            }
-            c.push(W::Unreachable)
-        }
         "code" => c.extend([
             W::LocalGet(0),
             W::Call(static_call(class, Attributes.builtin(), "code", MAPPER, l)?),
@@ -181,13 +142,7 @@ fn elements<R: Read + Seek>(
             c,
         );
         c.push(W::End);
-        length(l, c)?;
-        c.extend([
-            W::I32Const(1),
-            W::I32Add,
-            W::ArrayNewDefault(arr),
-            W::LocalSet(LABELS),
-        ]);
+        labels(0, arr, l, c)?;
         collections::snapshot_list(l, c, |l, c| {
             c.extend([
                 W::LocalGet(COUNT),
@@ -257,14 +212,30 @@ fn elements<R: Read + Seek>(
     })?;
     Ok(vec![
         PAYLOAD, INT, INT, PAYLOAD, PAYLOAD, PAYLOAD, INT, INT, INT, INT, INT, PAYLOAD, PAYLOAD,
-        PAYLOAD, PAYLOAD, INT, PAYLOAD, INT,
+        PAYLOAD, PAYLOAD, INT, PAYLOAD, INT, PAYLOAD,
     ])
 }
 fn read_at_zero<R: Read + Seek>(class: u32, l: &mut Linker<R>, c: &mut Vec<W<'static>>) {
     query(class, host::HANDLERS, c);
     c.extend([W::I32Const(0), W::Call(l.import(Import::ClassFileNumber))])
 }
-fn label<R: Read + Seek>(
+// Share the label array between the instruction and stack map views, regardless
+// of which is read first. Both emitters reserve local 5 for this array.
+pub(super) fn labels<R: Read + Seek>(
+    owner: u32, arr: u32, l: &mut Linker<R>, c: &mut Vec<W<'static>>,
+) -> Result<()> {
+    let class = l.builtin_instance(CALLER);
+    field(class, 8, owner, c);
+    c.extend([
+        W::LocalTee(LABELS), W::RefIsNull, W::If(BlockType::Empty),
+        W::LocalGet(owner), cast(class), W::LocalGet(owner),
+        W::Call(virtual_call(CALLER, "codeLength", "()I", l)?),
+        W::I32Const(1), W::I32Add, W::ArrayNewDefault(arr), W::LocalTee(LABELS),
+        W::StructSet { struct_type_index: class, field_index: 8 }, W::End,
+    ]);
+    Ok(())
+}
+pub(super) fn label<R: Read + Seek>(
     arr: u32,
     slot: u32,
     l: &mut Linker<R>,
@@ -307,6 +278,21 @@ fn construct<R: Read + Seek>(
         }
     };
     match kind {
+        TypeAnnotationAttribute => {
+            // Traversal and findAttribute must expose the same cached instance.
+            c.extend([
+                W::LocalGet(0),
+                W::Call(virtual_call(CALLER, "attributes", LIST, l)?),
+                W::LocalGet(A),
+                W::Call(virtual_call(
+                    Builtin::Collections(Collection::List),
+                    "get",
+                    "(I)Ljava/lang/Object;",
+                    l,
+                )?),
+            ]);
+            return Ok(());
+        }
         LabelTarget | BranchInstruction | JsrInstruction => {
             label(arr, A, l, c)?;
             c.push(W::LocalSet(X));
@@ -337,12 +323,15 @@ fn construct<R: Read + Seek>(
             ]);
             set(&[X])
         }
-        NewObjectInstruction
+        FieldInstruction
+        | InvokeInstruction
+        | InvokeDynamicInstruction
+        | LoadConstantInstruction
+        | NewObjectInstruction
         | NewReferenceArrayInstruction
         | NewMultiArrayInstruction
         | TypeCheckInstruction => {
-            text(class, 0, l, c)?;
-            class_entry(l, c);
+            pool_entry(class, None, l, c)?;
             c.push(W::LocalSet(X));
             set(if kind == NewMultiArrayInstruction {
                 &[X, A]
@@ -350,36 +339,22 @@ fn construct<R: Read + Seek>(
                 &[X]
             })
         }
-        FieldInstruction | InvokeInstruction | InvokeDynamicInstruction => {
-            if kind != InvokeDynamicInstruction {
-                text(class, 0, l, c)?;
-                class_entry(l, c);
-                c.push(W::LocalSet(X))
+        CharacterRange => {
+            // The two label positions share a single packed operand.
+            c.extend([W::LocalGet(A), W::I32Const(16), W::I32ShrU, W::LocalSet(B)]);
+            label(arr, B, l, c)?;
+            c.extend([W::LocalSet(X), W::LocalGet(A), W::I32Const(0xffff), W::I32And, W::LocalSet(B)]);
+            label(arr, B, l, c)?;
+            c.push(W::LocalSet(Y));
+            for (property, slot) in [(host::B, B), (host::C, C), (host::D, D)] {
+                read(class, property, l, c);
+                c.push(W::LocalSet(slot));
             }
-            for (property, slot) in [(1, Y), (2, Z)] {
-                text(class, property, l, c)?;
-                utf8_entry(l, c);
-                c.push(W::LocalSet(slot))
-            }
-            if kind == InvokeDynamicInstruction {
-                read(class, host::B, l, c);
-                c.push(W::LocalSet(B));
-                memberentry::create_dynamic(Y, Z, A, B, l, c)?
-            } else {
-                memberentry::create_member(kind == InvokeInstruction, X, Y, Z, Some(A), l, c)?
-            }
-            c.push(W::LocalSet(X));
-            set(&[X])
-        }
-        LoadConstantInstruction => {
-            constant(class, A, false, l, c)?;
-            c.push(W::LocalSet(X));
-            set(&[X])
+            set(&[X, Y, B, C, D])
         }
         LocalVariable | LocalVariableType => {
-            for (p, slot) in [(0, X), (1, Y)] {
-                text(class, p, l, c)?;
-                utf8_entry(l, c);
+            for (high, slot) in [(true, X), (false, Y)] {
+                pool_entry(class, Some(high), l, c)?;
                 c.push(W::LocalSet(slot))
             }
             for (p, slot) in [(host::B, Z), (host::C, U)] {
@@ -401,8 +376,7 @@ fn construct<R: Read + Seek>(
             }
             read(class, host::D, l, c);
             c.push(W::If(BlockType::Result(PAYLOAD)));
-            text(class, 0, l, c)?;
-            class_entry(l, c);
+            pool_entry(class, None, l, c)?;
             c.extend([W::Else, NIL, W::End]);
             optional(class, l, c)?;
             c.push(W::LocalSet(U));
@@ -466,108 +440,47 @@ fn construct<R: Read + Seek>(
     }
     instruction::new_decoded(kind.name(), OPCODE, args, l, c)
 }
-pub(super) fn constant<R: Read + Seek>(
+
+
+// Resolve through the declaring class once per traversal. Methods with no
+// pool operands can still be traversed without materializing the pool.
+fn pool_entry<R: Read + Seek>(
     class: u32,
-    kind: u32,
-    attribute: bool,
+    packed_high: Option<bool>,
     l: &mut Linker<R>,
     c: &mut Vec<W<'static>>,
 ) -> Result<()> {
-    // ConstantValue attributes and ldc use the same decoded operand shape.
-    let read = |class, p, l: &mut Linker<R>, c: &mut Vec<W<'static>>| {
-        if attribute {
-            pool::number(class, p, l, c)
-        } else {
-            self::read(class, p, l, c)
-        }
-    };
-    c.push(W::Block(BlockType::Result(PAYLOAD)));
-    for (tag, p) in [
-        (1, Primitive::Int),
-        (2, Primitive::Long),
-        (3, Primitive::Float),
-        (4, Primitive::Double),
-    ] {
-        c.extend([
-            W::LocalGet(kind),
-            W::I32Const(tag),
-            W::I32Eq,
-            W::If(BlockType::Empty),
-        ]);
-        read(class, host::D, l, c);
-        read(class, host::B, l, c);
-        if matches!(p, Primitive::Long | Primitive::Double) {
-            c.push(W::I64ExtendI32U);
-            read(class, host::C, l, c);
-            c.extend([W::I64ExtendI32U, W::I64Const(32), W::I64Shl, W::I64Or]);
-        }
-        match p {
-            Primitive::Float => c.push(W::F32ReinterpretI32),
-            Primitive::Double => c.push(W::F64ReinterpretI64),
-            _ => {}
-        }
-        c.extend([
-            W::Call(static_call(
-                class,
-                Builtin::Wrapper(p),
-                "valueOf",
-                &p.factory_descriptor(),
-                l,
-            )?),
-            W::I32Const(tag),
-            W::StructNew(l.builtin_instance(LiteralValue(tag as u8).builtin())),
-            W::Br(1),
-            W::End,
-        ]);
-    }
+    let method = l.builtin_instance(ParsedMethod.builtin());
+    c.extend([W::LocalGet(POOL), W::RefIsNull, W::If(BlockType::Empty)]);
+    field(class, PARENT, 0, c);
     c.extend([
-        W::LocalGet(kind),
-        W::I32Const(5),
-        W::I32Eq,
-        W::If(BlockType::Empty),
-    ]);
-    read(class, host::D, l, c);
-    if attribute {
-        pool::text(class, l, c)?;
-    } else {
-        text(class, 0, l, c)?;
-    }
-    c.extend([
-        W::RefAsNonNull,
-        W::StructNew(l.runtime_string()),
-        W::I32Const(5),
-        W::StructNew(l.builtin_instance(LiteralValue(5).builtin())),
-        W::Br(1),
-        W::End,
-    ]);
-    if attribute {
-        c.extend([W::Unreachable, W::End]);
-        return Ok(());
-    }
-    read(class, host::D, l, c);
-    c.extend([
-        W::Block(BlockType::Result(PAYLOAD)),
-        W::LocalGet(kind),
-        W::I32Const(6),
-        W::I32Eq,
-        W::If(BlockType::Empty),
-    ]);
-    text(class, 0, l, c)?;
-    class_entry(l, c);
-    c.extend([
+        cast(method),
+        W::StructGet {
+            struct_type_index: method,
+            field_index: MEMBER_PARENT,
+        },
         W::Call(virtual_call(
-            ClassEntry.builtin(),
-            "asSymbol",
-            "()Ljava/lang/constant/ClassDesc;",
+            ParsedClass.builtin(),
+            "constantPool",
+            "()Ljava/lang/classfile/constantpool/ConstantPool;",
             l,
         )?),
-        W::Br(1),
+        W::LocalSet(POOL),
         W::End,
-        NIL,
-        W::End,
-        W::LocalGet(kind),
-        W::StructNew(l.builtin_instance(ParsedConstant.builtin())),
-        W::End,
+        W::LocalGet(POOL),
     ]);
+    read(class, host::D, l, c);
+    // Local-variable rows pack the name and descriptor indices in one operand.
+    match packed_high {
+        Some(true) => c.extend([W::I32Const(16), W::I32ShrU]),
+        Some(false) => c.extend([W::I32Const(0xffff), W::I32And]),
+        None => {}
+    }
+    c.push(W::Call(virtual_call(
+        ParsedPool.builtin(),
+        "entryByIndex",
+        "(I)Ljava/lang/classfile/constantpool/PoolEntry;",
+        l,
+    )?));
     Ok(())
 }

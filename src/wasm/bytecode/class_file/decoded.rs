@@ -1,5 +1,7 @@
 //! Lazy, ordered Code elements. Reuse the compiler decoder for operand widths,
 //! switch alignment, branch offsets and constant pool resolution.
+pub mod frames;
+pub mod debug;
 use super::super::decode::{self, Op, SwitchCases};
 use crate::java::classfile::{ClassFile, Number};
 use anyhow::{Context, Result, ensure};
@@ -57,9 +59,45 @@ kinds!(
     NewMultiArrayInstruction,
     TypeCheckInstruction,
     MonitorInstruction,
-    ThrowInstruction
+    ThrowInstruction,
+    CharacterRange,
+    TypeAnnotationAttribute
 );
 use Kind::*;
+pub(super) fn opcode_kind(byte:u8)->Result<Kind> {
+    Ok(match byte {
+        0 => NopInstruction,
+        1..=15 => IntrinsicConstantInstruction,
+        16 | 17 => ArgumentConstantInstruction,
+        18..=20 => LoadConstantInstruction,
+        21..=45 => LoadInstruction,
+        46..=53 => ArrayLoadInstruction,
+        54..=78 => StoreInstruction,
+        79..=86 => ArrayStoreInstruction,
+        87..=95 => StackInstruction,
+        96..=131 | 148..=152 | 190 => OperatorInstruction,
+        132 => IncrementInstruction,
+        133..=147 => ConvertInstruction,
+        153..=167 | 198..=200 => BranchInstruction,
+        168 | 201 => JsrInstruction,
+        169 => RetInstruction,
+        170 => TableSwitchInstruction,
+        171 => LookupSwitchInstruction,
+        172..=177 => ReturnInstruction,
+        178..=181 => FieldInstruction,
+        182..=185 => InvokeInstruction,
+        186 => InvokeDynamicInstruction,
+        187 => NewObjectInstruction,
+        188 => NewPrimitiveArrayInstruction,
+        189 => NewReferenceArrayInstruction,
+        191 => ThrowInstruction,
+        192 | 193 => TypeCheckInstruction,
+        194 | 195 => MonitorInstruction,
+        197 => NewMultiArrayInstruction,
+        _ => anyhow::bail!("Bad opcode {byte}"),
+    })
+}
+
 struct Row {
     kind: Kind,
     opcode: i32,
@@ -118,6 +156,7 @@ impl Table {
         class: &ClassFile,
         method: usize,
         meta: &crate::java::classfile::ModelCode,
+        frames: &frames::Table,
     ) -> Result<Self> {
         let code = class
             .methods
@@ -130,34 +169,67 @@ impl Table {
             .iter()
             .flat_map(|(_, op)| op.targets())
             .collect::<BTreeSet<_>>();
-        for handler in &code.handlers {
+        labels.extend(&frames.labels);
+        labels.extend(&meta.type_labels);
+        for (i, handler) in code.handlers.iter().enumerate() {
             labels.extend([handler.start, handler.end, handler.target]);
             let mut row = Row::pseudo(ExceptionCatch, handler.target);
             row.args[1] = handler.start as i32;
             row.args[2] = handler.end as i32;
-            row.args[3] = handler.class.is_some() as i32;
+            row.args[3] = i32::from(meta.catch_types[i]);
             if let Some(name) = &handler.class {
                 row.text.push(name.encode_utf16().collect());
             }
             out.push(row)
         }
-        for var in &meta.variables {
-            labels.extend([var.start, var.end]);
-            let mut row = Row::pseudo(
-                if var.generic {
-                    LocalVariableType
-                } else {
-                    LocalVariable
-                },
-                var.slot as usize,
-            );
-            row.args[1] = var.start as i32;
-            row.args[2] = var.end as i32;
-            row.text = vec![
-                var.name.encode_utf16().collect(),
-                var.descriptor.encode_utf16().collect(),
-            ];
-            out.push(row);
+        // Preserve attribute order, including repeated and interleaved tables.
+        if !meta.drop_debug {
+            for (position, (attr, range)) in meta.attributes.iter().zip(&meta.debug_ranges).enumerate() {
+                match attr.name.as_str() {
+                    "RuntimeVisibleTypeAnnotations" | "RuntimeInvisibleTypeAnnotations" => {
+                        out.push(Row::pseudo(TypeAnnotationAttribute, position));
+                    }
+                    "CharacterRangeTable" => {
+                        for entry in &meta.character_ranges[range.clone()] {
+                            let start = usize::from(entry.start);
+                            // The raw end PC is inclusive. Labels use exclusive ends.
+                            let end = usize::from(entry.end) + 1;
+                            ensure!(start < end && end <= code.bytes.len(), "Invalid character range");
+                            labels.extend([start, end]);
+                            let mut row = Row::new(CharacterRange, 0);
+                            row.args = [
+                                ((start << 16) | end) as i32,
+                                entry.source_start,
+                                entry.source_end,
+                                i32::from(entry.flags),
+                            ];
+                            out.push(row);
+                        }
+                    }
+                    "LocalVariableTable" | "LocalVariableTypeTable" => {
+                        for var in &meta.variables[range.clone()] {
+                            labels.extend([var.start, var.end]);
+                            let mut row = Row::pseudo(
+                                if var.generic {
+                                    LocalVariableType
+                                } else {
+                                    LocalVariable
+                                },
+                                var.slot as usize,
+                            );
+                            row.args[1] = var.start as i32;
+                            row.args[2] = var.end as i32;
+                            row.args[3] = (i32::from(var.name_index) << 16) | i32::from(var.descriptor_index);
+                            row.text = vec![
+                                var.name.encode_utf16().collect(),
+                                var.descriptor.encode_utf16().collect(),
+                            ];
+                            out.push(row);
+                        }
+                    }
+                    _ => {}
+                }
+            }
         }
         let mut lines = code.lines.iter().peekable();
         for (pc, op) in ops {
@@ -170,37 +242,7 @@ impl Table {
             let raw = code.bytes[pc];
             let wide = raw == 196;
             let byte = if wide { code.bytes[pc + 1] } else { raw };
-            let kind = match byte {
-                0 => NopInstruction,
-                1..=15 => IntrinsicConstantInstruction,
-                16 | 17 => ArgumentConstantInstruction,
-                18..=20 => LoadConstantInstruction,
-                21..=45 => LoadInstruction,
-                46..=53 => ArrayLoadInstruction,
-                54..=78 => StoreInstruction,
-                79..=86 => ArrayStoreInstruction,
-                87..=95 => StackInstruction,
-                96..=131 | 148..=152 | 190 => OperatorInstruction,
-                132 => IncrementInstruction,
-                133..=147 => ConvertInstruction,
-                153..=167 | 198..=200 => BranchInstruction,
-                168 | 201 => JsrInstruction,
-                169 => RetInstruction,
-                170 => TableSwitchInstruction,
-                171 => LookupSwitchInstruction,
-                172..=177 => ReturnInstruction,
-                178..=181 => FieldInstruction,
-                182..=185 => InvokeInstruction,
-                186 => InvokeDynamicInstruction,
-                187 => NewObjectInstruction,
-                188 => NewPrimitiveArrayInstruction,
-                189 => NewReferenceArrayInstruction,
-                191 => ThrowInstruction,
-                192 | 193 => TypeCheckInstruction,
-                194 | 195 => MonitorInstruction,
-                197 => NewMultiArrayInstruction,
-                _ => anyhow::bail!("Bad opcode {byte}"),
-            };
+            let kind = opcode_kind(byte)?;
             let mut row = Row::new(kind, i32::from(byte) | if wide { 0xc400 } else { 0 });
             let a = &mut row.args;
             match op {
@@ -282,7 +324,8 @@ impl Table {
                 }
                 _ => {}
             }
-            if kind == LoadConstantInstruction {
+            // Operand D holds the original pool index, even for duplicate entries.
+            if matches!(byte, 18..=20 | 178..=187 | 189 | 192 | 193 | 197) {
                 row.args[3] = if byte == 18 {
                     i32::from(code.bytes[pc + 1])
                 } else {

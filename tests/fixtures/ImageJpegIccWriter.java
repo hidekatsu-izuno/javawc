@@ -8,6 +8,17 @@ import java.io.FileOutputStream;
 import javax.imageio.ImageIO;
 
 public class ImageJpegIccWriter {
+    static void part(DataOutputStream out, byte[] bytes, int start, int length,
+                     int number, int count) throws Exception {
+        out.writeShort(0xffe2);
+        out.writeShort(length + 16);
+        out.writeBytes("ICC_PROFILE");
+        out.writeByte(0);
+        out.writeByte(number);
+        out.writeByte(count);
+        out.write(bytes, start, length);
+    }
+
     public static void main(String[] args) throws Exception {
         BufferedImage image = new BufferedImage(32, 8, BufferedImage.TYPE_INT_RGB);
         int[] levels = {16, 64, 128, 192};
@@ -24,13 +35,16 @@ public class ImageJpegIccWriter {
             if (profile.length > 65519) throw new AssertionError("profile exceeds one APP2 segment");
             try (DataOutputStream file = new DataOutputStream(new FileOutputStream(space + ".jpg"))) {
                 file.write(jpeg, 0, offset);
-                file.writeShort(0xffe2);
-                file.writeShort(profile.length + 16);
-                file.writeBytes("ICC_PROFILE");
-                file.writeByte(0);
-                file.writeShort(0x0101);
-                file.write(profile);
+                part(file, profile, 0, profile.length, 1, 1);
                 file.write(jpeg, offset, jpeg.length - offset);
+            }
+            if (space == ColorSpace.CS_LINEAR_RGB) {
+                try (DataOutputStream file = new DataOutputStream(new FileOutputStream("split.jpg"))) {
+                    file.write(jpeg, 0, offset);
+                    part(file, profile, 0, 137, 1, 2);
+                    part(file, profile, 137, profile.length - 137, 2, 2);
+                    file.write(jpeg, offset, jpeg.length - offset);
+                }
             }
         }
     }

@@ -2,8 +2,7 @@
 //! ClassEntry/Utf8Entry helpers, AttributeMapper.stability, and ClassHierarchyResolver.
 use super::*;
 use crate::wasm::bytecode::{
-    documents::throw,
-    memberentry, opcodes,
+    opcodes,
 };
 use W::*;
 use crate::wasm::bytecode::Code;
@@ -29,9 +28,6 @@ pub(crate) enum Op {
     SuperclassOf,
     InterfacesOf(bool, bool),
     ClassConstantValue,
-    ClassMatches,
-    Utf8IsFieldType,
-    Utf8IsMethodType,
     ModelConstantPool,
     InfoOfClass,
     InfoOfInterface,
@@ -71,27 +67,8 @@ impl Op {
         c: &mut Code,
     ) -> Result<Vec<ValType>> {
         match self {
-            Self::OfOptions => {
-                // static ClassFile.of(Option... options): validate array & elements non-null
-                let arr = l.classes.load(OPTION_ARRAY)?;
-                nonnull(0, l, c);
-                validate_options_array(0, arr, 1, 2, c, l);
-                c.extend([
-                    LocalGet(0),
-                    StructNew(l.builtin_instance(Context.builtin())),
-                ]);
-                Ok(vec![ValType::I32, ValType::I32])
-            }
-            Self::WithOptions => {
-                // Context.withOptions(Option... options): validate array & elements non-null
-                let arr = l.classes.load(OPTION_ARRAY)?;
-                nonnull(1, l, c);
-                validate_options_array(1, arr, 2, 3, c, l);
-                c.extend([
-                    LocalGet(1),
-                    StructNew(l.builtin_instance(Context.builtin())),
-                ]);
-                Ok(vec![ValType::I32, ValType::I32])
+            Self::OfOptions | Self::WithOptions => {
+                context(matches!(self, Self::WithOptions), l, c)
             }
             Self::ParsePath => {
                 // default ClassFile.parse(Path path): parse(Files.readAllBytes(path))
@@ -178,81 +155,7 @@ impl Op {
                 ]);
                 Ok(vec![])
             }
-            Self::ClassMatches => {
-                nonnull(1, l, c);
-                c.extend([
-                    LocalGet(0),
-                    Call(virtual_call(
-                        ClassEntry.builtin(),
-                        "asSymbol",
-                        "()Ljava/lang/constant/ClassDesc;",
-                        l,
-                    )?),
-                    LocalGet(1),
-                    Call(virtual_call(
-                        ClassDesc.builtin(),
-                        "equals",
-                        "(Ljava/lang/Object;)Z",
-                        l,
-                    )?),
-                ]);
-                Ok(vec![])
-            }
-            Self::Utf8IsFieldType => {
-                nonnull(1, l, c);
-                field(class, 0, 0, c);
-                c.extend([
-                    LocalGet(1),
-                    Call(virtual_call(
-                        ClassDesc.builtin(),
-                        "descriptorString",
-                        TEXT,
-                        l,
-                    )?),
-                    Call(virtual_call(
-                        Builtin::String,
-                        "equals",
-                        "(Ljava/lang/Object;)Z",
-                        l,
-                    )?),
-                ]);
-                Ok(vec![])
-            }
-            Self::Utf8IsMethodType => {
-                nonnull(1, l, c);
-                field(class, 0, 0, c);
-                c.extend([
-                    LocalGet(1),
-                    Call(virtual_call(
-                        MethodTypeDesc.builtin(),
-                        "descriptorString",
-                        TEXT,
-                        l,
-                    )?),
-                    Call(virtual_call(
-                        Builtin::String,
-                        "equals",
-                        "(Ljava/lang/Object;)Z",
-                        l,
-                    )?),
-                ]);
-                Ok(vec![])
-            }
-            Self::ModelConstantPool => {
-                // ParsedClass.constantPool(): lazily cache a ConstantPool instance in slot 7
-                cached(class, 7, c, |c| {
-                    let builder = Builtin::MemberEntry(memberentry::Class::ConstantPoolBuilder);
-                    c.push(Call(static_call(
-                        class,
-                        builder,
-                        "of",
-                        "()Ljava/lang/classfile/constantpool/ConstantPoolBuilder;",
-                        l,
-                    )?));
-                    Ok(())
-                })?;
-                Ok(vec![PAYLOAD])
-            }
+            Self::ModelConstantPool => parsed_pool::materialize(class, l, c),
             Self::InfoOfClass => {
                 // ClassHierarchyInfo.ofClass(ClassDesc superClass) -> kind=0, super=arg0
                 c.extend([
@@ -385,45 +288,120 @@ impl Op {
     }
 }
 
-fn validate_options_array<R: Read + Seek>(
-    arr_local: u32,
-    arr_ty: u32,
-    idx: u32,
-    len: u32,
-    c: &mut Code,
-    l: &mut Linker<R>,
-) {
+// Each immutable context holds at most one value of each option kind.
+// Neither the caller's array nor the previous context is retained.
+use opcodes::Class as OptionEnum;
+const OPTIONS: [Builtin; 10] = [
+    Builtin::Opcodes(OptionEnum::DebugElementsOption),
+    Builtin::Opcodes(OptionEnum::LineNumbersOption),
+    Builtin::Opcodes(OptionEnum::AttributesProcessingOption),
+    Builtin::Opcodes(OptionEnum::ConstantPoolSharingOption),
+    Builtin::Opcodes(OptionEnum::DeadCodeOption),
+    Builtin::Opcodes(OptionEnum::DeadLabelsOption),
+    Builtin::Opcodes(OptionEnum::ShortJumpsOption),
+    Builtin::Opcodes(OptionEnum::StackMapsOption),
+    Builtin::ClassFileApi(ParsedAttributeMapperOption),
+    Builtin::ClassFileApi(ParsedClassHierarchyResolverOption),
+];
+pub(super) const COUNT: usize = OPTIONS.len();
+
+fn context<R: Read + Seek>(inherit: bool, l: &mut Linker<R>, c: &mut Code) -> Result<Vec<ValType>> {
+    let arr = l.classes.load(OPTION_ARRAY)?;
+    let ty = l.builtin_instance(Context.builtin());
+    let input = u32::from(inherit);
+    let index = input + 1;
+    let item = index + 1;
+    let first = item + 1;
+    nonnull(input, l, c);
+    if inherit {
+        for slot in 0..COUNT as u32 {
+            field(ty, slot, 0, c);
+            c.push(LocalSet(first + slot));
+        }
+    }
     c.extend([
-        LocalGet(arr_local),
-        cast(arr_ty),
-        ArrayLen,
-        LocalSet(len),
-        I32Const(0),
-        LocalSet(idx),
         Block(BlockType::Empty),
         Loop(BlockType::Empty),
-        LocalGet(idx),
-        LocalGet(len),
+        LocalGet(index),
+        LocalGet(input),
+        cast(arr),
+        ArrayLen,
         I32GeU,
         BrIf(1),
-        LocalGet(arr_local),
-        cast(arr_ty),
-        LocalGet(idx),
-        ArrayGet(arr_ty),
-        RefIsNull,
-        If(BlockType::Empty),
+        LocalGet(input),
+        cast(arr),
+        LocalGet(index),
+        ArrayGet(arr),
+        LocalSet(item),
     ]);
-    throw(Builtin::NullPointerException, l, c);
-    c.extend([
-        End,
-        LocalGet(idx),
-        I32Const(1),
-        I32Add,
-        LocalSet(idx),
-        Br(0),
-        End,
-        End,
-    ]);
+    nonnull(item, l, c);
+    for (slot, option) in OPTIONS.into_iter().enumerate() {
+        let kind = l.classes.load_builtin(option);
+        c.extend([
+            LocalGet(item),
+            RefTestNonNull(HeapType::Concrete(kind)),
+            If(BlockType::Empty),
+            LocalGet(item),
+            LocalSet(first + slot as u32),
+            End,
+        ]);
+    }
+    c.extend([LocalGet(index), I32Const(1), I32Add, LocalSet(index), Br(0), End, End]);
+    c.extend((first..first + COUNT as u32).map(LocalGet));
+    c.push(StructNew(ty));
+    let mut locals = vec![ValType::I32];
+    locals.extend([PAYLOAD; COUNT + 1]);
+    Ok(locals)
+}
+
+pub(super) const DROP_DEAD_LABELS: i32 = 4;
+pub(super) const GENERATE_STACK_MAPS: i32 = 8;
+pub(super) const DROP_STACK_MAPS: i32 = 16;
+
+pub(super) fn build_flags<R: Read + Seek>(l: &mut Linker<R>, c: &mut Code) {
+    flags(
+        &[
+            (0, "DROP_DEBUG", abi::DROP_DEBUG),
+            (5, "DROP_DEAD_LABELS", DROP_DEAD_LABELS),
+            (7, "GENERATE_STACK_MAPS", GENERATE_STACK_MAPS),
+            (7, "DROP_STACK_MAPS", DROP_STACK_MAPS),
+        ],
+        l,
+        c,
+    );
+}
+
+pub(super) fn parse_flags<R: Read + Seek>(l: &mut Linker<R>, c: &mut Code) {
+    flags(
+        &[
+            (0, "DROP_DEBUG", abi::DROP_DEBUG),
+            (1, "DROP_LINE_NUMBERS", abi::DROP_LINE_NUMBERS),
+        ],
+        l,
+        c,
+    );
+}
+
+fn flags<R: Read + Seek>(
+    items: &[(usize, &'static str, i32)],
+    l: &mut Linker<R>,
+    c: &mut Code,
+) {
+    let ty = l.builtin_instance(Context.builtin());
+    c.push(I32Const(0));
+    for &(slot, name, mask) in items {
+        let option = OPTIONS[slot];
+        let kind = l.builtin_instance(option);
+        c.push(Call(l.initialize(kind)));
+        field(ty, slot as u32, 0, c);
+        c.extend([
+            GlobalGet(l.object_constant(option, name).index),
+            RefEq,
+            I32Const(mask),
+            I32Mul,
+            I32Or,
+        ]);
+    }
 }
 
 /// Emit `HierarchyResolverImpl.getClassInfo(ClassDesc desc)`.
@@ -633,17 +611,23 @@ fn emit_resolver_get_info<R: Read + Seek>(
         End,
     ]);
 
-    // Default / class loading (kinds 3, 4, 6): try Class.forName(binaryName)
+    // Reading hierarchy metadata must not run application initializers.
+    // Both loader-based variants retain their loader in field 1.
     exceptions::open_catch(c);
     c.extend([
         LocalGet(3),
-        Call(static_call(
-            class,
-            Builtin::Class,
-            "forName",
-            "(Ljava/lang/String;)Ljava/lang/Class;",
-            l,
-        )?),
+        I32Const(0),
+        LocalGet(2),
+        I32Const(4),
+        I32Eq,
+        If(BlockType::Result(PAYLOAD)),
+        Call(static_call(class, Builtin::ClassLoader, "getSystemClassLoader", "()Ljava/lang/ClassLoader;", l)?),
+        Else,
+    ]);
+    field(class, 1, 0, c);
+    c.extend([
+        End,
+        Call(l.for_name_without_initialization()),
         LocalSet(4),
         LocalGet(4),
         Call(virtual_call(Builtin::Class, "isInterface", "()Z", l)?),

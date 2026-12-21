@@ -14,7 +14,7 @@ use anyhow::{Context, Result, bail};
 use javawc::wasm::{foreign_upcalls, nio_file_abi};
 use wasmtime::{Caller, Extern, Linker, Store, Val, ValType};
 use wasmtime_wasi::{
-    FsPerms, I32Exit, WasiCtx,
+    I32Exit, WasiCtx,
     filesystem::{Descriptor, WasiFilesystemView},
     p1::{self, WasiP1Ctx},
 };
@@ -87,17 +87,16 @@ pub(super) fn requires_runtime(bytes: &[u8]) -> bool {
                 }))
 }
 
-// Keep successful launch probes only when we already know the embedded
-// loader will need the bytes. External execution still streams one at a time.
+// Reuse the bytes inspected for launch properties when linking preloads.
 pub(super) struct Preloads<'a> {
     #[cfg(feature = "compiler")]
     pub(super) display: Option<super::browser::Display>,
-    paths: &'a [(String, PathBuf, OsString)],
+    paths: &'a [(String, PathBuf)],
     inspected: HashMap<&'a str, Vec<u8>>,
 }
 
 impl<'a> Preloads<'a> {
-    pub fn new(paths: &'a [(String, PathBuf, OsString)]) -> Self {
+    pub fn new(paths: &'a [(String, PathBuf)]) -> Self {
         Self {
             #[cfg(feature = "compiler")]
             display: None,
@@ -106,23 +105,20 @@ impl<'a> Preloads<'a> {
         }
     }
 
-    pub fn inspect(&mut self, core: &[u8]) -> (bool, bool) {
-        let mut runtime = requires_runtime(core);
+    pub fn inspect(&mut self, core: &[u8]) -> bool {
         let mut properties = javawc::wasm::uses_vm_launch_properties(core);
-        for (name, path, _) in self.paths {
-            if runtime && properties {
-                break;
-            }
+        for (name, path) in self.paths {
             // Leave read errors to the loader with its original context.
             if let Ok(bytes) = std::fs::read(path) {
-                runtime = runtime || requires_runtime(&bytes);
                 properties = properties || javawc::wasm::uses_vm_launch_properties(&bytes);
-                if runtime {
-                    self.inspected.insert(name, bytes);
-                }
+                self.inspected.insert(name, bytes);
             }
         }
-        (runtime, properties)
+        properties
+    }
+
+    pub fn has_runtime(&self, core: &[u8]) -> bool {
+        requires_runtime(core) || self.inspected.values().any(|bytes| requires_runtime(bytes))
     }
 }
 
@@ -357,12 +353,9 @@ pub(super) fn host(
         .map(OsStr::to_string_lossy)
         .collect();
     let mut builder = WasiCtx::builder();
+    super::network::configure_wasi(&mut builder);
     builder.inherit_stdio().args(&argv).envs(environment);
-    for (host, guest) in directories {
-        builder
-            .preopened_dir(host, guest, FsPerms::ReadWrite)
-            .map_err(|error| error.context(format!("preopening {} for {guest}", host.display())))?;
-    }
+    super::preopen_directories(&mut builder, directories)?;
     let datagrams = super::datagrams::Datagrams::for_command(&mut builder);
     let mut wasi = builder.build_p1();
     let mounts = unix_filesystem::mounts(&mut wasi)?;
@@ -413,7 +406,7 @@ pub(super) fn run(
         };
         let preloads = preloads
             .iter()
-            .map(|(name, path, _)| {
+            .map(|(name, path)| {
                 let bytes = match inputs.inspected.remove(name.as_str()) {
                     Some(bytes) => bytes,
                     None => std::fs::read(path)

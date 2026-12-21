@@ -63,7 +63,7 @@ fn split(mut p: [Point; 4], n: usize, t: f64) -> ([Point; 4], [Point; 4]) {
 
 // Area splits at horizontal tangents before intersecting vertical edges.
 // This also makes the parameter for a given height unambiguous.
-fn monotone(input: &[Segment]) -> Vec<Segment> {
+pub(in crate::runtime_cli::archive::fonts) fn monotone(input: &[Segment]) -> Vec<Segment> {
     let mut out = Vec::with_capacity(input.len());
     let mut start = [0.; 2];
     let mut prev = start;

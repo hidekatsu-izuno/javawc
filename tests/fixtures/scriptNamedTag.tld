@@ -1,0 +1,12 @@
+<taglib xmlns="https://jakarta.ee/xml/ns/jakartaee" version="4.0">
+  <tlib-version>1.0</tlib-version>
+  <short-name>attrs</short-name>
+  <uri>urn:javawc:named-attrs</uri>
+  <tag>
+    <name>probe</name>
+    <tag-class>fixture.PageAttributeProbe</tag-class>
+    <body-content>empty</body-content>
+    <attribute><name>count</name><rtexprvalue>true</rtexprvalue><type>int</type></attribute>
+    <attribute><name>text</name><rtexprvalue>true</rtexprvalue></attribute>
+  </tag>
+</taglib>

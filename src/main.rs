@@ -27,24 +27,15 @@ fn show_help(text: &str) -> Result<ExitCode, String> {
 }
 
 fn run(args: impl Iterator<Item = OsString>) -> Result<ExitCode, String> {
-    let mut args = cli_config::expand(args)?.into_iter().peekable();
-    if args.next_if_eq("inspect").is_some() {
-        return inspect_archive(args);
-    }
-    if let Some(action) = args
-        .peek()
-        .and_then(|arg| arg.to_str())
-        .filter(|arg| matches!(*arg, "run" | "serve"))
-        .map(str::to_owned)
-    {
-        args.next();
-        return runtime_cli::run(&action, args);
-    }
-    let native = args.next_if_eq("native").is_some();
-    if !native {
-        args.next_if_eq("compile");
-    }
-    let action = if native { "native" } else { "compile" };
+    let mut args = cli_config::expand(args)?.into_iter();
+    let command = args.next();
+    let action = match command.as_deref().and_then(OsStr::to_str) {
+        Some("--help" | "-h") => return show_help(&cli_config::usage()),
+        Some(action @ ("run" | "serve")) => return runtime_cli::run(action, args),
+        Some(action @ ("compile" | "native")) => action,
+        _ => return Err("expected a subcommand: compile, native, run or serve".into()),
+    };
+    let native = action == "native";
     let mut keep_classes = Vec::new();
     let mut version = JavaVersion::default();
     let mut preview = false;
@@ -165,8 +156,7 @@ fn run(args: impl Iterator<Item = OsString>) -> Result<ExitCode, String> {
             (true, Some("--keep-assertions")) => keep_assertions = true,
             (true, Some("--enable-preview")) => preview = true,
             (true, Some("--wasi-http-component")) => wasi_http_component = true,
-            (true, Some("--javax-to-jakarta")) => remap_javax = true,
-            (true, Some("--no-javax-to-jakarta")) => remap_javax = false,
+            (true, Some("--disable-javax-to-jakarta")) => remap_javax = false,
             (true, Some(option)) if option.starts_with('-') => {
                 return Err(format!("unknown option {option}"));
             }
@@ -483,138 +473,6 @@ fn archive_kind(path: &Path) -> Option<bool> {
     } else {
         None
     }
-}
-
-fn inspect_archive(mut args: impl Iterator<Item = OsString>) -> Result<ExitCode, String> {
-    let mut version = JavaVersion::default();
-    let mut path = None;
-    let mut resolve = false;
-    let mut launch_properties = std::collections::HashMap::new();
-    let mut read_options = true;
-    while let Some(arg) = args.next() {
-        match (read_options, arg.to_str()) {
-            (true, Some("--help" | "-h")) => return show_help(&cli_config::usage()),
-            (true, Some("--")) => read_options = false,
-            (true, Some(option)) if archive_property(option).is_some() => {
-                if let Some((name, value)) = archive_property(option) {
-                    launch_properties.insert(name.to_owned(), value.to_owned());
-                }
-            }
-            (true, Some("--resolve-class-path")) => resolve = true,
-            (true, Some("--java-version")) => {
-                version = args
-                    .next()
-                    .as_deref()
-                    .and_then(|value| value.to_str())
-                    .ok_or("--java-version requires a release number")?
-                    .parse()?;
-            }
-            (true, Some(option)) if option.starts_with('-') => {
-                return Err(format!("unknown option {option}"));
-            }
-            _ if path.is_none() => path = Some(PathBuf::from(arg)),
-            _ => return Err("inspect expects one JAR or WAR file".into()),
-        }
-    }
-    let path = path.ok_or("inspect expects a JAR or WAR file")?;
-    let war = archive_kind(&path).ok_or("inspect expects a JAR or WAR file")?;
-    let context = |error: &dyn std::fmt::Display| format!("{}: {error:#}", path.display());
-    let file = fs::File::open(&path).map_err(|error| context(&error))?;
-    let mut archive = if resolve {
-        BinaryArchive::open_deployment(
-            file,
-            version,
-            war,
-            launch_properties,
-            &Default::default(),
-            Some(&path),
-        )
-    } else {
-        BinaryArchive::open_with_properties(file, version, war, launch_properties)
-    }
-    .map_err(|error| context(&error))?;
-    let mut report = format!("{}\n", archive.kind());
-    use std::fmt::Write as _;
-    for (name, value) in [
-        ("Main-Class", archive.main_class()),
-        ("Start-Class", archive.start_class()),
-    ] {
-        if let Some(value) = value {
-            writeln!(report, "{name}: {value}").unwrap();
-        }
-    }
-    if !archive.manifest_class_path().is_empty() {
-        writeln!(
-            report,
-            "Class-Path: {}",
-            archive.manifest_class_path().join(" ")
-        )
-        .unwrap();
-    }
-    let order: Vec<_> = if resolve {
-        archive.class_unit_order().collect()
-    } else {
-        archive.unit_order().collect()
-    };
-    for unit_id in order {
-        let unit = &archive.units()[unit_id];
-        let classes: Vec<_> = unit
-            .entries
-            .iter()
-            .enumerate()
-            .filter_map(|(index, entry)| entry.is_class().then_some(index))
-            .collect();
-        write!(
-            report,
-            "{:?} {}: {} classes, {} resources",
-            unit.scope,
-            unit.path,
-            classes.len(),
-            unit.entries
-                .iter()
-                .filter(|entry| !entry.is_class() && !entry.name.ends_with('/'))
-                .count()
-        )
-        .unwrap();
-        let versions = classes
-            .into_iter()
-            .map(|entry| {
-                let version = archive.class_version(unit_id, entry)?;
-                Ok::<_, anyhow::Error>((version.major, version.minor))
-            })
-            .collect::<Result<std::collections::BTreeSet<_>, _>>()
-            .map_err(|error| context(&error))?;
-        if !versions.is_empty() {
-            let versions: Vec<_> = versions
-                .into_iter()
-                .map(|(major, minor)| format!("{major}.{minor}"))
-                .collect();
-            write!(report, " (classfile {})", versions.join(", ")).unwrap();
-        }
-        writeln!(report).unwrap();
-    }
-    if resolve {
-        let index = archive.class_index();
-        for (name, candidates) in index.duplicates() {
-            writeln!(
-                report,
-                "Class path candidates for {}",
-                name.replace('/', ".")
-            )
-            .unwrap();
-            for &(unit, entry) in candidates {
-                let unit = &archive.units()[unit];
-                writeln!(
-                    report,
-                    "  {:?} {} ({})",
-                    unit.scope, unit.path, unit.entries[entry].archive_name
-                )
-                .unwrap();
-            }
-        }
-    }
-    print!("{report}");
-    Ok(ExitCode::SUCCESS)
 }
 
 fn write_wasm(output: &Path, wasm: &[u8]) -> io::Result<()> {

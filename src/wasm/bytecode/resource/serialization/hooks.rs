@@ -2,7 +2,7 @@
 
 use std::io::{Read, Seek};
 
-use wasm_encoder::{BlockType, Instruction as W, ValType};
+use wasm_encoder::{BlockType, HeapType, Instruction as W, ValType};
 
 use crate::java::classfile::{ABSTRACT, BRIDGE, MethodRef, PRIVATE, PROTECTED, PUBLIC, STATIC};
 use crate::wasm::bytecode::{
@@ -13,10 +13,12 @@ use crate::wasm::bytecode::{
     collections::{Class as Collection, enum_set::wire as enum_set},
     concat,
     concurrent::Class as Atomic,
+    crypto::Class as Crypto,
     documents::field,
     exceptions::{self, Builtin, PAYLOAD},
-    language::{comparator::order, management::jmx::openmbean::wire as open_wire},
+    language::lambda_metafactory,
     language::management::rmi::wire::REMOTE_OBJECT,
+    language::{comparator::order, management::jmx::openmbean::wire as open_wire},
     link::Linker,
     reflection::CLASS_ID,
 };
@@ -101,6 +103,18 @@ impl Kind {
                                 | order::CASE_INSENSITIVE
                         )
                     );
+                let certificate_hook = matches!(
+                    (self, builtin),
+                    (
+                        Self::WriteReplace,
+                        Some(Builtin::Crypto(Crypto::Certificate | Crypto::CertPath))
+                    ) | (
+                        Self::ReadResolve,
+                        Some(Builtin::Crypto(
+                            Crypto::CertificateRep | Crypto::CertPathRep
+                        ))
+                    )
+                );
                 let accumulator_hook = owner == class
                     && matches!(
                         (self, builtin),
@@ -130,8 +144,10 @@ impl Kind {
                     && owner == class
                     && matches!(builtin, Some(Builtin::Cdi(BeanMetadata | CdiManager)));
                 if (owner == class && builtin == Some(open_wire::ARRAY_TYPE))
+                    || (self == Self::ReadResolve && builtin == Some(super::platform::ICC_PROFILE))
                     || enum_set_replacement
                     || resolve
+                    || certificate_hook
                     || accumulator_hook
                     || collection_replacement
                     || bean_replacement
@@ -247,6 +263,7 @@ impl Clients {
 }
 
 pub(in crate::wasm::bytecode) struct Dispatch {
+    lambda: Option<(u32, u32, u32)>,
     clients: Option<Clients>,
     class: u32,
     object_class: u32,
@@ -279,6 +296,11 @@ impl Dispatch {
             linker.array_helper(ArrayHelper::Test(target))
         });
         Self {
+            lambda: (kind == Kind::WriteReplace).then(|| (
+                linker.classes.load_builtin(Builtin::Proxy),
+                linker.classes.load_builtin(lambda_metafactory::HANDLER),
+                linker.exception(Builtin::IoException(exceptions::io::Class::NotSerializable)),
+            )),
             class: linker.builtin_instance(Builtin::Class),
             object_class: linker.object_class_function(),
             clients,
@@ -293,11 +315,28 @@ impl Dispatch {
         if let Some(wire) = self.clients {
             wire.emit(clients, &mut code);
         }
+        let state = 1;
+        // Runtime-defined lambda classes do not have a linked hook target.
+        // Apply the replacement before ObjectOutputStream records the handle.
+        if let Some((proxy, handler, not_serializable)) = self.lambda {
+            code.extend([
+                W::LocalGet(0), W::RefTestNonNull(HeapType::Concrete(proxy)), W::If(BlockType::Empty),
+            ]);
+            field(proxy, 0, 0, &mut code);
+            code.extend([
+                W::LocalTee(state), W::RefTestNonNull(HeapType::Concrete(handler)), W::If(BlockType::Empty),
+            ]);
+            field(handler, lambda_metafactory::SERIALIZED, state, &mut code);
+            code.extend([
+                W::LocalTee(state), W::RefIsNull, W::If(BlockType::Empty),
+            ]);
+            code.extend(exceptions::throw_new(not_serializable));
+            code.extend([W::End, W::LocalGet(state), W::Return, W::End, W::End]);
+        }
         if targets.is_empty() {
             code.extend([W::LocalGet(0), W::End]);
-            return (signature(), Body::new([], code));
+            return (signature(), Body::new([PAYLOAD], code));
         }
-        let state = 1;
         code.extend([
             W::LocalGet(0),
             W::Call(self.object_class),

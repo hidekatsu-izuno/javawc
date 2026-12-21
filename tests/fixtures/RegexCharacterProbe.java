@@ -23,6 +23,25 @@ public class RegexCharacterProbe {
     }
 
     public static void main(String[] args) {
+        String[] edges = {"\u0085", "\u00a0", "\u1680", "\u180e", "\u2007", "\u2028",
+                "\u2029", "\u202f", "\u3000", "\ufdcf", "\ufdd0", "\ufdef", "\ufdf0",
+                "\ufffe", "\uffff", "\ud83f\udfff", "\udbff\udfff", "\ud800", "\udfff"};
+        for (String family : new String[]{"Lower", "Upper", "Alpha", "Digit", "Alnum",
+                "Punct", "Graph", "Print", "Blank", "Cntrl", "XDigit", "Space", "ASCII",
+                "IsNoncharacter_Code_Point", "IsWhite_Space"}) {
+            for (String mode : new String[]{"", "(?U)"}) {
+                String expression = mode + "\\p{" + family + "}";
+                Pattern pattern = Pattern.compile(expression);
+                int hash = 0;
+                for (int c = 0; c < 256; c++) {
+                    hash = 31 * hash + (pattern.matcher(String.valueOf((char)c)).matches() ? 1 : 0);
+                }
+                for (String edge : edges) {
+                    hash = 31 * hash + (pattern.matcher(edge).matches() ? 1 : 0);
+                }
+                System.out.println(expression + " " + hash);
+            }
+        }
         for (String name : new String[]{
             "javaJavaIdentifierStart", "javaJavaIdentifierPart", "javaUnicodeIdentifierStart",
             "javaUnicodeIdentifierPart", "javaIdentifierIgnorable", "javaMirrored",

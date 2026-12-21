@@ -30,9 +30,13 @@ import java.io.IOException;
 @WebServlet("/")
 public class ServletCdiTypePagesProbe extends HttpServlet {
     @Inject BeanManager manager;
+    public static class Parent {
+        public String inherited, second, third;
+        public void setInherited(String value) { inherited = value; }
+    }
 JAVA
         for ((i=0; i<128; i++)); do
-            echo "    public static class T$i { public int value; public int get() { return value; } }"
+            echo "    public static class T$i extends Parent { public int value; public int get() { return value; } }"
         done
         echo '    public String result() { Class<?>[] types = {'
         for ((i=0; i<128; i++)); do echo "        T$i.class,"; done
@@ -40,8 +44,21 @@ JAVA
         };
         for (int i = types.length - 1; i >= 0; i--) {
             var view = manager.createAnnotatedType(types[i]);
-            if (view.getJavaClass() != types[i] || view.getFields().size() != 1
+            if (view.getJavaClass() != types[i] || view.getFields().size() != 4
                     || view.getConstructors().size() != 1) throw new AssertionError(i);
+            for (var field : view.getFields()) {
+                if (field.getDeclaringType().getJavaClass() != types[i]) throw new AssertionError(i);
+            }
+            boolean found = false;
+            for (var method : view.getMethods()) {
+                if (!method.getJavaMember().getName().equals("setInherited")) continue;
+                if (method.getJavaMember().getDeclaringClass() != Parent.class
+                        || method.getDeclaringType().getJavaClass() != types[i]
+                        || method.getParameters().get(0).getDeclaringCallable() != method)
+                    throw new AssertionError(i);
+                found = true;
+            }
+            if (!found) throw new AssertionError(i);
         }
         return "types " + types.length;
     }

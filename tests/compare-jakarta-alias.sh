@@ -57,7 +57,7 @@ service="$work/classes/META-INF/services/$name"
 echo "$name" >"$service"
 jar cfe "$work/app.jar" JakartaAliasProbe -C "$work/classes" .
 java -jar "$work/app.jar" "$name" >"$work/original"
-"$cli" run --no-javax-to-jakarta "$work/app.jar" -- "$name" >"$work/off"
+"$cli" run --disable-javax-to-jakarta "$work/app.jar" -- "$name" >"$work/off"
 diff -u "$work/original" "$work/off"
 # Only the class name changes, the literal returned by message() stays intact.
 sed '1s/^javax\./jakarta./' "$work/original" >"$work/expected"
@@ -70,7 +70,7 @@ cp "$service" "$work/classes/META-INF/services/jakarta.ws.rs.example.Widget"
 jar cfe "$work/mixed.jar" JakartaAliasProbe -C "$work/classes" .
 "$cli" run "$work/mixed.jar" -- "$name" aliases >"$work/mixed"
 diff -u "$work/expected" "$work/mixed"
-echo 'PASS JakartaAliasProbe (default and --no-javax-to-jakarta)'
+echo 'PASS JakartaAliasProbe (default and --disable-javax-to-jakarta)'
 
 # Compile against an unknown legacy API. Deploy only its Jakarta implementation.
 mkdir -p "$work/extra/META-INF/services" "$work/modern"
@@ -145,7 +145,7 @@ for kind in named automatic; do
     sed 's/^javax\.ws\.rs\.example$/jakarta.ws.rs.example/' "$work/original" >"$work/expected"
     "$cli" run --module-path "$work/widgets.jar" "$work/consumer.jar" >"$work/on"
     diff -u "$work/expected" "$work/on"
-    "$cli" run --no-javax-to-jakarta --module-path "$work/widgets.jar" "$work/consumer.jar" >"$work/off"
+    "$cli" run --disable-javax-to-jakarta --module-path "$work/widgets.jar" "$work/consumer.jar" >"$work/off"
     diff -u "$work/original" "$work/off"
     echo "PASS JakartaAliasProbe ($kind module)"
 done

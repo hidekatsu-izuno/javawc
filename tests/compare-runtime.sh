@@ -177,8 +177,6 @@ if [[ ${1:-} == --archive-layout ]]; then
         if [[ $layout == both ]]; then paths=(WEB-INF BOOT-INF); fi
         (cd "$work" && jar cfm app.jar manifest -C classes . "${paths[@]}")
         "$reference_java" -jar "$work/app.jar" >"$work/reference"
-        "$cli" inspect --java-version "$version" "$work/app.jar" >"$work/report"
-        diff -u <(echo JAR) <(head -1 "$work/report")
         "$cli" compile --java-version "$version" "$work/app.jar" -o "$work/app.wasm"
         "$cli" run "$work/app.wasm" -- >"$work/actual"
         diff -u "$work/reference" "$work/actual"
@@ -210,13 +208,6 @@ JAVA
     jar cefm App "$work/app.jar" "$work/manifest" -C "$work/app" .
     for v in "${profiles[@]}"; do
         if (( v > version )); then continue; fi
-        member=lib/Choice.class
-        if (( v > 8 )); then member="META-INF/versions/$v/$member"; fi
-        "$cli" inspect --resolve-class-path --java-version "$v" "$work/app.jar" >"$work/report"
-        printf '%s\n' 'Class path candidates for lib.Choice' "  Dependency lib.jar ($member)" \
-            '  Dependency second.jar (lib/Choice.class)' >"$work/expected"
-        sed -n '/^Class path candidates for /,$p' "$work/report" >"$work/candidates"
-        diff -u "$work/expected" "$work/candidates"
         "$reference_java" -Djdk.util.jar.version="$v" -jar "$work/app.jar" >"$work/reference"
         "$cli" run --java-version "$v" "$work/app.jar" -- >"$work/actual"
         diff -u "$work/reference" "$work/actual"
@@ -268,11 +259,12 @@ if [[ ${1:-} == --jar-runtime-fragment ]]; then
     "$reference_java" -jar "$work/app.jar" "$work/physical/sample.jar" >"$work/reference"
     "$cli" compile --java-version "$version" "$work/app.jar" -o "$work/app.wasm"
     mv "$work/app.jar" "$work/removed/"
+    cache_args=()
     if [[ ${2:-} == --measure ]]; then
-        export JAVAWC_AOT_CACHE_DIR="$work/cache"
-        mkdir -m 700 "$JAVAWC_AOT_CACHE_DIR"
+        cache_args=(--aot-cache-dir "$work/cache")
+        mkdir -m 700 "$work/cache"
     fi
-    "$cli" run --dir "$work/physical::/data" "$work/app.wasm" -- /data/sample.jar >"$work/actual"
+    "$cli" run "${cache_args[@]}" --allow-dir "$work/physical::/data" "$work/app.wasm" -- /data/sample.jar >"$work/actual"
     diff -u "$work/reference" "$work/actual"
     if [[ ${2:-} == --measure ]]; then
         # This command needs no per-method dispatch images. Reopening the
@@ -283,7 +275,7 @@ if [[ ${1:-} == --jar-runtime-fragment ]]; then
             exit 1
         }
         before=$(stat -c '%i %s %y' "${files[0]}")
-        "$cli" run --dir "$work/physical::/data" "$work/app.wasm" -- /data/sample.jar >"$work/repeat"
+        "$cli" run "${cache_args[@]}" --allow-dir "$work/physical::/data" "$work/app.wasm" -- /data/sample.jar >"$work/repeat"
         diff -u "$work/reference" "$work/repeat"
         after=("$work/cache"/*.cwasm)
         [[ ${#after[@]} == 1 && ${files[0]} == "${after[0]}" ]]
@@ -376,9 +368,6 @@ if [[ ${1:-} == --manifest-symlinks ]]; then
     cp "$work/alias/helper.jar" "$work/alias/extra.jar"
     cp "$work/shared/helper.jar" "$work/shared/extra.jar"
     "$reference_java" -jar "$work/alias/app.jar" >"$work/reference"
-    "$cli" inspect --resolve-class-path --java-version "$version" "$work/alias/app.jar" >"$work/report"
-    sed -n 's/^Dependency \(.*\): [0-9]* classes,.*/\1/p' "$work/report" >"$work/order"
-    diff -u <(printf '%s\n' bridge.jar helper.jar) "$work/order"
     "$cli" compile --java-version "$version" "$work/alias/app.jar" -o "$work/app.wasm"
     mv "$work/real" "$work/removed"
     "$cli" run "$work/app.wasm" -- >"$work/actual"
@@ -439,15 +428,6 @@ with zipfile.ZipFile(sys.argv[1], "a") as jar:
 PYZIP
     printf '%s\n' 'Class-Path: first%20dir/ library.jar second/ first%20dir/' >"$work/manifest"
     jar cefm ManifestDirectoryResourcesProbe "$work/app.jar" "$work/manifest" -C "$work/classes" .
-    "$cli" inspect --java-version "$version" "$work/app.jar" >"$work/contents"
-    if grep -q '^Dependency ' "$work/contents"; then
-        echo "Plain inspection unexpectedly resolved the manifest" >&2
-        exit 1
-    fi
-    "$cli" inspect --resolve-class-path --java-version "$version" "$work/app.jar" >"$work/resolved"
-    printf '%s\n' 'first dir/' 'library.jar' 'second/' >"$work/expected-order"
-    sed -n 's/^Dependency \(.*\): [0-9]* classes,.*/\1/p' "$work/resolved" >"$work/order"
-    diff -u "$work/expected-order" "$work/order"
     "$reference_java" -jar "$work/app.jar" >"$work/reference"
     "$cli" compile --java-version "$version" "$work/app.jar" -o "$work/app.wasm"
     # The Wasm must still serve the same resources without the class path.
@@ -560,7 +540,17 @@ compare_probe() {
             for ((i = 0; i < 600; i++)); do
                 printf '    public int value%d() { return %d; }\n' "$i" "$i"
             done
+            # A large overload set shares one group with distinct names.
+            local kinds=(boolean byte char short int long float double String Object)
+            for ((i = 0; i < 600; i++)); do
+                printf '    public int overloaded(%s a, %s b, %s c) { return %d; }\n' \
+                    "${kinds[i / 100]}" "${kinds[i / 10 % 10]}" "${kinds[i % 10]}" "$i"
+            done
             echo '}'
+            # More owners than the bounded group cache can hold at once.
+            for ((i = 0; i < 17; i++)); do
+                printf 'interface PageOwner%d { default int marker%d() { return %d; } }\n' "$i" "$i" "$i"
+            done
         } >"$dir/PageBase.java"
         javac --release "$release" -d "$dir/classes" "$dir/PageBase.java" "tests/fixtures/$name.java"
     elif [[ $name == HandleInitializationTraceProbe ]]; then
@@ -879,6 +869,13 @@ PYJMX
                 echo "Class.getSimpleName pulled in hidden-member resolution" >&2
                 return 1
             fi ;;
+        SpecialPagesProbe|FindSpecialProbe)
+            if grep -aq 'special-method-range' "$dir/app.wasm"; then
+                echo "findSpecial still uses the precomputed caller/owner table" >&2
+                return 1
+            fi
+            grep -aq 'query-defined-methods' "$dir/app.wasm"
+            ;;
         IntFrequencyProbe)
             grep -aq 'max-int-frequency' "$dir/app.wasm"
             grep -aq 'int-set-scan' "$dir/app.wasm"
@@ -976,12 +973,12 @@ PYJMX
             SSL_CERT_FILE="$dir/unrelated.pem" "${runner[@]}" "$cli" run "$dir/app.wasm" -- >>"$dir/actual"
         fi
     elif [[ $name == JmxModelLogProbe ]]; then
-        "$cli" run "${vm_options[@]}" --dir "$dir/mounted::/data" "$dir/app.wasm" -- /data >"$dir/actual"
+        "$cli" run "${vm_options[@]}" --allow-dir "$dir/mounted::/data" "$dir/app.wasm" -- /data >"$dir/actual"
         test "$(wc -l <"$dir/logs/main.log")" -eq 2
         test "$(wc -l <"$dir/logs/changes.log")" -eq 1
         diff -ru "$dir/logs" "$dir/mounted"
     elif [[ $name == DomLoadSaveProbe ]]; then
-        "$cli" run --dir "$dir/mounted::/data" "$dir/app.wasm" -- file:/data/document.xml >"$dir/actual"
+        "$cli" run --allow-dir "$dir/mounted::/data" "$dir/app.wasm" -- file:/data/document.xml >"$dir/actual"
         test -s "$dir/mounted/document.xml"
         test -s "$dir/mounted/document.xml.second"
     elif [[ $name == HttpContentTypeProbe || $name == HttpByteUploadProbe ]]; then
@@ -2016,6 +2013,11 @@ if [[ ${1:-} == --cross-image-descriptors ]]; then
     exit 0
 fi
 
+if [[ ${1:-} == --method-type-descriptor ]]; then
+    release="$version" compare_probe MethodTypeDescriptorProbe MethodTypeDescriptorPayload MethodTypeDescriptorPayload
+    exit 0
+fi
+
 if [[ ${1:-} == --method-type-factory ]]; then
     release=25 compare_probe MethodTypeFactoryProbe MethodTypeLoaderPayload MethodTypeLoaderPayload
     exit 0
@@ -2068,7 +2070,7 @@ if [[ ${1:-} == --files-lines ]]; then
         jar cfe "$work/app.jar" "$main" -C "$work/classes" .
         "$reference_java" -Dfile.encoding=UTF-8 -jar "$work/app.jar" "$work/tree" >"$work/reference"
         "$cli" compile --java-version "$version" "$work/app.jar" -o "$work/app.wasm"
-        "$cli" run --dir "$work/tree::/tree" "$work/app.wasm" -- /tree >"$work/actual"
+        "$cli" run --allow-dir "$work/tree::/tree" "$work/app.wasm" -- /tree >"$work/actual"
         diff -u "$work/reference" "$work/actual"
         echo "PASS $main (Java $version)"
     done
@@ -2083,7 +2085,7 @@ if [[ ${1:-} == --walk-file-tree ]]; then
     jar cfe "$work/app.jar" WalkFileTreeProbe -C "$work/classes" .
     "$reference_java" -jar "$work/app.jar" "$work/data/root" >"$work/reference"
     "$cli" compile --java-version "$version" "$work/app.jar" -o "$work/app.wasm"
-    "$cli" run --dir "$work/data::/data" "$work/app.wasm" -- /data/root >"$work/actual"
+    "$cli" run --allow-dir "$work/data::/data" "$work/app.wasm" -- /data/root >"$work/actual"
     diff -u "$work/reference" "$work/actual"
     echo "PASS WalkFileTreeProbe (Java $version)"
     exit 0
@@ -2100,7 +2102,7 @@ if [[ ${1:-} == --files-walk ]]; then
         jar cfe "$work/app.jar" "$main" -C "$work/classes" .
         "$reference_java" -jar "$work/app.jar" "$work/tree" >"$work/reference"
         "$cli" compile --java-version "$version" "$work/app.jar" -o "$work/app.wasm"
-        "$cli" run --dir "$work::/" "$work/app.wasm" -- /tree >"$work/actual"
+        "$cli" run --allow-dir "$work::/" "$work/app.wasm" -- /tree >"$work/actual"
         diff -u "$work/reference" "$work/actual"
         echo "PASS $main (Java $version)"
     done
@@ -2350,7 +2352,7 @@ if [[ ${1:-} == --print-files ]]; then
     jar cfe "$work/app.jar" "$main" -C "$work/classes" .
     "$reference_java" -Dfile.encoding=UTF-8 -jar "$work/app.jar" "$work/java/out" >"$work/reference"
     "$cli" compile --java-version "$version" "$work/app.jar" -o "$work/app.wasm"
-    "$cli" run --dir "$work/wasm::/" "$work/app.wasm" -- /out >"$work/actual"
+    "$cli" run --allow-dir "$work/wasm::/" "$work/app.wasm" -- /out >"$work/actual"
     diff -u "$work/reference" "$work/actual"
     cmp "$work/java/out" "$work/wasm/out"
     echo "PASS $main (Java $version, file and stream output)"
@@ -2428,6 +2430,11 @@ fi
 if [[ ${1:-} == --locale-display ]]; then
     release=8 compare_probe LocaleQualifiersProbe
     release=8 compare_probe LocaleDisplayNamesProbe
+    exit 0
+fi
+
+if [[ ${1:-} == --zone-names ]]; then
+    release=8 compare_probe ZoneNameProbe
     exit 0
 fi
 
@@ -2877,7 +2884,7 @@ if [[ ${1:-} == --posix-view ]]; then
     chmod 750 "$work/data/file"
     touch "$work/data/file"
     "$cli" compile --java-version "$version" "$work/app.jar" -o "$work/app.wasm"
-    "$cli" run --dir "$work/data::/data" --dir "$work/etc::/etc" "$work/app.wasm" -- /data >"$work/actual"
+    "$cli" run --allow-dir "$work/data::/data" --allow-dir "$work/etc::/etc" "$work/app.wasm" -- /data >"$work/actual"
     diff -u "$work/reference" "$work/actual"
     test "$(stat -c %a "$work/data/file")" = 640
     echo "PASS PosixViewProbe (Java $version)"
@@ -2899,9 +2906,9 @@ if [[ ${1:-} == --file-owner ]]; then
     jar cfe "$work/app.jar" FileOwnerProbe -C "$work/classes" .
     "$reference_java" -jar "$work/app.jar" "$work/data" >"$work/reference"
     "$cli" compile --java-version "$version" "$work/app.jar" -o "$work/app.wasm"
-    "$cli" run --dir "$work/data::/data" --dir "$work/etc::/etc" "$work/app.wasm" -- /data >"$work/actual"
+    "$cli" run --allow-dir "$work/data::/data" --allow-dir "$work/etc::/etc" "$work/app.wasm" -- /data >"$work/actual"
     diff -u "$work/reference" "$work/actual"
-    "$cli" run --dir "$work/data::/data" "$work/app.wasm" -- /data numeric >"$work/actual"
+    "$cli" run --allow-dir "$work/data::/data" "$work/app.wasm" -- /data numeric >"$work/actual"
     printf 'true\n' >"$work/expected"
     diff -u "$work/expected" "$work/actual"
     echo "PASS FileOwnerProbe (Java $version)"
@@ -2928,7 +2935,7 @@ if [[ ${1:-} == --principal-lookup ]]; then
         opts=()
         if [[ -n $property ]]; then opts=("-Djdk.includeInExceptions=$property"); fi
         "$reference_java" "${opts[@]}" -jar "$work/app.jar" "${args[@]}" >"$work/reference"
-        "$cli" run "${opts[@]}" --dir "$work/etc::/etc" "$work/app.wasm" -- "${args[@]}" >"$work/actual"
+        "$cli" run "${opts[@]}" --allow-dir "$work/etc::/etc" "$work/app.wasm" -- "${args[@]}" >"$work/actual"
         diff -u "$work/reference" "$work/actual"
     done
     "$cli" run "$work/app.wasm" -- isolated >"$work/actual"
@@ -2967,7 +2974,7 @@ if [[ ${1:-} == --buffer-var-handle ]]; then
     jar cfe "$work/app.jar" ByteBufferVarHandleProbe -C "$work/classes" .
     "$reference_java" -jar "$work/app.jar" "$work/reference.bin" >"$work/reference"
     "$cli" compile --java-version "$version" "$work/app.jar" -o "$work/app.wasm"
-    "$cli" run --dir "$work/data::/data" "$work/app.wasm" -- /data/buffer.bin >"$work/actual"
+    "$cli" run --allow-dir "$work/data::/data" "$work/app.wasm" -- /data/buffer.bin >"$work/actual"
     diff -u "$work/reference" "$work/actual"
     cmp "$work/reference.bin" "$work/data/buffer.bin"
     echo "PASS ByteBufferVarHandleProbe (Java $version)"
@@ -3044,7 +3051,7 @@ if [[ ${1:-} == --dynamic-handle ]]; then
 fi
 
 if [[ ${1:-} == --headless-awt ]]; then
-    for probe in HeadlessEnvironmentProbe HeadlessColorProbe HeadlessImageProbe; do
+    for probe in AwtSizeProbe HeadlessEnvironmentProbe HeadlessColorProbe HeadlessImageProbe HeadlessColorSpaceProbe DesktopTypesProbe DesktopBanksProbe DesktopGeometryProbe RasterBufferProbe RasterCopyProbe RasterBandProbe ColorRasterProbe GlyphMetricsProbe RectangleGeometryProbe CompatibleRasterProbe TransformAttributeProbe LineGeometryProbe SampleAccessProbe GraphicAttributeProbe EllipseGeometryProbe SampleTransferProbe ShapeGraphicAttributeProbe FlatteningPathProbe LookupTableProbe TextCaretProbe RoundRectangleProbe; do
         javac --release "$version" -Xlint:-options -d "$work/$probe" "tests/fixtures/$probe.java"
         jar cfe "$work/app.jar" "$probe" -C "$work/$probe" .
         "$reference_java" -Djava.awt.headless=true -jar "$work/app.jar" true >"$work/expected"
@@ -4048,11 +4055,41 @@ if [[ ${1:-} == --regex-predicates ]]; then
     exit 0
 fi
 
+if [[ ${1:-} == --regex-legacy-split ]]; then
+    wasm-as --all-features tests/fixtures/RegexLegacySplit.wat -o "$work/legacy.wasm"
+    "$cli" run "$work/legacy.wasm"
+    echo "PASS RegexLegacySplit"
+    exit 0
+fi
+
 if [[ ${1:-} == --regex-character ]]; then
     release=8
     compare_probe RegexCharacterProbe
     compare_probe RegexCanonicalProbe
     compare_probe RegexCanonicalSyntaxProbe
+    exit 0
+fi
+
+if [[ ${1:-} == --regex-behind ]]; then
+    release=8
+    compare_probe RegexBehindProbe
+    exit 0
+fi
+
+if [[ ${1:-} == --regex-width ]]; then
+    release=8
+    compare_probe RegexWidthProbe
+    compare_probe RegexAppendProbe
+    compare_probe RegexSplitWidthProbe
+    compare_probe RegexBulkProbe
+    exit 0
+fi
+
+if [[ ${1:-} == --regex-linear ]]; then
+    release=8
+    compare_probe RegexLinearProbe
+    if (( version >= 17 )); then compare_probe RegexRegionPairProbe; fi
+    compare_probe RegexDfaProbe
     exit 0
 fi
 

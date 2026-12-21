@@ -6,9 +6,9 @@ use std::{
 use anyhow::{Result, ensure};
 use wasm_encoder::{BlockType, Instruction as W, ValType};
 
-use super::{Kind, Layout, Member, Type, method_object};
+use super::{Classes, Kind, Layout, Member, Registry, Type, method_object};
 use crate::{
-    java::classfile::RecordComponent,
+    java::classfile::{MethodRef, RecordComponent},
     wasm::{
         bytecode::{
             Body, Signature, Value,
@@ -48,6 +48,24 @@ pub(in crate::wasm::bytecode) struct Records {
 }
 
 type Components = Result<Vec<Component>, MissingType>;
+
+impl Member {
+    pub(super) fn is_record_accessor<R: Read + Seek>(&self, classes: &Classes<R>) -> bool {
+        if self.kind != Kind::Method || !self.params.is_empty() {
+            return false;
+        }
+        let Some(file) = classes.file(self.owner) else {
+            return false;
+        };
+        file.record_components().is_some_and(|components| {
+            components.iter().any(|component| {
+                component.name == self.reference.name
+                    && self.reference.descriptor.strip_prefix("()")
+                        == Some(component.descriptor.as_str())
+            })
+        })
+    }
+}
 
 pub(super) struct MissingType {
     no_class_def: u32,
@@ -105,23 +123,24 @@ impl Records {
         })
     }
 
-    pub(super) fn scan<'a, R: Read + Seek>(
+    pub(super) fn scan<R: Read + Seek>(
         &mut self,
         owner: u32,
-        methods: impl Iterator<Item = (u32, &'a Member)> + Clone,
+        registry: &mut Registry,
         linker: &mut Linker<R>,
     ) -> Result<()> {
         if self.by_owner.contains_key(&owner) {
             return Ok(());
         }
-        let accessor = |component: &RecordComponent| {
-            let descriptor = format!("(){}", component.descriptor);
-            methods.clone().find_map(|(id, method)| {
-                (method.kind == Kind::Method
-                    && method.reference.name == component.name
-                    && method.reference.descriptor == descriptor)
-                    .then_some(id)
-            })
+        // The Record attribute gives the exact declared accessor, including
+        // its return descriptor. A covariant bridge has a different return.
+        let accessor = |component: &RecordComponent, linker: &mut Linker<R>| {
+            let target = MethodRef {
+                class: linker.classes.name(owner).to_owned(),
+                name: component.name.clone(),
+                descriptor: format!("(){}", component.descriptor),
+            };
+            registry.handle_member(owner, Kind::Method, &target, linker)
         };
         if let Some(components) = Self::link_components(owner, accessor, linker)? {
             self.by_owner.insert(owner, components);
@@ -131,7 +150,7 @@ impl Records {
 
     fn link_components<R: Read + Seek>(
         owner: u32,
-        accessor: impl Fn(&RecordComponent) -> Option<u32>,
+        mut accessor: impl FnMut(&RecordComponent, &mut Linker<R>) -> Result<Option<u32>>,
         linker: &mut Linker<R>,
     ) -> Result<Option<Components>> {
         let Some(file) = linker.classes.file(owner) else {
@@ -192,7 +211,7 @@ impl Records {
                     .signature
                     .as_ref()
                     .map(|signature| word(signature, linker)),
-                accessor: accessor(component),
+                accessor: accessor(component, linker)?,
                 owner: owner_mirror,
                 display: word(&display, linker),
             });
@@ -287,7 +306,7 @@ impl Records {
     ) -> Result<(Signature, Body)> {
         let records = Self::new(linker)?;
         let mut code = Vec::new();
-        if let Some(components) = Self::link_components(class, |_| None, linker)? {
+        if let Some(components) = Self::link_components(class, |_, _| Ok(None), linker)? {
             let accessor = linker.defined_record_accessor();
             records.emit_components(&components, 0, &mut code, |index, component, code| {
                 code.extend([

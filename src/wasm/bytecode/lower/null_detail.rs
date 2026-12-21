@@ -225,20 +225,15 @@ pub(super) fn check<R: Read + Seek>(
     }
     // The VM's helpful text is visible via getMessage(), but isn't the
     // explicit Throwable.detailMessage saved for a failed class initializer.
-    code.extend([
-        W::LocalTee(local),
-        W::RefIsNull,
-        W::If(BlockType::Empty),
-        W::RefNull(NULL_REF),
-        W::RefNull(NULL_REF),
-        W::Call(concat::word(&detail, link)),
-        W::I32Const(exceptions::IMPLICIT_NPE),
-        W::RefNull(NULL_REF),
-        W::StructNew(class),
-        W::Throw(TAG),
-        W::End,
-        W::LocalGet(local),
-    ]);
+    code.extend([W::LocalTee(local), W::RefIsNull, W::If(BlockType::Empty)]);
+    let message = W::Call(concat::word(&detail, link));
+    if let Some(factory) = link.implicit_npe_factory() {
+        code.extend([message, W::Call(factory)]);
+    } else {
+        code.extend(exceptions::implicit_npe(class, message));
+    }
+    // Stack capture and handler selection belong to the original bytecode site.
+    code.extend([W::Throw(TAG), W::End, W::LocalGet(local)]);
 }
 
 pub(super) fn invocation<R: Read + Seek>(

@@ -7,6 +7,7 @@ const TABLE: u32 = 6;
 const HANDLE: u32 = 7;
 const RESULT: u32 = 8;
 const INDEX: u32 = 9;
+const MOUNT_OPTIONS: u32 = 13;
 const CREATE_URI: &str = "(Ljava/lang/String;)Ljava/net/URI;";
 
 fn split<R: Read + Seek>(path: bool, l: &mut Linker<R>, c: &mut Vec<W<'static>>) -> Result<()> {
@@ -119,6 +120,169 @@ fn split<R: Read + Seek>(path: bool, l: &mut Linker<R>, c: &mut Vec<W<'static>>)
 // During creation the member path slot is free until the archive opens.
 const CHARSET: u32 = ENTRYPATH;
 const ENV: Builtin = Builtin::Collections(collections::Class::Map);
+
+// Java 8 only recognizes the literal string. Later versions also accept
+// Boolean.TRUE. Never call toString on an application-provided option.
+fn flag<R: Read + Seek>(
+    name: &'static str,
+    l: &mut Linker<R>,
+    c: &mut Vec<W<'static>>,
+) -> Result<()> {
+    let equals = "(Ljava/lang/Object;)Z";
+    c.extend([
+        W::Call(concat::word("true", l)),
+        W::LocalGet(2),
+        W::Call(concat::word(name, l)),
+        W::Call(virtual_call(
+            ENV,
+            "get",
+            "(Ljava/lang/Object;)Ljava/lang/Object;",
+            l,
+        )?),
+        W::LocalTee(RESULT),
+        W::Call(virtual_call(Builtin::String, "equals", equals, l)?),
+    ]);
+    if l.classes.target_release() >= 9 {
+        let boolean = Builtin::Wrapper(crate::wasm::bytecode::boxing::Primitive::Boolean);
+        c.extend([
+            W::I32Const(1),
+            W::Call(static_call(
+                boolean,
+                "valueOf",
+                "(Z)Ljava/lang/Boolean;",
+                l,
+            )?),
+            W::LocalGet(RESULT),
+            W::Call(virtual_call(boolean, "equals", equals, l)?),
+            W::I32Or,
+        ]);
+    }
+    Ok(())
+}
+
+// Validate the mode before any exclusive create. The host enforces the
+// resulting restriction on every mutation, including inter-mount copies.
+fn configure<R: Read + Seek>(l: &mut Linker<R>, c: &mut Vec<W<'static>>) -> Result<()> {
+    if l.classes.target_release() >= 25 {
+        c.extend([
+            W::LocalGet(2),
+            W::Call(concat::word("accessMode", l)),
+            W::Call(virtual_call(
+                ENV,
+                "get",
+                "(Ljava/lang/Object;)Ljava/lang/Object;",
+                l,
+            )?),
+            W::LocalTee(RESULT),
+            W::RefIsNull,
+            W::I32Eqz,
+            W::If(BlockType::Empty),
+        ]);
+        let equals = virtual_call(Builtin::String, "equals", "(Ljava/lang/Object;)Z", l)?;
+        c.extend([
+            W::Call(concat::word("readOnly", l)),
+            W::LocalGet(RESULT),
+            W::Call(equals),
+            W::If(BlockType::Empty),
+        ]);
+        flag("create", l, c)?;
+        c.push(W::If(BlockType::Empty));
+        throw(Builtin::IllegalArgumentException, l, c);
+        c.extend([
+            W::End,
+            W::I32Const(abi::MOUNT_READ_ONLY),
+            W::LocalSet(MOUNT_OPTIONS),
+            W::Else,
+            W::Call(concat::word("readWrite", l)),
+            W::LocalGet(RESULT),
+            W::Call(equals),
+            W::I32Eqz,
+            W::If(BlockType::Empty),
+        ]);
+        throw(Builtin::IllegalArgumentException, l, c);
+        c.extend([
+            W::End,
+            W::I32Const(abi::MOUNT_READ_WRITE),
+            W::LocalSet(MOUNT_OPTIONS),
+            W::End,
+            W::End,
+        ]);
+    }
+    flag("useTempFile", l, c)?;
+    c.extend([
+        W::I32Const(abi::MOUNT_TEMP_FILE),
+        W::I32Mul,
+        W::LocalGet(MOUNT_OPTIONS),
+        W::I32Or,
+        W::LocalSet(MOUNT_OPTIONS),
+    ]);
+    flag("forceZIP64End", l, c)?;
+    c.extend([
+        W::I32Const(abi::MOUNT_ZIP64),
+        W::I32Mul,
+        W::LocalGet(MOUNT_OPTIONS),
+        W::I32Or,
+        W::LocalSet(MOUNT_OPTIONS),
+    ]);
+    Ok(())
+}
+
+fn empty_archive(array: u32, zip64: bool, c: &mut Vec<W<'static>>) {
+    // With no entries both the central directory length and offset are zero.
+    let mut end = [0u8; 98];
+    end[76..80].copy_from_slice(b"PK\x05\x06");
+    if zip64 {
+        end[..4].copy_from_slice(b"PK\x06\x06");
+        end[4] = 44;
+        end[12] = 45;
+        end[14] = 45;
+        end[56..60].copy_from_slice(b"PK\x06\x07");
+        end[72] = 1;
+    }
+    let data = if zip64 { &end[..] } else { &end[76..] };
+    c.extend(data.iter().map(|&b| W::I32Const(i32::from(b))));
+    c.push(W::ArrayNewFixed {
+        array_type_index: array,
+        array_size: data.len() as u32,
+    });
+}
+
+fn create_empty<R: Read + Seek>(l: &mut Linker<R>, c: &mut Vec<W<'static>>) -> Result<()> {
+    let bytes = l.classes.load("[B")?;
+    c.push(W::LocalGet(SOURCE_PATH));
+    c.extend([
+        W::LocalGet(MOUNT_OPTIONS),
+        W::I32Const(abi::MOUNT_ZIP64),
+        W::I32And,
+        W::If(BlockType::Result(PAYLOAD)),
+    ]);
+    empty_archive(bytes, true, c);
+    c.push(W::Else);
+    empty_archive(bytes, false, c);
+    c.push(W::End);
+    // Use the guest provider's exclusive open even after checking notExists.
+    for name in ["CREATE_NEW", "WRITE"] {
+        let option = l.object_constant(Builtin::NioPath(StandardOpenOption), name);
+        c.extend([
+            W::Call(l.initialize(option.owner)),
+            W::GlobalGet(option.index),
+        ]);
+    }
+    c.extend([
+        W::ArrayNewFixed {
+            array_type_index: l.classes.load("[Ljava/nio/file/OpenOption;")?,
+            array_size: 2,
+        },
+        W::Call(static_call(
+            Builtin::NioPath(Files),
+            "write",
+            "(Ljava/nio/file/Path;[B[Ljava/nio/file/OpenOption;)Ljava/nio/file/Path;",
+            l,
+        )?),
+        W::Drop,
+    ]);
+    Ok(())
+}
 
 fn mount_charset<R: Read + Seek>(l: &mut Linker<R>, c: &mut Vec<W<'static>>) -> Result<()> {
     c.extend([
@@ -281,6 +445,7 @@ pub(super) fn access<R: Read + Seek>(
     }
     if create {
         nonnull(2, l, c);
+        configure(l, c)?;
         // A Path is offered to every installed provider. Never try to
         // parse a directory, FIFO or device as a ZIP.
         let probe = "(Ljava/nio/file/Path;[Ljava/nio/file/LinkOption;)Z";
@@ -295,6 +460,7 @@ pub(super) fn access<R: Read + Seek>(
                 l,
             )?),
             W::I32Eqz,
+            W::LocalTee(INDEX), // Reuse the URI split position as the create flag.
             W::If(BlockType::Empty),
             W::LocalGet(SOURCE_PATH),
             W::I32Const(0),
@@ -302,14 +468,19 @@ pub(super) fn access<R: Read + Seek>(
             W::Call(static_call(Builtin::NioPath(Files), "notExists", probe, l)?),
             W::If(BlockType::Empty),
         ]);
+        flag("create", l, c)?;
+        c.extend([W::I32Eqz, W::If(BlockType::Empty)]);
         missing(l, c)?;
-        c.push(W::End);
+        c.extend([W::End, W::Else]);
         throw(Builtin::UnsupportedOperationException, l, c);
-        c.push(W::End);
+        c.extend([W::End, W::End]);
         if l.classes.target_release() >= 17 {
             check_compression(l, c)?;
         }
         mount_charset(l, c)?;
+        c.extend([W::LocalGet(INDEX), W::If(BlockType::Empty)]);
+        create_empty(l, c)?;
+        c.extend([W::End, W::I32Const(0), W::LocalSet(INDEX)]);
         if l.classes.target_release() >= 9 {
             release::option(RESULT, INDEX, l, c)?;
         }
@@ -395,7 +566,57 @@ pub(super) fn access<R: Read + Seek>(
             c.push(W::RefNull(wasm_encoder::RefType::EXTERNREF.heap_type));
         }
         attributes::implicit(l, c)?;
+        field(l.builtin_instance(ZIP), zip_reader::ZIP_HANDLE, HANDLE, c);
         c.extend([
+            W::RefAsNonNull,
+            W::LocalGet(MOUNT_OPTIONS),
+            W::Call(l.import(Import::ZipFsConfigure)),
+            W::LocalTee(INDEX),
+            W::I32Const(0),
+            W::I32LtS,
+            W::If(BlockType::Empty),
+            W::LocalGet(HANDLE),
+            W::Call(virtual_call(ZIP, "close", "()V", l)?),
+        ]);
+        throw(Builtin::IOException, l, c);
+        c.extend([W::End, W::LocalGet(INDEX), W::I32Eqz]);
+        // An explicit compressionMethod takes precedence over noCompression.
+        if l.classes.target_release() >= 17 {
+            c.extend([
+                W::LocalGet(2),
+                W::Call(concat::word("compressionMethod", l)),
+                W::Call(virtual_call(
+                    ENV,
+                    "get",
+                    "(Ljava/lang/Object;)Ljava/lang/Object;",
+                    l,
+                )?),
+                W::LocalTee(RESULT),
+                W::RefIsNull,
+                W::If(BlockType::Result(ValType::I32)),
+            ]);
+        }
+        if l.classes.target_release() >= 9 {
+            flag("noCompression", l, c)?;
+        } else {
+            c.push(W::I32Const(0));
+        }
+        if l.classes.target_release() >= 17 {
+            c.extend([
+                W::Else,
+                W::LocalGet(RESULT),
+                W::Call(concat::word("STORED", l)),
+                W::Call(virtual_call(
+                    Builtin::String,
+                    "equalsIgnoreCase",
+                    "(Ljava/lang/String;)Z",
+                    l,
+                )?),
+                W::End,
+            ]);
+        }
+        c.extend([
+            W::RefNull(NULL_REF),
             W::StructNew(filesystem),
             W::LocalSet(RESULT),
         ]);
@@ -419,6 +640,7 @@ pub(super) fn access<R: Read + Seek>(
     locals.push(ValType::I32);
     if create {
         locals.extend([PAYLOAD; 3]);
+        locals.push(ValType::I32);
     }
     Ok(locals)
 }
@@ -451,6 +673,13 @@ pub(super) fn close<R: Read + Seek>(
             struct_type_index: fs,
             field_index: directory::INDEX,
         },
+        W::LocalGet(0),
+        cast(fs),
+        W::RefNull(NULL_REF),
+        W::StructSet {
+            struct_type_index: fs,
+            field_index: PRINCIPALS,
+        },
     ]);
     field(fs, KEY, 0, c);
     c.extend([
@@ -472,9 +701,17 @@ pub(super) fn close<R: Read + Seek>(
         )?),
         W::Drop,
         W::End,
+    ]);
+    field(l.builtin_instance(ZIP), zip_reader::ZIP_HANDLE, 1, c);
+    c.extend([
+        W::RefAsNonNull,
+        W::Call(l.import(Import::ZipFsCommit)),
         W::LocalGet(1),
         W::Call(virtual_call(ZIP, "close", "()V", l)?),
+        W::If(BlockType::Empty),
     ]);
+    throw(Builtin::IOException, l, c);
+    c.push(W::End);
     Ok(vec![PAYLOAD; 3])
 }
 

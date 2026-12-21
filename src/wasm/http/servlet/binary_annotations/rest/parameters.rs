@@ -1,8 +1,11 @@
 //! Resolve scalar conversions and recursive REST parameter beans at WAR compilation.
 use super::*;
 use crate::java::{
-    classfile::FINAL,
-    compiler::emit::rest::{Capture, Construction, Injection},
+    classfile::{
+        FINAL,
+        signatures::{self, Argument, Type},
+    },
+    compiler::emit::rest::{Capture, Collection, Construction, Injection},
 };
 
 pub(super) struct Parameters<'a, F> {
@@ -12,6 +15,15 @@ pub(super) struct Parameters<'a, F> {
     pub variables: &'a BTreeMap<String, Capture>,
     pub path: &'a str,
     pub resolve: F,
+}
+
+pub(super) fn formals(method: &Method) -> Vec<Type> {
+    method
+        .signature
+        .as_deref()
+        .and_then(signatures::method)
+        .map(|signature| signature.formals)
+        .unwrap_or_default()
 }
 
 fn injectable(annotations: &[RuntimeAnnotation]) -> bool {
@@ -34,6 +46,7 @@ impl<F: FnMut(&str) -> Result<ClassFile>> Parameters<'_, F> {
     pub(super) fn bind(
         &mut self,
         ty: &str,
+        generic: Option<&Type>,
         param: &[RuntimeAnnotation],
         active: &mut BTreeSet<String>,
     ) -> Result<Binding> {
@@ -69,11 +82,42 @@ impl<F: FnMut(&str) -> Result<ClassFile>> Parameters<'_, F> {
             let plan = self.construct(&bean, &parents, active)?;
             active.remove(owner);
             return Ok(Binding {
+                collection: None,
                 input: Input::Bean(Box::new(plan)),
                 default: None,
                 converter: None,
             });
         }
+        let collection = Collection::from_descriptor(ty);
+        let element;
+        let ty = if collection.is_some() {
+            let Some(Type::Class {
+                name, arguments, ..
+            }) = generic
+            else {
+                bail!("missing REST collection element type for {ty} on {path}");
+            };
+            ensure!(
+                ty == format!("L{name};"),
+                "inconsistent REST collection signature on {path}"
+            );
+            let [
+                Argument::Exact(Type::Class {
+                    name, arguments, ..
+                }),
+            ] = arguments.as_slice()
+            else {
+                bail!("unsupported REST collection element type on {path}");
+            };
+            ensure!(
+                arguments.is_empty(),
+                "nested REST collection element on {path}"
+            );
+            element = format!("L{name};");
+            &element
+        } else {
+            ty
+        };
         let conversion = if ty == "Ljava/lang/String;" {
             None
         } else if let Some(scalar) = Converter::scalar(ty) {
@@ -118,6 +162,9 @@ impl<F: FnMut(&str) -> Result<ClassFile>> Parameters<'_, F> {
             self.converters.insert(ty.to_owned(), found.clone());
             Some(found)
         };
+        let encoded = param
+            .iter()
+            .any(|a| a.descriptor == "Ljakarta/ws/rs/Encoded;");
         let input = if let Some(key) = value(param, "Ljakarta/ws/rs/PathParam;")? {
             Input::Path(
                 *self
@@ -126,7 +173,17 @@ impl<F: FnMut(&str) -> Result<ClassFile>> Parameters<'_, F> {
                     .with_context(|| format!("unbound path parameter {key} on {path}"))?,
             )
         } else if let Some(key) = value(param, "Ljakarta/ws/rs/QueryParam;")? {
-            Input::Query(key)
+            if encoded {
+                Input::EncodedQuery(key)
+            } else {
+                Input::Query(key)
+            }
+        } else if let Some(key) = value(param, "Ljakarta/ws/rs/MatrixParam;")? {
+            if encoded {
+                Input::EncodedMatrix(key)
+            } else {
+                Input::Matrix(key)
+            }
         } else if let Some(key) = value(param, "Ljakarta/ws/rs/CookieParam;")? {
             Input::Cookie(key)
         } else if let Some(key) = value(param, "Ljakarta/ws/rs/FormParam;")? {
@@ -137,6 +194,7 @@ impl<F: FnMut(&str) -> Result<ClassFile>> Parameters<'_, F> {
             bail!("unsupported REST parameter on {path}")
         };
         Ok(Binding {
+            collection,
             input,
             default: value(param, "Ljakarta/ws/rs/DefaultValue;")?,
             converter: conversion,
@@ -172,14 +230,15 @@ impl<F: FnMut(&str) -> Result<ClassFile>> Parameters<'_, F> {
                 .unwrap_or_default();
             if attrs.len() == types.len() && attrs.iter().all(|a| injectable(a)) {
                 arity = types.len();
-                selected = Some((&ctor.descriptor, types, attrs));
+                selected = Some((ctor, types, attrs));
             }
         }
-        let (descriptor, types, attrs) = selected
+        let (ctor, types, attrs) = selected
             .with_context(|| format!("no injectable public REST constructor for {owner}"))?;
         let mut arguments = Vec::new();
-        for (ty, param) in types.into_iter().zip(attrs) {
-            arguments.push(self.bind(ty, &param, active)?);
+        let generic = formals(ctor);
+        for (i, (ty, param)) in types.into_iter().zip(attrs).enumerate() {
+            arguments.push(self.bind(ty, generic.get(i), &param, active)?);
         }
         let mut members = Vec::new();
         for class in parents
@@ -204,7 +263,16 @@ impl<F: FnMut(&str) -> Result<ClassFile>> Parameters<'_, F> {
                     owner: class.name.clone(),
                     name: field.name.clone(),
                     descriptor: field.descriptor.clone(),
-                    binding: self.bind(&field.descriptor, &attrs, active)?,
+                    binding: self.bind(
+                        &field.descriptor,
+                        field
+                            .signature
+                            .as_deref()
+                            .and_then(signatures::field)
+                            .as_ref(),
+                        &attrs,
+                        active,
+                    )?,
                 });
             }
             for m in &class.methods {
@@ -230,13 +298,13 @@ impl<F: FnMut(&str) -> Result<ClassFile>> Parameters<'_, F> {
                     owner: class.name.clone(),
                     name: m.name.clone(),
                     descriptor: m.descriptor.clone(),
-                    binding: self.bind(args[0], &attrs, active)?,
+                    binding: self.bind(args[0], formals(m).first(), &attrs, active)?,
                 });
             }
         }
         Ok(Construction {
             class: owner.clone(),
-            descriptor: descriptor.clone(),
+            descriptor: ctor.descriptor.clone(),
             arguments,
             members,
         })

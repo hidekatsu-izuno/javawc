@@ -123,9 +123,149 @@ pub(super) fn link<T: 'static>(
     Ok(())
 }
 
+use std::collections::{HashMap, VecDeque};
+
+#[derive(Default)]
+struct Key {
+    valid: bool,
+    signalled: bool,
+    events: VecDeque<Event>,
+    // Indices are stable until pollEvents detaches the entire queue.
+    modified: HashMap<String, usize>,
+    // Freeze one pollEvents batch while it is copied to Wasm.
+    batch: Option<VecDeque<Event>>,
+}
+
+#[derive(Default)]
+struct Queues {
+    limit: usize,
+    keys: HashMap<i32, Key>,
+    ready: VecDeque<i32>,
+}
+
+impl Queues {
+    fn register(&mut self, id: i32, limit: usize) {
+        self.limit = limit;
+        self.keys.entry(id).or_default().valid = true;
+    }
+
+    fn signal(&mut self, id: i32, kind: i32, name: Option<String>) {
+        let Some(key) = self.keys.get_mut(&id) else {
+            return;
+        };
+        if !key.valid {
+            return;
+        }
+        if kind == 0 {
+            key.valid = false;
+        } else {
+            let last = key.events.back_mut();
+            if let Some(last) = last
+                && (last.kind == op::OVERFLOW || (last.kind == kind && last.name == name))
+            {
+                last.count = last.count.saturating_add(1);
+                return;
+            }
+            if let Some(path) = &name {
+                if kind == op::MODIFY {
+                    if let Some(&index) = key.modified.get(path) {
+                        let event = &mut key.events[index];
+                        event.count = event.count.saturating_add(1);
+                        return;
+                    }
+                    key.modified.insert(path.clone(), key.events.len());
+                } else {
+                    key.modified.remove(path);
+                }
+            }
+            if kind == op::OVERFLOW || key.events.len() >= self.limit {
+                key.events.clear();
+                key.modified.clear();
+                key.events.push_back(Event {
+                    kind: op::OVERFLOW,
+                    count: 1,
+                    name: None,
+                });
+            } else {
+                key.events.push_back(Event {
+                    kind,
+                    count: 1,
+                    name,
+                });
+            }
+        }
+        if !key.signalled {
+            key.signalled = true;
+            self.ready.push_back(id);
+        }
+    }
+
+    fn action(&mut self, id: i32, op: i32) -> i32 {
+        if op == op::CLOSE {
+            self.ready.clear();
+            self.keys.retain(|_, key| {
+                key.valid = false;
+                key.modified.clear();
+                !key.events.is_empty() || key.batch.is_some()
+            });
+            return 0;
+        }
+        if op == op::POLL {
+            return self.ready.pop_front().unwrap_or(0);
+        }
+        let Some(key) = self.keys.get_mut(&id) else {
+            return 0;
+        };
+        if !key.valid {
+            return 0;
+        }
+        match op {
+            op::CANCEL => {
+                key.valid = false;
+                // A pending ready ID remains observable. Only keep host state
+                // if pollEvents can still return data after cancellation.
+                if key.events.is_empty() && key.batch.is_none() {
+                    self.keys.remove(&id);
+                }
+                return 0;
+            }
+            op::RESET if key.signalled => {
+                if key.events.is_empty() {
+                    key.signalled = false;
+                } else if !self.ready.contains(&id) {
+                    self.ready.push_back(id);
+                }
+            }
+            _ => {}
+        }
+        i32::from(key.valid)
+    }
+
+    fn next(&mut self, id: i32) -> Option<Event> {
+        let key = self.keys.get_mut(&id)?;
+        let batch = key.batch.get_or_insert_with(|| {
+            key.modified.clear();
+            std::mem::take(&mut key.events)
+        });
+        let event = batch.pop_front();
+        if event.is_none() {
+            key.batch = None;
+            if !key.valid && key.events.is_empty() {
+                self.keys.remove(&id);
+            }
+        }
+        event
+    }
+}
+
+#[cfg(any(not(target_os = "linux"), test))]
+mod polling;
+#[cfg(not(target_os = "linux"))]
+use polling as native;
+
 #[cfg(target_os = "linux")]
 mod native {
-    use super::{Event, Location, op, path_io};
+    use super::{Event, Location, Queues, op, path_io};
     use crate::runtime_cli::unix_filesystem::open::pin_path;
     use rustix::{
         fs::{
@@ -135,25 +275,12 @@ mod native {
         io::Errno,
     };
     use std::{
-        collections::{HashMap, VecDeque},
         mem::MaybeUninit,
         os::fd::{AsRawFd, OwnedFd},
     };
-    #[derive(Default)]
-    struct Key {
-        valid: bool,
-        signalled: bool,
-        events: VecDeque<Event>,
-        // Indices are stable until pollEvents detaches the entire queue.
-        modified: HashMap<String, usize>,
-        // Freeze one pollEvents batch while it is copied to Wasm.
-        batch: Option<VecDeque<Event>>,
-    }
     pub(super) struct Service {
         fd: Option<OwnedFd>,
-        limit: usize,
-        keys: HashMap<i32, Key>,
-        ready: VecDeque<i32>,
+        queues: Queues,
     }
     fn status(e: Errno) -> i32 {
         match e {
@@ -168,9 +295,7 @@ mod native {
         pub(super) fn new() -> Option<Self> {
             Some(Self {
                 fd: Some(inotify::init(CreateFlags::CLOEXEC | CreateFlags::NONBLOCK).ok()?),
-                limit: super::DEFAULT_LIMIT,
-                keys: HashMap::new(),
-                ready: VecDeque::new(),
+                queues: Queues::default(),
             })
         }
         pub(super) fn register(
@@ -201,59 +326,8 @@ mod native {
                 flags,
             )
             .map_err(status)?;
-            self.limit = limit;
-            self.keys.entry(id).or_default().valid = true;
+            self.queues.register(id, limit);
             Ok(id)
-        }
-        fn signal(&mut self, id: i32, kind: i32, name: Option<String>) {
-            let Some(key) = self.keys.get_mut(&id) else {
-                return;
-            };
-            if !key.valid {
-                return;
-            }
-            if kind == 0 {
-                key.valid = false;
-            } else {
-                let last = key.events.back_mut();
-                if let Some(last) = last
-                    && (last.kind == op::OVERFLOW || (last.kind == kind && last.name == name))
-                {
-                    last.count = last.count.saturating_add(1);
-                    return;
-                }
-                if let Some(path) = &name {
-                    if kind == op::MODIFY {
-                        if let Some(&index) = key.modified.get(path) {
-                            let event = &mut key.events[index];
-                            event.count = event.count.saturating_add(1);
-                            return;
-                        }
-                        key.modified.insert(path.clone(), key.events.len());
-                    } else {
-                        key.modified.remove(path);
-                    }
-                }
-                if kind == op::OVERFLOW || key.events.len() >= self.limit {
-                    key.events.clear();
-                    key.modified.clear();
-                    key.events.push_back(Event {
-                        kind: op::OVERFLOW,
-                        count: 1,
-                        name: None,
-                    });
-                } else {
-                    key.events.push_back(Event {
-                        kind,
-                        count: 1,
-                        name,
-                    });
-                }
-            }
-            if !key.signalled {
-                key.signalled = true;
-                self.ready.push_back(id);
-            }
         }
         fn pump(&mut self) {
             let Some(fd) = &self.fd else {
@@ -290,11 +364,11 @@ mod native {
             }
             for (id, kind, name) in events {
                 if kind == op::OVERFLOW {
-                    for id in self.keys.keys().copied().collect::<Vec<_>>() {
-                        self.signal(id, kind, None);
+                    for id in self.queues.keys.keys().copied().collect::<Vec<_>>() {
+                        self.queues.signal(id, kind, None);
                     }
                 } else {
-                    self.signal(id, kind, name);
+                    self.queues.signal(id, kind, name);
                 }
             }
         }
@@ -311,83 +385,19 @@ mod native {
             }
             self.pump();
             if op == op::CLOSE {
-                // Drop the kernel watch immediately. Already signalled key
-                // events remain available to callers retaining a WatchKey.
                 self.fd.take();
-                self.ready.clear();
-                self.keys.retain(|_, key| {
-                    key.valid = false;
-                    key.modified.clear();
-                    !key.events.is_empty() || key.batch.is_some()
-                });
-                return 0;
+            } else if op == op::CANCEL && self.queues.keys.get(&id).is_some_and(|key| key.valid)
+                && let Some(fd) = &self.fd
+            {
+                let _ = inotify::remove_watch(fd, id);
             }
-            if op == op::POLL {
-                return self.ready.pop_front().unwrap_or(0);
-            }
-            let Some(key) = self.keys.get_mut(&id) else {
-                return 0;
-            };
-            if !key.valid {
-                return 0;
-            }
-            match op {
-                op::CANCEL => {
-                    if let Some(fd) = &self.fd {
-                        let _ = inotify::remove_watch(fd, id);
-                    }
-                    key.valid = false;
-                }
-                op::RESET if key.signalled => {
-                    if key.events.is_empty() {
-                        key.signalled = false;
-                    } else if !self.ready.contains(&id) {
-                        self.ready.push_back(id);
-                    }
-                }
-                _ => {}
-            }
-            i32::from(key.valid)
+            self.queues.action(id, op)
         }
         pub(super) fn next(&mut self, id: i32) -> Option<Event> {
-            if self.keys.get(&id)?.batch.is_none() {
+            if self.queues.keys.get(&id)?.batch.is_none() {
                 self.pump();
             }
-            let key = self.keys.get_mut(&id)?;
-            let batch = key.batch.get_or_insert_with(|| {
-                key.modified.clear();
-                std::mem::take(&mut key.events)
-            });
-            let event = batch.pop_front();
-            if event.is_none() {
-                key.batch = None;
-            }
-            event
-        }
-    }
-}
-
-#[cfg(not(target_os = "linux"))]
-mod native {
-    use super::*;
-    pub(super) struct Service;
-    impl Service {
-        pub(super) fn new() -> Option<Self> {
-            None
-        }
-        pub(super) fn register(
-            &mut self,
-            _: Location,
-            _: i32,
-            _: usize,
-        ) -> std::result::Result<i32, i32> {
-            Err(path_io::UNSUPPORTED_OPERATION)
-        }
-        pub(super) fn action(&mut self, _: i32, _: i32) -> i32 {
-            op::CLOSED
-        }
-        pub(super) fn next(&mut self, _: i32) -> Option<Event> {
-            None
+            self.queues.next(id)
         }
     }
 }

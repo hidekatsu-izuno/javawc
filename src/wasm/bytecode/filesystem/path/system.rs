@@ -170,7 +170,7 @@ impl Method {
         (JrtStore, "type", STRING) => Self::String("jrtfs"),
         (JrtStore, "getTotalSpace" | "getUsableSpace" | "getUnallocatedSpace", "()J") => Self::Unsupported,
         (JrtStore, "getAttribute", "(Ljava/lang/String;)Ljava/lang/Object;") => Self::Unsupported,
-        (ZipSystem | JrtSystem | ZipStore | JrtStore, "isReadOnly", BOOL) => Self::Boolean(true),
+        (JrtSystem | JrtStore, "isReadOnly", BOOL) => Self::Boolean(true),
         (ZipSystem | JrtSystem, "getPathMatcher", PATH_MATCHER) => Self::Matcher,
         (ZipSystem | JrtSystem, "newWatchService", "()Ljava/nio/file/WatchService;") => Self::Unsupported,
         (ZipSystem | JrtSystem, "getUserPrincipalLookupService", "()Ljava/nio/file/attribute/UserPrincipalLookupService;") => Self::Unsupported,

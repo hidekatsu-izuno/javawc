@@ -172,7 +172,10 @@ impl Method {
         match self {
             Self::Constructor => {}
             Self::Abstract => code.push(W::Unreachable),
-            Self::CreateImage => create_from_image(linker, code),
+            Self::CreateImage => {
+                image::check_graphics_layout(linker, code)?;
+                create_from_image(linker, code);
+            }
             Self::GetImageGraphics => {
                 let create = virtual_call(
                     Builtin::Desktop(BufferedImage),

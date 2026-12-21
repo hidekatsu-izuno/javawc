@@ -14,6 +14,7 @@ for name, flag in [('mr', 'true'), ('plain','false')]:
     with zipfile.ZipFile(f'{sys.argv[1]}/{name}.jar','w',zipfile.ZIP_DEFLATED) as jar:
         jar.writestr('META-INF/MANIFEST.MF', f'Manifest-Version: 1.0\r\nMulti-Release: {flag}\r\n\r\n')
         jar.writestr('META-INF/versions/17/test.txt', bytes([17]))
+        jar.writestr('META-INF/versions/8/fallback.txt', b'V')
         jar.writestr('dir/', '')
         jar.writestr('dir/名前.txt', 'unicode')
         jar.writestr('test.txt', bytes([8]))
@@ -26,6 +27,7 @@ for name, flag in [('mr', 'true'), ('plain','false')]:
         jar.writestr('META-INF/versions/26/future.txt', 'future')
         jar.writestr('META-INF/versions/bad/key.txt', 'malformed')
         jar.writestr('META-INF/versions/11/META-INF/hidden.txt', 'hidden')
+        jar.writestr('fallback.txt', b'B')
         jar.writestr('end', 'end')
 PY
 compare_stream() {
@@ -33,7 +35,7 @@ compare_stream() {
     javac --release "$release" -Xlint:-options -encoding UTF-8 -d "$work/$name" "tests/fixtures/$name.java"
     jar cfe "$work/app.jar" "$name" -C "$work/$name" .
     "$java" -Dfile.encoding=UTF-8 -jar "$work/app.jar" "$work/data/mr.jar" "$work/data/plain.jar" >"$work/reference"
-    "$cli" run --java-version "$version" --dir "$work/data::/data" "$work/app.jar" -- /data/mr.jar /data/plain.jar >"$work/output"
+    "$cli" run --java-version "$version" --allow-dir "$work/data::/data" "$work/app.jar" -- /data/mr.jar /data/plain.jar >"$work/output"
     diff -u "$work/reference" "$work/output"
     echo "PASS $name (Java $version)"
 }

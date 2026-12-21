@@ -4,10 +4,7 @@
 mod linux;
 
 use wasmtime::component::Linker;
-use wasmtime_wasi::{
-    filesystem::{Descriptor, Dir, WasiFilesystemView},
-    p2::bindings::filesystem::preopens,
-};
+use wasmtime_wasi::filesystem::Dir;
 
 use super::http_host::HostState;
 
@@ -53,13 +50,7 @@ pub(super) fn link(linker: &mut Linker<HostState>) -> wasmtime::Result<()> {
                 if let Some(snapshot) = store.data().container_metrics {
                     return Ok((snapshot.query(kind),));
                 }
-                let mut filesystem = store.data_mut().filesystem();
-                let mut mounts = Vec::new();
-                for (resource, name) in preopens::Host::get_directories(&mut filesystem)? {
-                    if let Descriptor::Dir(dir) = filesystem.table.delete(resource)? {
-                        mounts.push((name, dir));
-                    }
-                }
+                let mounts = store.data_mut().mounts()?.clone();
                 let snapshot =
                     tokio::task::spawn_blocking(move || Snapshot::capture(&mounts)).await?;
                 store.data_mut().container_metrics = Some(snapshot);

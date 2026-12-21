@@ -99,6 +99,95 @@ fn decimal<R: Read + Seek>(value: Option<&str>, l: &mut Linker<R>, c: &mut Code)
     Ok(())
 }
 
+fn temporal_type<R: Read + Seek>(ty: &str, class: u32, l: &Linker<R>) -> Option<Builtin> {
+    match ty {
+        "Ljava/time/Instant;"
+        | "Ljava/time/LocalDate;"
+        | "Ljava/time/LocalDateTime;"
+        | "Ljava/time/LocalTime;"
+        | "Ljava/time/MonthDay;"
+        | "Ljava/time/OffsetDateTime;"
+        | "Ljava/time/OffsetTime;"
+        | "Ljava/time/Year;"
+        | "Ljava/time/YearMonth;"
+        | "Ljava/time/ZonedDateTime;" => l.classes.builtin(class).filter(|b| {
+            b.method("now", &format!("(){ty}")).is_some()
+                && b.method("compareTo", "(Ljava/lang/Object;)I").is_some()
+        }),
+        _ => None,
+    }
+}
+
+// Only XML extensions need the formal target types of built-in validators.
+// Compare declared types at link time without loading provider-specific classes.
+pub(super) fn default_targets<R: Read + Seek>(
+    rule: &RuntimeAnnotation,
+    actual: u32,
+    l: &mut Linker<R>,
+) -> Result<Vec<u32>> {
+    use crate::wasm::bytecode::arrays::Component;
+    let mut targets = Vec::new();
+    let mut add = |ty| {
+        let id = l.classes.load_builtin(ty);
+        if l.classes.is_assignable(actual, id) {
+            targets.push(id);
+        }
+    };
+    let kind = rule
+        .descriptor
+        .rsplit('/')
+        .next()
+        .unwrap()
+        .trim_end_matches(';');
+    match kind {
+        "Null" | "NotNull" => add(Builtin::Object),
+        "AssertTrue" | "AssertFalse" => add(Builtin::Wrapper(Primitive::Boolean)),
+        "NotBlank" | "Pattern" | "Email" => add(CHARS),
+        "Size" | "NotEmpty" => {
+            add(CHARS);
+            add(J(C::Collection));
+            add(J(C::Map));
+            match l.classes.component(actual) {
+                Some(Component::Reference(_)) => {
+                    targets.push(l.classes.load("[Ljava/lang/Object;")?)
+                }
+                Some(Component::Primitive(_)) => targets.push(actual),
+                None => {}
+            }
+        }
+        "Digits" | "Positive" | "PositiveOrZero" | "Negative" | "NegativeOrZero" | "Min"
+        | "Max" | "DecimalMin" | "DecimalMax" => {
+            add(CHARS);
+            add(Builtin::Number);
+            if kind != "Digits" {
+                // Number also has more specific implementations for these types.
+                for p in [
+                    Primitive::Byte,
+                    Primitive::Short,
+                    Primitive::Int,
+                    Primitive::Long,
+                    Primitive::Float,
+                    Primitive::Double,
+                ] {
+                    add(Builtin::Wrapper(p));
+                }
+                add(DECIMAL);
+                add(Builtin::Crypto(crypto::Class::BigInteger));
+            }
+        }
+        "Future" | "FutureOrPresent" | "Past" | "PastOrPresent" => {
+            add(Builtin::Date);
+            add(Builtin::Calendar(super::super::calendar::Class::Calendar));
+            let ty = format!("L{};", l.classes.name(actual));
+            if temporal_type(&ty, actual, l).is_some() {
+                targets.push(actual);
+            }
+        }
+        _ => {}
+    }
+    Ok(targets)
+}
+
 pub(super) fn emit<R: Read + Seek>(
     a: &RuntimeAnnotation,
     ty: &str,
@@ -126,22 +215,7 @@ pub(super) fn emit<R: Read + Seek>(
                 .unwrap_or(ty),
         )?
     };
-    let temporal = match ty {
-        "Ljava/time/Instant;"
-        | "Ljava/time/LocalDate;"
-        | "Ljava/time/LocalDateTime;"
-        | "Ljava/time/LocalTime;"
-        | "Ljava/time/MonthDay;"
-        | "Ljava/time/OffsetDateTime;"
-        | "Ljava/time/OffsetTime;"
-        | "Ljava/time/Year;"
-        | "Ljava/time/YearMonth;"
-        | "Ljava/time/ZonedDateTime;" => l.classes.builtin(class).filter(|b| {
-            b.method("now", &format!("(){ty}")).is_some()
-                && b.method("compareTo", "(Ljava/lang/Object;)I").is_some()
-        }),
-        _ => None,
-    };
+    let temporal = temporal_type(ty, class, l);
     let calendar = Builtin::Calendar(super::super::calendar::Class::Calendar);
     let mut accepts = |b| {
         let target = l.classes.load_builtin(b);
@@ -495,15 +569,13 @@ pub(super) fn message(
     render(a, ty, bundle, parameters(a))
 }
 
-fn render(
-    a: &RuntimeAnnotation,
-    ty: &str,
-    bundle: &messages::Messages,
-    params: Parameters<'_>,
-) -> (String, messages::Text) {
+pub(super) fn message_attributes(a: &RuntimeAnnotation) -> Vec<(&'static str, String)> {
+    attributes(a, parameters(a)).1
+}
+
+fn attributes(a: &RuntimeAnnotation, params: Parameters<'_>) -> (String, Vec<(&'static str, String)>) {
     let Parameters {
         kind,
-        template,
         min,
         max,
         regexp,
@@ -511,6 +583,29 @@ fn render(
         inclusive,
         ..
     } = params;
+    let attributes = match kind {
+        "Size" => vec![("min", min.to_string()), ("max", max.to_string())],
+        "Min" | "Max" => vec![("value", bound)],
+        "DecimalMin" | "DecimalMax" => vec![("value", bound), ("inclusive", inclusive.to_string())],
+        "Digits" => vec![
+            ("integer", integer(a, "integer", 0).to_string()),
+            ("fraction", integer(a, "fraction", 0).to_string()),
+        ],
+        "Pattern" | "Email" => vec![("regexp", regexp)],
+        _ => Vec::new(),
+    };
+    (params.template, attributes)
+}
+
+fn render(
+    a: &RuntimeAnnotation,
+    ty: &str,
+    bundle: &messages::Messages,
+    params: Parameters<'_>,
+) -> (String, messages::Text) {
+    let kind = params.kind;
+    let inclusive = params.inclusive;
+    let (template, attributes) = attributes(a, params);
     let key = format!("{{jakarta.validation.constraints.{kind}.message}}");
     let default = match kind {
         "Future" => "must be a future date",
@@ -535,17 +630,6 @@ fn render(
         "DecimalMax" if !inclusive => "must be less than {value}",
         "Min" | "DecimalMin" => "must be greater than or equal to {value}",
         _ => "must be less than or equal to {value}",
-    };
-    let attributes = match kind {
-        "Size" => vec![("min", min.to_string()), ("max", max.to_string())],
-        "Min" | "Max" => vec![("value", bound)],
-        "DecimalMin" | "DecimalMax" => vec![("value", bound), ("inclusive", inclusive.to_string())],
-        "Digits" => vec![
-            ("integer", integer(a, "integer", 0).to_string()),
-            ("fraction", integer(a, "fraction", 0).to_string()),
-        ],
-        "Pattern" | "Email" => vec![("regexp", regexp)],
-        _ => Vec::new(),
     };
     let message = bundle.resolve(&template, |resolved| {
         let text = if resolved == key { default } else { &resolved };

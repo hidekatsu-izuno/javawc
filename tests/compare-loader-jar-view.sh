@@ -23,6 +23,9 @@ work = Path(sys.argv[1])
 for name in ('first', 'second'):
     with zipfile.ZipFile(work / 'plugins' / (name + '.jar'), 'w') as jar:
         jar.writestr('META-INF/MANIFEST.MF', 'Manifest-Version: 1.0\r\nMulti-Release: true\r\n\r\n')
+        jar.writestr('fallback.txt', b'B')
+        jar.writestr('META-INF/versions/8/fallback.txt', b'V')
+        jar.writestr('META-INF/versions/7/too-old.txt', b'X')
         for v in (8, 11, 17, 21, 25):
             prefix = '' if v == 8 else f'META-INF/versions/{v}/'
             jar.writestr(prefix+'data.txt', bytes([v + (100 if name == 'second' else 0)]))
@@ -47,7 +50,7 @@ for mode in "$@"; do
         *) echo "Unknown JAR view: $mode" >&2; exit 2;;
     esac
     "$java" "${props[@]}" -jar "$work/app.jar" "file:$work/plugins/first.jar" "file:$work/plugins/second.jar" "${change[@]}" >"$work/ref"
-    "$cli" run --dir "$work/plugins::/plugins" "${props[@]}" "$work/app.wasm" -- file:/plugins/first.jar file:/plugins/second.jar "${change[@]}" >"$work/out" || { cat "$work/ref" "$work/out"; exit 1; }
+    "$cli" run --allow-dir "$work/plugins::/plugins" "${props[@]}" "$work/app.wasm" -- file:/plugins/first.jar file:/plugins/second.jar "${change[@]}" >"$work/out" || { cat "$work/ref" "$work/out"; exit 1; }
     diff -u "$work/ref" "$work/out"
     echo "PASS LoaderJarViewProbe (Java $release, $mode)"
 done

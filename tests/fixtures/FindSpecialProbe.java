@@ -26,6 +26,23 @@ public class FindSpecialProbe {
                     MethodType.methodType(int.class), ProbeFileSystem.class);
         }
     }
+    public interface Generic<T> { T item(); }
+    public static class Concrete implements Generic<String> {
+        public String item() { return "concrete"; }
+    }
+    public static class Derived extends Concrete {
+        public String item() { return "derived"; }
+        void checkBridge() throws Throwable {
+            // The bridge calls item() virtually, the String method does not.
+            MethodHandles.Lookup lookup = MethodHandles.lookup();
+            MethodHandle bridge = lookup.findSpecial(Concrete.class, "item",
+                    MethodType.methodType(Object.class), Derived.class);
+            MethodHandle body = lookup.findSpecial(Concrete.class, "item",
+                    MethodType.methodType(String.class), Derived.class);
+            System.out.println((Object) bridge.invokeExact(this));
+            System.out.println((String) body.invokeExact(this));
+        }
+    }
     public static class Base {
         public int value() { return 10; }
         public int value(int n) { return n + 1; }
@@ -59,6 +76,7 @@ public class FindSpecialProbe {
     }
 
     public static void main(String[] args) throws Throwable {
+        new Derived().checkBridge();
         ChildMap.checkStaticMethod();
         System.out.println(ProbeFileSystem.find("score").type()
                 == MethodType.methodType(int.class, ProbeFileSystem.class));

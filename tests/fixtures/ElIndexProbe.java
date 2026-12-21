@@ -10,6 +10,11 @@ public class ElIndexProbe {
 
     static void probe(ELResolver resolver, Object base) {
         ELContext c = new Context();
+        c.addEvaluationListener(new EvaluationListener() {
+            public void propertyResolved(ELContext context, Object bean, Object property) {
+                System.out.println("listener " + property);
+            }
+        });
         System.out.println(resolver.getCommonPropertyType(c, base) + ":" + c.isPropertyResolved());
         for (Object key : new Object[] {0, "1", 1.75, -1, 2L, false, true, (char) 1, "bad", null}) {
             c.setPropertyResolved(false);
@@ -18,9 +23,11 @@ public class ElIndexProbe {
             System.out.println(":" + c.isPropertyResolved());
         }
         System.out.println(resolver.getType(c, base, "0") + ":" + resolver.isReadOnly(c, base, 0));
-        resolver.setValue(c, base, "1", 8);
+        try { resolver.setValue(c, base, "1", 8); }
+        catch (ClassCastException e) { System.out.println("component mismatch"); }
         System.out.println(resolver.getValue(c, base, 1));
         try { resolver.setValue(c, base, 10, 9); }
+        catch (ClassCastException e) { System.out.println("type first"); }
         catch (PropertyNotFoundException e) { System.out.println("outside"); }
         try { resolver.getType(c, base, -1); }
         catch (PropertyNotFoundException e) { System.out.println("bounds"); }
@@ -30,6 +37,7 @@ public class ElIndexProbe {
         int[] values = {1, 2};
         probe(new ListELResolver(), new ArrayList<>(List.of(1, 2)));
         probe(new ArrayELResolver(), values);
+        probe(new ArrayELResolver(), new Integer[] {1, 2});
         ELContext c = new Context();
         ELResolver array = new ArrayELResolver();
         System.out.println(array.getValue(c, values, "length") + ":" + array.getType(c, values, "length")
@@ -44,6 +52,6 @@ public class ElIndexProbe {
         ELResolver list = new ListELResolver();
         System.out.println(list.getType(c, locked, 0) + ":" + list.isReadOnly(c, locked, 0));
         try { list.setValue(c, locked, 0, 2); }
-        catch (PropertyNotWritableException e) { System.out.println(e.getCause().getClass().getName()); }
+        catch (PropertyNotWritableException e) { System.out.println(e.getCause() == null); }
     }
 }

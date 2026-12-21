@@ -30,6 +30,6 @@ PY
 javac --release 8 -Xlint:-options -encoding UTF-8 -d "$work/classes" tests/fixtures/ZipCharsetProbe.java
 jar cfe "$work/app.jar" ZipCharsetProbe -C "$work/classes" .
 "$java" -Dfile.encoding=UTF-8 -jar "$work/app.jar" "$work/data/latin1.zip" "$work/data/shift_jis.zip" >"$work/reference"
-"$cli" run --java-version "$version" --dir "$work/data::/data" "$work/app.jar" -- /data/latin1.zip /data/shift_jis.zip >"$work/output"
+"$cli" run --java-version "$version" --allow-dir "$work/data::/data" "$work/app.jar" -- /data/latin1.zip /data/shift_jis.zip >"$work/output"
 diff -u "$work/reference" "$work/output"
 echo "PASS ZipCharsetProbe (Java $version)"

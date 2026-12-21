@@ -41,6 +41,9 @@ pub(super) fn supported() -> i32 {
 
 impl Options {
     pub(super) fn open(&self, address: SocketAddr, listener: bool) -> io::Result<TcpSocket> {
+        if !crate::runtime_cli::network::allowed() {
+            return Err(io::ErrorKind::PermissionDenied.into());
+        }
         let socket = if address.is_ipv4() {
             TcpSocket::new_v4()?
         } else {

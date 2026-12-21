@@ -473,6 +473,53 @@ fn access_uses_the_declaration_and_the_inheritance_path() {
 }
 
 #[test]
+fn method_owner_cache_keeps_both_package_paths_and_order() {
+    let release = JavaVersion::Java17;
+    let root = parsed("package p; public interface Root {}", release);
+    let other = parsed(
+        "package q; public interface Away extends p.Root {}",
+        release,
+    );
+    let library = parsed(
+        "package p; interface Local extends Root {} interface Leaf extends q.Away, Local {}",
+        release,
+    );
+    let sources = [
+        source("Root.java", None, &root),
+        source("Away.java", None, &other),
+        source("Library.java", None, &library),
+    ];
+    let declarations = enter(&sources, release);
+    let classpath = ClassPath::default();
+    let resolver = Resolver::new(&sources, &declarations, &classpath);
+    assert!(resolver.hierarchy_diagnostics().is_empty());
+    let class = |name| Class::Source(declarations.canonical_type(None, name).unwrap());
+    let leaf = class("p.Leaf");
+    let root = class("p.Root");
+    let order = resolver.method_owners(leaf);
+    assert_eq!(
+        &*order,
+        &[
+            (leaf, true),
+            (class("q.Away"), false),
+            (root, false),
+            (class("p.Local"), true),
+            (root, true),
+        ]
+    );
+    for _ in 0..3 {
+        assert!(std::rc::Rc::ptr_eq(&order, &resolver.method_owners(leaf)));
+        assert!(resolver.is_subclass(leaf, root));
+        assert!(resolver.is_subclass(leaf, class("q.Away")));
+        assert!(!resolver.is_subclass(class("q.Away"), leaf));
+    }
+    resolver.hierarchy.clear();
+    let refreshed = resolver.method_owners(leaf);
+    assert!(!std::rc::Rc::ptr_eq(&order, &refreshed));
+    assert_eq!(order, refreshed);
+}
+
+#[test]
 fn diamond_paths_deduplicate_members_but_distinct_inherited_types_are_ambiguous() {
     let release = JavaVersion::Java11;
     let library = parsed(
@@ -534,4 +581,51 @@ fn rejects_hierarchy_cycles_and_invalid_supertype_kinds() {
         ),
         "{kinds:?}"
     );
+}
+
+#[test]
+#[ignore = "measure repeated hierarchy visits on shallow and diamond graphs"]
+fn measure_hierarchy_reuse() {
+    use std::{hint::black_box, time::Instant};
+    let release = JavaVersion::Java17;
+    let tree = parsed(
+        "interface Root {} interface Left extends Root {} interface Right extends Root {}
+         interface Diamond extends Left, Right {} interface Other {}",
+        release,
+    );
+    let sources = [source("Graph.java", None, &tree)];
+    let declarations = enter(&sources, release);
+    let classpath = ClassPath::default();
+    let resolver = Resolver::new(&sources, &declarations, &classpath);
+    let class = |name| Class::Source(declarations.canonical_type(None, name).unwrap());
+    for graph in ["Left", "Diamond"] {
+        let leaf = class(graph);
+        let target = class("Other");
+        let uncached = || resolver.uncached_subclass(leaf, target);
+        resolver.hierarchy.clear();
+        let owners = resolver.method_owners(leaf);
+        assert_eq!(uncached(), resolver.is_subclass(leaf, target));
+        let mut samples = [Vec::new(), Vec::new()];
+        for round in 0..5 {
+            for mode in [round % 2, 1 - round % 2] {
+                let start = Instant::now();
+                for _ in 0..10000 {
+                    black_box(if mode == 0 {
+                        uncached()
+                    } else {
+                        resolver.is_subclass(leaf, target)
+                    });
+                }
+                samples[mode].push(start.elapsed().as_micros());
+            }
+        }
+        let [plain, cached] = samples.map(|mut v| {
+            v.sort_unstable();
+            v[2]
+        });
+        println!(
+            "{graph} 10000 negative queries (us) {plain} -> {cached}, owner slice {} B",
+            std::mem::size_of_val(owners.as_ref())
+        );
+    }
 }

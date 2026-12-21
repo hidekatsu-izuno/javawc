@@ -17,15 +17,67 @@ pub(super) struct Open {
     action: Action,
 }
 
+impl Open {
+    pub(super) fn raw_body(stack: &[Self]) -> Option<bool> {
+        match &stack.last()?.action {
+            Action::Custom(tag) if tag.raw => Some(false),
+            Action::Body => match &stack.get(stack.len().checked_sub(2)?)?.action {
+                Action::Custom(tag) if tag.raw => Some(true),
+                _ => None,
+            },
+            _ => None,
+        }
+    }
+
+    pub(super) fn custom_namespaces(&mut self) -> Option<&mut BTreeMap<String, String>> {
+        match &mut self.action {
+            Action::Custom(tag) => Some(&mut tag.namespaces),
+            _ => None,
+        }
+    }
+
+    pub(super) fn accepts_script(stack: &[Self], catalog: &super::tld::Catalog) -> bool {
+        stack.iter().enumerate().all(|(i, tag)| {
+            let child = stack.get(i + 1).map(|t| &t.action);
+            match &tag.action {
+                Action::If(..) | Action::When(_) | Action::Otherwise | Action::Choose { .. }
+                | Action::UseBean(..) | Action::Element(_) | Action::Body | Action::Loop(_)
+                | Action::Catch(_) | Action::Set(..) | Action::Out { .. } => true,
+                Action::Custom(custom) => match child {
+                    Some(Action::Attribute(name, ..)) => catalog.accepts_script_attribute(
+                        custom.library, &custom.kind, name,
+                    ),
+                    _ => custom.scripting,
+                },
+                // Only the attribute's body may contain Java, never the
+                // surrounding param list, a static name or a custom fragment.
+                Action::Dispatch(_) => matches!(child, Some(Action::Attribute(..)
+                    | Action::DispatchBody(_) | Action::DispatchParam(..))),
+                Action::DispatchBody(_) => matches!(child, Some(Action::DispatchParam(..))),
+                Action::DispatchParam(..) | Action::BeanProperty(..) =>
+                    matches!(child, Some(Action::Attribute(name, ..)) if name == "value"),
+                Action::Attribute(..) => i > 0 && matches!(stack[i - 1].action,
+                    Action::Element(_) | Action::Dispatch(_) | Action::DispatchParam(..)
+                    | Action::BeanProperty(..) | Action::Custom(_)),
+                _ => false,
+            }
+        })
+    }
+}
+
 struct Dispatch {
     page: Option<ActionValue>,
-    params: Vec<(String, Value)>,
+    params: Vec<(String, ActionValue)>,
     explicit_body: bool,
     forward: bool,
     flush: bool,
 }
 
 struct Custom {
+    template: Option<super::tag_file::Template>,
+    raw: bool,
+    namespaces: BTreeMap<String, String>,
+    scripting: bool,
     library: usize,
     kind: String,
     attrs: indexmap::IndexMap<String, ActionValue>,
@@ -49,8 +101,8 @@ enum Action {
     Formatting(Box<FormatSpec>),
     BeanProperty(String, String, Option<Vec<Part>>),
     Dispatch(Dispatch),
-    DispatchBody(Vec<(String, Value)>),
-    DispatchParam(String, Value),
+    DispatchBody(Vec<(String, ActionValue)>),
+    DispatchParam(Option<String>, Option<ActionValue>),
     Element(Box<Element>),
     Attribute(String, Option<Value>, bool, bool),
     Body,
@@ -93,6 +145,9 @@ impl Page<'_> {
         xml: bool,
     ) -> Result<()> {
         ensure!(self.open.len() < 64, "JSP tag nesting limit exceeded");
+        if !xml {
+            self.validation.attributes(attrs.values().copied(), false, path, line);
+        }
         let parent = self.open.last().map(|o| &o.action);
         let action = if kind == "useBean" {
             let id = attrs.shift_remove("id").context("missing jsp:useBean id")?;
@@ -155,7 +210,7 @@ impl Page<'_> {
                 empty(Part::SetProperty(
                     id.into(),
                     key.into(),
-                    self.attribute(value)?,
+                    self.request_value(value, xml)?,
                 ))
             } else if let Some(param) = attrs.shift_remove("param") {
                 ensure!(
@@ -215,7 +270,7 @@ impl Page<'_> {
                     .parse::<bool>()?;
             let page = attrs
                 .shift_remove("page")
-                .map(|s| self.attribute(s).map(ActionValue::Direct))
+                .map(|s| self.request_value(s, xml).map(ActionValue::Direct))
                 .transpose()?;
             ensure!(attrs.is_empty(), "unsupported jsp:{kind} attribute");
             Action::Dispatch(Dispatch {
@@ -234,20 +289,17 @@ impl Page<'_> {
                 Some(Action::DispatchBody(_)) => (),
                 _ => bail!("unsupported JSP action param"),
             }
-            let name = attrs
-                .shift_remove("name")
-                .context("missing jsp:param name")?;
+            let name = attrs.shift_remove("name");
             ensure!(
-                !name.contains("${") && !name.contains("#{"),
+                name.is_none_or(|name| !name.contains("${") && !name.contains("#{")),
                 "expected static jsp:param name"
             );
-            let value = self.attribute(
-                attrs
-                    .shift_remove("value")
-                    .context("missing jsp:param value")?,
-            )?;
+            let value = attrs
+                .shift_remove("value")
+                .map(|s| self.request_value(s, xml).map(ActionValue::Direct))
+                .transpose()?;
             ensure!(attrs.is_empty(), "unsupported jsp:param attribute");
-            Action::DispatchParam(name.into(), value)
+            Action::DispatchParam(name.map(str::to_owned), value)
         } else if kind == "body"
             && let Some(Action::Dispatch(d)) = parent
         {
@@ -263,7 +315,7 @@ impl Page<'_> {
         {
             bail!("jsp:setProperty cannot combine jsp:attribute with value or param");
         } else if kind == "attribute"
-            && let Some(Action::BeanProperty(..) | Action::Dispatch(_)) = parent
+            && let Some(Action::BeanProperty(..) | Action::Dispatch(_) | Action::DispatchParam(..)) = parent
         {
             let (expected, supplied) = match parent {
                 Some(Action::Dispatch(d)) => {
@@ -273,6 +325,11 @@ impl Page<'_> {
                     );
                     ("page", d.page.is_some())
                 }
+                Some(Action::DispatchParam(name, value)) => match attrs.get("name").copied() {
+                    Some("name") => ("name", name.is_some()),
+                    Some("value") => ("value", value.is_some()),
+                    _ => bail!("expected jsp:attribute name or value for jsp:param"),
+                },
                 Some(Action::BeanProperty(_, _, value)) => ("value", value.is_some()),
                 _ => unreachable!(),
             };
@@ -288,16 +345,17 @@ impl Page<'_> {
             ensure!(attrs.is_empty(), "unsupported jsp:attribute attribute");
             Action::Attribute(expected.into(), None, trim, xml)
         } else if kind == "element" {
-            let name = self.attribute(
+            let name = self.request_value(
                 attrs
                     .shift_remove("name")
                     .context("missing jsp:element name")?,
+                xml,
             )?;
             let mut direct = vec![];
             for (key, text) in attrs {
                 direct.push(ElementAttribute {
                     name: key.into(),
-                    value: Some(self.attribute(text)?),
+                    value: Some(self.request_value(text, xml)?),
                     body: vec![],
                     omit: None,
                 });
@@ -346,7 +404,7 @@ impl Page<'_> {
                 );
                 let omit = attrs
                     .shift_remove("omit")
-                    .map(|s| self.attribute(s))
+                    .map(|s| self.request_value(s, xml))
                     .transpose()?;
                 let trim = attrs
                     .shift_remove("trim")
@@ -382,6 +440,7 @@ impl Page<'_> {
         tag: String,
         kind: &str,
         ordered: indexmap::IndexMap<&str, &str>,
+        xml: bool,
         path: &str,
         line: usize,
     ) -> Result<()> {
@@ -393,12 +452,28 @@ impl Page<'_> {
         let action = if let Library::Custom(id) = library {
             let mut values = indexmap::IndexMap::new();
             for (name, text) in ordered {
-                values.insert(name.into(), ActionValue::Direct(self.attribute(text)?));
+                values.insert(name.into(), ActionValue::Direct(self.request_value(text, xml)?));
             }
+            // The declaration determines how to lex the caller's body.
+            // Parse a tag file once and retain its template until the end tag.
+            let location = if let Some(dir) = self.catalog.directories.get(&id) {
+                Some(self.tag_file_path(dir, kind)?)
+            } else {
+                self.catalog.tag_files.get(&id).and_then(|files| files.get(kind)).cloned()
+            };
+            let template = location.as_deref().map(|path| self.prepare_tag(path)).transpose()?;
+            let raw = template.as_ref().map_or_else(
+                || self.catalog.raw_body(id, kind),
+                super::tag_file::Template::raw,
+            );
             Action::Custom(Box::new(Custom {
+                raw,
+                template,
                 library: id,
+                scripting: self.catalog.accepts_script(id, kind),
                 kind: kind.into(),
                 attrs: values,
+                namespaces: BTreeMap::new(),
                 body: None,
             }))
         } else if library == Library::Sql {
@@ -743,6 +818,11 @@ impl Page<'_> {
                     });
                     if kind == "formatDate" {
                         Action::Empty(Part::FormatSpec(spec, vec![]), "unexpected formatDate body")
+                    } else if spec.value.is_some() {
+                        Action::Empty(
+                            Part::FormatSpec(spec, vec![]),
+                            "unexpected formatting body with value",
+                        )
                     } else {
                         Action::Formatting(spec)
                     }
@@ -1079,7 +1159,7 @@ impl Page<'_> {
         let body = mem::replace(&mut self.parts, open.parent);
         match open.action {
             Action::UseBean(id, scope, class, ty) => {
-                self.parts.push(Part::UseBean(id, scope, class, ty, body))
+                self.push_bean(id, scope, class, ty, body)?
             }
             Action::DoBody(var) => {
                 ensure!(body.is_empty(), "expected empty jsp:doBody");
@@ -1087,11 +1167,27 @@ impl Page<'_> {
             }
             Action::Custom(custom) => {
                 let Custom {
+                    template,
+                    namespaces,
                     library,
                     kind,
                     attrs,
                     body: explicit,
+                    ..
                 } = *custom;
+                // Aliases may refer to the same expanded XML attribute name.
+                let mut expanded = std::collections::BTreeSet::new();
+                for key in attrs.keys() {
+                    if let Some((_, local)) = key.split_once(':') {
+                        let uri = namespaces
+                            .get(key)
+                            .with_context(|| format!("unbound {kind} attribute {key}"))?;
+                        ensure!(
+                            !local.is_empty() && !local.contains(':') && expanded.insert((uri, local)),
+                            "invalid or duplicate {kind} attribute {key}"
+                        );
+                    }
+                }
                 let named = attrs
                     .values()
                     .any(|value| matches!(value, ActionValue::Body(_)));
@@ -1104,42 +1200,32 @@ impl Page<'_> {
                 } else {
                     body
                 };
-                if let Some(path) = self
-                    .catalog
-                    .tag_files
-                    .get(&library)
-                    .and_then(|files| files.get(&kind))
-                    .cloned()
-                {
-                    return self.expand_tag(&path, &kind, attrs, body);
+                if let Some(template) = template {
+                    return self.expand_tag(template, &kind, attrs, body);
                 }
-                if let Some(dir) = self.catalog.directories.get(&library) {
-                    let path = self.tag_file_path(dir, &kind)?;
-                    return self.expand_tag(&path, &kind, attrs, body);
-                }
-                let (mut handler, empty) = self.custom_tag(library, &kind, attrs)?;
+                let (mut handler, empty) = self.custom_tag(library, &kind, attrs, namespaces)?;
                 if empty {
                     ensure!(body.is_empty(), "expected empty custom tag {tag}");
                 } else {
                     handler.body = body;
                 }
-                self.parts.push(Part::CustomTag(Box::new(handler)));
+                self.push_custom(Box::new(handler))?;
             }
             Action::BeanProperty(id, key, value) => {
                 ensure!(spacing(&body), "unexpected JSP property body");
-                self.parts.push(match value {
-                    Some(parts) => Part::SetPropertyBody(id, key, parts),
-                    None => Part::ParameterProperty(id, key.clone(), key),
-                });
+                match value {
+                    Some(parts) => self.push_setter_body(id, key, parts)?,
+                    None => self.parts.push(Part::ParameterProperty(id, key.clone(), key)),
+                }
             }
             Action::Dispatch(d) => {
                 ensure!(spacing(&body), "expected jsp:param or closing tag {tag}");
-                self.parts.push(Part::Dispatch {
+                self.push_dispatch(Part::Dispatch {
                     page: d.page.context("missing JSP action page")?,
                     params: d.params,
                     forward: d.forward,
                     flush: d.flush,
-                });
+                })?;
             }
             Action::DispatchBody(params) => {
                 ensure!(spacing(&body), "expected jsp:param in jsp:body");
@@ -1156,7 +1242,10 @@ impl Page<'_> {
                     Some(Action::DispatchBody(params)) => params,
                     _ => bail!("missing parent dispatch action"),
                 };
-                params.push((name, value));
+                params.push((
+                    name.context("missing jsp:param name")?,
+                    value.context("missing jsp:param value")?,
+                ));
             }
             Action::Element(mut element) => {
                 if !body.is_empty() {
@@ -1167,13 +1256,13 @@ impl Page<'_> {
                 {
                     if let Some(body) = element.body {
                         self.literal(&format!("<{name}{attrs}>"));
-                        self.parts.extend(body);
+                        self.push_element_body(body)?;
                         self.literal(&format!("</{name}>"));
                     } else {
                         self.literal(&format!("<{name}{attrs}/>"));
                     }
                 } else {
-                    self.parts.push(Part::Element(element));
+                    self.push_element(element)?;
                 }
             }
             Action::Attribute(name, omit, trim, xml) => {
@@ -1192,6 +1281,29 @@ impl Page<'_> {
                     self.open.last_mut().map(|o| &mut o.action)
                 {
                     *value = Some(body);
+                    return Ok(());
+                }
+                if let Some(Action::DispatchParam(key, value)) =
+                    self.open.last_mut().map(|o| &mut o.action)
+                {
+                    if name == "name" {
+                        let mut text = String::new();
+                        for part in body {
+                            let Part::Text(s) = part else {
+                                bail!("expected static jsp:param name");
+                            };
+                            text.push_str(&s);
+                        }
+                        *key = Some(text);
+                    } else {
+                        *value = Some(match body.as_slice() {
+                            [] => ActionValue::Direct(Value::Literal(String::new())),
+                            [Part::Text(text)] if text.len() <= 30000 => {
+                                ActionValue::Direct(Value::Literal(text.clone()))
+                            }
+                            _ => ActionValue::Body(body),
+                        });
+                    }
                     return Ok(());
                 }
                 if let Some(Action::Dispatch(d)) = self.open.last_mut().map(|o| &mut o.action) {
@@ -1264,7 +1376,7 @@ impl Page<'_> {
                 self.parts.push(Part::FormatSpec(spec, body));
             }
             Action::TimeZone(zone) => self.parts.push(Part::TimeZone(zone, body)),
-            Action::Catch(var) => self.parts.push(Part::Catch(var, body)),
+            Action::Catch(var) => self.push_catch(var, body)?,
             Action::Property(target, key) => {
                 let value = constant_body(&body);
                 self.parts.push(Part::Property {
@@ -1295,14 +1407,18 @@ impl Page<'_> {
                 let value = value.or_else(|| constant_body(&body));
                 self.parts.push(Part::Param { name, value, body });
             }
-            Action::Loop(spec) => self.parts.push(Part::Loop(spec, body)),
+            Action::Loop(spec) => self.push_loop(spec, body)?,
             Action::Empty(part, reason) => {
                 ensure!(
                     body.iter()
                         .all(|p| matches!(p, Part::Text(s) if s.trim().is_empty())),
                     "{reason}"
                 );
-                self.parts.push(part);
+                if let Part::SetProperty(id, key, Value::JavaExpression(expr)) = part {
+                    self.script_setter(&id, key, expr)?;
+                } else {
+                    self.parts.push(part);
+                }
             }
             Action::Set(key, scope) => {
                 if let Some(value) = constant_body(&body) {
@@ -1312,10 +1428,7 @@ impl Page<'_> {
                         value: Some(value),
                     });
                 } else {
-                    self.parts.push(Part::Capture {
-                        target: Capture::Set(key, scope),
-                        body,
-                    });
+                    self.push_capture(Capture::Set(key, scope), body)?;
                 }
             }
             Action::Out {
@@ -1331,10 +1444,7 @@ impl Page<'_> {
                     "unexpected out body with default"
                 );
                 if !body.is_empty() && default.is_none() && constant_body(&body).is_none() {
-                    self.parts.push(Part::Capture {
-                        target: Capture::Output(value, escape),
-                        body,
-                    });
+                    self.push_capture(Capture::Output(value, escape), body)?;
                 } else {
                     let mut default = default.or_else(|| {
                         if body.is_empty() {
@@ -1367,20 +1477,20 @@ impl Page<'_> {
                     body.insert(0, bind(true));
                     (vec![], vec![bind(false)])
                 });
-                self.parts.push(Part::Choose {
+                self.push_choice(Part::Choose {
                     branches: vec![(vec![], test, body)],
                     otherwise,
-                });
+                })?;
             }
             Action::Choose {
                 branches,
                 otherwise,
             } => {
                 ensure!(!branches.is_empty(), "choose requires at least one when");
-                self.parts.push(Part::Choose {
+                self.push_choice(Part::Choose {
                     branches,
                     otherwise,
-                });
+                })?;
                 self.parts.extend(body);
             }
             branch => {

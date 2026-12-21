@@ -97,7 +97,7 @@ pub(in crate::wasm::bytecode::crypto) fn emit<R: Read + Seek>(
             StructNew(instance(PssParameterSpec, l)),
         ]);
     }
-    c.extend([I32Const(0), StructNew(instance(AlgorithmParameters, l))]);
+    c.extend([I32Const(0), NULL, NULL, StructNew(instance(AlgorithmParameters, l))]);
 }
 
 pub(super) fn encoded(class: u32, bytes: u32, c: &mut Vec<W<'static>>) -> Result<()> {
@@ -244,7 +244,7 @@ pub(super) fn spec<R: Read + Seek>(
     field(class, KIND, 0, c);
     c.extend([
         I32Const(jce::PARAM_CERT_PSS),
-        I32Eq,
+        I32LeS,
         I32Or,
         If(BlockType::Empty),
         LocalGet(1),

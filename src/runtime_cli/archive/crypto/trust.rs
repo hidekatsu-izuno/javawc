@@ -8,6 +8,7 @@ mod cert_algorithm;
 mod cert_details;
 mod cert_path;
 mod cert_verify;
+mod crl;
 mod domain_store;
 mod jks;
 mod keys;
@@ -119,6 +120,10 @@ impl Trust {
         if let Self::Anchors(certs) = self {
             return Ok(certs.clone());
         }
+        #[cfg(any(windows, target_os = "macos"))]
+        if tls::native_trust() {
+            return Ok(tls::platform::issuers());
+        }
         let store = tls::trust_store(None)?.build();
         // This store is local and remains unchanged while its certificates are copied.
         #[allow(deprecated)]
@@ -147,8 +152,18 @@ impl Trust {
         store.set_purpose(purpose)?;
         let mut context = X509StoreContext::new()?;
         Ok(context.init(&store.build(), &leaf, &others, |verify| {
+            #[cfg(any(windows, target_os = "macos"))]
+            let valid = if matches!(self, Self::Platform) && tls::native_trust() {
+                tls::platform::check(verify, client)
+            } else {
+                verify.verify_cert()?
+            };
+            #[cfg(not(any(windows, target_os = "macos")))]
             let valid = verify.verify_cert()?;
-            if valid && let Some(path) = path && let Some(verified) = verify.chain() {
+            if valid
+                && let Some(path) = path
+                && let Some(verified) = verify.chain()
+            {
                 path.extend(verified.iter().map(|cert| cert.to_owned()));
             }
             Ok(valid)
@@ -298,6 +313,22 @@ pub(super) fn link<T: 'static>(
     )?;
     linker.func_wrap(
         abi::MODULE,
+        Import::KeyStoreProbe.name(),
+        |mut caller: Caller<'_, T>, data: GuestArray| {
+            let length = data.len(&caller)? as usize;
+            data.with_i8_range(&mut caller, 0, length, |bytes| {
+                if jks::matches(bytes) {
+                    1i32
+                } else if openssl::pkcs12::Pkcs12::from_der(bytes).is_ok() {
+                    2i32
+                } else {
+                    0i32
+                }
+            })
+        },
+    )?;
+    linker.func_wrap(
+        abi::MODULE,
         Import::KeyStoreLoad.name(),
         |mut caller: Caller<'_, T>,
          handle: Handle,
@@ -334,6 +365,7 @@ pub(super) fn link<T: 'static>(
                 let password = self::password(&mut caller, password)?;
                 match pkcs12::entries(&bytes, password.as_ref().map(|p| p.as_str())) {
                     Ok(entries) => entries,
+                    Err(pkcs12::LoadError::Password) => return Ok(jca::PKCS12_STORE_PASSWORD),
                     Err(_) if requested_jks => return Ok(jca::JKS_FORMAT),
                     Err(_) => return Ok(jca::FAILED),
                 }
@@ -670,11 +702,16 @@ pub(super) fn link<T: 'static>(
     linker.func_wrap(
         abi::MODULE,
         Import::TlsTrustPath.name(),
-        |mut caller: Caller<'_, T>, handle: Handle, chain: GuestArray, client: i32,
+        |mut caller: Caller<'_, T>,
+         handle: Handle,
+         chain: GuestArray,
+         client: i32,
          template: Rooted<StructRef>| {
             let mut path = Vec::new();
             if let Some(input) = certificates(&mut caller, &chain)?
-                && !manager(&caller, &handle)?.verify(input, client != 0, Some(&mut path)).unwrap_or(false)
+                && !manager(&caller, &handle)?
+                    .verify(input, client != 0, Some(&mut path))
+                    .unwrap_or(false)
             {
                 path.clear();
             }
@@ -752,6 +789,7 @@ pub(super) fn link<T: 'static>(
     )?;
     cert_path::link(linker)?;
     cert_details::link(linker)?;
+    crl::link(linker)?;
     cert_algorithm::link(linker)?;
     anchor::link(linker)?;
     validator::link(linker)?;

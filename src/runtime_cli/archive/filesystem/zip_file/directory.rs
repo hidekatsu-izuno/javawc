@@ -11,6 +11,8 @@ use zip::{
 type Reader = BufReader<Source>;
 
 pub(super) struct Directory {
+    pub(super) mount_options: i32,
+    pub(super) edits: Option<Box<super::edit::Changes>>,
     pub(super) archive: ZipArchive<Reader>,
     pub(super) view: Option<Box<super::release::View>>,
     duplicates: Option<Box<PhysicalEntries>>,
@@ -66,6 +68,8 @@ impl Directory {
             archive,
             duplicates,
             view: None,
+            edits: None,
+            mount_options: 0,
         })
     }
 

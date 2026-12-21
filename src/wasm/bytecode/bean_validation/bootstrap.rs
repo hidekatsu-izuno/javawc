@@ -3,6 +3,12 @@
 use super::*;
 use crate::wasm::bytecode::exceptions;
 
+mod mapping_streams;
+pub(super) use mapping_streams::add_xml;
+const CONFIG_RESOLVER: u32 = 10;
+pub(super) const ACTIVE_FACTORY: u32 = 11;
+const XML_STREAMS: u32 = 12;
+
 const CREATE: &str = "(Ljakarta/validation/spi/BootstrapState;)Ljakarta/validation/Configuration;";
 const RESOLVER: &str = "()Ljakarta/validation/ValidationProviderResolver;";
 const PROVIDERS: &str = "()Ljava/util/List;";
@@ -287,8 +293,18 @@ fn build<R: Read + Seek>(class: u32, l: &mut Linker<R>, c: &mut Code) -> Result<
     let config = l.builtin_instance(B(ConfigurationImpl));
     c.push(W::LocalGet(1));
     l.type_test(config, c);
+    c.push(W::If(EMPTY));
+    // A forwarding provider can delegate back to the built-in provider.
+    // Reuse the snapshot prepared for this call instead of re-entering it.
+    field(config, ACTIVE_FACTORY, 1, c);
     c.extend([
+        W::LocalTee(2),
+        W::RefIsNull,
+        W::I32Eqz,
         W::If(EMPTY),
+        W::LocalGet(2),
+        W::Return,
+        W::End,
         W::LocalGet(1),
         W::Call(build),
         W::Return,
@@ -344,4 +360,148 @@ fn build<R: Read + Seek>(class: u32, l: &mut Linker<R>, c: &mut Code) -> Result<
         W::Call(virtual_call(B(Configuration),"addValueExtractor","(Ljakarta/validation/valueextraction/ValueExtractor;)Ljakarta/validation/Configuration;",l)?),W::Drop,W::Br(0),W::End,W::End,
         W::LocalGet(2),W::Call(build)]);
     Ok(vec![PAYLOAD; 2])
+}
+
+// A generic configuration belongs to the caller's resolver. A specialized
+// configuration remains bound to the provider which created it.
+pub(super) fn capture_resolver<R: Read + Seek>(l: &mut Linker<R>, c: &mut Code) -> Result<()> {
+    let config = l.builtin_instance(B(ConfigurationImpl));
+    c.extend([
+        W::LocalSet(2),
+        W::LocalGet(1),
+        W::RefIsNull,
+        W::I32Eqz,
+        W::If(EMPTY),
+        W::LocalGet(2),
+        cast(config),
+        W::LocalGet(1),
+        W::Call(virtual_call(
+            B(BootstrapState),
+            "getValidationProviderResolver",
+            RESOLVER,
+            l,
+        )?),
+        set(config, CONFIG_RESOLVER),
+        W::End,
+        W::LocalGet(2),
+    ]);
+    Ok(())
+}
+
+// Continue after the services in validation.xml have been initialized.
+// Reuse snapshot's locals 1..4 (references) and 5 (index).
+pub(super) fn finish<R: Read + Seek>(class: u32, l: &mut Linker<R>, c: &mut Code) -> Result<()> {
+    let paths = l.classes.validation_xml()?.map_or(0, |s| s.mappings.len());
+    let delegated = l.classes.classpath_class_names().into_iter().any(|name| {
+        l.classes
+            .bean_file(&name)
+            .is_some_and(|file| file.interfaces.iter().any(|i| i == B(Provider).name()))
+    });
+    if !delegated && paths == 0 {
+        return Ok(());
+    }
+    c.push(W::LocalSet(1));
+    if paths != 0 {
+        let factory = l.builtin_instance(B(BuiltinFactory));
+        let array = l.classes.load("[Ljava/lang/Object;")?;
+        c.extend([
+            W::LocalGet(0),
+            cast(class),
+            W::LocalGet(1),
+            cast(factory),
+            W::StructGet {
+                struct_type_index: factory,
+                field_index: 9,
+            },
+            W::If(BlockType::Result(PAYLOAD)),
+            W::I32Const(paths as i32),
+            W::ArrayNewDefault(array),
+            W::Else,
+            W::RefNull(NULL_REF),
+            W::End,
+            set(class, XML_STREAMS),
+        ]);
+    }
+    if !delegated {
+        c.push(W::LocalGet(1));
+        return Ok(());
+    }
+    field(class, CONFIG_RESOLVER, 0, c);
+    c.extend([
+        W::LocalTee(2),
+        W::RefIsNull,
+        W::If(EMPTY),
+        W::LocalGet(1),
+        W::Return,
+        W::End,
+        W::LocalGet(2),
+        W::Call(virtual_call(
+            B(ProviderResolver),
+            "getValidationProviders",
+            PROVIDERS,
+            l,
+        )?),
+        W::LocalTee(2),
+        W::Call(virtual_call(LIST, "isEmpty", "()Z", l)?),
+        W::If(EMPTY),
+    ]);
+    throw(ERROR, l, c);
+    c.extend([
+        W::End,
+        W::LocalGet(2),
+        W::I32Const(0),
+        W::Call(virtual_call(LIST, "get", "(I)Ljava/lang/Object;", l)?),
+        W::LocalTee(2),
+    ]);
+    let builtin = l.builtin_instance(B(BuiltinProvider));
+    l.type_test(builtin, c);
+    c.extend([
+        W::If(EMPTY),
+        W::LocalGet(1),
+        W::Return,
+        W::End,
+        W::LocalGet(0),
+        cast(class),
+        W::LocalGet(1),
+        set(class, ACTIVE_FACTORY),
+        W::RefNull(NULL_REF),
+        W::LocalSet(4),
+        W::Block(EMPTY),
+    ]);
+    exceptions::open_catch(c);
+    c.extend([
+        W::LocalGet(2),
+        W::LocalGet(0),
+        W::Call(virtual_call(
+            B(Provider),
+            "buildValidatorFactory",
+            "(Ljakarta/validation/spi/ConfigurationState;)Ljakarta/validation/ValidatorFactory;",
+            l,
+        )?),
+        W::LocalSet(1),
+        W::Br(2),
+    ]);
+    exceptions::close_catch(c);
+    c.extend([
+        W::LocalSet(4),
+        W::End,
+        W::LocalGet(0),
+        cast(class),
+        W::RefNull(NULL_REF),
+        set(class, ACTIVE_FACTORY),
+    ]);
+    if paths != 0 {
+        mapping_streams::close(class, l, c)?;
+    }
+    c.extend([
+        W::LocalGet(4),
+        W::RefIsNull,
+        W::I32Eqz,
+        W::If(EMPTY),
+        W::LocalGet(4),
+        W::Throw(exceptions::TAG),
+        W::End,
+        W::LocalGet(1),
+    ]);
+    Ok(())
 }

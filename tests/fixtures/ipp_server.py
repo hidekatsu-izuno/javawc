@@ -1,7 +1,7 @@
 """Run a command against a local IPP printer and save received jobs."""
 import argparse
 import http.server
-import os
+import json
 from pathlib import Path
 import struct
 import subprocess
@@ -67,6 +67,7 @@ class Printer(http.server.BaseHTTPRequestHandler):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("--job-state", type=int, default=9)
+    parser.add_argument("--config", action="store_true")
     parser.add_argument("--reject", action="store_true")
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("command", nargs="+")
@@ -81,7 +82,13 @@ if __name__ == "__main__":
         thread = threading.Thread(target=printer.serve_forever, daemon=True)
         thread.start()
         try:
-            result = subprocess.run(args.command, env=dict(os.environ, JAVAWC_IPP_URI=url))
+            command = args.command
+            options = ["--ipp-uri", url]
+            if args.config:
+                config = args.output / "jwc.config.json"
+                config.write_text(json.dumps({command[1]: options}))
+                options = ["--config", str(config)]
+            result = subprocess.run(command[:2] + options + command[2:])
         finally:
             printer.shutdown()
             thread.join()

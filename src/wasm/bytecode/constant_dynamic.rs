@@ -1567,7 +1567,6 @@ pub(super) fn direct_handle<R: Read + Seek>(
     handle: &MethodHandle,
     linker: &mut Linker<R>,
 ) -> Result<(u32, u32, bool)> {
-    use super::reflection::InvokeHelper;
     let call = MethodCall::resolve(caller, handle, linker)?;
     let ty = linker.handle_method_type(caller, &call.parameters, call.result)?;
     let varargs = call.collector.is_some();
@@ -1583,6 +1582,30 @@ pub(super) fn direct_handle<R: Read + Seek>(
     {
         return Ok((ty, adapter, varargs));
     }
+    let adapter = emit_handle_adapter(call, handle, linker)?;
+    if let Some(key) = special {
+        linker.special_adapters.insert(key, adapter);
+    }
+    Ok((ty, adapter, varargs))
+}
+
+// The caller-specific MethodType of findSpecial is created at runtime.
+// Only compile the declaration's unboxed entry point here.
+pub(super) fn special_entry<R: Read + Seek>(
+    owner: u32,
+    handle: &MethodHandle,
+    linker: &mut Linker<R>,
+) -> Result<u32> {
+    let call = MethodCall::resolve(owner, handle, linker)?;
+    emit_handle_adapter(call, handle, linker)
+}
+
+fn emit_handle_adapter<R: Read + Seek>(
+    call: MethodCall,
+    handle: &MethodHandle,
+    linker: &mut Linker<R>,
+) -> Result<u32> {
+    use super::reflection::InvokeHelper;
     let result = call.result;
     let declaring_class = call.declaring_class;
     let array = linker.classes.load("[Ljava/lang/Object;")?;
@@ -1608,10 +1631,7 @@ pub(super) fn direct_handle<R: Read + Seek>(
     let locals = std::iter::once(PAYLOAD).chain(resolution.locals);
     let adapter =
         linker.direct_handle_adapter(declaring_class, handle, Body::new(locals, resolution.code));
-    if let Some(key) = special {
-        linker.special_adapters.insert(key, adapter);
-    }
-    Ok((ty, adapter, varargs))
+    Ok(adapter)
 }
 
 pub(super) fn illegal_field_access(error: &anyhow::Error) -> bool {

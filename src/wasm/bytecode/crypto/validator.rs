@@ -480,18 +480,9 @@ fn validate<R: Read + Seek>(
         W::If(BlockType::Empty),
     ]);
     failure(caller, linker, code)?;
-    code.extend([
-        W::End,
-        W::LocalGet(ANCHORS),
-        cast(anchor_type),
-        W::LocalGet(ANCHOR_INDEX),
-        W::ArrayGet(anchor_type),
-        W::LocalGet(policy_tree::RESULT),
-    ]);
-    super::signature::wrap_key(PUBLIC_KEY,false,linker,code);
-    code.extend([
-        W::StructNew(instance(Class::PkixValidatorResult, linker)),
-    ]);
+    code.push(W::End);
+    // OpenSSL has already checked all built-in critical extensions.
+    // Application checkers can reject the chain but cannot waive native errors.
     let mut locals = vec![
         PAYLOAD,
         PAYLOAD,
@@ -526,6 +517,28 @@ fn validate<R: Read + Seek>(
         EXTERN,
     ];
     locals.extend_from_slice(policy_tree::LOCALS);
+    checkers(caller, 3 + locals.len() as u32, linker, code)?;
+    locals.extend([
+        PAYLOAD,
+        PAYLOAD,
+        PAYLOAD,
+        PAYLOAD,
+        PAYLOAD,
+        ValType::I32,
+        ValType::I32,
+        ValType::I32,
+        PAYLOAD,
+        PAYLOAD,
+    ]);
+    code.extend([
+        W::LocalGet(ANCHORS),
+        cast(anchor_type),
+        W::LocalGet(ANCHOR_INDEX),
+        W::ArrayGet(anchor_type),
+        W::LocalGet(policy_tree::RESULT),
+    ]);
+    super::signature::wrap_key(PUBLIC_KEY, false, linker, code);
+    code.extend([W::StructNew(instance(Class::PkixValidatorResult, linker))]);
     Ok(locals)
 }
 
@@ -984,4 +997,149 @@ fn validity_message<R: Read + Seek>(
         W::LocalSet(SOURCE),
     ]);
     Ok(W::LocalGet(SOURCE))
+}
+
+// PKIX traverses from the trust anchor towards the target. Expose the original
+// path's target-first index when a checker rejects a certificate.
+fn checkers<R: Read + Seek>(
+    caller: u32,
+    base: u32,
+    l: &mut Linker<R>,
+    c: &mut Vec<W<'static>>,
+) -> Result<()> {
+    use crate::wasm::bytecode::exceptions;
+    use W::*;
+    const E: BlockType = BlockType::Empty;
+    let (list, certs, checker, extensions, error) = (base, base + 1, base + 2, base + 3, base + 4);
+    let (index, j, count, wrapped, cause) = (base + 5, base + 6, base + 7, base + 8, base + 9);
+    let api = Builtin::Crypto(Class::PkixChecker);
+    let failure = Builtin::Crypto(Class::CertPathValidatorError);
+    let (ex, init) = collections::constructor(caller, failure, CONSTRUCTOR, l)?;
+    let (set, new_set) =
+        collections::constructor(caller, Builtin::Collections(Collection::HashSet), "()V", l)?;
+    let size = virtual_call(LIST, "size", "()I", l)?;
+    let get = virtual_call(LIST, "get", "(I)Ljava/lang/Object;", l)?;
+    c.extend([
+        LocalGet(2),
+        Call(virtual_call(
+            PARAMS,
+            "getCertPathCheckers",
+            "()Ljava/util/List;",
+            l,
+        )?),
+        LocalTee(list),
+        Call(size),
+        LocalTee(count),
+        If(E),
+        LocalGet(1),
+        Call(virtual_call(
+            PATH,
+            "getCertificates",
+            "()Ljava/util/List;",
+            l,
+        )?),
+        LocalTee(certs),
+        Call(size),
+        LocalSet(index),
+        Block(E),
+        Loop(E),
+        LocalGet(index),
+        I32Eqz,
+        BrIf(1),
+        LocalGet(index),
+        I32Const(1),
+        I32Sub,
+        LocalSet(index),
+        StructNewDefault(set),
+        LocalTee(extensions),
+        Call(new_set),
+        I32Const(0),
+        LocalSet(j),
+        Loop(E),
+        LocalGet(list),
+        LocalGet(j),
+        Call(get),
+        LocalSet(checker),
+        LocalGet(index),
+        I32Const(1),
+        I32Add,
+        LocalGet(certs),
+        Call(size),
+        I32Eq,
+        If(E),
+        LocalGet(checker),
+        I32Const(0),
+        Call(virtual_call(api, "init", "(Z)V", l)?),
+        End,
+        Block(E),
+    ]);
+    exceptions::open_catch(c);
+    c.extend([
+        LocalGet(checker),
+        LocalGet(certs),
+        LocalGet(index),
+        Call(get),
+        LocalGet(extensions),
+        Call(virtual_call(
+            api,
+            "check",
+            "(Ljava/security/cert/Certificate;Ljava/util/Collection;)V",
+            l,
+        )?),
+        Br(2),
+    ]);
+    exceptions::close_catch(c);
+    c.extend([
+        LocalTee(error),
+        RefTestNonNull(HeapType::Concrete(ex)),
+        I32Eqz,
+        If(E),
+        LocalGet(error),
+        Throw(exceptions::TAG),
+        End,
+        StructNewDefault(ex),
+        LocalTee(wrapped),
+        LocalGet(error),
+        Call(virtual_call(Builtin::Throwable, "getMessage", STRING, l)?),
+        LocalGet(error),
+        Call(virtual_call(
+            Builtin::Throwable,
+            "getCause",
+            "()Ljava/lang/Throwable;",
+            l,
+        )?),
+        LocalTee(cause),
+        RefIsNull,
+        If(BlockType::Result(PAYLOAD)),
+        LocalGet(error),
+        Else,
+        LocalGet(cause),
+        End,
+        LocalGet(1),
+        LocalGet(index),
+        LocalGet(error),
+        Call(virtual_call(
+            failure,
+            "getReason",
+            "()Ljava/security/cert/CertPathValidatorException$Reason;",
+            l,
+        )?),
+        Call(init),
+        LocalGet(wrapped),
+        Throw(exceptions::TAG),
+        End,
+        LocalGet(j),
+        I32Const(1),
+        I32Add,
+        LocalTee(j),
+        LocalGet(count),
+        I32LtU,
+        BrIf(0),
+        End,
+        Br(0),
+        End,
+        End,
+        End,
+    ]);
+    Ok(())
 }

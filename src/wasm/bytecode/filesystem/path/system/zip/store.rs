@@ -47,6 +47,7 @@ impl Operation {
                 collections::singleton_list(l, c, |c| {
                     field(fs, SOURCE, 0, c);
                     field(fs, posix::DEFAULTS, 0, c);
+                    field(fs, READ_ONLY, 0, c);
                     c.push(W::StructNew(store))
                 })?;
             }
@@ -67,6 +68,7 @@ impl Operation {
                 c.push(W::LocalSet(2));
                 field(fs, SOURCE, 2, c);
                 field(fs, posix::DEFAULTS, 2, c);
+                field(fs, READ_ONLY, 2, c);
                 c.push(W::StructNew(store));
                 return Ok(vec![PAYLOAD]);
             }
@@ -94,17 +96,20 @@ impl Operation {
                     c.push(W::I32Or);
                 }
                 field(store, 1, 0, c);
-                c.extend([W::RefIsNull, W::I32Eqz, W::LocalGet(1)]);
-                if class {
-                    let ty = l.classes.load_builtin(basic::posix::VIEW_TYPE);
-                    c.extend([W::Call(l.class_mirror(ty).1), W::RefEq]);
-                } else {
-                    c.extend([
-                        W::Call(concat::word("posix", l)),
-                        W::Call(l.string_equals()),
-                    ]);
+                c.extend([W::RefIsNull, W::I32Eqz]);
+                for (name, view) in [
+                    ("posix", basic::posix::VIEW_TYPE),
+                    ("owner", basic::owner::VIEW_TYPE),
+                ] {
+                    c.push(W::LocalGet(1));
+                    if class {
+                        let ty = l.classes.load_builtin(view);
+                        c.extend([W::Call(l.class_mirror(ty).1), W::RefEq]);
+                    } else {
+                        c.extend([W::Call(concat::word(name, l)), W::Call(l.string_equals())]);
+                    }
                 }
-                c.extend([W::I32And, W::I32Or]);
+                c.extend([W::I32Or, W::I32And, W::I32Or]);
             }
             Self::Space("getTotalSpace") => {
                 field(store, 0, 0, c);

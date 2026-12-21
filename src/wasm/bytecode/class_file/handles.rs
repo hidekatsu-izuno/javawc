@@ -35,11 +35,12 @@ pub(crate) enum Op {
     Values,
     Lookup(bool),
     Kind,
+    Value(bool),
 }
 impl Op {
     pub(super) fn access(self) -> u16 {
         match self {
-            Self::Kind => 0,
+            Self::Kind | Self::Value(_) => 0,
             _ => STATIC,
         }
     }
@@ -52,6 +53,7 @@ impl Op {
         match self {
             Self::Named => enums::value_of(KIND, l, c),
             Self::Values => enums::values(KIND, l, c)?,
+            Self::Value(hash) => value_method(hash, l, c)?,
             Self::Kind => {
                 let owner = l.builtin_instance(KIND);
                 c.extend([
@@ -122,4 +124,65 @@ impl Op {
         }
         Ok(vec![])
     }
+}
+
+// ConstantDescs bootstrap handles and reconstructed pool handles use different
+// layouts. Compare and hash the same four properties through their contracts.
+pub(in crate::wasm::bytecode) fn value_method<R: Read + Seek>(
+    hash: bool,
+    l: &mut Linker<R>,
+    c: &mut Vec<W<'static>>,
+) -> Result<()> {
+    use super::constants::DIRECT;
+    let method = Builtin::MemberEntry(super::super::memberentry::Class::MethodHandleDesc);
+    if hash {
+        c.push(I32Const(1));
+    } else {
+        let direct = l.classes.load_builtin(DIRECT);
+        c.push(LocalGet(1));
+        l.type_test(direct, c);
+        c.extend([I32Eqz, If(BlockType::Empty), I32Const(0), Return, End]);
+    }
+    for (owner, name, desc) in [
+        (
+            DIRECT,
+            "kind",
+            "()Ljava/lang/constant/DirectMethodHandleDesc$Kind;",
+        ),
+        (DIRECT, "owner", "()Ljava/lang/constant/ClassDesc;"),
+        (DIRECT, "methodName", TEXT),
+        (
+            method,
+            "invocationType",
+            "()Ljava/lang/constant/MethodTypeDesc;",
+        ),
+    ] {
+        let get = virtual_call(owner, name, desc, l)?;
+        if hash {
+            c.extend([
+                I32Const(31),
+                I32Mul,
+                LocalGet(0),
+                Call(get),
+                Call(virtual_call(Builtin::Object, "hashCode", "()I", l)?),
+                I32Add,
+            ]);
+        } else {
+            c.extend([LocalGet(0), Call(get), LocalGet(1), Call(get)]);
+            if name == "kind" {
+                c.push(RefEq);
+            } else {
+                c.extend([
+                    Call(virtual_call(
+                        Builtin::Object,
+                        "equals",
+                        "(Ljava/lang/Object;)Z",
+                        l,
+                    )?),
+                    I32And,
+                ]);
+            }
+        }
+    }
+    Ok(())
 }

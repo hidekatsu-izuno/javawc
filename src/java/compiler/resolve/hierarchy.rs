@@ -51,11 +51,19 @@ struct Cache {
     bound: HashMap<Class, Rc<Bindings>>,
     active: HashSet<Class>,
     reentries: usize,
+    owners: HashMap<Class, Rc<[(Class, bool)]>>,
+    owner_count: usize,
+    subclasses: HashMap<(Class, Class), bool>,
 }
 
 impl Hierarchy {
     pub(super) fn clear(&self) {
-        self.cache.borrow_mut().bound.clear();
+        let mut cache = self.cache.borrow_mut();
+        cache.bound.clear();
+        cache.owners.clear();
+        cache.owner_count = 0;
+        cache.subclasses.clear();
+        cache.reentries += 1;
     }
 }
 
@@ -255,7 +263,49 @@ impl Resolver<'_, '_> {
         diagnostics
     }
 
-    pub(in crate::java::compiler) fn is_subclass(&self, descendant: Class, target: Class) -> bool {
+    // Preserve both paths if a diamond leaves and re-enters the qualifier's
+    // package. Access, overloads and type arguments still depend on each use.
+    pub(super) fn method_owners(&self, qualifier: Class) -> Rc<[(Class, bool)]> {
+        let generation = {
+            let cache = self.hierarchy.cache.borrow();
+            if let Some(owners) = cache.owners.get(&qualifier) {
+                return owners.clone();
+            }
+            cache.reentries
+        };
+        let mut pending = vec![(qualifier, true)];
+        let mut visited = HashSet::new();
+        let mut order = Vec::new();
+        while let Some((class, local)) = pending.pop() {
+            if !visited.insert((class, local)) {
+                continue;
+            }
+            order.push((class, local));
+            pending.extend(self.supertypes(class).classes.iter().rev().map(|&parent| {
+                let same = local
+                    && self.module(parent) == self.module(qualifier)
+                    && self.package(parent) == self.package(qualifier);
+                (parent, same)
+            }));
+        }
+        let order: Rc<[_]> = order.into();
+        let mut cache = self.hierarchy.cache.borrow_mut();
+        // Bound retained paths even for an unusually deep inheritance chain.
+        if cache.active.is_empty()
+            && cache.reentries == generation
+            && cache.owner_count + order.len() <= 16384
+            && order
+                .iter()
+                .all(|(class, _)| cache.bound.contains_key(class))
+        {
+            cache.owner_count += order.len();
+            cache.owners.insert(qualifier, order.clone());
+        }
+        order
+    }
+
+    #[cfg(test)]
+    pub(super) fn uncached_subclass(&self, descendant: Class, target: Class) -> bool {
         let mut pending = vec![descendant];
         let mut seen = HashSet::new();
         while let Some(class) = pending.pop() {
@@ -267,6 +317,49 @@ impl Resolver<'_, '_> {
             }
         }
         false
+    }
+
+    pub(in crate::java::compiler) fn is_subclass(&self, descendant: Class, target: Class) -> bool {
+        if descendant == target {
+            return true;
+        }
+        let pair = (descendant, target);
+        let generation = {
+            let cache = self.hierarchy.cache.borrow();
+            if let Some(&known) = cache.subclasses.get(&pair) {
+                return known;
+            }
+            cache.reentries
+        };
+        let direct = self.supertypes(descendant);
+        if direct.classes.is_empty() {
+            return false;
+        }
+        if direct.classes.contains(&target) {
+            return true;
+        }
+        let mut pending = direct.classes.clone();
+        let mut seen = HashSet::new();
+        let mut result = false;
+        while let Some(class) = pending.pop() {
+            if class == target {
+                result = true;
+                break;
+            }
+            if seen.insert(class) {
+                pending.extend(self.supertypes(class).classes.iter().copied());
+            }
+        }
+        let mut cache = self.hierarchy.cache.borrow_mut();
+        if cache.active.is_empty()
+            && cache.reentries == generation
+            && cache.subclasses.len() < 4096
+            && cache.bound.contains_key(&descendant)
+            && seen.iter().all(|class| cache.bound.contains_key(class))
+        {
+            cache.subclasses.insert(pair, result);
+        }
+        result
     }
 
     pub(in crate::java::compiler) fn common_reference_erasure(

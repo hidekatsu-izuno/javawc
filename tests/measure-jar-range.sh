@@ -23,9 +23,8 @@ PY
 "$java" -jar app.jar >expected
 /usr/bin/time -f 'compile %M KiB' "$cli" compile --java-version "$version" app.jar -o app.wasm
 mv app.jar displaced.jar
-export JAVAWC_AOT_CACHE_DIR="$work/cache"
-/usr/bin/time -f 'run %M KiB' "$cli" run app.wasm >actual
+/usr/bin/time -f 'run %M KiB' "$cli" run --aot-cache-dir "$work/cache" app.wasm >actual
 diff -u expected actual
-/usr/bin/time -f 'repeat %M KiB' "$cli" run app.wasm >actual
+/usr/bin/time -f 'repeat %M KiB' "$cli" run --aot-cache-dir "$work/cache" app.wasm >actual
 diff -u expected actual
 echo "PASS JarRangeProbe (Java $version)"

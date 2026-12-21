@@ -260,6 +260,7 @@ pub(super) fn drop_arguments<R: Read + Seek>(
         W::End,
         W::LocalGet(3),
     ]);
+    basic::check_slots(3, false, linker, code);
     varargs::fixed(class, code);
     code.extend([
         W::I32Const(BASE),

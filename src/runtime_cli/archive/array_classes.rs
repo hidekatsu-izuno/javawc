@@ -30,6 +30,7 @@ struct Entry {
     mirror: OwnedRooted<StructRef>,
     origin: Option<OwnedRooted<StructRef>>,
     loader: Option<(ResourceReceiver, usize)>,
+    handle_proxy: Option<(Func, Func)>,
 }
 
 #[derive(Default)]
@@ -136,6 +137,7 @@ impl ClassMirrors {
             mirror,
             origin,
             loader: None,
+            handle_proxy: None,
         });
         Ok(())
     }
@@ -346,9 +348,10 @@ pub(super) fn runtime_proxy_image<T>(
     runtime: Runtime<T>,
     loader: Option<Rooted<AnyRef>>,
     interfaces: &[Rooted<AnyRef>],
+    site: Option<Rooted<AnyRef>>,
 ) -> Result<Option<(Instance, Func)>> {
     with_classes(caller, runtime, |classes, caller| {
-        classes.proxies.runtime_image(caller, loader, interfaces)
+        classes.proxies.runtime_image(caller, loader, interfaces, site)
     })
 }
 
@@ -357,12 +360,16 @@ pub(super) fn remember_runtime_proxy<T>(
     runtime: Runtime<T>,
     mirror: Rooted<StructRef>,
     image: (Instance, Func),
+    site: Option<Rooted<AnyRef>>,
 ) -> Result<(Instance, Func)> {
     let id = mirror
         .payload_field(&mut *caller, MIRROR_ID as usize)?
         .unwrap_i32();
-    with_classes(caller, runtime, |classes, _| {
-        classes.proxies.remember_runtime_image(id, image)
+    with_classes(caller, runtime, |classes, caller| {
+        let site = site
+            .map(|v| wasmtime::WeakGcRef::new(&mut *caller, v))
+            .transpose()?;
+        classes.proxies.remember_runtime_image(id, image, site)
     })
 }
 
@@ -391,19 +398,26 @@ pub(super) fn register_hierarchy<T>(
     })
 }
 
-pub(super) fn portable_builtin<T>(
+pub(super) enum DispatchReceiver {
+    Builtin(String),
+    Application(Rooted<StructRef>),
+}
+
+// Resolve the receiver once. In particular, never identify a loaded class
+// by its binary name alone when dispatching across application images.
+pub(super) fn dispatch_receiver<T>(
     caller: &mut Caller<'_, T>,
     runtime: Runtime<T>,
     object: Rooted<AnyRef>,
-) -> Result<Option<String>> {
+) -> Result<Option<DispatchReceiver>> {
     with_classes(caller, runtime, |classes, caller| {
         let Some(mirror) = classes.lookup(caller, object)? else {
             return Ok(None);
         };
-        Ok(classes
-            .hierarchies
-            .portable_builtin(caller, mirror)?
-            .map(|name| name.replace('.', "/")))
+        Ok(Some(match classes.hierarchies.portable_builtin(caller, mirror)? {
+            Some(name) => DispatchReceiver::Builtin(name.replace('.', "/")),
+            None => DispatchReceiver::Application(mirror),
+        }))
     })
 }
 
@@ -625,6 +639,20 @@ pub(super) fn call<T>(
     call_classified(caller, runtime, classify, function, arguments, results)
 }
 
+pub(super) fn call_registered_proxy<T>(
+    caller: &mut Caller<'_, T>, runtime: Runtime<T>, receiver: Rooted<AnyRef>,
+    arguments: &[Val], results: &mut [Val],
+) -> Result<bool> {
+    let callback = with_classes(caller, runtime, |classes, caller| {
+        Ok(classes.entry(caller, receiver)?.and_then(|e| e.handle_proxy))
+    })?;
+    let Some((entry, classifier)) = callback else {
+        return Ok(false);
+    };
+    call_classified(caller, runtime, Some(classifier), entry, arguments, results)?;
+    Ok(true)
+}
+
 fn call_classified<T>(
     caller: &mut Caller<'_, T>,
     runtime: Runtime<T>,
@@ -735,6 +763,30 @@ pub(super) fn link<T: 'static>(
 ) -> Result<()> {
     reflective_methods::link(linker, runtime)?;
     module_packages::link(linker, runtime)?;
+    // Use the existing weak object identity table. Different proxies can
+    // share a handler class and still belong to different Wasm images.
+    linker.func_wrap(
+        MODULE,
+        Import::RegisterHandleProxy.name(),
+        move |mut caller: Caller<'_, T>, object: Rooted<StructRef>, mirror: Rooted<StructRef>,
+              entry: Option<Func>, classifier: Option<Func>| {
+            let callback = (entry.context("missing proxy entry")?, classifier.context("missing proxy classifier")?);
+            with_classes(&mut caller, runtime, |classes, caller| {
+                let object = object.to_anyref();
+                classes.register(caller, object, mirror, None)?;
+                let hash = key(&*caller, &object)?;
+                for entry in classes.entries.get_mut(&hash).into_iter().flatten() {
+                    if let Some(candidate) = entry.object.upgrade(&mut *caller)?
+                        && Rooted::ref_eq(&*caller, &object, &candidate)?
+                    {
+                        entry.handle_proxy.get_or_insert(callback);
+                        return Ok(());
+                    }
+                }
+                wasmtime::bail!("missing handle proxy registration")
+            })
+        },
+    )?;
     linker.func_wrap(
         MODULE,
         Import::RegisterReflectionObject.name(),
@@ -942,34 +994,37 @@ pub(super) fn link<T: 'static>(
             register_hierarchy(&mut caller, runtime, class, parents, flags)
         },
     )?;
-    linker.func_wrap(
-        MODULE,
-        Import::InternProxyClass.name(),
-        move |mut caller: Caller<'_, T>,
-              class: Rooted<StructRef>,
-              loader: Option<Rooted<EqRef>>,
-              local: i32| {
-            with_classes(&mut caller, runtime, |classes, caller| {
-                let values = classes.hierarchies.proxy_interfaces(caller, class)?;
-                let interfaces = values
-                    .iter()
-                    .map(|value| {
-                        value
-                            .unwrap_anyref()
-                            .copied()
-                            .context("missing proxy interface")
-                    })
-                    .collect::<Result<Vec<_>>>()?;
-                classes.proxies.intern(
-                    caller,
-                    class,
-                    loader.map(|loader| loader.to_anyref()),
-                    &interfaces,
-                    local,
-                )
-            })
-        },
-    )?;
+    for (import, specialized) in [(Import::InternProxyClass, false), (Import::InternLambdaProxyClass, true)] {
+        linker.func_wrap(
+            MODULE,
+            import.name(),
+            move |mut caller: Caller<'_, T>,
+                  class: Rooted<StructRef>,
+                  loader: Option<Rooted<EqRef>>,
+                  local: i32| {
+                with_classes(&mut caller, runtime, |classes, caller| {
+                    let values = classes.hierarchies.proxy_interfaces(caller, class)?;
+                    let interfaces = values
+                        .iter()
+                        .map(|value| {
+                            value
+                                .unwrap_anyref()
+                                .copied()
+                                .context("missing proxy interface")
+                        })
+                        .collect::<Result<Vec<_>>>()?;
+                    classes.proxies.intern(
+                        caller,
+                        class,
+                        loader.map(|loader| loader.to_anyref()),
+                        &interfaces,
+                        local,
+                        specialized,
+                    )
+                })
+            },
+        )?;
+    }
     linker.func_wrap(
         MODULE,
         Import::RegisterProxyExecutables.name(),

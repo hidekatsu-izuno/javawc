@@ -20,6 +20,33 @@ pub(super) fn emit<R: Read + Seek>(
     read(class, KIND, code);
     code.push(W::LocalSet(FORMAT));
     bounds(class, linker, code);
+    read(class, attached::ORIGINAL, code);
+    code.push(W::If(BlockType::Empty));
+    let image = Builtin::Desktop(BufferedImage);
+    let (ty, init) =
+        crate::wasm::bytecode::collections::constructor(class, image, attached::INIT, linker)?;
+    code.extend([W::StructNewDefault(ty), W::LocalTee(CHILD)]);
+    read(class, color_model::MODEL, code);
+    read(class, raster::VIEW, code);
+    code.extend([
+        W::LocalGet(X),
+        W::LocalGet(Y),
+        W::LocalGet(WIDE),
+        W::LocalGet(TALL),
+        W::I32Const(0),
+        W::I32Const(0),
+        W::RefNull(crate::wasm::bytecode::link::NULL_REF),
+        W::Call(virtual_call(
+            Builtin::Desktop(WritableRaster),
+            "createWritableChild",
+            "(IIIIII[I)Ljava/awt/image/WritableRaster;",
+            linker,
+        )?),
+        W::LocalGet(0),
+        W::Call(virtual_call(image, "isAlphaPremultiplied", "()Z", linker)?),
+    ]);
+    read(class, attached::PROPS, code);
+    code.extend([W::Call(init), W::LocalGet(CHILD), W::Return, W::End]);
     storage_offset(class, X, Y, code);
     code.push(W::LocalSet(BASE));
     raster::ensure_view(class, FORMAT, linker, code);
@@ -44,8 +71,10 @@ pub(super) fn emit<R: Read + Seek>(
     code.extend([
         W::LocalGet(CHILD),
         W::LocalGet(MODEL),
-        W::StructNew(image_class),
+        W::RefNull(crate::wasm::bytecode::link::NULL_REF),
     ]);
+    read(class, attached::PROPS, code);
+    code.extend([W::I32Const(0), W::StructNew(image_class)]);
     Ok(vec![ValType::I32, ValType::I32, PAYLOAD, PAYLOAD, PAYLOAD])
 }
 

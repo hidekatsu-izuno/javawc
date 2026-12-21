@@ -108,6 +108,11 @@ pub(super) fn methods(class: Class) -> &'static [(&'static str, &'static str)] {
             ("targetTypeValue", "()I"),
             ("sizeIfFixed", "()I"),
         ],
+        SimpleVerification => &[
+            ("values", "()[Ljava/lang/classfile/attribute/StackMapFrameInfo$SimpleVerificationTypeInfo;"),
+            ("valueOf", "(Ljava/lang/String;)Ljava/lang/classfile/attribute/StackMapFrameInfo$SimpleVerificationTypeInfo;"),
+            ("tag", "()I"),
+        ],
         TypePathKind => &[
             (
                 "values",

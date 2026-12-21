@@ -33,8 +33,10 @@ public class ElContextProbe {
 
     public static void main(String[] args) {
         ELContext c = new Context();
-        System.out.println(c.getLocale() + ":" + c.getEvaluationListeners().size()
+        System.out.println(c.getLocale() + ":" + (c.getEvaluationListeners() == null)
                 + ":" + c.isPropertyResolved() + ":" + c.getContext(String.class));
+        c.notifyBeforeEvaluation("empty");
+        c.exitLambdaScope();
         c.setLocale(Locale.JAPAN);
         c.putContext(String.class, "first");
         c.putContext(String.class, "last");
@@ -44,9 +46,18 @@ public class ElContextProbe {
         try { c.getContext(null); }
         catch (NullPointerException expected) { System.out.println("null class"); }
         c.addEvaluationListener(new EvaluationListener() {
-            public void beforeEvaluation(ELContext c, String value) { throw new IllegalArgumentException(); }
+            public void beforeEvaluation(ELContext c, String value) { throw new IllegalArgumentException("before"); }
+            public void afterEvaluation(ELContext c, String value) { throw new IllegalArgumentException("after"); }
+            public void propertyResolved(ELContext c, Object base, Object key) { throw new IllegalArgumentException("property"); }
         });
         c.addEvaluationListener(new Listener());
+        try { c.notifyBeforeEvaluation("test"); }
+        catch (IllegalArgumentException e) { System.out.println(e.getMessage()); }
+        try { c.notifyAfterEvaluation("test"); }
+        catch (IllegalArgumentException e) { System.out.println(e.getMessage()); }
+        try { c.setPropertyResolved("bean", "name"); }
+        catch (IllegalArgumentException e) { System.out.println(e.getMessage() + ":" + c.isPropertyResolved()); }
+        c.getEvaluationListeners().remove(0);
         c.setPropertyResolved("bean", "name");
         c.setPropertyResolved(false);
         c.notifyPropertyResolved("bean", "next");
@@ -63,6 +74,6 @@ public class ElContextProbe {
         bindings(c);
         c.exitLambdaScope();
         try { c.exitLambdaScope(); }
-        catch (NoSuchElementException expected) { System.out.println("empty"); }
+        catch (EmptyStackException expected) { System.out.println("empty"); }
     }
 }

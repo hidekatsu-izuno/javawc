@@ -496,26 +496,9 @@ fn configured_memory<R: Read + Seek>(
     );
     c.push(W::End);
     protect(c);
-    c.extend([
-        Get(2),
-        I(1),
-        Call(static_call(
-            class,
-            Builtin::ClassLoader,
-            "getSystemClassLoader",
-            "()Ljava/lang/ClassLoader;",
-            l,
-        )?),
-        Call(l.for_name_lookup()),
-        Call(virtual_call(
-            Builtin::Class,
-            "newInstance",
-            "()Ljava/lang/Object;",
-            l,
-        )?),
-        Set(3),
-        W::Br(2),
-    ]);
+    c.extend([Get(2), Set(3)]);
+    configuration::handler_instance(class, 3, l, c)?;
+    c.push(W::Br(2));
     exceptions::close_catch(c);
     c.push(Set(3));
     c.extend(exceptions::new_throwable(

@@ -215,3 +215,79 @@ fn chain<R: Read + Seek>(
     set_field(class, 1, [W::LocalGet(array)], code);
     Ok(())
 }
+
+pub(super) fn describe<R: Read + Seek>(
+    class: u32,
+    kind: Class,
+    linker: &mut Linker<R>,
+    code: &mut Vec<W<'static>>,
+) -> Result<Vec<ValType>> {
+    use W::*;
+    if kind != PrivateKeyEntry {
+        let (prefix, owner, method) = if kind == SecretKeyEntry {
+            (
+                "Secret key entry with algorithm ",
+                Builtin::Crypto(Key),
+                "getAlgorithm",
+            )
+        } else {
+            (
+                "Trusted certificate entry:\r\n",
+                Builtin::Object,
+                "toString",
+            )
+        };
+        code.push(literal(prefix, linker));
+        field(class, 0, 0, code);
+        code.extend([
+            Call(virtual_call(owner, method, STRING, linker)?),
+            Call(linker.concatenate_strings(2)),
+        ]);
+        return Ok(vec![]);
+    }
+    linker.classes.load("[Ljava/security/cert/Certificate;")?;
+    let array = linker.classes.reference_array().unwrap();
+    field(class, 1, 0, code);
+    code.extend([
+        LocalTee(1),
+        cast(array),
+        ArrayLen,
+        LocalSet(2),
+        literal("Private key entry and certificate chain with ", linker),
+        LocalGet(2),
+        Call(static_call(
+            class,
+            Builtin::String,
+            "valueOf",
+            "(I)Ljava/lang/String;",
+            linker,
+        )?),
+        literal(" elements:\r\n", linker),
+        Call(linker.concatenate_strings(3)),
+        LocalSet(3),
+        Block(BlockType::Empty),
+        Loop(BlockType::Empty),
+        LocalGet(4),
+        LocalGet(2),
+        I32GeU,
+        BrIf(1),
+        LocalGet(3),
+        LocalGet(1),
+        cast(array),
+        LocalGet(4),
+        ArrayGet(array),
+        Call(linker.object_to_string()?),
+        literal("\r\n", linker),
+        Call(linker.concatenate_strings(3)),
+        LocalSet(3),
+        LocalGet(4),
+        I32Const(1),
+        I32Add,
+        LocalSet(4),
+        Br(0),
+        End,
+        End,
+        LocalGet(3),
+    ]);
+    Ok(vec![PAYLOAD, ValType::I32, PAYLOAD, ValType::I32])
+}

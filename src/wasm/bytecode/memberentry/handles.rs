@@ -369,47 +369,8 @@ pub(super) fn emit<Rd: Read + Seek>(
                 Call(l.concatenate_strings(8)),
             ]);
         }
-        "equals" => {
-            let dmhd_ty = l.classes.load_builtin(DIRECT);
-            c.push(LocalGet(1));
-            l.type_test(dmhd_ty, c);
-            c.extend([I32Eqz, If(E), I32Const(0), Return, End]);
-            for (slot, owner, getter, desc) in [
-                (
-                    KIND_SLOT,
-                    KIND,
-                    "kind",
-                    "()Ljava/lang/constant/DirectMethodHandleDesc$Kind;",
-                ),
-                (OWNER, CLASS, "owner", "()Ljava/lang/constant/ClassDesc;"),
-                (NAME, STRING, "methodName", TEXT),
-                (
-                    INVOKE,
-                    METHOD,
-                    "invocationType",
-                    "()Ljava/lang/constant/MethodTypeDesc;",
-                ),
-            ] {
-                field(id, slot, 0, c);
-                c.extend([LocalGet(1), call(DIRECT, getter, desc, l)?]);
-                c.push(if slot == KIND_SLOT {
-                    RefEq
-                } else {
-                    call(owner, "equals", OBJECT_EQ, l)?
-                });
-                if slot != KIND_SLOT {
-                    c.push(I32And);
-                }
-            }
-        }
-        "hashCode" => {
-            c.push(I32Const(1));
-            let hash = virtual_call(Builtin::Object, "hashCode", "()I", l)?;
-            for slot in [KIND_SLOT, OWNER, NAME, INVOKE] {
-                c.extend([I32Const(31), I32Mul]);
-                field(id, slot, 0, c);
-                c.extend([Call(hash), I32Add]);
-            }
+        "equals" | "hashCode" => {
+            class_file::handles::value_method(m.name == "hashCode", l, c)?;
         }
         _ => unreachable!(),
     }

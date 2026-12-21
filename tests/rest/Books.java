@@ -1,7 +1,15 @@
 package example;
 
 import jakarta.ws.rs.*;
+import jakarta.ws.rs.ext.ExceptionMapper;
+import jakarta.ws.rs.ext.Provider;
+import jakarta.ws.rs.core.GenericEntity;
+import jakarta.ws.rs.core.Response;
+import jakarta.ws.rs.core.StreamingOutput;
 import jakarta.json.*;
+import java.util.List;
+import java.util.Set;
+import java.util.SortedSet;
 
 interface BookRoutes extends BookBase.Defaults {
     @GET @Path("lookup/{id}")
@@ -17,6 +25,128 @@ interface BookRoutes extends BookBase.Defaults {
 @Path("/books")
 @Produces("text/plain")
 public class Books extends BookBase implements BookRoutes, BookBase.Generic<String> {
+    public static class BookFailure extends RuntimeException {
+        public BookFailure(String message) { super(message); }
+    }
+
+    public static class Conflict extends BookFailure {
+        public Conflict(String message) { super(message); }
+    }
+
+    public static class AlreadyReserved extends Conflict {
+        public AlreadyReserved() { super("reserved"); }
+    }
+
+    @Provider
+    public static class BookMapper implements ExceptionMapper<BookFailure> {
+        public Response toResponse(BookFailure failure) {
+            if ("empty".equals(failure.getMessage())) return null;
+            return Response.status(422).type("text/plain").entity(failure.getMessage()).build();
+        }
+    }
+
+    @Provider
+    @jakarta.annotation.Priority(6000)
+    public static class AlternativeConflictMapper implements ExceptionMapper<Conflict> {
+        public Response toResponse(Conflict failure) { return Response.serverError().build(); }
+    }
+
+    @Provider
+    @jakarta.annotation.Priority(1000)
+    public static class ConflictMapper implements ExceptionMapper<Conflict> {
+        public Response toResponse(Conflict failure) {
+            return Response.status(409).header("X-Book", "conflict")
+                    .type("text/plain").entity(failure.getMessage()).build();
+        }
+    }
+
+    public static class StockFailure extends BookFailure {
+        public StockFailure(String message) { super(message); }
+    }
+
+    public interface ServiceMapper<T extends Throwable> extends ExceptionMapper<T> {}
+
+    public abstract static class BaseMapper<K, E extends Throwable>
+            implements ServiceMapper<E> {
+        public Response toResponse(E failure) {
+            if ("broken".equals(failure.getMessage())) throw new BookFailure("mapper error");
+            return Response.status(410).header("X-Book", "stock")
+                    .entity(failure.getMessage()).type("text/plain").build();
+        }
+    }
+
+    public abstract static class StockMapperBase<F extends BookFailure, V>
+            extends BaseMapper<V, F> {}
+
+    @Provider
+    public static class StockMapper extends StockMapperBase<StockFailure, String> {}
+
+    public interface StateMapping extends ExceptionMapper<IllegalStateException> {}
+
+    @Provider
+    public static class StateMapper implements StateMapping {
+        public Response toResponse(IllegalStateException failure) {
+            return Response.status(412).type("text/plain").entity(failure.getMessage()).build();
+        }
+    }
+
+    @GET @Path("response/stock")
+    public String stock() { throw new StockFailure("out of stock"); }
+
+    @GET @Path("response/state")
+    public String state() { throw new IllegalStateException("invalid state"); }
+
+    @GET @Path("mapper-failure")
+    public String mapperFailure() { throw new StockFailure("broken"); }
+
+    @GET @Path("response/conflict")
+    public String conflict() { throw new AlreadyReserved(); }
+
+    @GET @Path("response/failure")
+    public Response failure() { throw new BookFailure("invalid"); }
+
+    @GET @Path("response/ignored")
+    public void ignored() { throw new BookFailure("empty"); }
+
+    @GET @Path("response/created")
+    public Response created() {
+        return Response.created(java.net.URI.create("https://example.org/books/42"))
+                .header("X-Book", "first").header("X-Book", "second")
+                .entity("東京").type("text/plain;charset=UTF-8").build();
+    }
+
+    @GET @Path("response/absent")
+    public String absent() {
+        throw new NotFoundException(Response.status(404).header("X-Book", "missing")
+                .entity("no such book").type("text/plain").build());
+    }
+
+    @GET @Path("response/empty")
+    public Response emptyResponse() {
+        return Response.noContent().header("X-Book", "empty").build();
+    }
+
+    @GET @Path("response/bytes") @Produces("application/octet-stream")
+    public Response binaryResponse() {
+        return Response.ok(new byte[]{0, 1, -1}).build();
+    }
+
+    @GET @Path("response/stream") @Produces("application/octet-stream")
+    public Response streamingResponse() {
+        StreamingOutput body = out -> out.write(new byte[]{65, 0, 66});
+        return Response.ok(body).build();
+    }
+
+    @GET @Path("response/generic")
+    public Response genericResponse() {
+        return Response.ok(new GenericEntity<String>("wrapped", String.class)).build();
+    }
+
+    @GET @Path("response/json") @Produces("application/json")
+    public Response jsonResponse() {
+        return Response.ok(Json.createObjectBuilder().add("title", "test").build()).build();
+    }
+
     @Override public String prefix() { return "books"; }
 
     @Override public String find(String code) {
@@ -135,6 +265,74 @@ public class Books extends BookBase implements BookRoutes, BookBase.Generic<Stri
         return query + ":" + name + ":" + count + ":" + user;
     }
 
+    @Path("many-ctor") @Produces("text/plain")
+    public static class MultipleConstructor {
+        private final List<Long> ids;
+        public MultipleConstructor(@QueryParam("id") List<Long> ids) { this.ids = ids; }
+        @GET public String read() { return ids.toString(); }
+    }
+
+    @GET @Path("many-cookies")
+    public String cookies(@CookieParam("key") List<String> keys) { return keys.toString(); }
+
+    public static class MatrixOptions {
+        @MatrixParam("rev") @DefaultValue("1") public int revision;
+        @MatrixParam("tag") public List<String> tags;
+    }
+
+    @GET @Path("matrix/{item}")
+    public String matrix(@PathParam("item") String item, @BeanParam MatrixOptions options,
+                         @MatrixParam("tag") String first, @MatrixParam("flag") String flag,
+                         @QueryParam("tag") String query) {
+        return item + ":" + options.revision + ":" + options.tags + ":" + first + ":" + flag + ":" + query;
+    }
+
+    @GET @Path("raw")
+    public String encoded(@Encoded @MatrixParam("tag") List<String> matrix,
+                          @Encoded @MatrixParam("name") String name,
+                          @Encoded @QueryParam("q") List<String> query,
+                          @Encoded @QueryParam("value") String value) {
+        return matrix + ":" + name + ":" + query + ":" + value;
+    }
+
+    @GET @Path("many/{id}")
+    public String many(@PathParam("id") List<Integer> id,
+                       @QueryParam("tag") List<String> tags,
+                       @QueryParam("n") @DefaultValue("7") SortedSet<Integer> numbers,
+                       @QueryParam("tag") Set<String> unique,
+                       @HeaderParam("X-Count") List<Integer> counts) {
+        return id.get(0) + ":" + tags + ":" + unique.size() + ":" + numbers + ":" + counts;
+    }
+
+    public static class Multiple {
+        @QueryParam("label") public List<Label> labels;
+        List<Cover> covers;
+        @QueryParam("cover") public void setCovers(List<Cover> covers) { this.covers = covers; }
+    }
+
+    @GET @Path("many-bean")
+    public String multipleBean(@BeanParam Multiple values) {
+        String text = "";
+        for (Label label : values.labels) text += label.text + "/";
+        return text + values.covers;
+    }
+
+    @POST @Path("many-form") @Consumes("application/x-www-form-urlencoded")
+    public String multipleForm(@FormParam("n") List<Integer> numbers,
+                               @QueryParam("n") List<String> query) {
+        return query + ":" + numbers;
+    }
+
+    @GET @Path("many-immutable")
+    public String immutable(@QueryParam("n") List<Integer> numbers) {
+        try {
+            numbers.add(10);
+            return "mutable";
+        } catch (UnsupportedOperationException expected) {
+            return "immutable";
+        }
+    }
+
     @GET @Path("cookie")
     public String cookie(@CookieParam("user") String user,
                          @CookieParam("id") @DefaultValue("2") int id) {
@@ -224,6 +422,12 @@ public class Books extends BookBase implements BookRoutes, BookBase.Generic<Stri
         public String section(@PathParam("section") String section) {
             return collection + "/" + section;
         }
+    }
+
+    @GET @Path("java-pattern/{word:(?=ab)[a-z]{3}}/{pair:(?<rest1>[a-z])\\k<rest1>}/{tail}")
+    public String javaPattern(@PathParam("word") String word, @PathParam("pair") String pair,
+                              @PathParam("tail") String tail) {
+        return word + ":" + pair + ":" + tail;
     }
 
     @GET @Path("codes/{id:[0-9]{2,4}}")

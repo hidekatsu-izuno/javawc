@@ -25,6 +25,37 @@ reject() {
     grep -Fq "$1" "$work/log" || { cat "$work/log" >&2; exit 1; }
 }
 echo '<web-app version="6.1"/>' >"$work/app/WEB-INF/web.xml"
+for content in scriptless empty; do
+    sed "s@<body-content>JSP</body-content>@<body-content>$content</body-content>@" \
+        tests/fixtures/scriptClassic.tld > "$work/app/WEB-INF/restricted.tld"
+    echo '<%@ taglib prefix="app" uri="urn:javawc:script-classic" %><app:run mode="direct"><% int n = 1; %></app:run>' > "$work/app/index.jsp"
+    reject 'unsupported JSP scripting inside a tag'
+done
+rm "$work/app/index.jsp"
+dynamic_page() {
+    printf '<jsp:root xmlns:jsp="http://java.sun.com/JSP/Page" xmlns:t="urn:javawc:script-classic" xmlns:a="urn:a" xmlns:b="urn:a" version="3.1">%s</jsp:root>' "$1" > "$work/app/index.jspx"
+}
+dynamic_page '<t:run a:mode="direct"/>'
+reject 'missing run attribute mode'
+dynamic_page '<t:run mode="direct"><jsp:attribute name="x:tag">x</jsp:attribute></t:run>'
+reject 'unbound jsp:attribute prefix x'
+dynamic_page '<t:run mode="direct" a:tag="x"><jsp:attribute name="b:tag">y</jsp:attribute></t:run>'
+reject 'duplicate run attribute b:tag'
+for rule in '<rtexprvalue>false</rtexprvalue>' '<fragment>true</fragment>'; do
+    sed "s@<rtexprvalue>true</rtexprvalue>@$rule@" tests/fixtures/scriptClassic.tld > "$work/app/WEB-INF/restricted.tld"
+    dynamic_page '<t:run><jsp:attribute name="mode"><jsp:expression>1</jsp:expression></jsp:attribute></t:run>'
+    reject 'unsupported JSP scripting inside a tag'
+done
+rm "$work/app/index.jspx"
+rm "$work/app/WEB-INF/restricted.tld"
+for tag in formatNumber parseNumber parseDate; do
+    echo '<%@ taglib prefix="fmt" uri="jakarta.tags.fmt" %><fmt:'"$tag"' value="1">2</fmt:'"$tag"'>' >"$work/app/index.jsp"
+    reject 'unexpected formatting body with value'
+done
+for attr in doc xml; do
+    echo '<%@ taglib prefix="x" uri="jakarta.tags.xml" %><x:parse var="doc" '"$attr"'="${param.xml}"><a/></x:parse>' >"$work/app/index.jsp"
+    reject 'unexpected parse body with doc or xml'
+done
 echo '<%@ page info="first" %><%@ include file="WEB-INF/info.jspf" %>' >"$work/app/index.jsp"
 echo '<%@ page info="second" %>' >"$work/app/WEB-INF/info.jspf"
 reject 'conflicting page info'
@@ -61,6 +92,18 @@ reject '/WEB-INF/part.jspf:1: cyclic JSP include /index.jsp'
 echo '<web-app version="6.1"><jsp-config><jsp-property-group><url-pattern>*.jsp</url-pattern><scripting-invalid>true</scripting-invalid></jsp-property-group></jsp-config></web-app>' >"$work/app/WEB-INF/web.xml"
 printf 'line 1\nline 2\n<%%= 1 %%>\n' >"$work/app/WEB-INF/part.jspf"
 reject '/WEB-INF/part.jspf:3: JSP scripting disabled'
+echo '<jsp:element name="item"><jsp:attribute name="attr"><%= 1 %></jsp:attribute></jsp:element>' >"$work/app/WEB-INF/part.jspf"
+reject '/WEB-INF/part.jspf:1: JSP scripting disabled'
+echo '<jsp:element name="<%= request.getServletPath() %>"/>' >"$work/app/WEB-INF/part.jspf"
+reject '/WEB-INF/part.jspf:1: JSP scripting disabled'
+echo '<jsp:element name="x" data="<%= 1 %>"/>' >"$work/app/WEB-INF/part.jspf"
+reject '/WEB-INF/part.jspf:1: JSP scripting disabled'
+echo '<jsp:setProperty name="bean" property="count" value="<%= 1 %>"/>' >"$work/app/WEB-INF/part.jspf"
+reject '/WEB-INF/part.jspf:1: JSP scripting disabled'
+echo '<jsp:include page="<%= request.getServletPath() %>"/>' >"$work/app/WEB-INF/part.jspf"
+reject '/WEB-INF/part.jspf:1: JSP scripting disabled'
+echo '<jsp:forward page="/target"><jsp:param name="v" value="<%= 1 %>"/></jsp:forward>' >"$work/app/WEB-INF/part.jspf"
+reject '/WEB-INF/part.jspf:1: JSP scripting disabled'
 echo '<web-app version="6.1"/>' >"$work/app/WEB-INF/web.xml"
 printf 'line 1\nline 2\n<%%= 1' >"$work/app/WEB-INF/part.jspf"
 reject '/WEB-INF/part.jspf:3: unclosed JSP scripting element'
@@ -162,12 +205,14 @@ reject_tag '<%@ taglib prefix="app" uri="/WEB-INF/pageFunctions.tld" %><app:gree
 reject_tag '<%@ taglib prefix="app" uri="/WEB-INF/pageFunctions.tld" %><app:repeat><jsp:body>one</jsp:body>two</app:repeat>' 'unexpected content alongside jsp:attribute or jsp:body'
 reject_tag '<%@ taglib prefix="app" uri="/WEB-INF/pageFunctions.tld" %><app:repeat><jsp:body/><jsp:attribute name="skip">true</jsp:attribute></app:repeat>' 'unexpected jsp:attribute after jsp:body'
 cp -R tests/fixtures/jsp-files/WEB-INF/tags "$work/app/WEB-INF/"
+reject_tag '<%@ taglib prefix="w" tagdir="/WEB-INF/tags" %><w:verbatim>value</w:verbatimExtra>' 'unclosed tagdependent body w:verbatim'
 reject_tag '<%@ taglib prefix="w" tagdir="/WEB-INF/other" %>' 'invalid JSP tag directory'
 reject_tag '<%@ taglib prefix="w" tagdir="/WEB-INF/tags" %><w:absent/>' 'missing tag file'
 reject_tag '<%@ taglib prefix="w" tagdir="/WEB-INF/tags" %><w:card/>' 'missing card attribute label'
 reject_tag '<%@ taglib prefix="w" tagdir="/WEB-INF/tags" %><w:badge name="x" extra="y"/>' 'unsupported badge attribute extra'
 reject_tag '<jsp:doBody/>' 'unsupported JSP action doBody'
 reject_tag '<%@ taglib prefix="w" tagdir="/WEB-INF/tags" %><w:panel title="text"/>' 'fragment title requires jsp:attribute'
+reject_tag '<%@ taglib prefix="w" tagdir="/WEB-INF/tags" %><w:panel><jsp:attribute name="title"><%= 1 %></jsp:attribute></w:panel>' 'JSP fragment title must be scriptless'
 reject_tag '<%@ taglib prefix="app" uri="/WEB-INF/pageFunctions.tld" %><app:repeat header="text"/>' 'fragment header requires jsp:attribute'
 reject_tag '<%@ taglib prefix="w" tagdir="/WEB-INF/tags" %><w:vars key="${param.key}"/>' 'expected static attribute key'
 reject_tag '<jsp:useBean class="fixture.PageBean"/>' 'missing jsp:useBean id'
@@ -181,6 +226,11 @@ reject_tag '<jsp:setProperty name="item" property="label" param="q"><jsp:attribu
 reject_tag '<jsp:setProperty name="item" property="label" value="direct"><jsp:attribute name="value"/></jsp:setProperty>' 'jsp:setProperty cannot combine jsp:attribute with value or param'
 reject_tag '<jsp:getProperty name="item" property="label">x</jsp:getProperty>' 'unexpected JSP property body'
 reject_tag '<jsp:include page="/foo"><jsp:param name="a"/></jsp:include>' 'missing jsp:param value'
+reject_tag '<jsp:include page="/foo"><jsp:param name="a" value="x"><jsp:attribute name="value">y</jsp:attribute></jsp:param></jsp:include>' 'duplicate jsp:attribute value'
+reject_tag '<jsp:include page="/foo"><jsp:param name="a"><jsp:attribute name="value"/><jsp:attribute name="value"/></jsp:param></jsp:include>' 'duplicate jsp:attribute value'
+reject_tag '<jsp:include page="/foo"><jsp:param value="x"><jsp:attribute name="name">${param.q}</jsp:attribute></jsp:param></jsp:include>' 'expected static jsp:param name'
+reject_tag '<jsp:include page="/foo"><jsp:param name="x"><jsp:attribute name="other"/></jsp:param></jsp:include>' 'expected jsp:attribute name or value for jsp:param'
+reject_tag '<jsp:include page="/foo"><jsp:param name="x" value="x">stray</jsp:param></jsp:include>' 'expected empty jsp:param'
 reject_tag '<jsp:forward page="/foo"><jsp:param value="a"/></jsp:forward>' 'missing jsp:param name'
 reject_tag '<jsp:include page="/foo"><jsp:param name="${param.key}" value="a"/></jsp:include>' 'expected static jsp:param name'
 reject_tag '<jsp:forward page="/foo"><jsp:param name="a" value="a"/></jsp:include>' 'expected closing tag jsp:forward'
@@ -280,6 +330,14 @@ reject_xml_tag '<fmt:formatNumber xmlns:fmt="jakarta.tags.fmt" type="bad"/>' 'in
 reject_xml_tag '<fmt:parseNumber xmlns:fmt="jakarta.tags.fmt" groupingUsed="true"/>' 'unsupported fmt:parseNumber attribute'
 rm "$work/app/invalid.jspx"
 cp -R tests/fixtures/jsp-dispatch/. "$work/app/"
+# Each value fits CONSTANT_Utf8 but the folded query exceeds 65535 bytes.
+{
+    echo '<jsp:include page="/hello.jsp">'
+    for ((i=0; i<3; i++)); do
+        printf '<jsp:param name="large"><jsp:attribute name="value">%025000d</jsp:attribute></jsp:param>' "$i"
+    done
+    echo '</jsp:include>'
+} >"$work/app/longQuery.jsp"
 # A computed lookup inside a branch must not capture one argument per name.
 {
     echo '<%@ taglib prefix="c" uri="jakarta.tags.core" %>'

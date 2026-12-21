@@ -10,9 +10,11 @@ use wasm_encoder::{BlockType, HeapType, Instruction as W, ValType};
 
 use super::super::{Value, link::Linker, standard};
 use super::resolution::Failures;
+mod shared;
 use super::{
     Classes, Kind, Layout, Operation, PAYLOAD, Registry, method_object_with_id, preferred,
 };
+pub(in crate::wasm::bytecode) use shared::pack;
 
 #[derive(Clone, Copy, Eq, Hash, PartialEq)]
 pub(in crate::wasm::bytecode) struct Query {
@@ -244,6 +246,7 @@ impl Table {
         kind: Kind,
         classes: &Classes<R>,
         failures: &Failures,
+        common: Option<Table>,
         code: &mut Vec<W<'static>>,
     ) {
         let requested = if kind == Kind::Method { 3 } else { 2 };
@@ -266,14 +269,35 @@ impl Table {
             chars
         });
         self.open_row(requested, &row, code);
+        let source = if let Some(shared) = common {
+            shared.load(requested + 10, code);
+            requested + 11
+        } else {
+            row.table
+        };
         row.open_loop(code);
         self.word(row.table, [W::LocalGet(row.start)], code);
         code.push(W::LocalSet(record));
         failures.emit(record, actual, code);
+        if common.is_some() {
+            code.extend([
+                W::LocalGet(requested + 10),
+                W::LocalGet(row.table),
+                W::LocalGet(record),
+                W::I32Const(shared::COMMON as i32),
+                W::I32And,
+                W::TypedSelect(PAYLOAD),
+                W::LocalSet(source),
+                W::LocalGet(record),
+                W::I32Const(shared::COMMON as i32 - 1),
+                W::I32And,
+                W::LocalSet(record),
+            ]);
+        }
         code.push(W::Block(BlockType::Empty));
         if kind != Kind::Field {
             self.word(
-                row.table,
+                source,
                 [W::LocalGet(record), W::I32Const(1), W::I32Add],
                 code,
             );
@@ -291,7 +315,7 @@ impl Table {
             ]);
             layout.class_index(actual, code);
             self.word(
-                row.table,
+                source,
                 [
                     W::LocalGet(record),
                     W::I32Const(2),
@@ -305,7 +329,7 @@ impl Table {
         }
         if let Some(chars) = text {
             self.word(
-                row.table,
+                source,
                 [
                     W::LocalGet(record),
                     W::I32Const(2),
@@ -317,7 +341,7 @@ impl Table {
             );
             code.push(W::LocalSet(name_start));
             self.match_text(
-                row.table,
+                source,
                 name_start,
                 Text {
                     array: chars,
@@ -327,7 +351,7 @@ impl Table {
                 code,
             );
         }
-        self.word(row.table, [W::LocalGet(record)], code);
+        self.word(source, [W::LocalGet(record)], code);
         code.push(W::LocalSet(record));
         if kind == Kind::Method {
             failures.emit(record, actual, code);
@@ -461,11 +485,13 @@ impl Row {
     }
 }
 
-pub(in crate::wasm::bytecode) fn pack<R: Read + Seek>(
-    query: Query,
-    registry: &Registry,
-    classes: &Classes<R>,
-) -> Vec<u32> {
+struct Rows {
+    words: Vec<u32>,
+    redirects: Vec<(u32, u32)>,
+    named: bool,
+}
+
+fn rows<R: Read + Seek>(query: Query, registry: &Registry, classes: &Classes<R>) -> Rows {
     let owners = classes.count();
     let member_count = registry.members.len();
     // Java 8 getMethods visits interfaces before its superclass, whereas
@@ -476,7 +502,7 @@ pub(in crate::wasm::bytecode) fn pack<R: Read + Seek>(
     // signature record whose result is a failure marker, not a member ID.
     let mut redirects = Vec::new();
     let mut redirect_ids = HashMap::new();
-    let mut words = owner_rows(owners, |owner| {
+    let words = owner_rows(owners, |owner| {
         let mut ids = registry.ids(owner, query.kind, query.public, query.declared, classes);
         if query.search && query.kind == Kind::Method {
             ids = preferred(&ids, &registry.members, classes);
@@ -519,31 +545,11 @@ pub(in crate::wasm::bytecode) fn pack<R: Read + Seek>(
         }
         ids
     });
-    if query.search {
-        let mut names = HashMap::new();
-        append_records(
-            &mut words,
-            owners,
-            member_count + redirects.len(),
-            |id, words| {
-                let member = if (id as usize) < member_count {
-                    &registry.members[id as usize]
-                } else {
-                    let (source, marker) = redirects[id as usize - member_count];
-                    *words.last_mut().unwrap() = marker;
-                    &registry.members[source as usize]
-                };
-                words.push(member.params.len() as u32);
-                words.extend(member.params.iter().map(|parameter| parameter.id() as u32));
-                if query.kind != Kind::Constructor {
-                    let slot = words.len();
-                    words.push(0);
-                    words[slot] = text_offset(words, &mut names, &member.reference.name);
-                }
-            },
-        );
+    Rows {
+        words,
+        redirects,
+        named: query.kind != Kind::Constructor,
     }
-    words
 }
 
 pub(in crate::wasm::bytecode) fn owner_rows(
@@ -563,10 +569,18 @@ pub(super) fn append_records(
     words: &mut Vec<u32>,
     owners: u32,
     members: usize,
+    record: impl FnMut(u32, &mut Vec<u32>),
+) {
+    debug_assert_eq!(words[0], owners + 1);
+    append_with_offsets(words, &mut vec![0; members], record);
+}
+
+fn append_with_offsets(
+    words: &mut Vec<u32>,
+    offsets: &mut [u32],
     mut record: impl FnMut(u32, &mut Vec<u32>),
 ) {
-    let mut offsets = vec![0; members];
-    for index in owners as usize + 1..words.len() {
+    for index in words[0] as usize..words.len() {
         let id = words[index];
         // Negative entries are deferred linkage failures, never member IDs.
         if (id as i32) < 0 {

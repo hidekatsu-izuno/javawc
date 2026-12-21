@@ -124,6 +124,7 @@ pub(in crate::wasm::bytecode) fn emit_constant<R: Read + Seek>(
         let name = match name {
             "ED25519" => "Ed25519",
             "ED448" => "Ed448",
+            _ if name.starts_with("ML_") => return code.extend([literal(&name.replace('_', "-"), linker), W::StructNew(instance(kind, linker))]),
             _ => name,
         };
         code.push(literal(name, linker));

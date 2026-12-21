@@ -147,16 +147,75 @@ impl Extractors {
         Ok(())
     }
 
-    pub(super) fn cascade(&self, ty: &str) -> Option<(String, u8)> {
-        let name = ty.strip_prefix('L')?.strip_suffix(';')?;
-        let mut candidates = self.providers[..self.services]
+    // A legacy @Valid on a wrapper can select one active
+    // extractor. A class present in the archive need not be registered.
+    pub(super) fn cascade<R: Read + Seek>(
+        &self,
+        ty: &str,
+        l: &mut Linker<R>,
+        c: &mut Code,
+    ) -> Result<Vec<usize>> {
+        let Some(name) = ty.strip_prefix('L').and_then(|ty| ty.strip_suffix(';')) else {
+            return Ok(Vec::new());
+        };
+        let candidates: Vec<_> = self
+            .providers
             .iter()
-            .filter(|p| p.container == name);
-        let argument = candidates.next()?.argument?;
-        candidates
-            .next()
-            .is_none()
-            .then(|| (name.to_owned(), argument))
+            .enumerate()
+            .filter(|(_, p)| p.container == name)
+            .map(|(slot, _)| slot)
+            .collect();
+        if candidates.len() > 1 {
+            let fixed = candidates
+                .iter()
+                .filter(|&&slot| slot < self.services)
+                .count();
+            c.push(W::I32Const(fixed as i32));
+            for &slot in &candidates {
+                if slot >= self.services {
+                    Self::missing(slot, l, c)?;
+                    c.extend([W::I32Eqz, W::I32Add]);
+                }
+            }
+            c.extend([W::I32Const(1), W::I32GtU, W::If(EMPTY)]);
+            throw(B(DeclarationException), l, c);
+            c.push(W::End);
+        }
+        Ok(candidates)
+    }
+
+    pub(super) fn target(&self, slot: usize) -> (&str, Option<u8>) {
+        let p = &self.providers[slot];
+        (&p.container, p.argument)
+    }
+
+    fn missing<R: Read + Seek>(provider: usize, l: &mut Linker<R>, c: &mut Code) -> Result<()> {
+        let engine = l.builtin_instance(B(Engine));
+        // An implementation merely present in the archive is not active.
+        // Earlier snapshots may have no array, fewer service slots or a
+        // null registration for the requested container.
+        let array = l.classes.load("[Ljava/lang/Object;")?;
+        c.extend([W::Block(BlockType::Result(ValType::I32)), W::I32Const(1)]);
+        field(engine, 1, 0, c);
+        c.extend([
+            W::LocalTee(TEMP),
+            W::RefIsNull,
+            W::BrIf(0),
+            W::LocalGet(TEMP),
+            cast(array),
+            W::ArrayLen,
+            W::I32Const(provider as i32),
+            W::I32LeU,
+            W::BrIf(0),
+            W::Drop,
+            W::LocalGet(TEMP),
+            cast(array),
+            W::I32Const(provider as i32),
+            W::ArrayGet(array),
+            W::RefIsNull,
+            W::End,
+        ]);
+        Ok(())
     }
 
     pub(super) fn find(&self, name: &str, arg: u8) -> Option<usize> {
@@ -169,7 +228,7 @@ impl Extractors {
         &self,
         ty: &str,
         explicit: bool,
-    ) -> std::result::Result<Option<(usize, Option<u8>, &str)>, ()> {
+    ) -> std::result::Result<Option<(usize, &str)>, ()> {
         let Some(name) = ty.strip_prefix('L').and_then(|ty| ty.strip_suffix(';')) else {
             return Ok(None);
         };
@@ -179,7 +238,7 @@ impl Extractors {
                 if found.is_some() {
                     return Err(());
                 }
-                found = Some((i, p.argument, p.extracted.as_str()));
+                found = Some((i, p.extracted.as_str()));
             }
         }
         Ok(found)
@@ -199,31 +258,8 @@ impl Extractors {
         let state = l.builtin_instance(B(ExtractorState));
         let engine = l.builtin_instance(B(Engine));
         if provider >= self.services {
-            // An implementation merely present in the archive is not active.
-            // Earlier snapshots may have no array, fewer service slots or a
-            // null registration for the requested container.
-            let array = l.classes.load("[Ljava/lang/Object;")?;
-            c.extend([W::Block(BlockType::Result(ValType::I32)), W::I32Const(1)]);
-            field(engine, 1, 0, c);
-            c.extend([
-                W::LocalTee(TEMP),
-                W::RefIsNull,
-                W::BrIf(0),
-                W::LocalGet(TEMP),
-                cast(array),
-                W::ArrayLen,
-                W::I32Const(provider as i32),
-                W::I32LeU,
-                W::BrIf(0),
-                W::Drop,
-                W::LocalGet(TEMP),
-                cast(array),
-                W::I32Const(provider as i32),
-                W::ArrayGet(array),
-                W::RefIsNull,
-                W::End,
-                W::If(EMPTY),
-            ]);
+            Self::missing(provider, l, c)?;
+            c.push(W::If(EMPTY));
             if let Some(body) = fallback {
                 c.extend(body);
             } else {
@@ -389,6 +425,22 @@ pub(super) fn location<R: Read + Seek>(
     l: &mut Linker<R>,
     c: &mut Code,
 ) -> Result<()> {
+    // Only the printable path carries the type variable. Node.getName()
+    // and the numeric type argument index retain their original values.
+    if let Some(argument) = argument
+        && let Some(file) = l.classes.file(container)
+        && let Some(sig) = file
+            .signature
+            .as_deref()
+            .and_then(crate::java::classfile::signatures::class)
+        && sig.parameters.len() > 1
+        && let Some(parameter) = sig.parameters.get(argument as usize)
+    {
+        c.extend([
+            W::Call(concat::word(&format!("<{}>", parameter.name), l)),
+            W::Call(concat),
+        ]);
+    }
     field(receiver, MODE, source, c);
     c.extend([
         W::If(BlockType::Result(PAYLOAD)),

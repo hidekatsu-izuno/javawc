@@ -1,7 +1,8 @@
 //! Jakarta EL contracts used by applications and compiled pages.
 use super::emit::get;
 use crate::wasm::bytecode::{
-    boxing::Primitive, documents::virtual_call, exceptions::Builtin, instant::static_call, link::Linker, streams,
+    boxing::Primitive, documents::virtual_call, exceptions::Builtin, instant::static_call,
+    link::Linker, streams,
 };
 use anyhow::Result;
 use std::io::{Read, Seek};
@@ -310,36 +311,31 @@ impl Operation {
                     W::Drop,
                 ]);
             }
-            GetEvaluationListeners => {
-                c.extend(get(class, 3, 0));
-                c.extend([
-                    W::RefIsNull,
-                    W::If(BlockType::Empty),
-                    W::Call(static_call(
-                        class,
-                        Builtin::Collections(C::Collections),
-                        "emptyList",
-                        "()Ljava/util/List;",
-                        l,
-                    )?),
-                    W::Return,
-                    W::End,
-                ]);
-                c.extend(get(class, 3, 0));
-            }
-            EnterLambdaScope | ExitLambdaScope => {
+            GetEvaluationListeners => c.extend(get(class, 3, 0)),
+            EnterLambdaScope => {
                 collection(class, 4, C::ArrayDeque, l, c)?;
-                if self == EnterLambdaScope {
-                    c.extend([
-                        W::LocalGet(1),
-                        W::Call(virtual_call(DEQUE, "push", "(Ljava/lang/Object;)V", l)?),
-                    ]);
-                } else {
-                    c.extend([
-                        W::Call(virtual_call(DEQUE, "pop", "()Ljava/lang/Object;", l)?),
-                        W::Drop,
-                    ]);
-                }
+                c.extend([
+                    W::LocalGet(1),
+                    W::Call(virtual_call(DEQUE, "push", "(Ljava/lang/Object;)V", l)?),
+                ]);
+            }
+            ExitLambdaScope => {
+                c.extend(get(class, 4, 0));
+                c.extend([W::RefIsNull, W::If(BlockType::Empty), W::Return, W::End]);
+                c.extend(get(class, 4, 0));
+                c.extend([
+                    W::Call(virtual_call(DEQUE, "isEmpty", "()Z", l)?),
+                    W::If(BlockType::Empty),
+                ]);
+                c.extend(exceptions::throw_new(
+                    l.exception(Builtin::EmptyStackException),
+                ));
+                c.push(W::End);
+                c.extend(get(class, 4, 0));
+                c.extend([
+                    W::Call(virtual_call(DEQUE, "pop", "()Ljava/lang/Object;", l)?),
+                    W::Drop,
+                ]);
             }
             IsLambdaArgument | GetLambdaArgument => {
                 let test = self == IsLambdaArgument;
@@ -375,11 +371,22 @@ impl Operation {
                     W::Call(virtual_call(ITER, "next", "()Ljava/lang/Object;", l)?),
                     W::LocalSet(3),
                 ]);
-                // A null value in an inner scope shadows the outer binding.
-                if !test {
+                // The API checks key presence separately from lookup.
+                // A null value does not terminate the search for a value.
+                c.extend([W::LocalGet(3), W::LocalGet(1)]);
+                if test {
                     c.extend([
-                        W::LocalGet(3),
-                        W::LocalGet(1),
+                        W::Call(virtual_call(
+                            MAP,
+                            "containsKey",
+                            "(Ljava/lang/Object;)Z",
+                            l,
+                        )?),
+                        W::If(BlockType::Empty),
+                        W::I32Const(1),
+                    ]);
+                } else {
+                    c.extend([
                         W::Call(virtual_call(
                             MAP,
                             "get",
@@ -391,36 +398,13 @@ impl Operation {
                         W::I32Eqz,
                         W::If(BlockType::Empty),
                         W::LocalGet(4),
-                        W::Return,
-                        W::End,
                     ]);
                 }
-                c.extend([
-                    W::LocalGet(3),
-                    W::LocalGet(1),
-                    W::Call(virtual_call(
-                        MAP,
-                        "containsKey",
-                        "(Ljava/lang/Object;)Z",
-                        l,
-                    )?),
-                    W::If(BlockType::Empty),
-                    if test {
-                        W::I32Const(1)
-                    } else {
-                        W::RefNull(NULL_REF)
-                    },
-                    W::Return,
-                    W::End,
-                    W::Br(1),
-                    W::End,
-                    W::End,
-                    missing(),
-                ]);
+                c.extend([W::Return, W::End, W::Br(1), W::End, W::End, missing()]);
                 return Ok(vec![PAYLOAD; if test { 2 } else { 3 }]);
             }
             NotifyBeforeEvaluation | NotifyAfterEvaluation | NotifyPropertyResolved => {
-                return self.notify(class, l, c);
+                return self.notify(l, c);
             }
         }
         Ok(vec![])
@@ -428,7 +412,6 @@ impl Operation {
 
     fn notify<R: Read + Seek>(
         self,
-        class: u32,
         l: &mut Linker<R>,
         c: &mut Vec<W<'static>>,
     ) -> Result<Vec<ValType>> {
@@ -449,10 +432,16 @@ impl Operation {
                 "(Ljakarta/el/ELContext;Ljava/lang/String;)V",
             )
         };
-        c.extend(get(class, 3, 0));
-        c.extend([W::RefIsNull, W::If(BlockType::Empty), W::Return, W::End]);
-        c.extend(get(class, 3, 0));
+        let listeners = virtual_call(CONTEXT, "getEvaluationListeners", "()Ljava/util/List;", l)?;
         c.extend([
+            W::LocalGet(0),
+            W::Call(listeners),
+            W::RefIsNull,
+            W::If(BlockType::Empty),
+            W::Return,
+            W::End,
+            W::LocalGet(0),
+            W::Call(listeners),
             W::Call(virtual_call(LIST, "iterator", "()Ljava/util/Iterator;", l)?),
             W::LocalSet(cursor),
             W::Loop(BlockType::Empty),
@@ -461,11 +450,9 @@ impl Operation {
             W::If(BlockType::Empty),
             W::LocalGet(cursor),
             W::Call(virtual_call(ITER, "next", "()Ljava/lang/Object;", l)?),
-            W::LocalSet(cursor + 1),
-            W::Block(BlockType::Empty),
+            W::LocalGet(0),
+            W::LocalGet(1),
         ]);
-        exceptions::open_catch(c);
-        c.extend([W::LocalGet(cursor + 1), W::LocalGet(0), W::LocalGet(1)]);
         if property {
             c.push(W::LocalGet(2));
         }
@@ -476,30 +463,27 @@ impl Operation {
                 desc,
                 l,
             )?),
-            W::Br(2),
-        ]);
-        exceptions::close_catch(c);
-        // One listener failure does not suppress later notifications.
-        c.extend([
-            W::LocalTee(cursor + 1),
-            W::RefTestNonNull(HeapType::Concrete(
-                l.builtin_instance(Builtin::VirtualMachineError),
-            )),
-            W::If(BlockType::Empty),
-            W::LocalGet(cursor + 1),
-            W::Throw(exceptions::TAG),
-            W::End,
-            W::End,
             W::Br(1),
             W::End,
             W::End,
         ]);
-        Ok(vec![PAYLOAD; 2])
+        Ok(vec![PAYLOAD])
     }
 }
 
 mod coercion;
 mod dynamic;
+
+pub(in crate::wasm::bytecode) fn arithmetic_opcode(op: char) -> i32 {
+    match op {
+        '+' => dynamic::NODE_ADD,
+        '-' => dynamic::NODE_SUB,
+        '*' => dynamic::NODE_MUL,
+        '/' => dynamic::NODE_DIV,
+        '%' => dynamic::NODE_MOD,
+        _ => unreachable!(),
+    }
+}
 mod eval;
 mod factory;
 mod imports;
@@ -507,6 +491,7 @@ mod lambda;
 mod ops;
 mod parser;
 mod processor;
+mod provider;
 mod resolver;
 pub(super) mod standard;
 use super::{Class::*, Op};
@@ -624,7 +609,8 @@ runtime_methods! {
         (ElVariableMapper, "resolveVariable", "(Ljava/lang/String;)Ljakarta/el/ValueExpression;") => Op::Abstract,
         (ElVariableMapper, "setVariable", "(Ljava/lang/String;Ljakarta/el/ValueExpression;)Ljakarta/el/ValueExpression;") => Op::Abstract,
         (ElFactory | ElFactoryImpl, "<init>", "()V") => Op::Noop,
-        (ElFactory, "newInstance", "()Ljakarta/el/ExpressionFactory;" | "(Ljava/util/Properties;)Ljakarta/el/ExpressionFactory;") => Op::El(Operation::Factory(factory::Action::Create)),
+        (ElFactory, "newInstance", "()Ljakarta/el/ExpressionFactory;") => Op::El(Operation::Factory(factory::Action::Create)),
+        (ElFactory, "newInstance", "(Ljava/util/Properties;)Ljakarta/el/ExpressionFactory;") => Op::El(Operation::Factory(factory::Action::Configured)),
         (ElFactory, "getInitFunctionMap", "()Ljava/util/Map;") => Op::Null,
         (ElFactory, "getStreamELResolver", "()Ljakarta/el/ELResolver;") => Op::Null,
         (ElFactory | ElFactoryImpl, "coerceToType", "(Ljava/lang/Object;Ljava/lang/Class;)Ljava/lang/Object;") => if class == ElFactory { Op::Abstract } else { Op::El(Operation::Factory(factory::Action::Convert)) },
@@ -712,6 +698,7 @@ runtime_methods! {
         (ElEval, "evalNeg", "(Ljava/lang/Object;)Ljava/lang/Object;") => Op::El(Operation::Ops(ops::Action::EvalNeg)),
         (ElEval, "evalEmpty", "(Ljava/lang/Object;)Z") => Op::El(Operation::Ops(ops::Action::EvalEmpty)),
         (ElEval, "evalArith", "(ILjava/lang/Object;Ljava/lang/Object;)Ljava/lang/Object;") => Op::El(Operation::Ops(ops::Action::EvalArith)),
+        (ElEval, "compareNumbers", "(Ljava/lang/Object;Ljava/lang/Object;Z)I") => Op::El(Operation::Ops(ops::Action::CompareNumbers)),
         (ElEval, "evalEq", "(Ljava/lang/Object;Ljava/lang/Object;Ljakarta/el/ELContext;)Z") => Op::El(Operation::Ops(ops::Action::EvalEq)),
         (ElEval, "evalCompare", "(Ljava/lang/Object;Ljava/lang/Object;Ljakarta/el/ELContext;)I") => Op::El(Operation::Ops(ops::Action::EvalCompare)),
         (ElEval, "findFunction", "(Ljava/lang/Class;Ljava/lang/String;Ljakarta/el/ELContext;)Ljava/lang/reflect/Method;") => Op::El(Operation::Processor(processor::Action::FindFunction)),

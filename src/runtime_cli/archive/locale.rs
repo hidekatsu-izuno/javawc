@@ -10,6 +10,7 @@ use super::{
 };
 
 mod builder;
+mod bundle_access;
 pub(super) mod currency;
 mod display;
 pub(super) use display::{calendar_names, description_data};
@@ -215,6 +216,25 @@ pub(super) fn link<T: 'static>(
                 .flatten()
                 .map(lowercase);
             Ok(base.chain(locale.variant).fold(0_i32, hash_unit) ^ extension_hash)
+        },
+    )?;
+    linker.func_wrap(
+        abi::MODULE,
+        Import::BundleAccessError.name(),
+        |mut caller: Caller<'_, T>, candidate: Array, release: i32| -> Result<Option<Array>> {
+            // Only the known internal class names can be concealed. Avoid
+            // copying arbitrary long application names into a host string.
+            if !(25..=80).contains(&candidate.len(&caller)?) {
+                return Ok(None);
+            }
+            let Ok(name) = String::from_utf16(&units(&mut caller, &candidate)?) else {
+                return Ok(None);
+            };
+            let Some(module) = bundle_access::concealed(&name, release) else {
+                return Ok(None);
+            };
+            let message = format!("unnamed module can't load {name} in module {module}");
+            char_array(&mut caller, &candidate, message.encode_utf16()).map(Some)
         },
     )?;
     linker.func_wrap(

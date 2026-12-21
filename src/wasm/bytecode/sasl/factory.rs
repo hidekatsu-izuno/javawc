@@ -59,11 +59,7 @@ pub(super) fn emit<R: Read + Seek>(
 
     let (lookup, create) = l.no_arg_constructor(class, false)?;
     exceptions::open_catch(c);
-    l.classes.load("[Ljava/lang/Class;")?;
-    let refs = l
-        .classes
-        .reference_array()
-        .expect("constructor argument array");
+    let refs = l.classes.load("[Ljava/lang/Class;")?;
     c.extend([
         W::LocalGet(NAME),
         W::I32Const(1),

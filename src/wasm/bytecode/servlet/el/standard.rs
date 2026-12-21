@@ -2,7 +2,7 @@
 //! shares the delegate's mappers and context map, but owns its local beans.
 use super::*;
 use crate::java::classfile::MethodRef;
-use crate::wasm::bytecode::{Value, concat::word};
+use crate::wasm::bytecode::concat::word;
 
 const STANDARD: Builtin = Builtin::Servlet(ElStandardContext);
 const COMPOSITE: Builtin = Builtin::Servlet(ElCompositeResolver);
@@ -163,18 +163,7 @@ fn manager<R: Read + Seek>(
     c: &mut Vec<W<'static>>,
 ) -> Result<Vec<ValType>> {
     if name == "getExpressionFactory" {
-        let factory = l.builtin_instance(Builtin::Servlet(ElFactoryImpl));
-        let global = l.builtin_global("jakarta/el/ELManager/factory", Value::Ref(factory));
-        c.extend([
-            W::GlobalGet(global),
-            W::RefIsNull,
-            W::If(BlockType::Empty),
-            W::StructNewDefault(factory),
-            W::GlobalSet(global),
-            W::End,
-            W::GlobalGet(global),
-        ]);
-        return Ok(vec![]);
+        return provider::manager(class, l, c);
     }
     if matches!(name, "getELContext" | "setELContext") {
         let create = name == "getELContext";

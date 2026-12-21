@@ -468,7 +468,7 @@ pub(super) fn emit(
                 if !body.is_empty() {
                     code.local(0x3a, slot, 1, 0)?;
                     state.push(Type::Object(pool.class("java/lang/Object")?));
-                    render(pool, code, h, body, &state, max, Sink::Discard)?;
+                    capture::discarded(body, pool, code, h, &state, max)?;
                     code.local(0x19, slot, 0, 1)?;
                 }
             } else {
@@ -515,7 +515,7 @@ pub(super) fn emit(
                     capture::trimmed(body, pool, code, h, &state, max)?;
                     code.local(0x3a, slot + 1, 1, 0)?;
                 } else {
-                    render(pool, code, h, body, &state, max, Sink::Discard)?;
+                    capture::discarded(body, pool, code, h, &state, max)?;
                 }
                 h.message_args = outer;
             }
@@ -555,14 +555,18 @@ pub(super) fn read_entry(pool: &mut Pool, code: &mut Code, locals: &[Type]) -> R
     code.op(&[0x2a], 0, 1)?;
     code.indexed(0xc1, bundle, 1, 1)?;
     let mut read = Code::default();
-    read.op(&[0x2b], 0, 1)?;
-    read.indexed(
-        0xb6,
-        pool.member(10, "java/lang/Object", "toString", "()Ljava/lang/String;")?,
-        1,
-        1,
-    )?;
-    read.op(&[0x4c], 1, 0)?;
+    // readProperty already receives a String. Only the indexed resolver
+    // accepts an arbitrary key whose toString can execute application code.
+    if locals[1] != Type::Object(pool.class(STRING)?) {
+        read.op(&[0x2b], 0, 1)?;
+        read.indexed(
+            0xb6,
+            pool.member(10, "java/lang/Object", "toString", "()Ljava/lang/String;")?,
+            1,
+            1,
+        )?;
+        read.op(&[0x4c], 1, 0)?;
+    }
     read.op(&[0x2a], 0, 1)?;
     read.indexed(0xc0, bundle, 1, 1)?;
     read.op(&[0x2b], 0, 1)?;

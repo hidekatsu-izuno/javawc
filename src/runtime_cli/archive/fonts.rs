@@ -1,5 +1,7 @@
 //! Headless font handles and shaped runs owned by the Java objects.
 mod affine;
+mod gradient;
+mod path2d;
 mod blit;
 mod clip;
 mod drawing;
@@ -78,6 +80,8 @@ pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
     layout::link(linker)?;
     raster::link(linker)?;
     affine::link(linker)?;
+    path2d::link(linker)?;
+    gradient::link(linker)?;
     blit::link(linker)?;
     clip::link(linker)?;
     linker.func_wrap(
@@ -164,6 +168,22 @@ pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
             }
             let g = run.get(index as usize).context("glyph index")?;
             Ok(if kind == 1 { g.id } else { g.cluster })
+        },
+    )?;
+    linker.func_wrap(
+        abi::MODULE,
+        Import::GlyphStrikeMetrics.name(),
+        |c: Caller<'_, T>, face: Handle, handle: Handle, index: i32, size: f32, fractional: i32| {
+            let face = get::<Arc<Face>, _>(&c, &face)?;
+            let (run, _) = get::<(Vec<Glyph>, f32), _>(&c, &handle)?;
+            let glyph = run.get(index as usize).context("glyph index")?;
+            let mut metrics = face.strike_metrics(glyph.id as u32, size, fractional != 0);
+            if metrics.4 == 0.0 && metrics.5 == 0.0 {
+                // Empty visual bounds are at the origin of the vector.
+                metrics.2 = 0.0 - glyph.x;
+                metrics.3 = 0.0 - glyph.y;
+            }
+            Ok::<_, wasmtime::Error>(metrics)
         },
     )?;
     linker.func_wrap(

@@ -7,6 +7,11 @@ use crate::{
 };
 
 use super::Op as CryptoOp;
+use crate::wasm::bytecode::{link::NULL_REF, security_domain::Class as Security};
+const PROVIDER_API: Builtin = Builtin::SecurityDomain(Security::Provider);
+const PROVIDER_SLOT: u32 = 3;
+const ACTIVE: u32 = 4;
+const DELEGATE: u32 = 5;
 const PROVIDER: Builtin = Builtin::Crypto(MessageDigestSpi);
 const DIGEST: Builtin = Builtin::Crypto(MessageDigest);
 const BUFFER: Builtin = Builtin::Nio(nio::Class::ByteBuffer);
@@ -17,6 +22,10 @@ const NIO: &str = "(Ljava/nio/ByteBuffer;)V";
 
 #[derive(Clone, Copy)]
 pub(super) enum Op {
+    Open(u8),
+    Provider,
+    Clone(bool),
+    Text,
     SpiInit,
     Init,
     Abstract,
@@ -28,6 +37,12 @@ pub(super) enum Op {
 impl Op {
     runtime_methods! {
         [pub(super) fn] class, name, descriptor => Self;
+        (MessageDigest, "getInstance", "(Ljava/lang/String;)Ljava/security/MessageDigest;") => Self::Open(0),
+        (MessageDigest, "getInstance", "(Ljava/lang/String;Ljava/lang/String;)Ljava/security/MessageDigest;") => Self::Open(1),
+        (MessageDigest, "getInstance", "(Ljava/lang/String;Ljava/security/Provider;)Ljava/security/MessageDigest;") => Self::Open(2),
+        (MessageDigest, "getProvider", "()Ljava/security/Provider;") => Self::Provider,
+        (MessageDigest, "toString", STRING) => Self::Text,
+        (MessageDigest | MessageDigestSpi, "clone", "()Ljava/lang/Object;") => Self::Clone(class == MessageDigest),
         (MessageDigestSpi, "<init>", "()V") => Self::SpiInit,
         (MessageDigest, "<init>", "(Ljava/lang/String;)V") => Self::Init,
         (MessageDigestSpi, "engineUpdate", "(B)V" | ARRAY) => Self::Abstract,
@@ -40,7 +55,9 @@ impl Op {
 
     pub(super) fn access(self) -> u16 {
         match self {
-            Self::SpiInit => PUBLIC,
+            Self::Open(_) => PUBLIC | STATIC,
+            Self::Provider => PUBLIC | FINAL,
+            Self::Text | Self::Clone(_) | Self::SpiInit => PUBLIC,
             Self::Abstract => PROTECTED | ABSTRACT,
             _ => PROTECTED,
         }
@@ -53,6 +70,68 @@ impl Op {
         code: &mut Vec<W<'static>>,
     ) -> Result<Vec<ValType>> {
         match self {
+            Self::Open(mode) => return open(class, mode, linker, code),
+            Self::Provider => field(class, PROVIDER_SLOT, 0, code),
+            Self::Text => {
+                field(class, 1, 0, code);
+                code.push(W::Call(word(" Message Digest from ", linker)));
+                field(class, PROVIDER_SLOT, 0, code);
+                code.extend([
+                    W::RefIsNull,
+                    W::If(BlockType::Result(PAYLOAD)),
+                    W::Call(word("(no provider)", linker)),
+                    W::Else,
+                ]);
+                field(class, PROVIDER_SLOT, 0, code);
+                code.extend([
+                    W::Call(virtual_call(PROVIDER_API, "getName", STRING, linker)?),
+                    W::End,
+                ]);
+                field(class, ACTIVE, 0, code);
+                code.extend([
+                    W::If(BlockType::Result(PAYLOAD)),
+                    W::Call(word(", <in progress>\n", linker)),
+                    W::Else,
+                    W::Call(word(", <initialized>\n", linker)),
+                    W::End,
+                    W::Call(linker.concatenate_strings(4)),
+                ]);
+            }
+            Self::Clone(digest) => {
+                if digest {
+                    field(class, 0, 0, code);
+                    code.extend([W::RefIsNull, W::I32Eqz, W::If(BlockType::Empty)]);
+                    native(class, code);
+                    code.push(W::Call(linker.import(Import::DigestClone)));
+                    for index in 1..=DELEGATE {
+                        field(class, index, 0, code);
+                    }
+                    code.extend([
+                        W::StructNew(instance(MessageDigestImpl, linker)),
+                        W::Return,
+                        W::End,
+                    ]);
+                    field(class, DELEGATE, 0, code);
+                    code.extend([W::RefIsNull, W::I32Eqz, W::If(BlockType::Empty)]);
+                    field(class, 0, 0, code);
+                    for index in 1..DELEGATE {
+                        field(class, index, 0, code);
+                    }
+                    field(class, DELEGATE, 0, code);
+                    code.extend([
+                        W::Call(virtual_call(
+                            PROVIDER,
+                            "clone",
+                            "()Ljava/lang/Object;",
+                            linker,
+                        )?),
+                        W::StructNew(instance(MessageDigestImpl, linker)),
+                        W::Return,
+                        W::End,
+                    ]);
+                }
+                code.extend([W::LocalGet(0), W::Call(linker.object_clone())]);
+            }
             Self::SpiInit => {}
             Self::Init => set_field(class, 1, [W::LocalGet(1)], code),
             Self::Abstract => code.push(W::Unreachable),
@@ -84,20 +163,31 @@ pub(super) fn dispatch<R: Read + Seek>(
     let bytes = linker.classes.load("[B")?;
     field(class, 0, 0, code);
     code.extend([W::RefIsNull, W::If(BlockType::Empty)]);
+    if !matches!(operation, CryptoOp::Finish(true)) {
+        field(class, DELEGATE, 0, code);
+        code.extend([
+            W::RefIsNull,
+            W::If(BlockType::Result(PAYLOAD)),
+            W::LocalGet(0),
+            W::Else,
+        ]);
+        field(class, DELEGATE, 0, code);
+        code.push(W::End);
+    }
     match operation {
         CryptoOp::UpdateArray(true) | CryptoOp::FinishInto => {
             let input = matches!(operation, CryptoOp::UpdateArray(_));
             bounds(bytes, input, linker, code);
-            code.extend((0..4).map(W::LocalGet));
+            code.extend((1..4).map(W::LocalGet));
         }
         CryptoOp::UpdateArray(false) => {
             nonnull(1, linker, code);
-            code.extend([W::LocalGet(0), W::LocalGet(1), W::I32Const(0)]);
+            code.extend([W::LocalGet(1), W::I32Const(0)]);
             array_length(1, bytes, code);
         }
         CryptoOp::UpdateBuffer => {
             nonnull(1, linker, code);
-            code.extend([W::LocalGet(0), W::LocalGet(1)]);
+            code.push(W::LocalGet(1));
         }
         CryptoOp::Finish(true) => {
             code.extend([
@@ -107,15 +197,17 @@ pub(super) fn dispatch<R: Read + Seek>(
                 W::LocalGet(0),
             ]);
         }
-        CryptoOp::UpdateByte => code.extend([W::LocalGet(0), W::LocalGet(1)]),
-        _ => code.push(W::LocalGet(0)),
+        CryptoOp::UpdateByte => code.push(W::LocalGet(1)),
+        _ => {}
     }
     let call = if matches!(operation, CryptoOp::Finish(true)) {
         virtual_call(DIGEST, target.0, target.1, linker)?
     } else {
         engine_call(class, target.0, target.1, linker)?
     };
-    code.extend([W::Call(call), W::Return, W::End]);
+    code.push(W::Call(call));
+    progress(operation, class, code);
+    code.extend([W::Return, W::End]);
     Ok(())
 }
 
@@ -305,4 +397,105 @@ fn fail<R: Read + Seek>(
 ) {
     let error = linker.exception(error);
     throw_new_with_message(error, W::Call(word(text, linker)), code);
+}
+
+pub(super) fn progress(op: CryptoOp, class: u32, c: &mut Vec<W<'static>>) {
+    let active = match op {
+        CryptoOp::UpdateByte | CryptoOp::UpdateArray(_) | CryptoOp::UpdateBuffer => 1,
+        CryptoOp::Reset | CryptoOp::Finish(_) | CryptoOp::FinishInto => 0,
+        _ => return,
+    };
+    set_field(class, ACTIVE, [W::I32Const(active)], c);
+}
+
+fn open<R: Read + Seek>(
+    class: u32,
+    mode: u8,
+    l: &mut Linker<R>,
+    c: &mut Vec<W<'static>>,
+) -> Result<Vec<ValType>> {
+    use W::*;
+    let provider = if mode == 0 { 1 } else { 2 };
+    let spi = provider + 1;
+    let len = spi + 1;
+    let handle = len + 1;
+    nonnull(0, l, c);
+    let concat = virtual_call(
+        Builtin::String,
+        "concat",
+        "(Ljava/lang/String;)Ljava/lang/String;",
+        l,
+    )?;
+    factory::resolve_provider(class, mode, [1, provider, spi], concat, l, c)?;
+    nonnull_with(provider, Builtin::Crypto(NoAlgorithm), l, c);
+    // The default lookup already resolved SUN. Avoid pulling the entire
+    // reflective service constructor path into digest-only applications.
+    if mode == 0 {
+        open_digest(0, len, handle, jca::HASH, l, c)?;
+    } else {
+        c.extend([
+            LocalGet(provider),
+            RefTestNonNull(HeapType::Concrete(
+                l.classes
+                    .load_builtin(Builtin::SecurityDomain(Security::SunProvider)),
+            )),
+            If(BlockType::Empty),
+        ]);
+        open_digest(0, len, handle, jca::HASH, l, c)?;
+        c.extend([
+            Else,
+            LocalGet(provider),
+            Call(word("MessageDigest", l)),
+            LocalGet(0),
+            Call(virtual_call(
+                PROVIDER_API,
+                "getService",
+                "(Ljava/lang/String;Ljava/lang/String;)Ljava/security/Provider$Service;",
+                l,
+            )?),
+            LocalSet(spi),
+        ]);
+        nonnull_with(spi, Builtin::Crypto(NoAlgorithm), l, c);
+        c.extend([
+            LocalGet(spi),
+            RefNull(NULL_REF),
+            Call(virtual_call(
+                Builtin::SecurityDomain(Security::ProviderService),
+                "newInstance",
+                "(Ljava/lang/Object;)Ljava/lang/Object;",
+                l,
+            )?),
+            LocalTee(spi),
+            RefTestNonNull(HeapType::Concrete(l.classes.load_builtin(PROVIDER))),
+            I32Eqz,
+        ]);
+        fail_if(Builtin::Crypto(NoAlgorithm), l, c);
+        let base = l.classes.load_builtin(DIGEST);
+        c.extend([
+            LocalGet(spi),
+            RefTestNonNull(HeapType::Concrete(base)),
+            If(BlockType::Empty),
+            LocalGet(spi),
+            cast(base),
+            LocalGet(provider),
+            StructSet {
+                struct_type_index: base,
+                field_index: PROVIDER_SLOT,
+            },
+            LocalGet(spi),
+            Return,
+            End,
+            End,
+        ]);
+    }
+    c.extend([
+        LocalGet(handle),
+        LocalGet(0),
+        LocalGet(len),
+        LocalGet(provider),
+        I32Const(0),
+        LocalGet(spi),
+        StructNew(instance(MessageDigestImpl, l)),
+    ]);
+    Ok(vec![PAYLOAD, PAYLOAD, ValType::I32, EXTERN])
 }

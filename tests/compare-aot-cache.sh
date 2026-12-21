@@ -6,7 +6,6 @@ cli=${JAVAWC_CLI:-target/debug/javawc-cli}
 work=$(mktemp -d)
 trap 'chmod u+w "$work/xdg/javawc/aot" 2>/dev/null || true; rm -rf "$work"' EXIT
 export TMPDIR="$work/tmp" XDG_CACHE_HOME="$work/xdg"
-unset JAVAWC_AOT_CACHE_DIR
 mkdir -p "$TMPDIR" "$XDG_CACHE_HOME/javawc/aot"
 chmod 500 "$XDG_CACHE_HOME/javawc/aot"
 fallback="$TMPDIR/javawc-aot-$(id -u)"
@@ -17,7 +16,7 @@ java -jar "$work/app.jar" >"$work/reference"
 "$cli" compile "$work/app.jar" -o "$work/app.wasm"
 
 compare() {
-    "$cli" run "$@" -- >"$work/actual"
+    "$cli" run --allow-dir "" "$@" -- >"$work/actual"
     diff -u "$work/reference" "$work/actual"
 }
 
@@ -34,7 +33,7 @@ test "${#after[@]}" -eq 1
 test "$entry" = "$(stat -c '%i %s %y' "${files[0]}")"
 test -z "$(ls -A "$XDG_CACHE_HOME/javawc/aot")"
 
-export JAVAWC_AOT_CACHE_DIR="$work/off"
-compare "$work/app.wasm"
+printf '{"run":["--aot-cache-dir","%s"]}\n' "$work/off" >"$work/jwc.config.json"
+compare --config "$work/jwc.config.json" "$work/app.wasm"
 test -f "$work/off/${files[0]##*/}"
 echo 'PASS Linux AOT cache'

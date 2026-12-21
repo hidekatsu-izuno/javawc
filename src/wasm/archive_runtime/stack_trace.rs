@@ -81,50 +81,14 @@ struct EncodedFrame(
     #[serde(default)] Vec<(i32, i32)>,
 );
 
-pub(crate) fn encode(
-    frames: &Frames,
-    loader: Option<&str>,
-    platform: &PlatformFrames,
-    initialization: &InitializationFrames,
-) -> Result<Vec<u8>> {
-    let entries: BTreeMap<_, _> = frames
-        .iter()
-        .map(|(&index, frame)| {
-            (
-                index,
-                (
-                    &frame.class,
-                    &frame.method,
-                    &frame.file,
-                    frame.hidden_at_capture,
-                    frame.entry,
-                    &frame.lines,
-                    &frame.descriptor,
-                    &frame.sites,
-                ),
-            )
-        })
-        .collect();
-    // A dynamically loaded class can be initialized by a reflective
-    // accessor in another Wasm module, even if this one has no accessors.
-    if !initialization.invocations.is_empty()
-        || !initialization.initializers.is_empty()
-        || !initialization.remote_calls.is_empty()
-    {
-        return Ok(serde_json::to_vec(&(
-            loader,
-            entries,
-            platform,
-            initialization,
-        ))?);
-    }
-    if platform.is_empty() {
-        return Ok(serde_json::to_vec(&(loader, entries))?);
-    }
-    Ok(serde_json::to_vec(&(loader, entries, platform))?)
-}
+mod packed;
+pub(crate) use packed::encode;
 
 pub fn decode(bytes: &[u8]) -> Result<TraceMap> {
+    if let Some(payload) = bytes.strip_prefix(packed::MAGIC) {
+        return packed::decode(payload);
+    }
+    // Older archives store the whole map as a JSON tuple.
     #[derive(serde::Deserialize)]
     struct EncodedMap(
         Option<String>,

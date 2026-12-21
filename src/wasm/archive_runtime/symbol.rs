@@ -35,3 +35,15 @@ pub const DROP: i32 = 28;
 pub const BAD_RANGE: i32 = -3;
 pub const BAD_OWNER: i32 = -4;
 pub const REBUILD: i32 = 29;
+
+/// Groups contain formal declarations, result/superclass, argument/interface
+/// types and declared exceptions. A formal uses name, class bound and interfaces.
+pub struct SignatureParts([Vec<String>; 4]);
+impl SignatureParts {
+    pub fn parse(kind: i32, text: &str) -> Option<Self> {
+        crate::java::classfile::signatures::declaration_parts(kind, text).map(Self)
+    }
+    pub fn group(&self, index: i32) -> Option<&[String]> {
+        self.0.get(index as usize).map(Vec::as_slice)
+    }
+}

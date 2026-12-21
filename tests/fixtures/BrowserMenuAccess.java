@@ -82,6 +82,8 @@ public class BrowserMenuAccess {
                 !"File".equals(fileCtx.getAccessibleName()))
             throw new AssertionError();
 
+        fileCtx.setAccessibleName("File operations");
+        fileCtx.setAccessibleDescription("Commands for files");
         MenuItem save = new MenuItem("Save");
         file.add(save);
         AccessibleContext saveCtx = save.getAccessibleContext();

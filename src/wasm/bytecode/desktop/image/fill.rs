@@ -5,14 +5,16 @@ use super::*;
 use crate::wasm::archive_runtime::Import;
 
 pub(super) const DRAW: &str = "paintRectangle";
-pub(super) const ARGS: &str = "(Ljava/awt/image/BufferedImage;IIIIIZLjava/awt/Rectangle;)V";
+pub(super) const ARGS: &str = "(Ljava/awt/image/BufferedImage;IIIIIILjava/awt/Rectangle;)V";
 
 const X: u32 = 1;
 const Y: u32 = 2;
 const WIDE: u32 = 3;
 const TALL: u32 = 4;
 const COLOR: u32 = 5;
-const CLEAR: u32 = 6;
+// 0 paints a shape, 1 clears the target, 2 transfers image pixels.
+const MODE: u32 = 6;
+pub(super) const BLIT: i32 = 2;
 const CLIP: u32 = 7;
 const KIND_LOCAL: u32 = 8;
 const LEFT: u32 = 9;
@@ -27,12 +29,13 @@ const DESTINATION: u32 = 17;
 const ALPHA: u32 = 18;
 const TEMPORARY: u32 = 19;
 const SOURCE_ALPHA: u32 = 20;
-const TRANSLUCENT: u32 = 21;
+const PER_PIXEL: u32 = 21;
 const FIRST: u32 = 22;
 const LAST: u32 = 23;
 const MULTIPLE: u32 = 24;
 const CURSOR: u32 = 25;
 const REGION: u32 = 26;
+const ATTACHED: u32 = 27;
 const OPAQUE: i32 = 0xff00_0000u32 as i32;
 
 pub(super) fn emit<R: Read + Seek>(
@@ -99,7 +102,9 @@ pub(super) fn emit<R: Read + Seek>(
     code.extend([
         W::LocalTee(SOURCE_ALPHA),
         W::I32Eqz,
-        W::LocalGet(CLEAR),
+        W::LocalGet(MODE),
+        W::I32Const(1),
+        W::I32Eq,
         W::I32Eqz,
         W::I32And,
         W::If(BlockType::Empty),
@@ -108,14 +113,31 @@ pub(super) fn emit<R: Read + Seek>(
         W::LocalGet(SOURCE_ALPHA),
         W::I32Const(255),
         W::I32LtU,
-        W::LocalGet(CLEAR),
+        W::LocalGet(MODE),
+        W::I32Const(1),
+        W::I32Eq,
         W::I32Eqz,
         W::I32And,
-        W::LocalSet(TRANSLUCENT),
     ]);
+    // Even opaque blits into the default indexed cube use ordered dithering.
+    // Solid shape fills still resolve a single palette entry for the whole span.
+    indexed_surface(code);
+    code.extend([
+        W::LocalGet(MODE),
+        W::I32Const(BLIT),
+        W::I32Eq,
+        W::I32And,
+        W::I32Or,
+        W::LocalSet(PER_PIXEL),
+    ]);
+    // Attached rasters may store each channel separately. Their sample
+    // layout cannot be inferred from the BufferedImage format alone.
+    read(image, attached::ORIGINAL, code);
+    code.extend([W::LocalTee(ATTACHED), W::I32Eqz, W::If(BlockType::Empty)]);
     solid(image, encode, code);
     code.extend([
         W::LocalSet(SOURCE),
+        W::End,
         W::LocalGet(TOP),
         W::LocalSet(ROW),
         W::Block(BlockType::Empty),
@@ -137,7 +159,9 @@ pub(super) fn emit<R: Read + Seek>(
         W::LocalSet(RIGHT),
         W::LocalSet(LEFT),
         W::End,
-        W::LocalGet(TRANSLUCENT),
+        W::LocalGet(PER_PIXEL),
+        W::LocalGet(ATTACHED),
+        W::I32Or,
         W::I32Eqz,
         W::If(BlockType::Empty),
     ]);
@@ -164,6 +188,24 @@ pub(super) fn emit<R: Read + Seek>(
         W::I32GeS,
         W::BrIf(1),
     ]);
+    code.extend([
+        W::LocalGet(ATTACHED),
+        W::If(BlockType::Empty),
+        W::LocalGet(COLOR),
+        W::LocalSet(TEMPORARY),
+        W::LocalGet(PER_PIXEL),
+        W::If(BlockType::Empty),
+        W::LocalGet(COLOR),
+    ]);
+    attached::transfer(image, COLUMN, ROW, None, linker, code)?;
+    code.extend([
+        W::I32Const(0),
+        W::Call(blend),
+        W::LocalSet(TEMPORARY),
+        W::End,
+    ]);
+    attached::transfer(image, COLUMN, ROW, Some(TEMPORARY), linker, code)?;
+    code.push(W::Else);
     storage_offset(image, COLUMN, ROW, code);
     code.push(W::LocalSet(ADDRESS));
     access_pixel(image, pixels, code);
@@ -172,6 +214,7 @@ pub(super) fn emit<R: Read + Seek>(
     blended(image, blend, encode, decode, index_color, code);
     code.extend([
         W::ArraySet(pixels),
+        W::End,
         W::LocalGet(COLUMN),
         W::I32Const(1),
         W::I32Add,
@@ -184,6 +227,7 @@ pub(super) fn emit<R: Read + Seek>(
     code.extend([W::Br(0), W::End, W::End]);
     let mut locals = vec![ValType::I32; (REGION - KIND_LOCAL) as usize];
     locals.push(ValType::Ref(wasm_encoder::RefType::EXTERNREF));
+    locals.push(ValType::I32);
     Ok(locals)
 }
 
@@ -299,7 +343,7 @@ fn is_gray(code: &mut Vec<W<'static>>) {
 
 fn grayscale(code: &mut Vec<W<'static>>) {
     code.extend([
-        W::LocalGet(TRANSLUCENT),
+        W::LocalGet(PER_PIXEL),
         W::If(BlockType::Result(ValType::I32)),
     ]);
     short_gray(code);
@@ -377,7 +421,9 @@ fn solid(image: u32, encode: Conversions, code: &mut Vec<W<'static>>) {
     code.push(W::Else);
     premultiplied(format, code);
     code.extend([
-        W::LocalGet(CLEAR),
+        W::LocalGet(MODE),
+        W::I32Const(1),
+        W::I32Eq,
         W::I32And,
         W::If(BlockType::Result(ValType::I32)),
     ]);
@@ -483,7 +529,7 @@ fn blended(
         W::RefCastNonNull(HeapType::Concrete(encode.indexed)),
         W::StructGet {
             struct_type_index: encode.indexed,
-            field_index: 1,
+            field_index: color_model::indexed::TABLE,
         },
         W::RefIsNull,
         W::End,

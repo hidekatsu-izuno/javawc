@@ -1,7 +1,7 @@
 //! Selector registration, lookup and channel-side cancellation.
 
 use super::super::super::check_open;
-use super::super::{REGISTRATIONS, cast_heap};
+use super::super::{FD, REGISTRATIONS, cast_heap};
 use super::{
     Kind, builtin, fail_if, field, iterate, key, new_set, next, set_method, store, virtual_call,
 };
@@ -10,7 +10,7 @@ use std::io::{Read, Seek};
 use wasm_encoder::{BlockType, Instruction as W, ValType};
 
 use crate::{
-    java::classfile::{ABSTRACT, FINAL, MethodRef, PUBLIC},
+    java::classfile::{ABSTRACT, FINAL, MethodRef, PROTECTED, PUBLIC},
     wasm::bytecode::{
         Body,
         exceptions::PAYLOAD,
@@ -35,11 +35,15 @@ pub(in crate::wasm::bytecode) enum Method {
     Registered,
     Register,
     RegisterSimple,
+    AbstractRegister,
+    NativeRegister,
 }
 
 impl Method {
     runtime_methods! {
         [pub(super) fn] class, name, descriptor => Self;
+        (Class::Channel(ChannelKind::Socket(Kind::AbstractSelector)), "register", ABSTRACT_REGISTER) => Self::AbstractRegister,
+        (Class::Channel(ChannelKind::Socket(Kind::NativeSelector)), "register", ABSTRACT_REGISTER) => Self::NativeRegister,
         (Class::Channel(ChannelKind::Socket(Kind::Selectable)), "isRegistered", "()Z") => Self::Abstract,
         (Class::Channel(ChannelKind::Socket(Kind::Selectable)), "keyFor", KEY_FOR) => Self::Abstract,
         (Class::Channel(ChannelKind::Socket(Kind::Selectable)), "register", REGISTER) => Self::Abstract,
@@ -52,6 +56,8 @@ impl Method {
     pub(super) fn access(self) -> u16 {
         match self {
             Self::Abstract => PUBLIC | ABSTRACT,
+            Self::AbstractRegister => PROTECTED | ABSTRACT,
+            Self::NativeRegister => PROTECTED,
             _ => PUBLIC | FINAL,
         }
     }
@@ -65,7 +71,7 @@ impl Method {
             .classes
             .load_builtin(builtin(Kind::AbstractSelectable));
         let locals = match self {
-            Self::Abstract => {
+            Self::Abstract | Self::AbstractRegister => {
                 code.push(W::Unreachable);
                 vec![]
             }
@@ -101,10 +107,73 @@ impl Method {
                 vec![]
             }
             Self::Register => register(channel, linker, &mut code)?,
+            Self::NativeRegister => native_register(linker, &mut code)?,
         };
         code.push(W::End);
         Ok(Body::new(locals, code))
     }
+}
+
+// The selector owns its key set. The caller records the returned key on
+// the channel only after registration has succeeded.
+fn native_register<R: Read + Seek>(
+    linker: &mut Linker<R>,
+    code: &mut Vec<W<'static>>,
+) -> Result<Vec<ValType>> {
+    const CHANNEL: u32 = 1;
+    const KEY: u32 = 4;
+    let selector = linker.classes.load_builtin(builtin(Kind::NativeSelector));
+    super::check_open(selector, 0, linker, code);
+    let socket = linker.classes.load_builtin(builtin(Kind::Native));
+    let server = linker.classes.load_builtin(builtin(Kind::NativeServer));
+    code.extend([
+        W::LocalGet(3), // attachment
+        W::I32Const(0),
+        W::LocalGet(0),
+        W::LocalGet(CHANNEL),
+        W::LocalGet(CHANNEL),
+        W::RefTestNonNull(cast_heap(socket)),
+        W::If(BlockType::Result(ValType::I32)),
+    ]);
+    field(socket, FD, CHANNEL, code);
+    code.extend([
+        W::Else,
+        W::LocalGet(CHANNEL),
+        W::RefTestNonNull(cast_heap(server)),
+        W::If(BlockType::Result(ValType::I32)),
+    ]);
+    field(server, FD, CHANNEL, code);
+    code.extend([W::Else, W::I32Const(0)]);
+    for kind in [
+        Kind::NativeDatagram,
+        Kind::NativePipeSource,
+        Kind::NativePipeSink,
+    ] {
+        let class = linker.classes.load_builtin(builtin(kind));
+        code.extend([
+            W::LocalGet(CHANNEL),
+            W::RefTestNonNull(cast_heap(class)),
+            W::I32Or,
+        ]);
+    }
+    code.push(W::I32Eqz);
+    fail_if(builtin(Kind::IllegalSelector), linker, code);
+    code.extend([W::I32Const(-1), W::End]);
+    code.extend([
+        W::End,
+        W::LocalGet(2), // interest ops
+        W::I32Const(0),
+        W::StructNew(linker.builtin_instance(builtin(Kind::NativeKey))),
+        W::LocalSet(KEY),
+    ]);
+    field(selector, super::KEYS, 0, code);
+    code.extend([
+        W::LocalGet(KEY),
+        W::Call(set_method("add", ELEMENT_OP, linker)?),
+        W::Drop,
+        W::LocalGet(KEY),
+    ]);
+    Ok(vec![PAYLOAD])
 }
 
 fn lookup<R: Read + Seek>(
@@ -184,20 +253,20 @@ fn register<R: Read + Seek>(
         W::I32Eqz,
         W::If(BlockType::Empty),
         W::LocalGet(NEW_KEY),
-        W::LocalGet(INTERESTS),
-        W::Call(virtual_call(
-            builtin(Kind::SelectionKey),
-            "interestOps",
-            INTEREST_SET,
-            linker,
-        )?),
-        W::Drop,
-        W::LocalGet(NEW_KEY),
         W::LocalGet(ATTACHMENT),
         W::Call(virtual_call(
             builtin(Kind::SelectionKey),
             "attach",
             ATTACH,
+            linker,
+        )?),
+        W::Drop,
+        W::LocalGet(NEW_KEY),
+        W::LocalGet(INTERESTS),
+        W::Call(virtual_call(
+            builtin(Kind::SelectionKey),
+            "interestOps",
+            INTEREST_SET,
             linker,
         )?),
         W::Drop,

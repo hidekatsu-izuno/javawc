@@ -114,7 +114,7 @@ impl Method {
         (TreeSet, "isEmpty", "()Z") => Self::Size(true),
         (TreeSet, "clear", "()V") => Self::Clear,
         (TreeSet, "comparator", COMPARATOR) => Self::Comparator,
-        (TreeSet, "addFirst" | "addLast", "(Ljava/lang/Object;)V") => Self::RejectEndpoint,
+        (TreeSet | ConcurrentSkipListSet, "addFirst" | "addLast", "(Ljava/lang/Object;)V") => Self::RejectEndpoint,
         (TreeSet, "add", INSERT) => Self::Add,
         (TreeSet, "addAll", COLLECTION) => Self::AddAll,
         (TreeSet, "contains" | "remove", INSERT) => Self::Membership(name == "remove"),

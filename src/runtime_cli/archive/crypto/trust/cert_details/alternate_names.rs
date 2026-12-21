@@ -1,5 +1,7 @@
 //! Decode the X.509 subject and issuer alternative-name extensions.
 
+mod selector_names;
+
 use std::{
     ffi::c_long,
     net::{Ipv4Addr, Ipv6Addr},
@@ -28,6 +30,7 @@ enum Value {
     Der(Vec<u8>),
 }
 
+#[derive(Clone)]
 struct Name {
     kind: i32,
     value: Value,
@@ -40,6 +43,7 @@ enum Names {
 }
 
 pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
+    selector_names::link(linker)?;
     linker.func_wrap(
         abi::MODULE,
         Import::CertificateExtensionValue.name(),
@@ -54,6 +58,93 @@ pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
             value
                 .map(|value| bytes_array(&mut caller, &template, &value))
                 .transpose()
+        },
+    )?;
+    linker.func_wrap(
+        abi::MODULE,
+        Import::CertificateIdentifierMatch.name(),
+        |mut caller: Caller<'_, T>, extension: Option<GuestArray>, criterion: GuestArray| {
+            let Some(extension) = extension else {
+                return Ok(0);
+            };
+            let read = |caller: &mut Caller<'_, T>, array: &GuestArray| -> Result<Vec<u8>> {
+                let length = i32::try_from(array.len(&*caller)?)?;
+                let mut value = vec![0; length as usize];
+                GuestBytes::new(&*caller, array, 0, length)?.copy_to(caller, 0, &mut value)?;
+                Ok(value)
+            };
+            let raw = read(&mut caller, &extension)?;
+            let mut input = raw.as_slice();
+            let Some((4, inner)) = cert_path::next_element(&mut input) else {
+                return Ok(0);
+            };
+            Ok(i32::from(
+                input.is_empty() && inner == read(&mut caller, &criterion)?,
+            ))
+        },
+    )?;
+    linker.func_wrap(
+        abi::MODULE,
+        Import::CertificateExtensionOids.name(),
+        |mut caller: Caller<'_, T>,
+         certificate: Option<Handle>,
+         encoded: Option<GuestArray>,
+         mode: i32| {
+            let oids = if mode >= 10 {
+                let Some(handle) = certificate else {
+                    return Ok((None, -1));
+                };
+                let result = super::super::crl::oids(&caller, &handle, mode)?;
+                if mode % 10 == 3 {
+                    return Ok((None, i32::from(result.is_some_and(|v| !v.is_empty()))));
+                }
+                let Some(list) = result else {
+                    return Ok((None, -1));
+                };
+                list
+            } else if let Some(certificate) = certificate {
+                let cert = object::<X509, _>(&caller, &certificate)?;
+                if mode == 3 {
+                    // SAFETY: the guest handle owns a live OpenSSL certificate.
+                    let flags = unsafe { ffi::X509_get_extension_flags(cert.as_ptr()) };
+                    return Ok((None, i32::from(flags & ffi::EXFLAG_CRITICAL != 0)));
+                }
+                let Some(oids) = extension_oids(cert, mode) else {
+                    return Ok((None, -1));
+                };
+                oids
+            } else {
+                let Some(array) = encoded else {
+                    return Ok((None, -1));
+                };
+                let length = i32::try_from(array.len(&caller)?)?;
+                let mut raw = vec![0; length as usize];
+                GuestBytes::new(&caller, &array, 0, length)?.copy_to(&mut caller, 0, &mut raw)?;
+                let mut input = raw.as_slice();
+                let Some((4, inner)) = cert_path::next_element(&mut input) else {
+                    return Ok((None, -2));
+                };
+                if !input.is_empty() {
+                    return Ok((None, -2));
+                }
+                let Some(oids) = eku(inner) else {
+                    return Ok((None, -2));
+                };
+                oids
+            };
+            let count = i32::try_from(oids.len())?;
+            let names = oids
+                .into_iter()
+                .map(|text| Name {
+                    kind: 0,
+                    value: Value::Text(text),
+                    other: None,
+                })
+                .collect();
+            Ok((
+                Some(ExternRef::new(&mut caller, Names::Valid(names))?),
+                count,
+            ))
         },
     )?;
     linker.func_wrap(
@@ -382,4 +473,54 @@ fn der(tag: u8, value: &[u8]) -> Vec<u8> {
     }
     output.extend_from_slice(value);
     output
+}
+
+fn extension_oids(cert: &X509Ref, mode: i32) -> Option<Vec<String>> {
+    let mut result = Vec::new();
+    if mode == 2 {
+        return eku(extension_value(cert, "2.5.29.37")?);
+    } else {
+        // SAFETY: the X509 owns its extension list and OIDs throughout this loop.
+        unsafe {
+            let count = ffi::X509_get_ext_count(cert.as_ptr());
+            if count <= 0 {
+                return None;
+            }
+            for i in 0..count {
+                let ext = ffi::X509_get_ext(cert.as_ptr(), i);
+                if ext.is_null() {
+                    return None;
+                }
+                if ffi::X509_EXTENSION_get_critical(ext) != mode {
+                    continue;
+                }
+                let obj = ffi::X509_EXTENSION_get_object(ext);
+                if obj.is_null() {
+                    return None;
+                }
+                result.push(
+                    principal::numeric_oid(openssl::asn1::Asn1ObjectRef::from_ptr(obj)).ok()?,
+                );
+            }
+        }
+    }
+    Some(result)
+}
+
+fn eku(mut bytes: &[u8]) -> Option<Vec<String>> {
+    let mut result = Vec::new();
+    let (0x30, mut seq) = cert_path::next_element(&mut bytes)? else {
+        return None;
+    };
+    if !bytes.is_empty() {
+        return None;
+    }
+    while !seq.is_empty() {
+        let before = seq;
+        let (6, _) = cert_path::next_element(&mut seq)? else {
+            return None;
+        };
+        result.push(oid(&before[..before.len() - seq.len()])?);
+    }
+    Some(result)
 }

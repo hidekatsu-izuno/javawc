@@ -195,6 +195,47 @@ impl Site<'_> {
         )
     }
 
+    fn validate_leaf<R: Read + Seek>(
+        &self,
+        a: &RuntimeAnnotation,
+        suppressed: bool,
+        l: &mut Linker<R>,
+        c: &mut Code,
+    ) -> Result<()> {
+        if let Some(names) = self.registry.validators(a) {
+            let include = self.registry.mapped && self.registry.extended.contains(&a.descriptor);
+            match select(include.then_some(a), names, self.ty, self.registry.cross, l)? {
+                Some(Selected::Application(name)) => {
+                    return self.registry.validator(
+                        name,
+                        a,
+                        self.ty,
+                        self.key,
+                        self.layers,
+                        suppressed,
+                        l,
+                        c,
+                    );
+                }
+                None => {
+                    throw(B(UnexpectedType), l, c);
+                    return Ok(());
+                }
+                Some(Selected::Builtin) => {}
+            }
+        }
+        let (template, message) = rules::emit(a, self.ty, &self.registry.messages, l, c)?;
+        c.push(W::I32Eqz);
+        if suppressed {
+            c.push(W::BrIf(0));
+        } else {
+            c.push(W::If(EMPTY));
+            self.report(a, &template, &message, l, c)?;
+            c.push(W::End);
+        }
+        Ok(())
+    }
+
     // A suppressed failure branches directly to the enclosing single-violation
     // handler. No intermediate violation objects or temporary sets are needed.
     fn emit<R: Read + Seek>(
@@ -206,27 +247,7 @@ impl Site<'_> {
         c: &mut Code,
     ) -> Result<()> {
         let Some(def) = self.registry.definitions.get(&a.descriptor) else {
-            if self.registry.mapped && self.registry.replacements.contains_key(&a.descriptor) {
-                return self.registry.validator(
-                    a,
-                    self.ty,
-                    self.key,
-                    self.layers,
-                    suppressed,
-                    l,
-                    c,
-                );
-            }
-            let (template, message) = rules::emit(a, self.ty, &self.registry.messages, l, c)?;
-            c.push(W::I32Eqz);
-            if suppressed {
-                c.push(W::BrIf(0));
-            } else {
-                c.push(W::If(EMPTY));
-                self.report(a, &template, &message, l, c)?;
-                c.push(W::End);
-            }
-            return Ok(());
+            return self.validate_leaf(a, suppressed, l, c);
         };
         if stack.contains(&a.descriptor) {
             throw(B(DefinitionException), l, c);
@@ -246,8 +267,7 @@ impl Site<'_> {
         }
         stack.pop();
         if !def.validators(self.registry.mapped).is_empty() || children.is_empty() {
-            self.registry
-                .validator(a, self.ty, self.key, self.layers, suppressed, l, c)?;
+            self.validate_leaf(a, suppressed, l, c)?;
         }
         if single {
             c.extend([W::Br(1), W::End]);

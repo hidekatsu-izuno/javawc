@@ -43,7 +43,7 @@ public class ElResolverProbe {
         Map<Object,Object> readOnly = Collections.unmodifiableMap(map);
         System.out.println(chain.getType(c, readOnly, 5) + ":" + chain.isReadOnly(c, readOnly, 5));
         try { chain.setValue(c, readOnly, 5, "bad"); }
-        catch (PropertyNotWritableException e) { System.out.println(e.getCause().getClass().getName()); }
+        catch (PropertyNotWritableException e) { System.out.println(e.getCause() == null); }
         try { new MapELResolver(true).setValue(c, map, 5, "bad"); }
         catch (PropertyNotWritableException e) { System.out.println("locked:" + map.get(5)); }
         ResourceBundle labels = new Labels();

@@ -30,9 +30,19 @@ pub(super) const FIELDS: &[ValType] = &[
     PAYLOAD,
     PAYLOAD,
     ValType::I32,
+    ValType::I64,
 ];
 pub(super) const THREAD_POOL: u32 = threads::FIELDS.len() as u32;
 const INDEX: u32 = THREAD_POOL + 1;
+pub(super) const STEALS: u32 = 10;
+const EXTENDED: &str = "(ILjava/util/concurrent/ForkJoinPool$ForkJoinWorkerThreadFactory;Ljava/lang/Thread$UncaughtExceptionHandler;ZIIILjava/util/function/Predicate;JLjava/util/concurrent/TimeUnit;)V";
+const SUBMIT_TASK: &str =
+    "(Ljava/util/concurrent/ForkJoinTask;)Ljava/util/concurrent/ForkJoinTask;";
+const ALL: &str = "(Ljava/util/Collection;)Ljava/util/List;";
+const ALL_TIMED: &str = "(Ljava/util/Collection;JLjava/util/concurrent/TimeUnit;)Ljava/util/List;";
+const ANY: &str = "(Ljava/util/Collection;)Ljava/lang/Object;";
+const ANY_TIMED: &str =
+    "(Ljava/util/Collection;JLjava/util/concurrent/TimeUnit;)Ljava/lang/Object;";
 const FULL: &str = "(ILjava/util/concurrent/ForkJoinPool$ForkJoinWorkerThreadFactory;Ljava/lang/Thread$UncaughtExceptionHandler;Z)V";
 const FACTORY_NAME: &str = "defaultForkJoinWorkerThreadFactory";
 const POOL_TYPE: &str = "()Ljava/util/concurrent/ForkJoinPool;";
@@ -56,7 +66,18 @@ pub(in crate::wasm::bytecode::concurrent) enum Method {
     Read(u32),
     Abstract,
     Worker,
-    WorkerInit,
+    WorkerInit(bool),
+    WorkerRun,
+    Timeout,
+    TimeoutAction,
+    Hook,
+    Direct(bool),
+    Resize,
+    Policy,
+    Delayed,
+    Text,
+    NewTask(bool),
+    Bulk(&'static str, &'static str, bool),
     Adapt,
     Forward(&'static str, &'static str, u32),
     Schedule(&'static str, &'static str, u32),
@@ -79,6 +100,21 @@ impl Method {
         [pub(super) fn] class, name, descriptor => Self;
         (Class::Pool(ForkPool), "<init>", "()V") => Self::Init(0),
         (Class::Pool(ForkPool), "<init>", "(I)V") => Self::Init(1),
+        (Class::Pool(ForkPool), "submitWithTimeout", "(Ljava/util/concurrent/Callable;JLjava/util/concurrent/TimeUnit;Ljava/util/function/Consumer;)Ljava/util/concurrent/ForkJoinTask;") => Self::Timeout,
+        (Class::Pool(ForkTimeout), "run", "()V") => Self::TimeoutAction,
+        (Class::Pool(ForkPool), "<init>", EXTENDED) => Self::Init(10),
+        (Class::Pool(ForkPool), "getStealCount", "()J") => Self::Read(STEALS),
+        (Class::Pool(ForkPool), "toString", "()Ljava/lang/String;") => Self::Text,
+        (Class::Pool(ForkPool), "setParallelism", "(I)I") => Self::Resize,
+        (Class::Pool(ForkPool), "externalSubmit" | "lazySubmit", SUBMIT_TASK) => Self::Direct(name == "externalSubmit"),
+        (Class::Pool(ForkPool), "cancelDelayedTasksOnShutdown", "()V") => Self::Policy,
+        (Class::Pool(ForkPool), "getDelayedTaskCount", "()J") => Self::Delayed,
+        (Class::Pool(ForkPool), "newTaskFor", "(Ljava/util/concurrent/Callable;)Ljava/util/concurrent/RunnableFuture;") => Self::NewTask(false),
+        (Class::Pool(ForkPool), "newTaskFor", "(Ljava/lang/Runnable;Ljava/lang/Object;)Ljava/util/concurrent/RunnableFuture;") => Self::NewTask(true),
+        (Class::Pool(ForkPool), "invokeAll" | "invokeAllUninterruptibly", ALL) => Self::Bulk("invokeAll", ALL, name == "invokeAllUninterruptibly"),
+        (Class::Pool(ForkPool), "invokeAll", ALL_TIMED) => Self::Bulk("invokeAll", ALL_TIMED, false),
+        (Class::Pool(ForkPool), "invokeAny", ANY) => Self::Bulk("invokeAny", ANY, false),
+        (Class::Pool(ForkPool), "invokeAny", ANY_TIMED) => Self::Bulk("invokeAny", ANY_TIMED, false),
         (Class::Pool(ForkPool), "<init>", FULL) => Self::Init(4),
         (Class::Pool(ForkPool), "commonPool", POOL_TYPE) => Self::Create(true,false),
         (Class::Pool(ForkPool), "getCommonPoolParallelism", "()I") => Self::CommonSize,
@@ -110,7 +146,15 @@ impl Method {
         (Class::Pool(ForkTask), "inForkJoinPool", "()Z") => Self::CurrentPool(true),
         (Class::Pool(ForkFactory), "newThread", NEW_WORKER) => Self::Abstract,
         (Class::Pool(DefaultForkFactory), "newThread", NEW_WORKER) => Self::Worker,
-        (Class::Pool(ForkThread), "<init>", WORKER_INIT) => Self::WorkerInit,
+        (Class::Pool(ForkThread), "<init>", WORKER_INIT) => Self::WorkerInit(false),
+        (Class::Pool(ForkThread), "<init>", "(Ljava/lang/ThreadGroup;Ljava/util/concurrent/ForkJoinPool;Z)V") => Self::WorkerInit(true),
+        (Class::Pool(ForkThread), "run", "()V") => Self::WorkerRun,
+        (Class::Pool(ForkThread), "onStart", "()V") => Self::Hook,
+        (Class::Pool(ForkThread), "onTermination", "(Ljava/lang/Throwable;)V") => Self::Hook,
+        (Class::Pool(ForkThread), "getQueuedTaskCount", "()I") => Self::Read(fork_queue::LOCAL_COUNT),
+        (Class::Pool(ForkTask), "resultNow", GET) => Self::Future("resultNow", GET, 0),
+        (Class::Pool(ForkTask), "exceptionNow", "()Ljava/lang/Throwable;") => Self::Future("exceptionNow", "()Ljava/lang/Throwable;", 0),
+        (Class::Pool(ForkTask), "state", "()Ljava/util/concurrent/Future$State;") => Self::Future("state", "()Ljava/util/concurrent/Future$State;", 0),
         (Class::Pool(ForkThread), "getPool", POOL_TYPE) => Self::Read(THREAD_POOL),
         (Class::Pool(ForkThread), "getPoolIndex", "()I") => Self::Read(INDEX),
         (Class::Pool(ForkAdapter), "newThread", "(Ljava/lang/Runnable;)Ljava/lang/Thread;") => Self::Adapt,
@@ -144,14 +188,25 @@ impl Method {
             | Self::Future("get" | "isDone" | "isCancelled", _, _) => {
                 PUBLIC | crate::java::classfile::FINAL
             }
-            Self::WorkerInit => PROTECTED,
+            Self::WorkerInit(_) | Self::Hook | Self::NewTask(_) => PROTECTED,
             Self::Abstract => PUBLIC | ABSTRACT,
             _ => PUBLIC,
         }
     }
     pub(super) fn since(self) -> u16 {
         match self {
-            Self::Schedule(..) => 25,
+            Self::Timeout
+            | Self::TimeoutAction
+            | Self::Schedule(..)
+            | Self::Policy
+            | Self::Delayed => 25,
+            Self::Bulk(_, _, true) => 22,
+            Self::Direct(true) | Self::Read(fork_queue::LOCAL_COUNT) => 20,
+            Self::WorkerInit(true)
+            | Self::Direct(false)
+            | Self::Resize
+            | Self::Future("state" | "resultNow" | "exceptionNow", _, _) => 19,
+            Self::Init(10) => 9,
             Self::Close | Self::TimedJoin(_) => 19,
             _ => 8,
         }
@@ -207,7 +262,267 @@ impl Method {
                 ]);
                 return Ok(vec![PAYLOAD]);
             }
-            Self::WorkerInit => init_worker(class, linker, code)?,
+            Self::WorkerInit(group) => {
+                if group {
+                    code.extend([
+                        W::LocalGet(1),
+                        W::LocalGet(2),
+                        W::LocalSet(1),
+                        W::LocalSet(2),
+                    ]);
+                }
+                init_worker(class, linker, code)?;
+                if group {
+                    code.extend([
+                        W::LocalGet(2),
+                        W::RefIsNull,
+                        W::I32Eqz,
+                        W::If(BlockType::Empty),
+                    ]);
+                    store(class, 0, threads::GROUP, W::LocalGet(2), code);
+                    code.push(W::End);
+                }
+            }
+            Self::Hook => {}
+            Self::Timeout => {
+                nonnull(1, linker, code);
+                nonnull(3, linker, code);
+                let task = linker.classes.load_builtin(builtin(SubmittedTask));
+                code.extend([
+                    W::LocalGet(1),
+                    W::Call(static_call(
+                        class,
+                        builtin(ForkTask),
+                        "adaptInterruptible",
+                        CALL,
+                        linker,
+                    )?),
+                    W::LocalSet(5),
+                ]);
+                field(class, DELEGATE, 0, code);
+                code.extend([
+                    W::I32Const(1),
+                    W::Call(virtual_call(
+                        builtin(ScheduledPool),
+                        "setRemoveOnCancelPolicy",
+                        "(Z)V",
+                        linker,
+                    )?),
+                ]);
+                code.extend([
+                    W::LocalGet(5),
+                    cast(task),
+                    W::LocalGet(0),
+                    W::LocalGet(5),
+                    W::LocalGet(4),
+                    W::StructNew(linker.builtin_instance(builtin(ForkTimeout))),
+                    W::LocalGet(2),
+                    W::LocalGet(3),
+                    W::Call(virtual_call(
+                        FORK_POOL,
+                        "schedule",
+                        SCHEDULE_RUNNABLE,
+                        linker,
+                    )?),
+                    W::StructSet {
+                        struct_type_index: task,
+                        field_index: fork_task::TIMER,
+                    },
+                    W::LocalGet(0),
+                    W::LocalGet(5),
+                    W::Call(virtual_call(
+                        FORK_POOL,
+                        "externalSubmit",
+                        SUBMIT_TASK,
+                        linker,
+                    )?),
+                ]);
+                return Ok(vec![PAYLOAD]);
+            }
+            Self::TimeoutAction => {
+                let task = builtin(ForkTask);
+                field(class, 0, 0, code);
+                code.extend([
+                    W::LocalTee(1),
+                    W::Call(virtual_call(task, "isDone", "()Z", linker)?),
+                    W::If(BlockType::Empty),
+                    W::Return,
+                    W::End,
+                ]);
+                field(class, 1, 0, code);
+                code.extend([
+                    W::RefIsNull,
+                    W::If(BlockType::Empty),
+                    W::LocalGet(1),
+                    W::I32Const(1),
+                    W::Call(virtual_call(task, "cancel", "(Z)Z", linker)?),
+                    W::Drop,
+                    W::Else,
+                ]);
+                field(class, 1, 0, code);
+                code.extend([
+                    W::LocalGet(1),
+                    W::Call(virtual_call(
+                        Builtin::Sam(sam::CONSUMER),
+                        "accept",
+                        "(Ljava/lang/Object;)V",
+                        linker,
+                    )?),
+                    W::End,
+                ]);
+                return Ok(vec![PAYLOAD]);
+            }
+            Self::WorkerRun => {
+                // Protected hooks must be resolved from the worker itself.
+                let hook = |name: &str, descriptor: &str| MethodRef {
+                    class: builtin(ForkThread).name().into(),
+                    name: name.into(),
+                    descriptor: descriptor.into(),
+                };
+                let start = linker
+                    .virtual_call(class, &hook("onStart", "()V"), false)?
+                    .0;
+                let terminate = linker
+                    .virtual_call(
+                        class,
+                        &hook("onTermination", "(Ljava/lang/Throwable;)V"),
+                        false,
+                    )?
+                    .0;
+                let run = linker
+                    .special_call(
+                        class,
+                        &MethodRef {
+                            class: Builtin::Thread.name().into(),
+                            name: "run".into(),
+                            descriptor: "()V".into(),
+                        },
+                        false,
+                    )?
+                    .0;
+                code.extend([
+                    W::LocalGet(0),
+                    W::Call(start),
+                    W::LocalGet(0),
+                    W::Call(run),
+                    W::LocalGet(0),
+                    W::RefNull(NULL_REF),
+                    W::Call(terminate),
+                ]);
+            }
+            Self::Direct(external) => {
+                nonnull(1, linker, code);
+                fork_queue::enqueue(class, external, linker, code)?;
+                code.push(W::LocalGet(1));
+                return Ok(vec![PAYLOAD; 3]);
+            }
+            Self::Resize => {
+                code.extend([
+                    W::LocalGet(1),
+                    W::I32Const(1),
+                    W::I32Sub,
+                    W::I32Const(32767),
+                    W::I32GeU,
+                    W::If(BlockType::Empty),
+                ]);
+                throw(Builtin::IllegalArgumentException, linker, code);
+                code.push(W::End);
+                field(class, PARALLELISM, 0, code);
+                let fixed = linker.classes.target_release() < 25;
+                if fixed {
+                    field(class, PARALLELISM, 0, code);
+                    code.extend([W::LocalGet(1), W::I32LtS, W::If(BlockType::Empty)]);
+                    forward(
+                        class,
+                        builtin(Pool),
+                        "setMaximumPoolSize",
+                        "(I)V",
+                        1,
+                        linker,
+                        code,
+                    )?;
+                    code.push(W::End);
+                }
+                forward(
+                    class,
+                    builtin(Pool),
+                    "setCorePoolSize",
+                    "(I)V",
+                    1,
+                    linker,
+                    code,
+                )?;
+                if fixed {
+                    forward(
+                        class,
+                        builtin(Pool),
+                        "setMaximumPoolSize",
+                        "(I)V",
+                        1,
+                        linker,
+                        code,
+                    )?;
+                }
+                store(class, 0, PARALLELISM, W::LocalGet(1), code);
+            }
+            Self::Policy => {
+                field(class, DELEGATE, 0, code);
+                code.extend([
+                    W::I32Const(0),
+                    W::Call(virtual_call(
+                        builtin(ScheduledPool),
+                        "setExecuteExistingDelayedTasksAfterShutdownPolicy",
+                        "(Z)V",
+                        linker,
+                    )?),
+                ]);
+            }
+            Self::Delayed => {
+                forward(
+                    class,
+                    builtin(Pool),
+                    "getQueue",
+                    QUEUE_TYPE,
+                    0,
+                    linker,
+                    code,
+                )?;
+                code.extend([
+                    W::Call(virtual_call(COLLECTION, "size", "()I", linker)?),
+                    W::I64ExtendI32U,
+                ]);
+            }
+            Self::Text => return text(class, linker, code),
+            Self::NewTask(run) => {
+                code.push(W::LocalGet(1));
+                if run {
+                    code.push(W::LocalGet(2));
+                }
+                code.push(W::Call(static_call(
+                    class,
+                    builtin(ForkTask),
+                    "adapt",
+                    if run { RUN_RESULT } else { CALL },
+                    linker,
+                )?));
+            }
+            Self::Bulk(name, desc, _) => {
+                let base = linker
+                    .special_call(
+                        class,
+                        &MethodRef {
+                            class: Builtin::Concurrent(Class::AbstractExecutorService)
+                                .name()
+                                .into(),
+                            name: name.into(),
+                            descriptor: desc.into(),
+                        },
+                        false,
+                    )?
+                    .0;
+                code.extend((0..=if desc == ALL || desc == ANY { 1 } else { 3 }).map(W::LocalGet));
+                code.push(W::Call(base));
+            }
             Self::Adapt => {
                 let pool = linker.classes.load_builtin(FORK_POOL);
                 let thread = linker.classes.load_builtin(Builtin::Thread);
@@ -427,6 +742,28 @@ impl Method {
                 ]);
                 forward(class, future, "isCancelled", "()Z", 0, linker, code)?;
             }
+            Self::Future("resultNow", desc, _) => {
+                // The FutureTask delegate holds only completion state.
+                forward(
+                    class,
+                    Builtin::Concurrent(Class::Future),
+                    "resultNow",
+                    desc,
+                    0,
+                    linker,
+                    code,
+                )?;
+                code.extend([
+                    W::Drop,
+                    W::LocalGet(0),
+                    W::Call(virtual_call(
+                        builtin(ForkTask),
+                        "getRawResult",
+                        GET,
+                        linker,
+                    )?),
+                ]);
+            }
             Self::Future(name, desc, args) => forward(
                 class,
                 Builtin::Concurrent(Class::Future),
@@ -619,6 +956,8 @@ fn task_get<R: Read + Seek>(
     code: &mut Vec<W<'static>>,
 ) -> Result<Vec<ValType>> {
     let future = Builtin::Concurrent(Class::Future);
+    code.push(W::Block(BlockType::Empty));
+    exceptions::open_catch(code);
     forward(class, future, "isDone", "()Z", 0, linker, code)?;
     if args == 2 {
         nonnull(2, linker, code);
@@ -632,6 +971,26 @@ fn task_get<R: Read + Seek>(
         code.push(W::Drop);
         Ok(())
     })?;
+    code.extend([W::End, W::Br(2)]);
+    exceptions::close_catch(code);
+    // InterruptibleTask.get reports cancellation as a failed computation.
+    // Reuse the compensation error slot after any worker cleanup has run.
+    let error = args + 3;
+    let cancelled = linker.exception(Builtin::CancellationException);
+    code.extend([
+        W::LocalTee(error),
+        W::RefTestNonNull(wasm_encoder::HeapType::Concrete(cancelled)),
+    ]);
+    field(class, INTERRUPTIBLE, 0, code);
+    code.extend([W::I32And, W::If(BlockType::Empty)]);
+    let execution = linker.exception(Builtin::ExecutionException);
+    exceptions::wrap_cause(execution, error, linker, code)?;
+    code.extend([
+        W::Throw(exceptions::TAG),
+        W::End,
+        W::LocalGet(error),
+        W::Throw(exceptions::TAG),
+    ]);
     // Completion and result are independent: complete(value) can replace
     // a successful task's raw result even after the completion notification.
     code.extend([
@@ -807,7 +1166,22 @@ fn init_pool<R: Read + Seek>(
     throw(Builtin::IllegalArgumentException, linker, code);
     code.push(W::End);
     store(class, 0, PARALLELISM, W::LocalGet(1), code);
-    if n == 4 {
+    if n == 10 {
+        code.extend([
+            W::LocalGet(6),
+            W::LocalGet(1),
+            W::I32LtS,
+            W::LocalGet(9),
+            W::I64Const(0),
+            W::I64LeS,
+            W::I32Or,
+            W::If(BlockType::Empty),
+        ]);
+        throw(Builtin::IllegalArgumentException, linker, code);
+        code.push(W::End);
+        nonnull(10, linker, code);
+    }
+    if n >= 4 {
         nonnull(2, linker, code);
         store(class, 0, WORKER_FACTORY, W::LocalGet(2), code);
         store(class, 0, EXCEPTION_HANDLER, W::LocalGet(3), code);
@@ -1098,4 +1472,70 @@ fn timed_join<R: Read + Seek>(
         ValType::I32,
     ]);
     Ok(locals)
+}
+
+fn text<R: Read + Seek>(
+    class: u32,
+    linker: &mut Linker<R>,
+    code: &mut Vec<W<'static>>,
+) -> Result<Vec<ValType>> {
+    use crate::wasm::bytecode::{builder::TextBuilder, concat};
+    let builder = TextBuilder::start(1, linker, code)?;
+    let identity = linker
+        .special_call(
+            class,
+            &MethodRef {
+                class: Builtin::Object.name().into(),
+                name: "toString".into(),
+                descriptor: "()Ljava/lang/String;".into(),
+            },
+            false,
+        )?
+        .0;
+    builder.append([W::LocalGet(0), W::Call(identity)], code);
+    builder.append(
+        [
+            W::LocalGet(0),
+            W::Call(virtual_call(FORK_POOL, "isTerminated", "()Z", linker)?),
+            W::If(BlockType::Result(PAYLOAD)),
+            W::Call(concat::word("[Terminated", linker)),
+            W::Else,
+            W::LocalGet(0),
+            W::Call(virtual_call(FORK_POOL, "isShutdown", "()Z", linker)?),
+            W::If(BlockType::Result(PAYLOAD)),
+            W::Call(concat::word("[Shutting down", linker)),
+            W::Else,
+            W::Call(concat::word("[Running", linker)),
+            W::End,
+            W::End,
+        ],
+        code,
+    );
+    for (label, method, long) in [
+        (", parallelism = ", "getParallelism", false),
+        (", size = ", "getPoolSize", false),
+        (", active = ", "getActiveThreadCount", false),
+        (", running = ", "getRunningThreadCount", false),
+        (", steals = ", "getStealCount", true),
+        (", tasks = ", "getQueuedTaskCount", true),
+        (", submissions = ", "getQueuedSubmissionCount", false),
+    ] {
+        builder.append([W::Call(concat::word(label, linker))], code);
+        builder.append(
+            [
+                W::LocalGet(0),
+                W::Call(virtual_call(
+                    FORK_POOL,
+                    method,
+                    if long { "()J" } else { "()I" },
+                    linker,
+                )?),
+                W::Call(configuration::decimal(linker, long)?),
+            ],
+            code,
+        );
+    }
+    builder.append([W::Call(concat::word("]", linker))], code);
+    builder.finish(code);
+    Ok(vec![PAYLOAD])
 }

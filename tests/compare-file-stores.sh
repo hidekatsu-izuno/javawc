@@ -12,7 +12,7 @@ jar cfe "$work/app.jar" FileStoresProbe -C "$work/classes" .
 mkdir "$work/a" "$work/b"
 "$java" -jar "$work/app.jar" "$work/a" >"$work/expected"
 "$cli" compile --java-version "$version" "$work/app.jar" -o "$work/app.wasm"
-"$cli" run --dir "$work/a::/data" --dir "$work/b::/cache" "$work/app.wasm" -- /data isolated >"$work/actual"
+"$cli" run --allow-dir "$work/a::/data" --allow-dir "$work/b::/cache" "$work/app.wasm" -- /data isolated >"$work/actual"
 diff -u "$work/expected" "$work/actual"
 "$cli" run "$work/app.wasm" >"$work/empty"
 grep -qx empty "$work/empty"

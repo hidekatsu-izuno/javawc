@@ -6,7 +6,10 @@ import jakarta.servlet.jsp.tagext.TagAdapter;
 import jakarta.servlet.jsp.tagext.TryCatchFinally;
 import java.io.IOException;
 
-public final class PageClassic extends BodyTagSupport implements TryCatchFinally {
+public final class PageClassic extends BodyTagSupport implements TryCatchFinally, jakarta.servlet.jsp.tagext.DynamicAttributes {
+    public void setDynamicAttribute(String uri, String name, Object value) {
+        print("[" + uri + ":" + name + "=" + value + "]");
+    }
     private String mode;
     private int count;
     public void setMode(String value) { mode = value; }
@@ -16,7 +19,8 @@ public final class PageClassic extends BodyTagSupport implements TryCatchFinally
     }
     public int doStartTag() {
         count = 0;
-        print("<" + mode + (getParent() instanceof TagAdapter ? ":simple" : "") + ">");
+        print("<" + mode + (getParent() instanceof TagAdapter ? ":simple"
+                : getParent() instanceof PageClassic ? ":classic" : "") + ">");
         if ("empty".equals(mode)) return SKIP_BODY;
         if ("direct".equals(mode)) return EVAL_BODY_INCLUDE;
         return EVAL_BODY_BUFFERED;

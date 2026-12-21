@@ -59,6 +59,8 @@ pub(super) fn create<R: Read + Seek>(
         },
         W::Call(linker.import(Import::GraphicsPathIterator)),
         W::I32Const(0),
+        W::RefNull(crate::wasm::bytecode::link::NULL_REF),
+        W::RefNull(crate::wasm::bytecode::link::NULL_REF),
         W::StructNew(linker.builtin_instance(Builtin::Desktop(PathCursor))),
     ]);
     Ok(())
@@ -101,6 +103,10 @@ pub(super) fn read<R: Read + Seek>(
     }
     code.extend([W::LocalGet(2), W::If(BlockType::Empty)]);
     nonnull(1, linker, code);
+    // Apply the current transform at read time. Keep source coordinates
+    // in double precision even when the destination is a float array.
+    rectangle::get(class, 0, 4, code);
+    code.extend([W::RefIsNull, W::If(BlockType::Empty)]);
     for i in 0..6 {
         code.extend([
             W::LocalGet(2),
@@ -127,7 +133,36 @@ pub(super) fn read<R: Read + Seek>(
         }
         code.extend([W::ArraySet(array), W::End]);
     }
-    code.push(W::End);
+    code.push(W::Else);
+    let doubles = linker.classes.load("[D")?;
+    for i in 0..6 {
+        rectangle::get(class, 0, 5, code);
+        code.extend([
+            W::RefCastNonNull(HeapType::Concrete(doubles)),
+            W::I32Const(i),
+            W::LocalGet(3 + i as u32),
+            W::ArraySet(doubles),
+        ]);
+    }
+    rectangle::get(class, 0, 4, code);
+    rectangle::get(class, 0, 5, code);
+    let descriptor = if float { "([DI[FII)V" } else { "([DI[DII)V" };
+    code.extend([
+        W::I32Const(0),
+        W::LocalGet(1),
+        W::I32Const(0),
+        W::LocalGet(2),
+        W::I32Const(1),
+        W::I32ShrU,
+        W::Call(virtual_call(
+            Builtin::Desktop(AffineTransform),
+            "transform",
+            descriptor,
+            linker,
+        )?),
+        W::End,
+        W::End,
+    ]);
     let mut locals = vec![ValType::I32];
     locals.extend([ValType::F64; 6]);
     Ok(locals)

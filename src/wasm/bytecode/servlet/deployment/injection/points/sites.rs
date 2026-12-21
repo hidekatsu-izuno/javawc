@@ -8,6 +8,7 @@ const DECLARING: u32 = 6;
 const FIELDS: u32 = 7;
 const METHODS: u32 = 8;
 const CTORS: u32 = 9;
+const INHERITED_INDEX: u32 = CTORS + 1;
 
 use crate::wasm::bytecode::Code;
 #[derive(Clone, Copy)]
@@ -197,11 +198,26 @@ impl Sites {
         l: &mut Linker<R>,
         c: &mut Code,
     ) -> Result<Option<Self>> {
+        Self::build_with_members(class, bean, array, l, c, None)
+    }
+
+    fn build_with_members<R: Read + Seek>(
+        class: u32,
+        bean: Option<u32>,
+        array: u32,
+        l: &mut Linker<R>,
+        c: &mut Code,
+        mut members: Option<&mut MemberBlocks>,
+    ) -> Result<Option<Self>> {
         let start = c.len();
-        match Self::build_view(class, bean, array, l, c) {
+        let checkpoint = members.as_ref().map_or(0, |blocks| blocks.uses.len());
+        match Self::build_view(class, bean, array, l, c, members.as_deref_mut()) {
             Ok(sites) => Ok(Some(sites)),
             Err(error) => {
                 c.truncate(start);
+                if let Some(blocks) = members {
+                    blocks.uses.truncate(checkpoint);
+                }
                 c.extend(
                     crate::wasm::bytecode::reflection::generic::Plan::site_error(
                         error, DECLARING, l,
@@ -218,6 +234,7 @@ impl Sites {
         array: u32,
         l: &mut Linker<R>,
         c: &mut Code,
+        mut members: Option<&mut MemberBlocks>,
     ) -> Result<Self> {
         let mut result = Self::default();
         let mut hierarchy = Vec::new();
@@ -333,11 +350,11 @@ impl Sites {
                         continue;
                     }
                     let site = l.builtin_instance(Builtin::Cdi(kind));
-                    for index in 0..count {
-                        c.extend([
+                    let rebind = |index| {
+                        [
                             W::LocalGet(local),
                             cast(array),
-                            W::I32Const(index),
+                            index,
                             W::ArrayGet(array),
                             cast(site),
                             W::LocalGet(DECLARING),
@@ -345,8 +362,44 @@ impl Sites {
                                 struct_type_index: site,
                                 field_index: 5,
                             },
+                        ]
+                    };
+                    if count <= 2 {
+                        for index in 0..count {
+                            c.extend(rebind(W::I32Const(index)));
+                        }
+                    } else {
+                        c.extend([
+                            W::I32Const(0),
+                            W::LocalSet(INHERITED_INDEX),
+                            W::Loop(BlockType::Empty),
+                        ]);
+                        c.extend(rebind(W::LocalGet(INHERITED_INDEX)));
+                        c.extend([
+                            W::LocalGet(INHERITED_INDEX),
+                            W::I32Const(1),
+                            W::I32Add,
+                            W::LocalTee(INHERITED_INDEX),
+                            W::I32Const(count),
+                            W::I32LtU,
+                            W::BrIf(0),
+                            W::End,
                         ]);
                     }
+                }
+            }
+            // Array slots depend only on the declaring class and its ancestors.
+            // Keep overriding, inherited ownership and target selection outside
+            // the shared block. Enhanced beans can have different annotations.
+            if entries.is_empty() {
+                continue;
+            }
+            let start = c.len();
+            if let Some(blocks) = members.as_deref_mut() {
+                debug_assert!(bean.is_none());
+                blocks.uses.push((start, owner));
+                if blocks.bodies.contains_key(&owner) {
+                    continue;
                 }
             }
             for (kind, index, target, access, signature) in entries {
@@ -423,6 +476,9 @@ impl Sites {
                 }
                 c.push(W::ArraySet(array));
             }
+            if let Some(blocks) = members.as_deref_mut() {
+                blocks.bodies.insert(owner, c.split_off(start));
+            }
         }
         let site = l.builtin_instance(Builtin::Cdi(C::TypeSite));
         c.extend([W::LocalGet(DECLARING), cast(site)]);
@@ -452,10 +508,73 @@ pub(super) fn cast(id: u32) -> W<'static> {
     W::RefCastNonNull(HeapType::Concrete(id))
 }
 
+#[derive(Default)]
+struct MemberBlocks {
+    bodies: HashMap<u32, Code>,
+    uses: Vec<(usize, u32)>,
+}
+
+impl MemberBlocks {
+    // Only share instructions. Each call fills newly allocated arrays with
+    // fresh sites and parameter objects belonging to this particular view.
+    fn emit(
+        mut self,
+        code: &mut Code,
+        sizes: &mut [usize],
+        mut register: impl FnMut(Signature, Body) -> u32,
+    ) {
+        let mut seen = BTreeSet::new();
+        let mut helpers = HashMap::new();
+        for &(_, owner) in &self.uses {
+            if seen.insert(owner) || helpers.contains_key(&owner) {
+                continue;
+            }
+            let body = self.bodies.remove(&owner).unwrap();
+            let mut instructions = Vec::with_capacity(body.len() + 9);
+            for (argument, local) in (DECLARING..=CTORS).enumerate() {
+                instructions.extend([W::LocalGet(argument as u32), W::LocalSet(local)]);
+            }
+            instructions.extend(body);
+            instructions.push(W::End);
+            let signature = Signature {
+                params: vec![Value::Ref(OBJECT); 4],
+                result: None,
+            };
+            let body = Body::new([PAYLOAD; CTORS as usize + 1 - 4], instructions);
+            helpers.insert(owner, register(signature, body));
+        }
+        let mut rows = std::mem::take(code).into_iter();
+        let mut uses = self.uses.into_iter().peekable();
+        let mut position = 0;
+        for size in sizes {
+            let end = position + *size;
+            let start = code.len();
+            while let Some(&(offset, owner)) = uses.peek()
+                && offset < end
+            {
+                uses.next();
+                code.extend(rows.by_ref().take(offset - position));
+                position = offset;
+                if let Some(&helper) = helpers.get(&owner) {
+                    code.extend((DECLARING..=CTORS).map(W::LocalGet));
+                    code.push(W::Call(helper));
+                } else {
+                    code.extend(self.bodies.remove(&owner).unwrap());
+                }
+            }
+            code.extend(rows.by_ref().take(end - position));
+            position = end;
+            *size = code.len() - start;
+        }
+        debug_assert!(uses.next().is_none() && rows.next().is_none());
+    }
+}
+
 // createAnnotatedType describes the original class even if CDI enhancement
 // added injection markers to a managed bean of the same type.
 #[derive(Default)]
 pub(in crate::wasm::bytecode) struct AnnotatedTypes {
+    members: MemberBlocks,
     linked: BTreeSet<u32>,
     row_sizes: Vec<usize>,
     code: Code,
@@ -479,7 +598,9 @@ impl AnnotatedTypes {
                 W::RefEq,
                 W::If(BlockType::Empty),
             ]);
-            if Sites::build(class, None, array, l, c)?.is_some() {
+            if Sites::build_with_members(class, None, array, l, c, Some(&mut self.members))?
+                .is_some()
+            {
                 c.extend([W::LocalGet(DECLARING), W::Return]);
             }
             c.push(W::End);
@@ -495,6 +616,10 @@ impl AnnotatedTypes {
         }
     }
 
+    fn locals() -> impl Iterator<Item = ValType> {
+        [PAYLOAD; CTORS as usize].into_iter().chain([ValType::I32])
+    }
+
     // A large deployment can generate millions of instructions here. Keep
     // each class graph intact so its locals and deferred exceptions never
     // cross a page boundary. A null result means the class was not on this page.
@@ -502,6 +627,17 @@ impl AnnotatedTypes {
         &mut self,
         mut register: impl FnMut(u32, Signature, Body) -> u32,
     ) {
+        // Page keys below are row indices, so helpers use the disjoint tail.
+        let mut next = self.row_sizes.len() as u32;
+        std::mem::take(&mut self.members).emit(
+            &mut self.code,
+            &mut self.row_sizes,
+            |signature, body| {
+                let function = register(next, signature, body);
+                next += 1;
+                function
+            },
+        );
         let ranges = crate::wasm::bytecode::reflection::executable_pages::ranges(
             self.row_sizes.iter().copied(),
         );
@@ -514,11 +650,7 @@ impl AnnotatedTypes {
             let count: usize = self.row_sizes[range].iter().sum();
             let mut page: Code = rows.by_ref().take(count).collect();
             page.extend([W::RefNull(NULL_REF), W::End]);
-            let function = register(
-                first,
-                Self::signature(),
-                Body::new([PAYLOAD; CTORS as usize], page),
-            );
+            let function = register(first, Self::signature(), Body::new(Self::locals(), page));
             self.code.extend([
                 W::LocalGet(0),
                 W::Call(function),
@@ -537,9 +669,6 @@ impl AnnotatedTypes {
     pub(in crate::wasm::bytecode) fn body(&mut self) -> (Signature, Body) {
         let mut code = std::mem::take(&mut self.code);
         code.extend([W::RefNull(NULL_REF), W::End]);
-        (
-            Self::signature(),
-            Body::new([PAYLOAD; CTORS as usize], code),
-        )
+        (Self::signature(), Body::new(Self::locals(), code))
     }
 }

@@ -15,6 +15,11 @@ public class BrowserControls {
         color.getAccessibleContext().setAccessibleName("Color");
         color.add("Red");
         color.add("Blue");
+        color.add("Green");
+        color.add("Yellow");
+        color.add("Orange");
+        if (!color.getItem(4).equals("Orange") || color.getSelectedIndex() != 0)
+            throw new AssertionError();
         color.addItemListener(e -> result.setText(e.getItem() + " " + color.getSelectedIndex()));
         frame.add(color);
         List list = new List(3, true);
@@ -38,6 +43,11 @@ public class BrowserControls {
         frame.add(notes);
 
         Scrollbar bar = new Scrollbar(Scrollbar.HORIZONTAL, 30, 10, 0, 100);
+        bar.setUnitIncrement(3);
+        bar.setBlockIncrement(17);
+        if (bar.getUnitIncrement() != 3 || bar.getBlockIncrement() != 17 ||
+                color.getItemCount() != 5 || !color.getSelectedItem().equals("Red") ||
+                list.getSelectedIndex() != 0 || !list.isMultipleMode()) throw new AssertionError();
         bar.getAccessibleContext().setAccessibleName("Volume");
         bar.addAdjustmentListener(e -> result.setText("Level " + e.getValue()));
         frame.add(bar);
@@ -50,7 +60,7 @@ public class BrowserControls {
         frame.add(result);
         frame.addWindowListener(new java.awt.event.WindowAdapter() {
             public void windowOpened(java.awt.event.WindowEvent e) { System.out.println("opened"); }
-            public void windowClosing(java.awt.event.WindowEvent e) { System.out.println("closing"); }
+            public void windowClosing(java.awt.event.WindowEvent e) { System.out.println("closing"); e.getWindow().dispose(); }
             public void windowClosed(java.awt.event.WindowEvent e) { System.out.println("closed"); }
         });
         frame.setSize(new Dimension(480, 320));

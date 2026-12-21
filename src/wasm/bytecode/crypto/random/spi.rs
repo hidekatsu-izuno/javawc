@@ -10,6 +10,10 @@ pub(super) enum Operation {
     SetLongSeed,
     NextBytes,
     GenerateSeed,
+    Params,
+    NextWithParams,
+    Reseed(bool),
+    Text,
 }
 
 impl Operation {
@@ -17,6 +21,10 @@ impl Operation {
         match self {
             Self::SetSeed | Self::SetLongSeed => ("engineSetSeed", BYTES),
             Self::NextBytes => ("engineNextBytes", BYTES),
+            Self::Params => ("engineGetParameters", GET_PARAMS),
+            Self::NextWithParams => ("engineNextBytes", NEXT_PARAMS),
+            Self::Reseed(_) => ("engineReseed", PARAMS),
+            Self::Text => ("toString", STRING),
             Self::GenerateSeed => ("engineGenerateSeed", "(I)[B"),
         }
     }
@@ -47,7 +55,7 @@ impl Operation {
         ));
         code.push(W::End);
 
-        if linker.classes.target_release() == 8 {
+        if linker.classes.target_release() == 8 || matches!(self, Self::Params | Self::Text) {
             self.invoke(class, target, linker, code)?;
             code.extend([W::Return, W::End]);
             return Ok(());
@@ -88,10 +96,12 @@ impl Operation {
         code: &mut Vec<W<'static>>,
     ) -> Result<()> {
         field(class, SPI, 0, code);
-        if matches!(self, Self::SetLongSeed) {
-            long_bytes(linker, code)?;
-        } else {
-            code.push(W::LocalGet(1));
+        match self {
+            Self::SetLongSeed => long_bytes(linker, code)?,
+            Self::Params | Self::Text => (),
+            Self::NextWithParams => code.extend([W::LocalGet(1), W::LocalGet(2)]),
+            Self::Reseed(false) => code.push(W::RefNull(NULL_REF)),
+            _ => code.push(W::LocalGet(1)),
         }
         code.push(W::Call(target));
         Ok(())

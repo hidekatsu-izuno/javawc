@@ -12,21 +12,20 @@ pub(in crate::wasm::bytecode) const ADAPTED: Builtin = Builtin::Language(Class::
 // Inherited from VarHandle: 0 = KIND, 1 = LITTLE, 2 = EXACT.
 pub(super) const VAR_TYPE: u32 = 3;
 pub(super) const COORDINATES: u32 = 4;
-pub(super) const MODES: u32 = 5;
-const ADAPTER_KIND: u32 = 6;
-const TARGET: u32 = 7;
-const POS: u32 = 8;
-const ARG1: u32 = 9;
-const ARG2: u32 = 10;
-pub(super) const FIELD_COUNT: u32 = 11;
+const ADAPTER_KIND: u32 = 5;
+pub(super) const TARGET: u32 = 6;
+const POS: u32 = 7;
+const ARG1: u32 = 8;
+const ARG2: u32 = 9;
+pub(super) const CACHE: u32 = 10;
 
 pub(in crate::wasm::bytecode) const FIELDS: &[ValType] = &[
     PAYLOAD,
     PAYLOAD,
     ValType::I32,
-    ValType::I32,
     PAYLOAD,
     ValType::I32,
+    PAYLOAD,
     PAYLOAD,
     PAYLOAD,
 ];
@@ -38,12 +37,21 @@ const PERMUTE_COORDINATES: i32 = 3;
 const COLLECT_COORDINATES: i32 = 4;
 const DROP_COORDINATES: i32 = 5;
 
+pub(super) const CHECK_FILTER: (&str, &str) = (
+    "checkFilter",
+    "(Ljava/lang/invoke/MethodHandle;)Ljava/lang/invoke/MethodHandle;",
+);
+
+fn check_filter<R: Read + Seek>(linker: &mut Linker<R>) -> Result<u32> {
+    let caller = linker.classes.load_builtin(ADAPTED);
+    static_call(caller, ADAPTED, CHECK_FILTER.0, CHECK_FILTER.1, linker)
+}
+
 const MH: Builtin = super::super::method_handle::HANDLE;
 const MT: Builtin = super::super::method_type::BUILTIN;
 const LIST: Builtin = Builtin::Collections(collections::Class::List);
 
-pub(super) const FILTER_VALUE_DESC: &str =
-    "(Ljava/lang/invoke/VarHandle;Ljava/lang/invoke/MethodHandle;Ljava/lang/invoke/MethodHandle;)Ljava/lang/invoke/VarHandle;";
+pub(super) const FILTER_VALUE_DESC: &str = "(Ljava/lang/invoke/VarHandle;Ljava/lang/invoke/MethodHandle;Ljava/lang/invoke/MethodHandle;)Ljava/lang/invoke/VarHandle;";
 pub(super) const FILTER_COORDS_DESC: &str =
     "(Ljava/lang/invoke/VarHandle;I[Ljava/lang/invoke/MethodHandle;)Ljava/lang/invoke/VarHandle;";
 pub(super) const INSERT_COORDS_DESC: &str =
@@ -68,10 +76,26 @@ pub(in crate::wasm::bytecode) enum Combinator {
 impl Combinator {
     pub(super) const METHODS: &[(&str, &str, Self)] = &[
         ("filterValue", FILTER_VALUE_DESC, Self::FilterValue),
-        ("filterCoordinates", FILTER_COORDS_DESC, Self::FilterCoordinates),
-        ("insertCoordinates", INSERT_COORDS_DESC, Self::InsertCoordinates),
-        ("permuteCoordinates", PERMUTE_COORDS_DESC, Self::PermuteCoordinates),
-        ("collectCoordinates", COLLECT_COORDS_DESC, Self::CollectCoordinates),
+        (
+            "filterCoordinates",
+            FILTER_COORDS_DESC,
+            Self::FilterCoordinates,
+        ),
+        (
+            "insertCoordinates",
+            INSERT_COORDS_DESC,
+            Self::InsertCoordinates,
+        ),
+        (
+            "permuteCoordinates",
+            PERMUTE_COORDS_DESC,
+            Self::PermuteCoordinates,
+        ),
+        (
+            "collectCoordinates",
+            COLLECT_COORDS_DESC,
+            Self::CollectCoordinates,
+        ),
         ("dropCoordinates", DROP_COORDS_DESC, Self::DropCoordinates),
     ];
 
@@ -94,12 +118,12 @@ impl Combinator {
         code: &mut Vec<W<'static>>,
     ) -> Result<Vec<ValType>> {
         match self {
-            Self::FilterValue => emit_filter_value(class, linker, code),
-            Self::FilterCoordinates => emit_filter_coordinates(class, linker, code),
+            Self::FilterValue => emit_filter_value(linker, code),
+            Self::FilterCoordinates => emit_filter_coordinates(linker, code),
             Self::InsertCoordinates => emit_insert_coordinates(class, linker, code),
-            Self::PermuteCoordinates => emit_permute_coordinates(class, linker, code),
-            Self::CollectCoordinates => emit_collect_coordinates(class, linker, code),
-            Self::DropCoordinates => emit_drop_coordinates(class, linker, code),
+            Self::PermuteCoordinates => emit_permute_coordinates(linker, code),
+            Self::CollectCoordinates => emit_collect_coordinates(linker, code),
+            Self::DropCoordinates => emit_drop_coordinates(linker, code),
         }
     }
 }
@@ -152,99 +176,20 @@ fn read_coords<R: Read + Seek>(
     Ok(())
 }
 
-/// Compute the 31-bit supported AccessMode mask for `target` into `mask_local`.
-fn compute_modes<R: Read + Seek>(
-    class: u32,
-    target: u32,
-    modes_arr_local: u32,
-    idx_local: u32,
-    mask_local: u32,
+/// Each new adapter, including exact/inexact views, owns its mode cache.
+pub(super) fn finish_adapter<R: Read + Seek>(
     linker: &mut Linker<R>,
     code: &mut Vec<W<'static>>,
 ) -> Result<()> {
-    let mode_array = linker.classes.load("[Ljava/lang/invoke/VarHandle$AccessMode;")?;
-    let values = static_call(
-        class,
-        MODE,
-        "values",
-        "()[Ljava/lang/invoke/VarHandle$AccessMode;",
-        linker,
-    )?;
-    let supported = virtual_call(
-        HANDLE,
-        "isAccessModeSupported",
-        "(Ljava/lang/invoke/VarHandle$AccessMode;)Z",
-        linker,
-    )?;
     code.extend([
-        W::Call(values),
-        W::LocalSet(modes_arr_local),
-        W::I32Const(0),
-        W::LocalSet(mask_local),
-        W::I32Const(0),
-        W::LocalSet(idx_local),
-        W::Block(BlockType::Empty),
-        W::Loop(BlockType::Empty),
-        W::LocalGet(idx_local),
         W::I32Const(modes::NAMES.len() as i32),
-        W::I32GeU,
-        W::BrIf(1),
-        W::LocalGet(target),
-        W::LocalGet(modes_arr_local),
-        cast(mode_array),
-        W::LocalGet(idx_local),
-        W::ArrayGet(mode_array),
-        W::Call(supported),
-        W::If(BlockType::Empty),
-        W::LocalGet(mask_local),
-        W::I32Const(1),
-        W::LocalGet(idx_local),
-        W::I32Shl,
-        W::I32Or,
-        W::LocalSet(mask_local),
-        W::End,
-        W::LocalGet(idx_local),
-        W::I32Const(1),
-        W::I32Add,
-        W::LocalSet(idx_local),
-        W::Br(0),
-        W::End,
-        W::End,
+        W::ArrayNewDefault(linker.classes.load("[Ljava/lang/Object;")?),
+        W::StructNew(linker.builtin_instance(ADAPTED)),
     ]);
     Ok(())
 }
 
-/// Push `target.hasInvokeExactBehavior()` (or 0 before Java 16).
-fn push_exact<R: Read + Seek>(
-    target: u32,
-    linker: &mut Linker<R>,
-    code: &mut Vec<W<'static>>,
-) -> Result<()> {
-    if linker.classes.target_release() >= 16 {
-        let exact = virtual_call(HANDLE, "hasInvokeExactBehavior", "()Z", linker)?;
-        code.extend([W::LocalGet(target), W::Call(exact)]);
-    } else {
-        code.push(W::I32Const(0));
-    }
-    Ok(())
-}
-
-/// Push `target.withInvokeBehavior()` (or `target` before Java 16).
-fn push_normalized_target<R: Read + Seek>(
-    target: u32,
-    linker: &mut Linker<R>,
-    code: &mut Vec<W<'static>>,
-) -> Result<()> {
-    code.push(W::LocalGet(target));
-    if linker.classes.target_release() >= 16 {
-        let with_behavior = virtual_call(HANDLE, "withInvokeBehavior", HANDLE_RESULT, linker)?;
-        code.push(W::Call(with_behavior));
-    }
-    Ok(())
-}
-
 fn emit_filter_value<R: Read + Seek>(
-    class: u32,
     linker: &mut Linker<R>,
     code: &mut Vec<W<'static>>,
 ) -> Result<Vec<ValType>> {
@@ -258,12 +203,11 @@ fn emit_filter_value<R: Read + Seek>(
     const OLD_COORDS: u32 = 9;
     const NEW_COORDS: u32 = 10;
     const K: u32 = 11;
-    const MASK: u32 = 12;
-    const TEMP: u32 = 13;
+    const TEMP: u32 = 12;
 
     let classes = linker.classes.load("[Ljava/lang/Class;")?;
     let mh_type = virtual_call(MH, "type", "()Ljava/lang/invoke/MethodType;", linker)?;
-    let mh_fixed = virtual_call(MH, "asFixedArity", "()Ljava/lang/invoke/MethodHandle;", linker)?;
+    let check = check_filter(linker)?;
     let pcount = virtual_call(MT, "parameterCount", "()I", linker)?;
     let ptype = virtual_call(MT, "parameterType", "(I)Ljava/lang/Class;", linker)?;
     let rtype = virtual_call(MT, "returnType", "()Ljava/lang/Class;", linker)?;
@@ -272,6 +216,8 @@ fn emit_filter_value<R: Read + Seek>(
     nonnull(0, linker, code);
     nonnull(1, linker, code);
     nonnull(2, linker, code);
+    code.extend([W::LocalGet(1), W::Call(check), W::LocalSet(1)]);
+    code.extend([W::LocalGet(2), W::Call(check), W::LocalSet(2)]);
 
     code.extend([
         W::LocalGet(1),
@@ -305,19 +251,23 @@ fn emit_filter_value<R: Read + Seek>(
     reject(Builtin::IllegalArgumentException, linker, code);
 
     code.extend([
-        // fromType.parameterType(0) == targetVar
+        // fromType.lastParameterType() == targetVar
         W::LocalGet(FROM_TYPE),
-        W::I32Const(0),
+        W::LocalGet(PCOUNT),
+        W::I32Const(1),
+        W::I32Sub,
         W::Call(ptype),
         W::LocalGet(TARGET_VAR),
         W::RefEq,
         W::I32Eqz,
-        // newVar = fromType.returnType() == toType.parameterType(0) && != void
+        // newVar = fromType.returnType() == toType.lastParameterType() && != void
         W::LocalGet(FROM_TYPE),
         W::Call(rtype),
         W::LocalTee(NEW_VAR),
         W::LocalGet(TO_TYPE),
-        W::I32Const(0),
+        W::LocalGet(PCOUNT),
+        W::I32Const(1),
+        W::I32Sub,
         W::Call(ptype),
         W::RefEq,
         W::I32Eqz,
@@ -329,14 +279,16 @@ fn emit_filter_value<R: Read + Seek>(
     ]);
     reject(Builtin::IllegalArgumentException, linker, code);
 
-    // Check trailing parameter types match: i = 1..PCOUNT
+    // Check leading parameter types match
     code.extend([
-        W::I32Const(1),
+        W::I32Const(0),
         W::LocalSet(IDX),
         W::Block(BlockType::Empty),
         W::Loop(BlockType::Empty),
         W::LocalGet(IDX),
         W::LocalGet(PCOUNT),
+        W::I32Const(1),
+        W::I32Sub,
         W::I32GeU,
         W::BrIf(1),
         W::LocalGet(TO_TYPE),
@@ -359,7 +311,7 @@ fn emit_filter_value<R: Read + Seek>(
         W::End,
     ]);
 
-    // Read target coordinates and append extra filter parameter types (1..PCOUNT).
+    // Read target coordinates and append extra filter parameter types before the value.
     read_coords(0, TEMP, OLD_COORDS, K, IDX, classes, linker, code)?;
     code.extend([
         W::LocalGet(K),
@@ -379,12 +331,14 @@ fn emit_filter_value<R: Read + Seek>(
             array_type_index_dst: classes,
             array_type_index_src: classes,
         },
-        W::I32Const(1),
+        W::I32Const(0),
         W::LocalSet(IDX),
         W::Block(BlockType::Empty),
         W::Loop(BlockType::Empty),
         W::LocalGet(IDX),
         W::LocalGet(PCOUNT),
+        W::I32Const(1),
+        W::I32Sub,
         W::I32GeU,
         W::BrIf(1),
         W::LocalGet(NEW_COORDS),
@@ -392,8 +346,6 @@ fn emit_filter_value<R: Read + Seek>(
         W::LocalGet(K),
         W::LocalGet(IDX),
         W::I32Add,
-        W::I32Const(1),
-        W::I32Sub,
         W::LocalGet(TO_TYPE),
         W::LocalGet(IDX),
         W::Call(ptype),
@@ -407,59 +359,37 @@ fn emit_filter_value<R: Read + Seek>(
         W::End,
     ]);
 
-    compute_modes(class, 0, TEMP, IDX, MASK, linker, code)?;
-    // filterValue disables numeric/bitwise read-modify-write modes (Add, Bits).
-    let allowed = modes::group_mask(&[
-        modes::Group::Load,
-        modes::Group::Write,
-        modes::Group::Compare,
-        modes::Group::Exchange,
-        modes::Group::Set,
-    ]);
     code.extend([
-        W::LocalGet(MASK),
-        W::I32Const(allowed),
-        W::I32And,
-        W::LocalSet(MASK),
-    ]);
-
-    code.extend([W::I32Const(-3), W::I32Const(0)]);
-    push_exact(0, linker, code)?;
-    code.extend([
+        W::I32Const(-3),
+        W::I32Const(0),
+        W::I32Const(0),
         W::LocalGet(NEW_VAR),
         W::LocalGet(NEW_COORDS),
-        W::LocalGet(MASK),
         W::I32Const(FILTER_VALUE),
-    ]);
-    push_normalized_target(0, linker, code)?;
-    code.extend([
+        W::LocalGet(0),
         W::LocalGet(PCOUNT),
         W::I32Const(1),
         W::I32Sub,
         W::LocalGet(1),
-        W::Call(mh_fixed),
         W::LocalGet(2),
-        W::Call(mh_fixed),
-        W::StructNew(linker.builtin_instance(ADAPTED)),
     ]);
+    finish_adapter(linker, code)?;
 
     Ok(vec![
-        PAYLOAD,     // 3 TO_TYPE
-        PAYLOAD,     // 4 FROM_TYPE
-        PAYLOAD,     // 5 TARGET_VAR
-        PAYLOAD,     // 6 NEW_VAR
+        PAYLOAD,      // 3 TO_TYPE
+        PAYLOAD,      // 4 FROM_TYPE
+        PAYLOAD,      // 5 TARGET_VAR
+        PAYLOAD,      // 6 NEW_VAR
         ValType::I32, // 7 PCOUNT
         ValType::I32, // 8 IDX
-        PAYLOAD,     // 9 OLD_COORDS
-        PAYLOAD,     // 10 NEW_COORDS
+        PAYLOAD,      // 9 OLD_COORDS
+        PAYLOAD,      // 10 NEW_COORDS
         ValType::I32, // 11 K
-        ValType::I32, // 12 MASK
-        PAYLOAD,     // 13 TEMP
+        PAYLOAD,      // 12 TEMP
     ])
 }
 
 fn emit_filter_coordinates<R: Read + Seek>(
-    class: u32,
     linker: &mut Linker<R>,
     code: &mut Vec<W<'static>>,
 ) -> Result<Vec<ValType>> {
@@ -468,17 +398,14 @@ fn emit_filter_coordinates<R: Read + Seek>(
     const K: u32 = 4;
     const FLEN: u32 = 5;
     const IDX: u32 = 6;
-    const SNAP: u32 = 7;
-    const FILTER: u32 = 8;
-    const FT: u32 = 9;
-    const ANY: u32 = 10;
-    const MASK: u32 = 11;
-    const TEMP: u32 = 12;
+    const FILTER: u32 = 7;
+    const FT: u32 = 8;
+    const TEMP: u32 = 9;
 
     let classes = linker.classes.load("[Ljava/lang/Class;")?;
     let mh_array = linker.classes.load("[Ljava/lang/invoke/MethodHandle;")?;
     let mh_type = virtual_call(MH, "type", "()Ljava/lang/invoke/MethodType;", linker)?;
-    let mh_fixed = virtual_call(MH, "asFixedArity", "()Ljava/lang/invoke/MethodHandle;", linker)?;
+    let check = check_filter(linker)?;
     let pcount = virtual_call(MT, "parameterCount", "()I", linker)?;
     let ptype = virtual_call(MT, "parameterType", "(I)Ljava/lang/Class;", linker)?;
     let rtype = virtual_call(MT, "returnType", "()Ljava/lang/Class;", linker)?;
@@ -493,10 +420,10 @@ fn emit_filter_coordinates<R: Read + Seek>(
         cast(mh_array),
         W::ArrayLen,
         W::LocalSet(FLEN),
-        // Reject pos < 0, pos > K, or flen > K - pos
+        // Reject pos < 0, pos >= K, or flen > K - pos
         W::LocalGet(1),
         W::LocalGet(K),
-        W::I32GtU,
+        W::I32GeU,
         W::LocalGet(FLEN),
         W::LocalGet(K),
         W::LocalGet(1),
@@ -513,9 +440,6 @@ fn emit_filter_coordinates<R: Read + Seek>(
         W::LocalGet(0),
         W::Return,
         W::End,
-        W::LocalGet(FLEN),
-        W::ArrayNewDefault(mh_array),
-        W::LocalSet(SNAP),
         W::I32Const(0),
         W::LocalSet(IDX),
         W::Block(BlockType::Empty),
@@ -528,12 +452,11 @@ fn emit_filter_coordinates<R: Read + Seek>(
         cast(mh_array),
         W::LocalGet(IDX),
         W::ArrayGet(mh_array),
-        W::LocalTee(FILTER),
-        W::RefIsNull,
-        W::I32Eqz,
-        W::If(BlockType::Empty),
-        W::I32Const(1),
-        W::LocalSet(ANY),
+        W::LocalSet(FILTER),
+    ]);
+    nonnull(FILTER, linker, code);
+    code.extend([W::LocalGet(FILTER), W::Call(check), W::LocalSet(FILTER)]);
+    code.extend([
         W::LocalGet(FILTER),
         W::Call(mh_type),
         W::LocalTee(FT),
@@ -563,13 +486,6 @@ fn emit_filter_coordinates<R: Read + Seek>(
         W::I32Const(0),
         W::Call(ptype),
         W::ArraySet(classes),
-        W::LocalGet(SNAP),
-        cast(mh_array),
-        W::LocalGet(IDX),
-        W::LocalGet(FILTER),
-        W::Call(mh_fixed),
-        W::ArraySet(mh_array),
-        W::End,
         W::LocalGet(IDX),
         W::I32Const(1),
         W::I32Add,
@@ -577,43 +493,33 @@ fn emit_filter_coordinates<R: Read + Seek>(
         W::Br(0),
         W::End,
         W::End,
-        W::LocalGet(ANY),
-        W::I32Eqz,
-        W::If(BlockType::Empty),
-        W::LocalGet(0),
-        W::Return,
-        W::End,
     ]);
 
-    compute_modes(class, 0, TEMP, IDX, MASK, linker, code)?;
-    code.extend([W::I32Const(-3), W::I32Const(0)]);
-    push_exact(0, linker, code)?;
     code.extend([
+        W::I32Const(-3),
+        W::I32Const(0),
+        W::I32Const(0),
         W::LocalGet(0),
         W::Call(vh_var),
         W::LocalGet(OLD_COORDS),
-        W::LocalGet(MASK),
         W::I32Const(FILTER_COORDINATES),
-    ]);
-    push_normalized_target(0, linker, code)?;
-    code.extend([
+        W::LocalGet(0),
         W::LocalGet(1),
-        W::LocalGet(SNAP),
+        // OpenJDK 25 validates each filter but retains the original array
+        // for filterArguments. An indirect filter can propagate checked exceptions.
+        W::LocalGet(2),
         W::RefNull(NULL_REF),
-        W::StructNew(linker.builtin_instance(ADAPTED)),
     ]);
+    finish_adapter(linker, code)?;
 
     Ok(vec![
-        PAYLOAD,     // 3 OLD_COORDS
+        PAYLOAD,      // 3 OLD_COORDS
         ValType::I32, // 4 K
         ValType::I32, // 5 FLEN
         ValType::I32, // 6 IDX
-        PAYLOAD,     // 7 SNAP
-        PAYLOAD,     // 8 FILTER
-        PAYLOAD,     // 9 FT
-        ValType::I32, // 10 ANY
-        ValType::I32, // 11 MASK
-        PAYLOAD,     // 12 TEMP
+        PAYLOAD,      // 7 FILTER
+        PAYLOAD,      // 8 FT
+        PAYLOAD,      // 9 TEMP
     ])
 }
 
@@ -627,13 +533,10 @@ fn emit_insert_coordinates<R: Read + Seek>(
     const K: u32 = 4;
     const VLEN: u32 = 5;
     const IDX: u32 = 6;
-    const SNAP: u32 = 7;
-    const NEW_COORDS: u32 = 8;
-    const MASK: u32 = 9;
-    const TEMP: u32 = 10;
+    const NEW_COORDS: u32 = 7;
+    const TEMP: u32 = 8;
 
     let classes = linker.classes.load("[Ljava/lang/Class;")?;
-    let objects = linker.classes.load("[Ljava/lang/Object;")?;
     let storage = linker
         .classes
         .reference_array()
@@ -651,7 +554,7 @@ fn emit_insert_coordinates<R: Read + Seek>(
         W::LocalSet(VLEN),
         W::LocalGet(1),
         W::LocalGet(K),
-        W::I32GtU,
+        W::I32GeU,
         W::LocalGet(VLEN),
         W::LocalGet(K),
         W::LocalGet(1),
@@ -668,20 +571,6 @@ fn emit_insert_coordinates<R: Read + Seek>(
         W::LocalGet(0),
         W::Return,
         W::End,
-        // Snapshot values into Object[]
-        W::LocalGet(VLEN),
-        W::ArrayNewDefault(objects),
-        W::LocalTee(SNAP),
-        cast(objects),
-        W::I32Const(0),
-        W::LocalGet(2),
-        cast(storage),
-        W::I32Const(0),
-        W::LocalGet(VLEN),
-        W::ArrayCopy {
-            array_type_index_dst: objects,
-            array_type_index_src: storage,
-        },
         // Validate values eagerly using MethodHandles.insertArguments on empty((OLD_COORDS)void)
         W::Call(VOID.mirror(linker)),
         W::LocalGet(OLD_COORDS),
@@ -700,7 +589,7 @@ fn emit_insert_coordinates<R: Read + Seek>(
             linker,
         )?),
         W::LocalGet(1),
-        W::LocalGet(SNAP),
+        W::LocalGet(2),
         W::Call(static_call(
             class,
             HANDLES,
@@ -744,38 +633,32 @@ fn emit_insert_coordinates<R: Read + Seek>(
         },
     ]);
 
-    compute_modes(class, 0, TEMP, IDX, MASK, linker, code)?;
-    code.extend([W::I32Const(-3), W::I32Const(0)]);
-    push_exact(0, linker, code)?;
     code.extend([
+        W::I32Const(-3),
+        W::I32Const(0),
+        W::I32Const(0),
         W::LocalGet(0),
         W::Call(vh_var),
         W::LocalGet(NEW_COORDS),
-        W::LocalGet(MASK),
         W::I32Const(INSERT_COORDINATES),
-    ]);
-    push_normalized_target(0, linker, code)?;
-    code.extend([
+        W::LocalGet(0),
         W::LocalGet(1),
-        W::LocalGet(SNAP),
+        W::LocalGet(2),
         W::RefNull(NULL_REF),
-        W::StructNew(linker.builtin_instance(ADAPTED)),
     ]);
+    finish_adapter(linker, code)?;
 
     Ok(vec![
-        PAYLOAD,     // 3 OLD_COORDS
+        PAYLOAD,      // 3 OLD_COORDS
         ValType::I32, // 4 K
         ValType::I32, // 5 VLEN
         ValType::I32, // 6 IDX
-        PAYLOAD,     // 7 SNAP
-        PAYLOAD,     // 8 NEW_COORDS
-        ValType::I32, // 9 MASK
-        PAYLOAD,     // 10 TEMP
+        PAYLOAD,      // 7 NEW_COORDS
+        PAYLOAD,      // 8 TEMP
     ])
 }
 
 fn emit_permute_coordinates<R: Read + Seek>(
-    class: u32,
     linker: &mut Linker<R>,
     code: &mut Vec<W<'static>>,
 ) -> Result<Vec<ValType>> {
@@ -787,8 +670,7 @@ fn emit_permute_coordinates<R: Read + Seek>(
     const NEW_COORDS: u32 = 7;
     const SNAP: u32 = 8;
     const SLOT: u32 = 9;
-    const MASK: u32 = 10;
-    const TEMP: u32 = 11;
+    const TEMP: u32 = 10;
 
     let classes = linker.classes.load("[Ljava/lang/Class;")?;
     let ints = linker.classes.load("[I")?;
@@ -832,11 +714,7 @@ fn emit_permute_coordinates<R: Read + Seek>(
         W::LocalSet(TEMP),
     ]);
     nonnull(TEMP, linker, code);
-    code.extend([
-        W::LocalGet(TEMP),
-        W::Call(VOID.mirror(linker)),
-        W::RefEq,
-    ]);
+    code.extend([W::LocalGet(TEMP), W::Call(VOID.mirror(linker)), W::RefEq]);
     reject(Builtin::IllegalArgumentException, linker, code);
     code.extend([
         W::LocalGet(NEW_COORDS),
@@ -903,39 +781,34 @@ fn emit_permute_coordinates<R: Read + Seek>(
         W::End,
     ]);
 
-    compute_modes(class, 0, TEMP, IDX, MASK, linker, code)?;
-    code.extend([W::I32Const(-3), W::I32Const(0)]);
-    push_exact(0, linker, code)?;
     code.extend([
+        W::I32Const(-3),
+        W::I32Const(0),
+        W::I32Const(0),
         W::LocalGet(0),
         W::Call(vh_var),
         W::LocalGet(NEW_COORDS),
-        W::LocalGet(MASK),
         W::I32Const(PERMUTE_COORDINATES),
-    ]);
-    push_normalized_target(0, linker, code)?;
-    code.extend([
+        W::LocalGet(0),
         W::I32Const(0),
         W::LocalGet(SNAP),
         W::RefNull(NULL_REF),
-        W::StructNew(linker.builtin_instance(ADAPTED)),
     ]);
+    finish_adapter(linker, code)?;
 
     Ok(vec![
-        PAYLOAD,     // 3 OLD_COORDS
+        PAYLOAD,      // 3 OLD_COORDS
         ValType::I32, // 4 K
         ValType::I32, // 5 NLEN
         ValType::I32, // 6 IDX
-        PAYLOAD,     // 7 NEW_COORDS
-        PAYLOAD,     // 8 SNAP
+        PAYLOAD,      // 7 NEW_COORDS
+        PAYLOAD,      // 8 SNAP
         ValType::I32, // 9 SLOT
-        ValType::I32, // 10 MASK
-        PAYLOAD,     // 11 TEMP
+        PAYLOAD,      // 10 TEMP
     ])
 }
 
 fn emit_collect_coordinates<R: Read + Seek>(
-    class: u32,
     linker: &mut Linker<R>,
     code: &mut Vec<W<'static>>,
 ) -> Result<Vec<ValType>> {
@@ -948,18 +821,18 @@ fn emit_collect_coordinates<R: Read + Seek>(
     const CONSUMED: u32 = 8; // 0 if void return, 1 otherwise
     const NEW_COORDS: u32 = 9;
     const IDX: u32 = 10;
-    const MASK: u32 = 11;
-    const TEMP: u32 = 12;
+    const TEMP: u32 = 11;
 
     let classes = linker.classes.load("[Ljava/lang/Class;")?;
     let mh_type = virtual_call(MH, "type", "()Ljava/lang/invoke/MethodType;", linker)?;
-    let mh_fixed = virtual_call(MH, "asFixedArity", "()Ljava/lang/invoke/MethodHandle;", linker)?;
+    let check = check_filter(linker)?;
     let rtype = virtual_call(MT, "returnType", "()Ljava/lang/Class;", linker)?;
     let parray = virtual_call(MT, "parameterArray", "()[Ljava/lang/Class;", linker)?;
     let vh_var = virtual_call(HANDLE, "varType", "()Ljava/lang/Class;", linker)?;
 
     nonnull(0, linker, code);
     nonnull(2, linker, code);
+    code.extend([W::LocalGet(2), W::Call(check), W::LocalSet(2)]);
     read_coords(0, TEMP, OLD_COORDS, K, IDX, classes, linker, code)?;
 
     code.extend([
@@ -991,10 +864,10 @@ fn emit_collect_coordinates<R: Read + Seek>(
     reject(Builtin::IllegalArgumentException, linker, code);
     code.extend([
         W::Else,
-        // Void: pos must be in 0..=K
+        // Void: pos must be in 0..K
         W::LocalGet(1),
         W::LocalGet(K),
-        W::I32GtU,
+        W::I32GeU,
     ]);
     reject(Builtin::IllegalArgumentException, linker, code);
     code.extend([
@@ -1055,41 +928,35 @@ fn emit_collect_coordinates<R: Read + Seek>(
         },
     ]);
 
-    compute_modes(class, 0, TEMP, IDX, MASK, linker, code)?;
-    code.extend([W::I32Const(-3), W::I32Const(0)]);
-    push_exact(0, linker, code)?;
     code.extend([
+        W::I32Const(-3),
+        W::I32Const(0),
+        W::I32Const(0),
         W::LocalGet(0),
         W::Call(vh_var),
         W::LocalGet(NEW_COORDS),
-        W::LocalGet(MASK),
         W::I32Const(COLLECT_COORDINATES),
-    ]);
-    push_normalized_target(0, linker, code)?;
-    code.extend([
+        W::LocalGet(0),
         W::LocalGet(1),
         W::LocalGet(2),
-        W::Call(mh_fixed),
         W::RefNull(NULL_REF),
-        W::StructNew(linker.builtin_instance(ADAPTED)),
     ]);
+    finish_adapter(linker, code)?;
 
     Ok(vec![
-        PAYLOAD,     // 3 OLD_COORDS
+        PAYLOAD,      // 3 OLD_COORDS
         ValType::I32, // 4 K
-        PAYLOAD,     // 5 FT
-        PAYLOAD,     // 6 FPARAMS
+        PAYLOAD,      // 5 FT
+        PAYLOAD,      // 6 FPARAMS
         ValType::I32, // 7 FLEN
         ValType::I32, // 8 CONSUMED
-        PAYLOAD,     // 9 NEW_COORDS
+        PAYLOAD,      // 9 NEW_COORDS
         ValType::I32, // 10 IDX
-        ValType::I32, // 11 MASK
-        PAYLOAD,     // 12 TEMP
+        PAYLOAD,      // 11 TEMP
     ])
 }
 
 fn emit_drop_coordinates<R: Read + Seek>(
-    class: u32,
     linker: &mut Linker<R>,
     code: &mut Vec<W<'static>>,
 ) -> Result<Vec<ValType>> {
@@ -1100,8 +967,7 @@ fn emit_drop_coordinates<R: Read + Seek>(
     const IDX: u32 = 6;
     const SNAP: u32 = 7;
     const NEW_COORDS: u32 = 8;
-    const MASK: u32 = 9;
-    const TEMP: u32 = 10;
+    const TEMP: u32 = 9;
 
     let classes = linker.classes.load("[Ljava/lang/Class;")?;
     let vh_var = virtual_call(HANDLE, "varType", "()Ljava/lang/Class;", linker)?;
@@ -1110,11 +976,7 @@ fn emit_drop_coordinates<R: Read + Seek>(
     nonnull(2, linker, code);
     read_coords(0, TEMP, OLD_COORDS, K, IDX, classes, linker, code)?;
 
-    code.extend([
-        W::LocalGet(1),
-        W::LocalGet(K),
-        W::I32GtU,
-    ]);
+    code.extend([W::LocalGet(1), W::LocalGet(K), W::I32GtU]);
     reject(Builtin::IllegalArgumentException, linker, code);
 
     code.extend([
@@ -1139,11 +1001,7 @@ fn emit_drop_coordinates<R: Read + Seek>(
         W::LocalSet(TEMP),
     ]);
     nonnull(TEMP, linker, code);
-    code.extend([
-        W::LocalGet(TEMP),
-        W::Call(VOID.mirror(linker)),
-        W::RefEq,
-    ]);
+    code.extend([W::LocalGet(TEMP), W::Call(VOID.mirror(linker)), W::RefEq]);
     reject(Builtin::IllegalArgumentException, linker, code);
     code.extend([
         W::LocalGet(SNAP),
@@ -1208,38 +1066,33 @@ fn emit_drop_coordinates<R: Read + Seek>(
         },
     ]);
 
-    compute_modes(class, 0, TEMP, IDX, MASK, linker, code)?;
-    code.extend([W::I32Const(-3), W::I32Const(0)]);
-    push_exact(0, linker, code)?;
     code.extend([
+        W::I32Const(-3),
+        W::I32Const(0),
+        W::I32Const(0),
         W::LocalGet(0),
         W::Call(vh_var),
         W::LocalGet(NEW_COORDS),
-        W::LocalGet(MASK),
         W::I32Const(DROP_COORDINATES),
-    ]);
-    push_normalized_target(0, linker, code)?;
-    code.extend([
+        W::LocalGet(0),
         W::LocalGet(1),
         W::LocalGet(SNAP),
         W::RefNull(NULL_REF),
-        W::StructNew(linker.builtin_instance(ADAPTED)),
     ]);
+    finish_adapter(linker, code)?;
 
     Ok(vec![
-        PAYLOAD,     // 3 OLD_COORDS
+        PAYLOAD,      // 3 OLD_COORDS
         ValType::I32, // 4 K
         ValType::I32, // 5 DLEN
         ValType::I32, // 6 IDX
-        PAYLOAD,     // 7 SNAP
-        PAYLOAD,     // 8 NEW_COORDS
-        ValType::I32, // 9 MASK
-        PAYLOAD,     // 10 TEMP
+        PAYLOAD,      // 7 SNAP
+        PAYLOAD,      // 8 NEW_COORDS
+        PAYLOAD,      // 9 TEMP
     ])
 }
 
-/// Emit `AdaptedVarHandle.toMethodHandle(AccessMode)` inside `method_handle::variable::create`.
-/// Returns locals to append to `variable::create` (starting at local 2).
+/// Handle adapted receivers before falling through to direct VarHandle access.
 pub(in crate::wasm::bytecode::language) fn to_method_handle<R: Read + Seek>(
     linker: &mut Linker<R>,
     code: &mut Vec<W<'static>>,
@@ -1260,7 +1113,6 @@ pub(in crate::wasm::bytecode::language) fn to_method_handle<R: Read + Seek>(
     let mh_cls = linker.builtin_instance(MH);
     let ints = linker.classes.load("[I")?;
     let classes = linker.classes.load("[Ljava/lang/Class;")?;
-    let mh_array = linker.classes.load("[Ljava/lang/invoke/MethodHandle;")?;
 
     let to_mh = virtual_call(
         HANDLE,
@@ -1299,13 +1151,6 @@ pub(in crate::wasm::bytecode::language) fn to_method_handle<R: Read + Seek>(
         HANDLES,
         "filterArguments",
         "(Ljava/lang/invoke/MethodHandle;I[Ljava/lang/invoke/MethodHandle;)Ljava/lang/invoke/MethodHandle;",
-        linker,
-    )?;
-    let filter_ret = static_call(
-        adapted,
-        HANDLES,
-        "filterReturnValue",
-        "(Ljava/lang/invoke/MethodHandle;Ljava/lang/invoke/MethodHandle;)Ljava/lang/invoke/MethodHandle;",
         linker,
     )?;
     let collect_args = static_call(
@@ -1349,13 +1194,26 @@ pub(in crate::wasm::bytecode::language) fn to_method_handle<R: Read + Seek>(
         W::End,
     ]);
 
+    // Bind the supplied values on first use of each mode, as IndirectVarHandle
+    // does. Repeated accesses reuse the fully composed method handle.
+    let objects = linker.classes.load("[Ljava/lang/Object;")?;
+    field(adapted, CACHE, 0, code);
+    code.push(cast(objects));
+    field(mode_cls, 1, 1, code);
+    code.extend([
+        W::ArrayGet(objects),
+        W::LocalTee(BASE_MH),
+        W::RefIsNull,
+        W::I32Eqz,
+        W::If(BlockType::Empty),
+        W::LocalGet(BASE_MH),
+        W::Return,
+        W::End,
+        W::Block(BlockType::Result(PAYLOAD)),
+    ]);
     // Recursively obtain target's MethodHandle for this access mode.
     field(adapted, TARGET, 0, code);
-    code.extend([
-        W::LocalGet(1),
-        W::Call(to_mh),
-        W::LocalSet(BASE_MH),
-    ]);
+    code.extend([W::LocalGet(1), W::Call(to_mh), W::LocalSet(BASE_MH)]);
     field(adapted, ADAPTER_KIND, 0, code);
     code.push(W::LocalSet(KIND_ID));
 
@@ -1369,7 +1227,7 @@ pub(in crate::wasm::bytecode::language) fn to_method_handle<R: Read + Seek>(
     ]);
     field(adapted, POS, 0, code);
     field(adapted, ARG1, 0, code);
-    code.extend([W::Call(drop_args), W::Return, W::End]);
+    code.extend([W::Call(drop_args), W::Br(1), W::End]);
 
     // INSERT_COORDINATES
     code.extend([
@@ -1381,7 +1239,7 @@ pub(in crate::wasm::bytecode::language) fn to_method_handle<R: Read + Seek>(
     ]);
     field(adapted, POS, 0, code);
     field(adapted, ARG1, 0, code);
-    code.extend([W::Call(insert_args), W::Return, W::End]);
+    code.extend([W::Call(insert_args), W::Br(1), W::End]);
 
     // FILTER_COORDINATES
     code.extend([
@@ -1393,7 +1251,7 @@ pub(in crate::wasm::bytecode::language) fn to_method_handle<R: Read + Seek>(
     ]);
     field(adapted, POS, 0, code);
     field(adapted, ARG1, 0, code);
-    code.extend([W::Call(filter_args), W::Return, W::End]);
+    code.extend([W::Call(filter_args), W::Br(1), W::End]);
 
     // COLLECT_COORDINATES
     code.extend([
@@ -1405,7 +1263,7 @@ pub(in crate::wasm::bytecode::language) fn to_method_handle<R: Read + Seek>(
     ]);
     field(adapted, POS, 0, code);
     field(adapted, ARG1, 0, code);
-    code.extend([W::Call(collect_args), W::Return, W::End]);
+    code.extend([W::Call(collect_args), W::Br(1), W::End]);
 
     // PERMUTE_COORDINATES
     code.extend([
@@ -1474,7 +1332,7 @@ pub(in crate::wasm::bytecode::language) fn to_method_handle<R: Read + Seek>(
         W::Call(mode_type),
         W::LocalGet(REORDER),
         W::Call(permute_args),
-        W::Return,
+        W::Br(1),
         W::End,
     ]);
 
@@ -1487,257 +1345,116 @@ pub(in crate::wasm::bytecode::language) fn to_method_handle<R: Read + Seek>(
     field(mode_cls, 1, 1, code);
     code.extend([W::I32Shl, W::LocalSet(BIT)]);
 
-    let load_mask = modes::group_mask(&[modes::Group::Load]);
-    let write_mask = modes::group_mask(&[modes::Group::Write]);
-    let compare_mask = modes::group_mask(&[modes::Group::Compare]);
-    let set_mask = modes::group_mask(&[modes::Group::Set]);
-
-    // Fast path: extra == 0 (1-parameter filters)
-    code.extend([W::LocalGet(EXTRA), W::I32Eqz, W::If(BlockType::Empty)]);
-    // Load: filterReturnValue(baseMh, fromTarget)
+    use modes::Group::*;
+    // Collect each input filter from right to left so the indices of earlier
+    // arguments stay fixed. Filters receive their extra coordinates first.
+    let outputs = modes::mask(&[Load, Set, Add, Bits, Exchange]);
+    let double = modes::mask(&[Compare, Exchange]);
+    let inputs = modes::mask(&[Write, Set, Add, Bits, Compare, Exchange]);
+    for (mask, offset) in [(double, 1), (inputs, 0)] {
+        code.extend([
+            W::LocalGet(BIT),
+            W::I32Const(mask),
+            W::I32And,
+            W::If(BlockType::Empty),
+            W::LocalGet(BASE_MH),
+            W::LocalGet(K),
+            W::I32Const(offset),
+            W::I32Add,
+        ]);
+        field(adapted, ARG1, 0, code);
+        code.extend([W::Call(collect_args), W::LocalSet(BASE_MH), W::End]);
+    }
     code.extend([
         W::LocalGet(BIT),
-        W::I32Const(load_mask),
-        W::I32And,
-        W::If(BlockType::Empty),
-        W::LocalGet(BASE_MH),
-    ]);
-    field(adapted, ARG2, 0, code);
-    code.extend([W::Call(filter_ret), W::Return, W::End]);
-    // Write: filterArguments(baseMh, K, [toTarget])
-    code.extend([
-        W::LocalGet(BIT),
-        W::I32Const(write_mask),
-        W::I32And,
-        W::If(BlockType::Empty),
-        W::LocalGet(BASE_MH),
-        W::LocalGet(K),
-    ]);
-    field(adapted, ARG1, 0, code);
-    code.extend([
-        W::ArrayNewFixed {
-            array_type_index: mh_array,
-            array_size: 1,
-        },
-        W::Call(filter_args),
-        W::Return,
-        W::End,
-    ]);
-    // Compare: filterArguments(baseMh, K, [toTarget, toTarget])
-    code.extend([
-        W::LocalGet(BIT),
-        W::I32Const(compare_mask),
-        W::I32And,
-        W::If(BlockType::Empty),
-        W::LocalGet(BASE_MH),
-        W::LocalGet(K),
-    ]);
-    field(adapted, ARG1, 0, code);
-    field(adapted, ARG1, 0, code);
-    code.extend([
-        W::ArrayNewFixed {
-            array_type_index: mh_array,
-            array_size: 2,
-        },
-        W::Call(filter_args),
-        W::Return,
-        W::End,
-    ]);
-    // Set: filterReturnValue(filterArguments(baseMh, K, [toTarget]), fromTarget)
-    code.extend([
-        W::LocalGet(BIT),
-        W::I32Const(set_mask),
-        W::I32And,
-        W::If(BlockType::Empty),
-        W::LocalGet(BASE_MH),
-        W::LocalGet(K),
-    ]);
-    field(adapted, ARG1, 0, code);
-    code.extend([
-        W::ArrayNewFixed {
-            array_type_index: mh_array,
-            array_size: 1,
-        },
-        W::Call(filter_args),
-    ]);
-    field(adapted, ARG2, 0, code);
-    code.extend([W::Call(filter_ret), W::Return, W::End]);
-    // Exchange: filterReturnValue(filterArguments(baseMh, K, [toTarget, toTarget]), fromTarget)
-    code.extend([W::LocalGet(BASE_MH), W::LocalGet(K)]);
-    field(adapted, ARG1, 0, code);
-    field(adapted, ARG1, 0, code);
-    code.extend([
-        W::ArrayNewFixed {
-            array_type_index: mh_array,
-            array_size: 2,
-        },
-        W::Call(filter_args),
-    ]);
-    field(adapted, ARG2, 0, code);
-    code.extend([W::Call(filter_ret), W::Return, W::End]);
-
-    // General path: extra > 0 (additional trailing coordinates shared by filters)
-    // Load: collectArguments(fromTarget, 0, baseMh) -> (C..., T...) -> S
-    code.extend([
-        W::LocalGet(BIT),
-        W::I32Const(load_mask),
+        W::I32Const(outputs),
         W::I32And,
         W::If(BlockType::Empty),
     ]);
     field(adapted, ARG2, 0, code);
     code.extend([
-        W::I32Const(0),
-        W::LocalGet(BASE_MH),
-        W::Call(collect_args),
-        W::Return,
-        W::End,
-    ]);
-
-    // Helper for filling reorder ranges in extra > 0 cases:
-    // For Write/Set/Compare/Exchange, target has (C[0..K], V1, [V2]) -> (void | Z | V).
-    // If returns value (Set/Exchange), wrap with collectArguments(fromTarget, 0, baseMh) first,
-    // appending T... at the end of the parameter list.
-    // Then collect toTarget at K+1 (if 2 value args) and K (always).
-    // Resulting params:
-    //   Write:    C[0..K], S1, T[0..E]
-    //   Set:      C[0..K], S1, T[0..E], T[0..E]
-    //   Compare:  C[0..K], S1, T[0..E], S2, T[0..E]
-    //   Exchange: C[0..K], S1, T[0..E], S2, T[0..E], T[0..E]
-    // Desired public params: C[0..K], T[0..E], S1, [S2]
-    //   index of C[i] = i
-    //   index of T[j] = K + j
-    //   index of S1   = K + E
-    //   index of S2   = K + E + 1
-    let returns_val_mask = modes::group_mask(&[modes::Group::Set, modes::Group::Exchange]);
-    let two_vals_mask = modes::group_mask(&[modes::Group::Compare, modes::Group::Exchange]);
-
-    // If Set/Exchange: BASE_MH = collectArguments(fromTarget, 0, BASE_MH)
-    code.extend([
-        W::LocalGet(BIT),
-        W::I32Const(returns_val_mask),
-        W::I32And,
-        W::If(BlockType::Empty),
-    ]);
-    field(adapted, ARG2, 0, code);
-    code.extend([
-        W::I32Const(0),
+        W::LocalGet(EXTRA),
         W::LocalGet(BASE_MH),
         W::Call(collect_args),
         W::LocalSet(BASE_MH),
         W::End,
-    ]);
-    // If Compare/Exchange: BASE_MH = collectArguments(BASE_MH, K + 1, toTarget)
-    code.extend([
-        W::LocalGet(BIT),
-        W::I32Const(two_vals_mask),
-        W::I32And,
+        W::LocalGet(EXTRA),
+        W::I32Eqz,
         W::If(BlockType::Empty),
         W::LocalGet(BASE_MH),
-        W::LocalGet(K),
-        W::I32Const(1),
-        W::I32Add,
-    ]);
-    field(adapted, ARG1, 0, code);
-    code.extend([
-        W::Call(collect_args),
-        W::LocalSet(BASE_MH),
+        W::Br(1),
         W::End,
-        // Always: BASE_MH = collectArguments(BASE_MH, K, toTarget)
         W::LocalGet(BASE_MH),
-        W::LocalGet(K),
-    ]);
-    field(adapted, ARG1, 0, code);
-    code.extend([
-        W::Call(collect_args),
-        W::LocalTee(BASE_MH),
         W::Call(mh_type),
         W::Call(pcount),
         W::ArrayNewDefault(ints),
         W::LocalSet(REORDER),
-        // Fill C[0..K] -> 0..K
         W::I32Const(0),
-        W::LocalSet(IDX),
-        W::Block(BlockType::Empty),
-        W::Loop(BlockType::Empty),
-        W::LocalGet(IDX),
-        W::LocalGet(K),
-        W::I32GeU,
-        W::BrIf(1),
-        W::LocalGet(REORDER),
-        cast(ints),
-        W::LocalGet(IDX),
-        W::LocalGet(IDX),
-        W::ArraySet(ints),
-        W::LocalGet(IDX),
-        W::I32Const(1),
-        W::I32Add,
-        W::LocalSet(IDX),
-        W::Br(0),
-        W::End,
-        W::End,
-        // Cursor NLEN = K: emit S1 (= K + EXTRA), then T[0..EXTRA] (= K + j)
-        W::LocalGet(REORDER),
-        cast(ints),
-        W::LocalGet(K),
-        W::LocalGet(K),
-        W::LocalGet(EXTRA),
-        W::I32Add,
-        W::ArraySet(ints),
-        W::LocalGet(K),
-        W::I32Const(1),
-        W::I32Add,
         W::LocalSet(NLEN),
     ]);
-    // Emit T[0..EXTRA] at NLEN
-    emit_fill_extra(ints, REORDER, NLEN, K, EXTRA, IDX, code);
-    // If Compare/Exchange: emit S2 (= K + EXTRA + 1), then T[0..EXTRA]
+    // The collected handle consumes [extras?, coordinates, (extras, value)*].
+    // Reuse the single public extras slice for all of these occurrences.
     code.extend([
         W::LocalGet(BIT),
-        W::I32Const(two_vals_mask),
-        W::I32And,
-        W::If(BlockType::Empty),
-        W::LocalGet(REORDER),
-        cast(ints),
-        W::LocalGet(NLEN),
-        W::LocalGet(K),
-        W::LocalGet(EXTRA),
-        W::I32Add,
-        W::I32Const(1),
-        W::I32Add,
-        W::ArraySet(ints),
-        W::LocalGet(NLEN),
-        W::I32Const(1),
-        W::I32Add,
-        W::LocalSet(NLEN),
-    ]);
-    emit_fill_extra(ints, REORDER, NLEN, K, EXTRA, IDX, code);
-    code.push(W::End);
-    // If Set/Exchange: emit trailing T[0..EXTRA] for fromTarget
-    code.extend([
-        W::LocalGet(BIT),
-        W::I32Const(returns_val_mask),
+        W::I32Const(outputs),
         W::I32And,
         W::If(BlockType::Empty),
     ]);
     emit_fill_extra(ints, REORDER, NLEN, K, EXTRA, IDX, code);
+    code.extend([W::End, W::I32Const(0), W::LocalSet(VAL_COUNT)]);
+    emit_fill_extra(ints, REORDER, NLEN, VAL_COUNT, K, IDX, code);
+    for (mask, offset) in [(inputs, 0), (double, 1)] {
+        code.extend([
+            W::LocalGet(BIT),
+            W::I32Const(mask),
+            W::I32And,
+            W::If(BlockType::Empty),
+        ]);
+        emit_fill_extra(ints, REORDER, NLEN, K, EXTRA, IDX, code);
+        code.extend([
+            W::LocalGet(REORDER),
+            cast(ints),
+            W::LocalGet(NLEN),
+            W::LocalGet(K),
+            W::LocalGet(EXTRA),
+            W::I32Add,
+            W::I32Const(offset),
+            W::I32Add,
+            W::ArraySet(ints),
+            W::LocalGet(NLEN),
+            W::I32Const(1),
+            W::I32Add,
+            W::LocalSet(NLEN),
+            W::End,
+        ]);
+    }
     code.extend([
-        W::End,
         W::LocalGet(BASE_MH),
         W::LocalGet(0),
         W::LocalGet(1),
         W::Call(mode_type),
         W::LocalGet(REORDER),
         W::Call(permute_args),
+        W::End,
+        W::LocalSet(BASE_MH),
+    ]);
+    field(adapted, CACHE, 0, code);
+    code.push(cast(objects));
+    field(mode_cls, 1, 1, code);
+    code.extend([
+        W::LocalGet(BASE_MH),
+        W::ArraySet(objects),
+        W::LocalGet(BASE_MH),
         W::Return,
         W::End,
     ]);
 
     Ok(vec![
-        PAYLOAD,     // 2 BASE_MH
+        PAYLOAD,      // 2 BASE_MH
         ValType::I32, // 3 KIND_ID
         ValType::I32, // 4 K
         ValType::I32, // 5 EXTRA
-        PAYLOAD,     // 6 REORDER
+        PAYLOAD,      // 6 REORDER
         ValType::I32, // 7 IDX
         ValType::I32, // 8 VAL_COUNT
         ValType::I32, // 9 NLEN
@@ -1782,55 +1499,4 @@ fn emit_fill_extra(
         W::End,
         W::End,
     ]);
-}
-
-/// Dispatch signature-polymorphic VarHandle access on an `AdaptedVarHandle`
-/// through `toMethodHandle(AccessMode).invokeExact/invoke`.
-pub(super) fn call_site<R: Read + Seek>(
-    reference: &MethodRef,
-    n: usize,
-    linker: &mut Linker<R>,
-    code: &mut Vec<W<'static>>,
-) -> Result<()> {
-    let ty = linker.classes.load_builtin(ADAPTED);
-    let mode = linker.classes.load_builtin(MODE);
-    let id = modes::ACCESS
-        .iter()
-        .position(|m| m.0 == reference.name)
-        .unwrap();
-    code.extend([
-        W::LocalGet(0),
-        W::RefTestNonNull(HeapType::Concrete(ty)),
-        W::If(BlockType::Empty),
-        W::Call(linker.initialize(mode)),
-    ]);
-    field(ty, EXACT, 0, code);
-    code.push(W::If(BlockType::Empty));
-    for exact in [true, false] {
-        code.extend([
-            W::LocalGet(0),
-            W::GlobalGet(linker.object_constant(MODE, modes::NAMES[id]).index),
-            W::Call(virtual_call(
-                HANDLE,
-                "toMethodHandle",
-                "(Ljava/lang/invoke/VarHandle$AccessMode;)Ljava/lang/invoke/MethodHandle;",
-                linker,
-            )?),
-        ]);
-        for arg in 1..=n {
-            code.push(W::LocalGet(arg as u32));
-        }
-        code.extend([
-            W::Call(virtual_call(
-                MH,
-                if exact { "invokeExact" } else { "invoke" },
-                &reference.descriptor,
-                linker,
-            )?),
-            W::Return,
-            if exact { W::Else } else { W::End },
-        ]);
-    }
-    code.push(W::End);
-    Ok(())
 }

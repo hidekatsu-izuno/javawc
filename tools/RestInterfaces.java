@@ -22,7 +22,7 @@ public class RestInterfaces {
         var fields = new TreeSet<String>();
         var owners = new HashSet<String>();
         var api = new ArrayList<String>();
-        api.add("# Jakarta REST 4.0 interfaces from tools/RestInterfaces.java. Class, parents, signature, flags or indented method, descriptor, flags, exceptions, signature.");
+        api.add("# Jakarta REST 4.0 declarations from tools/RestInterfaces.java. Class, parents, signature, flags or indented method, descriptor, flags, exceptions, signature.");
         try (var jar = new JarFile(args[0])) {
             for (String path : jar.stream().map(JarEntry::getName).filter(n -> n.startsWith("jakarta/ws/rs/") && n.endsWith(".class")).sorted().toList()) {
                 ClassModel model;
@@ -32,7 +32,26 @@ public class RestInterfaces {
 
                 String owner = model.thisClass().asInternalName();
                 boolean contract = (model.flags().flagsMask() & 0x2201) == 0x201;
-                if (!contract && !Set.of("jakarta/ws/rs/core/Link", "jakarta/ws/rs/core/Response",
+                boolean exception = owner.endsWith("Exception")
+                        && (!owner.substring("jakarta/ws/rs/".length()).contains("/")
+                            || Set.of("jakarta/ws/rs/client/ResponseProcessingException",
+                                "jakarta/ws/rs/core/NoContentException", "jakarta/ws/rs/core/UriBuilderException").contains(owner));
+                if (!contract && !exception && !Set.of(
+                        "jakarta/ws/rs/core/UriBuilder", "jakarta/ws/rs/core/CacheControl",
+                        "jakarta/ws/rs/core/Cookie", "jakarta/ws/rs/core/Cookie$AbstractCookieBuilder",
+                        "jakarta/ws/rs/core/Cookie$Builder", "jakarta/ws/rs/core/NewCookie",
+                        "jakarta/ws/rs/core/NewCookie$Builder", "jakarta/ws/rs/core/NewCookie$AbstractNewCookieBuilder",
+                        "jakarta/ws/rs/core/NewCookie$SameSite",
+                        "jakarta/ws/rs/Priorities", "jakarta/ws/rs/core/EntityTag",
+                        "jakarta/ws/rs/core/GenericType", "jakarta/ws/rs/core/GenericEntity",
+                        "jakarta/ws/rs/client/ClientBuilder", "jakarta/ws/rs/client/Entity",
+                        "jakarta/ws/rs/sse/SseEventSource$Builder",
+                        "jakarta/ws/rs/core/MediaType", "jakarta/ws/rs/core/Variant",
+                        "jakarta/ws/rs/core/Variant$VariantListBuilder",
+                        "jakarta/ws/rs/core/AbstractMultivaluedMap", "jakarta/ws/rs/core/MultivaluedHashMap",
+                        "jakarta/ws/rs/core/Form", "jakarta/ws/rs/core/Response$ResponseBuilder",
+                        "jakarta/ws/rs/core/Response$Status", "jakarta/ws/rs/core/Response$Status$Family",
+                        "jakarta/ws/rs/core/Link", "jakarta/ws/rs/core/Response",
                         "jakarta/ws/rs/core/Application", "jakarta/ws/rs/ext/RuntimeDelegate").contains(owner)) continue;
                 owners.add(owner);
                 api.add(String.join("\t",owner,names(model.interfaces()),signature(model),Integer.toHexString(model.flags().flagsMask() & ~ClassFile.ACC_SUPER)));
@@ -57,6 +76,13 @@ public class RestInterfaces {
         }
         if (owners.isEmpty()) throw new IOException("No REST interfaces found");
         Files.write(constants,fields);
-        Files.write(dir.resolve("rest-interfaces.tsv"),api);
+        Path archive = dir.resolve("compiler-tables.zip");
+        if (Files.exists(archive)) {
+            try (FileSystem zip = FileSystems.newFileSystem(archive)) {
+                Files.write(zip.getPath("/rest-interfaces.tsv"), api);
+            }
+        } else {
+            Files.write(dir.resolve("rest-interfaces.tsv"),api);
+        }
     }
 }

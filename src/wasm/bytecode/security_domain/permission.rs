@@ -75,7 +75,7 @@ impl Method {
             actions: descriptor == STRINGS,
             management: class == Class::ManagementPermission,
         },
-        (Class::BasicPermission | Class::RuntimePermission | Class::ReflectPermission | Class::NetPermission | Class::SslPermission | Class::SerializablePermission, "<init>", STRING | STRINGS) => Self::InitBasic(descriptor == STRINGS),
+        (Class::BasicPermission | Class::SecurityPermission | Class::RuntimePermission | Class::ReflectPermission | Class::NetPermission | Class::SslPermission | Class::SerializablePermission, "<init>", STRING | STRINGS) => Self::InitBasic(descriptor == STRINGS),
         (Class::BasicPermission, "implies", IMPLIES) => Self::Implies,
         (Class::BasicPermission, "equals", EQUALS) => Self::Equals,
         (Class::BasicPermission, "hashCode", "()I") => Self::Hash,

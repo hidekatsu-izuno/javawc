@@ -16,7 +16,7 @@ pub(crate) struct ElementAttribute {
 }
 
 impl Element {
-    fn attribute_order(&self) -> Vec<usize> {
+    pub(crate) fn attribute_order(&self) -> Vec<usize> {
         // Match the reference's HashMap iteration for dynamic attributes.
         let capacity = (self.attrs.len() * 4)
             .div_ceil(3)

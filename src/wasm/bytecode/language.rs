@@ -17,6 +17,8 @@ pub(super) mod lookup;
 pub(super) mod management;
 mod math;
 pub(super) mod method_handle;
+pub(super) mod mh_proxies;
+pub(super) mod lambda_metafactory;
 pub(super) mod method_type;
 mod modifier;
 pub(super) mod module;
@@ -102,9 +104,15 @@ pub(super) enum Class {
     MethodHandlesLookup,
     LookupClassOption,
     MethodHandles,
+    LambdaMetafactory,
+    LambdaProxyHandler,
+    MethodHandleProxies,
+    MethodHandleProxyHandler,
     ConstantBootstraps,
     VarHandle,
+    AdaptedVarHandle,
     ArrayVarHandle,
+    VarHandleDesc,
     VarHandleAccessMode,
     ByteBufferVarHandle,
     ByteArrayVarHandle,
@@ -212,9 +220,15 @@ impl Class {
         Self::MethodHandlesLookup,
         Self::LookupClassOption,
         Self::MethodHandles,
+        Self::LambdaMetafactory,
+        Self::LambdaProxyHandler,
+        Self::MethodHandleProxies,
+        Self::MethodHandleProxyHandler,
         Self::ConstantBootstraps,
         Self::VarHandle,
+        Self::AdaptedVarHandle,
         Self::ArrayVarHandle,
+        Self::VarHandleDesc,
         Self::VarHandleAccessMode,
         Self::ByteBufferVarHandle,
         Self::ByteArrayVarHandle,
@@ -696,10 +710,16 @@ impl Class {
             Self::RuntimeVersion => "java/lang/Runtime$Version",
             Self::MethodHandlesLookup => "java/lang/invoke/MethodHandles$Lookup",
             Self::LookupClassOption => "java/lang/invoke/MethodHandles$Lookup$ClassOption",
+            Self::LambdaMetafactory => "java/lang/invoke/LambdaMetafactory",
+            Self::LambdaProxyHandler => crate::wasm::dynamic_class::LAMBDA_PROXY_HANDLER,
+            Self::MethodHandleProxies => "java/lang/invoke/MethodHandleProxies",
+            Self::MethodHandleProxyHandler => crate::wasm::dynamic_class::HANDLE_PROXY_HANDLER,
             Self::MethodHandles => "java/lang/invoke/MethodHandles",
             Self::ConstantBootstraps => bootstraps::NAME,
             Self::VarHandle => "java/lang/invoke/VarHandle",
+            Self::AdaptedVarHandle => "javawc/internal/AdaptedVarHandle",
             Self::ArrayVarHandle => "javawc/internal/ArrayVarHandle",
+            Self::VarHandleDesc => "java/lang/invoke/VarHandle$VarHandleDesc",
             Self::VarHandleAccessMode => "java/lang/invoke/VarHandle$AccessMode",
             Self::ByteBufferVarHandle => "javawc/internal/ByteBufferViewVarHandle",
             Self::ByteArrayVarHandle => "javawc/internal/ByteArrayViewVarHandle",
@@ -854,6 +874,8 @@ pub(super) enum Method {
     Lookup(lookup::Method),
     CallSite(call_site::Method),
     MethodHandle(method_handle::Method),
+    LambdaFactory(lambda_metafactory::Method),
+    HandleProxy(mh_proxies::Method),
     Bootstrap(bootstraps::Method),
     MethodType(method_type::Method),
     VarHandle(var_handle::Method),
@@ -2194,6 +2216,12 @@ impl Method {
                 ((name, descriptor) == (n, d)).then_some(Self::Bootstrap(op))
             });
         }
+        if let Some(method) = lambda_metafactory::Method::find(builtin, name, descriptor) {
+            return Some(Self::LambdaFactory(method));
+        }
+        if let Some(method) = mh_proxies::Method::find(builtin, name, descriptor) {
+            return Some(Self::HandleProxy(method));
+        }
         if let Some(method) = method_handle::Method::find(builtin, name, descriptor) {
             return Some(Self::MethodHandle(method));
         }
@@ -2365,6 +2393,8 @@ impl Method {
             .chain(template::Method::signatures(builtin))
             .chain(call_site::Method::signatures(builtin))
             .chain(method_handle::Method::signatures(builtin))
+            .chain(lambda_metafactory::Method::signatures(builtin))
+            .chain(mh_proxies::Method::signatures(builtin))
             .chain(
                 bootstraps::Method::METHODS
                     .iter()
@@ -2595,6 +2625,8 @@ impl Method {
                 Self::Walker(method) => method.flags(),
                 Self::CallSite(method) => method.flags(),
                 Self::MethodHandle(method) => method.flags(),
+                Self::LambdaFactory(method) => method.flags(),
+                Self::HandleProxy(method) => method.flags(),
                 Self::Bootstrap(bootstraps::Method::Invoke) => {
                     STATIC | crate::java::classfile::VARARGS
                 }
@@ -2979,6 +3011,8 @@ impl Method {
             Self::Walker(method) => locals = method.emit(class, linker, &mut code)?,
             Self::Scoped(method) => locals = method.emit(linker, &mut code)?,
             Self::CallSite(method) => locals = method.emit(linker, &mut code)?,
+            Self::LambdaFactory(method) => locals = method.emit(class, linker, &mut code)?,
+            Self::HandleProxy(method) => locals = method.emit(class, linker, &mut code)?,
             Self::MethodHandle(method) => locals = method.emit(class, linker, &mut code)?,
             Self::Bootstrap(method) => locals = method.emit(class, linker, &mut code)?,
             Self::VarHandle(method) => locals = method.emit(class, linker, &mut code)?,

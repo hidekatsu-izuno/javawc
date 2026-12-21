@@ -34,7 +34,7 @@ for java in "$@"; do
         guest_args=()
         if [[ $probe == XmlStylesheetModulesProbe || $probe == XmlStylesheetDocumentProbe ]]; then
             ref_args=("$work/data")
-            mounts=(--dir "$work/data::/xml")
+            mounts=(--allow-dir "$work/data::/xml")
             guest_args=(-- /xml)
         fi
         "$java" -jar "$work/$probe.jar" "${ref_args[@]}" >"$work/expected"

@@ -2,6 +2,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use lz4_flex::frame::{FrameDecoder, FrameEncoder, FrameInfo};
 use serde::{Deserialize, Serialize};
 
 pub const SECTION: &str = "javawc.module-access";
@@ -58,25 +59,53 @@ pub struct ServiceUses {
 
 impl Graph {
     pub fn encode(&self) -> anyhow::Result<Vec<u8>> {
-        let mut encoder = lz4::EncoderBuilder::new().level(4).build(Vec::new())?;
+        let info = FrameInfo::new()
+            .block_checksums(true)
+            .content_checksum(true);
+        let mut encoder = FrameEncoder::with_frame_info(info, Vec::new());
         {
             use std::io::{BufWriter, Write};
             let mut writer = BufWriter::new(&mut encoder);
             serde_json::to_writer(&mut writer, self)?;
             writer.flush()?;
         }
-        let (bytes, status) = encoder.finish();
-        status?;
-        Ok(bytes)
+        Ok(encoder.finish()?)
     }
 
     pub fn decode(bytes: &[u8]) -> anyhow::Result<Self> {
         // Decode incrementally without trusting a declared output size.
-        let mut decoder = lz4::Decoder::new(bytes)?;
+        let mut decoder = FrameDecoder::new(GraphInput(bytes));
         let graph = serde_json::from_reader(std::io::BufReader::new(&mut decoder))?;
-        decoder.finish().1?;
+        anyhow::ensure!(
+            decoder.into_inner().0.is_empty(),
+            "trailing module graph data"
+        );
         Ok(graph)
     }
+}
+
+// FrameDecoder treats EOF at a block boundary as success. Require the end
+// marker and checksum even when the JSON itself is already complete.
+struct GraphInput<'a>(&'a [u8]);
+
+impl std::io::Read for GraphInput<'_> {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        if self.0.is_empty() && !buf.is_empty() {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                "truncated module graph",
+            ));
+        }
+        self.0.read(buf)
+    }
+}
+
+#[test]
+fn graph_requires_complete_frame() -> anyhow::Result<()> {
+    let bytes = Graph::default().encode()?;
+    Graph::decode(&bytes)?;
+    assert!(Graph::decode(&bytes[..bytes.len() - 8]).is_err());
+    Ok(())
 }
 
 // Operations shared by the generated Module methods and the store's module graph.

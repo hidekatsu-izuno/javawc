@@ -65,6 +65,34 @@ impl Face {
         self.0.glyph_metrics().h_advance(GlyphId::new(glyph)) * size / self.0.units_per_em() as f32
     }
 
+    /// StandardGlyphVector uses the strike advance, independent of any
+    /// positioning adjustments made by the shaper.
+    pub(super) fn strike_metrics(
+        &self,
+        glyph: u32,
+        size: f32,
+        fractional: bool,
+    ) -> (f32, f32, f32, f32, f32, f32) {
+        if glyph >= self.0.num_glyphs() as u32 {
+            // Invisible continuation glyphs have neither ink nor advance.
+            return (0., 0., 0., 0., 0., 0.);
+        }
+        let advance = self.advance(glyph, size);
+        let advance = if fractional { advance } else { advance.round() };
+        let Some(ink) = self.0.glyph_metrics().extents(GlyphId::new(glyph)) else {
+            return (advance, -0., 0., 0., 0., 0.);
+        };
+        // Convert font coordinates to Java's downward y axis. Quantize
+        // each edge independently to the 26.6 outline grid.
+        let scale = size * 64. / self.0.units_per_em() as f32;
+        let edge = |v: f32| (v * scale).round() / 64.;
+        let x = edge(ink.x_bearing);
+        let y = edge(-ink.y_bearing);
+        let right = edge(ink.x_bearing + ink.width);
+        let bottom = edge(ink.height - ink.y_bearing);
+        (advance, -0., x, y, right - x, bottom - y)
+    }
+
     /// The caller supplies the direction for Font.layoutGlyphVector.
     pub(super) fn shape(
         &self,
@@ -111,6 +139,24 @@ impl Face {
             previous = Some(i);
         }
         result
+    }
+
+    // OpenType style positions increase upwards. AWT measures downwards
+    // from the baseline and uses em-relative defaults for invalid entries.
+    pub(super) fn decorations(&self, size: f32) -> [f32; 4] {
+        let metrics = self.0.style_metrics().scaled_f32(1.0);
+        let mut values = [-0.4, 0.05, 0.1, 0.05];
+        for (offset, decoration) in [(0, metrics.strike_through()), (2, metrics.underline())] {
+            if let Some(line) = decoration {
+                if line.position.abs() <= 2.0 {
+                    values[offset] = -line.position;
+                }
+                if line.thickness >= 0.0 {
+                    values[offset + 1] = line.thickness;
+                }
+            }
+        }
+        values.map(|value| value * size)
     }
 
     pub(super) fn line_metrics(&self, size: f32) -> [f32; 3] {

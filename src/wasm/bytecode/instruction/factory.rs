@@ -272,13 +272,9 @@ pub(super) fn emit<R: Read + Seek>(
             )?));
         }
         LocalVariable | LocalVariableType if params.contains("Ljava/lang/String;") => {
-            let utf = l.builtin_instance(Builtin::ClassFileApi(class_file::Class::ParsedUtf8));
-            c.extend([
-                W::LocalGet(1),
-                W::StructNew(utf),
-                W::LocalSet(n),
-                W::LocalGet(2),
-            ]);
+            c.push(W::LocalGet(1));
+            c.extend(class_file::unbound_utf8(l));
+            c.extend([W::LocalSet(n), W::LocalGet(2)]);
             let (owner, method) = if k == LocalVariable {
                 ("java/lang/constant/ClassDesc", "descriptorString")
             } else {
@@ -291,9 +287,9 @@ pub(super) fn emit<R: Read + Seek>(
                     "()Ljava/lang/String;",
                     l,
                 )?),
-                W::StructNew(utf),
-                W::LocalSet(n + 1),
             ]);
+            c.extend(class_file::unbound_utf8(l));
+            c.push(W::LocalSet(n + 1));
             locals.extend([PAYLOAD, PAYLOAD]);
             args[1] = Some(W::LocalGet(n));
             args[2] = Some(W::LocalGet(n + 1));

@@ -136,6 +136,7 @@ fn provider_of<R: Read + Seek>(owner: Class, id: u32, l: &mut Linker<R>, c: &mut
         _ => unreachable!(),
     };
     if owner == Cipher {
+        set_field(id, crate::wasm::bytecode::crypto::cipher::PROVIDER_PENDING, [I32Const(0)], c);
         c.extend([
             LocalGet(0),
             RefTestNonNull(HeapType::Concrete(

@@ -100,7 +100,7 @@ impl Blocks {
             self.plain.as_ref()
         } else {
             let output = &mut self.scratch[..record.size];
-            let size = block::decompress_to_buffer(&record.data, Some(record.size as i32), output)?;
+            let size = block::decompress_into(&record.data, output)?;
             ensure!(size == record.size, "incorrect LZ4 output size");
             &*output
         };

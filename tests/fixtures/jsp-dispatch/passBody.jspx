@@ -1,0 +1,10 @@
+<jsp:root xmlns:jsp="http://java.sun.com/JSP/Page" version="2.3">
+  <jsp:directive.page contentType="text/plain;charset=UTF-8" session="false"/>
+  <jsp:forward>
+    <jsp:attribute name="page">/WEB-INF/arguments.jsp?x=start</jsp:attribute>
+    <jsp:body>
+      <jsp:param name="x"><jsp:attribute name="value" trim="false"><jsp:text>fixed</jsp:text></jsp:attribute></jsp:param>
+      <jsp:param name="empty"><jsp:attribute name="value"/></jsp:param>
+    </jsp:body>
+  </jsp:forward>
+</jsp:root>

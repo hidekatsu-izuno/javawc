@@ -16,8 +16,8 @@ const SERVER: &str = "()Ljava/nio/channels/ServerSocketChannel;";
 const SERVER_BIND: &str = "(Ljava/net/SocketAddress;)Ljava/nio/channels/ServerSocketChannel;";
 const SERVER_BACKLOG: &str = "(Ljava/net/SocketAddress;I)Ljava/nio/channels/ServerSocketChannel;";
 const ACCEPT: &str = "()Ljava/nio/channels/SocketChannel;";
-const FLAGS: u32 = 4;
-const LOCAL_ADDRESS: u32 = 5;
+const FLAGS: u32 = 6;
+const LOCAL_ADDRESS: u32 = 7;
 
 pub(super) const FIELDS: &[ValType] = &[ValType::I32, ValType::I32, PAYLOAD, PAYLOAD];
 
@@ -78,16 +78,8 @@ impl Method {
                 vec![]
             }
             Self::Open => {
-                linker.reflect_allocate(class)?;
-                code.extend([
-                    W::Call(linker.import(Import::NioSocketOpen)),
-                    W::LocalTee(0),
-                    W::I32Const(0),
-                    W::I32LtS,
-                ]);
-                fail_if(Builtin::IOException, linker, &mut code);
-                make_server(class, 0, &mut code);
-                vec![ValType::I32]
+                super::provider::open_tcp(true, false, linker, &mut code)?;
+                vec![]
             }
             Self::ValidOps => {
                 code.push(W::I32Const(16));
@@ -146,9 +138,21 @@ pub(super) fn make_server(class: u32, fd: u32, code: &mut Vec<W<'static>>) {
 }
 
 pub(super) fn make_server_bound(class: u32, fd: u32, bound: bool, code: &mut Vec<W<'static>>) {
+    make_server_with_provider(class, W::RefNull(NULL_REF), fd, bound, code);
+}
+
+pub(super) fn make_server_with_provider(
+    class: u32,
+    provider: W<'static>,
+    fd: u32,
+    bound: bool,
+    code: &mut Vec<W<'static>>,
+) {
     code.extend([
         W::I32Const(0),
         W::I32Const(1),
+        W::RefNull(NULL_REF),
+        provider,
         W::RefNull(NULL_REF),
         W::LocalGet(fd),
         W::I32Const(if bound { BOUND } else { 0 }),

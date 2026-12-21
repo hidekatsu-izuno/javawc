@@ -52,7 +52,7 @@ done
 javac --release 8 -Xlint:-options -d "$work/classes" "$work"/{Missing,Hidden,Broken,Valid}.java
 jar cf "$work/plugins/tasks.jar" -C "$work/classes" .
 "$java" -jar "$work/app.jar" "file:$work/plugins/tasks.jar" >"$work/ref"
-"$cli" run --dir "$work/plugins::/plugins" "$work/app.wasm" -- file:/plugins/tasks.jar >"$work/out" || { cat "$work/ref" "$work/out"; exit 1; }
+"$cli" run --allow-dir "$work/plugins::/plugins" "$work/app.wasm" -- file:/plugins/tasks.jar >"$work/out" || { cat "$work/ref" "$work/out"; exit 1; }
 diff -u "$work/ref" "$work/out"
 echo "PASS ServiceConstructorsProbe (Java $release, mounted)"
 jar cfe "$work/linked.jar" ServiceConstructorsProbe -C "$work/app" . -C "$work/classes" .

@@ -18,8 +18,7 @@ const CONST_DESC: Builtin = Builtin::ClassFileApi(class_file::Class::ConstantDes
 const OPTIONAL: Builtin = Builtin::Http(http::Class::Optional);
 const LOOKUP: Builtin = super::super::lookup::BUILTIN;
 
-const OF_FIELD: &str =
-    "(Ljava/lang/constant/ClassDesc;Ljava/lang/String;Ljava/lang/constant/ClassDesc;)Ljava/lang/invoke/VarHandle$VarHandleDesc;";
+const OF_FIELD: &str = "(Ljava/lang/constant/ClassDesc;Ljava/lang/String;Ljava/lang/constant/ClassDesc;)Ljava/lang/invoke/VarHandle$VarHandleDesc;";
 const OF_ARRAY: &str = "(Ljava/lang/constant/ClassDesc;)Ljava/lang/invoke/VarHandle$VarHandleDesc;";
 const RESOLVE: &str = "(Ljava/lang/invoke/MethodHandles$Lookup;)Ljava/lang/invoke/VarHandle;";
 const RESOLVE_BRIDGE: &str = "(Ljava/lang/invoke/MethodHandles$Lookup;)Ljava/lang/Object;";
@@ -213,7 +212,7 @@ impl Operation {
                     W::I32Const(0),
                     W::ArrayGet(const_array),
                     W::Call(display),
-                    W::Call(concat::word("]", linker)),
+                    W::Call(concat::word("[]]", linker)),
                     W::Call(linker.concatenate_strings(3)),
                     W::Else,
                 ]);
@@ -254,12 +253,8 @@ impl Operation {
             }
             Self::Resolve => {
                 nonnull(1, linker, code);
-                let resolve_desc = virtual_call(
-                    CONST_DESC,
-                    "resolveConstantDesc",
-                    RESOLVE_BRIDGE,
-                    linker,
-                )?;
+                let resolve_desc =
+                    virtual_call(CONST_DESC, "resolveConstantDesc", RESOLVE_BRIDGE, linker)?;
                 code.push(W::Call(linker.initialize(descs)));
                 field(class, 2, 0, code);
                 code.extend([
@@ -353,7 +348,12 @@ pub(super) fn describe_constable<R: Read + Seek>(
     linker: &mut Linker<R>,
     code: &mut Vec<W<'static>>,
 ) -> Result<Vec<ValType>> {
-    let class_desc = virtual_call(Builtin::Class, "describeConstable", "()Ljava/util/Optional;", linker)?;
+    let class_desc = virtual_call(
+        Builtin::Class,
+        "describeConstable",
+        "()Ljava/util/Optional;",
+        linker,
+    )?;
     let is_present = virtual_call(OPTIONAL, "isPresent", "()Z", linker)?;
     let opt_get = virtual_call(OPTIONAL, "get", "()Ljava/lang/Object;", linker)?;
     let opt_of = static_call(
@@ -423,27 +423,23 @@ pub(super) fn describe_constable<R: Read + Seek>(
         W::Call(opt_empty),
         W::Return,
         W::End,
-        W::LocalGet(1),
-        W::Call(opt_get),
-    ]);
-    field(field_vh, 3, 0, code);
-    code.extend([
-        W::Call(virtual_call(Builtin::Field, "getName", TEXT, linker)?),
-        W::LocalGet(2),
-        W::Call(opt_get),
     ]);
     field(field_vh, 4, 0, code); // coordinate (null if static)
-    code.extend([
-        W::RefIsNull,
-        W::If(BlockType::Result(PAYLOAD)),
-        W::Call(static_call(class, DESC, "ofStaticField", OF_FIELD, linker)?),
-        W::Else,
-        W::Call(static_call(class, DESC, "ofField", OF_FIELD, linker)?),
-        W::End,
-        W::Call(opt_of),
-        W::Return,
-        W::End,
-    ]);
+    code.extend([W::RefIsNull, W::If(BlockType::Result(PAYLOAD))]);
+    for name in ["ofStaticField", "ofField"] {
+        if name == "ofField" {
+            code.push(W::Else);
+        }
+        code.extend([W::LocalGet(1), W::Call(opt_get)]);
+        field(field_vh, 3, 0, code);
+        code.extend([
+            W::Call(virtual_call(Builtin::Field, "getName", TEXT, linker)?),
+            W::LocalGet(2),
+            W::Call(opt_get),
+        ]);
+        code.push(W::Call(static_call(class, DESC, name, OF_FIELD, linker)?));
+    }
+    code.extend([W::End, W::Call(opt_of), W::Return, W::End]);
 
     // ByteArrayVarHandle, ByteBufferVarHandle, SegmentVarHandle, AdaptedVarHandle
     code.push(W::Call(opt_empty));

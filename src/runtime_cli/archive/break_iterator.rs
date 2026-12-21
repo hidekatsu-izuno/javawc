@@ -1,7 +1,7 @@
 //! Text boundaries are calculated over UTF-16 with the archive's JDK rules.
 
 mod dictionary;
-pub(super) mod grapheme;
+pub(super) use javawc::java::grapheme;
 pub(super) mod rules;
 mod window;
 

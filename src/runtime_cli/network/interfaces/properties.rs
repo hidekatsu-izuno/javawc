@@ -18,6 +18,9 @@ pub(crate) enum PropertyValue {
 }
 
 pub(crate) fn property(name: Option<&str>, index: i32, kind: i32) -> io::Result<PropertyValue> {
+    if !crate::runtime_cli::network::unrestricted() {
+        return Err(io::ErrorKind::PermissionDenied.into());
+    }
     let property = match kind {
         0 => Property::Up,
         1 => Property::Loopback,

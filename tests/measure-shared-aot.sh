@@ -22,9 +22,9 @@ for variant in base join step switch all; do
     cache="$work/$variant"
     mkdir -m 700 "$cache"
     caches+=("$cache")
-    JAVAWC_AOT_CACHE_DIR="$cache" "$cli" run "$work/$variant.wasm" > "$work/actual"
+    "$cli" run --aot-cache-dir "$cache" "$work/$variant.wasm" > "$work/actual"
     diff -u "$work/reference" "$work/actual"
     echo "PASS $variant"
 done
 python3 tests/measure-shared-aot.py "${caches[@]}"
-JAVAWC_AOT_CACHE_DIR="$work/all" cargo test --offline --locked --bin javawc-cli measure_aot::compare_dynamic_bodies -- --ignored --nocapture
+cargo test --offline --locked --bin javawc-cli measure_aot::compare_dynamic_bodies -- --ignored --nocapture

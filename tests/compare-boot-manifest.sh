@@ -47,12 +47,6 @@ jar c0fm "$work/app.jar" "$work/app.mf" -C "$root" .
 (
     cd "$home"
     "$reference" -jar ../app.jar >../expected
-    "$cli" inspect --resolve-class-path --java-version "$version" ../app.jar >../report
-    # The first encounter wins even when an implicit dependency is explicitly
-    # listed later. Only explicit paths contribute to getURLs().
-    sed -n 's|^Dependency @external/[0-9]*/\([^:]*\):.*|\1|p' ../report >../libraries
-    printf '%s\n' entry.jar api.jar 'loose files/' shared.jar other.jar >../ordered
-    diff -u ../ordered ../libraries
     "$cli" compile --java-version "$version" ../app.jar -o ../app.wasm
 )
 "$cli" run --java-version "$version" "-Dloader.home=$home" "$work/app.jar" -- >"$work/direct"

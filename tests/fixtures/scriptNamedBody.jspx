@@ -1,0 +1,7 @@
+<jsp:root xmlns:jsp="http://java.sun.com/JSP/Page" version="3.1">
+<jsp:directive.page contentType="text/plain;charset=UTF-8" session="false"/>
+<jsp:scriptlet>int n = 0;</jsp:scriptlet>
+<jsp:element name="span"><jsp:attribute name="seq"><jsp:expression>++n</jsp:expression></jsp:attribute><jsp:body><jsp:expression>n</jsp:expression></jsp:body></jsp:element>
+<jsp:include page="/WEB-INF/view.jsp"><jsp:param name="name"><jsp:attribute name="value"><jsp:expression>++n</jsp:expression></jsp:attribute></jsp:param></jsp:include>
+<jsp:expression>n</jsp:expression>
+</jsp:root>

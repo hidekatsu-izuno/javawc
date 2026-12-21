@@ -78,7 +78,10 @@ impl Proxy {
         port: u16,
         target: Option<(SocketAddr, OwnedRooted<StructRef>)>,
     ) -> SocketResult<()> {
-        let addresses = lookup_host((tls::host_name(&self.host), self.port))
+        if !crate::runtime_cli::network::permits_host(host, port) {
+            return Err(op::CONNECT);
+        }
+        let addresses = crate::runtime_cli::network::endpoints((tls::host_name(&self.host), self.port))
             .await
             .map_err(|_| op::BAD_HOST)?;
         let stream = socket.dial(phase, addresses, None).await?;

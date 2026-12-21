@@ -2,6 +2,78 @@
 
 use super::*;
 
+// Hierarchy traversal stays in the runtime. Use the existing declared
+// member lookup for one owner, including its class-loader checks. Only
+// enumerate on a covariant result mismatch: reflection prefers the most
+// specific return type, whereas invokespecial requires a full descriptor.
+pub(in crate::wasm::bytecode) fn special_declaration<R: Read + Seek>(
+    linker: &mut Linker<R>,
+) -> Result<(Signature, Body)> {
+    let class = linker.builtin_instance(Builtin::Class);
+    let objects = linker.classes.load("[Ljava/lang/Object;")?;
+    let methods = linker.classes.load("[Ljava/lang/reflect/Method;")?;
+    let argument = |index| {
+        [
+            W::LocalGet(1),
+            W::RefCastNonNull(HeapType::Concrete(objects)),
+            W::I32Const(index),
+            W::ArrayGet(objects),
+        ]
+    };
+    let mut code = Vec::new();
+    exceptions::open_catch(&mut code);
+    code.push(W::LocalGet(0));
+    code.extend(argument(1));
+    code.extend(argument(2));
+    code.extend([
+        W::Call(linker.scoped_method_lookup(false)),
+        W::LocalTee(2),
+        W::Call(documents::virtual_call(
+            Builtin::Method,
+            "getReturnType",
+            "()Ljava/lang/Class;",
+            linker,
+        )?),
+    ]);
+    code.extend(argument(0));
+    code.extend([
+        W::RefEq,
+        W::If(BlockType::Empty),
+        W::LocalGet(2),
+        W::ArrayNewFixed {
+            array_type_index: methods,
+            array_size: 1,
+        },
+        W::Return,
+        W::End,
+        W::LocalGet(0),
+        W::Call(linker.scoped_declared_methods(false)),
+        W::Return,
+    ]);
+    exceptions::close_catch(&mut code);
+    code.extend([
+        W::LocalTee(2),
+        W::RefTestNonNull(HeapType::Concrete(
+            linker.exception(Builtin::NoSuchMethodException),
+        )),
+        W::I32Eqz,
+        W::If(BlockType::Empty),
+        W::LocalGet(2),
+        W::Throw(exceptions::TAG),
+        W::End,
+        W::I32Const(0),
+        W::ArrayNewDefault(methods),
+        W::End,
+    ]);
+    Ok((
+        Signature {
+            params: vec![Value::Ref(class), Value::Ref(objects)],
+            result: Some(Value::Ref(methods)),
+        },
+        Body::new([PAYLOAD], code),
+    ))
+}
+
 pub(in crate::wasm::bytecode) fn query<R: Read + Seek>(
     search: bool,
     public: bool,
@@ -14,7 +86,11 @@ pub(in crate::wasm::bytecode) fn query<R: Read + Seek>(
     let parameters = linker.classes.load("[Ljava/lang/Class;")?;
     let method = linker.builtin_instance(Builtin::Method);
     let methods = linker.classes.load("[Ljava/lang/reflect/Method;")?;
-    let declared = linker.scoped_declared_methods(public);
+    let declared = if special {
+        linker.special_declaration()
+    } else {
+        linker.scoped_declared_methods(public)
+    };
     let superclass = documents::virtual_call(
         Builtin::Class,
         "getSuperclass",
@@ -40,11 +116,13 @@ pub(in crate::wasm::bytecode) fn query<R: Read + Seek>(
     }
     if special {
         code.extend([
-            W::I32Const(dynamic_class::SPECIAL_LOOKUP),
+            W::I32Const(dynamic_class::SPECIAL_LOOKUP | dynamic_class::FILTER_DECLARATIONS),
             W::LocalGet(3),
+            W::LocalGet(1),
+            W::LocalGet(2),
             W::ArrayNewFixed {
-                array_type_index: parameters,
-                array_size: 1,
+                array_type_index: linker.classes.load("[Ljava/lang/Object;")?,
+                array_size: 3,
             },
         ]);
     } else {

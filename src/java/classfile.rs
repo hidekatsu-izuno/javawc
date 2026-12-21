@@ -1,6 +1,7 @@
 //! Structural classfile decoding shared by the bytecode linker and verifier.
 
 mod annotations;
+mod attribute_size;
 mod format;
 pub use format::ClassFormatFailure;
 pub(crate) mod image;
@@ -10,7 +11,7 @@ pub(crate) mod signatures;
 pub(crate) use annotations::AnnotationMetadata;
 pub(crate) use annotations::{AnnotationValue, RuntimeAnnotation, runtime_annotations};
 pub(crate) use annotations::{ClassDeclarations, class_declarations};
-pub(crate) use annotations::{TypeAnnotation, TypeAnnotationTarget, TypePathStep};
+pub(crate) use annotations::{ModelTypeAnnotation, TypeAnnotation, TypeAnnotationTarget, TypePathStep};
 pub(crate) use module::ModuleDescriptor;
 pub(crate) use module::{MANDATED, STATIC_PHASE, TRANSITIVE};
 
@@ -43,23 +44,97 @@ pub(crate) const ANNOTATION: u16 = 0x2000;
 pub(crate) const ENUM: u16 = 0x4000;
 pub(super) const RUNTIME_BINDING: &str = "JavawcRuntimeBinding";
 
-/// Ordered attribute names for java.lang.classfile readers only.
+#[derive(Clone, Copy, Default)]
+struct AttributeStatus {
+    payload_offset: usize,
+    duplicate: bool,
+    wrong_length: bool,
+}
+
+/// Attribute table row retained only for ClassFile.parse. The first u2 is
+/// a pool index for Signature, SourceFile and other single-reference views.
+pub(crate) struct ModelAttribute {
+    pub name: String,
+    pub name_index: u16,
+    pub first: Option<u16>,
+    status: AttributeStatus,
+    max_locals: Option<u16>,
+}
+
+impl ModelAttribute {
+    pub(crate) fn payload_offset(&self) -> usize {
+        self.status.payload_offset
+    }
+
+    fn new(name: &str, name_index: u16, data: &[u8], status: AttributeStatus) -> Self {
+        Self {
+            name: name.to_owned(),
+            name_index,
+            status,
+            max_locals: if name == "Code" {
+                data.get(2..).and_then(|bytes| bytes.first_chunk().copied().map(u16::from_be_bytes))
+            } else {
+                None
+            },
+            first: data.first_chunk().copied().map(u16::from_be_bytes),
+        }
+    }
+}
+
 #[derive(Default)]
 pub(crate) struct ModelAttributes {
-    pub class: Vec<String>,
-    pub fields: Vec<Vec<String>>,
-    pub methods: Vec<Vec<String>>,
+    // Only java.lang.classfile defers semantic errors until ClassFile.verify.
+    singleton_mask: Option<fn(&str) -> u64>,
+    // Keep exact references for ClassFile.parse, including duplicate pool entries.
+    pub nest_indices: Vec<u16>,
+    pub permitted_indices: Vec<u16>,
+    pub enclosing_method_index: u16,
+    pub this_index: u16,
+    pub super_index: u16,
+    pub interface_indices: Vec<u16>,
+    pub field_indices: Vec<[u16; 2]>,
+    pub method_indices: Vec<[u16; 2]>,
+    pub component_indices: Vec<[u16; 2]>,
+    retain_bytes: Option<fn(&str) -> bool>,
+    pub raw: HashMap<(ModelOwner, usize), Vec<u8>>,
+    pub class: Vec<ModelAttribute>,
+    pub module_data: module::ModuleData,
+    pub source_id: Option<Vec<u16>>,
+    pub compilation_id: Option<Vec<u16>>,
+    pub fields: Vec<Vec<ModelAttribute>>,
+    pub components: Vec<Vec<ModelAttribute>>,
+    pub methods: Vec<Vec<ModelAttribute>>,
     pub code: Vec<ModelCode>,
     pub inner_classes: Vec<InnerClassInfo>,
-    pub annotations: Vec<(ModelOwner, ModelAnnotation)>,
+    pub annotations: Vec<(ModelOwner, ModelAnnotation, Vec<u16>)>,
 }
 
 #[derive(Default)]
 pub(crate) struct ModelCode {
-    pub attributes: Vec<String>,
+    pub catch_types: Vec<u16>,
+    pub type_annotations: Vec<(bool, Vec<ModelTypeAnnotation>, Vec<u16>)>,
+    pub type_labels: Vec<usize>,
+    retain_bytes: Option<fn(&str) -> bool>,
+    pub raw: HashMap<usize, Vec<u8>>,
+    pub attributes: Vec<ModelAttribute>,
     pub variables: Vec<ModelVariable>,
+    // Retain classfile order and the boundaries of repeated debug tables.
+    pub raw_lines: Vec<(u16, u16)>,
+    pub debug_ranges: Vec<std::ops::Range<usize>>,
+    pub character_ranges: Vec<ModelCharacterRange>,
+    pub drop_debug: bool,
+}
+
+pub(crate) struct ModelCharacterRange {
+    pub start: u16,
+    pub end: u16,
+    pub source_start: i32,
+    pub source_end: i32,
+    pub flags: u16,
 }
 pub(crate) struct ModelVariable {
+    pub name_index: u16,
+    pub descriptor_index: u16,
     pub generic: bool,
     pub slot: u16,
     pub start: usize,
@@ -69,14 +144,16 @@ pub(crate) struct ModelVariable {
 }
 
 pub(crate) enum ModelAnnotation {
+    Types(bool, Vec<TypeAnnotation>),
     Declaration(bool, Vec<RuntimeAnnotation>),
     Parameters(bool, Vec<Vec<RuntimeAnnotation>>),
     Default(AnnotationValue),
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Eq, PartialEq, Hash)]
 pub(crate) enum ModelOwner {
     Class,
+    Component(usize),
     Field(usize),
     Method(usize),
 }
@@ -87,38 +164,57 @@ impl ModelAttributes {
         owner: ModelOwner,
         pool: &Pool,
         attribute: &str,
+        name_index: u16,
         bytes: &[u8],
+        status: AttributeStatus,
     ) -> Result<()> {
         let order = match owner {
             ModelOwner::Class => &mut self.class,
+            ModelOwner::Component(i) => &mut self.components[i],
             ModelOwner::Field(i) => &mut self.fields[i],
             ModelOwner::Method(i) => &mut self.methods[i],
         };
-        order.push(attribute.to_owned());
+        if self.retain_bytes.is_some_and(|keep| keep(attribute)) {
+            self.raw.insert((owner, order.len()), bytes.to_vec());
+        }
+        order.push(ModelAttribute::new(attribute, name_index, bytes, status));
+        // Preserve the physical order but keep the first decoded singleton.
+        if status.duplicate {
+            return Ok(());
+        }
+        let mut indices = Vec::new();
+        let mut record = |index| indices.push(index);
         let annotation = match attribute {
+            "RuntimeVisibleTypeAnnotations" | "RuntimeInvisibleTypeAnnotations" => {
+                ModelAnnotation::Types(attribute == "RuntimeVisibleTypeAnnotations",
+                    annotations::read_type_attribute_indexed(pool, bytes, &mut record)?)
+            }
             "RuntimeVisibleAnnotations" | "RuntimeInvisibleAnnotations" => {
                 ModelAnnotation::Declaration(
                     attribute == "RuntimeVisibleAnnotations",
-                    annotations::read_attribute(pool, bytes, |_| true)?,
+                    annotations::read_attribute_indexed(pool, bytes, |_| true, &mut record)?,
                 )
             }
             "RuntimeVisibleParameterAnnotations" | "RuntimeInvisibleParameterAnnotations" => {
                 ModelAnnotation::Parameters(
                     attribute == "RuntimeVisibleParameterAnnotations",
-                    annotations::read_parameters(pool, bytes)?,
+                    annotations::read_parameters_indexed(pool, bytes, &mut record)?,
                 )
             }
             "AnnotationDefault" => {
-                ModelAnnotation::Default(annotations::read_default(pool, bytes)?)
+                ModelAnnotation::Default(annotations::read_default_indexed(pool, bytes, &mut record)?)
             }
             _ => return Ok(()),
         };
-        self.annotations.push((owner, annotation));
+        self.annotations.push((owner, annotation, indices));
         Ok(())
     }
 }
 
 pub(crate) struct InnerClassInfo {
+    pub inner_index: u16,
+    pub outer_index: u16,
+    pub simple_index: u16,
     pub inner: String,
     pub outer: Option<String>,
     pub simple: Option<String>,
@@ -239,7 +335,7 @@ pub(crate) struct Method {
     pub exceptions: Vec<String>,
     pub exception_indices: Vec<u16>,
     pub code: Option<Code>,
-    parameters: Option<Vec<(u16, u16)>>,
+    pub(crate) parameters: Option<Vec<(u16, u16)>>,
     parameter_annotations: Option<Vec<u8>>,
     annotation_default: Option<Vec<u8>>,
     visible_annotations: Option<Vec<u8>>,
@@ -259,6 +355,78 @@ pub(crate) struct Code {
     pub stack_map: Option<Vec<u8>>,
     pub lines: Vec<(usize, u16)>,
     pub local_names: Vec<(u16, std::ops::Range<usize>, String)>,
+}
+
+impl Code {
+    /// Decode JVMS 4.7.4 once for both lowering and Class-File API readers.
+    /// A category-2 local occupies one verification entry, not two slots.
+    pub(crate) fn visit_stack_maps<T, S>(
+        &self,
+        mut locals: Vec<T>,
+        mut read: impl FnMut(&mut Reader<'_>) -> Result<T>,
+        stack_item: impl Fn(T) -> Result<S>,
+        mut visit: impl FnMut(u8, usize, &[T], Vec<S>) -> Result<()>,
+    ) -> Result<()> {
+        let Some(bytes) = &self.stack_map else {
+            return Ok(());
+        };
+        let mut input = Reader::new(bytes);
+        let mut next_offset = 0;
+        for _ in 0..input.u16()? {
+            let tag = input.u8()?;
+            let (delta, stack) = match tag {
+                0..=63 => (usize::from(tag), Vec::new()),
+                64..=127 => (
+                    usize::from(tag - 64),
+                    vec![stack_item(read(&mut input)?)?],
+                ),
+                247 => (
+                    usize::from(input.u16()?),
+                    vec![stack_item(read(&mut input)?)?],
+                ),
+                248..=250 => {
+                    let delta = usize::from(input.u16()?);
+                    let dropped = usize::from(251 - tag);
+                    ensure!(
+                        locals.len() >= dropped,
+                        "invalid chopped StackMapTable locals"
+                    );
+                    locals.truncate(locals.len() - dropped);
+                    (delta, Vec::new())
+                }
+                251 => (usize::from(input.u16()?), Vec::new()),
+                252..=254 => {
+                    let delta = usize::from(input.u16()?);
+                    for _ in 0..tag - 251 {
+                        locals.push(read(&mut input)?);
+                    }
+                    (delta, Vec::new())
+                }
+                255 => {
+                    let delta = usize::from(input.u16()?);
+                    locals = (0..input.u16()?)
+                        .map(|_| read(&mut input))
+                        .collect::<Result<_>>()?;
+                    (
+                        delta,
+                        (0..input.u16()?)
+                            .map(|_| read(&mut input).and_then(&stack_item))
+                            .collect::<Result<_>>()?,
+                    )
+                }
+                _ => bail!("invalid StackMapTable frame tag {tag}"),
+            };
+            let offset = next_offset + delta;
+            ensure!(
+                offset < self.bytes.len(),
+                "StackMapTable frame outside Code"
+            );
+            visit(tag, offset, &locals, stack)?;
+            next_offset = offset + 1;
+        }
+        input.finish()?;
+        Ok(())
+    }
 }
 
 pub(crate) struct ExceptionHandler {
@@ -388,7 +556,23 @@ impl ClassFile {
     }
 
     pub(crate) fn read_model(bytes: &[u8]) -> Result<(Self, ModelAttributes)> {
-        let mut attributes = ModelAttributes::default();
+        Self::decode_model(bytes, None, None)
+    }
+
+    pub(crate) fn read_api_model(
+        bytes: &[u8],
+        singleton_mask: fn(&str) -> u64,
+        retain_bytes: fn(&str) -> bool,
+    ) -> Result<(Self, ModelAttributes)> {
+        Self::decode_model(bytes, Some(retain_bytes), Some(singleton_mask))
+    }
+
+    fn decode_model(
+        bytes: &[u8],
+        retain_bytes: Option<fn(&str) -> bool>,
+        singleton_mask: Option<fn(&str) -> u64>,
+    ) -> Result<(Self, ModelAttributes)> {
+        let mut attributes = ModelAttributes { retain_bytes, singleton_mask, ..Default::default() };
         let (model, _) =
             Self::read_structure(bytes, None, false, None, None, None, Some(&mut attributes))?;
         Ok((model, attributes))
@@ -404,6 +588,8 @@ impl ClassFile {
         mut model: Option<&mut ModelAttributes>,
     ) -> Result<(Self, usize)> {
         let mut input = Reader::new(bytes);
+        let singleton_mask = model.as_ref().and_then(|m| m.singleton_mask);
+        let defer_checks = singleton_mask.is_some();
         let magic = input.u32()?;
         ensure!(magic == 0xcafebabe, ClassFormatFailure::Magic(magic));
         let version = ClassVersion {
@@ -445,6 +631,10 @@ impl ClassFile {
         pool.hidden_this = hidden_name.map(|name| (this_class, name.into()));
         let name = pool.class(this_class)?;
         let parent = input.u16()?;
+        if let Some(m) = model.as_mut() {
+            m.this_index = this_class;
+            m.super_index = parent;
+        }
         let invalid = |reason| ClassFormatFailure::InClass(reason, name.clone());
         if target.is_some() && access & MODULE == 0 && name != "java/lang/Object" {
             ensure!(
@@ -468,6 +658,9 @@ impl ClassFile {
         let interfaces = (0..interface_count)
             .map(|_| {
                 let index = input.u16()?;
+                if let Some(m) = model.as_mut() {
+                    m.interface_indices.push(index);
+                }
                 ensure!(
                     is_class(index),
                     invalid(format!(
@@ -497,12 +690,14 @@ impl ClassFile {
         let mut fields = Vec::new();
         let mut field_names = std::collections::HashSet::new();
         for _ in 0..input.u16()? {
-            let (access, name, descriptor) = member(&pool, &mut input)?;
+            let (access, name, descriptor) = member(
+                &pool, &mut input, model.as_mut().map(|m| &mut m.field_indices),
+            )?;
             if target.is_some() {
                 checks.field(access, &name, &descriptor)?;
             }
             ensure!(
-                field_names.insert((name.clone(), descriptor.clone())),
+                defer_checks || field_names.insert((name.clone(), descriptor.clone())),
                 invalid(format!(
                     "Duplicate field name \"{name}\" with signature \"{descriptor}\""
                 ))
@@ -513,9 +708,10 @@ impl ClassFile {
             if let Some(model) = model.as_mut() {
                 model.fields.push(Vec::new());
             }
-            attributes(&pool, &mut input, |attribute, bytes| {
+            attributes_with_input(&pool, &mut input, singleton_mask, |attribute, name_index, bytes, _, status| {
                 if let Some(model) = model.as_mut() {
-                    model.record(ModelOwner::Field(fields.len()), &pool, attribute, bytes)?;
+                    model.record(ModelOwner::Field(fields.len()), &pool, attribute, name_index, bytes, status)?;
+                    if status.duplicate { return Ok(()); }
                 }
                 if attribute == "ConstantValue" && (access & STATIC != 0 || model.is_some()) {
                     // The VM ignores instance constants, but javac's classpath model
@@ -532,7 +728,11 @@ impl ClassFile {
                         invalid("Duplicate ConstantValue attribute".into())
                     );
                     let index = Reader::new(bytes).u16()?;
-                    checks.constant(&pool, index, &descriptor)?;
+                    if defer_checks {
+                        pool.entry(index)?;
+                    } else {
+                        checks.constant(&pool, index, &descriptor)?;
+                    }
                     constant = Some(index);
                 } else if attribute == "Signature" {
                     read_signature(&pool, &mut signature, bytes, &checks, AttributeOwner::Field)?;
@@ -554,7 +754,9 @@ impl ClassFile {
         let mut methods = Vec::new();
         let mut names = std::collections::HashSet::new();
         for _ in 0..input.u16()? {
-            let (mut access, name, descriptor) = member(&pool, &mut input)?;
+            let (mut access, name, descriptor) = member(
+                &pool, &mut input, model.as_mut().map(|m| &mut m.method_indices),
+            )?;
             // Before classfile 51 the VM supplied ACC_STATIC on class initializers.
             if target.is_some() && version.major < 51 && name == "<clinit>" {
                 access |= STATIC;
@@ -565,7 +767,7 @@ impl ClassFile {
                 0
             };
             ensure!(
-                names.insert((name.clone(), descriptor.clone())),
+                defer_checks || names.insert((name.clone(), descriptor.clone())),
                 invalid(format!(
                     "Duplicate method name \"{name}\" with signature \"{descriptor}\""
                 ))
@@ -578,15 +780,19 @@ impl ClassFile {
             let mut annotations = AnnotationAttributes::default();
             if let Some(model) = model.as_mut() {
                 model.methods.push(Vec::new());
-                model.code.push(ModelCode::default());
+                model.code.push(ModelCode {
+                    retain_bytes: model.retain_bytes,
+                    ..Default::default()
+                });
             }
-            attributes_with_input(&pool, &mut input, |attribute, bytes, remaining| {
+            attributes_with_input(&pool, &mut input, singleton_mask, |attribute, name_index, bytes, remaining, status| {
                 if let Some(model) = model.as_mut() {
-                    model.record(ModelOwner::Method(methods.len()), &pool, attribute, bytes)?;
+                    model.record(ModelOwner::Method(methods.len()), &pool, attribute, name_index, bytes, status)?;
+                    if status.duplicate { return Ok(()); }
                 }
                 if attribute == "Code" {
                     ensure!(
-                        access & (NATIVE | ABSTRACT) == 0,
+                        defer_checks || access & (NATIVE | ABSTRACT) == 0,
                         invalid("Code attribute in native or abstract methods".into())
                     );
                     ensure!(code.is_none(), invalid("Multiple Code attributes".into()));
@@ -596,6 +802,8 @@ impl ClassFile {
                             remaining,
                             bytes.len(),
                             &checks,
+                            singleton_mask,
+                            status.payload_offset,
                             model.as_mut().and_then(|m| m.code.last_mut()),
                         )
                         .with_context(|| format!("{name}{descriptor}"))?,
@@ -661,7 +869,7 @@ impl ClassFile {
                 Ok(())
             })?;
             ensure!(
-                code.is_some() || access & (NATIVE | ABSTRACT) != 0,
+                defer_checks || code.is_some() || access & (NATIVE | ABSTRACT) != 0,
                 invalid("Absent Code attribute in method that is not native or abstract".into())
             );
             ensure!(
@@ -716,22 +924,26 @@ impl ClassFile {
         let mut signature = None;
         let mut module_packages = None;
         let mut module_main_class = None;
-        attributes(&pool, &mut input, |attribute, bytes| {
+        attributes_with_input(&pool, &mut input, singleton_mask, |attribute, name_index, bytes, _, status| {
             if let Some(model) = model.as_mut() {
-                model.record(ModelOwner::Class, &pool, attribute, bytes)?;
+                model.record(ModelOwner::Class, &pool, attribute, name_index, bytes, status)?;
+                if status.duplicate { return Ok(()); }
             }
             let mut value = Reader::new(bytes);
             let duplicate = || invalid(format!("Multiple {attribute} attributes"));
             let length = || invalid(format!("Wrong {attribute} attribute length"));
             let bad_index =
                 |label: &str, index| invalid(format!("{label} {index} has bad constant type"));
-            let classes = |value: &mut Reader<'_>, label: &str| -> Result<Vec<String>> {
+            let classes = |value: &mut Reader<'_>, label: &str, mut indices: Option<&mut Vec<u16>>| -> Result<Vec<String>> {
                 let count = value.u16()?;
                 ensure!(bytes.len() == 2 + usize::from(count) * 2, length());
                 (0..count)
                     .map(|_| {
                         let index = value.u16()?;
                         ensure!(is_class(index), bad_index(label, index));
+                        if let Some(indices) = indices.as_mut() {
+                            indices.push(index);
+                        }
                         pool.class(index)
                     })
                     .collect()
@@ -749,11 +961,11 @@ impl ClassFile {
                 "Module" if version.major >= 53 => {
                     ensure!(access == MODULE, "Module attribute requires ACC_MODULE");
                     ensure!(module.is_none(), "duplicate Module attribute");
-                    module = Some(module::read(&pool, &mut value)?);
+                    module = Some(module::read(&pool, &mut value, model.as_mut().map(|m| &mut m.module_data))?);
                 }
                 "Record" if version.major >= 60 => {
                     ensure!(record.is_none(), duplicate());
-                    record = Some(read_record(&pool, &mut value, &checks)?);
+                    record = Some(read_record(&pool, &mut value, &checks, status.payload_offset, model.as_deref_mut())?);
                     ensure!(
                         value.is_empty(),
                         invalid("Record attribute has wrong length".into())
@@ -761,14 +973,17 @@ impl ClassFile {
                 }
                 "PermittedSubclasses" if version.major >= 61 => {
                     ensure!(
-                        access & FINAL == 0,
+                        defer_checks || access & FINAL == 0,
                         ClassFormatFailure::Member(format!(
                             "PermittedSubclasses attribute in final class file {name}"
                         ))
                     );
                     ensure!(permitted_subclasses.is_none(), duplicate());
-                    permitted_subclasses =
-                        Some(classes(&mut value, "Permitted subclass class_info_index")?);
+                    permitted_subclasses = Some(classes(
+                        &mut value,
+                        "Permitted subclass class_info_index",
+                        model.as_mut().map(|m| &mut m.permitted_indices),
+                    )?);
                 }
                 "InnerClasses" => {
                     ensure!(!inner_classes, duplicate());
@@ -800,7 +1015,7 @@ impl ClassFile {
                             bad_index("inner_name_index", simple)
                         );
                         ensure!(
-                            member_index != owner,
+                            defer_checks || member_index != owner,
                             invalid("Class is both outer and inner class".into())
                         );
                         ensure!(
@@ -809,6 +1024,9 @@ impl ClassFile {
                         );
                         if let Some(model) = model.as_mut() {
                             model.inner_classes.push(InnerClassInfo {
+                                inner_index: member_index,
+                                outer_index: owner,
+                                simple_index: simple,
                                 inner: member.clone(),
                                 outer: (owner != 0).then(|| pool.class(owner)).transpose()?,
                                 simple: (simple != 0).then(|| pool.text(simple)).transpose()?,
@@ -875,6 +1093,9 @@ impl ClassFile {
                         };
                         Some((pool.text(name)?, pool.descriptor(descriptor)?))
                     };
+                    if let Some(model) = model.as_mut() {
+                        model.enclosing_method_index = index;
+                    }
                     enclosing_method = Some(EnclosingMethod { class, method });
                 }
                 RUNTIME_BINDING => {
@@ -883,6 +1104,28 @@ impl ClassFile {
                     if !bytes.is_empty() {
                         runtime_binding_digest = Some(value.bytes(32)?.try_into().unwrap());
                     }
+                }
+                "ModuleResolution" if model.is_some() => {
+                    let data = &mut model.as_mut().unwrap().module_data;
+                    ensure!(data.resolution.is_none(), duplicate());
+                    ensure!(bytes.len() == 2, length());
+                    data.resolution = Some(value.u16()?);
+                }
+                "ModuleHashes" if model.is_some() => {
+                    model.as_mut().unwrap().module_data.read_hashes(&pool, &mut value)?;
+                }
+                "SourceID" | "CompilationID" | "ModuleTarget" if model.is_some() => {
+                    let model = model.as_mut().unwrap();
+                    let slot = match attribute {
+                        "SourceID" => &mut model.source_id,
+                        "ModuleTarget" => &mut model.module_data.target,
+                        _ => &mut model.compilation_id,
+                    };
+                    ensure!(slot.is_none(), duplicate());
+                    ensure!(bytes.len() == 2, length());
+                    let index = value.u16()?;
+                    *slot = Some(pool.entry(index)?.text_units()
+                        .ok_or_else(|| bad_index(attribute, index))?);
                 }
                 "SourceFile" => {
                     ensure!(source_file.is_none(), duplicate());
@@ -901,7 +1144,11 @@ impl ClassFile {
                     );
                     let mut packages = std::collections::BTreeSet::new();
                     for _ in 0..value.u16()? {
-                        let package = module::package_name(&pool, value.u16()?)?;
+                        let index = value.u16()?;
+                        let package = module::package_name(&pool, index)?;
+                        if let Some(m) = model.as_mut() {
+                            m.module_data.packages.push((index, package.replace('.', "/")));
+                        }
                         ensure!(
                             packages.insert(package),
                             "duplicate entry in ModulePackages attribute"
@@ -919,7 +1166,7 @@ impl ClassFile {
                 "NestHost" if version.major >= 55 => {
                     ensure!(nest_host.is_none(), duplicate());
                     ensure!(
-                        nest_members.is_none(),
+                        defer_checks || nest_members.is_none(),
                         invalid("Conflicting NestMembers and NestHost attributes".into())
                     );
                     ensure!(bytes.len() == 2, length());
@@ -933,10 +1180,14 @@ impl ClassFile {
                 "NestMembers" if version.major >= 55 => {
                     ensure!(nest_members.is_none(), duplicate());
                     ensure!(
-                        nest_host.is_none(),
+                        defer_checks || nest_host.is_none(),
                         invalid("Conflicting NestHost and NestMembers attributes".into())
                     );
-                    nest_members = Some(classes(&mut value, "Nest member class_info_index")?);
+                    nest_members = Some(classes(
+                        &mut value,
+                        "Nest member class_info_index",
+                        model.as_mut().map(|m| &mut m.nest_indices),
+                    )?);
                 }
                 "BootstrapMethods" if version.major >= 51 => {
                     ensure!(bootstraps.is_none(), duplicate());
@@ -1209,6 +1460,11 @@ impl ClassFile {
             .transpose()
     }
 
+    pub(crate) fn parameter_name_units(&self, method: usize, row: usize) -> Option<Vec<u16>> {
+        let &(index, _) = self.methods.get(method)?.parameters.as_ref()?.get(row)?;
+        self.pool.entry(index).ok()?.text_units()
+    }
+
     /// Resolve entries when reflection requests them. A malformed name or
     /// modifier does not prevent execution of the method itself.
     pub(crate) fn method_parameters(
@@ -1325,6 +1581,17 @@ impl ClassFile {
             }
         }
         (service, constraints)
+    }
+
+    /// Symbolic owners of member references. Unlike all class constants,
+    /// these exclude qualifiers left behind after constant folding.
+    pub(crate) fn member_owners(&self) -> impl Iterator<Item = String> + '_ {
+        self.pool.entries.iter().filter_map(|entry| match *entry {
+            Constant::FieldRef(owner, _)
+            | Constant::MethodRef(owner, _)
+            | Constant::InterfaceMethodRef(owner, _) => self.pool.class(owner).ok(),
+            _ => None,
+        })
     }
 
     /// Resolve class constants as bytecode does, including legacy Jakarta
@@ -1453,6 +1720,51 @@ impl ClassFile {
             _ => bail!("constant #{index} is not a method reference"),
         };
         Ok((self.member_ref(class, member)?, interface, class))
+    }
+
+    pub(crate) fn pool_size(&self) -> usize {
+        self.pool.entries.len()
+    }
+
+    pub(crate) fn pool_utf8(&self, index: usize) -> Option<Vec<u16>> {
+        self.pool.entries.get(index)?.text_units()
+    }
+
+    // The tag and two raw operands retain pool indices, reserved slots and
+    // floating-point bit patterns without resolving a bootstrap method.
+    pub(crate) fn pool_record(&self, index: usize) -> Option<[i32; 3]> {
+        use Constant::*;
+        let wide = |tag, bits: u64| [tag, bits as i32, (bits >> 32) as i32];
+        let pair = |tag, a: u16, b: u16| [tag, i32::from(a), i32::from(b)];
+        Some(match *self.pool.entries.get(index)? {
+            Reserved => [0; 3],
+            AsciiText(_) | Utf16Text(_) => [1, 0, 0],
+            Number(self::Number::Int(n)) => [3, n, 0],
+            Number(self::Number::Float(n)) => [4, n as i32, 0],
+            Number(self::Number::Long(n)) => wide(5, n as u64),
+            Number(self::Number::Double(n)) => wide(6, n),
+            Class(i) => pair(7, i, 0),
+            String(i) => pair(8, i, 0),
+            FieldRef(a, b) => pair(9, a, b),
+            MethodRef(a, b) => pair(10, a, b),
+            InterfaceMethodRef(a, b) => pair(11, a, b),
+            NameAndType(a, b) => pair(12, a, b),
+            MethodHandle(kind, i) => pair(15, u16::from(kind), i),
+            MethodType(i) => pair(16, i, 0),
+            Dynamic(a, b) => pair(17, a, b),
+            InvokeDynamic(a, b) => pair(18, a, b),
+            Module(i) => pair(19, i, 0),
+            Package(i) => pair(20, i, 0),
+        })
+    }
+
+    pub(crate) fn bootstrap_count(&self) -> usize {
+        self.bootstraps.len()
+    }
+
+    pub(crate) fn bootstrap_record(&self, index: usize) -> Option<(u16, &[u16])> {
+        let row = self.bootstraps.get(index)?;
+        Some((row.handle, &row.arguments))
     }
 
     pub(crate) fn bootstrap_index(&self, index: u16) -> Option<u16> {
@@ -1689,6 +2001,8 @@ fn read_record(
     pool: &Pool,
     input: &mut Reader<'_>,
     checks: &format::MemberChecks<'_>,
+    base: usize,
+    mut model: Option<&mut ModelAttributes>,
 ) -> Result<Vec<RecordComponent>> {
     let invalid = |index, kind: &str| {
         ClassFormatFailure::InClass(
@@ -1697,17 +2011,30 @@ fn read_record(
         )
     };
     (0..input.u16()?)
-        .map(|_| {
+        .map(|ordinal| {
+            if let Some(m) = model.as_mut() {
+                m.components.push(Vec::new());
+            }
             let index = input.u16()?;
             let name = pool.text(index).with_context(|| invalid(index, "name"))?;
+            let name_index = index;
             let index = input.u16()?;
+            if let Some(m) = model.as_mut() {
+                m.component_indices.push([name_index, index]);
+            }
             let descriptor = pool
                 .descriptor(index)
                 .with_context(|| invalid(index, "descriptor"))?;
             checks.variable(&name, &descriptor)?;
             let mut signature = None;
             let mut annotations = AnnotationAttributes::default();
-            attributes(pool, input, |attribute, bytes| {
+            let singleton_mask = model.as_ref().and_then(|m| m.singleton_mask);
+            attributes_with_input(pool, input, singleton_mask, |attribute, name_index, bytes, _, status| {
+                if let Some(m) = model.as_mut() {
+                    let status = AttributeStatus { payload_offset: base + status.payload_offset, ..status };
+                    m.record(ModelOwner::Component(usize::from(ordinal)), pool, attribute, name_index, bytes, status)?;
+                    if status.duplicate { return Ok(()); }
+                }
                 if attribute == "Signature" {
                     read_signature(
                         pool,
@@ -1732,12 +2059,20 @@ fn read_record(
         .collect()
 }
 
-fn member(pool: &Pool, input: &mut Reader<'_>) -> Result<(u16, String, String)> {
-    Ok((
-        input.u16()?,
-        pool.text(input.u16()?)?,
-        pool.descriptor(input.u16()?)?,
-    ))
+fn member(
+    pool: &Pool,
+    input: &mut Reader<'_>,
+    indices: Option<&mut Vec<[u16; 2]>>,
+) -> Result<(u16, String, String)> {
+    let access = input.u16()?;
+    let name_index = input.u16()?;
+    let name = pool.text(name_index)?;
+    let descriptor_index = input.u16()?;
+    let descriptor = pool.descriptor(descriptor_index)?;
+    if let Some(indices) = indices {
+        indices.push([name_index, descriptor_index]);
+    }
+    Ok((access, name, descriptor))
 }
 
 /// Returns classfile declarations for the class identity in `this_class`.
@@ -1854,19 +2189,40 @@ fn attributes(
     input: &mut Reader<'_>,
     mut visit: impl FnMut(&str, &[u8]) -> Result<()>,
 ) -> Result<()> {
-    attributes_with_input(pool, input, |name, data, _| visit(name, data))
+    attributes_with_input(pool, input, None, |name, _, data, _, _| visit(name, data))
 }
 
 fn attributes_with_input(
     pool: &Pool,
     input: &mut Reader<'_>,
-    mut visit: impl FnMut(&str, &[u8], &[u8]) -> Result<()>,
+    singleton_mask: Option<fn(&str) -> u64>,
+    mut visit: impl FnMut(&str, u16, &[u8], &[u8], AttributeStatus) -> Result<()>,
 ) -> Result<()> {
+    // A separate set per attribute table, keyed by kind rather than pool index.
+    let mut seen = 0u64;
     for _ in 0..input.u16()? {
-        let name = pool.text_ref(input.u16()?)?;
+        let name_index = input.u16()?;
+        let name = pool.text_ref(name_index)?;
         let length = input.u32()? as usize;
         let remaining = input.rest;
-        visit(&name, input.bytes(length)?, remaining)?;
+        let mask = singleton_mask.map_or(0, |key| key(&name));
+        let repeated = seen & mask != 0;
+        seen |= mask;
+        let payload = input.bytes(length)?;
+        if singleton_mask.is_some() {
+            // Advance the enclosing cursor by the declared length, even when
+            // the API decoder can read a shorter complete body.
+            let size = attribute_size::measure(&name, payload);
+            let status = AttributeStatus {
+                payload_offset: input.offset() - length,
+                duplicate: repeated,
+                wrong_length: !matches!(size, Ok(n) if n == length),
+            };
+            let body = payload.get(..size.unwrap_or(length)).unwrap_or(payload);
+            visit(&name, name_index, body, body, status)?;
+        } else {
+            visit(&name, name_index, payload, remaining, AttributeStatus::default())?;
+        }
     }
     Ok(())
 }
@@ -1876,6 +2232,8 @@ fn read_code(
     remaining: &[u8],
     declared_length: usize,
     checks: &format::MemberChecks<'_>,
+    singleton_mask: Option<fn(&str) -> u64>,
+    base: usize,
     mut model: Option<&mut ModelCode>,
 ) -> Result<Code> {
     let invalid = |reason| ClassFormatFailure::InClass(reason, checks.class.into());
@@ -1912,6 +2270,9 @@ fn read_code(
                     ),
                 invalid("Catch type in exception table has bad constant type".into())
             );
+            if let Some(meta) = model.as_mut() {
+                meta.catch_types.push(class);
+            }
             Ok(ExceptionHandler {
                 start,
                 end,
@@ -1924,9 +2285,29 @@ fn read_code(
     let mut lines = Vec::new();
     let mut local_names = Vec::new();
     let mut seen_locals = std::collections::HashSet::new();
-    attributes(pool, &mut input, |name, bytes| {
+    attributes_with_input(pool, &mut input, singleton_mask, |name, name_index, bytes, _, status| {
         if let Some(m) = model.as_mut() {
-            m.attributes.push(name.to_owned())
+            if m.retain_bytes.is_some_and(|keep| keep(name)) {
+                m.raw.insert(m.attributes.len(), bytes.to_vec());
+            }
+            let status = AttributeStatus { payload_offset: base + status.payload_offset, ..status };
+            m.attributes.push(ModelAttribute::new(name, name_index, bytes, status));
+            m.debug_ranges.push(0..0);
+            if status.duplicate { return Ok(()); }
+            if matches!(name, "RuntimeVisibleTypeAnnotations" | "RuntimeInvisibleTypeAnnotations") {
+                let mut indices = Vec::new();
+                let types = annotations::code_types(pool, bytes, length, &mut |index| indices.push(index))?;
+                for item in &types {
+                    if item.ordinal >= 13 {
+                        m.type_labels.push(usize::from(item.first));
+                    }
+                    for &(start, end, _) in &item.ranges {
+                        m.type_labels.extend([usize::from(start), usize::from(end)]);
+                    }
+                }
+                m.type_annotations.push((name == "RuntimeVisibleTypeAnnotations", types, indices));
+            }
+
         }
         if name == "StackMapTable" && checks.major >= 50 {
             ensure!(
@@ -1942,6 +2323,10 @@ fn read_code(
                 bytes.len() == 2 + usize::from(count) * 10,
                 invalid(format!("{name} has wrong length"))
             );
+            if let Some(m) = model.as_mut() {
+                let start = m.variables.len();
+                *m.debug_ranges.last_mut().unwrap() = start..start + usize::from(count);
+            }
             for _ in 0..count {
                 let start = usize::from(table.u16()?);
                 let span = usize::from(table.u16()?);
@@ -1969,6 +2354,8 @@ fn read_code(
                 })?;
                 if let Some(m) = model.as_mut() {
                     m.variables.push(ModelVariable {
+                        name_index,
+                        descriptor_index: signature_index,
                         generic: name == "LocalVariableTypeTable",
                         slot,
                         start,
@@ -1999,6 +2386,25 @@ fn read_code(
                 }
             }
         }
+        if name == "CharacterRangeTable" && let Some(m) = model.as_mut() {
+            let mut table = Reader::new(bytes);
+            let count = usize::from(table.u16()?);
+            ensure!(
+                bytes.len() == 2 + count * 14,
+                invalid("CharacterRangeTable attribute has wrong length".into())
+            );
+            let start = m.character_ranges.len();
+            *m.debug_ranges.last_mut().unwrap() = start..start + count;
+            for _ in 0..count {
+                m.character_ranges.push(ModelCharacterRange {
+                    start: table.u16()?,
+                    end: table.u16()?,
+                    source_start: table.u32()? as i32,
+                    source_end: table.u32()? as i32,
+                    flags: table.u16()?,
+                });
+            }
+        }
         if name == "LineNumberTable" {
             let mut table = Reader::new(bytes);
             let count = table.u16()?;
@@ -2006,13 +2412,21 @@ fn read_code(
                 bytes.len() == 2 + usize::from(count) * 4,
                 invalid("LineNumberTable attribute has wrong length".into())
             );
+            if let Some(m) = model.as_mut() {
+                let start = m.raw_lines.len();
+                *m.debug_ranges.last_mut().unwrap() = start..start + usize::from(count);
+            }
             for _ in 0..count {
                 let start = usize::from(table.u16()?);
                 ensure!(
                     start < length,
                     invalid("Invalid pc in LineNumberTable".into())
                 );
-                lines.push((start, table.u16()?));
+                let line = table.u16()?;
+                if let Some(m) = model.as_mut() {
+                    m.raw_lines.push((start as u16, line));
+                }
+                lines.push((start, line));
             }
         }
         Ok(())

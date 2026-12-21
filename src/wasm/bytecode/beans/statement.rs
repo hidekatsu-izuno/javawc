@@ -1,4 +1,5 @@
 //! JavaBeans executable statements and lazy, explicitly bindable expressions.
+mod el;
 use super::*;
 use crate::java::classfile::{SYNTHETIC, VARARGS};
 use crate::wasm::bytecode::{
@@ -613,33 +614,7 @@ fn resolve_class<R: Read + Seek>(
             W::End,
         ]);
     }
-    c.extend([
-        W::Call(call(
-            base,
-            Builtin::Thread,
-            "currentThread",
-            "()Ljava/lang/Thread;",
-            l,
-        )?),
-        W::Call(virtual_call(
-            Builtin::Thread,
-            "getContextClassLoader",
-            "()Ljava/lang/ClassLoader;",
-            l,
-        )?),
-        W::LocalTee(MEMBER),
-        W::RefIsNull,
-        W::If(BlockType::Empty),
-        W::Call(call(
-            base,
-            Builtin::ClassLoader,
-            "getSystemClassLoader",
-            "()Ljava/lang/ClassLoader;",
-            l,
-        )?),
-        W::LocalSet(MEMBER),
-        W::End,
-    ]);
+    context_or_system_loader(base, MEMBER, l, c)?;
     exceptions::open_catch(c);
     c.extend([
         W::LocalGet(ACTUAL),
@@ -682,7 +657,12 @@ fn resolve_class<R: Read + Seek>(
 // Resolve public overloads using runtime argument classes. A boxed value
 // matches a primitive of its own kind. As in AbstractFinder, null arguments
 // are ignored for both applicability and specificity.
-fn resolve<R: Read + Seek>(ctor: bool, l: &mut Linker<R>, c: &mut Vec<W<'static>>) -> Result<()> {
+fn resolve<R: Read + Seek>(
+    ctor: bool,
+    el: bool,
+    l: &mut Linker<R>,
+    c: &mut Vec<W<'static>>,
+) -> Result<()> {
     let (member, getter, descriptor, array_type) = if ctor {
         (
             Builtin::ReflectConstructor,
@@ -758,6 +738,9 @@ fn resolve<R: Read + Seek>(ctor: bool, l: &mut Linker<R>, c: &mut Vec<W<'static>
         ]);
     }
     let modifiers = virtual_call(member, "getModifiers", "()I", l)?;
+    if el {
+        c.extend([W::I32Const(0), W::LocalSet(el::RANK)]);
+    }
     c.extend([
         W::LocalGet(MEMBER),
         W::Call(modifiers),
@@ -766,11 +749,11 @@ fn resolve<R: Read + Seek>(ctor: bool, l: &mut Linker<R>, c: &mut Vec<W<'static>
         W::If(BlockType::Empty),
         W::I32Const(1),
         W::LocalSet(HAS_VARARGS),
-        W::Else,
-        W::LocalGet(EXPAND),
-        W::BrIf(1),
-        W::End,
     ]);
+    if el {
+        c.extend([W::I32Const(el::VARIADIC), W::LocalSet(el::RANK)]);
+    }
+    c.extend([W::Else, W::LocalGet(EXPAND), W::BrIf(1), W::End]);
     c.extend([
         W::LocalGet(MEMBER),
         W::Call(virtual_call(
@@ -846,15 +829,28 @@ fn resolve<R: Read + Seek>(ctor: bool, l: &mut Linker<R>, c: &mut Vec<W<'static>
         cast(args),
         W::LocalGet(ARG),
         W::ArrayGet(args),
-        W::LocalTee(ACTUAL),
-        W::RefIsNull,
-        W::I32Eqz,
-        W::If(BlockType::Empty),
+        W::LocalSet(ACTUAL),
+    ]);
+    if !el {
+        c.extend([
+            W::LocalGet(ACTUAL),
+            W::RefIsNull,
+            W::I32Eqz,
+            W::If(BlockType::Empty),
+        ]);
+    }
+    c.extend([
         W::LocalGet(TYPES),
         cast(types),
         W::LocalGet(ARG),
         W::ArrayGet(types),
-        W::LocalTee(FORMAL),
+        W::LocalSet(FORMAL),
+    ]);
+    if el {
+        el::exact(l, c)?;
+    }
+    c.extend([
+        W::LocalGet(FORMAL),
         W::Call(virtual_call(Builtin::Class, "isPrimitive", "()Z", l)?),
         W::If(BlockType::Empty),
     ]);
@@ -888,8 +884,35 @@ fn resolve<R: Read + Seek>(ctor: bool, l: &mut Linker<R>, c: &mut Vec<W<'static>
         W::LocalGet(FORMAL),
         W::LocalGet(ACTUAL),
         W::Call(virtual_call(Builtin::Class, "isInstance", EQUALS, l)?),
+    ]);
+    if el {
+        // During the unexpanded pass the final argument must already
+        // match the array. Only try coercion against its component later.
+        c.extend([
+            W::If(BlockType::Result(ValType::I32)),
+            W::I32Const(1),
+            W::Else,
+            W::LocalGet(el::RANK),
+            W::I32Const(el::VARIADIC),
+            W::I32Eq,
+            W::LocalGet(EXPAND),
+            W::I32Eqz,
+            W::I32And,
+            W::LocalGet(ARG),
+            W::I32Const(1),
+            W::I32Add,
+            W::LocalGet(COUNT),
+            W::I32Eq,
+            W::I32And,
+            W::I32Eqz,
+            W::If(BlockType::Result(ValType::I32)),
+        ]);
+        el::applicable(l, c)?;
+        c.extend([W::Else, W::I32Const(0), W::End, W::End]);
+    }
+    c.extend([
         W::I32Eqz,
-        W::BrIf(3),
+        W::BrIf(if el { 2 } else { 3 }),
         W::LocalGet(BEST),
         W::RefIsNull,
         W::I32Eqz,
@@ -907,12 +930,16 @@ fn resolve<R: Read + Seek>(ctor: bool, l: &mut Linker<R>, c: &mut Vec<W<'static>
             W::LocalGet(parent),
             W::LocalGet(child),
             W::Call(assignable),
-            W::I32And,
-            W::LocalSet(flag),
         ]);
+        if el {
+            el::numeric(parent, child, args, assignable, l, c);
+        }
+        c.extend([W::I32And, W::LocalSet(flag)]);
+    }
+    if !el {
+        c.push(W::End);
     }
     c.extend([
-        W::End,
         W::End,
         W::LocalGet(ARG),
         W::I32Const(1),
@@ -925,6 +952,26 @@ fn resolve<R: Read + Seek>(ctor: bool, l: &mut Linker<R>, c: &mut Vec<W<'static>
         W::RefIsNull,
         W::I32Eqz,
         W::If(BlockType::Empty),
+    ]);
+    if el {
+        // Compare specificity only within the winning applicability phase.
+        c.extend([
+            W::LocalGet(el::RANK),
+            W::LocalGet(el::BEST_RANK),
+            W::I32GtU,
+            W::BrIf(1),
+            W::LocalGet(el::RANK),
+            W::LocalGet(el::BEST_RANK),
+            W::I32LtU,
+            W::If(BlockType::Empty),
+            W::I32Const(1),
+            W::LocalSet(USE_NEW),
+            W::I32Const(0),
+            W::LocalSet(USE_OLD),
+            W::End,
+        ]);
+    }
+    c.extend([
         W::LocalGet(USE_NEW),
         W::LocalGet(USE_OLD),
         W::I32And,
@@ -959,6 +1006,11 @@ fn resolve<R: Read + Seek>(ctor: bool, l: &mut Linker<R>, c: &mut Vec<W<'static>
         W::LocalGet(USE_OLD),
         W::BrIf(1),
         W::End,
+    ]);
+    if el {
+        c.extend([W::LocalGet(el::RANK), W::LocalSet(el::BEST_RANK)]);
+    }
+    c.extend([
         W::I32Const(0),
         W::LocalSet(AMBIGUOUS),
         W::LocalGet(EXPAND),
@@ -987,6 +1039,14 @@ fn resolve<R: Read + Seek>(ctor: bool, l: &mut Linker<R>, c: &mut Vec<W<'static>
     Ok(())
 }
 
+fn selection_locals(el: bool) -> Vec<ValType> {
+    let mut locals = resolver_locals(TYPE);
+    if el {
+        locals.extend([ValType::I32; 2]);
+    }
+    locals
+}
+
 // Internal EL helper parameters are (constructor, class, name, arguments).
 // TARGET == TYPE restricts method selection to public static members.
 pub(in crate::wasm::bytecode) fn find_static_member<R: Read + Seek>(
@@ -1003,16 +1063,17 @@ pub(in crate::wasm::bytecode) fn find_static_member<R: Read + Seek>(
         W::LocalGet(0),
         W::If(BlockType::Result(PAYLOAD)),
     ]);
-    resolve(true, l, c)?;
+    resolve(true, true, l, c)?;
     c.push(W::Else);
-    resolve(false, l, c)?;
+    resolve(false, true, l, c)?;
     c.push(W::End);
-    Ok(resolver_locals(TYPE))
+    Ok(selection_locals(true))
 }
 
 // EventHandler uses the same overload rules, with target, name and arguments
 // already occupying the corresponding Statement scratch locals.
 pub(in crate::wasm::bytecode) fn find_action<R: Read + Seek>(
+    el: bool,
     l: &mut Linker<R>,
     c: &mut Vec<W<'static>>,
 ) -> Result<Vec<ValType>> {
@@ -1025,8 +1086,8 @@ pub(in crate::wasm::bytecode) fn find_action<R: Read + Seek>(
         W::ArrayLen,
         W::LocalSet(COUNT),
     ]);
-    resolve(false, l, c)?;
-    Ok(resolver_locals(TYPE))
+    resolve(false, el, l, c)?;
+    Ok(selection_locals(el))
 }
 
 fn select<R: Read + Seek>(ctor: bool, l: &mut Linker<R>, c: &mut Vec<W<'static>>) -> Result<()> {
@@ -1035,7 +1096,7 @@ fn select<R: Read + Seek>(ctor: bool, l: &mut Linker<R>, c: &mut Vec<W<'static>>
     } else {
         Builtin::Method
     };
-    resolve(ctor, l, c)?;
+    resolve(ctor, false, l, c)?;
     c.extend([W::RefIsNull, W::I32Eqz, W::If(BlockType::Empty)]);
     exceptions::open_catch(c);
     c.push(W::LocalGet(BEST));

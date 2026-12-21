@@ -10,11 +10,17 @@ pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
         abi::MODULE,
         Import::SocketOpenDatagram.name(),
         |mut caller: Caller<'_, T>, address: Rooted<StructRef>, port: i32| {
+            if !crate::runtime_cli::network::allowed() {
+                return Ok((op::CONNECT, None));
+            }
             let Ok(port) = u16::try_from(port) else {
                 return Ok((op::ARGUMENT, None));
             };
             let mut peer = socket_address(&mut caller, &address)?;
             peer.set_port(port);
+            if !crate::runtime_cli::network::permits(peer) {
+                return Ok((op::CONNECT, None));
+            }
             let object = address.to_owned_rooted(&mut caller)?;
             let result = in_tokio(async {
                 let local = if peer.is_ipv4() {
@@ -60,6 +66,9 @@ pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
                 None => SocketAddr::from((Ipv4Addr::UNSPECIFIED, 0)),
             };
             address.set_port(port);
+            if !crate::runtime_cli::network::permits(address) {
+                return Ok(op::BIND);
+            }
             let socket = endpoint(&caller, &handle)?.socket()?;
             let result = in_tokio(async {
                 let mut phase = socket.phase.lock().await;

@@ -41,7 +41,7 @@ PY
 "$java" -jar app.jar data/*.jar >expected
 "$cli" compile --java-version "$release" app.jar -o app.wasm
 mv app.jar hidden
-"$cli" run --dir "$work/data::/data" app.wasm -- /data/aliases.jar /data/cr.jar /data/repeated.jar /data/reverse.jar >actual
+"$cli" run --allow-dir "$work/data::/data" app.wasm -- /data/aliases.jar /data/cr.jar /data/repeated.jar /data/reverse.jar >actual
 diff -u expected actual
 for jar in field.jar section.jar long.jar unterminated.jar; do
     if "$java" -jar "$jar" >ref.log 2>&1; then echo "OpenJDK accepted $jar"; exit 1; fi

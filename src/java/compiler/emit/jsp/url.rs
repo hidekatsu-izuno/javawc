@@ -128,8 +128,7 @@ impl Url {
                 2,
                 0,
             )?;
-            imports::close_before_return(pool, code, helpers)?;
-            code.op(&[0xb1], 0, 0)?;
+            scripting::stop_page(pool, code, helpers)?;
             return Ok(false);
         }
         if let Some((key, scope)) = &self.var {

@@ -279,13 +279,26 @@ pub(super) fn attach<R: Read + Seek>(
     linker: &mut Linker<R>,
     code: &mut Vec<W<'static>>,
 ) -> Result<()> {
+    attach_to(kind, None, linker, code)
+}
+
+pub(super) fn attach_to<R: Read + Seek>(
+    kind: i32,
+    explicit: Option<Class>,
+    linker: &mut Linker<R>,
+    code: &mut Vec<W<'static>>,
+) -> Result<()> {
     linker.future_refresh();
     for &(support, _) in Support::EXPORTS {
         linker.future_support(support);
     }
     let target = linker.builtin_instance(Builtin::Concurrent(Class::Completable));
     let node = linker.builtin_instance(Builtin::Concurrent(Class::Listener));
-    dependent(target, linker, code)?;
+    if let Some(class) = explicit {
+        code.push(W::StructNewDefault(linker.builtin_instance(Builtin::Concurrent(class))));
+    } else {
+        dependent(target, linker, code)?;
+    }
     code.extend([
         W::LocalSet(2),
         W::RefNull(NULL_REF),

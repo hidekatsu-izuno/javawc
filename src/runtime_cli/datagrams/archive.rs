@@ -83,6 +83,21 @@ pub(in crate::runtime_cli) fn link<T: 'static>(
                         -1
                     })
                 }
+                -4 => {
+                    // Selection must not consume the next packet, including an empty one.
+                    let interest = key & (selector::READ | selector::WRITE);
+                    if interest == 0 {
+                        return Ok(0);
+                    }
+                    let ready = in_tokio(d.socket_poll(fd, interest, 0))?;
+                    Ok(if ready < 0 || ready & selector::INVALID != 0 {
+                        0
+                    } else if ready & (selector::ERROR | selector::HANGUP) != 0 {
+                        interest
+                    } else {
+                        ready & interest
+                    })
+                }
                 _ => Ok(i32::try_from(d.socket_option(
                     fd,
                     level,

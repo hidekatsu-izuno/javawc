@@ -60,12 +60,9 @@ pub(in crate::wasm::bytecode::bean_validation) fn create<R: Read + Seek>(
     }
     c.push(W::RefNull(NULL_REF));
     if kind == ConfigurationImpl {
-        // Programmatic properties, mapping streams and traversable resolver.
-        c.extend([
-            W::RefNull(NULL_REF),
-            W::RefNull(NULL_REF),
-            W::RefNull(NULL_REF),
-        ]);
+        // Properties, programmatic mappings, traversal, resolver, active
+        // factory, XML streams and the resolved extractor array for the SPI.
+        c.extend((0..7).map(|_| W::RefNull(NULL_REF)));
     } else {
         c.push(W::RefNull(NULL_REF)); // validator context traversal override
     }
@@ -220,6 +217,17 @@ pub(in crate::wasm::bytecode::bean_validation) fn snapshot<R: Read + Seek>(
             xml::apply(class, factory, l, c)?;
             c.push(W::LocalGet(1));
         }
+        // Publish only after XML initialization succeeds. The registration
+        // array remains separate for subsequent addValueExtractor calls.
+        c.extend([
+            W::LocalGet(0),
+            cast(class),
+            W::LocalGet(4),
+            W::StructSet {
+                struct_type_index: class,
+                field_index: config_state::RESOLVED_EXTRACTORS,
+            },
+        ]);
     } else {
         let inherit = |slot, parent, c: &mut Code| {
             field(class, slot, 0, c);

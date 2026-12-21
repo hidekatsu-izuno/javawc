@@ -37,7 +37,7 @@ for java in "$@"; do
     mkdir -p "$ref" "$runtime"
     (cd "$ref"; "$java" -Djava.awt.headless=true -jar "$work/app.jar") >"$work/expected"
     "$cli" compile --java-version "$version" "$work/app.jar" -o "$work/app.wasm"
-    "$cli" run --dir "$runtime::." "$work/app.wasm" >"$work/actual"
+    "$cli" run --allow-dir "$runtime::." "$work/app.wasm" >"$work/actual"
     diff -u "$work/expected" "$work/actual"
     if [[ $probe == ImagePngBandsProbe || $probe == ImageIoResourceProbe || $probe == ImageIoCacheProbe ]]; then
         echo "PASS $probe (Java $version)"
@@ -45,7 +45,7 @@ for java in "$@"; do
     fi
     if [[ $probe == ImageIoBitmapProbe ]]; then
         "$java" -Djava.awt.headless=true -jar "$work/app.jar" "$runtime/sample.bmp" "$runtime/sample.wbmp" >"$work/expected"
-        "$cli" run --dir "$ref::." "$work/app.wasm" -- sample.bmp sample.wbmp >"$work/actual"
+        "$cli" run --allow-dir "$ref::." "$work/app.wasm" -- sample.bmp sample.wbmp >"$work/actual"
         diff -u "$work/expected" "$work/actual"
         echo "PASS $probe (Java $version)"
         continue
@@ -53,14 +53,14 @@ for java in "$@"; do
     if [[ $probe == GrayPngWriterProbe || $probe == ImagePngPassProbe ]]; then
         (cd "$runtime"; "$java" -Djava.awt.headless=true -jar "$work/app.jar" check) >"$work/actual"
         diff -u "$work/expected" "$work/actual"
-        "$cli" run --dir "$ref::." "$work/app.wasm" -- check >"$work/actual"
+        "$cli" run --allow-dir "$ref::." "$work/app.wasm" -- check >"$work/actual"
         diff -u "$work/expected" "$work/actual"
         echo "PASS $probe (Java $version)"
         continue
     fi
     # Exchange PNG output to catch symmetric channel-order or alpha mistakes.
     "$java" -Djava.awt.headless=true -jar "$work/app.jar" "$runtime/encoded.png" >"$work/expected"
-    "$cli" run --dir "$ref::." "$work/app.wasm" -- encoded.png >"$work/actual"
+    "$cli" run --allow-dir "$ref::." "$work/app.wasm" -- encoded.png >"$work/actual"
     diff -u "$work/expected" "$work/actual"
     echo "PASS ImageIoProbe (Java $version)"
 done

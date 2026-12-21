@@ -85,6 +85,8 @@ fn arguments(method: &Method) -> &str {
         .map_or(&method.descriptor, |(args, _)| args)
 }
 
+const SELECT: &str = "Ljakarta/validation/executable/ValidateOnExecution;";
+
 pub(super) fn method(
     class: &ClassFile,
     declaring: &ClassFile,
@@ -94,11 +96,12 @@ pub(super) fn method(
     settings: &crate::wasm::validation_xml::Settings,
     validation: &mut Validation,
     mut constraint: impl FnMut(&RuntimeAnnotation) -> Result<bool>,
-) -> Result<()> {
+) -> Result<bool> {
     // An erased generic interface and a covariant return can have a
     // different descriptor from the method called by the generated servlet.
     let mut signatures = BTreeSet::from([arguments(endpoint)]);
     signatures.extend(bridges(declaring, endpoint).map(arguments));
+    let mut declarations = Vec::new();
     for owner in std::iter::once(class).chain(ancestors) {
         for m in &owner.methods {
             if m.name != endpoint.name
@@ -127,12 +130,14 @@ pub(super) fn method(
                     || mapped.cross.is_some();
                 validation.result |= result && mapped.result.is_some();
             }
-            for ann in owner.runtime_member_annotations(&m.name, &m.descriptor, false)? {
-                if constraint(&ann)? {
+            let annotations = owner.runtime_member_annotations(&m.name, &m.descriptor, false)?;
+            for ann in &annotations {
+                if constraint(ann)? {
                     validation.parameters |= !ann.descriptor.starts_with("Ljakarta/validation/");
                     validation.result |= result;
                 }
             }
+            declarations.push((owner, annotations));
             for ann in owner.type_annotations(m.visible_type_annotations.as_deref())? {
                 if constraint(&ann.annotation)? {
                     match ann.target {
@@ -151,21 +156,59 @@ pub(super) fn method(
             }
         }
     }
-    Ok(())
+    if !settings.enabled {
+        return Ok(false);
+    }
+    // Validation follows the original declaration even if the overriding
+    // method replaced all REST annotations. Do not mistake an unrelated
+    // overload or a parallel interface for an overridden method.
+    let mut original = None;
+    for (owner, annotations) in &declarations {
+        if declarations.len() > 1 && overrides(owner, &declarations, ancestors) {
+            if annotations.iter().any(|a| a.descriptor == SELECT) {
+                validation.invalid_override = true;
+                return Ok(false);
+            }
+        } else if original.is_none() {
+            original = Some((owner, annotations));
+        }
+    }
+    let Some((owner, annotations)) = original else {
+        return Ok(false);
+    };
+    let class_annotations = owner.runtime_annotations(|d| d == SELECT)?;
+    Ok(enabled(endpoint, annotations, &class_annotations, settings))
+}
+
+fn overrides(
+    owner: &ClassFile,
+    declarations: &[(&ClassFile, Vec<RuntimeAnnotation>)],
+    ancestors: &[ClassFile],
+) -> bool {
+    let mut pending = owner.super_class.iter().chain(&owner.interfaces).collect::<Vec<_>>();
+    let mut seen = BTreeSet::new();
+    while let Some(name) = pending.pop() {
+        if !seen.insert(name) {
+            continue;
+        }
+        if declarations.iter().any(|(parent, _)| parent.name == *name) {
+            return true;
+        }
+        if let Some(parent) = ancestors.iter().find(|p| p.name == *name) {
+            pending.extend(parent.super_class.iter().chain(&parent.interfaces));
+        }
+    }
+    false
 }
 
 // Resolve the mode before emitting the servlet. Parameter binding and
 // validation of the resource bean are independent of executable checks.
-pub(super) fn enabled(
+fn enabled(
     method: &Method,
     attrs: &[RuntimeAnnotation],
     class: &[RuntimeAnnotation],
     settings: &crate::wasm::validation_xml::Settings,
 ) -> bool {
-    if !settings.enabled {
-        return false;
-    }
-    const SELECT: &str = "Ljakarta/validation/executable/ValidateOnExecution;";
     let getter = method.descriptor.starts_with("()")
         && ((method.name.starts_with("get")
             && method.name.len() > 3

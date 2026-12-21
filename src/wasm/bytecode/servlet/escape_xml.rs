@@ -175,3 +175,174 @@ pub(super) fn emit<R: Read + Seek>(
     locals.push(ValType::I64);
     Ok(locals)
 }
+
+/// c:out owns the output operation, not the Reader. Keep completed chunks
+/// visible if a later read fails, and leave closing to the caller.
+pub(super) fn write_out<R: Read + Seek>(
+    class: u32,
+    l: &mut Linker<R>,
+    c: &mut Vec<W<'static>>,
+) -> Result<Vec<ValType>> {
+    use super::Class;
+    use crate::wasm::bytecode::{documents, instant::static_call, writers};
+    use documents::virtual_call;
+    use wasm_encoder::HeapType;
+
+    // Parameters are the current sink, value, fallback text and escape flag.
+    const BUFFER: u32 = 4;
+    const COUNT: u32 = 5;
+    const ERROR: u32 = 6;
+    const CHUNK: i32 = 4096;
+    let reader = Builtin::Document(documents::Class::CharacterReader);
+    let writer = Builtin::Writer(writers::Class::Writer);
+    let chars = l.classes.load("[C")?;
+    let builder = l.classes.load_builtin(Builtin::StringBuilder);
+    let escape = static_call(
+        class,
+        Builtin::Servlet(Class::FormattingLocale),
+        "escapeXml",
+        "(Ljava/lang/String;Z)Ljava/lang/String;",
+        l,
+    )?;
+    exceptions::open_catch(c);
+    c.extend([
+        W::LocalGet(1),
+        W::RefTestNonNull(HeapType::Concrete(l.classes.load_builtin(reader))),
+        W::If(BlockType::Empty),
+        W::I32Const(CHUNK),
+        W::ArrayNewDefault(chars),
+        W::LocalSet(BUFFER),
+        W::Else,
+        W::LocalGet(1),
+        W::RefIsNull,
+        W::If(BlockType::Empty),
+        W::LocalGet(2),
+        W::RefIsNull,
+        W::If(BlockType::Empty),
+        W::Return,
+        W::End,
+        W::Else,
+        W::LocalGet(1),
+        W::Call(l.object_to_string()?),
+        W::LocalSet(2),
+        W::End,
+        W::End,
+        W::Loop(BlockType::Empty),
+        W::LocalGet(BUFFER),
+        W::RefIsNull,
+        W::I32Eqz,
+        W::If(BlockType::Empty),
+        W::LocalGet(1),
+        W::LocalGet(BUFFER),
+        W::I32Const(0),
+        W::I32Const(CHUNK),
+        W::Call(virtual_call(reader, "read", "([CII)I", l)?),
+        W::LocalTee(COUNT),
+        W::I32Const(-1),
+        W::I32Eq,
+        W::If(BlockType::Empty),
+        W::Return,
+        W::End,
+        // Discarded bodies still consume the reader. With escaping disabled,
+        // pass the original char range through without allocating a String.
+        W::LocalGet(0),
+        W::RefIsNull,
+        W::BrIf(1),
+        W::LocalGet(3),
+        W::I32Eqz,
+        W::If(BlockType::Empty),
+        W::LocalGet(0),
+        W::RefTestNonNull(HeapType::Concrete(builder)),
+        W::If(BlockType::Empty),
+        W::LocalGet(0),
+        W::LocalGet(BUFFER),
+        W::I32Const(0),
+        W::LocalGet(COUNT),
+        W::Call(virtual_call(
+            Builtin::StringBuilder,
+            "append",
+            "([CII)Ljava/lang/StringBuilder;",
+            l,
+        )?),
+        W::Drop,
+        W::Else,
+        W::LocalGet(0),
+        W::LocalGet(BUFFER),
+        W::I32Const(0),
+        W::LocalGet(COUNT),
+        W::Call(virtual_call(writer, "write", "([CII)V", l)?),
+        W::End,
+        W::Br(2),
+        W::End,
+        W::LocalGet(BUFFER),
+        W::I32Const(0),
+        W::LocalGet(COUNT),
+        W::Call(static_call(
+            class,
+            Builtin::String,
+            "valueOf",
+            "([CII)Ljava/lang/String;",
+            l,
+        )?),
+        W::LocalSet(2),
+        W::End,
+        W::LocalGet(0),
+        W::RefIsNull,
+        W::I32Eqz,
+        W::If(BlockType::Empty),
+        W::LocalGet(2),
+        W::LocalGet(3),
+        W::Call(escape),
+        W::LocalSet(2),
+        W::LocalGet(0),
+        W::RefTestNonNull(HeapType::Concrete(builder)),
+        W::If(BlockType::Empty),
+        W::LocalGet(0),
+        W::LocalGet(2),
+        W::Call(virtual_call(
+            Builtin::StringBuilder,
+            "append",
+            "(Ljava/lang/String;)Ljava/lang/StringBuilder;",
+            l,
+        )?),
+        W::Drop,
+        W::Else,
+        W::LocalGet(0),
+        W::LocalGet(2),
+        W::Call(virtual_call(writer, "write", "(Ljava/lang/String;)V", l)?),
+        W::End,
+        W::End,
+        W::LocalGet(BUFFER),
+        W::RefIsNull,
+        W::I32Eqz,
+        W::BrIf(0),
+        W::End,
+        W::Return,
+    ]);
+    exceptions::close_catch(c);
+    c.extend([
+        W::LocalTee(ERROR),
+        W::RefTestNonNull(HeapType::Concrete(l.builtin_instance(Builtin::IOException))),
+        W::I32Eqz,
+        W::If(BlockType::Empty),
+        W::LocalGet(ERROR),
+        W::Throw(exceptions::TAG),
+        W::End,
+        W::LocalGet(ERROR),
+        W::Call(virtual_call(
+            Builtin::Throwable,
+            "toString",
+            "()Ljava/lang/String;",
+            l,
+        )?),
+        W::LocalSet(2),
+    ]);
+    c.extend(exceptions::new_throwable(
+        l.exception(Builtin::Servlet(Class::JspException)),
+        W::LocalGet(ERROR),
+        W::LocalGet(2),
+        true,
+    ));
+    c.push(W::Throw(exceptions::TAG));
+    Ok(vec![PAYLOAD, ValType::I32, PAYLOAD])
+}

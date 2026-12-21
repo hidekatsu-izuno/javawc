@@ -27,6 +27,13 @@ pub(in crate::wasm::bytecode) type Fields = &'static [(&'static str, &'static st
 pub(in crate::wasm::bytecode) const LIST_ELEMENTS: u32 = collections::ARRAY_LIST_ELEMENTS;
 pub(in crate::wasm::bytecode) const LIST_SIZE: u32 = collections::ARRAY_LIST_SIZE;
 
+pub(in crate::wasm::bytecode) const ICC_PROFILE:Builtin=Builtin::Desktop(crate::wasm::bytecode::desktop::Class::IccProfile);
+pub(in crate::wasm::bytecode) const ICC_RESOLVED:u32=4;
+pub(in crate::wasm::bytecode) const ICC_NAMES:[(&str,&str,i32);5]=[
+    ("CS_sRGB","sRGB",1000),("CS_CIEXYZ","CIEXYZ",1001),("CS_PYCC","PYCC",1002),
+    ("CS_GRAY","GRAY",1003),("CS_LINEAR_RGB","LINEAR_RGB",1004)
+];
+
 const ATTRIBUTE: Builtin =
     Builtin::Language(LanguageClass::Management(Management::Jmx(Jmx::Attribute)));
 pub(in crate::wasm::bytecode) const OBJECT_NAME: Builtin =
@@ -80,6 +87,7 @@ pub(in crate::wasm::bytecode) fn slot(builtin: Builtin, name: &str) -> Option<u3
         (Builtin::Collections(Collection::SingletonMap), "v") => 1,
         (Builtin::Collections(Collection::Uuid), "leastSigBits") => uuid::LEAST,
         (Builtin::Collections(Collection::Uuid), "mostSigBits") => uuid::MOST,
+        (owner @ (point::DIMENSION | point::INSETS), name) => return point::size_slot(owner, name),
         (point::OWNER | point::FLOAT | point::DOUBLE, name) => return point::slot(name),
         (Builtin::Collections(Collection::UnmodifiableCollection), "c")
         | (Builtin::Collections(Collection::UnmodifiableList), "list")
@@ -120,6 +128,11 @@ pub(in crate::wasm::bytecode) fn slot(builtin: Builtin, name: &str) -> Option<u3
         }
         (Builtin::IoException(io::Class::OptionalData), "eof") => io::OPTIONAL_EOF,
         (Builtin::IoException(io::Class::OptionalData), "length") => io::OPTIONAL_LENGTH,
+        (Builtin::Crypto(CryptoClass::SignedObject), "content") => 0,
+        (Builtin::Crypto(CryptoClass::SignedObject), "signature") => 1,
+        (Builtin::Crypto(CryptoClass::SignedObject), "thealgorithm") => 2,
+        (Builtin::Crypto(CryptoClass::CertificateRep | CryptoClass::CertPathRep), "type") => 0,
+        (Builtin::Crypto(CryptoClass::CertificateRep | CryptoClass::CertPathRep), "data") => 1,
         (Builtin::Crypto(CryptoClass::InterruptedIo), "bytesTransferred") => io::BYTES_TRANSFERRED,
         (Builtin::Crypto(CryptoClass::SealedObject), "encodedParams") => 0,
         (Builtin::Crypto(CryptoClass::SealedObject), "encryptedContent") => 1,
@@ -164,6 +177,21 @@ pub(in crate::wasm::bytecode) fn descriptor(builtin: Builtin, release: u16) -> O
             (350520924977331825, &[], false)
         }
         Language(LanguageClass::Management(Management::Rmi(k))) => return rmi_wire::descriptor(k),
+        Crypto(CryptoClass::SignedObject) => (
+            720502720485447167,
+            &[("content", "[B"), ("signature", "[B"), ("thealgorithm", "Ljava/lang/String;")],
+            false,
+        ),
+        Crypto(CryptoClass::CertificateRep) => (
+            -8563758940495660020,
+            &[("data", "[B"), ("type", "Ljava/lang/String;")],
+            false,
+        ),
+        Crypto(CryptoClass::CertPathRep) => (
+            3015633072427920915,
+            &[("data", "[B"), ("type", "Ljava/lang/String;")],
+            false,
+        ),
         Crypto(CryptoClass::InterruptedIo) => {
             (4020568460727500567, &[("bytesTransferred", "I")], false)
         }
@@ -264,6 +292,15 @@ pub(in crate::wasm::bytecode) fn descriptor(builtin: Builtin, release: u16) -> O
             false,
         ),
         Collections(Collection::EmptyList) => (8842843931221139166, &[], false),
+        ICC_PROFILE => (-3938515861990936766, &[("iccProfileSerializedDataVersion","I")],true),
+        Desktop(crate::wasm::bytecode::desktop::Class::IccProfileRgb) => (8505067385152579334,&[],false),
+        Desktop(crate::wasm::bytecode::desktop::Class::IccProfileGray) => (-1124721290732002649,&[],false),
+        point::DIMENSION => (4723952579491349524, &[("height", "I"), ("width", "I")], false),
+        point::INSETS => (
+            -2272572637695466749,
+            &[("bottom", "I"), ("left", "I"), ("right", "I"), ("top", "I")],
+            false,
+        ),
         point::OWNER => (-5276940640259749850, &[("x", "I"), ("y", "I")], false),
         point::FLOAT => (-2870572449815403710, &[("x", "F"), ("y", "F")], false),
         point::DOUBLE => (6150783262733311327, &[("x", "D"), ("y", "D")], false),

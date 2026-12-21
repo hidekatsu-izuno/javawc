@@ -10,6 +10,7 @@ mkdir -p lib classes web/WEB-INF/{classes,lib}
 cat > Lib.java <<'JAVA'
 public class Lib {
   public interface Callback { int call(int x); }
+  public static boolean accepts(Object value) { return value instanceof Callback; }
   static int state=11;
   public static int invoke(Callback c) { return Helper.dispatch(c, ++state); }
   public static String msg() { return "libraryOnlyX928563"; }
@@ -22,7 +23,7 @@ public class Lib {
 }
 JAVA
 cat > Helper.java <<'JAVA'
-public class Helper {
+public class Helper extends Main {
     static String shared() { return "sharedAcrossModules"; }
     static int dispatch(Lib.Callback c, int x) {
         return c.call(x) + Lib.state;
@@ -34,6 +35,9 @@ public class Main implements Lib.Callback {
  public int call(int x){return x*3;}
  public static void main(String[] args)throws Exception {
   System.out.println(Lib.invoke(new Main()));
+  System.out.println(Lib.accepts(new Helper()));
+  System.out.println(Lib.accepts(null));
+  System.out.println(Lib.accepts(new Object()));
   System.out.println(Lib.msg());
   System.out.println("mainOnlyX15498");
   System.out.println(Lib.shared() == Helper.shared());
@@ -91,7 +95,7 @@ assert locations("libraryOnlyX928563") == [False, True, False]
 shared = locations("sharedAcrossModules")
 assert not shared[0] and sum(shared) == 1
 PY
-JAVAWC_AOT_CACHE_DIR="$work/cache" "$cli" run separate.wasm >actual
+"$cli" run --allow-dir "" --aot-cache-dir "$work/cache" separate.wasm >actual
 if [[ $(uname -s) == Linux ]]; then
     files=("$work"/cache/*.cwasm)
     test "${#files[@]}" -eq 3

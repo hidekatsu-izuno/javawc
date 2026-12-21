@@ -1,7 +1,79 @@
 //! Security properties scoped to the current Java runtime.
 
 use super::*;
-use crate::wasm::bytecode::documents::nonnull;
+use crate::wasm::{
+    archive_runtime::Import,
+    bytecode::{
+        documents::nonnull,
+        exceptions::{self, io},
+        standard,
+    },
+};
+use wasm_encoder::HeapType;
+
+fn file_property<R: Read + Seek>(
+    set: bool,
+    linker: &mut Linker<R>,
+    code: &mut Vec<W<'static>>,
+) -> Result<()> {
+    let string = linker.runtime_string();
+    let chars = linker.classes.load("[C")?;
+    let value = if set { 2 } else { 1 };
+    let status = value + 1;
+    let release = linker.classes.target_release();
+    code.extend(standard::text(0, string, chars));
+    code.extend([
+        W::I32Const(i32::from(release)),
+        W::I32Const(i32::from(set)),
+        W::Call(linker.import(Import::SecurityProperty)),
+        W::LocalSet(value),
+        W::LocalSet(status),
+    ]);
+    if release >= 11 {
+        code.extend([W::LocalGet(status), W::If(BlockType::Empty)]);
+        let error = if release >= 25 {
+            code.extend([
+                W::LocalGet(status),
+                W::I32Const(2),
+                W::I32Eq,
+                W::If(BlockType::Result(PAYLOAD)),
+                W::StructNewDefault(linker.exception(Builtin::IoException(io::Class::NoSuchFile))),
+                W::Else,
+                W::RefNull(NULL_REF),
+                W::End,
+            ]);
+            Builtin::InternalError
+        } else {
+            code.push(W::StructNewDefault(
+                linker.exception(Builtin::IllegalArgumentException),
+            ));
+            Builtin::ExceptionInInitializerError
+        };
+        code.push(W::LocalSet(value));
+        code.extend(exceptions::new_throwable(
+            linker.exception(error),
+            W::LocalGet(value),
+            W::RefNull(NULL_REF),
+            true,
+        ));
+        code.extend([W::Throw(exceptions::TAG), W::End]);
+    }
+    if !set {
+        code.extend([
+            W::LocalGet(value),
+            W::RefIsNull,
+            W::If(BlockType::Empty),
+            W::RefNull(NULL_REF),
+            W::Return,
+            W::End,
+            W::LocalGet(value),
+            W::RefCastNonNull(HeapType::Concrete(chars)),
+            W::StructNew(string),
+            W::LocalSet(value),
+        ]);
+    }
+    Ok(())
+}
 
 pub(super) fn emit<R: Read + Seek>(
     class: u32,
@@ -14,6 +86,7 @@ pub(super) fn emit<R: Read + Seek>(
     nonnull(0, linker, code);
     if set {
         nonnull(1, linker, code);
+        file_property(true, linker, code)?;
         let (properties, init) = collections::constructor(class, PROPERTIES, "()V", linker)?;
         let put = virtual_call(
             PROPERTIES,
@@ -37,7 +110,7 @@ pub(super) fn emit<R: Read + Seek>(
             W::Call(put),
             W::Drop,
         ]);
-        return Ok(vec![PAYLOAD]);
+        return Ok(vec![PAYLOAD, ValType::I32]);
     }
     let get = virtual_call(
         PROPERTIES,
@@ -58,40 +131,11 @@ pub(super) fn emit<R: Read + Seek>(
         W::End,
         W::LocalTee(1),
         W::RefIsNull,
-        W::If(BlockType::Result(PAYLOAD)),
+        W::If(BlockType::Empty),
     ]);
-    for (property, value) in [
-        super::super::KEY_MANAGER_ALGORITHM,
-        super::super::TRUST_MANAGER_ALGORITHM,
-        ("keystore.type.compat", "true"),
-        ("jdk.sasl.disabledMechanisms", ""),
-        (
-            super::super::KEY_STORE_TYPE_PROPERTY,
-            if linker.classes.target_release() == 8 {
-                "jks"
-            } else {
-                "pkcs12"
-            },
-        ),
-    ] {
-        code.extend([
-            W::LocalGet(0),
-            W::Call(word(property, linker)),
-            W::Call(linker.string_equals()),
-            W::If(BlockType::Empty),
-            W::Call(word(value, linker)),
-            W::Return,
-            W::End,
-        ]);
-    }
-    code.extend([
-        W::RefNull(NULL_REF),
-        W::Else,
-        W::LocalGet(1),
-        W::Call(trim),
-        W::End,
-    ]);
-    Ok(vec![PAYLOAD])
+    file_property(false, linker, code)?;
+    code.extend([W::End, W::LocalGet(1), W::Call(trim)]);
+    Ok(vec![PAYLOAD, ValType::I32])
 }
 
 pub(in crate::wasm::bytecode) fn defaulted<R: Read + Seek>(

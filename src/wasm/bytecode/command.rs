@@ -284,9 +284,15 @@ pub(super) fn emit<R: Read + Seek>(
         let entered = locals.len() as u32;
         locals.push(ValType::I32);
         code.extend([W::I32Const(1), W::LocalSet(entered)]);
+        if let Some(display) = linker.browser.filter(|d| d.applet) {
+            display.prepare_applet(linker, &mut code)?;
+        }
         main.emit(&mut code);
         if !entry.boot && entry.discard_result {
             code.push(W::Drop);
+        }
+        if let Some(display) = linker.browser {
+            display.run(linker, &mut code)?;
         }
         invoke = Some((entry.boot, entered));
     } else if let Launch::AbstractInstance { initialize, name } = launch {

@@ -5,8 +5,7 @@ cd "$(dirname "$0")/.."
 cli=${JAVAWC_CLI:-target/debug/javawc-cli}
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
-export JAVAWC_AOT_CACHE_DIR="$work/cache"
-mkdir -m 700 "$JAVAWC_AOT_CACHE_DIR"
+mkdir -m 700 "$work/cache"
 api=${JAVAWC_SERVLET_API:-$HOME/.m2/repository/jakarta/servlet/jakarta.servlet-api/5.0.0/jakarta.servlet-api-5.0.0.jar}
 test -s "$api" || { echo "Set JAVAWC_SERVLET_API to jakarta.servlet-api 5.0.0" >&2; exit 1; }
 mkdir -p "$work"/{classes,lib,web/WEB-INF/lib}
@@ -92,13 +91,13 @@ for java in "$@"; do
         awk '/java.specification.version =/ {sub(/^1\./, "", $3); print $3}')
     "$java" -cp "$api:$work/app.jar" PriorityProbe >"$work/expected"
     for layout in app.jar classes.war lib.war external.jar; do
-        "$cli" run --java-version "$version" "$work/$layout" >"$work/actual"
+        "$cli" run --aot-cache-dir "$work/cache" --java-version "$version" "$work/$layout" >"$work/actual"
         diff -u "$work/expected" "$work/actual"
         echo "PASS PriorityProbe ($layout Java $version)"
         if [[ $layout == lib.war || $layout == external.jar ]]; then
             "$cli" compile --java-version "$version" --split-jar provider.jar "$work/$layout" -o "$work/split.wasm"
             test -s "$work/split.libs/provider.wasm"
-            "$cli" run "$work/split.wasm" >"$work/actual"
+            "$cli" run --aot-cache-dir "$work/cache" "$work/split.wasm" >"$work/actual"
             diff -u "$work/expected" "$work/actual"
             echo "PASS PriorityProbe (split $layout Java $version)"
         fi

@@ -6,30 +6,39 @@ const LEGACY_INFO: &str = "Sun JSSE provider(PKCS12, SunX509/PKIX key/trust fact
 const INFO: &str = "Sun JSSE provider(PKCS12, SunX509/PKIX key/trust factories, SSLv3/TLSv1/TLSv1.1/TLSv1.2/TLSv1.3/DTLSv1.0/DTLSv1.2)";
 
 pub(super) fn instance<R: Read + Seek>(
-    jce: bool,
+    owner: Class,
     linker: &mut Linker<R>,
     code: &mut Vec<W<'static>>,
 ) -> Result<()> {
     const INSTANCE: u32 = 1;
     let release = linker.classes.target_release();
-    let owner = if jce {
-        Class::SunJce
-    } else if release <= 11 {
-        Class::LegacySunJsse
-    } else {
-        Class::SunJsse
+    let (owner, name, info, slot) = match owner {
+        Class::SunJce => (
+            owner,
+            "SunJCE",
+            "SunJCE Provider (OpenSSL)",
+            "sunJceProvider",
+        ),
+        Class::SunRsaSign => (
+            owner,
+            "SunRsaSign",
+            "SunRsaSign Provider (OpenSSL)",
+            "sunRsaProvider",
+        ),
+        Class::SunEc => (owner, "SunEC", "SunEC Provider (OpenSSL)", "sunEcProvider"),
+        _ => (
+            if release <= 11 {
+                Class::LegacySunJsse
+            } else {
+                owner
+            },
+            "SunJSSE",
+            if release == 8 { LEGACY_INFO } else { INFO },
+            "sunJsseProvider",
+        ),
     };
     let provider = linker.builtin_instance(owner.builtin());
-    let cache = linker
-        .object_constant(
-            LOOKUP,
-            if jce {
-                "sunJceProvider"
-            } else {
-                "sunJsseProvider"
-            },
-        )
-        .index;
+    let cache = linker.object_constant(LOOKUP, slot).index;
     let base = linker.classes.load_builtin(PROVIDER);
     let descriptor = if release == 8 {
         "(Ljava/lang/String;DLjava/lang/String;)V"
@@ -54,29 +63,84 @@ pub(super) fn instance<R: Read + Seek>(
         W::If(BlockType::Empty),
         W::StructNewDefault(provider),
         W::LocalTee(INSTANCE),
-        W::Call(word(if jce { "SunJCE" } else { "SunJSSE" }, linker)),
+        W::Call(word(name, linker)),
     ]);
     code.push(if release == 8 {
         W::F64Const(1.8.into())
     } else {
         W::Call(word(&release.to_string(), linker))
     });
+    code.extend([W::Call(word(info, linker)), W::Call(init)]);
+    if matches!(owner, Class::SunEc | Class::SunJce) {
+        agreements(owner, provider, linker, code)?;
+    }
     code.extend([
-        W::Call(word(
-            if jce {
-                "SunJCE Provider (OpenSSL key generation)"
-            } else if release == 8 {
-                LEGACY_INFO
-            } else {
-                INFO
-            },
-            linker,
-        )),
-        W::Call(init),
         W::LocalGet(INSTANCE),
         W::GlobalSet(cache),
         W::End,
         W::GlobalGet(cache),
     ]);
+    Ok(())
+}
+
+fn agreements<R: Read + Seek>(
+    owner: Class,
+    provider: u32,
+    linker: &mut Linker<R>,
+    code: &mut Vec<W<'static>>,
+) -> Result<()> {
+    use crate::wasm::bytecode::crypto::Class::*;
+    let (service, init) = collections::constructor(provider, SERVICE, SERVICE_CTOR, linker)?;
+    let put = linker
+        .special_call(
+            provider,
+            &MethodRef {
+                class: PROVIDER.name().into(),
+                name: "putService".into(),
+                descriptor: "(Ljava/security/Provider$Service;)V".into(),
+            },
+            false,
+        )?
+        .0;
+    let aliases = static_call(
+        provider,
+        COLLECTIONS,
+        "singletonList",
+        "(Ljava/lang/Object;)Ljava/util/List;",
+        linker,
+    )?;
+    for (algorithm, implementation, alias, since) in [
+        ("DiffieHellman", DhAgreement, Some("DH"), 8),
+        ("ECDH", EcAgreement, None, 8),
+        ("XDH", XdhAgreement, None, 11),
+        ("X25519", X25519Agreement, Some("1.3.101.110"), 11),
+        ("X448", X448Agreement, Some("1.3.101.111"), 11),
+    ] {
+        if (owner == Class::SunJce) != (implementation == DhAgreement)
+            || linker.classes.target_release() < since
+        {
+            continue;
+        }
+        code.extend([
+            W::StructNewDefault(service),
+            W::LocalTee(2),
+            W::LocalGet(1),
+            W::Call(word("KeyAgreement", linker)),
+            W::Call(word(algorithm, linker)),
+            W::Call(word(&implementation.name().replace('/', "."), linker)),
+        ]);
+        if let Some(alias) = alias {
+            code.extend([W::Call(word(alias, linker)), W::Call(aliases)]);
+        } else {
+            code.push(W::RefNull(NULL_REF));
+        }
+        code.extend([
+            W::RefNull(NULL_REF),
+            W::Call(init),
+            W::LocalGet(1),
+            W::LocalGet(2),
+            W::Call(put),
+        ]);
+    }
     Ok(())
 }

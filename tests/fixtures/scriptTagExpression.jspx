@@ -1,0 +1,6 @@
+<jsp:root xmlns:jsp="http://java.sun.com/JSP/Page" xmlns:a="urn:javawc:named-attrs" xmlns:t="urn:javawc:script-classic" version="3.1">
+<jsp:directive.page contentType="text/plain;charset=UTF-8" session="false"/>
+<jsp:scriptlet>int n = 0; String label = request.getParameter("q");</jsp:scriptlet>
+<a:probe count="%= ++n %" text="%= label %"/>
+<t:run mode="%= &quot;direct&quot; %" code="%= n %"><jsp:body><jsp:expression>++n</jsp:expression></jsp:body></t:run>
+</jsp:root>

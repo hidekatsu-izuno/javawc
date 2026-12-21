@@ -50,7 +50,7 @@ compare_overrides() {
         if [[ $item == -D* ]]; then
             vm+=("$item")
         else
-            guest+=(--env "$item")
+            guest+=(--allow-env "$item")
             vars+=("$item")
         fi
     done
@@ -87,7 +87,7 @@ echo "PASS PropertiesLauncher circular placeholder (Java $version)"
 compare_direct() {
     local scenario=$1 jar=$2 env_setting=$3 property=$4
     (cd "$work" && env "$env_setting" "$reference" "$property" -jar "$jar.jar" direct) >"$work/reference"
-    "$cli" run --java-version "$version" --env "$env_setting" "$property" "$work/$jar.jar" -- direct >"$work/actual"
+    "$cli" run --java-version "$version" --allow-env "$env_setting" "$property" "$work/$jar.jar" -- direct >"$work/actual"
     diff -u "$work/reference" "$work/actual"
     echo "PASS PropertiesLauncher direct $scenario (Java $version)"
 }
@@ -202,17 +202,13 @@ jar c0fm "$work/external.jar" "$work/manifest" -C "$root" .
 (
     cd "$home"
     "$reference" -jar ../external.jar >../external-reference
-    "$cli" inspect --java-version "$version" ../external.jar >../plain
-    "$cli" inspect --resolve-class-path --java-version "$version" ../external.jar >../resolved
-    if grep -q '@external/' ../plain; then exit 1; fi
-    grep -q '^Dependency @external/' ../resolved
     "$cli" compile --java-version "$version" ../external.jar -o ../external.wasm
 )
 "$cli" run --java-version "$version" "-Dloader.home=$home" "$work/external.jar" -- >"$work/actual"
 diff -u "$work/external-reference" "$work/actual"
 paths="loose classes,extras/c.jar,second"
 "$reference" "-Dloader.home=$home" "-Dloader.path=$paths" -jar "$work/external.jar" >"$work/override"
-"$cli" run --java-version "$version" --env "LOADER_HOME=$home" "-Dloader.path=$paths" "$work/external.jar" -- >"$work/direct"
+"$cli" run --java-version "$version" --allow-env "LOADER_HOME=$home" "-Dloader.path=$paths" "$work/external.jar" -- >"$work/direct"
 diff -u "$work/override" "$work/direct"
 # Local properties precede the file in the outer JAR. Name-based discovery
 # starts at loader.home. An explicit file location is independent of it.

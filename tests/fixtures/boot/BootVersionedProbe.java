@@ -34,7 +34,7 @@ public class BootVersionedProbe {
                 var manifest = jar.getManifest();
                 System.out.println("manifest " + (manifest == null ? "-" :
                         manifest.getMainAttributes().getValue("Multi-Release")));
-                for (String key : new String[]{"choice.txt", "only.txt", "Choice.class",
+                for (String key : new String[]{"choice.txt", "only.txt", "fallback.txt", "Choice.class",
                         "extra/", "extra", "shared/", "emptyOnly/"}) {
                     JarEntry direct = jar.getJarEntry(key);
                     System.out.println("lookup " + key + " " + (direct == null ? "-" : direct.getRealName()));
@@ -79,7 +79,7 @@ public class BootVersionedProbe {
                 System.out.println("member " + crc.getValue());
             }
         }
-        for (String name : new String[]{"choice.txt", "only.txt", "Choice.class",
+        for (String name : new String[]{"choice.txt", "only.txt", "fallback.txt", "Choice.class",
                 "META-INF/versions/17/choice.txt", "META-INF/versions/25/Choice.class",
                 "META-INF/versions/25/only.txt", "extra/", "shared/", "emptyOnly/"}) {
             inspect(loader, args[0], name);

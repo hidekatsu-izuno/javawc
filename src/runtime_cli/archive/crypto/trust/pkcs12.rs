@@ -151,10 +151,22 @@ struct CertificateBag {
     metadata: Option<Metadata>,
 }
 
+#[derive(Debug)]
+pub(super) enum LoadError {
+    Password,
+    Format,
+}
+
+impl From<ErrorStack> for LoadError {
+    fn from(_: ErrorStack) -> Self {
+        Self::Format
+    }
+}
+
 pub(super) fn entries(
     bytes: &[u8],
     password: Option<&str>,
-) -> Result<BTreeMap<String, Entry>, ErrorStack> {
+) -> Result<BTreeMap<String, Entry>, LoadError> {
     let file = Pkcs12::from_der(bytes)?;
     let password = password.map(password_bytes).transpose()?;
     let password = match password {
@@ -166,7 +178,8 @@ pub(super) fn entries(
                 let _ = ErrorStack::get();
                 Some((ptr::null(), 0))
             } else {
-                return Err(ErrorStack::get());
+                let _ = ErrorStack::get();
+                return Err(LoadError::Password);
             }
         }
         password => password,
@@ -175,7 +188,7 @@ pub(super) fn entries(
     // Each unpack function transfers ownership of the stack and its elements.
     let safes = unsafe { PKCS12_unpack_authsafes(file.as_ptr()) };
     if safes.is_null() {
-        return Err(ErrorStack::get());
+        return Err(ErrorStack::get().into());
     }
     let safes = unsafe { Stack::<Safe>::from_ptr(safes) };
     let trusted = Asn1Object::from_str("2.16.840.1.113894.746875.1.1")?;
@@ -191,10 +204,10 @@ pub(super) fn entries(
             (Some(ffi::NID_pkcs7_encrypted), Some((pass, len))) => encrypted_bags(safe, pass, len),
             // A null Java password leaves encrypted certificate bags unread.
             (Some(ffi::NID_pkcs7_encrypted), None) => continue,
-            _ => return Err(ErrorStack::get()),
+            _ => return Err(ErrorStack::get().into()),
         };
         if bags.is_null() {
-            return Err(ErrorStack::get());
+            return Err(ErrorStack::get().into());
         }
         let bags = unsafe { Stack::<Bag>::from_ptr(bags) };
         let mut pending: Vec<_> = bags.iter().enumerate().rev().collect();
@@ -203,7 +216,7 @@ pub(super) fn entries(
                 ffi::NID_certBag => {
                     let pointer = unsafe { PKCS12_SAFEBAG_get1_cert(bag.as_ptr()) };
                     if pointer.is_null() {
-                        return Err(ErrorStack::get());
+                        return Err(ErrorStack::get().into());
                     }
                     let certificate = unsafe { X509::from_ptr(pointer) };
                     let alias = alias(bag);

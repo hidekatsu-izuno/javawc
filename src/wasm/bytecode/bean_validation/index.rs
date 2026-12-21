@@ -125,8 +125,9 @@ pub(super) fn flatten(
 
 fn members(
     custom: &custom::Registry,
-    file: &crate::java::classfile::ClassFile,
+    scope: &container::Scope<'_>,
 ) -> Result<Vec<Member>> {
+    let file = scope.file;
     let mut result = Vec::new();
     for (pos, f) in file
         .fields
@@ -144,7 +145,7 @@ fn members(
         result.push(Member {
             targets: container::extract(
                 custom,
-                file,
+                scope,
                 f.visible_type_annotations.as_deref(),
                 f.signature.as_deref(),
                 false,
@@ -169,7 +170,7 @@ fn members(
         result.push(Member {
             targets: container::extract(
                 custom,
-                file,
+                scope,
                 m.visible_type_annotations.as_deref(),
                 m.signature.as_deref(),
                 true,
@@ -564,6 +565,7 @@ pub(super) fn plan<R: Read + Seek>(
         let Some(file) = l.classes.bean_file(&name) else {
             continue;
         };
+        let scope = container::Scope::new(&file, l);
         let mapping = mappings.get(&name);
         let mut split = mapping.is_some();
         for mapped in [false, true] {
@@ -571,7 +573,7 @@ pub(super) fn plan<R: Read + Seek>(
                 break;
             }
             let variant = if mapped { mapping } else { None };
-            let mut properties = members(&custom, &file)?;
+            let mut properties = members(&custom, &scope)?;
             let mut class_rules = if file.access & crate::java::classfile::ANNOTATION == 0 {
                 flatten(&custom, file.runtime_annotations(|_| true)?)
             } else {
@@ -631,18 +633,26 @@ fn validate_member<R: Read + Seek>(
     l: &mut Linker<R>,
     c: &mut Code,
 ) -> Result<()> {
-    // An annotation on the container itself cascades into its values.
-    // A type argument may also carry @Valid. Do not visit that edge twice.
+    // For application wrappers @Valid cascades to the wrapper itself as
+    // well as its extracted content. Keep built-in container semantics.
+    let mut wrappers = Vec::new();
+    let rule = |step| container::TargetRules {
+        steps: vec![step],
+        ty: "Ljava/lang/Object;".into(),
+        constraints: Vec::new(),
+    };
     let legacy = if member.constraints.iter().any(|a| a.descriptor == VALID) {
-        container::legacy(&member.ty, l)?
-            .or_else(|| custom.extractors.cascade(&member.ty))
-            .map(|step| container::TargetRules {
-                steps: vec![step],
-                ty: "Ljava/lang/Object;".into(),
-                constraints: Vec::new(),
-            })
+        let builtin = container::legacy(&member.ty, l)?;
+        if builtin.is_none() {
+            wrappers = custom.extractors.cascade(&member.ty, l, c)?;
+        }
+        builtin.map(rule)
     } else {
         None
+    };
+    let explicit = |target: &container::TargetRules, slot| {
+        let (name, arg) = custom.extractors.target(slot);
+        matches!(target.steps.as_slice(), [(class, index)] if class == name && Some(*index) == arg)
     };
     for target in std::iter::once(None).chain(member.targets.iter().map(Some)) {
         let (ty, annotations) = target.map_or((&member.ty, &member.constraints), |t| {
@@ -691,12 +701,29 @@ fn validate_member<R: Read + Seek>(
             }
             read(owner, member, l, c)?;
             let (mut layers, mut resumes) = if let Some(target) = extractor {
-                container::enter(target, custom, depth, l, c)?
+                let optional = cascading && wrappers.iter().any(|&slot| explicit(target, slot));
+                container::enter(target, optional, custom, depth, l, c)?
             } else {
                 Default::default()
             };
             if cascading {
                 cascade::descend(key, annotations, &layers, l, c)?;
+                if target.is_none() {
+                    for &slot in &wrappers {
+                        // Explicit @Valid on the same argument handles this edge.
+                        if member.targets.iter().any(|t| {
+                            explicit(t, slot)
+                                && t.constraints.iter().any(|a| a.descriptor == VALID)
+                        }) {
+                            continue;
+                        }
+                        let (layer, resume) =
+                            container::enter_custom(slot, Some(Vec::new()), &[], custom, l, c)?;
+                        *depth = (*depth).max(1);
+                        cascade::descend(key, annotations, &[layer], l, c)?;
+                        custom.extractors.finish(resume, c);
+                    }
+                }
             } else {
                 let ty = container::unwrap_value(
                     ty,

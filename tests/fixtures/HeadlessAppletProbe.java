@@ -6,6 +6,7 @@ import java.net.URL;
 
 public class HeadlessAppletProbe implements AppletInitializer, AppletStub {
     public static class Sample extends Applet {
+        static Class<?> contextClass() { return AccessibleApplet.class; }
         public Sample() { throw new AssertionError("subclass constructor ran"); }
         public void init() { System.out.println("init " + getParameter("key")); }
     }
@@ -24,6 +25,11 @@ public class HeadlessAppletProbe implements AppletInitializer, AppletStub {
     public static void main(String[] args) throws Exception {
         HeadlessAppletProbe callbacks = new HeadlessAppletProbe();
         System.out.println(Applet.class.getSuperclass().getName());
+        Class<?> context = Sample.contextClass();
+        System.out.println(context.getSuperclass().getName());
+        System.out.println(context.getDeclaredConstructor(Applet.class).getParameterCount());
+        System.out.println(context.getDeclaredMethod("getAccessibleRole").getReturnType().getName());
+        System.out.println(context.getDeclaredMethod("getAccessibleStateSet").getReturnType().getName());
         System.out.println(Component.class.isAssignableFrom(Applet.class));
         for (Class<?> type : new Class<?>[]{AppletInitializer.class, AppletStub.class,
                 AppletContext.class, AudioClip.class}) {

@@ -40,6 +40,9 @@ for key in a b; do
             echo "$release$key" >"$dir/only.txt"
         fi
     done
+    mkdir -p "$work/$key/META-INF/versions/8"
+    echo "base-$key" >"$work/$key/fallback.txt"
+    echo "overlay-$key" >"$work/$key/META-INF/versions/8/fallback.txt"
     # Without a file in release 19, Boot ignores the entire release.
     mkdir -p "$work/$key/META-INF/versions/19/emptyOnly"
     # Boot checks for the presence of the header in a nested library.

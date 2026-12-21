@@ -101,7 +101,9 @@ pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
         MODULE,
         Import::DecimalFormatCompile.name(),
         |mut caller: Caller<'_, T>, input: GuestArray, symbols: Handle, style: i32| {
-            use javawc::wasm::archive_runtime::decimal_format::{COMPACT_LONG, COMPACT_SHORT};
+            use javawc::wasm::archive_runtime::decimal_format::{
+                COMPACT_LONG, COMPACT_SHORT, LOCALIZED_PATTERN,
+            };
             if matches!(style, COMPACT_SHORT | COMPACT_LONG) {
                 let data = decimal_symbols::format_symbols(&caller, &symbols)?;
                 let decimal = Decimal::compact_template(&data, style == COMPACT_LONG)
@@ -109,14 +111,18 @@ pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
                     .context("no compact number patterns")?;
                 return Ok((Some(ExternRef::new(&mut caller, decimal)?), None));
             }
-            let custom;
-            let pattern = if style != 0 {
-                decimal_symbols::number_pattern(&caller, &symbols, style)?
-            } else {
-                custom = String::from_utf16_lossy(&units(&mut caller, &input)?);
-                &custom
+            let compiled = match style {
+                LOCALIZED_PATTERN => {
+                    let data = decimal_symbols::format_symbols(&caller, &symbols)?;
+                    Decimal::compile_localized(
+                        &String::from_utf16_lossy(&units(&mut caller, &input)?),
+                        &data,
+                    )
+                }
+                0 => Decimal::compile(&String::from_utf16_lossy(&units(&mut caller, &input)?)),
+                _ => Decimal::compile(decimal_symbols::number_pattern(&caller, &symbols, style)?),
             };
-            match Decimal::compile(pattern) {
+            match compiled {
                 Ok(decimal) => Ok((Some(ExternRef::new(&mut caller, decimal)?), None)),
                 Err(error) => Ok((None, Some(char_array(&mut caller, &input, error.message)?))),
             }

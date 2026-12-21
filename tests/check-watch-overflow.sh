@@ -12,5 +12,5 @@ trap 'rm -rf "$work"' EXIT
 mkdir "$work/out"
 javac --release 8 -Xlint:-options -d "$work/classes" tests/fixtures/WatchOverflowProbe.java
 jar cfe "$work/app.jar" WatchOverflowProbe -C "$work/classes" .
-timeout 90 "$cli" run --java-version 25 --dir "$work/out::." "$work/app.jar" -- "$limit"
+timeout 90 "$cli" run --java-version 25 --allow-dir "$work/out::." "$work/app.jar" -- "$limit"
 echo "PASS WatchOverflowProbe (Linux, kernel limit $limit)"

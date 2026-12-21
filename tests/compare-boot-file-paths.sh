@@ -48,13 +48,21 @@ compare config "-Dloader.config.location=file://$work/settings+%2B.properties"
 mkdir "$work/outside"
 cp "$work/lib/Source.class" "$work/outside/"
 printf 'loader.path=file:%%2e%%2e/outside/\n' >"$root/loader.properties"
+cat >"$work/Check.java" <<'JAVA'
+public class Check {
+    public static void main(String[] args) throws Exception {
+        try {
+            Class.forName("Source");
+            throw new AssertionError("Unexpected external path outside launcher home");
+        } catch (ClassNotFoundException expected) {}
+    }
+}
+JAVA
+javac --release 17 -d "$root/BOOT-INF/classes" "$work/Check.java"
+sed -i 's/Start-Class: PropertiesPathProbe/Start-Class: Check/' "$work/manifest"
 jar c0fm "$work/restricted.jar" "$work/manifest" -C "$root" .
 mkdir "$work/isolated"
-(cd "$work/isolated" && "$cli" inspect --resolve-class-path --java-version "$version" ../restricted.jar >../restricted)
-if grep -q '^Dependency @external/' "$work/restricted"; then
-    echo 'Unexpected external path outside launcher home' >&2
-    exit 1
-fi
+(cd "$work/isolated" && "$cli" run --java-version "$version" ../restricted.jar)
 mv "$home" "$work/moved"
 mv "$work/app.jar" "$work/moved/"
 "$cli" run "$work/app.wasm" >"$work/result"

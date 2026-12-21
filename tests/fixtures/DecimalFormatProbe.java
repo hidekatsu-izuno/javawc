@@ -45,5 +45,24 @@ public final class DecimalFormatProbe {
             System.out.println(error.getClass().getSimpleName());
         }
         System.out.println(custom.format(13L));
+        DecimalFormatSymbols local = DecimalFormatSymbols.getInstance(Locale.US);
+        local.setDigit('?');
+        local.setZeroDigit('०');
+        local.setGroupingSeparator('_');
+        local.setDecimalSeparator('/');
+        local.setMinusSign('~');
+        local.setPatternSeparator('|');
+        local.setPercent('p');
+        local.setPerMill('m');
+        local.setExponentSeparator("exp");
+        custom.setDecimalFormatSymbols(local);
+        for (String pattern : new String[] {
+                "?_??०/००|~?_??०/००", "'?_/p|'०/०p", "०m", "०/०exp००", "०'/'", "०%"
+        }) {
+            custom.applyLocalizedPattern(pattern);
+            System.out.println(pattern + ":" + custom.format(1234L) + ":" + custom.format(-12L));
+        }
+        custom.applyPattern("0.00");
+        System.out.println(custom.format(12L));
     }
 }

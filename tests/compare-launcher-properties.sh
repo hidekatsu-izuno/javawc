@@ -22,9 +22,9 @@ for java in "$@"; do
             args=(a '' 'x y' 日本)
         fi
         EXPECTED_PATH="$jar" "$java" "${options[@]}" -jar "$jar" "${args[@]}" >"$work/ref"
-        "$cli" run --java-version "$version" --env "EXPECTED_PATH=$jar" "${options[@]}" "$jar" -- "${args[@]}" >"$work/direct"
+        "$cli" run --java-version "$version" --allow-env "EXPECTED_PATH=$jar" "${options[@]}" "$jar" -- "${args[@]}" >"$work/direct"
         diff -u "$work/ref" "$work/direct"
-        "$cli" run --env "EXPECTED_PATH=$wasm" "${options[@]}" "$wasm" -- "${args[@]}" >"$work/out"
+        "$cli" run --allow-env "EXPECTED_PATH=$wasm" "${options[@]}" "$wasm" -- "${args[@]}" >"$work/out"
         diff -u "$work/ref" "$work/out"
         echo "PASS launcher properties ($mode, Java $version)"
     done

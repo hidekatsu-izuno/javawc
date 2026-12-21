@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Refresh the Java SE inventory and README package counts, preserving runtime notes."""
+"""Refresh the Java SE inventory and compatibility package counts, preserving runtime notes."""
 import os
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -55,8 +55,8 @@ def counts(report):
     return rows
 
 
-def render(readme, se, jakarta):
-    before, original = readme.split(BEGIN)
+def render(document, se, jakarta):
+    before, original = document.split(BEGIN)
     old, after = original.split(END)
     notes = {}
     for line in old.splitlines():
@@ -64,7 +64,7 @@ def render(readme, se, jakarta):
             label, _, _, _, note = line.strip("|").split("|", 4)
             package = label.strip().strip("`")
             if package in notes:
-                raise ValueError(f"Duplicate README package: {package}")
+                raise ValueError(f"Duplicate package: {package}")
             notes[package] = note.strip()
     if se.keys() & jakarta.keys():
         raise ValueError("Multiple inventories for the same package")
@@ -100,7 +100,7 @@ def render(readme, se, jakarta):
 
 if __name__ == "__main__":
     java, jakarta = inventories()
-    readme = ROOT / "README.md"
-    updated = render(readme.read_text(), counts(java), counts(jakarta))
+    document = ROOT / "docs/COMPATIBILITY.md"
+    updated = render(document.read_text(), counts(java), counts(jakarta))
     (ROOT / "docs/JAVA_SE_25.md").write_text(java)
-    readme.write_text(updated)
+    document.write_text(updated)

@@ -2,10 +2,14 @@
 # Compare the peak RSS of one dependency and six byte-identical copies.
 set -euo pipefail
 cd "$(dirname "$0")/.."
-cli=$(realpath "${JAVAWC_CLI:-target/debug/javawc-cli}")
+manifest="$PWD/Cargo.toml"
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 cd "$work"
+measure_archive() {
+    JAVAWC_MEASURE_ARCHIVE="$PWD/$1" JAVAWC_EXPECT_DEPENDENCIES="$2" \
+        cargo test --manifest-path "$manifest" --offline --locked --lib measure_archive_index -- --ignored --nocapture
+}
 if [[ ${1:-} == --entries ]]; then
     # Isolate per-entry index memory from copying large member bodies.
     python3 - <<'INDEX'
@@ -26,12 +30,9 @@ with zipfile.ZipFile("large.jar", "w") as jar:
     for i in range(60000):
         jar.writestr(f"org/example/app/Sample{i:06}.xml", "test")
 INDEX
-    for file in 1.war 24.war large.jar; do
-        /usr/bin/time -f "$file %U user s peak RSS %M KiB" "$cli" inspect --resolve-class-path "$file" >report
-        if [[ $file == *.war ]]; then
-            test "$(grep -c '^Dependency ' report)" = "${file%.war}"
-        fi
-    done
+    measure_archive 1.war 1
+    measure_archive 24.war 24
+    measure_archive large.jar 0
     exit 0
 fi
 python3 - <<'PY'
@@ -57,8 +58,6 @@ for layout in plain boot war; do
     ext=jar
     if [[ $layout == war ]]; then ext=war; fi
     for count in 1 6; do
-        /usr/bin/time -f "$layout $count peak RSS %M KiB" "$cli" inspect --resolve-class-path \
-            "$layout-$count.$ext" >report
-        test "$(grep -c '^Dependency ' report)" = "$count"
+        measure_archive "$layout-$count.$ext" "$count"
     done
 done

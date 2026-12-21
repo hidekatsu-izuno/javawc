@@ -11,6 +11,7 @@ use std::collections::{BTreeMap, BTreeSet};
 #[derive(Default)]
 pub(super) struct Catalog {
     paths: BTreeMap<String, usize>,
+    pub(super) validators: BTreeMap<usize, super::validation::Validator>,
     pub(super) tag_files: BTreeMap<usize, BTreeMap<String, String>>,
     pub(super) directories: BTreeMap<usize, String>,
     discovered: Option<BTreeMap<String, String>>,
@@ -41,6 +42,31 @@ struct Definition {
 }
 
 impl Catalog {
+    pub(super) fn accepts_script_attribute(&self, library: usize, kind: &str, name: &str) -> bool {
+        let Some(tag) = self.tags.get(library).and_then(|tags| tags.get(kind)) else {
+            // Tag files validate their own fragment and rtexprvalue directives
+            // after the complete caller attribute has been parsed.
+            return self.directories.contains_key(&library)
+                || self.tag_files.get(&library).is_some_and(|files| files.contains_key(kind));
+        };
+        match tag.attributes.iter().find(|attr| attr.name == name) {
+            Some(attr) => attr.expressions && attr.kind != super::tag_file::FRAGMENT,
+            None => tag.dynamic,
+        }
+    }
+
+    pub(super) fn raw_body(&self, library: usize, kind: &str) -> bool {
+        self.tags.get(library).and_then(|tags| tags.get(kind))
+            .is_some_and(|tag| tag.body.trim() == "tagdependent")
+    }
+
+    pub(super) fn accepts_script(&self, library: usize, kind: &str) -> bool {
+        self.tags
+            .get(library)
+            .and_then(|tags| tags.get(kind))
+            .is_some_and(|tag| matches!(tag.body.trim(), "JSP" | ""))
+    }
+
     pub(super) fn directory(&mut self, dir: &str) -> Library {
         if let Some((&id, _)) = self
             .directories
@@ -260,6 +286,11 @@ impl Page<'_> {
                 "duplicate TLD tag {name} in {path}"
             );
         }
+        if let Some(validator) = super::validation::Validator::parse(root)
+            .with_context(|| format!("invalid validator in {path}"))?
+        {
+            self.catalog.validators.insert(id, validator);
+        }
         self.catalog.tags.push(tags);
         self.catalog.functions.push(functions);
         self.catalog.paths.insert(path, id);
@@ -273,12 +304,13 @@ impl Page<'_> {
         id: usize,
         kind: &str,
         attrs: indexmap::IndexMap<String, ActionValue>,
+        mut namespaces: BTreeMap<String, String>,
     ) -> Result<(CustomTag, bool)> {
         let def = self.catalog.tags[id]
             .get(kind)
             .with_context(|| format!("unknown TLD tag {kind}"))?;
         ensure!(
-            matches!(def.body.trim(), "empty" | "scriptless" | "JSP" | ""),
+            matches!(def.body.trim(), "empty" | "scriptless" | "tagdependent" | "JSP" | ""),
             "unsupported body-content for {kind}"
         );
         ensure!(
@@ -321,11 +353,12 @@ impl Page<'_> {
             };
             let Some(attr) = attr else {
                 ensure!(def.dynamic, "unsupported {kind} attribute {name}");
-                ensure!(
-                    !name.contains(':'),
-                    "unsupported qualified {kind} attribute {name}"
-                );
-                values.push((name, None, value));
+                let uri = namespaces.remove(&name);
+                let local = match name.split_once(':') {
+                    Some((_, local)) => local.to_owned(),
+                    None => name,
+                };
+                values.push((local, None, uri, value));
                 continue;
             };
             ensure!(
@@ -338,7 +371,7 @@ impl Page<'_> {
                 "expected static {kind} attribute {}",
                 attr.name
             );
-            values.push((attr.name.clone(), Some(attr.kind.clone()), value));
+            values.push((attr.name.clone(), Some(attr.kind.clone()), None, value));
         }
         self.custom_tags = true;
         let requirements = self

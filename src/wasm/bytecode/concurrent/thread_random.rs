@@ -11,6 +11,13 @@ use crate::{
     java::classfile::{FINAL, MethodRef, PRIVATE, PROTECTED, PUBLIC, STATIC},
     wasm::bytecode::{
         Value,
+        collections::{
+            Class as Collection,
+            random::{
+                self,
+                stream::{Kind, Source},
+            },
+        },
         documents::{cast, field, throw, virtual_call},
         exceptions::{Builtin, PAYLOAD},
         instant::static_call,
@@ -37,6 +44,9 @@ pub(super) enum Method {
     Long,
     Float,
     Double,
+    Boolean,
+    Floating { wide: bool, ranged: bool },
+    Stream(Source),
     Range(integer::Width, bool),
 }
 
@@ -50,6 +60,17 @@ impl Method {
         (Class::ThreadLocalRandom, "next", "(I)I") => Self::Next,
         (Class::ThreadLocalRandom, "nextInt", "()I") => Self::Int,
         (Class::ThreadLocalRandom, "nextLong", "()J") => Self::Long,
+        (Class::ThreadLocalRandom, "nextBoolean", "()Z") => Self::Boolean,
+        (Class::ThreadLocalRandom, "nextFloat", "(F)F" | "(FF)F") =>
+            Self::Floating { wide: false, ranged: descriptor == "(FF)F" },
+        (Class::ThreadLocalRandom, "nextDouble", "(D)D" | "(DD)D") =>
+            Self::Floating { wide: true, ranged: descriptor == "(DD)D" },
+        (Class::ThreadLocalRandom, "ints", "()Ljava/util/stream/IntStream;" | "(J)Ljava/util/stream/IntStream;" | "(II)Ljava/util/stream/IntStream;" | "(JII)Ljava/util/stream/IntStream;") =>
+            Self::Stream(Source::new(Kind::Int, Collection::Random, descriptor)),
+        (Class::ThreadLocalRandom, "longs", "()Ljava/util/stream/LongStream;" | "(J)Ljava/util/stream/LongStream;" | "(JJ)Ljava/util/stream/LongStream;" | "(JJJ)Ljava/util/stream/LongStream;") =>
+            Self::Stream(Source::new(Kind::Long, Collection::Random, descriptor)),
+        (Class::ThreadLocalRandom, "doubles", "()Ljava/util/stream/DoubleStream;" | "(J)Ljava/util/stream/DoubleStream;" | "(DD)Ljava/util/stream/DoubleStream;" | "(JDD)Ljava/util/stream/DoubleStream;") =>
+            Self::Stream(Source::new(Kind::Double, Collection::Random, descriptor)),
         (Class::ThreadLocalRandom, "nextFloat", "()F") => Self::Float,
         (Class::ThreadLocalRandom, "nextDouble", "()D") => Self::Double,
         (Class::ThreadLocalRandom, "nextInt", "(I)I" | "(II)I") => Self::Range(integer::Width::Int, descriptor == "(II)I"),
@@ -142,6 +163,14 @@ impl Method {
                     W::F64Mul,
                 ]);
             }
+            Self::Boolean => {
+                let next = virtual_call(OWNER, "nextInt", "()I", linker)?;
+                code.extend([W::LocalGet(0), W::Call(next), W::I32Const(0), W::I32LtS]);
+            }
+            Self::Floating { wide, ranged } => {
+                return random::floating(wide, ranged, class, linker, code);
+            }
+            Self::Stream(source) => return source.emit(linker, code),
             Self::Range(width, interval) => return integer::bounded(width, interval, linker, code),
         }
         Ok(vec![])

@@ -20,3 +20,9 @@ for name in 'StartupFactoryProbe$Factory' security missing.Factory 'StartupFacto
     diff -u "$work/expected" "$work/actual"
     echo "PASS StartupFactoryProbe ($name, Java $release)"
 done
+
+printf '%s\n' 'jdk.serialFilterFactory=StartupFactoryProbe$Factory' 'jdk.serialFilter=maxarray=1' >"$work/settings"
+"$java" "-Djava.security.properties=$work/settings" -jar "$work/app.jar" file >"$work/expected"
+"$cli" run --allow-dir "$work::/data" -Djava.security.properties=/data/settings "$work/app.wasm" -- file >"$work/actual"
+diff -u "$work/expected" "$work/actual"
+echo "PASS StartupFactoryProbe (security file, Java $release)"

@@ -56,6 +56,11 @@ pub(super) enum Class {
     Time,
     Timestamp,
     ConnectionEvent,
+    DataTruncation,
+    BatchUpdate,
+    ClientInfo,
+    DriverProperty,
+    Permission,
     StatementEvent,
 }
 
@@ -83,6 +88,11 @@ impl Class {
         Time,
         Timestamp,
         ConnectionEvent,
+        DataTruncation,
+        BatchUpdate,
+        ClientInfo,
+        DriverProperty,
+        Permission,
         StatementEvent,
     ];
 
@@ -109,6 +119,11 @@ impl Class {
             Time => "java/sql/Time",
             Timestamp => "java/sql/Timestamp",
             ConnectionEvent => "javax/sql/ConnectionEvent",
+            DataTruncation => "java/sql/DataTruncation",
+            BatchUpdate => "java/sql/BatchUpdateException",
+            ClientInfo => "java/sql/SQLClientInfoException",
+            DriverProperty => "java/sql/DriverPropertyInfo",
+            Permission => "java/sql/SQLPermission",
             StatementEvent => "javax/sql/StatementEvent",
         }
     }
@@ -116,6 +131,10 @@ impl Class {
     pub fn parent(self) -> Builtin {
         match self {
             Exception => Builtin::Exception,
+            BatchUpdate | ClientInfo => Builtin::Sql(Exception),
+            DataTruncation => Builtin::Sql(Warning),
+            DriverProperty => Builtin::Object,
+            Permission => Builtin::SecurityDomain(super::security_domain::Class::BasicPermission),
             Warning | Transient | NonTransient | Recoverable => Builtin::Sql(Exception),
             Data
             | FeatureNotSupported
@@ -133,6 +152,7 @@ impl Class {
     pub fn access(self) -> u16 {
         match self {
             Iterator => 0,
+            Permission => PUBLIC | crate::java::classfile::FINAL,
             Contract(_) => jdbc::ACCESS,
             _ => PUBLIC,
         }
@@ -151,6 +171,10 @@ impl Class {
         match self {
             Exception => &[PAYLOAD, ValType::I32, PAYLOAD],
             Iterator => &[PAYLOAD; 3],
+            BatchUpdate => &[PAYLOAD; 2],
+            ClientInfo => &[PAYLOAD],
+            DataTruncation => &[ValType::I32; 5],
+            DriverProperty => &[PAYLOAD, PAYLOAD, ValType::I32, PAYLOAD, PAYLOAD],
             ConnectionEvent => &[PAYLOAD],
             StatementEvent => &[PAYLOAD; 2],
             Timestamp => &[ValType::I32],
@@ -164,6 +188,25 @@ impl Class {
                 (STATE, PRIVATE, "SQLState", "Ljava/lang/String;"),
                 (VENDOR, PRIVATE, "vendorCode", "I"),
                 (NEXT, PRIVATE | VOLATILE, "next", "Ljava/sql/SQLException;"),
+            ],
+            DriverProperty => &[
+                (0, PUBLIC, "name", "Ljava/lang/String;"),
+                (1, PUBLIC, "description", "Ljava/lang/String;"),
+                (2, PUBLIC, "required", "Z"),
+                (3, PUBLIC, "value", "Ljava/lang/String;"),
+                (4, PUBLIC, "choices", "[Ljava/lang/String;"),
+            ],
+            BatchUpdate => &[
+                (NEXT + 1, PRIVATE, "updateCounts", "[I"),
+                (NEXT + 2, PRIVATE, "longUpdateCounts", "[J"),
+            ],
+            ClientInfo => &[(NEXT + 1, PRIVATE, "failedProperties", "Ljava/util/Map;")],
+            DataTruncation => &[
+                (NEXT + 1, PRIVATE, "index", "I"),
+                (NEXT + 2, PRIVATE, "parameter", "Z"),
+                (NEXT + 3, PRIVATE, "read", "Z"),
+                (NEXT + 4, PRIVATE, "dataSize", "I"),
+                (NEXT + 5, PRIVATE, "transferSize", "I"),
             ],
             ConnectionEvent => &[(EVENT_EXCEPTION, PRIVATE, "ex", "Ljava/sql/SQLException;")],
             Timestamp => &[(datetime::NANOS, PRIVATE, "nanos", "I")],
@@ -208,6 +251,11 @@ impl Constructor {
 #[derive(Clone, Copy)]
 pub(super) enum Method {
     Construct(Constructor),
+    Diagnostic(Class, Constructor, bool),
+    Counts(bool),
+    Truncation(bool),
+    Property,
+    Permission(bool),
     Field(u32),
     SetNext,
     GetWarning,
@@ -233,6 +281,39 @@ impl Method {
                 let cause = descriptor.ends_with("Ljava/lang/Throwable;)V");
                 Self::Construct(Constructor::new(reason, state, vendor, cause))
             },
+        (ClientInfo, "<init>",
+            "()V" |
+            "(Ljava/util/Map;)V" |
+            "(Ljava/util/Map;Ljava/lang/Throwable;)V" |
+            "(Ljava/lang/String;Ljava/util/Map;)V" |
+            "(Ljava/lang/String;Ljava/util/Map;Ljava/lang/Throwable;)V" |
+            "(Ljava/lang/String;Ljava/lang/String;Ljava/util/Map;)V" |
+            "(Ljava/lang/String;Ljava/lang/String;Ljava/util/Map;Ljava/lang/Throwable;)V" |
+            "(Ljava/lang/String;Ljava/lang/String;ILjava/util/Map;)V" |
+            "(Ljava/lang/String;Ljava/lang/String;ILjava/util/Map;Ljava/lang/Throwable;)V") => Self::diagnostic(class, descriptor),
+        (BatchUpdate, "<init>",
+            "()V" |
+            "([I)V" |
+            "([ILjava/lang/Throwable;)V" |
+            "(Ljava/lang/String;[I)V" |
+            "(Ljava/lang/String;[ILjava/lang/Throwable;)V" |
+            "(Ljava/lang/String;Ljava/lang/String;[I)V" |
+            "(Ljava/lang/String;Ljava/lang/String;[ILjava/lang/Throwable;)V" |
+            "(Ljava/lang/String;Ljava/lang/String;I[I)V" |
+            "(Ljava/lang/String;Ljava/lang/String;I[ILjava/lang/Throwable;)V" |
+            "(Ljava/lang/Throwable;)V" |
+            "(Ljava/lang/String;Ljava/lang/String;I[JLjava/lang/Throwable;)V") => Self::diagnostic(class, descriptor),
+        (BatchUpdate, "getUpdateCounts", "()[I") => Self::Counts(false),
+        (BatchUpdate, "getLargeUpdateCounts", "()[J") => Self::Counts(true),
+        (ClientInfo, "getFailedProperties", "()Ljava/util/Map;") => Self::Field(NEXT + 1),
+        (DataTruncation, "<init>", "(IZZII)V" | "(IZZIILjava/lang/Throwable;)V") => Self::Truncation(descriptor.contains("Throwable")),
+        (DataTruncation, "getIndex", "()I") => Self::Field(NEXT + 1),
+        (DataTruncation, "getParameter", "()Z") => Self::Field(NEXT + 2),
+        (DataTruncation, "getRead", "()Z") => Self::Field(NEXT + 3),
+        (DataTruncation, "getDataSize", "()I") => Self::Field(NEXT + 4),
+        (DataTruncation, "getTransferSize", "()I") => Self::Field(NEXT + 5),
+        (DriverProperty, "<init>", "(Ljava/lang/String;Ljava/lang/String;)V") => Self::Property,
+        (Permission, "<init>", "(Ljava/lang/String;)V" | "(Ljava/lang/String;Ljava/lang/String;)V") => Self::Permission(descriptor.contains(";L")),
         (Exception, "getSQLState", "()Ljava/lang/String;") => Self::Field(STATE),
         (Exception, "getErrorCode", "()I") => Self::Field(VENDOR),
         (Exception, "getNextException", GET_EXCEPTION) => Self::Field(NEXT),
@@ -253,6 +334,20 @@ impl Method {
         },
         (ConnectionEvent | StatementEvent, "getSQLException", GET_EXCEPTION) => Self::Field(EVENT_EXCEPTION),
         (StatementEvent, "getStatement", "()Ljava/sql/PreparedStatement;") => Self::Field(EVENT_STATEMENT),
+    }
+
+    fn diagnostic(owner: Class, descriptor: &str) -> Self {
+        let args = Constructor::new(
+            descriptor.starts_with("(Ljava/lang/String;"),
+            descriptor.starts_with("(Ljava/lang/String;Ljava/lang/String;"),
+            descriptor.contains(";I"),
+            descriptor.ends_with("Ljava/lang/Throwable;)V"),
+        );
+        if matches!(descriptor, "()V" | "(Ljava/lang/Throwable;)V") {
+            Self::Construct(args)
+        } else {
+            Self::Diagnostic(owner, args, descriptor.contains("[J"))
+        }
     }
 
     pub(super) fn find(class: Class, name: &str, descriptor: &str) -> Option<Self> {
@@ -345,8 +440,77 @@ impl Method {
                 }
                 Vec::new()
             }
+            Self::Property => {
+                store(class, 0, 0, W::LocalGet(1), &mut code);
+                store(class, 3, 0, W::LocalGet(2), &mut code);
+                vec![]
+            }
+            Self::Permission(actions) => {
+                let desc = if actions {
+                    "(Ljava/lang/String;Ljava/lang/String;)V"
+                } else {
+                    "(Ljava/lang/String;)V"
+                };
+                code.extend([W::LocalGet(0), W::LocalGet(1)]);
+                if actions {
+                    code.push(W::LocalGet(2));
+                }
+                parent_init(class, Permission.parent(), desc, linker, &mut code)?;
+                vec![]
+            }
+            Self::Truncation(cause) => {
+                code.extend([
+                    W::LocalGet(0),
+                    W::Call(concat::word("Data truncation", linker)),
+                    W::LocalGet(3),
+                    W::If(BlockType::Result(PAYLOAD)),
+                    W::Call(concat::word("01004", linker)),
+                    W::Else,
+                    W::Call(concat::word("22001", linker)),
+                    W::End,
+                ]);
+                let desc = if cause {
+                    code.push(W::LocalGet(6));
+                    "(Ljava/lang/String;Ljava/lang/String;Ljava/lang/Throwable;)V"
+                } else {
+                    "(Ljava/lang/String;Ljava/lang/String;)V"
+                };
+                parent_init(class, DataTruncation.parent(), desc, linker, &mut code)?;
+                for i in 1..=5 {
+                    store(class, NEXT + i, 0, W::LocalGet(i), &mut code);
+                }
+                vec![]
+            }
+            Self::Diagnostic(owner, args, large) => {
+                let extra = 1 + args.reason as u32 + args.state as u32 + args.vendor as u32;
+                construct(args, class, 1, linker, &mut code)?;
+                if owner == ClientInfo {
+                    store(class, NEXT + 1, 0, W::LocalGet(extra), &mut code);
+                    vec![]
+                } else {
+                    let temp = extra + 1 + args.cause as u32;
+                    for wide in [false, true] {
+                        copy_counts(extra, temp, large, wide, linker, &mut code)?;
+                        store(
+                            class,
+                            NEXT + 1 + wide as u32,
+                            0,
+                            W::LocalGet(temp),
+                            &mut code,
+                        );
+                    }
+                    vec![PAYLOAD, ValType::I32]
+                }
+            }
+            Self::Counts(large) => {
+                field(class, NEXT + 1 + large as u32, 0, &mut code);
+                code.push(W::LocalSet(1));
+                copy_counts(1, 2, large, large, linker, &mut code)?;
+                code.push(W::LocalGet(2));
+                vec![PAYLOAD, PAYLOAD, ValType::I32]
+            }
             Self::Construct(constructor) => {
-                construct(constructor, class, linker, &mut code)?;
+                construct(constructor, class, 0, linker, &mut code)?;
                 Vec::new()
             }
             Self::Field(member) => {
@@ -429,6 +593,7 @@ impl Method {
 fn construct<R: Read + Seek>(
     args: Constructor,
     class: u32,
+    extra: u32,
     linker: &mut Linker<R>,
     code: &mut Vec<W<'static>>,
 ) -> Result<()> {
@@ -457,7 +622,8 @@ fn construct<R: Read + Seek>(
         code.push(W::LocalGet(1));
     }
     if args.cause {
-        let cause = 1 + u32::from(args.reason) + u32::from(args.state) + u32::from(args.vendor);
+        let cause =
+            1 + extra + u32::from(args.reason) + u32::from(args.state) + u32::from(args.vendor);
         code.push(W::LocalGet(cause));
     }
     code.push(W::Call(constructor));
@@ -553,4 +719,99 @@ fn store_call(class: u32, member: u32, call: u32, code: &mut Vec<W<'static>>) {
             field_index: member,
         },
     ]);
+}
+
+fn parent_init<R: Read + Seek>(
+    class: u32,
+    parent: Builtin,
+    descriptor: &str,
+    linker: &mut Linker<R>,
+    code: &mut Vec<W<'static>>,
+) -> Result<()> {
+    let id = linker.classes.load_builtin(parent);
+    let init = linker
+        .construct(
+            class,
+            &MethodRef {
+                class: parent.name().into(),
+                name: "<init>".into(),
+                descriptor: descriptor.into(),
+            },
+            id,
+            class,
+        )?
+        .expect("JDBC superclass constructor");
+    code.push(W::Call(init));
+    Ok(())
+}
+
+// BatchUpdateException keeps both widths. JDBC narrows large counts using a
+// Java cast, including overflow, and each getter must return a fresh array.
+fn copy_counts<R: Read + Seek>(
+    source: u32,
+    dest: u32,
+    from_long: bool,
+    to_long: bool,
+    l: &mut Linker<R>,
+    c: &mut Vec<W<'static>>,
+) -> Result<()> {
+    let from = l.classes.load(if from_long { "[J" } else { "[I" })?;
+    let to = l.classes.load(if to_long { "[J" } else { "[I" })?;
+    let index = dest + 1;
+    c.extend([
+        W::LocalGet(source),
+        W::RefIsNull,
+        W::I32Eqz,
+        W::If(BlockType::Empty),
+        W::LocalGet(source),
+        cast(from),
+        W::ArrayLen,
+        W::LocalTee(index),
+        W::ArrayNewDefault(to),
+        W::LocalSet(dest),
+    ]);
+    if from_long == to_long {
+        c.extend([
+            W::LocalGet(dest),
+            cast(to),
+            W::I32Const(0),
+            W::LocalGet(source),
+            cast(from),
+            W::I32Const(0),
+            W::LocalGet(index),
+            W::ArrayCopy {
+                array_type_index_dst: to,
+                array_type_index_src: from,
+            },
+        ]);
+    } else {
+        c.extend([
+            W::Block(BlockType::Empty),
+            W::Loop(BlockType::Empty),
+            W::LocalGet(index),
+            W::I32Eqz,
+            W::BrIf(1),
+            W::LocalGet(dest),
+            cast(to),
+            W::LocalGet(index),
+            W::I32Const(1),
+            W::I32Sub,
+            W::LocalTee(index),
+            W::LocalGet(source),
+            cast(from),
+            W::LocalGet(index),
+            W::ArrayGet(from),
+            if to_long {
+                W::I64ExtendI32S
+            } else {
+                W::I32WrapI64
+            },
+            W::ArraySet(to),
+            W::Br(0),
+            W::End,
+            W::End,
+        ]);
+    }
+    c.push(W::End);
+    Ok(())
 }

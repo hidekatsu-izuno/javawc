@@ -11,7 +11,7 @@ mod fragment;
 mod tag_file;
 mod tag_function;
 pub(crate) use tag_file::{BodyInvocation, TagFile, TagVariable, Visibility};
-pub(crate) use tag_function::{CustomTag, TagFunction};
+pub(crate) use tag_function::{CustomTag, ScriptAttribute, TagFunction};
 mod catching;
 mod closure;
 mod collection;
@@ -48,6 +48,7 @@ use capture::Sink;
 pub(crate) use iteration::Iteration;
 pub(crate) use property::Beans;
 mod scopes;
+mod scripting;
 mod servlet_properties;
 mod sql;
 mod url;
@@ -68,8 +69,50 @@ pub(crate) enum ActionValue {
     Body(Vec<Part>),
 }
 
+pub(crate) enum ScriptValue {
+    Attribute(Box<ActionValue>),
+    Raw(Box<Value>),
+    Test(Box<Value>),
+    Bound(Box<Value>),
+    Loop(Box<Iteration>),
+    BeanLookup(String, Scope, Option<String>, String),
+    Classic(Box<CustomTag>),
+}
+
+// Both the Java superclass and the bytecode override must use the same
+// parameter layout. The receiver counts towards the JVM's 255 slots.
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) enum ScriptArguments {
+    #[default]
+    None,
+    Direct(u16),
+    Array,
+    TagAttribute { text: bool },
+    TagFile,
+}
+
+// Compute the layout only once all callbacks are known. Four implicit
+// parameters and the receiver precede the beans. Callbacks need three
+// further context objects and early termination needs one boolean array.
+pub(crate) fn script_layout(beans: usize, fragments: &[ScriptFragment]) -> (bool, bool) {
+    let control = fragments.iter().any(|f| f.control);
+    let fixed = if fragments.is_empty() { 5 } else { 8 } + usize::from(control);
+    (control, beans > 255 - fixed)
+}
+
+pub(crate) struct ScriptFragment {
+    pub arguments: ScriptArguments,
+    pub parent: bool,
+    pub xml: bool,
+    pub id: usize,
+    pub parts: Vec<Part>,
+    pub control: bool,
+    pub value: Option<ScriptValue>,
+}
+
 pub(crate) enum Part {
-    Script(usize, Vec<(String, String)>),
+    ScriptSource(String),
+    Script(usize, Vec<(String, String)>, Vec<ScriptFragment>),
     UseBean(String, Scope, Option<String>, String, Vec<Part>),
     GetProperty(String, String),
     SetProperty(String, String, Value),
@@ -136,7 +179,7 @@ pub(crate) enum Part {
     },
     Dispatch {
         page: ActionValue,
-        params: Vec<(String, Value)>,
+        params: Vec<(String, ActionValue)>,
         forward: bool,
         flush: bool,
     },
@@ -166,6 +209,8 @@ pub(crate) enum Value {
     Truth(Box<Value>, bool),
     Select(Box<Value>, Box<Value>, Box<Value>),
     Saved(u16),
+    SavedElement(u16, u16),
+    JavaExpression(String),
     SqlSource(Box<[Option<Value>; 4]>),
     SqlLookup(Box<Value>),
     Member(String, String),
@@ -265,6 +310,8 @@ pub(crate) fn servlet(
         custom_tags,
         fragment_parent: None,
         script_beans: Default::default(),
+        script_control: false,
+        script_xml: None,
         tag_body: None,
         tag_fragments: Default::default(),
         tag_variables: None,
@@ -358,7 +405,7 @@ pub(crate) fn servlet(
         helpers.init_invocation(&mut pool, &mut get, &mut locals)?;
     }
     for part in parts {
-        if let Part::Script(_, bindings) = part {
+        if let Part::Script(_, bindings, _) = part {
             for (id, ty) in bindings {
                 if !helpers.script_beans.contains_key(id) {
                     let slot = u16::try_from(locals.len())?;
@@ -566,15 +613,58 @@ fn render(
             Part::ParameterProperty(id, key, param) => {
                 property::parameter(id, key, param, pool, get, helpers, locals, max_locals)?
             }
-            Part::Script(id, bindings) => {
+            Part::ScriptSource(_) => anyhow::bail!("untranslated Java source in a JSP tag"),
+            Part::Script(id, bindings, fragments) => {
+                let (control, packed) = script_layout(bindings.len(), fragments);
+                let stop = u16::try_from(locals.len())?;
+                if control {
+                    // One flag for the block, shared across all loop iterations.
+                    // The user script stays void and may use a bare return.
+                    *max_locals = (*max_locals).max(stop + 1);
+                    get.op(&[0x04], 0, 1)?;
+                    get.op(&[0xbc, 4], 1, 1)?;
+                    get.local(0x3a, stop, 1, 0)?;
+                }
                 get.op(&[0x2a, 0x2b, 0x2c, 0x2d], 0, 4)?;
                 get.local(0x19, helpers.page_map.expect("script context") + 2, 0, 1)?;
                 let mut desc = String::from(
                     "(Ljakarta/servlet/http/HttpServletRequest;Ljakarta/servlet/http/HttpServletResponse;Ljakarta/servlet/jsp/JspWriter;Ljakarta/servlet/jsp/PageContext;",
                 );
-                for (name, ty) in bindings {
-                    get.local(0x19, helpers.script_beans[name], 0, 1)?;
-                    desc.push_str(&format!("L{ty};"));
+                let bean_slots = if packed {
+                    get.indexed(0x13, pool.integer(i32::try_from(bindings.len())?)?, 0, 1)?;
+                    get.indexed(0xbd, pool.class("java/lang/Object")?, 1, 1)?;
+                    for (index, (name, _)) in bindings.iter().enumerate() {
+                        get.op(&[0x59], 1, 2)?;
+                        get.indexed(0x13, pool.integer(i32::try_from(index)?)?, 0, 1)?;
+                        get.local(0x19, helpers.script_beans[name], 0, 1)?;
+                        get.op(&[0x53], 3, 0)?;
+                    }
+                    desc.push_str("[Ljava/lang/Object;");
+                    1
+                } else {
+                    for (name, ty) in bindings {
+                        get.local(0x19, helpers.script_beans[name], 0, 1)?;
+                        desc.push_str(&format!("L{ty};"));
+                    }
+                    u16::try_from(bindings.len())?
+                };
+                if !fragments.is_empty() {
+                    let scope = helpers.page_map.expect("script context");
+                    get.local(0x19, scope, 0, 1)?;
+                    get.local(0x19, scope + 1, 0, 1)?;
+                    if let Some(slot) = helpers.invocation {
+                        get.local(0x19, slot, 0, 1)?;
+                    } else {
+                        get.op(&[0x01], 0, 1)?;
+                    }
+                    desc.push_str("Ljava/lang/Object;Ljava/lang/Object;Ljava/lang/Object;");
+                    for fragment in fragments {
+                        scripting::fragment(fragment, pool, helpers, locals)?;
+                    }
+                }
+                if control {
+                    get.local(0x19, stop, 0, 1)?;
+                    desc.push_str("[Z");
                 }
                 desc.push_str(")V");
                 get.indexed(
@@ -585,9 +675,18 @@ fn render(
                         &format!("_jwcBlock{id}"),
                         &desc,
                     )?,
-                    5 + u16::try_from(bindings.len())?,
+                    5 + bean_slots + u16::from(control)
+                        + if fragments.is_empty() { 0 } else { 3 },
                     0,
                 )?;
+                if control {
+                    get.local(0x19, stop, 0, 1)?;
+                    get.op(&[0x03], 0, 1)?;
+                    get.op(&[0x33], 2, 1)?;
+                    let mut exit = Code::default();
+                    exit.op(&[0xb1], 0, 0)?;
+                    functions::skip(get, 0x99, locals, exit)?;
+                }
             }
             Part::SqlDate(value, kind) => sql::date(value, kind, pool, get, helpers)?,
             Part::Transaction(source, level, body) => {
@@ -793,9 +892,15 @@ fn render(
             }
             Part::Expression(value) => {
                 tag_function::evaluated_expression(pool, get, helpers, locals)?;
-                sink.load(get)?;
-                value.emit(pool, get, helpers)?;
-                sink.write(pool, get)?;
+                if let Value::Output { value, default, escape } = value
+                    && value.object_property()
+                {
+                    sink.out(value, default.as_deref(), escape, None, pool, get, helpers)?;
+                } else {
+                    sink.load(get)?;
+                    value.emit(pool, get, helpers)?;
+                    sink.write(pool, get)?;
+                }
             }
             Part::Dispatch {
                 page,
@@ -803,10 +908,6 @@ fn render(
                 forward,
                 flush,
             } => {
-                anyhow::ensure!(
-                    !*forward || !matches!(sink, Sink::Discard),
-                    "JSP forward inside a discarded JSTL body is unsupported"
-                );
                 // Evaluate the target and all parameters before committing
                 // the response. An EL exception can still be caught here.
                 let saved;
@@ -817,9 +918,12 @@ fn render(
                         &saved
                     }
                 };
+                // Render parameter bodies with an empty operand stack, including
+                // branch targets and exception handlers inside nested actions.
+                dispatch::target(pool, get, helpers, page, params, locals, max_locals)?;
                 if *forward && helpers.fragment_parent.is_some() {
                     get.local(0x19, helpers.page_map.expect("tag context") + 2, 0, 1)?;
-                    dispatch::target(pool, get, helpers, page, params)?;
+                    get.op(&[0x5f], 2, 2)?;
                     get.indexed(
                         0xb6,
                         pool.member(
@@ -840,11 +944,10 @@ fn render(
                     return Ok(false);
                 }
                 get.op(&[0x2b], 0, 1)?;
-                dispatch::target(pool, get, helpers, page, params)?;
+                get.op(&[0x5f], 2, 2)?;
                 dispatch::invoke(pool, get, *forward, *flush, sink, locals, max_locals)?;
                 if *forward {
-                    imports::close_before_return(pool, get, helpers)?;
-                    get.op(&[0xb1], 0, 0)?;
+                    scripting::stop_page(pool, get, helpers)?;
                     return Ok(false);
                 }
             }
@@ -1125,7 +1228,13 @@ impl Value {
                 return code.indexed(0xb8, pool.member(10, "javawc/internal/JstlDataSource", "create",
                     "(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;)Ljavax/sql/DataSource;")?, 4, 1);
             }
+            Self::JavaExpression(_) => anyhow::bail!("untranslated JSP attribute expression"),
             Self::Saved(slot) => return code.local(0x19, *slot, 0, 1),
+            Self::SavedElement(slot, index) => {
+                code.local(0x19, *slot, 0, 1)?;
+                code.indexed(0x13, pool.integer(i32::from(*index))?, 0, 1)?;
+                return code.op(&[0x32], 2, 1);
+            }
             Self::PageAttribute(key) => return helpers.page_attribute(pool, code, key),
             Self::Lookup(key) => return helpers.lookup(pool, code, key),
             Self::SessionAttribute(key) => return helpers.session_value(pool, code, key),
@@ -1183,6 +1292,8 @@ impl Value {
             | Self::Select(..)
             | Self::SqlLookup(_)
             | Self::SqlSource(_)
+            | Self::JavaExpression(_)
+            | Self::SavedElement(..)
             | Self::Saved(_)
             | Self::Function(..)
             | Self::TagFunction(..)

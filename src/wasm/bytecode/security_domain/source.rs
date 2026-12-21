@@ -124,7 +124,7 @@ fn cast(class: u32) -> W<'static> {
     W::RefCastNonNull(HeapType::Concrete(class))
 }
 
-fn clone_array<R: Read + Seek>(slot: u32, linker: &mut Linker<R>, code: &mut Vec<W<'static>>) {
+pub(super) fn clone_array<R: Read + Seek>(slot: u32, linker: &mut Linker<R>, code: &mut Vec<W<'static>>) {
     code.extend([
         W::LocalTee(slot),
         W::RefIsNull,
@@ -411,7 +411,7 @@ fn compare<R: Read + Seek>(
     Ok(locals)
 }
 
-fn same_members(array: u32, equals: u32, exact: bool, code: &mut Vec<W<'static>>) {
+pub(super) fn same_members(array: u32, equals: u32, exact: bool, code: &mut Vec<W<'static>>) {
     const LEFT: u32 = 2;
     const RIGHT: u32 = 3;
     const COUNT: u32 = 4;

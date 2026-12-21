@@ -56,7 +56,7 @@ impl Bindings {
 
 pub(crate) struct TagFile {
     variables: Vec<TagVariable>,
-    attrs: Vec<(String, Option<Kind>, ActionValue)>,
+    attrs: Vec<(String, Option<Kind>, ActionValue, bool)>,
     dynamic: Option<String>,
     template: Vec<Part>,
     body: Vec<Part>,
@@ -74,7 +74,7 @@ impl TagFile {
     ) -> Result<Self> {
         let attrs = attrs
             .into_iter()
-            .map(|(name, ty, value)| Ok((name, ty.as_deref().map(Kind::parse).transpose()?, value)))
+            .map(|(name, ty, value)| Ok((name, ty.as_deref().map(Kind::parse).transpose()?, value, false)))
             .collect::<Result<_>>()?;
         Ok(Self {
             attrs,
@@ -84,6 +84,32 @@ impl TagFile {
             body,
         })
     }
+    pub(crate) fn scripted_attributes(&self, scripted: fn(&Part) -> bool) -> bool {
+        self.attrs.iter().any(|(_, _, value, _)| match value {
+            ActionValue::Direct(v) => matches!(v, Value::JavaExpression(_)),
+            ActionValue::Body(parts) => parts.iter().any(scripted),
+        })
+    }
+
+    // Preserve the calling page's evaluation order. Fragments stay lazy
+    // and literal values do not need to cross the callback boundary.
+    pub(crate) fn take_arguments(&mut self, slot: u16) -> Result<Vec<(ActionValue, Option<String>)>> {
+        let mut args = Vec::new();
+        for (_, kind, value, typed) in &mut self.attrs {
+            if kind.as_ref().is_some_and(Kind::is_fragment)
+                || matches!(value, ActionValue::Direct(Value::Literal(_)))
+            {
+                continue;
+            }
+            *typed = matches!(value, ActionValue::Direct(Value::JavaExpression(_)));
+            let descriptor = if *typed { kind.as_ref().map(|k| k.0.clone()) } else { None };
+            let saved = Value::SavedElement(slot, u16::try_from(args.len())?);
+            let original = std::mem::replace(value, ActionValue::Direct(saved));
+            args.push((original, descriptor));
+        }
+        Ok(args)
+    }
+
     pub(super) fn emit(
         &self,
         pool: &mut Pool,
@@ -141,7 +167,7 @@ impl TagFile {
         };
         let first = state.len();
         let mut fragments = std::collections::BTreeMap::new();
-        for (name, kind, arg) in &self.attrs {
+        for (name, kind, arg, typed) in &self.attrs {
             let slot = u16::try_from(state.len())?;
             if kind.as_ref().is_some_and(Kind::is_fragment)
                 && let ActionValue::Body(parts) = arg
@@ -164,7 +190,7 @@ impl TagFile {
                     &saved
                 }
             };
-            if let Some(kind) = kind {
+            if let Some(kind) = kind && !*typed {
                 kind.emit(arg, pool, code, h)?;
                 kind.box_value(pool, code)?;
             } else {
@@ -192,12 +218,14 @@ impl TagFile {
             code.op(&[0x59], 1, 2)?;
             code.indexed(0xb7, pool.member(10, map, "<init>", "()V")?, 1, 0)?;
         }
-        for (index, (name, kind, _)) in self.attrs.iter().enumerate() {
+        for (index, (name, kind, _, _)) in self.attrs.iter().enumerate() {
             let slot = u16::try_from(first + index)?;
             if kind.is_some() {
                 code.local(0x19, slot, 0, 1)?;
                 super::page_map::store(pool, code, h.page_map.unwrap(), name)?;
-            } else {
+            } else if !name.contains(':') {
+                // JSP tag files evaluate qualified values in order, but only
+                // dynamic attributes without a URI enter the page-scoped Map.
                 code.op(&[0x59], 1, 2)?;
                 super::literal(pool, code, name)?;
                 code.local(0x19, slot, 0, 1)?;

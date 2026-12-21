@@ -285,7 +285,7 @@ pub(super) fn extra_time(extra: &[u8], legacy: bool) -> Option<i64> {
 }
 
 // Times are in microseconds, matching the precision used by FileTime for NTFS.
-fn extra_times(mut extra: &[u8], legacy: bool) -> [Option<i64>; 3] {
+pub(super) fn extra_times(mut extra: &[u8], legacy: bool) -> [Option<i64>; 3] {
     const WINDOWS_EPOCH_MICROS: i64 = 11_644_473_600_000_000;
     let mut times = [None; 3];
     while let Some((tag, field)) = take_extra_field(&mut extra) {

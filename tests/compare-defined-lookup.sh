@@ -9,6 +9,7 @@ work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 compare() {
     local probe=$1 main=$2 resource=$3
+    if [[ -n ${filter:-} && $filter != "$probe" ]]; then return; fi
     local classes="$work/$probe"
     local sources=("tests/fixtures/$probe.java")
     if [[ $probe == DefinedAccessProbe ]]; then
@@ -30,11 +31,19 @@ compare() {
     jar cfe "$work/app.jar" "$main" -C "$classes" .
     "$java" -jar "$work/app.jar" >"$work/ref"
     "$cli" compile --java-version "$version" "$work/app.jar" -o "$work/app.wasm"
+    if [[ $probe == SharedBuiltinStateProbe ]]; then
+        grep -aFq 'javawc.virtual-dispatch' "$work/app.wasm"
+    fi
     echo "$probe (Java $version) $(wc -c <"$work/app.wasm") bytes"
     "$cli" run "$work/app.wasm" >"$work/actual"
     diff -u "$work/ref" "$work/actual"
     echo "PASS $probe"
 }
+filter=${1:-}
+case "$filter" in
+    ""|DefinedLookupScopeProbe|DefinedSpecialProbe|DefinedInterfaceProbe|DefinedAccessProbe|SharedBuiltinStateProbe) ;;
+    *) echo "Unknown probe: $filter" >&2; exit 2 ;;
+esac
 compare DefinedLookupScopeProbe DefinedLookupScopeProbe lookup.bin
 compare DefinedSpecialProbe DefinedSpecialProbe special.bin child.bin intermediate.bin
 compare DefinedInterfaceProbe DefinedInterfaceProbe Body.bin

@@ -284,7 +284,7 @@ pub(super) fn text<R: Read + Seek>(
     Ok(vec![PAYLOAD])
 }
 
-fn decimal<R: Read + Seek>(linker: &mut Linker<R>, long: bool) -> Result<u32> {
+pub(super) fn decimal<R: Read + Seek>(linker: &mut Linker<R>, long: bool) -> Result<u32> {
     linker.call(
         0,
         &MethodRef {

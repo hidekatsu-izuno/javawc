@@ -65,8 +65,8 @@ pub(in crate::wasm::bytecode) enum Method {
 impl Method {
     runtime_methods! {
         [pub(super) fn] class, _name, _descriptor => Self;
-        (Class::Provider, "<init>", "(Ljava/lang/String;DLjava/lang/String;)V") => Self::Construct(false),
-        (Class::Provider, "<init>", "(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;)V") => Self::Construct(true),
+        (Class::Provider | Class::AuthProvider, "<init>", "(Ljava/lang/String;DLjava/lang/String;)V") => Self::Construct(false),
+        (Class::Provider | Class::AuthProvider, "<init>", "(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;)V") => Self::Construct(true),
         (Class::Provider, "getName", STRING) => Self::Name,
         (Class::Provider, "getVersion", "()D") => Self::Version,
         (Class::Provider, "getVersionStr", STRING) => Self::VersionText,

@@ -34,13 +34,13 @@ if [[ $(uname -s) == Linux ]]; then
     paths=(nested.dir nested.dir/picture picture.txt picture.custom picture.javawc_probe_unregistered
            pdf markup image jpeg archive compiled binary text empty empty.txt link dangling missing)
     (cd "$work/root" && "$java" -jar ../app.jar "${paths[@]}") >"$work/reference"
-    "$cli" run --java-version "$version" --dir "$work/root::." "$work/app.jar" -- "${paths[@]}" >"$work/actual"
+    "$cli" run --java-version "$version" --allow-dir "$work/root::." "$work/app.jar" -- "${paths[@]}" >"$work/actual"
     diff -u "$work/reference" "$work/actual"
     # Missing mounts, escaping symlinks and pipes must not be read.
     cp "$work/root/pdf" "$work/private"
     ln -s ../private "$work/root/outside"
     mkfifo "$work/root/pipe"
-    timeout 60 "$cli" run --java-version "$version" --dir "$work/root::." "$work/app.jar" -- outside pipe >"$work/actual"
+    timeout 60 "$cli" run --java-version "$version" --allow-dir "$work/root::." "$work/app.jar" -- outside pipe >"$work/actual"
     printf 'outside=null\npipe=null\n' | diff -u - "$work/actual"
     "$cli" run --java-version "$version" "$work/app.jar" -- "$work/private" >"$work/actual"
     grep -Fxq "$work/private=null" "$work/actual"

@@ -1,4 +1,5 @@
 //! One browser session owns one JavaWC store. Only the server chooses an entry.
+mod canvas;
 use crate::runtime_cli::MutexExt;
 use super::{
     aot_cache::Cache,
@@ -86,6 +87,7 @@ pub(super) fn headless(environment: &mut Vec<(String, String)>, enabled: bool) {
 }
 
 struct Application {
+    applet: bool,
     bytes: Vec<u8>,
     path: PathBuf,
     directories: Vec<(PathBuf, String)>,
@@ -113,6 +115,7 @@ pub(super) fn serve(
         let listener = TcpListener::bind(addr).await.context("binding browser listener")?;
         let local = listener.local_addr()?;
         let app = Arc::new(Application {
+            applet: entry.starts_with("applet:"),
             bytes, path, directories, environment, cache,
             available: Arc::new(Semaphore::new(1)), local,
         });
@@ -165,7 +168,16 @@ async fn respond(
         return Ok(reply(StatusCode::FORBIDDEN, "Invalid host or method"));
     }
     match request.uri().path() {
-        "/" => return Ok(reply(StatusCode::OK, include_str!("browser/index.html"))),
+        "/" => {
+            let mut page = reply(StatusCode::OK, include_str!("browser/index.html"));
+            if app.applet {
+                page.headers_mut().insert(
+                    header::CONTENT_SECURITY_POLICY,
+                    header::HeaderValue::from_static("default-src 'self'; connect-src 'self'; style-src 'self' 'unsafe-inline'; frame-ancestors 'self'"),
+                );
+            }
+            return Ok(page);
+        }
         "/view.js" => {
             let mut result = reply(
                 StatusCode::OK,
@@ -201,14 +213,24 @@ async fn respond(
     let accept = base64::encode_block(&sha::sha1(
         format!("{key}258EAFA5-E914-47DA-95CA-C5AB0DC85B11").as_bytes(),
     ));
+    // Clients without a viewport keep the applet's own initial dimensions.
+    let viewport = request.uri().query()
+        .and_then(|q| q.strip_prefix("viewport="))
+        .and_then(|s| s.split_once('x'))
+        .and_then(|(w, h)| Some([w.parse::<u16>().ok()?, h.parse::<u16>().ok()?]))
+        .filter(|size| size.iter().all(|n| (1..=4096).contains(n)));
     let upgrade = hyper::upgrade::on(&mut request);
     tokio::spawn(async move {
         if let Ok(socket) = upgrade.await {
-            let (input, events) = mpsc::channel(32);
+            let (input, events) = std::sync::mpsc::sync_channel(32);
             let (output, frames) = mpsc::channel(4);
+            let (layout, reports) = std::sync::mpsc::sync_channel(64);
             let (metrics, replies) = std::sync::mpsc::sync_channel(1);
+            let completion = output.clone();
             let display = Display {
+                viewport: Mutex::new(viewport),
                 events: Mutex::new(events),
+                reports: Mutex::new(reports),
                 replies: Mutex::new(replies),
                 output,
             };
@@ -234,11 +256,14 @@ async fn respond(
                         .is_some_and(|code| code.0 == 0)
                     {
                         eprintln!("browser guest failed: {error:#}");
+                        let _ = completion.blocking_send((wire::TEXT, b"failed".to_vec()));
+                    } else {
+                        let _ = completion.blocking_send((wire::TEXT, b"finished".to_vec()));
                     }
                 });
             if let Err(error) = worker {
                 eprintln!("browser thread: {error}");
-            } else if let Err(error) = session(TokioIo::new(socket), input, metrics, frames).await {
+            } else if let Err(error) = session(TokioIo::new(socket), input, metrics, layout, frames).await {
                 // A browser closing a tab can drop TCP before the close reply.
                 if !error.downcast_ref::<std::io::Error>().is_some_and(|e| matches!(
                     e.kind(), std::io::ErrorKind::BrokenPipe | std::io::ErrorKind::ConnectionReset
@@ -259,12 +284,46 @@ async fn respond(
 
 type Frame = (u8, Vec<u8>);
 pub(super) struct Display {
-    events: Mutex<mpsc::Receiver<Vec<u16>>>,
+    viewport: Mutex<Option<[u16; 2]>>,
+    events: Mutex<std::sync::mpsc::Receiver<Vec<u16>>>,
+    reports: Mutex<std::sync::mpsc::Receiver<Vec<u16>>>,
     replies: Mutex<std::sync::mpsc::Receiver<Vec<u16>>>,
     output: mpsc::Sender<Frame>,
 }
 
 impl Display {
+    // The display worker sleeps until an input, disconnection, or the earliest
+    // repaint. An unsolicited frame must not acknowledge a pending browser edit.
+    fn read_event(
+        &self,
+        caller: &mut Caller<'_, core_host::Host>,
+        buffer: GuestArray,
+        delay: Option<i64>,
+    ) -> wasmtime::Result<i32> {
+        use std::sync::mpsc::RecvTimeoutError;
+        let events = self.events.lock_unpoisoned();
+        let event = match delay {
+            None => events.recv().ok(),
+            Some(ms) => match events.recv_timeout(std::time::Duration::from_millis(ms.max(0) as u64)) {
+                Ok(event) => Some(event),
+                Err(RecvTimeoutError::Disconnected) => None,
+                Err(RecvTimeoutError::Timeout) => {
+                    if self.output.blocking_send((wire::TEXT, b"refresh".to_vec())).is_err() {
+                        return Ok(-1);
+                    }
+                    Some(vec![0, 0])
+                }
+            },
+        };
+        let Some(event) = event else { return Ok(-1) };
+        if let [_, 10, width, height] = event.as_slice() {
+            *self.viewport.lock_unpoisoned() = Some([*width, *height]);
+        }
+        wasmtime::ensure!(event.len() <= buffer.len(&mut *caller)? as usize, "browser event too large");
+        buffer.copy_i16_range_from_slice(caller, 0, &event)?;
+        Ok(event.len() as i32)
+    }
+
     pub(super) fn link(display: Option<Self>, linker: &mut Linker<core_host::Host>) -> Result<()> {
         linker.func_wrap(
             abi::MODULE,
@@ -282,7 +341,31 @@ impl Display {
                         text.len(&mut caller)? <= 1024 * 1024,
                         "browser message too large"
                     );
-                    (wire::TEXT, http::string(&mut caller, &text)?.into_bytes())
+                    let message = http::string(&mut caller, &text)?;
+                    if let Some(args) = message.strip_prefix("argb\t") {
+                        let pixels = pixels.ok_or_else(|| wasmtime::Error::msg("missing canvas pixels"))?;
+                        canvas::paint(&mut caller, &display.output, args, pixels, input)?;
+                        return Ok(0);
+                    }
+                    if let Some(delay) = message.strip_prefix("paint-wait\t") {
+                        let buffer = input.ok_or_else(|| wasmtime::Error::msg("missing paint event buffer"))?;
+                        return display.read_event(&mut caller, buffer, Some(delay.parse().map_err(wasmtime::Error::new)?));
+                    }
+                    if message == "layout-read" && let Some(buffer) = input.as_ref() {
+                        let report = display.reports.lock_unpoisoned()
+                            .recv_timeout(std::time::Duration::from_secs(15))
+                            .map_err(|error| wasmtime::Error::new(error).context("waiting for browser layout"))?;
+                        wasmtime::ensure!(report.len() <= buffer.len(&mut caller)? as usize, "invalid layout report");
+                        buffer.copy_i16_range_from_slice(&mut caller, 0, &report)?;
+                        return Ok(report.len() as i32);
+                    }
+                    if message == "viewport" && let Some(buffer) = input.as_ref() {
+                        let Some(size) = *display.viewport.lock_unpoisoned() else { return Ok(0) };
+                        wasmtime::ensure!(buffer.len(&mut caller)? == 2, "invalid viewport buffer");
+                        buffer.copy_i16_range_from_slice(&mut caller, 0, &size)?;
+                        return Ok(2);
+                    }
+                    (wire::TEXT, message.into_bytes())
                 } else if let Some(image) = pixels {
                     let len = image.len(&mut caller)? as usize;
                     wasmtime::ensure!(len <= 32 * 1024 * 1024, "browser image too large");
@@ -293,15 +376,7 @@ impl Display {
                     let Some(buffer) = input else {
                         wasmtime::bail!("missing browser event buffer")
                     };
-                    let Some(event) = display.events.lock_unpoisoned().blocking_recv() else {
-                        return Ok(-1);
-                    };
-                    wasmtime::ensure!(
-                        event.len() <= buffer.len(&mut caller)? as usize,
-                        "browser event too large"
-                    );
-                    buffer.copy_i16_range_from_slice(&mut caller, 0, &event)?;
-                    return Ok(event.len() as i32);
+                    return display.read_event(&mut caller, buffer, None);
                 };
                 if display.output.blocking_send(frame).is_err() {
                     return Ok(-1);
@@ -345,7 +420,45 @@ fn browser_event(text: &str) -> Result<Vec<u16>> {
     let (id, op, value): (u16, u16, BrowserValue) = serde_json::from_str(text)?;
     let mut event = vec![id, op];
     match (op, value) {
-        (1..=10, BrowserValue::Text(value)) => {
+        (19, BrowserValue::Metrics(coords)) => {
+            ensure!(coords.len() == 2, "invalid popup coordinates");
+            for n in coords {
+                event.push(u16::try_from(n).context("invalid popup position")?);
+            }
+        }
+        (16, BrowserValue::Text(value)) => {
+            // Phase, component-relative coordinates, action, locality, optional plain text.
+            event.extend(value.encode_utf16());
+            ensure!((7..=8199).contains(&event.len()), "invalid drag event size");
+            ensure!((1..=7).contains(&event[2]) && event[5] <= 2 && event[6] <= 1, "invalid drag event");
+            ensure!(event.len() == 7 || (event[2] == 5 && event[6] == 0), "unexpected drag data");
+        }
+        (10, BrowserValue::Text(value)) if value.contains(',') => {
+            let (x,y) = value.split_once(',').context("invalid scroll position")?;
+            event[1] = 20;
+            for coord in [x,y] {
+                let n = coord.parse::<i32>().context("invalid scroll coordinate")?;
+                event.extend([n as u16,(n >> 16) as u16]);
+            }
+        }
+        (10, BrowserValue::Text(value)) => {
+            let (width, height) = value.split_once('x').context("invalid applet viewport")?;
+            for axis in [width, height] {
+                let size = axis.parse::<u16>().context("invalid applet size")?;
+                ensure!((1..=4096).contains(&size), "invalid applet size");
+                event.push(size);
+            }
+        }
+        (4 | 5, BrowserValue::Text(value)) => {
+            let n = value.parse::<i32>().context("invalid control value")?;
+            let value = if op == 4 {
+                ensure!(n != 0 && n != i32::MIN, "invalid option");
+                n.abs() - 1
+            } else { n };
+            event.extend([value as u16, (value >> 16) as u16]);
+            if op == 4 { event.push((n > 0) as u16); }
+        }
+        (1..=3 | 6..=9 | 17 | 18, BrowserValue::Text(value)) => {
             ensure!(text.len() <= 32768, "browser event exceeds limit");
             event.extend(value.encode_utf16());
             ensure!(event.len() <= 8194, "text exceeds limit");
@@ -359,8 +472,9 @@ fn browser_event(text: &str) -> Result<Vec<u16>> {
             ensure!(event.len() <= 8197, "text exceeds limit");
             ensure!(start <= end && usize::from(end) <= event.len() - 5, "invalid selection");
         }
-        (11, BrowserValue::Grid { origin, rtl, axes }) => {
-            // View.GridBagLayout.measure reads low words first from the char buffer.
+        (21 | 24, BrowserValue::Text(value)) if id == 0 && value.is_empty() => {}
+        (11 | 22, BrowserValue::Grid { origin, rtl, axes }) => {
+            // Guest layout queries read low words first from the char buffer.
             ensure!(axes.iter().all(|a| a.len() <= 4096), "too many grid tracks");
             for n in origin {
                 event.extend([n as u16, (n >> 16) as u16]);
@@ -382,7 +496,7 @@ fn browser_event(text: &str) -> Result<Vec<u16>> {
                 event.extend([n as u16, (n >> 16) as u16]);
             }
         }
-        (12, BrowserValue::Bounds(rows)) => {
+        (12 | 23, BrowserValue::Bounds(rows)) => {
             ensure!(!rows.is_empty() && rows.len() <= 4096, "invalid bounds count");
             for (child, parent, x, y, width, height) in rows {
                 ensure!(width >= 0 && height >= 0, "invalid component size");
@@ -399,8 +513,9 @@ fn browser_event(text: &str) -> Result<Vec<u16>> {
 
 async fn session(
     socket: TokioIo<hyper::upgrade::Upgraded>,
-    input: mpsc::Sender<Vec<u16>>,
+    input: std::sync::mpsc::SyncSender<Vec<u16>>,
     metrics: std::sync::mpsc::SyncSender<Vec<u16>>,
+    layout: std::sync::mpsc::SyncSender<Vec<u16>>,
     mut frames: mpsc::Receiver<Frame>,
 ) -> Result<()> {
     use wire::Incoming::*;
@@ -448,9 +563,13 @@ async fn session(
                 if !last {
                     continue;
                 }
-                let event = browser_event(&text)?;
+                let mut event = browser_event(&text)?;
                 text.clear();
-                if event[1] == 13 {
+                if matches!(event[1], 21..=23) {
+                    // Keep synchronous measurements separate from queued user input.
+                    if event[1] != 21 { event[1] -= 11; }
+                    layout.try_send(event).context("layout report queue full or closed")?;
+                } else if event[1] == 13 {
                     metrics.try_send(event[2..].to_vec()).context("unexpected font metrics")?;
                 } else {
                     input

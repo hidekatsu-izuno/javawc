@@ -1,7 +1,9 @@
 //! Signature-polymorphic access through array, byte view, field and segment VarHandles.
 
 pub(in crate::wasm::bytecode) mod lazy;
+pub(in crate::wasm::bytecode) mod adapt;
 mod view;
+mod desc;
 use view::{View, ViewAccess};
 pub(in crate::wasm::bytecode) mod fields;
 pub(in crate::wasm::bytecode) mod modes;
@@ -83,10 +85,15 @@ pub(in crate::wasm::bytecode) enum Method {
     VariableType,
     CoordinateTypes,
     Description,
+    DescribeConstable,
+    Descriptor(desc::Operation),
     HasExactBehavior,
     InvokeBehavior(bool, bool),
     FieldBehavior(bool),
     SegmentBehavior(bool),
+    AdaptedBehavior(bool),
+    Adapt(adapt::Combinator),
+    CheckFilter,
 }
 
 impl Method {
@@ -117,6 +124,7 @@ impl Method {
             "()Ljava/util/List;",
             Self::CoordinateTypes,
         ),
+        ("describeConstable", "()Ljava/util/Optional;", Self::DescribeConstable),
         ("toString", "()Ljava/lang/String;", Self::Description),
         ("hasInvokeExactBehavior", "()Z", Self::HasExactBehavior),
         (
@@ -132,6 +140,10 @@ impl Method {
     ];
 
     pub(super) fn find(builtin: Builtin, name: &str, descriptor: &str) -> Option<Self> {
+        if builtin == adapt::ADAPTED && (name, descriptor) == adapt::CHECK_FILTER {
+            return Some(Self::CheckFilter);
+        }
+        if builtin == desc::DESC { return desc::Operation::find(name, descriptor).map(Self::Descriptor); }
         if builtin == MODE {
             return modes::METHODS
                 .iter()
@@ -149,12 +161,14 @@ impl Method {
                 ("byteArrayViewVarHandle", FACTORY) => Some(Self::Factory(VIEW)),
                 ("byteBufferViewVarHandle", FACTORY) => Some(Self::Factory(BUFFER_VIEW)),
                 ("arrayElementVarHandle", ARRAY_FACTORY) => Some(Self::ArrayFactory),
-                _ => None,
+                _ => adapt::Combinator::METHODS.iter().find_map(|&(n, d, op)| {
+                    ((name, descriptor) == (n, d)).then_some(Self::Adapt(op))
+                }),
             };
         }
         if matches!(
             builtin,
-            HANDLE | VIEW | BUFFER_VIEW | ARRAY | fields::FIELD_HANDLE | SEGMENT_HANDLE
+            HANDLE | VIEW | BUFFER_VIEW | ARRAY | fields::FIELD_HANDLE | SEGMENT_HANDLE | adapt::ADAPTED
         ) {
             let method = Self::METHODS
                 .iter()
@@ -172,6 +186,7 @@ impl Method {
                 (SEGMENT_HANDLE, Self::InvokeBehavior(exact, _)) => {
                     Some(Self::SegmentBehavior(exact))
                 }
+                (adapt::ADAPTED, Self::InvokeBehavior(exact, _)) => Some(Self::AdaptedBehavior(exact)),
                 (HANDLE, _) => Some(method),
                 _ => None,
             };
@@ -190,6 +205,11 @@ impl Method {
             ])
             .into_iter()
             .flatten()
+            .chain((builtin == adapt::ADAPTED).then_some(adapt::CHECK_FILTER))
+            .chain(adapt::Combinator::METHODS.iter().filter_map(move |&(n, d, _)| {
+                (builtin == HANDLES).then_some((n, d))
+            }))
+            .chain(desc::Operation::signatures().filter(move |_| builtin == desc::DESC))
             .chain(
                 modes::METHODS
                     .iter()
@@ -207,7 +227,7 @@ impl Method {
                         (builtin == HANDLE
                             || matches!(
                                 builtin,
-                                VIEW | BUFFER_VIEW | ARRAY | fields::FIELD_HANDLE | SEGMENT_HANDLE
+                                VIEW | BUFFER_VIEW | ARRAY | fields::FIELD_HANDLE | SEGMENT_HANDLE | adapt::ADAPTED
                             ) && matches!(method, Self::InvokeBehavior(..)))
                         .then_some((name, descriptor))
                     }),
@@ -216,12 +236,12 @@ impl Method {
 
     pub(super) fn since(self) -> u16 {
         match self {
-            Self::Description => 12,
+            Self::Description | Self::DescribeConstable | Self::Descriptor(_) => 12,
             Self::HasExactBehavior
             | Self::InvokeBehavior(..)
             | Self::ArrayBehavior(_)
             | Self::FieldBehavior(_) => 16,
-            Self::SegmentBehavior(_) => 22,
+            Self::SegmentBehavior(_) | Self::AdaptedBehavior(_) | Self::Adapt(_) | Self::CheckFilter => 22,
             _ => 9,
         }
     }
@@ -229,7 +249,10 @@ impl Method {
     pub(super) fn flags(self) -> u16 {
         PUBLIC
             | match self {
-                Self::Factory(_)
+                Self::Adapt(op) => op.flags(),
+                Self::Descriptor(op) => op.flags(),
+                Self::CheckFilter
+                | Self::Factory(_)
                 | Self::Fence(_)
                 | Self::ArrayFactory
                 | Self::ModeValues
@@ -249,13 +272,26 @@ impl Method {
         code: &mut Vec<W<'static>>,
     ) -> Result<Vec<ValType>> {
         match self {
+            Self::CheckFilter => return super::method_handle::variable::check_filter(linker, code),
+            Self::Adapt(op) => return op.emit(class, linker, code),
+            Self::Descriptor(op) => return op.emit(class, linker, code),
+            Self::DescribeConstable => return desc::describe_constable(class, linker, code),
             Self::Fence(import) => code.push(W::Call(linker.import(import))),
             Self::ModeValues => super::super::enums::values(MODE, linker, code)?,
             Self::ModeValueOf => super::super::enums::value_of(MODE, linker, code),
             Self::MethodName | Self::FromMethod => modes::name(self, linker, code),
             Self::Supported => modes::supported(linker, code)?,
             Self::ModeType => modes::method_type(linker, code)?,
-            Self::ToMethodHandle => super::method_handle::variable::create(linker, code)?,
+            Self::ToMethodHandle => {
+                nonnull(1, linker, code);
+                let locals = if linker.classes.target_release() >= 22 {
+                    adapt::to_method_handle(linker, code)?
+                } else {
+                    Vec::new()
+                };
+                super::method_handle::variable::create(linker, code)?;
+                return Ok(locals);
+            }
             Self::Factory(kind) => factory(kind, linker, code)?,
             Self::ArrayFactory => {
                 nonnull(0, linker, code);
@@ -295,6 +331,7 @@ impl Method {
             Self::HasExactBehavior => field(class, EXACT, 0, code),
             Self::InvokeBehavior(exact, true)
             | Self::ArrayBehavior(exact)
+            | Self::AdaptedBehavior(exact)
             | Self::SegmentBehavior(exact)
             | Self::FieldBehavior(exact) => {
                 field(class, EXACT, 0, code);
@@ -312,13 +349,18 @@ impl Method {
                 let end = match self {
                     Self::ArrayBehavior(_) => 5,
                     Self::FieldBehavior(_) => 7,
+                    Self::AdaptedBehavior(_) => adapt::CACHE,
                     Self::SegmentBehavior(_) => SEGMENT_MODES + 1,
                     _ => 3,
                 };
                 for slot in 3..end {
                     field(class, slot, 0, code);
                 }
-                code.push(W::StructNew(class));
+                if matches!(self, Self::AdaptedBehavior(_)) {
+                    adapt::finish_adapter(linker, code)?;
+                } else {
+                    code.push(W::StructNew(class));
+                }
             }
             Self::InvokeBehavior(_, false) => code.push(W::Unreachable),
             Self::CoordinateTypes => {

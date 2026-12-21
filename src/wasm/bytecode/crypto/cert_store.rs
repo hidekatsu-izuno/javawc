@@ -53,6 +53,13 @@ pub(super) enum Method {
     CopyParameters,
     CollectionParameters(bool),
     CollectionText,
+    Ldap(bool, bool),
+    LdapText,
+    Port,
+    UriText,
+    UriEqual,
+    UriHash,
+    UriBridge,
     Clone,
     SpiInit(bool),
     Select(bool),
@@ -78,7 +85,18 @@ impl Method {
         (Class::CollectionCertStoreParameters, "<init>", "()V") => Self::CollectionParameters(false),
         (Class::CollectionCertStoreParameters, "<init>", "(Ljava/util/Collection;)V") => Self::CollectionParameters(true),
         (Class::CollectionCertStoreParameters, "getCollection", COL) => Self::Field(0),
-        (Class::CollectionCertStoreParameters, "clone", OBJECT) => Self::Clone,
+        (Class::LdapStoreParams, "<init>", "()V" | "(Ljava/lang/String;)V" | "(Ljava/lang/String;I)V") => Self::Ldap(descriptor != "()V", descriptor.ends_with("I)V")),
+        (Class::LdapStoreParams, "getServerName", STRING) => Self::Field(0),
+        (Class::LdapStoreParams, "getPort", "()I") => Self::Port,
+        (Class::LdapStoreParams, "toString", STRING) => Self::LdapText,
+        (Class::UriStoreParams, "<init>", "(Ljava/net/URI;)V") => Self::CollectionParameters(true),
+        (Class::UriStoreParams, "getURI", "()Ljava/net/URI;") => Self::Field(0),
+        (Class::UriStoreParams, "toString", STRING) => Self::UriText,
+        (Class::UriStoreParams, "hashCode", "()I") => Self::UriHash,
+        (Class::UriStoreParams, "equals", "(Ljava/lang/Object;)Z") => Self::UriEqual,
+        (Class::UriStoreParams, "clone", "()Ljava/security/cert/URICertStoreParameters;") => Self::Clone,
+        (Class::UriStoreParams, "clone", OBJECT) => Self::UriBridge,
+        (Class::LdapStoreParams | Class::CollectionCertStoreParameters, "clone", OBJECT) => Self::Clone,
         (Class::CollectionCertStoreParameters, "toString", STRING) => Self::CollectionText,
         (Class::CertStoreParameters | Class::CertSelector | Class::CrlSelector, "clone", OBJECT) => Self::Abstract,
         (Class::CertSelector, "match", CERT_MATCH) => Self::Abstract,
@@ -87,6 +105,9 @@ impl Method {
 
     pub(super) fn access(self) -> u16 {
         match self {
+            Self::UriBridge => {
+                PUBLIC | crate::java::classfile::BRIDGE | crate::java::classfile::SYNTHETIC
+            }
             Self::Open(_) => PUBLIC | STATIC,
             Self::DefaultType => PUBLIC | STATIC | FINAL,
             Self::Init => PROTECTED,
@@ -180,7 +201,85 @@ impl Method {
                     W::Call(concat),
                 ]);
             }
-            Self::Clone => code.extend([W::LocalGet(0), W::Call(linker.object_clone())]),
+            Self::Ldap(host, port) => {
+                let name = if host {
+                    crate::wasm::bytecode::documents::nonnull(1, linker, code);
+                    W::LocalGet(1)
+                } else {
+                    W::Call(word("localhost", linker))
+                };
+                set_field(class, 0, [name], code);
+                set_field(
+                    class,
+                    1,
+                    [if port {
+                        W::LocalGet(2)
+                    } else {
+                        W::I32Const(389)
+                    }],
+                    code,
+                );
+            }
+            Self::Port => field(class, 1, 0, code),
+            Self::LdapText => {
+                code.push(W::Call(word(
+                    "LDAPCertStoreParameters: [\n  serverName: ",
+                    linker,
+                )));
+                field(class, 0, 0, code);
+                code.push(W::Call(word("\n  port: ", linker)));
+                field(class, 1, 0, code);
+                code.extend([
+                    W::Call(static_call(
+                        class,
+                        Builtin::String,
+                        "valueOf",
+                        "(I)Ljava/lang/String;",
+                        linker,
+                    )?),
+                    W::Call(word("\n]", linker)),
+                    W::Call(linker.concatenate_strings(5)),
+                ]);
+            }
+            Self::UriText => {
+                code.push(W::Call(word("URICertStoreParameters: ", linker)));
+                field(class, 0, 0, code);
+                code.extend([
+                    W::Call(linker.object_to_string()?),
+                    W::Call(linker.concatenate_strings(2)),
+                ]);
+            }
+            Self::UriEqual => {
+                code.extend([
+                    W::LocalGet(1),
+                    W::RefTestNonNull(HeapType::Concrete(class)),
+                    W::If(BlockType::Result(ValType::I32)),
+                ]);
+                field(class, 0, 0, code);
+                field(class, 0, 1, code);
+                code.extend([
+                    W::Call(virtual_call(
+                        Builtin::Object,
+                        "equals",
+                        "(Ljava/lang/Object;)Z",
+                        linker,
+                    )?),
+                    W::Else,
+                    W::I32Const(0),
+                    W::End,
+                ]);
+            }
+            Self::UriHash => {
+                field(class, 0, 0, code);
+                code.extend([
+                    W::Call(virtual_call(Builtin::Object, "hashCode", "()I", linker)?),
+                    W::I32Const(7),
+                    W::I32Mul,
+                ]);
+            }
+            Self::Clone | Self::UriBridge => {
+                code.extend([W::LocalGet(0), W::Call(linker.object_clone())])
+            }
             Self::SpiInit(true) => {
                 code.extend([W::LocalGet(0), cast(class)]);
                 configured_collection(1, linker, code)?;

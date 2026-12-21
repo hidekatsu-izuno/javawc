@@ -5,7 +5,7 @@ import struct
 import sys
 import zlib
 
-from zone_names import read
+from zone_names import VERSIONS, extra_profiles, read, release_rows
 
 
 def varints(buf):
@@ -29,8 +29,15 @@ def verify(source, archive):
     lookup = {name: i for i, name in enumerate(zones)}
     pages = [zlib.decompress(data[int(off):]).split(b"\n") for off in header[1].split(b",")]
     labels = [b""] + [name for page in pages for name in page]
-    table = {key: list(map(int, refs.split(b",")))
-             for key, refs in (line.split(b"\t") for line in header[2:])}
+    table = {}
+    for line in header[2:]:
+        mask, key, refs = line.split(b"\t")
+        mask = int(mask, 16)
+        assert 0 < mask < 32
+        for bit, version in enumerate(VERSIONS):
+            if mask & (1 << bit):
+                assert (version, key) not in table
+                table[version, key] = list(map(int, refs.split(b",")))
 
     @lru_cache(maxsize=8192)
     def decode(off):
@@ -45,11 +52,17 @@ def verify(source, archive):
             values[pos] = value
         return values
 
-    for version in (8, 11, 17, 21, 25):
+    for version in VERSIONS:
         shown = matched = 0
         entries = read(source / f"{version}.gz")
+        expected_tags = {row.split(b"\t")[0] for row in release_rows("date-format.zip", "date-format-", version)}
+        assert set(entries) == expected_tags, (version, len(entries), len(expected_tags))
+        for key, rows in extra_profiles(version):
+            cols = [decode(off) for off in table.pop((version, key))]
+            for zone, names in rows.items():
+                assert [labels[col[lookup[zone]]] for col in cols] == names, (version, key, zone)
         for tag, original in entries.items():
-            cols = [decode(off) for off in table.pop(str(version).encode() + b":" + tag)]
+            cols = [decode(off) for off in table.pop((version, b"F" + tag))]
             seen = set()
             for i, zone in enumerate(zones):
                 row = original.get(b"F" + zone)

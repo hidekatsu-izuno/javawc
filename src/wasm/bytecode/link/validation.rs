@@ -52,17 +52,7 @@ fn context<R>(
             .zip(tasks)
             .find(|(target, _)| target.index == index && target.arm.is_none())
             .map(|(_, task)| task);
-        task.and_then(|task| match task {
-            Task::Method(method)
-            | Task::ArrayMethod(method, _)
-            | Task::InternalMethod(method, _)
-            | Task::MonitorBody(method)
-            | Task::VarHandleAccess(method)
-            | Task::ProxyInvoke(_, _, method) => Some(method_name(method)),
-            Task::Virtual(call) => Some(format!("dispatch for {}", method_name(&call.method))),
-            Task::Initialize(class) => Some(format!("{}.<clinit>", classes.name(*class))),
-            _ => None,
-        })
+        task.and_then(|task| describe_task(task, classes))
     };
     let mut detail = format!("{label} in function {index}");
     if let Some(owner) = describe(index) {
@@ -87,4 +77,19 @@ fn context<R>(
 
 fn method_name(method: &MethodRef) -> String {
     format!("{}.{}{}", method.class, method.name, method.descriptor)
+}
+
+fn describe_task<R>(task: &Task, classes: &Classes<R>) -> Option<String> {
+    match task {
+        Task::Method(method)
+        | Task::ScopedReflectLookup(method)
+        | Task::ArrayMethod(method, _)
+        | Task::InternalMethod(method, _)
+        | Task::MonitorBody(method)
+        | Task::VarHandleAccess(method)
+        | Task::ProxyInvoke(_, _, method) => Some(method_name(method)),
+        Task::Virtual(call) => Some(format!("dispatch for {}", method_name(&call.method))),
+        Task::Initialize(class) => Some(format!("{}.<clinit>", classes.name(*class))),
+        _ => None,
+    }
 }

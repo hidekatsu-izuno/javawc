@@ -168,6 +168,9 @@ public final class ClassFilePoolProbe {
             + "/" + cdeTrue.typeSymbol().descriptorString() + "/" + cdeTrue.typeKind()
             + "/" + cdeSym.constantName() + "/" + cdeSym.constantType().descriptorString()
             + "/" + cdeSym.bootstrapMethod().equals(ConstantDescs.BSM_GET_STATIC_FINAL)
+            + "/" + ConstantDescs.BSM_GET_STATIC_FINAL.equals(cdeSym.bootstrapMethod())
+            + "/" + (ConstantDescs.BSM_GET_STATIC_FINAL.hashCode() == cdeSym.bootstrapMethod().hashCode())
+            + "/" + ConstantDescs.BSM_INVOKE.equals(cdeSym.bootstrapMethod())
             + "/" + cdeSym.bootstrapArgsList().size()
             + "/" + cdeSym.bootstrapArgsList().get(0).equals(ConstantDescs.CD_Boolean)
             + "/" + (cdeTrue.constantValue() instanceof DynamicConstantDesc<?>));

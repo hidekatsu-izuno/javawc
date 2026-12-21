@@ -332,33 +332,41 @@ pub(super) fn load_status<R: Read + Seek>(
     linker: &mut Linker<R>,
     code: &mut Vec<W<'static>>,
 ) {
-    code.extend([
-        W::LocalGet(status),
-        W::I32Const(jca::JKS_STORE_PASSWORD),
-        W::I32Eq,
-        W::If(BlockType::Empty),
-    ]);
-    let cause = linker.exception(Builtin::Crypto(UnrecoverableKey));
-    let io = linker.exception(Builtin::IOException);
-    code.extend(exceptions::new_throwable(
-        cause,
-        W::RefNull(super::super::super::link::NULL_REF),
-        literal("Password verification failed", linker),
-        true,
-    ));
-    let null = W::RefNull(super::super::super::link::NULL_REF);
-    code.extend([
-        null.clone(),
-        literal(
+    for (error, message) in [
+        (
+            jca::JKS_STORE_PASSWORD,
             "Keystore was tampered with, or password was incorrect",
-            linker,
         ),
-        W::I32Const(exceptions::CAUSE_LOCKED),
-        null,
-        W::StructNew(io),
-        W::Throw(exceptions::TAG),
-        W::End,
-    ]);
+        (
+            jca::PKCS12_STORE_PASSWORD,
+            "keystore password was incorrect",
+        ),
+    ] {
+        code.extend([
+            W::LocalGet(status),
+            W::I32Const(error),
+            W::I32Eq,
+            W::If(BlockType::Empty),
+        ]);
+        let cause = linker.exception(Builtin::Crypto(UnrecoverableKey));
+        let io = linker.exception(Builtin::IOException);
+        code.extend(exceptions::new_throwable(
+            cause,
+            W::RefNull(super::super::super::link::NULL_REF),
+            literal("Password verification failed", linker),
+            true,
+        ));
+        let null = W::RefNull(super::super::super::link::NULL_REF);
+        code.extend([
+            null.clone(),
+            literal(message, linker),
+            W::I32Const(exceptions::CAUSE_LOCKED),
+            null,
+            W::StructNew(io),
+            W::Throw(exceptions::TAG),
+            W::End,
+        ]);
+    }
     code.extend([
         W::LocalGet(status),
         W::I32Const(jca::JKS_FORMAT),

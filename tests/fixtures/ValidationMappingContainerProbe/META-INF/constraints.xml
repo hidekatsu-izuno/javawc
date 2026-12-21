@@ -1,5 +1,12 @@
 <constraint-mappings xmlns="https://jakarta.ee/xml/ns/validation/mapping" version="3.1">
   <default-package>example</default-package>
+  <bean class="ValidationMappingContainerProbe$Order$Batch">
+    <field name="values">
+      <container-element-type>
+        <constraint annotation="jakarta.validation.constraints.Positive"/>
+      </container-element-type>
+    </field>
+  </bean>
   <bean class="ValidationMappingContainerProbe$Order">
     <class>
       <group-sequence>

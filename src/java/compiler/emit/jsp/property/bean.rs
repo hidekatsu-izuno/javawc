@@ -2,6 +2,30 @@
 //! resolves wildcard bindings from the application's known bean types.
 use super::*;
 
+pub(in super::super) fn lookup_bean(
+    id: &str,
+    scope: Scope,
+    class: Option<&str>,
+    ty: &str,
+    pool: &mut Pool,
+    code: &mut Code,
+    h: &mut Helpers<'_>,
+) -> Result<()> {
+    h.properties
+        .declarations
+        .insert(id.into(), (scope, class.unwrap_or(ty).into()));
+    let key = Box::new(Value::Literal(id.into()));
+    let lookup = match scope {
+        Scope::Page => Value::PageAttribute(key),
+        Scope::Request => Value::Attribute(key),
+        Scope::Session => Value::SessionAttribute(key),
+        Scope::Application => Value::ApplicationAttribute(key),
+    };
+    lookup.emit_raw(pool, code, h)?;
+    code.indexed(0xc0, pool.class(ty)?, 1, 1)?;
+    Ok(())
+}
+
 // A useBean action checks only the specified scope. Its body initializes
 // a newly created instance, after publishing it in that scope.
 pub(in super::super) fn use_bean(
@@ -17,18 +41,7 @@ pub(in super::super) fn use_bean(
     max: &mut u16,
     sink: Sink,
 ) -> Result<()> {
-    h.properties
-        .declarations
-        .insert(id.into(), (scope, class.unwrap_or(ty).into()));
-    let key = Box::new(Value::Literal(id.into()));
-    let lookup = match scope {
-        Scope::Page => Value::PageAttribute(key),
-        Scope::Request => Value::Attribute(key),
-        Scope::Session => Value::SessionAttribute(key),
-        Scope::Application => Value::ApplicationAttribute(key),
-    };
-    lookup.emit_raw(pool, code, h)?;
-    code.indexed(0xc0, pool.class(ty)?, 1, 1)?;
+    lookup_bean(id, scope, class, ty, pool, code, h)?;
     let saved = h.script_beans.get(id).copied();
     if let Some(slot) = saved {
         code.op(&[0x59], 1, 2)?;

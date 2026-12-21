@@ -1,10 +1,13 @@
 //! Immutable archive data, shared between the servlet, class path and JAR views.
 //! The guest carries logical offsets. Only the host handles LZ4 and class images.
 mod archive;
+mod headers;
+mod compression;
+use compression::compressed_media;
 mod index;
 mod jar_urls;
 mod transfer;
-pub(crate) use archive::{is_archive, nested};
+pub(crate) use archive::is_archive;
 pub(crate) use archive::virtualize;
 pub use transfer::{Destination, Transfer};
 
@@ -15,7 +18,7 @@ use crate::java::{
 };
 use anyhow::{Context, Result, bail, ensure};
 use bytes::Bytes;
-use lz4::block::{self, CompressionMode};
+use lz4_flex::block;
 use openssl::sha::sha256;
 use std::{
     borrow::Cow,
@@ -32,6 +35,7 @@ const PLATFORM: u8 = 2;
 const LINK: u8 = 3;
 const PLATFORM_KEY: u8 = 4;
 const INDEX_DELTA: u8 = 5;
+const JAR_HEADERS: u8 = 6;
 const SMALL: usize = 4096;
 
 fn lock_unpoisoned<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
@@ -90,6 +94,9 @@ pub(crate) struct Payload {
     refs: Vec<u32>,
     small: Vec<Vec<u8>>,
     len: usize,
+    // Only a classpath table has independently addressable offsets. A
+    // ServletContext stream or a ZIP view must retain its original order.
+    positions: Option<HashMap<u32, (usize, i32)>>,
 }
 
 impl Payload {
@@ -97,19 +104,50 @@ impl Payload {
         self.len as i32
     }
 
+    // Reuse any identical contiguous run already in the classpath table,
+    // including a file stored as part of a previously visited virtual JAR.
+    pub(crate) fn classpath_range(
+        &mut self,
+        append: impl FnOnce(&mut Self) -> Result<()>,
+    ) -> Result<(i32, i32)> {
+        let start = self.offset();
+        let first = self.refs.len();
+        self.positions.get_or_insert_with(HashMap::new);
+        append(self)?;
+        let length = self.offset() - start;
+        let added = &self.refs[first..];
+        if let Some(id) = added.first()
+            && let Some(&(previous, offset)) = self.positions.as_ref().unwrap().get(id)
+            && previous + added.len() <= first
+            && !added.contains(&u32::MAX)
+            && self.refs[previous..first].starts_with(added)
+        {
+            // All these IDs existed before the append. No new map entry
+            // can refer to the discarded suffix.
+            self.refs.truncate(first);
+            self.len = start as usize;
+            return Ok((offset, length));
+        }
+        Ok((start, length))
+    }
+
     fn push(&mut self, id: u32, n: usize) -> Result<()> {
         ensure!(
             n <= i32::MAX as usize - self.len,
             "resource data exceeds JVM array limits"
         );
+        if id != u32::MAX && let Some(positions) = &mut self.positions {
+            positions.entry(id).or_insert((self.refs.len(), self.len as i32));
+        }
         self.refs.push(id);
         self.len += n;
         Ok(())
     }
 
     pub fn bytes(&mut self, pack: &mut Builder, bytes: &[u8]) -> Result<()> {
+        let compressed = compressed_media(bytes);
         for part in bytes.chunks(BLOCK) {
-            self.push(pack.block(RAW, part, part)?, part.len())?;
+            self.push(pack.data_block(part, compressed)?, part.len())?;
         }
         Ok(())
     }
@@ -150,7 +188,8 @@ impl Payload {
             self.push(pack.block(DECLARATION, &bytes, &plan)?, bytes.len())
         } else if archive::is_archive(name, &bytes) {
             self.archive(pack, &bytes, false, 0)
-        } else if owner == 0 && (1..=SMALL).contains(&bytes.len()) {
+        } else if owner == 0 && (1..=SMALL).contains(&bytes.len())
+            && !name.contains("!/") && !compressed_media(&bytes) {
             self.push(u32::MAX, bytes.len())?;
             self.small.push(bytes.into_owned());
             Ok(())
@@ -234,6 +273,17 @@ fn checksum(data: &[u8]) -> u32 {
 }
 
 impl Builder {
+    fn data_block(&mut self, bytes: &[u8], compressed: bool) -> Result<u32> {
+        if !compressed {
+            return self.block(RAW, bytes, bytes);
+        }
+        let hash = sha256(bytes);
+        if let Some(&id) = self.ids.get(&(RAW, hash)) {
+            return Ok(id);
+        }
+        self.store_block(RAW, hash, bytes, bytes.len(), bytes)
+    }
+
     fn block(&mut self, kind: u8, bytes: &[u8], plan: &[u8]) -> Result<u32> {
         ensure!(
             plan.len() <= MAX_CLASS && bytes.len() <= MAX_CLASS,
@@ -245,9 +295,9 @@ impl Builder {
         }
         let mut stored = plan;
         let compressed;
-        if plan.len() >= 64 && kind != PLATFORM {
-            compressed = block::compress(plan, Some(CompressionMode::HIGHCOMPRESSION(9)), false)?;
-            if compressed.len() < plan.len() {
+        if plan.len() >= 13 && kind != PLATFORM {
+            compressed = block::compress(plan);
+            if compression::worthwhile(plan.len(), compressed.len()) {
                 stored = &compressed;
             }
         }
@@ -346,15 +396,13 @@ impl Record {
         let plan = if self.kind & COMPRESSED == 0 {
             self.data.clone()
         } else {
-            Bytes::from(block::decompress(
-                &self.data,
-                Some(i32::try_from(self.length)?),
-            )?)
+            Bytes::from(block::decompress(&self.data, self.length)?)
         };
         ensure!(plan.len() == self.length, "incorrect LZ4 output size");
         let bytes: Bytes = match self.kind & !COMPRESSED {
             RAW => plan,
             INDEX_DELTA => index::restore(&plan, self.size)?.into(),
+            JAR_HEADERS => headers::restore(&plan, self.size)?.into(),
             DECLARATION => image::materialize(&plan, false)?.into(),
             LINK => image::materialize(&plan, true)?.into(),
             PLATFORM | PLATFORM_KEY => {
@@ -498,7 +546,7 @@ impl Records {
                 MAX_CLASS
             };
             ensure!(
-                kind & !COMPRESSED <= INDEX_DELTA
+                kind & !COMPRESSED <= JAR_HEADERS
                     && (kind & !COMPRESSED != INDEX_DELTA
                         || (size <= BLOCK && size % 4 == 0 && length == size + 4 && stored < size))
                     && (1..=limit).contains(&size)
@@ -663,7 +711,7 @@ mod tests {
     }
 
     #[test]
-    fn hc9_is_shared_across_views_and_reads_cross_block_ranges() -> Result<()> {
+    fn lz4_is_shared_across_views_and_reads_cross_block_ranges() -> Result<()> {
         let body = b"hello, JavaWC\n".repeat(40000);
         let mut builder = Builder::default();
         let mut a = Payload::default();
@@ -692,11 +740,7 @@ mod tests {
         );
         assert_eq!(
             &*store.records.lock().unwrap().blocks[0].data,
-            block::compress(
-                &body[..BLOCK],
-                Some(CompressionMode::HIGHCOMPRESSION(9)),
-                false
-            )?
+            block::compress(&body[..BLOCK])
         );
         assert_eq!(store.records.lock().unwrap().retained, 0);
         assert_eq!(

@@ -82,8 +82,9 @@ pub(super) fn image<R: Read + Seek>(
                 W::Call(accepts),
                 W::If(BlockType::Empty),
             ]);
-            url_image::source(class, scratch, true, l, c)?;
+            url_image::source(class, scratch, l, c)?;
             if target == image {
+                c.push(crate::wasm::bytecode::NIL);
                 c.push(W::StructNew(l.builtin_instance(Builtin::Renderable(
                     renderable::Class::ToolkitImage,
                 ))));
@@ -101,7 +102,7 @@ pub(super) fn image<R: Read + Seek>(
             W::RefNull(NULL_REF),
         ]);
     } else {
-        url_image::source(class, scratch, true, l, c)?;
+        url_image::source(class, scratch, l, c)?;
     }
     c.extend([W::Return, W::End]);
     Ok(())

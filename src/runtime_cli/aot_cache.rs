@@ -14,16 +14,16 @@ pub(super) struct Cache {
 }
 
 impl Cache {
-    pub(super) fn open(mounts: &[(PathBuf, String)]) -> Option<Self> {
+    pub(super) fn open(mounts: &[(PathBuf, String)], directory: Option<&std::path::Path>) -> Option<Self> {
         #[cfg(target_os = "linux")]
         {
-            linux::Directory::open(mounts).map(|directory| Self {
+            linux::Directory::open(mounts, directory).map(|directory| Self {
                 directory: std::sync::Arc::new(directory),
             })
         }
         #[cfg(not(target_os = "linux"))]
         {
-            let _ = mounts;
+            let _ = (mounts, directory);
             None
         }
     }

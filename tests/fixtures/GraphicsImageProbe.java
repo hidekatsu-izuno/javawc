@@ -30,6 +30,11 @@ public final class GraphicsImageProbe {
         sample(image);
         System.out.println(g.drawImage(null, 0, 0, null));
         g.dispose();
+        BufferedImage indexed = new BufferedImage(5, 4, BufferedImage.TYPE_BYTE_INDEXED);
+        Graphics2D palette = indexed.createGraphics();
+        palette.drawImage(source, 1, 1, null);
+        palette.dispose();
+        sample(indexed);
         for (int kind = 1; kind <= 7; kind++) {
             for (int dy = 0; dy <= 1; dy++) {
                 BufferedImage shared = new BufferedImage(5, 3, kind);

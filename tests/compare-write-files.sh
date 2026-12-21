@@ -14,7 +14,7 @@ compare_probe() {
     javac --release "$release" -encoding UTF-8 -Xlint:-options -d "$work/$probe" "tests/fixtures/$probe.java" "$@"
     jar cfe "$work/app.jar" "$probe" -C "$work/$probe" .
     (cd "$work/ref" && "$java" -Dfile.encoding=UTF-8 -jar ../app.jar) >"$work/reference"
-    "$cli" run --java-version "$version" --dir "$work/out::." "$work/app.jar" >"$work/actual"
+    "$cli" run --java-version "$version" --allow-dir "$work/out::." "$work/app.jar" >"$work/actual"
     diff -u "$work/reference" "$work/actual"
     diff -rq "$work/ref" "$work/out"
     echo "PASS $probe (Java $version)"

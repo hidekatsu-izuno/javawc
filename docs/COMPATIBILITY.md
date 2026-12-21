@@ -1,11 +1,18 @@
-# JavaWC compatibility limitations and differences
+# JavaWC compatibility and API support
 
-This document lists only known incompatibilities, unsupported or incomplete features, behavioral differences from OpenJDK and Jakarta specifications, and WasmGC/WASI or compile-time constraints. See the [README](../README.md) for usage and API coverage, and [ISSUES_OpenJDK.md](ISSUES_OpenJDK.md) for issues reproduced on OpenJDK itself.
+This document covers Java SE and Jakarta API declarations, differences from
+OpenJDK and Jakarta specifications, and limitations of archive conversion,
+WasmGC and WASI. See the [CLI reference](../README.md#javawc-cli-arguments)
+for usage and [OpenJDK issues](ISSUES_OpenJDK.md) for behavior reproduced
+on OpenJDK itself.
 
 - **Older vs. newer JDK acceptance**: When an older JDK rejects an input and a later JDK processes it successfully with the same API, javawc may also accept that input for older targets. This does not apply when both releases succeed with different results.
 
 ## Topics
 
+- [API support](#api-support)
+  - [Java SE and Jakarta packages](#java-se-and-jakarta-packages)
+  - [JDK compatibility extensions](#jdk-compatibility-extensions)
 - [API inventories](#api-inventories)
 - [Tomcat context settings](#tomcat-context-settings)
 - [REST resource dispatch](#rest-resource-dispatch)
@@ -15,8 +22,9 @@ This document lists only known incompatibilities, unsupported or incomplete feat
 - [Headless AWT](#headless-awt)
   - [Fonts and Java2D](#fonts-and-java2d)
 - [Headless printing and sound](#headless-printing-and-sound)
-- [Inspect a JAR or WAR](#inspect-a-jar-or-war)
+- [JAR and WAR loading](#jar-and-war-loading)
 - [Run an application from a binary archive](#run-an-application-from-a-binary-archive)
+  - [Wasm scripts](#wasm-scripts)
   - [Strings and streams](#strings-and-streams)
   - [ZIP and JAR processing](#zip-and-jar-processing)
   - [Character encodings](#character-encodings)
@@ -43,6 +51,303 @@ This document lists only known incompatibilities, unsupported or incomplete feat
 - [Formatting and localization](#formatting-and-localization)
 - [jdk.unsupported](#jdkunsupported)
 
+## API support
+
+Each count shows **matching declarations / reference declarations** in the
+runtime's virtual classfiles. A dash means the reference declares no members
+in that category. Matching all declarations does not guarantee matching behavior.
+See [Topics](#topics) for known differences and limitations.
+
+**Preview APIs** are outside the compatibility target for releases where
+they are in preview. The Java 25 inventory includes the final versions of
+`java.lang.foreign` and `java.lang.ScopedValue`. This policy leaves the
+existing language preview switches unchanged.
+
+**Current exclusions from the Java SE inventory** include `javax.swing`,
+`java.awt.datatransfer`, `java.awt.desktop`, `java.awt.dnd`, `java.awt.event`,
+`java.awt.im` and all their subpackages. The Java SE counts exclude these
+packages, desktop controls, windowing types and desktop operations on
+`Toolkit`, `GraphicsDevice` and `GraphicsConfiguration`.
+
+The [headless desktop stubs](#headless-awt) for
+`java.awt.desktop` are available from Java 9 and remain outside the inventory.
+Their concrete operations throw `UnsupportedOperationException`.
+
+The inventory includes [RMI](#rmi). JavaWC supports local
+RMI identifiers, leases, exceptions, explicit and dynamic stubs,
+`MarshalledObject`, `javax.rmi.ssl` socket factories, local JMX server management, and
+[OpenTelemetry context, W3C propagation, no-op metrics and logs](#local-jmx-and-opentelemetry).
+JRMP clients can manage registry references and call external services through
+remote interfaces packaged with the client. Clients can pass existing service
+proxies as arguments and receive them in return values. Wasmtime builds multi-interface
+proxies on demand. Remote JMX and telemetry export remain pending.
+
+See [browser sessions](../README.md#serve-a-browser-session) for the current
+limits of interactive AWT during migration to the Rust runtime.
+Headless rendering, image processing, fonts, print output and JavaBeans
+remain in scope. See [Headless AWT](#headless-awt)
+for the boundaries and [the inventory](JAVA_SE_25.md) for counting rules.
+
+The references are [OpenJDK 25](JAVA_SE_25.md) and Jakarta Servlet 6.1, Annotations 3.0,
+Dependency Injection 2.0, JSON Processing 2.1, CDI 4.1, Validation 3.1, Tags 3.0,
+EL 6.0, Pages 4.0, Transactions 2.0, WebSocket 2.2, XML Binding 4.0,
+Authentication 3.1 and RESTful Web Services 4.0. The CDI counts
+include the full API. JavaWC targets CDI Lite. For Servlet archives that
+select alternatives in `beans.xml`, use
+`javawc-cli compile --cdi-xml-alternatives app.war -o app.wasm`.
+This enables XML class and stereotype selections per bean archive.
+
+Every registered `jakarta.*` runtime type also accepts its `javax.*` name
+by default. Both names resolve to the same class. For additional Jakarta
+types in the archive, JavaWC infers aliases unless a legacy class or Java SE
+package takes precedence. See [namespace compatibility](#jakarta-namespace-compatibility).
+Use `--disable-javax-to-jakarta` to disable this mapping when compiling or running
+an archive. Java SE packages such as `javax.crypto` retain their original names.
+
+### Java SE and Jakarta packages
+
+<!-- api-support:start -->
+
+| Package | Types | Methods + constructors | Fields | Runtime notes |
+|---|---:|---:|---:|---|
+| **Java SE 25 total** | 2,993/3,120 | 25,545/27,569 | 5,069/5,429 | 158/158 packages have at least one matching type. |
+| **Jakarta total** | 905/905 | 4,797/4,797 | 543/543 | 63/63 packages have at least one matching type. |
+| `jakarta.annotation` | 9/9 | 14/14 | 2/2 | Lifecycle callbacks run in the embedded container. |
+| `jakarta.annotation.security` | 5/5 | 3/3 | — | Role checks use the deployment's configured realm. |
+| `jakarta.annotation.sql` | 2/2 | 19/19 | — |  |
+| `jakarta.decorator` | 2/2 | — | — | Concrete decorators on CDI interface injection sites. Injection and `BeanManager.resolveDecorators` share priority and `beans.xml` ordering. |
+| `jakarta.el` | 36/36 | 227/227 | — | `ELManager`, `StandardELContext`, imports, bean names and properties, static fields, listeners, lambda expressions, type converters, method metadata, exceptions, and array, list, map, Optional, record, resource bundle and composite resolvers. JSP compilation folds constant expressions. The runtime parses dynamic value and method expressions for `ELProcessor` and `ExpressionFactory`. |
+| `jakarta.enterprise.context` | 22/22 | 38/38 | 17/17 | WAR conversations are isolated by HTTP session and retained across async dispatch. |
+| `jakarta.enterprise.context.control` | 2/2 | 2/2 | — | Manual activation tracks the Java thread and owning controller. |
+| `jakarta.enterprise.context.spi` | 4/4 | 9/9 | — | WAR contexts share storage and destruction callbacks with injected proxies. Portable extensions register contexts with `AfterBeanDiscovery.addContext`. Managed beans and producers use the active custom pseudo-scope at injection or lookup. Custom normal-scope proxies select the active context on each method call. Explicit proxy destruction delegates to `AlterableContext`. Custom passivating scopes check managed beans, dependencies and producer results. Object streams reconnect normal-scope client proxies within a deployment. Automatic context persistence remains unsupported. Application-defined `Contextual` keys use Java equality or a passivation ID. Manager-created contexts release dependents obtained via `getInjectableReference`, including lazy provider lookups. |
+| `jakarta.enterprise.event` | 10/10 | 27/27 | 7/7 | WAR-local observers support repeatable qualifiers and `EventMetadata`. The linker resolves generic event types across class and interface hierarchies and for `Event.select(TypeLiteral)`. Async notification can run inline when the host cannot schedule workers. |
+| `jakarta.enterprise.inject` | 29/29 | 52/52 | 7/7 | Lazy WAR lookup supports repeatable qualifiers, `@Typed` and `Instance.select(TypeLiteral)` for parameterized bean and producer types. Chained selections check qualifier conflicts, reapply alternative priorities and expose the selected type and qualifiers through `InjectionPoint`. XML alternatives are opt-in per deployment. Explicit destruction releases dependent objects, producer arguments and the current instance behind a normal-scope proxy. |
+| `jakarta.enterprise.inject.build.compatible.spi` | 36/36 | 270/270 | — | The WAR compiler honors `@SkipIfPortableExtensionPresent` and runs `@Discovery`, `@Enhancement`, `@Registration`, `@Synthesis` and `@Validation` in an isolated Wasmtime store. Enhancements configure classes, inherited and declared members, and parameters per selected bean. Supports `ScannedClasses`, `Messages`, partial `MetaAnnotations` and marker annotations via `addAnnotation(Class)`. Registration exposes partial `BeanInfo`, `ObserverInfo` and `InterceptorInfo`. CDI class beans support `@AroundConstruct`, `@AroundInvoke`, repeatable bindings, runtime binding lookup and lifecycle interception (`@PostConstruct`, `@PreDestroy`). Synthetic beans support class-based types, marker qualifiers, creators and disposers. Both callbacks receive string, boolean, int, long, double and class parameters. Synthetic observers share event matching and priority ordering with ordinary observers. Event metadata exposes the runtime class, qualifiers and original injection point across selection and asynchronous delivery. |
+| `jakarta.enterprise.inject.literal` | 4/4 | 5/5 | 4/4 |  |
+| `jakarta.enterprise.inject.se` | 2/2 | 22/22 | — | Service discovery uses the application archive. A container provider is required. |
+| `jakarta.enterprise.inject.spi` | 54/54 | 213/213 | 14/14 | CDI subclasses share provider state. `BeforeBeanDiscovery.addScope` updates manager queries at startup. WAR injection follows constant registrations through locals, statically bound helpers in the same class and constant branches. WAR handles expose bean attributes, injection points and passivation IDs. Managed beans and producer methods can inject their own `Bean<T>` metadata. Object streams restore these references by archive and bean ID, and reconnect injected managers to their archive. Dependent beans and producers retain injection metadata across direct injection, lazy selection and `BeanManager.getInjectableReference`. `BeanManager` resolves managed and producer beans by ID. `BeanManager` creates annotated views, derives class and producer attributes and validates scopes, `@Typed` entries and injection points without instantiating beans. Bean and event matching use linked generic signatures and wildcard bounds. `createBean` supports injection targets and producer factories without registering the resulting beans. Standalone producer factories track dependent receivers separately from injected arguments. WAR injection targets use linked class hierarchy order for injection and lifecycle callbacks on application-created instances. `Unmanaged` uses the supplied manager. WARs can resolve observers and interceptors. Direct SPI calls chain inherited interceptor callbacks. Injected `BeanManager` and `BeanContainer` support lookup, resolution, annotation role queries, built-in scope contexts, dependent references and events. `BeanManager` ignores `@Nonbinding` in comparisons and hashes. Its stereotype and interceptor binding definitions include extension markers while Java reflection retains the original declarations. Portable extensions receive five startup and shutdown phases and filtered notifications for annotated types, injection points, injection targets, producers, bean attributes and bean registration. Extensions can retain injection targets and producers for later use. Producers obtained from `ProcessProducer` call linked `@Disposes` methods. `ProcessProducer.setProducer` overrides production and disposal for a linked declaration. `ProcessInjectionTarget.setInjectionTarget` replaces managed bean lifecycle callbacks within the original scope. `Bean.getInjectionPoints()` reflects replacements immediately. `ProcessInjectionPoint.setInjectionPoint` redirects individual linked injection sites through the manager using replacement types and qualifiers. Portable injection point observers can repair missing or ambiguous direct dependencies before startup validation. |
+| `jakarta.enterprise.inject.spi.configurator` | 11/11 | 106/106 | — | `ProcessProducer.configureProducer` supplies `produceWith` and `disposeWith` callbacks per observer. Unchanged operations delegate to the previous producer. `configureInjectionPoint` supports all eight configurator methods. The runtime publishes the updated injection point when the observer returns. |
+| `jakarta.enterprise.invoke` | 2/2 | 4/4 | — | Applications supply invoker implementations. |
+| `jakarta.enterprise.lang.model` | 4/4 | 49/49 | 14/14 | Default methods use the extension’s annotation and type views. |
+| `jakarta.enterprise.lang.model.declarations` | 8/8 | 78/78 | 6/6 |  |
+| `jakarta.enterprise.lang.model.types` | 10/10 | 57/57 | 15/15 |  |
+| `jakarta.enterprise.util` | 4/4 | 12/12 | 1/1 | WasmGC literals use runtime annotation metadata and class-file generic signatures. |
+| `jakarta.inject` | 6/6 | 2/2 | — | The compiler links injection points across WAR classes and libraries. CDI providers report missing or ambiguous beans at `get()`. |
+| `jakarta.json` | 23/23 | 192/192 | 22/22 | The Rust runtime uses `sonic-rs` and preserves JSON number text. |
+| `jakarta.json.spi` | 1/1 | 35/35 | 1/1 | The built-in provider can be replaced through `ServiceLoader`. |
+| `jakarta.json.stream` | 9/9 | 69/69 | 11/11 | The parser uses `sonic-rs` for JSON values. |
+| `jakarta.security.auth.message` | 9/9 | 26/26 | 8/8 | Message policies preserve array component types and application-defined targets. Default responses reuse the same `AuthStatus` objects as static field reads. |
+| `jakarta.security.auth.message.callback` | 14/14 | 42/42 | — | Key and certificate callbacks retain Java object identity. Caller and group principal callbacks share the JAAS subject. Password validation copies the input and clears the stored array in place. |
+| `jakarta.security.auth.message.config` | 9/9 | 28/28 | 1/1 | An explicit factory takes precedence over the Java security property. Application factories own registrations and listener notifications. |
+| `jakarta.security.auth.message.module` | 2/2 | 4/4 | — | Applications can invoke their own client and server modules. Servlet container dispatch is pending. |
+| `jakarta.servlet` | 45/45 | 378/378 | 36/36 | Embedded Servlet 6.1 container for core Wasm and WASI HTTP. Static files and context lookups share 1,021 default MIME mappings. JSP pages compile at build time with EL collection literals, assignments, immediate and stored lambdas, JSTL `c:out`, nested `c:if` and `c:choose`, and 16 JSTL functions, including array joins and collection lengths. Scriptlets and custom tags have partial support. |
+| `jakarta.servlet.annotation` | 11/11 | 43/43 | 4/4 | Deployment annotations are scanned at compile time. |
+| `jakarta.servlet.descriptor` | 3/3 | 17/17 | — |  |
+| `jakarta.servlet.http` | 22/22 | 224/224 | 55/55 | The host manages sessions and HTTP transport. TLS uses OpenSSL. WARs support [Tomcat context settings](#tomcat-context-settings) for redirects and session cookies. |
+| `jakarta.servlet.jsp` | 12/12 | 94/94 | 18/18 | JSP pages compile at build time. The runtime provides a per-deployment factory, scoped page contexts and UTF-16 output buffers. [JSP runtime limits](#jsp-runtime-factory) |
+| `jakarta.servlet.jsp.el` | 4/4 | 24/24 | — | Generated pages share live implicit maps with custom tags. [Resolver limits](#jsp-runtime-factory) |
+| `jakarta.servlet.jsp.jstl.core` | 8/8 | 70/70 | 21/21 | Deferred loop values delegate indexed access to EL and retain cursors for iteration. |
+| `jakarta.servlet.jsp.jstl.fmt` | 2/2 | 10/10 | — | LocaleSupport uses resource bundles from the deployment. |
+| `jakarta.servlet.jsp.jstl.sql` | 3/3 | 9/9 | — |  |
+| `jakarta.servlet.jsp.jstl.tlv` | 2/2 | 6/6 | — | Both validators read PageData through StAX. [Translation limits](#jsp-runtime-factory) |
+| `jakarta.servlet.jsp.tagext` | 26/26 | 160/160 | 28/28 | Generated pages supply per-site JSP IDs. Tag metadata supports application validation callbacks. [Coverage and limits](#jsp-runtime-factory) |
+| `jakarta.transaction` | 19/19 | 56/56 | 17/17 | JNDI and CDI access, timeouts, synchronization and one-phase commit for one XA resource. No distributed recovery or CDI transaction interceptor. |
+| `jakarta.validation` | 52/52 | 185/185 | 11/11 | [Built-in bean validation](#jakarta-validation) for classes, fields, getters, groups, nested beans, container elements and composed or custom constraints. Supports CDI injection, automatic REST checks, XML bootstrap settings and configuration of clocks, message interpolators, value extractors, parameter names and factories for custom constraint validators. Partial coverage. |
+| `jakarta.validation.bootstrap` | 2/2 | 4/4 | — | Application resolvers and archive providers take precedence over the built-in provider. |
+| `jakarta.validation.constraints` | 45/45 | 105/105 | 7/7 | Standard annotations and repeatable containers. |
+| `jakarta.validation.constraintvalidation` | 2/2 | 3/3 | 2/2 |  |
+| `jakarta.validation.executable` | 3/3 | 7/7 | 6/6 | [Explicit method and constructor validation](#jakarta-validation). REST routes invoke validation automatically. Ordinary CDI method interception remains unsupported. |
+| `jakarta.validation.groups` | 3/3 | 3/3 | — | Group conversion metadata. |
+| `jakarta.validation.metadata` | 18/18 | 53/53 | 7/7 | [Constraint searches and executable metadata](#jakarta-validation). Partial behavior. |
+| `jakarta.validation.spi` | 3/3 | 14/14 | — | [Provider selection](#jakarta-validation) uses the deployment service loader. |
+| `jakarta.validation.valueextraction` | 9/9 | 14/14 | — | Built-in extractors, unwrapping and custom extractors registered via services, `Configuration` or `ValidatorContext`. Partial coverage. |
+| `jakarta.websocket` | 42/42 | 144/144 | 16/16 | Client configuration, close codes, send results and provider lookup. Connections require an application provider. |
+| `jakarta.websocket.server` | 8/8 | 37/37 | 4/4 | Endpoint configuration, negotiation and instantiation. HTTP upgrade and frame dispatch are pending. |
+| `jakarta.ws.rs` | 45/45 | 179/179 | 25/25 | REST exceptions preserve responses and causes. SeBootstrap forwards to an explicitly installed RuntimeDelegate. [WAR dispatch](#rest-resource-dispatch) selects methods by `@Consumes` and `@Produces` for the same path and verb. Supports multiple path variables, embedded captures and a subset of regular expressions. Discovers inherited and default methods. Resolves REST annotations across overrides, including generic and covariant bridges. Binds path, matrix, query, header, cookie and URL-encoded form values to strings, primitives, boxed types, enums and classes with string factories or constructors. Binds repeated values to unmodifiable List, Set and SortedSet views. Injects resource and nested `@BeanParam` values through public constructors, fields and setters. Handles string, byte array and JSON-P bodies. Forwards Response and WebApplicationException results to the servlet response. Validates constrained resources, arguments and return values. |
+| `jakarta.ws.rs.client` | 17/17 | 261/261 | 1/1 | ClientBuilder loads application providers through system properties or ServiceLoader. Transport requires an application provider. |
+| `jakarta.ws.rs.container` | 13/13 | 83/83 | 1/1 | Application filters and callbacks can be invoked directly. Automatic WAR filter registration remains open. |
+| `jakarta.ws.rs.core` | 42/42 | 452/452 | 127/127 | In-memory response builders, media types, forms, multivalued maps and generic type capture. URI templates, typed cookies and links use Rust header and URI helpers. Input stream handling remains incomplete. |
+| `jakarta.ws.rs.ext` | 16/16 | 54/54 | 1/1 | WARs resolve inherited ExceptionMapper type arguments and select by exception type and priority. RuntimeDelegate requires explicit installation. |
+| `jakarta.ws.rs.sse` | 9/9 | 49/49 | 2/2 | SseEventSource.target resolves an application builder. Applications supply the event stream transport. |
+| `jakarta.xml.bind` | 30/30 | 252/252 | 14/14 | [StAX binding](#jakarta-xml-binding), DOM root associations and schema generation for supported models. Legacy `javax.xml.bind` uses the same runtime. |
+| `jakarta.xml.bind.annotation` | 40/40 | 67/67 | 10/10 | The compiler reads package defaults from `package-info.class` for namespaces, access and ordering. Typed choices and `xsi:type` use context-specific mappings. |
+| `jakarta.xml.bind.annotation.adapters` | 7/7 | 17/17 | — | The compiler resolves field, package and type annotations and follows generic adapter superclasses. |
+| `jakarta.xml.bind.attachment` | 2/2 | 9/9 | — | Application callbacks provide attachments. The runtime includes a minimal object-backed DataHandler for JAXB. |
+| `jakarta.xml.bind.helpers` | 8/8 | 99/99 | — | The abstract helpers dispatch to application overrides and reset null event handlers to the default handler. |
+| `jakarta.xml.bind.util` | 3/3 | 10/10 | — | JAXBSource and JAXBResult bridge JAXB and SAX using in-memory XML buffers. |
+| `java.applet` | 5/5 | 48/48 | — | The inventory includes `Applet.AccessibleApplet`. Browser sessions support basic Applet lifecycle callbacks. Construction in `run` throws `HeadlessException`. AudioClip playback is silent. |
+| `java.awt` | 46/54 | 381/586 | 365/385 | [Image graphics configurations](../tests/compare-volatile-image.sh) provide software surfaces, including packed 25-bit RGB with one alpha bit. Requests that require acceleration throw `AWTException`. [`Image.getScaledInstance`](../tests/compare-scaled-image.sh) defers pixel acquisition until requested. Drawing caches the first completed frame. Later animation frames are not refreshed. Counts cover the headless runtime. Browser and headless applications share the Rust implementations of `Dimension`, `Dimension2D` and `Insets`. `skia-rs` rasterizes transformed paths and glyphs. Image sampling uses the inverse transform. Clipping supports multiple contours and Bézier curves. |
+| `java.awt.color` | 7/7 | 45/45 | 152/152 | [Application subclasses](../tests/compare-custom-color-space.sh) implement the four RGB and CIEXYZ conversion methods. Built-in ICC profiles expose white points, RGB matrices, gamma values and tone curves. [ICC color conversions](../tests/compare-icc-color-space.sh) use 16-bit input and output samples for sRGB, linear RGB, gray and CIEXYZ. [Profile I/O](../tests/compare-icc-profile.sh) supports the five bundled profiles. [Tag edits](../tests/compare-icc-edit.sh) update per-profile WasmGC storage. [Object streams](../tests/compare-icc-serial.sh) preserve singleton and repeated references. [PhotoYCC](../tests/compare-photo-ycc.sh) uses tetrahedral interpolation on the bundled ICC tables. Arbitrary device profiles remain unsupported. |
+| `java.awt.font` | 14/20 | 117/216 | 91/199 | `TextLayout` supports baseline offsets and strong caret selection. Custom LayoutPath implementations support coordinate conversion. Straight baselines return a null layout path. Graphic attributes draw shapes and images. `TransformAttribute` and `GlyphMetrics` copy their input geometry. Glyph vectors expose codes, character indices and positions in bulk. `GlyphJustificationInfo` stores spacing limits. Physical fonts use `skrifa` for outlines, line and glyph metrics and `harfrust` for shaping. Text runs use `unicode-bidi` and `icu_segmenter`. |
+| `java.awt.geom` | 36/36 | 602/602 | 106/106 | `Arc2D` supports tangent construction, rectangle intersection and containment. Its iterator snapshots the arc geometry and applies the live affine transform to cubic segments. `Path2D` and `GeneralPath` share the Rust segment representation with Java2D clips. Iterators snapshot the path and read the live transform. `Area` uses `i_overlay` for set operations. Curves split at intersections can retain polygonal approximations. `Ellipse2D` and `RoundRectangle2D` support containment, intersection and cubic paths. `FlatteningPathIterator` converts curves to line segments. `Line2D` supports distance, intersection and path iteration. Rectangles support cloning, containment, line intersection, outcodes, expansion and union. Quadratic and cubic curves use Rust for polynomial roots, region tests and extrema bounds on Java 21+. WasmGC stores double-precision transforms. Shape snapshots retain fractional bounds and support path iteration. |
+| `java.awt.image` | 54/54 | 774/774 | 86/86 | [`ColorConvertOp`](../tests/compare-color-convert-op.sh) transfers one row at a time to Rust for built-in sRGB, linear RGB, gray, PhotoYCC and CIEXYZ conversions. Matrix and tone curve arithmetic can round differently from OpenJDK. [Indexed destinations](../tests/compare-indexed-conversion.sh) use a temporary image and Java2D compositing. Arbitrary ICC tables remain unsupported. [Component color models](../tests/compare-component-model.sh) keep transfer width separate from significant component bits. Double rasters retain double precision during alpha coercion. [Application color spaces](../tests/compare-custom-color-space.sh) supply RGB conversions and component ranges for integer samples. High-precision conversions remain incomplete. [Application color models](../tests/compare-model-subclass.sh) keep component widths and masks in WasmGC arrays. RGB conversion dispatches to application overrides. [Direct color models](../tests/compare-direct-model.sh) reuse predefined layouts or retain custom channel masks in WasmGC. Linear RGB conversion uses 8-bit intermediate channels. [Application RGB color spaces](../tests/compare-custom-color-space.sh) receive normalized packed components through virtual conversion calls. Alpha coercion preserves the supplied color space. [Caller-supplied rasters](../tests/compare-attached-raster.sh) share storage with subimages. RGB access uses the raster and color model transfer methods to respect band order and bank selection. [Alpha conversion](../tests/compare-color-coercion.sh) updates shared raster samples in place and preserves the original image type. Indexed image construction retains the supplied palette and chooses 1, 2 or 4 bits per binary pixel by palette size. [Indexed palettes](../tests/compare-index-palette.sh) accept packed RGB and RGBA bytes, integer entries and sparse validity masks. Construction reads the mask once as signed big-endian bytes. [Color model comparisons](../tests/compare-color-identity.sh) include component widths, channel masks and palette validity. [Color component conversion](../tests/compare-color-components.sh) runs in WasmGC. The component model transfers normalized floats directly to and from pixel arrays to preserve OpenJDK’s rounding order for premultiplied alpha. [Raster factories](../tests/compare-raster-factory.sh) share the Java data buffer across translated views and delegate to the supplied sample model. `setRect` preserves floating-point samples during row transfers. Application subclasses can access protected raster and sample model fields. The two declarations of `numBands` have distinct WasmGC slots. Internal raster subclasses can differ from OpenJDK. [Packed sample models](../tests/compare-packed-sample-model.sh) keep application-defined masks and bit offsets in WasmGC. Multi-pixel transfers select the Java array type by pixel depth, independently of the storage word size. [Explicit component models](../tests/compare-component-sample-model.sh) store pixel and scanline strides in WasmGC. Compatible layouts preserve the ordering of pixel, scanline and band strides. [`BandedSampleModel`](../tests/compare-banded-sample-model.sh) copies bank indices and band offsets into WasmGC arrays. Subsets address the original data buffer, including float and double banks. [`VolatileImage`](../tests/compare-volatile-image.sh) stores pixels in a software surface. Snapshots copy the pixel array. The first validation and validation after a flush restore a white background. [`AffineTransformOp`](../tests/compare-affine-transform-op.sh) maps pixel centers through the inverse transform in WasmGC. Nearest, bilinear and bicubic sampling share the raster path. Conversion across color models uses ARGB and can lose precision. [`BufferedImageFilter`](../tests/compare-buffered-image-filter.sh) reuses pixel collection and palette conversion from `PixelGrabber`. Completed frames pass through the application or runtime image operation before delivery. [Scaling filters](../tests/compare-scale-filter.sh) reuse a scanline buffer. Area averaging accumulates premultiplied channels across input rows and falls back to replication when the producer cannot supply ordered full rows. [`FilteredImageSource`](../tests/compare-image-filter.sh) clones the filter for each consumer. `CropImageFilter` forwards the original array with adjusted coordinates and offset. [`RGBImageFilter`](../tests/compare-rgb-image-filter.sh) transforms indexed palettes when enabled and otherwise reuses one ARGB row per update. [`PixelGrabber`](../tests/compare-pixel-grabber.sh) uses the runtime monitor for completion and timed waits. `BufferedImage.getSource()` caches a producer that reads the live raster and preserves packed and indexed samples. [`MemoryImageSource`](../tests/compare-memory-image-source.sh) passes the original WasmGC arrays to consumers with adjusted scanline offsets. `IndexColorModel` copies separate RGB and optional alpha planes into an ARGB palette. Raster operations on custom palettes deeper than 8 bits are incomplete. `ConvolveOp` snapshots source samples in WasmGC and reuses an output row. `IndexColorModel.convertToIntDiscrete` expands indexed sources one row at a time. Indexed destinations use the shared surface compositor. `RescaleOp` clamps each sample to the destination band width. Conversion between images with different band counts remains unsupported. `LookupOp` uses WasmGC arrays for byte and short tables and calls application-defined lookup tables through virtual dispatch. Cross-color-space conversion remains incomplete. `BandCombineOp` applies a copied matrix with single-precision arithmetic and reuses pixel buffers across translated rasters. Application-defined `BufferedImageOp` implementations can delegate to `RasterOp`. Multi-resolution images select variants by requested dimensions. Automatic variant selection during drawing remains incomplete. Byte and short lookup tables map pixel components. `SampleModel` supports band values and packed pixel transfers. Color models create compatible rasters and sample models. Standard images support writable alpha views, band selection and reordering, independent snapshots and clipped copies. See [raster storage and array access](#headless-awt). |
+| `java.awt.image.renderable` | 7/7 | 98/98 | 3/3 | Headless rendering through application factories. |
+| `java.awt.print` | 10/10 | 68/68 | 6/6 | Headless rasterization at 72 dpi. Each page is an IPP Print-Job. |
+| `java.beans` | 41/41 | 274/274 | 8/8 | Introspection and expressions use guest reflection. EventHandler uses guest proxies. BeanInfo and editor search paths are per runtime. XMLDecoder uses fastxml SAX. Custom persistence delegates and indexed properties are partial. Headless Applet construction fails before AppletInitializer callbacks. |
+| `java.beans.beancontext` | 23/23 | 168/168 | 20/20 | Headless child membership and service lookup. Persistence is incomplete. |
+| `java.io` | 86/86 | 833/833 | 89/89 | Host paths require WASI directory preopens. Standard file descriptors and their NIO channels share guest command streams. Java 17 and later support composable input filters and a per-guest deserialization filter factory selected by `jdk.serialFilterFactory` or application code. Stream subclasses can customize class descriptors. Validation callbacks run after graph restoration. A headless process has no console. Object serialization is partial. |
+| `java.lang` | 128/128 | 1,538/1,538 | 666/666 | WasmGC objects and cooperative threads. StackWalker uses Wasmtime frames. ProcessHandle sees the runtime and its direct children. Child layers support inherited modules. Linux redirects use guest mounts. Pipelines connect child processes with OS pipes. Math and StrictMath use Rust libm for selected operations. Unicode blocks and scripts share versioned regex tables. Character names use compressed OpenJDK 25 data. Class loading is partial. |
+| `java.lang.annotation` | 12/12 | 20/20 | 15/15 | Missing required annotation elements throw IncompleteAnnotationException on access. |
+| `java.lang.classfile` | 102/102 | 674/674 | 429/429 | [`CompoundElement.toDebugString()`](../tests/compare-classfile-debug-string.sh) renders diagnostic YAML from parsed class, field, method and code models. Detailed annotation and module output, some dynamic constants and buffered transform models remain incomplete. The parsed constant pool implements `ClassReader`. Offset reads use the original WasmGC byte array. The first traversal of each attribute table calls the application mapper for nonstandard names and caches decoded objects. Unmapped attributes retain their raw bytes. `ClassFile.build` writes class headers, interfaces, fields, method declarations and selected attributes. [Module generation](../tests/compare-module-build.sh) writes all five directive tables, package and main class information, target, resolution flags and supplied module hashes. `buildTo` and `buildModuleTo` use `Files.write` after successful generation and respect directory permissions. Custom mappers write to a growable WasmGC byte array before the constant pool is serialized. The writer appends `BootstrapMethods` after all custom mappers have run, preserving shared references for dynamic constants and call sites. `CodeBuilder` resolves forward and backward jumps, writes exception tables and emits compressed stack map frames. [Structured blocks](../tests/compare-structured-code.sh) share the enclosing instruction stream and reuse local slots across sibling scopes. Multi-catch handlers use a shared stack map entry typed as `Throwable`. [Stack map generation](../tests/compare-frame-locals.sh) tracks multiple primitive locals across forward branches, including sparse slots and overlapping two-slot stores. Local copies and single-item stack frames preserve references from the receiver, array and object parameters, and null. Full frames preserve receiver and parameter types. Forward joins of parameter references use the default hierarchy resolver to find shared superclasses without running static initializers. Reference arrays merge recursively. Custom resolver options for generation, joins involving the receiver or interfaces, parameter type changes, multi-value stacks and loops requiring repeated type analysis remain incomplete. `lookupswitch` sorts signed keys and `tableswitch` fills gaps with the default target. `TypeKind` overloads share the concrete local, array, conversion and return encodings. Opcode-based field and invocation builders share the named instruction encoders. Scoped debug tables resolve forward labels after assembly. Explicit line numbers survive `DROP_LINE_NUMBERS` during generation, as in OpenJDK 25. Direct `multianewarray` calls reject dimensions outside 1–255 immediately, while OpenJDK 25 can defer rejection. [Generation options](../tests/compare-code-options.sh) control stack maps and unbound labels. When dropping handlers, the exception table count reflects the surviving entries, including mixed live and unbound ranges that produced a malformed count on the tested OpenJDK 25. [Class transformations](../tests/compare-class-transform.sh) reuse the source constant pool. Unchanged method bodies retain their original Code attributes. Rewritten methods use a separate label map per builder. `andThen` resolves stateful stages on each traversal. Start callbacks run from the last stage to the first, and end callbacks run in the opposite order. Downstream filters see fields and methods added by upstream callbacks. `CodeBuilder.transforming` routes fixed instructions, local accesses, immediate operands and branches through the transform. Some convenience methods still write directly to the terminal builder. General reference type merging and automatic widening of overflowing jumps remain incomplete. [Generated class comparison](../tests/compare-code-builder.sh). Annotation factories retain supplied pool entries and snapshot element lists. `AnnotationValue.of` recursively converts primitive and reference arrays. Class headers, field and method declarations, record components and annotations retain references to the original constant pool entries, including distinct indices for equal values. Type annotation targets share labels with code traversal. Type paths preserve array, inner type, wildcard and type argument steps. The Rust classfile implementation supports path parsing, hierarchy resolvers and constant pool entries. `withOptions` preserves earlier settings. Code traversal honors debug and line number options. Generic class and method signatures use the Rust JVM signature parser and round-trip through SignatureAttribute. Generation policies remain incomplete. |
+| `java.lang.classfile.attribute` | 55/55 | 246/246 | 16/16 | `BootstrapMethods` shares handles and argument lists with the parsed constant pool. Parameter annotation factories copy both list levels. Parsed source debug extensions and unknown attributes return fresh byte arrays. `SourceDebugExtensionAttribute.of` retains the supplied array. `EnclosingMethod` shares name and descriptor entries across views and preserves absent method references in initializers. `InnerClassInfo` validates access flags against the inner class location. `StackMapTable` preserves frame tags and expands locals and operand stacks. Frame targets and uninitialized values share labels with the instruction sequence. Module directives preserve table order, flag masks and constant pool indices for modules and packages. ModuleHashes transfers stored bytes directly to WasmGC byte arrays. Module builders preserve insertion order and discard duplicate directives. Parsed attribute names, signatures, source files, nest and permitted classes, declared exceptions, inner classes, parameter names and local variable tables retain their original constant pool entries. Module versions, services, provider classes, hash targets and enclosing method pairs retain their original entries. Stack maps use the declaring pool for explicit class references and the implicit receiver, and a temporary pool for descriptor-derived parameters. Record components preserve declaration order, generic signatures and declaration annotations separately from backing fields. [Class generation](../tests/compare-metadata-build.sh) writes `Record`, `InnerClasses`, `EnclosingMethod`, `MethodParameters`, `SourceID` and `CompilationID` into a new constant pool. Component signatures and annotations round-trip. [Annotation generation](../tests/compare-annotation-build.sh) re-interns values in the destination pool, including nested annotations, arrays, enums and class literals. Visible and invisible declaration, parameter and type annotations outside `Code` are supported, along with `AnnotationDefault`. [Type annotations in `Code`](../tests/compare-code-type-build.sh) encode local and resource ranges, exception table indices, instruction offsets and type arguments. OpenJDK 25 and javawc copy bound attributes unchanged when the constant pool is shared. After moving instructions, rebuild the attribute from its annotation list to update offsets. Visible and invisible type annotations remain accessible as attributes when `DROP_DEBUG` omits them from code traversal. `MethodParameters` preserves optional names and raw flag masks. Factories copy the supplied list or array. ConstantValue attributes retain the typed pool entry. Raw character ranges, line numbers and local variable tables remain readable when traversal omits debug elements. Character ranges use exclusive end labels. SourceID and CompilationID retain UTF-16 code units. |
+| `java.lang.classfile.constantpool` | 26/26 | 111/111 | 17/17 | The Rust classfile reader preserves original indices and reserved slots. `ConstantPoolBuilder.of(ClassModel)` shares the original entries and bootstrap methods. Each builder stores its own additions. The Rust runtime builds separate shared lookup indexes for constants and bootstrap methods on first use. Reading the size alone leaves the parsed pool unmaterialized. The shared temporary pool creates distinct entries with negative indices and rejects indexed lookup. On first access, WasmGC allocates entries before linking references so cyclic dynamic constants can be inspected without resolution. |
+| `java.lang.classfile.instruction` | 37/37 | 125/125 | 9/9 | Parsed instructions and catch types retain the original constant pool entries. InvokeDynamic entries expose the bootstrap method and its arguments. |
+| `java.lang.constant` | 12/12 | 86/91 | 77/77 | All 64 Java 25 ConstantDescs fields, both bootstrap factories, DynamicCallSiteDesc resolution and MethodHandleDesc.asType are available. |
+| `java.lang.foreign` | 25/25 | 244/244 | 17/17 | WasmGC shares seven primitive array types with heap segments and backs direct buffers and arenas. File-backed segments share NIO mappings up to `Integer.MAX_VALUE` bytes. Address loads use the storing scope. `reinterpret` can resolve live explicit and global arena allocations by guest address. Layout VarHandles use the same guest bounds and scope checks. The linker models a 64-bit guest ABI and composes guest symbol lookups. Native calls and GC-triggered cleanup remain unsupported. |
+| `java.lang.instrument` | 6/6 | 28/28 | — | Packaged agent startup, guest class enumeration and transformer registration. No bytecode rewriting. |
+| `java.lang.invoke` | 25/25 | 279/279 | 52/52 | Interned method types cache primitive identity and zero handles. Java 21 also shares zero-valued constants with zero handles. Java 25 creates distinct constant handles. Handle adapters check the resulting signature against the 254-slot limit. Invokers also reserve a slot for the target. Spread invokers check the prefix and array after packing. Direct method handles and field and array variable handles expose nominal descriptors. [Varargs collectors](../tests/compare-varargs-direct.sh) reuse the fixed target’s conversion cache for compatible array arguments. Narrowing the array type preserves access to the original member through the collector while its adapted fixed target is indirect. MethodHandleProxies and explicit LambdaMetafactory calls use dynamic proxies with callbacks to the originating Wasm instance. Lambda linkage checks caller access, captured arguments, instantiated signatures and bridge types. Runtime lambda proxies support captures, marker interfaces and reflectively invocable additional bridges. Each explicit lambda factory has its own generated class, shared across captures. On Java 25 it reports a synthetic hidden class with no canonical name and passes the negative Proxy.isProxyClass check. With `FLAG_SERIALIZABLE`, object streams use `SerializedLambda` and the capturing class’s `$deserializeLambda$` callback. Serializable runtime lambdas expose a private `writeReplace` in the capturing class’s module. Superclass reflection still exposes Proxy for runtime lambdas. All six VarHandle combinators share method handles cached per access mode. Direct filters declaring checked exceptions are rejected at registration. As in OpenJDK 25, checked exceptions thrown by composed filters propagate through `filterCoordinates`. Both `filterValue` and `collectCoordinates` wrap them in `IllegalStateException`. `findSpecial` supports named and hidden runtime-defined callers with separate Wasm entry points for non-virtual calls. |
+| `java.lang.management` | 20/20 | 159/159 | 13/13 | Compilation counters include Wasmtime compilation. BufferPoolMXBean estimates accumulate direct and mapped allocations because WasmGC does not report reclamation. |
+| `java.lang.module` | 19/19 | 136/136 | 12/12 | Child configurations bind service providers and check package conflicts and service visibility. Child layers isolate controller grants. Class loading from custom ModuleReader instances remains pending. |
+| `java.lang.ref` | 7/7 | 22/22 | — |  |
+| `java.lang.reflect` | 34/34 | 273/273 | 73/73 | Reflection uses linked metadata and virtual classfiles. Dynamic lookup is partial. |
+| `java.lang.runtime` | 2/3 | 23/24 | — | Record ObjectMethods bootstrap sites are lowered during compilation. Direct ObjectMethods calls remain unsupported. |
+| `java.math` | 4/4 | 147/147 | 28/28 | Rust uses OpenSSL BIGNUM for integer and decimal arithmetic and primality checks. Random generation calls the supplied Java `Random`. `parallelMultiply` uses the same multiplication path as `multiply`. |
+| `java.net` | 66/66 | 667/667 | 98/98 | Address literals are parsed without DNS. Reachability uses host ICMP with a TCP echo fallback. IPv6 scopes retain interface names and explicit numeric zero. DatagramSocket uses the WASI UDP provider and native Linux sockets for multicast. Custom SocketImpl and DatagramSocketImpl callbacks run in Wasm. TLS layering requires a native TCP socket. Socket.bind reserves a host TCP socket before connect. Socket(Proxy) supports direct, SOCKS and HTTP CONNECT routes. A null bind address uses the IPv4 wildcard. IDN uses ICU4X and Punycode. JAR connections expose entry certificates after verification. HTTP connections capture the redirect default when opened. URL connections support explicit HTTP and SOCKS5 proxies with SOCKS4 fallback for IPv4. The guest account defaults to `javawc` and can be set with `-Duser.name`. Basic proxy authentication is disabled by default for CONNECT. ResponseCache registration is available, automatic URLConnection caching is pending. UnixDomainSocketAddress retains a guest Path. Unix socket channels are pending. |
+| `java.net.http` | 22/22 | 162/162 | 7/7 | WASI HTTP 0.2 with a native HTTP/2 transport and OpenSSL for TLS. Header lookups use binary search over cached, case-insensitively sorted names. New HTTPS connections apply Java algorithm constraints, including EC, finite-field DH and RSA-PSS parameters, before session lookup. |
+| `java.net.spi` | 5/5 | 10/10 | 4/4 | Service providers are loaded from the application archive. |
+| `java.nio` | 14/14 | 362/362 | 2/2 | `ByteBuffer.allocateDirect` uses a WasmGC array. |
+| `java.nio.channels` | 56/56 | 269/269 | 7/7 | WasmGC pipes share the selector loop with sockets. The Rust runtime uses WASI Preview 2 for TCP opened with INET or INET6. On Linux, default TCP and UDP use native sockets for options such as TCP_NODELAY and SO_LINGER and for multicast. |
+| `java.nio.channels.spi` | 6/6 | 47/47 | — | Provider selection runs in Wasm and checks system properties, system class loader services and built-in providers in order. Socket I/O calls javawc host functions in the same process. |
+| `java.nio.charset` | 12/12 | 92/92 | 14/14 | Selected codecs use `encoding_rs`. Containment uses release-specific OpenJDK tables. Java 8 lacks X11 `x-COMPOUND_TEXT`. |
+| `java.nio.charset.spi` | 1/1 | 3/3 | — |  |
+| `java.nio.file` | 47/47 | 226/226 | 26/26 | Paths and file stores are scoped to WASI preopens. Linux uses inotify and copies accessible `user.*` attributes with COPY_ATTRIBUTES. The built-in provider returns ordinary directory streams. The built-in ZipFS provider handles local ZIP and JAR files under the same directory permissions. |
+| `java.nio.file.attribute` | 25/25 | 86/86 | 34/34 | Native attributes depend on the host filesystem. The Linux provider does not expose an ACL view. |
+| `java.nio.file.spi` | 2/2 | 33/33 | — |  |
+| `java.rmi` | 20/20 | 42/42 | 1/1 | Naming.lookup resolves external registry references and dynamic service proxies over JRMP. |
+| `java.rmi.dgc` | 3/3 | 10/10 | — | JRMP clients acquire, renew and release leases over TCP and OpenSSL with the standard TLS client factory. Registry lookups and service replies acknowledge registered references with `DGCAck`. Application-defined factories reuse the JRMP stream for renewal and release. After a failed renewal, the next stub call attempts to reconnect. |
+| `java.rmi.registry` | 3/3 | 14/14 | 1/1 | External registries support all five operations over TCP, including binding registry handles, dynamic service proxies and generated `_Stub` classes from the client JAR. Hosted registries support all five operations over IPv4 loopback for standard registry handles. |
+| `java.rmi.server` | 27/27 | 114/114 | 12/12 | JRMP clients exchange values, external service proxies and server exceptions through Java object streams. Dynamic proxies, static stubs and registry handles can carry serializable client socket factories from the archive. Local calls support dynamic proxies and archive `_Stub` and `_Skel` classes. Input filters also check nested callbacks. `getClientHost()` reports loopback during dispatch. |
+| `java.security` | 87/94 | 500/615 | 22/27 | Platform OpenSSL via the Rust `openssl` crate. MessageDigest can copy in-progress hashes or use an explicitly selected guest SPI. DigestOutputStream updates after successful writes. KeyFactory and KeyPairGenerator accept explicitly selected guest services. OpenSSL generates DH and DSA parameters, processes their DER encodings and validates explicit DSA domains for key generation. SignedObject uses the Java serialization stream. getInstanceStrong selects OpenSSL-backed NativePRNG. DRBG parameter objects are available without a built-in DRBG engine. Custom Signature providers remain unsupported. File factories detect JKS and PKCS#12 on guest mounts. |
+| `java.security.cert` | 54/54 | 373/390 | 30/30 | OpenSSL handles X.509 certificates, extension OIDs and extended key usage. Selectors check subject alternative names, public key DER, algorithm OIDs, policies and key identifiers. CRL selection supports issuer, date and number bounds. Application PKIX checkers run after OpenSSL path validation. Certificate and CertPath serialization proxies decode through CertificateFactory. PKIXRevocationChecker stores OCSP configuration without network retrieval. LDAP and URI store parameters do not provide network retrieval. |
+| `java.security.interfaces` | 19/19 | 44/44 | 8/8 | OpenSSL-backed keys expose algorithm-specific interfaces and components. Multi-prime RSA generation is pending. |
+| `java.security.spec` | 35/35 | 146/146 | 26/26 | WasmGC objects hold key specifications and defensive copies of mutable input. Algorithm support depends on the selected provider. |
+| `java.sql` | 55/55 | 1,055/1,055 | 189/189 | Includes batch update counts, truncation warnings, client info errors and driver property metadata. Applications supply JDBC drivers. Database access is partial. |
+| `java.text` | 35/35 | 400/471 | 87/88 | ICU4X normalization preserves isolated UTF-16 surrogates and characters unassigned in the selected Java release. Bidi uses unicode-bidi on UTF-16. ListFormat and MessageFormat share JDK 25 locale patterns. |
+| `java.text.spi` | 6/6 | 21/21 | — | Providers are loaded from the archive. Locale matching ignores extensions. |
+| `java.time` | 19/19 | 748/748 | 43/43 | Region IDs and generic zone names follow the reference JDK profile. Names cover 25 locale tags per release. Jiff resolves time-zone rules. |
+| `java.time.chrono` | 21/21 | 375/375 | 17/17 |  |
+| `java.time.format` | 8/8 | 73/107 | 34/34 | Numeric fields use Rust parsers and per-release numbering tables. formatTo buffers the output before calling the guest Appendable. |
+| `java.time.temporal` | 16/16 | 115/115 | 58/58 | ChronoField and ISO week labels use per-release locale tables. |
+| `java.time.zone` | 6/6 | 62/62 | 3/3 | Bundled Jiff data and OpenJDK recurrence rules. Applications can register providers explicitly. |
+| `java.util` | 134/134 | 2,108/2,108 | 126/126 | Rust handles Base64 and UUID text. UUID generation uses OpenSSL. XML properties use `fastxml`. Calendar and Locale display names and Scanner diagnostic symbols use per-release OpenJDK data with lazy loading for Unicode time-zone qualifiers. TimeZone IDs, raw offsets and standard and daylight names use per-release JDK snapshots covering 25 locale tags. Date and JDBC timestamps share the Rust calendar and time zone calculations. With URLClassLoader, ServiceLoader searches visible boot-layer module providers before classpath resources, including mounted JARs. |
+| `java.util.concurrent` | 73/73 | 1,157/1,157 | 12/12 | Tasks share the cooperative Java scheduler. Fork/join timers can run late when all workers are busy. Per-task executors use a zero-keepalive pool. Skip list views share the backing tree and monitor. `LinkedTransferQueue` uses FIFO waiters. `SubmissionPublisher` dispatches through the selected executor. |
+| `java.util.concurrent.atomic` | 16/16 | 319/319 | — |  |
+| `java.util.concurrent.locks` | 14/14 | 201/201 | — | Conditions use the cooperative scheduler for write locks and both 32-bit and 64-bit synchronizers. |
+| `java.util.function` | 43/43 | 79/79 | — |  |
+| `java.util.jar` | 8/8 | 73/73 | 20/20 | Archive resources are embedded in Wasm. Class resources expose virtual classfiles. |
+| `java.util.logging` | 17/17 | 184/184 | 18/18 | File handlers use WASI preopened directories. Custom log managers and some configuration properties remain unsupported. |
+| `java.util.prefs` | 9/9 | 104/104 | 5/5 | [Preferences](#preferences) support XML import/export, custom stores and Linux OpenJDK stores on WASI mounts. Listener callbacks are synchronous. |
+| `java.util.random` | 7/7 | 90/90 | — | All 13 OpenJDK generators, including Xoroshiro and Xoshiro. Defaults to `L32X64MixRandom`. |
+| `java.util.regex` | 4/4 | 73/73 | 9/9 | The Rust host uses `regex` with Java-specific handling. Pattern syntax is partial. |
+| `java.util.spi` | 10/10 | 33/33 | — | ToolProvider discovers application services from archive resources. |
+| `java.util.stream` | 21/21 | 297/297 | 3/3 | Java 25 gatherers buffer outputs in WasmGC. `mapConcurrent` uses cooperative Java virtual threads. Parallel stream partitioning is partial. |
+| `java.util.zip` | 21/21 | 210/210 | 30/30 | DEFLATE uses `zlib-rs`. |
+| `javax.accessibility` | 28/28 | 186/186 | 163/163 | Headless contexts, relations and localized state names. Swing remains excluded. |
+| `javax.annotation.processing` | 13/13 | 54/54 | 1/1 | Processor contracts and defaults are available to application code. Archive conversion does not run processors. |
+| `javax.crypto` | 35/35 | 253/253 | 9/9 | Platform OpenSSL via the Rust `openssl` crate. Two-party KeyAgreement supports DH, ECDH and XDH with runtime keys. Multi-party DH and explicit agreement parameters are unavailable. KEM and KDF require application providers. Cipher, Mac, KeyAgreement and SecretKeyFactory can use application providers. |
+| `javax.crypto.interfaces` | 4/4 | 8/8 | 3/3 | Runtime DH keys use OpenSSL key handles. PBKDF2 uses the platform OpenSSL implementation. |
+| `javax.crypto.spec` | 22/22 | 97/97 | 4/4 | Parameter objects retain guest arrays with defensive copies. Cryptographic operations use platform OpenSSL. |
+| `javax.imageio` | 11/11 | 259/273 | 26/61 | ImageIO reads and writes PNG, JPEG, BMP, WBMP, GIF and classic TIFF (Java 11+). ImageReader supports multiple GIF, JPEG and TIFF images. Writers produce single images. Explicit cache directories must be preopened. |
+| `javax.imageio.event` | 5/5 | 24/24 | — | Guest listeners run on the codec caller’s thread. |
+| `javax.imageio.metadata` | 6/6 | 165/165 | 31/31 | WasmGC metadata trees implement DOM interfaces. Codec-specific metadata is incomplete. |
+| `javax.imageio.plugins.bmp` | 1/1 | 4/4 | — | BMP write parameters are stored in WasmGC. The default writer uses the 24-bit skia-rs-codec path. |
+| `javax.imageio.plugins.jpeg` | 4/4 | 28/28 | 8/8 | JPEG output supports quality, progressive scans and Huffman optimization. Explicit readers and writers support external quantization and Huffman tables for RGB JPEG. |
+| `javax.imageio.plugins.tiff` | 12/12 | 84/84 | 392/392 | TIFF writers support strips and tiles with raw, LZW, PackBits, ZLib, Deflate, JPEG (opaque RGB, optional shared tables) or CCITT RLE, T.4 and T.6 (1-bit) data. The metadata API is separate from pixel decoding. |
+| `javax.imageio.spi` | 11/11 | 81/81 | 24/24 | ImageIO queries registered Java readers and writers alongside built-in codecs. |
+| `javax.imageio.stream` | 11/11 | 205/205 | 4/4 | Seekable stream caches use guest buffers. |
+| `javax.lang.model` | 3/3 | 15/15 | 26/26 |  |
+| `javax.lang.model.element` | 29/29 | 143/143 | 44/44 |  |
+| `javax.lang.model.type` | 18/18 | 48/48 | 22/22 |  |
+| `javax.lang.model.util` | 50/50 | 262/262 | 9/9 | Visitors dispatch to archive-defined methods through the runtime language model. |
+| `javax.management` | 73/73 | 477/477 | 31/31 | Local query evaluation uses the calling thread’s MBean server. Arithmetic query text preserves operator precedence and grouping. Delegates report JavaWC implementation metadata. Reflective metadata reads `@DescriptorKey` on attributes, operations, constructors and individual parameters, converting class and enum arrays to string arrays and rejecting nested annotation values. Remote query serialization and complex MXBean conversions remain incomplete. |
+| `javax.management.loading` | 3/3 | 6/6 | — |  |
+| `javax.management.modelmbean` | 12/12 | 125/125 | — |  |
+| `javax.management.monitor` | 10/10 | 129/129 | 10/21 |  |
+| `javax.management.openmbean` | 25/25 | 212/212 | 16/16 | Java 21 and 25 use record component names for CompositeData accessors. CompositeData proxies recursively convert enum names, nested interfaces, arrays, lists, sets and maps. TabularData rows retain insertion order for `Map` and key order for `SortedMap`. Non-null arrays with parameterized components such as `List<State>[]` raise `ClassCastException` as in OpenJDK. Generic return types are checked even for empty collections. General MXBean conversion remains incomplete. |
+| `javax.management.relation` | 27/27 | 223/223 | 14/14 |  |
+| `javax.management.remote` | 18/18 | 75/75 | 13/13 | Client and server provider discovery, connection tracking and notifications. Local MBean registration is supported. Built-in RMI transport is pending. |
+| `javax.management.remote.rmi` | 9/9 | 137/137 | 5/5 | Local RMI stubs fail the optional `jmx.remote.x.check.stub` check before credentials are sent. Direct RMIServer connections support MBean operations and replay of up to 1,000 notifications per connection. A failed close can be retried without reopening the connection. Server and client settings require string keys. Client overrides are merged before filtering hidden names, credentials and values that fail serialization. URL discovery, automatic polling and cross-process transport remain incomplete. |
+| `javax.management.timer` | 3/3 | 54/54 | 5/5 | Local timers, listeners and management through MBeanServer. |
+| `javax.naming` | 41/41 | 273/273 | 36/36 | Rust parses composite and compound names. Initial contexts use application providers. |
+| `javax.naming.directory` | 18/18 | 165/165 | 10/10 | In-memory attributes and search controls. Directory operations require an application provider. |
+| `javax.naming.event` | 7/7 | 24/24 | 11/11 | Listener dispatch uses application-supplied contexts. |
+| `javax.naming.ldap` | 22/22 | 118/118 | 13/13 | Rust handles distinguished names with quoted values and escaped separators, BER controls with OpenJDK-compatible signed page counts and sort codes, empty sort attribute IDs and LDAP sort result exceptions. Applications supply LDAP and StartTLS providers. |
+| `javax.naming.ldap.spi` | 2/2 | 5/5 | — |  |
+| `javax.naming.spi` | 12/12 | 32/32 | 3/3 | Non-string factory settings raise ClassCastException. InitialContext routes URL schemes in strings and first name components through the configured package prefixes in order. References without an explicit factory try URL addresses in order before configured object factories. Continuation factories receive a private environment copy with the original exception. Java 8 creates an initial context factory per lookup. Java 11 and later reuse it per provider in the deployment. |
+| `javax.net` | 2/2 | 13/13 | — | Default client and server factories reuse the runtime Socket and ServerSocket constructors, including local address binding. |
+| `javax.net.ssl` | 43/43 | 313/313 | 12/12 | TLS uses platform OpenSSL through `openssl` and `tokio-openssl`. Socket input streams report decrypted bytes buffered by OpenSSL. Applications can register JSSE services or supply a provider directly. Handshake listeners run synchronously. Engines and sockets apply recognized signature schemes and named groups per connection. Disabling session creation requires resumption. Custom constraints filter protocols, cipher suites, named groups and signature schemes, including javawc defaults. Callbacks receive EC and finite-field DH parameters and, since Java 11, RSA-PSS parameters. Constrained TLS 1.2 clients also check the peer’s DHE group directly. Default contexts and built-in trust managers check certificate signatures and public keys on the validated path, including issuers added from certificate stores. The JSSE PKIX builder retries alternative issuers when constraints reject a path. RSA-PSS certificate checks expose the signature’s digest, MGF1 digest and salt length. SSLEngine, SSLSocket and HttpClient check the negotiated ephemeral public key. TLS 1.3 servers check offered XDH, NIST EC and FFDHE keys before group selection. |
+| `javax.print` | 25/25 | 90/90 | 78/78 | The WASI HTTP host submits to the printer selected by `--ipp-uri`. |
+| `javax.print.attribute` | 26/26 | 139/139 | 4/4 | WasmGC attribute sets indexed by category. |
+| `javax.print.attribute.standard` | 77/77 | 338/338 | 339/339 | Printer state reasons expose severity-filtered views. IPP submission currently uses job names and copy counts. |
+| `javax.print.event` | 8/8 | 26/26 | 6/6 | Local job listeners. No remote job monitoring. |
+| `javax.rmi.ssl` | 2/2 | 13/13 | — | OpenSSL sockets support mutual TLS 1.2 and 1.3 for JRMP registry operations and service calls. Service proxies and registry handles retain the TLS factory when rebound. |
+| `javax.script` | 12/12 | 119/119 | 15/15 | Archive providers and a built-in [Wasmtime engine](../README.md#run-wasm-from-java). |
+| `javax.security.auth` | 8/8 | 41/41 | — | Subject scope follows the guest thread. Credential sets enforce read-only state. |
+| `javax.security.auth.callback` | 10/10 | 47/47 | 14/14 |  |
+| `javax.security.auth.kerberos` | 8/8 | 91/91 | 7/7 | In-memory tickets and keys. KeyTab reads files from WASI mounts on demand without caching keys. No KDC refresh. |
+| `javax.security.auth.login` | 15/15 | 45/45 | 4/4 | Application-supplied configurations and login modules. No host login configuration. |
+| `javax.security.auth.spi` | 1/1 | 5/5 | — |  |
+| `javax.security.auth.x500` | 2/2 | 18/18 | 3/3 |  |
+| `javax.security.cert` | 7/7 | 32/32 | — | Legacy X.509 adapters use the runtime certificate backend. |
+| `javax.security.sasl` | 10/10 | 43/43 | 14/14 | EXTERNAL and PLAIN clients, plus CRAM-MD5 client and server via OpenSSL. No GSSAPI, NTLM or DIGEST-MD5. |
+| `javax.sound` | 1/1 | 6/6 | — | Java 25. Clips remain inactive without an audio device. |
+| `javax.sound.midi` | 28/28 | 223/223 | 48/48 | Standard MIDI Files, disconnected sequencer, software MIDI ports and SoundFont 2 metadata. No device playback. |
+| `javax.sound.midi.spi` | 4/4 | 22/22 | — |  |
+| `javax.sound.sampled` | 34/34 | 219/219 | 45/45 | No mixers. In-memory WAV, AIFF and AU processing. Rust handles PCM, G.711, channel mixing and linear resampling. |
+| `javax.sound.sampled.spi` | 4/4 | 29/29 | — |  |
+| `javax.sql` | 19/19 | 198/198 | — |  |
+| `javax.sql.rowset` | 12/12 | 270/270 | 15/15 | Disconnected rows use WasmGC storage. Supports WebRowSet XML interchange, JoinRowSet inner joins and JdbcRowSet queries. Writing changes back to a database remains incomplete. |
+| `javax.sql.rowset.serial` | 10/10 | 135/135 | — |  |
+| `javax.sql.rowset.spi` | 8/8 | 38/38 | 18/18 |  |
+| `javax.tools` | 17/24 | 95/150 | 26/32 | The built-in compiler is a partial Rust implementation. No linked javac. |
+| `javax.transaction.xa` | 3/3 | 16/16 | 39/39 |  |
+| `javax.xml` | 1/1 | — | 16/16 |  |
+| `javax.xml.catalog` | 8/8 | 26/26 | 7/7 | Uses `fastxml` for OASIS catalogs. File access follows the guest directory grants. Catalog chains are limited to 64 levels. |
+| `javax.xml.crypto` | 15/15 | 65/65 | 4/4 | Context properties and URI data are kept in the guest. |
+| `javax.xml.crypto.dom` | 3/3 | 22/22 | — | ID lookup uses the guest DOM. |
+| `javax.xml.crypto.dsig` | 18/18 | 92/98 | 58/58 | OpenSSL handles XML signatures. TransformService lookup uses guest providers. Digest input is retained only when reference caching is enabled. |
+| `javax.xml.crypto.dsig.dom` | 2/2 | 12/12 | — |  |
+| `javax.xml.crypto.dsig.keyinfo` | 8/8 | 35/35 | 6/6 | External key retrieval is unsupported. |
+| `javax.xml.crypto.dsig.spec` | 12/12 | 21/21 | 4/4 | The OpenSSL backend rejects unsupported signature and transform parameters. |
+| `javax.xml.datatype` | 6/6 | 98/98 | 38/38 | Rust calendar and duration arithmetic uses checked, fixed-width integers. Custom provider discovery and arbitrary-precision arithmetic are incomplete. |
+| `javax.xml.namespace` | 2/2 | 13/13 | — |  |
+| `javax.xml.parsers` | 6/6 | 69/90 | — | DOM and SAX use `fastxml`. DocumentBuilder accepts resolver-supplied external DTD streams and validates the resolved DOM against a local compiled XML Schema. |
+| `javax.xml.stream` | 15/15 | 186/197 | 25/27 | Input cursors use `fastxml`. Supports filtered readers, event factories and stream and event writers. Namespace repair is incomplete. |
+| `javax.xml.stream.events` | 14/14 | 59/59 | — | Events from cursor snapshots and XMLEventFactory. |
+| `javax.xml.stream.util` | 4/4 | 66/66 | — | Reader delegates and custom event allocators. |
+| `javax.xml.transform` | 12/12 | 67/73 | 12/12 | Identity transforms and incremental Rust XSLT 1.0 stylesheet support using fastxml DOM and XPath. |
+| `javax.xml.transform.dom` | 3/3 | 20/20 | 2/2 |  |
+| `javax.xml.transform.sax` | 5/5 | 33/33 | 4/4 |  |
+| `javax.xml.transform.stax` | 2/2 | 13/13 | 2/2 |  |
+| `javax.xml.transform.stream` | 2/2 | 29/29 | 2/2 |  |
+| `javax.xml.validation` | 7/7 | 56/56 | — | Validators share schemas compiled by `fastxml`. Resolvers support imports, includes, redefinitions and root schema hints. Validation buffers input. File and packaged inputs and file output are supported. Automatic downloads and built-in streaming validation are unavailable. |
+| `javax.xml.xpath` | 14/14 | 60/60 | 14/14 | Uses `fastxml` to compile expressions and evaluate current DOM snapshots. Node results reuse Java DOM wrappers. Supports Java variable and extension function resolvers, including node sets from other documents. Operator limits approximate JDK counting. |
+| `org.ietf.jgss` | 8/8 | 115/115 | 35/35 | DER OIDs and Kerberos principal name tokens use Rust. Credential acquisition and authenticated message protection are pending. |
+| `org.w3c.dom` | 29/29 | 177/177 | 48/48 | Rust arena populated by `fastxml`. Internal DTD attribute types, ID lookup, defaults with internal entity references, document configuration and document-scoped user data. Clone and import follow source edits made by callbacks. DocumentBuilder expands resolver-supplied general and parameter entities and handles external DTD conditional sections. Local XSD support includes named types, default and fixed attributes and ID lookup. DOM TypeInfo tracks anonymous types, restriction, extension and namespace-qualified `xsi:type`. Compiled XSD declarations drive list item derivation, nested union selection, whitespace normalization and checks on dynamic type overrides. |
+| `org.w3c.dom.bootstrap` | 1/1 | 4/4 | 1/1 | Built-in feature lookup and explicitly registered sources. |
+| `org.w3c.dom.events` | 8/8 | 36/36 | 8/8 | Capture, target and bubble phases. Listeners stay scoped to their registering document across adoption. Mutation events cover direct edits, text replacement and normalization. Root replacement preserves the original document element during callbacks. |
+| `org.w3c.dom.ls` | 11/11 | 56/56 | 14/14 | Synchronous parsing and serialization. System IDs use filesystem mounts and built-in or application URL handlers. HTTP output does not confirm delivery. Parser filters run while `fastxml` builds the tree and can interrupt input. Serializer filters inspect original nodes and omit nodes per write. |
+| `org.w3c.dom.ranges` | 3/3 | 26/26 | 7/7 | Live UTF-16 boundaries track DOM and range edits. Range events cover document, attribute, element and character data boundaries. CDATA, comment and processing instruction edits follow OpenJDK sibling traversal. |
+| `org.w3c.dom.traversal` | 4/4 | 23/23 | 16/16 | Iterators and tree walkers support Java filters. NodeIterator tracks removals and moves in the original document. |
+| `org.w3c.dom.views` | 2/2 | 2/2 | — | Applications can implement both view interfaces. |
+| `org.xml.sax` | 17/17 | 122/122 | — | `fastxml` streams events to Java handlers. SAX1 and SAX2 share the reader through adapters. Supports DTD attribute types, defaults, ID checks and resolver-supplied external entities. |
+| `org.xml.sax.ext` | 8/8 | 55/55 | — | The reader exposes XML version, encoding and DTD attribute flags through Locator2 and Attributes2. |
+| `org.xml.sax.helpers` | 10/10 | 160/160 | 2/2 | Rust namespace contexts, mutable attributes and locators, reader discovery and filter chains. |
+
+<!-- api-support:end -->
+
+### JDK compatibility extensions
+
+The following counts cover public declarations in the three packages exported
+by OpenJDK 25's `jdk.unsupported` module. They are separate from the Java SE
+inventory. See [JDK compatibility limits](#jdkunsupported).
+
+| Package | Types | Methods + constructors | Fields | Runtime notes |
+| --- | ---: | ---: | ---: | --- |
+| `com.sun.nio.file` | 4/4 | 9/9 | 9/9 | Linux watch registration accepts sensitivity hints. File providers can still reject individual options. |
+| `sun.misc` | 3/3 | 96/96 | 22/22 | Signal handlers run asynchronously on guest daemon threads. `Unsafe` uses checked guest addresses, shared arena storage on Java 25 and the same park permits as `LockSupport`. |
+| `sun.reflect` | 1/1 | 14/14 | — | Serialization constructors invoke the selected superclass constructor. Java 25 default serialization handles use guest stream callbacks for linked application classes. |
+
 ## API inventories
 
 - Preview APIs are outside the compatibility target while they are in preview (based on the reference JDK's `PreviewFeature` metadata).
@@ -63,14 +368,21 @@ This document lists only known incompatibilities, unsupported or incomplete feat
 
 ## REST resource dispatch
 
-- `RuntimeDelegate` and Jakarta REST contracts: client and SSE contracts still require application implementations; automatic provider lookup, standalone server hosting, URI builders, response factories, and `SseEventSource.target` remain incomplete.
-- Pending features: custom `Application` selection, providers, custom entity readers, custom `ParamConverterProvider` implementations, CDI resource construction, exception mapping, the REST client, multipart REST binding, collection parameters, and combining form parameters with a raw entity.
+- `RuntimeDelegate` accepts an explicitly installed instance. The built-in outbound response builder supports in-memory entities, typed cookies and links. Reading input streams, converting generic entities and case-insensitive lookup through the full header map remain incomplete. `getHeaderString` supports case-insensitive lookup.
+- The REST client and SSE factories use application builders from system properties or ServiceLoader. Built-in network transport, automatic RuntimeDelegate discovery, and standalone server hosting remain incomplete. URI builders support templates, resource paths, matrix parameters and query parameters.
+- The [REST contract comparisons](../tests/compare-rest-interfaces.sh) use Jersey only as an OpenJDK reference provider. The guest checks the [Jakarta REST ResponseBuilder contract](https://jakarta.ee/specifications/restful-ws/4.0/apidocs/jakarta.ws.rs/jakarta/ws/rs/core/response.responsebuilder) for status codes outside 100–599 and checks that a cloned builder can change a header independently. Jersey 4.0.0 accepts status 600 and shares the cloned header list in these tests. A separate guest assertion checks a quoted semicolon in a Link title because this Jersey version rejects that header.
+- WAR resource methods can return `Response` or throw `WebApplicationException`. Both paths forward status, media type and repeated headers through the servlet response. The transport manages framing. Supported entities include strings, bytes, JSON-P values and `StreamingOutput`, including values wrapped in `GenericEntity`. A null result produces 204. Custom message body writers remain pending.
+- Pending features: custom `Application` selection, filter and interceptor registration, custom entity readers, custom `ParamConverterProvider` implementations, CDI resource construction, built-in REST client transport, multipart REST binding, and combining form parameters with a raw entity.
 - `Application` and resource discovery: with annotation discovery enabled, only a single `@ApplicationPath` subclass of `Application` using the default resource set is recognized; only `public` `@Path` classes are mapped before Wasm linkage, and class-level annotations come only from the resource class itself.
-- `@Provider` rejection: discovered `@Provider` classes for REST routes are rejected at compile time so request filters cannot be silently omitted.
-- Path template regexes: explicit expressions are checked with Rust's `regex` crate and executed with `java.util.regex.Pattern`; backreferences, lookarounds, repeated variable names, and expressions outside the common syntax are unsupported.
+- WAR discovery accepts public `@Provider` classes with a public no-argument constructor that implement `ExceptionMapper<T>` with a concrete exception type. Discovery follows application superclasses and interfaces and substitutes their type arguments. Other provider shapes fail compilation so a request filter cannot be silently omitted.
+- Jersey 4.0.0 fails to resolve the exception type of the test application’s StockMapper. The [reference server](../tests/rest/MapperTypes.java) explicitly declares the two inherited mapper types and inherits the application methods. The WARs contain only the original providers.
+- For exceptions thrown by the resource method, the closest mapped superclass wins. Lower `@Priority` numbers win for identical types. Each selected mapper uses a shared instance initialized on first use. A null mapped response yields 204. A runtime exception thrown by the mapper yields 500 without invoking a second mapper. Exceptions during parameter binding, resource construction and response writing bypass this mapping.
+- [REST path templates](../src/wasm/http/servlet/binary_annotations/rest/template.rs) use the same Java regex parser at build time and at run time for the selected Java release. Repeated path variable names are rejected. Numeric backreferences count the enclosing captures in the combined path. Prefer named backreferences inside a variable. The [ordered NFA](../src/runtime_cli/archive/regex/engine/pike.rs) merges equivalent paths for eligible expressions. Other expressions, including backreferences and lookarounds, can still incur expensive backtracking on untrusted paths. There is no forced match timeout.
 - Overlapping path matching: for `codes/{id:[0-9]{2,4}}` vs. `codes/{code}` on `codes/0042`, JavaWC prioritizes the explicit pattern under Jakarta REST 4.0 matching order, whereas Jersey 4.0.0 selected the generic method.
 - Duplicate media types: methods sharing a path and HTTP verb with duplicate input and output type sets cause a compilation error.
 - Injection and `@BeanParam`: non-public injection points and members on non-public superclasses are unsupported, constructor ties follow classfile order, and `@BeanParam` cycles or combinations of nested form inputs with a raw body fail during WAR compilation.
+- `@MatrixParam` reads the final request path segment. Literal semicolons delimit parameters before percent decoding, and a plus in the path remains a plus. Servlet routing still uses the normalized path. `@Encoded` on individual query and matrix parameters preserves raw values. Class-level and resource method-level `@Encoded` remain unsupported.
+- REST collection binding supports `List<T>`, `Set<T>` and `SortedSet<T>` for a concrete element class with a supported scalar conversion. Values are collected separately by source. Lists keep duplicates, sets deduplicate after conversion, and sorted sets use natural order. Missing inputs produce an empty collection or a single converted default. The generated servlet exposes unmodifiable views. Raw collections, nested parameterized elements, unresolved variables and wildcards fail WAR compilation.
 - Form, cookie, and body handling: `application/x-www-form-urlencoded` parsing uses the Servlet parser and its size limits (defaulting to UTF-8 when no charset is specified), cookie lookup preserves percent escapes, and `String`/`byte[]` entity bodies are consumed once before parameter lookup and materialized in memory.
 - Content negotiation: media selection (`@Produces` / `Accept`) compares only type and subtype; media parameters such as profiles are not used to distinguish candidates.
 - Validation: for generic interface checks, the concrete method still requires REST binding annotations; inherited `@ValidateOnExecution` declarations and conflict handling remain incomplete; and setting `enabled="false"` disables executable checks even with an explicit `ALL` (while resource bean validation still runs).
@@ -120,27 +432,128 @@ This document lists only known incompatibilities, unsupported or incomplete feat
 
 ## Browser display
 
-- Browser display entries (`--main-class` and `--applet-class`): mutually exclusive, apply only to plain JARs (not Servlet or Spring Boot archives), and do not support module paths or split JARs.
-- `run` vs `serve`: `run` forces `java.awt.headless=true` for display entries so `Applet` construction throws `HeadlessException`; `serve` accepts only one active WebSocket session at a time, passes empty `main` arguments when the page opens, and provides no authentication or TLS.
-- Compile-time peer mapping: supported GUI classes map to JavaWC peer implementation classes (exposable via reflection), and display support is fixed at compile time so the JAR must be recompiled to use new controls or events.
-- Windowing (`Frame`, `Dialog`): independent OS windows, stacking, and dragging are unavailable; all frames share a single browser page as titled sections, `toFront()` and `toBack()` only switch active sections, and disconnecting the browser ends the session even if a `windowClosing` listener ignores the close event.
-- Event dispatch: `EventQueue.invokeLater` and all callbacks run sequentially in the guest without separate dispatch threads, so a long-running callback blocks display updates.
-- Unsupported UI and display features: separate dispatch threads, animation timers, custom traversal key sets, focus traversal policy providers, file dialogs, screen devices, `Applet` networking and parameters, audio playback, Swing, native GUI windows, and custom cursor images.
-- `MenuShortcut`: limited to letters and digits with `Ctrl` or `Meta` (and optional `Shift`), and only triggers when the browser delivers the shortcut.
-- `TextField` and `TextArea`: edits are capped at 8192 UTF-16 code units per edit, and during IME composition the browser waits for composition to finish before sending text.
-- `ScrollPane` and CSS-backed layouts (`FlowLayout`, `BorderLayout`, `GridLayout`, `null` layout): layout metrics can differ from AWT; `ScrollPane` requires explicit viewport and content sizes, and scrollbar thickness and browser layout metrics can affect the actual scroll range.
-- `GridBagLayout`: limited to 4096 tracks per axis; baseline anchors align components only in the first row of their span, custom `getBaseline` receives preferred size plus internal padding, Java's baseline resize policies are not implemented, and a grid can overflow a container smaller than its minimum size.
-- Asynchronous layout and bounds reporting (`getLayoutDimensions()`, `getLayoutWeights()`, `getLayoutOrigin()`, `location(x, y)`, `getBounds()`): child bounds are reported in whole CSS pixels after each browser display update; before the first report, grid axes are empty and both `getLayoutOrigin()` and `location(x, y)` return `(0, 0)`, hidden children keep their last bounds, and listener changes become measurable only after the next browser render.
-- Custom painting (`Canvas`, `Applet`, custom `Component`): rendered via `BufferedImage` and PNG onto an HTML canvas limited to 4096 pixels per dimension, with an initial `Applet` size of 640 by 480; custom-drawn shapes do not expose accessibility semantics.
-- `FontMetrics` (`getFontMetrics(font)`): measures text via the browser's CSS font mapping, rounds results to whole CSS pixels, always reports `0` for leading, depends on available browser fonts, waits up to 15 seconds for a response while queuing user input, and can differ from the raster font used by custom painting.
-- Accessibility (`AccessibleComponent`, `List`): the browser implements only a subset of `AccessibleComponent` (geometry, visibility, enabled state, and focus) with screen positions relative to the Java display; individual `List` items have no separate AWT bounds or keyboard focus.
-- Input and focus events: key codes and modifier masks approximate AWT, event consumption cannot cancel browser defaults, `requestFocusInWindow()` schedules focus for the next display update and the browser decides whether to grant it, temporary focus changes are treated as permanent, and `FocusEvent` identifies the opposite component only when the browser provides a mapped control.
+`compile --main-class` and `compile --applet-class` link entries in a plain
+JAR directly to the Rust runtime. `run` selects headless mode. `serve` runs
+Wasm on the server and exchanges display updates and input with the HTML
+client over WebSocket. The server accepts one session at a time and
+defaults to loopback without authentication or TLS.
+
+- Applets receive viewport dimensions before `init`, then `start`. They
+  receive `stop` and `destroy` when the session disconnects.
+- Frames support explicit bounds, visibility and closing. Containers
+  support adding and removing children and switching between flow, grid, border, card, grid bag and
+  null layouts. Frames default to `BorderLayout`, panels and applets to
+  `FlowLayout`. Grid placement gives positive row counts priority and
+  recalculates the column count on each display update. Border constraints
+  use left-to-right orientation. CSS controls final pixel sizes and clamps
+  negative gaps to zero. Custom layout managers and preferred-size
+  calculations are outside this subset.
+- `CardLayout` supports gaps, named cards, first/last and cyclic next/previous
+  navigation. Only the selected card receives input. `GridBagLayout` stores
+  independent copies of constraints and insets. HTML layout uses spans,
+  weights, anchors, fill, padding and column/row overrides. The browser
+  limits each axis to 4096 tracks. Grids can use custom baselines and
+  left-to-right or right-to-left component orientation. After a browser
+  layout report, `getLayoutDimensions`, `getLayoutWeights`,
+  `getLayoutOrigin` and `location` use the last measured grid. Before the
+  first report, axes are empty and the origin is zero.
+- Child bounds use whole CSS pixels relative to the parent content area.
+  `getComponentAt` returns the direct child and `findComponentAt` descends
+  into visible children. Hit tests use rectangular bounds. Measurements
+  normally arrive asynchronously and leave explicit preferred sizes intact.
+  On a visible display, `validate()` and `doLayout()` request a layout pass
+  and wait for the browser to report bounds and grid geometry. User input
+  stays queued until the callback returns. Hidden and detached components
+  have no browser measurements.
+- `ScrollPane` displays one child in a focusable HTML region. It supports
+  scrollbar policies, wheel enablement, position changes and adjustment
+  listeners on both axes. The browser clips offsets to the viewport and
+  reports the resulting position. Both pane axes and standalone `Scrollbar`
+  controls support unit and block increments for arrow and page keys.
+  Wheel and pointer scrolling use browser behavior.
+- `Choice` and `List` support adding options, querying and changing selection,
+  clearing the options and handling item events. A list can allow multiple
+  selections. `CheckboxGroup` uses native radio buttons. `TextArea` supports
+  rows, columns, scrollbar policy, appending and text changes on commit.
+  Browser sessions run `EventQueue.invokeLater` callbacks in submission order
+  after startup and between input events.
+- HTML buttons invoke `ActionListener` on the server. The application
+  can read text field changes and checkbox state and update labels.
+  Accessible names and descriptions are reflected in HTML.
+- A sized `Canvas` and subclasses of `Panel` or `Applet` that override or
+  inherit a custom `paint(Graphics)` draw on server-side ARGB images.
+  Panels and applets display the image behind their HTML children.
+  A panel can take its initial size from browser layout measurements.
+  The HTML client displays a PNG on the first paint and after reattachment.
+  Repaints send the bounding rectangle of changed pixels, including alpha.
+  Unchanged pixels require no image message. Each axis is limited to 4096
+  pixels. Timed repaint requests wake the server display loop even without
+  browser input. Pending requests for the same component share the earliest
+  deadline. Multiple dirty rectangles can trigger a full paint. A resize
+  or reattachment forces an immediate full paint.
+  A standalone `Canvas` exposes an image role, accessible name and description.
+  Panel and applet backgrounds are hidden from assistive technology.
+- `MouseWheelListener` receives component coordinates, extended modifiers,
+  unit or block mode, integer rotation and fractional rotation. Pixel
+  deltas use 100 CSS pixels per turn and accumulate across animation frames.
+- Menu bars support nested menus, separators, disabled items, checkbox
+  items, action commands, and adding and removing items. HTML disclosure
+  controls expose the menus to the keyboard. Letter and digit shortcuts
+  use Ctrl or Meta with optional Shift when the browser delivers the key.
+  A component can own one popup opened by `PopupMenu.show` or a browser
+  context-menu event on that component. A tear-off menu can be moved and
+  reattached within the page. It stays in the same WebSocket session.
+- Modal and modeless `Dialog` windows use the HTML dialog element. During
+  modal `setVisible(true)`, the server processes input only for the dialog
+  and resumes the caller after dismissal. Window listeners can handle
+  opening, a close request, and disposal. Without a listener, a close
+  request disposes the window. `pack()` delegates sizing to the browser.
+  Modality types and native window resizing are outside this subset.
+
+The Rust migration still lacks custom painting on general containers, native peer sizing,
+window state management, full accessibility and event APIs, drag and drop,
+clipboard and input methods. The extended scenarios in
+`tests/compare-browser.sh --widgets` remain migration targets.
 
 ## Headless AWT
 
-- Default headless AWT runtime: has no display peer; `Applet.newAudioClip` returns a silent clip, and `Panel` and `Container` preserve only the type hierarchy.
+- [`Polygon`](../tests/compare-awt-polygon.sh) supports mutable vertex arrays, bounds, containment, intersections and transformed paths. A path iterator captures the vertices when created.
+- [`GradientPaint` and `TexturePaint`](../tests/compare-awt-paint.sh) expose paint contexts for two-color gradients and repeated image tiles. The contexts produce packed ARGB rasters. Texture sampling uses nearest neighbors regardless of interpolation hints.
+- [`AlphaComposite`](../tests/compare-alpha-composite.sh) exposes all 12 Porter-Duff rules through `CompositeContext.compose`. Conversion through 8-bit ARGB can introduce rounding differences for premultiplied and custom color models. Integration with `Graphics2D.setComposite` is pending.
+- [`SystemColor`](../tests/compare-system-color.sh) exposes the 26 headless palette colors. Native palette changes and its specialized serialization format are unsupported.
+- [`JobAttributes`](../tests/compare-job-attributes.sh) and [`PageAttributes`](../tests/compare-page-attributes.sh) support their nested attribute constants, range and resolution validation, copying, and locale-dependent paper defaults.
+- [`BasicStroke`](../tests/compare-basic-stroke.sh) constructs solid and dashed outlines. The software stroker approximates curves and round caps with polygons. Outlines exceeding its complexity limit throw `UnsupportedOperationException`.
+- [`Color.createContext`](../tests/compare-awt-contexts.sh) returns a solid ARGB paint context. Applications can supply their own `Composite`, `CompositeContext`, `PrintGraphics` and `PrintJob` implementations. This does not add a native print dialog or automatic installation of custom composites on `Graphics2D`.
+- Headless execution exposes `Applet.AccessibleApplet` for type checks and reflection. Constructing an applet still raises `HeadlessException`. The browser creates the live accessible context with role `FRAME` and state `ACTIVE`. `Applet.newAudioClip` returns a silent clip.
+- [Identity ICC chains](../tests/compare-color-convert-op.sh) use source-over compositing when both endpoints and every intermediate profile refer to the same object. Indexed output uses the final requested color space for an intermediate image and clips the draw to the supplied destination. [Attached rasters](../tests/compare-attached-raster.sh) use their color model and data elements for rectangular painting. Custom byte layouts whose pixel stride exceeds the size of the compatible one-pixel buffer can raise `RasterFormatException` during graphics creation.
+- `ICC_Profile.getInstance(int)` provides metadata for the five standard color spaces. The runtime shares profile objects with their `ICC_ColorSpace` instances. The built-in gray and RGB profiles expose media white points, gamma or tone curves, and RGB matrices based on the OpenJDK 25 profiles. Other JDK distributions can ship different profiles. The four ICC_ColorSpace conversion methods reuse the Rust matrix and tone curve code. Each of the OpenJDK 21 and 25 reference runs covered 396 component values with a maximum difference of 5 unsigned 16-bit units. Identity transforms matched exactly in those runs. The bundled PhotoYCC profile uses separate mAB and lut16 pipelines. The [additional 108 components](../tests/compare-icc-color-space.sh) differed by at most 6 unsigned 16-bit units on both JDKs. The [8-bit image and raster samples](../tests/compare-photo-ycc.sh) matched exactly. Profile reads recognize the bundled binary data with the OpenJDK 21 and 25 platform signatures. Stream reads limit the declared size to 16 MiB. File operations use the Java file stream permissions. The profile reader accepts edits to supported tags on the bundled layouts. Java 25 rejects changes to built-in singletons. [Edited RGB matrices and tone curves](../tests/compare-icc-transform.sh) affect conversions through explicit `ICC_ColorSpace` instances, including component and direct color models. The Java 21 and 25 targets reproduce the reference JDKs’ `NullPointerException` when writing packed ARGB into a byte component model with a noncanonical ICC gray space. The unsigned short gray path uses the model’s linear luminance weights. [`ColorConvertOp`](../tests/compare-icc-operator.sh) snapshots the supplied RGB and gray profile matrices and curves once per filter call. It preserves the selected profile when creating the destination image and reuses the transform for each scanline. For two-profile 8-bit RGBA conversions, Rust reproduces the reference JDKs’ fixed-point alpha division and rounds the output curve before premultiplication. Rebuilt tag order and header timestamps can differ from OpenJDK.
+- `TextLayout.CaretPolicy` selects the strong caret from two hits using their bidirectional levels. Horizontal layouts expose the Roman baseline and an independent array of baseline offsets. Vertical layout and visual caret navigation remain unavailable.
+- `GraphicAttribute` supports custom subclasses, bounds, outlines and justification information. `ImageGraphicAttribute` draws an image relative to its origin. `ShapeGraphicAttribute` fills or strokes a shape, using its original bounds for layout. Drawing uses the existing `Graphics2D` shape support. Embedding these attributes in `TextLayout` is still unavailable.
+- `TransformAttribute` copies affine transforms on construction and retrieval. A null or identity transform compares equal to `TransformAttribute.IDENTITY`. Its custom Java serialization format is unavailable.
+- `GlyphMetrics` stores horizontal or vertical advances, side bearings, glyph type and an independent copy of the supplied bounds. `GlyphVector.getGlyphMetrics` is still unavailable.
+- `GlyphVector` supports reading glyph codes, character indices and positions in bulk, including the final position after the last glyph. `GlyphJustificationInfo` validates and stores grow and shrink limits. It does not apply justification to a text layout.
+- `RectangularShape` exposes the frame, extrema and center. Rectangles support point and region tests, outcodes, expansion, and intersection and union with separate or shared destinations. `Rectangle2D.intersectsLine` accepts four coordinates or a `Line2D`. Built-in rectangles support cloning, equality and hashing.
+- `RoundRectangle2D.Float` and `RoundRectangle2D.Double` support mutable frames and arc diameters, containment, intersection and transformed paths. Geometry calculations clamp the absolute arc diameters to the frame. The getters retain the supplied values.
+- `Ellipse2D.Float` and `Ellipse2D.Double` support point and rectangle tests, bounds, cloning, cubic path segments and flattened path iteration. `FlatteningPathIterator` subdivides quadratic and cubic curves as the iterator advances, respecting the requested flatness and recursion limit.
+- `Line2D.Float` and `Line2D.Double` support mutable endpoints, orientation, intersection, distance to the segment or infinite line, bounds, cloning and transformed path iteration.
+- [`ConvolveOp`](../tests/compare-convolve-op.sh) supports zero-filled and unchanged edges, translated rasters and standard image layouts. It reproduces the signed 16-bit grayscale behavior observed on Linux OpenJDK 21 and 25. Accumulation uses double precision, so arbitrary fractional coefficients can round differently from native fixed-point kernels. Default byte-indexed destinations use ordered dithering, including for opaque image transfers. Cross-color-space conversion remains incomplete. Bitmask palettes expand to 32-bit ARGB even when OpenJDK would select a custom 25-bit model.
+- `ByteLookupTable` and `ShortLookupTable` apply one table to all components or one table per component. A two-dimensional constructor copies the outer array and shares each row. `lookupPixel` supports in-place updates. `LookupOp` applies these tables to rasters and buffered images.
+- `Kernel` stores a copy of the supplied coefficients. Standalone `DataBuffer` implementations support byte, signed and unsigned short, integer, float and double samples. They can allocate banks or wrap existing arrays with per-bank offsets. `getBankData()` copies the outer array and shares the sample arrays. Convolution filters remain unavailable.
+- `SampleModel` supports scalar, pixel, region and single-band reads and writes through a supplied `DataBuffer` using integer, float or double values. The `getDataElements` and `setDataElements` overloads use byte, short or integer arrays for pixels and regions. A single-pixel packed model transfers the entire storage element even when only some bands are selected. Model equality and hashing use the public layout. Coordinates are relative to the model. For a translated raster subtract its sample model translation from the raster coordinates.
+- Built-in color models can create compatible sample models and independent writable rasters. `SampleModel.createDataBuffer()` allocates independent storage with the selected layout and stride. For standard byte RGB and RGBA layouts, these factories use increasing band offsets even when the original image stores BGR or ABGR.
+- `BufferedImage.getAlphaRaster()` and `ColorModel.getAlphaRaster` expose a writable view of a separate alpha band, including on subimages. Opaque and indexed images return `null` even when a palette entry is transparent. Built-in color models check the transfer type, band count and layout in `isCompatibleSampleModel`. The raster check also considers component precision or palette capacity.
+- `Raster.getDataBuffer()` shares storage with the image, its subimages and translated rasters for the 13 standard `BufferedImage` types. `BufferedImage.getData()` creates an independent copy. Integer buffers expose their live `int[]`. For image-backed byte and unsigned short buffers, use `getElem` and `setElem`. Direct array access throws `UnsupportedOperationException` because the runtime packs these samples into integer cells. Custom codec layouts with reordered channels are unsupported.
+- `createChild` and `createWritableChild` support rectangular views with independent origins. For standard images, pass `null` to keep the original layout or an array of band indices to select and reorder channels. Nested views share the original storage. `createSubsetSampleModel` and `createCompatibleSampleModel` preserve the selected channel order. Packed images still transfer a whole pixel through `getDataElements` and `setDataElements`. The four `createCompatibleWritableRaster` overloads allocate independent storage.
+- `WritableRaster.setRect` and `BufferedImage.setData` clip sample copies to the destination. For byte-interleaved BGR and ABGR copies with unordered channels, clipping the left or top edge reduces the extent but keeps the original source origin, matching OpenJDK 25. The raster overload of `setDataElements` requires the whole source to fit. `BufferedImage.getData(Rectangle)` preserves the requested coordinates. A subimage’s no-argument `getData()` preserves its parent sample model and copies only the visible pixels. `copyData(null)` returns the same kind of independent snapshot.
+- `getPixels` and `setPixels` transfer logical bands in scanline order. `getSamples` and `setSamples` transfer one band. These region operations support `int[]`, `float[]` and `double[]`. The rectangular overloads of `getDataElements` and `setDataElements` use the raster's transfer format (`byte[]`, `short[]` or `int[]`). For example, an integer ARGB image transfers one packed integer per pixel through `getDataElements` and four samples per pixel through `getPixels`.
 - Swing and its subpackages are excluded, including headless Swing.
-- Desktop and interactive AWT packages are excluded: `java.awt.desktop`, `java.awt.datatransfer`, `java.awt.dnd`, `java.awt.event`, `java.awt.im`, and `java.awt.im.spi`, along with windows, controls, GUI layout, keyboard and pointer control, screen automation, and onscreen buffer strategies.
+- Java 9 and later expose the 30 public `java.awt.desktop` types as headless stubs.
+  Event constructors and concrete methods declared by the package, including
+  enum `values()` and `valueOf(String)`, throw `UnsupportedOperationException`.
+  Enum constants can be referenced and applications can implement callbacks.
+  The runtime does not deliver desktop events. The separate `java.awt.Desktop`
+  class is outside this package. Java 8 has no `java.awt.desktop` package.
+- Excluded interactive AWT packages include `java.awt.datatransfer`, `java.awt.dnd`, `java.awt.event`, `java.awt.im`, and `java.awt.im.spi`, along with windows, controls, GUI layout, keyboard and pointer control, screen automation, and onscreen buffer strategies.
 - `Toolkit` excludes desktop operations, full-screen control, display mode changes, and window translucency; a type appearing in a signature or a package listed in JDK module metadata does not imply runtime support.
 - `ImageIO` input, cache, and memory limits: the image adapter buffers the complete input in memory and limits decoded images to 67,108,864 pixels; `ImageIO.setCacheDirectory` and file overloads require WASI preopened directories (disabling the cache or leaving the directory unset keeps staged bytes in memory).
 - `ImageIO` codec direction limits: writes opaque JPEG only and binary WBMP only; decoders falling back to RGBA8 conversion can lose palette indices, higher bit depths, and metadata.
@@ -167,7 +580,7 @@ This document lists only known incompatibilities, unsupported or incomplete feat
 
 ## Headless printing and sound
 
-- Printer discovery requires `JAVAWC_IPP_URI` (`ipp://` or `ipps://`) in the host environment and selects a single destination; an unset variable exposes no printers, and print dialogs, remote printer enumeration, and desktop printer drivers are unsupported.
+- Printer discovery uses `--ipp-uri` (`ipp://` or `ipps://`) to select a single destination. Omitting the option exposes no printers. Print dialogs, remote printer enumeration, and desktop printer drivers are unsupported.
 - Supported print document formats are limited to a fixed set of byte-array and input-stream flavors, even when printer capabilities differ.
 - AWT printing renders each page to PNG and submits pages separately; the destination must accept PNG, and a later failure can leave earlier pages queued.
 - Print job listeners report completion only when the response states the job has finished; the runtime does not poll queued jobs.
@@ -180,7 +593,7 @@ This document lists only known incompatibilities, unsupported or incomplete feat
 - Recording incoming MIDI events and scheduling delivery to transmitters are unsupported.
 - `MidiSystem.getSoundbank` buffers the whole SoundFont 2 bank in memory; other soundbank formats, 24-bit extensions, synthesis, and real-time playback are unsupported.
 
-## Inspect a JAR or WAR
+## JAR and WAR loading
 
 - Packaged Spring Boot launchers require each nested ZIP to be stored without compression in the outer archive (deflated libraries remain available only as outer archive resources), require an explicit ZIP directory entry for the application classes directory (otherwise its files are available only by their full outer archive paths), and use `classpath.idx` only for exploded deployments.
 - For Spring Boot loader classes (`LaunchedClassLoader`, `JarUrlClassLoader`, `LaunchedURLClassLoader`), JavaWC handles resource lookup through its linked archive tables and does not implement all methods declared by those classes.
@@ -191,28 +604,52 @@ This document lists only known incompatibilities, unsupported or incomplete feat
 - `Instrumentation.getAllLoadedClasses()` and `getInitiatedClasses(loader)` retain class mirrors for the deployment's lifetime and cannot reproduce HotSpot's internal class inventory, class unloading, or every implicit resolution performed during JVM verification.
 - `Instrumentation.getObjectSize()` estimates shallow size using a 12-byte instance header, 16-byte array header, 4-byte references, and 8-byte alignment; estimates for Rust-backed types, runtime-defined classes, and VM-specific layouts can differ from HotSpot.
 - JavaWC omits the JVM's native instrumentation diagnostics and some reflection frames.
-- `appendToSystemClassLoaderSearch` and `appendToBootstrapClassLoaderSearch` cannot compile new classes at runtime in native output (Wasmtime is required, with external JARs supplied via `--dir`), and appending a JAR does not replace a class already resolved from the deployment or retry a failed verification.
+- `appendToSystemClassLoaderSearch` and `appendToBootstrapClassLoaderSearch` cannot compile new classes at runtime in native output (Wasmtime is required, with external JARs supplied via `--allow-dir`), and appending a JAR does not replace a class already resolved from the deployment or retry a failed verification.
 - When a dependent class is defined from embedded linkage data because an appended bootstrap JAR changed a direct supertype, public class resource lookups still return the generated class stubs.
 - With no initial bootstrap class path, `appendToBootstrapClassLoaderSearch` additions do not publish ordinary resources through the Java class loader API.
 - Package and class conflicts involving bootstrap additions or nested application classes need further verification, and modifying named modules remains unsupported.
-- Numeric `jdk.util.jar.version` values are clamped to the range from 8 through the selected Java target; compiled Wasm artifacts record the supplied JAR settings at compile time, so passing properties when launching an existing Wasm cannot relink its classes.
-- For `PropertiesLauncher`, an archive manifest cannot select an absolute external JAR—archive-supplied search paths stay under the launcher home, and absolute external paths must be supplied explicitly at compile time on direct runs; plain `inspect` leaves external files unopened and ignores the `loader.home` manifest.
+- Numeric `jdk.util.jar.version` values are clamped to the range from 8 through the selected Java target. With multi-release lookup enabled, an effective version above 8 searches down to and including `META-INF/versions/8/`. Version 8 uses base entries directly. Compiled Wasm artifacts record the supplied JAR settings at compile time, so passing properties when launching an existing Wasm cannot relink its classes.
+- For `PropertiesLauncher`, an archive manifest cannot select an absolute external JAR—archive-supplied search paths stay under the launcher home, and absolute external paths must be supplied explicitly at compile time on direct runs.
 - For `PropertiesLauncher`, the target release and explicitly supplied configuration properties (`loader.home`, `loader.config.name`, `loader.config.location`, `loader.path`, `loader.main`, `loader.args`, and `loader.system`) are embedded at compile time as defaults in the Wasm artifact; a runtime `-D` overrides the property default without changing the linked classes, and older artifacts must be recompiled to retain these defaults.
 - The runtime does not read the host environment implicitly when resolving `loader.args`; it checks only `-Dloader.args` and explicit environment entries named `loader.args`, `loader_args`, and `LOADER_ARGS`.
-- Compiled Wasm artifacts embed local resources and compile-time launch choices (entry class, archive paths, and configuration selected via `-D` and `--env`); private files and secrets must be kept out of these inputs.
+- Compiled Wasm artifacts embed local resources and compile-time launch choices (entry class, archive paths, and configuration selected via `-D` and `--allow-env`); private files and secrets must be kept out of these inputs.
 - Embedded Boot resources use a virtual `/deployment` path in `jar:nested:` URLs and external dependencies use virtual `@external/` origins in the Wasm rather than the original archive path.
 - For Spring Core 7.1.0, the first Wasmtime compilation can take several minutes and use several GiB of memory.
 
 ## Run an application from a binary archive
 
+JavaWC always returns `null` from `System.getSecurityManager()`, including
+for Java 8, 11 and 17.
+Setting `java.security.policy` does not import permissions into the CLI.
+
 - Custom system class loader (`-Djava.system.class.loader=CLASS`): must be selected on the archive input; invalid loader classes and missing `ClassLoader`-taking constructors are diagnosed at conversion time, and the main class resolved at startup must match the compile-time linked definition (selecting a different main class definition at run time is unsupported).
 - `java.class.path`: set to the artifact path passed to `javawc-cli run`, which is the Wasm path when running a compiled command.
-- Manifest `Main-Class` requirement: JAR inputs (except explicit display entries, inspection, nested libraries, and WARs) require a manifest with a non-blank `Main-Class` before compiling or running, even when `--entry` is used or on Spring Boot JARs with only `Start-Class`.
+- Manifest `Main-Class` requirement: JAR inputs (except explicit display entries, nested libraries, and WARs) require a manifest with a non-blank `Main-Class` before compiling or running, even when `--entry` is used or on Spring Boot JARs with only `Start-Class`.
 - Launch diagnostics: launch failures for ordinary JARs report only the English messages of the selected OpenJDK profile.
 - Compile-time rejection: malformed classfiles, an unsupported entry class version, unsupported runtime APIs, and platform APIs with no runtime declaration can fail compilation.
+- `LinkedTransferQueue` snapshots waiter identities for traversal. Iterator removal unlinks that specific entry from the original queue and wakes a blocked producer. Concurrent additions after iterator creation are invisible to that iterator.
+- `SubmissionPublisher` dispatches subscriber tasks through the configured executor. Its shared monitor can serialize callbacks across subscribers. Interrupt handling during a blocked `submit` and cancellation timing for `consume` futures have not been compared with OpenJDK.
+- [`ClassFile.verify`](../tests/compare-classfile-verify.sh) accepts bytes, paths and parsed models. It checks constant pool references, duplicate interfaces and members, member names, constant value types and conflicting attributes. A parsed model can report several errors in one pass. Each attribute table tracks repeated names using the same rules as `AttributeMapper.allowMultiple()`. The model retains the order of duplicate entries. The verifier measures standard attribute payloads within their declared bounds. It checks the type of each `ConstantValue` and the local variable capacity of each `Code` attribute, including duplicates. The first occurrence supplies the decoded model for non-repeatable attributes. Later bodies can still contain undetected semantic errors, such as invalid nested references. Truncated payloads may fail during parsing. For classfile versions 51 and later it also checks method bytecode and stack maps. The API skips bridge method bodies during verification. The class loader still verifies them. The runtime caches diagnostics on the model and creates fresh Java errors on each call. Reference checks use known runtime superclasses. Custom hierarchy resolvers, unresolved external classes, legacy frame inference and some structural checks remain unsupported. Diagnostic wording differs from OpenJDK.
+- `java.lang.classfile` supports reading a class from a path, hierarchy resolvers and constant pool entries. `ClassFile.withOptions` inherits settings by option kind. The last option of each kind wins. `DROP_DEBUG` suppresses local variable and generic local variable elements. `DROP_LINE_NUMBERS` suppresses line elements independently. Both preserve raw code attributes. Other generation policies remain incomplete. See [the comparison cases](../tests/compare-lang-runtime.sh).
 - Malformed classfile resources: when defects prevent a valid virtual declaration, the exposed resource contains at most the first eight header bytes, so defining that shortened resource can report truncation even when loading the original class reports a more specific error.
 - Directory symbolic links: when scanning manifest `Class-Path` directories (and Spring Boot `loader.path`), the compiler skips symbolic links with broken targets, targets outside the class path root, or links back to an ancestor.
 - AOT native code cache (Linux): running an archive directly still converts it to Wasm, and runtime-generated Wasm modules are still regenerated to compute the lookup key before reusing cached `.cwasm` files; the cache directory must be kept private and outside guest mounts.
+
+### Wasm scripts
+
+Only immutable numeric globals from the import module `bindings` are
+accepted. Each name is read from the evaluation context, with engine
+bindings taking priority over global bindings. Use `Integer`, `Long`,
+`Float` and `Double` for `i32`, `i64`, `f32` and `f64` respectively.
+A function returns `null`, one boxed value or an `Object[]` in result order.
+Missing functions throw `NoSuchMethodException`. Compilation, linking
+and execution failures throw `ScriptException` with a cause.
+
+Scripts have no WASI or host function imports. Each instance has up to
+16 MiB of linear memory, one table of up to 16,384 entries and 10 million
+Wasmtime fuel units shared by startup and all calls. Source and binary
+modules are limited to 1 MiB each. These limits do not cover compiler
+memory or the combined size of all instances.
 
 ### Strings and streams
 
@@ -231,11 +668,11 @@ This document lists only known incompatibilities, unsupported or incomplete feat
 - `Charset.availableCharsets()` (Java 8): `x-COMPOUND_TEXT` is missing relative to tested Linux JDKs.
 - `x-JISAutoDetect`: the Windows choice of `windows-31j` is unverified on Windows.
 - Binary path: framework startup, dynamic class definition, and the rest of the Java standard library are in progress.
-- String templates (Java 21 preview): direct calls to the JDK's method handle linkage API and custom `Processor.Linkage` implementations are unsupported; `FormatProcessor` uses only the runtime's supported formatter conversions.
+- Java 21 preview string templates support custom `Processor` implementations and `Processor.of`. The sealed `Processor.Linkage` interface permits only `FormatProcessor`. Direct calls to `FormatProcessor.linkage` use the formatter conversions supported by the runtime.
 - Lambda diagnostics: hidden class identifiers in diagnostics are local to the compiled image and can repeat across attempts.
 - Serializable lambdas (`altMetafactory`): the capturing class must be available to the linker, and captured objects must have supported serialization layouts.
 - `ConstantBootstraps.primitiveClass`: does not reproduce an OpenJDK 25.0.2 initialization cycle failure in `PrimitiveClassDescImpl` on a cold call.
-- `MethodType.fromMethodDescriptorString()`: some malformed descriptors produce different exception detail messages from OpenJDK.
+- [`MethodType.fromMethodDescriptorString()`](../tests/fixtures/MethodTypeDescriptorProbe.java) distinguishes malformed descriptors, unknown primitive tags and invalid argument or return types. Java 25 reports a signature error for arrays of `void` and arrays exceeding 255 dimensions. Java 21 throws `IllegalArgumentException` without a detail message in those cases. The descriptor comparison covers OpenJDK 21 and 25. The [factory comparison](../tests/fixtures/MethodTypeFactoryProbe.java) also checks slot counts and validation order on OpenJDK 25.
 - Interned `MethodType` signatures: entries shared across Wasm images (keyed by class mirror identity) stay live for the lifetime of the store.
 - `CONSTANT_MethodHandle` bootstrap arguments: full runtime lookup and method handle adaptation remain in progress.
 - `ArrayList` sorting: uses a stable WasmGC merge sort; OpenJDK's precise comparison sequence and the array state after a comparator throws remain in progress.
@@ -323,6 +760,7 @@ This document lists only known incompatibilities, unsupported or incomplete feat
 - Binary entry execution: runs on a single guest thread.
 - `Unsafe.throwIllegalAccessError`: stack trace line numbers follow OpenJDK 21.0.2 and 25.0.2 and may vary across OpenJDK updates.
 - `Character` names: use compressed OpenJDK 25 name data filtered by the selected release's assigned code points, so historical name changes can differ.
+- Older Wasm modules calling `split-string` use the same UTF-16 matching and splitting rules as `Pattern.split`. The legacy import carries no target release, so it uses Java 25 character tables and returns null for an invalid expression.
 - `Pattern` and `Matcher`: canonical equivalence, parts of Java's Unicode property vocabulary, regex streams, and function-based replacements remain in progress.
 - `String` case conversion and word boundaries: dictionary segmentation and locale-provider overrides remain in progress.
 - `Locale`: custom locale providers are unsupported; unlisted `tz` extension types fall back to the localized key and raw type, and `Locale.getAvailableLocales()` enumeration order can differ between runs.
@@ -375,7 +813,7 @@ This document lists only known incompatibilities, unsupported or incomplete feat
 
 <a id="jsp-runtime-factory"></a>
 
-- **JSP runtime factory and runtime EL**: Standalone archives start with no default `JspFactory` installed, `ExpressionFactory` does not support parsing arbitrary EL strings at runtime, creating method expressions, or selecting an EL provider through properties, and runtime EL expression parsing and standalone `ELProcessor` evaluation remain pending.
+- **JSP runtime factory and runtime EL**. Standalone archives start without a default `JspFactory`. The built-in `ELProcessor` parses expressions at runtime. `ExpressionFactory` supports value and method expressions. Provider selection through properties remains unavailable. See [the EL comparison cases](../tests/compare-el.sh).
 - **`sessionScope` on sessionless pages**: Writing a non-null attribute through `sessionScope` on a sessionless page obtains an HTTP session without making the session visible to the page.
 - **Buffering and dispatch inside tag bodies**: Inside buffered tag bodies (`c:set`, `c:out`), `jsp:include` and `jsp:forward` are rejected. In a captured JSTL body, `jsp:include` output goes to the captured value even with `flush="true"`, `jsp:forward` exits the entire page, and `jsp:forward` inside a discarded tag body remains unsupported.
 - **Dispatch actions**: `jsp:param` elements in dispatch actions require a static `name`, and without an explicit request charset (defaulting to ISO-8859-1) the dispatcher may reject non-UTF-8 escapes when the destination reads the parameters.
@@ -401,7 +839,8 @@ This document lists only known incompatibilities, unsupported or incomplete feat
 - **`Locale.LanguageRange.parse` and ISO tables**: `LanguageRange.parse` reads keys and input ranges through collection snapshots (so custom collections distinguishing iteration from `toArray()` can observe a different access pattern), built-in alias tables track OpenJDK 8u472-b08, 11.0.29+7, 17.0.17+10, 21.0.2+13, and 25.0.2 (so other patch levels may differ), ISO tables use fixed-width data from OpenJDK 25 (with `AN`/`ANT` added for Java 8), and `Locale.IsoCountryCode` uses a single enum class so reflection on constant-specific subclasses differs from OpenJDK.
 - **Servlet form parsing and dispatch queries**: URL-encoded parameter parsing accepts up to 1,000 parameters and 2 MiB of form data; dispatch query parsing encodes literal characters in the target query using the request charset before decoding percent escapes, whereas with no charset set Tomcat 11 uses ISO-8859-1 for encoding and UTF-8 for decoding (where a literal `é` can fail while `%C3%A9` succeeds).
 - **Multipart upload locations**: A relative multipart location selects an existing directory beneath `ServletContext.TEMPDIR`, and an absolute guest location requires a matching WASI preopen.
-- **`ServletContext` lifecycle, dispatchers, and version checks**: For `addServlet` with a supplied instance, `@PreDestroy` callbacks run only for declaring classes whose lifecycle metadata the container already processed for a managed instance; path-based dispatcher lookup returns `null` during servlet startup and shutdown (only named lookup is available during startup); and for programmatically registered context listeners, JavaWC uses the deployment descriptor version rather than the container version to apply Servlet < 6 restrictions (effective version, class loader, and session timeout queries), so an old descriptor on a newer container can produce different results.
+- **Servlet lifecycle and dispatchers**. For `addServlet` with a supplied instance, `@PreDestroy` callbacks run only for declaring classes whose lifecycle metadata the container already processed for a managed instance. Path-based dispatcher lookup returns `null` during servlet startup and shutdown. Named lookup is available during startup.
+- **Programmatically registered context listeners**. JavaWC applies Servlet 6 read access to every descriptor version, including `javax.servlet` applications. Listeners can read the effective major and minor versions, class loader, session timeout, default and effective session tracking modes, JSP configuration descriptor, and request and response character encodings. Tomcat 9 and 10.0 reject these nine queries. JavaWC still rejects servlet and filter registration queries, session cookie configuration access, and restricted registration and configuration changes with `UnsupportedOperationException`.
 - **Embedded WAR resources, static files, and recompilation**: WAR `WEB-INF/classes` and library `META-INF/resources/` expose virtual class declarations (including a digest identifying the linked implementation) across `ServletContext` and class loader lookups, `ServletContext.getRealPath()` returns `null` for embedded files, fallback MIME lookup uses a built-in static table of 1,021 extensions derived from Apache Tomcat 11.0.27 with static file content types stored at compile time, timestamp-only `If-Range` requests always receive the full file instead of a partial response (because ZIP timestamps can be reused across deployments), and older compiled WAR artifacts must be recompiled for missing-static-resource filter routing, asynchronous/error default-servlet redispatch, empty-path dispatcher `IllegalArgumentException` checks, and updated static-file content types.
 - **Distributable sessions (`<distributable/>`)**: `java.io.Serializable` is checked only on the outer `HttpSession` attribute object; sessions stay in memory, and automatic passivation, restoration after restart, and cross-server replication are unimplemented.
 - **`@RunAs`**: Provides `ServletRegistration.getRunAsRole()` metadata only; it does not switch the identity used for downstream calls.
@@ -470,7 +909,7 @@ This document lists only known incompatibilities, unsupported or incomplete feat
 
 ### Jakarta namespace compatibility
 
-- Legacy Java EE (`javax.*`) references resolve to `jakarta.*` equivalents by default; disabling this with `--no-javax-to-jakarta` requires the original API classes to be available.
+- Legacy Java EE (`javax.*`) references resolve to `jakarta.*` equivalents by default; disabling this with `--disable-javax-to-jakarta` requires the original API classes to be available.
 - Namespace translation alone cannot supply removed methods or unimplemented APIs.
 - Ordinary string literals, Java SE packages (such as `javax.annotation.processing`, `javax.crypto`, `javax.net.ssl`, `javax.transaction.xa`, and `javax.xml.parsers`), and unrelated types in mixed packages keep their original spelling.
 - Deployment-classpath-inferred aliases never override a packaged legacy (`javax.*`) class or a Java SE package.
@@ -517,7 +956,7 @@ This document lists only known incompatibilities, unsupported or incomplete feat
 ## JSON Processing and XML in binary archives
 
 - Some JSON-P provider override paths remain in progress.
-- By default, `javax.json` references resolve to `jakarta.json` (unless `--no-javax-to-jakarta` is used); with this mapping enabled, `javax.json.provider` and `javax.json.JsonConfig.keyStrategy` act as fallbacks when the corresponding `jakarta.json` setting is absent.
+- By default, `javax.json` references resolve to `jakarta.json` (unless `--disable-javax-to-jakarta` is used); with this mapping enabled, `javax.json.provider` and `javax.json.JsonConfig.keyStrategy` act as fallbacks when the corresponding `jakarta.json` setting is absent.
 - `DocumentBuilderFactory`: stores the legacy JAXP `schemaLanguage` attribute, but full DTD validation and schema selection via this attribute remain open (only `setSchema` provides local XSD validation).
 - Schema-based attribute defaults and types (outside the validated DOM root path) and the remaining JAXP factories and configuration remain in progress.
 - Missing required attributes emit one validation callback per attribute per element in `DocumentBuilder`, `Validator`, and `ValidatorHandler` (including the Java 11 profile), intentionally avoiding OpenJDK 11's duplicate callback.
@@ -544,21 +983,31 @@ This document lists only known incompatibilities, unsupported or incomplete feat
 
 - Built-in `Sasl`: limited to `EXTERNAL`, `PLAIN`, and `CRAM-MD5` on clients and `CRAM-MD5` on servers; `jdk.sasl.disabledMechanisms` is read only on the first call to the built-in factories or factory enumeration and must be set beforehand.
 - JGSS input: only initial context token header framing is checked (`DEFECTIVE_TOKEN` / `BAD_MECH`); a recognized header does not establish a security context, and credential acquisition, authenticated exchange, and message protection remain unimplemented.
-- Kerberos keytabs: only a subset of Kerberos configuration (`[libdefaults]` settings `default_keytab_name` and `allow_weak_crypto`, explicit file paths, and `user.home/krb5.keytab`) is supported, resolved within WASI guest mounts.
+- Kerberos keytabs: only a subset of Kerberos configuration (`[libdefaults]` settings `default_keytab_name` and `allow_weak_crypto`, explicit file paths, and `user.home/krb5.keytab`) is supported. Explicit configuration and keytab paths always resolve within WASI guest mounts. When no explicit configuration or guest `java.home` configuration is present, a guest mount covering `/etc/krb5.conf` takes precedence. Unix hosts supply that one system file only when the path is unmapped. This does not expose host keytabs or configuration includes.
 - `KeyTab.getKeys`: retains no key cache and reads the current file on each call; if reading or parsing fails, it returns an empty result even after a prior successful read, intentionally differing from the Java 25 fallback recommendation (updates must be installed by atomically replacing the file).
 - OpenSSL build requirement: building the CLI requires development headers and libraries for OpenSSL 1.1.1 or later.
-- `javax.crypto.Cipher` and `SecretKeyFactory`: built-in cipher support is limited to AES (ECB and CBC with `NoPadding` or `PKCS5Padding`; CTR, CFB, CFB8, OFB, and GCM with `NoPadding`) and explicitly constructed `NullCipher`; third-party `Cipher` providers remain unsupported, and `SecretKeyFactory` support (DES, DESede, PBE, PBKDF2) does not imply cipher support.
-- `KeyAgreement`: selects a service on lookup; key-dependent deferred selection and built-in key agreement algorithms remain unsupported.
+- `javax.crypto.Cipher` and `SecretKeyFactory`: built-in cipher support is limited to AES (ECB and CBC with `NoPadding` or `PKCS5Padding`; CTR, CFB, CFB8, OFB, and GCM with `NoPadding`) and explicitly constructed `NullCipher`; application providers can supply additional `CipherSpi` implementations. Built-in `SecretKeyFactory` support (DES, DESede, PBE, PBKDF2) does not imply cipher support.
+- `EncryptedPrivateKeyInfo` handles numeric algorithm identifiers. Each base-128 subidentifier, including the combined first two arcs, must fit a signed 32-bit integer. The [OID comparison](../tests/fixtures/EncryptedOidProbe.java) covers multi-byte subidentifiers and malformed DER.
+- `KeyPairGenerator` and `KeyFactory` use the built-in OpenSSL algorithms by default. Select a guest service explicitly with a provider object or a registered provider name. Automatic failover between providers is incomplete.
+- `KeyStore.Builder` accepts an initialized store or a file on a WASI guest mount. File factories recognize JKS and PKCS#12. Builders load on first use and cache the store or the failure. PKCS#12 persistence of secret-key entries remains unavailable.
+- Application providers can implement `AlgorithmParametersSpi` and `AlgorithmParameterGeneratorSpi`. The built-in SUN DSA and SunJCE Diffie-Hellman services use OpenSSL for parameter generation and DER encoding. Other parameter generators require an application provider.
+- DH and DSA parameter generation and DSA key generation use OpenSSL randomness even when the caller supplies a `SecureRandom`. OpenSSL chooses the seed length independently of `DSAGenParameterSpec.getSeedLength()`. The DSA key generator checks caller-supplied domains with OpenSSL before use. Platform provider policies may restrict which sizes and domains are accepted.
+- X.509 certificate selection includes public key encodings, algorithm OIDs, extended key usage, private key validity and policies. Subject alternative names, name constraints and path-to-name checks remain incomplete.
+- Application PKIX checkers run from issuer to target after OpenSSL validation. An application checker cannot override a critical extension rejected by OpenSSL. The revocation checker API is incomplete.
+- `KeyAgreement` selects a provider at lookup time. SunJCE implements two-party DH. SunEC implements ECDH and, from Java 11, XDH, X25519 and X448. These services use platform OpenSSL with runtime key handles. They accept the parameters supplied by the keys. Explicit parameter overrides, intermediate DH phases and deferred selection by key are unsupported. The string overload of `generateSecret` supports `TlsPremasterSecret` and, on Java 25, `Generic`.
 - JSSE handshake listeners: run synchronously in the guest.
 - Native `KeyManagerFactory`: requires a key store and password; loading multiple key stores through `KeyStoreBuilderParameters` is not yet supported.
-- `SSLContext`: built-in client and server engines support only TLS 1.2 and 1.3; enabled and supported cipher suites reflect the platform OpenSSL provider, and default trust verification (`SSLContext.getDefault()`, `getInstance("Default")`, or a `null` trust manager array) verifies peers against the platform OpenSSL trust store.
+- <a id="tls-trust"></a>`SSLContext`: built-in client and server engines support only TLS 1.2 and 1.3; enabled and supported cipher suites reflect the platform OpenSSL provider, and default trust verification (`SSLContext.getDefault()`, `getInstance("Default")`, or a `null` trust manager array) uses the host's trust configuration. JavaWC ships no CA bundle.
+  - Windows uses the current user's certificate chain engine and SSL policy, including inherited machine roots. macOS uses Security.framework with the SSL policy for the peer's role. Both restrict network retrieval during chain building. OpenSSL checks the approved path and applies the configured endpoint checks. An OS rejection ends verification.
+  - Linux and other hosts use OpenSSL's default CA file and directory. A nonempty host `SSL_CERT_FILE` or `SSL_CERT_DIR` selects OpenSSL's configured paths on all platforms. Explicit application trust managers and trust anchors take precedence.
+  - `getAcceptedIssuers()` lists Windows ROOT certificates, macOS anchor certificates or loaded OpenSSL certificates. This list need not reflect every local policy decision. JavaWC does not automatically load a host JDK's `cacerts`.
 - `HttpClient` `SSLParameters`: omits the signature scheme and named group arrays.
 - `AlgorithmConstraints` callbacks in compiled archives: older Wasm artifacts must be recompiled to export and enable the constraint callbacks for `HttpClient` and TLS key/certificate checks.
 - `AlgorithmConstraints` for TLS: signature key type checks pass `null`; certificate signatures other than RSASSA-PSS pass `null` parameters; hybrid key shares are outside the `SSLEngine` ephemeral key share check; and TLS 1.2 DHE clients compare the peer's modulus and generator against allowed groups before publishing a new session, which can reject a peer that OpenJDK accepts when advertised parameters are filtered while all public keys are allowed.
 - `AlgorithmConstraints` on constrained `SSLSocket` (TLS 1.2 sockets and TLS client connections) and `HttpClient`: the key check runs after OpenSSL finishes negotiation and before publishing the session or sending application data, so the remote peer may observe a completed handshake followed by a closed connection.
 - `CertPathTrustManagerParameters` PKIX builder: candidate path search stops after 100,000 search steps, and callback counts and candidate ordering can differ from OpenJDK.
 - TLS 1.2 server certificate signature check: with OpenSSL 3.0.13, a javawc server rejects a handshake where an OpenJDK 25 client offers only RSA-PSS SHA-256 against a self-signed `SHA384withRSA` certificate, whereas an OpenJDK server/client accepts it.
-- `SNIHostName.createSNIMatcher`: handles whole-name patterns and internationalized names using the Rust regex engine; full Java `Pattern` syntax is in progress.
+- `SNIHostName.createSNIMatcher`: uses the shared Java pattern engine for case-insensitive whole-name matching, including internationalized names. Legacy modules without a target release use Java 25 character tables.
 - `getHandshakeSession()` during TLS 1.2 ALPN selection: OpenSSL runs the TLS 1.2 ALPN callback earlier in the handshake than OpenJDK, so the cipher suite remains unset until OpenSSL selects one if several suites are possible at that point.
 - `CertPathValidator` (`PKIX`): network revocation retrieval and indirect and delta CRLs are in progress.
 - `X509ExtendedKeyManager` / `X509KeyManager`: opaque provider keys are in progress.
@@ -591,15 +1040,18 @@ This document lists only known incompatibilities, unsupported or incomplete feat
 ## Files in WASI mounts
 
 - `java.io.File` and default `java.nio.file` operations use Unix-style guest paths (with relative paths defaulting to `/`) and are confined to preopened WASI directories; `File.getCanonicalPath()` and `getCanonicalFile()` resolve guest paths and throw `IOException` if a symlink escapes a preopened directory.
-- The guest `java.home` property grants no filesystem access; lookups using it (such as Kerberos configuration or fallback system preferences, which may create `.systemPrefs`) remain restricted to ordinary WASI preopen grants.
+- The guest `java.home` defaults to `/home/javawc/.config/javawc`. The default grants no filesystem access and leaves the existing Preferences storage location unchanged. Explicit lookups using it (such as Kerberos configuration or fallback system preferences, which may create `.systemPrefs`) remain restricted to ordinary WASI preopen grants.
 - `FileSystem.getFileStores()` exposes one store per distinct WASI preopen mount and is empty when no directories are preopened.
 - Default-provider permission and capacity queries, `Path.toRealPath`, `Files.getFileStore`, `Files.getOwner`/`setOwner`, `PosixFileAttributes`/`PosixFileAttributeView`, `DosFileAttributeView`, `UserDefinedFileAttributeView`, `Files.move`, and `Files.copy` are limited to Linux hosts within WASI preopens; `DosFileAttributeView` requires host filesystem support for `user.DOSATTRIB` extended attributes, and `Files.setOwner` requires write access to the preopen and host OS permission.
 - On Linux, the default provider returns `null` for `AclFileAttributeView` and the file store reports no ACL support; ACL views require a custom provider.
-- `WatchService` and `Path.register` are supported only on Linux (via inotify on descriptors within WASI preopens), leaving other host platforms unsupported; empty waits yield in 1 ms intervals, and on profile 25 only newly compiled Wasm reads `jdk.nio.file.WatchService.maxEventsPerPoll` on first key registration, while previously compiled Wasm retains the default limit of `512` events before reporting `OVERFLOW`.
-- `FileSystem.getPathMatcher()` regex matching uses Rust-compatible regular expressions.
+- `WatchService` and `Path.register` use inotify on Linux and periodic directory snapshots elsewhere. Both use WASI preopens. Polling can miss changes between scans and edits that preserve the modification timestamp. Windows uses a two-second interval. Other polling hosts default to ten seconds on profiles 8 and 11 and two seconds on later profiles. Profiles through 17 honor sensitivity hints on those hosts. Empty Java waits yield in 1 ms intervals. On profile 25 only newly compiled Wasm reads `jdk.nio.file.WatchService.maxEventsPerPoll` on first key registration, while previously compiled Wasm retains the default limit of `512` events before reporting `OVERFLOW`.
+- [FileSystem.getPathMatcher()](../src/runtime_cli/archive/filesystem/matcher.rs) uses the shared Java pattern engine for `regex:` and translates `glob:` separately before matching.
 - The read-only JRT provider (Java 11+) resolves paths only against the application's virtual resource table (`/modules/...`, even on Java 11) without searching the host JDK or loading another runtime image from `java.home`; virtual resources have no host image timestamps or compressed image entries (timestamps use the Unix epoch, `compressedSize` is `0`, and file keys use canonical virtual names).
 - `FileSystem.getUserPrincipalLookupService()`, `Files.getOwner`, and POSIX group resolution do not query the host account database; named principals (unlike numeric IDs and `OWNER@`, `GROUP@`, `EVERYONE@`) resolve only from the guest's `/etc/passwd` and `/etc/group` within WASI mounts, falling back to numeric IDs when unmapped, and previously compiled Wasm using the original owner and group imports lacks the `file-principal-set` distinction between unmapped IDs and permission errors.
-- ZipFS mounts are read-only and restricted to existing local ZIP and JAR files under WASI directory permissions (remote JARs, archive creation, and writes are unsupported); on the Java 8 profile, ZipFS omits OpenJDK 8u514's extra diagnostic stack trace on invalid `encoding` options, permits backward seeking on entry channels unlike OpenJDK 8, and double-quotes archive URIs so archive names containing spaces can cause `Paths.get` to throw `FileSystemNotFoundException`.
+- ZipFS uses the archive directory for scratch space. Both output streams and writable seekable channels move to disk above 10 MiB per entry. Set `useTempFile=true` to use disk from the start. Unlike OpenJDK's memory-backed seekable channels, large seekable writes also require temporary storage. JavaWC unlinks the scratch file before writing entry data. Sealing a large entry can require space for both uncompressed and compressed contents. A denied scratch operation fails the write.
+- ZipFS honors `accessMode=readOnly` and `accessMode=readWrite` on the Java 25 profile. A read-only mount cannot request creation. Older profiles ignore this option. The Java 8 profile accepts `READ` with `WRITE` or `APPEND` as later versions do.
+- With `enablePosixFileAttributes`, ZipFS stores owner and group changes in memory until the mount closes. Updating both keeps the directory listing intact, including [a directory with one child](ISSUES_OpenJDK.md#zip-principal-listing). Neither operation changes the host file's owner or group.
+- ZipFS accepts local ZIP and JAR files under WASI directory permissions. Remote JARs remain unsupported. New archives require exclusive creation. Updating an existing archive on close requires room for a temporary file and permission to replace the original in its directory. Multi-release views remain read-only. On the Java 8 profile, JavaWC omits the diagnostic stack trace for invalid `encoding` options, permits seeking on entry channels and uses the newer URI round trip for archive paths containing spaces.
 - `Files.probeContentType` accesses the guest's `user.home/.mime.types` only through WASI preopens; on Linux Java 8 targets, optional `libgio-2.0.so.0` probing applies only to existing regular files under WASI preopens, passes only the basename and up to 16 KiB of data, and depends on the installed MIME database (falling back to extension tables if unavailable).
 - `Class.getProtectionDomain()` / `CodeSource`: application classes use logical `javawc:` locations; timestamp authority processing, code source URL stream handlers, and Java permission policies remain in progress.
 - `java.security.Provider`: discovery of built-in providers and registration through legacy property strings remain in progress.
@@ -649,19 +1101,28 @@ This document lists only known incompatibilities, unsupported or incomplete feat
 - `Formatter`: date and time conversions remain in progress.
 - `java.locale.providers`: provider priorities after `CLDR`, parent-locale lookup, and combined available-locale lists remain in progress.
 - `Collator`: custom rule strings and element iterators remain in progress.
-- `java.util.logging`: file handlers append and rotate within WASI preopened directories; custom log managers and some configuration properties remain unsupported.
+- `java.util.logging` file handlers append and rotate within WASI preopened directories.
+  `LogManager` reads an explicit `java.util.logging.config.file` first. Otherwise it
+  looks under the guest's `java.home` for `lib/logging.properties` on Java 8 or
+  `conf/logging.properties` on later versions. An absent override selects the
+  built-in settings. An empty file replaces them. Invalid logger levels are ignored
+  without OpenJDK’s diagnostic on standard error. Custom log managers and some
+  configuration properties remain unsupported.
 - Command-line argument parsing (Java 21 and 25 tool launcher): argument files expand through WASI preopened directories.
 - `ResourceBundle` reloading: the embedded archive retains the contents selected at compile time.
 - `ResourceBundleControlProvider` (Java 8): loading Java 8 installed extensions remains unsupported.
 - `ResourceBundle` cache: concurrent or recursive candidate construction runs under the cooperative scheduler; concurrent publication across multiple CPUs remains unverified.
-- `ResourceBundle`: direct lookup of JDK-internal bundles remains incomplete.
+- `ResourceBundle` does not ship JDK-internal bundles, including those accessible
+  from the class path in OpenJDK 8. For Java 11 and later, the [internal bundle
+  comparison](../tests/compare-internal-bundles.sh) covers failed lookups of eight
+  families, including the release-specific cause and negative cache behavior.
 - `Properties`: the separate object-stream format is in progress.
 - `Map.of`, `Map.ofEntries`, and `Map.copyOf`: Java object serialization is in progress.
 - Array identity hashes: can collide for arrays of the same length.
 
 ## jdk.unsupported
 
-- `com.sun.nio.file`: Linux watch registration rejects recursive `FILE_TREE` registration.
+- `com.sun.nio.file`: Only Windows accepts recursive `FILE_TREE` registration in newly compiled archives. Directory scans skip traversal through child symlinks.
 - `sun.misc.Signal`: uses Linux guest signal numbers and cooperative scheduling (one guest daemon per handled `raise`), and does not send or intercept host OS signals, coalesce pending signals, or model all of HotSpot's reserved signals.
 - `Unsafe` layout and memory model: layout constants describe a 64-bit guest with compressed references; non-aligned numeric views use little-endian byte offsets into primitive array storage; instance and static field offsets are opaque tokens scoped to the singleton; fences rely on cooperative guest scheduling (cross-thread memory ordering is not established).
 - `Unsafe.shouldBeInitialized` (Java 8, 11, 17, 21): only tracks guest initialization state for linked application classes and returns `false` for primitives, arrays, and runtime types without guest initialization state.

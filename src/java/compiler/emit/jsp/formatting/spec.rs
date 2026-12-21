@@ -239,22 +239,6 @@ impl FormatSpec {
                 } else {
                     value.emit_raw(pool, code, helpers)?;
                 }
-                if !body.is_empty() {
-                    // The tag evaluates its body even when value takes precedence.
-                    code.local(0x3a, result_slot, 1, 0)?;
-                    let mut saved = state.clone();
-                    saved.push(Type::Object(pool.class(input)?));
-                    super::super::render(
-                        pool,
-                        code,
-                        helpers,
-                        body,
-                        &saved,
-                        max_locals,
-                        Sink::Discard,
-                    )?;
-                    code.local(0x19, result_slot, 0, 1)?;
-                }
             } else {
                 capture::trimmed(body, pool, code, helpers, &state, max_locals)?;
             }

@@ -49,6 +49,32 @@ pub(super) fn link<T: 'static>(
 ) -> Result<()> {
     linker.func_wrap(
         MODULE,
+        Import::ElDeclaredStatic.name(),
+        move |mut caller: Caller<'_, T>, owner: Object, name: GuestArray, release: i32|
+              -> Result<i32> {
+            let Ok(name) = String::from_utf16(&super::units(&mut caller, &name)?) else {
+                return Ok(0);
+            };
+            if let Some(id) = linkage::linkage_id(&mut caller, state, owner)? {
+                let classes = &state(caller.data_mut()).defined_classes;
+                if let Some(definition) = classes.classes.get(&id) {
+                    let ty = &definition.class;
+                    let mask = dynamic_class::PUBLIC_ACCESS | dynamic_class::STATIC_ACCESS;
+                    let field = ty.fields().any(|(n, _, flags)| n == name && flags & mask == mask);
+                    let method = ty.access() & dynamic_class::INTERFACE_ACCESS == 0
+                        && ty.methods().any(|m| m.name == name && m.access & mask == mask);
+                    return Ok(i32::from(field || method));
+                }
+                return Ok(0);
+            }
+            let owner = mirror_name(&mut caller, owner)?;
+            Ok(i32::from(javawc::wasm::declares_importable_static(
+                &owner, &name, release as u16,
+            )))
+        },
+    )?;
+    linker.func_wrap(
+        MODULE,
         Import::InvokeLinkedBuiltinMethod.name(),
         move |mut caller: Caller<'_, T>,
               method: Object,

@@ -80,8 +80,12 @@ impl Method {
         PUBLIC
             | match self {
                 Self::Abstract => ABSTRACT,
-                Self::Constructor | Self::Task(_) | Self::QueueDone => return PROTECTED,
-                Self::Close | Self::Submit(_) | Self::InvokeAll(_) | Self::InvokeAny(_) => 0,
+                Self::Task(_) | Self::QueueDone => return PROTECTED,
+                Self::Constructor
+                | Self::Close
+                | Self::Submit(_)
+                | Self::InvokeAll(_)
+                | Self::InvokeAny(_) => 0,
             }
     }
 

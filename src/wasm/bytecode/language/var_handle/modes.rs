@@ -128,7 +128,7 @@ pub(super) fn name<R: Read + Seek>(op: Method, linker: &mut Linker<R>, code: &mu
 }
 
 // All 31 modes fit in one i32. Test the ordinal bit against the handle's mask.
-fn mask(groups: &[Group]) -> i32 {
+pub(super) fn mask(groups: &[Group]) -> i32 {
     ACCESS
         .iter()
         .enumerate()
@@ -157,6 +157,16 @@ pub(super) fn supported<R: Read + Seek>(
     let member = linker.classes.load_builtin(fields::FIELD_HANDLE);
 
     if linker.classes.target_release() >= 22 {
+        // Adapters preserve the access modes of the underlying storage.
+        let adapted = linker.classes.load_builtin(adapt::ADAPTED);
+        code.extend([
+            W::Loop(BlockType::Empty),
+            W::LocalGet(0),
+            W::RefTestNonNull(HeapType::Concrete(adapted)),
+            W::If(BlockType::Empty),
+        ]);
+        field(adapted, adapt::TARGET, 0, code);
+        code.extend([W::LocalSet(0), W::Br(1), W::End, W::End]);
         let segment = linker.classes.load_builtin(SEGMENT_HANDLE);
         code.extend([
             W::LocalGet(0),

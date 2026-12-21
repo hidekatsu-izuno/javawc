@@ -5,11 +5,8 @@ mod reset;
 pub(in crate::wasm::bytecode) use registry_access::{lookup_registered, registered_names};
 pub(super) use reset::registered as reset_registered;
 
+use super::record::{self, RECORD};
 use super::*;
-use super::{
-    handler,
-    record::{self, RECORD},
-};
 use crate::java::classfile::{FINAL, MethodRef, PROTECTED, STATIC};
 use crate::wasm::bytecode::{
     Value, concat,
@@ -266,16 +263,11 @@ pub(in crate::wasm::bytecode) fn global_constant<R: Read + Seek>(
     code: &mut Vec<W<'static>>,
 ) -> Result<()> {
     let registry = linker.logging_registry();
-    let array = linker.classes.load(HANDLERS_ARRAY)?;
     code.push(W::Call(concat::word("", linker)));
     level_constant("INFO", linker, code);
-    code.push(W::RefNull(NULL_REF));
-    handler::default_console(linker, code);
     code.extend([
-        W::ArrayNewFixed {
-            array_type_index: array,
-            array_size: 1,
-        },
+        W::RefNull(NULL_REF),
+        W::RefNull(NULL_REF),
         W::RefNull(NULL_REF),
         W::I32Const(1),
         W::RefNull(NULL_REF),
@@ -297,8 +289,66 @@ pub(in crate::wasm::bytecode) fn global_constant<R: Read + Seek>(
         W::StructNew(class),
         W::LocalTee(0),
         W::GlobalSet(registry.head),
-        W::LocalGet(0),
     ]);
+    initial_level(class, W::GlobalGet(registry.root), linker, code)?;
+    initial_level(class, W::LocalGet(0), linker, code)?;
+    code.push(W::LocalGet(0));
+    Ok(())
+}
+
+// Read configuration only on registration. Looking up an existing logger
+// must preserve any subsequent programmatic setLevel call.
+fn initial_level<R: Read + Seek>(
+    class: u32,
+    target: W<'static>,
+    l: &mut Linker<R>,
+    c: &mut Vec<W<'static>>,
+) -> Result<()> {
+    use crate::wasm::bytecode::instant::static_call;
+    let manager = Builtin::Logging(Class::LogManager);
+    c.push(W::Block(BlockType::Empty));
+    exceptions::open_catch(c);
+    c.extend([
+        target.clone(),
+        W::RefCastNonNull(HeapType::Concrete(class)),
+        W::Call(static_call(
+            class,
+            manager,
+            "getLogManager",
+            "()Ljava/util/logging/LogManager;",
+            l,
+        )?),
+        target,
+        W::RefCastNonNull(HeapType::Concrete(class)),
+        W::StructGet {
+            struct_type_index: class,
+            field_index: NAME,
+        },
+        W::Call(concat::word(".level", l)),
+        W::Call(l.concatenate_strings(2)),
+        W::Call(virtual_call(
+            manager,
+            "getProperty",
+            "(Ljava/lang/String;)Ljava/lang/String;",
+            l,
+        )?),
+        W::BrOnNull(2),
+        W::Call(virtual_call(Builtin::String, "trim", STRING, l)?),
+        W::Call(static_call(
+            class,
+            Builtin::LoggingLevel,
+            "parse",
+            "(Ljava/lang/String;)Ljava/util/logging/Level;",
+            l,
+        )?),
+        W::StructSet {
+            struct_type_index: class,
+            field_index: LEVEL_FIELD,
+        },
+        W::Br(2),
+    ]);
+    exceptions::close_catch(c);
+    c.extend([W::Drop, W::End]);
     Ok(())
 }
 
@@ -410,13 +460,12 @@ fn named<R: Read + Seek>(
     if bundle {
         apply_bundle(class, found, 1, found + 1, linker, code);
     }
+    initial_level(class, W::LocalGet(found), linker, code)?;
     put(class, found, NEXT, [W::GlobalGet(registry.head)], code);
-    code.extend([
-        W::LocalGet(found),
-        W::GlobalSet(registry.head),
-        W::LocalGet(found),
-    ]);
-    Ok(vec![PAYLOAD; if bundle { 2 } else { 1 }])
+    code.extend([W::LocalGet(found), W::GlobalSet(registry.head)]);
+    configuration::handlers(class, found, true, found + 1, found + 2, linker, code)?;
+    code.push(W::LocalGet(found));
+    Ok(vec![PAYLOAD; 3])
 }
 
 fn anonymous<R: Read + Seek>(
@@ -899,6 +948,25 @@ fn handlers<R: Read + Seek>(
     code: &mut Vec<W<'static>>,
 ) -> Result<Vec<ValType>> {
     let array = linker.classes.load(HANDLERS_ARRAY)?;
+    // A null root array means its handlers haven't been initialized yet.
+    // Publish an empty array before invoking constructors, which can log.
+    code.extend([
+        W::LocalGet(0),
+        W::GlobalGet(linker.logging_registry().root),
+        W::RefEq,
+        W::If(BlockType::Empty),
+    ]);
+    field(class, HANDLERS, 0, code);
+    code.extend([W::RefIsNull, W::If(BlockType::Empty)]);
+    put(
+        class,
+        0,
+        HANDLERS,
+        [W::I32Const(0), W::ArrayNewDefault(array)],
+        code,
+    );
+    configuration::handlers(class, 0, false, 1, 3, linker, code)?;
+    code.extend([W::End, W::End]);
     field(class, HANDLERS, 0, code);
     code.extend([
         W::LocalTee(1),
@@ -937,6 +1005,19 @@ fn update_handlers<R: Read + Seek>(
     if add {
         nonnull(1, linker, code);
     }
+    field(class, HANDLERS, 0, code);
+    code.extend([
+        W::RefIsNull,
+        W::LocalGet(0),
+        W::GlobalGet(linker.logging_registry().root),
+        W::RefEq,
+        W::I32And,
+        W::If(BlockType::Empty),
+        W::LocalGet(0),
+        W::Call(virtual_call(LOGGER, "getHandlers", GET_HANDLERS, linker)?),
+        W::Drop,
+        W::End,
+    ]);
     field(class, HANDLERS, 0, code);
     code.extend([W::LocalTee(previous), W::RefIsNull, W::If(BlockType::Empty)]);
     if add {
@@ -1136,6 +1217,10 @@ pub(super) fn add_registered<R: Read + Seek>(
         W::Return,
         W::End,
     ]);
+    field(logger, LEVEL_FIELD, 1, c);
+    c.extend([W::RefIsNull, W::If(BlockType::Empty)]);
+    initial_level(logger, W::LocalGet(1), l, c)?;
+    c.push(W::End);
     put(logger, 1, NEXT, [W::GlobalGet(registry.head)], c);
     put(logger, 1, REGISTERED, [W::I32Const(1)], c);
     c.extend([W::LocalGet(1), W::GlobalSet(registry.head), W::I32Const(1)]);

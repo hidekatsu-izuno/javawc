@@ -13,7 +13,7 @@ mkdir "$work/data"
 "$java" -jar "$work/app.jar" >"$work/reference"
 "$cli" compile --java-version "$version" "$work/app.jar" -o "$work/app.wasm"
 run_filter() {
-    "$cli" run --dir "$work/data::/data" "$work/app.wasm" -- "$@"
+    "$cli" run --allow-dir "$work/data::/data" "$work/app.wasm" -- "$@"
 }
 run_filter >"$work/actual"
 diff -u "$work/reference" "$work/actual"

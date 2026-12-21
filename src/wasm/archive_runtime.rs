@@ -53,6 +53,11 @@ pub mod image_storage {
     pub const GRAY_INDEXED: i32 = 18;
     // TYPE_CUSTOM, packed K:C:M:Y. The high byte is black, not alpha.
     pub const CMYK8: i32 = 19;
+    // ComponentColorModel destinations, with optional trailing alpha.
+    pub const RGB8: i32 = 21;
+    pub const LINEAR8: i32 = 23;
+    pub const XYZ8: i32 = 25;
+    pub const XYZ_ALPHA8: i32 = 26;
     // Only for reads into an existing destination. Eight trailing row
     // masks select the pixels to update in the repeating Adam7 grid.
     pub const SPARSE_RGB:i32=256;
@@ -269,6 +274,33 @@ pub mod zip_codec {
 }
 
 pub mod zip_file {
+    pub const FS_READ_ONLY: i32 = -1;
+    pub const FS_MISSING: i32 = -2;
+    pub const FS_EXISTS: i32 = -3;
+    pub const FS_NOT_EMPTY: i32 = -4;
+    pub const FS_IO: i32 = -5;
+    pub const FS_MKDIR: i32 = 1;
+    pub const FS_DELETE: i32 = 2;
+    pub const FS_MKDIRS: i32 = 3;
+    pub const FS_BAD_OPTIONS: i32 = -6;
+    pub const FS_CREATE: i32 = 1;
+    pub const FS_NEW: i32 = 2;
+    pub const FS_APPEND: i32 = 4;
+    pub const FS_STORED: i32 = 8;
+    pub const FS_TRUNCATE: i32 = 16;
+    pub const FS_MODE_SHIFT: i32 = 8;
+    pub const MOUNT_ZIP64: i32 = 1;
+    pub const MOUNT_READ_ONLY: i32 = 2;
+    pub const MOUNT_READ_WRITE: i32 = 4;
+    pub const MOUNT_TEMP_FILE: i32 = 8;
+    pub const FS_WRITE: i32 = 64;
+    pub const FS_POSITION: i32 = 0;
+    pub const FS_SIZE: i32 = 1;
+    pub const FS_SEEK: i32 = 2;
+    pub const FS_COPY_REPLACE: i32 = 1;
+    pub const FS_COPY_ATTRIBUTES: i32 = 2;
+    pub const FS_MOVE: i32 = 4;
+
     pub const RELEASE_STRING: i32 = 1;
     pub const RELEASE_INTEGER: i32 = 2;
     pub const RELEASE_INVALID: i32 = 3;
@@ -1058,6 +1090,7 @@ pub mod crypto {
     }
 
     pub mod signature {
+        pub const DSA: i32 = 3;
         pub const DH: i32 = 10;
         pub const OK: i32 = 0;
         pub const ALGORITHM: i32 = 1;
@@ -1102,6 +1135,9 @@ pub mod crypto {
         pub const SPEC_IV: i32 = 2;
         pub const SPEC_GCM: i32 = 3;
         pub const PARAM_AES: i32 = 0;
+        pub const PARAM_DSA: i32 = -4;
+        pub const PARAM_DH: i32 = -3;
+        pub const PARAM_SIGNATURE_PSS: i32 = -2;
         pub const PARAM_CERT_PSS: i32 = -1;
         pub const PARAM_GCM: i32 = 1;
     }
@@ -1168,6 +1204,7 @@ pub mod crypto {
     pub const JKS_KEY_PASSWORD: i32 = 6;
     pub const JKS_NULL_PASSWORD: i32 = 7;
     pub const JKS_FORMAT: i32 = 8;
+    pub const PKCS12_STORE_PASSWORD: i32 = 9;
     pub const KEYSTORE_JKS: i32 = 1;
     pub const KEYSTORE_COMPATIBLE: i32 = 2;
     pub const KEYSTORE_CASE_EXACT: i32 = 4;
@@ -1497,7 +1534,8 @@ pub mod decimal_format {
         "SUFFIX",
     ];
 
-    // Zero selects the caller's pattern. The remaining styles select locale data.
+    // Zero selects a standard pattern, positive styles select locale data.
+    pub const LOCALIZED_PATTERN: i32 = -1;
     pub const NUMBER: i32 = 1;
     pub const INTEGER: i32 = 2;
     pub const CURRENCY: i32 = 3;
@@ -1654,6 +1692,11 @@ pub mod process {
     pub const EOF: i32 = -1;
     pub const PENDING: i32 = -2;
     pub const IO: i32 = -3;
+}
+
+pub mod el_configuration {
+    pub const MALFORMED: i32 = 1;
+    pub const IO: i32 = 2;
 }
 
 pub mod system_properties {
@@ -1935,6 +1978,7 @@ mod import_table {
         PublishSharedObject => "publish-shared-object" : [EQ] -> [],
         PublishStandardStream => "publish-standard-stream" : [EQ] -> [],
         RegisterClassHierarchy => "register-class-hierarchy" : [STRUCT_REF, ARRAY_REF, I32] -> [],
+        InternLambdaProxyClass => "intern-lambda-proxy-class" : [STRUCT_REF, EQ, I32] -> [STRUCT_REF],
         InternProxyClass => "intern-proxy-class" : [STRUCT_REF, EQ, I32] -> [STRUCT_REF],
         RegisterProxyExecutables => "register-proxy-executables" : [STRUCT_REF, Ref(RefType::FUNCREF), Ref(RefType::FUNCREF)] -> [],
         RegisterProxyFields => "register-proxy-fields" : [STRUCT_REF, Ref(RefType::FUNCREF)] -> [],
@@ -1944,6 +1988,7 @@ mod import_table {
         ReadLocalProxyIndex => "read-local-proxy-index" : [I32] -> [I32],
         ReadProxyInterfaces => "read-proxy-interfaces" : [STRUCT_REF, ARRAY_REF] -> [ARRAY_REF],
         RegisterSyntheticMethod => "register-synthetic-method" : [STRUCT_REF, EQ, Ref(RefType::FUNCREF)] -> [],
+        RegisterHandleProxy => "register-handle-proxy" : [STRUCT_REF, STRUCT_REF, Ref(RefType::FUNCREF), Ref(RefType::FUNCREF)] -> [],
         RegisterReflectionObject => "register-reflection-object" : [STRUCT_REF, STRUCT_REF] -> [STRUCT_REF],
         RegisterProxyMethod => "register-proxy-method" : [STRUCT_REF, Ref(RefType::FUNCREF)] -> [],
         InvokeProxyDefault => "invoke-proxy-default" : [STRUCT_REF, STRUCT_REF, STRUCT_REF, STRUCT_REF, ARRAY_REF, NULLABLE_ARRAY, I32, Ref(RefType::FUNCREF)] -> [EQ, I32],
@@ -1989,9 +2034,17 @@ mod import_table {
         LegacyZoneDisplayName => "legacy-zone-display-name" : [STRUCT_REF, ARRAY_REF, I32, I32] -> [ARRAY_REF],
         LegacyZoneOffsetName => "legacy-zone-offset-name" : [ARRAY_REF, I32] -> [ARRAY_REF],
         CalendarCompare => "calendar-compare" : [EXTERN_REF, EXTERN_REF, I32] -> [I32, I32],
+        ParseDeclaration => "parse-declaration" : [ARRAY_REF, I32] -> [EXTERN],
+        DeclarationPart => "declaration-part" : [EXTERN_REF, I32, I32, ARRAY_REF] -> [I32, NULLABLE_ARRAY],
         SymbolicDescriptor => "symbolic-descriptor" : [ARRAY_REF, I32, I32, I32] -> [I32, NULLABLE_ARRAY],
         ComposeDescriptor => "compose-descriptor" : [ARRAY_REF, NULLABLE_ARRAY, NULLABLE_ARRAY, I32, I32, I32] -> [I32, NULLABLE_ARRAY],
         ClassFileParse => "class-file-parse" : [ARRAY_REF, ARRAY_REF] -> [EXTERN, NULLABLE_ARRAY],
+        ClassFileParseOptions => "class-file-parse-options" : [ARRAY_REF, ARRAY_REF, I32] -> [EXTERN, NULLABLE_ARRAY],
+        ClassFileFindEntry => "class-file-find-entry" : [EXTERN_REF, I32, ARRAY_REF] -> [I32],
+        ClassFileLoadLocal => "class-file-load-local" : [NULLABLE_ARRAY, ARRAY_REF, I32, I32] -> [I32],
+        ClassFileStoreLocal => "class-file-store-local" : [NULLABLE_ARRAY, I32, I32, ARRAY_REF] -> [ARRAY_REF],
+        ClassFileJoinLocals => "class-file-join-locals" : [NULLABLE_ARRAY, NULLABLE_ARRAY] -> [NULLABLE_ARRAY],
+        ClassFileFrameLocals => "class-file-frame-locals" : [NULLABLE_ARRAY, NULLABLE_ARRAY, I32, ARRAY_REF] -> [I32, ARRAY_REF],
         ClassFileNumber => "class-file-number" : [EXTERN_REF, I32, I32, I32] -> [I32],
         ClassFileText => "class-file-text" : [EXTERN_REF, I32, I32, I32, ARRAY_REF] -> [NULLABLE_ARRAY],
         CalendarNames => "calendar-names" : [EXTERN_REF, I32, I32, STRUCT_REF, I32, I32] -> [EXTERN, I32],
@@ -2231,6 +2284,9 @@ mod import_table {
         StreamTokenizerInfo => "stream-tokenizer-info" : [EXTERN_REF, I32] -> [I32, I32],
         TextDecoderLine => "text-decoder-line" : [EXTERN_REF, ARRAY_REF] -> [I32, NULLABLE_ARRAY],
         TextDecoderDiscardLine => "text-decoder-discard-line" : [EXTERN_REF] -> [],
+        ElDeclaredStatic => "el-declared-static" : [STRUCT_REF, ARRAY_REF, I32] -> [I32],
+        ElConfiguration => "el-configuration" : [NULLABLE_ARRAY, I32] -> [I32, NULLABLE_ARRAY],
+        LoggingConfiguration => "logging-configuration" : [NULLABLE_ARRAY, NULLABLE_ARRAY, I32, ARRAY_REF] -> [NULLABLE_ARRAY],
         FilePathText => "file-path-text" : [ARRAY_REF, NULLABLE_ARRAY, I32] -> [NULLABLE_ARRAY],
         CompareFilePaths => "compare-file-paths" : [ARRAY_REF, ARRAY_REF] -> [I32],
         CredentialPermissionOpen => "credential-permission-open" : [ARRAY_REF] -> [EXTERN, I32],
@@ -2359,6 +2415,7 @@ mod import_table {
         RmiDgcActive => "rmi-dgc-active" : [EXTERN] -> [I32],
         RmiRefParts => "rmi-ref-parts" : [ARRAY_REF, ARRAY_REF] -> [ARRAY_REF, I32],
         RmiRefToken => "rmi-ref-token" : [ARRAY_REF, I32, ARRAY_REF] -> [NULLABLE_ARRAY],
+        RestUriTransform => "rest-uri-transform" : [EXTERN, I32, ARRAY_REF, I32, ARRAY_REF] -> [EXTERN, NULLABLE_ARRAY, I32],
         UriCheck => "uri-check" : [ARRAY_REF] -> [I32, NULLABLE_ARRAY],
         UriCheckVersioned => "uri-check-versioned" : [ARRAY_REF, I32] -> [I32, NULLABLE_ARRAY],
         UriCheckServer => "uri-check-server" : [ARRAY_REF] -> [I32, NULLABLE_ARRAY],
@@ -2376,8 +2433,11 @@ mod import_table {
         UriDerivedValue => "uri-derived-value" : [ARRAY_REF, NULLABLE_ARRAY, NULLABLE_ARRAY, NULLABLE_ARRAY] -> [I32],
         UriHttpAddress => "uri-http-address" : [ARRAY_REF, NULLABLE_ARRAY] -> [ARRAY_REF],
         FileUriPath => "file-uri-path" : [ARRAY_REF, I32] -> [I32, ARRAY_REF],
+        SecurityProperty => "security-property" : [ARRAY_REF, I32, I32] -> [I32, NULLABLE_ARRAY],
         SystemProperty => "system-property" : [ARRAY_REF, I32] -> [NULLABLE_ARRAY],
         StartupProperty => "startup-property" : [ARRAY_REF] -> [NULLABLE_ARRAY],
+        JaxpAccessDefaults => "jaxp-access-defaults" : [I32, NULLABLE_ARRAY, ARRAY_REF] -> [I32, NULLABLE_ARRAY, NULLABLE_ARRAY],
+        JaxpSchemaDefaults => "jaxp-schema-defaults" : [I32, NULLABLE_ARRAY, ARRAY_REF] -> [I32, NULLABLE_ARRAY, NULLABLE_ARRAY],
         NativeLibrary => "native-library" : [ARRAY_REF, I32, I32] -> [I32, ARRAY_REF],
         SystemLineSeparator => "system-line-separator" : [ARRAY_REF] -> [ARRAY_REF],
         SetSystemProperty => "set-system-property" : [ARRAY_REF, NULLABLE_ARRAY, I32] -> [NULLABLE_ARRAY],
@@ -2413,6 +2473,7 @@ mod import_table {
         CurrencyText => "currency-text" : [ARRAY_REF, STRUCT_REF, I32, I32] -> [ARRAY_REF],
         CurrencyCodes => "currency-codes" : [ARRAY_REF, I32] -> [ARRAY_REF],
         LocaleHash => "locale-hash" : [STRUCT_REF, I32] -> [I32],
+        BundleAccessError => "bundle-access-error" : [ARRAY_REF, I32] -> [NULLABLE_ARRAY],
         BundleName => "bundle-name" : [ARRAY_REF, STRUCT_REF] -> [ARRAY_REF],
         AlternateBundleName => "alternate-bundle-name" : [ARRAY_REF, ARRAY_REF, STRUCT_REF] -> [NULLABLE_ARRAY],
         BundleCandidates8 => "bundle-candidates-8" : [ARRAY_REF, STRUCT_REF, STRUCT_REF, ARRAY_REF] -> [ARRAY_REF],
@@ -2457,6 +2518,10 @@ mod import_table {
         AddHttpHeader => "add-http-header" : [ARRAY_REF, ARRAY_REF, ARRAY_REF, I32] -> [NULLABLE_ARRAY],
         InitializeHttpHeaders => "initialize-http-headers" : [] -> [],
         WriteHttpRequestHeader => "write-http-request-header" : [ARRAY_REF, ARRAY_REF, ARRAY_REF, I32] -> [NULLABLE_ARRAY, NULLABLE_ARRAY],
+        RestCacheParse => "rest-cache-parse" : [STRUCT_REF, STRUCT_REF, ARRAY_REF] -> [NULLABLE_ARRAY, NULLABLE_ARRAY, NULLABLE_ARRAY, NULLABLE_ARRAY],
+        RestCacheText => "rest-cache-text" : [STRUCT_REF, STRUCT_REF, ARRAY_REF, ARRAY_REF, ARRAY_REF, ARRAY_REF] -> [NULLABLE_STRUCT],
+        RestCookieParse => "rest-cookie-parse" : [I32, STRUCT_REF, STRUCT_REF, STRUCT_REF, STRUCT_REF, STRUCT_REF, STRUCT_REF] -> [NULLABLE_STRUCT],
+        RestCookieText => "rest-cookie-text" : [I32, STRUCT_REF, STRUCT_REF] -> [NULLABLE_STRUCT],
         HttpCookieOperation => "http-cookie-operation" : [I32, NULLABLE_STRUCT, NULLABLE_STRUCT, NULLABLE_ARRAY] -> [I32, NULLABLE_ARRAY, NULLABLE_STRUCT],
         NewHttpCookieStore => "new-http-cookie-store" : [] -> [EXTERN_REF],
         HttpCookieStoreOperation => "http-cookie-store-operation" : [I32, EXTERN, NULLABLE_STRUCT, NULLABLE_STRUCT, NULLABLE_ARRAY, NULLABLE_STRUCT] -> [I32, NULLABLE_ARRAY],
@@ -2721,6 +2786,14 @@ mod import_table {
         CrlRead => "crl-read" : [EXTERN_REF] -> [EXTERN],
         CrlEncode => "crl-encode" : [EXTERN_REF, ARRAY_REF] -> [ARRAY_REF],
         CrlRevoked => "crl-revoked" : [EXTERN_REF, EXTERN_REF] -> [I32],
+        CrlDate => "crl-date" : [EXTERN_REF, I32] -> [I64],
+        CrlInteger => "crl-integer" : [EXTERN_REF, I32] -> [I32],
+        CrlBinary => "crl-binary" : [EXTERN_REF, I32, ARRAY_REF] -> [NULLABLE_ARRAY],
+        CrlAlgorithm => "crl-algorithm" : [EXTERN_REF, I32, ARRAY_REF] -> [ARRAY_REF],
+        CrlEntryAt => "crl-entry-at" : [EXTERN_REF, I32] -> [EXTERN_REF],
+        CrlSerial => "crl-serial" : [EXTERN_REF] -> [EXTERN_REF],
+        CrlNumber => "crl-number" : [ARRAY_REF] -> [EXTERN],
+        CrlExtension => "crl-extension" : [EXTERN_REF, I32, ARRAY_REF, ARRAY_REF] -> [NULLABLE_ARRAY],
         CrlIssuer => "crl-issuer" : [EXTERN_REF] -> [EXTERN_REF],
         X500Aliases => "x500-aliases" : [EXTERN, ARRAY_REF, ARRAY_REF] -> [EXTERN_REF],
         X500ParseMapped => "x500-parse-mapped" : [ARRAY_REF, EXTERN] -> [EXTERN],
@@ -2752,9 +2825,11 @@ mod import_table {
         SignatureOpen => "signature-open" : [ARRAY_REF, NULLABLE_ARRAY, I32] -> [I32, EXTERN],
         SignatureInit => "signature-init" : [EXTERN_REF, I32, EXTERN, NULLABLE_ARRAY] -> [I32],
         SignatureParams => "signature-params" : [EXTERN_REF, ARRAY_REF, ARRAY_REF, ARRAY_REF, I32, I32] -> [I32],
+        SignatureProvider => "signature-provider" : [EXTERN_REF] -> [I32],
         SignatureState => "signature-state" : [EXTERN_REF] -> [I32],
         SignatureUpdate => "signature-update" : [EXTERN_REF, NULLABLE_ARRAY, I32, I32] -> [I32],
         SignatureFinish => "signature-finish" : [EXTERN_REF, I32, NULLABLE_ARRAY, I32, I32, ARRAY_REF] -> [I32, I32, NULLABLE_ARRAY],
+        FontLineMetrics => "font-line-metrics" : [EXTERN_REF, F32] -> [EXTERN_REF],
         TextLayout => "text-layout" : [EXTERN_REF, ARRAY_REF, F32, I32] -> [EXTERN_REF],
         TextMeasure => "text-measure" : [EXTERN_REF, I32] -> [F32],
         TextLevel => "text-level" : [EXTERN_REF, I32] -> [I32],
@@ -2767,6 +2842,13 @@ mod import_table {
         GraphicsPreciseBounds => "graphics-precise-bounds" : [EXTERN_REF] -> [F64, F64, F64, F64],
         GraphicsPathIterator => "graphics-path-iterator" : [EXTERN_REF, F64, F64, F64, F64, F64, F64, F64] -> [EXTERN_REF, I32, I32],
         GraphicsReadSegment => "graphics-read-segment" : [EXTERN_REF, I32] -> [I32, I32, F64, F64, F64, F64, F64, F64],
+        AreaOperation => "area-operation" : [EXTERN_REF, EXTERN, I32] -> [I32],
+        PathStroke => "path-stroke" : [EXTERN_REF, F32, I32, I32, F32, NULLABLE_ARRAY, F32] -> [I32],
+        GradientRaster => "gradient-raster" : [ARRAY_REF, ARRAY_REF, ARRAY_REF, I32, I32, I32, I32, I32, ARRAY_REF] -> [],
+        PathEdit => "path-edit" : [EXTERN_REF, I32, I32, F64, F64, F64, F64, F64, F64] -> [I32],
+        PathInfo => "path-info" : [EXTERN_REF, I32] -> [F64, F64, F64, F64],
+        PathQuery => "path-query" : [EXTERN_REF, I32, F64, F64, F64, F64] -> [I32],
+        PathCursor => "path-cursor" : [EXTERN_REF] -> [EXTERN_REF, I32, I32],
         GraphicsBeginPath => "graphics-begin-path" : [I32, I32] -> [EXTERN_REF],
         GraphicsAddSegment => "graphics-add-segment" : [EXTERN_REF, I32, F64, F64, F64, F64, F64, F64] -> [],
         GraphicsFinishPath => "graphics-finish-path" : [EXTERN_REF] -> [I32, I32, I32, I32, EXTERN_REF, I32],
@@ -2781,6 +2863,11 @@ mod import_table {
         GraphicsImage => "graphics-image" : [I32, I32, EXTERN, I32, ARRAY_REF, I32, I32, I32, I32, I32, I32] -> [EXTERN],
         GraphicsImageSpan => "graphics-image-span" : [EXTERN_REF, I32] -> [I32, I32, I32, I32, I32],
         Affine => "affine" : [I32, F64, F64, F64, F64, F64, F64, F64, F64, F64, F64, F64, F64] -> [F64, F64, F64, F64, F64, F64, I32],
+        CurveBounds => "curve-bounds" : [I32, F64, F64, F64, F64, F64, F64, F64, F64] -> [F64, F64, F64, F64],
+        ArcSegment => "arc-segment" : [F64, F64, F64, F64, F64, F64, I32, I32] -> [I32, F64, F64, F64, F64, F64, F64],
+        ArcGeometry => "arc-geometry" : [I32, I32, F64, F64, F64, F64, F64, F64, F64, F64, F64, F64] -> [F64, F64, F64, F64],
+        CurveRegion => "curve-region" : [I32, F64, F64, F64, F64, F64, F64, F64, F64, F64, F64, F64, F64] -> [I32],
+        CurveRoots => "curve-roots" : [F64, F64, F64, F64] -> [F64, F64, F64, I32],
         AffineInfo => "affine-info" : [I32, F64, F64, F64, F64, F64, F64] -> [I32],
         FontRegisterHint => "font-register-hint" : [EQ, EQ, I32] -> [I32],
         FontOpen => "font-open" : [ARRAY_REF, I32] -> [EXTERN],
@@ -2789,6 +2876,7 @@ mod import_table {
         FontGlyph => "font-glyph" : [EXTERN_REF, I32] -> [I32],
         FontShape => "font-shape" : [EXTERN_REF, ARRAY_REF, I32, I32, F32, I32, I32] -> [EXTERN_REF],
         GlyphInfo => "glyph-info" : [EXTERN_REF, I32, I32] -> [I32],
+        GlyphStrikeMetrics => "glyph-strike-metrics" : [EXTERN_REF, EXTERN_REF, I32, F32, I32] -> [F32, F32, F32, F32, F32, F32],
         GlyphPosition => "glyph-position" : [EXTERN_REF, I32] -> [F32, F32],
         ImageSniff => "image-sniff" : [ARRAY_REF, I32] -> [I32],
         ImageReaderOpen => "image-reader-open" : [EXTERN_REF, ARRAY_REF] -> [EXTERN, I32, I32],
@@ -2796,6 +2884,15 @@ mod import_table {
         ImageReaderRead => "image-reader-read-layout" : [EXTERN_REF, ARRAY_REF, ARRAY_REF] -> [ARRAY_REF, I32, I32, I32, I32, I32, NULLABLE_ARRAY],
         ImageJpegOptions => "image-jpeg-options" : [ARRAY_REF, ARRAY_REF, ARRAY_REF, ARRAY_REF] -> [NULLABLE_ARRAY],
         ImageDecode => "image-decode-layout" : [EXTERN_REF, I32, ARRAY_REF] -> [ARRAY_REF, I32, I32, I32, NULLABLE_ARRAY],
+        ImageIccPlan => "image-icc-plan" : [ARRAY_REF, ARRAY_REF, ARRAY_REF, ARRAY_REF, I32, I32, I32] -> [EXTERN],
+        ImageIccRow => "image-icc-row" : [ARRAY_REF, ARRAY_REF, EXTERN_REF] -> [I32],
+        ImageConvertRow => "image-convert-row" : [ARRAY_REF, ARRAY_REF, ARRAY_REF, ARRAY_REF, ARRAY_REF, I32, I32, I32] -> [I32],
+        ImageIccData => "image-icc-data" : [I32, I32, I32, I32, ARRAY_REF] -> [NULLABLE_ARRAY],
+        ImageIccEdit => "image-icc-edit" : [ARRAY_REF, I32, ARRAY_REF] -> [NULLABLE_ARRAY],
+        ImageIccIdentify => "image-icc-identify" : [ARRAY_REF] -> [I32],
+        ImageIccColor => "image-icc-color" : [NULLABLE_ARRAY, I32, I32, I32, F32, F32, F32] -> [F32, F32, F32, I32],
+        ImageConvertColor => "image-convert-color" : [I32, I32, F32, F32, F32] -> [F32, F32, F32],
+        ImageConvertPixel => "image-convert-pixel" : [I32, I32, I32] -> [I32],
         ImageCmyk => "image-cmyk" : [I32, I32] -> [I32],
         ImageEncode => "image-encode-palette" : [ARRAY_REF, ARRAY_REF, I32, I32, I32, I32, NULLABLE_ARRAY, ARRAY_REF, NULLABLE_ARRAY] -> [ARRAY_REF, I32],
         ImagePngSamples => "image-png-samples-palette" : [ARRAY_REF, I32, I32, I32, I32, I32, NULLABLE_ARRAY, ARRAY_REF, NULLABLE_ARRAY] -> [ARRAY_REF, I32],
@@ -2814,9 +2911,19 @@ mod import_table {
         KerberosText => "kerberos-text" : [I32, ARRAY_REF, ARRAY_REF, I32] -> [NULLABLE_ARRAY],
         KerberosDerive => "kerberos-derive" : [ARRAY_REF, ARRAY_REF, I32, ARRAY_REF] -> [NULLABLE_ARRAY],
         KerberosTab => "kerberos-tab" : [ARRAY_REF, NULLABLE_STRUCT, ARRAY_REF, STRUCT_REF, ARRAY_REF, I32] -> [ARRAY_REF, I32],
+        AgreementAccepts => "agreement-accepts" : [EXTERN_REF, I32] -> [I32],
+        AgreementDerive => "agreement-derive" : [EXTERN_REF, EXTERN_REF, ARRAY_REF] -> [NULLABLE_ARRAY],
         SecurityKeyKind => "security-key-kind" : [EXTERN_REF, I32] -> [I32],
         SecurityKeyComponent => "security-key-component" : [EXTERN_REF, I32, I32] -> [EXTERN],
         SecurityKeyBytes => "security-key-bytes" : [EXTERN_REF, I32, I32, ARRAY_REF] -> [NULLABLE_ARRAY],
+        DsaConfigure => "dsa-configure" : [EXTERN_REF, EXTERN_REF, EXTERN_REF] -> [EXTERN],
+        DsaGenerate => "dsa-generate" : [EXTERN_REF] -> [EXTERN, EXTERN],
+        DsaParameters => "dsa-parameters" : [I32, I32, NULLABLE_ARRAY] -> [EXTERN, EXTERN, EXTERN],
+        DsaParameterDer => "dsa-parameter-der" : [EXTERN_REF, EXTERN_REF, EXTERN_REF, ARRAY_REF] -> [NULLABLE_ARRAY],
+        DsaParameterText => "dsa-parameter-text" : [EXTERN_REF, EXTERN_REF, EXTERN_REF, ARRAY_REF] -> [ARRAY_REF],
+        DhParameters => "dh-parameters" : [I32, I32, NULLABLE_ARRAY] -> [EXTERN, EXTERN, I32],
+        DhParameterDer => "dh-parameter-der" : [EXTERN_REF, EXTERN_REF, I32, ARRAY_REF] -> [NULLABLE_ARRAY],
+        DhParameterText => "dh-parameter-text" : [EXTERN_REF, EXTERN_REF, I32, ARRAY_REF] -> [ARRAY_REF],
         DhConfigure => "dh-configure" : [EXTERN, EXTERN, I32] -> [EXTERN, I32],
         DhGenerate => "dh-generate" : [EXTERN_REF, NULLABLE_ARRAY] -> [EXTERN, EXTERN, I32],
         DhLength => "dh-length" : [EXTERN_REF, I32] -> [I32],
@@ -2840,11 +2947,13 @@ mod import_table {
         DigestInit => "digest-init" : [EXTERN_REF, ARRAY_REF] -> [I32],
         DigestUpdate => "digest-update" : [EXTERN_REF, NULLABLE_ARRAY, I32, I32] -> [I32],
         DigestFinish => "digest-finish" : [EXTERN_REF, ARRAY_REF] -> [I32, NULLABLE_ARRAY],
+        DigestClone => "digest-clone" : [EXTERN_REF] -> [EXTERN],
         DigestReset => "digest-reset" : [EXTERN_REF] -> [I32],
         CipherOpen => "cipher-open" : [ARRAY_REF, NULLABLE_ARRAY] -> [I32, EXTERN],
         CipherInit => "cipher-init" : [EXTERN_REF, I32, ARRAY_REF, ARRAY_REF, NULLABLE_ARRAY, I32, I32] -> [I32],
         CipherSize => "cipher-size" : [EXTERN_REF, I32] -> [I32, I32],
         CipherIv => "cipher-iv" : [EXTERN_REF, I32, ARRAY_REF] -> [I32, I32, NULLABLE_ARRAY],
+        CipherParametersText => "cipher-parameters-text" : [ARRAY_REF, I32, ARRAY_REF] -> [ARRAY_REF],
         CipherParametersName => "cipher-parameters-name" : [ARRAY_REF, NULLABLE_ARRAY] -> [I32, I32],
         CertificatePssSpec => "certificate-pss-spec" : [ARRAY_REF, ARRAY_REF] -> [ARRAY_REF, ARRAY_REF, I32],
         CipherParametersDer => "cipher-parameters-der" : [I32, I32, I32, ARRAY_REF, NULLABLE_ARRAY] -> [I32, I32, NULLABLE_ARRAY],
@@ -2882,6 +2991,7 @@ mod import_table {
         KeyStoreDomainPlan => "key-store-domain-plan" : [ARRAY_REF, ARRAY_REF, I32, ARRAY_REF, ARRAY_REF, STRUCT_REF] -> [EXTERN, NULLABLE_ARRAY, NULLABLE_ARRAY],
         KeyStoreDomainMember => "key-store-domain-member" : [EXTERN_REF, I32, I32, I32, NULLABLE_ARRAY, ARRAY_REF] -> [NULLABLE_ARRAY],
         KeyStoreDomainFinish => "key-store-domain-finish" : [EXTERN_REF, EXTERN_REF] -> [],
+        KeyStoreProbe => "key-store-probe" : [ARRAY_REF] -> [I32],
         KeyStoreLoad => "key-store-load" : [EXTERN_REF, EXTERN, NULLABLE_ARRAY] -> [I32],
         KeyStoreStore => "key-store-store" : [EXTERN_REF, NULLABLE_ARRAY, ARRAY_REF] -> [I32, NULLABLE_ARRAY],
         KeyStoreSetPrivateKey => "key-store-set-private-key" : [EXTERN_REF, ARRAY_REF, EXTERN, NULLABLE_ARRAY, NULLABLE_ARRAY, NULLABLE_ARRAY] -> [I32],
@@ -2916,6 +3026,15 @@ mod import_table {
         CertificateAlgorithm => "certificate-algorithm" : [EXTERN_REF, I32, ARRAY_REF] -> [ARRAY_REF],
         CertificateParameters => "certificate-parameters" : [EXTERN_REF, ARRAY_REF] -> [NULLABLE_ARRAY],
         CertificateExtensionValue => "certificate-extension-value" : [EXTERN_REF, NULLABLE_ARRAY, ARRAY_REF] -> [NULLABLE_ARRAY],
+        SelectorAddName => "selector-add-name" : [EXTERN, I32, NULLABLE_ARRAY, NULLABLE_ARRAY] -> [EXTERN],
+        SelectorNameCount => "selector-name-count" : [EXTERN_REF] -> [I32],
+        SelectorMatchNames => "selector-match-names" : [EXTERN_REF, NULLABLE_ARRAY, I32] -> [I32],
+        SelectorOidValid => "selector-oid-valid" : [ARRAY_REF] -> [I32],
+        SelectorPublicKey => "selector-public-key" : [ARRAY_REF] -> [EXTERN],
+        SelectorKeyAlgorithm => "selector-key-algorithm" : [ARRAY_REF, ARRAY_REF] -> [I32],
+        SelectorExtension => "selector-extension" : [NULLABLE_ARRAY, NULLABLE_ARRAY, I64, I32] -> [I32],
+        CertificateIdentifierMatch => "certificate-identifier-match" : [NULLABLE_ARRAY, ARRAY_REF] -> [I32],
+        CertificateExtensionOids => "certificate-extension-oids" : [EXTERN, NULLABLE_ARRAY, I32] -> [EXTERN, I32],
         CertificateAltNames => "certificate-alt-names" : [EXTERN, NULLABLE_ARRAY, I32, I32] -> [EXTERN, I32],
         CertificateAltName => "certificate-alt-name" : [EXTERN_REF, I32, ARRAY_REF, ARRAY_REF] -> [I32, I32, ARRAY_REF, NULLABLE_ARRAY, I32, NULLABLE_ARRAY],
         CertificateAnchorConstraints => "certificate-anchor-constraints" : [ARRAY_REF, ARRAY_REF] -> [NULLABLE_ARRAY],
@@ -2926,6 +3045,8 @@ mod import_table {
         CertificatePathValidateAnchors => "certificate-path-validate-anchors" : [ARRAY_REF, ARRAY_REF, ARRAY_REF, I64, I32] -> [I32, I32, I32, EXTERN],
         CertificatePathCheckCrls => "certificate-path-check-crls" : [ARRAY_REF, ARRAY_REF, ARRAY_REF, I32, ARRAY_REF, I64] -> [I32, I32, I64, I32, EXTERN],
         CertificateInvalidityDate => "certificate-invalidity-date" : [ARRAY_REF] -> [I64],
+        CertificateUniqueId => "certificate-unique-id" : [EXTERN_REF, I32, ARRAY_REF] -> [NULLABLE_ARRAY],
+        CertificateDescription => "certificate-description" : [EXTERN_REF, ARRAY_REF] -> [ARRAY_REF],
         CertificateKeyUsage => "certificate-key-usage" : [EXTERN_REF, ARRAY_REF] -> [NULLABLE_ARRAY],
         CertificatePolicyTree => "certificate-policy-tree" : [ARRAY_REF, I32] -> [I32, I32, I32, EXTERN],
         CertificatePolicyTreeOptions => "certificate-policy-tree-options" : [ARRAY_REF, ARRAY_REF, I32] -> [I32, I32, I32, EXTERN],
@@ -3219,6 +3340,16 @@ mod import_table {
         ZipFsRelease => "zip-fs-release" : [EXTERN_REF, I32, I32, ARRAY_REF] -> [I32],
         ZipFsAliases => "zip-fs-aliases" : [EXTERN_REF] -> [EXTERN],
         ZipFsUriPath => "zip-fs-uri-path" : [EXTERN_REF, ARRAY_REF] -> [NULLABLE_ARRAY],
+        ZipFsWritable => "zip-fs-writable" : [EXTERN_REF] -> [I32],
+        ZipFsConfigure => "zip-fs-configure" : [EXTERN_REF, I32] -> [I32],
+        ZipFsChange => "zip-fs-change" : [EXTERN_REF, ARRAY_REF, I32] -> [I32],
+        ZipFsSet => "zip-fs-set" : [EXTERN_REF, ARRAY_REF, I32, I64, I64, I64, I32] -> [I32],
+        ZipFsCopy => "zip-fs-copy" : [EXTERN_REF, ARRAY_REF, EXTERN_REF, ARRAY_REF, I32] -> [I32, I32],
+        ZipFsOutput => "zip-fs-output" : [EXTERN_REF, ARRAY_REF, I32] -> [EXTERN, I32],
+        ZipFsTransfer => "zip-fs-transfer" : [EXTERN_REF, EQ, I32, I32, I32] -> [I32],
+        ZipFsPosition => "zip-fs-position" : [EXTERN_REF, I64, I32] -> [I64],
+        ZipFsFinish => "zip-fs-finish" : [EXTERN_REF, EXTERN_REF] -> [I32],
+        ZipFsCommit => "zip-fs-commit" : [EXTERN_REF] -> [I32],
         ZipFsPermissions => "zip-fs-permissions" : [EXTERN_REF, ARRAY_REF] -> [I32],
         ZipFileLookup => "zip-file-lookup" : [EXTERN_REF, ARRAY_REF, I32] -> [I32],
         JarFileInfo => "jar-file-info" : [EXTERN_REF] -> [I32, I32],
@@ -3872,6 +4003,9 @@ pub const SERVLET_MAX_LOCALES: i32 = 10;
 pub const SERVLET_PARAMETER: i32 = 6;
 pub const REST_COOKIE: i32 = 101;
 pub const REST_FORM: i32 = 102;
+pub const REST_MATRIX: i32 = 103;
+pub const REST_ENCODED_MATRIX: i32 = 104;
+pub const REST_ENCODED_QUERY: i32 = 105;
 pub const SERVLET_CONTEXT: i32 = 7;
 pub const SERVLET_DISPATCH_ATTRIBUTE: i32 = 8;
 pub const SERVLET_MAPPING_PATTERN: i32 = 9;
@@ -4089,6 +4223,19 @@ pub mod servlet_registration_mappings {
 pub mod servlet_parameters {
     // Newer guests can retrieve named values from a dispatch's live map.
     pub const DISPATCH_AWARE: i32 = 0x100;
+    pub const REST_QUERY_VALUES: i32 = 4;
+    pub const REST_FORM_VALUES: i32 = 5;
+    pub const REST_HEADER_VALUES: i32 = 6;
+    pub const REST_COOKIE_VALUES: i32 = 7;
+    pub const REST_MATRIX_VALUES: i32 = 8;
+    pub const REST_ENCODED_MATRIX_VALUES: i32 = 9;
+    pub const REST_ENCODED_QUERY_VALUES: i32 = 10;
+
+    pub fn is_rest_values(mode: i32) -> bool {
+        matches!(mode, REST_QUERY_VALUES | REST_FORM_VALUES | REST_HEADER_VALUES
+            | REST_COOKIE_VALUES | REST_MATRIX_VALUES | REST_ENCODED_MATRIX_VALUES
+            | REST_ENCODED_QUERY_VALUES)
+    }
     pub const USE_MAP: i32 = 6;
     pub const FIRST: i32 = 0;
     pub const VALUES: i32 = 1;
@@ -4144,6 +4291,18 @@ pub const SESSION_REQUESTED_URL: i32 = 11;
 pub const SESSION_ACCESSIBLE: i32 = 12;
 pub const SESSION_INVALID: i64 = i64::MIN;
 
+pub mod arc {
+    pub const START: i32 = 0;
+    pub const END: i32 = 1;
+    pub const BOUNDS: i32 = 2;
+    pub const ANGLE: i32 = 3;
+    pub const POINT: i32 = 4;
+    pub const SET_START: i32 = 5;
+    pub const SET_ANGLES: i32 = 6;
+    pub const TANGENT: i32 = 7;
+    pub const INTERSECTS: i32 = 8;
+    pub const CONTAINS: i32 = 9;
+}
 pub mod affine {
     pub const COPY: i32 = 0;
     pub const TRANSLATE: i32 = 1;
@@ -4187,7 +4346,7 @@ mod tests {
 
     #[test]
     fn import_table_names_are_unique_and_signatures_valid() {
-        assert_eq!(Import::ALL.len(), 1572);
+        assert_eq!(Import::ALL.len(), 1642);
         let mut seen = HashSet::with_capacity(Import::ALL.len());
         for &import in Import::ALL {
             let name = import.name();

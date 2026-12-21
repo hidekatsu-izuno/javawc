@@ -16,11 +16,25 @@ pub(in crate::wasm::bytecode) fn emit<R: Read + Seek>(
     linker: &mut Linker<R>,
     code: &mut Vec<W<'static>>,
 ) -> Result<Vec<ValType>> {
-    const FD: u32 = 0;
-    const KIND: u32 = 1;
-    const PORT: u32 = 2;
-    const BYTES: u32 = 3;
-    const OBJECT: u32 = 4;
+    super::provider::selector_provider(linker, code)?;
+    code.push(W::Call(super::virtual_call(
+        builtin(super::Kind::SelectorProvider),
+        "inheritedChannel",
+        "()Ljava/nio/channels/Channel;",
+        linker,
+    )?));
+    Ok(vec![])
+}
+
+pub(super) fn native<R: Read + Seek>(
+    linker: &mut Linker<R>,
+    code: &mut Vec<W<'static>>,
+) -> Result<Vec<ValType>> {
+    const FD: u32 = 1;
+    const KIND: u32 = 2;
+    const PORT: u32 = 3;
+    const BYTES: u32 = 4;
+    const OBJECT: u32 = 5;
     let attempted = linker.global(Value::Int);
     let object = linker.classes.load_builtin(Builtin::Object);
     let channel = linker.global(Value::Ref(object));

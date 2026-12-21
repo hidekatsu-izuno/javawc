@@ -190,6 +190,8 @@ pub(super) fn create<R: Read + Seek>(
             W::Call(insert),
         ]);
     }
+    code.push(W::LocalTee(ty));
+    basic::check_slots(ty, false, linker, code);
     let box_int = linker.wrapper_factory(Primitive::Int);
     code.extend([
         W::LocalGet(target),

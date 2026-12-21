@@ -550,7 +550,38 @@ fn versioned_nested_jar(class: u32, code: &mut Vec<W<'static>>) {
     code.extend([W::I32Const(7), W::I32And, W::I32Const(2), W::I32Eq]);
 }
 
-pub(super) fn lookup_feature<R: Read + Seek>(
+// NestedJarFile scans logical names up to the runtime version even for
+// class directories and unversioned libraries. getJarEntry then resolves
+// each name using that archive's own manifest. The first occurrence in
+// the scan determines order, independently of the entry that supplies data.
+pub(super) fn stream_feature<R: Read + Seek>(
+    class: u32,
+    linker: &mut Linker<R>,
+    code: &mut Vec<W<'static>>,
+) -> Result<()> {
+    let boot = linker.classes.separate_application_loader();
+    if boot {
+        field(class, jar::URL_FILE, 0, code);
+        code.extend([
+            W::I32Const(1),
+            W::I32GtU,
+            W::If(BlockType::Result(PAYLOAD)),
+            W::Call(static_call(class, JAR, "runtimeVersion", VERSION_TYPE, linker)?),
+            W::Else,
+        ]);
+    }
+    code.extend([
+        W::LocalGet(0),
+        W::Call(virtual_call(JAR, "getVersion", VERSION_TYPE, linker)?),
+    ]);
+    if boot {
+        code.push(W::End);
+    }
+    code.push(W::Call(virtual_call(VERSION, "feature", FEATURE, linker)?));
+    Ok(())
+}
+
+fn lookup_feature<R: Read + Seek>(
     class: u32,
     linker: &mut Linker<R>,
     code: &mut Vec<W<'static>>,

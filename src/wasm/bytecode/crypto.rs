@@ -7,6 +7,7 @@ mod big_integer;
 mod cert_details;
 pub(super) mod cert_path;
 mod cert_selector;
+mod crl;
 mod cert_store;
 mod cert_verify;
 mod cipher;
@@ -24,14 +25,17 @@ mod jsse_provider;
 mod jce;
 mod security_interfaces;
 mod key_specs;
+mod asymmetric_specs;
 mod matcher;
 pub(super) mod math_context;
 mod path_builder;
 mod pkcs12_attribute;
 pub(super) mod pkix_error;
 mod pkix_parameters;
+mod revocation;
 mod policy_qualifier;
 mod random;
+mod drbg;
 pub(super) mod revoked;
 mod rmi;
 pub(super) mod session;
@@ -68,6 +72,7 @@ const PROTOCOLS: &str = "()[Ljava/lang/String;";
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Class {
+    SignedObject,
     Signature,
     SignatureSpi,
     SignatureImpl,
@@ -81,6 +86,22 @@ pub(super) enum Class {
     KeyPairGeneratorImpl,
     KeyPairGeneratorSpi,
     AsymmetricKeyFactory,
+    AsymmetricKeyFactorySpi,
+    DsaGenParameterSpec,
+    DsaPrivateKeySpec,
+    DsaPublicKeySpec,
+    EcPrivateKeySpec,
+    EcPublicKeySpec,
+    EdDsaParameterSpec,
+    EdEcPrivateKeySpec,
+    EdEcPublicKeySpec,
+    RsaKeyGenParameterSpec,
+    RsaMultiPrimePrivateCrtKeySpec,
+    RsaPrivateCrtKeySpec,
+    RsaPrivateKeySpec,
+    RsaPublicKeySpec,
+    XecPrivateKeySpec,
+    XecPublicKeySpec,
     EncodedKeySpec,
     Pkcs8KeySpec,
     X509KeySpec,
@@ -149,6 +170,7 @@ pub(super) enum Class {
     EcParameterSpec,
     EcPoint,
     EcField,
+    EcFieldF2m,
     EcFieldFp,
     EllipticCurve,
     EdEcPoint,
@@ -167,6 +189,11 @@ pub(super) enum Class {
     KeyGeneratorSpi,
     KeyAgreement,
     KeyAgreementSpi,
+    DhAgreement,
+    EcAgreement,
+    XdhAgreement,
+    X25519Agreement,
+    X448Agreement,
     SecretKeyFactorySpi,
     ExemptionMechanism,
     ExemptionMechanismSpi,
@@ -206,6 +233,9 @@ pub(super) enum Class {
     AlgorithmConstraints,
     AlgorithmParameterSpec,
     AlgorithmParameters,
+    AlgorithmParameterGeneratorSpi,
+    AlgorithmParameterGenerator,
+    AlgorithmParametersSpi,
     InvalidParameterSpec,
     SecurityException,
     KeyException,
@@ -356,6 +386,11 @@ pub(super) enum Class {
     KeyStoreEntryAttribute,
     TrustedCertificateEntry,
     PrivateKeyEntry,
+    SecretKeyEntry,
+    CallbackProtection,
+    KeyStoreBuilder,
+    LoadedStoreBuilder,
+    FileStoreBuilder,
     Pkcs12Attribute,
     LoadStoreParameter,
     ProtectionParameter,
@@ -367,6 +402,9 @@ pub(super) enum Class {
     Crl,
     X509Crl,
     X509CrlImpl,
+    X509CrlSelector,
+    CrlEntry,
+    CrlEntryImpl,
     CrlError,
     XmlKeyName,
     XmlKeyNameImpl,
@@ -389,9 +427,13 @@ pub(super) enum Class {
     CertificateExpired,
     CertificateNotYetValid,
     CertPath,
+    CertPathRep,
+    CertificateRep,
     CertStore,
     CertStoreSpi,
     CertStoreParameters,
+    LdapStoreParams,
+    UriStoreParams,
     CollectionCertStoreParameters,
     CollectionCertStore,
     CertStoreError,
@@ -404,6 +446,10 @@ pub(super) enum Class {
     CrlReasonExtension,
     TrustAnchor,
     CertPathParameters,
+    CertPathChecker,
+    PkixChecker,
+    PkixRevocationChecker,
+    PkixRevocationOption,
     PkixParameters,
     PkixBuilderParameters,
     CertPathBuilder,
@@ -432,6 +478,11 @@ pub(super) enum Class {
     SecureRandom,
     SecureRandomSpi,
     SecureRandomParameters,
+    DrbgParameters,
+    DrbgCapability,
+    DrbgInstantiation,
+    DrbgNextBytes,
+    DrbgReseed,
     Socket,
     SocketState,
     SocketImpl,
@@ -474,6 +525,7 @@ pub(super) use signature::parameters::{MGF_CONSTANTS, emit_constant as emit_sign
 
 impl Class {
     pub const ALL: &[Self] = &[
+        SignedObject,
         Signature,
         SignatureSpi,
         SignatureImpl,
@@ -487,6 +539,22 @@ impl Class {
         KeyPairGeneratorImpl,
         KeyPairGeneratorSpi,
         AsymmetricKeyFactory,
+        AsymmetricKeyFactorySpi,
+        DsaGenParameterSpec,
+        DsaPrivateKeySpec,
+        DsaPublicKeySpec,
+        EcPrivateKeySpec,
+        EcPublicKeySpec,
+        EdDsaParameterSpec,
+        EdEcPrivateKeySpec,
+        EdEcPublicKeySpec,
+        RsaKeyGenParameterSpec,
+        RsaMultiPrimePrivateCrtKeySpec,
+        RsaPrivateCrtKeySpec,
+        RsaPrivateKeySpec,
+        RsaPublicKeySpec,
+        XecPrivateKeySpec,
+        XecPublicKeySpec,
         EncodedKeySpec,
         Pkcs8KeySpec,
         X509KeySpec,
@@ -555,6 +623,7 @@ impl Class {
         EcParameterSpec,
         EcPoint,
         EcField,
+        EcFieldF2m,
         EcFieldFp,
         EllipticCurve,
         EdEcPoint,
@@ -573,6 +642,11 @@ impl Class {
         KeyGeneratorSpi,
         KeyAgreement,
         KeyAgreementSpi,
+        DhAgreement,
+        EcAgreement,
+        XdhAgreement,
+        X25519Agreement,
+        X448Agreement,
         SecretKeyFactorySpi,
         ExemptionMechanism,
         ExemptionMechanismSpi,
@@ -612,6 +686,9 @@ impl Class {
         AlgorithmConstraints,
         AlgorithmParameterSpec,
         AlgorithmParameters,
+        AlgorithmParameterGeneratorSpi,
+        AlgorithmParameterGenerator,
+        AlgorithmParametersSpi,
         InvalidParameterSpec,
         SecurityException,
         KeyException,
@@ -762,6 +839,11 @@ impl Class {
         KeyStoreEntryAttribute,
         TrustedCertificateEntry,
         PrivateKeyEntry,
+        SecretKeyEntry,
+        CallbackProtection,
+        KeyStoreBuilder,
+        LoadedStoreBuilder,
+        FileStoreBuilder,
         Pkcs12Attribute,
         LoadStoreParameter,
         ProtectionParameter,
@@ -773,6 +855,9 @@ impl Class {
         Crl,
         X509Crl,
         X509CrlImpl,
+        X509CrlSelector,
+        CrlEntry,
+        CrlEntryImpl,
         CrlError,
         XmlKeyName,
         XmlKeyNameImpl,
@@ -795,9 +880,13 @@ impl Class {
         CertificateExpired,
         CertificateNotYetValid,
         CertPath,
+        CertPathRep,
+        CertificateRep,
         CertStore,
         CertStoreSpi,
         CertStoreParameters,
+        LdapStoreParams,
+        UriStoreParams,
         CollectionCertStoreParameters,
         CollectionCertStore,
         CertStoreError,
@@ -810,6 +899,10 @@ impl Class {
         CrlReasonExtension,
         TrustAnchor,
         CertPathParameters,
+        CertPathChecker,
+        PkixChecker,
+        PkixRevocationChecker,
+        PkixRevocationOption,
         PkixParameters,
         PkixBuilderParameters,
         CertPathBuilder,
@@ -838,6 +931,11 @@ impl Class {
         SecureRandom,
         SecureRandomSpi,
         SecureRandomParameters,
+        DrbgParameters,
+        DrbgCapability,
+        DrbgInstantiation,
+        DrbgNextBytes,
+        DrbgReseed,
         Socket,
         SocketState,
         SocketImpl,
@@ -876,6 +974,7 @@ impl Class {
 
     pub fn name(self) -> &'static str {
         match self {
+            SignedObject => "java/security/SignedObject",
             Signature => "java/security/Signature",
             SignatureSpi => "java/security/SignatureSpi",
             SignatureImpl => "javawc/internal/OpenSslSignature",
@@ -889,6 +988,22 @@ impl Class {
             KeyPairGeneratorImpl => "javawc/internal/OpenSslKeyPairGenerator",
             KeyPairGeneratorSpi => "java/security/KeyPairGeneratorSpi",
             AsymmetricKeyFactory => "java/security/KeyFactory",
+            AsymmetricKeyFactorySpi => "java/security/KeyFactorySpi",
+            DsaGenParameterSpec => "java/security/spec/DSAGenParameterSpec",
+            DsaPrivateKeySpec => "java/security/spec/DSAPrivateKeySpec",
+            DsaPublicKeySpec => "java/security/spec/DSAPublicKeySpec",
+            EcPrivateKeySpec => "java/security/spec/ECPrivateKeySpec",
+            EcPublicKeySpec => "java/security/spec/ECPublicKeySpec",
+            EdDsaParameterSpec => "java/security/spec/EdDSAParameterSpec",
+            EdEcPrivateKeySpec => "java/security/spec/EdECPrivateKeySpec",
+            EdEcPublicKeySpec => "java/security/spec/EdECPublicKeySpec",
+            RsaKeyGenParameterSpec => "java/security/spec/RSAKeyGenParameterSpec",
+            RsaMultiPrimePrivateCrtKeySpec => "java/security/spec/RSAMultiPrimePrivateCrtKeySpec",
+            RsaPrivateCrtKeySpec => "java/security/spec/RSAPrivateCrtKeySpec",
+            RsaPrivateKeySpec => "java/security/spec/RSAPrivateKeySpec",
+            RsaPublicKeySpec => "java/security/spec/RSAPublicKeySpec",
+            XecPrivateKeySpec => "java/security/spec/XECPrivateKeySpec",
+            XecPublicKeySpec => "java/security/spec/XECPublicKeySpec",
             EncodedKeySpec => "java/security/spec/EncodedKeySpec",
             Pkcs8KeySpec => "java/security/spec/PKCS8EncodedKeySpec",
             X509KeySpec => "java/security/spec/X509EncodedKeySpec",
@@ -957,6 +1072,7 @@ impl Class {
             EcParameterSpec => "java/security/spec/ECParameterSpec",
             EcPoint => "java/security/spec/ECPoint",
             EcField => "java/security/spec/ECField",
+            EcFieldF2m => "java/security/spec/ECFieldF2m",
             EcFieldFp => "java/security/spec/ECFieldFp",
             EllipticCurve => "java/security/spec/EllipticCurve",
             EdEcPoint => "java/security/spec/EdECPoint",
@@ -974,6 +1090,11 @@ impl Class {
             KeyGenerator => "javax/crypto/KeyGenerator",
             KeyGeneratorSpi => "javax/crypto/KeyGeneratorSpi",
             KeyAgreement => "javax/crypto/KeyAgreement",
+            DhAgreement => "javawc/internal/OpenSslDhAgreement",
+            EcAgreement => "javawc/internal/OpenSslEcAgreement",
+            XdhAgreement => "javawc/internal/OpenSslXdhAgreement",
+            X25519Agreement => "javawc/internal/OpenSslX25519Agreement",
+            X448Agreement => "javawc/internal/OpenSslX448Agreement",
             KeyAgreementSpi => "javax/crypto/KeyAgreementSpi",
             SecretKeyFactorySpi => "javax/crypto/SecretKeyFactorySpi",
             ExemptionMechanism => "javax/crypto/ExemptionMechanism",
@@ -1013,6 +1134,9 @@ impl Class {
             KeySpec => "java/security/spec/KeySpec",
             AlgorithmConstraints => "java/security/AlgorithmConstraints",
             AlgorithmParameterSpec => "java/security/spec/AlgorithmParameterSpec",
+            AlgorithmParametersSpi => "java/security/AlgorithmParametersSpi",
+            AlgorithmParameterGenerator => "java/security/AlgorithmParameterGenerator",
+            AlgorithmParameterGeneratorSpi => "java/security/AlgorithmParameterGeneratorSpi",
             AlgorithmParameters => "java/security/AlgorithmParameters",
             InvalidParameterSpec => "java/security/spec/InvalidParameterSpecException",
             SecurityException => "java/security/GeneralSecurityException",
@@ -1163,6 +1287,11 @@ impl Class {
             KeyStoreEntry => "java/security/KeyStore$Entry",
             KeyStoreEntryAttribute => "java/security/KeyStore$Entry$Attribute",
             TrustedCertificateEntry => "java/security/KeyStore$TrustedCertificateEntry",
+            SecretKeyEntry => "java/security/KeyStore$SecretKeyEntry",
+            CallbackProtection => "java/security/KeyStore$CallbackHandlerProtection",
+            KeyStoreBuilder => "java/security/KeyStore$Builder",
+            FileStoreBuilder => "java/security/KeyStore$Builder$FileBuilder",
+            LoadedStoreBuilder => "java/security/KeyStore$Builder$1",
             PrivateKeyEntry => "java/security/KeyStore$PrivateKeyEntry",
             Pkcs12Attribute => "java/security/PKCS12Attribute",
             LoadStoreParameter => "java/security/KeyStore$LoadStoreParameter",
@@ -1174,6 +1303,9 @@ impl Class {
             KeyStoreException => "java/security/KeyStoreException",
             Crl => "java/security/cert/CRL",
             X509Crl => "java/security/cert/X509CRL",
+            X509CrlSelector => "java/security/cert/X509CRLSelector",
+            CrlEntry => "java/security/cert/X509CRLEntry",
+            CrlEntryImpl => "javawc/internal/OpenSslCrlEntry",
             X509CrlImpl => "javawc/internal/OpenSslX509CRL",
             CrlError => "java/security/cert/CRLException",
             XmlKeyName => "javax/xml/crypto/dsig/keyinfo/KeyName",
@@ -1197,9 +1329,13 @@ impl Class {
             CertificateExpired => "java/security/cert/CertificateExpiredException",
             CertificateNotYetValid => "java/security/cert/CertificateNotYetValidException",
             CertPath => "java/security/cert/CertPath",
+            CertPathRep => "java/security/cert/CertPath$CertPathRep",
+            CertificateRep => "java/security/cert/Certificate$CertificateRep",
             CertStore => "java/security/cert/CertStore",
             CertStoreSpi => "java/security/cert/CertStoreSpi",
             CertStoreParameters => "java/security/cert/CertStoreParameters",
+            LdapStoreParams => "java/security/cert/LDAPCertStoreParameters",
+            UriStoreParams => "java/security/cert/URICertStoreParameters",
             CollectionCertStoreParameters => "java/security/cert/CollectionCertStoreParameters",
             CollectionCertStore => "sun/security/provider/certpath/CollectionCertStore",
             CertStoreError => "java/security/cert/CertStoreException",
@@ -1212,6 +1348,10 @@ impl Class {
             CrlReasonExtension => "javawc/internal/CrlReasonExtension",
             TrustAnchor => "java/security/cert/TrustAnchor",
             CertPathParameters => "java/security/cert/CertPathParameters",
+            CertPathChecker => "java/security/cert/CertPathChecker",
+            PkixChecker => "java/security/cert/PKIXCertPathChecker",
+            PkixRevocationChecker => "java/security/cert/PKIXRevocationChecker",
+            PkixRevocationOption => "java/security/cert/PKIXRevocationChecker$Option",
             PkixParameters => "java/security/cert/PKIXParameters",
             PkixBuilderParameters => "java/security/cert/PKIXBuilderParameters",
             CertPathBuilder => "java/security/cert/CertPathBuilder",
@@ -1240,6 +1380,11 @@ impl Class {
             SecureRandom => "java/security/SecureRandom",
             SecureRandomSpi => "java/security/SecureRandomSpi",
             SecureRandomParameters => "java/security/SecureRandomParameters",
+            DrbgParameters => "java/security/DrbgParameters",
+            DrbgCapability => "java/security/DrbgParameters$Capability",
+            DrbgInstantiation => "java/security/DrbgParameters$Instantiation",
+            DrbgNextBytes => "java/security/DrbgParameters$NextBytes",
+            DrbgReseed => "java/security/DrbgParameters$Reseed",
             Socket => "java/net/Socket",
             SocketState => "javawc/internal/SocketState",
             SocketImpl => "java/net/SocketImpl",
@@ -1280,6 +1425,7 @@ impl Class {
     pub fn parent(self) -> Builtin {
         use Builtin::Crypto as Api;
         match self {
+            LoadedStoreBuilder | FileStoreBuilder => Api(KeyStoreBuilder),
             CipherInputStream => Builtin::FilterInputStream,
             CipherOutputStream => Builtin::FilterOutputStream,
             HttpsConnection => Builtin::HttpUrlConnection,
@@ -1292,10 +1438,12 @@ impl Class {
             DsaPublicImpl | EcPublicImpl | EdEcPublicImpl | RsaPublicImpl | XecPublicImpl => Api(PublicKeyImpl),
             DsaPrivateImpl | EcPrivateImpl | EdEcPrivateImpl | RsaPrivateImpl
             | RsaSimplePrivateImpl | XecPrivateImpl => Api(PrivateKeyImpl),
+            DhAgreement | EcAgreement | XdhAgreement | X25519Agreement | X448Agreement => Api(KeyAgreementSpi),
             DhPublicImpl => Api(PublicKeyImpl),
             DhPrivateImpl => Api(PrivateKeyImpl),
             KeyPairGeneratorImpl => Api(KeyPairGenerator),
             KeyPairGenerator => Api(KeyPairGeneratorSpi),
+            RsaMultiPrimePrivateCrtKeySpec | RsaPrivateCrtKeySpec => Api(RsaPrivateKeySpec),
             Pkcs8KeySpec | X509KeySpec => Api(EncodedKeySpec),
             MessageDigestImpl => Api(MessageDigest),
             MessageDigest => Api(MessageDigestSpi),
@@ -1316,7 +1464,7 @@ impl Class {
             NullCipher => Api(Cipher),
             InvalidParameter => Builtin::IllegalArgumentException,
             HandshakeEvent | SslSessionBindingEvent => Builtin::Beans(super::beans::Class::EventObject),
-            CryptoPrimitive | EngineStatus | HandshakeStatus | RoundingMode | CertPathBasicReason | PkixReason
+            DrbgCapability | CryptoPrimitive | EngineStatus | HandshakeStatus | RoundingMode | CertPathBasicReason | PkixReason | PkixRevocationOption
             | CrlReason => Builtin::Enum,
             SslException => Builtin::IOException,
             SslProtocolException | HandshakeException | PeerUnverifiedException | SslKeyException => Api(SslException),
@@ -1326,6 +1474,7 @@ impl Class {
             CollectionCertStore => Api(CertStoreSpi),
             PkixValidatorSpi => Api(CertPathValidatorSpi),
             PkixBuilderParameters => Api(PkixParameters),
+            PkixRevocationChecker => Api(PkixChecker),
             PkixBuilderSpi => Api(CertPathBuilderSpi),
             PkixBuilderResult => Api(PkixValidatorResult),
             CertPathBuilderError => Api(SecurityException),
@@ -1341,6 +1490,7 @@ impl Class {
             X509Certificate => Api(Certificate),
             X509Crl => Api(Crl),
             X509CrlImpl => Api(X509Crl),
+            CrlEntryImpl => Api(CrlEntry),
             CrlError => Api(SecurityException),
             CertificateImpl => Api(X509Certificate),
             KeyException | InvalidParameters | NoAlgorithm | DigestException | ShortBuffer
@@ -1370,10 +1520,12 @@ impl Class {
 
     pub fn access(self) -> u16 {
         match self {
+            DsaGenParameterSpec | EdEcPrivateKeySpec | EdEcPublicKeySpec | EdDsaParameterSpec => PUBLIC | FINAL,
             XmlXPath1 | XmlXPath2 | XmlExcC14N | XmlXSLT | XmlHMAC | XmlRSAPSS => PUBLIC | FINAL,
             SocketImplFactory | DatagramSocketImplFactory | SocketOptions
             | ManagerFactoryParameters
             | CertPathParameters
+            | CertPathChecker
             | CertPathValidationReason
             | CertPathValidatorResult
             | CertPathBuilderResult
@@ -1384,6 +1536,7 @@ impl Class {
             | CrlSelector
             | CertExtension
             | X509Extension => PUBLIC | INTERFACE | ABSTRACT,
+            UriStoreParams => PUBLIC | FINAL,
             Key
             | Comparable
             | AsymmetricKey
@@ -1448,6 +1601,8 @@ impl Class {
             | SignatureSpi
             | KeyPairGenerator
             | KeyPairGeneratorSpi
+            | AlgorithmParametersSpi | AlgorithmParameterGeneratorSpi
+            | AsymmetricKeyFactorySpi
             | EncodedKeySpec
             | SslEngine
             | ExtendedSslSession
@@ -1460,10 +1615,12 @@ impl Class {
             | CertPath
             | CertificateFactorySpi
             | CertPathValidatorSpi
+            | PkixChecker | PkixRevocationChecker
             | CertPathBuilderSpi
             | CertStoreSpi
             | Crl
             | X509Crl
+            | CrlEntry
             | SocketFactory
             | ServerSocketFactory
             | SslSocketFactory
@@ -1473,16 +1630,20 @@ impl Class {
             | SocketImpl | DatagramSocketImpl | SocketAddress
             | MessageDigestSpi
             | SecureRandomSpi => PUBLIC | ABSTRACT,
-            CryptoPrimitive | EngineStatus | HandshakeStatus | RoundingMode | CertPathBasicReason | PkixReason
+            DrbgCapability | CryptoPrimitive | EngineStatus | HandshakeStatus | RoundingMode | CertPathBasicReason | PkixReason | PkixRevocationOption
             | CrlReason => PUBLIC | FINAL | ENUM,
             X500Principal
             | SniHostName
+            | SignedObject
             | KeyPair
             | MathContext
             | X509CertPath
             | DomainLoadStoreParameter
             | TrustedCertificateEntry
             | PrivateKeyEntry
+            | SecretKeyEntry
+            | CallbackProtection
+            | DrbgParameters | DrbgInstantiation | DrbgNextBytes | DrbgReseed
             | Pkcs12Attribute => PUBLIC | FINAL,
             SignatureImpl | DhPublicImpl | DhPrivateImpl | PbeKeyImpl | RawSecretKey | KeyPairGeneratorImpl | MessageDigestImpl
             | XmlFactoryImpl | SslEngineImpl | HttpSessionImpl | SessionContextImpl | XmlDigest
@@ -1492,10 +1653,12 @@ impl Class {
             DsaPublicImpl | DsaPrivateImpl | EcPublicImpl | EcPrivateImpl | EdEcPublicImpl
             | EdEcPrivateImpl | RsaPublicImpl | RsaPrivateImpl | RsaSimplePrivateImpl
             | XecPublicImpl | XecPrivateImpl => FINAL,
-            DefaultVerifier => FINAL,
+            KeyStoreBuilder => PUBLIC | ABSTRACT,
+            LoadedStoreBuilder | FileStoreBuilder | DefaultVerifier => FINAL,
             HttpsConnection | SslContextSpi | KeyManagerSpi | TrustManagerSpi => PUBLIC | ABSTRACT,
             HostnameVerifier | HandshakeListener => PUBLIC | ABSTRACT | INTERFACE,
             SslConstants => PUBLIC | FINAL,
+            DhAgreement | EcAgreement | XdhAgreement | X25519Agreement | X448Agreement => PUBLIC | FINAL,
             CipherSpi | MacSpi | KdfSpi | KeyGeneratorSpi | KeyAgreementSpi | SecretKeyFactorySpi | ExemptionMechanismSpi => PUBLIC | ABSTRACT,
             Kdf | Kem | KemEncapsulator | KemDecapsulator | Encapsulated => PUBLIC | FINAL,
             KdfParameters | KemSpi | EncapsulatorSpi | DecapsulatorSpi | HkdfSpec => PUBLIC | ABSTRACT | INTERFACE,
@@ -1521,12 +1684,13 @@ impl Class {
         match self {
             Key => &[Builtin::Serializable],
             KeyPair => &[Builtin::Serializable],
-            CertPath => &[Builtin::Serializable],
+            SignedObject | CertPath | CertificateRep | CertPathRep => &[Builtin::Serializable],
             SecureRandomSpi => &[Builtin::Serializable],
+            DrbgInstantiation | DrbgNextBytes | DrbgReseed => &[Api(SecureRandomParameters)],
             CertPathParameters | CertStoreParameters | CertSelector | CrlSelector => {
                 &[Builtin::Cloneable]
             }
-            CollectionCertStoreParameters => &[Api(CertStoreParameters)],
+            LdapStoreParams | UriStoreParams | CollectionCertStoreParameters => &[Api(CertStoreParameters)],
             X509CertSelector => &[Api(CertSelector)],
             CrlReasonExtension => &[Api(CertExtension)],
             CertPathValidatorResult | CertPathBuilderResult => &[Builtin::Cloneable],
@@ -1535,11 +1699,13 @@ impl Class {
             PkixPolicyRoot => &[Api(PolicyNode)],
             CertPathValidationReason => &[Builtin::Serializable],
             CertPathBasicReason | PkixReason => &[Api(CertPathValidationReason)],
+            PkixChecker => &[Api(CertPathChecker), Builtin::Cloneable],
             PkixParameters => &[Api(CertPathParameters)],
             CertPathTrustManagerParameters => &[Api(ManagerFactoryParameters)],
             DomainLoadStoreParameter => &[Api(LoadStoreParameter)],
             PasswordProtection => &[Api(ProtectionParameter), Api(Destroyable)],
-            TrustedCertificateEntry | PrivateKeyEntry => &[Api(KeyStoreEntry)],
+            CallbackProtection => &[Api(ProtectionParameter)],
+            TrustedCertificateEntry | SecretKeyEntry | PrivateKeyEntry => &[Api(KeyStoreEntry)],
             Pkcs12Attribute => &[Api(KeyStoreEntryAttribute)],
             AsymmetricKey => &[Api(Key), Api(DerEncodable)],
             PublicKey if release >= 25 => &[Api(AsymmetricKey)],
@@ -1547,14 +1713,17 @@ impl Class {
             BigDecimal | BigInteger => &[Api(Comparable)],
             MathContext => &[Builtin::Serializable],
             PublicKeyImpl => &[Api(PublicKey)],
-            EncodedKeySpec => &[Api(KeySpec)],
+            DsaGenParameterSpec | RsaKeyGenParameterSpec | EdDsaParameterSpec => &[Api(AlgorithmParameterSpec)],
+            DsaPrivateKeySpec | DsaPublicKeySpec | EcPrivateKeySpec | EcPublicKeySpec
+            | EdEcPrivateKeySpec | EdEcPublicKeySpec | RsaPrivateKeySpec | RsaPublicKeySpec
+            | XecPrivateKeySpec | XecPublicKeySpec | EncodedKeySpec => &[Api(KeySpec)],
             EcGenParameterSpec | NamedParameterSpec | PssParameterSpec | MgfParameterSpec => {
                 &[Api(AlgorithmParameterSpec)]
             }
             DsaParams if release >= 25 => &[Api(AlgorithmParameterSpec)],
             DsaParameterSpec => &[Api(AlgorithmParameterSpec), Api(DsaParams)],
             EcParameterSpec => &[Api(AlgorithmParameterSpec)],
-            EcFieldFp => &[Api(EcField)],
+            EcFieldF2m | EcFieldFp => &[Api(EcField)],
             DsaPrivateKey => &[Api(DsaKey), Api(PrivateKey)],
             DsaPublicKey => &[Api(DsaKey), Api(PublicKey)],
             EcPrivateKey => &[Api(PrivateKey), Api(EcKey)],
@@ -1590,7 +1759,7 @@ impl Class {
             PbeKeyImpl => &[Api(PbeKey)],
             SecretKey => &[Api(Key), Api(Destroyable)],
             SecretKeySpec => &[Api(SecretKey), Api(KeySpec)],
-            Mac => &[Builtin::Cloneable],
+            Mac | MessageDigestImpl => &[Builtin::Cloneable],
             SealedObject => &[Builtin::Serializable],
             EncryptedPrivateKeyInfo if release >= 25 => &[Api(DerEncodable)],
             IvParameterSpec | GcmParameterSpec => &[Api(AlgorithmParameterSpec)],
@@ -1654,7 +1823,8 @@ impl Class {
             PrivateKeyImpl => &[Api(PrivateKey)],
             SocketImpl | DatagramSocketImpl => &[Api(SocketOptions)],
             Certificate | SocketAddress => &[Builtin::Serializable],
-            X509Certificate => &[Api(X509Extension)],
+            X509Certificate | X509Crl | CrlEntry => &[Api(X509Extension)],
+            X509CrlSelector => &[Api(CrlSelector)],
             X500Principal => &[Api(Principal), Builtin::Serializable],
             SslRmiClient => const {
                 use super::language::management::rmi::{builtin, Class::ClientSockets};
@@ -1673,27 +1843,40 @@ impl Class {
         match self {
             InterruptedIo => &[ValType::I32],
             HttpsConnection => &[PAYLOAD; 2],
-            Signature => &[EXTERN, PAYLOAD],
+            SignedObject => &[PAYLOAD; 3],
+            Signature => &[EXTERN, PAYLOAD, PAYLOAD],
             DsaParameterSpec | EcParameterSpec | EcPoint | EcField | EcFieldFp | EllipticCurve
             | EdEcPoint | RsaOtherPrimeInfo => interface_specs::fields(self),
             PublicKeyImpl => &[EXTERN],
             KeyPair => &[PAYLOAD, PAYLOAD],
-            KeyPairGenerator => &[PAYLOAD, ValType::I32, ValType::I32, EXTERN, PAYLOAD],
-            AsymmetricKeyFactory => &[PAYLOAD, ValType::I32],
-            EncodedKeySpec | EcGenParameterSpec | NamedParameterSpec | MgfParameterSpec => {
+            KeyPairGenerator => &[PAYLOAD, ValType::I32, ValType::I32, EXTERN, PAYLOAD, PAYLOAD, PAYLOAD],
+            AsymmetricKeyFactory => &[PAYLOAD, ValType::I32, PAYLOAD, PAYLOAD],
+            EdDsaParameterSpec => &[ValType::I32,PAYLOAD],
+            DsaGenParameterSpec => &[ValType::I32; 3],
+            DsaPrivateKeySpec | DsaPublicKeySpec => &[PAYLOAD; 4],
+            EcFieldF2m | RsaKeyGenParameterSpec => &[ValType::I32, PAYLOAD, PAYLOAD],
+            RsaPrivateKeySpec | RsaPublicKeySpec => &[PAYLOAD; 3],
+            RsaMultiPrimePrivateCrtKeySpec => &[PAYLOAD; 7],
+            RsaPrivateCrtKeySpec => &[PAYLOAD; 6],
+            EcPrivateKeySpec | EcPublicKeySpec | EdEcPrivateKeySpec | EdEcPublicKeySpec
+            | XecPrivateKeySpec | XecPublicKeySpec | EncodedKeySpec => &[PAYLOAD; 2],
+            EcGenParameterSpec | NamedParameterSpec | MgfParameterSpec => {
                 &[PAYLOAD]
             }
             PssParameterSpec => &[PAYLOAD, PAYLOAD, PAYLOAD, ValType::I32, ValType::I32],
             BigDecimal => &[EXTERN, ValType::I32],
             MathContext => math_context::FIELDS,
             SecureRandom => random::FIELDS,
+            DrbgInstantiation => &[ValType::I32, PAYLOAD, PAYLOAD],
+            DrbgNextBytes => &[ValType::I32, ValType::I32, PAYLOAD],
+            DrbgReseed => &[ValType::I32, PAYLOAD],
             XmlNodeSetImpl => &[PAYLOAD],
             XmlPgpImpl => &[EXTERN, PAYLOAD],
             XmlRetrievalImpl => &[EXTERN],
             BigInteger | Certificate | Crl | XmlKeyNameImpl | XmlX509DataImpl
             | XmlIssuerSerialImpl => &[EXTERN],
             XmlDomStructure => &[PAYLOAD],
-            MessageDigest => &[EXTERN, PAYLOAD, ValType::I32],
+            MessageDigest => &[EXTERN, PAYLOAD, ValType::I32, PAYLOAD, ValType::I32, PAYLOAD],
             Mac => &[
                 EXTERN,
                 PAYLOAD,
@@ -1704,7 +1887,7 @@ impl Class {
                 PAYLOAD,
                 ValType::I32,
             ],
-            Cipher => &[EXTERN, PAYLOAD, PAYLOAD, PAYLOAD, ValType::I32],
+            Cipher => &[EXTERN, PAYLOAD, PAYLOAD, PAYLOAD, ValType::I32, ValType::I32],
             SealedObject => &[PAYLOAD; 4],
             EncryptedPrivateKeyInfo => &[PAYLOAD; 6],
             Kdf | Kem => &[PAYLOAD; 3],
@@ -1713,7 +1896,8 @@ impl Class {
             CipherOutputStream => &[PAYLOAD],
             IvParameterSpec => &[PAYLOAD],
             GcmParameterSpec => &[PAYLOAD, ValType::I32],
-            AlgorithmParameters => &[PAYLOAD, ValType::I32, PAYLOAD, ValType::I32],
+            AlgorithmParameters => &[PAYLOAD, ValType::I32, PAYLOAD, ValType::I32, PAYLOAD, PAYLOAD],
+            AlgorithmParameterGenerator => &[PAYLOAD, PAYLOAD, PAYLOAD, ValType::I32, ValType::I32, ValType::I32],
             XmlDigest | XmlSignatureImpl => &[EXTERN, PAYLOAD],
             XmlHMAC => &[ValType::I32],
             XmlXPathType => &[PAYLOAD; 3],
@@ -1732,19 +1916,27 @@ impl Class {
             SslContext => &[EXTERN, PAYLOAD, PAYLOAD, PAYLOAD, PAYLOAD, PAYLOAD, PAYLOAD, PAYLOAD],
             SessionContextImpl => &[EXTERN],
             KeyStore => &[EXTERN, PAYLOAD, PAYLOAD],
-            TrustedCertificateEntry => &[PAYLOAD; 2],
+            LoadedStoreBuilder => &[PAYLOAD, PAYLOAD, ValType::I32],
+            FileStoreBuilder => &[PAYLOAD; 7],
+            CallbackProtection => &[PAYLOAD],
+            SecretKeyEntry | TrustedCertificateEntry => &[PAYLOAD; 2],
             PrivateKeyEntry | Pkcs12Attribute => &[PAYLOAD; 3],
             DomainLoadStoreParameter => &[PAYLOAD; 2],
             PasswordProtection => &[PAYLOAD, PAYLOAD, PAYLOAD, ValType::I32],
             CertificateFactory => &[PAYLOAD; 3],
             CertificateState => &[PAYLOAD, ValType::I32],
+            CertPathRep | CertificateRep => &[PAYLOAD, PAYLOAD],
             CertPath => cert_path::BASE_FIELDS,
             CertStore => cert_store::FIELDS,
             X509CertSelector => cert_selector::FIELDS,
+            X509CrlSelector => &[PAYLOAD; 6],
+            CrlEntryImpl => &[EXTERN],
             CertificateRevoked => revoked::FIELDS,
             CrlReasonExtension => &[ValType::I32; 2],
-            CollectionCertStore | CollectionCertStoreParameters => &[PAYLOAD],
+            LdapStoreParams => &[PAYLOAD,ValType::I32],
+            UriStoreParams | CollectionCertStore | CollectionCertStoreParameters => &[PAYLOAD],
             TrustAnchor => anchor::FIELDS,
+            PkixRevocationChecker => &[PAYLOAD; 5],
             PkixParameters => pkix_parameters::FIELDS,
             PkixBuilderParameters => &[ValType::I32],
             CertPathBuilder => &[PAYLOAD; 3],
@@ -1767,6 +1959,7 @@ impl Class {
             PbeParameters => &[PAYLOAD, ValType::I32, PAYLOAD],
             PSource | PSpecified | DesKeySpec | DesEdeKeySpec => &[PAYLOAD],
             Encapsulated => &[PAYLOAD;3],
+            DhAgreement | EcAgreement | XdhAgreement | X25519Agreement | X448Agreement => &[PAYLOAD; 2],
             KeyAgreement => &[PAYLOAD; 3],
             ExemptionMechanism => &[PAYLOAD, PAYLOAD, PAYLOAD, PAYLOAD, ValType::I32],
             KeyGenerator => &[PAYLOAD,PAYLOAD,PAYLOAD,PAYLOAD,PAYLOAD,ValType::I32,ValType::I32],
@@ -1881,7 +2074,6 @@ impl Class {
 #[derive(Clone, Copy)]
 enum Op {
     DigestSpi(digest::Op),
-    DigestOpen(i32),
     Algorithm,
     Length,
     InitMac(bool),
@@ -1926,6 +2118,7 @@ enum Op {
     Pkcs12Attribute(pkcs12_attribute::Method),
     PasswordProtection(trust::password_protection::Operation),
     CertPath(cert_path::Method),
+    Crl(crl::Method),
     CertStore(cert_store::Method),
     CertSelector(cert_selector::Method),
     Revoked(revoked::Method),
@@ -1934,6 +2127,7 @@ enum Op {
     TrustAnchor(anchor::Method),
     PkixParameters(pkix_parameters::Method),
     PkixError(pkix_error::Method),
+    Revocation(revocation::Method),
     Validator(validator::Method),
     PathBuilder(path_builder::Method),
     PolicyQualifier(policy_qualifier::Method),
@@ -1944,6 +2138,7 @@ enum Op {
     Cipher(cipher::Op),
     CipherStream(cipher_streams::Method),
     Random(random::Method),
+    Drbg(drbg::Method),
     BigDecimal(big_decimal::Op),
     MathContext(math_context::Op),
     BigInteger(big_integer::Op),
@@ -1952,6 +2147,7 @@ enum Op {
     Jsse(jsse::Op),
     Jce(jce::Op),
     SecurityInterfaces(security_interfaces::Op),
+    AsymmetricSpecs(asymmetric_specs::Op),
     KeySpecs(key_specs::Op),
     Signature(signature::Op),
     XmlSignature(xml_signature::Op),
@@ -1967,7 +2163,6 @@ pub(super) struct Method {
 impl Method {
     runtime_methods! {
         class, name, descriptor => Op;
-        (MessageDigest, "getInstance", "(Ljava/lang/String;)Ljava/security/MessageDigest;") => Op::DigestOpen(jca::HASH),
         (MessageDigest | Mac | XmlDigest, "getAlgorithm", STRING) => Op::Algorithm,
         (MessageDigest, "getDigestLength", "()I") => Op::Length,
         (Mac, "getMacLength", "()I") => Op::Length,
@@ -2102,6 +2297,9 @@ impl Method {
             if let Some(method) = security_interfaces::Op::operation(class, name, descriptor) {
                 return Some(Self { op: Op::SecurityInterfaces(method), flags: method.flags() });
             }
+            if let Some(method) = asymmetric_specs::Op::operation(class, name, descriptor) {
+                return Some(Self { op: Op::AsymmetricSpecs(method), flags: method.flags() });
+            }
             if let Some(method) = key_specs::Op::operation(class, name, descriptor) {
                 return Some(Self { op: Op::KeySpecs(method), flags: method.flags(class) });
             }
@@ -2119,6 +2317,9 @@ impl Method {
                     op: Op::Cipher(cipher),
                     flags: cipher.flags(),
                 });
+            }
+            if let Some(method) = drbg::Method::operation(class, name, descriptor) {
+                return Some(Self { op: Op::Drbg(method), flags: if class == DrbgParameters || matches!(method, drbg::Method::Values | drbg::Method::ValueOf) { PUBLIC | STATIC } else { PUBLIC } });
             }
             if let Some(random) = random::Method::operation(class, name, descriptor) {
                 return Some(Self {
@@ -2182,6 +2383,9 @@ impl Method {
                     flags: method.access(),
                 });
             }
+            if let Some(method) = crl::Method::operation(class,name,descriptor) {
+                return Some(Self{op:Op::Crl(method),flags:method.access()});
+            }
             if let Some(method) = cert_store::Method::operation(class, name, descriptor) {
                 return Some(Self {
                     op: Op::CertStore(method),
@@ -2221,6 +2425,12 @@ impl Method {
             if let Some(method) = pkix_parameters::Method::operation(class, name, descriptor) {
                 return Some(Self {
                     op: Op::PkixParameters(method),
+                    flags: method.access(),
+                });
+            }
+            if let Some(method) = revocation::Method::operation(class, name, descriptor) {
+                return Some(Self {
+                    op: Op::Revocation(method),
                     flags: method.access(),
                 });
             }
@@ -2278,8 +2488,7 @@ impl Method {
                 Op::TlsOpen(_) => STATIC | FINAL,
                 Op::TlsInit | Op::TlsParameters(_) | Op::Algorithm if class == SslContext => FINAL,
                 Op::TlsProvider | Op::KeyParameters => FINAL,
-                Op::DigestOpen(_)
-                | Op::XmlFactory(_)
+                Op::XmlFactory(_)
                 | Op::TlsDefault
                 | Op::TlsSetDefault => STATIC,
                 Op::Abstract => ABSTRACT,
@@ -2311,9 +2520,11 @@ impl Method {
             .chain(cipher::Op::signatures(class))
             .chain(cipher_streams::Method::operation_signatures(class))
             .chain(random::Method::operation_signatures(class))
+            .chain(drbg::Method::operation_signatures(class))
             .chain(jce::Op::signatures(class))
             .chain(jsse::Op::operation_signatures(class))
             .chain(cipher_specs::Op::operation_signatures(class))
+            .chain(asymmetric_specs::Op::operation_signatures(class))
             .chain(interface_specs::Op::operation_signatures(class))
             .chain(security_interfaces::Op::operation_signatures(class))
             .chain(
@@ -2332,6 +2543,7 @@ impl Method {
             .chain(pkcs12_attribute::Method::operation_signatures(class))
             .chain(trust::password_signatures(class))
             .chain(cert_path::Method::operation_signatures(class))
+            .chain(crl::Method::operation_signatures(class))
             .chain(cert_store::Method::operation_signatures(class))
             .chain(cert_selector::Method::operation_signatures(class))
             .chain(revoked::Method::operation_signatures(class))
@@ -2340,6 +2552,7 @@ impl Method {
             .chain(anchor::Method::operation_signatures(class))
             .chain(pkix_parameters::Method::operation_signatures(class))
             .chain(pkix_error::Method::operation_signatures(class))
+            .chain(revocation::Method::operation_signatures(class))
             .chain(validator::Method::operation_signatures(class))
             .chain(path_builder::Method::operation_signatures(class))
             .chain(policy_qualifier::Method::operation_signatures(class))
@@ -2352,7 +2565,10 @@ impl Method {
     pub fn since(self) -> u16 {
         match self.op {
             Op::Jsse(jsse::Op::HttpsSession) => 12,
+            Op::Drbg(_) => 9,
+            Op::Random(method) => method.since(),
             Op::KeyEntry(trust::key_entry::Method::StoreAttributes) => 18,
+            Op::KeyEntry(trust::key_entry::Method::FileOpen(_) | trust::key_entry::Method::FileBuilder(false)) => 9,
             Op::Socket(socket::Op::CustomInit(true)) => 12,
             Op::SocketImplOp(method) => method.since(),
             Op::Session(operation) => operation.since(),
@@ -2360,6 +2576,7 @@ impl Method {
             Op::ParameterArray(jca::PARAMETERS_SCHEMES) | Op::SetParameterArray(jca::PARAMETERS_SCHEMES) => 19,
             Op::ParameterArray(jca::PARAMETERS_GROUPS) | Op::SetParameterArray(jca::PARAMETERS_GROUPS) => 20,
             Op::SecurityInterfaces(operation) => operation.since(),
+            Op::AsymmetricSpecs(method) => method.since(),
             Op::KeySpecs(key_specs::Op::DefaultParams | key_specs::Op::Bridge) => 25,
             Op::Jce(operation) => operation.since(),
             Op::BigInteger(operation) => operation.since(),
@@ -2412,11 +2629,13 @@ impl Method {
             Op::Cipher(op) => locals.extend(op.emit(class, owner, linker, &mut code)?),
             Op::CipherStream(op) => locals.extend(op.emit(class, owner, linker, &mut code)?),
             Op::Random(op) => locals.extend(op.emit(class, linker, &mut code)?),
+            Op::Drbg(op) => locals.extend(op.emit(class, linker, &mut code)?),
             Op::Jce(op) => locals.extend(op.emit(class, linker, &mut code)?),
             Op::Jsse(op) => locals.extend(op.emit(class, linker, &mut code)?),
             Op::CipherSpecs(op) => locals.extend(op.emit(class, owner, linker, &mut code)?),
             Op::InterfaceSpecs(op) => locals.extend(op.emit(class, owner, linker, &mut code)?),
             Op::SecurityInterfaces(op) => locals.extend(op.emit(class, owner, linker, &mut code)?),
+            Op::AsymmetricSpecs(op) => locals.extend(op.emit(class, owner, linker, &mut code)?),
             Op::KeySpecs(op) => locals.extend(op.emit(class, owner, linker, &mut code)?),
             Op::Signature(op) => locals.extend(op.emit(class, owner, linker, &mut code)?),
             Op::XmlSpec(op) => locals.extend(op.emit(class, owner, linker, &mut code)?),
@@ -2430,6 +2649,7 @@ impl Method {
             Op::Pkcs12Attribute(op) => locals.extend(op.emit(class, linker, &mut code)?),
             Op::PasswordProtection(op) => op.emit(class, linker, &mut code)?,
             Op::CertPath(method) => locals.extend(method.emit(class, linker, &mut code)?),
+            Op::Crl(method) => locals.extend(method.emit(class,linker,&mut code)?),
             Op::CertStore(method) => locals.extend(method.emit(class, linker, &mut code)?),
             Op::CertSelector(method) => locals.extend(method.emit(class, linker, &mut code)?),
             Op::Revoked(method) => locals.extend(method.emit(class, linker, &mut code)?),
@@ -2437,6 +2657,7 @@ impl Method {
             Op::AlternateNames(method) => locals.extend(method.emit(class, linker, &mut code)?),
             Op::TrustAnchor(method) => locals.extend(method.emit(class, linker, &mut code)?),
             Op::PkixParameters(method) => locals.extend(method.emit(class, linker, &mut code)?),
+            Op::Revocation(method) => locals.extend(method.emit(class, linker, &mut code)?),
             Op::PkixError(method) => locals.extend(method.emit(class, linker, &mut code)?),
             Op::Validator(method) => locals.extend(method.emit(class, linker, &mut code)?),
             Op::PathBuilder(method) => locals.extend(method.emit(class, linker, &mut code)?),
@@ -2445,19 +2666,6 @@ impl Method {
             Op::Rmi(method) => locals.extend(method.emit(class, linker, &mut code)?),
             Op::SocketImplOp(method) => locals.extend(method.emit(class, linker, &mut code)?),
             Op::Socket(op) => locals.extend(op.emit(class, owner, linker, &mut code)?),
-            Op::DigestOpen(family) => {
-                locals.extend([ValType::I32, EXTERN]);
-                nonnull(0, linker, &mut code);
-                open_digest(0, 1, 2, family, linker, &mut code)?;
-                code.extend([W::LocalGet(2), W::LocalGet(0), W::LocalGet(1)]);
-                if mac {
-                    code.push(W::I32Const(0));
-                }
-                code.push(W::StructNew(instance(
-                    if mac { Mac } else { MessageDigestImpl },
-                    linker,
-                )));
-            }
             Op::Algorithm => field(class, 1, 0, &mut code),
             Op::Length => field(class, 2, 0, &mut code),
             Op::InitMac(with_parameters) => {
@@ -2889,6 +3097,9 @@ impl Method {
                     code.extend([W::I32Const(mode), W::I32Eq]);
                 }
             }
+        }
+        if owner == MessageDigest {
+            digest::progress(self.op, class, &mut code);
         }
         code.push(W::End);
         Ok(Body::new(locals, code))

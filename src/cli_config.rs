@@ -13,7 +13,6 @@ use std::{
 struct Config {
     compile: Vec<String>,
     native: Vec<String>,
-    inspect: Vec<String>,
     run: Vec<String>,
     serve: Vec<String>,
 }
@@ -21,14 +20,12 @@ struct Config {
 // Single source of truth for static CLI options and shared help lines.
 const COMPILE: u8 = 1 << 0;
 const NATIVE: u8 = 1 << 1;
-const INSPECT: u8 = 1 << 2;
-const RUN: u8 = 1 << 3;
-const SERVE: u8 = 1 << 4;
+const RUN: u8 = 1 << 2;
+const SERVE: u8 = 1 << 3;
 
 const COMPILING: u8 = COMPILE | NATIVE;
 const LAUNCHER: u8 = COMPILING | RUN;
 const RUNTIME: u8 = RUN | SERVE;
-const ARCHIVE_VERSIONED: u8 = COMPILE | NATIVE | INSPECT | RUN;
 
 #[derive(Clone, Copy)]
 enum Kind {
@@ -47,14 +44,13 @@ struct OptionSpec {
 const OPTIONS: &[OptionSpec] = &[
     OptionSpec { name: "--keep-class", actions: NATIVE, kind: Kind::Append },
     OptionSpec { name: "--cdi-xml-alternatives", actions: COMPILING, kind: Kind::Flag },
-    OptionSpec { name: "--java-version", actions: ARCHIVE_VERSIONED, kind: Kind::Single("java-version") },
+    OptionSpec { name: "--java-version", actions: LAUNCHER, kind: Kind::Single("java-version") },
     OptionSpec { name: "--module-path", actions: LAUNCHER, kind: Kind::Single("module-path") },
     OptionSpec { name: "--enable-opentelemetry", actions: LAUNCHER, kind: Kind::Flag },
     OptionSpec { name: "--disable-opentelemetry", actions: LAUNCHER, kind: Kind::Flag },
     OptionSpec { name: "--enable-preview", actions: LAUNCHER, kind: Kind::Flag },
     OptionSpec { name: "--keep-assertions", actions: LAUNCHER, kind: Kind::Flag },
-    OptionSpec { name: "--javax-to-jakarta", actions: LAUNCHER, kind: Kind::Flag },
-    OptionSpec { name: "--no-javax-to-jakarta", actions: LAUNCHER, kind: Kind::Flag },
+    OptionSpec { name: "--disable-javax-to-jakarta", actions: LAUNCHER, kind: Kind::Flag },
     OptionSpec { name: "-o", actions: COMPILING, kind: Kind::Single("output") },
     OptionSpec { name: "--output", actions: COMPILING, kind: Kind::Single("output") },
     OptionSpec { name: "--servlet", actions: COMPILING, kind: Kind::Single("entrypoint") },
@@ -63,12 +59,14 @@ const OPTIONS: &[OptionSpec] = &[
     OptionSpec { name: "--split-report", actions: COMPILE, kind: Kind::Single("split-report") },
     OptionSpec { name: "--split-jar", actions: COMPILE, kind: Kind::Append },
     OptionSpec { name: "--wasi-http-component", actions: COMPILE, kind: Kind::Flag },
-    OptionSpec { name: "--resolve-class-path", actions: INSPECT, kind: Kind::Flag },
     OptionSpec { name: "--invoke", actions: RUN, kind: Kind::Single("invoke") },
     OptionSpec { name: "--allow-process", actions: RUN, kind: Kind::Named("allow-process") },
     OptionSpec { name: "--module", actions: RUNTIME, kind: Kind::Named("module") },
-    OptionSpec { name: "--env", actions: RUNTIME, kind: Kind::Named("env") },
-    OptionSpec { name: "--dir", actions: RUNTIME, kind: Kind::Named("dir") },
+    OptionSpec { name: "--allow-env", actions: RUNTIME, kind: Kind::Named("env") },
+    OptionSpec { name: "--allow-net", actions: RUNTIME, kind: Kind::Append },
+    OptionSpec { name: "--allow-dir", actions: RUNTIME, kind: Kind::Named("dir") },
+    OptionSpec { name: "--ipp-uri", actions: RUNTIME, kind: Kind::Single("ipp-uri") },
+    OptionSpec { name: "--aot-cache-dir", actions: RUNTIME, kind: Kind::Single("aot-cache-dir") },
     OptionSpec { name: "--no-aot-cache", actions: RUNTIME, kind: Kind::Flag },
     OptionSpec { name: "--handler", actions: SERVE, kind: Kind::Single("handler") },
     OptionSpec { name: "--max-locales", actions: SERVE, kind: Kind::Single("max-locales") },
@@ -79,16 +77,15 @@ const OPTIONS: &[OptionSpec] = &[
     OptionSpec { name: "--tls-key", actions: SERVE, kind: Kind::Single("tls-key") },
 ];
 
-const RUN_WASM_USAGE: &str = "javawc-cli run [--no-aot-cache] [-Dkey=value] [--env NAME=VALUE] [--dir HOST[::GUEST]] [--allow-process NAME=ABSOLUTE_PATH] [--invoke EXPORT] [--module NAME=PATH] <file.wasm> [-- args...]";
-const RUN_ARCHIVE_USAGE: &str = "javawc-cli run [--no-aot-cache] [--java-version 8|11|17|21|25] [--enable-preview] [--keep-assertions] [--enable-opentelemetry | --disable-opentelemetry] [--javax-to-jakarta | --no-javax-to-jakarta] [--module-path PATHS] <app.jar|app.war> [-- args...]";
-const SERVE_USAGE: &str = "javawc-cli serve [--module NAME=PATH] [--no-aot-cache] [-Dkey=value] [--env NAME=VALUE] [--dir HOST[::GUEST]] [--listen ADDRESS] [--handler EXPORT] [--context-path PATH] [--max-locales COUNT] [--realm PATH] [--https-redirect-origin https://HOST[:PORT]] [--tls-cert PEM_CHAIN --tls-key PEM_KEY] <deployment.wasm>";
+const RUN_WASM_USAGE: &str = "javawc-cli run [--no-aot-cache] [-Dkey=value] [--allow-env NAME[=VALUE]] [--allow-dir HOST[::GUEST]] [--allow-net HOST[:PORT]|CIDR] [--allow-process NAME=ABSOLUTE_PATH] [--invoke EXPORT] [--module NAME=PATH] <file.wasm> [-- args...]";
+const RUN_ARCHIVE_USAGE: &str = "javawc-cli run [--no-aot-cache] [--allow-env NAME[=VALUE]] [--allow-dir HOST[::GUEST]] [--allow-net HOST[:PORT]|CIDR] [--java-version 8|11|17|21|25] [--enable-preview] [--keep-assertions] [--enable-opentelemetry | --disable-opentelemetry] [--disable-javax-to-jakarta] [--module-path PATHS] <app.jar|app.war> [-- args...]";
+const SERVE_USAGE: &str = "javawc-cli serve [--module NAME=PATH] [--no-aot-cache] [-Dkey=value] [--allow-env NAME[=VALUE]] [--allow-dir HOST[::GUEST]] [--allow-net HOST[:PORT]|CIDR] [--listen ADDRESS] [--handler EXPORT] [--context-path PATH] [--max-locales COUNT] [--realm PATH] [--https-redirect-origin https://HOST[:PORT]] [--tls-cert PEM_CHAIN --tls-key PEM_KEY] <deployment.wasm>";
 
 pub(crate) fn usage() -> String {
     format!(
         "\
-Usage: javawc-cli compile [--java-version 8|11|17|21|25] [--enable-preview] [--keep-assertions] [--enable-opentelemetry | --disable-opentelemetry] [--javax-to-jakarta | --no-javax-to-jakarta] [--module-path PATHS | --entry 'Class.method(I)I' | --servlet CLASS | --applet-class=CLASS | --main-class=CLASS] [--cdi-xml-alternatives] [--wasi-http-component] [--split-jar [NAME=]PATTERN]... [--split-report FILE] [--lifetime-report FILE] <app.jar|app.war> [-o | --output <file.wasm>]
-       javawc-cli native [--java-version 8|11|17|21|25] [--keep-class PATTERN]... [--servlet CLASS] <app.jar|app.war> [-o | --output <executable>]
-       javawc-cli inspect [--resolve-class-path] [--java-version 8|11|17|21|25] <file.jar|file.war>
+Usage: javawc-cli compile [--java-version 8|11|17|21|25] [--enable-preview] [--keep-assertions] [--enable-opentelemetry | --disable-opentelemetry] [--disable-javax-to-jakarta] [--module-path PATHS | --entry 'Class.method(I)I' | --servlet CLASS | --applet-class=CLASS | --main-class=CLASS] [--cdi-xml-alternatives] [--wasi-http-component] [--split-jar [NAME=]PATTERN]... [--split-report FILE] [--lifetime-report FILE] <app.jar|app.war> [-o | --output <file.wasm>]
+       javawc-cli native [--java-version 8|11|17|21|25] [--disable-javax-to-jakarta] [--keep-class PATTERN]... [--servlet CLASS] <app.jar|app.war> [-o | --output <executable>]
        {RUN_WASM_USAGE}
        {RUN_ARCHIVE_USAGE}
        {SERVE_USAGE}
@@ -99,6 +96,7 @@ Use -Djava.system.class.loader=CLASS when compiling or directly running an execu
 For Java 8, -Djava.ext.dirs=PATHS includes extension archives when compiling or running a JAR or WAR.
 Use --config FILE to load command options from jwc.config.json.
 With --main-class or --applet-class, use run for headless execution or serve for a browser display.
+Use --ipp-uri URI and --aot-cache-dir PATH with run or serve.
 Use --keep-assertions to preserve Java assertions during archive conversion.
 For native, --keep-class matches Java binary names. Use * within a segment or ** across packages.
 Runtime assertion switches are -ea[:SELECTOR], -da[:SELECTOR], -esa, and -dsa.
@@ -121,7 +119,8 @@ Use --keep-assertions to retain Java assertions when running a JAR or WAR.
 Assertion switches are -ea[:SELECTOR], -da[:SELECTOR], -esa, and -dsa.
 Module launch options are --add-modules, --add-reads, --add-exports, --add-opens, and --enable-native-access.
 For embedded run, --allow-process NAME=ABSOLUTE_PATH maps a Java command to a host executable.
-Set JAVAWC_WASMTIME to select the external Wasmtime executable. Binary archive commands, Servlet, HTTP proxy, Unix filesystem, GC heap, native memory, network, and thread scheduler services use embedded Wasmtime. Core --invoke also uses embedded Wasmtime if the default executable is missing."
+Use --ipp-uri URI to select an IPP printer and --aot-cache-dir PATH for the Linux AOT cache.
+All commands use embedded Wasmtime."
     )
 }
 
@@ -129,7 +128,6 @@ fn action_mask(action: &str) -> u8 {
     match action {
         "compile" => COMPILE,
         "native" => NATIVE,
-        "inspect" => INSPECT,
         "run" => RUN,
         "serve" => SERVE,
         _ => 0,
@@ -152,7 +150,7 @@ fn kind(action: &str, name: &str) -> Option<Kind> {
     let compiling = (mask & COMPILING) != 0;
     let launcher = (mask & LAUNCHER) != 0;
     Some(match name {
-        s if (compiling || mask == INSPECT) && crate::archive_property(s).is_some() => Flag,
+        s if compiling && crate::archive_property(s).is_some() => Flag,
         s if compiling
             && (s.starts_with("-Djava.ext.dirs=")
                 || s.starts_with("-Djava.system.class.loader=")) =>
@@ -185,6 +183,8 @@ impl Kind {
     fn key(&self, option: &str, value: Option<&str>) -> Option<Key> {
         let (group, key) = match self {
             Self::Single(group) => (*group, ""),
+            Self::Named("env") if !value?.is_empty() => ("env", value?.split('=').next()?),
+            Self::Named("dir") if value?.is_empty() => return None,
             Self::Named("dir") => {
                 let path = value?;
                 (
@@ -269,11 +269,11 @@ pub(super) fn expand(args: impl Iterator<Item = OsString>) -> Result<Vec<OsStrin
     if let Some(first) = args.next_if(is_config) {
         path = config_path(&first, &mut args)?;
     }
-    let action = match args.peek().and_then(|s| s.to_str()) {
-        Some("compile" | "native" | "inspect" | "run" | "serve") => {
-            args.next().unwrap().into_string().unwrap()
-        }
-        _ => "compile".to_owned(),
+    let Some(action) = args.next() else {
+        return Ok(Vec::new());
+    };
+    let Some(action) = action.to_str().filter(|name| action_mask(name) != 0) else {
+        return Ok(std::iter::once(action).chain(args).collect());
     };
     let mut cli = Vec::new();
     let mut overrides = HashSet::new();
@@ -290,7 +290,7 @@ pub(super) fn expand(args: impl Iterator<Item = OsString>) -> Result<Vec<OsStrin
             continue;
         }
         if let Some(name) = arg.to_str()
-            && let Some(spec) = kind(&action, name)
+            && let Some(spec) = kind(action, name)
         {
             let value = if spec.takes_value(name) {
                 args.next()
@@ -306,7 +306,7 @@ pub(super) fn expand(args: impl Iterator<Item = OsString>) -> Result<Vec<OsStrin
             cli.push(arg);
         }
     }
-    let mut result = vec![OsString::from(&action)];
+    let mut result = vec![OsString::from(action)];
     if let Some(path) = path {
         let load = || -> Result<Vec<OsString>, String> {
             let bytes = fs::read(&path).map_err(|e| e.to_string())?;
@@ -318,7 +318,6 @@ pub(super) fn expand(args: impl Iterator<Item = OsString>) -> Result<Vec<OsStrin
             for (command, tokens) in [
                 ("compile", cfg.compile),
                 ("native", cfg.native),
-                ("inspect", cfg.inspect),
                 ("run", cfg.run),
                 ("serve", cfg.serve),
             ] {
@@ -370,9 +369,9 @@ mod tests {
         let tokens = [
             "--listen",
             "localhost:8080",
-            "--dir",
+            "--allow-dir",
             "a::/data",
-            "--dir",
+            "--allow-dir",
             "b::/other",
             "--module",
             "lib=old.wasm",
@@ -387,7 +386,7 @@ mod tests {
         ]);
         assert_eq!(
             defaults("serve", tokens.map(String::from).into(), &overrides).unwrap(),
-            ["--dir", "b::/other", "--module", "second=keep.wasm", "-ea"]
+            ["--allow-dir", "b::/other", "--module", "second=keep.wasm", "-ea"]
         );
     }
 
@@ -411,7 +410,6 @@ mod tests {
             for (action, bit) in [
                 ("compile", COMPILE),
                 ("native", NATIVE),
-                ("inspect", INSPECT),
                 ("run", RUN),
                 ("serve", SERVE),
             ] {

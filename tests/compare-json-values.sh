@@ -40,7 +40,7 @@ if [[ $probe == JsonNamespaceProbe ]]; then
         diff -u "$work/expected" "$work/actual"
     done
     java -cp "$config_cp" JsonNamespaceProbe javax >"$work/expected"
-    "$cli" run --no-javax-to-jakarta "$work/config.jar" -- javax >"$work/actual"
+    "$cli" run --disable-javax-to-jakarta "$work/config.jar" -- javax >"$work/actual"
     diff -u "$work/expected" "$work/actual"
     echo 'PASS JsonNamespaceProbe (legacy, modern, precedence and disabled)'
     exit 0

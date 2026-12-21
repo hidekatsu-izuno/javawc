@@ -31,6 +31,12 @@ pub(crate) fn nested(name: &str) -> bool {
         || name.starts_with("WEB-INF/lib-provided/")
 }
 
+fn jar_path(name: &str) -> bool {
+    name.rsplit_once('.').is_some_and(|(_, ext)| {
+        ext.eq_ignore_ascii_case("jar") || ext.eq_ignore_ascii_case("war")
+    })
+}
+
 fn signed<R: Read + std::io::Seek>(zip: &ZipArchive<R>) -> bool {
     zip.file_names().flatten().any(|path| signature(&path))
 }
@@ -43,10 +49,10 @@ fn signature(path: &str) -> bool {
 
 // Callers that need contiguous bytes can reuse the input allocation after
 // the last read, even when the rewritten ZIP is larger than the spool limit.
-pub(crate) fn virtualize(mut bytes: Vec<u8>) -> Result<Vec<u8>> {
+pub(crate) fn virtualize(name: &str, mut bytes: Vec<u8>) -> Result<Vec<u8>> {
     let zip = ZipArchive::new(Cursor::new(&bytes))?;
     let mut budget = MAX_EXPANDED;
-    let Some(result) = rewrite(zip, false, 0, &mut budget)? else {
+    let Some(result) = rewrite(zip, false, jar_path(name), 0, &mut budget)? else {
         return Ok(bytes);
     };
     match result.into_inner() {
@@ -66,11 +72,12 @@ pub(crate) fn virtualize(mut bytes: Vec<u8>) -> Result<Vec<u8>> {
 fn rewrite<R: Read + Seek>(
     mut zip: ZipArchive<R>,
     internal: bool,
+    jar: bool,
     depth: usize,
     budget: &mut u64,
 ) -> Result<Option<SpooledTempFile>> {
     ensure!(depth <= MAX_DEPTH, "nested resource archive too deep");
-    if !zip
+    if (!jar || zip.has_duplicate_names()) && !zip
         .file_names()
         .flatten()
         .any(|p| p.ends_with(".class") || nested(&p))
@@ -134,7 +141,11 @@ fn rewrite_entry<R: Read>(
     budget: &mut u64,
 ) -> Result<()> {
     let name = item.name()?.into_owned();
-    if item.is_dir() || !name.ends_with(".class") && !nested(&name) {
+    // The seekable ZIP here only defines the API view. Give each member
+    // a contiguous logical range so its payload can share the classpath
+    // blocks instead of retaining a second, DEFLATE-compressed copy.
+    let ordinary = !name.ends_with(".class") && !nested(&name);
+    if item.is_dir() || (ordinary && item.compression() == CompressionMethod::Stored) {
         output.raw_copy_file(item)?;
         return Ok(());
     }
@@ -148,7 +159,10 @@ fn rewrite_entry<R: Read>(
     ensure!(item.size() <= *budget, "oversized nested entry {name}");
     output.start_file(&name, options)?;
     let mut reader = (&mut item).take(*budget + 1);
-    if name.ends_with(".class") {
+    if ordinary {
+        let size = std::io::copy(&mut reader, output)?;
+        *budget = budget.checked_sub(size).context("nested resource size limit")?;
+    } else if name.ends_with(".class") {
         let mut body = Vec::new();
         reader.read_to_end(&mut body)?;
         *budget = budget
@@ -167,7 +181,7 @@ fn rewrite_entry<R: Read>(
             .checked_sub(size)
             .context("nested resource size limit")?;
         let rewritten = match ZipArchive::new(&mut source) {
-            Ok(zip) => rewrite(zip, false, depth + 1, budget)?,
+            Ok(zip) => rewrite(zip, false, jar_path(&name), depth + 1, budget)?,
             // A .jar suffix alone does not make application data a ZIP.
             Err(zip::result::ZipError::Io(error))
                 if error.kind() != std::io::ErrorKind::UnexpectedEof =>
@@ -296,7 +310,7 @@ impl Builder {
         let start = self.hashes.len();
         let zip = ZipArchive::new(Cursor::new(bytes))?;
         let mut budget = MAX_EXPANDED;
-        let key = match rewrite(zip, true, 0, &mut budget)? {
+        let key = match rewrite(zip, true, true, 0, &mut budget)? {
             Some(archive) => self.spooled_jar(archive)?,
             None => self.virtual_jar(bytes)?,
         };
@@ -391,7 +405,7 @@ impl Payload {
     ) -> Result<()> {
         let mut budget = MAX_EXPANDED;
         let zip = ZipArchive::new(Cursor::new(bytes))?;
-        let Some(archive) = rewrite(zip, false, 0, &mut budget)? else {
+        let Some(archive) = rewrite(zip, false, true, 0, &mut budget)? else {
             return self.resource(pack, address, bytes);
         };
         match archive.into_inner() {
@@ -454,9 +468,6 @@ impl Payload {
                 continue;
             }
             let nested_name = nested(&name).then(|| name.into_owned());
-            if !class && nested_name.is_none() && f.size() < 4096 {
-                continue;
-            }
             let start = usize::try_from(f.data_start().context("missing ZIP data offset")?)?;
             let end = start
                 .checked_add(usize::try_from(f.size())?)
@@ -474,7 +485,7 @@ impl Payload {
                 && input.range(start, start + 4)?.as_ref() == b"PK\x03\x04"
                 && ZipArchive::new(input.window(start, end)).is_ok()
             {
-                self.archive_bytes(pack, &input, pos, start)?;
+                self.archive_headers(pack, &input, pos, start)?;
                 let owner = crate::wasm::split::archive_owner(&name, input.window(start, end))?;
                 let first = pack.hashes.len();
                 self.archive_reader(pack, input.window(start, end), false, depth + 1)?;
@@ -482,34 +493,41 @@ impl Payload {
                 pos = end;
                 continue;
             }
-            // Align large STORED bodies with the classpath chunk grid.
-            if !class && end - start >= super::BLOCK {
-                self.archive_bytes(pack, &input, pos, start)?;
-                self.archive_bytes(pack, &input, start, end)?;
-                pos = end;
-                continue;
-            }
-            let value = input.range(start, end)?;
-            let share = value.len() >= super::BLOCK
-                || (value.len() >= 4096
-                    && pack
-                        .ids
-                        .contains_key(&(super::RAW, openssl::sha::sha256(&value))));
-            if (class && value.len() > 8) || share {
-                self.archive_bytes(pack, &input, pos, start)?;
-                if class {
-                    if preserve {
-                        self.push(pack.implementation(&value)?, value.len())?;
-                    } else {
-                        self.resource(pack, "entry.class", &value)?;
-                    }
+            self.archive_headers(pack, &input, pos, start)?;
+            if class && end - start > 8 {
+                let value = input.range(start, end)?;
+                if preserve {
+                    self.push(pack.implementation(&value)?, value.len())?;
                 } else {
-                    self.bytes(pack, &value)?;
+                    self.resource(pack, "entry.class", &value)?;
                 }
-                pos = end;
+            } else {
+                // One independent block grid per virtual jar!/path, even
+                // when this archive is visited before the classpath index.
+                self.archive_bytes(pack, &input, start, end)?;
+            }
+            pos = end;
+        }
+        self.archive_headers(pack, &input, pos, len)
+    }
+
+    fn archive_headers(
+        &mut self,
+        pack: &mut Builder,
+        input: &impl ArchiveReader,
+        start: usize,
+        end: usize,
+    ) -> Result<()> {
+        if start < end && end - start <= super::MAX_CLASS {
+            let bytes = input.range(start, end)?;
+            if let Some(plan) = super::headers::encode(&bytes)
+                && plan.len() <= super::MAX_CLASS
+            {
+                let id = pack.block(super::JAR_HEADERS, &bytes, &plan)?;
+                return self.push(id, bytes.len());
             }
         }
-        self.archive_bytes(pack, &input, pos, len)
+        self.archive_bytes(pack, input, start, end)
     }
 
     fn archive_bytes(
@@ -519,9 +537,11 @@ impl Payload {
         mut start: usize,
         end: usize,
     ) -> Result<()> {
+        let compressed = super::compressed_media(&input.range(start, end.min(start + 12))?);
         while start < end {
             let next = (start + super::BLOCK).min(end);
-            self.bytes(pack, &input.range(start, next)?)?;
+            let bytes = input.range(start, next)?;
+            self.push(pack.data_block(&bytes, compressed)?, bytes.len())?;
             start = next;
         }
         Ok(())

@@ -17,7 +17,7 @@ for probe in "${probes[@]}"; do
     jar cfe "$work/app.jar" "$probe" -C "$work/classes" .
     mkdir "$work/$probe.ref" "$work/$probe.out"
     (cd "$work/$probe.ref" && "$java" -jar ../app.jar) >"$work/reference"
-    "$cli" run --java-version "$version" --dir "$work/$probe.out::." "$work/app.jar" >"$work/actual"
+    "$cli" run --java-version "$version" --allow-dir "$work/$probe.out::." "$work/app.jar" >"$work/actual"
     diff -u "$work/reference" "$work/actual"
     echo "PASS $probe (Java $version)"
 done

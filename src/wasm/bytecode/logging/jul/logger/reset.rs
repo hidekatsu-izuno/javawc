@@ -88,6 +88,8 @@ pub(in crate::wasm::bytecode::logging::jul) fn registered<R: Read + Seek>(
     ]);
     level_constant("INFO", linker, code);
     code.extend([W::Else, W::RefNull(NULL_REF), W::End, W::Call(set_level)]);
+    // The next access to the root will use the replacement configuration.
+    put(logger, LOGGER_LOCAL, HANDLERS, [W::RefNull(NULL_REF)], code);
     field(logger, NEXT, LOGGER_LOCAL, code);
     code.extend([W::LocalSet(LOGGER_LOCAL), W::Br(0), W::End, W::End]);
     Ok([PAYLOAD, PAYLOAD, PAYLOAD, PAYLOAD, ValType::I32])

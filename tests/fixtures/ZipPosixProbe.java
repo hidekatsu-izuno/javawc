@@ -17,6 +17,14 @@ public class ZipPosixProbe {
         for (String flag : new String[]{"true", "TRUE", "false"}) {
             try (FileSystem fs = FileSystems.newFileSystem(uri, Collections.singletonMap("enablePosixFileAttributes", flag))) {
                 System.out.println(flag + " " + fs.supportedFileAttributeViews().contains("posix"));
+                Path file = fs.getPath("unix");
+                FileStore store = Files.getFileStore(file);
+                System.out.println("owner support " + store.supportsFileAttributeView("owner")
+                    + " " + store.supportsFileAttributeView(FileOwnerAttributeView.class));
+                System.out.println("basic types "
+                    + (Files.readAttributes(file, BasicFileAttributes.class) instanceof PosixFileAttributes)
+                    + " " + (Files.getFileAttributeView(file, BasicFileAttributeView.class)
+                        .readAttributes() instanceof PosixFileAttributes));
             }
         }
         for (int n = 0; n < 3; n++) {
@@ -48,6 +56,21 @@ public class ZipPosixProbe {
                         + " " + owner.equals(Files.getOwner(path).getName()));
                 }
                 Path p = fs.getPath("unix");
+                FileOwnerAttributeView ov = Files.getFileAttributeView(p, FileOwnerAttributeView.class);
+                if (ov instanceof PosixFileAttributeView) {
+                    PosixFileAttributeView asPosix = (PosixFileAttributeView) ov;
+                    System.out.println("owner type " + permissions(asPosix.readAttributes().permissions())
+                        + " " + ((BasicFileAttributeView) ov).readAttributes().size());
+                }
+                for (String view : new String[]{"posix", "owner", "zip", "basic"}) {
+                    for (String path : new String[]{"unix", "dos", "dir"}) {
+                        Map<String, Object> attrs = Files.readAttributes(fs.getPath(path),
+                            view + ":method,crc,compressedSize,permissions");
+                        System.out.println(view + " " + path + " " + attrs.get("method") + " "
+                            + attrs.get("crc") + " " + attrs.get("compressedSize") + " "
+                            + permissions(attrs.get("permissions")));
+                    }
+                }
                 PosixFileAttributeView v = Files.getFileAttributeView(p, PosixFileAttributeView.class);
                 System.out.println(v.name() + " " + permissions(v.readAttributes().permissions())
                     + " " + owner.equals(v.getOwner().getName())

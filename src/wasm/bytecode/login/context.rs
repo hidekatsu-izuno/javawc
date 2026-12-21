@@ -480,11 +480,7 @@ fn instantiate<R: Read + Seek>(
         l,
     )?;
     let (lookup, create) = l.no_arg_constructor(class, true)?;
-    l.classes.load("[Ljava/lang/Class;")?;
-    let refs = l
-        .classes
-        .reference_array()
-        .expect("constructor parameter array");
+    let refs = l.classes.load("[Ljava/lang/Class;")?;
     field(entry, 0, CURRENT, c);
     c.extend([W::LocalTee(NAME), W::I32Const(1)]);
     field(class, LOADER, 0, c);

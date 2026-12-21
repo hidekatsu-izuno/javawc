@@ -98,6 +98,17 @@ pub(super) fn entries(class: Class) -> &'static [(&'static str, &'static str)] {
             ("setNextWarning", "(Ljavax/sql/rowset/RowSetWarning;)V"),
         ],
         Event => &[("<init>", "(Ljavax/sql/RowSet;)V")],
+        ClientInfoStatus => &[
+            ("values", "()[Ljava/sql/ClientInfoStatus;"),
+            ("valueOf", "(Ljava/lang/String;)Ljava/sql/ClientInfoStatus;"),
+        ],
+        PseudoColumnUsage => &[
+            ("values", "()[Ljava/sql/PseudoColumnUsage;"),
+            (
+                "valueOf",
+                "(Ljava/lang/String;)Ljava/sql/PseudoColumnUsage;",
+            ),
+        ],
         RowIdLifetime => &[
             ("values", "()[Ljava/sql/RowIdLifetime;"),
             ("valueOf", "(Ljava/lang/String;)Ljava/sql/RowIdLifetime;"),

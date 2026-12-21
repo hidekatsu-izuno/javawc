@@ -184,3 +184,93 @@ pub(super) fn decode(code: &mut Vec<W<'static>>) {
         W::I32Or,
     ]);
 }
+
+// Raster packing depends on the number of entries, even when the supplied
+// color model declares more bits per pixel than the raster will store.
+pub(super) fn initialize_indexed<R: Read + Seek>(
+    class: u32,
+    l: &mut Linker<R>,
+    c: &mut Vec<W<'static>>,
+) -> Result<Vec<ValType>> {
+    use crate::wasm::bytecode::{
+        collections,
+        documents::{nonnull, throw},
+    };
+    use W::*;
+    let image = Builtin::Desktop(BufferedImage);
+    let index = Builtin::Desktop(IndexColorModel);
+    let (_, init) = collections::constructor(class, image, "(III)V", l)?;
+    nonnull(4, l, c);
+    c.extend([
+        LocalGet(3),
+        I32Const(BINARY),
+        I32Sub,
+        I32Const(1),
+        I32GtU,
+        If(BlockType::Empty),
+    ]);
+    throw(Builtin::IllegalArgumentException, l, c);
+    c.extend([
+        End,
+        LocalGet(3),
+        I32Const(BINARY),
+        I32Eq,
+        If(BlockType::Empty),
+        LocalGet(4),
+        Call(virtual_call(index, "getMapSize", "()I", l)?),
+        LocalTee(5),
+        I32Const(16),
+        I32GtS,
+        If(BlockType::Empty),
+    ]);
+    throw(Builtin::IllegalArgumentException, l, c);
+    c.extend([
+        End,
+        End,
+        LocalGet(0),
+        LocalGet(1),
+        LocalGet(2),
+        LocalGet(3),
+        Call(init),
+        LocalGet(5),
+        I32Const(2),
+        I32GtS,
+        If(BlockType::Empty),
+    ]);
+    write(
+        class,
+        KIND,
+        [
+            I32Const(GRAY2),
+            I32Const(GRAY4),
+            LocalGet(5),
+            I32Const(4),
+            I32LeS,
+            Select,
+        ],
+        c,
+    );
+    c.extend([
+        End,
+        LocalGet(4),
+        LocalGet(0),
+        Call(virtual_call(
+            image,
+            "getRaster",
+            "()Ljava/awt/image/WritableRaster;",
+            l,
+        )?),
+        Call(virtual_call(
+            index,
+            "isCompatibleRaster",
+            "(Ljava/awt/image/Raster;)Z",
+            l,
+        )?),
+        I32Eqz,
+        If(BlockType::Empty),
+    ]);
+    throw(Builtin::IllegalArgumentException, l, c);
+    c.push(End);
+    write(class, color_model::MODEL, [LocalGet(4)], c);
+    Ok(vec![ValType::I32])
+}

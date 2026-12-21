@@ -27,7 +27,7 @@ pub(super) fn distance<R: Read + Seek>(
         Target::Coordinates => 3,
     };
     if matches!(target, Target::Point) {
-        require_point(
+        require_argument(
             r#"invoke "java.awt.geom.Point2D.getX()""#,
             "pt",
             linker,
@@ -61,7 +61,7 @@ pub(super) fn copy_location<R: Read + Seek>(
     linker: &mut Linker<R>,
     code: &mut Vec<W<'static>>,
 ) -> Result<()> {
-    require_point(
+    require_argument(
         r#"invoke "java.awt.geom.Point2D.getX()""#,
         "p",
         linker,
@@ -77,7 +77,7 @@ pub(super) fn copy_location<R: Read + Seek>(
     Ok(())
 }
 
-pub(super) fn clone<R: Read + Seek>(
+pub(in crate::wasm::bytecode::desktop) fn clone<R: Read + Seek>(
     class: u32,
     linker: &mut Linker<R>,
     code: &mut Vec<W<'static>>,

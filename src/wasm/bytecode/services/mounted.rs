@@ -1,4 +1,4 @@
-//! Service configurations visible through a runtime URL class loader.
+//! Service configurations visible through a runtime class loader.
 use super::*;
 use crate::wasm::{
     archive_runtime::Import,
@@ -95,26 +95,22 @@ pub(in crate::wasm::bytecode) fn emit<R: Read + Seek>(
                 W::LocalGet(3),
                 true,
             ));
-            code.extend([W::Return, W::End]);
+            code.extend([
+                W::Return,
+                W::End,
+                W::LocalGet(cause),
+                W::RefTestNonNull(HeapType::Concrete(
+                    linker.exception(Builtin::ServiceConfigurationError),
+                )),
+                W::If(BlockType::Empty),
+                W::LocalGet(cause),
+                W::Return,
+                W::End,
+            ]);
         }
         code.extend([W::LocalGet(cause), W::Throw(exceptions::TAG)]);
     } else if helper == Helper::Discover {
-        code.extend([
-            W::LocalGet(cause),
-            W::RefTestNonNull(HeapType::Concrete(
-                linker.exception(Builtin::ServiceConfigurationError),
-            )),
-            W::If(BlockType::Empty),
-            W::LocalGet(cause),
-            W::Throw(exceptions::TAG),
-            W::End,
-        ]);
-        code.extend(get(loader, SERVICE_NAME, 0));
-        code.extend([
-            W::Call(concat::word(": Error accessing configuration file", linker)),
-            W::Call(linker.concatenate_strings(2)),
-            W::LocalSet(3),
-        ]);
+        discovery_failure(loader, cause, linker, &mut code)?;
     } else {
         let mirror = linker.classes.load_builtin(Builtin::Class);
         code.extend(get(mirror, CLASS_NAME, 1));
@@ -125,8 +121,6 @@ pub(in crate::wasm::bytecode) fn emit<R: Read + Seek>(
             W::Call(linker.concatenate_strings(4)),
             W::LocalSet(3),
         ]);
-    }
-    if helper != Helper::Resolve {
         code.extend(exceptions::new_throwable(
             linker.exception(Builtin::ServiceConfigurationError),
             W::LocalGet(cause),
@@ -137,6 +131,94 @@ pub(in crate::wasm::bytecode) fn emit<R: Read + Seek>(
     }
     code.push(W::End);
     Ok((signature(helper), Body::new(locals, code)))
+}
+
+// A failed getResources call leaves CONFIGS unset so the next lookup
+// retries it. A failed read consumes just the current URL.
+fn discovery_failure<R: Read + Seek>(
+    loader: u32,
+    cause: u32,
+    linker: &mut Linker<R>,
+    code: &mut Vec<W<'static>>,
+) -> Result<()> {
+    let modern = linker.classes.target_release() >= 9;
+    let error = linker.exception(Builtin::ServiceConfigurationError);
+    let scratch = 3;
+    code.extend([
+        W::LocalGet(cause),
+        W::RefTestNonNull(HeapType::Concrete(linker.exception(Builtin::IOException))),
+        W::If(BlockType::Empty),
+    ]);
+    code.extend(get(loader, SERVICE_NAME, 0));
+    code.extend(get(loader, CONFIGS, 0));
+    code.extend([
+        W::RefIsNull,
+        W::If(BlockType::Result(PAYLOAD)),
+        W::Call(concat::word(": Error locating configuration files", linker)),
+        W::Else,
+        W::Call(concat::word(
+            if modern {
+                ": Error accessing configuration file"
+            } else {
+                ": Error reading configuration file"
+            },
+            linker,
+        )),
+        W::End,
+        W::Call(linker.concatenate_strings(2)),
+        W::LocalSet(scratch),
+    ]);
+    code.extend(exceptions::new_throwable(
+        error,
+        W::LocalGet(cause),
+        W::LocalGet(scratch),
+        true,
+    ));
+    code.extend([
+        W::LocalSet(cause),
+        W::Else,
+        W::LocalGet(cause),
+        W::RefTestNonNull(HeapType::Concrete(error)),
+        W::I32Eqz,
+        W::If(BlockType::Empty),
+        W::LocalGet(cause),
+        W::Throw(exceptions::TAG),
+        W::End,
+        W::End,
+    ]);
+    // Discard any names read before the I/O error. The requested index
+    // is the start of this file because discovery drains one file at a time.
+    code.extend(get(loader, NAMES, 0));
+    code.extend([
+        W::LocalSet(scratch),
+        W::Block(BlockType::Empty),
+        W::Loop(BlockType::Empty),
+        W::LocalGet(scratch),
+        W::Call(cache_method(linker, "size", "()I")?),
+        W::LocalGet(1),
+        W::I32LeU,
+        W::BrIf(1),
+        W::LocalGet(scratch),
+        W::LocalGet(1),
+        W::Call(cache_method(linker, "remove", "(I)Ljava/lang/Object;")?),
+        W::Drop,
+        W::Br(0),
+        W::End,
+        W::End,
+    ]);
+    if modern {
+        // hasNext reports a pending item until next consumes the error.
+        code.extend([
+            W::LocalGet(scratch),
+            W::LocalGet(cause),
+            W::Call(cache_method(linker, "add", "(Ljava/lang/Object;)Z")?),
+            W::Drop,
+            W::I32Const(1),
+        ]);
+    } else {
+        code.extend([W::LocalGet(cause), W::Throw(exceptions::TAG)]);
+    }
+    Ok(())
 }
 
 fn configuration_error<R: Read + Seek>(
@@ -270,16 +352,20 @@ fn discover<R: Read + Seek>(
         "()V",
         linker,
     )?;
-    let scope = linker.classes.load_builtin(Builtin::UrlClassLoader);
+    // Built-in loader scopes use the linked catalogue. Custom loaders
+    // (scope zero) may supply configurations through getResources overrides.
+    let class_loader = linker.classes.load_builtin(Builtin::ClassLoader);
     code.extend(get(loader, SOURCE, 0));
     code.extend([
-        W::RefTestNonNull(HeapType::Concrete(scope)),
-        W::I32Eqz,
+        W::LocalTee(URLS),
+        W::RefIsNull,
         W::If(BlockType::Empty),
         W::I32Const(0),
         W::Return,
         W::End,
     ]);
+    code.extend(get(class_loader, LOADER_SCOPE, URLS));
+    code.extend([W::If(BlockType::Empty), W::I32Const(0), W::Return, W::End]);
     let list = Builtin::Collections(collections::Class::ArrayList);
     let enumeration = Builtin::Collections(collections::Class::Enumeration);
     let input = Builtin::Document(documents::Class::InputStreamReader);
@@ -303,40 +389,18 @@ fn discover<R: Read + Seek>(
         W::Call(new_list),
         W::LocalGet(0),
         cast(loader),
-    ]);
-    code.extend(get(loader, SOURCE, 0));
-    code.push(W::Call(concat::word(
-        crate::java::services::CONFIGURATIONS,
-        linker,
-    )));
-    code.extend(get(loader, SERVICE_NAME, 0));
-    code.extend([
-        W::Call(linker.concatenate_strings(2)),
-        W::Call(invoke_virtual(
-            Builtin::ClassLoader,
-            "getResources",
-            "(Ljava/lang/String;)Ljava/util/Enumeration;",
-            linker,
-        )?),
-        set(loader, CONFIGS),
-        W::LocalGet(0),
-        cast(loader),
         W::LocalGet(N),
         set(loader, NAMES),
+        W::StructNewDefault(list_type),
+        W::LocalTee(VISITED),
+        W::Call(new_list),
+        W::LocalGet(0),
+        cast(loader),
+        W::LocalGet(VISITED),
+        set(loader, SEEN),
+        W::End,
     ]);
-    if modern {
-        code.extend([
-            W::StructNewDefault(list_type),
-            W::LocalTee(VISITED),
-            W::Call(new_list),
-            W::LocalGet(0),
-            cast(loader),
-            W::LocalGet(VISITED),
-            set(loader, SEEN),
-        ]);
-    }
-    code.extend([W::End]);
-    code.extend(get(loader, if modern { SEEN } else { NAMES }, 0));
+    code.extend(get(loader, SEEN, 0));
     code.push(W::LocalSet(VISITED));
     code.extend(get(loader, CONFIGS, 0));
     // Read only as many configuration files as the caller needs.
@@ -377,6 +441,29 @@ fn discover<R: Read + Seek>(
     code.extend([
         W::I32Const(1),
         W::Return,
+        W::End,
+        W::LocalGet(URLS),
+        W::RefIsNull,
+        W::If(BlockType::Empty),
+        W::LocalGet(0),
+        cast(loader),
+    ]);
+    code.extend(get(loader, SOURCE, 0));
+    code.push(W::Call(concat::word(
+        crate::java::services::CONFIGURATIONS,
+        linker,
+    )));
+    code.extend(get(loader, SERVICE_NAME, 0));
+    code.extend([
+        W::Call(linker.concatenate_strings(2)),
+        W::Call(invoke_virtual(
+            Builtin::ClassLoader,
+            "getResources",
+            "(Ljava/lang/String;)Ljava/util/Enumeration;",
+            linker,
+        )?),
+        W::LocalTee(URLS),
+        set(loader, CONFIGS),
         W::End,
         W::LocalGet(URLS),
         W::Call(invoke_virtual(
@@ -465,22 +552,6 @@ fn discover<R: Read + Seek>(
         W::RefIsNull,
         W::I32Eqz,
         W::If(BlockType::Empty),
-        // An invalid file contributes no providers. JDK 9+ still remembers
-        // the names it saw before the invalid line when reading later files.
-        W::Block(BlockType::Empty),
-        W::Loop(BlockType::Empty),
-        W::LocalGet(N),
-        W::Call(size),
-        W::LocalGet(START),
-        W::I32Eq,
-        W::BrIf(1),
-        W::LocalGet(N),
-        W::LocalGet(START),
-        W::Call(remove),
-        W::Drop,
-        W::Br(0),
-        W::End,
-        W::End,
     ]);
     code.extend(get(loader, SERVICE_NAME, 0));
     code.extend([
@@ -508,15 +579,9 @@ fn discover<R: Read + Seek>(
         W::Call(linker.concatenate_strings(7)),
         W::LocalSet(ERROR),
     ]);
-    if modern {
-        code.push(W::LocalGet(N));
-        configuration_error(ERROR, linker, code);
-        code.extend([W::Call(add), W::Drop, W::Br(2)]);
-    } else {
-        code.extend([W::LocalGet(READER), W::Call(close)]);
-        configuration_error(ERROR, linker, code);
-        code.push(W::Throw(exceptions::TAG));
-    }
+    code.extend([W::LocalGet(READER), W::Call(close)]);
+    configuration_error(ERROR, linker, code);
+    code.push(W::Throw(exceptions::TAG));
     code.extend([
         W::End,
         W::LocalGet(VISITED),
@@ -530,6 +595,21 @@ fn discover<R: Read + Seek>(
             W::LocalGet(LINE),
             W::Call(add),
             W::Drop,
+        ]);
+    } else {
+        // Java 8 only remembers successful instances across files. Within
+        // this file, suppress duplicates even before construction starts.
+        code.extend([
+            W::LocalGet(N),
+            W::LocalGet(LINE),
+            W::Call(cache_method(
+                linker,
+                "lastIndexOf",
+                "(Ljava/lang/Object;)I",
+            )?),
+            W::LocalGet(START),
+            W::I32GeS,
+            W::BrIf(0),
         ]);
     }
     code.extend([

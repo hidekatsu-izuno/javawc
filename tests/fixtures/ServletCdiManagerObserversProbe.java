@@ -47,9 +47,12 @@ public class ServletCdiManagerObserversProbe extends HttpServlet {
         }
     }
 
-    @Dependent public static class Listener {
+    public abstract static class Inherited<T> {
+        void all(@Observes(during = TransactionPhase.AFTER_SUCCESS) @Any @Priority(12) T payload) { calls += 1; }
+    }
+
+    @Dependent public static class Listener extends Inherited<Parent> {
         public Listener() { ++created; }
-        void all(@Observes(during = TransactionPhase.AFTER_SUCCESS) @Any @Priority(12) Parent payload) { calls += 1; }
         void mint(@Observes @Priority(55) @Flavor("mint") Message payload, EventMetadata metadata) {
             if (metadata != null || payload == null)
                 throw new AssertionError("event context");

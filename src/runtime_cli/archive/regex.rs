@@ -1,18 +1,18 @@
 //! Java regex pattern programs and per-matcher state owned by the Rust runtime.
 
 mod ascii;
-mod canonical;
-mod classes;
 pub(super) mod dfa;
 mod engine;
-mod parse;
+#[cfg(test)]
+mod input_memory;
 mod scanner;
-mod unicode;
+
+use javawc::java::regex::{canonical, classes, parse};
 
 use regex::bytes::{CaptureLocations, Regex};
 use std::{
     ops::Range,
-    sync::{Arc, OnceLock, Weak},
+    sync::{Arc, Weak},
 };
 
 use javawc::wasm::archive_runtime::{Import, MODULE, regex as abi};
@@ -23,10 +23,10 @@ use wasmtime::{
 
 use super::{
     http::{GuestArray, char_array, char_array_from_slice, units},
-    object::PayloadAllocator,
+    object::{Payload, PayloadAllocator},
     string_case::point_at,
 };
-use engine::{Bounds, EndState, Program};
+use engine::{Bounds, EndState, Program, Text};
 
 use crate::runtime_cli::archive::Handle;
 
@@ -43,16 +43,38 @@ impl CompleteMatch {
             .map_err(|error| (error.message, error.index))
     }
 
-    pub fn matches(&self, text: &[u16]) -> bool {
-        if let Some(regex) = self
-            .0
-            .ascii
-            .as_ref()
-            .and_then(|key| key.get(ascii::Mode::Full, text.len()))
-        {
-            return regex.is_match(&ascii::project(text));
-        }
+    fn ascii_full(&self, len: usize) -> Option<Arc<Regex>> {
+        self.0.ascii.as_ref()?.get(ascii::Mode::Full, len)
+    }
+
+    fn matches_java(&self, text: &[u16]) -> bool {
         Matcher::new(text.len()).search(&self.0, text, abi::MATCHES, 0) == 1
+    }
+
+    pub fn matches(&self, text: &[u16]) -> bool {
+        if let Some(regex) = self.ascii_full(text.len()) {
+            return ascii::full_input(text).is_some_and(|bytes| regex.is_match(&bytes));
+        }
+        self.matches_java(text)
+    }
+
+    pub fn matches_path<T>(
+        caller: &mut Caller<'_, T>,
+        handle: &Handle,
+        path: &GuestArray,
+    ) -> Result<bool> {
+        use super::host_ref;
+
+        let len = path.len(&*caller)? as usize;
+        let matcher = host_ref::<Self, _>(caller, handle, "invalid path matcher")?;
+        if let Some(regex) = matcher.ascii_full(len) {
+            // Release the WasmGC borrow before invoking the regex engine.
+            let bytes = path.with_i16_range(caller, 0, len, ascii::full_input)?;
+            return Ok(bytes.is_some_and(|bytes| regex.is_match(&bytes)));
+        }
+        let text = units(caller, path)?;
+        let matcher = host_ref::<Self, _>(caller, handle, "invalid path matcher")?;
+        Ok(matcher.matches_java(&text))
     }
 }
 
@@ -60,9 +82,66 @@ impl CompleteMatch {
 // CharSequences continue to use a temporary bulk transfer for every step.
 const MAX_CACHED_UNITS: usize = 64 * 1024;
 
-struct Input {
-    units: Vec<u16>,
-    ascii: OnceLock<Vec<u8>>,
+#[derive(Clone)]
+enum Input {
+    Latin1(Vec<u8>),
+    Utf16(Vec<u16>, Option<Vec<u8>>),
+}
+
+impl Input {
+    fn len(&self) -> usize {
+        match self {
+            Self::Latin1(bytes) => bytes.len(),
+            Self::Utf16(units, _) => units.len(),
+        }
+    }
+
+    // The byte regex translator only emits positive ASCII classes. Bytes
+    // 128..=255 therefore preserve both offsets and the original Latin-1
+    // text, including for a later usePattern or end-state replay.
+    fn latin1(units: &[u16]) -> Option<Self> {
+        if !encoding_rs::mem::is_utf16_latin1(units) {
+            return None;
+        }
+        // The width check proves this packing operation is lossless.
+        let mut bytes = vec![0; units.len()];
+        encoding_rs::mem::convert_utf16_to_latin1_lossy(units, &mut bytes);
+        Some(Self::Latin1(bytes))
+    }
+
+    fn cached(units: &[u16], ascii: bool) -> Self {
+        if !ascii {
+            return Self::Utf16(units.to_vec(), None);
+        }
+        Self::latin1(units)
+            .unwrap_or_else(|| Self::Utf16(units.to_vec(), Some(ascii::project(units))))
+    }
+
+    fn prepare(&mut self) {
+        if let Self::Utf16(units, projected @ None) = self {
+            if let Some(narrow) = Self::latin1(units) {
+                #[cfg(test)]
+                input_memory::before_swap(units, &narrow);
+                *self = narrow;
+            } else {
+                *projected = Some(ascii::project(units));
+            }
+        }
+    }
+
+    fn bytes(&self) -> &[u8] {
+        match self {
+            Self::Latin1(bytes) | Self::Utf16(_, Some(bytes)) => bytes,
+            Self::Utf16(_, None) => unreachable!("unprepared regex input"),
+        }
+    }
+
+    fn view(&self) -> Text<'_> {
+        match self {
+            Self::Latin1(bytes) => Text::Latin1(bytes),
+            Self::Utf16(units, _) => Text::Utf16(units),
+        }
+    }
 }
 
 // End flags describe failed alternatives as well as the winning match.
@@ -75,8 +154,14 @@ struct Replay {
     search: bool,
 }
 
-#[derive(Clone)]
+struct AsciiStep {
+    regex: Arc<Regex>,
+    at: usize,
+    search: bool,
+}
+
 struct Matcher {
+    workspace: engine::Workspace,
     input: Option<Arc<Input>>,
     replay: Option<Replay>,
     captures: Option<(Weak<Regex>, CaptureLocations)>,
@@ -95,6 +180,7 @@ struct Matcher {
 impl Matcher {
     fn new(length: usize) -> Self {
         Self {
+            workspace: engine::Workspace::default(),
             input: None,
             replay: None,
             captures: None,
@@ -121,14 +207,7 @@ impl Matcher {
         self.to = length;
     }
 
-    fn step(
-        &mut self,
-        program: &Arc<Program>,
-        input: &Arc<Input>,
-        operation: i32,
-        index: i32,
-    ) -> i32 {
-        let text = &input.units;
+    fn ascii_step(&self, program: &Program, len: usize, operation: i32) -> Option<AsciiStep> {
         let search = operation == abi::FIND;
         let at = if search {
             self.last + usize::from(self.first == self.last as i32)
@@ -142,16 +221,32 @@ impl Matcher {
         };
         if (search || operation == abi::MATCHES)
             && self.from == 0
-            && self.to == text.len()
+            && self.to == len
             && at <= self.to
             && self.anchoring
             && !self.transparent
-            && let Some(regex) = program
-                .ascii
-                .as_ref()
-                .and_then(|key| key.get(mode, text.len()))
+            && let Some(regex) = program.ascii.as_ref().and_then(|key| key.get(mode, len))
         {
-            let bytes = input.ascii.get_or_init(|| ascii::project(text));
+            Some(AsciiStep { regex, at, search })
+        } else {
+            None
+        }
+    }
+
+    fn step(
+        &mut self,
+        program: &Arc<Program>,
+        input: &mut Arc<Input>,
+        operation: i32,
+        index: i32,
+        ascii: Option<AsciiStep>,
+    ) -> i32 {
+        if let Some(AsciiStep { regex, at, search }) = ascii {
+            self.replay = None;
+            if matches!(**input, Input::Utf16(_, None)) {
+                Arc::make_mut(input).prepare();
+            }
+            let bytes = input.bytes();
             self.replay = Some(Replay {
                 program: program.clone(),
                 input: input.clone(),
@@ -195,31 +290,43 @@ impl Matcher {
             self.previous = Some(self.last);
             return i32::from(self.first >= 0);
         }
-        self.search(program, text, operation, index)
+        self.search_view(program, input.view(), operation, index)
     }
 
     fn resolve_ends(&mut self) {
         if let Some(replay) = self.replay.take() {
             let bounds = Bounds {
                 from: 0,
-                to: replay.input.units.len(),
+                to: replay.input.len(),
                 anchoring: true,
                 transparent: false,
                 previous: replay.at,
                 last: replay.at,
             };
             replay.program.find(
-                &replay.input.units,
+                replay.input.view(),
                 bounds,
                 replay.at,
                 replay.search,
                 !replay.search,
                 &mut self.ends,
+                &mut self.workspace,
+                None,
             );
         }
     }
 
     fn search(&mut self, program: &Program, text: &[u16], operation: i32, index: i32) -> i32 {
+        self.search_view(program, Text::Utf16(text), operation, index)
+    }
+
+    fn search_view(
+        &mut self,
+        program: &Program,
+        text: Text<'_>,
+        operation: i32,
+        index: i32,
+    ) -> i32 {
         let at = match operation {
             abi::FIND => {
                 let at = (self.last + usize::from(self.first == self.last as i32)).max(self.from);
@@ -260,6 +367,8 @@ impl Matcher {
             search,
             operation == abi::MATCHES,
             &mut self.ends,
+            &mut self.workspace,
+            Some(&mut self.groups),
         );
         if let Some(groups) = result {
             self.first = groups[0];
@@ -331,6 +440,24 @@ pub(super) fn link<T: 'static>(
             Ok(i32::from(len != 0))
         },
     )?;
+    // Old images have no Java release argument. As with SniRegexCompile,
+    // use the latest supported Java tables. Keep the nullable error ABI.
+    linker.func_wrap(
+        MODULE,
+        Import::SplitString.name(),
+        |mut caller: Caller<'_, T>,
+         input: GuestArray,
+         pattern: GuestArray,
+         limit: i32,
+         result: GuestArray,
+         string: Rooted<StructRef>| {
+            let source = units(&mut caller, &pattern)?;
+            let Ok(program) = Program::compile(&source, 0, 25) else {
+                return Ok(None);
+            };
+            split_program(caller, &program, input, limit, false, result, string).map(Some)
+        },
+    )?;
     linker.func_wrap(MODULE, Import::RegexCompile.name(), compile::<T>)?;
     linker.func_wrap(
         MODULE,
@@ -355,11 +482,15 @@ pub(super) fn link<T: 'static>(
         MODULE,
         Import::RegexSnapshot.name(),
         |mut caller: Caller<'_, T>, state: Handle| {
-            let mut copy = matcher(&caller, &state)?.clone();
-            // MatchResult owns its own Java snapshot and cannot search again.
-            copy.input = None;
-            copy.replay = None;
-            copy.captures = None;
+            // MatchResult owns its Java text snapshot. Copy the offsets only;
+            // cloning the matcher would allocate a second CaptureLocations.
+            let state = matcher(&caller, &state)?;
+            let copy = Matcher {
+                first: state.first,
+                last: state.last,
+                groups: state.groups.clone(),
+                ..Matcher::new(state.to)
+            };
             ExternRef::new(&mut caller, copy)
         },
     )?;
@@ -376,23 +507,36 @@ pub(super) fn link<T: 'static>(
             let program = program(&caller, &pattern)?;
             let immutable = operation & abi::STRING_INPUT != 0;
             let operation = operation & !abi::STRING_INPUT;
-            let cached = matcher_mut(&mut caller, &state)?.input.take();
-            let input = if immutable && let Some(input) = cached {
-                input
-            } else {
+            let current = matcher(&caller, &state)?;
+            let cached = current.input.as_ref().filter(|_| immutable);
+            let len = match cached {
+                Some(text) => text.len(),
+                None => input.len(&caller)? as usize,
+            };
+            if !immutable || len > MAX_CACHED_UNITS {
                 let text = units(&mut caller, &input)?;
-                if !immutable || text.len() > MAX_CACHED_UNITS {
-                    return Ok(
-                        matcher_mut(&mut caller, &state)?.search(&program, &text, operation, index)
-                    );
-                }
-                Arc::new(Input {
-                    units: text,
-                    ascii: OnceLock::new(),
-                })
+                let state = matcher_mut(&mut caller, &state)?;
+                state.input = None;
+                return Ok(state.search(&program, &text, operation, index));
+            }
+            // Select once. The ASCII translation cache counts each use, so
+            // asking again during matching could change the selected route.
+            let ascii = current.ascii_step(&program, len, operation);
+            let fresh = if cached.is_none() {
+                // The checked slice is borrowed only while preparing the owned
+                // cache. Neither matching nor replay runs under the GC guard.
+                let text = input.with_i16_range(&mut caller, 0, len, |units| {
+                    Input::cached(units, ascii.is_some())
+                })?;
+                Some(Arc::new(text))
+            } else {
+                None
             };
             let state = matcher_mut(&mut caller, &state)?;
-            let status = state.step(&program, &input, operation, index);
+            let mut input = fresh
+                .or_else(|| state.input.take())
+                .expect("cached or fresh regex input");
+            let status = state.step(&program, &mut input, operation, index, ascii);
             state.input = Some(input);
             Ok(status)
         },
@@ -539,42 +683,92 @@ fn replace<T: 'static>(
     replacement: Option<GuestArray>,
     operation: i32,
 ) -> Result<(Option<GuestArray>, i32)> {
-    let text = units(&mut caller, &input)?;
+    let program = program(&caller, &pattern)?;
+    if operation == abi::APPEND_TAIL {
+        let start = matcher(&caller, &state)?.append_position;
+        let Some(count) = (input.len(&caller)? as usize).checked_sub(start) else {
+            return Ok((None, abi::BAD_INDEX));
+        };
+        let tail = input.with_i16_range(&mut caller, start as u32, count, <[u16]>::to_vec)?;
+        return Ok((Some(char_array_from_slice(&mut caller, &input, &tail)?), 0));
+    }
     let replacement = replacement
         .map(|array| units(&mut caller, &array))
         .transpose()?;
-    let program = program(&caller, &pattern)?;
-    let state = matcher_mut(&mut caller, &state)?;
-    if operation == abi::APPEND_TAIL {
-        let Some(tail) = text.get(state.append_position..) else {
-            return Ok((None, abi::BAD_INDEX));
-        };
-        return Ok((Some(char_array_from_slice(&mut caller, &input, tail)?), 0));
-    }
     let mut result = Vec::new();
     if operation == abi::APPEND_REPLACEMENT {
-        if let Err(status) = append(&program, state, &text, replacement.as_deref(), &mut result) {
+        // Only the unmatched span and referenced groups are copied. Moving
+        // the matcher out releases the store borrow without cloning groups.
+        // The callback cannot re-enter Java. Restore before propagating errors.
+        let len = input.len(&caller)? as usize;
+        let current = std::mem::replace(matcher_mut(&mut caller, &state)?, Matcher::new(0));
+        let status = input.with_i16_range(&mut caller, 0, len, |text| {
+            append(
+                &program,
+                &current,
+                Text::Utf16(text),
+                replacement.as_deref(),
+                &mut result,
+            )
+        });
+        *matcher_mut(&mut caller, &state)? = current;
+        if let Err(status) = status? {
             return Ok((None, status));
         }
     } else {
         if operation == abi::REPLACE_FIRST && replacement.is_none() {
             return Ok((None, abi::NULL_REPLACEMENT));
         }
-        state.reset(text.len());
-        if state.search(&program, &text, abi::FIND, 0) != 1 {
+        // RegexStep caches only immutable Strings. reset(CharSequence) clears
+        // that cache even when the replacement input has the same length.
+        let cached = matcher(&caller, &state)?.input.clone();
+        let fresh;
+        let text = if let Some(input) = cached.as_deref() {
+            input.view()
+        } else {
+            fresh = units(&mut caller, &input)?;
+            Text::Utf16(&fresh)
+        };
+        let mut current = matcher_mut(&mut caller, &state)?;
+        current.reset(text.len());
+        if current.search_view(&program, text, abi::FIND, 0) != 1 {
             return Ok((None, 0));
         }
+        let Some(replacement) = replacement.as_deref() else {
+            return Ok((None, abi::NULL_REPLACEMENT));
+        };
+        // The guest still holds UTF-16. For long unchanged runs a slice
+        // copy avoids expanding the Latin-1 cache back to the original.
+        // Each WasmGC slice is released before the next search.
+        const DIRECT_COPY_MIN: usize = 1024;
         loop {
-            if let Err(status) = append(&program, state, &text, replacement.as_deref(), &mut result)
-            {
+            let gap = current.append_position..current.first as usize;
+            if matches!(text, Text::Latin1(_)) && gap.len() >= DIRECT_COPY_MIN {
+                input.with_i16_range(&mut caller, gap.start as u32, gap.len(), |units| {
+                    result.extend_from_slice(units)
+                })?;
+                current = matcher_mut(&mut caller, &state)?;
+            } else if !text.append_range(gap, &mut result) {
+                return Ok((None, abi::BAD_INDEX));
+            }
+            if let Err(status) = substitute(&program, current, text, replacement, &mut result) {
                 return Ok((None, status));
             }
-            state.append_position = state.last;
-            if operation == abi::REPLACE_FIRST || state.search(&program, &text, abi::FIND, 0) != 1 {
+            current.append_position = current.last;
+            if operation == abi::REPLACE_FIRST
+                || current.search_view(&program, text, abi::FIND, 0) != 1
+            {
                 break;
             }
         }
-        result.extend_from_slice(&text[state.append_position..]);
+        let tail = current.append_position..text.len();
+        if matches!(text, Text::Latin1(_)) && tail.len() >= DIRECT_COPY_MIN {
+            input.with_i16_range(&mut caller, tail.start as u32, tail.len(), |units| {
+                result.extend_from_slice(units)
+            })?;
+        } else {
+            text.append_range(tail, &mut result);
+        }
     }
     Ok((Some(char_array(&mut caller, &input, result)?), 0))
 }
@@ -582,7 +776,7 @@ fn replace<T: 'static>(
 fn append(
     program: &Program,
     state: &Matcher,
-    text: &[u16],
+    text: Text<'_>,
     replacement: Option<&[u16]>,
     output: &mut Vec<u16>,
 ) -> std::result::Result<(), i32> {
@@ -590,10 +784,9 @@ fn append(
         return Err(abi::UNMATCHED);
     }
     let replacement = replacement.ok_or(abi::NULL_REPLACEMENT)?;
-    let unmatched = text
-        .get(state.append_position..state.first as usize)
-        .ok_or(abi::BAD_INDEX)?;
-    output.extend_from_slice(unmatched);
+    if !text.append_range(state.append_position..state.first as usize, output) {
+        return Err(abi::BAD_INDEX);
+    }
     substitute(program, state, text, replacement, output)?;
     Ok(())
 }
@@ -601,7 +794,7 @@ fn append(
 fn substitute(
     program: &Program,
     state: &Matcher,
-    text: &[u16],
+    text: Text<'_>,
     replacement: &[u16],
     output: &mut Vec<u16>,
 ) -> std::result::Result<(), i32> {
@@ -659,41 +852,47 @@ fn substitute(
             }
         };
         let (start, end) = state.offsets(program, abi::GROUP, group as i32, None);
-        if start >= 0 {
-            output.extend_from_slice(
-                text.get(start as usize..end as usize)
-                    .ok_or(abi::BAD_INDEX)?,
-            );
+        if start >= 0 && !text.append_range(start as usize..end as usize, output) {
+            return Err(abi::BAD_INDEX);
         }
     }
     Ok(())
 }
 
 fn quote<T>(mut caller: Caller<'_, T>, input: GuestArray, operation: i32) -> Result<GuestArray> {
-    let text = units(&mut caller, &input)?;
-    let mut result = Vec::new();
-    if operation == abi::QUOTE_REPLACEMENT {
-        if text.iter().all(|unit| !matches!(unit, 36 | 92)) {
-            return Ok(input);
-        }
-        for unit in text {
-            if matches!(unit, 36 | 92) {
-                result.push(92);
+    let len = input.len(&caller)? as usize;
+    let result = input.with_i16_range(&mut caller, 0, len, |text| {
+        if operation == abi::QUOTE_REPLACEMENT {
+            // Return the original array if no dollar or backslash needs escaping.
+            let first = text.iter().position(|unit| matches!(unit, 36 | 92))?;
+            let mut output = Vec::with_capacity(len + 1);
+            output.extend_from_slice(&text[..first]);
+            for &unit in &text[first..] {
+                if matches!(unit, 36 | 92) {
+                    output.push(92);
+                }
+                output.push(unit);
             }
-            result.push(unit);
+            return Some(output);
         }
-    } else {
-        result.extend([92, 81]);
-        for (index, &unit) in text.iter().enumerate() {
-            if unit == 92 && text.get(index + 1) == Some(&69) {
-                result.extend([92, 69, 92, 92, 69, 92, 81]);
-            } else if unit != 69 || index == 0 || text[index - 1] != 92 {
-                result.push(unit);
+        let mut output = Vec::with_capacity(len + 4);
+        output.extend([92, 81]);
+        let mut start = 0;
+        for (index, pair) in text.windows(2).enumerate() {
+            if pair == [92, 69] {
+                output.extend_from_slice(&text[start..index]);
+                output.extend([92, 69, 92, 92, 69, 92, 81]);
+                start = index + 2;
             }
         }
-        result.extend([92, 69]);
+        output.extend_from_slice(&text[start..]);
+        output.extend([92, 69]);
+        Some(output)
+    })?;
+    match result {
+        Some(text) => char_array(&mut caller, &input, text),
+        None => Ok(input),
     }
-    char_array(&mut caller, &input, result)
 }
 
 // Keep the actual capture numbers, including unnamed groups between named ones.
@@ -724,7 +923,7 @@ fn names<T>(
 }
 
 fn split<T>(
-    mut caller: Caller<'_, T>,
+    caller: Caller<'_, T>,
     pattern: Handle,
     input: GuestArray,
     limit: i32,
@@ -732,45 +931,81 @@ fn split<T>(
     array: GuestArray,
     string: Rooted<StructRef>,
 ) -> Result<GuestArray> {
-    let text = units(&mut caller, &input)?;
     let regex = program(&caller, &pattern)?;
-    let ranges = if let Some(delimiter) = regex.literal_unit() {
-        let matches = text
-            .iter()
-            .enumerate()
-            .filter_map(|(index, &unit)| (unit == delimiter).then_some(index..index + 1));
-        split_ranges(text.len(), matches, limit, delimiters != 0)
+    split_program(caller, &regex, input, limit, delimiters != 0, array, string)
+}
+
+fn split_program<T>(
+    mut caller: Caller<'_, T>,
+    regex: &Program,
+    input: GuestArray,
+    limit: i32,
+    delimiters: bool,
+    array: GuestArray,
+    string: Rooted<StructRef>,
+) -> Result<GuestArray> {
+    let length = input.len(&caller)? as usize;
+    let mut owned = None;
+    let ranges = if limit == 1 {
+        split_ranges(length, std::iter::empty(), limit, delimiters)
+    } else if let Some(delimiter) = regex.literal_unit() {
+        input.with_i16_range(&mut caller, 0, length, |text| {
+            let matches = text
+                .iter()
+                .enumerate()
+                .filter_map(|(index, &unit)| (unit == delimiter).then_some(index..index + 1));
+            split_ranges(length, matches, limit, delimiters)
+        })?
     } else if let Some(fast) = regex
         .ascii
         .as_ref()
-        .and_then(|key| key.get(ascii::Mode::Search, text.len()))
+        .and_then(|key| key.get(ascii::Mode::Search, length))
     {
-        let bytes = ascii::project(&text);
+        let bytes = input.with_i16_range(&mut caller, 0, length, ascii::project)?;
         split_ranges(
-            text.len(),
+            length,
             fast.find_iter(&bytes).map(|m| m.range()),
             limit,
-            delimiters != 0,
+            delimiters,
         )
     } else {
-        let mut matcher = Matcher::new(text.len());
+        let text = units(&mut caller, &input)?;
+        let mut matcher = Matcher::new(length);
         let matches = std::iter::from_fn(|| {
-            (matcher.search(&regex, &text, abi::FIND, 0) == 1)
+            (matcher.search(regex, &text, abi::FIND, 0) == 1)
                 .then(|| matcher.first as usize..matcher.last)
         });
-        split_ranges(text.len(), matches, limit, delimiters != 0)
+        let ranges = split_ranges(length, matches, limit, delimiters);
+        owned = Some(text);
+        ranges
     };
-    let string_type = string.ty(&caller)?;
-    let allocator = PayloadAllocator::new(&mut caller, string_type);
+    // Older Wasm and mutable CharSequences supply a default String with
+    // no backing array. Only reuse a String backed by this exact input.
     let mut results = Vec::with_capacity(ranges.len());
-    for range in ranges {
-        let units = char_array_from_slice(&mut caller, &input, &text[range])?;
-        let string = PayloadAllocator::allocate(
-            &mut caller,
-            &allocator,
-            &[Val::AnyRef(Some(units.to_anyref()))],
-        )?;
+    if ranges.len() == 1
+        && ranges[0] == (0..length)
+        && let Val::AnyRef(Some(backing)) = string.payload_field(&mut caller, 0)?
+        && Rooted::ref_eq(&caller, &backing, &input.to_anyref())?
+    {
         results.push(Val::AnyRef(Some(string.to_anyref())));
+    } else if !ranges.is_empty() {
+        let text = match owned {
+            Some(text) => text,
+            None => units(&mut caller, &input)?,
+        };
+        let string_type = string.ty(&caller)?;
+        let allocator = PayloadAllocator::new(&mut caller, string_type);
+        let chars = input.ty(&caller)?;
+        let chars = ArrayRefPre::new(&mut caller, chars);
+        for range in ranges {
+            let units = ArrayRef::new_from_i16_slice(&mut caller, &chars, &text[range])?;
+            let string = PayloadAllocator::allocate(
+                &mut caller,
+                &allocator,
+                &[Val::AnyRef(Some(units.to_anyref()))],
+            )?;
+            results.push(Val::AnyRef(Some(string.to_anyref())));
+        }
     }
     let template = array.ty(&caller)?;
     let array = ArrayRefPre::new(&mut caller, template);

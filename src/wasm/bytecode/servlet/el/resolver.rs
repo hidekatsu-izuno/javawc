@@ -5,8 +5,8 @@ mod index;
 mod invoke;
 mod jsp_implicit;
 mod jsp_import;
-mod jsp_scoped;
 mod jsp_not_found;
+mod jsp_scoped;
 mod optional;
 mod record;
 mod static_field;
@@ -66,7 +66,7 @@ impl Resolver {
         }
         if self.0 == ElIndex {
             if decl.name == "findBeanMethod" {
-                return crate::wasm::bytecode::beans::find_action(l, c);
+                return crate::wasm::bytecode::beans::find_action(true, l, c);
             }
             if decl.name == "findStaticMember" {
                 return crate::wasm::bytecode::beans::find_static_member(l, c);
@@ -118,17 +118,7 @@ impl Resolver {
                 W::Return,
             ]);
         } else {
-            c.extend([
-                W::LocalGet(1),
-                W::LocalGet(2),
-                W::LocalGet(3),
-                W::Call(virtual_call(
-                    CONTEXT,
-                    "setPropertyResolved",
-                    "(Ljava/lang/Object;Ljava/lang/Object;)V",
-                    l,
-                )?),
-            ]);
+            resolved(!bundle && matches!(name, "getValue" | "setValue"), l, c)?;
             match name {
                 "getValue" if bundle => {
                     let string =
@@ -215,28 +205,7 @@ impl Resolver {
                         c.extend(get(class, 0, 0));
                         c.push(W::If(BlockType::Empty));
                     }
-                    exceptions::throw_new_with_detail(
-                        error,
-                        [
-                            W::Call(word("ELResolver not writable for type [", l)),
-                            W::LocalGet(2),
-                            W::Call(virtual_call(
-                                Builtin::Object,
-                                "getClass",
-                                "()Ljava/lang/Class;",
-                                l,
-                            )?),
-                            W::Call(virtual_call(
-                                Builtin::Class,
-                                "getName",
-                                "()Ljava/lang/String;",
-                                l,
-                            )?),
-                            W::Call(word("]", l)),
-                            W::Call(l.concatenate_strings(3)),
-                        ],
-                        c,
-                    );
+                    c.extend(exceptions::throw_new(error));
                     if !bundle {
                         c.push(W::End);
                         exceptions::open_catch(c);
@@ -255,34 +224,14 @@ impl Resolver {
                         ]);
                         exceptions::close_catch(c);
                         rethrow_unless(5, Builtin::UnsupportedOperationException, l, c);
-                        c.extend([
-                            W::LocalGet(5),
-                            W::Call(virtual_call(
-                                Builtin::Object,
-                                "toString",
-                                "()Ljava/lang/String;",
-                                l,
-                            )?),
-                            W::LocalSet(4),
-                        ]);
-                        c.extend(exceptions::new_throwable(
-                            error,
-                            W::LocalGet(5),
-                            W::LocalGet(4),
-                            true,
-                        ));
-                        c.push(W::Throw(exceptions::TAG));
+                        c.extend(exceptions::throw_new(error));
                     }
                 }
                 _ => unreachable!(),
             }
         }
         c.push(W::End);
-        if !bundle && name == "isReadOnly" {
-            c.extend(get(class, 0, 0));
-        } else {
-            fallback(name, c);
-        }
+        fallback(name, c);
         Ok(
             if (bundle && name == "getValue") || (!bundle && name == "setValue") {
                 vec![PAYLOAD]
@@ -291,6 +240,29 @@ impl Resolver {
             },
         )
     }
+}
+
+// A type/read-only query marks resolution without notifying listeners.
+fn resolved<R: Read + Seek>(
+    notify: bool,
+    l: &mut Linker<R>,
+    c: &mut Vec<W<'static>>,
+) -> Result<()> {
+    c.push(W::LocalGet(1));
+    let descriptor = if !notify {
+        c.push(W::I32Const(1));
+        "(Z)V"
+    } else {
+        c.extend([W::LocalGet(2), W::LocalGet(3)]);
+        "(Ljava/lang/Object;Ljava/lang/Object;)V"
+    };
+    c.push(W::Call(virtual_call(
+        CONTEXT,
+        "setPropertyResolved",
+        descriptor,
+        l,
+    )?));
+    Ok(())
 }
 
 // Keep the application exception as the direct cause of ELException.
@@ -431,6 +403,24 @@ fn composite<R: Read + Seek>(
                 "(Ljava/lang/Class;)Z",
                 l,
             )?),
+            W::If(BlockType::Result(ValType::I32)),
+            W::I32Const(0),
+            W::Else,
+            W::LocalGet(value),
+            W::LocalGet(best),
+            W::Call(virtual_call(
+                Builtin::Class,
+                "isAssignableFrom",
+                "(Ljava/lang/Class;)Z",
+                l,
+            )?),
+            W::I32Eqz,
+            W::If(BlockType::Empty),
+            W::RefNull(NULL_REF),
+            W::Return,
+            W::End,
+            W::I32Const(1),
+            W::End,
             W::End,
             W::If(BlockType::Empty),
             W::LocalGet(value),

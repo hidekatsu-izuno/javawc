@@ -7,8 +7,15 @@ trap 'rm -rf "$work"' EXIT
 javac --release 8 -Xlint:-options -d "$work/classes" tests/fixtures/IppJobProbe.java
 jar cfe "$work/app.jar" IppJobProbe -C "$work/classes" .
 "$cli" compile --java-version "${JAVAWC_JAVA_VERSION:-25}" "$work/app.jar" -o "$work/app.wasm"
-env -u JAVAWC_IPP_URI "$cli" run "$work/app.wasm" >"$work/offline"
+"$cli" run "$work/app.wasm" >"$work/offline"
 grep -qx offline "$work/offline"
+for uri in http://printer/ ipp://user@printer/ ipps://printer/path#fragment ipp://printer:99999/; do
+    if "$cli" run --ipp-uri "$uri" "$work/app.wasm" >"$work/out" 2>"$work/err"; then
+        echo "accepted invalid printer URI $uri" >&2
+        exit 1
+    fi
+    grep -q -- '--ipp-uri' "$work/err"
+done
 python3 tests/fixtures/ipp_server.py --output "$work/jobs" -- "$cli" run "$work/app.wasm" >"$work/actual"
 printf 'sent\ncomplete\nend\nsingle use\n' | diff -u - "$work/actual"
 python3 - "$work/jobs" <<'PY'
@@ -25,7 +32,7 @@ for job in (1, 2):
         assert "試験".encode() in body
         assert b"copies\x00\x04\x00\x00\x00\x03" in body
 PY
-python3 tests/fixtures/ipp_server.py --reject --output "$work/errors" -- "$cli" run "$work/app.wasm" >"$work/rejected"
+python3 tests/fixtures/ipp_server.py --config --reject --output "$work/errors" -- "$cli" run "$work/app.wasm" >"$work/rejected"
 printf 'failed\nend\nrejected\n' | diff -u - "$work/rejected"
 python3 tests/fixtures/ipp_server.py --job-state 3 --output "$work/pending" -- "$cli" run "$work/app.wasm" >"$work/queued"
 printf 'sent\nend\nsingle use\n' | diff -u - "$work/queued"

@@ -41,6 +41,7 @@ mod instant;
 mod integer_parse;
 mod jar_manifest;
 mod language;
+pub(super) use language::guest_environment_name;
 mod legacy_time_zone;
 mod local_date;
 pub(super) mod locale;
@@ -55,7 +56,7 @@ mod credential_permission;
 mod property_permission;
 mod printdoc;
 mod jndildap;
-mod ipp;
+pub(super) mod ipp;
 mod midi_file;
 mod sampled;
 mod jndiname;
@@ -153,6 +154,11 @@ pub(super) struct Runtime {
     pub mounts: Vec<(String, Dir)>,
     channel_locks: filesystem::ChannelLocks,
     watch_event_limit: std::sync::OnceLock<usize>,
+    #[cfg(any(unix, windows))]
+    configuration_base: Option<std::path::PathBuf>,
+    net_properties: std::sync::OnceLock<HashMap<String, String>>,
+    security_settings: std::sync::OnceLock<language::security::Settings>,
+    jaxp_access: Option<language::jaxp::Defaults>,
     url_mime_types: std::sync::OnceLock<Option<Box<HashMap<String, String>>>>,
     user_mime_types: std::sync::OnceLock<HashMap<String, String>>,
     preferences: filesystem::PreferencesStore,
@@ -293,6 +299,8 @@ impl Runtime {
                 .collect(),
             assertions: assertions::Launch::from_environment(environment),
             runtime_info: management::runtime::Info::from_environment(environment),
+            #[cfg(any(unix, windows))]
+            configuration_base: filesystem::configuration_base(),
             startup_serial_filter: properties.get("jdk.serialFilter").cloned(),
             properties,
             startup_charset,

@@ -63,6 +63,14 @@ pub(in crate::wasm::bytecode) enum Param {
     Long(i64),
     Double(u64),
     Class(String),
+    Enum(String, String),
+    Null,
+    Array {
+        descriptor: String,
+        values: Vec<Param>,
+        // This is a linker index, never a reference to a build-store object.
+        slot: std::sync::OnceLock<u32>,
+    },
 }
 
 #[derive(Debug, Default)]
@@ -121,6 +129,8 @@ struct Discovery {
     beans: Vec<Bean>,
     synthetic: Vec<Synthetic>,
     parameter_key: Option<(i32, String)>,
+    parameter_array: Option<(String, Vec<Param>)>,
+    parameter_enum: Option<String>,
     // Each binding consumes one string. Keep its owner and index so the
     // registration and validation views can share the original name.
     binding_starts: Vec<usize>,
@@ -143,6 +153,16 @@ struct Discovery {
 
 impl Discovery {
     fn push_parameter(&mut self, handle: i32, value: Param) -> wasmtime::Result<i32> {
+        if let Some((_, values)) = &mut self.parameter_array {
+            ensure!(
+                self.parameter_key
+                    .as_ref()
+                    .is_some_and(|(id, _)| *id == handle),
+                "mismatched CDI array owner"
+            );
+            values.push(value);
+            return Ok(handle);
+        }
         let (owner, key) = self
             .parameter_key
             .take()
@@ -298,6 +318,52 @@ fn synthetic(
         11 => return state.push_parameter(handle, Param::Boolean(number != 0)),
         12 => return state.push_parameter(handle, Param::Int(number)),
         13 => return state.push_parameter(handle, Param::Class(value)),
+        // Array elements use the scalar operations and the same discovery
+        // budget. Only one dimension is exposed by the builder API.
+        21 => {
+            ensure!(
+                state.parameter_array.is_none() && value.starts_with('['),
+                "invalid CDI parameter array"
+            );
+            state.parameter_array = Some((value.replace('.', "/"), Vec::new()));
+            return Ok(handle);
+        }
+        22 => {
+            let (descriptor, values) = state
+                .parameter_array
+                .take()
+                .ok_or_else(|| wasmtime::Error::msg("missing CDI parameter array"))?;
+            return state.push_parameter(
+                handle,
+                Param::Array {
+                    descriptor,
+                    values,
+                    slot: Default::default(),
+                },
+            );
+        }
+        23 => {
+            ensure!(
+                state.parameter_array.is_some(),
+                "unexpected null CDI parameter"
+            );
+            return state.push_parameter(handle, Param::Null);
+        }
+        24 => {
+            ensure!(
+                state.parameter_enum.is_none(),
+                "unfinished CDI enum parameter"
+            );
+            state.parameter_enum = Some(value.replace('.', "/"));
+            return Ok(handle);
+        }
+        25 => {
+            let class = state
+                .parameter_enum
+                .take()
+                .ok_or_else(|| wasmtime::Error::msg("missing CDI enum type"))?;
+            return state.push_parameter(handle, Param::Enum(class, value));
+        }
         _ => {}
     }
     ensure!(
@@ -756,7 +822,9 @@ impl Validation {
         callback.call(&mut self.store, ())?;
         let state = self.store.data_mut();
         anyhow::ensure!(
-            state.parameter_key.is_none(),
+            state.parameter_key.is_none()
+                && state.parameter_enum.is_none()
+                && state.parameter_array.is_none(),
             "missing CDI synthetic parameter value"
         );
         let mut components = std::mem::take(&mut state.synthetic);
@@ -847,6 +915,8 @@ pub(super) fn prepare(
             beans: Vec::new(),
             synthetic: Vec::new(),
             parameter_key: None,
+            parameter_array: None,
+            parameter_enum: None,
             binding_starts: Vec::new(),
             bindings: Vec::new(),
             limits,
@@ -867,7 +937,18 @@ pub(super) fn prepare(
     store.set_fuel(FUEL)?;
     let mut linker = Linker::new(&engine);
     for import in module.imports() {
-        if import.name() == "cdi-scanned-add" {
+        if matches!(
+            import.name(),
+            "intern-primitive-class" | "intern-builtin-class"
+        ) {
+            // Discovery runs in a single module. Its mirror globals already
+            // provide identity, with no other modules to intern against.
+            linker.func_wrap(
+                import.module(),
+                import.name(),
+                |mirror: Rooted<wasmtime::StructRef>| mirror,
+            )?;
+        } else if import.name() == "cdi-scanned-add" {
             linker.func_wrap(import.module(), import.name(), add)?;
         } else if import.name() == "cdi-meta-register" {
             linker.func_wrap(import.module(), import.name(), register_meta)?;

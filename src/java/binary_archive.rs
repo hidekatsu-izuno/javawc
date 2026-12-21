@@ -1173,7 +1173,7 @@ impl<R: Read + Seek> BinaryArchive<R> {
             // entry names are relative to the application class path root.
             let mut classes = zip::ZipWriter::new(Cursor::new(Vec::new()));
             let options = zip::write::SimpleFileOptions::default()
-                .compression_method(zip::CompressionMethod::Deflated);
+                .compression_method(zip::CompressionMethod::Stored);
             // Directory roots do not overlay multi-release entries, but the
             // physical META-INF/versions/... names still resolve via getResources.
             // JarURLConnection must see the same members in central-directory order.
@@ -1200,14 +1200,7 @@ impl<R: Read + Seek> BinaryArchive<R> {
                     };
                     // Class and nested ZIP spans must remain addressable by
                     // the resource packer. Each entry is virtualized once.
-                    let entry_options = if name.ends_with(".class")
-                        || crate::wasm::archive_runtime::resources::nested(name)
-                    {
-                        options.compression_method(zip::CompressionMethod::Stored)
-                    } else {
-                        options
-                    };
-                    classes.start_file(name, entry_options)?;
+                    classes.start_file(name, options)?;
                     classes.write_all(&resource_bytes(name, data)?)?;
                 }
             }
@@ -1496,7 +1489,7 @@ fn library_candidate(name: &str, prefix: &str, kind: Kind) -> bool {
     }
 }
 
-use crate::wasm::archive_runtime::jar_manifest::VersionedDirectories;
+use crate::wasm::archive_runtime::jar_manifest::{BASE_FEATURE, VersionedDirectories, overlay_feature};
 
 fn index<R: Read + Seek>(
     archive: &ZipArchive<R>,
@@ -1550,7 +1543,7 @@ fn index_for_loader<R: Read + Seek>(
     sort_entries(&mut versions);
     // Boot and OpenJDK 17/21 discover releases from files, not directories.
     // Select after reading the central directory so member order is irrelevant.
-    if mr && target >= 9 {
+    if mr && target > BASE_FEATURE as u32 {
         let mut overrides = HashMap::new();
         for entry in &versions {
             let Some((name, release)) =
@@ -1595,10 +1588,8 @@ fn effective_path<'a>(
     file_versions: &HashSet<String>,
 ) -> Option<(&'a str, u32)> {
     let (number, name) = path.strip_prefix("META-INF/versions/")?.split_once('/')?;
-    let release = number.parse::<u32>().ok()?;
-    if !(9..=target).contains(&release)
-        || number.starts_with('0')
-        || !number.bytes().all(|byte| byte.is_ascii_digit())
+    let release = overlay_feature(number)? as u32;
+    if release > target
         || name.is_empty()
         || name.starts_with("META-INF/")
         || (name.ends_with('/')
@@ -1703,7 +1694,7 @@ pub(crate) fn resource_bytes(name: &str, bytes: Vec<u8>) -> Result<Vec<u8>> {
         super::classfile::bound_declaration_stub(&bytes)
             .with_context(|| format!("building a virtual class for {name}"))
     } else if crate::wasm::archive_runtime::resources::is_archive(name, &bytes) {
-        crate::wasm::archive_runtime::resources::virtualize(bytes)
+        crate::wasm::archive_runtime::resources::virtualize(name, bytes)
     } else {
         Ok(bytes)
     }
@@ -1762,6 +1753,31 @@ mod tests {
     use std::io::Write;
 
     use super::*;
+
+    // Run each fixture in its own process so peak RSS belongs to one deployment.
+    #[cfg(target_os = "linux")]
+    #[test]
+    #[ignore = "requires a fixture from tests/measure-{archive-copies,boot-index}.sh"]
+    fn measure_archive_index() -> anyhow::Result<()> {
+        let path = std::path::PathBuf::from(std::env::var("JAVAWC_MEASURE_ARCHIVE")?);
+        let archive = BinaryArchive::open_deployment(
+            std::fs::File::open(&path)?,
+            JavaVersion::default(),
+            path.extension().is_some_and(|ext| ext == "war"),
+            Default::default(),
+            &Default::default(),
+            Some(&path),
+        )?;
+        if let Ok(count) = std::env::var("JAVAWC_EXPECT_DEPENDENCIES") {
+            let dependencies = archive.units().iter().filter(|u| u.scope == Scope::Dependency);
+            assert_eq!(dependencies.count(), count.parse::<usize>()?);
+        }
+        std::hint::black_box(archive.class_index());
+        let status = std::fs::read_to_string("/proc/self/status")?;
+        let peak = status.lines().find(|line| line.starts_with("VmHWM:")).unwrap();
+        println!("{} {peak}", path.display());
+        Ok(())
+    }
 
     #[test]
     fn derives_automatic_module_names_and_reads_service_configurations() {

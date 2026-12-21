@@ -100,7 +100,7 @@ impl Operation {
             W::LocalSet(signature),
         ]);
         if !constructor {
-            field(ty, method_type::ARRAY_ACCESSOR, signature, code);
+            field(ty, method_type::BASIC_HANDLE, signature, code);
             code.extend([
                 W::LocalTee(result),
                 W::RefIsNull,
@@ -126,7 +126,7 @@ impl Operation {
                 W::LocalTee(result),
                 W::StructSet {
                     struct_type_index: ty,
-                    field_index: method_type::ARRAY_ACCESSOR,
+                    field_index: method_type::BASIC_HANDLE,
                 },
                 W::LocalGet(result),
             ]);

@@ -42,15 +42,30 @@ mod zip_stream;
 use std::collections::HashSet;
 use std::ffi::{OsStr, OsString};
 use std::fs;
-use std::io::{Read, Write};
+#[cfg(test)]
+use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::process::{Command, ExitCode};
+use std::process::ExitCode;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use javawc::java::{
     JavaVersion,
     binary_archive::{BinaryArchive, ModuleOptions},
 };
+
+// All guest file access starts from these WASI directory handles. The
+// archive runtime obtains its mount table from the same preopens.
+fn preopen_directories(
+    builder: &mut wasmtime_wasi::WasiCtxBuilder,
+    directories: &[(PathBuf, String)],
+) -> anyhow::Result<()> {
+    for (host, guest) in directories {
+        builder
+            .preopened_dir(host, guest, wasmtime_wasi::FsPerms::ReadWrite)
+            .map_err(|error| error.context(format!("preopening {} for {guest}", host.display())))?;
+    }
+    Ok(())
+}
 
 pub(crate) trait MutexExt<T> {
     fn lock_unpoisoned(&self) -> std::sync::MutexGuard<'_, T>;
@@ -85,12 +100,7 @@ pub(super) fn is_assertion_switch(option: &str) -> bool {
 
 #[cfg(feature = "compiler")]
 pub fn run(action: &str, mut args: impl Iterator<Item = OsString>) -> Result<ExitCode, String> {
-    let external = std::env::var_os("JAVAWC_WASMTIME");
-    let executable = external
-        .as_deref()
-        .unwrap_or_else(|| OsStr::new("wasmtime"));
-    let mut command = Command::new(executable);
-    command.arg(action);
+    let mut cache_dir = None;
 
     let mut module = None;
     let mut names = HashSet::new();
@@ -111,13 +121,15 @@ pub fn run(action: &str, mut args: impl Iterator<Item = OsString>) -> Result<Exi
     let mut max_locales = None;
     let mut tls_cert = None;
     let mut tls_key = None;
+    let mut network = network::Access::default();
+    let mut inherit_dirs = true;
+    let mut guest_env = None;
     let mut directories = Vec::new();
     let mut environment = Vec::new();
     let mut processes = archive::process::Capabilities::default();
     let mut vm_arguments = Vec::new();
     let mut assertion_arguments = Vec::new();
     let mut trailing = Vec::new();
-    let mut embedded_invoke = None;
     let mut aot_enabled = true;
     while let Some(arg) = args.next() {
         match arg.to_str() {
@@ -127,6 +139,11 @@ pub fn run(action: &str, mut args: impl Iterator<Item = OsString>) -> Result<Exi
                 break;
             }
             Some("--no-aot-cache") => aot_enabled = false,
+            Some("--ipp-uri") => archive::ipp::configure(args.next())?,
+            Some("--aot-cache-dir") if cache_dir.is_none() => {
+                cache_dir = Some(PathBuf::from(args.next().filter(|v| !v.is_empty())
+                    .ok_or("--aot-cache-dir requires a directory")?));
+            }
             Some("--module") if matches!(action, "run" | "serve") => {
                 let spec = args.next().ok_or("--module requires NAME=PATH")?;
                 let (name, path) = spec
@@ -138,11 +155,10 @@ pub fn run(action: &str, mut args: impl Iterator<Item = OsString>) -> Result<Exi
                         "each --module requires a unique, nonempty module name and path".into(),
                     );
                 }
-                preloads.push((name.to_owned(), PathBuf::from(path), spec));
+                preloads.push((name.to_owned(), PathBuf::from(path)));
             }
             Some("--invoke") if action == "run" && invoke.is_none() => {
                 let name = args.next().ok_or("--invoke requires an export name")?;
-                command.arg("--invoke").arg(&name);
                 invoke = Some(name);
             }
             Some("--java-version") if action == "run" => {
@@ -167,26 +183,45 @@ pub fn run(action: &str, mut args: impl Iterator<Item = OsString>) -> Result<Exi
             Some(option) if action == "run" && crate::is_module_option(option) => {
                 crate::read_module_option(option, &mut module_options, &mut args)?;
             }
-            Some("--javax-to-jakarta") if action == "run" => remap_javax = true,
-            Some("--no-javax-to-jakarta") if action == "run" => remap_javax = false,
-            Some("--dir") => {
-                let spec = args.next().ok_or("--dir requires HOST[::GUEST]")?;
-                let text = spec.to_str().ok_or("--dir requires a UTF-8 path")?;
+            Some("--disable-javax-to-jakarta") if action == "run" => remap_javax = false,
+            Some("--allow-net") => {
+                let spec = args.next().ok_or("--allow-net requires HOST[:PORT] or CIDR")?;
+                network.add(spec.to_str().ok_or("--allow-net requires UTF-8")?)?;
+            }
+            Some("--allow-dir") => {
+                let spec = args.next().ok_or("--allow-dir requires HOST[::GUEST]")?;
+                let text = spec.to_str().ok_or("--allow-dir requires a UTF-8 path")?;
+                inherit_dirs = false;
+                if text.is_empty() {
+                    directories.clear();
+                    continue;
+                }
                 let (host, guest) = text.split_once("::").unwrap_or((text, text));
                 if host.is_empty() || guest.is_empty() {
-                    return Err("--dir requires nonempty host and guest paths".into());
+                    return Err("--allow-dir requires nonempty host and guest paths".into());
                 }
                 directories.push((PathBuf::from(host), guest.to_owned()));
-                command.arg("--dir").arg(spec);
             }
-            Some("--env") => {
-                let spec = args.next().ok_or("--env requires NAME=VALUE")?;
-                let (name, value) = spec
-                    .to_str()
-                    .and_then(|text| text.split_once('='))
-                    .filter(|(name, _)| !name.is_empty())
-                    .ok_or("--env requires a UTF-8 name and value in NAME=VALUE form")?;
-                environment.push((name.to_owned(), value.to_owned()));
+            Some("--allow-env") => {
+                let spec = args.next().ok_or("--allow-env requires NAME[=VALUE]")?;
+                let spec = spec.to_str().ok_or("--allow-env requires UTF-8")?;
+                let values = guest_env.get_or_insert_with(std::collections::BTreeMap::new);
+                if spec.is_empty() {
+                    values.clear();
+                    continue;
+                }
+                let (name, value) = match spec.split_once('=') {
+                    Some((name, value)) => (name, Some(value.to_owned())),
+                    None => (spec, std::env::var(spec).ok()),
+                };
+                if name.is_empty() || !archive::guest_environment_name(name) {
+                    return Err("empty or reserved environment variable name".into());
+                }
+                if let Some(value) = value {
+                    values.insert(name.to_owned(), value);
+                } else {
+                    values.remove(name);
+                }
             }
             Some("--allow-process") if action == "run" => {
                 let spec = args
@@ -273,6 +308,16 @@ pub fn run(action: &str, mut args: impl Iterator<Item = OsString>) -> Result<Exi
         }
     }
 
+    network.install()?;
+    environment.extend(guest_env.unwrap_or_else(|| {
+        std::env::vars_os().filter_map(|(name, value)| {
+            let name = name.into_string().ok()?;
+            if !archive::guest_environment_name(&name) {
+                return None;
+            }
+            Some((name, value.into_string().ok()?))
+        }).collect()
+    }));
     let module = module.ok_or_else(crate::cli_config::runtime_help)?;
     let runtime_arguments = javawc::wasm::archive_runtime::management::RUNTIME_ARGUMENTS_ENV;
     environment.retain(|(name, _)| name != runtime_arguments);
@@ -287,7 +332,17 @@ pub fn run(action: &str, mut args: impl Iterator<Item = OsString>) -> Result<Exi
     if !environment.iter().any(|(name, _)| *name == class_path) {
         environment.push((class_path, module.to_string_lossy().into_owned()));
     }
-    processes.directory = directories.first().map(|(host, _)| host.clone());
+    if inherit_dirs {
+        let cwd = std::env::current_dir().map_err(|error| error.to_string())?;
+        let user_dir = format!("{}user.dir", javawc::wasm::SYSTEM_PROPERTY_ENV_PREFIX);
+        if !environment.iter().any(|(key, _)| *key == user_dir) {
+            environment.push((user_dir, cwd.to_string_lossy().into_owned()));
+        }
+        let root = cwd.ancestors().last().ok_or("working directory has no root")?;
+        directories.push((root.to_owned(), "/".into()));
+    } else {
+        processes.directory = directories.first().map(|(host, _)| host.clone());
+    }
     if !assertion_arguments.is_empty() {
         use javawc::wasm::archive_runtime::ASSERTION_OPTIONS_ENV;
 
@@ -297,8 +352,8 @@ pub fn run(action: &str, mut args: impl Iterator<Item = OsString>) -> Result<Exi
         environment.push((ASSERTION_OPTIONS_ENV.to_owned(), options));
     }
     let open_cache = || {
-        if aot_enabled && processes.programs.is_empty() {
-            aot_cache::Cache::open(&directories)
+        if aot_enabled && !inherit_dirs && processes.programs.is_empty() {
+            aot_cache::Cache::open(&directories, cache_dir.as_deref())
         } else {
             None
         }
@@ -411,7 +466,6 @@ pub fn run(action: &str, mut args: impl Iterator<Item = OsString>) -> Result<Exi
             environment.push((LAUNCH_VM_ARGUMENTS_ENV.into(), vm_arguments.join(" ")));
         }
     };
-    let mut linked = None;
     if tls_cert.is_some() != tls_key.is_some() {
         return Err("--tls-cert and --tls-key must be specified together".into());
     }
@@ -442,26 +496,20 @@ pub fn run(action: &str, mut args: impl Iterator<Item = OsString>) -> Result<Exi
             javawc::wasm::uses_vm_launch_properties(&bytes),
             &mut environment,
         );
-        if imports_embedded_runtime(&bytes) {
-            return serve_embedded(
-                &bytes,
-                Default::default(),
-                addr.as_deref(),
-                context_path.as_deref().unwrap_or_default(),
-                max_locales,
-                &directories,
-                &environment,
-                None,
-                None,
-                None,
-                open_cache().as_ref(),
-            )
-            .map(|()| ExitCode::SUCCESS);
-        }
-        linked = Some(
-            Temporary::create(&bytes)
-                .map_err(|error| format!("unable to create HTTP component: {error}"))?,
-        );
+        return serve_embedded(
+            &bytes,
+            Default::default(),
+            addr.as_deref(),
+            "",
+            None,
+            &directories,
+            &environment,
+            None,
+            None,
+            None,
+            open_cache().as_ref(),
+        )
+        .map(|()| ExitCode::SUCCESS);
     } else if action == "serve" {
         let bytes = read(&module)?;
         if let Some(entry) = browser::entry(&bytes).map_err(|e| e.to_string())? {
@@ -499,49 +547,35 @@ pub fn run(action: &str, mut args: impl Iterator<Item = OsString>) -> Result<Exi
         if !binary && https_redirect.is_some() {
             return Err("--https-redirect-origin requires a binary Servlet deployment".into());
         }
-        if binary || javawc::wasm::is_servlet_component(&bytes) {
-            return serve_embedded(
-                &bytes,
-                libraries,
-                addr.as_deref(),
-                context_path.as_deref().unwrap_or_default(),
-                max_locales,
-                &directories,
-                &environment,
-                realm.as_deref(),
-                https_redirect,
-                tls_paths,
-                open_cache().as_ref(),
-            )
-            .map(|()| ExitCode::SUCCESS);
-        }
-        if realm.is_some() {
+        if realm.is_some() && !binary && !javawc::wasm::is_servlet_component(&bytes) {
             return Err("--realm requires a Servlet deployment".into());
         }
-        if imports_embedded_runtime(&bytes) {
-            return serve_embedded(
-                &bytes,
-                Default::default(),
-                addr.as_deref(),
-                context_path.as_deref().unwrap_or_default(),
-                max_locales,
-                &directories,
-                &environment,
-                None,
-                None,
-                None,
-                open_cache().as_ref(),
-            )
-            .map(|()| ExitCode::SUCCESS);
+        return serve_embedded(
+            &bytes,
+            libraries,
+            addr.as_deref(),
+            context_path.as_deref().unwrap_or_default(),
+            max_locales,
+            &directories,
+            &environment,
+            realm.as_deref(),
+            https_redirect,
+            tls_paths,
+            open_cache().as_ref(),
+        )
+        .map(|()| ExitCode::SUCCESS);
+    }
+    let mut app = read(&module)?;
+    if wasmparser::Parser::is_component(&app) {
+        if !processes.programs.is_empty() {
+            return Err("--allow-process requires an embedded Java archive command".into());
         }
-    } else if is_component(&module)? {
-        let mut app = read(&module)?;
         let shared = javawc::wasm::is_shared_component(&app);
         let needs_linking = shared || !preloads.is_empty();
         if needs_linking {
             let dependencies = preloads
                 .iter()
-                .map(|(name, path, _)| Ok((name.as_str(), read(path)?)))
+                .map(|(name, path)| Ok((name.as_str(), read(path)?)))
                 .collect::<Result<Vec<_>, String>>()?;
             let dependencies: Vec<_> = dependencies
                 .iter()
@@ -558,108 +592,36 @@ pub fn run(action: &str, mut args: impl Iterator<Item = OsString>) -> Result<Exi
             javawc::wasm::uses_vm_launch_properties(&app),
             &mut environment,
         );
-        if imports_embedded_runtime(&app) || javawc::wasm::uses_thread_scheduler(&app) {
-            return embedded_status(component_host::run(
-                &app,
-                &module,
-                invoke.as_deref(),
-                &trailing,
-                &directories,
-                &environment,
-                open_cache().as_ref(),
-            ));
-        }
-        if imports_interface(&app, "wasi:http/outgoing-handler@") {
-            command.arg("-S").arg("http=y");
-        }
-        if needs_linking {
-            linked = Some(
-                Temporary::create(&app)
-                    .map_err(|error| format!("unable to create linked component: {error}"))?,
-            );
-        }
-    } else {
-        let core = read(&module)?;
-        if browser::entry(&core).map_err(|e| e.to_string())?.is_some() {
-            browser::headless(&mut environment, true);
-        }
-        let mut inputs = core_host::Preloads::new(&preloads);
-        let (needs_runtime, needs_launch_properties) = inputs.inspect(&core);
-        launch_properties(needs_launch_properties, &mut environment);
-        if needs_runtime {
-            return embedded_status(core_host::run(
-                &core,
-                &module,
-                invoke.as_deref(),
-                &trailing,
-                &directories,
-                &environment,
-                &processes,
-                inputs,
-                open_cache().as_ref(),
-            ));
-        }
-        if invoke.is_some() && external.is_none() {
-            embedded_invoke = Some(core);
-        }
-        for (_, _, spec) in &preloads {
-            command.arg("--preload").arg(spec);
-        }
+        return embedded_status(component_host::run(
+            &app,
+            &module,
+            invoke.as_deref(),
+            &trailing,
+            &directories,
+            &environment,
+            open_cache().as_ref(),
+        ));
     }
-
-    if !processes.programs.is_empty() {
+    if browser::entry(&app).map_err(|e| e.to_string())?.is_some() {
+        browser::headless(&mut environment, true);
+    }
+    let mut inputs = core_host::Preloads::new(&preloads);
+    let needs_launch_properties = inputs.inspect(&app);
+    launch_properties(needs_launch_properties, &mut environment);
+    if !processes.programs.is_empty() && !inputs.has_runtime(&app) {
         return Err("--allow-process requires an embedded Java archive command".into());
     }
-    // Prefix relative filenames so even a leading '-' can't be read as a
-    // Wasmtime option, and leave all guest arguments after the input path.
-    if let Some(addr) = addr {
-        // The external Wasmtime CLI uses --addr for JavaWC's --listen.
-        command.arg("--addr").arg(addr);
-    }
-    for (name, value) in &environment {
-        command.arg("--env").arg(format!("{name}={value}"));
-    }
-    let module = linked
-        .as_ref()
-        .map_or(module.as_path(), |artifact| artifact.0.as_path());
-    let module = if module.is_relative() {
-        PathBuf::from(".").join(module)
-    } else {
-        module.to_path_buf()
-    };
-    let status = match command.arg(&module).args(&trailing).status() {
-        Ok(status) => status,
-        Err(error) => {
-            if error.kind() == std::io::ErrorKind::NotFound
-                && let Some(core) = embedded_invoke
-            {
-                return embedded_status(core_host::run(
-                    &core,
-                    &module,
-                    invoke.as_deref(),
-                    &trailing,
-                    &directories,
-                    &environment,
-                    &processes,
-                    core_host::Preloads::new(&preloads),
-                    open_cache().as_ref(),
-                ));
-            }
-            return Err(format!(
-                "unable to run {}: {error}",
-                executable.to_string_lossy()
-            ));
-        }
-    };
-    if status.success() {
-        return Ok(ExitCode::SUCCESS);
-    }
-    if action == "run"
-        && let Some(code) = status.code()
-    {
-        return Ok(ExitCode::from(code as u8));
-    }
-    Err(format!("Wasmtime {action} failed with {status}"))
+    embedded_status(core_host::run(
+        &app,
+        &module,
+        invoke.as_deref(),
+        &trailing,
+        &directories,
+        &environment,
+        &processes,
+        inputs,
+        open_cache().as_ref(),
+    ))
 }
 
 fn embedded_status(result: anyhow::Result<()>) -> Result<ExitCode, String> {
@@ -760,85 +722,14 @@ fn serve_embedded(
     .map_err(|error| format!("Wasmtime serve failed: {error:#}"))
 }
 
-fn imports_interface(app: &[u8], prefix: &str) -> bool {
-    use wasmparser::{Parser, Payload};
-
-    let mut depth = 0;
-    for payload in Parser::new(0).parse_all(app).map_while(Result::ok) {
-        match payload {
-            Payload::ModuleSection { .. } | Payload::ComponentSection { .. } => depth += 1,
-            Payload::End(_) if depth != 0 => depth -= 1,
-            Payload::ComponentImportSection(section) if depth == 0 => {
-                if section
-                    .into_iter()
-                    .flatten()
-                    .any(|import| import.name.name.starts_with(prefix))
-                {
-                    return true;
-                }
-            }
-            _ => {}
-        }
-    }
-    false
-}
-
-fn imports_embedded_runtime(app: &[u8]) -> bool {
-    imports_interface(app, http_host::ROUTING)
-        || imports_interface(app, unix_filesystem::COMPONENT_INTERFACE)
-        || imports_interface(app, heap::COMPONENT_INTERFACE)
-        || imports_interface(app, heap::COMPONENT_INTERFACE_WITH_MEMORY_LIMITS)
-        || imports_interface(app, network::COMPONENT_INTERFACE)
-        || imports_interface(app, network::HOSTNAME_INTERFACE)
-        || imports_interface(app, network::LOOKUP_INTERFACE)
-        || imports_interface(app, network::REACHABILITY_INTERFACE)
-        || imports_interface(app, network::INTERFACES_INTERFACE)
-        || imports_interface(app, network::INTERFACE_PROPERTIES)
-        || imports_interface(app, network::PORT_RANGE_INTERFACE)
-        || imports_interface(app, network::DNS_CONFIGURATION_INTERFACE)
-        || imports_interface(app, network::SYSTEM_PROXY_INTERFACE)
-        || imports_interface(app, datagrams::INTERFACE)
-        || imports_interface(app, datagrams::DISPATCH_INTERFACE)
-        || imports_interface(app, datagrams::selector::INTERFACE)
-        || imports_interface(app, datagrams::pipe::INTERFACE)
-        || imports_interface(app, datagrams::inherited::INTERFACE)
-        || imports_interface(app, datagrams::tcp::INTERFACE)
-        || imports_interface(app, datagrams::options::INTERFACE)
-        || imports_interface(app, datagrams::native_tcp::INTERFACE)
-        || imports_interface(app, datagrams::multicast::INTERFACE)
-        || imports_interface(app, datagrams::unix_domain::INTERFACE)
-        || imports_interface(app, native_memory::COMPONENT_INTERFACE)
-        || imports_interface(app, native_memory::MAPPED_INTERFACE)
-        || imports_interface(app, native_memory::METRICS_INTERFACE)
-        || imports_interface(app, native_memory::PERF_INTERFACE)
-        || imports_interface(app, container_metrics::COMPONENT_INTERFACE)
-        || imports_interface(app, native_memory::FILE_MAPPING_INTERFACE)
-        || imports_interface(app, file_channel::INTERFACE)
-        || imports_interface(app, file_channel::direct::INTERFACE)
-        || imports_interface(app, file_channel::copy::INTERFACE)
-        || imports_interface(app, file_locks::INTERFACE)
-        || imports_interface(app, timezone::COMPONENT_INTERFACE)
-        || imports_interface(app, checksum::COMPONENT_INTERFACE)
-        || imports_interface(app, zip_stream::COMPONENT_INTERFACE)
-        || imports_interface(app, terminal_echo::COMPONENT_INTERFACE)
-        || imports_interface(app, javawc::wasm::signals::INTERFACE)
-        || javawc::wasm::foreign_upcalls::used(app)
-}
-
-fn is_component(path: &Path) -> Result<bool, String> {
-    let mut file = fs::File::open(path).map_err(|error| format!("{}: {error}", path.display()))?;
-    let mut header = [0; 8];
-    file.read_exact(&mut header)
-        .map_err(|error| format!("{}: {error}", path.display()))?;
-    Ok(header == [0, b'a', b's', b'm', 0x0d, 0, 1, 0])
-}
-
 fn read(path: &Path) -> Result<Vec<u8>, String> {
     fs::read(path).map_err(|error| format!("{}: {error}", path.display()))
 }
 
+#[cfg(test)]
 struct Temporary(PathBuf);
 
+#[cfg(test)]
 impl Temporary {
     fn create(bytes: &[u8]) -> std::io::Result<Self> {
         for attempt in 0.. {
@@ -857,6 +748,7 @@ impl Temporary {
     }
 }
 
+#[cfg(test)]
 impl Drop for Temporary {
     fn drop(&mut self) {
         let _ = fs::remove_file(&self.0);

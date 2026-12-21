@@ -35,7 +35,7 @@ pub(in crate::wasm::bytecode) enum Method {
     Base,
     Abstract,
     Init(u32),
-    Apply,
+    Apply(i32),
     Pattern,
     Symbols(bool),
     One(bool),
@@ -89,7 +89,8 @@ impl Method {
         (DecimalFormat, "<init>", "(Ljava/lang/String;)V") => Self::Init(1),
         (DecimalFormat, "<init>", "(Ljava/lang/String;Ljava/text/DecimalFormatSymbols;)V") => Self::Init(2),
         (DecimalFormat, "toPattern", STRING) => Self::Pattern,
-        (DecimalFormat, "applyPattern", "(Ljava/lang/String;)V") => Self::Apply,
+        (DecimalFormat, "applyPattern", "(Ljava/lang/String;)V") => Self::Apply(0),
+        (DecimalFormat, "applyLocalizedPattern", "(Ljava/lang/String;)V") => Self::Apply(abi::LOCALIZED_PATTERN),
         (DecimalFormat, "getDecimalFormatSymbols", SYMBOLS_GET) => Self::Symbols(false),
         (DecimalFormat, "setDecimalFormatSymbols", SYMBOLS_SET) => Self::Symbols(true),
         (DecimalFormat | CompactNumberFormat, "format", LONG_BUFFER | DOUBLE_BUFFER) => Self::Render(descriptor == DOUBLE_BUFFER),
@@ -251,7 +252,7 @@ impl Method {
             }
             Self::Base => {}
             Self::Abstract => code.push(W::Unreachable),
-            Self::Init(args) => return compile(class, args, false, linker, code),
+            Self::Init(args) => return compile(class, args, None, linker, code),
             Self::Pattern => {
                 let chars = linker.classes.load("[C")?;
                 read(class, 0, PATTERN, code);
@@ -264,7 +265,7 @@ impl Method {
                     W::StructNew(linker.runtime_string()),
                 ]);
             }
-            Self::Apply => return compile(class, 1, true, linker, code),
+            Self::Apply(style) => return compile(class, 1, Some(style), linker, code),
             Self::Symbols(set) => {
                 let symbols = linker.builtin_instance(DecimalSymbols.builtin());
                 if set {
@@ -326,7 +327,7 @@ impl Method {
 fn compile<R: Read + Seek>(
     class: u32,
     parameters: u32,
-    replace: bool,
+    apply_style: Option<i32>,
     linker: &mut Linker<R>,
     code: &mut Vec<W<'static>>,
 ) -> Result<Vec<ValType>> {
@@ -364,7 +365,7 @@ fn compile<R: Read + Seek>(
             nonnull(index, linker, code);
         }
     }
-    if replace {
+    if apply_style.is_some() {
         read(class, 0, SYMBOLS, code);
     } else if parameters >= 2 {
         read(symbol_type, 2, 0, code);
@@ -413,7 +414,7 @@ fn compile<R: Read + Seek>(
         code.extend([
             W::LocalGet(symbols),
             W::RefAsNonNull,
-            W::I32Const(i32::from(parameters == 0)),
+            W::I32Const(apply_style.unwrap_or(i32::from(parameters == 0))),
             W::Call(linker.import(Import::DecimalFormatCompile)),
         ]);
     }
@@ -435,7 +436,7 @@ fn compile<R: Read + Seek>(
     );
     code.push(W::End);
     put(class, 0, PATTERN, W::LocalGet(pattern), code);
-    if !replace {
+    if apply_style.is_none() {
         put(class, 0, SYMBOLS, W::LocalGet(symbols), code);
     }
     Ok(vec![EXTERN, EXTERN, PAYLOAD])

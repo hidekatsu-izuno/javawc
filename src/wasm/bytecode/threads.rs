@@ -569,6 +569,26 @@ impl Method {
                 }
                 code.push(W::If(BlockType::Empty));
                 store(class, 0, IO_CHANNEL, W::RefNull(NULL_REF), &mut code);
+                // AbstractSelector.begin registers the selector on the same
+                // thread slot. An interrupt wakes it without closing it.
+                let selector = Builtin::NioPath(Class::Channel(Kind::Socket(
+                    super::filesystem::path::channel::socket::Kind::Selector,
+                )));
+                let selector_type = linker.classes.load_builtin(selector);
+                code.push(W::LocalGet(1));
+                linker.type_test(selector_type, &mut code);
+                code.extend([
+                    W::If(BlockType::Empty),
+                    W::LocalGet(1),
+                    W::Call(virtual_call(
+                        selector,
+                        "wakeup",
+                        "()Ljava/nio/channels/Selector;",
+                        linker,
+                    )?),
+                    W::Drop,
+                    W::Else,
+                ]);
                 code.push(W::Block(BlockType::Empty));
                 exceptions::open_catch(&mut code);
                 code.extend([
@@ -594,7 +614,7 @@ impl Method {
                     W::End,
                     W::End,
                 ]);
-                code.push(W::End);
+                code.extend([W::End, W::End]);
                 vec![PAYLOAD]
             }
             Self::Interrupted(false) => {

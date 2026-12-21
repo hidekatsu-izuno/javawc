@@ -19,6 +19,13 @@ public class FormatHandleProbe {
         Class<?> linkage = StringTemplate.Processor.Linkage.class;
         System.out.println(linkage.isSealed());
         System.out.println(List.of(linkage.getPermittedSubclasses()).equals(List.of(FormatProcessor.class)));
+        try {
+            java.lang.reflect.Proxy.newProxyInstance(FormatHandleProbe.class.getClassLoader(),
+                new Class<?>[] { linkage }, (proxy, method, arguments) -> null);
+            throw new AssertionError("proxy implemented sealed Linkage");
+        } catch (IllegalArgumentException expected) {
+            System.out.println(expected.getClass());
+        }
         var parts = new ArrayList<>(List.of("x=%04d", ", ", "!"));
         StringTemplate.Processor.Linkage processor = FormatProcessor.FMT;
         MethodType type = MethodType.methodType(String.class, FormatProcessor.class, int.class, String.class);

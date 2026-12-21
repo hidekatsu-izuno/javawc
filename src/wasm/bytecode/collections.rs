@@ -218,6 +218,7 @@ pub(super) enum Class {
     AbstractListIterator,
     AbstractListListIterator,
     AbstractSubList,
+    CopyOnWriteSubList,
     AbstractRandomAccessSubList,
     AbstractSubListIterator,
     Queue,
@@ -390,6 +391,7 @@ pub(super) enum Class {
     ConcurrentMap,
     ConcurrentNavigableMap,
     ConcurrentSkipListMap,
+    SkipListSubMap,
     ConcurrentSkipListSet,
     SkipListKeys,
     SkipListValues,
@@ -596,6 +598,7 @@ impl Class {
         Self::AbstractListIterator,
         Self::AbstractListListIterator,
         Self::AbstractSubList,
+        Self::CopyOnWriteSubList,
         Self::AbstractRandomAccessSubList,
         Self::AbstractSubListIterator,
         Self::Queue,
@@ -768,6 +771,7 @@ impl Class {
         Self::ConcurrentMap,
         Self::ConcurrentNavigableMap,
         Self::ConcurrentSkipListMap,
+        Self::SkipListSubMap,
         Self::ConcurrentSkipListSet,
         Self::SkipListKeys,
         Self::SkipListValues,
@@ -983,6 +987,7 @@ impl Class {
             Self::AbstractSequentialList => "java/util/AbstractSequentialList",
             Self::AbstractListIterator => "java/util/AbstractList$Itr",
             Self::AbstractListListIterator => "java/util/AbstractList$ListItr",
+            Self::CopyOnWriteSubList => "java/util/concurrent/CopyOnWriteArrayList$COWSubList",
             Self::AbstractSubList => "java/util/AbstractList$SubList",
             Self::AbstractRandomAccessSubList => "java/util/AbstractList$RandomAccessSubList",
             Self::AbstractSubListIterator => "java/util/AbstractList$SubList$1",
@@ -1172,6 +1177,7 @@ impl Class {
             Self::ConcurrentMap => "java/util/concurrent/ConcurrentMap",
             Self::ConcurrentNavigableMap => "java/util/concurrent/ConcurrentNavigableMap",
             Self::ConcurrentSkipListMap => "java/util/concurrent/ConcurrentSkipListMap",
+            Self::SkipListSubMap => "java/util/concurrent/ConcurrentSkipListMap$SubMap",
             Self::ConcurrentSkipListSet => "java/util/concurrent/ConcurrentSkipListSet",
             Self::SkipListKeys => "java/util/concurrent/ConcurrentSkipListMap$KeySet",
             Self::SkipListValues => "java/util/concurrent/ConcurrentSkipListMap$Values",
@@ -1521,6 +1527,7 @@ impl Class {
             Self::AbstractListIterator
             | Self::AbstractListListIterator
             | Self::AbstractSubList
+            | Self::CopyOnWriteSubList
             | Self::AbstractRandomAccessSubList
             | Self::AbstractSubListIterator
             | Self::ArrayListSubList
@@ -1657,7 +1664,8 @@ impl Class {
             | Self::TreeMapDescendingIterator
             | Self::TreeMapValueIterator
             | Self::TreeMapEntryIterator => 0,
-            Self::SkipListKeys
+            Self::SkipListSubMap
+            | Self::SkipListKeys
             | Self::SkipListValues
             | Self::SkipListEntries
             | Self::SkipListIterator => 0,
@@ -1689,6 +1697,7 @@ impl Class {
             Self::ArrayList
             | Self::ArrayListSubList
             | Self::AbstractSubList
+            | Self::CopyOnWriteSubList
             | Self::Vector
             | Self::CopiesList
             | Self::SingletonList
@@ -1761,6 +1770,7 @@ impl Class {
             | Self::WeakHashMap
             | Self::ConcurrentHashMap
             | Self::ConcurrentSkipListMap
+            | Self::SkipListSubMap
             | Self::EnumMap
             | Self::TreeMap
             | Self::TreeMapRange
@@ -2144,6 +2154,7 @@ impl Class {
                 Collections(Self::ConcurrentMap),
                 Collections(Self::NavigableMap),
             ],
+            Self::SkipListSubMap => &[Collections(Self::ConcurrentNavigableMap), Builtin::Serializable],
             Self::ConcurrentSkipListMap => &[
                 Collections(Self::ConcurrentNavigableMap),
                 Builtin::Cloneable,
@@ -2217,7 +2228,7 @@ impl Class {
             Self::CopyOnWriteArraySet => &[Builtin::Serializable],
             Self::ArrayListSubList => &[Collections(Self::RandomAccess)],
             Self::CopyOnWriteIterator => &[Collections(Self::ListIterator)],
-            Self::AbstractRandomAccessSubList => &[Collections(Self::RandomAccess)],
+            Self::AbstractRandomAccessSubList | Self::CopyOnWriteSubList => &[Collections(Self::RandomAccess)],
             Self::LinkedList => &[
                 Collections(Self::List),
                 Collections(Self::Deque),
@@ -2360,6 +2371,7 @@ impl Class {
             Self::EnumMapEntry => &[PAYLOAD, ValType::I32],
             Self::ArrayList => &[PAYLOAD, ValType::I32],
             Self::CopyOnWriteArrayList => copy_on_write::FIELDS,
+            Self::CopyOnWriteSubList => copy_on_write::VIEW_FIELDS,
             Self::CopyOnWriteArraySet => copy_on_write_set::FIELDS,
             Self::CopyOnWriteIterator => copy_on_write::ITERATOR_FIELDS,
             Self::ArrayListSubList => &[PAYLOAD, PAYLOAD, ValType::I32, ValType::I32],
@@ -2446,7 +2458,7 @@ impl Class {
             Self::HashMap | Self::IdentityHashMap | Self::Hashtable => map::FIELDS,
             Self::WeakHashMap => map::WEAK_FIELDS,
             Self::ConcurrentHashMap => map::CONCURRENT_FIELDS,
-            Self::ConcurrentSkipListMap => concurrent_sorted_map::FIELDS,
+            Self::ConcurrentSkipListMap | Self::SkipListSubMap => concurrent_sorted_map::FIELDS,
             Self::ConcurrentSkipListSet => concurrent_sorted_set::FIELDS,
             Self::SkipListKeys | Self::SkipListValues | Self::SkipListEntries => {
                 concurrent_sorted_map::VIEW_FIELDS

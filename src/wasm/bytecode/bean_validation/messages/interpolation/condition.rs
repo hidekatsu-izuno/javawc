@@ -79,7 +79,7 @@ enum Predicate {
     Truth,
     Empty,
     Null(bool),
-    Text(bool, String),
+    Text(Comparison, String),
     Boolean(bool, bool),
 }
 
@@ -218,6 +218,41 @@ fn test(
             }
             return Some(Test::Numeric(op, Box::new((a, b))));
         }
+        // A literal has no side effects. Normalize a literal on the left
+        // without ever reversing two getter reads.
+        let literal = |s: &str| matches!(s, "true" | "false" | "null") || quoted(s).is_some();
+        if literal(left) && literal(right) {
+            if left == "null" || right == "null" {
+                return Some(Test::Constant(if left == right {
+                    matches!(op, Eq | Le | Ge)
+                } else {
+                    op == Ne
+                }));
+            }
+            if let (Some(a), Some(b)) = (quoted(left), quoted(right)) {
+                // Java strings are compared by unsigned UTF-16 code unit.
+                let order = a.encode_utf16().cmp(b.encode_utf16());
+                return Some(Test::Constant(op.constant(order as i64, 0)));
+            }
+            if matches!(left, "true" | "false")
+                && matches!(right, "true" | "false")
+                && matches!(op, Eq | Ne)
+            {
+                return Some(Test::Constant((left == right) == (op == Eq)));
+            }
+        }
+        let (left, op, right) = if literal(left) {
+            let reversed = match op {
+                Lt => Gt,
+                Le => Ge,
+                Gt => Lt,
+                Ge => Le,
+                Eq | Ne => op,
+            };
+            (right, reversed, left)
+        } else {
+            (left, op, right)
+        };
         let rhs = lookup(right).unwrap_or(right);
         if let Some(lhs) = lookup(left) {
             let result = if matches!(op, Eq | Ne) && matches!(rhs, "true" | "false") {
@@ -234,9 +269,7 @@ fn test(
             "true" | "false" if matches!(op, Eq | Ne) => {
                 Predicate::Boolean(op == Eq, rhs == "true")
             }
-            _ if matches!(op, Eq | Ne) && quoted(rhs).is_some() => {
-                Predicate::Text(op == Eq, quoted(rhs)?.into())
-            }
+            _ if quoted(rhs).is_some() => Predicate::Text(op, quoted(rhs)?.into()),
             _ => {
                 let pair = (
                     number(left)?,
@@ -250,12 +283,21 @@ fn test(
     if let Some(inner) = text.strip_prefix('(').and_then(|s| s.strip_suffix(')')) {
         return test(inner, attrs, annotation, ty, depth + 1);
     }
-    if let Some(s) = text.strip_prefix('!').or_else(|| text.strip_prefix("not ")) {
+    let keyword = |word: &str| {
+        text.strip_prefix(word)
+            .filter(|s| s.starts_with(char::is_whitespace) || s.starts_with('('))
+            .map(str::trim)
+    };
+    if let Some(s) = text.strip_prefix('!').or_else(|| keyword("not")) {
         return Some(Test::Not(descend(s)?));
     }
-    if let Some(s) = text.strip_prefix("empty ") {
+    if let Some(s) = keyword("empty") {
+        let inner = s
+            .strip_prefix('(')
+            .and_then(|s| s.strip_suffix(')'))
+            .unwrap_or(s);
         return Some(Test::Check(
-            source(s.trim(), ty, attrs, annotation)?,
+            source(inner.trim(), ty, attrs, annotation)?,
             Predicate::Empty,
         ));
     }
@@ -440,7 +482,21 @@ impl Test {
                 let Some(kind) = a.pair(b, '=', l, c)? else {
                     return Ok(false);
                 };
-                if matches!(kind, arithmetic::Kind::Integer | arithmetic::Kind::Decimal) {
+                if kind == arithmetic::Kind::Dynamic {
+                    let engine = l.builtin_instance(B(Engine));
+                    c.extend([
+                        W::I32Const(i32::from(matches!(op, Eq | Ne))),
+                        W::Call(static_call(
+                            engine,
+                            Builtin::Servlet(crate::wasm::bytecode::servlet::Class::ElEval),
+                            "compareNumbers",
+                            "(Ljava/lang/Object;Ljava/lang/Object;Z)I",
+                            l,
+                        )?),
+                        W::I64ExtendI32S,
+                        W::I64Const(0),
+                    ]);
+                } else if matches!(kind, arithmetic::Kind::Integer | arithmetic::Kind::Decimal) {
                     kind.compare(matches!(op, Eq | Ne), l, c)?;
                 } else if kind == arithmetic::Kind::Double {
                     let engine = l.builtin_instance(B(Engine));
@@ -491,7 +547,7 @@ impl Predicate {
         }
         let on_null = matches!(
             self,
-            Self::Empty | Self::Text(false, _) | Self::Boolean(false, _)
+            Self::Empty | Self::Text(Ne, _) | Self::Boolean(false, _)
         );
         c.extend([
             W::LocalTee(TEMP),
@@ -528,10 +584,25 @@ impl Predicate {
                     l,
                 )?));
             }
-            Self::Text(eq, value) if ty == "Ljava/lang/String;" => {
-                c.extend([W::Call(concat::word(value, l)), W::Call(l.string_equals())]);
-                if !eq {
-                    c.push(W::I32Eqz);
+            Self::Text(op, value) if ty == "Ljava/lang/String;" => {
+                c.push(W::Call(concat::word(value, l)));
+                if matches!(op, Eq | Ne) {
+                    c.push(W::Call(l.string_equals()));
+                    if *op == Ne {
+                        c.push(W::I32Eqz);
+                    }
+                } else {
+                    c.extend([
+                        W::Call(virtual_call(
+                            Builtin::String,
+                            "compareTo",
+                            "(Ljava/lang/String;)I",
+                            l,
+                        )?),
+                        W::I64ExtendI32S,
+                        W::I64Const(0),
+                        op.integer(),
+                    ]);
                 }
             }
             _ => return Ok(false),

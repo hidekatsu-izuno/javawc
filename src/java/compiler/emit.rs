@@ -1699,21 +1699,30 @@ fn flags<'a>(modifiers: impl IntoIterator<Item = &'a Modifier>, allowed: u16) ->
 }
 
 fn verify_constructor_delegation(delegates: HashMap<String, Option<String>>) -> Result<()> {
-    let mut visited = HashSet::new();
-    for descriptor in delegates.keys() {
-        let mut path = HashSet::new();
-        let mut next = descriptor.as_str();
-        while !visited.contains(next) {
-            ensure!(path.insert(next), "recursive constructor delegation {next}");
-            match delegates
-                .get(next)
-                .context("missing constructor in delegation chain")?
-            {
-                Some(delegate) => next = delegate,
-                None => break,
+    // Each constructor has at most one successor. A revisit from a different
+    // root joins an already checked chain. A revisit from this root is a cycle.
+    // No auxiliary allocation for classes with only super(...) constructors.
+    let mut roots = HashMap::new();
+    for (root, target) in &delegates {
+        let mut current = root;
+        let mut edge = target;
+        while let Some(next) = edge {
+            match roots.entry(current) {
+                std::collections::hash_map::Entry::Occupied(owner) => {
+                    ensure!(
+                        *owner.get() != root,
+                        "recursive constructor delegation {current}"
+                    );
+                    break;
+                }
+                std::collections::hash_map::Entry::Vacant(slot) => {
+                    slot.insert(root);
+                }
             }
+            (current, edge) = delegates
+                .get_key_value(next)
+                .context("missing constructor in delegation chain")?;
         }
-        visited.extend(path);
     }
     Ok(())
 }

@@ -271,7 +271,7 @@ async fn request(stream: &mut TcpStream, host: &str, port: u16) -> io::Result<()
 // OpenJDK retries on the original socket if the method reply is not V5.
 // V4 has no domain-name field. Resolve locally only for this fallback.
 async fn request_v4(stream: &mut TcpStream, host: &str, port: u16, user: &[u8]) -> io::Result<()> {
-    let mut addresses = tokio::net::lookup_host((host, port))
+    let mut addresses = crate::runtime_cli::network::endpoints((host, port))
         .await
         .map_err(|_| failure(op::SOCKS4_UNRESOLVED))?;
     let ip = addresses

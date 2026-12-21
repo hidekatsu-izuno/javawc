@@ -17,6 +17,9 @@ use super::super::{
 
 impl Datagrams {
     pub(super) fn open_host_tcp(&mut self, ipv6: bool, reuse: bool) -> i32 {
+        if !crate::runtime_cli::network::allowed() {
+            return abi::FAILED;
+        }
         let create = || {
             let family = if ipv6 { Domain::IPV6 } else { Domain::IPV4 };
             let socket = Socket::new(family, Type::STREAM, Some(Protocol::TCP))?;
@@ -59,6 +62,12 @@ impl SocketFile {
     }
 
     pub(in crate::runtime_cli::datagrams) fn listen_host_tcp(&self, backlog: i32) -> i32 {
+        // Linux listen() can implicitly bind an unbound socket to all interfaces.
+        if !crate::runtime_cli::network::unrestricted()
+            && self.socket.local_addr().ok().and_then(|a| a.as_socket()).is_none_or(|a| a.port() == 0)
+        {
+            return abi::FAILED;
+        }
         self.socket
             .listen(backlog.max(1))
             .map_or_else(status, |()| 0)
@@ -69,7 +78,10 @@ impl SocketFile {
         block: bool,
     ) -> io::Result<Self> {
         self.attempt(Interest::READABLE, block, || {
-            let (socket, _) = self.socket.accept()?;
+            let (socket, peer) = self.socket.accept()?;
+            if peer.as_socket().is_some_and(|addr| !crate::runtime_cli::network::permits(addr)) {
+                return Err(io::ErrorKind::WouldBlock.into());
+            }
             socket.set_nonblocking(true)?;
             Ok(Self::new(socket, Type::STREAM))
         })

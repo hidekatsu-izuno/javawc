@@ -31,6 +31,8 @@ pub(super) mod identity;
 pub(super) mod matcher;
 mod metadata;
 mod options;
+#[cfg(any(windows, target_os = "macos", test))]
+pub(super) mod platform;
 mod resumption;
 mod session;
 pub(super) mod verification;
@@ -122,6 +124,9 @@ fn build_context(
             names.push(anchor.subject_name().to_owned()?)?;
         }
         context.set_client_ca_list(names);
+    } else if native_trust() {
+        #[cfg(any(windows, target_os = "macos"))]
+        platform::install(&mut context);
     } else {
         context.set_default_verify_paths()?;
     }
@@ -135,6 +140,17 @@ fn build_context(
     Ok(context.build())
 }
 
+// These are host process settings. A guest property cannot switch trust backends.
+pub(super) fn native_trust() -> bool {
+    static NATIVE: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| {
+        cfg!(any(windows, target_os = "macos"))
+            && ["SSL_CERT_FILE", "SSL_CERT_DIR"]
+                .iter()
+                .all(|name| std::env::var_os(name).is_none_or(|value| value.is_empty()))
+    });
+    *NATIVE
+}
+
 pub(super) fn trust_store(anchors: Option<&[X509]>) -> Result<X509StoreBuilder, ErrorStack> {
     let mut store = X509StoreBuilder::new()?;
     if let Some(anchors) = anchors {
@@ -143,7 +159,8 @@ pub(super) fn trust_store(anchors: Option<&[X509]>) -> Result<X509StoreBuilder, 
         for certificate in anchors {
             store.add_cert(certificate.clone())?;
         }
-    } else {
+    } else if !native_trust() {
+        // Native verification supplies only the OS-approved anchor per check.
         store.set_default_paths()?;
     }
     Ok(store)

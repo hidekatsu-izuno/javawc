@@ -69,10 +69,9 @@ compare_boot() {
     mkdir -p "$root/META-INF/versions/21"
     cp "$work/versioned/ParentBridge.class" "$root/META-INF/versions/21/"
     cp -r "$work/app" "$root/$path/classes"
-    local last="$path/lib/C" scope=Dependency
+    local last="$path/lib/C"
     if [[ $ext == war ]]; then
         last="$path/lib-provided/C"
-        scope=Provided
         mkdir -p "$root/$path/lib-provided"
     fi
     cp "$work/A.jar" "$root/$path/lib/"
@@ -103,25 +102,6 @@ MANIFEST
     echo unrelated >"$root/$other/classes/order.txt"
     entries+=("$other/classes")
     (cd "$root" && jar c0fm "$archive" "$work/manifest" org META-INF ParentBridge.class order.txt "$path/classpath.idx" "${entries[@]}")
-    "$cli" inspect --java-version "$version" --resolve-class-path "$archive" >"$work/report"
-    grep -q '^Launcher parent dir/: ' "$work/report"
-    local parent=ParentBridge.class
-    if (( version >= 21 )); then parent="META-INF/versions/21/$parent"; fi
-    {
-        echo "Class path candidates for Choice"
-        echo "  Dependency $path/lib/sub/B.zip (Choice.class)"
-        if [[ $ext == war ]]; then echo "  Application $path/classes/ ($path/classes/Choice.class)"; fi
-        echo "  Dependency $path/lib/A.jar (Choice.class)"
-        echo "  $scope $last (Choice.class)"
-        echo "Class path candidates for ExternalBridge"
-        echo "  Launcher external.jar (ExternalBridge.class)"
-        echo "  Application $path/classes/ ($path/classes/ExternalBridge.class)"
-        echo "Class path candidates for ParentBridge"
-        echo "  Launcher . ($parent)"
-        echo "  Application $path/classes/ ($path/classes/ParentBridge.class)"
-    } >"$work/expected"
-    awk '/^Class path candidates for / {show = $NF ~ /^(Choice|ExternalBridge|ParentBridge)$/} show'         "$work/report" >"$work/candidates"
-    diff -u "$work/expected" "$work/candidates"
     "$reference_java" -jar "$archive" >"$work/reference"
     "$cli" compile --java-version "$version" "$archive" -o "$archive.wasm"
     # Only the Wasm artifact is available at its original path during execution.
@@ -143,10 +123,6 @@ if [[ ${2:-} == --manifest-only ]]; then exit 0; fi
 # A WAR deployed without the Boot launcher only uses WEB-INF/lib/*.jar.
 (cd "$work/war" && jar c0f "$work/plain.war" BOOT-INF/classes WEB-INF/classes WEB-INF/lib/A.jar \
     WEB-INF/lib/sub/B.zip WEB-INF/lib-provided/C)
-"$cli" inspect --java-version "$version" --resolve-class-path "$work/plain.war" >"$work/plain-report"
-grep -E '^(Dependency|Provided) ' "$work/plain-report" | cut -d: -f1 >"$work/plain-libraries"
-echo 'Dependency WEB-INF/lib/A.jar' >"$work/expected"
-diff -u "$work/expected" "$work/plain-libraries"
 "$cli" compile --java-version "$version" --entry 'Choice.marker()I' "$work/plain.war" -o "$work/entry.wasm"
 "$cli" run --invoke Choice.marker "$work/entry.wasm" -- >"$work/actual"
 diff -u <(echo 65) "$work/actual"
@@ -173,10 +149,6 @@ compare_boot_path() {
         jar u0f "$archive" "$path/lib/stored.jar"
     )
     "$reference_java" -jar "$archive" "$path" >"$work/reference"
-    "$cli" inspect --java-version "$version" "$archive" >"$work/report"
-    grep -E '^Dependency ' "$work/report" | cut -d: -f1 >"$work/libraries"
-    diff -u <(echo "Dependency $path/lib/stored.jar") "$work/libraries"
-    grep -q "^Application $path/classes/: 0 classes, 0 resources" "$work/report"
     "$cli" compile --java-version "$version" "$archive" -o "$archive.wasm"
     mv "$archive" "$archive.hidden"
     "$cli" run "$archive.wasm" -- "$path" >"$work/actual"

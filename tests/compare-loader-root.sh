@@ -20,6 +20,6 @@ jar cfem deployment/app.jar LoaderRootProbe manifest -C classes .
 "$java" -jar deployment/app.jar >ref
 "$cli" compile --java-version "$version" deployment/app.jar -o app.wasm
 mv deployment saved
-"$cli" run --dir runtime::. app.wasm >out || { cat out; exit 1; }
+"$cli" run --allow-dir runtime::. app.wasm >out || { cat out; exit 1; }
 diff -u ref out
 echo "PASS LoaderRootProbe (Java $version)"

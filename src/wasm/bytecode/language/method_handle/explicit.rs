@@ -34,6 +34,7 @@ pub(super) fn create<R: Read + Seek>(
     ]);
     throw(WRONG, linker, code);
     code.extend([W::End, W::LocalGet(1)]);
+    basic::check_slots(1, false, linker, code);
     varargs::fixed(class, code);
     code.extend([
         W::I32Const(KIND_ID),

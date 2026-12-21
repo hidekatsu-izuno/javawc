@@ -44,7 +44,7 @@ fn compare_dynamic_bodies() -> anyhow::Result<()> {
     let dir = PathBuf::from(std::env::var_os("JAVAWC_MEASURE_DIR").unwrap());
     let path = dir.join("all.wasm");
     let bytes = std::fs::read(&path)?;
-    let cache = Cache::open(&[]).unwrap();
+    let cache = Cache::open(&[], Some(&dir.join("all"))).unwrap();
     IMAGES.set(Some(BTreeMap::new()));
     let result = core_host::run(
         &bytes,

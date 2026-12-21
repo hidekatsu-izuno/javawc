@@ -367,6 +367,7 @@ pub(super) fn field_metadata<R: Read + Seek>(
     for (kind, variable) in [(ARRAY, ARRAY_VARIABLE), (FIELD_HANDLE, VARIABLE)]
         .into_iter()
         .chain(segment)
+        .chain(segment.map(|_| (adapt::ADAPTED, adapt::VAR_TYPE)))
     {
         let implementation = linker.classes.load_builtin(kind);
         code.extend([
@@ -405,13 +406,14 @@ fn coordinates<R: Read + Seek>(
     linker: &mut Linker<R>,
     code: &mut Vec<W<'static>>,
 ) -> Result<()> {
-    if kind == SEGMENT_HANDLE {
+    if matches!(kind, SEGMENT_HANDLE | adapt::ADAPTED) {
         let list = MethodRef {
             class: HANDLE_LIST.name().into(),
             name: "of".into(),
             descriptor: "([Ljava/lang/Object;)Ljava/util/List;".into(),
         };
-        field(implementation, SEGMENT_COORDINATES, 0, code);
+        let slot = if kind == SEGMENT_HANDLE { SEGMENT_COORDINATES } else { adapt::COORDINATES };
+        field(implementation, slot, 0, code);
         code.push(W::Call(linker.call(class, &list, true)?));
         return Ok(());
     }

@@ -31,7 +31,7 @@ for probe in AccessibilityProbe ImageStreamProbe ImageFileProbe ImageSpiProbe Im
     if [[ $probe == ImageFileProbe ]]; then
         mkdir "$work/files"
         reference_args=("$work/files")
-        run_args=(--dir "$work/files::.")
+        run_args=(--allow-dir "$work/files::.")
     fi
     "$java" -jar "$work/app.jar" "${reference_args[@]}" >"$work/expected"
     "$cli" compile --java-version 25 "$work/app.jar" -o "$work/$probe.wasm"

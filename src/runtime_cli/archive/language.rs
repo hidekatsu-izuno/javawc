@@ -1,10 +1,9 @@
-use crate::runtime_cli::archive::object::PayloadAllocator;
-
-mod character_names;
-pub(super) use character_names::named_code_point;
+use javawc::java::character_names;
 mod distribution;
 mod fdlibm;
+pub(super) mod jaxp;
 mod native_library;
+pub(super) mod security;
 mod runtime_version;
 
 use std::collections::BTreeSet;
@@ -16,7 +15,6 @@ use javawc::{
     },
     wasm::archive_runtime::{self as abi, Import, math::Unary},
 };
-use regex::Regex;
 use wasmtime::{ArrayRef, ArrayRefPre, Caller, EqRef, Linker, Result, Rooted, StructRef, Val};
 
 use super::{
@@ -33,6 +31,8 @@ pub(super) fn link<T: 'static>(
     use crate::runtime_cli::heap;
 
     native_library::link(linker, runtime)?;
+    security::link(linker, runtime)?;
+    jaxp::link(linker, runtime)?;
     linker.func_wrap(abi::MODULE, Import::AvailableProcessors.name(), || {
         std::thread::available_parallelism()
             .map_or(1, |count| count.get().min(i32::MAX as usize) as i32)
@@ -432,34 +432,6 @@ pub(super) fn link<T: 'static>(
             ArrayRef::new_fixed(&mut caller, &allocator, &parts.into_iter().map(Val::I32).collect::<Vec<_>>()).map(Some)
         },
     )?;
-    linker.func_wrap(
-        abi::MODULE,
-        Import::SplitString.name(),
-        |mut caller: Caller<'_, T>,
-         input: Rooted<ArrayRef>,
-         pattern: Rooted<ArrayRef>,
-         limit: i32,
-         result: Rooted<ArrayRef>,
-         string: Rooted<StructRef>| {
-            let text = units(&mut caller, &input)?;
-            let pattern = units(&mut caller, &pattern)?;
-            let Some(pieces) = split(&text, &pattern, limit) else {
-                return Ok(None);
-            };
-            let ty = string.ty(&caller)?;
-            let constructor = PayloadAllocator::new(&mut caller, ty);
-            let mut strings = Vec::with_capacity(pieces.len());
-            for piece in pieces {
-                let chars = char_array(&mut caller, &input, piece.iter().copied())?;
-                let value = Val::AnyRef(Some(chars.to_anyref()));
-                let string = PayloadAllocator::allocate(&mut caller, &constructor, &[value])?;
-                strings.push(Val::AnyRef(Some(string.to_anyref())));
-            }
-            let ty = result.ty(&caller)?;
-            let allocator = ArrayRefPre::new(&mut caller, ty);
-            ArrayRef::new_fixed(&mut caller, &allocator, &strings).map(Some)
-        },
-    )?;
     Ok(())
 }
 
@@ -473,7 +445,7 @@ const STANDARD_PROPERTIES: &[&str] = &[
     abi::filesystem::temporary::PROPERTY,
 ];
 
-fn guest_environment_name(name: &str) -> bool {
+pub(in crate::runtime_cli) fn guest_environment_name(name: &str) -> bool {
     use javawc::wasm::{LAUNCH_COMMAND_ENV, LAUNCH_VM_ARGUMENTS_ENV, SYSTEM_PROPERTY_ENV_PREFIX};
 
     !name.starts_with(SYSTEM_PROPERTY_ENV_PREFIX)
@@ -560,76 +532,6 @@ fn system_property(name: &str, release: i32) -> Option<String> {
         abi::filesystem::temporary::PROPERTY => abi::filesystem::temporary::DEFAULT.into(),
         _ => return javawc::java::properties::profile_value(name, release),
     })
-}
-
-fn split<'a>(input: &'a [u16], pattern: &[u16], limit: i32) -> Option<Vec<&'a [u16]>> {
-    let literal = match pattern {
-        &[unit]
-            if !b".$|()[{^?*+\\"
-                .iter()
-                .any(|&special| unit == u16::from(special))
-                && !(0xd800..=0xdfff).contains(&unit) =>
-        {
-            Some(unit)
-        }
-        &[92, unit] if matches!(u8::try_from(unit), Ok(ch) if ch.is_ascii_punctuation()) => {
-            Some(unit)
-        }
-        _ => None,
-    };
-    if let Some(literal) = literal {
-        let matches = input
-            .iter()
-            .enumerate()
-            .filter_map(|(index, &unit)| (unit == literal).then_some((index, index + 1)));
-        return Some(split_at(input, matches, limit));
-    }
-    let pattern = String::from_utf16(pattern).ok()?;
-    let regex = Regex::new(&pattern).ok()?;
-    let decoded = String::from_utf16_lossy(input);
-    let mut utf16 = 0;
-    let mut offsets = vec![0; decoded.len() + 1];
-    for (utf8, ch) in decoded.char_indices() {
-        offsets[utf8] = utf16;
-        utf16 += ch.len_utf16();
-    }
-    offsets[decoded.len()] = utf16;
-    let matches = regex
-        .find_iter(&decoded)
-        .map(|found| (offsets[found.start()], offsets[found.end()]));
-    Some(split_at(input, matches, limit))
-}
-
-fn split_at(
-    input: &[u16],
-    matches: impl Iterator<Item = (usize, usize)>,
-    limit: i32,
-) -> Vec<&[u16]> {
-    let mut pieces = Vec::new();
-    let mut start = 0;
-    for (left, right) in matches {
-        if right == 0 {
-            continue;
-        }
-        if limit > 0 && pieces.len() == limit as usize - 1 {
-            break;
-        }
-        pieces.push(&input[start..left]);
-        start = right;
-    }
-    if pieces.is_empty() {
-        return vec![input];
-    }
-    pieces.push(&input[start..]);
-    if limit == 0 {
-        pieces.truncate(
-            pieces
-                .iter()
-                .rposition(|part| !part.is_empty())
-                .map_or(0, |index| index + 1),
-        );
-    }
-    pieces
 }
 
 fn initial_seed(

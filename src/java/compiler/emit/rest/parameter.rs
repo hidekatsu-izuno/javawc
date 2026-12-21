@@ -185,7 +185,7 @@ pub(super) fn bind(
     source: u16,
     binding: &super::Binding,
 ) -> Result<Argument> {
-    if let Some(default) = &binding.default {
+    if binding.collection.is_none() && let Some(default) = &binding.default {
         code.local(0x19, source, 0, 1)?;
         emit_if(code, locals, 0xc6, 1, |c| {
             literal(pool, c, default)?;

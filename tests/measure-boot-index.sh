@@ -2,7 +2,7 @@
 # Linux peak RSS measurement for a single external JAR with overlapping views.
 set -euo pipefail
 cd "$(dirname "$0")/.."
-cli=$(realpath "${JAVAWC_CLI:-target/debug/javawc-cli}")
+manifest="$PWD/Cargo.toml"
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 cd "$work"
@@ -21,4 +21,5 @@ with zipfile.ZipFile("tools.jar", "w") as jar:
     jar.writestr("lib/", "")
     jar.write("lib.jar", "lib/inner.jar")
 PY
-/usr/bin/time -f 'Peak RSS %M KiB' "$cli" inspect --resolve-class-path app.jar
+JAVAWC_MEASURE_ARCHIVE="$PWD/app.jar" \
+    cargo test --manifest-path "$manifest" --offline --locked --lib measure_archive_index -- --ignored --nocapture

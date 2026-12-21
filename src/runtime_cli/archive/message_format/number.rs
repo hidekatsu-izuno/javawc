@@ -104,6 +104,7 @@ impl Number {
 pub(super) struct Symbols {
     locale: (i32, &'static str),
     zero: char,
+    digit: u16,
     decimal: char,
     grouping: char,
     monetary_decimal: char,
@@ -165,7 +166,7 @@ impl Symbols {
             self.decimal as u16,
             self.permille as u16,
             self.percent as u16,
-            b'#'.into(),
+            self.digit,
             self.pattern_separator,
             self.public_minus,
             self.monetary_decimal as u16,
@@ -197,6 +198,7 @@ impl Symbols {
         Self {
             locale: self.locale,
             zero: symbol(0),
+            digit: characters[5],
             grouping: symbol(1),
             decimal: symbol(2),
             permille: symbol(3),
@@ -327,6 +329,7 @@ static SYMBOLS: LazyLock<HashMap<i32, Locales>> = LazyLock::new(|| {
                 Symbols {
                     locale: (release, locale),
                     zero: chars[0],
+                    digit: b'#'.into(),
                     decimal: chars[1],
                     grouping: chars[2],
                     monetary_decimal: chars[3],
@@ -438,7 +441,50 @@ pub(super) struct Decimal {
 
 impl Decimal {
     pub fn compile(pattern: &str) -> Result<Self, Error> {
-        let mut pattern = tokens(pattern)?;
+        Self::compile_tokens(tokens(pattern)?)
+    }
+
+    pub(super) fn compile_localized(pattern: &str, symbols: &Symbols) -> Result<Self, Error> {
+        // Translate unquoted syntax once. Literal ASCII punctuation must
+        // remain literal if the corresponding local symbol is different.
+        let local = symbols.characters();
+        let standard = ['0', ',', '.', '‰', '%', '#', ';', '-'];
+        let input = tokens(pattern)?;
+        let mut result = Vec::with_capacity(input.len());
+        let mut rest = input.as_slice();
+        let mut digits = false;
+        let exponent_len = symbols.exponent.chars().count();
+        while let Some((&(ch, quoted), tail)) = rest.split_first() {
+            let token = if quoted || ch == '¤' {
+                (ch, quoted)
+            } else if let Some(index) = local[..standard.len()]
+                .iter()
+                .position(|&c| u32::from(c) == ch as u32)
+            {
+                (standard[index], false)
+            } else if digits
+                && exponent_len != 0
+                && exponent_len <= rest.len()
+                && symbols
+                    .exponent
+                    .chars()
+                    .zip(rest)
+                    .all(|(c, t)| *t == (c, false))
+            {
+                rest = &rest[exponent_len..];
+                result.push(('E', false));
+                continue;
+            } else {
+                (ch, true)
+            };
+            digits = matches!(token, ('0' | '#' | '.' | ',', false));
+            result.push(token);
+            rest = tail;
+        }
+        Self::compile_tokens(result)
+    }
+
+    fn compile_tokens(mut pattern: Vec<(char, bool)>) -> Result<Self, Error> {
         let negative = pattern
             .iter()
             .position(|&(ch, quoted)| !quoted && ch == ';')

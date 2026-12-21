@@ -22,11 +22,21 @@ pub(super) fn emit<R: Read + Seek>(
     read(class, FORMAT, c);
     c.push(W::LocalSet(KIND_LOCAL));
     if owner == ComponentColorModel {
-        for (kind, count) in [(5, 3), (7, 4)] {
+        c.extend([
+            W::LocalGet(0),
+            W::Call(virtual_call(
+                Builtin::Desktop(ColorModel),
+                "getNumComponents",
+                "()I",
+                l,
+            )?),
+            W::LocalSet(INDEX),
+        ]);
+        for count in [2, 3, 4] {
             c.extend([
-                W::LocalGet(KIND_LOCAL),
-                W::I32Const(kind),
-                W::I32LeU,
+                W::LocalGet(INDEX),
+                W::I32Const(count),
+                W::I32Eq,
                 W::If(BlockType::Empty),
             ]);
             let detail = format!("This model returns {count} elements in the pixel array.");
@@ -116,7 +126,6 @@ pub(super) fn emit<R: Read + Seek>(
                 c.extend(sample.iter().cloned());
                 c.extend([W::I32Const(16 - 8 * i), W::I32Shl, W::I32Or])
             }
-            let bytes = l.classes.load("[B")?;
             c.extend([
                 W::RefNull(crate::wasm::bytecode::link::NULL_REF),
                 W::Call(virtual_call(
@@ -125,10 +134,25 @@ pub(super) fn emit<R: Read + Seek>(
                     "(ILjava/lang/Object;)Ljava/lang/Object;",
                     l,
                 )?),
-                W::RefCastNonNull(HeapType::Concrete(bytes)),
-                W::I32Const(0),
-                W::ArrayGetU(bytes),
+                W::LocalSet(6),
             ]);
+            read(class, indexed::TRANSFER, c);
+            c.push(W::If(BlockType::Result(ValType::I32)));
+            for desc in ["[S", "[B"] {
+                let array = l.classes.load(desc)?;
+                c.extend([
+                    W::LocalGet(6),
+                    W::RefCastNonNull(HeapType::Concrete(array)),
+                    W::I32Const(0),
+                    if desc == "[S" {
+                        W::ArrayGetS(array)
+                    } else {
+                        W::ArrayGetU(array)
+                    },
+                    if desc == "[S" { W::Else } else { W::End },
+                ]);
+            }
+            return Ok(vec![ValType::I32, ValType::I32, ValType::I32, PAYLOAD]);
         }
         _ => unreachable!(),
     }

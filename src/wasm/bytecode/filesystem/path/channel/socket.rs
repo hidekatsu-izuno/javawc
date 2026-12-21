@@ -2,10 +2,15 @@
 
 mod adaptor;
 pub(in crate::wasm::bytecode::filesystem::path) mod asynchronous;
+mod datagram;
 pub(in crate::wasm::bytecode) mod family;
 pub(in crate::wasm::bytecode) mod inherited;
 pub(in crate::wasm::bytecode) mod option;
+mod pipe;
+pub(in crate::wasm::bytecode) mod provider;
 mod selector;
+mod spi;
+use spi::init_abstract_selectable;
 mod server;
 
 use super::*;
@@ -18,11 +23,11 @@ use crate::wasm::{
 
 const BLOCKING: u32 = 1;
 const REGISTRATIONS: u32 = 2;
-const FD: u32 = 3;
-const STATE: u32 = 4;
-const FLAGS: u32 = 5;
-const LOCAL_ADDRESS: u32 = 6;
-const REMOTE_ADDRESS: u32 = 7;
+const FD: u32 = 5;
+const STATE: u32 = 6;
+const FLAGS: u32 = 7;
+const LOCAL_ADDRESS: u32 = 8;
+const REMOTE_ADDRESS: u32 = 9;
 const PENDING: i32 = 1;
 const CONNECTED: i32 = 2;
 const BOUND: i32 = 1;
@@ -91,6 +96,26 @@ pub(in crate::wasm::bytecode) enum Kind {
     StandardOption,
     ExtendedOptions,
     ExtendedOption,
+    SelectorProvider,
+    AsyncProvider,
+    Multicast,
+    Datagram,
+    MembershipKey,
+    Pipe,
+    PipeSink,
+    PipeSource,
+    IllegalChannelGroup,
+    SelectorProviderHolder,
+    AsyncProviderHolder,
+    NativeSelectorProvider,
+    NativeAsyncProvider,
+    NativePipe,
+    NativePipeSink,
+    NativePipeSource,
+    PipeBuffer,
+    NativeMembershipKey,
+    NativeDatagram,
+    DatagramAdaptor,
 }
 
 use self::Kind::{
@@ -160,13 +185,53 @@ impl Kind {
             Self::StandardOptions => "java/net/StandardSocketOptions",
             Self::StandardOption => "java/net/StandardSocketOptions$StdSocketOption",
             Self::ExtendedOptions => "jdk/net/ExtendedSocketOptions",
+            Self::SelectorProvider => "java/nio/channels/spi/SelectorProvider",
+            Self::AsyncProvider => "java/nio/channels/spi/AsynchronousChannelProvider",
+            Self::Multicast => "java/nio/channels/MulticastChannel",
+            Self::Datagram => "java/nio/channels/DatagramChannel",
+            Self::MembershipKey => "java/nio/channels/MembershipKey",
+            Self::Pipe => "java/nio/channels/Pipe",
+            Self::PipeSink => "java/nio/channels/Pipe$SinkChannel",
+            Self::PipeSource => "java/nio/channels/Pipe$SourceChannel",
+            Self::IllegalChannelGroup => "java/nio/channels/IllegalChannelGroupException",
+            Self::SelectorProviderHolder => "java/nio/channels/spi/SelectorProvider$Holder",
+            Self::AsyncProviderHolder => "java/nio/channels/spi/AsynchronousChannelProvider$ProviderHolder",
+            Self::NativeSelectorProvider => "javawc/internal/NativeSelectorProvider",
+            Self::NativeAsyncProvider => "javawc/internal/NativeAsyncProvider",
+            Self::NativePipe => "javawc/internal/NativePipe",
+            Self::NativePipeSink => "javawc/internal/NativePipeSink",
+            Self::NativePipeSource => "javawc/internal/NativePipeSource",
+            Self::PipeBuffer => "javawc/internal/PipeBuffer",
+            Self::NativeMembershipKey => "javawc/internal/NativeMembershipKey",
+            Self::NativeDatagram => "javawc/internal/NativeDatagram",
+            Self::DatagramAdaptor => "javawc/internal/DatagramAdaptor",
             Self::ExtendedOption => "jdk/net/ExtendedSocketOptions$ExtSocketOption",
         }
     }
 
     pub(super) fn access(self) -> u16 {
         match self {
-            Family | Network | Self::SocketOption => PUBLIC | INTERFACE | ABSTRACT,
+            Self::SelectorProviderHolder
+            | Self::AsyncProviderHolder
+            | Self::NativeSelectorProvider
+            | Self::NativeAsyncProvider
+            | Self::NativePipe
+            | Self::NativePipeSink
+            | Self::NativePipeSource
+            | Self::PipeBuffer
+            | Self::NativeMembershipKey
+            | Self::NativeDatagram
+            | Self::DatagramAdaptor => FINAL,
+            Self::SelectorProvider
+            | Self::AsyncProvider
+            | Self::Pipe
+            | Self::PipeSink
+            | Self::PipeSource
+            | Self::MembershipKey
+            | Self::Datagram => PUBLIC | ABSTRACT,
+            Self::Multicast | Family | Network | Self::SocketOption => {
+                PUBLIC | INTERFACE | ABSTRACT
+            }
             Selectable
             | AbstractSelectable
             | Socket
@@ -198,7 +263,27 @@ impl Kind {
 
     pub(super) fn parent(self) -> Builtin {
         match self {
-            Family | Network => Builtin::Object,
+            Self::Multicast
+            | Self::SelectorProviderHolder
+            | Self::AsyncProviderHolder
+            | Self::SelectorProvider
+            | Self::AsyncProvider
+            | Self::Pipe
+            | Self::MembershipKey
+            | Self::PipeBuffer
+            | Family
+            | Network => Builtin::Object,
+            Self::Datagram | Self::PipeSink | Self::PipeSource => builtin(AbstractSelectable),
+            Self::DatagramAdaptor => Builtin::Http(http::Class::DatagramSocket),
+            Self::IllegalChannelGroup => Builtin::IllegalArgumentException,
+            Self::NativeSelectorProvider => builtin(Self::SelectorProvider),
+            Self::NativeAsyncProvider => builtin(Self::AsyncProvider),
+            Self::NativePipe => builtin(Self::Pipe),
+            Self::NativePipeSink => builtin(Self::PipeSink),
+            Self::NativePipeSource => builtin(Self::PipeSource),
+            Self::NativeMembershipKey => builtin(Self::MembershipKey),
+            Self::NativeDatagram => builtin(Self::Datagram),
+
             Self::SocketOption
             | Self::StandardOptions
             | Self::StandardOption
@@ -235,6 +320,9 @@ impl Kind {
     }
 
     pub(super) fn interfaces(self) -> &'static [Builtin] {
+        const MULTICAST: Builtin = builtin(Kind::Multicast);
+        const READABLE: Builtin = super::builtin(Readable);
+        const WRITABLE: Builtin = super::builtin(Writable);
         const CHANNEL: Builtin = super::builtin(super::Channel);
         const BYTE: Builtin = super::builtin(Byte);
         const SCATTER: Builtin = super::builtin(Scattering);
@@ -246,6 +334,10 @@ impl Kind {
         const FAMILY: Builtin = Builtin::NioPath(Class::Channel(ChannelKind::Socket(Family)));
         match self {
             Network => &[CHANNEL],
+            Self::Multicast => &[NETWORK],
+            Self::Datagram => &[BYTE, SCATTER, GATHER, MULTICAST],
+            Self::PipeSource => &[READABLE, SCATTER],
+            Self::PipeSink => &[WRITABLE, GATHER],
             Socket => &[BYTE, SCATTER, GATHER, NETWORK],
             Server => &[NETWORK],
             Self::AsyncSocket => &[ASYNC_BYTE, NETWORK],
@@ -261,7 +353,8 @@ impl Kind {
 
     pub(super) fn fields(self) -> &'static [ValType] {
         match self {
-            AbstractSelectable => &[ValType::I32, PAYLOAD],
+            AbstractSelectable => &[ValType::I32, PAYLOAD, PAYLOAD, PAYLOAD],
+            AbstractSelector => &[ValType::I32, PAYLOAD, PAYLOAD],
             Native => &[
                 ValType::I32,
                 ValType::I32,
@@ -271,6 +364,13 @@ impl Kind {
                 PAYLOAD,
             ],
             NativeServer => server::FIELDS,
+            Self::AsyncSocket | Self::AsyncServer | Self::AsyncGroup => &[PAYLOAD],
+            Self::NativePipe => pipe::PIPE_FIELDS,
+            Self::NativePipeSource | Self::NativePipeSink => pipe::ENDPOINT_FIELDS,
+            Self::PipeBuffer => pipe::BUFFER_FIELDS,
+            Self::NativeDatagram => datagram::CHANNEL_FIELDS,
+            Self::DatagramAdaptor => datagram::ADAPTOR_FIELDS,
+            Self::NativeMembershipKey => datagram::KEY_FIELDS,
             NativeSelector => selector::FIELDS,
             SelectionKey | SelectedKeys => &[PAYLOAD],
             AbstractKey => &[ValType::I32],
@@ -310,8 +410,12 @@ pub(in crate::wasm::bytecode) enum Method {
     Transfer(bool, bool),
     FullVector(bool),
     Vector(bool, bool),
+    Provider(provider::Method),
+    Pipe(pipe::Method),
+    Datagram(datagram::Method),
     Server(server::Method),
     Selector(selector::Method),
+    Spi(spi::Method),
     Adaptor(adaptor::Method),
     Asynchronous(asynchronous::Method),
     SocketOption(option::Method),
@@ -323,7 +427,11 @@ pub(in crate::wasm::bytecode) enum Method {
 impl Method {
     pub(super) fn find(class: Class, name: &str, descriptor: &str) -> Option<Self> {
         Self::operation(class, name, descriptor)
+            .or_else(|| provider::Method::operation(class, name, descriptor).map(Self::Provider))
+            .or_else(|| pipe::Method::operation(class, name, descriptor).map(Self::Pipe))
+            .or_else(|| datagram::Method::operation(class, name, descriptor).map(Self::Datagram))
             .or_else(|| server::Method::operation(class, name, descriptor).map(Self::Server))
+            .or_else(|| spi::Method::operation(class, name, descriptor).map(Self::Spi))
             .or_else(|| selector::Method::find(class, name, descriptor).map(Self::Selector))
             .or_else(|| adaptor::Method::find(class, name, descriptor).map(Self::Adaptor))
             .or_else(|| asynchronous::Method::find(class, name, descriptor).map(Self::Asynchronous))
@@ -332,7 +440,11 @@ impl Method {
 
     pub(super) fn signatures(class: Class) -> impl Iterator<Item = (&'static str, &'static str)> {
         Self::operation_signatures(class)
+            .chain(provider::Method::operation_signatures(class))
+            .chain(pipe::Method::operation_signatures(class))
+            .chain(datagram::Method::operation_signatures(class))
             .chain(server::Method::operation_signatures(class))
+            .chain(spi::Method::operation_signatures(class))
             .chain(selector::Method::signatures(class))
             .chain(adaptor::Method::signatures(class))
             .chain(asynchronous::Method::signatures(class))
@@ -388,8 +500,12 @@ impl Method {
 
     pub(super) fn access(self) -> u16 {
         match self {
+            Self::Provider(method) => method.access(),
+            Self::Pipe(method) => method.access(),
+            Self::Datagram(method) => method.access(),
             Self::Server(method) => method.access(),
             Self::Selector(method) => method.access(),
+            Self::Spi(method) => method.access(),
             Self::Adaptor(method) => method.access(),
             Self::Asynchronous(method) => method.access(),
             Self::SocketOption(method) => method.access(),
@@ -412,10 +528,12 @@ impl Method {
     }
 
     pub(super) fn since(self) -> u16 {
-        if matches!(self, Self::OpenFamily(_)) {
-            15
-        } else {
-            8
+        match self {
+            Self::Provider(method) => method.since(),
+            Self::OpenFamily(_) => 15,
+            Self::Selector(selector::Method::Key(method)) => method.since(),
+            Self::Selector(selector::Method::Action(..)) => 11,
+            _ => 8,
         }
     }
 
@@ -424,6 +542,15 @@ impl Method {
         linker: &mut Linker<R>,
         mut code: Vec<W<'static>>,
     ) -> Result<Body> {
+        if let Self::Provider(method) = self {
+            return method.emit(linker, code);
+        }
+        if let Self::Pipe(method) = self {
+            return method.emit(linker, code);
+        }
+        if let Self::Datagram(method) = self {
+            return method.emit(linker, code);
+        }
         if let Self::Server(method) = self {
             return method.emit(linker, code);
         }
@@ -448,7 +575,11 @@ impl Method {
         let class = linker.classes.load_builtin(builtin(Native));
         let mut locals = Vec::new();
         match self {
+            Self::Provider(_) => unreachable!("provider methods are emitted separately"),
+            Self::Pipe(_) => unreachable!("pipe methods are emitted separately"),
+            Self::Datagram(_) => unreachable!("datagram methods are emitted separately"),
             Self::Server(_) => unreachable!("server methods are emitted separately"),
+            Self::Spi(method) => return method.emit(linker, code),
             Self::Selector(_) => unreachable!("selector methods are emitted separately"),
             Self::Adaptor(_) => unreachable!("adaptor methods are emitted separately"),
             Self::Asynchronous(_) => {
@@ -459,11 +590,20 @@ impl Method {
                 unreachable!("protocol families are emitted separately")
             }
             Self::Abstract | Self::AbstractHook => code.push(W::Unreachable),
-            Self::Open(connected) => locals = open(connected, class, linker, &mut code)?,
+            Self::Open(connected) => locals = open(connected, linker, &mut code)?,
             Self::ValidOps => code.push(W::I32Const(13)),
             Self::Configure => {
                 check_open(linker, &mut code);
                 let selectable = linker.classes.load_builtin(builtin(AbstractSelectable));
+                field(selectable, BLOCKING, 0, &mut code);
+                code.extend([
+                    W::LocalGet(1),
+                    W::I32Eq,
+                    W::If(BlockType::Empty),
+                    W::LocalGet(0),
+                    W::Return,
+                    W::End,
+                ]);
                 selector::require_unregistered(selectable, linker, &mut code)?;
                 code.extend([
                     W::LocalGet(0),
@@ -489,7 +629,6 @@ impl Method {
             }
             Self::CloseSelectable => {
                 let selectable = linker.classes.load_builtin(builtin(AbstractSelectable));
-                selector::cancel_channel(selectable, linker, &mut code)?;
                 code.extend([
                     W::LocalGet(0),
                     W::Call(selectable_hook(
@@ -499,6 +638,7 @@ impl Method {
                         linker,
                     )?),
                 ]);
+                selector::cancel_channel(selectable, linker, &mut code)?;
                 locals.extend([PAYLOAD, PAYLOAD]);
             }
             Self::Close => {
@@ -595,27 +735,17 @@ fn fail_if<R: Read + Seek>(kind: Builtin, linker: &mut Linker<R>, code: &mut Vec
 
 fn open<R: Read + Seek>(
     connected: bool,
-    class: u32,
     linker: &mut Linker<R>,
     code: &mut Vec<W<'static>>,
 ) -> Result<Vec<ValType>> {
-    let fd = u32::from(connected);
-    let connection = fd + 1;
-    let error = fd + 2;
-    linker.reflect_allocate(class)?;
+    let connection = 1;
+    let error = 2;
     if connected {
         nonnull(0, linker, code);
     }
-    code.extend([
-        W::Call(linker.import(Import::NioSocketOpen)),
-        W::LocalTee(fd),
-        W::I32Const(0),
-        W::I32LtS,
-    ]);
-    fail_if(Builtin::IOException, linker, code);
-    make_socket(class, fd, 0, W::RefNull(NULL_REF), code);
+    provider::open_tcp(false, false, linker, code)?;
     if !connected {
-        return Ok(vec![ValType::I32]);
+        return Ok(vec![]);
     }
     code.push(W::LocalSet(connection));
     exceptions::open_catch(code);
@@ -640,7 +770,7 @@ fn open<R: Read + Seek>(
         W::LocalGet(error),
         W::Throw(exceptions::TAG),
     ]);
-    Ok(vec![ValType::I32, PAYLOAD, PAYLOAD])
+    Ok(vec![PAYLOAD, PAYLOAD])
 }
 
 fn open_for_options<R: Read + Seek>(
@@ -670,9 +800,22 @@ fn open_for_options<R: Read + Seek>(
 }
 
 fn make_socket(class: u32, fd: u32, state: i32, remote: W<'static>, code: &mut Vec<W<'static>>) {
+    make_socket_with_provider(class, W::RefNull(NULL_REF), fd, state, remote, code);
+}
+
+fn make_socket_with_provider(
+    class: u32,
+    provider: W<'static>,
+    fd: u32,
+    state: i32,
+    remote: W<'static>,
+    code: &mut Vec<W<'static>>,
+) {
     code.extend([
         W::I32Const(0),
         W::I32Const(1),
+        W::RefNull(NULL_REF),
+        provider,
         W::RefNull(NULL_REF),
         W::LocalGet(fd),
         W::I32Const(state),
@@ -1344,4 +1487,14 @@ fn vector_bounds<R: Read + Seek>(array: u32, linker: &mut Linker<R>, code: &mut 
         W::I32Or,
     ]);
     fail_if(Builtin::IndexOutOfBoundsException, linker, code);
+}
+
+pub(in crate::wasm::bytecode::filesystem::path) fn checked_exceptions(
+    owner: &str,
+    name: &str,
+    descriptor: &str,
+) -> Option<&'static [&'static str]> {
+    provider::checked_exceptions(owner, name, descriptor)
+        .or_else(|| datagram::checked_exceptions(owner, name, descriptor))
+        .or_else(|| pipe::checked_exceptions(owner, name, descriptor))
 }

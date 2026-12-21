@@ -21,7 +21,7 @@ use super::{
     http::{GuestArray, char_array, units},
     legacy_time_zone, locale, message_format,
 };
-use crate::runtime_cli::timezone::configured_zone;
+use crate::runtime_cli::timezone::{configured_zone, platform_zone};
 
 use crate::runtime_cli::archive::Handle;
 
@@ -643,7 +643,7 @@ pub(super) fn system_zone(runtime: &Runtime) -> DateZone {
             fixed_name: Some(format!("GMT{}", offset_text(offset.seconds(), 3))),
         };
     }
-    let zone = setting.map_or_else(TimeZone::system, |setting| {
+    let zone = setting.map_or_else(platform_zone, |setting| {
         configured_zone(setting).unwrap_or_else(|| TimeZone::get("GMT").unwrap_or(TimeZone::UTC))
     });
     DateZone {
@@ -695,6 +695,7 @@ struct TimeText {
 }
 
 pub(super) struct Symbols {
+    tag: &'static str,
     release: i32,
     pub(super) first_day: i64,
     pub(super) min_days: i64,
@@ -730,6 +731,7 @@ impl Symbols {
                 .unwrap_or(base)
         };
         javawc::wasm::archive_runtime::zoned_date_time::pattern::Names {
+            locale_tag: self.tag,
             week: javawc::wasm::archive_runtime::chrono::week::Rule::new(
                 ((self.first_day + 5) % 7 + 1) as i32,
                 self.min_days as i32,
@@ -886,6 +888,7 @@ fn locales(release: i32) -> &'static Locales {
                 (
                     tag,
                     Symbols {
+                        tag,
                         release,
                         first_day: next().parse().unwrap(),
                         min_days: next().parse().unwrap(),

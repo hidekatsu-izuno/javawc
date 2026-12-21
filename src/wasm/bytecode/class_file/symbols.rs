@@ -14,18 +14,16 @@ pub(super) fn emit<R: Read + Seek>(
         Method::Compose(op) => return compose::emit(op, class, linker, code),
         Method::Resolve(false) => return resolve_class(class, linker, code),
         Method::Resolve(true) => return resolve_method(class, linker, code),
-        Method::MemberSymbol(is_method) => {
-            let (owner, name, factory, desc) = if is_method {
+        Method::MemberSymbol(owner) => {
+            let (name, factory, desc) = if owner == MethodModel {
                 (
-                    MethodModel,
                     "methodType",
                     MethodTypeDesc,
                     "(Ljava/lang/String;)Ljava/lang/constant/MethodTypeDesc;",
                 )
             } else {
                 (
-                    FieldModel,
-                    "fieldType",
+                    if owner == RecordComponentInfo { "descriptor" } else { "fieldType" },
                     ClassDesc,
                     "(Ljava/lang/String;)Ljava/lang/constant/ClassDesc;",
                 )
@@ -47,18 +45,6 @@ pub(super) fn emit<R: Read + Seek>(
                     linker,
                 )?),
             ]);
-        }
-        Method::EntrySymbol => {
-            code.extend([
-                W::LocalGet(0),
-                W::Call(virtual_call(
-                    ClassEntry.builtin(),
-                    "asInternalName",
-                    TEXT,
-                    linker,
-                )?),
-            ]);
-            return query(sym::ENTRY, linker, code);
         }
         Method::Symbol(op @ (sym::PARAMETER | sym::RETURN)) => {
             return parts::get(op, class, linker, code);

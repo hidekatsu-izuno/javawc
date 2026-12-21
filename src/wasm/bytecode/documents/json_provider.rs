@@ -499,11 +499,7 @@ fn configured_provider<R: Read + Seek>(
         linker,
     )?;
     let (lookup, instantiate) = linker.no_arg_constructor(class, true)?;
-    linker.classes.load("[Ljava/lang/Class;")?;
-    let refs = linker
-        .classes
-        .reference_array()
-        .expect("constructor parameter array");
+    let refs = linker.classes.load("[Ljava/lang/Class;")?;
     exceptions::open_catch(code);
     code.extend([
         W::LocalGet(property),

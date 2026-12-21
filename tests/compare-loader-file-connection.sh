@@ -23,6 +23,6 @@ jar cfem deployment/app.jar LoaderFileConnectionProbe manifest -C classes .
 "$cli" compile --java-version "$version" deployment/app.jar -o app.wasm
 mv deployment saved
 mv live.txt runtime/
-"$cli" run --dir runtime::. app.wasm >out || { cat out; exit 1; }
+"$cli" run --allow-dir runtime::. app.wasm >out || { cat out; exit 1; }
 diff -u ref out
 echo "PASS LoaderFileConnectionProbe (Java $version)"

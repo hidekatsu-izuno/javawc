@@ -16,6 +16,8 @@ use crate::wasm::bytecode::{
 use super::{Builtin, Class, Import, Linker, PAYLOAD, STRING, native};
 
 const DATE: &str = "()Ljava/util/Date;";
+const VERIFY_NAMED: &str = "(Ljava/security/PublicKey;Ljava/lang/String;)V";
+const VERIFY_PROVIDER: &str = "(Ljava/security/PublicKey;Ljava/security/Provider;)V";
 const VERIFY: &str = "(Ljava/security/PublicKey;)V";
 
 #[derive(Clone, Copy)]
@@ -26,6 +28,11 @@ pub(super) enum Method {
     Binary(bool),
     Validity(bool),
     Verify,
+    VerifyProvider(bool),
+    VerifySubclass,
+    Unsupported,
+    UniqueId(bool),
+    Description,
     Algorithm(bool),
     Parameters,
     KeyUsage,
@@ -42,7 +49,14 @@ impl Method {
         (Class::X509Certificate, "getKeyUsage", "()[Z") => Self::Abstract,
         (Class::CertificateImpl, "getKeyUsage", "()[Z") => Self::KeyUsage,
         (Class::X509Certificate, "checkValidity", "()V" | "(Ljava/util/Date;)V") => Self::Abstract,
-        (Class::Certificate, "verify", VERIFY) => Self::Abstract,
+        (Class::Certificate, "verify", VERIFY | VERIFY_NAMED) => Self::Abstract,
+        (Class::Certificate, "verify", VERIFY_PROVIDER) => Self::Unsupported,
+        (Class::Certificate, "toString", STRING) => Self::Abstract,
+        (Class::X509Certificate, "verify", VERIFY_PROVIDER) => Self::VerifySubclass,
+        (Class::X509Certificate, "getIssuerUniqueID" | "getSubjectUniqueID", "()[Z") => Self::Abstract,
+        (Class::CertificateImpl, "verify", VERIFY_NAMED | VERIFY_PROVIDER) => Self::VerifyProvider(descriptor == VERIFY_NAMED),
+        (Class::CertificateImpl, "toString", STRING) => Self::Description,
+        (Class::CertificateImpl, "getIssuerUniqueID" | "getSubjectUniqueID", "()[Z") => Self::UniqueId(name == "getSubjectUniqueID"),
         (Class::CertificateImpl, "getVersion", "()I") => Self::Version,
         (Class::CertificateImpl, "getNotBefore" | "getNotAfter", DATE) => Self::Date(name == "getNotAfter"),
         (Class::CertificateImpl, "getSignature" | "getTBSCertificate", "()[B") => Self::Binary(name == "getTBSCertificate"),
@@ -69,6 +83,35 @@ impl Method {
     ) -> Result<Vec<ValType>> {
         match self {
             Self::Abstract => code.push(W::Unreachable),
+            Self::Unsupported => crate::wasm::bytecode::documents::throw(
+                Builtin::UnsupportedOperationException,
+                linker,
+                code,
+            ),
+            Self::VerifyProvider(named) => {
+                return super::cert_verify::with_provider(class, Some(named), linker, code);
+            }
+            Self::VerifySubclass => {
+                return super::cert_verify::with_provider(class, None, linker, code);
+            }
+            Self::UniqueId(subject) => {
+                native(class, code);
+                code.extend([
+                    W::I32Const(i32::from(subject)),
+                    W::I32Const(0),
+                    W::ArrayNewDefault(linker.classes.load("[Z")?),
+                    W::Call(linker.import(Import::CertificateUniqueId)),
+                ]);
+            }
+            Self::Description => {
+                native(class, code);
+                code.extend([
+                    W::I32Const(0),
+                    W::ArrayNewDefault(linker.classes.load("[C")?),
+                    W::Call(linker.import(Import::CertificateDescription)),
+                    W::StructNew(linker.runtime_string()),
+                ]);
+            }
             Self::Version => {
                 native(class, code);
                 code.push(W::Call(linker.import(Import::CertificateVersion)));

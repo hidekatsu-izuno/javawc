@@ -78,7 +78,13 @@ public class ServletListenerContextProbe extends HttpServlet {
                 + access(() -> context.getSessionCookieConfig()) + ":"
                 + access(() -> context.getEffectiveMajorVersion()) + ":"
                 + access(() -> context.getClassLoader()) + ":"
-                + access(() -> context.getSessionTimeout()) + "\n";
+                + access(() -> context.getSessionTimeout()) + ":"
+                + access(() -> context.getEffectiveMinorVersion()) + ":"
+                + access(() -> context.getDefaultSessionTrackingModes()) + ":"
+                + access(() -> context.getEffectiveSessionTrackingModes()) + ":"
+                + access(() -> context.getJspConfigDescriptor()) + ":"
+                + access(() -> context.getRequestCharacterEncoding()) + ":"
+                + access(() -> context.getResponseCharacterEncoding()) + "\n";
         }
 
         public void contextDestroyed(ServletContextEvent event) {

@@ -20,7 +20,7 @@ use super::{
     exceptions::{self, Builtin, PAYLOAD},
     http, language,
     link::{Linker, NULL_REF},
-    resource::{PLATFORM, SYSTEM, lookup::MODULE},
+    resource::{LOADER_SCOPE, PLATFORM, SYSTEM, lookup::MODULE},
     streams,
 };
 
@@ -29,7 +29,11 @@ const PROVIDERS: u32 = 1;
 const CACHE: u32 = 2;
 const POSITION: u32 = 3;
 const GENERATION: u32 = 4;
+// Java 8 has no descriptor stream. Its loader uses this slot for the set
+// of linked providers whose constructors have returned successfully.
 const DESCRIPTORS: u32 = 5;
+const LEGACY_SUCCESSES: u32 = DESCRIPTORS;
+const SUCCESS_BITS: Builtin = Builtin::Collections(collections::Class::BitSet);
 const DESCRIPTOR_POSITION: u32 = 6;
 const SERVICE: u32 = 7;
 const SOURCE: u32 = 8;
@@ -241,6 +245,8 @@ impl Method {
                         W::I32Const(0),
                         set(class, DESCRIPTOR_POSITION),
                     ]);
+                } else {
+                    code.extend([W::LocalGet(0), cast(class), W::RefNull(NULL_REF), set(class, LEGACY_SUCCESSES)]);
                 }
                 for slot in [NAMES, CONFIGS, SEEN] {
                     code.extend([W::LocalGet(0), cast(class), W::RefNull(NULL_REF), set(class, slot)]);
@@ -551,16 +557,15 @@ fn load<R: Read + Seek>(
                 W::Else,
             ]);
             if linker.classes.target_release() >= 9 {
-                let url = linker.classes.load_builtin(Builtin::UrlClassLoader);
+                code.extend(get(loader, LOADER_SCOPE, scratch));
                 code.extend([
-                    W::LocalGet(scratch),
-                    W::RefTestNonNull(HeapType::Concrete(url)),
+                    W::I32Eqz,
                     W::If(BlockType::Result(ValType::I32)),
                 ]);
                 module_scope(loader, scratch, scratch + 1, code);
                 code.push(W::Else);
             }
-            code.extend(get(loader, 0, scratch));
+            code.extend(get(loader, LOADER_SCOPE, scratch));
             if linker.classes.target_release() >= 9 {
                 code.push(W::End);
             }
@@ -578,7 +583,7 @@ fn load<R: Read + Seek>(
     }
 }
 
-// A URL loader obtains classpath resources through getResources, including
+// A custom loader obtains classpath resources through getResources, including
 // parent resources. Only prepend providers declared in visible named modules.
 fn module_scope(loader: u32, source: u32, parent: u32, code: &mut Vec<W<'static>>) {
     code.extend([
@@ -596,14 +601,14 @@ fn module_scope(loader: u32, source: u32, parent: u32, code: &mut Vec<W<'static>
         W::BrIf(1),
         W::Drop,
     ]);
-    code.extend(get(loader, 0, parent));
+    code.extend(get(loader, LOADER_SCOPE, parent));
     code.extend([
         W::I32Eqz,
         W::BrIf(0),
         W::I32Const(i32::from(PLATFORM_MODULES)),
         W::I32Const(i32::from(BOOT_LAYER)),
     ]);
-    code.extend(get(loader, 0, parent));
+    code.extend(get(loader, LOADER_SCOPE, parent));
     code.extend([
         W::I32Const(i32::from(PLATFORM)),
         W::I32Eq,
@@ -641,6 +646,8 @@ fn new_iterator<R: Read + Seek>(
     code.push(W::StructNew(iterator));
 }
 
+const ITERATOR_ENTRY: u32 = 4;
+
 fn iterator<R: Read + Seek>(
     method: Method,
     class: u32,
@@ -650,7 +657,6 @@ fn iterator<R: Read + Seek>(
     const LOADER: u32 = 1;
     const INDEX: u32 = 2;
     const RESULT: u32 = 3;
-    const DESCRIPTOR_ID: u32 = 4;
     const LINKED_COUNT: u32 = 5;
 
     let descriptors = linker.classes.builtin(class) == Some(Builtin::Services(ProviderIterator));
@@ -682,7 +688,7 @@ fn iterator<R: Read + Seek>(
             W::I32Const(1),
             W::Else,
         ]);
-        pending(loader, position, array, LOADER, LINKED_COUNT, linker, code);
+        pending(loader, position, array, LOADER, LINKED_COUNT, linker, code)?;
         code.push(W::End);
         return Ok(vec![PAYLOAD, ValType::I32, PAYLOAD, ValType::I32, ValType::I32]);
     }
@@ -694,7 +700,7 @@ fn iterator<R: Read + Seek>(
         W::Call(cache_method(linker, "get", "(I)Ljava/lang/Object;")?),
     ]);
     code.push(W::Else);
-    pending(loader, position, array, LOADER, LINKED_COUNT, linker, code);
+    pending(loader, position, array, LOADER, LINKED_COUNT, linker, code)?;
     code.extend([W::I32Eqz, W::If(BlockType::Empty)]);
     code.extend(exceptions::throw_new(
         linker.exception(Builtin::NoSuchElementException),
@@ -712,15 +718,42 @@ fn iterator<R: Read + Seek>(
     code.extend([W::I32Const(1), W::I32Sub, W::ArrayGet(array)]);
     if descriptors {
         let provider = linker.builtin_instance(Builtin::Services(Provider));
-        code.push(W::LocalTee(DESCRIPTOR_ID));
+        code.push(W::LocalTee(ITERATOR_ENTRY));
         code.extend(get(loader, SERVICE, LOADER));
         code.extend([
-            W::LocalGet(DESCRIPTOR_ID),
+            W::LocalGet(ITERATOR_ENTRY),
             W::Call(linker.service_helper(Helper::Describe)),
             W::StructNew(provider),
         ]);
     } else {
         code.push(W::Call(linker.service_helper(Helper::Instantiate)));
+        if linker.classes.target_release() < 9 {
+            // Leave the instance on the stack. Exceptions above do not
+            // update the set, so a later file can retry this provider.
+            let bits = linker.builtin_instance(SUCCESS_BITS);
+            let ctor = MethodRef {
+                class: SUCCESS_BITS.name().into(),
+                name: "<init>".into(),
+                descriptor: "()V".into(),
+            };
+            let new = linker.construct(loader, &ctor, bits, bits)?.expect("BitSet()");
+            code.extend(get(loader, LEGACY_SUCCESSES, LOADER));
+            code.extend([
+                W::RefIsNull,
+                W::If(BlockType::Empty),
+                W::LocalGet(LOADER),
+                cast(loader),
+                W::StructNewDefault(bits),
+                set(loader, LEGACY_SUCCESSES),
+            ]);
+            code.extend(get(loader, LEGACY_SUCCESSES, LOADER));
+            code.extend([W::Call(new), W::End]);
+            code.extend(get(loader, LEGACY_SUCCESSES, LOADER));
+            code.extend([
+                W::LocalGet(ITERATOR_ENTRY),
+                W::Call(virtual_method(linker, SUCCESS_BITS, "set", "(I)V", false)?),
+            ]);
+        }
     }
     code.push(W::Else);
     if descriptors {
@@ -748,6 +781,17 @@ fn iterator<R: Read + Seek>(
     } else {
         code.extend(get(loader, SERVICE, LOADER));
         code.push(W::Call(linker.service_helper(Helper::Construct)));
+        if linker.classes.target_release() < 9 {
+            // Keep the instance on the stack and remember its binary name
+            // only after the constructor returned successfully.
+            let mirror = linker.classes.load_builtin(Builtin::Class);
+            code.extend(get(loader, SEEN, LOADER));
+            code.extend(get(mirror, CLASS_NAME, RESULT));
+            code.extend([
+                W::Call(cache_method(linker, "add", "(Ljava/lang/Object;)Z")?),
+                W::Drop,
+            ]);
+        }
     }
     code.push(W::End);
     code.push(W::LocalSet(RESULT));
@@ -776,7 +820,11 @@ fn pending<R: Read + Seek>(
     count: u32,
     linker: &mut Linker<R>,
     code: &mut Vec<W<'static>>,
-) {
+) -> Result<()> {
+    let legacy = linker.classes.target_release() < 9;
+    if legacy {
+        code.push(W::Loop(BlockType::Result(ValType::I32)));
+    }
     code.extend(get(loader, position, local));
     code.extend(get(loader, PROVIDERS, local));
     code.extend([
@@ -785,6 +833,55 @@ fn pending<R: Read + Seek>(
         W::LocalTee(count),
         W::I32LtU,
         W::If(BlockType::Result(ValType::I32)),
+    ]);
+    if legacy {
+        // Consume a failed configuration once, even if hasNext() is called
+        // repeatedly. Calling next() directly follows the same path.
+        code.extend(get(loader, PROVIDERS, local));
+        code.push(cast(array));
+        code.extend(get(loader, position, local));
+        code.extend([
+            W::ArrayGet(array),
+            W::LocalTee(ITERATOR_ENTRY),
+            W::I32Const(0),
+            W::I32LtS,
+            W::If(BlockType::Empty),
+            W::LocalGet(local),
+            cast(loader),
+        ]);
+        code.extend(get(loader, position, local));
+        code.extend([
+            W::I32Const(1),
+            W::I32Add,
+            set(loader, position),
+            W::LocalGet(ITERATOR_ENTRY),
+            W::I32Const(-1),
+            W::I32Xor,
+            W::Call(linker.service_helper(Helper::Instantiate)),
+            W::Unreachable,
+            W::End,
+        ]);
+        code.extend(get(loader, LEGACY_SUCCESSES, local));
+        code.extend([W::RefIsNull, W::I32Eqz, W::If(BlockType::Empty)]);
+        code.extend(get(loader, LEGACY_SUCCESSES, local));
+        code.extend([
+            W::LocalGet(ITERATOR_ENTRY),
+            W::Call(virtual_method(linker, SUCCESS_BITS, "get", "(I)Z", false)?),
+            W::If(BlockType::Empty),
+            W::LocalGet(local),
+            cast(loader),
+        ]);
+        code.extend(get(loader, position, local));
+        code.extend([
+            W::I32Const(1),
+            W::I32Add,
+            set(loader, position),
+            W::Br(3),
+            W::End,
+            W::End,
+        ]);
+    }
+    code.extend([
         W::I32Const(1),
         W::Else,
         W::LocalGet(local),
@@ -796,6 +893,10 @@ fn pending<R: Read + Seek>(
         W::Call(linker.service_helper(Helper::Discover)),
         W::End,
     ]);
+    if legacy {
+        code.push(W::End);
+    }
+    Ok(())
 }
 
 fn cache_method<R: Read + Seek>(

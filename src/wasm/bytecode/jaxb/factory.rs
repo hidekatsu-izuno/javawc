@@ -156,7 +156,7 @@ pub(super) fn emit<R: Read + Seek>(
             Call(l.concatenate_strings(2)),
             W::I32Const(0),
             Get(LOADER),
-            Call(l.for_name_lookup()),
+            Call(l.for_name_without_initialization()),
             Set(CL),
             W::Br(2),
         ]);
@@ -293,7 +293,7 @@ pub(super) fn emit<R: Read + Seek>(
         Call(l.concatenate_strings(3)),
         W::I32Const(0),
         Get(LOADER),
-        Call(l.for_name_lookup()),
+        Call(l.for_name_without_initialization()),
         Call(add),
         W::Drop,
         W::Br(0),

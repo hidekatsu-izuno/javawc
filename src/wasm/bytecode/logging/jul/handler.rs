@@ -27,7 +27,6 @@ use crate::wasm::bytecode::{
 use wasm_encoder::BlockType;
 
 const HANDLER: Builtin = Builtin::Logging(Class::Handler);
-const CONSOLE: Builtin = Builtin::Logging(Class::ConsoleHandler);
 const FILTER_TYPE: Builtin = Builtin::Logging(Class::Filter);
 const LEVEL_FIELD: u32 = 0;
 const FILTER_FIELD: u32 = 1;
@@ -149,26 +148,7 @@ impl Method {
                     code,
                 );
             }
-            Self::ConsoleInit => {
-                let mut values = Vec::new();
-                level_constant("INFO", linker, &mut values);
-                put(class, 0, LEVEL_FIELD, values, code);
-                put(
-                    class,
-                    0,
-                    ERROR_FIELD,
-                    [W::StructNewDefault(linker.builtin_instance(ERROR_MANAGER))],
-                    code,
-                );
-                let (initialize, stream) = linker.standard_error();
-                put(
-                    class,
-                    0,
-                    OUTPUT,
-                    [W::Call(initialize), W::GlobalGet(stream)],
-                    code,
-                );
-            }
+            Self::ConsoleInit => return configuration::console(class, linker, code),
             Self::Get(index) => field(class, index, 0, code),
             Self::Set(index) => {
                 if matches!(index, LEVEL_FIELD | FORMATTER_FIELD | ERROR_FIELD) {
@@ -179,23 +159,27 @@ impl Method {
             Self::Loggable => return loggable(class, linker, code),
             Self::Report => return report_error(class, linker, code),
             Self::Encoding => return encoding(class, linker, code),
-            Self::Publish => return publish(class, false, linker, code),
+            Self::Publish => {
+                let locals = extended::Method::Publish.emit(class, linker, code)?;
+                code.extend([
+                    W::LocalGet(0),
+                    W::Call(virtual_call(HANDLER, "flush", "()V", linker)?),
+                ]);
+                return Ok(locals);
+            }
             Self::Flush => return extended::flush(class, linker, code),
         }
         Ok(vec![])
     }
 }
 
-pub(super) fn default_console<R: Read + Seek>(linker: &mut Linker<R>, code: &mut Vec<W<'static>>) {
-    let class = linker.builtin_instance(CONSOLE);
-    let (initialize, stream) = linker.standard_error();
-    stream_handler(
-        class,
-        "INFO",
-        [W::Call(initialize), W::GlobalGet(stream)],
-        linker,
-        code,
-    );
+pub(super) fn init_stream<R: Read + Seek>(
+    class: u32,
+    linker: &mut Linker<R>,
+    code: &mut Vec<W<'static>>,
+) -> Result<()> {
+    extended::Method::Stream(false).emit(class, linker, code)?;
+    Ok(())
 }
 
 pub(in crate::wasm::bytecode) fn stream_handler<R: Read + Seek>(

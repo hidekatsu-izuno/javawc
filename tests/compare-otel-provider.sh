@@ -17,13 +17,12 @@ javac --release 8 -Xlint:-options -cp "$work/lib" -d "$web/classes" "$src/Provid
 jar cfe "$work/app.war" ProviderProbe -C "$work/war" .
 printf '%s\n' true 0 direct true reflective 0 >"$work/runtime"
 java -cp "$web/classes:$work/lib" ProviderProbe >"$work/application"
-export JAVAWC_AOT_CACHE_DIR="$work/cache"
-mkdir -m 700 "$JAVAWC_AOT_CACHE_DIR"
+mkdir -m 700 "$work/cache"
 
 compare() {
     local expected=$1
     shift
-    "$cli" run "$@" >"$work/actual"
+    "$cli" run --aot-cache-dir "$work/cache" "$@" >"$work/actual"
     diff -u "$work/$expected" "$work/actual"
 }
 
@@ -75,7 +74,7 @@ done
 jar cfe "$work/app.jar" ProviderProbe -C "$web/classes" . -C "$work/lib" .
 compare application --java-version 25 "$work/app.jar"
 compare runtime --java-version 25 --enable-opentelemetry "$work/app.jar"
-if "$cli" run --enable-opentelemetry "$work/application.wasm" 2>"$work/err"; then
+if "$cli" run --aot-cache-dir "$work/cache" --enable-opentelemetry "$work/application.wasm" 2>"$work/err"; then
     echo 'unexpected provider change after conversion' >&2
     exit 1
 fi

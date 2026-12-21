@@ -1,6 +1,8 @@
 //! Declaration annotations stored on JVM executable parameters.
 
 use std::{
+    borrow::Cow,
+    collections::BTreeMap,
     io::{Read, Seek},
     ops::Range,
 };
@@ -153,7 +155,9 @@ impl ParameterAnnotations {
             let first = range.start as u32;
             let last_member = (range.end - 1) as u32;
             let mut code = Vec::new();
-            self.emit_rows(range, 0, &mut code);
+            if !self.absent_page(range.clone(), &mut code) {
+                self.emit_rows(range, 0, &mut code);
+            }
             code.extend(throw_new(self.dynamic));
             code.push(W::End);
             let function = register(first, signature.clone(), Body::new([], code));
@@ -184,6 +188,61 @@ impl ParameterAnnotations {
         }
         code.extend(throw_new(self.dynamic));
         vec![ValType::I32]
+    }
+
+    // An absent attribute needs fresh arrays, but the allocation sequence
+    // depends only on arity. Never conflate it with a parsed empty row.
+    fn absent_page(&self, range: Range<usize>, code: &mut Vec<W<'static>>) -> bool {
+        #[cfg(test)]
+        if crate::wasm::bytecode::link::size_profile::baseline() {
+            return false;
+        }
+        let mut arms = BTreeMap::new();
+        let mut labels = Vec::with_capacity(range.len());
+        for table in &self.tables[range.clone()] {
+            let Ok(rows) = table else { return false };
+            if !rows.iter().all(Option::is_none) {
+                return false;
+            }
+            let next = arms.len() as u32;
+            labels.push(*arms.entry(rows.len()).or_insert(next));
+        }
+        if labels.len() < arms.len() * 2 {
+            return false;
+        }
+        let mut arities = vec![0; arms.len()];
+        for (arity, label) in arms {
+            arities[label as usize] = arity;
+        }
+        code.extend(std::iter::repeat_n(
+            W::Block(BlockType::Empty),
+            arities.len() + 1,
+        ));
+        code.extend([
+            W::LocalGet(0),
+            W::I32Const(range.start as i32),
+            W::I32Sub,
+            W::BrTable(Cow::Owned(labels), arities.len() as u32),
+        ]);
+        for arity in arities {
+            code.push(W::End);
+            code.extend(std::iter::repeat_n(
+                W::ArrayNewFixed {
+                    array_type_index: self.row_array,
+                    array_size: 0,
+                },
+                arity,
+            ));
+            code.extend([
+                W::ArrayNewFixed {
+                    array_type_index: self.table_array,
+                    array_size: arity as u32,
+                },
+                W::Return,
+            ]);
+        }
+        code.push(W::End);
+        true
     }
 
     fn emit_rows(&self, range: Range<usize>, member: u32, code: &mut Vec<W<'static>>) {

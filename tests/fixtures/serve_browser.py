@@ -3,6 +3,7 @@ import json
 from pathlib import Path
 import re
 import subprocess
+import struct
 import sys
 import time
 from urllib.request import urlopen
@@ -39,9 +40,9 @@ def expect_rejection(addr, status, **options):
 
 
 def controls(ws, frames):
-    assert node(frames, "grid")[2:] == ["2", "6", "4"]
+    assert node(frames, "grid")[2:] == ["2", "6", "4", "0"]
     assert node(frames, "area")[-1] == "memo!"
-    assert node(frames, "range")[2:] == ["0", "0", "90", "30"]
+    assert node(frames, "range")[2:] == ["0", "0", "90", "30", "3", "17"]
     for kind, op, value, expected in [
         ("choice", 4, "2", "Blue 1"),
         ("list", 4, "2", "Selected 2 1"),
@@ -59,6 +60,39 @@ def controls(ws, frames):
     frames = send(ws, "button", 1, frames=frames)
     assert node(frames, "label")[-1] == "Remaining 7"
     assert not any(s.startswith("area\t") for s in frames)
+    assert send(ws, "frame", 7, frames=frames) == []
+    assert ws.recv() == "finished"
+
+
+def menubar(ws, frames):
+    def select(label):
+        row = next(row for row in frames if row.startswith("menuitem\t") and row.endswith("\t" + label))
+        ws.send(json.dumps([int(row.split("\t")[1]), 1, ""]))
+        return render(ws)
+
+    assert node(frames, "menubar")[14] == "Main menu"
+    assert node(frames, "menu")[-1] == "File"
+    assert node(frames, "menu")[10] == "true"
+    assert node(frames, "context")[1] == node(frames, "button")[1]
+    frames = send(ws, "button", 19, [14, 18], frames=frames)
+    assert node(frames, "popup")[3:5] == ["14", "18"]
+    frames = send(ws, "popup", 9, frames=frames)
+    assert not any(row.startswith("popup\t") for row in frames)
+    for label in ["Unavailable", "-"]:
+        frames = select(label)
+        assert node(frames, "label")[-1] == "Waiting"
+    for value in ["true", "false"]:
+        frames = send(ws, "menucheck", 3, value, frames=frames)
+        assert node(frames, "label")[-1] == "Preview " + value
+        assert node(frames, "menucheck")[10] == value
+    frames = select("Save")
+    assert node(frames, "label")[-1] == "save false"
+    frames = send(ws, "button", 1, frames=frames)
+    assert node(frames, "popup")[2:5] == [node(frames, "button")[1], "8", "9"]
+    frames = select("Choose")
+    assert node(frames, "label")[-1] == "Choose"
+    assert not any(row.startswith("popup\t") for row in frames)
+    assert [row.split("\t")[-1] for row in frames if row.startswith("menuitem\t")] == ["-", "Save again"]
 
 
 def menus(ws, frames):
@@ -88,6 +122,26 @@ def menus(ws, frames):
         assert node(frames, "label")[-1] == ("Approved" if confirm else "Cancelled")
 
 
+def window_state(ws, frames):
+    assert node(frames, "frameState")[2:] == ["0", "true"]
+    for operation, state, status in [
+        ("maximize", "6", "0 to 6 counts 0/0"),
+        ("minimize", "7", "6 to 7 counts 1/0"),
+        ("restore", "6", "7 to 6 counts 1/1"),
+        ("restore", "0", "6 to 0 counts 1/1"),
+    ]:
+        frames = send(ws, "frame", 8, operation, frames=frames)
+        assert node(frames, "frameState")[2] == state
+        assert node(frames, "label")[-1] == status
+    frames = send(ws, "button", 1, frames=frames)
+    assert node(frames, "frameState")[2] == "2"
+    frames = send(ws, "frame", 8, "restore", frames=frames)
+    frames = send(ws, "frame", 10, "16,24,300,140", frames=frames)
+    assert node(frames, "frame")[3:7] == ["16", "24", "320", "150"]
+    frames = send(ws, "frame", 10, "16,24,invalid,140", frames=frames)
+    assert node(frames, "frame")[3:7] == ["16", "24", "320", "150"]
+
+
 def windows(ws, frames):
     def labels(kind):
         return [s.split("\t") for s in frames if s.startswith(kind + "\t")]
@@ -99,9 +153,16 @@ def windows(ws, frames):
     editor, tools = labels("frame")
     assert [editor[-1], tools[-1]] == ["Editor", "Tools"]
     assert [editor[10], tools[10]] == ["false", "true"]
+    assert editor[3:5] == ["40", "35"] and tools[3:5] == ["280", "75"]
+    assert [row[2] for row in labels("desktop")] == ["1", "2"]
     frames = event(editor, 8)
     assert [row[10] for row in labels("frame")] == ["true", "false"]
+    assert [row[2] for row in labels("desktop")] == ["2", "1"]
     reopen, target = labels("button")
+    for item, code, other in [(target, 1004, reopen), (target, 1005, reopen), (reopen, 1004, target)]:
+        other_id = int(other[1])
+        frames = event(item, 6, "".join(map(chr, [code, other_id & 255, other_id >> 8])))
+    assert node(frames, "label")[-1] == "Tools to Editor"
     frames = event(target, 6, "".join(map(chr, (502, 0, 16392, 16393, 1, 3))))
     popup = node(frames, "popup")
     assert popup[2:5] == [target[1], "8", "9"]
@@ -122,8 +183,8 @@ def cards(ws, frames):
 
     buttons = {s.split("\t")[-1]: int(s.split("\t")[1])
                for s in frames if s.startswith("button\t")}
-    assert node(frames, "scrollpane")[8] == "false"
-    frames = send(ws, "scrollpane", 10, "0,50", frames=frames)
+    # The Rust renderer omits hidden card subtrees entirely.
+    assert not any(row.startswith("scrollpane\t") for row in frames)
     assert state() == "Waiting"
     cards_id = int(node(frames, "panel")[1])
     frame_id = int(node(frames, "frame")[1])
@@ -133,8 +194,16 @@ def cards(ws, frames):
         ws.send(json.dumps([buttons[button], 1, ""]))
         frames = render(ws)
         assert state() == expected, frames
-        assert (node(frames, "scrollpane")[8] == "true") == (button != "Back")
-    assert node(frames, "scroll")[-2:] == ["12", "180"]
+        if button == "Back":
+            assert not any(row.startswith("scrollpane\t") for row in frames)
+            # An old DOM event from a hidden card must be ignored.
+            ws.send(json.dumps([pane_id, 10, "0,50"]))
+            frames = render(ws)
+            assert state() == "First"
+        else:
+            pane_id = int(node(frames, "scrollpane")[1])
+            assert node(frames, "scrollpane")[8] == "true"
+    assert node(frames, "scroll")[5:] == ["12", "180", "1", "10", "7", "41"]
     frames = send(ws, "scrollpane", 10, "12,240", frames=frames)
     assert state() == "Scroll 240"
 
@@ -143,6 +212,9 @@ def gridbag(ws, frames):
     def cells():
         return [row.split("\t") for row in frames if row.startswith("bagcell\t")]
 
+    tracks = [s.split("\t")[2:] for s in frames if s.startswith("bagtrack\t")]
+    assert [(int(a), int(i), int(w), float(weight)) for a,i,w,weight in tracks] == [
+        (0,0,60,0), (0,1,80,0), (1,0,0,0), (1,1,0,1), (1,2,0,0)]
     first, last, result, resize = cells()
     assert first[3:7] == ["-1", "-1", "1", "1"]
     assert (float(first[7]), float(last[7])) == (1, 2)
@@ -195,6 +267,76 @@ def styles(ws, frames):
     ws.send(json.dumps([0, 13, [12] * 256]))
     assert node(render(ws), "label")[-1] == "Width 72 height 23"
     assert node(render(ws), "label")[-1] == "Cleared"
+
+
+def transfer(ws, frames):
+    drag = [row.split("\t") for row in frames if row.startswith("drag\t")]
+    source = next(int(row[1]) for row in drag if row[2] == "1")
+    target = next(int(row[1]) for row in drag if row[3] == "1")
+
+    def event(phase, external=None):
+        payload = "".join(map(chr, [phase, 12, 10, int(phase != 6), int(external is None)]))
+        ws.send(json.dumps([source if phase in (1, 6) else target, 16, payload + (external or "")]))
+        return node(render(ws), "label")[-1]
+
+    event(1)
+    event(2)
+    assert event(5) == "Local Drag me"
+    event(1)
+    assert event(6) == "Cancelled"
+    assert event(5, "外部😀") == "External 外部😀"
+    paste = next(row.split("\t")[1] for row in frames if row.startswith("button\t") and row.endswith("Paste local"))
+    ws.send(json.dumps([int(paste), 1, ""]))
+    assert node(render(ws), "label")[-1] == "Clipboard Second 1/1"
+
+
+def input_methods(ws, frames):
+    assert node(frames, "ime")[1] == node(frames, "text")[1]
+    frames = send(ws, "text", 17, "に", frames=frames)
+    assert node(frames, "label")[-1] == "に committed 0 edits 0"
+    state = {"text": "A日😀", "start": 4, "end": 4, "backward": False}
+    frames = send(ws, "text", 2, state, frames=frames)
+    frames = send(ws, "text", 18, "日😀", frames=frames)
+    assert node(frames, "label")[-1] == "日😀 committed 3 edits 1"
+    frames = send(ws, "button", 1, frames=frames)
+    assert node(frames, "label")[-1] == "Disabled"
+    assert not any(row.startswith("ime\t") for row in frames)
+
+
+def keys(ws, frames):
+    first, second = [row.split("\t")[1] for row in frames if row.startswith("text\t")]
+
+    def bindings(frames, target):
+        row = next(r for r in frames if r.startswith(f"input\t{target}\t"))
+        return set(row.split("\t")[3].split())
+
+    assert bindings(frames, first) == {"10,0,0,0", "113,64,1,1"}
+    assert bindings(frames, second) == {"113,64,1,1"}
+    send(ws, "text", 6, chr(1004), frames=frames)
+    frames = send(ws, "text", 6, chr(9) + chr(0), frames=frames)
+    assert node(frames, "focus")[1] == second
+    frames = send(ws, "button", 1, frames=frames)
+    assert node(frames, "label")[-1] == "Reset 0"
+    assert bindings(frames, first) == bindings(frames, second) == {
+        "9,0,0,0", "9,128,0,0", "9,64,0,1", "9,192,0,1"
+    }
+
+
+def provider(ws, frames):
+    buttons = {r.split("\t")[-1]: int(r.split("\t")[1]) for r in frames if r.startswith("button\t")}
+    assert int(node(frames, "focus")[1]) == buttons["Start"]
+    for current, backward, expected in [
+        ("Start", 0, "B"), ("B", 0, "A"), ("A", 0, "End"),
+        ("End", 1, "A"), ("A", 1, "B"), ("B", 1, "Start"),
+    ]:
+        ws.send(json.dumps([buttons[current], 6, chr(1004)]))
+        render(ws)
+        ws.send(json.dumps([buttons[current], 6, chr(9) + chr(backward)]))
+        assert int(node(render(ws), "focus")[1]) == buttons[expected]
+    ws.send(json.dumps([buttons["Toggle order"], 1, ""]))
+    frames = render(ws)
+    assert node(frames, "label")[-1] == "Natural"
+    assert all(not (int(row.split("\t")[2]) & 128) for row in frames if row.startswith("input\t"))
 
 
 def focus(ws, frames):
@@ -294,9 +436,10 @@ def paint_wheel(ws, frames):
     canvas = node(frames, "canvas")
     cid = canvas[1]
     inp = next(r.split("\t") for r in frames if isinstance(r, str) and r.startswith(f"input\t{cid}\t"))
-    assert int(inp[2]) & 512
+    assert int(inp[2]) & 512 and int(inp[2]) & 1024
     initial = next(x for x in frames if isinstance(x, bytes))
     assert initial.startswith(b"\x89PNG")
+    assert struct.unpack_from(">II", initial, 16) == (200, 120)
     assert not any(isinstance(x, str) and x.startswith("patch\t") for x in frames)
     # Full repaint with only the 30x30 badge changed emits a cropped patch PNG.
     frames = click("Toggle", frames)
@@ -304,6 +447,7 @@ def paint_wheel(ws, frames):
     assert f"patch\t{cid}\t200\t120\t20\t20" in frames, frames
     patch_img = next(x for x in frames if isinstance(x, bytes))
     assert patch_img.startswith(b"\x89PNG") and len(patch_img) < len(initial)
+    assert struct.unpack_from(">II", patch_img, 16) == (30, 30)
     # Unchanged repaint sends zero binary image frames.
     frames = click("Noop", frames)
     assert node(frames, "label")[-1] == "Noop"
@@ -316,13 +460,38 @@ def paint_wheel(ws, frames):
     # MouseWheelEvent triggers listener and partial repaint at (80, 20, 20, 20).
     wheel = "".join(map(chr, [507, 0, 16384 + 45, 16384 + 35, 0, 3, 16384 + 2]))
     frames = send(ws, "canvas", 6, wheel, frames=frames)
-    assert node(frames, "label")[-1] == "Wheel 2 units 6 type 0 at 45,35", frames
+    assert node(frames, "label")[-1] == "Wheel 2 units 6 type 0 at 45,35 precise 2.0", frames
     assert f"patch\t{cid}\t200\t120\t80\t20" in frames
     assert next(x for x in frames if isinstance(x, bytes)).startswith(b"\x89PNG")
+
+    page = "".join(map(chr, [507, 0, 16384, 16384, 1, 1, 16382]))
+    frames = send(ws, "canvas", 6, page, frames=frames)
+    assert node(frames, "label")[-1] == "Wheel -2 units -2 type 1 at 0,0 precise -2.0"
+    frames = click("Detach", frames)
+    assert not any(isinstance(x, str) and x.startswith("canvas\t") for x in frames)
+    frames = click("Attach", frames)
+    assert node(frames, "canvas")[1] == cid
+    assert not any(isinstance(x, str) and x.startswith("patch\t") for x in frames)
+    assert next(x for x in frames if isinstance(x, bytes)).startswith(b"\x89PNG")
+
+    start = time.monotonic()
+    frames = click("Timer", frames)
+    assert node(frames, "label")[-1] == "Scheduled 420x240"
+    assert not any(isinstance(x, bytes) for x in frames)
+    ws.settimeout(10)
+    # A repaint from paint itself schedules the next, independent clip.
+    for x, earliest in [(110, 0.18), (135, 0.28)]:
+        frames = render(ws)
+        assert time.monotonic() - start >= earliest
+        assert frames[0] == "refresh"
+        assert f"patch\t{cid}\t200\t120\t{x}\t20" in frames
+        image, = [r for r in frames if isinstance(r, bytes)]
+        assert struct.unpack_from(">II", image, 16) == (10, 10)
 
 
 def menu_access(ws, frames):
     assert node(frames, "menubar")[14] == "Main menu"
+    assert node(frames, "menu")[14:16] == ["File operations", "Commands for files"]
     assert node(frames, "choice")[14] == "Theme"
     assert node(frames, "menuitem")[14] == "Save"
     frames = send(ws, "button", 1, frames=frames)
@@ -346,13 +515,87 @@ def probe(cli, work, name):
             assert b"WebSocket" in urlopen(base + "view.js", timeout=5).read()
             addr = base.replace("http://", "ws://") + "ws"
             expect_rejection(addr, 403, origin="http://invalid.example")
+            if name in ("counterApplet", "paintwheel"):
+                addr += "?viewport=420x240"
             ws = websocket.create_connection(addr, timeout=180)
             try:
+                if name == "session":
+                    assert ws.recv() == "finished"
+                    assert "server 9 2" in log.read_text().splitlines()
+                    print("PASS browser server-side main")
+                    return
                 frames = render(ws)
                 expect_rejection(addr, 409)
                 if name not in ("cards", "direction"):
                     assert node(frames, "label")[-1] == "Waiting"
-                if name == "paintwheel":
+                if name == "synclayout":
+                    button = int(node(frames, "button")[1])
+                    parent = int(node(frames, "frame")[1])
+                    ws.send(json.dumps([button, 1, ""]))
+                    for width in (438, 598):
+                        while True:
+                            row = ws.recv()
+                            if row == "layout":
+                                break
+                            assert row and row != "ready", row
+                        ws.send(json.dumps([parent, 22, {"origin": [0, 0], "rtl": False,
+                            "axes": [[[width, 1]], [[25, 0], [25, 0]]]}]))
+                        ws.send(json.dumps([0, 23, [[button, parent, 0, 0, width, 25]]]))
+                        ws.send(json.dumps([0, 21, ""]))
+                    assert node(render(ws), "label")[-1] == "Measured 598"
+                elif name == "menubar":
+                    menubar(ws, frames)
+                elif name == "cardlayout":
+                    assert node(frames, "cardgap")[2:] == ["7", "4"]
+                    assert node(frames, "button")[-1] == "Next"
+                    for label, expected in [("Next", "Back"), ("Back", "Next"), ("Jump", "Back")]:
+                        target = next(row.split("\t")[1] for row in frames
+                                      if row.startswith("button\t") and row.endswith("\t" + label))
+                        ws.send(json.dumps([int(target), 1, ""]))
+                        frames = render(ws)
+                        assert node(frames, "button")[-1] == expected
+                elif name == "layouts":
+                    assert node(frames, "frame")[11] == "border"
+                    assert node(frames, "label")[12] == "North"
+                    assert node(frames, "panel")[11:13] == ["grid", "Center"]
+                    assert node(frames, "grid")[2:] == ["3", "8", "6", "2"]
+                    assert node(frames, "flow")[2:] == ["2", "7", "4"]
+                    assert node(frames, "border")[3:] == ["4", "3"]
+                    frames = send(ws, "button", 1, frames=frames)
+                    assert node(frames, "label")[-1] == "Changed"
+                    assert node(frames, "grid")[2:] == ["2", "12", "6", "0"]
+                elif name in ("counter", "counterApplet"):
+                    if name == "counter":
+                        assert node(frames, "frame")[3:7] == ["47", "31", "340", "160"]
+                    else:
+                        assert node(frames, "applet")[5:7] == ["420", "240"]
+                        def applet_size(rows):
+                            image, = [r for r in rows if isinstance(r, bytes)]
+                            return struct.unpack_from(">II", image, 16)
+                        assert applet_size(frames) == (420, 240)
+                        frames = send(ws, "applet", 10, "512x280", frames=frames)
+                        assert applet_size(frames) == (512, 280)
+                        assert node(frames, "applet")[5:7] == ["512", "280"]
+                    panel = node(frames, "panel")
+                    assert node(frames, "button")[2] == panel[1]
+                    ws.send(json.dumps([2, 12, [[int(panel[1]), int(panel[2]), 5, 5, 200, 60]]]))
+                    ws.send(json.dumps([0, 24, ""]))
+                    frames = render(ws)
+                    image, = [r for r in frames if isinstance(r, bytes)]
+                    assert struct.unpack_from(">II", image, 16) == (200, 60)
+                    for i in (1, 2):
+                        frames = send(ws, "button", 1, frames=frames)
+                        assert node(frames, "label")[-1] == f"Count {i}"
+                        images = [r for r in frames if isinstance(r, bytes)]
+                        if i == 1:
+                            assert f"patch\t{panel[1]}\t200\t60\t0\t0" in frames
+                            assert len(images) == 1 and struct.unpack_from(">II", images[0], 16) == (4, 4)
+                        else:
+                            assert not images
+                    if name == "counter":
+                        assert send(ws, "frame", 7, frames=frames) == []
+                        assert ws.recv() == "finished"
+                elif name == "paintwheel":
                     paint_wheel(ws, frames)
                 elif name == "menuaccess":
                     menu_access(ws, frames)
@@ -362,6 +605,14 @@ def probe(cli, work, name):
                     actions(ws, frames)
                 elif name == "styles":
                     styles(ws, frames)
+                elif name == "transfer":
+                    transfer(ws, frames)
+                elif name == "input":
+                    input_methods(ws, frames)
+                elif name == "keys":
+                    keys(ws, frames)
+                elif name == "provider":
+                    provider(ws, frames)
                 elif name == "focus":
                     focus(ws, frames)
                 elif name == "events":
@@ -372,6 +623,8 @@ def probe(cli, work, name):
                     gridbag(ws, frames)
                 elif name == "cards":
                     cards(ws, frames)
+                elif name == "windowstate":
+                    window_state(ws, frames)
                 elif name == "frames":
                     windows(ws, frames)
                 elif name == "menus":
@@ -381,6 +634,10 @@ def probe(cli, work, name):
                 elif name == "applet":
                     assert node(frames, "applet")[14:16] == ["Counter", "Count clicks and draw a square"]
                     assert "status\tStarted" in frames
+                    assert node(frames, "applet")[5:7] == ["340", "170"]
+                    frames = send(ws, "applet", 10, "480x208", frames=frames)
+                    assert node(frames, "applet")[5:7] == ["480", "208"]
+                    assert not any(isinstance(row, str) and row.startswith("patch\t") for row in frames)
                     image = next(x for x in frames if isinstance(x, bytes))
                     assert image.startswith(b"\x89PNG")
                     frames = send(ws, "button", 1, frames=frames)
@@ -401,6 +658,15 @@ def probe(cli, work, name):
                     assert node(frames, "label")[-1] == "HELLO 世界"
             finally:
                 ws.close()
+            if name == "menus":
+                callbacks = [s for s in log.read_text().splitlines() if s in ("opened", "closing", "closed")]
+                assert callbacks == ["opened", "closing", "closed", "opened", "closed"], callbacks
+            if name == "counterApplet":
+                for _ in range(100):
+                    if "destroy" in log.read_text().splitlines():
+                        break
+                    time.sleep(.05)
+                assert log.read_text().splitlines()[-4:] == ["init 420x240", "start", "stop", "destroy"]
             if name in ("applet", "controls"):
                 lifecycle = (["init", "start", "stop", "destroy"] if name == "applet"
                              else ["opened", "closing", "closed"])
@@ -418,5 +684,5 @@ def probe(cli, work, name):
             process.wait(timeout=5)
 
 
-for mode in ("main", "applet", "controls", "menus", "frames", "cards", "gridbag", "direction", "events", "focus", "styles", "actions", "text", "menuaccess", "paintwheel"):
+for mode in sys.argv[3:] or ("main", "applet", "controls", "menus", "frames", "windowstate", "cards", "gridbag", "direction", "events", "focus", "provider", "keys", "transfer", "input", "styles", "actions", "text", "menuaccess", "paintwheel"):
     probe(sys.argv[1], Path(sys.argv[2]), mode)

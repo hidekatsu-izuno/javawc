@@ -17,6 +17,10 @@ use wasmtime::{
 use super::Payload;
 
 struct ProxyClass {
+    // Specialized classes are kept separate even
+    // while their runtime image is still being initialized.
+    specialized: bool,
+    site: Option<WeakGcRef>,
     mirror: WeakGcRef,
     loader: Option<WeakGcRef>,
     interfaces: Vec<WeakGcRef>,
@@ -77,12 +81,15 @@ impl ProxyClasses {
         loader: Option<Rooted<AnyRef>>,
         interfaces: &[Rooted<AnyRef>],
         local: i32,
+        specialized: bool,
     ) -> Result<Rooted<StructRef>> {
         let namespace = self.ensure_namespace(caller)?;
         let hash = hash(&*caller, loader, interfaces)?;
         for id in self.keys.get(&hash).into_iter().flatten() {
             let entry = self.classes.get_mut(id).expect("registered proxy class");
-            if let Some(mirror) = entry.mirror.upgrade(&mut *caller)?
+            if !specialized
+                && !entry.specialized
+                && let Some(mirror) = entry.mirror.upgrade(&mut *caller)?
                 && entry.matches(&mut *caller, loader, interfaces)?
             {
                 entry.locals.insert(namespace, local);
@@ -110,6 +117,8 @@ impl ProxyClasses {
         self.classes.insert(
             id,
             ProxyClass {
+                specialized,
+                site: None,
                 mirror,
                 loader: saved_loader,
                 interfaces,
@@ -149,11 +158,20 @@ impl ProxyClasses {
         caller: &mut Caller<'_, T>,
         loader: Option<Rooted<AnyRef>>,
         interfaces: &[Rooted<AnyRef>],
+        site: Option<Rooted<AnyRef>>,
     ) -> Result<Option<(Instance, Func)>> {
         let hash = hash(&*caller, loader, interfaces)?;
         for id in self.keys.get(&hash).into_iter().flatten() {
             let entry = &self.classes[id];
-            if !entry.mirror.is_cleared() && entry.matches(&mut *caller, loader, interfaces)? {
+            if entry.specialized == site.is_some()
+                && match (site, &entry.site) {
+                    (None, None) => true,
+                    (Some(actual), Some(saved)) => same(&mut *caller, actual, saved)?,
+                    _ => false,
+                }
+                && !entry.mirror.is_cleared()
+                && entry.matches(&mut *caller, loader, interfaces)?
+            {
                 return Ok(entry.runtime_image);
             }
         }
@@ -164,13 +182,14 @@ impl ProxyClasses {
         &mut self,
         id: i32,
         image: (Instance, Func),
+        site: Option<WeakGcRef>,
     ) -> Result<(Instance, Func)> {
-        Ok(*self
+        let class = self
             .classes
             .get_mut(&id)
-            .context("missing generated proxy class")?
-            .runtime_image
-            .get_or_insert(image))
+            .context("missing generated proxy class")?;
+        class.site = site;
+        Ok(*class.runtime_image.get_or_insert(image))
     }
 
     pub(super) fn runtime_ordinal(&mut self) -> Result<usize> {

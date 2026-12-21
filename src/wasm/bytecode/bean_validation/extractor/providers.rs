@@ -79,9 +79,9 @@ fn unwrap_by_default(file: &ClassFile) -> Result<bool> {
         .is_empty())
 }
 
-// The annotated interface can be several edges above the service class.
+// The annotated interface can be several edges above the registered class.
 // Walk only registered providers, without loading unrelated WAR classes.
-fn service_declaration<R: Read + Seek>(
+fn registered_declaration<R: Read + Seek>(
     l: &mut Linker<R>,
     file: &ClassFile,
 ) -> Result<Option<Provider>> {
@@ -122,6 +122,25 @@ fn service_declaration<R: Read + Seek>(
     Ok(found)
 }
 
+// XML may name a subclass while the catalogue indexes the declaration
+// on its parent. Match the extracted type argument as well as the container.
+pub(in crate::wasm::bytecode::bean_validation) fn xml_slot<R: Read + Seek>(
+    l: &mut Linker<R>,
+    catalogue: &Extractors,
+    name: &str,
+) -> Result<Option<usize>> {
+    let Some(file) = l.classes.bean_file(name) else {
+        return Ok(None);
+    };
+    let Some(xml) = registered_declaration(l, &file)? else {
+        return Ok(None);
+    };
+    Ok(catalogue
+        .providers
+        .iter()
+        .position(|p| p.container == xml.container && p.argument == xml.argument))
+}
+
 pub(in crate::wasm::bytecode::bean_validation) fn read<R: Read + Seek>(
     l: &mut Linker<R>,
 ) -> Result<std::result::Result<Vec<Provider>, Class>> {
@@ -158,7 +177,7 @@ pub(in crate::wasm::bytecode::bean_validation) fn read<R: Read + Seek>(
         let Some(file) = l.classes.bean_file(&name) else {
             return Ok(Err(ValidationException));
         };
-        let Some(provider) = service_declaration(l, &file)? else {
+        let Some(provider) = registered_declaration(l, &file)? else {
             return Ok(Err(ExtractorDefinition));
         };
         if result

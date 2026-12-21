@@ -22,7 +22,7 @@ jar cfe "$work/app.jar" UrlMimeTableProbe -C "$work/classes" .
 "$cli" compile --java-version "$version" "$work/app.jar" -o "$work/app.wasm"
 for table in content empty missing; do
     (cd "$work/root" && "$java" -jar ../app.jar "$table") >"$work/ref"
-    "$cli" run --dir "$work/root::." "$work/app.wasm" -- "$table" >"$work/out"
+    "$cli" run --allow-dir "$work/root::." "$work/app.wasm" -- "$table" >"$work/out"
     diff -u "$work/ref" "$work/out"
     echo "PASS UrlMimeTableProbe ($table, Java $version)"
 done

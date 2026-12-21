@@ -180,6 +180,8 @@ pub(super) struct Helpers<'a> {
     pub page_map: Option<u16>,
     pub custom_tags: bool,
     pub(super) tag_variables: Option<super::tag_file::Bindings>,
+    pub script_control: bool,
+    pub script_xml: Option<u16>,
     pub script_beans: std::collections::BTreeMap<String, u16>,
     pub tag_body: Option<u16>,
     pub tag_fragments: std::collections::BTreeMap<String, u16>,

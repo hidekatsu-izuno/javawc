@@ -1,6 +1,9 @@
 //! Double precision Java2D transforms. Arrays use Java's column order.
 use super::*;
 use abi::affine::*;
+mod roots;
+mod arc;
+mod regions;
 pub(super) type Matrix = [f64; 6];
 
 fn multiply([a, b, c, d, e, f]: Matrix, [g, h, i, j, k, l]: Matrix) -> Matrix {
@@ -205,6 +208,23 @@ pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
             let [a, b, c, d, e, f] = result.unwrap_or_default();
             (a, b, c, d, e, f, i32::from(result.is_none()))
         },
+    )?;
+    linker.func_wrap(
+        abi::MODULE,
+        Import::CurveBounds.name(),
+        regions::bounds,
+    )?;
+    linker.func_wrap(abi::MODULE, Import::ArcSegment.name(), arc::segment)?;
+    linker.func_wrap(abi::MODULE, Import::ArcGeometry.name(), arc::evaluate)?;
+    linker.func_wrap(
+        abi::MODULE,
+        Import::CurveRegion.name(),
+        regions::test,
+    )?;
+    linker.func_wrap(
+        abi::MODULE,
+        Import::CurveRoots.name(),
+        roots::solve,
     )?;
     linker.func_wrap(
         abi::MODULE,

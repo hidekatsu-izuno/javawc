@@ -16,7 +16,7 @@ for mode in present absent; do
     flags=()
     if [[ $mode == present ]]; then
         vars=('APP_NAME=μ=青🙂' 'EMPTY_SETTING=')
-        flags=(--env "${vars[0]}" --env "${vars[1]}")
+        flags=(--allow-env "${vars[0]}" --allow-env "${vars[1]}")
     fi
     env -u APP_NAME -u EMPTY_SETTING -u OPT_MISS -u JAVAWC_PROPERTY_sample "${vars[@]}" \
         "$java" -jar "$work/app.jar" APP_NAME >"$work/reference"
@@ -30,6 +30,6 @@ javac --release 8 -Xlint:-options -d "$work" tests/fixtures/SystemEnvironmentPro
 jar cfe "$work/map.jar" SystemEnvironmentProbe -C "$work" SystemEnvironmentProbe.class
 "$cli" compile --java-version "$version" "$work/map.jar" -o "$work/map.wasm"
 env -i EXAMPLE_A=one 'EXAMPLE_B=two words' "$(command -v "$java")" -jar "$work/map.jar" >"$work/reference"
-"$cli" run --env EXAMPLE_A=one --env 'EXAMPLE_B=two words' -Dsample=hidden "$work/map.wasm" >"$work/actual"
+"$cli" run --allow-env EXAMPLE_A=one --allow-env 'EXAMPLE_B=two words' -Dsample=hidden "$work/map.wasm" >"$work/actual"
 diff -u "$work/reference" "$work/actual"
 echo "PASS SystemEnvironmentProbe (Java $version)"

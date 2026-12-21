@@ -128,6 +128,16 @@ pub(super) fn draw<R: Read + Seek>(
             // Loading the type for a test must not mark it allocated. Keep
             // URL decoding unreachable in programs that only draw rasters.
             use crate::wasm::bytecode::renderable::{Class as Renderable, url_image};
+            let volatile = linker.classes.load_builtin(Builtin::Desktop(VolatileImage));
+            code.extend([
+                W::LocalGet(1),
+                W::RefTestNonNull(HeapType::Concrete(volatile)),
+                W::If(BlockType::Empty),
+                W::LocalGet(1),
+                W::Call(virtual_call(Builtin::Desktop(VolatileImage), "getSnapshot", "()Ljava/awt/image/BufferedImage;", linker)?),
+                W::LocalSet(1),
+                W::End,
+            ]);
             let toolkit = linker
                 .classes
                 .load_builtin(Builtin::Renderable(Renderable::ToolkitImage));
@@ -136,10 +146,10 @@ pub(super) fn draw<R: Read + Seek>(
                 W::RefTestNonNull(HeapType::Concrete(toolkit)),
                 W::If(BlockType::Empty),
             ]);
-            field(toolkit, 0, 1, code);
+            code.push(W::LocalGet(1));
             code.extend([
                 W::Call(virtual_call(
-                    Builtin::Renderable(Renderable::UrlSource),
+                    Builtin::Renderable(Renderable::ToolkitImage),
                     "decode",
                     url_image::DECODE,
                     linker,
@@ -361,7 +371,7 @@ pub(super) fn draw<R: Read + Seek>(
         W::I32Const(24),
         W::I32Shl,
         W::I32Or,
-        W::I32Const(i32::from(matches!(method, Method::Fill(true)))),
+        W::I32Const(if blit { image::BLIT } else { i32::from(matches!(method, Method::Fill(true))) }),
     ]);
     get(class, CLIP, code);
     code.extend([W::Call(draw), W::Br(1), W::End, W::End]);

@@ -13,6 +13,7 @@ use lxm::Operation as Lxm;
 mod generators;
 use generators::Operation as Modern;
 mod range;
+pub(in crate::wasm::bytecode) use range::floating;
 mod split;
 pub(in crate::wasm::bytecode) mod stream;
 

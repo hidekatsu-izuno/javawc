@@ -50,6 +50,7 @@ impl Connection {
         proxy: Option<&Endpoint>,
         authorization: Option<header::HeaderValue>,
     ) -> Result<Attempt, Error> {
+        crate::runtime_cli::network::check_http_target(uri)?;
         let authority = uri.authority().ok_or(Error::HttpRequestUriInvalid)?;
         let tls = uri.scheme_str() == Some("https");
         let host = tls::host_name(authority.host());

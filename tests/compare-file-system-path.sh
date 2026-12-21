@@ -18,6 +18,6 @@ if ((version >= 13)); then
 fi
 jar cfe "$work/app.jar" "$main" -C "$work/classes" .
 (cd "$work/data" && "$java" -jar ../app.jar) >"$work/expected"
-"$cli" run --java-version "$version" --dir "$work/data::." "$work/app.jar" >"$work/actual"
+"$cli" run --java-version "$version" --allow-dir "$work/data::." "$work/app.jar" >"$work/actual"
 diff -u "$work/expected" "$work/actual"
 echo "PASS $main (Java $version)"

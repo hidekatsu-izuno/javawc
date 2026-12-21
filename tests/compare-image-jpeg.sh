@@ -21,11 +21,11 @@ for probe in "${probes[@]}"; do
         runtime="$work/$probe-wasm-$version"
         mkdir -p "$ref" "$runtime"
         if [[ $probe == ImageJpegIccProbe ]]; then
-            files=(1000.jpg 1003.jpg 1004.jpg)
+            files=(1000.jpg 1003.jpg 1004.jpg split.jpg)
             (cd "$ref"; "$java" -Djava.awt.headless=true -cp "$work/generator" ImageJpegIccWriter)
             (cd "$ref"; "$java" -Djava.awt.headless=true -jar "$work/app.jar" "${files[@]}") >"$work/expected"
             "$cli" compile --java-version "$version" "$work/app.jar" -o "$work/app.wasm"
-            "$cli" run --dir "$ref::." "$work/app.wasm" -- "${files[@]}" >"$work/actual"
+            "$cli" run --allow-dir "$ref::." "$work/app.wasm" -- "${files[@]}" >"$work/actual"
             diff -u "$work/expected" "$work/actual"
             echo "PASS $probe (Java $version)"
             continue
@@ -38,7 +38,7 @@ for probe in "${probes[@]}"; do
         fi
         (cd "$ref"; "$reference" -Djava.awt.headless=true -jar "$work/app.jar") >"$work/expected"
         "$cli" compile --java-version "$version" "$work/app.jar" -o "$work/app.wasm"
-        "$cli" run --dir "$runtime::." "$work/app.wasm" >"$work/actual"
+        "$cli" run --allow-dir "$runtime::." "$work/app.wasm" >"$work/actual"
         diff -u "$work/expected" "$work/actual"
         if [[ $probe == ImageJpegCmykProbe ]]; then
             echo "PASS $probe (Java $version)"
@@ -46,7 +46,7 @@ for probe in "${probes[@]}"; do
         fi
         (cd "$runtime"; "$java" -Djava.awt.headless=true -jar "$work/app.jar" check) >"$work/actual"
         diff -u "$work/expected" "$work/actual"
-        "$cli" run --dir "$ref::." "$work/app.wasm" -- check >"$work/actual"
+        "$cli" run --allow-dir "$ref::." "$work/app.wasm" -- check >"$work/actual"
         diff -u "$work/expected" "$work/actual"
         echo "PASS $probe (Java $version)"
     done

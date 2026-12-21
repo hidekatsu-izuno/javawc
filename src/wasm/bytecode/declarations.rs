@@ -149,6 +149,7 @@ pub(crate) fn platform_class_signature(owner: &str, release: u16) -> Option<&'st
             "java/lang/Enum" if release >= 12 => Some("<E:Ljava/lang/Enum<TE;>;>Ljava/lang/Object;Ljava/lang/constant/Constable;Ljava/lang/Comparable<TE;>;Ljava/io/Serializable;"),
             "java/lang/Enum" => Some("<E:Ljava/lang/Enum<TE;>;>Ljava/lang/Object;Ljava/lang/Comparable<TE;>;Ljava/io/Serializable;"),
             "java/lang/constant/DynamicConstantDesc" => Some("<T:Ljava/lang/Object;>Ljava/lang/Object;Ljava/lang/constant/ConstantDesc;"),
+            "java/lang/invoke/VarHandle$VarHandleDesc" => Some("Ljava/lang/constant/DynamicConstantDesc<Ljava/lang/invoke/VarHandle;>;"),
             "java/lang/Enum$EnumDesc" => Some("<E:Ljava/lang/Enum<TE;>;>Ljava/lang/constant/DynamicConstantDesc<TE;>;"),
             "java/lang/Runtime$Version" => Some("Ljava/lang/Object;Ljava/lang/Comparable<Ljava/lang/Runtime$Version;>;"),
             "java/lang/ProcessHandle" => Some("Ljava/lang/Object;Ljava/lang/Comparable<Ljava/lang/ProcessHandle;>;"),
@@ -657,6 +658,20 @@ pub(crate) fn platform_method_signature(
                 "()Ljava/util/Map<Ljava/lang/String;Ljava/security/KeyStore$ProtectionParameter;>;",
             );
         }
+        ("java/security/cert/PKIXRevocationChecker", "getOcspExtensions", "()Ljava/util/List;") =>
+            return Some("()Ljava/util/List<Ljava/security/cert/Extension;>;"),
+        ("java/security/cert/PKIXRevocationChecker", "setOcspExtensions", "(Ljava/util/List;)V") =>
+            return Some("(Ljava/util/List<Ljava/security/cert/Extension;>;)V"),
+        ("java/security/cert/PKIXRevocationChecker", "getOcspResponses", "()Ljava/util/Map;") =>
+            return Some("()Ljava/util/Map<Ljava/security/cert/X509Certificate;[B>;"),
+        ("java/security/cert/PKIXRevocationChecker", "setOcspResponses", "(Ljava/util/Map;)V") =>
+            return Some("(Ljava/util/Map<Ljava/security/cert/X509Certificate;[B>;)V"),
+        ("java/security/cert/PKIXRevocationChecker", "getOptions", "()Ljava/util/Set;") =>
+            return Some("()Ljava/util/Set<Ljava/security/cert/PKIXRevocationChecker$Option;>;"),
+        ("java/security/cert/PKIXRevocationChecker", "setOptions", "(Ljava/util/Set;)V") =>
+            return Some("(Ljava/util/Set<Ljava/security/cert/PKIXRevocationChecker$Option;>;)V"),
+        ("java/security/cert/PKIXRevocationChecker", "getSoftFailExceptions", "()Ljava/util/List;") =>
+            return Some("()Ljava/util/List<Ljava/security/cert/CertPathValidatorException;>;"),
         ("java/security/cert/CertPath", "getCertificates", "()Ljava/util/List;") => {
             return Some("()Ljava/util/List<+Ljava/security/cert/Certificate;>;");
         }
@@ -1015,6 +1030,12 @@ pub(crate) fn platform_method_signature(
         ("java/util/OptionalInt", "orElseThrow", "(Ljava/util/function/Supplier;)I") => {
             return Some("<X:Ljava/lang/Throwable;>(Ljava/util/function/Supplier<+TX;>;)I^TX;");
         }
+        ("java/lang/invoke/VarHandle", "describeConstable", "()Ljava/util/Optional;") => return Some("()Ljava/util/Optional<Ljava/lang/invoke/VarHandle$VarHandleDesc;>;"),
+        ("java/lang/invoke/MethodHandles", "permuteCoordinates", _) => return Some("(Ljava/lang/invoke/VarHandle;Ljava/util/List<Ljava/lang/Class<*>;>;[I)Ljava/lang/invoke/VarHandle;"),
+        ("java/lang/invoke/MethodHandles", "dropCoordinates", _) => return Some("(Ljava/lang/invoke/VarHandle;I[Ljava/lang/Class<*>;)Ljava/lang/invoke/VarHandle;"),
+        ("java/lang/invoke/MethodHandleProxies", "asInterfaceInstance", _) => return Some("<T:Ljava/lang/Object;>(Ljava/lang/Class<TT;>;Ljava/lang/invoke/MethodHandle;)TT;"),
+        ("java/lang/invoke/MethodHandleProxies", "wrapperInstanceType", _) => return Some("(Ljava/lang/Object;)Ljava/lang/Class<*>;"),
+        ("java/lang/invoke/MethodHandle", "describeConstable", "()Ljava/util/Optional;") => return Some("()Ljava/util/Optional<Ljava/lang/constant/MethodHandleDesc;>;"),
         ("java/lang/Enum", "describeConstable", "()Ljava/util/Optional;") => return Some("()Ljava/util/Optional<Ljava/lang/Enum$EnumDesc<TE;>;>;"),
         ("java/lang/Enum$EnumDesc", "of", _) => return Some("<E:Ljava/lang/Enum<TE;>;>(Ljava/lang/constant/ClassDesc;Ljava/lang/String;)Ljava/lang/Enum$EnumDesc<TE;>;"),
         ("java/lang/Enum$EnumDesc", "resolveConstantDesc", "(Ljava/lang/invoke/MethodHandles$Lookup;)Ljava/lang/Enum;") => return Some("(Ljava/lang/invoke/MethodHandles$Lookup;)TE;"),
@@ -1366,6 +1387,22 @@ pub(crate) fn platform_method_exceptions(
     descriptor: &str,
     release: u16,
 ) -> &'static [&'static str] {
+    if descriptor == "()Ljava/lang/Object;" && matches!((owner, name),
+        ("java/security/cert/Certificate" | "java/security/cert/CertPath", "writeReplace")
+        | ("java/security/cert/Certificate$CertificateRep" | "java/security/cert/CertPath$CertPathRep", "readResolve")) {
+        return &["java/io/ObjectStreamException"];
+    }
+    if owner == "java/security/SignedObject" {
+        return match name {
+            "<init>" => &["java/io/IOException", "java/security/InvalidKeyException", "java/security/SignatureException"],
+            "getObject" => &["java/io/IOException", "java/lang/ClassNotFoundException"],
+            "verify" => &["java/security/InvalidKeyException", "java/security/SignatureException"],
+            _ => &[],
+        };
+    }
+    if owner == "java/nio/channels/Selector" && matches!(name, "select" | "selectNow" | "close" | "open") {
+        return &["java/io/IOException"];
+    }
     if let Some(class) = super::rest::lookup(owner) {
         return class.find(name, descriptor).map_or(&[], |method| method.exceptions());
     }
@@ -1476,6 +1513,12 @@ pub(crate) fn platform_method_exceptions(
         return &["java/lang/IllegalArgumentException"];
     }
     const IO: &[&str] = &["java/io/IOException"];
+    if owner == "java/lang/classfile/ClassFile"
+        && descriptor.starts_with("(Ljava/nio/file/Path;")
+        && matches!(name, "parse" | "verify" | "buildTo" | "buildModuleTo")
+    {
+        return IO;
+    }
     const INTERRUPTED: &[&str] = &["java/lang/InterruptedException"];
     if let Some(factory) = owner.strip_prefix("javax/rmi/ssl/") {
         return match (factory, name) {
@@ -1890,6 +1933,7 @@ pub(crate) fn platform_method_exceptions(
     if let Some(exceptions)=super::jndi::checked(owner,name,descriptor){return exceptions;}
     if owner.starts_with("javax/naming/event/"){return super::jndievent::method_exceptions(owner,name,descriptor);}
     if matches!(owner,"javax/naming/ldap/LdapName"|"javax/naming/ldap/Rdn"){return super::jndildap::method_exceptions(owner,name,descriptor);}
+    if owner == "java/awt/MediaTracker" && matches!(name,"waitForID"|"waitForAll"){return INTERRUPTED;}
     if owner.starts_with("java/awt/print/"){return super::awtprint::method_exceptions(owner,name,descriptor);}
     if owner.starts_with("javax/print/DocFlavor") || matches!(owner,"javax/print/SimpleDoc"|"javax/print/Doc"){return super::printdoc::method_exceptions(owner,name,descriptor);}
     if owner.starts_with("javax/print/"){return super::printservice::method_exceptions(owner,name,descriptor);}
@@ -2069,16 +2113,25 @@ pub(crate) fn platform_method_exceptions(
         ],
         ("javax/net/ssl/TrustManagerFactory", "init", "(Ljava/security/KeyStore;)V") =>
             &["java/security/KeyStoreException"],
+        ("java/security/AuthProvider", "login" | "logout", _) => &["javax/security/auth/login/LoginException"],
+        ("java/security/Policy", "getInstance", "(Ljava/lang/String;Ljava/security/Policy$Parameters;Ljava/lang/String;)Ljava/security/Policy;") =>
+            &["java/security/NoSuchProviderException", "java/security/NoSuchAlgorithmException"],
+        ("java/security/Policy", "getInstance", _) => &["java/security/NoSuchAlgorithmException"],
+        ("java/security/SecureRandom", "getInstanceStrong", "()Ljava/security/SecureRandom;") =>
+            &["java/security/NoSuchAlgorithmException"],
         (
             "java/security/SecureRandom",
             "getInstance",
             "(Ljava/lang/String;)Ljava/security/SecureRandom;"
+            | "(Ljava/lang/String;Ljava/security/SecureRandomParameters;)Ljava/security/SecureRandom;"
+            | "(Ljava/lang/String;Ljava/security/SecureRandomParameters;Ljava/security/Provider;)Ljava/security/SecureRandom;"
             | "(Ljava/lang/String;Ljava/security/Provider;)Ljava/security/SecureRandom;",
         ) => &["java/security/NoSuchAlgorithmException"],
         (
             "java/security/SecureRandom",
             "getInstance",
-            "(Ljava/lang/String;Ljava/lang/String;)Ljava/security/SecureRandom;",
+            "(Ljava/lang/String;Ljava/lang/String;)Ljava/security/SecureRandom;"
+            | "(Ljava/lang/String;Ljava/security/SecureRandomParameters;Ljava/lang/String;)Ljava/security/SecureRandom;",
         ) => &[
             "java/security/NoSuchAlgorithmException",
             "java/security/NoSuchProviderException",
@@ -2952,7 +3005,7 @@ pub(super) fn access(builtin: Builtin, release: u16) -> u16 {
         return PUBLIC | ABSTRACT | INTERFACE;
     }
     match builtin {
-        Builtin::Language(super::language::Class::HandleInfoImpl) => return FINAL,
+        Builtin::Language(super::language::Class::LambdaProxyHandler | super::language::Class::MethodHandleProxyHandler | super::language::Class::HandleInfoImpl) => return FINAL,
         Builtin::AbstractStringBuilder => return ABSTRACT,
         Builtin::SecurityDomain(class) => return class.access(),
         Builtin::Logging(class) => return class.flags(),
@@ -2987,11 +3040,11 @@ pub(super) fn access(builtin: Builtin, release: u16) -> u16 {
             | super::language::Class::ArchiveModuleReader
             | super::language::Class::SystemModuleFinder,
         ) => return FINAL,
-        Builtin::Language(super::language::Class::MethodHandlesLookup) => {
+        Builtin::Language(super::language::Class::MethodHandlesLookup | super::language::Class::VarHandleDesc) => {
             return PUBLIC | STATIC | FINAL;
         }
         Builtin::Language(
-            super::language::Class::MethodHandles | super::language::Class::ConstantBootstraps,
+            super::language::Class::MethodHandles | super::language::Class::LambdaMetafactory | super::language::Class::MethodHandleProxies | super::language::Class::ConstantBootstraps,
         ) => return PUBLIC | FINAL,
         Builtin::Language(
             super::language::Class::MethodHandle
@@ -2999,7 +3052,8 @@ pub(super) fn access(builtin: Builtin, release: u16) -> u16 {
             | super::language::Class::CallSite,
         ) => return PUBLIC | ABSTRACT,
         Builtin::Language(
-            super::language::Class::ArrayVarHandle
+            super::language::Class::AdaptedVarHandle
+            | super::language::Class::ArrayVarHandle
             | super::language::Class::ByteBufferVarHandle
             | super::language::Class::ByteArrayVarHandle
             | super::language::Class::FieldVarHandle | super::language::Class::SegmentVarHandle,
@@ -3152,6 +3206,7 @@ pub(super) fn interfaces(builtin: Builtin, release: u16) -> Vec<Builtin> {
             Builtin::Annotation(super::annotation::Class::GenericDeclaration),
             Builtin::Generic(super::reflection::generic::types::Class::Type),
         ],
+        Builtin::Language(super::language::Class::LambdaProxyHandler | super::language::Class::MethodHandleProxyHandler) => vec![super::proxy::HANDLER],
         Builtin::Language(super::language::Class::HandleInfoImpl) => {
             vec![Builtin::Language(super::language::Class::MethodHandleInfo)]
         }
@@ -3474,6 +3529,19 @@ pub(super) fn interfaces(builtin: Builtin, release: u16) -> Vec<Builtin> {
     result
 }
 
+/// A static import needs a name and access check, not method descriptors
+/// or invocation adapters. Static interface methods are not inherited.
+pub fn declares_importable_static(owner: &str, name: &str, release: u16) -> bool {
+    let Some(ty) = Builtin::by_name(owner) else {
+        return false;
+    };
+    let matches = |(flags, member): (u16, MethodRef)| {
+        flags & (PUBLIC | STATIC) == PUBLIC | STATIC && member.name == name
+    };
+    members(ty, MemberKind::Field, release).into_iter().any(matches)
+        || (!ty.is_interface() && members(ty, MemberKind::Method, release).into_iter().any(matches))
+}
+
 pub(super) fn members(builtin: Builtin, kind: MemberKind, release: u16) -> Vec<(u16, MethodRef)> {
     if kind == MemberKind::Field {
         let instance_fields = match builtin {
@@ -3481,6 +3549,8 @@ pub(super) fn members(builtin: Builtin, kind: MemberKind, release: u16) -> Vec<(
                 (2, PUBLIC | FINAL, "refKind", "I"),
                 (3, PUBLIC | FINAL, "isInterface", "Z"),
             ][..],
+            Builtin::Rest(class) if class.name() == "jakarta/ws/rs/core/AbstractMultivaluedMap" =>
+                &[(0, PROTECTED | FINAL, "store", "Ljava/util/Map;")][..],
             Builtin::Compiler(class) => class.instance_fields(),
             Builtin::Naming(class) => class.instance_fields(),
             Builtin::Prefs(class) => class.instance_fields(),
@@ -3724,16 +3794,114 @@ pub(super) fn members(builtin: Builtin, kind: MemberKind, release: u16) -> Vec<(
                 (PRIVATE | FINAL, "mostSigBits", "J"),
                 (PRIVATE | FINAL, "leastSigBits", "J"),
             ],
+            super::desktop::widgets::bag::MANAGER => super::desktop::widgets::bag::TRACKS,
+            super::desktop::widgets::bag::CELL => super::desktop::widgets::bag::FIELDS,
+            Builtin::Desktop(super::desktop::Class::VolatileImage) => &[(PROTECTED, "transparency", "I")],
+            super::desktop::point::DIMENSION => &[(PUBLIC, "width", "I"), (PUBLIC, "height", "I")],
+            super::desktop::point::INSETS => &[
+                (PUBLIC, "top", "I"), (PUBLIC, "left", "I"),
+                (PUBLIC, "bottom", "I"), (PUBLIC, "right", "I"),
+            ],
             super::desktop::point::OWNER => &[(PUBLIC, "x", "I"), (PUBLIC, "y", "I")],
             super::desktop::point::FLOAT => &[(PUBLIC, "x", "F"), (PUBLIC, "y", "F")],
             super::desktop::point::DOUBLE => &[(PUBLIC, "x", "D"), (PUBLIC, "y", "D")],
+            Builtin::Desktop(super::desktop::Class::SampleModel) => &[
+                (PROTECTED, "width", "I"),
+                (PROTECTED, "height", "I"),
+                (PROTECTED, "numBands", "I"),
+                (PROTECTED, "dataType", "I"),
+            ],
+            Builtin::Desktop(super::desktop::Class::ComponentSampleModel) => &[
+                (PROTECTED, "bandOffsets", "[I"),
+                (PROTECTED, "bankIndices", "[I"),
+                (PROTECTED, "numBands", "I"),
+                (PROTECTED, "numBanks", "I"),
+                (PROTECTED, "scanlineStride", "I"),
+                (PROTECTED, "pixelStride", "I"),
+            ],
+            Builtin::Desktop(super::desktop::Class::Raster) => &[
+                (PROTECTED, "sampleModel", "Ljava/awt/image/SampleModel;"),
+                (PROTECTED, "dataBuffer", "Ljava/awt/image/DataBuffer;"),
+                (PROTECTED, "minX", "I"),
+                (PROTECTED, "minY", "I"),
+                (PROTECTED, "width", "I"),
+                (PROTECTED, "height", "I"),
+                (PROTECTED, "sampleModelTranslateX", "I"),
+                (PROTECTED, "sampleModelTranslateY", "I"),
+                (PROTECTED, "numBands", "I"),
+                (PROTECTED, "numDataElements", "I"),
+                (PROTECTED, "parent", "Ljava/awt/image/Raster;"),
+            ],
+            Builtin::Desktop(super::desktop::Class::ColorModel) => &[
+                (PROTECTED, "pixel_bits", "I"),
+                (PROTECTED, "transferType", "I"),
+            ],
+            Builtin::Desktop(super::desktop::Class::DataBuffer) => &[
+                (PROTECTED, "dataType", "I"),
+                (PROTECTED, "size", "I"),
+                (PROTECTED, "banks", "I"),
+                (PROTECTED, "offsets", "[I"),
+                (PROTECTED, "offset", "I"),
+            ],
+            Builtin::Desktop(super::desktop::Class::GlyphJustificationInfo) => &[
+                (PUBLIC | FINAL, "weight", "F"),
+                (PUBLIC | FINAL, "growAbsorb", "Z"),
+                (PUBLIC | FINAL, "growPriority", "I"),
+                (PUBLIC | FINAL, "growLeftLimit", "F"),
+                (PUBLIC | FINAL, "growRightLimit", "F"),
+                (PUBLIC | FINAL, "shrinkAbsorb", "Z"),
+                (PUBLIC | FINAL, "shrinkPriority", "I"),
+                (PUBLIC | FINAL, "shrinkLeftLimit", "F"),
+                (PUBLIC | FINAL, "shrinkRightLimit", "F"),
+            ],
+            Builtin::Desktop(super::desktop::Class::QuadFloat) => &[(PUBLIC, "x1", "F"), (PUBLIC, "y1", "F"), (PUBLIC, "ctrlx", "F"), (PUBLIC, "ctrly", "F"), (PUBLIC, "x2", "F"), (PUBLIC, "y2", "F")],
+            Builtin::Desktop(super::desktop::Class::QuadDouble) => &[(PUBLIC, "x1", "D"), (PUBLIC, "y1", "D"), (PUBLIC, "ctrlx", "D"), (PUBLIC, "ctrly", "D"), (PUBLIC, "x2", "D"), (PUBLIC, "y2", "D")],
+            Builtin::Desktop(super::desktop::Class::CubicFloat) => &[(PUBLIC, "x1", "F"), (PUBLIC, "y1", "F"), (PUBLIC, "ctrlx1", "F"), (PUBLIC, "ctrly1", "F"), (PUBLIC, "ctrlx2", "F"), (PUBLIC, "ctrly2", "F"), (PUBLIC, "x2", "F"), (PUBLIC, "y2", "F")],
+            Builtin::Desktop(super::desktop::Class::CubicDouble) => &[(PUBLIC, "x1", "D"), (PUBLIC, "y1", "D"), (PUBLIC, "ctrlx1", "D"), (PUBLIC, "ctrly1", "D"), (PUBLIC, "ctrlx2", "D"), (PUBLIC, "ctrly2", "D"), (PUBLIC, "x2", "D"), (PUBLIC, "y2", "D")],
+            super::desktop::line::FLOAT => &[(PUBLIC, "x1", "F"), (PUBLIC, "y1", "F"), (PUBLIC, "x2", "F"), (PUBLIC, "y2", "F")],
+            super::desktop::line::DOUBLE => &[(PUBLIC, "x1", "D"), (PUBLIC, "y1", "D"), (PUBLIC, "x2", "D"), (PUBLIC, "y2", "D")],
+            super::desktop::arc::FLOAT => &[
+                (PUBLIC, "x", "F"), (PUBLIC, "y", "F"), (PUBLIC, "width", "F"),
+                (PUBLIC, "height", "F"), (PUBLIC, "start", "F"), (PUBLIC, "extent", "F"),
+            ],
+            super::desktop::arc::DOUBLE => &[
+                (PUBLIC, "x", "D"), (PUBLIC, "y", "D"), (PUBLIC, "width", "D"),
+                (PUBLIC, "height", "D"), (PUBLIC, "start", "D"), (PUBLIC, "extent", "D"),
+            ],
+            super::desktop::rectangle::ROUND_FLOAT => &[
+                (PUBLIC, "x", "F"), (PUBLIC, "y", "F"), (PUBLIC, "width", "F"),
+                (PUBLIC, "height", "F"), (PUBLIC, "arcwidth", "F"), (PUBLIC, "archeight", "F"),
+            ],
+            super::desktop::rectangle::ROUND_DOUBLE => &[
+                (PUBLIC, "x", "D"), (PUBLIC, "y", "D"), (PUBLIC, "width", "D"),
+                (PUBLIC, "height", "D"), (PUBLIC, "arcwidth", "D"), (PUBLIC, "archeight", "D"),
+            ],
+            super::desktop::rectangle::FLOAT | super::desktop::rectangle::ELLIPSE_FLOAT => &[
+                (PUBLIC, "x", "F"),
+                (PUBLIC, "y", "F"),
+                (PUBLIC, "width", "F"),
+                (PUBLIC, "height", "F"),
+            ],
+            super::desktop::rectangle::DOUBLE | super::desktop::rectangle::ELLIPSE_DOUBLE => &[
+                (PUBLIC, "x", "D"),
+                (PUBLIC, "y", "D"),
+                (PUBLIC, "width", "D"),
+                (PUBLIC, "height", "D"),
+            ],
+            Builtin::Desktop(super::desktop::Class::FontMetrics) => &[(PROTECTED, "font", "Ljava/awt/Font;")],
+            Builtin::Desktop(super::desktop::Class::Polygon) => &[
+                (PUBLIC, "npoints", "I"),
+                (PUBLIC, "xpoints", "[I"),
+                (PUBLIC, "ypoints", "[I"),
+                (PROTECTED, "bounds", "Ljava/awt/Rectangle;"),
+            ],
             super::desktop::rectangle::OWNER => &[
                 (PUBLIC, "x", "I"),
                 (PUBLIC, "y", "I"),
                 (PUBLIC, "width", "I"),
                 (PUBLIC, "height", "I"),
             ],
-            Builtin::DigestInputStream => &[(PROTECTED, "digest", "Ljava/security/MessageDigest;")],
+            Builtin::DigestInputStream | Builtin::DigestOutputStream => &[(PROTECTED, "digest", "Ljava/security/MessageDigest;")],
             Builtin::Collections(collections::Class::ResourceBundle) => {
                 &[(PROTECTED, "parent", "Ljava/util/ResourceBundle;")]
             }
@@ -3804,6 +3972,10 @@ pub(super) fn members(builtin: Builtin, kind: MemberKind, release: u16) -> Vec<(
             .map(str::to_owned)
             .collect();
         let descriptors: Vec<String> = match builtin {
+            Builtin::ClassFileApi(class) => super::class_file::Method::operation_signatures(class)
+                .filter(|&(name, _)| name == CONSTRUCTOR)
+                .map(|(_, descriptor)| descriptor.into())
+                .collect(),
             Builtin::InputStream | Builtin::OutputStream => vec!["()V".into()],
             Builtin::ZonedDateTime(
                 super::zoned_date_time::Class::Clock
@@ -3839,7 +4011,7 @@ pub(super) fn members(builtin: Builtin, kind: MemberKind, release: u16) -> Vec<(
                     .map(|(_, descriptor)| descriptor.into())
                     .collect()
             }
-            Builtin::Sql(class) => super::sql::Method::operation_signatures(class)
+            Builtin::Sql(class) => super::sql::Method::signatures(class)
                 .filter(|&(name, _)| name == CONSTRUCTOR)
                 .map(|(_, descriptor)| descriptor.into())
                 .collect(),
@@ -4072,7 +4244,7 @@ pub(super) fn members(builtin: Builtin, kind: MemberKind, release: u16) -> Vec<(
                     .map(|(_, descriptor)| descriptor.into())
                     .collect()
             }
-            Builtin::FilterOutputStream | Builtin::BufferedOutputStream => {
+            Builtin::FilterOutputStream | Builtin::BufferedOutputStream | Builtin::DigestOutputStream => {
                 resource::output::Method::signatures(builtin)
                     .filter(|&(name, _)| name == CONSTRUCTOR)
                     .map(|(_, descriptor)| descriptor.into())
@@ -4210,6 +4382,8 @@ pub(super) fn literal_fields(
 
 pub(super) fn object_constants(builtin: Builtin, release: u16) -> Option<&'static [&'static str]> {
     match builtin {
+        Builtin::Desktop(super::desktop::Class::ComponentOrientation) => Some(&["UNKNOWN","LEFT_TO_RIGHT","RIGHT_TO_LEFT"]),
+        Builtin::Rest(class) => class.static_fields().or_else(||enums::constants(builtin, release)),
         Builtin::Servlet(super::servlet::Class::TagData) => Some(&["REQUEST_TIME_VALUE"]),
         Builtin::Process(super::process::Class::Redirect) => Some(if release >= 9 { &["PIPE", "INHERIT", "DISCARD"] } else { &["PIPE", "INHERIT"] }),
         Builtin::Language(super::language::Class::UnicodeBlock) => Some(crate::java::identifier::block::names(release)),
@@ -4227,6 +4401,8 @@ pub(super) fn object_constants(builtin: Builtin, release: u16) -> Option<&'stati
         super::language::management::jmx::IMMUTABLE_DESCRIPTOR => Some(&["EMPTY_DESCRIPTOR"]),
         Builtin::Unsupported(super::unsupported::Class::Unsafe) => Some(&["theUnsafe"]),
         Builtin::Unsupported(super::unsupported::Class::Handler) => Some(&["SIG_DFL","SIG_IGN"]),
+        Builtin::ClassFileApi(super::class_file::Class::TypePathComponent) => Some(&["ARRAY","INNER_TYPE","WILDCARD"]),
+        Builtin::ClassFileApi(k) if k.transform_impl().is_some() => Some(&["ACCEPT_ALL"]),
         super::class_file::constants::OWNER => Some(super::class_file::constants::names(release)),
         concurrent::thread_pool::FORK_POOL => Some(&["defaultForkJoinWorkerThreadFactory"]),
         Builtin::Language(super::language::Class::FormatProcessor) if release == 21 => {
@@ -4255,7 +4431,10 @@ pub(super) fn object_constants(builtin: Builtin, release: u16) -> Option<&'stati
         Builtin::Xpath(super::xpath::Class::Constants) => Some(super::xml_constants::XPATH),
         Builtin::Foreign(super::foreign::Class::Segment) => Some(&["NULL"]),
         Builtin::Foreign(super::foreign::Class::Value) => Some(super::foreign::layouts::CONSTANTS),
+        Builtin::Desktop(kind) if super::desktop::attributes::constants(kind).is_some() => super::desktop::attributes::constants(kind),
+        super::desktop::alpha::CLASS => Some(super::desktop::alpha::NAMES),
         super::desktop::color::CLASS => Some(super::desktop::color::NAMES),
+        super::desktop::color::SYSTEM => Some(super::desktop::color::SYSTEM_NAMES),
         super::desktop::jpeg::QUANT => Some(super::desktop::jpeg::Q_NAMES),
         super::desktop::jpeg::HUFF => Some(super::desktop::jpeg::H_NAMES),
         super::desktop::font::HINTS => Some(super::desktop::font::hints::names(release)),
@@ -4284,6 +4463,9 @@ pub(super) fn object_constants(builtin: Builtin, release: u16) -> Option<&'stati
         Builtin::Wrapper(Primitive::Boolean) => Some(&["FALSE", "TRUE"]),
         Builtin::LoggingLevel => Some(super::logging::CONSTANTS),
         super::logging::jul::logger::LOGGER => Some(&["global"]),
+        Builtin::Desktop(super::desktop::Class::Image) => Some(&["UndefinedProperty"]),
+        Builtin::Desktop(super::desktop::Class::TransformAttribute) => Some(&["IDENTITY"]),
+        Builtin::Desktop(super::desktop::Class::TextLayout) => Some(&["DEFAULT_CARET_POLICY"]),
         Builtin::Text(super::text::Class::TextAttribute) => Some(super::text::text_attribute::NAMES),
         Builtin::Text(super::text::Class::CharacterAttribute) => Some(&["LANGUAGE", "READING", "INPUT_METHOD_SEGMENT"]),
         Builtin::Text(super::text::Class::MessageField) => Some(&["ARGUMENT"]),
@@ -4339,6 +4521,8 @@ pub(super) fn object_constants(builtin: Builtin, release: u16) -> Option<&'stati
         Builtin::Crypto(super::crypto::Class::XmlSelectorPurpose) => {
             Some(&["SIGN", "VERIFY", "ENCRYPT", "DECRYPT"])
         }
+        Builtin::Crypto(super::crypto::Class::RsaKeyGenParameterSpec) => Some(&["F0","F4"]),
+        Builtin::Crypto(super::crypto::Class::NamedParameterSpec) if release >= 24 => Some(&["X25519","X448","ED25519","ED448","ML_DSA_44","ML_DSA_65","ML_DSA_87","ML_KEM_512","ML_KEM_768","ML_KEM_1024"]),
         Builtin::Crypto(super::crypto::Class::NamedParameterSpec) if release >= 17 => {
             Some(&["X25519", "X448", "ED25519", "ED448"])
         }
@@ -4351,6 +4535,11 @@ pub(super) fn object_constants(builtin: Builtin, release: u16) -> Option<&'stati
 }
 
 fn object_constant_type(builtin: Builtin, name: &str) -> Builtin {
+    if builtin == Builtin::Desktop(super::desktop::Class::Image) { return Builtin::Object; }
+    if builtin == Builtin::Desktop(super::desktop::Class::TextLayout) {
+        return Builtin::Desktop(super::desktop::Class::CaretPolicy);
+    }
+    if builtin==Builtin::Crypto(super::crypto::Class::RsaKeyGenParameterSpec) { return Builtin::Crypto(super::crypto::Class::BigInteger); }
     if builtin == super::language::management::jmx::delegate::DELEGATE {
         return super::language::management::jmx::delegate::OBJECT_NAME;
     }
@@ -4378,6 +4567,7 @@ fn object_constant_type(builtin: Builtin, name: &str) -> Builtin {
             Builtin::Desktop(super::desktop::Class::HintKey)
         }
         super::desktop::font::HINTS => Builtin::Object,
+        owner @ Builtin::ClassFileApi(k) if k.transform_impl().is_some() => owner,
         super::class_file::constants::OWNER => super::class_file::constants::field_type(name),
         Builtin::IsoFields if super::chrono::iso_field::CONSTANTS.contains(&name) =>
             Builtin::Temporal(super::temporal::Class::Field),

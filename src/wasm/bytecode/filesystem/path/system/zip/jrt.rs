@@ -524,7 +524,7 @@ fn access<R: Read + Seek>(
         }
         Operation::Check => {
             c.extend([W::I32Const(0), W::LocalSet(INDEX)]);
-            attributes::check_modes(INDEX, l, c)?;
+            attributes::check_modes(INDEX, None, l, c)?;
         }
         Operation::List => {
             c.extend([W::LocalGet(DIR), W::I32Eqz, W::If(BlockType::Empty)]);

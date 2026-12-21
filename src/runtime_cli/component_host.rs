@@ -11,7 +11,7 @@ use wasmtime::{
     Store,
     component::{Linker, Type, Val},
 };
-use wasmtime_wasi::{FsPerms, WasiCtx, p2::bindings::Command};
+use wasmtime_wasi::{WasiCtx, p2::bindings::Command};
 
 use super::http_host::HostState;
 
@@ -33,17 +33,13 @@ pub(super) fn run(
             let mut linker = Linker::new(&engine);
             HostState::link(&mut linker)?;
             let mut wasi = WasiCtx::builder();
+            super::network::configure_wasi(&mut wasi);
             let argv: Vec<_> = std::iter::once(path.as_os_str())
                 .chain(arguments.iter().map(OsString::as_os_str))
                 .map(OsStr::to_string_lossy)
                 .collect();
             wasi.inherit_stdio().args(&argv).envs(environment);
-            for (host, guest) in directories {
-                wasi.preopened_dir(host, guest, FsPerms::ReadWrite)
-                    .map_err(|error| {
-                        error.context(format!("preopening {} for {guest}", host.display()))
-                    })?;
-            }
+            super::preopen_directories(&mut wasi, directories)?;
             let datagrams = super::datagrams::Datagrams::for_command(&mut wasi);
             let mut host = HostState::new(wasi.build());
             host.datagrams = datagrams;

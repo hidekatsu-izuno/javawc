@@ -184,12 +184,6 @@ pub(super) fn to_string<R: Read + Seek>(
         "(I)Ljava/lang/String;",
         linker,
     )?;
-    let get_prov = virtual_call(
-        Builtin::Crypto(Cipher),
-        "getProvider",
-        "()Ljava/security/Provider;",
-        linker,
-    )?;
     let prov_name = virtual_call(PROVIDER, "getName", "()Ljava/lang/String;", linker)?;
     code.push(literal("Cipher.", linker));
     field(class, 1, 0, code);
@@ -244,10 +238,14 @@ pub(super) fn to_string<R: Read + Seek>(
         End,
         End,
         literal(", algorithm from: ", linker),
-        LocalGet(0),
-        Call(get_prov),
+    ]);
+    // toString must not trigger getProvider() and commit the pending choice.
+    field(class, PROVIDER_PENDING, 0, code);
+    field(class, PROVIDER_SLOT, 0, code);
+    code.extend([
         LocalTee(1),
         RefIsNull,
+        I32Or,
         If(BlockType::Result(PAYLOAD)),
         literal("(no provider)", linker),
         Else,
@@ -566,6 +564,7 @@ pub(super) fn open<R: Read + Seek>(
         LocalGet(provider),
         NULL,
         I32Const(0),
+        I32Const(i32::from(mode == 0)),
         StructNew(cipher_ty),
         Return,
         End,
@@ -601,6 +600,7 @@ pub(super) fn open<R: Read + Seek>(
         LocalGet(provider),
         LocalGet(service),
         I32Const(0),
+        I32Const(i32::from(mode == 0)),
         StructNew(cipher_ty),
         Return,
         End,
@@ -690,6 +690,7 @@ pub(super) fn open<R: Read + Seek>(
         LocalGet(provider),
         LocalGet(service),
         I32Const(0),
+        I32Const(i32::from(mode == 0)),
         StructNew(cipher_ty),
         Return,
         End,
@@ -720,6 +721,7 @@ pub(super) fn open<R: Read + Seek>(
         LocalGet(provider),
         LocalGet(service),
         I32Const(0),
+        I32Const(i32::from(mode == 0)),
         StructNew(cipher_ty),
         Return,
         End,
@@ -750,6 +752,7 @@ pub(super) fn open<R: Read + Seek>(
         LocalGet(provider),
         LocalGet(service),
         I32Const(0),
+        I32Const(i32::from(mode == 0)),
         StructNew(cipher_ty),
         Return,
         End,

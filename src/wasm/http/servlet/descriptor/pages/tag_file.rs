@@ -9,6 +9,7 @@ use std::collections::BTreeMap;
 pub(super) struct Declaration {
     attributes: BTreeMap<String, (String, bool, bool)>,
     empty: bool,
+    raw: bool,
     variables: Vec<(String, Option<String>, Visibility)>,
     dynamic: Option<String>,
 }
@@ -55,10 +56,11 @@ impl Page<'_> {
                         }
                         "body-content" => {
                             ensure!(
-                                matches!(value, "scriptless" | "empty"),
+                                matches!(value, "scriptless" | "empty" | "tagdependent"),
                                 "unsupported tag body-content {value}"
                             );
                             declaration.empty = value == "empty";
+                            declaration.raw = value == "tagdependent";
                         }
                         "pageEncoding" | "description" | "display-name" | "example"
                         | "small-icon" | "large-icon" | "language"
@@ -157,13 +159,7 @@ impl Page<'_> {
         Ok(path)
     }
 
-    pub(super) fn expand_tag(
-        &mut self,
-        location: &str,
-        kind: &str,
-        attrs: indexmap::IndexMap<String, ActionValue>,
-        body: Vec<Part>,
-    ) -> Result<()> {
+    pub(super) fn prepare_tag(&mut self, location: &str) -> Result<Template> {
         let mut child = Page::new(
             self.charsets,
             self.web,
@@ -188,7 +184,26 @@ impl Page<'_> {
         };
         child.include(&path, true)?;
         ensure!(child.open.is_empty(), "unclosed tag in {path}");
-        let declaration = child.tag_file.unwrap();
+        child.validate_imports(&path)?;
+        self.total = child.total;
+        self.custom_tags = true;
+        if child.invocation.get() {
+            self.invocation.set(true);
+        }
+        Ok(Template {
+            declaration: child.tag_file.unwrap(),
+            parts: child.parts,
+        })
+    }
+
+    pub(super) fn expand_tag(
+        &mut self,
+        template: Template,
+        kind: &str,
+        attrs: indexmap::IndexMap<String, ActionValue>,
+        body: Vec<Part>,
+    ) -> Result<()> {
+        let declaration = template.declaration;
         ensure!(
             !declaration.empty || body.is_empty(),
             "expected empty custom tag {kind}"
@@ -241,7 +256,7 @@ impl Page<'_> {
         for (name, value) in attrs {
             let Some((ty, _, expressions)) = declaration.attributes.get(&name) else {
                 ensure!(
-                    declaration.dynamic.is_some() && !name.contains(':'),
+                    declaration.dynamic.is_some(),
                     "unsupported {kind} attribute {name}"
                 );
                 values.push((name, None, value));
@@ -251,6 +266,9 @@ impl Page<'_> {
                 ty != FRAGMENT || matches!(&value, ActionValue::Body(_)),
                 "fragment {name} requires jsp:attribute"
             );
+            if ty == FRAGMENT && let ActionValue::Body(parts) = &value {
+                ensure!(!parts.iter().any(super::scripting::scripted), "JSP fragment {name} must be scriptless");
+            }
             ensure!(
                 *expressions
                     || matches!(&value, ActionValue::Direct(super::Value::Literal(_)))
@@ -259,18 +277,24 @@ impl Page<'_> {
             );
             values.push((name, Some(ty.clone()), value));
         }
-        self.total = child.total;
-        self.custom_tags = true;
-        if child.invocation.get() {
-            self.invocation.set(true);
-        }
-        self.parts.push(Part::TagFile(Box::new(TagFile::new(
+        let tag = TagFile::new(
             values,
             declaration.dynamic,
             variables,
-            child.parts,
+            template.parts,
             body,
-        )?)));
-        Ok(())
+        )?;
+        self.push_tag_file(Box::new(tag))
+    }
+}
+
+pub(super) struct Template {
+    declaration: Declaration,
+    parts: Vec<Part>,
+}
+
+impl Template {
+    pub(super) fn raw(&self) -> bool {
+        self.declaration.raw
     }
 }

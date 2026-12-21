@@ -112,7 +112,7 @@ for java in "$@"; do
     if [[ ${formats[0]:-} == tiff ]] && (( version < 9 )); then continue; fi
     (cd "$work/ref-$version"; "$java" -Djava.awt.headless=true -jar ../app.jar "${formats[@]}") >"$work/expected"
     "$cli" compile --java-version "$version" "$work/app.jar" -o "$work/app.wasm"
-    "$cli" run --dir "$work/guest-$version::." "$work/app.wasm" -- "${formats[@]}" >"$work/actual"
+    "$cli" run --allow-dir "$work/guest-$version::." "$work/app.wasm" -- "${formats[@]}" >"$work/actual"
     if [[ ${formats[0]:-} == bmpBand ]]; then
         echo "BMP setSourceBands([0]) Java $version (OpenJDK / javawc)"
         paste "$work/expected" "$work/actual"
@@ -125,7 +125,7 @@ for java in "$@"; do
     if (( version > 8 )) || $force_repeat; then mode+=(repeat); fi
     (cd "$work/guest-$version"; "$java" -Djava.awt.headless=true -jar ../app.jar "${mode[@]}") >"$work/actual"
     diff -u "$work/expected" "$work/actual"
-    "$cli" run --dir "$work/ref-$version::." "$work/app.wasm" -- check repeat "${formats[@]}" >"$work/actual"
+    "$cli" run --allow-dir "$work/ref-$version::." "$work/app.wasm" -- check repeat "${formats[@]}" >"$work/actual"
     diff -u "$work/expected" "$work/actual"
     echo "PASS ImageIndexedProbe ${formats[0]:-png+bmp} (Java $version)"
 done

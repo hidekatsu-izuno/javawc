@@ -37,15 +37,7 @@ impl KeyTabConfig {
         let data = if let Some(file) = &paths[1] {
             read(runtime, file, release)
         } else {
-            let subdir = if release == 8 {
-                "lib/security"
-            } else {
-                "conf/security"
-            };
-            paths[4]
-                .as_ref()
-                .and_then(|home| read(runtime, &format!("{home}/{subdir}/krb5.conf"), release))
-                .or_else(|| read(runtime, "/etc/krb5.conf", release))
+            filesystem::default_krb5_config(runtime, paths[4].as_deref(), release)
         };
         let mut candidates = Vec::new();
         let mut weak = false;

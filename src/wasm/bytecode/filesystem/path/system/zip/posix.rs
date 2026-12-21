@@ -197,6 +197,7 @@ pub(super) fn snapshot<R: Read + Seek>(
     const ITEM: u32 = 2;
     const TEMP: u32 = 3;
     const MODE: u32 = 4;
+    const OVERRIDE: u32 = 5;
     let attr = l.builtin_instance(ATTRS);
     let path = l.builtin_instance(MEMBER);
     field(path, MOUNT, 0, c);
@@ -204,7 +205,19 @@ pub(super) fn snapshot<R: Read + Seek>(
     field(l.builtin_instance(FILE), DEFAULTS, TEMP, c);
     c.extend([W::LocalTee(DEFAULT), W::RefIsNull, W::If(BlockType::Empty)]);
     throw(Builtin::UnsupportedOperationException, l, c);
+    c.push(W::End);
+    field(l.builtin_instance(FILE), PRINCIPALS, TEMP, c);
     c.extend([
+        W::LocalTee(OVERRIDE),
+        W::RefIsNull,
+        W::If(BlockType::Empty),
+        W::Else,
+        W::LocalGet(OVERRIDE),
+    ]);
+    key(0, l, c)?;
+    c.extend([
+        W::Call(virtual_call(MAP, "get", OBJECT_KEY, l)?),
+        W::LocalSet(OVERRIDE),
         W::End,
         W::LocalGet(0),
         W::Call(attributes::snapshot_call(l)?),
@@ -217,8 +230,16 @@ pub(super) fn snapshot<R: Read + Seek>(
         c,
     );
     c.push(W::LocalTee(ITEM));
-    field(attr, 1, DEFAULT, c);
-    field(attr, 2, DEFAULT, c);
+    c.extend([
+        W::LocalGet(OVERRIDE),
+        W::RefIsNull,
+        W::If(BlockType::Empty),
+        W::LocalGet(DEFAULT),
+        W::LocalSet(OVERRIDE),
+        W::End,
+    ]);
+    field(attr, 1, OVERRIDE, c);
+    field(attr, 2, OVERRIDE, c);
     c.push(W::LocalGet(ITEM));
     attributes::has_entry(l, c);
     c.extend([
@@ -236,7 +257,7 @@ pub(super) fn snapshot<R: Read + Seek>(
     ]);
     field(attr, 3, DEFAULT, c);
     c.extend([W::Else, W::LocalGet(TEMP), W::End, W::StructNew(attr)]);
-    Ok(vec![PAYLOAD, PAYLOAD, PAYLOAD, ValType::I32])
+    Ok(vec![PAYLOAD, PAYLOAD, PAYLOAD, ValType::I32, PAYLOAD])
 }
 
 pub(super) fn stored<R: Read + Seek>(
@@ -272,6 +293,18 @@ pub(super) fn stored<R: Read + Seek>(
     Ok(())
 }
 
+pub(super) fn if_enabled<R: Read + Seek>(
+    path: u32,
+    mount: u32,
+    l: &mut Linker<R>,
+    c: &mut Vec<W<'static>>,
+) {
+    field(l.builtin_instance(MEMBER), MOUNT, path, c);
+    c.push(W::LocalSet(mount));
+    field(l.builtin_instance(FILE), DEFAULTS, mount, c);
+    c.extend([W::RefIsNull, W::I32Eqz, W::If(BlockType::Empty)]);
+}
+
 pub(super) fn query<R: Read + Seek>(
     view: bool,
     l: &mut Linker<R>,
@@ -280,17 +313,18 @@ pub(super) fn query<R: Read + Seek>(
     if l.classes.target_release() < 13 {
         return Ok(());
     }
-    field(l.builtin_instance(MEMBER), MOUNT, 1, c);
-    c.push(W::LocalSet(3));
-    field(l.builtin_instance(FILE), DEFAULTS, 3, c);
-    c.extend([W::RefIsNull, W::I32Eqz, W::If(BlockType::Empty)]);
+    if_enabled(1, 3, l, c);
     let candidates = if view {
         &[
             (basic::posix::VIEW_TYPE, ZipPosixView),
             (basic::owner::VIEW_TYPE, ZipOwnerView),
         ][..]
     } else {
-        &[(API, ZipPosixAttributes)][..]
+        // Both typed queries return the same POSIX snapshot on this mount.
+        &[
+            (API, ZipPosixAttributes),
+            (attributes::BASIC, ZipPosixAttributes),
+        ][..]
     };
     for &(ty, kind) in candidates {
         let class = l.classes.load_builtin(ty);
@@ -309,5 +343,233 @@ pub(super) fn query<R: Read + Seek>(
         c.extend([W::Return, W::End]);
     }
     c.push(W::End);
+    Ok(())
+}
+
+// Keep arbitrary application principals in the guest heap, so even a principal
+// referencing its own mount can be collected. Keys match the mutation paths.
+const OBJECT_KEY: &str = "(Ljava/lang/Object;)Ljava/lang/Object;";
+const PUT: &str = "(Ljava/lang/Object;Ljava/lang/Object;)Ljava/lang/Object;";
+
+fn key<R: Read + Seek>(path: u32, l: &mut Linker<R>, c: &mut Vec<W<'static>>) -> Result<()> {
+    c.extend([
+        W::LocalGet(path),
+        W::Call(virtual_call(PATH, "toAbsolutePath", TO_PATH, l)?),
+        W::Call(virtual_call(PATH, "normalize", TO_PATH, l)?),
+        W::Call(virtual_call(PATH, "toString", STRING, l)?),
+    ]);
+    Ok(())
+}
+
+pub(super) fn set_principal<R: Read + Seek>(
+    view: Class,
+    slot: u32,
+    l: &mut Linker<R>,
+    c: &mut Vec<W<'static>>,
+) -> Result<Vec<ValType>> {
+    const FILE_PATH: u32 = 2;
+    const FS: u32 = 3;
+    const DATA: u32 = 4;
+    const TABLE: u32 = 5;
+    let fs = l.builtin_instance(FILE);
+    field(l.builtin_instance(Builtin::NioPath(view)), 0, 0, c);
+    c.push(W::LocalSet(FILE_PATH));
+    field(l.builtin_instance(MEMBER), MOUNT, FILE_PATH, c);
+    c.push(W::LocalSet(FS));
+    check(FS, l, c);
+    field(fs, READ_ONLY, FS, c);
+    c.push(W::If(BlockType::Empty));
+    throw(Builtin::ReadOnlyFileSystemException, l, c);
+    let attr = l.builtin_instance(ATTRS);
+    // A fresh snapshot checks existence and retains the other principal.
+    c.extend([
+        W::End,
+        W::LocalGet(FILE_PATH),
+        W::Call(read(l)?),
+        W::LocalTee(DATA),
+        cast(attr),
+        W::LocalGet(1),
+        W::StructSet {
+            struct_type_index: attr,
+            field_index: slot,
+        },
+    ]);
+    field(fs, PRINCIPALS, FS, c);
+    let (ty, init) = constructor(MAP, "()V", l)?;
+    c.extend([
+        W::LocalTee(TABLE),
+        W::RefIsNull,
+        W::If(BlockType::Empty),
+        W::StructNewDefault(ty),
+        W::LocalTee(TABLE),
+        W::Call(init),
+        W::LocalGet(FS),
+        cast(fs),
+        W::LocalGet(TABLE),
+        W::StructSet {
+            struct_type_index: fs,
+            field_index: PRINCIPALS,
+        },
+        W::End,
+        W::LocalGet(TABLE),
+    ]);
+    key(FILE_PATH, l, c)?;
+    c.extend([
+        W::LocalGet(DATA),
+        W::Call(virtual_call(MAP, "put", PUT, l)?),
+        W::Drop,
+    ]);
+    Ok(vec![PAYLOAD; 4])
+}
+
+pub(super) fn forget<R: Read + Seek>(
+    mount: u32,
+    name: u32,
+    l: &mut Linker<R>,
+    c: &mut Vec<W<'static>>,
+) -> Result<()> {
+    let fs = l.builtin_instance(FILE);
+    field(fs, PRINCIPALS, mount, c);
+    c.extend([W::RefIsNull, W::If(BlockType::Empty), W::Else]);
+    field(fs, PRINCIPALS, mount, c);
+    c.extend([
+        W::LocalGet(name),
+        W::Call(virtual_call(MAP, "remove", OBJECT_KEY, l)?),
+        W::Drop,
+        W::End,
+    ]);
+    Ok(())
+}
+
+// Same-mount file copies inherit the principals even without COPY_ATTRIBUTES.
+// Snapshots are replaced on assignment, so copies can share the old pair.
+pub(super) fn transfer<R: Read + Seek>(
+    moving: bool,
+    l: &mut Linker<R>,
+    c: &mut Vec<W<'static>>,
+) -> Result<()> {
+    // Locals in edit::transfer. The archive handles are no longer needed.
+    const SOURCE: u32 = 4;
+    const TABLE: u32 = 5;
+    const FROM: u32 = 6;
+    const TARGET: u32 = 7;
+    const VALUE: u32 = 8;
+    const TO: u32 = 9;
+    let fs = l.builtin_instance(FILE);
+    c.extend([
+        W::LocalGet(SOURCE),
+        W::LocalGet(TARGET),
+        W::RefEq,
+        W::If(BlockType::Empty),
+    ]);
+    field(fs, PRINCIPALS, SOURCE, c);
+    c.extend([
+        W::LocalTee(TABLE),
+        W::RefIsNull,
+        W::If(BlockType::Empty),
+        W::Else,
+        W::LocalGet(TABLE),
+        W::LocalGet(FROM),
+        W::Call(virtual_call(
+            MAP,
+            if moving { "remove" } else { "get" },
+            OBJECT_KEY,
+            l,
+        )?),
+        W::LocalTee(VALUE),
+        W::RefIsNull,
+        W::If(BlockType::Empty),
+        W::LocalGet(TABLE),
+        W::LocalGet(TO),
+        W::Call(virtual_call(MAP, "remove", OBJECT_KEY, l)?),
+        W::Drop,
+        W::Else,
+        W::LocalGet(TABLE),
+        W::LocalGet(TO),
+        W::LocalGet(VALUE),
+        W::Call(virtual_call(MAP, "put", PUT, l)?),
+        W::Drop,
+        W::End,
+        W::End,
+        W::Else,
+    ]);
+    forget(TARGET, TO, l, c)?;
+    if moving {
+        forget(SOURCE, FROM, l, c)?;
+    }
+    c.push(W::End);
+    Ok(())
+}
+
+// ZipFS accepts posix:permissions, ignores unrelated initial attributes and
+// uses the last occurrence. Encode zero permissions separately from absence.
+pub(super) const MODE_LOCALS: [ValType; 5] =
+    [ValType::I32, ValType::I32, PAYLOAD, PAYLOAD, PAYLOAD];
+
+pub(super) fn initial<R: Read + Seek>(
+    attrs: u32,
+    first: u32,
+    l: &mut Linker<R>,
+    c: &mut Vec<W<'static>>,
+) -> Result<()> {
+    let index = first;
+    let mode = first + 1;
+    let value = first + 2;
+    let iter = first + 3;
+    let element = first + 4;
+    let array = l.classes.load("[Ljava/nio/file/attribute/FileAttribute;")?;
+    let kind = Builtin::NioPath(FileAttribute);
+    let set = l
+        .classes
+        .load_builtin(Builtin::Collections(collections::Class::Set));
+    nonnull(attrs, l, c);
+    c.extend([
+        W::I32Const(-1),
+        W::LocalSet(mode),
+        W::Block(BlockType::Empty),
+        W::Loop(BlockType::Empty),
+        W::LocalGet(index),
+        W::LocalGet(attrs),
+        cast(array),
+        W::ArrayLen,
+        W::I32GeU,
+        W::BrIf(1),
+        W::LocalGet(attrs),
+        cast(array),
+        W::LocalGet(index),
+        W::ArrayGet(array),
+        W::LocalSet(value),
+    ]);
+    nonnull(value, l, c);
+    c.extend([
+        W::LocalGet(value),
+        W::Call(virtual_call(kind, "name", STRING, l)?),
+        W::Call(concat::word("posix:permissions", l)),
+        W::Call(l.string_equals()),
+        W::If(BlockType::Empty),
+        W::LocalGet(value),
+        W::Call(virtual_call(kind, "value", "()Ljava/lang/Object;", l)?),
+    ]);
+    l.checked_cast(set, value, c);
+    c.push(W::LocalSet(value));
+    nonnull(value, l, c);
+    crate::wasm::bytecode::filesystem::path::attributes::permissions_mask(
+        value, iter, element, mode, l, c,
+    )?;
+    c.extend([
+        W::End,
+        W::LocalGet(index),
+        W::I32Const(1),
+        W::I32Add,
+        W::LocalSet(index),
+        W::Br(0),
+        W::End,
+        W::End,
+        W::LocalGet(mode),
+        W::I32Const(1),
+        W::I32Add,
+        W::I32Const(abi::FS_MODE_SHIFT),
+        W::I32Shl,
+    ]);
     Ok(())
 }

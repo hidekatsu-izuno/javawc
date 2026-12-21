@@ -47,7 +47,6 @@ for case_name in absent missing blank agent boot; do
             fi
             ;;
     esac
-    "$cli" inspect --java-version "$version" "$input" >"$work/inspect"
     reject compile --java-version "$version" "$input" -o "$work/app.wasm"
     reject compile --java-version "$version" --entry 'Main.twice(I)I' "$input" -o "$work/app.wasm"
     reject run --java-version "$version" "$input" -- argument

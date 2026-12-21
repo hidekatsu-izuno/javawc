@@ -25,6 +25,10 @@ impl<R: Read + Seek> Linker<R> {
         if factory.name == "values" {
             let owner = self.classes.loaded(&factory.class)?;
             let builtin = self.classes.builtin(owner)?;
+            // Desktop stubs throw even for values().length and values()[n].
+            if matches!(builtin, Builtin::AwtDesktop(_)) {
+                return None;
+            }
             enums::constants(builtin, self.classes.target_release())?;
             if factory.descriptor == format!("()[L{};", builtin.name()) {
                 self.classes

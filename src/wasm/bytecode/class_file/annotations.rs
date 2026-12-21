@@ -14,7 +14,7 @@ macro_rules! kinds {
             pub(super) fn implementation(self)->&'static str{
                 match self {$(Self::$kind=>concat!("javawc/internal/Annotation",stringify!($kind)),)+}
             }
-            fn tag(self)->u8{
+            pub(super) fn tag(self)->u8{
                 match self {$(Self::$kind=>$tag,)+}
             }
         }
@@ -45,6 +45,21 @@ pub(crate) enum Op {
     Symbol,
     Nested,
     Constant(bool),
+    PoolEntry,
+}
+
+// Slot 4 points to the original ParsedClass. The factory path has already
+// filled the cache and never needs to ask a class model for its pool.
+fn pool_entry<R: Read + Seek>(
+    class: u32,
+    property: i32,
+    linker: &mut Linker<R>,
+    code: &mut Vec<W<'static>>,
+) -> Result<()> {
+    field(class, 4, 0, code);
+    model_entry(linker, code, |l, c| {
+        number(class, abi::NODE, property, Index::Member, l, c)
+    })
 }
 
 pub(super) fn emit<R: Read + Seek>(
@@ -54,11 +69,41 @@ pub(super) fn emit<R: Read + Seek>(
     linker: &mut Linker<R>,
     code: &mut Vec<W<'static>>,
 ) -> Result<Vec<ValType>> {
+    // Factories populate the cache directly. Parsed attributes materialize
+    // their immutable values on first use, preserving child identity.
+    if let Bound(kind) = model {
+        let mut locals = vec![PAYLOAD];
+        cached(class, 4, code, |code| {
+            let state = root_index(model, class, linker, code);
+            if kind == Kind::AnnotationDefault {
+                locals.extend([ValType::I32; 2]);
+                code.push(W::LocalSet(2));
+                value(class, state, 2, 3, linker, code);
+                return Ok(());
+            }
+            let items = match kind {
+                Kind::RuntimeVisibleParameterAnnotations
+                | Kind::RuntimeInvisibleParameterAnnotations => Items::Parameters,
+                _ => Items::Annotations,
+            };
+            list(items, class, state, &mut locals, linker, code)
+        })?;
+        return Ok(locals);
+    }
     match op {
         Op::Children => return children(model, class, linker, code),
         Op::Entry(property) => {
-            text(class, abi::NODE, property, Index::Member, linker, code)?;
-            utf8_entry(linker, code);
+            let slot = if property == abi::VALUE { 3 } else { 2 };
+            cached(class, slot, code, |code| {
+                let index = match property {
+                    abi::NAME => abi::ELEMENT_NAME_INDEX,
+                    abi::DESCRIPTOR => abi::TYPE_INDEX,
+                    abi::VALUE => abi::CONSTANT_INDEX,
+                    _ => unreachable!(),
+                };
+                pool_entry(class, index, linker, code)
+            })?;
+            return Ok(vec![PAYLOAD]);
         }
         Op::Symbol => code.extend([
             W::LocalGet(0),
@@ -78,44 +123,68 @@ pub(super) fn emit<R: Read + Seek>(
             )?),
         ]),
         Op::Nested => {
-            field(class, 0, 0, code);
-            field(class, 1, 0, code);
-            code.push(W::StructNew(
-                linker.builtin_instance(ParsedAnnotation.builtin()),
-            ));
+            cached(class, 2, code, |code| {
+                field(class, 0, 0, code);
+                field(class, 1, 0, code);
+                code.extend([W::RefNull(NULL_REF), W::RefNull(NULL_REF)]);
+                field(class, 4, 0, code);
+                code.extend([W::StructNew(
+                    linker.builtin_instance(ParsedAnnotation.builtin()),
+                )]);
+                Ok(())
+            })?;
+            return Ok(vec![PAYLOAD]);
         }
         Op::Value => {
-            let state = root_index(model, class, linker, code);
-            code.push(W::LocalSet(1));
-            value(class, state, 1, 2, linker, code);
-            return Ok(vec![ValType::I32; 2]);
+            cached(class, 3, code, |code| {
+                let state = root_index(model, class, linker, code);
+                code.push(W::LocalSet(2));
+                value(class, state, 2, 3, linker, code);
+                Ok(())
+            })?;
+            return Ok(vec![PAYLOAD, ValType::I32, ValType::I32]);
         }
-        Op::Tag => number(class, abi::NODE, abi::TAG, Index::Member, linker, code),
-        Op::Constant(boxed) => {
+        Op::Tag => {
             let ParsedValue(kind) = model else {
                 unreachable!()
             };
-            if kind == A::String {
-                text(class, abi::NODE, abi::VALUE, Index::Member, linker, code)?;
-                code.extend([W::RefAsNonNull, W::StructNew(linker.runtime_string())]);
-            } else {
-                number(class, abi::NODE, abi::LOW, Index::Member, linker, code);
-                if matches!(kind, A::Long | A::Double) {
-                    code.push(W::I64ExtendI32U);
-                    number(class, abi::NODE, abi::HIGH, Index::Member, linker, code);
-                    code.extend([W::I64ExtendI32U, W::I64Const(32), W::I64Shl, W::I64Or]);
-                }
+            code.push(W::I32Const(i32::from(kind.tag())));
+        }
+        Op::PoolEntry | Op::Constant(_) => {
+            let ParsedValue(kind) = model else {
+                unreachable!()
+            };
+            cached(class, 2, code, |code| {
+                pool_entry(class, abi::CONSTANT_INDEX, linker, code)
+            })?;
+            if let Op::Constant(boxed) = op {
+                let (owner, name, descriptor) = match kind {
+                    A::String => (Utf8Entry, "stringValue", TEXT),
+                    A::Long => (LiteralEntry(2), "longValue", "()J"),
+                    A::Float => (LiteralEntry(3), "floatValue", "()F"),
+                    A::Double => (LiteralEntry(4), "doubleValue", "()D"),
+                    _ => (LiteralEntry(1), "intValue", "()I"),
+                };
+                code.push(W::Call(virtual_call(
+                    owner.builtin(),
+                    name,
+                    descriptor,
+                    linker,
+                )?));
                 match kind {
-                    A::Float => code.push(W::F32ReinterpretI32),
-                    A::Double => code.push(W::F64ReinterpretI64),
+                    A::Boolean => code.extend([W::I32Eqz, W::I32Eqz]),
+                    A::Byte => code.push(W::I32Extend8S),
+                    A::Char => code.extend([W::I32Const(65535), W::I32And]),
+                    A::Short => code.push(W::I32Extend16S),
                     _ => {}
                 }
-                if boxed {
+                if boxed && kind != A::String {
                     code.push(W::Call(
                         linker.wrapper_factory(Primitive::of(kind.tag()).unwrap()),
                     ));
                 }
             }
+            return Ok(vec![PAYLOAD]);
         }
     }
     Ok(vec![])
@@ -149,6 +218,11 @@ fn value<R: Read + Seek>(
         field(class, state, 0, code);
         code.extend([
             W::LocalGet(index),
+            W::RefNull(NULL_REF),
+            W::RefNull(NULL_REF),
+        ]);
+        field(class, if state == 1 { 5 } else { 4 }, 0, code);
+        code.extend([
             W::StructNew(linker.builtin_instance(ParsedValue(kind).builtin())),
             W::Br(1),
             W::End,
@@ -201,16 +275,16 @@ fn children<R: Read + Seek>(
     code: &mut Vec<W<'static>>,
 ) -> Result<Vec<ValType>> {
     let items = match model {
-        Bound(
-            Kind::RuntimeVisibleParameterAnnotations | Kind::RuntimeInvisibleParameterAnnotations,
-        ) => Items::Parameters,
         ParsedAnnotation => Items::Elements,
         ParsedValue(A::Array) => Items::Values,
         _ => Items::Annotations,
     };
-    let state = root_index(model, class, linker, code);
-    let mut locals = Vec::new();
-    list(items, class, state, &mut locals, linker, code)?;
+    let mut locals = vec![PAYLOAD];
+    let slot = if model == ParsedAnnotation { 3 } else { 2 };
+    cached(class, slot, code, |code| {
+        let state = root_index(model, class, linker, code);
+        list(items, class, state, &mut locals, linker, code)
+    })?;
     Ok(locals)
 }
 
@@ -282,8 +356,11 @@ fn list<R: Read + Seek>(
             field(class, state, 0, code);
             code.extend([
                 W::LocalGet(child),
-                W::StructNew(linker.builtin_instance(item.builtin())),
+                W::RefNull(NULL_REF),
+                W::RefNull(NULL_REF),
             ]);
+            field(class, if state == 1 { 5 } else { 4 }, 0, code);
+            code.extend([W::StructNew(linker.builtin_instance(item.builtin()))]);
         }
         code.extend([
             W::ArraySet(objects),

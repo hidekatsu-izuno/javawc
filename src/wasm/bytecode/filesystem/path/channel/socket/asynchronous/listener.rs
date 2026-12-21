@@ -1,8 +1,7 @@
 //! Asynchronous TCP listeners and accepted connections.
 
 use super::{
-    BACKING, Kind, Request, Work, builtin, close_member, field, group, pending_array,
-    submit_operation, virtual_call,
+    BACKING, Kind, Request, Work, builtin, close_member, field, submit_operation, virtual_call,
 };
 use crate::{
     java::classfile::{ABSTRACT, BRIDGE, FINAL, PUBLIC, STATIC, SYNTHETIC},
@@ -20,7 +19,7 @@ use wasm_encoder::{BlockType, Instruction as W, ValType};
 use super::super::{ADDRESS, NETWORK_ARG, fail_if};
 
 const LISTENER: &str = "()Ljava/nio/channels/AsynchronousServerSocketChannel;";
-const OPEN_GROUP: &str = "(Ljava/nio/channels/AsynchronousChannelGroup;)Ljava/nio/channels/AsynchronousServerSocketChannel;";
+pub(super) const OPEN_GROUP: &str = "(Ljava/nio/channels/AsynchronousChannelGroup;)Ljava/nio/channels/AsynchronousServerSocketChannel;";
 const BIND: &str = "(Ljava/net/SocketAddress;)Ljava/nio/channels/AsynchronousServerSocketChannel;";
 const BACKLOG: &str =
     "(Ljava/net/SocketAddress;I)Ljava/nio/channels/AsynchronousServerSocketChannel;";
@@ -83,32 +82,8 @@ impl Method {
                 vec![]
             }
             Self::Open(grouped) => {
-                let array = pending_array(linker)?;
-                linker.reflect_allocate(native)?;
-                let fd = u32::from(grouped);
-                if grouped {
-                    group::check_open(0, linker, &mut code)?;
-                }
-                super::super::open_for_options(true, fd, linker, &mut code)?;
-                code.extend([
-                    W::I32Const(Work::Accept as i32 + 1),
-                    W::ArrayNewDefault(array),
-                    if grouped {
-                        W::LocalGet(0)
-                    } else {
-                        W::RefNull(NULL_REF)
-                    },
-                    W::StructNew(native),
-                ]);
-                if grouped {
-                    let channel = fd + 1;
-                    code.push(W::LocalSet(channel));
-                    group::attach(0, channel, linker, &mut code)?;
-                    code.push(W::LocalGet(channel));
-                    vec![ValType::I32, PAYLOAD]
-                } else {
-                    vec![ValType::I32]
-                }
+                super::open(true, grouped, linker, &mut code)?;
+                vec![]
             }
             Self::DefaultBind | Self::BridgeBind => {
                 code.extend([W::LocalGet(0), W::LocalGet(1)]);

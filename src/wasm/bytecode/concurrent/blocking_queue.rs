@@ -57,6 +57,7 @@ pub(super) enum Method {
     Poll(Wait),
     Capacity,
     Delegate(&'static str, &'static str),
+    Filter(&'static str, &'static str),
     Remove,
     Clear,
     Drain(bool),
@@ -86,6 +87,10 @@ impl Method {
         (Class::LinkedBlockingQueue, "contains", INSERT) => Self::Delegate("contains", INSERT),
         (Class::LinkedBlockingQueue, "iterator", "()Ljava/util/Iterator;") => Self::Delegate("iterator", "()Ljava/util/Iterator;"),
         (Class::LinkedBlockingQueue, "remove", INSERT) => Self::Remove,
+        (Class::LinkedBlockingQueue, "removeAll", BULK) => Self::Filter("removeAll", BULK),
+        (Class::LinkedBlockingQueue, "retainAll", BULK) => Self::Filter("retainAll", BULK),
+        (Class::LinkedBlockingQueue, "removeIf", "(Ljava/util/function/Predicate;)Z") =>
+            Self::Filter("removeIf", "(Ljava/util/function/Predicate;)Z"),
         (Class::LinkedBlockingQueue, "clear", "()V") => Self::Clear,
         (Class::LinkedBlockingQueue, "remainingCapacity", "()I") => Self::Capacity,
         (Class::LinkedBlockingQueue, "drainTo", DRAIN | DRAIN_LIMIT) => Self::Drain(descriptor == DRAIN_LIMIT),
@@ -132,6 +137,20 @@ impl Method {
                 }
                 code.push(W::Call(virtual_call(contract, name, descriptor, linker)?));
                 Ok(Vec::new())
+            }
+            Self::Filter(name, descriptor) => {
+                // The backing deque iterator does not know about the queue's
+                // capacity monitor. Notify producers after freeing space.
+                field(class, ITEMS, 0, code);
+                code.extend([
+                    W::LocalGet(1),
+                    W::Call(virtual_call(COLLECTION, name, descriptor, linker)?),
+                    W::LocalTee(2),
+                    W::If(BlockType::Empty),
+                ]);
+                signal(class, linker, code)?;
+                code.extend([W::End, W::LocalGet(2)]);
+                Ok(vec![ValType::I32])
             }
             Self::Remove => {
                 let remove = virtual_call(COLLECTION, "remove", INSERT, linker)?;
@@ -432,6 +451,12 @@ fn drain<R: Read + Seek>(
 
 pub(in crate::wasm::bytecode) fn class_signature(owner: &str) -> Option<&'static str> {
     match owner {
+        "java/util/concurrent/TransferQueue" => Some(
+            "<E:Ljava/lang/Object;>Ljava/lang/Object;Ljava/util/concurrent/BlockingQueue<TE;>;",
+        ),
+        "java/util/concurrent/LinkedTransferQueue" => Some(
+            "<E:Ljava/lang/Object;>Ljava/util/AbstractQueue<TE;>;Ljava/util/concurrent/TransferQueue<TE;>;Ljava/io/Serializable;",
+        ),
         "java/util/concurrent/BlockingQueue" => {
             Some("<E:Ljava/lang/Object;>Ljava/lang/Object;Ljava/util/Queue<TE;>;")
         }
@@ -471,9 +496,11 @@ pub(in crate::wasm::bytecode) fn signature(
     class_signature(owner)?;
     match (name, descriptor) {
         ("<init>", "(Ljava/util/Collection;)V") => Some("(Ljava/util/Collection<+TE;>;)V"),
-        ("add" | "offer" | "offerFirst" | "offerLast", INSERT) => Some("(TE;)Z"),
-        ("put" | "putFirst" | "putLast" | "addFirst" | "addLast" | "push", PUT) => Some("(TE;)V"),
-        ("offer" | "offerFirst" | "offerLast", OFFER_TIMED) => {
+        ("tryTransfer" | "add" | "offer" | "offerFirst" | "offerLast", INSERT) => Some("(TE;)Z"),
+        ("transfer" | "put" | "putFirst" | "putLast" | "addFirst" | "addLast" | "push", PUT) => {
+            Some("(TE;)V")
+        }
+        ("tryTransfer" | "offer" | "offerFirst" | "offerLast", OFFER_TIMED) => {
             Some("(TE;JLjava/util/concurrent/TimeUnit;)Z")
         }
         (
@@ -510,6 +537,18 @@ pub(in crate::wasm::bytecode) fn checked_exceptions(
     descriptor: &str,
 ) -> Option<&'static [&'static str]> {
     class_signature(owner)?;
+    if matches!(
+        owner,
+        "java/util/concurrent/LinkedTransferQueue" | "java/util/concurrent/TransferQueue"
+    ) {
+        return match (name, descriptor) {
+            ("transfer", PUT)
+            | ("tryTransfer", OFFER_TIMED)
+            | ("take", TAKE)
+            | ("poll", POLL_TIMED) => Some(&["java/lang/InterruptedException"]),
+            _ => None,
+        };
+    }
     if owner == "java/util/concurrent/DelayQueue" {
         return match (name, descriptor) {
             ("take", "()Ljava/util/concurrent/Delayed;")

@@ -35,6 +35,7 @@ const EXTRA_VALUE: u32 = 11;
 pub(super) enum Method {
     Names { issuer: bool, native: bool },
     Extension,
+    Oids(i32),
     Abstract,
 }
 
@@ -43,6 +44,11 @@ impl Method {
         [pub(super) fn] class, name, descriptor => Self;
         (Class::X509Certificate | Class::CertificateImpl, "getSubjectAlternativeNames" | "getIssuerAlternativeNames", COLLECTION) =>
             Self::Names { issuer: name == "getIssuerAlternativeNames", native: class == Class::CertificateImpl },
+        (Class::X509Extension, "getCriticalExtensionOIDs" | "getNonCriticalExtensionOIDs", "()Ljava/util/Set;") => Self::Abstract,
+        (Class::X509Extension, "hasUnsupportedCriticalExtension", "()Z") => Self::Abstract,
+        (Class::CertificateImpl, "getCriticalExtensionOIDs" | "getNonCriticalExtensionOIDs", "()Ljava/util/Set;") => Self::Oids(i32::from(name=="getCriticalExtensionOIDs")),
+        (Class::CertificateImpl, "hasUnsupportedCriticalExtension", "()Z") => Self::Oids(3),
+        (Class::CertificateImpl | Class::X509Certificate, "getExtendedKeyUsage", "()Ljava/util/List;") => Self::Oids(if class==Class::CertificateImpl {2} else {4}),
         (Class::X509Extension, "getExtensionValue", EXTENSION) => Self::Abstract,
         (Class::CertificateImpl, "getExtensionValue", EXTENSION) => Self::Extension,
     }
@@ -64,6 +70,7 @@ impl Method {
     ) -> Result<Vec<ValType>> {
         match self {
             Self::Names { issuer, native } => names(class, issuer, native, linker, code),
+            Self::Oids(mode) => oids(class, mode, linker, code),
             Self::Extension => {
                 native(class, code);
                 code.extend([
@@ -140,8 +147,37 @@ fn names<R: Read + Seek>(
     read_entry(W::I32Const(-1), [bytes, chars], linker, code);
     parsing_error(string, linker, code);
     code.push(W::End);
-    append_entries(class, string, [bytes, chars], linker, code)?;
-    Ok(vec![
+    append_entries(class, string, [bytes, chars], true, linker, code)?;
+    Ok(name_locals())
+}
+
+// Selectors return a fresh mutable copy, preserving the supplied String or DER encoding.
+pub(super) fn selector_names<R: Read + Seek>(
+    class: u32,
+    slot: u32,
+    linker: &mut Linker<R>,
+    code: &mut Vec<W<'static>>,
+) -> Result<Vec<ValType>> {
+    super::field(class, slot, 0, code);
+    code.extend([
+        W::LocalTee(HANDLE),
+        W::RefIsNull,
+        W::If(BlockType::Empty),
+        W::RefNull(NULL_REF),
+        W::Return,
+        W::End,
+        W::LocalGet(HANDLE),
+        W::RefAsNonNull,
+        W::Call(linker.import(Import::SelectorNameCount)),
+        W::LocalSet(COUNT),
+    ]);
+    let arrays = [linker.classes.load("[B")?, linker.classes.load("[C")?];
+    append_entries(class, linker.runtime_string(), arrays, false, linker, code)?;
+    Ok(name_locals())
+}
+
+fn name_locals() -> Vec<ValType> {
+    vec![
         ValType::Ref(RefType::EXTERNREF),
         ValType::I32,
         PAYLOAD,
@@ -153,7 +189,7 @@ fn names<R: Read + Seek>(
         PAYLOAD,
         ValType::I32,
         PAYLOAD,
-    ])
+    ]
 }
 
 fn read_entry<R: Read + Seek>(
@@ -173,6 +209,7 @@ fn append_entries<R: Read + Seek>(
     from: u32,
     string: u32,
     arrays: [u32; 2],
+    immutable: bool,
     linker: &mut Linker<R>,
     code: &mut Vec<W<'static>>,
 ) -> Result<()> {
@@ -253,7 +290,11 @@ fn append_entries<R: Read + Seek>(
         W::End,
         W::LocalGet(NAMES),
         W::LocalGet(ENTRY),
-        W::Call(immutable_entry),
+    ]);
+    if immutable {
+        code.push(W::Call(immutable_entry));
+    }
+    code.extend([
         W::Call(append),
         W::Drop,
         W::LocalGet(INDEX),
@@ -264,8 +305,10 @@ fn append_entries<R: Read + Seek>(
         W::End,
         W::End,
         W::LocalGet(NAMES),
-        W::Call(immutable_names),
     ]);
+    if immutable {
+        code.push(W::Call(immutable_names));
+    }
     Ok(())
 }
 
@@ -311,4 +354,130 @@ fn value(string: u32, is_text: u32, data: u32, code: &mut Vec<W<'static>>) {
         W::LocalGet(data),
         W::End,
     ]);
+}
+
+pub(super) fn oids<R: Read + Seek>(
+    class: u32,
+    mode: i32,
+    linker: &mut Linker<R>,
+    code: &mut Vec<W<'static>>,
+) -> Result<Vec<ValType>> {
+    if mode == 4 {
+        let ext = virtual_call(
+            Builtin::Crypto(Class::X509Extension),
+            "getExtensionValue",
+            EXTENSION,
+            linker,
+        )?;
+        code.extend([
+            W::RefNull(RefType::EXTERNREF.heap_type),
+            W::LocalGet(0),
+            W::Call(word("2.5.29.37", linker)),
+            W::Call(ext),
+            W::RefCastNullable(ARRAY_HEAP),
+        ]);
+    } else {
+        native(class, code);
+        code.push(W::RefNull(ARRAY_HEAP));
+    }
+    code.extend([
+        W::I32Const(
+            mode + match linker.classes.builtin(class) {
+                Some(Builtin::Crypto(Class::X509CrlImpl)) => 10,
+                Some(Builtin::Crypto(Class::CrlEntryImpl)) => 20,
+                _ => 0,
+            },
+        ),
+        W::Call(linker.import(Import::CertificateExtensionOids)),
+        W::LocalSet(COUNT),
+        W::LocalSet(HANDLE),
+    ]);
+    let mut locals = vec![ValType::Ref(RefType::EXTERNREF), ValType::I32];
+    if mode == 3 {
+        code.push(W::LocalGet(COUNT));
+        return Ok(locals);
+    }
+    if mode == 4 {
+        code.extend([
+            W::LocalGet(COUNT),
+            W::I32Const(-2),
+            W::I32Eq,
+            W::If(BlockType::Empty),
+        ]);
+        super::cert_path::fail(
+            Builtin::Crypto(Class::CertificateParsingException),
+            "Invalid extended key usage",
+            linker,
+            code,
+        );
+        code.push(W::End);
+    }
+    let container = if mode >= 2 {
+        LIST
+    } else {
+        Builtin::Collections(collections::Class::HashSet)
+    };
+    let (kind, init) = collections::constructor(class, container, "()V", linker)?;
+    let add = virtual_call(container, "add", "(Ljava/lang/Object;)Z", linker)?;
+    code.extend([
+        W::LocalGet(COUNT),
+        W::I32Const(0),
+        W::I32LtS,
+        W::If(BlockType::Empty),
+        W::RefNull(NULL_REF),
+        W::Return,
+        W::End,
+        W::StructNewDefault(kind),
+        W::LocalTee(NAMES),
+        W::Call(init),
+        W::Block(BlockType::Empty),
+        W::Loop(BlockType::Empty),
+        W::LocalGet(INDEX),
+        W::LocalGet(COUNT),
+        W::I32GeU,
+        W::BrIf(1),
+    ]);
+    read_entry(
+        W::LocalGet(INDEX),
+        [linker.classes.load("[B")?, linker.classes.load("[C")?],
+        linker,
+        code,
+    );
+    code.extend([
+        W::LocalGet(NAMES),
+        W::LocalGet(VALUE),
+        W::RefCastNonNull(ARRAY_HEAP),
+        W::StructNew(linker.runtime_string()),
+        W::Call(add),
+        W::Drop,
+        W::LocalGet(INDEX),
+        W::I32Const(1),
+        W::I32Add,
+        W::LocalSet(INDEX),
+        W::Br(0),
+        W::End,
+        W::End,
+        W::LocalGet(NAMES),
+    ]);
+    if mode >= 2 {
+        code.push(W::Call(static_call(
+            class,
+            COLLECTIONS,
+            "unmodifiableList",
+            "(Ljava/util/List;)Ljava/util/List;",
+            linker,
+        )?));
+    }
+    locals.extend([
+        PAYLOAD,
+        ValType::I32,
+        PAYLOAD,
+        ValType::I32,
+        ValType::I32,
+        PAYLOAD,
+        PAYLOAD,
+        ValType::I32,
+        PAYLOAD,
+    ]);
+    Ok(locals)
 }

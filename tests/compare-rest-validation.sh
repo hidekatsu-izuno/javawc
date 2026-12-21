@@ -21,13 +21,22 @@ javac --release 17 -cp "$deps" -d "$classes" tests/rest/{Api,Validated}.java
 javac --release 17 -cp "$classes:$deps" -d "$work" tests/rest/Reference.java
 cli=target/debug/javawc-cli
 compare_validation() {
-    local mode=$1
-    jar cf "$work/app.war" -C "$work/app" .
+    local mode=$1 root=${2:-$work/app}
+    jar cf "$work/app.war" -C "$root" .
     "$cli" compile --java-version 25 "$work/app.war" -o "$work/app.wasm"
     "$cli" compile --java-version 25 --wasi-http-component "$work/app.war" -o "$work/app.component.wasm"
-    python3 tests/rest/compare.py "$work:$classes:$deps" "$cli" "$mode" "$work/app.wasm" "$work/app.component.wasm"
+    python3 tests/rest/compare.py "$work:$root/WEB-INF/classes:$deps" "$cli" "$mode" "$work/app.wasm" "$work/app.component.wasm"
 }
+# Isolate providers so that the default 400/500 cases still have no mapper.
+javac --release 17 -cp "$deps" -d "$work/mappers/WEB-INF/classes" tests/rest/{Api,ValidationMapped}.java
+compare_validation --validation-mappers "$work/mappers"
+javac --release 17 -cp "$deps" -d "$work/fallback/WEB-INF/classes" tests/rest/{Api,ValidationFallback}.java
+compare_validation --validation-fallback "$work/fallback"
 compare_validation --validation
+hierarchy="$work/hierarchy"
+javac --release 17 -cp "$deps" -d "$hierarchy/WEB-INF/classes" tests/rest/{Api,ExecutionBase,ValidationHierarchy}.java
+compare_validation --validation-hierarchy "$hierarchy"
+mkdir -p "$hierarchy/WEB-INF/classes/META-INF"
 mkdir -p "$classes/META-INF"
 for mode in disabled none; do
     enabled=true
@@ -43,6 +52,8 @@ for mode in disabled none; do
 </validation-config>
 XML
     compare_validation "--validation-$mode"
+    cp "$classes/META-INF/validation.xml" "$hierarchy/WEB-INF/classes/META-INF/"
+    compare_validation "--validation-hierarchy-$mode" "$hierarchy"
 done
 cat >"$classes/META-INF/validation.xml" <<'XML'
 <validation-config xmlns="https://jakarta.ee/xml/ns/validation/configuration" version="3.1">

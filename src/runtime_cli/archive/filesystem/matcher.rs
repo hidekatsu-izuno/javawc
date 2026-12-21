@@ -78,9 +78,7 @@ pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
         abi::MODULE,
         Import::NioMatcherMatches.name(),
         |mut caller: Caller<'_, T>, regex: Rooted<ExternRef>, path: GuestArray| -> Result<i32> {
-            let path = units(&mut caller, &path)?;
-            let regex = crate::runtime_cli::archive::host_ref::<CompleteMatch, _>(&caller, &regex, "invalid path matcher")?;
-            Ok(i32::from(regex.matches(&path)))
+            Ok(i32::from(CompleteMatch::matches_path(&mut caller, &regex, &path)?))
         },
     )?;
     Ok(())

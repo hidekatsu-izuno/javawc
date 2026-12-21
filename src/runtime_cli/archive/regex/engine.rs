@@ -1,6 +1,17 @@
 //! Ordered backtracking with a reversible trail for captures and repetitions.
 
-use std::{cell::OnceCell, collections::HashMap};
+mod behind;
+#[cfg(test)]
+mod measure;
+mod pike;
+mod text;
+use javawc::java::regex::linear::{self, Plan};
+use std::{
+    cell::{OnceCell, RefCell},
+    collections::HashMap,
+};
+use text::Prefix;
+pub(super) use text::Text;
 
 use javawc::{java::identifier::CharacterProperty as Query, wasm::archive_runtime::regex as abi};
 use memchr::memmem::Finder;
@@ -15,8 +26,9 @@ use super::{
 pub(super) struct Program {
     pub ascii: Option<std::sync::Arc<super::ascii::Key>>,
     code: Code,
+    ordered: Option<pike::Machine>,
     minimum: usize,
-    prefix: Option<Box<Finder<'static>>>,
+    prefix: Option<Prefix>,
     pub groups: usize,
     pub names: HashMap<String, usize>,
     pub flags: i32,
@@ -28,10 +40,18 @@ pub(super) struct Program {
 struct Code {
     ops: Vec<Op>,
     repetitions: usize,
+    unique_entry: bool,
 }
 
 enum Op {
     Rune(Atom),
+    GreedyRange {
+        low: u16,
+        high: u16,
+        min: usize,
+        max: usize,
+    },
+    BehindLiteral(bool, Box<[u16]>),
     Fork(usize),
     Jump(usize),
     OpenGroup(usize),
@@ -45,7 +65,7 @@ enum Op {
         greedy: bool,
     },
     Increment(usize, usize),
-    Assert(Assertion, Code),
+    Assert(Assertion, Box<Code>, Option<behind::Span>),
     Accept,
 }
 
@@ -73,13 +93,28 @@ impl Program {
             index: -1,
         })?;
         let minimum = parsed.node.minimum_length();
-        let code = Code::compile(parsed.node);
-        let prefix = code.literal_prefix();
+        let ordered = (linear::plan(&parsed.node) == Plan::Ordered
+            && !terminal_range(&parsed.node))
+        .then(|| pike::Machine::compile(&parsed.node));
+        let mut code = if ordered.is_some() {
+            Code::default()
+        } else {
+            Code::compile(parsed.node)
+        };
+        // The first assertion is entered once per search start. A lookbehind
+        // also keys its attempts by that end position, so none can recur.
+        if let Some(Op::Assert(_, first, _)) = code.ops.first_mut() {
+            first.unique_entry = true;
+        }
+        let prefix = ordered
+            .as_ref()
+            .map_or_else(|| code.literal_prefix(), pike::Machine::literal_prefix);
         Ok(Self {
             code,
+            ordered,
             minimum,
             ascii: super::ascii::Key::new(source, flags, release),
-            prefix,
+            prefix: prefix.map(Prefix::new),
             groups: parsed.groups,
             names: parsed.names,
             flags: parsed.flags,
@@ -105,16 +140,22 @@ impl Program {
 
     pub fn find(
         &self,
-        text: &[u16],
+        text: Text<'_>,
         bounds: Bounds,
         at: usize,
         search: bool,
         require_end: bool,
         ends: &mut EndState,
+        workspace: &mut Workspace,
+        previous_groups: Option<&mut Vec<i32>>,
     ) -> Option<Vec<i32>> {
         let anchored_end = require_end.then_some(bounds.to);
         let grapheme_end = OnceCell::new();
+        let nested = RefCell::new(None);
         let context = Context {
+            nested: &nested,
+            canonical_units: &OnceCell::new(),
+            failures: &RefCell::default(),
             grapheme_end: &grapheme_end,
             text,
             bounds,
@@ -127,14 +168,33 @@ impl Program {
                 text.len()
             },
         };
+        if let Some(machine) = &self.ordered {
+            let mut buffers = workspace.ordered.take().unwrap_or_default();
+            let result = machine.find(
+                self,
+                context,
+                at,
+                search,
+                anchored_end,
+                ends,
+                &mut buffers,
+                previous_groups,
+            );
+            workspace.ordered = buffers.retained();
+            return result;
+        }
+        if let Some(groups) = previous_groups {
+            workspace.recycle_groups(groups);
+        }
         let mut start = at;
-        let initial = vec![-1; 2 * (self.groups + 1)];
-        let prefix = self.prefix.as_deref().filter(|_| search);
-        loop {
+        let mut scratch = workspace.outer.take().unwrap_or_default();
+        nested.replace(workspace.nested.take());
+        let prefix = self.prefix.as_ref().filter(|_| search);
+        let result = loop {
             if let Some(prefix) = prefix {
-                let Some(offset) = find_prefix(prefix, &text[start..bounds.to]) else {
+                let Some(offset) = prefix.find(text.slice(start..bounds.to)) else {
                     ends.hit = true;
-                    return None;
+                    break None;
                 };
                 start += offset;
             }
@@ -142,24 +202,28 @@ impl Program {
             // zero-width boundary there could incorrectly set requireEnd.
             if search && bounds.to.saturating_sub(start) < self.minimum {
                 ends.hit = true;
-                return None;
+                break None;
             }
-            if let Some((end, mut groups)) =
-                context.run(&self.code, start, anchored_end, &initial, ends)
+            scratch.reset(&self.code, 2 * (self.groups + 1));
+            if let Some(end) = context.execute(&self.code, start, anchored_end, &mut scratch, ends)
             {
+                let mut groups = std::mem::take(&mut scratch.groups);
                 groups[0] = start as i32;
                 groups[1] = end as i32;
-                return Some(groups);
+                break Some(groups);
             }
             if !search {
-                return None;
+                break None;
             }
             if start >= bounds.to {
                 ends.hit = true;
-                return None;
+                break None;
             }
-            start += point_at(&text[..bounds.to], start).1;
-        }
+            start += text.point(start, bounds.to).1;
+        };
+        workspace.outer = scratch.retained();
+        workspace.nested = nested.into_inner();
+        result
     }
 }
 
@@ -182,18 +246,61 @@ fn find_prefix(prefix: &Finder<'_>, text: &[u16]) -> Option<usize> {
     }
 }
 
+// A matching BMP range consumes exactly one UTF-16 unit. In particular,
+// never split a surrogate pair or bypass Java case folding.
+fn unit_range(set: &classes::Set) -> Option<(u16, u16)> {
+    if let classes::Set::Union(items) = set
+        && let [only] = items.as_slice()
+    {
+        return unit_range(only);
+    }
+    let classes::Set::Range(lo, hi, flags) = *set else {
+        return None;
+    };
+    if flags & abi::CASE_INSENSITIVE != 0 || (lo <= 0xdfff && hi >= 0xd800) {
+        return None;
+    }
+    Some((lo.try_into().ok()?, hi.try_into().ok()?))
+}
+
+// Keep the bulk scan when a fixed prefix ends in a single greedy BMP
+// range. There is no suffix to reject a successful run and restart it.
+fn terminal_range(node: &Node) -> bool {
+    match node {
+        Node::Sequence(nodes) => nodes.split_last().is_some_and(|(last, prefix)| {
+            prefix
+                .iter()
+                .all(|n| matches!(n, Node::Atom(Atom::Rune(_) | Atom::Dot(_))))
+                && terminal_range(last)
+        }),
+        Node::Group(_, child) => terminal_range(child),
+        Node::Repeat {
+            node, greedy: true, ..
+        } => matches!(node.as_ref(), Node::Atom(Atom::Rune(set)) if unit_range(set).is_some()),
+        _ => false,
+    }
+}
+
+fn literal_unit(op: &Op) -> Option<u16> {
+    let Op::Rune(Atom::Rune(set)) = op else {
+        return None;
+    };
+    let (lo, hi) = unit_range(set)?;
+    (lo == hi).then_some(lo)
+}
+
 impl Code {
     fn literal_prefix(&self) -> Option<Box<Finder<'static>>> {
         let mut bytes = Vec::new();
         // A shorter mandatory prefix remains sound for very long patterns.
         for op in self.ops.iter().take(128) {
-            let Op::Rune(Atom::Rune(classes::Set::Range(start, end, flags))) = op else {
-                break;
-            };
-            if start != end || *start > 0x7f || flags & abi::CASE_INSENSITIVE != 0 {
-                break;
+            // A literal lookbehind consumes nothing and never inspects
+            // the suffix. We can seek the following literal first.
+            if matches!(op, Op::BehindLiteral(..)) {
+                continue;
             }
-            bytes.extend((*start as u16).to_ne_bytes());
+            let Some(unit) = literal_unit(op) else { break };
+            bytes.extend(unit.to_ne_bytes());
         }
         (!bytes.is_empty()).then(|| Box::new(Finder::new(&bytes).into_owned()))
     }
@@ -244,6 +351,20 @@ impl Code {
                 greedy,
                 ..
             } => {
+                // No capture or other side effect inside this loop. All
+                // shorter matches can share a single undo checkpoint.
+                if greedy
+                    && let Node::Atom(Atom::Rune(set)) = node.as_ref()
+                    && let Some((low, high)) = unit_range(set)
+                {
+                    self.ops.push(Op::GreedyRange {
+                        low,
+                        high,
+                        min,
+                        max,
+                    });
+                    return;
+                }
                 let id = self.repetitions;
                 self.repetitions += 1;
                 self.ops.push(Op::Enter(id));
@@ -266,7 +387,22 @@ impl Code {
                 };
             }
             Node::Assert(assertion, node) => {
-                self.ops.push(Op::Assert(assertion, Self::compile(*node)));
+                let span = match assertion {
+                    Assertion::Behind { .. } => behind::Span::of(&node),
+                    _ => None,
+                };
+                let inner = Self::compile(*node);
+                if let Assertion::Behind { positive, .. } = assertion
+                    && let Some(units) = inner.ops[..inner.ops.len() - 1]
+                        .iter()
+                        .map(literal_unit)
+                        .collect::<Option<Vec<_>>>()
+                {
+                    self.ops
+                        .push(Op::BehindLiteral(positive, units.into_boxed_slice()));
+                } else {
+                    self.ops.push(Op::Assert(assertion, Box::new(inner), span));
+                }
             }
         }
     }
@@ -289,8 +425,34 @@ struct Frame {
     instruction: usize,
     position: usize,
     checkpoint: usize,
+    floor: usize,
 }
 
+// A MatchResult snapshot must not copy search stacks or keep their capacity.
+#[derive(Default)]
+pub(super) struct Workspace {
+    outer: Option<Box<State>>,
+    nested: Option<Box<State>>,
+    ordered: Option<Box<pike::Buffers>>,
+}
+
+impl Clone for Workspace {
+    fn clone(&self) -> Self {
+        Self::default()
+    }
+}
+
+impl Workspace {
+    fn recycle_groups(&mut self, groups: &mut Vec<i32>) {
+        if let Some(state) = &mut self.outer
+            && groups.capacity() > state.groups.capacity()
+        {
+            state.groups = std::mem::take(groups);
+        }
+    }
+}
+
+#[derive(Default)]
 struct State {
     groups: Vec<i32>,
     starts: Vec<i32>,
@@ -300,9 +462,40 @@ struct State {
 }
 
 impl State {
+    // Limit only storage between uses, never the current search.
+    fn retained(self: Box<Self>) -> Option<Box<Self>> {
+        let bytes = (self.groups.capacity() + self.starts.capacity()) * size_of::<i32>()
+            + self.repeats.capacity() * size_of::<RepeatState>()
+            + self.trail.capacity() * size_of::<Undo>()
+            + self.choices.capacity() * size_of::<Frame>();
+        (bytes <= 16 * 1024).then_some(self)
+    }
+
+    fn reset(&mut self, code: &Code, slots: usize) {
+        self.groups.clear();
+        #[cfg(test)]
+        measure::grow(measure::Buffer::Vm, &self.groups, slots);
+        self.groups.resize(slots, -1);
+        self.starts.clear();
+        if slots > 2 {
+            #[cfg(test)]
+            measure::grow(measure::Buffer::Vm, &self.starts, slots / 2);
+            self.starts.resize(slots / 2, -1);
+        }
+        self.repeats.clear();
+        #[cfg(test)]
+        measure::grow(measure::Buffer::Vm, &self.repeats, code.repetitions);
+        self.repeats
+            .resize(code.repetitions, RepeatState::default());
+        self.choices.clear();
+        self.trail.clear();
+    }
+
     fn open_group(&mut self, group: usize, position: i32) {
         let previous = std::mem::replace(&mut self.starts[group], position);
         if !self.choices.is_empty() {
+            #[cfg(test)]
+            measure::grow(measure::Buffer::Vm, &self.trail, self.trail.len() + 1);
             self.trail.push(Undo::GroupStart(group, previous));
         }
     }
@@ -310,6 +503,8 @@ impl State {
     fn save(&mut self, slot: usize, position: i32) {
         let previous = std::mem::replace(&mut self.groups[slot], position);
         if !self.choices.is_empty() {
+            #[cfg(test)]
+            measure::grow(measure::Buffer::Vm, &self.trail, self.trail.len() + 1);
             self.trail.push(Undo::Capture(slot, previous));
         }
     }
@@ -317,12 +512,21 @@ impl State {
     fn repeat(&mut self, id: usize, value: RepeatState) {
         let previous = std::mem::replace(&mut self.repeats[id], value);
         if !self.choices.is_empty() {
+            #[cfg(test)]
+            measure::grow(measure::Buffer::Vm, &self.trail, self.trail.len() + 1);
             self.trail.push(Undo::Repeat(id, previous));
         }
     }
 
     fn fork(&mut self, instruction: usize, position: usize) {
+        self.fork_range(instruction, position, position);
+    }
+
+    fn fork_range(&mut self, instruction: usize, position: usize, floor: usize) {
+        #[cfg(test)]
+        measure::grow(measure::Buffer::Vm, &self.choices, self.choices.len() + 1);
         self.choices.push(Frame {
+            floor,
             instruction,
             position,
             checkpoint: self.trail.len(),
@@ -338,14 +542,29 @@ impl State {
                 Undo::Repeat(id, value) => self.repeats[id] = value,
             }
         }
+        if frame.position > frame.floor {
+            self.fork_range(frame.instruction, frame.position - 1, frame.floor);
+        }
         Some(frame)
     }
 }
 
+// Scoped to a single search. The same assertion always sees the same
+// bounds (including transparent lookaround) and input during this call.
+#[derive(Hash, PartialEq, Eq)]
+struct Attempt {
+    code: *const Code,
+    position: usize,
+    required_end: Option<usize>,
+}
+
 #[derive(Clone, Copy)]
 struct Context<'a> {
+    nested: &'a RefCell<Option<Box<State>>>,
+    failures: &'a RefCell<HashMap<Attempt, (Vec<i32>, EndState)>>,
     grapheme_end: &'a OnceCell<usize>,
-    text: &'a [u16],
+    text: Text<'a>,
+    canonical_units: &'a OnceCell<Vec<u16>>,
     bounds: Bounds,
     release: i32,
     case: &'a CaseData,
@@ -357,21 +576,88 @@ impl Context<'_> {
     fn run(
         self,
         code: &Code,
-        mut position: usize,
+        position: usize,
         required_end: Option<usize>,
         groups: &[i32],
         ends: &mut EndState,
-    ) -> Option<(usize, Vec<i32>)> {
-        let mut state = State {
-            groups: groups.to_vec(),
-            starts: vec![-1; groups.len() / 2],
-            repeats: vec![RepeatState::default(); code.repetitions],
-            trail: Vec::new(),
-            choices: Vec::new(),
+    ) -> Option<(usize, Box<State>)> {
+        let key = Attempt {
+            code,
+            position,
+            required_end,
         };
+        if !code.unique_entry
+            && let Some((previous, observed)) = self.failures.borrow().get(&key)
+            && previous == groups
+        {
+            ends.merge(observed);
+            return None;
+        }
+        // Take before executing: deeper assertions cannot overwrite this frame.
+        let mut state = self.nested.take().unwrap_or_default();
+        state.reset(code, groups.len());
+        state.groups.copy_from_slice(groups);
+        let mut observed = EndState::default();
+        let result = self.execute(code, position, required_end, &mut state, &mut observed);
+        ends.merge(&observed);
+        if result.is_none() && !code.unique_entry {
+            // Limit cache storage only. Eviction simply repeats normal evaluation.
+            let mut cache = self.failures.borrow_mut();
+            if cache.len() >= 32768 / (groups.len() + 16) {
+                cache.clear();
+            }
+            if groups.len() < 32768 {
+                cache.insert(key, (groups.to_vec(), observed));
+            }
+        }
+        if let Some(end) = result {
+            Some((end, state))
+        } else {
+            self.nested.replace(state.retained());
+            None
+        }
+    }
+
+    fn execute(
+        self,
+        code: &Code,
+        mut position: usize,
+        required_end: Option<usize>,
+        state: &mut State,
+        ends: &mut EndState,
+    ) -> Option<usize> {
         let mut pc = 0;
         loop {
             let advanced = match &code.ops[pc] {
+                Op::BehindLiteral(positive, units) => {
+                    let from = if self.bounds.transparent {
+                        0
+                    } else {
+                        self.bounds.from
+                    };
+                    let matched = position
+                        .checked_sub(units.len())
+                        .is_some_and(|start| start >= from && self.text.literal(start, units));
+                    matched == *positive
+                }
+                Op::GreedyRange {
+                    low,
+                    high,
+                    min,
+                    max,
+                } => {
+                    let start = position;
+                    let limit = start.saturating_add(*max).min(self.bounds.to);
+                    position = self.text.scan(position, limit, *low, *high);
+                    let count = position - start;
+                    if position == self.bounds.to && count < *max {
+                        ends.hit = true;
+                    }
+                    if count > *min {
+                        state.fork_range(pc + 1, position - 1, start + min);
+                    }
+                    count >= *min
+                }
                 Op::Rune(Atom::Composed(set)) => {
                     if position >= self.bounds.to {
                         ends.hit = true;
@@ -380,7 +666,7 @@ impl Context<'_> {
                         let mut best = None;
                         super::canonical::class_ends(
                             set,
-                            &self.text[..self.bounds.to],
+                            &self.text.canonical(self.canonical_units)[..self.bounds.to],
                             position,
                             self.case,
                             |end| {
@@ -394,7 +680,8 @@ impl Context<'_> {
                             true
                         } else {
                             if self.release <= 17
-                                && position + point_at(self.text, position).1 == self.bounds.to
+                                && position + self.text.point(position, self.text.len()).1
+                                    == self.bounds.to
                             {
                                 ends.hit = true;
                             }
@@ -473,11 +760,11 @@ impl Context<'_> {
                     pc = *target;
                     continue;
                 }
-                Op::Assert(kind, inner) => {
-                    self.assert(*kind, inner, &mut position, &mut state, ends)
+                Op::Assert(kind, inner, span) => {
+                    self.assert(*kind, inner, *span, &mut position, state, ends)
                 }
                 Op::Accept if required_end.is_none_or(|end| end == position) => {
-                    return Some((position, state.groups));
+                    return Some(position);
                 }
                 Op::Accept => false,
             };
@@ -495,6 +782,7 @@ impl Context<'_> {
         self,
         kind: Assertion,
         code: &Code,
+        span: Option<behind::Span>,
         position: &mut usize,
         state: &mut State,
         ends: &mut EndState,
@@ -506,28 +794,50 @@ impl Context<'_> {
         }
         let matched = match kind {
             Assertion::Ahead(_) => look.run(code, *position, None, &state.groups, ends),
-            Assertion::Behind(_) => (look.bounds.from..=*position)
-                .rev()
-                .find_map(|start| look.run(code, start, Some(*position), &state.groups, ends)),
+            Assertion::Behind { points, .. } => {
+                let attempt = |start| {
+                    #[cfg(test)]
+                    measure::attempt();
+                    look.run(code, start, Some(*position), &state.groups, ends)
+                };
+                match span {
+                    Some(span) => {
+                        span.search(look.text, look.bounds.from, *position, points, attempt)
+                    }
+                    None => (look.bounds.from..=*position).rev().find_map(attempt),
+                }
+            }
             Assertion::Atomic => self.run(code, *position, None, &state.groups, ends),
         };
-        if matches!(kind, Assertion::Ahead(false) | Assertion::Behind(false)) {
+        if matches!(
+            kind,
+            Assertion::Ahead(false)
+                | Assertion::Behind {
+                    positive: false,
+                    ..
+                }
+        ) {
             if matches!(kind, Assertion::Ahead(false)) && *position >= look.bounds.to {
                 ends.required = true;
             }
-            return matched.is_none();
+            if let Some((_, inner)) = matched {
+                self.nested.replace(inner.retained());
+                return false;
+            }
+            return true;
         }
-        let Some((end, groups)) = matched else {
+        let Some((end, inner)) = matched else {
             return false;
         };
         if matches!(kind, Assertion::Atomic) {
             *position = end;
         }
-        for (slot, group) in groups.into_iter().enumerate() {
+        for (slot, group) in inner.groups.iter().copied().enumerate() {
             if group != state.groups[slot] {
                 state.save(slot, group);
             }
         }
+        self.nested.replace(inner.retained());
         true
     }
 
@@ -545,22 +855,23 @@ impl Context<'_> {
         }
         if let Atom::Reference(group, flags) = atom {
             let [start, end] = *groups.get(group.checked_mul(2)?..)?.first_chunk::<2>()?;
-            let captured = self
-                .text
-                .get(usize::try_from(start).ok()?..usize::try_from(end).ok()?)?;
+            if start < 0 || end < start || end as usize > self.text.len() {
+                return None;
+            }
+            let captured = self.text.slice(start as usize..end as usize);
             let target_end = position + captured.len();
             if target_end > self.bounds.to {
                 ends.hit = true;
                 return None;
             }
-            let target = &self.text[position..target_end];
+            let target = self.text.slice(position..target_end);
             if *flags & abi::CASE_INSENSITIVE == 0 {
                 return (captured == target).then_some(target_end);
             }
             let mut cursor = 0;
             while cursor < captured.len() {
-                let (left, width) = point_at(captured, cursor);
-                let (right, right_width) = point_at(target, cursor);
+                let (left, width) = captured.point(cursor, captured.len());
+                let (right, right_width) = target.point(cursor, target.len());
                 if width != right_width || !classes::equivalent(left, right, *flags, self.case) {
                     return None;
                 }
@@ -572,10 +883,10 @@ impl Context<'_> {
             ends.hit = true;
             return None;
         }
-        let (point, width) = point_at(&self.text[..self.bounds.to], position);
+        let (point, width) = self.text.point(position, self.bounds.to);
         match atom {
             Atom::Canonical(literal) => literal.consume(
-                &self.text[..self.bounds.to],
+                &self.text.canonical(self.canonical_units)[..self.bounds.to],
                 position,
                 self.case,
                 &mut ends.hit,
@@ -590,10 +901,10 @@ impl Context<'_> {
                 matches!(point, 10..=13 | 0x85 | 0x2028 | 0x2029)
                     .then_some(position + width + usize::from(extra))
             }
-            Atom::Grapheme => {
-                let rules = Grapheme::new(self.release);
-                Some(rules.next(&self.text[..self.bounds.to], position))
-            }
+            Atom::Grapheme => Some(
+                self.text
+                    .next_cluster(self.release, position, self.bounds.to),
+            ),
             Atom::Anchor(_, _) | Atom::Reference(_, _) => unreachable!(),
         }
     }
@@ -602,7 +913,6 @@ impl Context<'_> {
         self.text
             .get(position)
             .filter(|_| position < self.bounds.to)
-            .copied()
             .map(u32::from)
     }
 
@@ -610,11 +920,10 @@ impl Context<'_> {
         let multiline = flags & abi::MULTILINE != 0;
         let at_end = position == self.anchor_to;
         let at_start = position == self.anchor_from;
-        let here = self.text.get(position).copied().map(u32::from);
+        let here = self.text.get(position).map(u32::from);
         let previous = position
             .checked_sub(1)
             .and_then(|index| self.text.get(index))
-            .copied()
             .map(u32::from);
         match anchor {
             Anchor::Start => at_start,
@@ -646,7 +955,7 @@ impl Context<'_> {
                 let before_last_break = line_break
                     && (position + 1 == self.anchor_to
                         || here == Some(13)
-                            && self.text.get(position + 1) == Some(&10)
+                            && self.text.get(position + 1) == Some(10)
                             && position + 2 == self.anchor_to);
                 let multiple = matches!(anchor, Anchor::LineEnd) && multiline;
                 if at_end || !multiple && before_last_break {
@@ -676,22 +985,24 @@ impl Context<'_> {
             ends.required = true;
             return true;
         }
-        if (0xd800..=0xdbff).contains(&self.text[position - 1])
-            && (0xdc00..=0xdfff).contains(&self.text[position])
+        if (0xd800..=0xdbff).contains(&self.text.get(position - 1).unwrap())
+            && (0xdc00..=0xdfff).contains(&self.text.get(position).unwrap())
         {
             return false;
         }
         if self.release == 11 {
             let (left, _) = previous(self.text, position, 0);
-            let (right, _) = point_at(self.text, position);
+            let (right, _) = self.text.point(position, self.text.len());
             return Grapheme::new(self.release).pair_boundary(left, right);
         }
         // Matcher.last starts at zero even for a region or find(index).
         // Reuse the same cluster end across search attempts and backtracking.
         let last = self.bounds.last;
-        last < end && position >= *self.grapheme_end.get_or_init(|| {
-            Grapheme::new(self.release).next(&self.text[..end], last)
-        })
+        last < end
+            && position
+                >= *self
+                    .grapheme_end
+                    .get_or_init(|| self.text.next_cluster(self.release, last, end))
     }
 
     fn word_boundary(self, flags: i32, position: usize, ends: &mut EndState) -> bool {
@@ -720,7 +1031,7 @@ impl Context<'_> {
             false
         };
         let right = if position < end {
-            let (point, _) = point_at(&self.text[..end], position);
+            let (point, _) = self.text.point(position, end);
             word(point)
                 || !unicode
                     && classes::query(point, self.release, Query::Type) == 6
@@ -734,18 +1045,18 @@ impl Context<'_> {
     }
 }
 
-fn previous(text: &[u16], position: usize, begin: usize) -> (u32, usize) {
+fn previous(text: Text<'_>, position: usize, begin: usize) -> (u32, usize) {
     let mut at = position - 1;
-    if (0xdc00..=0xdfff).contains(&text[at])
+    if (0xdc00..=0xdfff).contains(&text.get(at).unwrap())
         && at > begin
-        && (0xd800..=0xdbff).contains(&text[at - 1])
+        && (0xd800..=0xdbff).contains(&text.get(at - 1).unwrap())
     {
         at -= 1;
     }
-    (point_at(&text[..position], at).0, at)
+    (text.point(at, position).0, at)
 }
 
-fn base_character(text: &[u16], mut position: usize, begin: usize, release: i32) -> bool {
+fn base_character(text: Text<'_>, mut position: usize, begin: usize, release: i32) -> bool {
     while position > begin {
         let (point, at) = previous(text, position, begin);
         if classes::query(point, release, Query::Type) != 6 {

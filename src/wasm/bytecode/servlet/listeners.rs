@@ -49,7 +49,6 @@ pub(super) struct Plan {
 struct RestrictedContext {
     class: u32,
     global: u32,
-    legacy: bool,
 }
 
 struct ContextFailures {
@@ -211,7 +210,6 @@ impl Plan {
         registrations: Vec<String>,
         callbacks: Option<&crate::wasm::http::LifecycleMethods>,
         has_initializers: bool,
-        context_major_version: u8,
         linker: &mut Linker<R>,
     ) -> Result<Self> {
         let mut plan = Self::default();
@@ -257,7 +255,6 @@ impl Plan {
             plan.restricted_context = Some(RestrictedContext {
                 class,
                 global: linker.global(Value::Ref(class)),
-                legacy: context_major_version < 6,
             });
         }
         for scope in Scope::ALL {
@@ -396,7 +393,6 @@ impl Plan {
                 if !destroy {
                     code.extend([
                         W::GlobalGet(context),
-                        W::I32Const(i32::from(restricted.legacy)),
                         W::StructNew(restricted.class),
                         W::GlobalSet(restricted.global),
                     ]);

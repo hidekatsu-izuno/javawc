@@ -1,30 +1,15 @@
 //! Typed constant-pool views shared by ldc and ConstantValue attributes.
 use super::*;
+use crate::wasm::bytecode::Code;
 use crate::wasm::bytecode::{boxing::Primitive, documents::throw, opcodes};
 use W::*;
-use crate::wasm::bytecode::Code;
 
-pub(super) const NAMES: [(&str, &str); 5] = [
-    (
-        "java/lang/classfile/constantpool/IntegerEntry",
-        "javawc/internal/IntegerEntry",
-    ),
-    (
-        "java/lang/classfile/constantpool/LongEntry",
-        "javawc/internal/LongEntry",
-    ),
-    (
-        "java/lang/classfile/constantpool/FloatEntry",
-        "javawc/internal/FloatEntry",
-    ),
-    (
-        "java/lang/classfile/constantpool/DoubleEntry",
-        "javawc/internal/DoubleEntry",
-    ),
-    (
-        "java/lang/classfile/constantpool/StringEntry",
-        "javawc/internal/StringEntry",
-    ),
+pub(super) const NAMES: [&str; 5] = [
+    "java/lang/classfile/constantpool/IntegerEntry",
+    "java/lang/classfile/constantpool/LongEntry",
+    "java/lang/classfile/constantpool/FloatEntry",
+    "java/lang/classfile/constantpool/DoubleEntry",
+    "java/lang/classfile/constantpool/StringEntry",
 ];
 
 #[derive(Clone, Copy)]
@@ -32,9 +17,6 @@ pub(crate) enum Op {
     Attribute,
     Factory(bool),
     Type,
-    Utf8,
-    Equals,
-    Unbox,
 }
 
 fn query(class: u32, property: i32, c: &mut Code) {
@@ -50,12 +32,6 @@ pub(super) fn number<R: Read + Seek>(class: u32, property: i32, l: &mut Linker<R
     query(class, property, c);
     c.push(Call(l.import(Import::ClassFileNumber)));
 }
-pub(super) fn text<R: Read + Seek>(class: u32, l: &mut Linker<R>, c: &mut Code) -> Result<()> {
-    query(class, 0, c);
-    chars(l, c)?;
-    c.push(Call(l.import(Import::ClassFileText)));
-    Ok(())
-}
 pub(super) fn emit<R: Read + Seek>(
     op: Op,
     owner: Class,
@@ -66,65 +42,54 @@ pub(super) fn emit<R: Read + Seek>(
     match op {
         Op::Attribute => {
             cached(class, 4, c, |c| {
-                number(class, decoded::A, l, c);
-                c.push(LocalSet(2));
-                code::constant(class, 2, true, l, c)
+                field(class, 5, 0, c);
+                model_entry(l, c, |l, c| number(class, decoded::D, l, c))
             })?;
-            return Ok(vec![PAYLOAD, ValType::I32]);
+            return Ok(vec![PAYLOAD]);
         }
         Op::Factory(desc) => {
             nonnull(0, l, c);
-            c.extend([
-                Call(word("ConstantValue", l)),
-                StructNew(l.builtin_instance(ParsedUtf8.builtin())),
-                RefNull(HeapType::EXTERN),
-                I32Const(abi::FIELD),
-                I32Const(0),
-            ]);
+            c.push(Call(word("ConstantValue", l)));
+            c.extend(unbound_utf8(l));
+            c.extend([RefNull(HeapType::EXTERN), I32Const(abi::FIELD), I32Const(0)]);
             if desc {
                 c.push(Block(BlockType::Result(PAYLOAD)));
-                for (i, kind) in [
-                    Builtin::Wrapper(Primitive::Int),
-                    Builtin::Wrapper(Primitive::Long),
-                    Builtin::Wrapper(Primitive::Float),
-                    Builtin::Wrapper(Primitive::Double),
-                    Builtin::String,
-                ]
-                .into_iter()
-                .enumerate()
-                {
-                    let k = i as u8 + 1;
+                use crate::wasm::bytecode::memberentry::{Class as M, detached};
+                for (p, name, desc, entry) in [
+                    (Primitive::Int, "intValue", "()I", M::PoolIntegerEntry),
+                    (Primitive::Long, "longValue", "()J", M::PoolLongEntry),
+                    (Primitive::Float, "floatValue", "()F", M::PoolFloatEntry),
+                    (Primitive::Double, "doubleValue", "()D", M::PoolDoubleEntry),
+                ] {
+                    let kind = Builtin::Wrapper(p);
                     c.extend([
                         LocalGet(0),
                         RefTestNonNull(HeapType::Concrete(l.classes.load_builtin(kind))),
                         If(BlockType::Empty),
-                        I32Const(-1),
                         LocalGet(0),
-                        I32Const(i32::from(k)),
-                        StructNew(l.builtin_instance(LiteralValue(k).builtin())),
-                        Br(1),
-                        End,
+                        Call(virtual_call(kind, name, desc, l)?),
                     ]);
+                    c.extend(detached(entry, l));
+                    c.extend([Br(1), End]);
                 }
+                c.extend([
+                    LocalGet(0),
+                    RefTestNonNull(HeapType::Concrete(l.classes.load_builtin(Builtin::String))),
+                    If(BlockType::Empty),
+                    LocalGet(0),
+                ]);
+                c.extend(unbound_utf8(l));
+                c.extend(detached(M::PoolStringEntry, l));
+                c.extend([Br(1), End]);
                 throw(Builtin::IllegalArgumentException, l, c);
                 c.push(End);
             } else {
                 c.push(LocalGet(0));
             }
+            c.push(RefNull(NULL_REF));
             c.push(StructNew(
                 l.builtin_instance(Bound(Kind::ConstantValue).builtin()),
             ));
-        }
-        Op::Unbox => {
-            let (p, n, d) = match owner {
-                LiteralValue(1) => (Primitive::Int, "intValue", "()I"),
-                LiteralValue(2) => (Primitive::Long, "longValue", "()J"),
-                LiteralValue(3) => (Primitive::Float, "floatValue", "()F"),
-                LiteralValue(4) => (Primitive::Double, "doubleValue", "()D"),
-                _ => unreachable!(),
-            };
-            field(class, 1, 0, c);
-            c.push(Call(virtual_call(Builtin::Wrapper(p), n, d, l)?));
         }
         Op::Type => {
             let LiteralEntry(k) = owner else {
@@ -139,22 +104,6 @@ pub(super) fn emit<R: Read + Seek>(
                         .index,
                 ),
             ]);
-        }
-        Op::Equals => {
-            field(class, 1, 0, c);
-            c.extend([
-                LocalGet(1),
-                Call(virtual_call(
-                    Builtin::String,
-                    "equals",
-                    "(Ljava/lang/Object;)Z",
-                    l,
-                )?),
-            ]);
-        }
-        Op::Utf8 => {
-            field(class, 1, 0, c);
-            c.push(StructNew(l.builtin_instance(ParsedUtf8.builtin())));
         }
     }
     Ok(vec![])

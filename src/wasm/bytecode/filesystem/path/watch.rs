@@ -403,13 +403,21 @@ fn register<R: Read + Seek>(
         W::If(BlockType::Empty),
     ]);
     check_open(1, linker, code);
-    // Linux uses inotify. Sensitivity hints are valid but do not change
-    // delivery timing. Check every modifier, including entries after a hint.
+    code.push(W::End);
+    // Only polling hosts use sensitivity. OpenJDK 8 and 11 default to
+    // MEDIUM, 17 defaults to HIGH, and 21+ ignores valid hints.
+    if linker.classes.target_release() <= 11 {
+        code.extend([
+            W::LocalGet(MASK),
+            W::I32Const(op::POLL_MEDIUM),
+            W::I32Or,
+            W::LocalSet(MASK),
+        ]);
+    }
     let sensitivity = linker
         .classes
         .load_builtin(Builtin::NioPath(Class::SensitivityWatchEventModifier));
     code.extend([
-        W::End,
         W::I32Const(0),
         W::LocalSet(INDEX),
         W::Block(BlockType::Empty),
@@ -427,7 +435,38 @@ fn register<R: Read + Seek>(
         W::LocalSet(ITEM),
     ]);
     nonnull(ITEM, linker, code);
+    // The host running the archive, not the compiler host, decides whether
+    // the provider accepts the Windows FILE_TREE modifier.
+    let tree = Builtin::NioPath(Class::ExtendedWatchEventModifier);
     code.extend([
+        W::LocalGet(ITEM),
+        W::GlobalGet(linker.object_constant(tree, "FILE_TREE").index),
+        W::RefEq,
+        W::If(BlockType::Empty),
+    ]);
+    code.extend(field(service, 1, 0));
+    code.extend([
+        W::RefAsNonNull,
+        W::I32Const(0),
+        W::I32Const(op::SUPPORTS_TREE),
+        W::Call(linker.import(Import::WatchAction)),
+        W::I32Const(1),
+        W::I32Ne,
+        W::If(BlockType::Empty),
+    ]);
+    output::throw_message(
+        Builtin::UnsupportedOperationException,
+        "Modifier not supported",
+        linker,
+        code,
+    );
+    code.extend([
+        W::End,
+        W::LocalGet(MASK),
+        W::I32Const(op::FILE_TREE),
+        W::I32Or,
+        W::LocalSet(MASK),
+        W::Else,
         W::LocalGet(ITEM),
         W::RefTestNonNull(HeapType::Concrete(sensitivity)),
         W::I32Eqz,
@@ -439,8 +478,30 @@ fn register<R: Read + Seek>(
         linker,
         code,
     );
+    code.push(W::End);
+    if linker.classes.target_release() <= 17 {
+        let owner = Builtin::NioPath(Class::SensitivityWatchEventModifier);
+        code.extend([
+            W::LocalGet(MASK),
+            W::I32Const(!(op::POLL_MEDIUM | op::POLL_LOW)),
+            W::I32And,
+            W::I32Const(op::POLL_MEDIUM),
+            W::I32Const(op::POLL_LOW),
+            W::I32Const(0),
+            W::LocalGet(ITEM),
+            W::GlobalGet(linker.object_constant(owner, "LOW").index),
+            W::RefEq,
+            W::Select,
+            W::LocalGet(ITEM),
+            W::GlobalGet(linker.object_constant(owner, "MEDIUM").index),
+            W::RefEq,
+            W::Select,
+            W::I32Or,
+            W::LocalSet(MASK),
+        ]);
+    }
+    code.push(W::End);
     code.extend([
-        W::End,
         W::LocalGet(INDEX),
         W::I32Const(1),
         W::I32Add,

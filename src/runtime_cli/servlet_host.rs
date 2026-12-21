@@ -438,6 +438,7 @@ impl Deployment {
         cache: Option<&super::aot_cache::Cache>,
     ) -> Result<Self> {
         let mut wasi = WasiCtx::builder();
+        super::network::configure_wasi(&mut wasi);
         wasi.inherit_stdio().envs(environment);
         Self::instantiate_with_wasi(bytes, directories, realm, wasi, cache).await
     }
@@ -459,12 +460,7 @@ impl Deployment {
         servlet_connection::link(&mut linker)?;
         servlet_routing::link(&mut linker)?;
         let temporary = ServletDirectory::mount(&mut wasi)?;
-        for (host, guest) in directories {
-            wasi.preopened_dir(host, guest, FsPerms::ReadWrite)
-                .map_err(|error| {
-                    error.context(format!("preopening {} for {guest}", host.display()))
-                })?;
-        }
+        super::preopen_directories(&mut wasi, directories)?;
         let mut host = HostState::new(wasi.build());
         host.realm = realm;
         let mut store = Store::new(&engine, host);

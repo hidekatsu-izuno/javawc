@@ -10,6 +10,8 @@ pub(super) struct Plan {
     arrays: value_array::Arrays,
     steps: Vec<iterator_step::Step>,
     queries: Vec<character_loop::Query>,
+    hashes: Vec<string_hash::Group>,
+    sums: Vec<varargs_sum::Sum>,
     spans: Vec<Range<usize>>,
 }
 
@@ -18,6 +20,8 @@ impl Plan {
         ops: &[Insn],
         starts: &[usize],
         signature: &Signature,
+        owner: u32,
+        class: &ClassFile,
         link: &Linker<R>,
     ) -> Option<Self> {
         if ops.len() > 2048 {
@@ -34,13 +38,22 @@ impl Plan {
         } else {
             Vec::new()
         };
-        if arrays.is_empty() && steps.is_empty() && queries.is_empty() {
+        let hashes = string_hash::analyze(ops, starts);
+        let sums = varargs_sum::analyze(ops, starts, owner, class, link);
+        if arrays.is_empty()
+            && steps.is_empty()
+            && queries.is_empty()
+            && hashes.is_empty()
+            && sums.is_empty()
+        {
             return None;
         }
         Some(Self {
             arrays,
             steps,
             queries,
+            hashes,
+            sums,
             spans: vec![0..0; ops.len()],
         })
     }
@@ -56,7 +69,7 @@ impl Plan {
         code: &mut Instructions,
         lines: &mut [(usize, i32)],
         loops: &mut [usize],
-        mut report: impl FnMut(usize, &'static str),
+        mut report: impl FnMut(usize, &'static str, Option<usize>),
     ) -> Result<()> {
         let mut edits = Vec::new();
         let applied = self
@@ -68,6 +81,14 @@ impl Plan {
         for query in self.queries {
             query.emit(&self.spans, code, link, &mut edits);
         }
+        for group in self.hashes {
+            group.emit(&self.spans, code, link, locals, &mut edits);
+        }
+        let eliminated: Vec<_> = self
+            .sums
+            .into_iter()
+            .filter_map(|sum| sum.emit(&self.spans, code, link, &mut edits))
+            .collect();
         if edits.is_empty() {
             return Ok(());
         }
@@ -98,7 +119,10 @@ impl Plan {
         }
         *code = new;
         for (index, reason) in applied {
-            report(index, reason);
+            report(index, reason, None);
+        }
+        for (index, last) in eliminated {
+            report(index, "varargs_sum", Some(last));
         }
         Ok(())
     }

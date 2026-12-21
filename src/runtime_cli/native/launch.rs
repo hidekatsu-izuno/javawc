@@ -262,6 +262,7 @@ fn execute<T: 'static>(
 
 fn serve(app: &'static Application) -> Result<ExitCode, String> {
     let mut args = std::env::args_os().skip(1);
+    let mut network = runtime_cli::network::Access::default();
     let mut addr = None;
     let mut context = String::new();
     let mut max_locales = None;
@@ -270,6 +271,11 @@ fn serve(app: &'static Application) -> Result<ExitCode, String> {
             Some(option) if runtime_cli::is_listen_option(option) => {
                 runtime_cli::parse_listen(option, &mut args, &mut addr)?;
             }
+            Some("--allow-net") => {
+                let spec = args.next().ok_or("--allow-net requires HOST[:PORT] or CIDR")?;
+                network.add(spec.to_str().ok_or("--allow-net requires UTF-8")?)?;
+            }
+            Some("--ipp-uri") => archive::ipp::configure(args.next())?,
             Some("--max-locales") if max_locales.is_none() => {
                 max_locales = Some(runtime_cli::parse_max_locales(args.next())?);
             }
@@ -287,13 +293,14 @@ fn serve(app: &'static Application) -> Result<ExitCode, String> {
             }
             Some("--help" | "-h") => {
                 println!(
-                    "Usage: <server> [--listen ADDRESS] [--context-path PATH] [--max-locales COUNT]"
+                    "Usage: <server> [--ipp-uri URI] [--listen ADDRESS] [--context-path PATH] [--max-locales COUNT]"
                 );
                 return Ok(ExitCode::SUCCESS);
             }
             _ => return Err(format!("unknown server option {}", arg.to_string_lossy())),
         }
     }
+    network.install()?;
     runtime_cli::serve_embedded(
         app.metadata,
         Default::default(),

@@ -1,8 +1,27 @@
 //! Jakarta REST contracts used by application classes and virtual class files.
+mod cache_control;
 mod client;
+mod cookie;
 mod core;
 mod delegate;
+mod exceptions;
 mod ext;
+mod generic;
+mod links;
+mod multivalued;
+pub(super) mod outbound;
+mod response;
+mod shutdown;
+mod uri;
+
+pub(super) fn initialize_media_type<R: Read + Seek>(
+    name: &str,
+    id: u32,
+    l: &mut Linker<R>,
+    code: &mut Vec<W<'static>>,
+) -> Result<()> {
+    client::initialize(name, id, l, code)
+}
 
 use super::{
     Body,
@@ -67,24 +86,6 @@ static API: LazyLock<Vec<Interface>> = LazyLock::new(|| {
         let name = columns.next().unwrap();
         let descriptor = columns.next().unwrap();
         let access = u16::from_str_radix(columns.next().unwrap(), 16).unwrap();
-        if access & ABSTRACT == 0 && name != "<init>" {
-            let supported = match interface.owner {
-                "jakarta/ws/rs/core/Response" => name == "getHeaders",
-                "jakarta/ws/rs/core/Link" => {
-                    matches!(name, "fromLink" | "fromUri" | "fromUriBuilder" | "valueOf")
-                }
-                "jakarta/ws/rs/SeBootstrap$Instance" => name != "stopOnShutdown",
-                "jakarta/ws/rs/SeBootstrap$Configuration" => {
-                    !matches!(name, "baseUri" | "baseUriBuilder")
-                }
-                "jakarta/ws/rs/core/Response$StatusType" => name != "toEnum",
-                "jakarta/ws/rs/sse/SseEventSource" => name != "target",
-                _ => true,
-            };
-            if !supported {
-                continue;
-            }
-        }
         interface.methods.push(Entry {
             name,
             descriptor,
@@ -93,6 +94,10 @@ static API: LazyLock<Vec<Interface>> = LazyLock::new(|| {
             signature: columns.next().filter(|s| !s.is_empty() && *s != "-"),
         });
     }
+    response::register(&mut api);
+    uri::register(&mut api);
+    links::register(&mut api);
+    shutdown::register(&mut api);
     api
 });
 
@@ -114,6 +119,39 @@ impl Class {
     }
     pub(super) fn name(self) -> &'static str {
         API[self.0].owner
+    }
+    pub(super) fn parent(self) -> Builtin {
+        let owner = self.name();
+        exceptions::parent(owner)
+            .or_else(|| response::parent(owner))
+            .or_else(|| cookie::parent(owner))
+            .or_else(|| links::parent(owner))
+            .or_else(|| uri::parent(owner))
+            .unwrap_or_else(|| match owner {
+                multivalued::HASH => builtin(multivalued::BASE),
+                _ => Builtin::Object,
+            })
+    }
+    pub(super) fn fields(self) -> &'static [ValType] {
+        let owner = self.name();
+        exceptions::fields(owner)
+            .or_else(|| response::fields(owner))
+            .or_else(|| cookie::fields(owner))
+            .or_else(|| links::fields(owner))
+            .or_else(|| uri::fields(owner))
+            .or_else(|| generic::fields(owner))
+            .unwrap_or_else(|| match owner {
+                multivalued::BASE | multivalued::FORM => &[PAYLOAD],
+                shutdown::HOOK => &[PAYLOAD; 2],
+                cache_control::OWNER => cache_control::FIELDS,
+                _ => client::layout(owner),
+            })
+    }
+    pub(super) fn constants(self) -> Option<&'static [&'static str]> {
+        response::constants(self.name()).or_else(|| cookie::constants(self.name()))
+    }
+    pub(super) fn static_fields(self) -> Option<&'static [&'static str]> {
+        client::static_fields(self.name())
     }
     pub(super) fn interfaces(self) -> Vec<Builtin> {
         API[self.0].parents.iter().map(|n| builtin(n)).collect()
@@ -156,6 +194,41 @@ impl Method {
         let locals = if m.access & ABSTRACT != 0 {
             code.push(W::Unreachable);
             vec![]
+        } else if matches!(owner, shutdown::HOOK | shutdown::INSTANCE) {
+            shutdown::emit(owner, id, l, &mut code)?
+        } else if exceptions::owns(owner) {
+            exceptions::emit(owner, m.name, m.descriptor, id, l, &mut code)?
+        } else if matches!(
+            owner,
+            "jakarta/ws/rs/core/GenericType" | "jakarta/ws/rs/core/GenericEntity"
+        ) {
+            generic::emit(owner, m.name, m.descriptor, id, l, &mut code)?
+        } else if owner == cache_control::OWNER {
+            cache_control::emit(m.name, m.descriptor, id, l, &mut code)?
+        } else if cookie::handles(owner) {
+            cookie::emit(owner, m.name, m.descriptor, id, l, &mut code)?
+        } else if links::handles(owner) {
+            links::emit(owner, m.name, m.descriptor, id, l, &mut code)?
+        } else if uri::handles(owner) {
+            uri::emit(owner, m.name, m.descriptor, id, l, &mut code)?
+        } else if response::handles(owner) {
+            response::emit(owner, m.name, m.descriptor, id, l, &mut code)?
+        } else if matches!(
+            owner,
+            multivalued::BASE | multivalued::HASH | multivalued::FORM
+        ) {
+            multivalued::emit(owner, m.name, m.descriptor, id, l, &mut code)?
+        } else if matches!(
+            owner,
+            "jakarta/ws/rs/client/ClientBuilder"
+                | "jakarta/ws/rs/client/Entity"
+                | "jakarta/ws/rs/core/Variant"
+                | "jakarta/ws/rs/core/Variant$VariantListBuilder"
+                | "jakarta/ws/rs/core/MediaType"
+                | "jakarta/ws/rs/sse/SseEventSource$Builder"
+                | "jakarta/ws/rs/sse/SseEventSource"
+        ) {
+            client::emit(owner, m.name, m.descriptor, id, l, &mut code)?
         } else if m.name == "<init>" {
             vec![]
         } else if self.0.access() & crate::java::classfile::INTERFACE == 0

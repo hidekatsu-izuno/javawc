@@ -192,7 +192,7 @@ pub(super) fn integer<R: Read + Seek>(
     Ok(vec![ty; 4])
 }
 
-pub(super) fn floating<R: Read + Seek>(
+pub(in crate::wasm::bytecode) fn floating<R: Read + Seek>(
     wide: bool,
     ranged: bool,
     class: u32,
@@ -232,7 +232,9 @@ pub(super) fn floating<R: Read + Seek>(
         desc,
         linker,
     )?;
-    if legacy && split {
+    // Pre-17 Random streams validate ranges at creation. ThreadLocalRandom
+    // and SplittableRandom also expose these bounded methods directly.
+    if legacy && linker.classes.builtin(class) != Some(OWNER) {
         code.extend([
             if ranged { W::LocalGet(1) } else { literal(0.0) },
             W::LocalGet(bound),

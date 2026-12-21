@@ -6,13 +6,12 @@ pub(super) mod context;
 pub(super) mod manager;
 pub(super) mod permission;
 mod permissions;
+mod values;
 mod platform_provider;
 pub(super) use platform_provider::default_security_property;
 pub(super) const KEY_STORE_TYPE_PROPERTY: &str = "keystore.type";
-pub(super) const KEY_MANAGER_ALGORITHM: (&str, &str) =
-    ("ssl.KeyManagerFactory.algorithm", "SunX509");
-pub(super) const TRUST_MANAGER_ALGORITHM: (&str, &str) =
-    ("ssl.TrustManagerFactory.algorithm", "PKIX");
+pub(super) const KEY_MANAGER_ALGORITHM: &str = "ssl.KeyManagerFactory.algorithm";
+pub(super) const TRUST_MANAGER_ALGORITHM: &str = "ssl.TrustManagerFactory.algorithm";
 pub(super) mod policy;
 pub(super) mod privileged;
 mod provider;
@@ -48,11 +47,18 @@ pub(super) enum Class {
     Security,
     SunProvider,
     SunJsse,
+    SunRsaSign,
+    SunEc,
     SunJce,
     LegacySunJsse,
     SunSha1Prng,
     SunNativePrng,
     Guard,
+    SecurityPermission,
+    GuardedObject,
+    UriParameter,
+    UnresolvedPermission,
+    UnresolvedPermissionCollection,
     Permission,
     BasicPermission,
     RuntimePermission,
@@ -81,6 +87,9 @@ pub(super) enum Class {
     FilePermissionCollection,
     Policy,
     DefaultPolicy,
+    PolicySpi,
+    PolicyDelegate,
+    AuthProvider,
     PolicyParameters,
     EmptyPolicyPermissions,
     Provider,
@@ -94,7 +103,7 @@ pub(super) enum Class {
 }
 
 impl Class {
-    pub const ALL: [Self; 50] = [
+    pub const ALL: [Self; 60] = [
         Self::ProtectionDomain,
         Self::CodeSource,
         Self::CodeSigner,
@@ -102,11 +111,18 @@ impl Class {
         Self::Security,
         Self::SunProvider,
         Self::SunJsse,
+        Self::SunRsaSign,
+        Self::SunEc,
         Self::SunJce,
         Self::LegacySunJsse,
         Self::SunSha1Prng,
         Self::SunNativePrng,
         Self::Guard,
+        Self::SecurityPermission,
+        Self::GuardedObject,
+        Self::UriParameter,
+        Self::UnresolvedPermission,
+        Self::UnresolvedPermissionCollection,
         Self::Permission,
         Self::BasicPermission,
         Self::RuntimePermission,
@@ -135,6 +151,9 @@ impl Class {
         Self::FilePermissionCollection,
         Self::Policy,
         Self::DefaultPolicy,
+        Self::PolicySpi,
+        Self::PolicyDelegate,
+        Self::AuthProvider,
         Self::PolicyParameters,
         Self::EmptyPolicyPermissions,
         Self::Provider,
@@ -155,11 +174,18 @@ impl Class {
             Self::Timestamp => "java/security/Timestamp",
             Self::Security => "java/security/Security",
             Self::SunProvider => "sun/security/provider/Sun",
+            Self::SunRsaSign => "sun/security/rsa/SunRsaSign",
+            Self::SunEc => "sun/security/ec/SunEC",
             Self::SunJce => "com/sun/crypto/provider/SunJCE",
             Self::SunJsse => "sun/security/ssl/SunJSSE",
             Self::LegacySunJsse => "com/sun/net/ssl/internal/ssl/Provider",
             Self::SunSha1Prng => "sun/security/provider/SecureRandom",
             Self::SunNativePrng => "sun/security/provider/NativePRNG",
+            Self::SecurityPermission => "java/security/SecurityPermission",
+            Self::GuardedObject => "java/security/GuardedObject",
+            Self::UriParameter => "java/security/URIParameter",
+            Self::UnresolvedPermission => "java/security/UnresolvedPermission",
+            Self::UnresolvedPermissionCollection => "java/security/UnresolvedPermissionCollection",
             Self::Guard => "java/security/Guard",
             Self::Permission => "java/security/Permission",
             Self::BasicPermission => "java/security/BasicPermission",
@@ -189,6 +215,9 @@ impl Class {
             Self::FilePermissionCollection => "java/io/FilePermissionCollection",
             Self::Policy => "java/security/Policy",
             Self::DefaultPolicy => "java/security/Policy$1",
+            Self::AuthProvider => "java/security/AuthProvider",
+            Self::PolicySpi => "java/security/PolicySpi",
+            Self::PolicyDelegate => "java/security/Policy$PolicyDelegate",
             Self::PolicyParameters => "java/security/Policy$Parameters",
             Self::EmptyPolicyPermissions => "java/security/Policy$UnsupportedEmptyCollection",
             Self::Provider => "java/security/Provider",
@@ -208,6 +237,10 @@ impl Class {
 
     pub fn fields(self) -> &'static [ValType] {
         match self {
+            Self::SecurityPermission => &[],
+            Self::GuardedObject => &[PAYLOAD; 2],
+            Self::UriParameter | Self::UnresolvedPermissionCollection => &[PAYLOAD],
+            Self::UnresolvedPermission => &[PAYLOAD; 3],
             Self::ProtectionDomain => context::DOMAIN_FIELDS,
             Self::CodeSource => &[PAYLOAD; 3],
             Self::CodeSigner | Self::Timestamp => signer::FIELDS,
@@ -228,6 +261,7 @@ impl Class {
             ],
             Self::FilePermission => permission::FILE_FIELDS,
             Self::FilePermissionCollection => permission::FILE_COLLECTION_FIELDS,
+            Self::PolicyDelegate => &[PAYLOAD;4],
             Self::Provider => provider::FIELDS,
             Self::SunSha1Prng | Self::SunNativePrng => &[PAYLOAD],
             Self::ProviderService => service::FIELDS,
@@ -239,7 +273,7 @@ impl Class {
             Self::Guard
             | Self::Security
             | Self::SunProvider
-            | Self::SunJce
+            | Self::SunRsaSign | Self::SunEc | Self::SunJce
             | Self::SunJsse
             | Self::LegacySunJsse
             | Self::DomainCombiner
@@ -248,6 +282,7 @@ impl Class {
             | Self::SecurityManager
             | Self::Policy
             | Self::DefaultPolicy
+            | Self::PolicySpi | Self::AuthProvider
             | Self::AllPermission
             | Self::PolicyParameters
             | Self::EmptyPolicyPermissions
@@ -259,14 +294,14 @@ impl Class {
 
     pub fn parent(self) -> Builtin {
         match self {
-            Self::MBeanPermission
+            Self::UnresolvedPermission | Self::MBeanPermission
             | Self::BasicPermission
             | Self::FilePermission
             | Self::SocketPermission
             | Self::UrlPermission
             | Self::AllPermission => Self::Permission.builtin(),
-            Self::MBeanTrustPermission | Self::MBeanServerPermission | Self::RuntimePermission | Self::ReflectPermission | Self::NetPermission | Self::SslPermission | Self::LinkPermission | Self::ManagementPermission | Self::SerializablePermission | Self::PropertyPermission => Self::BasicPermission.builtin(),
-            Self::MBeanServerPermissionCollection
+            Self::SecurityPermission | Self::MBeanTrustPermission | Self::MBeanServerPermission | Self::RuntimePermission | Self::ReflectPermission | Self::NetPermission | Self::SslPermission | Self::LinkPermission | Self::ManagementPermission | Self::SerializablePermission | Self::PropertyPermission => Self::BasicPermission.builtin(),
+            Self::UnresolvedPermissionCollection | Self::MBeanServerPermissionCollection
             | Self::BasicPermissionCollection
             | Self::PropertyPermissionCollection
             | Self::FilePermissionCollection
@@ -274,9 +309,10 @@ impl Class {
             | Self::PermissionsHash
             | Self::AllPermissionCollection
             | Self::EmptyPolicyPermissions => Self::PermissionCollection.builtin(),
-            Self::DefaultPolicy => Self::Policy.builtin(),
+            Self::DefaultPolicy | Self::PolicyDelegate => Self::Policy.builtin(),
+            Self::AuthProvider => Self::Provider.builtin(),
             Self::Provider => Builtin::Collections(super::collections::Class::Properties),
-            Self::SunProvider | Self::SunJce | Self::SunJsse => Self::Provider.builtin(),
+            Self::SunProvider | Self::SunRsaSign | Self::SunEc | Self::SunJce | Self::SunJsse => Self::Provider.builtin(),
             Self::LegacySunJsse => Self::SunJsse.builtin(),
             Self::SunSha1Prng | Self::SunNativePrng => {
                 Builtin::Crypto(super::crypto::Class::SecureRandomSpi)
@@ -296,18 +332,19 @@ impl Class {
             | Self::BasicPermission
             | Self::PermissionCollection
             | Self::Policy
-            | Self::Provider => PUBLIC | ABSTRACT,
+            | Self::AuthProvider | Self::PolicySpi | Self::Provider => PUBLIC | ABSTRACT,
+            Self::PolicyDelegate => FINAL,
             Self::DefaultPolicy => 0,
             Self::EmptyPolicyPermissions | Self::ServiceAttribute | Self::ServiceKey => {
                 crate::java::classfile::PRIVATE
             }
-            Self::RuntimePermission
+            Self::SecurityPermission | Self::UnresolvedPermission | Self::RuntimePermission
             | Self::ReflectPermission | Self::NetPermission | Self::SslPermission | Self::LinkPermission | Self::ManagementPermission | Self::SerializablePermission
             | Self::CodeSigner
             | Self::Timestamp
             | Self::Security
             | Self::SunProvider
-            | Self::SunJce
+            | Self::SunRsaSign | Self::SunEc | Self::SunJce
             | Self::LegacySunJsse
             | Self::SunSha1Prng
             | Self::SunNativePrng
@@ -318,7 +355,7 @@ impl Class {
             | Self::Permissions
             | Self::AllPermission
             | Self::AccessContext => PUBLIC | FINAL,
-            Self::MBeanServerPermissionCollection
+            Self::UnresolvedPermissionCollection | Self::MBeanServerPermissionCollection
             | Self::BasicPermissionCollection
             | Self::PropertyPermissionCollection
             | Self::FilePermissionCollection
@@ -330,6 +367,8 @@ impl Class {
 
     pub fn interfaces(self) -> &'static [Builtin] {
         match self {
+            Self::UriParameter => &[Builtin::SecurityDomain(Self::PolicyParameters), Builtin::Login(super::login::Class::Parameters)],
+            Self::GuardedObject | Self::UnresolvedPermission | Self::UnresolvedPermissionCollection => &[Builtin::Serializable],
             Self::Permission => &[Builtin::SecurityDomain(Self::Guard), Builtin::Serializable],
             Self::CodeSource
             | Self::CodeSigner
@@ -362,6 +401,7 @@ pub(super) enum Method {
     Service(service::Method),
     Registry(registry::Method),
     Permissions(permissions::Method),
+    Value(values::Method),
     Signer(signer::Method),
     PlatformProvider(platform_provider::Method),
     PlatformRandom(Class, platform_provider::random::Method),
@@ -378,6 +418,7 @@ impl Method {
 
     pub fn find(class: Class, name: &str, descriptor: &str) -> Option<Self> {
         Self::operation(class, name, descriptor)
+            .or_else(|| values::Method::operation(class, name, descriptor).map(Self::Value))
             .or_else(|| permission::Method::find(class, name, descriptor).map(Self::Permission))
             .or_else(|| context::Method::operation(class, name, descriptor).map(Self::Context))
             .or_else(|| manager::Method::operation(class, name, descriptor).map(Self::Manager))
@@ -406,6 +447,7 @@ impl Method {
 
     pub fn signatures(class: Class) -> impl Iterator<Item = (&'static str, &'static str)> {
         Self::operation_signatures(class)
+            .chain(values::Method::operation_signatures(class))
             .chain(permission::Method::signatures(class))
             .chain(context::Method::operation_signatures(class))
             .chain(manager::Method::operation_signatures(class))
@@ -457,7 +499,7 @@ impl Method {
         }
         if matches!(
             self,
-            Self::Manager(_) | Self::PrivilegedException(_) | Self::Signer(_)
+            Self::Value(_) | Self::Manager(_) | Self::PrivilegedException(_) | Self::Signer(_)
         ) {
             return PUBLIC;
         }
@@ -494,6 +536,7 @@ impl Method {
     ) -> Result<Body> {
         let mut locals = Vec::new();
         match self {
+            Self::Value(method) => locals = method.emit(class, linker, &mut code)?,
             Self::Permission(method) => locals = method.emit(class, linker, &mut code)?,
             Self::Context(method) => locals = method.emit(class, linker, &mut code)?,
             Self::Manager(method) => locals = method.emit(class, linker, &mut code)?,

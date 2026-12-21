@@ -4,10 +4,37 @@ use super::*;
 struct Layout {
     base: u8,
     levels: Vec<u8>,
-    metrics: [f32; 4],
+    metrics: [f32; 8],
 }
 
 pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
+    linker.func_wrap(
+        abi::MODULE,
+        Import::FontLineMetrics.name(),
+        |mut c: Caller<'_, T>, h: Handle, size: f32| {
+            let face = get::<Arc<Face>, _>(&c, &h)?;
+            let [ascent, descent, leading] = face.line_metrics(size);
+            let [strike, strike_size, underline, underline_size] = face.decorations(size);
+            let metrics = [
+                ascent + descent + leading,
+                ascent,
+                descent,
+                leading,
+                strike,
+                strike_size,
+                underline,
+                underline_size,
+            ];
+            ExternRef::new(
+                &mut c,
+                Layout {
+                    base: 0,
+                    levels: Vec::new(),
+                    metrics,
+                },
+            )
+        },
+    )?;
     linker.func_wrap(
         abi::MODULE,
         Import::TextLayout.name(),
@@ -31,7 +58,7 @@ pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
                 Layout {
                     base,
                     levels,
-                    metrics: [advance, ascent, descent, leading],
+                    metrics: [advance, ascent, descent, leading, 0., 0., 0., 0.],
                 },
             )
         },

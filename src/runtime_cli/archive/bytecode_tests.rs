@@ -110,7 +110,9 @@ fn package_queries_use_the_spring_boot_callers_loader() {
         ],
     );
     let wasm = compile_binary_archive(archive, target, false, "probe.Probe.run()Z").unwrap();
-    let engine = wasmtime::Engine::default();
+    // Open reflective calls can link continuations even in a single-threaded
+    // probe. Use the CLI's feature detection for the generated module.
+    let engine = super::super::engine(javawc::wasm::uses_thread_scheduler(&wasm)).unwrap();
     let module = wasmtime::Module::new(&engine, &wasm).unwrap();
     let (mut store, instance) = instantiate(&module, &wasm);
     let run = instance

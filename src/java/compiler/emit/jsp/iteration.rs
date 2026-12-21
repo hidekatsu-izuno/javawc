@@ -10,8 +10,8 @@ const ITER: &str = "java/util/Iterator";
 const ENUM: &str = "java/util/Enumeration";
 const TOKENS: &str = "java/util/StringTokenizer";
 const INTEGER: &str = "java/lang/Integer";
-const HAS: &str = "(Ljava/lang/Object;I)Z";
-const ITEM: &str = "(Ljava/lang/Object;I)Ljava/lang/Object;";
+pub(super) const HAS: &str = "(Ljava/lang/Object;I)Z";
+pub(super) const ITEM: &str = "(Ljava/lang/Object;I)Ljava/lang/Object;";
 
 pub(crate) struct Iteration {
     pub var: Option<String>,
@@ -41,7 +41,7 @@ const FIRST: u16 = 6;
 const LAST: u16 = 7;
 const CURRENT: u16 = 8;
 const STATUS: u16 = 9;
-const STATUS_IMPL: &str = "javawc/internal/LoopStatus";
+pub(super) const STATUS_IMPL: &str = "javawc/internal/LoopStatus";
 pub(super) const STATUS_API: &str = "jakarta/servlet/jsp/jstl/core/LoopTagStatus";
 
 fn box_int(pool: &mut Pool, code: &mut Code) -> Result<()> {
@@ -60,6 +60,7 @@ impl Helpers<'_> {
             .rev()
             .find(|b| b.xml)
             .map(|b| b.base + CURRENT)
+            .or(self.script_xml)
     }
     // Direct property reads are lowered by loop_member without a page
     // lookup. Only references to the object need a live status instance.
@@ -285,20 +286,12 @@ pub(super) fn helper(
 }
 
 impl Iteration {
-    pub(super) fn emit(
+    pub(super) fn cursor(
         &self,
-        body: &[Part],
         pool: &mut Pool,
         code: &mut Code,
         helpers: &mut Helpers<'_>,
-        locals: &[VerificationType],
-        max_locals: &mut u16,
-        sink: Sink,
     ) -> Result<()> {
-        let base = u16::try_from(locals.len())?;
-        *max_locals = (*max_locals).max(u16::try_from(locals.len() + 9)?);
-        let mut state = locals.to_vec();
-        let object = VerificationType::Object(pool.class(OBJECT)?);
         if let Some(items) = &self.items {
             if let Some(delims) = &self.delimiters {
                 tokenizer(pool, code)?;
@@ -318,6 +311,24 @@ impl Iteration {
         } else {
             code.op(&[0x01], 0, 1)?;
         }
+        Ok(())
+    }
+
+    pub(super) fn emit(
+        &self,
+        body: &[Part],
+        pool: &mut Pool,
+        code: &mut Code,
+        helpers: &mut Helpers<'_>,
+        locals: &[VerificationType],
+        max_locals: &mut u16,
+        sink: Sink,
+    ) -> Result<()> {
+        let base = u16::try_from(locals.len())?;
+        *max_locals = (*max_locals).max(u16::try_from(locals.len() + 9)?);
+        let mut state = locals.to_vec();
+        let object = VerificationType::Object(pool.class(OBJECT)?);
+        self.cursor(pool, code, helpers)?;
         code.local(0x3a, base, 1, 0)?;
         state.push(object);
         let load = |code: &mut Code, n| code.local(0x15, base + n, 0, 1);
@@ -490,27 +501,31 @@ impl Iteration {
             helpers.call(pool, code, "discardItems", ITEM, 2)?;
             code.op(&[0x57], 1, 0)?;
         }
-        code.op(&[0x04], 0, 1)?;
-        store(code, LAST)?;
-        remaining(code)?;
-        load(code, STEP)?;
-        code.op(&[0xa2, 0, 8], 2, 0)?;
-        let last = jump(code)?;
-        frame(code, &state);
-        if self.items.is_some() {
-            cursor(code)?;
-            load(code, INDEX)?;
-            load(code, STEP)?;
-            code.op(&[0x60], 2, 1)?;
-            helpers.call(pool, code, "hasItem", HAS, 2)?;
-            code.op(&[0x04], 0, 1)?;
-            code.op(&[0x82], 2, 1)?;
-        } else {
-            code.op(&[0x03], 0, 1)?;
-        }
-        store(code, LAST)?;
-        code.patch_jump(last, last + 1, code.position())?;
-        frame(code, &state);
+        // LoopTagSupport checks hasNext before the inclusive end. The
+        // result may change between calibrateLast and doAfterBody.
+        let check_last =
+            |pool: &mut Pool, helpers: &mut Helpers<'_>, code: &mut Code| -> Result<()> {
+                if self.items.is_some() {
+                    cursor(code)?;
+                    load(code, INDEX)?;
+                    load(code, STEP)?;
+                    code.op(&[0x60], 2, 1)?;
+                    helpers.call(pool, code, "hasItem", HAS, 2)?;
+                    code.op(&[0x04], 0, 1)?;
+                    code.op(&[0x82], 2, 1)?;
+                } else {
+                    code.op(&[0x03], 0, 1)?;
+                }
+                store(code, LAST)?;
+                remaining(code)?;
+                load(code, STEP)?;
+                let mut end = Code::default();
+                end.op(&[0x04], 0, 1)?;
+                store(&mut end, LAST)?;
+                code.op(&[0x64], 2, 1)?;
+                skip(code, 0x9c, &state, end)
+            };
+        check_last(pool, helpers, code)?;
         if let Some(name) = expose {
             update_status(pool, code, base, false)?;
             code.local(0x19, base + STATUS, 0, 1)?;
@@ -521,10 +536,10 @@ impl Iteration {
             if expose.is_some() {
                 // doAfterBody advances count and the skipped part of step
                 // even when there is no next item. Aliases can observe this.
-                load(code, LAST)?;
-                let mut finish = Code::default();
-                update_status(pool, &mut finish, base, true)?;
-                skip(code, 0x99, &state, finish)?;
+                update_status(pool, code, base, true)?;
+            }
+            if self.items.is_some() {
+                check_last(pool, helpers, code)?;
             }
             load(code, LAST)?;
             code.op(&[0x99, 0, 8], 1, 0)?;

@@ -44,13 +44,14 @@ with zipfile.ZipFile("modes.zip", "w") as z:
 PYZIP
 )
 cp "$work/data/sample files.zip" "$work/original.zip"
+cp "$work/data/versions.jar" "$work/original.jar"
 for archive in plain.zip 'literal%20.zip' 'hash#name.zip'; do
     cp "$work/original.zip" "$work/data/$archive"
 done
 if (($# == 0)); then set -- "${JAVAWC_REFERENCE_JAVA:-java}"; fi
 probes=(
-    ZipCompressionOptionProbe ZipPosixProbe ZipPermissionsProbe ZipReleaseProbe
-    ZipEncodingProbe ZipFileSystemProbe ZipDirectoryProbe ZipAttributesProbe
+    ZipCreateProbe ZipUpdateProbe ZipWriteProbe ZipSpoolProbe ZipOpenOptionsProbe ZipCopyProbe ZipTimeProbe ZipAccessModeProbe ZipInitialModeProbe ZipPrincipalProbe ZipPrincipalListingProbe ZipCompressionOptionProbe ZipPosixProbe ZipPermissionsProbe ZipReleaseProbe
+    ZipEncodingProbe ZipEncodingWriteProbe ZipFileSystemProbe ZipDirectoryProbe ZipAttributesProbe
     ZipPathErrorsProbe ZipStoreProbe ZipUriRoundTripProbe ZipReadOnlyProbe
 )
 if [[ -n ${ZIP_PROBE:-} ]]; then probes=("$ZIP_PROBE"); fi
@@ -64,19 +65,24 @@ for main in "${probes[@]}"; do
         opts=()
         if (( version == 8 )); then opts+=(-Dprobe.reference8=true); fi
         reference=$java
-        if [[ $main == ZipUriRoundTripProbe && $version == 8 ]]; then
+        if [[ ( $main == ZipUriRoundTripProbe || $main == ZipOpenOptionsProbe || $main == ZipSpoolProbe ) && $version == 8 ]]; then
             # Compare with the modular JDK used for javac --release.
-            # OpenJDK 8 double-escapes the outer archive name.
+            # OpenJDK 8 double-escapes the archive name and rejects READ with WRITE or APPEND.
             reference="$(dirname "$(command -v javac)")/java"
         fi
-        if [[ $main != ZipReadOnlyProbe ]]; then
+        if [[ $main != ZipReadOnlyProbe && $main != ZipPrincipalListingProbe ]]; then
             (cd "$work/data" && "$reference" "${opts[@]}" -jar ../app.jar) > "$work/expected"
         else
             : > "$work/expected"
         fi
-        "${JAVAWC_CLI:-target/debug/javawc-cli}" run --java-version "$version" --dir "$work/data::." "$work/app.jar" > "$work/actual"
+        runner=()
+        if [[ $main == ZipSpoolProbe && $(uname -s) == Linux ]]; then
+            runner=(python3 tests/fixtures/check_zip_spool.py "$work/data")
+        fi
+        "${runner[@]}" "${JAVAWC_CLI:-target/debug/javawc-cli}" run --java-version "$version" --allow-dir "$work/data::." "$work/app.jar" > "$work/actual"
         diff -u "$work/expected" "$work/actual"
         cmp "$work/original.zip" "$work/data/sample files.zip"
+        cmp "$work/original.jar" "$work/data/versions.jar"
         echo "PASS $main Java $version"
     done
 done

@@ -1,6 +1,8 @@
 //! Java parameter objects for the executable's JVM descriptor and metadata.
 
 use std::{
+    borrow::Cow,
+    collections::BTreeSet,
     io::{Read, Seek},
     ops::Range,
 };
@@ -23,6 +25,7 @@ use crate::wasm::bytecode::{
 use super::{
     Kind, Layout, Member,
     executable_pages::{self, Page},
+    metadata,
 };
 
 pub(super) const CACHE: u32 = 2;
@@ -204,6 +207,7 @@ pub(in crate::wasm::bytecode) struct Parameters {
     registration: Option<u32>,
     members: Vec<std::result::Result<Vec<Parameter>, u32>>,
     pages: Vec<Page>,
+    default_names: Vec<u32>,
 }
 
 struct Parameter {
@@ -225,6 +229,7 @@ impl Parameters {
             registration: linker.linked_parameter_registration(),
             members: Vec::new(),
             pages: Vec::new(),
+            default_names: Vec::new(),
         })
     }
 
@@ -271,14 +276,48 @@ impl Parameters {
         }
     }
 
+    fn implicit(row: &std::result::Result<Vec<Parameter>, u32>) -> bool {
+        row.as_ref()
+            .is_ok_and(|params| params.iter().all(|p| p.flags == 0 && p.properties == 0))
+    }
+
+    // Reuse existing columns only. The common loop has a fixed cost plus
+    // one literal selector per position, so keep small tables inline.
+    fn share_defaults(&mut self, members: &[Member], columns: &BTreeSet<metadata::Column>) {
+        if !columns.contains(&metadata::Column::ParameterTypes)
+            || !columns.contains(&metadata::Column::Hash)
+        {
+            return;
+        }
+        let mut longest = &[][..];
+        let mut saved = 0;
+        for (member, row) in members.iter().zip(&self.members) {
+            if member.kind == Kind::Field || !Self::implicit(row) {
+                continue;
+            }
+            let params = row.as_ref().unwrap();
+            if params.len() > longest.len() {
+                longest = params.as_slice();
+            }
+            saved += 12 + 9 * params.len();
+        }
+        if saved > 160 + 6 * longest.len() {
+            self.default_names.extend(longest.iter().map(|p| p.name));
+        }
+    }
+
     pub(in crate::wasm::bytecode) fn finalize_pages(
         &mut self,
         members: &[Member],
+        columns: &BTreeSet<metadata::Column>,
         mut register: impl FnMut(u32, Signature, Body) -> u32,
     ) {
+        self.share_defaults(members, columns);
         let ranges = executable_pages::ranges(members.iter().zip(&self.members).map(
             |(member, parameters)| {
-                if member.kind == Kind::Field {
+                if member.kind == Kind::Field
+                    || (!self.default_names.is_empty() && Self::implicit(parameters))
+                {
                     0
                 } else {
                     12 + parameters
@@ -299,7 +338,8 @@ impl Parameters {
             let last_member = (range.end - 1) as u32;
             let mut code = Vec::new();
             self.emit_rows(members, range, 1, &W::Return, &mut code);
-            code.extend([W::Unreachable, W::End]);
+            code.push(self.miss());
+            code.push(W::End);
             let function = register(first, signature.clone(), Body::new([], code));
             self.pages.push(Page {
                 last_member,
@@ -312,12 +352,14 @@ impl Parameters {
     pub(super) fn emit(
         &self,
         members: &[Member],
+        table: Option<&metadata::Table>,
         layout: Layout,
         defined: Option<u32>,
         code: &mut Vec<W<'static>>,
     ) -> Vec<ValType> {
-        const ARRAY: u32 = 1;
-        const ID: u32 = 2;
+        const ID: u32 = 1;
+        // Local 2 is reserved for metadata::Table.
+        const ARRAY: u32 = 3;
         field(self.executable, CACHE, 0, code);
         code.extend([W::LocalTee(ARRAY), W::RefIsNull, W::If(BlockType::Empty)]);
         layout.member_id(code);
@@ -348,10 +390,15 @@ impl Parameters {
                 ]);
             }
         }
+        code.extend([self.miss(), W::End, W::LocalSet(ARRAY)]);
+        let mut locals = vec![ValType::I32, PAYLOAD, PAYLOAD];
+        if !self.default_names.is_empty() {
+            locals.extend([ValType::I32; 4]);
+            code.extend([W::LocalGet(ARRAY), W::RefIsNull, W::If(BlockType::Empty)]);
+            self.defaults(table.expect("linked parameter metadata"), ARRAY, code);
+            code.push(W::End);
+        }
         code.extend([
-            W::Unreachable,
-            W::End,
-            W::LocalSet(ARRAY),
             W::LocalGet(0),
             W::RefCastNonNull(HeapType::Concrete(self.executable)),
             W::LocalGet(ARRAY),
@@ -363,7 +410,79 @@ impl Parameters {
             W::LocalGet(ARRAY),
             W::Call(self.clone),
         ]);
-        vec![PAYLOAD, ValType::I32]
+        locals
+    }
+
+    fn miss(&self) -> W<'static> {
+        if self.default_names.is_empty() {
+            W::Unreachable
+        } else {
+            W::RefNull(NULL_REF)
+        }
+    }
+
+    fn defaults(&self, table: &metadata::Table, array: u32, code: &mut Vec<W<'static>>) {
+        const START: u32 = 4;
+        const HASH_CODE: u32 = 5;
+        const LEN: u32 = 6;
+        const POS: u32 = 7;
+        table.parameter_range(START, HASH_CODE, code);
+        code.extend([
+            W::LocalTee(LEN),
+            W::ArrayNewDefault(self.array),
+            W::LocalSet(array),
+            W::Block(BlockType::Empty),
+            W::Loop(BlockType::Empty),
+            W::LocalGet(POS),
+            W::LocalGet(LEN),
+            W::I32GeU,
+            W::BrIf(1),
+            W::LocalGet(array),
+            W::RefCastNonNull(HeapType::Concrete(self.array)),
+            W::LocalGet(POS),
+            W::LocalGet(0),
+        ]);
+        table.parameter_mirror(START, POS, code);
+        // Select argN without allocating a temporary String[].
+        code.push(W::Block(BlockType::Result(PAYLOAD)));
+        let last = self.default_names.len() as u32 - 1;
+        code.extend(std::iter::repeat_n(
+            W::Block(BlockType::Empty),
+            self.default_names.len(),
+        ));
+        code.extend([
+            W::LocalGet(POS),
+            W::BrTable(Cow::Owned((0..last).collect()), last),
+        ]);
+        for (i, &name) in self.default_names.iter().enumerate() {
+            code.push(W::End);
+            code.push(W::Call(name));
+            if i as u32 != last {
+                code.push(W::Br(last - i as u32));
+            }
+        }
+        code.extend([
+            W::End,
+            W::I32Const(0),
+            W::LocalGet(POS),
+            W::I32Const(0),
+            W::LocalGet(HASH_CODE),
+            W::LocalGet(POS),
+            W::I32Xor,
+            W::RefNull(NULL_REF),
+            W::StructNew(self.parameter),
+        ]);
+        code.extend(self.registration.map(W::Call));
+        code.extend([
+            W::ArraySet(self.array),
+            W::LocalGet(POS),
+            W::I32Const(1),
+            W::I32Add,
+            W::LocalSet(POS),
+            W::Br(0),
+            W::End,
+            W::End,
+        ]);
     }
 
     fn emit_rows(
@@ -375,7 +494,9 @@ impl Parameters {
         code: &mut Vec<W<'static>>,
     ) {
         for id in range {
-            if members[id].kind == Kind::Field {
+            if members[id].kind == Kind::Field
+                || (!self.default_names.is_empty() && Self::implicit(&self.members[id]))
+            {
                 continue;
             }
             code.extend([

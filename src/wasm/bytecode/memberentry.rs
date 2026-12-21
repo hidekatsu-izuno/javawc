@@ -3,9 +3,12 @@
 mod api;
 mod arguments;
 mod descriptors;
+mod declarations;
 mod dynamic;
 mod handles;
 mod pool_builder;
+mod temporary;
+pub(super) use temporary::detached;
 mod pool_entries;
 mod signatures;
 use super::{
@@ -15,7 +18,6 @@ use super::{
     instant::static_call,
     link::Linker,
 };
-use crate::wasm::bytecode::NIL;
 use Class::*;
 use anyhow::Result;
 pub(super) use api::Class;
@@ -77,13 +79,14 @@ impl Class {
             PoolLongEntry => &[ValType::I64, PAYLOAD, INT],
             PoolDoubleEntry => &[ValType::F64, PAYLOAD, INT],
             PoolIterator => &[PAYLOAD, INT],
-            PoolBuilder => &[PAYLOAD; 5],
+            PoolBuilder => &[PAYLOAD, PAYLOAD, PAYLOAD, PAYLOAD, PAYLOAD, INT, INT],
             ModuleDescImpl | PackageDescImpl => &[PAYLOAD],
             ParsedBaseTypeSig | ParsedClassTypeSig | ParsedTypeVarSig | ParsedArrayTypeSig => {
                 &[PAYLOAD]
             }
             DynamicCallSiteDesc => &[PAYLOAD; 4],
             HandleSymbol => &[PAYLOAD; 5],
+            ParsedTypeParam | ParsedClassSignature | ParsedMethodSignature => &[PAYLOAD, ValType::Ref(wasm_encoder::RefType::EXTERNREF)],
             BoundArg => &[PAYLOAD, PAYLOAD],
             _ => &[],
         }
@@ -132,6 +135,8 @@ impl Method {
             vec![]
         } else if matches!(self.owner, MethodHandleDesc | HandleSymbol | AsTypeSymbol) {
             handles::emit(self, class,l,c)?
+        } else if matches!(self.owner, ClassSignature | MethodSignature | TypeParam | ParsedClassSignature | ParsedMethodSignature | ParsedTypeParam) {
+            declarations::emit(self, class, l, c)?
         } else if self.owner == DynamicCallSiteDesc {
             dynamic::emit(self, class, l, c)?
         } else if matches!(
@@ -139,6 +144,9 @@ impl Method {
             ModuleDesc | PackageDesc | ModuleDescImpl | PackageDescImpl | DynamicConstantSymbol
         ) {
             descriptors::emit(self, class, l, c)?
+        } else if self.owner == TemporaryPool {
+            temporary::emit(self, l, c);
+            vec![]
         } else if matches!(self.owner, ConstantPoolBuilder | PoolBuilder) {
             pool_builder::emit(self, class, l, c)?
         } else if matches!(
@@ -265,11 +273,9 @@ pub(super) fn class_entry<R: Read + Seek>(
         W::I32Sub,
         call(STRING, "substring", "(II)Ljava/lang/String;", l)?,
         W::End,
-        W::StructNew(l.builtin_instance(Builtin::ClassFileApi(class_file::Class::ParsedUtf8))),
-        W::StructNew(
-            l.builtin_instance(Builtin::ClassFileApi(class_file::Class::ParsedClassEntry)),
-        ),
     ]);
+    c.extend(class_file::unbound_utf8(l));
+    c.extend(class_file::unbound_class(l));
     Ok(())
 }
 pub(super) fn create_member<R: Read + Seek>(
@@ -285,14 +291,9 @@ pub(super) fn create_member<R: Read + Seek>(
         is_invoke,
         owner,
         interface,
-        |c, ty| {
-            c.extend([
-                W::LocalGet(name),
-                W::LocalGet(descriptor),
-                NIL,
-                W::I32Const(0),
-                W::StructNew(ty),
-            ])
+        |c, l| {
+            c.extend([W::LocalGet(name), W::LocalGet(descriptor)]);
+            c.extend(detached(ParsedNameAndTypeEntry, l));
         },
         l,
         c,
@@ -319,15 +320,14 @@ fn member<R: Read + Seek>(
     invoke: bool,
     owner: u32,
     interface: Option<u32>,
-    pair: impl Fn(&mut Vec<W<'static>>, u32),
+    pair: impl Fn(&mut Vec<W<'static>>, &mut Linker<R>),
     l: &mut Linker<R>,
     c: &mut Vec<W<'static>>,
 ) -> Result<()> {
-    let nat = ParsedNameAndTypeEntry.ty(l);
     let mut emit = |kind: Class, c: &mut Vec<W<'static>>| {
         c.push(W::LocalGet(owner));
-        pair(c, nat);
-        c.extend([NIL, W::I32Const(0), W::StructNew(kind.ty(l))])
+        pair(c, l);
+        c.extend(detached(kind, l))
     };
     if invoke && let Some(flag) = interface {
         c.extend([W::LocalGet(flag), W::If(BlockType::Result(PAYLOAD))]);
@@ -345,27 +345,5 @@ fn member<R: Read + Seek>(
             c,
         )
     }
-    Ok(())
-}
-pub(super) fn create_dynamic<R: Read + Seek>(
-    name: u32,
-    descriptor: u32,
-    bootstrap_index: u32,
-    index: u32,
-    l: &mut Linker<R>,
-    c: &mut Vec<W<'static>>,
-) -> Result<()> {
-    c.extend([
-        W::LocalGet(name),
-        W::LocalGet(descriptor),
-        NIL,
-        W::I32Const(0),
-        W::StructNew(ParsedNameAndTypeEntry.ty(l)),
-        NIL,
-        NIL,
-        W::LocalGet(bootstrap_index),
-        W::LocalGet(index),
-        W::StructNew(ParsedInvokeDynamicEntry.ty(l)),
-    ]);
     Ok(())
 }

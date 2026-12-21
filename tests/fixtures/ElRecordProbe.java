@@ -34,9 +34,6 @@ public class ElRecordProbe {
         try { r.getValue(c, bean, "failure"); }
         catch (ELException e) {
             Throwable cause = e.getCause();
-            // Tomcat retains the reflection wrapper. The standalone API
-            // exposes the accessor failure directly. Check the root on both.
-            if (cause instanceof java.lang.reflect.InvocationTargetException) cause = cause.getCause();
             System.out.println(cause.getClass().getName() + ":" + cause.getMessage());
         }
         c.setPropertyResolved(false);

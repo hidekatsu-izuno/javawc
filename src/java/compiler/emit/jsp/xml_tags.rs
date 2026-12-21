@@ -88,13 +88,6 @@ impl XmlParse {
         *max = (*max).max(u16::try_from(locals.len() + 2)?);
         if let Some(doc) = &self.doc {
             doc.emit_raw(pool, code, h)?;
-            if !body.is_empty() {
-                code.local(0x3a, slot, 1, 0)?;
-                let mut state = locals.to_vec();
-                state.push(Type::Object(pool.class("java/lang/Object")?));
-                render(pool, code, h, body, &state, max, Sink::Discard)?;
-                code.local(0x19, slot, 0, 1)?;
-            }
         } else {
             capture::trimmed(body, pool, code, h, locals, max)?;
         }
@@ -425,7 +418,7 @@ pub(super) fn parameter(
         if !body.is_empty() {
             code.local(0x3a, slot + 1, 1, 0)?;
             state.push(Type::Object(pool.class("java/lang/Object")?));
-            render(pool, code, h, body, &state, max, Sink::Discard)?;
+            capture::discarded(body, pool, code, h, &state, max)?;
             code.local(0x19, slot + 1, 0, 1)?;
         }
     } else {
@@ -493,7 +486,7 @@ impl XmlTransform {
             doc.emit_raw(pool, code, h)?;
             code.local(0x3a, slot + 1, 1, 0)?;
             state.push(Type::Object(pool.class("java/lang/Object")?));
-            render(pool, code, h, body, &state, max, Sink::Discard)?;
+            capture::discarded(body, pool, code, h, &state, max)?;
             code.local(0x19, slot + 1, 0, 1)?;
         } else {
             capture::trimmed(body, pool, code, h, &state, max)?

@@ -14,6 +14,6 @@ java -jar "$work/app.jar" jakarta.example.extension.Widget >"$work/expected"
 "$cli" run "$work/app.jar" -- "$legacy" >"$work/on"
 diff -u "$work/expected" "$work/on"
 java -jar "$work/app.jar" "$legacy" >"$work/expected"
-"$cli" run --no-javax-to-jakarta "$work/app.jar" -- "$legacy" >"$work/off"
+"$cli" run --disable-javax-to-jakarta "$work/app.jar" -- "$legacy" >"$work/off"
 diff -u "$work/expected" "$work/off"
 echo 'PASS JakartaLoaderProbe (URLClassLoader, byte[], ByteBuffer, on/off)'

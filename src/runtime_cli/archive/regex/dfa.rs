@@ -134,8 +134,8 @@ mod tests {
         let mut candidates = abi::dfa::Candidates::default();
         let key = |s: &str| s.encode_utf16().collect::<Vec<_>>();
         let expr = "(?:red|green|blue)/(?:ON|OFF):[0-9]+";
-        assert!(candidates.add(&key(expr)));
-        assert!(candidates.add(&key(expr)));
+        assert!(candidates.add(&key(expr), 25));
+        assert!(candidates.add(&key(expr), 25));
         let data = candidates.encode(25).unwrap();
         let mut tables = Tables::default();
         tables.add(&data[..data.len() - 1]);
@@ -165,13 +165,17 @@ mod tests {
         }
         let mut invalid = abi::dfa::Candidates::default();
         for text in [r"([ab]+)\1", "[a+", "(?=a)a+", "a{1000000}"] {
-            assert!(invalid.add(&key(text)));
+            assert!(!invalid.add(&key(text), 21));
+            // Old archives can still contain unfiltered hints.
+            let mut raw = vec![21, text.len() as u8];
+            raw.extend_from_slice(text.as_bytes());
+            tables.add(&raw);
         }
-        tables.add(&invalid.encode(21).unwrap());
+        assert!(invalid.encode(21).is_none());
         assert!(tables.by_release[&21].is_empty());
         for i in 0..64 {
             let mut one = abi::dfa::Candidates::default();
-            one.add(&key(&format!("[a-z]+{i}")));
+            one.add(&key(&format!("[a-z]+{i}")), 21);
             tables.add(&one.encode(21).unwrap());
         }
         assert_eq!(tables.attempts, MAX_ENTRIES);

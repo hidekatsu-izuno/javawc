@@ -23,6 +23,24 @@ use super::{
 };
 
 const TREE: u32 = 0;
+// Range wrappers hold their bounded tree at TREE and use the original tree
+// as their monitor, including from projections and cursors.
+const MAP_LOCK: u32 = 5;
+const VIEW_LOCK: u32 = 3;
+const CURSOR_LOCK: u32 = 5;
+const CLONE: &str = "()Ljava/util/concurrent/ConcurrentSkipListMap;";
+const CONCURRENT_MAP: &str = "()Ljava/util/concurrent/ConcurrentNavigableMap;";
+const BOUND: &str = "(Ljava/lang/Object;)Ljava/util/concurrent/ConcurrentNavigableMap;";
+const INCLUSIVE_BOUND: &str = "(Ljava/lang/Object;Z)Ljava/util/concurrent/ConcurrentNavigableMap;";
+const RANGE: &str =
+    "(Ljava/lang/Object;Ljava/lang/Object;)Ljava/util/concurrent/ConcurrentNavigableMap;";
+const INCLUSIVE_RANGE: &str =
+    "(Ljava/lang/Object;ZLjava/lang/Object;Z)Ljava/util/concurrent/ConcurrentNavigableMap;";
+const NAV_MAP: &str = "()Ljava/util/NavigableMap;";
+const SORTED_BOUND: &str = "(Ljava/lang/Object;)Ljava/util/SortedMap;";
+const NAV_BOUND: &str = "(Ljava/lang/Object;Z)Ljava/util/NavigableMap;";
+const SORTED_RANGE: &str = "(Ljava/lang/Object;Ljava/lang/Object;)Ljava/util/SortedMap;";
+const NAV_RANGE: &str = "(Ljava/lang/Object;ZLjava/lang/Object;Z)Ljava/util/NavigableMap;";
 const OWNER: u32 = 1;
 const VIEW_REVERSE: u32 = 2;
 const CURSOR_NEXT: u32 = 1;
@@ -44,10 +62,16 @@ const SORTED_INIT: &str = "(Ljava/util/SortedMap;)V";
 const COMPARE_INIT: &str = "(Ljava/util/Comparator;)V";
 const COMPARATOR: &str = "()Ljava/util/Comparator;";
 
-pub(super) const FIELDS: &[ValType] = &[PAYLOAD; 5];
-pub(super) const VIEW_FIELDS: &[ValType] = &[PAYLOAD, PAYLOAD, ValType::I32];
-pub(super) const ITERATOR_FIELDS: &[ValType] =
-    &[PAYLOAD, PAYLOAD, PAYLOAD, ValType::I32, ValType::I32];
+pub(super) const FIELDS: &[ValType] = &[PAYLOAD; 6];
+pub(super) const VIEW_FIELDS: &[ValType] = &[PAYLOAD, PAYLOAD, ValType::I32, PAYLOAD];
+pub(super) const ITERATOR_FIELDS: &[ValType] = &[
+    PAYLOAD,
+    PAYLOAD,
+    PAYLOAD,
+    ValType::I32,
+    ValType::I32,
+    PAYLOAD,
+];
 
 #[derive(Clone, Copy)]
 pub(in crate::wasm::bytecode) enum Init {
@@ -69,6 +93,8 @@ pub(in crate::wasm::bytecode) enum Conditional {
 pub(in crate::wasm::bytecode) enum Method {
     Abstract,
     KeySetBridge,
+    Clone(bool),
+    Range(&'static str, &'static str, u32, bool),
     Init(Init),
     PutAll,
     Delegate(&'static str, &'static str, u32),
@@ -88,41 +114,56 @@ impl Method {
     runtime_methods! {
         [pub(super) fn] class, name, descriptor => Self;
         (ConcurrentNavigableMap, "keySet" | "navigableKeySet" | "descendingKeySet", NAVIGABLE_SET) => Self::Abstract,
-        (ConcurrentNavigableMap | ConcurrentSkipListMap, "keySet", SET) => Self::KeySetBridge,
+        (ConcurrentNavigableMap | ConcurrentSkipListMap | SkipListSubMap, "keySet", SET) => Self::KeySetBridge,
         (ConcurrentSkipListMap, "<init>", "()V") => Self::Init(Init::Default),
         (ConcurrentSkipListMap, "<init>", COMPARE_INIT) => Self::Init(Init::Comparator),
         (ConcurrentSkipListMap, "<init>", MAP_INIT) => Self::Init(Init::Map),
         (ConcurrentSkipListMap, "<init>", SORTED_INIT) => Self::Init(Init::Sorted),
-        (ConcurrentSkipListMap, "putAll", MAP_INIT) => Self::PutAll,
-        (ConcurrentSkipListMap, "put", PAIR) => Self::Delegate("put", PAIR, 2),
-        (ConcurrentSkipListMap, "get", GET) => Self::Delegate("get", GET, 1),
-        (ConcurrentSkipListMap, "remove", GET) => Self::Delegate("remove", GET, 1),
-        (ConcurrentSkipListMap, "containsKey", HAS) => Self::Delegate("containsKey", HAS, 1),
-        (ConcurrentSkipListMap, "containsValue", HAS) => Self::Delegate("containsValue", HAS, 1),
-        (ConcurrentSkipListMap, "size", "()I") => Self::Delegate("size", "()I", 0),
-        (ConcurrentSkipListMap, "clear", "()V") => Self::Delegate("clear", "()V", 0),
-        (ConcurrentSkipListMap, "comparator", COMPARATOR) => Self::Delegate("comparator", COMPARATOR, 0),
-        (ConcurrentSkipListMap, "firstKey", NEXT) => Self::Delegate("firstKey", NEXT, 0),
-        (ConcurrentSkipListMap, "lastKey", NEXT) => Self::Delegate("lastKey", NEXT, 0),
-        (ConcurrentSkipListMap, "firstEntry", ENTRY) => Self::Delegate("firstEntry", ENTRY, 0),
-        (ConcurrentSkipListMap, "lastEntry", ENTRY) => Self::Delegate("lastEntry", ENTRY, 0),
-        (ConcurrentSkipListMap, "pollFirstEntry", ENTRY) => Self::Delegate("pollFirstEntry", ENTRY, 0),
-        (ConcurrentSkipListMap, "pollLastEntry", ENTRY) => Self::Delegate("pollLastEntry", ENTRY, 0),
-        (ConcurrentSkipListMap, "lowerKey", GET) => Self::Delegate("lowerKey", GET, 1),
-        (ConcurrentSkipListMap, "floorKey", GET) => Self::Delegate("floorKey", GET, 1),
-        (ConcurrentSkipListMap, "ceilingKey", GET) => Self::Delegate("ceilingKey", GET, 1),
-        (ConcurrentSkipListMap, "higherKey", GET) => Self::Delegate("higherKey", GET, 1),
-        (ConcurrentSkipListMap, "lowerEntry", ENTRY_QUERY) => Self::Delegate("lowerEntry", ENTRY_QUERY, 1),
-        (ConcurrentSkipListMap, "floorEntry", ENTRY_QUERY) => Self::Delegate("floorEntry", ENTRY_QUERY, 1),
-        (ConcurrentSkipListMap, "ceilingEntry", ENTRY_QUERY) => Self::Delegate("ceilingEntry", ENTRY_QUERY, 1),
-        (ConcurrentSkipListMap, "higherEntry", ENTRY_QUERY) => Self::Delegate("higherEntry", ENTRY_QUERY, 1),
-        (ConcurrentSkipListMap, "putIfAbsent", PAIR) => Self::Conditional(Conditional::Insert),
-        (ConcurrentSkipListMap, "replace", PAIR) => Self::Conditional(Conditional::Replace),
-        (ConcurrentSkipListMap, "replace", REPLACE) => Self::Conditional(Conditional::ReplaceMatch),
-        (ConcurrentSkipListMap, "remove", MATCH) => Self::Conditional(Conditional::RemoveMatch),
-        (ConcurrentSkipListMap, "keySet" | "navigableKeySet" | "descendingKeySet", NAVIGABLE_SET) => Self::View(Projection::Key, name == "descendingKeySet"),
-        (ConcurrentSkipListMap, "values", COLLECTION) => Self::View(Projection::Value, false),
-        (ConcurrentSkipListMap, "entrySet", SET) => Self::View(Projection::Entry, false),
+        (ConcurrentSkipListMap, "clone", CLONE | NEXT) => Self::Clone(descriptor == NEXT),
+        (ConcurrentNavigableMap, "headMap", BOUND) => Self::Abstract,
+        (ConcurrentSkipListMap | SkipListSubMap, "headMap", BOUND | SORTED_BOUND) => Self::Range("headMap", SORTED_BOUND, 1, descriptor == SORTED_BOUND),
+        (ConcurrentNavigableMap, "headMap", INCLUSIVE_BOUND) => Self::Abstract,
+        (ConcurrentSkipListMap | SkipListSubMap, "headMap", INCLUSIVE_BOUND | NAV_BOUND) => Self::Range("headMap", NAV_BOUND, 2, descriptor == NAV_BOUND),
+        (ConcurrentNavigableMap, "tailMap", BOUND) => Self::Abstract,
+        (ConcurrentSkipListMap | SkipListSubMap, "tailMap", BOUND | SORTED_BOUND) => Self::Range("tailMap", SORTED_BOUND, 1, descriptor == SORTED_BOUND),
+        (ConcurrentNavigableMap, "tailMap", INCLUSIVE_BOUND) => Self::Abstract,
+        (ConcurrentSkipListMap | SkipListSubMap, "tailMap", INCLUSIVE_BOUND | NAV_BOUND) => Self::Range("tailMap", NAV_BOUND, 2, descriptor == NAV_BOUND),
+        (ConcurrentNavigableMap, "subMap", RANGE) => Self::Abstract,
+        (ConcurrentSkipListMap | SkipListSubMap, "subMap", RANGE | SORTED_RANGE) => Self::Range("subMap", SORTED_RANGE, 2, descriptor == SORTED_RANGE),
+        (ConcurrentNavigableMap, "subMap", INCLUSIVE_RANGE) => Self::Abstract,
+        (ConcurrentSkipListMap | SkipListSubMap, "subMap", INCLUSIVE_RANGE | NAV_RANGE) => Self::Range("subMap", NAV_RANGE, 4, descriptor == NAV_RANGE),
+        (ConcurrentNavigableMap, "descendingMap", CONCURRENT_MAP) => Self::Abstract,
+        (ConcurrentSkipListMap | SkipListSubMap, "descendingMap", CONCURRENT_MAP | NAV_MAP) => Self::Range("descendingMap", NAV_MAP, 0, descriptor == NAV_MAP),
+        (ConcurrentSkipListMap | SkipListSubMap, "putAll", MAP_INIT) => Self::PutAll,
+        (ConcurrentSkipListMap | SkipListSubMap, "put", PAIR) => Self::Delegate("put", PAIR, 2),
+        (ConcurrentSkipListMap | SkipListSubMap, "get", GET) => Self::Delegate("get", GET, 1),
+        (ConcurrentSkipListMap | SkipListSubMap, "remove", GET) => Self::Delegate("remove", GET, 1),
+        (ConcurrentSkipListMap | SkipListSubMap, "containsKey", HAS) => Self::Delegate("containsKey", HAS, 1),
+        (ConcurrentSkipListMap | SkipListSubMap, "containsValue", HAS) => Self::Delegate("containsValue", HAS, 1),
+        (ConcurrentSkipListMap | SkipListSubMap, "size", "()I") => Self::Delegate("size", "()I", 0),
+        (ConcurrentSkipListMap | SkipListSubMap, "clear", "()V") => Self::Delegate("clear", "()V", 0),
+        (ConcurrentSkipListMap | SkipListSubMap, "comparator", COMPARATOR) => Self::Delegate("comparator", COMPARATOR, 0),
+        (ConcurrentSkipListMap | SkipListSubMap, "firstKey", NEXT) => Self::Delegate("firstKey", NEXT, 0),
+        (ConcurrentSkipListMap | SkipListSubMap, "lastKey", NEXT) => Self::Delegate("lastKey", NEXT, 0),
+        (ConcurrentSkipListMap | SkipListSubMap, "firstEntry", ENTRY) => Self::Delegate("firstEntry", ENTRY, 0),
+        (ConcurrentSkipListMap | SkipListSubMap, "lastEntry", ENTRY) => Self::Delegate("lastEntry", ENTRY, 0),
+        (ConcurrentSkipListMap | SkipListSubMap, "pollFirstEntry", ENTRY) => Self::Delegate("pollFirstEntry", ENTRY, 0),
+        (ConcurrentSkipListMap | SkipListSubMap, "pollLastEntry", ENTRY) => Self::Delegate("pollLastEntry", ENTRY, 0),
+        (ConcurrentSkipListMap | SkipListSubMap, "lowerKey", GET) => Self::Delegate("lowerKey", GET, 1),
+        (ConcurrentSkipListMap | SkipListSubMap, "floorKey", GET) => Self::Delegate("floorKey", GET, 1),
+        (ConcurrentSkipListMap | SkipListSubMap, "ceilingKey", GET) => Self::Delegate("ceilingKey", GET, 1),
+        (ConcurrentSkipListMap | SkipListSubMap, "higherKey", GET) => Self::Delegate("higherKey", GET, 1),
+        (ConcurrentSkipListMap | SkipListSubMap, "lowerEntry", ENTRY_QUERY) => Self::Delegate("lowerEntry", ENTRY_QUERY, 1),
+        (ConcurrentSkipListMap | SkipListSubMap, "floorEntry", ENTRY_QUERY) => Self::Delegate("floorEntry", ENTRY_QUERY, 1),
+        (ConcurrentSkipListMap | SkipListSubMap, "ceilingEntry", ENTRY_QUERY) => Self::Delegate("ceilingEntry", ENTRY_QUERY, 1),
+        (ConcurrentSkipListMap | SkipListSubMap, "higherEntry", ENTRY_QUERY) => Self::Delegate("higherEntry", ENTRY_QUERY, 1),
+        (ConcurrentSkipListMap | SkipListSubMap, "putIfAbsent", PAIR) => Self::Conditional(Conditional::Insert),
+        (ConcurrentSkipListMap | SkipListSubMap, "replace", PAIR) => Self::Conditional(Conditional::Replace),
+        (ConcurrentSkipListMap | SkipListSubMap, "replace", REPLACE) => Self::Conditional(Conditional::ReplaceMatch),
+        (ConcurrentSkipListMap | SkipListSubMap, "remove", MATCH) => Self::Conditional(Conditional::RemoveMatch),
+        (ConcurrentSkipListMap | SkipListSubMap, "keySet" | "navigableKeySet" | "descendingKeySet", NAVIGABLE_SET) => Self::View(Projection::Key, name == "descendingKeySet"),
+        (ConcurrentSkipListMap | SkipListSubMap, "values", COLLECTION) => Self::View(Projection::Value, false),
+        (ConcurrentSkipListMap | SkipListSubMap, "entrySet", SET) => Self::View(Projection::Entry, false),
         (SkipListKeys | SkipListValues | SkipListEntries, "size", "()I") => Self::ViewDelegate("size", "()I"),
         (SkipListKeys | SkipListValues | SkipListEntries, "isEmpty", HAS_NEXT) => Self::ViewDelegate("isEmpty", HAS_NEXT),
         (SkipListKeys | SkipListValues | SkipListEntries, "clear", "()V") => Self::ViewDelegate("clear", "()V"),
@@ -148,19 +189,20 @@ impl Method {
         PUBLIC
             | match self {
                 Self::Abstract => ABSTRACT,
-                Self::KeySetBridge => BRIDGE | SYNTHETIC,
+                Self::KeySetBridge | Self::Clone(true) | Self::Range(_, _, _, true) => {
+                    BRIDGE | SYNTHETIC
+                }
                 _ => 0,
             }
     }
 
     pub(super) fn backing_monitor(self) -> Option<u32> {
         match self {
-            Self::Delegate(..)
-            | Self::Conditional(_)
-            | Self::Iterate(..)
-            | Self::ViewMatch(Projection::Value, _)
-            | Self::Next
-            | Self::Remove => Some(TREE),
+            Self::Delegate(..) | Self::Conditional(_) | Self::Range(..) | Self::Clone(_) => {
+                Some(MAP_LOCK)
+            }
+            Self::Iterate(..) | Self::ViewMatch(Projection::Value, _) => Some(VIEW_LOCK),
+            Self::Next | Self::Remove => Some(CURSOR_LOCK),
             _ => None,
         }
     }
@@ -187,6 +229,44 @@ impl Method {
                 code.extend([W::LocalGet(0), W::Call(key_set)]);
                 Vec::new()
             }
+            Self::Range(name, descriptor, n, _) => {
+                if n != 0 {
+                    nonnull(1, linker, &mut code);
+                }
+                if name == "subMap" {
+                    nonnull(if n == 4 { 3 } else { 2 }, linker, &mut code);
+                }
+                invoke_tree(class, name, descriptor, 1..=n, linker, &mut code)?;
+                code.extend(std::iter::repeat_n(W::RefNull(NULL_REF), 4));
+                code.extend(get(class, MAP_LOCK, 0));
+                code.push(W::StructNew(
+                    linker.builtin_instance(Builtin::Collections(SkipListSubMap)),
+                ));
+                Vec::new()
+            }
+            Self::Clone(_) => {
+                let target = linker.builtin_instance(Builtin::Collections(ConcurrentSkipListMap));
+                let init = linker
+                    .construct(
+                        class,
+                        &MethodRef {
+                            class: ConcurrentSkipListMap.name().into(),
+                            name: "<init>".into(),
+                            descriptor: SORTED_INIT.into(),
+                        },
+                        target,
+                        target,
+                    )?
+                    .expect("ConcurrentSkipListMap sorted constructor");
+                code.extend([
+                    W::StructNewDefault(target),
+                    W::LocalTee(1),
+                    W::LocalGet(0),
+                    W::Call(init),
+                    W::LocalGet(1),
+                ]);
+                vec![PAYLOAD]
+            }
             Self::Init(init) => initialize(class, init, linker, &mut code)?,
             Self::PutAll => put_all(class, linker, &mut code)?,
             Self::Delegate(name, descriptor, parameters) => {
@@ -202,7 +282,7 @@ impl Method {
                 code.extend(get(class, OWNER, 0));
                 code.push(W::Call(map::virtual_method(
                     class,
-                    ConcurrentSkipListMap,
+                    ConcurrentNavigableMap,
                     name,
                     descriptor,
                     linker,
@@ -218,14 +298,14 @@ impl Method {
             Self::ReverseView => {
                 let map = map::virtual_method(
                     class,
-                    ConcurrentSkipListMap,
+                    ConcurrentNavigableMap,
                     "navigableKeySet",
                     NAVIGABLE_SET,
                     linker,
                 )?;
                 let reverse = map::virtual_method(
                     class,
-                    ConcurrentSkipListMap,
+                    ConcurrentNavigableMap,
                     "descendingKeySet",
                     NAVIGABLE_SET,
                     linker,
@@ -270,7 +350,13 @@ fn invoke_tree<R: Read + Seek>(
     linker: &mut Linker<R>,
     code: &mut Vec<W<'static>>,
 ) -> Result<()> {
-    let target = map::virtual_method(class, TreeMap, name, descriptor, linker)?;
+    let contract = match name {
+        "get" | "put" | "remove" | "containsKey" | "containsValue" | "size" | "clear"
+        | "values" => Map,
+        "comparator" | "firstKey" | "lastKey" => SortedMap,
+        _ => NavigableMap,
+    };
+    let target = map::virtual_method(class, contract, name, descriptor, linker)?;
     code.extend(get(class, TREE, 0));
     code.extend(args.into_iter().map(W::LocalGet));
     code.push(W::Call(target));
@@ -311,6 +397,7 @@ fn initialize<R: Read + Seek>(
     }
     code.push(W::Call(constructor));
     write(class, TREE, 0, W::LocalGet(backing), code);
+    write(class, MAP_LOCK, 0, W::LocalGet(backing), code);
     if matches!(init, Init::Sorted | Init::Map) {
         // Copy through checked insertions rather than the TreeMap bulk fast path.
         return put_all(class, linker, code);
@@ -323,7 +410,7 @@ fn put_all<R: Read + Seek>(
     linker: &mut Linker<R>,
     code: &mut Vec<W<'static>>,
 ) -> Result<Vec<ValType>> {
-    let put = map::virtual_method(class, ConcurrentSkipListMap, "put", PAIR, linker)?;
+    let put = map::virtual_method(class, ConcurrentNavigableMap, "put", PAIR, linker)?;
     map::put_mappings(class, put, linker, code)
 }
 
@@ -418,12 +505,9 @@ fn view<R: Read + Seek>(
     code.extend(get(class, slot, 0));
     code.extend([W::LocalTee(1), W::RefIsNull, W::If(BlockType::Empty)]);
     code.extend(get(class, TREE, 0));
-    code.extend([
-        W::LocalGet(0),
-        W::I32Const(i32::from(reverse)),
-        W::StructNew(view),
-        W::LocalSet(1),
-    ]);
+    code.extend([W::LocalGet(0), W::I32Const(i32::from(reverse))]);
+    code.extend(get(class, MAP_LOCK, 0));
+    code.extend([W::StructNew(view), W::LocalSet(1)]);
     write(class, slot, 0, W::LocalGet(1), code);
     code.extend([W::End, W::LocalGet(1)]);
     vec![PAYLOAD]
@@ -442,11 +526,11 @@ fn view_match<R: Read + Seek>(
             code.push(W::LocalGet(1));
             if remove {
                 let target =
-                    map::virtual_method(class, ConcurrentSkipListMap, "remove", GET, linker)?;
+                    map::virtual_method(class, ConcurrentNavigableMap, "remove", GET, linker)?;
                 code.extend([W::Call(target), W::RefIsNull, W::I32Eqz]);
             } else {
                 let target =
-                    map::virtual_method(class, ConcurrentSkipListMap, "containsKey", HAS, linker)?;
+                    map::virtual_method(class, ConcurrentNavigableMap, "containsKey", HAS, linker)?;
                 code.push(W::Call(target));
             }
         }
@@ -494,10 +578,10 @@ fn entry_match<R: Read + Seek>(
     code.extend(get(class, OWNER, 0));
     code.extend([W::LocalGet(1), W::Call(key)]);
     if remove {
-        let target = map::virtual_method(class, ConcurrentSkipListMap, "remove", MATCH, linker)?;
+        let target = map::virtual_method(class, ConcurrentNavigableMap, "remove", MATCH, linker)?;
         code.extend([W::LocalGet(1), W::Call(value), W::Call(target)]);
     } else {
-        let target = map::virtual_method(class, ConcurrentSkipListMap, "get", GET, linker)?;
+        let target = map::virtual_method(class, ConcurrentNavigableMap, "get", GET, linker)?;
         let equal = map::objects_equal(class, linker)?;
         code.extend([
             W::Call(target),
@@ -529,9 +613,9 @@ fn key_operation<R: Read + Seek>(
     code: &mut Vec<W<'static>>,
 ) -> Result<Vec<ValType>> {
     let forward_call =
-        map::virtual_method(class, ConcurrentSkipListMap, forward, descriptor, linker)?;
+        map::virtual_method(class, ConcurrentNavigableMap, forward, descriptor, linker)?;
     let reverse_call =
-        map::virtual_method(class, ConcurrentSkipListMap, reverse, descriptor, linker)?;
+        map::virtual_method(class, ConcurrentNavigableMap, reverse, descriptor, linker)?;
     code.extend(get(class, VIEW_REVERSE, 0));
     code.push(W::If(BlockType::Result(PAYLOAD)));
     code.extend(get(class, OWNER, 0));
@@ -600,8 +684,9 @@ fn make_iterator<R: Read + Seek>(
             Projection::Entry => 2,
         }),
         W::LocalGet(1),
-        W::StructNew(iterator),
     ]);
+    code.extend(get(class, VIEW_LOCK, 0));
+    code.extend([W::StructNew(iterator)]);
     Ok(vec![ValType::I32])
 }
 

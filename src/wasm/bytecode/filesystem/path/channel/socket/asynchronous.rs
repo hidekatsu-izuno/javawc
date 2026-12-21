@@ -5,6 +5,7 @@ mod listener;
 mod operation;
 
 use super::super::{Class, Import, Kind as ChannelKind, check_destination, nonnull, output};
+use super::provider::{ASYNC_PROVIDER, async_provider};
 use super::{
     ADDRESS, Kind, NETWORK_ARG, SOCKET_ARG, builtin, cast_heap, fail_if, field, virtual_call,
 };
@@ -13,7 +14,7 @@ use std::io::{Read, Seek};
 use wasm_encoder::{BlockType, Instruction as W, ValType};
 
 use crate::{
-    java::classfile::{ABSTRACT, BRIDGE, FINAL, MethodRef, PUBLIC, STATIC, SYNTHETIC},
+    java::classfile::{ABSTRACT, BRIDGE, FINAL, MethodRef, PROTECTED, PUBLIC, STATIC, SYNTHETIC},
     wasm::bytecode::{
         Body, concurrent,
         documents::cast,
@@ -39,10 +40,12 @@ const BUFFER_VECTOR: &str = "([Ljava/nio/ByteBuffer;IIJLjava/util/concurrent/Tim
 const GET: &str = "()Ljava/lang/Object;";
 const TASK: Builtin = Builtin::Concurrent(concurrent::Class::FutureTask);
 const TIME_UNIT: Builtin = Builtin::Concurrent(concurrent::Class::TimeUnit);
-const BACKING: u32 = 0;
-const PENDING: u32 = 1;
-const GROUP: u32 = 2;
-const TIMED_OUT: u32 = 3;
+const PROVIDER_INIT: &str = "(Ljava/nio/channels/spi/AsynchronousChannelProvider;)V";
+const PROVIDER: u32 = 0;
+pub(super) const BACKING: u32 = 1;
+const PENDING: u32 = 2;
+const GROUP: u32 = 3;
+const TIMED_OUT: u32 = 4;
 
 pub(super) const CHANNEL_FIELDS: &[ValType] = &[PAYLOAD, PAYLOAD, PAYLOAD, ValType::I32];
 pub(super) const OPERATION_FIELDS: &[ValType] = &[
@@ -69,6 +72,8 @@ pub(in crate::wasm::bytecode) enum Work {
 #[derive(Clone, Copy)]
 pub(in crate::wasm::bytecode) enum Method {
     Abstract,
+    ProviderInit(Kind),
+    Provider(Kind),
     Open(bool),
     Submit(Work, Submission),
     SimpleHandler(bool),
@@ -95,6 +100,12 @@ pub(in crate::wasm::bytecode) enum Submission {
 impl Method {
     runtime_methods! {
         [pub(super) fn] class, name, descriptor => Self;
+        (Class::Channel(ChannelKind::Socket(Kind::AsyncSocket)), "<init>", PROVIDER_INIT) => Self::ProviderInit(Kind::AsyncSocket),
+        (Class::Channel(ChannelKind::Socket(Kind::AsyncSocket)), "provider", ASYNC_PROVIDER) => Self::Provider(Kind::AsyncSocket),
+        (Class::Channel(ChannelKind::Socket(Kind::AsyncServer)), "<init>", PROVIDER_INIT) => Self::ProviderInit(Kind::AsyncServer),
+        (Class::Channel(ChannelKind::Socket(Kind::AsyncServer)), "provider", ASYNC_PROVIDER) => Self::Provider(Kind::AsyncServer),
+        (Class::Channel(ChannelKind::Socket(Kind::AsyncGroup)), "<init>", PROVIDER_INIT) => Self::ProviderInit(Kind::AsyncGroup),
+        (Class::Channel(ChannelKind::Socket(Kind::AsyncGroup)), "provider", ASYNC_PROVIDER) => Self::Provider(Kind::AsyncGroup),
         (Class::Channel(ChannelKind::Socket(Kind::AsyncSocket)), "open", ASYNC | OPEN_GROUP) => Self::Open(descriptor == OPEN_GROUP),
         (Class::Channel(ChannelKind::Socket(Kind::AsyncSocket)), "connect", CONNECT | CONNECT_HANDLER) => Self::Abstract,
         (Class::Channel(ChannelKind::Socket(Kind::AsyncSocket)), "read" | "write", BUFFER | BUFFER_TIMED | BUFFER_VECTOR) => Self::Abstract,
@@ -129,6 +140,8 @@ impl Method {
     pub(super) fn access(self) -> u16 {
         match self {
             Self::Abstract => PUBLIC | ABSTRACT,
+            Self::ProviderInit(_) => PROTECTED,
+            Self::Provider(_) => PUBLIC | FINAL,
             Self::Server(method) => method.access(),
             Self::Group(method) => method.access(),
             Self::Open(_) => PUBLIC | STATIC,
@@ -153,18 +166,31 @@ impl Method {
                 code.push(W::Unreachable);
                 vec![]
             }
+            Self::ProviderInit(kind) => {
+                let class = linker.classes.load_builtin(builtin(kind));
+                code.extend([
+                    W::LocalGet(0),
+                    cast(class),
+                    W::LocalGet(1),
+                    W::StructSet {
+                        struct_type_index: class,
+                        field_index: PROVIDER,
+                    },
+                ]);
+                vec![]
+            }
+            Self::Provider(kind) => {
+                field(
+                    linker.classes.load_builtin(builtin(kind)),
+                    PROVIDER,
+                    0,
+                    &mut code,
+                );
+                vec![]
+            }
             Self::Open(grouped) => {
-                let fd = u32::from(grouped);
-                if grouped {
-                    group::check_open(0, linker, &mut code)?;
-                }
-                super::open_for_options(false, fd, linker, &mut code)?;
-                wrap_socket(grouped.then_some([0, fd + 1]), linker, &mut code)?;
-                if grouped {
-                    vec![ValType::I32, PAYLOAD]
-                } else {
-                    vec![ValType::I32]
-                }
+                open(false, grouped, linker, &mut code)?;
+                vec![]
             }
             Self::Submit(kind, mode) => submit(native, kind, mode, linker, &mut code)?,
             Self::SimpleHandler(read) => {
@@ -251,28 +277,89 @@ fn pending_array<R: Read + Seek>(linker: &mut Linker<R>) -> Result<u32> {
 
 pub(super) const SERVER_FIELDS: &[ValType] = listener::FIELDS;
 
-fn wrap_socket<R: Read + Seek>(
-    group: Option<[u32; 2]>,
+// Static open(group) must honor the provider installed by a custom
+// group's protected constructor. A null group selects the default SPI.
+fn open<R: Read + Seek>(
+    server: bool,
+    grouped: bool,
     linker: &mut Linker<R>,
     code: &mut Vec<W<'static>>,
 ) -> Result<()> {
-    let native = linker
-        .classes
-        .load_builtin(builtin(Kind::NativeAsyncSocket));
-    let array = pending_array(linker)?;
-    linker.reflect_allocate(native)?;
-    code.extend([
-        W::I32Const(3),
-        W::ArrayNewDefault(array),
-        group.map_or(W::RefNull(NULL_REF), |[group, _]| W::LocalGet(group)),
-        W::I32Const(0),
-        W::StructNew(native),
-    ]);
-    if let Some([group, channel]) = group {
-        code.push(W::LocalSet(channel));
-        group::attach(group, channel, linker, code)?;
-        code.push(W::LocalGet(channel));
+    if grouped {
+        code.extend([
+            W::LocalGet(0),
+            W::RefIsNull,
+            W::If(BlockType::Result(PAYLOAD)),
+        ]);
+        async_provider(linker, code)?;
+        code.push(W::Else);
+        field(
+            linker.classes.load_builtin(builtin(Kind::AsyncGroup)),
+            PROVIDER,
+            0,
+            code,
+        );
+        code.extend([W::End, W::LocalGet(0)]);
+    } else {
+        async_provider(linker, code)?;
+        code.push(W::RefNull(NULL_REF));
     }
+    let (name, desc) = if server {
+        ("openAsynchronousServerSocketChannel", listener::OPEN_GROUP)
+    } else {
+        ("openAsynchronousSocketChannel", OPEN_GROUP)
+    };
+    code.push(W::Call(virtual_call(
+        builtin(Kind::AsyncProvider),
+        name,
+        desc,
+        linker,
+    )?));
+    Ok(())
+}
+
+pub(super) fn open_for_provider<R: Read + Seek>(
+    server: bool,
+    provider: u32,
+    owner: u32,
+    linker: &mut Linker<R>,
+    code: &mut Vec<W<'static>>,
+) -> Result<Vec<ValType>> {
+    let fd = owner + 1;
+    group::check_open(owner, linker, code)?;
+    code.push(W::LocalGet(provider));
+    super::open_for_options(server, fd, linker, code)?;
+    wrap_socket(server, owner, fd + 1, linker, code)?;
+    Ok(vec![ValType::I32, PAYLOAD])
+}
+
+// Stack on entry: provider, underlying socket channel. Accepted sockets
+// retain their listener's provider and group.
+fn wrap_socket<R: Read + Seek>(
+    server: bool,
+    owner: u32,
+    channel: u32,
+    linker: &mut Linker<R>,
+    code: &mut Vec<W<'static>>,
+) -> Result<()> {
+    let kind = if server {
+        Kind::NativeAsyncServer
+    } else {
+        Kind::NativeAsyncSocket
+    };
+    let native = linker.builtin_instance(builtin(kind));
+    let array = pending_array(linker)?;
+    code.extend([
+        W::I32Const(if server { Work::Accept as i32 + 1 } else { 3 }),
+        W::ArrayNewDefault(array),
+        W::LocalGet(owner),
+    ]);
+    if !server {
+        code.push(W::I32Const(0));
+    }
+    code.extend([W::StructNew(native), W::LocalSet(channel)]);
+    group::attach(owner, channel, linker, code)?;
+    code.push(W::LocalGet(channel));
     Ok(())
 }
 

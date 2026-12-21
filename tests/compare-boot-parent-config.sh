@@ -34,15 +34,6 @@ MANIFEST
     jar c0fm dist/app.jar app.mf -C root .
     "$reference" -jar dist/app.jar tail >expected
     grep -Fxq "[$scenario]" expected
-    "$cli" inspect --java-version "$version" --resolve-class-path dist/app.jar >resolved
-    grep -q '^Dependency plugins/:' resolved
-    if [[ $scenario == transitive ]]; then
-        "$cli" inspect --java-version "$version" dist/app.jar >plain
-        if grep -q '^Dependency plugins/:' plain; then
-            echo 'Plain inspection read external launcher settings' >&2
-            exit 1
-        fi
-    fi
     "$cli" run --java-version "$version" dist/app.jar -- tail >direct
     diff -u expected direct
     "$cli" compile --java-version "$version" dist/app.jar -o app.wasm

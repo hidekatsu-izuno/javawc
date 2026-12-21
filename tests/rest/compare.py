@@ -12,6 +12,9 @@ form = {"Content-Type": "application/x-www-form-urlencoded"}
 # Assert the binding contract directly, independently of the comparison server.
 # Each entry pairs a request with its expected response entity on success.
 contract = [
+    (("GET", "/api/books/many-cookies", {"Cookie": "key=one; other=z; key=two"}, 200), b"[one, two]"),
+    (("GET", "/api/books/many-immutable?n=2&n=4", {}, 200), b"immutable"),
+    (("POST", "/api/books/many-form?n=a&n=b", form, 200, b"n=1&n=2"), b"[a, b]:[1, 2]"),
     # Jakarta REST 4.0 §3.7.2 step 2(f) ranks explicit patterns ahead
     # of default captures. Jersey 4.0.0 selects the generic route here.
     (("GET", "/api/books/codes/0042", {}, 200), b"number:42"),
@@ -45,6 +48,40 @@ contract = [
     (("GET", "/api/books/choice", {"Accept": "text/html;q=0"}, 406), None),
 ]
 requests = [
+    ("GET", "/api/books/matrix/blue", {}, 200),
+    ("GET", "/api/books/matrix/blue;tag=one;tag=two;rev=4;flag?tag=query", {}, 200),
+    ("GET", "/api/books/matrix;tag=old/blue;tag=new;tag=a+b", {}, 200),
+    ("GET", "/api/books/matrix/blue;tag=a%3Bb%3Dc;tag=%E6%9D%B1;flag=", {}, 200),
+    ("GET", "/api/books/matrix/blue;rev=invalid", {}, 404),
+    ("GET", "/api/books/raw;name=a%3Db;tag=x%20y;tag=a+b?q=x%26y&q=a+b&value=%2B", {}, 200),
+    ("GET", "/api/books/raw", {}, 200),
+    ("GET", "/api/many-ctor?id=17&id=9000000000&id=17", {}, 200),
+    ("GET", "/api/many-ctor", {}, 200),
+    ("GET", "/api/books/many/42?tag=a&tag=b+c&tag=a&n=20&n=3&n=20", {"X-Count": "12"}, 200),
+    ("GET", "/api/books/many/9", {}, 200),
+    ("GET", "/api/books/many/1?tag=x%26y&tag=%E6%9D%B1%E4%BA%AC", {}, 200),
+    ("GET", "/api/books/many/3?n=1&n=bad", {}, 404),
+    ("GET", "/api/books/many/3", {"X-Count": "bad"}, 400),
+    ("GET", "/api/books/many-bean?label=a&label=b&cover=PAPER&cover=HARD", {}, 200),
+    ("GET", "/api/books/many-bean?label=a&label=invalid", {}, 404),
+    ("POST", "/api/books/many-form", form, 200, b"n=10&n=30&n=10"),
+    ("POST", "/api/books/many-form", form, 400, b"n=10&n=bad"),
+    ("GET", "/api/books/response/stock", {}, 410),
+    ("GET", "/api/books/response/state", {}, 412),
+    ("GET", "/api/books/mapper-failure", {}, 500),
+    ("GET", "/api/books/response/conflict", {}, 409),
+    ("GET", "/api/books/response/failure", {}, 422),
+    ("GET", "/api/books/response/ignored", {}, 204),
+    ("GET", "/api/books/response/created", {}, 201),
+    ("GET", "/api/books/response/absent", {}, 404),
+    ("GET", "/api/books/response/empty", {}, 204),
+    ("GET", "/api/books/response/bytes", {}, 200),
+    ("GET", "/api/books/response/stream", {}, 200),
+    ("GET", "/api/books/response/generic", {}, 200),
+    ("GET", "/api/books/response/json", {}, 200),
+    ("GET", "/api/books/java-pattern/abc/zz/end", {}, 200),
+    ("GET", "/api/books/java-pattern/xyz/zz/end", {}, 404),
+    ("GET", "/api/books/java-pattern/abc/yz/end", {}, 404),
     ("GET", "/api/books/number/0042", {}, 200),
     ("GET", "/api/books/number/7", {}, 404),
     ("GET", "/api/books/number/12345", {}, 404),
@@ -210,7 +247,11 @@ def probe(command, cases):
                     if response.status != status:
                         raise AssertionError((method, path, status, response.status, body[:200]))
                     media = response.getheader("Content-Type", "").split(";")[0]
-                    results.append((media, body) if status == 200 else (status, body if status == 204 else None))
+                    if path.startswith("/api/books/response/"):
+                        books = [v for k, v in response.getheaders() if k.lower() == "x-book"]
+                        results.append((media, body, books, response.getheader("Location")))
+                    else:
+                        results.append((media, body) if status == 200 else (status, body if status == 204 else None))
                 finally:
                     conn.close()
             return results
@@ -274,6 +315,34 @@ if validation:
         ("GET", "/api/check/count", {}, 200),
     ]
 
+if modules[:1] == ["--validation-mappers"]:
+    resource = "example.ValidationMapped"
+    modules = modules[1:]
+    # An implementation may not redeclare the execution policy. The
+    # mapper must see a ValidationException before the method runs.
+    contract = [(("GET", "/api/mapped-errors/override?q=ok", {}, 200), b"ValidationException/2")]
+    requests = [
+        ("GET", "/api/mapped-errors", {}, 200),
+        ("GET", "/api/mapped-bean", {}, 200),
+        ("GET", "/api/mapped-errors?q=x", {}, 200),
+        ("GET", "/api/mapped-errors?q=ok", {}, 200),
+        ("GET", "/api/mapped-errors/invalid?n=1", {}, 200),
+        ("GET", "/api/mapped-errors/fail", {}, 500),
+        ("GET", "/api/mapped-errors/count", {}, 200),
+    ]
+
+if modules[:1] == ["--validation-fallback"]:
+    resource = "example.ValidationFallback"
+    modules = modules[1:]
+    contract = []
+    requests = [
+        ("GET", "/api/validation-fallback", {}, 400),
+        ("GET", "/api/validation-fallback?q=x", {}, 500),
+        ("GET", "/api/validation-fallback?q=error", {}, 500),
+        ("GET", "/api/validation-fallback?q=violation", {}, 400),
+        ("GET", "/api/validation-fallback?q=other", {}, 200),
+    ]
+
 if modules[:1] == ["--validation-mapped"]:
     modules = modules[1:]
     contract = []
@@ -302,7 +371,36 @@ if modules[:1] in (["--validation-disabled"], ["--validation-none"]):
         ("GET", "/api/enabled/none", {}, 200),
     ]
 
-expected = probe(["java", "-cp", classpath, "Reference", resource], requests)
+if modules and modules[0] in ("--validation-hierarchy", "--validation-hierarchy-none", "--validation-hierarchy-disabled"):
+    resource = "example.ValidationHierarchy"
+    enabled = modules[0] != "--validation-hierarchy-disabled"
+    defaults = modules[0] == "--validation-hierarchy"
+    modules = modules[1:]
+    requests = [
+        ("GET", "/api/hierarchy/parent-off", {}, 200),
+        ("GET", "/api/hierarchy/contract", {}, 400 if enabled else 200),
+        ("GET", "/api/hierarchy/contract?q=ok", {}, 200),
+        ("GET", "/api/hierarchy/overload", {}, 200),
+    ]
+    # Jakarta Validation 3.1 inherits the original declaration's mode.
+    # Jersey 4.0.0 can apply the subclass's NONE instead, or report a
+    # duplicate declaration for an annotation on the interface alone.
+    contract = []
+    for route, status in [
+        ("parent", 400), ("parent?q=ok", 200), ("inherited", 500),
+        ("contract-off", 200), ("generic", 400), ("generic?q=ok", 200),
+        ("defaults", 400 if defaults else 200), ("invalid?q=ok", 500),
+    ]:
+        status = status if enabled else 200
+        contract.append((("GET", "/api/hierarchy/" + route, {}, status), b"ok" if status == 200 else None))
+
+explicit_types = ["MapperTypes$Stock", "MapperTypes$State"] if resource == "example.Books" else []
+expected = probe(["java", "-cp", classpath, "Reference", resource, *explicit_types], requests)
+if resource == "example.ValidationMapped":
+    assert [body for _, body in expected] == [
+        b"parameter/1/0", b"bean/1/0", b"result/1/1", b"ok",
+        b"UnexpectedTypeException/2", None, b"2",
+    ], expected
 if validation:
     # Rejected input never reaches the resource. Invalid return values
     # count as calls but must not escape into the response body.

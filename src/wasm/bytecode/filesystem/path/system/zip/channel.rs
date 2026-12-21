@@ -37,7 +37,7 @@ pub(super) fn open<R: Read + Seek>(
     field(path, MOUNT, 1, c);
     c.push(W::LocalSet(FS_LOCAL));
     check(FS_LOCAL, l, c);
-    require_read_only(l, c)?;
+    output::try_open(l, c)?;
     field(l.builtin_instance(FILE), ARCHIVE, FS_LOCAL, c);
     c.extend([
         W::LocalTee(ZIP_LOCAL),
@@ -84,7 +84,11 @@ pub(super) fn open<R: Read + Seek>(
         W::I64Const(0),
         W::StructNew(l.builtin_instance(CHANNEL)),
     ]);
-    Ok(vec![PAYLOAD; 4])
+    let mut locals = vec![PAYLOAD, PAYLOAD, PAYLOAD, PAYLOAD, ValType::I32, EXTERN];
+    if l.classes.target_release() >= 13 {
+        locals.extend(posix::MODE_LOCALS);
+    }
+    Ok(locals)
 }
 
 pub(super) fn emit<R: Read + Seek>(
@@ -93,6 +97,9 @@ pub(super) fn emit<R: Read + Seek>(
     l: &mut Linker<R>,
     c: &mut Vec<W<'static>>,
 ) -> Result<Vec<ValType>> {
+    if kind == ZipWriteChannel {
+        return output::emit(op, l, c);
+    }
     let ty = l.builtin_instance(Builtin::NioPath(kind));
     let set = |index| W::StructSet {
         struct_type_index: ty,

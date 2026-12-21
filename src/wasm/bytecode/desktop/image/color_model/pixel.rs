@@ -62,6 +62,52 @@ pub(super) fn rgb<R: Read + Seek>(
     read(class, FORMAT, code);
     code.push(W::LocalSet(KIND));
     if object {
+        let id = linker
+            .classes
+            .load_builtin(Builtin::Desktop(IndexColorModel));
+        code.extend([
+            W::LocalGet(0),
+            W::RefTestNonNull(HeapType::Concrete(id)),
+            W::If(BlockType::Empty),
+        ]);
+        read(id, indexed::DEPTH, code);
+        code.push(W::If(BlockType::Empty));
+        crate::wasm::bytecode::documents::nonnull(INPUT, linker, code);
+        read(id, indexed::TRANSFER, code);
+        code.push(W::If(BlockType::Empty));
+        for desc in ["[S", "[B"] {
+            let array = linker.classes.load(desc)?;
+            code.push(W::LocalGet(INPUT));
+            linker.checked_cast(array, INPUT, code);
+            code.extend([
+                W::RefCastNonNull(HeapType::Concrete(array)),
+                W::ArrayLen,
+                W::I32Eqz,
+                W::If(BlockType::Empty),
+            ]);
+            crate::wasm::bytecode::documents::throw(
+                Builtin::ArrayIndexOutOfBoundsException,
+                linker,
+                code,
+            );
+            code.extend([
+                W::End,
+                W::LocalGet(0),
+                W::LocalGet(INPUT),
+                W::RefCastNonNull(HeapType::Concrete(array)),
+                W::I32Const(0),
+                W::ArrayGetU(array),
+                W::Call(virtual_call(
+                    Builtin::Desktop(IndexColorModel),
+                    "getRGB",
+                    "(I)I",
+                    linker,
+                )?),
+                W::Return,
+                if desc == "[S" { W::Else } else { W::End },
+            ]);
+        }
+        code.extend([W::End, W::End]);
         transfer_value(linker, code)?;
     } else {
         code.extend([

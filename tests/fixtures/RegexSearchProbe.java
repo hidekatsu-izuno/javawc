@@ -12,6 +12,54 @@ public class RegexSearchProbe {
         System.out.println(count + "/" + hash + "/" + matcher.hitEnd() + "/" + matcher.requireEnd());
     }
 
+    private static void cachedWidths() {
+        Pattern ascii = Pattern.compile("id=([0-9]+)");
+        Pattern general = Pattern.compile("(.)(?=id=)");
+        for (char marker : new char[]{0, 0x7f, 0x80, 0xff, 0x100, 0x301, '猫', 0xd800, 0xdfff}) {
+            char[] chars = new char[4096];
+            java.util.Arrays.fill(chars, 'a');
+            chars[4095] = marker;
+            String input = new String(chars) + "id=42";
+            for (boolean asciiFirst : new boolean[]{true, false}) {
+                Matcher m = (asciiFirst ? ascii : general).matcher(input);
+                if (!asciiFirst) {
+                    if (!m.find()) throw new AssertionError();
+                    m.reset().usePattern(ascii);
+                }
+                if (!m.find()) throw new AssertionError();
+                java.util.regex.MatchResult result = m.toMatchResult();
+                m.reset().usePattern(general).region(4095, input.length());
+                if (!m.lookingAt()) throw new AssertionError();
+                int value = m.group(1).charAt(0);
+                m.reset("other");
+                System.out.println((int) marker + "/" + value + "/" + result.start(1)
+                        + "/" + result.end() + "/" + result.group(1));
+            }
+        }
+    }
+
+    private static void compactInput() {
+        Pattern pattern = Pattern.compile("id=([0-9]+)");
+        Pattern unicode = Pattern.compile("(é|ÿ|Ā|💻)");
+        for (int n : new int[]{32, 4096, 65535, 65536, 65537}) {
+            char[] chars = new char[n];
+            java.util.Arrays.fill(chars, 'é');
+            String text = new String(chars) + "ÿid=17";
+            for (String suffix : new String[]{"", "Ā", "💻", "\ud800"}) {
+                String value = text.substring(6) + suffix;
+                Matcher m = pattern.matcher(value);
+                if (!m.find()) throw new AssertionError();
+                System.out.println(m.start(1) + "/" + m.group(1) + "/" + m.hitEnd());
+                m.reset().usePattern(unicode).region(n - 7, value.length());
+                while (m.find()) System.out.println(m.start() + "/" + m.group(1));
+                m.reset().usePattern(pattern);
+                m.find();
+                m.reset("new input");
+                System.out.println(m.hitEnd() + "/" + m.requireEnd());
+            }
+        }
+    }
+
     public static void main(String[] args) {
         Pattern ids = Pattern.compile("id=([0-9]+)");
         StringBuilder text = new StringBuilder();
@@ -33,5 +81,21 @@ public class RegexSearchProbe {
         scan(Pattern.compile("(?i)abc").matcher("ABC"));
         scan(Pattern.compile("abc|def").matcher("defabc"));
         scan(Pattern.compile("(?=a)").matcher("aaa"));
+        compactInput();
+        cachedWidths();
+        for (String regex : new String[]{"(?<=ABC)X", "(?<!ABC)X", "(?<=東京)X",
+                "日本語[0-9]+", "([a-z]+)ab", "([a-z]{1,5})(a+)b",
+                "(a*)a\\1", "([a-z]+)(?:ab|bc)", "([a-z]+?)([a-z]*)ab",
+                "([a-z]+)++b", "([a-z]*)([a-z]+)b", "(?:a+|b+)c"}) {
+            Pattern p = Pattern.compile(regex);
+            for (String sample : new String[]{"", "ABCX東京XX", "日本語12💻日本語3",
+                    "aaaaab", "aaa", "abc", "baaabc", "aa💻ab", "a\ud800ab"}) {
+                scan(p.matcher(sample));
+            }
+        }
+        for (boolean transparent : new boolean[]{true, false}) {
+            scan(Pattern.compile("(?<=ABC)X").matcher("ABCX").region(3, 4)
+                    .useTransparentBounds(transparent));
+        }
     }
 }

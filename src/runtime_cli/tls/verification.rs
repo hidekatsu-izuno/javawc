@@ -32,13 +32,15 @@ static VERIFY: LazyLock<Result<Index<Ssl, Arc<Gate>>, ErrorStack>> =
     LazyLock::new(Ssl::new_ex_index);
 
 unsafe extern "C" {
-    fn SSL_CTX_set_cert_verify_callback(
+    pub(super) fn SSL_CTX_set_cert_verify_callback(
         ctx: *mut ffi::SSL_CTX,
         verify: Option<unsafe extern "C" fn(*mut ffi::X509_STORE_CTX, *mut c_void) -> c_int>,
         argument: *mut c_void,
     );
-    fn X509_STORE_CTX_get0_cert(ctx: *const ffi::X509_STORE_CTX) -> *mut ffi::X509;
-    fn X509_STORE_CTX_get0_untrusted(ctx: *const ffi::X509_STORE_CTX) -> *mut ffi::stack_st_X509;
+    pub(super) fn X509_STORE_CTX_get0_cert(ctx: *const ffi::X509_STORE_CTX) -> *mut ffi::X509;
+    pub(super) fn X509_STORE_CTX_get0_untrusted(
+        ctx: *const ffi::X509_STORE_CTX,
+    ) -> *mut ffi::stack_st_X509;
 }
 
 struct Gate {
@@ -386,7 +388,10 @@ pub(in crate::runtime_cli) fn matches_endpoint(
     .matches(certificate)
 }
 
-unsafe fn certificate_chain(store: *mut ffi::X509_STORE_CTX, leaf: &X509Ref) -> Vec<X509> {
+pub(super) unsafe fn certificate_chain(
+    store: *mut ffi::X509_STORE_CTX,
+    leaf: &X509Ref,
+) -> Vec<X509> {
     let mut chain = vec![leaf.to_owned()];
     let untrusted = unsafe { X509_STORE_CTX_get0_untrusted(store) };
     if !untrusted.is_null() {

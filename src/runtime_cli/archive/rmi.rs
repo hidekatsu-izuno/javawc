@@ -728,6 +728,9 @@ async fn send(
     request: &[u8],
     args: &[u8],
 ) -> std::result::Result<Vec<u8>, i32> {
+    if !crate::runtime_cli::network::allowed() {
+        return Err(CONNECT);
+    }
     if let Some(socket) = socket {
         let response = timeout(
             Duration::from_secs(10),
@@ -750,7 +753,10 @@ async fn send(
     let Ok(port @ 1..) = u16::try_from(port) else {
         return Err(CONNECT);
     };
-    let mut socket = timeout(Duration::from_secs(5), TcpStream::connect((host, port)))
+    let mut socket = timeout(Duration::from_secs(5), async {
+        let addresses = crate::runtime_cli::network::endpoints((host, port)).await?;
+        TcpStream::connect(addresses.as_slice()).await
+    })
         .await
         .map_err(|_| CONNECT)?
         .map_err(|_| CONNECT)?;

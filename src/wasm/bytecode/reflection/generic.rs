@@ -14,7 +14,7 @@ use crate::wasm::dynamic_class::ClassMetadata;
 use super::{
     CLASS_ID, MEMBER_ID, RECORD_COMPONENT_INDEX, RECORD_COMPONENT_OWNER, parameters::EXECUTABLE,
 };
-pub(in crate::wasm::bytecode) use plan::Plan;
+pub(in crate::wasm::bytecode) use plan::{Plan, type_factory};
 use types::Class as Generic;
 
 const TYPE_ARRAY: &str = "[Ljava/lang/reflect/Type;";

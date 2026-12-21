@@ -25,6 +25,7 @@ pub(in super::super) enum Action {
     EvalNeg,
     EvalEmpty,
     EvalArith,
+    CompareNumbers,
     EvalEq,
     EvalCompare,
 }
@@ -170,52 +171,8 @@ impl Action {
                     W::I32Const(0),
                 ]);
             }
-            ToBigDecimal => {
-                // static toBigDecimal(Object val) -> BigDecimal
-                let bd_ty = l.classes.load_builtin(BD);
-                let bd_mirror = l.class_mirror(bd_ty).1;
-                c.extend([
-                    W::LocalGet(0),
-                    W::RefIsNull,
-                    W::If(BlockType::Empty),
-                    W::I64Const(0),
-                    W::Call(static_call(class, BD, "valueOf", "(J)Ljava/math/BigDecimal;", l)?),
-                    W::Return,
-                    W::End,
-                    W::LocalGet(0),
-                    W::Call(bd_mirror),
-                    W::Call(static_call(
-                        class,
-                        INDEX_CLS,
-                        "coerce",
-                        "(Ljava/lang/Object;Ljava/lang/Class;)Ljava/lang/Object;",
-                        l,
-                    )?),
-                ]);
-            }
-            ToBigInteger => {
-                // static toBigInteger(Object val) -> BigInteger
-                let bi_ty = l.classes.load_builtin(BI);
-                let bi_mirror = l.class_mirror(bi_ty).1;
-                c.extend([
-                    W::LocalGet(0),
-                    W::RefIsNull,
-                    W::If(BlockType::Empty),
-                    W::I64Const(0),
-                    W::Call(static_call(class, BI, "valueOf", "(J)Ljava/math/BigInteger;", l)?),
-                    W::Return,
-                    W::End,
-                    W::LocalGet(0),
-                    W::Call(bi_mirror),
-                    W::Call(static_call(
-                        class,
-                        INDEX_CLS,
-                        "coerce",
-                        "(Ljava/lang/Object;Ljava/lang/Class;)Ljava/lang/Object;",
-                        l,
-                    )?),
-                ]);
-            }
+            ToBigDecimal => return super::coercion::large_argument(class, BD, l, c),
+            ToBigInteger => return super::coercion::large_argument(class, BI, l, c),
             EvalNeg => {
                 // static evalNeg(Object val) -> Object
                 let long_box = static_call(
@@ -377,6 +334,7 @@ impl Action {
                 // static evalEmpty(Object val) -> Z
                 let is_instance =
                     virtual_call(Builtin::Class, "isInstance", "(Ljava/lang/Object;)Z", l)?;
+                let objects = l.classes.load("[Ljava/lang/Object;")?;
                 let coll_id = l.classes.load_builtin(Builtin::Collections(C::Collection));
                 let map_id = l.classes.load_builtin(MAP);
                 c.extend([
@@ -415,14 +373,11 @@ impl Action {
                     W::Call(virtual_call(MAP, "isEmpty", "()Z", l)?),
                     W::Return,
                     W::End,
+                    // Tomcat's standalone EL checks Object[] here. Primitive
+                    // arrays do not implement Object[], even at length zero.
+                    W::Call(l.class_mirror(objects).1),
                     W::LocalGet(0),
-                    W::Call(virtual_call(
-                        Builtin::Object,
-                        "getClass",
-                        "()Ljava/lang/Class;",
-                        l,
-                    )?),
-                    W::Call(virtual_call(Builtin::Class, "isArray", "()Z", l)?),
+                    W::Call(is_instance),
                     W::If(BlockType::Empty),
                     W::LocalGet(0),
                     W::Call(static_call(
@@ -679,6 +634,7 @@ impl Action {
                 ]);
                 return Ok(vec![PAYLOAD, PAYLOAD]);
             }
+            CompareNumbers => compare_numbers(class, l, c)?,
             EvalEq => {
                 // static evalEq(Object a, Object b, ELContext ctx) -> Z
                 let to_bd = call_eval(class, "toBigDecimal", "(Ljava/lang/Object;)Ljava/math/BigDecimal;", l)?;
@@ -975,4 +931,81 @@ impl Action {
         }
         Ok(vec![])
     }
+}
+
+// Validation templates compare non-null operands without an ELContext.
+// The third argument distinguishes equality from ordering for BigDecimal.
+fn compare_numbers<R: Read + Seek>(
+    class: u32,
+    l: &mut Linker<R>,
+    c: &mut Vec<W<'static>>,
+) -> Result<()> {
+    is_type(0, STR, l, c);
+    is_type(1, STR, l, c);
+    c.extend([
+        W::I32And,
+        W::If(BlockType::Empty),
+        W::LocalGet(0),
+        W::LocalGet(1),
+        W::Call(virtual_call(STR, "compareTo", "(Ljava/lang/String;)I", l)?),
+        W::Return,
+        W::End,
+    ]);
+    either_type(0, 1, BD, l, c);
+    let decimal = call_eval(class, "toBigDecimal", "(Ljava/lang/Object;)Ljava/math/BigDecimal;", l)?;
+    c.extend([
+        W::If(BlockType::Empty),
+        W::LocalGet(0),
+        W::Call(decimal),
+        W::LocalSet(0),
+        W::LocalGet(1),
+        W::Call(decimal),
+        W::LocalSet(1),
+        W::LocalGet(2),
+        W::If(BlockType::Empty),
+        W::LocalGet(0),
+        W::LocalGet(1),
+        W::Call(virtual_call(BD, "equals", "(Ljava/lang/Object;)Z", l)?),
+        W::I32Eqz,
+        W::Return,
+        W::End,
+        W::LocalGet(0),
+        W::LocalGet(1),
+        W::Call(virtual_call(BD, "compareTo", "(Ljava/math/BigDecimal;)I", l)?),
+        W::Return,
+        W::End,
+    ]);
+    let double = double_arg(class, l)?;
+    either_type(0, 1, Builtin::Wrapper(Primitive::Double), l, c);
+    either_type(0, 1, Builtin::Wrapper(Primitive::Float), l, c);
+    c.extend([
+        W::I32Or,
+        W::If(BlockType::Empty),
+        W::LocalGet(0),
+        W::Call(double),
+        W::LocalGet(1),
+        W::Call(double),
+        W::Call(static_call(class, Builtin::Wrapper(Primitive::Double), "compare", "(DD)I", l)?),
+        W::Return,
+        W::End,
+    ]);
+    let integer = call_eval(class, "toBigInteger", "(Ljava/lang/Object;)Ljava/math/BigInteger;", l)?;
+    either_type(0, 1, BI, l, c);
+    let long = long_arg(class, l)?;
+    c.extend([
+        W::If(BlockType::Empty),
+        W::LocalGet(0),
+        W::Call(integer),
+        W::LocalGet(1),
+        W::Call(integer),
+        W::Call(virtual_call(BI, "compareTo", "(Ljava/math/BigInteger;)I", l)?),
+        W::Return,
+        W::End,
+        W::LocalGet(0),
+        W::Call(long),
+        W::LocalGet(1),
+        W::Call(long),
+        W::Call(static_call(class, Builtin::Wrapper(Primitive::Long), "compare", "(JJ)I", l)?),
+    ]);
+    Ok(())
 }

@@ -42,10 +42,10 @@ const IN: &str = "()Ljava/io/InputStream;";
 const OUT: &str = "()Ljava/io/OutputStream;";
 const CLIENT_OWNER: u32 = 3;
 const SERVER_OWNER: u32 = 1;
-const CLIENT_VIEW: u32 = 8;
-const SERVER_VIEW: u32 = 6;
-const SERVER_LOCAL: u32 = 5;
-const SERVER_FLAGS: u32 = 4;
+const CLIENT_VIEW: u32 = 10;
+const SERVER_VIEW: u32 = 8;
+const SERVER_LOCAL: u32 = 7;
+const SERVER_FLAGS: u32 = 6;
 const INPUT_CACHE: u32 = 1;
 pub(super) const FIELDS: &[ValType] = &[PAYLOAD, ValType::I32];
 

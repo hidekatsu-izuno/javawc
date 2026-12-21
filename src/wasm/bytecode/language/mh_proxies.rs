@@ -14,13 +14,13 @@ use crate::wasm::bytecode::{
     exceptions::{self, Builtin, PAYLOAD},
     instant::static_call,
     link::Linker,
-    sam,
 };
 
 use super::{Class, method_handle, method_type};
 
 pub(super) const OWNER: Builtin = Builtin::Language(Class::MethodHandleProxies);
-pub(super) const HANDLER: Builtin = Builtin::Language(Class::MethodHandleProxyHandler);
+pub(in crate::wasm::bytecode) const HANDLER: Builtin =
+    Builtin::Language(Class::MethodHandleProxyHandler);
 
 // MethodHandleProxyHandler fields: 0 = intfc (Class<?>), 1 = target (MethodHandle), 2 = samName (String)
 const INTFC: u32 = 0;
@@ -28,8 +28,7 @@ const TARGET: u32 = 1;
 const SAM_NAME: u32 = 2;
 pub(in crate::wasm::bytecode) const HANDLER_FIELDS: &[ValType] = &[PAYLOAD; 3];
 
-const AS_INTERFACE: &str =
-    "(Ljava/lang/Class;Ljava/lang/invoke/MethodHandle;)Ljava/lang/Object;";
+const AS_INTERFACE: &str = "(Ljava/lang/Class;Ljava/lang/invoke/MethodHandle;)Ljava/lang/Object;";
 const IS_WRAPPER: &str = "(Ljava/lang/Object;)Z";
 const WRAPPER_TARGET: &str = "(Ljava/lang/Object;)Ljava/lang/invoke/MethodHandle;";
 const WRAPPER_TYPE: &str = "(Ljava/lang/Object;)Ljava/lang/Class;";
@@ -49,10 +48,30 @@ pub(in crate::wasm::bytecode) enum Method {
 
 impl Method {
     const METHODS: &[(Builtin, &str, &str, Self)] = &[
-        (OWNER, "asInterfaceInstance", AS_INTERFACE, Self::AsInterfaceInstance),
-        (OWNER, "isWrapperInstance", IS_WRAPPER, Self::IsWrapperInstance),
-        (OWNER, "wrapperInstanceTarget", WRAPPER_TARGET, Self::WrapperInstanceTarget),
-        (OWNER, "wrapperInstanceType", WRAPPER_TYPE, Self::WrapperInstanceType),
+        (
+            OWNER,
+            "asInterfaceInstance",
+            AS_INTERFACE,
+            Self::AsInterfaceInstance,
+        ),
+        (
+            OWNER,
+            "isWrapperInstance",
+            IS_WRAPPER,
+            Self::IsWrapperInstance,
+        ),
+        (
+            OWNER,
+            "wrapperInstanceTarget",
+            WRAPPER_TARGET,
+            Self::WrapperInstanceTarget,
+        ),
+        (
+            OWNER,
+            "wrapperInstanceType",
+            WRAPPER_TYPE,
+            Self::WrapperInstanceType,
+        ),
         (HANDLER, "invoke", INVOKE, Self::HandlerInvoke),
     ];
 
@@ -95,14 +114,22 @@ fn reject_iae<R: Read + Seek>(
     message: &str,
     linker: &mut Linker<R>,
     code: &mut Vec<W<'static>>,
-) {
-    code.push(W::If(BlockType::Empty));
+) -> Result<()> {
+    code.extend([
+        W::If(BlockType::Empty),
+        W::Call(concat::word(&format!("{message}: "), linker)),
+        W::LocalGet(0),
+        W::Call(virtual_call(Builtin::Class, "getName", TEXT, linker)?),
+        W::Call(linker.concatenate_strings(2)),
+        W::LocalSet(0),
+    ]);
     exceptions::throw_new_with_message(
         linker.exception(Builtin::IllegalArgumentException),
-        W::Call(concat::word(message, linker)),
+        W::LocalGet(0),
         code,
     );
     code.push(W::End);
+    Ok(())
 }
 
 fn as_interface_instance<R: Read + Seek>(
@@ -122,7 +149,7 @@ fn as_interface_instance<R: Read + Seek>(
 
     let method_array = linker.classes.load("[Ljava/lang/reflect/Method;")?;
     let class_array = linker.classes.load("[Ljava/lang/Class;")?;
-    let handler_cls = linker.builtin_instance(HANDLER);
+
     let get_methods = virtual_call(
         Builtin::Class,
         "getMethods",
@@ -154,7 +181,6 @@ fn as_interface_instance<R: Read + Seek>(
     )?;
 
     nonnull(0, linker, code);
-    nonnull(1, linker, code);
 
     // Must be a public, non-sealed interface.
     code.extend([
@@ -168,14 +194,20 @@ fn as_interface_instance<R: Read + Seek>(
         W::I32Eqz,
         W::I32Or,
     ]);
-    if linker.classes.target_release() >= 17 {
-        code.extend([
-            W::LocalGet(0),
-            W::Call(virtual_call(Builtin::Class, "isSealed", "()Z", linker)?),
-            W::I32Or,
-        ]);
+    reject_iae("not a public interface", linker, code)?;
+    for (since, method, message) in [
+        (17, "isSealed", "a sealed interface"),
+        (22, "isHidden", "a hidden interface"),
+    ] {
+        if linker.classes.target_release() >= since {
+            code.extend([
+                W::LocalGet(0),
+                W::Call(virtual_call(Builtin::Class, method, "()Z", linker)?),
+            ]);
+            reject_iae(message, linker, code)?;
+        }
     }
-    reject_iae("not a public non-sealed interface", linker, code);
+    nonnull(1, linker, code);
 
     // Scan public methods of intfc to find unique abstract non-Object method name
     // and eagerly check target.asType(mType) for every abstract method.
@@ -255,7 +287,7 @@ fn as_interface_instance<R: Read + Seek>(
         W::Call(linker.string_equals()),
         W::I32Eqz,
     ]);
-    reject_iae("not a single-method interface", linker, code);
+    reject_iae("not a single-method interface", linker, code)?;
     code.extend([
         W::End,
         // Eagerly check target.asType(MethodType.methodType(m.getReturnType(), m.getParameterTypes()))
@@ -278,7 +310,7 @@ fn as_interface_instance<R: Read + Seek>(
         W::LocalGet(SAM),
         W::RefIsNull,
     ]);
-    reject_iae("not a single-method interface", linker, code);
+    reject_iae("not a single-method interface", linker, code)?;
 
     // Construct MethodHandleProxyHandler and return Proxy.newProxyInstance
     let new_proxy = static_call(
@@ -292,8 +324,9 @@ fn as_interface_instance<R: Read + Seek>(
         W::LocalGet(0),
         W::LocalGet(1),
         W::LocalGet(SAM),
-        W::StructNew(handler_cls),
-        W::LocalSet(HANDLER_OBJ),
+    ]);
+    register_handler(HANDLER, HANDLER_OBJ, linker, code);
+    code.extend([
         W::LocalGet(0),
         W::Call(virtual_call(
             Builtin::Class,
@@ -311,14 +344,14 @@ fn as_interface_instance<R: Read + Seek>(
     ]);
 
     Ok(vec![
-        PAYLOAD,     // 2 METHODS
+        PAYLOAD,      // 2 METHODS
         ValType::I32, // 3 LEN
         ValType::I32, // 4 IDX
-        PAYLOAD,     // 5 M
-        PAYLOAD,     // 6 NAME
-        PAYLOAD,     // 7 PARAMS
-        PAYLOAD,     // 8 SAM
-        PAYLOAD,     // 9 HANDLER_OBJ
+        PAYLOAD,      // 5 M
+        PAYLOAD,      // 6 NAME
+        PAYLOAD,      // 7 PARAMS
+        PAYLOAD,      // 8 SAM
+        PAYLOAD,      // 9 HANDLER_OBJ
     ])
 }
 
@@ -485,8 +518,8 @@ pub(super) fn emit_object_method_dispatch<R: Read + Seek>(
     Ok(())
 }
 
-/// Shared helper: dispatch an interface default method via InvocationHandler.invokeDefault
-/// when running on Java 16+.
+/// Default methods predate the public InvocationHandler.invokeDefault API.
+/// Use the same internal dispatch on all supported releases.
 pub(super) fn emit_default_method_dispatch<R: Read + Seek>(
     class: u32,
     proxy: u32,
@@ -495,27 +528,17 @@ pub(super) fn emit_default_method_dispatch<R: Read + Seek>(
     linker: &mut Linker<R>,
     code: &mut Vec<W<'static>>,
 ) -> Result<()> {
-    if linker.classes.target_release() >= 16 {
-        let is_default = virtual_call(Builtin::Method, "isDefault", "()Z", linker)?;
-        let invoke_default = static_call(
-            class,
-            Builtin::Sam(sam::INVOCATION_HANDLER),
-            "invokeDefault",
-            INVOKE,
-            linker,
-        )?;
-        code.extend([
-            W::LocalGet(method),
-            W::Call(is_default),
-            W::If(BlockType::Empty),
-            W::LocalGet(proxy),
-            W::LocalGet(method),
-            W::LocalGet(args),
-            W::Call(invoke_default),
-            W::Return,
-            W::End,
-        ]);
-    }
+    code.extend([
+        W::LocalGet(method),
+        W::Call(virtual_call(Builtin::Method, "isDefault", "()Z", linker)?),
+        W::If(BlockType::Empty),
+        W::LocalGet(proxy),
+        W::LocalGet(method),
+        W::LocalGet(args),
+        W::Call(linker.handle_proxy_default(class)),
+        W::Return,
+        W::End,
+    ]);
     Ok(())
 }
 
@@ -562,10 +585,7 @@ fn handler_invoke<R: Read + Seek>(
     // Check if method.getName().equals(this.samName)
     code.extend([W::LocalGet(2), W::Call(m_name)]);
     field(class, SAM_NAME, 0, code);
-    code.extend([
-        W::Call(linker.string_equals()),
-        W::If(BlockType::Empty),
-    ]);
+    code.extend([W::Call(linker.string_equals()), W::If(BlockType::Empty)]);
     field(class, TARGET, 0, code);
     code.extend([
         W::LocalGet(2),
@@ -589,4 +609,16 @@ fn handler_invoke<R: Read + Seek>(
 
     throw(Builtin::UnsupportedOperationException, linker, code);
     Ok(vec![PAYLOAD])
+}
+
+/// Keep callbacks in the Wasm image that owns the target method handle.
+pub(super) fn register_handler<R: Read + Seek>(
+    handler: Builtin,
+    local: u32,
+    linker: &mut Linker<R>,
+    code: &mut Vec<W<'static>>,
+) {
+    let handler_cls = linker.builtin_instance(handler);
+    code.extend([W::StructNew(handler_cls), W::LocalTee(local)]);
+    super::super::proxy::register_handler_origin(handler, linker, code);
 }

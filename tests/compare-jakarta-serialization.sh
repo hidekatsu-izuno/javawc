@@ -57,6 +57,6 @@ jar cfe "$work/app.jar" StreamProbe -C "$work/modern" StreamProbe.class -C "$wor
 "$cli" run "$work/app.jar" <"$work/data" >"$work/on"
 diff -u "$work/expected" "$work/on"
 java -cp "$work/app.jar:$modern" StreamProbe <"$work/data" >"$work/expected"
-"$cli" run --no-javax-to-jakarta "$work/app.jar" <"$work/data" >"$work/off"
+"$cli" run --disable-javax-to-jakarta "$work/app.jar" <"$work/data" >"$work/off"
 diff -u "$work/expected" "$work/off"
 echo 'PASS Jakarta serialization (legacy object, arrays, shared handles and class tokens, on/off)'

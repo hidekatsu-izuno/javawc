@@ -75,6 +75,7 @@ pub(in crate::wasm::bytecode) enum Class {
     ZipPath,
     JrtChannel,
     ZipChannel,
+    ZipWriteChannel,
     JrtAttributes,
     JrtView,
     JrtStore,
@@ -178,6 +179,7 @@ impl Class {
         Self::ZipPath,
         Self::JrtChannel,
         Self::ZipChannel,
+        Self::ZipWriteChannel,
         Self::JrtAttributes,
         Self::JrtView,
         Self::JrtStore,
@@ -296,6 +298,26 @@ impl Class {
         Self::Channel(channel::Kind::AsyncFileFuture),
         Self::Channel(channel::Kind::AsyncFileTask),
         Self::Channel(channel::Kind::CompletionHandler),
+        Self::Channel(channel::Kind::Socket(channel::socket::Kind::SelectorProvider)),
+        Self::Channel(channel::Kind::Socket(channel::socket::Kind::AsyncProvider)),
+        Self::Channel(channel::Kind::Socket(channel::socket::Kind::Multicast)),
+        Self::Channel(channel::Kind::Socket(channel::socket::Kind::Datagram)),
+        Self::Channel(channel::Kind::Socket(channel::socket::Kind::MembershipKey)),
+        Self::Channel(channel::Kind::Socket(channel::socket::Kind::Pipe)),
+        Self::Channel(channel::Kind::Socket(channel::socket::Kind::PipeSink)),
+        Self::Channel(channel::Kind::Socket(channel::socket::Kind::PipeSource)),
+        Self::Channel(channel::Kind::Socket(channel::socket::Kind::IllegalChannelGroup)),
+        Self::Channel(channel::Kind::Socket(channel::socket::Kind::SelectorProviderHolder)),
+        Self::Channel(channel::Kind::Socket(channel::socket::Kind::AsyncProviderHolder)),
+        Self::Channel(channel::Kind::Socket(channel::socket::Kind::NativeSelectorProvider)),
+        Self::Channel(channel::Kind::Socket(channel::socket::Kind::NativeAsyncProvider)),
+        Self::Channel(channel::Kind::Socket(channel::socket::Kind::NativePipe)),
+        Self::Channel(channel::Kind::Socket(channel::socket::Kind::NativePipeSink)),
+        Self::Channel(channel::Kind::Socket(channel::socket::Kind::NativePipeSource)),
+        Self::Channel(channel::Kind::Socket(channel::socket::Kind::PipeBuffer)),
+        Self::Channel(channel::Kind::Socket(channel::socket::Kind::NativeMembershipKey)),
+        Self::Channel(channel::Kind::Socket(channel::socket::Kind::NativeDatagram)),
+        Self::Channel(channel::Kind::Socket(channel::socket::Kind::DatagramAdaptor)),
         Self::Channel(channel::Kind::Socket(channel::socket::Kind::Network)),
         Self::Channel(channel::Kind::Socket(channel::socket::Kind::Selectable)),
         Self::Channel(channel::Kind::Socket(
@@ -414,6 +436,7 @@ impl Class {
             Self::ZipPath => "javawc/internal/ZipPath",
             Self::JrtChannel => "javawc/internal/JrtChannel",
             Self::ZipChannel => "javawc/internal/ZipChannel",
+            Self::ZipWriteChannel => "javawc/internal/ZipWriteChannel",
             Self::JrtAttributes => "javawc/internal/JrtAttributes",
             Self::JrtView => "javawc/internal/JrtFileAttributeView",
             Self::JrtStore => "javawc/internal/JrtFileStore",
@@ -521,6 +544,7 @@ impl Class {
             | Self::ZipPath
             | Self::JrtChannel
             | Self::ZipChannel
+            | Self::ZipWriteChannel
             | Self::ZipPosixAttributes
             | Self::ZipPosixView
             | Self::ZipOwnerView
@@ -620,12 +644,11 @@ impl Class {
                 Builtin::NioPath(Self::Watchable),
             ],
             Self::UnixPath | Self::JrtPath | Self::ZipPath => &[Builtin::NioPath(Self::Path)],
-            Self::JrtChannel | Self::ZipChannel => &[Builtin::NioPath(Self::Channel(channel::Kind::Seekable))],
+            Self::JrtChannel | Self::ZipChannel | Self::ZipWriteChannel => &[Builtin::NioPath(Self::Channel(channel::Kind::Seekable))],
             Self::JrtAttributes | Self::ZipAttributes => &[Builtin::NioPath(Self::BasicFile(basic::Kind::Attributes))],
             Self::JrtView | Self::ZipView => &[basic::BASIC_VIEW],
             Self::ZipPosixAttributes => &[Builtin::NioPath(Self::BasicFile(basic::Kind::PosixAttributes))],
-            Self::ZipPosixView => &[basic::posix::VIEW_TYPE],
-            Self::ZipOwnerView => &[basic::owner::VIEW_TYPE],
+            Self::ZipPosixView | Self::ZipOwnerView => &[basic::posix::VIEW_TYPE],
             Self::Iterator | Self::DirectoryIterator | Self::DirectoryListIterator => {
                 &[Builtin::Collections(collections::Class::Iterator)]
             }
@@ -680,16 +703,18 @@ impl Class {
             Self::UnixPath | Self::PrincipalMissing | Self::JrtProvider | Self::ZipProvider => &[PAYLOAD],
             Self::ZipAttributes | Self::ZipView | Self::ZipPosixView | Self::ZipOwnerView => &[PAYLOAD],
             Self::ZipPosixAttributes => &[PAYLOAD; 3],
-            Self::JrtView | Self::ZipStore => &[PAYLOAD; 2],
+            Self::JrtView => &[PAYLOAD; 2],
+            Self::ZipStore => &[PAYLOAD, PAYLOAD, ValType::I32],
             Self::JrtSystem => &[PAYLOAD, ValType::I32, PAYLOAD],
             Self::JrtAttributes => &[ValType::I32, ValType::I32, PAYLOAD],
             Self::JrtChannel => &[PAYLOAD, ValType::I64, PAYLOAD, PAYLOAD, ValType::I64],
             Self::ZipSystem => &[
                 PAYLOAD, PAYLOAD, PAYLOAD, PAYLOAD, PAYLOAD, PAYLOAD,
-                ValType::Ref(wasm_encoder::RefType::EXTERNREF), PAYLOAD,
+                ValType::Ref(wasm_encoder::RefType::EXTERNREF), PAYLOAD, ValType::I32, ValType::I32, PAYLOAD,
             ],
             Self::ZipDirectory => &[PAYLOAD; 3],
             Self::JrtPath | Self::ZipPath => &[PAYLOAD, PAYLOAD, ValType::I32],
+            Self::ZipWriteChannel => &[PAYLOAD, system::EXTERN],
             Self::ZipChannel => &[PAYLOAD, PAYLOAD, PAYLOAD, PAYLOAD, ValType::I64],
             Self::Iterator | Self::InvalidPath => &[PAYLOAD, ValType::I32],
             Self::PatternSyntax => &[PAYLOAD, PAYLOAD, ValType::I32],
@@ -1550,6 +1575,7 @@ pub(in crate::wasm::bytecode) fn checked_exceptions(
         .or_else(|| file_store::checked_exceptions(owner, name, descriptor))
         .or_else(|| attributes::checked_exceptions(owner, name, descriptor))
         .or_else(|| basic::checked_exceptions(owner, name, descriptor))
+        .or_else(|| channel::socket::checked_exceptions(owner, name, descriptor))
         .or_else(|| channel::socket::asynchronous::checked_exceptions(owner, name, descriptor))
         .or_else(|| channel::socket::option::checked_exceptions(owner, name, descriptor))
 }

@@ -30,6 +30,7 @@ pub(super) struct Registry {
     definitions: BTreeMap<String, Definition>,
     overridden: std::collections::BTreeSet<String>,
     replacements: BTreeMap<String, Vec<String>>,
+    extended: std::collections::BTreeSet<String>,
     pub(super) mapped: bool,
     catalog: metadata::Catalog,
     pub(super) messages: messages::Messages,
@@ -129,6 +130,12 @@ impl Registry {
         for (name, settings) in &spec.definitions {
             let key = format!("L{name};");
             if key.starts_with(index::PREFIX) {
+                if settings.include {
+                    if settings.validators.is_empty() {
+                        continue;
+                    }
+                    self.extended.insert(key.clone());
+                }
                 self.replacements
                     .insert(key.clone(), settings.validators.clone());
                 self.overridden.insert(key);
@@ -196,6 +203,7 @@ impl Registry {
     }
     fn validator<R: Read + Seek>(
         &self,
+        name: &str,
         a: &RuntimeAnnotation,
         declared_type: &str,
         key: Option<PathName>,
@@ -204,16 +212,6 @@ impl Registry {
         l: &mut Linker<R>,
         c: &mut Code,
     ) -> Result<()> {
-        let Some(name) = select(
-            self.validators(a).unwrap_or_default(),
-            declared_type,
-            self.cross,
-            l,
-        )?
-        else {
-            throw(B(UnexpectedType), l, c);
-            return Ok(());
-        };
         let annotation = l.classes.load(internal(&a.descriptor).unwrap())?;
         let class = l.classes.load(name)?;
         let Some(file) = l.classes.bean_file(name) else {
@@ -459,18 +457,30 @@ fn close_callback<R: Read + Seek>(initializing: Option<&str>, l: &mut Linker<R>,
 
 // Resolve the most specific compatible validator using the declared property
 // type. The compiler-generated erased bridge must not count as a second match.
+#[derive(Clone, Copy)]
+enum Selected<'a> {
+    Builtin,
+    Application(&'a str),
+}
+
 fn select<'a, R: Read + Seek>(
+    standard: Option<&RuntimeAnnotation>,
     names: &'a [String],
     ty: &str,
     cross: bool,
     l: &mut Linker<R>,
-) -> Result<Option<&'a str>> {
+) -> Result<Option<Selected<'a>>> {
     let actual = if let Some(p) = Primitive::of(ty.as_bytes()[0]) {
         l.classes.load_builtin(Builtin::Wrapper(p))
     } else {
         l.classes.load(internal(ty).unwrap_or(ty))?
     };
     let mut candidates = Vec::new();
+    if !cross && let Some(a) = standard {
+        for target in rules::default_targets(a, actual, l)? {
+            candidates.push((target, Selected::Builtin));
+        }
+    }
     for name in names {
         let Some(file) = l.classes.bean_file(name) else {
             continue;
@@ -485,7 +495,7 @@ fn select<'a, R: Read + Seek>(
             if let Some(d) = signature.value {
                 let expected = l.classes.load(internal(&d).unwrap_or(&d))?;
                 if l.classes.is_assignable(actual, expected) {
-                    candidates.push((expected, name.as_str()));
+                    candidates.push((expected, Selected::Application(name)));
                 }
             }
             // An overload of isValid is not another validator. The erased
@@ -510,7 +520,7 @@ fn select<'a, R: Read + Seek>(
             let d = container::descriptor(first);
             let expected = l.classes.load(internal(&d).unwrap_or(&d))?;
             if l.classes.is_assignable(actual, expected) {
-                candidates.push((expected, name.as_str()));
+                candidates.push((expected, Selected::Application(name)));
             }
         }
     }
@@ -616,7 +626,8 @@ impl Registry {
         let Some(validators) = self.validators(rule) else {
             return Ok(false);
         };
-        let mut element = validators.is_empty();
+        let mut element =
+            validators.is_empty() || (self.mapped && self.extended.contains(&rule.descriptor));
         let mut parameters = false;
         for validator in validators {
             if let Some(file) = l.classes.bean_file(validator) {

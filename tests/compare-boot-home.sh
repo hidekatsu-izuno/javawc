@@ -71,13 +71,6 @@ MANIFEST
 echo 'jwc.probe=compiled' >root/home.properties
 jar c0fm app.jar manifest -C root .
 compare external -Dloader.home=home
-(cd home && "$cli" inspect --java-version "$version" ../app.jar >../plain &&
-    "$cli" inspect --resolve-class-path --java-version "$version" ../app.jar >../resolved)
-if grep -q '^Dependency @external/' plain; then
-    echo 'Plain inspection used a local launcher manifest' >&2
-    exit 1
-fi
-grep -q '^Dependency @external/' resolved
 (cd home && "$reference" -jar ../app.jar tail >../reference &&
     "$cli" compile --java-version "$version" ../app.jar -o ../app.wasm)
 mv home removed

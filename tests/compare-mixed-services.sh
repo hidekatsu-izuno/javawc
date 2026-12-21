@@ -36,6 +36,6 @@ javac --release 11 -d "$work/extra" "$work/Task.java"
 printf 'extra.Task\n' >"$work/extra/META-INF/services/java.lang.Runnable"
 jar cf "$work/plugins/task.jar" -C "$work/extra" .
 "$java" --module-path "$work/lib:$work/app.jar" -m consumer "file:$work/plugins/task.jar" >"$work/ref"
-"$cli" run --dir "$work/plugins::/plugins" "$work/app.wasm" -- file:/plugins/task.jar >"$work/actual" || { cat "$work/ref" "$work/actual"; exit 1; }
+"$cli" run --allow-dir "$work/plugins::/plugins" "$work/app.wasm" -- file:/plugins/task.jar >"$work/actual" || { cat "$work/ref" "$work/actual"; exit 1; }
 diff -u "$work/ref" "$work/actual"
 echo "PASS MixedServicesProbe (Java $release)"

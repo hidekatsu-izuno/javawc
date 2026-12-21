@@ -61,7 +61,7 @@ impl Kind {
 }
 
 impl Source {
-    pub(super) fn new(kind: Kind, class: Class, desc: &str) -> Self {
+    pub(in crate::wasm::bytecode) fn new(kind: Kind, class: Class, desc: &str) -> Self {
         let args = desc.find(')').unwrap() - 1;
         Self {
             kind,
@@ -71,7 +71,7 @@ impl Source {
             split: class == Class::SplittableRandom,
         }
     }
-    pub(super) fn emit<R: Read + Seek>(
+    pub(in crate::wasm::bytecode) fn emit<R: Read + Seek>(
         self,
         linker: &mut Linker<R>,
         code: &mut Vec<W<'static>>,

@@ -9,6 +9,7 @@ pub(in crate::wasm::bytecode::bean_validation::messages::interpolation) enum Kin
     Double,
     Integer,
     Decimal,
+    Dynamic,
 }
 use Kind::*;
 
@@ -19,6 +20,7 @@ impl Kind {
     pub(super) fn promote(self, right: Self, op: char) -> Self {
         let has = |kind| self == kind || right == kind;
         match op {
+            _ if has(Dynamic) => Dynamic,
             '%' if has(Decimal) || has(Double) => Double,
             '/' if has(Decimal) || has(Integer) => Decimal,
             '/' => Double,

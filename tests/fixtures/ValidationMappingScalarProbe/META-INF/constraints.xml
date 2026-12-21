@@ -1,0 +1,18 @@
+<constraint-mappings xmlns="https://jakarta.ee/xml/ns/validation/mapping" version="3.1">
+  <default-package>example</default-package>
+  <constraint-definition annotation="jakarta.validation.constraints.Min">
+    <validated-by>
+      <value>ValidationMappingScalarProbe$MinAny</value>
+    </validated-by>
+  </constraint-definition>
+  <constraint-definition annotation="jakarta.validation.constraints.Digits">
+    <validated-by>
+      <value>ValidationMappingScalarProbe$DigitsInt</value>
+    </validated-by>
+  </constraint-definition>
+  <constraint-definition annotation="jakarta.validation.constraints.Past">
+    <validated-by>
+      <value>ValidationMappingScalarProbe$PastAny</value>
+    </validated-by>
+  </constraint-definition>
+</constraint-mappings>

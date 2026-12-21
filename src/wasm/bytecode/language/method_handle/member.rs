@@ -617,7 +617,7 @@ pub(super) fn dispatch<R: Read + Seek>(
         W::Return,
         W::End,
     ]);
-    if linker.handle_features.defined_special || linker.handle_features.conflicting_special {
+    if linker.handle_features.defined_special {
         special::is_conflict(class, 0, code);
         field(class, KIND, 0, code);
         code.extend([
@@ -628,8 +628,6 @@ pub(super) fn dispatch<R: Read + Seek>(
         ]);
         throw(Builtin::IncompatibleClassChangeError, linker, code);
         code.push(W::End);
-    }
-    if linker.handle_features.defined_special {
         field(class, KIND, 0, code);
         code.extend([
             W::I32Const(SPECIAL_METHOD),

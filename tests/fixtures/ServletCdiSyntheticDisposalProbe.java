@@ -20,8 +20,29 @@ import java.io.IOException;
 @WebServlet("/")
 public class ServletCdiSyntheticDisposalProbe extends HttpServlet {
     public static class Helper {}
+    public enum Mode { ONE, TWO { public String toString() { return "other"; } } }
+    private static int[] previous;
+
 
     private static void check(Parameters params) {
+        int[] counts = params.get("counts", int[].class);
+        if (previous == null ? counts[0] != 3 : previous != counts)
+            throw new AssertionError("parameter identity");
+        previous = counts;
+        counts[0]++;
+        if (params.get("larger", int[].class)[256] != -9
+                || counts.length != 2 || counts[1] != Integer.MIN_VALUE
+                || params.get("empty", int[].class).length != 0
+                || !params.get("flags", boolean[].class)[1]
+                || params.get("longs", long[].class)[0] != 9007199254740993L
+                || params.get("values", double[].class)[1] != 2.5
+                || !"text".equals(params.get("strings", String[].class)[0])
+                || params.get("strings", String[].class)[1] != null
+                || params.get("classes", Class[].class)[0] != Helper.class
+                || params.get("classes", Class[].class)[1] != int.class
+                || params.get("mode", Mode.class) != Mode.TWO
+                || params.get("modes", Mode[].class)[1] != Mode.TWO)
+            throw new AssertionError("array parameters");
         if (!"text".equals(params.get("key", String.class))
                 || params.get("count", Integer.class) != -7
                 || !params.get("flag", Boolean.class)
@@ -69,7 +90,20 @@ public class ServletCdiSyntheticDisposalProbe extends HttpServlet {
 
     public static class Extension implements BuildCompatibleExtension {
         @Synthesis public void synthesize(SyntheticComponents components) {
+            int[] larger = new int[257];
+            larger[256] = -9;
             components.addBean(Product.class).type(Product.class).scope(Dependent.class)
+                    .withParam("larger", larger)
+                    .withParam("counts", "overwritten")
+                    .withParam("counts", new int[] {3, Integer.MIN_VALUE})
+                    .withParam("empty", new int[0])
+                    .withParam("flags", new boolean[] {false, true})
+                    .withParam("longs", new long[] {9007199254740993L})
+                    .withParam("values", new double[] {-0.0, 2.5})
+                    .withParam("strings", new String[] {"text", null})
+                    .withParam("classes", new Class<?>[] {Helper.class, int.class})
+                    .withParam("mode", Mode.TWO)
+                    .withParam("modes", new Mode[] {Mode.ONE, Mode.TWO})
                     .withParam("key", "text").withParam("count", -7)
                     .withParam("flag", true).withParam("wide", 9007199254740993L)
                     .withParam("ratio", 2.5).withParam("type", Helper.class)

@@ -45,6 +45,17 @@ pub(super) const WAITER_FIELDS: &[ValType] = &[PAYLOAD, ValType::I32];
 #[derive(Clone, Copy)]
 pub(super) enum Method {
     Init(bool),
+    InitTransfer(bool),
+    Enqueue(bool, bool),
+    Observe(u32, bool),
+    PeekTransfer,
+    ClearTransfer,
+    TransferIterator,
+    HasNext,
+    Next,
+    IteratorRemove,
+    RemoveTransfer,
+    TransferDrain(bool),
     InitExchanger,
     Exchange(Wait),
     Change(bool, Wait),
@@ -58,6 +69,25 @@ pub(super) enum Method {
 impl Method {
     runtime_methods! {
         [pub(super) fn] class, name, descriptor => Self;
+        (Class::TransferIterator, "hasNext", "()Z") => Self::HasNext,
+        (Class::TransferIterator, "next", TAKE) => Self::Next,
+        (Class::TransferIterator, "remove", "()V") => Self::IteratorRemove,
+        (Class::LinkedTransferQueue, "<init>", "()V" | "(Ljava/util/Collection;)V") => Self::InitTransfer(descriptor != "()V"),
+        (Class::LinkedTransferQueue, "add" | "offer", OFFER) => Self::Enqueue(false, false),
+        (Class::LinkedTransferQueue, "offer", OFFER_TIMED) => Self::Enqueue(false, true),
+        (Class::LinkedTransferQueue, "put", "(Ljava/lang/Object;)V") => Self::Enqueue(true, false),
+        (Class::LinkedTransferQueue, "transfer", "(Ljava/lang/Object;)V") => Self::Change(false, Wait::UntilReady),
+        (Class::LinkedTransferQueue, "tryTransfer", OFFER) => Self::Change(false, Wait::Never),
+        (Class::LinkedTransferQueue, "tryTransfer", OFFER_TIMED) => Self::Change(false, Wait::Timed),
+        (Class::LinkedTransferQueue, "remainingCapacity", "()I") => Self::Number(i32::MAX),
+        (Class::LinkedTransferQueue, "size", "()I") => Self::Observe(PUTTERS, false),
+        (Class::LinkedTransferQueue, "getWaitingConsumerCount", "()I") => Self::Observe(TAKERS, false),
+        (Class::LinkedTransferQueue, "hasWaitingConsumer", "()Z") => Self::Observe(TAKERS, true),
+        (Class::LinkedTransferQueue, "peek", TAKE) => Self::PeekTransfer,
+        (Class::LinkedTransferQueue, "clear", "()V") => Self::ClearTransfer,
+        (Class::LinkedTransferQueue, "remove", OFFER) => Self::RemoveTransfer,
+        (Class::LinkedTransferQueue, "iterator", "()Ljava/util/Iterator;") => Self::TransferIterator,
+        (Class::LinkedTransferQueue, "drainTo", DRAIN | DRAIN_LIMIT) => Self::TransferDrain(descriptor == DRAIN_LIMIT),
         (Class::Exchanger, "<init>", "()V") => Self::InitExchanger,
         (Class::Exchanger, "exchange", "(Ljava/lang/Object;)Ljava/lang/Object;") => Self::Exchange(Wait::UntilReady),
         (Class::Exchanger, "exchange", "(Ljava/lang/Object;JLjava/util/concurrent/TimeUnit;)Ljava/lang/Object;") => Self::Exchange(Wait::Timed),
@@ -65,9 +95,9 @@ impl Method {
         (Class::SynchronousQueue, "offer", OFFER) => Self::Change(false, Wait::Never),
         (Class::SynchronousQueue, "offer", OFFER_TIMED) => Self::Change(false, Wait::Timed),
         (Class::SynchronousQueue, "put", "(Ljava/lang/Object;)V") => Self::Change(false, Wait::UntilReady),
-        (Class::SynchronousQueue, "poll", TAKE) => Self::Change(true, Wait::Never),
-        (Class::SynchronousQueue, "poll", POLL_TIMED) => Self::Change(true, Wait::Timed),
-        (Class::SynchronousQueue, "take", TAKE) => Self::Change(true, Wait::UntilReady),
+        (Class::LinkedTransferQueue | Class::SynchronousQueue, "poll", TAKE) => Self::Change(true, Wait::Never),
+        (Class::LinkedTransferQueue | Class::SynchronousQueue, "poll", POLL_TIMED) => Self::Change(true, Wait::Timed),
+        (Class::LinkedTransferQueue | Class::SynchronousQueue, "take", TAKE) => Self::Change(true, Wait::UntilReady),
         (Class::SynchronousQueue, "remainingCapacity" | "size", "()I") => Self::Number(0),
         (Class::SynchronousQueue, "contains" | "remove", OFFER) => Self::Number(0),
         (Class::SynchronousQueue, "isEmpty", "()Z") => Self::Number(1),
@@ -83,7 +113,16 @@ impl Method {
 
     pub(super) fn lock(self) -> Option<u32> {
         match self {
-            Self::Change(..) | Self::Drain(_) => Some(LOCK),
+            Self::Change(..)
+            | Self::Drain(_)
+            | Self::Enqueue(..)
+            | Self::Observe(..)
+            | Self::PeekTransfer
+            | Self::ClearTransfer
+            | Self::TransferIterator
+            | Self::IteratorRemove
+            | Self::RemoveTransfer
+            | Self::TransferDrain(_) => Some(LOCK),
             Self::Exchange(_) => Some(EXCHANGE_LOCK),
             _ => None,
         }
@@ -102,8 +141,63 @@ impl Method {
                 Ok(Vec::new())
             }
             Self::Exchange(wait) => exchange(class, wait, linker, code),
-            Self::Init(fair) => init(class, fair, linker, code),
-            Self::Change(read, wait) => transfer(class, read, wait, linker, code),
+            Self::Init(fair) => init(class, fair, false, linker, code),
+            Self::InitTransfer(collection) => {
+                let locals = init(class, collection, true, linker, code)?;
+                set(class, 0, FAIR, W::I32Const(1), code);
+                if collection {
+                    code.extend([
+                        W::LocalGet(0),
+                        W::LocalGet(1),
+                        W::Call(virtual_call(
+                            COLLECTION,
+                            "addAll",
+                            "(Ljava/util/Collection;)Z",
+                            linker,
+                        )?),
+                        W::Drop,
+                    ]);
+                }
+                Ok(locals)
+            }
+            Self::Observe(slot, boolean) => {
+                field(class, slot, 0, code);
+                code.push(W::Call(virtual_call(COLLECTION, "size", "()I", linker)?));
+                if boolean {
+                    code.extend([W::I32Const(0), W::I32Ne]);
+                }
+                Ok(vec![])
+            }
+            Self::PeekTransfer => {
+                field(class, PUTTERS, 0, code);
+                code.extend([
+                    W::Call(virtual_call(DEQUE, "peekFirst", TAKE, linker)?),
+                    W::LocalTee(1),
+                    W::RefIsNull,
+                    W::If(BlockType::Result(PAYLOAD)),
+                    W::RefNull(NULL_REF),
+                    W::Else,
+                ]);
+                field(linker.builtin_instance(WAITER), ELEMENT, 1, code);
+                code.push(W::End);
+                Ok(vec![PAYLOAD])
+            }
+            Self::HasNext | Self::Next | Self::IteratorRemove => {
+                iterator_method(self, class, linker, code)
+            }
+            Self::TransferIterator | Self::ClearTransfer | Self::RemoveTransfer => {
+                inspect(self, class, linker, code)
+            }
+            Self::TransferDrain(limited) => drain(
+                Builtin::Concurrent(Class::LinkedTransferQueue),
+                limited,
+                linker,
+                code,
+            ),
+            Self::Enqueue(put, timed) => {
+                transfer(class, false, Wait::Never, Some((put, timed)), linker, code)
+            }
+            Self::Change(read, wait) => transfer(class, read, wait, None, linker, code),
             Self::Number(number) => {
                 code.push(W::I32Const(number));
                 Ok(Vec::new())
@@ -124,7 +218,7 @@ impl Method {
                 code.extend([W::Call(empty), W::Call(iter)]);
                 Ok(Vec::new())
             }
-            Self::Drain(limited) => drain(limited, linker, code),
+            Self::Drain(limited) => drain(SYNC_QUEUE, limited, linker, code),
         }
     }
 }
@@ -132,6 +226,7 @@ impl Method {
 fn init<R: Read + Seek>(
     queue: u32,
     fair: bool,
+    buffered: bool,
     linker: &mut Linker<R>,
     code: &mut Vec<W<'static>>,
 ) -> Result<Vec<ValType>> {
@@ -163,7 +258,7 @@ fn init<R: Read + Seek>(
             },
         ]);
     }
-    if fair {
+    if fair && !buffered {
         set(queue, 0, FAIR, W::LocalGet(1), code);
     }
     let lock = linker.builtin_instance(Builtin::Object);
@@ -192,11 +287,18 @@ fn transfer<R: Read + Seek>(
     queue: u32,
     read: bool,
     wait: Wait,
+    enqueue: Option<(bool, bool)>,
     linker: &mut Linker<R>,
     code: &mut Vec<W<'static>>,
 ) -> Result<Vec<ValType>> {
     let timed = matches!(wait, Wait::Timed);
-    let scratch = 1 + u32::from(!read) + if timed { 2 } else { 0 };
+    let scratch = 1
+        + u32::from(!read)
+        + if timed || matches!(enqueue, Some((_, true))) {
+            2
+        } else {
+            0
+        };
     let attempt = Attempt::new(queue, scratch, read, wait);
     if !read {
         nonnull(1, linker, code);
@@ -236,8 +338,29 @@ fn transfer<R: Read + Seek>(
     let signal = virtual_call(Builtin::Object, "notifyAll", "()V", linker)?;
     field(queue, LOCK, 0, code);
     code.push(W::Call(signal));
-    attempt.success(waiter, code);
+    if !matches!(enqueue, Some((true, _))) {
+        attempt.success(waiter, code);
+    }
     code.extend([W::Return, W::End]);
+    // Buffered elements share the FIFO with blocked transfer producers.
+    if let Some((put, _)) = enqueue {
+        field(queue, PUTTERS, 0, code);
+        code.extend([
+            W::LocalGet(1),
+            W::I32Const(0),
+            W::StructNew(waiter),
+            W::Call(virtual_call(
+                DEQUE,
+                "addLast",
+                "(Ljava/lang/Object;)V",
+                linker,
+            )?),
+        ]);
+        if !put {
+            code.push(W::I32Const(1));
+        }
+        return Ok(vec![PAYLOAD]);
+    }
 
     if matches!(wait, Wait::Never) {
         attempt.unavailable(code);
@@ -479,13 +602,14 @@ impl Attempt {
 }
 
 fn drain<R: Read + Seek>(
+    owner: Builtin,
     limited: bool,
     linker: &mut Linker<R>,
     code: &mut Vec<W<'static>>,
 ) -> Result<Vec<ValType>> {
     let count = if limited { 3 } else { 2 };
     let item = count + 1;
-    let poll = virtual_call(SYNC_QUEUE, "poll", TAKE, linker)?;
+    let poll = virtual_call(owner, "poll", TAKE, linker)?;
     let add = virtual_call(COLLECTION, "add", OFFER, linker)?;
     nonnull(1, linker, code);
     code.extend([
@@ -552,4 +676,153 @@ fn call<R: Read + Seek>(
         },
         false,
     )
+}
+
+// Unwrap transfer nodes for iteration. Unlink by node identity so a duplicate
+// value never wakes the wrong producer.
+fn inspect<R: Read + Seek>(
+    op: Method,
+    class: u32,
+    linker: &mut Linker<R>,
+    code: &mut Vec<W<'static>>,
+) -> Result<Vec<ValType>> {
+    const ITER: Builtin = Builtin::Collections(Collections::Iterator);
+    let remove = matches!(op, Method::RemoveTransfer);
+    let snapshot = matches!(op, Method::TransferIterator);
+    let cursor = if remove { 2 } else { 1 };
+    let node = cursor + 1;
+    let copy = cursor + 2;
+    let waiter = linker.builtin_instance(WAITER);
+    let iter = virtual_call(COLLECTION, "iterator", "()Ljava/util/Iterator;", linker)?;
+    if snapshot {
+        let (deque, init) =
+            crate::wasm::bytecode::collections::constructor(class, ARRAY_DEQUE, "()V", linker)?;
+        code.extend([W::StructNewDefault(deque), W::LocalTee(copy), W::Call(init)]);
+    }
+    if remove {
+        code.extend([
+            W::LocalGet(1),
+            W::RefIsNull,
+            W::If(BlockType::Empty),
+            W::I32Const(0),
+            W::Return,
+            W::End,
+        ]);
+    }
+    field(class, PUTTERS, 0, code);
+    code.extend([
+        W::Call(iter),
+        W::LocalSet(cursor),
+        W::Block(BlockType::Empty),
+        W::Loop(BlockType::Empty),
+        W::LocalGet(cursor),
+        W::Call(virtual_call(ITER, "hasNext", "()Z", linker)?),
+        W::I32Eqz,
+        W::BrIf(1),
+        W::LocalGet(cursor),
+        W::Call(virtual_call(ITER, "next", TAKE, linker)?),
+        W::LocalSet(node),
+    ]);
+    if snapshot {
+        code.extend([W::LocalGet(copy), W::LocalGet(node)]);
+        code.extend([
+            W::Call(virtual_call(COLLECTION, "add", OFFER, linker)?),
+            W::Drop,
+        ]);
+    } else {
+        if remove {
+            code.push(W::LocalGet(1));
+            field(waiter, ELEMENT, node, code);
+            code.extend([
+                W::Call(virtual_call(Builtin::Object, "equals", OFFER, linker)?),
+                W::I32Eqz,
+                W::BrIf(0),
+            ]);
+            field(class, PUTTERS, 0, code);
+            code.extend([
+                W::LocalGet(node),
+                W::Call(virtual_call(COLLECTION, "remove", OFFER, linker)?),
+                W::Drop,
+            ]);
+        }
+        set(waiter, node, DELIVERED, W::I32Const(1), code);
+        if remove {
+            field(class, LOCK, 0, code);
+            code.extend([
+                W::Call(virtual_call(Builtin::Object, "notifyAll", "()V", linker)?),
+                W::I32Const(1),
+                W::Return,
+            ]);
+        }
+    }
+    code.extend([W::Br(0), W::End, W::End]);
+    if snapshot {
+        // Snapshot waiter identities, not their possibly equal values.
+        field(class, PUTTERS, 0, code);
+        code.extend([W::LocalGet(copy), W::Call(iter), W::RefNull(NULL_REF)]);
+        field(class, LOCK, 0, code);
+        code.push(W::StructNew(linker.builtin_instance(Builtin::Concurrent(Class::TransferIterator))));
+    } else if remove {
+        code.push(W::I32Const(0));
+    } else {
+        field(class, PUTTERS, 0, code);
+        code.push(W::Call(virtual_call(COLLECTION, "clear", "()V", linker)?));
+        field(class, LOCK, 0, code);
+        code.push(W::Call(virtual_call(
+            Builtin::Object,
+            "notifyAll",
+            "()V",
+            linker,
+        )?));
+    }
+    Ok(vec![PAYLOAD; if snapshot { 3 } else { 2 }])
+}
+
+// The iterator shares the queue monitor at LOCK. Its snapshot keeps iteration
+// stable if a consumer takes an item after next() and before remove().
+fn iterator_method<R: Read + Seek>(
+    method: Method,
+    class: u32,
+    linker: &mut Linker<R>,
+    code: &mut Vec<W<'static>>,
+) -> Result<Vec<ValType>> {
+    const NODES: u32 = 0;
+    const CURSOR: u32 = 1;
+    const LAST: u32 = 2;
+    const ITER: Builtin = Builtin::Collections(Collections::Iterator);
+    let waiter = linker.builtin_instance(WAITER);
+    match method {
+        Method::HasNext => {
+            field(class, CURSOR, 0, code);
+            code.push(W::Call(virtual_call(ITER, "hasNext", "()Z", linker)?));
+            return Ok(vec![]);
+        }
+        Method::Next => {
+            field(class, CURSOR, 0, code);
+            code.extend([W::Call(virtual_call(ITER, "next", TAKE, linker)?), W::LocalSet(1)]);
+            set(class, 0, LAST, W::LocalGet(1), code);
+            field(waiter, ELEMENT, 1, code);
+        }
+        Method::IteratorRemove => {
+            field(class, LAST, 0, code);
+            code.extend([W::LocalTee(1), W::RefIsNull, W::If(BlockType::Empty)]);
+            throw(Builtin::IllegalStateException, linker, code);
+            code.push(W::End);
+            set(class, 0, LAST, W::RefNull(NULL_REF), code);
+            field(class, NODES, 0, code);
+            code.extend([
+                W::LocalGet(1),
+                W::Call(virtual_call(COLLECTION, "remove", OFFER, linker)?),
+                W::If(BlockType::Empty),
+            ]);
+            set(waiter, 1, DELIVERED, W::I32Const(1), code);
+            field(class, LOCK, 0, code);
+            code.extend([
+                W::Call(virtual_call(Builtin::Object, "notifyAll", "()V", linker)?),
+                W::End,
+            ]);
+        }
+        _ => unreachable!(),
+    }
+    Ok(vec![PAYLOAD])
 }

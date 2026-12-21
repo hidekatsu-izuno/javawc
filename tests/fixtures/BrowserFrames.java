@@ -21,6 +21,20 @@ public class BrowserFrames {
                 if (e.getWindow() == tools) state.setText("Tools closed");
             }
         });
+        WindowFocusListener tracker = new WindowAdapter() {
+            public void windowGainedFocus(WindowEvent e) {
+                if (e.getWindow() != frame || !frame.isFocused()) throw new AssertionError();
+                if (e.getOppositeWindow() == tools && frame == editor) state.setText("Tools to Editor");
+            }
+            public void windowLostFocus(WindowEvent e) {
+                if (e.getWindow() != frame || frame.isFocused()) throw new AssertionError();
+            }
+        };
+        frame.addWindowFocusListener(tracker);
+        if (frame.getWindowFocusListeners()[0] != tracker) throw new AssertionError();
+        frame.removeWindowFocusListener(tracker);
+        if (frame.getWindowFocusListeners().length != 0) throw new AssertionError();
+        frame.addWindowFocusListener(tracker);
         MenuBar bar = new MenuBar();
         Menu actions = bar.add(new Menu("Actions"));
         MenuItem select = actions.add(new MenuItem("Select", new MenuShortcut(KeyEvent.VK_K)));
@@ -31,6 +45,8 @@ public class BrowserFrames {
     void open() {
         install(editor);
         install(tools);
+        editor.setLocation(40, 35);
+        tools.setLocation(280, 75);
         Button reopen = new Button("Show tools");
         reopen.addActionListener(e -> tools.setVisible(true));
         editor.add(reopen);

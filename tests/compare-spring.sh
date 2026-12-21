@@ -102,13 +102,12 @@ PYWASM
     exit 0
 fi
 if [[ ${2:-} == --measure ]]; then
-    export JAVAWC_AOT_CACHE_DIR="$work/cache"
-    mkdir -m 700 "$JAVAWC_AOT_CACHE_DIR"
+    mkdir -m 700 "$work/cache"
     stat -c 'Wasm %s bytes' "$work/app.wasm"
     for pass in cold warm1 warm2 warm3; do
-        /usr/bin/time -f "$pass %e s %M KiB" "$cli" run "$work/app.wasm" -- >"$work/actual"
+        /usr/bin/time -f "$pass %e s %M KiB" "$cli" run --aot-cache-dir "$work/cache" "$work/app.wasm" -- >"$work/actual"
         diff -u "$work/reference" "$work/actual"
-        find "$JAVAWC_AOT_CACHE_DIR" -type f -size +0c -printf '%i %T@ %s %p\n' |
+        find "$work/cache" -type f -size +0c -printf '%i %T@ %s %p\n' |
             sort >"$work/$pass"
         test -s "$work/$pass"
         if [[ $pass != cold ]]; then diff -u "$work/cold" "$work/$pass"; fi

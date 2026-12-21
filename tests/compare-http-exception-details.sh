@@ -28,7 +28,7 @@ compare() {
         grep -q 'query=second' "$work/ref"
         grep -qx 'download true true' "$work/ref"
     fi
-    "$cli" run "${flags[@]}" --dir "$work/downloads::downloads" "$work/app.wasm" -- "$@" >"$work/out"
+    "$cli" run "${flags[@]}" --allow-dir "$work/downloads::downloads" "$work/app.wasm" -- "$@" >"$work/out"
     diff -u "$work/ref" "$work/out"
     echo "PASS HTTP exception details $scenario (Java $version)"
 }

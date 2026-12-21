@@ -32,16 +32,20 @@ cp "$work/intermediate.pem" "$work/classes/"
 keytool -importcert -noprompt -alias root -file "$work/classes/ca.pem" \
     -keystore "$work/trust.p12" -storetype PKCS12 -storepass changeit
 probes=(SslCertificateConstraintsProbe)
-if [[ ${1:-} == --pkix ]]; then
+if [[ ${1:-} == --pkix || ${1:-} == --checker ]]; then
+    if [[ $1 == --checker ]]; then
+        probes=(PkixCheckerProbe)
+    else
+        probes+=(PkixBuilderProbe PkixTrustManagerProbe PkixCheckerProbe)
+    fi
     shift
-    probes+=(PkixBuilderProbe PkixTrustManagerProbe)
     mkdir -p "$work/classes/certs"
     openssl x509 -req -in "$work/leaf.csr" -CA "$work/classes/ca.pem" -CAkey "$work/root.key" \
         -set_serial 5 -days 1 -sha256 -extfile "$work/extensions" -outform DER -out "$work/classes/certs/Direct.der"
     openssl x509 -in "$work/classes/ca.pem" -outform DER -out "$work/classes/certs/Root.der"
     openssl x509 -in "$work/intermediate.pem" -outform DER -out "$work/classes/certs/Inter.der"
     openssl x509 -in "$work/leaf.pem" -outform DER -out "$work/classes/certs/Leaf.der"
-    javac --release 8 -Xlint:-options -d "$work/classes" tests/fixtures/{PkixBuilderProbe,PkixTrustManagerProbe}.java
+    javac --release 8 -Xlint:-options -d "$work/classes" tests/fixtures/{PkixBuilderProbe,PkixTrustManagerProbe,PkixCheckerProbe}.java
 fi
 for probe in "${probes[@]}"; do
     jar cfe "$work/$probe.jar" "$probe" -C "$work/classes" .

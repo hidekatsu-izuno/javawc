@@ -1,6 +1,7 @@
 import java.lang.constant.*;
 import java.lang.constant.DirectMethodHandleDesc.Kind;
 import java.lang.invoke.MethodHandles;
+import java.lang.invoke.VarHandle;
 import static java.lang.constant.ConstantDescs.*;
 
 public class SymbolicHandleProbe {
@@ -36,11 +37,35 @@ public class SymbolicHandleProbe {
         try { MethodHandleDesc.of(Kind.CONSTRUCTOR, owner, "_", "()I"); }
         catch (IllegalArgumentException e) { System.out.println("bad constructor"); }
         var lookup = MethodHandles.lookup();
+        for (VarHandle handle : new VarHandle[] {
+                lookup.findVarHandle(SymbolicHandleProbe.class, "value", int.class),
+                lookup.findStaticVarHandle(SymbolicHandleProbe.class, "count", int.class),
+                MethodHandles.arrayElementVarHandle(int[].class)}) {
+            VarHandle.VarHandleDesc desc = handle.describeConstable().orElseThrow();
+            System.out.println(desc + " " + desc.varType().descriptorString());
+            VarHandle resolved = desc.resolveConstantDesc(lookup);
+            System.out.println(resolved.varType() == handle.varType());
+            System.out.println(resolved.coordinateTypes().equals(handle.coordinateTypes()));
+        }
+        System.out.println(MethodHandles.byteArrayViewVarHandle(int[].class,
+                java.nio.ByteOrder.BIG_ENDIAN).describeConstable().isPresent());
         var constructor = MethodHandleDesc.ofConstructor(owner, CD_int).resolveConstantDesc(lookup);
+        show((DirectMethodHandleDesc)constructor.describeConstable().orElseThrow());
+        show((DirectMethodHandleDesc)lookup.findSetter(SymbolicHandleProbe.class, "value", int.class)
+                .describeConstable().orElseThrow());
+        show((DirectMethodHandleDesc)lookup.findStaticGetter(SymbolicHandleProbe.class, "count", int.class)
+                .describeConstable().orElseThrow());
+        show((DirectMethodHandleDesc)lookup.findStaticSetter(SymbolicHandleProbe.class, "count", int.class)
+                .describeConstable().orElseThrow());
         var receiver = (SymbolicHandleProbe) constructor.invokeExact(21);
         var getter = MethodHandleDesc.ofField(Kind.GETTER, owner, "value", CD_int).resolveConstantDesc(lookup);
         var read = MethodHandleDesc.of(Kind.VIRTUAL, owner, "read", "()I").resolveConstantDesc(lookup);
         var add = MethodHandleDesc.of(Kind.STATIC, owner, "add", "(II)I").resolveConstantDesc(lookup);
+        show((DirectMethodHandleDesc)getter.describeConstable().orElseThrow());
+        show((DirectMethodHandleDesc)read.describeConstable().orElseThrow());
+        show((DirectMethodHandleDesc)add.describeConstable().orElseThrow());
+        System.out.println(read.bindTo(receiver).describeConstable().isPresent());
+        System.out.println(MethodHandles.identity(int.class).describeConstable().isPresent());
         System.out.println((int)add.invokeExact((int)getter.invokeExact(receiver), (int)read.invokeExact(receiver)));
     }
 }

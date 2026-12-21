@@ -45,7 +45,18 @@ pub(super) fn emit<R: Read + Seek>(
         },
         false,
     )?;
-    let invalid = linker.exception(Builtin::IllegalArgumentException);
+    if linker.classes.target_release() >= 17 {
+        code.extend([W::LocalGet(TEXT), W::RefIsNull, W::If(BlockType::Empty)]);
+        exceptions::throw_new_with_message(
+            linker.exception(Builtin::NullPointerException),
+            W::Call(concat::word(
+                r#"Cannot invoke "String.startsWith(String)" because "descriptor" is null"#,
+                linker,
+            )),
+            code,
+        );
+        code.push(W::End);
+    }
     code.extend([
         W::LocalGet(LOADER),
         W::RefIsNull,
@@ -56,34 +67,40 @@ pub(super) fn emit<R: Read + Seek>(
         W::LocalGet(TEXT),
         W::Call(length),
         W::LocalTee(LENGTH),
-        W::I32Const(3),
-        W::I32LtU,
-    ]);
-    fail_if(invalid, code);
-    code.extend([
+        W::I32Eqz,
+        W::If(BlockType::Result(ValType::I32)),
+        W::I32Const(1),
+        W::Else,
         W::LocalGet(TEXT),
         W::I32Const(0),
         W::Call(char_at),
         character(b'('),
         W::I32Ne,
-    ]);
-    fail_if(invalid, code);
-    code.extend([
+        W::End,
         W::LocalGet(TEXT),
         character(b')'),
         W::Call(search),
         W::I32Const(0),
         W::I32LtS,
-    ]);
-    fail_if(invalid, code);
-    code.extend([
+        W::I32Or,
         W::LocalGet(TEXT),
         character(b'.'),
         W::Call(search),
         W::I32Const(0),
         W::I32GeS,
+        W::I32Or,
+        W::If(BlockType::Empty),
     ]);
-    fail_if(invalid, code);
+    exceptions::throw_new_with_detail(
+        linker.exception(Builtin::IllegalArgumentException),
+        [
+            W::Call(concat::word("not a method descriptor: ", linker)),
+            W::LocalGet(TEXT),
+            W::Call(linker.concatenate_strings(2)),
+        ],
+        code,
+    );
+    code.push(W::End);
 
     // Store only the parameter types a valid signature can use. Continue parsing
     // longer input so later class resolution failures keep their JVM ordering.
@@ -102,7 +119,7 @@ pub(super) fn emit<R: Read + Seek>(
         W::LocalSet(POSITION),
         W::Loop(BlockType::Empty),
     ]);
-    next_character(char_at, invalid, code);
+    next_character(char_at, linker, code);
     code.extend([
         W::LocalGet(TAG),
         character(b')'),
@@ -126,7 +143,7 @@ pub(super) fn emit<R: Read + Seek>(
     ]);
     increment(RANK, code);
     increment(POSITION, code);
-    next_character(char_at, invalid, code);
+    next_character(char_at, linker, code);
     code.extend([W::Br(0), W::End, W::End]);
     increment(POSITION, code);
     code.extend([
@@ -135,13 +152,13 @@ pub(super) fn emit<R: Read + Seek>(
         W::I32Eq,
         W::If(BlockType::Empty),
     ]);
-    named_component(class, invalid, linker, code)?;
+    named_component(class, linker, code)?;
     code.push(W::Else);
-    primitive_component(invalid, linker, code);
+    primitive_component(linker, code)?;
     code.push(W::End);
 
     code.extend([W::LocalGet(RANK), W::I32Const(MAX_SLOTS), W::I32GtU]);
-    fail_if(invalid, code);
+    bad_array_if(linker, code);
     let array_class = linker.array_class();
     code.extend([
         W::Block(BlockType::Empty),
@@ -165,9 +182,8 @@ pub(super) fn emit<R: Read + Seek>(
         W::LocalGet(LENGTH),
         W::I32Ne,
     ]);
-    fail_if(invalid, code);
-    code.extend([W::LocalGet(COUNT), W::I32Const(MAX_SLOTS), W::I32GtU]);
-    fail_if(invalid, code);
+    bad_signature_if(linker, code);
+    super::factory::check_slot_local(COUNT, linker, code)?;
     code.extend([
         W::LocalGet(COUNT),
         W::ArrayNewDefault(array),
@@ -205,7 +221,6 @@ pub(super) fn emit<R: Read + Seek>(
 
 fn named_component<R: Read + Seek>(
     class: u32,
-    invalid: u32,
     linker: &mut Linker<R>,
     code: &mut Vec<W<'static>>,
 ) -> Result<()> {
@@ -230,7 +245,7 @@ fn named_component<R: Read + Seek>(
         W::I32Const(0),
         W::I32LtS,
     ]);
-    fail_if(invalid, code);
+    bad_signature_if(linker, code);
     code.extend([
         W::LocalGet(TEXT),
         W::LocalGet(POSITION),
@@ -287,23 +302,20 @@ fn named_component<R: Read + Seek>(
 }
 
 fn primitive_component<R: Read + Seek>(
-    invalid: u32,
     linker: &mut Linker<R>,
     code: &mut Vec<W<'static>>,
-) {
+) -> Result<()> {
     code.extend([
         W::LocalGet(TAG),
         character(b'V'),
         W::I32Eq,
-        W::LocalGet(RETURNING),
-        W::I32Eqz,
+        W::If(BlockType::Empty),
         W::LocalGet(RANK),
-        W::I32Const(0),
-        W::I32Ne,
-        W::I32Or,
-        W::I32And,
     ]);
-    fail_if(invalid, code);
+    bad_array_if(linker, code);
+    code.extend([W::LocalGet(RETURNING), W::I32Eqz]);
+    bad_signature_if(linker, code);
+    code.push(W::End);
     code.push(W::Block(BlockType::Result(PAYLOAD)));
     for primitive in Primitive::VALUES.into_iter().chain([Primitive::Void]) {
         code.extend([
@@ -316,13 +328,32 @@ fn primitive_component<R: Read + Seek>(
             W::End,
         ]);
     }
-    code.extend(exceptions::throw_new(invalid));
+    let chars = linker.classes.load("[C")?;
+    exceptions::throw_new_with_detail(
+        linker.exception(Builtin::IllegalArgumentException),
+        [
+            W::Call(concat::word("not basic type char: ", linker)),
+            W::LocalGet(TAG),
+            W::ArrayNewFixed {
+                array_type_index: chars,
+                array_size: 1,
+            },
+            W::StructNew(linker.runtime_string()),
+            W::Call(linker.concatenate_strings(2)),
+        ],
+        code,
+    );
     code.extend([W::End, W::LocalSet(COMPONENT)]);
+    Ok(())
 }
 
-fn next_character(char_at: u32, invalid: u32, code: &mut Vec<W<'static>>) {
+fn next_character<R: Read + Seek>(
+    char_at: u32,
+    linker: &mut Linker<R>,
+    code: &mut Vec<W<'static>>,
+) {
     code.extend([W::LocalGet(POSITION), W::LocalGet(LENGTH), W::I32GeU]);
-    fail_if(invalid, code);
+    bad_signature_if(linker, code);
     code.extend([
         W::LocalGet(TEXT),
         W::LocalGet(POSITION),
@@ -344,9 +375,36 @@ fn character(value: u8) -> W<'static> {
     W::I32Const(i32::from(value))
 }
 
-fn fail_if(exception: u32, code: &mut Vec<W<'static>>) {
+fn bad_array_if<R: Read + Seek>(linker: &mut Linker<R>, code: &mut Vec<W<'static>>) {
+    // Through Java 21 BytecodeDescriptor delegates to Array.newInstance.
+    if linker.classes.target_release() < 25 {
+        code.push(W::If(BlockType::Empty));
+        code.extend(exceptions::throw_new(
+            linker.exception(Builtin::IllegalArgumentException),
+        ));
+        code.push(W::End);
+    } else {
+        bad_signature_if(linker, code);
+    }
+}
+
+fn bad_signature_if<R: Read + Seek>(linker: &mut Linker<R>, code: &mut Vec<W<'static>>) {
     code.push(W::If(BlockType::Empty));
-    code.extend(exceptions::throw_new(exception));
+    exceptions::throw_new_with_detail(
+        linker.exception(Builtin::IllegalArgumentException),
+        [
+            W::Call(concat::word("bad signature: ", linker)),
+            W::LocalGet(TEXT),
+            W::LocalGet(RETURNING),
+            W::If(BlockType::Result(PAYLOAD)),
+            W::Call(concat::word(": bad return type", linker)),
+            W::Else,
+            W::Call(concat::word(": bad argument type", linker)),
+            W::End,
+            W::Call(linker.concatenate_strings(3)),
+        ],
+        code,
+    );
     code.push(W::End);
 }
 

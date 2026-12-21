@@ -16,7 +16,49 @@ pub(in crate::wasm) fn verify_class(
 pub(in crate::wasm::bytecode) fn verify_with_loads(
     class: &ClassFile,
     loads: Option<&mut Vec<String>>,
+    check_reference: impl FnMut(&str, &str) -> Result<bool>,
+) -> Result<()> {
+    verify_methods(class, loads, check_reference, 0, Err)
+}
+
+/// ClassFile.verify inspects a detached model without loading the class.
+/// Check known superclasses, leaving unresolved dependencies to the loader.
+pub(in crate::wasm) fn verification_errors(class: &ClassFile) -> Vec<String> {
+    let mut errors = Vec::new();
+    let check = |actual: &str, expected: &str| {
+        let Some(target) = Builtin::by_name(expected) else { return Ok(true) };
+        if target.is_interface() {
+            return Ok(true);
+        }
+        if actual.starts_with('[') {
+            return Ok(false);
+        }
+        let actual = if actual == class.name {
+            class.super_class.as_deref().unwrap_or(actual)
+        } else {
+            actual
+        };
+        let Some(source) = Builtin::by_name(actual) else { return Ok(true) };
+        Ok(std::iter::successors(Some(source), |ty| ty.parent()).any(|ty| ty == target))
+    };
+    // OpenJDK's Class-File API skips bridges. Class loading still verifies them.
+    use crate::java::classfile::{ABSTRACT, BRIDGE, NATIVE};
+    let result = verify_methods(class, None, check, ABSTRACT | BRIDGE | NATIVE, |error| {
+        errors.push(format!("{error:#}"));
+        Ok(())
+    });
+    if let Err(error) = result {
+        errors.push(format!("{error:#}"));
+    }
+    errors
+}
+
+fn verify_methods(
+    class: &ClassFile,
+    loads: Option<&mut Vec<String>>,
     mut check_reference: impl FnMut(&str, &str) -> Result<bool>,
+    skip_flags: u16,
+    mut report: impl FnMut(anyhow::Error) -> Result<()>,
 ) -> Result<()> {
     // Older classfiles can use return-address values and infer their frames.
     // Their lowering path already performs its own frame inference.
@@ -31,9 +73,15 @@ pub(in crate::wasm::bytecode) fn verify_with_loads(
         comparisons: HashMap::new(),
     };
     for method in &class.methods {
+        if method.access & skip_flags != 0 {
+            continue;
+        }
         if let Some(code) = &method.code {
-            verify_method(class, method, code, &mut types)
-                .with_context(|| format!("{}.{}{}", class.name, method.name, method.descriptor))?;
+            if let Err(error) = verify_method(class, method, code, &mut types)
+                .with_context(|| format!("{}.{}{}", class.name, method.name, method.descriptor))
+            {
+                report(error)?;
+            }
         }
     }
     Ok(())

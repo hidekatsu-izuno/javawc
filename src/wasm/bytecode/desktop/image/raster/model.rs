@@ -4,7 +4,8 @@ use super::*;
 use crate::wasm::bytecode::documents::throw;
 pub(in crate::wasm::bytecode::desktop) const MODEL: u32 = 11;
 pub(super) const GET: &str = "()Ljava/awt/image/SampleModel;";
-const CUSTOM: u32 = 3;
+pub(super) const CUSTOM: u32 = 3;
+pub(super) const NUM_BANDS: u32 = 5;
 const INT: ValType = ValType::I32;
 const RASTER: Builtin = Builtin::Desktop(Raster);
 
@@ -33,13 +34,30 @@ pub(in crate::wasm::bytecode::desktop::image) fn custom<R: Read + Seek>(
     c.extend([W::LocalTee(1), W::RefIsNull, W::BrIf(0)]);
     read_at(l.classes.load_builtin(RASTER), 1, MODEL, c);
     c.extend([W::LocalTee(1), W::RefIsNull, W::BrIf(0)]);
-    read_at(
-        l.classes.load_builtin(Builtin::Desktop(SampleModel)),
-        1,
-        CUSTOM,
-        c,
-    );
-    c.extend([W::I32Eqz, W::BrIf(0), W::I32Const(0), W::Return, W::End]);
+    let model = l.classes.load_builtin(Builtin::Desktop(SampleModel));
+    read_at(model, 1, CUSTOM, c);
+    // A ComponentColorModel creates increasing byte offsets. For the
+    // packed BGR and ABGR backing stores this is a reversed band mapping,
+    // and the resulting BufferedImage has TYPE_CUSTOM.
+    read_at(model, 1, KIND, c);
+    c.extend([
+        W::I32Const(BYTE_BGR),
+        W::I32Sub,
+        W::I32Const(BYTE_ABGR_PRE - BYTE_BGR),
+        W::I32LeU,
+    ]);
+    read_at(model, 1, bands::MAP, c);
+    c.extend([
+        W::RefIsNull,
+        W::I32Eqz,
+        W::I32And,
+        W::I32Or,
+        W::I32Eqz,
+        W::BrIf(0),
+        W::I32Const(0),
+        W::Return,
+        W::End,
+    ]);
 }
 
 // Map internal sample layouts to BufferedImage's public type numbers.
@@ -54,7 +72,29 @@ pub(in crate::wasm::bytecode::desktop) fn buffered_type(
     c.push(W::Select);
 }
 
-fn model_type(f: Format) -> Class {
+// Models synthesized for built-in image layouts derive their strides
+// and offsets from KIND. Only explicit Java constructors fill these slots.
+pub(in crate::wasm::bytecode::desktop) fn construct<R: Read + Seek>(
+    ty: Class,
+    l: &mut Linker<R>,
+    c: &mut Vec<W<'static>>,
+) {
+    // Image-backed layouts derive their counts from the format and band map.
+    c.push(W::I32Const(0));
+    if matches!(ty, ComponentSampleModel | PixelInterleavedSampleModel) {
+        c.push(W::RefNull(crate::wasm::bytecode::link::NULL_REF));
+        c.extend((0..5).map(|_| W::I32Const(0)));
+    }
+    if ty == SinglePixelPackedSampleModel {
+        let null = crate::wasm::bytecode::link::NULL_REF;
+        c.extend([W::I32Const(0), W::RefNull(null), W::RefNull(null)]);
+    } else if ty == MultiPixelPackedSampleModel {
+        c.extend((0..4).map(|_| W::I32Const(0)));
+    }
+    c.push(W::StructNew(l.builtin_instance(Builtin::Desktop(ty))));
+}
+
+pub(super) fn model_type(f: Format) -> Class {
     match f.view {
         BytePackedRaster => MultiPixelPackedSampleModel,
         IntegerInterleavedRaster => SinglePixelPackedSampleModel,
@@ -101,8 +141,9 @@ fn get<R: Read + Seek>(
             }
             c.extend([
                 W::I32Const(0),
-                W::StructNew(l.builtin_instance(Builtin::Desktop(ty))),
+                W::RefNull(crate::wasm::bytecode::link::NULL_REF),
             ]);
+            construct(ty, l, c);
         },
     );
     init.push(W::Else);
@@ -277,9 +318,16 @@ impl Op {
                         stride(class, kind, true, c);
                         c.extend([W::I32Mul, W::I32Add]);
                         if band {
-                            check_band(3, kind, l, c);
+                            check_band(class, 3, kind, l, c)?;
                         }
-                        scalar(Self::Offsets, class, kind, band.then_some(3), c);
+                        if band {
+                            scalar(Self::Offsets, class, kind, Some(3), c);
+                        } else {
+                            c.push(W::I32Const(0));
+                            c.push(W::LocalSet(1));
+                            bands::remap(class, 1, l, c)?;
+                            scalar(Self::Offsets, class, kind, Some(1), c);
+                        }
                     }
                     _ => {}
                 }
@@ -289,12 +337,14 @@ impl Op {
                 // Component and multi-pixel models return their common bit
                 // depth without consulting the band index.
                 if packed {
-                    check_band(1, kind, l, c);
+                    check_band(class, 1, kind, l, c)?;
                 }
                 scalar(Self::SampleSizes, class, kind, packed.then_some(1), c);
             }
             _ => {
-                array(self, class, kind, l, c)?;
+                c.push(W::Block(BlockType::Result(PAYLOAD)));
+                let ints = array(self, class, kind, l, c)?;
+                return Ok(bands::project(class, ints, c));
             }
         }
         Ok(vec![INT])
@@ -326,16 +376,126 @@ fn scalar(op: Op, class: u32, kind: u32, band: Option<u32>, c: &mut Vec<W<'stati
     c.extend([W::I32Const(255), W::I32And]);
 }
 
-fn check_band<R: Read + Seek>(band: u32, kind: u32, l: &mut Linker<R>, c: &mut Vec<W<'static>>) {
+fn check_band<R: Read + Seek>(
+    class: u32,
+    band: u32,
+    kind: u32,
+    l: &mut Linker<R>,
+    c: &mut Vec<W<'static>>,
+) -> Result<()> {
     c.push(W::LocalGet(band));
-    by_kind(
-        kind,
-        BlockType::Result(INT),
-        FORMATS.map(band_count),
-        c,
-        emit_number,
-    );
+    bands::count(class, kind, false, l, c);
     c.extend([W::I32GeU, W::If(BlockType::Empty)]);
     throw(Builtin::ArrayIndexOutOfBoundsException, l, c);
     c.push(W::End);
+    bands::remap(class, band, l, c)
+}
+
+// A detached buffer owns a Java primitive array, unlike the DataBuffer
+// view returned by an image-backed raster.
+pub(super) fn new_buffer<R: Read + Seek>(
+    owner: Class,
+    class: u32,
+    l: &mut Linker<R>,
+    c: &mut Vec<W<'static>>,
+) -> Result<Vec<ValType>> {
+    if owner == ComponentSampleModel {
+        banded::explicit(class, c);
+        banded::buffer(class, 3, l, c)?;
+        c.push(W::End);
+    } else {
+        packed::buffer(owner, class, l, c)?;
+    }
+    use crate::wasm::bytecode::{collections, documents::cast};
+    const FORMAT: u32 = 1;
+    const SIZE: u32 = 2;
+    const ARRAY: u32 = 3;
+    const INDEX: u32 = 4;
+    const MAX: u32 = 5;
+    const OFFSET: u32 = 6;
+    read(class, KIND, c);
+    c.push(W::LocalSet(FORMAT));
+    stride(class, FORMAT, false, c);
+    read(class, HEIGHT, c);
+    c.extend([W::I32Mul, W::LocalSet(SIZE)]);
+    if owner == ComponentSampleModel {
+        // A subset can omit trailing components of the final pixel. Include
+        // only through the highest selected offset, preserving the stride.
+        let ints = l.classes.load("[I")?;
+        c.extend([
+            W::LocalGet(0),
+            W::Call(virtual_call(
+                Builtin::Desktop(ComponentSampleModel),
+                "getBandOffsets",
+                "()[I",
+                l,
+            )?),
+            W::LocalSet(ARRAY),
+            W::Loop(BlockType::Empty),
+            W::LocalGet(ARRAY),
+            cast(ints),
+            W::LocalGet(INDEX),
+            W::ArrayGet(ints),
+            W::LocalTee(OFFSET),
+            W::LocalGet(MAX),
+            W::I32GtU,
+            W::If(BlockType::Empty),
+            W::LocalGet(OFFSET),
+            W::LocalSet(MAX),
+            W::End,
+            W::LocalGet(INDEX),
+            W::I32Const(1),
+            W::I32Add,
+            W::LocalTee(INDEX),
+            W::LocalGet(ARRAY),
+            cast(ints),
+            W::ArrayLen,
+            W::I32LtU,
+            W::BrIf(0),
+            W::End,
+            W::LocalGet(SIZE),
+        ]);
+        stride(class, FORMAT, true, c);
+        c.extend([
+            W::I32Sub,
+            W::LocalGet(MAX),
+            W::I32Add,
+            W::I32Const(1),
+            W::I32Add,
+            W::LocalSet(SIZE),
+        ]);
+    }
+    for (transfer, ty) in [
+        (0, DataBufferByte),
+        (1, DataBufferUShort),
+        (3, DataBufferInt),
+    ] {
+        if transfer != 3 {
+            c.extend([
+                W::LocalGet(0),
+                W::Call(virtual_call(
+                    Builtin::Desktop(SampleModel),
+                    "getDataType",
+                    "()I",
+                    l,
+                )?),
+                W::I32Const(transfer),
+                W::I32Eq,
+                W::If(BlockType::Result(PAYLOAD)),
+            ]);
+        }
+        let (buffer, init) = collections::constructor(class, Builtin::Desktop(ty), "(I)V", l)?;
+        c.extend([
+            W::StructNewDefault(buffer),
+            W::LocalTee(ARRAY),
+            W::LocalGet(SIZE),
+            W::Call(init),
+            W::LocalGet(ARRAY),
+        ]);
+        if transfer != 3 {
+            c.push(W::Else);
+        }
+    }
+    c.extend([W::End, W::End]);
+    Ok(vec![INT, INT, PAYLOAD, INT, INT, INT])
 }

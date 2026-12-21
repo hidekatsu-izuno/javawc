@@ -2,6 +2,31 @@
 # Compare a single binary WAR with an independent OpenJDK/Tomcat process.
 set -euo pipefail
 cd "$(dirname "$0")/.."
+combined_el=false
+getter_probe=false
+setter_probe=false
+if [[ ${1:-} == --jsp-setter ]]; then
+    setter_probe=true
+    set -- --jsp-only
+fi
+dispatch_probe=false
+if [[ ${1:-} == --jsp-dispatch ]]; then
+    dispatch_probe=true
+    set -- --jsp-only
+fi
+if [[ ${1:-} == --jsp-getters ]]; then
+    getter_probe=true
+    set -- --jsp-only
+fi
+if [[ ${1:-} == --jsp-tags-el ]]; then
+    combined_el=true
+    set -- --jsp-tags
+fi
+measure_jsp=false
+if [[ ${1:-} == --jsp-sizes ]]; then
+    measure_jsp=true
+    set -- --jsp-tags
+fi
 cli=${JAVAWC_CLI:-target/debug/javawc-cli}
 repo=${MAVEN_REPO_LOCAL:-$HOME/.m2/repository}
 tomcat="$repo/org/apache/tomcat/embed/tomcat-embed-core/11.0.27/tomcat-embed-core-11.0.27.jar"
@@ -232,6 +257,7 @@ elif [[ ${1:-} == --libraries ]]; then
     echo hash >"$assets/a#b.txt"
     echo query >"$assets/a?b.txt"
     cp "$work/deps/Direct.class" "$assets/Direct.class"
+    python3 tests/check-jar-blocks.py "$work/Direct"
     mkdir -p "$assets/tree/deep" "$work/app/assets/tree"
     echo deep >"$assets/tree/deep/leaf.txt"
     echo sibling >"$work/app/assets/tree0"
@@ -348,7 +374,7 @@ elif [[ ${1:-} == --dynamic-security || ${1:-} == --legacy-security ]]; then
 elif [[ ${1:-} == --declare-roles || ${1:-} == --legacy-roles ]]; then
     javac --release 17 -cp "$tomcat:$annotations" -d "$work/app/WEB-INF/classes" tests/fixtures/ServletDeclareRolesProbe.java
     cp tests/fixtures/ServletDeclareRolesProbe.web.xml "$work/app/WEB-INF/web.xml"
-elif [[ ${1:-} == --jsp-pages || ${1:-} == --jsp-tags || ${1:-} == --jsp-only || ${1:-} == --jsp-el || ${1:-} == --jsp-jstl-api ]]; then
+elif [[ ${1:-} == --jsp-pages || ${1:-} == --jsp-script || ${1:-} == --jsp-tags || ${1:-} == --jsp-only || ${1:-} == --jsp-el || ${1:-} == --jsp-jstl-api ]]; then
     jasper=${JAVAWC_JASPER:-$repo/org/apache/tomcat/embed/tomcat-embed-jasper/11.0.27/tomcat-embed-jasper-11.0.27.jar}
     ecj=${JAVAWC_ECJ:-$repo/org/eclipse/jdt/ecj/3.46.100/ecj-3.46.100.jar}
     el="$repo/org/apache/tomcat/embed/tomcat-embed-el/11.0.27/tomcat-embed-el-11.0.27.jar"
@@ -385,6 +411,13 @@ JSP
     cat >"$work/library/META-INF/resources/library.jsp" <<'JSP'
 <%@ page contentType="text/plain;charset=UTF-8" session="false" %><%@ include file="/WEB-INF/parts/banner.jspf" %>library=${param.name}
 JSP
+    if [[ $1 == --jsp-tags || $1 == --jsp-script ]] || $getter_probe; then
+        # The reference container supplies JSTL. Keep its API and implementation
+        # off the application class path in the WAR consumed by both engines.
+        api=${JAVAWC_TAGS_API:-$repo/jakarta/servlet/jsp/jstl/jakarta.servlet.jsp.jstl-api/3.0.2/jakarta.servlet.jsp.jstl-api-3.0.2.jar}
+        tags=${JAVAWC_TAGS_IMPL:-$repo/org/glassfish/web/jakarta.servlet.jsp.jstl/3.0.1/jakarta.servlet.jsp.jstl-3.0.1.jar}
+        annotations="$annotations:$api:$tags"
+    fi
     if [[ $1 == --jsp-tags ]]; then
         cat >"$work/app/flushParams.jsp" <<'JSP'
 <%@ page contentType="text/plain;charset=UTF-8" session="false" %><%@ taglib prefix="c" uri="jakarta.tags.core" %>before=<c:catch var="failure"><jsp:include page="/WEB-INF/arguments.jsp" flush="true"><jsp:param name="x" value="${1%0}"/></jsp:include></c:catch>caught=${not empty failure}:${pageContext.response.committed}
@@ -392,10 +425,7 @@ JSP
         cat >"$work/app/WEB-INF/decode.jsp" <<'JSP'
 <%@ page contentType="text/plain;charset=UTF-8" session="false" %><%@ taglib prefix="c" uri="jakarta.tags.core" %>raw=${pageContext.request.queryString}<c:catch var="failure">:${param.x}</c:catch>failed=${not empty failure}
 JSP
-        # Jasper resolves the TLDs from the same WAR the Rust compiler reads.
-        api=${JAVAWC_TAGS_API:-$repo/jakarta/servlet/jsp/jstl/jakarta.servlet.jsp.jstl-api/3.0.2/jakarta.servlet.jsp.jstl-api-3.0.2.jar}
-        tags=${JAVAWC_TAGS_IMPL:-$repo/org/glassfish/web/jakarta.servlet.jsp.jstl/3.0.1/jakarta.servlet.jsp.jstl-3.0.1.jar}
-        cp "$api" "$tags" "$work/app/WEB-INF/lib/"
+        cp tests/fixtures/discardTransfer.jsp "$work/app/"
         cp tests/fixtures/functions.jsp tests/fixtures/conditions.jsp tests/fixtures/scopes.jsp tests/fixtures/capture.jsp tests/fixtures/iteration.jsp tests/fixtures/urls.jsp tests/fixtures/urlLatin.jsp tests/fixtures/urlSession.jsp tests/fixtures/catching.jsp tests/fixtures/logical.jsp tests/fixtures/comparisons.jsp tests/fixtures/arithmetic.jsp tests/fixtures/collections.jsp tests/fixtures/assignment.jsp tests/fixtures/lambdas.jsp tests/fixtures/closures.jsp tests/fixtures/dynamicScope.jsp tests/fixtures/composite.jsp tests/fixtures/tags.jspx tests/fixtures/legacyTags.jspx tests/fixtures/markup.jspx tests/fixtures/document.jspx tests/fixtures/element.jsp tests/fixtures/element.jspx tests/fixtures/namedDispatch.jsp tests/fixtures/namedDispatch.jspx tests/fixtures/requestEncoding.jsp tests/fixtures/requestEncoding.jspx tests/fixtures/setTimeZone.jsp tests/fixtures/setTimeZone.jspx tests/fixtures/parseDate.jsp tests/fixtures/parseDate.jspx tests/fixtures/numbers.jsp tests/fixtures/numbers.jspx tests/fixtures/cookies.jsp "$work/app/"
         mkdir -p "$work/app/WEB-INF/classes"
         cp tests/fixtures/JspMessages*.properties "$work/app/WEB-INF/classes/"
@@ -474,7 +504,7 @@ XML
 <%@ page contentType="text/plain;charset=UTF-8" %><%@ taglib prefix="app" uri="urn:javawc:jstl-api" %><app:config/>|<app:locale/>
 JSP
     fi
-    if [[ $1 == --jsp-el ]]; then
+    if [[ $1 == --jsp-el ]] || $combined_el; then
         javac --release 17 -encoding UTF-8 -cp "$tomcat:$jasper:$el" -d "$work/app/WEB-INF/classes" tests/fixtures/PageElTag.java tests/fixtures/PageBean.java tests/fixtures/JspFactoryServlet.java
         cat >>"$work/app/WEB-INF/web.xml" <<'XML'
   <servlet><servlet-name>factory</servlet-name><servlet-class>JspFactoryServlet</servlet-class></servlet>
@@ -488,6 +518,79 @@ XML
 XML
         cat >"$work/app/pageEl.jsp" <<'JSP'
 <%@ page contentType="text/plain;charset=UTF-8" session="false" %><%@ taglib prefix="app" uri="urn:javawc:page-el" %>before<app:inspect/>${param.el}<app:inspect/>after
+JSP
+    fi
+    if $setter_probe; then
+        javac --release 17 -cp "$tomcat:$jasper:$el" -d "$work/app/WEB-INF/classes" \
+            tests/fixtures/PageBean.java tests/fixtures/PageClassic.java
+        cp tests/fixtures/scriptClassic.tld "$work/app/WEB-INF/"
+        python3 - "$work/app" <<'PYTHON'
+from pathlib import Path
+import sys
+root = Path(sys.argv[1])
+for count in (250, 251):
+    page = '<%@ page contentType="text/plain;charset=UTF-8" session="false" %>'
+    page += ''.join(f'<jsp:useBean id="item{i}" class="fixture.PageBean"/>' for i in range(count))
+    page += '<% pageContext.removeAttribute("item0"); item0.setCount(42); %>'
+    page += f'<%= item0.getCount() %>|<%= item{count-1}.getCount() %>'
+    (root / f"beans{count}.jsp").write_text(page)
+PYTHON
+    fi
+    if $setter_probe || [[ $1 == --jsp-script || $1 == --jsp-tags ]]; then
+        cp tests/fixtures/scriptSetter.jsp tests/fixtures/scriptSetter.jspx "$work/app/"
+        cp tests/fixtures/scriptElement.jsp tests/fixtures/scriptElement.jspx "$work/app/"
+        cp tests/fixtures/scriptNamedBody.jsp tests/fixtures/scriptNamedBody.jspx tests/fixtures/scriptNamedTag.jsp "$work/app/"
+        cp tests/fixtures/scriptNamedTag.tld "$work/app/WEB-INF/"
+        cp tests/fixtures/scriptTagExpression.jsp tests/fixtures/scriptTagExpression.jspx "$work/app/"
+        mkdir -p "$work/app/WEB-INF/tags"
+        cp tests/fixtures/jsp-files/WEB-INF/tags/args.tag "$work/app/WEB-INF/tags/"
+        cp tests/fixtures/scriptTagFile.jsp "$work/app/"
+        cp tests/fixtures/scriptRaw.jsp tests/fixtures/scriptRaw.jspx "$work/app/"
+        cp tests/fixtures/scriptRaw.tld "$work/app/WEB-INF/"
+        cp tests/fixtures/jsp-files/WEB-INF/tags/verbatim.tag "$work/app/WEB-INF/tags/"
+        javac --release 17 -cp "$tomcat:$jasper:$el" -d "$work/app/WEB-INF/classes" tests/fixtures/PageAttributeProbe.java
+    fi
+    if $dispatch_probe; then
+        # One dynamic page plus N-1 dynamic parameters, with static arguments
+        # interleaved. The target echoes the entire encoded query in order.
+        python3 - "$work/app" <<'PYTHON'
+from pathlib import Path
+import sys
+root = Path(sys.argv[1])
+for count in (246, 247, 248, 300):
+    tag = "forward" if count == 300 else "include"
+    page = '<%@ page contentType="text/plain;charset=UTF-8" session="false" %>'
+    page += '<% String target = "/WEB-INF/arguments.jsp"; int n = 0; %>'
+    page += f'<jsp:{tag} page="<%= target %>">'
+    page += '<jsp:param name="x" value="first"/>'
+    page += '<jsp:param name="x" value="<%= ++n %>"/>' * (count - 2)
+    page += '<jsp:param name="x" value="${param.q}"/>'
+    page += f'</jsp:{tag}>|<%= n %>'
+    (root / f"dispatch{count}.jsp").write_text(page)
+PYTHON
+    fi
+    if $dispatch_probe || [[ $1 == --jsp-script || $1 == --jsp-tags ]]; then
+        cp tests/fixtures/scriptDispatch.jsp tests/fixtures/scriptDispatch.jspx "$work/app/"
+    fi
+    if [[ $1 == --jsp-script || $1 == --jsp-tags ]]; then
+        cp tests/fixtures/scriptActions.jsp tests/fixtures/scriptActions.jspx tests/fixtures/scriptTransfer.jsp tests/fixtures/scriptChoice.jsp tests/fixtures/scriptChoice.jspx tests/fixtures/scriptRange.jsp tests/fixtures/scriptItems.jsp tests/fixtures/scriptBean.jsp tests/fixtures/scriptClassic.jsp tests/fixtures/scriptDynamic.jspx tests/fixtures/scriptXml.jsp "$work/app/"
+        cp tests/fixtures/scriptClassic.tld "$work/app/WEB-INF/"
+        cp tests/fixtures/scriptNamedNamespace.jspx "$work/app/"
+        cp tests/fixtures/scriptCatch.jsp tests/fixtures/scriptCapture.jsp tests/fixtures/scriptReader.jsp "$work/app/"
+        javac --release 17 -d "$work/app/WEB-INF/classes" tests/fixtures/ScriptIterator.java tests/fixtures/PageReader.java
+        if [[ $1 == --jsp-script ]]; then
+            mkdir -p "$work/app/WEB-INF/tags"
+            cp tests/fixtures/jsp-files/WEB-INF/tags/extra.tag "$work/app/WEB-INF/tags/"
+            cp tests/fixtures/pageBeanLocal.jsp tests/fixtures/iteration.jsp "$work/app/"
+            javac --release 17 -cp "$tomcat:$jasper:$el" -d "$work/app/WEB-INF/classes" tests/fixtures/PageBean.java tests/fixtures/PageClassic.java
+        fi
+    fi
+    if $getter_probe; then
+        # The bean and the unrelated same-name getters live in dependency JARs.
+        javac --release 17 -d "$work/beans" tests/fixtures/PageGetterRoot.java
+        jar cf "$work/app/WEB-INF/lib/beans.jar" -C "$work/beans" .
+        cat >"$work/app/getters.jsp" <<'JSP'
+<%@ page contentType="text/plain;charset=UTF-8" session="false" %><jsp:useBean id="root" class="fixture.PageGetterRoot"/>${root.child.name}:${root.child.value}:${root.child.active}:${root.child.next.name}:${missing.constantPool}
 JSP
     fi
     if [[ $1 == --jsp-pages ]]; then
@@ -562,6 +665,8 @@ elif [[ ${1:-} == --default-redispatch ]]; then
   <error-page><error-code>412</error-code><location>/report/wrapper</location></error-page>
 </web-app>
 XML
+elif [[ ${1:-} == --reflection-adapters ]]; then
+    javac --release 17 -cp "$tomcat" -d "$work/app/WEB-INF/classes" tests/fixtures/ServletReflectionAdapterProbe.java
 elif [[ ${1:-} == --filter-bases ]]; then
     javac --release 17 -cp "$tomcat" -d "$work/app/WEB-INF/classes" tests/fixtures/ServletFilterBaseProbe.java
     cp tests/fixtures/ServletFilterBaseProbe.web.xml "$work/app/WEB-INF/web.xml"
@@ -570,21 +675,29 @@ else
     cp tests/fixtures/ServletCommittedErrorProbe.web.xml "$work/app/WEB-INF/web.xml"
 fi
 jar cf "$work/app.war" -C "$work/app" .
-if [[ ${1:-} == --libraries ]]; then
-    "$cli" inspect --java-version 25 "$work/app.war" >"$work/report"
-    grep '^Dependency ' "$work/report" | cut -d: -f1 | sort >"$work/dependencies"
-    printf 'Dependency WEB-INF/lib/%s.jar\n' direct second >"$work/expected"
-    diff -u "$work/expected" "$work/dependencies"
+if $measure_jsp; then
+    JAVAWC_MEASURE_DIR="$work" cargo test --offline --locked --lib \
+        size_profile::servlet_code_sizes -- --ignored --nocapture
+    exit
 fi
 compare_war() {
     local war=$1
     shift
     local flags=(--java-version 25)
-    if [[ ${1:-} == --legacy-roles ]]; then flags+=(--no-javax-to-jakarta); fi
+    if [[ ${1:-} == --legacy-roles ]]; then flags+=(--disable-javax-to-jakarta); fi
     local started=$SECONDS
     "$cli" compile "${flags[@]}" "$war" -o "$work/app.wasm"
-    if [[ ${1:-} == --jsp-tags || ${1:-} == --jsp-el || ${1:-} == --jsp-jstl-api ]]; then
+    if [[ ${1:-} == --libraries ]]; then
+        python3 tests/check-jar-blocks.py "$work/Direct" "$work/app.wasm"
+    fi
+    if $getter_probe || [[ ${1:-} == --jsp-tags || ${1:-} == --jsp-el || ${1:-} == --jsp-jstl-api ]]; then
         printf 'JSP core Wasm %s bytes, compilation %ss\n' "$(wc -c <"$work/app.wasm")" "$((SECONDS - started))"
+    fi
+    # This small page should never need the large reflection tables and
+    # extended startup timeout (32 MiB) used for the full JSP test suite.
+    if $getter_probe && (( $(wc -c <"$work/app.wasm") >= 32 * 1024 * 1024 )); then
+        echo "Unexpected dependency expansion for JSP getters" >&2
+        exit 1
     fi
     if [[ ${1:-} == --dynamic-servlets || ${1:-} == --legacy-servlets ]]; then
         LC_ALL=C grep -aq $'javawc-archive-servletJWR\x01' "$work/app.wasm"

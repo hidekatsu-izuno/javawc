@@ -66,8 +66,8 @@ pub(super) fn lookup(
 fn registered_signatures_parse_for_each_profile() {
     use crate::java::classfile::signatures;
 
-    for (release, expected) in [(8, 991), (11, 1106), (17, 1175), (21, 1272), (25, 1293)] {
-        let mut collections = 0;
+    for (release, expected) in [(8, 996), (11, 1111), (17, 1180), (21, 1277), (25, 1298)] {
+        let mut platform_signatures = 0;
         for &(owner, name, descriptor) in SIGNATURES.keys() {
             let Some(signature) = lookup(owner, name, descriptor, release) else {
                 continue;
@@ -85,10 +85,10 @@ fn registered_signatures_parse_for_each_profile() {
                 assert_eq!(parsed.formals.len(), erased.formals.len(), "{owner}.{name}");
             }
             if !owner.starts_with("java/net/http/") && !owner.starts_with("jakarta/") {
-                collections += 1;
+                platform_signatures += 1;
             }
         }
-        assert_eq!(collections, expected, "Java {release}");
+        assert_eq!(platform_signatures, expected, "Java {release}");
     }
 }
 

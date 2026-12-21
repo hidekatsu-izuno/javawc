@@ -10,6 +10,6 @@ javac --release 25 -d "$work/classes" tests/fixtures/XmlCatalogProbe.java
 jar cfe "$work/app.jar" XmlCatalogProbe -C "$work/classes" .
 (cd "$work/ref" && "$java" -jar ../app.jar) > "$work/expected"
 "$cli" compile --java-version 25 "$work/app.jar" -o "$work/app.wasm"
-"$cli" run --dir "$work/out::." "$work/app.wasm" > "$work/actual"
+"$cli" run --allow-dir "$work/out::." "$work/app.wasm" > "$work/actual"
 diff -u "$work/expected" "$work/actual"
 echo "PASS XmlCatalogProbe (Java 25)"

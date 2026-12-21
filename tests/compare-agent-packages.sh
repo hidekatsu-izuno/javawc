@@ -56,7 +56,7 @@ for java in "$@"; do
     "$java" -Xshare:off "-Dbase=$work/data" -jar "$work/app.jar" >"$work/expected"
     "$cli" compile --java-version "$version" "$work/app.jar" -o "$work/app.wasm"
     mv "$work/app.jar" "$work/removed"
-    "$cli" run --dir "$work/data::/data" -Dbase=/data "$work/app.wasm" >"$work/actual" || {
+    "$cli" run --allow-dir "$work/data::/data" -Dbase=/data "$work/app.wasm" >"$work/actual" || {
         diff -u "$work/expected" "$work/actual" || true
         exit 1
     }

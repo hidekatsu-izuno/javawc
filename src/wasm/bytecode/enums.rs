@@ -166,12 +166,31 @@ pub(super) fn constants(builtin: Builtin, release: u16) -> Option<&'static [&'st
         super::language::management::telemetry::signals::SEVERITY =>
             Some(super::language::management::telemetry::signals::LEVELS),
         super::class_file::handles::KIND => Some(super::class_file::handles::NAMES),
+        Builtin::Rest(class) => class.constants(),
         Builtin::CdiSpi(class) => super::cdi::spi::object_constants(class),
         Builtin::WebSocket(super::websocket::Class::CloseReasonCloseCodes) => Some(super::websocket::CODES),
         Builtin::CdiEvent(super::cdievent::Class::Reception)=>Some(&["IF_EXISTS","ALWAYS"]),
         Builtin::CdiEvent(super::cdievent::Class::TransactionPhase)=>Some(&["IN_PROGRESS","BEFORE_COMPLETION","AFTER_COMPLETION","AFTER_FAILURE","AFTER_SUCCESS"]),
         Builtin::Opcodes(kind) => Some(super::opcodes::constants(kind)),
         Builtin::Xpath(super::xpath::Class::ResultType)=>Some(super::xpath::NAMES),
+        Builtin::Desktop(super::desktop::Class::GradientCycle) => Some(&["NO_CYCLE", "REFLECT", "REPEAT"]),
+        Builtin::Desktop(super::desktop::Class::GradientSpace) => Some(&["SRGB", "LINEAR_RGB"]),
+        Builtin::AwtDesktop(super::awtdesktop::Class::QuitStrategy) =>
+            Some(&["NORMAL_EXIT", "CLOSE_ALL_WINDOWS"]),
+        Builtin::AwtDesktop(super::awtdesktop::Class::Reason) =>
+            Some(&["UNSPECIFIED", "CONSOLE", "REMOTE", "LOCK"]),
+        Builtin::RowMeta(super::rowmeta::Class::ClientInfoStatus) => Some(&[
+            "REASON_UNKNOWN",
+            "REASON_UNKNOWN_PROPERTY",
+            "REASON_VALUE_INVALID",
+            "REASON_VALUE_TRUNCATED",
+        ]),
+        Builtin::RowMeta(super::rowmeta::Class::PseudoColumnUsage) => Some(&[
+            "SELECT_LIST_ONLY",
+            "WHERE_CLAUSE_ONLY",
+            "NO_USAGE_RESTRICTIONS",
+            "USAGE_UNKNOWN",
+        ]),
         Builtin::RowMeta(super::rowmeta::Class::RowIdLifetime) => Some(&[
             "ROWID_UNSUPPORTED", "ROWID_VALID_OTHER", "ROWID_VALID_SESSION",
             "ROWID_VALID_TRANSACTION", "ROWID_VALID_FOREVER",
@@ -239,6 +258,7 @@ pub(super) fn constants(builtin: Builtin, release: u16) -> Option<&'static [&'st
             "MAC", "KEY_WRAP", "PUBLIC_KEY_ENCRYPTION", "SIGNATURE",
             "KEY_ENCAPSULATION", "KEY_AGREEMENT",
         ]),
+        Builtin::Crypto(super::crypto::Class::DrbgCapability) => Some(&["PR_AND_RESEED", "RESEED_ONLY", "NONE"]),
         Builtin::Crypto(super::crypto::Class::EngineStatus) => {
             Some(super::crypto::engine::STATUSES)
         }
@@ -247,6 +267,9 @@ pub(super) fn constants(builtin: Builtin, release: u16) -> Option<&'static [&'st
         }
         Builtin::Crypto(super::crypto::Class::CertPathBasicReason) => {
             Some(super::crypto::pkix_error::BASIC)
+        }
+        Builtin::Crypto(super::crypto::Class::PkixRevocationOption) => {
+            Some(&["ONLY_END_ENTITY", "PREFER_CRLS", "NO_FALLBACK", "SOFT_FAIL"])
         }
         Builtin::Crypto(super::crypto::Class::PkixReason) => Some(super::crypto::pkix_error::PKIX),
         Builtin::Crypto(super::crypto::Class::CrlReason) => Some(super::crypto::revoked::REASONS),

@@ -2465,6 +2465,42 @@ fn emits_constructor_delegation_and_tracks_stack_depth() {
 }
 
 #[test]
+fn constructor_delegation_checks_cycle_members_and_shared_tails() {
+    let verify = |edges: &[(&str, Option<&str>)]| {
+        verify_constructor_delegation(
+            edges
+                .iter()
+                .map(|&(s, t)| (s.to_string(), t.map(str::to_owned)))
+                .collect(),
+        )
+    };
+    let cycle = verify(&[
+        ("()V", Some("(I)V")),
+        ("(I)V", Some("(J)V")),
+        ("(J)V", Some("(I)V")),
+    ])
+    .unwrap_err()
+    .to_string();
+    assert!(matches!(
+        cycle.as_str(),
+        "recursive constructor delegation (I)V" | "recursive constructor delegation (J)V"
+    ));
+    assert_eq!(
+        verify(&[("()V", Some("()V"))]).unwrap_err().to_string(),
+        "recursive constructor delegation ()V"
+    );
+    assert!(verify(&[("()V", Some("(I)V"))]).is_err());
+    verify(&[
+        ("()V", Some("(J)V")),
+        ("(I)V", Some("(J)V")),
+        ("(J)V", None),
+    ])
+    .unwrap();
+    let chain = (0..10_000).map(|n| (n.to_string(), (n < 9999).then(|| (n + 1).to_string())));
+    verify_constructor_delegation(chain.collect()).unwrap();
+}
+
+#[test]
 fn rejects_cyclic_constructor_delegation() {
     let error = compile_demo(
         "class Example { Example() { this(2); } Example(int value) { this(); } }",

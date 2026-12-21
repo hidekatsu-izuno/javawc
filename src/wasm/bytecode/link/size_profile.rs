@@ -1,0 +1,376 @@
+//! Attribute the bytes actually emitted after folding and batching. Keep this
+//! independent of the production artifact and its optional Java frame map.
+use super::Task;
+use std::{cell::RefCell, collections::BTreeMap};
+
+type Totals = BTreeMap<&'static str, (usize, usize)>;
+
+thread_local! {
+    static BATCHES: RefCell<BTreeMap<u32, &'static str>> = const { RefCell::new(BTreeMap::new()) };
+    static BASELINE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    static TOTALS: RefCell<Option<Totals>> = const { RefCell::new(None) };
+}
+
+pub(in crate::wasm::bytecode) fn baseline() -> bool {
+    BASELINE.get()
+}
+
+pub(super) fn call_graph(count: usize) -> Option<Vec<Vec<u32>>> {
+    (TOTALS.with_borrow(Option::is_some) && !baseline()).then(|| vec![Vec::new(); count])
+}
+
+// A bounded query can widen between tasks, so a call graph alone cannot
+// identify which class hierarchy required the extra members.
+pub(in crate::wasm::bytecode) fn widened_lookup(base: &str, open: bool, inherited: bool) {
+    if TOTALS.with_borrow(Option::is_some) && !baseline() {
+        println!("Unbounded method lookup from {base}: open={open}, runtime inheritance={inherited}");
+    }
+}
+
+// Snapshot the first transition, before the resulting adapters themselves
+// introduce more reflective lookups. Expansion between passes has no single
+// originating method and must not be attributed to the next queue entry.
+#[derive(Default)]
+pub(super) struct Discovery {
+    seen: [bool; 3],
+    triggers: Vec<(&'static str, usize)>,
+}
+
+impl Discovery {
+    pub(super) fn start() -> Option<Self> {
+        (TOTALS.with_borrow(Option::is_some) && !baseline()).then(Self::default)
+    }
+
+    pub(super) fn observe<R>(&mut self, linker: &super::Linker<R>, origin: Option<usize>) {
+        let registry = &linker.reflection;
+        let events = [
+            (
+                "unbounded method lookup",
+                !self.seen[0] && registry.open_method_query(),
+            ),
+            ("unrestricted invoke", registry.unrestricted_invoke),
+            ("unrestricted construct", registry.unrestricted_construct),
+        ];
+        for (seen, (name, active)) in self.seen.iter_mut().zip(events) {
+            if active && !*seen {
+                *seen = true;
+                if let Some(i) = origin {
+                    self.triggers.push((name, i));
+                }
+                println!(
+                    "First {name}: task {origin:?}, {} members, {} queued",
+                    registry.members.len(),
+                    linker.queue.len()
+                );
+            }
+        }
+    }
+}
+
+// Trace logical calls before batching joins unrelated reflection adapters.
+// A path can contain conditional dispatch. It does not prove runtime execution.
+pub(super) fn lookup_paths(
+    roots: &[(&str, u32)],
+    tasks: &[Task],
+    calls: &[Vec<u32>],
+    discovery: Option<Discovery>,
+) {
+    let mut goals = discovery.unwrap_or_default().triggers;
+    if let Some(i) = tasks
+        .iter()
+        .position(|t| matches!(t, Task::HandleFindSpecial))
+    {
+        goals.push(("findSpecial", i));
+    } else {
+        println!("No findSpecial lookup");
+    }
+    let mut sources = [Vec::new(), Vec::new(), Vec::new()];
+    sources[0].extend(roots.iter().map(|&(_, i)| i as usize));
+    for (i, task) in tasks.iter().enumerate() {
+        if let Task::Method(m) = task {
+            if m.class.starts_with("javawc/pages/") {
+                sources[1].push(i);
+            } else if m.class == "ServletPageObjects" {
+                sources[2].push(i);
+            }
+        }
+    }
+    for (name, starts) in ["exports", "JSP", "ServletPageObjects"]
+        .into_iter()
+        .zip(sources)
+    {
+        if starts.is_empty() || goals.is_empty() {
+            continue;
+        }
+        let mut pending = std::collections::VecDeque::new();
+        let mut parent = vec![usize::MAX; tasks.len()];
+        for i in starts {
+            parent[i] = i;
+            pending.push_back(i);
+        }
+        while let Some(i) = pending.pop_front() {
+            for &target in &calls[i] {
+                let j = target as usize;
+                if parent[j] == usize::MAX {
+                    parent[j] = i;
+                    pending.push_back(j);
+                }
+            }
+        }
+        for &(event, goal) in &goals {
+            if parent[goal] == usize::MAX {
+                println!("{name}: no direct call path to {event}");
+                continue;
+            }
+            let mut path = Vec::new();
+            let mut i = goal;
+            loop {
+                path.push(match &tasks[i] {
+                    Task::Method(m) => format!("{}.{}", m.class, m.name),
+                    Task::Virtual(v) => format!(
+                        "{}({}.{})",
+                        category(&tasks[i]),
+                        v.method.class,
+                        v.method.name
+                    ),
+                    Task::HandleFindSpecial => "findSpecial".into(),
+                    t => category(t).into(),
+                });
+                if parent[i] == i {
+                    break;
+                }
+                i = parent[i];
+            }
+            path.reverse();
+            println!("{name}: {event}: {}", path.join(" -> "));
+        }
+    }
+}
+
+fn category(task: &Task) -> &'static str {
+    use Task::*;
+    match task {
+        Method(method) if method.class.starts_with("javawc/pages/") => "JSP methods",
+        Method(method) if method.class.starts_with("org/eclipse/tags/") => "JSTL dependencies",
+        Method(method) if method.class.starts_with("org/apache/taglibs/") => "JSTL methods",
+        Method(..) => "other methods",
+        Literal(..) => "literal",
+        LiteralHash(..) | LiteralHashSet(..) => "literal hash",
+        Initialize(..) => "class initialization",
+        Mirror(..) | AgentMirror(..) => "class mirror",
+        Virtual(call) if call.origin == super::VirtualOrigin::Accessor => {
+            "reflective virtual dispatch"
+        }
+        Virtual(..) => "virtual dispatch",
+        GenericQuery(..) | GenericQueryPage(..) | GenericTypeFactory(..) | GenericDefault(..) => {
+            "generic metadata"
+        }
+        AnnotatedTypePage(..) => "CDI annotated types",
+        ParameterPage(..) => "parameter metadata",
+        ParameterAnnotationPage(..) => "parameter annotations",
+        ReflectHelper(..) => "reflection conversions",
+        ModuleLinkage(..) => "module linkage",
+        InternalMethod(..) | ArrayMethod(..) => "specialized methods",
+        MethodType(..) => "method type",
+        DirectHandlePage(..) | DirectHandleDispatch => "handle dispatch",
+        HandleFindSpecial | QuerySpecialMethod | SpecialDeclaration | SpecialAdapter => "special lookup",
+        HandleFieldSearch(..) | FieldHandleFind(..) => "handle field search",
+        Array(..) => "array operations",
+        UnsafeAllocatePage(..) => "unsafe allocation",
+        ProxyInvoke(..) | ProxyMethodObject(..) | ProxyDefaultEntry(..) => "proxy methods",
+        AnnotationInvoke(..) => "annotation methods",
+        SerializationFactory(..) | SerializationHook(..) | SerializationHookTarget(..) => {
+            "serialization hooks"
+        }
+        ObjectGraphFactory(..) | ObjectOutputFactory(..) | ObjectOutputDescriptor(..) => {
+            "serialization factories"
+        }
+        Package(..) | RegisterPackageName(..) | ProtectionDomain(..) => "packages",
+        LazyVariableAccess(..) | VarHandleAccess(..) => "var handles",
+        NestHostFailure(..) | MissingClassCause { .. } | ThrowingDefault { .. } => "linkage errors",
+        MethodHandlesLookup(..) | MethodHandleLiteral(..) => "handle lookup",
+        ForNameLiteral(..) | ForNameAbsent(..) | ForName(..) => "forName",
+        LoaderStep(..) | Loader(..) => "class loading",
+        EnumView(..) => "enum views",
+        ScopedResource(..) | Resources(..) | IndexedResources(..) => "resource access",
+        MonitorBody(..) => "monitors",
+        ArchiveClassId(..) => "archive class ID",
+        MemberConstraint(..) => "member constraints",
+        ResolveClassPage(..) => "class lookup",
+        DefinedDeclarationAnnotation(..) | DeclarationAnnotations(..) | QueryAnnotation(..) => {
+            "annotations"
+        }
+        SyntheticInvocationEntry(..) => "synthetic invocation",
+        DispatchEntry(..) => "dispatch entry",
+        InvocationEntry { .. } => "invocation entry",
+        ConstrainedCall { .. } => "constrained call",
+        ReflectAdapter(..) => "reflection adapter",
+        ReflectCallerAdapter(..) => "reflection caller",
+        ReflectInvoke(..) => "reflection invocation",
+        ReflectRoute(..) | ReflectRoutePage(..) => "reflection route",
+        BuiltinReflectiveEntry(..) => "builtin reflection",
+        DefinedClassReflection(..)
+        | DefinedExecutableReflection(..)
+        | DefinedFieldReflection(..)
+        | LocalReflectionMetadata(..) => "reflection metadata",
+        DefinedFieldStorage(..) | AccessDefinedField(..) | AccessLinkedBuiltinField(..) => "fields",
+        Dynamic(..) | BootstrapSite(..) | LambdaInvoke(..) => "invokedynamic",
+        HandleInvoke(..) | DirectHandleAdapter(..) => "method handles",
+        ObjectGraphField(..) | ObjectOutputFields(..) | ObjectOutputDefaultFields(..) => {
+            "serialization"
+        }
+        AllocateDefinedObject(..) | AllocateLinkedArray(..) => "allocation",
+        ResolvedConstructor(..) | ConstructDefinedObject(..) => "constructor",
+        _ => "other helpers",
+    }
+}
+
+pub(super) fn batch(index: u32, task: &Task) {
+    if TOTALS.with_borrow(Option::is_some) {
+        BATCHES.with_borrow_mut(|b| {
+            b.insert(
+                index,
+                match task {
+                    Task::ReflectAdapter(_, super::Call::Construct) => "constructor adapters",
+                    Task::ReflectAdapter(_, super::Call::Invoke)
+                    | Task::ReflectCallerAdapter(..) => "method adapters",
+                    Task::ReflectAdapter(..) => "field adapters",
+                    _ => "string literal batches",
+                },
+            )
+        });
+    }
+}
+
+pub(super) fn record(task: &Task, bytes: usize, frame: bool) {
+    TOTALS.with_borrow_mut(|totals| {
+        if let Some(totals) = totals {
+            let entry = totals
+                .entry(if frame { "Java frames" } else { category(task) })
+                .or_default();
+            entry.0 += 1;
+            entry.1 += bytes;
+        }
+    });
+}
+
+#[test]
+#[ignore = "set JAVAWC_MEASURE_DIR to a directory containing app.war"]
+fn servlet_code_sizes() -> anyhow::Result<()> {
+    let mut before = 0;
+    for control in [true, false] {
+        BASELINE.set(control);
+        println!("baseline={control}");
+        let size = measure()?;
+        if control {
+            before = size;
+        } else {
+            println!("Wasm size change: {} bytes", size as i64 - before as i64);
+        }
+    }
+    Ok(())
+}
+
+fn measure() -> anyhow::Result<usize> {
+    use crate::java::{JavaVersion, binary_archive::BinaryArchive};
+    use std::{fs::File, path::PathBuf};
+    use wasmparser::{Parser, Payload};
+    let dir = PathBuf::from(std::env::var_os("JAVAWC_MEASURE_DIR").unwrap());
+    let target = JavaVersion::Java25;
+    let archive = BinaryArchive::open(File::open(dir.join("app.war"))?, target, true)?;
+    TOTALS.set(Some(Totals::new()));
+    let bytes = super::compile_binary_web_archive(archive, target, false, None, true)?;
+    let mut totals = TOTALS.take().unwrap();
+    let mut all = (0usize, 0usize);
+    // All address-taken functions are possible callbacks. Do not infer that
+    // a function is dead simply because there is no direct call to it.
+    let mut roots = Vec::new();
+    let mut edges = Vec::new();
+    let mut sizes = Vec::new();
+    for item in Parser::new(0).parse_all(&bytes) {
+        match item? {
+            Payload::ExportSection(exports) => {
+                for export in exports {
+                    let export = export?;
+                    if export.kind == wasmparser::ExternalKind::Func {
+                        roots.push(export.index);
+                    }
+                }
+            }
+            Payload::StartSection { func, .. } => roots.push(func),
+            Payload::ImportSection(imports) => {
+                for import in imports.into_imports() {
+                    if matches!(import?.ty, wasmparser::TypeRef::Func(_)) {
+                        edges.push(Vec::new());
+                        sizes.push(0);
+                    }
+                }
+            }
+            Payload::ElementSection(elements) => {
+                for element in elements {
+                    let wasmparser::ElementItems::Functions(functions) = element?.items else {
+                        anyhow::bail!("unexpected expression element");
+                    };
+                    for function in functions {
+                        roots.push(function?);
+                    }
+                }
+            }
+            Payload::CodeSectionEntry(body) => {
+                use wasmparser::Operator;
+                let mut calls = Vec::new();
+                for op in body.get_operators_reader()? {
+                    match op? {
+                        Operator::Call { function_index }
+                        | Operator::ReturnCall { function_index } => calls.push(function_index),
+                        Operator::RefFunc { function_index } => roots.push(function_index),
+                        _ => {}
+                    }
+                }
+                edges.push(calls);
+                sizes.push(body.as_bytes().len());
+                all.0 += 1;
+                all.1 += body.as_bytes().len();
+            }
+            _ => {}
+        }
+    }
+    let mut seen = vec![false; edges.len()];
+    while let Some(i) = roots.pop() {
+        if !std::mem::replace(&mut seen[i as usize], true) {
+            roots.extend_from_slice(&edges[i as usize]);
+        }
+    }
+    let unseen: Vec<_> = sizes
+        .iter()
+        .copied()
+        .zip(seen)
+        .filter_map(|(n, seen)| (n > 0 && !seen).then_some(n))
+        .collect();
+    println!(
+        "Outside export/start/callback closure: {} bodies, {} bytes",
+        unseen.len(),
+        unseen.iter().sum::<usize>()
+    );
+    for (index, name) in BATCHES.take() {
+        let entry = totals.entry(name).or_default();
+        entry.0 += 1;
+        entry.1 += sizes[index as usize];
+    }
+    let mut tail = all;
+    for (count, size) in totals.values() {
+        tail.0 -= count;
+        tail.1 -= size;
+    }
+    totals.insert("identity bodies", tail);
+    println!(
+        "Wasm {} bytes, {} bodies, {} body bytes",
+        bytes.len(),
+        all.0,
+        all.1
+    );
+    for (name, (count, size)) in totals {
+        println!("{name:32} {count:8} {size:12}");
+    }
+    Ok(bytes.len())
+}

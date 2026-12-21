@@ -105,8 +105,16 @@ pub(super) fn call<R: Read + Seek>(
     field(operation, OP_GROUP, 0, code);
     code.push(W::LocalSet(OWNER));
     group::check_accepted(OWNER, RESULT, linker, code)?;
+    field(operation, OP_CHANNEL, 0, code);
+    code.push(W::LocalSet(ARGUMENT));
+    field(
+        linker.classes.load_builtin(builtin(Kind::AsyncServer)),
+        super::PROVIDER,
+        ARGUMENT,
+        code,
+    );
     code.push(W::LocalGet(RESULT));
-    wrap_socket(Some([OWNER, ARGUMENT]), linker, code)?;
+    wrap_socket(false, OWNER, ARGUMENT, linker, code)?;
     code.extend([
         W::Else,
         W::LocalGet(KIND),

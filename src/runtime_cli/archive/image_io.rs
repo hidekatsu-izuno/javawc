@@ -2,9 +2,11 @@
 //! of one codec call. Java retains the resulting packed pixels in WasmGC.
 mod bmp;
 mod cmyk;
+mod convert;
 use javawc::wasm::archive_runtime::image_storage::CMYK8;
 mod gif_codec;
 mod gray_png;
+mod icc;
 mod indexed;
 mod jpeg;
 mod jpeg_huffman;
@@ -43,7 +45,13 @@ fn samples(origin: i32, extent: i32, limit: i32, offset: i32, step: i32) -> Opti
 }
 
 pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
+    linker.func_wrap(MODULE, Import::ImageConvertRow.name(), convert::row::<T>)?;
+    linker.func_wrap(MODULE, Import::ImageIccColor.name(), convert::profile::color::<T>)?;
+    linker.func_wrap(MODULE, Import::ImageConvertColor.name(), convert::color)?;
+    linker.func_wrap(MODULE, Import::ImageConvertPixel.name(), convert::pixel)?;
     linker.func_wrap(MODULE, Import::ImageCmyk.name(), cmyk::convert)?;
+    icc::link(linker)?;
+    convert::plan::link(linker)?;
     reader::link(linker)?;
     jpeg::link(linker)?;
     gray_png::link(linker)?;
@@ -148,9 +156,14 @@ fn decode<T>(
         palette.set(&mut caller, template, &samples.colors)?;
         return samples.into_guest(&mut caller, template);
     }
-    let jpeg_frame = (format == ImageFormat::Jpeg)
+    let mut jpeg_frame = (format == ImageFormat::Jpeg)
         .then(|| jpeg::frame(bytes))
         .flatten();
+    if let Some(frame) = &mut jpeg_frame
+        && frame.prepare_rgb(bytes).is_err()
+    {
+        return Ok((template, 0, 0, if release < 17 { -2 } else { -1 }));
+    }
     let jpeg_channels = jpeg_frame.map(|frame| frame.channels);
     let image;
     let planes;

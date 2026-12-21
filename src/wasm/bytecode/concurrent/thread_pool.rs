@@ -93,6 +93,7 @@ pub(in crate::wasm::bytecode) enum Kind {
     CountedCompleter,
     TaskComputation,
     ForkSubmission,
+    ForkTimeout,
     AdaptedCallable,
     Pool,
     Worker,
@@ -163,6 +164,7 @@ impl Kind {
             CountedCompleter => "java/util/concurrent/CountedCompleter",
             TaskComputation => "javawc/internal/ForkTaskComputation",
             ForkSubmission => "javawc/internal/ForkSubmission",
+            ForkTimeout => "javawc/internal/ForkTimeout",
             AdaptedCallable => "javawc/internal/ForkAdaptedCallable",
             Pool => "java/util/concurrent/ThreadPoolExecutor",
             Worker => "java/util/concurrent/ThreadPoolExecutor$Worker",
@@ -212,7 +214,7 @@ impl Kind {
             | AdaptedCallable => FINAL,
             ForkFactory | ManagedBlocker | Handler | ScheduledService | ScheduledFuture
             | RunnableScheduled => PUBLIC | ABSTRACT | INTERFACE,
-            Worker | ScheduledTask | AutoShutdownAction | ForkSubmission => FINAL,
+            Worker | ScheduledTask | AutoShutdownAction | ForkSubmission | ForkTimeout => FINAL,
             Delegated | DelegatedScheduled | FinalizableSingle | AutoShutdownSingle
             | DelayedWorkQueue => 0,
             _ => PUBLIC,
@@ -227,7 +229,7 @@ impl Kind {
             SubmittedTask => &[super::executor::RUNNABLE_FUTURE],
             TaskComputation => &[Builtin::Sam(sam::CALLABLE), Builtin::Sam(sam::RUNNABLE)],
             AdaptedCallable => &[Builtin::Sam(sam::CALLABLE)],
-            Worker | AutoShutdownAction | ForkSubmission => &[Builtin::Sam(sam::RUNNABLE)],
+            Worker | AutoShutdownAction | ForkSubmission | ForkTimeout => &[Builtin::Sam(sam::RUNNABLE)],
             Delegated | ScheduledService => &[super::executor::EXECUTOR_SERVICE],
             ScheduledFuture => &[
                 Builtin::Concurrent(Class::Delayed),
@@ -253,11 +255,12 @@ impl Kind {
         match self {
             ForkPool => fork_join::FIELDS,
             ForkSubmission => &[PAYLOAD; 5],
+            ForkTimeout => &[PAYLOAD; 2],
             ForkThread => &[PAYLOAD, ValType::I32, PAYLOAD, PAYLOAD, ValType::I32],
             ForkAdapter | TaskComputation | AdaptedCallable => &[PAYLOAD],
             RecursiveTask => &[PAYLOAD],
             CountedCompleter => &[PAYLOAD, ValType::I32],
-            SubmittedTask => &[PAYLOAD, PAYLOAD, ValType::I32, ValType::I32],
+            SubmittedTask => &[PAYLOAD, PAYLOAD, ValType::I32, ValType::I32, PAYLOAD],
             ForkTask => &[PAYLOAD, ValType::I32, ValType::I32],
             Pool => &[
                 ValType::I32,
@@ -288,6 +291,7 @@ impl Kind {
 pub(super) enum Method {
     Init(bool, bool),
     Factory { cached: bool, supplied: bool },
+    PerTask(bool),
     Reject(Kind),
     PolicyInit,
     Execute,
@@ -324,6 +328,7 @@ pub(super) enum Method {
 impl Method {
     pub(super) fn since(self) -> u16 {
         match self {
+            Self::PerTask(_) => 21,
             Self::Fork(method) => method.since(),
             Self::Queue(fork_queue::Method::WorkerSubmission) => 9,
             Self::Task(method) => method.since(),
@@ -355,6 +360,9 @@ impl Method {
     runtime_methods! {
         [pub(super) fn] class, name, descriptor => Self;
         (Class::Executors, "newFixedThreadPool", NEW_FIXED | NEW_FIXED_FACTORY) => Self::Factory { cached: false, supplied: descriptor == NEW_FIXED_FACTORY },
+        (Class::Executors, "newThreadPerTaskExecutor", NEW_CACHED_FACTORY) => Self::PerTask(false),
+        (Class::Executors, "newVirtualThreadPerTaskExecutor", NEW_CACHED) => Self::PerTask(true),
+        (Class::Pool(Pool), "finalize", "()V") => Self::RunHook,
         (Class::Executors, "newCachedThreadPool", NEW_CACHED | NEW_CACHED_FACTORY) => Self::Factory { cached: true, supplied: descriptor == NEW_CACHED_FACTORY },
         (Class::Pool(Pool), "<init>", INIT | INIT_FACTORY | INIT_HANDLER | INIT_COMPLETE) =>
             Self::Init(matches!(descriptor, INIT_FACTORY | INIT_COMPLETE), matches!(descriptor, INIT_HANDLER | INIT_COMPLETE)),
@@ -365,8 +373,8 @@ impl Method {
         (Class::Pool(Pool), "ensurePrestart", "()V") => Self::EnsurePrestart,
         (Class::Pool(Pool), "processWorkerExit", WORKER_EXIT) => Self::WorkerExit,
         (Class::Pool(Worker), "run", "()V") => Self::Work,
-        (Class::Pool(Pool), "shutdown", "()V") => Self::Shutdown(false),
-        (Class::Pool(Pool), "shutdownNow", "()Ljava/util/List;") => Self::Shutdown(true),
+        (Class::Pool(Pool | ScheduledPool), "shutdown", "()V") => Self::Shutdown(false),
+        (Class::Pool(Pool | ScheduledPool), "shutdownNow", "()Ljava/util/List;") => Self::Shutdown(true),
         (Class::Pool(Pool), "isShutdown", "()Z") => Self::ShutdownState(false),
         (Class::Pool(Pool), "isTerminated", "()Z") => Self::ShutdownState(true),
         (Class::Pool(Pool), "isTerminating", "()Z") => Self::Terminating,
@@ -389,7 +397,7 @@ impl Method {
         (Class::Pool(Pool), "allowCoreThreadTimeOut", "(Z)V") => Self::CoreTimeout,
         (Class::Pool(Pool), "getKeepAliveTime", "(Ljava/util/concurrent/TimeUnit;)J") => Self::KeepAlive(false),
         (Class::Pool(Pool), "setKeepAliveTime", "(JLjava/util/concurrent/TimeUnit;)V") => Self::KeepAlive(true),
-        (Class::Pool(Pool), "getQueue", QUEUE_TYPE) => Self::Get(QUEUE),
+        (Class::Pool(Pool | ScheduledPool), "getQueue", QUEUE_TYPE) => Self::Get(QUEUE),
         (Class::Pool(Pool), "getThreadFactory", THREAD_FACTORY) => Self::Get(FACTORY),
         (Class::Pool(Pool), "getRejectedExecutionHandler", REJECTION_HANDLER) => Self::Get(HANDLER),
         (Class::Pool(Pool), "setThreadFactory", "(Ljava/util/concurrent/ThreadFactory;)V") => Self::Set(FACTORY),
@@ -403,7 +411,7 @@ impl Method {
 
     pub(super) fn flags(self) -> u16 {
         match self {
-            Self::Factory { .. } => PUBLIC | STATIC,
+            Self::PerTask(_) | Self::Factory { .. } => PUBLIC | STATIC,
             Self::Reject(Handler) => PUBLIC | crate::java::classfile::ABSTRACT,
             Self::RunHook => PROTECTED,
             Self::Fork(method) => method.flags(),
@@ -453,7 +461,37 @@ impl Method {
             Self::Counted(method) => method.emit(class, linker, code),
             Self::Queue(method) => method.emit(class, linker, code),
             Self::Init(factory, handler) => init(class, factory, handler, linker, code),
-            Self::Factory { cached, supplied } => factory(cached, supplied, linker, code),
+            Self::Factory { cached, supplied } => factory(cached, supplied, false, linker, code),
+            Self::PerTask(virtual_threads) => {
+                let mut locals = Vec::new();
+                if virtual_threads {
+                    let builder = linker.call(
+                        class,
+                        &MethodRef {
+                            class: "java/lang/Thread".into(),
+                            name: "ofVirtual".into(),
+                            descriptor: "()Ljava/lang/Thread$Builder$OfVirtual;".into(),
+                        },
+                        false,
+                    )?;
+                    let make = virtual_call(
+                        Builtin::ThreadBuilder(
+                            crate::wasm::bytecode::threads::builder::Class::Builder,
+                        ),
+                        "factory",
+                        THREAD_FACTORY,
+                        linker,
+                    )?;
+                    code.extend([W::Call(builder), W::Call(make), W::LocalSet(0)]);
+                    locals.push(PAYLOAD);
+                }
+                nonnull(0, linker, code);
+                // A direct handoff queue and zero keep-alive retire each worker
+                // immediately after its task. Hide pool configuration from callers.
+                locals.extend(factory(true, true, true, linker, code)?);
+                code.push(W::StructNew(linker.builtin_instance(builtin(Delegated))));
+                Ok(locals)
+            }
             Self::PolicyInit | Self::RunHook | Self::OnShutdown => Ok(Vec::new()),
             Self::Reject(kind) => execute::reject(kind, linker, code),
             Self::Execute => execute::submit(class, linker, code),
@@ -592,6 +630,7 @@ fn init<R: Read + Seek>(
 fn factory<R: Read + Seek>(
     cached: bool,
     has_factory: bool,
+    per_task: bool,
     linker: &mut Linker<R>,
     code: &mut Vec<W<'static>>,
 ) -> Result<Vec<ValType>> {
@@ -625,7 +664,7 @@ fn factory<R: Read + Seek>(
         } else {
             W::LocalGet(0)
         },
-        W::I64Const(if cached { 60 } else { 0 }),
+        W::I64Const(if cached && !per_task { 60 } else { 0 }),
         W::Call(linker.initialize(unit.owner)),
         W::GlobalGet(unit.index),
         W::StructNewDefault(queue),

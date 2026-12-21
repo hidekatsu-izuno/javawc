@@ -15,7 +15,7 @@ jar cfe "$work/app.jar" ProcessPipelineProbe -C "$work" ProcessPipelineProbe.cla
 if (( $# == 0 )); then set -- 25 11; fi
 for release in "$@"; do
     target/debug/javawc-cli compile --java-version "$release" "$work/app.jar" -o "$work/app.wasm"
-    timeout 180s target/debug/javawc-cli run --dir "$work/out::." --allow-process "cat=$(type -P cat)" \
+    timeout 180s target/debug/javawc-cli run --allow-dir "$work/out::." --allow-process "cat=$(type -P cat)" \
         --allow-process "tr=$(type -P tr)" --allow-process "emit=$work/bin/emit" "$work/app.wasm" > "$work/actual" || { cat "$work/actual"; exit 1; }
     diff -u "$work/expected" "$work/actual"
     cmp "$work/ref/result" "$work/out/result"

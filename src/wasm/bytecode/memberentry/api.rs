@@ -25,6 +25,7 @@ pub(in crate::wasm::bytecode) enum Class {
     DynamicConstantSymbol,
     PoolIterator,
     PoolBuilder,
+    TemporaryPool,
     PoolUtf8Entry,
     PoolClassEntry,
     PoolIntegerEntry,
@@ -38,6 +39,12 @@ pub(in crate::wasm::bytecode) enum Class {
     ParsedMethodHandleEntry,
     ParsedBootstrapMethodEntry,
     ParsedConstantDynamicEntry,
+    ClassSignature,
+    MethodSignature,
+    TypeParam,
+    ParsedClassSignature,
+    ParsedMethodSignature,
+    ParsedTypeParam,
     Signature,
     BaseTypeSig,
     ClassTypeSig,
@@ -90,6 +97,7 @@ impl Class {
         Self::DynamicConstantSymbol,
         Self::PoolIterator,
         Self::PoolBuilder,
+        Self::TemporaryPool,
         Self::PoolUtf8Entry,
         Self::PoolClassEntry,
         Self::PoolIntegerEntry,
@@ -103,6 +111,12 @@ impl Class {
         Self::ParsedMethodHandleEntry,
         Self::ParsedBootstrapMethodEntry,
         Self::ParsedConstantDynamicEntry,
+        Self::ClassSignature,
+        Self::MethodSignature,
+        Self::TypeParam,
+        Self::ParsedClassSignature,
+        Self::ParsedMethodSignature,
+        Self::ParsedTypeParam,
         Self::Signature,
         Self::BaseTypeSig,
         Self::ClassTypeSig,
@@ -161,8 +175,9 @@ impl Class {
             Self::DynamicConstantSymbol => "javawc/internal/DynamicConstantSymbol",
             Self::PoolIterator => "javawc/internal/ConstantPoolIterator",
             Self::PoolBuilder => "javawc/internal/ConstantPoolBuilderImpl",
-            Self::PoolUtf8Entry => "javawc/internal/PoolUtf8Entry",
-            Self::PoolClassEntry => "javawc/internal/PoolClassEntry",
+            Self::TemporaryPool => "jdk/internal/classfile/impl/TemporaryConstantPool",
+            Self::PoolUtf8Entry => "jdk/internal/classfile/impl/AbstractPoolEntry$Utf8EntryImpl",
+            Self::PoolClassEntry => "jdk/internal/classfile/impl/AbstractPoolEntry$ClassEntryImpl",
             Self::PoolIntegerEntry => "javawc/internal/PoolIntegerEntry",
             Self::PoolFloatEntry => "javawc/internal/PoolFloatEntry",
             Self::PoolLongEntry => "javawc/internal/PoolLongEntry",
@@ -174,6 +189,12 @@ impl Class {
             Self::ParsedMethodHandleEntry => "javawc/internal/ParsedMethodHandleEntry",
             Self::ParsedBootstrapMethodEntry => "javawc/internal/ParsedBootstrapMethodEntry",
             Self::ParsedConstantDynamicEntry => "javawc/internal/ParsedConstantDynamicEntry",
+            Self::ClassSignature => "java/lang/classfile/ClassSignature",
+            Self::MethodSignature => "java/lang/classfile/MethodSignature",
+            Self::TypeParam => "java/lang/classfile/Signature$TypeParam",
+            Self::ParsedClassSignature => "javawc/internal/ParsedClassSignature",
+            Self::ParsedMethodSignature => "javawc/internal/ParsedMethodSignature",
+            Self::ParsedTypeParam => "javawc/internal/ParsedTypeParam",
             Self::Signature => "java/lang/classfile/Signature",
             Self::BaseTypeSig => "java/lang/classfile/Signature$BaseTypeSig",
             Self::ClassTypeSig => "java/lang/classfile/Signature$ClassTypeSig",
@@ -221,11 +242,12 @@ impl Class {
             | Self::ConstantPoolBuilder
             | Self::ModuleDesc
             | Self::PackageDesc
+            | Self::ClassSignature | Self::MethodSignature
             | Self::Signature
             | Self::DirectMethodHandleDesc
             | Self::MethodHandleDesc => 1537,
             Self::ConstantPoolException => 1,
-            Self::BaseTypeSig
+            Self::TypeParam | Self::BaseTypeSig
             | Self::ClassTypeSig
             | Self::TypeVarSig
             | Self::ArrayTypeSig
@@ -241,6 +263,7 @@ impl Class {
             | Self::DynamicConstantSymbol
             | Self::PoolIterator
             | Self::PoolBuilder
+            | Self::TemporaryPool
             | Self::PoolUtf8Entry
             | Self::PoolClassEntry
             | Self::PoolIntegerEntry
@@ -255,7 +278,7 @@ impl Class {
             | Self::ParsedBootstrapMethodEntry
             | Self::ParsedConstantDynamicEntry => 16,
             Self::DynamicCallSiteDesc => 17,
-            Self::BoundArg
+            Self::ParsedClassSignature | Self::ParsedMethodSignature | Self::ParsedTypeParam | Self::BoundArg
             | Self::StarArg
             | Self::ParsedFieldRefEntry
             | Self::ParsedMethodRefEntry
@@ -270,6 +293,10 @@ impl Class {
     }
     pub(in crate::wasm::bytecode) fn interfaces(self) -> Vec<Builtin> {
         match self {
+            Self::ClassSignature | Self::MethodSignature | Self::TypeParam => vec![],
+            Self::ParsedClassSignature => vec![Builtin::MemberEntry(Self::ClassSignature)],
+            Self::ParsedMethodSignature => vec![Builtin::MemberEntry(Self::MethodSignature)],
+            Self::ParsedTypeParam => vec![Builtin::MemberEntry(Self::TypeParam)],
             Self::MemberRefEntry
             | Self::NameAndTypeEntry
             | Self::DynamicConstantPoolEntry
@@ -303,7 +330,7 @@ impl Class {
             Self::ModuleDescImpl => vec![Builtin::MemberEntry(Self::ModuleDesc)],
             Self::PackageDescImpl => vec![Builtin::MemberEntry(Self::PackageDesc)],
             Self::PoolIterator => vec![contract("java/util/Iterator")],
-            Self::PoolBuilder => vec![Builtin::MemberEntry(Self::ConstantPoolBuilder)],
+            Self::PoolBuilder | Self::TemporaryPool => vec![Builtin::MemberEntry(Self::ConstantPoolBuilder)],
             Self::PoolUtf8Entry => vec![contract("java/lang/classfile/constantpool/Utf8Entry")],
             Self::PoolClassEntry => vec![contract("java/lang/classfile/constantpool/ClassEntry")],
             Self::PoolIntegerEntry => {
@@ -739,7 +766,7 @@ pub(super) fn entries(k: Class) -> &'static [(&'static str, &'static str, u16)] 
             ("hasNext", "()Z", 1),
             ("next", "()Ljava/lang/Object;", 1),
         ],
-        Class::PoolBuilder => &[
+        Class::PoolBuilder | Class::TemporaryPool => &[
             ("bootstrapMethodCount", "()I", 1),
             (
                 "bootstrapMethodEntry",
@@ -1074,6 +1101,57 @@ pub(super) fn entries(k: Class) -> &'static [(&'static str, &'static str, u16)] 
             ("nameAndType", NAT, 1),
             ("tag", "()I", 1),
             ("width", "()I", 1),
+        ],
+        Class::ClassSignature => &[
+            ("parseFrom", "(Ljava/lang/String;)Ljava/lang/classfile/ClassSignature;", 9),
+            ("of", "(Ljava/lang/classfile/Signature$ClassTypeSig;[Ljava/lang/classfile/Signature$ClassTypeSig;)Ljava/lang/classfile/ClassSignature;", 137),
+            ("of", "(Ljava/util/List;Ljava/lang/classfile/Signature$ClassTypeSig;[Ljava/lang/classfile/Signature$ClassTypeSig;)Ljava/lang/classfile/ClassSignature;", 137),
+            ("typeParameters", "()Ljava/util/List;", 1025),
+            ("superclassSignature", "()Ljava/lang/classfile/Signature$ClassTypeSig;", 1025),
+            ("superinterfaceSignatures", "()Ljava/util/List;", 1025),
+            ("signatureString", "()Ljava/lang/String;", 1025),
+        ],
+        Class::ParsedClassSignature => &[
+            ("equals", "(Ljava/lang/Object;)Z", 1),
+            ("hashCode", "()I", 1),
+            ("typeParameters", "()Ljava/util/List;", 1),
+            ("superclassSignature", "()Ljava/lang/classfile/Signature$ClassTypeSig;", 1),
+            ("superinterfaceSignatures", "()Ljava/util/List;", 1),
+            ("signatureString", "()Ljava/lang/String;", 1),
+        ],
+        Class::MethodSignature => &[
+            ("parseFrom", "(Ljava/lang/String;)Ljava/lang/classfile/MethodSignature;", 9),
+            ("of", "(Ljava/lang/constant/MethodTypeDesc;)Ljava/lang/classfile/MethodSignature;", 9),
+            ("of", "(Ljava/lang/classfile/Signature;[Ljava/lang/classfile/Signature;)Ljava/lang/classfile/MethodSignature;", 137),
+            ("of", "(Ljava/util/List;Ljava/util/List;Ljava/lang/classfile/Signature;[Ljava/lang/classfile/Signature;)Ljava/lang/classfile/MethodSignature;", 137),
+            ("typeParameters", "()Ljava/util/List;", 1025),
+            ("result", "()Ljava/lang/classfile/Signature;", 1025),
+            ("arguments", "()Ljava/util/List;", 1025),
+            ("throwableSignatures", "()Ljava/util/List;", 1025),
+            ("signatureString", "()Ljava/lang/String;", 1025),
+        ],
+        Class::ParsedMethodSignature => &[
+            ("equals", "(Ljava/lang/Object;)Z", 1),
+            ("hashCode", "()I", 1),
+            ("typeParameters", "()Ljava/util/List;", 1),
+            ("result", "()Ljava/lang/classfile/Signature;", 1),
+            ("arguments", "()Ljava/util/List;", 1),
+            ("throwableSignatures", "()Ljava/util/List;", 1),
+            ("signatureString", "()Ljava/lang/String;", 1),
+        ],
+        Class::TypeParam => &[
+            ("of", "(Ljava/lang/String;Ljava/lang/classfile/Signature$RefTypeSig;[Ljava/lang/classfile/Signature$RefTypeSig;)Ljava/lang/classfile/Signature$TypeParam;", 137),
+            ("of", "(Ljava/lang/String;Ljava/util/Optional;[Ljava/lang/classfile/Signature$RefTypeSig;)Ljava/lang/classfile/Signature$TypeParam;", 137),
+            ("identifier", "()Ljava/lang/String;", 1025),
+            ("classBound", "()Ljava/util/Optional;", 1025),
+            ("interfaceBounds", "()Ljava/util/List;", 1025),
+        ],
+        Class::ParsedTypeParam => &[
+            ("equals", "(Ljava/lang/Object;)Z", 1),
+            ("hashCode", "()I", 1),
+            ("identifier", "()Ljava/lang/String;", 1),
+            ("classBound", "()Ljava/util/Optional;", 1),
+            ("interfaceBounds", "()Ljava/util/List;", 1),
         ],
         Class::Signature => &[
             (

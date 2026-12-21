@@ -17,7 +17,7 @@ const NEWER: u32 = 4;
 // extra links on every submission and retains the pool-wide drain order.
 const LOCAL_HEAD: u32 = THREAD_POOL + 2;
 const LOCAL_TAIL: u32 = THREAD_POOL + 3;
-const LOCAL_COUNT: u32 = THREAD_POOL + 4;
+pub(super) const LOCAL_COUNT: u32 = THREAD_POOL + 4;
 const DELEGATE: u32 = 0;
 const NEXT_TASK: &str = "()Ljava/util/concurrent/ForkJoinTask;";
 const POOL_TYPE: &str = "()Ljava/util/concurrent/ForkJoinPool;";
@@ -132,6 +132,30 @@ impl Method {
                 W::RefIsNull,
                 W::If(BlockType::Empty),
                 W::Return,
+                W::End,
+            ]);
+            field(class, SUBMITTER, 0, code);
+            code.extend([
+                W::Call(linker.current_thread()),
+                W::RefEq,
+                W::I32Eqz,
+                W::If(BlockType::Empty),
+            ]);
+            field(class, OWNER, 0, code);
+            code.push(cast(pool));
+            field(class, OWNER, 0, code);
+            code.extend([
+                cast(pool),
+                W::StructGet {
+                    struct_type_index: pool,
+                    field_index: fork_join::STEALS,
+                },
+                W::I64Const(1),
+                W::I64Add,
+                W::StructSet {
+                    struct_type_index: pool,
+                    field_index: fork_join::STEALS,
+                },
                 W::End,
             ]);
             code.extend([W::LocalGet(0), W::Call(linker.unlink_fork())]);
@@ -364,6 +388,7 @@ impl Method {
 
 pub(super) fn enqueue<R: Read + Seek>(
     pool: u32,
+    external: bool,
     linker: &mut Linker<R>,
     code: &mut Vec<W<'static>>,
 ) -> Result<()> {
@@ -374,7 +399,11 @@ pub(super) fn enqueue<R: Read + Seek>(
     code.extend([
         W::LocalGet(1),
         W::LocalGet(0),
-        W::Call(linker.current_thread()),
+        if external {
+            W::RefNull(NULL_REF)
+        } else {
+            W::Call(linker.current_thread())
+        },
     ]);
     field(pool, HEAD, 0, code);
     code.extend([

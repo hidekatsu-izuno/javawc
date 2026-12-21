@@ -53,25 +53,23 @@ impl Factory {
             Self::Array | Self::List => {
                 code.push(W::LocalGet(0));
                 if matches!(self, Self::List) {
-                    list_to_array(class, 1, array, linker, code)?;
+                    list_to_array(class, 1, array, 2, linker, code)?;
                     code.push(W::LocalSet(1));
                 }
-                length(1, array, linker, code);
-                check_slots(linker, code);
-                code.extend([
-                    W::LocalGet(1),
-                    W::Call(linker.array_helper(ArrayHelper::Clone)),
-                ]);
-                Vec::new()
+                nonnull(1, linker, code);
+                code.push(W::Call(linker.array_helper(ArrayHelper::Clone)));
+                if matches!(self, Self::List) {
+                    vec![ValType::I32]
+                } else {
+                    Vec::new()
+                }
             }
             Self::Leading => {
                 const COUNT: u32 = 3;
                 const RESULT: u32 = 4;
                 length(2, array, linker, code);
-                code.extend([W::LocalTee(COUNT), W::I32Const(1), W::I32Add]);
-                check_slots(linker, code);
                 code.extend([
-                    W::LocalGet(COUNT),
+                    W::LocalTee(COUNT),
                     W::I32Const(1),
                     W::I32Add,
                     W::ArrayNewDefault(array),
@@ -101,15 +99,13 @@ impl Factory {
                 let append_array = matches!(self, Self::GenericArray);
                 let result = if append_array { 2 } else { 1 };
                 let object = linker.class_mirror(OBJECT).1;
-                code.push(W::LocalGet(0));
-                check_slots(linker, code);
+                check_slot_local(0, linker, code)?;
                 code.push(W::LocalGet(0));
                 if append_array {
                     code.extend([W::LocalGet(1), W::I32Add]);
                 }
                 code.push(W::LocalSet(result + 1));
-                code.push(W::LocalGet(result + 1));
-                check_slots(linker, code);
+                check_slot_local(result + 1, linker, code)?;
                 code.extend([
                     W::Call(object),
                     W::LocalGet(result + 1),
@@ -203,7 +199,7 @@ fn insert<R: Read + Seek>(
     let position = source + 4;
     let result = source + 5;
     if list {
-        list_to_array(class, source, array, linker, code)?;
+        list_to_array(class, source, array, added, linker, code)?;
         code.push(W::LocalSet(source));
     }
     load(class, PARAMETERS, code);
@@ -216,8 +212,16 @@ fn insert<R: Read + Seek>(
     code.extend([W::LocalTee(position), W::LocalGet(old_count), W::I32GtU]);
     reject_if(Builtin::IndexOutOfBoundsException, linker, code);
     length(source, array, linker, code);
-    code.extend([W::LocalTee(added), W::LocalGet(old_count), W::I32Add]);
-    check_slots(linker, code);
+    // OpenJDK checks the inserted array separately before combining the two
+    // signatures. Only 128 or more parameters can exceed 255 slots on their own.
+    code.extend([
+        W::LocalTee(added),
+        W::I32Const(MAX_SLOTS / 2),
+        W::I32GtU,
+        W::If(BlockType::Empty),
+    ]);
+    scan_parameters(source, array, result + 1, None, linker, code)?;
+    code.push(W::End);
     code.extend([
         W::LocalGet(added),
         W::LocalGet(old_count),
@@ -272,6 +276,10 @@ fn insert<R: Read + Seek>(
         ValType::I32,
         ValType::I32,
         PAYLOAD,
+        ValType::I32,
+        ValType::I32,
+        PAYLOAD,
+        ValType::I32,
     ])
 }
 
@@ -330,6 +338,7 @@ fn list_to_array<R: Read + Seek>(
     class: u32,
     list: u32,
     array: u32,
+    size_local: u32,
     linker: &mut Linker<R>,
     code: &mut Vec<W<'static>>,
 ) -> Result<()> {
@@ -345,7 +354,8 @@ fn list_to_array<R: Read + Seek>(
     };
     nonnull(list, linker, code);
     code.push(W::Call(linker.virtual_call(class, &size, true)?.0));
-    check_slots(linker, code);
+    code.push(W::LocalSet(size_local));
+    check_slot_local(size_local, linker, code)?;
     code.extend([
         W::LocalGet(list),
         W::ArrayNewFixed {
@@ -480,48 +490,15 @@ pub(in crate::wasm::bytecode) fn create<R: Read + Seek>(
     mirror_id(mirror, &mut code);
     code.push(W::LocalSet(ID));
     flags(ID, PRIMITIVES, WRAPPERS, true, linker, &mut code);
-    length(1, array, linker, &mut code);
-    code.push(W::LocalTee(SLOTS));
-    check_slots(linker, &mut code);
+    scan_parameters(
+        1,
+        array,
+        INDEX,
+        Some((PRIMITIVES, WRAPPERS)),
+        linker,
+        &mut code,
+    )?;
     code.extend([
-        W::Block(BlockType::Empty),
-        W::Loop(BlockType::Empty),
-        W::LocalGet(INDEX),
-    ]);
-    array_local(array, 1, &mut code);
-    code.extend([W::ArrayLen, W::I32GeU, W::BrIf(1)]);
-    array_local(array, 1, &mut code);
-    code.extend([W::LocalGet(INDEX), W::ArrayGet(array), W::LocalSet(CLASS)]);
-    nonnull(CLASS, linker, &mut code);
-    mirror_id(mirror, &mut code);
-    code.extend([
-        W::LocalTee(ID),
-        W::I32Const(Primitive::Void.mirror_id()),
-        W::I32Eq,
-    ]);
-    reject_if(Builtin::IllegalArgumentException, linker, &mut code);
-    flags(ID, PRIMITIVES, WRAPPERS, false, linker, &mut code);
-    code.extend([
-        W::LocalGet(ID),
-        W::I32Const(Primitive::Long.mirror_id()),
-        W::I32Eq,
-        W::LocalGet(ID),
-        W::I32Const(Primitive::Double.mirror_id()),
-        W::I32Eq,
-        W::I32Or,
-        W::LocalGet(SLOTS),
-        W::I32Add,
-        W::LocalTee(SLOTS),
-    ]);
-    check_slots(linker, &mut code);
-    code.extend([
-        W::LocalGet(INDEX),
-        W::I32Const(1),
-        W::I32Add,
-        W::LocalSet(INDEX),
-        W::Br(0),
-        W::End,
-        W::End,
         W::LocalGet(0),
         W::LocalGet(1),
         W::RefNull(NULL_REF),
@@ -555,6 +532,75 @@ pub(in crate::wasm::bytecode) fn create<R: Read + Seek>(
             code,
         ),
     ))
+}
+
+// Scratch locals are index, slot count, current class mirror and class ID.
+fn scan_parameters<R: Read + Seek>(
+    source: u32,
+    array: u32,
+    index: u32,
+    collect_flags: Option<(u32, u32)>,
+    linker: &mut Linker<R>,
+    code: &mut Vec<W<'static>>,
+) -> Result<()> {
+    let slots = index + 1;
+    let component = index + 2;
+    let id = index + 3;
+    let mirror = linker.classes.load_builtin(Builtin::Class);
+    length(source, array, linker, code);
+    code.push(W::LocalSet(slots));
+    code.extend([
+        W::Block(BlockType::Empty),
+        W::Loop(BlockType::Empty),
+        W::LocalGet(index),
+    ]);
+    array_local(array, source, code);
+    code.extend([W::ArrayLen, W::I32GeU, W::BrIf(1)]);
+    array_local(array, source, code);
+    code.extend([
+        W::LocalGet(index),
+        W::ArrayGet(array),
+        W::LocalSet(component),
+    ]);
+    nonnull(component, linker, code);
+    mirror_id(mirror, code);
+    code.extend([
+        W::LocalTee(id),
+        W::I32Const(Primitive::Void.mirror_id()),
+        W::I32Eq,
+    ]);
+    code.push(W::If(BlockType::Empty));
+    exceptions::throw_new_with_message(
+        linker.exception(Builtin::IllegalArgumentException),
+        W::Call(super::concat::word("parameter type cannot be void", linker)),
+        code,
+    );
+    code.push(W::End);
+    if let Some((primitives, wrappers)) = collect_flags {
+        flags(id, primitives, wrappers, false, linker, code);
+    }
+    code.extend([
+        W::LocalGet(id),
+        W::I32Const(Primitive::Long.mirror_id()),
+        W::I32Eq,
+        W::LocalGet(id),
+        W::I32Const(Primitive::Double.mirror_id()),
+        W::I32Eq,
+        W::I32Or,
+        W::LocalGet(slots),
+        W::I32Add,
+        W::LocalSet(slots),
+        W::LocalGet(index),
+        W::I32Const(1),
+        W::I32Add,
+        W::LocalSet(index),
+        W::Br(0),
+        W::End,
+        W::End,
+    ]);
+    // Validate every parameter before reporting the full JVM slot count.
+    check_slot_local(slots, linker, code)?;
+    Ok(())
 }
 
 fn flags<R: Read + Seek>(
@@ -637,9 +683,33 @@ fn reject_if<R: Read + Seek>(class: Builtin, linker: &mut Linker<R>, code: &mut 
     code.push(W::End);
 }
 
-fn check_slots<R: Read + Seek>(linker: &mut Linker<R>, code: &mut Vec<W<'static>>) {
-    code.extend([W::I32Const(MAX_SLOTS), W::I32GtU]);
-    reject_if(Builtin::IllegalArgumentException, linker, code);
+pub(super) fn check_slot_local<R: Read + Seek>(
+    local: u32,
+    linker: &mut Linker<R>,
+    code: &mut Vec<W<'static>>,
+) -> Result<()> {
+    let chars = linker.classes.load("[C")?;
+    code.extend([
+        W::LocalGet(local),
+        W::I32Const(MAX_SLOTS),
+        W::I32GtU,
+        W::If(BlockType::Empty),
+    ]);
+    exceptions::throw_new_with_detail(
+        linker.exception(Builtin::IllegalArgumentException),
+        [
+            W::Call(super::concat::word("bad parameter count ", linker)),
+            W::LocalGet(local),
+            W::I64ExtendI32S,
+            W::Call(linker.integral_chars()),
+            W::RefCastNonNull(HeapType::Concrete(chars)),
+            W::StructNew(linker.runtime_string()),
+            W::Call(linker.concatenate_strings(2)),
+        ],
+        code,
+    );
+    code.push(W::End);
+    Ok(())
 }
 
 fn copy(

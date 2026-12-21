@@ -56,6 +56,7 @@ pub(in crate::wasm::bytecode) enum Input {
 #[derive(Clone, Copy)]
 pub(in crate::wasm::bytecode) enum Method {
     Initialize(Input),
+    View(View),
     Size(bool),
     Get,
     Set,
@@ -99,6 +100,15 @@ impl Method {
         (CopyOnWriteArrayList, "<init>", "()V") => Self::Initialize(Input::Empty),
         (CopyOnWriteArrayList, "<init>", "([Ljava/lang/Object;)V") => Self::Initialize(Input::Array),
         (CopyOnWriteArrayList, "<init>", "(Ljava/util/Collection;)V") => Self::Initialize(Input::Collection),
+        (CopyOnWriteArrayList | CopyOnWriteSubList, "subList", "(II)Ljava/util/List;") => Self::View(View::Create(class == CopyOnWriteSubList)),
+        (CopyOnWriteSubList, "size", "()I") => Self::View(View::Size),
+        (CopyOnWriteSubList, "get", GET) => Self::View(View::Index("get", GET, 0)),
+        (CopyOnWriteSubList, "set", SET) => Self::View(View::Index("set", SET, 0)),
+        (CopyOnWriteSubList, "remove", GET) => Self::View(View::Index("remove", GET, -1)),
+        (CopyOnWriteSubList, "add", ADD_AT) => Self::View(View::Index("add", ADD_AT, 1)),
+        (CopyOnWriteSubList, "clear", "()V") => Self::View(View::Clear),
+        (CopyOnWriteSubList, "iterator", ITERATOR) => Self::View(View::Iterator(false)),
+        (CopyOnWriteSubList, "listIterator", ITERATE | ITERATE_AT) => Self::View(View::Iterator(descriptor == ITERATE_AT)),
         (CopyOnWriteArrayList, "size", "()I") => Self::Size(false),
         (CopyOnWriteArrayList, "isEmpty", "()Z") => Self::Size(true),
         (CopyOnWriteArrayList, "get", GET) => Self::Get,
@@ -142,12 +152,19 @@ impl Method {
     pub(super) fn locks(self) -> bool {
         matches!(
             self,
-            Self::Set | Self::Add(_) | Self::Remove(true) | Self::Clear | Self::Bulk(..)
+            Self::View(_)
+                | Self::Set
+                | Self::Add(_)
+                | Self::Remove(true)
+                | Self::Clear
+                | Self::Bulk(..)
         )
     }
 
     fn parameters(self) -> u32 {
         match self {
+            Self::View(View::Create(_) | View::Index(_, ADD_AT | SET, _)) => 3,
+            Self::View(View::Size | View::Clear | View::Iterator(false)) => 1,
             Self::Set
             | Self::Add(true)
             | Self::Find { indexed: true, .. }
@@ -183,6 +200,7 @@ impl Method {
         };
         let mut locals = Locals::new(self.parameters());
         match self {
+            Self::View(view) => view.emit(layout, &mut locals, linker, &mut code)?,
             Self::Initialize(input) => {
                 let private_lock = linker.builtin_instance(Builtin::Object);
                 code.extend([
@@ -1304,4 +1322,187 @@ fn traverse<R: Read + Seek>(
         }
     }
     Ok(())
+}
+
+// The inherited AbstractList modCount occupies slot zero. The monitor is shared
+// with the root, and the expected snapshot detects even non-structural writes.
+pub(super) const VIEW_FIELDS: &[ValType] = &[PAYLOAD, PAYLOAD, PAYLOAD, ValType::I32, ValType::I32];
+#[derive(Clone, Copy)]
+pub(in crate::wasm::bytecode) enum View {
+    Create(bool),
+    Index(&'static str, &'static str, i32),
+    Size,
+    Clear,
+    Iterator(bool),
+}
+
+impl View {
+    fn emit<R: Read + Seek>(
+        self,
+        layout: Layout,
+        locals: &mut Locals,
+        linker: &mut Linker<R>,
+        code: &mut Vec<W<'static>>,
+    ) -> Result<()> {
+        const ROOT: u32 = 2;
+        const EXPECTED: u32 = 3;
+        const OFFSET: u32 = 4;
+        const SIZE: u32 = 5;
+        let class = layout.class;
+        let base = linker
+            .classes
+            .load_builtin(Builtin::Collections(CopyOnWriteArrayList));
+        let root = locals.reference();
+        let array = locals.reference();
+        let offset = locals.integer();
+        let size = locals.integer();
+        let initial = matches!(self, Self::Create(false));
+        if initial {
+            code.push(W::LocalGet(0));
+        } else {
+            code.extend(get(class, ROOT, 0));
+        }
+        code.push(W::LocalSet(root));
+        code.extend(get(base, SNAPSHOT, root));
+        code.push(W::LocalSet(array));
+        if initial {
+            code.extend([W::LocalGet(array), cast(layout.array), W::ArrayLen]);
+        } else {
+            code.extend(get(class, EXPECTED, 0));
+            code.extend([
+                W::LocalGet(array),
+                W::RefEq,
+                W::I32Eqz,
+                W::If(BlockType::Empty),
+            ]);
+            code.extend(exceptions::throw_new(
+                linker.exception(Builtin::ConcurrentModificationException),
+            ));
+            code.push(W::End);
+            code.extend(get(class, OFFSET, 0));
+            code.push(W::LocalSet(offset));
+            code.extend(get(class, SIZE, 0));
+        }
+        code.push(W::LocalSet(size));
+        match self {
+            Self::Size => code.push(W::LocalGet(size)),
+            Self::Create(_) => {
+                code.extend([
+                    W::LocalGet(1),
+                    W::LocalGet(2),
+                    W::I32GtU,
+                    W::LocalGet(2),
+                    W::LocalGet(size),
+                    W::I32GtU,
+                    W::I32Or,
+                    W::If(BlockType::Empty),
+                ]);
+                code.extend(exceptions::throw_new(
+                    linker.exception(Builtin::IndexOutOfBoundsException),
+                ));
+                code.extend([W::End, W::I32Const(0)]);
+                code.extend(get(base, LOCK, root));
+                code.extend([
+                    W::LocalGet(root),
+                    W::LocalGet(array),
+                    W::LocalGet(offset),
+                    W::LocalGet(1),
+                    W::I32Add,
+                    W::LocalGet(2),
+                    W::LocalGet(1),
+                    W::I32Sub,
+                    W::StructNew(linker.builtin_instance(Builtin::Collections(CopyOnWriteSubList))),
+                ]);
+            }
+            Self::Iterator(indexed) => {
+                if indexed {
+                    bounds(1, size, Bounds::Cursor, locals, linker, code)?;
+                }
+                let snapshot = layout.allocate([W::LocalGet(size)], locals, code);
+                layout.segment(
+                    snapshot,
+                    W::I32Const(0),
+                    array,
+                    W::LocalGet(offset),
+                    [W::LocalGet(size)],
+                    code,
+                );
+                code.extend([
+                    W::LocalGet(snapshot),
+                    if indexed {
+                        W::LocalGet(1)
+                    } else {
+                        W::I32Const(0)
+                    },
+                    W::StructNew(
+                        linker.builtin_instance(Builtin::Collections(CopyOnWriteIterator)),
+                    ),
+                ]);
+            }
+            Self::Index(name, desc, delta) => {
+                code.extend([
+                    W::LocalGet(1),
+                    W::LocalGet(size),
+                    if delta > 0 { W::I32GtU } else { W::I32GeU },
+                    W::If(BlockType::Empty),
+                ]);
+                code.extend(exceptions::throw_new(
+                    linker.exception(Builtin::IndexOutOfBoundsException),
+                ));
+                code.extend([
+                    W::End,
+                    W::LocalGet(root),
+                    W::LocalGet(offset),
+                    W::LocalGet(1),
+                    W::I32Add,
+                ]);
+                if matches!(desc, SET | ADD_AT) {
+                    code.push(W::LocalGet(2));
+                }
+                code.push(W::Call(call(linker, CopyOnWriteArrayList, name, desc)?));
+                if delta != 0 {
+                    super::tree_set::bump(class, SIZE, 0, delta, code);
+                }
+            }
+            Self::Clear => {
+                let count = layout.length_local(array, locals, code);
+                let copy = layout.allocate(
+                    [W::LocalGet(count), W::LocalGet(size), W::I32Sub],
+                    locals,
+                    code,
+                );
+                layout.segment(
+                    copy,
+                    W::I32Const(0),
+                    array,
+                    W::I32Const(0),
+                    [W::LocalGet(offset)],
+                    code,
+                );
+                let end = locals.integer();
+                code.extend([
+                    W::LocalGet(offset),
+                    W::LocalGet(size),
+                    W::I32Add,
+                    W::LocalSet(end),
+                ]);
+                layout.segment(
+                    copy,
+                    W::LocalGet(offset),
+                    array,
+                    W::LocalGet(end),
+                    [W::LocalGet(count), W::LocalGet(end), W::I32Sub],
+                    code,
+                );
+                super::tree_set::write(base, SNAPSHOT, root, W::LocalGet(copy), code);
+                super::tree_set::write(class, SIZE, 0, W::I32Const(0), code);
+            }
+        }
+        if matches!(self, Self::Index(..) | Self::Clear) {
+            code.extend([W::LocalGet(0), cast(class)]);
+            code.extend(get(base, SNAPSHOT, root));
+            code.push(set(class, EXPECTED));
+        }
+        Ok(())
+    }
 }

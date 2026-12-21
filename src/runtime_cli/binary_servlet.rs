@@ -37,7 +37,7 @@ use javawc::wasm::archive_runtime::{self as abi, Import, ServletMappings};
 use std::{cell::OnceCell, path::PathBuf, sync::Arc};
 use tokio::sync::oneshot;
 use wasmtime::{Caller, Linker, Store, TypedFunc};
-use wasmtime_wasi::{FsPerms, WasiCtx};
+use wasmtime_wasi::WasiCtx;
 use wasmtime_wasi_http::{Error, WasiBody};
 
 use self::dispatch::{DefaultServlet, Dispatch, RequestPath, Routing};
@@ -216,13 +216,9 @@ impl Deployment {
         image.link_servlet(&mut linker)?;
         link_servlet(&mut linker)?;
         let mut wasi = WasiCtx::builder();
+        super::network::configure_wasi(&mut wasi);
         let temporary = super::servlet_host::ServletDirectory::mount(&mut wasi)?;
-        for (host, guest) in directories {
-            wasi.preopened_dir(host, guest, FsPerms::ReadWrite)
-                .map_err(|error| {
-                    error.context(format!("preopening {} for {guest}", host.display()))
-                })?;
-        }
+        super::preopen_directories(&mut wasi, directories)?;
         let mounts = super::unix_filesystem::mounts(&mut wasi.build_p1())?;
         let mut store = Store::new(
             &engine,
@@ -784,15 +780,17 @@ impl Exchange {
                 .find(|(key, _)| *key == name)?;
             return Some(cookies::unquote(value).iter().copied().map(u16::from).collect());
         }
-        if kind == abi::SERVLET_PARAMETER {
-            let name = name?;
-            return self
-                .parameters()
-                .flat_map(|query| query.split('&'))
-                .map(|entry| entry.split_once('=').unwrap_or((entry, "")))
-                .find(|(key, _)| parameters::decode_query(key).as_deref() == Some(name))
-                .and_then(|(_, value)| parameters::decode_query(value))
-                .map(|part| part.encode_utf16().collect());
+        if matches!(kind, abi::REST_MATRIX | abi::REST_ENCODED_MATRIX) {
+            return Some(parameters::matrix_values(self, name?, kind == abi::REST_ENCODED_MATRIX)
+                .next()?.encode_utf16().collect());
+        }
+        if matches!(kind, abi::SERVLET_PARAMETER | abi::REST_ENCODED_QUERY) {
+            let value = parameters::query_values(self, name?).next()?;
+            return if kind == abi::REST_ENCODED_QUERY {
+                Some(value.encode_utf16().collect())
+            } else {
+                Some(parameters::decode_query(value)?.encode_utf16().collect())
+            };
         }
         let text = match kind {
             abi::SERVLET_METHOD => self.dispatch_method().as_str(),

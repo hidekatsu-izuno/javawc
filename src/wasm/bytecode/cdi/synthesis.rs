@@ -1,5 +1,5 @@
 //! Build-time synthetic bean and observer declarations cross the temporary store as
-//! names and scalar values. Creators, disposers and observers read Parameters in the WAR.
+//! names and typed values. Creators, disposers and observers read Parameters in the WAR.
 use super::*;
 use crate::wasm::{archive_runtime::Import, bytecode::standard};
 
@@ -88,6 +88,17 @@ pub(super) fn emit<R: Read + Seek>(
         ("withParam", "(Ljava/lang/String;Ljava/lang/Class;") => 13,
         ("withParam", "(Ljava/lang/String;J") => 14,
         ("withParam", "(Ljava/lang/String;D") => 15,
+        ("withParam", "(Ljava/lang/String;Ljava/lang/Enum;") => 24,
+        (
+            "withParam",
+            "(Ljava/lang/String;[Z"
+            | "(Ljava/lang/String;[I"
+            | "(Ljava/lang/String;[J"
+            | "(Ljava/lang/String;[D"
+            | "(Ljava/lang/String;[Ljava/lang/String;"
+            | "(Ljava/lang/String;[Ljava/lang/Class;"
+            | "(Ljava/lang/String;[Ljava/lang/Enum;",
+        ) => 21,
         ("addObserver", "(Ljava/lang/Class;") => 16,
         ("declaringClass", "(Ljava/lang/Class;") => 17,
         ("async", "(Z") => 18,
@@ -101,7 +112,7 @@ pub(super) fn emit<R: Read + Seek>(
     if !matches!(op, 6 | 7 | 18) {
         nonnull(1, l, c);
     }
-    if matches!(op, 9 | 13) {
+    if matches!(op, 9 | 13 | 21 | 24) {
         nonnull(2, l, c);
     }
     if owner == SyntheticComponents {
@@ -119,6 +130,16 @@ pub(super) fn emit<R: Read + Seek>(
     } else {
         1
     };
+    if op == 21 {
+        let descriptor = params.strip_prefix("(Ljava/lang/String;").unwrap();
+        array_parameter(descriptor, synthetic, chars, l, c)?;
+        return Ok(Body::new([I, I, PAYLOAD], code));
+    }
+    if op == 24 {
+        enum_parameter(value, synthetic, chars, l, c)?;
+        c.extend([W::Drop, W::LocalGet(0), W::End]);
+        return Ok(Body::new([], code));
+    }
     c.push(W::I32Const(op));
     match op {
         14 | 15 => {
@@ -172,4 +193,179 @@ pub(super) fn emit<R: Read + Seek>(
     }
     c.push(W::End);
     Ok(Body::new([], code))
+}
+
+// Leave the builder handle on the stack. Constant-specific subclasses and
+// overridden toString methods must not change the identity of the constant.
+fn enum_parameter<R: Read + Seek>(
+    value: u32,
+    synthetic: u32,
+    chars: u32,
+    l: &mut Linker<R>,
+    c: &mut Vec<W<'static>>,
+) -> Result<()> {
+    c.extend([
+        W::I32Const(24),
+        W::LocalGet(value),
+        W::Call(virtual_call(
+            Builtin::Enum,
+            "getDeclaringClass",
+            "()Ljava/lang/Class;",
+            l,
+        )?),
+        W::Call(virtual_call(
+            Builtin::Class,
+            "getName",
+            "()Ljava/lang/String;",
+            l,
+        )?),
+    ]);
+    c.extend(standard::backing(l.runtime_string(), chars));
+    c.extend([
+        W::I32Const(0),
+        W::Call(synthetic),
+        W::I32Const(25),
+        W::LocalGet(value),
+        W::Call(virtual_call(
+            Builtin::Enum,
+            "name",
+            "()Ljava/lang/String;",
+            l,
+        )?),
+    ]);
+    c.extend(standard::backing(l.runtime_string(), chars));
+    c.extend([W::I32Const(0), W::Call(synthetic)]);
+    Ok(())
+}
+
+// Run only in the extension store. Reuse scalar operations for each element
+// and preserve the real array class, including an empty concrete enum array.
+fn array_parameter<R: Read + Seek>(
+    descriptor: &str,
+    synthetic: u32,
+    chars: u32,
+    l: &mut Linker<R>,
+    c: &mut Vec<W<'static>>,
+) -> Result<()> {
+    const HANDLE: u32 = 3;
+    const INDEX: u32 = 4;
+    const ITEM: u32 = 5;
+    let array = l.classes.load(descriptor)?;
+    let heap = if descriptor.starts_with("[L") {
+        l.classes.reference_array().unwrap()
+    } else {
+        array
+    };
+    c.extend([
+        W::I32Const(21),
+        W::LocalGet(2),
+        W::Call(virtual_call(
+            Builtin::Object,
+            "getClass",
+            "()Ljava/lang/Class;",
+            l,
+        )?),
+        W::Call(virtual_call(
+            Builtin::Class,
+            "getName",
+            "()Ljava/lang/String;",
+            l,
+        )?),
+    ]);
+    c.extend(standard::backing(l.runtime_string(), chars));
+    c.extend([
+        W::I32Const(0),
+        W::Call(synthetic),
+        W::LocalSet(HANDLE),
+        W::Block(E),
+        W::Loop(E),
+        W::LocalGet(INDEX),
+        W::LocalGet(2),
+        cast(heap),
+        W::ArrayLen,
+        W::I32GeU,
+        W::BrIf(1),
+        W::LocalGet(HANDLE),
+    ]);
+    let load = [W::LocalGet(2), cast(heap), W::LocalGet(INDEX)];
+    match descriptor {
+        "[Z" | "[I" => {
+            c.extend([
+                W::I32Const(if descriptor == "[Z" { 11 } else { 12 }),
+                W::I32Const(0),
+                W::ArrayNewDefault(chars),
+            ]);
+            c.extend(load);
+            c.push(if descriptor == "[Z" {
+                W::ArrayGetU(heap)
+            } else {
+                W::ArrayGet(heap)
+            });
+            c.push(W::Call(synthetic));
+        }
+        "[J" | "[D" => {
+            c.push(W::I32Const(if descriptor == "[J" { 14 } else { 15 }));
+            c.extend(load);
+            c.push(W::ArrayGet(heap));
+            if descriptor == "[D" {
+                c.push(W::I64ReinterpretF64);
+            }
+            c.push(W::Call(l.import(Import::CdiSyntheticWide)));
+        }
+        _ => {
+            c.push(W::Drop);
+            c.extend(load);
+            c.extend([
+                W::ArrayGet(heap),
+                W::LocalTee(ITEM),
+                W::RefIsNull,
+                W::If(BlockType::Result(I)),
+                W::LocalGet(HANDLE),
+                W::I32Const(23),
+                W::I32Const(0),
+                W::ArrayNewDefault(chars),
+                W::I32Const(0),
+                W::Call(synthetic),
+                W::Else,
+                W::LocalGet(HANDLE),
+            ]);
+            if descriptor == "[Ljava/lang/Enum;" {
+                enum_parameter(ITEM, synthetic, chars, l, c)?;
+            } else {
+                let class = descriptor == "[Ljava/lang/Class;";
+                c.extend([W::I32Const(if class { 13 } else { 9 }), W::LocalGet(ITEM)]);
+                if class {
+                    c.push(W::Call(virtual_call(
+                        Builtin::Class,
+                        "getName",
+                        "()Ljava/lang/String;",
+                        l,
+                    )?));
+                }
+                c.extend(standard::backing(l.runtime_string(), chars));
+                c.extend([W::I32Const(0), W::Call(synthetic)]);
+            }
+            c.push(W::End);
+        }
+    }
+    c.extend([
+        W::Drop,
+        W::LocalGet(INDEX),
+        W::I32Const(1),
+        W::I32Add,
+        W::LocalSet(INDEX),
+        W::Br(0),
+        W::End,
+        W::End,
+        W::LocalGet(HANDLE),
+        W::I32Const(22),
+        W::I32Const(0),
+        W::ArrayNewDefault(chars),
+        W::I32Const(0),
+        W::Call(synthetic),
+        W::Drop,
+        W::LocalGet(0),
+        W::End,
+    ]);
+    Ok(())
 }

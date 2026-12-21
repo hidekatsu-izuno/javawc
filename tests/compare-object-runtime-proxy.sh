@@ -11,29 +11,30 @@ jar cfe "$work/app.jar" "$probe" -C "$work/classes" .
 version=$("$java" -XshowSettings:properties -version 2>&1 |
     awk '/java.specification.version =/ { sub(/^1\./, "", $3); print $3 }')
 "$cli" compile --java-version "$version" "$work/app.jar" -o "$work/app.wasm"
+cache_args=()
 if [[ ${1:-} == --check-aot-cache ]]; then
-    export JAVAWC_AOT_CACHE_DIR="$work/cache"
+    cache_args=(--aot-cache-dir "$work/cache")
     snapshot() {
-        stat -c '%n %i %s %y' "$JAVAWC_AOT_CACHE_DIR"/*.cwasm
+        stat -c '%n %i %s %y' "$work/cache"/*.cwasm
     }
 fi
 for first in 0 1; do
     "$java" -jar "$work/app.jar" write "$first" >"$work/java.ser"
     "$java" -jar "$work/app.jar" read <"$work/java.ser" >"$work/expected"
-    "$cli" run "$work/app.wasm" -- write "$first" >"$work/wasm.ser"
+    "$cli" run "${cache_args[@]}" "$work/app.wasm" -- write "$first" >"$work/wasm.ser"
     cmp "$work/java.ser" "$work/wasm.ser"
     "$java" -jar "$work/app.jar" read <"$work/wasm.ser" >"$work/actual"
     diff -u "$work/expected" "$work/actual"
-    "$cli" run "$work/app.wasm" -- read <"$work/java.ser" >"$work/actual"
+    "$cli" run "${cache_args[@]}" "$work/app.wasm" -- read <"$work/java.ser" >"$work/actual"
     diff -u "$work/expected" "$work/actual"
     if [[ ${1:-} == --check-aot-cache ]]; then
         # The main module alone would leave only one entry. Each interface
         # order needs its own factory, reusable in a fresh process.
         snapshot >"$work/cold"
         test "$(wc -l <"$work/cold")" -ge "$((first + 2))"
-        "$cli" run "$work/app.wasm" -- write "$first" >"$work/warm.ser"
+        "$cli" run "${cache_args[@]}" "$work/app.wasm" -- write "$first" >"$work/warm.ser"
         cmp "$work/java.ser" "$work/warm.ser"
-        "$cli" run "$work/app.wasm" -- read <"$work/warm.ser" >"$work/actual"
+        "$cli" run "${cache_args[@]}" "$work/app.wasm" -- read <"$work/warm.ser" >"$work/actual"
         diff -u "$work/expected" "$work/actual"
         snapshot >"$work/warm"
         diff -u "$work/cold" "$work/warm"

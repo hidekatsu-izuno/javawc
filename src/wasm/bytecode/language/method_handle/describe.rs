@@ -8,7 +8,7 @@ const OPTIONAL: Builtin = Builtin::Http(http::Class::Optional);
 const MH_DESC: Builtin = Builtin::MemberEntry(memberentry::Class::MethodHandleDesc);
 const HANDLE_KIND: Builtin = Builtin::ClassFileApi(class_file::Class::HandleKind);
 const FIELD_FACTORY: &str = "(Ljava/lang/constant/DirectMethodHandleDesc$Kind;Ljava/lang/constant/ClassDesc;Ljava/lang/String;Ljava/lang/constant/ClassDesc;)Ljava/lang/constant/DirectMethodHandleDesc;";
-const METHOD_FACTORY: &str = "(Ljava/lang/constant/DirectMethodHandleDesc$Kind;Ljava/lang/constant/ClassDesc;Ljava/lang/String;Ljava/lang/constant/MethodTypeDesc;)Ljava/lang/constant/DirectMethodHandleDesc;";
+use memberentry::METHOD_FACTORY;
 const TEXT: &str = "()Ljava/lang/String;";
 const CLASS: &str = "()Ljava/lang/Class;";
 
@@ -67,8 +67,8 @@ pub(super) fn emit<R: Read + Seek>(
     )?;
 
     // Unwrap varargs collector wrapper if present.
-    varargs::fixed(handle, code);
-    code.push(W::LocalSet(FIXED));
+    code.extend([W::LocalGet(0), W::LocalSet(FIXED)]);
+    varargs::member_target(FIXED, MIRROR, KIND_ID, linker, code)?;
     field(handle, KIND, FIXED, code);
     code.push(W::LocalSet(KIND_ID));
 
@@ -160,12 +160,7 @@ pub(super) fn emit<R: Read + Seek>(
         ]);
     }
     // VIRTUAL_METHOD: resolved after reading declaring class below (set 5 provisionally).
-    code.extend([
-        W::I32Const(5),
-        W::LocalSet(REF_KIND),
-        W::Br(1),
-        W::End,
-    ]);
+    code.extend([W::I32Const(5), W::LocalSet(REF_KIND), W::Br(1), W::End]);
 
     // Not a direct handle.
     code.extend([W::Call(opt_empty), W::Return, W::End]);
@@ -247,7 +242,13 @@ pub(super) fn emit<R: Read + Seek>(
         W::Call(virtual_call(member, "getName", TEXT, linker)?),
         W::LocalGet(TYPE_OPT),
         W::Call(opt_get),
-        W::Call(static_call(class, MH_DESC, "ofField", FIELD_FACTORY, linker)?),
+        W::Call(static_call(
+            class,
+            MH_DESC,
+            "ofField",
+            FIELD_FACTORY,
+            linker,
+        )?),
         W::Call(opt_of),
         W::Return,
         W::End,
@@ -285,7 +286,13 @@ pub(super) fn emit<R: Read + Seek>(
         W::Call(concat::word("<init>", linker)),
         W::LocalGet(TYPE_OPT),
         W::Call(opt_get),
-        W::Call(static_call(class, MH_DESC, "ofMethod", METHOD_FACTORY, linker)?),
+        W::Call(static_call(
+            class,
+            MH_DESC,
+            "ofMethod",
+            METHOD_FACTORY,
+            linker,
+        )?),
         W::Call(opt_of),
         W::Return,
         W::End,
@@ -333,7 +340,13 @@ pub(super) fn emit<R: Read + Seek>(
         W::Call(virtual_call(member, "getName", TEXT, linker)?),
         W::LocalGet(TYPE_OPT),
         W::Call(opt_get),
-        W::Call(static_call(class, MH_DESC, "ofMethod", METHOD_FACTORY, linker)?),
+        W::Call(static_call(
+            class,
+            MH_DESC,
+            "ofMethod",
+            METHOD_FACTORY,
+            linker,
+        )?),
         W::Call(opt_of),
     ]);
 

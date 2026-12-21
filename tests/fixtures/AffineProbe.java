@@ -95,6 +95,10 @@ public class AffineProbe {
     }
 
     public static void main(String[] args) throws Exception {
+        System.out.println(new AffineTransform().toString());
+        System.out.println(new AffineTransform(1, 2, 3, 4, 5, 6).toString());
+        System.out.println(new AffineTransform(-0.0, 0.5e-15, 1.5e-15,
+                -1.0 / 3, Double.NaN, Double.POSITIVE_INFINITY).toString());
         int checksum = 0;
         double[] coefficients = new double[4];
         for (int i = 0; i < 625; i++) {

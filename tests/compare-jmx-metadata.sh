@@ -4,9 +4,12 @@ cd "$(dirname "$0")/.."
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 release=${1:-25}
-javac --release "$release" -Xlint:-options -d "$work/classes" tests/fixtures/JmxMetadataProbe.java
-jar cfe "$work/app.jar" JmxMetadataProbe -C "$work/classes" .
-"${JAVAWC_REFERENCE_JAVA:-java}" -jar "$work/app.jar" >"$work/expected"
-target/debug/javawc-cli run --java-version "$release" "$work/app.jar" >"$work/actual"
-diff -u "$work/expected" "$work/actual"
-echo "PASS JmxMetadataProbe (Java $release)"
+for probe in JmxMetadataProbe JmxAnnotationScopeProbe; do
+    javac --release "$release" -Xlint:-options -d "$work/$probe" "tests/fixtures/$probe.java"
+    jar cfe "$work/app.jar" "$probe" -C "$work/$probe" .
+    "${JAVAWC_REFERENCE_JAVA:-java}" -jar "$work/app.jar" >"$work/expected"
+    target/debug/javawc-cli compile --java-version "$release" "$work/app.jar" -o "$work/app.wasm"
+    target/debug/javawc-cli run "$work/app.wasm" >"$work/actual"
+    diff -u "$work/expected" "$work/actual"
+    echo "PASS $probe (Java $release, $(wc -c < "$work/app.wasm") bytes)"
+done

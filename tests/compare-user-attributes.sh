@@ -11,12 +11,12 @@ javac --release 8 -Xlint:-options -d "$work/classes" tests/fixtures/UserAttribut
 jar cfe "$work/app.jar" UserAttributesProbe -C "$work/classes" .
 mkdir "$work/ref" "$work/out"
 (cd "$work/ref" && "$java" -jar ../app.jar) >"$work/reference"
-"$cli" run --java-version "$version" --dir "$work/out::." "$work/app.jar" >"$work/actual"
+"$cli" run --java-version "$version" --allow-dir "$work/out::." "$work/app.jar" >"$work/actual"
 diff -u "$work/reference" "$work/actual"
 # The guest can see the link but has no preopen for its target.
 touch "$work/private"
 ln -s ../private "$work/out/outside"
-"$cli" run --java-version "$version" --dir "$work/out::." "$work/app.jar" -- outside >"$work/access"
+"$cli" run --java-version "$version" --allow-dir "$work/out::." "$work/app.jar" -- outside >"$work/access"
 grep -qx 'outside denied' "$work/access"
 # Inspect persisted metadata independently of both Java implementations.
 python3 - "$work/out/file" "$work/private" <<'CHECK'

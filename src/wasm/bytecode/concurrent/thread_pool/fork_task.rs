@@ -12,6 +12,7 @@ const DELEGATE: u32 = 0;
 const RESULT: u32 = 3;
 const ACTION: u32 = 4;
 const IS_CALLABLE: u32 = 5;
+pub(super) const TIMER: u32 = 7;
 pub(super) const REPORT_FAILURE: u32 = 6;
 const GET: &str = "()Ljava/lang/Object;";
 const VALUE: &str = "(Ljava/lang/Object;)V";
@@ -265,7 +266,7 @@ impl Method {
             }
             Self::Submit(submit, invoke) => {
                 nonnull(1, linker, code);
-                fork_queue::enqueue(class, linker, code)?;
+                fork_queue::enqueue(class, false, linker, code)?;
                 if submit || invoke {
                     code.push(W::LocalGet(1));
                 }
@@ -381,6 +382,29 @@ impl Method {
                     )?),
                     W::Drop,
                 ]);
+                if linker.classes.target_release() >= 25 {
+                    let submitted = linker.classes.load_builtin(builtin(SubmittedTask));
+                    code.extend([
+                        W::LocalGet(1),
+                        W::RefTestNonNull(wasm_encoder::HeapType::Concrete(submitted)),
+                        W::If(BlockType::Empty),
+                    ]);
+                    field(submitted, TIMER, 1, code);
+                    code.extend([W::RefIsNull, W::I32Eqz, W::If(BlockType::Empty)]);
+                    field(submitted, TIMER, 1, code);
+                    code.extend([
+                        W::I32Const(0),
+                        W::Call(virtual_call(
+                            Builtin::Concurrent(Class::Future),
+                            "cancel",
+                            "(Z)Z",
+                            linker,
+                        )?),
+                        W::Drop,
+                    ]);
+                    store(submitted, 1, TIMER, W::RefNull(NULL_REF), code);
+                    code.extend([W::End, W::End]);
+                }
                 return Ok(vec![PAYLOAD]);
             }
             Self::Compute => {

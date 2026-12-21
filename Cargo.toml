@@ -68,7 +68,7 @@ jpeg-decoder = { version = "0.3.2", default-features = false }
 jpeg-encoder = "0.6"
 png = "0.18"
 libm = "0.2.16"
-lz4 = "1.28.1"
+lz4_flex = "0.14.2"
 memchr = "2"
 openssl = "0.10"
 openssl-sys = "0.9"
@@ -104,12 +104,10 @@ zlib-rs = { version = "=0.6.9", default-features = false, features = ["std", "__
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
-
-[target.'cfg(target_os = "linux")'.dependencies]
 rustix = { version = "1.1", features = ["fs"] }
 
 [target.'cfg(windows)'.dependencies]
-windows-sys = { version = "0.101", features = ["Win32_Networking_WinSock", "Win32_NetworkManagement_IpHelper", "Win32_NetworkManagement_Ndis", "Win32_Storage_FileSystem", "Win32_System_Console", "Win32_System_IO", "Win32_System_SystemServices", "Win32_System_Time"] }
+windows-sys = { version = "0.101", features = ["Wdk_Foundation", "Wdk_Storage_FileSystem", "Win32_Security_Cryptography", "Win32_Networking_WinSock", "Win32_NetworkManagement_IpHelper", "Win32_NetworkManagement_Ndis", "Win32_Storage_FileSystem", "Win32_System_Console", "Win32_System_IO", "Win32_System_SystemServices", "Win32_System_Time"] }
 
 [dev-dependencies]
 tokio = { version = "1", features = ["test-util"] }

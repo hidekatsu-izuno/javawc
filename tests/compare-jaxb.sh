@@ -53,7 +53,7 @@ for namespace in jakarta javax; do
             mkdir "$path.data"
             ref_args=("$work/reference")
             if [[ $namespace == jakarta ]]; then mkdir "$work/reference"; fi
-            run_args=(--dir "$path.data::/xml" "$path.wasm" -- /xml)
+            run_args=(--allow-dir "$path.data::/xml" "$path.wasm" -- /xml)
         fi
         if [[ $probe =~ ^Jaxb(Attachment|Mtom|Util|Factory|Binder|Listener|GenerateSchema|Binding|Adapted|Property|Choice|Subtype|Schema|Source|Wrapped|Facade|Location|Http|Rules)Probe$ ]]; then
             # Both namespaces use the same binding semantics as the Jakarta RI.

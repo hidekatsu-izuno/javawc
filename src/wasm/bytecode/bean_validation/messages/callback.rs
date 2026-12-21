@@ -138,15 +138,22 @@ pub(in crate::wasm::bytecode::bean_validation) fn delegate<R: Read + Seek>(
     let bundles = Messages::read(l)?;
     let beans = index::plan(l)?.0;
     let methods = executable::plan(l)?.0;
+    let mut attributes = BTreeMap::new();
     for (registry, method) in [(&beans, false), (&methods, true)] {
         for (pos, (a, types)) in registry.annotations().enumerate() {
-            let id = pos as i32;
-            c.extend([
-                W::LocalGet(4),
-                W::I32Const(if method { !id } else { id }),
-                W::I32Eq,
-                W::If(EMPTY),
-            ]);
+            let id = if method { !(pos as i32) } else { pos as i32 };
+            let params = if registry.contains(&a.descriptor) {
+                custom::parameters(a).collect::<Vec<_>>()
+            } else {
+                rules::message_attributes(a)
+            };
+            for (key, value) in params {
+                attributes
+                    .entry((key.to_owned(), value))
+                    .or_insert_with(Vec::new)
+                    .push(id);
+            }
+            c.extend([W::LocalGet(4), W::I32Const(id), W::I32Eq, W::If(EMPTY)]);
             for (n, ty) in types.iter().enumerate() {
                 let plan = if registry.contains(&a.descriptor) {
                     custom::message(a, &bundles, ty)
@@ -177,26 +184,20 @@ pub(in crate::wasm::bytecode::bean_validation) fn delegate<R: Read + Seek>(
                 text.emit(l, c)?;
                 c.extend([W::Return, W::End]);
             }
-            // A custom validator can supply a different template at runtime.
-            bundles.interpolate(1, l, c)?;
-            for (token, replacement) in custom::parameters(a) {
-                c.extend([
-                    W::Call(concat::word(&format!("{{{token}}}"), l)),
-                    W::Call(concat::word(&replacement, l)),
-                    W::Call(virtual_call(
-                        Builtin::String,
-                        "replace",
-                        "(Ljava/lang/CharSequence;Ljava/lang/CharSequence;)Ljava/lang/String;",
-                        l,
-                    )?),
-                ]);
-            }
-            c.extend([W::Return, W::End]);
+            c.push(W::End);
         }
     }
+    // Only an explicit call to the default interpolator can reach this
+    // fallback. Custom constraint violations keep their own EL policy.
+    bundles.interpolate(1, l, c)?;
+    c.push(W::LocalSet(1));
+    dynamic::emit(class, attributes, l, c)?;
     c.push(W::End);
     bundles.interpolate(1, l, c)?;
     let mut locals = vec![PAYLOAD; EL_RIGHT as usize + 1 - 4];
     locals[0] = ValType::I32;
+    locals.extend(dynamic::LOCALS);
     Ok(locals)
 }
+
+mod dynamic;

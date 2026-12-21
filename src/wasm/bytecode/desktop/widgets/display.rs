@@ -1,0 +1,1113 @@
+//! Emit a server-side render and dispatch loop around a browser entry.
+//! A render pass and an input pass traverse the same visible component tree.
+use super::*;
+use crate::wasm::{archive_runtime::Import, bytecode::arrays::ARRAY_HEAP};
+
+#[derive(Clone, Copy)]
+pub(in crate::wasm::bytecode) struct Display {
+    pub roots: u32,
+    next_id: u32,
+    frame: u32,
+    pub measuring: u32,
+    pub dispatching: u32,
+    pub group_id: u32,
+    head: u32,
+    tail: u32,
+    applet_root: u32,
+    pub applet: bool,
+}
+
+const NO_ARRAY: W<'static> = W::RefNull(ARRAY_HEAP);
+
+impl Display {
+    pub(in crate::wasm::bytecode) fn new<R: Read + Seek>(l: &mut Linker<R>, applet: bool) -> Self {
+        let class = l.classes.load_builtin(COMPONENT);
+        Self {
+            roots: l.global(Value::Ref(class)),
+            next_id: l.global(Value::Int),
+            frame: l.global(Value::Int),
+            measuring: l.global(Value::Int),
+            dispatching: l.global(Value::Int),
+            group_id: l.global(Value::Int),
+            head: l.global(Value::Ref(crate::wasm::bytecode::classes::OBJECT)),
+            tail: l.global(Value::Ref(crate::wasm::bytecode::classes::OBJECT)),
+            applet_root: l.global(Value::Ref(class)),
+            applet,
+        }
+    }
+
+    // The launcher's receiver is local 0, already constructed but not initialized.
+    pub(in crate::wasm::bytecode) fn prepare_applet<R: Read + Seek>(
+        self,
+        l: &mut Linker<R>,
+        c: &mut Vec<W<'static>>,
+    ) -> Result<()> {
+        let chars = l.classes.load("[C")?;
+        let class = l.classes.load_builtin(COMPONENT);
+        c.extend([
+            W::LocalGet(0),
+            W::GlobalSet(self.roots),
+            W::LocalGet(0),
+            W::GlobalSet(self.applet_root),
+        ]);
+        put(l.classes.load_builtin(APPLET), 0, ACTIVE, W::I32Const(1), c);
+        let size = l.global(Value::Ref(chars));
+        c.extend([
+            W::I32Const(2),
+            l.new_array(chars),
+            W::GlobalSet(size),
+            literal("viewport", l),
+            W::Call(virtual_call(Builtin::String, "toCharArray", "()[C", l)?),
+            W::RefCastNonNull(ARRAY_HEAP),
+            NO_ARRAY,
+            W::GlobalGet(size),
+            W::RefCastNonNull(ARRAY_HEAP),
+            W::Call(l.import(Import::BrowserExchange)),
+            W::I32Const(2),
+            W::I32Eq,
+            W::If(BlockType::Empty),
+        ]);
+        for i in 0..2 {
+            c.extend([
+                W::LocalGet(0),
+                cast(class),
+                W::GlobalGet(size),
+                cast(chars),
+                W::I32Const(i),
+                W::ArrayGetU(chars),
+                store(class, WIDTH + i as u32),
+            ]);
+        }
+        c.push(W::End);
+        Ok(())
+    }
+
+    pub(in crate::wasm::bytecode) fn run<R: Read + Seek>(
+        self,
+        l: &mut Linker<R>,
+        c: &mut Vec<W<'static>>,
+    ) -> Result<()> {
+        if self.applet {
+            c.extend([
+                W::LocalGet(0),
+                W::Call(virtual_call(APPLET, "start", "()V", l)?),
+            ]);
+        }
+        c.extend([NIL, W::I32Const(0), W::Call(l.browser_loop())]);
+        if self.applet {
+            put(l.classes.load_builtin(APPLET), 0, ACTIVE, W::I32Const(0), c);
+            for method in ["stop", "destroy"] {
+                c.extend([
+                    W::LocalGet(0),
+                    W::Call(virtual_call(APPLET, method, "()V", l)?),
+                ]);
+            }
+        }
+        Ok(())
+    }
+
+    // Parameter 0 is null for the outer loop, or the dialog whose caller
+    // must wait. All loops share the component ID counter and root list.
+    pub(in crate::wasm::bytecode) fn event_loop<R: Read + Seek>(
+        self,
+        l: &mut Linker<R>,
+    ) -> Result<crate::wasm::bytecode::Body> {
+        let mut locals = Vec::new();
+        let mut code = Vec::new();
+        let c = &mut code;
+        let class = l.classes.load_builtin(COMPONENT);
+        let chars = l.classes.load("[C")?;
+        let exchange = l.import(Import::BrowserExchange);
+        let to_chars = virtual_call(Builtin::String, "toCharArray", "()[C", l)?;
+        let number = static_call(
+            class,
+            Builtin::String,
+            "valueOf",
+            "(I)Ljava/lang/String;",
+            l,
+        )?;
+        // Parameter 1 selects a synchronous validate/doLayout pass.
+        let node = 2;
+        let buffer = node + 1;
+        let listener = node + 2;
+        let event = node + 3;
+        let next_id = self.next_id;
+        let op = node + 4;
+        let id = node + 5;
+        let visible = node + 6;
+        let length = node + 7;
+        locals.extend([PAYLOAD; 4]);
+        locals.extend([ValType::I32; 4]);
+        let current = node + 8;
+        let report_index = current + 1;
+        locals.extend([PAYLOAD, ValType::I32]);
+        let width = report_index + 1;
+        let height = width + 1;
+        let deadline = height + 1;
+        locals.extend([ValType::I32, ValType::I32, ValType::I64]);
+
+        c.extend([
+            W::LocalGet(1),
+            W::I32Eqz,
+            W::If(BlockType::Empty),
+            W::I32Const(1),
+            W::GlobalSet(self.dispatching),
+        ]);
+        drain(self, current, l, c)?;
+        c.push(W::End);
+        c.extend([
+            W::GlobalGet(self.roots),
+            W::RefIsNull,
+            W::I32Eqz,
+            W::If(BlockType::Empty),
+            W::I32Const(65536),
+            l.new_array(chars),
+            W::LocalSet(buffer),
+            W::Block(BlockType::Empty),
+            W::Loop(BlockType::Empty),
+            W::I32Const(0),
+            W::LocalSet(visible),
+            W::LocalGet(op),
+            W::I32Eqz,
+            W::If(BlockType::Empty),
+            W::I64Const(i64::MAX),
+            W::LocalSet(deadline),
+            W::GlobalGet(self.frame),
+            W::I32Const(1),
+            W::I32Add,
+            W::GlobalSet(self.frame),
+            W::End,
+            // Render the complete desktop, but start an input pass at
+            // the modal dialog so even forged events cannot reach its owner.
+            W::GlobalGet(self.roots),
+            W::LocalGet(0),
+            W::LocalGet(0),
+            W::RefIsNull,
+            W::LocalGet(op),
+            W::I32Eqz,
+            W::I32Or,
+            W::TypedSelect(PAYLOAD),
+            W::LocalSet(node),
+            W::Block(BlockType::Empty),
+            W::Loop(BlockType::Empty),
+        ]);
+        field(class, HIDDEN, node, c);
+        c.extend([
+            W::I32Eqz,
+            W::If(BlockType::Empty),
+            W::I32Const(1),
+            W::LocalSet(visible),
+            W::LocalGet(op),
+            W::I32Eqz,
+            W::If(BlockType::Empty),
+        ]);
+        assign_id(class, node, next_id, l, c);
+        render(class, node, event, number, l, c)?;
+        send(to_chars, exchange, c);
+        field(class, POPUP, node, c);
+        c.extend([
+            W::RefIsNull,
+            W::I32Eqz,
+            W::If(BlockType::Empty),
+            literal("context\t", l),
+        ]);
+        field(class, ID, node, c);
+        c.extend([W::Call(number), W::Call(l.concatenate_strings(2))]);
+        send(to_chars, exchange, c);
+        c.push(W::End);
+        canvas::Paint {
+            node,
+            width,
+            height,
+            pixels: current,
+            graphics: listener,
+            frame: self.frame,
+            deadline,
+            number,
+            to_chars,
+            exchange,
+        }
+        .emit(l, c)?;
+        scroll::render(node, number, to_chars, exchange, l, c);
+        controls::render(node, number, to_chars, exchange, l, c);
+        options::render(node, length, number, to_chars, exchange, l, c)?;
+        field(class, ORIENTATION, node, c);
+        c.extend([
+            W::LocalTee(event),
+            W::RefIsNull,
+            W::I32Eqz,
+            W::If(BlockType::Empty),
+            literal("direction\t", l),
+        ]);
+        field(class, ID, node, c);
+        c.extend([W::Call(number), literal("\tltr", l), literal("\trtl", l)]);
+        field(
+            l.classes
+                .load_builtin(Builtin::Desktop(ComponentOrientation)),
+            0,
+            event,
+            c,
+        );
+        c.extend([W::TypedSelect(PAYLOAD), W::Call(l.concatenate_strings(3))]);
+        send(to_chars, exchange, c);
+        c.push(W::End);
+        bag::Render {
+            node,
+            manager: event,
+            record: current,
+            scratch: listener,
+            index: length,
+            number,
+            to_chars,
+            exchange,
+        }
+        .emit(l, c)?;
+        layout::settings(class, node, event, number, l, c);
+        c.extend([
+            W::LocalTee(event),
+            W::RefIsNull,
+            W::I32Eqz,
+            W::If(BlockType::Empty),
+            W::LocalGet(event),
+        ]);
+        send(to_chars, exchange, c);
+        c.push(W::End);
+        c.push(W::Else);
+        measurement::Input {
+            node,
+            op,
+            id,
+            buffer,
+            length,
+            index: report_index,
+            tmp: event,
+        }
+        .emit(l, c)?;
+        field(class, ID, node, c);
+        c.extend([W::LocalGet(id), W::I32Eq, W::If(BlockType::Empty)]);
+        field(class, DISABLED, node, c);
+        c.extend([W::I32Eqz, W::If(BlockType::Empty)]);
+        c.extend([
+            W::LocalGet(op),
+            W::I32Const(20),
+            W::I32Eq,
+            W::LocalGet(node),
+            W::RefTestNonNull(HeapType::Concrete(
+                l.classes.load_builtin(Builtin::Desktop(ScrollPane)),
+            )),
+            W::I32And,
+            W::If(BlockType::Empty),
+            W::LocalGet(node),
+        ]);
+        for offset in [2, 4] {
+            measurement::integer(chars, buffer, None, offset, c);
+        }
+        c.extend([
+            W::Call(virtual_call(
+                Builtin::Desktop(ScrollPane),
+                "setScrollPosition",
+                "(II)V",
+                l,
+            )?),
+            W::End,
+        ]);
+        // Only an enabled, visible owner may open its attached popup.
+        field(class, POPUP, node, c);
+        c.extend([
+            W::LocalTee(current),
+            W::RefIsNull,
+            W::I32Eqz,
+            W::LocalGet(op),
+            W::I32Const(19),
+            W::I32Eq,
+            W::I32And,
+            W::If(BlockType::Empty),
+        ]);
+        let popup = l.classes.load_builtin(MENU);
+        for axis in 0..2 {
+            c.extend([
+                W::LocalGet(current),
+                cast(popup),
+                W::LocalGet(buffer),
+                cast(chars),
+                W::I32Const(2 + axis),
+                W::ArrayGetU(chars),
+                store(popup, X + axis as u32),
+            ]);
+        }
+        put(popup, current, HIDDEN, W::I32Const(0), c);
+        c.push(W::End);
+        canvas::wheel(node, op, buffer, length, listener, event, l, c)?;
+        controls::input(node, op, buffer, listener, event, l, c)?;
+        options::input(node, op, buffer, listener, event, report_index, l, c)?;
+        let text = l.classes.load_builtin(Builtin::Desktop(TextComponent));
+        let checkbox = l.classes.load_builtin(Builtin::Desktop(Checkbox));
+        let value = static_call(
+            class,
+            Builtin::String,
+            "valueOf",
+            "([CII)Ljava/lang/String;",
+            l,
+        )?;
+        c.extend([
+            W::LocalGet(node),
+            W::RefTestNonNull(HeapType::Concrete(text)),
+            W::LocalGet(op),
+            W::I32Const(1),
+            W::I32Eq,
+            W::LocalGet(op),
+            W::I32Const(2),
+            W::I32Eq,
+            W::I32Or,
+            W::I32And,
+            W::If(BlockType::Empty),
+            W::LocalGet(node),
+            cast(class),
+            W::LocalGet(buffer),
+            W::I32Const(2),
+            W::LocalGet(length),
+            W::I32Const(2),
+            W::I32Sub,
+            W::Call(value),
+            store(class, TEXT),
+        ]);
+        controls::text_event(node, listener, event, l, c)?;
+        c.extend([W::End]);
+        c.extend([
+            W::LocalGet(node),
+            W::RefTestNonNull(HeapType::Concrete(checkbox)),
+            W::LocalGet(op),
+            W::I32Const(3),
+            W::I32Eq,
+            W::I32And,
+            W::If(BlockType::Empty),
+            W::LocalGet(node),
+            W::LocalGet(buffer),
+            W::I32Const(2),
+            W::LocalGet(length),
+            W::I32Const(2),
+            W::I32Sub,
+            W::Call(value),
+            literal("true", l),
+            W::Call(virtual_call(
+                Builtin::String,
+                "equals",
+                "(Ljava/lang/Object;)Z",
+                l,
+            )?),
+            W::Call(virtual_call(
+                Builtin::Desktop(Checkbox),
+                "setState",
+                "(Z)V",
+                l,
+            )?),
+        ]);
+        notify(class, node, listener, event, true, l, c)?;
+        c.push(W::End);
+        let list = Builtin::Desktop(AwtList);
+        c.extend([
+            W::LocalGet(op),
+            W::I32Const(1),
+            W::I32Eq,
+            W::LocalGet(node),
+            W::RefTestNonNull(HeapType::Concrete(l.classes.load_builtin(list))),
+            W::I32And,
+            W::If(BlockType::Empty),
+            W::LocalGet(node),
+            cast(class),
+            W::LocalGet(node),
+            W::Call(virtual_call(list, "getSelectedItem", STRING, l)?),
+            store(class, TEXT),
+        ]);
+        notify(class, node, listener, event, false, l, c)?;
+        c.push(W::End);
+        let button = l.classes.load_builtin(Builtin::Desktop(Button));
+        c.extend([
+            W::LocalGet(op),
+            W::I32Const(1),
+            W::I32Eq,
+            W::LocalGet(node),
+            W::RefTestNonNull(HeapType::Concrete(button)),
+            W::I32And,
+            W::If(BlockType::Empty),
+        ]);
+        notify(class, node, listener, event, false, l, c)?;
+        c.push(W::End);
+        let window = l.classes.load_builtin(Builtin::Desktop(Window));
+        c.extend([
+            W::LocalGet(op),
+            W::I32Const(7),
+            W::I32Eq,
+            W::LocalGet(node),
+            W::RefTestNonNull(HeapType::Concrete(window)),
+            W::I32And,
+            W::If(BlockType::Empty),
+        ]);
+        window::dispatch(node, listener, event, 201, l, c)?;
+        c.push(W::End);
+        if self.applet {
+            c.extend([
+                W::LocalGet(op),
+                W::I32Const(10),
+                W::I32Eq,
+                W::LocalGet(node),
+                W::GlobalGet(self.applet_root),
+                W::RefEq,
+                W::I32And,
+                W::If(BlockType::Empty),
+            ]);
+            for i in 0..2 {
+                c.extend([
+                    W::LocalGet(node),
+                    cast(class),
+                    W::LocalGet(buffer),
+                    cast(chars),
+                    W::I32Const(2 + i),
+                    W::ArrayGetU(chars),
+                    store(class, WIDTH + i as u32),
+                ]);
+            }
+            c.push(W::End);
+        }
+        c.extend([W::End, W::End, W::End]);
+        let menu = MenuPass {
+            owner: node,
+            current,
+            next_id,
+            listener,
+            event,
+            number,
+            to_chars,
+            exchange,
+            id,
+            op,
+        };
+        menu.emit(l, c)?;
+        // Descend to the first child. Hidden subtrees receive no events.
+        field(class, FIRST, node, c);
+        c.extend([W::RefIsNull, W::I32Eqz, W::If(BlockType::Empty)]);
+        field(class, FIRST, node, c);
+        c.extend([W::LocalSet(node), W::Br(2), W::End, W::End]);
+        // Otherwise visit a sibling, walking back up through exhausted parents.
+        c.extend([
+            W::Loop(BlockType::Empty),
+            W::LocalGet(node),
+            W::LocalGet(0),
+            W::RefEq,
+            W::LocalGet(op),
+            W::I32Eqz,
+            W::I32Eqz,
+            W::I32And,
+            W::BrIf(2),
+        ]);
+        field(class, NEXT, node, c);
+        c.extend([W::RefIsNull, W::I32Eqz, W::If(BlockType::Empty)]);
+        field(class, NEXT, node, c);
+        c.extend([W::LocalSet(node), W::Br(2), W::End]);
+        field(class, PARENT, node, c);
+        c.extend([
+            W::LocalTee(node),
+            W::RefIsNull,
+            W::BrIf(2),
+            W::Br(0),
+            W::End,
+            W::End,
+            W::End,
+            // Geometry reports do not cause another render or advance the
+            // browser's input acknowledgement sequence.
+            W::LocalGet(op),
+            W::I32Const(11),
+            W::I32Eq,
+            W::LocalGet(op),
+            W::I32Const(12),
+            W::I32Eq,
+            W::I32Or,
+            W::I32Eqz,
+            W::If(BlockType::Empty),
+            W::LocalGet(op),
+            W::If(BlockType::Empty),
+        ]);
+        drain(self, current, l, c)?;
+        c.extend([
+            W::LocalGet(0),
+            W::RefIsNull,
+            W::I32Eqz,
+            W::If(BlockType::Empty),
+        ]);
+        // Resume the waiting Java method before producing another snapshot.
+        field(class, HIDDEN, 0, c);
+        c.extend([
+            W::If(BlockType::Empty),
+            W::Return,
+            W::End,
+            W::End,
+            W::I32Const(0),
+            W::LocalSet(op),
+            W::Br(2),
+            W::End,
+            W::LocalGet(visible),
+            W::If(BlockType::Empty),
+            literal("bounds\t2", l),
+        ]);
+        send(to_chars, exchange, c);
+        c.extend([
+            W::End,
+            literal("layout", l),
+            literal("ready", l),
+            W::LocalGet(1),
+            W::TypedSelect(PAYLOAD),
+        ]);
+        send(to_chars, exchange, c);
+        c.extend([
+            W::End,
+            // Consume the layout acknowledgement even for an empty desktop.
+            W::LocalGet(visible),
+            W::LocalGet(1),
+            W::I32Or,
+            W::I32Eqz,
+            W::BrIf(1),
+            W::LocalGet(1),
+            W::If(BlockType::Result(ValType::Ref(wasm_encoder::RefType {
+                nullable: true,
+                heap_type: ARRAY_HEAP,
+            }))),
+            literal("layout-read", l),
+            W::Call(to_chars),
+            W::RefCastNonNull(ARRAY_HEAP),
+            W::Else,
+            W::LocalGet(deadline),
+            W::I64Const(i64::MAX),
+            W::I64Eq,
+            W::If(BlockType::Result(ValType::Ref(wasm_encoder::RefType {
+                nullable: true,
+                heap_type: ARRAY_HEAP,
+            }))),
+            NO_ARRAY,
+            W::Else,
+            literal("paint-wait\t", l),
+            W::LocalGet(deadline),
+        ]);
+        canvas::now(l, c);
+        c.extend([
+            W::I64Sub,
+            W::Call(static_call(
+                class,
+                Builtin::String,
+                "valueOf",
+                "(J)Ljava/lang/String;",
+                l,
+            )?),
+            W::Call(l.concatenate_strings(2)),
+            W::Call(to_chars),
+            W::RefCastNonNull(ARRAY_HEAP),
+            W::End,
+            W::End,
+            NO_ARRAY,
+            W::LocalGet(buffer),
+            W::RefCastNonNull(ARRAY_HEAP),
+            W::Call(exchange),
+            W::LocalTee(length),
+            W::I32Const(2),
+            W::I32LtS,
+            W::BrIf(1),
+        ]);
+        for (i, local) in [(0, id), (1, op)] {
+            c.extend([
+                W::LocalGet(buffer),
+                cast(chars),
+                W::I32Const(i),
+                W::ArrayGetU(chars),
+                W::LocalSet(local),
+            ]);
+        }
+        c.extend([
+            W::LocalGet(op),
+            W::I32Const(21),
+            W::I32Eq,
+            W::BrIf(1),
+            W::Br(0),
+            W::End,
+            W::End,
+            W::End,
+        ]);
+        c.push(W::End);
+        Ok(crate::wasm::bytecode::Body::new(locals, code))
+    }
+}
+
+pub(super) fn send(to_chars: u32, exchange: u32, c: &mut Vec<W<'static>>) {
+    c.extend([
+        W::Call(to_chars),
+        W::RefCastNonNull(ARRAY_HEAP),
+        NO_ARRAY,
+        NO_ARRAY,
+        W::Call(exchange),
+        W::Drop,
+    ]);
+}
+
+pub(super) fn notify<R: Read + Seek>(
+    class: u32,
+    node: u32,
+    listener: u32,
+    event: u32,
+    item: bool,
+    l: &mut Linker<R>,
+    c: &mut Vec<W<'static>>,
+) -> Result<()> {
+    let link = l.classes.load_builtin(LINK);
+    let (slot, invoke) = if item {
+        (
+            ITEMS,
+            virtual_call(Builtin::Desktop(ItemListener), "itemStateChanged", ITEM, l)?,
+        )
+    } else {
+        (
+            LISTENERS,
+            virtual_call(LISTENER, "actionPerformed", ACTION, l)?,
+        )
+    };
+    field(class, slot, node, c);
+    c.extend([
+        W::LocalTee(listener),
+        W::RefIsNull,
+        W::I32Eqz,
+        W::If(BlockType::Empty),
+        W::LocalGet(node),
+    ]);
+    if item {
+        c.push(W::I32Const(701));
+        field(class, TEXT, node, c);
+        c.extend([W::I32Const(1), W::I32Const(2)]);
+        field(class, CHECKED, node, c);
+        c.extend([
+            W::Select,
+            W::StructNew(l.builtin_instance(Builtin::Desktop(ItemEvent))),
+        ]);
+    } else {
+        c.push(W::I32Const(1001));
+        command(class, node, c);
+        c.extend([
+            NIL,
+            W::StructNew(l.builtin_instance(Builtin::Desktop(ActionEvent))),
+        ]);
+    }
+    c.extend([W::LocalSet(event), W::Loop(BlockType::Empty)]);
+    field(link, 0, listener, c);
+    field(link, 1, listener, c);
+    c.extend([
+        W::LocalSet(listener),
+        W::LocalGet(event),
+        W::Call(invoke),
+        W::LocalGet(listener),
+        W::RefIsNull,
+        W::I32Eqz,
+        W::BrIf(0),
+        W::End,
+        W::End,
+    ]);
+    Ok(())
+}
+
+// Match view.js update(). Only the last column contains application text,
+// so tabs and newlines in titles and labels are preserved.
+fn render<R: Read + Seek>(
+    class: u32,
+    node: u32,
+    scratch: u32,
+    number: u32,
+    l: &mut Linker<R>,
+    c: &mut Vec<W<'static>>,
+) -> Result<()> {
+    c.push(literal("panel\t", l));
+    for (kind, prefix) in [
+        (Builtin::Desktop(Canvas), "canvas\t"),
+        (Builtin::Desktop(Scrollbar), "scrollbar\t"),
+        (Builtin::Desktop(Choice), "choice\t"),
+        (Builtin::Desktop(AwtList), "list\t"),
+        (Builtin::Desktop(TextArea), "area\t"),
+        (Builtin::Desktop(ScrollPane), "scrollpane\t"),
+        (Builtin::Desktop(Frame), "frame\t"),
+        (Builtin::Desktop(Dialog), "dialog\t"),
+        (Builtin::Desktop(TextField), "text\t"),
+        (Builtin::Desktop(Checkbox), "checkbox\t"),
+        (Builtin::Desktop(Label), "label\t"),
+        (Builtin::Desktop(Button), "button\t"),
+        (APPLET, "applet\t"),
+        (Builtin::Desktop(MenuBar), "menubar\t"),
+        (Builtin::Desktop(MenuItem), "menuitem\t"),
+        (Builtin::Desktop(Menu), "menu\t"),
+        (Builtin::Desktop(CheckboxMenuItem), "menucheck\t"),
+        (Builtin::Desktop(PopupMenu), "popup\t"),
+    ] {
+        let ty = l.classes.load_builtin(kind);
+        c.extend([
+            literal(prefix, l),
+            W::LocalGet(node),
+            W::RefTestNonNull(HeapType::Concrete(ty)),
+            W::I32Eqz,
+            W::TypedSelect(PAYLOAD),
+        ]);
+    }
+    field(class, ID, node, c);
+    c.extend([W::Call(number), literal("\t", l)]);
+    field(class, PARENT, node, c);
+    c.extend([
+        W::RefIsNull,
+        W::If(BlockType::Result(ValType::I32)),
+        W::I32Const(0),
+        W::Else,
+    ]);
+    // Menu bars and popup roots have an AWT component as their parent.
+    let component = l.classes.load_builtin(COMPONENT);
+    field(class, PARENT, node, c);
+    c.push(W::LocalSet(scratch));
+    if class != component {
+        c.extend([
+            W::LocalGet(scratch),
+            W::RefTestNonNull(HeapType::Concrete(component)),
+            W::If(BlockType::Result(ValType::I32)),
+        ]);
+        field(component, ID, scratch, c);
+        c.push(W::Else);
+    }
+    field(class, ID, scratch, c);
+    if class != component {
+        c.push(W::End);
+    }
+    c.extend([W::End, W::Call(number)]);
+    for index in [X, Y, WIDTH, HEIGHT] {
+        c.push(literal("\t", l));
+        if index >= WIDTH && class == component {
+            geometry::requested(class, node, index, l, c);
+        } else {
+            field(class, index, node, c);
+        }
+        c.push(W::Call(number));
+    }
+    c.extend([literal("\ttrue\ttrue\t", l), literal("\tfalse\ttrue\t", l)]);
+    field(class, POSITIONED, node, c);
+    c.extend([
+        W::TypedSelect(PAYLOAD),
+        literal("false", l),
+        literal("true", l),
+    ]);
+    field(class, DISABLED, node, c);
+    c.extend([
+        W::TypedSelect(PAYLOAD),
+        literal("\ttrue\t", l),
+        literal("\tfalse\t", l),
+    ]);
+    field(class, CHECKED, node, c);
+    c.extend([
+        W::LocalGet(node),
+        W::RefTestNonNull(HeapType::Concrete(
+            l.classes.load_builtin(Builtin::Desktop(Frame)),
+        )),
+        W::I32Or,
+        W::TypedSelect(PAYLOAD),
+    ]);
+    layout::name(class, node, l, c);
+    field(class, COLUMNS, node, c);
+    c.push(W::Call(number));
+    let context =
+        Builtin::Accessibility(crate::wasm::bytecode::accessibility::Class::AccessibleContext);
+    let replace = virtual_call(Builtin::String, "replace", "(CC)Ljava/lang/String;", l)?;
+    for getter in ["getAccessibleName", "getAccessibleDescription"] {
+        c.push(literal("\t", l));
+        field(class, CONTEXT, node, c);
+        c.extend([
+            W::RefIsNull,
+            W::If(BlockType::Result(PAYLOAD)),
+            literal("", l),
+            W::Else,
+        ]);
+        field(class, CONTEXT, node, c);
+        c.extend([
+            W::Call(virtual_call(context, getter, STRING, l)?),
+            W::End,
+            W::LocalSet(scratch),
+            literal("", l),
+            W::LocalGet(scratch),
+            W::LocalGet(scratch),
+            W::RefIsNull,
+            W::TypedSelect(PAYLOAD),
+            W::I32Const(9),
+            W::I32Const(32),
+            W::Call(replace),
+            W::I32Const(10),
+            W::I32Const(32),
+            W::Call(replace),
+            W::I32Const(13),
+            W::I32Const(32),
+            W::Call(replace),
+        ]);
+    }
+    c.extend([literal("\t", l), literal("", l)]);
+    field(class, TEXT, node, c);
+    field(class, TEXT, node, c);
+    c.extend([
+        W::RefIsNull,
+        W::TypedSelect(PAYLOAD),
+        W::Call(l.concatenate_strings(26)),
+    ]);
+    Ok(())
+}
+
+fn assign_id<R: Read + Seek>(
+    class: u32,
+    node: u32,
+    next_id: u32,
+    l: &mut Linker<R>,
+    c: &mut Vec<W<'static>>,
+) {
+    field(class, ID, node, c);
+    c.extend([
+        W::I32Eqz,
+        W::If(BlockType::Empty),
+        W::GlobalGet(next_id),
+        W::I32Const(65535),
+        W::I32GeU,
+        W::If(BlockType::Empty),
+    ]);
+    c.extend(exceptions::throw_new(
+        l.exception(Builtin::IllegalStateException),
+    ));
+    c.extend([
+        W::End,
+        W::LocalGet(node),
+        cast(class),
+        W::GlobalGet(next_id),
+        W::I32Const(1),
+        W::I32Add,
+        W::GlobalSet(next_id),
+        W::GlobalGet(next_id),
+        store(class, ID),
+        W::End,
+    ]);
+}
+
+// Walk the menu hierarchy separately. The owning component's child count,
+// layout and traversal order do not include the menu bar or popup.
+struct MenuPass {
+    owner: u32,
+    current: u32,
+    next_id: u32,
+    listener: u32,
+    event: u32,
+    number: u32,
+    to_chars: u32,
+    exchange: u32,
+    id: u32,
+    op: u32,
+}
+
+impl MenuPass {
+    fn emit<R: Read + Seek>(&self, l: &mut Linker<R>, c: &mut Vec<W<'static>>) -> Result<()> {
+        let component = l.classes.load_builtin(COMPONENT);
+        let menu = l.classes.load_builtin(MENU);
+        let node = self.current;
+        for slot in [BAR, POPUP] {
+            c.push(W::Block(BlockType::Empty));
+            field(component, slot, self.owner, c);
+            c.extend([W::LocalTee(node), W::RefIsNull, W::BrIf(0)]);
+            field(menu, HIDDEN, node, c);
+            c.extend([
+                W::BrIf(0),
+                W::Loop(BlockType::Empty),
+                W::LocalGet(self.op),
+                W::I32Eqz,
+                W::If(BlockType::Empty),
+            ]);
+            assign_id(menu, node, self.next_id, l, c);
+            render(menu, node, self.event, self.number, l, c)?;
+            send(self.to_chars, self.exchange, c);
+            c.extend([W::Else, W::Block(BlockType::Empty)]);
+            field(menu, DISABLED, node, c);
+            c.extend([W::BrIf(0)]);
+            field(menu, ID, node, c);
+            c.extend([
+                W::LocalGet(self.id),
+                W::I32Eq,
+                W::LocalGet(self.id),
+                W::I32Eqz,
+                W::I32Eqz,
+                W::I32And,
+                W::If(BlockType::Empty),
+            ]);
+            self.activate(menu, slot, l, c)?;
+            // A callback may detach the item or replace the entire bar.
+            c.extend([W::Br(4), W::End, W::End, W::End]);
+            field(menu, FIRST, node, c);
+            c.extend([W::RefIsNull, W::I32Eqz]);
+            field(menu, DISABLED, node, c);
+            c.extend([
+                W::I32Eqz,
+                W::LocalGet(self.op),
+                W::I32Eqz,
+                W::I32Or,
+                W::I32And,
+                W::If(BlockType::Empty),
+            ]);
+            field(menu, FIRST, node, c);
+            c.extend([
+                W::LocalSet(node),
+                W::Br(1),
+                W::End,
+                W::Loop(BlockType::Empty),
+            ]);
+            field(menu, NEXT, node, c);
+            c.extend([W::RefIsNull, W::I32Eqz, W::If(BlockType::Empty)]);
+            field(menu, NEXT, node, c);
+            c.extend([W::LocalSet(node), W::Br(2), W::End]);
+            field(menu, PARENT, node, c);
+            c.extend([
+                W::LocalTee(node),
+                W::RefTestNonNull(HeapType::Concrete(menu)),
+                W::BrIf(0),
+                W::Br(2),
+                W::End,
+                W::End,
+                W::End,
+            ]);
+        }
+        Ok(())
+    }
+
+    fn activate<R: Read + Seek>(
+        &self,
+        class: u32,
+        slot: u32,
+        l: &mut Linker<R>,
+        c: &mut Vec<W<'static>>,
+    ) -> Result<()> {
+        let node = self.current;
+        let item = l.classes.load_builtin(Builtin::Desktop(MenuItem));
+        let submenu = l.classes.load_builtin(Builtin::Desktop(Menu));
+        let check = l.classes.load_builtin(Builtin::Desktop(CheckboxMenuItem));
+        if slot == POPUP {
+            field(l.classes.load_builtin(COMPONENT), POPUP, self.owner, c);
+            c.push(W::LocalSet(self.event));
+            c.extend([
+                W::LocalGet(self.op),
+                W::I32Const(9),
+                W::I32Eq,
+                W::If(BlockType::Empty),
+            ]);
+            put(class, self.event, HIDDEN, W::I32Const(1), c);
+            c.push(W::End);
+        }
+        // A menu heading is itself a MenuItem in Java, but it is not an action.
+        c.extend([
+            W::LocalGet(node),
+            W::RefTestNonNull(HeapType::Concrete(item)),
+            W::LocalGet(node),
+            W::RefTestNonNull(HeapType::Concrete(submenu)),
+            W::I32Eqz,
+            W::I32And,
+            literal("-", l),
+        ]);
+        field(class, TEXT, node, c);
+        c.extend([
+            W::Call(l.string_equals()),
+            W::I32Eqz,
+            W::I32And,
+            W::If(BlockType::Empty),
+        ]);
+        for checked in [false, true] {
+            c.extend([
+                W::LocalGet(node),
+                W::RefTestNonNull(HeapType::Concrete(check)),
+                W::I32Const(checked as i32),
+                W::I32Eq,
+                W::LocalGet(self.op),
+                W::I32Const(if checked { 3 } else { 1 }),
+                W::I32Eq,
+                W::I32And,
+                W::If(BlockType::Empty),
+            ]);
+            if slot == POPUP {
+                put(class, self.event, HIDDEN, W::I32Const(1), c);
+            }
+            if checked {
+                c.extend([W::LocalGet(node), cast(class)]);
+                field(class, CHECKED, node, c);
+                c.extend([W::I32Eqz, store(class, CHECKED)]);
+            }
+            notify(class, node, self.listener, self.event, checked, l, c)?;
+            c.push(W::End);
+        }
+        c.push(W::End);
+        Ok(())
+    }
+}
+
+const RUNNABLE: Builtin = Builtin::Sam(crate::wasm::bytecode::sam::RUNNABLE);
+
+pub(super) fn later<R: Read + Seek>(
+    l: &mut Linker<R>,
+    c: &mut Vec<W<'static>>,
+) -> Result<Vec<ValType>> {
+    let Some(d) = l.browser else {
+        c.extend(exceptions::throw_new(
+            l.exception(Builtin::UnsupportedOperationException),
+        ));
+        return Ok(vec![]);
+    };
+    let link = l.builtin_instance(LINK);
+    c.extend([
+        W::LocalGet(0),
+        NIL,
+        W::StructNew(link),
+        W::LocalSet(1),
+        W::GlobalGet(d.tail),
+        W::RefIsNull,
+        W::If(BlockType::Empty),
+        W::LocalGet(1),
+        W::GlobalSet(d.head),
+        W::Else,
+        W::GlobalGet(d.tail),
+        cast(link),
+        W::LocalGet(1),
+        store(link, 1),
+        W::End,
+        W::LocalGet(1),
+        W::GlobalSet(d.tail),
+    ]);
+    Ok(vec![PAYLOAD])
+}
+
+fn drain<R: Read + Seek>(
+    d: Display,
+    tmp: u32,
+    l: &mut Linker<R>,
+    c: &mut Vec<W<'static>>,
+) -> Result<()> {
+    let link = l.classes.load_builtin(LINK);
+    c.extend([
+        W::Block(BlockType::Empty),
+        W::Loop(BlockType::Empty),
+        W::GlobalGet(d.head),
+        W::LocalTee(tmp),
+        W::RefIsNull,
+        W::BrIf(1),
+    ]);
+    field(link, 1, tmp, c);
+    c.extend([
+        W::GlobalSet(d.head),
+        W::GlobalGet(d.head),
+        W::RefIsNull,
+        W::If(BlockType::Empty),
+        NIL,
+        W::GlobalSet(d.tail),
+        W::End,
+    ]);
+    field(link, 0, tmp, c);
+    c.extend([
+        W::Call(virtual_call(RUNNABLE, "run", "()V", l)?),
+        W::Br(0),
+        W::End,
+        W::End,
+    ]);
+    Ok(())
+}

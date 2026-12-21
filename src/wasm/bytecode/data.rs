@@ -1,4 +1,8 @@
-use std::mem::size_of;
+use std::{
+    collections::HashMap,
+    hash::{DefaultHasher, Hash, Hasher},
+    mem::size_of,
+};
 
 use anyhow::{Context, Result};
 use wasm_encoder::DataSection;
@@ -14,6 +18,7 @@ pub(super) struct TextData {
 pub(super) struct PassiveData {
     segments: Vec<Vec<u8>>,
     text: Option<u32>,
+    immutable: HashMap<u64, u32>,
 }
 
 impl PassiveData {
@@ -21,10 +26,30 @@ impl PassiveData {
         self.segments.len() as u32
     }
 
-    pub fn append(&mut self, bytes: Vec<u8>) -> u32 {
+    fn push(&mut self, bytes: Vec<u8>) -> u32 {
         let index = self.len();
         self.segments.push(bytes);
         index
+    }
+
+    // The segment is immutable. Every array.new_data still creates a
+    // distinct Java array. No consumer emits data.drop for these segments.
+    pub fn append(&mut self, bytes: Vec<u8>) -> u32 {
+        // Split artifacts own their data independently.
+        if crate::wasm::split::enabled() {
+            return self.push(bytes);
+        }
+        let mut hasher = DefaultHasher::new();
+        bytes.hash(&mut hasher);
+        let key = hasher.finish();
+        if let Some(&id) = self.immutable.get(&key)
+            && self.segments[id as usize] == bytes
+        {
+            return id;
+        }
+        let id = self.push(bytes);
+        self.immutable.insert(key, id);
+        id
     }
 
     pub fn append_utf16(&mut self, units: &[u16]) -> Result<TextData> {
@@ -37,7 +62,9 @@ impl PassiveData {
                 && byte_count <= TEXT_SEGMENT_BYTES.saturating_sub(segment.len())
         });
         let segment = reusable.unwrap_or_else(|| {
-            let index = self.append(Vec::new());
+            // Text grows in place. Never put this segment in the immutable
+            // index, even for an initially empty string.
+            let index = self.push(Vec::new());
             self.text = Some(index);
             index
         });
@@ -66,6 +93,20 @@ mod tests {
     use wasmparser::{Parser, Payload};
 
     use super::*;
+
+    #[test]
+    fn immutable_segments_share_bytes_but_never_alias_growing_text() {
+        let mut data = PassiveData::default();
+        let empty = data.append(Vec::new());
+        let text = data.append_utf16(&[]).unwrap().segment;
+        assert_ne!(text, empty);
+        let id = data.append(vec![1, 2]);
+        assert_eq!(id, data.append(vec![1, 2]));
+        assert_ne!(id, data.append(vec![2, 1]));
+        data.append_utf16(&[0x0201, 0x0403]).unwrap();
+        assert_eq!(data.segments[id as usize], [1, 2]);
+        assert!(data.segments[empty as usize].is_empty());
+    }
 
     #[test]
     fn utf16_slices_use_byte_offsets_and_keep_other_segment_indices() {

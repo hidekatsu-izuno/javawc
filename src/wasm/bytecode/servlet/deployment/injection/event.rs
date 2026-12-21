@@ -80,6 +80,9 @@ pub(in crate::wasm::bytecode) fn install<R: Read + Seek>(
 
 struct MethodObserver {
     target: MethodRef,
+    // Read metadata and link the call at its declaration. The receiver's
+    // concrete bean supplies scope, conditional presence and type bindings.
+    declaration: u32,
     owner: u32,
     rank: selection::Rank,
     position: usize,
@@ -113,6 +116,149 @@ pub(super) struct Observer {
     request: Request,
 }
 
+fn array_type<R: Read + Seek>(mut element: &Type, l: &mut Linker<R>) -> Result<Option<u32>> {
+    let mut descriptor = String::from("[");
+    while let Type::Array(inner) = element {
+        descriptor.push('[');
+        element = inner;
+    }
+    match element {
+        Type::Class { name, .. } => descriptor.push_str(&format!("L{name};")),
+        Type::Primitive(tag) => descriptor.push(*tag),
+        _ => return Ok(None),
+    }
+    Ok(Some(l.classes.load(&descriptor)?))
+}
+
+fn method_observer<R: Read + Seek>(
+    owner: u32,
+    declaration: u32,
+    target: &MethodRef,
+    l: &mut Linker<R>,
+) -> Result<Option<Observer>> {
+    if l.bean_discovery
+        .excluded(owner, l.classes.archive_unit(owner))
+    {
+        return Ok(None);
+    }
+    let Some(rank) = selection::rank(owner, OBJECT, l)? else {
+        return Ok(None);
+    };
+    let Some(file) = l.classes.file(owner) else {
+        return Ok(None);
+    };
+    if file.access & (ABSTRACT | INTERFACE) != 0
+        || !Qualifiers::included(
+            owner,
+            &l.bean_discovery.annotations(owner, &file, |_| true)?,
+            l,
+        )?
+    {
+        return Ok(None);
+    }
+    let Some(file) = l.classes.file(declaration) else {
+        return Ok(None);
+    };
+    let (access, signature) = producer::metadata(declaration, target, l)?;
+    if access & crate::java::classfile::SYNTHETIC != 0
+        || overridden(
+            owner,
+            declaration,
+            &target.name,
+            &target.descriptor,
+            access,
+            l,
+        )
+    {
+        return Ok(None);
+    }
+    let attrs =
+        l.bean_discovery
+            .member_annotations(owner, &file, &target.name, &target.descriptor)?;
+    ensure!(
+        target.name != CONSTRUCTOR
+            && access & ABSTRACT == 0
+            && !injected(&attrs)
+            && !attrs
+                .iter()
+                .any(|a| a.descriptor == "Ljakarta/enterprise/inject/Produces;"),
+        "invalid observer {}.{}",
+        target.class,
+        target.name
+    );
+    let annotations =
+        l.bean_discovery
+            .parameter_annotations(owner, &file, &target.name, &target.descriptor)?;
+    let mut parameters = &target.descriptor[1..];
+    let mut sig = signature.as_deref().and_then(signatures::method);
+    if let Some(method) = &mut sig {
+        let bindings = generics::Bindings::for_owner(owner, &[], declaration, l)?;
+        for ty in &mut method.formals {
+            bindings.apply(ty)?;
+        }
+    }
+    let mut found = None;
+    let mut metadata_positions = Vec::new();
+    for (i, ann) in annotations.iter().enumerate() {
+        let ty = InjectionType::read(&mut parameters, l)?;
+        if l.classes.name(ty.class) == "jakarta/enterprise/inject/spi/EventMetadata"
+            && !ann.iter().any(observes)
+            && Qualifiers::read(ann, l)?
+                .event_types()
+                .all(|q| q == "jakarta/enterprise/inject/Default")
+        {
+            metadata_positions.push(i);
+        }
+        for a in ann.iter().filter(|a| observes(a)) {
+            ensure!(
+                found.is_none(),
+                "multiple observed parameters in {}.{}",
+                target.class,
+                target.name
+            );
+            let (event, arguments) = match sig.as_ref().and_then(|s| s.formals.get(i)) {
+                Some(Type::Class {
+                    name, arguments, ..
+                }) => (l.classes.load(name)?, arguments.clone()),
+                Some(Type::Array(element)) => (array_type(element, l)?.unwrap_or(ty.class), vec![]),
+                _ => (ty.class, vec![]),
+            };
+            let qualifiers = Qualifiers::read(ann, l)?;
+            found = Some(Observer {
+                target: Target::Method(MethodObserver {
+                    target: target.clone(),
+                    declaration,
+                    owner,
+                    rank,
+                    position: i,
+                    metadata_positions: Vec::new(),
+                    access,
+                    signature: signature.clone(),
+                    conditional: matches!(a.elements.get("notifyObserver"),Some(AnnotationValue::Enum{name,..}) if name=="IF_EXISTS"),
+                    observation: a.clone(),
+                }),
+                asynchronous: a.descriptor == ASYNC,
+                priority: selection::priority(ann)?.unwrap_or(2500),
+                explicit_any: ann
+                    .iter()
+                    .any(|a| a.descriptor == "Ljakarta/enterprise/inject/Any;"),
+                qualifiers: qualifiers.observer_annotations(ann, l)?,
+                request: Request {
+                    archive: -1,
+                    ty: event,
+                    qualifiers,
+                    arguments,
+                },
+            });
+        }
+    }
+    let mut observer = found.context("missing observed parameter")?;
+    if let Target::Method(method) = &mut observer.target {
+        method.metadata_positions = metadata_positions;
+    }
+    Ok(Some(observer))
+}
+
 // A shared plan keeps the qualifier offsets stable across all injection
 // sites and both synchronous and asynchronous dispatch.
 fn observers<R: Read + Seek>(l: &mut Linker<R>) -> Result<std::rc::Rc<[Observer]>> {
@@ -121,107 +267,38 @@ fn observers<R: Read + Seek>(l: &mut Linker<R>) -> Result<std::rc::Rc<[Observer]
     }
     selection::discover(l)?;
     let mut result = Vec::new();
+    // Walk only subtrees that declare an observer. Intermediate classes
+    // need not be beans, and an unannotated override still hides the method.
+    let mut receivers = std::collections::HashMap::new();
     for target in l.bean_discovery.observers.clone() {
-        let owner = l.classes.load(&target.class)?;
-        if l.bean_discovery
-            .excluded(owner, l.classes.archive_unit(owner))
-        {
+        let declaration = l.classes.load(&target.class)?;
+        if l.classes.access(declaration) & INTERFACE != 0 {
             continue;
         }
-        let Some(rank) = selection::rank(owner, OBJECT, l)? else {
-            continue;
-        };
-        let Some(file) = l.classes.file(owner) else {
-            continue;
-        };
-        if file.access & (ABSTRACT | INTERFACE) != 0
-            || !Qualifiers::included(
-                owner,
-                &l.bean_discovery.annotations(owner, &file, |_| true)?,
-                l,
-            )?
-        {
-            continue;
-        }
-        let (access, signature) = producer::metadata(owner, &target, l)?;
-        let attrs =
-            l.bean_discovery
-                .member_annotations(owner, &file, &target.name, &target.descriptor)?;
-        ensure!(
-            target.name != CONSTRUCTOR
-                && access & ABSTRACT == 0
-                && !injected(&attrs)
-                && !attrs
-                    .iter()
-                    .any(|a| a.descriptor == "Ljakarta/enterprise/inject/Produces;"),
-            "invalid observer {}.{}",
-            target.class,
-            target.name
-        );
-        let annotations = l.bean_discovery.parameter_annotations(
-            owner,
-            &file,
-            &target.name,
-            &target.descriptor,
-        )?;
-        let mut parameters = &target.descriptor[1..];
-        let sig = signature.as_deref().and_then(signatures::method);
-        let mut found = None;
-        let mut metadata_positions = Vec::new();
-        for (i, ann) in annotations.iter().enumerate() {
-            let ty = InjectionType::read(&mut parameters, l)?;
-            if l.classes.name(ty.class) == "jakarta/enterprise/inject/spi/EventMetadata"
-                && !ann.iter().any(observes)
-                && Qualifiers::read(ann, l)?
-                    .event_types()
-                    .all(|q| q == "jakarta/enterprise/inject/Default")
-            {
-                metadata_positions.push(i);
+        let owners = receivers.entry(declaration).or_insert_with(|| {
+            let mut owners = vec![];
+            let mut pending = vec![target.class.clone()];
+            let mut seen = std::collections::HashSet::new();
+            while let Some(name) = pending.pop() {
+                if !seen.insert(name.clone()) {
+                    continue;
+                }
+                if let Some(children) = l.bean_subtypes.as_ref().and_then(|map| map.get(&name)) {
+                    pending.extend(children.iter().cloned());
+                }
+                if let Ok(id) = l.classes.load(&name)
+                    && l.classes.access(id) & (ABSTRACT | INTERFACE) == 0
+                {
+                    owners.push(id);
+                }
             }
-            for a in ann.iter().filter(|a| observes(a)) {
-                ensure!(
-                    found.is_none(),
-                    "multiple observed parameters in {}.{}",
-                    target.class,
-                    target.name
-                );
-                let arguments = match sig.as_ref().and_then(|s| s.formals.get(i)) {
-                    Some(Type::Class { arguments, .. }) => arguments.clone(),
-                    _ => vec![],
-                };
-                let qualifiers = Qualifiers::read(ann, l)?;
-                found = Some(Observer {
-                    target: Target::Method(MethodObserver {
-                        target: target.clone(),
-                        owner,
-                        rank,
-                        position: i,
-                        metadata_positions: Vec::new(),
-                        access,
-                        signature: signature.clone(),
-                        conditional: matches!(a.elements.get("notifyObserver"),Some(AnnotationValue::Enum{name,..}) if name=="IF_EXISTS"),
-                        observation: a.clone(),
-                    }),
-                    asynchronous: a.descriptor == ASYNC,
-                    priority: selection::priority(ann)?.unwrap_or(2500),
-                    explicit_any: ann
-                        .iter()
-                        .any(|a| a.descriptor == "Ljakarta/enterprise/inject/Any;"),
-                    qualifiers: qualifiers.observer_annotations(ann, l)?,
-                    request: Request {
-                        archive: -1,
-                        ty: ty.class,
-                        qualifiers,
-                        arguments,
-                    },
-                });
+            owners
+        });
+        for &owner in owners.iter() {
+            if let Some(observer) = method_observer(owner, declaration, &target, l)? {
+                result.push(observer);
             }
         }
-        let mut observer = found.context("missing observed parameter")?;
-        if let Target::Method(method) = &mut observer.target {
-            method.metadata_positions = metadata_positions;
-        }
-        result.push(observer);
     }
     for observer in l.bean_discovery.synthetic_observers.clone() {
         let annotations: Vec<_> = observer
@@ -290,7 +367,7 @@ pub(in crate::wasm::bytecode) fn registration_observers<R: Read + Seek>(
         let target = &method.target;
         let file = linker
             .classes
-            .file(method.owner)
+            .file(method.declaration)
             .context("missing observer class")?;
         let arity = signatures::method(&target.descriptor)
             .context("invalid CDI observer method descriptor")?
@@ -670,8 +747,8 @@ fn invoke<R: Read + Seek>(
             let owner = obs.owner;
             let target = &obs.target;
             let call = if obs.access & STATIC != 0 {
-                body.push(W::Call(l.initialize(owner)));
-                l.call(owner, target, false)?
+                body.push(W::Call(l.initialize(obs.declaration)));
+                l.call(obs.declaration, target, false)?
             } else {
                 let bean = Bean {
                     class: owner,
@@ -697,16 +774,16 @@ fn invoke<R: Read + Seek>(
                     W::Call(l.contextual_instance(&bean).unwrap_or(factory)),
                 ]);
                 if obs.access & PRIVATE != 0 {
-                    l.special_call(owner, target, false)?.0
+                    l.special_call(obs.declaration, target, false)?.0
                 } else {
-                    l.virtual_call(owner, target, false)?.0
+                    l.virtual_call(obs.declaration, target, false)?.0
                 }
             };
             let (args, _, returns) = injection_arguments(
                 owner,
                 target,
                 obs.signature.as_deref(),
-                &generics::Bindings::default(),
+                &generics::Bindings::for_owner(owner, &[], obs.declaration, l)?,
                 None,
                 &obs.metadata_positions,
                 l,

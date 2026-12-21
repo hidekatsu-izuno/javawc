@@ -17,8 +17,6 @@ use openssl::sha::Sha256;
 use rustix::fs::{Mode, OFlags, StatVfsMountFlags, fstatvfs, open, openat};
 use wasmtime::{Engine, Result};
 
-const CACHE_DIRECTORY: &str = "JAVAWC_AOT_CACHE_DIR";
-
 pub(super) struct Directory {
     handle: OwnedFd,
     uid: u32,
@@ -27,7 +25,7 @@ pub(super) struct Directory {
 }
 
 impl Directory {
-    pub(super) fn open(mounts: &[(PathBuf, String)]) -> Option<Self> {
+    pub(super) fn open(mounts: &[(PathBuf, String)], directory: Option<&Path>) -> Option<Self> {
         // SAFETY: geteuid has no arguments or caller preconditions.
         let uid = unsafe { libc::geteuid() };
         let mounts = mounts
@@ -35,8 +33,8 @@ impl Directory {
             .map(|(host, _)| host.canonicalize())
             .collect::<io::Result<Vec<_>>>()
             .ok()?;
-        if let Some(override_path) = env::var_os(CACHE_DIRECTORY).filter(|path| !path.is_empty()) {
-            return Self::open_private(Path::new(&override_path), uid, &mounts).ok();
+        if let Some(path) = directory {
+            return Self::open_private(path, uid, &mounts).ok();
         }
         let standard = env::var_os("XDG_CACHE_HOME")
             .map(PathBuf::from)

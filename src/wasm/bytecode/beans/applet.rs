@@ -6,6 +6,8 @@ use wasm_encoder::BlockType;
 
 const URL: &str = "()Ljava/net/URL;";
 const PARAM: &str = "(Ljava/lang/String;)Ljava/lang/String;";
+const STUB: u32 = crate::wasm::bytecode::desktop::widgets::FIELDS.len() as u32;
+const ACCESSIBLE: u32 = crate::wasm::bytecode::desktop::widgets::CONTEXT;
 const CONTEXT: &str = "()Ljava/applet/AppletContext;";
 const AUDIO: &str = "(Ljava/net/URL;)Ljava/applet/AudioClip;";
 const IMAGE: &str = "(Ljava/net/URL;)Ljava/awt/Image;";
@@ -17,6 +19,13 @@ pub(super) const ACTIVATE: &str = "(Ljava/applet/Applet;)V";
 pub(in crate::wasm::bytecode) enum Method {
     Abstract,
     Constructor,
+    PanelInit(bool),
+    Context,
+    ContextInit,
+    WidgetRole,
+    Role(bool),
+    States(bool),
+    Index(i32),
     Empty,
     Null,
     SetStub,
@@ -45,6 +54,8 @@ impl Method {
         (AppletContext, "setStream", "(Ljava/lang/String;Ljava/io/InputStream;)V") => Self::Abstract,
         (AppletContext, "getStream", "(Ljava/lang/String;)Ljava/io/InputStream;") => Self::Abstract,
         (AppletContext, "getStreamKeys", "()Ljava/util/Iterator;") => Self::Abstract,
+        (Panel, "<init>", "()V") => Self::PanelInit(false),
+        (Panel, "<init>", "(Ljava/awt/LayoutManager;)V") => Self::PanelInit(true),
         (Applet, "<init>", "()V") => Self::Constructor,
         (Applet, "init" | "start" | "stop" | "destroy", "()V") => Self::Empty,
         (Applet, "setStub", "(Ljava/applet/AppletStub;)V") => Self::SetStub,
@@ -63,7 +74,19 @@ impl Method {
         (Applet, "getAppletInfo", GET_STRING) => Self::Null,
         (Applet, "getLocale", "()Ljava/util/Locale;") => Self::Locale,
         (Applet, "getParameterInfo", "()[[Ljava/lang/String;") => Self::Null,
-        (Applet, "getAccessibleContext", "()Ljavax/accessibility/AccessibleContext;") => Self::Null,
+        (Applet, "getAccessibleContext", "()Ljavax/accessibility/AccessibleContext;") => Self::Context,
+        (AccessibleApplet, "<init>", ACTIVATE) => Self::ContextInit,
+        (AccessibleWidget, "<init>", "()V") => Self::ContextInit,
+        (AccessibleWidget, "getAccessibleRole", "()Ljavax/accessibility/AccessibleRole;") => Self::WidgetRole,
+        (AccessiblePanel, "<init>", "(Ljava/awt/Panel;)V") => Self::ContextInit,
+        (AccessibleApplet, "getAccessibleRole", "()Ljavax/accessibility/AccessibleRole;") => Self::Role(true),
+        (AccessiblePanel, "getAccessibleRole", "()Ljavax/accessibility/AccessibleRole;") => Self::Role(false),
+        (AccessibleApplet, "getAccessibleStateSet", "()Ljavax/accessibility/AccessibleStateSet;") => Self::States(true),
+        (AccessiblePanel | AccessibleWidget, "getAccessibleStateSet", "()Ljavax/accessibility/AccessibleStateSet;") => Self::States(false),
+        (AccessiblePanel | AccessibleWidget, "getAccessibleIndexInParent", "()I") => Self::Index(-1),
+        (AccessiblePanel | AccessibleWidget, "getAccessibleChildrenCount", "()I") => Self::Index(0),
+        (AccessiblePanel | AccessibleWidget, "getAccessibleChild", "(I)Ljavax/accessibility/Accessible;") => Self::Null,
+        (AccessiblePanel | AccessibleWidget, "getLocale", "()Ljava/util/Locale;") => Self::Locale,
     }
 
     pub(super) fn access(self) -> u16 {
@@ -81,9 +104,13 @@ impl Method {
         l: &mut Linker<R>,
         c: &mut Vec<W<'static>>,
     ) -> Result<Vec<ValType>> {
+        use crate::wasm::bytecode::accessibility::Class as Access;
         let nil = W::RefNull(NULL_REF);
         match self {
             Self::Abstract => c.push(W::Unreachable),
+            Self::PanelInit(explicit) => {
+                crate::wasm::bytecode::desktop::widgets::init_panel(explicit, l, c)
+            }
             Self::Constructor => {
                 use crate::wasm::bytecode::{desktop::Class as Awt, exceptions};
                 c.extend([
@@ -100,10 +127,71 @@ impl Method {
                     l.exception(Builtin::Desktop(Awt::HeadlessException)),
                 ));
                 c.push(W::End);
+                crate::wasm::bytecode::desktop::widgets::init_panel(false, l, c);
             }
+            Self::Context => {
+                let context = Builtin::Beans(AccessibleApplet);
+                c.extend(get(class, ACCESSIBLE, 0));
+                c.extend([
+                    W::RefIsNull,
+                    W::If(BlockType::Empty),
+                    W::StructNewDefault(l.builtin_instance(context)),
+                    W::LocalTee(1),
+                    W::LocalGet(0),
+                    W::Call(accessibility_constructor(class, context, ACTIVATE, l)?),
+                ]);
+                c.extend(set(class, ACCESSIBLE, W::LocalGet(1)));
+                c.push(W::End);
+                c.extend(get(class, ACCESSIBLE, 0));
+                return Ok(vec![PAYLOAD]);
+            }
+            Self::ContextInit => {
+                let context = Builtin::Accessibility(Access::AccessibleContext);
+                c.extend([
+                    W::LocalGet(0),
+                    W::Call(accessibility_constructor(class, context, "()V", l)?),
+                ]);
+            }
+            Self::WidgetRole => c.extend(get(class, 5, 0)),
+            Self::Role(applet) => {
+                let role = Builtin::Accessibility(Access::AccessibleRole);
+                let owner = l.classes.load_builtin(role);
+                c.push(W::Call(l.initialize(owner)));
+                c.push(W::GlobalGet(
+                    l.object_constant(role, if applet { "FRAME" } else { "PANEL" })
+                        .index,
+                ));
+            }
+            Self::States(applet) => {
+                let set = Builtin::Accessibility(Access::AccessibleStateSet);
+                c.extend([
+                    W::StructNewDefault(l.builtin_instance(set)),
+                    W::LocalTee(1),
+                    W::Call(accessibility_constructor(class, set, "()V", l)?),
+                ]);
+                if applet {
+                    let state = Builtin::Accessibility(Access::AccessibleState);
+                    let owner = l.classes.load_builtin(state);
+                    c.extend([
+                        W::Call(l.initialize(owner)),
+                        W::LocalGet(1),
+                        W::GlobalGet(l.object_constant(state, "ACTIVE").index),
+                        W::Call(virtual_call(
+                            set,
+                            "add",
+                            "(Ljavax/accessibility/AccessibleState;)Z",
+                            l,
+                        )?),
+                        W::Drop,
+                    ]);
+                }
+                c.push(W::LocalGet(1));
+                return Ok(vec![PAYLOAD]);
+            }
+            Self::Index(value) => c.push(W::I32Const(value)),
             Self::Empty => {}
             Self::Null => c.push(nil),
-            Self::SetStub => c.extend(set(class, 0, W::LocalGet(1))),
+            Self::SetStub => c.extend(set(class, STUB, W::LocalGet(1))),
             Self::Root => c.push(W::I32Const(1)),
             Self::Clip => c.push(W::StructNewDefault(
                 l.builtin_instance(Builtin::SoundClip(soundclip::Class::JavaSoundClip)),
@@ -116,15 +204,19 @@ impl Method {
                 l,
             )?)),
             Self::Stub(name, desc) => {
-                c.extend(get(class, 0, 0));
-                c.extend([
-                    W::RefIsNull,
-                    W::If(BlockType::Empty),
-                    if desc == ACTIVE { W::I32Const(0) } else { nil },
-                    W::Return,
-                    W::End,
-                ]);
-                c.extend(get(class, 0, 0));
+                c.extend(get(class, STUB, 0));
+                c.extend([W::RefIsNull, W::If(BlockType::Empty)]);
+                if desc == ACTIVE {
+                    c.extend(get(
+                        class,
+                        crate::wasm::bytecode::desktop::widgets::ACTIVE,
+                        0,
+                    ));
+                } else {
+                    c.push(nil);
+                }
+                c.extend([W::Return, W::End]);
+                c.extend(get(class, STUB, 0));
                 if desc == PARAM {
                     c.push(W::LocalGet(1));
                 }

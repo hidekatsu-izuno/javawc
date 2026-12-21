@@ -155,7 +155,13 @@ impl Op {
                     ]);
                     reject(ARGUMENT, linker, code);
                 }
-                settings::factory(linker, code);
+                let kind = if default {
+                    jaxp::Factory::DefaultSchema
+                } else {
+                    jaxp::Factory::Schema
+                };
+                settings::factory(class, kind, linker, code)?;
+                return Ok(vec![PAYLOAD, PAYLOAD]);
             }
             Self::Feature(set) | Self::Property(set) => {
                 settings::emit(

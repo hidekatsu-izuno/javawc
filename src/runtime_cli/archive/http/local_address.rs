@@ -7,7 +7,8 @@ use std::{
 
 use hyper::Request;
 use javawc::wasm::archive_runtime::http_layout;
-use tokio::net::{TcpSocket, TcpStream, lookup_host};
+use tokio::net::{TcpSocket, TcpStream};
+use crate::runtime_cli::network;
 use wasmtime::{Caller, Result, Rooted, StructRef, error::Context};
 use wasmtime_wasi_http::Error;
 
@@ -96,18 +97,28 @@ pub(in crate::runtime_cli) async fn connect(
     port: u16,
     options: Option<SocketOptions>,
 ) -> std::result::Result<TcpStream, Error> {
+    if !crate::runtime_cli::network::allowed() {
+        return Err(Error::HttpRequestDenied);
+    }
+    let addresses = network::endpoints((host, port)).await.map_err(|error| {
+        if error.kind() == io::ErrorKind::PermissionDenied {
+            Error::HttpRequestDenied
+        } else {
+            Error::Connect(error)
+        }
+    })?;
     let Some(SocketOptions {
         local,
         receive,
         send,
     }) = options
     else {
-        return TcpStream::connect((host, port))
+        return TcpStream::connect(addresses.as_slice())
             .await
             .map_err(Error::Connect);
     };
     let mut failure = None;
-    for mut remote in lookup_host((host, port)).await.map_err(Error::Connect)? {
+    for mut remote in addresses {
         let socket = match (local, remote.ip()) {
             (None | Some(SocketAddr::V4(_)), IpAddr::V4(_)) => TcpSocket::new_v4(),
             (Some(SocketAddr::V4(_)), IpAddr::V6(ip)) => {
@@ -133,6 +144,9 @@ pub(in crate::runtime_cli) async fn connect(
             let _ = socket.set_send_buffer_size(bytes);
         }
         if let Some(local) = local {
+            if !network::permits(local) {
+                return Err(Error::HttpRequestDenied);
+            }
             socket
                 .bind(local)
                 .map_err(|error| Error::Connect(io::Error::new(error.kind(), BindError(error))))?;

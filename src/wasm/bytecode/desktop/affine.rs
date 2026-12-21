@@ -26,6 +26,7 @@ pub(in crate::wasm::bytecode) enum Method {
     Get(u32),
     Determinant,
     Info(i32),
+    Display,
     Equals,
     Identity,
     Clone,
@@ -56,6 +57,7 @@ impl Method {
     (AffineTransform,"getDeterminant","()D")=>Self::Determinant,
     (AffineTransform,"getType","()I")=>Self::Info(TYPE),
     (AffineTransform,"hashCode","()I")=>Self::Info(HASH),
+    (AffineTransform,"toString","()Ljava/lang/String;")=>Self::Display,
     (AffineTransform,"equals","(Ljava/lang/Object;)Z")=>Self::Equals,
     (AffineTransform,"isIdentity","()Z")=>Self::Identity,
     (AffineTransform,"clone","()Ljava/lang/Object;")=>Self::Clone,
@@ -117,6 +119,40 @@ impl Method {
         use self::Method::*;
         match self {
             Get(i) => field(class, i, 0, code),
+            Display => {
+                let number = static_call(
+                    class,
+                    Builtin::String,
+                    "valueOf",
+                    "(D)Ljava/lang/String;",
+                    linker,
+                )?;
+                // The six fields are column-major. The JDK prints rows and
+                // rounds each entry to 15 decimal places with ties to even.
+                for (index, separator) in [
+                    (0, "AffineTransform[["),
+                    (2, ", "),
+                    (4, ", "),
+                    (1, "], ["),
+                    (3, ", "),
+                    (5, ", "),
+                ] {
+                    code.push(literal(separator, linker));
+                    field(class, index, 0, code);
+                    code.extend([
+                        W::F64Const(1e15.into()),
+                        W::F64Mul,
+                        W::F64Nearest,
+                        W::F64Const(1e15.into()),
+                        W::F64Div,
+                        W::Call(number),
+                    ]);
+                }
+                code.extend([
+                    literal("]]", linker),
+                    W::Call(linker.concatenate_strings(13)),
+                ]);
+            }
             Determinant => {
                 for [x, y] in [[0, 3], [1, 2]] {
                     field(class, x, 0, code);

@@ -1,8 +1,26 @@
 "use strict";
 const root = document.querySelector("main");
-const title = document.querySelector("h1");
 const statusLine = document.querySelector("#status");
-const socket = new WebSocket(new URL("/ws", location.href).href.replace(/^http/, "ws"));
+function viewport() {
+  const size = n => Math.max(1, Math.min(4096, n));
+  return size(root.clientWidth || innerWidth) + "x" + size(root.clientHeight || innerHeight);
+}
+let appletId, lastViewport = viewport();
+const socket = new WebSocket(new URL("/ws?viewport=" + lastViewport, location.href).href.replace(/^http/, "ws"));
+
+// At most one resize in flight while Java paints. Send the latest size on acknowledgement.
+let resizePending = false;
+function fitApplet() {
+  if (resizePending || !ready) return;
+  const size = viewport();
+  if (size === lastViewport) return;
+  lastViewport = size;
+  // Standalone AWT windows keep their own bounds. The zero id only
+  // updates the virtual screen size returned by Toolkit.
+  resizePending = !!appletId;
+  send(appletId || 0, 10, size);
+}
+new ResizeObserver(fitApplet).observe(root);
 const nodes = new Map();
 const seen = new Set();
 const previous = new Map();
@@ -39,7 +57,9 @@ document.addEventListener("keydown", e => {
       root.querySelector("dialog:modal")) return;
   const code = e.shiftKey ? -e.keyCode : e.keyCode;
   const scope = e.target.closest("section") || root.querySelector("section.active") || root;
-  for (const control of scope.querySelectorAll("nav [aria-keyshortcuts]")) {
+  for (const control of root.querySelectorAll("nav [aria-keyshortcuts]")) {
+    const owner = control.closest(".palette")?.ownerMenu || control;
+    if (!scope.contains(owner) && !scope.contains(control)) continue;
     if (control.shortcut === code && !control.disabled && !control.closest("[inert]")) {
       e.preventDefault();
       control.click();
@@ -71,6 +91,225 @@ function reportText(node, id, op) {
       state.end === previous.end && state.backward === previous.backward) return;
   node.editState = state;
   send(id, op, state);
+}
+
+// Keep the preview local during pointer capture. Only the final rectangle
+// becomes an AWT move/resize, so slow snapshots cannot pull it backwards.
+function installDesktop(node, id) {
+  const header = node.querySelector(":scope > header");
+  const dialog = node instanceof HTMLDialogElement;
+  function begin(e) {
+    const edge = e.currentTarget.dataset.edge || "";
+    if (!e.isPrimary || e.button !== 0 || e.target.closest("button") ||
+        !node.classList.contains(edge ? "resizable" : "movable")) return;
+    e.preventDefault();
+    const handle = e.currentTarget;
+    handle.setPointerCapture(e.pointerId);
+    const left = node.offsetLeft, top = node.offsetTop;
+    const width = node.offsetWidth, height = node.offsetHeight;
+    const minW = Math.min(width, Math.max(140, node.minW));
+    const minH = Math.min(height, Math.max(header.offsetHeight + 2, node.minH));
+    const initial = node.style.cssText;
+    const events = new AbortController();
+    let bounds;
+    node.dragging = true;
+    function move(event) {
+      if (event.pointerId !== e.pointerId) return;
+      const dx = Math.round(event.clientX - e.clientX);
+      const dy = Math.round(event.clientY - e.clientY);
+      if (!dx && !dy && !bounds) return;
+      let x = left, y = top, w = width, h = height;
+      if (!edge) {
+        x = Math.max(0, Math.min(left + dx, root.scrollLeft + root.clientWidth - 64));
+        y = Math.max(0, Math.min(top + dy, root.scrollTop + root.clientHeight - 32));
+      }
+      if (edge.includes("e")) w = Math.max(minW, width + dx);
+      if (edge.includes("s")) h = Math.max(minH, height + dy);
+      if (edge.includes("w")) {
+        x = Math.max(0, Math.min(left + dx, left + width - minW));
+        w = left + width - x;
+      }
+      if (edge.includes("n")) {
+        y = Math.max(0, Math.min(top + dy, top + height - minH));
+        h = top + height - y;
+      }
+      if (dialog) node.style.margin = "0";
+      node.style.left = x + "px";
+      node.style.top = y + "px";
+      node.style.width = w + "px";
+      node.style.height = h + "px";
+      bounds = [x, y, w, h];
+    }
+    function finish(event) {
+      if (event.pointerId !== e.pointerId) return;
+      events.abort();
+      node.dragging = false;
+      if (event.type === "pointerup" && bounds) {
+        send(id, 10, bounds.join(","));
+        node.boundsSent = sent;
+      } else if (bounds) node.style.cssText = initial;
+    }
+    handle.addEventListener("pointermove", move, {signal: events.signal});
+    for (const type of ["pointerup", "pointercancel", "lostpointercapture"])
+      handle.addEventListener(type, finish, {signal: events.signal});
+  }
+  header.addEventListener("pointerdown", begin);
+  for (const edge of ["n", "e", "s", "w", "ne", "nw", "se", "sw"]) {
+    const grip = document.createElement("span");
+    grip.className = edge.length === 2 ? "grip corner" : "grip";
+    grip.dataset.edge = edge;
+    grip.style.cursor = edge + "-resize";
+    grip.setAttribute("aria-hidden", "true");
+    grip.addEventListener("pointerdown", begin);
+    node.append(grip);
+  }
+}
+
+function placeWindow(node) {
+  const anchor = nodes.get(node.relativeTo);
+  const rect = anchor?.getClientRects().length ? anchor.getBoundingClientRect() :
+    {left: 0, top: 0, width: root.clientWidth, height: root.clientHeight};
+  const dialog = node instanceof HTMLDialogElement;
+  const x = Math.round(rect.left + (rect.width - node.offsetWidth) / 2);
+  const y = Math.round(rect.top + (rect.height - node.offsetHeight) / 2);
+  if (dialog) node.style.margin = "0";
+  node.style.left = ((dialog ? 0 : root.scrollLeft) + Math.max(0, Math.min(x, root.clientWidth - node.offsetWidth))) + "px";
+  node.style.top = ((dialog ? 0 : root.scrollTop) + Math.max(0, Math.min(y, root.clientHeight - node.offsetHeight))) + "px";
+}
+
+// Local drags carry only a marker. Java retains the Transferable and decides
+// whether the operation succeeded, including whether a move may remove data.
+let localDrag = null;
+function bindDrag(node, id) {
+  const source = node.nextSource, target = node.nextTarget;
+  if ((node.dragSource || 0) === source && (node.dropTarget || 0) === target) return;
+  node.dragSource = source;
+  node.dropTarget = target;
+  node.dragEvents?.abort();
+  node.draggable = source !== 0;
+  if (!source && !target) return;
+  node.dragEvents = new AbortController();
+  const listen = (type, fn) => node.addEventListener(type, fn, {signal: node.dragEvents.signal});
+  function notify(e, phase, action, text = "") {
+    const rect = node.getBoundingClientRect();
+    const position = n => Math.max(0, Math.min(32767, Math.round(n)));
+    send(id, 16, String.fromCharCode(phase, position(e.clientX - rect.left),
+      position(e.clientY - rect.top), action, localDrag ? 1 : 0) + text);
+  }
+  function choose(e, allowed) {
+    if (allowed === 3) return e.ctrlKey || e.altKey ? 1 : 2;
+    return allowed;
+  }
+  if (source) {
+    listen("dragstart", e => {
+      if (e.target !== node || node.inert) return;
+      e.stopPropagation();
+      localDrag = {source, id};
+      e.dataTransfer.setData("application/x-javawc-local", "1");
+      e.dataTransfer.effectAllowed = ["none", "copy", "move", "copyMove"][source];
+      notify(e, 1, choose(e, source));
+    });
+    listen("dragend", e => {
+      if (localDrag?.id !== id) return;
+      notify(e, 6, 0);
+      localDrag = null;
+    });
+  }
+  if (!target) return;
+  let lastAction = 0;
+  function handle(e) {
+    if (node.inert) return;
+    if (e.type === "dragleave" && e.relatedTarget && node.contains(e.relatedTarget)) return;
+    const types = e.dataTransfer.types;
+    const local = localDrag && types.includes("application/x-javawc-local");
+    if (!local && (!types.includes("text/plain") || types.includes("Files"))) return;
+    const action = choose(e, target & (local ? localDrag.source : 1));
+    if (!action) return;
+    e.stopPropagation();
+    e.preventDefault();
+    e.dataTransfer.dropEffect = action === 1 ? "copy" : "move";
+    if (e.type === "drop") {
+      const text = local ? "" : e.dataTransfer.getData("text/plain");
+      if (text.length <= 8192) notify(e, 5, action, text);
+      lastAction = 0;
+    } else if (e.type === "dragleave") {
+      notify(e, 4, action);
+      lastAction = 0;
+    } else {
+      notify(e, !lastAction ? 2 : lastAction !== action ? 7 : 3, action);
+      lastAction = action;
+    }
+  }
+  for (const type of ["dragenter", "dragover", "dragleave", "drop"]) listen(type, handle);
+}
+
+// Move the original controls so a detached menu keeps its IDs, listeners
+// and keyboard shortcuts across server snapshots.
+function detachable(menu, label) {
+  if (menu.detachButton) {
+    menu.detachButton.setAttribute("aria-label", "Detach " + label);
+    if (menu.palette) {
+      menu.palette.setAttribute("aria-label", label);
+      menu.palette.firstChild.textContent = label;
+      menu.palette.inert = menu.inert;
+    }
+    return;
+  }
+  const button = document.createElement("button");
+  button.textContent = "Detach";
+  button.setAttribute("aria-label", "Detach " + label);
+  menu.detachButton = button;
+  menu.contentBox.prepend(button);
+  button.onclick = () => {
+    const rect = button.getBoundingClientRect();
+    const palette = document.createElement("nav");
+    palette.className = "palette";
+    palette.ownerMenu = menu;
+    palette.setAttribute("aria-label", label);
+    const handle = document.createElement("strong");
+    handle.textContent = label;
+    const dock = document.createElement("button");
+    dock.textContent = "Reattach";
+    function position(x, y) {
+      palette.style.left = Math.max(0, Math.min(x, innerWidth - palette.offsetWidth)) + "px";
+      palette.style.top = Math.max(0, Math.min(y, innerHeight - palette.offsetHeight)) + "px";
+    }
+    handle.onpointerdown = e => {
+      if (e.button !== 0) return;
+      const dx = e.clientX - palette.offsetLeft, dy = e.clientY - palette.offsetTop;
+      handle.setPointerCapture(e.pointerId);
+      handle.onpointermove = event => position(event.clientX - dx, event.clientY - dy);
+      handle.onlostpointercapture = () => { handle.onpointermove = null; };
+    };
+    dock.onclick = () => {
+      menu.append(menu.contentBox);
+      palette.remove();
+      menu.palette = null;
+      button.hidden = false;
+      menu.open = true;
+      menu.firstChild.focus();
+    };
+    palette.onkeydown = e => {
+      if (e.key === "Escape") {
+        e.preventDefault();
+        e.stopPropagation();
+        dock.click();
+      }
+    };
+    closeMenus(menu);
+    palette.append(handle, dock, menu.contentBox);
+    button.hidden = true;
+    root.append(palette);
+    menu.palette = palette;
+    position(rect.left, rect.top);
+    dock.focus();
+  };
+  menu.firstChild.onclick = e => {
+    if (menu.palette) {
+      e.preventDefault();
+      menu.palette.querySelector("button").focus();
+    }
+  };
 }
 
 function create(kind, id) {
@@ -117,24 +356,37 @@ function create(kind, id) {
     node.setAttribute("aria-labelledby", heading.id);
     node.contentBox = document.createElement("div");
     if (kind === "frame") {
+      // Older modules do not advertise frame state controls.
+      node.minimize = document.createElement("button");
+      node.maximize = document.createElement("button");
+      node.minimize.hidden = node.maximize.hidden = true;
+      header.insertBefore(node.minimize, close);
+      header.insertBefore(node.maximize, close);
+      node.minimize.onclick = () => send(id, 8, node.frameState & 1 ? "restore" : "minimize");
+      node.maximize.onclick = () => send(id, 8, node.frameState & 6 ? "restore" : "maximize");
       node.menuBox = document.createElement("div");
       node.append(header, node.menuBox, node.contentBox);
-      node.onpointerdown = node.onfocusin = () => {
-        if (!node.classList.contains("active")) {
+      node.onpointerdown = () => {
+        if (!(node.frameState & 1) && !node.classList.contains("active")) {
           node.classList.add("active");
           send(id, 8);
         }
       };
+      node.addEventListener("focusin", node.onpointerdown);
     } else node.append(header, node.contentBox);
   }
   if (kind === "text" || kind === "area") {
     node.maxLength = 8192;
     node.onchange = () => reportText(node, id, 2);
-    node.oncompositionstart = () => { node.composing = true; };
-    node.oncompositionend = () => {
+    node.addEventListener("compositionstart", () => { node.composing = true; });
+    node.addEventListener("compositionupdate", e => {
+      if (node.ime && e.data != null && e.data.length <= 8192) send(id, 17, e.data);
+    });
+    node.addEventListener("compositionend", e => {
       node.composing = false;
       if (node.editState) reportText(node, id, 2);
-    };
+      if (node.ime && e.data != null && e.data.length <= 8192) send(id, 18, e.data);
+    });
     const edit = e => {
       if (node.editState && !e.isComposing) reportText(node, id, 2);
     };
@@ -167,9 +419,21 @@ function create(kind, id) {
       node.onkeydown = e => { if (e.key === "Enter") send(id, 1); };
     }
   }
+  if (kind === "canvas") node.setAttribute("role", "img");
   if (kind === "scrollpane") {
     node.tabIndex = 0;
     node.setAttribute("role", "region");
+    node.onkeydown = e => {
+      if (e.target !== node || e.altKey || e.ctrlKey || e.metaKey) return;
+      const [x, pageX, y, pageY] = node.increments;
+      const delta = {ArrowLeft: [-x, 0], ArrowRight: [x, 0],
+        ArrowUp: [0, -y], ArrowDown: [0, y],
+        PageUp: e.shiftKey ? [-pageX, 0] : [0, -pageY],
+        PageDown: e.shiftKey ? [pageX, 0] : [0, pageY]}[e.key];
+      if (!delta) return;
+      e.preventDefault();
+      node.scrollBy(...delta);
+    };
     node.addEventListener("wheel", e => {
       if (!node.allowWheel && !e.ctrlKey) e.preventDefault();
     }, {passive: false});
@@ -184,6 +448,19 @@ function create(kind, id) {
   if (kind === "scrollbar") {
     node.type = "range";
     node.onchange = () => send(id, 5, node.value);
+    node.onkeydown = e => {
+      if (e.altKey || e.ctrlKey || e.metaKey) return;
+      const vertical = node.style.writingMode === "vertical-rl";
+      const unit = node.unit, block = node.block;
+      const delta = {ArrowLeft: -unit, ArrowRight: unit,
+        ArrowUp: vertical ? -unit : unit, ArrowDown: vertical ? unit : -unit,
+        PageUp: vertical ? -block : block, PageDown: vertical ? block : -block}[e.key];
+      if (!delta) return;
+      e.preventDefault();
+      const previous = node.value;
+      node.valueAsNumber += delta;
+      if (node.value !== previous) node.onchange();
+    };
   }
   nodes.set(id, node);
   return node;
@@ -191,7 +468,15 @@ function create(kind, id) {
 
 // Listener bits are shared with Component.inputMask. Keep native keyboard
 // activation and text editing, and make interactive drawing surfaces tabbable.
+const specialKeys = {Enter: 10, Backspace: 8, Tab: 9, Delete: 127, Escape: 27};
+function awtCode(e) {
+  const punctuation = {Insert: 155, Comma: 44, Minus: 45, Period: 46, Slash: 47,
+    Semicolon: 59, Equal: 61, BracketLeft: 91, Backslash: 92, BracketRight: 93};
+  return specialKeys[e.key] ?? punctuation[e.code] ?? e.keyCode;
+}
+
 function bindInput(node, id, mask) {
+  node.traversal = node.nextTraversal;
   if ((node.inputMask || 0) === mask) return;
   node.inputMask = mask;
   node.events?.abort();
@@ -221,7 +506,7 @@ function bindInput(node, id, mask) {
     // The target is always the control. Its local coordinates retain the
     // correct pixel when the browser rounds clientX/Y on fractional layouts.
     emit(code, modifiers(e), position(e.offsetX), position(e.offsetY),
-      e.detail, button);
+      e.detail, button, ...(mask & 2048 ? [position(e.clientX), position(e.clientY)] : []));
   }
   if (mask & 16) {
     on("contextmenu", e => {
@@ -261,51 +546,86 @@ function bindInput(node, id, mask) {
     on("focus", e => focus(e, 1004));
     on("blur", e => focus(e, 1005));
   }
-  // Leave ordinary Tab navigation to the browser. Explicit AWT policies
-  // resolve the destination in Java and return a focus request.
+  // Capture traversal before text submission, button activation and KeyListener callbacks.
   if (mask & (128 | 256)) {
-    on("keydown", e => {
-      if (e.key !== "Tab" || e.isComposing || e.ctrlKey || e.altKey || e.metaKey) return;
-      e.preventDefault();
-      if (mask & 128) {
-        e.stopImmediatePropagation();
-        emit(9, e.shiftKey ? 1 : 0);
+    function traverse(e) {
+      if (e.target !== control || e.isComposing) return;
+      const released = e.type === "keyup";
+      const tab = e.key === "Tab" && !e.ctrlKey && !e.altKey && !e.metaKey;
+      if (!node.traversal) {
+        if (!tab) return;
+        e.preventDefault();
+        if (mask & 128) {
+          e.stopImmediatePropagation();
+          if (!released) emit(9, e.shiftKey ? 1 : 0);
+        }
+        return;
       }
-    });
+      const code = awtCode(e);
+      const mods = modifiers(e) | (e.getModifierState("AltGraph") ? 8192 : 0);
+      let matched = false;
+      for (const [key, flags, up, direction] of node.traversal) {
+        if (key !== code || flags !== mods) continue;
+        matched = true;
+        if (Boolean(up) === released) {
+          emit(9, direction);
+          break;
+        }
+      }
+      // Removing Tab from the set must also suppress native Tab navigation.
+      if (tab || matched) e.preventDefault();
+      if (matched) e.stopImmediatePropagation();
+    }
+    for (const type of ["keydown", "keyup"])
+      control.addEventListener(type, traverse, {capture: true, signal: node.events.signal});
   }
   if (mask & 512) {
     const signal = node.events.signal;
+    // Accumulate native deltas before converting pixels to wheel turns.
+    // Keep the remainder across animation frames, separately for each mode.
+    const remainder = [0, 0, 0];
     let pending = null;
+    function flush() {
+      const batch = pending;
+      pending = null;
+      if (!batch || signal.aborted || !node.isConnected || !batch.delta) return;
+      const {mode, mods, x, y} = batch;
+      const scale = mode === 0 ? 100 : 1;
+      const total = remainder[mode] + batch.delta;
+      const whole = Math.trunc(total / scale);
+      remainder[mode] = total - whole * scale;
+      const steps = Math.max(-16383, Math.min(16383, whole));
+      const block = mode === 2 ? 1 : 0;
+      const fields = [507, mods, x, y, block, block ? 1 : 3, 16384 + steps];
+      if (mask & 1024) {
+        const correction = Math.round((batch.delta / scale - whole) * 10000);
+        fields.push(16384 + correction);
+      } else if (!steps) return;
+      if (mask & 2048) fields.push(batch.screenX, batch.screenY);
+      emit(...fields);
+    }
     on("wheel", e => {
+      const mode = e.deltaMode;
       const delta = Math.abs(e.deltaY) >= Math.abs(e.deltaX) ? e.deltaY : e.deltaX;
-      if (!delta) return;
-      const block = e.deltaMode === 2 ? 1 : 0;
-      const amount = block ? 1 : 3;
-      const raw = e.deltaMode === 0 ? delta / 100 : delta;
-      const steps = raw > 0 ? Math.max(1, Math.round(raw)) : Math.min(-1, Math.round(raw));
+      if (!delta || mode > 2) return;
+      const mods = modifiers(e);
+      if (pending && (pending.mode !== mode || pending.mods !== mods)) flush();
       if (!pending) {
-        pending = {mods: modifiers(e), x: position(e.offsetX), y: position(e.offsetY), block, amount, steps};
-        requestAnimationFrame(() => {
-          const batch = pending;
-          pending = null;
-          if (!batch || signal.aborted || !node.isConnected) return;
-          const clamped = Math.max(-16383, Math.min(16383, batch.steps));
-          if (clamped !== 0) emit(507, batch.mods, batch.x, batch.y, batch.block, batch.amount, 16384 + clamped);
-        });
-      } else {
-        pending.mods = modifiers(e);
-        pending.x = position(e.offsetX);
-        pending.y = position(e.offsetY);
-        pending.steps += steps;
+        pending = {mode, mods, delta: 0};
+        requestAnimationFrame(flush);
       }
+      pending.x = position(e.offsetX);
+      pending.y = position(e.offsetY);
+      pending.screenX = position(e.clientX);
+      pending.screenY = position(e.clientY);
+      pending.delta += delta;
     });
   }
   if (mask & 4) {
     function key(e, code) {
       if (e.isComposing) return;
-      const special = {Enter: 10, Backspace: 8, Tab: 9, Delete: 127, Escape: 27};
-      const char = e.key.length === 1 ? e.key.charCodeAt(0) : (special[e.key] ?? 65535);
-      emit(code, modifiers(e), special[e.key] ?? e.keyCode, char);
+      const char = e.key.length === 1 ? e.key.charCodeAt(0) : (specialKeys[e.key] ?? 65535);
+      emit(code, modifiers(e), awtCode(e), char, ...(mask & 2048 ? [e.location + 1] : []));
       if (code === 401 && char !== 65535) emit(400, modifiers(e), 0, char);
     }
     on("keydown", e => key(e, 401));
@@ -410,7 +730,11 @@ function update(message) {
     node.hasAppearance = false;
   }
   node.removeAttribute("dir");
+  node.oncontextmenu = null;
   node.nextMask = 0;
+  node.nextSource = node.nextTarget = 0;
+  node.nextIme = false;
+  node.nextTraversal = null;
   seen.add(id);
   const last = previous.get(container);
   const next = last ? last.nextElementSibling : container.querySelector(":scope > [id]");
@@ -421,14 +745,28 @@ function update(message) {
   control.disabled = enabled !== "true" || owner.inert;
   node.inert = control.disabled;
   // Give the applet a named landmark without changing native keyboard behavior.
-  if (kind === "applet") node.setAttribute("role", name ? "region" : "group");
-  if (name || (kind === "popup" && value)) control.setAttribute("aria-label", name || value);
-  else control.removeAttribute("aria-label");
-  if (description) control.setAttribute("aria-description", description);
-  else control.removeAttribute("aria-description");
-  node.style.width = +w > 0 ? w + "px" : "";
-  node.style.height = +h > 0 ? h + "px" : "";
-  node.style.position = "";
+  if (kind === "applet") {
+    appletId = id;
+    node.dataset.applet = "";
+    node.setAttribute("role", name ? "region" : "group");
+    if (+w + "x" + +h === lastViewport) resizePending = false;
+  }
+  const accessible = kind === "menu" ? node.firstChild : control;
+  if (name || (kind === "popup" && value)) accessible.setAttribute("aria-label", name || value);
+  else accessible.removeAttribute("aria-label");
+  if (description) accessible.setAttribute("aria-description", description);
+  else accessible.removeAttribute("aria-description");
+  if (!node.dragging && !(node.boundsSent > received)) {
+    node.style.width = kind !== "applet" && +w > 0 ? w + "px" : "";
+    node.style.height = kind !== "applet" && +h > 0 ? h + "px" : "";
+    node.style.position = "";
+    if (kind === "frame" || kind === "dialog") {
+      const placed = kind === "frame" || positioned === "true";
+      node.style.margin = placed ? "0" : "";
+      node.style.left = placed ? x + "px" : "";
+      node.style.top = placed ? y + "px" : "";
+    }
+  }
   node.style.gridArea = "";
   if (node.gridBagChild) {
     node.style.margin = node.style.justifySelf = node.style.alignSelf = "";
@@ -463,6 +801,7 @@ function update(message) {
   if (kind === "menu") {
     if (node.firstChild.textContent !== value) node.firstChild.textContent = value;
     node.firstChild.setAttribute("aria-disabled", String(node.inert));
+    if (checked === "true") detachable(node, name || value);
   } else if (kind === "menuitem" && value === "-") {
     node.disabled = true;
     node.setAttribute("role", "separator");
@@ -507,6 +846,61 @@ function configure(data) {
   const target = nodes.get(id);
   const node = type === "input" ? target : (target?.contentBox || target);
   switch (type) {
+    case "context":
+      if (target) target.oncontextmenu = e => {
+        if (target.inert || e.defaultPrevented) return;
+        e.preventDefault();
+        e.stopPropagation();
+        const rect = target.getBoundingClientRect();
+        const coord = v => Math.max(0, Math.min(65535, Math.round(v)));
+        send(id, 19, e.button === 2 ? [coord(e.clientX - rect.left), coord(e.clientY - rect.top)] : [0, 0]);
+      };
+      break;
+    case "drag":
+      if (target) {
+        target.nextSource = +a & 3;
+        target.nextTarget = +b & 3;
+      }
+      break;
+    case "ime":
+      if (target) target.nextIme = true;
+      break;
+    case "desktop":
+      if (!target || !target.matches("section,dialog")) break;
+      if (!target.desktop) installDesktop(target, id);
+      target.desktop = true;
+      target.style.zIndex = a;
+      target.minW = +c;
+      target.minH = +rest[0];
+      target.relativeTo = rest[1];
+      target.classList.toggle("movable", !target.frameState);
+      target.classList.toggle("resizable", !target.frameState && b === "true");
+      break;
+    case "frameState": {
+      if (!target?.minimize) break;
+      const prior = target.frameState;
+      const state = target.frameState = +a;
+      const minimized = Boolean(state & 1);
+      const maximized = Boolean(state & 6);
+      target.classList.toggle("minimized", minimized);
+      target.classList.toggle("maximized", maximized && !minimized);
+      target.contentBox.hidden = target.menuBox.hidden = minimized;
+      if (minimized) {
+        target.style.width = "min(18rem, 100%)";
+        target.style.height = "auto";
+      } else {
+        if (state & 2) { target.style.left = "0"; target.style.width = "100%"; }
+        if (state & 4) { target.style.top = "0"; target.style.height = "100%"; }
+      }
+      target.minimize.hidden = false;
+      target.minimize.setAttribute("aria-label", minimized ? "Restore" : "Minimize");
+      target.minimize.textContent = minimized ? "❐" : "−";
+      target.maximize.hidden = minimized || (!maximized && b !== "true");
+      target.maximize.setAttribute("aria-label", maximized ? "Restore" : "Maximize");
+      target.maximize.textContent = maximized ? "❐" : "□";
+      if (prior !== state && maximized && !minimized) target.scrollIntoView({block: "nearest"});
+      break;
+    }
     case "appearance": {
       if (!target) break;
       appearance(target, a, b, +c, +rest[0], +rest[1], rest[2]);
@@ -528,7 +922,14 @@ function configure(data) {
       if (target) requestedFocus = target;
       break;
     case "input":
-      if (target) target.nextMask = +a;
+      if (target) {
+        target.nextMask = +a;
+        if (b !== undefined)
+          target.nextTraversal = b ? b.split(" ").map(binding => binding.split(",").map(Number)) : [];
+      }
+      break;
+    case "surface":
+      if (target) target.painted = true;
       break;
     case "patch": {
       if (!target) break;
@@ -576,6 +977,8 @@ function configure(data) {
     }
     case "range":
       if (!node) break;
+      node.unit = +rest[1] || 1;
+      node.block = +rest[2] || 10;
       node.min = b;
       node.max = c;
       if (!(node.lastEdit > received)) node.value = rest[0];
@@ -585,9 +988,10 @@ function configure(data) {
       if (!node) break;
       node.style.overflow = ["auto", "scroll", "hidden"][+a] || "auto";
       node.allowWheel = b === "true";
+      node.increments = [+rest[2] || 1, +rest[3] || 10, +rest[4] || 1, +rest[5] || 10];
       if (c === "true") {
-        node.lastPosition = rest.join(",");
-        node.scrollTo(+rest[0], +rest[1]);
+        // Wait for the child content and its final layout before scrolling.
+        node.pendingScroll = [+rest[0], +rest[1]];
       }
       break;
     case "bag":
@@ -630,6 +1034,8 @@ function configure(data) {
       break;
     case "grid":
       if (!node) break;
+      node.style.gridTemplateRows = +rest[0] > 0
+        ? "repeat(" + Math.min(4096, Math.trunc(+rest[0])) + ", minmax(0,1fr))" : "";
       node.style.gridTemplateColumns = "repeat(" + Math.max(1, Math.min(4096, Math.trunc(+a) || 1)) + ", minmax(0,1fr))";
       node.style.gap = Math.max(0, +c || 0) + "px " + Math.max(0, +b || 0) + "px";
       break;
@@ -638,20 +1044,40 @@ function configure(data) {
   }
 }
 
-function reportBounds(sequence) {
+let lastBoundsSequence;
+window.addEventListener("resize", () => {
+  if (lastBoundsSequence && root.querySelector("section.maximized")) reportBounds(lastBoundsSequence);
+});
+
+function reportBounds(sequence, op = 12) {
   if (socket.readyState !== WebSocket.OPEN) return;
   // Each content box is positioned, so offsets are local to the Java
   // parent and stay stable when the document or a ScrollPane scrolls.
   const rows = [];
+  let refresh = false;
   for (const [id, node] of nodes) {
-    if (!node.awtParent || !node.getClientRects().length) continue;
+    const maximized = (node.frameState & 6) && !(node.frameState & 1);
+    if ((!node.awtParent && !maximized && !node.desktop) || !node.getClientRects().length ||
+        node.dragging || node.boundsSent > received || (node.frameState & 1)) continue;
     if (rows.length === 4096) {
-      socket.send(JSON.stringify([sequence | 1, 12, rows]));
+      socket.send(JSON.stringify([sequence | 1, op, rows]));
       rows.length = 0;
     }
-    rows.push([+id, node.awtParent, node.offsetLeft, node.offsetTop, node.offsetWidth, node.offsetHeight]);
+    const parent = nodes.get(String(node.awtParent));
+    const x = node.offsetLeft - (parent?.onscroll ? parent.scrollLeft : 0);
+    const y = node.offsetTop - (parent?.onscroll ? parent.scrollTop : 0);
+    if (node.painted && node.awtParent && node.offsetWidth && node.offsetHeight) {
+      const size = [node.offsetWidth, node.offsetHeight].map(n => Math.min(MAX_CANVAS, n)).join("x");
+      const surface = node.querySelector(":scope > canvas");
+      if (size !== node.reportedSize && size !== surface?.width + "x" + surface?.height)
+        refresh = true;
+      node.reportedSize = size;
+    }
+    rows.push([+id, node.awtParent, Math.round(x), Math.round(y), node.offsetWidth, node.offsetHeight]);
   }
-  if (rows.length) socket.send(JSON.stringify([sequence, 12, rows]));
+  if (rows.length) socket.send(JSON.stringify([sequence, op, rows]));
+  // One snapshot after all measurements, including synchronous layout replies.
+  if (refresh) send(0, 24);
 }
 
 async function render(data) {
@@ -662,7 +1088,10 @@ async function render(data) {
       let canvas = current.querySelector(":scope > canvas");
       if (!canvas) {
         canvas = document.createElement("canvas");
-        if (current.className) canvas.className = "backdrop";
+        if (current.getAttribute("role") !== "img") {
+          canvas.className = "backdrop";
+          canvas.setAttribute("aria-hidden", "true");
+        }
         current.prepend(canvas);
       }
       const patch = current.pendingPatch;
@@ -684,8 +1113,9 @@ async function render(data) {
     } finally {
       bitmap.close();
     }
-  } else if (data === "ready") {
-    received++;
+  } else if (data === "ready" || data === "layout") {
+    const sync = data === "layout";
+    if (!sync) received++;
     for (const [id, node] of nodes) {
       if (!seen.has(id)) {
         if (node instanceof HTMLDialogElement) node.close();
@@ -694,10 +1124,15 @@ async function render(data) {
           node.hidePopover();
           node.invoker.focus();
         }
+        node.palette?.remove();
         node.parentNode?.removeChild(node);
         nodes.delete(id);
         node.events?.abort();
+        node.dragEvents?.abort();
+        if (localDrag?.id === id) localDrag = null;
       } else {
+        node.ime = node.nextIme;
+        bindDrag(node, id);
         bindInput(node, id, node.nextMask);
         if (node.classList.contains("popup") && !node.matches(":popover-open")) {
           const rect = node.invoker.getBoundingClientRect();
@@ -717,20 +1152,34 @@ async function render(data) {
       for (const cell of bag.cells) cell.node = nodes.get(cell.id);
       layoutGridBag(box, bag);
     }
+    for (const node of nodes.values()) {
+      if (node.pendingScroll) {
+        node.lastPosition = node.pendingScroll.join(",");
+        node.scrollTo(...node.pendingScroll);
+        node.pendingScroll = null;
+        // A clipped request may leave the viewport unchanged and produce
+        // no native scroll event. Report the actual offset in that case.
+        node.onscroll();
+      }
+      if (node.relativeTo >= 0 && !node.frameState && !node.dragging && !(node.boundsSent > received))
+        placeWindow(node);
+    }
     // Reports have no reply and must not advance the input sequence.
     for (const [box, bag] of gridBags) {
       if (!bag.report || !box.getClientRects().length) continue;
       const report = JSON.stringify([+bag.id, 11, gridGeometry(box, bag)]);
-      if (box.lastGeometry !== report && socket.readyState === WebSocket.OPEN) {
-        socket.send(report);
+      if ((sync || box.lastGeometry !== report) && socket.readyState === WebSocket.OPEN) {
+        socket.send(sync ? JSON.stringify([+bag.id, 22, gridGeometry(box, bag)]) : report);
         box.lastGeometry = report;
       }
     }
     gridBags.clear();
     if (boundsSequence !== null) {
-      reportBounds(boundsSequence);
+      lastBoundsSequence = boundsSequence;
+      reportBounds(boundsSequence, sync ? 23 : 12);
       boundsSequence = null;
     }
+    if (sync && socket.readyState === WebSocket.OPEN) socket.send(JSON.stringify([0, 21, ""]));
     if (requestedFocus) {
       const control = requestedFocus.tagName === "LABEL" ? requestedFocus.firstChild : requestedFocus;
       if (control.tabIndex < 0) control.tabIndex = -1;
@@ -740,6 +1189,8 @@ async function render(data) {
     seen.clear();
     previous.clear();
     ready = true;
+    document.body.classList.add("connected");
+    fitApplet();
     statusLine.textContent = status;
   } else if (data.startsWith("metrics\t")) {
     measureFont(data);
@@ -751,8 +1202,13 @@ async function render(data) {
 }
 
 let pending = Promise.resolve();
+let completion;
 socket.onopen = () => { statusLine.textContent = "Starting Java…"; };
 socket.onmessage = e => {
+  if (e.data === "finished" || e.data === "failed") {
+    completion = e.data === "finished" ? "Application finished." : "Application failed. Check the server log.";
+    return;
+  }
   pending = pending.then(() => render(e.data)).catch(() => {
     statusLine.textContent = "Display update failed";
     socket.close();
@@ -762,6 +1218,7 @@ socket.onclose = () => {
   pending.then(() => {
     for (const dialog of root.querySelectorAll("dialog[open]")) dialog.close();
     root.inert = true;
-    statusLine.textContent = ready ? "Disconnected" : "Unable to open display. Check the server log and close other sessions.";
+    document.body.classList.remove("connected");
+    statusLine.textContent = completion || (ready ? "Disconnected" : "Unable to open display. Check the server log and close other sessions.");
   });
 };

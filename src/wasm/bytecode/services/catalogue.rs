@@ -121,6 +121,9 @@ impl Catalogue {
             route.system.extend_from_slice(&route.installed);
         }
         let prefix: Vec<_> = CONFIGURATIONS.encode_utf16().collect();
+        let release = i32::from(linker.classes.target_release());
+        let boot_classes = linker.classes.boot_classes_path().map(str::to_owned);
+        let mut legacy_ids = BTreeMap::<u32, BTreeMap<String, u32>>::new();
         let mut seen_by_service = BTreeMap::<u32, HashSet<String>>::new();
         for (key, resources) in linker.classes.resource_names() {
             let Some(name) = key.strip_prefix(prefix.as_slice()) else {
@@ -135,6 +138,7 @@ impl Catalogue {
                 continue;
             };
             let seen = seen_by_service.entry(service).or_default();
+            let ids = legacy_ids.entry(service).or_default();
             let route = catalogue.routes.entry(service).or_default();
             let mut full = if separate_application {
                 route
@@ -154,10 +158,10 @@ impl Catalogue {
                 let extension = index < resources.extension_count;
                 let (bytes, location) = match linker.classes.read_resource(entry) {
                     Ok((bytes, _, member, library)) => {
-                        let location = match library {
-                            Some(library) => format!("{library}!/{member}"),
-                            None => member,
-                        };
+                        let child = boot_classes.as_deref().filter(|_| index >= resources.system_count);
+                        let location = super::super::resource::classpath_address(
+                            child, child.is_some(), library, &member,
+                        )?;
                         (bytes, location)
                     }
                     Err(error) => {
@@ -167,7 +171,7 @@ impl Catalogue {
                             Some((Builtin::IOException, Some(error.to_string()))),
                             linker,
                         );
-                        let id = catalogue.push(failure);
+                        let id = catalogue.configuration_failure(failure, release);
                         full.push(id);
                         if extension {
                             installed.push(id);
@@ -181,45 +185,61 @@ impl Catalogue {
                 match parse_configuration(
                     &bytes,
                     seen,
-                    i32::from(linker.classes.target_release()),
+                    release,
                     remap,
                     linker.classes.jakarta_aliases.as_ref(),
                 ) {
                     Ok(names) => {
                         for provider_name in names {
-                            if let Some(provider) = Provider::resolve(
-                                service,
-                                &name,
-                                &provider_name,
-                                Location::ClassPath,
-                                linker,
-                            ) {
+                            // Java 8 may encounter the same name again after a
+                            // failed construction. Reuse a single ID across files
+                            // so each loader can track its own successful calls.
+                            let id = if let Some(&id) = ids.get(&provider_name) {
+                                id
+                            } else {
+                                let Some(provider) = Provider::resolve(
+                                    service,
+                                    &name,
+                                    &provider_name,
+                                    Location::ClassPath,
+                                    linker,
+                                ) else {
+                                    continue;
+                                };
                                 let id = catalogue.push(provider);
-                                if extension {
-                                    // The system loader can resolve application providers,
-                                    // but its parent cannot see a child-only implementation.
-                                    let internal = provider_name.replace('.', "/");
-                                    let visible = linker.classes.extension_class(&internal)
-                                        || linker.classes.runtime_class(&internal).is_some();
-                                    let parent = if visible {
-                                        id
-                                    } else {
-                                        catalogue.push(Provider::missing(
-                                            &name,
-                                            &provider_name,
-                                            linker,
-                                        ))
-                                    };
-                                    installed.push(parent);
-                                    if from_system {
-                                        system.push(parent);
-                                    }
-                                } else if from_system {
-                                    let missing = Provider::missing(&name, &provider_name, linker);
-                                    system.push(catalogue.push(missing));
+                                if release < 9 {
+                                    ids.insert(provider_name.clone(), id);
                                 }
-                                full.push(id);
+                                id
+                            };
+                            // A descriptor can be inherited even when its implementation
+                            // is only visible to a child. Resolve each parent route using
+                            // the provider's defining loader.
+                            if extension || from_system {
+                                let internal = provider_name.replace('.', "/");
+                                let installed_class = linker.classes.extension_class(&internal)
+                                    || linker.classes.runtime_class(&internal).is_some();
+                                let system_class = installed_class
+                                    || linker.classes.launcher_class(&internal);
+                                let parent = if (extension && !installed_class)
+                                    || (from_system && !system_class)
+                                {
+                                    catalogue.push(Provider::missing(
+                                        &name,
+                                        &provider_name,
+                                        linker,
+                                    ))
+                                } else {
+                                    id
+                                };
+                                if extension {
+                                    installed.push(parent);
+                                }
+                                if from_system {
+                                    system.push(if system_class { id } else { parent });
+                                }
                             }
+                            full.push(id);
                         }
                     }
                     Err(error) => {
@@ -229,7 +249,7 @@ impl Catalogue {
                             None,
                             linker,
                         );
-                        let id = catalogue.push(failure);
+                        let id = catalogue.configuration_failure(failure, release);
                         full.push(id);
                         if extension {
                             installed.push(id);
@@ -306,6 +326,13 @@ impl Catalogue {
             }
             route.installed.push(id);
         }
+    }
+
+    // Java 8 reads configuration files in hasNext(). Mark just these errors
+    // so that type resolution and constructor failures still wait for next().
+    fn configuration_failure(&mut self, failure: Provider, release: i32) -> u32 {
+        let id = self.push(failure);
+        if release < 9 { !id } else { id }
     }
 
     fn push(&mut self, provider: Provider) -> u32 {
@@ -559,9 +586,10 @@ impl Provider {
             return None;
         }
         if !linker.classes.is_assignable(class, service) {
+            let prefix = if linker.classes.target_release() < 9 { "Provider " } else { "" };
             return Some(Self::failure(
                 service_name,
-                format_args!("{name} not a subtype"),
+                format_args!("{prefix}{name} not a subtype"),
                 None,
                 linker,
             ));
@@ -793,6 +821,12 @@ fn parse_configuration(
     remap: bool,
     aliases: Option<&JakartaAliases>,
 ) -> std::result::Result<Vec<String>, SyntaxError> {
+    // Java 8 removes duplicates within each configuration here and across
+    // configurations only after successful instantiation. Later releases
+    // remember names even when a subsequent line invalidates the file.
+    if release < 9 {
+        seen.clear();
+    }
     let text = String::from_utf8_lossy(bytes);
     let mut names = Vec::new();
     for (line, name) in configuration_lines(&text).enumerate() {

@@ -285,6 +285,7 @@ fn reveal<R: Read + Seek>(
     }
     code.extend([W::LocalGet(6), W::RefIsNull, W::If(BlockType::Empty)]);
     unreflect::exact_mirror(8, 3, 4, linker, code)?;
+    code.extend([W::LocalGet(8), W::LocalSet(2)]);
     special::is_conflict(handle, 2, code);
     code.push(W::If(BlockType::Result(PAYLOAD)));
     field(handle, TARGET, 2, code);

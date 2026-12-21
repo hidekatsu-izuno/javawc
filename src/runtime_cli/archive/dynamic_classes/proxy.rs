@@ -1,9 +1,9 @@
 //! Define proxy classes for interface lists discovered after archive linking.
 
 use javawc::wasm::dynamic_class::{
-    self, CompileEntry, HIDDEN_CLASS_KIND, INTERFACE_ACCESS, MIRROR_FLAGS, MIRROR_ID, MIRROR_KIND,
-    MIRROR_LOADER, MIRROR_MODIFIERS, MIRROR_MODULE, MIRROR_NAME, PUBLIC_ACCESS, ProxyInterface,
-    ProxyRejection as Reason, RuntimeProxy, SEALED_CLASS_KIND,
+    self, CompileEntry, HIDDEN_CLASS_KIND, INTERFACE_ACCESS, LambdaShape, MIRROR_FLAGS, MIRROR_ID,
+    MIRROR_KIND, MIRROR_LOADER, MIRROR_MODIFIERS, MIRROR_MODULE, MIRROR_NAME, PUBLIC_ACCESS,
+    ProxyInterface, ProxyRejection as Reason, RuntimeProxy, SEALED_CLASS_KIND,
 };
 use wasmtime::{
     AnyRef, Caller, EqRef, Func, Instance, Linker, Result, Rooted, Val, error::Context,
@@ -43,12 +43,15 @@ pub(super) fn link<T: 'static>(
               invalid: Option<Func>| {
             let loader = loader.map(|loader| loader.to_anyref());
             let handler = handler.map(|handler| handler.to_anyref());
+            // Each factory retains its own exact-sized interface array across captures.
+            let site = (create == 2).then(|| interfaces.to_anyref());
+            let create = i32::from(create != 0);
             let interfaces = interfaces.elems(&mut caller)?.collect::<Vec<_>>();
             let Some((interfaces, mirrors)) = interface_mirrors(&caller, &interfaces)? else {
                 return reject(&mut caller, invalid, Rejection::Argument);
             };
             if let Some((image, factory)) =
-                array_classes::runtime_proxy_image(&mut caller, state, loader, &interfaces)?
+                array_classes::runtime_proxy_image(&mut caller, state, loader, &interfaces, site)?
             {
                 return manufacture(
                     &mut caller,
@@ -60,14 +63,20 @@ pub(super) fn link<T: 'static>(
                     create,
                 );
             }
+            let (lambda, capturing_class) = if site.is_some() {
+                let (shape, class) = lambda_shape(&mut caller, handler)?;
+                (Some(shape), Some(class))
+            } else {
+                (None, None)
+            };
             let visible = visible.context("missing proxy interface visibility check")?;
             let (interfaces, private_interface) =
                 match validate(&mut caller, state, loader, &mirrors, visible, release)? {
                     Ok(interfaces) => interfaces,
                     Err(failure) => return reject(&mut caller, invalid, failure),
                 };
-            let module = if let Some(private) = private_interface {
-                private
+            let module = if let Some(owner) = capturing_class.or(private_interface) {
+                owner
                     .payload_field(&mut caller, MIRROR_MODULE as usize)?
                     .unwrap_anyref()
                     .copied()
@@ -80,6 +89,7 @@ pub(super) fn link<T: 'static>(
             let ordinal = array_classes::runtime_proxy_ordinal(&mut caller, state)?;
             let proxy = RuntimeProxy {
                 interfaces: &interfaces,
+                lambda: lambda.as_ref(),
                 ordinal,
             };
             let image = compile(&mut caller, state, wasi, release, proxy)?;
@@ -113,7 +123,8 @@ pub(super) fn link<T: 'static>(
                 );
             }
             let class = manufacture(&mut caller, state, image, loader, module, None, 0)?;
-            let image = array_classes::remember_runtime_proxy(&mut caller, state, class, image)?;
+            let image =
+                array_classes::remember_runtime_proxy(&mut caller, state, class, image, site)?;
             if create != 0 {
                 manufacture(&mut caller, state, image, loader, module, handler, create)
             } else {
@@ -122,6 +133,47 @@ pub(super) fn link<T: 'static>(
         },
     )?;
     Ok(())
+}
+
+fn lambda_shape<T>(
+    caller: &mut Caller<'_, T>,
+    handler: Reference,
+) -> Result<(LambdaShape, Object)> {
+    let handler = structure(caller, Val::AnyRef(handler))?.context("missing lambda handler")?;
+    let serializable = handler
+        .payload_field(&mut *caller, 3)?
+        .unwrap_anyref()
+        .is_some();
+    let value = handler.payload_field(&mut *caller, 4)?;
+    let class = structure(caller, value)?.context("missing capturing class")?;
+    let name = class.payload_field(&mut *caller, MIRROR_NAME as usize)?;
+    let mut shape = LambdaShape {
+        serializable,
+        owner: String::from_utf16_lossy(
+            &string_units(caller, name)?.context("missing lookup class name")?,
+        )
+        .replace('.', "/"),
+        bridges: Vec::new(),
+    };
+    let descriptors = handler.payload_field(&mut *caller, 2)?;
+    let Some(descriptors) = descriptors.unwrap_anyref() else {
+        return Ok((shape, class));
+    };
+    let descriptors = descriptors
+        .as_array(&*caller)?
+        .context("invalid lambda bridges")?;
+    let name = handler.payload_field(&mut *caller, 0)?;
+    let name =
+        String::from_utf16_lossy(&string_units(caller, name)?.context("missing lambda name")?);
+    let values = descriptors.elems(&mut *caller)?.collect::<Vec<_>>();
+    shape.bridges = values
+        .into_iter()
+        .map(|value| {
+            let units = string_units(caller, value)?.context("missing bridge descriptor")?;
+            Ok((name.clone(), String::from_utf16_lossy(&units)))
+        })
+        .collect::<Result<Vec<_>>>()?;
+    Ok((shape, class))
 }
 
 fn invisible_signature_type<T>(

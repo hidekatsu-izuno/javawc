@@ -6,6 +6,7 @@ use custom::metadata::collection;
 const PROPERTIES: u32 = 7;
 const MAPPINGS: u32 = 8;
 const TRAVERSABLE: u32 = 9;
+pub(super) const RESOLVED_EXTRACTORS: u32 = 13;
 const ADD: &str = "(Ljava/lang/Object;)Z";
 const PUT: &str = "(Ljava/lang/Object;Ljava/lang/Object;)Ljava/lang/Object;";
 
@@ -27,33 +28,80 @@ pub(super) fn emit<R: Read + Seek>(
                 },
             ]);
         }
-        1 => field(class, 6, 0, c),
-        2 | 8 => {
-            let slot = if code == 2 { MAPPINGS } else { PROPERTIES };
-            ensure_collection(class, slot, 1, l, c)?;
-            c.push(W::LocalGet(1));
-            if slot == MAPPINGS {
-                freeze_set(class, l, c)?;
-            } else {
-                c.push(W::Call(static_call(
-                    class,
-                    J(C::Collections),
-                    "unmodifiableMap",
-                    "(Ljava/util/Map;)Ljava/util/Map;",
-                    l,
-                )?));
-            }
+        1 | 4..=7 => {
+            // A forwarding provider must see the services selected for the
+            // current factory, including those instantiated from XML.
+            let (configured, resolved) = match code {
+                1 => (6, 8),
+                4 => (4, 5),
+                5 => (TRAVERSABLE, 10),
+                6 => (3, 4),
+                7 => (2, 3),
+                _ => unreachable!(),
+            };
+            field(class, bootstrap::ACTIVE_FACTORY, 0, c);
+            c.extend([
+                W::LocalTee(1),
+                W::RefIsNull,
+                W::If(BlockType::Result(PAYLOAD)),
+            ]);
+            field(class, configured, 0, c);
+            c.push(W::Else);
+            field(l.builtin_instance(B(BuiltinFactory)), resolved, 1, c);
+            c.push(W::End);
             return Ok(vec![PAYLOAD]);
         }
+        2 => {
+            // Snapshot membership only. The caller still owns the streams.
+            collection(J(C::LinkedHashSet), 1, l, c)?;
+            field(class, MAPPINGS, 0, c);
+            c.extend([
+                W::LocalTee(2),
+                W::RefIsNull,
+                W::I32Eqz,
+                W::If(EMPTY),
+                W::LocalGet(1),
+                W::LocalGet(2),
+                W::Call(virtual_call(
+                    J(C::Set),
+                    "addAll",
+                    "(Ljava/util/Collection;)Z",
+                    l,
+                )?),
+                W::Drop,
+                W::End,
+            ]);
+            bootstrap::add_xml(class, l, c)?;
+            c.push(W::LocalGet(1));
+            freeze_set(class, l, c)?;
+            return Ok(vec![PAYLOAD; 3]);
+        }
+        8 => return properties(class, l, c),
         3 => return extractors(class, l, c),
-        4 => field(class, 4, 0, c),
-        5 => field(class, TRAVERSABLE, 0, c),
-        6 => field(class, 3, 0, c),
-        7 => field(class, 2, 0, c),
         9 => {
-            // The last value supplied for a key wins.
+            // Null removes the programmatic override, exposing any XML default.
             nonnull_with(1, ILLEGAL, l, c);
-            nonnull_with(2, ILLEGAL, l, c);
+            c.extend([W::LocalGet(2), W::RefIsNull, W::If(EMPTY)]);
+            field(class, PROPERTIES, 0, c);
+            c.extend([
+                W::LocalTee(3),
+                W::RefIsNull,
+                W::I32Eqz,
+                W::If(EMPTY),
+                W::LocalGet(3),
+                W::LocalGet(1),
+                W::Call(virtual_call(
+                    J(C::Map),
+                    "remove",
+                    "(Ljava/lang/Object;)Ljava/lang/Object;",
+                    l,
+                )?),
+                W::Drop,
+                W::End,
+                W::LocalGet(0),
+                W::Return,
+                W::End,
+            ]);
             ensure_collection(class, PROPERTIES, 3, l, c)?;
             c.extend([
                 W::LocalGet(3),
@@ -116,6 +164,60 @@ pub(super) fn emit<R: Read + Seek>(
     Ok(vec![])
 }
 
+// Bootstrap metadata returns a fresh XML map. Overlay API settings on
+// that copy so ignoreXmlConfiguration and later edits cannot leak into
+// previously returned snapshots or alter the bootstrap metadata.
+fn properties<R: Read + Seek>(class: u32, l: &mut Linker<R>, c: &mut Code) -> Result<Vec<ValType>> {
+    let xml = l.classes.has_validation_xml();
+    if xml {
+        field(class, 0, 0, c);
+        let info = l.builtin_instance(B(BootstrapInfoImpl));
+        c.extend([
+            W::LocalTee(2),
+            cast(info),
+            W::StructGet {
+                struct_type_index: info,
+                field_index: 0,
+            },
+            W::I32Eqz,
+            W::If(EMPTY),
+            W::LocalGet(2),
+            W::Call(virtual_call(
+                B(BootstrapInfo),
+                "getProperties",
+                "()Ljava/util/Map;",
+                l,
+            )?),
+            W::LocalSet(1),
+            W::Else,
+        ]);
+    }
+    collection(J(C::LinkedHashMap), 1, l, c)?;
+    if xml {
+        c.push(W::End);
+    }
+    field(class, PROPERTIES, 0, c);
+    c.extend([
+        W::LocalTee(2),
+        W::RefIsNull,
+        W::I32Eqz,
+        W::If(EMPTY),
+        W::LocalGet(1),
+        W::LocalGet(2),
+        W::Call(virtual_call(J(C::Map), "putAll", "(Ljava/util/Map;)V", l)?),
+        W::End,
+        W::LocalGet(1),
+        W::Call(static_call(
+            class,
+            J(C::Collections),
+            "unmodifiableMap",
+            "(Ljava/util/Map;)Ljava/util/Map;",
+            l,
+        )?),
+    ]);
+    Ok(vec![PAYLOAD; 2])
+}
+
 fn ensure_collection<R: Read + Seek>(
     class: u32,
     slot: u32,
@@ -155,15 +257,18 @@ fn freeze_set<R: Read + Seek>(class: u32, l: &mut Linker<R>, c: &mut Code) -> Re
     Ok(())
 }
 
-// extractor::context::add stores instances by extracted container and type
-// parameter in the configuration's registration array. Unused slots are null.
+// Snapshot the factory's effective extractors, one per container/type
+// argument. Before bootstrap the provider has no resolved registrations.
 fn extractors<R: Read + Seek>(class: u32, l: &mut Linker<R>, c: &mut Code) -> Result<Vec<ValType>> {
     let array = l.classes.load("[Ljava/lang/Object;")?;
     collection(J(C::LinkedHashSet), 1, l, c)?;
-    field(class, 1, 0, c);
+    field(class, RESOLVED_EXTRACTORS, 0, c);
     c.extend([
         W::LocalSet(2),
         W::Block(EMPTY),
+        W::LocalGet(2),
+        W::RefIsNull,
+        W::BrIf(0),
         W::Loop(EMPTY),
         W::LocalGet(4),
         W::LocalGet(2),

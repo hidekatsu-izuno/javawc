@@ -941,7 +941,7 @@ fn versioned_stream<R: Read + Seek>(
         W::End,
         W::LocalGet(0),
     ]);
-    jar_version::lookup_feature(class, linker, code)?;
+    jar_version::stream_feature(class, linker, code)?;
     code.extend([
         W::Call(linker.import(Import::JarNames)),
         W::RefNull(NULL_REF),

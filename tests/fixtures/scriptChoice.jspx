@@ -1,0 +1,11 @@
+<jsp:root xmlns:jsp="http://java.sun.com/JSP/Page" xmlns:c="jakarta.tags.core" version="3.1">
+  <jsp:directive.page contentType="text/plain;charset=UTF-8" session="false"/>
+  <jsp:output omit-xml-declaration="true"/>
+  <jsp:scriptlet>int result = 0;</jsp:scriptlet>
+  <c:if test="${not empty param.q}">
+    <jsp:scriptlet>result += 10;</jsp:scriptlet>
+    <jsp:expression>result</jsp:expression>
+  </c:if>
+  <jsp:text>|</jsp:text>
+  <jsp:expression>result</jsp:expression>
+</jsp:root>

@@ -121,11 +121,10 @@ cp "$work/25.bin" src/runtime_data/hijrah-months.bin
 Run `bash tests/compare-runtime.sh --hijrah-days` to check every day
 and `--hijrah-calendar` for operations and locale-sensitive rendering.
 
-## Time-zone name size experiment
+## Shared time-zone names
 
-Run the following through `tools/low-load` on Linux or WSL. This generates
-a candidate archive in a temporary directory. It has no effect on runtime
-packaging. Use a JDK that can compile for Java 8. Each reference JDK
+Run the following through `tools/low-load` on Linux or WSL. Run the block as a single script.
+Use a JDK that can compile for Java 8. Each reference JDK
 supplies its own display names and resolves ambiguous names via
 `DateTimeFormatter.parseUnresolved`. The generator reads the overlap
 preference from the parsed result where the JDK exposes it internally.
@@ -133,6 +132,7 @@ preference from the parsed result where the JDK exposes it internally.
 ```bash
 set -eu
 work=$(mktemp -d)
+python3 -B tests/generators/zone_names.py --locales "$work"
 javac --release 8 -d "$work" tests/generators/ZoneNameData.java
 for version in 8 11 17 21 25; do
     home="JAVA${version}_HOME"
@@ -141,15 +141,21 @@ for version in 8 11 17 21 25; do
         opts=(--add-opens java.base/java.time.format=ALL-UNNAMED)
     fi
     "${!home}/bin/java" -XX:+UseSerialGC -Xmx384m "${opts[@]}" -cp "$work" \
-        ZoneNameData "src/runtime_data/date-format-$version.tsv" "$work/$version.gz"
+        ZoneNameData "$work/$version.tsv" "$work/$version.gz"
 done
 python3 tests/generators/zone_names.py "$work" "$work/zone-names.bin"
 python3 -B tests/generators/verify_zone_names.py "$work" "$work/zone-names.bin"
 wc -c "$work/zone-names.bin"
+cp "$work/zone-names.bin" src/runtime_data/zone-names.bin
 ```
 
-The zlib-compressed index maps each JDK and locale to six display columns
-and six reverse lookup columns. Each column stores differences relative
+The runtime embeds one `zone-names.bin`. The zlib-compressed index groups
+identical locale profiles under a five-bit mask for Java 8, 11, 17, 21 and
+25 in ascending bit order. The F profile has six display columns and six
+reverse lookup columns. The Z and T profiles reuse the dictionary and
+column store for ZoneId and TimeZone. Their generation inputs are
+`zone-names.zip` and `legacy-zone-names.zip` from `tools/zone-names.py`.
+Run the packer again whenever either input changes. Each column stores differences relative
 to at most five earlier columns. Labels share a dictionary split into
 independently compressed blocks of 512 strings. The verifier checks all
 display names, target zone IDs and overlap preferences against the exports.

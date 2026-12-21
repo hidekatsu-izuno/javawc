@@ -354,6 +354,14 @@ public final class CryptoRemainingProbe {
     private static void testCipher(Provider provider) throws Exception {
         Cipher aes = Cipher.getInstance("AES");
         System.out.println("cipher.str0=" + aes);
+        System.out.println("cipher.repeat=" + aes);
+        Cipher selected = Cipher.getInstance("AES");
+        selected.getProvider();
+        System.out.println("cipher.selected=" + selected);
+        System.out.println("cipher.explicit=" + Cipher.getInstance("AES", "SunJCE"));
+        Cipher size = Cipher.getInstance("AES");
+        size.getBlockSize();
+        System.out.println("cipher.block=" + size);
         SecretKey aesKey = new SecretKeySpec(new byte[16], "AES");
         aes.init(Cipher.ENCRYPT_MODE, aesKey);
         System.out.println("cipher.str1=" + aes);

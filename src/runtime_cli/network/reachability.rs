@@ -83,6 +83,10 @@ impl Request {
     }
 
     fn probe(self) -> ResultCode {
+        if !crate::runtime_cli::network::permits(self.destination)
+            || self.source.is_some_and(|addr| !crate::runtime_cli::network::permits(addr)) {
+            return ResultCode::Unreachable;
+        }
         #[cfg(unix)]
         if let Some(result) = unix::echo(self) {
             return result;

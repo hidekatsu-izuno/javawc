@@ -505,6 +505,27 @@ fn create_directory<R: Read + Seek>(
         ]);
         let locals = create_in_wasi(0, 1, true, linker, code)?;
         code.extend([W::Return, W::End]);
+        let zip = linked(ZipPath, linker);
+        code.extend([
+            W::LocalGet(0),
+            W::RefTestNonNull(HeapType::Concrete(zip)),
+            W::If(BlockType::Empty),
+            W::LocalGet(0),
+            W::Call(method(Path, "getFileSystem", FILE_SYSTEM, linker)?),
+            W::Call(method(FileSystem, "provider", PROVIDER, linker)?),
+            W::LocalGet(0),
+            W::LocalGet(1),
+            W::Call(crate::wasm::bytecode::documents::virtual_call_from(
+                zip,
+                Builtin::NioPath(ZipProvider),
+                "javawcCreateDirectories",
+                PROVIDER_CREATE,
+                linker,
+            )?),
+            W::LocalGet(0),
+            W::Return,
+            W::End,
+        ]);
         locals
     } else {
         Vec::new()

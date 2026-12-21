@@ -16,7 +16,7 @@ compare() {
     javac --release "$version" -Xlint:-options -cp "$root/classes" -d "$root/classes" "tests/fixtures/$probe.java"
     jar cfe "$root/probe.jar" "$probe" -C "$root/classes" .
     (cd "$root/data" && "$java" -jar ../probe.jar) >"$root/expected"
-    "$cli" run --java-version "$release" --dir "$root/data::." "$root/probe.jar" >"$root/actual"
+    "$cli" run --java-version "$release" --allow-dir "$root/data::." "$root/probe.jar" >"$root/actual"
     diff -u "$root/expected" "$root/actual"
     echo "PASS $probe (Java $release)"
 }

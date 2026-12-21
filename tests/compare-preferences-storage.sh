@@ -20,21 +20,21 @@ for java in "$@"; do
         # orderly shutdown, since the last put follows the explicit flush.
         case $op in
             update|removed) "$java" -jar "$work/probe.jar" "$root/mixed" "$op" >"$work/actual" ;;
-            *) "$cli" run --dir "$root/mixed::/prefs" "$work/probe.wasm" -- /prefs "$op" >"$work/actual" ;;
+            *) "$cli" run --allow-dir "$root/mixed::/prefs" "$work/probe.wasm" -- /prefs "$op" >"$work/actual" ;;
         esac
         diff -u "$work/expected" "$work/actual"
         case $op in
-            update|removed) "$cli" run --dir "$root/inverse::/prefs" "$work/probe.wasm" -- /prefs "$op" >"$work/actual" ;;
+            update|removed) "$cli" run --allow-dir "$root/inverse::/prefs" "$work/probe.wasm" -- /prefs "$op" >"$work/actual" ;;
             *) "$java" -jar "$work/probe.jar" "$root/inverse" "$op" >"$work/actual" ;;
         esac
         diff -u "$work/expected" "$work/actual"
     done
     mkdir "$root/defaults"
-    "$cli" run --dir "$root/defaults::/" "$work/probe.wasm" -- / defaults
+    "$cli" run --allow-dir "$root/defaults::/" "$work/probe.wasm" -- / defaults
     grep -q 'key="user" value="default"' "$root/defaults/.java/.userPrefs/prefs.xml"
     grep -q 'key="system" value="default"' "$root/defaults/.systemPrefs/prefs.xml"
     mkdir "$root/home"
-    "$cli" run --dir "$root/home::/home" "$work/probe.wasm" -- /home home
+    "$cli" run --allow-dir "$root/home::/home" "$work/probe.wasm" -- /home home
     grep -q 'key="home" value="value"' "$root/home/.java/.userPrefs/prefs.xml"
     "$cli" run "$work/probe.wasm" -- /unmounted denied >"$work/actual"
     grep -qx retained "$work/actual"
@@ -49,7 +49,7 @@ import sys
 directory, cli, mount, wasm = sys.argv[1:]
 with (pathlib.Path(directory) / ".user.lock.guest").open("w") as lock:
     fcntl.lockf(lock, fcntl.LOCK_EX)
-    result = subprocess.check_output([cli, "run", "--dir", mount + "::/home",
+    result = subprocess.check_output([cli, "run", "--allow-dir", mount + "::/home",
                                       "-Duser.name=guest", wasm, "--", "/home", "denied"])
     assert result.strip() == b"retained", result
     assert b"pending" not in (pathlib.Path(directory) / "prefs.xml").read_bytes()
@@ -68,7 +68,7 @@ for name in ["jdk", "guest"]:
     system.mkdir(parents=True)
     files = [base / ".java/.userPrefs/timer/prefs.xml", system / "timer/prefs.xml"]
     cmd = ([java, "-jar", work + "/probe.jar", str(base)] if name == "jdk" else
-           [cli, "run", "--dir", str(base) + "::/prefs", work + "/probe.wasm", "--", "/prefs"])
+           [cli, "run", "--allow-dir", str(base) + "::/prefs", work + "/probe.wasm", "--", "/prefs"])
     with subprocess.Popen(cmd + ["periodic"], stdout=subprocess.PIPE, text=True) as proc:
         for _ in range(300):
             if proc.poll() is not None:

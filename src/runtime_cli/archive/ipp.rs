@@ -16,9 +16,19 @@ struct Printer {
     uri: String,
     endpoint: Uri,
 }
+// The standalone launcher selects a single host printer before linking.
+// Guest environment entries and Java system properties cannot grant access.
+static PRINTER: std::sync::OnceLock<Printer> = std::sync::OnceLock::new();
+
+pub(in crate::runtime_cli) fn configure(value: Option<std::ffi::OsString>) -> Result<(), String> {
+    let printer = value.and_then(|v| v.into_string().ok())
+        .and_then(Printer::parse)
+        .ok_or("--ipp-uri requires an ipp:// or ipps:// printer URI")?;
+    PRINTER.set(printer).map_err(|_| "specify --ipp-uri only once".into())
+}
+
 impl Printer {
-    fn configured() -> Option<Self> {
-        let uri = std::env::var("JAVAWC_IPP_URI").ok()?;
+    fn parse(uri: String) -> Option<Self> {
         let parsed = uri.parse::<Uri>().ok()?;
         let scheme = match parsed.scheme_str()? {
             "ipp" => "http",
@@ -30,6 +40,7 @@ impl Printer {
             || authority.as_str().contains('@')
             || authority.host().is_empty()
             || uri.contains('#')
+            || (authority.as_str() != authority.host() && authority.port_u16().is_none())
         {
             return None;
         }
@@ -43,13 +54,11 @@ impl Printer {
 }
 
 pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
-    let printer = std::sync::Arc::new(Printer::configured());
-    let discovery = printer.clone();
     linker.func_wrap(
         MODULE,
         Import::IppPrinter.name(),
         move |mut caller: Caller<'_, T>, template: GuestArray| -> Result<Option<GuestArray>> {
-            let Some(printer) = discovery.as_ref() else {
+            let Some(printer) = PRINTER.get() else {
                 return Ok(None);
             };
             let id = next_id();
@@ -82,7 +91,7 @@ pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
               data: GuestArray,
               copies: i32|
               -> Result<i32> {
-            let Some(printer) = printer.as_ref() else {
+            let Some(printer) = PRINTER.get() else {
                 return Ok(-1);
             };
             let title = string(&mut caller, &title)?;

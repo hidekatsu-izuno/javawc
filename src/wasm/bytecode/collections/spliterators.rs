@@ -64,7 +64,7 @@ pub(in crate::wasm::bytecode) enum Method {
     AbstractField(u32),
     DefaultIterator,
     DefaultCollection(i32),
-    DefaultSortedSet,
+    DefaultSortedSet(i32),
     SortedSetComparator,
     CollectionFactory,
     IteratorFactory(Class, bool),
@@ -113,8 +113,10 @@ impl Method {
         (Iterable, "spliterator", SPLIT) => Self::DefaultIterator,
         (Collection, "spliterator", SPLIT) => Self::DefaultCollection(0),
         (Set, "spliterator", SPLIT) => Self::DefaultCollection(1),
+        (ConcurrentKeySet, "spliterator", SPLIT) => Self::DefaultCollection(CONCURRENT | DISTINCT | 0x100), // NONNULL
         (List | ReversedDeque, "spliterator", SPLIT) => Self::DefaultCollection(ORDERED),
-        (SortedSet, "spliterator", SPLIT) => Self::DefaultSortedSet,
+        (SortedSet, "spliterator", SPLIT) => Self::DefaultSortedSet(SIZED),
+        (ConcurrentSkipListSet, "spliterator", SPLIT) => Self::DefaultSortedSet(CONCURRENT | 0x100),
         (SortedSetSpliterator, "getComparator", COMPARATOR) => Self::SortedSetComparator,
         (Spliterators, "spliterator", "(Ljava/util/Collection;I)Ljava/util/Spliterator;") => Self::CollectionFactory,
         (Spliterators, "spliterator", "(Ljava/util/Iterator;JI)Ljava/util/Spliterator;") => Self::IteratorFactory(IteratorSpliterator,true),
@@ -315,12 +317,12 @@ impl Method {
                 ]);
                 Vec::new()
             }
-            Self::DefaultSortedSet => {
+            Self::DefaultSortedSet(flags) => {
                 code.extend([
                     W::LocalGet(0),
                     W::RefNull(NULL_REF),
                     W::I64Const(0),
-                    W::I32Const(DISTINCT | SORTED | ORDERED | SIZED),
+                    W::I32Const(DISTINCT | SORTED | ORDERED | flags),
                     W::I32Const(0),
                     W::StructNew(instance(SortedSetSpliterator, linker)),
                 ]);

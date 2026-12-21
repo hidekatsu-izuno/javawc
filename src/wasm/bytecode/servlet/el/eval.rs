@@ -954,10 +954,18 @@ impl Action {
                     W::Throw(exceptions::TAG),
                     W::End,
                     W::End,
-                    W::End,
-                    W::End,
+                    // An imported static method is resolved by evalCall
+                    // after the field lookup fails.
                     W::RefNull(NULL_REF),
+                    W::Return,
+                    W::End,
+                    W::End,
                 ]);
+                exceptions::throw_new_with_message(
+                    l.exception(Builtin::Servlet(ElPropertyNotFoundException)),
+                    W::LocalGet(2),
+                    c,
+                );
                 return Ok(vec![PAYLOAD; 3]);
             }
             EvalProperty => {
@@ -2103,6 +2111,15 @@ impl Action {
                 throw(Builtin::Servlet(ElPropertyNotFoundException), l, c);
                 c.push(W::End);
                 emit_eval_child(class, node_ty, 2, 0, 1, l, c)?;
+                // A bare method reference targets the resolved bean itself.
+                // Static calls with explicit arguments use NODE_METHOD_CALL.
+                c.extend([
+                    W::LocalGet(7),
+                    W::RefTestNonNull(HeapType::Concrete(l.classes.load_builtin(EL_CLASS))),
+                    W::If(BlockType::Empty),
+                ]);
+                throw(Builtin::Servlet(ElMethodNotFoundException), l, c);
+                c.push(W::End);
                 c.push(W::LocalSet(8));
                 emit_set_resolved(1, 0, l, c)?;
                 emit_get_resolver(1, l, c)?;
@@ -2279,6 +2296,14 @@ impl Action {
                     W::I32Const(NODE_PROPERTY),
                     W::I32Eq,
                     W::If(BlockType::Empty),
+                ]);
+                // getMethodReference resolves the arguments present in the
+                // expression itself. A property has no evaluated arguments,
+                // even if invoke() accepts externally supplied parameters.
+                c.extend([
+                    W::I32Const(0),
+                    W::ArrayNewDefault(l.classes.load("[Ljava/lang/Class;")?),
+                    W::LocalSet(3),
                 ]);
                 emit_resolve_member(class, node_ty, 6, 7, 8, 9, 3, 1, false, l, c)?;
                 c.extend([

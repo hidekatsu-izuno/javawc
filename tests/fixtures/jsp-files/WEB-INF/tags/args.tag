@@ -1,0 +1,1 @@
+<%@ tag body-content="scriptless" dynamic-attributes="other" %><%@ attribute name="text" %><%@ attribute name="count" type="java.lang.Integer" %>[text=${text}|${text == null}:count=${count+1}:other=${other.key}]<jsp:doBody/>

@@ -1,6 +1,6 @@
 use std::{collections::BTreeMap, iter};
 
-use crate::java::classfile::Number;
+use crate::java::classfile::{ClassFile, MethodRef, Number, STATIC};
 
 use super::super::{
     Value,
@@ -11,6 +11,44 @@ use super::super::{
 };
 
 const MAX_NAMES: usize = 32;
+
+// Match a straight-line wrapper returning Proxy.newProxyInstance(loader,
+// new Class<?>[]{firstParameter}, handler). Keep the actual invocation and
+// the dynamic fallback, including validation of the loader and handler.
+pub(in crate::wasm::bytecode) fn forwards_proxy_interface(
+    file: &ClassFile,
+    target: &MethodRef,
+) -> bool {
+    let Some(method) = file.methods.iter().find(|m| {
+        m.name == target.name && m.descriptor == target.descriptor
+    }) else {
+        return false;
+    };
+    let Some(code) = &method.code else {
+        return false;
+    };
+    if !code.handlers.is_empty() || code.bytes.len() > 64 {
+        return false;
+    }
+    let Ok(ops) = super::decode::instructions(file, &code.bytes) else {
+        return false;
+    };
+    let Some(start) = ops.len().checked_sub(9) else {
+        return false;
+    };
+    let slot = u16::from(method.access & STATIC == 0);
+    if ops[..start].iter().any(|(_, op)| op.ends_block() || matches!(op, Op::Store(..))) {
+        return false;
+    }
+    matches!(class_array(&ops[start..]).as_deref(), Some([Op::Load(Value::Ref(_), local)]) if *local == slot)
+        && matches!(&ops[start + 6..],
+            [(_, Op::Load(Value::Ref(_), _)),
+             (_, Op::Call { kind: CallKind::Static, method, .. }),
+             (_, Op::Return(Some(Value::Ref(_))))]
+             if method.class == "java/lang/reflect/Proxy"
+                && method.name == "newProxyInstance"
+                && method.descriptor == "(Ljava/lang/ClassLoader;[Ljava/lang/Class;Ljava/lang/reflect/InvocationHandler;)Ljava/lang/Object;")
+}
 
 pub(super) struct LiteralArray {
     assignment: usize,

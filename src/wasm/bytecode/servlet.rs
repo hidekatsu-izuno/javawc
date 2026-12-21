@@ -38,6 +38,7 @@ mod sql_control;
 mod sql_result;
 mod sql_source;
 mod el;
+pub(super) use el::arithmetic_opcode;
 
 pub(super) mod methods;
 mod multipart;
@@ -1105,7 +1106,7 @@ impl Class {
                 ValType::I32,
                 PAYLOAD, // JSP configuration
             ],
-            Self::RestrictedContext => &[PAYLOAD, ValType::I32],
+            Self::RestrictedContext => &[PAYLOAD],
             Self::SessionCookieConfigImpl => session_cookie::FIELDS,
             Self::ServletRegistrationImpl => &[
                 PAYLOAD,
@@ -1190,7 +1191,7 @@ impl Class {
             Self::SqlSource => &[PAYLOAD; 4],
             Self::SqlResultImpl => &[PAYLOAD, PAYLOAD, PAYLOAD, ValType::I32, ValType::I32],
             Self::ElContext => &[ValType::I32, PAYLOAD, PAYLOAD, PAYLOAD, PAYLOAD, PAYLOAD],
-            Self::ElImportHandler => &[PAYLOAD; 3],
+            Self::ElImportHandler => &[PAYLOAD; 4],
             Self::ElStandardContext => &[PAYLOAD; 6],
             Self::ElManager | Self::ElFunctions | Self::ElLocalBeans => &[PAYLOAD],
             Self::ElArrayResolver | Self::ElListResolver | Self::ElMapResolver | Self::ElBeanResolver => &[ValType::I32],
@@ -1304,6 +1305,7 @@ enum Op {
     ClassicTag,
     PageInclude,
     EscapeXml,
+    WriteOut,
     FormatMessage,
     FormatLocale(bool),
     SqlControl(sql_control::Method),
@@ -1360,10 +1362,7 @@ enum Op {
     SetWrapped,
     GetWrapped,
     IsWrapperFor(bool),
-    Delegate {
-        api: Class,
-        legacy_guard: bool,
-    },
+    Delegate(Class),
     ConfigDelegate(Class),
     ConfigParameterNames,
     Cookies(cookies::Operation),
@@ -1384,6 +1383,7 @@ enum Op {
     TraceDisabled,
     Text(i32, bool),
     RestResponseMedia,
+    RestWriteResponse,
     RestResourceIndex,
     GetInput(bool),
     Parameters(parameters::Method),
@@ -1454,6 +1454,7 @@ impl Method {
             (SqlSource, "open", "(Ljavax/sql/DataSource;)Ljava/sql/Connection;") => Op::SqlControl(sql_control::Method::Open(false)),
             (FormattingLocale, "formatMessage", "(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;)Ljava/lang/String;") => Op::FormatMessage,
             (FormattingLocale, "escapeXml", "(Ljava/lang/String;Z)Ljava/lang/String;") => Op::EscapeXml,
+            (FormattingLocale, "writeOut", "(Ljava/lang/Object;Ljava/lang/Object;Ljava/lang/String;Z)V") => Op::WriteOut,
             (FormattingLocale, "numberLocale", "(Ljava/util/Locale;Ljakarta/servlet/http/HttpServletRequest;)Ljava/util/Locale;") => Op::FormatLocale(true),
             (FormattingLocale, "dateLocale", "(Ljava/util/Locale;Ljakarta/servlet/http/HttpServletRequest;)Ljava/util/Locale;") => Op::FormatLocale(false),
             (SqlSource, "resolve", "(Ljava/lang/Object;)Ljavax/sql/DataSource;") => Op::DataSource(sql_source::Method::Resolve),
@@ -2009,10 +2010,21 @@ impl Method {
             (Input | InputImpl, "isFinished", "()Z") => Op::BodyState(abi::SERVLET_BODY_FINISHED),
             (Input | InputImpl, "isReady", "()Z") => Op::BodyReady,
             (InputImpl, "close", "()V") => Op::BodyState(abi::SERVLET_BODY_CLOSE),
+            (RequestImpl, "restMatrix", "(Ljakarta/servlet/http/HttpServletRequest;Ljava/lang/String;)Ljava/lang/String;") => Op::Text(abi::REST_MATRIX, true),
+            (RequestImpl, "restMatrixValues", "(Ljakarta/servlet/http/HttpServletRequest;Ljava/lang/String;)[Ljava/lang/String;") => Op::Parameters(parameters::Method::Get(abi::servlet_parameters::REST_MATRIX_VALUES)),
+            (RequestImpl, "restEncodedMatrix", "(Ljakarta/servlet/http/HttpServletRequest;Ljava/lang/String;)Ljava/lang/String;") => Op::Text(abi::REST_ENCODED_MATRIX, true),
+            (RequestImpl, "restEncodedMatrixValues", "(Ljakarta/servlet/http/HttpServletRequest;Ljava/lang/String;)[Ljava/lang/String;") => Op::Parameters(parameters::Method::Get(abi::servlet_parameters::REST_ENCODED_MATRIX_VALUES)),
+            (RequestImpl, "restEncodedQuery", "(Ljakarta/servlet/http/HttpServletRequest;Ljava/lang/String;)Ljava/lang/String;") => Op::Text(abi::REST_ENCODED_QUERY, true),
+            (RequestImpl, "restEncodedQueryValues", "(Ljakarta/servlet/http/HttpServletRequest;Ljava/lang/String;)[Ljava/lang/String;") => Op::Parameters(parameters::Method::Get(abi::servlet_parameters::REST_ENCODED_QUERY_VALUES)),
+            (RequestImpl, "restQueryValues", "(Ljakarta/servlet/http/HttpServletRequest;Ljava/lang/String;)[Ljava/lang/String;") => Op::Parameters(parameters::Method::Get(abi::servlet_parameters::REST_QUERY_VALUES)),
+            (RequestImpl, "restFormValues", "(Ljakarta/servlet/http/HttpServletRequest;Ljava/lang/String;)[Ljava/lang/String;") => Op::Parameters(parameters::Method::Get(abi::servlet_parameters::REST_FORM_VALUES)),
+            (RequestImpl, "restHeaderValues", "(Ljakarta/servlet/http/HttpServletRequest;Ljava/lang/String;)[Ljava/lang/String;") => Op::Parameters(parameters::Method::Get(abi::servlet_parameters::REST_HEADER_VALUES)),
+            (RequestImpl, "restCookieValues", "(Ljakarta/servlet/http/HttpServletRequest;Ljava/lang/String;)[Ljava/lang/String;") => Op::Parameters(parameters::Method::Get(abi::servlet_parameters::REST_COOKIE_VALUES)),
             (RequestImpl, "restQuery", "(Ljakarta/servlet/http/HttpServletRequest;Ljava/lang/String;)Ljava/lang/String;") => Op::Text(abi::SERVLET_PARAMETER, true),
             (RequestImpl, "restCookie", "(Ljakarta/servlet/http/HttpServletRequest;Ljava/lang/String;)Ljava/lang/String;") => Op::Text(abi::REST_COOKIE, true),
             (RequestImpl, "restForm", "(Ljakarta/servlet/http/HttpServletRequest;Ljava/lang/String;)Ljava/lang/String;") => Op::Text(abi::REST_FORM, true),
             (RequestImpl, "selectResource", "(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;)I") => Op::RestResourceIndex,
+            (ResponseImpl, "writeRestResponse", "(Ljakarta/ws/rs/core/Response;Ljakarta/servlet/http/HttpServletResponse;Ljava/lang/String;)V") => Op::RestWriteResponse,
             (RequestImpl, "selectResponseMedia", "(Ljava/lang/String;Ljava/lang/String;)Ljava/lang/String;") => Op::RestResponseMedia,
             (HttpRequest | RequestImpl, "getHeader", QUERY_STRING) => {
                 Op::Text(abi::SERVLET_HEADER_VALUE, true)
@@ -2162,7 +2174,7 @@ impl Method {
             let api = class.wrapped_api()?;
             let inherited = Self::operation(api, name, descriptor)?;
             if class != RestrictedContext {
-                Op::Delegate { api, legacy_guard: false }
+                Op::Delegate(api)
             } else if matches!(inherited, Op::Parameters(parameters::Method::ContextCharset(_))) {
                 inherited
             } else {
@@ -2185,19 +2197,9 @@ impl Method {
                     | "setSessionTimeout"
                     | "setRequestCharacterEncoding"
                     | "setResponseCharacterEncoding" => Op::RestrictedContext,
-                    // Servlet 5.0 and earlier also restrict these getters.
-                    "getEffectiveMajorVersion"
-                    | "getEffectiveMinorVersion"
-                    | "getDefaultSessionTrackingModes"
-                    | "getEffectiveSessionTrackingModes"
-                    | "getJspConfigDescriptor"
-                    | "getClassLoader"
-                    | "getSessionTimeout"
-                    | "getRequestCharacterEncoding"
-                    | "getResponseCharacterEncoding" => {
-                        Op::Delegate { api, legacy_guard: true }
-                    }
-                    _ => Op::Delegate { api, legacy_guard: false },
+                    // Use Servlet 6 read access for all descriptors, including
+                    // legacy javax applications. Registration remains restricted.
+                    _ => Op::Delegate(api),
                 }
             }
         };
@@ -2258,7 +2260,8 @@ impl Method {
             || class == ElFactory && name == "newInstance"
             || class == ElManager && name == "getExpressionFactory"
             || matches!(class, ElIndex | ElEval | DispatcherType | MappingMatch | SessionTrackingMode)
-            || matches!(operation, Op::EscapeXml | Op::FormatMessage | Op::FormatLocale(_) | Op::SqlControl(_) | Op::DataSource(sql_source::Method::Resolve | sql_source::Method::Create | sql_source::Method::Isolation) | Op::ReadRows | Op::ResultSupport(_) | Op::RestResponseMedia | Op::RestResourceIndex | Op::Text(abi::SERVLET_PARAMETER | abi::REST_COOKIE | abi::REST_FORM, true))
+            || matches!(operation, Op::Parameters(parameters::Method::Get(mode)) if abi::servlet_parameters::is_rest_values(mode))
+            || matches!(operation, Op::EscapeXml | Op::WriteOut | Op::FormatMessage | Op::FormatLocale(_) | Op::SqlControl(_) | Op::DataSource(sql_source::Method::Resolve | sql_source::Method::Create | sql_source::Method::Isolation) | Op::ReadRows | Op::ResultSupport(_) | Op::RestResponseMedia | Op::RestWriteResponse | Op::RestResourceIndex | Op::Text(abi::SERVLET_PARAMETER | abi::REST_COOKIE | abi::REST_FORM | abi::REST_MATRIX | abi::REST_ENCODED_MATRIX | abi::REST_ENCODED_QUERY, true))
         {
             PUBLIC | STATIC
         } else if abstract_api

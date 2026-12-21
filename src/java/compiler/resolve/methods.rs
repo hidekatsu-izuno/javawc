@@ -1001,13 +1001,8 @@ impl Resolver<'_, '_> {
         name: &str,
         static_only: bool,
     ) -> Result<Vec<Candidate<'_>>, MethodLookupError> {
-        let mut pending = vec![(qualifier, true)];
-        let mut visited = HashSet::new();
         let mut candidates = Vec::new();
-        while let Some((class, same_package_path)) = pending.pop() {
-            if !visited.insert((class, same_package_path)) {
-                continue;
-            }
+        for &(class, same_package_path) in self.method_owners(qualifier).iter() {
             for candidate in self.declared_methods(class, qualifier, name)? {
                 let is_static = candidate.access & STATIC != 0;
                 let interface_static =
@@ -1029,16 +1024,6 @@ impl Resolver<'_, '_> {
                         })?;
                 }
             }
-            pending.extend(
-                self.direct_supertypes(class)
-                    .into_iter()
-                    .rev()
-                    .map(|parent| {
-                        let same_package = self.module(parent) == self.module(qualifier)
-                            && self.package(parent) == self.package(qualifier);
-                        (parent, same_package_path && same_package)
-                    }),
-            );
         }
         if !static_only
             && self.is_interface_class(qualifier)

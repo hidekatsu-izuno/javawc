@@ -525,6 +525,9 @@ impl Datagrams {
     }
 
     pub(super) async fn open_socket(&mut self, ipv6: bool, stream: bool) -> Result<i32> {
+        if !crate::runtime_cli::network::allowed() {
+            return Ok(abi::FAILED);
+        }
         if !stream {
             return self.open(ipv6).await;
         }
@@ -546,6 +549,9 @@ impl Datagrams {
         connect: bool,
         block: bool,
     ) -> Result<i32> {
+        if !crate::runtime_cli::network::permits(address) {
+            return Ok(abi::FAILED);
+        }
         #[cfg(target_os = "linux")]
         if let Some(socket) = self.native.socket(fd).filter(|socket| socket.is_stream()) {
             let address = canonical(address);

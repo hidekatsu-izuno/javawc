@@ -38,7 +38,7 @@ pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
     Ok(())
 }
 
-fn algorithm(mut encoded: &[u8]) -> Option<(&[u8], &[u8])> {
+pub(super) fn algorithm(mut encoded: &[u8]) -> Option<(&[u8], &[u8])> {
     let (0x30, mut body) = next_element(&mut encoded)? else {
         return None;
     };
@@ -80,7 +80,7 @@ pub(super) fn oid_string(bytes: &[u8]) -> Result<String> {
     Ok(oid)
 }
 
-fn name(oid: &str) -> &str {
+pub(super) fn name(oid: &str) -> &str {
     match oid {
         "1.2.840.113549.1.1.2" => "MD2withRSA",
         "1.2.840.113549.1.1.4" => "MD5withRSA",

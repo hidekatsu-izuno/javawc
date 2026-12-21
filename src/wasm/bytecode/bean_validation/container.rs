@@ -23,16 +23,119 @@ pub(super) fn descriptor(t: &Type) -> String {
     }
 }
 
+// Innermost declaration first. An enclosing method's signature belongs
+// between its local class and its declaring class, not to every overload.
+pub(super) struct Scope<'a> {
+    pub(super) file: &'a ClassFile,
+    parameters: Vec<Vec<signatures::TypeParameter>>,
+}
+
+impl<'a> Scope<'a> {
+    pub(super) fn new<R: Read + Seek>(file: &'a std::rc::Rc<ClassFile>, l: &mut Linker<R>) -> Self {
+        let mut parameters = Vec::new();
+        // Only a generic member signature can name an enclosing type
+        // variable inside a container. Avoid opening outer classes otherwise.
+        if !file
+            .fields
+            .iter()
+            .filter_map(|f| f.signature.as_deref())
+            .chain(file.methods.iter().filter_map(|m| m.signature.as_deref()))
+            .any(|s| s.contains('<') && s.contains('T'))
+        {
+            return Self { file, parameters };
+        }
+        let mut current = file.clone();
+        let mut seen = std::collections::BTreeSet::new();
+        loop {
+            if let Some(sig) = current
+                .signature
+                .as_deref()
+                .filter(|s| s.starts_with('<'))
+                .and_then(signatures::class)
+            {
+                parameters.push(sig.parameters);
+            }
+            if current.reflected_class_modifiers() & STATIC != 0 {
+                break;
+            }
+            let Some(name) = current.enclosing_class_name() else {
+                break;
+            };
+            if !seen.insert(name.to_owned()) {
+                break;
+            }
+            let Some(owner) = l.classes.bean_file(name) else {
+                break;
+            };
+            if let Some((method, desc)) = current
+                .enclosing_method
+                .as_ref()
+                .and_then(|info| info.method.as_ref())
+            {
+                let Some(m) = owner
+                    .methods
+                    .iter()
+                    .find(|m| m.name == *method && m.descriptor == *desc)
+                else {
+                    break;
+                };
+                if let Some(sig) = m.signature.as_deref().and_then(signatures::method) {
+                    parameters.push(sig.parameters);
+                }
+                if m.access & STATIC != 0 {
+                    break;
+                }
+            }
+            current = owner;
+        }
+        Self { file, parameters }
+    }
+}
+
+pub(super) fn element_descriptor(
+    ty: &Type,
+    scope: &Scope<'_>,
+    method: &[signatures::TypeParameter],
+) -> String {
+    let mut element = ty;
+    let mut arrays = 0;
+    while let Type::Array(component) = element {
+        arrays += 1;
+        element = component;
+    }
+    let Type::Variable(variable) = element else {
+        return descriptor(ty);
+    };
+    let mut name = variable.as_str();
+    // Once a declaration is found, resolve its own bound in that scope
+    // or farther out. Inner names must not shadow an outer bound.
+    for declarations in std::iter::once(method).chain(scope.parameters.iter().map(Vec::as_slice)) {
+        let mut remaining = declarations.len();
+        while let Some(parameter) = declarations.iter().find(|p| p.name == name) {
+            if remaining == 0 {
+                return descriptor(ty);
+            }
+            remaining -= 1;
+            match parameter.bounds.first() {
+                Some(Type::Variable(next)) => name = next,
+                Some(bound) => return "[".repeat(arrays) + &descriptor(bound),
+                None => return descriptor(ty),
+            }
+        }
+    }
+    descriptor(ty)
+}
+
 pub(super) fn extract(
     custom: &custom::Registry,
-    file: &ClassFile,
+    scope: &Scope<'_>,
     bytes: Option<&[u8]>,
     signature: Option<&str>,
     getter: bool,
 ) -> Result<Vec<TargetRules>> {
     extract_at(
         custom,
-        file,
+        scope,
         bytes,
         signature,
         if getter {
@@ -45,7 +148,7 @@ pub(super) fn extract(
 
 pub(super) fn extract_at(
     custom: &custom::Registry,
-    file: &ClassFile,
+    scope: &Scope<'_>,
     bytes: Option<&[u8]>,
     signature: Option<&str>,
     target: Target,
@@ -58,7 +161,8 @@ pub(super) fn extract_at(
         return Ok(targets);
     };
     let mut parsed = None;
-    'annotation: for a in file.type_annotations(Some(bytes))? {
+    let mut parameters = vec![];
+    'annotation: for a in scope.file.type_annotations(Some(bytes))? {
         if a.target != target || a.path.is_empty() {
             continue;
         }
@@ -70,13 +174,16 @@ pub(super) fn extract_at(
             continue;
         }
         let Some(mut ty) = parsed
-            .get_or_insert_with(|| match target {
-                Target::Return => signatures::method(signature).map(|m| m.result),
-                Target::Parameter(n) => signatures::method(signature)?
-                    .formals
-                    .into_iter()
-                    .nth(n as usize),
-                _ => signatures::field(signature),
+            .get_or_insert_with(|| {
+                if !matches!(target, Target::Return | Target::Parameter(_)) {
+                    return signatures::field(signature);
+                }
+                let method = signatures::method(signature)?;
+                parameters = method.parameters;
+                match target {
+                    Target::Parameter(n) => method.formals.into_iter().nth(n as usize),
+                    _ => Some(method.result),
+                }
             })
             .as_ref()
         else {
@@ -113,7 +220,7 @@ pub(super) fn extract_at(
         } else {
             targets.push(TargetRules {
                 steps,
-                ty: descriptor(ty),
+                ty: element_descriptor(ty, scope, &parameters),
                 constraints,
             });
         }
@@ -300,8 +407,33 @@ pub(super) fn legacy<R: Read + Seek>(ty: &str, l: &mut Linker<R>) -> Result<Opti
     Ok(Kind::resolve(name, 1, l)?.map(|k| (name.into(), if k == Value { 1 } else { 0 })))
 }
 
+pub(super) fn enter_custom<R: Read + Seek>(
+    provider: usize,
+    fallback: Option<Code>,
+    layers: &[Layer],
+    custom: &custom::Registry,
+    l: &mut Linker<R>,
+    c: &mut Code,
+) -> Result<(Layer, extractor::Resume)> {
+    let source = FIRST + 4 * layers.len() as u32;
+    let receiver = l.builtin_instance(B(extractor::receiver(custom.executable)));
+    let (name, arg) = custom.extractors.target(provider);
+    let resume = custom.extractors.start(
+        provider, fallback, custom.executable, layers, source, l, c,
+    )?;
+    let layer = Layer {
+        kind: Custom(arg, receiver),
+        source,
+        class: l.classes.load(name)?,
+        key: source + 2,
+        index: source + 3,
+    };
+    Ok((layer, resume))
+}
+
 pub(super) fn enter<R: Read + Seek>(
     rules: &TargetRules,
+    optional_first: bool,
     custom: &custom::Registry,
     depth: &mut usize,
     l: &mut Linker<R>,
@@ -311,24 +443,10 @@ pub(super) fn enter<R: Read + Seek>(
     let mut resumes = Vec::new();
     for (name, arg) in &rules.steps {
         if let Some(provider) = custom.extractors.find(name, *arg) {
-            let source = FIRST + 4 * layers.len() as u32;
-            let receiver = l.builtin_instance(B(extractor::receiver(custom.executable)));
-            resumes.push(custom.extractors.start(
-                provider,
-                None,
-                custom.executable,
-                &layers,
-                source,
-                l,
-                c,
-            )?);
-            layers.push(Layer {
-                kind: Custom(Some(*arg), receiver),
-                source,
-                class: l.classes.load(name)?,
-                key: source + 2,
-                index: source + 3,
-            });
+            let fallback = (optional_first && layers.is_empty()).then(Vec::new);
+            let (layer, resume) = enter_custom(provider, fallback, &layers, custom, l, c)?;
+            resumes.push(resume);
+            layers.push(layer);
             continue;
         }
         let Some(kind) = Kind::resolve(name, *arg, l)? else {
@@ -622,9 +740,7 @@ pub(super) fn unwrap_value<'a, R: Read + Seek>(
         return Ok(ty);
     }
     match custom.extractors.unwrapping(ty, unwrap) {
-        Ok(Some((provider, arg, extracted))) => {
-            let source = FIRST + 4 * layers.len() as u32;
-            let receiver = l.builtin_instance(B(extractor::receiver(custom.executable)));
+        Ok(Some((provider, extracted))) => {
             let fallback = if !unwrap && provider >= custom.extractors.services {
                 let mut body = Vec::new();
                 custom.emit(a, ty, Some(key), layers, l, &mut body)?;
@@ -632,22 +748,9 @@ pub(super) fn unwrap_value<'a, R: Read + Seek>(
             } else {
                 None
             };
-            resumes.push(custom.extractors.start(
-                provider,
-                fallback,
-                custom.executable,
-                layers,
-                source,
-                l,
-                c,
-            )?);
-            layers.push(Layer {
-                kind: Custom(arg, receiver),
-                source,
-                class: l.classes.load(&ty[1..ty.len() - 1])?,
-                key: source + 2,
-                index: source + 3,
-            });
+            let (layer, resume) = enter_custom(provider, fallback, layers, custom, l, c)?;
+            resumes.push(resume);
+            layers.push(layer);
             *depth = (*depth).max(layers.len());
             return Ok(extracted);
         }

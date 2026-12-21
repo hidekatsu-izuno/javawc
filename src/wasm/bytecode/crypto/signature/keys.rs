@@ -1,19 +1,40 @@
 //! Key pair generation, encoded key specs, and OpenSSL key wrappers.
 
 use super::*;
+use crate::java::classfile::PROTECTED;
+use crate::wasm::bytecode::documents::virtual_call_from;
+mod provider;
+const INIT_SIZE: &str = "(ILjava/security/SecureRandom;)V";
+const INIT_PARAMS: &str =
+    "(Ljava/security/spec/AlgorithmParameterSpec;Ljava/security/SecureRandom;)V";
+const GENERATE: &str = "()Ljava/security/KeyPair;";
+const PRIVATE_SPEC: &str = "(Ljava/security/spec/KeySpec;)Ljava/security/PrivateKey;";
+const PUBLIC_SPEC: &str = "(Ljava/security/spec/KeySpec;)Ljava/security/PublicKey;";
+const CONVERT: &str = "(Ljava/security/Key;Ljava/lang/Class;)Ljava/security/spec/KeySpec;";
+const TRANSLATE: &str = "(Ljava/security/Key;)Ljava/security/Key;";
+const FACTORY_PROVIDER: u32 = 2;
+const GENERATOR_PROVIDER: u32 = 5;
 use crate::wasm::bytecode::crypto::{clone_array, literal, set_field, throw};
 use crate::wasm::bytecode::{instant::static_call, streams};
 
 const ALGORITHM: u32 = 0;
 const KIND: u32 = 1;
 const CONFIGURATION: u32 = 2;
-const DH_PARAMS: u32 = 3;
+const DOMAIN_PARAMS: u32 = 3;
 const DH_RANDOM: u32 = 4;
 const KEY_SPEC_ERROR: Builtin = Builtin::Crypto(InvalidKeySpec);
 
 #[derive(Clone, Copy)]
 pub(in crate::wasm::bytecode::crypto) enum Op {
     Open { generator: bool, provider: bool },
+    Provider(bool),
+    OpenObject(bool),
+    FactoryInit,
+    GeneratorInit,
+    SpiInit,
+    Unsupported,
+    ProtectedAbstract,
+    GenKeyPair,
     Algorithm,
     InitGenerator { named: bool, random: bool },
     Generate,
@@ -35,6 +56,19 @@ pub(in crate::wasm::bytecode::crypto) enum Op {
 impl Op {
     runtime_methods! {
         class, name, descriptor => Self;
+        (KeyPairGeneratorSpi | AsymmetricKeyFactorySpi, "<init>", "()V") => Self::SpiInit,
+        (KeyPairGeneratorSpi, "initialize", INIT_SIZE) => Self::Abstract,
+        (KeyPairGeneratorSpi, "initialize", INIT_PARAMS) => Self::Unsupported,
+        (KeyPairGeneratorSpi, "generateKeyPair", GENERATE) => Self::Abstract,
+        (KeyPairGenerator, "<init>", "(Ljava/lang/String;)V") => Self::GeneratorInit,
+        (KeyPairGenerator, "getInstance", "(Ljava/lang/String;Ljava/security/Provider;)Ljava/security/KeyPairGenerator;") => Self::OpenObject(true),
+        (AsymmetricKeyFactory, "getInstance", "(Ljava/lang/String;Ljava/security/Provider;)Ljava/security/KeyFactory;") => Self::OpenObject(false),
+        (AsymmetricKeyFactory, "<init>", "(Ljava/security/KeyFactorySpi;Ljava/security/Provider;Ljava/lang/String;)V") => Self::FactoryInit,
+        (AsymmetricKeyFactory | KeyPairGenerator, "getProvider", "()Ljava/security/Provider;") => Self::Provider(class == KeyPairGenerator),
+        (AsymmetricKeyFactorySpi, "engineGeneratePrivate", PRIVATE_SPEC) => Self::ProtectedAbstract,
+        (AsymmetricKeyFactorySpi, "engineGeneratePublic", PUBLIC_SPEC) => Self::ProtectedAbstract,
+        (AsymmetricKeyFactorySpi, "engineGetKeySpec", CONVERT) => Self::ProtectedAbstract,
+        (AsymmetricKeyFactorySpi, "engineTranslateKey", TRANSLATE) => Self::ProtectedAbstract,
         (KeyPairGenerator, "getInstance", "(Ljava/lang/String;)Ljava/security/KeyPairGenerator;") => Self::Open { generator: true, provider: false },
         (KeyPairGenerator, "getInstance", "(Ljava/lang/String;Ljava/lang/String;)Ljava/security/KeyPairGenerator;") => Self::Open { generator: true, provider: true },
         (KeyPairGenerator, "getAlgorithm", "()Ljava/lang/String;") => Self::Algorithm,
@@ -43,7 +77,7 @@ impl Op {
         (KeyPairGenerator, "initialize", "(Ljava/security/spec/AlgorithmParameterSpec;)V") => Self::InitGenerator { named: true, random: false },
         (KeyPairGenerator, "initialize", "(Ljava/security/spec/AlgorithmParameterSpec;Ljava/security/SecureRandom;)V") => Self::InitGenerator { named: true, random: true },
         (KeyPairGenerator, "generateKeyPair", "()Ljava/security/KeyPair;") => Self::Generate,
-        (KeyPairGenerator, "genKeyPair", "()Ljava/security/KeyPair;") => Self::Generate,
+        (KeyPairGenerator, "genKeyPair", GENERATE) => Self::GenKeyPair,
         (KeyPair, "<init>", "(Ljava/security/PublicKey;Ljava/security/PrivateKey;)V") => Self::PairInit,
         (KeyPair, "getPublic", "()Ljava/security/PublicKey;") => Self::PairKey(false),
         (KeyPair, "getPrivate", "()Ljava/security/PrivateKey;") => Self::PairKey(true),
@@ -72,13 +106,18 @@ impl Op {
     }
 
     pub(super) fn flags(self) -> u16 {
-        PUBLIC
-            | match self {
-                Self::Open { .. } => STATIC,
-                Self::Decode(_) | Self::Spec | Self::Translate => FINAL,
-                Self::Abstract => ABSTRACT,
-                _ => 0,
-            }
+        match self {
+            Self::Open { .. } | Self::OpenObject(_) => PUBLIC | STATIC,
+            Self::Decode(_)
+            | Self::Spec
+            | Self::Translate
+            | Self::Provider(_)
+            | Self::GenKeyPair => PUBLIC | FINAL,
+            Self::GeneratorInit | Self::FactoryInit => PROTECTED,
+            Self::Abstract => PUBLIC | ABSTRACT,
+            Self::ProtectedAbstract => PROTECTED | ABSTRACT,
+            _ => PUBLIC,
+        }
     }
 
     pub(super) fn emit<R: Read + Seek>(
@@ -88,27 +127,76 @@ impl Op {
         linker: &mut Linker<R>,
         code: &mut Vec<W<'static>>,
     ) -> Result<Vec<ValType>> {
+        let delegate = match self {
+            Self::Decode(true) => Some(("engineGeneratePrivate", PRIVATE_SPEC, 1)),
+            Self::Decode(false) => Some(("engineGeneratePublic", PUBLIC_SPEC, 1)),
+            Self::Spec => Some(("engineGetKeySpec", CONVERT, 2)),
+            Self::Translate => Some(("engineTranslateKey", TRANSLATE, 1)),
+            _ => None,
+        };
+        if let Some((name, desc, count)) = delegate {
+            field(class, FACTORY_PROVIDER + 1, 0, code);
+            code.extend([W::RefIsNull, W::I32Eqz, W::If(BlockType::Empty)]);
+            field(class, FACTORY_PROVIDER + 1, 0, code);
+            code.extend((1..=count).map(W::LocalGet));
+            code.extend([
+                W::Call(virtual_call_from(
+                    class,
+                    Builtin::Crypto(AsymmetricKeyFactorySpi),
+                    name,
+                    desc,
+                    linker,
+                )?),
+                W::Return,
+                W::End,
+            ]);
+        }
         match self {
             Self::Open {
                 generator,
                 provider,
-            } => {
-                let kind = if provider { 2 } else { 1 };
-                open_arguments(provider, linker, code)?;
+            } => provider::open(class, generator, u8::from(provider), linker, code),
+            Self::OpenObject(generator) => provider::open(class, generator, 2, linker, code),
+            Self::Provider(generator) => {
+                field(
+                    class,
+                    if generator {
+                        GENERATOR_PROVIDER
+                    } else {
+                        FACTORY_PROVIDER
+                    },
+                    0,
+                    code,
+                );
+                Ok(vec![])
+            }
+            Self::FactoryInit => {
+                set_field(class, ALGORITHM, [W::LocalGet(3)], code);
+                set_field(class, FACTORY_PROVIDER, [W::LocalGet(2)], code);
+                set_field(class, FACTORY_PROVIDER + 1, [W::LocalGet(1)], code);
+                Ok(vec![])
+            }
+            Self::GeneratorInit => {
+                set_field(class, ALGORITHM, [W::LocalGet(1)], code);
+                set_field(class, KIND, [W::I32Const(-1)], code);
+                Ok(vec![])
+            }
+            Self::SpiInit => Ok(vec![]),
+            Self::Unsupported => {
+                throw(Builtin::UnsupportedOperationException, linker, code);
+                Ok(vec![])
+            }
+            Self::GenKeyPair => {
                 code.extend([
-                    W::Call(linker.import(Import::AsymmetricOpen)),
-                    W::LocalSet(kind),
+                    W::LocalGet(0),
+                    W::Call(virtual_call(
+                        Builtin::Crypto(KeyPairGenerator),
+                        "generateKeyPair",
+                        GENERATE,
+                        linker,
+                    )?),
                 ]);
-                open_status(kind + 1, linker, code);
-                code.extend([W::LocalGet(0), W::LocalGet(kind)]);
-                let class = if generator {
-                    code.extend([W::I32Const(0), W::RefNull(HeapType::EXTERN), NULL]);
-                    KeyPairGeneratorImpl
-                } else {
-                    AsymmetricKeyFactory
-                };
-                code.push(W::StructNew(instance(class, linker)));
-                Ok(vec![ValType::I32, ValType::I32])
+                Ok(vec![])
             }
             Self::Algorithm | Self::Name => {
                 field(class, ALGORITHM, 0, code);
@@ -120,9 +208,42 @@ impl Op {
                 Ok(vec![])
             }
             Self::InitGenerator { named, random } => {
+                if !random {
+                    let (ty, init) = crate::wasm::bytecode::collections::constructor(
+                        class,
+                        Builtin::Crypto(SecureRandom),
+                        "()V",
+                        linker,
+                    )?;
+                    code.extend([
+                        W::StructNewDefault(ty),
+                        W::LocalTee(2),
+                        W::Call(init),
+                        W::LocalGet(0),
+                        W::LocalGet(1),
+                        W::LocalGet(2),
+                        W::Call(virtual_call(
+                            Builtin::Crypto(KeyPairGenerator),
+                            "initialize",
+                            if named { INIT_PARAMS } else { INIT_SIZE },
+                            linker,
+                        )?),
+                    ]);
+                    return Ok(vec![PAYLOAD]);
+                }
+                provider::forward_generator(
+                    class,
+                    "initialize",
+                    if named { INIT_PARAMS } else { INIT_SIZE },
+                    linker,
+                    code,
+                )?;
                 initialize_generator(class, named, random, linker, code)
             }
-            Self::Generate => generate(class, linker, code),
+            Self::Generate => {
+                provider::forward_generator(class, "generateKeyPair", GENERATE, linker, code)?;
+                generate(class, linker, code)
+            }
             Self::Decode(private) => decode(class, private, linker, code),
             Self::Spec => key_conversion(class, true, linker, code),
             Self::Translate => key_conversion(class, false, linker, code),
@@ -180,7 +301,7 @@ impl Op {
                 ));
                 Ok(vec![])
             }
-            Self::Abstract => {
+            Self::Abstract | Self::ProtectedAbstract => {
                 code.push(W::Unreachable);
                 Ok(vec![])
             }
@@ -197,6 +318,39 @@ fn initialize_generator<R: Read + Seek>(
 ) -> Result<Vec<ValType>> {
     let local = if random { 3 } else { 2 };
     let spec_error = Builtin::Crypto(InvalidParameters);
+    if named {
+        field(class, KIND, 0, code);
+        code.extend([W::I32Const(sig::DSA), W::I32Eq, W::If(BlockType::Empty)]);
+        let spec = instance(DsaParameterSpec, linker);
+        code.push(W::LocalGet(1));
+        linker.type_test(spec, code);
+        code.push(W::I32Eqz);
+        fail_if(spec_error, linker, code);
+        let big = instance(BigInteger, linker);
+        for getter in ["getP", "getQ", "getG"] {
+            code.extend([
+                W::LocalGet(1),
+                W::Call(virtual_call(
+                    Builtin::Crypto(DsaParameterSpec),
+                    getter,
+                    "()Ljava/math/BigInteger;",
+                    linker,
+                )?),
+                W::LocalSet(local),
+            ]);
+            nonnull(local, linker, code);
+            field(big, 0, local, code);
+            code.push(W::RefAsNonNull);
+        }
+        code.extend([
+            W::Call(linker.import(Import::DsaConfigure)),
+            W::LocalTee(local + 2),
+            W::RefIsNull,
+        ]);
+        fail_if(Builtin::Crypto(InvalidParameter), linker, code);
+        set_field(class, DOMAIN_PARAMS, [W::LocalGet(local + 2)], code);
+        code.extend([W::Return, W::End]);
+    }
     field(class, KIND, 0, code);
     code.extend([W::I32Const(sig::DH), W::I32Eq, W::If(BlockType::Empty)]);
     if named {
@@ -236,7 +390,7 @@ fn initialize_generator<R: Read + Seek>(
         linker,
         code,
     );
-    set_field(class, DH_PARAMS, [W::LocalGet(config + 1)], code);
+    set_field(class, DOMAIN_PARAMS, [W::LocalGet(config + 1)], code);
     set_field(class, CONFIGURATION, [W::LocalGet(config)], code);
     set_field(
         class,
@@ -291,6 +445,7 @@ fn initialize_generator<R: Read + Seek>(
         code,
     );
     set_field(class, CONFIGURATION, [W::LocalGet(configuration)], code);
+    set_field(class, DOMAIN_PARAMS, [W::RefNull(HeapType::EXTERN)], code);
     Ok(if named {
         vec![PAYLOAD, ValType::I32, EXTERN]
     } else {
@@ -394,13 +549,23 @@ fn generate<R: Read + Seek>(
     code: &mut Vec<W<'static>>,
 ) -> Result<Vec<ValType>> {
     let bytes = linker.classes.load("[B")?;
-    field(class, DH_PARAMS, 0, code);
+    field(class, DOMAIN_PARAMS, 0, code);
     code.extend([W::RefIsNull, W::If(BlockType::Empty)]);
     field(class, KIND, 0, code);
     field(class, CONFIGURATION, 0, code);
     code.extend([
         W::I32Const(i32::from(linker.classes.target_release())),
         W::Call(linker.import(Import::AsymmetricGenerate)),
+        W::LocalSet(1),
+        W::LocalSet(2),
+        W::Else,
+    ]);
+    field(class, KIND, 0, code);
+    code.extend([W::I32Const(sig::DSA), W::I32Eq, W::If(BlockType::Empty)]);
+    field(class, DOMAIN_PARAMS, 0, code);
+    code.extend([
+        W::RefAsNonNull,
+        W::Call(linker.import(Import::DsaGenerate)),
         W::LocalSet(1),
         W::LocalSet(2),
         W::Else,
@@ -425,7 +590,7 @@ fn generate<R: Read + Seek>(
         )?),
         W::End,
     ]);
-    field(class, DH_PARAMS, 0, code);
+    field(class, DOMAIN_PARAMS, 0, code);
     code.extend([
         W::RefAsNonNull,
         W::LocalGet(3),
@@ -436,6 +601,7 @@ fn generate<R: Read + Seek>(
         W::LocalSet(2),
         W::LocalGet(4),
         W::BrIf(0),
+        W::End,
         W::End,
         W::End,
         W::LocalGet(2),
@@ -629,7 +795,11 @@ fn key_conversion<R: Read + Seek>(
                 false,
                 code,
             );
-            code.extend([W::LocalGet(encoded + 3), W::StructNew(spec)]);
+            code.extend([
+                W::LocalGet(encoded + 3),
+                W::RefNull(crate::wasm::bytecode::link::NULL_REF),
+                W::StructNew(spec),
+            ]);
         } else {
             wrap_key(handle, key == PrivateKeyImpl, linker, code);
         }

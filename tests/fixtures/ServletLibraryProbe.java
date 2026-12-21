@@ -9,6 +9,8 @@ import java.net.JarURLConnection;
 import java.net.URL;
 import java.util.Arrays;
 import java.util.Set;
+import java.util.zip.ZipEntry;
+import java.util.zip.ZipInputStream;
 
 @WebServlet("/libraries")
 public final class ServletLibraryProbe extends HttpServlet {
@@ -53,6 +55,20 @@ public final class ServletLibraryProbe extends HttpServlet {
         PrintWriter out = response.getWriter();
         ClassLoader loader = ServletLibraryProbe.class.getClassLoader();
         classResources(loader, out);
+        int checked = 0;
+        try (ZipInputStream jar = new ZipInputStream(
+                getServletContext().getResourceAsStream("/WEB-INF/lib/direct.jar"))) {
+            for (ZipEntry entry; (entry = jar.getNextEntry()) != null;) {
+                String name = entry.getName();
+                if (name.equals("Direct.class") || name.equals("payload.txt") || name.equals("payload.gz")) {
+                    if (!Arrays.equals(jar.readAllBytes(), read(loader.getResourceAsStream(name))))
+                        throw new IOException("inconsistent archive entry " + name);
+                    checked++;
+                }
+            }
+        }
+        if (checked != 3) throw new IOException("missing archive entries");
+        out.println("archive entries " + checked);
         for (String name : new String[] {"Direct", "Nested", "Upper", "Provided", "Other"}) {
             try {
                 Class<?> found = loader.loadClass(name);

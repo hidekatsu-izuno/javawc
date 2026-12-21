@@ -356,7 +356,7 @@ impl Class {
             DefaultInterpolator => &[PAYLOAD],
             MessageContext => &[PAYLOAD, ValType::I32],
             BootstrapInfoImpl => &[ValType::I32],
-            ConfigurationImpl => &[PAYLOAD; 10],
+            ConfigurationImpl => &[PAYLOAD; 14],
             GenericBootstrapImpl | SpecificBootstrapImpl => &[PAYLOAD; 2],
             DefaultResolver => &[PAYLOAD],
             FactoryContextImpl => &[PAYLOAD; 7],
@@ -480,7 +480,7 @@ pub(super) enum Method {
     CurrentResolver,
     DefaultResolver,
     Providers,
-    NewConfiguration,
+    NewConfiguration(bool),
     ProviderFactory,
     ConfigState(u8),
     Traversable,
@@ -644,7 +644,8 @@ impl Method {
         (BootstrapState|GenericBootstrapImpl,"getValidationProviderResolver","()Ljakarta/validation/ValidationProviderResolver;")=>Self::CurrentResolver,
         (BootstrapState|GenericBootstrapImpl,"getDefaultValidationProviderResolver","()Ljakarta/validation/ValidationProviderResolver;")=>Self::DefaultResolver,
         (ProviderResolver|DefaultResolver,"getValidationProviders","()Ljava/util/List;")=>Self::Providers,
-        (Provider|BuiltinProvider,"createSpecializedConfiguration"|"createGenericConfiguration","(Ljakarta/validation/spi/BootstrapState;)Ljakarta/validation/Configuration;")=>Self::NewConfiguration,
+        (Provider|BuiltinProvider,"createSpecializedConfiguration","(Ljakarta/validation/spi/BootstrapState;)Ljakarta/validation/Configuration;")=>Self::NewConfiguration(false),
+        (Provider|BuiltinProvider,"createGenericConfiguration","(Ljakarta/validation/spi/BootstrapState;)Ljakarta/validation/Configuration;")=>Self::NewConfiguration(true),
         (Provider|BuiltinProvider,"buildValidatorFactory","(Ljakarta/validation/spi/ConfigurationState;)Ljakarta/validation/ValidatorFactory;")=>Self::ProviderFactory,
         (Configuration|ConfigurationImpl,"addProperty","(Ljava/lang/String;Ljava/lang/String;)Ljakarta/validation/Configuration;")=>Self::ConfigState(9),
         (Configuration|ConfigurationImpl,"addMapping","(Ljava/io/InputStream;)Ljakarta/validation/Configuration;")=>Self::ConfigState(10),
@@ -787,12 +788,21 @@ impl Method {
             Self::ByDefault => c.push(W::StructNewDefault(l.builtin_instance(B(GenericBootstrapImpl)))),
             Self::Providers => locals = provider_list::emit(class, l, &mut c)?,
             Self::ConfigState(code) => locals = config_state::emit(class, code, l, &mut c)?,
-            Self::NewConfiguration => extractor::context::create(ConfigurationImpl, l, &mut c)?,
+            Self::NewConfiguration(generic) => {
+                extractor::context::create(ConfigurationImpl, l, &mut c)?;
+                if generic {
+                    bootstrap::capture_resolver(l, &mut c)?;
+                    locals.push(PAYLOAD);
+                }
+            }
             Self::Reachable => c.push(W::I32Const(1)),
             Self::Traversable => providers::default_service(class, DefaultTraversable, true, l, &mut c)?,
             Self::ByProvider | Self::Resolver | Self::CurrentResolver | Self::DefaultResolver
             | Self::Configure | Self::ProviderFactory => locals = bootstrap::emit(self, class, l, &mut c)?,
-            Self::BuildFactory => locals = extractor::context::snapshot(class, true, l, &mut c)?,
+            Self::BuildFactory => {
+                locals = extractor::context::snapshot(class, true, l, &mut c)?;
+                bootstrap::finish(class, l, &mut c)?;
+            }
             Self::Bootstrap if l.classes.has_validation_xml() || l.classes.declares_service(B(Provider)) => {
                 c.extend([
                     W::Call(static_call(

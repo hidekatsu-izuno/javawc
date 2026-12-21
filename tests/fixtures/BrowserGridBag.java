@@ -4,6 +4,12 @@ import java.awt.*;
 
 public class BrowserGridBag {
     public static void main(String[] args) {
+        // Layout values must retain their standard runtime identities in browser mode.
+        java.awt.geom.Dimension2D size = new Dimension();
+        size.setSize(8.25, -3.75);
+        if (!size.getClass().getName().equals("java.awt.Dimension") ||
+                !size.equals(new Dimension(9, -3)) ||
+                !Insets.class.getName().equals("java.awt.Insets")) throw new AssertionError();
         Frame frame = new Frame("GridBag");
         GridBagLayout layout = new GridBagLayout();
         frame.setLayout(layout);

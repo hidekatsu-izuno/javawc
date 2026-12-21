@@ -4,8 +4,11 @@ use super::*;
 mod numeric;
 use crate::java::classfile::{AnnotationValue as A, RuntimeAnnotation};
 use crate::wasm::bytecode::Value;
+use crate::wasm::bytecode::servlet::{Class::ElEval, arithmetic_opcode};
 use crate::wasm::bytecode::{bean_validation::index::TEMP, exceptions};
 pub(super) use numeric::Kind;
+
+const EVAL: Builtin = Builtin::Servlet(ElEval);
 
 #[derive(PartialEq)]
 pub(super) struct Expression {
@@ -180,6 +183,7 @@ impl NumberExpr {
                 };
                 Self::box_result(kind, l, c)?;
                 match kind {
+                    Kind::Dynamic => "Ljava/lang/Number;",
                     Kind::Double => "D",
                     Kind::Long => "J",
                     Kind::Integer => "Ljava/math/BigInteger;",
@@ -209,6 +213,18 @@ impl NumberExpr {
             return Ok(None);
         };
         let result = left.promote(right, op);
+        if result == Kind::Dynamic {
+            // Keep the left operand on the Wasm stack while a getter or a
+            // nested expression evaluates the right operand using TEMP.
+            if op != '=' {
+                c.push(W::I32Const(arithmetic_opcode(op)));
+            }
+            c.append(&mut lhs);
+            Self::box_result(left, l, c)?;
+            c.append(&mut rhs);
+            Self::box_result(right, l, c)?;
+            return Ok(Some(result));
+        }
         result.append(left, lhs, l, c)?;
         result.append(right, rhs, l, c)?;
         Ok(Some(result))
@@ -227,7 +243,7 @@ impl NumberExpr {
     }
 
     fn box_result<R: Read + Seek>(kind: Kind, l: &mut Linker<R>, c: &mut Code) -> Result<()> {
-        if matches!(kind, Kind::Integer | Kind::Decimal) {
+        if matches!(kind, Kind::Integer | Kind::Decimal | Kind::Dynamic) {
             return Ok(());
         }
         let primitive = if kind == Kind::Double {
@@ -264,6 +280,16 @@ impl NumberExpr {
                 let kind = expr.emit(l, c)?;
                 match kind {
                     Some(big @ (Kind::Integer | Kind::Decimal)) => big.negate(l, c)?,
+                    Some(Kind::Dynamic) => {
+                        let engine = l.builtin_instance(B(Engine));
+                        c.push(W::Call(static_call(
+                            engine,
+                            EVAL,
+                            "evalNeg",
+                            "(Ljava/lang/Object;)Ljava/lang/Object;",
+                            l,
+                        )?));
+                    }
                     Some(Kind::Double) => c.push(W::F64Neg),
                     Some(Kind::Long) => c.extend([W::I64Const(-1), W::I64Mul]),
                     _ => {}
@@ -276,6 +302,17 @@ impl NumberExpr {
                 };
                 if matches!(kind, Kind::Integer | Kind::Decimal) {
                     kind.binary(*op, l, c)?;
+                    return Ok(Some(kind));
+                }
+                if kind == Kind::Dynamic {
+                    let engine = l.builtin_instance(B(Engine));
+                    c.push(W::Call(static_call(
+                        engine,
+                        EVAL,
+                        "evalArith",
+                        "(ILjava/lang/Object;Ljava/lang/Object;)Ljava/lang/Object;",
+                        l,
+                    )?));
                     return Ok(Some(kind));
                 }
                 if kind == Kind::Double {
@@ -329,6 +366,9 @@ impl NumberExpr {
             return Ok(Some(kind));
         }
         let (kind, wasm, zero, name, descriptor) = match ty.as_str() {
+            "Ljava/lang/Number;" | "Ljava/lang/Object;" | "Ljava/lang/String;" => {
+                return Ok(Some(Kind::Dynamic));
+            }
             "B"
             | "S"
             | "I"

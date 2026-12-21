@@ -33,6 +33,8 @@ public class JmxOpenValueProbe {
         CompositeData data = new CompositeDataSupport(type, keys, new Object[]{
                 new String[][] {bad}, null, "UNKNOWN", 42, bad, bad, bad, new String[0], null, new String[0][], null, new String[0][], null, null});
         CompositeDataInvocationHandler handler = new CompositeDataInvocationHandler(data);
+        System.out.println(handler.invoke(null, Object.class.getMethod("getClass"), null)
+                == CompositeDataInvocationHandler.class);
         for (String suffix : new String[]{"Array", "Absent", "Unknown", "Wrong", "Nested", "Wildcard", "Raw", "Empty", "Missing", "RawArray",
                 "Queue", "BadSet", "BadMap", "ValidSet"}) {
             Method method = View.class.getMethod("get" + suffix);

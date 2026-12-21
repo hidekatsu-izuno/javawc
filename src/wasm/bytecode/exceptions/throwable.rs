@@ -295,6 +295,17 @@ impl Constructor {
                         | super::super::crypto::Class::CertificateParsingException
                         | super::super::crypto::Class::CertStoreError
                         | super::super::crypto::Class::InvalidParameters
+                        | super::super::crypto::Class::InvalidParameter
+                        | super::super::crypto::Class::InvalidKeySpec
+                        | super::super::crypto::Class::InvalidKey
+                        | super::super::crypto::Class::KeyException
+                        | super::super::crypto::Class::KeyStoreException
+                        | super::super::crypto::Class::SignatureException
+                        | super::super::crypto::Class::DigestException
+                        | super::super::crypto::Class::ProviderException
+                        | super::super::crypto::Class::CrlError
+                        | super::super::crypto::Class::CertPathBuilderError
+                        | super::super::crypto::Class::CertificateEncodingException
                         | super::super::crypto::Class::KeyManagement
                         | super::super::crypto::Class::NoAlgorithm
                         | super::super::crypto::Class::SecurityException
@@ -669,7 +680,10 @@ impl ThrowableMethod {
             (_, "<init>", descriptor) => {
                 let socket_cause = class == Builtin::Crypto(super::super::crypto::Class::SocketException)
                     && matches!(descriptor, CAUSE | MESSAGE_CAUSE);
-                let since = if socket_cause || (descriptor == MESSAGE_CAUSE && ssl_detail_exception(class)) {
+                let since = if class == Builtin::Crypto(super::super::crypto::Class::InvalidParameter)
+                    && matches!(descriptor, CAUSE | MESSAGE_CAUSE) {
+                    20
+                } else if socket_cause || (descriptor == MESSAGE_CAUSE && ssl_detail_exception(class)) {
                     19
                 } else if class == NoSuchElementException && matches!(descriptor, CAUSE | MESSAGE_CAUSE) {
                     15

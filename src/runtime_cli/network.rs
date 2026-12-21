@@ -16,6 +16,12 @@ use wasmtime_wasi::{cli::WasiCliView, p1::WasiP1Ctx, p2::bindings::cli::environm
 use super::host_text::read_word;
 use super::http_host::HostState;
 
+mod access;
+pub(in crate::runtime_cli) use access::{
+    Access, allowed, check_http_target, configure_nio, configure_wasi, endpoints, permits,
+    permits_host, unrestricted,
+};
+
 pub(super) const CORE_MODULE: &str = "javawc:runtime/network";
 pub(super) const COMPONENT_INTERFACE: &str = "javawc:runtime/network@0.1.0";
 pub(super) const HOSTNAME_INTERFACE: &str = "javawc:runtime/network@0.2.0";
@@ -173,8 +179,15 @@ fn ipv6_configured() -> bool {
     }
 }
 
-#[cfg(unix)]
 pub(super) fn local_hostname() -> Option<String> {
+    if !unrestricted() {
+        return None;
+    }
+    platform_hostname()
+}
+
+#[cfg(unix)]
+fn platform_hostname() -> Option<String> {
     let mut name = [0u8; 1025];
     // gethostname receives the complete writable buffer. It can omit the
     // terminator on truncation, so decoding stays inside the buffer.
@@ -215,7 +228,7 @@ impl Drop for Winsock {
 }
 
 #[cfg(windows)]
-pub(super) fn local_hostname() -> Option<String> {
+fn platform_hostname() -> Option<String> {
     use windows_sys::Win32::Networking::WinSock::GetHostNameW;
 
     let _winsock = Winsock::start()?;
@@ -233,7 +246,7 @@ pub(super) fn local_hostname() -> Option<String> {
 }
 
 #[cfg(not(any(unix, windows)))]
-pub(super) fn local_hostname() -> Option<String> {
+fn platform_hostname() -> Option<String> {
     None
 }
 

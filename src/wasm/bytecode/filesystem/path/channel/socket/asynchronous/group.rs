@@ -28,12 +28,12 @@ const EXECUTORS: Builtin = Builtin::Concurrent(concurrent::Class::Executors);
 const LATCH_TYPE: Builtin = Builtin::Concurrent(concurrent::Class::CountDownLatch);
 const ARRAY_LIST: Builtin = Builtin::Collections(collections::Class::ArrayList);
 const CHANNEL: Builtin = super::super::super::builtin(ChannelKind::Channel);
-const MEMBERS: u32 = 0;
-const EXECUTOR: u32 = 1;
-const LATCH: u32 = 2;
-const SHUTDOWN: u32 = 3;
-const IN_FLIGHT: u32 = 4;
-const FINISHING: u32 = 5;
+const MEMBERS: u32 = 1;
+const EXECUTOR: u32 = 2;
+const LATCH: u32 = 3;
+const SHUTDOWN: u32 = 4;
+const IN_FLIGHT: u32 = 5;
+const FINISHING: u32 = 6;
 const WITH_POOL: &str =
     "(Ljava/util/concurrent/ExecutorService;)Ljava/nio/channels/AsynchronousChannelGroup;";
 const WITH_CACHED: &str =
@@ -105,7 +105,24 @@ impl Method {
                 code.push(W::Unreachable);
                 Vec::new()
             }
-            Self::Open { fixed, arity } => construct_group(class, fixed, arity, linker, &mut code)?,
+            Self::Open { fixed, arity } => {
+                super::async_provider(linker, &mut code)?;
+                code.extend([
+                    W::LocalGet(0),
+                    if arity == 1 {
+                        W::I32Const(0)
+                    } else {
+                        W::LocalGet(1)
+                    },
+                    W::Call(virtual_call(
+                        builtin(Kind::AsyncProvider),
+                        "openAsynchronousChannelGroup",
+                        if fixed { WITH_FIXED } else { WITH_CACHED },
+                        linker,
+                    )?),
+                ]);
+                vec![]
+            }
             Self::IsShutdown => {
                 field(class, SHUTDOWN, 0, &mut code);
                 Vec::new()
@@ -190,38 +207,44 @@ fn allocate<R: Read + Seek>(
     Ok(())
 }
 
-fn construct_group<R: Read + Seek>(
-    class: u32,
+pub(in crate::wasm::bytecode::filesystem::path::channel::socket) fn open_for_provider<
+    R: Read + Seek,
+>(
     fixed: bool,
-    scratch: u32,
+    provider: u32,
+    first: u32,
+    second: u32,
     linker: &mut Linker<R>,
     code: &mut Vec<W<'static>>,
 ) -> Result<Vec<ValType>> {
+    let class = linker.classes.load_builtin(NATIVE);
+    let scratch = second + 1;
+    code.push(W::LocalGet(provider));
     if fixed {
-        code.extend([W::LocalGet(0), W::I32Const(0), W::I32LeS]);
+        code.extend([W::LocalGet(first), W::I32Const(0), W::I32LeS]);
         reject(
             Builtin::IllegalArgumentException,
             "'nThreads' must be > 0",
             linker,
             code,
         );
-        code.extend([W::LocalGet(1), W::RefIsNull]);
+        code.extend([W::LocalGet(second), W::RefIsNull]);
         if linker.classes.target_release() >= 25 {
             reject(Builtin::NullPointerException, "threadFactory", linker, code);
         } else {
             fail_if(Builtin::NullPointerException, linker, code);
         }
         let pool = static_call(class, EXECUTORS, "newFixedThreadPool", NEW_FIXED, linker)?;
-        code.extend([W::LocalGet(0), W::LocalGet(1), W::Call(pool)]);
+        code.extend([W::LocalGet(first), W::LocalGet(second), W::Call(pool)]);
     } else {
-        code.extend([W::LocalGet(0), W::RefIsNull]);
+        code.extend([W::LocalGet(first), W::RefIsNull]);
         reject(
             Builtin::NullPointerException,
             "'executor' is null",
             linker,
             code,
         );
-        code.push(W::LocalGet(0));
+        code.push(W::LocalGet(first));
     }
     let native = linker.builtin_instance(NATIVE);
     allocate(ARRAY_LIST, "()V", [], scratch, linker, code)?;
@@ -482,6 +505,12 @@ pub(super) fn check_open<R: Read + Seek>(
         W::I32Eqz,
         W::If(BlockType::Empty),
     ]);
+    code.extend([
+        W::LocalGet(group),
+        W::RefTestNonNull(super::cast_heap(linker.classes.load_builtin(NATIVE))),
+        W::I32Eqz,
+    ]);
+    fail_if(builtin(Kind::IllegalChannelGroup), linker, code);
     code.extend([
         W::LocalGet(group),
         W::Call(virtual_call(GROUP, "isShutdown", "()Z", linker)?),

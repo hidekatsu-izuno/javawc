@@ -90,6 +90,7 @@ pub(in crate::wasm::bytecode) enum WriteEnd {
 pub(in crate::wasm::bytecode) enum Method {
     Abstract,
     Init(Initial),
+    AddAll,
     Read(Side, ReadEnd),
     Write(Side, WriteEnd),
     Size(bool),
@@ -104,10 +105,14 @@ pub(in crate::wasm::bytecode) enum Method {
 impl Method {
     runtime_methods! {
         [pub(super) fn] class, name, descriptor => Self;
-        (BlockingDeque, "putFirst" | "putLast", INSERT) => Self::Abstract,
-        (BlockingDeque, "offerFirst" | "offerLast", OFFER_TIMED) => Self::Abstract,
+        (BlockingDeque, "add" | "offer" | "offerFirst" | "offerLast" | "contains" | "remove" | "removeFirstOccurrence" | "removeLastOccurrence", ELEMENT) => Self::Abstract,
+        (BlockingDeque, "peek" | "poll" | "element" | "remove" | "take", OBJECT) => Self::Abstract,
+        (BlockingDeque, "size", "()I") => Self::Abstract,
+        (BlockingDeque, "iterator", WITH_ITERATOR) => Self::Abstract,
+        (BlockingDeque, "put" | "addFirst" | "addLast" | "push" | "putFirst" | "putLast", INSERT) => Self::Abstract,
+        (BlockingDeque, "offer" | "offerFirst" | "offerLast", OFFER_TIMED) => Self::Abstract,
         (BlockingDeque, "takeFirst" | "takeLast", OBJECT) => Self::Abstract,
-        (BlockingDeque, "pollFirst" | "pollLast", POLL_TIMED) => Self::Abstract,
+        (BlockingDeque, "poll" | "pollFirst" | "pollLast", POLL_TIMED) => Self::Abstract,
         (LinkedBlockingDeque, "<init>", "()V") => Self::Init(Initial::Default),
         (LinkedBlockingDeque, "<init>", "(I)V") => Self::Init(Initial::Bounded),
         (LinkedBlockingDeque, "<init>", "(Ljava/util/Collection;)V") => Self::Init(Initial::Collection),
@@ -118,6 +123,7 @@ impl Method {
         (LinkedBlockingDeque, "take" | "takeFirst" | "takeLast", OBJECT) => Self::Read(end(name), ReadEnd::Take),
         (LinkedBlockingDeque, "poll" | "pollFirst" | "pollLast", POLL_TIMED) => Self::Read(end(name), ReadEnd::Timed),
         (LinkedBlockingDeque, "offer" | "offerFirst" | "offerLast", ELEMENT) => Self::Write(insert_end(name), WriteEnd::Offer),
+        (LinkedBlockingDeque, "addAll", "(Ljava/util/Collection;)Z") => Self::AddAll,
         (LinkedBlockingDeque, "add", ELEMENT) => Self::Write(Side::Last, WriteEnd::Add),
         (LinkedBlockingDeque, "push" | "addFirst" | "addLast", INSERT) => Self::Write(insert_end(name), WriteEnd::AddVoid),
         (LinkedBlockingDeque, "put" | "putFirst" | "putLast", INSERT) => Self::Write(insert_end(name), WriteEnd::Put),
@@ -146,6 +152,7 @@ impl Method {
     pub(super) fn guard(self) -> Option<Guard> {
         let (element, unit, owner) = match self {
             Self::Abstract
+            | Self::AddAll
             | Self::Init(_)
             | Self::Cursor(cursor::Method::HasNext)
             | Self::Spliterator => return None,
@@ -175,6 +182,7 @@ impl Method {
         match self {
             Self::Abstract => unreachable!("abstract deque method"),
             Self::Init(initial) => init(layout, initial, linker, code),
+            Self::AddAll => add_all(layout, linker, code),
             Self::Read(side, mode) => read(layout, side, mode, linker, code),
             Self::Write(side, mode) => write(layout, side, mode, linker, code),
             Self::Size(remaining) => {
@@ -309,6 +317,109 @@ fn init<R: Read + Seek>(
     layout.append(Side::Last, 0, 3, 4, 5, code);
     code.extend([W::Br(0), W::End, W::End]);
     Ok(vec![PAYLOAD; 4])
+}
+
+// Build and validate the entire chain before locking the destination. This
+// avoids nested deque locks and leaves the destination unchanged on nulls.
+fn add_all<R: Read + Seek>(
+    layout: Layout,
+    linker: &mut Linker<R>,
+    code: &mut Vec<W<'static>>,
+) -> Result<Vec<ValType>> {
+    use W::*;
+    const CHAIN: u32 = 2;
+    const HEAD: u32 = 3;
+    const TAIL: u32 = 4;
+    const OLD: u32 = 5;
+    const GUARD: u32 = 6;
+    const COUNT: u32 = 7;
+    let class = layout.deque;
+    let parent = MethodRef {
+        class: "java/util/AbstractQueue".into(),
+        name: "addAll".into(),
+        descriptor: "(Ljava/util/Collection;)Z".into(),
+    };
+    let fallback = linker.special_call(class, &parent, false)?.0;
+    if linker.classes.target_release() == 8 {
+        code.extend([LocalGet(0), LocalGet(1), Call(fallback)]);
+        return Ok(vec![]);
+    }
+
+    nonnull(1, linker, code);
+    code.extend([LocalGet(0), LocalGet(1), RefEq, If(BlockType::Empty)]);
+    throw(Builtin::IllegalArgumentException, linker, code);
+    let create = constructor(class, DEQUE, "(Ljava/util/Collection;)V", linker)?;
+    code.extend([
+        End,
+        StructNewDefault(linker.builtin_instance(DEQUE)),
+        LocalTee(CHAIN),
+        LocalGet(1),
+        Call(create),
+    ]);
+    field(class, SIZE, CHAIN, code);
+    code.extend([
+        LocalTee(COUNT),
+        I32Eqz,
+        If(BlockType::Empty),
+        I32Const(0),
+        Return,
+        End,
+    ]);
+    field(class, FIRST, CHAIN, code);
+    code.push(LocalSet(HEAD));
+    field(class, LAST, CHAIN, code);
+    code.push(LocalSet(TAIL));
+    let lock = virtual_call(LOCK, "lock", "()V", linker)?;
+    let unlock = virtual_call(LOCK, "unlock", "()V", linker)?;
+    field(class, MUTEX, 0, code);
+    code.extend([LocalTee(GUARD), Call(lock)]);
+    field(class, CAPACITY, 0, code);
+    field(class, SIZE, 0, code);
+    code.extend([
+        I32Sub,
+        LocalGet(COUNT),
+        I32LtS,
+        If(BlockType::Empty),
+        // Preserve AbstractQueue's partial insertion on overflow.
+        LocalGet(GUARD),
+        Call(unlock),
+        LocalGet(0),
+        LocalGet(1),
+        Call(fallback),
+        Return,
+        End,
+    ]);
+    exceptions::open_catch(code);
+    field(class, LAST, 0, code);
+    code.extend([LocalTee(OLD), RefIsNull, If(BlockType::Empty)]);
+    put(class, FIRST, 0, LocalGet(HEAD), code);
+    code.push(Else);
+    put(layout.node, NEXT, OLD, LocalGet(HEAD), code);
+    put(layout.node, PREVIOUS, HEAD, LocalGet(OLD), code);
+    code.push(End);
+    put(class, LAST, 0, LocalGet(TAIL), code);
+    code.extend([LocalGet(0), cast(class)]);
+    field(class, SIZE, 0, code);
+    code.extend([
+        LocalGet(COUNT),
+        I32Add,
+        StructSet {
+            struct_type_index: class,
+            field_index: SIZE,
+        },
+    ]);
+    signal(class, 0, NOT_EMPTY, true, linker, code)?;
+    code.extend([LocalGet(GUARD), Call(unlock), I32Const(1), Return]);
+    exceptions::close_catch(code);
+    code.extend([LocalGet(GUARD), Call(unlock), Throw(exceptions::TAG)]);
+    Ok(vec![
+        PAYLOAD,
+        PAYLOAD,
+        PAYLOAD,
+        PAYLOAD,
+        PAYLOAD,
+        ValType::I32,
+    ])
 }
 
 fn read<R: Read + Seek>(

@@ -1,0 +1,5 @@
+<validation-config xmlns="https://jakarta.ee/xml/ns/validation/configuration" version="3.1">
+  <message-interpolator>ValidationStreamProbe$Observer</message-interpolator>
+  <constraint-mapping>META-INF/first.xml</constraint-mapping>
+  <constraint-mapping>META-INF/second.xml</constraint-mapping>
+</validation-config>

@@ -21,6 +21,9 @@ const RECEIVER: u8 = 2;
 const NEST_FAILURE: u8 = 3;
 const INSTANCE: u8 = 4;
 const CHECK_FINAL: u8 = 8;
+// Only Field.set needs CHECK_FINAL. Method.invoke reuses that bit, preserving
+// the packed four-bit permission rows for each caller.
+const RUNTIME_METHOD: u8 = 8;
 
 pub(in crate::wasm::bytecode) struct Permissions {
     array: u32,
@@ -52,7 +55,13 @@ pub(in crate::wasm::bytecode) fn member_flags<R>(
             } else {
                 0
             };
-            instance | final_write
+            instance
+                | final_write
+                | if member.runtime_method {
+                    RUNTIME_METHOD
+                } else {
+                    0
+                }
         })
         .collect()
 }
@@ -403,6 +412,36 @@ pub(in crate::wasm::bytecode) fn dispatcher(
         require_access(denied, &mut code);
     }
     if call == Call::Invoke {
+        if let (Some(runtime), Some(metadata)) = (cross_image, registry.runtime_method_metadata) {
+            // Local Method objects hold an index, whereas the runtime adapter
+            // takes a descriptor. Materialize it only after access checks, and
+            // leave the original object's ID and cached metadata untouched.
+            let method = layout.member_types[Kind::Method as usize].0;
+            masked(flags, RUNTIME_METHOD.into(), &mut code);
+            code.extend([
+                W::If(BlockType::Empty),
+                W::LocalGet(override_access),
+                W::I32Const(crate::wasm::dynamic_class::BUILTIN_METHOD_ID),
+                W::RefNull(NULL_REF),
+            ]);
+            for getter in metadata {
+                code.extend([W::LocalGet(0), W::Call(getter)]);
+            }
+            code.extend([
+                W::I32Const(0),
+                W::I32Const(0),
+                W::StructNew(method),
+                W::Call(runtime.caller),
+                W::RefCastNonNull(HeapType::Concrete(layout.class)),
+                W::LocalGet(1),
+                W::LocalGet(2),
+                W::RefCastNullable(ARRAY_HEAP),
+                W::I32Const(i32::from(release)),
+                W::Call(runtime.builtin),
+                W::Return,
+                W::End,
+            ]);
+        }
         for (&(_, member), &adapter) in registry
             .caller_adapters
             .range((caller, 0)..=(caller, u32::MAX))
@@ -515,6 +554,7 @@ pub(in crate::wasm::bytecode) fn can_access(
     Body::new([], code)
 }
 
+#[derive(Clone, Copy)]
 pub(in crate::wasm::bytecode) struct CrossImageInvocation {
     pub caller: u32,
     pub check: u32,

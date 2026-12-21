@@ -1,8 +1,9 @@
 //! Policy identities and the no-permissions system policy in modern Java.
 
+mod service;
 use wasm_encoder::BlockType;
 
-use crate::java::classfile::{PUBLIC, STATIC};
+use crate::java::classfile::{ABSTRACT, PROTECTED, PUBLIC, STATIC};
 use crate::wasm::bytecode::{
     concat::word,
     documents::virtual_call,
@@ -18,6 +19,8 @@ pub(in crate::wasm::bytecode) const OBJECT_CONSTANTS: &[&str] = &[EMPTY_FIELD];
 const OWNER: Builtin = Builtin::SecurityDomain(Class::Policy);
 const COLLECTION: Builtin = Builtin::SecurityDomain(Class::PermissionCollection);
 const GET: &str = "()Ljava/security/Policy;";
+const SOURCE_COLLECTION: &str = "(Ljava/security/CodeSource;)Ljava/security/PermissionCollection;";
+const DOMAIN_IMPLIES: &str = "(Ljava/security/ProtectionDomain;Ljava/security/Permission;)Z";
 const DOMAIN_COLLECTION: &str =
     "(Ljava/security/ProtectionDomain;)Ljava/security/PermissionCollection;";
 const IMPLIES: &str = "(Ljava/security/Permission;)Z";
@@ -25,6 +28,13 @@ const IMPLIES: &str = "(Ljava/security/Permission;)Z";
 #[derive(Clone, Copy)]
 pub(in crate::wasm::bytecode) enum Method {
     Constructor,
+    Auth,
+    SpiAbstract,
+    SpiEmpty,
+    SpiRefresh,
+    Factory(service::Selector),
+    Reference(u32),
+    Dispatch(&'static str, &'static str, u32),
     Global,
     Install,
     Empty,
@@ -40,7 +50,23 @@ pub(in crate::wasm::bytecode) enum Method {
 impl Method {
     runtime_methods! {
         [pub(super) fn] class, _name, _descriptor => Self;
-        (Class::Policy, "<init>", "()V") => Self::Constructor,
+        (Class::AuthProvider, "login", "(Ljavax/security/auth/Subject;Ljavax/security/auth/callback/CallbackHandler;)V") => Self::Auth,
+        (Class::AuthProvider, "logout", "()V") => Self::Auth,
+        (Class::AuthProvider, "setCallbackHandler", "(Ljavax/security/auth/callback/CallbackHandler;)V") => Self::Auth,
+        (Class::Policy | Class::PolicySpi, "<init>", "()V") => Self::Constructor,
+        (Class::PolicySpi, "engineImplies", DOMAIN_IMPLIES) => Self::SpiAbstract,
+        (Class::PolicySpi, "engineRefresh", "()V") => Self::SpiRefresh,
+        (Class::PolicySpi, "engineGetPermissions", DOMAIN_COLLECTION | SOURCE_COLLECTION) => Self::SpiEmpty,
+        (Class::Policy, "getInstance", "(Ljava/lang/String;Ljava/security/Policy$Parameters;)Ljava/security/Policy;") => Self::Factory(service::Selector::Preferred),
+        (Class::Policy, "getInstance", "(Ljava/lang/String;Ljava/security/Policy$Parameters;Ljava/lang/String;)Ljava/security/Policy;") => Self::Factory(service::Selector::Named),
+        (Class::Policy, "getInstance", "(Ljava/lang/String;Ljava/security/Policy$Parameters;Ljava/security/Provider;)Ljava/security/Policy;") => Self::Factory(service::Selector::Object),
+        (Class::PolicyDelegate, "getProvider", "()Ljava/security/Provider;") => Self::Reference(0),
+        (Class::PolicyDelegate, "getType", "()Ljava/lang/String;") => Self::Reference(1),
+        (Class::PolicyDelegate, "getParameters", "()Ljava/security/Policy$Parameters;") => Self::Reference(2),
+        (Class::PolicyDelegate, "refresh", "()V") => Self::Dispatch("engineRefresh", "()V", 0),
+        (Class::PolicyDelegate, "getPermissions", DOMAIN_COLLECTION) => Self::Dispatch("engineGetPermissions", DOMAIN_COLLECTION, 1),
+        (Class::PolicyDelegate, "getPermissions", SOURCE_COLLECTION) => Self::Dispatch("engineGetPermissions", SOURCE_COLLECTION, 1),
+        (Class::PolicyDelegate, "implies", DOMAIN_IMPLIES) => Self::Dispatch("engineImplies", DOMAIN_IMPLIES, 2),
         (Class::Policy, "getPolicy", GET) => Self::Global,
         (Class::Policy, "setPolicy", "(Ljava/security/Policy;)V") => Self::Install,
         (Class::Policy, "getPermissions", "(Ljava/security/CodeSource;)Ljava/security/PermissionCollection;") => Self::Empty,
@@ -56,12 +82,13 @@ impl Method {
     }
 
     pub(super) fn access(self) -> u16 {
-        PUBLIC
-            | if matches!(self, Self::Global | Self::Install) {
-                STATIC
-            } else {
-                0
-            }
+        match self {
+            Self::Global | Self::Install | Self::Factory(_) => PUBLIC | STATIC,
+            Self::Auth => PUBLIC | ABSTRACT,
+            Self::SpiAbstract => PROTECTED | ABSTRACT,
+            Self::SpiEmpty | Self::SpiRefresh => PROTECTED,
+            _ => PUBLIC,
+        }
     }
 
     pub(super) fn emit<R: Read + Seek>(
@@ -72,7 +99,23 @@ impl Method {
     ) -> Result<Vec<ValType>> {
         let legacy = linker.classes.target_release() < 25;
         match self {
-            Self::Constructor | Self::Noop => {}
+            Self::Constructor | Self::Noop | Self::SpiRefresh => {}
+            Self::Auth | Self::SpiAbstract => code.push(W::Unreachable),
+            Self::SpiEmpty => empty_collection(linker, code),
+            Self::Factory(selector) => return service::factory(class, selector, linker, code),
+            Self::Reference(index) => super::field(class, index, 0, code),
+            Self::Dispatch(name, descriptor, count) => {
+                super::field(class, 3, 0, code);
+                code.extend((1..=count).map(W::LocalGet));
+                let method = crate::wasm::bytecode::documents::virtual_call_from(
+                    class,
+                    Class::PolicySpi.builtin(),
+                    name,
+                    descriptor,
+                    linker,
+                )?;
+                code.push(W::Call(method));
+            }
             Self::Global => {
                 let slot = linker.system_policy();
                 let runtime = linker.builtin_instance(Class::DefaultPolicy.builtin());

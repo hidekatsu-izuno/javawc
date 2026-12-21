@@ -110,9 +110,7 @@ impl Mode {
             vec![PAYLOAD, PAYLOAD, ValType::I32]
         };
         // Reserve one slot for the invoker receiver and one for its target.
-        field(ty, method_type::PARAMETER_SLOTS, prefix, code);
-        code.extend([W::I32Const(253), W::I32GtU]);
-        reject(linker, code);
+        basic::check_slots(prefix, true, linker, code);
         if cache.is_some() {
             code.extend([W::LocalGet(0), cast(ty)]);
         }
@@ -336,9 +334,7 @@ impl Mode {
         let modes = var_handle::modes::NAMES.len() as i32;
         nonnull(0, linker, code);
         nonnull(1, linker, code);
-        field(ty, method_type::PARAMETER_SLOTS, 1, code);
-        code.extend([W::I32Const(253), W::I32GtU]);
-        reject(linker, code);
+        basic::check_slots(1, true, linker, code);
         // OpenJDK 11 creates a fresh invoker even for repeated requests.
         let cached = linker.classes.target_release() >= 17;
         if cached {

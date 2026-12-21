@@ -1,19 +1,22 @@
 //! Bind REST resource calls to the same servlet ABI as other WAR endpoints.
-use super::classfile::{Code, Pool, StackMap, VerificationType};
+use super::classfile::{Code, ExceptionHandler, Pool, StackMap, VerificationType};
 use super::servlet::{
     HTTP, REQ, RES, constructor, finish, finish_class, interface, literal, method,
 };
 use anyhow::Result;
 use std::collections::BTreeMap;
 
+mod collection;
+pub(crate) use collection::Collection;
 mod entity;
 mod parameter;
 mod validation;
 pub(crate) use parameter::Converter;
-pub(crate) use validation::Validation;
+pub(crate) use validation::{VALIDATION_ERROR, VIOLATION, Validation};
 
 #[derive(Clone, Copy, Eq, PartialEq)]
 pub(crate) enum Entity {
+    Response,
     Text,
     Bytes,
     JsonObject,
@@ -37,6 +40,7 @@ impl Entity {
 
     fn class(self) -> &'static str {
         match self {
+            Self::Response => "jakarta/ws/rs/core/Response",
             Self::Text => STRING,
             Self::Bytes => "[B",
             Self::JsonObject => "jakarta/json/JsonObject",
@@ -49,7 +53,7 @@ impl Entity {
     pub(crate) fn media(self) -> &'static str {
         match self {
             Self::Text => "text/plain;charset=UTF-8",
-            Self::Bytes => "application/octet-stream",
+            Self::Response | Self::Bytes => "application/octet-stream",
             _ => "application/json",
         }
     }
@@ -81,12 +85,16 @@ pub(crate) enum Input {
     Body(Entity),
     Path(Capture),
     Query(String),
+    EncodedQuery(String),
+    Matrix(String),
+    EncodedMatrix(String),
     Cookie(String),
     Form(String),
     Header(String),
 }
 
 pub(crate) struct Binding {
+    pub collection: Option<Collection>,
     pub input: Input,
     pub default: Option<String>,
     pub converter: Option<Converter>,
@@ -142,7 +150,32 @@ impl Tail {
     }
 }
 
+pub(crate) struct Mapper {
+    pub error: String,
+    pub holder: Option<String>,
+    pub validation_error: bool,
+}
+
+const MAPPER_DESC: &str = "Ljakarta/ws/rs/ext/ExceptionMapper;";
+
+// Lazy class initialization shares one provider across all resource servlets.
+pub(crate) fn mapper_holder(name: &str, provider: &str, release: u16) -> Result<Vec<u8>> {
+    use crate::java::classfile::{FINAL, PUBLIC, STATIC};
+    let mut pool = Pool::default();
+    let field = validation::field("INSTANCE", MAPPER_DESC, PUBLIC | STATIC | FINAL);
+    let mut code = Code::default();
+    code.indexed(0xbb, pool.class(provider)?, 0, 1)?;
+    code.op(&[0x59], 1, 2)?;
+    code.indexed(0xb7, pool.member(10, provider, "<init>", "()V")?, 1, 0)?;
+    code.indexed(0xb3, pool.member(9, name, "INSTANCE", MAPPER_DESC)?, 1, 0)?;
+    code.op(&[0xb1], 0, 0)?;
+    let mut init = validation::field("<clinit>", "()V", STATIC);
+    init.body = Some(code.body(0, vec![], vec![])?);
+    finish_class(pool, name, "java/lang/Object", release, &[field], &[init])
+}
+
 pub(crate) struct Endpoint {
+    pub mappers: std::sync::Arc<[Mapper]>,
     pub tail: Tail,
     pub resource: Construction,
     pub name: String,
@@ -562,6 +595,23 @@ fn construct(
     code.local(0x19, slot, 0, 1)
 }
 
+fn path_value(pool: &mut Pool, code: &mut Code, capture: Capture) -> Result<()> {
+    match capture {
+        Capture::Segment(index) => segment(pool, code, index)?,
+        Capture::Group(group) => {
+            code.local(0x19, 3, 0, 1)?;
+            code.indexed(0x13, pool.integer(i32::try_from(group)?)?, 0, 1)?;
+            code.indexed(
+                0xb6,
+                pool.member(10, MATCHER, "group", "(I)Ljava/lang/String;")?,
+                2,
+                1,
+            )?;
+        }
+    }
+    Ok(())
+}
+
 fn argument(
     pool: &mut Pool,
     code: &mut Code,
@@ -570,6 +620,9 @@ fn argument(
     body: Option<u16>,
     binding: &Binding,
 ) -> Result<parameter::Argument> {
+    if let Some(kind) = binding.collection {
+        return collection::bind(kind, pool, code, locals, next, binding);
+    }
     let input = &binding.input;
     match input {
         Input::Bean(bean) => {
@@ -583,23 +636,11 @@ fn argument(
         Input::Body(_) => {
             code.local(0x19, body.expect("entity read before binding"), 0, 1)?;
         }
-        Input::Path(Capture::Segment(index)) => segment(pool, code, *index)?,
-        Input::Path(Capture::Group(group)) => {
-            code.local(0x19, 3, 0, 1)?;
-            literal(pool, code, &format!("rest{group}"))?;
-            code.indexed(
-                0xb6,
-                pool.member(
-                    10,
-                    MATCHER,
-                    "group",
-                    "(Ljava/lang/String;)Ljava/lang/String;",
-                )?,
-                2,
-                1,
-            )?;
-        }
+        Input::Path(capture) => path_value(pool, code, *capture)?,
         Input::Query(key) => request_value(pool, code, "restQuery", Some(key))?,
+        Input::EncodedQuery(key) => request_value(pool, code, "restEncodedQuery", Some(key))?,
+        Input::Matrix(key) => request_value(pool, code, "restMatrix", Some(key))?,
+        Input::EncodedMatrix(key) => request_value(pool, code, "restEncodedMatrix", Some(key))?,
         Input::Cookie(key) => request_value(pool, code, "restCookie", Some(key))?,
         Input::Form(key) => request_value(pool, code, "restForm", Some(key))?,
         Input::Header(key) => {
@@ -666,20 +707,46 @@ fn invoke(
     let class = &endpoint.resource.class;
     construct(pool, code, &mut locals, &mut next, &endpoint.resource)?;
     let validation = checks.bind(servlet, pool, code, &mut locals, &mut next, endpoint)?;
+    let validation_start = code.position();
     if let Some(checks) = &validation {
         checks.before(pool, code, &locals, &endpoint.validation, &arguments)?;
     }
-    let mut argument_slots = 0;
-    for argument in arguments {
-        argument_slots += argument.load(code)?;
-    }
-    code.indexed(
-        0xb6,
-        pool.member(10, class, &endpoint.name, &endpoint.descriptor)?,
-        1 + argument_slots,
-        endpoint.output.is_some() as u16,
-    )?;
-    if let Some(output) = endpoint.output {
+    let start;
+    let response = if endpoint.validation.invalid_override {
+        // Raise the declaration error inside the validation mapper range,
+        // before the resource method can perform any side effects.
+        start = code.position();
+        code.op(&[0x57], 1, 0)?;
+        code.indexed(0xbb, pool.class(VALIDATION_ERROR)?, 0, 1)?;
+        code.op(&[0x59], 1, 2)?;
+        literal(pool, code, &format!("Invalid @ValidateOnExecution on {class}.{}", endpoint.name))?;
+        code.indexed(
+            0xb7,
+            pool.member(10, VALIDATION_ERROR, "<init>", "(Ljava/lang/String;)V")?,
+            2,
+            0,
+        )?;
+        code.op(&[0xbf], 1, 0)?;
+        None
+    } else {
+        let mut argument_slots = 0;
+        for argument in arguments {
+            argument_slots += argument.load(code)?;
+        }
+        start = code.position();
+        code.indexed(
+            0xb6,
+            pool.member(10, class, &endpoint.name, &endpoint.descriptor)?,
+            1 + argument_slots,
+            endpoint.output.is_some() as u16,
+        )?;
+        endpoint.output
+    };
+    let end = code.position();
+    let mut validation_end = end;
+    let handler_locals = locals.clone();
+    let response_slot = next;
+    if let Some(output) = response {
         let slot = next;
         next += 1;
         code.local(0x3a, slot, 1, 0)?;
@@ -688,21 +755,137 @@ fn invoke(
             && let Some(checks) = &validation
         {
             checks.after(pool, code, &locals, slot)?;
+            validation_end = code.position();
         }
         code.local(0x19, slot, 0, 1)?;
         emit_if(code, &locals, 0xc6, 1, |c| status(pool, c, 204))?;
-        code.op(&[0x2c], 0, 1)?;
-        code.local(0x19, selected, 0, 1)?;
-        interface(
-            code,
-            pool.member(11, RES, "setContentType", "(Ljava/lang/String;)V")?,
-            2,
-            0,
-        )?;
-        entity::write(pool, code, slot, output)?;
+        if output == Entity::Response {
+            code.local(0x19, slot, 0, 1)?;
+            write_response(pool, code, selected)?;
+        } else {
+            code.op(&[0x2c], 0, 1)?;
+            code.local(0x19, selected, 0, 1)?;
+            interface(
+                code,
+                pool.member(11, RES, "setContentType", "(Ljava/lang/String;)V")?,
+                2,
+                0,
+            )?;
+            entity::write(pool, code, slot, output)?;
+        }
         code.op(&[0xb1], 0, 0)?;
-    } else {
+    } else if !endpoint.validation.invalid_override {
         status(pool, code, 204)?;
     }
+    // A validation provider also covers the checks bracketing the call.
+    // Never catch exceptions from writing an already committed response.
+    let mut mapper_calls = Vec::new();
+    for mapper in endpoint.mappers.iter() {
+        let target = code.position();
+        let class = pool.class(&mapper.error)?;
+        // A violation thrown by return-value validation belongs to the
+        // default 500 handler unless an application mapper handles it.
+        let default_violation = mapper.holder.is_none() && mapper.error == VIOLATION;
+        let (start, end) = if default_violation {
+            (validation_start, end)
+        } else if mapper.validation_error {
+            (validation_start, validation_end)
+        } else {
+            (start, end)
+        };
+        code.add_handlers(vec![ExceptionHandler {
+            start,
+            end,
+            target,
+            class,
+            annotations: Default::default(),
+        }]);
+        code.add_frames(vec![StackMap {
+            offset: target,
+            locals: handler_locals.clone(),
+            stack: vec![VerificationType::Object(class)],
+        }]);
+        code.enter_block(1);
+        if mapper.validation_error && mapper.holder.is_none() {
+            code.op(&[0x57], 1, 0)?;
+            status(pool, code, if default_violation { 400 } else { 500 })?;
+            continue;
+        }
+        if let Some(holder) = &mapper.holder {
+            code.indexed(0xb2, pool.member(9, holder, "INSTANCE", MAPPER_DESC)?, 0, 1)?;
+            code.op(&[0x5f], 2, 2)?;
+            let map = pool.member(
+                11,
+                "jakarta/ws/rs/ext/ExceptionMapper",
+                "toResponse",
+                "(Ljava/lang/Throwable;)Ljakarta/ws/rs/core/Response;",
+            )?;
+            let call_start = code.position();
+            interface(code, map, 2, 1)?;
+            mapper_calls.push((call_start, code.position()));
+            let slot = response_slot;
+            next = next.max(slot + 1);
+            code.local(0x3a, slot, 1, 0)?;
+            let mut mapped = handler_locals.clone();
+            mapped.push(VerificationType::Object(
+                pool.class("jakarta/ws/rs/core/Response")?,
+            ));
+            code.local(0x19, slot, 0, 1)?;
+            emit_if(code, &mapped, 0xc6, 1, |c| status(pool, c, 204))?;
+            code.local(0x19, slot, 0, 1)?;
+        } else {
+            code.indexed(
+                0xb6,
+                pool.member(
+                    10,
+                    &mapper.error,
+                    "getResponse",
+                    "()Ljakarta/ws/rs/core/Response;",
+                )?,
+                1,
+                1,
+            )?;
+        }
+        write_response(pool, code, selected)?;
+        code.op(&[0xb1], 0, 0)?;
+    }
+    // A mapper's own exception is a server error. Never feed it back
+    // through the provider chain, even if another mapper could catch it.
+    if !mapper_calls.is_empty() {
+        let target = code.position();
+        let class = pool.class("java/lang/RuntimeException")?;
+        code.add_handlers(
+            mapper_calls
+                .into_iter()
+                .map(|(start, end)| ExceptionHandler {
+                    start,
+                    end,
+                    target,
+                    class,
+                    annotations: Default::default(),
+                })
+                .collect(),
+        );
+        code.add_frames(vec![StackMap {
+            offset: target,
+            locals: handler_locals,
+            stack: vec![VerificationType::Object(class)],
+        }]);
+        code.enter_block(1);
+        code.op(&[0x57], 1, 0)?;
+        status(pool, code, 500)?;
+    }
     Ok(next)
+}
+
+fn write_response(pool: &mut Pool, code: &mut Code, selected: u16) -> Result<()> {
+    code.op(&[0x2c], 0, 1)?;
+    code.local(0x19, selected, 0, 1)?;
+    let writer = pool.member(
+        10,
+        "javawc/internal/ArchiveServletResponse",
+        "writeRestResponse",
+        "(Ljakarta/ws/rs/core/Response;Ljakarta/servlet/http/HttpServletResponse;Ljava/lang/String;)V",
+    )?;
+    code.indexed(0xb8, writer, 3, 0)
 }

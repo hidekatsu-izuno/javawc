@@ -48,13 +48,12 @@ compare forced "$url" -Djdk.util.jar.enableMultiRelease=force
 compare absent "${url%/*}/missing.properties"
 compare disabled "$url#runtime" -Djdk.util.jar.enableMultiRelease=false
 LOADER_CONFIG_LOCATION="$url" "$java" -jar app.jar >ref
-"$cli" run --java-version "$version" --env "LOADER_CONFIG_LOCATION=$url" app.jar >out
+"$cli" run --java-version "$version" --allow-env "LOADER_CONFIG_LOCATION=$url" app.jar >out
 diff -u ref out
 echo "PASS Boot JAR configuration environment (Java $version)"
 printf 'invalid' >invalid.jar
 bad="jar:file://$work/invalid.jar!/settings.properties"
-"$cli" inspect "-Dloader.config.location=$bad" app.jar >plain
-if "$cli" inspect --resolve-class-path "-Dloader.config.location=$bad" app.jar >resolved 2>err; then
+if "$cli" compile "-Dloader.config.location=$bad" app.jar >resolved 2>err; then
     echo 'Unexpected resolution of invalid configuration JAR' >&2
     exit 1
 fi
@@ -62,8 +61,8 @@ grep -Fq 'reading Boot configuration' err
 # An archive manifest cannot opt into reading an absolute external JAR.
 echo "Loader-Config-Location: $bad" >>manifest
 jar c0fm restricted.jar manifest -C root .
-"$cli" inspect --resolve-class-path restricted.jar >restricted
-echo "PASS Boot configuration inspection boundaries (Java $version)"
+"$cli" compile restricted.jar >restricted
+echo "PASS Boot configuration boundaries (Java $version)"
 # Resolve a main class available only in the directory selected for compilation.
 mkdir -p home/plugins
 echo 'loader.args=from-home' >home/selected.properties

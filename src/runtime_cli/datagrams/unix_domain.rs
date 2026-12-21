@@ -5,7 +5,6 @@ pub(super) mod linux;
 
 use wasmtime_wasi::filesystem::Dir;
 
-#[cfg(not(target_os = "linux"))]
 use super::abi;
 use super::{Caller, Datagrams, HostState, LinkerInstance, Memory, Result};
 
@@ -13,6 +12,9 @@ pub(in crate::runtime_cli) const INTERFACE: &str = "javawc:runtime/network@0.19.
 
 impl Datagrams {
     fn unix_socket_open(&mut self) -> i32 {
+        if !crate::runtime_cli::network::unrestricted() {
+            return abi::FAILED;
+        }
         #[cfg(target_os = "linux")]
         return self.open_host_unix();
         #[cfg(not(target_os = "linux"))]
@@ -119,11 +121,6 @@ pub(in crate::runtime_cli) fn link_core<T: 'static>(
 pub(in crate::runtime_cli) fn link_component(
     interface: &mut LinkerInstance<'_, HostState>,
 ) -> Result<()> {
-    use wasmtime_wasi::{
-        filesystem::{Descriptor, WasiFilesystemView},
-        p2::bindings::filesystem::preopens,
-    };
-
     interface.func_wrap("unix-sockets-supported", |_, ()| {
         Ok((cfg!(target_os = "linux"),))
     })?;
@@ -135,13 +132,7 @@ pub(in crate::runtime_cli) fn link_component(
         |mut store, (fd, address, length, connect, block): (i32, i64, i32, bool, bool)| {
             Box::new(async move {
                 let state = store.data_mut();
-                let mut filesystem = state.filesystem();
-                let mut mounts = Vec::new();
-                for (resource, name) in preopens::Host::get_directories(&mut filesystem)? {
-                    if let Descriptor::Dir(directory) = filesystem.table.delete(resource)? {
-                        mounts.push((name, directory));
-                    }
-                }
+                let mounts = state.mounts()?.clone();
                 Ok((state
                     .datagrams
                     .unix_endpoint(

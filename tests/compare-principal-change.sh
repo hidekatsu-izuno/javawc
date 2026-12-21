@@ -18,7 +18,7 @@ done
 javac --release 8 -Xlint:-options -d "$work/classes" tests/fixtures/ChangePrincipalProbe.java
 jar cfe "$work/app.jar" ChangePrincipalProbe -C "$work/classes" .
 (cd "$work/ref" && "$java" -jar ../app.jar "$gid" "$uid") >"$work/reference"
-"$cli" run --java-version "$version" --dir "$work/out::." "$work/app.jar" -- "$gid" "$uid" >"$work/actual"
+"$cli" run --java-version "$version" --allow-dir "$work/out::." "$work/app.jar" -- "$gid" "$uid" >"$work/actual"
 diff -u "$work/reference" "$work/actual"
 cat "$work/actual"
 echo "PASS ChangePrincipalProbe (Java $version)"

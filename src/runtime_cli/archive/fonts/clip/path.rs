@@ -2,7 +2,7 @@
 //! Flatten only for scan conversion and geometric intersection.
 use crate::runtime_cli::MutexExt;
 use super::*;
-mod convex;
+pub(in crate::runtime_cli::archive::fonts) mod convex;
 use i_overlay::{
     core::{fill_rule::FillRule, overlay_rule::OverlayRule},
     float::{simplify::SimplifyShape, single::SingleFloatOverlay},
@@ -21,7 +21,7 @@ impl Segment {
             points: [p, [0.; 2], [0.; 2]],
         }
     }
-    fn count(self) -> usize {
+    pub(in crate::runtime_cli::archive::fonts) fn count(self) -> usize {
         match self.kind {
             0 | 1 => 1,
             2 => 2,
@@ -31,9 +31,10 @@ impl Segment {
     }
 }
 
-pub(super) struct Path {
+#[derive(Clone)]
+pub(in crate::runtime_cli::archive::fonts) struct Path {
     pub rule: i32,
-    tight: bool,
+    pub(in crate::runtime_cli::archive::fonts) tight: bool,
     pub commands: Vec<Segment>,
 }
 impl Path {
@@ -181,7 +182,7 @@ fn half(a: Point, b: Point) -> Point {
     [a[0] * 0.5 + b[0] * 0.5, a[1] * 0.5 + b[1] * 0.5]
 }
 // Split at t=1/2 until controls lie within the flatness of the chord.
-fn flatten(line: &mut Vec<Point>, a: Point, points: &[Point], tolerance2: f64, depth: u32) {
+pub(in crate::runtime_cli::archive::fonts) fn flatten(line: &mut Vec<Point>, a: Point, points: &[Point], tolerance2: f64, depth: u32) {
     let (d, controls) = points.split_last().unwrap();
     let [x, y] = [d[0] - a[0], d[1] - a[1]];
     let len = x * x + y * y;

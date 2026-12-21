@@ -2,6 +2,14 @@
 
 pub mod access_flags;
 pub mod binary_archive;
+#[doc(hidden)]
+pub mod case_data;
+#[doc(hidden)]
+pub mod character_names;
+#[doc(hidden)]
+pub mod grapheme;
+#[doc(hidden)]
+pub mod regex;
 pub(crate) mod classfile;
 #[doc(hidden)]
 pub use classfile::{ClassFormatFailure, append_modified_utf8, append_write_utf, bound_declaration_stub, modified_utf8};

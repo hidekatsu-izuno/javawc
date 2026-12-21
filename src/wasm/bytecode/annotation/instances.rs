@@ -396,27 +396,7 @@ impl Instances {
                     name,
                 },
                 descriptor,
-            ) if enum_descriptor == descriptor => {
-                let class = class_name(descriptor)?;
-                let enum_id = linker.classes.load(class)?;
-                ensure!(
-                    linker.classes.access(enum_id) & ENUM != 0,
-                    "annotation constant type is not an enum"
-                );
-                let reference = FieldRef {
-                    class: class.into(),
-                    name: name.clone(),
-                    descriptor: descriptor.into(),
-                };
-                let current = MethodRef {
-                    class: class.into(),
-                    name: "<clinit>".into(),
-                    descriptor: "()V".into(),
-                };
-                let slot = linker.field(enum_id, &current, &reference, true, false)?;
-                code.push(W::Call(linker.initialize(slot.owner)));
-                W::GlobalGet(slot.index)
-            }
+            ) if enum_descriptor == descriptor => enum_constant(descriptor, name, linker, code)?,
             (Annotation(annotation), descriptor) if annotation.descriptor == descriptor => {
                 let nested = linker.classes.load(class_name(descriptor)?)?;
                 ensure!(
@@ -445,6 +425,33 @@ impl Instances {
         code.push(instruction);
         Ok(())
     }
+}
+
+pub(in crate::wasm::bytecode) fn enum_constant<R: Read + Seek>(
+    descriptor: &str,
+    name: &str,
+    linker: &mut Linker<R>,
+    code: &mut Vec<W<'static>>,
+) -> Result<W<'static>> {
+    let class = class_name(descriptor)?;
+    let enum_id = linker.classes.load(class)?;
+    ensure!(
+        linker.classes.access(enum_id) & ENUM != 0,
+        "annotation constant type is not an enum"
+    );
+    let reference = FieldRef {
+        class: class.into(),
+        name: name.to_owned(),
+        descriptor: descriptor.into(),
+    };
+    let current = MethodRef {
+        class: class.into(),
+        name: "<clinit>".into(),
+        descriptor: "()V".into(),
+    };
+    let slot = linker.field(enum_id, &current, &reference, true, false)?;
+    code.push(W::Call(linker.initialize(slot.owner)));
+    Ok(W::GlobalGet(slot.index))
 }
 
 fn class_name(descriptor: &str) -> Result<&str> {

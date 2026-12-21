@@ -88,7 +88,7 @@ pub(super) fn canonical_checked(target: &str) -> Result<Cow<'_, str>, InvalidTar
     Ok(Cow::Owned(mapped))
 }
 
-fn decode_segment(raw: &str) -> Result<Cow<'_, str>, InvalidTarget> {
+pub(super) fn decode_segment(raw: &str) -> Result<Cow<'_, str>, InvalidTarget> {
     use InvalidTarget::{MalformedEscape, Unavailable};
 
     if !raw.contains(['%', ';']) {

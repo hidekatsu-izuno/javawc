@@ -153,51 +153,29 @@ fn display_name(
 
 // ZoneId has no instant, so its display text is the generic zone name.
 // ZoneId has six TextStyle columns. TimeZone has short and long names for both standard and daylight time.
-fn zone_name<'a>(
+fn zone_name(
     release: i32,
     locale: &[String; 4],
-    id: &'a str,
+    id: &str,
     style: usize,
     legacy: bool,
-) -> Result<&'a str> {
-    use std::{collections::HashMap, sync::OnceLock};
-    type Table = HashMap<&'static str, HashMap<&'static str, &'static str>>;
-    static TEXT: [OnceLock<String>; 10] = [const { OnceLock::new() }; 10];
-    static NAMES: [OnceLock<Table>; 10] = [const { OnceLock::new() }; 10];
+) -> Result<String> {
+    use javawc::wasm::archive_runtime::zoned_date_time::pattern::zone_names;
     if (legacy && (id.starts_with("GMT+") || id.starts_with("GMT-")))
         || (!legacy && (id.starts_with(['+', '-']) || id == "Z"))
     {
-        return Ok(id);
+        return Ok(id.to_owned());
     }
-    let release_index = super::super::string_case::release_index(release)?;
-    let index = release_index + if legacy { 5 } else { 0 };
-    let names = NAMES[index].get_or_init(|| {
-        let text = TEXT[index].get_or_init(|| {
-            let bytes: &[u8] = if legacy {
-                include_bytes!("../../../runtime_data/legacy-zone-names.zip")
-            } else {
-                include_bytes!("../../../runtime_data/zone-names.zip")
-            };
-            super::super::release_data::read_release_entry(bytes, "", release, release_index)
-        });
-        let mut table = Table::new();
-        for row in text.lines() {
-            let (tag, rest) = row.split_once('\t').unwrap();
-            let (zone, styles) = rest.split_once('\t').unwrap();
-            table.entry(tag).or_default().insert(zone, styles);
-        }
-        table
-    });
+    super::super::string_case::release_index(release)?;
     let [language, script, country, _] = locale.each_ref().map(String::as_str);
     let regional = format!("{language}-{country}");
     let scripted = format!("{language}-{script}");
     let fallback = if language.is_empty() { "und" } else { "en" };
+    let kind = if legacy { 'T' } else { 'Z' };
     let text = [scripted.as_str(), regional.as_str(), language, fallback]
         .into_iter()
-        .find_map(|tag| names.get(tag)?.get(id))
-        .and_then(|styles| styles.split('\t').nth(style))
-        .filter(|value| !value.is_empty());
-    Ok(text.unwrap_or(if legacy { "" } else { id }))
+        .find_map(|tag| zone_names::display(release, kind, tag, id, style));
+    Ok(text.unwrap_or_else(|| if legacy { String::new() } else { id.to_owned() }))
 }
 
 // The table groups locale tags that share the same ChronoField labels.

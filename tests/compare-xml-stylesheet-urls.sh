@@ -23,7 +23,7 @@ for java in "$@"; do
     "$cli" compile --java-version "$release" "$work/app.jar" -o "$work/app.wasm"
     for prefix in 'jar:file:DIR/lib.jar!' 'file:DIR/data'; do
         "$java" -jar "$work/app.jar" "${prefix/DIR/$work}/main.xsl" file >"$work/expected"
-        "$cli" run --dir "$work::/xml" "$work/app.wasm" -- "${prefix/DIR//xml}/main.xsl" file >"$work/actual"
+        "$cli" run --allow-dir "$work::/xml" "$work/app.wasm" -- "${prefix/DIR//xml}/main.xsl" file >"$work/actual"
         diff -u "$work/expected" "$work/actual"
         echo "PASS $probe ($prefix Java $release)"
     done

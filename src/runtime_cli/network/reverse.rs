@@ -27,6 +27,9 @@ pub(super) fn name(length: i32, low: u64, high: u64) -> Option<String> {
 
 #[cfg(unix)]
 pub(in crate::runtime_cli) fn resolve(address: IpAddr) -> Option<String> {
+    if !crate::runtime_cli::network::unrestricted() {
+        return None;
+    }
     use std::{mem, ptr};
 
     fn get_name<T>(socket: &T, name: &mut [u8]) -> libc::c_int {
@@ -70,6 +73,9 @@ pub(in crate::runtime_cli) fn resolve(address: IpAddr) -> Option<String> {
 
 #[cfg(windows)]
 pub(in crate::runtime_cli) fn resolve(address: IpAddr) -> Option<String> {
+    if !crate::runtime_cli::network::unrestricted() {
+        return None;
+    }
     use std::{mem, ptr};
     use windows_sys::Win32::Networking::WinSock::{
         AF_INET, AF_INET6, GetNameInfoW, NI_NAMEREQD, SOCKADDR_IN, SOCKADDR_IN6,

@@ -46,6 +46,8 @@ impl Declared {
 }
 
 fn declared(
+    scope: &container::Scope<'_>,
+    signature: Option<&signatures::MethodSignature>,
     site: &Site,
     ty: Option<&Type>,
     rules: &mut impl FnMut(&Site) -> Option<Vec<RuntimeAnnotation>>,
@@ -78,7 +80,11 @@ fn declared(
             if !child.rules.is_empty() {
                 targets.push(container::TargetRules {
                     steps: steps.clone(),
-                    ty: container::descriptor(inner),
+                    ty: container::element_descriptor(
+                        inner,
+                        scope,
+                        signature.map_or(&[], |s| s.parameters.as_slice()),
+                    ),
                     constraints: rules(child)?,
                 });
             }
@@ -270,18 +276,13 @@ pub(in crate::wasm::bytecode::bean_validation) fn resolve<R: Read + Seek>(
     settings: &Settings,
     l: &mut Linker<R>,
 ) -> Option<BTreeMap<String, Bound>> {
-    for (name, definition) in &settings.definitions {
+    for name in settings.definitions.keys() {
         if name.starts_with("jakarta/validation/constraints/") {
-            // Explicit replacement needs no provider-specific implementation
-            // classes. Extending the built-in validator list does.
             let Builtin::Annotation(annotation::Class::Jakarta(kind)) = Builtin::by_name(name)?
             else {
                 return None;
             };
-            if definition.include
-                || name.contains('$')
-                || !kind.signatures().any(|(n, _)| n == "message")
-            {
+            if name.contains('$') || !kind.signatures().any(|(n, _)| n == "message") {
                 return None;
             }
         } else {
@@ -309,6 +310,7 @@ pub(in crate::wasm::bytecode::bean_validation) fn resolve<R: Read + Seek>(
                 }
             }
         }
+        let scope = container::Scope::new(&file, l);
         let mut rules = |site: &Site| {
             site.rules
                 .iter()
@@ -334,9 +336,10 @@ pub(in crate::wasm::bytecode::bean_validation) fn resolve<R: Read + Seek>(
                 .iter()
                 .find(|f| f.access & (STATIC | SYNTHETIC) == 0 && f.name == *key)?;
             let ty = f.signature.as_deref().and_then(signatures::field);
-            bound
-                .fields
-                .insert(key.clone(), declared(site, ty.as_ref(), &mut rules)?);
+            bound.fields.insert(
+                key.clone(),
+                declared(&scope, None, site, ty.as_ref(), &mut rules)?,
+            );
         }
         for (key, site) in &bean.getters {
             let m = file.methods.iter().find(|m| {
@@ -346,7 +349,13 @@ pub(in crate::wasm::bytecode::bean_validation) fn resolve<R: Read + Seek>(
             let signature = m.signature.as_deref().and_then(signatures::method);
             bound.getters.insert(
                 key.clone(),
-                declared(site, signature.as_ref().map(|s| &s.result), &mut rules)?,
+                declared(
+                    &scope,
+                    signature.as_ref(),
+                    site,
+                    signature.as_ref().map(|s| &s.result),
+                    &mut rules,
+                )?,
             );
         }
         for (key, method) in &bean.methods {
@@ -368,6 +377,8 @@ pub(in crate::wasm::bytecode::bean_validation) fn resolve<R: Read + Seek>(
                 .enumerate()
                 .map(|(i, site)| {
                     declared(
+                        &scope,
+                        signature.as_ref(),
                         site,
                         signature.as_ref().and_then(|s| s.formals.get(i)),
                         &mut rules,
@@ -375,12 +386,14 @@ pub(in crate::wasm::bytecode::bean_validation) fn resolve<R: Read + Seek>(
                 })
                 .collect::<Option<Vec<_>>>()?;
             let cross = if let Some(site) = &method.cross {
-                Some(declared(site, None, &mut rules)?)
+                Some(declared(&scope, None, site, None, &mut rules)?)
             } else {
                 None
             };
             let result = if let Some(site) = &method.result {
                 Some(declared(
+                    &scope,
+                    signature.as_ref(),
                     site,
                     signature.as_ref().map(|s| &s.result),
                     &mut rules,

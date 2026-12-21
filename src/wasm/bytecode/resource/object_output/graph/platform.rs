@@ -33,6 +33,26 @@ pub(super) fn fields<R: Read + Seek>(
         .builtin(target)
         .expect("platform stream class");
     match builtin {
+        platform::ICC_PROFILE => {
+            use crate::wasm::bytecode::{concat,link::NULL_REF};
+            // ICC_Profile.writeObject writes the version and two objects.
+            // Singletons use a symbolic name, ordinary profiles carry bytes.
+            primitive(stream,b'I',[W::I32Const(1)],linker,code)?;
+            code.push(W::Block(BlockType::Empty));
+            for (name,key,_) in platform::ICC_NAMES {
+                let global=linker.object_constant(builtin,key).index;
+                code.extend([W::LocalGet(1),W::GlobalGet(global),W::RefEq,W::If(BlockType::Empty)]);
+                write_member([W::Call(concat::word(name,linker))],linker,code);
+                write_member([W::RefNull(NULL_REF)],linker,code);
+                code.extend([W::Br(1),W::End]);
+            }
+            write_member([W::RefNull(NULL_REF)],linker,code);
+            let data=virtual_call(builtin,"getData","()[B",linker)?;
+            write_member([W::LocalGet(1),W::Call(data)],linker,code);
+            code.push(W::End);
+            tag(stream, TC_ENDBLOCKDATA, linker, code)?;
+            Ok(vec![])
+        }
         platform::OBJECT_NAME => {
             // ObjectName writes its original property order, even for a subclass
             // overriding toString(). Invoke the platform implementation directly.

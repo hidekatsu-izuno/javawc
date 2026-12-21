@@ -1,6 +1,8 @@
 //! JSP actions append parameters to the target query in source order. Unlike
 //! JSTL c:param the encoding belongs to the request, not the response.
-use super::{Code, Helpers, Pool, REQ, Value, VerificationType, functions, interface, literal};
+use super::{
+    ActionValue, Code, Helpers, Pool, REQ, Value, VerificationType, functions, interface, literal,
+};
 use anyhow::Result;
 
 const STRING: &str = "java/lang/String";
@@ -62,12 +64,34 @@ fn safe(text: &str) -> bool {
         .all(|c| c.is_ascii_alphanumeric() || b".-*_".contains(&c))
 }
 
+// A folded query can exceed CONSTANT_Utf8 even if every attribute fits.
+// Modified UTF-8 takes at most twice the original UTF-8 byte count.
+const CHUNK: usize = 30_000;
+
+fn append_literal(pool: &mut Pool, code: &mut Code, append: u16, mut text: &str) -> Result<()> {
+    while !text.is_empty() {
+        let (piece, rest) = text.split_at(text.floor_char_boundary(CHUNK));
+        literal(pool, code, piece)?;
+        code.indexed(0xb6, append, 2, 1)?;
+        text = rest;
+    }
+    Ok(())
+}
+
+fn builder(pool: &mut Pool, code: &mut Code) -> Result<()> {
+    code.indexed(0xbb, pool.class(BUILDER)?, 0, 1)?;
+    code.op(&[0x59], 1, 2)?;
+    code.indexed(0xb7, pool.member(10, BUILDER, "<init>", "()V")?, 1, 0)
+}
+
 pub(super) fn target(
     pool: &mut Pool,
     code: &mut Code,
     helpers: &mut Helpers<'_>,
     page: &Value,
-    params: &[(String, Value)],
+    params: &[(String, ActionValue)],
+    locals: &[VerificationType],
+    max_locals: &mut u16,
 ) -> Result<()> {
     if params.is_empty() {
         return page.emit(pool, code, helpers);
@@ -112,7 +136,7 @@ pub(super) fn target(
             }
             let text = if key {
                 Some(name)
-            } else if let Value::Literal(s) = value {
+            } else if let ActionValue::Direct(Value::Literal(s)) = value {
                 Some(s)
             } else {
                 None
@@ -124,32 +148,44 @@ pub(super) fn target(
                 continue;
             }
             if !started {
-                code.indexed(0xbb, pool.class(BUILDER)?, 0, 1)?;
-                code.op(&[0x59], 1, 2)?;
-                code.indexed(0xb7, pool.member(10, BUILDER, "<init>", "()V")?, 1, 0)?;
+                builder(pool, code)?;
                 started = true;
             }
             if !pending.is_empty() {
-                literal(pool, code, &pending)?;
-                code.indexed(0xb6, append, 2, 1)?;
+                append_literal(pool, code, append, &pending)?;
                 pending.clear();
             }
             if key {
                 literal(pool, code, name)?;
             } else {
-                value.emit(pool, code, helpers)?;
+                match value {
+                    ActionValue::Direct(value) => value.emit(pool, code, helpers)?,
+                    ActionValue::Body(parts) => {
+                        // Save the partially assembled URL before rendering.
+                        // JSP 5.6 applies the same form encoding to both forms.
+                        let slot = u16::try_from(locals.len())?;
+                        code.local(0x3a, slot, 1, 0)?;
+                        let mut saved = locals.to_vec();
+                        saved.push(VerificationType::Object(pool.class(BUILDER)?));
+                        super::capture::rendered(parts, pool, code, helpers, &saved, max_locals)?;
+                        code.local(0x19, slot, 0, 1)?;
+                        code.op(&[0x5f], 2, 2)?;
+                    }
+                }
             }
             encode(pool, code)?;
             code.indexed(0xb6, append, 2, 1)?;
         }
     }
     if !started {
-        return literal(pool, code, &pending);
+        if pending.len() <= CHUNK
+            || (pending.len() <= 65535 && pending.is_ascii() && !pending.contains('\0'))
+        {
+            return literal(pool, code, &pending);
+        }
+        builder(pool, code)?;
     }
-    if !pending.is_empty() {
-        literal(pool, code, &pending)?;
-        code.indexed(0xb6, append, 2, 1)?;
-    }
+    append_literal(pool, code, append, &pending)?;
     code.indexed(
         0xb6,
         pool.member(10, BUILDER, "toString", "()Ljava/lang/String;")?,

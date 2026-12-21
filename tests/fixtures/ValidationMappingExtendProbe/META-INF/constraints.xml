@@ -1,0 +1,19 @@
+<constraint-mappings xmlns="https://jakarta.ee/xml/ns/validation/mapping" version="3.1">
+  <default-package>example</default-package>
+  <constraint-definition annotation="jakarta.validation.constraints.Size">
+    <validated-by>
+      <value>ValidationMappingExtendProbe$Exact</value>
+      <value>ValidationMappingExtendProbe$General</value>
+    </validated-by>
+  </constraint-definition>
+  <constraint-definition annotation="jakarta.validation.constraints.NotNull">
+    <validated-by include-existing-validators="true">
+      <value>ValidationMappingExtendProbe$Text</value>
+    </validated-by>
+  </constraint-definition>
+  <constraint-definition annotation="jakarta.validation.constraints.NotBlank">
+    <validated-by include-existing-validators="true">
+      <value>ValidationMappingExtendProbe$Duplicate</value>
+    </validated-by>
+  </constraint-definition>
+</constraint-mappings>

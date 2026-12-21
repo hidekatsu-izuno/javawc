@@ -43,7 +43,7 @@ for pair in 'javax jakarta' 'jakarta javax'; do
     diff -u "$work/jakarta/expected" "$work/actual"
     echo "PASS module services ($caller caller, $provider provider)"
 done
-"$cli" run --no-javax-to-jakarta --module-path "$work/javax/lib" "$work/javax/app.jar" >"$work/actual"
+"$cli" run --disable-javax-to-jakarta --module-path "$work/javax/lib" "$work/javax/app.jar" >"$work/actual"
 diff -u "$work/javax/expected" "$work/actual"
 echo 'PASS module services (translation disabled)'
 
@@ -68,6 +68,6 @@ echo 'PASS automatic module with legacy provider name'
 # With translation disabled, the old service name must not bind the provider.
 mixed="$work/jakarta/lib/api.jar:$work/javax/lib/provider.jar"
 java --module-path "$mixed:$work/jakarta/app.jar" -m consumer >"$work/expected"
-"$cli" run --no-javax-to-jakarta --module-path "$mixed" "$work/jakarta/app.jar" >"$work/actual"
+"$cli" run --disable-javax-to-jakarta --module-path "$mixed" "$work/jakarta/app.jar" >"$work/actual"
 diff -u "$work/expected" "$work/actual"
 echo 'PASS mixed module services remain distinct when disabled'

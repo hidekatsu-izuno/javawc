@@ -31,6 +31,8 @@ public class LoaderJarViewProbe {
         try (URLClassLoader loader = new URLClassLoader(new URL[]{first, second}, null)) {
             show(loader.findResource("data.txt"));
             show(loader.findResource("only.txt"));
+            show(loader.findResource("fallback.txt"));
+            show(loader.findResource("too-old.txt"));
             show(loader.findResource("folder/new name%20#runtime.txt"));
             show(loader.findResource("META-INF/versions/17/data.txt"));
             show(loader.findResource("META-INF/info"));

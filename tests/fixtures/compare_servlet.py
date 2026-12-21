@@ -63,13 +63,13 @@ context_failure_stop = [b"destroy tail", b"destroy dynamic", b"destroy last", b"
 
 
 @contextlib.contextmanager
-def server(command, env=None):
+def server(command, env=None, *, startup_timeout=90):
     with tempfile.TemporaryFile() as log:
         controlled_stop = (context_listener_failure_probe or lifecycle_probe or jsp_hooks) and command[0] == "java"
         process = subprocess.Popen(command, stdout=log, stderr=subprocess.STDOUT, env=env,
                                    stdin=subprocess.PIPE if controlled_stop else None)
         try:
-            deadline = time.monotonic() + 90
+            deadline = time.monotonic() + startup_timeout
             while time.monotonic() < deadline and process.poll() is None:
                 output = os.pread(log.fileno(), log.tell(), 0)
                 match = re.search(rb"Serving HTTP on https?://127.0.0.1:(\d+)/", output)
@@ -91,7 +91,10 @@ def server(command, env=None):
                     return
                 time.sleep(0.1)
             log.seek(0)
-            raise RuntimeError(log.read().decode(errors="replace"))
+            detail = log.read().decode(errors="replace")
+            if process.poll() is None:
+                raise TimeoutError(f"{command[0]} did not start in {startup_timeout}s\n{detail}")
+            raise RuntimeError(f"{command[0]} exited with {process.returncode}\n{detail}")
         finally:
             if controlled_stop:
                 process.stdin.close()
@@ -194,7 +197,7 @@ def request(port, method, path):
             if mode == "invalid":
                 headers["encoding"] = "not-a-character-set"
             connection.request(method, path, headers=headers, body=b"q=%C3%A9")
-        elif pages_probe and path.startswith("/arguments.jsp?utf8=1"):
+        elif pages_probe and path.startswith(("/arguments.jsp?utf8=1", "/argumentsBody.jsp?utf8=1")):
             connection.request(method, path, headers={"Content-Type": "text/plain; charset=UTF-8"}, body=b"")
         elif pages_probe and path in jsp_cookie_headers:
             connection.putrequest(method, path)
@@ -417,7 +420,7 @@ default_mapping_probe = options in (["--default-mapping"], ["--legacy-default-ma
 event_source_probe = options in (["--event-source"], ["--legacy-event-source"])
 mounted = options in (["--context-path"], ["--context-utf8"])
 jsp_hooks = False
-pages_probe = options in (["--jsp-pages"], ["--jsp-only"], ["--jsp-tags"], ["--jsp-el"], ["--jsp-jstl-api"])
+pages_probe = options in (["--jsp-pages"], ["--jsp-script"], ["--jsp-only"], ["--jsp-tags"], ["--jsp-el"], ["--jsp-jstl-api"])
 jsp_file_probe = options in (["--dynamic-jsp-file"], ["--legacy-jsp-file"])
 dynamic_availability = options in (["--dynamic-unavailable"], ["--legacy-unavailable"])
 availability_probe = dynamic_availability or options == ["--unavailable"]
@@ -657,7 +660,7 @@ if pages_probe:
     cases += [("GET", "/writerStrict.jsp?text=" + "x" * n) for n in (1, 1023, 1024, 1025)]
     cases += [("GET", "/arguments.jsp" + query) for query in
               ("", "?x=original&x=next&q=one+two%2B%26%3D", "?q=%E6%97%A5",
-               "?utf8=1&q=%C3%A9%E6%97%A5")]
+               "?utf8=1&q=%C3%A9%E6%97%A5", "?utf8=1&q=+a%26b%3Dc%2B%25%E6%97%A5+")]
     cases += [("GET", "/pass.jsp?view=/WEB-INF/arguments.jsp&x=old&q=first"),
               ("GET", "/pass.jsp?view=/WEB-INF/arguments.jsp%3Fx%3Dpath&x=old&q=%26%3D"),
               ("GET", "/pass.jsp?view=/WEB-INF/rawQuery.jsp&q=%C3%A9%E6%97%A5"),
@@ -668,9 +671,62 @@ if pages_probe:
               ("GET", "/compositePath.jspx?target=arguments&x=%26&y=two+words")]
     if options == ["--jsp-jstl-api"]:
         cases += [("GET", "/jstlApi.jsp")]
-    if options == ["--jsp-el"]:
+    if (root / "app/scriptDispatch.jsp").is_file():
+        cases += [("GET", path + query) for path in ("/scriptDispatch.jsp", "/scriptDispatch.jspx")
+                  for query in ("?q=first", "?q=a%26b%3Dc", "?q=A+B")]
+        cases.append(("GET", "/scriptDispatch.jsp?go=yes&q=forward%26next"))
+    if (root / "app/beans250.jsp").is_file():
+        cases += [("GET", f"/beans{count}.jsp") for count in (250, 251)]
+    if (root / "app/scriptTagExpression.jsp").is_file():
+        cases += [("GET", path + query) for path in ("/scriptTagExpression.jsp", "/scriptTagExpression.jspx")
+                  for query in ("", "?q=", "?q=abc%20xyz")]
+    if (root / "app/scriptNamedTag.jsp").is_file():
+        cases.append(("GET", "/scriptNamedTag.jsp"))
+    if (root / "app/scriptRaw.jsp").is_file():
+        cases.append(("GET", "/scriptRaw.jsp?q=unevaluated"))
+        cases.append(("GET", "/scriptRaw.jspx?q=expanded&mode=direct"))
+    if (root / "app/scriptTagFile.jsp").is_file():
+        cases += [("GET", "/scriptTagFile.jsp" + query) for query in ("", "?q=", "?q=abc%20xyz")]
+    if (root / "app/scriptNamedBody.jsp").is_file():
+        cases += [("GET", "/scriptNamedBody.jsp" + query) for query in ("", "?q=", "?q=abc%20xyz")]
+        cases.append(("GET", "/scriptNamedBody.jspx"))
+    if (root / "app/scriptElement.jsp").is_file():
+        cases += [("GET", path + query) for path in ("/scriptElement.jsp", "/scriptElement.jspx")
+                  for query in ("", "?q=", "?q=a%26b%3Dc", "?q=%22%3C%3E")]
+    if (root / "app/scriptSetter.jsp").is_file():
+        cases += [("GET", path + query) for path in ("/scriptSetter.jsp", "/scriptSetter.jspx")
+                  for query in ("", "?q=", "?q=a%26b%3Dc")]
+    if (root / "app/dispatch246.jsp").is_file():
+        cases += [("GET", f"/dispatch{count}.jsp?q=a%26b%3Dc") for count in (246, 247, 248, 300)]
+    if (root / "app/getters.jsp").is_file():
+        cases.append(("GET", "/getters.jsp"))
+    if (root / "app/pageEl.jsp").is_file():
         cases += [("GET", "/pageEl.jsp?el=1"), ("GET", "/factory"), ("GET", "/factory?session=yes")]
+    if options in (["--jsp-script"], ["--jsp-tags"]):
+        cases += [("GET", "/pageBeanLocal.jsp")]
+        cases += [("GET", "/iteration.jsp" + query) for query in
+                  ("", "?x=", "?x=one,,two;three;", "?x=%3C%26&x=2&x=3&x=4&x=5&x=6", "?x=%F0%9F%92%BB")]
+        cases += [("GET", "/scriptRange.jsp?end=" + end) for end in ("0", "1", "6")]
+        cases += [("GET", "/scriptItems.jsp" + query) for query in ("", "?words=a,b%3Bc&word=one&word=two", "?consume=1")]
+        cases += [("GET", "/scriptDynamic.jspx" + query) for query in ("", "?q=abc")]
+        cases.append(("GET", "/scriptNamedNamespace.jspx"))
+        cases.append(("GET", "/scriptXml.jsp"))
+        cases.append(("GET", "/scriptReader.jsp"))
+        cases += [("GET", "/scriptCatch.jsp" + query) for query in ("", "?mode=throw", "?mode=inner")]
+        cases += [("GET", "/scriptCapture.jsp" + query) for query in
+                  ("", "?q=", "?q=%3Ca%26%3E", "?raw=1", "?raw=1&q=%3Ca%26%3E")]
+        cases += [("GET", "/scriptClassic.jsp?mode=" + mode) for mode in
+                  ("direct", "empty", "buffer", "error", "throw", "stop")]
+        cases += [("GET", "/scriptBean.jsp" + query) for query in ("", "?existing=1", "?remove=1")]
+        cases += [("GET", page + query) for page in ("/scriptChoice.jsp", "/scriptChoice.jspx")
+                  for query in ("", "?q=first", "?q=skip", "?q=other")]
+        cases += [("GET", "/scriptTransfer.jsp" + query) for query in
+                  ("", "?action=direct", "?action=forward&q=a%26b", "?action=redirect&q=A+B")]
+        cases += [("GET", page + query) for page in ("/scriptActions.jsp", "/scriptActions.jspx")
+                  for query in ("", "?q=first", "?q=%3C%26%3E")]
     if options == ["--jsp-tags"]:
+        cases += [("GET", "/discardTransfer.jsp?from=" + tag)
+                  for tag in ("none", "url", "message", "number", "parse", "nested")]
         cases += [("GET", "/" + page + query) for page in ("pageFunctions.jsp", "pageFunctions.jspx", "pageTag.jsp", "pageTag.jspx")
                   for query in ("", "?q=", "?q=++text++", "?q=%E6%97%A5%F0%9F%92%BB")]
         cases += [("GET", "/composite.jsp" + query) for query in
@@ -732,7 +788,6 @@ if pages_probe:
                   for q in ("", "?q=", "?q=x%26y&label=unused&count=7", "?q=%E6%97%A5%F0%9F%92%BB")]
         cases += [("GET", "/pageBeanDynamic.jsp?extra=summary&history=order&bad=absent&pos=1&" + q)
                   for q in ("key=count&v=13&next=7", "key=label&v=red&next=green")]
-        cases += [("GET", "/pageBeanLocal.jsp")]
         cases += [("GET", "/pageBean.jspx?q=xml")]
         cases += [("GET", "/pageBean.jsp" + q) for q in ("", "?n=8&label=foo&q=A", "?n=&label=&q=B")]
         cases += [("GET", "/pageJava.jsp?q=A"), ("GET", "/pageJava.jsp?q=C"), ("GET", "/pageJava.jspx?q=B")]
@@ -796,8 +851,6 @@ if pages_probe:
         cases += [("GET", "/objects?sql=1" + suffix) for suffix in ("", "&value=O%27Brien%3F")]
         cases += [("GET", "/objects?field=" + field) for field in
                   ("current", "index", "count", "first", "last", "begin", "end", "step")]
-        cases += [("GET", "/iteration.jsp" + query) for query in
-                  ("", "?x=", "?x=one,,two;three;", "?x=%3C%26&x=2&x=3&x=4&x=5&x=6", "?x=%F0%9F%92%BB")]
         cases += [("GET", "/capture.jsp" + query) for query in
                   ("", "?x=", "?x=%3Ca%3E%26", "?y=+%26%3C+", "?x=%F0%9F%92%BB", "?x=++")]
         cases += [("GET", "/scopes.jsp" + query) for query in
@@ -830,6 +883,9 @@ if options == ["--jsp-descriptor"]:
 if options == ["--context-lookup"]:
     cases = [("GET", "/context/first"), ("GET", "/context/second")]
 
+if options == ["--reflection-adapters"]:
+    cases = [("GET", "/adapters")] * 2
+
 if options == ["--filter-bases"]:
     cases = [("GET", "/filters/run"), ("POST", "/filters/run"),
              ("GET", "/filters/stop"), ("GET", "/filters/invalid")]
@@ -859,7 +915,7 @@ if dynamic_availability:
     cases.insert(9, ("GET", "/other"))
     cases[6:6] = [("GET", "/supplied")] * 2
 reference_options = ["--listeners"] if dynamic_availability else []
-runtime_options = ["--dir", root / "external"] if upload_probe else []
+runtime_options = ["--allow-dir", root / "external"] if upload_probe else []
 locale_properties = []
 if locale_limit is not None:
     reference_options = ["--max-locales", str(locale_limit)]
@@ -1098,10 +1154,13 @@ with server(["java", "-Djava.awt.headless=true", *locale_properties, "-cp", clas
             if (status, actual_body, trace_status, trace.strip()) != (200, body, 200, expected_trace):
                 raise RuntimeError(f"Tomcat async I/O handoff probe failed: {expected}")
     if pages_probe:
+        for case, item in zip(cases, expected):
+            if case[1] == "/getters.jsp" and item[2].strip() != b"child:17:true:next:":
+                raise RuntimeError(f"Unexpected JSP getter reference response: {item}")
         error_pages = {"/failed.jsp?i=0", "/failed.jsp?i=x"}
         error_pages.update("/writerStrict.jsp?text=" + "x" * n for n in (1023, 1024, 1025))
         if any(item[0] != (404 if path in private_paths else 500 if path in error_pages
-                           else 302 if path.startswith("/urls.jsp?go=true") else 200)
+                           else 302 if path.startswith(("/urls.jsp?go=true", "/scriptTransfer.jsp?action=redirect")) else 200)
                for (_, path), item in zip(cases, expected)) or expected[2][2] != ("こんにちは\nname=A / example\n"
                    "ab:true:false::-123:0\nfalse:true:false:false:true\n"
                    "true:false:true:true:false:false:true\n").encode():
@@ -1144,7 +1203,7 @@ with server(["java", "-Djava.awt.headless=true", *locale_properties, "-cp", clas
             b"declared:true:true:false:true\n"
             b"programmatic:true:startup:true:false:true\n"
             b"mutations:restricted:restricted:restricted:restricted\n"
-            b"getters:restricted:restricted:restricted:" + b":".join([getter] * 3) + b"\n"
+            b"getters:restricted:restricted:restricted:" + b":".join([getter] * 9) + b"\n"
             b"second:true:shared\n"
             b"filter:false:true\n"
             b"servlet:false:true\n"
@@ -1154,11 +1213,13 @@ with server(["java", "-Djava.awt.headless=true", *locale_properties, "-cp", clas
         )
         if expected != [(200, result)]:
             raise RuntimeError(f"Tomcat listener context probe failed: {expected}")
-        if options == ["--servlet5-on6-listener-context"]:
-            # Characterize the known difference with the same 5.0 descriptor.
-            # All remaining getters, mutation checks and shutdown events must match.
-            print("DIFFERENCE: Servlet 6.1 permits three getters restricted by javawc for web.xml 5.0")
-            expected = [(200, result.replace(b":allowed:allowed:allowed\n", b":restricted:restricted:restricted\n"))]
+        if getter == b"restricted":
+            # The reference server implements Servlet 4 or 5. JavaWC uses the
+            # Servlet 6 getter rules even for those descriptors.
+            print("DIFFERENCE: javawc permits the nine Servlet 6 getters on legacy deployments")
+            old = b"getters:" + b":".join([b"restricted"] * 12) + b"\n"
+            new = b"getters:restricted:restricted:restricted" + b":allowed" * 9 + b"\n"
+            expected = [(200, result.replace(old, new, 1))]
     if request_listener_failure_probe:
         initial = b"init-first;init-failure;error-attribute:init:true;"
         destruction = b"init-first;init-failure;init-last;service;destroy-last;destroy-failure;error-attribute:destroy:true;"
@@ -1355,6 +1416,9 @@ with server(["java", "-Djava.awt.headless=true", *locale_properties, "-cp", clas
                        b"push false", b"CoOkIe2 true", b"null header"]
             if result[0] != 200 or any(marker not in result[6] for marker in markers):
                 raise RuntimeError(f"Tomcat context lookup failed for {path}: {result}")
+    if options == ["--reflection-adapters"]:
+        if any(r[0] != 200 or r[6] != b"cd/4/NumberFormatException/null/argument/7/T/true/true/java.lang.Number" for r in expected):
+            raise RuntimeError(f"Tomcat reflection probe failed: {expected}")
     if options == ["--filter-bases"]:
         if ([item[0] for item in expected] != [200, 200, 202, 200]
                 or b"outer/mode/active/1" not in expected[0][6]
@@ -1375,12 +1439,32 @@ for artifact in ("app.wasm", "app.component.wasm"):
         temporary = root / (artifact + ".tmp")
         temporary.mkdir()
         env = dict(os.environ, TMPDIR=str(temporary))
-    with server([cli, "serve", "--listen", "127.0.0.1:0", *runtime_options, root / artifact], env=env) as port:
+    # A cold single-CPU AOT compile can take minutes for large reflection tables.
+    # Keep request deadlines and the reference server timeout independent.
+    path = root / artifact
+    startup = 900 if (pages_probe or options == ["--reflection-adapters"]) and path.stat().st_size >= 32 * 1024**2 else 90
+    with server([cli, "serve", "--listen", "127.0.0.1:0", *runtime_options, path],
+                env=env, startup_timeout=startup) as port:
         for case, reference in zip(cases, expected):
+            cold_jdbc = pages_probe and case[1] == "/objects?sql=query&id=0"
+            if cold_jdbc:
+                started = time.monotonic()
             try:
                 actual = observe(port, *case)
             except TimeoutError as error:
                 raise TimeoutError(f"{artifact} timed out on {case}") from error
+            if cold_jdbc:
+                print(f"{artifact} JDBC query {time.monotonic() - started:.3f}s")
+            if case[1] == "/scriptRaw.jspx?q=expanded&mode=direct":
+                # JSP 4.0 §2.2 excludes tag-dependent template content from EL.
+                # Jasper evaluates XML attributes in the three raw bodies.
+                evaluated = b'<item key="expanded"/>'
+                literal = b'<item key="${param.q}"/>'
+                if (reference[0] != 200 or reference[2].count(evaluated) != 4
+                        or reference[2].count(b'${param.q}') != 2
+                        or b'<jsp:expression>2+3</jsp:expression>' not in reference[2]):
+                    raise RuntimeError(f"unexpected Jasper tagdependent output: {reference}")
+                reference = (*reference[:2], reference[2].replace(evaluated, literal, 3), reference[3])
             if pages_probe and case[1].startswith("/imports.jsp?path=importSample.txt&"):
                 # The repeated static include in Tags 3.0.1 can leak the bytes
                 # directly to the page. Check the original bytes, encoding and
@@ -1419,7 +1503,7 @@ for artifact in ("app.wasm", "app.component.wasm"):
                 if reference[2] != (prefix + "ISO-8859-1:é").encode():
                     raise RuntimeError(f"unexpected reference request encoding: {reference}")
                 reference = (*reference[:2], (prefix + "UTF-8:é").encode(), reference[3])
-            if pages_probe and case[1].startswith("/urls.jsp?go=true"):
+            if pages_probe and case[1].startswith(("/urls.jsp?go=true", "/scriptTransfer.jsp?action=redirect")):
                 # The containers supply different redirect notes. Check each
                 # body independently, then compare status and Location.
                 if reference != (302, "/next?from=A+B&prior=v", b""):
@@ -1431,6 +1515,17 @@ for artifact in ("app.wasm", "app.component.wasm"):
                 print(artifact, case, "Tomcat", reference, "javawc", actual, sep="\n")
                 mismatches += 1
         if pages_probe:
+            # JSP 5.6 requires the same encoding for named attributes.
+            # Use Tomcat's ordinary value attribute as the reference because
+            # Jasper 11.0.27 concatenates a named value without encoding it.
+            for (method, path), reference in zip(cases, expected):
+                page, _, query = path.partition("?")
+                named = {"/arguments.jsp": "/argumentsBody.jsp",
+                         "/pass.jspx": "/passBody.jspx"}.get(page)
+                if named:
+                    actual = observe(port, method, named + ("?" + query if query else ""))
+                    if reference[0] != 200 or actual != reference:
+                        raise RuntimeError(f"{artifact} {named} {query} {actual} != {reference}")
             # Pages are already compiled. This query must never suppress rendering,
             # even though Jasper interprets it as a precompilation request.
             reference = observe(port, "GET", "/hello.jsp?name=ordinary")

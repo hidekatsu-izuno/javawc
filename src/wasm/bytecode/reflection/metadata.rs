@@ -1,5 +1,8 @@
 //! Indexed metadata for the members of linked classes.
 
+mod erased;
+pub(in crate::wasm::bytecode) use erased::Erased;
+
 use std::{
     collections::{BTreeSet, HashMap},
     io::{Read, Seek},
@@ -19,6 +22,7 @@ pub(in crate::wasm::bytecode) enum Column {
     ParameterTypes,
     Count,
     Hash,
+    SpecialAdapter,
     Access,
 }
 
@@ -62,6 +66,7 @@ impl Functions {
 pub(in crate::wasm::bytecode) struct Packed {
     words: Vec<u32>,
     starts: [i32; Column::Access as usize + 1],
+    compact_names: bool,
     names_type: u32,
     mirrors_type: u32,
     has_parameters: bool,
@@ -72,30 +77,45 @@ impl Packed {
         columns: &BTreeSet<Column>,
         members: &[Member],
         targets: &[FunctionTarget],
-        function_types: &[u32],
+        types: &mut super::super::function_types::FunctionTypes,
         functions: &mut Functions,
     ) -> Self {
         let mut packed = Self {
             words: Vec::new(),
             starts: [0; Column::Access as usize + 1],
+            // Name is the first column. Even if every member adds a new
+            // target, reserve a full byte for the u8 literal selector.
+            compact_names: functions.order().len().saturating_add(members.len()) <= 1 << 24,
             names_type: 0,
             mirrors_type: 0,
             has_parameters: columns.contains(&Column::ParameterTypes)
                 && members.iter().any(|member| !member.params.is_empty()),
         };
         for &column in columns {
+            // These call_indirect sites precede the definitions in emission
+            // order. Intern their ABI now, independently of function indices.
+            match column {
+                Column::Name => packed.names_type = types.intern([ValType::I32], [PAYLOAD]),
+                Column::Owner | Column::ReturnType => packed.mirrors_type = types.intern([], [PAYLOAD]),
+                Column::ParameterTypes if packed.has_parameters => {
+                    packed.mirrors_type = types.intern([], [PAYLOAD]);
+                }
+                _ => {}
+            }
             let start = packed.words.len();
             packed.starts[column as usize] = start as i32;
             for member in members {
                 let word = match column {
                     Column::Name => {
                         let target = targets[member.name as usize];
-                        packed.names_type = function_types[target.index as usize];
-                        // String literal functions have an additional integer selector.
-                        packed
-                            .words
-                            .push(u32::from(target.arm.expect("grouped string literal")));
-                        functions.insert(target)
+                        let arm = u32::from(target.arm.expect("grouped string literal"));
+                        let slot = functions.insert(target);
+                        if packed.compact_names {
+                            (slot << 8) | arm
+                        } else {
+                            packed.words.push(arm);
+                            slot
+                        }
                     }
                     Column::Owner | Column::ReturnType => {
                         let mirror = if column == Column::Owner {
@@ -104,10 +124,10 @@ impl Packed {
                             member.result_mirror
                         };
                         let target = targets[mirror as usize];
-                        packed.mirrors_type = function_types[target.direct() as usize];
                         functions.insert(target)
                     }
                     Column::ParameterTypes => 0,
+                    Column::SpecialAdapter => member.special_adapter,
                     Column::Count => member.params.len() as u32,
                     Column::Hash => member.hash_code() as u32,
                     Column::Access => {
@@ -117,15 +137,22 @@ impl Packed {
                 packed.words.push(word);
             }
             if column == Column::ParameterTypes {
-                // A member's range starts with its length, then its parameter mirrors.
+                // Intern immutable ranges by mirror identity, not by binary name:
+                // two loaders can define distinct types with the same name.
+                // getParameterTypes still allocates a fresh array for every call.
+                let mut ranges = HashMap::new();
                 for (id, member) in members.iter().enumerate() {
-                    packed.words[start + id] = packed.words.len() as u32;
-                    packed.words.push(member.param_mirrors.len() as u32);
-                    for &mirror in &member.param_mirrors {
-                        let target = targets[mirror as usize];
-                        packed.mirrors_type = function_types[target.direct() as usize];
-                        packed.words.push(functions.insert(target));
-                    }
+                    let mirrors = member.param_mirrors.as_slice();
+                    let offset = ranges.entry(mirrors).or_insert_with(|| {
+                        let offset = packed.words.len() as u32;
+                        packed.words.push(mirrors.len() as u32);
+                        for &mirror in mirrors {
+                            let target = targets[mirror as usize];
+                            packed.words.push(functions.insert(target));
+                        }
+                        offset
+                    });
+                    packed.words[start + id] = *offset;
                 }
             }
         }
@@ -139,6 +166,7 @@ pub(in crate::wasm::bytecode) struct Table {
     segment: u32,
     words: i32,
     starts: [i32; Column::Access as usize + 1],
+    compact_names: bool,
     names_type: u32,
     mirrors_type: u32,
     has_parameters: bool,
@@ -168,6 +196,7 @@ impl Table {
             segment,
             words,
             starts: packed.starts,
+            compact_names: packed.compact_names,
             names_type: packed.names_type,
             mirrors_type: packed.mirrors_type,
             has_parameters: packed.has_parameters,
@@ -183,15 +212,7 @@ impl Table {
         code.push(W::ArrayGet(self.array));
     }
 
-    pub(super) fn emit(
-        &self,
-        operation: Operation,
-        layout: Layout,
-        flags: Option<Flags>,
-        code: &mut Vec<W<'static>>,
-    ) -> Vec<ValType> {
-        let column = Column::for_operation(operation).expect("member metadata column");
-        let start = self.starts[column as usize];
+    fn load(&self, code: &mut Vec<W<'static>>) {
         code.extend([
             W::GlobalGet(self.global),
             W::RefIsNull,
@@ -207,7 +228,56 @@ impl Table {
             W::GlobalGet(self.global),
             W::LocalSet(2),
         ]);
-        if column == Column::Name {
+    }
+
+    // The caller has already resolved the declaration and checked access.
+    // One entry per reflected member, independent of its inheriting classes.
+    pub(in crate::wasm::bytecode) fn special_adapter(&self) -> super::super::Body {
+        let mut code = Vec::new();
+        self.load(&mut code);
+        let start = self.starts[Column::SpecialAdapter as usize];
+        self.word([W::I32Const(start), W::LocalGet(0), W::I32Add], &mut code);
+        code.push(W::End);
+        super::super::Body::new([ValType::I32, PAYLOAD], code)
+    }
+
+    // Same locals as the other metadata queries: 1 is the member ID and
+    // 2 holds the shared table. Read each mirror without a temporary Class[].
+    pub(super) fn parameter_range(&self, start: u32, hash: u32, code: &mut Vec<W<'static>>) {
+        self.load(code);
+        for (column, local) in [(Column::Hash, hash), (Column::ParameterTypes, start)] {
+            let base = self.starts[column as usize];
+            self.word([W::I32Const(base), W::LocalGet(1), W::I32Add], code);
+            code.push(W::LocalSet(local));
+        }
+        self.word([W::LocalGet(start)], code);
+    }
+
+    pub(super) fn parameter_mirror(&self, start: u32, index: u32, code: &mut Vec<W<'static>>) {
+        self.word(
+            [
+                W::LocalGet(start),
+                W::I32Const(1),
+                W::I32Add,
+                W::LocalGet(index),
+                W::I32Add,
+            ],
+            code,
+        );
+        code.push(call(self.mirrors_type));
+    }
+
+    pub(super) fn emit(
+        &self,
+        operation: Operation,
+        layout: Layout,
+        flags: Option<Flags>,
+        code: &mut Vec<W<'static>>,
+    ) -> Vec<ValType> {
+        let column = Column::for_operation(operation).expect("member metadata column");
+        let start = self.starts[column as usize];
+        self.load(code);
+        if column == Column::Name && !self.compact_names {
             code.extend([W::LocalGet(1), W::I32Const(2), W::I32Mul, W::LocalSet(1)]);
             self.word([W::I32Const(start), W::LocalGet(1), W::I32Add], code);
             self.word([W::I32Const(start + 1), W::LocalGet(1), W::I32Add], code);
@@ -216,10 +286,23 @@ impl Table {
         }
         let mut locals = vec![ValType::I32, PAYLOAD];
         match operation {
-            Operation::Name => code.push(call(self.names_type)),
+            Operation::Name => {
+                if self.compact_names {
+                    // call_indirect takes its table index after the argument.
+                    code.extend([
+                        W::LocalTee(1),
+                        W::I32Const(0xff),
+                        W::I32And,
+                        W::LocalGet(1),
+                        W::I32Const(8),
+                        W::I32ShrU,
+                    ]);
+                }
+                code.push(call(self.names_type));
+            }
             Operation::Owner | Operation::ReturnType => code.push(call(self.mirrors_type)),
             Operation::ParameterTypes => {
-                self.parameters(layout.classes, code);
+                self.parameters(layout.classes, &[], code);
                 if self.has_parameters {
                     locals.extend([ValType::I32, ValType::I32, ValType::I32, PAYLOAD]);
                 }
@@ -245,7 +328,7 @@ impl Table {
         locals
     }
 
-    fn parameters(&self, array: u32, code: &mut Vec<W<'static>>) {
+    fn parameters(&self, array: u32, wrap: &[W<'static>], code: &mut Vec<W<'static>>) {
         if !self.has_parameters {
             code.extend([W::Drop, W::I32Const(0), W::ArrayNewDefault(array)]);
             return;
@@ -267,18 +350,9 @@ impl Table {
             W::RefCastNonNull(HeapType::Concrete(array)),
             W::LocalGet(index),
         ]);
-        self.word(
-            [
-                W::LocalGet(start),
-                W::I32Const(1),
-                W::I32Add,
-                W::LocalGet(index),
-                W::I32Add,
-            ],
-            code,
-        );
+        self.parameter_mirror(start, index, code);
+        code.extend_from_slice(wrap);
         code.extend([
-            call(self.mirrors_type),
             W::ArraySet(array),
             W::LocalGet(index),
             W::I32Const(1),

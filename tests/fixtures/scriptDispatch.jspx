@@ -1,0 +1,5 @@
+<jsp:root xmlns:jsp="http://java.sun.com/JSP/Page" version="3.1">
+<jsp:directive.page contentType="text/plain;charset=UTF-8" session="false"/>
+<jsp:scriptlet>String target = "/WEB-INF/view.jsp"; String value = request.getParameter("q");</jsp:scriptlet>
+<jsp:include page="%= target %"><jsp:param name="name" value="%= value %"/></jsp:include>
+</jsp:root>

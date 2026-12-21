@@ -188,6 +188,100 @@ pub(super) fn initialize<R: Read + Seek>(
     Ok(())
 }
 
+fn parameter<R: Read + Seek>(
+    value: &Param,
+    boxed: bool,
+    l: &mut Linker<R>,
+    code: &mut Vec<W<'static>>,
+) -> Result<()> {
+    let primitive = match value {
+        Param::Boolean(v) => Some((W::I32Const(i32::from(*v)), Primitive::Boolean)),
+        Param::Int(v) => Some((W::I32Const(*v), Primitive::Int)),
+        Param::Long(v) => Some((W::I64Const(*v), Primitive::Long)),
+        Param::Double(bits) => Some((W::F64Const(f64::from_bits(*bits).into()), Primitive::Double)),
+        _ => None,
+    };
+    if let Some((constant, kind)) = primitive {
+        code.push(constant);
+        if boxed {
+            code.push(W::Call(l.wrapper_factory(kind)));
+        }
+        return Ok(());
+    }
+    match value {
+        Param::String(text) => code.push(W::Call(word(text, l))),
+        Param::Class(name) => {
+            let mirror = if let Some(kind) = Primitive::VALUES
+                .into_iter()
+                .chain([Primitive::Void])
+                .find(|p| p.name() == name)
+            {
+                l.primitive_mirror(kind).1
+            } else {
+                let id = l.classes.load(&name.replace('.', "/"))?;
+                l.class_mirror(id).1
+            };
+            code.push(W::Call(mirror));
+        }
+        Param::Null => code.push(W::RefNull(crate::wasm::bytecode::link::NULL_REF)),
+        Param::Enum(class, name) => {
+            let constant = crate::wasm::bytecode::annotation::instances::enum_constant(
+                &format!("L{class};"),
+                name,
+                l,
+                code,
+            )?;
+            code.push(constant);
+        }
+        Param::Array {
+            descriptor,
+            values,
+            slot,
+        } => {
+            // Keep one array per synthetic parameter in this deployment.
+            // Creation and disposal can observe each other's element updates.
+            let ty = l.classes.load(descriptor)?;
+            let global = *slot.get_or_init(|| l.global(Value::Ref(ty)));
+            code.extend([
+                W::GlobalGet(global),
+                W::RefIsNull,
+                W::If(BlockType::Empty),
+            ]);
+            if values.len() <= 256 {
+                for value in values {
+                    parameter(value, false, l, code)?;
+                }
+                code.extend([
+                    W::ArrayNewFixed {
+                        array_type_index: ty,
+                        array_size: values.len() as u32,
+                    },
+                    W::GlobalSet(global),
+                ]);
+            } else {
+                // Avoid growing the Wasm operand stack with the input size.
+                code.extend([
+                    W::I32Const(values.len() as i32),
+                    l.new_array(ty),
+                    W::GlobalSet(global),
+                ]);
+                for (i, value) in values.iter().enumerate() {
+                    code.extend([
+                        W::GlobalGet(global),
+                        W::RefCastNonNull(HeapType::Concrete(ty)),
+                        W::I32Const(i as i32),
+                    ]);
+                    parameter(value, false, l, code)?;
+                    code.push(W::ArraySet(ty));
+                }
+            }
+            code.extend([W::End, W::GlobalGet(global)]);
+        }
+        _ => unreachable!(),
+    }
+    Ok(())
+}
+
 pub(super) fn parameters<R: Read + Seek>(
     params: &[(String, Param)],
     local: u32,
@@ -198,36 +292,7 @@ pub(super) fn parameters<R: Read + Seek>(
     initialize(map, local, l, code)?;
     for (key, value) in params {
         code.extend([W::LocalGet(local), W::Call(word(key, l))]);
-        match value {
-            Param::String(text) => code.push(W::Call(word(text, l))),
-            Param::Boolean(v) => code.extend([
-                W::I32Const(i32::from(*v)),
-                W::Call(l.wrapper_factory(Primitive::Boolean)),
-            ]),
-            Param::Int(v) => {
-                code.extend([W::I32Const(*v), W::Call(l.wrapper_factory(Primitive::Int))])
-            }
-            Param::Long(v) => {
-                code.extend([W::I64Const(*v), W::Call(l.wrapper_factory(Primitive::Long))])
-            }
-            Param::Double(bits) => code.extend([
-                W::F64Const(f64::from_bits(*bits).into()),
-                W::Call(l.wrapper_factory(Primitive::Double)),
-            ]),
-            Param::Class(name) => {
-                let mirror = if let Some(kind) = Primitive::VALUES
-                    .into_iter()
-                    .chain([Primitive::Void])
-                    .find(|p| p.name() == name)
-                {
-                    l.primitive_mirror(kind).1
-                } else {
-                    let id = l.classes.load(&name.replace('.', "/"))?;
-                    l.class_mirror(id).1
-                };
-                code.push(W::Call(mirror));
-            }
-        }
+        parameter(value, true, l, code)?;
         code.extend([
             W::Call(virtual_call(
                 Builtin::by_name("java/util/Map").unwrap(),

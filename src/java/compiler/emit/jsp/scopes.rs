@@ -75,6 +75,13 @@ impl Helpers<'_> {
                     self.collect_slots(body, first)?;
                 }
             }
+            if let Part::Dispatch { params, .. } = part {
+                for (_, value) in params {
+                    if let ActionValue::Body(body) = value {
+                        self.collect_slots(body, first)?;
+                    }
+                }
+            }
             if let Part::Dispatch {
                 page: ActionValue::Body(body),
                 ..

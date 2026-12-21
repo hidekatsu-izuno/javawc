@@ -48,6 +48,7 @@ pub(in crate::wasm::bytecode) enum Method {
     Equals,
     RemoveAll,
     Descending,
+    Range(&'static str, &'static str, u32, bool),
     Clone(bool),
 }
 
@@ -76,13 +77,19 @@ impl Method {
         (ConcurrentSkipListSet, "higher", KEY) => Self::Keys(NavigableSet, "higher", KEY, true),
         (ConcurrentSkipListSet, "pollFirst", NEXT) => Self::Keys(NavigableSet, "pollFirst", NEXT, false),
         (ConcurrentSkipListSet, "pollLast", NEXT) => Self::Keys(NavigableSet, "pollLast", NEXT, false),
+        (ConcurrentSkipListSet, "headSet", "(Ljava/lang/Object;)Ljava/util/NavigableSet;" | "(Ljava/lang/Object;)Ljava/util/SortedSet;") => Self::Range("headMap", "(Ljava/lang/Object;)Ljava/util/concurrent/ConcurrentNavigableMap;", 1, descriptor.ends_with("/SortedSet;")),
+        (ConcurrentSkipListSet, "headSet", "(Ljava/lang/Object;Z)Ljava/util/NavigableSet;") => Self::Range("headMap", "(Ljava/lang/Object;Z)Ljava/util/concurrent/ConcurrentNavigableMap;", 2, descriptor.ends_with("/SortedSet;")),
+        (ConcurrentSkipListSet, "tailSet", "(Ljava/lang/Object;)Ljava/util/NavigableSet;" | "(Ljava/lang/Object;)Ljava/util/SortedSet;") => Self::Range("tailMap", "(Ljava/lang/Object;)Ljava/util/concurrent/ConcurrentNavigableMap;", 1, descriptor.ends_with("/SortedSet;")),
+        (ConcurrentSkipListSet, "tailSet", "(Ljava/lang/Object;Z)Ljava/util/NavigableSet;") => Self::Range("tailMap", "(Ljava/lang/Object;Z)Ljava/util/concurrent/ConcurrentNavigableMap;", 2, descriptor.ends_with("/SortedSet;")),
+        (ConcurrentSkipListSet, "subSet", "(Ljava/lang/Object;Ljava/lang/Object;)Ljava/util/NavigableSet;" | "(Ljava/lang/Object;Ljava/lang/Object;)Ljava/util/SortedSet;") => Self::Range("subMap", "(Ljava/lang/Object;Ljava/lang/Object;)Ljava/util/concurrent/ConcurrentNavigableMap;", 2, descriptor.ends_with("/SortedSet;")),
+        (ConcurrentSkipListSet, "subSet", "(Ljava/lang/Object;ZLjava/lang/Object;Z)Ljava/util/NavigableSet;") => Self::Range("subMap", "(Ljava/lang/Object;ZLjava/lang/Object;Z)Ljava/util/concurrent/ConcurrentNavigableMap;", 4, descriptor.ends_with("/SortedSet;")),
         (ConcurrentSkipListSet, "descendingSet", NAVIGABLE) => Self::Descending,
         (ConcurrentSkipListSet, "clone", CLONE | NEXT) => Self::Clone(descriptor == NEXT),
     }
 
     pub(super) fn access(self) -> u16 {
         PUBLIC
-            | if matches!(self, Self::Clone(true)) {
+            | if matches!(self, Self::Clone(true) | Self::Range(_, _, _, true)) {
                 BRIDGE | SYNTHETIC
             } else {
                 0
@@ -127,6 +134,32 @@ impl Method {
             }
             Self::Equals => equals(class, linker, &mut code)?,
             Self::RemoveAll => remove_all(class, linker, &mut code)?,
+            Self::Range(name, descriptor, count, _) => {
+                let reverse = map::virtual_method(
+                    class,
+                    ConcurrentNavigableMap,
+                    "descendingMap",
+                    "()Ljava/util/concurrent/ConcurrentNavigableMap;",
+                    linker,
+                )?;
+                let range =
+                    map::virtual_method(class, ConcurrentNavigableMap, name, descriptor, linker)?;
+                code.extend(get(class, REVERSE, 0));
+                code.push(W::If(BlockType::Result(PAYLOAD)));
+                code.extend(get(class, MAP, 0));
+                code.extend([W::Call(reverse), W::Else]);
+                code.extend(get(class, MAP, 0));
+                code.push(W::End);
+                code.extend((1..=count).map(W::LocalGet));
+                code.extend([
+                    W::Call(range),
+                    W::I32Const(0),
+                    W::StructNew(
+                        linker.builtin_instance(Builtin::Collections(ConcurrentSkipListSet)),
+                    ),
+                ]);
+                Vec::new()
+            }
             Self::Descending => {
                 code.extend(get(class, MAP, 0));
                 code.extend(get(class, REVERSE, 0));

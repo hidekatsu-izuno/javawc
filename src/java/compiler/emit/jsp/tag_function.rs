@@ -274,21 +274,31 @@ pub(super) fn init_context(
     )
 }
 
+pub(crate) enum ScriptAttribute {
+    Body(Vec<super::Part>),
+    Setter { owner: String, setter: String, source: String },
+    Dynamic { name: String, uri: Option<String>, source: String },
+}
+
 pub(crate) struct CustomTag {
+    // A scripted named attribute temporarily returns to the enclosing
+    // Java block. Resume the same instance at the following setter.
+    resume: Option<u16>,
+    partial: bool,
     owner: String,
-    attributes: Vec<(String, Option<Kind>, ActionValue)>,
+    attributes: Vec<(String, Option<Kind>, Option<String>, ActionValue)>,
     pub(crate) body: Vec<super::Part>,
 }
 
 impl CustomTag {
     pub(crate) fn new(
         owner: &str,
-        attrs: Vec<(String, Option<String>, ActionValue)>,
+        attrs: Vec<(String, Option<String>, Option<String>, ActionValue)>,
     ) -> Result<Self> {
         let mut attributes = vec![];
-        for (name, ty, value) in attrs {
+        for (name, ty, uri, value) in attrs {
             let Some(ty) = ty else {
-                attributes.push((name, None, value));
+                attributes.push((name, None, uri, value));
                 continue;
             };
             let mut chars = name.chars();
@@ -296,41 +306,66 @@ impl CustomTag {
             attributes.push((
                 format!("set{first}{}", chars.as_str()),
                 Some(Kind::parse(&ty)?),
+                None,
                 value,
             ));
         }
         Ok(Self {
             owner: owner.replace('.', "/"),
             attributes,
+            resume: None,
+            partial: false,
             body: vec![],
         })
     }
 
-    pub(super) fn emit(
-        &self,
-        pool: &mut Pool,
-        code: &mut Code,
-        h: &mut Helpers<'_>,
-        locals: &[super::VerificationType],
-        max_locals: &mut u16,
-        sink: super::Sink,
-    ) -> Result<()> {
-        const TAG: &str = "jakarta/servlet/jsp/tagext/Tag";
-        const BUFFER: &str = "java/io/StringWriter";
-        let classic = h.classic_tags.contains(&self.owner);
-        let captured = !matches!(sink, super::Sink::Response);
-        if captured {
-            sink.load(code)?;
-        }
-        if classic {
-            code.local(0x19, h.page_map.expect("tag context") + 2, 0, 1)?;
-            if captured {
-                code.indexed(0xbb, pool.class(BUFFER)?, 0, 1)?;
-                code.op(&[0x59], 1, 2)?;
-                code.indexed(0xb7, pool.member(10, BUFFER, "<init>", "()V")?, 1, 0)?;
-                code.op(&[0x5a], 2, 3)?;
+    pub(crate) fn scripted_attributes(&self, scripted: fn(&super::Part) -> bool) -> bool {
+        self.attributes.iter().any(|(_, _, _, value)| match value {
+            ActionValue::Direct(v) => matches!(v, Value::JavaExpression(_)),
+            ActionValue::Body(parts) => parts.iter().any(scripted),
+        })
+    }
+
+    // Each stage leaves its handler on the stack. Only the last stage
+    // assigns the JSP ID and invokes the tag body.
+    pub(crate) fn split_attributes(
+        &mut self,
+        slot: u16,
+        scripted: fn(&super::Part) -> bool,
+    ) -> Vec<(Self, ScriptAttribute)> {
+        let mut stages = Vec::new();
+        for (name, ty, uri, value) in std::mem::take(&mut self.attributes) {
+            let arg = match value {
+                ActionValue::Body(parts) if parts.iter().any(scripted) => ScriptAttribute::Body(parts),
+                ActionValue::Direct(Value::JavaExpression(source)) if ty.is_some() => {
+                    ScriptAttribute::Setter { owner: self.owner.replace('/', "."), setter: name.clone(), source }
+                }
+                ActionValue::Direct(Value::JavaExpression(source)) => {
+                    ScriptAttribute::Dynamic { name: name.clone(), uri: uri.clone(), source }
+                }
+                other => {
+                    self.attributes.push((name, ty, uri, other));
+                    continue;
+                }
+            };
+            let stage = Self {
+                owner: self.owner.clone(),
+                attributes: std::mem::take(&mut self.attributes),
+                resume: self.resume.replace(slot),
+                partial: true,
+                body: vec![],
+            };
+            if matches!(arg, ScriptAttribute::Body(_)) {
+                self.attributes.push((name, ty, uri, ActionValue::Direct(Value::Saved(slot + 1))));
             }
+            stages.push((stage, arg));
         }
+        stages
+    }
+
+    fn start(&self, pool: &mut Pool, code: &mut Code, h: &mut Helpers<'_>) -> Result<()> {
+        const TAG: &str = "jakarta/servlet/jsp/tagext/Tag";
+        let classic = h.classic_tags.contains(&self.owner);
         code.indexed(0xbb, pool.class(&self.owner)?, 0, 1)?;
         code.op(&[0x59], 1, 2)?;
         code.indexed(0xb7, pool.member(10, &self.owner, "<init>", "()V")?, 1, 0)?;
@@ -396,12 +431,33 @@ impl CustomTag {
             };
             super::interface(code, method, 2, 0)?;
         }
-        for (setter, ty, value) in &self.attributes {
+        Ok(())
+    }
+
+    // Both runClassic and scripted bodies must see the same context,
+    // parent, attribute evaluation order and translation-site identifier.
+    pub(super) fn prepare(
+        &self,
+        pool: &mut Pool,
+        code: &mut Code,
+        h: &mut Helpers<'_>,
+        locals: &[super::VerificationType],
+        max_locals: &mut u16,
+    ) -> Result<()> {
+        const BUFFER: &str = "java/io/StringWriter";
+        let classic = h.classic_tags.contains(&self.owner);
+        if let Some(slot) = self.resume {
+            code.local(0x19, slot, 0, 1)?;
+            code.indexed(0xc0, pool.class(&self.owner)?, 1, 1)?;
+        } else {
+            self.start(pool, code, h)?;
+        }
+        for (setter, ty, uri, value) in &self.attributes {
             code.op(&[0x59], 1, 2)?;
             let saved;
             let value = match value {
                 ActionValue::Direct(value) => {
-                    if !matches!(value, Value::Literal(_)) {
+                    if !matches!(value, Value::Literal(_) | Value::Saved(_)) {
                         evaluated_expression(pool, code, h, locals)?;
                     }
                     value
@@ -451,7 +507,11 @@ impl CustomTag {
                 }
             };
             let Some(ty) = ty else {
-                code.op(&[0x01], 0, 1)?;
+                if let Some(uri) = uri {
+                    super::literal(pool, code, uri)?;
+                } else {
+                    code.op(&[0x01], 0, 1)?;
+                }
                 super::literal(pool, code, setter)?;
                 value.emit_raw(pool, code, h)?;
                 super::interface(
@@ -477,7 +537,7 @@ impl CustomTag {
         }
         // IDs identify translation sites. A loop reuses the same literal
         // on each invocation, while a second occurrence gets its own ID.
-        if h.id_consumers.contains(&self.owner) {
+        if !self.partial && h.id_consumers.contains(&self.owner) {
             code.op(&[0x59], 1, 2)?;
             super::literal(pool, code, &format!("{}:{}", h.name, h.next_tag_id))?;
             h.next_tag_id += 1;
@@ -493,6 +553,34 @@ impl CustomTag {
                 0,
             )?;
         }
+        Ok(())
+    }
+
+    pub(super) fn emit(
+        &self,
+        pool: &mut Pool,
+        code: &mut Code,
+        h: &mut Helpers<'_>,
+        locals: &[super::VerificationType],
+        max_locals: &mut u16,
+        sink: super::Sink,
+    ) -> Result<()> {
+        const BUFFER: &str = "java/io/StringWriter";
+        let classic = h.classic_tags.contains(&self.owner);
+        let captured = !matches!(sink, super::Sink::Response);
+        if captured {
+            sink.load(code)?;
+        }
+        if classic {
+            code.local(0x19, h.page_map.expect("tag context") + 2, 0, 1)?;
+            if captured {
+                code.indexed(0xbb, pool.class(BUFFER)?, 0, 1)?;
+                code.op(&[0x59], 1, 2)?;
+                code.indexed(0xb7, pool.member(10, BUFFER, "<init>", "()V")?, 1, 0)?;
+                code.op(&[0x5a], 2, 3)?;
+            }
+        }
+        self.prepare(pool, code, h, locals, max_locals)?;
         if !self.body.is_empty() {
             if !classic {
                 code.op(&[0x59], 1, 2)?;

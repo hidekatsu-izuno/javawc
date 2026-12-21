@@ -8,11 +8,15 @@ public class ValidationMappingContainerProbe {
     public static class Child {
         @NotNull(groups=Later.class) String id;
     }
-    public static class Order {
-        Map<String,List<Integer>> items = new HashMap<>();
+    public static class Order<T extends Number> {
+        public class Batch {
+            List<T> values;
+            Batch(T value) { values = List.of(value); }
+        }
+        Map<String,List<T>> items = new HashMap<>();
         Child child = new Child();
         String code = "wrong";
-        public List<String> update(List<String> names) {throw new AssertionError();}
+        public <T extends CharSequence> List<T> update(List<T> names) {throw new AssertionError();}
     }
     static void report(Set<? extends ConstraintViolation<?>> violations) {
         var rows = new ArrayList<String>();
@@ -25,7 +29,8 @@ public class ValidationMappingContainerProbe {
     static void check(Validator validator) throws Exception {
         var info = validator.getConstraintsForClass(Order.class).getConstraintsForProperty("items");
         System.out.println(info == null ? 0 : info.getConstrainedContainerElementTypes().size());
-        var order = new Order();
+        var order = new Order<Integer>();
+        report(validator.validate(order.new Batch(0)));
         order.items.put("", List.of(1,0));
         report(validator.validate(order));
         order.items.clear();

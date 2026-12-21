@@ -17,6 +17,9 @@ const SPI: u32 = PROVIDER + 1;
 const THREAD_SAFE: u32 = SPI + 1;
 const BYTES: &str = "([B)V";
 const INT: &str = "(I)I";
+const PARAMS: &str = "(Ljava/security/SecureRandomParameters;)V";
+const GET_PARAMS: &str = "()Ljava/security/SecureRandomParameters;";
+const NEXT_PARAMS: &str = "([BLjava/security/SecureRandomParameters;)V";
 const SEED: &str = "(I)[B";
 pub(super) const FIELDS: &[ValType] = &[PAYLOAD, EXTERN, PAYLOAD, PAYLOAD, ValType::I32];
 
@@ -24,6 +27,14 @@ pub(super) const FIELDS: &[ValType] = &[PAYLOAD, EXTERN, PAYLOAD, PAYLOAD, ValTy
 pub(super) enum Method {
     Init(bool),
     Instance(provider::Selection),
+    Parameterized(provider::Selection),
+    Strong,
+    SpiParamsInit,
+    SpiUnsupported,
+    Parameters(bool),
+    Reseed(bool),
+    NextParams,
+    Text(bool),
     SpiInit,
     SpiAbstract,
     ProtectedInit,
@@ -48,6 +59,20 @@ impl Method {
         (SecureRandom, "getInstance", "(Ljava/lang/String;)Ljava/security/SecureRandom;") => Self::Instance(provider::Selection::Preferred),
         (SecureRandom, "getInstance", "(Ljava/lang/String;Ljava/lang/String;)Ljava/security/SecureRandom;") => Self::Instance(provider::Selection::Named),
         (SecureRandom, "getInstance", "(Ljava/lang/String;Ljava/security/Provider;)Ljava/security/SecureRandom;") => Self::Instance(provider::Selection::Object),
+        (SecureRandom, "getInstanceStrong", "()Ljava/security/SecureRandom;") => Self::Strong,
+        (SecureRandom, "getInstance", "(Ljava/lang/String;Ljava/security/SecureRandomParameters;)Ljava/security/SecureRandom;") => Self::Parameterized(provider::Selection::Preferred),
+        (SecureRandom, "getInstance", "(Ljava/lang/String;Ljava/security/SecureRandomParameters;Ljava/lang/String;)Ljava/security/SecureRandom;") => Self::Parameterized(provider::Selection::Named),
+        (SecureRandom, "getInstance", "(Ljava/lang/String;Ljava/security/SecureRandomParameters;Ljava/security/Provider;)Ljava/security/SecureRandom;") => Self::Parameterized(provider::Selection::Object),
+        (SecureRandom, "getParameters", GET_PARAMS) => Self::Parameters(false),
+        (SecureRandom, "reseed", "()V") => Self::Reseed(false),
+        (SecureRandom, "reseed", PARAMS) => Self::Reseed(true),
+        (SecureRandom, "nextBytes", NEXT_PARAMS) => Self::NextParams,
+        (SecureRandom, "toString", STRING) => Self::Text(false),
+        (SecureRandomSpi, "toString", STRING) => Self::Text(true),
+        (SecureRandomSpi, "<init>", PARAMS) => Self::SpiParamsInit,
+        (SecureRandomSpi, "engineGetParameters", GET_PARAMS) => Self::Parameters(true),
+        (SecureRandomSpi, "engineReseed", PARAMS) => Self::SpiUnsupported,
+        (SecureRandomSpi, "engineNextBytes", NEXT_PARAMS) => Self::SpiUnsupported,
         (SecureRandom, "getProvider", "()Ljava/security/Provider;") => Self::Provider,
         (SecureRandomSpi, "<init>", "()V") => Self::SpiInit,
         (SecureRandomSpi, "engineSetSeed", BYTES) => Self::SpiAbstract,
@@ -65,11 +90,29 @@ impl Method {
         (SecureRandom, "nextLong", "()J") => Self::NextLong,
     }
 
+    pub(super) fn since(self) -> u16 {
+        match self {
+            Self::Parameterized(_)
+            | Self::SpiParamsInit
+            | Self::SpiUnsupported
+            | Self::Parameters(_)
+            | Self::Reseed(_)
+            | Self::NextParams
+            | Self::Text(_) => 9,
+            _ => 8,
+        }
+    }
+
     pub(super) fn flags(self) -> u16 {
         match self {
-            Self::Instance(_) | Self::GetSeed => PUBLIC | STATIC,
+            Self::Instance(_) | Self::GetSeed | Self::Strong | Self::Parameterized(_) => {
+                PUBLIC | STATIC
+            }
             Self::Provider => PUBLIC | FINAL,
-            Self::ProtectedInit => PROTECTED,
+            Self::ProtectedInit
+            | Self::SpiParamsInit
+            | Self::SpiUnsupported
+            | Self::Parameters(true) => PROTECTED,
             Self::SpiAbstract => PROTECTED | ABSTRACT,
             Self::NextBits => PROTECTED | FINAL,
             _ => PUBLIC,
@@ -95,6 +138,69 @@ impl Method {
                 }
             }
             Self::Instance(selection) => return provider::factory(selection, linker, code),
+            Self::Parameterized(selection) => {
+                return provider::parameterized(selection, linker, code);
+            }
+            Self::Strong => {
+                // NativePRNG uses the host OpenSSL RAND_bytes service.
+                code.extend([
+                    W::Call(concat::word("NativePRNG", linker)),
+                    W::Call(linker.call(
+                        class,
+                        &provider::reference(
+                            SECURE,
+                            "getInstance",
+                            "(Ljava/lang/String;)Ljava/security/SecureRandom;",
+                        ),
+                        false,
+                    )?),
+                ]);
+            }
+            Self::SpiParamsInit => {}
+            Self::SpiUnsupported => throw(Builtin::UnsupportedOperationException, linker, code),
+            Self::Parameters(is_spi) => {
+                if !is_spi {
+                    spi::Operation::Params.invoke_if_present(class, linker, code)?;
+                }
+                code.push(W::RefNull(NULL_REF));
+            }
+            Self::Reseed(explicit) => {
+                if explicit {
+                    require_parameters(1, linker, code);
+                }
+                spi::Operation::Reseed(explicit).invoke_if_present(class, linker, code)?;
+                throw(Builtin::UnsupportedOperationException, linker, code);
+            }
+            Self::NextParams => {
+                require_parameters(2, linker, code);
+                nonnull(1, linker, code);
+                spi::Operation::NextWithParams.invoke_if_present(class, linker, code)?;
+                throw(Builtin::UnsupportedOperationException, linker, code);
+            }
+            Self::Text(true) => {
+                code.extend([
+                    W::LocalGet(0),
+                    W::Call(linker.object_class_function()),
+                    W::Call(virtual_call(
+                        Builtin::Class,
+                        "getSimpleName",
+                        STRING,
+                        linker,
+                    )?),
+                ]);
+            }
+            Self::Text(false) => {
+                spi::Operation::Text.invoke_if_present(class, linker, code)?;
+                field(class, HANDLE, 0, code);
+                code.extend([
+                    W::RefIsNull,
+                    W::If(BlockType::Result(PAYLOAD)),
+                    W::Call(concat::word("NativePRNG", linker)),
+                    W::Else,
+                    W::Call(concat::word("SecureRandom", linker)),
+                    W::End,
+                ]);
+            }
             Self::Provider => provider::get(class, linker, code)?,
             Self::SpiInit => {}
             Self::SpiAbstract => code.push(W::Unreachable),
@@ -442,4 +548,19 @@ fn raise<R: Read + Seek>(
 ) {
     let message = concat::word(message, linker);
     exceptions::throw_new_with_message(linker.exception(exception), W::Call(message), code);
+}
+
+fn require_parameters<R: Read + Seek>(
+    index: u32,
+    linker: &mut Linker<R>,
+    code: &mut Vec<W<'static>>,
+) {
+    code.extend([W::LocalGet(index), W::RefIsNull, W::If(BlockType::Empty)]);
+    raise(
+        Builtin::IllegalArgumentException,
+        "params cannot be null",
+        linker,
+        code,
+    );
+    code.push(W::End);
 }

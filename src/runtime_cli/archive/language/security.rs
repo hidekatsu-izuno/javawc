@@ -1,0 +1,228 @@
+//! Security settings for engines that actually consume the selected values.
+//! Files and includes always resolve against guest mounts.
+use super::super::{
+    filesystem::{self, Configuration},
+    http::char_array_from_slice,
+};
+use super::{ArrayRef, Caller, Import, Linker, Result, Rooted, Runtime, abi, units};
+use std::collections::{HashMap, HashSet};
+
+const OVERRIDE: &str = "security.overridePropertiesFile";
+const DEFAULTS: [(&str, &str); 6] = [
+    (OVERRIDE, "true"),
+    ("keystore.type", "pkcs12"),
+    ("keystore.type.compat", "true"),
+    ("ssl.KeyManagerFactory.algorithm", "SunX509"),
+    ("ssl.TrustManagerFactory.algorithm", "PKIX"),
+    ("jdk.sasl.disabledMechanisms", ""),
+];
+
+fn supported(name: &str) -> bool {
+    DEFAULTS.iter().any(|&(key, _)| key == name)
+        || matches!(name, "jdk.serialFilter" | "jdk.serialFilterFactory")
+}
+
+#[derive(Default)]
+pub(in crate::runtime_cli::archive) struct Settings {
+    values: HashMap<String, Vec<u16>>,
+    error: i32,
+}
+
+fn source_path(path: &str) -> Option<String> {
+    // Never route settings through a network URL handler. Reject malformed
+    // URLs too, before applying even a Java 8 replacement directive.
+    let Some((scheme, _)) = path.split_once(':').filter(|(s, _)| {
+        s.as_bytes().first().is_some_and(u8::is_ascii_alphabetic)
+            && s.bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'+' | b'-' | b'.'))
+    }) else {
+        return Some(path.to_owned());
+    };
+    if !scheme.eq_ignore_ascii_case("file") {
+        return None;
+    }
+    let url = url::Url::parse(path).ok()?;
+    if url.host_str().is_some() || url.query().is_some() {
+        return None;
+    }
+    let mut bytes = url.path().bytes();
+    let mut result = Vec::new();
+    while let Some(b) = bytes.next() {
+        result.push(if b == b'%' {
+            let hi = char::from(bytes.next()?).to_digit(16)?;
+            let lo = char::from(bytes.next()?).to_digit(16)?;
+            (hi * 16 + lo) as u8
+        } else {
+            b
+        });
+    }
+    String::from_utf8(result).ok()
+}
+
+impl Settings {
+    fn defaults(release: i32) -> Self {
+        let mut settings = Self::default();
+        for (key, value) in DEFAULTS {
+            let value = if release == 8 && key == "keystore.type" {
+                "jks"
+            } else {
+                value
+            };
+            settings
+                .values
+                .insert(key.to_owned(), value.encode_utf16().collect());
+        }
+        settings
+    }
+
+    fn load(runtime: &Runtime, release: i32) -> Self {
+        let mut settings = Self::defaults(release);
+        let home_key = format!("{}java.home", javawc::wasm::SYSTEM_PROPERTY_ENV_PREFIX);
+        let explicit = runtime.environment.get(&home_key);
+        let home = explicit.map_or(javawc::java::properties::GUEST_JAVA_HOME, String::as_str);
+        if !home.is_empty() {
+            let dir = if release == 8 { "lib" } else { "conf" };
+            let path = format!("{home}/{dir}/security/java.security");
+            if explicit.is_some()
+                || crate::runtime_cli::unix_filesystem::open::resolve_mount_entry(
+                    &runtime.mounts,
+                    path.as_bytes(),
+                )
+                .is_ok_and(|(prefix, _, _)| !prefix.is_empty())
+            {
+                settings.read(runtime, release, path, true);
+            }
+        }
+        if settings.error != 0
+            || !settings
+                .values
+                .get(OVERRIDE)
+                .is_some_and(|v| String::from_utf16_lossy(v).eq_ignore_ascii_case("true"))
+        {
+            return settings;
+        }
+        if let Some(extra) = runtime
+            .properties
+            .get("java.security.properties")
+            .filter(|s| !s.is_empty())
+        {
+            if let Some(path) = source_path(extra.strip_prefix('=').unwrap_or(extra)) {
+                let replace = extra.starts_with('=');
+                if replace && release == 8 {
+                    settings.values.clear();
+                }
+                settings.read(runtime, release, path, replace);
+            }
+        }
+        settings
+    }
+
+    fn read(&mut self, runtime: &Runtime, release: i32, path: String, replace: bool) {
+        enum Task {
+            Open(String),
+            Denied,
+            Close(String),
+            Set(String, Vec<u16>),
+        }
+        let mut stack = vec![Task::Open(path)];
+        let mut active = HashSet::new();
+        while let Some(task) = stack.pop() {
+            let path = match task {
+                Task::Set(key, value) => {
+                    self.values.insert(key, value);
+                    continue;
+                }
+                Task::Close(path) => {
+                    active.remove(&path);
+                    continue;
+                }
+                Task::Denied => {
+                    self.error = 2;
+                    return;
+                }
+                Task::Open(path) => path,
+            };
+            let root = active.is_empty();
+            let absolute = filesystem::settings_path(runtime, &path);
+            let identity = filesystem::settings_identity(runtime, &absolute);
+            if !active.insert(identity.clone()) {
+                self.error = 3;
+                return;
+            }
+            let mut entries = Vec::new();
+            let result = filesystem::read_properties(
+                runtime,
+                Configuration::Guest(&absolute),
+                release,
+                |(key, value)| {
+                    let Ok(key) = String::from_utf16(&key) else {
+                        return;
+                    };
+                    if supported(&key) {
+                        entries.push(Task::Set(key, value));
+                    } else if release >= 25 && key == "include" {
+                        let Some(file) = source_path(&String::from_utf16_lossy(&value)) else {
+                            entries.push(Task::Denied);
+                            return;
+                        };
+                        let parent = path
+                            .rsplit_once('/')
+                            .map_or("", |(p, _)| &path[..p.len() + 1]);
+                        entries.push(Task::Open(if file.starts_with('/') {
+                            file
+                        } else {
+                            format!("{parent}{file}")
+                        }));
+                    }
+                },
+            );
+            let Ok(malformed) = result else {
+                if !root {
+                    self.error = 2;
+                }
+                return;
+            };
+            if malformed && (11..25).contains(&release) {
+                self.error = 1;
+                return;
+            }
+            if root && replace {
+                self.values.clear();
+            }
+            stack.push(Task::Close(identity));
+            stack.extend(entries.into_iter().rev());
+        }
+    }
+}
+
+pub(super) fn link<T: 'static>(
+    linker: &mut Linker<T>,
+    runtime: fn(&mut T) -> &mut Runtime,
+) -> Result<()> {
+    linker.func_wrap(
+        abi::MODULE,
+        Import::SecurityProperty.name(),
+        move |mut c: Caller<'_, T>,
+              key: Rooted<ArrayRef>,
+              release: i32,
+              init_only: i32|
+              -> Result<_> {
+            let name = if init_only == 0 {
+                String::from_utf16(&units(&mut c, &key)?).ok()
+            } else {
+                None
+            };
+            let state = runtime(c.data_mut());
+            let settings = state
+                .security_settings
+                .get_or_init(|| Settings::load(state, release));
+            let status = settings.error;
+            let value = name.and_then(|n| settings.values.get(&n)).cloned();
+            let array = value
+                .map(|v| char_array_from_slice(&mut c, &key, &v))
+                .transpose()?;
+            Ok((status, array))
+        },
+    )?;
+    Ok(())
+}

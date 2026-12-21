@@ -541,6 +541,94 @@ pub(super) fn conversation_id(caller: &mut Caller<'_, Host>, token: i64) -> Resu
     Ok(first("cid").cloned())
 }
 
+pub(super) fn query_values<'a>(
+    exchange: &'a Exchange,
+    name: &'a str,
+) -> impl Iterator<Item = &'a str> {
+    exchange
+        .parameters()
+        .flat_map(|query| query.split('&'))
+        .map(|pair| pair.split_once('=').unwrap_or((pair, "")))
+        .filter_map(move |(key, value)| {
+            (decode_query(key).as_deref() == Some(name)).then_some(value)
+        })
+}
+
+// Split before decoding. Escaped semicolons and equals signs are data,
+// and a literal plus in a path segment is not a form-encoded space.
+pub(super) fn matrix_values<'a>(
+    exchange: &'a Exchange,
+    name: &'a str,
+    encoded: bool,
+) -> impl Iterator<Item = Cow<'a, str>> {
+    use crate::runtime_cli::servlet_path::decode_segment;
+    exchange
+        .request_path()
+        .relative_uri()
+        .rsplit('/')
+        .next()
+        .unwrap_or_default()
+        .split(';')
+        .skip(1)
+        .filter_map(move |pair| {
+            let (key, value) = pair.split_once('=').unwrap_or((pair, ""));
+            if decode_segment(key).ok()? != name {
+                return None;
+            }
+            if encoded {
+                Some(Cow::Borrowed(value))
+            } else {
+                decode_segment(value).ok()
+            }
+        })
+}
+
+// REST keeps query and entity values separate, even if a servlet
+// filter has already populated the combined parameter map.
+fn rest_values(exchange: &Exchange, mode: i32, name: &str) -> Vec<String> {
+    match mode {
+        abi::REST_QUERY_VALUES => query_values(exchange, name)
+            .filter_map(decode_query)
+            .collect(),
+        abi::REST_ENCODED_QUERY_VALUES => query_values(exchange, name).map(str::to_owned).collect(),
+        abi::REST_MATRIX_VALUES | abi::REST_ENCODED_MATRIX_VALUES => {
+            matrix_values(exchange, name, mode == abi::REST_ENCODED_MATRIX_VALUES)
+                .map(Cow::into_owned)
+                .collect()
+        }
+        abi::REST_FORM_VALUES => {
+            let State::Complete(Ok(parsed)) = &exchange.parameters_state.state else {
+                return vec![];
+            };
+            parsed
+                .values
+                .get_full(name)
+                .map(|(index, _, values)| {
+                    let start = parsed.form_start.get(index).copied().unwrap_or(0);
+                    values[start..].to_vec()
+                })
+                .unwrap_or_default()
+        }
+        abi::REST_HEADER_VALUES => exchange
+            .request_headers
+            .get_all(name)
+            .iter()
+            .map(|value| value.as_bytes().iter().copied().map(char::from).collect())
+            .collect(),
+        abi::REST_COOKIE_VALUES => super::cookies::request_pairs(&exchange.request_headers)
+            .filter(|(key, _)| *key == name)
+            .map(|(_, value)| {
+                super::cookies::unquote(value)
+                    .iter()
+                    .copied()
+                    .map(char::from)
+                    .collect()
+            })
+            .collect(),
+        _ => unreachable!(),
+    }
+}
+
 fn parameters(
     mut caller: Caller<'_, Host>,
     token: i64,
@@ -559,36 +647,48 @@ fn parameters(
     }
     let mode = mode & !abi::DISPATCH_AWARE;
     let name = name.map(|chars| string(&mut caller, &chars)).transpose()?;
-    parse(&mut caller, token)?;
-    let layers = match active(&mut caller, token)
-        .map(|exchange| layers(exchange))
-        .transpose()
-    {
-        Ok(Some(layers)) => layers,
-        Ok(None) => Vec::new(),
-        Err(failure) => return Ok((failure.status(), None)),
-    };
-    let named = || {
-        layers
-            .iter()
-            .rev()
-            .filter_map(|(_, parsed)| parsed.values.get(name.as_ref()?))
-    };
-    let selection = match mode {
-        abi::FIRST => Selection::First(named().find_map(|values| values.first()).cloned()),
-        abi::VALUES => {
-            let values: Vec<_> = named().flatten().cloned().collect();
-            Selection::List((!values.is_empty()).then_some(values))
-        }
-        abi::NAMES => {
-            let names: IndexSet<_> = layers
+    let layers;
+    let selection = if abi::is_rest_values(mode) {
+        // Generated REST servlets check form parsing before binding. Query,
+        // header and cookie reads must never consume a pending request body.
+        layers = Vec::new();
+        let values = active(&mut caller, token)
+            .zip(name.as_deref())
+            .map(|(exchange, name)| rest_values(exchange, mode, name))
+            .unwrap_or_default();
+        Selection::List(Some(values))
+    } else {
+        parse(&mut caller, token)?;
+        layers = match active(&mut caller, token)
+            .map(|exchange| self::layers(exchange))
+            .transpose()
+        {
+            Ok(Some(layers)) => layers,
+            Ok(None) => Vec::new(),
+            Err(failure) => return Ok((failure.status(), None)),
+        };
+        let named = || {
+            layers
                 .iter()
-                .flat_map(|(_, parsed)| parsed.values.keys())
-                .collect();
-            Selection::List(Some(names.into_iter().cloned().collect()))
+                .rev()
+                .filter_map(|(_, parsed)| parsed.values.get(name.as_ref()?))
+        };
+        match mode {
+            abi::FIRST => Selection::First(named().find_map(|values| values.first()).cloned()),
+            abi::VALUES => {
+                let values: Vec<_> = named().flatten().cloned().collect();
+                Selection::List((!values.is_empty()).then_some(values))
+            }
+            abi::NAMES => {
+                let names: IndexSet<_> = layers
+                    .iter()
+                    .flat_map(|(_, parsed)| parsed.values.keys())
+                    .collect();
+                Selection::List(Some(names.into_iter().cloned().collect()))
+            }
+            abi::MAP => Selection::Map,
+            _ => wasmtime::bail!("unknown Servlet parameter operation {mode}"),
         }
-        abi::MAP => Selection::Map,
-        _ => wasmtime::bail!("unknown Servlet parameter operation {mode}"),
     };
     let text_type = text.ty(&caller)?;
     let values_type = values.ty(&caller)?;

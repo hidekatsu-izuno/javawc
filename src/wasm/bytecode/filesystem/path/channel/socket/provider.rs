@@ -19,6 +19,8 @@ use crate::{
     },
 };
 
+mod discovery;
+
 use super::{Kind, asynchronous, builtin, datagram, fail_if, family, pipe, selector, server};
 
 pub(super) const SELECTOR_PROVIDER: &str = "()Ljava/nio/channels/spi/SelectorProvider;";
@@ -47,7 +49,7 @@ pub(in crate::wasm::bytecode) enum Method {
     Abstract,
     Provider(bool),
     DefaultInherited,
-    DefaultOpenFamily(bool),
+    DefaultOpenFamily,
     OpenDatagram(bool),
     OpenPipe,
     OpenSelector,
@@ -69,8 +71,8 @@ impl Method {
         (Class::Channel(ChannelKind::Socket(Kind::SelectorProvider)), "openServerSocketChannel", OPEN_SERVER) => Self::Abstract,
         (Class::Channel(ChannelKind::Socket(Kind::SelectorProvider)), "openSocketChannel", OPEN_SOCKET) => Self::Abstract,
         (Class::Channel(ChannelKind::Socket(Kind::SelectorProvider)), "inheritedChannel", INHERITED) => Self::DefaultInherited,
-        (Class::Channel(ChannelKind::Socket(Kind::SelectorProvider)), "openSocketChannel", OPEN_SOCKET_FAMILY) => Self::DefaultOpenFamily(false),
-        (Class::Channel(ChannelKind::Socket(Kind::SelectorProvider)), "openServerSocketChannel", OPEN_SERVER_FAMILY) => Self::DefaultOpenFamily(true),
+        (Class::Channel(ChannelKind::Socket(Kind::SelectorProvider)), "openSocketChannel", OPEN_SOCKET_FAMILY) => Self::DefaultOpenFamily,
+        (Class::Channel(ChannelKind::Socket(Kind::SelectorProvider)), "openServerSocketChannel", OPEN_SERVER_FAMILY) => Self::DefaultOpenFamily,
         (Class::Channel(ChannelKind::Socket(Kind::NativeSelectorProvider)), "openDatagramChannel", OPEN_DATAGRAM | OPEN_DATAGRAM_FAMILY) => Self::OpenDatagram(descriptor == OPEN_DATAGRAM_FAMILY),
         (Class::Channel(ChannelKind::Socket(Kind::NativeSelectorProvider)), "openPipe", OPEN_PIPE) => Self::OpenPipe,
         (Class::Channel(ChannelKind::Socket(Kind::NativeSelectorProvider)), "openSelector", OPEN_SELECTOR) => Self::OpenSelector,
@@ -88,7 +90,7 @@ impl Method {
 
     pub(super) fn since(self) -> u16 {
         match self {
-            Self::DefaultOpenFamily(_) | Self::OpenSocket(true) | Self::OpenServer(true) => 15,
+            Self::DefaultOpenFamily | Self::OpenSocket(true) | Self::OpenServer(true) => 15,
             _ => 8,
         }
     }
@@ -114,38 +116,29 @@ impl Method {
                 Vec::new()
             }
             Self::Provider(asynchronous) => {
-                let (base, native, key) = if asynchronous {
-                    (
-                        Kind::AsyncProvider,
-                        Kind::NativeAsyncProvider,
-                        "java/nio/channels/spi/AsynchronousChannelProvider/default",
-                    )
+                let slot = provider_slot(asynchronous, linker);
+                if asynchronous || linker.classes.target_release() >= 17 {
+                    let holder = if asynchronous {
+                        ASYNC_HOLDER
+                    } else {
+                        SELECTOR_HOLDER
+                    };
+                    let class = linker.classes.load_builtin(holder);
+                    code.extend([W::Call(linker.initialize(class)), W::GlobalGet(slot)]);
+                    Vec::new()
                 } else {
-                    (
-                        Kind::SelectorProvider,
-                        Kind::NativeSelectorProvider,
-                        "java/nio/channels/spi/SelectorProvider/default",
-                    )
-                };
-                let base_ty = linker.classes.load_builtin(builtin(base));
-                let impl_ty = linker.builtin_instance(builtin(native));
-                let slot = linker.builtin_global(key, Value::Ref(base_ty));
-                code.extend([
-                    W::GlobalGet(slot),
-                    W::RefIsNull,
-                    W::If(BlockType::Empty),
-                    W::StructNew(impl_ty),
-                    W::GlobalSet(slot),
-                    W::End,
-                    W::GlobalGet(slot),
-                ]);
-                Vec::new()
+                    // Java 8 and 11 retry selector discovery after a failed lookup.
+                    code.extend([W::GlobalGet(slot), W::RefIsNull, W::If(BlockType::Empty)]);
+                    let locals = discover(false, slot, linker, &mut code)?;
+                    code.extend([W::End, W::GlobalGet(slot)]);
+                    locals
+                }
             }
             Self::DefaultInherited => {
                 code.push(W::RefNull(NULL_REF));
                 Vec::new()
             }
-            Self::DefaultOpenFamily(_) => {
+            Self::DefaultOpenFamily => {
                 nonnull(1, linker, &mut code);
                 throw(Builtin::UnsupportedOperationException, linker, &mut code);
                 Vec::new()
@@ -159,7 +152,8 @@ impl Method {
                 let class = linker.classes.load_builtin(builtin(Kind::Native));
                 linker.reflect_allocate(class)?;
                 code.extend([
-                    W::Call(linker.import(Import::NioSocketOpen)),
+                    W::I32Const(0),
+                    W::Call(linker.import(Import::NioSocketOpenForOptions)),
                     W::LocalTee(1),
                     W::I32Const(0),
                     W::I32LtS,
@@ -180,7 +174,8 @@ impl Method {
                 let class = linker.classes.load_builtin(builtin(Kind::NativeServer));
                 linker.reflect_allocate(class)?;
                 code.extend([
-                    W::Call(linker.import(Import::NioSocketOpen)),
+                    W::I32Const(1),
+                    W::Call(linker.import(Import::NioSocketOpenForOptions)),
                     W::LocalTee(1),
                     W::I32Const(0),
                     W::I32LtS,
@@ -190,19 +185,7 @@ impl Method {
                 vec![ValType::I32]
             }
             Self::OpenServer(true) => family::open_for_provider(true, 0, 1, linker, &mut code)?,
-            Self::Inherited => {
-                let call = linker.call(
-                    0,
-                    &MethodRef {
-                        class: "java/lang/System".into(),
-                        name: "inheritedChannel".into(),
-                        descriptor: INHERITED.into(),
-                    },
-                    false,
-                )?;
-                code.push(W::Call(call));
-                Vec::new()
-            }
+            Self::Inherited => super::inherited::native(linker, &mut code)?,
             Self::OpenGroup(fixed) => {
                 asynchronous::group::open_for_provider(fixed, 0, 1, 2, linker, &mut code)?
             }
@@ -213,6 +196,90 @@ impl Method {
         code.push(W::End);
         Ok(Body::new(locals, code))
     }
+}
+
+pub(in crate::wasm::bytecode) const SELECTOR_HOLDER: Builtin =
+    builtin(Kind::SelectorProviderHolder);
+const ASYNC_HOLDER: Builtin = builtin(Kind::AsyncProviderHolder);
+
+pub(in crate::wasm::bytecode) fn holder_kind(class: Builtin) -> Option<bool> {
+    match class {
+        SELECTOR_HOLDER => Some(false),
+        ASYNC_HOLDER => Some(true),
+        _ => None,
+    }
+}
+
+fn contract(asynchronous: bool) -> Builtin {
+    builtin(if asynchronous {
+        Kind::AsyncProvider
+    } else {
+        Kind::SelectorProvider
+    })
+}
+
+fn provider_slot<R: Read + Seek>(asynchronous: bool, linker: &mut Linker<R>) -> u32 {
+    let index = usize::from(asynchronous);
+    if let Some(slot) = linker.nio_providers[index] {
+        return slot;
+    }
+    let base = contract(asynchronous);
+    let class = linker.classes.load_builtin(base);
+    let slot = linker.builtin_global(&format!("{}/default", base.name()), Value::Ref(class));
+    linker.nio_providers[index] = Some(slot);
+    slot
+}
+
+pub(in crate::wasm::bytecode) fn initialize<R: Read + Seek>(
+    asynchronous: bool,
+    linker: &mut Linker<R>,
+) -> Result<Body> {
+    let mut code = Vec::new();
+    let slot = provider_slot(asynchronous, linker);
+    let locals = discover(asynchronous, slot, linker, &mut code)?;
+    code.push(W::End);
+    Ok(Body::new(locals, code))
+}
+
+fn discover<R: Read + Seek>(
+    asynchronous: bool,
+    slot: u32,
+    linker: &mut Linker<R>,
+    code: &mut Vec<W<'static>>,
+) -> Result<Vec<ValType>> {
+    let base = contract(asynchronous);
+    let class = linker.classes.load_builtin(base);
+    let native = linker.builtin_instance(builtin(if asynchronous {
+        Kind::NativeAsyncProvider
+    } else {
+        Kind::NativeSelectorProvider
+    }));
+    discovery::select(base, class, native, slot, asynchronous, linker, code)
+}
+
+pub(super) fn open_tcp<R: Read + Seek>(
+    server: bool,
+    family: bool,
+    linker: &mut Linker<R>,
+    code: &mut Vec<W<'static>>,
+) -> Result<()> {
+    selector_provider(linker, code)?;
+    if family {
+        code.push(W::LocalGet(0));
+    }
+    let (method, descriptor) = match (server, family) {
+        (false, false) => ("openSocketChannel", OPEN_SOCKET),
+        (false, true) => ("openSocketChannel", OPEN_SOCKET_FAMILY),
+        (true, false) => ("openServerSocketChannel", OPEN_SERVER),
+        (true, true) => ("openServerSocketChannel", OPEN_SERVER_FAMILY),
+    };
+    code.push(W::Call(super::virtual_call(
+        builtin(Kind::SelectorProvider),
+        method,
+        descriptor,
+        linker,
+    )?));
+    Ok(())
 }
 
 pub(super) fn selector_provider<R: Read + Seek>(
@@ -254,6 +321,30 @@ pub(super) fn checked_exceptions(
     name: &str,
     descriptor: &str,
 ) -> Option<&'static [&'static str]> {
+    match (owner, name) {
+        (
+            "java/nio/channels/SelectableChannel"
+            | "java/nio/channels/spi/AbstractSelectableChannel",
+            "register",
+        ) => return Some(&["java/nio/channels/ClosedChannelException"]),
+        ("java/nio/channels/spi/AbstractInterruptibleChannel", "end") => {
+            return Some(&["java/nio/channels/AsynchronousCloseException"]);
+        }
+        ("java/nio/channels/spi/AbstractInterruptibleChannel", "close" | "implCloseChannel")
+        | (
+            "java/nio/channels/spi/AbstractSelectableChannel",
+            "implCloseChannel"
+            | "implCloseSelectableChannel"
+            | "implConfigureBlocking"
+            | "configureBlocking",
+        )
+        | ("java/nio/channels/SelectableChannel", "configureBlocking")
+        | ("java/nio/channels/spi/AbstractSelector", "close" | "implCloseSelector")
+        | ("java/nio/channels/Selector", "open" | "close" | "select" | "selectNow") => {
+            return Some(&["java/io/IOException"]);
+        }
+        _ => {}
+    }
     if owner == Kind::SelectorProvider.name() {
         return matches!(
             (name, descriptor),
@@ -269,8 +360,10 @@ pub(super) fn checked_exceptions(
     if owner == Kind::AsyncProvider.name() {
         return matches!(
             (name, descriptor),
-            ("openAsynchronousChannelGroup", OPEN_GROUP_FIXED | OPEN_GROUP_CACHED)
-                | ("openAsynchronousServerSocketChannel", OPEN_ASYNC_SERVER)
+            (
+                "openAsynchronousChannelGroup",
+                OPEN_GROUP_FIXED | OPEN_GROUP_CACHED
+            ) | ("openAsynchronousServerSocketChannel", OPEN_ASYNC_SERVER)
                 | ("openAsynchronousSocketChannel", OPEN_ASYNC_SOCKET)
         )
         .then_some(&["java/io/IOException"]);

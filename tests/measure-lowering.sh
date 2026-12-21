@@ -46,6 +46,10 @@ cases = {
         for (int j = x.length - 1; j >= 0; j--) if (x[j] != null) result += x[j].charAt(0);
         return result;'''),
     'boxing': (200000, 'Integer x = i + 1000; return x.intValue();'),
+    'hash-single': (200000, 'return a.hashCode() + i;'),
+    'hash-short': (200000, 'return a.hashCode() + a.hashCode() + a.hashCode() + a.hashCode() + i;'),
+    'hash-long': (1000, '''String s = keys[i & 1];
+        return s.hashCode() + s.hashCode() + s.hashCode() + s.hashCode() + i;'''),
     'character': (20000, '''char c = (char)i;
         return String.valueOf(c).length() + String.valueOf(c).hashCode()
              + String.valueOf(c).charAt(0);'''),
@@ -172,6 +176,13 @@ for label in selected:
     else:
         count, body = cases[name]
     declaration = ''
+    if name == 'hash-long':
+        declaration = 'static String[] keys = new String[2];'
+        setup = '''char[] units = new char[2048];
+            for (int i=0; i<units.length; i++) units[i]=(char)(i+1);
+            keys[0] = new String(units);
+            units[0] = 'x';
+            keys[1] = new String(units);'''
     if name in ('charset-id-encode', 'charset-id-decode', 'charset-after-aliases'):
         declaration = '''static java.nio.charset.Charset cs;
             static byte[] bytes;'''
@@ -390,7 +401,7 @@ for label in selected:
         if name == 'environment-present':
             token = 'x' * 1024
             env = dict(os.environ, APP_TOKEN=token)
-            flags = ['--env', 'APP_TOKEN=' + token]
+            flags = ['--allow-env', 'APP_TOKEN=' + token]
         reference = check_output([java, '-jar', jar], env=env, text=True).splitlines()[-1]
         modules = [base / f'{i}.wasm' for i in range(len(compilers))]
         times = [[] for _ in modules]

@@ -8,7 +8,7 @@ printf '%s\n' '#!/bin/sh' 'printf OUT' 'printf ERR >&2' > "$work/bin/emit"
 chmod +x "$work/bin/emit"
 javac --release 8 -Xlint:-options -d "$work" tests/fixtures/ProcessRedirectProbe.java
 javac --release 11 -d "$work" tests/fixtures/ProcessDiscardProbe.java
-opts=(--dir "$work/out::." --allow-process "cat=$(type -P cat)" --allow-process "emit=$work/bin/emit")
+opts=(--allow-dir "$work/out::." --allow-process "cat=$(type -P cat)" --allow-process "emit=$work/bin/emit")
 if (( $# == 0 )); then set -- 8 25; fi
 for release in "$@"; do
     for main in ProcessRedirectProbe ProcessDiscardProbe; do

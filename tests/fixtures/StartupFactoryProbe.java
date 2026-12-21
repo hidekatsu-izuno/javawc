@@ -31,7 +31,7 @@ public class StartupFactoryProbe {
 
     public static void main(String[] args) throws Exception {
         System.setProperty(KEY, "NotTheStartupValue");
-        Security.setProperty(KEY, "StartupFactoryProbe$Factory");
+        if (args.length == 0) Security.setProperty(KEY, "StartupFactoryProbe$Factory");
         try {
             verify();
         } catch (ExceptionInInitializerError e) {

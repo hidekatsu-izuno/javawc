@@ -647,13 +647,8 @@ impl Options {
         }
         let selected = if input.direct == 1 {
             let scheme = if self.secure { "https" } else { "http" };
-            super::proxy::select(
-                &runtime.properties,
-                scheme,
-                &self.tunnel_host,
-                input.release,
-            )
-            .map_err(|error| (status::ARGUMENT, error))?
+            super::proxy::select(runtime, scheme, &self.tunnel_host, input.release)
+                .map_err(|error| (status::ARGUMENT, error))?
         } else {
             None
         };
@@ -687,6 +682,9 @@ async fn open(opening: Opening) -> Outcome {
         default_proxy,
         proxy_authentication,
     } = opening;
+    if !crate::runtime_cli::network::permits_host(&options.host, options.port) {
+        return Outcome::Failure(status::IO, "WebSocket destination denied".into());
+    }
     let (endpoint, rules) = match (default_proxy, &proxy) {
         (Some(DefaultProxy { endpoint, rules }), _) => (Some(endpoint), Some(rules)),
         (None, Some(proxy)) if select_proxy => match proxy.proxy(&options.address).await {

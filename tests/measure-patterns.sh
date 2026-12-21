@@ -18,9 +18,8 @@ for round in {0..6}; do
     order=(base auto)
     if (( round % 2 == 0 )); then order=(auto base); fi
     for name in "${order[@]}"; do
-        export JAVAWC_AOT_CACHE_DIR="$work/$name"
         /usr/bin/time -f '%M %e' -o "$work/$name.$round.time" \
-            "$cli" run "$work/$name.wasm" >"$work/$name.$round.out"
+            "$cli" run --aot-cache-dir "$work/$name" "$work/$name.wasm" >"$work/$name.$round.out"
         cut -d' ' -f1-3 "$work/$name.$round.out" > "$work/actual"
         diff -u "$work/expected" "$work/actual"
     done

@@ -15,7 +15,7 @@ use super::{
     reference_field, string,
 };
 use crate::runtime_cli::{
-    archive::{Runtime, integer_parse, object::Payload as _, uri},
+    archive::{Runtime, filesystem, integer_parse, object::Payload as _, uri},
     tls,
 };
 
@@ -29,8 +29,7 @@ pub(super) fn link<T: 'static>(
         move |mut caller: Caller<'_, T>, address: GuestArray, release: i32| {
             let text = string(&mut caller, &address)?;
             let selected = uri::proxy_target(&text).and_then(|(scheme, host)| {
-                let properties = &runtime(caller.data_mut()).properties;
-                select(properties, scheme, &host, release)
+                select(runtime(caller.data_mut()), scheme, &host, release)
                     .map(|route| route.map(|(kind, host, port)| (kind, host.to_owned(), port)))
             });
             let (kind, port, host) = match selected {
@@ -54,8 +53,28 @@ const PROXY: Property = ("proxyHost", "proxyPort");
 const SOCKS: Property = ("socksProxyHost", "socksProxyPort");
 const LOCAL_HOSTS: &str = "localhost|127.*|[::1]|0.0.0.0|[::0]";
 
+fn net_properties(runtime: &Runtime, release: i32) -> HashMap<String, String> {
+    let mut values = HashMap::new();
+    let _ = filesystem::read_properties(runtime, filesystem::Configuration::Network, release, |(key, value)| {
+        let Ok(key) = String::from_utf16(&key) else {
+            return;
+        };
+        if [HTTP, HTTPS, FTP, LEGACY_FTP, PROXY, SOCKS]
+            .iter()
+            .any(|&(host, port)| key == host || key == port)
+            || matches!(
+                key.as_str(),
+                "http.nonProxyHosts" | "ftp.nonProxyHosts" | "socksNonProxyHosts"
+            )
+        {
+            values.insert(key, String::from_utf16_lossy(&value));
+        }
+    });
+    values
+}
+
 pub(super) fn select<'a>(
-    properties: &'a HashMap<String, String>,
+    runtime: &'a Runtime,
     scheme: &str,
     host: &str,
     release: i32,
@@ -68,15 +87,19 @@ pub(super) fn select<'a>(
             "socket" => (&[SOCKS], "socksNonProxyHosts", 1080),
             _ => return Ok(None),
         };
+    let defaults = runtime
+        .net_properties
+        .get_or_init(|| net_properties(runtime, release));
+    let get = |name: &str| runtime.properties.get(name).or_else(|| defaults.get(name));
     let Some((selected, proxy_host)) = candidates.iter().find_map(|&(name, port)| {
-        let host = properties.get(name)?.as_str();
+        let host = get(name)?.as_str();
         (!host.is_empty()).then_some(((name, port), host))
     }) else {
         return Ok(None);
     };
     let host = host.to_lowercase();
     // An explicitly empty list opts out of the default loopback exclusions.
-    let excluded = match properties.get(exceptions) {
+    let excluded = match get(exceptions) {
         Some(patterns) if patterns.is_empty() => false,
         Some(patterns) => matches_hosts(patterns, &host) || matches_hosts(LOCAL_HOSTS, &host),
         None => matches_hosts(LOCAL_HOSTS, &host),
@@ -85,8 +108,7 @@ pub(super) fn select<'a>(
         return Ok(None);
     }
     let property_port = |name| {
-        properties
-            .get(name)
+        get(name)
             .and_then(|port| decode_number(port, release))
             .filter(|&port| port != 0)
     };

@@ -462,6 +462,12 @@ fn read<T>(
         } else if channels == 1 && !existing && matches!(options[12], 0 | 10) {
             raster_kind = Some(10);
         }
+        if options[12] != 10 && raster_mapping.is_none()
+            && let Some(frame) = &mut jpeg_frame
+            && frame.prepare_rgb(&src.data[offset..]).is_err()
+        {
+            return Ok(invalid());
+        }
     }
     if src.tiff {
         let Some(layout) = tiff::layout(&src.data, offset) else {

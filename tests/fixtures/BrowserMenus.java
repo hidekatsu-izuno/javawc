@@ -47,6 +47,8 @@ public class BrowserMenus {
     void confirm(String command) {
         approved = false;
         Dialog dialog = new Dialog(frame, "Confirm " + command, true);
+        if (!dialog.isModal() || dialog.getOwner() != frame || dialog.isVisible())
+            throw new AssertionError();
         dialog.setLayout(new FlowLayout());
         Button ok = new Button("OK");
         ok.addActionListener(e -> {
@@ -55,10 +57,25 @@ public class BrowserMenus {
         });
         dialog.add(ok);
         dialog.addWindowListener(new WindowAdapter() {
-            public void windowClosing(WindowEvent e) { e.getWindow().dispose(); }
+            public void windowOpened(WindowEvent e) {
+                if (e.getID() != WindowEvent.WINDOW_OPENED || e.getWindow() != dialog)
+                    throw new AssertionError();
+                System.out.println("opened");
+            }
+            public void windowClosing(WindowEvent e) {
+                if (e.getID() != WindowEvent.WINDOW_CLOSING) throw new AssertionError();
+                System.out.println("closing");
+                e.getWindow().dispose();
+            }
+            public void windowClosed(WindowEvent e) {
+                if (e.getID() != WindowEvent.WINDOW_CLOSED || e.getWindow().isVisible())
+                    throw new AssertionError();
+                System.out.println("closed");
+            }
         });
         dialog.pack();
         dialog.setVisible(true);
+        if (dialog.isVisible()) throw new AssertionError();
         state.setText(approved ? "Approved" : "Cancelled");
     }
 }

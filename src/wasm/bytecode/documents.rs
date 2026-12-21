@@ -9,6 +9,7 @@ mod input_reader;
 pub(super) use input_reader::synchronize as synchronize_stream;
 pub(super) use input_reader::{channel_reader_buffer, synchronize};
 mod filter_reader;
+mod jaxp;
 mod json_builder_factory;
 mod json_document;
 mod json_factory;

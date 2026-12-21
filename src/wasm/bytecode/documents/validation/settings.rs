@@ -111,6 +111,9 @@ pub(super) fn emit<R: Read + Seek>(
             let options = instance(SchemaOptions, l);
             if set {
                 c.extend([cast(options), W::LocalGet(2), W::I32Eqz, store(options, 0)]);
+                if factory && l.classes.target_release() >= 25 {
+                    jaxp::secure(class, l, c);
+                }
             } else {
                 self::insecure(l, c);
                 c.push(W::I32Eqz);
@@ -190,7 +193,7 @@ pub(super) fn named_factory<R: Read + Seek>(
     c.push(W::Block(BlockType::Empty));
     let standard = "com.sun.org.apache.xerces.internal.jaxp.validation.XMLSchemaFactory";
     key_test(standard, l, c);
-    factory(l, c);
+    factory(class, jaxp::Factory::NamedSchema, l, c)?;
     c.extend([W::LocalSet(3), W::Br(1), W::End]);
     while let Some(name) = pending.pop() {
         if !seen.insert(name.clone()) {
@@ -243,21 +246,31 @@ pub(super) fn named_factory<R: Read + Seek>(
     ]);
     reject(ARGUMENT, l, c);
     c.push(W::LocalGet(3));
-    Ok(vec![PAYLOAD])
+    Ok(vec![PAYLOAD, PAYLOAD])
 }
 
 // Share only the mutable secure-processing flag. Keeping the factory alive
 // here would also retain its application resolver and error handler.
-pub(super) fn factory<R: Read + Seek>(l: &mut Linker<R>, c: &mut Vec<W<'static>>) {
+pub(super) fn factory<R: Read + Seek>(
+    class: u32,
+    kind: jaxp::Factory,
+    l: &mut Linker<R>,
+    c: &mut Vec<W<'static>>,
+) -> Result<()> {
     c.extend([
         NONE,
         NONE,
         W::StructNewDefault(instance(SchemaOptions, l)),
         W::I32Const(0),
-        NONE,
-        NONE,
-        W::StructNew(instance(SchemaFactoryImpl, l)),
     ]);
+    let first = match kind {
+        jaxp::Factory::NamedSchema => 3,
+        jaxp::Factory::DefaultSchema => 0,
+        _ => 1,
+    };
+    jaxp::defaults(class, kind, first, l, c)?;
+    c.push(W::StructNew(instance(SchemaFactoryImpl, l)));
+    Ok(())
 }
 fn insecure<R: Read + Seek>(l: &mut Linker<R>, c: &mut Vec<W<'static>>) {
     let options = instance(SchemaOptions, l);

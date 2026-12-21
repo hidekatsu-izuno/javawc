@@ -379,7 +379,7 @@ impl Op {
                     ]);
                     reject(FACTORY_ERROR, linker, code);
                 }
-                access::factory(class, linker, code)?;
+                return access::factory(class, named, linker, code);
             }
             Self::NewTransformer => {
                 code.push(W::Call(linker.import(Import::XmlOptionsNew)));
@@ -544,7 +544,7 @@ impl Op {
     }
 }
 
-fn literal<R: Read + Seek>(value: &str, linker: &mut Linker<R>) -> W<'static> {
+pub(super) fn literal<R: Read + Seek>(value: &str, linker: &mut Linker<R>) -> W<'static> {
     W::Call(
         linker
             .string_literal(&value.encode_utf16().collect::<Vec<_>>())
@@ -632,7 +632,7 @@ pub(super) fn chars<R: Read + Seek>(
     Ok(())
 }
 
-fn wrap_string<R: Read + Seek>(local: u32, linker: &mut Linker<R>, code: &mut Vec<W<'static>>) {
+pub(super) fn wrap_string<R: Read + Seek>(local: u32, linker: &mut Linker<R>, code: &mut Vec<W<'static>>) {
     code.extend([
         W::LocalGet(local),
         W::RefIsNull,

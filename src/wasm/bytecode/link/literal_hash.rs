@@ -56,15 +56,28 @@ impl<R: Read + Seek> Linker<R> {
         let mut code = Vec::new();
         for &id in &self.hint_sets[set as usize] {
             // A hint refers only to tasks already queued before this one.
-            let Definition::StringLiteral { global, .. } = definitions[id as usize] else {
+            let Definition::StringLiteral { global, slot, .. } = definitions[id as usize] else {
                 continue;
             };
             let Task::Literal(units) = &self.queue[id as usize] else {
                 continue;
             };
+            code.extend([W::LocalGet(0), W::GlobalGet(global)]);
+            if let Some((storage, arm)) = slot {
+                // Testing a candidate must not initialize its pool or string.
+                code.extend([
+                    W::RefIsNull,
+                    W::If(BlockType::Result(super::super::exceptions::PAYLOAD)),
+                    W::RefNull(NULL_REF),
+                    W::Else,
+                    W::GlobalGet(global),
+                    super::super::documents::cast(storage),
+                    W::I32Const(i32::from(arm)),
+                    W::ArrayGet(storage),
+                    W::End,
+                ]);
+            }
             code.extend([
-                W::LocalGet(0),
-                W::GlobalGet(global),
                 W::RefEq,
                 W::If(BlockType::Empty),
                 W::I32Const(hash(units)),

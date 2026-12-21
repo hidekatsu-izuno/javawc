@@ -1,6 +1,6 @@
 //! Guest selection-key identity, interest, ready operations and attachment.
 
-use super::{CANCELLED, Kind, builtin, cast_heap, fail_if, field, new_set, put, set_method, store, virtual_call};
+use super::{Kind, builtin, fail_if, field, store, virtual_call};
 use crate::{
     java::classfile::{ABSTRACT, FINAL, PROTECTED, PUBLIC},
     wasm::bytecode::{
@@ -70,7 +70,7 @@ impl Method {
         (Class::Channel(ChannelKind::Socket(Kind::NativeKey)), "readyOps", "()I") => Self::Ready,
     }
 
-    pub(super) fn since(self) -> u16 {
+    pub(in super::super) fn since(self) -> u16 {
         if matches!(self, Self::InterestOp(_)) {
             11
         } else {
@@ -114,12 +114,12 @@ impl Method {
                 code.push(W::I32Eqz);
             }
             Self::Cancel => {
-                const SEL: u32 = 1;
-                const SET: u32 = 2;
-                let abstract_sel = linker.classes.load_builtin(builtin(Kind::AbstractSelector));
+                // Only the first cancellation goes into a custom selector's set.
+                // The native selector uses a null set and sweeps invalid keys.
                 field(validity, INVALID, 0, &mut code);
                 code.extend([W::I32Eqz, W::If(BlockType::Empty)]);
                 store(validity, INVALID, W::I32Const(1), &mut code);
+                let selector = linker.classes.load_builtin(builtin(Kind::AbstractSelector));
                 code.extend([
                     W::LocalGet(0),
                     W::Call(virtual_call(
@@ -128,24 +128,25 @@ impl Method {
                         OWNER_TYPE,
                         linker,
                     )?),
-                    W::LocalTee(SEL),
-                    W::RefTestNonNull(cast_heap(abstract_sel)),
+                    W::LocalTee(1),
+                    W::RefTestNonNull(super::super::cast_heap(selector)),
                     W::If(BlockType::Empty),
                 ]);
-                field(abstract_sel, CANCELLED, SEL, &mut code);
-                code.extend([W::LocalTee(SET), W::RefIsNull, W::If(BlockType::Empty)]);
-                new_set(abstract_sel, SET, linker, &mut code)?;
-                put(abstract_sel, CANCELLED, SEL, W::LocalGet(SET), &mut code);
+                field(selector, super::CANCELLED, 1, &mut code);
                 code.extend([
-                    W::End,
-                    W::LocalGet(SET),
+                    W::LocalTee(1),
+                    W::RefIsNull,
+                    W::I32Eqz,
+                    W::If(BlockType::Empty),
+                    W::LocalGet(1),
                     W::LocalGet(0),
-                    W::Call(set_method("add", "(Ljava/lang/Object;)Z", linker)?),
+                    W::Call(super::set_method("add", super::ELEMENT_OP, linker)?),
                     W::Drop,
                     W::End,
                     W::End,
+                    W::End,
                 ]);
-                locals.extend([PAYLOAD, PAYLOAD]);
+                locals.push(PAYLOAD);
             }
             Self::Reference(index) => field(class, index, 0, &mut code),
             Self::Interests(update) => {

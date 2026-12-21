@@ -10,7 +10,7 @@ pub(in crate::runtime_cli) const INTERFACE: &str = "javawc:runtime/network@0.18.
 impl Datagrams {
     pub(super) async fn open_ip_socket(&mut self, ipv6: bool, stream: bool, reuse: bool) -> Result<i32> {
         #[cfg(target_os = "linux")]
-        if !stream {
+        if !stream && crate::runtime_cli::network::unrestricted() {
             return Ok(self.open_host_udp(ipv6, reuse));
         }
         self.open_configured_socket(ipv6, stream, reuse).await

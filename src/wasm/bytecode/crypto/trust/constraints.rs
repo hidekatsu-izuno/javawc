@@ -214,6 +214,8 @@ pub(super) fn verify<R: Read + Seek>(
         I32Const(kind),
         LocalGet(PARAMETERS),
         I32Const(0),
+        RefNull(crate::wasm::bytecode::link::NULL_REF),
+        RefNull(crate::wasm::bytecode::link::NULL_REF),
         StructNew(instance(AlgorithmParameters, l)),
         LocalSet(PARAMETERS),
         End,

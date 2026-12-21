@@ -7,6 +7,7 @@ use wasm_encoder::{BlockType, HeapType, Instruction as W, ValType};
 
 use crate::java::classfile::{PRIVATE, STATIC, VARARGS};
 use crate::wasm::bytecode::{
+    Body, Signature, Value, arrays,
     boxing::Primitive,
     concat,
     documents::{cast, field, nonnull, throw, virtual_call},
@@ -14,17 +15,21 @@ use crate::wasm::bytecode::{
     instant::static_call,
     link::{Linker, NULL_REF},
     reflection::Type,
+    resource::serialization,
 };
 
 use super::{Class, lookup, method_handle, method_type, mh_proxies};
 
 pub(super) const OWNER: Builtin = Builtin::Language(Class::LambdaMetafactory);
-pub(super) const HANDLER: Builtin = Builtin::Language(Class::LambdaProxyHandler);
+pub(in crate::wasm::bytecode) const HANDLER: Builtin = Builtin::Language(Class::LambdaProxyHandler);
 
 // LambdaProxyHandler fields: 0 = samName (String), 1 = boundTarget (MethodHandle)
 const SAM_NAME: u32 = 0;
 const BOUND_TARGET: u32 = 1;
-pub(in crate::wasm::bytecode) const HANDLER_FIELDS: &[ValType] = &[PAYLOAD; 2];
+// Slots 2..4 are the bridge descriptors, serialized form and lookup class.
+pub(in crate::wasm::bytecode) const SERIALIZED: u32 = 3;
+pub(in crate::wasm::bytecode) const HANDLER_FIELDS: &[ValType] = &[PAYLOAD; 5];
+const WIRE: Builtin = Builtin::Serialization(serialization::Class::Lambda);
 
 const META_DESC: &str = "(Ljava/lang/invoke/MethodHandles$Lookup;Ljava/lang/String;Ljava/lang/invoke/MethodType;Ljava/lang/invoke/MethodType;Ljava/lang/invoke/MethodHandle;Ljava/lang/invoke/MethodType;)Ljava/lang/invoke/CallSite;";
 const ALT_DESC: &str = "(Ljava/lang/invoke/MethodHandles$Lookup;Ljava/lang/String;Ljava/lang/invoke/MethodType;[Ljava/lang/Object;)Ljava/lang/invoke/CallSite;";
@@ -86,11 +91,7 @@ impl Method {
     }
 }
 
-fn reject_lce<R: Read + Seek>(
-    message: &str,
-    linker: &mut Linker<R>,
-    code: &mut Vec<W<'static>>,
-) {
+fn reject_lce<R: Read + Seek>(message: &str, linker: &mut Linker<R>, code: &mut Vec<W<'static>>) {
     code.push(W::If(BlockType::Empty));
     exceptions::throw_new_with_message(
         linker.exception(Builtin::LambdaConversionException),
@@ -100,11 +101,7 @@ fn reject_lce<R: Read + Seek>(
     code.push(W::End);
 }
 
-fn reject_iae<R: Read + Seek>(
-    message: &str,
-    linker: &mut Linker<R>,
-    code: &mut Vec<W<'static>>,
-) {
+fn reject_iae<R: Read + Seek>(message: &str, linker: &mut Linker<R>, code: &mut Vec<W<'static>>) {
     code.push(W::If(BlockType::Empty));
     exceptions::throw_new_with_message(
         linker.exception(Builtin::IllegalArgumentException),
@@ -137,7 +134,13 @@ fn emit_metafactory<R: Read + Seek>(
             array_type_index: objects,
             array_size: 4,
         },
-        W::Call(static_call(class, OWNER, "altMetafactory", ALT_DESC, linker)?),
+        W::Call(static_call(
+            class,
+            OWNER,
+            "altMetafactory",
+            ALT_DESC,
+            linker,
+        )?),
     ]);
     Ok(vec![])
 }
@@ -173,6 +176,84 @@ fn extract_arg<R: Read + Seek>(
     reject_iae("argument has wrong type", linker, code);
 }
 
+/// Strict linkage permits boxing followed by a reference widening, or
+/// unboxing followed by a primitive widening. MethodHandle.asType also
+/// accepts downcasts, which would defer invalid lambda signatures to invocation.
+fn strict_conversion<R: Read + Seek>(
+    from: u32,
+    to: u32,
+    assignable: u32,
+    linker: &mut Linker<R>,
+    code: &mut Vec<W<'static>>,
+) -> Result<()> {
+    let primitive = virtual_call(Builtin::Class, "isPrimitive", "()Z", linker)?;
+    code.extend([
+        W::Block(BlockType::Result(ValType::I32)),
+        W::LocalGet(from),
+        W::LocalGet(to),
+        W::RefEq,
+        W::If(BlockType::Empty),
+        W::I32Const(1),
+        W::Br(1),
+        W::End,
+        W::LocalGet(to),
+        W::Call(primitive),
+        W::If(BlockType::Empty),
+    ]);
+    for source in Primitive::VALUES {
+        let wrapper = linker.classes.load_builtin(Builtin::Wrapper(source));
+        code.extend([
+            W::LocalGet(from),
+            W::Call(linker.primitive_mirror(source).1),
+            W::RefEq,
+            W::LocalGet(from),
+            W::Call(linker.class_mirror(wrapper).1),
+            W::RefEq,
+            W::I32Or,
+            W::If(BlockType::Empty),
+            W::I32Const(0),
+        ]);
+        for target in Primitive::VALUES {
+            if source.widens_to(target) {
+                code.extend([
+                    W::LocalGet(to),
+                    W::Call(linker.primitive_mirror(target).1),
+                    W::RefEq,
+                    W::I32Or,
+                ]);
+            }
+        }
+        code.extend([W::Br(2), W::End]);
+    }
+    code.extend([W::I32Const(0), W::Br(1), W::End]);
+    // void can only be converted to itself, handled by the equality test.
+    code.extend([
+        W::LocalGet(from),
+        W::Call(VOID.mirror(linker)),
+        W::RefEq,
+        W::If(BlockType::Empty),
+        W::I32Const(0),
+        W::Br(1),
+        W::End,
+        W::LocalGet(to),
+        W::Block(BlockType::Result(PAYLOAD)),
+    ]);
+    for source in Primitive::VALUES {
+        let wrapper = linker.classes.load_builtin(Builtin::Wrapper(source));
+        code.extend([
+            W::LocalGet(from),
+            W::Call(linker.primitive_mirror(source).1),
+            W::RefEq,
+            W::If(BlockType::Empty),
+            W::Call(linker.class_mirror(wrapper).1),
+            W::Br(1),
+            W::End,
+        ]);
+    }
+    code.extend([W::LocalGet(from), W::End, W::Call(assignable), W::End]);
+    Ok(())
+}
+
 fn emit_alt_metafactory<R: Read + Seek>(
     class: u32,
     linker: &mut Linker<R>,
@@ -196,6 +277,15 @@ fn emit_alt_metafactory<R: Read + Seek>(
     const LOADER: u32 = 18;
     const ADAPTED_IMPL: u32 = 19;
     const FINAL_IFACES: u32 = 20;
+    const BRIDGE: u32 = 21;
+    const REF_KIND: u32 = 22;
+    const CAPTURES: u32 = 23;
+    const IMPL_TYPE: u32 = 24;
+    const FROM: u32 = 25;
+    const TO: u32 = 26;
+    const BRIDGES: u32 = 27;
+    const INFO: u32 = 28;
+    const TEMPLATE: u32 = 29;
 
     linker.handle_features.lambda_factory = true;
 
@@ -207,10 +297,12 @@ fn emit_alt_metafactory<R: Read + Seek>(
     let class_array = linker.classes.load("[Ljava/lang/Class;")?;
     let mt_cls = linker.classes.load_builtin(method_type::BUILTIN);
     let mh_cls = linker.classes.load_builtin(method_handle::HANDLE);
-    let int_cls = linker.classes.load_builtin(Builtin::Wrapper(Primitive::Int));
+    let int_cls = linker
+        .classes
+        .load_builtin(Builtin::Wrapper(Primitive::Int));
     let cls_cls = linker.classes.load_builtin(Builtin::Class);
     let serializable = linker.classes.load_builtin(Builtin::Serializable);
-    let handler_cls = linker.builtin_instance(HANDLER);
+
     let ccs_cls = linker.builtin_instance(Builtin::Language(Class::ConstantCallSite));
     let mh_inst = linker.builtin_instance(method_handle::HANDLE);
     let wmte = linker.exception(Builtin::WrongMethodTypeException);
@@ -235,7 +327,7 @@ fn emit_alt_metafactory<R: Read + Seek>(
         "()Ljava/lang/invoke/MethodType;",
         linker,
     )?;
-    let mh_varargs = virtual_call(method_handle::HANDLE, "isVarargsCollector", "()Z", linker)?;
+
     let mh_as_type = virtual_call(
         method_handle::HANDLE,
         "asType",
@@ -247,13 +339,6 @@ fn emit_alt_metafactory<R: Read + Seek>(
         Builtin::Class,
         "getClassLoader",
         "()Ljava/lang/ClassLoader;",
-        linker,
-    )?;
-    let new_proxy = static_call(
-        class,
-        Builtin::Proxy,
-        "newProxyInstance",
-        "(Ljava/lang/ClassLoader;[Ljava/lang/Class;Ljava/lang/reflect/InvocationHandler;)Ljava/lang/Object;",
         linker,
     )?;
     let constant_mh = static_call(
@@ -268,14 +353,22 @@ fn emit_alt_metafactory<R: Read + Seek>(
         nonnull(arg, linker, code);
     }
 
-    // Caller must have full privilege access (PRIVATE lookup mode).
-    code.extend([
-        W::LocalGet(0),
-        W::Call(virtual_call(lookup::BUILTIN, "lookupModes", "()I", linker)?),
-        W::I32Const(i32::from(PRIVATE)),
-        W::I32And,
-        W::I32Eqz,
-    ]);
+    code.push(W::LocalGet(0));
+    if linker.classes.target_release() >= 15 {
+        code.push(W::Call(virtual_call(
+            lookup::BUILTIN,
+            "hasFullPrivilegeAccess",
+            "()Z",
+            linker,
+        )?));
+    } else {
+        code.extend([
+            W::Call(virtual_call(lookup::BUILTIN, "lookupModes", "()I", linker)?),
+            W::I32Const(i32::from(PRIVATE)),
+            W::I32And,
+        ]);
+    }
+    code.push(W::I32Eqz);
     reject_lce("Invalid caller", linker, code);
 
     // Extract mandatory args: samType, impl, dynType, flags.
@@ -368,7 +461,8 @@ fn emit_alt_metafactory<R: Read + Seek>(
     emit_append_unique_iface(IFACES, IFACE_COUNT, TEMP, J, DUP, class_array, code);
     code.push(W::End);
 
-    // Parse FLAG_BRIDGES (validate count, types, and parameter counts)
+    // Keep the bridge slice for descriptor validation after parsing.
+    code.extend([W::LocalGet(LEN), W::LocalSet(BRIDGE)]);
     code.extend([
         W::LocalGet(FLAGS),
         W::I32Const(FLAG_BRIDGES),
@@ -379,6 +473,24 @@ fn emit_alt_metafactory<R: Read + Seek>(
     field(int_cls, 0, TEMP, code);
     code.extend([W::LocalTee(COUNT), W::I32Const(0), W::I32LtS]);
     reject_iae("negative bridge count", linker, code);
+    code.extend([
+        W::LocalGet(COUNT),
+        W::LocalGet(LEN),
+        W::LocalGet(POS),
+        W::I32Sub,
+        W::I32GtU,
+    ]);
+    reject_iae("missing bridge argument", linker, code);
+    code.extend([
+        W::LocalGet(COUNT),
+        W::If(BlockType::Empty),
+        W::LocalGet(COUNT),
+        W::ArrayNewDefault(objects),
+        W::LocalSet(BRIDGES),
+        W::End,
+        W::LocalGet(POS),
+        W::LocalSet(BRIDGE),
+    ]);
     code.extend([
         W::I32Const(0),
         W::LocalSet(IDX),
@@ -391,14 +503,17 @@ fn emit_alt_metafactory<R: Read + Seek>(
     ]);
     extract_arg(3, POS, LEN, mt_cls, TEMP, storage, linker, code);
     code.extend([
+        W::LocalGet(BRIDGES),
+        cast(objects),
+        W::LocalGet(IDX),
         W::LocalGet(TEMP),
-        W::Call(pcount),
-        W::LocalGet(SAM_TYPE),
-        W::Call(pcount),
-        W::I32Ne,
-    ]);
-    reject_lce("Bridge method arity mismatch", linker, code);
-    code.extend([
+        W::Call(virtual_call(
+            method_type::BUILTIN,
+            "toMethodDescriptorString",
+            TEXT,
+            linker,
+        )?),
+        W::ArraySet(objects),
         W::LocalGet(IDX),
         W::I32Const(1),
         W::I32Add,
@@ -409,37 +524,241 @@ fn emit_alt_metafactory<R: Read + Seek>(
         W::End,
     ]);
 
-    // Validate SAM and instantiated method types and implementation handle compatibility:
-    // 1. samType.parameterCount() == dynType.parameterCount()
-    code.extend([
-        W::LocalGet(SAM_TYPE),
-        W::Call(pcount),
-        W::LocalGet(DYN_TYPE),
-        W::Call(pcount),
-        W::I32Ne,
-    ]);
-    reject_lce("Incorrect number of parameters for instantiated method", linker, code);
+    code.extend([W::LocalGet(POS), W::LocalGet(LEN), W::I32Ne]);
+    reject_iae("too many arguments", linker, code);
 
-    // 2. If non-varargs, factoryType.parameterCount() + dynType.parameterCount() == impl.type().parameterCount()
+    let index_of = virtual_call(Builtin::String, "indexOf", "(I)I", linker)?;
     code.extend([
+        W::LocalGet(1),
+        W::Call(virtual_call(Builtin::String, "isEmpty", "()Z", linker)?),
+    ]);
+    for ch in b".;[/<>" {
+        code.extend([
+            W::LocalGet(1),
+            W::I32Const(i32::from(*ch)),
+            W::Call(index_of),
+            W::I32Const(0),
+            W::I32GeS,
+            W::I32Or,
+        ]);
+    }
+    reject_lce("Illegal lambda method name", linker, code);
+
+    // revealDirect enforces the caller's access rights in addition to
+    // excluding combinators. Only invocation and constructor kinds are legal.
+    code.push(W::Block(BlockType::Empty));
+    exceptions::open_catch(code);
+    code.extend([
+        W::LocalGet(0),
         W::LocalGet(IMPL),
-        W::Call(mh_varargs),
+        W::Call(virtual_call(
+            lookup::BUILTIN,
+            "revealDirect",
+            "(Ljava/lang/invoke/MethodHandle;)Ljava/lang/invoke/MethodHandleInfo;",
+            linker,
+        )?),
+        W::LocalTee(INFO),
+        W::Call(virtual_call(
+            Builtin::Language(Class::MethodHandleInfo),
+            "getReferenceKind",
+            "()I",
+            linker,
+        )?),
+        W::LocalSet(REF_KIND),
+        W::Br(2),
+    ]);
+    exceptions::close_catch(code);
+    code.extend([
+        W::LocalTee(TEMP),
+        W::RefTestNonNull(HeapType::Concrete(
+            linker.exception(Builtin::IllegalArgumentException),
+        )),
         W::I32Eqz,
         W::If(BlockType::Empty),
+        W::LocalGet(TEMP),
+        W::Throw(exceptions::TAG),
+        W::End,
+    ]);
+    exceptions::throw_new_with_message(
+        linker.exception(Builtin::LambdaConversionException),
+        W::Call(concat::word(
+            "Implementation is not direct or accessible",
+            linker,
+        )),
+        code,
+    );
+    code.extend([W::End, W::LocalGet(REF_KIND), W::I32Const(5), W::I32LtS]);
+    reject_lce("Unsupported implementation kind", linker, code);
+
+    let parameter = virtual_call(
+        method_type::BUILTIN,
+        "parameterType",
+        "(I)Ljava/lang/Class;",
+        linker,
+    )?;
+    let assignable = virtual_call(
+        Builtin::Class,
+        "isAssignableFrom",
+        "(Ljava/lang/Class;)Z",
+        linker,
+    )?;
+    code.extend([
         W::LocalGet(2),
         W::Call(pcount),
+        W::LocalSet(CAPTURES),
+        W::LocalGet(IMPL),
+        W::Call(mh_type),
+        W::LocalTee(IMPL_TYPE),
+        W::Call(pcount),
+        W::LocalGet(CAPTURES),
         W::LocalGet(DYN_TYPE),
         W::Call(pcount),
         W::I32Add,
-        W::LocalGet(IMPL),
-        W::Call(mh_type),
+        W::I32Ne,
+    ]);
+    reject_lce(
+        "Incorrect number of parameters for implementation method",
+        linker,
+        code,
+    );
+
+    // Check each implementation parameter, including a bound or unbound receiver.
+    code.extend([
+        W::I32Const(0),
+        W::LocalSet(IDX),
+        W::Block(BlockType::Empty),
+        W::Loop(BlockType::Empty),
+        W::LocalGet(IDX),
+        W::LocalGet(IMPL_TYPE),
+        W::Call(pcount),
+        W::I32GeU,
+        W::BrIf(1),
+        W::LocalGet(IMPL_TYPE),
+        W::LocalGet(IDX),
+        W::Call(parameter),
+        W::LocalSet(TO),
+        W::LocalGet(IDX),
+        W::LocalGet(CAPTURES),
+        W::I32LtU,
+        W::If(BlockType::Result(PAYLOAD)),
+        W::LocalGet(2),
+        W::LocalGet(IDX),
+        W::Call(parameter),
+        W::Else,
+        W::LocalGet(DYN_TYPE),
+        W::LocalGet(IDX),
+        W::LocalGet(CAPTURES),
+        W::I32Sub,
+        W::Call(parameter),
+        W::End,
+        W::LocalSet(FROM),
+        // JVM reference kinds 5, 7 and 9 have receivers. Kinds 6 and 8 do not.
+        W::LocalGet(IDX),
+        W::I32Eqz,
+        W::LocalGet(REF_KIND),
+        W::I32And,
+        W::If(BlockType::Result(ValType::I32)),
+        W::LocalGet(TO),
+        W::LocalGet(FROM),
+        W::Call(assignable),
+        W::Else,
+        W::LocalGet(IDX),
+        W::LocalGet(CAPTURES),
+        W::I32LtU,
+        W::If(BlockType::Result(ValType::I32)),
+        W::LocalGet(FROM),
+        W::LocalGet(TO),
+        W::RefEq,
+        W::Else,
+    ]);
+    strict_conversion(FROM, TO, assignable, linker, code)?;
+    code.extend([W::End, W::End, W::I32Eqz]);
+    reject_lce("Type mismatch for lambda argument", linker, code);
+    code.extend([
+        W::LocalGet(IDX),
+        W::I32Const(1),
+        W::I32Add,
+        W::LocalSet(IDX),
+        W::Br(0),
+        W::End,
+        W::End,
+    ]);
+
+    // Validate the primary descriptor followed by every requested bridge.
+    code.extend([
+        W::LocalGet(SAM_TYPE),
+        W::LocalSet(TEMP),
+        W::Block(BlockType::Empty),
+        W::Loop(BlockType::Empty),
+        W::LocalGet(TEMP),
+        W::Call(pcount),
+        W::LocalGet(DYN_TYPE),
         W::Call(pcount),
         W::I32Ne,
     ]);
-    reject_lce("Incorrect number of parameters for implementation method", linker, code);
-    code.push(W::End);
+    reject_lce(
+        "Incorrect number of parameters for instantiated method",
+        linker,
+        code,
+    );
+    code.extend([
+        W::I32Const(0),
+        W::LocalSet(IDX),
+        W::Block(BlockType::Empty),
+        W::Loop(BlockType::Empty),
+        W::LocalGet(IDX),
+        W::LocalGet(DYN_TYPE),
+        W::Call(pcount),
+        W::I32GeU,
+        W::BrIf(1),
+        W::LocalGet(TEMP),
+        W::LocalGet(IDX),
+        W::Call(parameter),
+        W::LocalGet(DYN_TYPE),
+        W::LocalGet(IDX),
+        W::Call(parameter),
+        W::Call(assignable),
+        W::I32Eqz,
+    ]);
+    reject_lce("Type mismatch for dynamic parameter", linker, code);
+    code.extend([
+        W::LocalGet(IDX),
+        W::I32Const(1),
+        W::I32Add,
+        W::LocalSet(IDX),
+        W::Br(0),
+        W::End,
+        W::End,
+        W::LocalGet(DYN_TYPE),
+        W::Call(rtype),
+        W::LocalSet(FROM),
+        W::LocalGet(TEMP),
+        W::Call(rtype),
+        W::LocalSet(TO),
+    ]);
+    strict_conversion(FROM, TO, assignable, linker, code)?;
+    code.push(W::I32Eqz);
+    reject_lce("Type mismatch for dynamic return", linker, code);
+    code.extend([
+        W::LocalGet(BRIDGE),
+        W::LocalGet(LEN),
+        W::I32GeU,
+        W::BrIf(1),
+        W::LocalGet(3),
+        cast(storage),
+        W::LocalGet(BRIDGE),
+        W::ArrayGet(storage),
+        W::LocalSet(TEMP),
+        W::LocalGet(BRIDGE),
+        W::I32Const(1),
+        W::I32Add,
+        W::LocalSet(BRIDGE),
+        W::Br(0),
+        W::End,
+        W::End,
+    ]);
 
-    // 3. Reject void-returning implementation when dynType returns non-void
+    // Reject void-returning implementation when dynType returns non-void
     code.extend([
         W::LocalGet(DYN_TYPE),
         W::Call(rtype),
@@ -453,7 +772,11 @@ fn emit_alt_metafactory<R: Read + Seek>(
         W::RefEq,
         W::I32And,
     ]);
-    reject_lce("Type mismatch for lambda return: void is not convertible", linker, code);
+    reject_lce(
+        "Type mismatch for lambda return: void is not convertible",
+        linker,
+        code,
+    );
 
     // Adapt impl to fullType = dynType.insertParameterTypes(0, factoryType.parameterArray()).
     // Wrap WrongMethodTypeException in LambdaConversionException.
@@ -483,7 +806,10 @@ fn emit_alt_metafactory<R: Read + Seek>(
     code.extend(exceptions::new_throwable(
         linker.exception(Builtin::LambdaConversionException),
         W::LocalGet(TEMP),
-        W::Call(concat::word("Type mismatch for lambda implementation", linker)),
+        W::Call(concat::word(
+            "Type mismatch for lambda implementation",
+            linker,
+        )),
         true,
     ));
     code.extend([W::Throw(exceptions::TAG), W::End]);
@@ -516,6 +842,66 @@ fn emit_alt_metafactory<R: Read + Seek>(
         W::End,
     ]);
 
+    // Preserve the direct member before adaptation or binding erases its
+    // identity. The immutable factory metadata is shared across captures.
+    let info = Builtin::Language(Class::MethodHandleInfo);
+    let descriptor = virtual_call(
+        method_type::BUILTIN,
+        "toMethodDescriptorString",
+        TEXT,
+        linker,
+    )?;
+    let name = virtual_call(Builtin::Class, "getName", TEXT, linker)?;
+    let replace = virtual_call(Builtin::String, "replace", "(CC)Ljava/lang/String;", linker)?;
+    let intern = virtual_call(Builtin::String, "intern", TEXT, linker)?;
+    code.extend([
+        W::LocalGet(FLAGS),
+        W::I32Const(FLAG_SERIALIZABLE),
+        W::I32And,
+        W::If(BlockType::Empty),
+        W::LocalGet(REF_KIND),
+        W::I32Const(0),
+        W::ArrayNewDefault(objects),
+        W::LocalGet(0),
+        W::Call(virtual_call(lookup::BUILTIN, "lookupClass", CLASS, linker)?),
+        W::LocalGet(TARGET_IFACE),
+        W::Call(name),
+        W::I32Const(46),
+        W::I32Const(47),
+        W::Call(replace),
+        W::Call(intern),
+        W::LocalGet(1),
+        W::Call(intern),
+        W::LocalGet(SAM_TYPE),
+        W::Call(descriptor),
+        W::Call(intern),
+        W::LocalGet(INFO),
+        W::Call(virtual_call(info, "getDeclaringClass", CLASS, linker)?),
+        W::Call(name),
+        W::I32Const(46),
+        W::I32Const(47),
+        W::Call(replace),
+        W::Call(intern),
+        W::LocalGet(INFO),
+        W::Call(virtual_call(info, "getName", TEXT, linker)?),
+        W::Call(intern),
+        W::LocalGet(INFO),
+        W::Call(virtual_call(
+            info,
+            "getMethodType",
+            "()Ljava/lang/invoke/MethodType;",
+            linker,
+        )?),
+        W::Call(descriptor),
+        W::Call(intern),
+        W::LocalGet(DYN_TYPE),
+        W::Call(descriptor),
+        W::Call(intern),
+        W::StructNew(linker.builtin_instance(WIRE)),
+        W::LocalSet(TEMPLATE),
+        W::End,
+    ]);
+
     // Non-capturing lambda (factoryType.parameterCount() == 0): create singleton proxy eagerly.
     code.extend([
         W::LocalGet(2),
@@ -523,12 +909,22 @@ fn emit_alt_metafactory<R: Read + Seek>(
         W::I32Eqz,
         W::If(BlockType::Empty),
         W::LocalGet(TARGET_IFACE),
-        W::LocalGet(LOADER),
-        W::LocalGet(FINAL_IFACES),
         W::LocalGet(1),
         W::LocalGet(ADAPTED_IMPL),
-        W::StructNew(handler_cls),
-        W::Call(new_proxy),
+        W::LocalGet(BRIDGES),
+        W::LocalGet(TEMPLATE),
+        W::LocalGet(0),
+        W::Call(virtual_call(lookup::BUILTIN, "lookupClass", CLASS, linker)?),
+    ]);
+    mh_proxies::register_handler(HANDLER, TEMP, linker, code);
+    code.extend([
+        W::LocalGet(LOADER),
+        W::LocalGet(FINAL_IFACES),
+        cast(class_array),
+        W::LocalGet(TEMP),
+    ]);
+    linker.runtime_proxy_factory().create_lambda(code);
+    code.extend([
         W::Call(constant_mh),
         W::I32Const(1),
         W::StructNew(ccs_cls),
@@ -543,9 +939,13 @@ fn emit_alt_metafactory<R: Read + Seek>(
         W::LocalGet(FINAL_IFACES),
         W::LocalGet(1),
         W::LocalGet(ADAPTED_IMPL),
+        W::LocalGet(BRIDGES),
+        W::LocalGet(TEMPLATE),
+        W::LocalGet(0),
+        W::Call(virtual_call(lookup::BUILTIN, "lookupClass", CLASS, linker)?),
         W::ArrayNewFixed {
             array_type_index: objects,
-            array_size: 4,
+            array_size: 7,
         },
         W::I32Const(method_handle::LAMBDA_FACTORY),
         W::I32Const(0),
@@ -573,6 +973,15 @@ fn emit_alt_metafactory<R: Read + Seek>(
         PAYLOAD,      // 18 LOADER
         PAYLOAD,      // 19 ADAPTED_IMPL
         PAYLOAD,      // 20 FINAL_IFACES
+        ValType::I32, // 21 BRIDGE
+        ValType::I32, // 22 REF_KIND
+        ValType::I32, // 23 CAPTURES
+        PAYLOAD,      // 24 IMPL_TYPE
+        PAYLOAD,      // 25 FROM
+        PAYLOAD,      // 26 TO
+        PAYLOAD,      // 27 BRIDGES
+        PAYLOAD,      // 28 INFO
+        PAYLOAD,      // 29 TEMPLATE
     ])
 }
 
@@ -640,21 +1049,14 @@ pub(super) fn dispatch<R: Read + Seek>(
 ) -> Result<()> {
     let meta = 3 + locals.len() as u32;
     let bound = meta + 1;
-    locals.extend([PAYLOAD, PAYLOAD]);
+    let template = bound + 1;
+    locals.extend([PAYLOAD, PAYLOAD, PAYLOAD]);
 
-    let handler_cls = linker.builtin_instance(HANDLER);
     let insert_args = static_call(
         class,
         Builtin::Language(Class::MethodHandles),
         "insertArguments",
         "(Ljava/lang/invoke/MethodHandle;I[Ljava/lang/Object;)Ljava/lang/invoke/MethodHandle;",
-        linker,
-    )?;
-    let new_proxy = static_call(
-        class,
-        Builtin::Proxy,
-        "newProxyInstance",
-        "(Ljava/lang/ClassLoader;[Ljava/lang/Class;Ljava/lang/reflect/InvocationHandler;)Ljava/lang/Object;",
         linker,
     )?;
 
@@ -664,7 +1066,7 @@ pub(super) fn dispatch<R: Read + Seek>(
         W::I32Eq,
         W::If(BlockType::Empty),
     ]);
-    field(class, 1, 0, code); // TARGET = Object[4] { loader, interfaces, samName, adaptedImpl }
+    field(class, 1, 0, code); // TARGET = Object[7] { loader, interfaces, samName, adaptedImpl, bridges, template, owner }
     code.extend([
         W::LocalTee(meta),
         cast(array),
@@ -676,22 +1078,54 @@ pub(super) fn dispatch<R: Read + Seek>(
         W::LocalSet(bound),
         W::LocalGet(meta),
         cast(array),
-        W::I32Const(0),
-        W::ArrayGet(array),
-        W::LocalGet(meta),
-        cast(array),
-        W::I32Const(1),
-        W::ArrayGet(array),
-        W::LocalGet(meta),
-        cast(array),
         W::I32Const(2),
         W::ArrayGet(array),
         W::LocalGet(bound),
-        W::StructNew(handler_cls),
-        W::Call(new_proxy),
-        W::Return,
-        W::End,
+        W::LocalGet(meta),
+        cast(array),
+        W::I32Const(4),
+        W::ArrayGet(array),
+        W::LocalGet(meta),
+        cast(array),
+        W::I32Const(5),
+        W::ArrayGet(array),
+        W::LocalTee(template),
+        W::RefIsNull,
+        W::If(BlockType::Result(PAYLOAD)),
+        W::RefNull(NULL_REF),
+        W::Else,
     ]);
+    // Capture the boxed invocation arguments independently of the caller's array.
+    let wire = linker.builtin_instance(WIRE);
+    field(wire, 0, template, code);
+    code.extend([
+        W::LocalGet(1),
+        W::Call(linker.array_helper(arrays::Helper::Clone)),
+    ]);
+    for slot in 2..10 {
+        field(wire, slot, template, code);
+    }
+    code.extend([
+        W::StructNew(wire),
+        W::End,
+        W::LocalGet(meta),
+        cast(array),
+        W::I32Const(6),
+        W::ArrayGet(array),
+    ]);
+    mh_proxies::register_handler(HANDLER, bound, linker, code);
+    let classes = linker.classes.load("[Ljava/lang/Class;")?;
+    for index in [0, 1] {
+        code.extend([
+            W::LocalGet(meta),
+            cast(array),
+            W::I32Const(index),
+            W::ArrayGet(array),
+        ]);
+    }
+    code.extend([cast(classes), W::LocalGet(bound)]);
+    linker.runtime_proxy_factory().create_lambda(code);
+    code.extend([W::Return, W::End]);
     Ok(())
 }
 
@@ -738,10 +1172,7 @@ fn emit_handler_invoke<R: Read + Seek>(
     // Dispatch SAM and bridge methods matching samName
     code.extend([W::LocalGet(2), W::Call(m_name)]);
     field(class, SAM_NAME, 0, code);
-    code.extend([
-        W::Call(linker.string_equals()),
-        W::If(BlockType::Empty),
-    ]);
+    code.extend([W::Call(linker.string_equals()), W::If(BlockType::Empty)]);
     field(class, BOUND_TARGET, 0, code);
     code.extend([
         W::LocalGet(2),
@@ -765,4 +1196,34 @@ fn emit_handler_invoke<R: Read + Seek>(
 
     throw(Builtin::UnsupportedOperationException, linker, code);
     Ok(vec![PAYLOAD])
+}
+
+/// The private hook returns a new replacement on every call. The captured
+/// objects retain their identity while the argument array belongs to the copy.
+pub(in crate::wasm::bytecode) fn write_replace<R: Read + Seek>(
+    class: u32,
+    linker: &mut Linker<R>,
+) -> (Signature, Body) {
+    let proxy = linker.classes.load_builtin(Builtin::Proxy);
+    let handler = linker.classes.load_builtin(HANDLER);
+    let wire = linker.builtin_instance(WIRE);
+    let mut code = Vec::new();
+    field(proxy, 0, 0, &mut code);
+    code.push(W::LocalSet(1));
+    field(handler, SERIALIZED, 1, &mut code);
+    code.push(W::LocalSet(1));
+    for slot in 0..10 {
+        field(wire, slot, 1, &mut code);
+        if slot == 1 {
+            code.push(W::Call(linker.array_helper(arrays::Helper::Clone)));
+        }
+    }
+    code.extend([W::StructNew(wire), W::End]);
+    (
+        Signature {
+            params: vec![Value::Ref(class)],
+            result: Some(Value::Ref(crate::wasm::bytecode::classes::OBJECT)),
+        },
+        Body::new([PAYLOAD], code),
+    )
 }

@@ -1,5 +1,6 @@
 //! TCP selector registration and selected-key state in WasmGC.
 
+mod action;
 pub(super) mod key;
 mod registration;
 
@@ -10,7 +11,7 @@ use std::io::{Read, Seek};
 use wasm_encoder::{BlockType, Instruction as W, ValType};
 
 use crate::{
-    java::classfile::{ABSTRACT, MethodRef, PUBLIC, STATIC},
+    java::classfile::{ABSTRACT, MethodRef, PROTECTED, PUBLIC, STATIC},
     wasm::{
         archive_runtime::Import,
         bytecode::{
@@ -26,18 +27,21 @@ use crate::{
 pub(super) use registration::{cancel_channel, require_unregistered};
 
 pub(super) const CLOSED: u32 = 0;
-const WAKEUP: u32 = 1;
-pub(super) const KEYS: u32 = 2;
-const KEY_VIEW: u32 = 3;
-const SELECTED: u32 = 4;
-const SELECTED_VIEW: u32 = 5;
+pub(super) const PROVIDER: u32 = 1;
+pub(super) const CANCELLED: u32 = 2;
+const WAKEUP: u32 = 3;
+pub(super) const KEYS: u32 = 4;
+const KEY_VIEW: u32 = 5;
+const SELECTED: u32 = 6;
+const SELECTED_VIEW: u32 = 7;
+pub(super) const IN_ACTION: u32 = 8;
 pub(super) const FIELDS: &[ValType] = &[
     ValType::I32,
+    PAYLOAD,
+    PAYLOAD,
+    PAYLOAD,
+    PAYLOAD,
     ValType::I32,
-    PAYLOAD,
-    PAYLOAD,
-    PAYLOAD,
-    PAYLOAD,
 ];
 
 const VIEW_SET: u32 = 0;
@@ -69,11 +73,12 @@ pub(in crate::wasm::bytecode) enum ViewOp {
 pub(in crate::wasm::bytecode) enum Method {
     Abstract,
     Open,
-    IsOpen,
     Close,
     KeySet(u32),
     Wakeup,
     Select(Mode),
+    Init,
+    Action(Mode, bool),
     View(ViewOp),
     Key(key::Method),
     Registration(registration::Method),
@@ -96,6 +101,10 @@ impl Method {
 
     runtime_methods! {
         class, name, descriptor => Self;
+        (Class::Channel(ChannelKind::Socket(Kind::Selector)), "<init>", "()V") => Self::Init,
+        (Class::Channel(ChannelKind::Socket(Kind::Selector | Kind::NativeSelector)), "selectNow", "(Ljava/util/function/Consumer;)I") => Self::Action(Mode::Now, class == Class::Channel(ChannelKind::Socket(Kind::NativeSelector))),
+        (Class::Channel(ChannelKind::Socket(Kind::Selector | Kind::NativeSelector)), "select", "(Ljava/util/function/Consumer;)I") => Self::Action(Mode::Forever, class == Class::Channel(ChannelKind::Socket(Kind::NativeSelector))),
+        (Class::Channel(ChannelKind::Socket(Kind::Selector | Kind::NativeSelector)), "select", "(Ljava/util/function/Consumer;J)I") => Self::Action(Mode::Timed, class == Class::Channel(ChannelKind::Socket(Kind::NativeSelector))),
         (Class::Channel(ChannelKind::Socket(Kind::Selector)), "open", SELECTOR_RESULT) => Self::Open,
         (Class::Channel(ChannelKind::Socket(Kind::Selector)), "isOpen", "()Z") => Self::Abstract,
         (Class::Channel(ChannelKind::Socket(Kind::Selector)), "close", "()V") => Self::Abstract,
@@ -103,8 +112,7 @@ impl Method {
         (Class::Channel(ChannelKind::Socket(Kind::Selector)), "selectNow" | "select", "()I") => Self::Abstract,
         (Class::Channel(ChannelKind::Socket(Kind::Selector)), "select", "(J)I") => Self::Abstract,
         (Class::Channel(ChannelKind::Socket(Kind::Selector)), "wakeup", SELECTOR_RESULT) => Self::Abstract,
-        (Class::Channel(ChannelKind::Socket(Kind::NativeSelector)), "isOpen", "()Z") => Self::IsOpen,
-        (Class::Channel(ChannelKind::Socket(Kind::NativeSelector)), "close", "()V") => Self::Close,
+        (Class::Channel(ChannelKind::Socket(Kind::NativeSelector)), "implCloseSelector", "()V") => Self::Close,
         (Class::Channel(ChannelKind::Socket(Kind::NativeSelector)), "keys", SET_RESULT) => Self::KeySet(KEY_VIEW),
         (Class::Channel(ChannelKind::Socket(Kind::NativeSelector)), "selectedKeys", SET_RESULT) => Self::KeySet(SELECTED_VIEW),
         (Class::Channel(ChannelKind::Socket(Kind::NativeSelector)), "selectNow", "()I") => Self::Select(Mode::Now),
@@ -123,7 +131,9 @@ impl Method {
     pub(super) fn access(self) -> u16 {
         match self {
             Self::Abstract => PUBLIC | ABSTRACT,
+            Self::Init => PROTECTED,
             Self::Open => PUBLIC | STATIC,
+            Self::Close => crate::java::classfile::PROTECTED,
             Self::Key(method) => method.access(),
             Self::Registration(method) => method.access(),
             _ => PUBLIC,
@@ -146,19 +156,19 @@ impl Method {
                 code.push(W::Unreachable);
                 vec![]
             }
-            Self::Open => open(class, linker, &mut code)?,
-            Self::Close => {
-                field(class, CLOSED, 0, &mut code);
-                code.extend([W::I32Eqz, W::If(BlockType::Empty)]);
-                store(class, CLOSED, W::I32Const(1), &mut code);
-                sweep(class, 1, 2, true, linker, &mut code)?;
-                code.push(W::End);
-                vec![PAYLOAD, PAYLOAD]
-            }
-            Self::IsOpen => {
-                field(class, CLOSED, 0, &mut code);
-                code.push(W::I32Eqz);
+            Self::Open => {
+                super::provider::selector_provider(linker, &mut code)?;
+                code.push(W::Call(virtual_call(
+                    builtin(Kind::SelectorProvider),
+                    "openSelector",
+                    "()Ljava/nio/channels/spi/AbstractSelector;",
+                    linker,
+                )?));
                 vec![]
+            }
+            Self::Close => {
+                sweep(class, 1, 2, true, linker, &mut code)?;
+                vec![PAYLOAD, PAYLOAD]
             }
             Self::Wakeup => {
                 store(class, WAKEUP, W::I32Const(1), &mut code);
@@ -170,7 +180,17 @@ impl Method {
                 field(class, index, 0, &mut code);
                 vec![]
             }
-            Self::Select(mode) => select(class, mode, linker, &mut code)?,
+            Self::Init => vec![],
+            Self::Select(mode) => select(class, mode, false, linker, &mut code)?,
+            Self::Action(mode, native) => {
+                code.extend([W::LocalGet(1), W::RefIsNull]);
+                fail_if(Builtin::NullPointerException, linker, &mut code);
+                if native {
+                    select(class, mode, true, linker, &mut code)?
+                } else {
+                    action::fallback(mode, linker, &mut code)?
+                }
+            }
             Self::View(op) => selected_view(op, linker, &mut code)?,
             Self::Key(_) | Self::Registration(_) => unreachable!("separate selector method"),
         };
@@ -189,13 +209,14 @@ pub(super) fn check_open<R: Read + Seek>(
     fail_if(builtin(Kind::ClosedSelector), linker, code);
 }
 
-fn open<R: Read + Seek>(
-    class: u32,
+pub(super) fn open_for_provider<R: Read + Seek>(
+    provider: u32,
     linker: &mut Linker<R>,
     code: &mut Vec<W<'static>>,
 ) -> Result<Vec<ValType>> {
-    let keys = 0;
-    let selected = 1;
+    let class = linker.classes.load_builtin(builtin(Kind::NativeSelector));
+    let keys = 1;
+    let selected = 2;
     new_set(class, keys, linker, code)?;
     new_set(class, selected, linker, code)?;
     let view = linker.builtin_instance(builtin(Kind::SelectedKeys));
@@ -207,6 +228,8 @@ fn open<R: Read + Seek>(
     linker.reflect_allocate(class)?;
     code.extend([
         W::I32Const(0),
+        W::LocalGet(provider),
+        W::RefNull(crate::wasm::bytecode::link::NULL_REF),
         W::I32Const(0),
         W::LocalGet(keys),
         W::LocalGet(keys),
@@ -214,6 +237,7 @@ fn open<R: Read + Seek>(
         W::LocalGet(selected),
         W::LocalGet(selected),
         W::StructNew(view),
+        W::I32Const(0),
         W::StructNew(class),
     ]);
     Ok(vec![PAYLOAD, PAYLOAD])
@@ -382,26 +406,35 @@ fn sweep<R: Read + Seek>(
 fn select<R: Read + Seek>(
     class: u32,
     mode: Mode,
+    action: bool,
     linker: &mut Linker<R>,
     code: &mut Vec<W<'static>>,
 ) -> Result<Vec<ValType>> {
-    let first = 1 + u32::from(matches!(mode, Mode::Timed));
+    let timeout = 1 + u32::from(action);
+    let first = timeout + u32::from(matches!(mode, Mode::Timed));
     let end_time = first;
     let iterator = first + 1;
     let item = first + 2;
     let count = first + 3;
     let ready = first + 4;
     let signaled = first + 5;
-    check_open(class, 0, linker, code);
+    let channel = first + 6;
+    let pending = first + 7;
     if matches!(mode, Mode::Timed) {
-        code.extend([W::LocalGet(1), W::I64Const(0), W::I64LtS]);
+        code.extend([W::LocalGet(timeout), W::I64Const(0), W::I64LtS]);
         fail_if(Builtin::IllegalArgumentException, linker, code);
         code.extend([
-            W::LocalGet(1),
+            W::LocalGet(timeout),
             W::I32Const(0),
             W::Call(linker.thread_op(Operation::Deadline)),
             W::LocalSet(end_time),
         ]);
+    }
+    check_open(class, 0, linker, code);
+    field(class, IN_ACTION, 0, code);
+    fail_if(Builtin::IllegalStateException, linker, code);
+    if action {
+        new_set(class, pending, linker, code)?;
     }
     code.push(W::Loop(BlockType::Empty));
     sweep(class, iterator, item, false, linker, code)?;
@@ -415,15 +448,33 @@ fn select<R: Read + Seek>(
     field(class, KEYS, 0, code);
     iterate(iterator, item, linker, code)?;
     field(key_class, key::HANDLE, item, code);
+    code.extend([
+        W::I32Const(-1),
+        W::I32Eq,
+        W::If(BlockType::Result(ValType::I32)),
+    ]);
+    field(key_class, key::CHANNEL, item, code);
+    code.push(W::LocalSet(channel));
+    field(key_class, key::INTEREST, item, code);
+    code.push(W::LocalSet(ready));
+    super::pipe::ready_ops(channel, ready, linker, code);
+    code.push(W::Else);
+    field(key_class, key::HANDLE, item, code);
     field(key_class, key::INTEREST, item, code);
     code.extend([
         W::Call(linker.import(Import::NioSelectorReady)),
+        W::End,
         W::LocalTee(ready),
         W::If(BlockType::Empty),
         W::I32Const(1),
         W::LocalSet(signaled),
     ]);
-    field(class, SELECTED, 0, code);
+    if action {
+        // Action selection leaves the caller-visible selected set untouched.
+        code.push(W::LocalGet(pending));
+    } else {
+        field(class, SELECTED, 0, code);
+    }
     code.extend([
         W::LocalGet(item),
         W::Call(set_method("add", ELEMENT_OP, linker)?),
@@ -448,10 +499,11 @@ fn select<R: Read + Seek>(
         W::I32Const(i32::from(matches!(mode, Mode::Now))),
         W::I32Or,
         W::If(BlockType::Empty),
-        W::LocalGet(count),
-        W::Return,
-        W::End,
     ]);
+    if action {
+        action::deliver(class, pending, iterator, item, linker, code)?;
+    }
+    code.extend([W::LocalGet(count), W::Return, W::End]);
     if matches!(mode, Mode::Timed) {
         code.extend([
             W::LocalGet(end_time),
@@ -494,14 +546,19 @@ fn select<R: Read + Seek>(
         W::End,
         W::Unreachable,
     ]);
-    Ok(vec![
+    let mut locals = vec![
         ValType::I64,
         PAYLOAD,
         PAYLOAD,
         ValType::I32,
         ValType::I32,
         ValType::I32,
-    ])
+        PAYLOAD,
+    ];
+    if action {
+        locals.push(PAYLOAD);
+    }
+    Ok(locals)
 }
 
 fn increment(local: u32, code: &mut Vec<W<'static>>) {

@@ -23,7 +23,7 @@ for probe in "$@"; do
     javac -J-XX:-UsePerfData --release "$release" -Xlint:-options -d "$work/$probe" "tests/fixtures/$probe.java"
     jar cfe "$work/$probe.jar" "$probe" -C "$work/$probe" .
     (cd "$work/input" && java -XX:-UsePerfData -Djava.awt.headless=true -Djava.util.prefs.userRoot="$work/prefs" -jar "$work/$probe.jar") >"$work/expected"
-    "$cli" run --java-version "$release" --dir "$work/guest::." "$work/$probe.jar" >"$work/actual"
+    "$cli" run --java-version "$release" --allow-dir "$work/guest::." "$work/$probe.jar" >"$work/actual"
     diff -u "$work/expected" "$work/actual"
     if [[ $probe == MidiReadProbe ]]; then cmp "$work/input/test.mid" "$work/guest/test.mid"; fi
     if [[ $probe == SampledFloatProbe ]]; then cmp "$work/input/pcm.bin" "$work/guest/pcm.bin"; fi

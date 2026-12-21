@@ -449,6 +449,28 @@ impl Method {
     }
 }
 
+pub(super) fn ready_ops<R: Read + Seek>(
+    class: u32,
+    channel: u32,
+    interest: u32,
+    linker: &mut Linker<R>,
+    code: &mut Vec<W<'static>>,
+) {
+    let socket = linker.classes.load_builtin(DATAGRAM_SOCKET);
+    field(class, CHANNEL_SOCKET, channel, code);
+    code.extend([
+        cast(socket),
+        W::StructGet {
+            struct_type_index: socket,
+            field_index: SOCKET_FD,
+        },
+        W::I32Const(-4), // DatagramControl: non-blocking readiness snapshot
+        W::LocalGet(interest),
+        W::I32Const(0),
+        W::Call(linker.import(Import::DatagramControl)),
+    ]);
+}
+
 pub(super) fn open_for_provider<R: Read + Seek>(
     provider_local: u32,
     family_local: Option<u32>,
@@ -474,6 +496,7 @@ pub(super) fn open_for_provider<R: Read + Seek>(
     }
     let adaptor = linker.builtin_instance(builtin(Kind::DatagramAdaptor));
     let channel = linker.builtin_instance(builtin(Kind::NativeDatagram));
+    let socket_class = linker.classes.load_builtin(DATAGRAM_SOCKET);
     let init = linker
         .construct(
             adaptor,
@@ -482,7 +505,7 @@ pub(super) fn open_for_provider<R: Read + Seek>(
                 name: "<init>".into(),
                 descriptor: "(Ljava/net/SocketAddress;)V".into(),
             },
-            adaptor,
+            socket_class,
             adaptor,
         )?
         .expect("DatagramSocket(SocketAddress)");

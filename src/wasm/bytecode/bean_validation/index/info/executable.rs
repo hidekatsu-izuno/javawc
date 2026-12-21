@@ -161,6 +161,7 @@ fn collect_variant<R: Read + Seek>(
         if file.access & crate::java::classfile::ANNOTATION != 0 {
             continue;
         }
+        let scope = container::Scope::new(&file, l);
         for m in &file.methods {
             if m.access & (STATIC | SYNTHETIC) != 0 {
                 continue;
@@ -234,7 +235,7 @@ fn collect_variant<R: Read + Seek>(
                     rules: constraints,
                     targets: container::extract_at(
                         &registry,
-                        &file,
+                        &scope,
                         if skip { None } else { visible },
                         m.signature.as_deref(),
                         Target::Parameter(n as u8),
@@ -283,7 +284,7 @@ fn collect_variant<R: Read + Seek>(
                 rules: direct,
                 targets: container::extract_at(
                     &registry,
-                    &file,
+                    &scope,
                     if ignore_result { None } else { visible },
                     m.signature.as_deref(),
                     Target::Return,

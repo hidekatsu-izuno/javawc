@@ -61,8 +61,15 @@ pub(crate) struct TypeAnnotation {
 }
 
 pub(super) fn read_type_attribute(pool: &Pool, bytes: &[u8]) -> Result<Vec<TypeAnnotation>> {
-    use TypeAnnotationTarget as Target;
+    read_type_attribute_indexed(pool, bytes, &mut |_| {})
+}
 
+pub(super) fn read_type_attribute_indexed(
+    pool: &Pool,
+    bytes: &[u8],
+    indices: &mut impl FnMut(u16),
+) -> Result<Vec<TypeAnnotation>> {
+    use TypeAnnotationTarget as Target;
     let mut input = Reader::new(bytes);
     let count = usize::from(input.u16()?);
     let mut annotations = Vec::new();
@@ -80,23 +87,107 @@ pub(super) fn read_type_attribute(pool: &Pool, bytes: &[u8]) -> Result<Vec<TypeA
             0x17 => Target::Throws(input.u16()?),
             tag => bail!("invalid declaration type annotation target {tag:#04x}"),
         };
-        let path = (0..input.u8()?)
-            .map(|_| match (input.u8()?, input.u8()?) {
-                (0, 0) => Ok(TypePathStep::Array),
-                (1, 0) => Ok(TypePathStep::Inner),
-                (2, 0) => Ok(TypePathStep::Wildcard),
-                (3, index) => Ok(TypePathStep::Argument(index)),
-                _ => bail!("invalid type annotation path"),
-            })
-            .collect::<Result<_>>()?;
+        let path = read_type_path(&mut input)?;
         annotations.push(TypeAnnotation {
             target,
             path,
-            annotation: RuntimeAnnotation::read(pool, &mut input, 0)?,
+            annotation: RuntimeAnnotation::read(pool, &mut input, 0, indices)?,
         });
     }
     input.finish()?;
     Ok(annotations)
+}
+
+fn read_type_path(input: &mut Reader<'_>) -> Result<Vec<TypePathStep>> {
+    (0..input.u8()?)
+        .map(|_| match (input.u8()?, input.u8()?) {
+            (0, 0) => Ok(TypePathStep::Array),
+            (1, 0) => Ok(TypePathStep::Inner),
+            (2, 0) => Ok(TypePathStep::Wildcard),
+            (3, index) => Ok(TypePathStep::Argument(index)),
+            _ => bail!("invalid type annotation path"),
+        })
+        .collect()
+}
+
+// The Class-File API also exposes code targets, which reflection never sees.
+pub(crate) struct ModelTypeAnnotation {
+    pub ordinal: u8,
+    pub first: u16,
+    pub second: u8,
+    pub ranges: Vec<(u16, u16, u16)>,
+    pub path: Vec<TypePathStep>,
+    pub annotation: RuntimeAnnotation,
+}
+
+impl From<TypeAnnotation> for ModelTypeAnnotation {
+    fn from(item: TypeAnnotation) -> Self {
+        use TypeAnnotationTarget::*;
+        let (ordinal, first, second) = match item.target {
+            ClassTypeParameter(i) => (0, i.into(), 0),
+            MethodTypeParameter(i) => (1, i.into(), 0),
+            Supertype(i) => (2, i, 0),
+            ClassBound(i, b) => (3, i.into(), b),
+            MethodBound(i, b) => (4, i.into(), b),
+            Field => (5, 0, 0),
+            Return => (6, 0, 0),
+            Receiver => (7, 0, 0),
+            Parameter(i) => (8, i.into(), 0),
+            Throws(i) => (9, i, 0),
+        };
+        Self {
+            ordinal,
+            first,
+            second,
+            ranges: Vec::new(),
+            path: item.path,
+            annotation: item.annotation,
+        }
+    }
+}
+
+pub(super) fn code_types(
+    pool: &Pool,
+    bytes: &[u8],
+    length: usize,
+    indices: &mut impl FnMut(u16),
+) -> Result<Vec<ModelTypeAnnotation>> {
+    let mut input = Reader::new(bytes);
+    let mut result = Vec::new();
+    for _ in 0..input.u16()? {
+        let tag = input.u8()?;
+        let mut ranges = Vec::new();
+        let (first, second) = match tag {
+            0x40 | 0x41 => {
+                for _ in 0..input.u16()? {
+                    let start = input.u16()?;
+                    let end = start
+                        .checked_add(input.u16()?)
+                        .context("invalid annotation range")?;
+                    ensure!(usize::from(end) <= length, "annotation outside Code");
+                    ranges.push((start, end, input.u16()?));
+                }
+                (0, 0)
+            }
+            0x42 => (input.u16()?, 0),
+            0x43..=0x4b => {
+                let pc = input.u16()?;
+                ensure!(usize::from(pc) < length, "annotation outside Code");
+                (pc, if tag >= 0x47 { input.u8()? } else { 0 })
+            }
+            _ => bail!("invalid code type annotation target {tag:#04x}"),
+        };
+        result.push(ModelTypeAnnotation {
+            ordinal: tag - 0x40 + 10,
+            first,
+            second,
+            ranges,
+            path: read_type_path(&mut input)?,
+            annotation: RuntimeAnnotation::read(pool, &mut input, 0, indices)?,
+        });
+    }
+    input.finish()?;
+    Ok(result)
 }
 
 pub(crate) const RETENTION: &str = "Ljava/lang/annotation/Retention;";
@@ -238,10 +329,19 @@ pub(super) fn read_attribute(
     bytes: &[u8],
     include: impl Fn(&str) -> bool,
 ) -> Result<Vec<RuntimeAnnotation>> {
+    read_attribute_indexed(pool, bytes, include, &mut |_| {})
+}
+
+pub(super) fn read_attribute_indexed(
+    pool: &Pool,
+    bytes: &[u8],
+    include: impl Fn(&str) -> bool,
+    indices: &mut impl FnMut(u16),
+) -> Result<Vec<RuntimeAnnotation>> {
     let mut input = Reader::new(bytes);
     let mut selected = Vec::new();
     for _ in 0..input.u16()? {
-        let annotation = RuntimeAnnotation::read(pool, &mut input, 0)?;
+        let annotation = RuntimeAnnotation::read(pool, &mut input, 0, indices)?;
         if include(&annotation.descriptor) {
             selected.push(annotation);
         }
@@ -251,11 +351,19 @@ pub(super) fn read_attribute(
 }
 
 pub(super) fn read_parameters(pool: &Pool, bytes: &[u8]) -> Result<Vec<Vec<RuntimeAnnotation>>> {
+    read_parameters_indexed(pool, bytes, &mut |_| {})
+}
+
+pub(super) fn read_parameters_indexed(
+    pool: &Pool,
+    bytes: &[u8],
+    indices: &mut impl FnMut(u16),
+) -> Result<Vec<Vec<RuntimeAnnotation>>> {
     let mut input = Reader::new(bytes);
     let rows = (0..input.u8()?)
         .map(|_| {
             (0..input.u16()?)
-                .map(|_| RuntimeAnnotation::read(pool, &mut input, 0))
+                .map(|_| RuntimeAnnotation::read(pool, &mut input, 0, indices))
                 .collect()
         })
         .collect::<Result<_>>()?;
@@ -264,19 +372,40 @@ pub(super) fn read_parameters(pool: &Pool, bytes: &[u8]) -> Result<Vec<Vec<Runti
 }
 
 pub(super) fn read_default(pool: &Pool, bytes: &[u8]) -> Result<AnnotationValue> {
+    read_default_indexed(pool, bytes, &mut |_| {})
+}
+
+pub(super) fn read_default_indexed(
+    pool: &Pool,
+    bytes: &[u8],
+    indices: &mut impl FnMut(u16),
+) -> Result<AnnotationValue> {
     let mut input = Reader::new(bytes);
-    let value = AnnotationValue::read(pool, &mut input, 0)?;
+    let value = AnnotationValue::read(pool, &mut input, 0, indices)?;
     input.finish()?;
     Ok(value)
 }
 
+// Report only pool operands, in classfile order. Reflection can discard them
+// while ClassModel retains distinct references to equal constants.
+fn reference(input: &mut Reader<'_>, indices: &mut impl FnMut(u16)) -> Result<u16> {
+    let index = input.u16()?;
+    indices(index);
+    Ok(index)
+}
+
 impl RuntimeAnnotation {
-    fn read(pool: &Pool, input: &mut Reader<'_>, depth: usize) -> Result<Self> {
-        let descriptor = pool.descriptor(input.u16()?)?;
+    fn read(
+        pool: &Pool,
+        input: &mut Reader<'_>,
+        depth: usize,
+        indices: &mut impl FnMut(u16),
+    ) -> Result<Self> {
+        let descriptor = pool.descriptor(reference(input, indices)?)?;
         let mut elements = IndexMap::new();
         for _ in 0..input.u16()? {
-            let name = pool.text(input.u16()?)?;
-            let value = AnnotationValue::read(pool, input, depth)?;
+            let name = pool.text(reference(input, indices)?)?;
+            let value = AnnotationValue::read(pool, input, depth, indices)?;
             ensure!(
                 elements.insert(name.clone(), value).is_none(),
                 "duplicate annotation element {name}"
@@ -290,14 +419,21 @@ impl RuntimeAnnotation {
 }
 
 impl AnnotationValue {
-    fn read(pool: &Pool, input: &mut Reader<'_>, depth: usize) -> Result<Self> {
+    fn read(
+        pool: &Pool,
+        input: &mut Reader<'_>,
+        depth: usize,
+        indices: &mut impl FnMut(u16),
+    ) -> Result<Self> {
         ensure!(
             depth < 128,
             "classfile annotation nesting exceeds the supported depth"
         );
         Ok(match input.u8()? {
             kind @ (b'B' | b'C' | b'I' | b'S' | b'Z') => {
-                let Constant::Number(Number::Int(value)) = *pool.entry(input.u16()?)? else {
+                let Constant::Number(Number::Int(value)) =
+                    *pool.entry(reference(input, indices)?)?
+                else {
                     bail!("expected an integer constant in annotation");
                 };
                 match kind {
@@ -307,32 +443,34 @@ impl AnnotationValue {
                 }
             }
             b'J' => {
-                let Constant::Number(Number::Long(value)) = *pool.entry(input.u16()?)? else {
+                let Constant::Number(Number::Long(value)) =
+                    *pool.entry(reference(input, indices)?)?
+                else {
                     bail!("expected a long constant in annotation");
                 };
                 Self::Long(value)
             }
-            kind @ (b'D' | b'F') => match (kind, pool.entry(input.u16()?)?) {
+            kind @ (b'D' | b'F') => match (kind, pool.entry(reference(input, indices)?)?) {
                 (b'D', Constant::Number(Number::Double(bits))) => Self::Double(*bits),
                 (b'F', Constant::Number(Number::Float(bits))) => Self::Float(*bits),
                 _ => bail!("wrong numeric constant in annotation"),
             },
             b's' => {
                 let units = pool
-                    .entry(input.u16()?)?
+                    .entry(reference(input, indices)?)?
                     .text_units()
                     .context("expected a Utf8 constant in annotation")?;
                 Self::String(units)
             }
             b'e' => Self::Enum {
-                descriptor: pool.descriptor(input.u16()?)?,
-                name: pool.text(input.u16()?)?,
+                descriptor: pool.descriptor(reference(input, indices)?)?,
+                name: pool.text(reference(input, indices)?)?,
             },
-            b'c' => Self::Class(pool.descriptor(input.u16()?)?),
-            b'@' => Self::Annotation(RuntimeAnnotation::read(pool, input, depth + 1)?),
+            b'c' => Self::Class(pool.descriptor(reference(input, indices)?)?),
+            b'@' => Self::Annotation(RuntimeAnnotation::read(pool, input, depth + 1, indices)?),
             b'[' => Self::Array(
                 (0..input.u16()?)
-                    .map(|_| Self::read(pool, input, depth + 1))
+                    .map(|_| Self::read(pool, input, depth + 1, indices))
                     .collect::<Result<_>>()?,
             ),
             tag => bail!("invalid annotation element tag {tag:#x}"),

@@ -81,9 +81,8 @@ impl Builder {
                 return Ok(id);
             }
         }
-        let hc9 = Some(CompressionMode::HIGHCOMPRESSION(9));
-        let plain = block::compress(bytes, hc9, false)?;
-        let delta = block::compress(&transform(bytes, rows), hc9, false)?;
+        let plain = block::compress(bytes);
+        let delta = block::compress(&transform(bytes, rows));
         if delta.len() < plain.len().min(bytes.len()) {
             self.store_block(INDEX_DELTA, hash, bytes, bytes.len() + 4, &delta)
         } else {

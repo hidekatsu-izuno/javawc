@@ -40,24 +40,6 @@ const GLOBAL_MANAGER: u32 = 1;
 const CONFIGURATION_LOCK: u32 = 2;
 pub(super) const FIELDS: &[ValType] = &[PAYLOAD, ValType::I32, PAYLOAD, PAYLOAD];
 
-const DEFAULTS: &[(&str, &str)] = &[
-    ("handlers", "java.util.logging.ConsoleHandler"),
-    (".level", "INFO"),
-    ("java.util.logging.FileHandler.pattern", "%h/java%u.log"),
-    ("java.util.logging.FileHandler.limit", "50000"),
-    ("java.util.logging.FileHandler.count", "1"),
-    ("java.util.logging.FileHandler.maxLocks", "100"),
-    (
-        "java.util.logging.FileHandler.formatter",
-        "java.util.logging.XMLFormatter",
-    ),
-    ("java.util.logging.ConsoleHandler.level", "INFO"),
-    (
-        "java.util.logging.ConsoleHandler.formatter",
-        "java.util.logging.SimpleFormatter",
-    ),
-];
-
 #[derive(Clone, Copy)]
 pub(in crate::wasm::bytecode) enum Method {
     Init,
@@ -186,21 +168,24 @@ fn global<R: Read + Seek>(
         linker.builtin_global("java/util/logging/LogManager/manager", Value::Ref(instance));
     code.extend([W::GlobalGet(global), W::RefIsNull, W::If(BlockType::Empty)]);
     allocate_properties(class, 0, linker, code)?;
-    let property = virtual_call(
-        PROPERTIES,
-        "setProperty",
-        "(Ljava/lang/String;Ljava/lang/String;)Ljava/lang/Object;",
-        linker,
-    )?;
-    for (key, value) in DEFAULTS {
-        code.extend([
-            W::LocalGet(0),
-            W::Call(word(key, linker)),
-            W::Call(word(value, linker)),
-            W::Call(property),
-            W::Drop,
-        ]);
-    }
+    // Initial configuration errors leave an empty manager. An explicit
+    // readConfiguration() still propagates the error to the caller.
+    code.push(W::Block(EMPTY));
+    exceptions::open_catch(code);
+    load_configuration(class, 0, 1, 2, linker, code)?;
+    code.push(W::Br(2));
+    exceptions::close_catch(code);
+    code.push(Tee(1));
+    let exception = linker.exception(Builtin::Exception);
+    linker.type_test(exception, code);
+    code.extend([
+        W::I32Eqz,
+        W::If(EMPTY),
+        Get(1),
+        W::Throw(exceptions::TAG),
+        W::End,
+        W::End,
+    ]);
     code.extend([
         W::LocalGet(0),
         W::I32Const(1),
@@ -211,7 +196,51 @@ fn global<R: Read + Seek>(
         W::End,
         W::GlobalGet(global),
     ]);
-    Ok(vec![PAYLOAD])
+    Ok(vec![PAYLOAD; 3])
+}
+
+fn load_configuration<R: Read + Seek>(
+    class: u32,
+    properties: u32,
+    data: u32,
+    stream: u32,
+    l: &mut Linker<R>,
+    c: &mut Code,
+) -> Result<()> {
+    use crate::wasm::{archive_runtime::Import, bytecode::resource};
+    let property = static_call(class, Builtin::System, "getProperty", STRING_PROPERTY, l)?;
+    let string = l.runtime_string();
+    let chars = l.classes.load("[C")?;
+    c.extend([Call(word("java.util.logging.config.file", l)), Call(property), Set(data)]);
+    resource::optional_chars(data, string, chars, c);
+    // Keep the existing ABI slot. The runtime resolves java.home at launch.
+    c.push(W::RefNull(wasm_encoder::HeapType::Concrete(chars)));
+    let bytes = l.classes.load("[B")?;
+    c.extend([
+        W::I32Const(i32::from(l.classes.target_release())),
+        W::I32Const(0),
+        W::ArrayNewDefault(bytes),
+        Call(l.import(Import::LoggingConfiguration)),
+        Tee(data),
+        W::RefIsNull,
+        W::If(EMPTY),
+    ]);
+    c.extend(exceptions::throw_new(
+        l.exception(Builtin::FileNotFoundException),
+    ));
+    let (ty, init) = collections::constructor(class, Builtin::ByteArrayInputStream, "([B)V", l)?;
+    c.extend([
+        W::End,
+        W::StructNewDefault(ty),
+        Tee(stream),
+        Get(data),
+        cast(bytes),
+        Call(init),
+        Get(properties),
+        Get(stream),
+        Call(virtual_call(PROPERTIES, "load", STREAM_CONFIG, l)?),
+    ]);
+    Ok(())
 }
 
 fn new_lock<R: Read + Seek>(linker: &mut Linker<R>) -> W<'static> {
@@ -428,15 +457,7 @@ fn configure<R: Read + Seek>(
             Call(virtual_call(PROPERTIES, "load", STREAM_CONFIG, l)?),
         ]);
     } else {
-        for (k, v) in DEFAULTS {
-            c.extend([
-                Get(3),
-                Call(word(k, l)),
-                Call(word(v, l)),
-                Call(set),
-                W::Drop,
-            ]);
-        }
+        load_configuration(class, 3, 4, 5, l, c)?;
     }
     let guard = (l.classes.target_release() >= 11).then(|| {
         c.push(W::Block(EMPTY));

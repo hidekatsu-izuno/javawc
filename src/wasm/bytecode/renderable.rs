@@ -1,8 +1,15 @@
 //! Renderable images keep their parameters, transforms and factory callbacks in WasmGC.
 mod api;
+mod buffered;
+mod filter;
+mod grabber;
+mod memory;
+pub(super) mod offscreen;
 mod operation;
 mod parameters;
 mod producer;
+mod rgb_filter;
+pub(super) mod scale;
 pub(super) mod url_image;
 use super::{
     Body,
@@ -44,6 +51,16 @@ pub(super) enum Class {
     Context,
     Factory,
     ImageProducer,
+    MemorySource,
+    Grabber,
+    Filter,
+    Crop,
+    BufferedFilter,
+    Replicate,
+    Average,
+    RgbFilter,
+    Filtered,
+    Offscreen,
     UrlSource,
     ToolkitImage,
     Consumer,
@@ -51,6 +68,21 @@ pub(super) enum Class {
 impl Class {
     pub(super) fn instance_fields(self) -> &'static [(u32, u16, &'static str, &'static str)] {
         match self {
+            RgbFilter => &[
+                (1, PROTECTED, "origmodel", "Ljava/awt/image/ColorModel;"),
+                (2, PROTECTED, "newmodel", "Ljava/awt/image/ColorModel;"),
+                (3, PROTECTED, "canFilterIndexColorModel", "Z"),
+            ],
+            Replicate => &[
+                (1, PROTECTED, "srcWidth", "I"),
+                (2, PROTECTED, "srcHeight", "I"),
+                (3, PROTECTED, "destWidth", "I"),
+                (4, PROTECTED, "destHeight", "I"),
+                (5, PROTECTED, "srcrows", "[I"),
+                (6, PROTECTED, "srccols", "[I"),
+                (7, PROTECTED, "outpixbuf", "Ljava/lang/Object;"),
+            ],
+            Filter => &[(0, PROTECTED, "consumer", "Ljava/awt/image/ImageConsumer;")],
             Parameters => &[
                 (0, PROTECTED, "sources", "Ljava/util/Vector;"),
                 (1, PROTECTED, "parameters", "Ljava/util/Vector;"),
@@ -68,14 +100,20 @@ impl Class {
         8
     }
     pub(super) fn access(self) -> u16 {
-        if self.is_interface() {
+        if self == RgbFilter {
+            PUBLIC | ABSTRACT
+        } else if self.is_interface() {
             PUBLIC | ABSTRACT | INTERFACE
         } else {
             PUBLIC
         }
     }
     pub(super) fn parent(self) -> Builtin {
-        if self == ToolkitImage {
+        if self == Average {
+            B(Replicate)
+        } else if matches!(self, Crop | RgbFilter | Replicate | BufferedFilter) {
+            B(Filter)
+        } else if self == ToolkitImage {
             Builtin::Desktop(Desktop::Image)
         } else {
             Builtin::Object
@@ -86,7 +124,10 @@ impl Class {
             ContextFactory => vec![B(Factory)],
             Parameters => vec![Builtin::Cloneable, Builtin::Serializable],
             Operation => vec![B(Image)],
-            UrlSource => vec![B(ImageProducer)],
+            Grabber => vec![B(Consumer)],
+            BufferedFilter => vec![Builtin::Cloneable],
+            Filter => vec![B(Consumer), Builtin::Cloneable],
+            UrlSource | MemorySource | Offscreen | Filtered => vec![B(ImageProducer)],
             Producer => vec![B(ImageProducer), Builtin::Sam(sam::RUNNABLE)],
             Context => vec![Builtin::Cloneable],
             _ => vec![],
@@ -95,8 +136,17 @@ impl Class {
     pub(super) fn fields(self) -> &'static [ValType] {
         match self {
             Parameters => &[R, R],
-            ToolkitImage => &[R],
-            UrlSource | Operation | Producer | Context => &[R, R, R],
+            ToolkitImage => &[R, R],
+            MemorySource => memory::FIELDS,
+            Grabber => grabber::FIELDS,
+            BufferedFilter => &[R, R, R],
+            Filter => &[R],
+            Replicate => &[I, I, I, I, R, R, R],
+            Average => &[I, R, I, I],
+            RgbFilter => &[R, R, I],
+            Crop => &[I, I, I, I],
+            Filtered => &[R, R, R],
+            UrlSource | Offscreen | Operation | Producer | Context => &[R, R, R],
             _ => &[],
         }
     }
@@ -118,6 +168,36 @@ impl Method {
     pub(super) fn access(self) -> u16 {
         match self.0 {
             owner if owner.is_interface() => PUBLIC | ABSTRACT,
+            RgbFilter if self.1 == "<init>" => PROTECTED,
+            RgbFilter if self.1 == "filterRGB" => PUBLIC | ABSTRACT,
+            Filtered if self.1 != "<init>" => PUBLIC | SYNCHRONIZED,
+            Grabber
+                if matches!(
+                    self.1,
+                    "startGrabbing"
+                        | "abortGrabbing"
+                        | "getStatus"
+                        | "status"
+                        | "getWidth"
+                        | "getHeight"
+                        | "getPixels"
+                        | "getColorModel"
+                        | "imageComplete"
+                ) || self.2 == "(J)Z" =>
+            {
+                PUBLIC | SYNCHRONIZED
+            }
+            Offscreen if matches!(self.1, "addConsumer" | "removeConsumer" | "isConsumer") => {
+                PUBLIC | SYNCHRONIZED
+            }
+            MemorySource
+                if !matches!(
+                    self.1,
+                    "<init>" | "startProduction" | "requestTopDownLeftRightResend"
+                ) && self.2 != "()V" =>
+            {
+                PUBLIC | SYNCHRONIZED
+            }
             Producer if !matches!(self.1, "<init>" | "run" | "requestTopDownLeftRightResend") => {
                 PUBLIC | SYNCHRONIZED
             }
@@ -135,6 +215,13 @@ impl Method {
             Context => context(self, class, l, &mut code)?,
             Operation => operation::emit(self, class, l, &mut code)?,
             UrlSource | ToolkitImage => url_image::emit(self, class, l, &mut code)?,
+            Offscreen => offscreen::emit(self, class, l, &mut code)?,
+            Filter | Crop | Filtered => filter::emit(self, class, l, &mut code)?,
+            RgbFilter => rgb_filter::emit(self, class, l, &mut code)?,
+            Replicate | Average => scale::emit(self, class, l, &mut code)?,
+            BufferedFilter => buffered::emit(self, class, l, &mut code)?,
+            Grabber => grabber::emit(self, class, l, &mut code)?,
+            MemorySource => memory::emit(self, class, l, &mut code)?,
             Producer => producer::emit(self, class, l, &mut code)?,
             _ => {
                 code.extend(super::exceptions::throw_new(

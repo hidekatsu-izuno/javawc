@@ -552,6 +552,17 @@ pub(crate) struct Beans {
 }
 
 impl Beans {
+    pub(crate) fn setter(&self, owner: &str, key: &str) -> Result<(&str, &str)> {
+        if let Some(candidates) = self.accessors.get(&(true, key.to_owned())) {
+            for ty in self.hierarchy(owner)? {
+                if let Some(method) = candidates.iter().find(|m| m.owner == ty) {
+                    return Ok((&method.name, &method.ty));
+                }
+            }
+        }
+        anyhow::bail!("no unambiguous public JSP setter for {owner}.{key}")
+    }
+
     fn hierarchy<'a>(&'a self, owner: &'a str) -> Result<Vec<&'a str>> {
         let mut hierarchy = vec![owner];
         while let Some(parent) = self.parents.get(*hierarchy.last().unwrap()) {
@@ -821,4 +832,4 @@ impl Properties {
 }
 
 mod bean;
-pub(super) use bean::{emit_parameters, parameter, parameters, use_bean};
+pub(super) use bean::{emit_parameters, lookup_bean, parameter, parameters, use_bean};

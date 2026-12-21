@@ -274,6 +274,102 @@ pub(super) fn slots<R: Read + Seek>(
             W::End,
         ]);
     }
+    if let Some(class) = linker
+        .classes
+        .loaded(serialization::platform::ICC_PROFILE.name())
+    {
+        use crate::wasm::bytecode::{instant::static_call, resource::serialization::platform};
+        let name = 4 + locals.len() as u32;
+        let data = name + 1;
+        locals.extend([PAYLOAD, PAYLOAD]);
+        let string = linker.runtime_string();
+        let bytes = linker.classes.load("[B")?;
+        field(wire, wire_values::MIRROR, 1, &mut code);
+        code.extend([
+            W::Call(linker.class_mirror(class).1),
+            W::RefEq,
+            W::LocalGet(2),
+            W::RefTestNonNull(HeapType::Concrete(class)),
+            W::I32And,
+            W::If(BlockType::Empty),
+        ]);
+        for (slot, ty) in [(name, string), (data, bytes)] {
+            code.extend([
+                W::LocalGet(0),
+                W::I32Const(0),
+                W::Call(linker.object_graph(Helper::Read)),
+                W::LocalTee(slot),
+                W::RefTestNullable(HeapType::Concrete(ty)),
+                W::I32Eqz,
+                W::If(BlockType::Empty),
+            ]);
+            fail(
+                INVALID_OBJECT,
+                "Invalid ICC Profile Data",
+                linker,
+                &mut code,
+            );
+            code.push(W::End);
+        }
+        let lookup = static_call(
+            class,
+            platform::ICC_PROFILE,
+            "getInstance",
+            "(I)Ljava/awt/color/ICC_Profile;",
+            linker,
+        )?;
+        let load = static_call(
+            class,
+            platform::ICC_PROFILE,
+            "getInstance",
+            "([B)Ljava/awt/color/ICC_Profile;",
+            linker,
+        )?;
+        code.extend([
+            W::LocalGet(2),
+            cast(class),
+            W::Block(BlockType::Result(PAYLOAD)),
+            W::LocalGet(name),
+            W::RefIsNull,
+            W::I32Eqz,
+            W::If(BlockType::Empty),
+        ]);
+        for (label, _, id) in platform::ICC_NAMES {
+            code.extend([
+                W::LocalGet(name),
+                W::Call(concat::word(label, linker)),
+                W::Call(linker.string_equals()),
+                W::If(BlockType::Empty),
+                W::I32Const(id),
+                W::Call(lookup),
+                W::Br(2),
+                W::End,
+            ]);
+        }
+        code.extend([
+            W::End,
+            W::LocalGet(data),
+            W::RefIsNull,
+            W::If(BlockType::Empty),
+        ]);
+        fail(
+            INVALID_OBJECT,
+            "Invalid ICC Profile Data",
+            linker,
+            &mut code,
+        );
+        code.extend([
+            W::End,
+            W::LocalGet(data),
+            W::Call(load),
+            W::End,
+            W::StructSet {
+                struct_type_index: class,
+                field_index: platform::ICC_RESOLVED,
+            },
+            W::End,
+        ]);
+    }
     use crate::wasm::bytecode::language::management::jmx::{
         openmbean::wire as open_wire, relation::notification,
     };

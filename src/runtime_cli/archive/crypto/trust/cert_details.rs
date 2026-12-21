@@ -6,6 +6,7 @@ use wasmtime::{Caller, Linker, Result};
 use super::{GuestArray, Handle, Import, abi, bytes_array, object};
 
 mod alternate_names;
+mod selector;
 mod usage;
 
 pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
@@ -50,5 +51,6 @@ pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
         },
     )?;
     usage::link(linker)?;
+    selector::link(linker)?;
     alternate_names::link(linker)
 }

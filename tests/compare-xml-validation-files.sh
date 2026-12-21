@@ -24,7 +24,7 @@ for java in "$@"; do
     (cd "$ref" && "$java" -jar "$work/app.jar" "$ref") >"$work/expected"
     "$cli" compile --java-version "$release" "$work/app.jar" -o "$work/app.wasm"
     mv "$work/app.jar" "$work/saved.jar"
-    "$cli" run --dir "$run::." --dir "$run::/xml" "$work/app.wasm" -- /xml >"$work/actual"
+    "$cli" run --allow-dir "$run::." --allow-dir "$run::/xml" "$work/app.wasm" -- /xml >"$work/actual"
     mv "$work/saved.jar" "$work/app.jar"
     diff -u "$work/expected" "$work/actual"
     diff -r "$ref" "$run"

@@ -23,7 +23,7 @@ compare() {
     "$java" -Xshare:off "-Dbase=$work/data" -jar "$app" >"$work/expected"
     "$cli" compile --java-version "$version" "$app" -o "$work/app.wasm"
     mv "$app" "$work/removed"
-    "$cli" run --dir "$work/data::/data" -Dbase=/data "$work/app.wasm" >"$work/actual" || {
+    "$cli" run --allow-dir "$work/data::/data" -Dbase=/data "$work/app.wasm" >"$work/actual" || {
         diff -u "$work/expected" "$work/actual" || true
         exit 1
     }

@@ -558,6 +558,15 @@ pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
     )?;
     linker.func_wrap(
         abi::MODULE,
+        Import::SignatureProvider.name(),
+        |caller: Caller<'_, T>, handle: Handle| {
+            let state = state::<State, _>(&caller, &handle)?;
+            let provider = state.lock_unpoisoned().algorithm.provider();
+            Ok(match provider { "SunRsaSign" => 1, "SunEC" => 2, _ => 0 })
+        },
+    )?;
+    linker.func_wrap(
+        abi::MODULE,
         Import::SignatureState.name(),
         |caller: Caller<'_, T>, handle: Handle| {
             let state = state::<State, _>(&caller, &handle)?;

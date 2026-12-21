@@ -444,6 +444,18 @@ pub(super) fn link<T: 'static>(
     )?;
     linker.func_wrap(
         abi::MODULE,
+        Import::DigestClone.name(),
+        |mut caller: Caller<'_, T>, handle: Handle| {
+            let state = state::<Digest, _>(&caller, &handle)?;
+            let copy = match &*state.lock_unpoisoned() {
+                Digest::Hash(md, hash) => Digest::Hash(*md, hash.clone()),
+                Digest::Mac(..) => return Ok(None),
+            };
+            Ok(Some(ExternRef::new(&mut caller, Arc::new(Mutex::new(copy)))?))
+        },
+    )?;
+    linker.func_wrap(
+        abi::MODULE,
         Import::DigestReset.name(),
         |caller: Caller<'_, T>, handle: Handle| {
             let state = state::<Digest, _>(&caller, &handle)?;

@@ -24,12 +24,52 @@ async function controls(page) {
   await area.fill("abc\ndef");
   await area.press("Tab");
   await expect("Edit 7");
+  await role("slider", "Volume").press("ArrowRight");
+  await expect("Level 33");
+  await role("slider", "Volume").press("PageUp");
+  await expect("Level 50");
   await role("slider", "Volume").press("End");
   await expect("Level 90");
   await role("button", "Remove").click();
   await expect("Remaining 7");
   assert.equal(await area.count(), 0);
   assert.equal(await page.locator("canvas").count(), 0);
+}
+
+async function menubar(page) {
+  const bar = page.getByRole("navigation", {name: "Main menu"});
+  const heading = bar.getByText("File", {exact: true});
+  await heading.press("Enter");
+  assert(await bar.getByRole("button", {name: "Unavailable"}).isDisabled());
+  await bar.getByText("Options", {exact: true}).press("Space");
+  await bar.getByRole("checkbox", {name: "Preview"}).press("Space");
+  await page.getByText("Preview true").waitFor();
+  await page.keyboard.press("Control+s");
+  await page.getByText("save true").waitFor();
+  await heading.click();
+  await bar.getByRole("button", {name: "Detach File"}).click();
+  const palette = page.getByRole("navigation", {name: "File", exact: true});
+  const before = await palette.boundingBox();
+  await drag(page, palette.locator("strong"), 45, 30);
+  const after = await palette.boundingBox();
+  assert(Math.abs(after.x - before.x - 45) <= 1 && Math.abs(after.y - before.y - 30) <= 1);
+  await palette.getByText("Options").click();
+  await palette.getByRole("checkbox", {name: "Preview"}).click();
+  await page.getByText("Preview false").waitFor();
+  await palette.getByRole("button", {name: "Reattach"}).click();
+  await palette.waitFor({state: "detached"});
+  await heading.press("Escape");
+  const more = page.getByRole("button", {name: "More"});
+  await more.click({button: "right"});
+  await page.getByRole("button", {name: "Choose"}).waitFor();
+  await page.keyboard.press("Escape");
+  await page.getByRole("button", {name: "Choose"}).waitFor({state: "detached"});
+  await more.click();
+  await page.getByRole("button", {name: "Choose"}).click();
+  await page.getByText("Choose", {exact: true}).waitFor();
+  await heading.click();
+  await bar.getByRole("button", {name: "Save again"}).waitFor();
+  assert.equal(await bar.getByText("Unavailable").count(), 0);
 }
 
 async function menus(page) {
@@ -64,15 +104,74 @@ async function menus(page) {
   await details.waitFor({ state: "detached" });
 }
 
+async function drag(page, handle, dx, dy) {
+  const box = await handle.boundingBox();
+  const x = box.x + box.width / 2, y = box.y + box.height / 2;
+  await page.mouse.move(x, y);
+  await page.mouse.down();
+  await page.mouse.move(x + dx, y + dy, {steps: 5});
+  await page.mouse.up();
+}
+
+async function windowstate(page) {
+  const frame = page.getByRole("region", {name: "Window state"});
+  const button = name => frame.getByRole("button", {name, exact: true});
+  const expect = text => frame.getByText(text, {exact: true}).waitFor();
+  await page.setViewportSize({width: 900, height: 600});
+  assert.deepEqual(await frame.boundingBox(), {x: 90, y: 70, width: 420, height: 180});
+  await button("Maximize").click();
+  await expect("0 to 6 counts 0/0");
+  assert.deepEqual(await frame.boundingBox(), {x: 0, y: 0, width: 900, height: 600});
+  await button("Size").click();
+  await expect("900x600");
+  await button("Minimize").click();
+  await button("Size").waitFor({state: "hidden"});
+  assert((await frame.boundingBox()).height < 100);
+  await button("Restore").press("Enter");
+  await expect("7 to 6 counts 1/1");
+  await button("Restore").click();
+  await expect("6 to 0 counts 1/1");
+  assert.deepEqual(await frame.boundingBox(), {x: 90, y: 70, width: 420, height: 180});
+  await button("Size").click();
+  await expect("420x180");
+  await button("Full width").click();
+  await expect("0 to 2 counts 1/1");
+  assert.deepEqual(await frame.boundingBox(), {x: 0, y: 70, width: 900, height: 180});
+  await button("Restore").click();
+  await expect("2 to 0 counts 1/1");
+  await button("Toggle resize").click();
+  await button("Maximize").waitFor({state: "hidden"});
+  assert.equal(await frame.locator(".grip:visible").count(), 0);
+  await drag(page, frame.locator("h2"), 45, 25);
+  await button("Bounds").click();
+  await expect("135,95 420x180");
+  await button("Toggle resize").click();
+  await button("Maximize").waitFor();
+  await drag(page, frame.locator('[data-edge="se"]'), 70, 50);
+  await button("Bounds").click();
+  await expect("135,95 490x230");
+  await drag(page, frame.locator('[data-edge="nw"]'), 200, 100);
+  await button("Bounds").click();
+  await expect("305,175 320x150");
+  await button("Center").click();
+  await page.waitForFunction(() => document.querySelector("section").offsetLeft === 290);
+  await button("Bounds").click();
+  await expect("290,225 320x150");
+}
+
 async function frames(page) {
   const editor = page.getByRole("region", { name: "Editor" });
   const tools = page.getByRole("region", { name: "Tools" });
   const target = tools.getByRole("button", { name: "Options" });
   await page.waitForFunction(() => document.activeElement.textContent === "Options");
+  const front = title => page.waitForFunction(expected =>
+    document.elementFromPoint(305, 95)?.closest("section")?.querySelector("h2").textContent === expected, title);
+  await front("Tools");
   await target.press("Control+k");
   await editor.getByText("Selected Tools").waitFor();
   await editor.getByRole("button", { name: "Show tools" }).press("Control+k");
   await editor.getByText("Selected Editor").waitFor();
+  await front("Editor");
   const menu = page.getByRole("navigation", { name: "Tool options" });
   await target.click({ button: "right" });
   await menu.waitFor();
@@ -100,6 +199,10 @@ async function cards(page) {
   await button("Jump").click();
   await page.getByText("Scroll 180").waitFor();
   assert.deepEqual(await pane.evaluate(el => [el.scrollLeft, el.scrollTop]), [12, 180]);
+  await pane.press("ArrowDown");
+  await page.getByText("Scroll 187").waitFor();
+  await pane.press("PageDown");
+  await page.getByText("Scroll 228").waitFor();
   await pane.evaluate(el => el.scrollTo(12, 240));
   await page.getByText("Scroll 240").waitFor();
 }
@@ -130,7 +233,7 @@ async function gridbag(page) {
   near((await first.boundingBox()).width - a.width, 50);
   near((await last.boundingBox()).width - b.width, 100);
   near(changed.height - result.height, 40);
-  // The page centers the entire frame again after the resize.
+  // LINE_START moves the button to the first column.
   near((await resize.boundingBox()).x, (await first.boundingBox()).x);
 }
 
@@ -187,6 +290,94 @@ async function styles(page) {
   await page.getByText("Cleared").waitFor();
   assert.equal((await appearance())[0], "crosshair");
   assert.notEqual((await appearance())[4], "20px");
+}
+
+async function transfer(page) {
+  const source = page.getByRole("button", { name: "Drag text" });
+  const target = page.getByText("Drop here", { exact: true });
+  await source.dragTo(target);
+  await page.getByText("Local Drag me").waitFor();
+  await target.evaluate(el => {
+    const dataTransfer = new DataTransfer();
+    dataTransfer.setData("text/plain", "外部😀");
+    el.dispatchEvent(new DragEvent("drop", { dataTransfer, bubbles: true, cancelable: true }));
+  });
+  await page.getByText("External 外部😀").waitFor();
+  const paste = page.getByRole("button", { name: "Paste local" });
+  await paste.click();
+  await page.getByText("Clipboard Second 1/1").waitFor();
+  const field = page.getByRole("textbox", { name: "Payload" });
+  await field.fill("再利用");
+  await source.click();
+  await page.getByText("Copied").waitFor();
+  await field.fill("");
+  await paste.click();
+  await page.getByText("Clipboard 再利用 1/1").waitFor();
+}
+
+async function input(page) {
+  const field = page.getByRole("textbox", { name: "Input" });
+  await field.evaluate(el => {
+    el.dispatchEvent(new CompositionEvent("compositionstart"));
+    el.dispatchEvent(new CompositionEvent("compositionupdate", { data: "に" }));
+  });
+  await page.getByText("に committed 0 edits 0").waitFor();
+  await field.evaluate(el => {
+    el.value = "A日😀";
+    el.setSelectionRange(4, 4);
+    el.dispatchEvent(new CompositionEvent("compositionend", { data: "日😀" }));
+  });
+  await page.getByText("日😀 committed 3 edits 1").waitFor();
+  await page.getByRole("button", { name: "Disable" }).click();
+  await page.getByText("Disabled").waitFor();
+}
+
+async function keys(page) {
+  const active = name => page.waitForFunction(expected =>
+    document.activeElement.getAttribute("aria-label") === expected, name);
+  await active("First");
+  await page.keyboard.press("Tab");
+  await page.keyboard.type("abc");
+  assert.equal(await page.getByRole("textbox", {name: "First"}).inputValue(), "abc");
+  await page.keyboard.press("Enter");
+  await active("Second");
+  await page.keyboard.press("Enter");
+  await page.keyboard.down("Shift");
+  await page.keyboard.down("F2");
+  await active("Second");
+  await page.keyboard.up("F2");
+  await active("First");
+  await page.keyboard.up("Shift");
+  await page.getByRole("button", {name: "Reset"}).click();
+  await page.getByText("Reset 0", {exact: true}).waitFor();
+  await active("First");
+  await page.keyboard.press("Enter");
+  await page.getByText("Submit 1", {exact: true}).waitFor();
+  await page.keyboard.press("Tab");
+  await active("Second");
+  await page.keyboard.press("Shift+Tab");
+  await active("First");
+}
+
+async function provider(page) {
+  const active = name => page.waitForFunction(expected =>
+    document.activeElement.textContent === expected, name);
+  await active("Start");
+  for (const target of ["B", "A", "End"]) {
+    await page.keyboard.press("Tab");
+    await active(target);
+  }
+  for (const target of ["A", "B", "Start"]) {
+    await page.keyboard.press("Shift+Tab");
+    await active(target);
+  }
+  for (const [label, first] of [["Natural", "A"], ["Reverse", "B"]]) {
+    await page.getByRole("button", {name: "Toggle order"}).click();
+    await page.getByText(label, {exact: true}).waitFor();
+    await active("Start");
+    await page.keyboard.press("Tab");
+    await active(first);
+  }
 }
 
 async function focus(page) {
@@ -295,8 +486,22 @@ async function direction(page) {
   }
 }
 
+async function embeddedApplet(page) {
+  const view = page.frameLocator("iframe");
+  await view.locator('canvas[width="360"][height="210"]').waitFor();
+  const panel = view.getByRole("region", { name: "Counter" });
+  assert.deepEqual(await panel.evaluate(el => [el.offsetWidth, el.offsetHeight]), [360, 210]);
+  await page.locator("iframe").evaluate(el => el.width = "432");
+  await view.locator('canvas[width="432"][height="210"]').waitFor();
+  assert.equal(await panel.evaluate(el => el.offsetWidth), 432);
+}
+
 async function applet(page) {
+  await page.locator('canvas[width="640"][height="360"]').waitFor();
+  await page.setViewportSize({ width: 540, height: 300 });
+  await page.locator('canvas[width="540"][height="300"]').waitFor();
   const panel = page.getByRole("region", { name: "Counter" });
+  assert.deepEqual(await panel.boundingBox(), {x: 0, y: 0, width: 540, height: 300});
   assert.equal(await panel.getAttribute("aria-description"), "Count clicks and draw a square");
   const button = panel.getByRole("button", { name: "Count" });
   const pixel = () => page.locator("canvas").evaluate(canvas =>
@@ -315,13 +520,22 @@ async function applet(page) {
 }
 
 async function main(page) {
+  const frame = page.locator("main > section");
+  await page.setViewportSize({width: 900, height: 600});
+  assert.deepEqual(await frame.boundingBox(), {x: 0, y: 0, width: 500, height: 140});
+  assert.equal(await page.locator("main").evaluate(el => getComputedStyle(el).backgroundColor), "rgb(255, 255, 255)");
+  await page.setViewportSize({width: 380, height: 110});
+  assert.deepEqual(await frame.boundingBox(), {x: 0, y: 0, width: 500, height: 140});
+  assert.deepEqual(await page.locator("main").evaluate(el => [el.scrollWidth, el.scrollHeight]), [500, 140]);
+  await page.setViewportSize({width: 1000, height: 700});
+  assert.deepEqual(await frame.boundingBox(), {x: 0, y: 0, width: 500, height: 140});
   await page.getByRole("textbox", { name: "Greeting" }).fill("hello 世界");
   await page.getByRole("checkbox", { name: "Uppercase" }).check();
   await page.getByRole("button", { name: "Apply" }).click();
   await page.getByText("HELLO 世界").waitFor();
   // Queue a text edit and a toggle in one turn. The text response must
   // never roll back the checkbox, even transiently.
-  await page.evaluate(() => {
+  await page.getByRole("button", {name: "Apply"}).evaluate(apply => {
     const box = document.querySelector("input[type=checkbox]");
     const field = document.querySelector("input:not([type])");
     const checked = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "checked");
@@ -336,7 +550,7 @@ async function main(page) {
     field.value = "second";
     field.dispatchEvent(new Event("change"));
     box.click();
-    document.querySelector("main section button:not([aria-label])").click();
+    apply.click();
   });
   await page.getByText("second", { exact: true }).waitFor();
   assert.equal(await page.evaluate(() => window.reverted), false);
@@ -356,7 +570,7 @@ async function paintwheel(page) {
   await page.getByText("Cleared", { exact: true }).waitFor();
   assert.deepEqual(await pixel(25, 25), [0, 0, 0, 0]);
   assert.deepEqual(await pixel(5, 5), [240, 240, 240, 255]);
-  const board = page.locator('[aria-label="Board"]');
+  const board = page.getByRole("img", {name: "Board"});
   assert.equal(await board.getAttribute("aria-description"), "Patch canvas board");
   const box = await board.boundingBox();
   await page.mouse.move(box.x + 45, box.y + 35);
@@ -364,9 +578,44 @@ async function paintwheel(page) {
   await page.getByText(/^Wheel 2 units 6 type 0 at /).waitFor();
   assert.deepEqual(await pixel(85, 25), [0, 180, 0, 255]);
   assert.deepEqual(await pixel(5, 5), [240, 240, 240, 255]);
+  // Ten one-pixel deltas share a frame. The remaining 90 pixels arrive later.
+  await board.evaluate(el => {
+    for (let i = 0; i < 10; i++) el.dispatchEvent(new WheelEvent("wheel", {deltaY: 1}));
+  });
+  await page.getByText(/^Wheel 0 units 0 type 0 at .* precise 0\.1$/).waitFor();
+  await board.dispatchEvent("wheel", {deltaY: 90});
+  await page.getByText(/^Wheel 1 units 3 type 0 at .* precise 0\.9$/).waitFor();
+  await board.dispatchEvent("wheel", {deltaMode: 2, deltaY: -2});
+  await page.getByText(/^Wheel -2 units -2 type 1 at /).waitFor();
+  await page.getByRole("button", { name: "Detach" }).click();
+  await board.waitFor({state: "detached"});
+  await page.getByRole("button", { name: "Attach" }).click();
+  await page.getByText("Attached", {exact: true}).waitFor();
+  assert.deepEqual(await pixel(5, 5), [240, 240, 240, 255]);
+  assert.deepEqual(await pixel(25, 25), [0, 0, 0, 0]);
+  assert.deepEqual(await pixel(85, 25), [0, 180, 0, 255]);
+  assert.deepEqual(await pixel(14, 100), [0, 255, 0, 255]);
+  assert.deepEqual(await pixel(14, 101), [255, 0, 0, 255]);
+  await page.setViewportSize({width: 900, height: 600});
+  await page.waitForFunction(() => lastViewport === "900x600");
+  await page.getByRole("button", { name: "Timer" }).click();
+  await page.getByText("Scheduled 900x600", {exact: true}).waitFor();
+  await page.waitForFunction(() => {
+    const ctx = document.querySelector("canvas").getContext("2d");
+    return ctx.getImageData(136, 21, 1, 1).data[2] === 255;
+  });
+  assert.deepEqual(await pixel(111, 21), [255, 0, 0, 255]);
+  assert.deepEqual(await pixel(136, 21), [0, 0, 255, 255]);
 }
 
 async function menuaccess(page) {
+  const summary = page.locator("summary");
+  assert.equal(await summary.textContent(), "File");
+  assert.equal(await summary.getAttribute("aria-label"), "File operations");
+  assert.equal(await summary.getAttribute("aria-description"), "Commands for files");
+  await summary.press("Enter");
+  await page.getByRole("button", {name: "Save", exact: true}).waitFor();
+  await summary.press("Enter");
   await page.getByRole("navigation", { name: "Main menu" }).waitFor();
   await page.getByRole("combobox", { name: "Theme" }).waitFor();
   await page.getByRole("button", { name: "Trigger" }).click();
@@ -386,13 +635,21 @@ async function check(browser, kind, test) {
     const page = await browser.newPage();
     const errors = [];
     page.on("pageerror", error => errors.push(error.message));
-    await page.goto(url);
-    await page.locator("button:visible").first().waitFor({ timeout: 120000 });
+    const embedded = test === embeddedApplet;
+    if (embedded) {
+      await page.route(url + "host", route => route.fulfill({
+        contentType: "text/html", body: '<iframe src="/" width="360" height="210"></iframe>'
+      }));
+    }
+    if (kind === "applet") await page.setViewportSize({width: 640, height: 360});
+    await page.goto(embedded ? url + "host" : url);
+    const display = embedded ? page.frameLocator("iframe") : page;
+    if (kind !== "session") await display.locator("button:visible").first().waitFor({ timeout: 120000 });
     page.setDefaultTimeout(10000);
     await test(page);
     assert.deepEqual(errors, []);
     await page.close();
-    console.log("PASS browser DOM", kind);
+    console.log("PASS browser DOM", embedded ? "iframe" : kind);
   } finally {
     server.kill();
     await exit;
@@ -402,8 +659,87 @@ async function check(browser, kind, test) {
 (async () => {
   const browser = await chromium.launch({ executablePath: process.env.JAVAWC_CHROMIUM });
   try {
-    for (const [name, test] of Object.entries({ main, controls, applet, menus, frames, cards, gridbag, direction, events, focus, styles, actions, text, menuaccess, paintwheel })) {
+    if (process.argv[4] === "session") {
+      await check(browser, "paintwheel", paintwheel);
+      await check(browser, "synclayout", async page => {
+        await page.getByRole("button", {name: "Measure"}).click();
+        await page.getByText("Measured 598").waitFor();
+      });
+      await check(browser, "controls", controls);
+      await check(browser, "cards", cards);
+      await check(browser, "direction", direction);
+      await check(browser, "menus", menus);
+      await check(browser, "gridbag", gridbag);
+      await check(browser, "cardlayout", async page => {
+        const button = name => page.getByRole("button", {name});
+        for (const [from, to] of [["Next", "Back"], ["Back", "Next"], ["Jump", "Back"]]) {
+          await button(from).click();
+          await button(to).waitFor();
+          assert.equal(await page.locator(".card > button:visible").count(), 1);
+        }
+      });
+      await check(browser, "menubar", menubar);
+      await check(browser, "layouts", async page => {
+        const box = text => page.getByText(text, {exact: true}).boundingBox();
+        const change = page.getByRole("button", {name: "Two columns"});
+        const first = await box("First");
+        assert.equal(first.y, (await box("Third")).y);
+        assert.ok((await box("Fourth")).y > first.y);
+        assert.ok((await box("Waiting")).y < first.y);
+        assert.ok((await change.boundingBox()).y > (await box("Fifth")).y);
+        assert.equal(await page.locator(".grid").evaluate(n => getComputedStyle(n).gap), "6px 8px");
+        await change.click();
+        await page.getByText("Changed").waitFor();
+        await page.waitForFunction(() => getComputedStyle(document.querySelector(".grid")).columnGap === "12px");
+        assert.equal((await box("First")).y, (await box("Second")).y);
+        assert.ok((await box("Third")).y > (await box("First")).y);
+        assert.ok((await box("Fifth")).y > (await box("Third")).y);
+      });
+      await check(browser, "main", main);
+      for (const kind of ["counter", "counterApplet"]) {
+        await check(browser, kind, async page => {
+          if (kind === "counter") {
+            const {x, y, width, height} = await page.locator("section").boundingBox();
+            assert.deepEqual([x, y, width, height], [47, 31, 340, 160]);
+          }
+          const panel = page.locator("div:has(> button) > canvas.backdrop");
+          await panel.waitFor();
+          assert.equal(await panel.getAttribute("aria-hidden"), "true");
+          const badge = async () => {
+            // The label can change the panel's preferred width. Wait for
+            // the server to repaint with the resulting measured bounds.
+            await page.waitForFunction(() => {
+              const c = document.querySelector("div:has(> button) > canvas.backdrop");
+              return c && c.width === c.parentNode.offsetWidth && c.height === c.parentNode.offsetHeight;
+            });
+            return panel.evaluate(c => Array.from(c.getContext("2d").getImageData(1, 1, 1, 1).data));
+          };
+          assert.deepEqual(await badge(), [255, 0, 0, 255]);
+          if (kind === "counterApplet") {
+            await page.setViewportSize({width: 580, height: 310});
+            await page.waitForFunction(() => {
+              const c = document.querySelector("[data-applet] > canvas.backdrop");
+              return c?.width === 580 && c.height === 310 &&
+                c.getContext("2d").getImageData(579, 309, 1, 1).data[1] === 255;
+            });
+          }
+          const button = page.getByRole("button", {name: "Increment"});
+          await button.click();
+          await page.getByText("Count 1").waitFor();
+          assert.deepEqual(await badge(), [0, 0, 255, 255]);
+          await button.press("Enter");
+          await page.getByText("Count 2").waitFor();
+        });
+      }
+      return await check(browser, "session", async page => {
+        await page.getByText("Application finished.", { exact: true }).waitFor({ timeout: 120000 });
+        assert.deepEqual(await page.evaluate(() => performance.getEntriesByType("resource")
+          .filter(entry => entry.name.endsWith(".wasm"))), []);
+      });
+    }
+    for (const [name, test] of Object.entries({ main, controls, applet, menus, frames, windowstate, cards, gridbag, direction, events, focus, provider, keys, transfer, input, styles, actions, text, menuaccess, paintwheel })) {
       await check(browser, name, test);
+      if (name === "applet") await check(browser, name, embeddedApplet);
     }
   } finally {
     await browser.close();

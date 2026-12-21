@@ -72,7 +72,7 @@ impl Update {
             sql.emit(pool, code, h)?;
             code.local(0x3a, base + 2, 1, 0)?;
             state.push(Type::Object(pool.class("java/lang/String")?));
-            render(pool, code, h, body, &state, max, Sink::Discard)?;
+            capture::discarded(body, pool, code, h, &state, max)?;
         } else {
             capture::rendered(body, pool, code, h, &state, max)?;
             code.local(0x3a, base + 2, 1, 0)?;

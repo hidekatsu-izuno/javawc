@@ -81,7 +81,10 @@ pub(in crate::wasm::bytecode::language::management::jmx) fn collect_row<R: Read 
             class,
             &lookup,
             false,
-            Some(Hint::ClassBound(bound)),
+            // Both callers read annotations from Method or Constructor
+            // metadata. No application-provided Annotation instance can
+            // substitute a different class through annotationType() here.
+            Some(Hint::InterfaceBound(bound)),
             [None; 3],
         )?
         .0;

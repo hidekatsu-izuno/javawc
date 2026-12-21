@@ -1,5 +1,6 @@
 //! ConstantPoolBuilder default/static methods and PoolBuilder runtime implementation.
 use super::*;
+use crate::wasm::archive_runtime::{Import, class_file as abi};
 use crate::java::classfile::MethodRef;
 use crate::wasm::bytecode::{
     Code, NIL,
@@ -82,6 +83,149 @@ pub(super) fn emit<R: Read + Seek>(
     }
 }
 
+// The two lists and maps contain only additions. For inherited entries the
+// immutable ClassModel provides the original index space and object identity.
+const MODEL: Builtin = Builtin::ClassFileApi(class_file::Class::ParsedClass);
+const PARENT: u32 = 4;
+const FIRST_ENTRY: u32 = 5;
+const FIRST_BSM: u32 = 6;
+
+fn new_builder<R: Read + Seek>(
+    parent: bool,
+    l: &mut Linker<R>,
+    c: &mut Code,
+) -> Result<Vec<ValType>> {
+    let start = u32::from(parent);
+    if parent {
+        nonnull(0, l, c);
+    }
+    for slot in 0..4 {
+        let kind = if slot % 2 == 0 { array_list() } else { hash_map() };
+        new_default(kind, start + slot, l, c)?;
+        c.push(LocalGet(start + slot));
+    }
+    if parent {
+        c.push(LocalGet(0));
+        for table in [abi::POOL_RECORD, abi::BOOTSTRAP_RECORD] {
+            field(l.builtin_instance(MODEL), class_file::STATE, 0, c);
+            c.extend([
+                RefAsNonNull,
+                I32Const(table),
+                I32Const(abi::COUNT),
+                I32Const(0),
+                Call(l.import(Import::ClassFileNumber)),
+            ]);
+        }
+    } else {
+        // Constant pool slot zero is reserved. Bootstrap numbering starts at zero.
+        c.extend([NIL, I32Const(1), I32Const(0)]);
+    }
+    c.push(StructNew(PoolBuilder.ty(l)));
+    Ok(vec![PAYLOAD; 4])
+}
+
+fn parent_pool<R: Read + Seek>(class: u32, l: &mut Linker<R>, c: &mut Code) -> Result<()> {
+    field(class, PARENT, 0, c);
+    c.push(call(MODEL, "constantPool", "()Ljava/lang/classfile/constantpool/ConstantPool;", l)?);
+    Ok(())
+}
+
+// A parent entry can only have escaped if the model already materialized
+// its pool. Comparing identities never needs to force that allocation.
+fn cached_parent<R: Read + Seek>(class: u32, l: &mut Linker<R>, c: &mut Code) {
+    field(class, PARENT, 0, c);
+    c.extend([RefIsNull, If(R), NIL, Else]);
+    field(class, PARENT, 0, c);
+    let model = l.builtin_instance(MODEL);
+    c.extend([
+        cast(model),
+        StructGet { struct_type_index: model, field_index: class_file::POOL_CACHE },
+        End,
+    ]);
+}
+
+fn total_size<R: Read + Seek>(
+    class: u32, bootstrap: bool, l: &mut Linker<R>, c: &mut Code,
+) -> Result<()> {
+    field(class, if bootstrap { FIRST_BSM } else { FIRST_ENTRY }, 0, c);
+    field(class, if bootstrap { 2 } else { 0 }, 0, c);
+    c.extend([call(array_list(), "size", "()I", l)?, I32Add]);
+    Ok(())
+}
+
+// Return from the generated builder method if the parent owns this entry.
+fn parent_entry<R: Read + Seek>(
+    class: u32, bootstrap: bool, index: u32, l: &mut Linker<R>, c: &mut Code,
+) -> Result<()> {
+    let (name, descriptor) = if bootstrap {
+        ("bootstrapMethodEntry", "(I)Ljava/lang/classfile/BootstrapMethodEntry;")
+    } else {
+        ("entryByIndex", "(I)Ljava/lang/classfile/constantpool/PoolEntry;")
+    };
+    parent_pool(class, l, c)?;
+    c.extend([
+        LocalGet(index),
+        call(Builtin::ClassFileApi(class_file::Class::ParsedPool), name, descriptor, l)?,
+        Return,
+    ]);
+    Ok(())
+}
+
+fn lookup_parent<R: Read + Seek>(
+    class: u32, bootstrap: bool, key: u32, index: u32, l: &mut Linker<R>, c: &mut Code,
+) -> Result<()> {
+    field(class, PARENT, 0, c);
+    c.extend([RefIsNull, I32Eqz, If(E)]);
+    field(class, PARENT, 0, c);
+    let model = l.builtin_instance(MODEL);
+    c.extend([
+        cast(model),
+        StructGet { struct_type_index: model, field_index: class_file::STATE },
+        RefAsNonNull,
+        I32Const(if bootstrap { abi::BOOTSTRAP_RECORD } else { abi::POOL_RECORD }),
+        LocalGet(key),
+    ]);
+    c.extend(crate::wasm::bytecode::standard::backing(l.runtime_string(), l.classes.load("[C")?));
+    c.extend([
+        Call(l.import(Import::ClassFileFindEntry)),
+        LocalTee(index),
+        I32Const(0),
+        I32GeS,
+        If(E),
+    ]);
+    parent_entry(class, bootstrap, index, l, c)?;
+    c.extend([End, End]);
+    Ok(())
+}
+
+fn indexed_entry<R: Read + Seek>(
+    class: u32, bootstrap: bool, l: &mut Linker<R>, c: &mut Code,
+) -> Result<Vec<ValType>> {
+    let offset = if bootstrap { FIRST_BSM } else { FIRST_ENTRY };
+    c.extend([LocalGet(1), I32Const(if bootstrap { 0 } else { 1 }), I32LtS]);
+    total_size(class, bootstrap, l, c)?;
+    c.extend([LocalGet(1), I32LeS, I32Or, If(E)]);
+    throw(CPE, l, c);
+    c.extend([End, LocalGet(1)]);
+    field(class, offset, 0, c);
+    c.extend([I32LtU, If(E)]);
+    parent_entry(class, bootstrap, 1, l, c)?;
+    c.push(End);
+    field(class, if bootstrap { 2 } else { 0 }, 0, c);
+    c.push(LocalGet(1));
+    field(class, offset, 0, c);
+    c.extend([
+        I32Sub,
+        call(array_list(), "get", "(I)Ljava/lang/Object;", l)?,
+        LocalTee(2),
+        RefIsNull,
+        If(E),
+    ]);
+    throw(CPE, l, c);
+    c.extend([End, LocalGet(2)]);
+    Ok(vec![PAYLOAD])
+}
+
 fn emit_interface<R: Read + Seek>(
     m: Method,
     class: u32,
@@ -90,42 +234,12 @@ fn emit_interface<R: Read + Seek>(
 ) -> Result<Vec<ValType>> {
     match (m.name, m.desc) {
         ("of", "()Ljava/lang/classfile/constantpool/ConstantPoolBuilder;") => {
-            let list = array_list();
-            let map = hash_map();
-            new_default(list, 0, l, c)?;
-            c.extend([
-                LocalGet(0),
-                NIL,
-                call(list, "add", "(Ljava/lang/Object;)Z", l)?,
-                Drop,
-            ]);
-            new_default(map, 1, l, c)?;
-            new_default(list, 2, l, c)?;
-            new_default(map, 3, l, c)?;
-            c.extend([
-                LocalGet(0),
-                LocalGet(1),
-                LocalGet(2),
-                LocalGet(3),
-                NIL,
-                StructNew(PoolBuilder.ty(l)),
-            ]);
-            Ok(vec![PAYLOAD; 4])
+            new_builder(false, l, c)
         }
         (
             "of",
             "(Ljava/lang/classfile/ClassModel;)Ljava/lang/classfile/constantpool/ConstantPoolBuilder;",
-        ) => {
-            nonnull(0, l, c);
-            c.push(Call(static_call(
-                class,
-                CPB,
-                "of",
-                "()Ljava/lang/classfile/constantpool/ConstantPoolBuilder;",
-                l,
-            )?));
-            Ok(vec![])
-        }
+        ) => new_builder(true, l, c),
         ("utf8Entry", "(Ljava/lang/constant/ClassDesc;)Ljava/lang/classfile/constantpool/Utf8Entry;") => {
             nonnull(1, l, c);
             c.extend([
@@ -662,6 +776,19 @@ fn emit_interface<R: Read + Seek>(
             let list_if = list_iface();
             let iter = contract("java/util/Iterator");
             nonnull(1, l, c);
+            // The Java default method evaluates the handle before mapping the
+            // arguments. This order is visible through constant pool indices.
+            c.extend([
+                LocalGet(0),
+                LocalGet(1),
+                call(
+                    CPB,
+                    "methodHandleEntry",
+                    "(Ljava/lang/constant/DirectMethodHandleDesc;)Ljava/lang/classfile/constantpool/MethodHandleEntry;",
+                    l,
+                )?,
+                LocalSet(1),
+            ]);
             nonnull(2, l, c);
             // 3 = ArrayList, 4 = Iterator
             new_default(list, 3, l, c)?;
@@ -691,14 +818,7 @@ fn emit_interface<R: Read + Seek>(
                 End,
                 End,
                 LocalGet(0),
-                LocalGet(0),
                 LocalGet(1),
-                call(
-                    CPB,
-                    "methodHandleEntry",
-                    "(Ljava/lang/constant/DirectMethodHandleDesc;)Ljava/lang/classfile/constantpool/MethodHandleEntry;",
-                    l,
-                )?,
                 LocalGet(3),
                 call(
                     CPB,
@@ -892,8 +1012,9 @@ fn lookup_or_insert<R: Read + Seek>(
         Return,
         End,
     ]);
-    field(class, 0, 0, c);
-    c.extend([call(list, "size", "()I", l)?, LocalSet(idx_local)]);
+    lookup_parent(class, false, key_local, idx_local, l, c)?;
+    total_size(class, false, l, c)?;
+    c.push(LocalSet(idx_local));
     build(idx_local, l, c)?;
     c.push(LocalSet(entry_local));
     field(class, 0, 0, c);
@@ -926,6 +1047,29 @@ fn lookup_or_insert<R: Read + Seek>(
     Ok(())
 }
 
+// Inside a result block, return the exact entry for either writable pool.
+// This also avoids traversing cyclic dynamic constants in the parent.
+fn reuse<R: Read + Seek>(
+    src: u32,
+    ty: u32,
+    owner: u32,
+    l: &mut Linker<R>,
+    c: &mut Code,
+) {
+    c.extend([
+        LocalGet(src),
+        RefTestNonNull(HeapType::Concrete(ty)),
+        If(E),
+    ]);
+    field(ty, owner, src, c);
+    c.extend([LocalGet(0), RefEq]);
+    cached_parent(PoolBuilder.ty(l), l, c);
+    field(ty, owner, src, c);
+    c.extend([RefEq, I32Or]);
+    field(ty, owner, src, c);
+    c.extend([RefIsNull, I32Eqz, I32And, If(E), LocalGet(src), Br(2), End, End]);
+}
+
 fn intern_utf8<R: Read + Seek>(
     src: u32,
     dst: u32,
@@ -933,24 +1077,9 @@ fn intern_utf8<R: Read + Seek>(
     c: &mut Code,
 ) -> Result<()> {
     let ty = PoolUtf8Entry.ty(l);
+    c.push(Block(R));
+    reuse(src, ty, 1, l, c);
     c.extend([
-        Block(R),
-        LocalGet(src),
-        RefTestNonNull(HeapType::Concrete(ty)),
-        If(E),
-        LocalGet(src),
-        cast(ty),
-        StructGet {
-            struct_type_index: ty,
-            field_index: 1,
-        },
-        LocalGet(0),
-        RefEq,
-        If(E),
-        LocalGet(src),
-        Br(2),
-        End,
-        End,
         LocalGet(0),
         LocalGet(src),
         call(UTF8_ENTRY, "stringValue", TEXT, l)?,
@@ -973,24 +1102,9 @@ fn intern_class<R: Read + Seek>(
     c: &mut Code,
 ) -> Result<()> {
     let ty = PoolClassEntry.ty(l);
+    c.push(Block(R));
+    reuse(src, ty, 1, l, c);
     c.extend([
-        Block(R),
-        LocalGet(src),
-        RefTestNonNull(HeapType::Concrete(ty)),
-        If(E),
-        LocalGet(src),
-        cast(ty),
-        StructGet {
-            struct_type_index: ty,
-            field_index: 1,
-        },
-        LocalGet(0),
-        RefEq,
-        If(E),
-        LocalGet(src),
-        Br(2),
-        End,
-        End,
         LocalGet(0),
         LocalGet(0),
         LocalGet(src),
@@ -1021,24 +1135,9 @@ fn intern_nat<R: Read + Seek>(
 ) -> Result<()> {
     let ty = ParsedNameAndTypeEntry.ty(l);
     let nat = Builtin::MemberEntry(NameAndTypeEntry);
+    c.push(Block(R));
+    reuse(src, ty, 2, l, c);
     c.extend([
-        Block(R),
-        LocalGet(src),
-        RefTestNonNull(HeapType::Concrete(ty)),
-        If(E),
-        LocalGet(src),
-        cast(ty),
-        StructGet {
-            struct_type_index: ty,
-            field_index: 2,
-        },
-        LocalGet(0),
-        RefEq,
-        If(E),
-        LocalGet(src),
-        Br(2),
-        End,
-        End,
         LocalGet(0),
         LocalGet(src),
         call(nat, "name", UTF, l)?,
@@ -1070,24 +1169,7 @@ fn intern_member_ref<R: Read + Seek>(
         ParsedInterfaceMethodRefEntry,
     ] {
         let ty = concrete.ty(l);
-        c.extend([
-            LocalGet(src),
-            RefTestNonNull(HeapType::Concrete(ty)),
-            If(E),
-            LocalGet(src),
-            cast(ty),
-            StructGet {
-                struct_type_index: ty,
-                field_index: 2,
-            },
-            LocalGet(0),
-            RefEq,
-            If(E),
-            LocalGet(src),
-            Br(2),
-            End,
-            End,
-        ]);
+        reuse(src, ty, 2, l, c);
     }
     let field_if = l.classes.load_builtin(Builtin::MemberEntry(FieldRefEntry));
     let iface_if = l
@@ -1168,24 +1250,9 @@ fn intern_mh<R: Read + Seek>(
 ) -> Result<()> {
     let ty = ParsedMethodHandleEntry.ty(l);
     let mh = Builtin::MemberEntry(MethodHandleEntry);
+    c.push(Block(R));
+    reuse(src, ty, 2, l, c);
     c.extend([
-        Block(R),
-        LocalGet(src),
-        RefTestNonNull(HeapType::Concrete(ty)),
-        If(E),
-        LocalGet(src),
-        cast(ty),
-        StructGet {
-            struct_type_index: ty,
-            field_index: 2,
-        },
-        LocalGet(0),
-        RefEq,
-        If(E),
-        LocalGet(src),
-        Br(2),
-        End,
-        End,
         LocalGet(0),
         LocalGet(src),
         call(mh, "kind", "()I", l)?,
@@ -1216,24 +1283,9 @@ fn intern_bsm<R: Read + Seek>(
 ) -> Result<()> {
     let ty = ParsedBootstrapMethodEntry.ty(l);
     let bsm = Builtin::MemberEntry(BootstrapMethodEntry);
+    c.push(Block(R));
+    reuse(src, ty, 2, l, c);
     c.extend([
-        Block(R),
-        LocalGet(src),
-        RefTestNonNull(HeapType::Concrete(ty)),
-        If(E),
-        LocalGet(src),
-        cast(ty),
-        StructGet {
-            struct_type_index: ty,
-            field_index: 2,
-        },
-        LocalGet(0),
-        RefEq,
-        If(E),
-        LocalGet(src),
-        Br(2),
-        End,
-        End,
         LocalGet(0),
         LocalGet(src),
         call(
@@ -1275,24 +1327,7 @@ fn intern_loadable<R: Read + Seek>(
         (ParsedConstantDynamicEntry, 2),
     ] {
         let ty = concrete.ty(l);
-        c.extend([
-            LocalGet(src),
-            RefTestNonNull(HeapType::Concrete(ty)),
-            If(E),
-            LocalGet(src),
-            cast(ty),
-            StructGet {
-                struct_type_index: ty,
-                field_index: pool_slot,
-            },
-            LocalGet(0),
-            RefEq,
-            If(E),
-            LocalGet(src),
-            Br(2),
-            End,
-            End,
-        ]);
+        reuse(src, ty, pool_slot, l, c);
     }
     c.extend([
         LocalGet(0),
@@ -1435,39 +1470,12 @@ fn emit_builder<R: Read + Seek>(
 ) -> Result<Vec<ValType>> {
     let list = array_list();
     match (m.name, m.desc) {
-        ("size", "()I") => {
-            field(class, 0, 0, c);
-            c.push(call(list, "size", "()I", l)?);
-            Ok(vec![])
-        }
-        ("bootstrapMethodCount", "()I") => {
-            field(class, 2, 0, c);
-            c.push(call(list, "size", "()I", l)?);
+        ("size", "()I") | ("bootstrapMethodCount", "()I") => {
+            total_size(class, m.name == "bootstrapMethodCount", l, c)?;
             Ok(vec![])
         }
         ("entryByIndex", "(I)Ljava/lang/classfile/constantpool/PoolEntry;") => {
-            c.extend([LocalGet(1), I32Const(0), I32LeS]);
-            field(class, 0, 0, c);
-            c.extend([
-                call(list, "size", "()I", l)?,
-                LocalGet(1),
-                I32LeS,
-                I32Or,
-                If(E),
-            ]);
-            throw(CPE, l, c);
-            c.push(End);
-            field(class, 0, 0, c);
-            c.extend([
-                LocalGet(1),
-                call(list, "get", "(I)Ljava/lang/Object;", l)?,
-                LocalTee(2),
-                RefIsNull,
-                If(E),
-            ]);
-            throw(CPE, l, c);
-            c.extend([End, LocalGet(2)]);
-            Ok(vec![PAYLOAD])
+            indexed_entry(class, false, l, c)
         }
         (
             "entryByIndex",
@@ -1497,20 +1505,7 @@ fn emit_builder<R: Read + Seek>(
             Ok(vec![PAYLOAD])
         }
         ("bootstrapMethodEntry", "(I)Ljava/lang/classfile/BootstrapMethodEntry;") => {
-            c.extend([LocalGet(1), I32Const(0), I32LtS]);
-            field(class, 2, 0, c);
-            c.extend([
-                call(list, "size", "()I", l)?,
-                LocalGet(1),
-                I32LeS,
-                I32Or,
-                If(E),
-            ]);
-            throw(CPE, l, c);
-            c.push(End);
-            field(class, 2, 0, c);
-            c.extend([LocalGet(1), call(list, "get", "(I)Ljava/lang/Object;", l)?]);
-            Ok(vec![])
+            indexed_entry(class, true, l, c)
         }
         ("canWriteDirect", "(Ljava/lang/classfile/constantpool/ConstantPool;)Z") => {
             nonnull(1, l, c);
@@ -1522,10 +1517,8 @@ fn emit_builder<R: Read + Seek>(
                 I32Const(1),
                 Else,
             ]);
-            field(class, 4, 0, c);
-            c.extend([RefIsNull, If(BlockType::Result(INT)), I32Const(0), Else]);
-            field(class, 4, 0, c);
-            c.extend([LocalGet(1), RefEq, End, End]);
+            cached_parent(class, l, c);
+            c.extend([LocalGet(1), RefEq, End]);
             Ok(vec![])
         }
         (
@@ -1812,8 +1805,9 @@ fn emit_builder<R: Read + Seek>(
                 Return,
                 End,
             ]);
-            field(class, 2, 0, c);
-            c.extend([call(list, "size", "()I", l)?, LocalSet(11)]);
+            lookup_parent(class, true, 9, 11, l, c)?;
+            total_size(class, true, l, c)?;
+            c.push(LocalSet(11));
             c.extend([
                 LocalGet(3),
                 LocalGet(4),

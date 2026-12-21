@@ -25,6 +25,12 @@ const LOCK: u32 = MAX_SIZE + 1;
 pub(in crate::wasm::bytecode) const BUFFER_FIELDS: &[ValType] =
     &[PAYLOAD, ValType::I32, ValType::I32, PAYLOAD];
 
+pub(in crate::wasm::bytecode) const DIGEST: u32 = FILTER_FIELDS.len() as u32;
+const ON: u32 = DIGEST + 1;
+const DIGEST_CLASS: Builtin = Builtin::Crypto(super::super::crypto::Class::MessageDigest);
+const SET_DIGEST: &str = "(Ljava/security/MessageDigest;)V";
+const TEXT: &str = "()Ljava/lang/String;";
+
 const SIZE: i32 = 8192;
 const OUTPUT: Builtin = Builtin::OutputStream;
 const FILTER: Builtin = Builtin::FilterOutputStream;
@@ -38,6 +44,12 @@ type Class = Builtin;
 
 #[derive(Clone, Copy)]
 pub(in crate::wasm::bytecode) enum Method {
+    DigestInit,
+    DigestWrite(bool),
+    GetDigest,
+    SetDigest,
+    On,
+    DigestText,
     FilterInit,
     BufferInit(bool),
     ForwardByte,
@@ -52,6 +64,12 @@ pub(in crate::wasm::bytecode) enum Method {
 impl Method {
     runtime_methods! {
         [pub(in crate::wasm::bytecode) fn] class, name, descriptor => Self;
+        (Builtin::DigestOutputStream, "<init>", "(Ljava/io/OutputStream;Ljava/security/MessageDigest;)V") => Self::DigestInit,
+        (Builtin::DigestOutputStream, "write", BYTE | RANGE) => Self::DigestWrite(descriptor == RANGE),
+        (Builtin::DigestOutputStream, "getMessageDigest", "()Ljava/security/MessageDigest;") => Self::GetDigest,
+        (Builtin::DigestOutputStream, "setMessageDigest", SET_DIGEST) => Self::SetDigest,
+        (Builtin::DigestOutputStream, "on", "(Z)V") => Self::On,
+        (Builtin::DigestOutputStream, "toString", TEXT) => Self::DigestText,
         (Builtin::FilterOutputStream, "<init>", FILTER_INIT) => Self::FilterInit,
         (Builtin::BufferedOutputStream, "<init>", FILTER_INIT | BUFFER_INIT) => Self::BufferInit(descriptor == BUFFER_INIT),
         (Builtin::FilterOutputStream, "write", BYTE) => Self::ForwardByte,
@@ -95,6 +113,67 @@ impl Method {
         mut code: Vec<W<'static>>,
     ) -> Result<Body> {
         let locals = match self {
+            Self::DigestInit => {
+                store(class, OUT, [W::LocalGet(1)], &mut code);
+                store(class, ON, [W::I32Const(1)], &mut code);
+                let set = virtual_call(
+                    Builtin::DigestOutputStream,
+                    "setMessageDigest",
+                    SET_DIGEST,
+                    linker,
+                )?;
+                code.extend([W::LocalGet(0), W::LocalGet(2), W::Call(set)]);
+                vec![]
+            }
+            Self::DigestWrite(range) => {
+                // A failed write must leave the digest unchanged.
+                let last = if range { 3 } else { 1 };
+                field(class, OUT, 0, &mut code);
+                code.extend((1..=last).map(W::LocalGet));
+                code.push(W::Call(virtual_call(
+                    OUTPUT,
+                    "write",
+                    if range { RANGE } else { BYTE },
+                    linker,
+                )?));
+                field(class, ON, 0, &mut code);
+                code.push(W::If(BlockType::Empty));
+                field(class, DIGEST, 0, &mut code);
+                code.extend((1..=last).map(W::LocalGet));
+                if !range {
+                    code.push(W::I32Extend8S);
+                }
+                let update = virtual_call(
+                    DIGEST_CLASS,
+                    "update",
+                    if range { RANGE } else { "(B)V" },
+                    linker,
+                )?;
+                code.extend([W::Call(update), W::End]);
+                vec![]
+            }
+            Self::GetDigest => {
+                field(class, DIGEST, 0, &mut code);
+                vec![]
+            }
+            Self::SetDigest | Self::On => {
+                store(
+                    class,
+                    if matches!(self, Self::On) { ON } else { DIGEST },
+                    [W::LocalGet(1)],
+                    &mut code,
+                );
+                vec![]
+            }
+            Self::DigestText => {
+                code.push(W::Call(concat::word("[Digest Output Stream] ", linker)));
+                field(class, DIGEST, 0, &mut code);
+                code.extend([
+                    W::Call(virtual_call(DIGEST_CLASS, "toString", TEXT, linker)?),
+                    W::Call(linker.concatenate_strings(2)),
+                ]);
+                vec![]
+            }
             Self::FilterInit => {
                 store(class, OUT, [W::LocalGet(1)], &mut code);
                 vec![]

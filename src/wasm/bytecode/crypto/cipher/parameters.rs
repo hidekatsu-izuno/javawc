@@ -1,7 +1,19 @@
 //! Java AlgorithmParameters objects shared with the Cipher API.
 
+mod domain;
 pub(in crate::wasm::bytecode::crypto) mod tls;
 use super::*;
+use crate::java::classfile::ABSTRACT;
+use crate::wasm::bytecode::{
+    collections::constructor, instant::static_call, security_domain::Class as Security,
+};
+const PROVIDER: u32 = 4;
+const SPI: u32 = 5;
+const TEXT: &str = "()Ljava/lang/String;";
+const SIZE_RNG: &str = "(ILjava/security/SecureRandom;)V";
+const PARAM_RNG: &str =
+    "(Ljava/security/spec/AlgorithmParameterSpec;Ljava/security/SecureRandom;)V";
+const GEN: &str = "()Ljava/security/AlgorithmParameters;";
 use crate::wasm::bytecode::crypto::literal;
 
 const ALGORITHM: u32 = 0;
@@ -12,7 +24,14 @@ const SPEC_ERROR: Builtin = Builtin::Crypto(InvalidParameterSpec);
 
 #[derive(Clone, Copy)]
 pub(in crate::wasm::bytecode::crypto) enum Op {
-    Open(bool),
+    Open(Class, u8),
+    SpiInit,
+    Abstract,
+    Construct(bool),
+    Provider(bool),
+    Describe,
+    Generate(bool, bool),
+    Parameters,
     Algorithm,
     InitSpec,
     Decode(bool),
@@ -23,9 +42,27 @@ pub(in crate::wasm::bytecode::crypto) enum Op {
 impl Op {
     runtime_methods! {
         class, name, descriptor => Self;
-        (AlgorithmParameters, "getInstance", "(Ljava/lang/String;)Ljava/security/AlgorithmParameters;") => Self::Open(false),
-        (AlgorithmParameters, "getInstance", "(Ljava/lang/String;Ljava/lang/String;)Ljava/security/AlgorithmParameters;") => Self::Open(true),
-        (AlgorithmParameters, "getAlgorithm", "()Ljava/lang/String;") => Self::Algorithm,
+        (AlgorithmParametersSpi | AlgorithmParameterGeneratorSpi,"<init>","()V")=>Self::SpiInit,
+        (AlgorithmParametersSpi,"engineInit","(Ljava/security/spec/AlgorithmParameterSpec;)V"|"([B)V"|"([BLjava/lang/String;)V")=>Self::Abstract,
+        (AlgorithmParametersSpi,"engineGetParameterSpec","(Ljava/lang/Class;)Ljava/security/spec/AlgorithmParameterSpec;")=>Self::Abstract,
+        (AlgorithmParametersSpi,"engineGetEncoded","()[B"|"(Ljava/lang/String;)[B")=>Self::Abstract,
+        (AlgorithmParametersSpi,"engineToString",TEXT)=>Self::Abstract,
+        (AlgorithmParameterGeneratorSpi,"engineInit",SIZE_RNG|PARAM_RNG)=>Self::Abstract,
+        (AlgorithmParameterGeneratorSpi,"engineGenerateParameters",GEN)=>Self::Abstract,
+        (AlgorithmParameters,"<init>","(Ljava/security/AlgorithmParametersSpi;Ljava/security/Provider;Ljava/lang/String;)V")=>Self::Construct(false),
+        (AlgorithmParameterGenerator,"<init>","(Ljava/security/AlgorithmParameterGeneratorSpi;Ljava/security/Provider;Ljava/lang/String;)V")=>Self::Construct(true),
+        (AlgorithmParameters, "getInstance", "(Ljava/lang/String;)Ljava/security/AlgorithmParameters;") => Self::Open(class,0),
+        (AlgorithmParameters, "getInstance", "(Ljava/lang/String;Ljava/lang/String;)Ljava/security/AlgorithmParameters;") => Self::Open(class,1),
+        (AlgorithmParameters, "getInstance", "(Ljava/lang/String;Ljava/security/Provider;)Ljava/security/AlgorithmParameters;") => Self::Open(class,2),
+        (AlgorithmParameterGenerator, "getInstance", "(Ljava/lang/String;)Ljava/security/AlgorithmParameterGenerator;") => Self::Open(class,0),
+        (AlgorithmParameterGenerator, "getInstance", "(Ljava/lang/String;Ljava/lang/String;)Ljava/security/AlgorithmParameterGenerator;") => Self::Open(class,1),
+        (AlgorithmParameterGenerator, "getInstance", "(Ljava/lang/String;Ljava/security/Provider;)Ljava/security/AlgorithmParameterGenerator;") => Self::Open(class,2),
+        (AlgorithmParameterGenerator,"init","(I)V"|SIZE_RNG)=>Self::Generate(false, descriptor == SIZE_RNG),
+        (AlgorithmParameterGenerator,"init","(Ljava/security/spec/AlgorithmParameterSpec;)V"|PARAM_RNG)=>Self::Generate(true,descriptor==PARAM_RNG),
+        (AlgorithmParameterGenerator,"generateParameters",GEN)=>Self::Parameters,
+        (AlgorithmParameters | AlgorithmParameterGenerator,"getProvider","()Ljava/security/Provider;")=>Self::Provider(class==AlgorithmParameterGenerator),
+        (AlgorithmParameters | AlgorithmParameterGenerator, "getAlgorithm", TEXT) => Self::Algorithm,
+        (AlgorithmParameters,"toString",TEXT)=>Self::Describe,
         (AlgorithmParameters, "init", "(Ljava/security/spec/AlgorithmParameterSpec;)V") => Self::InitSpec,
         (AlgorithmParameters, "init", "([B)V") => Self::Decode(false),
         (AlgorithmParameters, "init", "([BLjava/lang/String;)V") => Self::Decode(true),
@@ -39,10 +76,12 @@ impl Op {
     }
 
     pub(super) fn flags(self) -> u16 {
-        if matches!(self, Self::Open(_)) {
-            STATIC
-        } else {
-            FINAL
+        match self {
+            Self::Open(..) => PUBLIC | STATIC,
+            Self::Abstract => PROTECTED | ABSTRACT,
+            Self::Construct(_) => PROTECTED,
+            Self::SpiInit => PUBLIC,
+            _ => PUBLIC | FINAL,
         }
     }
 
@@ -52,48 +91,204 @@ impl Op {
         linker: &mut Linker<R>,
         code: &mut Vec<W<'static>>,
     ) -> Result<Vec<ValType>> {
+        use W::*;
+        let engine = match self {
+            Self::InitSpec => Some((
+                "engineInit",
+                "(Ljava/security/spec/AlgorithmParameterSpec;)V",
+                1,
+                true,
+                SPEC_ERROR,
+            )),
+            Self::Decode(format) => Some((
+                "engineInit",
+                if format {
+                    "([BLjava/lang/String;)V"
+                } else {
+                    "([B)V"
+                },
+                if format { 2 } else { 1 },
+                true,
+                Builtin::IOException,
+            )),
+            Self::GetSpec => Some((
+                "engineGetParameterSpec",
+                "(Ljava/lang/Class;)Ljava/security/spec/AlgorithmParameterSpec;",
+                1,
+                false,
+                SPEC_ERROR,
+            )),
+            Self::Encode(format) => Some((
+                "engineGetEncoded",
+                if format {
+                    "(Ljava/lang/String;)[B"
+                } else {
+                    "()[B"
+                },
+                u32::from(format),
+                false,
+                Builtin::IOException,
+            )),
+            Self::Describe => Some(("engineToString", TEXT, 0, false, SPEC_ERROR)),
+            _ => None,
+        };
+        if let Some((name, desc, count, init, error)) = engine {
+            field(class, IV, 0, code);
+            code.push(RefIsNull);
+            if matches!(self, Self::Describe) {
+                code.extend([If(BlockType::Empty), NULL, Return, End]);
+            } else {
+                if init {
+                    code.push(I32Eqz);
+                }
+                fail_if(error, linker, code);
+            }
+            field(class, SPI, 0, code);
+            code.extend([RefIsNull, I32Eqz, If(BlockType::Empty)]);
+            field(class, SPI, 0, code);
+            code.extend((1..=count).map(LocalGet));
+            code.push(Call(virtual_call_from(
+                class,
+                Builtin::Crypto(AlgorithmParametersSpi),
+                name,
+                desc,
+                linker,
+            )?));
+            if init {
+                // The native payload slot also records successful SPI initialization.
+                code.extend([LocalGet(0), cast(class)]);
+                field(class, SPI, 0, code);
+                code.push(StructSet {
+                    struct_type_index: class,
+                    field_index: IV,
+                });
+            }
+            code.extend([Return, End]);
+            for kind in [jce::PARAM_DH, jce::PARAM_DSA] {
+                domain::dispatch(kind, self, class, linker, code)?;
+            }
+        }
         match self {
+            Self::Abstract => {
+                code.push(Unreachable);
+                Ok(vec![])
+            }
+            Self::SpiInit => Ok(vec![]),
+            Self::Construct(generator) => {
+                set_field(class, ALGORITHM, [LocalGet(3)], code);
+                set_field(
+                    class,
+                    if generator { 1 } else { PROVIDER },
+                    [LocalGet(2)],
+                    code,
+                );
+                set_field(class, if generator { 2 } else { SPI }, [LocalGet(1)], code);
+                if !generator {
+                    set_field(class, KIND, [I32Const(-1)], code);
+                }
+                Ok(vec![])
+            }
             Self::Algorithm => {
                 field(class, ALGORITHM, 0, code);
                 Ok(vec![])
             }
-            Self::Open(provider) => {
-                let kind = if provider { 2 } else { 1 };
-                let status = kind + 1;
-                nonnull(0, linker, code);
-                if provider {
-                    nonnull_with(1, ARGUMENT, linker, code);
-                    chars(1, linker, code)?;
-                    code.extend([W::ArrayLen, W::I32Eqz]);
-                    fail_if(ARGUMENT, linker, code);
+            Self::Open(owner, mode) => crate::wasm::bytecode::crypto::jce::services::open_service(
+                owner, mode, class, linker, code,
+            ),
+            Self::Provider(generator) => {
+                if generator {
+                    field(class, 1, 0, code);
+                    return Ok(vec![]);
                 }
-                chars(0, linker, code)?;
-                if provider {
-                    chars(1, linker, code)?;
-                } else {
-                    code.push(NULL);
+                field(class, PROVIDER, 0, code);
+                code.extend([RefIsNull, If(BlockType::Empty)]);
+                for (name, provider) in [
+                    ("EC", "SunEC"),
+                    ("RSASSA-PSS", "SunRsaSign"),
+                    ("", "SunJCE"),
+                ] {
+                    if !name.is_empty() {
+                        field(class, ALGORITHM, 0, code);
+                        code.extend([
+                            literal(name, linker),
+                            Call(linker.string_equals()),
+                            If(BlockType::Empty),
+                        ]);
+                    }
+                    code.extend([
+                        literal(provider, linker),
+                        Call(static_call(
+                            class,
+                            Builtin::SecurityDomain(Security::Security),
+                            "getProvider",
+                            "(Ljava/lang/String;)Ljava/security/Provider;",
+                            linker,
+                        )?),
+                        Return,
+                    ]);
+                    if !name.is_empty() {
+                        code.push(End);
+                    }
                 }
-                code.extend([
-                    W::Call(linker.import(Import::CipherParametersName)),
-                    W::LocalSet(kind),
-                ]);
-                checked(
-                    status,
-                    &[
-                        (jce::ALGORITHM, Builtin::Crypto(NoAlgorithm)),
-                        (jce::NO_PROVIDER, Builtin::Crypto(NoProvider)),
-                    ],
+                code.push(End);
+                field(class, PROVIDER, 0, code);
+                Ok(vec![])
+            }
+            Self::Parameters | Self::Generate(..) => {
+                let empty = matches!(self, Self::Parameters);
+                let implicit = matches!(self, Self::Generate(_, false));
+                for kind in [jce::PARAM_DH, jce::PARAM_DSA] {
+                    domain::generator(kind, self, class, linker, code)?;
+                }
+                if implicit {
+                    let (ty, init) =
+                        constructor(class, Builtin::Crypto(SecureRandom), "()V", linker)?;
+                    code.extend([StructNewDefault(ty), LocalTee(2), Call(init)]);
+                }
+                field(class, 2, 0, code);
+                if !empty {
+                    code.extend([LocalGet(1), LocalGet(2)]);
+                }
+                code.push(Call(virtual_call_from(
+                    class,
+                    Builtin::Crypto(AlgorithmParameterGeneratorSpi),
+                    if empty {
+                        "engineGenerateParameters"
+                    } else {
+                        "engineInit"
+                    },
+                    if empty {
+                        GEN
+                    } else if matches!(self, Self::Generate(true, _)) {
+                        PARAM_RNG
+                    } else {
+                        SIZE_RNG
+                    },
                     linker,
-                    code,
-                );
+                )?));
+                Ok(if empty {
+                    vec![PAYLOAD, ValType::I32, PAYLOAD]
+                } else if implicit {
+                    vec![PAYLOAD, ValType::I32, ValType::I32]
+                } else {
+                    vec![ValType::I32, ValType::I32]
+                })
+            }
+            Self::Describe => {
+                field(class, KIND, 0, code);
+                code.extend([I32Const(jce::PARAM_GCM), I32GtU, If(BlockType::Empty)]);
+                field(class, IV, 0, code);
+                code.extend([Call(linker.object_to_string()?), Return, End]);
+                field(class, IV, 0, code);
+                code.push(cast(linker.classes.load("[B")?));
+                field(class, TAG_BITS, 0, code);
                 code.extend([
-                    W::LocalGet(0),
-                    W::LocalGet(kind),
-                    NULL,
-                    W::I32Const(0),
-                    W::StructNew(instance(AlgorithmParameters, linker)),
+                    I32Const(0),
+                    ArrayNewDefault(linker.classes.load("[C")?),
+                    Call(linker.import(Import::CipherParametersText)),
+                    StructNew(linker.runtime_string()),
                 ]);
-                Ok(vec![ValType::I32, ValType::I32])
+                Ok(vec![])
             }
             Self::InitSpec => init_spec(class, linker, code),
             Self::Decode(format) => decode(class, format, linker, code),
@@ -102,6 +297,9 @@ impl Op {
                 let output = if format { 2 } else { 1 };
                 field(class, IV, 0, code);
                 code.extend([W::LocalTee(output), W::RefIsNull]);
+                fail_if(Builtin::IOException, linker, code);
+                field(class, KIND, 0, code);
+                code.extend([W::I32Const(jce::PARAM_SIGNATURE_PSS), W::I32Eq]);
                 fail_if(Builtin::IOException, linker, code);
                 tls::encoded(class, bytes, code)?;
                 field(class, KIND, 0, code);
@@ -273,7 +471,7 @@ fn decode<R: Read + Seek>(
     );
     set_field(class, IV, [W::LocalGet(iv)], code);
     set_field(class, TAG_BITS, [W::LocalGet(tag)], code);
-    Ok(vec![PAYLOAD, ValType::I32, ValType::I32])
+    Ok(vec![PAYLOAD, ValType::I32, ValType::I32, PAYLOAD])
 }
 
 fn make_spec<R: Read + Seek>(
@@ -331,6 +529,8 @@ pub(super) fn from_cipher<R: Read + Seek>(
         W::Select,
         W::LocalGet(iv),
         W::LocalGet(tag),
+        NULL,
+        NULL,
         W::StructNew(instance(AlgorithmParameters, linker)),
         W::End,
     ]);
@@ -346,7 +546,7 @@ pub(super) fn for_cipher<R: Read + Seek>(
 ) {
     let class = instance(AlgorithmParameters, linker);
     field(class, KIND, parameter, code);
-    code.extend([W::I32Const(jce::PARAM_GCM), W::I32GtS]);
+    code.extend([W::I32Const(jce::PARAM_GCM), W::I32GtU]);
     fail_if(Builtin::Crypto(InvalidParameters), linker, code);
     field(class, IV, parameter, code);
     code.push(W::LocalSet(iv));

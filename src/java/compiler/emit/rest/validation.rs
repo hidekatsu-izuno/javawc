@@ -8,16 +8,19 @@ const VALIDATOR: &str = "jakarta/validation/Validator";
 const EXEC: &str = "jakarta/validation/executable/ExecutableValidator";
 const METHOD: &str = "Ljava/lang/reflect/Method;";
 const CLASS: &str = "java/lang/Class";
+pub(crate) const VALIDATION_ERROR: &str = "jakarta/validation/ValidationException";
+pub(crate) const VIOLATION: &str = "jakarta/validation/ConstraintViolationException";
 
 #[derive(Default)]
 pub(crate) struct Validation {
     pub bean: bool,
+    pub invalid_override: bool,
     pub parameters: bool,
     pub result: bool,
     pub types: Vec<String>,
 }
 
-fn field(name: &str, descriptor: &str, access: u16) -> Member {
+pub(super) fn field(name: &str, descriptor: &str, access: u16) -> Member {
     Member {
         name: name.into(),
         descriptor: descriptor.into(),
@@ -42,6 +45,7 @@ pub(super) struct Bound {
     validator: u16,
     method: Option<u16>,
     receiver: u16,
+    violations: Option<u16>,
 }
 
 impl Checks {
@@ -171,10 +175,26 @@ impl Checks {
         locals.push(VerificationType::Object(
             pool.class(&endpoint.resource.class)?,
         ));
+        // A broad Throwable mapper must not displace the built-in
+        // ValidationException mapping. Retain the Set only when a matching
+        // application mapper can observe it.
+        let violations = if endpoint.mappers.iter().any(|mapper| {
+            mapper.holder.is_some() && matches!(mapper.error.as_str(), VIOLATION | VALIDATION_ERROR)
+        }) {
+            let slot = *next;
+            *next += 1;
+            code.op(&[0x01], 0, 1)?;
+            code.local(0x3a, slot, 1, 0)?;
+            locals.push(VerificationType::Object(pool.class("java/util/Set")?));
+            Some(slot)
+        } else {
+            None
+        };
         Ok(Some(Bound {
             validator,
             method,
             receiver,
+            violations,
         }))
     }
 }
@@ -204,6 +224,7 @@ impl Bound {
     }
 
     fn check(
+        &self,
         pool: &mut Pool,
         c: &mut Code,
         locals: &[VerificationType],
@@ -232,8 +253,26 @@ impl Bound {
             ),
         };
         interface(c, pool.member(11, owner, operation, descriptor)?, args, 1)?;
+        if let Some(slot) = self.violations {
+            c.op(&[0x59], 1, 2)?;
+            c.local(0x3a, slot, 1, 0)?;
+        }
         interface(c, pool.member(11, "java/util/Set", "isEmpty", "()Z")?, 1, 1)?;
-        emit_if(c, locals, 0x99, 1, |c| status(pool, c, error))
+        emit_if(c, locals, 0x99, 1, |c| {
+            let Some(slot) = self.violations else {
+                return status(pool, c, error);
+            };
+            c.indexed(0xbb, pool.class(VIOLATION)?, 0, 1)?;
+            c.op(&[0x59], 1, 2)?;
+            c.local(0x19, slot, 0, 1)?;
+            c.indexed(
+                0xb7,
+                pool.member(10, VIOLATION, "<init>", "(Ljava/util/Set;)V")?,
+                2,
+                0,
+            )?;
+            c.op(&[0xbf], 1, 0)
+        })
     }
 
     pub(super) fn before(
@@ -246,7 +285,7 @@ impl Bound {
     ) -> Result<()> {
         if v.bean {
             self.start(pool, c, false)?;
-            Self::check(pool, c, locals, "validate")?;
+            self.check(pool, c, locals, "validate")?;
         }
         if v.parameters {
             self.start(pool, c, true)?;
@@ -268,7 +307,7 @@ impl Bound {
                 }
                 c.op(&[0x53], 3, 0)?;
             }
-            Self::check(pool, c, locals, "validateParameters")?;
+            self.check(pool, c, locals, "validateParameters")?;
         }
         c.local(0x19, self.receiver, 0, 1)
     }
@@ -282,6 +321,6 @@ impl Bound {
     ) -> Result<()> {
         self.start(pool, c, true)?;
         c.local(0x19, slot, 0, 1)?;
-        Self::check(pool, c, locals, "validateReturnValue")
+        self.check(pool, c, locals, "validateReturnValue")
     }
 }

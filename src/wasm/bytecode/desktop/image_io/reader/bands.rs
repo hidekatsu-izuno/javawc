@@ -197,6 +197,9 @@ pub(in crate::wasm::bytecode::desktop::image_io) fn new_image<R: Read + Seek>(
     ]);
     image::color_model::indexed::from_table(kind, table, l, b);
     b.extend([
+        W::RefNull(crate::wasm::bytecode::link::NULL_REF),
+        W::RefNull(crate::wasm::bytecode::link::NULL_REF),
+        W::I32Const(0),
         W::StructNew(l.builtin_instance(IMAGE)),
         W::LocalSet(result),
         W::LocalGet(kind),
@@ -231,7 +234,10 @@ pub(in crate::wasm::bytecode::desktop::image_io) fn new_image<R: Read + Seek>(
         W::I32Const(BMP_LAYOUT - 1),
         W::I32And,
         W::End,
-        W::StructNew(l.builtin_instance(Builtin::Desktop(PixelInterleavedSampleModel))),
+        W::RefNull(NULL_REF),
+    ]);
+    image::raster::model::construct(PixelInterleavedSampleModel, l, b);
+    b.extend([
         W::StructSet {
             struct_type_index: raster,
             field_index: image::raster::model::MODEL,

@@ -37,12 +37,15 @@ pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
             } else {
                 None
             };
+            let declared = declared.context("missing declared methods callback")?;
             let callbacks = Callbacks {
                 special_result,
                 java8_lookup: flags & dynamic_class::JAVA8_PUBLIC_LOOKUP != 0,
-                declared: declared
-                    .context("missing declared methods callback")?
-                    .typed(&caller)?,
+                declared: if flags & dynamic_class::FILTER_DECLARATIONS != 0 {
+                    Declarations::Matching(declared.typed(&caller)?, template)
+                } else {
+                    Declarations::All(declared.typed(&caller)?)
+                },
                 superclass: superclass
                     .context("missing superclass callback")?
                     .typed(&caller)?,
@@ -99,10 +102,15 @@ pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
     Ok(())
 }
 
+enum Declarations {
+    All(ReadReference),
+    Matching(TypedFunc<(Reference, Reference), Reference>, GuestArray),
+}
+
 struct Callbacks {
     special_result: Option<TypeKey>,
     java8_lookup: bool,
-    declared: ReadReference,
+    declared: Declarations,
     superclass: ReadReference,
     interfaces: ReadReference,
     metadata: ReadReference,
@@ -155,7 +163,14 @@ impl Callbacks {
                 .payload_field(&mut *caller, dynamic_class::MIRROR_FLAGS as usize)?
                 .unwrap_i32();
             let interface = flags & i32::from(dynamic_class::INTERFACE_ACCESS) != 0;
-            let declarations = read_array(caller, &self.declared, owner_ref)?;
+            let declarations = match &self.declared {
+                Declarations::All(read) => read_array(caller, read, owner_ref)?,
+                Declarations::Matching(read, descriptor) => read
+                    .call(&mut *caller, (owner_ref, Some(descriptor.to_eqref())))?
+                    .context("missing special method candidates")?
+                    .as_array(&*caller)?
+                    .context("invalid special method candidates")?,
+            };
             let mut matched = false;
             for object in elements(caller, &declarations)? {
                 let object = structure(caller, object)?.context("missing reflected method")?;

@@ -1,3 +1,5 @@
+mod model;
+
 use super::{
     ABSTRACT, ANNOTATION, Constant, ENUM, FINAL, INTERFACE, MODULE, PUBLIC, Pool, SYNTHETIC,
 };

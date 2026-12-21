@@ -23,6 +23,8 @@ public class Main {
         System.out.println(Local.choice() + "/" + Dep.choice());
         System.out.println(resource("local.bin") + "/" + resource("dep.bin"));
         System.out.println(resource("META-INF/versions/21/dep.bin"));
+        System.out.println(Fallback.choice() + "/" + resource("fallback.bin"));
+        System.out.println(resource("META-INF/versions/8/fallback.bin") + "/" + resource("too-old.bin"));
         System.clearProperty("jdk.util.jar.version");
         System.setProperty("jdk.util.jar.enableMultiRelease", "changed");
         System.setProperties(null);
@@ -32,10 +34,10 @@ public class Main {
 }
 JAVA
 for n in 8 9 11 16 17 21 25; do
-    for cls in Local Dep; do
+    for cls in Local Dep Fallback; do
         printf 'public class %s { public static int choice() { return %s; } }\n' "$cls" "$n" >"$work/$cls.java"
     done
-    javac --release 8 -Xlint:-options -d "$work/$n" "$work/Local.java" "$work/Dep.java"
+    javac --release 8 -Xlint:-options -d "$work/$n" "$work/Local.java" "$work/Dep.java" "$work/Fallback.java"
 done
 javac --release 8 -Xlint:-options -cp "$work/8" -d "$work" "$work/Main.java"
 python3 - "$work" <<'PY'
@@ -49,6 +51,15 @@ for cls, name in [('Local','app'), ('Dep','dep')]:
             manifest += 'Main-Class: Main\r\nClass-Path: dep.jar tail.jar\r\n'
             jar.write(work / 'Main.class', 'Main.class')
         jar.writestr('META-INF/MANIFEST.MF', manifest + '\r\n')
+        # A runtime view can select versions/8, but the base view must
+        # bypass it. Include both an application resource and a dependency class.
+        if name == 'app':
+            jar.writestr('fallback.bin', b'B')
+            jar.writestr('META-INF/versions/8/fallback.bin', b'V')
+            jar.writestr('META-INF/versions/7/too-old.bin', b'X')
+        else:
+            jar.write(work / '8' / 'Fallback.class', 'Fallback.class')
+            jar.write(work / '9' / 'Fallback.class', 'META-INF/versions/8/Fallback.class')
         for n in (8, 9, 11, 16, 17, 21, 25):
             prefix = '' if n == 8 else f'META-INF/versions/{n}/'
             jar.write(work / str(n) / (cls+'.class'), prefix + cls+'.class')
@@ -57,7 +68,7 @@ with zipfile.ZipFile(work / 'tail.jar', 'w') as jar:
     jar.write(work / '8' / 'Dep.class', 'Dep.class')
 PY
 if (( version > 8 )); then
-    if "$cli" inspect --java-version "$version" -Djdk.util.jar.version=invalid "$work/app.jar" >"$work/log" 2>&1; then
+    if "$cli" compile --java-version "$version" -Djdk.util.jar.version=invalid "$work/app.jar" >"$work/log" 2>&1; then
         echo "Invalid JAR version accepted" >&2
         exit 1
     fi
@@ -70,11 +81,6 @@ for mode in "$@"; do
         *) props=("-Djdk.util.jar.version=$mode");;
     esac
     "$java" "${props[@]}" -jar "$work/app.jar" >"$work/ref"
-    selected=$(awk -F/ 'NR == 4 { print $2 }' "$work/ref")
-    member=Dep.class
-    if (( selected > 8 )); then member="META-INF/versions/$selected/Dep.class"; fi
-    "$cli" inspect --resolve-class-path --java-version "$version" "${props[@]}" "$work/app.jar" >"$work/report"
-    grep -Fxq "  Dependency dep.jar ($member)" "$work/report"
     "$cli" run --java-version "$version" "${props[@]}" "$work/app.jar" >"$work/direct"
     diff -u "$work/ref" "$work/direct"
     "$cli" compile --java-version "$version" "${props[@]}" "$work/app.jar" -o "$work/app.wasm"

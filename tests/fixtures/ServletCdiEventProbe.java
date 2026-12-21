@@ -45,8 +45,29 @@ public class ServletCdiEventProbe extends HttpServlet {
         String text() { return "I"; }
     }
 
+    public abstract static class Base<T, U> {
+        private void hidden(@Observes @Priority(6) Message m) { m.trace += "H"; }
+        public static void shared(@Observes @Priority(7) Message m) { m.trace += "T"; }
+        protected void inherited(@Observes @Priority(8) Message m, Stamp stamp) {
+            m.trace += stamp.text() + marker();
+        }
+        protected abstract String marker();
+        protected void replaced(@Observes @Priority(9) Message m) { m.trace += "X"; }
+        public void typed(@Observes @Priority(41) T value) { ((Special) value).trace += "V"; }
+        public void nested(@Observes @Priority(42) Envelope<U> e) { e.trace += "U"; }
+        public void other(@Observes @Priority(43) Envelope<Long> e) { e.trace += "X"; }
+        public void typedArray(@Observes T[] messages) { ((Special) messages[0]).trace += "R"; }
+        public void inheritedAsync(@ObservesAsync Envelope<U> e) { e.trace += "Y"; }
+    }
+
+    public abstract static class Middle<U> extends Base<Special, U> {
+        @Override protected void replaced(Message m) { m.trace += "X"; }
+    }
+
     @ApplicationScoped
-    public static class Listener {
+    public static class Listener extends Middle<String> {
+        @Override protected String marker() { return "B"; }
+
         public void conditional(@Observes(notifyObserver = Reception.IF_EXISTS) @Priority(5) Message m) {
             m.trace += "C";
         }
@@ -79,10 +100,13 @@ public class ServletCdiEventProbe extends HttpServlet {
         eastern.fire(second);
         Message third = new Special();
         any.select(Message.class).fire(third);
+        any.fire(new Special[] { (Special) third });
+        any.fire(new Message[] { first });
         Message fourth = new Message();
         any.select(new West()).fire(fourth);
         Envelope<String> envelope = new Envelope<>();
         generic.fire(envelope);
+        generic.fireAsync(envelope).toCompletableFuture().join();
         int[] payload = new int[1];
         array.fire(payload);
         String cause = "";

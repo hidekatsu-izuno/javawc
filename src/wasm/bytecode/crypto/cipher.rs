@@ -28,6 +28,8 @@ const NULL: W<'static> = W::RefNull(HeapType::Abstract {
     ty: AbstractHeapType::None,
 });
 const ARGUMENT: Builtin = Builtin::IllegalArgumentException;
+// Unqualified lookups expose their provider only after an operation selects it.
+pub(super) const PROVIDER_PENDING: u32 = 5;
 const STATE: Builtin = Builtin::IllegalStateException;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -157,7 +159,7 @@ impl Op {
         PUBLIC
             | match self {
                 Self::Open(_) => STATIC | FINAL,
-                Self::Parameters(op) => op.flags(),
+                Self::Parameters(op) => return op.flags(),
                 Self::Identity
                 | Self::ToString
                 | Self::SpecInit(_)
@@ -174,6 +176,9 @@ impl Op {
         linker: &mut Linker<R>,
         code: &mut Vec<W<'static>>,
     ) -> Result<Vec<ValType>> {
+        if matches!(self, Self::Size(false) | Self::Iv(_) | Self::Init { .. } | Self::InitCert(_)) {
+            set_field(class, PROVIDER_PENDING, [W::I32Const(0)], code);
+        }
         match self {
             Self::Identity => Ok(vec![]),
             Self::Construct => {

@@ -11,7 +11,7 @@ cleanup() {
 }
 trap cleanup EXIT
 mkdir "$work/bin" "$work/classes"
-export JAVAWC_AOT_CACHE_DIR="$work/cache"
+export XDG_CACHE_HOME="$work/cache"
 
 reject() {
     if "$cli" native "$@" >"$work/rejection" 2>&1; then
@@ -61,7 +61,7 @@ JAVA
         ./hello x y >../result || status=$?
         [[ $status == 37 ]]
     )
-    test ! -e "$JAVAWC_AOT_CACHE_DIR"
+    test ! -e "$XDG_CACHE_HOME/javawc/aot"
     stat -c 'PASS %n %s bytes' bin/hello
 fi
 
@@ -82,7 +82,7 @@ JAVA
     printf A | bin/input >actual
     printf '%s\n' 65 -1 >expected
     diff -u expected actual
-    test ! -e "$JAVAWC_AOT_CACHE_DIR"
+    test ! -e "$XDG_CACHE_HOME/javawc/aot"
     stat -c 'PASS %n %s bytes' bin/input
 fi
 
@@ -118,7 +118,7 @@ JAVA
     ) >actual
     printf 'First\nSecond\nExact\nabsent\n' >expected
     diff -u expected actual
-    test ! -e "$JAVAWC_AOT_CACHE_DIR"
+    test ! -e "$XDG_CACHE_HOME/javawc/aot"
     stat -c 'PASS %n %s bytes' bin/inspect-classes
 fi
 
@@ -157,6 +157,6 @@ JAVA
     kill "$pid"
     wait "$pid" || true
     pid=
-    test ! -e "$JAVAWC_AOT_CACHE_DIR"
+    test ! -e "$XDG_CACHE_HOME/javawc/aot"
     stat -c 'PASS %n %s bytes' web
 fi

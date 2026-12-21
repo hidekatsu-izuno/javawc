@@ -1,10 +1,11 @@
 //! JCE service contracts, immutable encapsulation results and key generation.
 use super::*;
+mod agreement;
 mod epki;
 mod kdf;
 mod kem;
 mod sealed;
-mod services;
+pub(super) mod services;
 pub(super) mod spi;
 use services::*;
 use crate::java::classfile::PROTECTED;
@@ -41,6 +42,7 @@ pub(super) enum Op {
     Key,
     Construct,
     Service(Class, u8),
+    NativeAgreement(Class, &'static str),
     Agreement(&'static str, &'static str, bool),
     ExemptionInit(&'static str),
     Allowed,
@@ -64,6 +66,10 @@ impl Op {
     (KeyGeneratorSpi|KeyAgreementSpi|SecretKeyFactorySpi|ExemptionMechanismSpi,"<init>","()V")=>Self::Empty(false),
     (KeyGeneratorSpi,"engineInit",RANDOM_INIT|SIZE_INIT|PARAM_INIT)=>Self::Abstract(false),
     (KeyGeneratorSpi,"engineGenerateKey",GENERATE)=>Self::Abstract(false),
+    (DhAgreement | EcAgreement | XdhAgreement | X25519Agreement | X448Agreement,"<init>","()V")=>Self::Empty(false),
+    (DhAgreement | EcAgreement | XdhAgreement | X25519Agreement | X448Agreement,"engineInit",WITH_RANDOM | SPEC_RANDOM)=>Self::NativeAgreement(class, if descriptor == WITH_RANDOM { WITH_RANDOM } else { SPEC_RANDOM }),
+    (DhAgreement | EcAgreement | XdhAgreement | X25519Agreement | X448Agreement,"engineDoPhase",PHASE)=>Self::NativeAgreement(class, PHASE),
+    (DhAgreement | EcAgreement | XdhAgreement | X25519Agreement | X448Agreement,"engineGenerateSecret","()[B" | "([BI)I" | SECRET)=>Self::NativeAgreement(class, match descriptor { SECRET => SECRET, "()[B" => "()[B", _ => "([BI)I" }),
     (KeyAgreementSpi,"engineInit","(Ljava/security/Key;Ljava/security/SecureRandom;)V"|"(Ljava/security/Key;Ljava/security/spec/AlgorithmParameterSpec;Ljava/security/SecureRandom;)V")=>Self::Abstract(false),
     (KeyAgreementSpi,"engineDoPhase","(Ljava/security/Key;Z)Ljava/security/Key;")=>Self::Abstract(false),
     (KeyAgreementSpi,"engineGenerateSecret","()[B"|"([BI)I"|"(Ljava/lang/String;)Ljavax/crypto/SecretKey;")=>Self::Abstract(false),
@@ -179,6 +185,7 @@ impl Op {
             }
             Self::Service(owner, mode) => return services::open_service(owner, mode, id, l, c),
             Self::NoExemption => c.push(RefNull(NULL_REF)),
+            Self::NativeAgreement(kind, desc) => return agreement::emit(kind, desc, id, l, c),
             Self::Agreement(name, desc, implicit) => return services::agreement(name, desc, implicit, id, l, c),
             Self::ExemptionInit(_) | Self::Allowed | Self::OutputSize | Self::Blob(_) => services::exemption(self, id, l, c)?,
             Self::Open(mode) => return open(id, mode, l, c),

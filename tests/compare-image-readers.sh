@@ -55,7 +55,7 @@ for java in "$@"; do
         if (( version >= 9 )); then formats+=(tiff); fi
         (cd "$ref"; "$java" -Djava.awt.headless=true -jar "$work/app.jar" generate "${formats[@]}") >"$work/expected"
         "$cli" compile --java-version "$version" "$work/app.jar" -o "$work/app.wasm"
-        "$cli" run --dir "$ref::." "$work/app.wasm" -- read "${formats[@]}" >"$work/actual"
+        "$cli" run --allow-dir "$ref::." "$work/app.wasm" -- read "${formats[@]}" >"$work/actual"
         diff -u "$work/expected" "$work/actual"
         # Some JDK writers use backing storage coordinates on wrapped images.
         # Compare javawc with a dense copy of the same visible pixels instead.
@@ -70,7 +70,7 @@ for java in "$@"; do
         mkdir -p "$ref"
         (cd "$ref"; "$java" -Djava.awt.headless=true -jar "$work/app.jar" "$version") >"$work/expected"
         "$cli" compile --java-version "$version" "$work/app.jar" -o "$work/app.wasm"
-        "$cli" run --dir "$ref::." "$work/app.wasm" -- "$version" check >"$work/actual"
+        "$cli" run --allow-dir "$ref::." "$work/app.wasm" -- "$version" check >"$work/actual"
         diff -u "$work/expected" "$work/actual"
         echo "PASS $probe (Java $version)"
         continue
@@ -81,11 +81,11 @@ for java in "$@"; do
         mkdir -p "$ref" "$runtime"
         (cd "$ref"; "$java" -Djava.awt.headless=true -jar "$work/app.jar") >"$work/expected"
         "$cli" compile --java-version "$version" "$work/app.jar" -o "$work/app.wasm"
-        "$cli" run --dir "$runtime::." "$work/app.wasm" >"$work/actual"
+        "$cli" run --allow-dir "$runtime::." "$work/app.wasm" >"$work/actual"
         diff -u "$work/expected" "$work/actual"
         (cd "$runtime"; "$java" -Djava.awt.headless=true -jar "$work/app.jar" check) >"$work/actual"
         diff -u "$work/expected" "$work/actual"
-        "$cli" run --dir "$ref::." "$work/app.wasm" -- check >"$work/actual"
+        "$cli" run --allow-dir "$ref::." "$work/app.wasm" -- check >"$work/actual"
         diff -u "$work/expected" "$work/actual"
         "$java" -Djava.awt.headless=true -jar "$work/app.jar" bands >"$work/expected"
         "$cli" run "$work/app.wasm" -- bands >"$work/actual"
@@ -105,11 +105,11 @@ for java in "$@"; do
             diff -u "$work/expected" "$work/actual"
         done
         (cd "$ref"; "$java" -Djava.awt.headless=true -jar "$work/app.jar" embedded generate) >"$work/expected"
-        "$cli" run --dir "$ref::." "$work/app.wasm" -- embedded >"$work/actual"
+        "$cli" run --allow-dir "$ref::." "$work/app.wasm" -- embedded >"$work/actual"
         diff -u "$work/expected" "$work/actual"
         (cd "$ref"; "$java" -Djava.awt.headless=true -cp "$work/generator" ImageBmpProfileWriter)
         (cd "$ref"; "$java" -Djava.awt.headless=true -jar "$work/app.jar" profiles) >"$work/expected"
-        "$cli" run --dir "$ref::." "$work/app.wasm" -- profiles >"$work/actual"
+        "$cli" run --allow-dir "$ref::." "$work/app.wasm" -- profiles >"$work/actual"
         diff -u "$work/expected" "$work/actual"
         echo "PASS $probe (Java $version, RLE4, RLE8, embedded PNG and JPEG, V5 profiles)"
         continue

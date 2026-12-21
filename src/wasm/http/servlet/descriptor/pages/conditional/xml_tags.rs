@@ -165,7 +165,7 @@ impl Page<'_> {
                 .remove("systemId")
                 .map(|s| self.attribute(s))
                 .transpose()?;
-            return Ok(Action::XmlParse(Box::new(XmlParse {
+            let spec = Box::new(XmlParse {
                 var,
                 dom,
                 doc,
@@ -174,7 +174,12 @@ impl Page<'_> {
                     .remove("filter")
                     .map(|s| self.attribute(s))
                     .transpose()?,
-            })));
+            });
+            return Ok(if spec.doc.is_some() {
+                Action::Empty(Part::XmlParse(spec, vec![]), "unexpected parse body with doc or xml")
+            } else {
+                Action::XmlParse(spec)
+            });
         }
         let mode = match kind {
             "out" => 0,

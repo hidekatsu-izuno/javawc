@@ -53,11 +53,6 @@ fn system_id(guest: Option<&str>, now: Timestamp) -> Option<String> {
     if let Some(setting) = guest.filter(|value| !value.is_empty()) {
         return Some(normalized(setting).to_owned());
     }
-    if let Ok(setting) = std::env::var("TZ")
-        && !setting.is_empty()
-    {
-        return Some(normalized(&setting).to_owned());
-    }
     platform_id(now)
 }
 
@@ -111,6 +106,16 @@ pub(super) fn configured_zone(setting: &str) -> Option<TimeZone> {
     TimeZone::posix(setting).ok()
 }
 
+pub(super) fn platform_zone() -> TimeZone {
+    static ZONE: std::sync::OnceLock<TimeZone> = std::sync::OnceLock::new();
+    ZONE.get_or_init(|| {
+        platform_id(Timestamp::now())
+            .as_deref()
+            .and_then(configured_zone)
+            .unwrap_or(TimeZone::UTC)
+    }).clone()
+}
+
 fn system_offset(guest: Option<&str>, now: Timestamp) -> i32 {
     if let Some(setting) = guest.filter(|value| !value.is_empty()) {
         return configured_zone(setting).map_or(0, |zone| zone.to_offset(now).seconds());
@@ -147,12 +152,7 @@ fn platform_id(_: Timestamp) -> Option<String> {
     if !bytes.starts_with(b"TZif") {
         return None;
     }
-    let zoneinfo = std::env::var_os("TZDIR");
-    for root in zoneinfo.as_deref().map(Path::new).into_iter().chain(
-        ["/usr/share/zoneinfo", "/var/db/timezone/zoneinfo"]
-            .into_iter()
-            .map(Path::new),
-    ) {
+    for root in [Path::new("/usr/share/zoneinfo"), Path::new("/var/db/timezone/zoneinfo")] {
         if let Some(name) = find_zonefile(root, &bytes) {
             return Some(name);
         }
@@ -184,34 +184,9 @@ fn find_zonefile(root: &std::path::Path, data: &[u8]) -> Option<String> {
 
 #[cfg(unix)]
 fn platform_offset(now: Timestamp) -> i32 {
-    let Ok(time) = libc::time_t::try_from(i128::from(now.as_second())) else {
-        return 0;
-    };
-    let mut local = std::mem::MaybeUninit::uninit();
-    // libc fills the local broken-down time using the host configuration.
-    let local = unsafe { libc::localtime_r(&time, local.as_mut_ptr()) };
-    if local.is_null() {
-        return 0;
-    }
-    let mut offset = [0u8; 6];
-    let size = unsafe {
-        libc::strftime(
-            offset.as_mut_ptr().cast(),
-            offset.len(),
-            c"%z".as_ptr(),
-            local,
-        )
-    };
-    if size != 5 {
-        return 0;
-    }
-    let digits = &offset[1..5];
-    if !digits.iter().all(u8::is_ascii_digit) {
-        return 0;
-    }
-    let pair = |high: u8, low: u8| i32::from(high - b'0') * 10 + i32::from(low - b'0');
-    let seconds = pair(digits[0], digits[1]) * 3600 + pair(digits[2], digits[3]) * 60;
-    if offset[0] == b'-' { -seconds } else { seconds }
+    // localtime_r also honors the launcher's TZ. Use the OS zone file
+    // when the guest did not explicitly supply its own setting.
+    platform_zone().to_offset(now).seconds()
 }
 
 #[cfg(windows)]
@@ -221,11 +196,6 @@ fn platform_offset(now: Timestamp) -> i32 {
         Time::{GetTimeZoneInformation, TIME_ZONE_ID_INVALID, TIME_ZONE_INFORMATION},
     };
 
-    if let Ok(setting) = std::env::var("TZ")
-        && let Some(zone) = configured_zone(&setting)
-    {
-        return zone.to_offset(now).seconds();
-    }
     let mut info = TIME_ZONE_INFORMATION::default();
     let adjustment = match unsafe { GetTimeZoneInformation(&mut info) } {
         TIME_ZONE_ID_INVALID => return 0,

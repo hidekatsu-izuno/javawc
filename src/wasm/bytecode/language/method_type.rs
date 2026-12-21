@@ -40,8 +40,9 @@ const WRAPPERS: u32 = 5;
 pub(super) const PARAMETER_SLOTS: u32 = 6;
 pub(super) const EXACT_INVOKER: u32 = 7;
 pub(super) const INVOKER: u32 = 8;
-// Array getters, setters and length handles have disjoint signatures.
-pub(super) const ARRAY_ACCESSOR: u32 = 9;
+// Array getters, setters, length, identity (T)T and zero ()T have disjoint
+// signatures. Non-empty argument lists for empty() must never use this slot.
+pub(super) const BASIC_HANDLE: u32 = 9;
 pub(super) const VAR_INVOKERS: u32 = 10;
 const VOID: Type = Type::Primitive(Primitive::Void);
 

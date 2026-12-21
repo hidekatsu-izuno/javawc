@@ -131,6 +131,11 @@ struct BootLoaderType {
     modifiers: u16,
 }
 
+struct ProxyMetadata {
+    access: u16,
+    lambda_name: Option<String>,
+}
+
 pub(super) struct Classes<R> {
     archive: BinaryArchive<R>,
     boot_loader_types: Vec<BootLoaderType>,
@@ -160,7 +165,6 @@ pub(super) struct Classes<R> {
     shared_prefix: usize,
     throwable_prefix: usize,
     defined: HashMap<String, TypeIdentity>,
-    pub(super) browser_names: Option<std::sync::Arc<HashMap<String, String>>>,
     linked_names: LinkedNames,
     archive_namespace: Option<[u8; 32]>,
     archive_keys: BTreeMap<String, [u8; 32]>,
@@ -170,7 +174,7 @@ pub(super) struct Classes<R> {
     type_markers: HashSet<u32>,
     builtin_abi: BuiltinAbi,
     nominal_groups: HashSet<u32>,
-    proxy_access: HashMap<u32, u16>,
+    proxies: HashMap<u32, ProxyMetadata>,
     reference_array: Option<u32>,
     dynamic_array: Option<u32>,
 }
@@ -242,7 +246,7 @@ impl<R: Read + Seek> Classes<R> {
             json_provider_possible: None,
             indices: HashMap::from([(OBJECT_NAME.to_owned(), OBJECT)]),
             verification_types: HashMap::new(),
-            proxy_access: HashMap::new(),
+            proxies: HashMap::new(),
             layouts: vec![Layout {
                 file: None,
                 builtin: Some(Builtin::Object),
@@ -257,7 +261,6 @@ impl<R: Read + Seek> Classes<R> {
             shared_prefix: 0,
             throwable_prefix: 0,
             defined: HashMap::new(),
-            browser_names: None,
             linked_names: LinkedNames::default(),
             archive_namespace: None,
             archive_keys: BTreeMap::new(),
@@ -570,6 +573,12 @@ impl<R: Read + Seek> Classes<R> {
 
     pub(super) fn class_source_unit(&self, name: &str) -> Option<usize> {
         self.origins.get(name).map(|&(unit, _)| unit)
+    }
+
+    pub(super) fn generated_jsp(&self, owner: u32) -> bool {
+        self.archive_unit(owner).is_some_and(|unit| {
+            self.archive.units()[unit].path == "javawc-generated-pages.jar"
+        })
     }
 
     pub fn archive_signer_chains(&self, class: u32) -> Option<&[Vec<openssl::x509::X509>]> {
@@ -1370,6 +1379,14 @@ impl<R: Read + Seek> Classes<R> {
             })
     }
 
+    pub(super) fn declares_el_provider(&self) -> bool {
+        self.archive.named_modules().values().any(|module| {
+            module.provides.iter().any(|(service, _)| service == "jakarta/el/ExpressionFactory")
+        }) || self.archive.has_classpath_resource("META-INF/services/jakarta.el.ExpressionFactory")
+            || self.remap_servlet
+                && self.archive.has_classpath_resource("META-INF/services/javax.el.ExpressionFactory")
+    }
+
     pub(super) fn declares_json_provider(&mut self) -> bool {
         *self.json_provider_declared.get_or_insert_with(|| {
             self.archive.named_modules().values().any(|module| {
@@ -1975,16 +1992,24 @@ impl<R: Read + Seek> Classes<R> {
                 TypeAccess::Superinterface
             };
             self.check_type_access(&file.name, dependency, access)?;
-            if let Some(file_of_parent) = self.file(dependency)
-                && let Some(permitted) = &file_of_parent.permitted_subclasses
-                && (!permitted.contains(&file.name)
-                    || self.archive_module_of(&file.name) != self.archive_module(dependency)
-                    || file.access & PUBLIC == 0
-                        && package(&file.name) != package(self.name(dependency)))
-            {
+            if self.is_sealed(dependency) {
+                // Built-in permitted implementations are linked by the runtime.
+                // Only archive parents can permit a class defined here.
+                let listed = self.layouts[dependency as usize]
+                    .file
+                    .as_ref()
+                    .and_then(|parent| parent.permitted_subclasses.as_ref())
+                    .is_some_and(|names| names.contains(&file.name));
+                if listed
+                    && self.archive_module_of(&file.name) == self.archive_module(dependency)
+                    && (file.access & PUBLIC != 0
+                        || package(&file.name) == package(self.name(dependency)))
+                {
+                    continue;
+                }
                 let name = file.name.replace('/', ".");
                 let base = self.binary_name(dependency);
-                let message = if release >= 25 && !permitted.contains(&file.name) {
+                let message = if release >= 25 && !listed {
                     format!(
                         "Failed listed permitted subclass check: class {name} is not a permitted subclass of {base}"
                     )
@@ -2166,6 +2191,7 @@ impl<R: Read + Seek> Classes<R> {
         parent: u32,
         interfaces: &[u32],
         ordinal: usize,
+        lambda_owner: Option<&str>,
     ) -> u32 {
         let public = interfaces
             .iter()
@@ -2179,7 +2205,9 @@ impl<R: Read + Seek> Classes<R> {
         } else {
             package(self.name(owner))
         };
-        let name = if package.is_empty() {
+        let name = if let Some(owner) = lambda_owner {
+            format!("{owner}$$Lambda${ordinal}")
+        } else if package.is_empty() {
             format!("$Proxy{ordinal}")
         } else {
             format!("{package}/$Proxy{ordinal}")
@@ -2209,8 +2237,20 @@ impl<R: Read + Seek> Classes<R> {
             array: None,
         });
         self.indices.insert(name, id);
-        self.proxy_access
-            .insert(id, FINAL | if public { PUBLIC } else { 0 });
+        let lambda_name = lambda_owner.map(|owner| {
+            let owner = owner.replace('/', ".");
+            if self.target.release() >= 21 {
+                format!("{owner}$$Lambda/0x{ordinal:x}")
+            } else {
+                format!("{owner}$$Lambda${ordinal}/0x{ordinal:x}")
+            }
+        });
+        let access = if lambda_name.is_some() {
+            FINAL | 0x1000 // ACC_SYNTHETIC
+        } else {
+            FINAL | if public { PUBLIC } else { 0 }
+        };
+        self.proxies.insert(id, ProxyMetadata { access, lambda_name });
         id
     }
 
@@ -2350,10 +2390,10 @@ impl<R: Read + Seek> Classes<R> {
             !class.starts_with("java/") && self.runtime_class(class).is_none(),
             MissingRuntimeClass(class.to_owned())
         );
-        let selected = self
+        let sources = self
             .class_sources
-            .get_or_insert_with(|| self.archive.class_index_with_namespace(self.remap_servlet))
-            .candidates(class);
+            .get_or_insert_with(|| self.archive.class_index_with_namespace(self.remap_servlet));
+        let selected = sources.candidates(class);
         let mut declarations: Vec<ClassFile> = Vec::new();
         for &(unit, index) in selected {
             let bytes = self.archive.read_entry(unit, index)?;
@@ -2368,7 +2408,7 @@ impl<R: Read + Seek> Classes<R> {
                 self.preview,
                 self.remap_servlet,
                 self.jakarta_aliases.clone(),
-                self.linked_names.sources.get(class).cloned().or_else(|| self.browser_names.clone()),
+                self.linked_names.sources.get(class).cloned(),
                 hidden_name,
             )
             .map_err(|error| {
@@ -2403,6 +2443,18 @@ impl<R: Read + Seek> Classes<R> {
                     format_args!("{message}"),
                 )
                 .into());
+            }
+            // A shadowed API class can ship private helpers that access its
+            // private fields. They cannot be linked against the runtime layout.
+            // Require an actual private member and its owner in the same unit:
+            // neither a '$' in a binary name nor a shared package is enough.
+            if let ClassNesting::Member { owner, access } = &parsed.nesting
+                && access & PRIVATE != 0
+                && Builtin::provided(owner, self.target.release(), self.archive.opentelemetry)
+                    .is_some()
+                && sources.candidates(owner).iter().any(|&(source, _)| source == unit)
+            {
+                continue;
             }
             if parsed.runtime_binding {
                 declarations.push(parsed);
@@ -2721,6 +2773,7 @@ impl<R> Classes<R> {
                 &[PAYLOAD]
             }
             Builtin::LoggingLevel => super::logging::FIELDS,
+            Builtin::Rest(class) => class.fields(),
             Builtin::Logging(class) => class.fields(),
             Builtin::SystemLogging(class) => class.fields(),
             Builtin::Reference(class) => class.fields(),
@@ -2829,12 +2882,15 @@ impl<R> Classes<R> {
             super::language::call_site::SWITCH_POINT => &[ValType::I32],
             super::language::call_site::BASE => &[PAYLOAD],
             Builtin::Language(super::language::Class::ConstantCallSite) => &[ValType::I32],
+            super::language::lambda_metafactory::HANDLER => super::language::lambda_metafactory::HANDLER_FIELDS,
+            super::language::mh_proxies::HANDLER => super::language::mh_proxies::HANDLER_FIELDS,
             super::language::method_handle::HANDLE => super::language::method_handle::FIELDS,
             super::language::method_handle::info::IMPL => {
                 super::language::method_handle::info::FIELDS
             }
             super::language::method_type::BUILTIN => &super::language::method_type::FIELDS,
             Builtin::Language(super::language::Class::VarHandle) => &[ValType::I32; 3],
+            super::language::var_handle::adapt::ADAPTED => super::language::var_handle::adapt::FIELDS,
             Builtin::Language(super::language::Class::ArrayVarHandle) => &[PAYLOAD; 2],
             Builtin::Language(super::language::Class::SegmentVarHandle) => {
                 &[PAYLOAD, ValType::I32, PAYLOAD, PAYLOAD, ValType::I32]
@@ -2932,7 +2988,7 @@ impl<R> Classes<R> {
                 &[ValType::I32]
             }
             Builtin::DecodedInput => super::resource::decoded_input::FIELDS,
-            Builtin::DigestInputStream => &[PAYLOAD, ValType::I32],
+            Builtin::DigestInputStream | Builtin::DigestOutputStream => &[PAYLOAD, ValType::I32],
             Builtin::Collections(class) => class.fields(),
             Builtin::Streams(class) => class.fields(),
             Builtin::Base64(class) => class.fields(),
@@ -3059,26 +3115,6 @@ impl<R> Classes<R> {
         name: &str,
         descriptor: &str,
     ) -> Option<BuiltinMethod> {
-        // Browser class files use peer types in method descriptors. Look up
-        // the original interface declaration but keep the peer signature
-        // for virtual dispatch to the guest's AccessibleAWTComponent.
-        let descriptor = if self.browser_names.is_some()
-            && self.name(class) == "javax/accessibility/AccessibleComponent"
-        {
-            match descriptor {
-                "()Ljavawc/browser/View$Cursor;" => "()Ljava/awt/Cursor;",
-                "(Ljavawc/browser/View$Cursor;)V" => "(Ljava/awt/Cursor;)V",
-                "(Ljava/awt/Font;)Ljavawc/browser/View$FontMetrics;" => {
-                    "(Ljava/awt/Font;)Ljava/awt/FontMetrics;"
-                }
-                "()Ljavawc/browser/View$Dimension;" => "()Ljava/awt/Dimension;",
-                "(Ljavawc/browser/View$Dimension;)V" => "(Ljava/awt/Dimension;)V",
-                "(Ljavawc/browser/View$FocusListener;)V" => "(Ljava/awt/event/FocusListener;)V",
-                other => other,
-            }
-        } else {
-            descriptor
-        };
         let method = self.builtin(class)?.method(name, descriptor)?;
         method.available(self.target.release()).then_some(method)
     }
@@ -3150,14 +3186,22 @@ impl<R> Classes<R> {
                 .map_or(name, String::as_str)
                 .replace('/', ".")
         };
-        if self.defining_class(class) != class && !self.is_linked_proxy(class) {
+        if let Some(proxy) = self.proxies.get(&class) {
+            return proxy.lambda_name.clone().unwrap_or(name);
+        }
+        if self.defining_class(class) != class {
             name.push_str(&format!("/0x{class:x}"));
         }
         name
     }
 
+    pub fn is_lambda_class(&self, class: u32) -> bool {
+        self.defining_class(class) != class
+            && self.proxies.get(&class).is_none_or(|proxy| proxy.lambda_name.is_some())
+    }
+
     pub fn is_linked_proxy(&self, class: u32) -> bool {
-        self.proxy_access.contains_key(&class)
+        self.proxies.contains_key(&class)
     }
 
     pub fn simple_name(&self, class: u32) -> String {
@@ -3197,8 +3241,8 @@ impl<R> Classes<R> {
         if let Some(builtin) = self.builtin(class) {
             return super::declarations::access(builtin, self.target.release());
         }
-        if let Some(&access) = self.proxy_access.get(&class) {
-            return access;
+        if let Some(proxy) = self.proxies.get(&class) {
+            return proxy.access;
         }
         if self.layouts[class as usize].hidden.is_some() {
             return FINAL | 0x1000;
@@ -3286,6 +3330,15 @@ impl<R> Classes<R> {
                 && self.layouts[class as usize].verification_type.is_none()
                 && !self.is_interface(class)
         })
+    }
+
+    pub fn is_sealed(&self, class: u32) -> bool {
+        let layout = &self.layouts[class as usize];
+        layout.builtin == Some(Builtin::Language(super::language::Class::TemplateLinkage))
+            || layout
+                .file
+                .as_ref()
+                .is_some_and(|file| file.permitted_subclasses.is_some())
     }
 
     pub fn is_interface(&self, class: u32) -> bool {

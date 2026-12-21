@@ -1,0 +1,3 @@
+<%@ page contentType="text/plain;charset=UTF-8" session="false" %><%@ taglib prefix="x" uri="jakarta.tags.xml" %><%@ taglib prefix="app" uri="urn:javawc:script-classic" %><x:parse var="tree"><root><group id="a"><child>A</child><child>B</child></group><group id="b"><child>C</child></group></root></x:parse><% int count = 0; %>
+<x:forEach select="$tree/root/group"><% count++; %><x:out select="@id"/>:<%= count %>{<x:forEach select="child" varStatus="row"><% count++; %><x:out select="."/>:<%= count %>/${row.index};</x:forEach>}<x:out select="@id"/>|</x:forEach>
+<app:run mode="direct"><x:forEach select="$tree/root/group"><% count++; %><x:if select="@id='b'"><%= count %>:<x:out select="@id"/></x:if></x:forEach></app:run>:<%= count %>

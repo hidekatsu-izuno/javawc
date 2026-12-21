@@ -2,7 +2,6 @@ use anyhow::{Context, Result, ensure};
 use javawc::wasm::split::{self, HOST, Manifest, PACK, SECTION};
 use std::{
     collections::HashMap,
-    ffi::OsString,
     path::{Path, PathBuf},
 };
 use wasmparser::{Parser, Payload};
@@ -30,7 +29,7 @@ impl Libraries {
     pub fn open(
         bytes: &[u8],
         path: &Path,
-        overrides: &[(String, PathBuf, OsString)],
+        overrides: &[(String, PathBuf)],
     ) -> Result<Self> {
         Self::open_inspected(bytes, path, overrides, &mut HashMap::new())
     }
@@ -38,7 +37,7 @@ impl Libraries {
     pub fn open_inspected(
         bytes: &[u8],
         path: &Path,
-        overrides: &[(String, PathBuf, OsString)],
+        overrides: &[(String, PathBuf)],
         inspected: &mut HashMap<&str, Vec<u8>>,
     ) -> Result<Self> {
         let Some(json) = section(bytes, SECTION)? else {
@@ -46,7 +45,7 @@ impl Libraries {
         };
         let manifest: Manifest = serde_json::from_slice(json)?;
         ensure!(!manifest.modules.is_empty(), "empty split manifest");
-        for (name, _, _) in overrides {
+        for (name, _) in overrides {
             ensure!(
                 manifest.modules.iter().any(|m| m.name == *name),
                 "unknown split module {name}"
@@ -61,8 +60,8 @@ impl Libraries {
             );
             let file = overrides
                 .iter()
-                .find(|(name, _, _)| name == &part.name)
-                .map(|(_, p, _)| p.clone())
+                .find(|(name, _)| name == &part.name)
+                .map(|(_, p)| p.clone())
                 .unwrap_or_else(|| {
                     path.with_extension("libs")
                         .join(format!("{}.wasm", part.name))

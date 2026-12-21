@@ -419,10 +419,13 @@ pub(in crate::wasm::bytecode) fn call_site<R: Read + Seek>(
     c.extend([
         W::LocalGet(0),
         W::RefTestNonNull(HeapType::Concrete(ty)),
+        W::LocalGet(0),
+        W::RefTestNonNull(HeapType::Concrete(l.classes.load_builtin(var_handle::adapt::ADAPTED))),
+        W::I32Or,
         W::If(BlockType::Empty),
         W::Call(l.initialize(mode)),
     ]);
-    field(ty, 2, 0, c);
+    field(l.classes.load_builtin(var_handle::HANDLE), 2, 0, c);
     c.push(W::If(BlockType::Empty));
     for exact in [true, false] {
         c.extend([

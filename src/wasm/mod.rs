@@ -40,6 +40,7 @@ pub(crate) use bytecode::declarations::{
     platform_classes, platform_field_signature, platform_method_exceptions,
     platform_method_signature, platform_resource_names, runtime_jakarta_alias,
 };
+pub use bytecode::declarations::declares_importable_static;
 pub use bytecode::lifetime;
 pub use bytecode::{
     compile_binary_archive, compile_binary_archive_with_namespace, compile_binary_browser, compile_binary_command,
@@ -91,6 +92,7 @@ pub fn uses_thread_scheduler(bytes: &[u8]) -> bool {
                 matches!(
                     import.module,
                     dynamic_class::BUILTIN_DISPATCH_MODULE
+                        | dynamic_class::VIRTUAL_DISPATCH_MODULE
                         | dynamic_class::APPLICATION_BUILTIN_DISPATCH_MODULE
                         | dynamic_class::DISPATCH_MODULE
                         | dynamic_class::INVOCATION_MODULE

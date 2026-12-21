@@ -19,12 +19,14 @@ public class MethodTypeDescriptorProbe {
                 "(LMethodTypeDescriptorProbe$Reference;)V", null).parameterType(0) == Reference.class)
                 + " " + initialized);
 
-        String[] malformed = {null, "", "(V)V", "()[V", "()VV", "(Ljava.lang.String;)V", "([)V", "(J", "(Q)V"};
+        String[] malformed = {null, "", "(V)V", "()[V", "()VV", "(Ljava.lang.String;)V", "([)V", "(J", "(Q)V",
+                "()", "(Lx)V", "()Lmissing", "([V)V", "(I)[", "())V", "()Q", "([[[Q)V", "(I)VX",
+                "(Lmissing/Before;)Q", "(I)Lmissing/Return;", "(Ljava/lang/String;)V."};
         for (int i = 0; i < malformed.length; i++) {
             try {
                 MethodType.fromMethodDescriptorString(malformed[i], null);
             } catch (RuntimeException expected) {
-                System.out.println("invalid " + i + " " + expected.getClass().getSimpleName());
+                System.out.println("invalid " + i + " " + expected.getClass().getSimpleName() + " " + expected.getMessage());
             }
         }
         try {
@@ -38,7 +40,17 @@ public class MethodTypeDescriptorProbe {
         try {
             MethodType.fromMethodDescriptorString(overflow.append(")V").toString(), null);
         } catch (IllegalArgumentException expected) {
-            System.out.println("slot overflow");
+            System.out.println("slot overflow " + expected.getMessage());
+        }
+        for (String tag : new String[]{"D", "I", "["}) {
+            StringBuilder descriptorLimit = new StringBuilder("(");
+            for (int i = 0; i < 260; i++) descriptorLimit.append(tag);
+            descriptorLimit.append("I)V");
+            try {
+                MethodType.fromMethodDescriptorString(descriptorLimit.toString(), null);
+            } catch (IllegalArgumentException expected) {
+                System.out.println("limit " + tag + " " + expected.getMessage());
+            }
         }
 
         // Package the payload as a .bin resource to retain its original classfile.

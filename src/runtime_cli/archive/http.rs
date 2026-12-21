@@ -9,6 +9,8 @@ pub(in crate::runtime_cli) mod cleartext;
 pub(in crate::runtime_cli) mod continue_upload;
 mod cookie_store;
 mod cookie_value;
+mod rest_cache;
+mod rest_cookie;
 pub(super) mod cookies;
 mod download;
 pub(in crate::runtime_cli) mod h2_exchange;
@@ -75,6 +77,8 @@ pub(super) fn link<T: 'static>(
     network_interface::link(linker, runtime)?;
     download::link(linker, runtime)?;
     cookie_value::link(linker)?;
+    rest_cache::link(linker)?;
+    rest_cookie::link(linker)?;
     cookie_store::link(linker)?;
     proxy::link(linker, runtime)?;
     headers::link(linker)?;
@@ -712,11 +716,17 @@ fn finish_transfer<T>(
             )?;
             let method = struct_like(caller, &method_text, &[entry(chars)])?;
             if !redirect::same_origin(&previous_address, &hop.request.address) {
-                // Hyper normalizes names to lowercase. Keep the original Java
-                // strings and duplicate order, retaining only forwarded fields.
+                // HttpResponse.request() exposes the redirected user headers.
+                // These are distinct from the wire headers: for example, a
+                // user-supplied Proxy-Authorization remains visible here even
+                // though it must not be transmitted to the origin.
                 let mut forwarded = Vec::new();
                 for (name, value) in pair_arrays(caller, &sent)? {
-                    if hop.request.headers.contains_key(string(caller, &name)?) {
+                    let key = string(caller, &name)?;
+                    if !["authorization", "cookie", "origin", "referer", "host"]
+                        .iter()
+                        .any(|excluded| key.eq_ignore_ascii_case(excluded))
+                    {
                         forwarded.extend([entry(name), entry(value)]);
                     }
                 }
@@ -1323,6 +1333,7 @@ async fn transfer(
                     "port out of range:{port}"
                 )));
             }
+            crate::runtime_cli::network::check_http_target(&request.uri)?;
             let (mut outgoing, mut upload) = request.outgoing(release, user_agent.as_ref()).await?;
             let cookie_headers = if let Some(source) = &cookies
                 && filtered_headers.is_none()

@@ -124,6 +124,7 @@ pub(super) fn permute<R: Read + Seek>(
         W::End,
         W::LocalGet(1),
     ]);
+    basic::check_slots(1, false, linker, code);
     varargs::fixed(class, code);
     code.push(W::LocalGet(map));
     finish(class, array, PERMUTE, 2, code);

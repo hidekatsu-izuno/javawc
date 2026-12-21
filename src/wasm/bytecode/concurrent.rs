@@ -19,10 +19,12 @@ mod executor_bulk;
 pub(super) mod field_updater;
 pub(super) mod future_state;
 mod future_task;
+mod future_display;
 mod linked_blocking_deque;
 pub(super) mod locks;
 mod phaser;
 mod priority_blocking_queue;
+mod queue_bulk;
 pub(super) mod stages;
 pub(super) mod structured;
 mod synchronous_queue;
@@ -32,6 +34,7 @@ mod thread_random;
 pub(super) mod time_unit;
 mod timer;
 mod services;
+mod publisher;
 mod stamped;
 
 use std::io::{Read, Seek};
@@ -71,6 +74,7 @@ pub(super) enum Class {
     JoinerImpl,
     Stage,
     Completable,
+    MinimalStage,
     HttpFuture,
     HandledHttpFuture,
     MinimalHttpFuture,
@@ -119,6 +123,12 @@ pub(super) enum Class {
     LockQueue,
     LockWaiter,
     Executors,
+    RunnableAdapter,
+    LoaderRunnable,
+    ActionAdapter,
+    CheckedActionAdapter,
+    PrivilegedCallable,
+    LoaderCallable,
     DefaultThreadFactory,
     ExecutorService,
     AbstractExecutorService,
@@ -134,6 +144,7 @@ pub(super) enum Class {
     CompletionService,
     ExecutorCompletionService,
     TransferQueue,
+    LinkedTransferQueue,
     StampedLock,
     StampedRead,
     StampedWrite,
@@ -147,6 +158,9 @@ pub(super) enum Class {
     AsyncRun,
     AsyncStage,
     DelayedExecutor,
+    SubmissionPublisher,
+    PublisherSubscription,
+    PublisherConsumer,
     AsyncMarker,
     QueueingFuture,
     BlockingQueue,
@@ -167,6 +181,7 @@ pub(super) enum Class {
     ArrayQueueIterator,
     SynchronousQueue,
     SynchronousWaiter,
+    TransferIterator,
     Delayed,
     DelayQueue,
     PriorityBlockingQueue,
@@ -196,6 +211,7 @@ impl Class {
         JoinerImpl,
         Stage,
         Completable,
+        MinimalStage,
         HttpFuture,
         HandledHttpFuture,
         MinimalHttpFuture,
@@ -244,6 +260,12 @@ impl Class {
         LockQueue,
         LockWaiter,
         Executors,
+        RunnableAdapter,
+        LoaderRunnable,
+        ActionAdapter,
+        CheckedActionAdapter,
+        PrivilegedCallable,
+        LoaderCallable,
         DefaultThreadFactory,
         ExecutorService,
         AbstractExecutorService,
@@ -259,6 +281,7 @@ impl Class {
         CompletionService,
         ExecutorCompletionService,
         TransferQueue,
+        LinkedTransferQueue,
         StampedLock,
         StampedRead,
         StampedWrite,
@@ -272,6 +295,9 @@ impl Class {
         AsyncRun,
         AsyncStage,
         DelayedExecutor,
+        SubmissionPublisher,
+        PublisherSubscription,
+        PublisherConsumer,
         AsyncMarker,
         QueueingFuture,
         BlockingQueue,
@@ -292,6 +318,7 @@ impl Class {
         ArrayQueueIterator,
         SynchronousQueue,
         SynchronousWaiter,
+        TransferIterator,
         Delayed,
         DelayQueue,
         PriorityBlockingQueue,
@@ -310,6 +337,7 @@ impl Class {
         Pool(thread_pool::Kind::CountedCompleter),
         Pool(thread_pool::Kind::TaskComputation),
         Pool(thread_pool::Kind::ForkSubmission),
+        Pool(thread_pool::Kind::ForkTimeout),
         Pool(thread_pool::Kind::AdaptedCallable),
         Pool(thread_pool::Kind::Pool),
         Pool(thread_pool::Kind::Worker),
@@ -350,6 +378,7 @@ impl Class {
             FutureState => "java/util/concurrent/Future$State",
             Stage => "java/util/concurrent/CompletionStage",
             Completable => "java/util/concurrent/CompletableFuture",
+            MinimalStage => "java/util/concurrent/CompletableFuture$MinimalStage",
             MinimalHttpFuture => "jdk/internal/net/http/common/MinimalFuture",
             HttpFuture => "javawc/internal/ArchiveHttpFuture",
             HandledHttpFuture => "javawc/internal/HandledHttpFuture",
@@ -410,6 +439,12 @@ impl Class {
             LockQueue => "javawc/internal/LockQueue",
             LockWaiter => "javawc/internal/LockWaiter",
             Executors => "java/util/concurrent/Executors",
+            LoaderRunnable => "java/util/concurrent/Executors$PrivilegedThreadFactory$1",
+            RunnableAdapter => "java/util/concurrent/Executors$RunnableAdapter",
+            ActionAdapter => "java/util/concurrent/Executors$1",
+            CheckedActionAdapter => "java/util/concurrent/Executors$2",
+            PrivilegedCallable => "java/util/concurrent/Executors$PrivilegedCallable",
+            LoaderCallable => "java/util/concurrent/Executors$PrivilegedCallableUsingCurrentClassLoader",
             DefaultThreadFactory => "java/util/concurrent/Executors$DefaultThreadFactory",
             ExecutorService => "java/util/concurrent/ExecutorService",
             AbstractExecutorService => "java/util/concurrent/AbstractExecutorService",
@@ -424,6 +459,7 @@ impl Class {
             Observer => "java/util/Observer",
             CompletionService => "java/util/concurrent/CompletionService",
             ExecutorCompletionService => "java/util/concurrent/ExecutorCompletionService",
+            LinkedTransferQueue => "java/util/concurrent/LinkedTransferQueue",
             TransferQueue => "java/util/concurrent/TransferQueue",
             StampedLock => "java/util/concurrent/locks/StampedLock",
             StampedRead => "java/util/concurrent/locks/StampedLock$ReadLockView",
@@ -438,6 +474,9 @@ impl Class {
             AsyncRun => "java/util/concurrent/CompletableFuture$AsyncRun",
             DelayedExecutor => "java/util/concurrent/CompletableFuture$DelayedExecutor",
             AsyncStage => "javawc/internal/AsyncStage",
+            SubmissionPublisher => "java/util/concurrent/SubmissionPublisher",
+            PublisherSubscription => "javawc/internal/PublisherSubscription",
+            PublisherConsumer => "javawc/internal/PublisherConsumer",
             AsyncMarker => "java/util/concurrent/CompletableFuture$AsynchronousCompletionTask",
             QueueingFuture => "java/util/concurrent/ExecutorCompletionService$QueueingFuture",
             BlockingQueue => "java/util/concurrent/BlockingQueue",
@@ -464,6 +503,7 @@ impl Class {
             ArrayQueueIterator => "java/util/concurrent/ArrayBlockingQueue$Itr",
             SynchronousQueue => "java/util/concurrent/SynchronousQueue",
             SynchronousWaiter => "javawc/internal/SynchronousQueueWaiter",
+            TransferIterator => "javawc/internal/TransferQueueIterator",
             Delayed => "java/util/concurrent/Delayed",
             DelayQueue => "java/util/concurrent/DelayQueue",
             PriorityBlockingQueue => "java/util/concurrent/PriorityBlockingQueue",
@@ -477,7 +517,7 @@ impl Class {
 
     pub fn parent(self) -> Builtin {
         match self {
-            HttpFuture | HandledHttpFuture | MinimalHttpFuture => Builtin::Concurrent(Completable),
+            HttpFuture | HandledHttpFuture | MinimalHttpFuture | MinimalStage => Builtin::Concurrent(Completable),
             ShutdownOnFailure | ShutdownOnSuccess => Builtin::Concurrent(Scope),
             TimeUnit | FutureState | SubtaskState => Builtin::Enum,
             AtomicInteger | AtomicLong | Striped64 => Builtin::Number,
@@ -494,6 +534,7 @@ impl Class {
             LinkedBlockingQueue
             | LinkedBlockingDeque
             | ArrayBlockingQueue
+            | LinkedTransferQueue
             | SynchronousQueue
             | DelayQueue
             | PriorityBlockingQueue => {
@@ -510,10 +551,13 @@ impl Class {
 
     pub fn interfaces(self) -> &'static [Builtin] {
         match self {
+            SubmissionPublisher => &[Builtin::Http(http::Class::FlowPublisher), Builtin::AutoCloseable],
+            PublisherSubscription => &[Builtin::Http(http::Class::FlowSubscription), Builtin::Sam(super::sam::RUNNABLE), Builtin::Concurrent(AsyncMarker)],
+            PublisherConsumer => &[Builtin::Http(http::Class::FlowSubscriber)],
             Scope => &[Builtin::AutoCloseable],
             ScopeImpl => &[Builtin::Concurrent(Scope)],
             ScopeConfigImpl => &[Builtin::Concurrent(ScopeConfig)],
-            ScopeTimer => &[Builtin::Sam(super::sam::RUNNABLE)],
+            ScopeTimer | LoaderRunnable => &[Builtin::Sam(super::sam::RUNNABLE)],
             Subtask => &[Builtin::Sam(super::sam::SUPPLIER)],
             LegacySubtask | SubtaskImpl => &[
                 Builtin::Concurrent(Subtask),
@@ -543,6 +587,7 @@ impl Class {
             ReadLock | WriteLock => &[Builtin::Concurrent(Lock), Builtin::Serializable],
             OwnableSynchronizer | QueuedSynchronizer | LongSynchronizer | Semaphore => &[Builtin::Serializable],
             LongCondition | LockCondition => &[Builtin::Concurrent(Condition), Builtin::Serializable],
+            RunnableAdapter | ActionAdapter | CheckedActionAdapter | PrivilegedCallable | LoaderCallable => &[Builtin::Sam(super::sam::CALLABLE)],
             DefaultThreadFactory => &[Builtin::Sam(super::sam::THREAD_FACTORY)],
             DelayedExecutor | ExecutorService => &[Builtin::Sam(super::sam::EXECUTOR)],
             AbstractExecutorService => &[executor::EXECUTOR_SERVICE],
@@ -556,7 +601,9 @@ impl Class {
             StampedLock => &[Builtin::Serializable],
             StampedRead | StampedWrite => &[Builtin::Concurrent(Lock)],
             StampedBoth => &[Builtin::Concurrent(ReadWriteLock)],
+            LinkedTransferQueue => &[Builtin::Concurrent(TransferQueue), Builtin::Serializable],
             TransferQueue => &[Builtin::Concurrent(BlockingQueue)],
+            TransferIterator => &[Builtin::Collections(super::collections::Class::Iterator)],
             ExecutorCompletionService => &[Builtin::Concurrent(CompletionService)],
             BlockingQueue => &[Builtin::Collections(super::collections::Class::Queue)],
             BlockingDeque => &[
@@ -638,6 +685,7 @@ impl Class {
             | LinkedBlockingDeque
             | ConcurrentLinkedDeque
             | ArrayBlockingQueue
+            | LinkedTransferQueue
             | SynchronousQueue
             | DelayQueue
             | PriorityBlockingQueue => PUBLIC,
@@ -648,11 +696,13 @@ impl Class {
             TimerEntry | TimerReaper => FINAL,
             HttpFuture
             | HandledHttpFuture
+            | MinimalStage
             | Listener
             | StagePair
             | LockQueue
             | LockWaiter
             | SynchronousWaiter
+            | TransferIterator
             | ArrayQueueEntry
             | LinkedDequeNode
             | ConcurrentDequeNode
@@ -662,7 +712,10 @@ impl Class {
             PriorityBlockingIterator | PriorityBlockingSpliterator => FINAL,
             TimeUnit | FutureState | SubtaskState => PUBLIC | FINAL | ENUM,
             Executors => PUBLIC,
+            RunnableAdapter | ActionAdapter | CheckedActionAdapter | PrivilegedCallable | LoaderCallable | LoaderRunnable => FINAL,
             DefaultThreadFactory => 0,
+            SubmissionPublisher => PUBLIC,
+            PublisherSubscription | PublisherConsumer => FINAL,
             AsyncSupply | AsyncRun | AsyncStage | DelayedExecutor | QueueingFuture => FINAL,
             Pool(kind) => kind.access(),
         }
@@ -710,6 +763,7 @@ impl Class {
             LongCondition | LockCondition => &[PAYLOAD, PAYLOAD],
             LockQueue => &[PAYLOAD, PAYLOAD, ValType::I32],
             LockWaiter => &[PAYLOAD, PAYLOAD, PAYLOAD, PAYLOAD, ValType::I32],
+            RunnableAdapter | ActionAdapter | CheckedActionAdapter | PrivilegedCallable | LoaderCallable | LoaderRunnable => &[PAYLOAD, PAYLOAD],
             DefaultThreadFactory => thread_factory::FIELDS,
             FutureTask => future_task::FIELDS,
             CountDownLatch => count_down_latch::FIELDS,
@@ -726,6 +780,9 @@ impl Class {
             TimerWorker => timer::WORKER_FIELDS,
             TimerEntry => timer::ENTRY_FIELDS,
             TimerReaper => timer::REAPER_FIELDS,
+            SubmissionPublisher => publisher::FIELDS,
+            PublisherSubscription => publisher::SUB_FIELDS,
+            PublisherConsumer => &[PAYLOAD, PAYLOAD, PAYLOAD],
             AsyncSupply | AsyncRun | QueueingFuture => &[PAYLOAD, PAYLOAD],
             LinkedBlockingQueue => blocking_queue::FIELDS,
             LinkedBlockingDeque => linked_blocking_deque::FIELDS,
@@ -739,8 +796,9 @@ impl Class {
             ArrayBlockingQueue => array_blocking_queue::FIELDS,
             ArrayQueueEntry => array_blocking_queue::ENTRY_FIELDS,
             ArrayQueueIterator => array_blocking_queue::ITERATOR_FIELDS,
-            SynchronousQueue => synchronous_queue::QUEUE_FIELDS,
+            LinkedTransferQueue | SynchronousQueue => synchronous_queue::QUEUE_FIELDS,
             SynchronousWaiter => synchronous_queue::WAITER_FIELDS,
+            TransferIterator => &[PAYLOAD; 4],
             DelayQueue => delay_queue::FIELDS,
             PriorityBlockingQueue => priority_blocking_queue::FIELDS,
             PriorityBlockingIterator => priority_blocking_queue::ITERATOR_FIELDS,
@@ -787,9 +845,14 @@ enum Operation {
     Constructor,
     Aggregate(bool),
     Completed(bool),
+    StageFactory(bool),
+    StageRelay(Class),
+    NewMinimal,
+    Dependents,
+    Display(bool),
     Complete(bool),
     Obtrude(bool),
-    RejectObtrude,
+    RejectOperation,
     NewIncomplete(bool),
     Copy,
     Schedule(Class, bool, bool),
@@ -838,6 +901,8 @@ enum Operation {
     Timer(timer::Method),
     Stamped(stamped::Method),
     Services(services::Method),
+    Publisher(publisher::Method),
+    QueueBulk(super::collections::Method),
     BlockingQueue(blocking_queue::Method),
     BlockingDeque(linked_blocking_deque::Method),
     ConcurrentDeque(linked_blocking_deque::unbounded::Method),
@@ -856,13 +921,27 @@ pub(super) struct Method {
     operation: Operation,
 }
 
+fn restricted_stage_method(name: &str) -> bool {
+    matches!(name, "get" | "getNow" | "join" | "resultNow" | "exceptionNow" | "state"
+        | "complete" | "completeExceptionally" | "cancel" | "obtrudeValue" | "obtrudeException"
+        | "isDone" | "isCancelled" | "isCompletedExceptionally" | "getNumberOfDependents"
+        | "completeAsync" | "orTimeout" | "completeOnTimeout")
+}
+
 impl Method {
     runtime_methods! {
         class, _name, _descriptor => Op;
+            (Completable, "completedStage", "(Ljava/lang/Object;)Ljava/util/concurrent/CompletionStage;") => Op::StageFactory(false),
+            (Completable, "failedStage", "(Ljava/lang/Throwable;)Ljava/util/concurrent/CompletionStage;") => Op::StageFactory(true),
+            (Completable, "minimalCompletionStage", "()Ljava/util/concurrent/CompletionStage;") => Op::StageRelay(MinimalStage),
+            (MinimalStage, "toCompletableFuture", COMPLETABLE) => Op::StageRelay(Completable),
+            (MinimalStage, "newIncompleteFuture", COMPLETABLE) => Op::NewMinimal,
+            (Completable, "getNumberOfDependents", "()I") => Op::Dependents,
+            (Completable | FutureTask, "toString", "()Ljava/lang/String;") => Op::Display(class == FutureTask),
             (Completable, "obtrudeValue", "(Ljava/lang/Object;)V") => Op::Obtrude(false),
             (Completable, "obtrudeException", "(Ljava/lang/Throwable;)V") => Op::Obtrude(true),
-            (HttpFuture | HandledHttpFuture | MinimalHttpFuture, "obtrudeValue", "(Ljava/lang/Object;)V") => Op::RejectObtrude,
-            (HttpFuture | HandledHttpFuture | MinimalHttpFuture, "obtrudeException", "(Ljava/lang/Throwable;)V") => Op::RejectObtrude,
+            (HttpFuture | HandledHttpFuture | MinimalHttpFuture, "obtrudeValue", "(Ljava/lang/Object;)V") => Op::RejectOperation,
+            (HttpFuture | HandledHttpFuture | MinimalHttpFuture, "obtrudeException", "(Ljava/lang/Throwable;)V") => Op::RejectOperation,
             (Completable, "newIncompleteFuture", COMPLETABLE) => Op::NewIncomplete(false),
             (HttpFuture | HandledHttpFuture | MinimalHttpFuture, "newIncompleteFuture", COMPLETABLE) => Op::NewIncomplete(true),
             (Completable, "copy", COMPLETABLE) => Op::Copy,
@@ -962,7 +1041,12 @@ impl Method {
     }
 
     pub fn find(class: Class, name: &str, descriptor: &str) -> Option<Self> {
+        if class == MinimalStage && restricted_stage_method(name) {
+            let base = Self::find(Completable, name, descriptor)?;
+            return Some(Self { flags: base.flags, operation: Op::RejectOperation });
+        }
         let operation = Self::operation(class, name, descriptor)
+            .or_else(|| queue_bulk::Method::operation(class, name, descriptor).map(Op::QueueBulk))
             .or_else(|| {
                 if !matches!(class, Stage | Completable) || !name.ends_with("Async") {
                     return None;
@@ -1001,6 +1085,7 @@ impl Method {
             .or_else(|| phaser::Method::operation(class, name, descriptor).map(Op::Phaser))
             .or_else(|| cyclic_barrier::Method::operation(class, name, descriptor).map(Op::Barrier))
             .or_else(|| count_down_latch::Method::operation(class, name, descriptor).map(Op::Latch))
+            .or_else(|| publisher::Method::operation(class, name, descriptor).map(Op::Publisher))
             .or_else(|| services::Method::operation(class, name, descriptor).map(Op::Services))
             .or_else(|| stamped::Method::operation(class, name, descriptor).map(Op::Stamped))
             .or_else(|| timer::Method::operation(class, name, descriptor).map(Op::Timer))
@@ -1087,6 +1172,7 @@ impl Method {
             operation,
             Op::Delayed(_)
                 | Op::Schedule(_, false, _)
+                | Op::StageFactory(_)
                 | Op::Completed(_)
                 | Op::Unit(time_unit::Method::FromChrono)
                 | Op::StateValues
@@ -1104,6 +1190,9 @@ impl Method {
 
     pub(super) fn signatures(class: Class) -> impl Iterator<Item = (&'static str, &'static str)> {
         Self::operation_signatures(class)
+            .chain((class == MinimalStage).then(|| Self::operation_signatures(Completable))
+                .into_iter().flatten().filter(|(name, _)| restricted_stage_method(name)))
+            .chain(queue_bulk::Method::operation_signatures(class))
             .chain(async_task::methods(class).map(|e| (e.0, e.1)))
             .chain(adder::Method::operation_signatures(class))
             .chain(atomic_pair::Method::operation_signatures(class))
@@ -1124,6 +1213,7 @@ impl Method {
             .chain(cyclic_barrier::Method::operation_signatures(class))
             .chain(phaser::Method::operation_signatures(class))
             .chain(services::Method::operation_signatures(class))
+            .chain(publisher::Method::operation_signatures(class))
             .chain(stamped::Method::operation_signatures(class))
             .chain(timer::Method::operation_signatures(class))
             .chain(blocking_queue::Method::operation_signatures(class))
@@ -1154,7 +1244,8 @@ impl Method {
 
     pub fn since(&self) -> u16 {
         match self.operation {
-            Op::NewIncomplete(_)
+            Op::Publisher(_) => 9,
+            Op::StageFactory(_) | Op::StageRelay(_) | Op::NewMinimal | Op::NewIncomplete(_)
             | Op::Copy
             | Op::Timeout(_)
             | Op::Delayed(_)
@@ -1164,6 +1255,7 @@ impl Method {
             | Op::Completed(true) => 9,
             Op::Inspect(..) | Op::StateValues | Op::StateValueOf => 19,
             Op::Stage(RECOVER_COMPOSE) | Op::SubmitStage(RECOVER | RECOVER_COMPOSE, _) => 12,
+            Op::ThreadRandom(thread_random::Method::Floating { wide: false, .. }) => 17,
             Op::Unit(method) => method.since(),
             Op::Atomic(_, release) => release,
             Op::AtomicNumber(method) => method.since(),
@@ -1183,6 +1275,7 @@ impl Method {
     pub(super) fn backing_monitor(&self) -> Option<u32> {
         match self.operation {
             Op::Stamped(method) => method.monitor(),
+            Op::Publisher(method) => method.lock(),
             Op::BlockingQueue(method) => method.lock(),
             Op::SynchronousQueue(method) => method.lock(),
             Op::DelayQueue(method) => method.lock(),
@@ -1215,6 +1308,7 @@ impl Method {
             return Ok(Body::new([], code));
         }
         match self.operation {
+            Op::QueueBulk(method) => return method.emit(class, linker, code),
             Op::Constructor => {}
             Op::Atomic(method, _) => locals = method.emit(class, linker, &mut code),
             Op::AtomicNumber(method) => locals = method.emit(class, linker, &mut code)?,
@@ -1241,6 +1335,7 @@ impl Method {
             Op::Latch(method) => locals = method.emit(class, linker, &mut code)?,
             Op::Barrier(method) => locals = method.emit(class, linker, &mut code)?,
             Op::Phaser(method) => locals = method.emit(class, linker, &mut code)?,
+            Op::Publisher(method) => locals = method.emit(class, linker, &mut code)?,
             Op::Services(method) => locals = method.emit(class, linker, &mut code)?,
             Op::Stamped(method) => locals = method.emit(class, linker, &mut code)?,
             Op::Timer(method) => locals = method.emit(class, linker, &mut code)?,
@@ -1260,15 +1355,30 @@ impl Method {
             }
             Op::RunAsync(supply) => locals = async_task::run(class, supply, linker, &mut code)?,
             Op::Aggregate(any) => locals = stages::aggregate(any, linker, &mut code)?,
-            Op::Completed(failure) => {
+            Op::Dependents => {
+                locals.extend([PAYLOAD, ValType::I32]);
+                future_display::count(class, linker, &mut code);
+                code.push(W::LocalGet(2));
+            }
+            Op::Display(task) => {
+                locals.extend([PAYLOAD, ValType::I32]);
+                future_display::text(class, task, linker, &mut code)?;
+            }
+            Op::NewMinimal => code.push(W::StructNewDefault(linker.builtin_instance(Builtin::Concurrent(MinimalStage)))),
+            Op::StageRelay(target) => {
+                locals.extend([PAYLOAD, PAYLOAD]);
+                stages::attach_to(RELAY, Some(target), linker, &mut code)?;
+            }
+            Op::Completed(failure) | Op::StageFactory(failure) => {
+                let target = if matches!(self.operation, Op::StageFactory(_)) { MinimalStage } else { Completable };
                 initial_state(failure, 0, linker, &mut code);
                 code.push(W::LocalGet(0));
                 empty_links(&mut code);
                 code.push(W::StructNew(
-                    linker.builtin_instance(Builtin::Concurrent(Completable)),
+                    linker.builtin_instance(Builtin::Concurrent(target)),
                 ));
             }
-            Op::RejectObtrude => code.extend(exceptions::throw_new(
+            Op::RejectOperation => code.extend(exceptions::throw_new(
                 linker.exception(Builtin::UnsupportedOperationException),
             )),
             Op::Obtrude(failure) => {

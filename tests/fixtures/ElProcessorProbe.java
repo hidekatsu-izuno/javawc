@@ -11,6 +11,7 @@ public class ElProcessorProbe {
         public int getCount() { return count; }
         public void setCount(int count) { this.count = count; }
         public int add(int a, int b) { return a + b; }
+        public Long sum(Long a, Long b) { return a + b; }
         public String greet(String name) { return "hi " + name; }
         public String getNothing() { return null; }
     }
@@ -61,11 +62,12 @@ public class ElProcessorProbe {
         el.defineBean("items", Arrays.asList("a", "b", "c"));
         el.defineBean("emptyMap", Collections.emptyMap());
         el.defineBean("emptyArr", new int[0]);
+        el.defineBean("emptyObjects", new String[0]);
         el.defineBean("arr", new int[]{9, 8});
         System.out.println("empty " + el.eval("empty null") + " " + el.eval("empty ''")
                 + " " + el.eval("empty 'x'") + " " + el.eval("empty emptyList")
                 + " " + el.eval("empty items") + " " + el.eval("empty emptyMap")
-                + " " + el.eval("empty emptyArr") + " " + el.eval("empty arr"));
+                + " " + el.eval("empty emptyArr") + " " + el.eval("empty arr") + " " + el.eval("empty emptyObjects"));
         System.out.println("concat " + el.eval("'foo' += '-' += 42") + " " + el.eval("'a\\'b'"));
 
         // Semicolon, assignment, collections, lambdas
@@ -199,20 +201,33 @@ public class ElProcessorProbe {
                 + " " + (litInfo.getReturnType() == String.class));
         MethodExpression litInt = factory.createMethodExpression(mctx, "42", Integer.class, new Class[0]);
         MethodExpression litVoid = factory.createMethodExpression(mctx, "ignored", void.class, new Class[0]);
-        System.out.println("me-lit2 " + litInt.invoke(mctx, null) + " " + litVoid.invoke(mctx, null));
+        System.out.println("me-lit2 " + litInt.invoke(mctx, null));
+        try {
+            System.out.println("me-void " + litVoid.invoke(mctx, null));
+        } catch (ELException expected) {
+            System.out.println("me-void " + expected.getClass().getName());
+        }
 
         MethodExpression dynMe = factory.createMethodExpression(
                 mctx, "${counter.add}", int.class, new Class[]{int.class, int.class});
         MethodInfo dynInfo = dynMe.getMethodInfo(mctx);
-        MethodReference dynRef = dynMe.getMethodReference(mctx);
+        try {
+            System.out.println("me-ref " + dynMe.getMethodReference(mctx).getMethodInfo().getName());
+        } catch (MethodNotFoundException expected) {
+            System.out.println("me-ref " + expected.getClass().getName());
+        }
         System.out.println("me-dyn " + dynMe.isLiteralText() + " " + dynMe.isParametersProvided()
                 + " " + dynMe.invoke(mctx, new Object[]{6, 7})
                 + " " + dynInfo.getName() + " " + (dynInfo.getReturnType() == int.class)
-                + " " + dynInfo.getParamTypes().length
-                + " " + (dynRef.getBase() == counter) + " " + (dynRef.getEvaluatedParameters() == null));
+                + " " + dynInfo.getParamTypes().length);
 
-        MethodExpression paramMe = factory.createMethodExpression(
+        // EL integer literals have type Long. Use an exact match for metadata
+        // lookup and test coercion separately through invoke.
+        MethodExpression coerced = factory.createMethodExpression(
                 mctx, "${counter.add(10, 15)}", int.class, new Class[0]);
+        System.out.println("me-coerced " + coerced.invoke(mctx, null));
+        MethodExpression paramMe = factory.createMethodExpression(
+                mctx, "${counter.sum(10, 15)}", Long.class, new Class[0]);
         MethodInfo paramInfo = paramMe.getMethodInfo(mctx);
         MethodReference paramRef = paramMe.getMethodReference(mctx);
         System.out.println("me-param " + paramMe.isParametersProvided()
@@ -224,7 +239,11 @@ public class ElProcessorProbe {
 
         MethodExpression staticMe = factory.createMethodExpression(
                 mctx, "${Math.max}", int.class, new Class[]{int.class, int.class});
-        System.out.println("me-static " + staticMe.invoke(mctx, new Object[]{8, 19}));
+        try {
+            System.out.println("me-static " + staticMe.invoke(mctx, new Object[]{8, 19}));
+        } catch (MethodNotFoundException expected) {
+            System.out.println("me-static " + expected.getClass().getName());
+        }
 
         MethodExpression dynMe2 = factory.createMethodExpression(
                 mctx, "${counter.add}", int.class, new Class[]{int.class, int.class});

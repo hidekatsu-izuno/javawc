@@ -28,6 +28,7 @@ pub struct Resolved {
     pub instant: Option<i64>,
     pub offset: Option<i32>,
     pub(super) zone: Option<Zone>,
+    later_offset: bool,
     remaining: Remaining,
     custom: Vec<(usize, i64, usize)>,
 }
@@ -45,6 +46,7 @@ impl Resolved {
             instant: Some(instant.seconds),
             offset: None,
             zone: None,
+            later_offset: false,
             custom: Vec::new(),
             remaining: Remaining {
                 week: None,
@@ -68,6 +70,7 @@ impl Resolved {
             instant: None,
             offset: None,
             zone: None,
+            later_offset: false,
             custom: Vec::new(),
             remaining: Remaining::default(),
         }
@@ -104,6 +107,7 @@ impl Resolved {
             date,
             time,
             zone,
+            later_offset: false,
             instant: None,
             offset: parsed.offset,
             custom: Vec::new(),
@@ -267,6 +271,7 @@ impl Resolved {
             },
             calendar: self.calendar,
             zone: self.zone.clone(),
+            later_offset: self.later_offset,
             offset: self.offset,
             ..Parsed::default()
         };
@@ -362,7 +367,10 @@ impl Resolved {
 
     fn resolve_instant(&mut self, release: i32) {
         if let Some(local) = self.local_seconds() {
-            let zone_offset = self.zone.as_ref().map(|zone| zone.local_offsets(local).1);
+            let zone_offset = self.zone.as_ref().map(|zone| {
+                let (kind, before, after) = zone.local_offsets(local);
+                if kind == LOCAL_FOLD && self.later_offset { after } else { before }
+            });
             let offset = if release == 8 {
                 zone_offset.or(self.offset)
             } else {
@@ -409,6 +417,7 @@ impl Parsed {
             time: None,
             instant: None,
             offset: None,
+            later_offset: self.later_offset,
             zone: self
                 .zone
                 .or_else(|| override_zone.and_then(|id| zone(id, false).ok())),
@@ -514,6 +523,7 @@ impl Parsed {
             time,
             instant,
             offset: self.offset,
+            later_offset: self.later_offset,
             zone: self
                 .zone
                 .or_else(|| override_zone.and_then(|id| zone(id, false).ok())),

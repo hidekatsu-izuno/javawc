@@ -110,6 +110,7 @@ pub(super) mod jndildap;
 pub(super) mod printservice;
 pub(super) mod printdoc;
 pub(super) mod printattr;
+pub(super) mod awtdesktop;
 pub(super) mod awtprint;
 pub(super) mod soundclip;
 pub(super) mod sampled;
@@ -123,6 +124,7 @@ mod finalization;
 mod form_url;
 mod formatter;
 mod http;
+mod function_types;
 mod identity;
 mod instant;
 mod joiner;
@@ -173,7 +175,7 @@ use wasm_encoder::{Instruction as W, RefType, ValType};
 use crate::java::classfile::Number;
 
 use body::Body;
-pub(super) use lower::verify_class;
+pub(super) use lower::{verification_errors, verify_class};
 pub(in crate::wasm::bytecode) type Code = Vec<W<'static>>;
 pub(in crate::wasm::bytecode) const NIL: W<'static> = W::RefNull(link::NULL_REF);
 
@@ -182,6 +184,12 @@ pub use link::{
     compile_binary_command_with_namespace, compile_binary_entry, compile_binary_servlet,
     compile_binary_web_archive,
 };
+
+pub(super) fn runtime_parent(name: &str) -> Option<&'static str> {
+    exceptions::Builtin::by_name(name)?
+        .parent()
+        .map(|parent| parent.name())
+}
 
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 enum Value {

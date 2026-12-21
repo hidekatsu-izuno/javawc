@@ -1,0 +1,5 @@
+<jsp:root xmlns:jsp="http://java.sun.com/JSP/Page" version="3.1">
+<jsp:directive.page contentType="text/plain;charset=UTF-8" session="false"/>
+<jsp:scriptlet>String value = request.getParameter("q"); int n = 0;</jsp:scriptlet>
+<jsp:element name="%= &quot;x&quot; + (++n) %" a="%= value %" b="%= ++n %"><jsp:body><jsp:expression>n</jsp:expression></jsp:body></jsp:element>
+</jsp:root>

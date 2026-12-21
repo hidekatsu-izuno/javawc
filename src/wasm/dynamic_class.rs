@@ -292,6 +292,8 @@ pub const INCLUDE_THROWS: i32 = 2;
 pub const JAVA8_PUBLIC_LOOKUP: i32 = 2;
 /// Look up an exact JVM descriptor, including its result type.
 pub const SPECIAL_LOOKUP: i32 = 4;
+/// The declaration callback accepts the requested descriptor as a second argument.
+pub const FILTER_DECLARATIONS: i32 = 8;
 pub const METHOD_OWNER: u32 = 3;
 pub const METHOD_NAME: u32 = 4;
 pub const METHOD_PARAMETERS: u32 = 5;
@@ -311,6 +313,9 @@ pub const MIRROR_MODIFIERS: u32 = 17;
 pub const THROWABLE_CAUSE: u32 = 0;
 pub const THROWABLE_DETAIL: u32 = 2;
 pub const CLASS_LOADER_SCOPE: u32 = 0;
+
+pub const LAMBDA_PROXY_HANDLER: &str = "javawc/internal/LambdaProxyHandler";
+pub const HANDLE_PROXY_HANDLER: &str = "javawc/internal/MethodHandleProxyHandler";
 pub const SYSTEM_LOADER_GLOBAL: &str = "java/lang/ClassLoader/system";
 pub const PLATFORM_LOADER_GLOBAL: &str = "java/lang/ClassLoader/platform";
 pub const ABSTRACT_ACCESS: u16 = crate::java::classfile::ABSTRACT;
@@ -403,9 +408,18 @@ pub enum ProxyInterface {
     Builtin(String),
 }
 
+/// Extra declarations that distinguish a runtime lambda from a standard proxy.
+#[derive(Clone, Default, PartialEq, Eq)]
+pub struct LambdaShape {
+    pub bridges: Vec<(String, String)>,
+    pub serializable: bool,
+    pub owner: String,
+}
+
 #[derive(Clone, Copy)]
 pub struct RuntimeProxy<'a> {
     pub interfaces: &'a [ProxyInterface],
+    pub lambda: Option<&'a LambdaShape>,
     pub ordinal: usize,
 }
 
@@ -685,6 +699,9 @@ pub const BUILTIN_RECEIVER_MODULE: &str = "javawc.builtin-receiver";
 pub const VIRTUAL_RECEIVER_MODULE: &str = "javawc.virtual-builtin-receiver";
 pub const BUILTIN_RECEIVER_ID: i32 = -1;
 pub const BUILTIN_DISPATCH_MODULE: &str = "javawc.builtin-dispatch";
+/// One host entry for an open virtual call. The registered mirror selects
+/// the portable implementation or the defining application image.
+pub const VIRTUAL_DISPATCH_MODULE: &str = "javawc.virtual-dispatch";
 pub const APPLICATION_BUILTIN_DISPATCH_MODULE: &str = "javawc.application-builtin-dispatch";
 pub const BUILTIN_DISPATCH_ENTRY: &str = "javawc.invoke-builtin";
 pub const UNBOX_ARGUMENT: &str = "javawc.unbox-defined-argument";
@@ -728,6 +745,7 @@ pub enum ProxyRejection {
 }
 
 pub const PROXY_CLASS_KIND: i32 = 64;
+pub(crate) const LAMBDA_CLASS_KIND: i32 = 128;
 pub const UNLINKED: i32 = 2;
 pub const INSTANTIATION: i32 = 3;
 pub const BODY_EXCEPTION: i32 = 32;

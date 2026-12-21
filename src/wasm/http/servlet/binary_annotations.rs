@@ -67,7 +67,7 @@ pub(super) fn scan<R: Read + Seek>(
                 for annotation in annotations {
                     let values = Values(&annotation);
                     match annotation.descriptor.as_str() {
-                        rest::PROVIDER => rest.providers.push(class.clone()),
+                        rest::PROVIDER => rest.providers.push((unit, entry)),
                         rest::APPLICATION => rest.applications.push((unit, entry)),
                         rest::PATH => rest.resources.push((unit, entry)),
                         SERVLET => {

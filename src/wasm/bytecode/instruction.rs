@@ -341,6 +341,11 @@ fn lookup(name: &str) -> Result<Kind> {
         .find(|k| k.name().rsplit(['/', '$']).next() == Some(name))
         .ok_or_else(|| anyhow::anyhow!("unknown code element {name}"))
 }
+// Generated labels use the same BCI field as decoded label targets.
+pub(super) fn label_type<R: Read + Seek>(l: &mut Linker<R>) -> u32 {
+    l.builtin_instance(implementation(Label))
+}
+
 pub(super) fn label_bci<R: Read + Seek>(
     local: u32,
     l: &mut Linker<R>,

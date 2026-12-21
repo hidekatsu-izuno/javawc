@@ -280,18 +280,24 @@ fn attach<R: Read + Seek>(
         if let Some(target) = target {
             annotations = &target.constraints;
             let element = l.builtin_instance(B(TypeInfoImpl));
+            // Hibernate Validator exposes a class on directly constrained
+            // elements and along cascaded paths. A grouping node alone has
+            // no element class, even when its generic signature is known.
+            let cascaded = annotations.iter().any(|a| a.descriptor == VALID);
             for (depth, (container, arg)) in target.steps.iter().enumerate() {
                 let container = l.classes.load(container)?;
-                let ty = if let Some((next, _)) = target.steps.get(depth + 1) {
-                    l.classes.load(next)?
-                } else {
-                    l.classes.load(
-                        target
-                            .ty
-                            .strip_prefix('L')
-                            .and_then(|s| s.strip_suffix(';'))
-                            .unwrap_or(&target.ty),
-                    )?
+                let ty = match target.steps.get(depth + 1) {
+                    Some((next, _)) if cascaded => Some(l.classes.load(next)?),
+                    Some(_) => None,
+                    None => Some(
+                        l.classes.load(
+                            target
+                                .ty
+                                .strip_prefix('L')
+                                .and_then(|s| s.strip_suffix(';'))
+                                .unwrap_or(&target.ty),
+                        )?,
+                    ),
                 };
                 let boxed = l.wrapper_factory(Primitive::Int);
                 c.extend([
@@ -314,7 +320,7 @@ fn attach<R: Read + Seek>(
                 }
                 collection(J(C::LinkedHashMap), ARGS, l, c)?;
                 c.extend([
-                    W::Call(l.class_mirror(ty).1),
+                    W::RefNull(NULL_REF),
                     W::LocalGet(DIRECT),
                     W::Call(l.class_mirror(container).1),
                     W::I32Const(0),
@@ -336,6 +342,19 @@ fn attach<R: Read + Seek>(
                     W::Drop,
                     W::End,
                 ]);
+                // A later getter or field may supply a type for an
+                // existing prefix. Never clear a type already supplied.
+                if let Some(ty) = ty {
+                    c.extend([
+                        W::LocalGet(NODE),
+                        cast(element),
+                        W::Call(l.class_mirror(ty).1),
+                        W::StructSet {
+                            struct_type_index: element,
+                            field_index: 0,
+                        },
+                    ]);
+                }
                 owner_type = element;
             }
         }

@@ -462,7 +462,7 @@ impl Entry {
     }
 }
 
-fn dos_time(millis: i64, zone: &TimeZone) -> u32 {
+pub(super) fn dos_time(millis: i64, zone: &TimeZone) -> u32 {
     let Ok(timestamp) = Timestamp::from_millisecond(millis) else {
         return if millis < 0 { 33 << 16 } else { 0xff9f_bf7d };
     };

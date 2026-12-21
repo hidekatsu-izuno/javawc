@@ -1,0 +1,13 @@
+<jsp:root xmlns:jsp="http://java.sun.com/JSP/Page" xmlns:t="urn:javawc:script-classic"
+          xmlns:a="urn:first" xmlns:b="urn:second" xmlns:f="urn:jsptagdir:/WEB-INF/tags" version="3.1">
+  <jsp:directive.page contentType="text/plain;charset=UTF-8" session="false"/>
+  <jsp:output omit-xml-declaration="true"/>
+  <t:run mode="empty" a:one="1" plain="2"/>
+  <t:run mode="empty" xmlns:a="urn:local" a:item="A" b:item="B" item="C"/>
+  <t:run mode="empty" a:item="${param.q}"/>
+  <t:run mode="empty"><jsp:attribute name="body">named</jsp:attribute></t:run>
+  <t:run mode="empty" b:body="named"/>
+  <f:extra a:note="ignored"/>
+  <f:extra id="plain" b:id="ignored" a:note="${seen = 'evaluated'}"/>
+  <jsp:text>${seen}</jsp:text>
+</jsp:root>

@@ -1,5 +1,6 @@
 //! Logger, record, and handler operations for compiled archives.
 
+mod configuration;
 mod error_manager;
 mod formatter;
 pub(in crate::wasm::bytecode) mod handler;

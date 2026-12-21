@@ -16,7 +16,7 @@ use wasm_encoder::{BlockType, HeapType, Instruction as W, ValType};
 
 use crate::{
     java::classfile::{FINAL, MethodRef, PRIVATE, PROTECTED, PUBLIC, STATIC, VARARGS},
-    wasm::dynamic_class::{PROXY_CLASS_KIND, PROXY_ORIGIN},
+    wasm::dynamic_class::{LambdaShape, PROXY_CLASS_KIND, PROXY_ORIGIN},
 };
 
 pub(super) use self::type_resolution::MissingType;
@@ -42,6 +42,49 @@ const OBJECT_METHODS: &[(&str, &str)] = &[
     ("equals", "(Ljava/lang/Object;)Z"),
     ("toString", "()Ljava/lang/String;"),
 ];
+
+// Consume a built-in handler reference and register its invoke entry in
+// the weak identity table. A proxy may be compiled in a different image.
+pub(super) fn register_handler_origin<R: Read + Seek>(
+    handler: Builtin,
+    linker: &mut Linker<R>,
+    code: &mut Vec<W<'static>>,
+) {
+    let class = linker.classes.load_builtin(handler);
+    code.extend([
+        cast(class),
+        W::Call(linker.class_mirror(class).1),
+        cast(linker.classes.load_builtin(Builtin::Class)),
+        W::RefFunc(linker.handle_proxy_entry(handler, INVOKE)),
+        W::RefFunc(linker.object_class_function()),
+        W::Call(linker.import(crate::wasm::archive_runtime::Import::RegisterHandleProxy)),
+    ]);
+}
+
+// Emit only on the runtime factory path. Registering a local handler as
+// transferred can send its getTarget() through a different image, which
+// loses the application methods used to resolve nested property names.
+pub(super) fn event_handler_registration<R: Read + Seek>(
+    linker: &mut Linker<R>,
+) -> Vec<W<'static>> {
+    let handler = Builtin::Beans(super::beans::Class::EventHandler);
+    let class = linker.classes.load_builtin(handler);
+    // Both proxy creation methods take the handler as their third argument.
+    let mut code = vec![
+        W::LocalGet(2),
+        W::RefTestNonNull(HeapType::Concrete(class)),
+        W::If(BlockType::Empty),
+        W::LocalGet(2),
+        W::Call(linker.object_class_function()),
+        W::Call(linker.class_mirror(class).1),
+        W::RefEq,
+        W::If(BlockType::Empty),
+        W::LocalGet(2),
+    ];
+    register_handler_origin(handler, linker, &mut code);
+    code.extend([W::End, W::End]);
+    code
+}
 
 pub(super) fn is_object_method(method: &MethodRef) -> bool {
     OBJECT_METHODS.contains(&(method.name.as_str(), method.descriptor.as_str()))
@@ -108,6 +151,7 @@ impl Method {
 pub(super) struct Plan {
     pub needed: bool,
     pub dynamic_interfaces: bool,
+    pub event_handler_registration: Vec<W<'static>>,
     lists: BTreeSet<Vec<u32>>,
     read_metadata: bool,
     shapes: BTreeMap<(Vec<u32>, u8), Shape>,
@@ -136,6 +180,7 @@ pub(super) enum RuntimeDefinition {
 }
 
 struct Definition {
+    lambda: Option<LambdaShape>,
     cache: std::cell::OnceCell<Vec<MethodRef>>,
     interfaces: Vec<u32>,
     scope: u8,
@@ -152,6 +197,7 @@ impl Plan {
         &mut self,
         interfaces: Vec<u32>,
         ordinal: usize,
+        lambda: Option<&LambdaShape>,
         linker: &mut Linker<R>,
     ) -> Result<RuntimeDefinition> {
         let base = linker.classes.load_builtin(Builtin::Proxy);
@@ -176,11 +222,12 @@ impl Plan {
             .unwrap_or(base);
         let class = linker
             .classes
-            .define_proxy(package_owner, base, &interfaces, ordinal);
+            .define_proxy(package_owner, base, &interfaces, ordinal, lambda.map(|shape| shape.owner.as_str()));
         linker.reflect_allocate(class)?;
         self.classes.insert(
             class,
             Definition {
+                lambda: lambda.cloned(),
                 cache: Default::default(),
                 interfaces,
                 scope: 0,
@@ -220,10 +267,7 @@ impl Plan {
                         .classes
                         .builtin(interface)
                         .is_some_and(|builtin| !builtin.available(linker.classes.target_release()))
-                    || linker
-                        .classes
-                        .file(interface)
-                        .is_some_and(|file| file.permitted_subclasses.is_some())
+                    || linker.classes.is_sealed(interface)
             }) {
                 continue;
             }
@@ -265,11 +309,12 @@ impl Plan {
                     let class =
                         linker
                             .classes
-                            .define_proxy(owner, base, &interfaces, self.classes.len());
+                            .define_proxy(owner, base, &interfaces, self.classes.len(), None);
                     linker.reflect_allocate(class)?;
                     self.classes.insert(
                         class,
                         Definition {
+                            lambda: None,
                             cache: Default::default(),
                             interfaces: interfaces.clone(),
                             scope,
@@ -324,6 +369,10 @@ impl Plan {
         self.classes.contains_key(&class)
     }
 
+    pub fn lambda(&self, class: u32) -> Option<&LambdaShape> {
+        self.classes.get(&class)?.lambda.as_ref()
+    }
+
     pub fn interfaces(&self, class: u32) -> &[u32] {
         self.classes
             .get(&class)
@@ -341,7 +390,8 @@ impl Plan {
         descriptor: &str,
         linker: &Linker<R>,
     ) -> Option<(u32, MethodRef)> {
-        let interfaces = &self.classes.get(&class)?.interfaces;
+        let definition = self.classes.get(&class)?;
+        let interfaces = &definition.interfaces;
         if OBJECT_METHODS.contains(&(name, descriptor)) {
             return Some((
                 OBJECT,
@@ -365,6 +415,14 @@ impl Plan {
                 }
             }
             selected
+        }).or_else(|| {
+            definition.lambda.as_ref()?.bridges.iter().find_map(|(n, d)| {
+                (n == name && d == descriptor).then(|| (class, MethodRef {
+                    class: linker.classes.name(class).into(),
+                    name: n.clone(),
+                    descriptor: d.clone(),
+                }))
+            })
         })
     }
 
@@ -374,7 +432,7 @@ impl Plan {
         self.classes[&class].cache.get_or_init(|| {
             self.declarations(class, linker)
                 .into_iter()
-                .filter(|(flags, _)| flags & STATIC == 0)
+                .filter(|(flags, _)| flags & (STATIC | PRIVATE) == 0)
                 .map(|(_, method)| method)
                 .collect()
         })
@@ -420,13 +478,20 @@ impl Plan {
                     .map(|(_, method)| (method.name, method.descriptor)),
             );
         }
+        let bridge_flags = PUBLIC | super::lambda::bridge_flag(linker.classes.target_release());
+        let lambda = definition.lambda.as_ref();
+        let extra = lambda.map_or(&[][..], |shape| shape.bridges.as_slice());
+        let bridges: HashSet<_> = extra.iter().collect();
+        signatures.extend(extra.iter().cloned());
         let mut unique = HashSet::new();
         let mut methods: Vec<_> = signatures
             .into_iter()
             .filter(|signature| unique.insert(signature.clone()))
-            .map(|(name, descriptor)| {
+            .map(|signature| {
+                let flags = if bridges.contains(&signature) { bridge_flags } else { PUBLIC | FINAL };
+                let (name, descriptor) = signature;
                 (
-                    PUBLIC | FINAL,
+                    flags,
                     MethodRef {
                         class: linker.classes.name(class).into(),
                         name,
@@ -435,6 +500,16 @@ impl Plan {
                 )
             })
             .collect();
+        if lambda.is_some_and(|shape| shape.serializable) {
+            methods.push((
+                PRIVATE | FINAL,
+                MethodRef {
+                    class: linker.classes.name(class).into(),
+                    name: "writeReplace".into(),
+                    descriptor: "()Ljava/lang/Object;".into(),
+                },
+            ));
+        }
         if linker.classes.target_release() >= 16 {
             methods.push((
                 PRIVATE | STATIC,
@@ -764,6 +839,20 @@ pub(super) struct RuntimeFactory {
     release: u16,
 }
 
+impl RuntimeFactory {
+    /// The stack holds the loader, Class[] and registered lambda handler.
+    pub(super) fn create_lambda(self, code: &mut Vec<W<'static>>) {
+        code.extend([
+            W::I32Const(2),
+            W::I32Const(i32::from(self.release)),
+            W::RefFunc(self.visible),
+            W::RefFunc(self.module),
+            W::RefFunc(self.invalid),
+            W::Call(self.import),
+        ]);
+    }
+}
+
 impl Layout {
     pub fn new<R: Read + Seek>(linker: &mut Linker<R>, method: Method) -> Result<Self> {
         linker.classes.load("[Ljava/lang/Class;")?;
@@ -981,6 +1070,9 @@ impl Layout {
                     code.push(W::End);
                 }
                 if let Some(factory) = self.runtime {
+                    if create {
+                        code.extend_from_slice(&plan.event_handler_registration);
+                    }
                     code.extend([
                         W::LocalGet(0),
                         W::LocalGet(1),
@@ -1156,10 +1248,10 @@ pub(super) fn unnamed_module<R: Read + Seek>(linker: &mut Linker<R>) -> Result<(
 
 fn proxy_kind(code: &mut Vec<W<'static>>) {
     code.extend([
-        W::I32Const(PROXY_CLASS_KIND),
+        W::I32Const(PROXY_CLASS_KIND | crate::wasm::dynamic_class::LAMBDA_CLASS_KIND),
         W::I32And,
-        W::I32Eqz,
-        W::I32Eqz,
+        W::I32Const(PROXY_CLASS_KIND),
+        W::I32Eq,
     ]);
 }
 

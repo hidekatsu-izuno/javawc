@@ -1,0 +1,8 @@
+<jsp:root xmlns:jsp="http://java.sun.com/JSP/Page" version="3.1">
+  <jsp:directive.page contentType="text/plain;charset=UTF-8" session="false"/>
+  <jsp:output omit-xml-declaration="true"/>
+  <jsp:scriptlet>String key = request.getParameter("q"); if (key != null) {</jsp:scriptlet>
+  <jsp:text>[${param.q}]</jsp:text>
+  <jsp:scriptlet>}</jsp:scriptlet>
+  <jsp:expression>key == null ? "missing" : key</jsp:expression>
+</jsp:root>

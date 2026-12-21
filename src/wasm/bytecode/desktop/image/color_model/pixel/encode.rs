@@ -86,6 +86,24 @@ pub(in crate::wasm::bytecode::desktop::image::color_model) fn emit<R: Read + See
         }
         cases.push((transfer, body));
     }
+    if class
+        == linker
+            .classes
+            .load_builtin(Builtin::Desktop(IndexColorModel))
+    {
+        read(class, indexed::TRANSFER, code);
+        code.push(W::If(BlockType::Empty));
+        code.extend(
+            cases
+                .iter()
+                .find(|(t, _)| *t == Transfer::Short)
+                .unwrap()
+                .1
+                .iter()
+                .cloned(),
+        );
+        code.push(W::Else);
+    }
     raster::by_kind(
         KIND,
         BlockType::Empty,
@@ -103,6 +121,13 @@ pub(in crate::wasm::bytecode::desktop::image::color_model) fn emit<R: Read + See
             );
         },
     );
+    if class
+        == linker
+            .classes
+            .load_builtin(Builtin::Desktop(IndexColorModel))
+    {
+        code.push(W::End);
+    }
     code.push(W::LocalGet(OUTPUT));
     Ok(vec![ValType::I32; 5])
 }

@@ -81,6 +81,9 @@ impl Lookup {
 }
 
 pub(in crate::runtime_cli) fn resolve(name: Option<String>, policy: i32) -> Vec<SocketAddr> {
+    if !crate::runtime_cli::network::allowed() {
+        return Vec::new();
+    }
     let Some(name) = name else {
         return Vec::new();
     };
@@ -90,7 +93,11 @@ pub(in crate::runtime_cli) fn resolve(name: Option<String>, policy: i32) -> Vec<
         3 => Family::Both,
         _ => return Vec::new(),
     };
-    let mut addresses = system_lookup(&name, family);
+    let mut addresses = if super::unrestricted() {
+        system_lookup(&name, family)
+    } else {
+        super::access::pinned(&name)
+    };
     apply_policy(&mut addresses, family, policy);
     addresses
 }

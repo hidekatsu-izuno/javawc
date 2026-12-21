@@ -3,6 +3,7 @@
 <fmt:setBundle basename="JspMessages" var="labels"/>
 locale=${labels.locale.language}:${labels.locale.country}
 title=${labels.resourceBundle['app.title']}|${labels.resourceBundle[param.key]}|${labels.resourceBundle.absent}
+keys=${labels.resourceBundle[17]}|${labels.resourceBundle[true]}|${labels.resourceBundle[param.key == 'app.title' ? 'app.title' : 'absent']}
 <fmt:message key="app.title" bundle="${labels}"/>
 <fmt:setBundle basename="NoSuchJspBundle" var="missing"/>
 missing=${empty missing}:${empty missing.locale}:${empty missing.resourceBundle}

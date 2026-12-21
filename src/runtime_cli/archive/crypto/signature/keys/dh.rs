@@ -125,6 +125,7 @@ pub(super) fn generate(size: u32) -> std::result::Result<PKey<Private>, ErrorSta
 }
 
 pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
+    parameters::link(linker)?;
     linker.func_wrap(
         abi::MODULE,
         Import::DhConfigure.name(),
@@ -189,3 +190,5 @@ pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
     )?;
     Ok(())
 }
+
+mod parameters;

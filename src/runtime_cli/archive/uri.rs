@@ -7,11 +7,13 @@ use super::http::{GuestArray, char_array, units};
 
 mod construct;
 mod resolution;
+mod rest;
 mod value;
 pub(super) use resolution::{RedirectView, guest_fields, request_address, resolve_http};
 
 pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
     resolution::link(linker)?;
+    rest::link(linker)?;
     linker.func_wrap(
         abi::MODULE,
         Import::RmiName.name(),

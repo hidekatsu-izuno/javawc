@@ -10,7 +10,7 @@ use std::{
 use javawc::wasm::archive_runtime::{
     Import, MODULE,
     filesystem::output::NATIVE_CHANNEL,
-    jar_manifest::{BOOT_NESTED_LOOKUP, ManifestIndex, VersionedDirectories},
+    jar_manifest::{BASE_FEATURE, BOOT_NESTED_LOOKUP, ManifestIndex, VersionedDirectories, overlay_feature},
     resources::{Destination, ResourceFile, Transfer},
     zip_file as abi,
 };
@@ -34,6 +34,7 @@ use crate::runtime_cli::{
 use crate::runtime_cli::archive::Handle;
 type SharedFile = Arc<Mutex<Option<Backing>>>;
 mod directory;
+mod edit;
 mod release;
 use directory::Directory;
 mod signed;
@@ -79,6 +80,7 @@ pub(super) fn link<T: 'static>(
     linker: &mut Linker<T>,
     runtime: fn(&mut T) -> &mut Runtime,
 ) -> Result<()> {
+    edit::link(linker, runtime)?;
     signed::link_stream(linker)?;
     url_cache::link(linker, runtime)?;
     linker.func_wrap(
@@ -283,9 +285,16 @@ pub(super) fn link<T: 'static>(
             let guard = zip.entries.lock_unpoisoned();
             let entries = guard.as_ref().context("closed ZIP metadata")?;
             // getEntry already resolved any version alias and directory suffix.
-            let index = match &zip.decoded_names {
-                Some(names) => names.get(&name).copied(),
-                None => entries.index_for_name_raw(name.as_bytes()),
+            let index = if let Some(edits) = &entries.edits {
+                if let Some(mode) = edits.mode(&name) {
+                    return Ok(mode);
+                }
+                edits.original(&name)
+            } else {
+                match &zip.decoded_names {
+                    Some(names) => names.get(&name).copied(),
+                    None => entries.index_for_name_raw(name.as_bytes()),
+                }
             };
             let Some(entry) = index.and_then(|i| entries.by_index_data(i).ok()) else {
                 return Ok(-1);
@@ -340,6 +349,9 @@ pub(super) fn link<T: 'static>(
             let zip = archive(&caller, &handle)?;
             let guard = zip.entries.lock_unpoisoned();
             let entries = guard.as_ref().context("closed ZIP metadata")?;
+            if let Some(edits) = &entries.edits {
+                return Ok(edits.lookup(&name, directories != 0));
+            }
             if let Some(view) = &entries.view
                 && let Some(index) = view.lookup(&name, directories != 0)
             {
@@ -428,7 +440,7 @@ pub(super) fn link<T: 'static>(
             };
             let directories =
                 VersionedDirectories::for_loader(release as u32, release == BOOT_NESTED_LOOKUP);
-            if feature <= 8
+            if feature <= BASE_FEATURE
                 || name.starts_with("META-INF/")
                 || (directories == VersionedDirectories::None && name.ends_with('/'))
             {
@@ -673,6 +685,7 @@ fn entry_encoding(flags: u16, fallback: Encoding) -> Encoding {
 }
 
 struct Archive {
+    location: Option<Box<Location>>,
     url_key: OnceLock<Arc<url_cache::Key>>,
     encoding: Encoding,
     decoded_names: Option<HashMap<String, usize>>,
@@ -803,7 +816,7 @@ impl Archive {
         }
         let location = Location::resolve(runtime, path, release).ok_or(abi::OPEN_DENIED)?;
         let descriptor = in_tokio(async {
-            let mut opened = OpenedFile::open(location, NATIVE_CHANNEL).await?;
+            let mut opened = OpenedFile::open(location.clone(), NATIVE_CHANNEL).await?;
             if delete {
                 opened.unlink().await;
             }
@@ -819,7 +832,13 @@ impl Archive {
             return Err(abi::OPEN_DIRECTORY);
         };
         let length = wasi.file.metadata().map_err(|_| abi::OPEN_IO)?.len();
-        Self::from_backing(Backing::File(wasi.file), length, encoding.for_release(release), false)
+        let (mut archive, count) = Self::from_backing(
+            Backing::File(wasi.file), length, encoding.for_release(release), false,
+        )?;
+        if !delete {
+            archive.location = Some(Box::new(location));
+        }
+        Ok((archive, count))
     }
 
     fn from_backing(
@@ -863,9 +882,7 @@ impl Archive {
             if let Some((version, _)) = name
                 .strip_prefix("META-INF/versions/")
                 .and_then(|entry| entry.split_once('/'))
-                && let Ok(feature) = version.parse::<i32>()
-                && feature >= 9
-                && version == feature.to_string()
+                && let Some(feature) = overlay_feature(version)
             {
                 versions.insert(feature);
                 if !name.ends_with('/') {
@@ -890,6 +907,7 @@ impl Archive {
         let entries = Mutex::new(Some(entries));
         Ok((
             Self {
+                location: None,
                 url_key: OnceLock::new(),
                 encoding,
                 decoded_names,
@@ -944,6 +962,27 @@ impl Archive {
     fn metadata(&self, index: usize) -> Result<Metadata> {
         let mut entries = self.entries.lock_unpoisoned();
         let archive = entries.as_mut().context("closed ZIP metadata")?;
+        if let Some(edits) = &archive.edits {
+            let mut data = match edits.item(index)? {
+                edit::Item::Original(i) => self.physical_metadata(archive, i)?,
+                edit::Item::Directory(dos) => archive.edits.as_ref().unwrap().directory(index, dos)?,
+                edit::Item::Written(file) => {
+                    let mut data = file.metadata(0)?;
+                    // OpenJDK publishes the CRC of STORED entries on remount.
+                    // Leave the staged archive's actual checksum intact.
+                    if data.method == STORED {
+                        data.crc = 0;
+                    }
+                    data
+                }
+            };
+            archive.edits.as_ref().unwrap().apply(&mut data);
+            return Ok(data);
+        }
+        self.physical_metadata(archive, index)
+    }
+
+    fn physical_metadata(&self, archive: &mut Directory, index: usize) -> Result<Metadata> {
         let logical = index.checked_sub(archive.len()).and_then(|i| archive.view.as_ref()?.extra(i));
         let index = logical.as_ref().map_or(index, |(_, physical)| *physical);
         // A damaged entry must not trap the Wasm module during enumeration.
@@ -1005,7 +1044,15 @@ impl Archive {
     fn reader(&self, index: usize, release: i32) -> Result<(EntryReader, usize)> {
         let mut guard = self.entries.lock_unpoisoned();
         let archive = guard.as_mut().context("closed ZIP metadata")?;
-        let index = archive.stream_index(index);
+        let index = if let Some(edits) = &archive.edits {
+            match edits.item(index)? {
+                edit::Item::Original(i) => i,
+                edit::Item::Directory(_) => wasmtime::bail!("directory has no byte stream"),
+                edit::Item::Written(file) => return file.reader(0, release),
+            }
+        } else {
+            archive.stream_index(index)
+        };
         let declaration = self.declaration(archive, index)?.map(|(bytes, _)| bytes);
         let entry = archive.for_stream(index)?;
         let start = entry.data_start().context("missing ZIP data offset")?;

@@ -109,17 +109,7 @@ pub(super) fn access<R: Read + Seek>(
         c.push(mirror(INTEGER, l));
         return Ok(vec![]);
     }
-    c.extend([
-        W::LocalGet(1),
-        W::LocalGet(2),
-        W::LocalGet(3),
-        W::Call(virtual_call(
-            CONTEXT,
-            "setPropertyResolved",
-            "(Ljava/lang/Object;Ljava/lang/Object;)V",
-            l,
-        )?),
-    ]);
+    resolved(read || write, l, c)?;
     let size = if array {
         static_call(class, ARRAY, "getLength", "(Ljava/lang/Object;)I", l)?
     } else {
@@ -160,10 +150,49 @@ pub(super) fn access<R: Read + Seek>(
         ));
         c.push(W::End);
     }
-    let probe = name == "isReadOnly" || (array && name == "getType");
-    if probe {
-        c.extend([W::Block(BlockType::Empty), W::Block(BlockType::Empty)]);
-        exceptions::open_catch(c);
+    // ArrayELResolver tests assignability before converting the index.
+    // Primitive component classes do not accept boxed objects here.
+    if write && array {
+        c.extend([
+            W::LocalGet(4),
+            W::RefIsNull,
+            W::I32Eqz,
+            W::If(BlockType::Empty),
+            W::LocalGet(2),
+            W::Call(get_class),
+            W::Call(virtual_call(
+                Builtin::Class,
+                "getComponentType",
+                "()Ljava/lang/Class;",
+                l,
+            )?),
+            W::LocalGet(4),
+            W::Call(virtual_call(
+                Builtin::Class,
+                "isInstance",
+                "(Ljava/lang/Object;)Z",
+                l,
+            )?),
+            W::I32Eqz,
+            W::If(BlockType::Empty),
+        ]);
+        c.extend(exceptions::throw_new(
+            l.exception(Builtin::ClassCastException),
+        ));
+        c.extend([W::End, W::End]);
+    }
+    if !array {
+        c.extend([
+            W::LocalGet(3),
+            W::RefTestNonNull(HeapType::Concrete(
+                l.classes.load_builtin(Builtin::Wrapper(Primitive::Boolean)),
+            )),
+            W::If(BlockType::Empty),
+        ]);
+        c.extend(exceptions::throw_new(
+            l.exception(Builtin::IllegalArgumentException),
+        ));
+        c.push(W::End);
     }
     c.extend([
         W::LocalGet(3),
@@ -176,12 +205,6 @@ pub(super) fn access<R: Read + Seek>(
         )?),
         W::LocalSet(index),
     ]);
-    if probe {
-        c.extend([W::Br(2)]);
-        exceptions::close_catch(c);
-        rethrow_unless(index + 1, Builtin::IllegalArgumentException, l, c);
-        c.extend([W::Br(1), W::End]);
-    }
     if !write || array {
         c.extend([
             W::LocalGet(index),
@@ -212,9 +235,6 @@ pub(super) fn access<R: Read + Seek>(
         }
         c.push(W::End);
     }
-    if probe {
-        c.push(W::End);
-    }
     if read {
         c.extend([
             W::LocalGet(2),
@@ -232,7 +252,9 @@ pub(super) fn access<R: Read + Seek>(
             }),
         ]);
     } else if write {
-        exceptions::open_catch(c);
+        if !array {
+            exceptions::open_catch(c);
+        }
         c.extend([W::LocalGet(2), W::LocalGet(index), W::LocalGet(4)]);
         if array {
             c.push(W::Call(static_call(
@@ -251,24 +273,9 @@ pub(super) fn access<R: Read + Seek>(
                     l,
                 )?),
                 W::Drop,
+                W::Return,
             ]);
-        }
-        c.push(W::Return);
-        exceptions::close_catch(c);
-        if array {
-            rethrow_unless(index + 1, Builtin::IllegalArgumentException, l, c);
-            c.extend([
-                W::LocalGet(4),
-                W::RefIsNull,
-                W::If(BlockType::Empty),
-                W::LocalGet(index + 1),
-                W::Throw(exceptions::TAG),
-                W::End,
-            ]);
-            c.extend(exceptions::throw_new(
-                l.exception(Builtin::ClassCastException),
-            ));
-        } else {
+            exceptions::close_catch(c);
             c.extend([
                 W::LocalTee(index + 1),
                 W::RefTestNonNull(HeapType::Concrete(
@@ -276,38 +283,14 @@ pub(super) fn access<R: Read + Seek>(
                 )),
                 W::If(BlockType::Empty),
             ]);
-            exceptions::throw_new_with_detail(
+            c.extend(exceptions::throw_new(
                 l.exception(Builtin::Servlet(ElPropertyNotFoundException)),
-                [
-                    W::LocalGet(index + 1),
-                    W::Call(virtual_call(
-                        Builtin::Throwable,
-                        "getMessage",
-                        "()Ljava/lang/String;",
-                        l,
-                    )?),
-                ],
-                c,
-            );
+            ));
             c.extend([W::End, W::LocalGet(index + 1)]);
             rethrow_unless(index + 1, Builtin::UnsupportedOperationException, l, c);
-            c.extend([
-                W::LocalGet(index + 1),
-                W::Call(virtual_call(
-                    Builtin::Object,
-                    "toString",
-                    "()Ljava/lang/String;",
-                    l,
-                )?),
-                W::LocalSet(4),
-            ]);
-            c.extend(exceptions::new_throwable(
+            c.extend(exceptions::throw_new(
                 l.exception(Builtin::Servlet(ElPropertyNotWritableException)),
-                W::LocalGet(index + 1),
-                W::LocalGet(4),
-                true,
             ));
-            c.push(W::Throw(exceptions::TAG));
         }
     } else {
         c.extend(get(class, 0, 0));

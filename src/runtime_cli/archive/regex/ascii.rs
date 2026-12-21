@@ -104,6 +104,17 @@ impl Key {
     }
 }
 
+// Only valid for Mode::Full. Every accepted atom consumes ASCII, so a
+// single wider unit rules out a full match, even if its low byte matches.
+pub(super) fn full_input(text: &[u16]) -> Option<Vec<u8>> {
+    if !encoding_rs::mem::is_basic_latin(text) {
+        return None;
+    }
+    let mut bytes = vec![0; text.len()];
+    encoding_rs::mem::convert_utf16_to_latin1_lossy(text, &mut bytes);
+    Some(bytes)
+}
+
 // No Unicode scalar conversion: even an unpaired surrogate takes one slot.
 // Every generated atom excludes the sentinel byte.
 pub(super) fn project(text: &[u16]) -> Vec<u8> {

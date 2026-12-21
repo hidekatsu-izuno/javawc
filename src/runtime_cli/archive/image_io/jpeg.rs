@@ -194,14 +194,87 @@ pub(super) struct Frame {
     pub channels: usize,
     pub rgb: bool,
     override_transform: Option<ColorTransform>,
+    has_icc: bool,
+    linear_rgb: bool,
+}
+
+// Skia classifies the transfer function from rTRC alone. A single lookup
+// table is valid only if the other two channels have the same curve.
+fn shared_curve(profile: &[u8]) -> Option<bool> {
+    let word = |b: &[u8]| u32::from_be_bytes(b.try_into().unwrap()) as usize;
+    let count = word(profile.get(128..132)?);
+    let tags = profile.get(132..132usize.checked_add(count.checked_mul(12)?)?)?;
+    let curve = |name: &[u8]| {
+        let tag = tags.chunks_exact(12).find(|t| &t[..4] == name)?;
+        let start = word(&tag[4..8]);
+        profile.get(start..start.checked_add(word(&tag[8..]))?)
+    };
+    let red = curve(b"rTRC")?;
+    Some(red == curve(b"gTRC")? && red == curve(b"bTRC")?)
 }
 
 impl Frame {
+    // Explicit band transfers and luma reads bypass the RGB color conversion.
+    // Keep the common case on the existing decoder without a second header scan.
+    pub fn prepare_rgb(&mut self, bytes: &[u8]) -> std::result::Result<(), ()> {
+        use skia_rs::core::{ColorGamut, IccColorSpace, IccProfile};
+        if self.channels != 3 || !self.has_icc {
+            return Ok(());
+        }
+        // jpeg-decoder reassembles APP2 chunks in sequence-number order.
+        let mut decoder = Decoder::new(bytes);
+        if decoder.read_info().is_err() {
+            return Ok(());
+        }
+        let Some(data) = decoder.icc_profile() else {
+            return Ok(());
+        };
+        let Some(size) = data.first_chunk::<4>().map(|b| u32::from_be_bytes(*b) as usize) else {
+            return Ok(());
+        };
+        let Some(data) = data.get(..size) else {
+            return Ok(());
+        };
+        let Some(profile) = IccProfile::from_bytes(data) else {
+            return Ok(());
+        };
+        match profile.color_space {
+            IccColorSpace::Gray | IccColorSpace::Cmyk => return Err(()),
+            IccColorSpace::Rgb => {
+                let space = profile.color_space();
+                self.linear_rgb = space.gamut == ColorGamut::Srgb
+                    && space.is_linear()
+                    && shared_curve(data) == Some(true);
+            }
+            _ => {}
+        }
+        Ok(())
+    }
+
     pub fn decode(self, bytes: &[u8], width: i32, height: i32) -> Option<Image> {
-        let Some(transform) = self.override_transform else {
+        let transform = if self.linear_rgb {
+            if self.rgb {
+                ColorTransform::RGB
+            } else {
+                ColorTransform::YCbCr
+            }
+        } else if let Some(transform) = self.override_transform {
+            transform
+        } else {
             return decode_image(bytes).ok();
         };
         let mut data = triples(bytes, width, height, transform)?;
+        if self.linear_rgb {
+            static SRGB: std::sync::LazyLock<[u8; 256]> = std::sync::LazyLock::new(|| {
+                std::array::from_fn(|i| {
+                    (skia_rs::core::linear_to_srgb(i as f32 / 255.0) * 255.0).round() as u8
+                })
+            });
+            let table = &*SRGB;
+            for sample in &mut data {
+                *sample = table[usize::from(*sample)];
+            }
+        }
         let count = data.len() / 3;
         data.resize(count * 4, 255);
         for i in (0..count).rev() {
@@ -222,6 +295,7 @@ pub(super) fn components(bytes: &[u8]) -> Option<usize> {
 pub(super) fn frame(bytes: &[u8]) -> Option<Frame> {
     let mut jfif = false;
     let mut adobe = None;
+    let mut has_icc = false;
     let mut data = bytes.strip_prefix(&[0xff, 0xd8])?;
     loop {
         data = data.strip_prefix(&[0xff])?;
@@ -240,6 +314,9 @@ pub(super) fn frame(bytes: &[u8]) -> Option<Frame> {
         if marker == 0xe0 && segment[2..].starts_with(b"JFIF\0") {
             jfif = true;
         }
+        if marker == 0xe2 && segment[2..].starts_with(b"ICC_PROFILE\0") {
+            has_icc = true;
+        }
         if marker == 0xee && len >= 14 && segment[2..].starts_with(b"Adobe") {
             adobe = Some(segment[13]);
         }
@@ -254,6 +331,8 @@ pub(super) fn frame(bytes: &[u8]) -> Option<Frame> {
                 channels: count,
                 rgb: false,
                 override_transform: None,
+                has_icc,
+                linear_rgb: false,
             };
             if count == 3 {
                 let ids = [segment[8], segment[11], segment[14]];

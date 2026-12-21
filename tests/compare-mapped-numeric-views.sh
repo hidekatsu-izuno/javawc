@@ -11,7 +11,7 @@ javac --release 8 -Xlint:-options -d "$work/classes" tests/fixtures/MappedNumeri
 jar cfe "$work/app.jar" MappedNumericViewsProbe -C "$work/classes" .
 mkdir "$work/ref" "$work/out"
 (cd "$work/ref" && "$java" -jar ../app.jar) >"$work/reference"
-"$cli" run --java-version "$version" --dir "$work/out::." "$work/app.jar" >"$work/actual"
+"$cli" run --java-version "$version" --allow-dir "$work/out::." "$work/app.jar" >"$work/actual"
 diff -u "$work/reference" "$work/actual"
 cmp "$work/ref/views" "$work/out/views"
 echo "PASS MappedNumericViewsProbe (Java $version)"

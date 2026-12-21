@@ -193,6 +193,8 @@ pub(super) fn create<R: Read + Seek>(
                 linker,
             )?),
         ]);
+        code.push(W::LocalTee(ty));
+        basic::check_slots(ty, false, linker, code);
     }
     varargs::fixed(class, code);
     code.extend([

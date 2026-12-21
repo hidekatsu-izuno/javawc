@@ -5,6 +5,9 @@ use crate::wasm::bytecode::{boxing::Primitive, documents::cast};
 
 mod coordinates;
 mod geometry;
+mod size;
+pub(super) use geometry::clone as clone_shape;
+pub(in crate::wasm::bytecode) use size::{DIMENSION, INSETS, size_slot};
 
 pub(in crate::wasm::bytecode) use coordinates::{DOUBLE, FLOAT};
 use geometry::{MEASURE_COORDINATES, MEASURE_PAIR, MEASURE_POINT, OBJECT};
@@ -25,6 +28,7 @@ pub(in crate::wasm::bytecode) enum Method {
     Hash,
     Text,
     Move,
+    Size(size::Method),
     CopyLocation,
     Distance(geometry::Target, bool),
     Clone,
@@ -34,6 +38,22 @@ pub(in crate::wasm::bytecode) enum Method {
 impl Method {
     runtime_methods! {
         [pub(in crate::wasm::bytecode::desktop) fn] class, name, descriptor => Self;
+        (Dimension2D, "getWidth" | "getHeight", "()D") => Self::Abstract,
+        (Dimension2D, "setSize", "(DD)V") => Self::Abstract,
+        (Dimension2D, "setSize", "(Ljava/awt/geom/Dimension2D;)V") => Self::Size(size::Method::CopyVirtual),
+        (Dimension2D | Insets, "clone", "()Ljava/lang/Object;") => Self::Clone,
+        (Dimension, "<init>", "()V") => Self::Empty,
+        (Dimension, "<init>" | "setSize", "(II)V") => Self::Set(false),
+        (Dimension, "<init>", "(Ljava/awt/Dimension;)V") => Self::CopyFrom { initialize: true },
+        (Dimension, "setSize", "(Ljava/awt/Dimension;)V") => Self::CopyFrom { initialize: false },
+        (Dimension, "setSize", "(DD)V") => Self::Size(size::Method::Ceil),
+        (Dimension, "getWidth", "()D") => Self::Coordinate(0),
+        (Dimension, "getHeight", "()D") => Self::Coordinate(1),
+        (Dimension, "getSize", "()Ljava/awt/Dimension;") => Self::Copy,
+        (Insets, "<init>" | "set", "(IIII)V") => Self::Size(size::Method::SetInsets),
+        (Dimension | Insets, "equals", "(Ljava/lang/Object;)Z") => Self::Size(size::Method::Equals),
+        (Dimension | Insets, "hashCode", "()I") => Self::Size(size::Method::Hash),
+        (Dimension | Insets, "toString", "()Ljava/lang/String;") => Self::Text,
         (Point2D, "getX" | "getY", "()D") => Self::Abstract,
         (Point2D, "setLocation", "(DD)V") => Self::Abstract,
         (Point2D, "setLocation", OBJECT) => Self::CopyLocation,
@@ -86,21 +106,27 @@ impl Method {
         match self {
             Self::Abstract => code.push(W::Unreachable),
             Self::Empty => {}
-            Self::CopyFrom { initialize: true } => {
-                require_point(r#"read field "x""#, "p", linker, code);
-                for index in [0, 1] {
-                    code.extend([W::LocalGet(0), cast(class)]);
-                    get(class, 1, index, code);
-                    set(class, index, code);
+            Self::Size(method) => return method.emit(owner, class, linker, code),
+            Self::CopyFrom { initialize } => {
+                let (field, param, setter) = if owner == Dimension {
+                    (r#"read field "width""#, "d", "setSize")
+                } else {
+                    (r#"read field "x""#, "p", "setLocation")
+                };
+                require_argument(field, param, linker, code);
+                if initialize {
+                    for index in [0, 1] {
+                        code.extend([W::LocalGet(0), cast(class)]);
+                        get(class, 1, index, code);
+                        set(class, index, code);
+                    }
+                } else {
+                    let setter = virtual_call(Builtin::Desktop(owner), setter, XY, linker)?;
+                    code.push(W::LocalGet(0));
+                    get(class, 1, 0, code);
+                    get(class, 1, 1, code);
+                    code.push(W::Call(setter));
                 }
-            }
-            Self::CopyFrom { initialize: false } => {
-                require_point(r#"read field "x""#, "p", linker, code);
-                let setter = virtual_call(OWNER, "setLocation", XY, linker)?;
-                code.push(W::LocalGet(0));
-                get(class, 1, 0, code);
-                get(class, 1, 1, code);
-                code.push(W::Call(setter));
             }
             Self::Move => {
                 let movement = virtual_call(OWNER, "move", XY, linker)?;
@@ -132,7 +158,9 @@ impl Method {
             Self::Copy => {
                 get(class, 0, 0, code);
                 get(class, 0, 1, code);
-                code.push(W::StructNew(linker.builtin_instance(OWNER)));
+                code.push(W::StructNew(
+                    linker.builtin_instance(Builtin::Desktop(owner)),
+                ));
             }
             Self::Translate => {
                 for index in [0, 1] {
@@ -144,7 +172,7 @@ impl Method {
             }
             Self::Equals(raw) => equals(class, raw, linker, code)?,
             Self::Hash => return hash(class, linker, code),
-            Self::Text => text(class, linker, code)?,
+            Self::Text => text(owner, class, linker, code)?,
             Self::CopyLocation => geometry::copy_location(linker, code)?,
             Self::Distance(target, squared) => {
                 return geometry::distance(target, squared, linker, code);
@@ -166,7 +194,7 @@ pub(in crate::wasm::bytecode) fn slot(name: &str) -> Option<u32> {
     }
 }
 
-fn require_point<R: Read + Seek>(
+fn require_argument<R: Read + Seek>(
     access: &str,
     parameter: &str,
     linker: &mut Linker<R>,
@@ -208,6 +236,7 @@ fn set(class: u32, field_index: u32, code: &mut Vec<W<'static>>) {
 }
 
 fn text<R: Read + Seek>(
+    owner: Class,
     class: u32,
     linker: &mut Linker<R>,
     code: &mut Vec<W<'static>>,
@@ -225,12 +254,20 @@ fn text<R: Read + Seek>(
         W::Call(linker.object_class_function()),
         W::Call(class_name),
     ]);
-    for (index, separator) in [(0, "[x="), (1, ",y=")] {
+    let labels: &[&str] = match owner {
+        Dimension => &["[width=", ",height="],
+        Insets => &["[top=", ",left=", ",bottom=", ",right="],
+        _ => &["[x=", ",y="],
+    };
+    for (index, separator) in labels.iter().enumerate() {
         code.push(literal(separator, linker));
-        get(class, 0, index, code);
+        get(class, 0, index as u32, code);
         code.push(W::Call(number));
     }
-    code.extend([literal("]", linker), W::Call(linker.concatenate_strings(6))]);
+    code.extend([
+        literal("]", linker),
+        W::Call(linker.concatenate_strings(2 + 2 * labels.len() as u32)),
+    ]);
     Ok(())
 }
 

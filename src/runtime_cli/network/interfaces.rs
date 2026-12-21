@@ -32,6 +32,9 @@ pub(super) fn snapshot(ipv4_only: bool) -> io::Result<Vec<u8>> {
 }
 
 pub(in crate::runtime_cli) fn records(ipv4_only: bool) -> io::Result<Vec<Interface>> {
+    if !crate::runtime_cli::network::unrestricted() {
+        return Ok(Vec::new());
+    }
     platform_interfaces(ipv4_only)
 }
 

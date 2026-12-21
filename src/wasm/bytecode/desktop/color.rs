@@ -18,6 +18,77 @@ const CHANNELS: [(i32, &str); 4] = [
     (24, "getAlpha"),
 ];
 
+pub(in crate::wasm::bytecode) const SYSTEM: Builtin = Builtin::Desktop(SystemColor);
+
+// The headless palette is ordered by the public SystemColor indices.
+// Several entries share an RGB value but each is a distinct singleton.
+pub(in crate::wasm::bytecode) const SYSTEM_NAMES: &[&str] = &[
+    "desktop",
+    "activeCaption",
+    "activeCaptionText",
+    "activeCaptionBorder",
+    "inactiveCaption",
+    "inactiveCaptionText",
+    "inactiveCaptionBorder",
+    "window",
+    "windowBorder",
+    "windowText",
+    "menu",
+    "menuText",
+    "text",
+    "textText",
+    "textHighlight",
+    "textHighlightText",
+    "textInactiveText",
+    "control",
+    "controlText",
+    "controlHighlight",
+    "controlLtHighlight",
+    "controlShadow",
+    "controlDkShadow",
+    "scrollbar",
+    "info",
+    "infoText",
+];
+
+const SYSTEM_RGB: [i32; SYSTEM_NAMES.len()] = [
+    0x00_5c5c, // desktop
+    0x00_0080, // activeCaption
+    0xff_ffff, // activeCaptionText
+    0xc0_c0c0, // activeCaptionBorder
+    0x80_8080, // inactiveCaption
+    0xc0_c0c0, // inactiveCaptionText
+    0xc0_c0c0, // inactiveCaptionBorder
+    0xff_ffff, // window
+    0x00_0000, // windowBorder
+    0x00_0000, // windowText
+    0xc0_c0c0, // menu
+    0x00_0000, // menuText
+    0xc0_c0c0, // text
+    0x00_0000, // textText
+    0x00_0080, // textHighlight
+    0xff_ffff, // textHighlightText
+    0x80_8080, // textInactiveText
+    0xc0_c0c0, // control
+    0x00_0000, // controlText
+    0xff_ffff, // controlHighlight
+    0xe0_e0e0, // controlLtHighlight
+    0x80_8080, // controlShadow
+    0x00_0000, // controlDkShadow
+    0xe0_e0e0, // scrollbar
+    0xe0_e000, // info
+    0x00_0000, // infoText
+];
+
+pub(in crate::wasm::bytecode) fn system_constant(index: usize, class: u32, code: &mut Vec<W<'static>>) {
+    code.extend([
+        W::I32Const(SYSTEM_RGB[index] | OPAQUE),
+        W::RefNull(super::super::link::NULL_REF),
+        W::I32Const(index as i32),
+        W::StructNew(class),
+    ]);
+}
+
 pub(in crate::wasm::bytecode) const NAMES: &[&str] = &[
     "white",
     "WHITE",
@@ -77,6 +148,7 @@ pub(in crate::wasm::bytecode) enum Method {
     Channel(i32),
     Equals,
     Text,
+    SystemText,
     Brightness(bool),
     Decode,
     Transparency,
@@ -100,6 +172,7 @@ impl Method {
         (Color, "getAlpha", ARGB) => Self::Channel(24),
         (Color, "equals", "(Ljava/lang/Object;)Z") => Self::Equals,
         (Color, "toString", "()Ljava/lang/String;") => Self::Text,
+        (SystemColor, "toString", STRING) => Self::SystemText,
         (Color, "brighter", COLOR) => Self::Brightness(true),
         (Color, "darker", COLOR) => Self::Brightness(false),
         (Color, "decode", "(Ljava/lang/String;)Ljava/awt/Color;") => Self::Decode,
@@ -170,6 +243,21 @@ impl Method {
                 ]);
             }
             Self::Text => text(class, linker, code)?,
+            Self::SystemText => {
+                code.push(literal("java.awt.SystemColor[i=", linker));
+                field(class, FIELDS.len() as u32, code);
+                code.extend([
+                    W::Call(static_call(
+                        class,
+                        Builtin::String,
+                        "valueOf",
+                        "(I)Ljava/lang/String;",
+                        linker,
+                    )?),
+                    literal("]", linker),
+                    W::Call(linker.concatenate_strings(3)),
+                ]);
+            }
             Self::Brightness(brighter) => return brightness(class, brighter, linker, code),
             Self::Decode => {
                 let integer = Builtin::Wrapper(Primitive::Int);
@@ -540,4 +628,45 @@ fn components<R: Read + Seek>(
     }
     code.push(W::LocalGet(1));
     Ok(vec![PAYLOAD, ValType::I32, ValType::I32])
+}
+
+/// Solid colors use the default packed ARGB model, independent of the
+/// requested device model and of the origin of the paint tile.
+pub(super) fn solid_context<R: Read + Seek>(
+    class: u32,
+    raster: bool,
+    linker: &mut Linker<R>,
+    code: &mut Vec<W<'static>>,
+) -> Result<Vec<ValType>> {
+    let model = Builtin::Desktop(ColorModel);
+    code.push(W::Call(static_call(
+        class, model, "getRGBdefault", "()Ljava/awt/image/ColorModel;", linker,
+    )?));
+    if !raster {
+        return Ok(Vec::new());
+    }
+    code.extend([
+        W::LocalGet(3),
+        W::LocalGet(4),
+        W::Call(virtual_call(
+            model, "createCompatibleWritableRaster", "(II)Ljava/awt/image/WritableRaster;", linker,
+        )?),
+        W::LocalTee(5),
+        W::I32Const(0),
+        W::I32Const(0),
+        W::LocalGet(3),
+        W::LocalGet(4),
+    ]);
+    crate::wasm::bytecode::documents::field(class, 0, 0, code);
+    code.extend([
+        W::LocalGet(3),
+        W::LocalGet(4),
+        W::I32Mul,
+        W::ArrayNew(linker.classes.load("[I")?),
+        W::Call(virtual_call(
+            Builtin::Desktop(WritableRaster), "setDataElements", "(IIIILjava/lang/Object;)V", linker,
+        )?),
+        W::LocalGet(5),
+    ]);
+    Ok(vec![PAYLOAD])
 }

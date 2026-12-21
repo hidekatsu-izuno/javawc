@@ -12,23 +12,27 @@ mod internal;
 mod iterator_step;
 mod sequences;
 mod value_array;
+mod varargs_sum;
 pub(super) use direct_lookup::Forward;
 pub(super) use internal::Reduction;
 mod legacy_frames;
 pub mod lifetime;
 mod literal_arrays;
+pub(super) use literal_arrays::forwards_proxy_interface;
 mod local_slots;
 pub(super) use local_slots::remove_nops;
 mod loop_field;
 mod minimum;
 mod non_null;
 mod null_detail;
+mod primitive_literal;
 mod scalar_pair;
+mod string_hash;
 mod subroutines;
 mod verification;
 
 pub(super) use indexed_helper::needs_array_entry;
-pub(in crate::wasm) use verification::verify_class;
+pub(in crate::wasm) use verification::{verification_errors, verify_class};
 pub(super) use verification::verify_with_loads;
 
 use std::{
@@ -104,6 +108,9 @@ pub(super) fn compile<R: Read + Seek>(
     entry: MethodEntry,
 ) -> Result<Body> {
     let mut decoded = decode::instructions(class, &method.bytes)?;
+    if let Some(pending) = &mut link.pending_jsp_getters {
+        super::link::jsp_getters::defer(&link.classes, &mut decoded, pending);
+    }
     if let MethodEntry::Internal(_, reduction) = entry
         && let Some(id) = reduction.forwarded
     {
@@ -430,7 +437,7 @@ pub(super) fn compile<R: Read + Seek>(
                 .count(),
         );
     let mut sequences = if !legacy && method.handlers.is_empty() && !crate::wasm::split::enabled() {
-        sequences::Plan::analyze(instructions, &starts, signature, link)
+        sequences::Plan::analyze(instructions, &starts, signature, owner, class, link)
     } else {
         None
     };
@@ -541,9 +548,13 @@ pub(super) fn compile<R: Read + Seek>(
         let mut temporary = None;
         let mut stored = None;
         let mut join = Join::default();
+        let mut literal_end = 0;
         for (position, (offset, operation)) in instructions[start..end].iter().enumerate() {
             if track_pairs || track_arrays {
                 op_offsets.push(code.len());
+            }
+            if position < literal_end {
+                continue;
             }
             let origin = if let Some(expanded) = &expanded {
                 let origin = expanded.origins[*offset];
@@ -675,6 +686,36 @@ pub(super) fn compile<R: Read + Seek>(
             .with_context(|| format!("bytecode offset {origin}"));
             let guard = link.finish_module_operand();
             flow = emitted?;
+            if matches!(operation, Op::NewArray(_))
+                && !legacy
+                && method.handlers.is_empty()
+                && guard.is_empty()
+                && position > 0
+                && let Op::Constant(crate::java::classfile::Number::Int(count)) =
+                    instructions[start + position - 1].1
+                && let [.., W::I32Const(length), W::ArrayNewDefault(class)] = code.as_slice()
+                && *length == count
+                && let Some(component) = link.classes.component(*class)
+                && let Some(data) = primitive_literal::recognize(
+                    &instructions[start + position + 1..end],
+                    component,
+                    count,
+                    frame.max_stack - frame.slots,
+                )
+            {
+                let array_type_index = *class;
+                let array_data_index = link.passive_data(data);
+                // Replace the length with the byte offset, then supply the
+                // original element count. Each execution allocates a fresh array.
+                let length_at = code.len() - 2;
+                code[length_at] = W::I32Const(0);
+                code[length_at + 1] = W::I32Const(count);
+                code.push(W::ArrayNewData {
+                    array_type_index,
+                    array_data_index,
+                });
+                literal_end = position + 1 + count as usize * 4;
+            }
             if matches!(
                 operation,
                 Op::Field {
@@ -1140,10 +1181,14 @@ pub(super) fn compile<R: Read + Seek>(
             &mut code,
             &mut lines,
             &mut loop_entries,
-            |index, reason| {
+            |index, reason, last| {
                 if let Some(site) = analysis.get(instructions[index].0) {
-                    // Element references disappear, but storage is still GC-managed.
-                    site.reason = Some(reason);
+                    if let Some(last) = last {
+                        site.scalar(reason, instructions[last].0);
+                    } else {
+                        // Element references disappear, but storage is still GC-managed.
+                        site.reason = Some(reason);
+                    }
                 }
             },
         )?;
@@ -2118,6 +2163,18 @@ fn emit<'a, R: Read + Seek>(
                 _ => {
                     let target = if matches!(kind, CallKind::Special) {
                         link.special_call(owner, method, *interface)
+                    } else if matches!(kind, CallKind::Virtual)
+                        && !*interface
+                        && method.class == "java/lang/Object"
+                        && method.name == "clone"
+                        && method.descriptor == "()Ljava/lang/Object;"
+                        && let Some(&Value::Ref(array)) = frame.stack.last()
+                        && link.classes.component(array).is_some()
+                    {
+                        // Older compilers can name Object as the owner of an
+                        // array clone. The array's clone method is public even
+                        // though the declaration in Object is protected.
+                        Ok((link.array_helper(ArrayHelper::Clone), array))
                     } else {
                         link.virtual_call_with_hints(
                             owner,
@@ -2146,6 +2203,8 @@ fn emit<'a, R: Read + Seek>(
                             && method.descriptor == "()Ljava/lang/String;"
                         {
                             link.class_name_hint(receiver_hint)
+                        } else if matches!(method.name.as_str(), "getMethod" | "getDeclaredMethod") {
+                            link.reflected_name_hint(index, first_argument)
                         } else {
                             link.get_class_hint(index, frame.stack.last().copied())
                         };
@@ -3407,65 +3466,15 @@ fn read_stack_maps(
     reference: &mut impl FnMut(u8, &mut Reader<'_>) -> Result<Value>,
 ) -> Result<BTreeMap<usize, Frame>> {
     let mut frames = BTreeMap::new();
-    let Some(bytes) = &method.stack_map else {
-        return Ok(frames);
-    };
-    let mut input = Reader::new(bytes);
-    let mut next_offset = 0;
-    let mut locals: Vec<_> = signature.params.iter().copied().map(Some).collect();
-    for _ in 0..input.u16()? {
-        let tag = input.u8()?;
-        let (delta, stack) = match tag {
-            0..=63 => (usize::from(tag), Vec::new()),
-            64..=127 => (
-                usize::from(tag - 64),
-                vec![stack_type(&mut input, reference)?],
-            ),
-            247 => (
-                usize::from(input.u16()?),
-                vec![stack_type(&mut input, reference)?],
-            ),
-            248..=250 => {
-                let delta = usize::from(input.u16()?);
-                let dropped = usize::from(251 - tag);
-                ensure!(
-                    locals.len() >= dropped,
-                    "invalid chopped StackMapTable locals"
-                );
-                locals.truncate(locals.len() - dropped);
-                (delta, Vec::new())
-            }
-            251 => (usize::from(input.u16()?), Vec::new()),
-            252..=254 => {
-                let delta = usize::from(input.u16()?);
-                for _ in 0..tag - 251 {
-                    locals.push(verification_type(&mut input, reference)?);
-                }
-                (delta, Vec::new())
-            }
-            255 => {
-                let delta = usize::from(input.u16()?);
-                locals = (0..input.u16()?)
-                    .map(|_| verification_type(&mut input, reference))
-                    .collect::<Result<_>>()?;
-                (
-                    delta,
-                    (0..input.u16()?)
-                        .map(|_| stack_type(&mut input, reference))
-                        .collect::<Result<_>>()?,
-                )
-            }
-            _ => bail!("invalid StackMapTable frame tag {tag}"),
-        };
-        let offset = next_offset + delta;
-        ensure!(
-            offset < method.bytes.len(),
-            "StackMapTable frame outside Code"
-        );
-        frames.insert(offset, Frame::new(locals.iter().copied(), stack, method)?);
-        next_offset = offset + 1;
-    }
-    input.finish()?;
+    method.visit_stack_maps(
+        signature.params.iter().copied().map(Some).collect(),
+        |input| verification_type(input, reference),
+        |value| value.context("unusable operand in StackMapTable frame"),
+        |_, offset, locals, stack| {
+            frames.insert(offset, Frame::new(locals.iter().copied(), stack, method)?);
+            Ok(())
+        },
+    )?;
     Ok(frames)
 }
 
@@ -3483,13 +3492,6 @@ fn verification_type(
     })
 }
 
-fn stack_type(
-    input: &mut Reader<'_>,
-    reference: &mut impl FnMut(u8, &mut Reader<'_>) -> Result<Value>,
-) -> Result<Value> {
-    verification_type(input, reference)?.context("unusable operand in StackMapTable frame")
-}
-
 #[derive(Clone, Copy, Eq, Hash, PartialEq)]
 enum Location {
     Java(u16),
@@ -3498,6 +3500,7 @@ enum Location {
     LoopField,
     Presence(u16),
     IteratorStep,
+    StringHash,
     ProgramCounter,
     Condition,
     CaughtException,

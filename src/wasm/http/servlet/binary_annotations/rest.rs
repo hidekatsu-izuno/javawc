@@ -8,6 +8,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 mod constraints;
 mod parameters;
+mod providers;
 
 pub(super) const APPLICATION: &str = "Ljakarta/ws/rs/ApplicationPath;";
 pub(super) const PROVIDER: &str = "Ljakarta/ws/rs/ext/Provider;";
@@ -15,7 +16,7 @@ pub(super) const PATH: &str = "Ljakarta/ws/rs/Path;";
 
 #[derive(Default)]
 pub(super) struct Resources {
-    pub providers: Vec<String>,
+    pub providers: Vec<(usize, usize)>,
     pub applications: Vec<(usize, usize)>,
     pub resources: Vec<(usize, usize)>,
 }
@@ -91,14 +92,19 @@ fn equivalent_offers(left: &str, right: &str) -> bool {
 }
 
 fn validate(annotations: &[RuntimeAnnotation]) -> Result<()> {
+    let supports_encoded = annotations.iter().any(|a| {
+        matches!(
+            a.descriptor.as_str(),
+            "Ljakarta/ws/rs/MatrixParam;" | "Ljakarta/ws/rs/QueryParam;"
+        )
+    });
     for a in annotations {
         ensure!(
             !matches!(
                 a.descriptor.as_str(),
                 "Ljakarta/annotation/security/RolesAllowed;"
                     | "Ljakarta/annotation/security/DenyAll;"
-                    | "Ljakarta/ws/rs/Encoded;"
-            ),
+            ) && (supports_encoded || a.descriptor != "Ljakarta/ws/rs/Encoded;"),
             "unsupported REST constraint {}",
             a.descriptor
         );
@@ -249,12 +255,6 @@ impl Resources {
         if self.applications.is_empty() || self.resources.is_empty() {
             return Ok(());
         }
-        // A provider can be a request filter. Never route around it silently.
-        ensure!(
-            self.providers.is_empty(),
-            "REST providers require runtime integration: {}",
-            self.providers.join(", ")
-        );
         let release = archive.target_release();
         let target = release.to_string().parse().map_err(anyhow::Error::msg)?;
         let index = std::cell::OnceCell::new();
@@ -288,6 +288,22 @@ impl Resources {
             )),
             "custom REST application configuration requires runtime resource selection"
         );
+        let mappers = providers::discover(
+            self.providers
+                .into_iter()
+                .map(|location| load(archive, location))
+                .collect::<Result<Vec<_>>>()?,
+            release,
+            generated,
+            |name| {
+                let table = index.get_or_init(|| archive.class_index_with_namespace(ns.enabled));
+                table
+                    .candidates(name)
+                    .first()
+                    .map(|location| load(archive, *location))
+                    .transpose()
+            },
+        )?;
         let application = app.runtime_annotations(|_| true)?;
         validate(&application)?;
         let base = value(&application, APPLICATION)?.context("missing application path")?;
@@ -387,10 +403,14 @@ impl Resources {
                     mapping: path,
                     tail,
                     variables,
-                } = pattern([&base, &root, &suffix])?;
+                } = pattern([&base, &root, &suffix], release)?;
                 let (types, result) = crate::wasm::dynamic_class::method_signature(&m.descriptor)
                     .context("invalid REST method descriptor")?;
-                let output = Entity::from_descriptor(result);
+                let output = if result == "Ljakarta/ws/rs/core/Response;" {
+                    Some(Entity::Response)
+                } else {
+                    Entity::from_descriptor(result)
+                };
                 ensure!(
                     output.is_some() || result == "V",
                     "unsupported REST return type {}.{}{}",
@@ -408,7 +428,7 @@ impl Resources {
                     bean,
                     ..Default::default()
                 };
-                constraints::method(
+                let executable = constraints::method(
                     &class,
                     declaring,
                     m,
@@ -453,13 +473,15 @@ impl Resources {
                 )?;
                 let mut inputs = vec![];
                 let mut has_entity = false;
-                for (param, &ty) in bindings.into_iter().zip(&types) {
+                let generic = parameters::formals(m);
+                for (i, (param, &ty)) in bindings.into_iter().zip(&types).enumerate() {
                     if param.is_empty() {
                         ensure!(!has_entity, "multiple REST entity parameters on {path}");
                         let entity = Entity::from_descriptor(ty).with_context(|| {
                             format!("unsupported REST entity type {ty} on {path}")
                         })?;
                         inputs.push(Binding {
+                            collection: None,
                             input: Input::Body(entity),
                             default: None,
                             converter: None,
@@ -467,13 +489,13 @@ impl Resources {
                         has_entity = true;
                         continue;
                     }
-                    inputs.push(params.bind(ty, &param, &mut BTreeSet::new())?);
+                    inputs.push(params.bind(ty, generic.get(i), &param, &mut BTreeSet::new())?);
                 }
                 ensure!(
                     !has_entity || !(resource.uses_form() || inputs.iter().any(Binding::uses_form)),
                     "REST form and entity parameters cannot share the body on {path}"
                 );
-                if !constraints::enabled(m, &attrs, &annotations, &settings) {
+                if !executable {
                     validation.parameters = false;
                     validation.result = false;
                 }
@@ -481,6 +503,7 @@ impl Resources {
                     validation.types = types.into_iter().map(str::to_owned).collect();
                 }
                 let endpoint = Endpoint {
+                    mappers: mappers.clone(),
                     tail,
                     validation,
                     resource,

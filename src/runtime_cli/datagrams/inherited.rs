@@ -124,7 +124,7 @@ impl NativeSockets {
     fn duplicate(&self, fd: i32) -> Option<Descriptor> {
         if fd == 0 {
             #[cfg(unix)]
-            if let Some(socket) = self.command.socket() {
+            if crate::runtime_cli::network::unrestricted() && let Some(socket) = self.command.socket() {
                 return Some(Descriptor::Socket(socket));
             }
             return Some(Descriptor::Stdin);
@@ -232,6 +232,9 @@ impl Datagrams {
     }
 
     pub(super) fn archive_inherited_socket(&mut self) -> (i32, i32) {
+        if !crate::runtime_cli::network::unrestricted() {
+            return (-1, 0);
+        }
         #[cfg(target_os = "linux")]
         {
             use javawc::wasm::archive_runtime::nio_socket as channel;

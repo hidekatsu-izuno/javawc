@@ -22,7 +22,10 @@ const PROVIDER: u32 = 3;
 const FLAGS: u32 = 4;
 const STORES: u32 = 5;
 const TARGET: u32 = 6;
-const MAX_PATH: u32 = 7;
+const CHECKERS: u32 = 7;
+const MAX_PATH: u32 = 8;
+const CHECKER: Builtin = Builtin::Crypto(Class::PkixChecker);
+const CHECK: &str = "(Ljava/security/cert/Certificate;Ljava/util/Collection;)V";
 
 const REVOCATION: i32 = 1;
 const EXPLICIT_POLICY: i32 = 2;
@@ -50,10 +53,17 @@ pub(super) const FIELDS: &[ValType] = &[
     ValType::I32,
     PAYLOAD,
     PAYLOAD,
+    PAYLOAD,
 ];
 
 #[derive(Clone, Copy)]
 pub(super) enum Method {
+    Abstract,
+    CheckerInit,
+    Check,
+    CheckerClone,
+    Checkers(bool),
+    AddChecker,
     Init(bool),
     BuilderInit(bool),
     MaxPath(bool),
@@ -72,6 +82,17 @@ pub(super) enum Method {
 impl Method {
     runtime_methods! {
         [pub(super) fn] class, name, descriptor => Self;
+        (Class::CertPathChecker | Class::PkixChecker, "init", "(Z)V") => Self::Abstract,
+        (Class::CertPathChecker | Class::PkixChecker, "isForwardCheckingSupported", "()Z") => Self::Abstract,
+        (Class::CertPathChecker, "check", "(Ljava/security/cert/Certificate;)V") => Self::Abstract,
+        (Class::PkixChecker, "<init>", "()V") => Self::CheckerInit,
+        (Class::PkixChecker, "getSupportedExtensions", SET_RESULT) => Self::Abstract,
+        (Class::PkixChecker, "check", CHECK) => Self::Abstract,
+        (Class::PkixChecker, "check", "(Ljava/security/cert/Certificate;)V") => Self::Check,
+        (Class::PkixChecker, "clone", OBJECT_RESULT) => Self::CheckerClone,
+        (Class::PkixParameters, "setCertPathCheckers", "(Ljava/util/List;)V") => Self::Checkers(true),
+        (Class::PkixParameters, "getCertPathCheckers", GET_LIST) => Self::Checkers(false),
+        (Class::PkixParameters, "addCertPathChecker", "(Ljava/security/cert/PKIXCertPathChecker;)V") => Self::AddChecker,
         (Class::PkixParameters, "<init>", SET_V) => Self::Init(false),
         (Class::PkixParameters, "<init>", "(Ljava/security/KeyStore;)V") => Self::Init(true),
         (Class::PkixBuilderParameters, "<init>", "(Ljava/util/Set;Ljava/security/cert/CertSelector;)V") => Self::BuilderInit(false),
@@ -105,8 +126,11 @@ impl Method {
     }
 
     pub(super) fn access(self) -> u16 {
+        if matches!(self, Self::CheckerInit) {
+            return crate::java::classfile::PROTECTED;
+        }
         PUBLIC
-            | if matches!(self, Self::Clone(true)) {
+            | if matches!(self, Self::Clone(true) | Self::Abstract) {
                 ABSTRACT
             } else {
                 0
@@ -122,6 +146,61 @@ impl Method {
         code: &mut Vec<W<'static>>,
     ) -> Result<Vec<ValType>> {
         match self {
+            Self::Abstract => code.push(W::Unreachable),
+            Self::CheckerInit => {}
+            Self::CheckerClone => code.extend([W::LocalGet(0), W::Call(linker.object_clone())]),
+            Self::Check => {
+                code.extend([
+                    W::LocalGet(0),
+                    W::LocalGet(1),
+                    W::Call(static_call(
+                        class,
+                        COLLECTIONS,
+                        "emptySet",
+                        SET_RESULT,
+                        linker,
+                    )?),
+                    W::Call(virtual_call(CHECKER, "check", CHECK, linker)?),
+                ]);
+            }
+            Self::AddChecker => {
+                code.extend([
+                    W::LocalGet(1),
+                    W::RefIsNull,
+                    W::If(BlockType::Empty),
+                    W::Return,
+                    W::End,
+                ]);
+                field(class, CHECKERS, 0, code);
+                code.extend([
+                    W::LocalGet(1),
+                    W::Call(virtual_call(CHECKER, "clone", OBJECT_RESULT, linker)?),
+                    W::Call(virtual_call(LIST, "add", "(Ljava/lang/Object;)Z", linker)?),
+                    W::Drop,
+                ]);
+            }
+            Self::Checkers(set) => {
+                if !set {
+                    field(class, CHECKERS, 0, code);
+                    code.push(W::LocalSet(1));
+                }
+                clone_checkers(class, 1, 2, linker, code)?;
+                if set {
+                    set_field(class, CHECKERS, [W::LocalGet(2)], code);
+                } else {
+                    code.extend([
+                        W::LocalGet(2),
+                        W::Call(static_call(
+                            class,
+                            COLLECTIONS,
+                            "unmodifiableList",
+                            "(Ljava/util/List;)Ljava/util/List;",
+                            linker,
+                        )?),
+                    ]);
+                }
+                return Ok(vec![PAYLOAD; if set { 3 } else { 4 }]);
+            }
             Self::BuilderInit(from_store) => {
                 let descriptor = if from_store {
                     "(Ljava/security/KeyStore;)V"
@@ -179,6 +258,9 @@ impl Method {
                     struct_type_index: class,
                     field_index: STORES,
                 });
+                copy_stores(class, None, 2, linker, code)?;
+                code.push(W::Drop);
+                set_field(class, CHECKERS, [W::LocalGet(2)], code);
                 if from_store {
                     return from_key_store(class, linker, code);
                 }
@@ -252,14 +334,24 @@ impl Method {
                 field(class, STORES, 0, code);
                 code.push(W::LocalSet(2));
                 copy_stores(class, Some(2), 3, linker, code)?;
+                code.extend([W::StructSet {
+                    struct_type_index: class,
+                    field_index: STORES,
+                }]);
+                field(class, CHECKERS, 0, code);
+                code.push(W::LocalSet(2));
+                clone_checkers(class, 2, 3, linker, code)?;
                 code.extend([
+                    W::LocalGet(1),
+                    cast(class),
+                    W::LocalGet(3),
                     W::StructSet {
                         struct_type_index: class,
-                        field_index: STORES,
+                        field_index: CHECKERS,
                     },
                     W::LocalGet(1),
                 ]);
-                return Ok(vec![PAYLOAD; 3]);
+                return Ok(vec![PAYLOAD; 5]);
             }
         }
         Ok(Vec::new())
@@ -583,4 +675,57 @@ fn from_key_store<R: Read + Seek>(
         W::Call(set_anchors),
     ]);
     Ok(vec![PAYLOAD; 4])
+}
+
+// Snapshot every checker, including when parameters are cloned by the builder.
+fn clone_checkers<R: Read + Seek>(
+    class: u32,
+    source: u32,
+    list: u32,
+    l: &mut Linker<R>,
+    c: &mut Vec<W<'static>>,
+) -> Result<()> {
+    use W::*;
+    let iter = list + 1;
+    let value = list + 2;
+    let checker = l.classes.load_builtin(CHECKER);
+    copy_stores(class, None, list, l, c)?;
+    c.extend([
+        Drop,
+        LocalGet(source),
+        RefIsNull,
+        I32Eqz,
+        If(BlockType::Empty),
+        LocalGet(source),
+        Call(virtual_call(LIST, "iterator", "()Ljava/util/Iterator;", l)?),
+        LocalSet(iter),
+        Block(BlockType::Empty),
+        Loop(BlockType::Empty),
+        LocalGet(iter),
+        Call(virtual_call(ITERATOR, "hasNext", "()Z", l)?),
+        I32Eqz,
+        BrIf(1),
+        LocalGet(iter),
+        Call(virtual_call(ITERATOR, "next", OBJECT_RESULT, l)?),
+        LocalSet(value),
+    ]);
+    super::nonnull(value, l, c);
+    c.extend([
+        LocalGet(value),
+        RefTestNonNull(HeapType::Concrete(checker)),
+        I32Eqz,
+    ]);
+    super::fail_if(Builtin::ClassCastException, l, c);
+    c.extend([
+        LocalGet(list),
+        LocalGet(value),
+        Call(virtual_call(CHECKER, "clone", OBJECT_RESULT, l)?),
+        Call(virtual_call(LIST, "add", "(Ljava/lang/Object;)Z", l)?),
+        Drop,
+        Br(0),
+        End,
+        End,
+        End,
+    ]);
+    Ok(())
 }

@@ -49,10 +49,16 @@ pub(in crate::runtime_cli) fn link<T: 'static>(
         Import::NioSocketOption.name(),
         move |mut caller: Caller<'_, T>, fd: i32, key: i32, set: i32, value: i32| {
             if key == -1 {
-                let supported = if cfg!(target_os = "linux") {
+                // Family-specific sockets stay on the portable WASI backend.
+                // The async channel API requests the common mask with fd=-1.
+                let supported = if !cfg!(target_os = "linux")
+                    || sockets(caller.data_mut()).tcp.contains_key(&fd)
+                {
+                    channel::PORTABLE_OPTIONS
+                } else if fd < 0 {
                     channel::LINUX_OPTIONS
                 } else {
-                    channel::PORTABLE_OPTIONS
+                    channel::LINUX_OPTIONS | (1 << channel::LINGER)
                 };
                 return Ok(i64::from(supported));
             }
@@ -62,8 +68,14 @@ pub(in crate::runtime_cli) fn link<T: 'static>(
                 channel::KEEP_ALIVE => (1, 9),
                 channel::REUSE_ADDRESS => (1, 2),
                 channel::NO_DELAY => (6, 1),
+                channel::LINGER => (1, 13),
                 channel::REUSE_PORT => (1, 15),
                 _ => return Ok(abi::OPTION_FAILED),
+            };
+            let value = if key == channel::LINGER {
+                value.clamp(-1, 65535)
+            } else {
+                value
             };
             sockets(caller.data_mut()).socket_option(
                 fd,

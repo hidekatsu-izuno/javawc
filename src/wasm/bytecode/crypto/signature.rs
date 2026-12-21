@@ -1,6 +1,7 @@
 //! Java Signature methods and their OpenSSL archive ABI.
 
 mod keys;
+mod signed;
 pub(super) mod parameters;
 
 use std::io::{Read, Seek};
@@ -15,8 +16,9 @@ use crate::{
 
 use super::{
     Builtin, Class, Class::*, EXTERN, Layout, Linker, PAYLOAD, array_length, cast, fail_if, field,
-    instance, native, nonnull, nonnull_with, verify_range, virtual_call,
+    instance, literal, native, nonnull, nonnull_with, set_field, verify_range, virtual_call,
 };
+use crate::wasm::bytecode::{instant::static_call, security_domain::Class as Security};
 use crate::wasm::bytecode::{
     nio::{LIMIT, POSITION},
     standard,
@@ -41,7 +43,14 @@ pub(super) enum Input {
 
 #[derive(Clone, Copy)]
 pub(super) enum Op {
+    Signed(signed::Method),
     Open(bool),
+    OpenProvider,
+    Provider,
+    Clone,
+    Text,
+    Legacy,
+    GetParameters,
     Algorithm,
     SetParameters,
     Parameters(parameters::Op),
@@ -62,6 +71,18 @@ impl Op {
         class, name, descriptor => Self;
         (Signature, "getInstance", "(Ljava/lang/String;)Ljava/security/Signature;") => Self::Open(false),
         (Signature, "getInstance", "(Ljava/lang/String;Ljava/lang/String;)Ljava/security/Signature;") => Self::Open(true),
+        (Signature, "getInstance", "(Ljava/lang/String;Ljava/security/Provider;)Ljava/security/Signature;") => Self::OpenProvider,
+        (SignedObject, "<init>", "(Ljava/io/Serializable;Ljava/security/PrivateKey;Ljava/security/Signature;)V") => Self::Signed(signed::Method::Init),
+        (SignedObject, "getObject", "()Ljava/lang/Object;") => Self::Signed(signed::Method::Object),
+        (SignedObject, "getSignature", "()[B") => Self::Signed(signed::Method::Bytes),
+        (SignedObject, "getAlgorithm", "()Ljava/lang/String;") => Self::Signed(signed::Method::Algorithm),
+        (SignedObject, "verify", "(Ljava/security/PublicKey;Ljava/security/Signature;)Z") => Self::Signed(signed::Method::Verify),
+        (Signature, "getProvider", "()Ljava/security/Provider;") => Self::Provider,
+        (Signature, "getParameters", "()Ljava/security/AlgorithmParameters;") => Self::GetParameters,
+        (Signature, "getParameter", "(Ljava/lang/String;)Ljava/lang/Object;") => Self::Legacy,
+        (Signature, "setParameter", "(Ljava/lang/String;Ljava/lang/Object;)V") => Self::Legacy,
+        (Signature | SignatureSpi, "clone", "()Ljava/lang/Object;") => Self::Clone,
+        (Signature, "toString", "()Ljava/lang/String;") => Self::Text,
         (Signature, "getAlgorithm", "()Ljava/lang/String;") => Self::Algorithm,
         (Signature, "setParameter", "(Ljava/security/spec/AlgorithmParameterSpec;)V") => Self::SetParameters,
         (Signature, "initSign", "(Ljava/security/PrivateKey;)V") => Self::Init { direction: sig::SIGN, certificate: false, random: false },
@@ -94,7 +115,8 @@ impl Op {
 
     pub(super) fn flags(self) -> u16 {
         match self {
-            Self::Open(_) => PUBLIC | STATIC,
+            Self::Open(_) | Self::OpenProvider => PUBLIC | STATIC,
+            Self::Signed(_) | Self::Clone | Self::Text => PUBLIC,
             Self::CertificateKey(true) => PUBLIC,
             Self::CertificateKey(false) => PUBLIC | ABSTRACT,
             Self::Keys(op) => op.flags(),
@@ -111,6 +133,107 @@ impl Op {
         code: &mut Vec<W<'static>>,
     ) -> Result<Vec<ValType>> {
         match self {
+            Self::Signed(method) => method.emit(class, linker, code),
+            Self::Clone => {
+                code.extend([W::LocalGet(0), W::Call(linker.object_clone())]);
+                Ok(vec![])
+            }
+            Self::Legacy => {
+                super::throw(Builtin::Crypto(InvalidParameter), linker, code);
+                Ok(vec![])
+            }
+            Self::GetParameters => {
+                field(class, 2, 0, code);
+                Ok(vec![])
+            }
+            Self::Text => {
+                code.push(literal("Signature object: ", linker));
+                field(class, 1, 0, code);
+                native(class, code);
+                code.extend([
+                    W::Call(linker.import(Import::SignatureState)),
+                    W::LocalTee(1),
+                    W::If(BlockType::Result(PAYLOAD)),
+                    W::LocalGet(1),
+                    W::I32Const(sig::SIGN),
+                    W::I32Eq,
+                    W::If(BlockType::Result(PAYLOAD)),
+                    literal("<initialized for signing>", linker),
+                    W::Else,
+                    literal("<initialized for verifying>", linker),
+                    W::End,
+                    W::Else,
+                    literal("<not initialized>", linker),
+                    W::End,
+                    W::Call(linker.concatenate_strings(3)),
+                ]);
+                Ok(vec![ValType::I32])
+            }
+            Self::Provider => {
+                native(class, code);
+                code.extend([
+                    W::Call(linker.import(Import::SignatureProvider)),
+                    W::LocalTee(1),
+                    W::If(BlockType::Result(PAYLOAD)),
+                    W::LocalGet(1),
+                    W::I32Const(1),
+                    W::I32Eq,
+                    W::If(BlockType::Result(PAYLOAD)),
+                    literal("SunRsaSign", linker),
+                    W::Else,
+                    literal("SunEC", linker),
+                    W::End,
+                    W::Else,
+                    literal("SUN", linker),
+                    W::End,
+                    W::Call(static_call(
+                        class,
+                        Builtin::SecurityDomain(Security::Security),
+                        "getProvider",
+                        "(Ljava/lang/String;)Ljava/security/Provider;",
+                        linker,
+                    )?),
+                ]);
+                Ok(vec![ValType::I32])
+            }
+            Self::OpenProvider => {
+                nonnull(0, linker, code);
+                nonnull_with(1, ARGUMENT, linker, code);
+                code.extend([
+                    W::LocalGet(1),
+                    W::Call(virtual_call(
+                        Builtin::SecurityDomain(Security::Provider),
+                        "getName",
+                        "()Ljava/lang/String;",
+                        linker,
+                    )?),
+                    W::LocalSet(2),
+                    W::LocalGet(2),
+                    W::Call(static_call(
+                        class,
+                        Builtin::SecurityDomain(Security::Security),
+                        "getProvider",
+                        "(Ljava/lang/String;)Ljava/security/Provider;",
+                        linker,
+                    )?),
+                    W::LocalGet(1),
+                    W::RefEq,
+                    W::I32Eqz,
+                ]);
+                fail_if(Builtin::Crypto(NoAlgorithm), linker, code);
+                code.extend([
+                    W::LocalGet(0),
+                    W::LocalGet(2),
+                    W::Call(static_call(
+                        class,
+                        Builtin::Crypto(Signature),
+                        "getInstance",
+                        "(Ljava/lang/String;Ljava/lang/String;)Ljava/security/Signature;",
+                        linker,
+                    )?),
+                ]);
+                Ok(vec![PAYLOAD])
+            }
             Self::Open(provider) => {
                 let handle = if provider { 2 } else { 1 };
                 open_arguments(provider, linker, code)?;
@@ -122,6 +245,7 @@ impl Op {
                 code.extend([
                     W::LocalGet(handle),
                     W::LocalGet(0),
+                    NULL,
                     W::StructNew(instance(SignatureImpl, linker)),
                 ]);
                 Ok(vec![EXTERN, ValType::I32])
@@ -153,7 +277,24 @@ impl Op {
                 }
             }
             Self::Keys(op) => op.emit(class, owner, linker, code),
-            Self::SetParameters => parameters::set(class, linker, code),
+            Self::SetParameters => {
+                let locals = parameters::set(class, linker, code)?;
+                set_field(
+                    class,
+                    2,
+                    [
+                        literal("RSASSA-PSS", linker),
+                        W::I32Const(
+                            crate::wasm::archive_runtime::crypto::cipher::PARAM_SIGNATURE_PSS,
+                        ),
+                        W::LocalGet(1),
+                        W::I32Const(0),
+                        NULL, NULL, W::StructNew(instance(AlgorithmParameters, linker)),
+                    ],
+                    code,
+                );
+                Ok(locals)
+            }
             Self::Parameters(op) => op.emit(class, linker, code),
         }
     }

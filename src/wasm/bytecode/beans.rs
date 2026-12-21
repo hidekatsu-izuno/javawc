@@ -48,10 +48,12 @@ const LOCALE: Builtin = Builtin::Collections(super::collections::Class::Locale);
 pub(super) enum Class {
     AppletInitializer,
     Applet,
+    AccessibleApplet,
+    AccessiblePanel,
+    AccessibleWidget,
     AppletContext,
     AppletStub,
     Panel,
-    Container,
     Encoder,
     XMLEncoder,
     XMLDecoder,
@@ -101,10 +103,12 @@ impl Class {
     pub const ALL: &[Self] = &[
         AppletInitializer,
         Applet,
+        AccessibleApplet,
+        AccessiblePanel,
+        AccessibleWidget,
         AppletContext,
         AppletStub,
         Panel,
-        Container,
         Encoder,
         XMLEncoder,
         XMLDecoder,
@@ -152,10 +156,12 @@ impl Class {
         match self {
             AppletInitializer => "java/beans/AppletInitializer",
             Applet => "java/applet/Applet",
+            AccessibleApplet => "java/applet/Applet$AccessibleApplet",
+            AccessiblePanel => "java/awt/Panel$AccessibleAWTPanel",
+            AccessibleWidget => "javawc/internal/AccessibleWidget",
             AppletContext => "java/applet/AppletContext",
             AppletStub => "java/applet/AppletStub",
             Panel => "java/awt/Panel",
-            Container => "java/awt/Container",
             Encoder => "java/beans/Encoder",
             XMLEncoder => "java/beans/XMLEncoder",
             XMLDecoder => "java/beans/XMLDecoder",
@@ -217,8 +223,9 @@ impl Class {
     pub fn parent(self) -> Builtin {
         match self {
             Applet => Builtin::Beans(Panel),
-            Panel => Builtin::Beans(Container),
-            Container => Builtin::Desktop(super::desktop::Class::Component),
+            AccessibleApplet => Builtin::Beans(AccessiblePanel),
+            AccessiblePanel | AccessibleWidget => Builtin::Accessibility(super::accessibility::Class::AccessibleContext),
+            Panel => Builtin::Desktop(super::desktop::Class::Container),
             XMLEncoder => Builtin::Beans(Encoder),
             XmlHandler => Builtin::Document(super::documents::Class::SaxDefaultHandler),
             ScalarEditor => Builtin::Beans(PropertyEditorSupport),
@@ -255,7 +262,8 @@ impl Class {
 
     pub fn fields(self) -> &'static [ValType] {
         match self {
-            Applet => &[PAYLOAD],
+            Applet => &[PAYLOAD, ValType::I32],
+            AccessibleWidget => &[PAYLOAD],
             Encoder => &[PAYLOAD; 4],
             XMLEncoder => xml_writer::FIELDS,
             XMLDecoder => &[PAYLOAD, PAYLOAD, PAYLOAD, ValType::I32, ValType::I32],
@@ -581,6 +589,54 @@ fn reference(owner: Builtin, name: &str, descriptor: &str) -> MethodRef {
         name: name.into(),
         descriptor: descriptor.into(),
     }
+}
+
+pub(super) fn accessibility_constructor<R: Read + Seek>(
+    caller: u32,
+    owner: Builtin,
+    descriptor: &str,
+    linker: &mut Linker<R>,
+) -> Result<u32> {
+    let class = linker.classes.load_builtin(owner);
+    let receiver = if linker.classes.is_subclass(caller, class) { caller } else { class };
+    linker.construct(caller, &reference(owner, "<init>", descriptor), class, receiver)?
+        .ok_or_else(|| anyhow::anyhow!("missing constructor for {}", owner.name()))
+}
+
+fn context_or_system_loader<R: Read + Seek>(
+    base: u32,
+    slot: u32,
+    l: &mut Linker<R>,
+    c: &mut Vec<W<'static>>,
+) -> Result<()> {
+    c.extend([
+        W::Call(call(
+            base,
+            Builtin::Thread,
+            "currentThread",
+            "()Ljava/lang/Thread;",
+            l,
+        )?),
+        W::Call(virtual_call(
+            Builtin::Thread,
+            "getContextClassLoader",
+            "()Ljava/lang/ClassLoader;",
+            l,
+        )?),
+        W::LocalTee(slot),
+        W::RefIsNull,
+        W::If(wasm_encoder::BlockType::Empty),
+        W::Call(call(
+            base,
+            Builtin::ClassLoader,
+            "getSystemClassLoader",
+            "()Ljava/lang/ClassLoader;",
+            l,
+        )?),
+        W::LocalSet(slot),
+        W::End,
+    ]);
+    Ok(())
 }
 
 fn call<R: Read + Seek>(

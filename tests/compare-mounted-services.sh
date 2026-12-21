@@ -23,6 +23,8 @@ else
     echo 'class ProviderStream { static void check(java.util.ServiceLoader<Runnable> services) {} }' >"$work/ProviderStream.java"
 fi
 javac --release "$release" -Xlint:-options -d "$work/app" tests/fixtures/MountedServicesProbe.java "$work/ProviderStream.java"
+mkdir -p "$work/app/META-INF/services"
+echo 'MountedServicesProbe$ParentTask' >"$work/app/META-INF/services/java.lang.Runnable"
 jar cfe "$work/app.jar" MountedServicesProbe -C "$work/app" .
 "$cli" compile --java-version "$release" "$work/app.jar" -o "$work/app.wasm"
 mkdir -p "$work/plugins" "$work/provider/META-INF/services"
@@ -35,16 +37,28 @@ public class Task implements Runnable {
 }
 JAVA
 echo 'package plugin; public class Wrong {}' >"$work/Wrong.java"
-javac --release 8 -Xlint:-options -d "$work/provider" "$work/Task.java" "$work/Wrong.java"
+cat >"$work/Retry.java" <<'JAVA'
+package plugin;
+public class Retry implements Runnable {
+    private static int attempts;
+    public Retry() {
+        if (++attempts == 1) throw new IllegalStateException("first attempt");
+    }
+    public void run() { System.out.println("retried"); }
+}
+JAVA
+javac --release 8 -Xlint:-options -d "$work/provider" "$work/Task.java" "$work/Wrong.java" "$work/Retry.java"
 printf '# example\r\n  plugin.Task  # comment\nplugin.Task\n' >"$work/provider/META-INF/services/java.lang.Runnable"
 jar cf "$work/plugins/provider.jar" -C "$work/provider" .
-for root in syntax name providers; do
+for root in syntax name providers repeat duplicate; do
     mkdir -p "$work/plugins/$root/META-INF/services"
 done
+printf 'plugin.Task\nMountedServicesProbe$ParentTask\n' >"$work/plugins/duplicate/META-INF/services/java.lang.Runnable"
 printf '# discarded file\r\nplugin.Discarded\r\n  bad syntax # error\n' >"$work/plugins/syntax/META-INF/services/java.lang.Runnable"
 printf '\n# comment\n9invalid.Name\n' >"$work/plugins/name/META-INF/services/java.lang.Runnable"
-printf 'plugin.Discarded\nplugin.Missing\njava.lang.String\nplugin.Wrong\n' >"$work/plugins/providers/META-INF/services/java.lang.Runnable"
+printf 'plugin.Discarded\nplugin.Missing\njava.lang.String\nplugin.Wrong\nplugin.Retry\nplugin.Retry\n' >"$work/plugins/providers/META-INF/services/java.lang.Runnable"
+printf 'plugin.Task\nplugin.Missing\nplugin.Wrong\nplugin.Retry\n' >"$work/plugins/repeat/META-INF/services/java.lang.Runnable"
 "$java" -jar "$work/app.jar" "file:$work/plugins/provider.jar" "file:$work/plugins/" >"$work/ref"
-"$cli" run --dir "$work/plugins::/plugins" "$work/app.wasm" -- file:/plugins/provider.jar file:/plugins/ >"$work/out" || { cat "$work/ref" "$work/out"; exit 1; }
+"$cli" run --allow-dir "$work/plugins::/plugins" "$work/app.wasm" -- file:/plugins/provider.jar file:/plugins/ >"$work/out" || { cat "$work/ref" "$work/out"; exit 1; }
 diff -u "$work/ref" "$work/out"
 echo "PASS MountedServicesProbe (Java $release)"

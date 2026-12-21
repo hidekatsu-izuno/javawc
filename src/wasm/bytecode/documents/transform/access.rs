@@ -4,62 +4,37 @@ use super::*;
 
 pub(super) const STYLESHEET: u32 = 4;
 const DTD: u32 = 5;
-const PROPERTIES: [(u32, &str, &str); 2] = [
+const PROPERTIES: [(u32, &str); 2] = [
     (
         STYLESHEET,
         "http://javax.xml.XMLConstants/property/accessExternalStylesheet",
-        "javax.xml.accessExternalStylesheet",
     ),
     (
         DTD,
         "http://javax.xml.XMLConstants/property/accessExternalDTD",
-        "javax.xml.accessExternalDTD",
     ),
 ];
 
 pub(super) fn factory<R: Read + Seek>(
     class: u32,
+    named: u8,
     linker: &mut Linker<R>,
     code: &mut Vec<W<'static>>,
-) -> Result<()> {
-    let get = crate::wasm::bytecode::instant::static_call(
-        class,
-        Builtin::System,
-        "getProperty",
-        "(Ljava/lang/String;)Ljava/lang/String;",
-        linker,
-    )?;
+) -> Result<Vec<ValType>> {
+    use super::super::jaxp::{self, Factory};
     let secure_default = linker.classes.target_release() >= 25;
     code.extend([NONE, NONE, W::I32Const(i32::from(secure_default)), NONE]);
-    for (_, _, property) in PROPERTIES {
-        code.extend([literal(property, linker), W::Call(get)]);
-    }
+    let kind = match named {
+        1 => Factory::DefaultTransform,
+        2 => Factory::NamedTransform,
+        _ => Factory::Transform,
+    };
+    jaxp::defaults(class, kind, if named == 2 { 2 } else { 0 }, linker, code)?;
     code.push(W::StructNew(instance(TransformFactoryImpl, linker)));
-    Ok(())
+    Ok(vec![PAYLOAD, PAYLOAD])
 }
 
-// Only an explicit request for secure processing restricts the defaults.
-// System and API properties have higher precedence, including an explicit "all".
-pub(super) fn secure<R: Read + Seek>(
-    class: u32,
-    linker: &mut Linker<R>,
-    code: &mut Vec<W<'static>>,
-) {
-    code.extend([W::LocalGet(2), W::If(BlockType::Empty)]);
-    for (slot, _, _) in PROPERTIES {
-        field(class, slot, 0, code);
-        code.extend([
-            W::RefIsNull,
-            W::If(BlockType::Empty),
-            W::LocalGet(0),
-            cast(class),
-            literal("", linker),
-            store(class, slot),
-            W::End,
-        ]);
-    }
-    code.push(W::End);
-}
+pub(super) use super::super::jaxp::secure;
 
 pub(super) fn attribute<R: Read + Seek>(
     class: u32,
@@ -68,7 +43,7 @@ pub(super) fn attribute<R: Read + Seek>(
     code: &mut Vec<W<'static>>,
 ) {
     let equals = linker.string_equals();
-    for (slot, name, _) in PROPERTIES {
+    for (slot, name) in PROPERTIES {
         code.extend([
             W::LocalGet(1),
             literal(name, linker),
