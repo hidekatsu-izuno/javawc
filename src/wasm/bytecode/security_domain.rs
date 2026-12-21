@@ -7,6 +7,8 @@ pub(super) mod manager;
 pub(super) mod permission;
 mod permissions;
 mod values;
+mod identity;
+mod views;
 mod platform_provider;
 pub(super) use platform_provider::default_security_property;
 pub(super) const KEY_STORE_TYPE_PROPERTY: &str = "keystore.type";
@@ -89,6 +91,7 @@ pub(super) enum Class {
     DefaultPolicy,
     PolicySpi,
     PolicyDelegate,
+    Identity, IdentityScope, Signer, LegacyCertificate,
     AuthProvider,
     PolicyParameters,
     EmptyPolicyPermissions,
@@ -103,7 +106,7 @@ pub(super) enum Class {
 }
 
 impl Class {
-    pub const ALL: [Self; 60] = [
+    pub const ALL: [Self; 64] = [
         Self::ProtectionDomain,
         Self::CodeSource,
         Self::CodeSigner,
@@ -153,6 +156,7 @@ impl Class {
         Self::DefaultPolicy,
         Self::PolicySpi,
         Self::PolicyDelegate,
+        Self::Identity, Self::IdentityScope, Self::Signer, Self::LegacyCertificate,
         Self::AuthProvider,
         Self::PolicyParameters,
         Self::EmptyPolicyPermissions,
@@ -215,6 +219,10 @@ impl Class {
             Self::FilePermissionCollection => "java/io/FilePermissionCollection",
             Self::Policy => "java/security/Policy",
             Self::DefaultPolicy => "java/security/Policy$1",
+            Self::Identity => "java/security/Identity",
+            Self::IdentityScope => "java/security/IdentityScope",
+            Self::Signer => "java/security/Signer",
+            Self::LegacyCertificate => "java/security/Certificate",
             Self::AuthProvider => "java/security/AuthProvider",
             Self::PolicySpi => "java/security/PolicySpi",
             Self::PolicyDelegate => "java/security/Policy$PolicyDelegate",
@@ -237,6 +245,9 @@ impl Class {
 
     pub fn fields(self) -> &'static [ValType] {
         match self {
+            Self::Identity => &[PAYLOAD; 5],
+            Self::Signer => &[PAYLOAD],
+            Self::IdentityScope | Self::LegacyCertificate => &[],
             Self::SecurityPermission => &[],
             Self::GuardedObject => &[PAYLOAD; 2],
             Self::UriParameter | Self::UnresolvedPermissionCollection => &[PAYLOAD],
@@ -310,6 +321,7 @@ impl Class {
             | Self::AllPermissionCollection
             | Self::EmptyPolicyPermissions => Self::PermissionCollection.builtin(),
             Self::DefaultPolicy | Self::PolicyDelegate => Self::Policy.builtin(),
+            Self::Signer | Self::IdentityScope => Self::Identity.builtin(),
             Self::AuthProvider => Self::Provider.builtin(),
             Self::Provider => Builtin::Collections(super::collections::Class::Properties),
             Self::SunProvider | Self::SunRsaSign | Self::SunEc | Self::SunJce | Self::SunJsse => Self::Provider.builtin(),
@@ -325,13 +337,14 @@ impl Class {
 
     pub fn access(self) -> u16 {
         match self {
-            Self::Guard | Self::DomainCombiner | Self::PolicyParameters => {
+            Self::LegacyCertificate | Self::Guard | Self::DomainCombiner | Self::PolicyParameters => {
                 PUBLIC | ABSTRACT | INTERFACE
             }
             Self::Permission
             | Self::BasicPermission
             | Self::PermissionCollection
             | Self::Policy
+            | Self::Identity | Self::IdentityScope | Self::Signer
             | Self::AuthProvider | Self::PolicySpi | Self::Provider => PUBLIC | ABSTRACT,
             Self::PolicyDelegate => FINAL,
             Self::DefaultPolicy => 0,
@@ -367,6 +380,7 @@ impl Class {
 
     pub fn interfaces(self) -> &'static [Builtin] {
         match self {
+            Self::Identity => &[Builtin::Crypto(super::crypto::Class::Principal), Builtin::Serializable],
             Self::UriParameter => &[Builtin::SecurityDomain(Self::PolicyParameters), Builtin::Login(super::login::Class::Parameters)],
             Self::GuardedObject | Self::UnresolvedPermission | Self::UnresolvedPermissionCollection => &[Builtin::Serializable],
             Self::Permission => &[Builtin::SecurityDomain(Self::Guard), Builtin::Serializable],
@@ -401,6 +415,8 @@ pub(super) enum Method {
     Service(service::Method),
     Registry(registry::Method),
     Permissions(permissions::Method),
+    Views(views::Method),
+    Identity(identity::Method),
     Value(values::Method),
     Signer(signer::Method),
     PlatformProvider(platform_provider::Method),
@@ -418,6 +434,8 @@ impl Method {
 
     pub fn find(class: Class, name: &str, descriptor: &str) -> Option<Self> {
         Self::operation(class, name, descriptor)
+            .or_else(|| views::Method::operation(class,name,descriptor).map(Self::Views))
+            .or_else(|| identity::Method::operation(class, name, descriptor).map(Self::Identity))
             .or_else(|| values::Method::operation(class, name, descriptor).map(Self::Value))
             .or_else(|| permission::Method::find(class, name, descriptor).map(Self::Permission))
             .or_else(|| context::Method::operation(class, name, descriptor).map(Self::Context))
@@ -447,6 +465,8 @@ impl Method {
 
     pub fn signatures(class: Class) -> impl Iterator<Item = (&'static str, &'static str)> {
         Self::operation_signatures(class)
+            .chain(views::Method::operation_signatures(class))
+            .chain(identity::Method::operation_signatures(class))
             .chain(values::Method::operation_signatures(class))
             .chain(permission::Method::signatures(class))
             .chain(context::Method::operation_signatures(class))
@@ -464,6 +484,7 @@ impl Method {
     }
 
     pub fn access(self) -> u16 {
+        if let Self::Identity(method) = self { return method.access(); }
         if let Self::PlatformRandom(owner, method) = self {
             return method.access(owner);
         }
@@ -499,7 +520,7 @@ impl Method {
         }
         if matches!(
             self,
-            Self::Value(_) | Self::Manager(_) | Self::PrivilegedException(_) | Self::Signer(_)
+            Self::Views(_) | Self::Value(_) | Self::Manager(_) | Self::PrivilegedException(_) | Self::Signer(_)
         ) {
             return PUBLIC;
         }
@@ -521,7 +542,7 @@ impl Method {
         if let Self::Provider(method) = self {
             return method.since();
         }
-        if matches!(self, Self::Context(context::Method::DomainStatic)) {
+        if matches!(self, Self::Context(context::Method::DomainStatic) | Self::Views(views::Method::Stream)) {
             9
         } else {
             8
@@ -536,6 +557,8 @@ impl Method {
     ) -> Result<Body> {
         let mut locals = Vec::new();
         match self {
+            Self::Views(method) => locals = method.emit(class, linker, &mut code)?,
+            Self::Identity(method) => locals = method.emit(class, linker, &mut code)?,
             Self::Value(method) => locals = method.emit(class, linker, &mut code)?,
             Self::Permission(method) => locals = method.emit(class, linker, &mut code)?,
             Self::Context(method) => locals = method.emit(class, linker, &mut code)?,

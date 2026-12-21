@@ -36,3 +36,22 @@ transfer i8, i16, i32, i64, f32 and f64 arrays by element index. They check
 the exact storage type, bounds and write permission before accessing the
 range under a no-GC guard. Numeric values use little-endian encoding,
 including the original NaN payloads. No guest pointer leaves the copy.
+
+## Native build dependencies
+
+JavaWC builds this crate and the sibling [fiber crate](../wasmtime-internal-fiber)
+without a C compiler or external assembler. On ELF hosts, Rust's `global_asm!`
+declares the same weak libunwind references as upstream's C helper. This keeps
+static linking and the distinction between libgcc and libunwind intact. macOS
+still resolves the optional section APIs from the image providing
+`__register_frame`. Native unwind information remains enabled.
+
+The optional `debug-builtins` entry points use versioned Rust exports.
+JavaWC leaves this feature off. Windows executables enabling it separately
+may need linker export directives for native debuggers.
+
+The fiber crate comes from `wasmtime-internal-fiber` 51.0.1 at the same upstream
+revision (crate SHA-256 `a9ac783ac0c8a20cf1bf1a33599345ed62dc8e7bddfa2929cedb68aa0722ec2f`).
+It retains upstream's stack switching. On Windows, inline Rust assembly reads
+`NT_TIB.FiberData` using the SDK's architecture-specific thread pointer.
+The build script still detects AddressSanitizer.

@@ -1,5 +1,7 @@
 //! Security settings for engines that actually consume the selected values.
 //! Files and includes always resolve against guest mounts.
+mod providers;
+
 use super::super::{
     filesystem::{self, Configuration},
     http::char_array_from_slice,
@@ -18,7 +20,8 @@ const DEFAULTS: [(&str, &str); 6] = [
 ];
 
 fn supported(name: &str) -> bool {
-    DEFAULTS.iter().any(|&(key, _)| key == name)
+    providers::key(name)
+        || DEFAULTS.iter().any(|&(key, _)| key == name)
         || matches!(name, "jdk.serialFilter" | "jdk.serialFilterFactory")
 }
 
@@ -59,9 +62,34 @@ fn source_path(path: &str) -> Option<String> {
     String::from_utf8(result).ok()
 }
 
+// Expand only path expressions. Property values in the file stay literal.
+// An include substitutes an empty string for an undefined system property.
+// A missing property in the extra file name cancels that load instead.
+fn expanded_path(
+    runtime: &Runtime,
+    release: i32,
+    path: &str,
+    include: bool,
+) -> Result<Option<String>, String> {
+    let expanded = super::property_expansion::expand(path, |key| {
+        if key.is_empty() {
+            return None;
+        }
+        let units: Vec<_> = key.encode_utf16().collect();
+        match super::property(runtime, &units, release) {
+            Some(value) => String::from_utf16(&value).ok(),
+            None => include.then(String::new),
+        }
+    })?;
+    // Check the scheme after expansion, including when the entire
+    // path came from a single property.
+    Ok(source_path(&expanded))
+}
+
 impl Settings {
     fn defaults(release: i32) -> Self {
         let mut settings = Self::default();
+        providers::defaults(&mut settings, release);
         for (key, value) in DEFAULTS {
             let value = if release == 8 && key == "keystore.type" {
                 "jks"
@@ -106,11 +134,20 @@ impl Settings {
             .get("java.security.properties")
             .filter(|s| !s.is_empty())
         {
-            if let Some(path) = source_path(extra.strip_prefix('=').unwrap_or(extra)) {
-                let replace = extra.starts_with('=');
-                if replace && release == 8 {
-                    settings.values.clear();
-                }
+            let replace = extra.starts_with('=');
+            let raw = extra.strip_prefix('=').unwrap_or(extra);
+            let path = match expanded_path(runtime, release, raw, false) {
+                Ok(None) => return settings, // denied URL
+                Ok(Some(path)) => Some(path),
+                Err(_) if source_path(raw).is_some() => None,
+                Err(_) => return settings,
+            };
+            // Java 8 clears before trying to load an explicitly requested
+            // replacement, even when a local placeholder is undefined.
+            if replace && release == 8 {
+                settings.values.clear();
+            }
+            if let Some(path) = path {
                 settings.read(runtime, release, path, replace);
             }
         }
@@ -161,7 +198,10 @@ impl Settings {
                     if supported(&key) {
                         entries.push(Task::Set(key, value));
                     } else if release >= 25 && key == "include" {
-                        let Some(file) = source_path(&String::from_utf16_lossy(&value)) else {
+                        let Some(file) = String::from_utf16(&value)
+                            .ok()
+                            .and_then(|v| expanded_path(runtime, release, &v, true).ok().flatten())
+                        else {
                             entries.push(Task::Denied);
                             return;
                         };
@@ -199,6 +239,7 @@ pub(super) fn link<T: 'static>(
     linker: &mut Linker<T>,
     runtime: fn(&mut T) -> &mut Runtime,
 ) -> Result<()> {
+    providers::link(linker, runtime)?;
     linker.func_wrap(
         abi::MODULE,
         Import::SecurityProperty.name(),

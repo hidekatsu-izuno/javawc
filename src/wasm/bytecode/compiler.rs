@@ -3,6 +3,8 @@
 mod diagnostic;
 mod processing;
 mod file_objects;
+mod forwarding;
+use forwarding::{RESOURCE,JAVA,SERVICE,CONTAINS};
 mod manager;
 mod task;
 mod tool;
@@ -10,7 +12,7 @@ mod util;
 mod visitors;
 
 use manager::{FILE_OBJECTS, GET_STANDARD_MANAGER, LOCATION, SET_FILE_LOCATION, SET_PATH_LOCATION};
-use task::{FILE_FOR_OUTPUT, GET_TASK};
+use task::{DOCUMENTATION_TASK, FILE_FOR_OUTPUT, GET_TASK};
 
 use std::io::{Read, Seek};
 
@@ -160,11 +162,19 @@ pub(super) enum Class {
     FileObject,
     JavaFileObject,
     JavaFileKind,
+    ForwardingFileObject,
+    ForwardingJavaFileObject,
+    ForwardingJavaFileManager,
     SimpleJavaFileObject,
     SourceFileObject,
     NestingKind,
     Modifier,
     ToolProvider,
+    DocumentationTool,
+    DocumentationTask,
+    DocumentationLocation,
+    JavadocTool,
+    JavadocTask,
     Tool,
     OptionChecker,
     JavaCompiler,
@@ -174,6 +184,8 @@ pub(super) enum Class {
     JavaFileManager,
     FileManagerLocation,
     StandardLocation,
+    NamedLocation,
+    PathFactory,
     Diagnostic,
     DiagnosticListener,
     DiagnosticCollector,
@@ -268,7 +280,7 @@ const TYPE_KINDS: &[&str] = &[
 const DIAGNOSTIC_KINDS: &[&str] = &["ERROR", "WARNING", "MANDATORY_WARNING", "NOTE", "OTHER"];
 
 impl Class {
-    pub const ALL: [Self; 144] = [
+    pub const ALL: [Self; 154] = [
         SourceVersion,
         ElementFilter,
         ElementKindVisitor14,
@@ -390,11 +402,19 @@ impl Class {
         FileObject,
         JavaFileObject,
         JavaFileKind,
+        ForwardingFileObject,
+        ForwardingJavaFileObject,
+        ForwardingJavaFileManager,
         SimpleJavaFileObject,
         SourceFileObject,
         NestingKind,
         Modifier,
         ToolProvider,
+        DocumentationTool,
+        DocumentationTask,
+        DocumentationLocation,
+        JavadocTool,
+        JavadocTask,
         Tool,
         OptionChecker,
         JavaCompiler,
@@ -404,6 +424,8 @@ impl Class {
         JavaFileManager,
         FileManagerLocation,
         StandardLocation,
+        NamedLocation,
+        PathFactory,
         Diagnostic,
         DiagnosticListener,
         DiagnosticCollector,
@@ -556,11 +578,19 @@ impl Class {
             FileObject => "javax/tools/FileObject",
             JavaFileObject => "javax/tools/JavaFileObject",
             JavaFileKind => "javax/tools/JavaFileObject$Kind",
+            ForwardingFileObject => "javax/tools/ForwardingFileObject",
+            ForwardingJavaFileObject => "javax/tools/ForwardingJavaFileObject",
+            ForwardingJavaFileManager => "javax/tools/ForwardingJavaFileManager",
             SimpleJavaFileObject => "javax/tools/SimpleJavaFileObject",
             SourceFileObject => "javax/tools/SimpleJavaFileObject$1",
             NestingKind => "javax/lang/model/element/NestingKind",
             Modifier => "javax/lang/model/element/Modifier",
             ToolProvider => "javax/tools/ToolProvider",
+            DocumentationTool => "javax/tools/DocumentationTool",
+            DocumentationTask => "javax/tools/DocumentationTool$DocumentationTask",
+            DocumentationLocation => "javax/tools/DocumentationTool$Location",
+            JavadocTool => "jdk/javadoc/internal/api/JavadocTool",
+            JavadocTask => "jdk/javadoc/internal/api/JavadocTaskImpl",
             Tool => "javax/tools/Tool",
             OptionChecker => "javax/tools/OptionChecker",
             JavaCompiler => "javax/tools/JavaCompiler",
@@ -570,6 +600,8 @@ impl Class {
             TaskImpl => "com/sun/tools/javac/api/JavacTaskImpl",
             JavaFileManager => "javax/tools/JavaFileManager",
             FileManagerLocation => "javax/tools/JavaFileManager$Location",
+            NamedLocation => "javax/tools/StandardLocation$1",
+            PathFactory => "javax/tools/StandardJavaFileManager$PathFactory",
             StandardLocation => "javax/tools/StandardLocation",
             Diagnostic => "javax/tools/Diagnostic",
             DiagnosticListener => "javax/tools/DiagnosticListener",
@@ -589,6 +621,7 @@ impl Class {
         } else {
             match self {
                 FilerException => Builtin::IOException,
+                ForwardingJavaFileObject => Builtin::Compiler(ForwardingFileObject),
                 SourceFileObject | PathFileObject | ArchiveFileObject => {
                     Builtin::Compiler(SimpleJavaFileObject)
                 }
@@ -679,6 +712,7 @@ impl Class {
             | RequiresDirective
             | UsesDirective
             | UnknownDirectiveException => 9,
+            PathFactory => 9,
             DocCommentKind => 23,
             ElementKindVisitor14
             | ElementScanner14
@@ -818,7 +852,7 @@ impl Class {
             | ReferenceType => PUBLIC | ABSTRACT | INTERFACE,
 
             SourceVersion | Origin | DirectiveKind | DocCommentKind | ElementKind | TypeKind
-            | DiagnosticKind | JavaFileKind | NestingKind | StandardLocation => {
+            | DiagnosticKind | JavaFileKind | NestingKind | DocumentationLocation | StandardLocation => {
                 PUBLIC | FINAL | ENUM
             }
             Modifier => PUBLIC | ENUM,
@@ -830,17 +864,21 @@ impl Class {
             | JavaFileObject
             | Tool
             | OptionChecker
+            | DocumentationTool | DocumentationTask
             | JavaCompiler
             | CompilationTask
             | JavaFileManager
+            | PathFactory
             | FileManagerLocation
             | Diagnostic
             | DiagnosticListener
             | StandardJavaFileManager => PUBLIC | ABSTRACT | INTERFACE,
+            ForwardingFileObject | ForwardingJavaFileObject | ForwardingJavaFileManager => PUBLIC,
             Completions | SimpleJavaFileObject | ToolProvider | JavacFileManager => PUBLIC,
             JavacTool | DiagnosticCollector => PUBLIC | FINAL,
-            TaskImpl => PUBLIC,
+            JavadocTask | JavadocTool | TaskImpl => PUBLIC,
             SimpleCompletion | SourceFileObject | CompilerDiagnostic | PathFileObject
+            | NamedLocation
             | ArchiveFileObject | ModuleFileLocation => 0,
         }
     }
@@ -881,17 +919,23 @@ impl Class {
             AbstractProcessor => &[Builtin::Compiler(Processor)],
             SimpleCompletion => &[Builtin::Compiler(Completion)],
             JavaFileObject => &[Builtin::Compiler(FileObject)],
+            ForwardingFileObject => &[Builtin::Compiler(FileObject)],
+            ForwardingJavaFileObject => &[Builtin::Compiler(JavaFileObject)],
+            ForwardingJavaFileManager => &[Builtin::Compiler(JavaFileManager)],
             SimpleJavaFileObject => &[Builtin::Compiler(JavaFileObject)],
-            JavaCompiler => &[Builtin::Compiler(Tool), Builtin::Compiler(OptionChecker)],
+            JavadocTool => &[Builtin::Compiler(DocumentationTool)],
+            JavadocTask => &[Builtin::Compiler(DocumentationTask)],
+            DocumentationLocation => &[Builtin::Compiler(FileManagerLocation)],
+            DocumentationTool | JavaCompiler => &[Builtin::Compiler(Tool), Builtin::Compiler(OptionChecker)],
             JavacTool => &[Builtin::Compiler(JavaCompiler)],
-            CompilationTask => &[Builtin::Sam(super::sam::CALLABLE)],
+            DocumentationTask | CompilationTask => &[Builtin::Sam(super::sam::CALLABLE)],
             TaskImpl => &[Builtin::Compiler(CompilationTask)],
             JavaFileManager => &[
                 Builtin::Closeable,
                 Builtin::Flushable,
                 Builtin::Compiler(OptionChecker),
             ],
-            StandardLocation => &[Builtin::Compiler(FileManagerLocation)],
+            StandardLocation | NamedLocation => &[Builtin::Compiler(FileManagerLocation)],
             DiagnosticCollector => &[Builtin::Compiler(DiagnosticListener)],
             CompilerDiagnostic => &[Builtin::Compiler(Diagnostic)],
             StandardJavaFileManager => &[Builtin::Compiler(JavaFileManager)],
@@ -913,11 +957,13 @@ impl Class {
             | UnknownDirectiveException
             | UnknownTypeException => &[PAYLOAD; 2],
             AbstractProcessor => &[PAYLOAD, ValType::I32],
+            ForwardingFileObject | ForwardingJavaFileManager => &[PAYLOAD],
             SimpleCompletion | SimpleJavaFileObject => &[PAYLOAD; 2],
             JavaFileKind | SourceFileObject => &[PAYLOAD],
-            TaskImpl => task::FIELDS,
+            JavadocTask | TaskImpl => task::FIELDS,
             DiagnosticCollector => &[PAYLOAD],
             CompilerDiagnostic => diagnostic::FIELDS,
+            NamedLocation => &[PAYLOAD],
             JavacFileManager => manager::MANAGER_FIELDS,
             PathFileObject => &[PAYLOAD; 2],
             ArchiveFileObject => manager::ARCHIVE_FIELDS,
@@ -934,6 +980,8 @@ impl Class {
             | SimpleElementVisitor6
             | ElementScanner6 => &[(0, PROTECTED | FINAL, "DEFAULT_VALUE", "Ljava/lang/Object;")],
             AbstractProcessor => &[(0, PROTECTED, "processingEnv", "Ljavax/annotation/processing/ProcessingEnvironment;")],
+            ForwardingFileObject => &[(0, PROTECTED | FINAL, "fileObject", "Ljavax/tools/FileObject;")],
+            ForwardingJavaFileManager => &[(0, PROTECTED | FINAL, "fileManager", "Ljavax/tools/JavaFileManager;")],
             SimpleJavaFileObject => &[
                 (JAVA_FILE_URI, PROTECTED | FINAL, "uri", "Ljava/net/URI;"),
                 (JAVA_FILE_KIND, PROTECTED | FINAL, "kind", FILE_KIND),
@@ -963,6 +1011,9 @@ impl Class {
             JavaFileKind => file_objects::KINDS,
             NestingKind => &["TOP_LEVEL", "MEMBER", "LOCAL", "ANONYMOUS"],
             Modifier => file_objects::modifiers(release),
+            DocumentationLocation => if release >= 18 {
+                &["DOCUMENTATION_OUTPUT", "DOCLET_PATH", "TAGLET_PATH", "SNIPPET_PATH"]
+            } else { &["DOCUMENTATION_OUTPUT", "DOCLET_PATH", "TAGLET_PATH"] },
             StandardLocation => task::locations(release),
             _ => return None,
         })
@@ -997,6 +1048,7 @@ pub(super) enum Method {
     Tool(tool::Method),
     Task(task::Method),
     Diagnostic(diagnostic::Method),
+    Forward(forwarding::Method),
     Manager(manager::Method),
     Visitor(visitors::Method),
     Util(util::Method),
@@ -1053,22 +1105,30 @@ impl Method {
         (Modifier, "values", "()[Ljavax/lang/model/element/Modifier;") => Self::Values,
         (Modifier, "valueOf", "(Ljava/lang/String;)Ljavax/lang/model/element/Modifier;") => Self::ValueOf,
         (Modifier, "toString", STR) => Self::ModifierText,
+        (ToolProvider, "getSystemDocumentationTool", "()Ljavax/tools/DocumentationTool;") => Self::Tool(tool::Method::Documentation),
+        (ToolProvider, "getSystemToolClassLoader", "()Ljava/lang/ClassLoader;") => Self::Tool(tool::Method::Loader),
+        (DocumentationTool | JavadocTool, "getTask", DOCUMENTATION_TASK) => Self::Task(task::Method::Get),
+        (DocumentationTask | JavadocTask, "addModules", "(Ljava/lang/Iterable;)V") => Self::Task(task::Method::Configure(true)),
+        (DocumentationLocation, "values", "()[Ljavax/tools/DocumentationTool$Location;") => Self::Values,
+        (DocumentationLocation, "valueOf", "(Ljava/lang/String;)Ljavax/tools/DocumentationTool$Location;") => Self::ValueOf,
+        (DocumentationLocation, "getName", STR) => Self::Task(task::Method::LocationName),
+        (DocumentationLocation, "isOutputLocation", "()Z") => Self::Task(task::Method::LocationKind(true)),
         (ToolProvider, "getSystemJavaCompiler", "()Ljavax/tools/JavaCompiler;") =>
             Self::Tool(tool::Method::Create),
         (JavacTool, "<init>", "()V") => Self::Tool(tool::Method::Init),
         (JavacTool, "create", "()Lcom/sun/tools/javac/api/JavacTool;") =>
             Self::Tool(tool::Method::Create),
-        (Tool | JavacTool, "name", STR) => Self::Tool(tool::Method::Name),
+        (Tool | JavadocTool | JavacTool, "name", STR) => Self::Tool(tool::Method::Name),
         (Tool, "getSourceVersions", "()Ljava/util/Set;") => Self::Abstract,
-        (JavacTool, "getSourceVersions", "()Ljava/util/Set;") =>
+        (JavadocTool | JavacTool, "getSourceVersions", "()Ljava/util/Set;") =>
             Self::Tool(tool::Method::SourceVersions),
         (OptionChecker, "isSupportedOption", "(Ljava/lang/String;)I") => Self::Abstract,
-        (JavacTool, "isSupportedOption", "(Ljava/lang/String;)I") =>
+        (JavadocTool | JavacTool, "isSupportedOption", "(Ljava/lang/String;)I") =>
             Self::Tool(tool::Method::SupportedOption),
-        (Tool | JavacTool, "run", "(Ljava/io/InputStream;Ljava/io/OutputStream;Ljava/io/OutputStream;[Ljava/lang/String;)I") =>
+        (Tool | JavadocTool | JavacTool, "run", "(Ljava/io/InputStream;Ljava/io/OutputStream;Ljava/io/OutputStream;[Ljava/lang/String;)I") =>
             Self::Tool(tool::Method::Run),
         (JavaCompiler | JavacTool, "getTask", GET_TASK) => Self::Task(task::Method::Get),
-        (JavaCompiler | JavacTool, "getStandardFileManager", GET_STANDARD_MANAGER) =>
+        (DocumentationTool | JavadocTool | JavaCompiler | JavacTool, "getStandardFileManager", GET_STANDARD_MANAGER) =>
             Self::Manager(manager::Method::Create),
         (StandardJavaFileManager | JavacFileManager, "getJavaFileObjects", "([Ljava/lang/String;)Ljava/lang/Iterable;") =>
             Self::Manager(manager::Method::Files(manager::Input::String, true, 8)),
@@ -1095,7 +1155,8 @@ impl Method {
         (StandardJavaFileManager | JavacFileManager, "isSameFile", "(Ljavax/tools/FileObject;Ljavax/tools/FileObject;)Z") =>
             Self::Manager(manager::Method::SameFile),
         (JavacFileManager, "flush" | "close", "()V") => Self::Manager(manager::Method::Cleanup(name == "close")),
-        (JavacFileManager, "getJavaFileForOutput", FILE_FOR_OUTPUT) => Self::Manager(manager::Method::ForOutput),
+        (JavacFileManager, "getJavaFileForOutput", FILE_FOR_OUTPUT) => Self::Manager(manager::Method::ForOutput(false)),
+        (JavacFileManager, "getFileForOutput", "(Ljavax/tools/JavaFileManager$Location;Ljava/lang/String;Ljava/lang/String;Ljavax/tools/FileObject;)Ljavax/tools/FileObject;") => Self::Manager(manager::Method::ForOutput(true)),
         (JavacFileManager, "list", "(Ljavax/tools/JavaFileManager$Location;Ljava/lang/String;Ljava/util/Set;Z)Ljava/lang/Iterable;") => Self::Manager(manager::Method::List),
         (JavacFileManager, "inferBinaryName", "(Ljavax/tools/JavaFileManager$Location;Ljavax/tools/JavaFileObject;)Ljava/lang/String;") => Self::Manager(manager::Method::InferName),
         (JavacFileManager, "getJavaFileForInput", "(Ljavax/tools/JavaFileManager$Location;Ljava/lang/String;Ljavax/tools/JavaFileObject$Kind;)Ljavax/tools/JavaFileObject;") => Self::Manager(manager::Method::Find(false)),
@@ -1123,13 +1184,18 @@ impl Method {
         (PathFileObject | ArchiveFileObject, "getCharContent", "(Z)Ljava/lang/CharSequence;") => Self::Manager(manager::Method::Contents),
         (PathFileObject | ArchiveFileObject, "openInputStream", "()Ljava/io/InputStream;") => Self::Manager(manager::Method::OpenInput),
         (PathFileObject, "openOutputStream", "()Ljava/io/OutputStream;") => Self::Manager(manager::Method::OpenOutput),
-        (CompilationTask | TaskImpl, "call", "()Ljava/lang/Boolean;") =>
+        (DocumentationTask | JavadocTask | CompilationTask | TaskImpl, "call", "()Ljava/lang/Boolean;") =>
             Self::Task(task::Method::Call),
-        (CompilationTask | TaskImpl, "call", "()Ljava/lang/Object;") =>
+        (DocumentationTask | JavadocTask | CompilationTask | TaskImpl, "call", "()Ljava/lang/Object;") =>
             Self::Task(task::Method::Bridge),
-        (CompilationTask | TaskImpl, "setLocale", "(Ljava/util/Locale;)V") => Self::Task(task::Method::Locale),
+        (DocumentationTask | JavadocTask | CompilationTask | TaskImpl, "setLocale", "(Ljava/util/Locale;)V") => Self::Task(task::Method::Locale),
         (CompilationTask | TaskImpl, "setProcessors" | "addModules", "(Ljava/lang/Iterable;)V") =>
             Self::Task(task::Method::Configure(name == "addModules")),
+        (JavaFileManager, "getFileForOutputForOriginatingFiles", RESOURCE) => Self::Forward(forwarding::Method::Origin(false)),
+        (JavaFileManager, "getJavaFileForOutputForOriginatingFiles", JAVA) => Self::Forward(forwarding::Method::Origin(true)),
+        (JavaFileManager, "getServiceLoader", SERVICE) => Self::Forward(forwarding::Method::Unsupported),
+        (JavaFileManager, "contains", CONTAINS) => Self::Forward(forwarding::Method::Unsupported),
+        (JavacFileManager, "contains", CONTAINS) => Self::Forward(forwarding::Method::Contains),
         (JavaFileManager, "getJavaFileForOutput", FILE_FOR_OUTPUT) => Self::Abstract,
         (JavaFileManager, "getClassLoader", "(Ljavax/tools/JavaFileManager$Location;)Ljava/lang/ClassLoader;") => Self::Abstract,
         (JavaFileManager, "list", "(Ljavax/tools/JavaFileManager$Location;Ljava/lang/String;Ljava/util/Set;Z)Ljava/lang/Iterable;") => Self::Abstract,
@@ -1141,11 +1207,14 @@ impl Method {
         (JavaFileManager, "getFileForInput", "(Ljavax/tools/JavaFileManager$Location;Ljava/lang/String;Ljava/lang/String;)Ljavax/tools/FileObject;") => Self::Abstract,
         (JavaFileManager, "getFileForOutput", "(Ljavax/tools/JavaFileManager$Location;Ljava/lang/String;Ljava/lang/String;Ljavax/tools/FileObject;)Ljavax/tools/FileObject;") => Self::Abstract,
         (JavaFileManager, "flush" | "close", "()V") => Self::Abstract,
+        (PathFactory, "getPath", "(Ljava/lang/String;[Ljava/lang/String;)Ljava/nio/file/Path;") => Self::Manager(manager::Method::GetPath),
+        (StandardJavaFileManager | JavacFileManager, "setPathFactory", "(Ljavax/tools/StandardJavaFileManager$PathFactory;)V") => Self::Manager(manager::Method::SetFactory),
+        (StandardLocation, "locationFor", "(Ljava/lang/String;)Ljavax/tools/JavaFileManager$Location;") => Self::Task(task::Method::LocationFor),
         (StandardLocation, "values", "()[Ljavax/tools/StandardLocation;") => Self::Values,
         (StandardLocation, "valueOf", "(Ljava/lang/String;)Ljavax/tools/StandardLocation;") => Self::ValueOf,
         (FileManagerLocation, "getName", STR) => Self::Abstract,
-        (StandardLocation, "getName", STR) => Self::Task(task::Method::LocationName),
-        (FileManagerLocation | StandardLocation, "isOutputLocation" | "isModuleOrientedLocation", "()Z") =>
+        (StandardLocation | NamedLocation, "getName", STR) => Self::Task(task::Method::LocationName),
+        (FileManagerLocation | StandardLocation | NamedLocation, "isOutputLocation" | "isModuleOrientedLocation", "()Z") =>
             Self::Task(task::Method::LocationKind(name == "isOutputLocation")),
         (Diagnostic | CompilerDiagnostic, "getKind", "()Ljavax/tools/Diagnostic$Kind;") =>
             Self::Diagnostic(diagnostic::Method::Kind),
@@ -1191,17 +1260,20 @@ impl Method {
 
     pub fn find(class: Class, name: &str, descriptor: &str) -> Option<Self> {
         Self::operation(class, name, descriptor)
+            .or_else(|| forwarding::find(class,name,descriptor).map(Self::Forward))
             .or_else(|| processing::Method::operation(class, name, descriptor).map(Self::Processing))
             .or_else(|| util::Method::operation(class, name, descriptor).map(Self::Util))
             .or_else(|| visitors::Method::operation(class, name, descriptor).map(Self::Visitor))
     }
     pub fn signatures(class: Class) -> impl Iterator<Item = (&'static str, &'static str)> {
         Self::operation_signatures(class)
+            .chain(forwarding::signatures(class))
             .chain(processing::Method::operation_signatures(class))
             .chain(util::Method::operation_signatures(class))
             .chain(visitors::Method::operation_signatures(class))
     }
     pub fn access(self, class: Class, release: u16) -> u16 {
+        if let Self::Forward(method) = self { return method.access(); }
         if let Self::Processing(method) = self { return method.access(); }
         if let Self::Util(method) = self {
             return method.access();
@@ -1244,6 +1316,7 @@ impl Method {
 
     pub fn since(self) -> u16 {
         match self {
+            Self::Forward(method) => method.since(),
             Self::Processing(method) => method.since(),
             Self::Util(method) => method.since(),
             Self::Visitor(method) => method.since(),
@@ -1401,6 +1474,7 @@ impl Method {
             Self::Tool(method) => method.emit(class, linker, &mut code)?,
             Self::Task(method) => method.emit(class, linker, &mut code)?,
             Self::Diagnostic(method) => method.emit(class, linker, &mut code)?,
+            Self::Forward(method) => method.emit(class, linker, &mut code)?,
             Self::Manager(method) => method.emit(class, linker, &mut code)?,
             Self::Processing(method) => method.emit(linker, &mut code)?,
             Self::Util(method) => method.emit(linker, &mut code)?,

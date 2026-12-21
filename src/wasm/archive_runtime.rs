@@ -1038,6 +1038,17 @@ pub mod xml_signature {
 }
 
 pub mod crypto {
+    // Low three bits hold the provider count. Each subsequent field is a
+    // one-based registry position, or zero when that provider is absent.
+    pub mod provider_order {
+        pub const BITS: i32 = 3;
+        pub const MASK: i32 = (1 << BITS) - 1;
+        pub const SUN: i32 = BITS;
+        pub const RSA: i32 = 2 * BITS;
+        pub const EC: i32 = 3 * BITS;
+        pub const JSSE: i32 = 4 * BITS;
+        pub const JCE: i32 = 5 * BITS;
+    }
     pub const DES_FACTORY: i32 = 8;
     pub const DESEDE_FACTORY: i32 = 9;
     pub const PBE_FACTORY: i32 = 16;
@@ -2236,6 +2247,9 @@ mod import_table {
         CommandLineTokens => "command-line-tokens" : [ARRAY_REF, ARRAY_REF, STRUCT_REF] -> [NULLABLE_ARRAY],
         ReadCommandArguments => "read-command-arguments" : [ARRAY_REF, I32, ARRAY_REF, STRUCT_REF] -> [I32, NULLABLE_ARRAY],
         CommandLineTokenStep => "command-line-token-step" : [I32, I32] -> [I32, I32, I32],
+        JavadocOption => "javadoc-option" : [ARRAY_REF, I32] -> [I32],
+        RunJavadoc => "run-javadoc" : [ARRAY_REF, I32, ARRAY_REF] -> [I32, NULLABLE_ARRAY],
+        JavadocTask => "javadoc-task" : [ARRAY_REF, ARRAY_REF, I32] -> [I32],
         JavaCompilerOption => "java-compiler-option" : [ARRAY_REF, I32] -> [I32],
         RunJavaCompiler => "run-java-compiler" : [ARRAY_REF, I32, ARRAY_REF] -> [I32, NULLABLE_ARRAY],
         ValidateJavaCompilationTask => "validate-java-compilation-task" : [ARRAY_REF, I32, ARRAY_REF] -> [NULLABLE_ARRAY],
@@ -2433,6 +2447,7 @@ mod import_table {
         UriDerivedValue => "uri-derived-value" : [ARRAY_REF, NULLABLE_ARRAY, NULLABLE_ARRAY, NULLABLE_ARRAY] -> [I32],
         UriHttpAddress => "uri-http-address" : [ARRAY_REF, NULLABLE_ARRAY] -> [ARRAY_REF],
         FileUriPath => "file-uri-path" : [ARRAY_REF, I32] -> [I32, ARRAY_REF],
+        SecurityProviderOrder => "security-provider-order" : [I32] -> [I32, I32],
         SecurityProperty => "security-property" : [ARRAY_REF, I32, I32] -> [I32, NULLABLE_ARRAY],
         SystemProperty => "system-property" : [ARRAY_REF, I32] -> [NULLABLE_ARRAY],
         StartupProperty => "startup-property" : [ARRAY_REF] -> [NULLABLE_ARRAY],
@@ -2994,6 +3009,7 @@ mod import_table {
         KeyStoreProbe => "key-store-probe" : [ARRAY_REF] -> [I32],
         KeyStoreLoad => "key-store-load" : [EXTERN_REF, EXTERN, NULLABLE_ARRAY] -> [I32],
         KeyStoreStore => "key-store-store" : [EXTERN_REF, NULLABLE_ARRAY, ARRAY_REF] -> [I32, NULLABLE_ARRAY],
+        KeyStoreSetProtectedKey => "key-store-set-protected-key" : [EXTERN_REF, ARRAY_REF, ARRAY_REF, NULLABLE_ARRAY] -> [I32],
         KeyStoreSetPrivateKey => "key-store-set-private-key" : [EXTERN_REF, ARRAY_REF, EXTERN, NULLABLE_ARRAY, NULLABLE_ARRAY, NULLABLE_ARRAY] -> [I32],
         KeyStoreSize => "key-store-size" : [EXTERN_REF] -> [I32],
         KeyStoreAliases => "key-store-aliases" : [EXTERN_REF, ARRAY_REF, ARRAY_REF, STRUCT_REF] -> [ARRAY_REF],

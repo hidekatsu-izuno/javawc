@@ -13,6 +13,18 @@ use crate::wasm::{
 };
 const SHAPE: &str = "(Ljava/awt/Shape;)Ljava/awt/Shape;";
 const DASH: u32 = 4;
+
+pub(super) fn defaults() -> [W<'static>; 6] {
+    [
+        W::F32Const(1.0.into()),
+        W::I32Const(2),
+        W::I32Const(0),
+        W::F32Const(10.0.into()),
+        NIL,
+        W::F32Const(0.0.into()),
+    ]
+}
+
 #[derive(Clone, Copy)]
 pub(in crate::wasm::bytecode) enum Method {
     Abstract,
@@ -141,15 +153,7 @@ impl Method {
                     reject("dash lengths all zero", l, c);
                     c.push(End);
                 }
-                let defaults = [
-                    F32Const(1.0.into()),
-                    I32Const(2),
-                    I32Const(0),
-                    F32Const(10.0.into()),
-                    NIL,
-                    F32Const(0.0.into()),
-                ];
-                for (slot, default) in defaults.into_iter().enumerate() {
+                for (slot, default) in defaults().into_iter().enumerate() {
                     let field_index = slot as u32;
                     let value = if field_index >= n {
                         default

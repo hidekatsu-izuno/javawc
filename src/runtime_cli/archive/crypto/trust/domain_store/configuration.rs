@@ -1,5 +1,6 @@
 //! Domain keystore configuration grammar.
 
+use crate::runtime_cli::archive::language::property_expansion;
 use std::{collections::BTreeMap, iter::Peekable, str::Chars};
 
 type Properties = BTreeMap<String, String>;
@@ -88,7 +89,7 @@ impl Fields<'_> {
             let Token::Quoted(value) = self.required("quoted property value")? else {
                 return Err(self.expected("quoted property value"));
             };
-            result.insert(key, expand_properties(&value, expand)?);
+            result.insert(key, property_expansion::expand(&value, expand)?.into_owned());
         }
     }
 
@@ -183,38 +184,4 @@ impl Fields<'_> {
 
 fn word_character(character: char) -> bool {
     character.is_ascii_alphanumeric() || matches!(character, '.' | '_' | '$' | '\u{a0}'..)
-}
-
-fn expand_properties(
-    value: &str,
-    expand: &impl Fn(&str) -> Option<String>,
-) -> Result<String, String> {
-    let mut rest = value;
-    let mut output = String::new();
-    while let Some((prefix, expression)) = rest.split_once("${") {
-        output.push_str(prefix);
-        if let Some(escaped) = expression.strip_prefix('{') {
-            let Some((literal, suffix)) = escaped.split_once("}}") else {
-                break;
-            };
-            output.push_str("${{");
-            output.push_str(literal);
-            output.push_str("}}");
-            rest = suffix;
-            continue;
-        }
-        let Some((name, suffix)) = expression.split_once('}') else {
-            break;
-        };
-        if name == "/" {
-            output.push('/');
-        } else if let Some(value) = expand(name) {
-            output.push_str(&value);
-        } else {
-            return Err(format!("unable to expand property {name}"));
-        }
-        rest = suffix;
-    }
-    output.push_str(rest);
-    Ok(output)
 }

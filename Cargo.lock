@@ -2819,7 +2819,6 @@ dependencies = [
  "async-trait",
  "bitflags",
  "bumpalo",
- "cc",
  "encoding_rs",
  "futures",
  "indexmap",
@@ -2943,14 +2942,10 @@ dependencies = [
 [[package]]
 name = "wasmtime-internal-fiber"
 version = "51.0.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "a9ac783ac0c8a20cf1bf1a33599345ed62dc8e7bddfa2929cedb68aa0722ec2f"
 dependencies = [
- "cc",
  "libc",
  "rustix",
  "wasmtime-environ",
- "wasmtime-internal-versioned-export-macros",
  "windows-sys 0.61.2",
 ]
 

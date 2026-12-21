@@ -29,12 +29,14 @@ const LOCATIONS: u32 = 1;
 const JAR_RELEASE: u32 = 2;
 const ARCHIVES: u32 = 3;
 const MODULES: u32 = 4;
+const FACTORY: u32 = 5;
 pub(super) const MANAGER_FIELDS: &[ValType] = &[
     PAYLOAD,
     PAYLOAD,
     ValType::I32,
     ValType::Ref(RefType::EXTERNREF),
     ValType::Ref(RefType::EXTERNREF),
+    PAYLOAD,
 ];
 const FILE_PATH: u32 = 2;
 const FILE_CHARSET: u32 = 3;
@@ -55,6 +57,8 @@ pub(in crate::wasm::bytecode) enum Input {
 
 #[derive(Clone, Copy)]
 pub(in crate::wasm::bytecode) enum Method {
+    GetPath,
+    SetFactory,
     Create,
     Files(Input, bool, u16),
     AsPath,
@@ -63,7 +67,7 @@ pub(in crate::wasm::bytecode) enum Method {
     HasLocation,
     SameFile,
     Cleanup(bool),
-    ForOutput,
+    ForOutput(bool),
     List,
     Find(bool),
     InferName,
@@ -82,9 +86,12 @@ pub(in crate::wasm::bytecode) enum Method {
 
 impl Method {
     pub fn access(self, class: Class) -> u16 {
+        if matches!(self, Self::GetPath) {
+            return PUBLIC | ABSTRACT | VARARGS;
+        }
         let mut flags = PUBLIC;
-        if matches!(class, JavaCompiler | StandardJavaFileManager)
-            && !matches!(self, Self::Module(_))
+        if matches!(class, DocumentationTool | JavaCompiler | StandardJavaFileManager)
+            && !matches!(self, Self::Module(_) | Self::SetFactory)
         {
             flags |= ABSTRACT;
         }
@@ -97,7 +104,7 @@ impl Method {
     pub fn since(self) -> u16 {
         match self {
             Self::Files(_, _, since) => since,
-            Self::AsPath | Self::SetLocation(true) | Self::Location(true) | Self::Module(_) => 9,
+            Self::GetPath | Self::SetFactory | Self::AsPath | Self::SetLocation(true) | Self::Location(true) | Self::Module(_) => 9,
             _ => 8,
         }
     }
@@ -113,6 +120,16 @@ impl Method {
             return Ok(vec![]);
         }
         match self {
+            Self::GetPath => unreachable!("abstract path factory method"),
+            Self::SetFactory => {
+                if class == JavacFileManager {
+                    nonnull(1, linker, code);
+                    let ty = linker.builtin_instance(MANAGER);
+                    code.extend([W::LocalGet(0), W::RefCastNonNull(HeapType::Concrete(ty)), W::LocalGet(1),
+                        W::StructSet { struct_type_index: ty, field_index: FACTORY }]);
+                }
+                Ok(vec![])
+            }
             Self::Create => create(linker, code),
             Self::Files(input, array, _) => files(input, array, linker, code),
             Self::AsPath => {
@@ -169,7 +186,7 @@ impl Method {
                 }
                 Ok(vec![])
             }
-            Self::ForOutput => for_output(linker, code),
+            Self::ForOutput(resource) => for_output(resource, linker, code),
             Self::List => input::lookup(input::Lookup::List, linker, code),
             Self::Find(resource) => input::lookup(input::Lookup::Find(resource), linker, code),
             Self::InferName => input::infer_name(linker, code),
@@ -224,6 +241,7 @@ fn create<R: Read + Seek>(
         W::I32Const(8),
         W::Call(linker.import(Import::NewJavaCompilerArchiveCache)),
         W::Call(linker.import(Import::NewJavaCompilerModuleTable)),
+        W::RefNull(NULL_REF),
         W::StructNew(manager),
     ]);
     Ok(vec![PAYLOAD])
@@ -326,6 +344,19 @@ fn files<R: Read + Seek>(
     code.push(W::LocalGet(ITEM));
     linker.checked_cast(class, ITEM, code);
     match input {
+        Input::String if linker.classes.target_release() >= 9 => {
+            code.push(W::LocalSet(ITEM));
+            let ty = linker.builtin_instance(MANAGER);
+            field(ty, FACTORY, 0, code);
+            code.extend([W::LocalTee(PATH_LOCAL), W::RefIsNull,
+                W::If(BlockType::Result(PAYLOAD)), W::LocalGet(ITEM)]);
+            path_from_string(linker, code)?;
+            code.extend([W::Else, W::LocalGet(PATH_LOCAL), W::LocalGet(ITEM),
+                W::I32Const(0), W::ArrayNewDefault(linker.classes.load("[Ljava/lang/String;")?),
+                W::Call(virtual_call(Builtin::Compiler(PathFactory), "getPath",
+                    "(Ljava/lang/String;[Ljava/lang/String;)Ljava/nio/file/Path;", linker)?),
+                W::End]);
+        }
         Input::String => path_from_string(linker, code)?,
         Input::File => code.push(W::Call(virtual_call(
             Builtin::File,
@@ -748,6 +779,7 @@ pub(super) fn task_locations<R: Read + Seek>(
 }
 
 fn for_output<R: Read + Seek>(
+    resource: bool,
     linker: &mut Linker<R>,
     code: &mut Vec<W<'static>>,
 ) -> Result<Vec<ValType>> {
@@ -770,28 +802,32 @@ fn for_output<R: Read + Seek>(
         code,
     );
     code.push(W::End);
-    let kind = linker.classes.load_builtin(KIND);
-    field(kind, 1, 3, code);
-    code.extend([W::I32Const(1), W::I32GtU, W::If(BlockType::Empty)]);
-    exceptions::throw_new_with_message(
-        linker.exception(Builtin::IllegalArgumentException),
-        W::Call(concat::word("expected a class or source file kind", linker)),
-        code,
-    );
-    code.extend([
-        W::End,
-        W::LocalGet(2),
-        W::I32Const(i32::from(b'.')),
-        W::I32Const(i32::from(b'/')),
-        W::Call(virtual_call(
-            Builtin::String,
-            "replace",
-            "(CC)Ljava/lang/String;",
-            linker,
-        )?),
-    ]);
-    field(kind, file_objects::JAVA_FILE_EXTENSION, 3, code);
-    code.push(W::Call(linker.concatenate_strings(2)));
+    if resource {
+        resource_output(linker, code)?;
+    } else {
+        let kind = linker.classes.load_builtin(KIND);
+        field(kind, 1, 3, code);
+        code.extend([W::I32Const(1), W::I32GtU, W::If(BlockType::Empty)]);
+        exceptions::throw_new_with_message(
+            linker.exception(Builtin::IllegalArgumentException),
+            W::Call(concat::word("expected a class or source file kind", linker)),
+            code,
+        );
+        code.extend([
+            W::End,
+            W::LocalGet(2),
+            W::I32Const(i32::from(b'.')),
+            W::I32Const(i32::from(b'/')),
+            W::Call(virtual_call(
+                Builtin::String,
+                "replace",
+                "(CC)Ljava/lang/String;",
+                linker,
+            )?),
+        ]);
+        field(kind, file_objects::JAVA_FILE_EXTENSION, 3, code);
+        code.push(W::Call(linker.concatenate_strings(2)));
+    }
     path_from_string(linker, code)?;
     code.push(W::LocalSet(RELATIVE));
     get_paths(0, W::LocalGet(1), linker, code)?;
@@ -1000,4 +1036,29 @@ fn open_output<R: Read + Seek>(
         W::LocalGet(3),
     ]);
     Ok(vec![PAYLOAD; 3])
+}
+
+// Compose a resource path without allowing an absolute path or dot segments
+// to discard the package prefix.
+fn resource_output<R: Read + Seek>(l: &mut Linker<R>, c: &mut Vec<W<'static>>) -> Result<()> {
+    use W::*;
+    let text = Builtin::String;
+    let empty = virtual_call(text, "isEmpty", "()Z", l)?;
+    c.extend([LocalGet(3), Call(empty)]);
+    for (method, pattern) in [("startsWith", "/"), ("contains", ":"), ("contains", "\\")] {
+        let sig = if method == "contains" { "(Ljava/lang/CharSequence;)Z" } else { "(Ljava/lang/String;)Z" };
+        c.extend([LocalGet(3),Call(concat::word(pattern,l)),Call(virtual_call(text,method,sig,l)?),I32Or]);
+    }
+    c.extend([Call(concat::word("/",l)),LocalGet(3),Call(concat::word("/",l)),Call(l.concatenate_strings(3)),LocalSet(6)]);
+    for pattern in ["/../","/./","//"] {
+        c.extend([LocalGet(6),Call(concat::word(pattern,l)),Call(virtual_call(text,"contains","(Ljava/lang/CharSequence;)Z",l)?),I32Or]);
+    }
+    c.push(If(BlockType::Empty));
+    exceptions::throw_new_with_message(l.exception(Builtin::IllegalArgumentException),LocalGet(3),c);
+    c.extend([End,LocalGet(2),Call(empty),If(BlockType::Result(PAYLOAD)),LocalGet(3),Else,
+        LocalGet(2),I32Const(46),I32Const(47),Call(virtual_call(text,"replace","(CC)Ljava/lang/String;",l)?),
+        Call(concat::word("/",l)),LocalGet(3),Call(l.concatenate_strings(3)),End]);
+    file_kind(3,l,c)?;
+    c.push(LocalSet(3));
+    Ok(())
 }

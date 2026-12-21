@@ -9,6 +9,7 @@ pub(super) fn entry_signatures(class: Class) -> impl Iterator<Item = (&'static s
     key_entry::Method::operation_signatures(class)
 }
 mod key_store;
+pub(super) mod store_spi;
 pub(super) mod password_protection;
 mod path_parameters;
 mod pkix_manager;

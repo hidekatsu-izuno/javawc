@@ -216,16 +216,13 @@ JAVA
     jar cf "$lib/other.jar" -C "$work/Other" .
 elif [[ ${1:-} == --mime-types ]]; then
     javac --release 17 -cp "$tomcat" -d "$work/app/WEB-INF/classes" tests/fixtures/ServletMimeProbe.java
-    # Obtain only the extension names from the reference container.
-    unzip -p "$tomcat" org/apache/catalina/startup/MimeTypeMappings.properties |
-        awk -F= '/^[a-z0-9_-]+=/ {print $1}' >"$work/app/WEB-INF/extensions.txt"
     cat >"$work/app/WEB-INF/web.xml" <<'XML'
 <web-app xmlns="https://jakarta.ee/xml/ns/jakartaee" version="6.1">
   <mime-mapping><extension>csv</extension><mime-type>application/x-table</mime-type></mime-mapping>
   <mime-mapping><extension>wcdemo</extension><mime-type>application/x-demo</mime-type></mime-mapping>
 </web-app>
 XML
-    for file in font.WOFF2 data.CSV site.wcdemo image.avif movie.mp4 download.javawcUnknown; do
+    for file in font.WOFF2 data.CSV site.wcdemo image.avif movie.mp4 download.javawcUnknown code.java app.mjs README.md guide.MARKDOWN config.yml photo.jxl; do
         echo content >"$work/app/$file"
     done
     mkdir -p "$work/app/WEB-INF/lib" "$work/lib/META-INF/resources"

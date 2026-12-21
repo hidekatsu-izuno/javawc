@@ -73,6 +73,31 @@ pub(super) fn instance<R: Read + Seek>(
     code.extend([W::Call(word(info, linker)), W::Call(init)]);
     if matches!(owner, Class::SunEc | Class::SunJce) {
         agreements(owner, provider, linker, code)?;
+    } else if matches!(owner, Class::SunJsse | Class::LegacySunJsse) {
+        let (service, constructor) = collections::constructor(provider, SERVICE, SERVICE_CTOR, linker)?;
+        let (put, _) = linker.special_call(
+            provider,
+            &MethodRef {
+                class: PROVIDER.name().into(),
+                name: "putService".into(),
+                descriptor: "(Ljava/security/Provider$Service;)V".into(),
+            },
+            false,
+        )?;
+        code.extend([
+            W::StructNewDefault(service),
+            W::LocalTee(2),
+            W::LocalGet(INSTANCE),
+            W::Call(word("KeyStore", linker)),
+            W::Call(word("PKCS12", linker)),
+            W::Call(word("sun.security.pkcs12.PKCS12KeyStore", linker)),
+            W::RefNull(NULL_REF),
+            W::RefNull(NULL_REF),
+            W::Call(constructor),
+            W::LocalGet(INSTANCE),
+            W::LocalGet(2),
+            W::Call(put),
+        ]);
     }
     code.extend([
         W::LocalGet(INSTANCE),

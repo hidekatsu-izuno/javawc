@@ -34,6 +34,7 @@ public class UrlContentProbe {
                 "a.bin", "a.class", "a.java", "a.jar", "a.zip", "a.htm", "a.js", "a.json", "a.png",
                 "a.jpg", "a.gif", "a.svg", "a.bmp", "a.pdf", "a.gz", "a.tar", "a.csv", "a.wav",
                 "a.mp3", "a.mp4", "a.webp", "a.properties", "a.md", "a.tif", "a.xbm", "a.au",
+                "a.webm", "a.opus", "a.svgz", "a.py", "a.c++", "a.mjs", "a.woff2", "a.avif",
                 "a.wasm", "a.rtf", "a.docx", "a.ods", "a.7z", "a.aac", "a.ogg", "a.mov", "txt"}) {
             System.out.println(path + "=" + URLConnection.guessContentTypeFromName(path));
         }

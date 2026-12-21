@@ -59,6 +59,8 @@ pub(in crate::wasm::bytecode) enum Method {
     Configured,
     Configure,
     Mutate(&'static str, &'static str, u32, bool),
+    Forward(&'static str, &'static str, u32),
+    Bulk(bool),
     Clear,
 }
 
@@ -80,13 +82,32 @@ impl Method {
         (Class::Provider, "remove", "(Ljava/lang/Object;Ljava/lang/Object;)Z") => Self::Mutate("remove", "(Ljava/lang/Object;Ljava/lang/Object;)Z", 2, true),
         (Class::Provider, "replace", PUT) => Self::Mutate("replace", PUT, 2, false),
         (Class::Provider, "replace", "(Ljava/lang/Object;Ljava/lang/Object;Ljava/lang/Object;)Z") => Self::Mutate("replace", "(Ljava/lang/Object;Ljava/lang/Object;Ljava/lang/Object;)Z", 3, true),
+        (Class::Provider, "get", "(Ljava/lang/Object;)Ljava/lang/Object;") => Self::Forward("get", "(Ljava/lang/Object;)Ljava/lang/Object;", 1),
+        (Class::Provider, "getOrDefault", "(Ljava/lang/Object;Ljava/lang/Object;)Ljava/lang/Object;") => Self::Forward("getOrDefault", "(Ljava/lang/Object;Ljava/lang/Object;)Ljava/lang/Object;", 2),
+        (Class::Provider, "getProperty", "(Ljava/lang/String;)Ljava/lang/String;") => Self::Forward("getProperty", "(Ljava/lang/String;)Ljava/lang/String;", 1),
+        (Class::Provider, "keys", "()Ljava/util/Enumeration;") => Self::Forward("keys", "()Ljava/util/Enumeration;", 0),
+        (Class::Provider, "elements", "()Ljava/util/Enumeration;") => Self::Forward("elements", "()Ljava/util/Enumeration;", 0),
+        (Class::Provider, "keySet", "()Ljava/util/Set;") => Self::Forward("keySet", "()Ljava/util/Set;", 0),
+        (Class::Provider, "entrySet", "()Ljava/util/Set;") => Self::Forward("entrySet", "()Ljava/util/Set;", 0),
+        (Class::Provider, "values", "()Ljava/util/Collection;") => Self::Forward("values", "()Ljava/util/Collection;", 0),
+        (Class::Provider, "forEach", "(Ljava/util/function/BiConsumer;)V") => Self::Forward("forEach", "(Ljava/util/function/BiConsumer;)V", 1),
+        (Class::Provider, "replaceAll", "(Ljava/util/function/BiFunction;)V") => Self::Forward("replaceAll", "(Ljava/util/function/BiFunction;)V", 1),
+        (Class::Provider, "compute", "(Ljava/lang/Object;Ljava/util/function/BiFunction;)Ljava/lang/Object;") => Self::Mutate("compute", "(Ljava/lang/Object;Ljava/util/function/BiFunction;)Ljava/lang/Object;", 2, false),
+        (Class::Provider, "computeIfPresent", "(Ljava/lang/Object;Ljava/util/function/BiFunction;)Ljava/lang/Object;") => Self::Mutate("computeIfPresent", "(Ljava/lang/Object;Ljava/util/function/BiFunction;)Ljava/lang/Object;", 2, false),
+        (Class::Provider, "computeIfAbsent", "(Ljava/lang/Object;Ljava/util/function/Function;)Ljava/lang/Object;") => Self::Mutate("computeIfAbsent", "(Ljava/lang/Object;Ljava/util/function/Function;)Ljava/lang/Object;", 2, false),
+        (Class::Provider, "merge", "(Ljava/lang/Object;Ljava/lang/Object;Ljava/util/function/BiFunction;)Ljava/lang/Object;") => Self::Mutate("merge", "(Ljava/lang/Object;Ljava/lang/Object;Ljava/util/function/BiFunction;)Ljava/lang/Object;", 3, false),
+        (Class::Provider, "putAll", "(Ljava/util/Map;)V") => Self::Bulk(false),
+        (Class::Provider, "load", "(Ljava/io/InputStream;)V") => Self::Bulk(true),
         (Class::Provider, "clear", "()V") => Self::Clear,
     }
 
     pub(super) fn access(self) -> u16 {
         match self {
             Self::Construct(_) => PROTECTED,
-            Self::Mutate(..) | Self::Clear => PUBLIC | SYNCHRONIZED,
+            Self::Bulk(_)
+            | Self::Forward("entrySet" | "forEach" | "replaceAll", ..)
+            | Self::Mutate(..)
+            | Self::Clear => PUBLIC | SYNCHRONIZED,
             _ => PUBLIC,
         }
     }
@@ -127,6 +148,30 @@ impl Method {
             Self::Mutate(name, descriptor, arguments, predicate) => {
                 mutate(class, name, descriptor, arguments, predicate, linker, code)?;
             }
+            Self::Forward(name, descriptor, args) => {
+                code.extend((0..=args).map(W::LocalGet));
+                code.push(W::Call(properties_method(class, name, descriptor, linker)?));
+                let wrapper = match name {
+                    "entrySet" | "keySet" => {
+                        Some(("unmodifiableSet", "(Ljava/util/Set;)Ljava/util/Set;"))
+                    }
+                    "values" => Some((
+                        "unmodifiableCollection",
+                        "(Ljava/util/Collection;)Ljava/util/Collection;",
+                    )),
+                    _ => None,
+                };
+                if let Some((name, desc)) = wrapper {
+                    code.push(W::Call(static_call(
+                        class,
+                        Builtin::Collections(Collection::Collections),
+                        name,
+                        desc,
+                        linker,
+                    )?));
+                }
+            }
+            Self::Bulk(load) => return bulk(class, load, linker, code),
             Self::Clear => {
                 let clear = properties_method(class, "clear", "()V", linker)?;
                 code.extend([W::LocalGet(0), W::Call(clear)]);
@@ -340,4 +385,76 @@ pub(super) fn properties_method<R: Read + Seek>(
         descriptor: descriptor.into(),
     };
     Ok(linker.special_call(class, &target, false)?.0)
+}
+
+// Loading into temporary Properties ensures malformed input cannot leave
+// partially installed entries. Both paths must protect the Provider.* keys.
+fn bulk<R: Read + Seek>(
+    class: u32,
+    load: bool,
+    l: &mut Linker<R>,
+    c: &mut Vec<W<'static>>,
+) -> Result<Vec<ValType>> {
+    use W::*;
+    if load {
+        let (ty, init) = collections::constructor(class, PROPERTIES, "()V", l)?;
+        c.extend([
+            StructNewDefault(ty),
+            LocalTee(2),
+            Call(init),
+            LocalGet(2),
+            LocalGet(1),
+            Call(virtual_call(
+                PROPERTIES,
+                "load",
+                "(Ljava/io/InputStream;)V",
+                l,
+            )?),
+            LocalGet(2),
+            LocalSet(1),
+        ]);
+    }
+    let it = Builtin::Collections(Collection::Iterator);
+    let entry = Builtin::Collections(Collection::MapEntry);
+    c.extend([
+        LocalGet(1),
+        Call(virtual_call(
+            Builtin::Collections(Collection::Map),
+            "entrySet",
+            "()Ljava/util/Set;",
+            l,
+        )?),
+        Call(virtual_call(
+            Builtin::Collections(Collection::Set),
+            "iterator",
+            "()Ljava/util/Iterator;",
+            l,
+        )?),
+        LocalSet(2),
+        Block(BlockType::Empty),
+        Loop(BlockType::Empty),
+        LocalGet(2),
+        Call(virtual_call(it, "hasNext", "()Z", l)?),
+        I32Eqz,
+        BrIf(1),
+        LocalGet(2),
+        Call(virtual_call(it, "next", "()Ljava/lang/Object;", l)?),
+        LocalSet(3),
+        LocalGet(0),
+        LocalGet(3),
+        Call(virtual_call(entry, "getKey", "()Ljava/lang/Object;", l)?),
+        LocalGet(3),
+        Call(virtual_call(entry, "getValue", "()Ljava/lang/Object;", l)?),
+        Call(virtual_call(
+            Builtin::SecurityDomain(Class::Provider),
+            "put",
+            PUT,
+            l,
+        )?),
+        Drop,
+        Br(0),
+        End,
+        End,
+    ]);
+    Ok(vec![PAYLOAD, PAYLOAD])
 }

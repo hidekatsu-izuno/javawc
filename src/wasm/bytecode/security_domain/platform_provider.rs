@@ -1,6 +1,7 @@
 //! Platform provider instances used by native security engines.
 
 mod algorithms;
+mod filter;
 mod jsse;
 mod properties;
 pub(in crate::wasm::bytecode) use properties::defaulted as default_security_property;
@@ -34,6 +35,8 @@ pub(in crate::wasm::bytecode) enum Method {
     Remove,
     Algorithms,
     Providers,
+    Filter(bool),
+    AlgorithmProperty,
     Property(bool),
 }
 
@@ -45,6 +48,9 @@ impl Method {
         (Class::Security, "removeProvider", "(Ljava/lang/String;)V") => Self::Remove,
         (Class::Security, "getProvider", "(Ljava/lang/String;)Ljava/security/Provider;") => Self::Lookup,
         (Class::Security, "getAlgorithms", "(Ljava/lang/String;)Ljava/util/Set;") => Self::Algorithms,
+        (Class::Security, "getAlgorithmProperty", "(Ljava/lang/String;Ljava/lang/String;)Ljava/lang/String;") => Self::AlgorithmProperty,
+        (Class::Security, "getProviders", "(Ljava/lang/String;)[Ljava/security/Provider;") => Self::Filter(true),
+        (Class::Security, "getProviders", "(Ljava/util/Map;)[Ljava/security/Provider;") => Self::Filter(false),
         (Class::Security, "getProviders", "()[Ljava/security/Provider;") => Self::Providers,
         (Class::Security, "getProperty", "(Ljava/lang/String;)Ljava/lang/String;") => Self::Property(false),
         (Class::Security, "setProperty", "(Ljava/lang/String;Ljava/lang/String;)V") => Self::Property(true),
@@ -59,6 +65,8 @@ impl Method {
         use W::*;
         const E: BlockType = BlockType::Empty;
         match self {
+            Self::Filter(true) => return filter::string(class,linker,code),
+            Self::Filter(false) | Self::AlgorithmProperty => return filter::search(class,matches!(self, Self::AlgorithmProperty),linker,code),
             Self::Algorithms => return algorithms::emit(class, linker, code),
             Self::Property(set) => return properties::emit(class, set, linker, code),
             _ => {}
@@ -73,17 +81,41 @@ impl Method {
         // Build the platform list once per deployment. Never expose the mutable
         // registry to callers of Security.getProviders().
         if matches!(self, Self::Providers) {
-            code.extend([GlobalGet(registry), RefIsNull, If(E)]);
-            sun(class, linker, code)?;
-            jsse::instance(Class::SunRsaSign, linker, code)?;
-            jsse::instance(Class::SunEc, linker, code)?;
-            jsse::instance(Class::SunJsse, linker, code)?;
-            jsse::instance(Class::SunJce, linker, code)?;
+            use crate::wasm::archive_runtime::{Import, crypto::provider_order as order};
+            // Local 1 and 2 are scratch space for provider constructors.
+            let (slots, position) = (3, 4);
             code.extend([
-                ArrayNewFixed {
-                    array_type_index: array,
-                    array_size: 5,
-                },
+                GlobalGet(registry), RefIsNull, If(E),
+                I32Const(i32::from(linker.classes.target_release())),
+                Call(linker.import(Import::SecurityProviderOrder)),
+                LocalSet(slots), LocalSet(position),
+            ]);
+            properties::check_status(position, 0, linker, code);
+            code.extend([
+                LocalGet(slots), I32Const(order::MASK), I32And,
+                ArrayNewDefault(array), LocalSet(0),
+            ]);
+            for (shift, owner) in [
+                (order::SUN, Class::SunProvider),
+                (order::RSA, Class::SunRsaSign),
+                (order::EC, Class::SunEc),
+                (order::JSSE, Class::SunJsse),
+                (order::JCE, Class::SunJce),
+            ] {
+                code.extend([
+                    LocalGet(slots), I32Const(shift), I32ShrU, I32Const(order::MASK),
+                    I32And, LocalTee(position), If(E),
+                    LocalGet(0), cast(), LocalGet(position), I32Const(1), I32Sub,
+                ]);
+                if matches!(owner, Class::SunProvider) {
+                    sun(class, linker, code)?;
+                } else {
+                    jsse::instance(owner, linker, code)?;
+                }
+                code.extend([ArraySet(array), End]);
+            }
+            code.extend([
+                LocalGet(0),
                 GlobalSet(registry),
                 End,
                 GlobalGet(registry),
@@ -102,7 +134,7 @@ impl Method {
                 copy(),
                 LocalGet(0),
             ]);
-            return Ok(vec![PAYLOAD; 3]);
+            return Ok(vec![PAYLOAD, PAYLOAD, PAYLOAD, ValType::I32, ValType::I32]);
         }
         let (snapshot, name, entry, index, len) = (2, 3, 4, 5, 6);
         let mut locals = if matches!(self, Self::Insert(true)) {
@@ -319,6 +351,10 @@ fn sun<R: Read + Seek>(
         W::Call(init),
     ]);
     for (kind, algorithm, implementation, alias) in [
+        ("KeyStore", "JKS", "sun.security.provider.JavaKeyStore$DualFormatJKS", None),
+        ("KeyStore", "CaseExactJKS", "sun.security.provider.JavaKeyStore$CaseExactJKS", None),
+        ("KeyStore", "DKS", "sun.security.provider.DomainKeyStore$DKS", None),
+        ("KeyStore", "PKCS12", "sun.security.pkcs12.PKCS12KeyStore$DualFormatPKCS12", None),
         (
             "CertificateFactory",
             "X.509",
@@ -356,6 +392,9 @@ fn sun<R: Read + Seek>(
             None,
         ),
     ] {
+        if !modern && algorithm == "PKCS12" {
+            continue;
+        }
         code.extend([
             W::StructNewDefault(service),
             W::LocalTee(SERVICE_LOCAL),

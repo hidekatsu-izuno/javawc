@@ -596,6 +596,8 @@ async function paintwheel(page) {
   assert.deepEqual(await pixel(85, 25), [0, 180, 0, 255]);
   assert.deepEqual(await pixel(14, 100), [0, 255, 0, 255]);
   assert.deepEqual(await pixel(14, 101), [255, 0, 0, 255]);
+  assert.deepEqual(await pixel(14, 102), [255, 0, 255, 255]);
+  assert.deepEqual(await pixel(14, 103), [255, 0, 255, 255]);
   await page.setViewportSize({width: 900, height: 600});
   await page.waitForFunction(() => lastViewport === "900x600");
   await page.getByRole("button", { name: "Timer" }).click();

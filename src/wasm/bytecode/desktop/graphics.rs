@@ -4,6 +4,8 @@ use super::*;
 
 pub(super) mod clip;
 mod hints;
+mod pattern;
+mod pen;
 mod skia;
 mod transform;
 
@@ -23,6 +25,10 @@ const RASTER_TRANSFORM: u32 = 8;
 const HINT_MAP: u32 = 9;
 const OPTIONS: u32 = 10;
 const CACHED_CONTEXT: u32 = 11;
+// Null selects FOREGROUND. Installing another Paint preserves getColor().
+const PATTERN: u32 = 12;
+const STROKE: u32 = 13;
+const OUTLINE_STROKE: u32 = 14;
 pub(super) const FIELDS: &[ValType] = &[
     PAYLOAD,
     PAYLOAD,
@@ -36,6 +42,9 @@ pub(super) const FIELDS: &[ValType] = &[
     PAYLOAD,
     ValType::I32,
     PAYLOAD,
+    PAYLOAD,
+    PAYLOAD,
+    ValType::I32,
 ];
 
 const GRAPHICS: Builtin = Builtin::Desktop(Graphics);
@@ -52,8 +61,11 @@ pub(in crate::wasm::bytecode) enum Method {
     CreateImage,
     GetImageGraphics,
     Copy,
-    Color(u32),
+    GetObject(u32),
     SetPaintObject(u32),
+    SetStroke,
+    GetPaint,
+    SetPaint,
     Transform(&'static str, &'static str),
     Fill(bool),
     Line,
@@ -81,13 +93,21 @@ impl Method {
         (SunGraphics2D, "create", CREATE) => Self::Copy,
         (Graphics, "getColor", COLOR) => Self::Abstract,
         (Graphics2D, "getBackground", COLOR) => Self::Abstract,
-        (SunGraphics2D, "getColor", COLOR) => Self::Color(FOREGROUND),
-        (SunGraphics2D, "getBackground", COLOR) => Self::Color(BACKGROUND),
+        (SunGraphics2D, "getColor", COLOR) => Self::GetObject(FOREGROUND),
+        (SunGraphics2D, "getBackground", COLOR) => Self::GetObject(BACKGROUND),
         (Graphics, "setColor", SET_COLOR) => Self::Abstract,
         (Graphics2D, "setBackground", SET_COLOR) => Self::Abstract,
         (SunGraphics2D, "setColor", SET_COLOR) => Self::SetPaintObject(FOREGROUND),
         (SunGraphics2D, "setBackground", SET_COLOR) => Self::SetPaintObject(BACKGROUND),
-        (Graphics, "translate", "(II)V") => Self::Abstract,
+        (Graphics2D, "getStroke", "()Ljava/awt/Stroke;") => Self::Abstract,
+        (Graphics2D, "setStroke", "(Ljava/awt/Stroke;)V") => Self::Abstract,
+        (SunGraphics2D, "getStroke", "()Ljava/awt/Stroke;") => Self::GetObject(STROKE),
+        (SunGraphics2D, "setStroke", "(Ljava/awt/Stroke;)V") => Self::SetStroke,
+        (Graphics2D, "getPaint", "()Ljava/awt/Paint;") => Self::Abstract,
+        (Graphics2D, "setPaint", "(Ljava/awt/Paint;)V") => Self::Abstract,
+        (SunGraphics2D, "getPaint", "()Ljava/awt/Paint;") => Self::GetPaint,
+        (SunGraphics2D, "setPaint", "(Ljava/awt/Paint;)V") => Self::SetPaint,
+        (Graphics | Graphics2D, "translate", "(II)V") => Self::Abstract,
         (SunGraphics2D,"translate","(II)V")=>Self::Transform("translate","(II)V"),
         (Graphics2D,"translate","(DD)V")=>Self::Abstract,
         (SunGraphics2D,"translate","(DD)V")=>Self::Transform("translate","(DD)V"),
@@ -191,7 +211,27 @@ impl Method {
                 }
                 code.push(W::StructNew(class));
             }
-            Self::Color(field) => get(class, field, code),
+            Self::GetObject(field) => get(class, field, code),
+            Self::SetStroke => pen::install(class, linker, code),
+            Self::GetPaint => {
+                get(class, FOREGROUND, code);
+                get(class, PATTERN, code);
+                get(class, PATTERN, code);
+                code.extend([W::RefIsNull, W::TypedSelect(PAYLOAD)]);
+            }
+            Self::SetPaint => {
+                let color = linker.classes.load_builtin(color::CLASS);
+                code.extend([
+                    W::LocalGet(1), W::RefIsNull, W::If(BlockType::Empty), W::Return, W::End,
+                    W::LocalGet(1), W::RefTestNonNull(HeapType::Concrete(color)),
+                    W::If(BlockType::Empty),
+                ]);
+                set(class, FOREGROUND, [W::LocalGet(1)], code);
+                set(class, PATTERN, [W::RefNull(super::super::link::NULL_REF)], code);
+                code.push(W::Else);
+                set(class, PATTERN, [W::LocalGet(1)], code);
+                code.push(W::End);
+            }
             Self::SetPaintObject(field) => {
                 if field == FOREGROUND || field == FONT {
                     code.extend([
@@ -201,6 +241,9 @@ impl Method {
                         W::Return,
                         W::End,
                     ]);
+                }
+                if field == FOREGROUND {
+                    set(class, PATTERN, [W::RefNull(super::super::link::NULL_REF)], code);
                 }
                 set(class, field, [W::LocalGet(1)], code);
             }
@@ -216,8 +259,15 @@ impl Method {
                     code.extend(fast);
                     return Ok(locals);
                 }
+                if matches!(self, Self::Line | Self::Outline) {
+                    pen::draw(class, self, linker, code)?;
+                }
                 get(class, RASTER_TRANSFORM, code);
                 code.extend([W::RefIsNull, W::I32Eqz]);
+                if !matches!(self, Self::Fill(true)) {
+                    get(class, PATTERN, code);
+                    code.extend([W::RefIsNull, W::I32Eqz, W::I32Or]);
+                }
                 get(class, OPTIONS, code);
                 code.extend([W::I32Const(1), W::I32And, W::I32Or, W::If(BlockType::Empty)]);
                 let mut raster = skia::draw(class, self, linker, code)?;
@@ -244,6 +294,12 @@ impl Method {
             | Self::Polygon(_)
             | Self::Oval(_)
             | Self::Text(..) => {
+                if matches!(
+                    self,
+                    Self::Path(false) | Self::Oval(false) | Self::Curve(0 | 2) | Self::Polygon(0 | 1)
+                ) {
+                    pen::draw(class, self, linker, code)?;
+                }
                 return skia::draw(class, self, linker, code);
             }
             Self::CurrentFont => skia::font(class, linker, code)?,
@@ -281,6 +337,12 @@ fn create_from_image<R: Read + Seek>(linker: &mut Linker<R>, code: &mut Vec<W<'s
         W::RefNull(super::super::link::NULL_REF),
         W::I32Const(0),
         W::RefNull(super::super::link::NULL_REF),
+        W::RefNull(super::super::link::NULL_REF),
+    ]);
+    code.extend(stroke::defaults());
+    code.extend([
+        W::StructNew(linker.builtin_instance(Builtin::Desktop(BasicStroke))),
+        W::I32Const(0),
         W::StructNew(linker.builtin_instance(SURFACE)),
     ]);
 }

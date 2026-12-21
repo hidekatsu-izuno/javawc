@@ -69,6 +69,7 @@ pub(super) fn build<R: Read + Seek>(
     ]);
     options::build_flags(l, c);
     c.push(LocalGet(1)); // this_class for full stack map frames
+    field(l.builtin_instance(Context.builtin()), options::HIERARCHY_SLOT, 0, c);
     c.extend([
         StructNew(b),
         LocalSet(B),

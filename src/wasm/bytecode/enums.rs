@@ -253,6 +253,7 @@ pub(super) fn constants(builtin: Builtin, release: u16) -> Option<&'static [&'st
         Builtin::Language(super::language::Class::Management(
             super::language::management::Class::MemoryType,
         )) => Some(super::language::management::memory_pool::TYPES),
+        Builtin::Crypto(super::crypto::Class::KeyRepType) => Some(&["SECRET", "PUBLIC", "PRIVATE"]),
         Builtin::Crypto(super::crypto::Class::CryptoPrimitive) => Some(&[
             "MESSAGE_DIGEST", "SECURE_RANDOM", "BLOCK_CIPHER", "STREAM_CIPHER",
             "MAC", "KEY_WRAP", "PUBLIC_KEY_ENCRYPTION", "SIGNATURE",

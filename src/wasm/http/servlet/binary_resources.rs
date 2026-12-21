@@ -40,6 +40,7 @@ pub(super) fn collect<R: Read + Seek>(
         }
     }
     let mut web = Resources {
+        target: crate::java::JavaVersion::from_release(archive.target_release()).unwrap(),
         welcome,
         mime_types,
         ..Resources::default()

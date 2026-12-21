@@ -13,6 +13,8 @@ use super::{
 #[derive(Clone, Copy)]
 pub(in crate::wasm::bytecode) enum Method {
     Create,
+    Documentation,
+    Loader,
     Init,
     Name,
     SourceVersions,
@@ -24,7 +26,7 @@ impl Method {
     pub fn access(self, class: Class) -> u16 {
         PUBLIC
             | match self {
-                Self::Create => STATIC,
+                Self::Create | Self::Documentation | Self::Loader => STATIC,
                 Self::Run if class == Tool => ABSTRACT | VARARGS,
                 Self::Run => VARARGS,
                 _ => 0,
@@ -38,6 +40,21 @@ impl Method {
         code: &mut Vec<W<'static>>,
     ) -> Result<Vec<ValType>> {
         match self {
+            Self::Loader => {
+                if linker.classes.target_release() >= 9 {
+                    code.push(W::RefNull(NULL_REF));
+                } else {
+                    code.push(W::Call(static_call(
+                        Builtin::ClassLoader,
+                        "getSystemClassLoader",
+                        "()Ljava/lang/ClassLoader;",
+                        linker,
+                    )?));
+                }
+            }
+            Self::Documentation => code.push(W::StructNewDefault(
+                linker.builtin_instance(Builtin::Compiler(JavadocTool)),
+            )),
             Self::Create => {
                 let implementation = Builtin::Compiler(JavacTool);
                 let class = linker.builtin_instance(implementation);
@@ -48,7 +65,11 @@ impl Method {
             }
             Self::Init => {}
             Self::Name => {
-                let name = if class == Tool { "" } else { "javac" };
+                let name = match class {
+                    Tool => "",
+                    JavadocTool => "javadoc",
+                    _ => "javac",
+                };
                 code.push(W::Call(concat::word(name, linker)));
             }
             Self::SourceVersions => source_versions(linker, code)?,
@@ -58,10 +79,14 @@ impl Method {
                 let chars = linker.classes.load("[C")?;
                 code.extend(standard::text(1, string, chars));
                 code.push(W::I32Const(i32::from(linker.classes.target_release())));
-                code.push(W::Call(linker.import(Import::JavaCompilerOption)));
+                code.push(W::Call(linker.import(if class == JavadocTool {
+                    Import::JavadocOption
+                } else {
+                    Import::JavaCompilerOption
+                })));
             }
             Self::Run if class == Tool => code.push(W::Unreachable),
-            Self::Run => return run(linker, code),
+            Self::Run => return run(class == JavadocTool, linker, code),
         }
         Ok(vec![])
     }
@@ -96,7 +121,11 @@ fn source_versions<R: Read + Seek>(
     Ok(())
 }
 
-fn run<R: Read + Seek>(linker: &mut Linker<R>, code: &mut Vec<W<'static>>) -> Result<Vec<ValType>> {
+fn run<R: Read + Seek>(
+    docs: bool,
+    linker: &mut Linker<R>,
+    code: &mut Vec<W<'static>>,
+) -> Result<Vec<ValType>> {
     const ERR: u32 = 3;
     const ARGUMENTS: u32 = 4;
     const INDEX: u32 = 5;
@@ -152,7 +181,11 @@ fn run<R: Read + Seek>(linker: &mut Linker<R>, code: &mut Vec<W<'static>>) -> Re
         W::I32Const(i32::from(linker.classes.target_release())),
         W::I32Const(0),
         W::ArrayNewDefault(chars),
-        W::Call(linker.import(Import::RunJavaCompiler)),
+        W::Call(linker.import(if docs {
+            Import::RunJavadoc
+        } else {
+            Import::RunJavaCompiler
+        })),
         W::LocalSet(DIAGNOSTIC),
         W::LocalSet(STATUS),
         W::LocalGet(DIAGNOSTIC),

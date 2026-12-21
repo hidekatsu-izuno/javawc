@@ -132,6 +132,8 @@ impl Op {
         (EngineResult, "bytesConsumed" | "bytesProduced", "()I") => Self::ResultCount(if name == "bytesConsumed" { 2 } else { 3 }),
         (EngineResult, "sequenceNumber", "()J") => Self::ResultSequence,
         (EngineResult, "toString", STRING) => Self::ResultText,
+        (KeyRepType, "values", "()[Ljava/security/KeyRep$Type;") => Self::Values,
+        (KeyRepType, "valueOf", "(Ljava/lang/String;)Ljava/security/KeyRep$Type;") => Self::ValueOf,
         (CryptoPrimitive, "values", "()[Ljava/security/CryptoPrimitive;") => Self::Values,
         (CryptoPrimitive, "valueOf", "(Ljava/lang/String;)Ljava/security/CryptoPrimitive;") => Self::ValueOf,
         (EngineStatus, "values", "()[Ljavax/net/ssl/SSLEngineResult$Status;") => Self::Values,

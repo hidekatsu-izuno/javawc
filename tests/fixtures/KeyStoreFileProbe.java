@@ -9,6 +9,25 @@ public class KeyStoreFileProbe {
     static void check(File file) throws Exception {
         KeyStore store = KeyStore.getInstance(file, password);
         System.out.println(store.getType() + ":" + store.size() + ":" + store.containsAlias("probe"));
+        if ("JKS".equals(store.getType())) {
+            // Copy the first private-key entry without decrypting it at insertion time.
+            byte[] protectedKey;
+            try (var in = new DataInputStream(new FileInputStream(file))) {
+                in.readInt(); // magic
+                in.readInt(); // version
+                if (in.readInt() != 1 || in.readInt() != 1) throw new AssertionError();
+                in.readUTF();
+                in.readLong();
+                protectedKey = in.readNBytes(in.readInt());
+            }
+            var target = KeyStore.getInstance("JKS");
+            target.load(null, password);
+            target.setKeyEntry("copy", protectedKey, store.getCertificateChain("probe"));
+            Arrays.fill(protectedKey, (byte) 0);
+            if (!Arrays.equals(store.getKey("probe", password).getEncoded(),
+                    target.getKey("copy", password).getEncoded())) throw new AssertionError();
+            System.out.println("protected key copied");
+        }
         KeyStore.PasswordProtection protection = new KeyStore.PasswordProtection(password);
         KeyStore viaParam = KeyStore.getInstance(file, () -> protection);
         System.out.println(viaParam.getType() + ":" + viaParam.getCertificate("probe").equals(store.getCertificate("probe")));

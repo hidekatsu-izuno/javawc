@@ -11,24 +11,13 @@ use crate::wasm::{
 };
 use wasm_encoder::HeapType;
 
-fn file_property<R: Read + Seek>(
-    set: bool,
+pub(super) fn check_status<R: Read + Seek>(
+    status: u32,
+    value: u32,
     linker: &mut Linker<R>,
     code: &mut Vec<W<'static>>,
-) -> Result<()> {
-    let string = linker.runtime_string();
-    let chars = linker.classes.load("[C")?;
-    let value = if set { 2 } else { 1 };
-    let status = value + 1;
+) {
     let release = linker.classes.target_release();
-    code.extend(standard::text(0, string, chars));
-    code.extend([
-        W::I32Const(i32::from(release)),
-        W::I32Const(i32::from(set)),
-        W::Call(linker.import(Import::SecurityProperty)),
-        W::LocalSet(value),
-        W::LocalSet(status),
-    ]);
     if release >= 11 {
         code.extend([W::LocalGet(status), W::If(BlockType::Empty)]);
         let error = if release >= 25 {
@@ -58,6 +47,27 @@ fn file_property<R: Read + Seek>(
         ));
         code.extend([W::Throw(exceptions::TAG), W::End]);
     }
+}
+
+fn file_property<R: Read + Seek>(
+    set: bool,
+    linker: &mut Linker<R>,
+    code: &mut Vec<W<'static>>,
+) -> Result<()> {
+    let string = linker.runtime_string();
+    let chars = linker.classes.load("[C")?;
+    let value = if set { 2 } else { 1 };
+    let status = value + 1;
+    let release = linker.classes.target_release();
+    code.extend(standard::text(0, string, chars));
+    code.extend([
+        W::I32Const(i32::from(release)),
+        W::I32Const(i32::from(set)),
+        W::Call(linker.import(Import::SecurityProperty)),
+        W::LocalSet(value),
+        W::LocalSet(status),
+    ]);
+    check_status(status, value, linker, code);
     if !set {
         code.extend([
             W::LocalGet(value),
@@ -84,6 +94,23 @@ pub(super) fn emit<R: Read + Seek>(
     const PROPERTIES: Builtin = Builtin::Collections(Collection::Properties);
     let field = linker.object_constant(LOOKUP, "securityProperties").index;
     nonnull(0, linker, code);
+    if linker.classes.target_release() >= 25 {
+        code.extend([
+            W::LocalGet(0),
+            W::Call(word("include", linker)),
+            W::Call(linker.string_equals()),
+            W::If(BlockType::Empty),
+        ]);
+        exceptions::throw_new_with_message(
+            linker.exception(Builtin::IllegalArgumentException),
+            W::Call(word(
+                "Key 'include' is reserved and cannot be used as a Security property name.",
+                linker,
+            )),
+            code,
+        );
+        code.push(W::End);
+    }
     if set {
         nonnull(1, linker, code);
         file_property(true, linker, code)?;

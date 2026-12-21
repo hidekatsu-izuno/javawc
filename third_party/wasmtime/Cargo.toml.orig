@@ -101,10 +101,6 @@ cranelift-native = { workspace = true }
 wasmtime-test-util = { workspace = true }
 tokio = { workspace = true, features = ["macros", "sync", "rt-multi-thread"] }
 
-[build-dependencies]
-cc = { workspace = true, optional = true }
-wasmtime-versioned-export-macros = { workspace = true, optional = true }
-
 [[test]]
 name = "host_segfault"
 harness = false
@@ -260,11 +256,9 @@ debug-builtins = [
 
 # Enable support for executing compiled Wasm modules.
 runtime = [
-  "dep:cc",
   "dep:smallvec",
   "dep:mach2",
   "dep:memfd",
-  "dep:wasmtime-versioned-export-macros",
   "dep:windows-sys",
   "pulley-interpreter/interp",
   "dep:wasmtime-unwinder",

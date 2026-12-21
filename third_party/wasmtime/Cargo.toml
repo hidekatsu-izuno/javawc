@@ -173,11 +173,9 @@ rr = [
     "wasmtime-environ/rr",
 ]
 runtime = [
-    "dep:cc",
     "dep:smallvec",
     "dep:mach2",
     "dep:memfd",
-    "dep:wasmtime-versioned-export-macros",
     "dep:windows-sys",
     "pulley-interpreter/interp",
     "dep:wasmtime-unwinder",
@@ -476,15 +474,6 @@ features = [
     "sync",
     "rt-multi-thread",
 ]
-
-[build-dependencies.cc]
-version = "1.2.0"
-optional = true
-
-[build-dependencies.wasmtime-versioned-export-macros]
-version = "=51.0.1"
-optional = true
-package = "wasmtime-internal-versioned-export-macros"
 
 [target.'cfg(all(target_arch = "x86_64", target_os = "linux"))'.dependencies.ittapi]
 version = "0.4.0"

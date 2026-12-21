@@ -641,6 +641,15 @@ pub(crate) fn platform_method_signature(
         ("java/net/NetworkInterface", "getInterfaceAddresses", "()Ljava/util/List;") => {
             return Some("()Ljava/util/List<Ljava/net/InterfaceAddress;>;");
         }
+        ("java/security/KeyStoreSpi", "engineAliases", "()Ljava/util/Enumeration;") => {
+            return Some("()Ljava/util/Enumeration<Ljava/lang/String;>;");
+        }
+        ("java/security/KeyStoreSpi", "engineGetAttributes", "(Ljava/lang/String;)Ljava/util/Set;") => {
+            return Some("(Ljava/lang/String;)Ljava/util/Set<Ljava/security/KeyStore$Entry$Attribute;>;");
+        }
+        ("java/security/KeyStoreSpi", "engineEntryInstanceOf", "(Ljava/lang/String;Ljava/lang/Class;)Z") => {
+            return Some("(Ljava/lang/String;Ljava/lang/Class<+Ljava/security/KeyStore$Entry;>;)Z");
+        }
         ("java/security/KeyStore", "aliases", "()Ljava/util/Enumeration;") => {
             return Some("()Ljava/util/Enumeration<Ljava/lang/String;>;");
         }
@@ -1389,7 +1398,7 @@ pub(crate) fn platform_method_exceptions(
 ) -> &'static [&'static str] {
     if descriptor == "()Ljava/lang/Object;" && matches!((owner, name),
         ("java/security/cert/Certificate" | "java/security/cert/CertPath", "writeReplace")
-        | ("java/security/cert/Certificate$CertificateRep" | "java/security/cert/CertPath$CertPathRep", "readResolve")) {
+        | ("java/security/KeyRep" | "java/security/cert/Certificate$CertificateRep" | "java/security/cert/CertPath$CertPathRep", "readResolve")) {
         return &["java/io/ObjectStreamException"];
     }
     if owner == "java/security/SignedObject" {
@@ -2113,6 +2122,15 @@ pub(crate) fn platform_method_exceptions(
         ],
         ("javax/net/ssl/TrustManagerFactory", "init", "(Ljava/security/KeyStore;)V") =>
             &["java/security/KeyStoreException"],
+        ("java/security/Certificate", "encode" | "decode", _) =>
+            &["java/security/KeyException", "java/io/IOException"],
+        ("java/security/Identity" | "java/security/IdentityScope" | "java/security/Signer",
+            "<init>", "(Ljava/lang/String;Ljava/security/IdentityScope;)V")
+        | ("java/security/Identity", "setPublicKey" | "addCertificate" | "removeCertificate", _)
+        | ("java/security/IdentityScope", "addIdentity" | "removeIdentity", _) =>
+            &["java/security/KeyManagementException"],
+        ("java/security/Signer", "setKeyPair", _) =>
+            &["java/security/InvalidParameterException", "java/security/KeyException"],
         ("java/security/AuthProvider", "login" | "logout", _) => &["javax/security/auth/login/LoginException"],
         ("java/security/Policy", "getInstance", "(Ljava/lang/String;Ljava/security/Policy$Parameters;Ljava/lang/String;)Ljava/security/Policy;") =>
             &["java/security/NoSuchProviderException", "java/security/NoSuchAlgorithmException"],
@@ -2141,6 +2159,11 @@ pub(crate) fn platform_method_exceptions(
             "newInstance",
             "(Ljava/lang/Object;)Ljava/lang/Object;",
         ) => &["java/security/NoSuchAlgorithmException"],
+        ("java/security/SignatureSpi", "engineInitSign" | "engineInitVerify", _) => &["java/security/InvalidKeyException"],
+        ("java/security/SignatureSpi", "engineUpdate", "(Ljava/nio/ByteBuffer;)V") => &[],
+        ("java/security/SignatureSpi", "engineUpdate" | "engineSign" | "engineVerify", _) => &["java/security/SignatureException"],
+        ("java/security/SignatureSpi", "engineSetParameter", "(Ljava/security/spec/AlgorithmParameterSpec;)V") => &["java/security/InvalidAlgorithmParameterException"],
+        ("java/security/SignatureSpi", "engineSetParameter" | "engineGetParameter", _) => &["java/security/InvalidParameterException"],
         ("java/security/MessageDigest", "digest", "([BII)I")
         | ("java/security/MessageDigestSpi", "engineDigest", "([BII)I") => {
             &["java/security/DigestException"]
@@ -2477,6 +2500,17 @@ pub(crate) fn platform_method_exceptions(
             "(Ljava/lang/String;)Ljava/security/KeyStore;"
             | "(Ljava/lang/String;Ljava/security/Provider;)Ljava/security/KeyStore;",
         ) => &["java/security/KeyStoreException"],
+        ("java/security/KeyStoreSpi", "engineGetKey", _) => &[
+            "java/security/NoSuchAlgorithmException", "java/security/UnrecoverableKeyException",
+        ],
+        ("java/security/KeyStoreSpi", "engineStore" | "engineLoad", _) => &[
+            "java/io/IOException", "java/security/NoSuchAlgorithmException", "java/security/cert/CertificateException",
+        ],
+        ("java/security/KeyStoreSpi", "engineGetEntry", _) => &[
+            "java/security/KeyStoreException", "java/security/NoSuchAlgorithmException", "java/security/UnrecoverableEntryException",
+        ],
+        ("java/security/KeyStoreSpi", "engineSetEntry" | "engineSetKeyEntry" | "engineSetCertificateEntry" | "engineDeleteEntry", _) => &["java/security/KeyStoreException"],
+        ("java/security/KeyStoreSpi", "engineProbe", _) => &["java/io/IOException"],
         ("java/security/KeyStore", "aliases", "()Ljava/util/Enumeration;") => {
             &["java/security/KeyStoreException"]
         }
@@ -3096,6 +3130,7 @@ pub(super) fn access(builtin: Builtin, release: u16) -> u16 {
             | super::language::Class::Math
             | super::language::Class::StrictMath
             | super::language::Class::StringConcatFactory
+            | super::language::Class::ObjectMethods
             | super::language::Class::SwitchBootstraps
             | super::language::Class::ExactConversionsSupport
             | super::language::Class::Package
@@ -3901,6 +3936,8 @@ pub(super) fn members(builtin: Builtin, kind: MemberKind, release: u16) -> Vec<(
                 (PUBLIC, "width", "I"),
                 (PUBLIC, "height", "I"),
             ],
+            Builtin::Crypto(super::crypto::Class::Signature) => &[(PROTECTED, "state", "I")],
+            Builtin::Crypto(super::crypto::Class::SignatureSpi) => &[(PROTECTED, "appRandom", "Ljava/security/SecureRandom;")],
             Builtin::DigestInputStream | Builtin::DigestOutputStream => &[(PROTECTED, "digest", "Ljava/security/MessageDigest;")],
             Builtin::Collections(collections::Class::ResourceBundle) => {
                 &[(PROTECTED, "parent", "Ljava/util/ResourceBundle;")]
@@ -4106,6 +4143,10 @@ pub(super) fn members(builtin: Builtin, kind: MemberKind, release: u16) -> Vec<(
                 .map(|(_, descriptor)| descriptor.to_owned())
                 .chain(throwable)
                 .collect(),
+            Builtin::SecurityDomain(class) => super::security_domain::Method::signatures(class)
+                .filter(|&(name, _)| name == CONSTRUCTOR)
+                .map(|(_, descriptor)| descriptor.into())
+                .collect(),
             _ if !throwable.is_empty() => throwable,
             Builtin::Language(super::language::Class::Management(
                 super::language::management::Class::Jmx(class),
@@ -4161,10 +4202,6 @@ pub(super) fn members(builtin: Builtin, kind: MemberKind, release: u16) -> Vec<(
                 .map(|(_, descriptor)| descriptor.into())
                 .collect(),
             Builtin::Reference(class) => super::references::Method::signatures(class)
-                .filter(|&(name, _)| name == CONSTRUCTOR)
-                .map(|(_, descriptor)| descriptor.into())
-                .collect(),
-            Builtin::SecurityDomain(class) => super::security_domain::Method::signatures(class)
                 .filter(|&(name, _)| name == CONSTRUCTOR)
                 .map(|(_, descriptor)| descriptor.into())
                 .collect(),

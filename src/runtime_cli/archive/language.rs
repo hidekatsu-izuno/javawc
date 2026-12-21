@@ -3,6 +3,7 @@ mod distribution;
 mod fdlibm;
 pub(super) mod jaxp;
 mod native_library;
+pub(super) mod property_expansion;
 pub(super) mod security;
 mod runtime_version;
 

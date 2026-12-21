@@ -304,6 +304,7 @@ const OPTIONS: [Builtin; 10] = [
     Builtin::ClassFileApi(ParsedClassHierarchyResolverOption),
 ];
 pub(super) const COUNT: usize = OPTIONS.len();
+pub(super) const HIERARCHY_SLOT: u32 = 9;
 
 fn context<R: Read + Seek>(inherit: bool, l: &mut Linker<R>, c: &mut Code) -> Result<Vec<ValType>> {
     let arr = l.classes.load(OPTION_ARRAY)?;
@@ -514,6 +515,17 @@ fn emit_resolver_get_info<R: Read + Seek>(
             &format!("({CLASS_DESC}){INFO}"),
             l,
         )?),
+        Return,
+        End,
+        // Static resolvers always include java.lang.Object as a root.
+        LocalGet(1),
+        Call(virtual_call(ClassDesc.builtin(), "descriptorString", TEXT, l)?),
+        Call(word("Ljava/lang/Object;", l)),
+        Call(l.string_equals()),
+        If(BlockType::Empty),
+        I32Const(0),
+        RefNull(NULL_REF),
+        StructNew(l.builtin_instance(HierarchyInfo.builtin())),
         Return,
         End,
         RefNull(NULL_REF),

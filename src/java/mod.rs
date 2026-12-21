@@ -22,6 +22,8 @@ pub mod identifier;
 #[doc(hidden)]
 pub mod jar_signing;
 pub(crate) mod manifest;
+#[doc(hidden)]
+pub mod mime_types;
 pub mod module_descriptor;
 pub(crate) mod platform;
 #[doc(hidden)]

@@ -58,46 +58,18 @@ pub(super) fn open<R: Read + Seek>(
         nonnull(STORE_TYPE, linker, code);
     }
 
+    let provider = scratch + 1;
+    store_spi::lookup(class, explicit, scratch, linker, code)?;
     security_domain::algorithm_case(STORE_TYPE, true, linker, code)?;
     let equals = linker.string_equals();
+    let sun = linker.classes.load_builtin(Builtin::SecurityDomain(SecurityClass::SunProvider));
     code.extend([
         W::LocalTee(scratch),
         literal("DKS", linker),
         W::Call(equals),
-        W::If(BlockType::Empty),
-    ]);
-    if explicit {
-        provider_is("SUN", lookup, linker, code);
-        code.extend([W::I32Eqz, W::If(BlockType::Empty)]);
-        missing_type(true, scratch, linker, code)?;
-        code.push(W::End);
-    }
-    code.extend([
+        W::If(BlockType::Result(EXTERN)),
         W::Call(linker.import(Import::KeyStoreDomainOpen)),
-        W::LocalGet(STORE_TYPE),
-    ]);
-    append_provider(explicit, "SUN", lookup, linker, code);
-    let store = instance(KeyStore, linker);
-    code.extend([
-        W::StructNew(store),
-        W::Return,
-        W::End,
-        W::LocalGet(scratch),
-        literal("JKS", linker),
-        W::Call(equals),
-        W::LocalGet(scratch),
-        literal("CASEEXACTJKS", linker),
-        W::Call(equals),
-        W::I32Or,
-        W::If(BlockType::Empty),
-    ]);
-    if explicit {
-        provider_is("SUN", lookup, linker, code);
-        code.extend([W::I32Eqz, W::If(BlockType::Empty)]);
-        missing_type(true, scratch, linker, code)?;
-        code.push(W::End);
-    }
-    code.extend([
+        W::Else,
         W::LocalGet(scratch),
         literal("CASEEXACTJKS", linker),
         W::Call(equals),
@@ -105,67 +77,36 @@ pub(super) fn open<R: Read + Seek>(
         W::I32Const(jca::KEYSTORE_JKS | jca::KEYSTORE_CASE_EXACT),
         W::Call(linker.import(Import::KeyStoreOpenCompatible)),
         W::Else,
+        W::LocalGet(scratch),
+        literal("JKS", linker),
+        W::Call(equals),
+        W::If(BlockType::Result(EXTERN)),
     ]);
     open_compatible(class, true, linker, code)?;
-    code.push(W::End);
-    code.push(W::LocalGet(STORE_TYPE));
-    append_provider(explicit, "SUN", lookup, linker, code);
-    code.extend([
-        W::StructNew(store),
-        W::Return,
-        W::End,
-        W::LocalGet(scratch),
-        literal("PKCS12", linker),
-        W::Call(equals),
-    ]);
-    if explicit {
-        code.push(W::If(BlockType::Result(ValType::I32)));
-        if modern {
-            provider_is("SUN", lookup, linker, code);
-            code.extend([
-                W::If(BlockType::Result(ValType::I32)),
-                W::I32Const(1),
-                W::Else,
-            ]);
-        }
-        provider_is("SunJSSE", lookup, linker, code);
-        if modern {
-            code.push(W::End);
-        }
-        code.extend([W::Else, W::I32Const(0), W::End]);
-    }
-    code.extend([W::I32Eqz, W::If(BlockType::Empty)]);
-    missing_type(explicit, scratch, linker, code)?;
-    code.push(W::End);
+    code.push(W::Else);
+    // Only SUN's PKCS12 service supports the dual-format reader.
     if modern {
+        code.extend([
+            W::LocalGet(provider),
+            W::RefTestNonNull(HeapType::Concrete(sun)),
+            W::If(BlockType::Result(EXTERN)),
+        ]);
         open_compatible(class, false, linker, code)?;
-    } else {
-        code.push(W::Call(linker.import(Import::KeyStoreOpen)));
+        code.push(W::Else);
     }
-    code.push(W::LocalGet(STORE_TYPE));
-    append_provider(
-        explicit,
-        if modern { "SUN" } else { "SunJSSE" },
-        lookup,
-        linker,
-        code,
-    );
-    code.push(W::StructNew(store));
-    Ok(vec![PAYLOAD])
-}
-
-fn append_provider<R: Read + Seek>(
-    explicit: bool,
-    name: &str,
-    lookup: u32,
-    linker: &mut Linker<R>,
-    code: &mut Vec<W<'static>>,
-) {
-    if explicit {
-        code.push(W::LocalGet(SELECTED_PROVIDER));
-    } else {
-        code.extend([literal(name, linker), W::Call(lookup)]);
+    code.push(W::Call(linker.import(Import::KeyStoreOpen)));
+    if modern {
+        code.push(W::End);
     }
+    code.extend([
+        W::End, W::End, W::End,
+        W::LocalGet(STORE_TYPE),
+        W::LocalGet(provider),
+        NULL.clone(),
+        W::I32Const(0),
+        W::StructNew(instance(KeyStore, linker)),
+    ]);
+    Ok(vec![PAYLOAD, PAYLOAD, PAYLOAD, ValType::I32])
 }
 
 fn resolve_provider<R: Read + Seek>(
@@ -222,21 +163,7 @@ fn resolve_provider<R: Read + Seek>(
     Ok(())
 }
 
-fn provider_is<R: Read + Seek>(
-    name: &str,
-    lookup: u32,
-    linker: &mut Linker<R>,
-    code: &mut Vec<W<'static>>,
-) {
-    code.extend([
-        W::LocalGet(SELECTED_PROVIDER),
-        literal(name, linker),
-        W::Call(lookup),
-        W::RefEq,
-    ]);
-}
-
-fn missing_type<R: Read + Seek>(
+pub(super) fn missing_type<R: Read + Seek>(
     explicit: bool,
     scratch: u32,
     linker: &mut Linker<R>,

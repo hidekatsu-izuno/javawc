@@ -111,7 +111,7 @@ impl Kind {
                     ) | (
                         Self::ReadResolve,
                         Some(Builtin::Crypto(
-                            Crypto::CertificateRep | Crypto::CertPathRep
+                            Crypto::KeyRep | Crypto::CertificateRep | Crypto::CertPathRep
                         ))
                     )
                 );

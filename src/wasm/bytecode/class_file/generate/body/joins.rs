@@ -15,6 +15,18 @@ pub(super) fn descriptor<R: Read + Seek>(
     l: &mut Linker<R>,
     c: &mut Code,
 ) -> Result<Vec<ValType>> {
+    c.extend([LocalGet(1), I32Const(9), I32Eq, If(E)]);
+    field(b, CLASS_BUILDER, 0, c);
+    c.extend([
+        cast(l.builtin_instance(DirectBuilder.builtin())),
+        StructGet {
+            struct_type_index: l.builtin_instance(DirectBuilder.builtin()),
+            field_index: 10,
+        },
+        call(ClassEntry.builtin(), "asSymbol", DESC, l)?,
+        Return,
+        End,
+    ]);
     c.extend([LocalGet(1), I32Const(BASE), I32GeS, If(E)]);
     field(b, TYPES, 0, c);
     c.extend([
@@ -82,18 +94,6 @@ pub(super) fn tag<R: Read + Seek>(b: u32, l: &mut Linker<R>, c: &mut Code) -> Re
     let cb = DirectCodeBuilder.builtin();
     let desc = call(cb, "$tagDesc", "(I)Ljava/lang/constant/ClassDesc;", l)?;
     c.extend([
-        LocalGet(1),
-        I32Const(9),
-        I32Eq,
-        LocalGet(2),
-        I32Const(9),
-        I32Eq,
-        I32Or,
-        If(BlockType::Result(PAYLOAD)),
-    ]);
-    object(b, l, c)?;
-    c.extend([
-        Else,
         LocalGet(0),
         LocalGet(0),
         LocalGet(1),
@@ -102,15 +102,10 @@ pub(super) fn tag<R: Read + Seek>(b: u32, l: &mut Linker<R>, c: &mut Code) -> Re
         LocalGet(2),
         desc.clone(),
         call(cb, "$commonType", COMMON, l)?,
-        End,
         LocalSet(3),
     ]);
     for i in [1, 2] {
         c.extend([
-            LocalGet(i),
-            I32Const(9),
-            I32Ne,
-            If(E),
             LocalGet(3),
             LocalGet(0),
             LocalGet(i),
@@ -119,7 +114,6 @@ pub(super) fn tag<R: Read + Seek>(b: u32, l: &mut Linker<R>, c: &mut Code) -> Re
             If(E),
             LocalGet(i),
             Return,
-            End,
             End,
         ]);
     }
@@ -215,11 +209,32 @@ pub(super) fn common<R: Read + Seek>(
     ]);
     object(b, l, c)?;
     c.extend([Return, End]);
-    // Collect ancestors of the first class and walk the second chain up to
-    // the nearest shared ancestor. Stop on missing metadata or a cycle.
-    let resolver = ClassHierarchyResolver.builtin();
-    let (list, init) = collections::constructor(b, LIST_T, "()V", l)?;
+    // Arrays only merge recursively when both operands are arrays.
+    c.extend([LocalGet(1), call(d, "isArray", "()Z", l)?, If(E)]);
+    object(b, l, c)?;
+    c.extend([Return, End, LocalGet(1)]);
+    object(b, l, c)?;
     c.extend([
+        call(d, "equals", "(Ljava/lang/Object;)Z", l)?,
+        If(E),
+        LocalGet(1),
+        Return,
+        End,
+    ]);
+
+    // Resolve lazily so methods without reference joins need no class loader.
+    let resolver = ClassHierarchyResolver.builtin();
+    let class = l.builtin_instance(DirectBuilder.builtin());
+    let (list, init) = collections::constructor(b, LIST_T, "()V", l)?;
+    field(b, RESOLVER, 0, c);
+    c.extend([LocalTee(3), RefIsNull, If(E)]);
+    field(b, CLASS_BUILDER, 0, c);
+    c.push(LocalSet(4));
+    field(class, 11, 4, c);
+    c.extend([
+        LocalTee(4),
+        RefIsNull,
+        If(BlockType::Result(PAYLOAD)),
         Call(static_call(
             b,
             resolver,
@@ -227,11 +242,32 @@ pub(super) fn common<R: Read + Seek>(
             "()Ljava/lang/classfile/ClassHierarchyResolver;",
             l,
         )?),
+        Else,
+        LocalGet(4),
+        call(
+            ClassHierarchyResolverOption.builtin(),
+            "classHierarchyResolver",
+            "()Ljava/lang/classfile/ClassHierarchyResolver;",
+            l,
+        )?,
+        End,
+        call(
+            resolver,
+            "cached",
+            "()Ljava/lang/classfile/ClassHierarchyResolver;",
+            l,
+        )?,
         LocalSet(3),
+        LocalGet(0),
+        cast(b),
+        LocalGet(3),
+        put(b, RESOLVER),
+        End,
         StructNewDefault(list),
         LocalTee(4),
         Call(init),
     ]);
+    // Collect ancestors of the first class, then walk the other chain.
     let info = l.builtin_instance(HierarchyInfo.builtin());
     for i in [1, 2] {
         c.extend([
@@ -254,7 +290,44 @@ pub(super) fn common<R: Read + Seek>(
         } else {
             c.extend([If(E), LocalGet(i), Return, End]);
         }
-        c.extend([LocalGet(3),LocalGet(i),call(resolver,"getClassInfo","(Ljava/lang/constant/ClassDesc;)Ljava/lang/classfile/ClassHierarchyResolver$ClassHierarchyInfo;",l)?,LocalTee(5),RefIsNull,BrIf(1)]);
+        c.extend([LocalGet(3), LocalGet(i),
+            call(resolver,"getClassInfo","(Ljava/lang/constant/ClassDesc;)Ljava/lang/classfile/ClassHierarchyResolver$ClassHierarchyInfo;",l)?,
+            LocalTee(5),RefIsNull]);
+        reject(Builtin::IllegalArgumentException, l, c);
+        if i == 1 {
+            // The incoming value can be stored as the target interface.
+            field(info, 0, 5, c);
+            c.extend([
+                LocalGet(6),
+                I32Eqz,
+                I32And,
+                If(E),
+                LocalGet(2),
+                call(d, "isArray", "()Z", l)?,
+                I32Eqz,
+            ]);
+            for name in ["Ljava/lang/Cloneable;", "Ljava/io/Serializable;"] {
+                c.extend([
+                    LocalGet(1),
+                    call(d, "descriptorString", TEXT, l)?,
+                    Call(word(name, l)),
+                    Call(l.string_equals()),
+                    I32Or,
+                ]);
+            }
+            c.extend([
+                If(E),
+                LocalGet(1),
+                Return,
+                End,
+                End,
+                LocalGet(2),
+                call(d, "isArray", "()Z", l)?,
+                If(E),
+            ]);
+            object(b, l, c)?;
+            c.extend([Return, End]);
+        }
         field(info, 1, 5, c);
         c.extend([
             LocalTee(i),

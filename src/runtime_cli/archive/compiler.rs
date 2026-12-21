@@ -1,6 +1,7 @@
 //! Runtime entry point for the Rust Java source-to-classfile compiler.
 
 mod file_manager;
+mod documentation;
 mod modules;
 
 use std::io::Cursor;
@@ -35,6 +36,7 @@ pub(super) fn link<T: 'static>(
     runtime: fn(&mut T) -> &mut Runtime,
 ) -> Result<()> {
     file_manager::link(linker, runtime)?;
+    documentation::link(linker, runtime)?;
     modules::link(linker, runtime)?;
     linker.func_wrap(
         MODULE,

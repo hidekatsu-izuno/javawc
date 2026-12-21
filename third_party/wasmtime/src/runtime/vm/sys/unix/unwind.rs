@@ -20,47 +20,55 @@ pub enum UnwindRegistration {
     },
 }
 
-// Keep this layout in sync with `struct Libunwind` in helpers.c.
+// The ELF table below contains these three nullable function pointers in order.
 #[repr(C)]
-#[derive(Default)]
+#[derive(Clone, Copy, Default)]
 struct Libunwind {
     add_dynamic_fde: Option<UnwindFn>,
     add_dynamic_eh_frame_section: Option<UnwindFn>,
     remove_dynamic_eh_frame_section: Option<UnwindFn>,
 }
 
-cfg_select! {
-    // FIXME: at least on the `gcc-arm-linux-gnueabihf` toolchain on Ubuntu
-    // these symbols are not provided by default like they are on other targets.
-    // I'm not ARM expert so I don't know why. For now though consider this an
-    // optional integration feature with the platform and stub out the functions
-    // to do nothing which won't break any tests it just means that
-    // runtime-generated backtraces won't have the same level of fidelity they
-    // do on other targets.
-    target_arch = "arm" => {
-        unsafe extern "C" fn __register_frame(_: *const u8) {}
-        unsafe extern "C" fn __deregister_frame(_: *const u8) {}
-        unsafe fn wasmtime_libunwind() -> Libunwind {
-            Libunwind::default()
-        }
+unsafe extern "C" {
+    fn __register_frame(fde: *const u8);
+    fn __deregister_frame(fde: *const u8);
+}
+
+// Use the linker's weak relocations even for static binaries. Missing symbols
+// resolve to null. No instructions are emitted and no external assembler runs.
+#[cfg(not(target_vendor = "apple"))]
+mod elf {
+    use super::Libunwind;
+    core::arch::global_asm!(
+        ".weak __unw_add_dynamic_fde",
+        ".weak __unw_add_dynamic_eh_frame_section",
+        ".weak __unw_remove_dynamic_eh_frame_section",
+        ".pushsection .data.rel.ro, \"aw\"",
+        ".balign 8",
+        concat!(".global ", wasmtime_versioned_export_macros::versioned_stringify_ident!(wasmtime_libunwind)),
+        concat!(".hidden ", wasmtime_versioned_export_macros::versioned_stringify_ident!(wasmtime_libunwind)),
+        concat!(wasmtime_versioned_export_macros::versioned_stringify_ident!(wasmtime_libunwind), ":"),
+        ".quad __unw_add_dynamic_fde",
+        ".quad __unw_add_dynamic_eh_frame_section",
+        ".quad __unw_remove_dynamic_eh_frame_section",
+        ".popsection",
+    );
+    unsafe extern "C" {
+        #[link_name = wasmtime_versioned_export_macros::versioned_stringify_ident!(wasmtime_libunwind)]
+        pub(super) static API: Libunwind;
     }
-    _ => {
-        unsafe extern "C" {
-            fn __register_frame(fde: *const u8);
-            fn __deregister_frame(fde: *const u8);
-            #[wasmtime_versioned_export_macros::versioned_link]
-            fn wasmtime_libunwind() -> Libunwind;
-        }
-    }
+    // SAFETY: the table matches the repr(C) layout on 64-bit native hosts.
+    const _: () = assert!(size_of::<Libunwind>() == 24);
 }
 
 impl Libunwind {
     fn get() -> &'static Self {
         static LIBUNWIND: OnceLock<Libunwind> = OnceLock::new();
         LIBUNWIND.get_or_init(|| {
-            // SAFETY: the C helper returns nullable function pointers with the
-            // signatures and layout declared above.
-            let api = unsafe { wasmtime_libunwind() };
+            #[cfg(not(target_vendor = "apple"))]
+            let api = unsafe { elf::API };
+            #[cfg(target_vendor = "apple")]
+            let api = Libunwind::default();
             #[cfg(target_os = "macos")]
             let api = {
                 let mut api = api;
@@ -92,7 +100,7 @@ impl Libunwind {
     /// `__register_frame` so I don't think that interacts with this.
     fn is_libunwind(&self) -> bool {
         // macOS always uses the libunwind convention.
-        cfg!(target_os = "macos") || self.add_dynamic_fde.is_some()
+        cfg!(target_vendor = "apple") || self.add_dynamic_fde.is_some()
     }
 }
 

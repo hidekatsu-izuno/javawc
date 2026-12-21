@@ -251,7 +251,11 @@ pub(super) fn draw<R: Read + Seek>(
                 _ => 2,
             }));
             for i in 1..=4 {
-                code.push(W::LocalGet(i))
+                code.push(W::LocalGet(i));
+                if i <= 2 || matches!(method, Method::Line) {
+                    get(class, if i % 2 == 1 { TRANSLATE_X } else { TRANSLATE_Y }, code);
+                    code.push(W::I32Add);
+                }
             }
             code.push(W::Call(linker.import(Import::GraphicsShape)));
         }
@@ -334,6 +338,10 @@ pub(super) fn draw<R: Read + Seek>(
         }
         code.extend([W::Call(color), W::LocalSet(rgb)]);
     }
+    let patterned = !blit && !matches!(method, Method::Fill(true));
+    let paint = patterned
+        .then(|| pattern::Pattern::begin(class, method, target, linker, code))
+        .transpose()?;
     code.extend([
         W::Loop(BlockType::Empty),
         W::LocalGet(mask),
@@ -351,6 +359,11 @@ pub(super) fn draw<R: Read + Seek>(
         W::LocalSet(x),
         W::LocalGet(len),
         W::If(BlockType::Empty),
+    ]);
+    if let Some(paint) = &paint {
+        paint.begin_span(x, y, len, rgb, linker, code)?;
+    }
+    code.extend([
         W::LocalGet(target),
         W::LocalGet(x),
         W::LocalGet(y),
@@ -374,12 +387,22 @@ pub(super) fn draw<R: Read + Seek>(
         W::I32Const(if blit { image::BLIT } else { i32::from(matches!(method, Method::Fill(true))) }),
     ]);
     get(class, CLIP, code);
-    code.extend([W::Call(draw), W::Br(1), W::End, W::End]);
+    code.push(W::Call(draw));
+    if let Some(paint) = &paint {
+        paint.end_span(x, code);
+    }
+    code.extend([W::Br(1), W::End, W::End]);
+    if let Some(paint) = paint {
+        paint.dispose(linker, code)?;
+    }
     if blit {
         code.push(W::I32Const(1));
     }
     let mut locals = vec![PAYLOAD, PAYLOAD, ValType::Ref(RefType::EXTERNREF)];
     locals.extend([ValType::I32; 6]);
+    if patterned {
+        locals.extend(pattern::Pattern::LOCALS);
+    }
     Ok(locals)
 }
 

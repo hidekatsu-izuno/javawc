@@ -354,7 +354,7 @@ Tomcat 11.0.27 の Jasper は、`jsp:param` の通常の `value` 属性を URL �
 
 ## Tomcat の互換性メモ — jsp:element の属性式で加算が文字列連結になる
 
-OpenJDK 25 と Tomcat 11.0.27 で、Jasper が生成する Java ソースを確認した。次の例では属性式の周りに括弧がなく、開始タグを作る文字列に `first` と `second` が順に連結される。
+Tomcat 11.0.27 で、Jasper が生成する Java ソースを確認した。次の例では属性式の周りに括弧がなく、開始タグを作る文字列に `first` と `second` が順に連結される。
 
 ```jsp
 <% int first = 10; int second = 2; %>
@@ -366,7 +366,7 @@ OpenJDK 25 と Tomcat 11.0.27 で、Jasper が生成する Java ソースを確�
 | `first + second` | `total="102"` | `total="12"` |
 | さらに `difference="<%= first - second %>"` を追加 | String と int の減算としてコンパイルエラー | `total="12" difference="8"` |
 
-[Jakarta Server Pages 4.0 第1.14.1節と第5.11節](https://jakarta.ee/specifications/pages/4.0/jakarta-server-pages-spec-4.0) は実行時属性値を式の値として扱う。一方、`jsp:element` で直接指定する標準属性は `name` で、出力要素の属性を表す標準の形式は `jsp:attribute`。上記は両処理系が追加で受理する直接指定形式の比較であり、OpenJDK 自体の問題ではない。現在の [javawc の変換処理](../src/wasm/http/servlet/descriptor/pages/scripting/element.rs) は Java 式を括弧で囲んでから連結する。
+[Jakarta Server Pages 4.0 第1.14.1節と第5.11節](https://jakarta.ee/specifications/pages/4.0/jakarta-server-pages-spec-4.0) は実行時属性値を式の値として扱う。一方、`jsp:element` で直接指定する標準属性は `name` で、出力要素の属性を表す標準の形式は `jsp:attribute`。現在の [javawc の変換処理](../src/wasm/http/servlet/descriptor/pages/scripting/element.rs) は Java 式を括弧で囲んでから連結する。
 
 ## Tomcat の互換性メモ — JSPX の tagdependent 本文で XML 属性だけ EL が評価される
 

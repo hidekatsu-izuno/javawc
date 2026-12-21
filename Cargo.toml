@@ -5,7 +5,12 @@ edition = "2024"
 license = "GPL-2.0-only WITH Classpath-exception-2.0"
 default-run = "javawc-cli"
 autobins = false
-exclude = ["/third_party/openjdk", "/third_party/tomcat"]
+exclude = [
+    "/third_party/openjdk",
+    "/third_party/tomcat/*",
+    "!/third_party/tomcat/LICENSE",
+    "!/third_party/tomcat/NOTICE",
+]
 
 [[bin]]
 name = "javawc-cli"
@@ -116,3 +121,4 @@ tokio = { version = "1", features = ["test-util"] }
 encoding_rs = { path = "third_party/encoding_rs" }
 h2 = { path = "third_party/h2" }
 wasmtime = { path = "third_party/wasmtime" }
+wasmtime-internal-fiber = { path = "third_party/wasmtime-internal-fiber" }

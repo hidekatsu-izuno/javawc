@@ -35,11 +35,11 @@ with socket.socket() as listener:
     listener.listen()
     endpoint = '127.0.0.1:' + str(listener.getsockname()[1])
     threading.Thread(target=observe, args=(listener,), daemon=True).start()
-    def run(setting=None):
+    def run(setting=None, *properties):
         args = [cli, 'run', '--allow-dir', f'{inputs}::/config', '--allow-net', endpoint]
         if setting is not None:
             args.append('-Djava.security.properties=' + setting)
-        result = subprocess.check_output([*args, app], timeout=30)
+        result = subprocess.check_output([*args, *properties, app], timeout=30)
         if attempted.is_set():
             raise AssertionError(f'network access for {setting}')
         return result
@@ -52,15 +52,18 @@ with socket.socket() as listener:
             for prefix in ('', '='):
                 if run(prefix + url) != expected:
                     raise AssertionError(f'{version} {prefix}{url} changed settings')
+                if run(prefix + '${remote}', '-Dremote=' + url) != expected:
+                    raise AssertionError(f'{version} expanded remote setting changed defaults')
             if version == '25':
                 # A remote URI must not accidentally resolve as a local filename.
                 alias = inputs / (scheme + ':') / endpoint
                 alias.mkdir(parents=True)
                 (alias / 'extra').write_text('keystore.type=unexpected\n')
-                (inputs / 'settings').write_text(f'include {url}\n')
-                if run('/config/settings').splitlines() != [
-                    b'java.lang.InternalError', b'java.nio.file.NoSuchFileException'
-                ]:
-                    raise AssertionError('remote include was not rejected')
+                for path in (url, '${remote}'):
+                    (inputs / 'settings').write_text(f'include {path}\n')
+                    if run('/config/settings', '-Dremote=' + url).splitlines() != [
+                        b'java.lang.InternalError', b'java.nio.file.NoSuchFileException'
+                    ]:
+                        raise AssertionError('remote include was not rejected')
         print(f'PASS local security properties only (Java {version})', flush=True)
 PY

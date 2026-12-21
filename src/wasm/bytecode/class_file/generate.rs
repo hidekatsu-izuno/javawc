@@ -23,12 +23,12 @@ const CLASS_DESC: &str =
     "(Ljava/lang/constant/ClassDesc;)Ljava/lang/classfile/constantpool/ClassEntry;";
 const BUILD: &str = "(Ljava/lang/classfile/constantpool/ClassEntry;Ljava/lang/classfile/constantpool/ConstantPoolBuilder;Ljava/util/function/Consumer;)[B";
 const WITH: &str = "(Ljava/lang/classfile/ClassFileElement;)Ljava/lang/classfile/ClassFileBuilder;";
-// Pool, major, minor, flags, superclass, interfaces, attributes, fields, methods, debug options.
-pub(super) const FIELDS: [ValType; 11] = [
-    PAYLOAD, INT, INT, INT, PAYLOAD, PAYLOAD, PAYLOAD, PAYLOAD, PAYLOAD, INT, PAYLOAD,
+// Pool, major, minor, flags, superclass, interfaces, attributes, fields, methods, flags, this class and hierarchy option.
+pub(super) const FIELDS: [ValType; 12] = [
+    PAYLOAD, INT, INT, INT, PAYLOAD, PAYLOAD, PAYLOAD, PAYLOAD, PAYLOAD, INT, PAYLOAD, PAYLOAD,
 ];
-// Member pool, name, descriptor, flags and attributes.
-pub(super) const MEMBER_FIELDS: [ValType; 5] = [PAYLOAD, PAYLOAD, PAYLOAD, INT, PAYLOAD];
+// Member pool, name, descriptor, flags, attributes and owning class builder.
+pub(super) const MEMBER_FIELDS: [ValType; 6] = [PAYLOAD, PAYLOAD, PAYLOAD, INT, PAYLOAD, PAYLOAD];
 const FIELD_LIST: u32 = 7;
 const METHOD_LIST: u32 = 8;
 
@@ -422,6 +422,17 @@ fn member<R: Read + Seek>(
             I32Const(0)
         },
         LocalGet(attrs),
+        LocalGet(0),
+    ]);
+    if chained {
+        // A method created by a transform inherits the terminal builder's context.
+        let view = l.builtin_instance(ChainedClassBuilder.builtin());
+        c.extend([LocalSet(member), Block(E), Loop(E), LocalGet(member),
+            RefTestNonNull(HeapType::Concrete(view)), I32Eqz, BrIf(1)]);
+        field(view, 0, member, c);
+        c.extend([LocalSet(member), Br(0), End, End, LocalGet(member)]);
+    }
+    c.extend([
         StructNew(ty),
         LocalSet(member),
     ]);

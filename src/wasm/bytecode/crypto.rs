@@ -18,6 +18,7 @@ pub(super) mod engine;
 mod factory;
 mod factory_native;
 mod key_selection;
+mod key_rep;
 mod interface_specs;
 mod cipher_specs;
 mod jsse;
@@ -72,6 +73,8 @@ const PROTOCOLS: &str = "()[Ljava/lang/String;";
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Class {
+    KeyRep,
+    KeyRepType,
     SignedObject,
     Signature,
     SignatureSpi,
@@ -382,6 +385,7 @@ pub(super) enum Class {
     ManagerFactoryParameters,
     CertPathTrustManagerParameters,
     KeyStore,
+    KeyStoreSpi,
     KeyStoreEntry,
     KeyStoreEntryAttribute,
     TrustedCertificateEntry,
@@ -390,6 +394,8 @@ pub(super) enum Class {
     CallbackProtection,
     KeyStoreBuilder,
     LoadedStoreBuilder,
+    TypedStoreBuilder,
+    SimpleStoreParameter,
     FileStoreBuilder,
     Pkcs12Attribute,
     LoadStoreParameter,
@@ -525,6 +531,8 @@ pub(super) use signature::parameters::{MGF_CONSTANTS, emit_constant as emit_sign
 
 impl Class {
     pub const ALL: &[Self] = &[
+        KeyRep,
+        KeyRepType,
         SignedObject,
         Signature,
         SignatureSpi,
@@ -835,6 +843,7 @@ impl Class {
         ManagerFactoryParameters,
         CertPathTrustManagerParameters,
         KeyStore,
+        KeyStoreSpi,
         KeyStoreEntry,
         KeyStoreEntryAttribute,
         TrustedCertificateEntry,
@@ -843,6 +852,8 @@ impl Class {
         CallbackProtection,
         KeyStoreBuilder,
         LoadedStoreBuilder,
+        TypedStoreBuilder,
+        SimpleStoreParameter,
         FileStoreBuilder,
         Pkcs12Attribute,
         LoadStoreParameter,
@@ -974,6 +985,8 @@ impl Class {
 
     pub fn name(self) -> &'static str {
         match self {
+            KeyRep => "java/security/KeyRep",
+            KeyRepType => "java/security/KeyRep$Type",
             SignedObject => "java/security/SignedObject",
             Signature => "java/security/Signature",
             SignatureSpi => "java/security/SignatureSpi",
@@ -1284,6 +1297,7 @@ impl Class {
             ManagerFactoryParameters => "javax/net/ssl/ManagerFactoryParameters",
             CertPathTrustManagerParameters => "javax/net/ssl/CertPathTrustManagerParameters",
             KeyStore => "java/security/KeyStore",
+            KeyStoreSpi => "java/security/KeyStoreSpi",
             KeyStoreEntry => "java/security/KeyStore$Entry",
             KeyStoreEntryAttribute => "java/security/KeyStore$Entry$Attribute",
             TrustedCertificateEntry => "java/security/KeyStore$TrustedCertificateEntry",
@@ -1292,6 +1306,8 @@ impl Class {
             KeyStoreBuilder => "java/security/KeyStore$Builder",
             FileStoreBuilder => "java/security/KeyStore$Builder$FileBuilder",
             LoadedStoreBuilder => "java/security/KeyStore$Builder$1",
+            TypedStoreBuilder => "java/security/KeyStore$Builder$2",
+            SimpleStoreParameter => "java/security/KeyStore$SimpleLoadStoreParameter",
             PrivateKeyEntry => "java/security/KeyStore$PrivateKeyEntry",
             Pkcs12Attribute => "java/security/PKCS12Attribute",
             LoadStoreParameter => "java/security/KeyStore$LoadStoreParameter",
@@ -1425,7 +1441,7 @@ impl Class {
     pub fn parent(self) -> Builtin {
         use Builtin::Crypto as Api;
         match self {
-            LoadedStoreBuilder | FileStoreBuilder => Api(KeyStoreBuilder),
+            TypedStoreBuilder | LoadedStoreBuilder | FileStoreBuilder => Api(KeyStoreBuilder),
             CipherInputStream => Builtin::FilterInputStream,
             CipherOutputStream => Builtin::FilterOutputStream,
             HttpsConnection => Builtin::HttpUrlConnection,
@@ -1464,7 +1480,7 @@ impl Class {
             NullCipher => Api(Cipher),
             InvalidParameter => Builtin::IllegalArgumentException,
             HandshakeEvent | SslSessionBindingEvent => Builtin::Beans(super::beans::Class::EventObject),
-            DrbgCapability | CryptoPrimitive | EngineStatus | HandshakeStatus | RoundingMode | CertPathBasicReason | PkixReason | PkixRevocationOption
+            KeyRepType | DrbgCapability | CryptoPrimitive | EngineStatus | HandshakeStatus | RoundingMode | CertPathBasicReason | PkixReason | PkixRevocationOption
             | CrlReason => Builtin::Enum,
             SslException => Builtin::IOException,
             SslProtocolException | HandshakeException | PeerUnverifiedException | SslKeyException => Api(SslException),
@@ -1630,7 +1646,7 @@ impl Class {
             | SocketImpl | DatagramSocketImpl | SocketAddress
             | MessageDigestSpi
             | SecureRandomSpi => PUBLIC | ABSTRACT,
-            DrbgCapability | CryptoPrimitive | EngineStatus | HandshakeStatus | RoundingMode | CertPathBasicReason | PkixReason | PkixRevocationOption
+            KeyRepType | DrbgCapability | CryptoPrimitive | EngineStatus | HandshakeStatus | RoundingMode | CertPathBasicReason | PkixReason | PkixRevocationOption
             | CrlReason => PUBLIC | FINAL | ENUM,
             X500Principal
             | SniHostName
@@ -1653,8 +1669,8 @@ impl Class {
             DsaPublicImpl | DsaPrivateImpl | EcPublicImpl | EcPrivateImpl | EdEcPublicImpl
             | EdEcPrivateImpl | RsaPublicImpl | RsaPrivateImpl | RsaSimplePrivateImpl
             | XecPublicImpl | XecPrivateImpl => FINAL,
-            KeyStoreBuilder => PUBLIC | ABSTRACT,
-            LoadedStoreBuilder | FileStoreBuilder | DefaultVerifier => FINAL,
+            KeyStoreBuilder | KeyStoreSpi => PUBLIC | ABSTRACT,
+            SimpleStoreParameter | TypedStoreBuilder | LoadedStoreBuilder | FileStoreBuilder | DefaultVerifier => FINAL,
             HttpsConnection | SslContextSpi | KeyManagerSpi | TrustManagerSpi => PUBLIC | ABSTRACT,
             HostnameVerifier | HandshakeListener => PUBLIC | ABSTRACT | INTERFACE,
             SslConstants => PUBLIC | FINAL,
@@ -1684,7 +1700,7 @@ impl Class {
         match self {
             Key => &[Builtin::Serializable],
             KeyPair => &[Builtin::Serializable],
-            SignedObject | CertPath | CertificateRep | CertPathRep => &[Builtin::Serializable],
+            KeyRep | SignedObject | CertPath | CertificateRep | CertPathRep => &[Builtin::Serializable],
             SecureRandomSpi => &[Builtin::Serializable],
             DrbgInstantiation | DrbgNextBytes | DrbgReseed => &[Api(SecureRandomParameters)],
             CertPathParameters | CertStoreParameters | CertSelector | CrlSelector => {
@@ -1702,7 +1718,7 @@ impl Class {
             PkixChecker => &[Api(CertPathChecker), Builtin::Cloneable],
             PkixParameters => &[Api(CertPathParameters)],
             CertPathTrustManagerParameters => &[Api(ManagerFactoryParameters)],
-            DomainLoadStoreParameter => &[Api(LoadStoreParameter)],
+            SimpleStoreParameter | DomainLoadStoreParameter => &[Api(LoadStoreParameter)],
             PasswordProtection => &[Api(ProtectionParameter), Api(Destroyable)],
             CallbackProtection => &[Api(ProtectionParameter)],
             TrustedCertificateEntry | SecretKeyEntry | PrivateKeyEntry => &[Api(KeyStoreEntry)],
@@ -1843,8 +1859,10 @@ impl Class {
         match self {
             InterruptedIo => &[ValType::I32],
             HttpsConnection => &[PAYLOAD; 2],
+            KeyRep => &[PAYLOAD; 4],
             SignedObject => &[PAYLOAD; 3],
-            Signature => &[EXTERN, PAYLOAD, PAYLOAD],
+            SignatureSpi => &[EXTERN, PAYLOAD],
+            Signature => &[PAYLOAD, PAYLOAD, ValType::I32],
             DsaParameterSpec | EcParameterSpec | EcPoint | EcField | EcFieldFp | EllipticCurve
             | EdEcPoint | RsaOtherPrimeInfo => interface_specs::fields(self),
             PublicKeyImpl => &[EXTERN],
@@ -1915,7 +1933,9 @@ impl Class {
             XmlDomVerify => &[PAYLOAD],
             SslContext => &[EXTERN, PAYLOAD, PAYLOAD, PAYLOAD, PAYLOAD, PAYLOAD, PAYLOAD, PAYLOAD],
             SessionContextImpl => &[EXTERN],
-            KeyStore => &[EXTERN, PAYLOAD, PAYLOAD],
+            KeyStore => &[EXTERN, PAYLOAD, PAYLOAD, PAYLOAD, ValType::I32],
+            TypedStoreBuilder => &[PAYLOAD, PAYLOAD, ValType::I32, PAYLOAD, PAYLOAD],
+            SimpleStoreParameter => &[PAYLOAD],
             LoadedStoreBuilder => &[PAYLOAD, PAYLOAD, ValType::I32],
             FileStoreBuilder => &[PAYLOAD; 7],
             CallbackProtection => &[PAYLOAD],
@@ -2083,6 +2103,7 @@ enum Op {
     Finish(bool),
     FinishInto,
     Reset,
+    KeyRep(bool),
     KeyInit(bool),
     KeyBytes,
     KeyFormat,
@@ -2182,6 +2203,8 @@ impl Method {
         (Key | AlgorithmMethod, "getAlgorithm", STRING) => Op::Abstract,
         (Key, "getFormat", STRING) => Op::Abstract,
         (Key, "getEncoded", "()[B") => Op::Abstract,
+        (KeyRep, "<init>", "(Ljava/security/KeyRep$Type;Ljava/lang/String;Ljava/lang/String;[B)V") => Op::KeyRep(false),
+        (KeyRep, "readResolve", "()Ljava/lang/Object;") => Op::KeyRep(true),
         (SecretKeySpec, "<init>", "([BLjava/lang/String;)V") => Op::KeyInit(false),
         (SecretKeySpec, "<init>", "([BIILjava/lang/String;)V") => Op::KeyInit(true),
         (SecretKeySpec | RawSecretKey, "getAlgorithm", STRING) => Op::Algorithm,
@@ -2479,7 +2502,7 @@ impl Method {
                 flags: socket.flags(),
             });
         };
-        if matches!(op, Op::TlsConstruct) {
+        if matches!(op, Op::TlsConstruct | Op::KeyRep(true)) {
             return Some(Self { op, flags: crate::java::classfile::PROTECTED });
         }
         let flags = PUBLIC
@@ -2567,7 +2590,8 @@ impl Method {
             Op::Jsse(jsse::Op::HttpsSession) => 12,
             Op::Drbg(_) => 9,
             Op::Random(method) => method.since(),
-            Op::KeyEntry(trust::key_entry::Method::StoreAttributes) => 18,
+            Op::KeyEntry(trust::key_entry::Method::StoreAttributes | trust::key_entry::Method::SpiAttributes) => 18,
+            Op::KeyEntry(trust::key_entry::Method::SpiProbe) => 9,
             Op::KeyEntry(trust::key_entry::Method::FileOpen(_) | trust::key_entry::Method::FileBuilder(false)) => 9,
             Op::Socket(socket::Op::CustomInit(true)) => 12,
             Op::SocketImplOp(method) => method.since(),
@@ -2611,6 +2635,9 @@ impl Method {
         let mac = owner == Mac;
         if matches!(owner, SslContext | TrustFactory | KeyFactory) {
             jsse_provider::dispatch(self.op, owner, class, linker, &mut code)?;
+        }
+        if owner == KeyStore {
+            trust::store_spi::dispatch(self.op, class, linker, &mut code)?;
         }
         if owner == MessageDigest {
             digest::dispatch(self.op, class, linker, &mut code)?;
@@ -2820,6 +2847,7 @@ impl Method {
                     set_field(class, jce::spi::MAC_DIRTY, [W::I32Const(0)], &mut code);
                 }
             }
+            Op::KeyRep(read) => locals.extend(key_rep::emit(class,read,linker,&mut code)?),
             Op::KeyInit(range) => {
                 let bytes = linker.classes.load("[B")?;
                 let (algorithm, length, buffer) = if range { (4, 3, 5) } else { (2, 3, 4) };

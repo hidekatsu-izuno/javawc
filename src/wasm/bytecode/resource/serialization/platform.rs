@@ -128,6 +128,10 @@ pub(in crate::wasm::bytecode) fn slot(builtin: Builtin, name: &str) -> Option<u3
         }
         (Builtin::IoException(io::Class::OptionalData), "eof") => io::OPTIONAL_EOF,
         (Builtin::IoException(io::Class::OptionalData), "length") => io::OPTIONAL_LENGTH,
+        (Builtin::Crypto(CryptoClass::KeyRep), "type") => 0,
+        (Builtin::Crypto(CryptoClass::KeyRep), "algorithm") => 1,
+        (Builtin::Crypto(CryptoClass::KeyRep), "format") => 2,
+        (Builtin::Crypto(CryptoClass::KeyRep), "encoded") => 3,
         (Builtin::Crypto(CryptoClass::SignedObject), "content") => 0,
         (Builtin::Crypto(CryptoClass::SignedObject), "signature") => 1,
         (Builtin::Crypto(CryptoClass::SignedObject), "thealgorithm") => 2,
@@ -177,6 +181,11 @@ pub(in crate::wasm::bytecode) fn descriptor(builtin: Builtin, release: u16) -> O
             (350520924977331825, &[], false)
         }
         Language(LanguageClass::Management(Management::Rmi(k))) => return rmi_wire::descriptor(k),
+        Crypto(CryptoClass::KeyRep) => (
+            -4757683898830641853,
+            &[("algorithm", "Ljava/lang/String;"), ("encoded", "[B"), ("format", "Ljava/lang/String;"), ("type", "Ljava/security/KeyRep$Type;")],
+            false,
+        ),
         Crypto(CryptoClass::SignedObject) => (
             720502720485447167,
             &[("content", "[B"), ("signature", "[B"), ("thealgorithm", "Ljava/lang/String;")],

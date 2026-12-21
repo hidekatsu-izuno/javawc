@@ -1298,6 +1298,9 @@ impl Builtin {
         if self == Self::Language(language::Class::StringConcatFactory) {
             return 9;
         }
+        if self == Self::Language(language::Class::ObjectMethods) {
+            return 16;
+        }
         if self == Self::Language(language::Class::SwitchBootstraps) {
             return 21;
         }
@@ -2446,14 +2449,8 @@ impl Builtin {
             || matches!(self, Self::Foreign(class) if class.access() & crate::java::classfile::INTERFACE != 0)
             || matches!(self, Self::Desktop(class) if class.is_interface())
             || matches!(self, Self::ThreadBuilder(class) if class.is_interface())
-            || matches!(
-                self,
-                Self::SecurityDomain(
-                    super::security_domain::Class::Guard
-                        | super::security_domain::Class::DomainCombiner
-                        | super::security_domain::Class::PolicyParameters
-                )
-            )
+            || matches!(self, Self::SecurityDomain(class)
+                if class.access() & crate::java::classfile::INTERFACE != 0)
             || matches!(self, Self::Language(language::Class::Management(class))
                 if class.flags() & crate::java::classfile::INTERFACE != 0)
             || matches!(

@@ -7,7 +7,7 @@
 ### ライセンスと参照資料
 
 - **ライセンス**　本プロジェクトのライセンスは `GPL-2.0-only WITH Classpath-exception-2.0` とする（[Cargo.toml](../Cargo.toml)・[LICENSE](../LICENSE)）。
-- **参照資料の扱い**　`third_party/openjdk` と `third_party/tomcat` は互換性確認や Rust 再実装のための参照資料に限定し、直接リンクや Cargo パッケージへの同梱は行わない。通常のビルドおよび実行はホスト上の JDK インストールに依存しない。
+- **参照資料の扱い**　OpenJDK と Tomcat のソースは互換性確認や Rust 再実装のための参照資料に限定し、直接リンクや Cargo パッケージへの同梱は行わない。Servlet API の参照元とライセンスは `third_party/tomcat` に記録する。通常のビルドおよび実行はホスト上の JDK インストールに依存しない。
 - **出典と再現性の記録**　外部ライブラリや Unicode・ロケール等のデータを取り込む場合は、配布元・バージョン・変更箇所・ライセンスおよび例外指定を記録し、同じ入力から再生成できるようにする。
 
 ### 標準モジュール実装と対象範囲
@@ -30,7 +30,8 @@
 
 ### 依存クレート・パッケージング・AOT キャッシュ
 
-- **依存の最小化と選定基準**　依存クレートは少ないほど良く、重複する役割のクレートは統一・削除する（例：`ring` の削除、`roxmltree` を `fastxml` へ統一）。古いクレートは最新版を使用する。基本は高速・安定な Pure Rust クレートを優先する一方、暗号・TLS（`javax.crypto`・`javax.net.ssl`・`java.xml.crypto`）はプラットフォームの OpenSSL を使う。文字コード表の二重持ちと非互換を避けるため、`third_party/encoding_rs` にパッチを当てて全依存で共有し、`encoding_rs` 互換より Java 互換を優先する。
+- **ネイティブビルドの依存方針**　Wasmtime 本体と Fiber は Rust でビルドし、C・C++ ソース、外部アセンブラ、`cc` クレートに依存しない。CPU 固有の処理には Rust の組み込みアセンブリを使える。OS 標準 API とリンカは利用する。OpenSSL を使う対象ではヘッダー検査に現状 `openssl-sys` 経由で C プリプロセッサが必要。[Windows 版の移行](#scope-windows-cng) ではこのビルド依存も削除する。
+- **依存の最小化と選定基準**　依存クレートは少ないほど良く、重複する役割のクレートは統一・削除する（例：`ring` の削除、`roxmltree` を `fastxml` へ統一）。古いクレートは最新版を使用する。基本は高速・安定な Pure Rust クレートを優先する一方、暗号・TLS（`javax.crypto`・`javax.net.ssl`・`java.xml.crypto`）は Windows では CNG・Schannel・Crypt32、それ以外ではプラットフォームの OpenSSL を使う方針とする。文字コード表の二重持ちと非互換を避けるため、`third_party/encoding_rs` にパッチを当てて全依存で共有し、`encoding_rs` 互換より Java 互換を優先する。
 - **単一ネイティブ実行ファイル化（`javawc-cli native`）**　JAR・WAR を AOT コンパイルしてランタイムと結合し 1 ファイル化する。未使用のランタイム処理は除去し、リフレクション等で実行時に名前参照されるクラスは `--keep-class` オプションで明示保持する。ホスト関数の依存関係別サブグループ化は全 API 実装後に最終工程として行う（[第57節](#57-全-api-実装後にホスト関数を依存関係ごとにサブグループ化する)）。
 - **ライセンス分離用の分割出力（`--split-jar`）**　ライセンス上 1 バイナリに統合できないライブラリに対応するため、`--split-jar` で JAR 名または WAR 内の JAR 名を指定して別 Wasm モジュールへ分割出力できるようにする。
 - **AOT キャッシュ**　既定では AOT 成果物をハッシュ付きファイルとしてディスクに保存・再利用し、メモリ常駐による肥大化を抑える。無効化にはディレクトリ名 `off` との衝突を避けるため実行時オプション `--no-aot-cache` を用いる。リソース変更時の AOT キャッシュ再利用は行わない。
@@ -337,6 +338,7 @@ Java 25 向けの操作呼び出しの比較用 Wasm は 39,436,894 バイトだ
 | <a id="todo-jsp"></a>[JSP の事前変換](#scope-jsp) | 実装・検証 | 一般の EL 式、カスタムタグ、[JSTL 3.0](#scope-jstl) の残りのタグと関数の事前解決と描画、依存関係による差分再生成と JSP API の互換性（第48節）。動的登録は事前変換済みページへの対応付けに限り、リクエスト中に翻訳しない。 |
 | <a id="todo-rowset"></a>[RowSet](#scope-rowset) | 実装 | データベースへの変更の書き戻しと競合処理。挿入前の主キー検査の方針を確認中。 |
 | <a id="todo-xsd"></a>[XSD](#scope-xsd) | 実装 | 参照先の自動取得の許可範囲を決定する。[別文書への xs:ID 出力と XMLEventReader の部分木](ISSUES_OpenJDK.md#validation-dom-stax) は OpenJDK 5 世代で例外を再現し、互換方針を確認中。 |
+| <a id="todo-windows-cng"></a>[Windows 版の OpenSSL 依存廃止](#scope-windows-cng) | 実装・検証 | コンパイラーとランタイムの暗号を CNG、TLS を Schannel に移行する。Crypt32 による信頼判定を維持し、ビルド・実行双方から OpenSSL を除く。 |
 | <a id="todo-kerberos"></a>[Kerberos と SASL](#scope-kerberos) | 実装 | KDC と SASL の GSSAPI。DIGEST-MD5 と NTLM は既定で無効にし、明示的に有効化した方式だけを提供する。`jdk.sasl.disabledMechanisms` の禁止を優先する。 |
 | <a id="todo-jgss"></a>[JGSS](#scope-jgss) | 実装 | 資格情報の取得、認証確立、暗号化通信。 |
 
@@ -376,9 +378,17 @@ Linux で Java 8・11・17・21・25 の 5 版を検査した。ログ 15、プ�
 
 **JAXP のファクトリー選択と初期化失敗**　[比較テスト](../tests/compare-jaxp-factory-selection.sh) は通常の検索、組み込み実装の名前指定、11 以降の既定実装の直接生成を正常・破損ファイルで各 2 回実行する。5 版で計 56 件が一致した。例えば 21・25 で不正な Unicode エスケープがあると、XSLT の通常検索は `IllegalArgumentException`、名前指定は `InvocationTargetException` を原因とする `TransformerFactoryConfigurationError`、既定実装の直接生成は `ExceptionInInitializerError`。初期化に失敗した経路での再試行は `NoClassDefFoundError` になる。原因は 8・11 が null、17 以降が `ExceptionInInitializerError`。比較範囲は結果の値、例外型、直接の原因の型、再試行時のクラス初期化失敗メッセージまで。スタックトレースや原因の詳細メッセージは対象外。
 
-**セキュリティプロパティ**　[読込処理](../src/runtime_cli/archive/language/security.rs) はゲストに公開した `java.home` の `java.security` を使う。未指定で専用マウントがない場合はランタイムの既定値を使う。ホストの利用者別ファイルと OS の JDK は自動探索しない。[追加と置換の指定](https://docs.oracle.com/en/java/javase/25/security/security-properties-file.html) は `security.overridePropertiesFile=true` のときに解釈する。ゲストのパスまたはローカルの `file:` URL を指定すると、`-Djava.security.properties=パス` は追加、`-Djava.security.properties==パス` は置換になる。25 のローカルの `include` は出現順に展開し、循環と参照先の不在を区別する。**外部通信は行わない。** `--allow-net` に関係なく HTTP・HTTPS の追加・置換指定は無視し、既定値を維持する。Java 25 の外部 URL の `include` は参照先が存在しない場合と同様に失敗する。[通信禁止テスト](../tests/check-security-properties-local.sh) はループバックの許可済みポートを監視し、同名のローカルパスへの誤解決も検査する。
+**セキュリティプロパティ**　[読込処理](../src/runtime_cli/archive/language/security.rs) はゲストに公開した `java.home` の `java.security` を使う。未指定で専用マウントがない場合はランタイムの既定値を使う。ホストの利用者別ファイルと OS の JDK は自動探索しない。[追加と置換の指定](https://docs.oracle.com/en/java/javase/25/security/security-properties-file.html) は `security.overridePropertiesFile=true` のときに解釈する。ゲストのパスまたはローカルの `file:` URL を指定すると、`-Djava.security.properties=パス` は追加、`-Djava.security.properties==パス` は置換になる。25 のローカルの `include` は出現順に展開し、循環と参照先の不在を区別する。**外部通信は行わない。** `--allow-net` に関係なく HTTP・HTTPS の追加・置換指定は無視し、既定値を維持する。Java 25 の外部 URL の `include` は参照先が存在しない場合と同様に失敗する。[通信禁止テスト](../tests/check-security-properties-local.sh) では Java 8・11・17・21・25 の全版で、HTTP・HTTPS の追加と置換の指定時に許可済みのループバックポートへ接続せず、設定が維持されることを確認した。25 の `include` では同名のローカルファイルを置いても誤って読み込まなかった。
 
-[Security.getProperty](../src/wasm/bytecode/security_domain/platform_provider/properties.rs) で扱うファイルのキーは、上記の追加可否、`ssl.KeyManagerFactory.algorithm`、`ssl.TrustManagerFactory.algorithm`、`keystore.type`、`keystore.type.compat`、`jdk.sasl.disabledMechanisms`、`jdk.serialFilter`、`jdk.serialFilterFactory`。読み込み結果は実行環境単位で保持し、`Security.setProperty` を優先する。全面置換でキーがない場合は API ごとに既定値を選ぶ。プロバイダー順、任意キー、変数展開、`jdk.tls.disabledAlgorithms` などはファイルから適用しない。未適用の制限を公開する方針は確認中。
+[Security.getProperty](../src/wasm/bytecode/security_domain/platform_provider/properties.rs) で扱うファイルのキーは、上記の追加可否、`ssl.KeyManagerFactory.algorithm`、`ssl.TrustManagerFactory.algorithm`、`keystore.type`、`keystore.type.compat`、`jdk.sasl.disabledMechanisms`、`jdk.serialFilter`、`jdk.serialFilterFactory`。読み込み結果は実行環境単位で保持し、`Security.setProperty` を優先する。全面置換でキーがない場合は API ごとに既定値を選ぶ。プロバイダー順、任意キー、`jdk.tls.disabledAlgorithms` などはファイルから適用しない。未適用の制限を公開する方針は確認中。
+
+**プロバイダーの登録と選択**　`SUN`、`SunRsaSign`、`SunEC`、`SunJSSE`、`SunJCE` は javawc の組み込み実装を Java API から選択するための互換名である。OpenJDK のプロバイダー本体を同梱せず、全サービスの実装を意味しない。たとえば [SunJSSE の登録](../src/wasm/bytecode/security_domain/platform_provider/jsse.rs) と [JSSE の実装選択](../src/wasm/bytecode/crypto/jsse_provider.rs) は Java 側の互換性を扱い、[TLS 処理](../src/runtime_cli/tls.rs) は Rust から OS 別のバックエンドを使う。[Windows 版の移行](#scope-windows-cng) 後も Java のプロバイダー名とネイティブの実装名は分ける。
+
+プロバイダーの明示指定時は、指定先が機能を提供しなければ該当 API の例外を返す。別の組み込み実装に処理を任せない。未指定時は登録順で検索し、対応する実装が一つもなければ失敗させる。登録後に `removeProvider` で外したオブジェクトを引数に渡す場合と、プロバイダー名で検索する場合を区別する。
+
+**パスの変数展開**　[共通処理](../src/runtime_cli/archive/language/property_expansion.rs) は `java.security.properties` と Java 25 の `include` で、ゲストのシステムプロパティ `${名前}` と区切り文字 `${/}` を一度だけ置換する。プロパティの値を再展開せず、`${{名前}}` と閉じ括弧がない部分はそのまま残す。通常のセキュリティ設定値は置換しない。展開後も URL の制限とゲストのファイル権限を適用する。未定義の変数は追加ファイルの読込を中止させる。Java 8 のローカルファイルの全面置換では既存値を消去する。Java 25 の [include 指示](https://docs.oracle.com/en/java/javase/25/security/security-properties-file.html) では未定義の変数を空文字列に置き換える。同版では `include` を `Security.getProperty` や `setProperty` に渡すと `IllegalArgumentException` になる。
+
+[パスと予約語の比較](../tests/compare-security-expansion.sh) は OpenJDK 8・11・17・21・25 と各 12 ケースで一致した。ドメインキーストアの設定にも共通の展開処理を使う。[通信禁止テスト](../tests/check-security-properties-local.sh) では変数から HTTP・HTTPS の URL を組み立てた場合も、全版で監視用ポートへの接続がなかった。
 
 [セキュリティ設定の比較](../tests/compare-security-properties.sh) は OpenJDK 8・11・17・21・25 と各 16 ケースを照合した。追加・置換、マスター設定による上書き可否、SASL の `EXTERNAL` 無効化、JKS と PKCS12 の両方向の互換読込を含む。全面置換で `keystore.type` が消えた場合、`KeyStore.getDefaultType()` は 21 までは `jks`、25 は `pkcs12`。同様に `ssl.TrustManagerFactory.algorithm` がなければ全版で `SunX509` を返す。
 
@@ -407,7 +417,7 @@ Linux で Java 8・11・17・21・25 の 5 版を検査した。ログ 15、プ�
 
 **TLS の既定の信頼先**　[HTTPS と JSSE](../src/runtime_cli/tls.rs) および [TrustManager](../src/runtime_cli/archive/crypto/trust.rs) は、ランタイムにルート証明書を同梱しない。Windows では [Crypt32](../src/runtime_cli/tls/platform/windows.rs) の既定のチェーンエンジンと SSL ポリシー、macOS では [Security.framework](../src/runtime_cli/tls/platform/macos.rs) のキーチェーンと SSL 信頼設定、Linux などではシステムの OpenSSL の既定 CA ファイル・ディレクトリーを使う。Windows と macOS では証明書の自動取得を抑え、OS が承認したチェーンだけを [接続ごとの検証](../src/runtime_cli/tls/platform.rs) に渡す。OS に拒否された場合の別ストアへの再試行は行わない。接続先名の検査は引き続き HTTPS・JSSE の設定に従う。
 
-アプリが指定した信頼マネージャー・信頼アンカーを優先する。ホストプロセスが空でない `SSL_CERT_FILE` または `SSL_CERT_DIR` を指定した場合は全 OS で OpenSSL の設定を使う。`getAcceptedIssuers()` による発行者の列挙と OS の信頼判定は別に扱う。既定・明示指定のどちらの `java.home` でも `lib/security/jssecacerts` と `lib/security/cacerts` は自動探索しない。独自ストアのファイルは `javax.net.ssl.trustStore` などで明示されたときだけ、ゲストに許可された範囲で読む。プログラムからの信頼マネージャー指定は実装済み。システムプロパティからの読み込みは未実装。
+アプリが指定した信頼マネージャー・信頼アンカーを優先する。ホストプロセスが空でない `SSL_CERT_FILE` または `SSL_CERT_DIR` を指定した場合は現状全 OS で OpenSSL の設定を使う。[Windows 版の移行後](#scope-windows-cng) はこの環境変数による切り替えを廃止する。`getAcceptedIssuers()` による発行者の列挙と OS の信頼判定は別に扱う。既定・明示指定のどちらの `java.home` でも `lib/security/jssecacerts` と `lib/security/cacerts` は自動探索しない。独自ストアのファイルは `javax.net.ssl.trustStore` などで明示されたときだけ、ゲストに許可された範囲で読む。プログラムからの信頼マネージャー指定は実装済み。システムプロパティからの読み込みは未実装。
 
 1. 各 API が規定するプログラムからの指定、システムプロパティ、専用ファイル指定の優先順位を維持する。例として `java.security.krb5.conf` の明示指定を先に調べる。明示パスが読めない場合に別の信頼ストアや設定へ黙って切り替えない。失敗時の例外・既定動作は API ごとに比較する。
 2. API が標準ファイルを参照するときだけ、対象版の相対パスにある利用者ファイル、同梱ファイルの順に選ぶ。ファイル単位で差し替え、一律のキー単位マージは行わない。`java.security.properties` の追加と置換など API 固有の規則は選択後に適用する。不在、空ファイル、不正な内容、権限拒否を区別する。任意ファイルが配布版に存在しない場合は不在を表現し、架空の KDC や認証情報を補わない。
@@ -1275,6 +1285,7 @@ Servlet は引き続き別途提供する。各仕様の動作確認とプロフ
 - ✅ Java 25 の[ハンドル記述子](../tests/fixtures/SymbolicHandleProbe.java)で、コンストラクター・メソッド・フィールドを指す直接ハンドルと、変数ハンドルのフィールド・配列記述子を比較した。変数ハンドルは記述子から再解決し、型と座標型を照合した。
 - ✅ [ClassFile の属性書き出し](../tests/compare-metadata-build.sh) で `InnerClasses`、`EnclosingMethod`、`MethodParameters`、`SourceID`、`CompilationID`、`Record` に対応した。省略された参照、引数フラグ、空のレコード、構成要素の総称署名、解析後の別の定数プールへの再出力を含む 7 ファイルが OpenJDK 25 とバイト単位で一致した。生成した 2 クラスを `-Xverify:all` で実行した。
 - ✅ [ClassFile の注釈書き出し](../tests/compare-annotation-build.sh) でクラス、フィールド、メソッド、引数、レコード構成要素の可視・不可視注釈、注釈メソッドの既定値、Code 外の型注釈に対応した。数値・真偽値の生成時にも共通の一時定数プールを使う。配列、入れ子の注釈、列挙定数、クラス参照、型引数や型境界を含む 3 クラスを OpenJDK 25 とバイト単位で比較し、リフレクションと `-Xverify:all` でも確認した。
+- ✅ [ClassHierarchyResolverOption](../tests/compare-resolver-build.sh) をコード生成に反映した。生成時に JAR に含まれないクラスをマップで解決し、配列、インターフェイス、レシーバーの合流、withOptions による継承と上書き、解決失敗時の例外を OpenJDK 25 と比較した。
 - ✅ [CodeBuilder の参照型の合流](../tests/compare-frame-locals.sh) で、同型の別引数、Integer と Double、同じ JAR 内の兄弟クラス、参照型配列、スタック上の null との合流を検証した。型の検索で親クラスを初期化せず、OpenJDK 25 と生成バイト列が一致し、両ランタイムで分岐結果を確認した。
 - ✅ [CodeBuilder の参照型ローカル変数](../tests/compare-frame-locals.sh) で、this、配列、long の直後の String 引数、null の保存と再ロード、参照と null の合流、参照を 1 個残す分岐を検証した。OpenJDK 25 と生成バイト列が一致し、両ランタイムで参照の同一性を確認した。
 - ✅ [CodeBuilder の複数ローカル変数と StackMapTable](../tests/compare-frame-locals.sh) で、前方分岐の型の合流、空きスロット、long と double の上書き、レシーバーと配列引数を含む完全フレームに対応した。OpenJDK 25 とクラスファイルがバイト単位で一致し、OpenJDK の `-Xverify:all` と javawc-cli で分岐結果を確認した。
@@ -1736,6 +1747,29 @@ JAXP の恒等変換は `DOMSource` とストリーム付きの `StreamSource` �
 **✅** [KeyAgreement と ExemptionMechanism](../tests/fixtures/JceServicesProbe.java) のアプリ提供 SPI を、直接指定、名前指定、登録順検索で比較した。鍵に応じたプロバイダーの遅延選択は未対応。
 
 **✅** [SunJCE の選択](../tests/fixtures/CryptoProviderProbe.java)、明示的な NullCipher、暗号ストリーム、XML 署名の [KeyInfo](../tests/fixtures/XmlKeyInfoProbe.java) と [パラメーター](../tests/fixtures/XmlDsigSpecProbe.java)の構築を比較した。外部鍵の取得や未対応の変換パラメーターによる署名は対象に含まない。
+
+<a id="scope-windows-cng"></a>
+### Windows 版の OpenSSL 依存廃止と CNG への移行
+
+[残課題](#todo-windows-cng)　**採用方針・未実装**　Windows をターゲットにする javawc は、JAR・WAR の変換、AOT、実行、Servlet 配信のすべてで OpenSSL を必要としない構成にする。OpenSSL の静的同梱、DLL の動的探索、失敗時の OpenSSL への再試行も行わない。Windows 以外のバックエンドは維持する。生成するアプリ Wasm に OS 固有のハンドルや暗号ライブラリを含めない。
+
+| 用途 | Windows での担当と移行対象 |
+| --- | --- |
+| 暗号・乱数 | [CNG](https://learn.microsoft.com/en-us/windows/win32/seccng/cng-portal) の BCrypt で乱数、ダイジェスト、HMAC、共通鍵暗号、署名・検証、鍵共有を処理する。Java の鍵形式、パディング、例外、途中状態の複製、バッファー位置は共通層で扱う。 |
+| 秘密鍵 | 通常の Java の一時鍵は永続化しない。OS の鍵を明示的に指定した場合は [NCrypt と鍵ストレージプロバイダー](https://learn.microsoft.com/en-us/windows/win32/seccng/key-storage-and-retrieval) を使い、エクスポート不可の鍵はハンドルのまま操作する。 |
+| 証明書・信頼 | [既存の Crypt32 経路](../src/runtime_cli/tls/platform/windows.rs) と [証明書チェーン検証](https://learn.microsoft.com/en-us/windows/win32/api/wincrypt/nf-wincrypt-certgetcertificatechain) を利用する。OS の信頼ストアを既定とし、Java 側の明示指定を優先する。不要な外部取得、別ストアへの再試行、`SSL_CERT_FILE`・`SSL_CERT_DIR` の自動採用を行わない。 |
+| TLS | [Schannel と SSPI](https://learn.microsoft.com/en-us/windows/win32/secauthn/secure-channel) を [JSSE](../src/runtime_cli/tls.rs)、[HTTP](../src/runtime_cli/http_tls.rs)、[Servlet](../src/runtime_cli/servlet_tls.rs)、RMI で共有する。クライアント・サーバー、相互認証、SNI、ALPN、セッション再開、終了通知、`SSLEngine` の部分入出力と非同期 I/O を検査する。Java の制約と OS のポリシーをともに満たす場合だけ接続する。 |
+| 汎用多倍長演算 | [BigInteger](../src/runtime_cli/archive/big_integer.rs) と [BigDecimal](../src/runtime_cli/archive/big_decimal.rs) の OpenSSL BIGNUM 依存を切り離す。Java の数値演算は共通の Rust 実装を候補とし、速度・ピークメモリ・バイナリサイズを測定して採否を判断する。 |
+
+**実装順と受入条件**
+
+1. [依存定義](../Cargo.toml)、[ビルドスクリプト](../build.rs) と直接・推移依存をターゲット別に棚卸しする。ホストが Linux のクロスビルドでもターゲットに応じて選択する。共通 API から OpenSSL 固有の型を除き、既存の `windows-sys` を優先してハンドルの解放と鍵バッファーの消去を共通化する。
+2. 乱数・ハッシュから移す。[JAR 署名](../src/java/jar_signing.rs)、[リソース索引](../src/wasm/archive_runtime/resources/index.rs)、クラス生成、シリアライズ UID、一時ファイル、セッション ID、WebSocket、XML 署名にも適用する。OS 間で同じ入力の識別子と署名検証結果を比較する。
+3. 鍵・証明書・TLS と多倍長演算を移す。対応する Windows 版ごとに利用可能な機能を確認し、要求された機能を提供できないプロバイダーは該当 Java API の例外で失敗させる。弱い方式への変更や検証省略は行わない。既存の Java 機能が失われる場合は切り替え前に差分と代替案を提示して確認する。
+4. Windows 用の依存グラフから `openssl`、`openssl-sys`、`tokio-openssl`、`openssl-src` を除く。OpenSSL のヘッダー・ライブラリ・DLL がない Windows 環境でビルドし、依存グラフ、リンク結果、実行時ロードを検査する。ビルド時の外部コマンドやテスト用証明書の準備にも OpenSSL を要求しない。
+5. Windows 実機で OpenJDK 8・11・17・21・25 と比較する。正常系に加えて未対応プロバイダー、信頼されない証明書、ホスト名不一致、期限切れ、署名不一致、明示ストア、通信制限、反復実行時のハンドル解放を検査する。非 Windows 版の回帰も確認する。クロスコンパイルだけでは完了扱いにしない。
+
+### 現行の OpenSSL 実装と比較結果
 
 `javax.crypto`、`javax.net.ssl`、`java.xml.crypto` の暗号処理は Rust ランタイムから `openssl` クレートを通じてプラットフォームの OpenSSL を使う。JAR 経路で `MessageDigest` と HMAC の状態を OpenSSL に保持し、バイト配列の範囲や NIO バッファーから順次読み込めるようにした。[OpenSSL ランタイム](../src/runtime_cli/archive/crypto.rs) · [Java XML 暗号 API](https://docs.oracle.com/en/java/javase/25/docs/api/java.xml.crypto/module-summary.html)
 
@@ -2314,9 +2348,9 @@ Java 25 の双方向の保持量は IBM 942 の組が85,120バイト、943 が87
 
 **✅ Java 17 以降のデシリアライズフィルターの合成と登録**　[許可・拒否と合成](../tests/fixtures/ComposedFilterProbe.java) で全 9 通りの判定、拒否時の短絡、配列の要素型とストリーム情報の引き渡しを確認した。[ファクトリーの登録](../tests/fixtures/SerialFactoryProbe.java) と [空のストリーム生成後の登録拒否](../tests/fixtures/SerialFactoryLockProbe.java) を含め、OpenJDK 17・21・25 と比較した。同一のクラスと確認できる共有フィルターとファクトリーは呼び出し元の Wasm 内で実行する。再現は `tools/low-load bash tests/compare-runtime.sh --composed-filter`。
 
-**✅ デシリアライズフィルターの起動時設定**　`-Djdk.serialFilterFactory` を優先し、未指定ならセキュリティプロパティからシステムクラスローダーで読み込むクラスを選ぶ。[比較テスト](../tests/compare-serial-factory.sh) で、同じ Wasm の起動設定を変えて OpenJDK 17・21・25 と各 6 ケースの標準出力を比較した。クラス不在、コンストラクター内の例外、公開の引数なしコンストラクターの欠如、型不一致を含む。17 では Config の初期化失敗後の再アクセスを拒否する。21・25 では静的フィルターへのアクセスを維持し、ファクトリーの取得・登録とストリーム生成時に失敗理由を返す。標準エラーの診断ログは比較対象外。
+**✅ デシリアライズフィルターの起動時設定**　`-Djdk.serialFilterFactory` を優先し、未指定ならセキュリティプロパティからシステムクラスローダーで読み込むクラスを選ぶ。[比較テスト](../tests/compare-serial-factory.sh) で、同じ Wasm の起動設定を変えて OpenJDK 17・21・25 と各 7 ケースの標準出力を比較した。設定ファイルからのファクトリー選択、クラス不在、コンストラクター内の例外、公開の引数なしコンストラクターの欠如、型不一致を含む。17 では Config の初期化失敗後の再アクセスを拒否する。21・25 では静的フィルターへのアクセスを維持し、ファクトリーの取得・登録とストリーム生成時に失敗理由を返す。標準エラーの診断ログは比較対象外。
 
-**✅ 共通フィルターの設定優先順と不正な値**　[比較テスト](../tests/compare-serial-filter-settings.sh) で OpenJDK 11・17・21・25 と各 10 ケースの標準出力を照合した。`ObjectInputFilter.Config` の初回利用時に起動オプション `-Djdk.serialFilter` を優先し、未指定の場合だけセキュリティプロパティを参照する。不正な値は 11・17 では設定なしとして扱い、21・25 では診断内容を保持して共通フィルターの取得・登録とストリーム生成を拒否する。個別のパターン作成は引き続き利用できる。既存の Wasm は再コンパイルすると変更が反映される。
+**✅ 共通フィルターの設定優先順と不正な値**　[比較テスト](../tests/compare-serial-filter-settings.sh) で OpenJDK 11・17・21・25 と各 12 ケースの標準出力を照合した。設定ファイルと起動引数の競合を含む。`ObjectInputFilter.Config` の初回利用時に起動オプション `-Djdk.serialFilter` を優先し、未指定の場合だけセキュリティプロパティを参照する。不正な値は 11・17 では設定なしとして扱い、21・25 では診断内容を保持して共通フィルターの取得・登録とストリーム生成を拒否する。個別のパターン作成は引き続き利用できる。既存の Wasm は再コンパイルすると変更が反映される。
 
 **✅ 共通フィルター・パターン式・コレクションの配列検査を比較済み** ゲストごとに起動時の `-Djdk.serialFilter` と `ObjectInputFilter.Config.getSerialFilter/setSerialFilter` を共有する。既存ストリームの設定を変えず、起動後の `System.setProperty` も反映しない。個別設定で共通フィルターを null に置き換える動作は Java 11 と17以降で区別する。
 
@@ -3628,7 +3662,7 @@ Servlet 2.2 と 2.3 の DTD 形式の配備記述子を読み込み、実効バ�
 
 **✅ Tomcat 11.0.27 と比較済み。** デフォルト Servlet の PrintWriter 出力と Content-Length の判定を最大 8 KiB の範囲読み取りに変更した。UTF-8 の途中で分割しないようにし、先頭の BOM だけを除く。旧 Wasm の一括取得用インポートも維持する。`tools/low-load bash tests/compare-servlet.sh --default-missing` で、ラッパー経由の 8 KiB 境界にまたがる絵文字と日本語を含む 8 リクエストのステータス、X-Static ヘッダー、本文を通常の Wasm とコンポーネントの両方で比較した。
 
-**✅ Servlet の MIME 判定を実装・比較済み。** [比較用 WAR](../tests/fixtures/ServletMimeProbe.java) で Tomcat 11.0.27 の 1,021 拡張子を照会し、CSV は `web.xml` による上書きも確認した。通常 Wasm と WASI HTTP コンポーネントの両方で `--mime-types` の各 15 リクエストが一致した。静的ファイルの GET・HEAD、内包 JAR、未知の拡張子を含む。既定表は生成済みの Rust データを使い、Tomcat はリンクしない。
+**Servlet の MIME 判定**　静的配信と `ServletContext.getMimeType` は、配備記述子の明示的な設定、対象版の [OpenJDK 既定表](../src/java/mime_types.rs)、[Web 配信用の補完表](../src/wasm/archive_runtime/web/mime_types.rs) の順に検索する。`URLConnection` は OpenJDK 既定表を共有し、Web 専用の補完は行わない。Tomcat の MIME 表は使用しない。再生成には [tools/mime-types.py](../tools/mime-types.py) に OpenJDK 8・11・17・21・25 の java 実行ファイルを順に渡す。[Servlet 試験](../tests/compare-servlet.sh) の `--mime-types` で通常 Wasm と WASI HTTP の静的配信、内包 JAR、設定の上書き、未知の拡張子を確認する。
 
 **✅ 実装・比較済み** `ServletContext.getResourcePaths` はパス順の索引で孫以下をまとめて飛ばす。索引とエントリで名前を共有し、Java 文字列の作成には一覧ごとに UTF-16 バッファを再利用する。`--libraries` に WAR と依存 JAR にまたがる階層、tree.txt・tree/・tree0 の並び、日本語のファイル名を追加した。通常 Wasm と WASI HTTP コンポーネントの両方で各 11 リクエストが Tomcat 11.0.27 と一致した。
 
@@ -4653,7 +4687,7 @@ channel.sink.accept(new Event(payload(i)));
 
 実行中のアプリケーションが `java.compiler` を呼ぶ場合は、組み込みの Rust コンパイラがソースから JVM クラスファイルを生成する。
 
-`javax.lang.model.SourceVersion`、`ElementKind`、`TypeKind`、`Diagnostic.Kind` と `Completions` を Rust ランタイムで実装した。Java 11 以降では、これらのクラスを `java.compiler` モジュールに所属させる。組み込みのコンパイラには、互換性のため Java から `com.sun.tools.javac.api.JavacTool` として見える型を割り当てる。字句解析、構文解析、型解決、クラスファイル生成は Rust のコードが担う。`third_party/openjdk` と `third_party/tomcat` は参照資料として扱い、Cargo のパッケージ対象から除外する。ビルドとコンパイラ API の実行はこれらのディレクトリや JDK のインストールから独立している。[Rust のコンパイラ](../src/java/compiler.rs) · [Java compiler モジュール](https://docs.oracle.com/en/java/javase/25/docs/api/java.compiler/module-summary.html)
+`javax.lang.model.SourceVersion`、`ElementKind`、`TypeKind`、`Diagnostic.Kind` と `Completions` を Rust ランタイムで実装した。Java 11 以降では、これらのクラスを `java.compiler` モジュールに所属させる。組み込みのコンパイラには、互換性のため Java から `com.sun.tools.javac.api.JavacTool` として見える型を割り当てる。字句解析、構文解析、型解決、クラスファイル生成は Rust のコードが担う。OpenJDK と Tomcat のソースは参照資料として扱い、Cargo のパッケージ対象から除外する。ビルドとコンパイラ API の実行はこれらのディレクトリや JDK のインストールから独立している。[Rust のコンパイラ](../src/java/compiler.rs) · [Java compiler モジュール](https://docs.oracle.com/en/java/javase/25/docs/api/java.compiler/module-summary.html)
 
 `JavaCompiler.run` と `getTask` は `-parameters` を受け付ける。クラスファイルの `MethodParameters` 属性に仮引数名と修飾子を記録する。内部クラスと列挙型のコンストラクター、ブリッジメソッドの暗黙・合成引数も含む。レコードの正規コンストラクターの仮引数名は既定で記録する。Java 21・25 のコンパイラでは、名前の出力を指定しない場合も暗黙・合成引数のフラグを記録する。Wasmtime 上で実行した両 API の出力を、Java 8・11・17・21・25 の OpenJDK と比較した。[クラスファイル生成](../src/java/compiler/emit.rs) · [JVM MethodParameters 属性](https://docs.oracle.com/javase/specs/jvms/se25/html/jvms-4.html#jvms-4.7.24)
 
@@ -5426,6 +5460,8 @@ x86-64 Linux、Wasmtime 51。2個の core を個別にネイティブ AOT コン
 [部品の Rust 実装](../src/wasm/bytecode/desktop/widgets.rs) と [表示・イベント配送](../src/wasm/bytecode/desktop/widgets/display.rs) で、Frame の位置と寸法、Applet のライフサイクル、Panel、Label、Button、TextField、Checkbox、ボタンの ActionListener を扱う。[Canvas と paint を独自実装した Panel・Applet](../src/wasm/bytecode/desktop/widgets/canvas.rs) はサーバー側で Java2D を使って描画し、[変更領域を PNG に変換](../src/runtime_cli/browser/canvas.rs) してブラウザーに送る。時間指定の repaint は入力がなくてもサーバー側で実行し、同じ部品に対する複数の要求は最も早い期限にまとめる。ホイール操作は MouseWheelEvent で通知する。[選択部品](../src/wasm/bytecode/desktop/widgets/options.rs) は Choice と List、[入力部品](../src/wasm/bytecode/desktop/widgets/controls.rs) は CheckboxGroup、TextArea と Scrollbar に対応する。[レイアウト](../src/wasm/bytecode/desktop/widgets/layout.rs) は FlowLayout、GridLayout、BorderLayout、CardLayout と座標指定に対応する。[GridBagLayout](../src/wasm/bytecode/desktop/widgets/bag.rs) は制約と Insets のコピーを保持し、行・列のサイズと重みを HTML 表示に反映する。[レイアウトの実測値](../src/wasm/bytecode/desktop/widgets/measurement.rs) はブラウザーから非同期に受信し、グリッドの原点・各軸の取得と[部品の座標検索](../src/wasm/bytecode/desktop/widgets/geometry.rs) に使う。[ScrollPane](../src/wasm/bytecode/desktop/widgets/scroll.rs) は両軸の位置変更、単位・ブロック移動量の設定と調整イベントに対応する。表示中の `validate()` と `doLayout()` はブラウザーが配置を終えて実測値を返すまで待機する。[メニュー](../src/wasm/bytecode/desktop/widgets/menu.rs) はメニューバー、サブメニュー、チェック項目、ショートカット、ページ内での切り離しと再配置、右クリックによるポップアップ表示に対応する。[ダイアログ](../src/wasm/bytecode/desktop/widgets/window.rs) はモーダルとモードレスの表示、開閉通知に対応する。[比較テスト](../tests/compare-browser.sh) の `--widgets` は、一般のコンテナの独自描画、ウィンドウ状態管理などの移植目標として残す。
 
 **✅ java.awt.desktop のヘッドレス対応**　Java 9 以降で [30 型](../src/wasm/bytecode/awtdesktop.rs) を公開する。イベントのコンストラクター、取得メソッド、列挙型の `values()` と `valueOf(String)` は `UnsupportedOperationException` を送出する。列挙定数は参照でき、リスナーとハンドラーはアプリで実装できる。イベントの OS 連携と別パッケージの `java.awt.Desktop` は対象外とする。実機能の提供を示す集計には加えない。[公開 API と例外の比較](../tests/compare-awt-desktop.sh) で 11・17・21・25 の公開宣言、全 12 種の公開コンストラクター、列挙型呼び出しと最適化対象の式、アプリ実装のコールバックを検証した。8 では全 30 型が未公開であることを確認した。イベントの実体を生成できないため、インスタンス取得メソッドは宣言と共通の例外生成コードを確認した。
+
+**AWT の動作確認**　`java.awt` は `run` のヘッドレス実行と `serve` のブラウザー実行の両方を対象とする。[共通の実行例](../tests/fixtures/BrowserPaintWheel.java) を一度だけコンパイルし、[両モードの比較テスト](../tests/compare-browser.sh) で文字幅、画像の読み込み、線形・放射状のグラデーションと画面情報の取得を確認する。ヘッドレスの宣言数とは別に、ブラウザー上の表示・入力・アクセシビリティを検証する。
 
 **✅ ヘッドレス向けの API 集計** ブラウザー表示用の実装はヘッドレス向け集計には含めない。ヘッドレス集計では `java.awt.datatransfer`、`java.awt.desktop`、`java.awt.dnd`、`java.awt.event`、`java.awt.im` とその配下（`java.awt.im.spi` を含む）、およびウィンドウ、GUI 部品とレイアウト、キーボード・ポインター操作、画面操作の自動化、画面表示用のバッファ戦略を除外する。ヘッドレス対象に残す判定、色、画像処理は `bash tests/compare-runtime.sh --headless-awt` で OpenJDK 8・11・17・21・25 と比較し、全 15 件が一致した。
 

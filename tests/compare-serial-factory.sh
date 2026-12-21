@@ -16,7 +16,7 @@ for name in 'StartupFactoryProbe$Factory' security missing.Factory 'StartupFacto
     options=('-Djdk.serialFilter=maxarray=1')
     if [[ $name != security ]]; then options+=("-Djdk.serialFilterFactory=$name"); fi
     "$java" "${options[@]}" -jar "$work/app.jar" >"$work/expected" 2>"$work/log" || { cat "$work/log" >&2; exit 1; }
-    "$cli" run "${options[@]}" "$work/app.wasm" -- >"$work/actual"
+    "$cli" run --allow-dir "" "${options[@]}" "$work/app.wasm" -- >"$work/actual"
     diff -u "$work/expected" "$work/actual"
     echo "PASS StartupFactoryProbe ($name, Java $release)"
 done

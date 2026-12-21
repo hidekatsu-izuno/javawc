@@ -7,11 +7,8 @@ use wasmtime_versioned_export_macros::versioned_export;
 
 static mut VMCTX_AND_MEMORY: (NonNull<VMContext>, usize) = (NonNull::dangling(), 0);
 
-// These implementations are referenced from C code in "helpers.c". The symbols defined
-// there (prefixed by "wasmtime_") are the real 'public' interface used in the debug info.
-
 #[versioned_export]
-pub unsafe extern "C" fn resolve_vmctx_memory_ptr(p: *const u32) -> *const u8 {
+pub unsafe extern "C" fn wasmtime_resolve_vmctx_memory_ptr(p: *const u32) -> *const u8 {
     unsafe {
         let ptr = core::ptr::read(p);
         assert!(
@@ -32,24 +29,15 @@ pub unsafe extern "C" fn resolve_vmctx_memory_ptr(p: *const u32) -> *const u8 {
 }
 
 #[versioned_export]
-pub unsafe extern "C" fn set_vmctx_memory(vmctx_ptr: *mut VMContext) {
+pub unsafe extern "C" fn wasmtime_set_vmctx_memory(vmctx_ptr: *mut VMContext) {
     unsafe {
         // TODO multi-memory
         VMCTX_AND_MEMORY = (NonNull::new(vmctx_ptr).unwrap(), 0);
     }
 }
 
-/// A bit of a hack around various linkage things. The goal here is to force the
-/// `wasmtime_*` symbols defined in `helpers.c` to actually get exported. That
-/// means they need to be referenced for the linker to include them which is
-/// what this function does with trickery in C.
+// Keep the versioned entry points referenced by native DWARF alive.
 pub fn init() {
-    unsafe extern "C" {
-        #[wasmtime_versioned_export_macros::versioned_link]
-        fn wasmtime_debug_builtins_init();
-    }
-
-    unsafe {
-        wasmtime_debug_builtins_init();
-    }
+    core::hint::black_box(wasmtime_resolve_vmctx_memory_ptr as *const ());
+    core::hint::black_box(wasmtime_set_vmctx_memory as *const ());
 }

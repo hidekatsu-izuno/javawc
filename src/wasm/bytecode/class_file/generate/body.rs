@@ -36,6 +36,8 @@ const STACK_TAG: u32 = 15;
 const INITIAL: u32 = 16;
 const EXTRA: u32 = 17;
 const SIGNATURE: u32 = 35;
+const CLASS_BUILDER: u32 = 37;
+const RESOLVER: u32 = 38;
 const FIRST_HANDLER: u32 = 18;
 const LAST_HANDLER: u32 = 19;
 const HANDLERS: u32 = 20;
@@ -45,10 +47,11 @@ const LINES: u32 = 23;
 const LINE_PC: u32 = 24;
 const LINE_NO: u32 = 25;
 const WRITTEN_LINE: u32 = 26;
-pub(in crate::wasm::bytecode::class_file) const FIELDS: [ValType; 37] = [
+pub(in crate::wasm::bytecode::class_file) const FIELDS: [ValType; 39] = [
     PAYLOAD, PAYLOAD, INT, INT, INT, INT, PAYLOAD, INT, INT, PAYLOAD, PAYLOAD, PAYLOAD, PAYLOAD,
     PAYLOAD, INT, INT, INT, PAYLOAD, PAYLOAD, PAYLOAD, PAYLOAD, INT, INT, PAYLOAD, INT, INT, INT,
     PAYLOAD, PAYLOAD, PAYLOAD, PAYLOAD, INT, PAYLOAD, PAYLOAD, PAYLOAD, PAYLOAD, PAYLOAD,
+    PAYLOAD, PAYLOAD,
 ];
 #[derive(Clone, Copy)]
 pub(in crate::wasm::bytecode) enum Op {
@@ -196,6 +199,10 @@ fn build<R: Read + Seek>(method: u32, l: &mut Linker<R>, c: &mut Code) -> Result
         RefNull(NULL_REF),
         RefNull(NULL_REF),
         LocalGet(2),
+        RefNull(NULL_REF),
+    ]);
+    field(method, 5, 0, c);
+    c.extend([
         RefNull(NULL_REF),
         StructNew(b),
         LocalSet(8),

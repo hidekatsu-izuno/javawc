@@ -731,6 +731,7 @@ pub(super) struct Linker<R> {
     default_charset: Option<u32>,
     charset_instances: Option<u32>,
     pub(super) jaxp_initialization_failed: [Option<u32>; 2],
+    identity_scope: Option<u32>,
     format_locale: Option<u32>,
     display_locale: Option<u32>,
     pub(super) dom_providers: [Option<u32>; 4],
@@ -960,6 +961,7 @@ impl<R: Read + Seek> Linker<R> {
             default_charset: None,
             charset_instances: None,
             jaxp_initialization_failed: [None; 2],
+            identity_scope: None,
             format_locale: None,
             display_locale: None,
             dom_providers: [None; 4],
@@ -2217,6 +2219,15 @@ impl<R: Read + Seek> Linker<R> {
 
     pub(super) fn message_temporal(&mut self) -> u32 {
         self.request(Task::MessageTemporal)
+    }
+
+    pub(super) fn identity_scope_slot(&mut self, class: u32) -> u32 {
+        if let Some(slot) = self.identity_scope {
+            return slot;
+        }
+        let slot = self.builtin_global("java/security/IdentityScope/scope", Value::Ref(class));
+        self.identity_scope = Some(slot);
+        slot
     }
 
     pub fn format_locale_slot(&mut self) -> u32 {
@@ -8699,6 +8710,10 @@ impl<R: Read + Seek> Linker<R> {
                 resource::data_input::pushback::POSITION,
                 Value::Int,
                 PROTECTED,
+            ),
+            (Builtin::Crypto(super::crypto::Class::Signature), "state", "I") => (4, Value::Int, PROTECTED),
+            (Builtin::Crypto(super::crypto::Class::SignatureSpi), "appRandom", "Ljava/security/SecureRandom;") => (
+                1, Value::Ref(self.classes.load_builtin(Builtin::Crypto(super::crypto::Class::SecureRandom))), PROTECTED,
             ),
             (Builtin::DigestOutputStream, "digest", "Ljava/security/MessageDigest;") => (
                 resource::output::DIGEST,

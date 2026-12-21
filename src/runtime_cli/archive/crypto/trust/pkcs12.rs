@@ -88,6 +88,22 @@ impl Stackable for Safe {
 pub(super) struct ProtectedKey(Zeroizing<Vec<u8>>);
 
 impl ProtectedKey {
+    // Preserve the caller's encrypted PKCS#8 bytes inside a shrouded key bag.
+    pub(super) fn from_encrypted(mut input: &[u8]) -> Option<Self> {
+        use super::cert_path::{der, next_element};
+        let encoded = input;
+        let (tag, _) = next_element(&mut input)?;
+        if tag != 0x30 || !input.is_empty() {
+            return None;
+        }
+        // pkcs8ShroudedKeyBag, 1.2.840.113549.1.12.10.1.2
+        let mut body = der(6, &[0x2a,0x86,0x48,0x86,0xf7,0x0d,1,12,10,1,2]);
+        body.extend(der(0xa0, encoded));
+        let key = Self(Zeroizing::new(der(0x30, &body)));
+        key.bag().ok()?;
+        Some(key)
+    }
+
     fn from_bag(bag: &BagRef) -> Result<Self, ErrorStack> {
         let len = unsafe { i2d_PKCS12_SAFEBAG(bag.as_ptr(), ptr::null_mut()) };
         if len <= 0 {

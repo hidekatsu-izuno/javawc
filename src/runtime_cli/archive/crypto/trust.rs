@@ -233,6 +233,43 @@ fn protect_entry<T>(
     )
 }
 
+fn insert_private<T>(
+    mut caller: Caller<'_,T>, handle: Handle, name: GuestArray, chain: Option<GuestArray>,
+    make_key: impl FnOnce(&mut Caller<'_,T>,bool)->Result<Option<ProtectedKey>>,
+) -> Result<i32> {
+    let name = string(&mut caller, &name)?;
+    let Some(chain) = chain else {
+        return Ok(jca::FAILED);
+    };
+    let Some(chain) = certificates(&mut caller, &chain)? else {
+        return Ok(jca::FAILED);
+    };
+    if !valid_key_chain(&chain)? {
+        return Ok(jca::FAILED);
+    }
+    let state = state::<KeyStore, _>(&caller, &handle)?;
+    let jks = state.lock_unpoisoned().jks;
+    let Some(key) = make_key(&mut caller, jks)? else {
+        return Ok(jca::FAILED);
+    };
+    let mut state = state.lock_unpoisoned();
+    let Some((entries, name)) = state.writable(&name) else {
+        return Ok(jca::UNINITIALIZED);
+    };
+    let created = now_millis();
+    let bag = (!jks).then(|| pkcs12::Metadata::private(name.clone(), created));
+    let contents = EntryContents::Private { key, chain };
+    entries.insert(
+        name,
+        Entry {
+            created,
+            contents,
+            bag,
+        },
+    );
+    Ok(jca::OK)
+}
+
 pub(super) fn link<T: 'static>(
     linker: &mut Linker<T>,
     runtime: fn(&mut T) -> &mut super::super::Runtime,
@@ -435,53 +472,33 @@ pub(super) fn link<T: 'static>(
     )?;
     linker.func_wrap(
         abi::MODULE,
+        Import::KeyStoreSetProtectedKey.name(),
+        |caller: Caller<'_, T>, handle: Handle, name: GuestArray, encoded: GuestArray, chain: Option<GuestArray>| {
+            insert_private(caller, handle, name, chain, |caller, jks| {
+                let len = i32::try_from(encoded.len(&*caller)?)?;
+                let bytes = super::read_bytes(caller, &encoded, 0, len)?;
+                Ok(if jks {
+                    jks::valid_key(&bytes).then_some(ProtectedKey::Jks(bytes))
+                } else {
+                    pkcs12::ProtectedKey::from_encrypted(&bytes).map(ProtectedKey::Pkcs12)
+                })
+            })
+        },
+    )?;
+    linker.func_wrap(
+        abi::MODULE,
         Import::KeyStoreSetPrivateKey.name(),
-        |mut caller: Caller<'_, T>,
+        |caller: Caller<'_, T>,
          handle: Handle,
          name: GuestArray,
          key: Option<Handle>,
          encoded: Option<GuestArray>,
          chars: Option<GuestArray>,
          chain: Option<GuestArray>| {
-            let name = string(&mut caller, &name)?;
-            let password = password_units(&mut caller, chars)?;
-            let Some(chain) = chain else {
-                return Ok(jca::FAILED);
-            };
-            let Some(chain) = certificates(&mut caller, &chain)? else {
-                return Ok(jca::FAILED);
-            };
-            if !valid_key_chain(&chain)? {
-                return Ok(jca::FAILED);
-            }
-            let state = state::<KeyStore, _>(&caller, &handle)?;
-            let jks = state.lock_unpoisoned().jks;
-            let Some(key) = protect_entry(
-                &mut caller,
-                key,
-                encoded,
-                password.as_deref().map(Vec::as_slice),
-                jks,
-            )?
-            else {
-                return Ok(jca::FAILED);
-            };
-            let mut state = state.lock_unpoisoned();
-            let Some((entries, name)) = state.writable(&name) else {
-                return Ok(jca::UNINITIALIZED);
-            };
-            let created = now_millis();
-            let bag = (!jks).then(|| pkcs12::Metadata::private(name.clone(), created));
-            let contents = EntryContents::Private { key, chain };
-            entries.insert(
-                name,
-                Entry {
-                    created,
-                    contents,
-                    bag,
-                },
-            );
-            Ok(jca::OK)
+            insert_private(caller, handle, name, chain, |caller, jks| {
+                let password = password_units(caller, chars)?;
+                protect_entry(caller,key,encoded,password.as_deref().map(Vec::as_slice),jks)
+            })
         },
     )?;
     linker.func_wrap(

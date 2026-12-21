@@ -197,7 +197,7 @@ pub(super) fn builder<R: Read + Seek>(
     Ok(vec![])
 }
 
-fn password<R: Read + Seek>(
+pub(in crate::wasm::bytecode::crypto::trust) fn password<R: Read + Seek>(
     builder: Option<u32>,
     protection: u32,
     callback: u32,

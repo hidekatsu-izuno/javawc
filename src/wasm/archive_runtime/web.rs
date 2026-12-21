@@ -9,6 +9,8 @@ use std::sync::Arc;
 
 use anyhow::{Context, Result, ensure};
 
+use crate::java::JavaVersion;
+
 pub const LEGACY_SECTION: &str = "javawc-archive-web";
 pub const SECTION: &str = "javawc-archive-web-data";
 pub const WEB_RESOURCES: &str = "META-INF/resources/";
@@ -175,6 +177,7 @@ impl File {
 
 #[derive(Default)]
 pub struct Resources {
+    pub target: JavaVersion,
     pub files: BTreeMap<String, File>,
     pub directories: BTreeSet<String>,
     /// A file and directory from distinct web resource roots share this path.
@@ -226,6 +229,8 @@ impl Resources {
         if reserve_key {
             output.extend(0i64.to_le_bytes());
         }
+        // Context lookups at runtime must use the same defaults as static files.
+        output.extend(self.target.release().to_le_bytes());
         write_length(&mut output, self.mime_types.len())?;
         for (extension, mime) in self.mime_types {
             write_field(&mut output, extension.as_bytes())?;
@@ -330,6 +335,8 @@ impl Resources {
     }
 
     fn decode_payload(mut input: &[u8], mut bytes: &[u8], key: Option<i64>) -> Result<Self> {
+        let release = u16::from_le_bytes(read_bytes(&mut input, 2)?.try_into().unwrap());
+        let target = JavaVersion::from_release(release).context("invalid web Java release")?;
         let mut mime_types = Vec::new();
         for _ in 0..read_length(&mut input)? {
             mime_types.push((
@@ -339,6 +346,7 @@ impl Resources {
         }
         let mut resources = Self::decode_table(input, Some(&mut bytes), key)?;
         ensure!(bytes.is_empty(), "unreferenced web resource data");
+        resources.target = target;
         resources.mime_types = mime_types;
         Ok(resources)
     }
@@ -489,10 +497,9 @@ impl Resources {
         if let Some((_, mime)) = self.mime_types.iter().find(|(key, _)| key == suffix) {
             return mime;
         }
-        let defaults = mime_types::DEFAULTS;
-        defaults
-            .binary_search_by_key(&suffix, |&(key, _)| key)
-            .map_or("", |i| defaults[i].1)
+        crate::java::mime_types::lookup(suffix, i32::from(self.target.release()))
+            .or_else(|| mime_types::web_fallback(suffix))
+            .unwrap_or_default()
     }
 }
 
@@ -543,6 +550,32 @@ fn read_text<'a>(input: &mut &'a [u8]) -> Result<&'a str> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn mime_lookup_preserves_target_and_overrides() -> Result<()> {
+        let mut web = Resources {
+            target: JavaVersion::Java8,
+            ..Resources::default()
+        };
+        web.mime_types
+            .push(("css".into(), "application/custom".into()));
+        let (index, _) = web.encode_packed(&mut super::super::resources::Builder::default())?;
+        let decoded = Resources::decode_index(&index, &[])?;
+        assert_eq!(decoded.mime_type("/archive.GZ"), "application/octet-stream");
+        assert_eq!(decoded.mime_type("/src/Test.java"), "text/plain");
+        assert_eq!(decoded.mime_type("/theme.css"), "application/custom");
+        assert_eq!(decoded.mime_type("/main.MJS"), "text/javascript");
+        for name in ["readme.md", "notes.MARKDOWN", "doc.mdown"] {
+            assert_eq!(decoded.mime_type(name), "text/markdown");
+        }
+        assert_eq!(decoded.mime_type("site.yaml"), "application/yaml");
+        assert_eq!(decoded.mime_type("/dir.js/unknown"), "");
+        assert_eq!(
+            Resources::default().mime_type("archive.gz"),
+            "application/gzip"
+        );
+        Ok(())
+    }
 
     #[test]
     fn packed_index_and_blocks_match_borrowed_encoding() -> Result<()> {

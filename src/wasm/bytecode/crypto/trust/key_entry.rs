@@ -1,8 +1,9 @@
 //! Java keystore entry wrappers and protection checks.
 
 mod access;
+mod spi;
 mod attributes;
-mod file;
+pub(super) mod file;
 mod values;
 
 use super::*;
@@ -46,11 +47,40 @@ pub(in crate::wasm::bytecode::crypto) enum Method {
     FileBuilder(bool),
     FileGet(bool),
     StoreParameter,
+    StoreInit, ProtectedBytes, TypedBuilder, TypedGet,
+    SpiInit, SpiLoad, SpiStore, SpiGet, SpiSet, SpiIs, SpiAttributes, SpiProbe,
 }
 
 impl Method {
     runtime_methods! {
         [pub(in crate::wasm::bytecode::crypto) fn] class, name, descriptor => Self;
+        (KeyStore, "<init>", "(Ljava/security/KeyStoreSpi;Ljava/security/Provider;Ljava/lang/String;)V") => Self::StoreInit,
+        (KeyStore, "setKeyEntry", "(Ljava/lang/String;[B[Ljava/security/cert/Certificate;)V") => Self::ProtectedBytes,
+        (KeyStoreBuilder, "newInstance", "(Ljava/lang/String;Ljava/security/Provider;Ljava/security/KeyStore$ProtectionParameter;)Ljava/security/KeyStore$Builder;") => Self::TypedBuilder,
+        (TypedStoreBuilder, "getKeyStore", "()Ljava/security/KeyStore;") => Self::TypedGet,
+        (TypedStoreBuilder, "getProtectionParameter", "(Ljava/lang/String;)Ljava/security/KeyStore$ProtectionParameter;") => Self::BuilderGet(true),
+        (SimpleStoreParameter, "getProtectionParameter", "()Ljava/security/KeyStore$ProtectionParameter;") => Self::Read(0),
+        (KeyStoreSpi, "<init>", "()V") => Self::SpiInit,
+        (KeyStoreSpi, "engineGetKey", "(Ljava/lang/String;[C)Ljava/security/Key;") => Self::Attribute,
+        (KeyStoreSpi, "engineGetCertificateChain", "(Ljava/lang/String;)[Ljava/security/cert/Certificate;") => Self::Attribute,
+        (KeyStoreSpi, "engineGetCertificate", "(Ljava/lang/String;)Ljava/security/cert/Certificate;") => Self::Attribute,
+        (KeyStoreSpi, "engineGetCreationDate", "(Ljava/lang/String;)Ljava/util/Date;") => Self::Attribute,
+        (KeyStoreSpi, "engineSetKeyEntry", "(Ljava/lang/String;Ljava/security/Key;[C[Ljava/security/cert/Certificate;)V" | "(Ljava/lang/String;[B[Ljava/security/cert/Certificate;)V") => Self::Attribute,
+        (KeyStoreSpi, "engineSetCertificateEntry", "(Ljava/lang/String;Ljava/security/cert/Certificate;)V") => Self::Attribute,
+        (KeyStoreSpi, "engineDeleteEntry", "(Ljava/lang/String;)V") => Self::Attribute,
+        (KeyStoreSpi, "engineAliases", "()Ljava/util/Enumeration;") => Self::Attribute,
+        (KeyStoreSpi, "engineContainsAlias" | "engineIsKeyEntry" | "engineIsCertificateEntry", "(Ljava/lang/String;)Z") => Self::Attribute,
+        (KeyStoreSpi, "engineSize", "()I") => Self::Attribute,
+        (KeyStoreSpi, "engineGetCertificateAlias", "(Ljava/security/cert/Certificate;)Ljava/lang/String;") => Self::Attribute,
+        (KeyStoreSpi, "engineStore", "(Ljava/io/OutputStream;[C)V") => Self::Attribute,
+        (KeyStoreSpi, "engineLoad", "(Ljava/io/InputStream;[C)V") => Self::Attribute,
+        (KeyStoreSpi, "engineLoad", "(Ljava/security/KeyStore$LoadStoreParameter;)V") => Self::SpiLoad,
+        (KeyStoreSpi, "engineStore", "(Ljava/security/KeyStore$LoadStoreParameter;)V") => Self::SpiStore,
+        (KeyStoreSpi, "engineGetAttributes", "(Ljava/lang/String;)Ljava/util/Set;") => Self::SpiAttributes,
+        (KeyStoreSpi, "engineGetEntry", "(Ljava/lang/String;Ljava/security/KeyStore$ProtectionParameter;)Ljava/security/KeyStore$Entry;") => Self::SpiGet,
+        (KeyStoreSpi, "engineSetEntry", "(Ljava/lang/String;Ljava/security/KeyStore$Entry;Ljava/security/KeyStore$ProtectionParameter;)V") => Self::SpiSet,
+        (KeyStoreSpi, "engineEntryInstanceOf", "(Ljava/lang/String;Ljava/lang/Class;)Z") => Self::SpiIs,
+        (KeyStoreSpi, "engineProbe", "(Ljava/io/InputStream;)Z") => Self::SpiProbe,
         (KeyStore, "store", "(Ljava/security/KeyStore$LoadStoreParameter;)V") => Self::StoreParameter,
         (SecretKeyEntry, "<init>", "(Ljavax/crypto/SecretKey;)V") => Self::Init {private:false,attributes:false},
         (SecretKeyEntry, "<init>", "(Ljavax/crypto/SecretKey;Ljava/util/Set;)V") => Self::Init {private:false,attributes:true},
@@ -90,16 +120,16 @@ impl Method {
     }
 
     pub(in crate::wasm::bytecode::crypto) fn access(self) -> u16 {
-        if matches!(self, Self::BuilderInit) {
+        if matches!(self, Self::BuilderInit | Self::StoreInit) {
             return PROTECTED;
         }
         PUBLIC
             | match self {
-                Self::BuilderNew | Self::FileBuilder(_) => STATIC,
+                Self::TypedBuilder | Self::BuilderNew | Self::FileBuilder(_) => STATIC,
                 Self::FileOpen(_) => STATIC | FINAL,
-                Self::FileGet(_) => crate::java::classfile::SYNCHRONIZED,
+                Self::TypedGet | Self::FileGet(_) => crate::java::classfile::SYNCHRONIZED,
                 Self::BuilderAbstract => ABSTRACT,
-                Self::StoreParameter => FINAL,
+                Self::StoreParameter | Self::ProtectedBytes => FINAL,
                 Self::Get | Self::Set | Self::Is | Self::StoreAttributes => FINAL,
                 Self::Attribute => ABSTRACT,
                 _ => 0,
@@ -126,17 +156,45 @@ impl Method {
             Self::FileOpen(parameter) => return file::open(class,parameter,linker,code),
             Self::FileBuilder(typed) => return file::builder(typed,linker,code),
             Self::FileGet(protection) => return file::get(class,protection,linker,code),
-            Self::BuilderInit => {}
+            Self::BuilderInit | Self::SpiInit => {}
+            Self::SpiGet => return spi::get(class, linker, code),
+            Self::SpiSet => return spi::set(linker, code),
+            Self::SpiIs => return spi::is(linker, code),
+            Self::SpiLoad => return spi::load(linker, code),
+            Self::SpiStore => code.extend(exceptions::throw_new(linker.exception(Builtin::UnsupportedOperationException))),
+            Self::SpiAttributes => values::empty_set(class, linker, code)?,
+            Self::SpiProbe => {
+                code.extend([W::LocalGet(1), W::RefIsNull]);
+                reject(Builtin::NullPointerException, "input stream must not be null", linker, code);
+                code.push(W::I32Const(0));
+            }
             Self::BuilderAbstract => code.push(W::Unreachable),
+            Self::StoreInit => {
+                for (slot,arg) in [(3,1),(2,2),(1,3)] {
+                    set_field(class, slot, [W::LocalGet(arg)], code);
+                }
+            }
+            Self::TypedBuilder => {
+                nonnull(0,linker,code);
+                nonnull(2,linker,code);
+                code.extend([W::LocalGet(0),W::LocalGet(2),W::I32Const(0),W::LocalGet(1),W::RefNull(NULL_REF),W::StructNew(instance(TypedStoreBuilder,linker))]);
+            }
+            Self::TypedGet => return store_spi::build(class,linker,code),
+            Self::ProtectedBytes => return store_spi::encoded(class,linker,code),
             Self::BuilderNew => {
                 nonnull(0, linker, code);
                 nonnull(1, linker, code);
-                native(linker.classes.load_builtin(STORE), code);
+                let store = linker.classes.load_builtin(STORE);
+                field(store, 3, 0, code);
+                code.extend([W::RefIsNull,W::If(BlockType::Result(ValType::I32))]);
+                native(store, code);
                 code.extend([
                     W::Call(linker.import(Import::KeyStoreSize)),
                     W::I32Const(0),
-                    W::I32LtS,
+                    W::I32LtS,W::Else,
                 ]);
+                field(store,4,0,code);
+                code.extend([W::I32Eqz,W::End]);
                 reject(
                     Builtin::IllegalArgumentException,
                     "KeyStore not initialized",

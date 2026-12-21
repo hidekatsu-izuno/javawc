@@ -2,7 +2,6 @@ package demo;
 
 import java.awt.*;
 import java.awt.event.*;
-import java.awt.geom.AffineTransform;
 import java.awt.image.*;
 
 public class BrowserPaintWheel {
@@ -20,15 +19,22 @@ public class BrowserPaintWheel {
         Font font = new Font("Dialog", Font.PLAIN, 14);
         if (target.getToolkit() != toolkit || target.getFontMetrics(font).stringWidth("Test") <= 0)
             throw new AssertionError();
-        swatch = new BufferedImage(9, 2, BufferedImage.TYPE_INT_ARGB);
+        swatch = new BufferedImage(9, 4, BufferedImage.TYPE_INT_ARGB);
         float[] stops = {0, .5f, 1};
         Color[] colors = {Color.RED, Color.GREEN, Color.BLUE};
         sample(new LinearGradientPaint(0, 0, 8, 0, stops, colors,
                 MultipleGradientPaint.CycleMethod.REFLECT), 0);
         sample(new RadialGradientPaint(4, 0, 4, stops, colors), 1);
+        Graphics2D pen = swatch.createGraphics();
+        pen.setStroke(new BasicStroke(2, BasicStroke.CAP_BUTT, BasicStroke.JOIN_MITER));
+        pen.setColor(Color.MAGENTA);
+        pen.drawLine(0, 3, 9, 3);
+        pen.dispose();
         MediaTracker tracker = new MediaTracker(target);
         tracker.addImage(swatch, 1);
         if (!tracker.checkAll(true) || tracker.isErrorAny() ||
+                swatch.getRGB(4, 2) != Color.MAGENTA.getRGB() ||
+                swatch.getRGB(4, 3) != Color.MAGENTA.getRGB() ||
                 swatch.getRGB(4, 0) != Color.GREEN.getRGB() ||
                 swatch.getRGB(4, 1) != Color.RED.getRGB()) throw new AssertionError();
         if (GraphicsEnvironment.isHeadless()) {
@@ -46,14 +52,11 @@ public class BrowserPaintWheel {
     }
 
     private static void sample(MultipleGradientPaint paint, int y) {
-        Rectangle region = new Rectangle(9, 1);
-        PaintContext ctx = paint.createContext(ColorModel.getRGBdefault(), region, region,
-                new AffineTransform(), new RenderingHints(RenderingHints.KEY_RENDERING,
-                RenderingHints.VALUE_RENDER_DEFAULT));
-        Raster tile = ctx.getRaster(0, 0, 9, 1);
-        for (int x = 0; x < 9; x++)
-            swatch.setRGB(x, y, ctx.getColorModel().getRGB(tile.getDataElements(x, 0, null)));
-        ctx.dispose();
+        Graphics2D g = swatch.createGraphics();
+        g.translate(0, y);
+        g.setPaint(paint);
+        g.fillRect(0, 0, 9, 1);
+        g.dispose();
     }
 
     private void open() {

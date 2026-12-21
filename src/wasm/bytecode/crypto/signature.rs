@@ -2,6 +2,7 @@
 
 mod keys;
 mod signed;
+mod spi;
 pub(super) mod parameters;
 
 use std::io::{Read, Seek};
@@ -49,7 +50,8 @@ pub(super) enum Op {
     Provider,
     Clone,
     Text,
-    Legacy,
+    Legacy(bool),
+    Spi(spi::Method),
     GetParameters,
     Algorithm,
     SetParameters,
@@ -79,8 +81,8 @@ impl Op {
         (SignedObject, "verify", "(Ljava/security/PublicKey;Ljava/security/Signature;)Z") => Self::Signed(signed::Method::Verify),
         (Signature, "getProvider", "()Ljava/security/Provider;") => Self::Provider,
         (Signature, "getParameters", "()Ljava/security/AlgorithmParameters;") => Self::GetParameters,
-        (Signature, "getParameter", "(Ljava/lang/String;)Ljava/lang/Object;") => Self::Legacy,
-        (Signature, "setParameter", "(Ljava/lang/String;Ljava/lang/Object;)V") => Self::Legacy,
+        (Signature, "getParameter", "(Ljava/lang/String;)Ljava/lang/Object;") => Self::Legacy(name == "setParameter"),
+        (Signature, "setParameter", "(Ljava/lang/String;Ljava/lang/Object;)V") => Self::Legacy(name == "setParameter"),
         (Signature | SignatureSpi, "clone", "()Ljava/lang/Object;") => Self::Clone,
         (Signature, "toString", "()Ljava/lang/String;") => Self::Text,
         (Signature, "getAlgorithm", "()Ljava/lang/String;") => Self::Algorithm,
@@ -103,12 +105,14 @@ impl Op {
 
     pub(super) fn find(class: Class, name: &str, descriptor: &str) -> Option<Self> {
         Self::operation(class, name, descriptor)
+            .or_else(|| spi::Method::operation(class, name, descriptor).map(Self::Spi))
             .or_else(|| keys::Op::find(class, name, descriptor).map(Self::Keys))
             .or_else(|| parameters::Op::find(class, name, descriptor).map(Self::Parameters))
     }
 
     pub(super) fn signatures(class: Class) -> impl Iterator<Item = (&'static str, &'static str)> {
         Self::operation_signatures(class)
+            .chain(spi::Method::operation_signatures(class))
             .chain(keys::Op::operation_signatures(class))
             .chain(parameters::Op::operation_signatures(class))
     }
@@ -120,6 +124,7 @@ impl Op {
             Self::CertificateKey(true) => PUBLIC,
             Self::CertificateKey(false) => PUBLIC | ABSTRACT,
             Self::Keys(op) => op.flags(),
+            Self::Spi(op) => op.flags(),
             Self::Parameters(_) | Self::SetParameters => PUBLIC,
             _ => PUBLIC | FINAL,
         }
@@ -132,30 +137,33 @@ impl Op {
         linker: &mut Linker<R>,
         code: &mut Vec<W<'static>>,
     ) -> Result<Vec<ValType>> {
+        if owner == Signature {
+            spi::dispatch(self, class, linker, code)?;
+        }
         match self {
+            Self::Spi(op) => op.emit(class, linker, code),
             Self::Signed(method) => method.emit(class, linker, code),
             Self::Clone => {
                 code.extend([W::LocalGet(0), W::Call(linker.object_clone())]);
                 Ok(vec![])
             }
-            Self::Legacy => {
+            Self::Legacy(_) => {
                 super::throw(Builtin::Crypto(InvalidParameter), linker, code);
                 Ok(vec![])
             }
             Self::GetParameters => {
-                field(class, 2, 0, code);
+                field(class, 3, 0, code);
                 Ok(vec![])
             }
             Self::Text => {
                 code.push(literal("Signature object: ", linker));
-                field(class, 1, 0, code);
-                native(class, code);
+                field(class, 2, 0, code);
+                field(class, 4, 0, code);
                 code.extend([
-                    W::Call(linker.import(Import::SignatureState)),
                     W::LocalTee(1),
                     W::If(BlockType::Result(PAYLOAD)),
                     W::LocalGet(1),
-                    W::I32Const(sig::SIGN),
+                    W::I32Const(spi::SIGN),
                     W::I32Eq,
                     W::If(BlockType::Result(PAYLOAD)),
                     literal("<initialized for signing>", linker),
@@ -244,14 +252,16 @@ impl Op {
                 open_status(handle + 1, linker, code);
                 code.extend([
                     W::LocalGet(handle),
+                    NULL,
                     W::LocalGet(0),
                     NULL,
+                    W::I32Const(0),
                     W::StructNew(instance(SignatureImpl, linker)),
                 ]);
                 Ok(vec![EXTERN, ValType::I32])
             }
             Self::Algorithm => {
-                field(class, 1, 0, code);
+                field(class, 2, 0, code);
                 Ok(vec![])
             }
             Self::Init {
@@ -281,7 +291,7 @@ impl Op {
                 let locals = parameters::set(class, linker, code)?;
                 set_field(
                     class,
-                    2,
+                    3,
                     [
                         literal("RSASSA-PSS", linker),
                         W::I32Const(
@@ -401,6 +411,7 @@ fn initialize<R: Read + Seek>(
         code.push(W::LocalGet(1));
     }
     code.push(W::LocalSet(key));
+    spi::initialize(class, direction, random, key, linker, code)?;
     nonnull_with(key, INVALID_KEY, linker, code);
     let implementation = instance(
         if direction == sig::SIGN {
@@ -438,6 +449,7 @@ fn initialize<R: Read + Seek>(
         W::Call(linker.import(Import::SignatureInit)),
     ]);
     fail_if(INVALID_KEY, linker, code);
+    spi::set_state(class, direction, code);
     Ok(vec![PAYLOAD, EXTERN, PAYLOAD])
 }
 
@@ -447,12 +459,11 @@ fn ready<R: Read + Seek>(
     linker: &mut Linker<R>,
     code: &mut Vec<W<'static>>,
 ) {
-    native(class, code);
-    code.push(W::Call(linker.import(Import::SignatureState)));
+    field(class, 4, 0, code);
     if direction == 0 {
         code.push(W::I32Eqz);
     } else {
-        code.extend([W::I32Const(direction), W::I32Ne]);
+        code.extend([W::I32Const(spi::state(direction)), W::I32Ne]);
     }
     fail_if(SIGNATURE_ERROR, linker, code);
 }
@@ -476,6 +487,7 @@ fn update<R: Read + Seek>(
         Input::Buffer => nonnull(1, linker, code),
         _ => (),
     }
+    spi::update(class, input, bytes, linker, code)?;
     native(class, code);
     match input {
         Input::Byte => code.extend([NULL, W::LocalGet(1), W::I32Const(0)]),
@@ -529,6 +541,7 @@ fn finish<R: Read + Seek>(
             nonnull(1, linker, code);
         }
     }
+    spi::finish(class, verifying, range, linker, code)?;
     native(class, code);
     code.push(W::I32Const(direction));
     if range {

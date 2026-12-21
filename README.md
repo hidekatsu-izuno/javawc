@@ -28,9 +28,11 @@ can fail to compile or run if it uses an unsupported API. See
 
 ## Installation
 
-Build from source with the latest stable Rust toolchain, Cargo, a C toolchain
-and OpenSSL development files. On Linux, install `pkg-config` so the build
-can locate OpenSSL.
+Build from source with the latest stable Rust toolchain, Cargo, a linker
+and OpenSSL development files. `openssl-sys` uses a C compiler to preprocess
+the OpenSSL headers. On Linux, install `pkg-config` to locate OpenSSL.
+The bundled Wasmtime and fiber crates use Rust's built-in assembly support
+and require no separate assembler or C compiler.
 
 HTTPS and JSSE use Windows certificate stores, macOS Keychain trust settings,
 or the system OpenSSL CA paths on Linux. JavaWC ships no root certificates.
@@ -396,7 +398,15 @@ For an Applet, compile with `--applet-class=example.CounterApplet` and use
 the same `serve` command. Open <http://127.0.0.1:8080/>. One browser tab at
 a time can connect. The Applet fills the viewport. A Frame uses its own
 size and position in CSS pixels relative to the white desktop's top left.
-`javawc-cli run app.wasm` selects headless execution.
+AWT targets both `run` and `serve`. The same Wasm can use font metrics,
+image tracking and offscreen paint contexts in both modes. In headless
+`run`, screen queries throw `HeadlessException`. In `serve`,
+`Toolkit.getScreenSize()` reports the browser viewport in CSS pixels,
+up to 4096 per axis. Resizing the viewport leaves explicit Frame bounds intact.
+The [browser comparison](tests/compare-browser.sh) exercises both modes
+with the same [AWT entry](tests/fixtures/BrowserPaintWheel.java).
+It draws linear and radial gradients with `Graphics2D.setPaint()` and checks
+the resulting pixels before displaying the image in the browser.
 
 The [counter](tests/fixtures/BrowserCounter.java) and
 [Applet](tests/fixtures/BrowserCounterApplet.java) share a Panel and a
@@ -550,7 +560,10 @@ on Java 8). Use `-Djava.security.properties=/path` to append settings or
 `security.overridePropertiesFile=true`. Only local guest paths and local
 `file:` URLs are supported. HTTP and HTTPS settings URLs are ignored even
 when networking is allowed. On Java 25, a remote `include` fails as a
-missing file.
+missing file. Path placeholders such as `${profile}` resolve against guest
+system properties before the runtime checks the URL and file permissions.
+A missing placeholder skips the extra file. Java 25 substitutes an empty
+string for a missing placeholder in an `include` path.
 
 File settings cover the default key and trust manager algorithms, keystore
 type and compatibility, disabled SASL mechanisms and deserialization filters.

@@ -16,6 +16,7 @@ pub(in crate::wasm::bytecode) mod initialization;
 mod invoker;
 mod loops;
 mod pattern;
+mod object_methods;
 mod string_concat;
 pub(in crate::wasm::bytecode) mod member;
 pub(super) mod routing;
@@ -73,6 +74,7 @@ pub(in crate::wasm::bytecode) struct Features {
     switch_point: bool,
     table_switch: bool,
     pattern: bool,
+    object_methods: bool,
     pub(super) lambda_factory: bool,
     string_concat: bool,
     invoker: bool,
@@ -111,6 +113,7 @@ pub(in crate::wasm::bytecode) enum Method {
     Permute,
     Guard,
     TableSwitch,
+    ObjectMethods,
     Pattern(bool),
     StringConcat(bool),
     Invoker(invoker::Mode),
@@ -150,6 +153,7 @@ impl Method {
     const METHODS: &[(Builtin, &str, &str, Self)] = &[
         (string_concat::OWNER, "makeConcat", string_concat::SIMPLE, Self::StringConcat(false)),
         (string_concat::OWNER, "makeConcatWithConstants", string_concat::RECIPE, Self::StringConcat(true)),
+        (Builtin::Language(Class::ObjectMethods), "bootstrap", super::super::record::BOOTSTRAP, Self::ObjectMethods),
         (pattern::OWNER, "typeSwitch", pattern::DESC, Self::Pattern(false)),
         (pattern::OWNER, "enumSwitch", pattern::DESC, Self::Pattern(true)),
         (
@@ -512,6 +516,7 @@ impl Method {
         match self {
             Self::Invoker(invoker::Mode::VarGeneric | invoker::Mode::VarExact) => 9,
             Self::StringConcat(_) => 9,
+            Self::ObjectMethods => 16,
             Self::Pattern(_) => 21,
             Self::DescribeConstable => 12,
             Self::TableSwitch => 17,
@@ -546,6 +551,7 @@ impl Method {
             Self::Invoke => VARARGS,
             Self::StringConcat(false) => STATIC,
             Self::StringConcat(true)
+            | Self::ObjectMethods
             | Self::Pattern(_)
             | Self::TableSwitch
             | Self::FilterArguments
@@ -585,6 +591,7 @@ impl Method {
             Self::Loop(_) => features.loops = true,
             Self::Guard => features.guard = true,
             Self::StringConcat(_) => features.string_concat = true,
+            Self::ObjectMethods => features.object_methods = true,
             Self::Pattern(_) => features.pattern = true,
             Self::TableSwitch => features.table_switch = true,
             Self::Invoker(mode) => {
@@ -638,6 +645,7 @@ impl Method {
             Self::Finally => return unwind::create(true, linker, code),
             Self::Guard => return routing::guard(linker, code),
             Self::StringConcat(constants) => return string_concat::create(constants, class, linker, code),
+            Self::ObjectMethods => return object_methods::create(class, linker, code),
             Self::Pattern(enums) => return pattern::create(enums, linker, code),
             Self::TableSwitch => return routing::table_switch(linker, code),
             Self::Invoker(mode) => return mode.create(linker, code),
@@ -856,6 +864,9 @@ pub(in crate::wasm::bytecode) fn dispatch<R: Read + Seek>(
     }
     if features.string_concat {
         string_concat::dispatch(class, array, &mut locals, linker, code)?;
+    }
+    if features.object_methods {
+        object_methods::dispatch(class,array,&mut locals,linker,code)?;
     }
     if features.pattern {
         pattern::dispatch(class, array, &mut locals, linker, code)?;

@@ -60,13 +60,6 @@ fn main() {
     custom_cfg("has_host_compiler_backend", has_host_compiler_backend);
     custom_cfg("gc_zeal", cfg("fuzzing"));
 
-    // If this OS isn't supported and no debug-builtins or if Cranelift doesn't support
-    // the host or there's no need to build these helpers.
-    #[cfg(feature = "runtime")]
-    if has_host_compiler_backend && (supported_os || cfg!(feature = "debug-builtins")) {
-        build_c_helpers();
-    }
-
     // Figure out what to do about Pulley.
     //
     // If the target platform does not have any Cranelift support then Pulley
@@ -128,31 +121,4 @@ fn custom_cfg(key: &str, enabled: bool) {
     if enabled {
         println!("cargo:rustc-cfg={key}");
     }
-}
-
-#[cfg(feature = "runtime")]
-fn build_c_helpers() {
-    use wasmtime_versioned_export_macros::versioned_suffix;
-
-    let mut build = cc::Build::new();
-    build.warnings(true);
-    let arch = std::env::var("CARGO_CFG_TARGET_ARCH").unwrap();
-    let os = std::env::var("CARGO_CFG_TARGET_OS").unwrap();
-    build.define(&format!("CFG_TARGET_OS_{os}"), None);
-    build.define(&format!("CFG_TARGET_ARCH_{arch}"), None);
-    build.define("VERSIONED_SUFFIX", Some(versioned_suffix!()));
-    if std::env::var("CARGO_FEATURE_DEBUG_BUILTINS").is_ok() {
-        build.define("FEATURE_DEBUG_BUILTINS", None);
-    } else if cfg("windows") {
-        // If debug builtins are disabled and this target is for Windows then
-        // there's no need to build the C helpers file.
-        //
-        // TODO: should skip this on Unix targets as well but needs a solution
-        // for `wasmtime_using_libunwind`.
-        return;
-    }
-
-    println!("cargo:rerun-if-changed=src/runtime/vm/helpers.c");
-    build.file("src/runtime/vm/helpers.c");
-    build.compile("wasmtime-helpers");
 }

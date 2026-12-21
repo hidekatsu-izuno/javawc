@@ -317,9 +317,17 @@ fn buffer<R: Read + Seek>(
     linker: &mut Linker<R>,
     code: &mut Vec<W<'static>>,
 ) -> Result<Vec<ValType>> {
+    let update = engine_call(class, "engineUpdate", ARRAY, linker)?;
+    update_buffer(update, linker, code)
+}
+
+pub(super) fn update_buffer<R: Read + Seek>(
+    update: u32,
+    linker: &mut Linker<R>,
+    code: &mut Vec<W<'static>>,
+) -> Result<Vec<ValType>> {
     let layout = Layout::load(linker)?;
     let bytes = linker.classes.load("[B")?;
-    let update = engine_call(class, "engineUpdate", ARRAY, linker)?;
     let has_array = virtual_call(BUFFER, "hasArray", "()Z", linker)?;
     let get = virtual_call(BUFFER, "get", "([BII)Ljava/nio/ByteBuffer;", linker)?;
     let (remaining, capacity, chunk, array) = (2, 3, 4, 5);

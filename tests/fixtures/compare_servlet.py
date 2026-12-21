@@ -610,11 +610,18 @@ if options == ["--library-loader"]:
     cases = [("GET", "/loader")] * 2
 
 if options == ["--mime-types"]:
+    # JavaWC follows the target OpenJDK, supplemented by Web formats.
+    static_types = {
+        "font.WOFF2": "font/woff2", "data.CSV": "application/x-table",
+        "site.wcdemo": "application/x-demo", "image.avif": "image/avif",
+        "movie.mp4": "video/mp4", "download.javawcUnknown": None,
+        "library.ico": "image/vnd.microsoft.icon", "code.java": "text/plain",
+        "app.mjs": "text/javascript", "README.md": "text/markdown",
+        "guide.MARKDOWN": "text/markdown", "config.yml": "application/yaml",
+        "photo.jxl": "image/jxl",
+    }
     cases = [("GET", "/mime")]
-    cases += [(method, "/" + name) for method in ("GET", "HEAD") for name in (
-        "font.WOFF2", "data.CSV", "site.wcdemo", "image.avif", "movie.mp4",
-        "download.javawcUnknown", "library.ico",
-    )]
+    cases += [(method, "/" + name) for method in ("GET", "HEAD") for name in static_types]
 
 if options == ["--libraries"]:
     private_paths = ("/WEB-INF/classes/ServletLibraryProbe.class", "/WEB-INF/lib/direct.jar")
@@ -1042,9 +1049,20 @@ if pages_probe:
 if jsp_hooks:
     reference_options.append("--jsp-hooks")
 
-with server(["java", "-Djava.awt.headless=true", *locale_properties, "-cp", classpath,
-             "ServletReferenceServer", root / "tomcat", root / "app.war", *reference_options]) as port:
-    expected = [observe(port, *case) for case in cases]
+reference = server(["java", "-Djava.awt.headless=true", *locale_properties, "-cp", classpath,
+                    "ServletReferenceServer", root / "tomcat", root / "app.war", *reference_options])
+with (contextlib.nullcontext() if options == ["--mime-types"] else reference) as port:
+    if options == ["--mime-types"]:
+        expected = [(200, "text/plain;charset=ISO-8859-1",
+                     b"code.java=text/plain\napp.mjs=text/javascript\na.tar.GZ=application/gzip\n"
+                     b"no-extension=null\nfile.=null\na.jpg/file=null\n.woff2=font/woff2\n"
+                     b"test.WcDemo=application/x-demo\nunknown.javawcUnknown=null\n"
+                     b"logo.AVIF=image/avif\ndata.CsV=application/x-table\n")]
+        for method, path in cases[1:]:
+            body = b"library\n" if path == "/library.ico" else b"content\n"
+            expected.append((200, static_types[path[1:]], body if method == "GET" else b""))
+    else:
+        expected = [observe(port, *case) for case in cases]
     if context_listener_failure_probe and expected != [(200, b"available")]:
         raise RuntimeError(f"Tomcat context listener shutdown fixture failed: {expected}")
     if date_headers_probe:
@@ -1374,12 +1392,6 @@ with server(["java", "-Djava.awt.headless=true", *locale_properties, "-cp", clas
                        for name in (b"App", b"First", b"Second"))
                 or expected[1][6] != body):
             raise RuntimeError(f"Tomcat URLClassLoader probe failed: {expected}")
-    if options == ["--mime-types"]:
-        mappings = expected[0][2].splitlines()
-        if (any(row[0] != 200 for row in expected) or len(mappings) != 1021 + 9
-                or b"woff2=font/woff2" not in mappings or b"csv=application/x-table" not in mappings
-                or b"test.WcDemo=application/x-demo" not in mappings):
-            raise RuntimeError(f"Unexpected Tomcat MIME probe results: {len(mappings)} mappings")
     if options == ["--libraries"]:
         if (any(result[0] != 200 for result in expected[:-len(private_paths)])
                 or b"loader true true" not in expected[0][6]
