@@ -209,6 +209,7 @@ pub(super) fn entries(owner: Class) -> &'static [(&'static str, &'static str)] {
             ("setSyncResolver", "(Ljavax/sql/rowset/spi/SyncResolver;)V"),
         ],
         ResolverImpl => &[
+            ("getRow", "()I"),
             ("getStatus", "()I"),
             ("nextConflict", "()Z"),
             ("previousConflict", "()Z"),

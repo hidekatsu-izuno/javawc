@@ -123,7 +123,9 @@ pub(super) fn runtime(host: &mut Host) -> &mut archive::Runtime {
 }
 
 pub(super) fn exchange(host: &mut Host) -> Option<&mut archive::request_context::State> {
-    host.exchange.as_mut().map(|exchange| &mut exchange.request_beans)
+    host.exchange
+        .as_mut()
+        .map(|exchange| &mut exchange.request_beans)
 }
 
 pub(super) fn link_servlet(linker: &mut Linker<Host>) -> Result<()> {
@@ -141,19 +143,19 @@ pub(super) fn link_servlet(linker: &mut Linker<Host>) -> Result<()> {
     Ok(())
 }
 
-impl Deployment {
-    pub(super) fn instantiate(
+impl Host {
+    // Prepare the import state without instantiating or running application code.
+    pub(super) fn prepare(
+        archive: archive::Runtime,
+        module: &wasmtime::Module,
         bytes: &[u8],
-        libraries: super::split::Libraries,
         metadata: &[u8],
         context_path: &str,
         max_locales: Option<i32>,
         environment: &[(String, String)],
-        directories: &[(PathBuf, String)],
         realm: super::servlet_realm::Realm,
         https_redirect: Option<super::servlet_transport::HttpsRedirect>,
-        cache: Option<&super::aot_cache::Cache>,
-    ) -> Result<Self> {
+    ) -> Result<(Self, abi::TomcatContext)> {
         let mut mappings =
             ServletMappings::decode(metadata).context("reading binary Servlet mappings")?;
         let units = |label: String| label.encode_utf16().collect();
@@ -177,12 +179,6 @@ impl Deployment {
             .map(context_resources::Catalogue::new)
             .transpose()?
             .unwrap_or_default();
-        let engine = super::archive_engine(
-            javawc::wasm::uses_thread_scheduler(bytes),
-            archive::stack_trace::section(bytes).is_some(),
-        )?;
-        let (module, compilation) = archive::compile_module(&engine, bytes, cache);
-        let module = module?;
         let imports = |feature: Import| {
             module
                 .imports()
@@ -207,6 +203,43 @@ impl Deployment {
             context_path,
             default_dispatch,
         )?;
+        let host = Host {
+            archive,
+            exchange: None,
+            sessions,
+            routing,
+            resources,
+            default_encodings,
+            locale_encodings,
+            relative_redirects: tomcat.use_relative_redirects.unwrap_or(true),
+            standard_accept_language: request_locales::standard_parser(environment),
+            max_locales: max_locales.unwrap_or(abi::SERVLET_MAX_LOCALES),
+            starting: false,
+            realm,
+        };
+        Ok((host, tomcat))
+    }
+}
+
+impl Deployment {
+    pub(super) fn instantiate(
+        bytes: &[u8],
+        libraries: super::split::Libraries,
+        metadata: &[u8],
+        context_path: &str,
+        max_locales: Option<i32>,
+        environment: &[(String, String)],
+        directories: &[(PathBuf, String)],
+        realm: super::servlet_realm::Realm,
+        https_redirect: Option<super::servlet_transport::HttpsRedirect>,
+        cache: Option<&super::aot_cache::Cache>,
+    ) -> Result<Self> {
+        let engine = super::archive_engine(
+            javawc::wasm::uses_thread_scheduler(bytes),
+            archive::stack_trace::section(bytes).is_some(),
+        )?;
+        let (module, compilation) = archive::compile_module(&engine, bytes, cache);
+        let module = module?;
         let mut linker = Linker::new(&engine);
         #[cfg(feature = "compiler")]
         archive::link_with_exchange(&mut linker, runtime, None, exchange)?;
@@ -220,23 +253,18 @@ impl Deployment {
         let temporary = super::servlet_host::ServletDirectory::mount(&mut wasi)?;
         super::preopen_directories(&mut wasi, directories)?;
         let mounts = super::unix_filesystem::mounts(&mut wasi.build_p1())?;
-        let mut store = Store::new(
-            &engine,
-            Host {
-                archive: archive::Runtime::new(&[], environment, mounts, cache),
-                exchange: None,
-                sessions,
-                routing,
-                resources,
-                default_encodings,
-                locale_encodings,
-                relative_redirects: tomcat.use_relative_redirects.unwrap_or(true),
-                standard_accept_language: request_locales::standard_parser(environment),
-                max_locales: max_locales.unwrap_or(abi::SERVLET_MAX_LOCALES),
-                starting: false,
-                realm,
-            },
-        );
+        let (host, tomcat) = Host::prepare(
+            archive::Runtime::new(&[], environment, mounts, cache),
+            &module,
+            bytes,
+            metadata,
+            context_path,
+            max_locales,
+            environment,
+            realm,
+            https_redirect,
+        )?;
+        let mut store = Store::new(&engine, host);
         store
             .data_mut()
             .archive
@@ -244,7 +272,6 @@ impl Deployment {
         let _java = store.data().archive.enter_java();
         #[cfg(not(feature = "compiler"))]
         image.bind_helpers(&mut store, &mut linker, &module)?;
-        #[cfg(feature = "compiler")]
         archive::bind_class_linkage(
             &mut store,
             |host| &mut host.archive,
@@ -776,13 +803,23 @@ impl Exchange {
         }
         if kind == abi::REST_COOKIE {
             let name = name?;
-            let (_, value) = cookies::request_pairs(&self.request_headers)
-                .find(|(key, _)| *key == name)?;
-            return Some(cookies::unquote(value).iter().copied().map(u16::from).collect());
+            let (_, value) =
+                cookies::request_pairs(&self.request_headers).find(|(key, _)| *key == name)?;
+            return Some(
+                cookies::unquote(value)
+                    .iter()
+                    .copied()
+                    .map(u16::from)
+                    .collect(),
+            );
         }
         if matches!(kind, abi::REST_MATRIX | abi::REST_ENCODED_MATRIX) {
-            return Some(parameters::matrix_values(self, name?, kind == abi::REST_ENCODED_MATRIX)
-                .next()?.encode_utf16().collect());
+            return Some(
+                parameters::matrix_values(self, name?, kind == abi::REST_ENCODED_MATRIX)
+                    .next()?
+                    .encode_utf16()
+                    .collect(),
+            );
         }
         if matches!(kind, abi::SERVLET_PARAMETER | abi::REST_ENCODED_QUERY) {
             let value = parameters::query_values(self, name?).next()?;

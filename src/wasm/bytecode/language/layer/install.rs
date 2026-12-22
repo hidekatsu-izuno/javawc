@@ -156,12 +156,47 @@ pub(super) fn emit<R: Read + Seek>(
         Get(READS),
         Get(EXPORTS),
         Get(OPENS),
+        W::I32Const(0),
         W::StructNew(module),
         Tee(LIVE),
         Call(add),
         W::Drop,
     ]);
+    if !mapping {
+        // Keep a stable search list separate from the mutable reader cache.
+        // A ModuleReader callback can recursively load another resource.
+        let loader = l.classes.load_builtin(Builtin::LayerClassLoader);
+        let slot = l.classes.field_index(loader, 1);
+        field(loader, slot, LOADER, c);
+        c.extend([Tee(ITEMS), W::RefIsNull, W::If(EMPTY)]);
+        new_collection(C::ArrayList, ITEMS, l, c)?;
+        c.extend([
+            Get(LOADER),
+            cast(loader),
+            Get(ITEMS),
+            W::StructSet {
+                struct_type_index: loader,
+                field_index: slot,
+            },
+            W::End,
+            Get(ITEMS),
+            Get(LIVE),
+            Call(virtual_call(Builtin::Collections(C::List), "add", PRED, l)?),
+            W::Drop,
+        ]);
+    }
     targets(LOADERS, LOADER, PACKAGES, l, c)?;
+    if mapping {
+        // Use the same disjoint key spaces as the loader registry below.
+        c.extend([
+            Get(PACKAGES),
+            Call(concat::word("/", l)),
+            Get(NAME),
+            Call(l.concatenate_strings(2)),
+            Call(add),
+            W::Drop,
+        ]);
+    }
     c.extend([
         Get(LIVE),
         Call(virtual_call(MODULE, "getPackages", GET_SET, l)?),
@@ -186,6 +221,9 @@ pub(super) fn emit<R: Read + Seek>(
     fail_if(ERROR, l, c);
     end(c);
     end(c);
+    if mapping {
+        check_boot_modules(l, c)?;
+    }
     c.extend([
         Get(CHILD),
         cast(layer),
@@ -284,12 +322,135 @@ pub(super) fn emit<R: Read + Seek>(
             "()Ljava/lang/Object;",
             l,
         )?),
+        Tee(ITEM),
         Call(add),
         W::Drop,
     ]);
+    if !mapping {
+        remote_packages(module, l, c)?;
+    }
     end(c);
     end(c);
+    // Run mapper callbacks and validate the entire layer before publishing
+    // any loader-owned entries. A failed definition must not reserve names.
+    register_modules(module, false, l, c)?;
+    register_modules(module, true, l, c)?;
     c.push(Get(CHILD));
+    Ok(())
+}
+
+// Only an explicit mapping can reuse a boot loader. Boot modules predate
+// the child registry, so check the proposed keys before publishing anything.
+fn check_boot_modules<R: Read + Seek>(l: &mut Linker<R>, c: &mut Code) -> Result<()> {
+    c.extend([
+        Call(factory(LAYER, "boot", "()Ljava/lang/ModuleLayer;", l)?),
+        Call(virtual_call(LAYER, "modules", GET_SET, l)?),
+    ]);
+    begin(ITER, l, c)?;
+    c.extend([
+        Set(LIVE),
+        Get(LOADERS),
+        Get(LIVE),
+        Call(virtual_call(
+            MODULE,
+            "getClassLoader",
+            "()Ljava/lang/ClassLoader;",
+            l,
+        )?),
+        Call(virtual_call(MAP, "get", GET, l)?),
+        Tee(PACKAGES),
+        W::RefIsNull,
+        W::BrIf(0),
+        Get(PACKAGES),
+        Call(concat::word("/", l)),
+        Get(LIVE),
+        Call(virtual_call(MODULE, "getName", "()Ljava/lang/String;", l)?),
+        Call(l.concatenate_strings(2)),
+        Call(virtual_call(SET, "contains", PRED, l)?),
+    ]);
+    fail_if(ERROR, l, c);
+    c.extend([
+        Get(PACKAGES),
+        Get(LIVE),
+        Call(virtual_call(MODULE, "getPackages", GET_SET, l)?),
+        Call(factory(
+            Builtin::Collections(C::Collections),
+            "disjoint",
+            "(Ljava/util/Collection;Ljava/util/Collection;)Z",
+            l,
+        )?),
+        W::I32Eqz,
+    ]);
+    fail_if(ERROR, l, c);
+    end(c);
+    Ok(())
+}
+
+fn register_modules<R: Read + Seek>(
+    module: u32,
+    publish: bool,
+    l: &mut Linker<R>,
+    c: &mut Code,
+) -> Result<()> {
+    use crate::wasm::bytecode::resource::{LOADER_MODULES, ensure_class_map_for};
+    const REGISTRY: u32 = 23;
+    let contains = virtual_call(MAP, "containsKey", PRED, l)?;
+    let put = virtual_call(MAP, "put", PUT, l)?;
+    let check_or_insert = |l: &mut Linker<R>, c: &mut Code| {
+        if publish {
+            c.extend([Get(LIVE), Call(put), W::Drop]);
+        } else {
+            c.push(Call(contains));
+            fail_if(ERROR, l, c);
+        }
+    };
+    c.push(Get(MEMBERS));
+    begin(ITER, l, c)?;
+    c.push(Set(LIVE));
+    field(module, module::LOADER, LIVE, c);
+    c.push(Set(LOADER));
+    ensure_class_map_for(LOADER, LOADER_MODULES, REGISTRY, l, c)?;
+    // Binary package names never contain '/', distinguishing module keys
+    // even when a module and a package have the same name.
+    c.extend([
+        Get(REGISTRY),
+        Call(concat::word("/", l)),
+        Get(LIVE),
+        Call(virtual_call(MODULE, "getName", "()Ljava/lang/String;", l)?),
+        Call(l.concatenate_strings(2)),
+    ]);
+    check_or_insert(l, c);
+    if !publish {
+        c.extend([
+            Get(LOADER),
+            Call(virtual_call(
+                Builtin::ClassLoader,
+                "getUnnamedModule",
+                "()Ljava/lang/Module;",
+                l,
+            )?),
+            Call(virtual_call(MODULE, "getPackages", GET_SET, l)?),
+            Set(PACKAGES),
+        ]);
+    }
+    c.extend([
+        Get(LIVE),
+        Call(virtual_call(MODULE, "getPackages", GET_SET, l)?),
+    ]);
+    begin(ITEMS, l, c)?;
+    c.push(Set(ITEM));
+    if !publish {
+        c.extend([
+            Get(PACKAGES),
+            Get(ITEM),
+            Call(virtual_call(SET, "contains", PRED, l)?),
+        ]);
+        fail_if(ERROR, l, c);
+    }
+    c.extend([Get(REGISTRY), Get(ITEM)]);
+    check_or_insert(l, c);
+    end(c);
+    end(c);
     Ok(())
 }
 
@@ -366,5 +527,123 @@ pub(super) fn text<R: Read + Seek>(view: View, l: &mut Linker<R>, c: &mut Code) 
             l,
         )?),
     ]);
+    Ok(())
+}
+
+// LIVE reads ITEM. Build delegation from descriptors while the configuration
+// is installed. Subsequent addExports/addReads grants affect access checks,
+// but do not change the loader chosen for a package.
+fn remote_packages<R: Read + Seek>(module: u32, l: &mut Linker<R>, c: &mut Code) -> Result<()> {
+    use crate::java::module_descriptor::DirectiveKind;
+    const DESC: Builtin = Builtin::Language(Class::ModuleDescriptor);
+    const EXPORT: Builtin = Builtin::Language(Class::ModuleDirective(DirectiveKind::Exports));
+    // Reuse scratch slots after parent traversal and module construction.
+    const REMOTE: u32 = PENDING;
+    const DESCRIPTOR: u32 = PARENT;
+    const DIRECTIVES: u32 = OPENS;
+    const DIRECTIVE: u32 = EXPORTS;
+    const PREVIOUS: u32 = READS;
+    let loader = l.classes.load_builtin(Builtin::LayerClassLoader);
+    let slot = l.classes.field_index(loader, 0);
+    field(module, module::LOADER, LIVE, c);
+    c.push(Set(LOADER));
+    field(module, module::LOADER, ITEM, c);
+    c.extend([
+        Tee(REMOTE),
+        Get(LOADER),
+        W::RefEq,
+        W::BrIf(0),
+        Get(REMOTE),
+        W::RefIsNull,
+        W::If(EMPTY),
+        Call(factory(
+            Builtin::ClassLoader,
+            "getPlatformClassLoader",
+            "()Ljava/lang/ClassLoader;",
+            l,
+        )?),
+        Set(REMOTE),
+        W::End,
+    ]);
+    field(loader, slot, LOADER, c);
+    c.extend([Tee(PACKAGES), W::RefIsNull, W::If(EMPTY)]);
+    new_collection(C::HashMap, PACKAGES, l, c)?;
+    c.extend([
+        Get(LOADER),
+        cast(loader),
+        Get(PACKAGES),
+        W::StructSet {
+            struct_type_index: loader,
+            field_index: slot,
+        },
+        W::End,
+    ]);
+    let put = virtual_call(MAP, "putIfAbsent", PUT, l)?;
+    let insert = |l: &mut Linker<R>, c: &mut Code| {
+        c.extend([
+            Get(REMOTE),
+            Call(put),
+            Tee(PREVIOUS),
+            W::RefIsNull,
+            W::I32Eqz,
+            Get(PREVIOUS),
+            Get(REMOTE),
+            W::RefEq,
+            W::I32Eqz,
+            W::I32And,
+        ]);
+        fail_if(ERROR, l, c);
+    };
+    c.extend([
+        Get(ITEM),
+        Call(virtual_call(
+            MODULE,
+            "getDescriptor",
+            "()Ljava/lang/module/ModuleDescriptor;",
+            l,
+        )?),
+        Tee(DESCRIPTOR),
+        Call(virtual_call(DESC, "isAutomatic", "()Z", l)?),
+        W::If(EMPTY),
+        Get(DESCRIPTOR),
+        Call(virtual_call(DESC, "packages", GET_SET, l)?),
+    ]);
+    begin(DIRECTIVES, l, c)?;
+    c.extend([Set(DIRECTIVE), Get(PACKAGES), Get(DIRECTIVE)]);
+    insert(l, c);
+    end(c);
+    c.extend([
+        W::Else,
+        Get(DESCRIPTOR),
+        Call(virtual_call(DESC, "exports", GET_SET, l)?),
+    ]);
+    begin(DIRECTIVES, l, c)?;
+    c.extend([
+        Tee(DIRECTIVE),
+        Call(virtual_call(EXPORT, "isQualified", "()Z", l)?),
+        W::If(EMPTY),
+    ]);
+    // Only a target in the exporting layer can receive a qualified export.
+    field(module, module::LAYER, ITEM, c);
+    c.extend([
+        Get(CHILD),
+        W::RefEq,
+        W::I32Eqz,
+        W::BrIf(1),
+        Get(DIRECTIVE),
+        Call(virtual_call(EXPORT, "targets", GET_SET, l)?),
+        Get(LIVE),
+        Call(virtual_call(MODULE, "getName", "()Ljava/lang/String;", l)?),
+        Call(virtual_call(SET, "contains", PRED, l)?),
+        W::I32Eqz,
+        W::BrIf(1),
+        W::End,
+        Get(PACKAGES),
+        Get(DIRECTIVE),
+        Call(virtual_call(EXPORT, "source", "()Ljava/lang/String;", l)?),
+    ]);
+    insert(l, c);
+    end(c);
+    c.push(W::End);
     Ok(())
 }

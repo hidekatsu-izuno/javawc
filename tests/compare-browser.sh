@@ -6,7 +6,7 @@ cli=${JAVAWC_CLI:-target/debug/javawc-cli}
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 mkdir "$work/classes"
-javac --release 8 -d "$work/classes" tests/fixtures/Browser{SyncLayout,CardLayout,MenuBar,Layouts,Counter,CounterApplet,Session,Applet,Main,Controls,Menus,Frames,WindowState,Cards,GridBag,Direction,ComponentEvents,Focus,Provider,Keys,Transfer,Input,Styles,Actions,Text,MenuAccess,PaintWheel}.java
+javac --release 8 -d "$work/classes" tests/fixtures/Browser{SyncLayout,CardLayout,MenuBar,Layouts,Counter,CounterApplet,Session,Applet,Main,Controls,Menus,Frames,WindowState,Buffers,Pointer,Cards,GridBag,Direction,ComponentEvents,Focus,Provider,Keys,Transfer,Input,Styles,Actions,Text,MenuAccess,PaintWheel}.java
 jar cf "$work/sample.jar" -C "$work/classes" .
 # Plain JARs select the headless CLI. The Web entry is fixed by the build.
 compile_cli() {
@@ -52,6 +52,8 @@ if [[ ${1:-} != --widgets ]]; then
     "$cli" wasm --web --main-class=demo.BrowserKeys "$work/sample.jar" -o "$work/keys.wasm"
     "$cli" wasm --web --main-class=demo.BrowserProvider "$work/sample.jar" -o "$work/provider.wasm"
     "$cli" wasm --web --main-class=demo.BrowserFocus "$work/sample.jar" -o "$work/focus.wasm"
+    "$cli" wasm --web --main-class=demo.BrowserPointer "$work/sample.jar" -o "$work/pointer.wasm"
+    "$cli" wasm --web --main-class=demo.BrowserBuffers "$work/sample.jar" -o "$work/buffers.wasm"
     "$cli" wasm --web --main-class=demo.BrowserWindowState "$work/sample.jar" -o "$work/windowstate.wasm"
     "$cli" wasm --web --main-class=demo.BrowserComponentEvents "$work/sample.jar" -o "$work/events.wasm"
     "$cli" wasm --web --main-class=demo.BrowserPaintWheel "$work/sample.jar" -o "$work/paintwheel.wasm"
@@ -86,7 +88,7 @@ if [[ ${1:-} != --widgets ]]; then
         printf 'headless argument\n' > "$work/expected"
         diff -u "$work/expected" "$work/actual"
     done
-    python3 tests/fixtures/serve_browser.py "$cli" "$work" frames input text actions menuaccess styles transfer keys provider applet focus windowstate events session paintwheel synclayout controls cards direction menus cardlayout gridbag menubar layouts counter counterApplet main
+    python3 tests/fixtures/serve_browser.py "$cli" "$work" frames input text actions menuaccess styles transfer keys provider applet focus pointer buffers windowstate events session paintwheel synclayout controls cards direction menus cardlayout gridbag menubar layouts counter counterApplet main
     if [[ -n ${JAVAWC_CHROMIUM:-} ]]; then
         node tests/fixtures/browser_dom.cjs "$cli" "$work" session
     fi

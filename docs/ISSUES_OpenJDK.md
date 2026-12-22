@@ -126,6 +126,8 @@ OpenJDK 8・11・17・21・25 の標準プロバイダーで以下の結果を�
 
 OpenJDK 8u514、11.0.33.1、17.0.21、21.0.2、25.0.2 で確認した。[再現コード](../tests/fixtures/XmlValidatorResetProbe.java) は引数なしの `SchemaFactory.newSchema()` から作った検証器で `ACCESS_EXTERNAL_SCHEMA` または `FEATURE_SECURE_PROCESSING` を設定し、初回の `validate(StreamSource)` より前に `reset()` を呼ぶ。全版で次の検証が `NullPointerException` になった。OpenJDK 25 では `StreamValidatorHelper.initialize` から `XMLDocumentFragmentScannerImpl.setProperty` に渡ったセキュリティ設定の管理オブジェクトが null だった。設定を変更せずに `reset()` した場合は、同じ入力を検証できた。
 
+javawc は [Validator.reset() の契約](https://docs.oracle.com/en/java/javase/25/docs/api/java.xml/javax/xml/validation/Validator.html#reset()) に従い、検証器を作成した時点の設定へ戻す。上記の例外は再現しない。[設定の比較](../tests/fixtures/XmlValidationSettingsProbe.java) では、セキュア処理を有効から無効に変更してリセットすると OpenJDK 8u514 だけが無効のままだった。javawc は Java 8 設定でも元の値に戻す。[回帰試験](../tests/compare-xml-validator-reset.sh) は外部スキーマの許可・禁止、作成後のファクトリー設定変更、連続リセット、ゲストにディレクトリーを公開しない場合を区別する。
+
 ## XSLT 1.0 のテンプレート照合、結果ツリー断片、採番、キー検索
 
 [再現コード](../tests/fixtures/OpenJdkXsltIssues.java) を OpenJDK 8u514、11.0.33.1、17.0.21.1、21.0.2、25.0.2 で実行し、5 版とも次の出力を確認した。上記の再現スクリプトに含まれる。
@@ -345,6 +347,12 @@ OpenJDK 25 で上記コードの `encode(BufferedImage.TYPE_USHORT_565_RGB, new 
 
 <a id="tomcat-script-free-alias"></a>
 
+<a id="tomcat-resource-lookup"></a>
+
+## Tomcat の互換性メモ — 親クラスに指定した文字列の別名
+
+Tomcat 11.0.27 で、`web.xml` に文字列の環境値 `title` を定義し、Servlet の親クラスの String フィールドに `@Resource(name="otherTitle", lookup="java:comp/env/title")` を指定した。Servlet の生成時に `otherTitle` の検索で `NameNotFoundException` が発生し、HTTP 500 になった。javawc は [別名の試験](../tests/fixtures/ServletResourceAlias.java) のとおり、同じ WAR 内の `title` を解決して注入する。
+
 ## Tomcat の互換性メモ — JSPX の接頭辞で ScriptFreeTLV の検査結果が変わる
 
 [翻訳比較](../tests/compare-jsp-tlv.py)で Tomcat 11.0.27 の JspC と JSTL API 3.0.2 を使用した。`jsp` と `j` をともに `http://java.sun.com/JSP/Page` に束縛すると、式を禁止したページで `jsp:expression` は拒否されるが `j:expression` は受理される。禁止した `j:scriptlet` と `j:declaration` も受理された。これは JSP と JSTL の組み合わせでの観測で、OpenJDK 単体の問題ではない。
@@ -401,3 +409,11 @@ Tomcat 11.0.27 の JspC が生成した Java ソースで確認した。`t:run` 
 ```
 
 JSPX では本文の `${param.q}` は文字列として出力される。一方、`item` の `key` 属性には `PageContextImpl.proprietaryEvaluate` の呼び出しが生成される。本文中の `jsp:expression` は開始タグと終了タグを含めて文字列になる。これは Jasper の翻訳結果に関する観測で、OpenJDK 単体の問題ではない。[Jakarta Server Pages 4.0 第2.2節](https://jakarta.ee/specifications/pages/4.0/jakarta-server-pages-spec-4.0) は `tagdependent` の本文を EL 評価の対象から除外している。第6.3.9節と第6.3.10節では XML テンプレートの要素と属性もテンプレートコンテンツとして説明している。javawc では本文中の XML 属性にも第2.2節の例外を適用し、式を文字列のまま渡す。[比較用 JSPX](../tests/fixtures/scriptRaw.jspx) は同じ式をタグの外にも置き、本文外での評価を確認する。
+
+<a id="rowset-composite-key"></a>
+
+## CachedRowSet の挿入前の主キー検査で列名と Java クラス名を比較する
+
+OpenJDK 25 の `CachedRowSetWriter.insertNewRow` は検索結果の先頭行を調べる。`isPKNameValid` は主キー列名と `getColumnClassName` の戻り値を比較するため、通常の列名では事前検査が働かない。また判定対象になっても複合主キー全体の一致を調べていない。
+
+[再現用クラス](../tests/fixtures/RowSetCompositeKeyProbe.java) を H2 2.5.252 で実行した。OpenJDK 17・21・25 では列 A、B に対し、一方だけの一致による誤拒否は再現しなかった。既存行と同じ組のみが拒否された。javawc はこの事前照会を省略し、挿入時の一意性をデータベースに判定させる。

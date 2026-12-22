@@ -8,6 +8,11 @@ public class BrowserApplet extends Applet {
 
     private int clicks;
     private Label result;
+    protected void processMouseEvent(java.awt.event.MouseEvent e) {
+        if (e.getID() == java.awt.event.MouseEvent.MOUSE_CLICKED)
+            result.setText("Click " + e.getX() + "," + e.getY() + " button " + e.getButton());
+        super.processMouseEvent(e);
+    }
     public void init() {
         System.out.println("init");
         setSize(340, 170);
@@ -50,11 +55,7 @@ public class BrowserApplet extends Applet {
             throw new AssertionError();
         context.setAccessibleName("Counter");
         context.setAccessibleDescription("Count clicks and draw a square");
-        addMouseListener(new java.awt.event.MouseAdapter() {
-            public void mouseClicked(java.awt.event.MouseEvent e) {
-                result.setText("Click " + e.getX() + "," + e.getY() + " button " + e.getButton());
-            }
-        });
+        enableEvents(AWTEvent.MOUSE_EVENT_MASK);
         addKeyListener(new java.awt.event.KeyAdapter() {
             public void keyTyped(java.awt.event.KeyEvent e) {
                 result.setText("Typed " + e.getKeyChar());

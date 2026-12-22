@@ -97,59 +97,6 @@ pub(super) fn axis<R: Read + Seek>(
     put(class, 0, index, W::LocalGet(1), c);
 }
 
-// Map relative constraints for the current left-to-right orientation. Never
-// forward arbitrary constraint text into the tab-delimited display protocol.
-pub(super) fn constraint<R: Read + Seek>(
-    class: u32,
-    scratch: u32,
-    l: &mut Linker<R>,
-    c: &mut Vec<W<'static>>,
-) {
-    let border = l.classes.load_builtin(Builtin::Desktop(BorderLayout));
-    field(class, LAYOUT, 0, c);
-    c.extend([
-        W::RefTestNonNull(HeapType::Concrete(border)),
-        W::LocalGet(2),
-        W::RefIsNull,
-        W::I32Eqz,
-        W::I32And,
-        W::If(BlockType::Empty),
-        NIL,
-        W::LocalSet(scratch),
-    ]);
-    let equals = l.string_equals();
-    for (name, relative) in [
-        ("North", "First"),
-        ("South", "Last"),
-        ("West", "Before"),
-        ("East", "After"),
-        ("Center", "Center"),
-    ] {
-        c.extend([literal(name, l), W::LocalGet(2), W::Call(equals)]);
-        if relative != name {
-            c.extend([
-                literal(relative, l),
-                W::LocalGet(2),
-                W::Call(equals),
-                W::I32Or,
-            ]);
-        }
-        c.extend([
-            W::If(BlockType::Empty),
-            literal(name, l),
-            W::LocalSet(scratch),
-            W::End,
-        ]);
-    }
-    c.extend([W::LocalGet(scratch), W::RefIsNull, W::If(BlockType::Empty)]);
-    c.extend(exceptions::throw_new(
-        l.exception(Builtin::IllegalArgumentException),
-    ));
-    c.push(W::End);
-    put(class, 1, REGION, W::LocalGet(scratch), c);
-    c.push(W::End);
-}
-
 pub(super) fn name<R: Read + Seek>(
     class: u32,
     node: u32,
@@ -173,10 +120,7 @@ pub(super) fn name<R: Read + Seek>(
             W::TypedSelect(PAYLOAD),
         ]);
     }
-    c.extend([literal("\t", l), literal("", l)]);
-    field(class, REGION, node, c);
-    field(class, REGION, node, c);
-    c.extend([W::RefIsNull, W::TypedSelect(PAYLOAD), literal("\t", l)]);
+    c.push(literal("\t", l));
 }
 
 // GridLayout gives a nonzero row count priority over the requested column
@@ -251,151 +195,100 @@ pub(super) fn settings<R: Read + Seek>(
     c.extend([NIL, W::End, W::End, W::End, W::End]);
 }
 
-pub(super) fn add_card<R: Read + Seek>(
-    class: u32,
-    named: bool,
+pub(super) fn register<R: Read + Seek>(
+    add: bool,
+    child: u32,
+    manager: u32,
     l: &mut Linker<R>,
     c: &mut Vec<W<'static>>,
-) {
-    field(class, LAYOUT, 0, c);
-    c.extend([
-        W::RefTestNonNull(HeapType::Concrete(
-            l.classes.load_builtin(Builtin::Desktop(CardLayout)),
-        )),
-        W::If(BlockType::Empty),
-        W::LocalGet(1),
-        cast(class),
-    ]);
-    field(class, FIRST, 0, c);
-    c.extend([W::RefIsNull, W::I32Eqz, store(class, HIDDEN)]);
-    if named {
+) -> Result<()> {
+    use W::*;
+    field(l.classes.load_builtin(COMPONENT), LAYOUT, 0, c);
+    c.push(LocalSet(manager));
+    for kind in [BorderLayout, GridBagLayout, CardLayout] {
+        let owner = Builtin::Desktop(kind);
         c.extend([
-            W::LocalGet(2),
-            W::RefIsNull,
-            W::I32Eqz,
-            W::LocalGet(2),
-            W::RefTestNonNull(HeapType::Concrete(l.classes.load_builtin(Builtin::String))),
-            W::I32Eqz,
-            W::I32And,
-            W::If(BlockType::Empty),
+            LocalGet(manager),
+            RefTestNonNull(HeapType::Concrete(l.classes.load_builtin(owner))),
+            If(BlockType::Empty),
+            LocalGet(manager),
+            LocalGet(child),
         ]);
-        c.extend(exceptions::throw_new(
-            l.exception(Builtin::IllegalArgumentException),
-        ));
-        c.push(W::End);
+        if add {
+            c.extend([
+                LocalGet(2),
+                Call(virtual_call(
+                    owner,
+                    "addLayoutComponent",
+                    "(Ljava/awt/Component;Ljava/lang/Object;)V",
+                    l,
+                )?),
+            ]);
+        } else {
+            c.push(Call(virtual_call(
+                owner,
+                "removeLayoutComponent",
+                "(Ljava/awt/Component;)V",
+                l,
+            )?));
+        }
+        c.push(End);
     }
-    c.extend([W::LocalGet(1), cast(class), literal("", l)]);
-    if named {
-        c.extend([
-            W::LocalGet(2),
-            W::LocalGet(2),
-            W::RefIsNull,
-            W::TypedSelect(PAYLOAD),
-        ]);
-    }
-    c.extend([store(class, CARD_NAME), W::End]);
+    Ok(())
 }
 
-#[derive(Clone, Copy)]
-pub(in crate::wasm::bytecode) enum Card {
-    First,
-    Last,
-    Next,
-    Previous,
-    Show,
-}
-impl Card {
-    pub(super) fn emit<R: Read + Seek>(
-        self,
-        l: &mut Linker<R>,
-        c: &mut Vec<W<'static>>,
-    ) -> Result<Vec<ValType>> {
-        let class = l.classes.load_builtin(COMPONENT);
-        let child = if matches!(self, Self::Show) { 3 } else { 2 };
-        let selected = child + 1;
-        null_check(l, c);
-        field(class, LAYOUT, 1, c);
-        c.extend([W::LocalGet(0), W::RefEq, W::I32Eqz, W::If(BlockType::Empty)]);
-        c.extend(exceptions::throw_new(
-            l.exception(Builtin::IllegalArgumentException),
-        ));
-        c.push(W::End);
-        field(class, FIRST, 1, c);
-        c.extend([
-            W::LocalTee(child),
-            W::RefIsNull,
-            W::If(BlockType::Empty),
-            W::Return,
-            W::End,
-        ]);
-        field(
-            class,
-            if matches!(self, Self::Previous | Self::Last) {
-                LAST
-            } else {
-                FIRST
-            },
-            1,
-            c,
-        );
-        c.push(W::LocalSet(selected));
-        if !matches!(self, Self::First | Self::Last) {
-            c.extend([W::Block(BlockType::Empty), W::Loop(BlockType::Empty)]);
-            if matches!(self, Self::Show) {
-                c.push(W::LocalGet(child));
-                c.push(W::LocalSet(selected));
-                field(class, CARD_NAME, child, c);
-                c.extend([W::LocalGet(2), W::Call(l.string_equals()), W::BrIf(1)]);
-            } else {
-                field(class, HIDDEN, child, c);
-                c.extend([W::I32Eqz, W::BrIf(1)]);
-                if matches!(self, Self::Previous) {
-                    c.extend([W::LocalGet(child), W::LocalSet(selected)]);
-                }
-            }
-            field(class, NEXT, child, c);
-            c.extend([
-                W::LocalTee(child),
-                W::RefIsNull,
-                W::I32Eqz,
-                W::BrIf(0),
-                W::Return,
-                W::End,
-                W::End,
-            ]);
-            if matches!(self, Self::Next) {
-                field(class, NEXT, child, c);
-                c.extend([
-                    W::LocalTee(child),
-                    W::RefIsNull,
-                    W::I32Eqz,
-                    W::If(BlockType::Empty),
-                    W::LocalGet(child),
-                    W::LocalSet(selected),
-                    W::End,
-                ]);
-            }
-        }
-        field(class, FIRST, 1, c);
-        c.extend([
-            W::LocalSet(child),
-            W::Loop(BlockType::Empty),
-            W::LocalGet(child),
-            cast(class),
-            W::LocalGet(child),
-            W::LocalGet(selected),
-            W::RefEq,
-            W::I32Eqz,
-            store(class, HIDDEN),
-        ]);
-        field(class, NEXT, child, c);
-        c.extend([
-            W::LocalTee(child),
-            W::RefIsNull,
-            W::I32Eqz,
-            W::BrIf(0),
-            W::End,
-        ]);
-        Ok(vec![PAYLOAD; 2])
+pub(super) fn describe<R: Read + Seek>(
+    class: u32,
+    l: &mut Linker<R>,
+    c: &mut Vec<W<'static>>,
+) -> Result<()> {
+    use W::*;
+    c.extend([
+        LocalGet(0),
+        Call(l.object_class_function()),
+        Call(virtual_call(Builtin::Class, "getName", STRING, l)?),
+    ]);
+    if class == l.classes.load_builtin(bag::MANAGER) {
+        return Ok(());
     }
+    let number = static_call(
+        class,
+        Builtin::String,
+        "valueOf",
+        "(I)Ljava/lang/String;",
+        l,
+    )?;
+    let grid = class == l.classes.load_builtin(Builtin::Desktop(GridLayout));
+    let mut count = 2;
+    for (slot, label) in ["[hgap=", ",vgap=", ",rows=", ",cols="]
+        .iter()
+        .take(if grid { 4 } else { 2 })
+        .enumerate()
+    {
+        c.push(literal(label, l));
+        field(class, slot as u32, 0, c);
+        c.push(Call(number));
+        count += 2;
+    }
+    if class == l.classes.load_builtin(Builtin::Desktop(FlowLayout)) {
+        c.push(literal("", l));
+        // FlowLayout.toString uses the pre-orientation alignment field.
+        for (i, label) in [
+            ",align=left",
+            ",align=center",
+            ",align=right",
+            ",align=left",
+            ",align=right",
+        ]
+        .iter()
+        .enumerate()
+        {
+            c.push(literal(label, l));
+            field(class, ALIGN, 0, c);
+            c.extend([I32Const(i as i32), I32Ne, TypedSelect(PAYLOAD)]);
+        }
+        count += 1;
+    }
+    c.extend([literal("]", l), Call(l.concatenate_strings(count))]);
+    Ok(())
 }

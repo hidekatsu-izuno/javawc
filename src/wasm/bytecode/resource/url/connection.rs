@@ -1616,6 +1616,23 @@ fn file_type<R: Read + Seek>(
     Ok(vec![ValType::I32, PAYLOAD])
 }
 
+// Consume a millisecond timestamp and return a nullable HTTP date.
+pub(super) fn modified_date<R: Read + Seek>(
+    linker: &mut Linker<R>,
+    code: &mut Vec<W<'static>>,
+) -> Result<()> {
+    let chars = linker.classes.load("[C")?;
+    code.extend([
+        W::I32Const(0),
+        W::ArrayNewDefault(chars),
+        W::Call(linker.import(Import::UrlModifiedDate)),
+        W::LocalSet(1),
+    ]);
+    ordinary::optional_text(1, chars, linker.runtime_string(), code);
+    code.push(W::Return);
+    Ok(())
+}
+
 fn file_header<R: Read + Seek>(
     base: u32,
     linker: &mut Linker<R>,
@@ -1627,6 +1644,23 @@ fn file_header<R: Read + Seek>(
         "(Ljava/lang/String;)Z",
         linker,
     )?;
+    code.extend([
+        W::Call(concat::word("last-modified", linker)),
+        W::LocalGet(1),
+        W::Call(equals),
+        W::If(BlockType::Empty),
+    ]);
+    file_directory(2, linker, code)?;
+    code.extend([
+        W::If(BlockType::Empty),
+        W::RefNull(NULL_REF),
+        W::Return,
+        W::End,
+        W::LocalGet(0),
+        W::Call(virtual_call(Builtin::UrlConnection, "getLastModified", "()J", linker)?),
+    ]);
+    modified_date(linker, code)?;
+    code.push(W::End);
     code.extend([
         W::Call(concat::word("content-type", linker)),
         W::LocalGet(1),

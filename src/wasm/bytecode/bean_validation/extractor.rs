@@ -17,6 +17,8 @@ const FAILED: u32 = 10;
 pub(super) const NAME: u32 = 11;
 pub(super) const POSITION: u32 = 12;
 pub(super) const MODE: u32 = 13;
+const VISITS: u32 = 14;
+pub(super) const ORDINAL: u32 = 15;
 const CAPTURED: [u32; 8] = [
     0,
     1,
@@ -40,6 +42,8 @@ pub(super) const FIELDS: &[ValType] = &[
     ValType::I32,
     ValType::I32,
     PAYLOAD,
+    PAYLOAD,
+    ValType::I32,
     PAYLOAD,
     ValType::I32,
 ];
@@ -116,6 +120,9 @@ pub(super) fn receive<R: Read + Seek>(
         }
     };
     c.push(store(POSITION));
+    c.extend([W::LocalGet(0), cast(class)]);
+    field(class, ORDINAL, 0, c);
+    c.extend([W::I32Const(1), W::I32Add, store(ORDINAL)]);
     field(class, 0, 0, c);
     let (name, descriptor) = if exec {
         ("javawcInvoke", INVOKE_SCAN)
@@ -129,6 +136,9 @@ pub(super) fn receive<R: Read + Seek>(
         W::LocalGet(value),
         W::RefNull(NULL_REF),
         W::LocalGet(0),
+    ]);
+    field(class, VISITS, 0, c);
+    c.extend([
         W::Call(virtual_call_from(class, B(Engine), name, descriptor, l)?),
         W::Drop,
     ]);
@@ -287,6 +297,8 @@ impl Extractors {
             W::I32Const(0),
             W::RefNull(NULL_REF),
             W::RefNull(NULL_REF),
+            W::I32Const(0),
+            W::LocalGet(visits::CACHE),
             W::I32Const(0),
             W::StructNew(receiver),
             W::LocalSet(source),

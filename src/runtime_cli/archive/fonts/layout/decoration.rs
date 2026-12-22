@@ -17,6 +17,7 @@ pub(super) enum Purpose {
 
 impl Layout {
     pub(super) fn decorate(&self, path: &mut Path, run: usize, origin: [f32; 2], purpose: Purpose) {
+        let first = path.commands.len();
         let (flags, range) = if self.styles.is_empty() {
             (self.plain_features, 0..self.edges.len())
         } else {
@@ -90,6 +91,7 @@ impl Layout {
                 }
             }
         }
+        self.map_polygons(path, first, origin);
     }
 }
 

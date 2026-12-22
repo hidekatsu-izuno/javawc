@@ -93,7 +93,7 @@ MANIFEST
     if [[ $mode == --split-payload ]]; then
         flags=(--split-jar vendor=b.jar --split-report "$archive.json")
     fi
-    "${measure[@]}" "$cli" compile --java-version "$version" "${view[@]}" "$archive" "${flags[@]}" -o "$archive.wasm"
+    "${measure[@]}" "$cli" wasm --command --java-version "$version" "${view[@]}" "$archive" "${flags[@]}" -o "$archive.wasm"
     if [[ $mode == --split-payload ]]; then
         python3 - "$archive" "$path" <<'PYTHON'
 import hashlib, json, pathlib, sys
@@ -125,7 +125,7 @@ with zipfile.ZipFile(archive + ".removed") as source, zipfile.ZipFile(archive, "
             data = data[:-2] + b"\x01\x00x"
         target.writestr(entry, data)
 PYTHON
-        if "$cli" compile --java-version "$version" "${view[@]}" "$archive" -o "$work/invalid.wasm" >"$work/log" 2>&1; then
+        if "$cli" wasm --command --java-version "$version" "${view[@]}" "$archive" -o "$work/invalid.wasm" >"$work/log" 2>&1; then
             echo "Accepted a modified signed nested library" >&2
             exit 1
         fi

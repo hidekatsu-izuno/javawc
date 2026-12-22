@@ -6,14 +6,25 @@ use wasmtime::{Engine, Store};
 // Preserve only the records used by the Java host. Executable sections and
 // passive Wasm data are already present in the serialized Wasmtime module.
 fn metadata(wasm: &[u8]) -> Result<Vec<u8>> {
+    use javawc::wasm::{THREAD_SCHEDULER_MARKER, uses_thread_scheduler};
     let mut records = wasm_encoder::Module::new();
+    let mut scheduler_marker = false;
     for payload in wasmparser::Parser::new(0).parse_all(wasm) {
         if let wasmparser::Payload::CustomSection(section) = payload? {
+            scheduler_marker |= section.name() == THREAD_SCHEDULER_MARKER;
             records.section(&wasm_encoder::CustomSection {
                 name: section.name().into(),
                 data: section.data().into(),
             });
         }
+    }
+    // The host sees only custom sections. Preserve the engine requirement
+    // inferred from class dispatch imports before dropping the import table.
+    if !scheduler_marker && uses_thread_scheduler(wasm) {
+        records.section(&wasm_encoder::CustomSection {
+            name: THREAD_SCHEDULER_MARKER.into(),
+            data: (&[][..]).into(),
+        });
     }
     Ok(records.finish())
 }
@@ -32,7 +43,8 @@ fn select(module: &Module, servlet: bool, wasm: &[u8]) -> Result<Vec<u8>> {
     plan[SERVLET] = servlet as u8;
     plan[SYSTEM] = imports
         .iter()
-        .any(|(m, _)| !matches!(*m, MODULE | foreign_upcalls::MODULE)) as u8;
+        .any(|(m, _)| !matches!(*m, MODULE | foreign_upcalls::MODULE) && !m.starts_with("javawc."))
+        as u8;
     plan[COMMAND_HOST] = (!servlet && needs_command_host(plan[SYSTEM] != 0, &imports)) as u8;
     plan[PROCESS_EXIT] = javawc::wasm::uses_core_process_exit(wasm) as u8;
 
@@ -77,7 +89,25 @@ fn select(module: &Module, servlet: bool, wasm: &[u8]) -> Result<Vec<u8>> {
             }
         }
         binary_servlet::link_servlet(&mut linker)?;
-        verify(linker, module, None)?;
+        let (host, _) = binary_servlet::Host::prepare(
+            archive::Runtime::new(&[], &[], Vec::new(), None),
+            module,
+            wasm,
+            binary_servlet::routes(wasm).context("missing Servlet routes")?,
+            "",
+            None,
+            &[],
+            Default::default(),
+            None,
+        )?;
+        let mut servlet_store = Store::new(engine, host);
+        verify(
+            linker,
+            module,
+            &mut servlet_store,
+            binary_servlet::runtime,
+            None,
+        )?;
     } else {
         let mut linker = Linker::new(engine);
         archive::link_base(&mut linker, core_host::runtime)?;
@@ -94,7 +124,13 @@ fn select(module: &Module, servlet: bool, wasm: &[u8]) -> Result<Vec<u8>> {
         if plan[SYSTEM] != 0 {
             core_host::link_system(&mut linker, plan[PROCESS_EXIT] != 0)?;
         }
-        verify(linker, module, Some(&mut store))?;
+        verify(
+            linker,
+            module,
+            &mut store,
+            core_host::runtime,
+            (plan[COMMAND_HOST] != 0).then_some(core_host::wasi),
+        )?;
     }
     Ok(plan)
 }
@@ -102,7 +138,9 @@ fn select(module: &Module, servlet: bool, wasm: &[u8]) -> Result<Vec<u8>> {
 fn verify<T: 'static>(
     mut linker: Linker<T>,
     module: &Module,
-    store: Option<&mut Store<T>>,
+    store: &mut Store<T>,
+    runtime: fn(&mut T) -> &mut archive::Runtime,
+    wasi: Option<fn(&mut T) -> &mut wasmtime_wasi::p1::WasiP1Ctx>,
 ) -> Result<()> {
     for helper in helpers(module) {
         match helper {
@@ -133,18 +171,9 @@ fn verify<T: 'static>(
             }
         }
     }
-    if let Some(store) = store {
-        let missing = module
-            .imports()
-            .filter(|i| linker.get(&mut *store, i.module(), i.name()).is_err())
-            .map(|i| format!("{}::{}", i.module(), i.name()))
-            .collect::<Vec<_>>();
-        ensure!(
-            missing.is_empty(),
-            "native application requires unavailable host imports: {}",
-            missing.join(", ")
-        );
-    }
+    // Ordinary Wasm uses per-store class state and dispatch imports.
+    // Register these after the helper stubs so validation needs no runtime compiler.
+    archive::bind_class_linkage(&mut *store, runtime, wasi, &mut linker, module)?;
     linker.instantiate_pre(module).map_err(|error| anyhow::anyhow!(
         "native application requires an unavailable host import or runtime code generation: {error:#}"
     ))?;
@@ -209,7 +238,7 @@ pub(crate) fn build(wasm: &[u8], output: &Path) -> Result<()> {
         root.display()
     );
     let engine = super::super::archive_engine(
-        javawc::wasm::uses_thread_scheduler(wasm),
+        javawc::wasm::uses_thread_scheduler(&records_data),
         archive::stack_trace::section(wasm).is_some(),
     )?;
     let module = Module::from_binary(&engine, wasm)

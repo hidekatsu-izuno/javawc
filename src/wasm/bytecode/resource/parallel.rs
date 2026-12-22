@@ -60,6 +60,7 @@ pub(in crate::wasm::bytecode) fn status<R: Read + Seek>(
         Builtin::UrlClassLoader,
         Builtin::FactoryUrlClassLoader,
         Builtin::ArchiveClassLoader,
+        Builtin::LayerClassLoader,
         Builtin::BootClassLoader,
         Builtin::BootJarUrlClassLoader,
     ] {

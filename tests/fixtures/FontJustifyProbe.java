@@ -20,20 +20,37 @@ public class FontJustifyProbe {
     public static void main(String[] args) throws Exception {
         font = Font.createFont(Font.TRUETYPE_FONT, FontJustifyProbe.class.getResourceAsStream("/test.ttf")).deriveFont(20f);
         for (String text : new String[]{"日本語", "A漢字B", "漢A字", "한글", "あいう", "abc",
-                "字", "漢 字", "漢　字", "日本語  ", "A B C", " A B", "A\u00a0B", "﨑A﨑"}) {
+                "字", "漢 字", "漢　字", "日本語  ", "A B C", " A B", "A\u00a0B", "﨑A﨑",
+                "A 😀B", "A e\u0301B", "A B😀", "A 😀 B", "A 😀 B  ", "😀 A B", " A B C"}) {
             TextLayout layout = new TextLayout(text, font, context);
             probe(text, layout, 24);
             probe(text, layout, -4);
+        }
+        for (String text : new String[]{" A B", " A B C", "  A B"}) {
+            TextLayout layout = new TextLayout(text, font, context);
+            probe(text, layout, 100);
+            probe(text, layout, -12);
+        }
+        for (String text : new String[]{" אב גד", "אב גד  ", "אב A B גד", "אב 😀 גד", "אב 😀 גד  "}) {
+            AttributedString rtl = new AttributedString(text);
+            rtl.addAttribute(TextAttribute.FONT, font);
+            rtl.addAttribute(TextAttribute.RUN_DIRECTION, TextAttribute.RUN_DIRECTION_RTL);
+            TextLayout layout = new TextLayout(rtl.getIterator(), context);
+            probe(text, layout, 100);
+            probe(text, layout, -12);
         }
         try {
             new TextLayout("abc", font, context).getCaretInfo(TextHitInfo.leading(4));
             throw new AssertionError();
         } catch (IllegalArgumentException expected) {}
-        for (String text : new String[]{"漢字A字", "A B C"}) {
+        for (String text : new String[]{"漢字A字", "A B C", " A B C", "A B 😀 C", "A B e\u0301 C"}) {
             AttributedString styled = new AttributedString(text);
             styled.addAttribute(TextAttribute.FONT, font);
             styled.addAttribute(TextAttribute.FONT, font.deriveFont(40f), 1, 2);
-            probe(text, new TextLayout(styled.getIterator(), context), 24);
+            TextLayout line = new TextLayout(styled.getIterator(), context);
+            probe(text, line, 24);
+            probe(text, line, 120);
+            probe(text, line, -16);
         }
     }
 }

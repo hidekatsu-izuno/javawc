@@ -21,6 +21,7 @@ mod controller;
 mod finder;
 mod install;
 mod loader;
+mod path;
 mod readability;
 mod resolution;
 
@@ -63,8 +64,8 @@ pub(in crate::wasm::bytecode) enum Method {
     FindComposed,
     AllComposed,
     Finder,
-    FindEmpty,
-    AllEmpty,
+    FindPath,
+    AllPath,
     Controlled,
     Change(super::module::Update),
     EnableNative,
@@ -131,8 +132,8 @@ impl Method {
             Self::Compose => return finder::compose(class, linker, code),
             Self::FindComposed => return finder::find(class, linker, code),
             Self::AllComposed => return finder::all(class, linker, code),
-            Self::Finder | Self::FindEmpty | Self::AllEmpty => {
-                controller::finder(self, linker, code)?
+            Self::Finder | Self::FindPath | Self::AllPath => {
+                return path::emit(self, class, linker, code);
             }
             Self::SystemFinder => unreachable!(),
             Self::FindSystem | Self::AllSystem => {

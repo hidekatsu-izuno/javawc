@@ -20,23 +20,36 @@ public class Http2StreamInterruptProbe extends Http2CancelProbe {
         var handler = HttpResponse.BodyHandlers.ofInputStream();
         var request = request(base, "wait");
         var response = async ? client.sendAsync(request, handler).join() : client.send(request, handler);
+        boolean retry = Runtime.version().feature() < 21;
+        String[] reset = new String[1];
+        var text = HttpResponse.BodyHandlers.ofString();
         try (InputStream body = response.body()) {
-            if (!new String(body.readNBytes(7), StandardCharsets.US_ASCII).equals("partial"))
+            byte[] prefix = new byte[7];
+            if (body.readNBytes(prefix, 0, 7) != 7 || !new String(prefix, StandardCharsets.US_ASCII).equals("partial"))
                 throw new AssertionError("missing prefix");
             Thread reader = Thread.currentThread();
             Thread interrupter = new Thread(() -> {
                 try { Thread.sleep(50); } catch (InterruptedException e) { throw new AssertionError(e); }
                 reader.interrupt();
+                if (retry) {
+                    try {
+                        reset[0] = control.send(request(base, "check"), text).body();
+                    } catch (Exception e) { throw new AssertionError(e); }
+                }
             });
             interrupter.start();
-            failedRead(body);
+            if (retry) {
+                String tail = new String(body.readAllBytes(), StandardCharsets.US_ASCII);
+                if (!tail.equals("final") || Thread.interrupted()) throw new AssertionError("expected retry");
+            } else {
+                failedRead(body);
+            }
             interrupter.join();
-            failedRead(body);
+            if (!retry) failedRead(body);
         }
-        var text = HttpResponse.BodyHandlers.ofString();
-        String reset = control.send(request(base, "check"), text).body();
+        if (!retry) reset[0] = control.send(request(base, "check"), text).body();
         var again = client.send(request(base, "again"), text);
-        System.out.println(async + " reset=" + reset + " " + again.version() + " " + again.body());
+        System.out.println(async + " reset=" + reset[0] + " " + again.version() + " " + again.body());
     }
 
     public static void main(String[] args) throws Exception {

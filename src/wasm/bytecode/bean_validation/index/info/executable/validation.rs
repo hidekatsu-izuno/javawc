@@ -84,6 +84,7 @@ pub(in crate::wasm::bytecode::bean_validation) fn entry<R: Read + Seek>(
         )?),
         W::LocalGet(groups),
         W::RefNull(NULL_REF),
+        W::RefNull(NULL_REF),
     ]);
     let engine = l.builtin_instance(B(Engine));
     c.push(W::Call(virtual_call_from(
@@ -105,6 +106,8 @@ pub(in crate::wasm::bytecode::bean_validation) fn check<R: Read + Seek>(
     registry.check_declarations(ROOT_TYPE, l, c)?;
     registry.executable = true;
     registry.messages = messages::Messages::read(l)?;
+    registry.track_visits =
+        sequences.has_sequences() || methods.iter().any(|m| m.defaults.is_some());
     sequences.emit(true, l, c)?;
     c.extend([W::LocalGet(5), W::LocalSet(sequence_default::REQUESTED)]);
     let invocation = l.builtin_instance(B(Invocation));

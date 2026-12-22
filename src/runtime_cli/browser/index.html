@@ -19,6 +19,7 @@
   main:empty { display: none }
   main * { box-sizing: border-box; position: relative; min-width: 0 }
   .flow { display: flex; flex-wrap: wrap; gap: 5px; justify-content: center; align-items: center; align-content: flex-start; padding: 5px }
+  .border:dir(rtl) { grid-template-areas: "north north north" "east center west" "south south south" }
   .border { display: grid; grid-template: "north north north" auto "west center east" 1fr "south south south" auto / auto 1fr auto }
   .card { display: grid; grid-template: minmax(0,1fr) / minmax(0,1fr) }
   .gridbag { display: grid; place-content: center; place-items: start; min-height: 0 }
@@ -32,6 +33,8 @@
   :focus-visible { outline: .18rem solid #0068ba; outline-offset: 2px }
   canvas { pointer-events: none; display: block }
   canvas.backdrop { position: absolute; inset: 0 }
+  :is(section, dialog):has(> canvas.backdrop) { isolation: isolate }
+  :is(section, dialog) > canvas.backdrop { z-index: -1 }
   nav { display: flex; flex-wrap: wrap; background: #f1f4f7; border-bottom: 1px solid #c5cdd5 }
   nav summary, nav button, nav label { display: block; padding: .35em .8em; cursor: pointer; text-align: left }
   nav button { border: none; background: transparent; color: inherit; width: 100% }

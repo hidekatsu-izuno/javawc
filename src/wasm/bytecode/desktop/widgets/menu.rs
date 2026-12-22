@@ -226,6 +226,8 @@ impl Operation {
                     c.push(W::LocalGet(2));
                 } else {
                     if menu == l.classes.load_builtin(COMPONENT) {
+                        hierarchy::child_peer(2, false, l, c)?;
+                        layout::register(false, 2, 4, l, c)?;
                         custom::child(false, 2, 4, l, c)?;
                     }
                     c.extend([W::LocalGet(3), W::RefIsNull, W::If(BlockType::Empty)]);
@@ -247,7 +249,7 @@ impl Operation {
                     change_count(menu, -1, c);
                     if menu == l.classes.load_builtin(COMPONENT) {
                         put(menu,2,MEASURED,NIL,c);
-                        container::notify(false,2,4,l,c)?;
+                        container::notify(false,2,l,c)?;
                         return Ok(vec![PAYLOAD,PAYLOAD,PAYLOAD,PAYLOAD,ValType::I32]);
                     }
                 }

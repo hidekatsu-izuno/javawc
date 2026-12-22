@@ -227,6 +227,7 @@ pub(in crate::wasm::bytecode) fn media_name(name: &str) -> &str {
 
 pub(in crate::wasm::bytecode) fn constants(kind: Class) -> Option<&'static [&'static str]> {
     Some(match kind {
+        FlipContents => &["UNDEFINED", "BACKGROUND", "PRIOR", "COPIED"],
         PageColorType => &["COLOR", "MONOCHROME"],
         PageMediaType => MEDIA,
         PageOrientationRequestedType => &["PORTRAIT", "LANDSCAPE"],
@@ -413,8 +414,8 @@ fn assign<R: Read + Seek>(
 impl Method {
     runtime_methods! {
         [pub(super) fn] class,name,descriptor => Self;
-        (AttributeValue|PageColorType|PageMediaType|PageOrientationRequestedType|PageOriginType|PagePrintQualityType|JobDefaultSelectionType|JobDestinationType|JobDialogType|JobMultipleDocumentHandlingType|JobSidesType,"hashCode","()I")=>Self::Get(0),
-        (AttributeValue|PageColorType|PageMediaType|PageOrientationRequestedType|PageOriginType|PagePrintQualityType|JobDefaultSelectionType|JobDestinationType|JobDialogType|JobMultipleDocumentHandlingType|JobSidesType,"toString",STRING)=>Self::Get(1),
+        (AttributeValue|FlipContents|PageColorType|PageMediaType|PageOrientationRequestedType|PageOriginType|PagePrintQualityType|JobDefaultSelectionType|JobDestinationType|JobDialogType|JobMultipleDocumentHandlingType|JobSidesType,"hashCode","()I")=>Self::Get(0),
+        (AttributeValue|FlipContents|PageColorType|PageMediaType|PageOrientationRequestedType|PageOriginType|PagePrintQualityType|JobDefaultSelectionType|JobDestinationType|JobDialogType|JobMultipleDocumentHandlingType|JobSidesType,"toString",STRING)=>Self::Get(1),
         (PageAttributes,"<init>","()V")=>Self::Defaults,
         (PageAttributes,"<init>","(Ljava/awt/PageAttributes$ColorType;Ljava/awt/PageAttributes$MediaType;Ljava/awt/PageAttributes$OrientationRequestedType;Ljava/awt/PageAttributes$OriginType;Ljava/awt/PageAttributes$PrintQualityType;[I)V")=>Self::Init,
         (PageAttributes,"<init>"|"set","(Ljava/awt/PageAttributes;)V")=>Self::Copy,

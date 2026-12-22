@@ -33,6 +33,11 @@ const MARGIN: u32 = 8;
 pub(in crate::wasm::bytecode) enum Operation {
     Init,
     Clone,
+    Add,
+    Remove,
+    Lookup,
+    Delegate(&'static str),
+    Arrange,
     Set,
     Get,
 }
@@ -92,6 +97,44 @@ fn lookup<R: Read + Seek>(
     c.push(W::End);
 }
 
+// Unlink the snapshot instead of overwriting it. A subclass can retain the
+// old object obtained through lookupConstraints after setConstraints.
+fn unlink<R: Read + Seek>(l: &mut Linker<R>, current: u32, prev: u32, c: &mut Vec<W<'static>>) {
+    use W::*;
+    let cell = l.classes.load_builtin(CELL);
+    let manager = l.classes.load_builtin(MANAGER);
+    let e = BlockType::Empty;
+    field(manager, HEAD, 0, c);
+    c.extend([
+        LocalSet(current),
+        Block(e),
+        Loop(e),
+        LocalGet(current),
+        RefIsNull,
+        BrIf(1),
+    ]);
+    field(cell, CHILD, current, c);
+    c.extend([
+        LocalGet(1),
+        RefEq,
+        If(e),
+        LocalGet(prev),
+        RefIsNull,
+        If(e),
+        LocalGet(0),
+        cast(manager),
+    ]);
+    field(cell, LINK_NEXT, current, c);
+    c.extend([store(manager, HEAD), Else, LocalGet(prev), cast(cell)]);
+    field(cell, LINK_NEXT, current, c);
+    c.extend([store(cell, LINK_NEXT), End]);
+    put(cell, current, CHILD, NIL, c);
+    put(cell, current, LINK_NEXT, NIL, c);
+    c.extend([Br(2), End, LocalGet(current), LocalSet(prev)]);
+    field(cell, LINK_NEXT, current, c);
+    c.extend([LocalSet(current), Br(0), End, End]);
+}
+
 impl Operation {
     pub(super) fn emit<R: Read + Seek>(
         self,
@@ -99,7 +142,64 @@ impl Operation {
         c: &mut Vec<W<'static>>,
     ) -> Result<Vec<ValType>> {
         let cell = l.classes.load_builtin(CELL);
+        use W::*;
+        if matches!(self, Self::Lookup | Self::Set | Self::Get | Self::Remove) {
+            crate::wasm::bytecode::documents::nonnull(1, l, c);
+        }
         let (src, dest) = match self {
+            Self::Arrange => unreachable!("handled by the common layout emitter"),
+            Self::Delegate(name) => {
+                c.extend([
+                    LocalGet(0),
+                    LocalGet(1),
+                    Call(virtual_call_from(
+                        l.classes.load_builtin(MANAGER),
+                        MANAGER,
+                        name,
+                        "(Ljava/awt/Container;)V",
+                        l,
+                    )?),
+                ]);
+                return Ok(vec![]);
+            }
+            Self::Lookup => {
+                lookup(0, 1, 2, l, c);
+                c.push(LocalGet(2));
+                return Ok(vec![PAYLOAD]);
+            }
+            Self::Add => {
+                c.extend([
+                    LocalGet(2),
+                    RefIsNull,
+                    If(BlockType::Empty),
+                    Return,
+                    End,
+                    LocalGet(2),
+                    RefTestNonNull(HeapType::Concrete(cell)),
+                    I32Eqz,
+                    If(BlockType::Empty),
+                ]);
+                c.extend(exceptions::throw_new(
+                    l.exception(Builtin::IllegalArgumentException),
+                ));
+                c.extend([
+                    End,
+                    LocalGet(0),
+                    LocalGet(1),
+                    LocalGet(2),
+                    Call(virtual_call(
+                        MANAGER,
+                        "setConstraints",
+                        "(Ljava/awt/Component;Ljava/awt/GridBagConstraints;)V",
+                        l,
+                    )?),
+                ]);
+                return Ok(vec![]);
+            }
+            Self::Remove => {
+                unlink(l, 2, 3, c);
+                return Ok(vec![PAYLOAD; 2]);
+            }
             Self::Init => {
                 init(0, l, c);
                 return Ok(vec![]);
@@ -112,21 +212,28 @@ impl Operation {
                 (0, 1)
             }
             Self::Set => {
-                c.extend([W::LocalGet(2), W::RefIsNull, W::If(BlockType::Empty)]);
-                c.extend(exceptions::throw_new(
-                    l.exception(Builtin::NullPointerException),
-                ));
-                c.push(W::End);
-                lookup(0, 1, 3, l, c);
-                (2, 3)
+                crate::wasm::bytecode::documents::nonnull(2, l, c);
+                let manager = l.classes.load_builtin(MANAGER);
+                c.extend([
+                    LocalGet(2),
+                    Call(virtual_call(CELL, "clone", "()Ljava/lang/Object;", l)?),
+                    LocalSet(3),
+                ]);
+                unlink(l, 4, 5, c);
+                put(cell, 3, CHILD, LocalGet(1), c);
+                c.extend([LocalGet(3), cast(cell)]);
+                field(manager, HEAD, 0, c);
+                c.push(store(cell, LINK_NEXT));
+                put(manager, 0, HEAD, LocalGet(3), c);
+                return Ok(vec![PAYLOAD; 3]);
             }
             Self::Get => {
                 lookup(0, 1, 2, l, c);
                 c.extend([
-                    W::StructNewDefault(l.builtin_instance(CELL)),
-                    W::LocalSet(3),
+                    LocalGet(2),
+                    Call(virtual_call(CELL, "clone", "()Ljava/lang/Object;", l)?),
                 ]);
-                (2, 3)
+                return Ok(vec![PAYLOAD]);
             }
         };
         for i in 0..FIELDS.len() as u32 {
@@ -152,48 +259,9 @@ impl Operation {
             }
             c.push(store(cell, i));
         }
-        if !matches!(self, Self::Set) {
-            c.push(W::LocalGet(dest));
-        }
-        Ok(vec![PAYLOAD; if matches!(self, Self::Get) { 2 } else { 1 }])
+        c.push(W::LocalGet(dest));
+        Ok(vec![PAYLOAD])
     }
-}
-
-pub(super) fn add<R: Read + Seek>(
-    class: u32,
-    l: &mut Linker<R>,
-    c: &mut Vec<W<'static>>,
-) -> Result<()> {
-    field(class, LAYOUT, 0, c);
-    c.extend([
-        W::RefTestNonNull(HeapType::Concrete(l.classes.load_builtin(MANAGER))),
-        W::LocalGet(2),
-        W::RefIsNull,
-        W::I32Eqz,
-        W::I32And,
-        W::If(BlockType::Empty),
-        W::LocalGet(2),
-        W::RefTestNonNull(HeapType::Concrete(l.classes.load_builtin(CELL))),
-        W::I32Eqz,
-        W::If(BlockType::Empty),
-    ]);
-    c.extend(exceptions::throw_new(
-        l.exception(Builtin::IllegalArgumentException),
-    ));
-    c.push(W::End);
-    field(class, LAYOUT, 0, c);
-    c.extend([
-        W::LocalGet(1),
-        W::LocalGet(2),
-        W::Call(virtual_call(
-            MANAGER,
-            "setConstraints",
-            "(Ljava/awt/Component;Ljava/awt/GridBagConstraints;)V",
-            l,
-        )?),
-        W::End,
-    ]);
-    Ok(())
 }
 
 // An absent or short override array contributes zero for that track.

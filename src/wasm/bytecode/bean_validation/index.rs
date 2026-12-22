@@ -5,7 +5,7 @@ use crate::java::classfile::{
     AnnotationValue as A, MethodRef, PRIVATE, RuntimeAnnotation, SYNTHETIC,
 };
 
-pub(super) const RESULT: u32 = 7;
+pub(super) const RESULT: u32 = 24;
 pub(super) const CURRENT: u32 = 8;
 pub(super) const TEMP: u32 = 9;
 const MATCHED: u32 = 10;
@@ -19,9 +19,9 @@ pub(super) const CONVERT_LIST: &str = "Ljakarta/validation/groups/ConvertGroup$L
 pub(super) const DEFAULT_GROUP: &str = "jakarta/validation/groups/Default";
 pub(super) const PREFIX: &str = "Ljakarta/validation/constraints/";
 
-mod traversal;
 pub(super) mod info;
 pub(super) mod mappings;
+mod traversal;
 
 // A configured factory and one ignoring XML may be live simultaneously.
 // Only beans named in a mapping document need a runtime choice.
@@ -49,6 +49,49 @@ pub(super) fn mapping_flag<R: Read + Seek>(l: &mut Linker<R>, c: &mut Code) {
     ]);
 }
 
+// Group membership is contextual. Keep the original annotation intact for
+// getAnnotation(), getAttributes() and ConstraintValidator.initialize().
+#[derive(Clone, Eq, PartialEq)]
+pub(super) struct Rule {
+    pub(super) annotation: RuntimeAnnotation,
+    pub(super) implicit: Option<std::rc::Rc<str>>,
+}
+
+impl std::ops::Deref for Rule {
+    type Target = RuntimeAnnotation;
+    fn deref(&self) -> &Self::Target {
+        &self.annotation
+    }
+}
+
+impl Rule {
+    pub(super) fn declared(&self) -> Self {
+        Self {
+            annotation: self.annotation.clone(),
+            implicit: None,
+        }
+    }
+}
+
+fn bind_interface(
+    owner: &std::rc::Rc<str>,
+    rules: &mut [Rule],
+    targets: &mut [container::TargetRules],
+) {
+    for rule in rules
+        .iter_mut()
+        .chain(targets.iter_mut().flat_map(|t| &mut t.constraints))
+    {
+        if matches!(rule.descriptor.as_str(), VALID | CONVERT) {
+            continue;
+        }
+        let groups = group_names(rule);
+        if groups.contains(&DEFAULT_GROUP) && !groups.contains(&owner.as_ref()) {
+            rule.implicit = Some(owner.clone());
+        }
+    }
+}
+
 enum Source {
     Field(usize),
     Getter(MethodRef, bool),
@@ -58,7 +101,7 @@ struct Member {
     name: String,
     ty: String,
     source: Source,
-    constraints: Vec<RuntimeAnnotation>,
+    constraints: Vec<Rule>,
     targets: Vec<container::TargetRules>,
 }
 
@@ -82,10 +125,7 @@ pub(super) fn property(name: &str, descriptor: &str) -> Option<String> {
     Some(format!("{}{}", first.to_lowercase(), chars.as_str()))
 }
 
-pub(super) fn flatten(
-    custom: &custom::Registry,
-    items: Vec<RuntimeAnnotation>,
-) -> Vec<RuntimeAnnotation> {
+pub(super) fn flatten(custom: &custom::Registry, items: Vec<RuntimeAnnotation>) -> Vec<Rule> {
     let mut result = Vec::new();
     for mut a in items {
         if custom.contains(&a.descriptor) {
@@ -121,12 +161,15 @@ pub(super) fn flatten(
         }
     }
     result
+        .into_iter()
+        .map(|annotation| Rule {
+            annotation,
+            implicit: None,
+        })
+        .collect()
 }
 
-fn members(
-    custom: &custom::Registry,
-    scope: &container::Scope<'_>,
-) -> Result<Vec<Member>> {
+fn members(custom: &custom::Registry, scope: &container::Scope<'_>) -> Result<Vec<Member>> {
     let file = scope.file;
     let mut result = Vec::new();
     for (pos, f) in file
@@ -191,7 +234,7 @@ fn members(
     Ok(result)
 }
 
-pub(super) fn group_names(a: &RuntimeAnnotation) -> Vec<&str> {
+pub(super) fn group_names(a: &Rule) -> Vec<&str> {
     let mut names = Vec::new();
     if let Some(A::Array(groups)) = a.elements.get("groups") {
         for group in groups {
@@ -205,10 +248,13 @@ pub(super) fn group_names(a: &RuntimeAnnotation) -> Vec<&str> {
     if names.is_empty() {
         names.push(DEFAULT_GROUP);
     }
+    if let Some(group) = a.implicit.as_deref() {
+        names.push(group);
+    }
     names
 }
 
-fn active<R: Read + Seek>(a: &RuntimeAnnotation, l: &mut Linker<R>, c: &mut Code) -> Result<()> {
+fn active<R: Read + Seek>(a: &Rule, l: &mut Linker<R>, c: &mut Code) -> Result<()> {
     let names = group_names(a);
     let array = l.classes.load("[Ljava/lang/Class;")?;
     let assigned = virtual_call(
@@ -242,9 +288,17 @@ fn active<R: Read + Seek>(a: &RuntimeAnnotation, l: &mut Linker<R>, c: &mut Code
             W::Call(l.class_mirror(ty).1),
             W::LocalGet(TEMP),
             W::Call(assigned),
-            W::BrIf(1),
-            W::Drop,
         ]);
+        if a.implicit.as_deref() == Some(group) {
+            c.extend([
+                W::LocalGet(2),
+                W::Call(l.class_mirror(ty).1),
+                W::RefEq,
+                W::I32Eqz,
+                W::I32And,
+            ]);
+        }
+        c.extend([W::BrIf(1), W::Drop]);
     }
     c.extend([
         W::LocalGet(INDEX),
@@ -323,6 +377,7 @@ pub(super) fn emit<R: Read + Seek>(l: &mut Linker<R>, c: &mut Code) -> Result<Ve
     let (mut custom, sequences, beans) = plan(l)?;
     custom.check_declarations(2, l, c)?;
     custom.messages = messages::Messages::read(l)?;
+    custom.track_visits = sequences.has_sequences() || beans.iter().any(|b| b.defaults.is_some());
     sequences.emit(false, l, c)?;
     c.extend([W::LocalGet(5), W::LocalSet(sequence_default::REQUESTED)]);
     let mut depth = 0;
@@ -332,6 +387,7 @@ pub(super) fn emit<R: Read + Seek>(l: &mut Linker<R>, c: &mut Code) -> Result<Ve
         properties,
         class_rules,
         defaults,
+        invalid_conversions,
     } in beans
     {
         custom.mapped = mapped == Some(true);
@@ -343,6 +399,11 @@ pub(super) fn emit<R: Read + Seek>(l: &mut Linker<R>, c: &mut Code) -> Result<Ve
         ]);
         select_mapping(mapped, l, c);
         c.push(W::If(EMPTY));
+        if invalid_conversions {
+            throw(B(DeclarationException), l, c);
+            c.push(W::End);
+            continue;
+        }
         if let Some(steps) = &defaults {
             if steps.is_empty() {
                 throw(B(GroupException), l, c);
@@ -362,7 +423,9 @@ pub(super) fn emit<R: Read + Seek>(l: &mut Linker<R>, c: &mut Code) -> Result<Ve
             for a in &class_rules {
                 active(a, l, c)?;
                 c.push(W::If(EMPTY));
+                let visit = visits::begin(&custom, l, c)?;
                 custom.emit(a, &format!("L{name};"), None, &[], l, c)?;
+                visits::end(visit, l, c)?;
                 c.push(W::End);
             }
             c.push(W::End);
@@ -424,7 +487,6 @@ fn locals(depth: usize) -> Vec<ValType> {
     let mut locals = vec![
         PAYLOAD,
         PAYLOAD,
-        PAYLOAD,
         ValType::I32,
         ValType::I32,
         ValType::I32,
@@ -433,13 +495,13 @@ fn locals(depth: usize) -> Vec<ValType> {
     ];
     locals.extend([PAYLOAD; 3]);
     locals.extend([PAYLOAD, ValType::I32, ValType::I32, PAYLOAD]);
-    locals.extend([PAYLOAD; 2]);
+    locals.extend([PAYLOAD; 5]);
     locals.extend(container::locals(depth));
     locals
 }
 
 pub(super) fn failure<R: Read + Seek>(
-    id: u32,
+    id: custom::RuleId<'_>,
     key: Option<PathName>,
     layers: &[container::Layer],
     template: W<'static>,
@@ -465,13 +527,14 @@ pub(super) fn owners(c: &mut Code) {
     ]);
 }
 pub(super) fn record<R: Read + Seek>(
-    id: u32,
+    id: custom::RuleId<'_>,
     template: W<'static>,
     message: W<'static>,
     l: &mut Linker<R>,
     c: &mut Code,
 ) -> Result<()> {
-    c.extend([template, message, W::LocalGet(1), W::I32Const(id as i32)]);
+    c.extend([template, message, W::LocalGet(1)]);
+    id.emit(l, c, |_, c| c.push(W::LocalGet(2)))?;
     cascade::invocation(l, c);
     c.extend([
         W::StructNew(l.builtin_instance(B(Failure))),
@@ -487,7 +550,8 @@ pub(super) struct Bean {
     mapped: Option<bool>,
     name: String,
     properties: Vec<Member>,
-    class_rules: Vec<RuntimeAnnotation>,
+    invalid_conversions: bool,
+    class_rules: Vec<Rule>,
     defaults: Option<Vec<String>>,
 }
 // The check and descriptor entry points may be linked in either order.
@@ -603,6 +667,13 @@ pub(super) fn plan<R: Read + Seek>(
             {
                 continue;
             }
+            if file.access & INTERFACE != 0 {
+                let owner = std::rc::Rc::from(name.as_str());
+                bind_interface(&owner, &mut class_rules, &mut []);
+                for member in &mut properties {
+                    bind_interface(&owner, &mut member.constraints, &mut member.targets);
+                }
+            }
             for rule in &class_rules {
                 custom.register(rule, &format!("L{name};"));
             }
@@ -612,6 +683,9 @@ pub(super) fn plan<R: Read + Seek>(
             beans.push(Bean {
                 mapped: split.then_some(mapped),
                 name: name.clone(),
+                invalid_conversions: properties
+                    .iter()
+                    .any(|m| sequences.invalid_conversions(&m.constraints, &m.targets)),
                 properties,
                 class_rules,
                 defaults,
@@ -684,17 +758,18 @@ fn validate_member<R: Read + Seek>(
                 }
                 c.extend([W::LocalGet(3), W::RefIsNull]);
                 if default_sequence {
-                    c.extend([
-                        W::LocalGet(sequence_default::STAGE),
-                        W::I32Const(0),
-                        W::I32LeS,
-                        W::I32And,
-                    ]);
+                    sequence_default::cascade_stage(c);
+                    c.push(W::I32And);
                 }
             } else {
                 active(a, l, c)?;
             }
             c.push(W::If(EMPTY));
+            let visit = if cascading {
+                None
+            } else {
+                visits::begin(custom, l, c)?
+            };
             c.push(W::Block(EMPTY));
             if !matches!(member.source, Source::Supplied) {
                 traversal::guard(member, cascading, l, c)?;
@@ -707,20 +782,19 @@ fn validate_member<R: Read + Seek>(
                 Default::default()
             };
             if cascading {
-                cascade::descend(key, annotations, &layers, l, c)?;
+                cascade::descend(custom, key, annotations, &layers, l, c)?;
                 if target.is_none() {
                     for &slot in &wrappers {
                         // Explicit @Valid on the same argument handles this edge.
                         if member.targets.iter().any(|t| {
-                            explicit(t, slot)
-                                && t.constraints.iter().any(|a| a.descriptor == VALID)
+                            explicit(t, slot) && t.constraints.iter().any(|a| a.descriptor == VALID)
                         }) {
                             continue;
                         }
                         let (layer, resume) =
                             container::enter_custom(slot, Some(Vec::new()), &[], custom, l, c)?;
                         *depth = (*depth).max(1);
-                        cascade::descend(key, annotations, &[layer], l, c)?;
+                        cascade::descend(custom, key, annotations, &[layer], l, c)?;
                         custom.extractors.finish(resume, c);
                     }
                 }
@@ -739,7 +813,9 @@ fn validate_member<R: Read + Seek>(
                 custom.emit(a, ty, Some(key), &layers, l, c)?;
             }
             container::leave(layers, resumes, custom, c);
-            c.extend([W::End, W::End]);
+            c.push(W::End);
+            visits::end(visit, l, c)?;
+            c.push(W::End);
         }
     }
 

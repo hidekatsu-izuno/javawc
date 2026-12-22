@@ -35,6 +35,10 @@ public class HeadlessEnvironmentProbe {
             System.out.println("environment=" + environment.getClass().getName() + ":"
                     + environment.isHeadlessInstance() + ":"
                     + (environment == GraphicsEnvironment.getLocalGraphicsEnvironment()));
+            reject("pointer", () -> java.awt.MouseInfo.getPointerInfo());
+            reject("buttons", () -> java.awt.MouseInfo.getNumberOfButtons());
+            reject("canvas", () -> new java.awt.Canvas().getMousePosition());
+            reject("container", () -> new java.awt.Container().getMousePosition(false));
             reject("devices", () -> environment.getScreenDevices());
             reject("screen", () -> environment.getDefaultScreenDevice());
             reject("center", () -> environment.getCenterPoint());

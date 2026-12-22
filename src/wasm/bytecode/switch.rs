@@ -157,7 +157,8 @@ pub(super) fn compile<R: Read + Seek>(
             Err(error) => return Err(error),
         }
     }
-    let null_first = enum_selector.is_some()
+    let null_first = linker.classes.target_release() >= 25
+        && enum_selector.is_some()
         && !labels.is_empty()
         && labels
             .iter()

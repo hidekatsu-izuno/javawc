@@ -11,7 +11,7 @@ use anyhow::{Context, Result, bail, ensure};
 
 use crate::java::{
     binary_archive::{BinaryArchive, Scope},
-    classfile::{AnnotationValue, RuntimeAnnotation, runtime_annotations},
+    classfile::{AnnotationValue, RuntimeAnnotation, declarations_with_members},
 };
 use crate::wasm::archive_runtime::MultipartConfig;
 
@@ -21,6 +21,12 @@ use super::{
     fragments::Libraries,
 };
 
+const RESOURCE: &str = "Ljakarta/annotation/Resource;";
+const RESOURCES: &str = "Ljakarta/annotation/Resources;";
+const LEGACY_RESOURCE: &str = "Ljavax/annotation/Resource;";
+const LEGACY_RESOURCES: &str = "Ljavax/annotation/Resources;";
+const SOURCE: &str = "Ljakarta/annotation/sql/DataSourceDefinition;";
+const SOURCES: &str = "Ljakarta/annotation/sql/DataSourceDefinitions;";
 const DECLARE_ROLES: &str = "Ljakarta/annotation/security/DeclareRoles;";
 const RUN_AS: &str = "Ljakarta/annotation/security/RunAs;";
 const SERVLET: &str = "Ljakarta/servlet/annotation/WebServlet;";
@@ -44,29 +50,88 @@ pub(super) fn scan<R: Read + Seek>(
         for entry in entries {
             let result = (|| -> Result<()> {
                 let bytes = archive.read_entry(unit, entry)?;
-                let annotations = runtime_annotations(&bytes, namespace, |descriptor| {
-                    matches!(
-                        descriptor,
-                        SERVLET
-                            | FILTER
-                            | LISTENER
-                            | MULTIPART
-                            | DECLARE_ROLES
-                            | RUN_AS
-                            | rest::PROVIDER
-                            | rest::APPLICATION
-                            | rest::PATH
-                    )
-                })?;
-                if annotations.is_empty() {
+                let mut members = Vec::new();
+                let annotations = declarations_with_members(
+                    &bytes,
+                    namespace,
+                    |descriptor| {
+                        matches!(
+                            descriptor,
+                            SERVLET
+                                | FILTER
+                                | LISTENER
+                                | MULTIPART
+                                | SOURCE
+                                | SOURCES
+                                | DECLARE_ROLES
+                                | RESOURCE
+                                | RESOURCES
+                                | LEGACY_RESOURCE
+                                | LEGACY_RESOURCES
+                                | RUN_AS
+                                | rest::PROVIDER
+                                | rest::APPLICATION
+                                | rest::PATH
+                        )
+                    },
+                    Some(|desc| matches!(desc, RESOURCE | LEGACY_RESOURCE)),
+                    |method, member, annotation| {
+                        if annotation.elements.contains_key("lookup") {
+                            members.push((method, member, annotation));
+                        }
+                        Ok(())
+                    },
+                )?;
+                if annotations.is_empty() && members.is_empty() {
                     return Ok(());
                 }
                 let path = &archive.units()[unit].entries[entry].name;
                 let class =
                     namespace.binary_name(&path.strip_suffix(".class").unwrap().replace('/', "."));
+                for (method, member, annotation) in members {
+                    let property = if method {
+                        let Some(property) = super::descriptor::Environment::property(&member)
+                        else {
+                            continue;
+                        };
+                        property
+                    } else {
+                        member
+                    };
+                    resource_lookup(
+                        &mut deployment,
+                        &annotation,
+                        Some(format!("{class}/{property}")),
+                    )?;
+                }
                 for annotation in annotations {
                     let values = Values(&annotation);
                     match annotation.descriptor.as_str() {
+                        RESOURCE | LEGACY_RESOURCE => {
+                            resource_lookup(&mut deployment, &annotation, None)?
+                        }
+                        RESOURCES | LEGACY_RESOURCES => {
+                            for item in values.array("value")? {
+                                let AnnotationValue::Annotation(a) = item else {
+                                    bail!("invalid @Resources")
+                                };
+                                ensure!(
+                                    matches!(a.descriptor.as_str(), RESOURCE | LEGACY_RESOURCE),
+                                    "invalid @Resource"
+                                );
+                                resource_lookup(&mut deployment, a, None)?;
+                            }
+                        }
+                        SOURCE => deployment.data_sources.push(annotation),
+                        SOURCES => {
+                            for item in values.array("value")? {
+                                let AnnotationValue::Annotation(a) = item else {
+                                    bail!("invalid DataSourceDefinitions")
+                                };
+                                ensure!(a.descriptor == SOURCE, "invalid DataSourceDefinition");
+                                deployment.data_sources.push(a.clone());
+                            }
+                        }
                         rest::PROVIDER => rest.providers.push((unit, entry)),
                         rest::APPLICATION => rest.applications.push((unit, entry)),
                         rest::PATH => rest.resources.push((unit, entry)),
@@ -156,6 +221,33 @@ pub(super) fn scan<R: Read + Seek>(
     Ok(deployment)
 }
 
+fn resource_lookup(
+    deployment: &mut DeploymentAnnotations,
+    annotation: &RuntimeAnnotation,
+    default: Option<String>,
+) -> Result<()> {
+    let values = Values(annotation);
+    let Some(lookup) = values.string("lookup")?.filter(|v| !v.is_empty()) else {
+        return Ok(());
+    };
+    let name = values
+        .string("name")?
+        .filter(|v| !v.is_empty())
+        .or(default)
+        .context("class-level @Resource lookup requires a name")?;
+    let ty = match annotation.elements.get("type") {
+        Some(AnnotationValue::Class(descriptor)) if descriptor != "Ljava/lang/Object;" => {
+            descriptor
+                .strip_prefix('L')
+                .and_then(|d| d.strip_suffix(';'))
+                .map(str::to_owned)
+        }
+        _ => None,
+    };
+    deployment.resource_lookups.push((name, lookup, ty));
+    Ok(())
+}
+
 fn scan_order<R: Read + Seek>(
     archive: &BinaryArchive<R>,
     libraries: &Libraries,
@@ -196,13 +288,17 @@ fn scan_order<R: Read + Seek>(
                 let name = entry.name.strip_suffix(".class").expect("class entry");
                 let mapped;
                 let name = if namespace.enabled && name.starts_with("javax/") {
-                    mapped = namespace.binary_name(&name.replace('/', ".")).replace('.', "/");
+                    mapped = namespace
+                        .binary_name(&name.replace('/', "."))
+                        .replace('.', "/");
                     &mapped
                 } else {
                     name
                 };
                 if !crate::wasm::bytecode::declarations::runtime_class_exists(
-                    archive.target_release(), archive.opentelemetry, name,
+                    archive.target_release(),
+                    archive.opentelemetry,
+                    name,
                 ) {
                     entries.push(index);
                 }

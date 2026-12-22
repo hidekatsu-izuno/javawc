@@ -14,6 +14,10 @@ public class XmlValidatorResetProbe {
     static void test(String mode, String base) throws Exception {
         SchemaFactory f = SchemaFactory.newInstance(XMLConstants.W3C_XML_SCHEMA_NS_URI);
         if (mode.equals("reset-denied")) f.setProperty(ACCESS, "");
+        if (mode.equals("reset-snapshot")) {
+            f.setFeature(SECURE, false);
+            f.setProperty(ACCESS, "file");
+        }
         Validator validator = f.newSchema().newValidator();
         switch (mode) {
             case "secure": validator.setFeature(SECURE, true); break;
@@ -21,6 +25,19 @@ public class XmlValidatorResetProbe {
             case "reset-default": validator.setProperty(ACCESS, ""); validator.reset(); break;
             case "reset-denied": validator.setProperty(ACCESS, "file"); validator.reset(); break;
             case "reset-secure": validator.setFeature(SECURE, true); validator.reset(); break;
+            case "reset-snapshot":
+                boolean initial = validator.getFeature(SECURE);
+                f.setProperty(ACCESS, "");
+                f.setFeature(SECURE, true);
+                validator.setProperty(ACCESS, "");
+                validator.setFeature(SECURE, !initial);
+                validator.reset();
+                validator.reset();
+                if (validator.getFeature(SECURE) != initial) {
+                    System.out.println(mode + " changed feature");
+                    return;
+                }
+                break;
             case "untouched": validator.reset(); break;
             case "null": validator.setProperty(ACCESS, null); break;
             case "override": validator.setProperty(ACCESS, "file"); validator.setFeature(SECURE, true); break;
@@ -45,7 +62,7 @@ public class XmlValidatorResetProbe {
         try { f.newSchema().newValidatorHandler().setProperty(ACCESS, Integer.valueOf(1)); }
         catch (ClassCastException e) { System.out.println("handler type checked"); }
         for (String mode : new String[]{"secure", "blocked", "untouched", "null", "override",
-                "reset-default", "reset-denied", "reset-secure"}) {
+                "reset-default", "reset-denied", "reset-secure", "reset-snapshot"}) {
             test(mode, args[0]);
         }
     }

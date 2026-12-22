@@ -370,14 +370,7 @@ impl Op {
                         W::StructNew(instance(ValidatorHandlerImpl, linker)),
                     ]);
                 } else {
-                    if linker.classes.target_release() == 8 {
-                        field(class, 3, 0, code);
-                    } else {
-                        code.push(W::I32Const(0));
-                    }
-                    code.push(NONE);
-                    field(class, 4, 0, code);
-                    field(class, 4, 0, code); // reset() restores the schema's original policy
+                    settings::initial(class, code);
                     code.push(W::StructNew(instance(ValidatorImpl, linker)));
                 }
             }
@@ -601,7 +594,7 @@ impl Op {
             Self::Handler(true) | Self::Reset => {
                 if matches!(self, Self::Reset) {
                     code.extend([W::LocalGet(0), cast(class), NONE, store(class, 2)]);
-                    settings::reset(class, linker.classes.target_release() == 8, code);
+                    settings::reset(class, instance(SchemaImpl, linker), code);
                     field(class, 3, 0, code);
                     code.extend([W::If(BlockType::Empty), W::LocalGet(0), cast(class)]);
                     new_pool(Some((class, 1)), linker, code);

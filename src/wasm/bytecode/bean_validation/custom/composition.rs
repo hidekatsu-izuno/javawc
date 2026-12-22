@@ -31,7 +31,7 @@ impl Registry {
         for (name, def) in &self.definitions {
             for child in index::flatten(self, def.composition.annotations.clone()) {
                 parents
-                    .entry(child.descriptor)
+                    .entry(child.annotation.descriptor)
                     .or_default()
                     .push(name.clone());
             }
@@ -102,8 +102,8 @@ impl Composition {
     pub(super) fn children(
         &self,
         registry: &Registry,
-        parent: &RuntimeAnnotation,
-    ) -> Option<Vec<RuntimeAnnotation>> {
+        parent: &index::Rule,
+    ) -> Option<Vec<index::Rule>> {
         let mut children = index::flatten(registry, self.annotations.clone());
         children.retain(|a| {
             a.descriptor.starts_with(index::PREFIX) || registry.contains(&a.descriptor)
@@ -131,15 +131,19 @@ impl Composition {
             if !valid {
                 return None;
             }
-            child.elements.insert(
+            child.annotation.elements.insert(
                 forward.attribute.clone(),
                 parent.elements.get(&forward.source)?.clone(),
             );
         }
         for child in &mut children {
+            child.implicit.clone_from(&parent.implicit);
             for name in ["groups", "payload"] {
                 if let Some(value) = parent.elements.get(name) {
-                    child.elements.insert(name.to_string(), value.clone());
+                    child
+                        .annotation
+                        .elements
+                        .insert(name.to_string(), value.clone());
                 }
             }
         }
@@ -157,7 +161,7 @@ struct Site<'a> {
 impl Registry {
     pub(in crate::wasm::bytecode::bean_validation) fn emit<R: Read + Seek>(
         &self,
-        a: &RuntimeAnnotation,
+        a: &index::Rule,
         ty: &str,
         key: Option<PathName>,
         layers: &[container::Layer],
@@ -177,7 +181,7 @@ impl Registry {
 impl Site<'_> {
     fn report<R: Read + Seek>(
         &self,
-        a: &RuntimeAnnotation,
+        a: &index::Rule,
         template: &str,
         message: &messages::Text,
         l: &mut Linker<R>,
@@ -197,14 +201,20 @@ impl Site<'_> {
 
     fn validate_leaf<R: Read + Seek>(
         &self,
-        a: &RuntimeAnnotation,
+        a: &index::Rule,
         suppressed: bool,
         l: &mut Linker<R>,
         c: &mut Code,
     ) -> Result<()> {
         if let Some(names) = self.registry.validators(a) {
             let include = self.registry.mapped && self.registry.extended.contains(&a.descriptor);
-            match select(include.then_some(a), names, self.ty, self.registry.cross, l)? {
+            match select(
+                include.then_some(&a.annotation),
+                names,
+                self.ty,
+                self.registry.cross,
+                l,
+            )? {
                 Some(Selected::Application(name)) => {
                     return self.registry.validator(
                         name,
@@ -240,7 +250,7 @@ impl Site<'_> {
     // handler. No intermediate violation objects or temporary sets are needed.
     fn emit<R: Read + Seek>(
         &self,
-        a: &RuntimeAnnotation,
+        a: &index::Rule,
         suppressed: bool,
         stack: &mut Vec<String>,
         l: &mut Linker<R>,

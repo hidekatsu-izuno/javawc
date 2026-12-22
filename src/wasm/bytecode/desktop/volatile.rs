@@ -3,6 +3,8 @@
 //! original pixel storage. Snapshots must own a separate array.
 use super::*;
 mod environment;
+mod device;
+use device::Op as Dev;
 use environment::Op as Env;
 use crate::wasm::bytecode::{
     concat,
@@ -37,6 +39,8 @@ const STATE: u32 = 2;
 pub(in crate::wasm::bytecode) enum Method {
     Abstract,
     Env(Env),
+    Dev(Dev),
+    TranslucencyEnum(bool),
     Init,
     Base,
     Flush(bool),
@@ -78,7 +82,47 @@ impl Method {
         (GraphicsConfiguration,"getColorModel",MODEL|SELECT)=>Self::Abstract,
         (GraphicsConfiguration,"getDefaultTransform"|"getNormalizingTransform",TX)=>Self::Abstract,
         (GraphicsConfiguration,"getBounds","()Ljava/awt/Rectangle;")=>Self::Abstract,
-        (GraphicsConfiguration,"getImageCapabilities",CAP)=>Self::Capabilities,
+        (DisplayMode,"<init>","(IIII)V")=>Self::Dev(Dev::NewMode),
+        (DisplayMode,"getWidth","()I")=>Self::Read(0),
+        (DisplayMode,"getHeight","()I")=>Self::Read(1),
+        (DisplayMode,"getBitDepth","()I")=>Self::Read(2),
+        (DisplayMode,"getRefreshRate","()I")=>Self::Read(3),
+        (DisplayMode,"equals","(Ljava/awt/DisplayMode;)Z"|"(Ljava/lang/Object;)Z")=>Self::Dev(Dev::Equal),
+        (DisplayMode,"hashCode","()I")=>Self::Dev(Dev::Hash),
+        (DisplayMode,"toString",STRING)=>Self::Dev(Dev::Text),
+        (BufferCapabilities,"<init>","(Ljava/awt/ImageCapabilities;Ljava/awt/ImageCapabilities;Ljava/awt/BufferCapabilities$FlipContents;)V")=>Self::Dev(Dev::NewCaps),
+        (BufferCapabilities,"getFrontBufferCapabilities",CAP)=>Self::Read(0),
+        (BufferCapabilities,"getBackBufferCapabilities",CAP)=>Self::Read(1),
+        (BufferCapabilities,"getFlipContents","()Ljava/awt/BufferCapabilities$FlipContents;")=>Self::Read(2),
+        (BufferCapabilities,"isPageFlipping","()Z")=>Self::Dev(Dev::Flipping),
+        (BufferCapabilities,"isFullScreenRequired"|"isMultiBufferAvailable","()Z")=>Self::Int(0),
+        (BufferCapabilities,"clone","()Ljava/lang/Object;")=>Self::Copy,
+        (BufferStrategy,"<init>","()V")=>Self::Base,
+        (BufferStrategy,"getCapabilities","()Ljava/awt/BufferCapabilities;")=>Self::Abstract,
+        (BufferStrategy,"getDrawGraphics","()Ljava/awt/Graphics;")=>Self::Abstract,
+        (BufferStrategy,"contentsLost"|"contentsRestored","()Z")=>Self::Abstract,
+        (BufferStrategy,"show","()V")=>Self::Abstract,
+        (BufferStrategy,"dispose","()V")=>Self::Env(Env::Init),
+        (GraphicsConfiguration,"getImageCapabilities",CAP)=>Self::Dev(Dev::DefaultCaps(false)),
+        (GraphicsConfiguration,"getBufferCapabilities","()Ljava/awt/BufferCapabilities;")=>Self::Dev(Dev::DefaultCaps(true)),
+        (GraphicsConfiguration,"isTranslucencyCapable","()Z")=>Self::Int(0),
+        (GraphicsDevice,"isFullScreenSupported"|"isDisplayChangeSupported","()Z")=>Self::Int(0),
+        (GraphicsDevice,"setFullScreenWindow","(Ljava/awt/Window;)V")=>Self::Dev(Dev::FullScreen),
+        (GraphicsDevice,"getFullScreenWindow","()Ljava/awt/Window;")=>Self::Read(0),
+        (GraphicsDevice,"getDisplayMode","()Ljava/awt/DisplayMode;")=>Self::Dev(Dev::Mode),
+        (GraphicsDevice,"getDisplayModes","()[Ljava/awt/DisplayMode;")=>Self::Dev(Dev::Modes),
+        (GraphicsDevice,"setDisplayMode","(Ljava/awt/DisplayMode;)V")=>Self::Dev(Dev::Change),
+        (WindowTranslucency,"values","()[Ljava/awt/GraphicsDevice$WindowTranslucency;")=>Self::TranslucencyEnum(false),
+        (WindowTranslucency,"valueOf","(Ljava/lang/String;)Ljava/awt/GraphicsDevice$WindowTranslucency;")=>Self::TranslucencyEnum(true),
+        (GraphicsDevice,"isWindowTranslucencySupported","(Ljava/awt/GraphicsDevice$WindowTranslucency;)Z")=>Self::Dev(Dev::Translucency),
+        (HeadlessEnvironment,"getScreenDevices","()[Ljava/awt/GraphicsDevice;")=>Self::Dev(Dev::Devices),
+        (HeadlessEnvironment,"getDefaultScreenDevice",DEVICE)=>Self::Dev(Dev::Screen),
+        (GraphicsEnvironment|HeadlessEnvironment,"getCenterPoint","()Ljava/awt/Point;")=>Self::Dev(Dev::Center),
+        (GraphicsEnvironment|HeadlessEnvironment,"getMaximumWindowBounds","()Ljava/awt/Rectangle;")=>Self::Dev(Dev::Maximum),
+        (ScreenConfig,"getBounds","()Ljava/awt/Rectangle;")=>Self::Dev(Dev::Viewport),
+        (ScreenDevice,"getType","()I")=>Self::Int(0),
+        (ScreenDevice,"getIDstring",STRING)=>Self::Dev(Dev::Name),
+        (Component,"getGraphicsConfiguration",CONFIG)=>Self::Dev(Dev::ComponentConfig),
         (GraphicsConfiguration,"createCompatibleImage","(II)Ljava/awt/image/BufferedImage;")=>Self::Compatible(false),
         (GraphicsConfiguration,"createCompatibleImage",COMPAT)=>Self::Compatible(true),
         (GraphicsConfiguration,"createCompatibleVolatileImage","(II)Ljava/awt/image/VolatileImage;")=>Self::Allocate(false,false),
@@ -110,7 +154,7 @@ impl Method {
         (BufferDevice,"getType","()I")=>Self::Int(2),
         (BufferDevice,"getIDstring",STRING)=>Self::DeviceName,
         (BufferDevice,"getConfigurations",DEVICES)=>Self::Configurations,
-        (BufferDevice,"getDefaultConfiguration",CONFIG)=>Self::Read(0),
+        (BufferDevice,"getDefaultConfiguration",CONFIG)=>Self::Read(2),
         (VolatileImage,"<init>","()V")=>Self::Init,
         (VolatileImage,"getTransparency","()I")=>Self::Read(0),
         (VolatileImage,"getGraphics","()Ljava/awt/Graphics;")=>Self::Graphics(false),
@@ -134,6 +178,7 @@ impl Method {
         match self {
             Self::Init | Self::Base => PROTECTED,
             Self::Abstract => PUBLIC | ABSTRACT,
+            Self::TranslucencyEnum(_) => PUBLIC | STATIC,
             _ => PUBLIC,
         }
     }
@@ -146,6 +191,12 @@ impl Method {
         let get = |slot, c: &mut Vec<W<'static>>| rectangle::get(class, 0, slot, c);
         match self {
             Self::Abstract => c.push(Unreachable),
+            Self::TranslucencyEnum(by_name) => {
+                use crate::wasm::bytecode::enums;
+                let ty = Builtin::Desktop(WindowTranslucency);
+                if by_name { enums::value_of(ty, l, c); } else { enums::values(ty, l, c)?; }
+            }
+            Self::Dev(op) => return device::emit(op,class,l,c),
             Self::Env(op) => return environment::emit(op,class,l,c),
             Self::Init => c.extend([LocalGet(0), cast(class), I32Const(3), set(class, 0)]),
             Self::Base | Self::Flush(false) => {}
@@ -180,7 +231,7 @@ impl Method {
                     If(EMPTY),
                     LocalGet(0),
                     cast(class),
-                    LocalGet(0),
+                    RefNull(NULL_REF), RefNull(NULL_REF), LocalGet(0),
                     StructNew(l.builtin_instance(Builtin::Desktop(BufferDevice))),
                     set(class, 1),
                     End,
@@ -189,7 +240,7 @@ impl Method {
             }
             Self::DeviceName => c.push(Call(concat::word("BufferedImage", l))),
             Self::Configurations => {
-                get(0, c);
+                get(2, c);
                 c.push(ArrayNewFixed {
                     array_type_index: l.classes.load("[Ljava/awt/GraphicsConfiguration;")?,
                     array_size: 1,

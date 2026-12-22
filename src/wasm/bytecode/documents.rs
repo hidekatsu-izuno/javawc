@@ -1589,7 +1589,7 @@ impl Class {
             Transformer => &[EXTERN, PAYLOAD, PAYLOAD, PAYLOAD, PAYLOAD, EXTERN],
             SchemaFactoryImpl => &[PAYLOAD, PAYLOAD, PAYLOAD, ValType::I32, PAYLOAD, PAYLOAD, ValType::I32],
             SchemaEntityResolver => &[PAYLOAD],
-            SchemaImpl => &[EXTERN, ValType::I32, PAYLOAD, ValType::I32, PAYLOAD],
+            SchemaImpl => &[EXTERN, ValType::I32, PAYLOAD, ValType::I32, PAYLOAD, PAYLOAD],
             SchemaOptions => &[ValType::I32],
             ValidatorHandlerImpl => &[PAYLOAD, EXTERN, PAYLOAD, ValType::I32, PAYLOAD, PAYLOAD, PAYLOAD, PAYLOAD, PAYLOAD, ValType::I32, PAYLOAD, PAYLOAD, EXTERN],
             TypeInfoProviderImpl | DomTypeImpl => &[EXTERN, ValType::I32],

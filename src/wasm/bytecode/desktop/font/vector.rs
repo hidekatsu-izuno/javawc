@@ -207,7 +207,10 @@ impl Op {
                 // Position and transform edits preserve the vector's hash.
                 c.extend([I32Const(0), I32Const(0), Call(l.import(Import::GlyphInfo))]);
                 field(class, 0, 0, c);
-                c.extend([Call(virtual_call(Builtin::Desktop(Font), "hashCode", "()I", l)?), I32Xor]);
+                c.extend([
+                    Call(virtual_call(Builtin::Desktop(Font), "hashCode", "()I", l)?),
+                    I32Xor,
+                ]);
             }
             Self::Equal => {
                 field(class, 2, 1, c);
@@ -217,11 +220,15 @@ impl Op {
                 Call(l.import(Import::GlyphLogical)),
                 StructNew(l.builtin_instance(Builtin::Desktop(RectangleFloat))),
             ]),
+            Self::Pixel(one) => {
+                c.push(if one { LocalGet(1) } else { I32Const(-1) });
+                return pixels(class, 1, 1 + u32::from(one), Import::GlyphPixels, l, c);
+            }
             _ => {
                 c.push(if indexed { LocalGet(1) } else { I32Const(-1) });
                 c.push(I32Const(i32::from(matches!(self, Self::GlyphBounds(true)))));
-                let offset = 1 + u32::from(indexed) + u32::from(matches!(self, Self::Pixel(_)));
-                if matches!(self, Self::Outline(_, true) | Self::Pixel(_)) {
+                let offset = 1 + u32::from(indexed);
+                if matches!(self, Self::Outline(_, true)) {
                     c.extend([LocalGet(offset), LocalGet(offset + 1)]);
                 } else {
                     c.extend([F32Const(0.0.into()), F32Const(0.0.into())]);
@@ -231,36 +238,6 @@ impl Op {
                     Call(l.import(Import::GlyphGeometry)),
                     StructNew(l.builtin_instance(Builtin::Desktop(GeneralPath))),
                 ]);
-                if matches!(self, Self::Pixel(_)) {
-                    let local = offset + 2;
-                    c.extend([
-                        LocalTee(local),
-                        LocalGet(offset - 1),
-                        RefIsNull,
-                        If(BlockType::Result(PAYLOAD)),
-                    ]);
-                    field(class, 1, 0, c);
-                    c.extend([
-                        Else,
-                        LocalGet(offset - 1),
-                        End,
-                        Call(virtual_call(FRC, "getTransform", MATRIX, l)?),
-                        Call(virtual_call(
-                            Builtin::Desktop(Path2D),
-                            "transform",
-                            "(Ljava/awt/geom/AffineTransform;)V",
-                            l,
-                        )?),
-                        LocalGet(local),
-                        Call(virtual_call(
-                            SHAPE,
-                            "getBounds",
-                            "()Ljava/awt/Rectangle;",
-                            l,
-                        )?),
-                    ]);
-                    return Ok(vec![PAYLOAD]);
-                }
                 if matches!(self, Self::Visual | Self::GlyphBounds(false)) {
                     c.push(Call(virtual_call(SHAPE, "getBounds2D", BOUNDS, l)?));
                 }
@@ -268,4 +245,61 @@ impl Op {
         }
         Ok(vec![])
     }
+}
+
+// A replacement context supplies the device transform. The original context
+// determines the strike's hinting and fractional metrics.
+pub(in crate::wasm::bytecode::desktop) fn pixels<R: Read + Seek>(
+    class: u32,
+    slot: u32,
+    context: u32,
+    import: Import,
+    l: &mut Linker<R>,
+    c: &mut Vec<W<'static>>,
+) -> Result<Vec<ValType>> {
+    let tmp = context + 3;
+    c.extend([LocalGet(context + 1), LocalGet(context + 2)]);
+    field(class, slot, 0, c);
+    c.push(LocalSet(tmp));
+    // The rendering ABI keeps 0/1 for mono/grayscale. RGB and BGR share
+    // the same extents, but horizontal and vertical LCD filters do not.
+    initialize_hints(l, c);
+    c.extend([
+        LocalGet(tmp),
+        Call(virtual_call(FRC, "getAntiAliasingHint", "()Ljava/lang/Object;", l)?),
+        LocalSet(tmp + 1),
+    ]);
+    for (first, mode) in [(4, 2), (6, 3)] {
+        c.extend([
+            LocalGet(tmp + 1), hint(first, l), RefEq,
+            LocalGet(tmp + 1), hint(first + 1, l), RefEq,
+            I32Or, If(BlockType::Result(ValType::I32)),
+            I32Const(mode), Else,
+        ]);
+    }
+    c.extend([
+        LocalGet(tmp),
+        Call(virtual_call(FRC, "isAntiAliased", "()Z", l)?),
+        End, End,
+        LocalGet(tmp),
+        Call(virtual_call(FRC, "usesFractionalMetrics", "()Z", l)?),
+        LocalGet(context),
+        RefIsNull,
+        If(BlockType::Result(PAYLOAD)),
+        LocalGet(tmp),
+        Else,
+        LocalGet(context),
+        End,
+        Call(virtual_call(FRC, "getTransform", MATRIX, l)?),
+        LocalSet(tmp),
+    ]);
+    let tx = l.classes.load_builtin(TX);
+    for i in 0..6 {
+        field(tx, i, tmp, c);
+    }
+    c.extend([
+        Call(l.import(import)),
+        StructNew(l.builtin_instance(Builtin::Desktop(Rectangle))),
+    ]);
+    Ok(vec![PAYLOAD, PAYLOAD])
 }

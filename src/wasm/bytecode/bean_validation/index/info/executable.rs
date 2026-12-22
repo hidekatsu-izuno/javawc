@@ -17,7 +17,7 @@ pub enum Query {
 struct Part {
     ty: String,
     name: String,
-    rules: Vec<RuntimeAnnotation>,
+    rules: Vec<Rule>,
     targets: Vec<container::TargetRules>,
 }
 impl Part {
@@ -299,8 +299,21 @@ fn collect_variant<R: Read + Seek>(
             {
                 continue;
             }
+            if params
+                .iter()
+                .chain([&result])
+                .any(|part| sequences.invalid_conversions(&part.rules, &part.targets))
+            {
+                registry.invalid.insert(owner.clone());
+            }
             if !metadata && ctor {
                 continue;
+            }
+            if file.access & INTERFACE != 0 {
+                let interface = std::rc::Rc::from(owner.as_str());
+                for part in params.iter_mut().chain([&mut result, &mut cross]) {
+                    bind_interface(&interface, &mut part.rules, &mut part.targets);
+                }
             }
             if metadata {
                 for part in params.iter().chain([&result, &cross]) {
@@ -426,6 +439,7 @@ pub(in crate::wasm::bytecode::bean_validation) fn emit<R: Read + Seek>(
         requested_methods(l, c)?;
     }
     let (mut registry, methods, _) = plan(l)?;
+    registry.executable = true;
     let lookup = static_call(
         class,
         B(DescriptorImpl),

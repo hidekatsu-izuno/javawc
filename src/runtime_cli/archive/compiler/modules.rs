@@ -1,6 +1,7 @@
 //! Module locations in the Rust standard Java file manager.
 
 mod source;
+mod path;
 
 use crate::runtime_cli::MutexExt;
 use std::{
@@ -186,6 +187,7 @@ pub(super) fn link<T: 'static>(
     runtime: fn(&mut T) -> &mut Runtime,
 ) -> Result<()> {
     source::link(linker, runtime)?;
+    path::link(linker, runtime)?;
     linker.func_wrap(
         MODULE,
         Import::NewJavaCompilerModuleTable.name(),

@@ -22,67 +22,17 @@ pub(in crate::wasm::bytecode) enum Op {
 pub(super) fn notify<R: Read + Seek>(
     added: bool,
     child: u32,
-    tmp: u32,
     l: &mut Linker<R>,
     c: &mut Vec<W<'static>>,
 ) -> Result<()> {
     let class = l.classes.load_builtin(OWNER);
-    let array = l.classes.load("[Ljava/awt/event/ContainerListener;")?;
-    let (event, index) = (tmp + 1, tmp + 2);
-    let (id, name) = if added {
-        (300, "componentAdded")
-    } else {
-        (301, "componentRemoved")
-    };
-    field(class, LISTENERS, 0, c);
+    routing::enabled(class, 0, LISTENERS, c);
     c.extend([
-        RefIsNull,
-        I32Eqz,
-        If(E),
-        LocalGet(0),
-        Call(virtual_call(
-            OWNER,
-            "getContainerListeners",
-            "()[Ljava/awt/event/ContainerListener;",
-            l,
-        )?),
-        LocalSet(tmp),
-        LocalGet(0),
-        I32Const(id),
-        LocalGet(child),
-        StructNew(l.builtin_instance(Builtin::Desktop(ContainerEvent))),
-        LocalSet(event),
-        I32Const(0),
-        LocalSet(index),
-        Block(E),
-        Loop(E),
-        LocalGet(index),
-        LocalGet(tmp),
-        cast(array),
-        ArrayLen,
-        I32GeU,
-        BrIf(1),
-        LocalGet(tmp),
-        cast(array),
-        LocalGet(index),
-        ArrayGet(array),
-        LocalGet(event),
-        Call(virtual_call(
-            Builtin::Desktop(ContainerListener),
-            name,
-            "(Ljava/awt/event/ContainerEvent;)V",
-            l,
-        )?),
-        LocalGet(index),
-        I32Const(1),
-        I32Add,
-        LocalSet(index),
-        Br(0),
-        End,
-        End,
-        End,
+        If(E), LocalGet(0), LocalGet(0), I32Const(if added { 300 } else { 301 }),
+        LocalGet(child), StructNew(l.builtin_instance(Builtin::Desktop(ContainerEvent))),
+        Call(routing::send(l)?), End,
     ]);
-    Ok(())
+    hierarchy::parent_changed(child, l, c)
 }
 
 fn reject<R: Read + Seek>(l: &mut Linker<R>, c: &mut Vec<W<'static>>) {
@@ -195,12 +145,12 @@ impl Op {
                     LocalSet(3),
                     End,
                 ]);
-                put(component, 1, REGION, NIL, c);
                 put(component, 1, CARD_NAME, NIL, c);
                 put(component, 1, MEASURED, NIL, c);
-                layout::constraint(component, 4, l, c);
-                bag::add(component, l, c)?;
-                layout::add_card(component, true, l, c);
+                for axis in 0..2 {
+                    put(component, 1, SCREEN_OFFSET + axis, I32Const(0), c);
+                }
+                layout::register(true, 1, 4, l, c)?;
                 put(component, 1, PARENT, LocalGet(0), c);
                 // A negative index appends in constant time. For insertion, find
                 // the predecessor and retain both links before overwriting them.
@@ -240,8 +190,9 @@ impl Op {
                 c.extend([End, LocalGet(0), cast(component)]);
                 field(component, COUNT, 0, c);
                 c.extend([I32Const(1), I32Add, store(component, COUNT)]);
+                hierarchy::child_peer(1, true, l, c)?;
                 custom::child(true, 1, 4, l, c)?;
-                notify(true, 1, 4, l, c)?;
+                notify(true, 1, l, c)?;
                 return Ok(vec![PAYLOAD, PAYLOAD, ValType::I32]);
             }
             Self::Clear => {

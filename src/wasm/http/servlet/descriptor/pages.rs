@@ -1368,7 +1368,10 @@ fn bean_accessors<R: Read + Seek>(archive: &mut BinaryArchive<R>) -> Result<Bean
     use crate::java::classfile::ClassFile;
     let mut beans = Beans::default();
     let attribute = memchr::memmem::Finder::new(b"setAttribute");
-    let mut seen = std::collections::HashSet::new();
+    // Resolve the class path before inspecting return types. A factory
+    // can refer to an interface in a later JAR. Read each class body once.
+    let mut classes = std::collections::HashSet::new();
+    let mut entries = Vec::new();
     for unit in archive.class_unit_order() {
         for entry in 0..archive.units()[unit].entries.len() {
             let item = &archive.units()[unit].entries[entry];
@@ -1382,21 +1385,25 @@ fn bean_accessors<R: Read + Seek>(archive: &mut BinaryArchive<R>) -> Result<Bean
                     archive.opentelemetry,
                     name,
                 )
-                || !seen.insert(name.to_owned())
+                || !classes.insert(name.to_owned())
             {
                 continue;
             }
-            let bytes = archive.read_entry(unit, entry)?;
-            if let Ok((class, _)) = ClassFile::read_model(&bytes)
-                && class.version.major <= archive.target_release() + 44
-                && archive.units()[unit].entries[entry]
-                    .name
-                    .strip_suffix(".class")
-                    == Some(class.name.as_str())
-            {
-                beans.add(class, attribute.find(&bytes).is_some());
-            }
+            entries.push((unit, entry));
         }
     }
+    for (unit, entry) in entries {
+        let bytes = archive.read_entry(unit, entry)?;
+        if let Ok((class, _)) = ClassFile::read_model(&bytes)
+            && class.version.major <= archive.target_release() + 44
+            && archive.units()[unit].entries[entry]
+                .name
+                .strip_suffix(".class")
+                == Some(class.name.as_str())
+        {
+            beans.add(class, attribute.find(&bytes).is_some(), &classes);
+        }
+    }
+    beans.finish_fields();
     Ok(beans)
 }

@@ -103,9 +103,19 @@ impl ModuleDescriptor {
     }
 }
 
-pub struct ParsedModule(ModuleDescriptor);
+#[derive(Clone)]
+pub struct ParsedModule(pub(crate) ModuleDescriptor);
 
 impl ParsedModule {
+    pub fn is_automatic(&self) -> bool { self.0.automatic }
+
+    pub fn with_packages(mut self, packages: BTreeSet<String>) -> Result<Self> {
+        ensure!(self.0.packages.is_subset(&packages), "missing module package");
+        self.0.packages = packages;
+        self.0.file.packages_declared = true;
+        Ok(self)
+    }
+
     pub fn proxy(name: String, concealed: String, shared: bool) -> Self {
         let base = "java.base".to_owned();
         let mut module = ModuleDescriptor {

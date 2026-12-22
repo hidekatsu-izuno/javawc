@@ -17,6 +17,8 @@ use anyhow::Result;
 use std::io::{Read, Seek};
 use wasm_encoder::{BlockType, Instruction as W, ValType};
 
+const SUBSCRIPT: &str = "(Ljava/lang/Object;Ljava/lang/Object;)Ljava/lang/Object;";
+
 mod builder;
 mod cascade;
 mod container;
@@ -33,6 +35,8 @@ use rules::EMAIL;
 mod index;
 mod instances;
 mod messages;
+mod visits;
+use visits::END as END_VISIT;
 pub(super) use messages::GetterIndex;
 mod providers;
 mod provider_list;
@@ -63,8 +67,8 @@ const PROPERTY: &str = "(Ljava/lang/Object;Ljava/lang/String;[Ljava/lang/Class;)
 const VALUE: &str =
     "(Ljava/lang/Class;Ljava/lang/String;Ljava/lang/Object;[Ljava/lang/Class;)Ljava/util/Set;";
 const CACHE_VALIDATOR: &str = "(ILjava/lang/String;ILjava/lang/Object;)Ljava/lang/Object;";
-const INVOKE_SCAN: &str = "(Ljava/lang/Object;Ljava/lang/Class;Ljava/lang/Object;Ljava/lang/Object;[Ljava/lang/Class;Ljava/lang/Object;)Ljava/util/Set;";
-const SCAN: &str = "(Ljava/lang/Object;Ljava/lang/Class;Ljava/lang/String;Ljava/lang/Object;[Ljava/lang/Class;Ljava/lang/Object;)Ljava/util/Set;";
+const INVOKE_SCAN: &str = "(Ljava/lang/Object;Ljava/lang/Class;Ljava/lang/Object;Ljava/lang/Object;[Ljava/lang/Class;Ljava/lang/Object;Ljava/lang/Object;)Ljava/util/Set;";
+const SCAN: &str = "(Ljava/lang/Object;Ljava/lang/Class;Ljava/lang/String;Ljava/lang/Object;[Ljava/lang/Class;Ljava/lang/Object;Ljava/lang/Object;)Ljava/util/Set;";
 const UNWRAP: &str = "(Ljava/lang/Class;)Ljava/lang/Object;";
 const ERROR: Builtin = B(ValidationException);
 const ILLEGAL: Builtin = Builtin::IllegalArgumentException;
@@ -489,6 +493,7 @@ pub(super) enum Method {
     BuildFactory,
     FactoryInterpolator,
     EmptyValue,
+    Subscript,
     BundleIndex,
     CustomInterpolate,
     DefaultInterpolate(bool),
@@ -497,6 +502,7 @@ pub(super) enum Method {
     FactoryNames,
     FactoryValidators,
     CacheValidator,
+    EndVisit,
     CloseFactory,
     InitViolation(bool),
     Equality(bool),
@@ -678,6 +684,7 @@ impl Method {
         (Configuration|ConfigurationImpl,"constraintValidatorFactory","(Ljakarta/validation/ConstraintValidatorFactory;)Ljakarta/validation/Configuration;")=>Self::SetProvider(4),
         (FactoryContext|FactoryContextImpl,"constraintValidatorFactory","(Ljakarta/validation/ConstraintValidatorFactory;)Ljakarta/validation/ValidatorContext;")=>Self::SetProvider(4),
         (Factory|BuiltinFactory,"getConstraintValidatorFactory","()Ljakarta/validation/ConstraintValidatorFactory;")=>Self::FactoryValidators,
+        (Engine,"javawcEndVisit",END_VISIT)=>Self::EndVisit,
         (Engine,"javawcCachedValidator",CACHE_VALIDATOR)=>Self::CacheValidator,
         (DefaultValidators,"getInstance","(Ljava/lang/Class;)Ljakarta/validation/ConstraintValidator;")=>Self::Instance,
         (DefaultValidators,"releaseInstance","(Ljakarta/validation/ConstraintValidator;)V")=>Self::Noop,
@@ -701,12 +708,14 @@ impl Method {
         (Engine,"javawcBeforeConstruction",INTERCEPT_DESCRIPTOR)=>Self::Intercept(5),
         (Engine,"javawcAfterConstruction",INTERCEPT_DESCRIPTOR)=>Self::Intercept(6),
         (Engine,"javawcAroundConstruction",INTERCEPT_DESCRIPTOR)=>Self::Intercept(7),
+        (Engine,"javawcInvalidOverride",INTERCEPT_DESCRIPTOR)=>Self::Intercept(0),
         (Engine,"javawcBefore",INTERCEPT_DESCRIPTOR)=>Self::Intercept(1),
         (Engine,"javawcAfter",INTERCEPT_DESCRIPTOR)=>Self::Intercept(2),
         (Engine,"javawcAround",INTERCEPT_DESCRIPTOR)=>Self::Intercept(3),
         (Engine,"javawcInvoke",INVOKE_SCAN)=>Self::CheckInvocation,
         (MethodNode|MethodSegment|ConstructorNode|ConstructorSegment,"getParameterTypes","()Ljava/util/List;")=>Self::NodeField(3),
         (ParameterNode|ParameterSegment,"getParameterIndex","()I")=>Self::NodeField(3),
+        (Engine,"javawcSubscript",SUBSCRIPT)=>Self::Subscript,
         (Engine,"javawcEmptyValue","(Ljava/lang/Object;)Z")=>Self::EmptyValue,
         (Engine,"javawcEmail",EMAIL)=>Self::EmailAddress,
         (Engine,"javawcCheck",SCAN)=>Self::Scan,
@@ -758,6 +767,7 @@ impl Method {
         match self {
             Self::Abstract(args) => PUBLIC | ABSTRACT | if args { VARARGS } else { 0 },
             Self::EmptyValue
+            | Self::Subscript
             | Self::BundleIndex
             | Self::ByProvider
             | Self::ByDefault
@@ -864,6 +874,10 @@ impl Method {
                 field(l.builtin_instance(B(BuiltinFactory)), 10, 0, &mut c);
                 c.push(W::StructNew(l.builtin_instance(B(Engine))));
             }
+            Self::EndVisit => {
+                locals.push(ValType::I32);
+                visits::merge(l, &mut c)?;
+            }
             Self::CacheValidator => locals = instances::access(l, &mut c)?,
             Self::CloseFactory => locals = instances::close(class, l, &mut c)?,
             Self::Noop => {}
@@ -898,6 +912,10 @@ impl Method {
                 },
                 W::LocalGet(0),
             ]),
+            Self::Subscript => {
+                locals.push(ValType::I32);
+                messages::subscript(class, l, &mut c)?;
+            }
             Self::EmptyValue => messages::empty_value(l, &mut c)?,
             Self::BundleIndex => {
                 messages::Messages::bundle(None, l, &mut c, &mut locals)?;
@@ -978,6 +996,7 @@ impl Method {
             }
             Self::Executable(query) => locals = executable::emit(query, class, l, &mut c)?,
             Self::ForExecutables => c.push(W::LocalGet(0)),
+            Self::Intercept(0) => throw(ERROR, l, &mut c),
             Self::Intercept(mask) => locals = interception::invoke(mask, l, &mut c)?,
             Self::Invoke(ctor, result) => invocation::entry(ctor, result, l, &mut c)?,
             Self::Receive(mode) => extractor::receive(mode, class, l, &mut c)?,
@@ -1139,6 +1158,7 @@ fn entry<R: Read + Seek>(mode: ClassQuery, l: &mut Linker<R>, c: &mut Code) -> R
     });
     c.extend([
         W::LocalGet(group),
+        W::RefNull(NULL_REF),
         W::RefNull(NULL_REF),
         W::Call(virtual_call_from(owner, B(Engine), "javawcCheck", SCAN, l)?),
     ]);

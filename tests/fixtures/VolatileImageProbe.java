@@ -16,6 +16,60 @@ public class VolatileImageProbe {
         public ImageCapabilities getCapabilities(){return new ImageCapabilities(false);}
         void opaque(){transparency=Transparency.OPAQUE;}
     }
+    static class Strategy extends BufferStrategy {
+        final BufferCapabilities caps;
+        Strategy(BufferCapabilities caps) { this.caps = caps; }
+        public BufferCapabilities getCapabilities() { return caps; }
+        public Graphics getDrawGraphics() { return null; }
+        public boolean contentsLost() { return false; }
+        public boolean contentsRestored() { return false; }
+        public void show() {}
+    }
+    static void deviceInfo(GraphicsConfiguration gc) {
+        GraphicsDevice device = gc.getDevice();
+        DisplayMode mode = device.getDisplayMode();
+        DisplayMode[] modes = device.getDisplayModes();
+        System.out.println(mode + " " + mode.hashCode() + " " + modes.length + " "
+                + mode.equals(modes[0]) + " " + (modes != device.getDisplayModes()));
+        DisplayMode test = new DisplayMode(1920, 1080, 24, 60);
+        System.out.println(test + " " + test.hashCode() + " " + test.getWidth() + " "
+                + test.getHeight() + " " + test.getBitDepth() + " " + test.getRefreshRate());
+        System.out.println(new DisplayMode(0, -1, DisplayMode.BIT_DEPTH_MULTI, DisplayMode.REFRESH_RATE_UNKNOWN));
+        System.out.println(test.equals((Object)new DisplayMode(1920,1080,24,60))
+                + " " + test.equals(null) + " " + test.equals("other") + " " + test.equals(mode));
+        device.setFullScreenWindow(null);
+        System.out.println(device.isFullScreenSupported() + " " + (device.getFullScreenWindow() == null)
+                + " " + device.isDisplayChangeSupported() + " " + gc.isTranslucencyCapable());
+        for (GraphicsDevice.WindowTranslucency t : GraphicsDevice.WindowTranslucency.values())
+            System.out.println(t + " " + device.isWindowTranslucencySupported(t));
+        try { device.isWindowTranslucencySupported(null); throw new AssertionError(); }
+        catch (NullPointerException expected) {}
+        try { device.setDisplayMode(test); throw new AssertionError(); }
+        catch (UnsupportedOperationException expected) { System.out.println(expected.getMessage()); }
+        BufferCapabilities defaults = gc.getBufferCapabilities();
+        System.out.println((gc.getBufferCapabilities() == defaults) + " "
+                + (defaults.getFrontBufferCapabilities() == gc.getImageCapabilities()) + " "
+                + (defaults.getBackBufferCapabilities() == gc.getImageCapabilities()) + " "
+                + defaults.isPageFlipping() + " " + defaults.isFullScreenRequired() + " "
+                + defaults.isMultiBufferAvailable());
+        ImageCapabilities front = new ImageCapabilities(true), back = new ImageCapabilities(false);
+        for (BufferCapabilities.FlipContents flip : new BufferCapabilities.FlipContents[]{
+                BufferCapabilities.FlipContents.UNDEFINED, BufferCapabilities.FlipContents.BACKGROUND,
+                BufferCapabilities.FlipContents.PRIOR, BufferCapabilities.FlipContents.COPIED}) {
+            BufferCapabilities caps = new BufferCapabilities(front, back, flip);
+            BufferCapabilities copy = (BufferCapabilities)caps.clone();
+            BufferStrategy strategy = new Strategy(copy);
+            strategy.dispose();
+            System.out.println(flip + " " + flip.hashCode() + " " + (copy != caps) + " "
+                    + (copy.getFlipContents() == flip) + " " + copy.isPageFlipping() + " "
+                    + (strategy.getCapabilities().getFrontBufferCapabilities() == front) + " "
+                    + (copy.getBackBufferCapabilities() == back));
+        }
+        for (int i = 0; i < 2; i++) {
+            try { new BufferCapabilities(i == 0 ? null : front, i == 1 ? null : back, null); throw new AssertionError(); }
+            catch (IllegalArgumentException e) { System.out.println(e.getMessage()); }
+        }
+    }
     static void sample(VolatileImage v, GraphicsConfiguration gc) throws Exception {
         System.out.println(v.getWidth()+"x"+v.getHeight()+" "+v.getWidth(null)+"x"+v.getHeight(null)
             +" "+v.getTransparency()+" "+v.getCapabilities().isAccelerated()+" "+v.getCapabilities().isTrueVolatile());
@@ -38,10 +92,36 @@ public class VolatileImageProbe {
         v.flush();
         System.out.println(v.contentsLost()+" "+v.validate(gc)+" "+v.getSnapshot().getRGB(1,0));
     }
+    static void detachedCanvas() throws Exception {
+        Canvas canvas = new Canvas();
+        System.out.println(canvas.getIgnoreRepaint() + " " + (canvas.getBufferStrategy() == null));
+        canvas.setIgnoreRepaint(true);
+        for (int count = 0; count <= 1; count++) {
+            try { canvas.createBufferStrategy(count, null); throw new AssertionError(); }
+            catch (IllegalArgumentException e) { System.out.println(e.getMessage()); }
+        }
+        canvas.createBufferStrategy(1);
+        BufferStrategy single = canvas.getBufferStrategy();
+        System.out.println(canvas.getIgnoreRepaint() + " " + (single.getDrawGraphics() == null)
+                + " " + single.contentsLost() + " " + single.contentsRestored()
+                + " " + single.getCapabilities().getFrontBufferCapabilities().isAccelerated());
+        single.show();
+        single.dispose();
+        System.out.println(single == canvas.getBufferStrategy());
+        ImageCapabilities soft = new ImageCapabilities(false);
+        BufferCapabilities caps = new BufferCapabilities(soft, soft, null);
+        canvas.createBufferStrategy(1, caps);
+        System.out.println(canvas.getBufferStrategy().getCapabilities() == caps);
+        try { canvas.createBufferStrategy(2); throw new AssertionError(); }
+        catch (ClassCastException e) { System.out.println("headless"); }
+    }
     public static void main(String[] args) throws Exception {
+        detachedCanvas();
         BufferedImage base=new BufferedImage(3,2,BufferedImage.TYPE_INT_ARGB);
         Graphics2D g=base.createGraphics();
         GraphicsConfiguration gc=g.getDeviceConfiguration();
+        System.out.println(new Canvas(gc).getGraphicsConfiguration() == gc);
+        deviceInfo(gc);
         Custom custom=new Custom();
         System.out.println(custom.getTransparency());
         custom.opaque();

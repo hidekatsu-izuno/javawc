@@ -9,6 +9,7 @@ mod engine;
 mod hints;
 pub(super) use hints::{HintKeys, link_hints};
 mod layout;
+mod pixels;
 mod metadata;
 mod hsb;
 mod measure;

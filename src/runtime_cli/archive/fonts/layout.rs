@@ -1,7 +1,15 @@
 //! Immutable results for TextLayout. Level indices address UTF-16 units.
 use super::*;
+mod baseline;
+use baseline::Basis;
 mod decoration;
+mod hit;
+mod selection;
 use decoration::Purpose;
+fn decorated(flags: i32) -> bool {
+    use abi::font_features::*;
+    flags & (HAS_BACKGROUND | STRIKE | (7 << UNDERLINE_SHIFT) | (7 << IM_UNDERLINE_SHIFT)) != 0
+}
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Spacing {
@@ -24,8 +32,12 @@ impl Spacing {
 
 #[derive(Clone)]
 struct Layout {
+    basis: Basis,
+    path: Vec<baseline::Segment>,
     plain_features: i32,
+    plain_size: f32,
     plain_lines: [f32; 4],
+    plain_shift: f32,
     plain_transform: Option<(f32, affine::Matrix)>,
     styles: Vec<Style>,
     glyphs: Vec<Glyph>,
@@ -33,6 +45,7 @@ struct Layout {
     justified: bool,
     justify_ratio: f32,
     justify_limit: usize,
+    visible_edge: Option<usize>,
     base: u8,
     levels: Vec<u8>,
     order: Option<VisualOrder>,
@@ -40,6 +53,7 @@ struct Layout {
     baseline: usize,
     offsets: [f32; 3],
     edges: Vec<[f32; 2]>,
+    caret_stops: Vec<bool>,
 }
 
 // Keep both permutations for mixed text. Plain LTR layouts use the
@@ -69,6 +83,41 @@ impl VisualOrder {
 }
 
 impl Layout {
+    // TextLayout indexes justification records by visual glyph ordinal
+    // within each directional style run. Shaping clusters are UTF-16 offsets
+    // and can skip units for ligatures, combining marks and surrogate pairs.
+    fn justification_runs(&self) -> Vec<(std::ops::Range<usize>, std::ops::Range<usize>)> {
+        let mut runs = Vec::new();
+        let mut first = 0;
+        while let Some(g) = self.glyphs.get(first) {
+            let k = g.cluster as usize;
+            let style = self.styles.partition_point(|s| s.end <= k);
+            let min = if style == 0 {
+                0
+            } else {
+                self.styles[style - 1].end
+            };
+            let max = self.styles.get(style).map_or(self.edges.len(), |s| s.end);
+            let mut start = k;
+            let mut end = k + 1;
+            while start > min && self.levels[start - 1] == self.levels[k] {
+                start -= 1;
+            }
+            while end < max && self.levels[end] == self.levels[k] {
+                end += 1;
+            }
+            let chars = start..end;
+            let mut last = first + 1;
+            while last < self.glyphs.len() && chars.contains(&(self.glyphs[last].cluster as usize))
+            {
+                last += 1;
+            }
+            runs.push((first..last, chars));
+            first = last;
+        }
+        runs
+    }
+
     fn justify(&mut self, width: f32) {
         let limit = self.justify_limit;
         if limit == 0 || self.justify_ratio == 0. {
@@ -81,27 +130,42 @@ impl Layout {
         }
         // Whitespace takes priority. Only interior sides contribute to the
         // weight, so outer margins and trailing whitespace stay unchanged.
-        let mut eligible = self
-            .glyphs
-            .iter()
-            .enumerate()
-            .filter(|(_, g)| (g.cluster as usize) < limit);
-        let Some((first, _)) = eligible.next() else {
+        let runs = self.justification_runs();
+        let mut indices = vec![None; self.glyphs.len()];
+        let mut first = indices.len();
+        let mut last = 0;
+        for (glyphs, chars) in &runs {
+            let rtl = self.levels[chars.start] & 1 != 0;
+            // Java clips the visual glyph range by the number of included
+            // UTF-16 units, counting from the right for a reversed run.
+            let count = glyphs.len().min(limit.saturating_sub(chars.start));
+            if count != 0 {
+                let start = if rtl {
+                    glyphs.end - count
+                } else {
+                    glyphs.start
+                };
+                first = first.min(start);
+                last = last.max(start + count - 1);
+            }
+            for (ordinal, i) in glyphs.clone().take(chars.len()).enumerate() {
+                indices[i] = Some(if rtl {
+                    chars.end - 1 - ordinal
+                } else {
+                    chars.start + ordinal
+                });
+            }
+        }
+        if first >= last {
             return;
-        };
-        let Some((last, _)) = eligible.next_back() else {
-            return;
-        };
+        }
         let mut slots = vec![(Spacing::Fixed, 0.); self.glyphs.len()];
         let mut priority = Spacing::Intercharacter;
-        let mut seen = vec![false; self.edges.len()];
         for i in first..=last {
-            let g = self.glyphs[i];
-            let k = g.cluster as usize;
-            if k >= limit || g.advance == 0. || seen[k] {
+            let Some(k) = indices[i] else { continue };
+            if self.edges[k][0] == self.edges[k][1] {
                 continue;
             }
-            seen[k] = true;
             let kind = self.spacing[k];
             if kind == Spacing::Fixed {
                 continue;
@@ -109,9 +173,8 @@ impl Layout {
             if kind == Spacing::Whitespace {
                 priority = kind;
             }
-            // A common factor cancels when the entire line has one font.
             let size = if self.styles.is_empty() {
-                1.
+                self.plain_size
             } else {
                 self.styles[self.styles.partition_point(|s| s.end <= k)].size
             };
@@ -126,36 +189,76 @@ impl Layout {
         if total == 0. {
             return;
         }
-        let unit = delta / total;
+        // The whitespace allowance is on the right only. Once exhausted,
+        // both interior sides absorb the remainder by font size. A leading
+        // space has only one interior side, so its share changes at the limit.
+        let mut right_limit = 0.;
+        let mut unit = delta / total;
+        if priority == Spacing::Whitespace {
+            let allowance = if delta > 0. { 1. } else { -0.25 };
+            let capacity: f32 = slots[first..last]
+                .iter()
+                .filter(|(kind, _)| *kind == priority)
+                .map(|(_, size)| allowance * size)
+                .sum();
+            if delta.abs() >= capacity.abs() {
+                right_limit = allowance;
+                unit = (delta - capacity) / total;
+            }
+        }
+        let boundary = self.visible_edge.map(|k| {
+            let side = usize::from((self.levels[k] ^ self.base) & 1 == 0);
+            (k, side, self.edges[k][side])
+        });
         let mut offset = 0.;
-        seen.fill(false);
-        for (i, g) in self.glyphs.iter_mut().enumerate() {
-            let k = g.cluster as usize;
-            let (kind, size) = slots[i];
-            let amount = if kind == priority { unit * size } else { 0. };
-            let before = if i == first { 0. } else { amount };
-            let after = if i == last { 0. } else { amount };
-            if kind == Spacing::Intercharacter {
-                offset += before;
+        for (glyphs, chars) in runs {
+            // Extra character records retain their position in this run but
+            // still move with the advance of preceding runs.
+            let rtl = self.levels[chars.start] & 1 != 0;
+            let remaining = chars.len().saturating_sub(glyphs.len());
+            let extra = if rtl {
+                chars.start..chars.start + remaining
+            } else {
+                chars.end - remaining..chars.end
+            };
+            for edge in &mut self.edges[extra] {
+                edge[0] += offset;
+                edge[1] += offset;
             }
-            g.x += offset;
-            if k >= seen.len() || seen[k] {
-                continue;
-            }
-            seen[k] = true;
-            let left = usize::from(self.levels[k] & 1 != 0);
-            self.edges[k][left] += offset;
-            if kind == Spacing::Whitespace {
-                g.advance += before + after;
-                offset += before + after;
-            }
-            self.edges[k][1 - left] += offset;
-            if kind == Spacing::Intercharacter {
-                offset += after;
+            for i in glyphs {
+                let g = &mut self.glyphs[i];
+                let (kind, size) = slots[i];
+                let weight = if kind == priority { size } else { 0. };
+                let before = if i == first { 0. } else { unit * weight };
+                let after = if i == last {
+                    0.
+                } else {
+                    (unit + right_limit) * weight
+                };
+                if kind == Spacing::Intercharacter {
+                    offset += before;
+                }
+                g.x += offset;
+                let Some(k) = indices[i] else { continue };
+                let left = usize::from(rtl);
+                self.edges[k][left] += offset;
+                if kind == Spacing::Whitespace {
+                    g.advance += before + after;
+                    offset += before + after;
+                }
+                self.edges[k][1 - left] += offset;
+                if kind == Spacing::Intercharacter {
+                    offset += after;
+                }
             }
         }
         self.metrics[0] += offset;
-        self.metrics[4] += offset;
+        // Trailing spaces may move independently from the visible text.
+        self.metrics[4] += match boundary {
+            Some((k, side, old)) if self.base == 0 => self.edges[k][side] - old,
+            Some((k, side, old)) => offset - (self.edges[k][side] - old),
+            None => offset,
+        };
     }
 
     // Caret endpoints follow the hit run's natural height. At the two
@@ -186,10 +289,34 @@ impl Layout {
         }
     }
 
+    fn caret_x(&self, code: i32, x: f32, bottom: bool) -> f32 {
+        let i = (code >> 1) as usize;
+        if i >= self.edges.len() {
+            return x;
+        }
+        let (angle, shift) = if self.styles.is_empty() {
+            (
+                self.plain_transform
+                    .map_or(0., |(_, matrix)| strike::slope(matrix)),
+                self.plain_shift,
+            )
+        } else {
+            let style = &self.styles[self.styles.partition_point(|s| s.end <= i)];
+            if style.graphic.is_some() {
+                return x;
+            }
+            (strike::slope(style.strike.matrix), style.strike.shift)
+        };
+        if angle == 0. {
+            return x;
+        }
+        let y = self.caret_vertical(code, if bottom { 12 } else { 11 });
+        x + angle * shift - angle * y
+    }
+
     fn navigate(&self, code: i32, op: i32) -> i32 {
         let n = self.edges.len();
         let logical = |i: usize| self.order.as_ref().map_or(i, |order| order.logical[i]);
-        let visual = |i: usize| self.order.as_ref().map_or(i, |order| order.visual[i]);
         let rtl = |i: usize| self.levels[i] & 1 != 0;
         let left = if self.base == 0 { -1 } else { 2 * n as i32 };
         let right = if self.base == 0 { 2 * n as i32 } else { -1 };
@@ -199,17 +326,10 @@ impl Layout {
         };
         // A caret lies between two visual neighbors. Equal pixel positions
         // do not establish adjacency for combining marks or surrogate pairs.
-        let mut caret = if code == left {
-            0
-        } else if code == right {
-            n
-        } else {
-            let offset = code as usize / 2;
-            if offset >= n {
-                return i32::MIN;
-            }
-            visual(offset) + usize::from((code & 1 != 0) != rtl(offset))
-        };
+        if code < -1 || code > 2 * n as i32 {
+            return i32::MIN;
+        }
+        let mut caret = self.visual_caret(code);
         if op == 5 {
             let before = if caret == 0 {
                 left
@@ -238,8 +358,7 @@ impl Layout {
             let next = logical(caret);
             let previous = logical(caret - 1);
             let cluster = if rtl(next) { previous } else { next };
-            let [a, b] = self.edges[cluster];
-            if a != b || (rtl(next) && !rtl(previous)) {
+            if self.caret_stops[cluster] || (rtl(next) && !rtl(previous)) {
                 return edge(caret, false);
             }
         }
@@ -247,6 +366,7 @@ impl Layout {
 }
 
 pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
+    baseline::link(linker)?;
     linker.func_wrap(
         abi::MODULE,
         Import::FontLineMetrics.name(),
@@ -267,8 +387,12 @@ pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
             ExternRef::new(
                 &mut c,
                 Layout {
+                    basis: Basis::FLAT,
+                    path: vec![],
                     plain_features: 0,
+                    plain_size: size,
                     plain_lines: [0.; 4],
+                    plain_shift: 0.,
                     plain_transform: None,
                     styles: vec![],
                     glyphs: Vec::new(),
@@ -276,10 +400,12 @@ pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
                     justified: false,
                     justify_ratio: 1.,
                     justify_limit: 0,
+                    visible_edge: None,
                     base: 0,
                     levels: Vec::new(),
                     order: None,
                     edges: Vec::new(),
+                    caret_stops: Vec::new(),
                     metrics,
                     baseline: 0,
                     offsets: font_offsets(ascent, descent),
@@ -352,14 +478,18 @@ pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
                 .styles
                 .get(index as usize)
                 .context("invalid run index")?;
-            let glyphs = style.indices.iter().map(|&i| layout.glyphs[i]).collect();
+            let glyphs = style
+                .indices
+                .iter()
+                .map(|&i| layout.placed(layout.glyphs[i]))
+                .collect();
             let run = vector::placed(
                 &style.strike.face,
                 glyphs,
                 (layout.metrics[0], 0.),
                 style.size,
                 0,
-                style.strike.matrix,
+                style.basis.rotate(style.strike.matrix),
             );
             ExternRef::new(&mut c, run)
         },
@@ -373,11 +503,11 @@ pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
             let run = if let Some((size, matrix)) = layout.plain_transform {
                 vector::placed(
                     face,
-                    layout.glyphs.clone(),
+                    layout.glyphs.iter().map(|&g| layout.placed(g)).collect(),
                     (layout.metrics[0], 0.),
                     size,
                     0,
-                    matrix,
+                    layout.basis.rotate(matrix),
                 )
             } else {
                 vector::new(face, layout.glyphs.clone(), layout.metrics[0], size, 0)
@@ -391,8 +521,61 @@ pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
         |mut c: Caller<'_, T>, h: Handle, width: f32| {
             let mut layout = get::<Layout, _>(&c, &h)?.clone();
             layout.justify(width);
+            layout.rebuild_path();
             layout.justified = true;
             ExternRef::new(&mut c, layout)
+        },
+    )?;
+    linker.func_wrap(
+        abi::MODULE,
+        Import::TextPixels.name(),
+        |c: Caller<'_, T>,
+         h: Handle,
+         face: Handle,
+         size: f32,
+         x: f32,
+         y: f32,
+         aa: i32,
+         fm: i32,
+         a: f64,
+         b: f64,
+         m: f64,
+         d: f64,
+         e: f64,
+         f: f64|
+         -> Result<pixels::Rect> {
+            let layout = get::<Layout, _>(&c, &h)?;
+            let face = get::<Arc<Face>, _>(&c, &face)?;
+            // TextLine applies only the fractional origin to each component
+            // and adds the integral translation to the finished rectangle.
+            let (ix, iy) = (x.floor(), y.floor());
+            let complex = !layout.path.is_empty()
+                || layout
+                    .styles
+                    .iter()
+                    .any(|s| s.graphic.is_some() || decorated(s.features))
+                || decorated(layout.plain_features);
+            let mut ink = if complex {
+                pixels::Pixels::new(pixels::IDENTITY, 0, 0)
+            } else {
+                pixels::Pixels::new([a, b, m, d, e, f], aa, fm)
+            };
+            let extra = layout.geometry(
+                face,
+                size,
+                3,
+                0..layout.edges.len() as i32,
+                [x - ix, y - iy],
+                Some(&mut ink),
+            );
+            ink.extras(&extra);
+            let (left, top, width, height) = ink.finish(true);
+            Ok((
+                left.wrapping_add(ix as i32),
+                top.wrapping_add(iy as i32),
+                width,
+                height,
+            ))
         },
     )?;
     linker.func_wrap(
@@ -409,7 +592,37 @@ pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
          y: f32| {
             let layout = get::<Layout, _>(&c, &h)?;
             let face = get::<Arc<Face>, _>(&c, &face)?;
-            let shape = layout.geometry(face, size, op, start..end, [x, y]);
+            let shape = layout.geometry(face, size, op, start..end, [x, y], None);
+            ExternRef::new(&mut c, std::sync::Mutex::new(shape))
+        },
+    )?;
+    linker.func_wrap(
+        abi::MODULE,
+        Import::TextVisualRanges.name(),
+        |mut c: Caller<'_, T>, h: Handle, first: i32, last: i32, template: GuestArray| {
+            let ranges = get::<Layout, _>(&c, &h)?.ranges(first, last);
+            super::super::http::array(&mut c, &template, &ranges)
+        },
+    )?;
+    linker.func_wrap(
+        abi::MODULE,
+        Import::TextHighlight.name(),
+        |mut c: Caller<'_, T>,
+         h: Handle,
+         first: i32,
+         last: i32,
+         visual: i32,
+         bounded: i32,
+         x: f64,
+         y: f64,
+         right: f64,
+         bottom: f64| {
+            let shape = get::<Layout, _>(&c, &h)?.highlight(
+                visual != 0,
+                first,
+                last,
+                (bounded != 0).then_some([x, y, right, bottom]),
+            );
             ExternRef::new(&mut c, std::sync::Mutex::new(shape))
         },
     )?;
@@ -436,6 +649,22 @@ pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
     )?;
     linker.func_wrap(
         abi::MODULE,
+        Import::TextHitTest.name(),
+        |c: Caller<'_, T>,
+         h: Handle,
+         x: f32,
+         y: f32,
+         bounded: i32,
+         left: f64,
+         right: f64|
+         -> Result<i32> {
+            let layout = get::<Layout, _>(&c, &h)?;
+            let ([x, y], _) = layout.to_path(x as f64, y as f64);
+            Ok(layout.hit_test(x as f32, y as f32, (bounded != 0).then_some([left, right])))
+        },
+    )?;
+    linker.func_wrap(
+        abi::MODULE,
         Import::TextCaret.name(),
         |c: Caller<'_, T>, h: Handle, op: i32, index: i32, value: f32| -> Result<i32> {
             let layout = get::<Layout, _>(&c, &h)?;
@@ -455,17 +684,53 @@ pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
             let x = position(index);
             Ok(match op {
                 0 => x.to_bits() as i32,
+                20..=23 => {
+                    let bottom = op >= 22;
+                    let p = layout.to_point(
+                        layout.caret_x(index, x, bottom) as f64,
+                        layout.caret_vertical(index, if bottom { 12 } else { 11 }) as f64,
+                        false,
+                    );
+                    (p[(op & 1) as usize] as f32).to_bits() as i32
+                }
+                18 | 19 => {
+                    let rtl = layout
+                        .levels
+                        .get((index >> 1) as usize)
+                        .copied()
+                        .unwrap_or(layout.base)
+                        & 1
+                        != 0;
+                    let p = layout.to_point(
+                        x as f64,
+                        layout.caret_vertical(index, 13) as f64,
+                        rtl != (index & 1 != 0),
+                    );
+                    (p[(op - 18) as usize] as f32).to_bits() as i32
+                }
                 6 => i32::from(layout.justified),
                 // Between separated glyphs the caret bisects the gap. Its
                 // endpoints still identify the side belonging to this hit.
                 11..=13 => layout.caret_vertical(index, op).to_bits() as i32,
-                10 => {
+                14 | 15 => layout.caret_x(index, x, op == 15).to_bits() as i32,
+                10 | 16 | 17 => {
                     let other = layout.navigate(index, 5);
-                    if other == i32::MIN {
-                        x.to_bits() as i32
+                    let end = |code: i32| {
+                        if op == 10 {
+                            position(code)
+                        } else {
+                            layout.caret_x(code, position(code), op == 17)
+                        }
+                    };
+                    let outside = |code| code < 0 || code >= 2 * n;
+                    let value = if other == i32::MIN || outside(other) {
+                        end(index)
+                    } else if outside(index) {
+                        end(other)
                     } else {
-                        ((x + position(other)) * 0.5).to_bits() as i32
-                    }
+                        (end(index) + end(other)) * 0.5
+                    };
+                    value.to_bits() as i32
                 }
                 // Graphic callbacks use the left edge even in an RTL run.
                 8 => edges
@@ -495,18 +760,8 @@ pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
                     }
                     end
                 }
-                2 => {
-                    let mut best = 0;
-                    let mut dist = f32::INFINITY;
-                    for code in 0..2 * n {
-                        let d = (position(code) - value).abs();
-                        if d < dist || (d == dist && value >= position(code) && code % 2 == 0) {
-                            best = code;
-                            dist = d;
-                        }
-                    }
-                    best
-                }
+                // Earlier compiled images pass only the horizontal coordinate.
+                2 => layout.hit_test(value, 0., None),
                 _ => layout.navigate(index, op),
             })
         },
@@ -549,6 +804,7 @@ impl Layout {
         op: i32,
         range: std::ops::Range<i32>,
         [x, y]: [f32; 2],
+        mut pixels: Option<&mut pixels::Pixels>,
     ) -> clip::path::Path {
         use clip::path::{Path, Segment};
         let mut path = Path {
@@ -592,7 +848,8 @@ impl Layout {
                 continue;
             }
             let mut graphic = None;
-            let mut transform = self.plain_transform;
+            let g = self.placed(*g);
+            let mut transform = self.plain_transform.map(|(s, m)| (s, self.basis.rotate(m)));
             let (face, size) = if self.styles.is_empty() {
                 (face, self.plain_transform.map_or(size, |t| t.0))
             } else {
@@ -600,10 +857,20 @@ impl Layout {
                     &self.styles[self.styles.partition_point(|s| s.end <= g.cluster as usize)];
                 graphic = style.graphic;
                 if graphic.is_none() {
-                    transform = Some((style.size, style.strike.matrix));
+                    transform = Some((style.size, style.basis.rotate(style.strike.matrix)));
                 }
                 (style.strike.face.as_ref(), style.size)
             };
+            if graphic.is_none()
+                && let Some(ink) = pixels.as_deref_mut()
+            {
+                let mut matrix = transform.map_or(pixels::IDENTITY, |(_, m)| m);
+                // Placement already includes font translation.
+                matrix[4] = 0.;
+                matrix[5] = 0.;
+                ink.glyph(face, size, g.id, matrix, g.x + x, g.y + y);
+                continue;
+            }
             let p = |u: f32, v: f32| {
                 if let Some((_, [a, b, c, d, _, _])) = transform {
                     [
@@ -671,6 +938,7 @@ struct Graphic {
 
 #[derive(Clone)]
 struct Style {
+    basis: Basis,
     tracking: f32,
     features: i32,
     graphic: Option<Graphic>,
@@ -678,6 +946,35 @@ struct Style {
     strike: Strike,
     size: f32,
     indices: Vec<usize>,
+}
+
+impl Style {
+    // The two tilted run edges are straight lines. Their largest horizontal
+    // overlap occurs at one end of the shared vertical interval.
+    fn separation(&self, next: &Self) -> f32 {
+        let slope = |run: &Style| {
+            if run.graphic.is_some() {
+                0.
+            } else {
+                strike::slope(run.strike.matrix)
+            }
+        };
+        let difference = slope(self) - slope(next);
+        if difference == 0. {
+            return 0.;
+        }
+        let limits = |run: &Style| {
+            if let Some(g) = run.graphic {
+                (g.ascent - g.offset, g.descent + g.offset)
+            } else {
+                let [up, down, _] = run.strike.lines(run.size);
+                (up, down)
+            }
+        };
+        let (up, down) = limits(self);
+        let (next_up, next_down) = limits(next);
+        (difference * up.min(next_up)).max(-difference * down.min(next_down))
+    }
 }
 
 fn font_offsets(ascent: f32, descent: f32) -> [f32; 3] {
@@ -784,13 +1081,15 @@ fn styled<T>(
         } else {
             None
         };
-        let (strike, size) = Strike {
+        let mut strike = Strike {
             face,
             matrix,
             shift,
-        }
-        .scaled(size);
+        };
+        let basis = Basis::extract(&mut strike);
+        let (strike, size) = strike.scaled(size);
         styles.push(Style {
+            basis,
             tracking: tracking_delta(tracking, size),
             features,
             graphic,
@@ -933,6 +1232,7 @@ fn styled<T>(
     let mut layout = assemble(
         &text, glyphs, base, levels, fractional, metrics, None, styles,
     );
+    layout.rebuild_path();
     layout.justify_ratio = ratio;
     layout.baseline = baseline;
     layout.offsets = offsets;
@@ -953,14 +1253,30 @@ fn assemble(
     let mut advance = 0.;
     let mut visible = 0.;
     let mut first_visible = None;
-    let mut justify_limit = 0;
+    let mut visible_edge = None;
     let mut seen = vec![false; text.len()];
 
+    let mut previous_style: Option<usize> = None;
+    let mut run_offset = 0.;
     let mut spacing: Vec<_> = text.iter().copied().map(Spacing::of).collect();
     for g in &mut glyphs {
         let i = g.cluster as usize;
         if i >= text.len() {
             continue;
+        }
+        // Glyphs have already been reordered visually. Adjust the ink and
+        // logical edges together without widening the preceding glyph.
+        if styles.len() > 1 {
+            let current = styles.partition_point(|s| s.end <= i);
+            if let Some(prev) = previous_style
+                && prev != current
+            {
+                let gap = styles[prev].separation(&styles[current]);
+                run_offset += gap;
+                advance += gap;
+            }
+            previous_style = Some(current);
+            g.x += run_offset;
         }
         let rtl = levels[i] & 1 != 0;
         if g.id == -1 {
@@ -991,9 +1307,6 @@ fn assemble(
         };
         edges[i][(!rtl) as usize] = advance + char_width;
         advance += width;
-        if spacing[i] != Spacing::Whitespace {
-            justify_limit = justify_limit.max(i + 1);
-        }
         // Visible advance uses Character.isSpaceChar. Justification uses
         // Character.isWhitespace, which excludes nonbreaking spaces.
         if g.id == -1
@@ -1003,20 +1316,67 @@ fn assemble(
             )
         {
             visible = advance;
+            if base == 0 || first_visible.is_none() {
+                visible_edge = Some(i);
+            }
             first_visible.get_or_insert(edges[i][rtl as usize]);
         }
     }
     if base & 1 != 0 {
         visible = advance - first_visible.unwrap_or(advance);
     }
+    // Only the final visual run contributes italic padding to the line.
+    // Keep the character edges at their original baseline positions.
+    if let Some(last) = glyphs.last() {
+        let run = plain.map(|(strike, size, _)| (strike, size)).or_else(|| {
+            let style = styles.get(styles.partition_point(|s| s.end <= last.cluster as usize))?;
+            style
+                .graphic
+                .is_none()
+                .then_some((&style.strike, style.size))
+        });
+        if let Some((strike, size)) = run {
+            let angle = strike::slope(strike.matrix);
+            if angle != 0. {
+                let [up, down, _] = strike.lines(size);
+                let padding = angle * (strike.shift + if angle > 0. { up } else { -down });
+                if visible == advance {
+                    visible += padding;
+                }
+                advance += padding;
+            }
+        }
+    }
     for i in 1..text.len() {
         if !seen[i] {
             edges[i] = [edges[i - 1][1]; 2];
         }
     }
+    // A cluster can cover multiple UTF-16 indices. Keep explicit control
+    // characters and run boundaries addressable even at zero advance.
+    for (i, stop) in seen.iter_mut().enumerate() {
+        *stop = edges[i][0] != edges[i][1]
+            || i == 0
+            || levels[i] != levels[i - 1]
+            || matches!(text[i], 9 | 10 | 13);
+    }
+    for style in &styles {
+        if let Some(stop) = seen.get_mut(style.end) {
+            *stop = true;
+        }
+    }
+    let justify_limit = spacing
+        .iter()
+        .rposition(|&s| s != Spacing::Whitespace)
+        .map_or(0, |i| i + 1);
     Layout {
+        basis: Basis::FLAT,
+        path: vec![],
+        caret_stops: seen,
         plain_features: 0,
+        plain_size: plain.map_or(0., |(_, size, _)| size),
         plain_lines: [0.; 4],
+        plain_shift: 0.,
         plain_transform: None,
         styles,
         spacing,
@@ -1024,6 +1384,7 @@ fn assemble(
         justified: false,
         justify_ratio: 1.,
         justify_limit,
+        visible_edge: visible_edge.filter(|_| visible != advance),
         base,
         order: VisualOrder::new(&levels),
         levels,
@@ -1044,7 +1405,9 @@ fn plain_layout<T>(
 ) -> Result<Handle> {
     let text = super::super::http::units(&mut c, &text)?;
     let point_size = size;
-    let (strike, size) = Strike::load(&c, &h, size)?;
+    let mut strike = Strike::unscaled(&c, &h)?;
+    let basis = Basis::extract(&mut strike);
+    let (strike, size) = strike.scaled(size);
     let face = &strike.face;
     let (mut glyphs, base, levels) = face.layout_with_features(&text, size, fractional);
     let (sx, sy) = strike.axes();
@@ -1067,7 +1430,9 @@ fn plain_layout<T>(
     );
     // Keep caret distances on the baseline. Move the ink into user
     // coordinates only after all cluster edges have been calculated.
-    if size != point_size || strike.matrix != [1., 0., 0., 1., 0., 0.] {
+    layout.basis = basis;
+    layout.rebuild_path();
+    if basis != Basis::FLAT || size != point_size || strike.matrix != [1., 0., 0., 1., 0., 0.] {
         let [a, b, c, d, x, y] = strike.matrix;
         for glyph in &mut layout.glyphs {
             let u = if sx == 0. { 0. } else { (glyph.x / sx) as f64 };
@@ -1075,6 +1440,7 @@ fn plain_layout<T>(
             glyph.x = (a * u + c * v + x) as f32;
             glyph.y = (b * u + d * v + y) as f32;
         }
+        layout.plain_shift = strike.shift;
         layout.plain_transform = Some((size, strike.matrix));
     }
     layout.plain_features = fractional;

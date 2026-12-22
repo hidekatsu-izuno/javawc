@@ -162,6 +162,27 @@ public class BrowserPaintWheel {
         if (Math.abs(wide.getAdvance() - kanji.getAdvance() - 24) > .01f ||
                 Math.abs(wide.getCaretInfo(middle)[0] - kanji.getCaretInfo(middle)[0] - 6) > .01f ||
                 wide.getCaretShapes(1)[1] != null) throw new AssertionError();
+        Font spacingFont = plain.deriveFont(20f);
+        TextLayout spaces = new TextLayout(" A B", spacingFont, context);
+        float leadingSpace = spaces.getCaretInfo(middle)[0];
+        TextLayout expanded = spaces.getJustifiedLayout(spaces.getAdvance() + 100);
+        TextLayout compressed = spaces.getJustifiedLayout(spaces.getAdvance() - 12);
+        if (Math.abs(expanded.getCaretInfo(middle)[0] - leadingSpace - 40) > .01f ||
+                Math.abs(compressed.getCaretInfo(middle)[0] - leadingSpace + 17f / 3) > .01f)
+            throw new AssertionError();
+        TextLayout pair = new TextLayout("A 😀B", spacingFont, context);
+        TextLayout adjusted = pair.getJustifiedLayout(pair.getAdvance() + 24);
+        TextHitInfo secondUnit = TextHitInfo.leading(3);
+        if (Math.abs(adjusted.getCaretInfo(secondUnit)[2] - pair.getCaretInfo(secondUnit)[2] - 24) > .01f)
+            throw new AssertionError();
+        AttributedString reversed = new AttributedString("אב 😀 גד  ");
+        reversed.addAttribute(TextAttribute.FONT, spacingFont);
+        reversed.addAttribute(TextAttribute.RUN_DIRECTION, TextAttribute.RUN_DIRECTION_RTL);
+        TextLayout original = new TextLayout(reversed.getIterator(), context);
+        TextLayout justified = original.getJustifiedLayout(original.getVisibleAdvance() + 100);
+        if (Math.abs(justified.getAdvance() - original.getAdvance() - 100) > .01f ||
+                Math.abs(justified.getVisibleAdvance() - original.getVisibleAdvance() - 72) > .01f)
+            throw new AssertionError();
         AttributedString rtl = new AttributedString("abc אב  ");
         rtl.addAttribute(TextAttribute.FONT, font);
         rtl.addAttribute(TextAttribute.RUN_DIRECTION, TextAttribute.RUN_DIRECTION_RTL);

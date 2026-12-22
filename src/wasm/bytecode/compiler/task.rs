@@ -402,7 +402,9 @@ fn get_task<R: Read + Seek>(
     if !docs {
         // Compiler flags take priority. Their operands must not be offered
         // to an application file manager as independent options.
-        for flag in ["--release", "--add-modules", "--module", "-m"] {
+        for flag in [
+            "-source", "-target", "--source", "--target", "--release", "--add-modules", "--module", "-m",
+        ] {
             code.extend([
                 W::LocalGet(ITEM),
                 W::Call(concat::word(flag, linker)),
@@ -439,7 +441,9 @@ fn get_task<R: Read + Seek>(
             W::Br(1),
             W::End,
         ]);
-        for flag in ["--release=", "--add-modules=", "-parameters", "-proc:none"] {
+        for flag in [
+            "--source=", "--target=", "--release=", "--add-modules=", "-parameters", "-proc:none",
+        ] {
             code.extend([
                 W::LocalGet(ITEM),
                 W::Call(concat::word(flag, linker)),
@@ -1091,6 +1095,28 @@ fn call_task<R: Read + Seek>(
         string: linker.runtime_string(),
     };
     check_unused(TaskImpl, true, linker, code);
+    field(task, OPTIONS, 0, code);
+    code.extend([
+        cast(compiler.array),
+        W::I32Const(i32::from(linker.classes.target_release())),
+        W::I32Const(0),
+        W::ArrayNewDefault(compiler.chars),
+        W::Call(linker.import(Import::JavaCompilationLevelError)),
+        W::LocalTee(Call::MESSAGE),
+        W::RefIsNull,
+        W::I32Eqz,
+        W::If(BlockType::Empty),
+        W::LocalGet(Call::MESSAGE),
+        cast(compiler.chars),
+        W::StructNew(compiler.string),
+        W::LocalSet(Call::MESSAGE),
+    ]);
+    exceptions::throw_new_with_message(
+        linker.exception(Builtin::IllegalStateException),
+        W::LocalGet(Call::MESSAGE),
+        code,
+    );
+    code.push(W::End);
     if linker.classes.target_release() >= 11 {
         selected::expand(&compiler, linker, code)?;
         field(task, UNITS, 0, code);

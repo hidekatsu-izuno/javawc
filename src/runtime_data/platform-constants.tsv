@@ -165,6 +165,8 @@ java/awt/BasicStroke	CAP_SQUARE	I	19	2	8,11,17,21,25
 java/awt/BasicStroke	JOIN_BEVEL	I	19	2	8,11,17,21,25
 java/awt/BasicStroke	JOIN_MITER	I	19	0	8,11,17,21,25
 java/awt/BasicStroke	JOIN_ROUND	I	19	1	8,11,17,21,25
+java/awt/DisplayMode	BIT_DEPTH_MULTI	I	19	ffffffff	8,11,17,21,25
+java/awt/DisplayMode	REFRESH_RATE_UNKNOWN	I	19	0	8,11,17,21,25
 java/awt/Font	BOLD	I	19	1	8,11,17,21,25
 java/awt/Font	CENTER_BASELINE	I	19	1	8,11,17,21,25
 java/awt/Font	DIALOG	Ljava/lang/String;	19	004400690061006c006f0067	8,11,17,21,25
@@ -423,6 +425,14 @@ java/awt/event/FocusEvent	FOCUS_FIRST	I	0019	000003ec	8,11,17,21,25
 java/awt/event/FocusEvent	FOCUS_GAINED	I	0019	000003ec	8,11,17,21,25
 java/awt/event/FocusEvent	FOCUS_LAST	I	0019	000003ed	8,11,17,21,25
 java/awt/event/FocusEvent	FOCUS_LOST	I	0019	000003ed	8,11,17,21,25
+java/awt/event/HierarchyEvent	ANCESTOR_MOVED	I	0019	00000579	8,11,17,21,25
+java/awt/event/HierarchyEvent	ANCESTOR_RESIZED	I	0019	0000057a	8,11,17,21,25
+java/awt/event/HierarchyEvent	DISPLAYABILITY_CHANGED	I	0019	00000002	8,11,17,21,25
+java/awt/event/HierarchyEvent	HIERARCHY_CHANGED	I	0019	00000578	8,11,17,21,25
+java/awt/event/HierarchyEvent	HIERARCHY_FIRST	I	0019	00000578	8,11,17,21,25
+java/awt/event/HierarchyEvent	HIERARCHY_LAST	I	0019	0000057a	8,11,17,21,25
+java/awt/event/HierarchyEvent	PARENT_CHANGED	I	0019	00000001	8,11,17,21,25
+java/awt/event/HierarchyEvent	SHOWING_CHANGED	I	0019	00000004	8,11,17,21,25
 java/awt/event/InputEvent	ALT_DOWN_MASK	I	0019	00000200	8,11,17,21,25
 java/awt/event/InputEvent	ALT_GRAPH_DOWN_MASK	I	0019	00002000	8,11,17,21,25
 java/awt/event/InputEvent	ALT_GRAPH_MASK	I	0019	00000020	8,11,17,21,25

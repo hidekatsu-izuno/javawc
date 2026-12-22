@@ -99,6 +99,7 @@ pub(in crate::wasm::bytecode) enum Method {
     Delete,
     Kind,
     Compatible,
+    PathCompatible,
     Unknown,
     Text,
     ForSource,
@@ -171,6 +172,27 @@ impl Method {
             Self::LastModified => code.push(W::I64Const(0)),
             Self::Delete => code.push(W::I32Const(0)),
             Self::Kind => field(class, JAVA_FILE_KIND, 0, code),
+            Self::PathCompatible => {
+                // Managed paths compare a single filename, not a URI path suffix.
+                nonnull(1, linker, code);
+                nonnull(2, linker, code);
+                field(class, JAVA_FILE_KIND, 0, code);
+                code.extend([
+                    W::LocalGet(2),
+                    W::RefEq,
+                    W::I32Eqz,
+                    W::If(BlockType::Empty),
+                    W::I32Const(0),
+                    W::Return,
+                    W::End,
+                    W::LocalGet(1),
+                ]);
+                let kind = linker.classes.load_builtin(Builtin::Compiler(JavaFileKind));
+                field(kind, JAVA_FILE_EXTENSION, 2, code);
+                code.push(W::Call(linker.concatenate_strings(2)));
+                manager::path_basename(linker, code)?;
+                code.push(W::Call(linker.string_equals()));
+            }
             Self::Compatible => return compatible(linker, code),
             Self::Unknown => code.push(W::RefNull(NULL_REF)),
             Self::Text => {

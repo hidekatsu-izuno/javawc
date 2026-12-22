@@ -30,8 +30,8 @@ class Handler(BaseHTTPRequestHandler):
             self.send_response(200)
             chunks = {
                 "chunk-data": (b"2\r\na", b"b\r\n0\r\n\r\n"),
-                "chunk-cr": (b"1\r\na", b"\r\n0\r\n\r\n"),
-                "chunk-size": (b"1\r\na\r\n", b"0\r\n\r\n"),
+                "chunk-cr": (b"1\r\na", b"\r\n1\r\nb\r\n0\r\n\r\n"),
+                "chunk-size": (b"1\r\na\r\n", b"1\r\nb\r\n0\r\n\r\n"),
             }
             if key in chunks:
                 self.send_header("Transfer-Encoding", "chunked")

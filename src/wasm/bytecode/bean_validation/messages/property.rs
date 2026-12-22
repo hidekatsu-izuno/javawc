@@ -11,6 +11,7 @@ use std::collections::{HashMap, HashSet, VecDeque};
 use std::rc::Rc;
 mod indexed;
 use indexed::{Indexed, Key};
+use interpolation::arithmetic::NumberExpr;
 
 // Only built for paths missing an accessor on their declared type. Keep
 // classfile edges and method references on the linker side, never in Wasm.
@@ -95,6 +96,13 @@ enum Step {
     Direct(MethodRef),
     Dynamic(Vec<MethodRef>, Option<Key>),
     Indexed(Indexed),
+    Computed(Operand, bool),
+}
+
+enum Operand {
+    Property(Path),
+    Current,
+    Arithmetic(Rc<NumberExpr>),
 }
 
 impl Property {
@@ -104,10 +112,22 @@ impl Property {
         attrs: &[(&str, String)],
         annotation: &crate::java::classfile::RuntimeAnnotation,
     ) -> Option<Self> {
+        Self::parse_at(expr, ty, attrs, annotation, 0)
+    }
+
+    pub(super) fn parse_at(
+        expr: &str,
+        ty: &str,
+        attrs: &[(&str, String)],
+        annotation: &crate::java::classfile::RuntimeAnnotation,
+        depth: u8,
+    ) -> Option<Self> {
         let path = indexed::parse(
             expr.trim().strip_prefix("validatedValue")?,
             attrs,
             annotation,
+            ty,
+            depth,
         )?;
         Some(Self {
             original: format!("${{{expr}}}"),
@@ -120,6 +140,23 @@ impl Property {
         let mut types = BTreeSet::from([self.root.clone()]);
         let mut steps = vec![];
         for key in &self.path {
+            if let Key::Computed(expr) = key {
+                // A bare property retains its boxed type. Arithmetic promotes
+                // integers to Long, which matters when the receiver is a Map.
+                let key = match expr.as_ref() {
+                    NumberExpr::Property(path) => Operand::Property(path.resolve(l)?),
+                    NumberExpr::Current(_) => Operand::Current,
+                    _ => Operand::Arithmetic(expr.clone()),
+                };
+                let ty = (types.len() == 1).then(|| types.first().unwrap().as_str());
+                let map = ty.is_some_and(|ty| ty == "Ljava/util/Map;");
+                let result = ty
+                    .and_then(|s| s.strip_prefix('['))
+                    .unwrap_or("Ljava/lang/Object;");
+                types = BTreeSet::from([result.to_owned()]);
+                steps.push(Step::Computed(key, map));
+                continue;
+            }
             if types.len() == 1
                 && let Some((step, ty)) = key.resolve(types.first()?, l)
             {
@@ -215,6 +252,29 @@ pub(super) fn read<R: Read + Seek>(path: Path, l: &mut Linker<R>, c: &mut Code) 
         match step {
             Step::Direct(method) => invoke(method, l, c)?,
             Step::Indexed(access) => access.read(l, c)?,
+            Step::Computed(key, map) => {
+                // Keep the receiver on the Wasm stack while the key path
+                // starts at validatedValue and reuses the TEMP local.
+                c.push(W::LocalGet(TEMP));
+                match key {
+                    Operand::Property(path) => read(path, l, c)?,
+                    Operand::Current => c.push(W::LocalGet(CURRENT)),
+                    Operand::Arithmetic(expr) => {
+                        let start = c.len();
+                        if !expr.boxed(l, c)? {
+                            c.truncate(start);
+                            throw(ILLEGAL, l, c);
+                        }
+                    }
+                }
+                let get = if map {
+                    virtual_call(J(C::Map), "get", "(Ljava/lang/Object;)Ljava/lang/Object;", l)?
+                } else {
+                    let engine = l.builtin_instance(B(Engine));
+                    static_call(engine, B(Engine), "javawcSubscript", SUBSCRIPT, l)?
+                };
+                c.push(W::Call(get));
+            }
             Step::Dynamic(methods, dynamic_key) => {
                 c.push(W::Block(BlockType::Result(PAYLOAD)));
                 if let Some(key) = dynamic_key {

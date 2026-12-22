@@ -5,11 +5,27 @@ import java.awt.event.*;
 
 public class BrowserCounter {
     public static void main(String[] args) {
-        Frame frame = new Frame("Counter");
+        Frame frame = new Frame("Counter") {
+            boolean confirm;
+            public boolean handleEvent(Event event) {
+                if (event.target != this) return super.handleEvent(event);
+                if (event.id == Event.WINDOW_MOVED) {
+                    setTitle("Counter " + event.x + "," + event.y);
+                    return true;
+                }
+                if (event.id != Event.WINDOW_DESTROY) return super.handleEvent(event);
+                if (confirm) dispose();
+                else {
+                    confirm = true;
+                    setTitle("Close again");
+                }
+                return true;
+            }
+        };
         frame.setLayout(new FlowLayout());
         frame.setBounds(47, 31, 340, 160);
         frame.add(new Controls());
-        frame.setVisible(true);
+        frame.show();
     }
 
     static class PaintedPanel extends Panel {

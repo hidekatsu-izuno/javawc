@@ -1,7 +1,8 @@
 //! Deployment-only index. Reuse the executable validator's merged signatures
 //! so a bridge, an inherited constraint and an XML mapping agree on the target.
 use super::*;
-use crate::java::classfile::{AnnotationValue, Method, PRIVATE};
+use crate::java::classfile::{AnnotationValue, Method, PRIVATE, PROTECTED, SYNTHETIC};
+use crate::wasm::bytecode::classes::package;
 use std::collections::HashMap;
 
 #[derive(Default)]
@@ -42,7 +43,7 @@ impl MethodChecks {
         class_annotations: &[RuntimeAnnotation],
         l: &mut Linker<R>,
     ) -> Result<u8> {
-        let args = method.descriptor.split_once(')').unwrap().0;
+        let args = arguments(method);
         let Some(entries) = self.methods.get(&format!("{}{args}", method.name)) else {
             return Ok(0);
         };
@@ -63,41 +64,82 @@ impl MethodChecks {
         let default = settings.types.contains(mode);
         let mut mask = 0;
         for &(owner, checks) in entries {
-            let enabled = if owner == class {
-                selected(annotations, class_annotations, mode, default)
-            } else if !constructor && l.classes.is_assignable(class, owner) {
-                // The execution policy of an inherited constraint belongs to
-                // its declaration. Keep the implementing class's policy local.
-                let Some(file) = l.classes.file(owner) else {
-                    continue;
-                };
-                let attrs = file.runtime_annotations(|d| d == SELECT)?;
-                let member = file.methods.iter().find(|candidate| {
-                    candidate.name == method.name
-                        && candidate
-                            .descriptor
-                            .split_once(')')
-                            .is_some_and(|(params, _)| params == args)
-                });
-                let member_attrs = if let Some(declaration) = member {
-                    file.runtime_member_annotations(
-                        &declaration.name,
-                        &declaration.descriptor,
-                        false,
-                    )?
-                } else {
-                    vec![]
-                };
-                selected(&member_attrs, &attrs, mode, default)
-            } else {
-                false
-            };
-            if enabled {
+            if owner == class || (!constructor && l.classes.is_assignable(class, owner)) {
                 mask |= checks;
             }
         }
-        Ok(mask)
+        if mask == 0 {
+            return Ok(0);
+        }
+        if constructor {
+            return Ok(if selected(annotations, class_annotations, mode, default) {
+                mask
+            } else {
+                0
+            });
+        }
+
+        // Constraints and execution settings need not occur on the same
+        // declaration. Find the original methods even when only a subclass
+        // constrains the return value. Follow javac bridges, not overloads.
+        let mut signatures = vec![args.to_owned()];
+        let mut declarations = Vec::new();
+        let parents = std::iter::successors(Some(class), |&id| l.classes.parent(id));
+        for owner in parents.chain(l.classes.superinterfaces(class).iter().copied()) {
+            let Some(file) = l.classes.file(owner) else {
+                continue;
+            };
+            for bridge in &file.methods {
+                if bridge.name == method.name
+                    && let Some(target) = file.bridge_target(bridge)
+                    && target.name == method.name
+                    && signatures.iter().any(|s| s == arguments(target))
+                {
+                    signatures.push(arguments(bridge).to_owned());
+                }
+            }
+            let Some(member) = file.methods.iter().find(|candidate| {
+                candidate.name == method.name
+                    && candidate.access & (STATIC | SYNTHETIC | PRIVATE) == 0
+                    && (candidate.access & (PUBLIC | PROTECTED) != 0
+                        || package(&file.name) == package(l.classes.name(class)))
+                    && signatures.iter().any(|s| s == arguments(candidate))
+            }) else {
+                continue;
+            };
+            let attrs = if owner == class {
+                annotations.to_vec()
+            } else {
+                file.runtime_member_annotations(&member.name, &member.descriptor, false)?
+            };
+            declarations.push((owner, attrs));
+        }
+        let mut enabled = false;
+        for (owner, attrs) in &declarations {
+            if declarations.iter().any(|(other, _)| {
+                owner != other && l.classes.is_assignable(*owner, *other)
+            }) {
+                if attrs.iter().any(|a| a.descriptor == SELECT) {
+                    // The fourth method interceptor rejects an invalid
+                    // override before invoking application code.
+                    return Ok(4);
+                }
+                continue;
+            }
+            enabled |= if *owner == class {
+                selected(attrs, class_annotations, mode, default)
+            } else {
+                let file = l.classes.file(*owner).unwrap();
+                let policy = file.runtime_annotations(|d| d == SELECT)?;
+                selected(attrs, &policy, mode, default)
+            };
+        }
+        Ok(if enabled { mask } else { 0 })
     }
+}
+
+fn arguments(method: &Method) -> &str {
+    method.descriptor.split_once(')').unwrap().0
 }
 
 const SELECT: &str = "Ljakarta/validation/executable/ValidateOnExecution;";

@@ -1,4 +1,4 @@
-//! Constant EL keys and indexes are resolved at link time. Read one element
+//! Compile EL keys and indexes at link time. Read one element
 //! directly from Java array storage or dispatch through List/Map on demand.
 use super::*;
 use crate::java::classfile::{AnnotationValue as A, RuntimeAnnotation};
@@ -9,17 +9,22 @@ pub(super) enum Key {
     Name(String),
     Number(i64),
     Int(i32),
+    Computed(Rc<NumberExpr>),
 }
 
 pub(super) fn parse(
     mut rest: &str,
     attrs: &[(&str, String)],
     annotation: &RuntimeAnnotation,
+    ty: &str,
+    depth: u8,
 ) -> Option<Vec<Key>> {
     let mut path = vec![];
-    while !rest.is_empty() {
+    while rest.starts_with(['.', '[']) {
         if let Some(tail) = rest.strip_prefix('.') {
-            let end = tail.find(['.', '[']).unwrap_or(tail.len());
+            let end = tail
+                .find(|ch: char| matches!(ch, '.' | '[' | ']') || ch.is_whitespace())
+                .unwrap_or(tail.len());
             let name = &tail[..end];
             if name.is_empty()
                 || name == "class"
@@ -41,15 +46,16 @@ pub(super) fn parse(
                 rest = after.trim_start().strip_prefix(']')?;
                 Key::Name(name.into())
             } else {
-                let (number, after) = tail.split_once(']')?;
-                rest = after;
+                // Ignore closing brackets inside nested subscripts and quotes.
+                let end = interpolation::condition::top(tail).find(|&(_, ch)| ch == ']')?.0;
+                let number = &tail[..end];
+                rest = &tail[end + 1..];
                 // EL integer literals are Long. An int annotation member
                 // remains Integer, which matters for Map.get(Object).
                 let key = number.trim();
                 if let Ok(n) = key.parse() {
                     Key::Number(n)
-                } else {
-                    let (_, text) = attrs.iter().find(|(name, _)| *name == key)?;
+                } else if let Some((_, text)) = attrs.iter().find(|(name, _)| *name == key) {
                     match annotation.elements.get(key) {
                         Some(A::Integer(n)) => Key::Int(*n),
                         Some(A::Long(n)) => Key::Number(*n),
@@ -59,12 +65,17 @@ pub(super) fn parse(
                         }
                         _ => return None,
                     }
+                } else {
+                    match interpolation::arithmetic::number(key, attrs, annotation, ty, depth + 1)? {
+                        NumberExpr::Constant(n) => Key::Number(n),
+                        expr => Key::Computed(Rc::new(expr)),
+                    }
                 }
             };
             path.push(key);
         }
     }
-    (!path.is_empty()).then_some(path)
+    (!path.is_empty() && rest.is_empty()).then_some(path)
 }
 
 pub(super) enum Indexed {
@@ -79,6 +90,7 @@ impl Key {
             Self::Number(n) => Some(*n as i32),
             Self::Int(n) => Some(*n),
             Self::Name(name) => name.parse().ok(),
+            Self::Computed(_) => None,
         }
     }
 
@@ -169,6 +181,7 @@ impl Indexed {
             Self::Map(key) => {
                 c.push(W::LocalGet(TEMP));
                 match key {
+                    Key::Computed(_) => unreachable!("separate computed step"),
                     Key::Name(name) => c.push(W::Call(concat::word(&name, l))),
                     Key::Int(n) => {
                         c.extend([W::I32Const(n), W::Call(l.wrapper_factory(Primitive::Int))])

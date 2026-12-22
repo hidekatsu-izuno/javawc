@@ -19,7 +19,7 @@ const NAME: u32 = 0;
 const CONFIGURATION: u32 = 1;
 const ID: u32 = 2;
 const READS: u32 = 3;
-const REFERENCE: u32 = 4;
+pub(super) const REFERENCE: u32 = 4;
 
 pub(in crate::wasm::bytecode) const RESOLVED_FIELDS: &[ValType] =
     &[PAYLOAD, PAYLOAD, ValType::I32, PAYLOAD, PAYLOAD];

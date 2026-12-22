@@ -72,8 +72,26 @@ pub(super) fn emit<R: Read + Seek>(
             }
         }
         ResolverImpl => match name {
-            "getStatus" => c.push(W::I32Const(3)),
-            "nextConflict" | "previousConflict" => c.push(W::I32Const(0)),
+            "getStatus" | "getRow" => {
+                let status = name == "getStatus";
+                field(class, CONFLICT_CURSOR, 0, c);
+                c.extend([W::I32Const(1), W::I32Eq, W::If(BlockType::Result(INT))]);
+                field(class, if status { CONFLICT_STATUS } else { CONFLICT_ROW }, 0, c);
+                c.extend([W::Else, W::I32Const(if status { 3 } else { 0 }), W::End]);
+            }
+            "nextConflict" | "previousConflict" => {
+                // The writer rolls back at the first conflict. Cursor positions
+                // 0, 1 and 2 mean before, on, and after that row.
+                let forward = name == "nextConflict";
+                field(class, CONFLICT_ROW, 0, c);
+                c.extend([W::I32Eqz, W::If(BlockType::Empty), W::I32Const(0), W::Return, W::End]);
+                field(class, CONFLICT_CURSOR, 0, c);
+                c.extend([W::I32Const(if forward { 0 } else { 2 }), W::I32Eq, W::If(BlockType::Empty)]);
+                set(class, CONFLICT_CURSOR, W::I32Const(1), c);
+                c.extend([W::I32Const(1), W::Return, W::End]);
+                set(class, CONFLICT_CURSOR, W::I32Const(if forward { 2 } else { 0 }), c);
+                c.push(W::I32Const(0));
+            }
             _ => fail(ERROR, "No current conflict", l, c),
         },
         ProviderImpl => match name {

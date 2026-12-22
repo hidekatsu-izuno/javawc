@@ -11,6 +11,19 @@ work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 flags=()
 if [[ $version == 21 ]]; then flags+=(--enable-preview); fi
+if [[ ${1:-} == --layer ]]; then
+    "$compiler" --release 25 -d "$work/classes" tests/fixtures/{ModuleLayerProbe,LayerNativeProbe}.java
+    cd "$work"
+    mv 'classes/LayerNativeProbe$Reader.class' classes/reader.bin
+    jar cfe app.jar LayerNativeProbe -C classes .
+    "$reference" --enable-native-access=ALL-UNNAMED -jar app.jar >expected
+    "$cli" wasm --java-version 25 --enable-native-access=ALL-UNNAMED app.jar -o app.wasm
+    mv app.jar saved.jar
+    "$cli" run app.wasm >actual || { cat actual; exit 1; }
+    diff -u expected actual
+    echo "PASS child layer native access (Java $version)"
+    exit 0
+fi
 if [[ ${1:-} == --transfer ]]; then
     "$compiler" --release "$version" "${flags[@]}" -d "$work/classes" tests/fixtures/NativeAccessTransfer.java
     cd "$work"

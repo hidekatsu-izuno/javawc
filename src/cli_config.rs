@@ -43,6 +43,7 @@ impl Config {
                     | "--split-jar"
                     | "--split-report"
                     | "--lifetime-report"
+                    | "--command"
                     | "--entry"
                     | "--servlet"
                     | "--enable-opentelemetry"
@@ -174,6 +175,11 @@ const OPTIONS: &[OptionSpec] = &[
         kind: Kind::Single("output"),
     },
     OptionSpec {
+        name: "--command",
+        actions: LAUNCHER,
+        kind: Kind::Flag,
+    },
+    OptionSpec {
         name: "--servlet",
         actions: COMPILE,
         kind: Kind::Single("entrypoint"),
@@ -301,7 +307,7 @@ const OPTIONS: &[OptionSpec] = &[
 ];
 
 const RUN_WASM_USAGE: &str = "javawc-cli run [--no-aot-cache] [-Dkey=value] [--allow-env NAME[=VALUE]] [--allow-dir HOST[::GUEST]] [--allow-net HOST[:PORT]|CIDR] [--allow-process NAME=ABSOLUTE_PATH] [--invoke EXPORT] [--module NAME=PATH] <file.wasm> [-- args...]";
-const RUN_ARCHIVE_USAGE: &str = "javawc-cli run [--no-aot-cache] [--allow-env NAME[=VALUE]] [--allow-dir HOST[::GUEST]] [--allow-net HOST[:PORT]|CIDR] [--java-version 8|11|17|21|25] [--enable-preview] [--keep-assertions] [--enable-opentelemetry | --disable-opentelemetry] [--disable-javax-to-jakarta] [--module-path PATHS] <app.jar|app.war> [-- args...]";
+const RUN_ARCHIVE_USAGE: &str = "javawc-cli run [--no-aot-cache] [--allow-env NAME[=VALUE]] [--allow-dir HOST[::GUEST]] [--allow-net HOST[:PORT]|CIDR] [--java-version 8|11|17|21|25] [--enable-preview] [--keep-assertions] [--enable-opentelemetry | --disable-opentelemetry] [--disable-javax-to-jakarta] [--command] [--module-path PATHS] <app.jar|app.war> [-- args...]";
 const WEB_USAGE: &str = "javawc-cli run [--module NAME=PATH] [--no-aot-cache] [-Dkey=value] [--allow-env NAME[=VALUE]] [--allow-dir HOST[::GUEST]] [--allow-net HOST[:PORT]|CIDR] [--listen ADDRESS] [--handler EXPORT] [--context-path PATH] [--max-locales COUNT] [--realm PATH] [--https-redirect-origin https://HOST[:PORT]] [--tls-cert PEM_CHAIN --tls-key PEM_KEY] <deployment.wasm>";
 
 pub(crate) fn usage() -> String {
@@ -310,7 +316,7 @@ pub(crate) fn usage() -> String {
 Usage: javawc-cli compile [javac options] [sources.java ...]
        javawc-cli jar [--config FILE] [--with-javadoc] [--with-sources]
        javawc-cli aot [--aot-cache-dir PATH] [app.wasm]
-       javawc-cli wasm [--keep-class PATTERN]... [--with-aot [--aot-cache-dir PATH]] [--java-version 8|11|17|21|25] [--enable-preview] [--keep-assertions] [--enable-opentelemetry | --disable-opentelemetry] [--disable-javax-to-jakarta] [--module-path PATHS | --entry 'Class.method(I)I' | --servlet CLASS | (--web | --desktop) [--main-class=CLASS | --applet-class=CLASS]] [--cdi-xml-alternatives] [--wasi-http-component] [--split-jar [NAME=]PATTERN]... [--split-report FILE] [--lifetime-report FILE] <app.jar|app.war> [-o | --output <file.wasm>]
+       javawc-cli wasm [--keep-class PATTERN]... [--with-aot [--aot-cache-dir PATH]] [--java-version 8|11|17|21|25] [--enable-preview] [--keep-assertions] [--enable-opentelemetry | --disable-opentelemetry] [--disable-javax-to-jakarta] [--command [--module-path PATHS] | --module-path PATHS | --entry 'Class.method(I)I' | --servlet CLASS | (--web | --desktop) [--main-class=CLASS | --applet-class=CLASS]] [--cdi-xml-alternatives] [--wasi-http-component] [--split-jar [NAME=]PATTERN]... [--split-report FILE] [--lifetime-report FILE] <app.jar|app.war> [-o | --output <file.wasm>]
        javawc-cli init
        javawc-cli build [--config FILE] [--target compile|jar|wasm|aot|native]... [--offline] [--locked]
        javawc-cli native <app.wasm> [-o | --output <executable>]
@@ -324,7 +330,7 @@ Use -Dloader.config.location=LOCATION to select Spring Boot PropertiesLauncher s
 Use -Djava.system.class.loader=CLASS when compiling or directly running an executable JAR.
 For Java 8, -Djava.ext.dirs=PATHS includes extension archives when compiling or running a JAR or WAR.
 Use --config FILE to load command options from jwc.config.json.
-JARs default to CLI and WARs to Web. Use --web for browser display. Use --desktop for Windows GUI subsystem packaging. Desktop rendering is pending.
+JARs default to CLI and WARs to Web. Use --command to launch an executable WAR through main. Use --web for browser display. Use --desktop for Windows GUI subsystem packaging. Desktop rendering is pending.
 Use --ipp-uri URI and --aot-cache-dir PATH with run.
 Use --keep-assertions to preserve Java assertions during archive conversion.
 For wasm, --keep-class matches Java binary names. Use * within a segment or ** across packages.
@@ -344,6 +350,7 @@ Usage: {RUN_WASM_USAGE}
        {WEB_USAGE}
 Use --config FILE to load command options from jwc.config.json.
 run selects command, Servlet or Web AWT execution from the compiled artifact.
+Use --command with an executable WAR to run its main method directly.
 
 Use --keep-assertions to retain Java assertions when running a JAR or WAR.
 Assertion switches are -ea[:SELECTOR], -da[:SELECTOR], -esa, and -dsa.
@@ -429,6 +436,7 @@ impl Kind {
             {
                 ("opentelemetry", "")
             }
+            Self::Flag if option == "--command" => ("entrypoint", ""),
             Self::Flag if matches!(option, "--web" | "--desktop") => ("display", ""),
             Self::Flag if option.starts_with("-D") => ("property", option[2..].split('=').next()?),
             _ => return None,

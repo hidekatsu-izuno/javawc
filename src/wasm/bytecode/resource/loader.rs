@@ -59,6 +59,29 @@ pub(super) fn get<R: Read + Seek>(
         Lookup::All => ("getResources", "findResources", URLS_RESULT),
         Lookup::Stream => unreachable!("stream lookup has its own path"),
     };
+    // Layer loaders search their own modules first. For a single URL,
+    // a local match must not invoke user code in the parent loader.
+    let local_first = linker.classes.builtin(class) == Some(Builtin::LayerClassLoader);
+    let local = [
+        W::LocalGet(0),
+        W::LocalGet(NAME),
+        W::Call(virtual_call(LOADER, find, descriptor, linker)?),
+    ];
+    let return_match = [
+        W::LocalTee(PARENT),
+        W::RefIsNull,
+        W::I32Eqz,
+        W::If(BlockType::Empty),
+        W::LocalGet(PARENT),
+        W::Return,
+        W::End,
+    ];
+    if local_first {
+        code.extend(local.clone());
+        if lookup == Lookup::Url {
+            code.extend(return_match.clone());
+        }
+    }
     field(class, LOADER_PARENT, 0, code);
     code.extend([
         W::LocalTee(PARENT),
@@ -75,22 +98,12 @@ pub(super) fn get<R: Read + Seek>(
         W::Call(virtual_call(LOADER, get, descriptor, linker)?),
         W::End,
     ]);
-    if lookup == Lookup::Url {
-        code.extend([
-            W::LocalTee(PARENT),
-            W::RefIsNull,
-            W::I32Eqz,
-            W::If(BlockType::Empty),
-            W::LocalGet(PARENT),
-            W::Return,
-            W::End,
-        ]);
+    if !local_first {
+        if lookup == Lookup::Url {
+            code.extend(return_match);
+        }
+        code.extend(local);
     }
-    code.extend([
-        W::LocalGet(0),
-        W::LocalGet(NAME),
-        W::Call(virtual_call(LOADER, find, descriptor, linker)?),
-    ]);
     if lookup == Lookup::All {
         let enumeration = linker.builtin_instance(Builtin::Collections(
             collections::Class::CompoundEnumeration,
@@ -364,7 +377,7 @@ pub(in crate::wasm::bytecode) fn builtin_class_stream<R: Read + Seek>(
     Ok(Body::new([], code))
 }
 
-fn resource_name<R: Read + Seek>(
+pub(super) fn resource_name<R: Read + Seek>(
     mirror: Option<u32>,
     linker: &mut Linker<R>,
     code: &mut Vec<W<'static>>,

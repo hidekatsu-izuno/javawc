@@ -4,6 +4,7 @@ use super::*;
 #[derive(Clone, Copy)]
 pub(in crate::wasm::bytecode) enum Operation {
     Axis(u32),
+    Screen,
     Copy(u32, bool),
     Contains(bool),
     Hit(bool, bool),
@@ -105,6 +106,52 @@ impl Operation {
         let class = l.classes.load_builtin(COMPONENT);
         match self {
             Self::Axis(index) => value(0, index, l, c),
+            Self::Screen => {
+                use W::*;
+                let empty = BlockType::Empty;
+                c.extend([
+                    LocalGet(0),
+                    Call(virtual_call(COMPONENT, "isShowing", "()Z", l)?),
+                    I32Eqz,
+                    If(empty),
+                ]);
+                exceptions::throw_new_with_message(
+                    l.exception(Builtin::Desktop(IllegalComponentStateException)),
+                    literal("component must be showing on the screen to determine its location", l),
+                    c,
+                );
+                c.push(End);
+                if let Some(display) = l.browser {
+                    // A query immediately after show() can precede the first
+                    // snapshot. Never re-enter the display loop from paint().
+                    field(class, MEASURED, 0, c);
+                    c.extend([
+                        RefIsNull,
+                        GlobalGet(display.rendering),
+                        I32Eqz,
+                        I32And,
+                        If(empty),
+                    ]);
+                    Method::Synchronize.emit(class, l, c)?;
+                    c.push(End);
+                }
+                // Add live bounds so moving an ancestor takes effect immediately,
+                // even before the next measurement from the browser.
+                c.extend([LocalGet(0), LocalSet(1), Loop(empty)]);
+                for axis in 0..2 {
+                    c.push(LocalGet(2 + axis));
+                    value(1, X + axis, l, c);
+                    field(class, SCREEN_OFFSET + axis, 1, c);
+                    c.extend([I32Add, I32Add, LocalSet(2 + axis)]);
+                }
+                field(class, PARENT, 1, c);
+                c.extend([
+                    LocalTee(1), RefIsNull, I32Eqz, BrIf(0), End,
+                    LocalGet(2), LocalGet(3),
+                    StructNew(l.builtin_instance(point::OWNER)),
+                ]);
+                return Ok(vec![PAYLOAD, ValType::I32, ValType::I32]);
+            }
             Self::Copy(start, reuse) => {
                 let (kind, first, count) = match start {
                     X => (point::OWNER, X, 2),
@@ -264,7 +311,22 @@ impl Operation {
                 } else {
                     1
                 };
-                contains(0, x, l, c);
+                if matches!(self, Self::Contains(false)) {
+                    contains(0, x, l, c);
+                    return Ok(locals);
+                }
+                c.extend([W::LocalGet(0), W::LocalGet(x), W::LocalGet(x + 1)]);
+                if let Self::Hit(deep, true) = self {
+                    let (owner, method) = if deep {
+                        (Builtin::Desktop(Container), "findComponentAt")
+                    } else {
+                        (COMPONENT, "getComponentAt")
+                    };
+                    c.push(W::Call(virtual_call(owner, method, "(II)Ljava/awt/Component;", l)?));
+                    return Ok(locals);
+                }
+                let test = virtual_call(COMPONENT, "contains", "(II)Z", l)?;
+                c.push(W::Call(test));
                 let Self::Hit(deep, _) = self else {
                     return Ok(locals);
                 };
@@ -293,7 +355,8 @@ impl Operation {
                     value(child, X + i, l, c);
                     c.extend([W::I32Sub, W::LocalSet(offset + i)]);
                 }
-                contains(child, offset, l, c);
+                c.extend([W::LocalGet(child), W::LocalGet(offset), W::LocalGet(offset + 1),
+                    W::Call(test)]);
                 c.push(W::If(BlockType::Empty));
                 if deep {
                     let container = Builtin::Desktop(Container);

@@ -103,7 +103,7 @@ pub(super) fn compile(
             (owner == &name && file.file_name == "module-info.java").then_some(file.text)
         });
         if let Some(text) = descriptor {
-            pending.extend(dependencies(text, arguments.target));
+            pending.extend(dependencies(text, arguments.source));
         }
         let mut found = descriptor.is_some();
         for root in paths {
@@ -129,7 +129,7 @@ pub(super) fn compile(
                         module: name.clone(),
                     };
                     let text = candidate.read(runtime, release, arguments.encoding)?;
-                    pending.extend(dependencies(&text, arguments.target));
+                    pending.extend(dependencies(&text, arguments.source));
                     if !current {
                         modules.push(name.clone());
                         implicit.push((candidate, text));
@@ -168,8 +168,9 @@ pub(super) fn compile(
                 text,
             }))
             .collect::<Vec<_>>();
-        let result = emit::compile_with_modules(
+        let result = emit::compile_with_levels(
             &files,
+            arguments.source,
             arguments.target,
             class_path,
             arguments.options,

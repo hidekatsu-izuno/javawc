@@ -60,6 +60,12 @@ public class BrowserCards {
         Panel controls = new Panel();
         controls.add(back);
         controls.add(jump);
+        Button position = new Button("Position");
+        position.addActionListener(e -> {
+            Point p = content.getLocationOnScreen();
+            state.setText("At " + p.x + "," + p.y);
+        });
+        controls.add(position);
         controls.add(state);
         frame.add(cards, BorderLayout.CENTER);
         frame.add(controls, BorderLayout.SOUTH);

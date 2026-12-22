@@ -92,6 +92,7 @@ pub(in crate::wasm::bytecode) enum Method {
     DefineManifest,
     BootDefine,
     BootManifest,
+    BootOptionalManifest,
     Find { parents: bool },
     List { parents: bool },
 }
@@ -103,6 +104,7 @@ impl Method {
         (Class::UrlClassLoader, "definePackage", MANIFEST_ARGUMENTS) => Self::DefineManifest,
         (Class::BootClassLoader, "definePackage", ARGUMENTS) => Self::BootDefine,
         (Class::BootClassLoader, "definePackage", MANIFEST_ARGUMENTS) => Self::BootManifest,
+        (Class::BootJarUrlClassLoader, "definePackageWithOptionalManifest", "(Ljava/lang/String;Ljava/util/jar/Manifest;Ljava/net/URL;)V") => Self::BootOptionalManifest,
         (Class::ClassLoader, "getPackage", BY_NAME) => Self::Find { parents: true },
         (Class::ClassLoader, "getDefinedPackage", BY_NAME) => Self::Find { parents: false },
         (Class::ClassLoader, "getDefinedPackages", ALL) => Self::List { parents: false },
@@ -124,6 +126,7 @@ impl Method {
             | Self::BootManifest
             | Self::Find { parents: true }
             | Self::List { parents: true } => PROTECTED,
+            Self::BootOptionalManifest => FINAL,
             _ => PUBLIC | FINAL,
         }
     }
@@ -138,6 +141,10 @@ impl Method {
             Self::DefineManifest => define_manifest(linker, code, false),
             Self::BootDefine => boot_define(linker, code),
             Self::BootManifest => define_manifest(linker, code, true),
+            Self::BootOptionalManifest => {
+                define_url_package(1, 2, 3, 4, 5, linker, code)?;
+                Ok(vec![PAYLOAD; 2])
+            }
             Self::Find { parents } => find(parents, linker, code),
             Self::List { parents: false } => list(linker, code),
             Self::List { parents: true } => list_with_parents(linker, code),
@@ -347,7 +354,7 @@ fn boot_define<R: Read + Seek>(
                 false,
             )?
             .0;
-        field(loader, super::url_loader::EXPLODED_ROOT, 0, code);
+        field(loader, linker.classes.field_index(loader, 0), 0, code);
         code.extend([
             W::LocalTee(TEMP),
             W::RefIsNull,
@@ -520,7 +527,9 @@ fn section_attributes<R: Read + Seek>(
     Ok(())
 }
 
-pub(super) fn prepare_url_package<R: Read + Seek>(
+// Boot's optimized loader calls this directly. URLClassLoader additionally
+// looks up the package before definition and enforces sealing afterwards.
+fn define_url_package<R: Read + Seek>(
     name: u32,
     manifest: u32,
     location: u32,
@@ -547,15 +556,7 @@ pub(super) fn prepare_url_package<R: Read + Seek>(
             false,
         )?
         .0;
-    code.extend([
-        W::LocalGet(0),
-        W::LocalGet(name),
-        W::Call(find),
-        W::LocalTee(existing),
-        W::RefIsNull,
-        W::If(BlockType::Empty),
-        W::Block(BlockType::Empty),
-    ]);
+    code.push(W::Block(BlockType::Empty));
     exceptions::open_catch(code);
     code.extend([
         W::LocalGet(manifest),
@@ -620,7 +621,35 @@ pub(super) fn prepare_url_package<R: Read + Seek>(
     ]);
     let error = linker.exception(Builtin::AssertionError);
     exceptions::throw_new_with_message(error, W::LocalGet(scratch), code);
-    code.extend([W::End, W::End, W::End]);
+    code.extend([W::End, W::End]);
+    Ok(())
+}
+
+pub(super) fn prepare_url_package<R: Read + Seek>(
+    name: u32,
+    manifest: u32,
+    location: u32,
+    existing: u32,
+    scratch: u32,
+    linker: &mut Linker<R>,
+    code: &mut Vec<W<'static>>,
+) -> Result<()> {
+    let lookup = if linker.classes.target_release() < 9 {
+        "getPackage"
+    } else {
+        "getDefinedPackage"
+    };
+    let find = virtual_call(Builtin::ClassLoader, lookup, BY_NAME, linker)?;
+    code.extend([
+        W::LocalGet(0),
+        W::LocalGet(name),
+        W::Call(find),
+        W::LocalTee(existing),
+        W::RefIsNull,
+        W::If(BlockType::Empty),
+    ]);
+    define_url_package(name, manifest, location, existing, scratch, linker, code)?;
+    code.push(W::End);
 
     // On successful definition the new package was just created with these manifest attributes.
     code.extend([
@@ -660,7 +689,7 @@ pub(super) fn prepare_url_package<R: Read + Seek>(
     ]);
     manifest_sealed(name, manifest, scratch, linker, code)?;
     code.push(W::If(BlockType::Empty));
-    if agent {
+    if linker.classes.has_launcher_agent() && linker.classes.system_loader().is_none() {
         code.extend([
             W::LocalGet(0),
             W::Call(linker.loader(super::SYSTEM)),

@@ -1,17 +1,7 @@
-//! Resolve literal deployment entries without consulting host properties or opening a JNDI provider.
+//! Resolve WAR-local resources without consulting host properties or opening a JNDI provider.
 use super::*;
 use crate::java::classfile::{ClassFile, ENUM};
 use crate::wasm::{bytecode::concat::word, http::Environment};
-
-fn property(method: &str) -> Option<String> {
-    let suffix = method.strip_prefix("set")?;
-    let mut chars = suffix.chars();
-    let first = chars.next()?;
-    if first.is_uppercase() && chars.clone().next().is_some_and(char::is_uppercase) {
-        return Some(suffix.into());
-    }
-    Some(first.to_lowercase().chain(chars).collect())
-}
 
 fn attribute(a: &RuntimeAnnotation, name: &str) -> Result<Option<String>> {
     match a.elements.get(name) {
@@ -46,7 +36,7 @@ pub(super) fn binding<R: Read + Seek>(
     }
     let method = descriptor.starts_with('(');
     let prop = if method {
-        let Some(p) = property(member) else {
+        let Some(p) = Environment::property(member) else {
             return Ok(None);
         };
         p
@@ -61,7 +51,7 @@ pub(super) fn binding<R: Read + Seek>(
             && annotation.is_none()
             && file.methods.iter().any(|m| {
                 m.access & STATIC == 0
-                    && property(&m.name).as_deref() == Some(&prop)
+                    && Environment::property(&m.name).as_deref() == Some(&prop)
                     && m.descriptor.ends_with(")V")
             })
         {
@@ -122,7 +112,7 @@ pub(super) fn binding<R: Read + Seek>(
             entry.ty = Some(ty.clone());
         }
     }
-    let mut code = literal(owner, &name, ty, &value, l)?;
+    let mut code = emit_binding(owner, &name, ty, &value, l)?;
     if let Some(primitive) = site.unbox {
         code.push(W::Call(l.unbox_injection(primitive)));
     }
@@ -137,6 +127,9 @@ pub(in crate::wasm::bytecode::servlet::deployment) fn prepare<R: Read + Seek>(
     l: &mut Linker<R>,
 ) -> Result<()> {
     use std::collections::{HashMap, HashSet};
+    for name in env.sources.keys() {
+        l.deployment_source(name);
+    }
     let mut resolved = HashMap::new();
     let mut visiting = HashSet::new();
     let mut chain = Vec::new();
@@ -159,7 +152,8 @@ pub(in crate::wasm::bytecode::servlet::deployment) fn prepare<R: Read + Seek>(
             chain.push(key);
             key = next;
         };
-        let assigned = env.entries.get(target).is_some_and(|e| e.value.is_some());
+        let assigned = env.sources.contains_key(target)
+            || env.entries.get(target).is_some_and(|e| e.value.is_some());
         while let Some(alias) = chain.pop() {
             if let Some(expected) = env.entries[alias].ty.as_deref() {
                 if let Some(actual) = ty {
@@ -179,10 +173,17 @@ pub(in crate::wasm::bytecode::servlet::deployment) fn prepare<R: Read + Seek>(
         }
         visiting.clear();
     }
-    let aliases = resolved.into_iter().map(|(alias, (target, ty))| {
-        (alias.to_owned(), target.to_owned(), ty.map(str::to_owned))
-    }).collect::<Vec<_>>();
+    let aliases = resolved
+        .into_iter()
+        .map(|(alias, (target, ty))| (alias.to_owned(), target.to_owned(), ty.map(str::to_owned)))
+        .collect::<Vec<_>>();
     for (alias, target, ty) in aliases {
+        // Keep external references out of the WAR-local context. The
+        // canonical target is always the last name in the lookup chain.
+        if !env.entries.contains_key(&target) && env.entries[&alias].annotation_only {
+            env.entries.remove(&alias);
+            continue;
+        }
         let entry = env.entries.get_mut(&alias).expect("existing env-entry");
         entry.lookup = Some(target);
         entry.ty = ty;
@@ -190,25 +191,45 @@ pub(in crate::wasm::bytecode::servlet::deployment) fn prepare<R: Read + Seek>(
     Ok(())
 }
 
+pub(in crate::wasm::bytecode) enum Binding {
+    Literal(String),
+    DataSource(String),
+}
+
 pub(in crate::wasm::bytecode) fn resolve(
     env: &Environment,
     name: &str,
-) -> Option<(Option<String>, String)> {
-    let entry = env.entries.get(Environment::relative(name))?;
+) -> Option<(Option<String>, Binding)> {
+    let key = Environment::relative(name);
+    let entry = env.entries.get(key)?;
+    let canonical = entry.lookup.as_deref().unwrap_or(key);
+    if env.sources.contains_key(canonical) {
+        return Some((
+            Some("javax/sql/DataSource".into()),
+            Binding::DataSource(canonical.into()),
+        ));
+    }
     let target = match &entry.lookup {
         Some(key) => env.entries.get(key)?,
         None => entry,
     };
-    Some((target.ty.as_ref().or(entry.ty.as_ref()).cloned(), target.value.clone()?))
+    Some((
+        target.ty.as_ref().or(entry.ty.as_ref()).cloned(),
+        Binding::Literal(target.value.clone()?),
+    ))
 }
 
-pub(in crate::wasm::bytecode) fn literal<R: Read + Seek>(
+pub(in crate::wasm::bytecode) fn emit_binding<R: Read + Seek>(
     owner: u32,
     name: &str,
     ty: String,
-    value: &str,
+    binding: &Binding,
     l: &mut Linker<R>,
 ) -> Result<Vec<W<'static>>> {
+    let value = match binding {
+        Binding::Literal(value) => value.as_str(),
+        Binding::DataSource(key) => return Ok(vec![W::Call(l.deployment_source(key))]),
+    };
     let class = l.classes.load(&ty)?;
     let mut code = Vec::new();
     match ty.as_str() {
@@ -245,4 +266,170 @@ pub(in crate::wasm::bytecode) fn literal<R: Read + Seek>(
         }
     }
     Ok(code)
+}
+
+// The linker wraps this helper in a guest monitor. Publish only after all
+// setters succeed, and let a later lookup retry after a Java exception.
+pub(in crate::wasm::bytecode) fn source<R: Read + Seek>(
+    name: &str,
+    l: &mut Linker<R>,
+) -> Result<Body> {
+    use crate::java::classfile::PUBLIC;
+    use crate::wasm::bytecode::{exceptions, exceptions::PAYLOAD};
+    use wasm_encoder::BlockType;
+    let mut settings = l.bean_discovery.environment.sources[name].clone();
+    let implementation = settings
+        .remove("className")
+        .context("missing data-source class")?
+        .trim()
+        .replace('.', "/");
+    // Check archive metadata before linking. XADataSource itself need not be
+    // available in the guest for us to reject an indirect implementation.
+    let mut pending = vec![implementation.clone()];
+    let mut seen = std::collections::HashSet::new();
+    while let Some(ty) = pending.pop() {
+        ensure!(
+            ty != "javax/sql/XADataSource",
+            "XA data-source {name} is unsupported"
+        );
+        if seen.insert(ty.clone())
+            && let Some(file) = l.classes.bean_file(&ty)
+        {
+            pending.extend(file.super_class.iter().chain(&file.interfaces).cloned());
+        }
+    }
+    let api = l.classes.load("javax/sql/DataSource")?;
+    let class = l.allocate(api, &implementation)?;
+    ensure!(
+        l.classes.is_assignable(class, api),
+        "data-source {name} requires a javax.sql.DataSource implementation"
+    );
+    let mut parent = Some(class);
+    let mut methods = Vec::new();
+    while let Some(id) = parent {
+        if let Some(file) = l.classes.file(id) {
+            if id == class {
+                ensure!(
+                    file.access & PUBLIC != 0
+                        && file.methods.iter().any(|m| m.name == "<init>"
+                            && m.descriptor == "()V"
+                            && m.access & PUBLIC != 0),
+                    "data-source {name} requires a public no-argument constructor"
+                );
+            }
+            methods.push(file);
+        }
+        parent = l.classes.parent(id);
+    }
+    let ctor = l
+        .construct(
+            class,
+            &MethodRef {
+                class: implementation.clone(),
+                name: "<init>".into(),
+                descriptor: "()V".into(),
+            },
+            class,
+            class,
+        )?
+        .context("data-source constructor")?;
+    let cache = l.global(Value::Ref(class));
+    let busy = l.global(Value::Int);
+    let mut code = vec![
+        W::GlobalGet(cache),
+        W::RefIsNull,
+        W::I32Eqz,
+        W::If(BlockType::Empty),
+        W::GlobalGet(cache),
+        W::Return,
+        W::End,
+        W::GlobalGet(busy),
+        W::If(BlockType::Empty),
+    ];
+    code.extend(exceptions::throw_new(
+        l.exception(Builtin::IllegalStateException),
+    ));
+    code.extend([W::End, W::I32Const(1), W::GlobalSet(busy)]);
+    exceptions::open_catch(&mut code);
+    code.extend([
+        W::Call(l.initialize(class)),
+        l.new_object(class),
+        W::LocalTee(0),
+        W::Call(ctor),
+    ]);
+    for (key, value) in settings {
+        let mut chars = key.chars();
+        let setter = if key == "url" {
+            "setURL".to_owned()
+        } else {
+            format!(
+                "set{}{}",
+                chars
+                    .next()
+                    .context("empty data-source property")?
+                    .to_uppercase(),
+                chars.as_str()
+            )
+        };
+        let mut found = None;
+        for file in &methods {
+            for m in &file.methods {
+                if m.access & (STATIC | PUBLIC) != PUBLIC
+                    || !(m.name == setter || key == "url" && m.name == "setUrl")
+                {
+                    continue;
+                }
+                let bad = || anyhow::anyhow!("invalid data-source property {key} for {name}");
+                let arg = match m.descriptor.as_str() {
+                    "(Ljava/lang/String;)V" => W::Call(word(&value, l)),
+                    "(I)V" => W::I32Const(value.trim().parse().map_err(|_| bad())?),
+                    "(J)V" => W::I64Const(value.trim().parse().map_err(|_| bad())?),
+                    "(Z)V" => W::I32Const(match value.trim() {
+                        "true" | "1" => 1,
+                        "false" | "0" => 0,
+                        _ => return Err(bad()),
+                    }),
+                    _ => continue,
+                };
+                ensure!(
+                    found.is_none(),
+                    "ambiguous data-source setter {key} for {name}"
+                );
+                found = Some((
+                    MethodRef {
+                        class: implementation.clone(),
+                        name: m.name.clone(),
+                        descriptor: m.descriptor.clone(),
+                    },
+                    arg,
+                ));
+            }
+            if found.is_some() {
+                break;
+            }
+        }
+        let (method, arg) =
+            found.with_context(|| format!("missing data-source setter {key} for {name}"))?;
+        code.extend([
+            W::LocalGet(0),
+            arg,
+            W::Call(l.virtual_call(class, &method, false)?.0),
+        ]);
+    }
+    code.extend([
+        W::LocalGet(0),
+        W::GlobalSet(cache),
+        W::I32Const(0),
+        W::GlobalSet(busy),
+        W::GlobalGet(cache),
+        W::Return,
+    ]);
+    exceptions::close_catch(&mut code);
+    code.extend([
+        W::I32Const(0),
+        W::GlobalSet(busy),
+        W::Throw(exceptions::TAG),
+        W::End,
+    ]);
+    Ok(Body::new([PAYLOAD], code))
 }

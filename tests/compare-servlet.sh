@@ -589,7 +589,14 @@ PYTHON
     fi
     if $getter_probe; then
         javac --release 17 -cp "$tomcat" -d "$work/app/WEB-INF/classes" tests/fixtures/ServletBeanAttributes.java
+        mkdir "$work/contract"
+        mv "$work/app/WEB-INF/classes/"'ServletBeanAttributes$Delivery.class' "$work/contract/"
+        jar cf "$work/app/WEB-INF/lib/delivery.jar" -C "$work/contract" .
         cat >>"$work/app/WEB-INF/web.xml" <<'XML'
+  <session-config><cookie-config>
+    <name>GETTERID</name><domain>example.org</domain><path>/getter</path>
+    <http-only>true</http-only><secure>true</secure><max-age>123</max-age>
+  </cookie-config><tracking-mode>COOKIE</tracking-mode></session-config>
   <servlet><servlet-name>bean-attributes</servlet-name><servlet-class>ServletBeanAttributes</servlet-class></servlet>
   <servlet-mapping><servlet-name>bean-attributes</servlet-name><url-pattern>/dynamicBeanGettersForward</url-pattern></servlet-mapping>
 XML
@@ -597,6 +604,12 @@ XML
 <%@ page contentType="text/plain;charset=UTF-8" %><%@ taglib prefix="c" uri="jakarta.tags.core" %>scopes=${payload[param.key]}:${requestScope.payload[param.key]}:${sessionScope.payload[param.key]}:${applicationScope.payload[param.key]}
 <c:set var="copy" value="${requestScope.payload}"/><c:set target="${copy}" property="${param.key}" value="updated"/>change=${payload[param.key]}
 local=${requestScope.fromLocal[param.local]}:${direct[param.direct]}
+branch=${requestScope.conditional[param.branch]}:${switched[param.branch]}
+typed=${typed[param.route]}
+sources=${viaConstructor[param.source]}:${viaHelper[param.source]}
+passed=${forwardedFirst[param.origin]}:${forwardedSecond[param.origin]}
+relay=${chained[param.way]}:${recursive[param.way]}:${nested[param.way]}
+factory=${produced[param.marker]}:${fallback[param.marker]}:${dispatched[param.marker]}:<c:set target="${produced}" property="${param.marker}" value="changed"/>${produced[param.marker]}
 named=${primary[param.named]}:${secondary[param.named]}:${recovery[param.caught]}:${passed[param.passed]}
 JSP
         cat >"$work/app/WEB-INF/computed.jsp" <<'JSP'
@@ -613,6 +626,7 @@ JSP
 next=${root.child.next[param.prop]}
 <c:set target="${root}" property="alternate" value="${param.alt == 'yes'}"/>choice=${root.choice[param.dynamic]}:${root.holder.item[param.dynamic]}
 built=${root.built[param.side]}
+fields=${root.inherited[param.loc]}:${root.shadow[param.loc]}:${root.global[param.loc]}
 stored=${root.stored[param.prop]}:<c:set target="${root.stored}" property="${param.prop}" value="changed"/>${root.stored[param.prop]}
 JSP
         cat >"$work/app/dynamicBeanGettersChain.jsp" <<'JSP'
@@ -633,7 +647,7 @@ JSP
         cat >"$work/app/getters.jsp" <<'JSP'
 <%@ page contentType="text/plain;charset=UTF-8" session="false" %><jsp:useBean id="root" class="fixture.PageGetterRoot"/>${root.child.name}:${root.child.value}:${root.child.active}:${root.child.next.name}:${missing.constantPool}
 JSP
-        cp tests/fixtures/requestGetters.jsp tests/fixtures/mappingGetters.jsp tests/fixtures/dynamicServletGetters.jsp "$work/app/"
+        cp tests/fixtures/contextGetters.jsp tests/fixtures/requestGetters.jsp tests/fixtures/mappingGetters.jsp tests/fixtures/dynamicServletGetters.jsp "$work/app/"
         cat >"$work/app/loopGetters.jsp" <<'JSP'
 <%@ page contentType="text/plain;charset=UTF-8" session="false" %><%@ taglib prefix="c" uri="jakarta.tags.core" %><jsp:useBean id="root" class="fixture.PageGetterRoot"/><c:forEach items="${root.rows}" var="row">${row.key}=${row.value}/${row['value']};</c:forEach>
 JSP

@@ -1,5 +1,6 @@
 //! CachedRowSetReader: execute through guest JDBC interfaces. Only a
 //! connection acquired by the reader is owned by this operation.
+mod writer;
 use super::*;
 use crate::wasm::bytecode::exceptions;
 
@@ -57,6 +58,9 @@ pub(super) fn emit<R: Read + Seek>(
     c: &mut Vec<W<'static>>,
 ) -> Result<Vec<ValType>> {
     let Method(_, name, desc) = m;
+    if name == "acceptChanges" {
+        return writer::emit(desc, class, l, c);
+    }
     if name != "execute" {
         field(class, CONNECTION, 0, c);
         if desc != "()V" {

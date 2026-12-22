@@ -572,6 +572,10 @@ pub(crate) struct Beans {
 }
 
 impl Beans {
+    pub(crate) fn finish_fields(&mut self) {
+        self.origins.finish_fields();
+    }
+
     pub(crate) fn setter(&self, owner: &str, key: &str) -> Result<(&str, &str)> {
         if let Some(candidates) = self.accessors.get(&(true, key.to_owned())) {
             for ty in self.hierarchy(owner)? {
@@ -648,8 +652,13 @@ impl Beans {
         Ok(next)
     }
 
-    pub(crate) fn add(&mut self, class: ClassFile, attributes: bool) {
-        self.origins.collect(&class, attributes);
+    pub(crate) fn add(
+        &mut self,
+        class: ClassFile,
+        attributes: bool,
+        classes: &std::collections::HashSet<String>,
+    ) {
+        self.origins.collect(&class, attributes, classes);
         if class.access & (PUBLIC | INTERFACE) != PUBLIC {
             return;
         }

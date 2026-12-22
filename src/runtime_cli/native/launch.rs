@@ -237,7 +237,13 @@ fn start<const SYSTEM_HOST: bool>(
             app.metadata,
             Some(&cache),
         )?;
-        execute(cache, linker, host, core_host::runtime)
+        execute(
+            cache,
+            linker,
+            host,
+            core_host::runtime,
+            Some(core_host::wasi),
+        )
     } else {
         let Bindings::Archive(services) = &app.bindings else {
             anyhow::bail!("expected an archive command image");
@@ -249,7 +255,7 @@ fn start<const SYSTEM_HOST: bool>(
         }
         let runtime =
             archive::Runtime::command(app.metadata, program, args, env, Vec::new(), Some(&cache))?;
-        execute(cache, linker, runtime, |runtime| runtime)
+        execute(cache, linker, runtime, |runtime| runtime, None)
     }
 }
 
@@ -258,6 +264,7 @@ fn execute<T: 'static>(
     mut linker: Linker<T>,
     mut host: T,
     runtime: fn(&mut T) -> &mut archive::Runtime,
+    wasi: Option<fn(&mut T) -> &mut wasmtime_wasi::p1::WasiP1Ctx>,
 ) -> Result<()> {
     let bytes = cache.0.metadata;
     let (module, elapsed) = archive::compile_module(linker.engine(), bytes, Some(&cache));
@@ -266,6 +273,7 @@ fn execute<T: 'static>(
     let _java = runtime(&mut host).enter_java();
     let mut store = Store::new(linker.engine(), host);
     cache.bind_helpers(&mut store, &mut linker, &module)?;
+    archive::bind_class_linkage(&mut store, runtime, wasi, &mut linker, &module)?;
     let instance = linker.instantiate(&mut store, &module)?;
     core_host::invoke_entry(store, instance, runtime, None, &[])
 }

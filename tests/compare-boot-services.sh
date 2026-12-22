@@ -40,7 +40,7 @@ for kind in jar war; do
     "$java" -jar "app.$kind" >expected
     grep -qx 'system/parent/true' expected
     grep -qx 'context/last/false' expected
-    "$cli" compile --java-version "$version" "app.$kind" -o "$kind.wasm"
+    "$cli" wasm --command --java-version "$version" "app.$kind" -o "$kind.wasm"
     mv "app.$kind" "saved-$kind"
     "$cli" run "$kind.wasm" >actual
     diff -u expected actual

@@ -17,6 +17,7 @@ pub(in crate::wasm::bytecode) struct Display {
     next_id: u32,
     frame: u32,
     pub measuring: u32,
+    pub rendering: u32,
     pub dispatching: u32,
     pub group_id: u32,
     head: u32,
@@ -45,6 +46,7 @@ impl Display {
             next_id: l.global(Value::Int),
             frame: l.global(Value::Int),
             measuring: l.global(Value::Int),
+            rendering: l.global(Value::Int),
             dispatching: l.global(Value::Int),
             group_id: l.global(Value::Int),
             head: l.global(Value::Ref(crate::wasm::bytecode::classes::OBJECT)),
@@ -91,6 +93,7 @@ impl Display {
             W::GlobalSet(self.applet_root),
         ]);
         put(l.classes.load_builtin(APPLET), 0, ACTIVE, W::I32Const(1), c);
+        c.extend([W::LocalGet(0), W::Call(virtual_call(COMPONENT, "addNotify", "()V", l)?)]);
         let size = l.global(Value::Ref(chars));
         c.extend([
             W::I32Const(2),
@@ -142,6 +145,10 @@ impl Display {
                     W::Call(virtual_call(APPLET, method, "()V", l)?),
                 ]);
             }
+            c.extend([
+                W::LocalGet(0),
+                W::Call(virtual_call(COMPONENT, "removeNotify", "()V", l)?),
+            ]);
         }
         Ok(())
     }
@@ -233,6 +240,8 @@ impl Display {
             W::I32Const(1),
             W::I32Add,
             W::GlobalSet(self.frame),
+            W::I32Const(1),
+            W::GlobalSet(self.rendering),
         ]);
         focus::scan(self, class, node, c);
         c.extend([
@@ -261,10 +270,8 @@ impl Display {
             W::I32Eqz,
             W::If(BlockType::Empty),
         ]);
-        field(class, events::COMPONENTS, node, c);
+        routing::enabled(class, node, events::COMPONENTS, c);
         c.extend([
-            W::RefIsNull,
-            W::I32Eqz,
             W::LocalGet(tracking),
             W::I32Or,
             W::LocalSet(tracking),
@@ -427,9 +434,9 @@ impl Display {
         frame::input(node, op, buffer, event, l, c)?;
         focus::receive(self, node, op, buffer, length, focus_tmp, style_tmp, l, c)?;
         input::receive(node, op, buffer, length, focus_tmp, l, c)?;
-        canvas::wheel(node, op, buffer, length, listener, event, l, c)?;
-        controls::input(node, op, buffer, listener, event, l, c)?;
-        options::input(node, op, buffer, listener, event, report_index, l, c)?;
+        canvas::wheel(node, op, buffer, length, l, c)?;
+        controls::input(node, op, buffer, l, c)?;
+        options::input(node, op, buffer, report_index, l, c)?;
         let checkbox = l.classes.load_builtin(Builtin::Desktop(Checkbox));
         let value = static_call(
             class,
@@ -468,7 +475,7 @@ impl Display {
                 l,
             )?),
         ]);
-        notify(class, node, listener, event, true, l, c)?;
+        notify(class, node, true, l, c)?;
         c.push(W::End);
         let list = Builtin::Desktop(AwtList);
         c.extend([
@@ -485,7 +492,7 @@ impl Display {
             W::Call(virtual_call(list, "getSelectedItem", STRING, l)?),
             store(class, TEXT),
         ]);
-        notify(class, node, listener, event, false, l, c)?;
+        notify(class, node, false, l, c)?;
         c.push(W::End);
         let button = l.classes.load_builtin(Builtin::Desktop(Button));
         c.extend([
@@ -497,7 +504,7 @@ impl Display {
             W::I32And,
             W::If(BlockType::Empty),
         ]);
-        notify(class, node, listener, event, false, l, c)?;
+        notify(class, node, false, l, c)?;
         c.push(W::End);
         let window = l.classes.load_builtin(Builtin::Desktop(Window));
         c.extend([
@@ -509,7 +516,7 @@ impl Display {
             W::I32And,
             W::If(BlockType::Empty),
         ]);
-        window::dispatch(node, listener, event, 201, l, c)?;
+        window::dispatch(node, 201, l, c)?;
         c.extend([W::Else,W::LocalGet(op),W::I32Const(8),W::I32Eq,W::LocalGet(node),
             W::RefTestNonNull(HeapType::Concrete(window)),W::I32And,W::If(BlockType::Empty),
             W::LocalGet(node),W::Call(virtual_call(Builtin::Desktop(Window),"toFront","()V",l)?),W::End]);
@@ -543,7 +550,6 @@ impl Display {
             owner: node,
             current,
             next_id,
-            listener,
             event,
             number,
             to_chars,
@@ -681,11 +687,14 @@ impl Display {
             literal("bounds\t", l),
             W::LocalGet(sequence),
             W::Call(number),
-            W::Call(l.concatenate_strings(2)),
+            literal("\tscreen", l),
+            W::Call(l.concatenate_strings(3)),
         ]);
         send(to_chars, exchange, c);
         c.extend([
             W::End,
+            W::I32Const(0),
+            W::GlobalSet(self.rendering),
             literal("layout", l),
             literal("ready", l),
             W::LocalGet(1),
@@ -759,6 +768,14 @@ impl Display {
             W::I32Const(21),
             W::I32Eq,
             W::BrIf(1),
+            // Keep the original opcode in the report for the row decoder.
+            W::LocalGet(op),
+            W::I32Const(31),
+            W::I32Eq,
+            W::If(BlockType::Empty),
+            W::I32Const(12),
+            W::LocalSet(op),
+            W::End,
             // Ignore late reports sent before a subsequent application edit.
             W::LocalGet(op),
             W::I32Const(12),
@@ -803,32 +820,11 @@ pub(super) fn send(to_chars: u32, exchange: u32, c: &mut Vec<W<'static>>) {
 pub(super) fn notify<R: Read + Seek>(
     class: u32,
     node: u32,
-    listener: u32,
-    event: u32,
     item: bool,
     l: &mut Linker<R>,
     c: &mut Vec<W<'static>>,
 ) -> Result<()> {
-    let link = l.classes.load_builtin(LINK);
-    let (slot, invoke) = if item {
-        (
-            ITEMS,
-            virtual_call(Builtin::Desktop(ItemListener), "itemStateChanged", ITEM, l)?,
-        )
-    } else {
-        (
-            LISTENERS,
-            virtual_call(LISTENER, "actionPerformed", ACTION, l)?,
-        )
-    };
-    field(class, slot, node, c);
-    c.extend([
-        W::LocalTee(listener),
-        W::RefIsNull,
-        W::I32Eqz,
-        W::If(BlockType::Empty),
-        W::LocalGet(node),
-    ]);
+    c.extend([W::LocalGet(node), W::LocalGet(node)]);
     if item {
         c.push(W::I32Const(701));
         field(class, TEXT, node, c);
@@ -847,20 +843,9 @@ pub(super) fn notify<R: Read + Seek>(
             W::StructNew(l.builtin_instance(Builtin::Desktop(ActionEvent))),
         ]);
     }
-    c.extend([W::LocalSet(event), W::Loop(BlockType::Empty)]);
-    field(link, 0, listener, c);
-    field(link, 1, listener, c);
-    c.extend([
-        W::LocalSet(listener),
-        W::LocalGet(event),
-        W::Call(invoke),
-        W::LocalGet(listener),
-        W::RefIsNull,
-        W::I32Eqz,
-        W::BrIf(0),
-        W::End,
-        W::End,
-    ]);
+    let menu = l.classes.load_builtin(MENU);
+    let receiver = if l.classes.is_subclass(class, menu) { MENU } else { COMPONENT };
+    c.push(W::Call(virtual_call(receiver, "dispatchEvent", routing::EVENT, l)?));
     Ok(())
 }
 
@@ -975,6 +960,8 @@ fn render<R: Read + Seek>(
         W::TypedSelect(PAYLOAD),
     ]);
     layout::name(class, node, l, c);
+    border::region(class, node, scratch, l, c)?;
+    c.push(literal("\t", l));
     field(class, COLUMNS, node, c);
     c.push(W::Call(number));
     let context =
@@ -1060,7 +1047,6 @@ struct MenuPass {
     owner: u32,
     current: u32,
     next_id: u32,
-    listener: u32,
     event: u32,
     number: u32,
     to_chars: u32,
@@ -1201,7 +1187,7 @@ impl MenuPass {
                 field(class, CHECKED, node, c);
                 c.extend([W::I32Eqz, store(class, CHECKED)]);
             }
-            notify(class, node, self.listener, self.event, checked, l, c)?;
+            notify(class, node, checked, l, c)?;
             c.push(W::End);
         }
         c.push(W::End);

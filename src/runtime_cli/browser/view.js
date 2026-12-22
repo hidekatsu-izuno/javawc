@@ -26,6 +26,7 @@ const seen = new Set();
 const previous = new Map();
 const gridBags = new Map();
 let current, requestedFocus, boundsSequence = null, status = "", ready = false;
+let screenBounds = false;
 
 // The guest sends an initial snapshot, then one snapshot per input in order.
 // During a snapshot, received identifies the event that produced it. Preserve
@@ -42,6 +43,48 @@ function send(id, op, value = "") {
     if (op === 3) lastToggle = sent;
   }
 }
+
+// MouseInfo queries the last position on this virtual desktop, including
+// controls without mouse listeners. Use the browser hit test for clipping,
+// stacking and scroll offsets. These samples have no snapshot acknowledgement.
+let pointer, pointerFrame, lastPointerReport;
+function reportPointer() {
+  if (!ready || socket.readyState !== WebSocket.OPEN) return;
+  const coords = [];
+  if (pointer) {
+    const {x, y} = pointer;
+    const coord = n => Math.max(0, Math.min(65535, Math.floor(n)));
+    coords.push(coord(x), coord(y));
+    let target = document.elementFromPoint(x, y);
+    while (target && coords.length < 2 + 3 * 4096) {
+      const id = target.id.slice(4);
+      if (nodes.get(id) === target) {
+        const rect = target.getBoundingClientRect();
+        coords.push(+id, coord(x - rect.left), coord(y - rect.top));
+      }
+      target = target.parentElement;
+    }
+  }
+  const report = JSON.stringify([0, 30, coords]);
+  if (report !== lastPointerReport) socket.send(report);
+  lastPointerReport = report;
+}
+function samplePointer(e) {
+  pointer = {x: e.clientX, y: e.clientY};
+  if (e.type !== "pointermove") reportPointer();
+  else if (!pointerFrame) pointerFrame = requestAnimationFrame(() => {
+    pointerFrame = null;
+    reportPointer();
+  });
+}
+for (const type of ["pointermove", "pointerdown", "pointerup", "pointerover", "wheel"])
+  document.addEventListener(type, samplePointer, {capture: true, passive: true});
+function clearPointer() {
+  pointer = null;
+  reportPointer();
+}
+document.documentElement.addEventListener("pointerleave", clearPointer);
+window.addEventListener("blur", clearPointer);
 
 // Native disclosure buttons keep menus usable with Tab, Enter and Space.
 function closeMenus(target) {
@@ -790,6 +833,7 @@ function update(message) {
   node.nextSource = node.nextTarget = 0;
   node.nextIme = false;
   node.nextTraversal = null;
+  node.painted = false;
   seen.add(id);
   const last = previous.get(container);
   const next = last ? last.nextElementSibling : container.querySelector(":scope > [id]");
@@ -841,7 +885,9 @@ function update(message) {
     node.style.position = "";
     if (!node.style.width) node.style.width = "max-content";
   }
-  if (container.className === "border") {
+  if (container.className === "border" && kind !== "popup") {
+    if (region === "Unused") node.hidden = true;
+    node.style.position = "";
     node.style.gridArea = ["North","West","South","East"].includes(region) ? region.toLowerCase() : "center";
   }
   if (kind === "menuitem" || kind === "menucheck") {
@@ -978,6 +1024,7 @@ function configure(data) {
       break;
     case "bounds":
       boundsSequence = +id;
+      screenBounds = a === "screen";
       break;
     case "direction":
       if (target && (a === "ltr" || a === "rtl")) target.dir = a;
@@ -1117,6 +1164,7 @@ function reportBounds(sequence, op = 12) {
   if (socket.readyState !== WebSocket.OPEN) return;
   // Each content box is positioned, so offsets are local to the Java
   // parent and stay stable when the document or a ScrollPane scrolls.
+  if (screenBounds) op = op === 23 ? 32 : 31;
   const rows = [];
   let refresh = false;
   for (const [id, node] of nodes) {
@@ -1137,7 +1185,16 @@ function reportBounds(sequence, op = 12) {
         refresh = true;
       node.reportedSize = size;
     }
-    rows.push([+id, node.awtParent, Math.round(x), Math.round(y), node.offsetWidth, node.offsetHeight]);
+    const row = [+id, node.awtParent, Math.round(x), Math.round(y), node.offsetWidth, node.offsetHeight];
+    if (screenBounds) {
+      // Keep AWT's local coordinates. Account separately for chrome, scrolling
+      // and fractional offsets between the parent and its content box.
+      const rect = node.getBoundingClientRect();
+      const origin = parent?.getBoundingClientRect();
+      row.push(Math.round(rect.left) - Math.round(origin?.left || 0) - row[2],
+               Math.round(rect.top) - Math.round(origin?.top || 0) - row[3]);
+    }
+    rows.push(row);
   }
   if (rows.length) socket.send(JSON.stringify([sequence, op, rows]));
   // One snapshot after all measurements, including synchronous layout replies.
@@ -1195,6 +1252,9 @@ async function render(data) {
         node.dragEvents?.abort();
         if (localDrag?.id === id) localDrag = null;
       } else {
+        if (!node.painted && node.matches("section, dialog")) {
+          node.querySelector(":scope > canvas.backdrop")?.remove();
+        }
         node.ime = node.nextIme;
         bindDrag(node, id);
         bindInput(node, id, node.nextMask);
@@ -1253,6 +1313,7 @@ async function render(data) {
     seen.clear();
     previous.clear();
     ready = true;
+    if (pointer) reportPointer();
     document.body.classList.add("connected");
     fitApplet();
     statusLine.textContent = status;

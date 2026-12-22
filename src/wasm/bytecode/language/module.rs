@@ -20,11 +20,12 @@ pub(in crate::wasm::bytecode) use updates::{operation, signature, update};
 
 pub(in crate::wasm::bytecode) const LOADER: u32 = 1;
 pub(in crate::wasm::bytecode) const ID: u32 = 2;
-pub(super) const LAYER: u32 = 3;
-pub(super) const RESOLVED: u32 = 4;
+pub(in crate::wasm::bytecode) const LAYER: u32 = 3;
+pub(in crate::wasm::bytecode) const RESOLVED: u32 = 4;
 pub(super) const READS: u32 = 5;
 pub(super) const EXPORTS: u32 = 6;
 pub(super) const OPENS: u32 = 7;
+pub(super) const NATIVE_ACCESS: u32 = 8;
 const UNNAMED_ID: i32 = 0;
 
 pub(super) fn to_string<R: Read + Seek>(
@@ -32,6 +33,32 @@ pub(super) fn to_string<R: Read + Seek>(
     linker: &mut Linker<R>,
     code: &mut Vec<W<'static>>,
 ) -> Result<()> {
+    format_module(class, &[W::LocalGet(0)], "unnamed module @", linker, code)
+}
+
+// HotSpot linkage messages include the hexadecimal prefix omitted by Module.toString().
+pub(in crate::wasm::bytecode) fn access_name<R: Read + Seek>(
+    receiver: &[W<'static>],
+    linker: &mut Linker<R>,
+) -> Result<Vec<W<'static>>> {
+    let class = linker.classes.load_builtin(Builtin::Language(super::Class::Module));
+    let mut code = Vec::new();
+    format_module(class, receiver, "unnamed module @0x", linker, &mut code)?;
+    Ok(code)
+}
+
+fn format_module<R: Read + Seek>(
+    class: u32,
+    receiver: &[W<'static>],
+    prefix: &str,
+    linker: &mut Linker<R>,
+    code: &mut Vec<W<'static>>,
+) -> Result<()> {
+    let mut name = receiver.to_vec();
+    name.extend([
+        W::RefCastNonNull(HeapType::Concrete(class)),
+        W::StructGet { struct_type_index: class, field_index: 0 },
+    ]);
     let identity = linker.call(
         class,
         &MethodRef {
@@ -51,19 +78,21 @@ pub(super) fn to_string<R: Read + Seek>(
         false,
     )?;
     let concatenate = linker.concatenate_strings(2);
-    field(class, 0, 0, code);
+    code.extend_from_slice(&name);
     code.extend([
         W::RefIsNull,
         W::If(BlockType::Result(PAYLOAD)),
-        W::Call(concat::word("unnamed module @", linker)),
-        W::LocalGet(0),
+        W::Call(concat::word(prefix, linker)),
+    ]);
+    code.extend_from_slice(receiver);
+    code.extend([
         W::Call(identity),
         W::Call(hex),
         W::Call(concatenate),
         W::Else,
         W::Call(concat::word("module ", linker)),
     ]);
-    field(class, 0, 0, code);
+    code.extend_from_slice(&name);
     code.extend([W::Call(concatenate), W::End]);
     Ok(())
 }
@@ -323,6 +352,12 @@ pub(super) fn native_access<R: Read + Seek>(
     code: &mut Vec<W<'static>>,
 ) {
     nonnull(0, linker, code);
+    // Command-line grants are for the boot configuration. A same-named
+    // child in another layer has its own controller-managed flag.
+    field(class, RESOLVED, 0, code);
+    code.extend([W::RefIsNull, W::I32Eqz, W::If(BlockType::Empty)]);
+    field(class, NATIVE_ACCESS, 0, code);
+    code.extend([W::Return, W::End]);
     if linker.uses_runtime_modules() {
         // The defining loader compiles a separate image without the command's
         // module graph. Look up the original grant by name in the Java runtime.

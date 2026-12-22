@@ -20,7 +20,7 @@ use wasmtime::{
 };
 
 use super::{
-    super::{Runtime, array_classes, object::PayloadAllocator},
+    super::{Runtime, array_classes, object::{PayloadAllocator, PayloadType}},
     GuestArray, Import, MODULE, Object, Payload, char_array,
     public_methods::structure,
     string_units,
@@ -388,6 +388,10 @@ pub(super) fn package_access<T>(
         return Ok(Some(false));
     };
     let package = String::from_utf16_lossy(&package);
+    if owner_id == i32::MIN {
+        // A child layer from a different image has no host-side export catalogue.
+        return Ok(None);
+    }
     if owner_id < 0 {
         let legacy = state(caller.data_mut())
             .defined_classes
@@ -707,21 +711,22 @@ fn new_module<T>(
         .then(|| new_string(caller, template, &module_name(id)))
         .transpose()?;
     let ty = base.ty(&*caller)?;
+    // Older archives lack the controller grant at the end of the payload.
+    let count = ty.payload_fields().len();
     let allocate = PayloadAllocator::new(&mut *caller, ty);
-    PayloadAllocator::allocate(
-        caller,
-        &allocate,
-        &[
-            Val::AnyRef(name.map(|name| name.to_anyref())),
-            Val::AnyRef(loader),
-            Val::I32(id),
-            Val::AnyRef(None),
-            Val::AnyRef(None),
-            Val::AnyRef(None),
-            Val::AnyRef(None),
-            Val::AnyRef(None),
-        ],
-    )
+    let fields = [
+        Val::AnyRef(name.map(|name| name.to_anyref())),
+        Val::AnyRef(loader),
+        Val::I32(id),
+        Val::AnyRef(None),
+        Val::AnyRef(None),
+        Val::AnyRef(None),
+        Val::AnyRef(None),
+        Val::AnyRef(None),
+        Val::I32(0),
+    ];
+    let values = fields.get(..count).context("unsupported module layout")?;
+    PayloadAllocator::allocate(caller, &allocate, values)
 }
 
 fn new_string<T>(caller: &mut Caller<'_, T>, template: Object, value: &str) -> Result<Object> {

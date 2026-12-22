@@ -122,6 +122,31 @@ impl Method {
     }
 }
 
+/// The nested loader supplies the archive URL. Preserve the same domain
+/// caching and permission lookup as SecureClassLoader.defineClass.
+pub(super) fn boot_define_class<R: Read + Seek>(
+    class: u32,
+    linker: &mut Linker<R>,
+    code: &mut Vec<W<'static>>,
+) -> Result<Vec<ValType>> {
+    nonnull(2, linker, code);
+    code.extend([
+        W::LocalGet(0),
+        W::LocalGet(1),
+        W::LocalGet(2),
+        W::I32Const(0),
+        W::LocalGet(2),
+        cast(linker.classes.load("[B")?),
+        W::ArrayLen,
+        W::LocalGet(3),
+        W::RefNull(NULL_REF),
+        W::RefNull(NULL_REF),
+        W::StructNew(linker.builtin_instance(SOURCE)),
+        W::Call(invoke(class, SECURE, "defineClass", BYTE_SOURCE, linker)?),
+    ]);
+    Ok(vec![])
+}
+
 fn invoke<R: Read + Seek>(
     caller: u32,
     owner: Builtin,

@@ -194,6 +194,37 @@ impl Run {
 pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
     linker.func_wrap(
         abi::MODULE,
+        Import::GlyphPixels.name(),
+        |c: Caller<'_, T>,
+         h: Handle,
+         index: i32,
+         x: f32,
+         y: f32,
+         aa: i32,
+         fm: i32,
+         a: f64,
+         b: f64,
+         m: f64,
+         d: f64,
+         e: f64,
+         f: f64|
+         -> Result<pixels::Rect> {
+            let run = read(&c, &h)?;
+            let mut ink = pixels::Pixels::new([a, b, m, d, e, f], aa, fm);
+            let range = if index < 0 {
+                0..run.glyphs.len()
+            } else {
+                index as usize..index as usize + 1
+            };
+            for i in range {
+                let Some(g) = run.glyphs.get(i) else { break };
+                ink.glyph(&run.face, run.size, g.id, run.combined(i), g.x + x, g.y + y);
+            }
+            Ok(ink.finish(false))
+        },
+    )?;
+    linker.func_wrap(
+        abi::MODULE,
         Import::GlyphEdit.name(),
         |c: Caller<'_, T>, h: Handle, i: i32, x: f32, y: f32| -> Result<()> {
             let mut r = read(&c, &h)?;

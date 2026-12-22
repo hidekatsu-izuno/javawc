@@ -346,7 +346,7 @@ pub(in crate::wasm::bytecode) fn around_invoke<R: Read + Seek>(
     {
         return Ok(Vec::new());
     }
-    let mut validated = [vec![], vec![], vec![]];
+    let mut validated = [vec![], vec![], vec![], vec![]];
     let class_annotations = &annotations;
     let mut common = bindings(&annotations, linker)?;
     let mut parent = linker.classes.parent(class);
@@ -530,9 +530,14 @@ pub(in crate::wasm::bytecode) fn around_invoke<R: Read + Seek>(
         stage.bindings = construction;
         result.insert(position, stage);
     }
-    for (name, targets) in ["javawcBefore", "javawcAfter", "javawcAround"]
-        .into_iter()
-        .zip(validated)
+    for (name, targets) in [
+        "javawcBefore",
+        "javawcAfter",
+        "javawcAround",
+        "javawcInvalidOverride",
+    ]
+    .into_iter()
+    .zip(validated)
     {
         if !targets.is_empty() {
             result.insert(position, validation::stage(name, targets, linker)?);

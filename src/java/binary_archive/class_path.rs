@@ -227,6 +227,7 @@ impl Archives {
 // directly and never populate the whole-JAR index.
 #[derive(Clone)]
 pub(super) struct CachedLibrary {
+    modified: i64,
     view: super::JarView,
     pub(super) archive: Library,
     index: Rc<[OnceCell<(u16, Arc<UnitIndex>)>; 2]>,
@@ -263,6 +264,7 @@ impl CachedLibrary {
                 index,
                 library: None,
                 jar_fragment: false,
+                archive_modified: self.modified,
             },
             Dependency::Jar(self.archive),
         ))
@@ -310,9 +312,10 @@ impl Archives {
             .with_context(|| format!("reading {}", path.display()))?;
         // A filesystem read failure is an error. An unreadable ZIP, including
         // a truncated central directory, is skipped by the class loader.
-        let Ok(archive) = self.open_snapshot(snapshot) else {
+        let Ok(mut archive) = self.open_snapshot(snapshot) else {
             return Ok(None);
         };
+        archive.modified = file.metadata()?.modified().map(super::modified_millis).unwrap_or(0);
         self.paths.insert(key, archive.clone());
         Ok(Some(archive))
     }
@@ -323,6 +326,7 @@ impl Archives {
             Ok(i) => Ok(bucket[i].1.clone()),
             Err(i) => {
                 let library = CachedLibrary {
+                    modified: 0,
                     view: self.view,
                     archive: Library::new(Cursor::new(data.clone()))?,
                     index: Default::default(),
@@ -427,6 +431,7 @@ impl Archives {
                     }),
                     library: None,
                     jar_fragment: false,
+                    archive_modified: 0,
                 },
                 Dependency::Directory(directory),
             ));

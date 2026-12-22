@@ -46,7 +46,9 @@ javac --release 8 -Xlint:-options -d "$work/classes" "tests/fixtures/$probe.java
 compare() {
     local archive=$1 layout=$2
     "$java" -Djava.awt.headless=true -Djavax.accessibility.assistive_technologies= -jar "$archive" >"$work/ref"
-    "$cli" compile --java-version "$version" "$archive" -o "$work/app.wasm"
+    local options=()
+    if [[ $archive == *.war ]]; then options=(--command); fi
+    "$cli" compile --java-version "$version" "${options[@]}" "$archive" -o "$work/app.wasm"
     mv "$archive" "$archive.saved"
     "$cli" run "$work/app.wasm" -- virtual >"$work/out"
     diff -u "$work/ref" "$work/out"

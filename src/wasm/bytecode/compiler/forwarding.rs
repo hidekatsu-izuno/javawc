@@ -103,7 +103,54 @@ impl Method {
             }
             Self::Unsupported => throw(Builtin::UnsupportedOperationException, l, c),
             Self::Contains => {
-                c.extend([LocalGet(0),LocalGet(1),LocalGet(2),Call(virtual_call(Builtin::Compiler(JavaFileManager),"inferBinaryName","(Ljavax/tools/JavaFileManager$Location;Ljavax/tools/JavaFileObject;)Ljava/lang/String;",l)?),RefIsNull,I32Eqz]);
+                nonnull(1, l, c);
+                nonnull(2, l, c);
+                // Only the standard manager's own files have a backing path.
+                // In particular a forwarding file is not itself a path file.
+                for file in [PathFileObject, ArchiveFileObject] {
+                    let index = l.classes.load_builtin(Builtin::Compiler(file));
+                    c.extend([
+                        LocalGet(2),
+                        RefTestNonNull(wasm_encoder::HeapType::Concrete(index)),
+                    ]);
+                }
+                c.extend([I32Or, I32Eqz, If(E)]);
+                throw(Builtin::IllegalArgumentException, l, c);
+                c.push(End);
+                // inferBinaryName rejects module-oriented locations. For those
+                // locations resolve the containing module by file instead.
+                c.extend([
+                    LocalGet(1),
+                    Call(virtual_call(
+                        Builtin::Compiler(FileManagerLocation),
+                        "isModuleOrientedLocation",
+                        "()Z",
+                        l,
+                    )?),
+                    If(BlockType::Result(PAYLOAD)),
+                    LocalGet(0),
+                    LocalGet(1),
+                    LocalGet(2),
+                    Call(virtual_call(
+                        Builtin::Compiler(JavaFileManager),
+                        "getLocationForModule",
+                        "(Ljavax/tools/JavaFileManager$Location;Ljavax/tools/JavaFileObject;)Ljavax/tools/JavaFileManager$Location;",
+                        l,
+                    )?),
+                    Else,
+                    LocalGet(0),
+                    LocalGet(1),
+                    LocalGet(2),
+                    Call(virtual_call(
+                        Builtin::Compiler(JavaFileManager),
+                        "inferBinaryName",
+                        "(Ljavax/tools/JavaFileManager$Location;Ljavax/tools/JavaFileObject;)Ljava/lang/String;",
+                        l,
+                    )?),
+                    End,
+                    RefIsNull,
+                    I32Eqz,
+                ]);
             }
             Self::Origin(java) => origin(java, l, c)?,
             Self::Delegate(owner, n, d) => {

@@ -95,46 +95,16 @@ impl Op {
                     I32And,
                     If(E),
                 ]);
-                window::dispatch(0, 3, 4, 203, l, c)?;
+                window::dispatch(0, 203, l, c)?;
                 c.push(Else);
-                window::dispatch(0, 3, 4, 204, l, c)?;
+                window::dispatch(0, 204, l, c)?;
                 c.extend([End, End]);
-                let listener = Builtin::Desktop(WindowStateListener);
-                let link = l.classes.load_builtin(LINK);
-                field(class, LISTENERS, 0, c);
                 c.extend([
-                    LocalTee(3),
-                    RefIsNull,
-                    I32Eqz,
-                    If(E),
-                    LocalGet(0),
-                    I32Const(209),
-                    LocalGet(2),
-                    LocalGet(1),
-                    NIL,
+                    LocalGet(0), LocalGet(0), I32Const(209), LocalGet(2), LocalGet(1), NIL,
                     StructNew(l.builtin_instance(Builtin::Desktop(WindowEvent))),
-                    LocalSet(4),
-                    Loop(E),
+                    Call(routing::send(l)?),
                 ]);
-                field(link, 0, 3, c);
-                field(link, 1, 3, c);
-                c.extend([
-                    LocalSet(3),
-                    LocalGet(4),
-                    Call(virtual_call(
-                        listener,
-                        "windowStateChanged",
-                        WINDOW_EVENT,
-                        l,
-                    )?),
-                    LocalGet(3),
-                    RefIsNull,
-                    I32Eqz,
-                    BrIf(0),
-                    End,
-                    End,
-                ]);
-                return Ok(vec![ValType::I32, PAYLOAD, PAYLOAD]);
+                return Ok(vec![ValType::I32]);
             }
         }
         Ok(vec![])

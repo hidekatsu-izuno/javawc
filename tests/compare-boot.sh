@@ -103,7 +103,9 @@ MANIFEST
     entries+=("$other/classes")
     (cd "$root" && jar c0fm "$archive" "$work/manifest" org META-INF ParentBridge.class order.txt "$path/classpath.idx" "${entries[@]}")
     "$reference_java" -jar "$archive" >"$work/reference"
-    "$cli" compile --java-version "$version" "$archive" -o "$archive.wasm"
+    local options=()
+    if [[ $ext == war ]]; then options=(--command); fi
+    "$cli" compile --java-version "$version" "${options[@]}" "$archive" -o "$archive.wasm"
     # Only the Wasm artifact is available at its original path during execution.
     mkdir "$work/hidden"
     mv "$work/invalid.jar" "$work/external.jar" "$work/parent dir" "$archive" "$work/hidden/"
@@ -111,7 +113,7 @@ MANIFEST
     mv "$work/hidden/"* "$work/"
     rmdir "$work/hidden"
     diff -u "$work/reference" "$work/actual"
-    "$cli" run --java-version "$version" "$archive" -- >"$work/direct"
+    "$cli" run --java-version "$version" "${options[@]}" "$archive" -- >"$work/direct"
     diff -u "$work/reference" "$work/direct"
     echo "PASS $launcher (Java $version)"
 }
@@ -149,7 +151,9 @@ compare_boot_path() {
         jar u0f "$archive" "$path/lib/stored.jar"
     )
     "$reference_java" -jar "$archive" "$path" >"$work/reference"
-    "$cli" compile --java-version "$version" "$archive" -o "$archive.wasm"
+    local options=()
+    if [[ $ext == war ]]; then options=(--command); fi
+    "$cli" compile --java-version "$version" "${options[@]}" "$archive" -o "$archive.wasm"
     mv "$archive" "$archive.hidden"
     "$cli" run "$archive.wasm" -- "$path" >"$work/actual"
     diff -u "$work/reference" "$work/actual"

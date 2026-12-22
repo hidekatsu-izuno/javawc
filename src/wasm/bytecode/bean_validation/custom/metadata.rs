@@ -14,7 +14,7 @@ pub(in crate::wasm::bytecode::bean_validation) const LOOKUP: &str =
 
 #[derive(Default)]
 pub(super) struct Catalog {
-    rules: Vec<RuntimeAnnotation>,
+    rules: Vec<index::Rule>,
     types: Vec<Vec<String>>,
     by_type: BTreeMap<String, Vec<u32>>,
     mapped_ids: BTreeMap<u32, u32>,
@@ -23,13 +23,13 @@ pub(super) struct Catalog {
 impl Registry {
     pub(in crate::wasm::bytecode::bean_validation) fn annotations(
         &self,
-    ) -> impl Iterator<Item = (&RuntimeAnnotation, &Vec<String>)> {
+    ) -> impl Iterator<Item = (&index::Rule, &Vec<String>)> {
         self.catalog.rules.iter().zip(&self.catalog.types)
     }
     pub(in crate::wasm::bytecode::bean_validation) fn register_member(
         &mut self,
         ty: &str,
-        rules: &[RuntimeAnnotation],
+        rules: &[index::Rule],
         targets: &[container::TargetRules],
     ) {
         for rule in rules {
@@ -43,7 +43,7 @@ impl Registry {
     }
     pub(in crate::wasm::bytecode::bean_validation) fn register(
         &mut self,
-        a: &RuntimeAnnotation,
+        a: &index::Rule,
         ty: &str,
     ) {
         if !self.contains(&a.descriptor) && !a.descriptor.starts_with(index::PREFIX) {
@@ -55,6 +55,9 @@ impl Registry {
                 types.push(ty.to_owned());
             }
             return;
+        }
+        if a.implicit.is_some() {
+            self.register(&a.declared(), ty);
         }
         self.catalog.types.push(vec![ty.to_owned()]);
         let id = self.catalog.rules.len() as u32;
@@ -89,7 +92,7 @@ impl Registry {
             }
         }
     }
-    fn lookup(&self, a: &RuntimeAnnotation) -> Option<u32> {
+    fn lookup(&self, a: &index::Rule) -> Option<u32> {
         self.catalog
             .by_type
             .get(&a.descriptor)?
@@ -97,7 +100,7 @@ impl Registry {
             .copied()
             .find(|&i| self.catalog.rules[i as usize] == *a)
     }
-    pub(in crate::wasm::bytecode::bean_validation) fn id(&self, a: &RuntimeAnnotation) -> u32 {
+    pub(in crate::wasm::bytecode::bean_validation) fn id(&self, a: &index::Rule) -> u32 {
         let id = self.lookup(a).expect("registered constraint");
         if self.mapped {
             self.catalog.mapped_ids.get(&id).copied().unwrap_or(id)
@@ -133,14 +136,16 @@ fn frozen<R: Read + Seek>(slot: u32, kind: &str, l: &mut Linker<R>, c: &mut Code
 }
 
 fn class_set<R: Read + Seek>(
-    a: &RuntimeAnnotation,
+    a: &index::Rule,
     name: &str,
     slot: u32,
     l: &mut Linker<R>,
     c: &mut Code,
 ) -> Result<()> {
     let mut names = Vec::new();
-    if let Some(A::Array(items)) = a.elements.get(name) {
+    if slot == GROUPS {
+        names = index::group_names(a);
+    } else if let Some(A::Array(items)) = a.elements.get(name) {
         for item in items {
             if let A::Class(d) = item
                 && let Some(name) = internal(d)
@@ -148,9 +153,6 @@ fn class_set<R: Read + Seek>(
                 names.push(name);
             }
         }
-    }
-    if names.is_empty() && slot == GROUPS {
-        names.push(index::DEFAULT_GROUP);
     }
     for name in names {
         let ty = l.classes.load(name)?;

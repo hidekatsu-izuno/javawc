@@ -238,6 +238,18 @@ pub(crate) fn runtime_annotations(
     namespace: super::JakartaNamespace<'_>,
     include: impl Fn(&str) -> bool,
 ) -> Result<Vec<RuntimeAnnotation>> {
+    declarations_with_members(bytes, namespace, include, None, |_, _, _| Ok(()))
+}
+
+/// Share the decoded constant pool between class and member annotations.
+/// Read member names only for annotations requested by the caller.
+pub(crate) fn declarations_with_members(
+    bytes: &[u8],
+    namespace: super::JakartaNamespace<'_>,
+    include: impl Fn(&str) -> bool,
+    member_filter: Option<fn(&str) -> bool>,
+    mut member: impl FnMut(bool, String, RuntimeAnnotation) -> Result<()>,
+) -> Result<Vec<RuntimeAnnotation>> {
     let mut input = Reader::new(bytes);
     ensure!(input.u32()? == 0xcafebabe, "invalid classfile magic");
     input.bytes(4)?; // Version
@@ -247,10 +259,24 @@ pub(crate) fn runtime_annotations(
     input.bytes(6)?; // Access flags, this class, and superclass
     let interfaces = usize::from(input.u16()?);
     input.bytes(interfaces * 2)?;
-    for _ in 0..2 {
+    for method in [false, true] {
         for _ in 0..input.u16()? {
-            input.bytes(6)?; // Access flags, name, and descriptor
-            attributes(&pool, &mut input, |_, _| Ok(()))?;
+            let Some(filter) = member_filter else {
+                input.bytes(6)?;
+                attributes(&pool, &mut input, |_, _| Ok(()))?;
+                continue;
+            };
+            let access = input.u16()?;
+            let name = input.u16()?;
+            input.u16()?; // descriptor
+            attributes(&pool, &mut input, |attribute, data| {
+                if attribute == "RuntimeVisibleAnnotations" && access & super::STATIC == 0 {
+                    for annotation in read_attribute(&pool, data, filter)? {
+                        member(method, pool.text(name)?, annotation)?;
+                    }
+                }
+                Ok(())
+            })?;
         }
     }
     let mut annotations = None;

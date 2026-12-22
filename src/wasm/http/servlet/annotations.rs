@@ -8,6 +8,8 @@ use super::descriptor::Registration;
 
 #[derive(Default)]
 pub(super) struct DeploymentAnnotations {
+    pub resource_lookups: Vec<(String, String, Option<String>)>,
+    pub data_sources: Vec<crate::java::classfile::RuntimeAnnotation>,
     pub servlets: Vec<AnnotatedServlet>,
     pub filters: Vec<AnnotatedFilter>,
     pub listeners: Vec<String>,

@@ -6,6 +6,8 @@ use super::{
 };
 use anyhow::{Result, bail};
 
+const COOKIE_CONFIG: &str = "jakarta/servlet/SessionCookieConfig";
+const JSP_CONFIG: &str = "jakarta/servlet/descriptor/JspConfigDescriptor";
 const CONNECTION: &str = "jakarta/servlet/ServletConnection";
 const MAPPING: &str = "jakarta/servlet/http/HttpServletMapping";
 const PRINCIPAL: &str = "java/security/Principal";
@@ -52,6 +54,11 @@ const GETTERS: &[Getter] = getters! {
         requestURL: getRequestURL => "Ljava/lang/StringBuffer;",
         servletPath: getServletPath => TEXT,
         pathInfo: getPathInfo => TEXT,
+        pathTranslated: getPathTranslated => TEXT,
+        inputStream: getInputStream => "Ljakarta/servlet/ServletInputStream;",
+        reader: getReader => "Ljava/io/BufferedReader;",
+        parts: getParts => "Ljava/util/Collection;",
+        asyncContext: getAsyncContext => "Ljakarta/servlet/AsyncContext;",
         queryString: getQueryString => TEXT,
         characterEncoding: getCharacterEncoding => TEXT,
         contentType: getContentType => TEXT,
@@ -104,6 +111,9 @@ const GETTERS: &[Getter] = getters! {
     }
     RES => {
         status: getStatus => "I",
+        trailerFields: getTrailerFields => "Ljava/util/function/Supplier;",
+        outputStream: getOutputStream => "Ljakarta/servlet/ServletOutputStream;",
+        writer: getWriter => "Ljava/io/PrintWriter;",
         committed: isCommitted => "Z",
         contentType: getContentType => TEXT,
         characterEncoding: getCharacterEncoding => TEXT,
@@ -125,7 +135,28 @@ const GETTERS: &[Getter] = getters! {
         initParameterNames: getInitParameterNames => NAMES,
         servletContext: getServletContext => APPLICATION,
     }
+    COOKIE_CONFIG => {
+        name: getName => TEXT,
+        domain: getDomain => TEXT,
+        path: getPath => TEXT,
+        comment: getComment => TEXT,
+        httpOnly: isHttpOnly => "Z",
+        secure: isSecure => "Z",
+        maxAge: getMaxAge => "I",
+        attributes: getAttributes => "Ljava/util/Map;",
+    }
+    JSP_CONFIG => {
+        taglibs: getTaglibs => "Ljava/util/Collection;",
+        jspPropertyGroups: getJspPropertyGroups => "Ljava/util/Collection;",
+    }
     CONTEXT => {
+        sessionCookieConfig: getSessionCookieConfig => "Ljakarta/servlet/SessionCookieConfig;",
+        jspConfigDescriptor: getJspConfigDescriptor => "Ljakarta/servlet/descriptor/JspConfigDescriptor;",
+        defaultSessionTrackingModes: getDefaultSessionTrackingModes => "Ljava/util/Set;",
+        effectiveSessionTrackingModes: getEffectiveSessionTrackingModes => "Ljava/util/Set;",
+        servletRegistrations: getServletRegistrations => "Ljava/util/Map;",
+        filterRegistrations: getFilterRegistrations => "Ljava/util/Map;",
+        classLoader: getClassLoader => "Ljava/lang/ClassLoader;",
         contextPath: getContextPath => TEXT,
         servletContextName: getServletContextName => TEXT,
         virtualServerName: getVirtualServerName => TEXT,
@@ -302,15 +333,7 @@ impl Getter {
             }
             _ => unreachable!(),
         }
-        if matches!(
-            self.ty,
-            APPLICATION
-                | "Ljakarta/servlet/http/HttpSession;"
-                | "Ljakarta/servlet/ServletConfig;"
-                | "Ljakarta/servlet/ServletConnection;"
-                | "Ljakarta/servlet/http/HttpServletMapping;"
-                | "Ljava/security/Principal;"
-        ) {
+        if self.receiver_type().is_some() {
             helpers.properties.servlet = true;
         }
         if self.ty == "[Ljakarta/servlet/http/Cookie;" {

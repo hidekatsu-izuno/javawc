@@ -102,6 +102,9 @@ impl Access {
             W::I32Eqz,
             W::If(BlockType::Empty),
         ]);
+        if linker.classes.target_release() >= 9 {
+            self.child(caller, module, mirror, linker, &mut code)?;
+        }
         field(module, language::module::ID, MODULE, &mut code);
         code.extend([
             W::LocalSet(OWNER),
@@ -170,9 +173,151 @@ impl Access {
         }
         code.push(W::End);
         Ok(Body::new(
-            [ValType::I32; 3].into_iter().chain([PAYLOAD]),
+            [ValType::I32; 3].into_iter().chain([PAYLOAD; 4]),
             code,
         ))
+    }
+
+    fn child<R: Read + Seek>(
+        self,
+        caller: Option<u32>,
+        module: u32,
+        mirror: u32,
+        l: &mut Linker<R>,
+        c: &mut Vec<W<'static>>,
+    ) -> Result<()> {
+        use crate::wasm::bytecode::{collections, concat, documents::virtual_call, exceptions};
+        use W::{Call, LocalGet as Get, LocalSet as Set, LocalTee as Tee};
+        const MODULE: u32 = 5;
+        const NAME: u32 = 6;
+        const PACKAGE: u32 = 7;
+        const URL: u32 = 8;
+        const SLASH: u32 = 4;
+        const EMPTY: BlockType = BlockType::Empty;
+        let owner = Builtin::Language(language::Class::Module);
+        field(module, language::module::RESOLVED, MODULE, c);
+        c.extend([W::RefIsNull, W::I32Eqz, W::If(EMPTY)]);
+        loader::resource_name((self != Self::Module).then_some(mirror), l, c)?;
+        c.push(Set(NAME));
+        // Only non-class resources in actual packages are encapsulated.
+        if self != Self::Module
+            || caller
+                .is_none_or(|id| l.classes.class_module_id(id) != l.classes.module_id("java.base"))
+        {
+            c.extend([
+                W::Block(EMPTY),
+                Get(NAME),
+                Call(concat::word(".class", l)),
+                Call(virtual_call(
+                    Builtin::String,
+                    "endsWith",
+                    "(Ljava/lang/String;)Z",
+                    l,
+                )?),
+                W::BrIf(0),
+                Get(NAME),
+                W::I32Const(47),
+                Call(virtual_call(Builtin::String, "lastIndexOf", "(I)I", l)?),
+                Tee(SLASH),
+                W::I32Const(0),
+                W::I32LeS,
+                W::BrIf(0),
+                Get(MODULE),
+                Call(virtual_call(owner, "getPackages", "()Ljava/util/Set;", l)?),
+                Get(NAME),
+                W::I32Const(0),
+                Get(SLASH),
+                Call(virtual_call(
+                    Builtin::String,
+                    "substring",
+                    "(II)Ljava/lang/String;",
+                    l,
+                )?),
+                W::I32Const(47),
+                W::I32Const(46),
+                Call(virtual_call(
+                    Builtin::String,
+                    "replace",
+                    "(CC)Ljava/lang/String;",
+                    l,
+                )?),
+                Tee(PACKAGE),
+                Call(virtual_call(
+                    Builtin::Collections(collections::Class::Set),
+                    "contains",
+                    "(Ljava/lang/Object;)Z",
+                    l,
+                )?),
+                W::I32Eqz,
+                W::BrIf(0),
+                Get(MODULE),
+                Get(PACKAGE),
+            ]);
+            let descriptor = if let Some(id) = caller {
+                c.extend([
+                    Call(l.class_mirror(id).1),
+                    W::RefCastNonNull(HeapType::Concrete(mirror)),
+                    W::StructGet {
+                        struct_type_index: mirror,
+                        field_index: lookup::MODULE,
+                    },
+                ]);
+                "(Ljava/lang/String;Ljava/lang/Module;)Z"
+            } else {
+                "(Ljava/lang/String;)Z"
+            };
+            c.extend([
+                Call(virtual_call(owner, "isOpen", descriptor, l)?),
+                W::BrIf(0),
+                W::RefNull(NULL_REF),
+                W::Return,
+                W::End,
+            ]);
+        }
+        if self != Self::Module {
+            exceptions::open_catch(c);
+        }
+        field(module, language::module::LOADER, MODULE, c);
+        field(module, 0, MODULE, c);
+        c.extend([
+            Get(NAME),
+            Call(virtual_call(
+                Builtin::ClassLoader,
+                "findResource",
+                "(Ljava/lang/String;Ljava/lang/String;)Ljava/net/URL;",
+                l,
+            )?),
+        ]);
+        if self.lookup() == Lookup::Stream {
+            loader::open_url(URL, Builtin::SecurityException, l, c)?;
+        } else {
+            c.push(W::Return);
+        }
+        // Class absorbs IO failures. Module.getResourceAsStream propagates them.
+        if self != Self::Module {
+            exceptions::close_catch(c);
+            c.extend([
+                Tee(URL),
+                W::RefTestNonNull(HeapType::Concrete(l.exception(Builtin::IOException))),
+            ]);
+            if self.lookup() == Lookup::Stream {
+                c.extend([
+                    Get(URL),
+                    W::RefTestNonNull(HeapType::Concrete(l.exception(Builtin::SecurityException))),
+                    W::I32Or,
+                ]);
+            }
+            c.extend([
+                W::If(EMPTY),
+                W::RefNull(NULL_REF),
+                W::Return,
+                W::End,
+                Get(URL),
+                W::Throw(exceptions::TAG),
+            ]);
+        }
+        c.push(W::End);
+        Ok(())
     }
 
     fn prefix(self, mirror: u32, code: &mut Vec<W<'static>>) {

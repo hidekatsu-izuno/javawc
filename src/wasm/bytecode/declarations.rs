@@ -3052,7 +3052,7 @@ pub(super) fn access(builtin: Builtin, release: u16) -> u16 {
         Builtin::SecurityDomain(class) => return class.access(),
         Builtin::Logging(class) => return class.flags(),
         Builtin::Language(super::language::Class::LayerController | super::language::Class::UnicodeBlock) => return PUBLIC | STATIC | FINAL,
-        Builtin::Language(super::language::Class::ComposedModuleFinder | super::language::Class::EmptyModuleFinder) => return FINAL,
+        Builtin::Language(super::language::Class::ComposedModuleFinder | super::language::Class::PathModuleFinder) => return FINAL,
         Builtin::Language(super::language::Class::CharacterSubset) => return PUBLIC | STATIC,
         Builtin::SystemLogging(class) => return class.access(),
         Builtin::NullInputStream | Builtin::NullOutputStream => return 0,
@@ -3152,6 +3152,7 @@ pub(super) fn access(builtin: Builtin, release: u16) -> u16 {
             | super::language::Class::RuntimeVersion,
         )
         | Builtin::ArchiveClassLoader
+        | Builtin::LayerClassLoader
         | Builtin::BootClassLoader
         | Builtin::UrlLoaderResources
         | Builtin::ArchiveInputStream => return PUBLIC | FINAL,
@@ -3222,7 +3223,7 @@ pub(super) fn interfaces(builtin: Builtin, release: u16) -> Vec<Builtin> {
         Builtin::Language(super::language::Class::ModuleReader) => {
             vec![Builtin::Closeable]
         }
-        Builtin::Language(super::language::Class::ComposedModuleFinder | super::language::Class::EmptyModuleFinder | super::language::Class::SystemModuleFinder) => {
+        Builtin::Language(super::language::Class::ComposedModuleFinder | super::language::Class::PathModuleFinder | super::language::Class::SystemModuleFinder) => {
             vec![Builtin::Language(super::language::Class::ModuleFinder)]
         }
         Builtin::Language(super::language::Class::FrameImpl) => {
@@ -3837,6 +3838,7 @@ pub(super) fn members(builtin: Builtin, kind: MemberKind, release: u16) -> Vec<(
                 (PRIVATE | FINAL, "mostSigBits", "J"),
                 (PRIVATE | FINAL, "leastSigBits", "J"),
             ],
+            super::desktop::widgets::legacy::OWNER => super::desktop::widgets::legacy::FIELDS,
             super::desktop::widgets::bag::MANAGER => super::desktop::widgets::bag::TRACKS,
             super::desktop::widgets::bag::CELL => super::desktop::widgets::bag::FIELDS,
             Builtin::Desktop(super::desktop::Class::Image) => &[(PROTECTED, "accelerationPriority", "F")],
@@ -3845,6 +3847,10 @@ pub(super) fn members(builtin: Builtin, kind: MemberKind, release: u16) -> Vec<(
             super::desktop::point::INSETS => &[
                 (PUBLIC, "top", "I"), (PUBLIC, "left", "I"),
                 (PUBLIC, "bottom", "I"), (PUBLIC, "right", "I"),
+            ],
+            Builtin::Desktop(super::desktop::Class::AWTEventMulticaster) => &[
+                (PROTECTED | FINAL, "a", "Ljava/util/EventListener;"),
+                (PROTECTED | FINAL, "b", "Ljava/util/EventListener;"),
             ],
             Builtin::Desktop(super::desktop::Class::Font) => &[
                 (PROTECTED, "name", "Ljava/lang/String;"),
@@ -4602,6 +4608,9 @@ pub(super) fn object_constants(builtin: Builtin, release: u16) -> Option<&'stati
 }
 
 fn object_constant_type(builtin: Builtin, name: &str) -> Builtin {
+    if builtin == Builtin::Desktop(super::desktop::Class::Component) && name == "LOCK" {
+        return Builtin::Object;
+    }
     if builtin == Builtin::Desktop(super::desktop::Class::DragSource) && name.starts_with("Default") {
         return Builtin::Desktop(super::desktop::Class::AwtCursor);
     }

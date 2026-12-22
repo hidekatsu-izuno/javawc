@@ -1,0 +1,23 @@
+#!/usr/bin/env bash
+# Jakarta Validation 3.1 ValidateOnExecution inheritance, including invalid overrides.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+repo="${MAVEN_REPO_LOCAL:-$HOME/.m2/repository}"
+weld="${JAVAWC_WELD:-$repo/org/jboss/weld/se/weld-se-shaded/6.0.3.Final/weld-se-shaded-6.0.3.Final.jar}"
+api="$repo/jakarta/validation/jakarta.validation-api/3.1.1/jakarta.validation-api-3.1.1.jar"
+tomcat="$repo/org/apache/tomcat/embed/tomcat-embed-core/11.0.27/tomcat-embed-core-11.0.27.jar"
+work=$(mktemp -d)
+trap 'rm -rf "$work"' EXIT
+javac --release 17 -cp "$weld:$api:$tomcat" -d "$work/app/WEB-INF/classes" tests/fixtures/ServletValidationHierarchyProbe.java
+jar cf "$work/app.war" -C "$work/app" .
+expected='null/null/violation/null/violation/violation/ValidationException/ValidationException/5'
+printf '%s\n' "$expected" "$expected" >"$work/expected"
+cli=target/debug/javawc-cli
+for mode in core component; do
+    flags=()
+    if [[ $mode == component ]]; then flags+=(--wasi-http-component); fi
+    "$cli" compile "${flags[@]}" "$work/app.war" -o "$work/app.wasm"
+    python3 tests/fixtures/serve_injection.py "$cli" "$work/app.wasm" >"$work/actual"
+    diff -u "$work/expected" "$work/actual"
+    echo "PASS CDI validation inheritance $mode"
+done

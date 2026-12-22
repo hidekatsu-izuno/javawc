@@ -875,6 +875,7 @@ pub(super) fn close_server<R: Read + Seek>(
             c.extend([Br(0), End, End, End]);
         }
     }
+    buffer::close(class, l, c)?;
     c.extend([
         LocalGet(3),
         RefIsNull,

@@ -1,5 +1,7 @@
 import java.awt.*;
 import java.awt.event.*;
+import java.util.EventListener;
+import java.io.*;
 
 public class AwtInputEventsProbe {
     static class Source implements Adjustable, ItemSelectable {
@@ -22,7 +24,252 @@ public class AwtInputEventsProbe {
         public void addItemListener(ItemListener l) {}
         public void removeItemListener(ItemListener l) {}
     }
-    public static void main(String[] args) {
+    static void wheel(MouseWheelEvent event) {
+        System.out.println(event.getX() + " " + event.getY() + " " + event.getXOnScreen()
+                + " " + event.getYOnScreen() + " " + event.getScrollType() + " "
+                + event.getScrollAmount() + " " + event.getWheelRotation() + " "
+                + event.getPreciseWheelRotation() + " " + event.getUnitsToScroll() + " "
+                + event.getClickCount() + " " + event.isPopupTrigger() + " " + event.getButton());
+    }
+    static class Counter implements ActionListener, Serializable {
+        private static final long serialVersionUID = 1;
+        final int value;
+        static int calls;
+        Counter(int n) { value = n; }
+        public void actionPerformed(ActionEvent e) { calls += value; }
+    }
+    static class Pair extends AWTEventMulticaster {
+        Pair(EventListener left, EventListener right) { super(left, right); }
+        boolean same(EventListener left, EventListener right) { return a == left && b == right; }
+        void write(ObjectOutputStream out) throws IOException { save(out, "action", this); }
+    }
+    static void multicaster() throws Exception {
+        ActionListener first = e -> System.out.print("A");
+        ActionListener second = e -> System.out.print("B");
+        ActionListener both = AWTEventMulticaster.add(first, second);
+        ActionListener three = AWTEventMulticaster.add(both, first);
+        ActionEvent event = new ActionEvent(new Canvas(), 1001, "test");
+        three.actionPerformed(event);
+        AWTEventMulticaster.remove(three, first).actionPerformed(event);
+        AWTEventMulticaster.remove(three, second).actionPerformed(event);
+        both.actionPerformed(event);
+        System.out.println();
+        System.out.println((AWTEventMulticaster.remove(three, first) == both)
+                + " " + (AWTEventMulticaster.remove(three, new Counter(1)) == three)
+                + " " + (AWTEventMulticaster.add(first, null) == first)
+                + " " + (AWTEventMulticaster.remove(first, first) == null));
+        ActionListener[] leaves = AWTEventMulticaster.getListeners(three, ActionListener.class);
+        System.out.println(leaves.length + " " + (leaves[1] == second)
+                + " " + (leaves.getClass() == ActionListener[].class)
+                + " " + AWTEventMulticaster.getListeners(three, KeyListener.class).length);
+        leaves[0] = null;
+        System.out.println(AWTEventMulticaster.getListeners(three, EventListener.class)[0] == first);
+        try { AWTEventMulticaster.getListeners(first, null); throw new AssertionError(); }
+        catch (NullPointerException ex) { System.out.println(ex.getMessage()); }
+        Counter saved = new Counter(42);
+        Pair pair = new Pair(first, saved);
+        System.out.println(pair.same(first, saved) + " "
+                + (AWTEventMulticaster.getListeners(pair, Counter.class)[0] == saved));
+        ByteArrayOutputStream bytes = new ByteArrayOutputStream();
+        ObjectOutputStream out = new ObjectOutputStream(bytes);
+        pair.write(out);
+        out.writeObject(null);
+        out.close();
+        ObjectInputStream in = new ObjectInputStream(new ByteArrayInputStream(bytes.toByteArray()));
+        System.out.println(in.readObject() + " " + ((Counter) in.readObject()).value
+                + " " + (in.readObject() == null));
+        ActionListener many = null;
+        for (int i = 1; i <= 256; i++) many = AWTEventMulticaster.add(many, new Counter(i));
+        many.actionPerformed(event);
+        Counter[] order = AWTEventMulticaster.getListeners(many, Counter.class);
+        System.out.println(order.length + " " + order[100].value + " " + Counter.calls);
+        Canvas child = new Canvas();
+        Container parent = new Container();
+        HierarchyEvent change = new HierarchyEvent(child, HierarchyEvent.HIERARCHY_CHANGED, child, parent,
+                HierarchyEvent.PARENT_CHANGED | HierarchyEvent.SHOWING_CHANGED);
+        HierarchyListener a = e -> System.out.print((e.getComponent() == child) + " " + e.getChangeFlags());
+        HierarchyListener b = e -> System.out.println(" " + (e.getChanged() == child)
+                + " " + (e.getChangedParent() == parent));
+        AWTEventMulticaster.add(a, b).hierarchyChanged(change);
+        HierarchyBoundsListener moved = new HierarchyBoundsAdapter() {
+            public void ancestorMoved(HierarchyEvent e) { System.out.println(e.getID() + " " + e.getChangeFlags()); }
+        };
+        AWTEventMulticaster.add(moved, moved).ancestorMoved(
+                new HierarchyEvent(child, HierarchyEvent.ANCESTOR_MOVED, parent, null));
+        HierarchyListener listener = e -> System.out.println(e.getID() + " " + e.getChangeFlags()
+                + " " + (e.getComponent() == child) + " " + (e.getChangedParent() == parent));
+        child.addHierarchyListener(listener);
+        child.addHierarchyBoundsListener(moved);
+        child.dispatchEvent(change);
+        parent.add(child);
+        parent.setLocation(4, 8);
+        parent.remove(child);
+        child.removeHierarchyListener(listener);
+        child.removeHierarchyBoundsListener(moved);
+        System.out.println(child.getHierarchyListeners().length + child.getHierarchyBoundsListeners().length);
+    }
+    static class WrappedEvent extends AWTEvent {
+        WrappedEvent(Event e) { super(e); }
+    }
+    static class OldPanel extends Container {
+        boolean accept;
+        public boolean mouseDown(Event e, int x, int y) {
+            System.out.println("down " + x + " " + y + " " + e.clickCount + " " + e.when + " " + e.modifiers);
+            return accept;
+        }
+        public boolean keyDown(Event e, int key) {
+            System.out.println("key " + key + " " + e.shiftDown());
+            return true;
+        }
+        public boolean action(Event e, Object what) {
+            System.out.println("action " + what);
+            return true;
+        }
+    }
+    static void legacy() {
+        Event event = new Event("target", 88L, Event.MOUSE_DOWN, 3, 5, 9,
+                Event.SHIFT_MASK | Event.CTRL_MASK | Event.META_MASK, "argument");
+        event.translate(2, -1);
+        event.clickCount = 2;
+        event.evt = new Event(null, Event.ACTION_EVENT, "nested");
+        System.out.println(event.toString());
+        System.out.println(event.evt.toString());
+        WrappedEvent copy = new WrappedEvent(event);
+        System.out.println(copy.getID() + " " + copy.getSource());
+        OldPanel root = new OldPanel();
+        root.setLayout(null);
+        root.setSize(300, 240);
+        OldPanel leaf = new OldPanel();
+        leaf.setBounds(20, 30, 80, 50);
+        root.add(leaf);
+        System.out.println(leaf.postEvent(event) + " " + event.x + " " + event.y);
+        root.accept = true;
+        System.out.println(leaf.postEvent(event) + " " + event.x + " " + event.y);
+        leaf.accept = true;
+        root.deliverEvent(event);
+        System.out.println(event.x + " " + event.y);
+        leaf.postEvent(new Event(leaf, 44L, Event.KEY_ACTION, 0, 0, Event.F2, Event.SHIFT_MASK));
+        leaf.postEvent(new Event(leaf, Event.ACTION_EVENT, "direct"));
+        MouseEvent mouse = new MouseEvent(leaf, MouseEvent.MOUSE_PRESSED, 987,
+                InputEvent.BUTTON1_DOWN_MASK | InputEvent.SHIFT_DOWN_MASK, 10, 6, 2, false, 1);
+        leaf.dispatchEvent(mouse);
+        System.out.println(mouse.isConsumed());
+        MouseAdapter adapter = new MouseAdapter() {};
+        leaf.addMouseListener(adapter);
+        leaf.removeMouseListener(adapter);
+        leaf.dispatchEvent(mouse);
+    }
+    static class CustomEvent extends AWTEvent {
+        CustomEvent(Object source) { super(source, RESERVED_ID_MAX + 1); }
+    }
+
+    static class EventTarget extends Container {
+        protected void processEvent(AWTEvent e) {
+            System.out.println("process " + e.getID() + " " + (e.getSource() == this));
+            super.processEvent(e);
+        }
+        protected void processMouseEvent(MouseEvent e) {
+            System.out.println("mouse " + e.getX());
+            if (e.getX() > 0) super.processMouseEvent(e);
+        }
+        protected void processMouseMotionEvent(MouseEvent e) {
+            System.out.println("motion " + e.getY());
+        }
+        protected void processComponentEvent(ComponentEvent e) {
+            System.out.println("component " + e.getID());
+        }
+        protected void processHierarchyEvent(HierarchyEvent e) {
+            System.out.println("change " + e.getChangeFlags());
+        }
+        protected void processContainerEvent(ContainerEvent e) {
+            System.out.println("child " + (e.getChild().getParent() == this));
+            super.processContainerEvent(e);
+        }
+        void probe() {
+            MouseEvent click = new MouseEvent(this, MouseEvent.MOUSE_CLICKED, 7, 0, 4, 2, 1, false);
+            MouseEvent move = new MouseEvent(this, MouseEvent.MOUSE_MOVED, 7, 0, 3, 6, 0, false);
+            enableEvents(AWTEvent.MOUSE_MOTION_EVENT_MASK | AWTEvent.CONTAINER_EVENT_MASK);
+            dispatchEvent(click);
+            dispatchEvent(move);
+            enableEvents(AWTEvent.MOUSE_EVENT_MASK | AWTEvent.COMPONENT_EVENT_MASK);
+            disableEvents(AWTEvent.MOUSE_MOTION_EVENT_MASK);
+            dispatchEvent(click);
+            dispatchEvent(move);
+            dispatchEvent(new ComponentEvent(this, ComponentEvent.COMPONENT_MOVED));
+            disableEvents(AWTEvent.MOUSE_EVENT_MASK);
+            dispatchEvent(click);
+            addMouseListener(new MouseAdapter() {
+                public void mouseClicked(MouseEvent e) { System.out.println("listener"); }
+            });
+            dispatchEvent(click);
+            click.translatePoint(-4, 0);
+            dispatchEvent(click);
+            Canvas child = new Canvas();
+            add(child);
+            remove(child);
+            enableEvents(AWTEvent.HIERARCHY_EVENT_MASK);
+            Container parent = new Container();
+            parent.add(this);
+            parent.remove(this);
+            CustomEvent event = new CustomEvent(parent);
+            event.setSource(this);
+            dispatchEvent(event);
+        }
+    }
+
+    private static void peerLifecycle() {
+        Container root = new Container();
+        Panel panel = new Panel();
+        Canvas child = new Canvas();
+        HierarchyListener listener = e -> {
+            Component source = e.getComponent();
+            System.out.println((source == root ? "R" : source == panel ? "P" : "C")
+                    + (e.getChanged() == root ? "R" : e.getChanged() == panel ? "P" : "C")
+                    + (e.getChangedParent() == root ? "R" : e.getChangedParent() == panel ? "P" : "-")
+                    + " " + e.getChangeFlags() + " " + source.isDisplayable() + " " + source.isShowing());
+        };
+        root.addHierarchyListener(listener);
+        panel.addHierarchyListener(listener);
+        child.addHierarchyListener(listener);
+        System.out.println(child.getListeners(HierarchyListener.class)[0] == listener);
+        System.out.println(child.getListeners(ActionListener.class).length);
+        System.out.println(child.getListeners(java.util.EventListener.class).length);
+        System.out.println(root.isLightweight());
+        panel.add(child);
+        root.add(panel);
+        root.addNotify();
+        System.out.println(root.isLightweight() + " " + panel.isLightweight() + " " + child.isLightweight());
+        root.addNotify();
+        panel.setVisible(false);
+        child.setVisible(false);
+        panel.setVisible(true);
+        child.setVisible(true);
+        root.remove(panel);
+        root.add(panel);
+        root.removeNotify();
+        root.removeNotify();
+        child.addNotify();
+        child.removeNotify();
+        root.setVisible(false);
+        root.addNotify();
+        panel.setVisible(false);
+        root.setVisible(true);
+        root.removeNotify();
+    }
+
+    public static void main(String[] args) throws Exception {
+        try {
+            new MenuItem("test");
+            throw new AssertionError();
+        } catch (HeadlessException expected) {}
+        try {
+            new CheckboxMenuItem("test", true);
+            throw new AssertionError();
+        } catch (HeadlessException expected) {}
+        legacy();
+        new EventTarget().probe();
+        peerLifecycle();
+        multicaster();
         Source source = new Source();
         AdjustmentEvent live = new AdjustmentEvent(source, 601, AdjustmentEvent.BLOCK_INCREMENT, 37, true);
         AdjustmentEvent done = new AdjustmentEvent(source, 601, AdjustmentEvent.TRACK, 21);
@@ -36,6 +283,14 @@ public class AwtInputEventsProbe {
             throw new AssertionError();
         } catch (IllegalArgumentException expected) {}
         Canvas target = new Canvas();
+        try { target.getLocationOnScreen(); throw new AssertionError(); }
+        catch (IllegalComponentStateException e) { System.out.println(e.getMessage()); }
+        System.out.println(target.getAccessibleContext().getAccessibleComponent().getLocationOnScreen() == null);
+        MouseEvent detached = new MouseEvent(target, 500, 0, 0, 7, 8, 1, false);
+        System.out.println(detached.getXOnScreen() + " " + detached.getYOnScreen());
+        wheel(new MouseWheelEvent(target, 507, 1, 0, 7, 8, 1, false, 0, 3, -2));
+        wheel(new MouseWheelEvent(target, 507, 2, 0, 7, 8, -25, 38, 2, true, 1, 4, 3));
+        wheel(new MouseWheelEvent(target, 507, 3, 0, 7, 8, 25, -38, 0, false, 0, 5, -1, -1.75));
         MouseAdapter once = new MouseAdapter() {
             public void mouseClicked(MouseEvent e) {
                 target.removeMouseListener(this);

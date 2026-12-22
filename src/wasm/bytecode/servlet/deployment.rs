@@ -1691,7 +1691,7 @@ impl GuestInstance {
             initializer: linker.initialize(class),
             constructor,
             lifecycle: if let Some(methods) = callbacks {
-                lifecycle::Callbacks::link(class, &[], methods, linker)?
+                lifecycle::Callbacks::link(class, &[], Some(methods), linker)?
             } else {
                 Default::default()
             },

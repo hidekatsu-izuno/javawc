@@ -47,7 +47,7 @@ public class XmlValidationSettingsProbe {
         Validator v = s.newValidator();
         settings(null, v);
         v.reset();
-        System.out.println(v.getFeature(SECURE));
+        System.out.println("reset secure " + v.getFeature(SECURE));
         System.out.println("dynamic");
         settings(null, f.newSchema().newValidator());
     }

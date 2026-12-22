@@ -19,6 +19,7 @@ pub(super) const FIELDS: &[ValType] = &[
     PAYLOAD,
     PAYLOAD, // UTF-16 run limits (null for one run)
     PAYLOAD, // font, paint attributes, replacement and metrics per logical run
+    PAYLOAD, // cached LayoutPath for this layout
 ];
 // Whole-paragraph layout, start index, current position, break iterator, snapshot.
 pub(super) const MEASURER: &[ValType] = &[PAYLOAD, I, I, PAYLOAD, PAYLOAD];
@@ -567,9 +568,10 @@ impl Method {
                         LocalGet(1),
                         Call(l.import(Import::TextJustify)),
                     ]);
-                    for i in 2..FIELDS.len() as u32 {
+                    for i in 2..7 {
                         field(class, i, 0, c);
                     }
+                    c.push(NIL); // Justification changes the path lengths.
                     c.push(StructNew(class));
                 }
             }
@@ -590,6 +592,9 @@ impl Method {
                         c.push(RefAsNonNull);
                     }
                 }
+                if op == 3 {
+                    return font::pixels(class, 4, 1, Import::TextPixels, l, c);
+                }
                 c.push(I32Const(op));
                 if op == 1 {
                     for slot in 1..=2 {
@@ -603,11 +608,7 @@ impl Method {
                     c.push(I32Const(0));
                     field(class, 0, 0, c);
                 }
-                if op == 3 {
-                    c.extend([LocalGet(2), LocalGet(3)]);
-                } else {
-                    c.extend([F32Const(0f32.into()), F32Const(0f32.into())]);
-                }
+                c.extend([F32Const(0f32.into()), F32Const(0f32.into())]);
                 let path = Builtin::Desktop(PathDouble);
                 c.extend([
                     Call(l.import(Import::TextGeometry)),
@@ -639,12 +640,6 @@ impl Method {
                         path,
                         "getBounds2D",
                         "()Ljava/awt/geom/Rectangle2D;",
-                        l,
-                    )?)),
-                    3 => c.push(Call(virtual_call(
-                        path,
-                        "getBounds",
-                        "()Ljava/awt/Rectangle;",
                         l,
                     )?)),
                     _ => {}
@@ -714,100 +709,70 @@ impl Method {
                     },
                 ]);
             }
-            Self::Highlight(visual, bounds) => {
-                let i = if bounds { 4 } else { 3 };
-                if visual {
-                    locals.extend([ValType::F32; 2]);
-                    for slot in 1..=2 {
-                        nonnull(slot, l, c);
-                        position(class, hit, slot, true, l, c);
-                        c.push(LocalSet(i + slot - 1));
-                    }
-                    c.extend([LocalGet(i), LocalGet(i + 1), F32Min]);
-                } else {
-                    field(class, 1, 0, c);
-                    c.push(RefAsNonNull);
-                    let font = l.classes.load_builtin(FONT);
-                    for slot in [3, 2] {
-                        field(class, 3, 0, c);
+            Self::Highlight(..) | Self::Ranges => {
+                let (visual, bounds) = match self {
+                    Self::Highlight(visual, bounds) => (visual, bounds),
+                    _ => (true, false),
+                };
+                field(class, 1, 0, c);
+                c.push(RefAsNonNull);
+                for slot in 1..=2 {
+                    if visual {
+                        c.extend([LocalGet(slot), RefIsNull]);
+                        fail(l, c);
                         c.extend([
-                            cast(font),
-                            StructGet {
-                                struct_type_index: font,
-                                field_index: slot,
-                            },
+                            LocalGet(slot),
+                            Call(virtual_call(HIT, "getInsertionIndex", "()I", l)?),
                         ]);
-                        if slot == 3 {
-                            c.push(RefAsNonNull);
+                    } else {
+                        c.push(LocalGet(slot));
+                    }
+                    field(class, 0, 0, c);
+                    c.push(I32GtU);
+                    fail(l, c);
+                    if visual {
+                        field(hit, 0, slot, c);
+                        c.extend([I32Const(1), I32Shl]);
+                        field(hit, 1, slot, c);
+                        c.extend([I32Eqz, I32Or]);
+                    } else {
+                        c.push(LocalGet(slot));
+                    }
+                }
+                if matches!(self, Self::Ranges) {
+                    let ints = l.classes.load("[I")?;
+                    c.extend([
+                        I32Const(0),
+                        ArrayNewDefault(ints),
+                        Call(l.import(Import::TextVisualRanges)),
+                        cast(ints),
+                    ]);
+                } else {
+                    c.extend([I32Const(i32::from(visual)), I32Const(i32::from(bounds))]);
+                    if bounds {
+                        c.extend([LocalGet(3), RefIsNull]);
+                        fail(l, c);
+                        for name in ["getMinX", "getMinY", "getMaxX", "getMaxY"] {
+                            c.extend([
+                                LocalGet(3),
+                                Call(virtual_call(
+                                    Builtin::Desktop(RectangularShape),
+                                    name,
+                                    "()D",
+                                    l,
+                                )?),
+                            ]);
+                        }
+                    } else {
+                        for _ in 0..4 {
+                            c.push(F64Const(0f64.into()));
                         }
                     }
-                    c.push(I32Const(4));
-                    for slot in 1..=2 {
-                        c.push(LocalGet(slot));
-                        field(class, 0, 0, c);
-                        c.push(I32GtU);
-                        fail(l, c);
-                        c.push(LocalGet(slot));
-                    }
-                }
-                if bounds {
-                    nonnull(3, l, c);
                     c.extend([
-                        LocalGet(3),
-                        Call(virtual_call(
-                            Builtin::Desktop(Rectangle2D),
-                            "getY",
-                            "()D",
-                            l,
-                        )?),
-                        F32DemoteF64,
-                    ]);
-                } else {
-                    measure(class, 1, l, c);
-                    c.push(F32Neg);
-                }
-                if visual {
-                    c.extend([LocalGet(i + 1), LocalGet(i), F32Sub, F32Abs]);
-                }
-                if bounds {
-                    c.extend([
-                        LocalGet(3),
-                        Call(virtual_call(
-                            Builtin::Desktop(Rectangle2D),
-                            "getHeight",
-                            "()D",
-                            l,
-                        )?),
-                        F32DemoteF64,
-                    ]);
-                } else {
-                    measure(class, 1, l, c);
-                    measure(class, 2, l, c);
-                    c.push(F32Add);
-                }
-                if visual {
-                    c.push(StructNew(l.builtin_instance(rectangle::FLOAT)));
-                } else {
-                    c.extend([
-                        Call(l.import(Import::TextGeometry)),
+                        Call(l.import(Import::TextHighlight)),
                         StructNew(l.builtin_instance(Builtin::Desktop(PathDouble))),
                     ]);
                 }
-            }
-            Self::Ranges => {
-                field(class, 1, 0, c);
-                c.push(RefAsNonNull);
-                for i in [1, 2] {
-                    nonnull(i, l, c);
-                    position(class, hit, i, true, l, c);
-                }
-                let ints = l.classes.load("[I")?;
-                c.extend([
-                    I32Const(0),
-                    ArrayNewDefault(ints),
-                    Call(l.import(Import::TextRanges)),
-                    cast(ints),
-                ]);
             }
             // The typed overload delegates to Object.equals in JDK 25.
             Self::Equal => c.extend([LocalGet(0), LocalGet(1), RefEq]),
@@ -878,7 +843,34 @@ impl Method {
                     _ => 2,
                 };
                 locals.push(I);
-                if op != 2 {
+                if let Self::HitTest(bounded) = self {
+                    if bounded {
+                        nonnull(3, l, c);
+                    }
+                    field(class, 1, 0, c);
+                    c.extend([
+                        RefAsNonNull,
+                        LocalGet(1),
+                        LocalGet(2),
+                        I32Const(i32::from(bounded)),
+                    ]);
+                    for name in ["getMinX", "getMaxX"] {
+                        if bounded {
+                            c.extend([
+                                LocalGet(3),
+                                Call(virtual_call(
+                                    Builtin::Desktop(RectangularShape),
+                                    name,
+                                    "()D",
+                                    l,
+                                )?),
+                            ]);
+                        } else {
+                            c.push(F64Const(0f64.into()));
+                        }
+                    }
+                    c.push(Call(l.import(Import::TextHitTest)));
+                } else {
                     c.extend([LocalGet(1), RefIsNull]);
                     fail(l, c);
                     c.extend([
@@ -888,16 +880,11 @@ impl Method {
                     field(class, 0, 0, c);
                     c.push(I32GtU);
                     fail(l, c);
-                }
-                field(class, 1, 0, c);
-                c.extend([RefAsNonNull, I32Const(op)]);
-                if op == 2 {
-                    c.extend([I32Const(0), LocalGet(1)]);
-                } else {
+                    field(class, 1, 0, c);
+                    c.extend([RefAsNonNull, I32Const(op)]);
                     hit_code(hit, l, c);
-                    c.push(F32Const(0f32.into()));
+                    c.extend([F32Const(0f32.into()), Call(l.import(Import::TextCaret))]);
                 }
-                c.push(Call(l.import(Import::TextCaret)));
                 c.push(LocalSet(local));
                 let load = |c: &mut Vec<W<'static>>| c.push(LocalGet(local));
                 load(c);
@@ -953,9 +940,9 @@ impl Method {
                 };
                 if matches!(self, Self::Point) {
                     c.push(LocalGet(2));
-                    pos(0, l, c);
+                    pos(18, l, c);
                     c.push(F64PromoteF32);
-                    pos(13, l, c);
+                    pos(19, l, c);
                     c.extend([
                         F64PromoteF32,
                         Call(virtual_call(
@@ -966,20 +953,42 @@ impl Method {
                         )?),
                     ]);
                 } else {
-                    if matches!(self, Self::Info(_)) {
-                        pos(10, l, c);
-                        c.push(F32Const(0f32.into()));
+                    if let Self::Info(bounds) = self {
+                        let bottom = if bounds { 3 } else { 2 };
+                        let slope = bottom + 1;
+                        locals.extend([ValType::F32; 2]);
+                        pos(16, l, c);
+                        pos(17, l, c);
+                        c.extend([LocalTee(bottom), F32Sub, F64PromoteF32]);
+                        if bounds {
+                            c.extend([LocalGet(2), Call(virtual_call(Builtin::Desktop(Rectangle2D), "getHeight", "()D", l)?)]);
+                        } else {
+                            measure(class, 1, l, c);
+                            measure(class, 2, l, c);
+                            c.extend([F32Add, F64PromoteF32]);
+                        }
+                        c.extend([F64Div, F32DemoteF64, LocalTee(slope), F64PromoteF32]);
+                        if bounds {
+                            c.extend([LocalGet(2), Call(virtual_call(Builtin::Desktop(RectangularShape), "getMaxY", "()D", l)?)]);
+                        } else {
+                            measure(class, 2, l, c);
+                            c.push(F64PromoteF32);
+                        }
+                        c.extend([F64Mul, LocalGet(bottom), F64PromoteF32, F64Add, F32DemoteF64, LocalGet(slope)]);
                     }
-                    pos(0, l, c);
-                    pos(11, l, c);
-                    pos(0, l, c);
-                    pos(12, l, c);
                     if matches!(self, Self::Info(_)) {
+                        pos(14, l, c);
+                        pos(11, l, c);
+                        pos(15, l, c);
+                        pos(12, l, c);
                         c.push(ArrayNewFixed {
                             array_type_index: l.classes.load("[F")?,
                             array_size: 6,
                         });
                     } else {
+                        for op in 20..=23 {
+                            pos(op, l, c);
+                        }
                         c.push(StructNew(l.builtin_instance(Builtin::Desktop(LineFloat))));
                     }
                 }
@@ -1069,28 +1078,4 @@ fn hit_code<R: Read + Seek>(hit: u32, l: &mut Linker<R>, c: &mut Vec<W<'static>>
     c.extend([I32Const(1), I32Shl]);
     field(hit, 1, 1, c);
     c.extend([I32Eqz, I32Or]);
-}
-fn position<R: Read + Seek>(
-    class: u32,
-    hit: u32,
-    slot: u32,
-    visual: bool,
-    l: &mut Linker<R>,
-    c: &mut Vec<W<'static>>,
-) {
-    field(class, 1, 0, c);
-    c.extend([RefAsNonNull, I32Const(0)]);
-    if visual {
-        field(hit, 0, slot, c);
-        c.extend([I32Const(1), I32Shl]);
-        field(hit, 1, slot, c);
-        c.extend([I32Eqz, I32Or]);
-    } else {
-        c.extend([LocalGet(slot), I32Const(1), I32Shl]);
-    }
-    c.extend([
-        F32Const(0f32.into()),
-        Call(l.import(Import::TextCaret)),
-        F32ReinterpretI32,
-    ]);
 }

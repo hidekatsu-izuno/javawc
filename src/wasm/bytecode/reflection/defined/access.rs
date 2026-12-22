@@ -290,7 +290,7 @@ pub(in crate::wasm::bytecode) fn check<R: Read + Seek>(
         modules.read(class, &mut code);
         modules.same(&mut code);
         code.extend([W::I32Eqz, W::If(BlockType::Empty)]);
-        modules.test(class, false, linker, &mut code);
+        modules.test(class, false, linker, &mut code)?;
         code.push(W::I32Eqz);
         return_if(false, &mut code);
         code.push(W::End);
@@ -400,12 +400,12 @@ pub(in crate::wasm::bytecode) fn override_member<R: Read + Seek>(
         W::RefEq,
     ]);
     return_if(true, &mut code);
-    modules.test(class, true, linker, &mut code);
+    modules.test(class, true, linker, &mut code)?;
     return_if(true, &mut code);
     flag(dynamic_class::PUBLIC_DECLARING_CLASS, &mut code);
     code.push(W::I32Eqz);
     return_if(false, &mut code);
-    modules.test(class, false, linker, &mut code);
+    modules.test(class, false, linker, &mut code)?;
     code.push(W::I32Eqz);
     return_if(false, &mut code);
     flag(i32::from(PUBLIC), &mut code);
@@ -452,7 +452,38 @@ impl Modules {
         open: bool,
         linker: &mut Linker<R>,
         code: &mut Vec<W<'static>>,
-    ) {
+    ) -> Result<()> {
+        use crate::wasm::bytecode::language;
+        // Child layers keep exports and controller grants in the guest. The
+        // host catalogue only knows the boot graph and dynamic proxy modules.
+        let module = Builtin::Language(language::Class::Module);
+        let ty = linker.classes.load_builtin(module);
+        code.extend([
+            W::LocalGet(self.owner),
+            W::RefTestNonNull(HeapType::Concrete(ty)),
+            W::If(BlockType::Result(ValType::I32)),
+        ]);
+        documents::field(ty, language::module::LAYER, self.owner, code);
+        code.extend([
+            W::RefIsNull,
+            W::I32Eqz,
+            W::Else,
+            W::I32Const(0),
+            W::End,
+            W::If(BlockType::Result(ValType::I32)),
+            W::LocalGet(self.owner),
+        ]);
+        documents::field(class, lookup::PACKAGE_NAME, OWNER, code);
+        code.extend([
+            W::LocalGet(self.caller),
+            W::Call(documents::virtual_call(
+                module,
+                if open { "isOpen" } else { "isExported" },
+                "(Ljava/lang/String;Ljava/lang/Module;)Z",
+                linker,
+            )?),
+            W::Else,
+        ]);
         // Module objects can have different concrete Wasm types across images.
         let structure = HeapType::Abstract {
             shared: false,
@@ -466,7 +497,9 @@ impl Modules {
             W::RefCastNonNull(structure),
             W::I32Const(i32::from(open)),
             W::Call(linker.import(Import::CheckModulePackageAccess)),
+            W::End,
         ]);
+        Ok(())
     }
 }
 

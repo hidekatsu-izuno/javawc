@@ -31,7 +31,7 @@ printf '%s\n' '<beans xmlns="https://jakarta.ee/xml/ns/jakartaee" version="4.0" 
 printf '%s\n' 'probe.ServletCdiInheritedProbe$Extension' >"$classes/META-INF/services/jakarta.enterprise.inject.build.compatible.spi.BuildCompatibleExtension"
 check_callbacks() {
     local log=$1 callback
-    for callback in parent-field child-field child-constructor private-init parent-override child-override; do
+    for callback in parent-field child-field child-constructor private-init product-field producer disposer observer async post pre parent-override child-override; do
         if [[ $(grep -Fc "inherited-$callback" "$log") != 1 ]]; then
             cat "$log" >&2
             echo "Expected one callback for $callback" >&2
@@ -44,7 +44,7 @@ java -cp "$work/ref:$classes:$tomcat:$weld" Reference >"$work/reference" 2>"$wor
     exit 1
 }
 check_callbacks "$work/weld.log"
-if [[ $(grep -Fxc 'parent=0 child=3 sibling=0' "$work/reference") != 2 ]]; then
+if [[ $(grep -Fxc 'parent=0 child=7 sibling=0 destroyed=15 observed=11' "$work/reference") != 2 ]]; then
     cat "$work/reference" >&2
     exit 1
 fi

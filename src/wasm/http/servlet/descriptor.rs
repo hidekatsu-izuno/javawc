@@ -924,7 +924,7 @@ impl Deployment {
         let annotations = scan_annotations(deploy_annotations, &providers)?;
 
         deployment.context_name = field(web, "display-name")?.map(|value| value.trim().to_owned());
-        deployment.environment = Environment::read(&layers)?;
+        deployment.environment = Environment::read(&layers, &annotations)?;
         deployment.context_params = combine_parameters(&layers, "context-param")?;
         deployment.request_encoding =
             select_field(&layers, "request-character-encoding", |root| {

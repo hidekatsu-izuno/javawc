@@ -18,6 +18,7 @@ use crate::{
 };
 
 use super::{Class, layer::factory};
+use crate::wasm::archive_runtime::Import;
 
 const MODULE: u32 = 0;
 const CLOSED: u32 = 1;
@@ -68,16 +69,33 @@ impl Method {
             Self::OpenReference => {
                 let reader = linker.builtin_instance(Builtin::Language(Class::ArchiveModuleReader));
                 field(class, REFERENCE_MODULE, 0, code);
-                code.extend([W::I32Const(0), W::StructNew(reader)]);
+                code.push(W::I32Const(0));
+                field(class, 3, 0, code);
+                code.push(W::StructNew(reader));
             }
             Self::Find | Self::Open | Self::Read => {
                 return self.archive_resource(class, linker, code);
             }
             Self::List => {
                 check_open(class, linker, code);
+                let chars = linker.classes.load("[C")?;
+                linker.classes.load("[Ljava/lang/Object;")?;
+                let array = linker.classes.reference_array().expect("Object array");
+                field(class, 2, 0, code);
+                code.extend([W::RefIsNull, W::If(BlockType::Result(PAYLOAD))]);
                 field(class, MODULE, 0, code);
+                code.extend([W::Call(linker.module_resource_names()), W::Else]);
+                field(class, 2, 0, code);
                 code.extend([
-                    W::Call(linker.module_resource_names()),
+                    W::RefAsNonNull,
+                    W::I32Const(0),
+                    W::ArrayNewDefault(chars),
+                    W::StructNewDefault(linker.runtime_string()),
+                    W::I32Const(0),
+                    W::ArrayNewDefault(array),
+                    W::Call(linker.import(Import::PathModuleNames)),
+                    W::RefCastNonNull(HeapType::Concrete(array)),
+                    W::End,
                     W::Call(factory(
                         Builtin::Streams(streams::Class::Arrays),
                         "stream",
@@ -118,9 +136,53 @@ impl Method {
         linker: &mut Linker<R>,
         code: &mut Vec<W<'static>>,
     ) -> Result<Vec<ValType>> {
-        const ENTRY: u32 = 2;
+        const ENTRY: u32 = 6;
         check_open(class, linker, code);
         nonnull(1, linker, code);
+        field(class, 2, 0, code);
+        code.extend([W::RefIsNull, W::I32Eqz, W::If(BlockType::Empty)]);
+        match self {
+            Self::Find => {
+                let chars = linker.classes.load("[C")?;
+                let string = linker.runtime_string();
+                field(class, 2, 0, code);
+                code.push(W::RefAsNonNull);
+                field(string, 0, 1, code);
+                code.extend([
+                    W::RefCastNonNull(HeapType::Concrete(chars)),
+                    W::Call(linker.import(Import::PathModuleResource)),
+                    W::LocalTee(2),
+                    W::RefIsNull,
+                    W::If(BlockType::Empty),
+                    W::Call(factory(
+                        OPTIONAL,
+                        "empty",
+                        "()Ljava/util/Optional;",
+                        linker,
+                    )?),
+                    W::Return,
+                    W::End,
+                    W::LocalGet(2),
+                    W::RefCastNonNull(HeapType::Concrete(chars)),
+                    W::StructNew(string),
+                    W::Call(factory(
+                        Builtin::Http(http::Class::Uri),
+                        "create",
+                        "(Ljava/lang/String;)Ljava/net/URI;",
+                        linker,
+                    )?),
+                    W::Call(present(linker)?),
+                ]);
+            }
+            Self::Open => {
+                Self::DefaultOpen.emit(class, linker, code)?;
+            }
+            Self::Read => {
+                default_read(linker, code)?;
+            }
+            _ => unreachable!(),
+        }
+        code.extend([W::Return, W::End]);
         field(class, MODULE, 0, code);
         code.extend([
             W::LocalGet(1),
@@ -151,7 +213,7 @@ impl Method {
                     linker,
                 )?));
             }
-            Self::Open => linker.resource_table()?.open_stream(ENTRY, 3, true, code),
+            Self::Open => linker.resource_table()?.open_stream(ENTRY, 7, true, code),
             Self::Read => {
                 linker.resource_table()?.entry_bytes(ENTRY, code);
                 code.push(W::Call(wrap_buffer(linker)?));
@@ -160,8 +222,12 @@ impl Method {
         }
         code.push(W::Call(present(linker)?));
         Ok(vec![
-            ValType::I32;
-            if matches!(self, Self::Open) { 2 } else { 1 }
+            PAYLOAD,
+            PAYLOAD,
+            PAYLOAD,
+            PAYLOAD,
+            ValType::I32,
+            ValType::I32,
         ])
     }
 }

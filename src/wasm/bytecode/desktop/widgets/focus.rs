@@ -78,32 +78,14 @@ impl Op {
                     put(class, 0, i, LocalGet(i + 1), c);
                 }
             }
-            Self::Showing | Self::Displayable => {
-                c.extend([LocalGet(0), LocalSet(1), Block(E), Loop(E)]);
-                if matches!(self,Self::Showing) {
-                    field(component,HIDDEN,1,c);
-                    c.push(BrIf(1));
-                }
-                c.extend([LocalGet(1),RefTestNonNull(HeapType::Concrete(window)),If(E)]);
-                field(window,window::DISPLAYABLE,1,c);
-                c.extend([Return,End,
-                    LocalGet(1),
-                    RefTestNonNull(HeapType::Concrete(l.classes.load_builtin(APPLET))),
-                    If(E),
-                    I32Const(1),
-                    Return,
-                    End,
-                ]);
+            Self::Displayable => field(component, hierarchy::PEER, 0, c),
+            Self::Showing => {
+                c.extend([LocalGet(0), LocalSet(1), Loop(E)]);
+                field(component, HIDDEN, 1, c);
+                field(component, hierarchy::PEER, 1, c);
+                c.extend([I32Eqz, I32Or, If(E), I32Const(0), Return, End]);
                 field(component, PARENT, 1, c);
-                c.extend([
-                    LocalTee(1),
-                    RefIsNull,
-                    I32Eqz,
-                    BrIf(0),
-                    End,
-                    End,
-                    I32Const(0),
-                ]);
+                c.extend([LocalTee(1), RefIsNull, I32Eqz, BrIf(0), End, I32Const(1)]);
                 return Ok(vec![PAYLOAD]);
             }
             Self::Has => c.extend([LocalGet(0), owner(l), RefEq]),

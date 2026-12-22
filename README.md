@@ -133,6 +133,7 @@ uses the type stored in the artifact. There is no headless switch.
 | --- | --- |
 | `javawc-cli wasm app.jar` | CLI with headless AWT |
 | `javawc-cli wasm app.war` | Web server for the Servlet application |
+| `javawc-cli wasm --command app.war` | Run the WAR's main method with headless AWT |
 | `javawc-cli wasm --web --main-class=example.Main app.jar` | Web AWT window |
 | `javawc-cli wasm --web --applet-class=example.CounterApplet app.jar` | Web AWT Applet |
 | `javawc-cli wasm --desktop --main-class=example.Main app.jar` | Desktop window entry for native packaging |
@@ -154,6 +155,7 @@ files, use `javawc-cli run --allow-dir "" app.wasm` to enable reuse.
 | `--servlet CLASS` | wasm | Select a Servlet by its Java class name. |
 | `--cdi-xml-alternatives` | wasm | Enable CDI alternative selections in Servlet archives via `beans.xml`. |
 | `--keep-class PATTERN` | wasm | Retain classes matched by a [binary name pattern](#build-a-single-native-executable). Repeat for more patterns. |
+| `--command` | wasm, run | Launch an archive through its main method. This is the default for JARs. |
 | `--entry 'Class.method(I)I'` | wasm | Export a public static method selected by its JVM descriptor. |
 | `--web [--main-class=CLASS \| --applet-class=CLASS]` | wasm | Select a [server-side main class or Applet](#serve-a-browser-session) in a plain JAR. |
 | `--wasi-http-component` | wasm | Package a Servlet deployment as a WASI HTTP component. |
@@ -161,7 +163,7 @@ files, use `javawc-cli run --allow-dir "" app.wasm` to enable reuse.
 | `--split-report FILE` | wasm | Write a JSON dependency report. Requires `--split-jar`. |
 | `--lifetime-report FILE` | wasm | Write a JSON [allocation report](#inspect-allocation-decisions). |
 
-Choose at most one of `--entry`, `--servlet`, `--web` and `--desktop`. These entry points cannot be combined with `--module-path`.
+Choose at most one of `--command`, `--entry`, `--servlet`, `--web` and `--desktop`. Only command launches support `--module-path`.
 
 ### Runtime options
 
@@ -221,6 +223,14 @@ For JAR input, `javawc-cli wasm` and `run` normally require a non-empty
 The [explicit browser entry option](#serve-a-browser-session)
 on `wasm` also accepts plain JARs without that attribute.
 The Rust compiler API applies the same rule to archives identified as JARs.
+Executable JARs produced by **Maven Shade** and **Gradle Shadow** use the
+regular JAR path. Pass the final shaded JAR to `javawc-cli wasm`. JavaWC uses
+the final class names and resource paths, including relocated packages.
+Set `Main-Class` to the application entry point. If multiple dependencies
+provide the same service, merge their descriptors during packaging with
+`ServicesResourceTransformer` (Shade) or `mergeServiceFiles()` (Shadow).
+The [example builds](tests/fixtures/uber-jar) include both configurations.
+
 Spring Boot JARs need the launcher in `Main-Class` and select the application
 using `Start-Class` or the configured `loader.main`. Choose the Java version when compiling
 or running the archive. The compiled Wasm artifact retains that choice.
@@ -235,6 +245,14 @@ when it saves at least 5% per block, and skips formats it recognizes as
 already compressed, including bzip2 and Zstandard. It generates
 virtual `.class` files on demand. Reading an embedded JAR as a stream can
 therefore return different ZIP metadata and bytes from the input archive.
+
+Spring Boot uses the same resource storage as WAR deployments. During
+conversion JavaWC indexes `BOOT-INF/classes` and nested libraries in
+`BOOT-INF/lib` and compiles reachable code to Wasm. The loader uses these
+indexes at runtime without extracting the input JAR. Public class resources
+omit method bodies. For dynamic class definition and linking, the Wasm can
+also contain private records that reconstruct bytecode and exception tables.
+Signature verification can require the original class content as well.
 
 Supported standard JSTL tags use JavaWC's built-in implementation. You can
 omit the JSTL API and implementation JARs from a WAR that uses only those
@@ -410,6 +428,19 @@ to record how the compiler handles temporary objects and arrays. The optional
 offsets and source lines where available. In `jwc.config.json`, add
 `"--lifetime-report", "allocations.json"` to the `wasm` array.
 
+### Run a WAR as a command
+
+Use `--command` when converting a WAR or running it directly. A Spring Boot
+WAR launches its `Start-Class` using the Boot class path. A plain WAR needs
+a manifest `Main-Class` on its application class path. The resulting Wasm
+retains the selected launch mode.
+
+```sh
+javawc-cli run --command app.war -- arg1 arg2
+javawc-cli wasm --command app.war -o command.wasm
+javawc-cli run command.wasm -- arg1 arg2
+```
+
 ### Serve a WAR
 
 ```sh
@@ -454,6 +485,10 @@ Both builds support font metrics, image tracking and offscreen painting.
 In CLI builds, screen queries throw `HeadlessException`. In Web AWT builds,
 `Toolkit.getScreenSize()` reports the browser viewport in CSS pixels,
 up to 4096 per axis. Resizing the viewport leaves explicit Frame bounds intact.
+`GraphicsEnvironment.getLocalGraphicsEnvironment()` exposes one browser
+screen. Its `GraphicsDevice` reports the current viewport as its display mode.
+Calling `setFullScreenWindow(frame)` expands the frame to the viewport.
+Passing `null` restores the previous bounds. Exclusive mode is unavailable.
 The [browser comparison](tests/compare-browser.sh) exercises both modes
 with the same [AWT entry](tests/fixtures/BrowserPaintWheel.java).
 It draws linear and radial gradients with `Graphics2D.setPaint()` and a
@@ -462,6 +497,18 @@ to blend red over blue and clear part of the image. It checks the polygon
 interior and stroke with `Graphics2D.hit()`, then draws the polygon beside
 a raised rectangle. The test checks pixels in headless mode and again on
 the browser canvas.
+
+The [buffer example](tests/fixtures/BrowserBuffers.java) draws on a
+`Canvas` and a `Frame` with `createBufferStrategy()`. The server copies
+the buffers on `show()` and sends the visible pixels at the next display
+update. Buttons and labels remain HTML controls over the frame background.
+The browser supports software buffers only.
+
+The [pointer example](tests/fixtures/BrowserPointer.java) compares
+`MouseInfo.getPointerInfo().getLocation()` in viewport coordinates with
+`Component.getMousePosition()` in local coordinates. Check for a null
+`PointerInfo` before reading its location. The browser reports positions
+inside the page and clears the last sample when the pointer leaves.
 
 The [focus example](tests/fixtures/BrowserFocus.java) moves a text field
 between panels. Tab and Shift+Tab follow the Java traversal policy even
@@ -474,12 +521,16 @@ Tab and Shift+Tab.
 The [style example](tests/fixtures/BrowserStyles.java) changes a label's
 font, colors and cursor through `AccessibleComponent`. **Measure** reads
 the rendered text width in CSS pixels. Click it again to restore inherited
-styles. Headless components use the software font backend.
+styles. Headless components use the software font backend. In both modes,
+`GlyphVector` and `TextLayout` account for horizontal and vertical LCD
+filter margins when measuring pixel bounds.
 
 The [accessible text example](tests/fixtures/BrowserText.java) reports edits
 and selections in Java UTF-16 offsets. The [accessible actions example](tests/fixtures/BrowserActions.java)
 uses **Preset** to select a list entry, adjust a scrollbar and queue a button
-click. [Menu items](tests/fixtures/BrowserMenuAccess.java) expose names and
+click. The button uses `AWTEventMulticaster` to run two listeners in order.
+One increments the click count and the other displays it.
+[Menu items](tests/fixtures/BrowserMenuAccess.java) expose names and
 descriptions through HTML and can also be activated from Java.
 
 The [input method example](tests/fixtures/BrowserInput.java) displays
@@ -525,7 +576,9 @@ shows the resize, move, hide and show notifications delivered to Java.
 
 The [synchronous layout example](tests/fixtures/BrowserSyncLayout.java)
 resizes a visible frame twice in one callback. **Measure** reads the
-updated button width and grid dimensions after each layout pass.
+updated button width and grid dimensions after each layout pass. It also
+checks the button’s screen position through both `Component` and
+`AccessibleComponent`.
 
 The [controls example](tests/fixtures/BrowserControls.java) includes a
 drop-down, a multi-select list, radio buttons, a multiline editor and a
@@ -535,7 +588,10 @@ or Page Up and Page Down to change it by 17.
 In the [scrolling example](tests/fixtures/BrowserCards.java), **Next** checks
 the button under a point before changing pages. **Jump** opens the document
 at a specific offset. Scrolling the document updates the position label
-through an AWT adjustment listener. In the [direction example](tests/fixtures/BrowserDirection.java),
+through an AWT adjustment listener. **Position** shows the document’s
+upper-left corner in viewport coordinates, including the scroll offset.
+
+In the [direction example](tests/fixtures/BrowserDirection.java),
 **Switch** displays the measured cell and component bounds in the title
 and reverses the grid direction.
 
@@ -953,7 +1009,8 @@ tools/low-load cargo build --locked --bin javawc-cli
 tools/low-load bash tests/compare-runtime.sh --checksums
 ```
 
-To refresh both the [package counts](docs/COMPATIBILITY.md#java-se-and-jakarta-packages) and `docs/JAVA_SE_25.md`, run
+To refresh the [Java SE packages](docs/COMPATIBILITY.md#java-se-packages)
+and [Jakarta packages](docs/COMPATIBILITY.md#jakarta-packages), run
 `tools/low-load python3 tests/update-api-support.py` with JDK 25 and the reference API JARs
 in the [local Maven repository](tests/compare-jakarta-api.sh).
 The [additional reference JARs](tests/jakarta-extension-jars.sh) can also
@@ -963,7 +1020,6 @@ and `CDI_MODEL_JAR` to use local copies of the CDI 4.1.0 API and language model 
 ## Documentation
 
 - [API coverage and compatibility notes](docs/COMPATIBILITY.md)
-- [Java SE 25 coverage by module and package](docs/JAVA_SE_25.md)
 - [Implementation plan and optimization notes (Japanese)](docs/PLAN.md)
 
 ## License

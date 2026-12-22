@@ -13,6 +13,14 @@ pub(super) struct Strike {
 pub(super) fn link<T: 'static>(l: &mut Linker<T>) -> Result<()> {
     l.func_wrap(
         abi::MODULE,
+        Import::FontItalicAngle.name(),
+        |caller: Caller<'_, T>, h: Handle, size: f32| -> Result<f32> {
+            let (strike, _) = Strike::load(&caller, &h, size)?;
+            Ok(slope(strike.matrix))
+        },
+    )?;
+    l.func_wrap(
+        abi::MODULE,
         Import::FontStrike.name(),
         |mut caller: Caller<'_, T>,
          h: Handle,
@@ -44,17 +52,17 @@ pub(super) fn link<T: 'static>(l: &mut Linker<T>) -> Result<()> {
 
 impl Strike {
     pub fn load<T>(c: &Caller<'_, T>, h: &Handle, size: f32) -> Result<(Self, f32)> {
+        Ok(Self::unscaled(c, h)?.scaled(size))
+    }
+    pub fn unscaled<T>(c: &Caller<'_, T>, h: &Handle) -> Result<Self> {
         let Some(strike) = super::super::host_ref_opt::<Self, _>(c, h)? else {
-            return Ok((
-                Self {
-                    face: get::<Arc<Face>, _>(c, h)?.clone(),
-                    matrix: IDENTITY,
-                    shift: 0.,
-                },
-                size,
-            ));
+            return Ok(Self {
+                face: get::<Arc<Face>, _>(c, h)?.clone(),
+                matrix: IDENTITY,
+                shift: 0.,
+            });
         };
-        Ok(strike.clone().scaled(size))
+        Ok(strike.clone())
     }
     pub fn scaled(self, size: f32) -> (Self, f32) {
         let mut strike = self;
@@ -109,5 +117,16 @@ pub(super) fn project(advance: f32, scale: f32, fractional: bool) -> f32 {
         value
     } else {
         (value * 64.).round() / 64.
+    }
+}
+
+// The caret follows the transformed vertical axis, independent of whether
+// the selected face draws upright or italic glyphs.
+pub(super) fn slope(matrix: Matrix) -> f32 {
+    let [_, _, x, y, _, _] = matrix;
+    if x == 0. || y == 0. {
+        0.
+    } else {
+        (-x / y) as f32
     }
 }

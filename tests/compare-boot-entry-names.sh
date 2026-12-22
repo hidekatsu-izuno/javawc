@@ -64,7 +64,7 @@ compare() {
         [[ $expected == 1 && ! -s reference ]]
         grep -Fq 'java.lang.ClassNotFoundException' reference.err
     fi
-    "$cli" compile --java-version "$version" "app.$ext" -o app.wasm
+    "$cli" wasm --command --java-version "$version" "app.$ext" -o app.wasm
     mv "app.$ext" original
     if [[ $launcher == PropertiesLauncher ]]; then mv loader.properties original.properties; fi
     "$cli" run app.wasm -- arg >actual 2>actual.err || actual=$?

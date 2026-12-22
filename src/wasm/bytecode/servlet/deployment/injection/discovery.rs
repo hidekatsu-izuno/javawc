@@ -22,7 +22,9 @@ pub(in crate::wasm::bytecode) struct Discovery {
     pub(in crate::wasm::bytecode) xml_selection: bool,
     pub(super) xml_alternatives: std::collections::BTreeMap<i32, Alternatives>,
     pub(super) custom_contexts: Option<std::rc::Rc<[(BeanScope, Storage)]>>,
-    pub(super) observers: Vec<MethodRef>,
+    // A declared observer is inherited throughout its subtree. An extension
+    // can instead add the marker to one bean's view of a parent method.
+    pub(super) observers: indexmap::IndexMap<MethodRef, Option<Vec<u32>>>,
     pub(super) synthetic_observers: Vec<std::rc::Rc<event::SyntheticObserver>>,
     pub(super) observer_plan: Option<std::rc::Rc<[event::Observer]>>,
     pub(super) observer_presence: std::collections::HashMap<u32, Vec<W<'static>>>,
@@ -195,20 +197,29 @@ impl Discovery {
         for marker in [event::SYNC, event::ASYNC] {
             if let Ok(methods) = file.methods_with_parameter_annotation(marker) {
                 self.active |= !methods.is_empty();
-                self.observers.extend(methods);
+                for target in methods {
+                    self.observers.insert(target, None);
+                }
             }
         }
         if let Ok(methods) = file.methods_with_parameter_annotation(disposer::DISPOSES) {
             self.cleanup_methods.extend(methods);
         }
-        if let Some(enhanced) = bean.and_then(|id| self.enhanced_parameters.get(&id)) {
+        if let Some(id) = bean
+            && let Some(enhanced) = self.enhanced_parameters.get(&id)
+        {
             for (target, params) in enhanced {
+                if params.iter().flatten().any(event::observes)
+                    && let Some(owners) = self
+                        .observers
+                        .entry(target.clone())
+                        .or_insert_with(|| Some(Vec::new()))
+                {
+                    owners.push(id);
+                }
+                // CDI 4.1 §4.2 excludes disposers and producers from inheritance.
                 if target.class != file.name {
                     continue;
-                }
-                if params.iter().flatten().any(event::observes) && !self.observers.contains(target)
-                {
-                    self.observers.push(target.clone());
                 }
                 if params
                     .iter()
@@ -375,7 +386,7 @@ impl Discovery {
 
     // Use the declaring class and JVM descriptor so overloads and hidden fields
     // cannot inherit each other's enhancement markers.
-    pub(super) fn member_annotations(
+    pub(in crate::wasm::bytecode::servlet::deployment) fn member_annotations(
         &self,
         bean: u32,
         file: &crate::java::classfile::ClassFile,

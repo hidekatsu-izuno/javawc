@@ -18,6 +18,7 @@ public class JmxRmiServerProbe {
     static final class Local extends RMIServerImpl {
         int closed;
         Local() { super(null); }
+        Local(Map<String, ?> env) { super(env); }
         public Remote toStub() { return new Stub(); }
         protected String getProtocol() { return "local"; }
         protected void export() {}

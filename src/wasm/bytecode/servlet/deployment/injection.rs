@@ -130,7 +130,7 @@ pub(in crate::wasm::bytecode) struct Request {
 
 // A bridge can suppress an inherited initializer even though the bridge
 // itself is synthetic and is never an injection site.
-fn overridden<R: Read + Seek>(
+pub(super) fn overridden<R: Read + Seek>(
     class: u32,
     owner: u32,
     name: &str,
@@ -1804,8 +1804,7 @@ fn factory<R: Read + Seek>(bean: Bean, linker: &mut Linker<R>) -> Result<u32> {
         .construct(class, &target, class, class)?
         .context("missing constructor body")?;
     let interceptors = interceptor::around_invoke(class, &target, linker)?;
-    let mut lifecycle =
-        lifecycle::Callbacks::link(class, &bean.arguments, &LifecycleMethods::default(), linker)?;
+    let mut lifecycle = lifecycle::Callbacks::link(class, &bean.arguments, None, linker)?;
     let mut callbacks = lifecycle.destruction_methods();
     // Never attach a partially initialized bean's dependencies to the
     // caller. A failed Provider.get() must leave earlier results intact.

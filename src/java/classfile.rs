@@ -9,7 +9,7 @@ pub(super) mod module;
 pub(crate) mod signatures;
 
 pub(crate) use annotations::AnnotationMetadata;
-pub(crate) use annotations::{AnnotationValue, RuntimeAnnotation, runtime_annotations};
+pub(crate) use annotations::{AnnotationValue, RuntimeAnnotation, declarations_with_members, runtime_annotations};
 pub(crate) use annotations::{ClassDeclarations, class_declarations};
 pub(crate) use annotations::{ModelTypeAnnotation, TypeAnnotation, TypeAnnotationTarget, TypePathStep};
 pub(crate) use module::ModuleDescriptor;

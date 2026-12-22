@@ -18,7 +18,7 @@ use crate::java::{
     JavaVersion,
     binary_archive::{BinaryArchive, ClassIndex, Kind, ResourceEntry, ResourceNames, Scope},
     classfile::{
-        ABSTRACT, ClassFile, ClassNesting, FINAL, INTERFACE, JakartaAliases, ModuleDescriptor,
+        ABSTRACT, ClassFile, ClassNesting, FINAL, INTERFACE, JakartaAliases, MethodRef, ModuleDescriptor,
         PRIVATE, PROTECTED, PUBLIC, RuntimeAnnotation, STATIC, jakarta_suffix,
         map_descriptor_names,
     },
@@ -127,6 +127,8 @@ impl TypeAccess {
 
 struct BootLoaderType {
     id: u32,
+    methods: Vec<(u16, MethodRef)>,
+    nest_members: Vec<String>,
     name: String,
     modifiers: u16,
 }
@@ -139,6 +141,9 @@ struct ProxyMetadata {
 pub(super) struct Classes<R> {
     archive: BinaryArchive<R>,
     boot_loader_types: Vec<BootLoaderType>,
+    // Only application images have a live boot graph for definition checks.
+    pub(super) live_hierarchy: bool,
+    hierarchy_access: HashMap<u32, Vec<(u32, u32)>>,
     validation_xml: Option<Option<Rc<crate::wasm::validation_xml::Settings>>>,
     pub(super) validation_getters: Option<Rc<super::bean_validation::GetterIndex>>,
     pub(super) stripped_assertions: bool,
@@ -224,6 +229,8 @@ impl<R: Read + Seek> Classes<R> {
         let mut classes = Self {
             archive,
             boot_loader_types: Vec::new(),
+            live_hierarchy: false,
+            hierarchy_access: HashMap::new(),
             validation_xml: None,
             validation_getters: None,
             stripped_assertions: false,
@@ -304,9 +311,24 @@ impl<R: Read + Seek> Classes<R> {
         let id = self.load_builtin(builtin);
         self.indices.insert(file.name.clone(), id);
         self.origins.insert(file.name.clone(), origin);
+        // Keep the packaged loader's names and modifiers for reflection.
+        // Only expose operations backed by this version of the runtime.
+        let methods = file.methods.iter().filter_map(|method| {
+            let implementation = builtin.method(&method.name, &method.descriptor)?;
+            implementation.available(self.target_release()).then(|| (
+                method.access,
+                MethodRef {
+                    class: file.name.clone(),
+                    name: method.name.clone(),
+                    descriptor: method.descriptor.clone(),
+                },
+            ))
+        }).collect();
         self.boot_loader_types.push(BootLoaderType {
             id,
+            methods,
             modifiers: file.reflected_class_modifiers(),
+            nest_members: file.nest_members,
             name: file.name,
         });
     }
@@ -1078,6 +1100,12 @@ impl<R: Read + Seek> Classes<R> {
         )
     }
 
+    pub(super) fn hierarchy_checks(&self, class: u32) -> &[(u32, u32)] {
+        self.array_element_class(class)
+            .and_then(|id| self.hierarchy_access.get(&id))
+            .map_or(&[], Vec::as_slice)
+    }
+
     pub fn check_type_access(&self, from: &str, target: u32, access: TypeAccess) -> Result<()> {
         let target_name = self.name(target);
         let from_unit = self.origins.get(from).map(|&(unit, _)| unit);
@@ -1635,6 +1663,22 @@ impl<R: Read + Seek> Classes<R> {
         self.archive.read_resource(entry)
     }
 
+    pub(super) fn boot_lengths(&mut self) -> Result<Vec<(Option<String>, i64)>> {
+        self.archive.boot_lengths()
+    }
+
+    pub(super) fn deployment_modified(&self) -> i64 {
+        self.archive.units()[0].archive_modified
+    }
+
+    pub(super) fn archive_times(&self) -> Vec<(Option<String>, i64)> {
+        let units = self.archive.units();
+        let mut times = vec![(None, units[0].archive_modified)];
+        times.extend(units.iter().skip(1).filter(|unit| unit.archive_modified != 0)
+            .map(|unit| (Some(unit.path.clone()), unit.archive_modified)));
+        times
+    }
+
     pub(super) fn resource_archives(
         &mut self,
         pack: &mut crate::wasm::archive_runtime::resources::Builder,
@@ -1989,13 +2033,34 @@ impl<R: Read + Seek> Classes<R> {
                 self.name(interface)
             );
         }
+        let mut inherited = Vec::new();
+        let mut conditional = Vec::new();
         for dependency in std::iter::once(parent).chain(interfaces.iter().copied()) {
+            for &edge in self.hierarchy_checks(dependency) {
+                if !inherited.contains(&edge) {
+                    inherited.push(edge);
+                }
+            }
             let access = if dependency == parent {
                 TypeAccess::Superclass
             } else {
                 TypeAccess::Superinterface
             };
-            self.check_type_access(&file.name, dependency, access)?;
+            if let Err(error) = self.check_type_access(&file.name, dependency, access) {
+                // Only readability and exports of a public type can change.
+                // Loader visibility and package-private access remain structural.
+                if !self.live_hierarchy
+                    || !self.shared_builtin_state()
+                    || !self.origins.contains_key(&file.name)
+                    || self.module_name(dependency).is_none()
+                    || self.access(dependency) & PUBLIC == 0
+                    || !error.downcast_ref::<LinkageFailure>()
+                        .is_some_and(|e| e.class == Builtin::IllegalAccessError)
+                {
+                    return Err(error);
+                }
+                conditional.push(dependency);
+            }
             if self.is_sealed(dependency) {
                 // Built-in permitted implementations are linked by the runtime.
                 // Only archive parents can permit a class defined here.
@@ -2081,7 +2146,12 @@ impl<R: Read + Seek> Classes<R> {
             });
             self.defined_types.insert(self.count());
         }
-        self.indices.insert(file.name.clone(), self.count());
+        let class = self.count();
+        inherited.extend(conditional.into_iter().map(|dependency| (class, dependency)));
+        if !inherited.is_empty() {
+            self.hierarchy_access.insert(class, inherited);
+        }
+        self.indices.insert(file.name.clone(), class);
         self.layouts.push(Layout {
             file: Some(Rc::new(file)),
             builtin: None,
@@ -2632,9 +2702,11 @@ impl<R: Read + Seek> Classes<R> {
         if package(name) == package(&member.name)
             && self.same_defining_loader(name, &member.name)
             && let Some(host) = self.loaded(name)
-            && self
-                .file(host)
-                .is_some_and(|file| file.nest_members.contains(&member.name))
+            // A launcher type backed by the built-in URL loader retains
+            // its original nest declaration for private helper access.
+            && self.file(host).as_ref().map(|file| &file.nest_members)
+                .or_else(|| self.boot_loader_type(host).map(|ty| &ty.nest_members))
+                .is_some_and(|members| members.contains(&member.name))
         {
             host
         } else {
@@ -2732,6 +2804,10 @@ impl<R> Classes<R> {
 }
 
 impl<R> Classes<R> {
+    pub(super) fn boot_loader_methods(&self, class: u32) -> Option<&[(u16, MethodRef)]> {
+        self.boot_loader_type(class).map(|ty| ty.methods.as_slice())
+    }
+
     fn boot_loader_type(&self, class: u32) -> Option<&BootLoaderType> {
         self.boot_loader_types.iter().find(|ty| ty.id == class)
     }
@@ -2933,6 +3009,7 @@ impl<R> Classes<R> {
                 PAYLOAD, PAYLOAD, ValType::I32, // name, loader, platform ID
                 PAYLOAD, PAYLOAD, // defining layer and resolved module
                 PAYLOAD, PAYLOAD, PAYLOAD, // reads, exports, opens
+                ValType::I32, // native access granted by a layer controller
             ],
             Builtin::Language(super::language::Class::LayerController) => &[PAYLOAD],
             Builtin::Language(ModuleLayer | super::language::Class::Configuration) => {
@@ -2950,10 +3027,11 @@ impl<R> Classes<R> {
             }
             Builtin::Language(super::language::Class::ModuleVersion) => &[PAYLOAD],
             Builtin::Language(super::language::Class::ModuleReference) => &[PAYLOAD, PAYLOAD],
-            Builtin::Language(super::language::Class::ModuleReferenceImpl) => &[ValType::I32],
+            Builtin::Language(super::language::Class::ModuleReferenceImpl) => &[ValType::I32, ValType::EXTERNREF],
+            Builtin::Language(super::language::Class::PathModuleFinder) => &[PAYLOAD, PAYLOAD, ValType::I32],
             Builtin::Language(super::language::Class::ComposedModuleFinder) => &[PAYLOAD; 3],
             Builtin::Language(super::language::Class::SystemModuleFinder) => &[PAYLOAD],
-            Builtin::Language(super::language::Class::ArchiveModuleReader) => &[ValType::I32; 2],
+            Builtin::Language(super::language::Class::ArchiveModuleReader) => &[ValType::I32, ValType::I32, ValType::EXTERNREF],
             Builtin::Language(RuntimeVersion) => &[PAYLOAD, PAYLOAD],
             Builtin::Language(super::language::Class::KeyComparator) => {
                 &[ValType::I32, PAYLOAD, PAYLOAD]
@@ -2969,8 +3047,9 @@ impl<R> Classes<R> {
             )) => &[PAYLOAD],
             Builtin::ClassLoader => super::resource::LOADER_FIELDS,
             Builtin::SecureClassLoader => super::resource::url_loader::SECURE_FIELDS,
+            Builtin::LayerClassLoader => &[PAYLOAD; 2], // remote package loaders, local modules
             Builtin::UrlClassLoader => super::resource::url_loader::FIELDS,
-            Builtin::BootClassLoader => &[PAYLOAD],
+            Builtin::BootJarUrlClassLoader | Builtin::BootClassLoader => &[PAYLOAD],
             Builtin::UrlLoaderResources => super::resource::url_loader::RESOURCE_CURSOR_FIELDS,
             Builtin::FilterOutputStream => super::resource::output::FILTER_FIELDS,
             Builtin::BufferedOutputStream => super::resource::output::BUFFER_FIELDS,

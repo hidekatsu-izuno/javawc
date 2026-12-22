@@ -40,11 +40,28 @@ pub(super) fn fallback<R: Read + Seek>(
         W::Call(word("java:comp/env/", l)),
         W::Call(starts),
         W::I32Or,
-        W::If(E),
-        W::StructNewDefault(child),
-        W::Return,
-        W::End,
     ]);
+    for prefix in ["java:app", "java:module", "java:global"] {
+        let path = format!("{prefix}/");
+        if l.bean_discovery
+            .environment
+            .entries
+            .keys()
+            .any(|k| k.starts_with(&path))
+        {
+            c.extend([
+                W::LocalGet(1),
+                W::Call(word(prefix, l)),
+                W::Call(equals),
+                W::I32Or,
+                W::LocalGet(1),
+                W::Call(word(&path, l)),
+                W::Call(starts),
+                W::I32Or,
+            ]);
+        }
+    }
+    c.extend([W::If(E), W::StructNewDefault(child), W::Return, W::End]);
     Ok(())
 }
 
@@ -175,7 +192,7 @@ pub(super) fn dispatch<R: Read + Seek>(
     Ok(locals)
 }
 
-type Binding = (String, Option<(String, String)>);
+type Binding = (String, Option<(String, resource::Binding)>);
 
 // Emit balanced comparisons so the number of probes grows logarithmically.
 // Only the selected entry can initialize an application enum.
@@ -202,7 +219,7 @@ fn search<R: Read + Seek>(
     ]);
     if let Some((ty, value)) = binding {
         let owner = l.classes.load(ty)?;
-        c.extend(resource::literal(owner, path, ty.clone(), value, l)?);
+        c.extend(resource::emit_binding(owner, path, ty.clone(), value, l)?);
     } else {
         c.extend([
             W::StructNewDefault(child),
@@ -231,16 +248,17 @@ const CURSOR: Builtin = Builtin::JndiDir(super::super::jndidir::Class::Cursor);
 
 fn bindings<R: Read + Seek>(
     l: &Linker<R>,
-) -> std::collections::BTreeMap<String, Option<(String, String)>> {
+) -> std::collections::BTreeMap<String, Option<(String, resource::Binding)>> {
     let mut paths = std::collections::BTreeMap::new();
     for key in l.bean_discovery.environment.entries.keys() {
-        if key.starts_with("java:") {
-            continue;
-        }
         let Some((Some(ty), value)) = resource::resolve(&l.bean_discovery.environment, key) else {
             continue;
         };
-        let path = format!("java:comp/env/{key}");
+        let path = if key.starts_with("java:") {
+            key.clone()
+        } else {
+            format!("java:comp/env/{key}")
+        };
         for (end, _) in path.match_indices('/') {
             paths.entry(path[..end].to_owned()).or_insert(None);
         }

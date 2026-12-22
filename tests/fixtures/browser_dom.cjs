@@ -114,6 +114,46 @@ async function drag(page, handle, dx, dy) {
   await page.mouse.up();
 }
 
+async function pointer(page) {
+  const button = page.getByRole("button", {name: "Sample"});
+  const expect = text => page.getByText(text, {exact: true}).waitFor();
+  await page.mouse.click(67, 83);
+  await expect("3 67,83 7,13 27,23 27,23 - -");
+  await page.mouse.move(60, 135);
+  await button.press("Space");
+  await expect("3 60,135 - 20,75 20,75 20,75 -");
+  await page.mouse.move(1, 1);
+  await button.press("Space");
+  await expect("3 1,1 - - - - -");
+}
+
+async function buffers(page) {
+  const front = '[role="img"] > canvas';
+  const background = 'section > canvas.backdrop';
+  const pixel = (selector, rgba, width) => page.waitForFunction(([selector, rgba, width]) => {
+    const canvas = document.querySelector(selector);
+    return canvas && canvas.width === width &&
+      String(canvas.getContext("2d").getImageData(1, 1, 1, 1).data) === String(rgba);
+  }, [selector, rgba, width]);
+  const next = async state => {
+    await page.getByRole("button", {name: "Next"}).click();
+    await page.getByText(state, {exact: true}).waitFor();
+  };
+  await pixel(background, [0, 255, 255, 255], 240);
+  await pixel(front, [255, 0, 0, 255], 64);
+  await next("Blue");
+  await pixel(front, [0, 0, 255, 255], 64);
+  await next("Queued");
+  await pixel(front, [0, 0, 0, 0], 64);
+  await next("Green");
+  await pixel(front, [0, 255, 0, 255], 64);
+  await next("Resized");
+  await pixel(front, [255, 255, 0, 255], 72);
+  await next("Single");
+  await pixel(front, [255, 0, 255, 255], 72);
+  await page.locator(background).waitFor({state: "detached"});
+}
+
 async function windowstate(page) {
   const frame = page.getByRole("region", {name: "Window state"});
   const button = name => frame.getByRole("button", {name, exact: true});
@@ -226,6 +266,9 @@ async function cards(page) {
   await page.getByText("Scroll 228").waitFor();
   await pane.evaluate(el => el.scrollTo(12, 240));
   await page.getByText("Scroll 240").waitFor();
+  const content = await pane.locator(":scope > [id]").first().boundingBox();
+  await button("Position").click();
+  await page.getByText(`At ${Math.round(content.x)},${Math.round(content.y)}`, {exact: true}).waitFor();
 }
 
 async function gridbag(page) {
@@ -729,12 +772,16 @@ async function check(browser, kind, test) {
       await check(browser, "applet", applet);
       await check(browser, "applet", embeddedApplet);
       await check(browser, "focus", focus);
+      await check(browser, "pointer", pointer);
+      await check(browser, "buffers", buffers);
       await check(browser, "windowstate", windowstate);
       await check(browser, "events", events);
       await check(browser, "paintwheel", paintwheel);
       await check(browser, "synclayout", async page => {
         await page.getByRole("button", {name: "Measure"}).click();
-        await page.getByText("Measured 598").waitFor();
+        await page.getByText(/^Measured 598 at /).waitFor();
+        const box = await page.getByRole("button", {name: "Measure"}).boundingBox();
+        await page.getByText(`Measured 598 at ${Math.round(box.x)},${Math.round(box.y)}`, {exact: true}).waitFor();
       });
       await check(browser, "controls", controls);
       await check(browser, "cards", cards);
@@ -754,6 +801,8 @@ async function check(browser, kind, test) {
         const box = text => page.getByText(text, {exact: true}).boundingBox();
         const change = page.getByRole("button", {name: "Two columns"});
         const first = await box("First");
+        assert.ok((await box("Start edge")).x < first.x);
+        assert.equal(await box("West edge"), null);
         assert.equal(first.y, (await box("Third")).y);
         assert.ok((await box("Fourth")).y > first.y);
         assert.ok((await box("Waiting")).y < first.y);
@@ -762,6 +811,9 @@ async function check(browser, kind, test) {
         await change.click();
         await page.getByText("Changed").waitFor();
         await page.waitForFunction(() => getComputedStyle(document.querySelector(".grid")).columnGap === "12px");
+        const gridBox = await page.locator(".grid").boundingBox();
+        assert.ok((await box("Start edge")).x >= gridBox.x + gridBox.width);
+        assert.ok((await box("West edge")).x < gridBox.x);
         assert.equal((await box("First")).y, (await box("Second")).y);
         assert.ok((await box("Third")).y > (await box("First")).y);
         assert.ok((await box("Fifth")).y > (await box("Third")).y);
@@ -811,6 +863,13 @@ async function check(browser, kind, test) {
           assert.deepEqual(await badge(), [0, 0, 255, 255]);
           await button.press("Enter");
           await page.getByText("Count 2").waitFor();
+          if (kind === "counter") {
+            const close = page.getByRole("button", {name: "Close", exact: true});
+            await close.click();
+            await page.getByText("Close again", {exact: true}).waitFor();
+            await close.click();
+            await page.getByText("Application finished.", {exact: true}).waitFor();
+          }
         });
       }
       return await check(browser, "session", async page => {

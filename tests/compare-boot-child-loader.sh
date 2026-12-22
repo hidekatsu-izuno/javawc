@@ -9,6 +9,7 @@ version=$("$java" -XshowSettings:properties -version 2>&1 |
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 probe=BootChildLoaderProbe
+if [[ ${2:-} == --cache ]]; then probe=BootConnectionProbe; fi
 if [[ ${2:-} == --constructed ]]; then probe=BootConstructedLoaderProbe; fi
 if [[ ${2:-} == --archive-package ]]; then probe=BootArchivePackageProbe; fi
 javac --release 17 -cp "$loader" -d "$work/classes" "tests/fixtures/boot/$probe.java"
@@ -32,7 +33,7 @@ compare() {
     printf 'Main-Class: org.springframework.boot.loader.launch.%s\nStart-Class: %s\n' "$launcher" "$probe" >manifest
     jar c0fm "app.$ext" manifest -C root .
     "$java" -jar "app.$ext" >reference
-    "$cli" compile --java-version "$version" "app.$ext" -o app.wasm
+    "$cli" wasm --command --java-version "$version" "app.$ext" -o app.wasm
     mv "app.$ext" "saved.$ext"
     mv "root/$prefix" "$prefix"
     "$cli" run app.wasm >actual || { cat actual; exit 1; }

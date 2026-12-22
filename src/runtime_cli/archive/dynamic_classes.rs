@@ -322,6 +322,8 @@ pub(super) fn link_shared<T: 'static>(
     linker: &mut Linker<T>,
     state: fn(&mut T) -> &mut super::Runtime,
 ) -> Result<()> {
+    // Wasm can register classes packaged in the archive without generating code.
+    linked_archive::link(linker, state)?;
     // Class.forName records the initiating loader even in a closed image.
     constraints::link(linker, state)?;
     nests::link(linker, state)?;
@@ -361,7 +363,6 @@ pub(super) fn link<T: 'static>(
 ) -> Result<()> {
     preparation::link(linker, state)?;
     overrides::link(linker, state)?;
-    linked_archive::link(linker, state)?;
     builtin_reflection::link(linker, state, wasi)?;
     fields::link(linker, state, wasi)?;
     class_resolution::link(linker, state, wasi)?;

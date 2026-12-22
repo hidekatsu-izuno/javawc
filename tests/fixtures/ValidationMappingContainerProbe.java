@@ -5,6 +5,7 @@ import java.util.*;
 
 public class ValidationMappingContainerProbe {
     public interface Later {}
+    public interface Other {}
     public static class Child {
         @NotNull(groups=Later.class) String id;
     }
@@ -36,6 +37,7 @@ public class ValidationMappingContainerProbe {
         order.items.clear();
         order.child.id = "item";
         report(validator.validate(order));
+        report(validator.validate(order, Other.class, jakarta.validation.groups.Default.class));
         order.code = "abc";
         report(validator.validate(order));
         var v = validator.forExecutables();

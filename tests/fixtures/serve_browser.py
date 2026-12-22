@@ -555,7 +555,7 @@ def probe(cli, work, name):
             assert b"WebSocket" in urlopen(base + "view.js", timeout=5).read()
             addr = base.replace("http://", "ws://") + "ws"
             expect_rejection(addr, 403, origin="http://invalid.example")
-            if name in ("counterApplet", "paintwheel"):
+            if name in ("counterApplet", "paintwheel", "windowstate"):
                 addr += "?viewport=420x240"
             ws = websocket.create_connection(addr, timeout=180)
             try:
@@ -580,9 +580,15 @@ def probe(cli, work, name):
                             assert row and row != "ready", row
                         ws.send(json.dumps([parent, 22, {"origin": [0, 0], "rtl": False,
                             "axes": [[[width, 1]], [[25, 0], [25, 0]]]}]))
-                        ws.send(json.dumps([0, 23, [[button, parent, 0, 0, width, 25]]]))
+                        if width == 438:
+                            ws.send(json.dumps([0, 23, [[button, parent, 0, 0, width, 25]]]))
+                        else:
+                            ws.send(json.dumps([0, 32, [
+                                [parent, 0, -70, 20, 600, 200, 0, 0],
+                                [button, parent, 0, 15, width, 25, 1, 32],
+                            ]]))
                         ws.send(json.dumps([0, 21, ""]))
-                    assert node(render(ws), "label")[-1] == "Measured 598"
+                    assert node(render(ws), "label")[-1] == "Measured 598 at -69,67"
                 elif name == "menubar":
                     menubar(ws, frames)
                 elif name == "cardlayout":
@@ -611,6 +617,7 @@ def probe(cli, work, name):
                 elif name in ("counter", "counterApplet"):
                     if name == "counter":
                         assert node(frames, "frame")[3:7] == ["47", "31", "340", "160"]
+                        assert node(frames, "frame")[-1] == "Counter 47,31"
                     else:
                         assert node(frames, "applet")[5:7] == ["420", "240"]
                         def applet_size(rows):
@@ -637,6 +644,8 @@ def probe(cli, work, name):
                         else:
                             assert not images
                     if name == "counter":
+                        frames = send(ws, "frame", 7, frames=frames)
+                        assert node(frames, "frame")[-1] == "Close again"
                         assert send(ws, "frame", 7, frames=frames) == []
                         assert ws.recv() == "finished"
                 elif name == "paintwheel":
@@ -667,6 +676,24 @@ def probe(cli, work, name):
                     gridbag(ws, frames)
                 elif name == "cards":
                     cards(ws, frames)
+                elif name == "pointer":
+                    button = int(node(frames, "button")[1])
+                    frame = int(node(frames, "frame")[1])
+                    for report, expected in [
+                        ([67, 83, button, 7, 13, frame, 27, 23], "3 67,83 7,13 27,23 27,23 - -"),
+                        ([60, 135, frame, 20, 75], "3 60,135 - 20,75 20,75 20,75 -"),
+                        ([1, 1], "3 1,1 - - - - -"),
+                        ([], "Outside"),
+                    ]:
+                        ws.send(json.dumps([0, 30, report]))
+                        frames = send(ws, "button", 1, frames=frames)
+                        assert node(frames, "label")[-1] == expected, frames
+                elif name == "buffers":
+                    assert sum(isinstance(row, bytes) for row in frames) == 2
+                    for state in ("Blue", "Queued", "Green", "Resized", "Single"):
+                        frames = send(ws, "button", 1, frames=frames)
+                        assert node(frames, "label")[-1] == state
+                        assert any(isinstance(row, bytes) for row in frames)
                 elif name == "windowstate":
                     window_state(ws, frames)
                 elif name == "frames":
@@ -695,6 +722,8 @@ def probe(cli, work, name):
                         frames = send(ws, "applet", 6, "".join(map(chr, fields)), frames=frames)
                         assert node(frames, "label")[-1] == expected, frames
                 else:
+                    # No handler means that a close request has no effect.
+                    frames = send(ws, "frame", 7, frames=frames)
                     assert node(frames, "text")[14] == "Greeting"
                     frames = send(ws, "text", 2, "Hello 世界", frames=frames)
                     frames = send(ws, "checkbox", 3, "true", frames=frames)

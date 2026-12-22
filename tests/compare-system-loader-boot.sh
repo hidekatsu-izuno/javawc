@@ -27,7 +27,7 @@ for ext in jar war; do
     fi
     jar c0fm "$work/app.$ext" "$work/manifest" -C "$work/root" . -C "$work" "$prefix"
     "$java" -Xshare:off "$option" -jar "$work/app.$ext" >"$work/expected"
-    "$cli" compile --java-version "$version" "$option" "$work/app.$ext" -o "$work/probe.wasm"
+    "$cli" wasm --command --java-version "$version" "$option" "$work/app.$ext" -o "$work/probe.wasm"
     mv "$work/app.$ext" "$work/removed.$ext"
     "$cli" run "$work/probe.wasm" >"$work/actual"
     diff -u "$work/expected" "$work/actual"

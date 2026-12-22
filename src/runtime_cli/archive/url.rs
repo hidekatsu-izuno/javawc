@@ -292,6 +292,22 @@ pub(super) fn link<T: 'static>(
     )?;
     linker.func_wrap(
         MODULE,
+        Import::UrlModifiedDate.name(),
+        |mut caller: Caller<'_, T>, millis: i64, template: GuestArray| {
+            // FileURLConnection omits a zero modification time. HTTP dates
+            // use English names and whole seconds in GMT.
+            if millis == 0 {
+                return Ok(None);
+            }
+            let Ok(time) = jiff::Timestamp::from_millisecond(millis) else {
+                return Ok(None);
+            };
+            let date = time.strftime("%a, %d %b %Y %H:%M:%S GMT").to_string();
+            Ok(Some(char_array(&mut caller, &template, date.encode_utf16())?))
+        },
+    )?;
+    linker.func_wrap(
+        MODULE,
         Import::FileUrlMetadata.name(),
         move |mut caller: Caller<'_, T>, input: Option<GuestArray>, op: i32| {
             let path = input

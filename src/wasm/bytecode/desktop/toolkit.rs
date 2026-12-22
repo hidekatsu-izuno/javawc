@@ -26,9 +26,15 @@ const EMPTY: BlockType = BlockType::Empty;
 pub(in crate::wasm::bytecode) enum Method {
     Default,
     ComponentToolkit,
+    TreeLock(bool),
     AlwaysOnTop,
     FrameState,
     ScreenSize,
+    Buttons,
+    Pointer,
+    MousePosition(bool),
+    PointerDevice,
+    PointerLocation,
     Resolution,
     Model,
     Property,
@@ -43,6 +49,14 @@ pub(in crate::wasm::bytecode) enum Method {
 impl Method {
     runtime_methods! {
         [pub(super) fn] class,name,descriptor=>Self;
+        (MouseInfo,"getNumberOfButtons","()I")=>Self::Buttons,
+        (MouseInfo,"getPointerInfo","()Ljava/awt/PointerInfo;")=>Self::Pointer,
+        (PointerInfo,"getDevice","()Ljava/awt/GraphicsDevice;")=>Self::PointerDevice,
+        (PointerInfo,"getLocation","()Ljava/awt/Point;")=>Self::PointerLocation,
+        (Component,"getMousePosition","()Ljava/awt/Point;")=>Self::MousePosition(false),
+        (Container,"getMousePosition","(Z)Ljava/awt/Point;")=>Self::MousePosition(true),
+        (Component,"getTreeLock","()Ljava/lang/Object;")=>Self::TreeLock(false),
+        (MenuComponent,"getTreeLock","()Ljava/lang/Object;")=>Self::TreeLock(true),
         (Component,"getToolkit","()Ljava/awt/Toolkit;")=>Self::ComponentToolkit,
         (Component,"getFontMetrics",METRICS)=>Self::Metrics(true),
         (Toolkit | Window,"isAlwaysOnTopSupported","()Z")=>Self::AlwaysOnTop,
@@ -62,7 +76,10 @@ impl Method {
         (HeadlessToolkit,"checkImage",CHECK)=>Self::Check(false),
     }
     pub(super) fn access(self) -> u16 {
-        if matches!(self, Self::Default | Self::Property) {
+        if let Self::TreeLock(menu) = self {
+            return FINAL | if menu { PROTECTED } else { PUBLIC };
+        }
+        if matches!(self, Self::Default | Self::Property | Self::Buttons | Self::Pointer) {
             PUBLIC | STATIC
         } else {
             PUBLIC
@@ -75,6 +92,20 @@ impl Method {
         c: &mut Vec<W<'static>>,
     ) -> Result<Vec<ValType>> {
         match self {
+            Self::TreeLock(_) => {
+                // Components and menus synchronize on the same monitor across all trees.
+                let slot = l.object_constant(Builtin::Desktop(Component), "LOCK").index;
+                c.extend([
+                    GlobalGet(slot),
+                    RefIsNull,
+                    If(EMPTY),
+                    StructNewDefault(l.builtin_instance(Builtin::Object)),
+                    LocalSet(1),
+                ]);
+                l.publish_shared_object(1, c);
+                c.extend([LocalGet(1), GlobalSet(slot), End, GlobalGet(slot)]);
+                return Ok(vec![PAYLOAD]);
+            }
             Self::ComponentToolkit => c.push(Call(static_call(
                 class,
                 TOOLKIT,
@@ -86,7 +117,14 @@ impl Method {
                 Call(static_call(class, ENVIRONMENT, "isHeadless", "()Z", l)?),
                 I32Eqz,
             ]),
-            Self::Model | Self::Resolution | Self::ScreenSize | Self::FrameState => {
+            Self::PointerDevice => field(class, 0, 0, c),
+            Self::PointerLocation => {
+                field(class, 1, 0, c);
+                field(class, 2, 0, c);
+                c.push(StructNew(l.builtin_instance(point::OWNER)));
+            }
+            Self::Model | Self::Resolution | Self::ScreenSize | Self::FrameState
+            | Self::Buttons | Self::Pointer | Self::MousePosition(_) => {
                 c.extend([
                     Call(static_call(class, ENVIRONMENT, "isHeadless", "()Z", l)?),
                     If(EMPTY),
@@ -94,6 +132,59 @@ impl Method {
                 c.extend(exceptions::throw_new(l.exception(HEADLESS)));
                 c.push(End);
                 match self {
+                    Self::Buttons => c.push(I32Const(3)),
+                    Self::Pointer | Self::MousePosition(_) => {
+                        use crate::wasm::{archive_runtime::Import, bytecode::arrays::ARRAY_HEAP};
+                        let chars = l.classes.load("[C")?;
+                        let local = match self {
+                            Self::MousePosition(arg) => {
+                                c.extend([
+                                    LocalGet(0),
+                                    Call(virtual_call(Builtin::Desktop(Component), "isShowing", "()Z", l)?),
+                                    I32Eqz, If(EMPTY), NIL, Return, End,
+                                ]);
+                                1 + u32::from(arg)
+                            }
+                            _ => 0,
+                        };
+                        // The input pair selects a component and whether descendants
+                        // count. ID zero requests the virtual desktop coordinates.
+                        c.extend([I32Const(2), l.new_array(chars), LocalSet(local)]);
+                        if let Self::MousePosition(arg) = self {
+                            c.extend([LocalGet(local), cast(chars), I32Const(0)]);
+                            field(class, widgets::ID, 0, c);
+                            c.extend([I32Eqz, If(EMPTY), NIL, Return, End]);
+                            field(class, widgets::ID, 0, c);
+                            c.extend([ArraySet(chars), LocalGet(local), cast(chars), I32Const(1),
+                                if arg { LocalGet(1) } else { I32Const(1) }, ArraySet(chars)]);
+                        }
+                        c.extend([
+                            literal("pointer", l),
+                            Call(virtual_call(Builtin::String, "toCharArray", "()[C", l)?),
+                            RefCastNonNull(ARRAY_HEAP), RefNull(ARRAY_HEAP),
+                            LocalGet(local), RefCastNonNull(ARRAY_HEAP),
+                            Call(l.import(Import::BrowserExchange)),
+                            I32Eqz, If(EMPTY), NIL, Return, End,
+                        ]);
+                        if matches!(self, Self::Pointer) {
+                            c.extend([
+                                Call(static_call(class, ENVIRONMENT, "getLocalGraphicsEnvironment",
+                                    "()Ljava/awt/GraphicsEnvironment;", l)?),
+                                Call(virtual_call(ENVIRONMENT, "getDefaultScreenDevice",
+                                    "()Ljava/awt/GraphicsDevice;", l)?),
+                            ]);
+                        }
+                        for i in 0..2 {
+                            c.extend([LocalGet(local), cast(chars), I32Const(i), ArrayGetU(chars)]);
+                        }
+                        let result = if matches!(self, Self::Pointer) {
+                            Builtin::Desktop(PointerInfo)
+                        } else {
+                            point::OWNER
+                        };
+                        c.push(StructNew(l.builtin_instance(result)));
+                        return Ok(vec![PAYLOAD]);
+                    }
                     Self::Model => c.push(Call(static_call(
                         class,
                         Builtin::Desktop(ColorModel),

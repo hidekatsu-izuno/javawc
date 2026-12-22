@@ -1,7 +1,7 @@
 //! The validated browser reports contain little-endian 16-bit words.
 //! Save each grid report intact and return fresh Java arrays on each query.
 use super::*;
-const REPORT: u32 = 5;
+pub(super) const REPORT: u32 = 5;
 const HEADER: i32 = 9;
 const STRIDE: i32 = 6;
 #[derive(Clone, Copy)]
@@ -109,10 +109,8 @@ impl Input {
         c.push(W::If(BlockType::Empty));
         put(class, node, LAYOUT_VALID, W::I32Const(0), c);
         c.extend([W::I32Const(1), W::LocalSet(pending), W::End, W::End]);
-        field(class, events::COMPONENTS, node, c);
+        routing::enabled(class, node, events::COMPONENTS, c);
         c.extend([
-            W::RefIsNull,
-            W::I32Eqz,
             W::If(BlockType::Empty),
             W::LocalGet(node),
             cast(class),
@@ -145,10 +143,27 @@ impl Input {
         c.extend([
             W::StructNew(l.builtin_instance(rectangle::OWNER)),
             store(class, MEASURED),
+        ]);
+        word(chars, buffer, None, 1, c);
+        c.extend([W::I32Const(31), W::I32Eq, W::If(BlockType::Empty)]);
+        for axis in 0..2 {
+            c.extend([W::LocalGet(node), cast(class)]);
+            integer(chars, buffer, Some(index), 10 + axis * 2, c);
+            c.push(store(class, SCREEN_OFFSET + axis as u32));
+        }
+        c.extend([
+            W::End,
             W::Br(2),
             W::End,
             W::LocalGet(index),
+            W::I32Const(14),
             W::I32Const(10),
+        ]);
+        word(chars, buffer, None, 1, c);
+        c.extend([
+            W::I32Const(31),
+            W::I32Eq,
+            W::Select,
             W::I32Add,
             W::LocalSet(index),
             W::Br(0),

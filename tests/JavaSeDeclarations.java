@@ -29,8 +29,8 @@ public class JavaSeDeclarations {
     // Nested types follow their enclosing type. HeadlessException and the
     // graphics environment remain observable on servers without a display.
     static final Set<String> SERVER_AWT = Set.of(
-            "AWTError", "AWTException", "AlphaComposite", "BasicStroke", "Color", "Composite",
-            "CompositeContext", "Dimension", "Font", "FontFormatException", "FontMetrics",
+            "AWTError", "AWTException", "AlphaComposite", "BasicStroke", "BufferCapabilities", "Color", "Composite",
+            "CompositeContext", "Dimension", "DisplayMode", "Font", "FontFormatException", "FontMetrics",
             "GradientPaint", "Graphics", "Graphics2D", "GraphicsConfiguration", "GraphicsDevice",
             "GraphicsEnvironment", "HeadlessException", "Image", "ImageCapabilities", "Insets",
             "JobAttributes", "LinearGradientPaint", "MediaTracker", "MultipleGradientPaint",
@@ -41,9 +41,7 @@ public class JavaSeDeclarations {
     static boolean inScope(String pkg, String simpleName) {
         int nested = simpleName.indexOf('$');
         String outer = nested < 0 ? simpleName : simpleName.substring(0, nested);
-        if (pkg.equals("java.awt")) return SERVER_AWT.contains(outer)
-                && !simpleName.equals("GraphicsDevice$WindowTranslucency");
-        return !pkg.equals("java.awt.image") || !outer.equals("BufferStrategy");
+        return !pkg.equals("java.awt") || SERVER_AWT.contains(outer);
     }
 
     // Keep offscreen image and font APIs without counting desktop operations
@@ -55,14 +53,6 @@ public class JavaSeDeclarations {
                      "getImage", "createImage", "prepareImage", "checkImage", "getColorModel" -> true;
                 default -> false;
             };
-            case "java/awt/GraphicsDevice" -> switch (name) {
-                case "isFullScreenSupported", "setFullScreenWindow", "getFullScreenWindow",
-                     "isDisplayChangeSupported", "setDisplayMode", "getDisplayMode", "getDisplayModes",
-                     "isWindowTranslucencySupported" -> false;
-                default -> true;
-            };
-            case "java/awt/GraphicsConfiguration" ->
-                    !name.equals("getBufferCapabilities") && !name.equals("isTranslucencyCapable");
             default -> true;
         };
     }
@@ -215,10 +205,9 @@ public class JavaSeDeclarations {
             Other exclusions include `javax.swing`,
             `java.awt.datatransfer`, `java.awt.desktop`, `java.awt.dnd`, `java.awt.event`,
             `java.awt.im` and their subpackages. Within `java.awt`, the inventory selects
-            server-side types and their nested types. It also omits `java.awt.image.BufferStrategy`.
+            server-side types and their nested types.
             See the [scope rules](../tests/JavaSeDeclarations.java) for the exact type list.
-            The inventory omits desktop operations on `Toolkit`, full-screen and display mode
-            controls on `GraphicsDevice`, and window translucency and screen buffer capabilities.
+            The inventory omits selected desktop operations on `Toolkit`.
             The inventory includes public and protected declarations with
             visible enclosing types and excludes synthetic members and bridge methods.
             Types match by module, binary name, visibility and kind. Members must match

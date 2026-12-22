@@ -14,7 +14,7 @@ impl Callbacks {
     pub(super) fn link<R: Read + Seek>(
         class: u32,
         actual: &[crate::java::classfile::signatures::Argument],
-        methods: &LifecycleMethods,
+        servlet: Option<&LifecycleMethods>,
         linker: &mut Linker<R>,
     ) -> Result<Self> {
         let mut callbacks = Self::default();
@@ -30,8 +30,8 @@ impl Callbacks {
                 continue;
             };
             let name = linker.classes.name(owner).to_owned();
-            let post_name = methods.post.get(&name);
-            let pre_name = methods.pre.get(&name);
+            let post_name = servlet.and_then(|methods| methods.post.get(&name));
+            let pre_name = servlet.and_then(|methods| methods.pre.get(&name));
             let mut post = None;
             let mut pre = None;
             for method in &file.methods {
@@ -45,8 +45,16 @@ impl Callbacks {
                 {
                     continue;
                 }
-                let annotations =
-                    file.runtime_member_annotations(&method.name, &method.descriptor, false)?;
+                let annotations = if servlet.is_some() {
+                    file.runtime_member_annotations(&method.name, &method.descriptor, false)?
+                } else {
+                    linker.bean_discovery.member_annotations(
+                        class,
+                        &file,
+                        &method.name,
+                        &method.descriptor,
+                    )?
+                };
                 for (configured, descriptor, slot) in [
                     (post_name, "Ljakarta/annotation/PostConstruct;", &mut post),
                     (pre_name, "Ljakarta/annotation/PreDestroy;", &mut pre),
@@ -59,6 +67,20 @@ impl Callbacks {
                         }
                     };
                     if !selected {
+                        continue;
+                    }
+                    // CDI 4.1 §4.2: even an unannotated override suppresses
+                    // the inherited callback. Private methods remain distinct.
+                    if servlet.is_none()
+                        && injection::overridden(
+                            class,
+                            owner,
+                            &method.name,
+                            &method.descriptor,
+                            method.access,
+                            linker,
+                        )
+                    {
                         continue;
                     }
                     ensure!(slot.is_none(), "duplicate {descriptor} callback in {name}");

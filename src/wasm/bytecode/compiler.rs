@@ -965,7 +965,7 @@ impl Class {
             CompilerDiagnostic => diagnostic::FIELDS,
             NamedLocation => &[PAYLOAD],
             JavacFileManager => manager::MANAGER_FIELDS,
-            PathFileObject => &[PAYLOAD; 2],
+            PathFileObject => &[PAYLOAD; 3],
             ArchiveFileObject => manager::ARCHIVE_FIELDS,
             ModuleFileLocation => manager::MODULE_FIELDS,
             _ => &[],
@@ -1173,6 +1173,10 @@ impl Method {
             Self::Manager(manager::Method::Module(manager::ModuleMethod::Set)),
         (ModuleFileLocation, "getName", STR) => Self::Manager(manager::Method::Module(manager::ModuleMethod::Name)),
         (ModuleFileLocation, "isOutputLocation", "()Z") => Self::Manager(manager::Method::Module(manager::ModuleMethod::Output)),
+        (PathFileObject, "isNameCompatible", "(Ljava/lang/String;Ljavax/tools/JavaFileObject$Kind;)Z") =>
+            Self::FileObject(file_objects::Method::PathCompatible),
+        (PathFileObject, "equals", "(Ljava/lang/Object;)Z") => Self::Manager(manager::Method::FileEquals),
+        (PathFileObject, "hashCode", "()I") => Self::Manager(manager::Method::FileHash),
         (PathFileObject, "getName", STR) => Self::Manager(manager::Method::FileName),
         (ArchiveFileObject, "getName", STR) => Self::Manager(manager::Method::ArchiveName),
         (ArchiveFileObject, "isNameCompatible", "(Ljava/lang/String;Ljavax/tools/JavaFileObject$Kind;)Z") =>

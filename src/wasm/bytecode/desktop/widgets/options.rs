@@ -8,6 +8,7 @@ const STRINGS: &str = "[Ljava/lang/String;";
 #[derive(Clone, Copy)]
 pub(in crate::wasm::bytecode) enum Operation {
     Init(u32),
+    Objects(Class),
     Add,
     Item,
     Index,
@@ -56,6 +57,49 @@ impl Operation {
         let flags = l.classes.load("[I")?;
         let choice = class == l.classes.load_builtin(Builtin::Desktop(Choice));
         match self {
+            Self::Objects(kind) => {
+                let receiver = Builtin::Desktop(kind);
+                if kind == AwtList {
+                    c.extend([
+                        W::LocalGet(0),
+                        W::Call(virtual_call(
+                            receiver,
+                            "getSelectedItems",
+                            "()[Ljava/lang/String;",
+                            l,
+                        )?),
+                    ]);
+                    return Ok(vec![]);
+                }
+                if kind == Choice {
+                    c.extend([
+                        W::LocalGet(0),
+                        W::Call(virtual_call(receiver, "getSelectedIndex", "()I", l)?),
+                        W::I32Const(0),
+                        W::I32GeS,
+                    ]);
+                } else {
+                    field(class, CHECKED, 0, c);
+                }
+                c.push(W::If(BlockType::Result(PAYLOAD)));
+                if kind == Choice {
+                    c.extend([
+                        W::LocalGet(0),
+                        W::Call(virtual_call(receiver, "getSelectedItem", STRING, l)?),
+                    ]);
+                } else {
+                    field(class, TEXT, 0, c);
+                }
+                c.extend([
+                    W::ArrayNewFixed {
+                        array_type_index: l.classes.load("[Ljava/lang/Object;")?,
+                        array_size: 1,
+                    },
+                    W::Else,
+                    NIL,
+                    W::End,
+                ]);
+            }
             Self::Init(n) => {
                 Method::Init(false, false).emit(class, l, c)?;
                 put(
@@ -328,8 +372,6 @@ pub(super) fn input<R: Read + Seek>(
     node: u32,
     op: u32,
     buffer: u32,
-    listener: u32,
-    event: u32,
     i: u32,
     l: &mut Linker<R>,
     c: &mut Vec<W<'static>>,
@@ -385,7 +427,12 @@ pub(super) fn input<R: Read + Seek>(
                 W::Call(virtual_call(ty, "deselect", "(I)V", l)?),
             ]);
         }
-        c.extend([W::End, W::LocalGet(node), W::I32Const(701)]);
+        c.extend([
+            W::End,
+            W::LocalGet(node),
+            W::LocalGet(node),
+            W::I32Const(701),
+        ]);
         if kind == Choice {
             array(class, node, LABELS, strings, c);
             c.extend([W::LocalGet(i), W::ArrayGet(strings)]);
@@ -409,8 +456,7 @@ pub(super) fn input<R: Read + Seek>(
             W::Select,
             W::StructNew(l.builtin_instance(Builtin::Desktop(ItemEvent))),
         ]);
-        let call = virtual_call(Builtin::Desktop(ItemListener), "itemStateChanged", ITEM, l)?;
-        controls::dispatch(node, listener, event, call, l, c);
+        c.push(W::Call(routing::send(l)?));
         c.extend([W::End, W::End]);
     }
     Ok(())

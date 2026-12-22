@@ -709,9 +709,11 @@ if pages_probe:
         cases.append(("GET", "/getters.jsp"))
         cases.append(("GET", "/loopGetters.jsp"))
         cases.append(("GET", "/requestGetters.jsp"))
-        cases += [("GET", "/dynamicBeanGetters.jsp?prop=label&dynamic=description&side=side&field=" + key + "&alt=" + alt)
+        cases += [("GET", "/contextGetters.jsp?config=sessionCookieConfig&key=" + key)
+                  for key in ("name", "httpOnly", "maxAge", "secure", "path", "domain")]
+        cases += [("GET", "/dynamicBeanGetters.jsp?prop=label&dynamic=description&side=side&loc=location&field=" + key + "&alt=" + alt)
                   for key in ("rank", "active", "name") for alt in ("yes", "no")]
-        cases += [("GET", "/dynamicBeanGettersForward?key=text&local=localText&direct=directText&named=name&caught=reason&passed=message&alt=" + alt)
+        cases += [("GET", "/dynamicBeanGettersForward?key=text&local=localText&direct=directText&branch=branchValue&marker=marker&origin=origin&way=way&source=source&route=route&named=name&caught=reason&passed=message&alt=" + alt)
                   for alt in ("yes", "no")]
         cases += [("GET", "/dynamicBeanGettersForward?field=custom&other=fixed&method=method&slot=" + slot)
                   for slot in ("selected", "different")]
@@ -1088,11 +1090,18 @@ with (contextlib.nullcontext() if options == ["--mime-types"] else reference) as
                 continue
             alternate = path.endswith("&alt=yes")
             choice = b"first:fresh" if alternate else b"second:stored"
-            required = [b"choice=" + choice, b"built=right" if alternate else b"built=left"]
+            required = [b"choice=" + choice, b"built=right" if alternate else b"built=left",
+                        b"fields=inherited:shadow:global"]
             if path.startswith("/dynamicBeanGettersForward?"):
                 name = b"alternate" if alternate else b"request"
                 required = [b"scopes=" + name + b":" + name + b":session:application", b"change=updated",
                             b"local=local:direct" if alternate else b"local=factory:direct",
+                            b"sources=constructor:helper",
+                            b"passed=first:second",
+                            b"relay=alpha:delta:nested-yes" if alternate else b"relay=beta:gamma:nested-no",
+                            b"typed=pickup" if alternate else b"typed=shipment",
+                            b"factory=" + (b"inherited" if alternate else b"overridden") + b":default:virtual:changed",
+                            b"branch=yes7:long10" if alternate else b"branch=other4:short10",
                             b"named=yes::caught:argument" if alternate else b"named=:no:caught:argument"]
             if path.startswith("/dynamicBeanGettersForward?field="):
                 fixed = b"external" if path.endswith("=selected") else b""

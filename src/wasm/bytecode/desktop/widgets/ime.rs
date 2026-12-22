@@ -274,8 +274,7 @@ impl Op {
 }
 
 fn enabled(class: u32, node: u32, c: &mut Vec<W<'static>>) {
-    field(class, LISTENERS, node, c);
-    c.extend([RefIsNull, I32Eqz]);
+    routing::enabled(class, node, LISTENERS, c);
     field(class, DISABLED, node, c);
     c.extend([I32Eqz, I32And]);
 }

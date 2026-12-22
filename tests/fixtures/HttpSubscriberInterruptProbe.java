@@ -12,6 +12,8 @@ import java.util.List;
 import java.util.concurrent.Flow;
 
 public class HttpSubscriberInterruptProbe {
+    static final boolean RETRY = Runtime.version().feature() < 21;
+
     static final class Source implements Flow.Subscription {
         int cancelled;
         boolean failRequest;
@@ -62,7 +64,8 @@ public class HttpSubscriberInterruptProbe {
             case "queued":
                 subscriber.onNext(buffers());
                 Thread.currentThread().interrupt();
-                System.out.println(stream.read(new byte[0], 0, 0));
+                System.out.println(stream.read(new byte[0], 0, 0) + " flag=" + Thread.currentThread().isInterrupted());
+                System.out.println("available=" + stream.available());
                 break;
             case "partial":
                 subscriber.onNext(buffers());
@@ -77,9 +80,14 @@ public class HttpSubscriberInterruptProbe {
                 Thread interrupter = new Thread(() -> {
                     try { Thread.sleep(30); } catch (InterruptedException e) { throw new AssertionError(e); }
                     reader.interrupt();
+                    if (RETRY) {
+                        try { Thread.sleep(20); } catch (InterruptedException e) { throw new AssertionError(e); }
+                        subscriber.onNext(buffers());
+                    }
                 });
                 interrupter.start();
-                readFailure(stream);
+                if (RETRY) System.out.println(stream.read() + " flag=" + Thread.interrupted());
+                else readFailure(stream);
                 interrupter.join();
                 break;
             case "eof":
@@ -93,7 +101,12 @@ public class HttpSubscriberInterruptProbe {
                 Thread.currentThread().interrupt();
                 break;
         }
-        if (!mode.equals("eof")) readFailure(stream);
+        if (RETRY && !mode.equals("request") && !mode.equals("duplicate")) {
+            if (mode.equals("queued") || mode.equals("partial") || mode.equals("waiting"))
+                subscriber.onComplete();
+            System.out.println(stream.read() + " flag=" + Thread.interrupted());
+            System.out.println("zero=" + stream.read(new byte[0], 0, 0));
+        } else if (!mode.equals("eof")) readFailure(stream);
         stream.close();
         System.out.println("cancelled=" + source.cancelled);
     }
@@ -106,15 +119,25 @@ public class HttpSubscriberInterruptProbe {
         if (mode.equals("buffered")) handler = BodyHandlers.buffering(handler, 1);
         var response = mode.equals("async") ? client.sendAsync(request, handler).join()
                 : client.send(request, handler);
+        HttpRequest check = HttpRequest.newBuilder(URI.create(base + "check")).build();
+        String[] state = new String[1];
         try (InputStream stream = response.body()) {
             System.out.println(mode + " " + stream.getClass().getName() + " first=" + stream.read());
             Thread reader = Thread.currentThread();
             Thread interrupter = new Thread(() -> {
                 try { Thread.sleep(50); } catch (InterruptedException e) { throw new AssertionError(e); }
                 reader.interrupt();
+                if (RETRY) {
+                    try {
+                        state[0] = client.send(check, BodyHandlers.ofString()).body();
+                    } catch (Exception e) { throw new AssertionError(e); }
+                }
             });
             interrupter.start();
-            if (mode.equals("async")) {
+            if (RETRY) {
+                int next = mode.equals("async") ? stream.readNBytes(1)[0] : stream.read();
+                System.out.println("next=" + next + " flag=" + Thread.interrupted() + " end=" + stream.read());
+            } else if (mode.equals("async")) {
                 try {
                     stream.readNBytes(1);
                     throw new AssertionError("expected interrupted readNBytes");
@@ -125,10 +148,10 @@ public class HttpSubscriberInterruptProbe {
                 readFailure(stream);
             }
             interrupter.join();
-            readFailure(stream);
+            if (!RETRY) readFailure(stream);
         }
-        HttpRequest check = HttpRequest.newBuilder(URI.create(base + "check")).build();
-        System.out.println("connection=" + client.send(check, BodyHandlers.ofString()).body());
+        if (!RETRY) state[0] = client.send(check, BodyHandlers.ofString()).body();
+        System.out.println("connection=" + state[0]);
     }
 
     public static void main(String[] args) throws Exception {
@@ -141,10 +164,12 @@ public class HttpSubscriberInterruptProbe {
         Source source = new Source();
         lines.onSubscribe(source);
         lines.onNext(buffers());
+        if (RETRY) lines.onComplete();
         try (var stream = lines.getBody().toCompletableFuture().join()) {
             Thread.currentThread().interrupt();
-            stream.findFirst();
-            throw new AssertionError();
+            var first = stream.findFirst();
+            if (!RETRY) throw new AssertionError();
+            System.out.println("line=" + first.get().length() + " flag=" + Thread.interrupted());
         } catch (UncheckedIOException error) {
             failure(error.getCause());
         }

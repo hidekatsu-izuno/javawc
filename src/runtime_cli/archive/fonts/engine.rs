@@ -83,6 +83,11 @@ impl Face {
     }
 
     pub(super) fn glyph(&self, codepoint: u32) -> u32 {
+        // AWT exposes these controls as invisible glyphs even when the
+        // font's character map contains no entry for them.
+        if matches!(codepoint, 9 | 10 | 13 | 0x200b..=0x200f | 0x202a..=0x202e | 0x206a..=0x206f) {
+            return 0xffff;
+        }
         self.0
             .charmap()
             .map_unicode(codepoint)
@@ -95,6 +100,9 @@ impl Face {
     }
 
     pub(super) fn advance(&self, glyph: u32, size: f32) -> f32 {
+        if matches!(glyph, 0xfffe | 0xffff) {
+            return 0.;
+        }
         self.0.glyph_metrics().h_advance(GlyphId::new(glyph)) * size / self.0.units_per_em() as f32
     }
 
@@ -304,7 +312,10 @@ impl Face {
                     }
                     let mut advance = pos.x_advance as f32 * scale;
                     let mut id = info.glyph_id as i32;
-                    if profile == Shaping::Java8 {
+                    if matches!(text.get(info.cluster as usize), Some(9 | 10 | 13)) {
+                        id = 0xffff;
+                        advance = 0.;
+                    } else if profile == Shaping::Java8 {
                         match text.get(info.cluster as usize) {
                             Some(0x200c | 0x200d) => {
                                 id = 1;
@@ -335,7 +346,25 @@ impl Face {
     /// after applying its own device transform.
     #[allow(dead_code)]
     pub(super) fn outline(&self, glyph: u32, size: f32) -> Option<Vec<PathElement>> {
-        let scaler = ScalerFont::unhinted(self.0.clone(), Some(size));
+        Self::scaled_outline(&self.pixel_scaler(size, None), glyph)
+    }
+
+    pub(super) fn pixel_scaler(
+        &self,
+        size: f32,
+        target: Option<skrifa::RasterTarget>,
+    ) -> ScalerFont {
+        match target {
+            Some(target) => ScalerFont::hinted(
+                self.0.clone(),
+                size,
+                skrifa::HintOptions::interpreter().with_target(target),
+            ),
+            None => ScalerFont::unhinted(self.0.clone(), Some(size)),
+        }
+    }
+
+    pub(super) fn scaled_outline(scaler: &ScalerFont, glyph: u32) -> Option<Vec<PathElement>> {
         let mut path = Outline::default();
         scaler
             .outline(GlyphId::new(glyph))?

@@ -27,6 +27,29 @@ public class FontStyledRunsProbe {
         System.out.println("transformed " + Math.round(mixed.getAdvance() * 100));
     }
 
+    static void checkSlants(Font big, Font small, FontRenderContext context) {
+        Font right = big.deriveFont(java.awt.geom.AffineTransform.getShearInstance(-0.25, 0));
+        Font left = small.deriveFont(java.awt.geom.AffineTransform.getShearInstance(0.20, 0));
+        for (Font[] fonts : new Font[][] {{right, small, left}, {big, left, right}, {left, right, big}}) {
+            AttributedString text = new AttributedString("ABCDXY");
+            for (int i = 0; i < fonts.length; i++)
+                text.addAttribute(TextAttribute.FONT, fonts[i], i * 2, i * 2 + 2);
+            TextLayout layout = new TextLayout(text.getIterator(), context);
+            System.out.println("slant " + Math.round(layout.getAdvance() * 64));
+            for (int i = 2; i <= 4; i += 2) {
+                float[] before = layout.getCaretInfo(TextHitInfo.trailing(i - 1));
+                float[] after = layout.getCaretInfo(TextHitInfo.leading(i));
+                close(before[0], after[0]);
+                System.out.println(Math.round(after[0] * 64) + " " + Math.round(after[1] * 64)
+                        + " " + Math.round(before[2] * 64) + " " + Math.round(after[2] * 64));
+                double x = layout.getBlackBoxBounds(i, i + 2).getBounds2D().getX();
+                double isolated = new TextLayout(i == 2 ? "CD" : "XY", fonts[i / 2], context)
+                        .getBlackBoxBounds(0, 2).getBounds2D().getX();
+                close((float)(x - isolated), after[2] + fonts[i / 2].getItalicAngle() * after[3]);
+            }
+        }
+    }
+
     static void checkSwap(Font big, Font small) {
         BufferedImage image = new BufferedImage(128, 100, BufferedImage.TYPE_INT_ARGB);
         Graphics2D pen = image.createGraphics();
@@ -161,6 +184,7 @@ public class FontStyledRunsProbe {
         java.util.Map<TextAttribute,Object> options = new java.util.HashMap<>();
         options.put(TextAttribute.KERNING, TextAttribute.KERNING_ON);
         checkTransforms(big, frc);
+        checkSlants(big, small, frc);
         checkTransforms(big, new FontRenderContext(null, true, false));
         checkSwap(big, small);
         checkDecorations(big);

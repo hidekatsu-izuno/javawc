@@ -113,6 +113,11 @@ fn describe<R: Read + Seek>(caller: u32, l: &mut Linker<R>, c: &mut Code) -> Res
         ]);
         select_mapping(bean.mapped, l, c);
         c.push(W::If(EMPTY));
+        if bean.invalid_conversions {
+            throw(B(DeclarationException), l, c);
+            c.push(W::End);
+            continue;
+        }
         if bean.defaults.as_ref().is_some_and(|steps| steps.is_empty()) {
             throw(B(GroupException), l, c);
             c.push(W::End);
@@ -122,9 +127,9 @@ fn describe<R: Read + Seek>(caller: u32, l: &mut Linker<R>, c: &mut Code) -> Res
             if matches!(a.descriptor.as_str(), VALID | CONVERT) {
                 continue;
             }
+            c.push(W::LocalGet(RULES));
+            descriptor_id(&registry, &a, l, c)?;
             c.extend([
-                W::LocalGet(RULES),
-                W::I32Const(registry.id(&a) as i32),
                 W::Call(lookup),
                 W::LocalTee(RULE),
                 W::Call(add),
@@ -218,8 +223,25 @@ fn describe<R: Read + Seek>(caller: u32, l: &mut Linker<R>, c: &mut Code) -> Res
 
 // A shared annotation may be declared on a field and a getter, or again in
 // a subclass. Filter its occurrences before deduplicating the result set.
+// A direct query on the declaring interface sees only declared groups.
+// An implementing class or a subinterface also sees the implicit group.
+fn descriptor_id<R: Read + Seek>(
+    registry: &custom::Registry,
+    rule: &Rule,
+    l: &mut Linker<R>,
+    c: &mut Code,
+) -> Result<()> {
+    registry.descriptor_id(rule).emit(l, c, |l, c| {
+        if registry.executable {
+            field(l.builtin_instance(B(BeanInfoImpl)), 0, 0, c);
+        } else {
+            c.push(W::LocalGet(1));
+        }
+    })
+}
+
 fn site<R: Read + Seek>(
-    rule: &RuntimeAnnotation,
+    rule: &Rule,
     owner: u32,
     kind: &str,
     defaults: Option<&[String]>,
@@ -258,7 +280,7 @@ fn attach<R: Read + Seek>(
     property: u32,
     declaration: &str,
     defaults: Option<&[String]>,
-    constraints: &[RuntimeAnnotation],
+    constraints: &[Rule],
     targets: &[container::TargetRules],
     l: &mut Linker<R>,
     c: &mut Code,
@@ -391,8 +413,8 @@ fn attach<R: Read + Seek>(
                 }
                 _ => {
                     field(owner_type, 1, NODE, c);
+                    descriptor_id(registry, a, l, c)?;
                     c.extend([
-                        W::I32Const(registry.id(a) as i32),
                         W::Call(lookup),
                         W::LocalTee(RULE),
                         W::Call(add),

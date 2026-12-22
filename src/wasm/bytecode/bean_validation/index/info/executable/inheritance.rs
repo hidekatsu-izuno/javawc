@@ -256,9 +256,20 @@ impl Hierarchy {
 
 impl Part {
     fn same_rules(&self, other: &Self) -> bool {
-        self.rules.len() == other.rules.len()
-            && self.rules.iter().all(|r| other.rules.contains(r))
+        // Override legality compares the annotations as declared, before
+        // inherited interface groups are added for the receiving bean.
+        let same = |left: &[Rule], right: &[Rule]| {
+            left.len() == right.len()
+                && left
+                    .iter()
+                    .all(|r| right.iter().any(|s| s.annotation == r.annotation))
+        };
+        same(&self.rules, &other.rules)
             && self.targets.len() == other.targets.len()
-            && self.targets.iter().all(|t| other.targets.contains(t))
+            && self.targets.iter().all(|t| {
+                other.targets.iter().any(|u| {
+                    t.steps == u.steps && t.ty == u.ty && same(&t.constraints, &u.constraints)
+                })
+            })
     }
 }

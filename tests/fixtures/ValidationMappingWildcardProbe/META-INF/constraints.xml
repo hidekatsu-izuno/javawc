@@ -1,0 +1,20 @@
+<constraint-mappings xmlns="https://jakarta.ee/xml/ns/validation/mapping" version="3.1">
+  <default-package>example</default-package>
+  <bean class="ValidationMappingWildcardProbe$Row">
+    <field name="any">
+      <container-element-type>
+        <constraint annotation="jakarta.validation.constraints.NotNull"/>
+      </container-element-type>
+    </field>
+    <field name="lower">
+      <container-element-type>
+        <constraint annotation="jakarta.validation.constraints.NotNull"/>
+      </container-element-type>
+    </field>
+    <field name="upper">
+      <container-element-type>
+        <constraint annotation="jakarta.validation.constraints.NotNull"/>
+      </container-element-type>
+    </field>
+  </bean>
+</constraint-mappings>

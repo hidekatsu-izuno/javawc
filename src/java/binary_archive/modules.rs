@@ -297,6 +297,45 @@ impl<R: Read + Seek> BinaryArchive<R> {
         Ok(warnings)
     }
 
+    /// Read an external module without applying application namespace aliases.
+    pub fn runtime_module(
+        &mut self,
+        file: &str,
+        target: JavaVersion,
+        preview: bool,
+    ) -> Result<crate::java::module_descriptor::ParsedModule> {
+        use crate::java::module_descriptor::{ParsedModule, version::Version};
+
+        if let Ok(index) = self.units[0]
+            .entries
+            .binary_search_by(|e| e.name.as_str().cmp("module-info.class"))
+        {
+            let (module, _) = ParsedModule::read(&self.read_entry(0, index)?, target, preview)?;
+            if module.has_package_list() {
+                return Ok(module);
+            }
+            return module.with_packages(module_packages(&self.units[0], target, false)?.0);
+        }
+        let name = self.automatic_name(file, target)?;
+        let mut descriptor = self.read_automatic_module(name, target, false)?;
+        // The filename supplies the version even with Automatic-Module-Name.
+        if let (_, Some(version)) = automatic_parts(file)
+            && Version::parse(&version.encode_utf16().collect::<Vec<_>>()).is_ok()
+        {
+            descriptor.file.version = Some(version.to_owned());
+        }
+        if let Some(main) = self.units[0].manifest.get("Main-Class") {
+            let main = main.replace('/', ".");
+            if let Some((package, _)) = main.rsplit_once('.')
+                && descriptor.packages.contains(package)
+                && valid_name(&main, target)
+            {
+                descriptor.file.main_class = Some(main.replace('.', "/"));
+            }
+        }
+        Ok(ParsedModule(descriptor))
+    }
+
     pub(crate) fn read_module(
         &mut self,
         file: Option<&str>,
@@ -507,20 +546,23 @@ fn launch_warnings(
     )
 }
 
-fn name_from_file(file: &str) -> String {
+fn automatic_parts(file: &str) -> (&str, Option<&str>) {
     let stem = file
         .rsplit_once('.')
         .filter(|(_, extension)| extension.eq_ignore_ascii_case("jar"))
         .map_or(file, |(stem, _)| stem);
-    let stem = stem
-        .match_indices('-')
+    stem.match_indices('-')
         .find_map(|(index, _)| {
             let suffix = &stem[index + 1..];
             let version = suffix.trim_start_matches(|character: char| character.is_ascii_digit());
             (version.len() != suffix.len() && (version.is_empty() || version.starts_with('.')))
-                .then_some(&stem[..index])
+                .then_some((&stem[..index], Some(suffix)))
         })
-        .unwrap_or(stem);
+        .unwrap_or((stem, None))
+}
+
+fn name_from_file(file: &str) -> String {
+    let (stem, _) = automatic_parts(file);
     stem.split(|character: char| !character.is_ascii_alphanumeric())
         .filter(|part| !part.is_empty())
         .collect::<Vec<_>>()

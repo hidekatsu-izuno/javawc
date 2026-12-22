@@ -3,15 +3,15 @@
 use super::index::{CONVERT, CONVERT_LIST, CURRENT, PREFIX, VALID, flatten};
 use super::*;
 use crate::java::classfile::{
-    ClassFile, RuntimeAnnotation, TypeAnnotationTarget as Target, TypePathStep as Step,
+    ClassFile, TypeAnnotationTarget as Target, TypePathStep as Step,
     signatures::{self, Argument, Type},
 };
 
 #[derive(Clone, Eq, PartialEq)]
-pub(super) struct TargetRules {
+pub(super) struct TargetRules<T = index::Rule> {
     pub steps: Vec<(String, u8)>,
     pub ty: String,
-    pub constraints: Vec<RuntimeAnnotation>,
+    pub constraints: Vec<T>,
 }
 
 pub(super) fn descriptor(t: &Type) -> String {
@@ -89,6 +89,20 @@ impl<'a> Scope<'a> {
             current = owner;
         }
         Self { file, parameters }
+    }
+}
+
+// A constraint on a wildcard validates values read from the container.
+// A lower bound only constrains writes, so it cannot narrow that type.
+pub(super) fn read_type(argument: &Argument) -> &Type {
+    static OBJECT: std::sync::LazyLock<Type> = std::sync::LazyLock::new(|| Type::Class {
+        name: "java/lang/Object".into(),
+        arguments: Vec::new(),
+        owner: None,
+    });
+    match argument {
+        Argument::Exact(t) | Argument::Extends(t) => t,
+        Argument::Any | Argument::Super(_) => &OBJECT,
     }
 }
 
@@ -191,8 +205,11 @@ pub(super) fn extract_at(
         };
         let mut steps = Vec::new();
         for step in a.path {
-            if matches!(step, Step::Wildcard | Step::Inner) {
-                continue;
+            match step {
+                // An annotation on the bound is not on the wildcard itself.
+                Step::Wildcard => continue 'annotation,
+                Step::Inner => continue,
+                _ => {}
             }
             let (
                 Step::Argument(n),
@@ -203,13 +220,11 @@ pub(super) fn extract_at(
             else {
                 continue 'annotation;
             };
-            let Some(Argument::Exact(inner) | Argument::Extends(inner) | Argument::Super(inner)) =
-                arguments.get(n as usize)
-            else {
+            let Some(argument) = arguments.get(n as usize) else {
                 continue 'annotation;
             };
             steps.push((name.clone(), n));
-            ty = inner;
+            ty = read_type(argument);
         }
         if steps.is_empty() {
             continue;
@@ -273,7 +288,7 @@ pub(super) struct Layer {
     pub key: u32,
     pub index: u32,
 }
-const FIRST: u32 = index::EL_RIGHT + 1;
+const FIRST: u32 = visits::SCRATCH + 1;
 impl Layer {
     fn open<R: Read + Seek>(
         kind: Kind,
@@ -383,7 +398,7 @@ impl Layer {
     }
     fn close(self, c: &mut Code) {
         if self.kind != Optional {
-            if matches!(self.kind, List | Array) {
+            if matches!(self.kind, List | Array | Iterable) {
                 c.extend([
                     W::LocalGet(self.index),
                     W::I32Const(1),
@@ -418,9 +433,10 @@ pub(super) fn enter_custom<R: Read + Seek>(
     let source = FIRST + 4 * layers.len() as u32;
     let receiver = l.builtin_instance(B(extractor::receiver(custom.executable)));
     let (name, arg) = custom.extractors.target(provider);
-    let resume = custom.extractors.start(
-        provider, fallback, custom.executable, layers, source, l, c,
-    )?;
+    let resume =
+        custom
+            .extractors
+            .start(provider, fallback, custom.executable, layers, source, l, c)?;
     let layer = Layer {
         kind: Custom(arg, receiver),
         source,
@@ -715,7 +731,7 @@ pub(super) fn path<R: Read + Seek>(
 // optionals contribute a null value, distinct from an absent container.
 pub(super) fn unwrap_value<'a, R: Read + Seek>(
     ty: &'a str,
-    a: &RuntimeAnnotation,
+    a: &index::Rule,
     layers: &mut Vec<Layer>,
     key: PathName,
     resumes: &mut Vec<extractor::Resume>,

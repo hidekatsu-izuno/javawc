@@ -11,6 +11,7 @@ pub(super) mod defined;
 pub(super) mod delegation;
 pub(super) mod filter;
 pub(super) mod linkage_errors;
+mod layer_loader;
 pub(super) mod loader;
 pub(super) mod lookup;
 pub(super) mod module;
@@ -75,6 +76,8 @@ const LOADER_LOCKS: u32 = 6;
 const LOADER_INITIATED: u32 = 7;
 const LOADER_PACKAGES: u32 = 8;
 const LOADER_DOMAIN: u32 = 9;
+// Child layers share their module and package namespace with the loader.
+pub(super) const LOADER_MODULES: u32 = 10;
 
 pub(super) const LOADER_FIELDS: &[ValType] = &[
     ValType::I32,
@@ -83,6 +86,7 @@ pub(super) const LOADER_FIELDS: &[ValType] = &[
     PAYLOAD,
     ValType::Ref(RefType::EXTERNREF),
     ValType::I32,
+    PAYLOAD,
     PAYLOAD,
     PAYLOAD,
     PAYLOAD,
@@ -267,6 +271,10 @@ pub(super) enum LoaderMethod {
     ClassModule,
     LoadClass,
     LoadClassWithResolve,
+    LayerLoad,
+    LayerFind,
+    LayerResource,
+    LayerSearch(Lookup),
     LoadModuleClass,
     FindClass,
     FindModuleClass,
@@ -505,6 +513,13 @@ impl LoaderMethod {
             "()Ljava/lang/Module;",
             Self::ClassModule,
         ),
+        (Builtin::LayerClassLoader, "loadClass", "(Ljava/lang/String;Z)Ljava/lang/Class;", Self::LayerLoad),
+        (Builtin::LayerClassLoader, "getResource", "(Ljava/lang/String;)Ljava/net/URL;", Self::LoaderResources(Lookup::Url)),
+        (Builtin::LayerClassLoader, "getResources", "(Ljava/lang/String;)Ljava/util/Enumeration;", Self::LoaderResources(Lookup::All)),
+        (Builtin::LayerClassLoader, "findResource", "(Ljava/lang/String;)Ljava/net/URL;", Self::LayerSearch(Lookup::Url)),
+        (Builtin::LayerClassLoader, "findResources", "(Ljava/lang/String;)Ljava/util/Enumeration;", Self::LayerSearch(Lookup::All)),
+        (Builtin::LayerClassLoader, "findResource", "(Ljava/lang/String;Ljava/lang/String;)Ljava/net/URL;", Self::LayerResource),
+        (Builtin::LayerClassLoader, "findClass", "(Ljava/lang/String;Ljava/lang/String;)Ljava/lang/Class;", Self::LayerFind),
         (
             Builtin::ClassLoader,
             "loadClass",
@@ -656,6 +671,7 @@ impl LoaderMethod {
                 | Self::IsParallel
                 | Self::FindModuleResource
                 | Self::FindModuleClass
+                | Self::LayerLoad | Self::LayerFind | Self::LayerResource | Self::LayerSearch(_)
                 | Self::LoadModuleClass
                 | Self::StreamResources
                 | Self::LoaderConstructor { name: true, .. }
@@ -694,6 +710,7 @@ impl LoaderMethod {
             self,
             Self::LoaderConstructor { .. }
                 | Self::LoadClassWithResolve
+                | Self::LayerLoad | Self::LayerFind | Self::LayerResource
                 | Self::FindClass
                 | Self::FindLibrary
                 | Self::LoadingLock
@@ -889,6 +906,7 @@ impl LoaderMethod {
                     W::RefNull(NULL_REF),
                     W::RefNull(NULL_REF),
                     W::RefNull(NULL_REF),
+                    W::I32Const(0),
                     W::StructNew(module),
                     W::LocalTee(1),
                     W::StructSet {
@@ -956,6 +974,10 @@ impl LoaderMethod {
                 )?),
             ]),
             Self::LoadModuleClass => locals = lookup::load_module_class(class, linker, &mut code)?,
+            Self::LayerLoad => locals = layer_loader::load(class, linker, &mut code)?,
+            Self::LayerSearch(lookup) => locals = layer_loader::search(lookup, class, linker, &mut code)?,
+            Self::LayerResource => locals = layer_loader::resource(class, linker, &mut code)?,
+            Self::LayerFind => locals = layer_loader::find(class, linker, &mut code)?,
             Self::LoadClassWithResolve => {
                 lookup::remap_name(1, false, linker, &mut code)?;
                 let resolve_class = linker.resolve_class();
@@ -1210,7 +1232,7 @@ fn ensure_class_map<R: Read + Seek>(
     ensure_class_map_for(0, field, local, linker, code)
 }
 
-fn ensure_class_map_for<R: Read + Seek>(
+pub(super) fn ensure_class_map_for<R: Read + Seek>(
     receiver: u32,
     field: u32,
     local: u32,

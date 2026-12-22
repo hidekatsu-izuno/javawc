@@ -1,21 +1,25 @@
 //! Component events use a snapshot so callbacks may edit the listener list.
 use super::*;
 use W::*;
+const BOUNDS_OP: u32 = 84;
 const E: BlockType = BlockType::Empty;
 pub(super) const COMPONENTS: u32 = 42;
 pub(super) const PENDING: u32 = 43;
-const CALLBACK: &str = "(Ljava/awt/event/ComponentEvent;)V";
 
 #[derive(Clone, Copy)]
 pub(in crate::wasm::bytecode) enum Op {
     Remove(u32),
     List(u32, &'static str),
     New,
+    Hierarchy(bool),
     Item,
     Adjustment(bool),
-    Bounds(u32, u32),
+    PartialBounds(u32),
+    Reshape,
     ObjectBounds(u32, u32),
-    Visible,
+    Visible(bool),
+    Show,
+    Delegate(&'static str, &'static str, u32),
 }
 
 impl Op {
@@ -27,7 +31,7 @@ impl Op {
     ) -> Result<Vec<ValType>> {
         let link = l.classes.load_builtin(LINK);
         match self {
-            Self::New | Self::Item | Self::Adjustment(_) => {
+            Self::New | Self::Item | Self::Hierarchy(_) | Self::Adjustment(_) => {
                 c.extend([LocalGet(1), RefIsNull, If(E)]);
                 c.extend(exceptions::throw_new(
                     l.exception(Builtin::IllegalArgumentException),
@@ -36,6 +40,13 @@ impl Op {
                 put(class, 0, 0, LocalGet(1), c);
                 put(class, 0, 1, LocalGet(2), c);
                 match self {
+                    Self::Hierarchy(flags) => {
+                        put(class, 0, 2, LocalGet(3), c);
+                        put(class, 0, 3, LocalGet(4), c);
+                        if flags {
+                            put(class, 0, 4, LocalGet(5), c);
+                        }
+                    }
                     Self::Item => {
                         put(class, 0, 2, LocalGet(3), c);
                         put(class, 0, 3, LocalGet(4), c);
@@ -119,56 +130,106 @@ impl Op {
                 }
                 c.push(Call(virtual_call(COMPONENT, method, desc, l)?));
             }
-            Self::Bounds(slot, count) => {
-                let flags = count + 1;
-                changed(0, slot, count, |i, c| c.push(LocalGet(i + 1)), l, c);
+            Self::PartialBounds(slot) => {
+                // Virtual setBounds/reshape overrides must observe the whole rectangle.
+                // Keep a size-only change from pinning a child in its HTML layout.
+                field(class, BOUNDS_OP, 0, c);
+                c.push(LocalSet(3));
+                put(class, 0, BOUNDS_OP, I32Const(slot as i32), c);
+                exceptions::open_catch(c);
+                c.push(LocalGet(0));
+                for axis in X..=HEIGHT {
+                    if (slot..slot + 2).contains(&axis) {
+                        c.push(LocalGet(1 + axis - slot));
+                    } else {
+                        geometry::value(0, axis, l, c);
+                    }
+                }
+                c.push(Call(virtual_call(COMPONENT, "setBounds", "(IIII)V", l)?));
+                put(class, 0, BOUNDS_OP, LocalGet(3), c);
+                c.push(Return);
+                exceptions::close_catch(c);
+                put(class, 0, BOUNDS_OP, LocalGet(3), c);
+                c.push(Throw(exceptions::TAG));
+                return Ok(vec![ValType::I32]);
+            }
+            Self::Reshape => {
+                let flags = 5;
+                changed(0, X, 4, |i, c| c.push(LocalGet(i + 1)), l, c);
                 c.extend([LocalTee(flags), I32Const(1), I32And, If(E)]);
                 put(class, 0, LAYOUT_VALID, I32Const(0), c);
                 c.push(End);
                 put(class, 0, MEASURED, NIL, c);
-                if slot == X {
-                    let window = l.classes.load_builtin(Builtin::Desktop(Window));
-                    c.extend([
-                        LocalGet(0),
-                        RefTestNonNull(HeapType::Concrete(window)),
-                        If(E),
-                    ]);
-                    put(window, 0, frame::RELATIVE, I32Const(0), c);
-                    c.push(End);
-                    put(class, 0, POSITIONED, I32Const(1), c);
-                }
-                for i in 0..count {
-                    put(class, 0, slot + i, LocalGet(i + 1), c);
+                let window = l.classes.load_builtin(Builtin::Desktop(Window));
+                field(class, BOUNDS_OP, 0, c);
+                c.extend([
+                    I32Const(WIDTH as i32),
+                    I32Ne,
+                    LocalGet(flags),
+                    I32Const(2),
+                    I32And,
+                    I32Or,
+                    If(E),
+                    LocalGet(0),
+                    RefTestNonNull(HeapType::Concrete(window)),
+                    If(E),
+                ]);
+                put(window, 0, frame::RELATIVE, I32Const(0), c);
+                c.push(End);
+                put(class, 0, POSITIONED, I32Const(1), c);
+                c.push(End);
+                put(class, 0, BOUNDS_OP, I32Const(0), c);
+                for i in 0..4 {
+                    put(class, 0, X + i, LocalGet(i + 1), c);
                 }
                 dispatch(0, flags, l, c)?;
-                return Ok(vec![ValType::I32, PAYLOAD, PAYLOAD, ValType::I32]);
+                return Ok(vec![ValType::I32]);
             }
-            Self::Visible => {
-                field(class, HIDDEN, 0, c);
+            Self::Delegate(method, desc, args) => {
+                c.extend((0..=args).map(LocalGet));
+                c.push(Call(virtual_call(COMPONENT, method, desc, l)?));
+            }
+            Self::Show => {
                 c.extend([
                     LocalGet(1),
-                    I32Eqz,
-                    I32Eq,
                     If(E),
-                    Return,
-                    End,
                     LocalGet(0),
-                    cast(class),
-                    LocalGet(1),
-                    I32Eqz,
-                    store(class, HIDDEN),
-                    I32Const(4),
-                    I32Const(8),
-                    LocalGet(1),
-                    Select,
-                    LocalSet(2),
+                    Call(virtual_call(COMPONENT, "show", "()V", l)?),
+                    Else,
+                    LocalGet(0),
+                    Call(virtual_call(COMPONENT, "hide", "()V", l)?),
+                    End,
                 ]);
-                dispatch(0, 2, l, c)?;
-                return Ok(vec![ValType::I32, PAYLOAD, PAYLOAD, ValType::I32]);
+            }
+            Self::Visible(show) => {
+                field(class, HIDDEN, 0, c);
+                c.extend([I32Const(i32::from(show)), I32Eq, If(E)]);
+                put(class, 0, HIDDEN, I32Const(i32::from(!show)), c);
+                visibility(show, l, c)?;
+                c.push(End);
             }
         }
         Ok(vec![])
     }
+}
+
+pub(super) fn visibility<R: Read + Seek>(
+    show: bool,
+    l: &mut Linker<R>,
+    c: &mut Vec<W<'static>>,
+) -> Result<()> {
+    hierarchy::showing(l, c)?;
+    routing::enabled(l.classes.load_builtin(COMPONENT), 0, COMPONENTS, c);
+    c.extend([
+        If(E),
+        LocalGet(0),
+        LocalGet(0),
+        I32Const(if show { 102 } else { 103 }),
+        StructNew(l.builtin_instance(Builtin::Desktop(ComponentEvent))),
+        Call(routing::send(l)?),
+        End,
+    ]);
+    Ok(())
 }
 
 // Keep separate bits for resizing and moving. Both see the final rectangle.
@@ -199,64 +260,29 @@ pub(super) fn dispatch<R: Read + Seek>(
     c: &mut Vec<W<'static>>,
 ) -> Result<()> {
     let class = l.classes.load_builtin(COMPONENT);
-    let array = l.classes.load("[Ljava/awt/event/ComponentListener;")?;
-    let (listeners, event, index) = (flags + 1, flags + 2, flags + 3);
-    field(class, COMPONENTS, node, c);
-    c.extend([RefIsNull, I32Eqz, If(E)]);
-    for (mask, id, name) in [
-        (1, 101, "componentResized"),
-        (2, 100, "componentMoved"),
-        (4, 102, "componentShown"),
-        (8, 103, "componentHidden"),
-    ] {
+    routing::enabled(class, node, COMPONENTS, c);
+    // A moved Frame or Dialog can receive WINDOW_MOVED without a listener.
+    let window = l.classes.load_builtin(Builtin::Desktop(Window));
+    c.extend([
+        LocalGet(node),
+        RefTestNonNull(HeapType::Concrete(window)),
+        I32Or,
+        If(E),
+    ]);
+    for (mask, id) in [(1, 101), (2, 100)] {
         c.extend([
             LocalGet(flags),
             I32Const(mask),
             I32And,
             If(E),
             LocalGet(node),
-            Call(virtual_call(
-                COMPONENT,
-                "getComponentListeners",
-                "()[Ljava/awt/event/ComponentListener;",
-                l,
-            )?),
-            LocalSet(listeners),
             LocalGet(node),
             I32Const(id),
             StructNew(l.builtin_instance(Builtin::Desktop(ComponentEvent))),
-            LocalSet(event),
-            I32Const(0),
-            LocalSet(index),
-            Block(E),
-            Loop(E),
-            LocalGet(index),
-            LocalGet(listeners),
-            cast(array),
-            ArrayLen,
-            I32GeU,
-            BrIf(1),
-            LocalGet(listeners),
-            cast(array),
-            LocalGet(index),
-            ArrayGet(array),
-            LocalGet(event),
-            Call(virtual_call(
-                Builtin::Desktop(ComponentListener),
-                name,
-                CALLBACK,
-                l,
-            )?),
-            LocalGet(index),
-            I32Const(1),
-            I32Add,
-            LocalSet(index),
-            Br(0),
-            End,
-            End,
+            Call(routing::send(l)?),
             End,
         ]);
     }
     c.push(End);
-    Ok(())
+    hierarchy::bounds_changed(node, flags, l, c)
 }

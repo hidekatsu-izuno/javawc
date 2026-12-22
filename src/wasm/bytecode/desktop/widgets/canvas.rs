@@ -9,9 +9,9 @@ const OLD: u32 = FONT + 1;
 const LAST_FRAME: u32 = OLD + 1;
 const WIDE: u32 = OLD + 2;
 const HIGH: u32 = OLD + 3;
-const DIRTY: u32 = OLD + 4;
+pub(super) const DIRTY: u32 = OLD + 4;
 const CLIP: u32 = OLD + 5;
-const DUE: u32 = CLIP + 4;
+pub(super) const DUE: u32 = CLIP + 4;
 
 pub(super) fn now<R: Read + Seek>(l: &mut Linker<R>, c: &mut Vec<W<'static>>) {
     c.extend([
@@ -33,6 +33,8 @@ pub(in crate::wasm::bytecode) fn paintable<R: Read + Seek>(
         W::LocalGet(0),
         W::RefTestNonNull(HeapType::Concrete(canvas)),
     ];
+    field(l.classes.load_builtin(COMPONENT), STRATEGY, 0, &mut code);
+    code.extend([W::RefIsNull, W::I32Eqz, W::I32Or]);
     for class in l.classes.java_types() {
         if l.classes.is_subclass(class, panel)
             && let Some(file) = l.classes.file(class)
@@ -282,6 +284,11 @@ impl Paint {
             W::Call(l.concatenate_strings(14)),
             W::Call(to_chars),
             W::RefCastNonNull(ARRAY_HEAP),
+        ]);
+        strategy::present(node, pixels, width, height, l, c)?;
+        c.extend([
+            W::I32Eqz,
+            W::If(BlockType::Empty),
             W::LocalGet(node),
             W::LocalGet(graphics),
             W::Call(virtual_call(
@@ -290,6 +297,7 @@ impl Paint {
                 "(Ljava/awt/Graphics;)V",
                 l,
             )?),
+            W::End,
             W::LocalGet(graphics),
             W::Call(virtual_call(G, "dispose", "()V", l)?),
         ]);
@@ -316,13 +324,10 @@ pub(super) fn wheel<R: Read + Seek>(
     op: u32,
     buffer: u32,
     length: u32,
-    listener: u32,
-    event: u32,
     l: &mut Linker<R>,
     c: &mut Vec<W<'static>>,
 ) -> Result<()> {
     let component = l.classes.load_builtin(COMPONENT);
-    let link = l.classes.load_builtin(LINK);
     let chars = l.classes.load("[C")?;
     let read = |offset: i32, c: &mut Vec<W<'static>>| {
         c.extend([
@@ -348,14 +353,7 @@ pub(super) fn wheel<R: Read + Seek>(
     ]);
     read(2, c);
     c.extend([W::I32Const(507), W::I32Ne, W::BrIf(0)]);
-    field(component, WHEEL, node, c);
-    c.extend([
-        W::LocalTee(listener),
-        W::RefIsNull,
-        W::BrIf(0),
-        W::LocalGet(node),
-        W::I32Const(507),
-    ]);
+    c.extend([W::LocalGet(node), W::LocalGet(node), W::I32Const(507)]);
     read(3, c);
     c.push(W::Call(static_call(component, Builtin::System, "currentTimeMillis", "()J", l)?));
     c.push(W::I32Const(0));
@@ -391,25 +389,7 @@ pub(super) fn wheel<R: Read + Seek>(
         W::F64Const(10000f64.into()),
         W::F64Div,
         W::StructNew(l.builtin_instance(Builtin::Desktop(MouseWheelEvent))),
-        W::LocalSet(event),
-        W::Loop(BlockType::Empty),
-    ]);
-    field(link, 0, listener, c);
-    field(link, 1, listener, c);
-    c.extend([
-        W::LocalSet(listener),
-        W::LocalGet(event),
-        W::Call(virtual_call(
-            Builtin::Desktop(MouseWheelListener),
-            "mouseWheelMoved",
-            "(Ljava/awt/event/MouseWheelEvent;)V",
-            l,
-        )?),
-        W::LocalGet(listener),
-        W::RefIsNull,
-        W::I32Eqz,
-        W::BrIf(0),
-        W::End,
+        W::Call(routing::send(l)?),
         W::End,
     ]);
     Ok(())

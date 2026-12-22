@@ -7,6 +7,7 @@ use crate::wasm::bytecode::{
 };
 pub(in crate::wasm::bytecode) mod bag;
 mod canvas;
+pub(super) mod strategy;
 pub(in crate::wasm::bytecode) use canvas::paintable;
 mod controls;
 mod editor;
@@ -15,7 +16,11 @@ mod container;
 use container::Op as Tree;
 mod display;
 mod events;
+mod hierarchy;
+pub(super) mod multicast;
 mod input;
+mod routing;
+pub(in crate::wasm::bytecode) mod legacy;
 mod ime;
 use ime::Op as Ime;
 mod style;
@@ -41,6 +46,8 @@ mod geometry;
 mod sizing;
 mod custom;
 mod layout;
+mod border;
+mod card;
 mod measurement;
 mod menu;
 mod scroll;
@@ -55,7 +62,6 @@ use scroll::Operation as Scroll;
 const COMPONENT: Builtin = Builtin::Desktop(Component);
 pub(in crate::wasm::bytecode) const ACTIVE: u32 = FIELDS.len() as u32 + 1;
 const APPLET: Builtin = Builtin::Beans(beans::Class::Applet);
-const LISTENER: Builtin = Builtin::Desktop(ActionListener);
 const LINK: Builtin = Builtin::Desktop(ActionLink);
 const WINDOW_EVENT: &str = "(Ljava/awt/event/WindowEvent;)V";
 const ACTION: &str = "(Ljava/awt/event/ActionEvent;)V";
@@ -66,7 +72,7 @@ const LAST: u32 = 3;
 const NEXT: u32 = 4;
 const LISTENERS: u32 = 5;
 const COMMAND: u32 = 6;
-const ID: u32 = 7;
+pub(super) const ID: u32 = 7;
 const X: u32 = 8;
 const Y: u32 = 9;
 const WIDTH: u32 = 10;
@@ -77,7 +83,6 @@ const LAYOUT: u32 = 14;
 pub(in crate::wasm::bytecode) const CONTEXT: u32 = 15;
 const CHECKED: u32 = 16;
 const COLUMNS: u32 = 17;
-const REGION: u32 = 18;
 const COUNT: u32 = 19;
 const BAR: u32 = 20;
 const POPUP: u32 = 21;
@@ -95,6 +100,10 @@ const NAME: u32 = 71;
 const NAME_SET: u32 = 72;
 const MAXIMUM: u32 = 73;
 const LAYOUT_VALID: u32 = 74;
+const IGNORE_REPAINT: u32 = 75;
+pub(super) const GRAPHICS_CONFIG: u32 = 76;
+const SCREEN_OFFSET: u32 = 77;
+const STRATEGY: u32 = 18;
 const MENU: Builtin = Builtin::Desktop(MenuComponent);
 const ITEM: &str = "(Ljava/awt/event/ItemEvent;)V";
 pub(in crate::wasm::bytecode) const FIELDS: &[ValType] = &[
@@ -116,7 +125,7 @@ pub(in crate::wasm::bytecode) const FIELDS: &[ValType] = &[
     PAYLOAD, // accessible context
     ValType::I32,
     ValType::I32,
-    PAYLOAD,      // border region
+    PAYLOAD,      // buffer strategy
     ValType::I32, // number of children
     PAYLOAD,
     PAYLOAD,
@@ -167,6 +176,14 @@ pub(in crate::wasm::bytecode) const FIELDS: &[ValType] = &[
     ValType::I32, // name explicitly assigned (including null)
     PAYLOAD, // maximum size
     ValType::I32, // application layout up to date
+    ValType::I32, // ignore native repaint events
+    PAYLOAD, // explicit graphics configuration
+    ValType::I32, ValType::I32, // local origin relative to the parent border
+    PAYLOAD, PAYLOAD, // hierarchy and hierarchy bounds listeners
+    ValType::I32, // component peer is installed
+    ValType::I64, // explicitly enabled AWT event masks
+    ValType::I32, // use the listener-based event model
+    ValType::I32, // pending move or resize during virtual setBounds
 ];
 
 #[derive(Clone, Copy)]
@@ -185,11 +202,18 @@ pub(in crate::wasm::bytecode) enum Method {
     Flow(u32),
     Grid(u32),
     GridAxis(u32),
-    Card(layout::Card),
+    Card(card::Op),
+    LayoutString,
     Bag(bag::Operation),
     WindowOp(window::Operation),
+    Strategy(strategy::Op),
     Property(Property),
     LayoutSize(bool),
+    LayoutBounds,
+    Border(border::Op),
+    Baseline,
+    ResizeBehavior,
+    ResizeEnum(bool),
     Insets(bool),
     Set(u32, u32),
     Get(u32),
@@ -207,6 +231,8 @@ pub(in crate::wasm::bytecode) enum Method {
     Drag(Drag),
     Style(Style),
     Input(Input),
+    Route(routing::Op),
+    Legacy(legacy::Op),
     Ime(Ime),
     Keys(Keys),
     Later,
@@ -215,6 +241,11 @@ pub(in crate::wasm::bytecode) enum Method {
     Constant(i32),
     Focus(Focus),
     Event(EventOp),
+    Multi(multicast::Op),
+    Hierarchy,
+    Peer(bool),
+    Lightweight,
+    Listeners(bool),
     FrameOp(FrameOp),
     Flag(u32, bool),
     ActionCommand,
@@ -387,6 +418,11 @@ impl Method {
         (Component,"addFocusListener","(Ljava/awt/event/FocusListener;)V") => Self::Listen(focus::LISTENERS),
         (Component,"removeFocusListener","(Ljava/awt/event/FocusListener;)V") => Self::Event(EventOp::Remove(focus::LISTENERS)),
         (Component,"getFocusListeners","()[Ljava/awt/event/FocusListener;") => Self::Event(EventOp::List(focus::LISTENERS,"[Ljava/awt/event/FocusListener;")),
+        (Component | MenuItem, "getListeners", "(Ljava/lang/Class;)[Ljava/util/EventListener;") => Self::Listeners(class == MenuItem),
+        (Component, "isLightweight", "()Z") => Self::Lightweight,
+        (Window, "addNotify", "()V") => Self::WindowOp(window::Operation::AddNotify),
+        (Component, "addNotify", "()V") => Self::Peer(true),
+        (Component, "removeNotify", "()V") => Self::Peer(false),
         (Component,"isDisplayable","()Z") => Self::Focus(Focus::Displayable),
         (Component,"isShowing","()Z") => Self::Focus(Focus::Showing),
         (Component,"hasFocus" | "isFocusOwner","()Z") => Self::Focus(Focus::Has),
@@ -423,6 +459,23 @@ impl Method {
         (ContainerOrderFocusTraversalPolicy,"setImplicitDownCycleTraversal","(Z)V") => Self::Flag(0,true),
         (ContainerOrderFocusTraversalPolicy,"getImplicitDownCycleTraversal","()Z") => Self::Flag(0,false),
         (ComponentAdapter,"<init>","()V") => Self::Empty,
+        (HierarchyEvent, "<init>", "(Ljava/awt/Component;ILjava/awt/Component;Ljava/awt/Container;)V") => Self::Event(EventOp::Hierarchy(false)),
+        (HierarchyEvent, "<init>", "(Ljava/awt/Component;ILjava/awt/Component;Ljava/awt/Container;J)V") => Self::Event(EventOp::Hierarchy(true)),
+        (HierarchyEvent, "getComponent", "()Ljava/awt/Component;") => Self::Get(0),
+        (HierarchyEvent, "getChanged", "()Ljava/awt/Component;") => Self::Get(2),
+        (HierarchyEvent, "getChangedParent", "()Ljava/awt/Container;") => Self::Get(3),
+        (HierarchyEvent, "getChangeFlags", "()J") => Self::Get(4),
+        (Component, "dispatchHierarchy", "(Ljava/awt/Component;ILjava/awt/Component;Ljava/awt/Container;J)V") => Self::Hierarchy,
+        (Component,"addHierarchyListener","(Ljava/awt/event/HierarchyListener;)V") => Self::Listen(hierarchy::CHANGE),
+        (Component,"removeHierarchyListener","(Ljava/awt/event/HierarchyListener;)V") => Self::Event(EventOp::Remove(hierarchy::CHANGE)),
+        (Component,"getHierarchyListeners","()[Ljava/awt/event/HierarchyListener;") => Self::Event(EventOp::List(hierarchy::CHANGE,"[Ljava/awt/event/HierarchyListener;")),
+        (Component,"addHierarchyBoundsListener","(Ljava/awt/event/HierarchyBoundsListener;)V") => Self::Listen(hierarchy::BOUNDS),
+        (Component,"removeHierarchyBoundsListener","(Ljava/awt/event/HierarchyBoundsListener;)V") => Self::Event(EventOp::Remove(hierarchy::BOUNDS)),
+        (Component,"getHierarchyBoundsListeners","()[Ljava/awt/event/HierarchyBoundsListener;") => Self::Event(EventOp::List(hierarchy::BOUNDS,"[Ljava/awt/event/HierarchyBoundsListener;")),
+        (HierarchyListener, "hierarchyChanged", "(Ljava/awt/event/HierarchyEvent;)V") => Self::Abstract,
+        (HierarchyBoundsListener, "ancestorMoved" | "ancestorResized", "(Ljava/awt/event/HierarchyEvent;)V") => Self::Abstract,
+        (HierarchyBoundsAdapter, "<init>", "()V") => Self::Empty,
+        (HierarchyBoundsAdapter, "ancestorMoved" | "ancestorResized", "(Ljava/awt/event/HierarchyEvent;)V") => Self::Empty,
         (ComponentEvent,"<init>","(Ljava/awt/Component;I)V") => Self::Event(EventOp::New),
         (ComponentListener,"componentMoved" | "componentResized" | "componentShown" | "componentHidden","(Ljava/awt/event/ComponentEvent;)V") => Self::Abstract,
         (ComponentAdapter,"componentMoved" | "componentResized" | "componentShown" | "componentHidden","(Ljava/awt/event/ComponentEvent;)V") => Self::Empty,
@@ -442,6 +495,18 @@ impl Method {
         (Scrollbar,"removeAdjustmentListener","(Ljava/awt/event/AdjustmentListener;)V") => Self::Event(EventOp::Remove(ITEMS)),
         (Scrollbar,"getAdjustmentListeners","()[Ljava/awt/event/AdjustmentListener;") => Self::Event(EventOp::List(ITEMS,"[Ljava/awt/event/AdjustmentListener;")),
         (Canvas, "<init>", "()V") => Self::Empty,
+        (Canvas, "<init>", "(Ljava/awt/GraphicsConfiguration;)V") => Self::Set(GRAPHICS_CONFIG,1),
+        (Component,"setIgnoreRepaint","(Z)V") => Self::Set(IGNORE_REPAINT,1),
+        (Component,"getIgnoreRepaint","()Z") => Self::Get(IGNORE_REPAINT),
+        (Window|Canvas,"getBufferStrategy","()Ljava/awt/image/BufferStrategy;") => Self::Get(STRATEGY),
+        (Window|Canvas,"createBufferStrategy","(I)V") => Self::Strategy(strategy::Op::Create(false)),
+        (Window|Canvas,"createBufferStrategy","(ILjava/awt/BufferCapabilities;)V") => Self::Strategy(strategy::Op::Create(true)),
+        (SoftwareStrategy,"getCapabilities","()Ljava/awt/BufferCapabilities;") => Self::Get(strategy::CAPS),
+        (SoftwareStrategy,"getDrawGraphics","()Ljava/awt/Graphics;") => Self::Strategy(strategy::Op::Draw),
+        (SoftwareStrategy,"contentsLost","()Z") => Self::Strategy(strategy::Op::Lost),
+        (SoftwareStrategy,"contentsRestored","()Z") => Self::Get(strategy::RESTORED),
+        (SoftwareStrategy,"show","()V") => Self::Strategy(strategy::Op::Show),
+        (SoftwareStrategy,"dispose","()V") => Self::Strategy(strategy::Op::Dispose),
         (Canvas, "getAccessibleContext", "()Ljavax/accessibility/AccessibleContext;") => Self::Accessible("CANVAS"),
         (Component, "paint", "(Ljava/awt/Graphics;)V") => Self::Empty,
         (Component, "repaint", "()V") => Self::Repaint(0, false),
@@ -539,7 +604,48 @@ impl Method {
         (KeyAdapter,"keyPressed" | "keyTyped" | "keyReleased","(Ljava/awt/event/KeyEvent;)V") => Self::Empty,
         (MouseAdapter | MouseMotionAdapter | KeyAdapter,"<init>","()V") => Self::Empty,
         (MouseAdapter,"mouseWheelMoved","(Ljava/awt/event/MouseWheelEvent;)V") => Self::Empty,
-        (Component,"dispatchEvent","(Ljava/awt/AWTEvent;)V") => Self::Input(Input::Dispatch),
+        (OldEvent, "<init>", "(Ljava/lang/Object;JIIIIILjava/lang/Object;)V") => Self::Legacy(legacy::Op::Init(8)),
+        (OldEvent, "<init>", "(Ljava/lang/Object;JIIIII)V") => Self::Legacy(legacy::Op::Init(7)),
+        (OldEvent, "<init>", "(Ljava/lang/Object;ILjava/lang/Object;)V") => Self::Legacy(legacy::Op::Init(3)),
+        (OldEvent, "translate", "(II)V") => Self::Legacy(legacy::Op::Translate),
+        (OldEvent, "shiftDown", "()Z") => Self::Legacy(legacy::Op::Modifier(1)),
+        (OldEvent, "controlDown", "()Z") => Self::Legacy(legacy::Op::Modifier(2)),
+        (OldEvent, "metaDown", "()Z") => Self::Legacy(legacy::Op::Modifier(4)),
+        (OldEvent, "paramString" | "toString", STRING) => Self::Legacy(legacy::Op::Describe(name == "toString")),
+        (MenuContainer, "postEvent", "(Ljava/awt/Event;)Z") => Self::Abstract,
+        (Component | Window | MenuComponent, "postEvent", "(Ljava/awt/Event;)Z") => Self::Legacy(legacy::Op::Post(class)),
+        (Component | Container, "deliverEvent", "(Ljava/awt/Event;)V") => Self::Legacy(legacy::Op::Deliver(class == Container)),
+        (Component, "handleEvent", "(Ljava/awt/Event;)Z") => Self::Legacy(legacy::Op::Handle),
+        (Component, "mouseDown" | "mouseUp" | "mouseMove" | "mouseDrag" | "mouseEnter" | "mouseExit", "(Ljava/awt/Event;II)Z") => Self::Constant(0),
+        (Component, "keyDown" | "keyUp", "(Ljava/awt/Event;I)Z") => Self::Constant(0),
+        (Component, "action" | "gotFocus" | "lostFocus", "(Ljava/awt/Event;Ljava/lang/Object;)Z") => Self::Constant(0),
+        (AWTEvent, "<init>", "(Ljava/awt/Event;)V") => Self::Legacy(legacy::Op::Modern),
+        (AWTEvent, "convertToOld", "()Ljava/awt/Event;") => Self::Legacy(legacy::Op::Convert),
+        (AWTEvent, "<init>", "(Ljava/lang/Object;I)V") => Self::Event(EventOp::New),
+        (AWTEvent, "setSource", "(Ljava/lang/Object;)V") => Self::Set(0,1),
+        (MenuComponent, "dispatchEvent", "(Ljava/awt/AWTEvent;)V") => Self::Route(routing::Op::MenuDispatch),
+        (MenuComponent, "processEvent", "(Ljava/awt/AWTEvent;)V") => Self::Route(routing::Op::MenuProcess(MenuComponent)),
+        (MenuItem | CheckboxMenuItem, "processEvent", "(Ljava/awt/AWTEvent;)V") => Self::Route(routing::Op::MenuProcess(class)),
+        (Component | MenuItem, "enableEvents" | "disableEvents", "(J)V") => Self::Route(routing::Op::Enable(name == "enableEvents")),
+        (Component, "dispatchEvent", "(Ljava/awt/AWTEvent;)V") => Self::Route(routing::Op::Dispatch),
+        (Component, "processEvent", "(Ljava/awt/AWTEvent;)V") => Self::Route(routing::Op::Process),
+        (Scrollbar, "processAdjustmentEvent", "(Ljava/awt/event/AdjustmentEvent;)V") => Self::Route(routing::Op::Typed(class, "Adjustment")),
+        (TextComponent, "processTextEvent", "(Ljava/awt/event/TextEvent;)V") => Self::Route(routing::Op::Typed(class, "Text")),
+        (Choice | AwtList | Checkbox | CheckboxMenuItem, "processItemEvent", "(Ljava/awt/event/ItemEvent;)V") => Self::Route(routing::Op::Typed(class, "Item")),
+        (Button | AwtList | TextField | MenuItem, "processActionEvent", "(Ljava/awt/event/ActionEvent;)V") => Self::Route(routing::Op::Typed(class, "Action")),
+        (Window, "processWindowStateEvent", "(Ljava/awt/event/WindowEvent;)V") => Self::Route(routing::Op::Typed(class, "WindowState")),
+        (Window, "processWindowFocusEvent", "(Ljava/awt/event/WindowEvent;)V") => Self::Route(routing::Op::Typed(class, "WindowFocus")),
+        (Window, "processWindowEvent", "(Ljava/awt/event/WindowEvent;)V") => Self::Route(routing::Op::Typed(class, "Window")),
+        (Component, "processComponentEvent", "(Ljava/awt/event/ComponentEvent;)V") => Self::Route(routing::Op::Typed(class, "Component")),
+        (Container, "processContainerEvent", "(Ljava/awt/event/ContainerEvent;)V") => Self::Route(routing::Op::Typed(class, "Container")),
+        (Component, "processMouseEvent", "(Ljava/awt/event/MouseEvent;)V") => Self::Route(routing::Op::Typed(class, "Mouse")),
+        (Component, "processMouseMotionEvent", "(Ljava/awt/event/MouseEvent;)V") => Self::Route(routing::Op::Typed(class, "MouseMotion")),
+        (Component, "processMouseWheelEvent", "(Ljava/awt/event/MouseWheelEvent;)V") => Self::Route(routing::Op::Typed(class, "MouseWheel")),
+        (Component, "processFocusEvent", "(Ljava/awt/event/FocusEvent;)V") => Self::Route(routing::Op::Typed(class, "Focus")),
+        (Component, "processKeyEvent", "(Ljava/awt/event/KeyEvent;)V") => Self::Route(routing::Op::Typed(class, "Key")),
+        (Component, "processInputMethodEvent", "(Ljava/awt/event/InputMethodEvent;)V") => Self::Route(routing::Op::Typed(class, "InputMethod")),
+        (Component, "processHierarchyEvent", "(Ljava/awt/event/HierarchyEvent;)V") => Self::Route(routing::Op::Typed(class, "Hierarchy")),
+        (Component, "processHierarchyBoundsEvent", "(Ljava/awt/event/HierarchyEvent;)V") => Self::Route(routing::Op::Typed(class, "HierarchyBounds")),
         (MouseEvent,"<init>","(Ljava/awt/Component;IJIIIIZ)V") => Self::Input(Input::Mouse(8)),
         (MouseEvent,"<init>","(Ljava/awt/Component;IJIIIIZI)V") => Self::Input(Input::Mouse(9)),
         (MouseEvent,"<init>","(Ljava/awt/Component;IJIIIIIIZI)V") => Self::Input(Input::Mouse(11)),
@@ -568,6 +674,9 @@ impl Method {
         (MouseEvent,"getClickCount","()I") => Self::Get(9),
         (MouseEvent,"isPopupTrigger","()Z") => Self::Get(10),
         (MouseEvent,"getButton","()I") => Self::Get(11),
+        (MouseWheelEvent,"<init>","(Ljava/awt/Component;IJIIIIZIII)V") => Self::Input(Input::Wheel(11)),
+        (MouseWheelEvent,"<init>","(Ljava/awt/Component;IJIIIIIIZIII)V") => Self::Input(Input::Wheel(13)),
+        (MouseWheelEvent,"<init>","(Ljava/awt/Component;IJIIIIIIZIIID)V") => Self::Input(Input::Wheel(14)),
         (MouseWheelEvent,"getScrollType","()I") => Self::Get(12),
         (MouseWheelEvent,"getScrollAmount","()I") => Self::Get(13),
         (MouseWheelEvent,"getWheelRotation","()I") => Self::Get(14),
@@ -577,15 +686,33 @@ impl Method {
         (KeyEvent,"getKeyLocation","()I") => Self::Get(7),
         (MouseWheelEvent, "getUnitsToScroll", "()I") => Self::Units,
         (Component, "validate", "()V") => Self::Synchronize,
-        (Container, "doLayout", "()V") => Self::DoLayout,
+        (Component | Container, "doLayout", "()V") => Self::DoLayout,
+        (Component, "layout", "()V") => Self::Empty,
         (Container, "layout", "()V") => Self::Layout,
         (Component, "invalidate", "()V") => Self::Invalidate,
         (LayoutManager, "addLayoutComponent", "(Ljava/lang/String;Ljava/awt/Component;)V") => Self::Abstract,
         (LayoutManager2, "addLayoutComponent", "(Ljava/awt/Component;Ljava/lang/Object;)V") => Self::Abstract,
         (LayoutManager, "removeLayoutComponent", "(Ljava/awt/Component;)V") => Self::Abstract,
-        (FlowLayout | GridLayout, "addLayoutComponent", "(Ljava/lang/String;Ljava/awt/Component;)V") => Self::Empty,
+        (FlowLayout | GridLayout | GridBagLayout | CardLayout | BorderLayout, "toString", STRING) => Self::LayoutString,
+        (CardLayout, "addLayoutComponent", "(Ljava/awt/Component;Ljava/lang/Object;)V") => Self::Card(card::Op::Add(false)),
+        (CardLayout, "addLayoutComponent", "(Ljava/lang/String;Ljava/awt/Component;)V") => Self::Card(card::Op::Add(true)),
+        (CardLayout, "removeLayoutComponent", "(Ljava/awt/Component;)V") => Self::Card(card::Op::Remove),
+        (GridBagLayout, "addLayoutComponent", "(Ljava/awt/Component;Ljava/lang/Object;)V") => Self::Bag(bag::Operation::Add),
+        (GridBagLayout, "removeLayoutComponent", "(Ljava/awt/Component;)V") => Self::Bag(bag::Operation::Remove),
+        (GridBagLayout, "lookupConstraints", "(Ljava/awt/Component;)Ljava/awt/GridBagConstraints;") => Self::Bag(bag::Operation::Lookup),
+        (GridBagLayout, "layoutContainer", "(Ljava/awt/Container;)V") => Self::Bag(bag::Operation::Delegate("arrangeGrid")),
+        (GridBagLayout, "arrangeGrid", "(Ljava/awt/Container;)V") => Self::Bag(bag::Operation::Delegate("ArrangeGrid")),
+        (GridBagLayout, "ArrangeGrid", "(Ljava/awt/Container;)V") => Self::Bag(bag::Operation::Arrange),
+        (FlowLayout | GridLayout | GridBagLayout, "addLayoutComponent", "(Ljava/lang/String;Ljava/awt/Component;)V") => Self::Empty,
         (FlowLayout | GridLayout, "removeLayoutComponent", "(Ljava/awt/Component;)V") => Self::Empty,
-        (GridBagLayout | GridLayout | CardLayout | BorderLayout | FlowLayout, "layoutContainer", "(Ljava/awt/Container;)V") => Self::Synchronize,
+        (BorderLayout, "addLayoutComponent", "(Ljava/awt/Component;Ljava/lang/Object;)V") => Self::Border(border::Op::Add(false)),
+        (BorderLayout, "addLayoutComponent", "(Ljava/lang/String;Ljava/awt/Component;)V") => Self::Border(border::Op::Add(true)),
+        (BorderLayout, "removeLayoutComponent", "(Ljava/awt/Component;)V") => Self::Border(border::Op::Remove),
+        (BorderLayout, "getConstraints", "(Ljava/awt/Component;)Ljava/lang/Object;") => Self::Border(border::Op::Constraints),
+        (BorderLayout, "getLayoutComponent", "(Ljava/lang/Object;)Ljava/awt/Component;") => Self::Border(border::Op::Lookup(false)),
+        (BorderLayout, "getLayoutComponent", "(Ljava/awt/Container;Ljava/lang/Object;)Ljava/awt/Component;") => Self::Border(border::Op::Lookup(true)),
+        (BorderLayout, "layoutContainer", "(Ljava/awt/Container;)V") => Self::Border(border::Op::Arrange),
+        (GridLayout | CardLayout | FlowLayout, "layoutContainer", "(Ljava/awt/Container;)V") => Self::LayoutBounds,
         (EventQueue,"invokeLater","(Ljava/lang/Runnable;)V") => Self::Later,
         (EventQueue,"isDispatchThread","()Z") => Self::DispatchThread,
         (Container,"remove","(Ljava/awt/Component;)V") => Self::MenuOp(menu::Operation::Remove),
@@ -700,6 +827,9 @@ impl Method {
         (TextField, "<init>", "(I)V") => Self::TextInit(false),
         (TextField, "<init>", "(Ljava/lang/String;I)V") => Self::TextInit(true),
         (Checkbox, "<init>", "(Ljava/lang/String;Z)V") => Self::CheckInit,
+        (ItemSelectable, "getSelectedObjects", "()[Ljava/lang/Object;") => Self::Abstract,
+        (ItemSelectable, "addItemListener" | "removeItemListener", "(Ljava/awt/event/ItemListener;)V") => Self::Abstract,
+        (Checkbox | CheckboxMenuItem | Choice | AwtList, "getSelectedObjects", "()[Ljava/lang/Object;") => Self::Options(Options::Objects(class)),
         (Checkbox | CheckboxMenuItem, "getState", "()Z") => Self::Get(CHECKED),
         (CheckboxMenuItem, "setState", "(Z)V") => Self::Set(CHECKED,1),
         (TextArea | TextField, "getColumns", "()I") => Self::Get(COLUMNS),
@@ -718,7 +848,8 @@ impl Method {
         (Container, "getInsets" | "insets", "()Ljava/awt/Insets;") => Self::Insets(name == "getInsets"),
         (LayoutManager, "preferredLayoutSize" | "minimumLayoutSize", "(Ljava/awt/Container;)Ljava/awt/Dimension;") => Self::Abstract,
         (LayoutManager, "layoutContainer", "(Ljava/awt/Container;)V") => Self::Abstract,
-        (FlowLayout | GridLayout | CardLayout | BorderLayout | GridBagLayout,
+        (BorderLayout, "preferredLayoutSize" | "minimumLayoutSize", "(Ljava/awt/Container;)Ljava/awt/Dimension;") => Self::Border(border::Op::Measure(name == "preferredLayoutSize")),
+        (FlowLayout | GridLayout | CardLayout | GridBagLayout,
             "preferredLayoutSize" | "minimumLayoutSize", "(Ljava/awt/Container;)Ljava/awt/Dimension;") => Self::LayoutSize(name == "preferredLayoutSize"),
         (FlowLayout, "getAlignment", "()I") => Self::Get(layout::ALIGN),
         (FlowLayout, "setAlignment", "(I)V") => Self::Set(layout::ALIGN, 1),
@@ -735,11 +866,11 @@ impl Method {
         (GridBagConstraints, "clone", "()Ljava/lang/Object;") => Self::Bag(bag::Operation::Clone),
         (GridBagLayout, "getConstraints", "(Ljava/awt/Component;)Ljava/awt/GridBagConstraints;") => Self::Bag(bag::Operation::Get),
         (GridBagLayout, "setConstraints", "(Ljava/awt/Component;Ljava/awt/GridBagConstraints;)V") => Self::Bag(bag::Operation::Set),
-        (CardLayout, "next", "(Ljava/awt/Container;)V") => Self::Card(layout::Card::Next),
-        (CardLayout, "previous", "(Ljava/awt/Container;)V") => Self::Card(layout::Card::Previous),
-        (CardLayout, "first", "(Ljava/awt/Container;)V") => Self::Card(layout::Card::First),
-        (CardLayout, "last", "(Ljava/awt/Container;)V") => Self::Card(layout::Card::Last),
-        (CardLayout, "show", "(Ljava/awt/Container;Ljava/lang/String;)V") => Self::Card(layout::Card::Show),
+        (CardLayout, "next", "(Ljava/awt/Container;)V") => Self::Card(card::Op::Next),
+        (CardLayout, "previous", "(Ljava/awt/Container;)V") => Self::Card(card::Op::Previous),
+        (CardLayout, "first", "(Ljava/awt/Container;)V") => Self::Card(card::Op::First),
+        (CardLayout, "last", "(Ljava/awt/Container;)V") => Self::Card(card::Op::Last),
+        (CardLayout, "show", "(Ljava/awt/Container;Ljava/lang/String;)V") => Self::Card(card::Op::Show),
         (BorderLayout | CardLayout, "<init>", "(II)V") => Self::Set(layout::HGAP, 2),
         (GridLayout | FlowLayout | BorderLayout | CardLayout, "getHgap", "()I") => Self::Get(layout::HGAP),
         (GridLayout | FlowLayout | BorderLayout | CardLayout, "getVgap", "()I") => Self::Get(layout::VGAP),
@@ -822,17 +953,25 @@ impl Method {
         (Container, "getComponentCount", "()I") => Self::Get(COUNT),
         (Container, "getLayout", "()Ljava/awt/LayoutManager;") => Self::Get(LAYOUT),
         (Container, "setLayout", "(Ljava/awt/LayoutManager;)V") => Self::Set(LAYOUT, 1),
-        (Component, "setSize", "(II)V") => Self::Event(EventOp::Bounds(WIDTH,2)),
-        (Component, "setSize", "(Ljava/awt/Dimension;)V") => Self::Event(EventOp::ObjectBounds(WIDTH,2)),
-        (Component, "getSize", "()Ljava/awt/Dimension;") => Self::Geometry(Geo::Copy(WIDTH,false)),
+        (Component, "setSize", "(II)V") => Self::Event(EventOp::Delegate("resize", "(II)V", 2)),
+        (Component, "resize", "(II)V") => Self::Event(EventOp::PartialBounds(WIDTH)),
+        (Component, "setSize", "(Ljava/awt/Dimension;)V") => Self::Event(EventOp::Delegate("resize", "(Ljava/awt/Dimension;)V", 1)),
+        (Component, "resize", "(Ljava/awt/Dimension;)V") => Self::Event(EventOp::ObjectBounds(WIDTH,2)),
+        (Component, "getSize", "()Ljava/awt/Dimension;") => Self::Event(EventOp::Delegate("size", "()Ljava/awt/Dimension;", 0)),
+        (Component, "size", "()Ljava/awt/Dimension;") => Self::Geometry(Geo::Copy(WIDTH,false)),
         (Component, "getSize", "(Ljava/awt/Dimension;)Ljava/awt/Dimension;") => Self::Geometry(Geo::Copy(WIDTH,true)),
-        (Component, "getLocation", "()Ljava/awt/Point;") => Self::Geometry(Geo::Copy(X,false)),
+        (Component, "getLocationOnScreen", "()Ljava/awt/Point;") => Self::Geometry(Geo::Screen),
+        (Component, "getLocation", "()Ljava/awt/Point;") => Self::Event(EventOp::Delegate("location", "()Ljava/awt/Point;", 0)),
+        (Component, "location", "()Ljava/awt/Point;") => Self::Geometry(Geo::Copy(X,false)),
         (Component, "getLocation", "(Ljava/awt/Point;)Ljava/awt/Point;") => Self::Geometry(Geo::Copy(X,true)),
-        (Component, "getBounds", "()Ljava/awt/Rectangle;") => Self::Geometry(Geo::Copy(0,false)),
+        (Component, "getBounds", "()Ljava/awt/Rectangle;") => Self::Event(EventOp::Delegate("bounds", "()Ljava/awt/Rectangle;", 0)),
+        (Component, "bounds", "()Ljava/awt/Rectangle;") => Self::Geometry(Geo::Copy(0,false)),
         (Component, "getBounds", "(Ljava/awt/Rectangle;)Ljava/awt/Rectangle;") => Self::Geometry(Geo::Copy(0,true)),
-        (Component, "contains" | "inside", "(II)Z") => Self::Geometry(Geo::Contains(false)),
+        (Component, "contains", "(II)Z") => Self::Event(EventOp::Delegate("inside", "(II)Z", 2)),
+        (Component, "inside", "(II)Z") => Self::Geometry(Geo::Contains(false)),
         (Component, "contains", "(Ljava/awt/Point;)Z") => Self::Geometry(Geo::Contains(true)),
-        (Component, "getComponentAt" | "locate", "(II)Ljava/awt/Component;") => Self::Geometry(Geo::Hit(false,false)),
+        (Component, "getComponentAt", "(II)Ljava/awt/Component;") => Self::Event(EventOp::Delegate("locate", "(II)Ljava/awt/Component;", 2)),
+        (Component, "locate", "(II)Ljava/awt/Component;") => Self::Geometry(Geo::Hit(false,false)),
         (Component, "getComponentAt", "(Ljava/awt/Point;)Ljava/awt/Component;") => Self::Geometry(Geo::Hit(false,true)),
         (Container, "findComponentAt", "(II)Ljava/awt/Component;") => Self::Geometry(Geo::Hit(true,false)),
         (Container, "findComponentAt", "(Ljava/awt/Point;)Ljava/awt/Component;") => Self::Geometry(Geo::Hit(true,true)),
@@ -854,7 +993,10 @@ impl Method {
         (Component, "getMinimumSize" | "minimumSize", "()Ljava/awt/Dimension;") => Self::Geometry(Geo::Size(MINIMUM)),
         (Component, "setPreferredSize", "(Ljava/awt/Dimension;)V") => Self::Property(Property::Set(PREFERRED, "preferredSize")),
         (Component, "setMinimumSize", "(Ljava/awt/Dimension;)V") => Self::Property(Property::Set(MINIMUM, "minimumSize")),
-        (Component, "getBaseline", "(II)I") => Self::Constant(-1),
+        (Component, "getBaseline", "(II)I") => Self::Baseline,
+        (Component, "getBaselineResizeBehavior", "()Ljava/awt/Component$BaselineResizeBehavior;") => Self::ResizeBehavior,
+        (BaselineResizeBehavior, "values", "()[Ljava/awt/Component$BaselineResizeBehavior;") => Self::ResizeEnum(false),
+        (BaselineResizeBehavior, "valueOf", "(Ljava/lang/String;)Ljava/awt/Component$BaselineResizeBehavior;") => Self::ResizeEnum(true),
         (Component, "applyComponentOrientation", "(Ljava/awt/ComponentOrientation;)V") => Self::Geometry(Geo::Apply),
         (Component, "setComponentOrientation", "(Ljava/awt/ComponentOrientation;)V") => Self::Property(Property::Set(ORIENTATION, "componentOrientation")),
         (Component, "getComponentOrientation", "()Ljava/awt/ComponentOrientation;") => Self::Geometry(Geo::Orientation),
@@ -866,14 +1008,18 @@ impl Method {
         (GridBagLayout, "location", "(II)Ljava/awt/Point;") => Self::Measure(measurement::Query::Location),
         (Component, "setBounds", "(Ljava/awt/Rectangle;)V") => Self::Event(EventOp::ObjectBounds(X,4)),
         (Component, "setLocation", "(Ljava/awt/Point;)V") => Self::Event(EventOp::ObjectBounds(X,2)),
-        (Component, "setBounds", "(IIII)V") => Self::Event(EventOp::Bounds(X,4)),
-        (Component, "setLocation", "(II)V") => Self::Event(EventOp::Bounds(X,2)),
+        (Component, "setBounds", "(IIII)V") => Self::Event(EventOp::Delegate("reshape", "(IIII)V", 4)),
+        (Component, "reshape", "(IIII)V") => Self::Event(EventOp::Reshape),
+        (Component, "setLocation", "(II)V") => Self::Event(EventOp::Delegate("move", "(II)V", 2)),
+        (Component, "move", "(II)V") => Self::Event(EventOp::PartialBounds(X)),
         (Component, "getX", "()I") => Self::Geometry(Geo::Axis(X)),
         (Component, "getY", "()I") => Self::Geometry(Geo::Axis(Y)),
         (Component, "getWidth", "()I") => Self::Geometry(Geo::Axis(WIDTH)),
         (Component, "getHeight", "()I") => Self::Geometry(Geo::Axis(HEIGHT)),
         (Component, "getParent", "()Ljava/awt/Container;") => Self::Get(PARENT),
-        (Component, "setVisible", "(Z)V") => Self::Event(EventOp::Visible),
+        (Component, "setVisible", "(Z)V") => Self::Event(EventOp::Delegate("show", "(Z)V", 1)),
+        (Component, "show", "(Z)V") => Self::Event(EventOp::Show),
+        (Component, "show" | "hide", "()V") => Self::Event(EventOp::Visible(name == "show")),
         (Component, "isVisible", "()Z") => Self::Flag(HIDDEN, false),
         (Component, "setEnabled", "(Z)V") => Self::Flag(DISABLED, true),
         (Component, "isEnabled", "()Z") => Self::Flag(DISABLED, false),
@@ -911,7 +1057,9 @@ impl Method {
         (WindowAdapter,"windowGainedFocus"|"windowLostFocus",WINDOW_EVENT) => Self::Empty,
         (Window, "getOwner", "()Ljava/awt/Window;") => Self::Get(window::OWNER),
         (Window, "pack", "()V") => Self::WindowOp(window::Operation::Pack),
-        (Window, "setVisible", "(Z)V") => Self::WindowOp(window::Operation::Visible),
+        (Window, "setVisible", "(Z)V") => Self::Event(EventOp::Delegate("show", "(Z)V", 1)),
+        (Window, "show", "()V") => Self::WindowOp(window::Operation::Show),
+        (Window, "hide", "()V") => Self::WindowOp(window::Operation::Hide),
         (Window, "dispose", "()V") => Self::WindowOp(window::Operation::Dispose),
         (Frame | Dialog, "isResizable", "()Z") => Self::Flag(window::FIXED,false),
         (Frame | Dialog, "setResizable", "(Z)V") => Self::Flag(window::FIXED,true),
@@ -941,7 +1089,18 @@ impl Method {
     }
 
     pub(super) fn access(self) -> u16 {
-        if matches!(self, Self::Ime(Ime::NewContext) | Self::WindowOp(window::Operation::List(window::Filter::Frames | window::Filter::All | window::Filter::Ownerless))) {
+        if matches!(self, Self::Legacy(legacy::Op::Describe(false))) { return PROTECTED; }
+        if matches!(self, Self::Legacy(legacy::Op::Convert)) { return 0; }
+        if let Self::Route(op) = self {
+            return match op {
+                routing::Op::Enable(_) => PROTECTED | FINAL,
+                routing::Op::Dispatch | routing::Op::MenuDispatch => PUBLIC | FINAL,
+                _ => PROTECTED,
+            };
+        }
+        if matches!(self, Self::Hierarchy) { return crate::java::classfile::PRIVATE | STATIC; }
+        if let Self::Multi(op) = self { return op.access(); }
+        if matches!(self, Self::ResizeEnum(_) | Self::Ime(Ime::NewContext) | Self::WindowOp(window::Operation::List(window::Filter::Frames | window::Filter::All | window::Filter::Ownerless))) {
             PUBLIC | STATIC
         } else if matches!(self, Self::WindowOp(window::Operation::AlwaysOnTop | window::Operation::IsAlwaysOnTop)) {
             PUBLIC | FINAL
@@ -953,7 +1112,7 @@ impl Method {
             op.access()
         } else if let Self::Keys(op) = self {
             op.access()
-        } else if matches!(self,Self::Tree(Tree::Insert)) {
+        } else if matches!(self,Self::Tree(Tree::Insert) | Self::Bag(bag::Operation::Lookup | bag::Operation::Arrange | bag::Operation::Delegate("ArrangeGrid"))) {
             PROTECTED
         } else if matches!(self, Self::Later | Self::DispatchThread | Self::Input(Input::Mask) | Self::Focus(Focus::Manager)) {
             PUBLIC | STATIC
@@ -972,6 +1131,13 @@ impl Method {
     ) -> Result<Vec<ValType>> {
         let component = class;
         match self {
+            Self::Listeners(menu) => multicast::listeners(menu, l, c)?,
+            Self::Lightweight => hierarchy::lightweight(l, c)?,
+            Self::Peer(add) => return hierarchy::peer(add, l, c),
+            Self::Legacy(op) => return op.emit(class, l, c),
+            Self::Route(op) => return op.emit(class, l, c),
+            Self::Hierarchy => return hierarchy::emit(l, c),
+            Self::Multi(op) => return op.emit(class, l, c),
             Self::Repaint(arg, timed) => canvas::repaint(arg, timed, l, c),
             Self::Units => {
                 field(class, 13, 0, c);
@@ -983,7 +1149,7 @@ impl Method {
             Self::Drag(op) => return op.emit(class,l,c),
             Self::Style(op) => return op.emit(class,l,c),
             Self::Input(op) => return op.emit(class,l,c),
-            Self::DoLayout => c.extend([W::LocalGet(0), W::Call(virtual_call(Builtin::Desktop(Container), "layout", "()V", l)?)]),
+            Self::DoLayout => c.extend([W::LocalGet(0), W::Call(virtual_call(COMPONENT, "layout", "()V", l)?)]),
             Self::Invalidate => custom::invalidate(l, c)?,
             Self::Layout => {
                 custom::layout(l, c)?;
@@ -1137,7 +1303,34 @@ impl Method {
                     c.push(W::I32Eqz);
                 }
             }
-            Self::LayoutSize(preferred) => return sizing::emit(class, preferred, l, c),
+            Self::LayoutSize(preferred) => return sizing::emit(class, preferred, false, l, c),
+            Self::Baseline => {
+                c.extend([W::LocalGet(1), W::LocalGet(2), W::I32Or, W::I32Const(0), W::I32LtS, W::If(BlockType::Empty)]);
+                c.extend(exceptions::throw_new(l.exception(Builtin::IllegalArgumentException)));
+                c.extend([W::End, W::I32Const(-1)]);
+            }
+            Self::ResizeBehavior => {
+                let owner = Builtin::Desktop(BaselineResizeBehavior);
+                let ty = l.classes.load_builtin(owner);
+                c.extend([W::Call(l.initialize(ty)), W::GlobalGet(l.object_constant(owner, "OTHER").index)]);
+            }
+            Self::ResizeEnum(by_name) => {
+                use crate::wasm::bytecode::enums;
+                let owner = Builtin::Desktop(BaselineResizeBehavior);
+                if by_name { enums::value_of(owner, l, c); } else { enums::values(owner, l, c)?; }
+            }
+            Self::Border(op) => {
+                let locals = op.emit(class,l,c)?;
+                if matches!(op, border::Op::Arrange) {
+                    Self::Synchronize.emit(class,l,c)?;
+                }
+                return Ok(locals);
+            }
+            Self::LayoutBounds => {
+                let locals = sizing::emit(class, true, true, l, c)?;
+                Self::Synchronize.emit(class, l, c)?;
+                return Ok(locals);
+            }
             Self::Insets(delegate) => {
                 if delegate {
                     c.extend([W::LocalGet(0), W::Call(virtual_call(Builtin::Desktop(Container), "insets", "()Ljava/awt/Insets;", l)?)]);
@@ -1147,8 +1340,11 @@ impl Method {
             }
             Self::Property(op) => return op.emit(class, l, c),
             Self::WindowOp(op) => return op.emit(class, l, c),
+            Self::Strategy(op) => return op.emit(class, l, c),
             Self::Flow(args) => layout::flow(class, args, c),
             Self::Grid(args) => layout::grid(class, args, l, c),
+            Self::LayoutString => layout::describe(class,l,c)?,
+            Self::Bag(bag::Operation::Arrange) => return Self::LayoutBounds.emit(class,l,c),
             Self::Bag(op) => return op.emit(l, c),
             Self::Card(op) => return op.emit(l, c),
             Self::GridAxis(axis) => layout::axis(class, axis, l, c),
@@ -1178,6 +1374,11 @@ impl Method {
                     W::StructNew(link),
                     W::LocalSet(2),
                 ]);
+                let base = l.classes.load_builtin(COMPONENT);
+                let menu = l.classes.load_builtin(MENU);
+                if l.classes.is_subclass(class, base) || l.classes.is_subclass(class, menu) {
+                    put(class, 0, routing::NEW_EVENTS, W::I32Const(1), c);
+                }
                 field(component, slot, 0, c);
                 c.extend([W::LocalTee(3), W::RefIsNull, W::If(BlockType::Empty)]);
                 put(component, 0, slot, W::LocalGet(2), c);

@@ -133,11 +133,11 @@ impl Op {
                 let component = l.classes.load_builtin(COMPONENT);
                 let menu = l.classes.load_builtin(MENU);
                 c.extend([LocalGet(1), RefTestNonNull(HeapType::Concrete(menu)), If(E)]);
-                display::notify(menu, 1, 2, 3, false, l, c)?;
+                display::notify(menu, 1, false, l, c)?;
                 c.push(Else);
-                display::notify(component, 1, 2, 3, false, l, c)?;
+                display::notify(component, 1, false, l, c)?;
                 c.push(End);
-                return Ok(vec![PAYLOAD; 3]);
+                return Ok(vec![PAYLOAD]);
             }
             Self::MenuFont(write) => {
                 field(class, OWNER, 0, c);

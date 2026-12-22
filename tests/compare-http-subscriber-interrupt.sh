@@ -11,8 +11,13 @@ for java in "$@"; do
     version=$("$java" -XshowSettings:properties -version 2>&1 |
         awk '/java.specification.version =/ { print $3 }')
     python3 tests/fixtures/http_inflight_cancel.py "$java" -jar "$work/probe.jar" >"$work/ref"
-    test "$(grep -cx 'connection=closed' "$work/ref")" -eq 7
-    test "$(grep -cx 'nested=java.io.IOException: subscription cancelled' "$work/ref")" -eq 6
+    if (( version < 21 )); then
+        test "$(grep -cx 'connection=open' "$work/ref")" -eq 7
+        test "$(grep -cx 'next=98 flag=false end=-1' "$work/ref")" -eq 7
+    else
+        test "$(grep -cx 'connection=closed' "$work/ref")" -eq 7
+        test "$(grep -cx 'nested=java.io.IOException: subscription cancelled' "$work/ref")" -eq 6
+    fi
     "$cli" compile --java-version "$version" "$work/probe.jar" -o "$work/probe.wasm"
     python3 tests/fixtures/http_inflight_cancel.py "$cli" run "$work/probe.wasm" -- >"$work/out" || { cat "$work/out"; exit 1; }
     diff -u "$work/ref" "$work/out"

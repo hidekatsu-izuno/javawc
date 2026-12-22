@@ -43,6 +43,7 @@ pub(super) const MANAGER_FIELDS: &[ValType] = &[
 ];
 const FILE_PATH: u32 = 2;
 const FILE_CHARSET: u32 = 3;
+const USER_PATH: u32 = 4;
 const MANAGER: Builtin = Builtin::Compiler(JavacFileManager);
 pub(super) const PATH_FILE: Builtin = Builtin::Compiler(PathFileObject);
 const PATH: Builtin = Builtin::NioPath(path::Class::Path);
@@ -78,6 +79,8 @@ pub(in crate::wasm::bytecode) enum Method {
     Find(bool),
     InferName,
     FileName,
+    FileEquals,
+    FileHash,
     ArchiveName,
     ArchiveCompatible,
     ArchiveEquals,
@@ -140,33 +143,8 @@ impl Method {
             Self::Files(input, array, _) => files(input, array, linker, code),
             Self::AsPath => {
                 let file = require_path_file(1, linker, code);
-                // Keep the user-supplied spelling for getName. The path view
-                // resolves symlinks when possible, including for source files.
-                exceptions::open_catch(code);
                 field(file, FILE_PATH, 1, code);
-                code.extend([
-                    W::I32Const(0),
-                    W::ArrayNewDefault(linker.classes.load("[Ljava/nio/file/LinkOption;")?),
-                    W::Call(virtual_call(PATH, "toRealPath", "([Ljava/nio/file/LinkOption;)Ljava/nio/file/Path;", linker)?),
-                    W::Return,
-                ]);
-                exceptions::close_catch(code);
-                let io = linker.classes.load_builtin(Builtin::IOException);
-                code.extend([
-                    W::LocalTee(2),
-                    W::RefTestNonNull(HeapType::Concrete(io)),
-                    W::I32Eqz,
-                    W::If(BlockType::Empty),
-                    W::LocalGet(2),
-                    W::Throw(exceptions::TAG),
-                    W::End,
-                ]);
-                field(file, FILE_PATH, 1, code);
-                code.extend([
-                    W::Call(virtual_call(PATH, "toAbsolutePath", PATH_RESULT, linker)?),
-                    W::Call(virtual_call(PATH, "normalize", PATH_RESULT, linker)?),
-                ]);
-                Ok(vec![PAYLOAD])
+                Ok(vec![])
             }
             Self::SetLocation(paths) => set_location(paths, linker, code),
             Self::Location(paths) => get_location(paths, linker, code),
@@ -228,9 +206,32 @@ impl Method {
             Self::ArchiveCompatible => input::archive_compatible(linker, code),
             Self::ArchiveEquals => input::archive_equals(linker, code),
             Self::ArchiveHash => input::archive_hash(linker, code),
-            Self::FileName => {
+            Self::FileEquals => {
+                let file = linker.classes.load_builtin(PATH_FILE);
+                code.extend([
+                    W::LocalGet(1),
+                    W::RefTestNonNull(HeapType::Concrete(file)),
+                    W::If(BlockType::Result(ValType::I32)),
+                ]);
+                field(file, FILE_PATH, 0, code);
+                field(file, FILE_PATH, 1, code);
+                code.extend([
+                    W::Call(virtual_call(Builtin::Object, "equals", "(Ljava/lang/Object;)Z", linker)?),
+                    W::Else,
+                    W::I32Const(0),
+                    W::End,
+                ]);
+                Ok(vec![])
+            }
+            Self::FileHash => {
                 let file = linker.classes.load_builtin(PATH_FILE);
                 field(file, FILE_PATH, 0, code);
+                code.push(W::Call(virtual_call(Builtin::Object, "hashCode", "()I", linker)?));
+                Ok(vec![])
+            }
+            Self::FileName => {
+                let file = linker.classes.load_builtin(PATH_FILE);
+                field(file, USER_PATH, 0, code);
                 code.push(W::Call(virtual_call(PATH, "toString", STR, linker)?));
                 Ok(vec![])
             }
@@ -508,10 +509,43 @@ pub(super) fn managed_path_file<R: Read + Seek>(
         W::LocalGet(path),
         W::Call(virtual_call(PATH, "toUri", "()Ljava/net/URI;", linker)?),
         kind,
-        W::LocalGet(path),
     ]);
+    // Resolve once, so an alias changing later cannot invalidate a hash key.
+    // Keep the spelling supplied by the caller separately for getName().
+    if linker.classes.target_release() >= 11 {
+        let io = linker.classes.load_builtin(Builtin::IOException);
+        code.extend([
+            W::Block(BlockType::Result(PAYLOAD)),
+            W::Block(BlockType::Result(PAYLOAD)),
+        ]);
+        exceptions::open_catch(code);
+        code.extend([
+            W::LocalGet(path),
+            W::I32Const(0),
+            W::ArrayNewDefault(linker.classes.load("[Ljava/nio/file/LinkOption;")?),
+            W::Call(virtual_call(PATH, "toRealPath", "([Ljava/nio/file/LinkOption;)Ljava/nio/file/Path;", linker)?),
+            W::Br(3),
+        ]);
+        exceptions::close_catch(code);
+        code.extend([
+            W::BrOnCast {
+                relative_depth: 0,
+                from_ref_type: RefType::EQREF,
+                to_ref_type: RefType { nullable: false, heap_type: HeapType::Concrete(io) },
+            },
+            W::Throw(exceptions::TAG),
+            W::End,
+            W::Drop,
+            W::LocalGet(path),
+            W::Call(virtual_call(PATH, "toAbsolutePath", PATH_RESULT, linker)?),
+            W::Call(virtual_call(PATH, "normalize", PATH_RESULT, linker)?),
+            W::End,
+        ]);
+    } else {
+        code.push(W::LocalGet(path));
+    }
     field(manager, CHARSET, owner, code);
-    code.push(W::StructNew(file));
+    code.extend([W::LocalGet(path), W::StructNew(file)]);
     Ok(())
 }
 
@@ -533,6 +567,19 @@ fn require_path_file<R: Read + Seek>(
     ));
     code.push(W::End);
     file
+}
+
+pub(super) fn path_basename<R: Read + Seek>(
+    linker: &mut Linker<R>,
+    code: &mut Vec<W<'static>>,
+) -> Result<()> {
+    let file = linker.classes.load_builtin(PATH_FILE);
+    field(file, USER_PATH, 0, code);
+    code.extend([
+        W::Call(virtual_call(PATH, "getFileName", PATH_RESULT, linker)?),
+        W::Call(virtual_call(PATH, "toString", STR, linker)?),
+    ]);
+    Ok(())
 }
 
 fn same_file<R: Read + Seek>(
@@ -564,29 +611,7 @@ fn same_file<R: Read + Seek>(
             code.push(W::End);
         }
     }
-    code.extend([
-        W::LocalGet(1),
-        W::RefTestNonNull(HeapType::Concrete(file)),
-        W::LocalGet(2),
-        W::RefTestNonNull(HeapType::Concrete(file)),
-        W::I32And,
-        W::I32Eqz,
-        W::If(BlockType::Empty),
-        W::LocalGet(1),
-        W::LocalGet(2),
-        W::Call(equals),
-        W::Return,
-        W::End,
-    ]);
-    let absolute = virtual_call(PATH, "toAbsolutePath", PATH_RESULT, linker)?;
-    let normalize = virtual_call(PATH, "normalize", PATH_RESULT, linker)?;
-    for local in [1, 2] {
-        field(file, FILE_PATH, local, code);
-        if canonical {
-            code.extend([W::Call(absolute), W::Call(normalize)]);
-        }
-    }
-    code.push(W::Call(equals));
+    code.extend([W::LocalGet(1), W::LocalGet(2), W::Call(equals)]);
     Ok(vec![])
 }
 

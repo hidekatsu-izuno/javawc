@@ -34,6 +34,35 @@ public final class PageGetterRoot {
         public String getDescription() { return "fresh"; }
     }
 
+    public static class Storage {
+        Object item;
+    }
+    public static final class Derived extends Storage {}
+    public static final class Shadow extends Storage {
+        Object item = new Shadowed();
+    }
+    public static final class Shadowed {
+        public String getLocation() { return "shadow"; }
+    }
+    public static final class Inherited {
+        public String getLocation() { return "inherited"; }
+    }
+    public static final class Global {
+        public String getLocation() { return "global"; }
+    }
+    private static final Object shared = new Global();
+    private final Derived derived = new Derived();
+    private final Shadow shadow = new Shadow();
+    private Object cycle;
+    public PageGetterRoot() {
+        derived.item = new Inherited();
+        cycle = ((Storage) derived).item;
+        derived.item = cycle;
+    }
+    public Object getInherited() { return ((Storage) derived).item; }
+    public Object getShadow() { return shadow.item; }
+    public Object getGlobal() { return shared; }
+
     public Object getBuilt() {
         Object value = Maker.produce(alternate);
         return value;

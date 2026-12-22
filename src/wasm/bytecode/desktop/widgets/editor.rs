@@ -283,9 +283,9 @@ pub(super) fn receive<R: Read + Seek>(
         }
         c.extend([LocalGet(tmp), If(EMPTY)]);
         access::text::changed(text, node, l, c)?;
-        controls::text_event(node, listener, event, l, c)?;
+        controls::text_event(node, l, c)?;
         c.extend([End, LocalGet(op), I32Const(action), I32Eq, If(EMPTY)]);
-        display::notify(text, node, listener, event, false, l, c)?;
+        display::notify(text, node, false, l, c)?;
         c.extend([End, End]);
     }
     c.push(End);

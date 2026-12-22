@@ -10,10 +10,10 @@ pub(super) fn create<R: Read + Seek>(
     c: &mut Vec<W<'static>>,
 ) -> Result<()> {
     const LOADER: u32 = 24;
-    let loader = l.builtin_instance(Builtin::ArchiveClassLoader);
-    let base = l.classes.load_builtin(Builtin::ClassLoader);
+    let loader = l.builtin_instance(Builtin::LayerClassLoader);
+    let base = l.classes.load_builtin(Builtin::SecureClassLoader);
     let constructor = MethodRef {
-        class: Builtin::ClassLoader.name().into(),
+        class: Builtin::SecureClassLoader.name().into(),
         name: "<init>".into(),
         descriptor: "(Ljava/lang/String;Ljava/lang/ClassLoader;)V".into(),
     };

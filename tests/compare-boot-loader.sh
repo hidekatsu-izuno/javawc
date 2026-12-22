@@ -27,7 +27,7 @@ jar cf "$work/probe.jar" -C "$work/classes" .
 compare_archive() {
     local archive=$1
     "$reference_java" -jar "$archive" >"$work/reference"
-    "$cli" compile --java-version "$version" "$archive" -o "$archive.wasm"
+    "$cli" wasm --command --java-version "$version" "$archive" -o "$archive.wasm"
     mv "$archive" "$archive.hidden"
     "$cli" run "$archive.wasm" >"$work/actual"
     diff -u "$work/reference" "$work/actual"

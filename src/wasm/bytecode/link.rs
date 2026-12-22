@@ -269,7 +269,7 @@ enum Task {
     NativeUrlConstructor,
     UrlHandlerLookup,
     ModuleUpdate(super::language::module::Update, u32),
-    ModuleLinkage(u32, u16, u32),
+    ModuleLinkage(u32, u16, u32, Option<u32>),
     ModuleResourceEntry,
     ModuleResourceAllowed,
     ModuleResourceNames,
@@ -455,6 +455,7 @@ enum Task {
     ResolvedConstructorImport(String),
     ScopedReflectLookup(MethodRef),
     FindBeanMethod,
+    DeploymentSource(String, bool),
     VerifyReflectClass,
     CheckClassPreparation,
     InvokeDefinedMember(MemberKind),
@@ -748,6 +749,7 @@ pub(super) struct Linker<R> {
     bundle_sources: Option<Vec<(String, bundles::Source)>>,
     bundle_catalogues: HashMap<bundles::Scope, Vec<bundles::Entry>>,
     resource_table: Option<Table>,
+    pub(super) jar_url_index: Option<(i64, Option<i64>)>,
     pub(super) stream_ranges: HashMap<Vec<u16>, [i32; 3]>,
     pub(super) web_payload: Option<i64>,
     service_catalogue: Option<services::Catalogue>,
@@ -811,6 +813,7 @@ impl<R: Read + Seek> Linker<R> {
         let mut linker = Self::new(archive, target, preview);
         linker.application_image = true;
         linker.owns_module_graph = target.release() >= 9;
+        linker.classes.live_hierarchy = linker.owns_module_graph;
         linker
     }
 
@@ -979,6 +982,7 @@ impl<R: Read + Seek> Linker<R> {
             bundle_sources: None,
             bundle_catalogues: HashMap::new(),
             resource_table: None,
+            jar_url_index: None,
             stream_ranges: HashMap::new(),
             web_payload: None,
             service_catalogue: None,
@@ -3838,6 +3842,13 @@ impl<R: Read + Seek> Linker<R> {
             }
             return lambda.declarations(self.classes.name(owner), self.classes.target_release());
         }
+        if let Some(methods) = self.classes.boot_loader_methods(owner) {
+            return methods.iter().filter(|(_, method)| match kind {
+                MemberKind::Constructor => method.name == CONSTRUCTOR,
+                MemberKind::Method => !method.name.starts_with('<'),
+                MemberKind::Field => false,
+            }).cloned().collect();
+        }
         if let Some(file) = self.classes.file(owner) {
             if kind == MemberKind::Field {
                 return file
@@ -4666,7 +4677,8 @@ impl<R: Read + Seek> Linker<R> {
         let id = self.classes.module_id(name);
         let fields = [W::Call(concat::word(name, self)), loader, W::I32Const(id)]
             .into_iter()
-            .chain(std::iter::repeat_n(W::RefNull(NULL_REF), 5));
+            .chain(std::iter::repeat_n(W::RefNull(NULL_REF), 5))
+            .chain([W::I32Const(0)]);
         if !self.classes.shared_builtin_state() {
             return self.singleton(builtin, fields);
         }
@@ -7417,6 +7429,10 @@ impl<R: Read + Seek> Linker<R> {
         self.request(Task::InvokeDefinedSpecial)
     }
 
+    pub(super) fn deployment_source(&mut self, name: &str) -> u32 {
+        self.request(Task::DeploymentSource(name.into(), true))
+    }
+
     pub(super) fn find_bean_method(&mut self) -> u32 {
         self.request(Task::FindBeanMethod)
     }
@@ -9008,6 +9024,8 @@ impl<R: Read + Seek> Linker<R> {
             ),
             (Builtin::Desktop(super::desktop::Class::Image), "accelerationPriority", "F") => (0, Value::Float, PROTECTED),
             (Builtin::Desktop(super::desktop::Class::VolatileImage), "transparency", "I") => (1, Value::Int, PROTECTED),
+            (Builtin::Desktop(super::desktop::Class::AWTEventMulticaster), name @ ("a" | "b"), "Ljava/util/EventListener;") =>
+                (u32::from(name == "b"), Value::Ref(self.classes.load("java/util/EventListener").ok()?), PROTECTED | FINAL),
             (Builtin::Desktop(super::desktop::Class::FontMetrics), "font", "Ljava/awt/Font;") =>
                 (0, Value::Ref(self.classes.load_builtin(Builtin::Desktop(super::desktop::Class::Font))), PROTECTED),
             (Builtin::Desktop(super::desktop::Class::Polygon), name, descriptor) => {
@@ -9022,6 +9040,10 @@ impl<R: Read + Seek> Linker<R> {
             }
             (super::desktop::rectangle::OWNER, name, "I") => {
                 (super::desktop::rectangle::slot(name)?, Value::Int, PUBLIC)
+            }
+            (super::desktop::widgets::legacy::OWNER, name, descriptor) => {
+                let slot = super::desktop::widgets::legacy::FIELDS.iter().position(|&(_, n, d)| n == name && d == descriptor)?;
+                (slot as u32, field_type(descriptor, |name| self.classes.load(name)).ok()?, PUBLIC)
             }
             (owner @ (super::desktop::widgets::bag::MANAGER | super::desktop::widgets::bag::CELL), name, descriptor) => {
                 use super::desktop::widgets::bag;
@@ -9570,6 +9592,7 @@ impl<R: Read + Seek> Linker<R> {
         let Some(target) = self.classes.array_element_class(target) else {
             return Ok(());
         };
+        self.record_hierarchy_operand(from, target);
         let result = self.classes.check_type_access(
             self.classes.name(self.classes.defining_class(from)),
             target,
@@ -10748,6 +10771,7 @@ impl<R: Read + Seek> Linker<R> {
                 || (self.indices.contains_key(&Task::ShouldInitializeMirror) && self.classes.file(class).is_some())
                 || (self.agent_classes.is_some() && self.classes.file(class).is_some())
                 || self.verification_failures.contains_key(&class)
+                || !self.classes.hierarchy_checks(class).is_empty()
                 || self.classes.defined_identity(class).is_some()
                 || self.deferred_archive_verification.contains(&class)
                 || matches!(self.package_registrations.get(&class), Some(Some(_)))
@@ -12932,6 +12956,11 @@ fn emit_with_archive<R: Read + Seek>(
             {
                 linker.request(register);
             }
+            if let Task::Mirror(class) | Task::Initialize(class) = task {
+                for (owner, target) in linker.classes.hierarchy_checks(class).to_vec() {
+                    linker.request(Task::ModuleLinkage(owner, 0, target, Some(owner)));
+                }
+            }
             if track_requests {
                 let requester = match &task {
                     Task::Method(method)
@@ -14303,8 +14332,8 @@ fn emit_with_archive<R: Read + Seek>(
                     let (signature, body) = resource::UrlMethod::factory_lookup(&mut linker)?;
                     Definition::Method(signature, body)
                 }
-                Task::ModuleLinkage(owner, _, target) => {
-                    let (signature, body) = linker.module_linkage(owner, target)?;
+                Task::ModuleLinkage(owner, index, target, hierarchy) => {
+                    let (signature, body) = linker.module_linkage(owner, index, target, hierarchy)?;
                     Definition::Method(signature, body)
                 }
                 Task::ModuleUpdate(op, caller) => Definition::Method(
@@ -14725,6 +14754,7 @@ fn emit_with_archive<R: Read + Seek>(
                         W::RefNull(NULL_REF),
                         W::RefNull(NULL_REF),
                         W::RefNull(NULL_REF),
+                        W::RefNull(NULL_REF), // child module registry
                     ];
                     if loader == Builtin::BootClassLoader {
                         fields.push(W::RefNull(NULL_REF));
@@ -14749,6 +14779,13 @@ fn emit_with_archive<R: Read + Seek>(
                                 _ => unreachable!("unexpected URLClassLoader field"),
                             }
                         }));
+                        // Only modern packaged loaders inherit a per-loader
+                        // connection cache before the exploded archive field.
+                        if linker.classes.parent(class).and_then(|id| linker.classes.builtin(id))
+                            == Some(Builtin::BootJarUrlClassLoader)
+                        {
+                            fields.push(W::RefNull(NULL_REF));
+                        }
                         fields.push(W::RefNull(NULL_REF));
                     }
                     Definition::Method(
@@ -16055,6 +16092,18 @@ fn emit_with_archive<R: Read + Seek>(
                     }
                     code.push(W::End);
                     Definition::Method(signature, Body::new([ValType::I32], code))
+                }
+                Task::DeploymentSource(name, synchronized) => {
+                    let signature = linker.signature("()Ljavax/sql/DataSource;")?;
+                    let body = if synchronized {
+                        let target = linker.request(Task::DeploymentSource(name.clone(), false));
+                        let class = linker.classes.load("javax/sql/DataSource")?;
+                        let lock = vec![W::Call(linker.class_mirror(class).1)];
+                        super::monitor::wrap(&signature, target, lock, false, &mut linker)
+                    } else {
+                        super::servlet::deployment::injection::resource::source(&name, &mut linker)?
+                    };
+                    Definition::Method(signature, body)
                 }
                 Task::FindBeanMethod => Definition::Method(
                     linker.signature("([Ljava/lang/reflect/Method;Ljava/lang/String;I[Ljava/lang/Class;)Ljava/lang/reflect/Method;")?,
@@ -18446,6 +18495,11 @@ fn emit_with_archive<R: Read + Seek>(
         {
             body.prepend([W::Call(linker.indices[&register])]);
         }
+        if let Task::Mirror(class) | Task::Initialize(class) = linker.queue[index] {
+            body.prepend(linker.classes.hierarchy_checks(class).iter().map(|&(owner, target)| {
+                W::Call(linker.indices[&Task::ModuleLinkage(owner, 0, target, Some(owner))])
+            }));
+        }
         debug_assert!(
             !targets[index].empty_initializer
                 || body.linkage_instructions().all(|op| match *op {
@@ -19161,7 +19215,7 @@ fn compile_method<R: Read + Seek>(
             return Ok(Definition::Method(signature, body));
         }
         let loader_name = match &method {
-            BuiltinMethod::Loader(resource::LoaderMethod::LoadClassWithResolve) => Some(1),
+            BuiltinMethod::Loader(resource::LoaderMethod::LoadClassWithResolve | resource::LoaderMethod::LayerLoad) => Some(1),
             BuiltinMethod::Loader(resource::LoaderMethod::LoadModuleClass) => Some(2),
             _ => None,
         };
@@ -19174,6 +19228,11 @@ fn compile_method<R: Read + Seek>(
         if wrap
             && (access & SYNCHRONIZED != 0
                 || backing.is_some()
+                || matches!(&method, BuiltinMethod::Loader(resource::LoaderMethod::UrlLoader(
+                    resource::url_loader::Method::BootConnect
+                    | resource::url_loader::Method::BootClose
+                    | resource::url_loader::Method::ClearBootCache
+                )))
                 || matches!(&method, BuiltinMethod::Collections(method) if method.locks_receiver())
                 || matches!(&method, BuiltinMethod::Print(method) if method.locking()))
         {

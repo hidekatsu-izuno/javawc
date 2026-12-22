@@ -1,5 +1,6 @@
 import java.rmi.MarshalledObject;
 import java.util.Arrays;
+import java.util.Map;
 import javax.management.*;
 import javax.management.remote.*;
 import javax.management.remote.rmi.RMIConnection;
@@ -24,6 +25,106 @@ public class JmxRmiBufferProbe {
         }
         Arrays.sort(lines);
         System.out.println(Arrays.toString(lines));
+    }
+
+    static final String SIZE = "jmx.remote.x.notification.buffer.size";
+
+    static void capacity(Object configured, String property) throws Exception {
+        if (property == null) System.clearProperty(SIZE);
+        else System.setProperty(SIZE, property);
+        MBeanServer server = MBeanServerFactory.newMBeanServer();
+        ObjectName name = new ObjectName("events:type=Source");
+        Source source = new Source();
+        server.registerMBean(source, name);
+        var endpoint = new JmxRmiServerProbe.Local(configured == null ? Map.of() : Map.of(SIZE, configured));
+        endpoint.setMBeanServer(server);
+        RMIConnection conn = endpoint.makeClient("capacity", null);
+        try {
+            Integer[] ids = conn.addNotificationListeners(new ObjectName[]{name}, new MarshalledObject[1], null);
+            long cursor = conn.fetchNotifications(-1, 0, 0).getNextSequenceNumber();
+            System.setProperty(SIZE, "1");
+            for (int i = 0; i < 9; i++) source.fire("configured");
+            NotificationResult result = conn.fetchNotifications(cursor, 10, 0);
+            System.out.println(configured + "/" + property + "/" + (result.getEarliestSequenceNumber() - cursor)
+                    + "/" + (result.getNextSequenceNumber() - cursor));
+            show(result, ids);
+        } catch (IllegalArgumentException ex) {
+            System.out.println("invalid capacity " + ex.getMessage());
+        } finally {
+            conn.close();
+            endpoint.close();
+        }
+    }
+
+    static void discovery() throws Exception {
+        MBeanServer server = MBeanServerFactory.newMBeanServer();
+        ObjectName name = new ObjectName("early:type=Source");
+        Source source = new Source();
+        server.registerMBean(source, name);
+        var endpoint = new JmxRmiServerProbe.Local();
+        endpoint.setMBeanServer(server);
+        RMIConnection conn = endpoint.makeClient("discovery", null);
+        try {
+            for (int i = 0; i < 2; ++i) {
+                long cursor = conn.fetchNotifications(-1, 0, 0).getNextSequenceNumber();
+                if (i == 1) {
+                    server.unregisterMBean(name);
+                    source = new Source();
+                    server.registerMBean(source, name);
+                }
+                source.fire("early" + i);
+                Integer[] ids = conn.addNotificationListeners(new ObjectName[]{name}, new MarshalledObject[1], null);
+                show(conn.fetchNotifications(cursor, 1, 0), ids);
+                conn.removeNotificationListeners(name, ids, null);
+            }
+        } finally {
+            conn.close();
+            endpoint.close();
+        }
+    }
+
+    static void sharedHistory() throws Exception {
+        MBeanServer server = MBeanServerFactory.newMBeanServer();
+        ObjectName name = new ObjectName("shared:type=Source");
+        Source source = new Source();
+        server.registerMBean(source, name);
+        var endpoint = new JmxRmiServerProbe.Local(Map.of(SIZE, 3));
+        endpoint.setMBeanServer(server);
+        RMIConnection first = endpoint.makeClient("first", null);
+        RMIConnection second = endpoint.makeClient("second", null);
+        try {
+            ObjectName[] names = {name};
+            Integer[] a = first.addNotificationListeners(names, new MarshalledObject[1], null);
+            long cursor = second.fetchNotifications(-1, 0, 0).getNextSequenceNumber();
+            source.fire("keep");
+            show(second.fetchNotifications(cursor, 3, 0), a);
+            NotificationFilterSupport filter = new NotificationFilterSupport();
+            filter.enableType("keep");
+            Integer[] b = second.addNotificationListeners(names,
+                    new MarshalledObject[]{new MarshalledObject<>(filter)}, null);
+            if (a[0].equals(b[0])) throw new AssertionError("duplicate id");
+            source.fire("skip");
+            show(first.fetchNotifications(cursor, 3, 0), a);
+            show(second.fetchNotifications(cursor, 3, 0), b);
+            try {
+                first.removeNotificationListeners(name, b, null);
+                throw new AssertionError("foreign id");
+            } catch (ListenerNotFoundException expected) {}
+            first.removeNotificationListeners(name, a, null);
+            first.close();
+            source.fire("keep");
+            second.removeNotificationListeners(name, b, null);
+            source.fire("gap");
+            Integer[] all = second.addNotificationListeners(names, new MarshalledObject[1], null);
+            NotificationResult tail = second.fetchNotifications(cursor, 3, 0);
+            System.out.println("shared " + (tail.getEarliestSequenceNumber() - cursor)
+                    + "/" + (tail.getNextSequenceNumber() - cursor));
+            show(tail, all);
+        } finally {
+            first.close();
+            second.close();
+            endpoint.close();
+        }
     }
 
     public static void main(String[] args) throws Exception {
@@ -85,5 +186,23 @@ public class JmxRmiBufferProbe {
         conn.close();
         System.out.println(conn.fetchNotifications(-1, 0, 0) == null);
         endpoint.close();
+        String savedSize = System.getProperty(SIZE);
+        try {
+            discovery();
+            sharedHistory();
+            capacity(3, null);
+            capacity("2", "4");
+            capacity(1L, "not-a-number");
+            capacity(null, "5");
+            capacity(-1, "4");
+            capacity(4294967297L, "4");
+            capacity("bad", "4");
+            capacity(Boolean.TRUE, "4");
+            capacity(null, "bad");
+            capacity(0, null);
+        } finally {
+            if (savedSize == null) System.clearProperty(SIZE);
+            else System.setProperty(SIZE, savedSize);
+        }
     }
 }

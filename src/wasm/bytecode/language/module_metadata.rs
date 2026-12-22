@@ -54,7 +54,7 @@ pub(in crate::wasm::bytecode) const DESCRIPTOR_FIELDS: &[ValType] = &[
 
 mod builder;
 mod directives;
-mod parsed;
+pub(super) mod parsed;
 mod version;
 pub(in crate::wasm::bytecode) use directives::{
     DIRECTIVE_FIELDS, DirectiveMethod, ModifierClass, directive_class_name,
@@ -143,6 +143,7 @@ impl Kind {
                     W::Call(concat::word(&location, linker)),
                     W::Call(uri),
                     W::I32Const(linker.classes.module_id(module)),
+                    W::RefNull(HeapType::EXTERN),
                 ]
             }
         })
@@ -196,19 +197,22 @@ impl Method {
                 field(class, super::module::RESOLVED, 0, code);
                 code.extend([W::RefIsNull, W::I32Eqz, W::If(BlockType::Empty)]);
                 field(class, super::module::RESOLVED, 0, code);
+                // Child configurations retain the finder reference. Its
+                // descriptor accessor is final, even for application-defined
+                // subclasses that are absent from a runtime-linked image.
+                let resolved = linker.classes.load_builtin(Builtin::Language(Class::ResolvedModule));
+                let reference = linker.classes.load_builtin(Builtin::Language(Class::ModuleReference));
                 code.extend([
-                    W::Call(virtual_call(
-                        Builtin::Language(Class::ResolvedModule),
-                        "reference",
-                        "()Ljava/lang/module/ModuleReference;",
-                        linker,
-                    )?),
-                    W::Call(virtual_call(
-                        Builtin::Language(Class::ModuleReference),
-                        "descriptor",
-                        "()Ljava/lang/module/ModuleDescriptor;",
-                        linker,
-                    )?),
+                    W::RefCastNonNull(HeapType::Concrete(resolved)),
+                    W::StructGet {
+                        struct_type_index: resolved,
+                        field_index: super::configuration::REFERENCE,
+                    },
+                    W::RefCastNonNull(HeapType::Concrete(reference)),
+                    W::StructGet {
+                        struct_type_index: reference,
+                        field_index: 0,
+                    },
                     W::Return,
                     W::End,
                 ]);

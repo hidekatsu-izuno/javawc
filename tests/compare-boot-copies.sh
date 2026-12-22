@@ -25,7 +25,7 @@ for kind in Jar War; do
     archive="app.${kind,,}"
     jar c0fm "$archive" manifest org "$prefix"
     "$reference_java" -jar "$archive" >reference
-    "$cli" compile --java-version "$version" "$archive" -o "$kind.wasm"
+    "$cli" wasm --command --java-version "$version" "$archive" -o "$kind.wasm"
     "$cli" run "$kind.wasm" -- >actual
     diff -u reference actual
     echo "PASS CopiesListProbe ($kind launcher, nested token.jar, Java $version)"

@@ -17,6 +17,7 @@ const MASKS: [(i32, i32); 6] = [
 #[derive(Clone, Copy)]
 pub(in crate::wasm::bytecode) enum Op {
     Mouse(u32),
+    Wheel(u32),
     Key(bool),
     Consume,
     Mask,
@@ -25,7 +26,6 @@ pub(in crate::wasm::bytecode) enum Op {
     Down(i32),
     Point(u32),
     Translate,
-    Dispatch,
 }
 fn invalid<R: Read + Seek>(l: &mut Linker<R>, c: &mut Vec<W<'static>>) {
     c.push(If(E));
@@ -42,7 +42,7 @@ impl Op {
         c: &mut Vec<W<'static>>,
     ) -> Result<Vec<ValType>> {
         match self {
-            Self::Mouse(_) | Self::Key(_) => {
+            Self::Mouse(_) | Self::Wheel(_) | Self::Key(_) => {
                 c.extend([LocalGet(1), RefIsNull]);
                 invalid(l, c);
                 for (i, j) in [(0, 1), (1, 2), (2, 4), (3, 3), (5, 5), (6, 6)] {
@@ -63,19 +63,53 @@ impl Op {
                     c.extend([I32Const(new), I32Or, store(class, 2), End]);
                 }
                 c.push(End);
-                if let Self::Mouse(n) = self {
-                    let click = if n == 11 { 9 } else { 7 };
-                    if n == 11 {
+                if let Self::Mouse(n) | Self::Wheel(n) = self {
+                    let wheel = matches!(self, Self::Wheel(_));
+                    let absolute = if wheel { n >= 13 } else { n == 11 };
+                    let click = if absolute { 9 } else { 7 };
+                    if absolute {
                         for i in 7..=8 {
                             put(class, 0, i, LocalGet(i), c);
                         }
                     }
                     put(class, 0, 9, LocalGet(click), c);
                     put(class, 0, 10, LocalGet(click + 1), c);
+                    if wheel {
+                        for i in 0..3 {
+                            put(class, 0, 12 + i, LocalGet(click + 2 + i), c);
+                        }
+                        c.extend([LocalGet(0), cast(class)]);
+                        if n == 14 {
+                            c.push(LocalGet(14));
+                        } else {
+                            c.extend([LocalGet(n), F64ConvertI32S]);
+                        }
+                        c.push(store(class, 15));
+                        return Ok(vec![]);
+                    }
                     if n != 8 {
                         c.extend([LocalGet(n), I32Const(3), I32GtU]);
                         invalid(l, c);
                         put(class, 0, 11, LocalGet(n), c);
+                    }
+                    if !absolute {
+                        // A detached source leaves absolute coordinates at zero.
+                        let point = l.classes.load_builtin(point::OWNER);
+                        c.extend([
+                            LocalGet(1),
+                            Call(virtual_call(COMPONENT, "isShowing", "()Z", l)?),
+                            If(E),
+                            LocalGet(1),
+                            Call(virtual_call(COMPONENT, "getLocationOnScreen", "()Ljava/awt/Point;", l)?),
+                            LocalSet(n + 1),
+                        ]);
+                        for axis in 0..2 {
+                            c.extend([LocalGet(0), cast(class), LocalGet(5 + axis)]);
+                            field(point, axis, n + 1, c);
+                            c.extend([I32Add, store(class, 7 + axis)]);
+                        }
+                        c.push(End);
+                        return Ok(vec![PAYLOAD]);
                     }
                 } else {
                     if matches!(self, Self::Key(true)) {
@@ -150,109 +184,10 @@ impl Op {
                 field(class, slot + 1, 0, c);
                 c.push(StructNew(l.builtin_instance(point::OWNER)));
             }
-            Self::Dispatch => return dispatch(l, c),
         }
         Ok(vec![])
     }
 }
-fn dispatch<R: Read + Seek>(l: &mut Linker<R>, c: &mut Vec<W<'static>>) -> Result<Vec<ValType>> {
-    let awt = l.classes.load_builtin(Builtin::Desktop(AWTEvent));
-    let (array, index, id) = (2, 3, 4);
-    field(awt, 1, 1, c);
-    c.push(LocalSet(id));
-    for (kind, listener, stem, callbacks) in [
-        (
-            InputMethodEvent,
-            InputMethodListener,
-            "InputMethod",
-            &[(1100, "inputMethodTextChanged"), (1101, "caretPositionChanged")][..],
-        ),
-        (
-            MouseEvent,
-            MouseListener,
-            "Mouse",
-            &[
-                (500, "mouseClicked"),
-                (501, "mousePressed"),
-                (502, "mouseReleased"),
-                (504, "mouseEntered"),
-                (505, "mouseExited"),
-            ][..],
-        ),
-        (
-            MouseEvent,
-            MouseMotionListener,
-            "MouseMotion",
-            &[(503, "mouseMoved"), (506, "mouseDragged")][..],
-        ),
-        (
-            MouseWheelEvent,
-            MouseWheelListener,
-            "MouseWheel",
-            &[(507, "mouseWheelMoved")][..],
-        ),
-        (
-            KeyEvent,
-            KeyListener,
-            "Key",
-            &[(400, "keyTyped"), (401, "keyPressed"), (402, "keyReleased")][..],
-        ),
-    ] {
-        let ty = l.classes.load_builtin(Builtin::Desktop(kind));
-        let arr = format!("[Ljava/awt/event/{stem}Listener;");
-        let a = l.classes.load(&arr)?;
-        c.extend([LocalGet(1), RefTestNonNull(HeapType::Concrete(ty)), If(E)]);
-        for &(code, name) in callbacks {
-            c.extend([
-                LocalGet(id),
-                I32Const(code),
-                I32Eq,
-                If(E),
-                LocalGet(0),
-                Call(virtual_call(
-                    COMPONENT,
-                    &format!("get{stem}Listeners"),
-                    &format!("(){arr}"),
-                    l,
-                )?),
-                LocalSet(array),
-                I32Const(0),
-                LocalSet(index),
-                Block(E),
-                Loop(E),
-                LocalGet(index),
-                LocalGet(array),
-                cast(a),
-                ArrayLen,
-                I32GeU,
-                BrIf(1),
-                LocalGet(array),
-                cast(a),
-                LocalGet(index),
-                ArrayGet(a),
-                LocalGet(1),
-                Call(virtual_call(
-                    Builtin::Desktop(listener),
-                    name,
-                    &format!("(L{};)V", kind.name()),
-                    l,
-                )?),
-                LocalGet(index),
-                I32Const(1),
-                I32Add,
-                LocalSet(index),
-                Br(0),
-                End,
-                End,
-                Return,
-                End,
-            ]);
-        }
-        c.push(End);
-    }
-    Ok(vec![PAYLOAD, ValType::I32, ValType::I32])
-}
-
 pub(super) fn receive<R: Read + Seek>(
     node: u32,
     op: u32,

@@ -27,7 +27,7 @@ for launcher in JarLauncher WarLauncher PropertiesLauncher; do
         printf 'Main-Class: org.springframework.boot.loader.launch.%s\nStart-Class: %s\n' \
             "$launcher" "$main" >"$work/manifest"
         jar c0fm "$app" "$work/manifest" -C "$work" org -C "$work" META-INF -C "$work" "$path"
-        "$cli" compile --java-version "$version" "$app" -o "$work/app.wasm"
+        "$cli" wasm --command --java-version "$version" "$app" -o "$work/app.wasm"
         modes=(checked error wrapped)
         if [[ $main == *Broken ]]; then modes=(initialization); fi
         for mode in "${modes[@]}"; do

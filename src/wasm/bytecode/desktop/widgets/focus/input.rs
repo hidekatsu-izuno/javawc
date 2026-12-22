@@ -12,17 +12,15 @@ pub(in crate::wasm::bytecode::desktop::widgets) fn render<R: Read + Seek>(
 ) -> Result<()> {
     let d = l.browser.unwrap();
     let class = l.classes.load_builtin(COMPONENT);
-    field(class, WHEEL, node, c);
-    c.extend([RefIsNull, I32Eqz, I32Const(1536), I32Mul, LocalSet(mask)]);
+    routing::enabled(class, node, WHEEL, c);
+    c.extend([I32Const(1536), I32Mul, LocalSet(mask)]);
     for (slot, bit) in [
         (super::super::input::MOUSE, 1 | 2048),
         (super::super::input::MOTION, 2 | 2048),
         (super::super::input::KEYS, 4 | 2048),
     ] {
-        field(class, slot, node, c);
+        routing::enabled(class, node, slot, c);
         c.extend([
-            RefIsNull,
-            I32Eqz,
             If(E),
             LocalGet(mask),
             I32Const(bit),
@@ -31,6 +29,7 @@ pub(in crate::wasm::bytecode::desktop::widgets) fn render<R: Read + Seek>(
             End,
         ]);
     }
+    legacy::subscriptions(node,mask,l,c);
     field(class, MODE, node, c);
     c.extend([
         I32Const(2),
@@ -45,10 +44,8 @@ pub(in crate::wasm::bytecode::desktop::widgets) fn render<R: Read + Seek>(
         If(E),
     ]);
     traversal::candidate(class, node, l, c);
-    field(class, LISTENERS, node, c);
+    routing::enabled(class, node, LISTENERS, c);
     c.extend([
-        RefIsNull,
-        I32Eqz,
         I32Or,
         If(E),
         LocalGet(mask),
@@ -123,8 +120,7 @@ pub(in crate::wasm::bytecode::desktop::widgets) fn receive<R: Read + Seek>(
 ) -> Result<()> {
     let class = l.classes.load_builtin(COMPONENT);
     let chars = l.classes.load("[C")?;
-    let array = l.classes.load("[Ljava/awt/event/FocusListener;")?;
-    let [code, other, listeners, event, index, id] = [0, 1, 2, 3, 4, 5].map(|i| tmp + i);
+    let [code, other, _, _, _, id] = [0, 1, 2, 3, 4, 5].map(|i| tmp + i);
     let word = |n| [LocalGet(buffer), cast(chars), I32Const(n), ArrayGetU(chars)];
     c.extend([
         Block(E),
@@ -249,70 +245,18 @@ pub(in crate::wasm::bytecode::desktop::widgets) fn receive<R: Read + Seek>(
         I32Eq,
         If(E),
     ]);
-    window::change(current, opposite, 207, listeners, event, l, c)?;
+    window::change(current, opposite, 207, l, c)?;
     c.push(Else);
-    window::change(current, opposite, 208, listeners, event, l, c)?;
+    window::change(current, opposite, 208, l, c)?;
     c.extend([End, End]);
-    field(class, LISTENERS, node, c);
     c.extend([
-        RefIsNull,
-        BrIf(0),
         LocalGet(node),
-        Call(virtual_call(
-            COMPONENT,
-            "getFocusListeners",
-            "()[Ljava/awt/event/FocusListener;",
-            l,
-        )?),
-        LocalSet(listeners),
         LocalGet(node),
         LocalGet(code),
         I32Const(0),
         LocalGet(other),
         StructNew(l.builtin_instance(Builtin::Desktop(FocusEvent))),
-        LocalSet(event),
-        I32Const(0),
-        LocalSet(index),
-        Block(E),
-        Loop(E),
-        LocalGet(index),
-        LocalGet(listeners),
-        cast(array),
-        ArrayLen,
-        I32GeU,
-        BrIf(1),
-        LocalGet(code),
-        I32Const(1004),
-        I32Eq,
-        If(E),
-    ]);
-    for name in ["focusGained", "focusLost"] {
-        if name == "focusLost" {
-            c.push(Else);
-        }
-        c.extend([
-            LocalGet(listeners),
-            cast(array),
-            LocalGet(index),
-            ArrayGet(array),
-            LocalGet(event),
-            Call(virtual_call(
-                Builtin::Desktop(FocusListener),
-                name,
-                "(Ljava/awt/event/FocusEvent;)V",
-                l,
-            )?),
-        ]);
-    }
-    c.extend([
-        End,
-        LocalGet(index),
-        I32Const(1),
-        I32Add,
-        LocalSet(index),
-        Br(0),
-        End,
-        End,
+        Call(routing::send(l)?),
         End,
     ]);
     Ok(())

@@ -122,6 +122,7 @@ pub(super) enum Class {
     GlyphMetrics,
     GlyphJustificationInfo,
     LayoutPath,
+    SegmentPath,
     LineMetrics,
     FontLineMetrics,
     TextLayout,
@@ -157,11 +158,17 @@ pub(super) enum Class {
     GridBagConstraints,
     GridBagLayout,
     CardLayout,
+    OldEvent,
     AWTEvent,
     ActionEvent,
     ActionListener,
     ClipboardNotification,
     AccessibleClick,
+    AWTEventMulticaster,
+    HierarchyEvent,
+    HierarchyListener,
+    HierarchyBoundsListener,
+    HierarchyBoundsAdapter,
     ActionLink,
     MenuComponent,
     MenuContainer,
@@ -175,6 +182,8 @@ pub(super) enum Class {
     ItemListener,
     ItemEvent,
     MouseWheelEvent,
+    MouseInfo,
+    PointerInfo,
     MouseEvent,
     InputEvent,
     MouseWheelListener,
@@ -266,6 +275,14 @@ pub(super) enum Class {
     Container,
     VolatileImage,
     SunVolatileImage,
+    DisplayMode,
+    BufferCapabilities,
+    FlipContents,
+    BufferStrategy,
+    SoftwareStrategy,
+    WindowTranslucency,
+    ScreenDevice,
+    ScreenConfig,
     ImageCapabilities,
     BufferConfig,
     BufferDevice,
@@ -383,6 +400,7 @@ pub(super) enum Class {
     MultipleGradientPaint,
     NumericShaper,
     NumericRange,
+    BaselineResizeBehavior,
     GradientCycle,
     GradientSpace,
     LinearGradientPaint,
@@ -480,6 +498,7 @@ impl Class {
         Self::GlyphMetrics,
         Self::GlyphJustificationInfo,
         Self::LayoutPath,
+        Self::SegmentPath,
         Self::LineMetrics,
         Self::FontLineMetrics,
         Self::TextLayout,
@@ -515,11 +534,17 @@ impl Class {
         Self::GridBagConstraints,
         Self::GridBagLayout,
         Self::CardLayout,
+        Self::OldEvent,
         Self::AWTEvent,
         Self::ActionEvent,
         Self::ActionListener,
         Self::ClipboardNotification,
         Self::AccessibleClick,
+        Self::AWTEventMulticaster,
+        Self::HierarchyEvent,
+        Self::HierarchyListener,
+        Self::HierarchyBoundsListener,
+        Self::HierarchyBoundsAdapter,
         Self::ActionLink,
         Self::MenuComponent,
         Self::MenuContainer,
@@ -533,6 +558,8 @@ impl Class {
         Self::ItemListener,
         Self::ItemEvent,
         Self::MouseWheelEvent,
+        Self::MouseInfo,
+        Self::PointerInfo,
         Self::MouseEvent,
         Self::InputEvent,
         Self::MouseWheelListener,
@@ -624,6 +651,14 @@ impl Class {
         Self::Container,
         Self::VolatileImage,
         Self::SunVolatileImage,
+        Self::DisplayMode,
+        Self::BufferCapabilities,
+        Self::FlipContents,
+        Self::BufferStrategy,
+        Self::SoftwareStrategy,
+        Self::WindowTranslucency,
+        Self::ScreenDevice,
+        Self::ScreenConfig,
         Self::ImageCapabilities,
         Self::BufferConfig,
         Self::BufferDevice,
@@ -741,6 +776,7 @@ impl Class {
         Self::MultipleGradientPaint,
         Self::NumericShaper,
         Self::NumericRange,
+        Self::BaselineResizeBehavior,
         Self::GradientCycle,
         Self::GradientSpace,
         Self::LinearGradientPaint,
@@ -837,6 +873,7 @@ impl Class {
             Self::ImageGraphicAttribute => "java/awt/font/ImageGraphicAttribute",
             Self::GlyphMetrics => "java/awt/font/GlyphMetrics",
             Self::GlyphJustificationInfo => "java/awt/font/GlyphJustificationInfo",
+            Self::SegmentPath => "javawc/internal/SegmentPath",
             Self::LayoutPath => "java/awt/font/LayoutPath",
             Self::LineMetrics => "java/awt/font/LineMetrics",
             Self::FontLineMetrics => "sun/font/FontLineMetrics",
@@ -875,11 +912,17 @@ impl Class {
             Self::GridBagConstraints => "java/awt/GridBagConstraints",
             Self::GridBagLayout => "java/awt/GridBagLayout",
             Self::CardLayout => "java/awt/CardLayout",
+            Self::OldEvent => "java/awt/Event",
             Self::AWTEvent => "java/awt/AWTEvent",
             Self::ActionEvent => "java/awt/event/ActionEvent",
             Self::ActionListener => "java/awt/event/ActionListener",
             Self::AccessibleClick => "javawc/internal/AccessibleClick",
             Self::ClipboardNotification => "javawc/internal/ClipboardNotification",
+            Self::AWTEventMulticaster => "java/awt/AWTEventMulticaster",
+            Self::HierarchyEvent => "java/awt/event/HierarchyEvent",
+            Self::HierarchyListener => "java/awt/event/HierarchyListener",
+            Self::HierarchyBoundsListener => "java/awt/event/HierarchyBoundsListener",
+            Self::HierarchyBoundsAdapter => "java/awt/event/HierarchyBoundsAdapter",
             Self::ActionLink => "javawc/internal/ActionLink",
             Self::MenuComponent => "java/awt/MenuComponent",
             Self::MenuContainer => "java/awt/MenuContainer",
@@ -893,6 +936,8 @@ impl Class {
             Self::ItemListener => "java/awt/event/ItemListener",
             Self::ItemEvent => "java/awt/event/ItemEvent",
             Self::MouseWheelEvent => "java/awt/event/MouseWheelEvent",
+            Self::MouseInfo => "java/awt/MouseInfo",
+            Self::PointerInfo => "java/awt/PointerInfo",
             Self::MouseEvent => "java/awt/event/MouseEvent",
             Self::InputEvent => "java/awt/event/InputEvent",
             Self::MouseWheelListener => "java/awt/event/MouseWheelListener",
@@ -913,6 +958,14 @@ impl Class {
             Self::ScrollPane => "java/awt/ScrollPane",
             Self::VolatileImage => "java/awt/image/VolatileImage",
             Self::SunVolatileImage => "sun/awt/image/SunVolatileImage",
+            Self::DisplayMode => "java/awt/DisplayMode",
+            Self::BufferCapabilities => "java/awt/BufferCapabilities",
+            Self::FlipContents => "java/awt/BufferCapabilities$FlipContents",
+            Self::BufferStrategy => "java/awt/image/BufferStrategy",
+            Self::SoftwareStrategy => "javawc/internal/SoftwareStrategy",
+            Self::WindowTranslucency => "java/awt/GraphicsDevice$WindowTranslucency",
+            Self::ScreenDevice => "javawc/internal/ScreenDevice",
+            Self::ScreenConfig => "javawc/internal/ScreenConfig",
             Self::ImageCapabilities => "java/awt/ImageCapabilities",
             Self::BufferConfig => "sun/awt/image/BufferedImageGraphicsConfig",
             Self::BufferDevice => "sun/awt/image/BufferedImageDevice",
@@ -1104,6 +1157,7 @@ impl Class {
             Self::MultipleGradientPaint => "java/awt/MultipleGradientPaint",
             Self::NumericShaper => "java/awt/font/NumericShaper",
             Self::NumericRange => "java/awt/font/NumericShaper$Range",
+            Self::BaselineResizeBehavior => "java/awt/Component$BaselineResizeBehavior",
             Self::GradientCycle => "java/awt/MultipleGradientPaint$CycleMethod",
             Self::GradientSpace => "java/awt/MultipleGradientPaint$ColorSpaceType",
             Self::LinearGradientPaint => "java/awt/LinearGradientPaint",
@@ -1174,10 +1228,11 @@ impl Class {
         match self {
             Self::ImageGraphicAttribute | Self::ShapeGraphicAttribute => Builtin::Desktop(Self::GraphicAttribute),
             Self::PageColorType | Self::PageMediaType | Self::PageOrientationRequestedType | Self::PageOriginType | Self::PagePrintQualityType => Builtin::Desktop(Self::AttributeValue),
-            Self::NumericRange | Self::GradientCycle | Self::GradientSpace => Builtin::Enum,
+            Self::WindowTranslucency | Self::NumericRange | Self::BaselineResizeBehavior | Self::GradientCycle | Self::GradientSpace => Builtin::Enum,
             Self::LinearGradientPaint | Self::RadialGradientPaint => Builtin::Desktop(Self::MultipleGradientPaint),
             Self::SystemColor => Builtin::Desktop(Self::Color),
             Self::BrowserFontMetrics | Self::FontDesignMetrics => Builtin::Desktop(Self::FontMetrics),
+            Self::SegmentPath => Builtin::Desktop(Self::LayoutPath),
             Self::FontLineMetrics => Builtin::Desktop(Self::LineMetrics),
             Self::GlyphRun => Builtin::Desktop(Self::GlyphVector),
             Self::JobDefaultSelectionType | Self::JobDestinationType | Self::JobDialogType | Self::JobMultipleDocumentHandlingType | Self::JobSidesType => Builtin::Desktop(Self::AttributeValue),
@@ -1185,6 +1240,9 @@ impl Class {
             Self::IllegalPathStateException | Self::ImagingOpException => Builtin::RuntimeException,
             Self::SunVolatileImage => Builtin::Desktop(Self::VolatileImage),
             Self::VolatileImage => Builtin::Desktop(Self::Image),
+            Self::FlipContents => Builtin::Desktop(Self::AttributeValue),
+            Self::ScreenDevice => Builtin::Desktop(Self::BufferDevice),
+            Self::ScreenConfig => Builtin::Desktop(Self::BufferConfig),
             Self::BufferConfig => Builtin::Desktop(Self::GraphicsConfiguration),
             Self::BufferDevice => Builtin::Desktop(Self::GraphicsDevice),
             Self::InvalidDnDOperationException | Self::IllegalComponentStateException => Builtin::IllegalStateException,
@@ -1215,9 +1273,10 @@ impl Class {
             Self::FocusEvent | Self::InputEvent | Self::WindowEvent | Self::ContainerEvent => Builtin::Desktop(Self::ComponentEvent),
             Self::KeyEvent | Self::MouseEvent => Builtin::Desktop(Self::InputEvent),
             Self::MouseWheelEvent => Builtin::Desktop(Self::MouseEvent),
+            Self::SoftwareStrategy => Builtin::Desktop(Self::BufferStrategy),
             Self::Canvas => Builtin::Desktop(Self::Component),
             Self::InputSubset => Builtin::Language(super::language::Class::CharacterSubset),
-            Self::ComponentEvent | Self::InputMethodEvent => Builtin::Desktop(Self::AWTEvent),
+            Self::HierarchyEvent | Self::ComponentEvent | Self::InputMethodEvent => Builtin::Desktop(Self::AWTEvent),
             Self::Choice | Self::AwtList | Self::Scrollbar | Self::Button | Self::Label | Self::Checkbox | Self::TextComponent => Builtin::Desktop(Self::Component),
             Self::TextField | Self::TextArea => Builtin::Desktop(Self::TextComponent),
             Self::AWTEvent => Builtin::Beans(super::beans::Class::EventObject),
@@ -1296,7 +1355,8 @@ impl Class {
             Self::ItemEvent => &[PAYLOAD, ValType::I32],
             Self::FlowLayout => &[ValType::I32; 4],
             Self::GridLayout => &[ValType::I32; 4],
-            Self::BorderLayout | Self::CardLayout => &[ValType::I32; 2],
+            Self::BorderLayout => &[ValType::I32, ValType::I32, PAYLOAD, PAYLOAD, PAYLOAD, PAYLOAD, PAYLOAD, PAYLOAD, PAYLOAD, PAYLOAD, PAYLOAD],
+            Self::CardLayout => &[ValType::I32, ValType::I32, PAYLOAD],
             Self::GridBagLayout => &[PAYLOAD; 6],
             Self::ComponentOrientation => &[ValType::I32],
             Self::AdjustmentEvent => &[ValType::I32;3],
@@ -1308,11 +1368,13 @@ impl Class {
             Self::Checkbox => &[PAYLOAD],
             Self::InputEvent => &[ValType::I32, ValType::I64, ValType::I32], // modifiers, when, consumed
             Self::KeyEvent => &[ValType::I32; 3],
+            Self::PointerInfo => &[PAYLOAD, ValType::I32, ValType::I32],
             Self::MouseEvent => &[ValType::I32; 7],
             Self::MouseWheelEvent => &[ValType::I32,ValType::I32,ValType::I32,ValType::F64],
             Self::CheckboxGroup => &[PAYLOAD,ValType::I32],
             Self::Choice | Self::AwtList => &[PAYLOAD,PAYLOAD,ValType::I32],
             Self::GridBagConstraints => &[ValType::I32,ValType::I32,ValType::I32,ValType::I32,ValType::F64,ValType::F64,ValType::I32,ValType::I32,PAYLOAD,ValType::I32,ValType::I32, PAYLOAD, PAYLOAD],
+            Self::OldEvent => &[PAYLOAD, ValType::I64, ValType::I32, ValType::I32, ValType::I32, ValType::I32, ValType::I32, ValType::I32, PAYLOAD, PAYLOAD, ValType::I32],
             Self::AWTEvent => &[ValType::I32],
             Self::InputMethodEvent => &[ValType::I64, PAYLOAD, ValType::I32, PAYLOAD, PAYLOAD, ValType::I32],
             Self::InputMethodHighlight => &[ValType::I32, ValType::I32, ValType::I32, PAYLOAD],
@@ -1333,7 +1395,8 @@ impl Class {
             Self::StringSelection => &[PAYLOAD],
             Self::DataFlavor => &[PAYLOAD; 6],
             Self::ActionEvent => &[PAYLOAD, ValType::I64, ValType::I32],
-            Self::ActionLink => &[PAYLOAD; 2],
+            Self::HierarchyEvent => &[PAYLOAD, PAYLOAD, ValType::I64],
+            Self::AWTEventMulticaster | Self::ActionLink => &[PAYLOAD; 2],
             Self::IIOParam => image_params::BASE,
             Self::ImageReadParam => image_params::READ,
             Self::ImageWriteParam => image_params::WRITE,
@@ -1368,6 +1431,7 @@ impl Class {
             Self::GlyphMetrics => font::METRICS,
             Self::GlyphJustificationInfo => &[ValType::F32, ValType::I32, ValType::I32, ValType::F32, ValType::F32,
                 ValType::I32, ValType::I32, ValType::F32, ValType::F32],
+            Self::SegmentPath => font::PATH,
             Self::FontLineMetrics => font::LAYOUT,
             Self::TextLayout => layout::FIELDS,
             Self::TextMeasurer | Self::LineBreakMeasurer => layout::MEASURER,
@@ -1382,6 +1446,10 @@ impl Class {
             Self::BaseMultiResolutionImage => &[ValType::I32, PAYLOAD],
             Self::VolatileImage | Self::ImageCapabilities => &[ValType::I32],
             Self::SunVolatileImage => &[PAYLOAD, ValType::I32],
+            Self::SoftwareStrategy => widgets::strategy::FIELDS,
+            Self::DisplayMode => &[ValType::I32; 4],
+            Self::BufferCapabilities => &[PAYLOAD; 3],
+            Self::GraphicsDevice => &[PAYLOAD; 2], // full-screen window and previous bounds
             Self::BufferConfig => &[PAYLOAD, PAYLOAD],
             Self::BufferDevice => &[PAYLOAD],
             Self::HeadlessEnvironment => &[PAYLOAD],
@@ -1493,7 +1561,7 @@ impl Class {
     pub fn access(self) -> u16 {
         if self == Self::MediaEntry { return FINAL; }
         if self == Self::AttributeValue { return ABSTRACT; }
-        if matches!(self, Self::NumericRange | Self::GradientCycle | Self::GradientSpace) {
+        if matches!(self, Self::WindowTranslucency | Self::NumericRange | Self::BaselineResizeBehavior | Self::GradientCycle | Self::GradientSpace) {
             return PUBLIC | FINAL | crate::java::classfile::ENUM;
         }
         if matches!(self, Self::MultiContext | Self::GradientContext | Self::TextureContext | Self::ColorPaintContext) { return FINAL; }
@@ -1501,7 +1569,7 @@ impl Class {
             | match self {
                 Self::JobAttributes | Self::JobDefaultSelectionType | Self::JobDestinationType | Self::JobDialogType | Self::JobMultipleDocumentHandlingType | Self::JobSidesType => FINAL,
                 Self::PageAttributes | Self::PageColorType | Self::PageMediaType | Self::PageOrientationRequestedType | Self::PageOriginType | Self::PagePrintQualityType => FINAL,
-                Self::SystemColor | Self::BandedSampleModel => FINAL,
+                Self::MouseInfo | Self::DisplayMode | Self::FlipContents | Self::SystemColor | Self::BandedSampleModel => FINAL,
                 Self::MultipleGradientPaint => ABSTRACT,
                 Self::LinearGradientPaint | Self::RadialGradientPaint | Self::AlphaComposite => FINAL,
                 Self::IIOParam
@@ -1515,10 +1583,12 @@ impl Class {
                 | Self::GraphicsEnvironment
                 | Self::PrintJob
                 | Self::VolatileImage
+                | Self::BufferStrategy
                 | Self::GraphicsConfiguration
                 | Self::Component
                 | Self::MenuComponent
                 | Self::AWTEvent
+                | Self::HierarchyBoundsAdapter
                 | Self::WindowAdapter
                 | Self::ComponentAdapter
                 | Self::DropTargetAdapter | Self::DragSourceAdapter | Self::DragGestureRecognizer | Self::MouseDragGestureRecognizer
@@ -1550,6 +1620,7 @@ impl Class {
                 | Self::Image => ABSTRACT,
                 Self::DragGestureListener | Self::DragSourceListener | Self::DragSourceMotionListener | Self::DropTargetListener
                 | Self::ClipboardOwner | Self::FlavorListener | Self::FlavorMap | Self::FlavorTable | Self::Transferable
+                | Self::HierarchyListener | Self::HierarchyBoundsListener
                 | Self::InputMethodRequests | Self::InputMethodListener
                 | Self::MouseListener | Self::MouseMotionListener | Self::KeyListener | Self::FocusListener | Self::ComponentListener | Self::ContainerListener | Self::MouseWheelListener | Self::TextListener | Self::Adjustable | Self::AdjustmentListener | Self::WindowListener | Self::WindowFocusListener | Self::WindowStateListener | Self::ItemListener | Self::ItemSelectable | Self::MenuContainer | Self::ActionListener | Self::LayoutManager | Self::LayoutManager2 | Self::IIOParamController
                 | Self::PathIterator
@@ -1606,7 +1677,7 @@ impl Class {
     pub fn interfaces(self) -> &'static [Builtin] {
         match self {
             Self::Component => &[Builtin::Desktop(Self::MenuContainer), Builtin::Serializable],
-            Self::MenuComponent | Self::MenuShortcut => &[Builtin::Serializable],
+            Self::OldEvent | Self::MenuComponent | Self::MenuShortcut => &[Builtin::Serializable],
             Self::MenuBar | Self::Menu => &[Builtin::Desktop(Self::MenuContainer), Builtin::Accessibility(super::accessibility::Class::Accessible)],
             Self::Choice | Self::AwtList | Self::CheckboxMenuItem | Self::Checkbox => &[Builtin::Desktop(Self::ItemSelectable), Builtin::Accessibility(super::accessibility::Class::Accessible)],
             Self::Canvas | Self::ScrollPane | Self::Button | Self::Label | Self::MenuItem | Self::TextComponent | Self::Window | Self::Frame | Self::Dialog => &[Builtin::Accessibility(super::accessibility::Class::Accessible)],
@@ -1636,7 +1707,9 @@ impl Class {
             Self::Scrollbar => &[Builtin::Desktop(Self::Adjustable), Builtin::Accessibility(super::accessibility::Class::Accessible)],
             Self::CheckboxGroup => &[Builtin::Serializable],
             Self::EditorRequests => &[Builtin::Desktop(Self::InputMethodRequests)],
-            Self::InputMethodListener | Self::MouseListener | Self::MouseMotionListener | Self::KeyListener | Self::FocusListener | Self::ComponentListener | Self::ContainerListener | Self::MouseWheelListener | Self::TextListener | Self::AdjustmentListener | Self::WindowListener | Self::WindowFocusListener | Self::WindowStateListener | Self::ItemListener | Self::ActionListener => &[Builtin::Beans(super::beans::Class::EventListener)],
+            Self::AWTEventMulticaster => widgets::multicast::INTERFACES,
+            Self::HierarchyBoundsAdapter => &[Builtin::Desktop(Self::HierarchyBoundsListener)],
+            Self::HierarchyListener | Self::HierarchyBoundsListener | Self::InputMethodListener | Self::MouseListener | Self::MouseMotionListener | Self::KeyListener | Self::FocusListener | Self::ComponentListener | Self::ContainerListener | Self::MouseWheelListener | Self::TextListener | Self::AdjustmentListener | Self::WindowListener | Self::WindowFocusListener | Self::WindowStateListener | Self::ItemListener | Self::ActionListener => &[Builtin::Beans(super::beans::Class::EventListener)],
             Self::LayoutManager2 => &[Builtin::Desktop(Self::LayoutManager)],
             Self::CardLayout | Self::GridBagLayout | Self::BorderLayout => &[Builtin::Desktop(Self::LayoutManager2), Builtin::Serializable],
             Self::GridBagConstraints => &[Builtin::Cloneable, Builtin::Serializable],
@@ -1688,7 +1761,7 @@ impl Class {
             Self::Point2D | Self::Dimension2D => &[Builtin::Cloneable],
             Self::QuadCurve2D | Self::CubicCurve2D | Self::Line2D | Self::Area | Self::Path2D | Self::RectangularShape => &[Builtin::Desktop(Self::Shape), Builtin::Cloneable],
             Self::TiffRenderedImage | Self::WritableRenderedImage => &[Builtin::Desktop(Self::RenderedImage)],
-            Self::ImageCapabilities => &[Builtin::Cloneable],
+            Self::BufferCapabilities | Self::ImageCapabilities => &[Builtin::Cloneable],
             Self::VolatileImage | Self::ColorModel => &[Builtin::Desktop(Self::Transparency)],
             Self::Color => &[Builtin::Desktop(Self::Paint), Builtin::Serializable],
             Self::SystemColor => &[Builtin::Serializable],
@@ -1726,7 +1799,7 @@ pub(super) enum Method {
     Headless(bool),
     Environment,
     CheckHeadless,
-    RequiresDisplay,
+
     Message,
     TiffDir(tiff::directory::Method),
     Tiff(Class, tiff::Method),
@@ -1812,10 +1885,6 @@ impl Method {
         (GraphicsEnvironment, "checkHeadless", "()V") => Self::CheckHeadless,
         (GraphicsEnvironment, "getScreenDevices", "()[Ljava/awt/GraphicsDevice;") => Self::Abstract,
         (GraphicsEnvironment, "getDefaultScreenDevice", "()Ljava/awt/GraphicsDevice;") => Self::Abstract,
-        (HeadlessEnvironment, "getScreenDevices", "()[Ljava/awt/GraphicsDevice;") => Self::RequiresDisplay,
-        (HeadlessEnvironment, "getDefaultScreenDevice", "()Ljava/awt/GraphicsDevice;") => Self::RequiresDisplay,
-        (GraphicsEnvironment | HeadlessEnvironment, "getCenterPoint", "()Ljava/awt/Point;") => Self::RequiresDisplay,
-        (GraphicsEnvironment | HeadlessEnvironment, "getMaximumWindowBounds", "()Ljava/awt/Rectangle;") => Self::RequiresDisplay,
         (HeadlessException, "getMessage", STRING) => Self::Message,
     }
 
@@ -1842,6 +1911,7 @@ impl Method {
             .or_else(|| graphics::Method::operation(class, name, descriptor).map(Self::Graphics))
             .or_else(|| graphics::clip::Method::operation(class, name, descriptor).map(Self::Clip))
             .or_else(|| job::Method::operation(class, name, descriptor).map(Self::Job))
+            .or_else(|| widgets::multicast::operation(class, name, descriptor).map(Self::Widget))
             .or_else(|| widgets::Method::operation(class, name, descriptor).map(Self::Widget))
             .or_else(|| path2d::Method::operation(class, name, descriptor).map(|method| Self::PathOp(class,method)))
             .or_else(|| volatile::Method::operation(class, name, descriptor).map(Self::Surface))
@@ -1903,6 +1973,7 @@ impl Method {
             .chain(polygon::Method::operation_signatures(class))
             .chain(tracker::Method::operation_signatures(class))
             .chain(job::Method::operation_signatures(class))
+            .chain(widgets::multicast::signatures(class))
             .chain(widgets::Method::operation_signatures(class))
             .chain(point::Method::operation_signatures(class))
             .chain(numeric::Method::operation_signatures(class))
@@ -2006,10 +2077,6 @@ impl Method {
                 code.push(W::End);
                 vec![PAYLOAD]
             }
-            Self::RequiresDisplay => {
-                code.extend(exceptions::throw_new(linker.exception(HEADLESS)));
-                Vec::new()
-            }
             Self::Message => message(class, linker, &mut code)?,
             Self::TiffDir(m) => m.emit(class, linker, &mut code)?,
             Self::Tiff(owner, m) => m.emit(owner, class, linker, &mut code)?,
@@ -2106,7 +2173,13 @@ fn environment<R: Read + Seek>(
     code: &mut Vec<W<'static>>,
 ) -> Result<Vec<ValType>> {
     headless_status(caller, 0, linker, code)?;
-    code.extend([W::I32Eqz, W::If(BlockType::Empty)]);
+    // The same module can run headless or serve a browser session.
+    // Probe the active display without consuming input or sending a frame.
+    use crate::wasm::{archive_runtime::Import, bytecode::arrays::ARRAY_HEAP};
+    code.extend([W::I32Eqz, W::If(BlockType::Empty),
+        W::RefNull(ARRAY_HEAP), W::RefNull(ARRAY_HEAP), W::RefNull(ARRAY_HEAP),
+        W::Call(linker.import(Import::BrowserExchange)), W::I32Const(0), W::I32LtS,
+        W::If(BlockType::Empty)]);
     let getenv = static_call(
         caller,
         Builtin::System,
@@ -2130,7 +2203,7 @@ fn environment<R: Read + Seek>(
         W::LocalSet(0),
     ]);
     exceptions::throw_new_with_message(linker.exception(AWT_ERROR), W::LocalGet(0), code);
-    code.push(W::End);
+    code.extend([W::End, W::End]);
 
     let instance = linker.builtin_instance(Builtin::Desktop(Class::HeadlessEnvironment));
     let cache = linker

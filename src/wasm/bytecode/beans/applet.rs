@@ -25,6 +25,7 @@ pub(in crate::wasm::bytecode) enum Method {
     ContextInit(bool),
     WidgetRole,
     AccessibleComponent,
+    ScreenLocation,
     Forward(&'static str, &'static str),
     Role(bool),
     States(bool),
@@ -185,6 +186,7 @@ impl Method {
         (AccessiblePanel | AccessibleWidget, "contains", "(Ljava/awt/Point;)Z") => Self::Forward("contains", "(Ljava/awt/Point;)Z"),
         (AccessiblePanel | AccessibleWidget, "getBounds", "()Ljava/awt/Rectangle;") => Self::Forward("getBounds", "()Ljava/awt/Rectangle;"),
         (AccessiblePanel | AccessibleWidget, "getSize", "()Ljava/awt/Dimension;") => Self::Forward("getSize", "()Ljava/awt/Dimension;"),
+        (AccessiblePanel | AccessibleWidget, "getLocationOnScreen", "()Ljava/awt/Point;") => Self::ScreenLocation,
         (AccessiblePanel | AccessibleWidget, "getLocation", "()Ljava/awt/Point;") => Self::Forward("getLocation", "()Ljava/awt/Point;"),
         (AccessiblePanel | AccessibleWidget, "getFont", "()Ljava/awt/Font;") => Self::Forward("getFont", "()Ljava/awt/Font;"),
         (AccessiblePanel | AccessibleWidget, "setBounds", "(Ljava/awt/Rectangle;)V") => Self::Forward("setBounds", "(Ljava/awt/Rectangle;)V"),
@@ -270,6 +272,19 @@ impl Method {
                 let component = l.classes.load_builtin(Builtin::Desktop(crate::wasm::bytecode::desktop::Class::Component));
                 c.extend([W::RefTestNonNull(wasm_encoder::HeapType::Concrete(component)),
                     W::If(BlockType::Result(PAYLOAD)), W::LocalGet(0), W::Else, nil, W::End]);
+            }
+            Self::ScreenLocation => {
+                let component = Builtin::Desktop(crate::wasm::bytecode::desktop::Class::Component);
+                c.extend(get(class, access::OWNER, 0));
+                c.extend([
+                    W::Call(virtual_call(component, "isShowing", "()Z", l)?),
+                    W::If(BlockType::Result(PAYLOAD)),
+                ]);
+                c.extend(get(class, access::OWNER, 0));
+                c.extend([
+                    W::Call(virtual_call(component, "getLocationOnScreen", "()Ljava/awt/Point;", l)?),
+                    W::Else, nil, W::End,
+                ]);
             }
             Self::Forward(name, descriptor) => {
                 c.extend(get(class, access::OWNER, 0));

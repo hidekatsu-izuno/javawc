@@ -270,9 +270,17 @@ fn observers<R: Read + Seek>(l: &mut Linker<R>) -> Result<std::rc::Rc<[Observer]
     // Walk only subtrees that declare an observer. Intermediate classes
     // need not be beans, and an unannotated override still hides the method.
     let mut receivers = std::collections::HashMap::new();
-    for target in l.bean_discovery.observers.clone() {
+    for (target, enhanced) in l.bean_discovery.observers.clone() {
         let declaration = l.classes.load(&target.class)?;
         if l.classes.access(declaration) & INTERFACE != 0 {
+            continue;
+        }
+        if let Some(owners) = enhanced {
+            for owner in owners {
+                if let Some(observer) = method_observer(owner, declaration, &target, l)? {
+                    result.push(observer);
+                }
+            }
             continue;
         }
         let owners = receivers.entry(declaration).or_insert_with(|| {

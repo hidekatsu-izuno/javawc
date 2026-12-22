@@ -174,6 +174,8 @@ pub(super) fn constants(builtin: Builtin, release: u16) -> Option<&'static [&'st
         Builtin::Opcodes(kind) => Some(super::opcodes::constants(kind)),
         Builtin::Xpath(super::xpath::Class::ResultType)=>Some(super::xpath::NAMES),
         Builtin::Desktop(super::desktop::Class::NumericRange) => Some(crate::wasm::archive_runtime::numeric::NAMES),
+        Builtin::Desktop(super::desktop::Class::WindowTranslucency) => Some(&["PERPIXEL_TRANSPARENT", "TRANSLUCENT", "PERPIXEL_TRANSLUCENT"]),
+        Builtin::Desktop(super::desktop::Class::BaselineResizeBehavior) => Some(&["CONSTANT_ASCENT", "CONSTANT_DESCENT", "CENTER_OFFSET", "OTHER"]),
         Builtin::Desktop(super::desktop::Class::GradientCycle) => Some(&["NO_CYCLE", "REFLECT", "REPEAT"]),
         Builtin::Desktop(super::desktop::Class::GradientSpace) => Some(&["SRGB", "LINEAR_RGB"]),
         Builtin::AwtDesktop(super::awtdesktop::Class::QuitStrategy) =>

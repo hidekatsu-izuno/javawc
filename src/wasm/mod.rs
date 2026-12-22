@@ -58,7 +58,7 @@ pub const SYSTEM_PROPERTY_ENV_PREFIX: &str = "JAVAWC_PROPERTY_";
 pub const LAUNCH_COMMAND_ENV: &str = "JAVAWC_LAUNCH_COMMAND";
 pub const LAUNCH_VM_ARGUMENTS_ENV: &str = "JAVAWC_LAUNCH_VM_ARGUMENTS";
 const LAUNCH_PROPERTIES_MARKER: &str = "javawc.vm-launch-properties";
-pub(crate) const THREAD_SCHEDULER_MARKER: &str = "javawc.thread-scheduler";
+pub const THREAD_SCHEDULER_MARKER: &str = "javawc.thread-scheduler";
 
 /// An error while inspecting or composing a WebAssembly artifact.
 #[derive(Debug, Clone, PartialEq, Eq)]

@@ -106,6 +106,8 @@ pub struct Unit {
     index: Arc<UnitIndex>,
     library: Option<usize>,
     jar_fragment: bool,
+    // Per origin, never shared with the content-addressed UnitIndex.
+    pub(crate) archive_modified: i64,
 }
 
 /// Immutable class-path view for one Java release. Distinct loader URLs
@@ -279,6 +281,11 @@ pub struct BinaryArchive<R> {
 }
 
 impl<R: Read + Seek> BinaryArchive<R> {
+    /// Record the source file time for the virtual JAR URL at compilation.
+    pub fn set_archive_modified(&mut self, modified: std::time::SystemTime) {
+        self.units[0].archive_modified = modified_millis(modified);
+    }
+
     /// Read class-path links without indexing classes or selecting a multi-release view.
     pub fn read_class_path_links(input: R, release: u16) -> Result<Vec<String>> {
         let mut root = ZipArchive::new(input).context("invalid class-path JAR")?;
@@ -332,6 +339,7 @@ impl<R: Read + Seek> BinaryArchive<R> {
                 index,
                 library: None,
                 jar_fragment: false,
+                archive_modified: 0,
             }],
             libraries_before_application: 0,
             kind: Kind::Jar,
@@ -502,6 +510,7 @@ impl<R: Read + Seek> BinaryArchive<R> {
             }),
             library: None,
             jar_fragment: false,
+            archive_modified: 0,
         }];
         let mut root_libraries = HashMap::new();
         let mut dependencies = Vec::with_capacity(libraries.len());
@@ -526,6 +535,7 @@ impl<R: Read + Seek> BinaryArchive<R> {
                     scope: Scope::Dependency,
                     library: Some(dependencies.len()),
                     jar_fragment: false,
+                    archive_modified: 0,
                 });
                 dependencies.push(Dependency::Prefix);
                 continue;
@@ -558,6 +568,7 @@ impl<R: Read + Seek> BinaryArchive<R> {
             if path.starts_with(provided) {
                 unit.scope = Scope::Provided;
             }
+            unit.archive_modified = file.modified_seconds().unwrap_or(0).saturating_mul(1000);
             unit.path = path;
             unit.library = Some(dependencies.len());
             units.push(unit);
@@ -574,6 +585,7 @@ impl<R: Read + Seek> BinaryArchive<R> {
                 },
                 library: None,
                 jar_fragment: false,
+                archive_modified: 0,
                 index: Arc::new(UnitIndex {
                     boot_members: Default::default(),
                     entries: index_for_loader(
@@ -756,6 +768,7 @@ impl<R: Read + Seek> BinaryArchive<R> {
                 }),
                 library: Some(library),
                 jar_fragment: false,
+                archive_modified: 0,
             },
         );
         self.dependencies.push(Dependency::Jar(jar));
@@ -1172,6 +1185,33 @@ impl<R: Read + Seek> BinaryArchive<R> {
             ordered.sort_by_key(|entry| entry.0);
         }
         Ok(ordered.into_iter().map(|(_, path)| path).collect())
+    }
+
+    /// Boot exposes the original nested ZIP length even when class bodies
+    /// are replaced with smaller declaration stubs in the resource store.
+    pub(crate) fn boot_lengths(&mut self) -> Result<Vec<(Option<String>, i64)>> {
+        let mut lengths = Vec::new();
+        let mut directories = BTreeMap::new();
+        for (index, unit) in self.units.iter().enumerate() {
+            if unit.path.starts_with("@external/") {
+                continue;
+            }
+            if let Some(bytes) = self.dependency_bytes(index) {
+                lengths.push((Some(unit.path.clone()), i64::try_from(bytes.len())?));
+            } else if unit.path.ends_with('/') {
+                // Each projected directory has its own end-of-central-directory record.
+                directories.insert(unit.path.as_bytes(), 22u64);
+            }
+        }
+        if !directories.is_empty() {
+            with_archive_reader(&mut self.root, |input| {
+                boot_members::directory_lengths(input, &mut directories)
+            })?;
+            for (path, length) in directories {
+                lengths.push((Some(std::str::from_utf8(path)?.to_owned()), i64::try_from(length)?));
+            }
+        }
+        Ok(lengths)
     }
 
     pub(crate) fn resource_archives(
@@ -1722,6 +1762,13 @@ pub(crate) fn resource_bytes(name: &str, bytes: Vec<u8>) -> Result<Vec<u8>> {
         crate::wasm::archive_runtime::resources::virtualize(name, bytes)
     } else {
         Ok(bytes)
+    }
+}
+
+fn modified_millis(modified: std::time::SystemTime) -> i64 {
+    match modified.duration_since(std::time::UNIX_EPOCH) {
+        Ok(time) => time.as_millis().try_into().unwrap_or(0),
+        Err(error) => -i64::try_from(error.duration().as_millis()).unwrap_or(0),
     }
 }
 

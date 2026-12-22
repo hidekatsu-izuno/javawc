@@ -55,6 +55,8 @@ pub(in crate::wasm::bytecode) enum Method {
     Content,
     ContentType,
     ContentLength(bool),
+    LastModified,
+    Header,
 }
 
 impl Method {
@@ -70,12 +72,18 @@ impl Method {
         ("getCertificates", CERTIFICATES, Self::Certificates),
     ];
     const LIVE_METHODS: &[(&str, &str, Self)] = &[
+        (
+            "getHeaderField",
+            "(Ljava/lang/String;)Ljava/lang/String;",
+            Self::Header,
+        ),
         ("getJarFile", FILE_METHOD, Self::OpenFile),
         ("getJarEntry", ENTRY_METHOD, Self::ConnectedEntry),
         ("getContent", content::ANY, Self::Content),
         ("getContentType", STRING, Self::ContentType),
         ("connect", "()V", Self::Connect),
         ("getInputStream", INPUT, Self::Stream),
+        ("getLastModified", "()J", Self::LastModified),
         ("getContentLength", "()I", Self::ContentLength(false)),
         ("getContentLengthLong", "()J", Self::ContentLength(true)),
     ];
@@ -204,6 +212,8 @@ impl Method {
                 code.push(W::Drop);
                 vec![]
             }
+            Self::LastModified => last_modified(class, linker, &mut code)?,
+            Self::Header => header(class, linker, &mut code)?,
             Self::ContentType => content_type(class, linker, &mut code)?,
             Self::Content => {
                 field(class, ENTRY, 0, &mut code);
@@ -528,6 +538,271 @@ fn content_type<R: Read + Seek>(
     Ok(vec![PAYLOAD, PAYLOAD, PAYLOAD, ValType::I32])
 }
 
+fn archive_index<R: Read + Seek>(linker: &mut Linker<R>) -> Result<(i64, Option<i64>)> {
+    if let Some(index) = linker.jar_url_index {
+        return Ok(index);
+    }
+    let boot = linker.classes.separate_application_loader();
+    let lengths = if boot {
+        Some(linker.resources.jar_urls(
+            linker.classes.boot_lengths()?, true, &Default::default(), |_| false,
+        )?)
+    } else {
+        None
+    };
+    let archives = linker.classes.resource_archives(&mut linker.resources)?;
+    let index = linker.resources.jar_urls(
+        archives,
+        boot,
+        &linker.classes.boot_versioned_paths(),
+        |path| linker.classes.boot_container_versioned(path),
+    )?;
+    let index = (index, lengths);
+    linker.jar_url_index = Some(index);
+    Ok(index)
+}
+
+// Only jar:nested: connections use the Boot handler. A regular jar:file:
+// connection opened by the same application still follows JDK rules.
+fn begin_nested<R: Read + Seek>(
+    class: u32,
+    linker: &mut Linker<R>,
+    code: &mut Vec<W<'static>>,
+) -> Result<()> {
+    field(class, ARCHIVE_URL, 0, code);
+    code.extend([
+        W::Call(virtual_call(Builtin::Url, "getProtocol", STRING, linker)?),
+        W::Call(concat::word("nested", linker)),
+        W::Call(linker.string_equals()),
+        W::If(BlockType::Empty),
+    ]);
+    Ok(())
+}
+
+fn nested_length<R: Read + Seek>(
+    class: u32,
+    index: i64,
+    linker: &mut Linker<R>,
+    code: &mut Vec<W<'static>>,
+) -> Result<()> {
+    // This import returns the raw i64 stored for a URL in a metadata table.
+    code.push(W::I64Const(index));
+    field(class, ARCHIVE_URL, 0, code);
+    code.push(W::Call(virtual_call(Builtin::Url, "toExternalForm", STRING, linker)?));
+    code.extend(standard::backing(linker.runtime_string(), linker.classes.load("[C")?));
+    code.push(W::Call(linker.import(Import::JarUrlModified)));
+    Ok(())
+}
+
+fn last_modified<R: Read + Seek>(
+    class: u32,
+    linker: &mut Linker<R>,
+    code: &mut Vec<W<'static>>,
+) -> Result<Vec<ValType>> {
+    if linker.classes.separate_application_loader() {
+        begin_nested(class, linker, code)?;
+        code.extend([
+            W::LocalGet(0),
+            W::Call(virtual_call(LIVE, "getContentLengthLong", "()J", linker)?),
+            W::I64Const(0),
+            W::I64GeS,
+            W::If(BlockType::Empty),
+            W::I64Const(linker.classes.deployment_modified()),
+            W::Return,
+            W::End,
+            W::I64Const(0),
+            W::Return,
+            W::End,
+        ]);
+    }
+    code.extend([
+        W::LocalGet(0),
+        W::Call(concat::word("last-modified", linker)),
+        W::I64Const(0),
+        W::Call(virtual_call(Builtin::UrlConnection, "getHeaderFieldDate", "(Ljava/lang/String;J)J", linker)?),
+    ]);
+    Ok(vec![])
+}
+
+// Named headers describe the outer archive even for missing entries.
+// Probing them must not open the member or change the JAR cache.
+fn header<R: Read + Seek>(
+    class: u32,
+    linker: &mut Linker<R>,
+    code: &mut Vec<W<'static>>,
+) -> Result<Vec<ValType>> {
+    const URL_LOCAL: u32 = 2;
+    const LENGTH: u32 = 3;
+    let chars = linker.classes.load("[C")?;
+    let string = linker.runtime_string();
+    let equals = virtual_call(
+        Builtin::String,
+        "equalsIgnoreCase",
+        "(Ljava/lang/String;)Z",
+        linker,
+    )?;
+    if let Some(index) = archive_index(linker)?.1 {
+        begin_nested(class, linker, code)?;
+        // Boot's missing-entry connection has no backing header map.
+        code.extend([
+            W::LocalGet(0),
+            W::Call(virtual_call(LIVE, "getContentLengthLong", "()J", linker)?),
+            W::I64Const(0),
+            W::I64GeS,
+            W::If(BlockType::Empty),
+            W::Call(concat::word("last-modified", linker)),
+            W::LocalGet(1),
+            W::Call(linker.string_equals()),
+            W::If(BlockType::Empty),
+            W::I64Const(linker.classes.deployment_modified()),
+        ]);
+        connection::modified_date(linker, code)?;
+        code.extend([
+            W::End,
+            W::Call(concat::word("content-length", linker)),
+            W::LocalGet(1),
+            W::Call(linker.string_equals()),
+            W::If(BlockType::Empty),
+        ]);
+        nested_length(class, index, linker, code)?;
+        code.extend([
+            W::LocalTee(LENGTH),
+            W::I64Const(0),
+            W::I64GtS,
+            W::If(BlockType::Empty),
+            W::LocalGet(LENGTH),
+            W::Call(crate::wasm::bytecode::instant::static_call(
+                class, Builtin::String, "valueOf", "(J)Ljava/lang/String;", linker,
+            )?),
+            W::Return,
+            W::End,
+            W::End,
+            W::End,
+            W::RefNull(NULL_REF),
+            W::Return,
+            W::End,
+        ]);
+    }
+    // Timestamps belong to loader origins. Identical archive bytes may
+    // share a payload key while exposing different file modification times.
+    let times = linker.resources.jar_urls(
+        linker.classes.archive_times(),
+        linker.classes.separate_application_loader(),
+        &Default::default(),
+        |_| false,
+    )?;
+    field(class, ARCHIVE_URL, 0, code);
+    code.extend([
+        W::LocalSet(URL_LOCAL),
+        W::I64Const(archive_index(linker)?.0),
+        W::LocalGet(URL_LOCAL),
+        W::Call(virtual_call(
+            Builtin::Url,
+            "toExternalForm",
+            STRING,
+            linker,
+        )?),
+    ]);
+    code.extend(standard::backing(string, chars));
+    code.extend([
+        W::Call(linker.import(Import::JarUrlLength)),
+        W::LocalTee(LENGTH),
+        W::I64Const(0),
+        W::I64GeS,
+        W::If(BlockType::Empty),
+        W::Call(concat::word("last-modified", linker)),
+        W::LocalGet(1),
+        W::Call(equals),
+        W::If(BlockType::Empty),
+        W::I64Const(times),
+        W::LocalGet(URL_LOCAL),
+        W::Call(virtual_call(Builtin::Url, "toExternalForm", STRING, linker)?),
+    ]);
+    code.extend(standard::backing(string, chars));
+    code.push(W::Call(linker.import(Import::JarUrlModified)));
+    connection::modified_date(linker, code)?;
+    code.extend([
+        W::End,
+        W::Call(concat::word("content-length", linker)),
+        W::LocalGet(1),
+        W::Call(equals),
+        W::If(BlockType::Empty),
+        W::LocalGet(LENGTH),
+        W::Call(crate::wasm::bytecode::instant::static_call(
+            class,
+            Builtin::String,
+            "valueOf",
+            "(J)Ljava/lang/String;",
+            linker,
+        )?),
+        W::Return,
+        W::End,
+        W::Call(concat::word("content-type", linker)),
+        W::LocalGet(1),
+        W::Call(equals),
+        W::If(BlockType::Empty),
+        W::LocalGet(URL_LOCAL),
+        W::Call(virtual_call(Builtin::Url, "getPath", STRING, linker)?),
+        W::Call(concat::word("/deployment", linker)),
+        W::Call(equals),
+        W::If(BlockType::Result(PAYLOAD)),
+        W::Call(concat::word("deployment.jar", linker)),
+        W::Else,
+        W::LocalGet(URL_LOCAL),
+        W::Call(virtual_call(Builtin::Url, "getPath", STRING, linker)?),
+        W::End,
+        W::Call(crate::wasm::bytecode::instant::static_call(
+            class,
+            Builtin::UrlConnection,
+            "guessContentTypeFromName",
+            "(Ljava/lang/String;)Ljava/lang/String;",
+            linker,
+        )?),
+        W::Return,
+        W::End,
+        W::Else,
+        W::Call(concat::word("file", linker)),
+        W::LocalGet(URL_LOCAL),
+        W::Call(virtual_call(Builtin::Url, "getProtocol", STRING, linker)?),
+        W::Call(equals),
+        W::If(BlockType::Empty),
+    ]);
+    field(class, DELEGATE, 0, code);
+    code.extend([
+        W::RefIsNull,
+        W::If(BlockType::Empty),
+        W::LocalGet(0),
+        cast(class),
+        W::LocalGet(URL_LOCAL),
+        W::Call(virtual_call(
+            Builtin::Url,
+            "openConnection",
+            "()Ljava/net/URLConnection;",
+            linker,
+        )?),
+        W::StructSet {
+            struct_type_index: class,
+            field_index: DELEGATE,
+        },
+        W::End,
+    ]);
+    field(class, DELEGATE, 0, code);
+    code.extend([
+        W::LocalGet(1),
+        W::Call(virtual_call(
+            Builtin::UrlConnection,
+            "getHeaderField",
+            "(Ljava/lang/String;)Ljava/lang/String;",
+            linker,
+        )?),
+        W::Return,
+        W::End,
+        W::End,
+        W::RefNull(NULL_REF),
+    ]);
+    Ok(vec![PAYLOAD, ValType::I64])
+}
+
 fn content_length<R: Read + Seek>(
     class: u32,
     linker: &mut Linker<R>,
@@ -540,6 +815,20 @@ fn content_length<R: Read + Seek>(
     code.push(W::Drop);
     field(class, RESOLVED_ENTRY, 0, code);
     code.extend([W::LocalTee(MEMBER), W::RefIsNull, W::If(BlockType::Empty)]);
+    if let Some(index) = archive_index(linker)?.1 {
+        begin_nested(class, linker, code)?;
+        nested_length(class, index, linker, code)?;
+        code.extend([
+            W::LocalTee(3),
+            W::I64Const(0),
+            W::I64GtS,
+            W::If(BlockType::Empty),
+            W::LocalGet(3),
+            W::Return,
+            W::End,
+            W::End,
+        ]);
+    }
     field(class, ARCHIVE_LENGTH, 0, code);
     code.extend([
         W::Return,
@@ -564,7 +853,7 @@ fn content_length<R: Read + Seek>(
         W::LocalGet(ERROR),
         W::Throw(TAG),
     ]);
-    Ok(vec![PAYLOAD; 2])
+    Ok(vec![PAYLOAD, PAYLOAD, ValType::I64])
 }
 
 pub(super) fn open<R: Read + Seek>(
@@ -679,13 +968,7 @@ fn open_file<R: Read + Seek>(
     // Resolve the deployment address once, independently of the number
     // of dependencies. A miss continues through the mounted-file path.
     let boot = linker.classes.separate_application_loader();
-    let archives = linker.classes.resource_archives(&mut linker.resources)?;
-    let index = linker.resources.jar_urls(
-        archives,
-        boot,
-        &linker.classes.boot_versioned_paths(),
-        |path| linker.classes.boot_container_versioned(path),
-    )?;
+    let index = archive_index(linker)?.0;
     let chars = linker.classes.load("[C")?;
     let string = linker.runtime_string();
     code.push(W::I64Const(index));

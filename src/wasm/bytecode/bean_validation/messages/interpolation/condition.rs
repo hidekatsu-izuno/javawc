@@ -105,6 +105,7 @@ pub(in crate::wasm::bytecode::bean_validation::messages) fn top(
         match ch {
             '\'' | '"' => quote = Some(ch),
             '(' | '[' => depth += 1,
+            ']' if depth == 0 => return true, // end of a subscript operand
             ')' | ']' => depth = depth.saturating_sub(1),
             _ => return depth == 0,
         }

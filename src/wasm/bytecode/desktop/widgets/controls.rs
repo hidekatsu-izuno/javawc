@@ -324,59 +324,16 @@ impl Operation {
     }
 }
 
-pub(super) fn dispatch<R: Read + Seek>(
-    node: u32,
-    listener: u32,
-    event: u32,
-    invoke: u32,
-    l: &mut Linker<R>,
-    c: &mut Vec<W<'static>>,
-) {
-    let class = l.classes.load_builtin(COMPONENT);
-    let link = l.classes.load_builtin(LINK);
-    c.push(W::LocalSet(event));
-    field(class, ITEMS, node, c);
-    c.extend([
-        W::LocalTee(listener),
-        W::RefIsNull,
-        W::I32Eqz,
-        W::If(BlockType::Empty),
-        W::Loop(BlockType::Empty),
-    ]);
-    field(link, 0, listener, c);
-    field(link, 1, listener, c);
-    c.extend([
-        W::LocalSet(listener),
-        W::LocalGet(event),
-        W::Call(invoke),
-        W::LocalGet(listener),
-        W::RefIsNull,
-        W::I32Eqz,
-        W::BrIf(0),
-        W::End,
-        W::End,
-    ]);
-}
-
 pub(super) fn text_event<R: Read + Seek>(
     node: u32,
-    listener: u32,
-    event: u32,
     l: &mut Linker<R>,
     c: &mut Vec<W<'static>>,
 ) -> Result<()> {
     c.extend([
-        W::LocalGet(node),
-        W::I32Const(900),
+        W::LocalGet(node), W::LocalGet(node), W::I32Const(900),
         W::StructNew(l.builtin_instance(Builtin::Desktop(TextEvent))),
+        W::Call(routing::send(l)?),
     ]);
-    let call = virtual_call(
-        Builtin::Desktop(TextListener),
-        "textValueChanged",
-        "(Ljava/awt/event/TextEvent;)V",
-        l,
-    )?;
-    dispatch(node, listener, event, call, l, c);
     Ok(())
 }
 
@@ -384,8 +341,6 @@ pub(super) fn input<R: Read + Seek>(
     node: u32,
     op: u32,
     buffer: u32,
-    listener: u32,
-    event: u32,
     l: &mut Linker<R>,
     c: &mut Vec<W<'static>>,
 ) -> Result<()> {
@@ -404,6 +359,7 @@ pub(super) fn input<R: Read + Seek>(
     c.extend([
         W::Call(virtual_call(BAR_CLASS, "setValue", "(I)V", l)?),
         W::LocalGet(node),
+        W::LocalGet(node),
         W::I32Const(601),
     ]);
     field(bar, VALUE, node, c);
@@ -412,13 +368,7 @@ pub(super) fn input<R: Read + Seek>(
     c.push(W::StructNew(
         l.builtin_instance(Builtin::Desktop(AdjustmentEvent)),
     ));
-    let call = virtual_call(
-        Builtin::Desktop(AdjustmentListener),
-        "adjustmentValueChanged",
-        "(Ljava/awt/event/AdjustmentEvent;)V",
-        l,
-    )?;
-    dispatch(node, listener, event, call, l, c);
+    c.push(W::Call(routing::send(l)?));
     c.push(W::End);
     Ok(())
 }

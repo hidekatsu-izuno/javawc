@@ -36,7 +36,7 @@ for kind in jar war; do
         "$launcher" "$probe" >"$work/manifest"
     (cd "$root" && jar xf "$loader" && jar c0fm "$archive" "$work/manifest" org "$path")
     "$java" -jar "$archive" >"$work/reference"
-    "$cli" compile --java-version "$version" "$archive" -o "$archive.wasm"
+    "$cli" wasm --command --java-version "$version" "$archive" -o "$archive.wasm"
     mv "$archive" "$archive.hidden"
     "$cli" run "$archive.wasm" >"$work/actual"
     diff -u "$work/reference" "$work/actual"

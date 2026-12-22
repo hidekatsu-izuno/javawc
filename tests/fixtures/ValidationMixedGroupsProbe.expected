@@ -1,0 +1,10 @@
+[common, separate, start]
+[common, separate, start]
+[common, start]
+[common, finish, start]
+[basic, common, start]
+[common, separate, start]
+true
+[basic, finish]
+[finish, separate]
+[basic, separate]

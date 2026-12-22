@@ -39,8 +39,41 @@ public class BrowserWindowState extends WindowAdapter {
             throw new AssertionError();
         } catch (IllegalComponentStateException expected) {}
         bare.setBounds(560, 30, 210, 90);
+        GraphicsEnvironment env = GraphicsEnvironment.getLocalGraphicsEnvironment();
+        GraphicsDevice screen = env.getDefaultScreenDevice();
+        GraphicsConfiguration config = screen.getDefaultConfiguration();
+        Dimension screenSize = Toolkit.getDefaultToolkit().getScreenSize();
+        Rectangle viewport = new Rectangle(0, 0, screenSize.width, screenSize.height);
+        if (screenSize.width <= 0 || screenSize.height <= 0 || env.isHeadlessInstance() || screen.getType() != GraphicsDevice.TYPE_RASTER_SCREEN
+                || env.getScreenDevices()[0] != screen || config.getDevice() != screen
+                || !config.getBounds().equals(viewport) || !env.getMaximumWindowBounds().equals(viewport)
+                || !env.getCenterPoint().equals(new Point(screenSize.width / 2, screenSize.height / 2))
+                || screen.getDisplayMode().getWidth() != screenSize.width
+                || screen.getDisplayModes()[0].getHeight() != screenSize.height
+                || !screen.isWindowTranslucencySupported(GraphicsDevice.WindowTranslucency.TRANSLUCENT)
+                || config.getBufferCapabilities().isPageFlipping()
+                || bare.getGraphicsConfiguration() != config || dismiss.getGraphicsConfiguration() != config)
+            throw new AssertionError("browser screen");
+        Rectangle saved = bare.getBounds();
+        screen.setFullScreenWindow(bare);
+        if (screen.getFullScreenWindow() != bare || !bare.getBounds().equals(viewport)
+                || bare.getOpacity() != 1 || !bare.isVisible()) throw new AssertionError("full screen");
+        screen.setFullScreenWindow(null);
+        if (!saved.equals(bare.getBounds()) || screen.getFullScreenWindow() != null)
+            throw new AssertionError("window restore");
+        int[] transitions = new int[2];
+        ComponentAdapter visibility = new ComponentAdapter() {
+            public void componentShown(ComponentEvent e) { transitions[0]++; }
+            public void componentHidden(ComponentEvent e) { transitions[1]++; }
+        };
+        bare.addComponentListener(visibility);
         bare.setVisible(true);
+        bare.hide();
+        bare.hide();
+        bare.show(true);
         bare.setVisible(false);
+        bare.removeComponentListener(visibility);
+        if (transitions[0] != 1 || transitions[1] != 2) throw new AssertionError("visibility");
         if (!bare.isDisplayable() || dismiss.isShowing()) throw new AssertionError();
         bare.dispose();
         if (bare.isDisplayable() || dismiss.isDisplayable()) throw new AssertionError();

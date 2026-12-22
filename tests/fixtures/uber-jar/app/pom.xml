@@ -1,0 +1,29 @@
+<project xmlns="http://maven.apache.org/POM/4.0.0">
+  <modelVersion>4.0.0</modelVersion>
+  <parent><groupId>test.javawc</groupId><artifactId>uber-jar</artifactId><version>1</version></parent>
+  <artifactId>app</artifactId>
+  <dependencies>
+    <dependency><groupId>test.javawc</groupId><artifactId>library</artifactId><version>1</version></dependency>
+  </dependencies>
+  <build><plugins><plugin>
+    <groupId>org.apache.maven.plugins</groupId>
+    <artifactId>maven-shade-plugin</artifactId>
+    <version>3.6.2</version>
+    <executions><execution>
+      <phase>package</phase><goals><goal>shade</goal></goals>
+      <configuration>
+        <finalName>shade</finalName>
+        <createDependencyReducedPom>false</createDependencyReducedPom>
+        <relocations><relocation>
+          <pattern>library</pattern><shadedPattern>bundled.library</shadedPattern>
+        </relocation></relocations>
+        <transformers>
+          <transformer implementation="org.apache.maven.plugins.shade.resource.ManifestResourceTransformer">
+            <mainClass>app.Main</mainClass>
+          </transformer>
+          <transformer implementation="org.apache.maven.plugins.shade.resource.ServicesResourceTransformer"/>
+        </transformers>
+      </configuration>
+    </execution></executions>
+  </plugin></plugins></build>
+</project>

@@ -3,10 +3,17 @@ use super::{Object, http::GuestArray, object::Payload};
 use javawc::wasm::archive_runtime::{self as abi, Import, awt_layout::*};
 use wasmtime::{Caller, Linker, Result, ensure, error::Context};
 
+mod baseline;
+mod bounds;
 type Size = [i32; 2];
 
 pub(super) fn link<T: 'static>(l: &mut Linker<T>) -> Result<()> {
     l.func_wrap(abi::MODULE, Import::AwtLayoutSize.name(), measure::<T>)?;
+    l.func_wrap(
+        abi::MODULE,
+        Import::AwtLayoutBounds.name(),
+        bounds::arrange::<T>,
+    )?;
     Ok(())
 }
 
@@ -33,7 +40,8 @@ fn measure<T>(
     let c = &mut caller;
     let n = sizes.len(&*c)?;
     ensure!(
-        tags.len(&*c)? == n && (kind != BAG || constraints.len(&*c)? == n),
+        Some(tags.len(&*c)?) == n.checked_mul(if kind == BAG { 3 } else { 1 })
+            && (kind != BAG || constraints.len(&*c)? == n),
         "inconsistent layout snapshot"
     );
     let (h, v) = if kind == BAG {
@@ -76,7 +84,7 @@ fn measure<T>(
             }
             BAG => {
                 let cell = object(c, &constraints, i)?.context("missing GridBagConstraints")?;
-                cells.push(Cell::read(c, &cell, [w, ht])?);
+                cells.push(Cell::read(c, &cell, [w, ht], &tags, i)?);
             }
             _ => wasmtime::bail!("unknown AWT layout"),
         }
@@ -120,7 +128,7 @@ fn measure<T>(
                 }
             }
         }
-        BAG => extent = grid_bag(c, &manager, &mut cells)?,
+        BAG => extent = grid_bag(c, &manager, &mut cells)?.size,
         _ => wasmtime::bail!("unknown AWT layout"),
     }
     Ok((extent[0], extent[1]))
@@ -133,9 +141,17 @@ struct Cell {
     end: Size,
     weight: [f64; 2],
     needed: Size,
+    alignment: baseline::Alignment,
 }
 impl Cell {
-    fn read<T>(c: &mut Caller<'_, T>, obj: &Object, mut needed: Size) -> Result<Self> {
+    fn read<T>(
+        c: &mut Caller<'_, T>,
+        obj: &Object,
+        mut needed: Size,
+        tags: &GuestArray,
+        index: u32,
+    ) -> Result<Self> {
+        let min_height = needed[1];
         let margins = obj
             .payload_field(&mut *c, 8)?
             .anyref()
@@ -154,7 +170,12 @@ impl Cell {
                 .wrapping_add(int(c, &margins, 1 - a)?)
                 .wrapping_add(int(c, &margins, 3 - a)?);
         }
+        let vertical = [int(c, &margins, 0)?, int(c, &margins, 2)?];
+        let anchor = int(c, obj, 6)?;
+        let alignment =
+            baseline::Alignment::read(c, tags, index, anchor, needed[1], min_height, vertical)?;
         Ok(Self {
+            alignment,
             grid: [int(c, obj, 0)?, int(c, obj, 1)?],
             span: [int(c, obj, 2)?, int(c, obj, 3)?],
             pos: [0; 2],
@@ -167,7 +188,7 @@ impl Cell {
 
 // Match the browser grid's track limit. First find the occupied area,
 // then resolve RELATIVE and REMAINDER spans against that area.
-const LIMIT: i32 = 4096;
+const LIMIT: i32 = TRACK_LIMIT;
 fn place(cells: &mut [Cell], limits: Option<Size>) -> Result<Size> {
     let mut extent = [0; 2];
     let mut edges = [vec![0i32; LIMIT as usize], vec![0i32; LIMIT as usize]];
@@ -226,7 +247,15 @@ fn place(cells: &mut [Cell], limits: Option<Size>) -> Result<Size> {
     Ok(extent)
 }
 
-fn grid_bag<T>(c: &mut Caller<'_, T>, manager: &Object, cells: &mut [Cell]) -> Result<Size> {
+struct Grid {
+    size: Size,
+    rows: Vec<baseline::Row>,
+    tracks: [Vec<i32>; 2],
+    weights: [Vec<f64>; 2],
+}
+
+fn grid_bag<T>(c: &mut Caller<'_, T>, manager: &Object, cells: &mut [Cell]) -> Result<Grid> {
+    let mut axis_weights = [Vec::new(), Vec::new()];
     let mut extent = place(cells, None)?;
     let mut tracks = [Vec::new(), Vec::new()];
     for a in 0..2 {
@@ -241,6 +270,7 @@ fn grid_bag<T>(c: &mut Caller<'_, T>, manager: &Object, cells: &mut [Cell]) -> R
         }
     }
     let resolved = place(cells, Some(extent))?;
+    let rows = baseline::collect(cells, extent[1].max(resolved[1]) as usize);
     let mut result = [0; 2];
     for a in 0..2 {
         let n = extent[a].max(resolved[a]) as usize;
@@ -274,7 +304,12 @@ fn grid_bag<T>(c: &mut Caller<'_, T>, manager: &Object, cells: &mut [Cell]) -> R
                 }
                 w[w.len() - 1] += delta;
             }
-            let mut missing = p.iter().copied().fold(cell.needed[a], i32::wrapping_sub);
+            let required = if a == 1 {
+                cell.alignment.required(cell, &rows)
+            } else {
+                cell.needed[a]
+            };
+            let mut missing = p.iter().copied().fold(required, i32::wrapping_sub);
             if missing > 0 {
                 let mut total = w.iter().sum::<f64>();
                 for (item, &weight) in p.iter_mut().zip(w.iter()) {
@@ -290,6 +325,12 @@ fn grid_bag<T>(c: &mut Caller<'_, T>, manager: &Object, cells: &mut [Cell]) -> R
             }
         }
         result[a] = pixels.iter().copied().fold(0, i32::wrapping_add);
+        axis_weights[a] = weights;
     }
-    Ok(result)
+    Ok(Grid {
+        rows,
+        size: result,
+        tracks,
+        weights: axis_weights,
+    })
 }

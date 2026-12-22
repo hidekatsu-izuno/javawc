@@ -111,6 +111,7 @@ fn compile_archive(
     let mut specs = Vec::new();
     let mut report = None;
     let mut lifetime_path = None;
+    let mut command = false;
     let mut binary_entry = None;
     let mut module_path = None;
     let mut extension_dirs = None;
@@ -165,6 +166,7 @@ fn compile_archive(
                     args.next().ok_or("--output requires a file path")?,
                 ));
             }
+            (true, Some("--command")) => command = true,
             (true, Some("--entry")) => {
                 if binary_entry.is_some() {
                     return Err("expected one bytecode entry point".into());
@@ -247,6 +249,9 @@ fn compile_archive(
     if cache_dir.is_some() && !with_aot {
         return Err("--aot-cache-dir requires --with-aot".into());
     }
+    if command && (binary_entry.is_some() || servlet.is_some() || display.is_some()) {
+        return Err("--command cannot be combined with --entry, --servlet, --web or --desktop".into());
+    }
     if binary_entry.is_some() && servlet.is_some() {
         return Err("--entry and --servlet select different entry points".into());
     }
@@ -269,6 +274,7 @@ fn compile_archive(
         )
     })?;
     let input = fs::File::open(&path).map_err(|error| context(error.into()))?;
+    let modified = input.metadata().and_then(|metadata| metadata.modified()).ok();
     let mut archive = BinaryArchive::open_deployment(
         input,
         version,
@@ -278,6 +284,9 @@ fn compile_archive(
         module_path.is_none().then_some(path.as_path()),
     )
     .map_err(context)?;
+    if let Some(time) = modified {
+        archive.set_archive_modified(time);
+    }
     if !libraries.is_empty() {
         archive
             .append_class_path(libraries, version)
@@ -320,7 +329,7 @@ fn compile_archive(
         module_options,
     )
     .map_err(context)?;
-    let binary_servlet = binary_entry.is_none() && (servlet.is_some() || war);
+    let binary_servlet = binary_entry.is_none() && (servlet.is_some() || (war && !command));
     if cdi_xml_alternatives && !binary_servlet {
         return Err("--cdi-xml-alternatives requires a binary Servlet deployment".into());
     }

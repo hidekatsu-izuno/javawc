@@ -13,6 +13,14 @@ public class BrowserCardLayout {
         pages.add(next, "one");
         pages.add("two", back);
         if (!next.isVisible() || back.isVisible()) throw new AssertionError();
+        Button replacement = new Button("Replacement");
+        pages.add(replacement, "one");
+        layout.show(pages, "one");
+        if (next.isVisible() || !replacement.isVisible()) throw new AssertionError();
+        pages.remove(replacement);
+        if (!next.isVisible() || back.isVisible()) throw new AssertionError();
+        layout.addLayoutComponent(next, "one");
+        layout.first(pages);
         layout.previous(pages);
         layout.show(pages, "missing");
         if (next.isVisible() || !back.isVisible()) throw new AssertionError();

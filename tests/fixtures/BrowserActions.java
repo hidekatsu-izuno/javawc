@@ -1,6 +1,10 @@
 package demo;
 
 import java.awt.*;
+import java.awt.event.ActionListener;
+import java.awt.event.HierarchyBoundsAdapter;
+import java.awt.event.HierarchyEvent;
+import java.awt.event.HierarchyListener;
 import javax.accessibility.*;
 
 public class BrowserActions {
@@ -8,13 +12,32 @@ public class BrowserActions {
     private final Checkbox notify = new Checkbox("Notify");
     private final List items = new List(3, true);
     private final Scrollbar level = new Scrollbar(Scrollbar.HORIZONTAL, 20, 10, 0, 100);
-    private final Button apply = new Button("Apply");
-    private int clicks, valueChanges;
+    private static class ApplyButton extends Button {
+        int processed;
+        ApplyButton() { super("Apply"); }
+        protected void processActionEvent(java.awt.event.ActionEvent e) {
+            processed++;
+            super.processActionEvent(e);
+        }
+    }
+    private static class ActionsFrame extends Frame {
+        int opens;
+        ActionsFrame() {
+            super("Accessible actions");
+            enableEvents(AWTEvent.WINDOW_EVENT_MASK);
+        }
+        protected void processWindowEvent(java.awt.event.WindowEvent e) {
+            if (e.getID() == java.awt.event.WindowEvent.WINDOW_OPENED) opens++;
+            super.processWindowEvent(e);
+        }
+    }
+    private final ApplyButton apply = new ApplyButton();
+    private int clicks, valueChanges, parentChanges, resizes, peerChanges, showingChanges;
 
     public static void main(String[] args) { new BrowserActions().open(); }
 
     private void open() {
-        Frame frame = new Frame("Accessible actions");
+        ActionsFrame frame = new ActionsFrame();
         frame.setLayout(new GridLayout(3, 2, 6, 6));
         items.add("One");
         items.add("Two");
@@ -42,21 +65,53 @@ public class BrowserActions {
             status.setText("Adjusted " + e.getValue());
         });
         apply.setActionCommand("apply");
-        apply.addActionListener(e -> {
+        ActionListener count = e -> {
             if (e.getSource() != apply || !"apply".equals(e.getActionCommand())) throw new AssertionError();
-            clicks++;
-            status.setText("Applied " + clicks);
-        });
+            if (apply.processed != ++clicks) throw new AssertionError();
+        };
+        ActionListener display = e -> status.setText("Applied " + clicks);
+        ActionListener combined = AWTEventMulticaster.add(count, display);
+        if (AWTEventMulticaster.getListeners(combined, ActionListener.class)[1] != display ||
+                AWTEventMulticaster.remove(combined, count) != display) throw new AssertionError();
+        apply.addActionListener(combined);
         Button preset = new Button("Preset");
         preset.addActionListener(e -> preset());
         frame.add(notify);
         frame.add(items);
         frame.add(level);
         frame.add(preset);
+        HierarchyListener parent = e -> {
+            if ((e.getChangeFlags() & HierarchyEvent.PARENT_CHANGED) != 0
+                    && e.getChangedParent() == frame && e.getChanged() == apply) parentChanges++;
+        };
+        HierarchyBoundsAdapter resize = new HierarchyBoundsAdapter() {
+            public void ancestorResized(HierarchyEvent e) {
+                if (e.getComponent() == apply && e.getChanged() == frame) resizes++;
+            }
+        };
+        apply.addHierarchyListener(parent);
+        apply.addHierarchyBoundsListener(resize);
+        if (apply.getListeners(HierarchyListener.class)[0] != parent ||
+                apply.getListeners(ActionListener.class).length != apply.getActionListeners().length)
+            throw new AssertionError();
         frame.add(apply);
         frame.add(status);
         frame.setSize(480, 300);
+        if (parentChanges != 1 || resizes != 1) throw new AssertionError();
+        apply.removeHierarchyListener(parent);
+        apply.removeHierarchyBoundsListener(resize);
+        apply.addHierarchyListener(e -> {
+            if (e.getChangeFlags() == HierarchyEvent.DISPLAYABILITY_CHANGED
+                    && e.getChanged() == apply && e.getChangedParent() == frame
+                    && apply.isDisplayable() && !apply.isShowing()) peerChanges++;
+            if (e.getChangeFlags() == HierarchyEvent.SHOWING_CHANGED
+                    && e.getChanged() == frame && apply.isShowing() == frame.isVisible()) showingChanges++;
+        });
         frame.setVisible(true);
+        frame.setVisible(false);
+        frame.setVisible(false);
+        frame.setVisible(true);
+        if (frame.opens != 1 || apply.isLightweight() || frame.isLightweight() || peerChanges != 1 || showingChanges != 3) throw new AssertionError();
     }
 
     private void preset() {

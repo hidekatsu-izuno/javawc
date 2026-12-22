@@ -42,6 +42,18 @@ XML
     python3 tests/fixtures/serve_injection.py "$cli" "$root/app.wasm" >"$root/actual"
     diff -au "$root/expected" "$root/actual"
     echo "PASS ServletResourceProbe ($ns)"
+
+    # Tomcat 11 fails injection of the String alias on the parent class.
+    alias_app="$root/aliases"
+    mkdir -p "$alias_app/WEB-INF/classes"
+    cp "$app/WEB-INF/web.xml" "$alias_app/WEB-INF/"
+    sed "s/^import jakarta\\./import $ns./" tests/fixtures/ServletResourceAlias.java >"$root/ServletResourceAlias.java"
+    javac --release 17 -cp "$cp" -d "$alias_app/WEB-INF/classes" "$root/ServletResourceAlias.java"
+    jar cf "$root/aliases.war" -C "$alias_app" .
+    "$cli" compile "$root/aliases.war" -o "$root/aliases.wasm"
+    python3 tests/fixtures/serve_injection.py "$cli" "$root/aliases.wasm" / >"$root/aliases.actual"
+    echo 'a&b/a&b/end/a&b/end' | diff -au - "$root/aliases.actual"
+    echo "PASS ServletResourceAlias ($ns)"
 done
 
 # Exercise XML-only injection targets separately from the annotation comparison.

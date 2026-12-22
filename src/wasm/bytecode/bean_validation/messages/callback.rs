@@ -5,7 +5,7 @@ use index::{CURRENT, EL_RIGHT};
 
 pub(in crate::wasm::bytecode::bean_validation) fn choose<R: Read + Seek>(
     enabled: bool,
-    id: u32,
+    id: custom::RuleId<'_>,
     template: W<'static>,
     l: &mut Linker<R>,
     c: &mut Code,
@@ -18,12 +18,9 @@ pub(in crate::wasm::bytecode::bean_validation) fn choose<R: Read + Seek>(
     field(engine, 7, 0, c);
     c.extend([W::RefIsNull, W::If(BlockType::Result(PAYLOAD))]);
     standard(l, c)?;
+    c.extend([W::Else, W::LocalGet(0), template, W::LocalGet(CURRENT)]);
+    id.emit(l, c, |_, c| c.push(W::LocalGet(2)))?;
     c.extend([
-        W::Else,
-        W::LocalGet(0),
-        template,
-        W::LocalGet(CURRENT),
-        W::I32Const(id as i32),
         W::Call(virtual_call_from(
             engine,
             B(Engine),

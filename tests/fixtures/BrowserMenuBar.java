@@ -5,10 +5,15 @@ import java.awt.event.*;
 import javax.accessibility.AccessibleState;
 
 public class BrowserMenuBar {
+    static class TestBar extends MenuBar {
+        Object lock() { return getTreeLock(); }
+    }
+
     public static void main(String[] args) {
         Frame frame = new Frame("Menus");
         frame.setLayout(new FlowLayout());
-        MenuBar bar = new MenuBar();
+        TestBar bar = new TestBar();
+        if (bar.lock() != frame.getTreeLock()) throw new AssertionError();
         bar.getAccessibleContext().setAccessibleName("Main menu");
         frame.setMenuBar(bar);
         Menu file = bar.add(new Menu("File", true));

@@ -18,11 +18,13 @@ use properties::Op as Property;
 mod strike;
 mod vector;
 use vector::Op as GlyphOp;
+pub(super) use vector::pixels;
 use graphic::Op as Graphic;
 use hints::MapOp;
 use wasm_encoder::RefType;
 const EXT: ValType = ValType::Ref(RefType::EXTERNREF);
 // Name, style, point size, physical face, integer size, transform, attributes, created.
+pub(super) const PATH: &[ValType] = &[EXT];
 pub(super) const FONT: &[ValType] = &[PAYLOAD, ValType::I32, ValType::F32, EXT, ValType::I32, PAYLOAD, PAYLOAD, ValType::I32];
 pub(super) const LAYOUT: &[ValType] = &[ValType::I32, EXT];
 pub(super) const RUN: &[ValType] = &[PAYLOAD, PAYLOAD, EXT];
@@ -90,7 +92,7 @@ pub(in crate::wasm::bytecode) enum Method {
     HitEquals,
     HitString,
     Line(bool),
-    PathTransform,
+    PathTransform(bool),
     GetLayoutPath,
     Layout,
     Measure(i32),
@@ -170,8 +172,8 @@ impl Method {
         (LineMetrics | FontLineMetrics, "getUnderlineOffset", "()F") => Self::Measure(6),
         (LineMetrics | FontLineMetrics, "getUnderlineThickness", "()F") => Self::Measure(7),
         (LayoutPath, "<init>", "()V") => Self::Base,
-        (LayoutPath, "pointToPath", "(Ljava/awt/geom/Point2D;Ljava/awt/geom/Point2D;)Z") => Self::PathTransform,
-        (LayoutPath, "pathToPoint", "(Ljava/awt/geom/Point2D;ZLjava/awt/geom/Point2D;)V") => Self::PathTransform,
+        (LayoutPath | SegmentPath, "pointToPath", "(Ljava/awt/geom/Point2D;Ljava/awt/geom/Point2D;)Z") => Self::PathTransform(true),
+        (LayoutPath | SegmentPath, "pathToPoint", "(Ljava/awt/geom/Point2D;ZLjava/awt/geom/Point2D;)V") => Self::PathTransform(false),
         (TextLayout, "getLayoutPath", "()Ljava/awt/font/LayoutPath;") => Self::GetLayoutPath,
         (TextLayout, "<init>", "(Ljava/lang/String;Ljava/awt/Font;Ljava/awt/font/FontRenderContext;)V") => Self::Layout,
         (CaretPolicy, "<init>", "()V") => Self::Base,
@@ -324,7 +326,7 @@ impl Method {
             (GlyphVector, Self::Glyph(op)) if op.base() => PUBLIC,
             (GlyphVector, Self::Base | Self::Info(2) | Self::GlyphRange(2)) => PUBLIC,
             (LayoutPath, Self::Base) => PROTECTED,
-            (LayoutPath, Self::PathTransform) => PUBLIC | ABSTRACT,
+            (LayoutPath, Self::PathTransform(_)) => PUBLIC | ABSTRACT,
             (LineMetrics, Self::Base) => PUBLIC,
             (LineMetrics | GlyphVector, _) => PUBLIC | ABSTRACT,
             _ => PUBLIC,
@@ -501,10 +503,43 @@ impl Method {
                     W::Call(linker.concatenate_strings(3)),
                 ]);
             }
-            Self::PathTransform => code.push(W::Unreachable),
-            // The String/Font constructor lays out straight, untransformed
-            // baselines. AWT represents that case by the absence of a path.
-            Self::GetLayoutPath => code.push(crate::wasm::bytecode::NIL),
+            Self::PathTransform(_) if owner == LayoutPath => code.push(W::Unreachable),
+            Self::PathTransform(inverse) => {
+                use W::*;
+                let dest = if inverse { 2 } else { 3 };
+                nonnull(1, linker, code);
+                nonnull(dest, linker, code);
+                let point = Builtin::Desktop(Point2D);
+                code.push(LocalGet(dest));
+                handle(class, 0, code);
+                for name in ["getX", "getY"] {
+                    code.extend([LocalGet(1), Call(virtual_call(point, name, "()D", linker)?)]);
+                }
+                code.push(I32Const(i32::from(inverse)));
+                code.push(if inverse { I32Const(0) } else { LocalGet(2) });
+                code.extend([
+                    Call(linker.import(Import::TextMapPoint)),
+                    if inverse { LocalSet(3) } else { Drop },
+                    Call(virtual_call(point, "setLocation", "(DD)V", linker)?),
+                ]);
+                if inverse {
+                    code.push(LocalGet(3));
+                    return Ok(vec![ValType::I32]);
+                }
+            }
+            Self::GetLayoutPath => {
+                use W::*;
+                field(class, 7, 0, code);
+                code.extend([RefIsNull, If(BlockType::Empty)]);
+                handle(class, 1, code);
+                code.extend([Call(linker.import(Import::TextHasPath)), If(BlockType::Empty),
+                    LocalGet(0), cast(class)]);
+                handle(class, 1, code);
+                code.push(StructNew(linker.builtin_instance(Builtin::Desktop(SegmentPath))));
+                set(class, 7, code);
+                code.extend([End, End]);
+                field(class, 7, 0, code);
+            }
             Self::Line(range) => {
                 nonnull(if range { 4 } else { 2 }, linker, code);
                 if range {
@@ -675,8 +710,10 @@ impl Method {
                 return Ok(vec![PAYLOAD]);
             }
             Self::Angle => {
-                field(class,1,0,code);
-                code.extend([W::I32Const(2),W::I32And,W::If(BlockType::Result(ValType::F32)),W::F32Const((-0.2f32).into()),W::Else,W::F32Const(0f32.into()),W::End]);
+                properties::strike(0, 1, linker, code)?;
+                field(class, 2, 0, code);
+                code.push(W::Call(linker.import(Import::FontItalicAngle)));
+                return Ok(vec![PAYLOAD]);
             }
             Self::Property(op) => return op.emit(class,linker,code),
             Self::Get(i) => field(class, i, 0, code),

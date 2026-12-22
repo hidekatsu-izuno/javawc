@@ -159,6 +159,7 @@ pub(super) enum Builtin {
     FactoryUrlClassLoader,
     UrlLoaderResources,
     ArchiveClassLoader,
+    LayerClassLoader,
     BootClassLoader,
     BootJarUrlClassLoader,
     Url,
@@ -593,6 +594,7 @@ impl Builtin {
             Self::UrlClassLoader => "java/net/URLClassLoader",
             Self::FactoryUrlClassLoader => "java/net/FactoryURLClassLoader",
             Self::UrlLoaderResources => "javawc/internal/UrlLoaderResources",
+            Self::LayerClassLoader => "jdk/internal/loader/Loader",
             Self::ArchiveClassLoader => "javawc/internal/ArchiveClassLoader",
             Self::BootClassLoader => "javawc/internal/BootClassLoader",
             Self::BootJarUrlClassLoader => "javawc/internal/BootJarUrlClassLoader",
@@ -835,6 +837,7 @@ impl Builtin {
         Self::FactoryUrlClassLoader,
         Self::UrlLoaderResources,
         Self::ArchiveClassLoader,
+        Self::LayerClassLoader,
         Self::BootClassLoader,
         Self::Url,
         Self::UrlStreamHandler,
@@ -1113,6 +1116,7 @@ impl Builtin {
     }
 
     pub fn available(self, release: u16) -> bool {
+        if self == Self::LayerClassLoader { return release >= 9; }
         if self.is_template()
             || matches!(
                 self,
@@ -1343,7 +1347,7 @@ impl Builtin {
                 language::Class::Module
                     | language::Class::LayerController
                     | language::Class::ComposedModuleFinder
-                    | language::Class::EmptyModuleFinder
+                    | language::Class::PathModuleFinder
                     | language::Class::ModuleLayer
                     | language::Class::Configuration
                     | language::Class::ResolvedModule
@@ -1556,6 +1560,7 @@ impl Builtin {
             | Self::OutputStream => Some(Self::Object),
             Self::Serialization(class) => Some(class.parent()),
             Self::Process(class) => Some(class.parent()),
+            Self::LayerClassLoader => Some(Self::SecureClassLoader),
             Self::SecureClassLoader | Self::ArchiveClassLoader => Some(Self::ClassLoader),
             Self::UrlClassLoader => Some(Self::SecureClassLoader),
             Self::FactoryUrlClassLoader | Self::BootClassLoader | Self::BootJarUrlClassLoader => {
@@ -2314,6 +2319,7 @@ impl Builtin {
             | Self::FactoryUrlClassLoader
             | Self::UrlLoaderResources
             | Self::ArchiveClassLoader
+            | Self::LayerClassLoader
             | Self::BootClassLoader
             | Self::BootJarUrlClassLoader
             | Self::Thread

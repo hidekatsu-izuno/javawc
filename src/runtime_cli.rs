@@ -115,6 +115,7 @@ pub fn run(
     let mut module_path = None;
     let mut module_options = ModuleOptions::default();
     let mut preview = false;
+    let mut command = false;
     let mut keep_assertions = false;
     let mut opentelemetry = None;
     let mut remap_javax = true;
@@ -180,6 +181,7 @@ pub fn run(
             }
             Some("--enable-opentelemetry") => opentelemetry = Some(true),
             Some("--disable-opentelemetry") => opentelemetry = Some(false),
+            Some("--command") => command = true,
             Some("--keep-assertions") => keep_assertions = true,
             Some("--enable-preview") => {
                 preview = true;
@@ -386,6 +388,12 @@ pub fn run(
     let archive = module
         .extension()
         .is_some_and(|ext| ext.eq_ignore_ascii_case("jar") || ext.eq_ignore_ascii_case("war"));
+    if command && !archive {
+        return Err("--command requires a JAR or WAR input".into());
+    }
+    if command && handler.is_some() {
+        return Err("--command cannot be combined with --handler".into());
+    }
     let dev_test = test.is_some();
     let compiled = if archive {
         if invoke.is_some() {
@@ -400,6 +408,7 @@ pub fn run(
             let mut properties = archive::launch_properties(&environment);
             properties.extend(archive::command_properties(&module, &trailing));
             let extensions = properties.get("java.ext.dirs").cloned();
+            let modified = input.metadata().and_then(|metadata| metadata.modified()).ok();
             let mut archive = BinaryArchive::open_deployment(
                 input,
                 version,
@@ -408,6 +417,9 @@ pub fn run(
                 &environment.iter().cloned().collect(),
                 module_path.is_none().then_some(module.as_path()),
             )?;
+            if let Some(time) = modified {
+                archive.set_archive_modified(time);
+            }
             if !war {
                 archive.require_jar_main()?;
             }
@@ -428,7 +440,7 @@ pub fn run(
                 remap_javax,
                 std::mem::take(&mut module_options),
             )?;
-            if war && !dev_test {
+            if war && !command && !dev_test {
                 return javawc::wasm::compile_binary_web_archive(
                     archive,
                     version,

@@ -74,7 +74,7 @@ pub(in crate::wasm::bytecode::servlet) fn prepare_components<R: Read + Seek>(
             None
         };
         let lifecycle = if let Some(callbacks) = &callbacks {
-            lifecycle::Callbacks::link(class, &[], callbacks, linker)?
+            lifecycle::Callbacks::link(class, &[], Some(callbacks), linker)?
         } else {
             Default::default()
         };

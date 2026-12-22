@@ -2,7 +2,7 @@
 //! constraints if any document, member or annotation element is invalid.
 use super::*;
 use crate::java::classfile::ENUM;
-use crate::java::classfile::signatures::{self, Argument, Type};
+use crate::java::classfile::signatures::{self, Type};
 use crate::wasm::validation_xml::{
     Settings,
     mappings::{Attributes, Input, Site, qualify},
@@ -22,7 +22,7 @@ pub(in crate::wasm::bytecode::bean_validation) struct Bound {
 pub(in crate::wasm::bytecode::bean_validation) struct Declared {
     pub ignore: bool,
     pub rules: Vec<RuntimeAnnotation>,
-    targets: Vec<container::TargetRules>,
+    targets: Vec<container::TargetRules<RuntimeAnnotation>>,
 }
 impl Declared {
     pub(super) fn merge_targets(
@@ -71,10 +71,7 @@ fn declared(
             if !seen.insert(index) {
                 return None;
             }
-            let inner = match arguments.get(index as usize)? {
-                Argument::Exact(t) | Argument::Extends(t) | Argument::Super(t) => t,
-                Argument::Any => return None,
-            };
+            let inner = container::read_type(arguments.get(index as usize)?);
             let mut steps = path.clone();
             steps.push((name.clone(), index));
             if !child.rules.is_empty() {

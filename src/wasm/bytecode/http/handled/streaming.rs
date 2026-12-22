@@ -167,6 +167,11 @@ impl Method {
                 vec![PAYLOAD]
             }
             Self::Read(bulk) => read(class, bulk, linker, &mut code)?,
+            Self::Available if linker.classes.target_release() == 11 => {
+                // Java 11 inherits InputStream.available().
+                code.push(W::I32Const(0));
+                Vec::new()
+            }
             Self::Available => available(class, linker, &mut code)?,
             Self::Close => {
                 has_flag(class, CLOSED, &mut code);
@@ -346,23 +351,29 @@ fn current<R: Read + Seek>(
         W::Return,
         W::End,
         W::Call(super::super::lifecycle::interrupted(class, linker)?),
-        W::If(BlockType::Empty),
     ]);
-    close(class, VALUE, SAVED, linker, code)?;
-    code.extend([
-        W::Call(linker.current_thread()),
-        W::Call(virtual_call(
-            linker,
-            Builtin::Thread.name(),
-            "interrupt",
-            COMPLETE,
-            false,
-        )?),
-        W::StructNewDefault(linker.exception(Builtin::InterruptedException)),
-        W::LocalSet(SAVED),
-    ]);
-    exceptions::wrap_cause(io, SAVED, linker, code)?;
-    code.extend([W::Throw(TAG), W::End]);
+    if linker.classes.target_release() < 21 {
+        // OpenJDK 11 and 17 catch InterruptedException and retry take().
+        // Thread.interrupted() has already cleared the status.
+        code.push(W::Drop);
+    } else {
+        code.push(W::If(BlockType::Empty));
+        close(class, VALUE, SAVED, linker, code)?;
+        code.extend([
+            W::Call(linker.current_thread()),
+            W::Call(virtual_call(
+                linker,
+                Builtin::Thread.name(),
+                "interrupt",
+                COMPLETE,
+                false,
+            )?),
+            W::StructNewDefault(linker.exception(Builtin::InterruptedException)),
+            W::LocalSet(SAVED),
+        ]);
+        exceptions::wrap_cause(io, SAVED, linker, code)?;
+        code.extend([W::Throw(TAG), W::End]);
+    }
 
     code.extend(get(class, 0, PENDING));
     code.extend([
@@ -429,7 +440,9 @@ fn read<R: Read + Seek>(
 ) -> Result<Vec<ValType>> {
     const COUNT: u32 = 4;
     let buffer = if bulk { 5 } else { 1 };
-    if bulk {
+    // Java 11 asks for a buffer before checking the destination range.
+    // ByteBuffer.get validates only the number actually transferred.
+    if bulk && linker.classes.target_release() != 11 {
         resource::buffer_capacity(COUNT, linker.exception(Builtin::NullPointerException), code);
         resource::check_buffer(
             2,
@@ -485,7 +498,7 @@ fn read<R: Read + Seek>(
         W::LocalGet(3),
         W::LocalGet(COUNT),
         W::LocalGet(3),
-        W::I32LtU,
+        W::I32LtS,
         W::Select,
         W::LocalSet(COUNT),
         W::LocalGet(buffer),

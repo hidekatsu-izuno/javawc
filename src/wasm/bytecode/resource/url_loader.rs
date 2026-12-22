@@ -1,6 +1,7 @@
 //! Ordered URL class paths over resources already embedded in the artifact.
 
 mod archive_streams;
+mod boot_connections;
 mod class_file;
 pub(super) mod permissions;
 mod resource_cursor;
@@ -10,7 +11,7 @@ pub(in crate::wasm::bytecode) use resource_cursor::FIELDS as RESOURCE_CURSOR_FIE
 pub(in crate::wasm::bytecode) use security::FIELDS as SECURE_FIELDS;
 
 use super::*;
-use crate::java::classfile::{PROTECTED, PUBLIC, STATIC};
+use crate::java::classfile::{FINAL, PRIVATE, PROTECTED, PUBLIC, STATIC};
 use crate::wasm::bytecode::{
     collections, concat,
     documents::{cast, field, nonnull, virtual_call},
@@ -19,6 +20,10 @@ use crate::wasm::bytecode::{
 const SECURE: Builtin = Builtin::SecureClassLoader;
 const LOADER: Builtin = Builtin::UrlClassLoader;
 const URLS: &str = "[Ljava/net/URL;";
+const BOOT_CONNECTION: &str =
+    "org/springframework/boot/loader/net/protocol/jar/JarUrlClassLoader$Connection";
+const BOOT_CONNECT: &str =
+    "(Ljava/net/URL;)Lorg/springframework/boot/loader/net/protocol/jar/JarUrlClassLoader$Connection;";
 const GET_URLS: &str = "()[Ljava/net/URL;";
 const URL_PARENT: &str = "([Ljava/net/URL;Ljava/lang/ClassLoader;)V";
 const PARENT: &str = "(Ljava/lang/ClassLoader;)V";
@@ -31,7 +36,6 @@ const LIST: Builtin = Builtin::Collections(collections::Class::ArrayList);
 const BASE: u32 = (super::LOADER_FIELDS.len() + SECURE_FIELDS.len()) as u32;
 const URL_PATH: u32 = BASE;
 const CLOSED: u32 = BASE + 1;
-pub(super) const EXPLODED_ROOT: u32 = BASE + FIELDS.len() as u32;
 const JAR_HANDLER: u32 = BASE + 3;
 
 pub(in crate::wasm::bytecode) const FIELDS: &[ValType] = &[PAYLOAD, ValType::I32, PAYLOAD, PAYLOAD];
@@ -41,6 +45,10 @@ pub(in crate::wasm::bytecode) enum Method {
     SecureInit(u8),
     Init(u8),
     BootInit(u32),
+    BootUrls,
+    BootConnect,
+    BootClose,
+    BootDefineClass,
     InitWithFactory(bool),
     Factory(bool),
     Urls,
@@ -113,8 +121,11 @@ impl Method {
         (LOADER, "getURLs", GET_URLS, Self::Urls),
         (LOADER, "addURL", "(Ljava/net/URL;)V", Self::Add),
         (LOADER, "close", "()V", Self::Close),
+        (Builtin::BootJarUrlClassLoader, "connect", BOOT_CONNECT, Self::BootConnect),
+        (Builtin::BootJarUrlClassLoader, "urls", GET_URLS, Self::BootUrls),
+        (Builtin::BootJarUrlClassLoader, "defineClass", "(Ljava/lang/String;[BLjava/net/URL;)Ljava/lang/Class;", Self::BootDefineClass),
         (Builtin::BootJarUrlClassLoader, "clearCache", "()V", Self::ClearBootCache),
-        (Builtin::BootJarUrlClassLoader, "close", "()V", Self::Close),
+        (Builtin::BootJarUrlClassLoader, "close", "()V", Self::BootClose),
         (Builtin::BootJarUrlClassLoader, "findResource", RESOURCE, Self::Find(false)),
         (Builtin::BootJarUrlClassLoader, "findResources", RESOURCES, Self::Find(true)),
         (LOADER, "findResource", RESOURCE, Self::Find(false)),
@@ -179,6 +190,8 @@ impl Method {
         match self {
             Self::SecureInit(_) | Self::Add | Self::FindClass => PROTECTED,
             Self::Factory(_) => PUBLIC | STATIC,
+            Self::BootUrls | Self::BootDefineClass => FINAL,
+            Self::BootConnect => PRIVATE,
             Self::Security(method) => method.access(),
             _ => PUBLIC,
         }
@@ -212,7 +225,7 @@ impl Method {
                 ]);
                 if urls == 3 {
                     code.extend([W::LocalGet(1), W::If(BlockType::Empty)]);
-                    store(class, EXPLODED_ROOT, W::LocalGet(2), code);
+                    store(class, linker.classes.field_index(class, 0), W::LocalGet(2), code);
                     code.push(W::End);
                 }
                 Ok(Vec::new())
@@ -250,6 +263,24 @@ impl Method {
                 code.extend([W::Call(init), W::LocalGet(instance)]);
                 Ok(vec![PAYLOAD])
             }
+            Self::BootConnect => boot_connections::acquire(class, linker, code),
+            Self::BootClose => {
+                let close = MethodRef {
+                    class: LOADER.name().into(),
+                    name: "close".into(),
+                    descriptor: "()V".into(),
+                };
+                code.extend([
+                    W::LocalGet(0),
+                    W::Call(linker.special_call(class, &close, false)?.0),
+                ]);
+                boot_connections::clear(class, linker, code)
+            }
+            Self::BootUrls => {
+                field(class, URL_PATH, 0, code);
+                Ok(vec![])
+            }
+            Self::BootDefineClass => security::boot_define_class(class, linker, code),
             Self::Urls => {
                 let array = linker.classes.load(URLS)?;
                 field(class, URL_PATH, 0, code);
@@ -262,7 +293,7 @@ impl Method {
             Self::Close => archive_streams::close(class, linker, code),
             Self::ClearBootCache => {
                 code.push(W::Call(linker.import(Import::BootJarCacheClear)));
-                Ok(Vec::new())
+                boot_connections::clear(class, linker, code)
             }
             Self::ResourceStream => archive_streams::get(class, linker, code),
             Self::Find(many) => {

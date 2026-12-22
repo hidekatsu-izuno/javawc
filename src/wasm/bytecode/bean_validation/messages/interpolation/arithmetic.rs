@@ -70,9 +70,6 @@ pub(in crate::wasm::bytecode::bean_validation::messages) fn number(
     if text == "validatedValue" {
         return Some(NumberExpr::Current(ty.into()));
     }
-    if let Some(p) = property::Property::parse(text, ty, attrs, annotation) {
-        return Some(NumberExpr::Property(p));
-    }
     if let Some((_, value)) = attrs.iter().find(|(name, _)| *name == text) {
         return match annotation.elements.get(text) {
             Some(A::Long(n)) => Some(NumberExpr::Constant(*n)),
@@ -135,6 +132,10 @@ pub(in crate::wasm::bytecode::bean_validation::messages) fn number(
     }
     let (a, op, b) = if let Some((i, op, end)) = sum.or(product) {
         (descend(&text[..i])?, op, descend(&text[end..])?)
+    } else if let Some(path) = property::Property::parse_at(text, ty, attrs, annotation, depth) {
+        // Split outer arithmetic before descending into a subscript. Otherwise
+        // nested expressions such as a[b[c + 1] + 1] reparse each prefix.
+        return Some(NumberExpr::Property(path));
     } else if let Some(s) = text.strip_prefix('-') {
         return Some(NumberExpr::Negate(Box::new(descend(s)?)));
     } else {

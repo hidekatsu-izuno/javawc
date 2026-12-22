@@ -35,6 +35,37 @@ pub(super) fn link<T: 'static>(
     linker: &mut Linker<T>,
     runtime: fn(&mut T) -> &mut Runtime,
 ) -> Result<()> {
+    for (import, modified) in [
+        (Import::JarUrlLength, false),
+        (Import::JarUrlModified, true),
+    ] {
+        linker.func_wrap(
+            MODULE,
+            import.name(),
+            move |mut caller: Caller<'_, T>, index: i64, url: GuestArray| -> Result<i64> {
+                let address = units(&mut caller, &url)?;
+                let end = address
+                    .iter()
+                    .position(|&c| c == u16::from(b'#'))
+                    .unwrap_or(address.len());
+                let store = runtime(caller.data_mut()).defined_classes.resources();
+                let Some((key, _)) = store
+                    .jar_url_kind(index, &address[..end])
+                    .map_err(|e| wasmtime::format_err!("{e:#}"))?
+                else {
+                    return Ok(if modified { 0 } else { -1 });
+                };
+                if modified {
+                    return Ok(key);
+                }
+                Ok(i64::try_from(
+                    store
+                        .length(key)
+                        .map_err(|e| wasmtime::format_err!("{e:#}"))?,
+                )?)
+            },
+        )?;
+    }
     linker.func_wrap(
         MODULE,
         Import::JarUrlLookup.name(),
@@ -56,19 +87,10 @@ pub(super) fn link<T: 'static>(
         MODULE,
         Import::BootJarCacheClear.name(),
         move |mut caller: Caller<'_, T>| {
-            // Boot's handler cache is shared by nested URLs. Ordinary JAR
-            // connections and files still held by application code survive.
-            const PREFIX: &str = "nested:";
-            runtime(caller.data_mut())
-                .jar_url_cache
-                .files
-                .retain(|key, _| {
-                    !key.address
-                        .iter()
-                        .copied()
-                        .take(PREFIX.len())
-                        .eq(PREFIX.encode_utf16())
-                });
+            // Boot registers one jar: handler for both file: and nested:
+            // archives. Drop this store's cache roots without closing files
+            // held by callers. A later close checks key identity in evict().
+            runtime(caller.data_mut()).jar_url_cache.files.clear();
         },
     )?;
     linker.func_wrap(

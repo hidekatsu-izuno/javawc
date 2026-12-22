@@ -1003,6 +1003,7 @@ impl NestedPaths<'_> {
                         scope: Scope::Dependency,
                         library: None,
                         jar_fragment: false,
+                        archive_modified: 0,
                     },
                     Dependency::ExternalPrefix {
                         prefix: name,

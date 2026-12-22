@@ -47,8 +47,10 @@ pub(super) fn link<T: 'static>(
             let option = String::from_utf16_lossy(&units(&mut caller, &option)?);
             let count = if matches!(option.as_str(), "-proc:none" | "-parameters") {
                 0
+            } else if matches!(option.as_str(), "-source" | "-target") {
+                1
             } else if release >= 9
-                && (option == "-m" || ["--release", "--add-modules", "--module"].iter().any(|name| {
+                && (option == "-m" || ["--source", "--target", "--release", "--add-modules", "--module"].iter().any(|name| {
                     option == *name
                         || option
                             .strip_prefix(name)
@@ -110,22 +112,29 @@ pub(super) fn link<T: 'static>(
             Ok(i32::from(options.target.release()))
         },
     )?;
-    linker.func_wrap(
-        MODULE,
-        Import::ValidateJavaCompilationTask.name(),
-        |mut caller: Caller<'_, T>, arguments: GuestArray, version: i32, chars: GuestArray| {
-            let arguments = guest_strings(&mut caller, &arguments)?;
-            let arguments: Vec<_> = arguments
-                .iter()
-                .map(|text| String::from_utf16_lossy(text))
-                .collect();
-            let result = Arguments::parse(java_version(version)?, &arguments, false);
-            result
-                .err()
-                .map(|error| char_array(&mut caller, &chars, error.message.encode_utf16()))
-                .transpose()
-        },
-    )?;
+    // javac validates option syntax when creating the task, but checks
+    // compatibility between source and target when the task is called.
+    for (import, check_levels) in [
+        (Import::ValidateJavaCompilationTask, false),
+        (Import::JavaCompilationLevelError, true),
+    ] {
+        linker.func_wrap(
+            MODULE,
+            import.name(),
+            move |mut caller: Caller<'_, T>, arguments: GuestArray, version: i32, chars: GuestArray| {
+                let arguments: Vec<_> = guest_strings(&mut caller, &arguments)?
+                    .iter()
+                    .map(|text| String::from_utf16_lossy(text))
+                    .collect();
+                let result = Arguments::parse(java_version(version)?, &arguments, false)
+                    .and_then(|args| if check_levels { args.validate_levels() } else { Ok(()) });
+                result
+                    .err()
+                    .map(|error| char_array(&mut caller, &chars, error.message.encode_utf16()))
+                    .transpose()
+            },
+        )?;
+    }
     linker.func_wrap(
         MODULE,
         Import::CompileJavaTask.name(),
@@ -662,6 +671,8 @@ fn decode_source(bytes: &[u8], encoding: Encoding, path: &str) -> anyhow::Result
 
 struct Arguments<'a> {
     encoding: Encoding,
+    source: JavaVersion,
+    platform: JavaVersion,
     target: JavaVersion,
     options: emit::Options,
     destination: Option<&'a str>,
@@ -675,12 +686,24 @@ struct Arguments<'a> {
 }
 
 impl<'a> Arguments<'a> {
+    fn validate_levels(&self) -> std::result::Result<(), Failure> {
+        if self.source > self.target {
+            return Err(Failure::usage(format!(
+                "specified target release {} is too old for the specified source release {}",
+                self.target.release(), self.source.release()
+            )));
+        }
+        Ok(())
+    }
+
     fn parse(
         release: JavaVersion,
         args: &'a [String],
         command: bool,
     ) -> std::result::Result<Self, Failure> {
         let mut arguments = Self {
+            source: release,
+            platform: release,
             target: release,
             encoding: Encoding::Utf8,
             options: emit::Options {
@@ -696,6 +719,8 @@ impl<'a> Arguments<'a> {
             patches: Vec::new(),
             sources: Vec::new(),
         };
+        let mut explicit_release = false;
+        let mut explicit_levels = false;
         let mut args = args.iter().map(String::as_str);
         while let Some(arg) = args.next() {
             let (option, inline) = if arg.starts_with("--") {
@@ -744,7 +769,25 @@ impl<'a> Arguments<'a> {
                 "--add-modules" if release >= JavaVersion::Java11 => {
                     arguments.module_roots.extend(value()?.split(','));
                 }
+                "-source" | "-target" | "--source" | "--target"
+                    if !option.starts_with("--") || release >= JavaVersion::Java11 =>
+                {
+                    explicit_levels = true;
+                    let raw = value()?;
+                    let level = match raw {
+                        "1.8" => Some(JavaVersion::Java8),
+                        _ => raw.parse::<JavaVersion>().ok()
+                            .filter(|level| level.release().to_string() == raw),
+                    }.filter(|&level| level <= release)
+                        .ok_or_else(|| Failure::usage(format!("invalid {option} release: {raw}")))?;
+                    if option.ends_with("source") {
+                        arguments.source = level;
+                    } else {
+                        arguments.target = level;
+                    }
+                }
                 "--release" if release >= JavaVersion::Java11 => {
+                    explicit_release = true;
                     let target = value()?;
                     arguments.target = target
                         .parse::<JavaVersion>()
@@ -753,6 +796,8 @@ impl<'a> Arguments<'a> {
                         .ok_or_else(|| {
                             Failure::usage(format!("release version {target} not supported"))
                         })?;
+                    arguments.source = arguments.target;
+                    arguments.platform = arguments.target;
                 }
                 "-proc:none" => {}
                 "-parameters" => arguments.options.parameter_names = true,
@@ -761,6 +806,12 @@ impl<'a> Arguments<'a> {
                 }
                 _ => return Err(Failure::usage(format!("invalid flag: {arg}"))),
             }
+        }
+        if explicit_release && explicit_levels {
+            return Err(Failure::usage("--release cannot be combined with -source or -target"));
+        }
+        if command {
+            arguments.validate_levels()?;
         }
         if command && arguments.sources.is_empty() && arguments.selected_modules.is_empty() {
             return Err(Failure::usage("no source files"));
@@ -907,7 +958,7 @@ fn load_class_path(
     module_locations: &[String],
     patch_paths: &[String],
 ) -> anyhow::Result<ClassPath> {
-    let mut class_path = ClassPath::with_platform(arguments.target);
+    let mut class_path = ClassPath::with_platform(arguments.platform);
     let paths: Vec<_> = match arguments.class_path {
         Some(class_path) => class_path
             .split(':')

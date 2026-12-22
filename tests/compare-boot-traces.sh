@@ -51,7 +51,7 @@ for mode in JarLauncher WarLauncher PropertiesLauncher External; do
     jar c0fm "$app" "$work/manifest" -C "$work" org -C "$work" META-INF -C "$work" "$path" "${extra[@]}"
     expected=0 actual=0
     "$reference_java" -jar "$app" >"$work/reference" 2>"$work/reference.err" || expected=$?
-    "$cli" compile --java-version "$version" "$app" -o "$work/app.wasm"
+    "$cli" wasm --command --java-version "$version" "$app" -o "$work/app.wasm"
     mv "$app" "$work/saved-$mode.$ext"
     if [[ $mode == External ]]; then mv "$work/plugins" "$work/removed"; fi
     "$cli" run "$work/app.wasm" -- >"$work/actual" 2>"$work/actual.err" || actual=$?

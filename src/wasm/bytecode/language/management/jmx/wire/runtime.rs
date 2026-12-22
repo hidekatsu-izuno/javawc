@@ -254,7 +254,7 @@ impl Op {
                     throw(Builtin::IllegalArgumentException, l, c);
                     c.push(End);
                     for i in 1..=3 {
-                        put(class, i + 5, i, c);
+                        put(class, i + buffer::SERIAL, i, c);
                     }
                 }
                 let env = if jrmp { 4 } else { 1 };
@@ -434,13 +434,13 @@ impl Op {
                     I32Const(1),
                     set(class, 3),
                 ]);
-                buffer::close(class, l, c)?;
+                buffer::disconnect(class, c);
                 field(class, 0, 0, c);
                 c.extend([
                     LocalGet(0),
                     Call(virtual_call_from(class, SERVER, "clientClosed", CLOSE, l)?),
                 ]);
-                return Ok(vec![PAYLOAD; 2]);
+                return Ok(vec![]);
             }
             Unreferenced => {
                 exceptions::open_catch(c);
@@ -518,7 +518,7 @@ fn export<R: Read + Seek>(
         c.push(End);
     }
     c.push(LocalGet(local));
-    for i in 6..=8 {
+    for i in buffer::SERIAL + 1..=buffer::SERIAL + 3 {
         field(class, i, 0, c);
     }
     c.extend([Call(static_call(class,UNICAST,"exportObject","(Ljava/rmi/Remote;ILjava/rmi/server/RMIClientSocketFactory;Ljava/rmi/server/RMIServerSocketFactory;)Ljava/rmi/Remote;",l)?),Drop]);

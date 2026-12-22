@@ -241,38 +241,6 @@ pub(super) fn inherited<R: Read + Seek>(
     Ok(())
 }
 
-pub(super) fn finder<R: Read + Seek>(
-    method: Method,
-    l: &mut Linker<R>,
-    c: &mut Vec<W<'static>>,
-) -> Result<()> {
-    match method {
-        Method::Finder => {
-            c.extend([
-                W::LocalGet(0),
-                cast(l.classes.load("[Ljava/nio/file/Path;")?),
-                W::ArrayLen,
-            ]);
-            fail_if(Builtin::UnsupportedOperationException, l, c);
-            c.push(W::StructNewDefault(
-                l.builtin_instance(Builtin::Language(Class::EmptyModuleFinder)),
-            ));
-        }
-        Method::FindEmpty => {
-            nonnull(1, l, c);
-            c.push(W::Call(factory(
-                OPTIONAL,
-                "empty",
-                "()Ljava/util/Optional;",
-                l,
-            )?));
-        }
-        Method::AllEmpty => set_of(std::iter::empty(), l, c)?,
-        _ => unreachable!(),
-    }
-    Ok(())
-}
-
 pub(super) fn change<R: Read + Seek>(
     method: Method,
     class: u32,
@@ -302,9 +270,17 @@ pub(super) fn change<R: Read + Seek>(
         install::grant(module, op, l, c)?;
         c.push(W::LocalGet(0));
     } else {
-        c.extend(exceptions::throw_new(
-            l.exception(Builtin::UnsupportedOperationException),
-        ));
+        let module = l.classes.load_builtin(MODULE);
+        c.extend([
+            W::LocalGet(1),
+            cast(module),
+            W::I32Const(1),
+            W::StructSet {
+                struct_type_index: module,
+                field_index: super::super::module::NATIVE_ACCESS,
+            },
+            W::LocalGet(0),
+        ]);
     }
     Ok(())
 }

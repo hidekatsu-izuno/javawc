@@ -228,7 +228,9 @@ async fn respond(
             let (layout, reports) = std::sync::mpsc::sync_channel(64);
             let (metrics, replies) = std::sync::mpsc::sync_channel(1);
             let completion = output.clone();
+            let pointer = Arc::new(Mutex::new(Vec::new()));
             let display = Display {
+                pointer: pointer.clone(),
                 viewport: Mutex::new(viewport),
                 events: Mutex::new(events),
                 reports: Mutex::new(reports),
@@ -265,7 +267,7 @@ async fn respond(
             if let Err(error) = worker {
                 eprintln!("browser thread: {error}");
             } else if let Err(error) =
-                session(TokioIo::new(socket), input, metrics, layout, frames).await
+                session(TokioIo::new(socket), input, metrics, layout, pointer, frames).await
             {
                 // A browser closing a tab can drop TCP before the close reply.
                 if !error.downcast_ref::<std::io::Error>().is_some_and(|e| {
@@ -290,6 +292,8 @@ async fn respond(
 
 type Frame = (u8, Vec<u8>);
 pub(super) struct Display {
+    // Desktop (x,y), then (component id,local x,local y) from target to root.
+    pointer: Arc<Mutex<Vec<u16>>>,
     viewport: Mutex<Option<[u16; 2]>>,
     events: Mutex<std::sync::mpsc::Receiver<Vec<u16>>>,
     reports: Mutex<std::sync::mpsc::Receiver<Vec<u16>>>,
@@ -354,6 +358,9 @@ impl Display {
                 let Some(display) = runtime(caller.data_mut()).display.clone() else {
                     return Ok(-1);
                 };
+                if message.is_none() && pixels.is_none() && input.is_none() {
+                    return Ok(0); // GraphicsEnvironment display probe
+                }
                 let frame = if let Some(text) = message {
                     wasmtime::ensure!(
                         text.len(&mut caller)? <= 1024 * 1024,
@@ -391,6 +398,32 @@ impl Display {
                         );
                         buffer.copy_i16_range_from_slice(&mut caller, 0, &report)?;
                         return Ok(report.len() as i32);
+                    }
+                    if message == "pointer"
+                        && let Some(buffer) = input.as_ref()
+                    {
+                        wasmtime::ensure!(buffer.len(&mut caller)? == 2, "invalid pointer query");
+                        let mut query = [0; 2];
+                        buffer.copy_i16_range_to_slice(&mut caller, 0, &mut query)?;
+                        let [id, children] = query;
+                        let sample = display.pointer.lock_unpoisoned();
+                        if sample.is_empty() {
+                            return Ok(0);
+                        }
+                        let coords = if id == 0 {
+                            &sample[..2]
+                        } else {
+                            let mut hits = sample[2..].chunks_exact(3);
+                            let hit = if children == 0 {
+                                hits.next().filter(|row| row[0] == id)
+                            } else {
+                                hits.find(|row| row[0] == id)
+                            };
+                            let Some(row) = hit else { return Ok(0) };
+                            &row[1..]
+                        };
+                        buffer.copy_i16_range_from_slice(&mut caller, 0, coords)?;
+                        return Ok(2);
                     }
                     if message == "viewport"
                         && let Some(buffer) = input.as_ref()
@@ -449,6 +482,7 @@ enum BrowserValue {
         backward: bool,
     },
     Bounds(Vec<(u16, u16, i32, i32, i32, i32)>),
+    ScreenBounds(Vec<(u16, u16, i32, i32, i32, i32, i32, i32)>),
     Grid {
         origin: [i32; 2],
         rtl: bool,
@@ -460,6 +494,15 @@ fn browser_event(text: &str) -> Result<Vec<u16>> {
     let (id, op, value): (u16, u16, BrowserValue) = serde_json::from_str(text)?;
     let mut event = vec![id, op];
     match (op, value) {
+        (30, BrowserValue::Metrics(coords)) if id == 0 => {
+            ensure!(
+                coords.is_empty() || (coords.len() <= 2 + 3 * 4096 && coords.len() % 3 == 2),
+                "invalid pointer report"
+            );
+            for n in coords {
+                event.push(u16::try_from(n).context("invalid pointer coordinate")?);
+            }
+        }
         (19, BrowserValue::Metrics(coords)) => {
             ensure!(coords.len() == 2, "invalid popup coordinates");
             for n in coords {
@@ -587,6 +630,16 @@ fn browser_event(text: &str) -> Result<Vec<u16>> {
                 event.extend([n as u16, (n >> 16) as u16]);
             }
         }
+        (31 | 32, BrowserValue::ScreenBounds(rows)) => {
+            ensure!(!rows.is_empty() && rows.len() <= 4096, "invalid bounds count");
+            for (child, parent, x, y, width, height, dx, dy) in rows {
+                ensure!(width >= 0 && height >= 0, "invalid component size");
+                event.extend([child, parent]);
+                for n in [x, y, width, height, dx, dy] {
+                    event.extend([n as u16, (n >> 16) as u16]);
+                }
+            }
+        }
         (12 | 23, BrowserValue::Bounds(rows)) => {
             ensure!(
                 !rows.is_empty() && rows.len() <= 4096,
@@ -610,6 +663,7 @@ async fn session(
     input: std::sync::mpsc::SyncSender<Vec<u16>>,
     metrics: std::sync::mpsc::SyncSender<Vec<u16>>,
     layout: std::sync::mpsc::SyncSender<Vec<u16>>,
+    pointer: Arc<Mutex<Vec<u16>>>,
     mut frames: mpsc::Receiver<Frame>,
 ) -> Result<()> {
     use wire::Incoming::*;
@@ -659,11 +713,17 @@ async fn session(
                 }
                 let mut event = browser_event(&text)?;
                 text.clear();
-                if matches!(event[1], 21..=23) {
+                if event[1] == 30 {
+                    // A position sample is independent of the event loop. It
+                    // neither dispatches a Java event nor requests a snapshot.
+                    *pointer.lock_unpoisoned() = event.split_off(2);
+                } else if matches!(event[1], 21..=23 | 32) {
                     // Keep synchronous measurements separate from queued user input.
-                    if event[1] != 21 {
-                        event[1] -= 11;
-                    }
+                    event[1] = match event[1] {
+                        32 => 31,
+                        21 => 21,
+                        op => op - 11,
+                    };
                     layout
                         .try_send(event)
                         .context("layout report queue full or closed")?;

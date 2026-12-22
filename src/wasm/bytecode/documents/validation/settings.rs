@@ -14,19 +14,30 @@ const ACCESS: [&str; 2] = [
     "http://javax.xml.XMLConstants/property/accessExternalSchema",
 ];
 
-pub(super) fn reset(class: u32, legacy: bool, c: &mut Vec<W<'static>>) {
-    if !legacy {
+// Snapshot the immutable Schema settings, not the factory's live options.
+// Keep construction and reset in lockstep, including Java 8's secure flag.
+const INITIAL: [(u32, u32); 3] = [(VALIDATOR_INSECURE, 3), (5, 5), (6, 4)];
+
+pub(super) fn initial(schema: u32, c: &mut Vec<W<'static>>) {
+    for (_, source) in INITIAL {
+        field(schema, source, 0, c);
+    }
+    c.push(W::LocalGet(0)); // Validator slot 7 retains the original Schema.
+}
+
+pub(super) fn reset(class: u32, schema: u32, c: &mut Vec<W<'static>>) {
+    for (slot, source) in INITIAL {
+        c.extend([W::LocalGet(0), cast(class)]);
+        field(class, 7, 0, c);
         c.extend([
-            W::LocalGet(0),
-            cast(class),
-            W::I32Const(0),
-            store(class, VALIDATOR_INSECURE),
+            cast(schema),
+            W::StructGet {
+                struct_type_index: schema,
+                field_index: source,
+            },
+            store(class, slot),
         ]);
     }
-    c.extend([W::LocalGet(0), cast(class), NONE, store(class, 5)]);
-    c.extend([W::LocalGet(0), cast(class)]);
-    field(class, 7, 0, c);
-    c.push(store(class, 6));
 }
 
 pub(super) fn emit<R: Read + Seek>(
@@ -330,5 +341,6 @@ pub(super) fn finish_schema<R: Read + Seek>(
         c.push(W::I32Const(0));
     }
     field(class, 5, 0, c);
+    field(class, 4, 0, c);
     c.push(W::StructNew(instance(SchemaImpl, l)));
 }

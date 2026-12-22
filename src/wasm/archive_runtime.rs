@@ -28,6 +28,14 @@ pub mod awt_layout {
     pub const BORDER: i32 = 3;
     pub const BAG: i32 = 4;
     pub const FLOW_MINIMUM: i32 = 5;
+    pub const BAG_MINIMUM: i32 = 6;
+    // A GridBag record has an optional baseline query after the rectangle:
+    // original baseline, maximum ascent, available descent and top inset.
+    pub const GRID_BAG_RECORD: i32 = 9;
+    pub const CHECK_BASELINE: i32 = 2;
+    pub const STRETCH_BASELINE: i32 = 3;
+    pub const TRACK_LIMIT: i32 = 4096;
+    pub const REPORT_WORDS: i32 = 9 + 2 * TRACK_LIMIT * 6;
 }
 
 pub mod bidi {
@@ -1818,6 +1826,7 @@ mod import_table {
     }
 
     define_imports! {
+        AwtLayoutBounds => "awt-layout-bounds" : [I32, STRUCT_REF, ARRAY_REF, ARRAY_REF, ARRAY_REF, STRUCT_REF, I32, I32, I32, ARRAY_REF, ARRAY_REF] -> [I32],
         AwtLayoutSize => "awt-layout-size" : [I32, STRUCT_REF, ARRAY_REF, ARRAY_REF, ARRAY_REF] -> [I32, I32],
         BrowserExchange => "browser-exchange" : [NULLABLE_ARRAY, NULLABLE_ARRAY, NULLABLE_ARRAY] -> [I32],
         ProcessEnvironment => "process-environment" : [ARRAY_REF, ARRAY_REF] -> [ARRAY_REF],
@@ -2267,6 +2276,10 @@ mod import_table {
         SourceNameCheck => "source-name-check" : [ARRAY_REF, I32, I32, I32] -> [I32],
         ParseRuntimeVersion => "parse-runtime-version" : [ARRAY_REF, ARRAY_REF] -> [NULLABLE_ARRAY],
         CompareRuntimeVersions => "compare-runtime-versions" : [ARRAY_REF, ARRAY_REF, I32] -> [I32],
+        ScanModulePath => "scan-module-path" : [ARRAY_REF, I32, I32] -> [EXTERN, I32, NULLABLE_ARRAY],
+        PathModuleEntry => "path-module-entry" : [EXTERN_REF, I32, ARRAY_REF] -> [EXTERN_REF, EXTERN_REF, I32, ARRAY_REF, ARRAY_REF],
+        PathModuleResource => "path-module-resource" : [EXTERN_REF, ARRAY_REF] -> [NULLABLE_ARRAY],
+        PathModuleNames => "path-module-names" : [EXTERN_REF, ARRAY_REF, STRUCT_REF, ARRAY_REF] -> [ARRAY_REF],
         ReadModuleDescriptor => "read-module-descriptor" : [ARRAY_REF, ARRAY_REF, I32, I32] -> [EXTERN, I32, I32, ARRAY_REF],
         ModuleDescriptorText => "module-descriptor-text" : [EXTERN_REF, I32, ARRAY_REF] -> [NULLABLE_ARRAY],
         ModuleDescriptorNames => "module-descriptor-names" : [EXTERN_REF, I32, ARRAY_REF, STRUCT_REF, ARRAY_REF] -> [ARRAY_REF],
@@ -2283,6 +2296,7 @@ mod import_table {
         JavadocTask => "javadoc-task" : [ARRAY_REF, ARRAY_REF, I32] -> [I32],
         JavaCompilerOption => "java-compiler-option" : [ARRAY_REF, I32] -> [I32],
         RunJavaCompiler => "run-java-compiler" : [ARRAY_REF, I32, ARRAY_REF] -> [I32, NULLABLE_ARRAY],
+        JavaCompilationLevelError => "java-compilation-level-error" : [ARRAY_REF, I32, ARRAY_REF] -> [NULLABLE_ARRAY],
         ValidateJavaCompilationTask => "validate-java-compilation-task" : [ARRAY_REF, I32, ARRAY_REF] -> [NULLABLE_ARRAY],
         CompileJavaTask => "compile-java-task" : [ARRAY_REF, ARRAY_REF, I32, I32, ARRAY_REF] -> [I32, I64, I64, I64, I64, NULLABLE_ARRAY, EXTERN],
         CompileJavaTaskWithLocations => "compile-java-task-with-locations" : [ARRAY_REF, ARRAY_REF, I32, I32, ARRAY_REF, NULLABLE_ARRAY, NULLABLE_ARRAY] -> [I32, I64, I64, I64, I64, NULLABLE_ARRAY, EXTERN],
@@ -2888,11 +2902,14 @@ mod import_table {
         SignatureState => "signature-state" : [EXTERN_REF] -> [I32],
         SignatureUpdate => "signature-update" : [EXTERN_REF, NULLABLE_ARRAY, I32, I32] -> [I32],
         SignatureFinish => "signature-finish" : [EXTERN_REF, I32, NULLABLE_ARRAY, I32, I32, ARRAY_REF] -> [I32, I32, NULLABLE_ARRAY],
+        FontItalicAngle => "font-italic-angle" : [EXTERN_REF, F32] -> [F32],
         FontStrike => "font-strike" : [EXTERN_REF, F64, F64, F64, F64, F64, F64, I32] -> [EXTERN_REF],
         FontLineMetrics => "font-line-metrics" : [EXTERN_REF, F32] -> [EXTERN_REF],
         TextLayout => "text-layout" : [EXTERN_REF, ARRAY_REF, F32, I32] -> [EXTERN_REF],
         TextLayoutTracked => "text-layout-tracked" : [EXTERN_REF, ARRAY_REF, F32, I32, F32] -> [EXTERN_REF],
         TextMeasure => "text-measure" : [EXTERN_REF, I32] -> [F32],
+        TextPixels => "text-pixels" : [EXTERN_REF, EXTERN_REF, F32, F32, F32, I32, I32, F64, F64, F64, F64, F64, F64] -> [I32, I32, I32, I32],
+        GlyphPixels => "glyph-pixels" : [EXTERN_REF, I32, F32, F32, I32, I32, F64, F64, F64, F64, F64, F64] -> [I32, I32, I32, I32],
         TextGeometry => "text-geometry" : [EXTERN_REF, EXTERN_REF, F32, I32, I32, I32, F32, F32] -> [EXTERN_REF],
         TextStyled => "text-styled" : [ARRAY_REF, ARRAY_REF, ARRAY_REF, I32] -> [EXTERN_REF],
         TextBackground => "text-background" : [EXTERN_REF, I32, F32, F32] -> [EXTERN_REF],
@@ -2900,7 +2917,12 @@ mod import_table {
         TextStyleRun => "text-style-run" : [EXTERN_REF, I32] -> [EXTERN_REF],
         TextRun => "text-run" : [EXTERN_REF, EXTERN_REF, F32] -> [EXTERN_REF],
         TextJustify => "text-justify" : [EXTERN_REF,F32] -> [EXTERN_REF],
+        TextVisualRanges => "text-visual-ranges" : [EXTERN_REF, I32, I32, ARRAY_REF] -> [ARRAY_REF],
+        TextHighlight => "text-highlight" : [EXTERN_REF, I32, I32, I32, I32, F64, F64, F64, F64] -> [EXTERN_REF],
         TextRanges => "text-ranges" : [EXTERN_REF, F32, F32, ARRAY_REF] -> [ARRAY_REF],
+        TextHasPath => "text-has-path" : [EXTERN_REF] -> [I32],
+        TextMapPoint => "text-map-point" : [EXTERN_REF, F64, F64, I32, I32] -> [F64, F64, I32],
+        TextHitTest => "text-hit-test" : [EXTERN_REF, F32, F32, I32, F64, F64] -> [I32],
         TextCaret => "text-caret" : [EXTERN_REF, I32, I32, F32] -> [I32],
         TextLevel => "text-level" : [EXTERN_REF, I32] -> [I32],
         GraphicsTransform => "graphics-transform" : [F64, F64, F64, F64, F64, F64] -> [EXTERN, I32, I32],
@@ -3222,6 +3244,7 @@ mod import_table {
         WriteHttpUrlOutput => "write-http-url-output" : [EXTERN_REF, NULLABLE_ARRAY, I32, I32] -> [I32],
         HttpUrlOutputControl => "http-url-output-control" : [EXTERN_REF, I32] -> [I32],
         ConfigureHttpUrlOutput => "configure-http-url-output" : [EXTERN_REF, I32, I64] -> [],
+        UrlModifiedDate => "url-modified-date" : [I64, ARRAY_REF] -> [NULLABLE_ARRAY],
         FileUrlMetadata => "file-url-metadata" : [NULLABLE_ARRAY, I32] -> [I64],
         SocketRead => "socket-read" : [EXTERN_REF, NULLABLE_ARRAY, I32, I32] -> [I32],
         SocketWrite => "socket-write" : [EXTERN_REF, NULLABLE_ARRAY, I32, I32] -> [I32],
@@ -3420,6 +3443,8 @@ mod import_table {
         ZipExtraTimes => "zip-extra-times" : [ARRAY_REF, I32] -> [I64, I64, I64],
         ZipOutputEntryTimed => "zip-output-entry-timed" : [EXTERN_REF, ARRAY_REF, ARRAY_REF, NULLABLE_ARRAY, NULLABLE_ARRAY, I32, I64, I64, I64, I64, I64, I64, I64, I32, ARRAY_REF] -> [NULLABLE_ARRAY, NULLABLE_ARRAY],
         JarUrlParts => "jar-url-parts" : [ARRAY_REF, I32] -> [NULLABLE_ARRAY, NULLABLE_ARRAY, NULLABLE_ARRAY, NULLABLE_ARRAY],
+        JarUrlModified => "jar-url-modified" : [I64, ARRAY_REF] -> [I64],
+        JarUrlLength => "jar-url-length" : [I64, ARRAY_REF] -> [I64],
         JarUrlLookup => "jar-url-lookup" : [I64, ARRAY_REF] -> [I64, I32],
         JarUrlCacheGet => "jar-url-cache-get" : [ARRAY_REF, I64, STRUCT_REF] -> [NULLABLE_STRUCT],
         JarUrlCachePut => "jar-url-cache-put" : [ARRAY_REF, I64, STRUCT_REF, EXTERN_REF] -> [],

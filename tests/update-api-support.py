@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Refresh the Java SE inventory and compatibility package counts, preserving runtime notes."""
+"""Refresh package counts in COMPATIBILITY.md, preserving runtime notes."""
 import os
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -36,8 +36,12 @@ def compare(classes):
 
 def counts(report):
     rows = {}
+    modules = {}
+    module = None
     package_table = False
     for line in report.splitlines():
+        if line.startswith("## "):
+            module = line[3:].strip()
         if line.startswith("| Package |"):
             package_table = True
         elif not line.startswith("|"):
@@ -50,17 +54,32 @@ def counts(report):
             if any(len(pair) != 2 or not 0 <= pair[0] <= pair[1] for pair in values):
                 raise ValueError(f"Invalid declaration counts: {line}")
             rows[name] = values
+            if module:
+                modules[name] = module
     if not rows:
         raise ValueError("No package counts in report")
-    return rows
+    return rows, modules
 
 
-def render(document, se, jakarta):
+def render(document, java, jakarta):
+    se, modules = counts(java)
+    jakarta, _ = counts(jakarta)
+    if modules.keys() != se.keys():
+        raise ValueError("Missing module for a Java SE package")
+    version = next(line for line in java.splitlines() if line.startswith("Generated with OpenJDK "))
+
     before, original = document.split(BEGIN)
     old, after = original.split(END)
     notes = {}
+    module_column = False
     for line in old.splitlines():
+        if line.startswith("| Module |"):
+            module_column = True
+        elif line.startswith("| Package |"):
+            module_column = False
         if line.startswith("| `"):
+            if module_column:
+                line = line.split("|", 2)[2]
             label, _, _, _, note = line.strip("|").split("|", 4)
             package = label.strip().strip("`")
             if package in notes:
@@ -73,34 +92,41 @@ def render(document, se, jakarta):
     if lost:
         raise ValueError(f"Check notes before removing packages: {lost}")
 
-    def row(label, values, note):
+    def row(label, values, note, module=None):
         cells = [f"{n:,}/{total:,}" if total else "—" for n, total in values]
-        return "| " + " | ".join([label, *cells, note]) + " |"
+        prefix = [] if module is None else [module]
+        return "| " + " | ".join([*prefix, label, *cells, note]) + " |"
 
-    header = ["| Package | Types | Methods + constructors | Fields | Runtime notes |",
-              "|---|---:|---:|---:|---|"]
-    lines = header.copy()
-    for label, group in [("Java SE 25", se), ("Jakarta", jakarta)]:
+    lines = []
+    for heading, label, group in [("Java SE packages", "Java SE 25", se),
+                                  ("Jakarta packages", "Jakarta", jakarta)]:
+        lines += [f"### {heading}", ""]
+        header = ["| Package | Types | Methods + constructors | Fields | Runtime notes |",
+                  "|---|---:|---:|---:|---|"]
+        if group is se:
+            lines += [version, ""]
+            header = ["| Module " + header[0], "|---" + header[1]]
+        lines += header
         totals = []
         for column in zip(*group.values()):
             matched, reference = zip(*column)
             totals.append((sum(matched), sum(reference)))
         covered = sum(values[0][0] > 0 for values in group.values())
         summary = f"{covered}/{len(group)} packages have at least one matching type."
-        lines.append(row(f"**{label} total**", totals, summary))
-    missing = []
-    for pkg, values in sorted(packages.items()):
-        target = lines if any(n for n, _ in values) else missing
-        target.append(row(f"`{pkg}`", values, notes.get(pkg, "")))
-    if missing:
-        lines += ["", "<details>", f"<summary>Packages with no matching declarations ({len(missing)})</summary>",
-                  "", *header, *missing, "", "</details>"]
-    return before + BEGIN + "\n\n" + "\n".join(lines) + "\n\n" + END + after
+        lines.append(row(f"**{label} total**", totals, summary, "" if group is se else None))
+        missing = []
+        for pkg, values in sorted(group.items()):
+            target = lines if any(n for n, _ in values) else missing
+            module = f"`{modules[pkg]}`" if group is se else None
+            target.append(row(f"`{pkg}`", values, notes.get(pkg, ""), module))
+        if missing:
+            lines += ["", "<details>", f"<summary>Packages with no matching declarations ({len(missing)})</summary>",
+                      "", *header, *missing, "", "</details>"]
+        lines.append("")
+    return before + BEGIN + "\n\n" + "\n".join(lines) + "\n" + END + after
 
 
 if __name__ == "__main__":
     java, jakarta = inventories()
     document = ROOT / "docs/COMPATIBILITY.md"
-    updated = render(document.read_text(), counts(java), counts(jakarta))
-    (ROOT / "docs/JAVA_SE_25.md").write_text(java)
-    document.write_text(updated)
+    document.write_text(render(document.read_text(), java, jakarta))

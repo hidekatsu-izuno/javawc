@@ -36,12 +36,43 @@ pub(super) struct Registry {
     pub(super) messages: messages::Messages,
     pub(super) extractors: extractor::Extractors,
     pub(super) executable: bool,
+    pub(super) track_visits: bool,
+    pub(super) next_site: std::cell::Cell<i32>,
     pub(super) custom_interpolator: bool,
     pub(super) custom_names: bool,
     pub(super) custom_factory: bool,
     pub(super) cross: bool,
     pub(super) xml_invalid: Option<std::collections::BTreeSet<String>>,
     pub(super) invalid: std::collections::BTreeSet<String>,
+}
+
+#[derive(Clone, Copy)]
+pub(super) struct RuleId<'a> {
+    inherited: u32,
+    direct: Option<(&'a str, u32)>,
+}
+
+impl RuleId<'_> {
+    pub(super) fn emit<R: Read + Seek>(
+        self,
+        l: &mut Linker<R>,
+        c: &mut Code,
+        requested: impl FnOnce(&mut Linker<R>, &mut Code),
+    ) -> Result<()> {
+        c.push(W::I32Const(self.inherited as i32));
+        if let Some((group, direct)) = self.direct {
+            let owner = l.classes.load(group)?;
+            c.push(W::I32Const(direct as i32));
+            requested(l, c);
+            c.extend([
+                W::Call(l.class_mirror(owner).1),
+                W::RefEq,
+                W::I32Eqz,
+                W::Select,
+            ]);
+        }
+        Ok(())
+    }
 }
 
 impl Definition {
@@ -164,7 +195,7 @@ impl Registry {
 
     pub(super) fn affected(
         &self,
-        rules: &[RuntimeAnnotation],
+        rules: &[index::Rule],
         targets: &[container::TargetRules],
     ) -> bool {
         self.has_overrides()
@@ -174,10 +205,28 @@ impl Registry {
                 .any(|a| self.overridden.contains(&a.descriptor))
     }
 
-    fn violation_id(&self, a: &RuntimeAnnotation) -> u32 {
-        let id = self.id(a);
-        if self.executable { !id } else { id }
+    pub(super) fn descriptor_id<'a>(&self, a: &'a index::Rule) -> RuleId<'a> {
+        RuleId {
+            inherited: self.id(a),
+            direct: a
+                .implicit
+                .as_deref()
+                .map(|owner| (owner, self.id(&a.declared()))),
+        }
     }
+
+    fn violation_id<'a>(&self, a: &'a index::Rule) -> RuleId<'a> {
+        // Executable validation always has a concrete receiver or constructor.
+        if self.executable {
+            RuleId {
+                inherited: !self.id(a),
+                direct: None,
+            }
+        } else {
+            self.descriptor_id(a)
+        }
+    }
+
     pub(super) fn contains(&self, d: &str) -> bool {
         self.definitions.contains_key(d)
     }
@@ -204,7 +253,7 @@ impl Registry {
     fn validator<R: Read + Seek>(
         &self,
         name: &str,
-        a: &RuntimeAnnotation,
+        a: &index::Rule,
         declared_type: &str,
         key: Option<PathName>,
         layers: &[container::Layer],
@@ -232,7 +281,7 @@ impl Registry {
         let cache_key = |c: &mut Code| {
             c.extend([
                 W::LocalGet(0),
-                W::I32Const(rule as i32),
+                W::I32Const(rule.inherited as i32),
                 W::Call(declared),
                 W::I32Const(class as i32),
             ])

@@ -604,9 +604,50 @@ impl DefinitionInput {
                 )?;
                 code.extend([W::LocalGet(anchor), W::Call(get_module)]);
             } else {
-                let unnamed =
-                    loader_method(linker, loader, "getUnnamedModule", "()Ljava/lang/Module;")?;
-                code.extend([W::LocalGet(receiver), W::Call(unnamed)]);
+                // ModuleLayer.defineModules assigns packages to a loader before
+                // its first class is defined. Fall back to its unnamed module.
+                documents::field(loader, super::LOADER_MODULES, receiver, code);
+                code.extend([
+                    W::LocalTee(module),
+                    W::RefIsNull,
+                    W::I32Eqz,
+                    W::If(BlockType::Empty),
+                    W::LocalGet(module),
+                    W::LocalGet(binary),
+                    W::I32Const(i32::from(b'.')),
+                    W::Call(documents::virtual_call(
+                        Builtin::String,
+                        "lastIndexOf",
+                        "(I)I",
+                        linker,
+                    )?),
+                    W::LocalSet(next),
+                ]);
+                super::loader::package_name(binary, next, linker, code)?;
+                code.extend([
+                    W::Call(super::class_map_call(
+                        linker,
+                        "get",
+                        "(Ljava/lang/Object;)Ljava/lang/Object;",
+                    )?),
+                    W::LocalSet(module),
+                    W::I32Const(0),
+                    W::LocalSet(next),
+                    W::End,
+                    W::LocalGet(module),
+                    W::RefIsNull,
+                    W::If(BlockType::Result(PAYLOAD)),
+                    W::LocalGet(receiver),
+                    W::Call(loader_method(
+                        linker,
+                        loader,
+                        "getUnnamedModule",
+                        "()Ljava/lang/Module;",
+                    )?),
+                    W::Else,
+                    W::LocalGet(module),
+                    W::End,
+                ]);
             }
             code.push(W::LocalSet(module));
         }
@@ -1083,16 +1124,22 @@ impl DefinitionHierarchy {
         code.extend([W::I32Eqz, W::If(BlockType::Empty)]);
         self.throw(Builtin::IllegalAccessError, self.name, linker, code);
         if linker.classes.target_release() >= 9 {
-            // Public supertypes still require a runtime export to the defining
-            // module. A qualified export to a later layer may not be active.
+            // The lookup class or defining loader determines the source
+            // module. Readability is checked before qualified exports.
             let module = Builtin::Language(crate::wasm::bytecode::language::Class::Module);
+            let can_read =
+                documents::virtual_call(module, "canRead", "(Ljava/lang/Module;)Z", linker)?;
             let exported = documents::virtual_call(
                 module,
                 "isExported",
                 "(Ljava/lang/String;Ljava/lang/Module;)Z",
                 linker,
             )?;
-            code.push(W::Else);
+            code.extend([W::Else, W::LocalGet(self.module)]);
+            documents::field(self.class, MODULE, result, code);
+            code.extend([W::Call(can_read), W::I32Eqz, W::If(BlockType::Empty)]);
+            self.access_error(result, index.is_some(), true, linker, code)?;
+            code.push(W::End);
             documents::field(self.class, MODULE, result, code);
             documents::field(self.class, super::lookup::PACKAGE_NAME, result, code);
             code.extend([
@@ -1101,7 +1148,8 @@ impl DefinitionHierarchy {
                 W::I32Eqz,
                 W::If(BlockType::Empty),
             ]);
-            self.throw(Builtin::IllegalAccessError, self.name, linker, code);
+            self.access_error(result, index.is_some(), false, linker, code)?;
+            code.push(W::End);
         }
         code.push(W::End);
 
@@ -1191,6 +1239,56 @@ impl DefinitionHierarchy {
             cast(self.class),
             W::Call(linker.import(Import::RecordDefinedSupertype)),
         ]);
+        Ok(())
+    }
+
+    fn access_error<R: Read + Seek>(
+        &self,
+        result: u32,
+        interface: bool,
+        unreadable: bool,
+        linker: &mut Linker<R>,
+        code: &mut Vec<W<'static>>,
+    ) -> Result<()> {
+        use crate::wasm::bytecode::{concat::word, language};
+        let prefix = if interface {
+            "superinterface check failed: class "
+        } else {
+            "superclass access check failed: class "
+        };
+        let mut target = Vec::new();
+        documents::field(self.class, MODULE, result, &mut target);
+        let target = language::module::access_name(&target, linker)?;
+        let source = language::module::access_name(&[W::LocalGet(self.module)], linker)?;
+        let mut detail = vec![
+            W::Call(word(prefix, linker)),
+            W::LocalGet(self.binary),
+            W::Call(word(" (in ", linker)),
+        ];
+        detail.extend_from_slice(&source);
+        detail.push(W::Call(word(") cannot access class ", linker)));
+        documents::field(self.class, super::lookup::NAME, result, &mut detail);
+        detail.push(W::Call(word(" (in ", linker)));
+        detail.extend_from_slice(&target);
+        detail.push(W::Call(word(") because ", linker)));
+        if unreadable {
+            detail.extend(source);
+            detail.push(W::Call(word(" does not read ", linker)));
+            detail.extend(target);
+            detail.push(W::Call(linker.concatenate_strings(12)));
+        } else {
+            detail.extend(target);
+            detail.push(W::Call(word(" does not export ", linker)));
+            documents::field(self.class, super::lookup::PACKAGE_NAME, result, &mut detail);
+            detail.push(W::Call(word(" to ", linker)));
+            detail.extend(source);
+            detail.push(W::Call(linker.concatenate_strings(14)));
+        }
+        exceptions::throw_new_with_detail(
+            linker.exception(Builtin::IllegalAccessError),
+            detail,
+            code,
+        );
         Ok(())
     }
 

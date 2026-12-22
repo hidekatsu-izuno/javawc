@@ -84,3 +84,63 @@ fn sort(mut rows: &mut [(i32, usize)]) {
         }
     }
 }
+
+/// Boot creates a virtual ZIP for each class path directory. Work from the
+/// physical records, including duplicate names, without expanding any payload.
+pub(super) fn directory_lengths<R: Read + Seek>(
+    input: &mut R,
+    directories: &mut BTreeMap<&[u8], u64>,
+) -> Result<()> {
+    use std::io::SeekFrom;
+
+    let mut archive = zip::unstable::read::ZipIterable::try_new(input, Default::default())?;
+    let files = archive.files()?;
+    while let Some(record) = files.next() {
+        let record = record?;
+        let name = record.name_raw();
+        let mut overhead = None;
+        for (i, &byte) in name.iter().enumerate() {
+            if byte != b'/' || i + 1 == name.len() {
+                continue;
+            }
+            let Some(total) = directories.get_mut(&name[..=i]) else {
+                continue;
+            };
+            let headers = if let Some(headers) = overhead {
+                headers
+            } else {
+                let reader = files.reader_mut();
+                // In particular a ZIP64 local header can contain sizes even
+                // when the central record has no ZIP64 extra field.
+                reader.seek(SeekFrom::Start(record.central_header_start()))?;
+                let mut central = [0; 46];
+                reader.read_exact(&mut central)?;
+                let central_extra = u16::from_le_bytes([central[30], central[31]]);
+                reader.seek(SeekFrom::Start(record.header_start()))?;
+                let mut local = [0; 30];
+                reader.read_exact(&mut local)?;
+                let local_name = u16::from_le_bytes([local[26], local[27]]);
+                let local_extra = u16::from_le_bytes([local[28], local[29]]);
+                let mut headers = 30 + 46 + u64::from(central_extra)
+                    + u64::from(local_extra) + record.comment_raw().len() as u64;
+                if record.flags().is_using_data_descriptor() {
+                    let offset = record.header_start()
+                        .checked_add(30 + u64::from(local_name) + u64::from(local_extra))
+                        .and_then(|start| start.checked_add(record.compressed_size()))
+                        .context("Boot data descriptor offset overflow")?;
+                    reader.seek(SeekFrom::Start(offset))?;
+                    let mut signature = [0; 4];
+                    reader.read_exact(&mut signature)?;
+                    headers += if signature == *b"PK\x07\x08" { 16 } else { 12 };
+                }
+                overhead = Some(headers);
+                headers
+            };
+            let relative = name.len() - (i + 1);
+            *total = total.checked_add(headers + 2 * relative as u64)
+                .and_then(|n| n.checked_add(record.compressed_size()))
+                .context("Boot directory length overflow")?;
+        }
+    }
+    Ok(())
+}

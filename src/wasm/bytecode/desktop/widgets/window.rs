@@ -5,7 +5,7 @@ use W::*;
 const E: BlockType = BlockType::Empty;
 const WIN: Builtin = Builtin::Desktop(Window);
 pub(super) const FOCUS: u32 = OWNER + 9;
-pub(super) const DISPLAYABLE: u32 = OWNER + 10;
+const DISPOSING: u32 = OWNER + 10;
 pub(super) const BARE: u32 = OWNER + 11;
 pub(super) const OPACITY: u32 = OWNER + 12;
 const SHOW_WITH_OWNER: u32 = OWNER + 13;
@@ -28,6 +28,7 @@ pub(super) const RANK: u32 = OWNER + 4;
 #[derive(Clone, Copy)]
 pub(in crate::wasm::bytecode) enum Operation {
     Init(bool, bool),
+    AddNotify,
     Pack,
     Decorate,
     Opacity,
@@ -37,7 +38,8 @@ pub(in crate::wasm::bytecode) enum Operation {
     IsAlwaysOnTop,
     Active(bool),
     Focused,
-    Visible,
+    Show,
+    Hide,
     Dispose,
 }
 
@@ -115,7 +117,7 @@ impl Operation {
             }
             Self::Decorate => {
                 let dialog = class == l.classes.load_builtin(Builtin::Desktop(Dialog));
-                field(class, DISPLAYABLE, 0, c);
+                field(class, hierarchy::PEER, 0, c);
                 invalid_state(
                     if dialog {
                         "The dialog is displayable."
@@ -213,16 +215,23 @@ impl Operation {
                     return Ok(vec![PAYLOAD]);
                 }
             }
+            Self::AddNotify => {
+                // A window can have a hidden owner. Install its peer first.
+                field(class, OWNER, 0, c);
+                c.extend([LocalTee(1), RefIsNull, I32Eqz, If(E)]);
+                realize(1, l, c)?;
+                c.push(End);
+                return hierarchy::peer(true, l, c);
+            }
             Self::Pack => {
-                realize(1, l, c);
+                realize(0, l, c)?;
                 // With no explicit size the HTML container uses its content size.
                 for axis in [WIDTH, HEIGHT] {
                     put(class, 0, axis, W::I32Const(0), c);
                 }
                 return Ok(vec![PAYLOAD]);
             }
-            Self::Visible => {
-                c.extend([W::LocalGet(1), W::If(BlockType::Empty)]);
+            Self::Show => {
                 field(class, HIDDEN, 0, c);
                 c.extend([
                     I32Eqz,
@@ -232,14 +241,15 @@ impl Operation {
                     Return,
                     End,
                 ]);
-                realize(2, l, c);
+                realize(0, l, c)?;
                 put(class, 0, HIDDEN, W::I32Const(0), c);
-                let locals = order(Some(true), true, 2, l, c)?;
-                owned(ChildAction::Restore, 2, l, c)?;
+                events::visibility(true, l, c)?;
+                let locals = order(Some(true), true, 1, l, c)?;
+                owned(ChildAction::Restore, 1, l, c)?;
                 field(class, OPENED, 0, c);
                 c.extend([W::I32Eqz, W::If(BlockType::Empty)]);
                 put(class, 0, OPENED, W::I32Const(1), c);
-                dispatch(0, 2, 3, 200, l, c)?;
+                dispatch(0, 200, l, c)?;
                 c.push(W::End);
                 if l.browser.is_some() {
                     field(class, CHECKED, 0, c);
@@ -254,25 +264,29 @@ impl Operation {
                         W::End,
                     ]);
                 }
-                c.push(Else);
-                owned(ChildAction::Hide, 2, l, c)?;
-                put(class, 0, HIDDEN, I32Const(1), c);
-                order(None, true, 2, l, c)?;
-                c.push(End);
                 return Ok(locals);
+            }
+            Self::Hide => {
+                owned(ChildAction::Hide, 1, l, c)?;
+                hide(class, l, c)?;
+                return order(None, true, 1, l, c);
             }
             Self::Dispose => {
                 put(class, 0, SHOW_WITH_OWNER, I32Const(0), c);
-                field(class, DISPLAYABLE, 0, c);
+                field(class, hierarchy::PEER, 0, c);
                 c.extend([I32Eqz, If(E), Return, End]);
-                put(class, 0, DISPLAYABLE, I32Const(0), c);
+                field(class, DISPOSING, 0, c);
+                c.extend([If(E), Return, End]);
+                put(class, 0, DISPOSING, I32Const(1), c);
                 owned(ChildAction::Dispose, 1, l, c)?;
-                put(class, 0, HIDDEN, I32Const(1), c);
+                hide(class, l, c)?;
+                c.extend([LocalGet(0), Call(virtual_call(COMPONENT, "removeNotify", "()V", l)?)]);
+                put(class, 0, DISPOSING, I32Const(0), c);
                 let locals = order(None, true, 1, l, c)?;
                 field(class, OPENED, 0, c);
                 c.push(W::If(BlockType::Empty));
                 put(class, 0, OPENED, W::I32Const(0), c);
-                dispatch(0, 1, 2, 202, l, c)?;
+                dispatch(0, 202, l, c)?;
                 c.push(W::End);
                 return Ok(locals);
             }
@@ -374,14 +388,19 @@ fn invalid_state<R: Read + Seek>(message: &str, l: &mut Linker<R>, c: &mut Vec<W
     c.push(End);
 }
 
-// Creating a peer also makes the chain of owner windows displayable.
-// Visibility remains independent, including after setVisible(false).
-fn realize<R: Read + Seek>(tmp: u32, l: &mut Linker<R>, c: &mut Vec<W<'static>>) {
-    let win = l.classes.load_builtin(WIN);
-    c.extend([LocalGet(0), LocalSet(tmp), Loop(E)]);
-    put(win, tmp, DISPLAYABLE, I32Const(1), c);
-    field(win, OWNER, tmp, c);
-    c.extend([LocalTee(tmp), RefIsNull, I32Eqz, BrIf(0), End]);
+fn realize<R: Read + Seek>(node: u32, l: &mut Linker<R>, c: &mut Vec<W<'static>>) -> Result<()> {
+    field(l.classes.load_builtin(WIN), hierarchy::PEER, node, c);
+    c.extend([I32Eqz, If(E), LocalGet(node), Call(virtual_call(COMPONENT, "addNotify", "()V", l)?), End]);
+    Ok(())
+}
+
+fn hide<R: Read + Seek>(class: u32, l: &mut Linker<R>, c: &mut Vec<W<'static>>) -> Result<()> {
+    field(class, HIDDEN, 0, c);
+    c.extend([I32Eqz, If(E)]);
+    put(class, 0, HIDDEN, I32Const(1), c);
+    events::visibility(false, l, c)?;
+    c.push(End);
+    Ok(())
 }
 
 // Keep creation order independent of stacking and peer lifetime.
@@ -407,53 +426,15 @@ pub(super) fn append(roots: u32, class: u32, tmp: u32, c: &mut Vec<W<'static>>) 
 
 pub(super) fn dispatch<R: Read + Seek>(
     node: u32,
-    listener: u32,
-    event: u32,
     id: i32,
     l: &mut Linker<R>,
     c: &mut Vec<W<'static>>,
 ) -> Result<()> {
-    let class = l.classes.load_builtin(Builtin::Desktop(Window));
-    let link = l.classes.load_builtin(LINK);
-    let name = match id {
-        200 => "windowOpened",
-        201 => "windowClosing",
-        202 => "windowClosed",
-        203 => "windowIconified",
-        204 => "windowDeiconified",
-        _ => unreachable!(),
-    };
-    let call = virtual_call(Builtin::Desktop(WindowListener), name, WINDOW_EVENT, l)?;
-    field(class, LISTENERS, node, c);
-    c.extend([W::LocalTee(listener), W::RefIsNull, W::If(BlockType::Empty)]);
-    if id == 201 {
-        let dispose = virtual_call(Builtin::Desktop(Window), "dispose", "()V", l)?;
-        c.extend([W::LocalGet(node), W::Call(dispose)]);
-    }
-    c.extend([
-        W::Else,
-        W::LocalGet(node),
-        W::I32Const(id),
-        W::I32Const(0),
-        W::I32Const(0),
-        NIL,
-        W::StructNew(l.builtin_instance(Builtin::Desktop(WindowEvent))),
-        W::LocalSet(event),
-        W::Loop(BlockType::Empty),
-    ]);
-    field(link, 0, listener, c);
-    field(link, 1, listener, c);
-    c.extend([
-        W::LocalSet(listener),
-        W::LocalGet(event),
-        W::Call(call),
-        W::LocalGet(listener),
-        W::RefIsNull,
-        W::I32Eqz,
-        W::BrIf(0),
-        W::End,
-        W::End,
-    ]);
+    // Dispatch also handles AWT 1.0 conversion. Closing is a request, and
+    // only application code decides whether to hide or dispose the window.
+    c.extend([LocalGet(node), LocalGet(node), I32Const(id), I32Const(0),
+        I32Const(0), NIL, StructNew(l.builtin_instance(Builtin::Desktop(WindowEvent))),
+        Call(routing::send(l)?)]);
     Ok(())
 }
 
@@ -560,7 +541,7 @@ fn order<R: Read + Seek>(
     let win = l.classes.load_builtin(WIN);
     let component = l.classes.load_builtin(COMPONENT);
     let insert = base + 7;
-    let [listener, event, node, old, top, rank, max] = [0, 1, 2, 3, 4, 5, 6].map(|i| base + i);
+    let [_, _, node, old, top, rank, max] = [0, 1, 2, 3, 4, 5, 6].map(|i| base + i);
     c.extend([
         GlobalGet(d.active),
         LocalSet(old),
@@ -700,7 +681,7 @@ fn order<R: Read + Seek>(
             I32And,
             If(E),
         ]);
-        change(target, other, id, listener, event, l, c)?;
+        change(target, other, id, l, c)?;
         c.push(End);
     }
     c.push(End);
@@ -725,46 +706,11 @@ pub(super) fn change<R: Read + Seek>(
     node: u32,
     other: u32,
     id: i32,
-    listener: u32,
-    event: u32,
     l: &mut Linker<R>,
     c: &mut Vec<W<'static>>,
 ) -> Result<()> {
-    let (slot, kind, name) = match id {
-        205 => (LISTENERS, WindowListener, "windowActivated"),
-        206 => (LISTENERS, WindowListener, "windowDeactivated"),
-        207 => (FOCUS, WindowFocusListener, "windowGainedFocus"),
-        208 => (FOCUS, WindowFocusListener, "windowLostFocus"),
-        _ => unreachable!(),
-    };
-    let link = l.classes.load_builtin(LINK);
-    field(l.classes.load_builtin(WIN), slot, node, c);
-    c.extend([
-        LocalTee(listener),
-        RefIsNull,
-        I32Eqz,
-        If(E),
-        LocalGet(node),
-        I32Const(id),
-        I32Const(0),
-        I32Const(0),
-        LocalGet(other),
-        StructNew(l.builtin_instance(Builtin::Desktop(WindowEvent))),
-        LocalSet(event),
-        Loop(E),
-    ]);
-    field(link, 0, listener, c);
-    field(link, 1, listener, c);
-    c.extend([
-        LocalSet(listener),
-        LocalGet(event),
-        Call(virtual_call(Builtin::Desktop(kind), name, WINDOW_EVENT, l)?),
-        LocalGet(listener),
-        RefIsNull,
-        I32Eqz,
-        BrIf(0),
-        End,
-        End,
-    ]);
+    c.extend([LocalGet(node), LocalGet(node), I32Const(id), I32Const(0),
+        I32Const(0), LocalGet(other), StructNew(l.builtin_instance(Builtin::Desktop(WindowEvent))),
+        Call(routing::send(l)?)]);
     Ok(())
 }

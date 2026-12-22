@@ -26,6 +26,20 @@ pub(super) fn query<R: Read + Seek>(
     l: &mut Linker<R>,
     c: &mut Code,
 ) -> Result<Vec<ValType>> {
+    // Runtime-linked methods query objects built by the defining image.
+    // Keep those receiver types reachable without a local layer constructor.
+    if l.classes.shared_builtin_state() {
+        l.builtin_instance(DESC);
+        for ty in [C::HashSet, C::ImmutableSet, C::HashMap] {
+            l.builtin_instance(Builtin::Collections(ty));
+        }
+        if matches!(op, Query::Package { .. }) {
+            l.builtin_instance(Builtin::Language(Class::ModuleLayer));
+            for kind in [DirectiveKind::Opens, DirectiveKind::Exports] {
+                l.builtin_instance(Builtin::Language(Class::ModuleDirective(kind)));
+            }
+        }
+    }
     let contains = virtual_call(SET, "contains", CONTAINS, l)?;
     c.extend([
         W::LocalGet(0),

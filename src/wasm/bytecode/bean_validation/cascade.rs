@@ -3,7 +3,7 @@
 use super::index::{CONVERT, DEFAULT_GROUP, INDEX};
 use super::index::{CURRENT, RESULT, ROOT, ROOT_TYPE, TEMP};
 use super::*;
-use crate::java::classfile::{AnnotationValue as A, RuntimeAnnotation};
+use crate::java::classfile::AnnotationValue as A;
 
 const PARENT: u32 = 0;
 const ANCESTOR: u32 = 1;
@@ -11,7 +11,7 @@ const PREFIX: u32 = 2;
 const BEAN: u32 = 3;
 const TYPE: u32 = 4;
 const VIOLATIONS: u32 = 5;
-const FRAME: u32 = 6;
+pub(super) const FRAME: u32 = 6;
 const INVOCATION: u32 = 6;
 const KIND: u32 = 7;
 
@@ -64,6 +64,37 @@ pub(super) fn begin<R: Read + Seek>(l: &mut Linker<R>, c: &mut Code) -> Result<(
     Ok(())
 }
 
+// A converted sequence must not stop at a violation from an earlier
+// sibling. Reuse an empty sink, otherwise preserve the path, ancestry and
+// invocation in a private frame. RESULT still points to the caller's sink.
+pub(super) fn sequence_frame<R: Read + Seek>(
+    empty: u32,
+    l: &mut Linker<R>,
+    c: &mut Code,
+) -> Result<()> {
+    let frame = l.builtin_instance(B(Frame));
+    c.extend([
+        W::LocalGet(FRAME),
+        W::RefIsNull,
+        W::I32Eqz,
+        W::If(EMPTY),
+        W::LocalGet(RESULT),
+        W::Call(empty),
+        W::I32Eqz,
+        W::If(EMPTY),
+    ]);
+    custom::metadata::collection(J(C::HashSet), TEMP, l, c)?;
+    for slot in [PARENT, ANCESTOR, PREFIX, BEAN, TYPE] {
+        field(frame, slot, FRAME, c);
+    }
+    c.push(W::LocalGet(TEMP));
+    for slot in [INVOCATION, KIND] {
+        field(frame, slot, FRAME, c);
+    }
+    c.extend([W::StructNew(frame), W::LocalSet(FRAME), W::End, W::End]);
+    Ok(())
+}
+
 pub(super) fn path<R: Read + Seek>(
     key: Option<PathName>,
     layers: &[container::Layer],
@@ -98,8 +129,9 @@ pub(super) fn path<R: Read + Seek>(
 }
 
 pub(super) fn descend<R: Read + Seek>(
+    registry: &custom::Registry,
     key: PathName,
-    constraints: &[RuntimeAnnotation],
+    constraints: &[index::Rule],
     layers: &[container::Layer],
     l: &mut Linker<R>,
     c: &mut Code,
@@ -153,9 +185,9 @@ pub(super) fn descend<R: Read + Seek>(
         W::LocalGet(RESULT),
     ]);
     invocation(l, c);
+    c.extend([W::I32Const(0), W::StructNew(frame)]);
+    visits::child(registry, layers, l, c)?;
     c.extend([
-        W::I32Const(0),
-        W::StructNew(frame),
         W::Call(virtual_call_from(
             engine,
             B(Engine),
@@ -281,7 +313,7 @@ pub(super) fn iterator<R: Read + Seek>(class: u32, l: &mut Linker<R>, c: &mut Co
 // Apply a conversion once at this edge. Never update the caller's group array
 // or feed a converted group through a second mapping on the same member.
 fn groups<R: Read + Seek>(
-    annotations: &[RuntimeAnnotation],
+    annotations: &[index::Rule],
     l: &mut Linker<R>,
     c: &mut Code,
 ) -> Result<()> {

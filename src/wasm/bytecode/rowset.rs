@@ -302,7 +302,7 @@ impl Method {
             ) => locals = join::emit(self, class, l, c)?,
             (Jdbc, _) => locals = connection::live(self, class, l, c)?,
             (_, "writeXml" | "readXml") => locals = xml::emit(self, class, l, c)?,
-            (Cached | Web | Filtered | Join, "execute" | "commit" | "rollback") => {
+            (Cached | Web | Filtered | Join, "execute" | "commit" | "rollback" | "acceptChanges") => {
                 locals = connection::emit(self, class, l, c)?
             }
             (

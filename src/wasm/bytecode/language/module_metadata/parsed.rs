@@ -30,7 +30,6 @@ pub(super) fn read<R: Read + Seek>(
     linker: &mut Linker<R>,
     code: &mut Vec<W<'static>>,
 ) -> Result<Vec<ValType>> {
-    let class = linker.builtin_instance(super::Kind::Descriptor.implementation());
     let token = 1 + u32::from(supplier);
     let consumed = token + 1;
     let flags = token + 2;
@@ -135,6 +134,28 @@ pub(super) fn read<R: Read + Seek>(
             W::End,
         ]);
     }
+    descriptor(token, flags, text, packages, linker, code)?;
+    Ok(vec![
+        ValType::Ref(RefType::EXTERNREF),
+        ValType::I32,
+        ValType::I32,
+        PAYLOAD,
+        PAYLOAD,
+        PAYLOAD,
+    ])
+}
+
+pub(in crate::wasm::bytecode::language) fn descriptor<R: Read + Seek>(
+    token: u32,
+    flags: u32,
+    text: u32,
+    packages: u32,
+    linker: &mut Linker<R>,
+    code: &mut Vec<W<'static>>,
+) -> Result<()> {
+    let class = linker.builtin_instance(super::Kind::Descriptor.implementation());
+    let chars = linker.classes.load("[C")?;
+    let string = linker.runtime_string();
     code.extend([
         W::LocalGet(text),
         W::I32Const(0),
@@ -169,14 +190,7 @@ pub(super) fn read<R: Read + Seek>(
         W::RefNull(NULL_REF),
     ]);
     code.push(W::StructNew(class));
-    Ok(vec![
-        ValType::Ref(RefType::EXTERNREF),
-        ValType::I32,
-        ValType::I32,
-        PAYLOAD,
-        PAYLOAD,
-        PAYLOAD,
-    ])
+    Ok(())
 }
 
 fn buffer_bytes<R: Read + Seek>(

@@ -149,6 +149,20 @@ pub fn compile_with_modules(
     options: Options,
     modules: &[String],
 ) -> Result<Vec<ClassOutput>> {
+    compile_with_levels(files, release, release, classpath, options, modules)
+}
+
+/// The source level controls syntax and declaration rules. The target level
+/// controls classfile features, while the caller selects the platform API.
+pub fn compile_with_levels(
+    files: &[SourceFile<'_>],
+    source: JavaVersion,
+    release: JavaVersion,
+    classpath: &ClassPath,
+    options: Options,
+    modules: &[String],
+) -> Result<Vec<ClassOutput>> {
+    ensure!(source <= release, "source exceeds target release");
     ensure!(modules.is_empty() || modules.len() == files.len(), "invalid source module table");
     ensure!(
         release <= options.compiler_release,
@@ -158,7 +172,7 @@ pub fn compile_with_modules(
         .iter()
         .enumerate()
         .map(|(index, file)| {
-            let tokens = tokenize(file.text, release);
+            let tokens = tokenize(file.text, source);
             if let Some(diagnostic) = tokens.diagnostics.first() {
                 return Err(source_error(
                     index,
@@ -188,7 +202,7 @@ pub fn compile_with_modules(
             tree,
         })
         .collect();
-    let declarations = enter::enter(&sources, release);
+    let declarations = enter::enter(&sources, source);
     if let Some(diagnostic) = declarations
         .diagnostics()
         .iter()

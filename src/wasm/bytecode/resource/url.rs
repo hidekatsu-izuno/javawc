@@ -949,8 +949,15 @@ pub(in crate::wasm::bytecode) fn location_url<R: Read + Seek>(
 ) {
     let (protocol, path) = address.split_once(':').expect("code source protocol");
     let url = linker.builtin_instance(Builtin::Url);
-    code.push(W::I32Const(-1));
-    for text in [address, protocol, path] {
+    // Boot exposes these roots through URLClassLoader.getURLs(). Store the
+    // complete spec in the same slot as URL(String) for the nested handler.
+    let (entry, source) = if address.starts_with("jar:nested:") {
+        (ordinary::ENTRY, address)
+    } else {
+        (-1, path)
+    };
+    code.push(W::I32Const(entry));
+    for text in [address, protocol, source] {
         let (_, literal) = linker.string_literal(&text.encode_utf16().collect::<Vec<_>>());
         code.push(W::Call(literal));
     }

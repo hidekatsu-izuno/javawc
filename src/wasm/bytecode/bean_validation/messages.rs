@@ -349,3 +349,80 @@ pub(super) fn empty_value<R: Read + Seek>(l: &mut Linker<R>, c: &mut Code) -> Re
     c.push(W::I32Const(0));
     Ok(())
 }
+
+// Linked only for computed subscripts on a list, array or erased receiver.
+// Map keys keep their Java type. Lists and arrays use the JSP EL conversion.
+pub(super) fn subscript<R: Read + Seek>(
+    class: u32,
+    l: &mut Linker<R>,
+    c: &mut Code,
+) -> Result<()> {
+    use crate::wasm::bytecode::servlet::Class::ElIndex;
+    let map = l.classes.load_builtin(J(C::Map));
+    c.push(W::LocalGet(0));
+    l.type_test(map, c);
+    c.extend([
+        W::If(EMPTY),
+        W::LocalGet(0),
+        W::LocalGet(1),
+        W::Call(virtual_call(
+            J(C::Map),
+            "get",
+            "(Ljava/lang/Object;)Ljava/lang/Object;",
+            l,
+        )?),
+        W::Return,
+        W::End,
+        W::LocalGet(1),
+        W::Call(static_call(
+            class,
+            Builtin::Servlet(ElIndex),
+            "position",
+            "(Ljava/lang/Object;)I",
+            l,
+        )?),
+        W::LocalSet(2),
+        W::LocalGet(0),
+    ]);
+    let list = l.classes.load_builtin(J(C::List));
+    l.type_test(list, c);
+    c.extend([
+        W::If(EMPTY),
+        W::LocalGet(2),
+        W::LocalGet(0),
+        W::Call(virtual_call(J(C::List), "size", "()I", l)?),
+        W::I32LtU,
+        W::If(EMPTY),
+        W::LocalGet(0),
+        W::LocalGet(2),
+        W::Call(virtual_call(J(C::List), "get", "(I)Ljava/lang/Object;", l)?),
+        W::Return,
+        W::End,
+        W::Else,
+        W::LocalGet(2),
+        W::LocalGet(0),
+        W::Call(static_call(
+            class,
+            Builtin::ReflectArray,
+            "getLength",
+            "(Ljava/lang/Object;)I",
+            l,
+        )?),
+        W::I32LtU,
+        W::If(EMPTY),
+        W::LocalGet(0),
+        W::LocalGet(2),
+        W::Call(static_call(
+            class,
+            Builtin::ReflectArray,
+            "get",
+            "(Ljava/lang/Object;I)Ljava/lang/Object;",
+            l,
+        )?),
+        W::Return,
+        W::End,
+        W::End,
+        W::RefNull(NULL_REF),
+    ]);
+    Ok(())
+}
