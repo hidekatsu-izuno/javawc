@@ -20,6 +20,11 @@ pub(super) struct Factory {
 #[derive(Clone, Copy)]
 pub(super) enum Failure {
     Fixed { length: i64, received: i64 },
+    CancelledFixed { length: i64, received: i64 },
+    CancelledChunkData,
+    CancelledChunkLength,
+    CancelledUntilClose(i64),
+    CancelledHttp2(u32),
     ChunkData,
     Control(Diagnostic),
     Unprocessed,
@@ -47,6 +52,11 @@ impl Failure {
     ) -> Result<Option<Rooted<EqRef>>> {
         let arguments = match self {
             Self::Fixed { length, received } => (code::FIXED, length, received),
+            Self::CancelledFixed { length, received } => (code::CANCELLED_FIXED, length, received),
+            Self::CancelledChunkData => (code::CANCELLED_CHUNK_DATA, 0, 0),
+            Self::CancelledChunkLength => (code::CANCELLED_CHUNK_LENGTH, 0, 0),
+            Self::CancelledUntilClose(received) => (code::CANCELLED_UNTIL_CLOSE, 0, received),
+            Self::CancelledHttp2(stream) => (code::CANCELLED_HTTP2, i64::from(stream), 0),
             Self::ChunkData | Self::Control(Diagnostic::DataEof) => (code::CHUNK_DATA, 0, 0),
             Self::Unprocessed => (code::UNPROCESSED, 0, 0),
             Self::Control(diagnostic) => {
@@ -71,11 +81,17 @@ impl Failure {
     }
 }
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub(super) enum Framing {
     #[default]
     Other,
-    Http2,
+    Http2 {
+        stream: Option<u32>,
+        retry_unprocessed: bool,
+    },
+    UntilClose {
+        received: i64,
+    },
     Fixed {
         length: i64,
         received: i64,
@@ -100,6 +116,9 @@ impl Framing {
                 Self::Other
             };
         }
+        if !headers.contains_key(header::CONTENT_LENGTH) {
+            return Self::UntilClose { received: 0 };
+        }
         headers
             .get(header::CONTENT_LENGTH)
             .and_then(|value| value.to_str().ok())
@@ -112,8 +131,32 @@ impl Framing {
     }
 
     pub(super) fn record(&mut self, bytes: usize) {
-        if let Self::Fixed { received, .. } = self {
+        if let Self::Fixed { received, .. } | Self::UntilClose { received } = self {
             *received = received.saturating_add(bytes as i64);
+        }
+    }
+
+    pub(super) fn cancelled(&self) -> Option<Failure> {
+        match self {
+            Self::Fixed { length, received } if received < length => {
+                Some(Failure::CancelledFixed {
+                    length: *length,
+                    received: *received,
+                })
+            }
+            Self::Chunked {
+                recording: Some(recording),
+                release,
+            } => match recording.eof(*release) {
+                Some(Diagnostic::LengthEof) => Some(Failure::CancelledChunkLength),
+                Some(Diagnostic::DataEof) => Some(Failure::CancelledChunkData),
+                _ => None,
+            },
+            Self::UntilClose { received } => Some(Failure::CancelledUntilClose(*received)),
+            Self::Http2 {
+                stream: Some(id), ..
+            } => Some(Failure::CancelledHttp2(*id)),
+            _ => None,
         }
     }
 
@@ -130,7 +173,14 @@ impl Framing {
     }
 
     pub(super) fn failure(&self, error: &Error) -> Option<Failure> {
-        if matches!(self, Self::Http2) && matches!(error, Error::HttpResponseIncomplete) {
+        if matches!(
+            self,
+            Self::Http2 {
+                retry_unprocessed: true,
+                ..
+            }
+        ) && matches!(error, Error::HttpResponseIncomplete)
+        {
             return Some(Failure::Unprocessed);
         }
         let Error::Hyper(error) = error else {

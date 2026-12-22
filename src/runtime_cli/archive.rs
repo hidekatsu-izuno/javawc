@@ -103,6 +103,7 @@ mod sasl;
 #[cfg(feature = "compiler")]
 mod script;
 mod structured;
+mod awt_layout;
 mod fonts;
 mod image_io;
 mod rmi;
@@ -128,6 +129,8 @@ use wasmtime_wasi::I32Exit;
 
 #[derive(Default)]
 pub(super) struct Runtime {
+    #[cfg(feature = "compiler")]
+    pub(super) display: Option<std::sync::Arc<super::browser::Display>>,
     manual_requests: request_context::ManualRequests,
     regex_tables: regex::dfa::Tables,
     aot_cache: Option<super::aot_cache::Cache>,
@@ -650,6 +653,7 @@ pub(super) const fn services<T: 'static>() -> &'static [Service<T>] {
         |l, _, _, _| sasl::link(l),
         |l, r, _, _| structured::link(l, r),
         |l, r, _, _| fonts::link_hints(l, r),
+        |l, _, _, _| awt_layout::link(l),
         |l, _, _, _| fonts::link(l),
         |l, _, _, _| image_io::link(l),
         |l, _, _, _| big_decimal::link(l),
@@ -664,6 +668,16 @@ pub(super) fn link_base<T: 'static>(
     linker: &mut Linker<T>,
     runtime: fn(&mut T) -> &mut Runtime,
 ) -> Result<()> {
+    // Application classes, proxies and other late images use separate
+    // linkers. Resolve their display against the same store as the entry.
+    #[cfg(feature = "compiler")]
+    super::browser::Display::link(runtime, linker)?;
+    #[cfg(not(feature = "compiler"))]
+    linker.func_wrap(
+        abi::MODULE,
+        Import::BrowserExchange.name(),
+        |_: Option<http::GuestArray>, _: Option<http::GuestArray>, _: Option<http::GuestArray>| -1i32,
+    )?;
     linker.func_wrap(
         abi::MODULE,
         Import::ResolveArchiveClassName.name(),

@@ -9,12 +9,21 @@ use crate::wasm::{
     },
 };
 mod graphic;
+mod load;
+mod properties;
+pub(super) use properties::{features, matrix_fields, tracking};
+mod measure;
+use measure::{Op as MeasureFont,Input};
+use properties::Op as Property;
 mod strike;
+mod vector;
+use vector::Op as GlyphOp;
 use graphic::Op as Graphic;
 use hints::MapOp;
 use wasm_encoder::RefType;
 const EXT: ValType = ValType::Ref(RefType::EXTERNREF);
-pub(super) const FONT: &[ValType] = &[PAYLOAD, ValType::I32, ValType::F32, EXT];
+// Name, style, point size, physical face, integer size, transform, attributes, created.
+pub(super) const FONT: &[ValType] = &[PAYLOAD, ValType::I32, ValType::F32, EXT, ValType::I32, PAYLOAD, PAYLOAD, ValType::I32];
 pub(super) const LAYOUT: &[ValType] = &[ValType::I32, EXT];
 pub(super) const RUN: &[ValType] = &[PAYLOAD, PAYLOAD, EXT];
 
@@ -33,11 +42,12 @@ pub(super) const METRICS: &[ValType] = &[
 #[derive(Clone, Copy)]
 pub(in crate::wasm::bytecode) enum Method {
     New,
-    Load,
-    Derive,
-    Name,
+    Load(bool,bool),
+    Property(Property),
+    MeasureFont(MeasureFont),
+    Angle,
+    Codes,
     Get(u32),
-    Size,
     Style(i32),
     Count,
     CanDisplay,
@@ -61,11 +71,11 @@ pub(in crate::wasm::bytecode) enum Method {
     Hint(u32),
     ContextEquals,
     ContextHash,
-    Identity,
     Vector(bool, bool),
     Info(i32),
     Position,
     GlyphRange(i32),
+    Glyph(GlyphOp),
     Strike(bool),
     Graphic(Graphic),
     Metrics(bool),
@@ -166,7 +176,6 @@ impl Method {
         (TextLayout, "<init>", "(Ljava/lang/String;Ljava/awt/Font;Ljava/awt/font/FontRenderContext;)V") => Self::Layout,
         (CaretPolicy, "<init>", "()V") => Self::Base,
         (CaretPolicy, "getStrongCaret", "(Ljava/awt/font/TextHitInfo;Ljava/awt/font/TextHitInfo;Ljava/awt/font/TextLayout;)Ljava/awt/font/TextHitInfo;") => Self::StrongCaret,
-        (TextLayout, "getBaseline", "()B") => Self::Zero,
         (TextLayout, "getBaselineOffsets", "()[F") => Self::BaselineOffsets,
         (TextLayout, "getCharacterCount", "()I") => Self::Get(0),
         (TextLayout, "getAdvance", "()F") => Self::Measure(0),
@@ -177,18 +186,52 @@ impl Method {
         (TextLayout, "isLeftToRight", "()Z") => Self::Level(true),
         (TextLayout, "isVertical", "()Z") => Self::Zero,
         (Font,"<init>","(Ljava/lang/String;II)V")=>Self::New,
-        (Font,"createFont","(ILjava/io/InputStream;)Ljava/awt/Font;")=>Self::Load,
-        (Font,"deriveFont","(F)Ljava/awt/Font;")=>Self::Derive,
+        (Font,"createFont","(ILjava/io/InputStream;)Ljava/awt/Font;")=>Self::Load(false,false),
+        (Font,"createFont","(ILjava/io/File;)Ljava/awt/Font;")=>Self::Load(false,true),
+        (Font,"createFonts","(Ljava/io/InputStream;)[Ljava/awt/Font;")=>Self::Load(true,false),
+        (Font,"createFonts","(Ljava/io/File;)[Ljava/awt/Font;")=>Self::Load(true,true),
+        (Font,"<init>","(Ljava/awt/Font;)V")=>Self::Property(Property::Copy),
+        (Font,"<init>","(Ljava/util/Map;)V")=>Self::Property(Property::FromMap(false,false)),
+        (Font,"getFont","(Ljava/util/Map;)Ljava/awt/Font;")=>Self::Property(Property::FromMap(true,false)),
+        (Font,"getFont","(Ljava/lang/String;)Ljava/awt/Font;")=>Self::Property(Property::Property(false)),
+        (Font,"getFont","(Ljava/lang/String;Ljava/awt/Font;)Ljava/awt/Font;")=>Self::Property(Property::Property(true)),
+        (Font,"deriveFont","(Ljava/util/Map;)Ljava/awt/Font;")=>Self::Property(Property::FromMap(false,true)),
+        (Font,"deriveFont","(F)Ljava/awt/Font;")=>Self::Property(Property::Derive(false,true,false)),
+        (Font,"deriveFont","(I)Ljava/awt/Font;")=>Self::Property(Property::Derive(true,false,false)),
+        (Font,"deriveFont","(IF)Ljava/awt/Font;")=>Self::Property(Property::Derive(true,true,false)),
+        (Font,"deriveFont","(Ljava/awt/geom/AffineTransform;)Ljava/awt/Font;")=>Self::Property(Property::Derive(false,false,true)),
+        (Font,"deriveFont","(ILjava/awt/geom/AffineTransform;)Ljava/awt/Font;")=>Self::Property(Property::Derive(true,false,true)),
+        (Font,"decode","(Ljava/lang/String;)Ljava/awt/Font;")=>Self::Property(Property::Decode),
         (Font,"getName","()Ljava/lang/String;")=>Self::Get(0),
-        (Font,"getFontName","()Ljava/lang/String;")=>Self::Name,
+        (Font,"getFontName"|"getFamily","()Ljava/lang/String;"|"(Ljava/util/Locale;)Ljava/lang/String;")=>Self::Property(Property::Describe(i32::from(name=="getFontName"),descriptor.starts_with("(L"))),
+        (Font,"getPSName","()Ljava/lang/String;")=>Self::Property(Property::Describe(2,false)),
+        (Font,"toString","()Ljava/lang/String;")=>Self::Property(Property::Describe(3,false)),
+        (Font,"equals","(Ljava/lang/Object;)Z")=>Self::Property(Property::Equals),
+        (Font,"hashCode","()I")=>Self::Property(Property::Hash),
+        (Font,"getAttributes","()Ljava/util/Map;")=>Self::Property(Property::Attributes(false)),
+        (Font,"getAvailableAttributes","()[Ljava/text/AttributedCharacterIterator$Attribute;")=>Self::Property(Property::Attributes(true)),
+        (Font,"hasLayoutAttributes","()Z")=>Self::Property(Property::Layout),
         (Font,"getStyle","()I")=>Self::Get(1),
         (Font,"getSize2D","()F")=>Self::Get(2),
-        (Font,"getSize","()I")=>Self::Size,
+        (Font,"getSize","()I")=>Self::Get(4),
         (Font,"isPlain","()Z")=>Self::Style(0),
         (Font,"isBold","()Z")=>Self::Style(1),
         (Font,"isItalic","()Z")=>Self::Style(2),
         (Font,"getNumGlyphs","()I")=>Self::Count,
         (Font,"getMissingGlyphCode","()I")=>Self::Zero,
+        (Font,"createGlyphVector","(Ljava/awt/font/FontRenderContext;[I)Ljava/awt/font/GlyphVector;")=>Self::Codes,
+        (Font,"getBaselineFor","(C)B")=>Self::Zero,
+        (Font,"getItalicAngle","()F")=>Self::Angle,
+        (Font,"textRequiresLayout","([CII)Z")=>Self::MeasureFont(MeasureFont::Requires),
+        (Font,"canDisplayUpTo","(Ljava/lang/String;)I")=>Self::MeasureFont(MeasureFont::Coverage(Input::String)),
+        (Font,"canDisplayUpTo","([CII)I")=>Self::MeasureFont(MeasureFont::Coverage(Input::Chars)),
+        (Font,"canDisplayUpTo","(Ljava/text/CharacterIterator;II)I")=>Self::MeasureFont(MeasureFont::Coverage(Input::Iterator)),
+        (Font,"getMaxCharBounds","(Ljava/awt/font/FontRenderContext;)Ljava/awt/geom/Rectangle2D;")=>Self::MeasureFont(MeasureFont::Max),
+        (Font,"getStringBounds","(Ljava/lang/String;Ljava/awt/font/FontRenderContext;)Ljava/awt/geom/Rectangle2D;")=>Self::MeasureFont(MeasureFont::Bounds(Input::String)),
+        (Font,"getStringBounds","(Ljava/lang/String;IILjava/awt/font/FontRenderContext;)Ljava/awt/geom/Rectangle2D;")=>Self::MeasureFont(MeasureFont::Bounds(Input::Slice)),
+        (Font,"getStringBounds","([CIILjava/awt/font/FontRenderContext;)Ljava/awt/geom/Rectangle2D;")=>Self::MeasureFont(MeasureFont::Bounds(Input::Chars)),
+        (Font,"getStringBounds","(Ljava/text/CharacterIterator;IILjava/awt/font/FontRenderContext;)Ljava/awt/geom/Rectangle2D;")=>Self::MeasureFont(MeasureFont::Bounds(Input::Iterator)),
+        (Font,"createGlyphVector","(Ljava/awt/font/FontRenderContext;Ljava/text/CharacterIterator;)Ljava/awt/font/GlyphVector;")=>Self::MeasureFont(MeasureFont::IteratorGlyphs),
         (Font,"canDisplay","(I)Z"|"(C)Z")=>Self::CanDisplay,
         (RenderingHints, "<init>", "(Ljava/util/Map;)V") => Self::HintMap(MapOp::Init(false)),
         (RenderingHints, "<init>", "(Ljava/awt/RenderingHints$Key;Ljava/lang/Object;)V") => Self::HintMap(MapOp::Init(true)),
@@ -233,11 +276,26 @@ impl Method {
         (FontRenderContext,"getTransformType","()I")=>Self::TransformType(false),
         (FontRenderContext,"equals","(Ljava/awt/font/FontRenderContext;)Z"|"(Ljava/lang/Object;)Z")=>Self::ContextEquals,
         (FontRenderContext,"hashCode","()I")=>Self::ContextHash,
-        (Font,"isTransformed","()Z")=>Self::Zero,
-        (Font,"getTransform","()Ljava/awt/geom/AffineTransform;")=>Self::Identity,
+        (Font,"isTransformed","()Z")=>Self::Property(Property::Transform(true)),
+        (Font,"getTransform","()Ljava/awt/geom/AffineTransform;")=>Self::Property(Property::Transform(false)),
         (Font,"createGlyphVector","(Ljava/awt/font/FontRenderContext;Ljava/lang/String;)Ljava/awt/font/GlyphVector;")=>Self::Vector(false,true),
         (Font,"createGlyphVector","(Ljava/awt/font/FontRenderContext;[C)Ljava/awt/font/GlyphVector;")=>Self::Vector(false,false),
         (Font,"layoutGlyphVector","(Ljava/awt/font/FontRenderContext;[CIII)Ljava/awt/font/GlyphVector;")=>Self::Vector(true,false),
+        (GlyphVector|GlyphRun,"performDefaultLayout","()V")=>Self::Glyph(GlyphOp::Reset),
+        (GlyphVector|GlyphRun,"setGlyphPosition","(ILjava/awt/geom/Point2D;)V")=>Self::Glyph(GlyphOp::SetPosition),
+        (GlyphVector|GlyphRun,"setGlyphTransform","(ILjava/awt/geom/AffineTransform;)V")=>Self::Glyph(GlyphOp::SetMatrix),
+        (GlyphVector|GlyphRun,"getGlyphTransform","(I)Ljava/awt/geom/AffineTransform;")=>Self::Glyph(GlyphOp::Matrix),
+        (GlyphVector|GlyphRun,"getLayoutFlags","()I")=>Self::Glyph(GlyphOp::Flags),
+        (GlyphVector|GlyphRun,"equals","(Ljava/awt/font/GlyphVector;)Z")=>Self::Glyph(GlyphOp::Equal),
+        (GlyphRun,"equals","(Ljava/lang/Object;)Z")=>Self::Glyph(GlyphOp::Equal),
+        (GlyphRun,"hashCode","()I")=>Self::Glyph(GlyphOp::Hash),
+        (GlyphVector|GlyphRun,"getLogicalBounds","()Ljava/awt/geom/Rectangle2D;")=>Self::Glyph(GlyphOp::Logical),
+        (GlyphVector|GlyphRun,"getVisualBounds","()Ljava/awt/geom/Rectangle2D;")=>Self::Glyph(GlyphOp::Visual),
+        (GlyphVector|GlyphRun,"getGlyphLogicalBounds"|"getGlyphVisualBounds","(I)Ljava/awt/Shape;")=>Self::Glyph(GlyphOp::GlyphBounds(name=="getGlyphLogicalBounds")),
+        (GlyphVector|GlyphRun,"getOutline","()Ljava/awt/Shape;"|"(FF)Ljava/awt/Shape;")=>Self::Glyph(GlyphOp::Outline(false,descriptor.starts_with("(F"))),
+        (GlyphVector|GlyphRun,"getGlyphOutline","(I)Ljava/awt/Shape;"|"(IFF)Ljava/awt/Shape;")=>Self::Glyph(GlyphOp::Outline(true,descriptor.starts_with("(IF"))),
+        (GlyphVector|GlyphRun,"getPixelBounds","(Ljava/awt/font/FontRenderContext;FF)Ljava/awt/Rectangle;")=>Self::Glyph(GlyphOp::Pixel(false)),
+        (GlyphVector|GlyphRun,"getGlyphPixelBounds","(ILjava/awt/font/FontRenderContext;FF)Ljava/awt/Rectangle;")=>Self::Glyph(GlyphOp::Pixel(true)),
         (GlyphVector,"<init>","()V")=>Self::Base,
         (GlyphVector|GlyphRun,"getFont","()Ljava/awt/Font;")=>Self::Get(0),
         (GlyphVector|GlyphRun,"getFontRenderContext","()Ljava/awt/font/FontRenderContext;")=>Self::Get(1),
@@ -253,14 +311,17 @@ impl Method {
     }
     pub(super) fn access(self, owner: Class) -> u16 {
         match (owner, self) {
+            (_, Self::MeasureFont(MeasureFont::Requires)) => PUBLIC | STATIC,
+            (_, Self::Property(op)) => op.access(),
             (GraphicAttribute, Self::Get(0)) => PUBLIC | FINAL,
             (_, Self::Graphic(Graphic::Init)) => PROTECTED,
             (_, Self::Graphic(Graphic::Abstract)) => PUBLIC | ABSTRACT,
-            (_, Self::Load | Self::Hit(..)) => PUBLIC | STATIC,
+            (_, Self::Load(..) | Self::Hit(..)) => PUBLIC | STATIC,
             (_, Self::DefaultContext | Self::HintConstruct) => PROTECTED,
             (_, Self::HintKeyId) => PROTECTED | FINAL,
             (_, Self::HintAbstract) => PUBLIC | ABSTRACT,
             (_, Self::HintEquals | Self::HintHash | Self::HintString) => PUBLIC | FINAL,
+            (GlyphVector, Self::Glyph(op)) if op.base() => PUBLIC,
             (GlyphVector, Self::Base | Self::Info(2) | Self::GlyphRange(2)) => PUBLIC,
             (LayoutPath, Self::Base) => PROTECTED,
             (LayoutPath, Self::PathTransform) => PUBLIC | ABSTRACT,
@@ -285,6 +346,7 @@ impl Method {
         if owner == GlyphVector {
             match self {
                 Self::Base => {}
+                Self::Glyph(op) => return op.emit(class,true,linker,code),
                 Self::GlyphRange(2) => return glyph_range(class, 2, true, linker, code),
                 Self::Info(2) => code.push(W::LocalGet(1)),
                 _ => code.push(W::Unreachable),
@@ -457,10 +519,11 @@ impl Method {
                     code.extend(standard::text(1, linker.runtime_string(), linker.classes.load("[C")?));
                     code.push(W::ArrayLen);
                 }
-                handle(class, 3, code);
+                properties::strike(0, if range { 5 } else { 3 }, linker, code)?;
                 field(class, 2, 0, code);
                 code.push(W::Call(linker.import(Import::FontLineMetrics)));
                 code.push(W::StructNew(linker.builtin_instance(Builtin::Desktop(FontLineMetrics))));
+                return Ok(vec![PAYLOAD]);
             }
             Self::Layout => {
                 for local in 1..=3 {
@@ -477,8 +540,7 @@ impl Method {
                 fail(Builtin::IllegalArgumentException, linker, code);
                 code.extend([W::LocalGet(0), cast(class)]);
                 let font = linker.classes.load_builtin(Builtin::Desktop(Font));
-                field(font, 3, 2, code);
-                code.push(W::RefAsNonNull);
+                properties::strike(2, 4, linker, code)?;
                 code.extend(text);
                 field(font, 2, 2, code);
                 field(
@@ -489,38 +551,26 @@ impl Method {
                     3,
                     code,
                 );
-                code.push(W::Call(linker.import(Import::TextLayout)));
+                features(2, 4, linker, code)?;
+                code.push(W::I32Or);
+                tracking(2, 4, linker, code)?;
+                code.push(W::Call(linker.import(Import::TextLayoutTracked)));
                 set(class, 1, code);
+                for arg in 1..=3 {
+                    code.extend([W::LocalGet(0), cast(class), W::LocalGet(arg)]);
+                    set(class, arg + 1, code);
+                }
+                return Ok(vec![PAYLOAD]);
             }
             Self::BaselineOffsets => {
-                // Built-in horizontal faces use the Roman baseline. Return an
-                // independent array for the Roman, center and hanging offsets.
-                let measure = linker.import(Import::TextMeasure);
-                handle(class, 1, code);
-                code.extend([
-                    W::I32Const(1),
-                    W::Call(measure),
-                    W::LocalSet(1),
-                    W::F32Const(0.0.into()),
-                ]);
-                handle(class, 1, code);
-                code.extend([
-                    W::I32Const(2),
-                    W::Call(measure),
-                    W::F32Const(2.0.into()),
-                    W::F32Div,
-                    W::LocalGet(1),
-                    W::F32Sub,
-                    W::F32Const(2.0.into()),
-                    W::F32Div,
-                    W::LocalGet(1),
-                    W::F32Neg,
-                    W::ArrayNewFixed {
-                        array_type_index: linker.classes.load("[F")?,
-                        array_size: 3,
-                    },
-                ]);
-                return Ok(vec![ValType::F32]);
+                for slot in 9..=11 {
+                    handle(class, 1, code);
+                    code.extend([W::I32Const(slot), W::Call(linker.import(Import::TextMeasure))]);
+                }
+                code.push(W::ArrayNewFixed {
+                    array_type_index: linker.classes.load("[F")?,
+                    array_size: 3,
+                });
             }
             Self::StrongCaret => {
                 nonnull(3, linker, code);
@@ -606,43 +656,29 @@ impl Method {
                     }
                     set(class, i, code);
                 }
-                return Ok(vec![EXT]);
+                code.extend([W::LocalGet(0), cast(class), W::LocalGet(3)]);
+                set(class,4,code);
+                load::registered(class, linker, code)?;
+                return Ok(vec![EXT,PAYLOAD,ValType::I32,PAYLOAD]);
             }
-            Self::Load => {
-                code.extend([W::LocalGet(0), W::I32Const(1), W::I32GtU]);
-                fail(Builtin::IllegalArgumentException, linker, code);
-                nonnull(1, linker, code);
-                read_stream(1, 2, false, linker, code)?;
-                code.extend([
-                    W::LocalGet(0),
-                    W::Call(linker.import(Import::FontLoad)),
-                    W::LocalTee(3),
-                    W::RefIsNull,
-                ]);
-                fail(Builtin::Desktop(FontFormatException), linker, code);
-                code.extend([W::LocalGet(3), W::RefAsNonNull]);
-                name(linker, code)?;
-                code.extend([
-                    W::I32Const(0),
-                    W::F32Const(1f32.into()),
-                    W::LocalGet(3),
-                    W::StructNew(linker.builtin_instance(Builtin::Desktop(Font))),
-                ]);
-                return Ok(vec![PAYLOAD, EXT, ValType::I32]);
+            Self::Load(all,file) => return load::emit(class,all,file,linker,code),
+            Self::MeasureFont(op) => return op.emit(class, linker, code),
+            Self::Codes => {
+                nonnull(1,linker,code);
+                nonnull(2,linker,code);
+                code.extend([W::LocalGet(0),W::LocalGet(1)]);
+                properties::strike(0, 3, linker, code)?;
+                code.extend([W::LocalGet(2),cast(linker.classes.load("[I")?)]);
+                field(class,2,0,code);
+                field(linker.classes.load_builtin(Builtin::Desktop(FontRenderContext)),1,1,code);
+                code.extend([W::Call(linker.import(Import::FontCodes)),W::StructNew(linker.builtin_instance(Builtin::Desktop(GlyphRun)))]);
+                return Ok(vec![PAYLOAD]);
             }
-            Self::Name => {
-                handle(class, 3, code);
-                name(linker, code)?;
+            Self::Angle => {
+                field(class,1,0,code);
+                code.extend([W::I32Const(2),W::I32And,W::If(BlockType::Result(ValType::F32)),W::F32Const((-0.2f32).into()),W::Else,W::F32Const(0f32.into()),W::End]);
             }
-            Self::Derive => {
-                field(class, 0, 0, code);
-                field(class, 1, 0, code);
-                code.push(W::LocalGet(1));
-                field(class, 3, 0, code);
-                code.push(W::StructNew(
-                    linker.builtin_instance(Builtin::Desktop(Font)),
-                ));
-            }
+            Self::Property(op) => return op.emit(class,linker,code),
             Self::Get(i) => field(class, i, 0, code),
             Self::Style(mask) => {
                 field(class, 1, 0, code);
@@ -650,10 +686,6 @@ impl Method {
                     code.extend([W::I32Const(mask), W::I32And, W::I32Eqz]);
                 }
                 code.push(W::I32Eqz);
-            }
-            Self::Size => {
-                field(class, 2, 0, code);
-                code.extend([W::F32Const(0.5f32.into()), W::F32Add, W::I32TruncSatF32S]);
             }
             Self::Zero => code.push(W::I32Const(0)),
             Self::Count | Self::CanDisplay => {
@@ -673,7 +705,6 @@ impl Method {
                     code.extend([W::I32Const(0), W::I32Ne]);
                 }
             }
-            Self::Identity => super::affine::identity(linker, code),
             Self::HintMap(op) => return op.emit(class, linker, code),
             Self::HintConstruct => return hints::register(class, linker, code),
             Self::HintKeyId => field(class, 0, 0, code),
@@ -923,7 +954,7 @@ impl Method {
                     fail(Builtin::ArrayIndexOutOfBoundsException, linker, code);
                 }
                 code.extend([W::LocalGet(0), W::LocalGet(1)]);
-                handle(class, 3, code);
+                properties::strike(0, if layout { 6 } else { 3 }, linker, code)?;
                 let mut text = |code: &mut Vec<W<'static>>| {
                     if string {
                         code.extend(standard::text(2, linker.runtime_string(), chars))
@@ -948,6 +979,8 @@ impl Method {
                     } else if linker.classes.target_release() >= 25 {
                         code.extend([W::I32Const(32), W::I32Or]);
                     }
+                    features(0, 6, linker, code)?;
+                    code.push(W::I32Or);
                 } else {
                     code.push(W::I32Const(-1));
                 }
@@ -959,11 +992,14 @@ impl Method {
                     1,
                     code,
                 );
+                tracking(0, if layout { 6 } else { 3 }, linker, code)?;
                 code.extend([
-                    W::Call(linker.import(Import::FontShape)),
+                    W::Call(linker.import(Import::FontShapeTracked)),
                     W::StructNew(linker.builtin_instance(Builtin::Desktop(GlyphRun))),
                 ]);
+                return Ok(vec![PAYLOAD]);
             }
+            Self::Glyph(op) => return op.emit(class,false,linker,code),
             Self::Strike(metrics) => return strike::emit(class, metrics, linker, code),
             Self::GlyphRange(kind) => return glyph_range(class, kind, false, linker, code),
             Self::Info(_) | Self::Position => {

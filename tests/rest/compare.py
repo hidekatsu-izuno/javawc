@@ -412,7 +412,7 @@ for request, body in contract:
     media = "application/json" if request[1].endswith("/format") else "text/plain"
     expected.append((media, body) if status == 200 else (status, None))
 for wasm in modules:
-    actual = probe([cli, "serve", "--listen", "127.0.0.1:0", wasm], cases)
+    actual = probe([cli, "run", "--listen", "127.0.0.1:0", wasm], cases)
     for request, want, got in zip(cases, expected, actual, strict=True):
         if want != got:
             raise AssertionError((request[:4], str(want)[:200], str(got)[:200]))

@@ -37,6 +37,7 @@ unsafe extern "C" {
 
 pub(super) fn is_resumable(session: &SslSessionRef) -> bool {
     // OpenSSL can revoke a session, for example when a connection is not shut down cleanly.
+    // SAFETY: The caller keeps the borrowed session alive.
     unsafe { SSL_SESSION_is_resumable(session.as_ptr()) == 1 }
 }
 
@@ -104,10 +105,11 @@ pub(super) fn install(
     context.set_session_cache_mode(SslSessionCacheMode::BOTH | SslSessionCacheMode::NO_INTERNAL);
     // Java enforces the cache timeout at lookup and TLS 1.3 caps ticket lifetime at seven days.
     const MAX_TICKET_LIFETIME: c_long = 7 * 24 * 60 * 60;
+    // SAFETY: The builder owns this context and the constant fits c_long.
     unsafe { SSL_CTX_set_timeout(context.as_ptr(), MAX_TICKET_LIFETIME) };
     context.set_max_early_data(0)?;
     context.set_new_session_callback(save_ticket);
-    // Lookup validates the native context generation before returning any session to OpenSSL.
+    // SAFETY: Lookup validates the native context generation before returning any session to OpenSSL.
     unsafe { context.set_get_session_callback(accept_ticket) };
     Ok(())
 }
@@ -195,7 +197,7 @@ fn prepare(
             .get(false)
             .offer(&key)
             .and_then(|(session, ticket)| {
-                // The key includes the generation of this exact immutable OpenSSL context.
+                // SAFETY: The key includes the generation of this exact immutable OpenSSL context.
                 // This SSL has yet to start negotiating, and its verification settings match.
                 unsafe { ssl.set_session(&ticket) }.ok().map(|()| session)
             })

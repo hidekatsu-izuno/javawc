@@ -92,6 +92,7 @@ pub(in crate::runtime_cli) struct Task {
 
 pub(super) fn install(context: &mut SslContextBuilder, roles: Roles) -> Result<(), ErrorStack> {
     context.set_ex_data(*JAVA.as_ref().map_err(Clone::clone)?, roles);
+    // SAFETY: The context owns the configured data and the callback is static.
     unsafe {
         SSL_CTX_set_cert_verify_callback(context.as_ptr(), Some(verify), ptr::null_mut());
     }
@@ -275,22 +276,29 @@ impl Task {
 }
 
 unsafe extern "C" fn verify(store: *mut ffi::X509_STORE_CTX, _: *mut c_void) -> c_int {
-    // OpenSSL owns the store context and its SSL object for the duration of this callback.
+    if store.is_null() {
+        return 0;
+    }
+    // SAFETY: OpenSSL owns the store context and its SSL object for the duration of this callback.
     let result = unsafe { verify_peer(store) };
+    // SAFETY: The callback still holds the live store context.
     unsafe { ffi::X509_STORE_CTX_set_error(store, result) };
     c_int::from(result == ffi::X509_V_OK)
 }
 
 unsafe fn verify_peer(store: *mut ffi::X509_STORE_CTX) -> c_int {
     const REJECTED: c_int = ffi::X509_V_ERR_APPLICATION_VERIFICATION;
+    // SAFETY: This OpenSSL accessor takes no pointers.
     let index = unsafe { ffi::SSL_get_ex_data_X509_STORE_CTX_idx() };
     if index < 0 {
         return REJECTED;
     }
+    // SAFETY: The index is valid and the store belongs to this verification.
     let raw = unsafe { ffi::X509_STORE_CTX_get_ex_data(store, index) };
     if raw.is_null() {
         return REJECTED;
     }
+    // SAFETY: The checked SSL slot points to this handshake's live SSL.
     let ssl = unsafe { SslRef::from_ptr(raw.cast()) };
     if !ssl.is_server() && super::resumption::required(ssl) {
         return REJECTED;
@@ -298,10 +306,12 @@ unsafe fn verify_peer(store: *mut ffi::X509_STORE_CTX) -> c_int {
     let Some(gate) = gate(ssl) else {
         return REJECTED;
     };
+    // SAFETY: The store owns the leaf during verification.
     let leaf = unsafe { X509_STORE_CTX_get0_cert(store) };
     if leaf.is_null() {
         return REJECTED;
     }
+    // SAFETY: The leaf is non-null and borrowed only within this callback.
     let leaf = unsafe { X509Ref::from_ptr(leaf) };
     if let Some(server) = &gate.server {
         let authentication = leaf
@@ -311,6 +321,7 @@ unsafe fn verify_peer(store: *mut ffi::X509_STORE_CTX) -> c_int {
             .filter(|kind| *kind != "EdDSA")
             .unwrap_or("UNKNOWN");
         let request = Request::Peer {
+            // SAFETY: The live store owns this leaf and the untrusted chain.
             chain: unsafe { certificate_chain(store, leaf) },
             authentication,
         };
@@ -339,6 +350,7 @@ unsafe fn verify_peer(store: *mut ffi::X509_STORE_CTX) -> c_int {
         }
         State::New => {
             *state = State::Pending(Request::Peer {
+                // SAFETY: The live store owns this leaf and the untrusted chain.
                 chain: unsafe { certificate_chain(store, leaf) },
                 authentication: authentication(ssl),
             });
@@ -346,6 +358,7 @@ unsafe fn verify_peer(store: *mut ffi::X509_STORE_CTX) -> c_int {
         State::Pending(_) | State::Issued => {}
         State::Cancelled => return REJECTED,
     }
+    // SAFETY: This control takes no pointer argument and ssl is live.
     if unsafe { ffi::SSL_ctrl(ssl.as_ptr(), SET_RETRY_VERIFY, 0, ptr::null_mut()) } > 0 {
         ffi::X509_V_OK
     } else {
@@ -393,8 +406,10 @@ pub(super) unsafe fn certificate_chain(
     leaf: &X509Ref,
 ) -> Vec<X509> {
     let mut chain = vec![leaf.to_owned()];
+    // SAFETY: The caller keeps the verification context alive.
     let untrusted = unsafe { X509_STORE_CTX_get0_untrusted(store) };
     if !untrusted.is_null() {
+        // SAFETY: The checked chain remains owned by the context.
         let untrusted = unsafe { StackRef::<X509>::from_ptr(untrusted) };
         let includes_leaf = untrusted.get(0).is_some_and(|first| first == leaf);
         chain.extend(

@@ -3,11 +3,17 @@
 use super::*;
 
 pub(super) mod clip;
+mod composite;
+mod copy_area;
+mod draw_image;
+use draw_image::{AFFINE_IMAGE, FILTER_IMAGE, RENDER_IMAGE, RENDERABLE_IMAGE};
 mod hints;
+mod shapes;
 mod pattern;
 mod pen;
 mod skia;
 mod transform;
+mod text;
 
 pub(super) fn clip_signatures(class: Class) -> impl Iterator<Item = (&'static str, &'static str)> {
     clip::Method::operation_signatures(class)
@@ -29,6 +35,8 @@ const CACHED_CONTEXT: u32 = 11;
 const PATTERN: u32 = 12;
 const STROKE: u32 = 13;
 const OUTLINE_STROKE: u32 = 14;
+const COMPOSITE: u32 = 15;
+const MODE: u32 = 16;
 pub(super) const FIELDS: &[ValType] = &[
     PAYLOAD,
     PAYLOAD,
@@ -43,6 +51,8 @@ pub(super) const FIELDS: &[ValType] = &[
     ValType::I32,
     PAYLOAD,
     PAYLOAD,
+    PAYLOAD,
+    ValType::I32,
     PAYLOAD,
     ValType::I32,
 ];
@@ -61,21 +71,29 @@ pub(in crate::wasm::bytecode) enum Method {
     CreateImage,
     GetImageGraphics,
     Copy,
+    CopyArea,
     GetObject(u32),
     SetPaintObject(u32),
     SetStroke,
+    SetComposite(bool),
+    SetXor,
     GetPaint,
     SetPaint,
     Transform(&'static str, &'static str),
     Fill(bool),
     Line,
     Outline,
-    Blit(bool),
+    DrawImage(draw_image::Op),
+    Blit { coordinates: u32, background: bool },
     Polygon(i32),
+    PolygonObject(&'static str),
+    Hit,
+    Bevel(bool),
     Path(bool),
     Curve(i32),
     Oval(bool),
     Text(bool, bool),
+    TextOp(text::Op),
     CurrentFont,
     FontContext,
     Hints(hints::Op),
@@ -91,6 +109,8 @@ impl Method {
         (BufferedImage, "createGraphics", CREATE_2D) => Self::CreateImage,
         (Graphics, "create", CREATE) => Self::Abstract,
         (SunGraphics2D, "create", CREATE) => Self::Copy,
+        (Graphics, "copyArea", "(IIIIII)V") => Self::Abstract,
+        (SunGraphics2D, "copyArea", "(IIIIII)V") => Self::CopyArea,
         (Graphics, "getColor", COLOR) => Self::Abstract,
         (Graphics2D, "getBackground", COLOR) => Self::Abstract,
         (SunGraphics2D, "getColor", COLOR) => Self::GetObject(FOREGROUND),
@@ -99,6 +119,14 @@ impl Method {
         (Graphics2D, "setBackground", SET_COLOR) => Self::Abstract,
         (SunGraphics2D, "setColor", SET_COLOR) => Self::SetPaintObject(FOREGROUND),
         (SunGraphics2D, "setBackground", SET_COLOR) => Self::SetPaintObject(BACKGROUND),
+        (Graphics2D, "getComposite", "()Ljava/awt/Composite;") => Self::Abstract,
+        (Graphics2D, "setComposite", "(Ljava/awt/Composite;)V") => Self::Abstract,
+        (SunGraphics2D, "getComposite", "()Ljava/awt/Composite;") => Self::GetObject(COMPOSITE),
+        (SunGraphics2D, "setComposite", "(Ljava/awt/Composite;)V") => Self::SetComposite(false),
+        (Graphics, "setXORMode", SET_COLOR) => Self::Abstract,
+        (SunGraphics2D, "setXORMode", SET_COLOR) => Self::SetXor,
+        (Graphics, "setPaintMode", "()V") => Self::Abstract,
+        (SunGraphics2D, "setPaintMode", "()V") => Self::SetComposite(true),
         (Graphics2D, "getStroke", "()Ljava/awt/Stroke;") => Self::Abstract,
         (Graphics2D, "setStroke", "(Ljava/awt/Stroke;)V") => Self::Abstract,
         (SunGraphics2D, "getStroke", "()Ljava/awt/Stroke;") => Self::GetObject(STROKE),
@@ -125,6 +153,11 @@ impl Method {
         (SunGraphics2D,"setTransform","(Ljava/awt/geom/AffineTransform;)V")=>Self::Transform("setTransform","(Ljava/awt/geom/AffineTransform;)V"),
         (Graphics2D,"getTransform","()Ljava/awt/geom/AffineTransform;")=>Self::Abstract,
         (SunGraphics2D,"getTransform","()Ljava/awt/geom/AffineTransform;")=>Self::Transform("getTransform","()Ljava/awt/geom/AffineTransform;"),
+        (Graphics2D, "hit", "(Ljava/awt/Rectangle;Ljava/awt/Shape;Z)Z") => Self::Abstract,
+        (SunGraphics2D, "hit", "(Ljava/awt/Rectangle;Ljava/awt/Shape;Z)Z") => Self::Hit,
+        (Graphics, "drawPolygon", "(Ljava/awt/Polygon;)V") => Self::PolygonObject("drawPolygon"),
+        (Graphics, "fillPolygon", "(Ljava/awt/Polygon;)V") => Self::PolygonObject("fillPolygon"),
+        (Graphics | Graphics2D, "draw3DRect" | "fill3DRect", "(IIIIZ)V") => Self::Bevel(name == "fill3DRect"),
         (Graphics2D,"fill" | "draw","(Ljava/awt/Shape;)V")=>Self::Abstract,
         (SunGraphics2D,"fill","(Ljava/awt/Shape;)V")=>Self::Path(true),
         (SunGraphics2D,"draw","(Ljava/awt/Shape;)V")=>Self::Path(false),
@@ -150,9 +183,25 @@ impl Method {
         (SunGraphics2D,"addRenderingHints","(Ljava/util/Map;)V")=>Self::Hints(hints::Op::Add),
         (Graphics2D, "getFontRenderContext", "()Ljava/awt/font/FontRenderContext;") => Self::Abstract,
         (SunGraphics2D, "getFontRenderContext", "()Ljava/awt/font/FontRenderContext;") => Self::FontContext,
-        (Graphics, "drawImage", "(Ljava/awt/Image;IILjava/awt/image/ImageObserver;)Z" | "(Ljava/awt/Image;IIIILjava/awt/image/ImageObserver;)Z") => Self::Abstract,
-        (SunGraphics2D, "drawImage", "(Ljava/awt/Image;IILjava/awt/image/ImageObserver;)Z") => Self::Blit(false),
-        (SunGraphics2D, "drawImage", "(Ljava/awt/Image;IIIILjava/awt/image/ImageObserver;)Z") => Self::Blit(true),
+        (Graphics2D, "drawImage", AFFINE_IMAGE | FILTER_IMAGE) => Self::Abstract,
+        (Graphics2D, "drawRenderedImage", RENDER_IMAGE) => Self::Abstract,
+        (Graphics2D, "drawRenderableImage", RENDERABLE_IMAGE) => Self::Abstract,
+        (SunGraphics2D, "drawImage", AFFINE_IMAGE) => Self::DrawImage(draw_image::Op::Affine),
+        (SunGraphics2D, "drawImage", FILTER_IMAGE) => Self::DrawImage(draw_image::Op::Filter),
+        (SunGraphics2D, "drawRenderedImage", RENDER_IMAGE) => Self::DrawImage(draw_image::Op::Rendered),
+        (SunGraphics2D, "drawRenderableImage", RENDERABLE_IMAGE) => Self::DrawImage(draw_image::Op::Renderable),
+        (Graphics, "drawImage", "(Ljava/awt/Image;IILjava/awt/image/ImageObserver;)Z") => Self::Abstract,
+        (SunGraphics2D, "drawImage", "(Ljava/awt/Image;IILjava/awt/image/ImageObserver;)Z") => Self::Blit { coordinates: 2, background: false },
+        (Graphics, "drawImage", "(Ljava/awt/Image;IILjava/awt/Color;Ljava/awt/image/ImageObserver;)Z") => Self::Abstract,
+        (SunGraphics2D, "drawImage", "(Ljava/awt/Image;IILjava/awt/Color;Ljava/awt/image/ImageObserver;)Z") => Self::Blit { coordinates: 2, background: true },
+        (Graphics, "drawImage", "(Ljava/awt/Image;IIIILjava/awt/image/ImageObserver;)Z") => Self::Abstract,
+        (SunGraphics2D, "drawImage", "(Ljava/awt/Image;IIIILjava/awt/image/ImageObserver;)Z") => Self::Blit { coordinates: 4, background: false },
+        (Graphics, "drawImage", "(Ljava/awt/Image;IIIILjava/awt/Color;Ljava/awt/image/ImageObserver;)Z") => Self::Abstract,
+        (SunGraphics2D, "drawImage", "(Ljava/awt/Image;IIIILjava/awt/Color;Ljava/awt/image/ImageObserver;)Z") => Self::Blit { coordinates: 4, background: true },
+        (Graphics, "drawImage", "(Ljava/awt/Image;IIIIIIIILjava/awt/image/ImageObserver;)Z") => Self::Abstract,
+        (SunGraphics2D, "drawImage", "(Ljava/awt/Image;IIIIIIIILjava/awt/image/ImageObserver;)Z") => Self::Blit { coordinates: 8, background: false },
+        (Graphics, "drawImage", "(Ljava/awt/Image;IIIIIIIILjava/awt/Color;Ljava/awt/image/ImageObserver;)Z") => Self::Abstract,
+        (SunGraphics2D, "drawImage", "(Ljava/awt/Image;IIIIIIIILjava/awt/Color;Ljava/awt/image/ImageObserver;)Z") => Self::Blit { coordinates: 8, background: true },
         (Graphics, "fillPolygon" | "drawPolygon" | "drawPolyline", "([I[II)V") => Self::Abstract,
         (SunGraphics2D, "drawPolyline", "([I[II)V") => Self::Polygon(0),
         (SunGraphics2D, "drawPolygon", "([I[II)V") => Self::Polygon(1),
@@ -165,6 +214,15 @@ impl Method {
         (Graphics, "fillOval" | "drawOval", "(IIII)V") => Self::Abstract,
         (SunGraphics2D, "fillOval", "(IIII)V") => Self::Oval(true),
         (SunGraphics2D, "drawOval", "(IIII)V") => Self::Oval(false),
+        (Graphics | SunGraphics2D, "drawChars", "([CIIII)V") => Self::TextOp(text::Op::Array(false)),
+        (Graphics | SunGraphics2D, "drawBytes", "([BIIII)V") => Self::TextOp(text::Op::Array(true)),
+        (Graphics | Graphics2D, "drawString", "(Ljava/text/AttributedCharacterIterator;II)V") => Self::Abstract,
+        (Graphics2D, "drawString", "(Ljava/text/AttributedCharacterIterator;FF)V") => Self::Abstract,
+        (SunGraphics2D, "drawString", "(Ljava/text/AttributedCharacterIterator;II)V") => Self::TextOp(text::Op::Attributed(true)),
+        (SunGraphics2D, "drawString", "(Ljava/text/AttributedCharacterIterator;FF)V") => Self::TextOp(text::Op::Attributed(false)),
+        (Graphics, "toString", "()Ljava/lang/String;") => Self::TextOp(text::Op::Describe),
+        (Graphics, "finalize", "()V") => Self::TextOp(text::Op::Finalize(true)),
+        (SunGraphics2D, "finalize", "()V") => Self::TextOp(text::Op::Finalize(false)),
         (Graphics | Graphics2D, "drawString", "(Ljava/lang/String;II)V") => Self::Abstract,
         (Graphics2D, "drawString", "(Ljava/lang/String;FF)V") => Self::Abstract,
         (Graphics2D, "drawGlyphVector", "(Ljava/awt/font/GlyphVector;FF)V") => Self::Abstract,
@@ -205,6 +263,7 @@ impl Method {
                 )?;
                 code.extend([W::LocalGet(0), W::Call(create)]);
             }
+            Self::CopyArea => return copy_area::emit(class, linker, code),
             Self::Copy => {
                 for index in 0..FIELDS.len() as u32 {
                     get(class, index, code);
@@ -212,6 +271,8 @@ impl Method {
                 code.push(W::StructNew(class));
             }
             Self::GetObject(field) => get(class, field, code),
+            Self::SetXor => composite::xor(class, linker, code)?,
+            Self::SetComposite(reset) => composite::install(class, reset, linker, code),
             Self::SetStroke => pen::install(class, linker, code),
             Self::GetPaint => {
                 get(class, FOREGROUND, code);
@@ -264,6 +325,10 @@ impl Method {
                 }
                 get(class, RASTER_TRANSFORM, code);
                 code.extend([W::RefIsNull, W::I32Eqz]);
+                if matches!(self, Self::Line | Self::Outline) {
+                    get(class, MODE, code);
+                    code.push(W::I32Or);
+                }
                 if !matches!(self, Self::Fill(true)) {
                     get(class, PATTERN, code);
                     code.extend([W::RefIsNull, W::I32Eqz, W::I32Or]);
@@ -288,9 +353,13 @@ impl Method {
                 code.extend(fast);
                 return Ok(raster);
             }
+            Self::DrawImage(op) => return op.emit(class, linker, code),
+            Self::Hit => shapes::hit(class, linker, code)?,
+            Self::PolygonObject(name) => shapes::polygon(name, linker, code)?,
+            Self::Bevel(fill) => return shapes::bevel(class, fill, linker, code),
             Self::Path(_)
             | Self::Curve(_)
-            | Self::Blit(_)
+            | Self::Blit { .. }
             | Self::Polygon(_)
             | Self::Oval(_)
             | Self::Text(..) => {
@@ -302,6 +371,7 @@ impl Method {
                 }
                 return skia::draw(class, self, linker, code);
             }
+            Self::TextOp(op) => return op.emit(class, linker, code),
             Self::CurrentFont => skia::font(class, linker, code)?,
             Self::FontContext => return hints::context(class, linker, code),
             Self::Hints(op) => return op.emit(class, linker, code),
@@ -342,6 +412,10 @@ fn create_from_image<R: Read + Seek>(linker: &mut Linker<R>, code: &mut Vec<W<'s
     code.extend(stroke::defaults());
     code.extend([
         W::StructNew(linker.builtin_instance(Builtin::Desktop(BasicStroke))),
+        W::I32Const(0),
+    ]);
+    composite::default_composite(linker, code);
+    code.extend([
         W::I32Const(0),
         W::StructNew(linker.builtin_instance(SURFACE)),
     ]);
@@ -419,8 +493,12 @@ fn fill<R: Read + Seek>(
         W::LocalGet(4),
         W::LocalGet(PAINT),
         W::Call(get_rgb),
-        W::I32Const(i32::from(clear)),
     ]);
+    if clear {
+        code.push(W::I32Const(1));
+    } else {
+        composite::span_mode(class, None, false, code);
+    }
     get(class, CLIP, code);
     code.push(W::Call(draw));
     Ok(vec![PAYLOAD, PAYLOAD])

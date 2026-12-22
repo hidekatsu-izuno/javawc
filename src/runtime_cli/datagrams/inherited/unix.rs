@@ -2,10 +2,7 @@ use crate::runtime_cli::MutexExt;
 use std::{
     io::{self, ErrorKind},
     net::SocketAddr,
-    os::{
-        fd::{AsFd, AsRawFd},
-        unix::ffi::OsStrExt,
-    },
+    os::{fd::AsFd, unix::ffi::OsStrExt},
     pin::Pin,
     sync::{
         Arc, Mutex,
@@ -254,13 +251,9 @@ impl SocketFile {
         if self.input_shutdown.load(Relaxed) {
             return 0;
         }
-        let mut count = 0i32;
-        // FIONREAD writes an int to count while this socket owns the descriptor.
-        let result = unsafe { libc::ioctl(self.socket.as_raw_fd(), libc::FIONREAD, &mut count) };
-        if result == 0 {
-            count
-        } else {
-            status(io::Error::last_os_error())
+        match rustix::io::ioctl_fionread(&self.socket) {
+            Ok(count) => count.min(i32::MAX as u64) as i32,
+            Err(error) => status(error.into()),
         }
     }
 
@@ -429,15 +422,18 @@ impl SocketFile {
         let mut data = Vec::with_capacity(buffer_length(buffers));
         let result = self
             .attempt(Interest::READABLE, wait, || {
-                let out = data.spare_capacity_mut();
+                use rustix::net::{RecvFlags, recv, recvfrom};
+                let out = rustix::buffer::spare_capacity(&mut data);
                 if sender == 0 {
-                    self.socket
-                        .recv_with_flags(out, libc::MSG_DONTWAIT)
-                        .map(|len| (len, None))
+                    recv(&self.socket, out, RecvFlags::DONTWAIT)
+                        .map(|(len, _)| (len, None))
+                        .map_err(Into::into)
                 } else {
-                    self.socket
-                        .recv_from_with_flags(out, libc::MSG_DONTWAIT)
-                        .map(|(len, addr)| (len, addr.as_socket()))
+                    recvfrom(&self.socket, out, RecvFlags::DONTWAIT)
+                        .map(|(len, _, addr)| {
+                            (len, addr.and_then(|a| SocketAddr::try_from(a).ok()))
+                        })
+                        .map_err(Into::into)
                 }
             })
             .await;
@@ -445,8 +441,6 @@ impl SocketFile {
             Ok(value) => value,
             Err(error) => return Ok(status(error)),
         };
-        // The socket initialized these bytes during the successful receive.
-        unsafe { data.set_len(length) };
         let mut remaining = data.as_slice();
         for buffer in buffers {
             let (head, tail) = remaining.split_at(buffer.length.min(remaining.len()));
@@ -518,7 +512,7 @@ impl SocketFile {
             result => return result,
         }
         let duplicate = self.socket.as_fd().try_clone_to_owned()?;
-        // AsyncFd owns this stable descriptor for the life of the registration.
+        // SAFETY: AsyncFd owns this stable descriptor for the life of the registration.
         let fd = unsafe { AsyncFd::register_with_interest(duplicate, interest) }?;
         loop {
             let mut ready = fd.ready(interest).await?;
@@ -531,72 +525,60 @@ impl SocketFile {
 
 #[cfg(target_os = "linux")]
 fn tcp_keepalive_option(socket: &Socket, name: Name, value: Option<i32>) -> io::Result<i32> {
-    let option = match name {
-        Name::KeepIdle => libc::TCP_KEEPIDLE,
-        Name::KeepInterval => libc::TCP_KEEPINTVL,
-        Name::KeepCount => libc::TCP_KEEPCNT,
+    use rustix::net::sockopt;
+
+    if let Some(value) = value {
+        let n = u32::try_from(value).map_err(|_| ErrorKind::InvalidInput)?;
+        match name {
+            Name::KeepIdle => sockopt::set_tcp_keepidle(socket, Duration::from_secs(n.into()))?,
+            Name::KeepInterval => {
+                sockopt::set_tcp_keepintvl(socket, Duration::from_secs(n.into()))?
+            }
+            Name::KeepCount => sockopt::set_tcp_keepcnt(socket, n)?,
+            _ => unreachable!(),
+        }
+        return Ok(value);
+    }
+    let n = match name {
+        Name::KeepIdle => sockopt::tcp_keepidle(socket)?.as_secs(),
+        Name::KeepInterval => sockopt::tcp_keepintvl(socket)?.as_secs(),
+        Name::KeepCount => u64::from(sockopt::tcp_keepcnt(socket)?),
         _ => unreachable!(),
     };
-    let mut number: libc::c_int = value.unwrap_or(0);
-    let mut length = std::mem::size_of_val(&number) as libc::socklen_t;
-    let fd = socket.as_raw_fd();
-    // These Linux TCP options pass an initialized c_int of the given length.
-    let result = unsafe {
-        if value.is_some() {
-            libc::setsockopt(
-                fd,
-                libc::IPPROTO_TCP,
-                option,
-                (&raw const number).cast(),
-                length,
-            )
-        } else {
-            libc::getsockopt(
-                fd,
-                libc::IPPROTO_TCP,
-                option,
-                (&raw mut number).cast(),
-                &mut length,
-            )
-        }
-    };
-    if result == 0 {
-        Ok(number)
-    } else {
-        Err(io::Error::last_os_error())
-    }
+    i32::try_from(n).map_err(|_| ErrorKind::InvalidData.into())
 }
 
 pub(in crate::runtime_cli::datagrams) fn poll_socket(
-    socket: &impl AsRawFd,
+    socket: &impl AsFd,
     mask: i32,
     timeout: i32,
 ) -> i32 {
-    const EVENTS: [(i32, libc::c_short); 6] = [
-        (selector::READ, libc::POLLIN),
-        (selector::PRIORITY, libc::POLLPRI),
-        (selector::WRITE, libc::POLLOUT),
-        (selector::ERROR, libc::POLLERR),
-        (selector::HANGUP, libc::POLLHUP),
-        (selector::INVALID, libc::POLLNVAL),
+    use rustix::event::{PollFd, PollFlags, Timespec, poll};
+
+    const EVENTS: [(i32, PollFlags); 6] = [
+        (selector::READ, PollFlags::IN),
+        (selector::PRIORITY, PollFlags::PRI),
+        (selector::WRITE, PollFlags::OUT),
+        (selector::ERROR, PollFlags::ERR),
+        (selector::HANGUP, PollFlags::HUP),
+        (selector::INVALID, PollFlags::NVAL),
     ];
     let events = EVENTS
         .iter()
         .filter(|(java, _)| mask & java != 0)
-        .fold(0, |all, (_, unix)| all | unix);
-    let mut descriptor = libc::pollfd {
-        fd: socket.as_raw_fd(),
-        events,
-        revents: 0,
-    };
-    // The socket and the single pollfd remain valid for the call.
-    let result = unsafe { libc::poll(&mut descriptor, 1, timeout) };
-    if result < 0 {
-        return status(io::Error::last_os_error());
+        .fold(PollFlags::empty(), |all, (_, unix)| all | *unix);
+    let mut descriptors = [PollFd::new(socket, events)];
+    let limit = (timeout >= 0).then(|| Timespec {
+        tv_sec: (timeout / 1000).into(),
+        tv_nsec: ((timeout % 1000) * 1_000_000).into(),
+    });
+    if let Err(error) = poll(&mut descriptors, limit.as_ref()) {
+        return status(error.into());
     }
+    let ready = descriptors[0].revents();
     EVENTS
         .iter()
-        .filter(|(_, unix)| descriptor.revents & unix != 0)
+        .filter(|(_, unix)| ready.intersects(*unix))
         .fold(0, |all, (java, _)| all | java)
 }
 

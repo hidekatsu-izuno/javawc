@@ -336,6 +336,9 @@ impl Resolve {
             code,
         );
         code.push(W::End);
+        if matches!(method, Method::Set) {
+            reject_patch_parent(linker, code);
+        }
         self.input(method, linker, code)?;
         get_paths(0, W::LocalGet(1), linker, code)?;
         code.push(W::LocalSet(Self::ROOTS));

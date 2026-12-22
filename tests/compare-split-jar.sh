@@ -127,7 +127,7 @@ assert b"Lib.class" not in Path("web.wasm").read_bytes()
 assert b"Lib.class" in Path("web.libs/vendor.wasm").read_bytes()
 PY
 
-reject "$cli" serve --module vendor=plain.wasm web.wasm
+reject "$cli" run --module vendor=plain.wasm web.wasm
 grep -q 'SHA-256 mismatch' err
 reject "$cli" compile app.jar --split-jar foo.jar --split-report "$PWD/app.jar"
 grep -q 'conflicting split destination' err

@@ -1,4 +1,5 @@
 //! JNDI context delegation and application-supplied service providers.
+mod environment;
 mod ldap;
 mod providers;
 use super::{
@@ -693,6 +694,7 @@ impl Method {
                 ]);
             }
             (Initial, _) => {
+                locals = environment::dispatch(name, d, l, c)?;
                 if name == "lookup" && d.starts_with("(Ljava/lang/String;") {
                     field(class, 2, 0, c);
                     c.extend([W::I32Eqz, W::If(E)]);

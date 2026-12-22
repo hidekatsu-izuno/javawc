@@ -141,13 +141,16 @@ fn inspect(
 pub(super) fn extension(ssl: &SslRef, kind: u32) -> Option<&[u8]> {
     let mut data = ptr::null();
     let mut length = 0;
-    // OpenSSL retains these bytes while its ClientHello callback is active.
+    // SAFETY: OpenSSL retains these bytes while its ClientHello callback is active.
     if unsafe { ffi::SSL_client_hello_get0_ext(ssl.as_ptr(), kind, &mut data, &mut length) } != 1 {
         return None;
     }
     Some(if length == 0 {
         &[]
+    } else if data.is_null() || length > isize::MAX as usize {
+        return None;
     } else {
+        // SAFETY: The successful lookup returned this bounded range owned by ssl.
         unsafe { slice::from_raw_parts(data, length) }
     })
 }

@@ -222,7 +222,7 @@ elif [[ ${1:-} == --mime-types ]]; then
   <mime-mapping><extension>wcdemo</extension><mime-type>application/x-demo</mime-type></mime-mapping>
 </web-app>
 XML
-    for file in font.WOFF2 data.CSV site.wcdemo image.avif movie.mp4 download.javawcUnknown code.java app.mjs README.md guide.MARKDOWN config.yml photo.jxl; do
+    for file in font.WOFF2 data.CSV site.wcdemo image.avif movie.mp4 download.javawcUnknown archive.gz app.mjs README.md guide.MARKDOWN config.yml photo.jxl; do
         echo content >"$work/app/$file"
     done
     mkdir -p "$work/app/WEB-INF/lib" "$work/lib/META-INF/resources"
@@ -414,6 +414,11 @@ JSP
         api=${JAVAWC_TAGS_API:-$repo/jakarta/servlet/jsp/jstl/jakarta.servlet.jsp.jstl-api/3.0.2/jakarta.servlet.jsp.jstl-api-3.0.2.jar}
         tags=${JAVAWC_TAGS_IMPL:-$repo/org/glassfish/web/jakarta.servlet.jsp.jstl/3.0.1/jakarta.servlet.jsp.jstl-3.0.1.jar}
         annotations="$annotations:$api:$tags"
+        if [[ $1 == --jsp-tags ]]; then
+            # DriverManager checks driver visibility from its caller. Load the
+            # reference SQL tags with the webapp's loader, outside the WAR.
+            realpath -e "$tags" > "$work/reference-jstl.path"
+        fi
     fi
     if [[ $1 == --jsp-tags ]]; then
         cat >"$work/app/flushParams.jsp" <<'JSP'
@@ -583,11 +588,54 @@ PYTHON
         fi
     fi
     if $getter_probe; then
+        javac --release 17 -cp "$tomcat" -d "$work/app/WEB-INF/classes" tests/fixtures/ServletBeanAttributes.java
+        cat >>"$work/app/WEB-INF/web.xml" <<'XML'
+  <servlet><servlet-name>bean-attributes</servlet-name><servlet-class>ServletBeanAttributes</servlet-class></servlet>
+  <servlet-mapping><servlet-name>bean-attributes</servlet-name><url-pattern>/dynamicBeanGettersForward</url-pattern></servlet-mapping>
+XML
+        cat >"$work/app/WEB-INF/bean-attributes.jsp" <<'JSP'
+<%@ page contentType="text/plain;charset=UTF-8" %><%@ taglib prefix="c" uri="jakarta.tags.core" %>scopes=${payload[param.key]}:${requestScope.payload[param.key]}:${sessionScope.payload[param.key]}:${applicationScope.payload[param.key]}
+<c:set var="copy" value="${requestScope.payload}"/><c:set target="${copy}" property="${param.key}" value="updated"/>change=${payload[param.key]}
+local=${requestScope.fromLocal[param.local]}:${direct[param.direct]}
+named=${primary[param.named]}:${secondary[param.named]}:${recovery[param.caught]}:${passed[param.passed]}
+JSP
+        cat >"$work/app/WEB-INF/computed.jsp" <<'JSP'
+<%@ page contentType="text/plain;charset=UTF-8" session="false" %><%@ taglib prefix="c" uri="jakarta.tags.core" %><c:set var="reads" value="${0}"/>
+read=${requestScope[(reads=reads+1;param.slot)][param.field]}:${reads}:${requestScope.selected[param.field]}:${requestScope[param.other][param.field]}
+<c:set target="${requestScope[param.slot]}" property="${param.field}" value="after"/>write=${requestScope[param.slot][param.field]}
+alias=${pageScope[param.slot] = pageContext.request; pageScope[param.slot][param.method]}
+JSP
         # The bean and the unrelated same-name getters live in dependency JARs.
         javac --release 17 -d "$work/beans" tests/fixtures/PageGetterRoot.java
         jar cf "$work/app/WEB-INF/lib/beans.jar" -C "$work/beans" .
+        cat >"$work/app/dynamicBeanGetters.jsp" <<'JSP'
+<%@ page contentType="text/plain;charset=UTF-8" session="false" %><%@ taglib prefix="c" uri="jakarta.tags.core" %><jsp:useBean id="root" class="fixture.PageGetterRoot"/>child=${root.child[param.field]}:${pageScope.root.child[param.field]}
+next=${root.child.next[param.prop]}
+<c:set target="${root}" property="alternate" value="${param.alt == 'yes'}"/>choice=${root.choice[param.dynamic]}:${root.holder.item[param.dynamic]}
+built=${root.built[param.side]}
+stored=${root.stored[param.prop]}:<c:set target="${root.stored}" property="${param.prop}" value="changed"/>${root.stored[param.prop]}
+JSP
+        cat >"$work/app/dynamicBeanGettersChain.jsp" <<'JSP'
+<%@ page contentType="text/plain;charset=UTF-8" session="false" %><%@ taglib prefix="c" uri="jakarta.tags.core" %><jsp:useBean id="root" class="fixture.PageGetterRoot"/><c:set target="${root}" property="alternate" value="${param.alt == 'yes'}"/>
+<c:set var="calls" value="${0}"/>chain=${root[(calls=calls+1;param.first)][(calls=calls+1;param.second)][(calls=calls+1;param.last)]}:${calls}
+<c:set target="${root[param.store]}" property="${param.key}" value="changed"/>write=${root[param.store][param.key]}
+condition=${root[param.alt == 'yes' ? 'choice' : 'built'][param.other]}
+connection=${pageContext.request[param.conn][param.prop]}
+JSP
+        cat >"$work/app/dynamicBeanGettersAlias.jsp" <<'JSP'
+<%@ page contentType="text/plain;charset=UTF-8" session="false" %><%@ taglib prefix="c" uri="jakarta.tags.core" %><jsp:useBean id="root" class="fixture.PageGetterRoot"/><c:set target="${root}" property="alternate" value="${param.alt == 'yes'}"/>
+<c:set var="saved" scope="request" value="${root.holder}"/><c:set var="saved" value="${root.choice}"/>
+alias=${saved[param.dynamic]}:${requestScope.saved.item[param.dynamic]}
+assignment=${chosen = root.choice; chosen[param.dynamic]}:${pageScope.item = root.holder.item; pageScope.item[param.dynamic]}
+selection=${(param.alt == 'yes' ? root.choice : root.holder.item)[param.dynamic]}
+servlet=${req = pageContext.request; req[param.requestName]}
+JSP
         cat >"$work/app/getters.jsp" <<'JSP'
 <%@ page contentType="text/plain;charset=UTF-8" session="false" %><jsp:useBean id="root" class="fixture.PageGetterRoot"/>${root.child.name}:${root.child.value}:${root.child.active}:${root.child.next.name}:${missing.constantPool}
+JSP
+        cp tests/fixtures/requestGetters.jsp tests/fixtures/mappingGetters.jsp tests/fixtures/dynamicServletGetters.jsp "$work/app/"
+        cat >"$work/app/loopGetters.jsp" <<'JSP'
+<%@ page contentType="text/plain;charset=UTF-8" session="false" %><%@ taglib prefix="c" uri="jakarta.tags.core" %><jsp:useBean id="root" class="fixture.PageGetterRoot"/><c:forEach items="${root.rows}" var="row">${row.key}=${row.value}/${row['value']};</c:forEach>
 JSP
     fi
     if [[ $1 == --jsp-pages ]]; then

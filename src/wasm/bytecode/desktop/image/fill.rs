@@ -36,6 +36,12 @@ const MULTIPLE: u32 = 24;
 const CURSOR: u32 = 25;
 const REGION: u32 = 26;
 const ATTACHED: u32 = 27;
+const RULE: u32 = 28;
+const EXTRA: u32 = 29;
+const COVERAGE: u32 = 30;
+const DST_ALPHA: u32 = 31;
+const SRC_WEIGHT: u32 = 32;
+const DST_WEIGHT: u32 = 33;
 const OPAQUE: i32 = 0xff00_0000u32 as i32;
 
 pub(super) fn emit<R: Read + Seek>(
@@ -100,7 +106,48 @@ pub(super) fn emit<R: Read + Seek>(
     ]);
     channel(COLOR, 24, code);
     code.extend([
-        W::LocalTee(SOURCE_ALPHA),
+        W::LocalSet(SOURCE_ALPHA),
+        W::LocalGet(MODE),
+        W::I32Const(0),
+        W::I32LtS,
+        W::If(BlockType::Empty),
+        W::LocalGet(MODE),
+        W::LocalSet(RULE),
+        W::I32Const(1),
+        W::LocalSet(PER_PIXEL),
+        W::Else,
+        W::LocalGet(MODE),
+        W::I32Const(16),
+        W::I32ShrU,
+        W::I32Const(255),
+        W::I32And,
+        W::LocalTee(RULE),
+        W::If(BlockType::Empty),
+        W::LocalGet(RULE),
+        W::I32Const(9),
+        W::I32Eq,
+        W::If(BlockType::Empty),
+        W::Return,
+        W::End,
+        W::LocalGet(MODE),
+        W::I32Const(255),
+        W::I32And,
+        W::LocalSet(COVERAGE),
+        W::LocalGet(SOURCE_ALPHA),
+        W::LocalGet(MODE),
+        W::I32Const(8),
+        W::I32ShrU,
+        W::I32Const(255),
+        W::I32And,
+        W::LocalTee(EXTRA),
+    ]);
+    alpha::mul255(code);
+    code.extend([
+        W::LocalSet(SOURCE_ALPHA),
+        W::I32Const(1),
+        W::LocalSet(PER_PIXEL),
+        W::Else,
+        W::LocalGet(SOURCE_ALPHA),
         W::I32Eqz,
         W::LocalGet(MODE),
         W::I32Const(1),
@@ -137,6 +184,8 @@ pub(super) fn emit<R: Read + Seek>(
     solid(image, encode, code);
     code.extend([
         W::LocalSet(SOURCE),
+        W::End,
+        W::End,
         W::End,
         W::LocalGet(TOP),
         W::LocalSet(ROW),
@@ -188,6 +237,70 @@ pub(super) fn emit<R: Read + Seek>(
         W::I32GeS,
         W::BrIf(1),
     ]);
+    // Read and write through the image color model for non-default rules.
+    let surface = Builtin::Desktop(BufferedImage);
+    code.extend([
+        W::LocalGet(RULE),
+        W::If(BlockType::Empty),
+        // Src with a solid paint retains the unassociated color even when
+        // multiplying by extra alpha makes the pixel fully transparent.
+        W::LocalGet(MODE),
+        W::I32Const(SOLID_FLAG),
+        W::I32And,
+        W::I32Eqz,
+        W::I32Eqz,
+        W::LocalGet(RULE),
+        W::I32Const(2),
+        W::I32Eq,
+        W::I32And,
+        W::LocalGet(COVERAGE),
+        W::I32Const(255),
+        W::I32Eq,
+        W::I32And,
+        W::If(BlockType::Empty),
+        W::LocalGet(COLOR),
+        W::I32Const(0xffffff),
+        W::I32And,
+        W::LocalGet(SOURCE_ALPHA),
+        W::I32Const(24),
+        W::I32Shl,
+        W::I32Or,
+        W::LocalSet(TEMPORARY),
+        W::Else,
+        W::LocalGet(0),
+        W::LocalGet(COLUMN),
+        W::LocalGet(ROW),
+        W::Call(virtual_call(surface, "getRGB", "(II)I", linker)?),
+        W::LocalTee(DESTINATION),
+        W::I32Const(24),
+        W::I32ShrU,
+        W::LocalSet(DST_ALPHA),
+    ]);
+    alpha::blend(
+        [
+            COLOR,
+            DESTINATION,
+            SOURCE_ALPHA,
+            DST_ALPHA,
+            RULE,
+            EXTRA,
+            SRC_WEIGHT,
+            DST_WEIGHT,
+            ALPHA,
+            TEMPORARY,
+        ],
+        Some(COVERAGE),
+        code,
+    );
+    code.push(W::End);
+    code.extend([
+        W::LocalGet(0),
+        W::LocalGet(COLUMN),
+        W::LocalGet(ROW),
+        W::LocalGet(TEMPORARY),
+        W::Call(virtual_call(surface, "setRGB", "(III)V", linker)?),
+        W::Else,
+    ]);
     code.extend([
         W::LocalGet(ATTACHED),
         W::If(BlockType::Empty),
@@ -215,6 +328,7 @@ pub(super) fn emit<R: Read + Seek>(
     code.extend([
         W::ArraySet(pixels),
         W::End,
+        W::End,
         W::LocalGet(COLUMN),
         W::I32Const(1),
         W::I32Add,
@@ -227,7 +341,7 @@ pub(super) fn emit<R: Read + Seek>(
     code.extend([W::Br(0), W::End, W::End]);
     let mut locals = vec![ValType::I32; (REGION - KIND_LOCAL) as usize];
     locals.push(ValType::Ref(wasm_encoder::RefType::EXTERNREF));
-    locals.push(ValType::I32);
+    locals.extend([ValType::I32; (DST_WEIGHT - ATTACHED + 1) as usize]);
     Ok(locals)
 }
 

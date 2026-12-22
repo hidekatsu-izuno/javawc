@@ -1,4 +1,6 @@
 //! Only the app-specific data and selected entry points are linked per deployment.
+#![cfg_attr(all(windows, javawc_desktop), windows_subsystem = "windows")]
+
 #[cfg(javawc_image)]
 fn main() -> std::process::ExitCode {
     use javawc::Application;

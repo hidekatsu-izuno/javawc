@@ -28,9 +28,21 @@ class Handler(BaseHTTPRequestHandler):
         transfer = self.server.transfers.setdefault(key, Transfer())
         if operation == "body":
             self.send_response(200)
-            self.send_header("Content-Length", "2")
+            chunks = {
+                "chunk-data": (b"2\r\na", b"b\r\n0\r\n\r\n"),
+                "chunk-cr": (b"1\r\na", b"\r\n0\r\n\r\n"),
+                "chunk-size": (b"1\r\na\r\n", b"0\r\n\r\n"),
+            }
+            if key in chunks:
+                self.send_header("Transfer-Encoding", "chunked")
+            elif key == "until-close":
+                self.send_header("Connection", "close")
+                self.close_connection = True
+            else:
+                self.send_header("Content-Length", "2")
+            first, last = chunks.get(key, (b"a", b"b"))
             self.end_headers()
-            self.wfile.write(b"a")
+            self.wfile.write(first)
             transfer.started.set()
             if not transfer.check.wait(30):
                 return
@@ -44,7 +56,7 @@ class Handler(BaseHTTPRequestHandler):
                 transfer.result = b"closed"
             else:
                 transfer.result = b"open"
-                self.wfile.write(b"b")
+                self.wfile.write(last)
             transfer.done.set()
             return
         if operation == "started":

@@ -25,7 +25,7 @@ fn decode(bytes: &[u8]) -> Option<Parameters> {
     if group.params_to_der().ok()? != bytes {
         return None;
     }
-    // The owned parameter object stays alive throughout the accessor call.
+    // SAFETY: The owned parameter object stays alive throughout the accessor call.
     let bits = unsafe { DH_get_length(group.as_ptr()) }.try_into().ok()?;
     Some(Parameters {
         p: group.prime_p().to_owned().ok()?,
@@ -41,7 +41,7 @@ fn encode(p: &BigNum, g: &BigNum, length: i32) -> Option<Vec<u8>> {
         openssl::bn::BigNumRef::to_owned(g).ok()?,
     )
     .ok()?;
-    // No other references to this DH object exist yet.
+    // SAFETY: No other references to this DH object exist yet.
     if length > 0 && unsafe { DH_set_length(group.as_ptr(), length.into()) } != 1 {
         return None;
     }

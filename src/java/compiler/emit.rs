@@ -76,6 +76,16 @@ pub struct Options {
     pub parameter_names: bool,
 }
 
+/// Preserve a name's position through the body emitter's error contexts.
+#[derive(Debug)]
+struct NamePosition(usize);
+
+impl std::fmt::Display for NamePosition {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "at offset {}", self.0)
+    }
+}
+
 /// Location information for an error reported against an input source.
 #[derive(Debug)]
 pub struct CompileError {
@@ -127,6 +137,19 @@ pub fn compile_with_options(
     classpath: &ClassPath,
     options: Options,
 ) -> Result<Vec<ClassOutput>> {
+    compile_with_modules(files, release, classpath, options, &[])
+}
+
+/// A module source path supplies one module name per input unit. Without
+/// that location, a single descriptor may still name the entire batch.
+pub fn compile_with_modules(
+    files: &[SourceFile<'_>],
+    release: JavaVersion,
+    classpath: &ClassPath,
+    options: Options,
+    modules: &[String],
+) -> Result<Vec<ClassOutput>> {
+    ensure!(modules.is_empty() || modules.len() == files.len(), "invalid source module table");
     ensure!(
         release <= options.compiler_release,
         "target exceeds compiler release"
@@ -158,9 +181,10 @@ pub fn compile_with_options(
     let sources: Vec<_> = files
         .iter()
         .zip(&trees)
-        .map(|(file, tree)| Source {
+        .enumerate()
+        .map(|(index, (file, tree))| Source {
             file_name: file.file_name,
-            module: None,
+            module: modules.get(index).map(String::as_str),
             tree,
         })
         .collect();
@@ -221,7 +245,6 @@ pub fn compile_with_options(
                     release,
                     &declarations,
                     &resolver,
-                    classpath,
                     &annotations,
                 )?);
             }
@@ -233,7 +256,7 @@ pub fn compile_with_options(
                     .package
                     .as_deref()
                     .context("missing package name")?;
-                if !annotated_packages.insert(name) {
+                if !annotated_packages.insert((source.module, name)) {
                     return Err(source_error(
                         source_id,
                         Some(package.annotations[0].span),
@@ -315,7 +338,10 @@ pub fn compile_with_options(
                     class.emit(ty.origin, nest_members).map_err(|error| {
                         source_error(
                             ty.source,
-                            None,
+                            error.downcast_ref::<NamePosition>().map(|position| super::Span {
+                                start: position.0,
+                                end: position.0,
+                            }),
                             format!(
                                 "{} ({}): {error:#}",
                                 sources[ty.source].file_name, ty.binary_name

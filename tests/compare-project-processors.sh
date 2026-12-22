@@ -1,0 +1,79 @@
+#!/usr/bin/env bash
+# Only the generated code and resources should cross the javac boundary.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+jwc="$PWD/target/debug/jwc-cli"
+work=$(mktemp -d)
+trap 'rm -rf "$work"' EXIT
+cd "$work"
+mkdir -p src/main/java processor repo/demo/tool/1
+cat >Tool.java <<'JAVA'
+package demo;
+import java.util.Set;
+import javax.annotation.processing.*;
+import javax.lang.model.element.TypeElement;
+import javax.tools.StandardLocation;
+@SupportedAnnotationTypes("*")
+@SupportedSourceVersion(javax.lang.model.SourceVersion.RELEASE_17)
+public class Tool extends AbstractProcessor {
+    @java.lang.annotation.Retention(java.lang.annotation.RetentionPolicy.SOURCE)
+    public @interface Marker {}
+    private boolean done;
+    public boolean process(Set<? extends TypeElement> types, RoundEnvironment round) {
+        if (done || round.processingOver()) return false;
+        done = true;
+        try {
+            var filer = processingEnv.getFiler();
+            try (var w = filer.createSourceFile("Generated").openWriter()) {
+                w.write("class Generated { static String message() { return \"ok\"; } }");
+            }
+            try (var out = filer.createResource(StandardLocation.CLASS_OUTPUT, "", "generated.txt").openOutputStream()) {
+                out.write(77);
+            }
+        } catch (java.io.IOException ex) { throw new RuntimeException(ex); }
+        return true;
+    }
+}
+JAVA
+javac --release 17 -proc:none -d processor Tool.java
+echo hidden >processor/tool-only.txt
+jar cf repo/demo/tool/1/tool-1.jar -C processor .
+echo '<project><groupId>demo</groupId><artifactId>tool</artifactId><version>1</version></project>' >repo/demo/tool/1/tool-1.pom
+cat >src/main/java/Main.java <<'JAVA'
+@demo.Tool.Marker
+public class Main {
+    public static void main(String[] args) throws Exception {
+        if (Main.class.getResource("/tool-only.txt") != null) throw new AssertionError();
+        if (Main.class.getResource("/demo/Tool.class") != null) throw new AssertionError();
+        try (var in = Main.class.getResourceAsStream("/generated.txt")) {
+            System.out.println(Generated.message() + in.read());
+        }
+    }
+}
+JAVA
+cat >jwc.config.json <<'JSON'
+{
+  "project": {"name":"app","mainClass":"Main"},
+  "devDependencies": {
+    "demo:tool": {"version":"1","scope":"provided","processors":["demo.Tool"]},
+    "demo:not-needed-at-build-time":"1"
+  },
+  "compile":["--release","17"],
+  "build":{"repositories":["repo"],"targets":["jar","wasm"]}
+}
+JSON
+"$jwc" build --offline
+test -s jwc.processors.lock
+test ! -d build/lib
+jar tf build/app.jar >entries
+grep '^Generated.class$' entries
+grep '^generated.txt$' entries
+if grep -E 'demo/Tool|tool-only|Generated.java' entries; then exit 1; fi
+java -jar build/app.jar >expected
+grep -qx ok77 expected
+"$jwc" run --allow-dir "" build/app.wasm >actual
+diff -u expected actual
+sed -i '/not-needed-at-build-time/d;s/\]},$/\]}/' jwc.config.json
+"$jwc" test --java-version 17 --allow-dir "" build/app.jar >actual
+diff -u expected actual
+echo 'PASS annotation processing and runtime isolation'

@@ -358,9 +358,9 @@ impl Op {
                 field(class, 1, 0, code);
                 if matches!(self, Self::NewHandler) {
                     field(class, 2, 0, code);
+                    code.push(NONE);
+                    field(class, 4, 0, code);
                     code.extend([
-                        NONE,
-                        NONE,
                         NONE,
                         W::StructNewDefault(instance(TypeInfoProviderImpl, linker)),
                         W::I32Const(0),
@@ -375,7 +375,10 @@ impl Op {
                     } else {
                         code.push(W::I32Const(0));
                     }
-                    code.extend([NONE, NONE, W::StructNew(instance(ValidatorImpl, linker))]);
+                    code.push(NONE);
+                    field(class, 4, 0, code);
+                    field(class, 4, 0, code); // reset() restores the schema's original policy
+                    code.push(W::StructNew(instance(ValidatorImpl, linker)));
                 }
             }
             Self::Delegate => {

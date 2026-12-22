@@ -816,6 +816,8 @@ pub(super) struct Layout {
     array: u32,
     object_class: Option<u32>,
     null: u32,
+    argument_detail: Option<u32>,
+    element_detail: Option<u32>,
     invalid: u32,
     unknown: u32,
     not_proxy: u32,
@@ -893,7 +895,45 @@ impl Layout {
         } else {
             None
         };
+        // Helpful NPEs use local variable names when the target JDK includes
+        // that debug information. Only link strings used by this entry point.
+        let release = linker.classes.target_release();
+        let named = release >= 21;
+        let (argument_detail, element_detail) = match method {
+            Method::GetHandler if release >= 15 => (
+                Some(concat::word(
+                    if named {
+                        r#"Cannot invoke "Object.getClass()" because "proxy" is null"#
+                    } else {
+                        r#"Cannot invoke "Object.getClass()" because "<parameter1>" is null"#
+                    },
+                    linker,
+                )),
+                None,
+            ),
+            Method::New | Method::Class if release >= 15 => (
+                Some(concat::word(
+                    if named {
+                        r#"Cannot read the array length because "interfaces" is null"#
+                    } else {
+                        r#"Cannot read the array length because "<parameter3>" is null"#
+                    },
+                    linker,
+                )),
+                Some(concat::word(
+                    if named {
+                        r#"Cannot invoke "java.lang.Class.getMethods()" because "intf" is null"#
+                    } else {
+                        r#"Cannot invoke "java.lang.Class.getMethods()" because "<local4>" is null"#
+                    },
+                    linker,
+                )),
+            ),
+            _ => (None, None),
+        };
         Ok(Self {
+            argument_detail,
+            element_detail,
             class: linker.classes.load_builtin(Builtin::Class),
             proxy: linker.classes.load_builtin(Builtin::Proxy),
             array: linker
@@ -918,13 +958,13 @@ impl Layout {
         let locals = match method {
             Method::Constructor => unreachable!("Proxy constructor is emitted directly"),
             Method::IsClass => {
-                require(0, self.null, &mut code);
+                require(0, self.null, self.argument_detail, &mut code);
                 field(self.class, CLASS_KIND, 0, &mut code);
                 proxy_kind(&mut code);
                 Vec::new()
             }
             Method::GetHandler => {
-                require(0, self.null, &mut code);
+                require(0, self.null, self.argument_detail, &mut code);
                 if let Some(classify) = self.object_class {
                     code.extend([
                         W::LocalGet(0),
@@ -960,9 +1000,9 @@ impl Layout {
             Method::New | Method::Class | Method::Allocate => {
                 let create = method != Method::Class;
                 if method == Method::New {
-                    require(2, self.null, &mut code);
+                    require(2, self.null, None, &mut code);
                 }
-                require(1, self.null, &mut code);
+                require(1, self.null, self.argument_detail, &mut code);
                 let length = if create { 3 } else { 2 };
                 let index = length + 1;
                 let temporary = index + 1;
@@ -970,32 +1010,9 @@ impl Layout {
                     W::LocalGet(1),
                     cast(self.array),
                     W::ArrayLen,
-                    W::LocalSet(length),
-                    W::Block(BlockType::Empty),
-                    W::Loop(BlockType::Empty),
-                    W::LocalGet(index),
-                    W::LocalGet(length),
-                    W::I32GeU,
-                    W::BrIf(1),
-                    W::LocalGet(1),
-                    cast(self.array),
-                    W::LocalGet(index),
-                    W::ArrayGet(self.array),
-                    W::LocalSet(temporary),
-                ]);
-                require(temporary, self.null, &mut code);
-                code.extend([
-                    W::LocalGet(index),
-                    W::I32Const(1),
-                    W::I32Add,
-                    W::LocalSet(index),
-                    W::Br(0),
-                    W::End,
-                    W::End,
-                ]);
-                // Reject before collecting guest references in the host.
-                code.extend([
-                    W::LocalGet(length),
+                    // OpenJDK rejects an oversized list before inspecting any
+                    // element, even if the first interface is null.
+                    W::LocalTee(length),
                     W::I32Const(i32::from(u16::MAX)),
                     W::I32GtU,
                     W::If(BlockType::Empty),
@@ -1022,6 +1039,29 @@ impl Layout {
                     }
                 }
                 code.push(W::End);
+                code.extend([
+                    W::Block(BlockType::Empty),
+                    W::Loop(BlockType::Empty),
+                    W::LocalGet(index),
+                    W::LocalGet(length),
+                    W::I32GeU,
+                    W::BrIf(1),
+                    W::LocalGet(1),
+                    cast(self.array),
+                    W::LocalGet(index),
+                    W::ArrayGet(self.array),
+                    W::LocalSet(temporary),
+                ]);
+                require(temporary, self.null, self.element_detail, &mut code);
+                code.extend([
+                    W::LocalGet(index),
+                    W::I32Const(1),
+                    W::I32Add,
+                    W::LocalSet(index),
+                    W::Br(0),
+                    W::End,
+                    W::End,
+                ]);
                 let mut arities = BTreeMap::<_, Vec<_>>::new();
                 for ((interfaces, _), shape) in &plan.shapes {
                     arities
@@ -1255,9 +1295,13 @@ fn proxy_kind(code: &mut Vec<W<'static>>) {
     ]);
 }
 
-fn require(local: u32, null: u32, code: &mut Vec<W<'static>>) {
+fn require(local: u32, null: u32, detail: Option<u32>, code: &mut Vec<W<'static>>) {
     code.extend([W::LocalGet(local), W::RefIsNull, W::If(BlockType::Empty)]);
-    code.extend(exceptions::throw_new(null));
+    if let Some(message) = detail {
+        exceptions::throw_new_with_message(null, W::Call(message), code);
+    } else {
+        code.extend(exceptions::throw_new(null));
+    }
     code.push(W::End);
 }
 
@@ -1342,15 +1386,42 @@ pub(super) fn forward<R: Read + Seek>(
     }
     code.push(W::Call(invoke));
     match output {
-        Type::Reference(target) => linker.checked_cast(target, temporary, &mut code),
+        Type::Reference(target) => linker.bytecode_cast(target, temporary, &mut code),
         Type::Primitive(Primitive::Void) => code.push(W::Drop),
         Type::Primitive(primitive) => {
             let wrapper = linker.classes.load_builtin(Builtin::Wrapper(primitive));
-            code.push(W::LocalSet(temporary));
-            nonnull(temporary, linker, &mut code);
-            code.push(W::LocalGet(temporary));
-            linker.checked_cast(wrapper, temporary, &mut code);
+            // The generated Java method does checkcast followed by xxxValue().
+            // A single type test covers both failures on the normal path.
             code.extend([
+                W::LocalTee(temporary),
+                W::RefTestNonNull(HeapType::Concrete(wrapper)),
+                W::I32Eqz,
+                W::If(BlockType::Empty),
+                W::LocalGet(temporary),
+                W::RefIsNull,
+                W::If(BlockType::Empty),
+            ]);
+            let npe = linker.exception(Builtin::NullPointerException);
+            if linker.classes.target_release() >= 15 {
+                let detail = format!(
+                    r#"Cannot invoke "{}.{}Value()" because the return value of "java.lang.reflect.InvocationHandler.invoke(Object, java.lang.reflect.Method, Object[])" is null"#,
+                    primitive.wrapper().replace('/', "."),
+                    primitive.name(),
+                );
+                exceptions::throw_new_with_message(
+                    npe,
+                    W::Call(concat::word(&detail, linker)),
+                    &mut code,
+                );
+            } else {
+                code.extend(exceptions::throw_new(npe));
+            }
+            code.push(W::End);
+            let mirror = linker.class_mirror(wrapper).1;
+            linker.cast_failure(temporary, W::Call(mirror), &mut code);
+            code.extend([
+                W::End,
+                W::LocalGet(temporary),
                 W::RefCastNonNull(HeapType::Concrete(wrapper)),
                 W::StructGet {
                     struct_type_index: wrapper,

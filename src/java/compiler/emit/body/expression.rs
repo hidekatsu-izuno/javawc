@@ -688,7 +688,8 @@ impl BodyEmitter<'_, '_, '_> {
                         initializing_field: None,
                     });
                 }
-                (Receiver::Implicit, &name.text)
+                return self.field_place(Receiver::Implicit, &name.text, read)
+                    .context(super::super::NamePosition(name.span.start));
             }
             ExprKind::Select { receiver, field } => (self.receiver(get, *receiver)?, &field.text),
             ExprKind::Index { array, index } => {

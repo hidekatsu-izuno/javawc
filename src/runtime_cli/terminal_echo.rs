@@ -69,24 +69,14 @@ pub(super) fn link(linker: &mut wasmtime::component::Linker<HostState>) -> anyho
 
 #[cfg(unix)]
 fn set_stdin_echo(on: bool) -> io::Result<bool> {
-    use libc::{ECHO, STDIN_FILENO, TCSANOW, tcgetattr, tcsetattr, termios};
-    use std::mem::MaybeUninit;
+    use rustix::termios::{LocalModes, OptionalActions, tcgetattr, tcsetattr};
 
-    let mut mode = MaybeUninit::<termios>::uninit();
-    // tcgetattr initializes mode on success.
-    if unsafe { tcgetattr(STDIN_FILENO, mode.as_mut_ptr()) } == -1 {
-        return Err(io::Error::last_os_error());
-    }
-    let mut mode = unsafe { mode.assume_init() };
-    let previous = mode.c_lflag & ECHO != 0;
+    let stdin = io::stdin();
+    let mut mode = tcgetattr(&stdin)?;
+    let previous = mode.local_modes.contains(LocalModes::ECHO);
     if previous != on {
-        mode.c_lflag ^= ECHO;
-        while unsafe { tcsetattr(STDIN_FILENO, TCSANOW, &mode) } == -1 {
-            let error = io::Error::last_os_error();
-            if error.kind() != io::ErrorKind::Interrupted {
-                return Err(error);
-            }
-        }
+        mode.local_modes.set(LocalModes::ECHO, on);
+        rustix::io::retry_on_intr(|| tcsetattr(&stdin, OptionalActions::Now, &mode))?;
     }
     Ok(previous)
 }
@@ -97,12 +87,15 @@ fn set_stdin_echo(on: bool) -> io::Result<bool> {
         ENABLE_ECHO_INPUT, GetConsoleMode, GetStdHandle, STD_INPUT_HANDLE, SetConsoleMode,
     };
 
+    // SAFETY: This queries the borrowed standard handle without taking ownership.
     let handle = unsafe { GetStdHandle(STD_INPUT_HANDLE) };
     let mut mode = 0;
+    // SAFETY: mode is writable and the API reports an invalid handle as failure.
     if unsafe { GetConsoleMode(handle, &mut mode) } == 0 {
         return Err(io::Error::last_os_error());
     }
     let previous = mode & ENABLE_ECHO_INPUT != 0;
+    // SAFETY: The handle comes from GetStdHandle and only the echo flag changes.
     if previous != on && unsafe { SetConsoleMode(handle, mode ^ ENABLE_ECHO_INPUT) } == 0 {
         return Err(io::Error::last_os_error());
     }

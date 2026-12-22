@@ -638,6 +638,7 @@ fn finish_transfer<T>(
                 | TransferError::Unprocessed { .. }
                 | TransferError::Refused { .. }
                 | TransferError::RetryLimitAfterNoHead
+                | TransferError::UnexpectedContent204
                 | TransferError::EarlyUpgrade
                 | TransferError::NoResponseHead(_) => None,
             };
@@ -1018,6 +1019,7 @@ enum TransferError {
     NoResponseHead(expect::Closure),
     Protocol(String),
     EarlyUpgrade,
+    UnexpectedContent204,
 }
 
 impl From<redirect::Failure> for TransferError {
@@ -1412,7 +1414,8 @@ async fn transfer(
             if let Some(head) = &head {
                 outgoing.extensions_mut().insert(head.clone());
             }
-            if observe_chunk_control && request.method != Method::HEAD {
+            let head_request = request.method.as_str().eq_ignore_ascii_case("HEAD");
+            if observe_chunk_control && !head_request {
                 outgoing
                     .extensions_mut()
                     .insert(http_tls::chunk_control::Recording::default());
@@ -1660,6 +1663,26 @@ async fn transfer(
                     next = redirect_request()?;
                 }
             }
+            // MultiExchange checks the final response after response filters
+            // and before dispatching the application's BodyHandler.
+            if legacy.is_none() && invalid_no_content(parts.status, &parts.headers) {
+                return Err(TransferError::UnexpectedContent204);
+            }
+            // Http1Response treats HEAD case-insensitively. Hyper recognizes
+            // only exact HEAD. Keep the original method on the wire and drop
+            // an unread variant's transport so it cannot enter the idle pool.
+            let stream = if legacy.is_none()
+                && negotiated_version == abi::HTTP_VERSION_1_1
+                && request.method != Method::HEAD
+                && head_request
+            {
+                drop(stream);
+                http_body_util::Empty::<Bytes>::new()
+                    .map_err(|never| -> Error { match never {} })
+                    .boxed_unsync()
+            } else {
+                stream
+            };
             let framing = if negotiated_version == abi::HTTP_VERSION_1_1 && legacy.is_none() {
                 body_eof::Framing::headers(
                     &parts.headers,
@@ -1668,8 +1691,15 @@ async fn transfer(
                         .remove::<http_tls::chunk_control::Recording>(),
                     release,
                 )
-            } else if negotiated_version == abi::HTTP_VERSION_2 && retry_unprocessed {
-                body_eof::Framing::Http2
+            } else if negotiated_version == abi::HTTP_VERSION_2 {
+                body_eof::Framing::Http2 {
+                    // Java 21 resets the stream without forwarding the reset
+                    // cause to a closed response InputStream. Java 25 does.
+                    stream: parts.extensions.get::<h2::StreamId>()
+                        .filter(|_| release >= 25)
+                        .map(|id| id.as_u32()),
+                    retry_unprocessed,
+                }
             } else {
                 body_eof::Framing::default()
             };
@@ -1812,6 +1842,18 @@ async fn transfer(
     }
 }
 
+fn invalid_no_content(status: hyper::StatusCode, headers: &HeaderMap) -> bool {
+    status == hyper::StatusCode::NO_CONTENT
+        && (headers.contains_key(header::TRANSFER_ENCODING)
+            || headers.get(header::CONTENT_LENGTH).is_some_and(|value| {
+                value
+                    .to_str()
+                    .ok()
+                    .and_then(|s| s.trim().parse::<u64>().ok())
+                    != Some(0)
+            }))
+}
+
 async fn finish_body(
     mode: i32,
     transport: Option<IncomingTransport>,
@@ -1868,6 +1910,7 @@ fn error_status(error: TransferError, ssl_exception: bool) -> i32 {
         TransferError::NoResponseHead(_) => abi::HTTP_NO_RESPONSE_HEAD,
         TransferError::Protocol(_) => abi::HTTP_PROTOCOL_FAILURE,
         TransferError::EarlyUpgrade => abi::HTTP_EARLY_UPGRADE,
+        TransferError::UnexpectedContent204 => abi::HTTP_UNEXPECTED_CONTENT_204,
         TransferError::Transport(Error::Tls(_)) if ssl_exception => abi::HTTP_TLS_FAILURE,
         TransferError::Transport(Error::ConnectionTimeout) => abi::HTTP_CONNECT_TIMEOUT,
         TransferError::Transport(Error::ConnectionReadTimeout | Error::HttpResponseTimeout) => {

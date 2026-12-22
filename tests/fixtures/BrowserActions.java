@@ -36,7 +36,11 @@ public class BrowserActions {
         slider.addPropertyChangeListener(e -> {
             if (AccessibleContext.ACCESSIBLE_VALUE_PROPERTY.equals(e.getPropertyName())) valueChanges++;
         });
-        level.addAdjustmentListener(e -> status.setText("Adjusted " + e.getValue()));
+        level.addAdjustmentListener(e -> {
+            if (e.getAdjustable() != level || e.getAdjustmentType() != java.awt.event.AdjustmentEvent.TRACK ||
+                    e.getValueIsAdjusting() != level.getValueIsAdjusting()) throw new AssertionError();
+            status.setText("Adjusted " + e.getValue());
+        });
         apply.setActionCommand("apply");
         apply.addActionListener(e -> {
             if (e.getSource() != apply || !"apply".equals(e.getActionCommand())) throw new AssertionError();
@@ -67,6 +71,12 @@ public class BrowserActions {
         selection.addAccessibleSelection(1);
         selection.addAccessibleSelection(2);
         selection.removeAccessibleSelection(1);
+        int[] indexes = items.getSelectedIndexes();
+        if (indexes.length != 1 || indexes[0] != 2 || !selection.isAccessibleChildSelected(2) ||
+                selection.isAccessibleChildSelected(1) || selection.getAccessibleSelection(-1) != null)
+            throw new AssertionError();
+        indexes[0] = -1;
+        if (items.getSelectedIndexes()[0] != 2) throw new AssertionError();
         AccessibleContext item = selection.getAccessibleSelection(0).getAccessibleContext();
         if (item.getAccessibleRole() != AccessibleRole.LIST_ITEM || item.getAccessibleIndexInParent() != 2 ||
                 item.getAccessibleParent() != items || !"Three".equals(item.getAccessibleName()) ||

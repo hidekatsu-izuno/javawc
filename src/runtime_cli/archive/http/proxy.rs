@@ -67,7 +67,19 @@ fn net_properties(runtime: &Runtime, release: i32) -> HashMap<String, String> {
                 "http.nonProxyHosts" | "ftp.nonProxyHosts" | "socksNonProxyHosts"
             )
         {
-            values.insert(key, String::from_utf16_lossy(&value));
+            let value = String::from_utf16_lossy(&value);
+            // The bundled HTTP and FTP exclusions are already covered by
+            // LOCAL_HOSTS. Don't repeat those matches for every request.
+            if matches!(key.as_str(), "http.nonProxyHosts" | "ftp.nonProxyHosts")
+                && !value.is_empty()
+                && LOCAL_HOSTS.strip_prefix(&value).is_some_and(|rest| {
+                    rest.is_empty() || rest.starts_with('|')
+                })
+            {
+                values.remove(&key);
+            } else {
+                values.insert(key, value);
+            }
         }
     });
     values

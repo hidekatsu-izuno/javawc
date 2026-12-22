@@ -96,6 +96,13 @@ public class KeyStoreSpiProbe extends KeyStoreSpi {
             System.out.println(expected.getMessage());
         }
         var provider = new MemoryProvider();
+        var registration = provider.getService("KeyStore", "memory");
+        if (registration == null || !registration.getClassName().equals(KeyStoreSpiProbe.class.getName())
+                || !provider.getServices().contains(registration)) throw new AssertionError();
+        provider.remove("KeyStore.MEMORY");
+        if (provider.getService("KeyStore", "MEMORY") != null || !provider.getServices().isEmpty())
+            throw new AssertionError();
+        provider.put("KeyStore.MEMORY", KeyStoreSpiProbe.class.getName());
         var store = new Store(s, provider);
         try {
             store.size();

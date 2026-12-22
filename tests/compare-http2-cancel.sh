@@ -10,10 +10,11 @@ trap 'rm -rf "$work"' EXIT
 case ${1:-} in
     "") probe=Http2CancelProbe ;;
     --interrupt) probe=Http2InterruptProbe ;;
-    *) echo "Usage: $0 [--interrupt]" >&2; exit 2 ;;
+    --stream) probe=Http2StreamInterruptProbe ;;
+    *) echo "Usage: $0 [--interrupt|--stream]" >&2; exit 2 ;;
 esac
 javac --release 11 -Xlint:-options -d "$work/classes" tests/fixtures/HttpInflightCancelProbe.java \
-    tests/fixtures/Http2CancelProbe.java tests/fixtures/Http2InterruptProbe.java
+    tests/fixtures/Http2CancelProbe.java tests/fixtures/Http2InterruptProbe.java tests/fixtures/Http2StreamInterruptProbe.java
 jar cfe "$work/app.jar" "$probe" -C "$work/classes" .
 python3 tests/fixtures/http2_cancel.py "$java" -jar "$work/app.jar" >"$work/ref"
 "$cli" compile --java-version "$version" "$work/app.jar" -o "$work/app.wasm"

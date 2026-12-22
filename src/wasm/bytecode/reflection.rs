@@ -885,8 +885,40 @@ struct AdapterScan {
     unrestricted: bool,
 }
 
+#[derive(Clone, Copy, PartialEq)]
+pub(super) enum BeanMethods {
+    Properties,
+    EventSets,
+    Callbacks,
+}
+
+impl BeanMethods {
+    fn includes(self, method: &MethodRef) -> bool {
+        let name = method.name.as_str();
+        match self {
+            Self::Properties => {
+                name.starts_with("get")
+                    || name.starts_with("set")
+                    || name.starts_with("is")
+                    || matches!(name, "addPropertyChangeListener" | "removePropertyChangeListener")
+            }
+            Self::EventSets => {
+                ((name.starts_with("add") || name.starts_with("remove"))
+                    && name.ends_with("Listener"))
+                    || (name.starts_with("get") && name.ends_with("Listeners"))
+            }
+            // Callback names are arbitrary. EventObject subclasses always
+            // have an object descriptor, never a primitive or an array.
+            Self::Callbacks => method.descriptor.strip_prefix("(L")
+                .and_then(|params| params.split_once(';'))
+                .is_some_and(|(_, rest)| rest.starts_with(')')),
+        }
+    }
+}
+
 #[derive(PartialEq)]
 struct Query {
+    bean_methods: Option<BeanMethods>,
     parameters: Option<String>,
     owners: Option<BTreeSet<u32>>,
     names: Option<BTreeSet<String>>,
@@ -956,6 +988,7 @@ impl Query {
 
     fn includes(&self, owner: u32, member: &MethodRef) -> bool {
         self.includes_owner(owner)
+            && self.bean_methods.is_none_or(|scope| scope.includes(member))
             && self.parameters.as_deref().is_none_or(|params| member.descriptor.starts_with(params))
             && self.names.as_ref().is_none_or(|names| names.contains(&member.name))
     }
@@ -966,7 +999,7 @@ impl Registry {
     pub(super) fn open_method_query(&self) -> bool {
         self.queries.get(&Kind::Method).is_some_and(|queries| {
             queries.iter().any(|q| {
-                q.owners.is_none() && q.names.is_none() && q.parameters.is_none()
+                q.bean_methods.is_none() && q.owners.is_none() && q.names.is_none() && q.parameters.is_none()
             })
         })
     }
@@ -1153,8 +1186,21 @@ impl Registry {
         names: Option<BTreeSet<String>>,
         parameters: Option<String>,
     ) {
-        let query = Query { owners, names, parameters };
+        self.add_query(kind, Query { owners, names, parameters, bean_methods: None });
+    }
+
+    pub(super) fn bean_methods(&mut self, scope: BeanMethods) {
+        self.add_query(Kind::Method, Query {
+            parameters: None,
+            owners: None,
+            names: None,
+            bean_methods: Some(scope),
+        });
+    }
+
+    fn add_query(&mut self, kind: Kind, query: Query) {
         let broad = Query {
+            bean_methods: None,
             parameters: None,
             owners: None,
             names: None,
@@ -1194,7 +1240,7 @@ impl Registry {
         for (query, registered) in &mut queries {
             if self.queries.get(&query.kind).is_some_and(|queries| {
                 queries.iter().any(|other| {
-                    other.owners.is_none()
+                    other.bean_methods.is_none() && other.owners.is_none()
                         && (other.parameters.is_none() || other.parameters == query.parameters)
                         && (other.names.is_none() || other.names == query.names)
                 })

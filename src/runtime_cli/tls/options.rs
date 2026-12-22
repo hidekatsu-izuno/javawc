@@ -44,12 +44,13 @@ impl CipherSuites {
                 "TLS_CHACHA20_POLY1305_SHA256:TLS_AES_128_CCM_SHA256:TLS_AES_128_CCM_8_SHA256"
             ))?;
         }
-        // OpenSSL returns an owned stack of borrowed, immutable cipher descriptors.
+        // SAFETY: OpenSSL returns an owned stack of borrowed, immutable cipher descriptors.
         // Stack<SslCipher> frees the container. SslCipher has no element destructor.
         let ciphers = unsafe { SSL_get1_supported_ciphers(ssl.as_ptr()) };
         if ciphers.is_null() {
             return Ok(Self(Vec::new()));
         }
+        // SAFETY: The checked stack is owned and cipher elements have no destructor.
         let ciphers = unsafe { Stack::<SslCipher>::from_ptr(ciphers) };
         Ok(Self(
             ciphers

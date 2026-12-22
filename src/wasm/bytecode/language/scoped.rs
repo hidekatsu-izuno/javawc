@@ -14,6 +14,9 @@ const CALL: &str = "(Ljava/lang/ScopedValue$CallableOp;)Ljava/lang/Object;";
 const LEGACY_CALL: &str = "(Ljava/util/concurrent/Callable;)Ljava/lang/Object;";
 const GET: &str = "(Ljava/lang/ScopedValue;)Ljava/lang/Object;";
 const SUPPLY: &str = "(Ljava/util/function/Supplier;)Ljava/lang/Object;";
+const KEY_HASH: u32 = 0;
+const KEY_BITS: u32 = 1;
+const CHAIN_BITS: u32 = 3;
 const KEY_FIELD: u32 = 0;
 const VALUE_FIELD: u32 = 1;
 const PREVIOUS: u32 = 2;
@@ -97,19 +100,8 @@ impl Method {
         code: &mut Vec<W<'static>>,
     ) -> Result<Vec<ValType>> {
         match self {
-            Self::New => code.push(W::StructNewDefault(linker.builtin_instance(KEY))),
-            Self::Hash => {
-                let hash = linker.call(
-                    OBJECT,
-                    &MethodRef {
-                        class: Builtin::System.name().into(),
-                        name: "identityHashCode".into(),
-                        descriptor: "(Ljava/lang/Object;)I".into(),
-                    },
-                    false,
-                )?;
-                code.extend([W::LocalGet(0), W::Call(hash)]);
-            }
+            Self::New => return new_key(linker, code),
+            Self::Hash => field(linker.classes.load_builtin(KEY), KEY_HASH, 0, code),
             Self::Where(first) => bind(first, linker, code),
             Self::Invoke(action, direct) => return invoke(action, direct, linker, code),
             _ => return lookup(self, linker, code),
@@ -118,9 +110,199 @@ impl Method {
     }
 }
 
+// OpenJDK uses two distinct cache slots per key. The nonzero xorshift
+// state also lets zero represent a not-yet-initialized store.
+fn new_key<R: Read + Seek>(
+    linker: &mut Linker<R>,
+    code: &mut Vec<W<'static>>,
+) -> Result<Vec<ValType>> {
+    use super::super::{concat::word, instant::static_call};
+    const HASH: u32 = 0;
+    const SIZE: u32 = 1;
+    const TEXT: u32 = 2;
+    let key = linker.builtin_instance(KEY);
+    let state = linker.builtin_global("java/lang/ScopedValue/nextKey", Value::Int);
+    let mask = linker.scoped_slot_mask();
+    let throwable = linker.classes.load_builtin(Builtin::Throwable);
+    let failure =
+        linker.builtin_global("java/lang/ScopedValue$Cache/failure", Value::Ref(throwable));
+    code.extend([
+        W::GlobalGet(state),
+        W::LocalTee(HASH),
+        W::I32Eqz,
+        W::If(BlockType::Empty),
+        W::GlobalGet(failure),
+        W::RefIsNull,
+        W::I32Eqz,
+        W::If(BlockType::Empty),
+    ]);
+    code.extend(exceptions::new_throwable(
+        linker.exception(Builtin::NoClassDefFoundError),
+        W::GlobalGet(failure),
+        W::Call(word(
+            "Could not initialize class java.lang.ScopedValue$Cache",
+            linker,
+        )),
+        true,
+    ));
+    code.extend([
+        W::Throw(exceptions::TAG),
+        W::End,
+        W::Block(BlockType::Empty),
+    ]);
+    exceptions::open_catch(code);
+    code.extend([
+        W::Call(word("java.lang.ScopedValue.cacheSize", linker)),
+        W::Call(static_call(
+            key,
+            Builtin::System,
+            "getProperty",
+            "(Ljava/lang/String;)Ljava/lang/String;",
+            linker,
+        )?),
+        W::LocalTee(TEXT),
+        W::RefIsNull,
+        W::If(BlockType::Result(ValType::I32)),
+        W::I32Const(16),
+        W::Else,
+        W::LocalGet(TEXT),
+        W::Call(static_call(
+            key,
+            Builtin::Wrapper(Primitive::Int),
+            "parseInt",
+            "(Ljava/lang/String;)I",
+            linker,
+        )?),
+        W::End,
+        W::LocalSet(SIZE),
+    ]);
+    let (init, stderr) = linker.standard_error();
+    let println = virtual_call(
+        Builtin::PrintStream,
+        "println",
+        "(Ljava/lang/String;)V",
+        linker,
+    )?;
+    for (index, message) in [
+        "java.lang.ScopedValue.cacheSize is out of range: is ",
+        "java.lang.ScopedValue.cacheSize must be an integer power of 2: is ",
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        if index == 0 {
+            code.extend([
+                W::LocalGet(SIZE),
+                W::I32Const(2),
+                W::I32Sub,
+                W::I32Const(14),
+                W::I32GtU,
+            ]);
+        } else {
+            code.extend([
+                W::LocalGet(SIZE),
+                W::LocalGet(SIZE),
+                W::I32Const(1),
+                W::I32Sub,
+                W::I32And,
+            ]);
+        }
+        code.extend([
+            W::If(BlockType::Empty),
+            W::I32Const(16),
+            W::LocalSet(SIZE),
+            W::Call(init),
+            W::GlobalGet(stderr),
+            W::Call(word(message, linker)),
+            W::LocalGet(TEXT),
+            W::Call(linker.concatenate_strings(2)),
+            W::Call(println),
+            W::End,
+        ]);
+    }
+    code.extend([
+        W::LocalGet(SIZE),
+        W::I32Const(1),
+        W::I32Sub,
+        W::GlobalSet(mask),
+        W::Br(2),
+    ]);
+    exceptions::close_catch(code);
+    // Cache initialization runs once, even if the property is fixed later.
+    code.extend([
+        W::LocalTee(TEXT),
+        W::Call(linker.save_initialization_error()),
+        W::GlobalSet(failure),
+        W::LocalGet(TEXT),
+        W::RefTestNonNull(HeapType::Concrete(
+            linker.classes.load_builtin(Builtin::Error),
+        )),
+        W::If(BlockType::Empty),
+        W::LocalGet(TEXT),
+        W::Throw(exceptions::TAG),
+        W::End,
+    ]);
+    code.extend(exceptions::new_throwable(
+        linker.exception(Builtin::ExceptionInInitializerError),
+        W::LocalGet(TEXT),
+        W::RefNull(NULL_REF),
+        true,
+    ));
+    code.extend([
+        W::Throw(exceptions::TAG),
+        W::End,
+        W::I32Const(0xf0f0_f0f0u32 as i32),
+        W::LocalSet(HASH),
+        W::End,
+        W::Loop(BlockType::Empty),
+    ]);
+    for (count, shift) in [(12, W::I32ShrU), (9, W::I32Shl), (23, W::I32ShrU)] {
+        code.extend([
+            W::LocalGet(HASH),
+            W::LocalGet(HASH),
+            W::I32Const(count),
+            shift,
+            W::I32Xor,
+            W::LocalSet(HASH),
+        ]);
+    }
+    code.extend([
+        W::LocalGet(HASH),
+        W::LocalGet(HASH),
+        W::I32Const(4),
+        W::I32ShrU,
+        W::I32Xor,
+        W::GlobalGet(mask),
+        W::I32And,
+        W::I32Eqz,
+        W::BrIf(0),
+        W::End,
+        W::LocalGet(HASH),
+        W::GlobalSet(state),
+        W::LocalGet(HASH),
+        // The two low nibbles select one bit in each half of a 32-bit mask.
+        W::I32Const(1),
+        W::LocalGet(HASH),
+        W::I32Const(15),
+        W::I32And,
+        W::I32Shl,
+        W::I32Const(1 << 16),
+        W::LocalGet(HASH),
+        W::I32Const(4),
+        W::I32ShrU,
+        W::I32Const(15),
+        W::I32And,
+        W::I32Shl,
+        W::I32Or,
+        W::StructNew(key),
+    ]);
+    Ok(vec![ValType::I32, ValType::I32, PAYLOAD])
+}
+
 fn bind<R: Read + Seek>(first: bool, linker: &mut Linker<R>, code: &mut Vec<W<'static>>) {
     let key = u32::from(!first);
     nonnull(key, linker, code);
+    let carrier = linker.builtin_instance(CARRIER);
     code.extend([
         W::LocalGet(key),
         W::LocalGet(key + 1),
@@ -129,8 +311,13 @@ fn bind<R: Read + Seek>(first: bool, linker: &mut Linker<R>, code: &mut Vec<W<'s
         } else {
             W::LocalGet(0)
         },
-        W::StructNew(linker.builtin_instance(CARRIER)),
     ]);
+    field(linker.classes.load_builtin(KEY), KEY_BITS, key, code);
+    if !first {
+        field(carrier, CHAIN_BITS, 0, code);
+        code.push(W::I32Or);
+    }
+    code.push(W::StructNew(carrier));
 }
 
 fn supplier() -> Sam {
@@ -200,6 +387,17 @@ fn invoke<R: Read + Seek>(
         },
     ]);
     let failure = result + 1;
+    let cache = failure + 1;
+    let bits = cache + 1;
+    let remaining = bits + 1;
+    let mask = linker.scoped_slot_mask();
+    if direct {
+        field(linker.classes.load_builtin(KEY), KEY_BITS, 0, code);
+    } else {
+        field(linker.classes.load_builtin(CARRIER), CHAIN_BITS, 0, code);
+    }
+    code.push(W::LocalSet(bits));
+    invalidate(ty, thread, frame, mask, bits, remaining, cache, code);
     code.push(W::Block(BlockType::Empty));
     exceptions::open_catch(code);
     code.extend([W::LocalGet(task), W::Call(target)]);
@@ -212,6 +410,7 @@ fn invoke<R: Read + Seek>(
     if structured {
         code.extend([W::RefNull(NULL_REF), W::Call(linker.drain_task_scopes())]);
     }
+    invalidate(ty, thread, frame, mask, bits, remaining, cache, code);
     threads::store(
         ty,
         thread,
@@ -253,7 +452,156 @@ fn invoke<R: Read + Seek>(
     if !matches!(action, Action::Run) {
         code.push(W::LocalGet(result));
     }
-    Ok(vec![PAYLOAD; 4])
+    Ok(vec![
+        PAYLOAD,
+        PAYLOAD,
+        PAYLOAD,
+        PAYLOAD,
+        PAYLOAD,
+        ValType::I32,
+        ValType::I32,
+    ])
+}
+
+// Entries refer to immutable carrier nodes. A cached null value therefore
+// remains distinguishable from an empty slot. Invalidation on both edges
+// of a scope prevents retaining a node after its binding goes out of scope.
+fn invalidate(
+    thread: u32,
+    owner: u32,
+    array: u32,
+    mask: u32,
+    bits: u32,
+    remaining: u32,
+    cache: u32,
+    code: &mut Vec<W<'static>>,
+) {
+    field(thread, threads::SCOPED_CACHE, owner, code);
+    code.extend([
+        W::LocalTee(cache),
+        W::RefIsNull,
+        W::I32Eqz,
+        W::If(BlockType::Empty),
+        W::LocalGet(bits),
+        W::LocalGet(bits),
+        W::I32Const(16),
+        W::I32ShrU,
+        W::I32Or,
+        W::I32Const(0xffff),
+        W::I32And,
+        W::LocalSet(remaining),
+        W::Loop(BlockType::Empty),
+        W::LocalGet(cache),
+        cast(array),
+        W::LocalGet(remaining),
+        W::I32Ctz,
+        W::GlobalGet(mask),
+        W::I32And,
+        W::RefNull(NULL_REF),
+        W::ArraySet(array),
+        W::LocalGet(remaining),
+        W::LocalGet(remaining),
+        W::I32Const(1),
+        W::I32Sub,
+        W::I32And,
+        W::LocalTee(remaining),
+        W::BrIf(0),
+        W::End,
+        W::End,
+    ]);
+}
+
+struct Cache {
+    thread: u32,
+    array: u32,
+    mask: u32,
+    owner: u32,
+    entries: u32,
+    first: u32,
+    second: u32,
+}
+
+impl Cache {
+    fn probe(
+        &self,
+        key_type: u32,
+        carrier: u32,
+        cursor: u32,
+        bound: bool,
+        code: &mut Vec<W<'static>>,
+    ) {
+        for slot in [self.first, self.second] {
+            field(key_type, KEY_HASH, 0, code);
+            if slot == self.second {
+                code.extend([W::I32Const(4), W::I32ShrU]);
+            }
+            code.extend([W::GlobalGet(self.mask), W::I32And, W::LocalSet(slot)]);
+        }
+        field(self.thread, threads::SCOPED_CACHE, self.owner, code);
+        code.extend([
+            W::LocalTee(self.entries),
+            W::RefIsNull,
+            W::I32Eqz,
+            W::If(BlockType::Empty),
+        ]);
+        for slot in [self.first, self.second] {
+            code.extend([
+                W::LocalGet(self.entries),
+                cast(self.array),
+                W::LocalGet(slot),
+                W::ArrayGet(self.array),
+                W::LocalTee(cursor),
+                W::RefIsNull,
+                W::I32Eqz,
+                W::If(BlockType::Empty),
+            ]);
+            field(carrier, KEY_FIELD, cursor, code);
+            code.extend([W::LocalGet(0), W::RefEq, W::If(BlockType::Empty)]);
+            if bound {
+                code.push(W::I32Const(1));
+            } else {
+                field(carrier, VALUE_FIELD, cursor, code);
+            }
+            code.extend([W::Return, W::End, W::End]);
+        }
+        code.push(W::End);
+    }
+
+    fn remember(&self, cursor: u32, code: &mut Vec<W<'static>>) {
+        code.extend([
+            W::LocalGet(self.entries),
+            W::RefIsNull,
+            W::If(BlockType::Empty),
+            W::GlobalGet(self.mask),
+            W::I32Const(1),
+            W::I32Add,
+            W::ArrayNewDefault(self.array),
+            W::LocalSet(self.entries),
+        ]);
+        threads::store(
+            self.thread,
+            self.owner,
+            threads::SCOPED_CACHE,
+            W::LocalGet(self.entries),
+            code,
+        );
+        // Prefer an empty primary slot, otherwise replace the secondary.
+        code.extend([
+            W::End,
+            W::LocalGet(self.entries),
+            cast(self.array),
+            W::LocalGet(self.first),
+            W::LocalGet(self.second),
+            W::LocalGet(self.entries),
+            cast(self.array),
+            W::LocalGet(self.first),
+            W::ArrayGet(self.array),
+            W::RefIsNull,
+            W::Select,
+            W::LocalGet(cursor),
+            W::ArraySet(self.array),
+        ]);
+    }
 }
 
 fn lookup<R: Read + Seek>(
@@ -270,22 +618,34 @@ fn lookup<R: Read + Seek>(
         2
     };
     let scope = cursor + 1;
+    let bits = scope + 1;
     let modern = linker.classes.target_release() >= 25;
     if direct || matches!(method, Method::Throw) || (modern && matches!(method, Method::Fallback)) {
         nonnull(1, linker, code);
     }
     let frame = linker.classes.load("[Ljava/lang/Object;")?;
-    if direct {
-        code.extend([W::LocalGet(0), W::LocalSet(cursor)]);
-    } else {
-        let thread = linker.classes.load_builtin(Builtin::Thread);
+    field(linker.classes.load_builtin(KEY), KEY_BITS, key, code);
+    code.push(W::LocalSet(bits));
+    let cache = (!direct).then(|| Cache {
+        thread: linker.classes.load_builtin(Builtin::Thread),
+        array: frame,
+        mask: linker.scoped_slot_mask(),
+        owner: bits + 1,
+        entries: bits + 2,
+        first: bits + 3,
+        second: bits + 4,
+    });
+    if let Some(cache) = &cache {
+        code.extend([W::Call(linker.current_thread()), W::LocalSet(cache.owner)]);
+        cache.probe(
+            linker.classes.load_builtin(KEY),
+            carrier,
+            cursor,
+            matches!(method, Method::Bound),
+            code,
+        );
+        field(cache.thread, threads::SCOPED_BINDINGS, cache.owner, code);
         code.extend([
-            W::Call(linker.current_thread()),
-            cast(thread),
-            W::StructGet {
-                struct_type_index: thread,
-                field_index: threads::SCOPED_BINDINGS,
-            },
             W::LocalSet(scope),
             W::Block(BlockType::Empty),
             W::Loop(BlockType::Empty),
@@ -298,6 +658,8 @@ fn lookup<R: Read + Seek>(
             W::ArrayGet(frame),
             W::LocalSet(cursor),
         ]);
+    } else {
+        code.extend([W::LocalGet(0), W::LocalSet(cursor)]);
     }
     code.extend([
         W::Loop(BlockType::Empty),
@@ -306,8 +668,21 @@ fn lookup<R: Read + Seek>(
         W::I32Eqz,
         W::If(BlockType::Empty),
     ]);
+    // A failed mask test rules out the rest of this chain. A match
+    // still requires reference identity because different keys can collide.
+    field(carrier, CHAIN_BITS, cursor, code);
+    code.extend([
+        W::LocalGet(bits),
+        W::I32And,
+        W::LocalGet(bits),
+        W::I32Ne,
+        W::BrIf(0),
+    ]);
     field(carrier, KEY_FIELD, cursor, code);
     code.extend([W::LocalGet(key), W::RefEq, W::If(BlockType::Empty)]);
+    if let Some(cache) = &cache {
+        cache.remember(cursor, code);
+    }
     if matches!(method, Method::Bound) {
         code.push(W::I32Const(1));
     } else {
@@ -360,7 +735,11 @@ fn lookup<R: Read + Seek>(
             }
         }
     }
-    Ok(vec![PAYLOAD; 2])
+    let mut locals = vec![PAYLOAD, PAYLOAD, ValType::I32];
+    if !direct {
+        locals.extend([PAYLOAD, PAYLOAD, ValType::I32, ValType::I32]);
+    }
+    Ok(locals)
 }
 
 pub(in crate::wasm::bytecode) fn signature(

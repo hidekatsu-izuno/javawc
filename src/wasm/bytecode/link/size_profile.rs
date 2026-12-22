@@ -8,11 +8,16 @@ type Totals = BTreeMap<&'static str, (usize, usize)>;
 thread_local! {
     static BATCHES: RefCell<BTreeMap<u32, &'static str>> = const { RefCell::new(BTreeMap::new()) };
     static BASELINE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    static FULL_BEAN_LOOKUP: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     static TOTALS: RefCell<Option<Totals>> = const { RefCell::new(None) };
 }
 
 pub(in crate::wasm::bytecode) fn baseline() -> bool {
     BASELINE.get()
+}
+
+pub(in crate::wasm::bytecode) fn full_bean_lookup() -> bool {
+    FULL_BEAN_LOOKUP.get()
 }
 
 pub(super) fn call_graph(count: usize) -> Option<Vec<Vec<u32>>> {
@@ -32,7 +37,7 @@ pub(in crate::wasm::bytecode) fn widened_lookup(base: &str, open: bool, inherite
 // originating method and must not be attributed to the next queue entry.
 #[derive(Default)]
 pub(super) struct Discovery {
-    seen: [bool; 3],
+    seen: [bool; 9],
     triggers: Vec<(&'static str, usize)>,
 }
 
@@ -50,6 +55,12 @@ impl Discovery {
             ),
             ("unrestricted invoke", registry.unrestricted_invoke),
             ("unrestricted construct", registry.unrestricted_construct),
+            ("bean invocation", registry.bean_arities != 0),
+            ("custom bean accessors", registry.custom_bean_accessors),
+            ("model operations", registry.model_operations),
+            ("public static methods", registry.public_static_methods),
+            ("literal members", registry.literal_members.is_some()),
+            ("record methods", registry.record_methods),
         ];
         for (seen, (name, active)) in self.seen.iter_mut().zip(events) {
             if active && !*seen {
@@ -72,6 +83,7 @@ impl Discovery {
 pub(super) fn lookup_paths(
     roots: &[(&str, u32)],
     tasks: &[Task],
+    members: &[super::reflection::Member],
     calls: &[Vec<u32>],
     discovery: Option<Discovery>,
 ) {
@@ -133,6 +145,10 @@ pub(super) fn lookup_paths(
                         v.method.class,
                         v.method.name
                     ),
+                    Task::ReflectAdapter(id, _) | Task::ReflectCallerAdapter(id, _) => {
+                        let member = &members[*id as usize].reference;
+                        format!("{}({}.{})", category(&tasks[i]), member.class, member.name)
+                    }
                     Task::HandleFindSpecial => "findSpecial".into(),
                     t => category(t).into(),
                 });
@@ -153,6 +169,10 @@ fn category(task: &Task) -> &'static str {
         Method(method) if method.class.starts_with("javawc/pages/") => "JSP methods",
         Method(method) if method.class.starts_with("org/eclipse/tags/") => "JSTL dependencies",
         Method(method) if method.class.starts_with("org/apache/taglibs/") => "JSTL methods",
+        Method(method) if method.class.starts_with("java/beans/") => "JavaBeans methods",
+        Method(method) if method.class.starts_with("jakarta/el/") => "EL methods",
+        Method(method) if method.class.starts_with("java/lang/reflect/") => "reflection methods",
+        Method(method) if method.class.starts_with("java/lang/invoke/") => "invoke methods",
         Method(..) => "other methods",
         Literal(..) => "literal",
         LiteralHash(..) | LiteralHashSet(..) => "literal hash",
@@ -261,7 +281,7 @@ fn servlet_code_sizes() -> anyhow::Result<()> {
     for control in [true, false] {
         BASELINE.set(control);
         println!("baseline={control}");
-        let size = measure()?;
+        let size = measure(None)?;
         if control {
             before = size;
         } else {
@@ -271,15 +291,44 @@ fn servlet_code_sizes() -> anyhow::Result<()> {
     Ok(())
 }
 
-fn measure() -> anyhow::Result<usize> {
+#[test]
+#[ignore = "run tests/measure-el-bean-info.sh --profile via tools/low-load"]
+fn bean_info_code_sizes() -> anyhow::Result<()> {
+    BASELINE.set(false);
+    for jar in ["automatic.jar", "explicit.jar"] {
+        println!("Profile {jar}, full method enumeration");
+        FULL_BEAN_LOOKUP.set(true);
+        let full = measure(Some(jar));
+        FULL_BEAN_LOOKUP.set(false);
+        let full = full?;
+        println!("Profile {jar}, property method enumeration");
+        let scoped = measure(Some(jar))?;
+        println!("{jar} lookup size change: {} bytes", scoped as i64 - full as i64);
+    }
+    Ok(())
+}
+
+fn measure(jar: Option<&str>) -> anyhow::Result<usize> {
     use crate::java::{JavaVersion, binary_archive::BinaryArchive};
     use std::{fs::File, path::PathBuf};
     use wasmparser::{Parser, Payload};
     let dir = PathBuf::from(std::env::var_os("JAVAWC_MEASURE_DIR").unwrap());
-    let target = JavaVersion::Java25;
-    let archive = BinaryArchive::open(File::open(dir.join("app.war"))?, target, true)?;
+    let target = if jar.is_some() {
+        JavaVersion::Java17
+    } else {
+        JavaVersion::Java25
+    };
+    let archive = BinaryArchive::open(
+        File::open(dir.join(jar.unwrap_or("app.war")))?,
+        target,
+        jar.is_none(),
+    )?;
     TOTALS.set(Some(Totals::new()));
-    let bytes = super::compile_binary_web_archive(archive, target, false, None, true)?;
+    let bytes = if jar.is_some() {
+        super::compile_binary_command(archive, target, false)?
+    } else {
+        super::compile_binary_web_archive(archive, target, false, None, true)?
+    };
     let mut totals = TOTALS.take().unwrap();
     let mut all = (0usize, 0usize);
     // All address-taken functions are possible callbacks. Do not infer that
@@ -287,8 +336,13 @@ fn measure() -> anyhow::Result<usize> {
     let mut roots = Vec::new();
     let mut edges = Vec::new();
     let mut sizes = Vec::new();
+    let mut sections = BTreeMap::<u8, usize>::new();
     for item in Parser::new(0).parse_all(&bytes) {
-        match item? {
+        let item = item?;
+        if let Some((section, range)) = item.as_section() {
+            *sections.entry(section).or_default() += usize::try_from(range.end - range.start)?;
+        }
+        match item {
             Payload::ExportSection(exports) => {
                 for export in exports {
                     let export = export?;
@@ -369,6 +423,7 @@ fn measure() -> anyhow::Result<usize> {
         all.0,
         all.1
     );
+    println!("Wasm section payload bytes by section ID: {sections:?}");
     for (name, (count, size)) in totals {
         println!("{name:32} {count:8} {size:12}");
     }

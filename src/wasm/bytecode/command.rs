@@ -1,4 +1,5 @@
 mod agent;
+mod alternate;
 pub(super) use agent::Agent;
 pub(super) mod boot;
 mod lookup;
@@ -28,6 +29,7 @@ pub(super) const MAIN_DESCRIPTOR: &str = "([Ljava/lang/String;)V";
 #[derive(Clone, Copy, Eq, Hash, PartialEq)]
 pub(super) enum Launch {
     Run(Entry),
+    Dynamic { name: u32, boot: bool },
     Diagnostic(u32),
     InvalidBootName(u32),
     AbstractInstance {
@@ -77,8 +79,35 @@ pub(super) enum Failure<'a> {
     Missing,
     NotStatic,
     ReturnType,
+    Instance(InstanceError),
+}
+
+pub(super) enum InstanceError {
     Constructor,
     Abstract,
+    Inner,
+}
+
+impl InstanceError {
+    // The name inserted between fragments belongs to the main method's
+    // declaring class, which a custom loader may only reveal at runtime.
+    fn fragments(self) -> &'static [&'static str] {
+        match self {
+            Self::Constructor => &[
+                "Error: no non-private zero argument constructor found in class ",
+                "\nremove private from existing constructor or define as:\n   public ",
+                "()\n",
+            ],
+            Self::Abstract => &[
+                "Error: abstract class ",
+                " can not be instantiated\nplease use a concrete class\n",
+            ],
+            Self::Inner => &[
+                "Error: non-static inner class ",
+                " constructor can not be invoked \nmake inner class static or move inner class out to separate source file\n",
+            ],
+        }
+    }
 }
 
 // Reuse the loader frames used by runtime linkage failures. Launch errors
@@ -213,12 +242,9 @@ impl Failure<'_> {
             Self::ReturnType => format!(
                 "Main method must return a value of type void in class {name}, please \n{signature}"
             ),
-            Self::Constructor => format!(
-                "no non-private zero argument constructor found in class {name}\nremove private from existing constructor or define as:\n   public {name}()"
-            ),
-            Self::Abstract => format!(
-                "abstract class {name} can not be instantiated\nplease use a concrete class"
-            ),
+            Self::Instance(error) => {
+                return Launch::Diagnostic(concat::word(&error.fragments().join(&name), linker));
+            }
         };
         Launch::Diagnostic(concat::word(&format!("Error: {text}\n"), linker))
     }
@@ -263,8 +289,14 @@ pub(super) fn emit<R: Read + Seek>(
         } else {
             (entry.initialize, entry.main)
         };
-        if !entry.boot && linker.classes.system_loader().is_some() {
-            super::resource::system::lookup(entry.initial, linker, &mut code)?;
+        let custom = if entry.boot {
+            linker.classes.boot_class_loader().is_some()
+        } else {
+            linker.classes.system_loader().is_some()
+        };
+        if custom {
+            let name = linker.classes.binary_name(entry.initial);
+            locals = alternate::dispatch(&name, entry.boot, Some(entry.initial), status, linker, &mut code)?;
         }
         code.push(W::Call(initialize));
         if let Some((class, constructor)) = entry.receiver {
@@ -275,12 +307,14 @@ pub(super) fn emit<R: Read + Seek>(
                 W::LocalGet(0),
             ]);
         }
-        locals = if entry.args {
+        if entry.args {
             command_arguments(linker, &mut code)?;
-            vec![PAYLOAD, PAYLOAD, PAYLOAD, ValType::I32, ValType::I32]
-        } else {
-            entry.receiver.iter().map(|_| PAYLOAD).collect()
-        };
+            if !custom {
+                locals = vec![PAYLOAD, PAYLOAD, PAYLOAD, ValType::I32, ValType::I32];
+            }
+        } else if entry.receiver.is_some() && !custom {
+            locals.push(PAYLOAD);
+        }
         let entered = locals.len() as u32;
         locals.push(ValType::I32);
         code.extend([W::I32Const(1), W::LocalSet(entered)]);
@@ -295,6 +329,13 @@ pub(super) fn emit<R: Read + Seek>(
             display.run(linker, &mut code)?;
         }
         invoke = Some((entry.boot, entered));
+    } else if let Launch::Dynamic { name, boot } = launch {
+        let binary = String::from_utf16(linker.literal_units(name).expect("entry name literal"))?;
+        locals = alternate::dispatch(&binary, boot, None, status, linker, &mut code)?;
+        if !boot {
+            invoke = Some((false, locals.len() as u32));
+            locals.push(ValType::I32);
+        }
     } else if let Launch::AbstractInstance { initialize, name } = launch {
         // Java 21 preview checks instantiability only after initialization.
         code.push(W::Call(initialize));

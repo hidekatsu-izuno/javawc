@@ -280,6 +280,7 @@ fn apply<T: Read + Seek>(class: u32, l: &mut Linker<T>, c: &mut Code) -> Result<
     ]);
     field(class, OP, 0, c);
     c.extend([
+        F32Const(0.5.into()),
         LocalGet(WIDTH),
         LocalGet(HEIGHT),
         LocalGet(KIND),

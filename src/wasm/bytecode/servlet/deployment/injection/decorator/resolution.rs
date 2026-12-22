@@ -125,7 +125,7 @@ pub(in crate::wasm::bytecode) fn resolve<R: Read + Seek>(
     units.sort_unstable();
     let mut plans = vec![];
     for unit in units.into_iter().map(Some).chain([None]) {
-        let classes = enabled(unit, None, l)?;
+        let classes = enabled(unit, l)?;
         for &class in &classes {
             if let std::collections::btree_map::Entry::Vacant(entry) = descriptors.entry(class) {
                 entry.insert(descriptor(class, layout, array, l, c)?);

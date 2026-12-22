@@ -14,11 +14,11 @@ use javawc::{
     },
     wasm::archive_runtime::{Import, MODULE, compiler_files as abi},
 };
-use wasmtime::{Caller, ExternRef, Linker, Result, Rooted};
+use wasmtime::{ArrayRef, ArrayRefPre, Caller, ExternRef, Linker, Result, Rooted, StructRef, Val};
 use wasmtime_wasi::p2::bindings::filesystem::types::{DescriptorType, ErrorCode};
 
 use super::{
-    super::filesystem::{compiler_directory_entries, compiler_file_type},
+    super::{filesystem::{compiler_directory_entries, compiler_file_type}, object::PayloadAllocator},
     GuestArray, Runtime, bytes_array, char_array, guest_strings, java_version, read_bytes, units,
 };
 
@@ -55,6 +55,46 @@ pub(super) fn link<T: 'static>(
     linker: &mut Linker<T>,
     runtime: fn(&mut T) -> &mut Runtime,
 ) -> Result<()> {
+    linker.func_wrap(
+        MODULE,
+        Import::ExpandJavaCompilerClassPath.name(),
+        move |mut caller: Caller<'_, T>, paths: GuestArray, release: i32,
+              chars: GuestArray, string: Rooted<StructRef>| {
+            let roots = path_list(&mut caller, Some(paths))?;
+            let expanded = expand_class_path(runtime(caller.data_mut()), release, &roots);
+            if expanded == roots {
+                return Ok(paths);
+            }
+            string_array(&mut caller, paths, chars, string, expanded)
+        },
+    )?;
+    // Older images return fewer arrays and report all errors as FindException.
+    linker.func_wrap(
+        MODULE,
+        Import::JavaCompilerModuleServices.name(),
+        move |caller: Caller<'_, T>, paths: GuestArray, release: i32,
+              chars: GuestArray, string: Rooted<StructRef>| {
+            let (paths, names, _, error, _) = resolve_services(caller, runtime, paths, release, chars, string)?;
+            Ok::<_, wasmtime::Error>((paths, names, error))
+        },
+    )?;
+    linker.func_wrap(
+        MODULE,
+        Import::JavaCompilerModuleBindings.name(),
+        move |caller: Caller<'_, T>, paths: GuestArray, release: i32,
+              chars: GuestArray, string: Rooted<StructRef>| {
+            let (paths, names, explicit, error, _) = resolve_services(caller, runtime, paths, release, chars, string)?;
+            Ok::<_, wasmtime::Error>((paths, names, explicit, error))
+        },
+    )?;
+    linker.func_wrap(
+        MODULE,
+        Import::JavaCompilerResolveServices.name(),
+        move |caller: Caller<'_, T>, paths: GuestArray, release: i32,
+              chars: GuestArray, string: Rooted<StructRef>| {
+            resolve_services(caller, runtime, paths, release, chars, string)
+        },
+    )?;
     linker.func_wrap(
         MODULE,
         Import::NewJavaCompilerArchiveCache.name(),
@@ -262,7 +302,7 @@ impl Search {
                 &paths,
                 &query,
                 self.release,
-                java_version(self.jar_release)?,
+                self.jar_release,
                 &mut cache.lock_unpoisoned(),
             )
         };
@@ -271,7 +311,12 @@ impl Search {
             Ok(files) => Ok((0, None, Some(ExternRef::new(caller, files)?))),
             Err(error) => {
                 let message = char_array(caller, &self.name, format!("{error:#}").encode_utf16())?;
-                Ok((abi::IO_ERROR, Some(message), None))
+                let status = if error.is::<InvalidRelease>() {
+                    abi::BAD_NAME
+                } else {
+                    abi::IO_ERROR
+                };
+                Ok((status, Some(message), None))
             }
         }
     }
@@ -279,6 +324,161 @@ impl Search {
 
 fn read_string<T>(caller: &mut Caller<'_, T>, value: &GuestArray) -> Result<String> {
     Ok(String::from_utf16_lossy(&units(caller, value)?))
+}
+
+// Use guest URLs for relative links, including escaped names. Resolve every
+// entry before publishing any children, then push in reverse for depth-first lookup.
+pub(super) fn extend_class_path(
+    pending: &mut Vec<String>,
+    path: &str,
+    absolute: &[u16],
+    links: &[String],
+    release: i32,
+) -> anyhow::Result<()> {
+    if links.is_empty() {
+        return Ok(());
+    }
+    // JDK 8 javac resolves manifest tokens as File(parent, token).
+    // Preserve literal percent escapes and relative path spelling for getLocation.
+    // The application class loader still resolves these tokens as URLs.
+    if release == 8 {
+        let parent = path.rsplit_once('/').map(|(parent, _)| parent);
+        pending.extend(links.iter().rev().map(|entry| match parent {
+            Some(parent) => format!("{parent}/{}", entry.trim_start_matches('/')),
+            None => entry.clone(),
+        }));
+        return Ok(());
+    }
+    let base = url::Url::from_file_path(String::from_utf16(absolute)?)
+        .map_err(|_| anyhow::anyhow!("invalid class path"))?;
+    let mut children = Vec::new();
+    for entry in links {
+        let url = base.join(entry)?;
+        if url.scheme() != "file" || url.has_host() {
+            continue;
+        }
+        anyhow::ensure!(url.query().is_none() && url.fragment().is_none(),
+            "invalid manifest Class-Path entry: {entry}");
+        let path = url.to_file_path()
+            .map_err(|_| anyhow::anyhow!("invalid manifest Class-Path entry: {entry}"))?;
+        children.push(path.into_os_string().into_string()
+            .map_err(|_| anyhow::anyhow!("invalid class path encoding: {entry}"))?);
+    }
+    pending.extend(children.into_iter().rev());
+    Ok(())
+}
+
+fn expand_class_path(runtime: &Runtime, release: i32, roots: &[String]) -> Vec<String> {
+    use super::super::filesystem::{settings_identity, settings_path};
+    let mut seen = std::collections::HashSet::new();
+    let mut pending: Vec<_> = roots.iter().rev().cloned().collect();
+    let mut paths = Vec::new();
+    while let Some(path) = pending.pop() {
+        let absolute = settings_path(runtime, &path);
+        if !seen.insert(settings_identity(runtime, &absolute)) {
+            continue;
+        }
+        // Keep missing roots visible in getLocation. An unreadable archive
+        // cannot add links and will report its error at lookup or compilation.
+        if matches!(compiler_file_type(runtime, &path, release), Ok(DescriptorType::RegularFile))
+            && let Ok(file) = super::super::filesystem::compiler_archive(runtime, &absolute, release)
+            && let Ok(links) = BinaryArchive::read_class_path_links(
+                std::io::BufReader::new(file.as_ref()), release as u16,
+            )
+        {
+            let _ = extend_class_path(&mut pending, &path, &absolute, &links, release);
+        }
+        paths.push(path);
+    }
+    paths
+}
+
+fn string_array<T>(
+    caller: &mut Caller<'_, T>, paths: GuestArray, chars: GuestArray,
+    string: Rooted<StructRef>, expanded: Vec<String>,
+) -> Result<GuestArray> {
+    let ty = paths.ty(&*caller)?;
+    let array = ArrayRefPre::new(&mut *caller, ty);
+    let ty = string.ty(&*caller)?;
+    let strings = PayloadAllocator::new(&mut *caller, ty);
+    let mut values = Vec::with_capacity(expanded.len());
+    for path in expanded {
+        let text = char_array(&mut *caller, &chars, path.encode_utf16())?;
+        let value = PayloadAllocator::allocate(
+            &mut *caller,
+            &strings,
+            &[Val::AnyRef(Some(text.to_anyref()))],
+        )?;
+        values.push(Val::AnyRef(Some(value.to_anyref())));
+    }
+    ArrayRef::new_fixed(&mut *caller, &array, &values)
+}
+
+type ServiceResult = (
+    Option<GuestArray>, Option<GuestArray>, Option<GuestArray>, Option<GuestArray>, i32,
+);
+
+fn resolve_services<T: 'static>(
+    mut caller: Caller<'_, T>, runtime: fn(&mut T) -> &mut Runtime,
+    paths: GuestArray, release: i32, chars: GuestArray, string: Rooted<StructRef>,
+) -> Result<ServiceResult> {
+    use javawc::java::compiler::classpath::services::BindingFailure;
+    use javawc::wasm::archive_runtime::compiler_modules as modules;
+    let roots = path_list(&mut caller, Some(paths))?;
+    let service = read_string(&mut caller, &chars)?;
+    match module_services(runtime(caller.data_mut()), release, &roots, &service) {
+        Ok(binding) => Ok((
+            Some(string_array(&mut caller, paths, chars, string, binding.paths)?),
+            Some(string_array(&mut caller, paths, chars, string, binding.providers)?),
+            Some(string_array(&mut caller, paths, chars, string, binding.explicit)?),
+            None, 0,
+        )),
+        Err(error) => {
+            let kind = match error.downcast_ref::<BindingFailure>() {
+                Some(BindingFailure::Resolution(_)) => modules::RESOLUTION_ERROR,
+                Some(BindingFailure::Layer(_)) => modules::LAYER_ERROR,
+                None => 0,
+            };
+            let message = char_array(&mut caller, &chars, format!("{error:#}").encode_utf16())?;
+            Ok((None, None, None, Some(message), kind))
+        }
+    }
+}
+
+fn module_services(
+    runtime: &Runtime, release: i32, roots: &[String], service: &str,
+) -> anyhow::Result<javawc::java::compiler::classpath::services::Bindings> {
+    use javawc::java::compiler::classpath::services::ServiceModule;
+    use super::super::filesystem::compiler_archive;
+    let version = JavaVersion::from_release_i32(release)
+        .ok_or_else(|| anyhow::anyhow!("unsupported compiler release {release}"))?;
+    let mut modules = Vec::new();
+    for (name, path) in super::modules::binary_module_entries(runtime, roots, version)? {
+        let module = if matches!(compiler_file_type(runtime, &path, release), Ok(DescriptorType::Directory)) {
+            let file = join(&path, "module-info.class").encode_utf16().collect::<Vec<_>>();
+            let data = read_bytes(runtime, &file, release)
+                .map_err(|err| anyhow::anyhow!("cannot read module {name}: {err:?}"))?;
+            let mut module = ServiceModule::exploded(&data, version)?;
+            let query = Query::List { package: String::new(), kinds: 1 << 1, recurse: true };
+            let mut files = Vec::new();
+            directory(runtime, &path, &query, release, &mut files)?;
+            let prefix = join(&path, "");
+            for file in files {
+                if let Some((package, _)) = file.path.strip_prefix(&prefix).and_then(|p| p.rsplit_once('/')) {
+                    module.add_package(package.replace('/', "."));
+                }
+            }
+            module
+        } else {
+            let file = compiler_archive(runtime, &path.encode_utf16().collect::<Vec<_>>(), release)
+                .map_err(|err| anyhow::anyhow!("cannot open module {name}: {err:?}"))?;
+            let jar = BinaryArchive::open_class_path(std::io::BufReader::new(file.as_ref()), version)?;
+            ServiceModule::archive(jar, name, version)?
+        };
+        modules.push((module, path));
+    }
+    let (parents, uses, application) = runtime.defined_classes.boot_module_bindings();
+    ServiceModule::bind_with_graph(&modules, service, version, parents, uses, application)
 }
 
 fn path_list<T>(caller: &mut Caller<'_, T>, paths: Option<GuestArray>) -> Result<Vec<String>> {
@@ -398,7 +598,7 @@ fn search(
     paths: &[String],
     query: &Query,
     release: i32,
-    jar_release: JavaVersion,
+    jar_release: i32,
     cache: &mut HashMap<String, JarView>,
 ) -> anyhow::Result<Vec<InputFile>> {
     let mut result = Vec::new();
@@ -461,11 +661,22 @@ fn system_files(version: JavaVersion, module: &str, query: &Query) -> Vec<InputF
         .collect()
 }
 
+#[derive(Debug)]
+struct InvalidRelease;
+
+impl std::fmt::Display for InvalidRelease {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Invalid runtime version")
+    }
+}
+
+impl std::error::Error for InvalidRelease {}
+
 fn archive_view(
     runtime: &Runtime,
     root: &str,
     release: i32,
-    version: JavaVersion,
+    version: i32,
     cache: &mut HashMap<String, JarView>,
 ) -> anyhow::Result<JarView> {
     let path = absolute(runtime, root);
@@ -474,11 +685,27 @@ fn archive_view(
     }
     let contents = read_bytes(runtime, &root.encode_utf16().collect::<Vec<_>>(), release)
         .map_err(|error| anyhow::anyhow!("cannot read {root}: {error:?}"))?;
-    let jar = BinaryArchive::open_class_path(Cursor::new(contents), version)
+    let target = JavaVersion::from_release_i32(release)
+        .ok_or_else(|| anyhow::anyhow!("unsupported compiler release {release}"))?;
+    let jar = BinaryArchive::open_compiler_path(Cursor::new(contents), target, version as u32)
         .map_err(|error| anyhow::anyhow!("cannot open {root}: {error:#}"))?;
+    // ZipFS validates the option only when opening a multi-release JAR.
+    if version <= 0 && jar.is_multi_release_jar() {
+        return Err(InvalidRelease.into());
+    }
     let jar = Arc::new(Mutex::new(jar));
     cache.insert(path, jar.clone());
     Ok(jar)
+}
+
+pub(super) fn source_files(runtime: &Runtime, root: &str, release: i32) -> anyhow::Result<Vec<String>> {
+    let mut files = Vec::new();
+    directory(runtime, root, &Query::List {
+        package: String::new(),
+        kinds: 1, // JavaFileObject.Kind.SOURCE
+        recurse: true,
+    }, release, &mut files)?;
+    Ok(files.into_iter().map(|file| file.path).collect())
 }
 
 fn directory(

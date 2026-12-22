@@ -8,6 +8,8 @@ pub(in crate::wasm::bytecode) enum Operation {
     Contains(bool),
     Hit(bool, bool),
     Size(u32),
+    Alignment(Option<bool>),
+    LayoutMaximum,
     Apply,
     Orientation,
 }
@@ -42,8 +44,30 @@ pub(super) fn requested<R: Read + Seek>(
     l: &mut Linker<R>,
     c: &mut Vec<W<'static>>,
 ) {
+    // Application layout managers assign the actual bounds, even when
+    // a child has a different explicit preferred size.
+    field(class, PARENT, node, c);
+    c.extend([
+        W::RefIsNull,
+        W::If(BlockType::Result(ValType::I32)),
+        W::I32Const(0),
+        W::Else,
+    ]);
+    field(class, PARENT, node, c);
+    c.extend([
+        cast(class),
+        W::StructGet {
+            struct_type_index: class,
+            field_index: LAYOUT_VALID,
+        },
+        W::End,
+    ]);
     field(class, PREFERRED, node, c);
-    c.extend([W::RefIsNull, W::If(BlockType::Result(ValType::I32))]);
+    c.extend([
+        W::RefIsNull,
+        W::I32Or,
+        W::If(BlockType::Result(ValType::I32)),
+    ]);
     field(class, slot, node, c);
     c.push(W::Else);
     field(class, PREFERRED, node, c);
@@ -105,22 +129,125 @@ impl Operation {
                     return Ok(vec![PAYLOAD]);
                 }
             }
+            Self::LayoutMaximum => {
+                c.extend([
+                    W::I32Const(i32::MAX),
+                    W::I32Const(i32::MAX),
+                    W::StructNew(l.builtin_instance(point::DIMENSION)),
+                ]);
+            }
+            Self::Alignment(axis) => {
+                if let Some(horizontal) = axis {
+                    let manager = Builtin::Desktop(LayoutManager2);
+                    let ty = l.classes.load_builtin(manager);
+                    field(class, LAYOUT, 0, c);
+                    l.type_test(ty, c);
+                    c.push(W::If(BlockType::Empty));
+                    field(class, LAYOUT, 0, c);
+                    c.extend([
+                        W::LocalGet(0),
+                        W::Call(virtual_call(
+                            manager,
+                            if horizontal {
+                                "getLayoutAlignmentX"
+                            } else {
+                                "getLayoutAlignmentY"
+                            },
+                            "(Ljava/awt/Container;)F",
+                            l,
+                        )?),
+                        W::Return,
+                        W::End,
+                    ]);
+                }
+                c.push(W::F32Const(0.5f32.into()));
+            }
             Self::Size(slot) => {
                 let dim = l.builtin_instance(point::DIMENSION);
                 field(class, slot, 0, c);
-                c.extend([
-                    W::LocalTee(1),
-                    W::RefIsNull,
-                    W::If(BlockType::Result(PAYLOAD)),
-                ]);
-                for i in 0..2 {
-                    value(0, WIDTH + i, l, c);
+                c.extend([W::LocalTee(1), W::RefIsNull, W::If(BlockType::Empty)]);
+                if slot != MAXIMUM {
+                    field(class, LAYOUT, 0, c);
+                    c.extend([W::RefIsNull, W::I32Eqz, W::If(BlockType::Empty)]);
+                    field(class, LAYOUT, 0, c);
+                    c.extend([
+                        W::LocalGet(0),
+                        W::Call(virtual_call(
+                            Builtin::Desktop(LayoutManager),
+                            if slot == PREFERRED {
+                                "preferredLayoutSize"
+                            } else {
+                                "minimumLayoutSize"
+                            },
+                            "(Ljava/awt/Container;)Ljava/awt/Dimension;",
+                            l,
+                        )?),
+                        W::LocalTee(1),
+                        W::RefIsNull,
+                        W::If(BlockType::Empty),
+                        NIL,
+                        W::Return,
+                        W::End,
+                        W::Else,
+                    ]);
                 }
-                c.extend([W::StructNew(dim), W::Else]);
+                match slot {
+                    MAXIMUM => {
+                        let manager = Builtin::Desktop(LayoutManager2);
+                        let ty = l.classes.load_builtin(manager);
+                        field(class, LAYOUT, 0, c);
+                        l.type_test(ty, c);
+                        c.push(W::If(BlockType::Empty));
+                        field(class, LAYOUT, 0, c);
+                        c.extend([
+                            W::LocalGet(0),
+                            W::Call(virtual_call(
+                                manager,
+                                "maximumLayoutSize",
+                                "(Ljava/awt/Container;)Ljava/awt/Dimension;",
+                                l,
+                            )?),
+                            W::LocalTee(1),
+                            W::RefIsNull,
+                            W::If(BlockType::Empty),
+                            NIL,
+                            W::Return,
+                            W::End,
+                            W::Else,
+                            W::I32Const(i16::MAX.into()),
+                            W::I32Const(i16::MAX.into()),
+                            W::StructNew(dim),
+                            W::Return,
+                            W::End,
+                        ]);
+                    }
+                    PREFERRED => {
+                        c.extend([
+                            W::LocalGet(0),
+                            W::Call(virtual_call(
+                                COMPONENT,
+                                "getMinimumSize",
+                                "()Ljava/awt/Dimension;",
+                                l,
+                            )?),
+                            W::Return,
+                        ]);
+                    }
+                    _ => {
+                        for i in 0..2 {
+                            value(0, WIDTH + i, l, c);
+                        }
+                        c.extend([W::StructNew(dim), W::Return]);
+                    }
+                }
+                if slot != MAXIMUM {
+                    c.push(W::End);
+                }
+                c.push(W::End);
                 for i in 0..2 {
                     field(dim, i, 1, c);
                 }
-                c.extend([W::StructNew(dim), W::End]);
+                c.push(W::StructNew(dim));
                 return Ok(vec![PAYLOAD]);
             }
             Self::Contains(p) | Self::Hit(_, p) => {

@@ -37,10 +37,27 @@ struct Stream {
     owner: Option<WeakGcRef>,
 }
 
-// The box keeps zlib's stream at one address. Its allocator uses only Rust
-// allocations, and pointers to input and output are cleared before a call
-// returns. Moving ownership of the stream between carriers is safe.
+// SAFETY: The Box preserves the address of the initialized z_stream across
+// moves. Its default Rust allocator is thread-independent. Access is exclusive,
+// and BorrowedBuffers detaches all caller storage before the stream can move.
 unsafe impl Send for Stream {}
+
+enum Codec<'a> {
+    Inflate(&'a mut InflateStream<'a>),
+    Deflate(&'a mut DeflateStream<'a>),
+}
+
+struct BorrowedBuffers<'a>(&'a mut Stream);
+
+impl Drop for BorrowedBuffers<'_> {
+    fn drop(&mut self) {
+        let state = &mut self.0.state;
+        state.next_in = ptr::null();
+        state.next_out = ptr::null_mut();
+        state.avail_in = 0;
+        state.avail_out = 0;
+    }
+}
 
 impl Stream {
     fn new(
@@ -78,34 +95,35 @@ impl Stream {
         }
     }
 
-    fn reset(&mut self) -> i32 {
-        // Both branches operate on the live stream created for this mode.
-        let status = unsafe {
+    fn codec(&mut self) -> Option<Codec<'_>> {
+        // SAFETY: Only a successful matching init constructs Stream. The mode
+        // never changes, the borrow is exclusive and only Drop calls end.
+        unsafe {
             if self.inflate {
-                InflateStream::from_stream_mut(&mut *self.state)
-                    .map_or(ReturnCode::StreamError, inflate::reset)
+                InflateStream::from_stream_mut(&mut *self.state).map(Codec::Inflate)
             } else {
-                DeflateStream::from_stream_mut(&mut *self.state)
-                    .map_or(ReturnCode::StreamError, deflate::reset)
+                DeflateStream::from_stream_mut(&mut *self.state).map(Codec::Deflate)
             }
+        }
+    }
+
+    fn reset(&mut self) -> i32 {
+        let status = match self.codec() {
+            Some(Codec::Inflate(stream)) => inflate::reset(stream),
+            Some(Codec::Deflate(stream)) => deflate::reset(stream),
+            None => ReturnCode::StreamError,
         };
         status as i32
     }
 
     fn dictionary(&mut self, bytes: &[u8]) -> i32 {
-        // zlib reads the slice only while setting the dictionary.
-        let status = unsafe {
-            if self.inflate {
-                InflateStream::from_stream_mut(&mut *self.state)
-                    .map_or(ReturnCode::StreamError, |stream| {
-                        inflate::set_dictionary(stream, bytes)
-                    })
-            } else {
-                DeflateStream::from_stream_mut(&mut *self.state)
-                    .map_or(ReturnCode::StreamError, |stream| {
-                        deflate::set_dictionary(stream, bytes)
-                    })
-            }
+        if bytes.len() > i32::MAX as usize {
+            return ReturnCode::StreamError as i32;
+        }
+        let status = match self.codec() {
+            Some(Codec::Inflate(stream)) => inflate::set_dictionary(stream, bytes),
+            Some(Codec::Deflate(stream)) => deflate::set_dictionary(stream, bytes),
+            None => ReturnCode::StreamError,
         };
         status as i32
     }
@@ -114,47 +132,46 @@ impl Stream {
         if self.state.msg.is_null() {
             return None;
         }
-        // zlib-rs uses static, nul-terminated diagnostic messages.
+        // SAFETY: zlib-rs uses static, nul-terminated diagnostic messages.
         let message = unsafe { CStr::from_ptr(self.state.msg) };
         Some(message.to_string_lossy().encode_utf16().collect())
     }
 
     fn step(&mut self, input: &[u8], mut output: Vec<u8>, flush: i32, params: i32) -> Step {
-        let state = &mut *self.state;
+        // Java packs each count into 31 bits. Check before narrowing to uInt.
+        if input.len() > i32::MAX as usize || output.len() > i32::MAX as usize {
+            return Step::invalid();
+        }
+        let set_params = !self.inflate && params & 1 != 0;
+        let buffers = BorrowedBuffers(self);
+        let state = &mut *buffers.0.state;
         state.next_in = input.as_ptr();
         state.avail_in = input.len() as u32;
         state.next_out = output.as_mut_ptr();
         state.avail_out = output.len() as u32;
-        let set_params = !self.inflate && params & 1 != 0;
-        // Both buffers are valid for their advertised lengths. Input and
-        // output have distinct storage for this call.
-        let code = unsafe {
-            if self.inflate {
-                InflateStream::from_stream_mut(state).map_or(ReturnCode::StreamError, |stream| {
-                    // The previous adapter mapped Java's partial flush to NoFlush for inflate.
-                    inflate::inflate(stream, InflateFlush::NoFlush)
-                })
-            } else {
-                DeflateStream::from_stream_mut(state).map_or(ReturnCode::StreamError, |stream| {
-                    if set_params {
-                        Strategy::try_from((params >> 1) & 3)
-                            .map_or(ReturnCode::StreamError, |strategy| {
-                                deflate::params(stream, params >> 3, strategy)
-                            })
-                    } else {
-                        DeflateFlush::try_from(flush).map_or(ReturnCode::StreamError, |flush| {
-                            deflate::deflate(stream, flush)
-                        })
-                    }
-                })
-            }
+        let code = match buffers.0.codec() {
+            // SAFETY: The input slice and exclusively owned output have disjoint
+            // storage, remain live and cover both checked lengths until detach.
+            Some(Codec::Inflate(stream)) => unsafe {
+                inflate::inflate(stream, InflateFlush::NoFlush)
+            },
+            Some(Codec::Deflate(stream)) if set_params => Strategy::try_from((params >> 1) & 3)
+                .map_or(ReturnCode::StreamError, |strategy| {
+                    deflate::params(stream, params >> 3, strategy)
+                }),
+            Some(Codec::Deflate(stream)) => DeflateFlush::try_from(flush)
+                .map_or(ReturnCode::StreamError, |flush| {
+                    deflate::deflate(stream, flush)
+                }),
+            None => ReturnCode::StreamError,
         };
-        let mut read = input.len() - state.avail_in as usize;
-        let mut written = output.len() - state.avail_out as usize;
-        state.next_in = ptr::null();
-        state.next_out = ptr::null_mut();
-        state.avail_in = 0;
-        state.avail_out = 0;
+        let Some(mut read) = input.len().checked_sub(buffers.0.state.avail_in as usize) else {
+            return Step::invalid();
+        };
+        let Some(mut written) = output.len().checked_sub(buffers.0.state.avail_out as usize) else {
+            return Step::invalid();
+        };
+        drop(buffers);
         if self.inflate && code == ReturnCode::BufError {
             read = 0;
             written = 0;
@@ -184,15 +201,14 @@ impl Stream {
 
 impl Drop for Stream {
     fn drop(&mut self) {
-        // This stream was initialized successfully and is dropped once.
-        unsafe {
-            if self.inflate {
-                if let Some(stream) = InflateStream::from_stream_mut(&mut *self.state) {
-                    inflate::end(stream);
-                }
-            } else if let Some(stream) = DeflateStream::from_stream_mut(&mut *self.state) {
+        match self.codec() {
+            Some(Codec::Inflate(stream)) => {
+                inflate::end(stream);
+            }
+            Some(Codec::Deflate(stream)) => {
                 let _ = deflate::end(stream);
             }
+            None => {}
         }
     }
 }
@@ -201,6 +217,16 @@ struct Step {
     packed: i64,
     status: i32,
     output: Vec<u8>,
+}
+
+impl Step {
+    fn invalid() -> Self {
+        Self {
+            packed: 0,
+            status: ReturnCode::StreamError as i32,
+            output: Vec::new(),
+        }
+    }
 }
 
 /// An owned raw DEFLATE decoder for a single random-access ZIP entry.
@@ -626,6 +652,19 @@ pub(super) fn link(linker: &mut wasmtime::component::Linker<HostState>) -> Resul
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn bad_flush_detaches_buffers_and_allows_reuse() {
+        let mut encoder = Stream::new(false, 6, 0, false).unwrap();
+        let failed = encoder.step(b"input", vec![0; 32], i32::MAX, 0);
+        assert_eq!(failed.status, ReturnCode::StreamError as i32);
+        assert_eq!(failed.packed, 0);
+        assert!(failed.output.is_empty());
+        assert!(encoder.state.next_in.is_null() && encoder.state.next_out.is_null());
+        assert_eq!((encoder.state.avail_in, encoder.state.avail_out), (0, 0));
+        let done = encoder.step(b"input", vec![0; 32], DeflateFlush::Finish as i32, 0);
+        assert_eq!(done.packed >> 62, 1);
+    }
 
     #[test]
     fn dictionary_checksum_and_resume() {

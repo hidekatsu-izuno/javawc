@@ -12,8 +12,8 @@ pub(in super::super) fn lookup_bean(
     h: &mut Helpers<'_>,
 ) -> Result<()> {
     h.properties
-        .declarations
-        .insert(id.into(), (scope, class.unwrap_or(ty).into()));
+        .receivers
+        .declare(id, scope, class.unwrap_or(ty));
     let key = Box::new(Value::Literal(id.into()));
     let lookup = match scope {
         Scope::Page => Value::PageAttribute(key),

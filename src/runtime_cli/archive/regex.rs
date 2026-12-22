@@ -1,5 +1,7 @@
 //! Java regex pattern programs and per-matcher state owned by the Rust runtime.
 
+#![forbid(unsafe_code)]
+
 mod ascii;
 pub(super) mod dfa;
 mod engine;

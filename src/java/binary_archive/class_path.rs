@@ -17,6 +17,31 @@ use super::{
 };
 
 impl<R: Read + Seek> BinaryArchive<R> {
+    /// Append resolved libraries without rewriting the application manifest.
+    pub fn append_class_path(&mut self, paths: &[PathBuf], target: JavaVersion) -> Result<()> {
+        let mut archives = Archives::new(self.jar_view);
+        let mut entries = Vec::new();
+        // The project JAR may already reference copies of the same Maven
+        // artifacts in lib/. Avoid registering their resources a second time.
+        let mut seen: HashSet<Bytes> = (0..self.units.len())
+            .filter_map(|unit| self.dependency_bytes(unit)).collect();
+        for path in paths {
+            let path = fs::canonicalize(path)?;
+            let library = archives.library(&path)?
+                .with_context(|| format!("missing library {}", path.display()))?;
+            if !seen.insert(library.archive.clone().into_inner().into_inner()) {
+                continue;
+            }
+            let (mut unit, dependency) = library.into_unit(target)
+                .with_context(|| format!("indexing {}", path.display()))?;
+            unit.scope = Scope::Dependency;
+            unit.path = path.to_string_lossy().into_owned();
+            entries.push((unit, dependency));
+        }
+        self.append_manifest_entries(entries);
+        Ok(())
+    }
+
     /// Snapshot explicitly configured Java 8 extension directories at link time.
     /// Never search the build host's own JDK or consult ambient environment variables.
     pub fn install_extensions(&mut self, dirs: &str) -> Result<()> {

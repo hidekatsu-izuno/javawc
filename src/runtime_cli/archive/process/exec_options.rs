@@ -48,7 +48,7 @@ fn explicit_directory(command: &mut Command, runtime: &Runtime, path: &str) -> i
         };
         io::Error::from_raw_os_error(error.raw_os_error())
     })?;
-    // The descriptor pins the authorized directory through fork and exec.
+    // SAFETY: The descriptor pins the authorized directory through fork and exec.
     // fchdir is async-signal-safe and runs only in the child.
     unsafe {
         command.pre_exec(move || {

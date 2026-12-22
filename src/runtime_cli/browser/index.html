@@ -65,6 +65,9 @@
   main nav.popup { display: none; position: fixed; inset: auto; margin: 0; padding: .25rem; background: white; border: 1px solid #a3b2c2; box-shadow: 0 .4rem 1rem #19233233 }
   main nav.popup:popover-open { display: grid; min-width: 10rem }
   main dialog { position: fixed; border: 1px solid #a3b2c2; border-radius: .5rem; padding: 0; color: inherit; box-shadow: 0 .5rem 2rem #15273940 }
+  main > section.undecorated, main dialog.undecorated { border: 0; border-radius: 0; box-shadow: none }
+  main section.undecorated:has(> .gridbag, > .grid, > .border) { grid-template-rows: auto minmax(0,1fr) }
+  main dialog.undecorated[open]:has(> .gridbag) { grid-template-rows: minmax(0,1fr) }
   dialog::backdrop { background: #19233255 }
   section > header, dialog header { padding: .3rem .6rem; background: #f1f4f7; align-items: center }
   section > header { gap: .15rem; flex-wrap: nowrap; padding-inline-end: .25rem }

@@ -67,7 +67,7 @@ public class Hello {
 ```sh
 javac --release 17 -d classes Hello.java
 jar --create --file hello.jar --main-class Hello -C classes .
-javawc-cli compile --java-version 17 hello.jar -o hello.wasm
+javawc-cli wasm --java-version 17 hello.jar -o hello.wasm
 javawc-cli run hello.wasm -- JavaWC
 ```
 
@@ -80,13 +80,18 @@ Hello, JavaWC!
 ## javawc-cli arguments
 
 ```text
-javawc-cli compile [options] <app.jar|app.war> [-o FILE]
-javawc-cli native [options] <app.jar|app.war> [-o FILE]
+javawc-cli init
+javawc-cli build [--target compile|jar|wasm|aot|native]... [--locked] [--offline]
+javawc-cli compile [javac options] [source.java ...]
+javawc-cli jar [--with-javadoc] [--with-sources]
+javawc-cli wasm [options] [app.jar|app.war] [-o FILE]
+javawc-cli aot [--aot-cache-dir PATH] [app.wasm]
+javawc-cli test [run options] <app.jar|app.war|app.wasm> [-- args...]
+javawc-cli native [options] [app.wasm] [-o FILE]
 javawc-cli run [options] <app.jar|app.war|app.wasm> [-- args...]
-javawc-cli serve [options] <deployment.wasm>
 ```
 
-Specify a subcommand and one input file.
+With no input, the individual build stages use the current project.
 Options can precede or follow the file. Pass values as separate arguments
 unless an option shows an inline value. Use `-h` or `--help` for usage.
 Supply [`--config FILE`](#save-command-options-in-jwcconfigjson) or
@@ -94,7 +99,7 @@ Supply [`--config FILE`](#save-command-options-in-jwcconfigjson) or
 
 For `run`, put all application arguments after `--`, including any that
 start with a dash. For example, `javawc-cli run app.jar -- --help` passes
-`--help` to Java. `serve` takes no application arguments. For `compile`
+`--help` to Java. Web deployments take no application arguments. For `wasm`
 and `native`, `--` ends option parsing so a filename can start
 with a dash.
 
@@ -102,18 +107,18 @@ with a dash.
 
 | Option | Commands | Effect |
 | --- | --- | --- |
-| `--java-version N` | compile, native, run | Select Java 8, 11, 17, 21 or 25 (default 25). |
-| `--enable-preview` | compile, native, run | Accept preview class files for the selected release. |
-| `--keep-assertions` | compile, native, run | Preserve [assertion checks](#java-assertions) during conversion. |
-| `--enable-opentelemetry`, `--disable-opentelemetry` | compile, native, run | Prefer the bundled API or the application's classes (default). |
-| `--disable-javax-to-jakarta` | compile, native, run | Disable the default [Jakarta namespace mapping](docs/COMPATIBILITY.md#jakarta-namespace-compatibility). |
-| `--module-path PATHS` | compile, native, run | Search a platform-separated path list for a modular command. |
+| `--java-version N` | wasm, run | Select Java 8, 11, 17, 21 or 25 (default 25). |
+| `--enable-preview` | wasm, run | Accept preview class files for the selected release. |
+| `--keep-assertions` | wasm, run | Preserve [assertion checks](#java-assertions) during conversion. |
+| `--enable-opentelemetry`, `--disable-opentelemetry` | wasm, run | Prefer the bundled API or the application's classes (default). |
+| `--disable-javax-to-jakarta` | wasm, run | Disable the default [Jakarta namespace mapping](docs/COMPATIBILITY.md#jakarta-namespace-compatibility). |
+| `--module-path PATHS` | wasm, run | Search a platform-separated path list for a modular command. |
 
 These options apply when reading a JAR or WAR. For archive selection via
 `-D`, see [JAR properties](#run-a-jar) and
 [Java 8 extensions](#java-8-installed-extensions).
 
-For module launch settings, `compile`, `native` and archive `run` accept
+For module launch settings, `wasm` and archive `run` accept
 `--add-modules MODULES`, `--add-reads MODULE=TARGETS`,
 `--add-exports MODULE/PACKAGE=TARGETS`, `--add-opens MODULE/PACKAGE=TARGETS`
 and `--enable-native-access MODULES`. Use commas between module names or
@@ -121,25 +126,46 @@ targets. These five options also accept `--option=value`.
 
 ### Build options
 
+Choose the deployment type when building. `javawc-cli run app.wasm`
+uses the type stored in the artifact. There is no headless switch.
+
+| Build command | Behavior at launch |
+| --- | --- |
+| `javawc-cli wasm app.jar` | CLI with headless AWT |
+| `javawc-cli wasm app.war` | Web server for the Servlet application |
+| `javawc-cli wasm --web --main-class=example.Main app.jar` | Web AWT window |
+| `javawc-cli wasm --web --applet-class=example.CounterApplet app.jar` | Web AWT Applet |
+| `javawc-cli wasm --desktop --main-class=example.Main app.jar` | Desktop window entry for native packaging |
+| `javawc-cli wasm --desktop --applet-class=example.CounterApplet app.jar` | Desktop Applet entry for native packaging |
+
+Both `--web` and `--desktop` default to the manifest's `Main-Class`.
+Desktop rendering is pending. `run` reports this limitation for desktop
+artifacts. See [Windows packaging](#build-a-single-native-executable).
+
+On Linux, `javawc-cli wasm --with-aot app.jar` writes `app.wasm` and
+precompiles it into the private AOT cache. Use `--aot-cache-dir PATH`
+on both `wasm` and `run` for a custom location. The default guest file
+permissions prevent cache reuse. For an application that needs no host
+files, use `javawc-cli run --allow-dir "" app.wasm` to enable reuse.
+
 | Option | Commands | Effect |
 | --- | --- | --- |
-| `-o FILE`, `--output FILE` | compile, native | Replace the default output path. By default the input extension becomes `.wasm` or the platform executable extension. |
-| `--servlet CLASS` | compile, native | Select a Servlet by its Java class name. |
-| `--cdi-xml-alternatives` | compile, native | Enable CDI alternative selections in Servlet archives via `beans.xml`. |
-| `--keep-class PATTERN` | native | Retain classes matched by a [binary name pattern](#build-a-single-native-executable). Repeat for more patterns. |
-| `--entry 'Class.method(I)I'` | compile | Export a public static method selected by its JVM descriptor. |
-| `--main-class CLASS`, `--applet-class CLASS` | compile | Select a [server-side main class or Applet](#serve-a-browser-session) in a plain JAR. |
-| `--wasi-http-component` | compile | Package a Servlet deployment as a WASI HTTP component. |
-| `--split-jar [NAME=]PATTERN` | compile | Repeat to [split dependencies](#split-dependency-jars-into-separate-wasm-files) into separate core modules. |
-| `--split-report FILE` | compile | Write a JSON dependency report. Requires `--split-jar`. |
-| `--lifetime-report FILE` | compile | Write a JSON [allocation report](#inspect-allocation-decisions). |
+| `-o FILE`, `--output FILE` | wasm, native | Replace the default output path. By default the input extension becomes `.wasm` or the platform executable extension. |
+| `--servlet CLASS` | wasm | Select a Servlet by its Java class name. |
+| `--cdi-xml-alternatives` | wasm | Enable CDI alternative selections in Servlet archives via `beans.xml`. |
+| `--keep-class PATTERN` | wasm | Retain classes matched by a [binary name pattern](#build-a-single-native-executable). Repeat for more patterns. |
+| `--entry 'Class.method(I)I'` | wasm | Export a public static method selected by its JVM descriptor. |
+| `--web [--main-class=CLASS \| --applet-class=CLASS]` | wasm | Select a [server-side main class or Applet](#serve-a-browser-session) in a plain JAR. |
+| `--wasi-http-component` | wasm | Package a Servlet deployment as a WASI HTTP component. |
+| `--split-jar [NAME=]PATTERN` | wasm | Repeat to [split dependencies](#split-dependency-jars-into-separate-wasm-files) into separate core modules. |
+| `--split-report FILE` | wasm | Write a JSON dependency report. Requires `--split-jar`. |
+| `--lifetime-report FILE` | wasm | Write a JSON [allocation report](#inspect-allocation-decisions). |
 
-Choose at most one of `--entry`, `--servlet`, `--main-class` and
-`--applet-class`. These entry points cannot be combined with `--module-path`.
+Choose at most one of `--entry`, `--servlet`, `--web` and `--desktop`. These entry points cannot be combined with `--module-path`.
 
 ### Runtime options
 
-Both `run` and `serve` accept the following options. Review the
+`run` accepts the following options. Review the
 [default host access](#configure-the-runtime) before running an application.
 
 | Option | Effect |
@@ -163,13 +189,13 @@ given an executable JAR with a public static `int twice(int)` method in
 `demo.Math`, run the following commands.
 
 ```sh
-javawc-cli compile --entry 'demo.Math.twice(I)I' app.jar -o twice.wasm
+javawc-cli wasm --entry 'demo.Math.twice(I)I' app.jar -o twice.wasm
 javawc-cli run --invoke demo.Math.twice twice.wasm -- 21
 ```
 
 ### Server options
 
-| Option for `serve` | Effect |
+| Web option for `run` | Effect |
 | --- | --- |
 | `--listen HOST:PORT` | Bind the server to an address. Defaults to `0.0.0.0:8080` for Servlet deployments and `127.0.0.1:8080` for browser displays. |
 | `--handler EXPORT` | Select an HTTP component export. |
@@ -190,16 +216,16 @@ javawc-cli run --invoke demo.Math.twice twice.wasm -- 21
 javawc-cli run --java-version 17 app.jar -- first "two words"
 ```
 
-For JAR input, `javawc-cli compile`, `native` and `run` normally require a non-empty
+For JAR input, `javawc-cli wasm` and `run` normally require a non-empty
 `Main-Class` in `META-INF/MANIFEST.MF`, including when using `--entry`.
 The [explicit browser entry option](#serve-a-browser-session)
-on `compile` also accepts plain JARs without that attribute.
+on `wasm` also accepts plain JARs without that attribute.
 The Rust compiler API applies the same rule to archives identified as JARs.
 Spring Boot JARs need the launcher in `Main-Class` and select the application
 using `Start-Class` or the configured `loader.main`. Choose the Java version when compiling
 or running the archive. The compiled Wasm artifact retains that choice.
 
-Both `run` and `serve` use the embedded Wasmtime engine for core Wasm
+`run` uses the embedded Wasmtime engine for core Wasm
 modules and components. No separate Wasmtime executable is required.
 
 JavaWC stores embedded JAR entries as individual resources. For example,
@@ -214,26 +240,29 @@ Supported standard JSTL tags use JavaWC's built-in implementation. You can
 omit the JSTL API and implementation JARs from a WAR that uses only those
 tags. Keep dependencies that your application accesses directly.
 
-Use `-Djdk.util.jar.version=N` with `compile`, `native` or `run` on an archive
+Use `-Djdk.util.jar.version=N` with `wasm` or `run` on an archive
 to limit multi-release JAR entries while keeping the selected Java target.
 For example, the following command uses Java 25 and selects entries up to
 version 17. The chosen classes and resources are fixed in the Wasm output.
 
 ```sh
-javawc-cli compile --java-version 25 -Djdk.util.jar.version=17 app.jar -o app.wasm
+javawc-cli wasm --java-version 25 -Djdk.util.jar.version=17 app.jar -o app.wasm
 ```
 
 For the standard JAR loader, `-Djdk.util.jar.enableMultiRelease=false`
 selects the base entries. Java 8 always uses the base entries.
 
-For Spring Boot `PropertiesLauncher`, `compile` accepts `-Dloader.home`,
+For Spring Boot `PropertiesLauncher`, `wasm` accepts `-Dloader.home`,
 `-Dloader.config.name`, `-Dloader.config.location`, `-Dloader.path` and
 `-Dloader.main` to select the settings, class path and entry point.
 Use `-Dloader.args` and `-Dloader.system` to set startup defaults.
+To wrap the Boot application loader, specify
+`-Dloader.classLoader=com.example.AppLoader` when compiling the archive.
+The wrapper can delegate to the Boot loader or define its own copy of the entry class.
 For example, to load settings from a local JAR, use an absolute file URL.
 
 ```sh
-javawc-cli compile '-Dloader.config.location=jar:file:///opt/app/settings.jar!/prod.properties' app.jar -o app.wasm
+javawc-cli wasm '-Dloader.config.location=jar:file:///opt/app/settings.jar!/prod.properties' app.jar -o app.wasm
 javawc-cli run app.wasm
 ```
 
@@ -241,20 +270,29 @@ The Wasm artifact includes the selected properties and these explicit
 `loader.*` values, including any paths they contain. Keep secrets out of
 these inputs and supply runtime values through placeholders. Runtime
 `-D` options override the property defaults. Changing the linked entry
-point, configuration file or class path requires recompilation.
+point, configuration file, wrapper class or class path requires recompilation.
 
 To select a custom system class loader, pass its binary name when compiling
 or running the archive. The loader needs a public constructor taking a
 `ClassLoader`. The Wasm command retains this selection.
+For a class-path JAR, the system loader can define the main class from an
+embedded resource at startup. A Spring Boot `PropertiesLauncher` wrapper can
+do the same for the start class. The runtime resolves `main` on the returned
+class before initialization, even when the archive has no matching class file.
+The JAR manifest must still declare `Main-Class`.
+On Java 11 and later, a custom system loader can also supply the executable
+JAR's `Launcher-Agent-Class` at startup. The runtime looks up `agentmain`
+on that class before loading the application entry point.
 
 ```sh
-javawc-cli compile -Djava.system.class.loader=example.AppLoader app.jar -o app.wasm
+javawc-cli wasm -Djava.system.class.loader=example.AppLoader app.jar -o app.wasm
 javawc-cli run app.wasm
 ```
 
 ### Build a single native executable
 
-`native` compiles a JAR or WAR ahead of time for the build host and links
+`native` takes a single JavaWC core Wasm file, compiles it ahead of time
+for the build host and links
 the application with a release build of the JavaWC runtime. Build from a
 trusted JavaWC checkout with the Rust toolchain, linker and cached Cargo
 dependencies available. The CLI uses the source directory it was built from
@@ -262,26 +300,36 @@ and runs Cargo offline. The first build compiles the runtime library.
 Subsequent builds reuse it while the sources and build settings stay the same.
 
 ```sh
-javawc-cli native --java-version 17 app.jar -o app \
+javawc-cli wasm --java-version 17 app.jar -o app.wasm \
   --keep-class 'com.example.plugins.**' --keep-class 'com.example.Factory'
+javawc-cli native app.wasm -o app
 ./app first "two words"
 
-javawc-cli native --java-version 17 app.war -o web
+javawc-cli wasm --java-version 17 app.war -o web.wasm
+javawc-cli native web.wasm -o web
 ./web --listen 127.0.0.1:8080 --context-path /demo
 ```
 
-Without `-o`, the output uses the archive name with the platform's executable
+Without `-o`, the output uses the Wasm name with the platform's executable
 extension. A command passes all arguments to Java and returns its exit status.
-An ordinary Servlet WAR starts an HTTP server (default `0.0.0.0:8080`).
-As with `compile`, a WAR with a main class uses the command entry point unless
-you select a Servlet with `--servlet CLASS`.
+A Servlet deployment starts an HTTP server (default `0.0.0.0:8080`).
 
-Use repeatable `--keep-class` options for classes looked up by name at run
+On Windows, `native` uses the Windows GUI subsystem for a Wasm file built
+with `--desktop`. The resulting EXE starts without opening a console.
+CLI and Servlet executables keep the console subsystem. Native window
+rendering and Applet interaction are still pending.
+
+```sh
+javawc-cli wasm --desktop --main-class=example.Main app.jar -o desktop.wasm
+javawc-cli native desktop.wasm -o desktop.exe
+```
+
+Pass repeatable `--keep-class` options to `wasm` for classes looked up by name at run
 time. Patterns match the entire Java binary name, including `$` for nested
 classes. A single `*` stays within one name segment. A whole `**` segment
 can span subpackages. Quote patterns to prevent shell expansion. An invalid
 pattern or a pattern matching no class fails the build. A trusted
-`--config` file can supply defaults in its `"native"` array.
+`--config` file can supply class patterns in its `"wasm"` array. The `"native"` array accepts only the output path option.
 
 The executable embeds the AOT code and resources. It runs without JavaWC,
 a JVM, the original archive, external Wasm files or an AOT cache. Use a
@@ -293,19 +341,19 @@ codes without setting up WASI. Commands importing system functions, reading
 standard input or accessing an inherited socket use the `system` host.
 HTTP deployments use the `servlet` host.
 There is no runtime Wasm compiler. New class definitions at run time,
-split modules, standalone method exports and WASI HTTP component output
+Web AWT deployments, split modules, standalone method exports and WASI HTTP component output
 are unsupported in this mode.
 
 ### Java 8 installed extensions
 
-Pass `-Djava.ext.dirs=PATHS` to `compile` or to `run` with a Java 8 archive.
+Pass `-Djava.ext.dirs=PATHS` to `wasm` or to `run` with a Java 8 archive.
 Use the host path separator between directories. JavaWC searches the listed
 directories in order, sorting archive filenames within each directory. The
 extension loader precedes the application loader. Only extension providers
 are visible to `ServiceLoader.loadInstalled`.
 
 ```sh
-javawc-cli compile --java-version 8 -Djava.ext.dirs=./extensions app.jar -o app.wasm
+javawc-cli wasm --java-version 8 -Djava.ext.dirs=./extensions app.jar -o app.wasm
 javawc-cli run app.wasm
 ```
 
@@ -324,7 +372,7 @@ Use `--keep-assertions` to preserve the checks for runtime selection. This
 option alone leaves them disabled under the usual Java defaults.
 
 ```sh
-javawc-cli compile --keep-assertions app.jar -o app.wasm
+javawc-cli wasm --keep-assertions app.jar -o app.wasm
 javawc-cli run -ea app.wasm
 javawc-cli run -ea app.jar
 ```
@@ -336,7 +384,7 @@ subpackages. The long forms are `-enableassertions`, `-disableassertions`,
 When running an archive directly, an enabling switch such as `-ea` also
 preserves assertions. A Wasm file marked as stripped must be recompiled
 before assertions can be enabled. In `jwc.config.json`, add
-`"--keep-assertions"` to the `compile` or `run` argument array.
+`"--keep-assertions"` to the `wasm` or `run` argument array.
 
 ### OpenTelemetry API selection
 
@@ -345,40 +393,40 @@ JavaWC uses the application's OpenTelemetry classes by default. To give the
 for matching class names, enable it when converting a JAR or WAR.
 
 ```sh
-javawc-cli compile --enable-opentelemetry app.war -o app.wasm
+javawc-cli wasm --enable-opentelemetry app.war -o app.wasm
 javawc-cli run --enable-opentelemetry app.jar
 ```
 
-The same switches work in the `compile` and `run` arrays of `jwc.config.json`.
+The same switches work in the `wasm` and `run` arrays of `jwc.config.json`.
 Use `--disable-opentelemetry` to override an enabled default. Recompile an
 existing Wasm artifact to change providers. The bundled API does not export
 telemetry.
 
 ### Inspect allocation decisions
 
-Use `javawc-cli compile --lifetime-report allocations.json app.jar -o app.wasm`
+Use `javawc-cli wasm --lifetime-report allocations.json app.jar -o app.wasm`
 to record how the compiler handles temporary objects and arrays. The optional
 [JSON report](docs/COMPATIBILITY.md#allocation-decisions) contains bytecode
 offsets and source lines where available. In `jwc.config.json`, add
-`"--lifetime-report", "allocations.json"` to the `compile` array.
+`"--lifetime-report", "allocations.json"` to the `wasm` array.
 
 ### Serve a WAR
 
 ```sh
-javawc-cli compile --java-version 17 app.war -o web.wasm
-javawc-cli serve --listen 127.0.0.1:8080 web.wasm
+javawc-cli wasm --java-version 17 app.war -o web.wasm
+javawc-cli run --listen 127.0.0.1:8080 web.wasm
 ```
 
 Open <http://127.0.0.1:8080/>. JavaWC serves the application at the root
-context. Both `serve` and native servers accept `--listen HOST:PORT` and
-`--listen=HOST:PORT`. Update older scripts and the `serve` array in
-`jwc.config.json` to use `--listen` in place of `--addr`.
+context. Both `run` and native servers accept `--listen HOST:PORT` and
+`--listen=HOST:PORT`. Put server defaults in the `run` array in
+`jwc.config.json`.
 
 To package a [WASI HTTP component](docs/COMPATIBILITY.md#wasi-http),
-add `--wasi-http-component` to `compile`. The component still imports the
+add `--wasi-http-component` to `wasm`. The component still imports the
 JavaWC Servlet runtime.
 
-For a WAR, `serve --max-locales 5 web.wasm` sets the request locale limit
+For a WAR, `run --max-locales 5 web.wasm` sets the request locale limit
 to five. The default is ten. Use `-1` to remove the limit. Both core Wasm
 and WASI HTTP component deployments support this setting.
 
@@ -390,23 +438,59 @@ once per WebSocket connection. The browser displays HTML controls and
 sends input to the server. Standard output stays on the server.
 
 ```sh
-javawc-cli compile --main-class=example.Main app.jar -o app.wasm
-javawc-cli serve --listen=127.0.0.1:8080 app.wasm
+javawc-cli wasm --web app.jar -o app.wasm
+javawc-cli run --listen=127.0.0.1:8080 app.wasm
 ```
 
-For an Applet, compile with `--applet-class=example.CounterApplet` and use
-the same `serve` command. Open <http://127.0.0.1:8080/>. One browser tab at
+`--web` uses the manifest's `Main-Class` by default. Supply
+`--main-class=example.Main` to choose a different main class or
+`--applet-class=example.CounterApplet` to launch an Applet. Either
+explicit choice works without a manifest entry.
+
+Open <http://127.0.0.1:8080/>. One browser tab at
 a time can connect. The Applet fills the viewport. A Frame uses its own
 size and position in CSS pixels relative to the white desktop's top left.
-AWT targets both `run` and `serve`. The same Wasm can use font metrics,
-image tracking and offscreen paint contexts in both modes. In headless
-`run`, screen queries throw `HeadlessException`. In `serve`,
+Both builds support font metrics, image tracking and offscreen painting.
+In CLI builds, screen queries throw `HeadlessException`. In Web AWT builds,
 `Toolkit.getScreenSize()` reports the browser viewport in CSS pixels,
 up to 4096 per axis. Resizing the viewport leaves explicit Frame bounds intact.
 The [browser comparison](tests/compare-browser.sh) exercises both modes
 with the same [AWT entry](tests/fixtures/BrowserPaintWheel.java).
-It draws linear and radial gradients with `Graphics2D.setPaint()` and checks
-the resulting pixels before displaying the image in the browser.
+It draws linear and radial gradients with `Graphics2D.setPaint()` and a
+two-pixel line with `Graphics2D.setStroke()`. It uses `Graphics2D.setComposite()`
+to blend red over blue and clear part of the image. It checks the polygon
+interior and stroke with `Graphics2D.hit()`, then draws the polygon beside
+a raised rectangle. The test checks pixels in headless mode and again on
+the browser canvas.
+
+The [focus example](tests/fixtures/BrowserFocus.java) moves a text field
+between panels. Tab and Shift+Tab follow the Java traversal policy even
+when it differs from HTML order. In headless mode, applications can
+configure traversal policies and listeners, and `requestFocusInWindow()`
+returns `false`. The [keyboard example](tests/fixtures/BrowserKeys.java)
+uses Enter to advance and Shift+F2 on release to go back. **Reset** restores
+Tab and Shift+Tab.
+
+The [style example](tests/fixtures/BrowserStyles.java) changes a label's
+font, colors and cursor through `AccessibleComponent`. **Measure** reads
+the rendered text width in CSS pixels. Click it again to restore inherited
+styles. Headless components use the software font backend.
+
+The [accessible text example](tests/fixtures/BrowserText.java) reports edits
+and selections in Java UTF-16 offsets. The [accessible actions example](tests/fixtures/BrowserActions.java)
+uses **Preset** to select a list entry, adjust a scrollbar and queue a button
+click. [Menu items](tests/fixtures/BrowserMenuAccess.java) expose names and
+descriptions through HTML and can also be activated from Java.
+
+The [input method example](tests/fixtures/BrowserInput.java) displays
+composition updates and counts committed UTF-16 units separately from
+text edits. **Disable** stops composition notifications to the application.
+The browser still handles typing.
+
+The [transfer example](tests/fixtures/BrowserTransfer.java) accepts text
+dragged onto **Drop here**. Click **Drag text** to copy the current field
+value and **Paste local** to restore it. This clipboard belongs to the
+application. Neither operation reads or writes the system clipboard.
 
 The [counter](tests/fixtures/BrowserCounter.java) and
 [Applet](tests/fixtures/BrowserCounterApplet.java) share a Panel and a
@@ -422,6 +506,22 @@ to change the grid while the application is running.
 The [CardLayout example](tests/fixtures/BrowserCardLayout.java) switches
 pages by name or in sequence. The [GridBagLayout form](tests/fixtures/BrowserGridBag.java)
 uses weighted columns and changes the button alignment when you select **Resize**.
+
+The [two-window example](tests/fixtures/BrowserFrames.java) places **Editor**
+at (40, 35) and **Tools** at (280, 75), measured from the top left of the
+browser viewport. Click either window to raise it. Select **Pin tools** to keep
+**Tools** visible above **Editor** while working in the editor. Select it again
+to send **Tools** to the back. Close **Tools** and
+select **Show tools** to reopen it. Both windows share a WebSocket session.
+
+In the [window state example](tests/fixtures/BrowserWindowState.java), drag
+the title bar to move a Frame or drag an edge to resize it. **Full width**
+maximizes it horizontally. **Restore** brings back its previous bounds.
+**Center** calls `setLocationRelativeTo(null)`. **Palettes** opens a
+borderless Frame, a plain Window and a modeless Dialog with different
+opacity settings. Each keeps its accessible name when the title bar is hidden.
+The [component event example](tests/fixtures/BrowserComponentEvents.java)
+shows the resize, move, hide and show notifications delivered to Java.
 
 The [synchronous layout example](tests/fixtures/BrowserSyncLayout.java)
 resizes a visible frame twice in one callback. **Measure** reads the
@@ -447,6 +547,12 @@ handles timed repaint requests without further input.
 Only the changed pixels travel to the browser. The surrounding buttons
 and status label remain HTML controls.
 
+Build the same JAR without `--web` for headless execution. Before opening a window the
+example checks font selection and string bounds, rectangle coordinates,
+HSB colors, XOR drawing, overlapping drawing operations and image regions.
+See [AWT compatibility](docs/COMPATIBILITY.md#headless-awt) for the software
+font catalog, text layout limits and links to the OpenJDK comparisons.
+
 The [menu example](tests/fixtures/BrowserMenuBar.java) opens **File** →
 **Options** → **Preview**. Select **Save** or press Ctrl+S (Command+S on
 macOS) to send an action to the server. **Detach** keeps the File menu
@@ -461,18 +567,18 @@ button stays available in the main window. See [browser support and limitations]
 
 ### Split dependency JARs into separate Wasm files
 
-By default, `compile` writes one Wasm file. Repeat `--split-jar [NAME=]PATTERN`
+By default, `wasm` writes one Wasm file. Repeat `--split-jar [NAME=]PATTERN`
 to place selected dependencies in separate core Wasm modules. Use a JAR
 filename or a dependency path. Quote patterns containing `*` to prevent
 shell expansion.
 
 ```sh
-javawc-cli compile app.jar --split-jar codec.jar -o app.wasm
+javawc-cli wasm app.jar --split-jar codec.jar -o app.wasm
 javawc-cli run app.wasm
 
-javawc-cli compile app.war --split-jar 'vendor=WEB-INF/lib/vendor-*.jar' \
+javawc-cli wasm app.war --split-jar 'vendor=WEB-INF/lib/vendor-*.jar' \
   --split-report deps.json -o web.wasm
-javawc-cli serve web.wasm
+javawc-cli run web.wasm
 ```
 
 The first command writes `app.wasm` and `app.libs/codec.wasm`. The WAR example
@@ -483,7 +589,7 @@ report lists source paths, SHA-256 digests, function counts and resource
 block counts.
 
 Deploy the main file and its sibling `.libs` directory together. Both
-`run` and `serve` load the modules automatically. To relocate one, use
+`run` loads the modules automatically. To relocate one, use
 `javawc-cli run --module codec=/opt/libs/codec.wasm app.wasm`. JavaWC
 checks each module's SHA-256 digest before startup.
 
@@ -496,7 +602,7 @@ This option is incompatible with `--wasi-http-component`.
 
 ### Configure the runtime
 
-**By default, `javawc-cli run` and `serve` give the deployment access to the
+**By default, `javawc-cli run` gives the deployment access to the
 host environment, filesystem and network.** Only run trusted applications
 with these defaults. Each option restricts its own resource independently
 for the entire deployment, including its dependencies and Rust-backed APIs.
@@ -527,7 +633,7 @@ sockets. For HTTP through a proxy, allow both the proxy and the requested
 destination. Each redirect is checked before sending the next request.
 Choose trusted endpoints, as an allowed proxy can relay traffic.
 
-The host's `serve` listener is separate from guest networking. Standard
+The host's HTTP listener is separate from guest networking. Standard
 streams, bundled resources and the private Servlet temporary directory
 remain available. The host still uses runtime data such as fonts, time
 zones and trusted certificates. Programs authorized via `--allow-process`
@@ -567,12 +673,15 @@ string for a missing placeholder in an `include` path.
 
 File settings cover the default key and trust manager algorithms, keystore
 type and compatibility, disabled SASL mechanisms and deserialization filters.
-**Provider order and algorithm restrictions such as `jdk.tls.disabledAlgorithms`
-are not enforced from these files.** See [supported keys](docs/PLAN.md#scope-java-home).
+`security.provider.N` sets the initial order of the five built-in compatibility
+providers (SUN, SunRsaSign, SunEC, SunJSSE and SunJCE). KeyStore and the JSSE
+factories consult this list. **Some cryptographic APIs still bypass the list.
+Algorithm restrictions such as `jdk.tls.disabledAlgorithms` are not enforced
+from these files.** See [supported keys](docs/PLAN.md#scope-java-home).
 
 ### Run Wasm from Java
 
-The built-in `javax.script` engine accepts WAT through `eval` and `compile`
+The built-in `javax.script` engine accepts WAT through `eval` and `wasm`
 with a `String` or `Reader`. Look it up by name or extension `wasm`, or by
 MIME type `application/wasm`. Explicit registrations and archive providers
 take precedence.
@@ -605,7 +714,7 @@ argument types, return values and resource limits.
 
 ### Headless printing and sound
 
-Use `--ipp-uri` with `run` or `serve` to expose one printer to the application. Printing is disabled by default. The following example
+Use `--ipp-uri` with `run` to expose one printer to the application. Printing is disabled by default. The following example
 allows the application to submit jobs to the specified printer.
 
 ```sh
@@ -625,10 +734,176 @@ To save the destination for `javawc-cli run`, use the following configuration.
 See [printing and sound](docs/COMPATIBILITY.md#headless-printing-and-sound)
 for device and file format support.
 
+### Build a Java project
+
+Build both commands with `cargo build --locked --bin javawc-cli --bin jwc-cli`.
+Keep the small `jwc-cli` launcher beside `javawc-cli`. Either name accepts
+the same commands. Use a JDK on PATH with `java`, `javax.tools.JavaCompiler` and a `jar`
+tool supporting `--date` (JDK 25 recommended).
+
+```sh
+jwc-cli init
+# Edit jwc.config.json and put sources under src/main/java.
+jwc-cli build
+jwc-cli build --locked --offline
+```
+
+`init` creates a new file without replacing an existing one. Set
+`project.mainClass` to the fully qualified name of your entry point.
+For example, a project with `src/main/java/example/Main.java` can use
+
+```json
+{
+  "project": { "name": "hello", "mainClass": "example.Main" },
+  "dependencies": {
+    "org.slf4j:slf4j-api": "2.0.17",
+    "org.slf4j:slf4j-simple": { "version": "2.0.17", "scope": "runtime" }
+  },
+  "compile": ["--release", "17", "-encoding", "UTF-8", "-parameters"],
+  "wasm": [],
+  "build": { "targets": ["aot"] }
+}
+```
+
+Set `build.targets` to the last stage needed. Repeated `--target` arguments
+replace that list for one invocation. Prerequisites run once per invocation.
+
+| Target | Result |
+| --- | --- |
+| `compile` | Java classes under `build/classes` |
+| `jar` | Application JAR and runtime libraries |
+| `wasm` | JAR converted to WebAssembly |
+| `aot` (default) | Wasm and a private Linux AOT cache entry |
+| `native` | Standalone executable using the native build toolchain |
+
+```sh
+jwc-cli build --target jar
+jwc-cli build --target aot --target native
+jwc-cli compile --release 17 -d classes Hello.java
+jwc-cli wasm hello.jar -o hello.wasm
+jwc-cli aot hello.wasm
+```
+
+`compile` passes Java compiler options to the host JDK's
+`javax.tools.JavaCompiler`. Use `wasm` for archive conversion options.
+For migration, `compile app.jar` and `compile app.war` still select Wasm
+conversion. Move legacy conversion flags such as `--java-version` into
+the `wasm` array. A project `compile` setting of `--release 17` also sets
+the Wasm target to Java 17 unless overridden.
+
+`build` reads `jwc.config.json` in the current directory or the file given
+by `--config`. Maven Central is the default repository. Set `build.repositories`
+to an ordered array of HTTPS repository URLs or local directories to replace
+that default. Fixed releases, Maven version ranges such as `[1.5,2)` and
+`-SNAPSHOT` versions are supported. The lock records the resolved versions
+and timestamped filenames. The resolver does not run Maven plugins.
+
+Use `dependencyManagement` to import a BOM or set a version for transitive
+dependencies. Declare a dependency as `{}` to use its managed version.
+
+```json
+{
+  "dependencyManagement": {
+    "org.junit:junit-bom": { "type": "pom", "version": "5.11.4" },
+    "org.opentest4j:opentest4j": "1.3.0"
+  },
+  "devDependencies": { "org.junit.jupiter:junit-jupiter-api": {} }
+}
+```
+
+Management alone adds no JAR to the classpath. An explicit direct dependency
+version takes precedence over management. Explicit managed versions take
+precedence over imported versions, and the first imported BOM wins ties.
+
+Keep `jwc.lock` under version control. `--locked` requires an unchanged lock
+and `--offline` disables downloads. The build packages `src/main/resources`,
+writes `build/hello.jar` with dependencies in `build/lib/`, creates
+`build/hello.wasm` and primes the private Linux AOT cache without running
+the application. Set `build.targets` to `["jar"]` for a JAR-only build.
+Numbered subdirectories in `build/lib/` preserve dependency filenames for
+`--split-jar`. Deploy the JAR with its `lib/` directory.
+
+JAR and later stages can reuse compiled classes in `build/.javawc-compile/`.
+The build verifies sources, classpath, compiler settings, JDK properties and
+cached outputs. Builds with annotation processors always recompile.
+
+### Publish sources and Javadoc
+
+```sh
+jwc-cli jar --with-javadoc --with-sources
+```
+
+For a project named `hello`, this produces `build/hello.jar`,
+`build/hello-javadoc.jar` and `build/hello-sources.jar`. Both flags are
+optional and independent. Set `"jar": ["--with-javadoc", "--with-sources"]`
+in the project file to keep them enabled. Library projects can omit
+`project.mainClass` when building JARs.
+
+The sources JAR preserves package paths for Java sources, including sources
+generated by annotation processors. Javadoc uses the JDK's `javadoc` tool.
+Neither additional JAR is placed on the application class path or compiled
+into Wasm.
+
+### Build-time annotation processors
+
+Declare the processor classes explicitly in `devDependencies`. For example,
+a library that supplies both annotations and a processor can use
+
+```json
+{
+  "devDependencies": {
+    "example:tool": {
+      "version": "1",
+      "scope": "provided",
+      "processors": ["example.Tool"]
+    }
+  }
+}
+```
+
+`processors` selects classes on a separate processor path, locked in
+`jwc.processors.lock`. Add `scope: "provided"` when Java sources also need
+the annotations during compilation. Only use trusted processors, which run
+on the build host. Without an explicit processor list the build disables
+annotation processing. The generated classes and resources are packaged.
+The processor libraries stay off the runtime and test paths unless separately
+declared as runtime dependencies.
+
+### Run tests with development dependencies
+
+`jwc-cli test` uses the same launcher, guest arguments and exit status as
+`run`. Choose any test runner with a Java main method. JavaWC does not
+discover tests or require a particular framework. Add these fields to
+`jwc.config.json` to provide a development-only dependency and test defaults.
+
+```json
+{
+  "devDependencies": { "org.assertj:assertj-core": "3.27.3" },
+  "test": ["--allow-dir", "", "-Dstage=test"]
+}
+```
+
+```sh
+jwc-cli test checks.jar -- smoke
+jwc-cli test -Dstage=integration build/hello.wasm -- integration
+```
+
+The `test` array takes the same options as `run` and is independent of its
+defaults. Command-line values take precedence. Use `--config FILE` to select
+a different project. Run `test` only in a trusted project, since these options
+can grant the guest access to host resources.
+
+For JAR and WAR inputs, `test` resolves `dependencies` and `devDependencies`
+together, recording the result in `jwc.test.lock`. Regular builds exclude
+development dependencies. When `devDependencies` is nonempty, testing
+`build/hello.wasm` recompiles `build/hello.jar` with the project's `wasm`
+options in a temporary directory. The original Wasm and its split libraries
+stay untouched. A missing matching JAR is an error.
+
 ### Save command options in jwc.config.json
 
 Pass `--config FILE` before or after the command to load a trusted file.
-JavaWC never loads a file automatically. Each optional section in the
+Only `build` and `test` load a project file automatically. Each command section in the
 [example configuration](docs/jwc.config.json) holds an array of CLI arguments,
 one string per argument. For example, `"run": ["--allow-env", "APP_MODE=local"]`
 sets a default environment variable for `run`.

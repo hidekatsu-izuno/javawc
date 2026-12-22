@@ -2,6 +2,7 @@
 
 mod input;
 mod modules;
+mod options;
 
 use wasm_encoder::{HeapType, RefType};
 
@@ -24,12 +25,13 @@ pub(super) const SET_PATH_LOCATION: &str =
 pub(super) const LOCATION: &str = "(Ljavax/tools/JavaFileManager$Location;)Ljava/lang/Iterable;";
 const PATH_RESULT: &str = "()Ljava/nio/file/Path;";
 const FILE_RESULT: &str = "()Ljava/io/File;";
-const CHARSET: u32 = 0;
+pub(super) const CHARSET: u32 = 0;
 const LOCATIONS: u32 = 1;
 const JAR_RELEASE: u32 = 2;
 const ARCHIVES: u32 = 3;
-const MODULES: u32 = 4;
+pub(super) const MODULES: u32 = 4;
 const FACTORY: u32 = 5;
+const LOCATIONS_INITIALIZED: u32 = 6;
 pub(super) const MANAGER_FIELDS: &[ValType] = &[
     PAYLOAD,
     PAYLOAD,
@@ -37,6 +39,7 @@ pub(super) const MANAGER_FIELDS: &[ValType] = &[
     ValType::Ref(RefType::EXTERNREF),
     ValType::Ref(RefType::EXTERNREF),
     PAYLOAD,
+    ValType::I32,
 ];
 const FILE_PATH: u32 = 2;
 const FILE_CHARSET: u32 = 3;
@@ -65,6 +68,9 @@ pub(in crate::wasm::bytecode) enum Method {
     SetLocation(bool),
     Location(bool),
     HasLocation,
+    Option(bool),
+    ClassLoader,
+    ServiceLoader,
     SameFile,
     Cleanup(bool),
     ForOutput(bool),
@@ -104,7 +110,7 @@ impl Method {
     pub fn since(self) -> u16 {
         match self {
             Self::Files(_, _, since) => since,
-            Self::GetPath | Self::SetFactory | Self::AsPath | Self::SetLocation(true) | Self::Location(true) | Self::Module(_) => 9,
+            Self::ServiceLoader | Self::GetPath | Self::SetFactory | Self::AsPath | Self::SetLocation(true) | Self::Location(true) | Self::Module(_) => 9,
             _ => 8,
         }
     }
@@ -134,11 +140,39 @@ impl Method {
             Self::Files(input, array, _) => files(input, array, linker, code),
             Self::AsPath => {
                 let file = require_path_file(1, linker, code);
+                // Keep the user-supplied spelling for getName. The path view
+                // resolves symlinks when possible, including for source files.
+                exceptions::open_catch(code);
                 field(file, FILE_PATH, 1, code);
-                Ok(vec![])
+                code.extend([
+                    W::I32Const(0),
+                    W::ArrayNewDefault(linker.classes.load("[Ljava/nio/file/LinkOption;")?),
+                    W::Call(virtual_call(PATH, "toRealPath", "([Ljava/nio/file/LinkOption;)Ljava/nio/file/Path;", linker)?),
+                    W::Return,
+                ]);
+                exceptions::close_catch(code);
+                let io = linker.classes.load_builtin(Builtin::IOException);
+                code.extend([
+                    W::LocalTee(2),
+                    W::RefTestNonNull(HeapType::Concrete(io)),
+                    W::I32Eqz,
+                    W::If(BlockType::Empty),
+                    W::LocalGet(2),
+                    W::Throw(exceptions::TAG),
+                    W::End,
+                ]);
+                field(file, FILE_PATH, 1, code);
+                code.extend([
+                    W::Call(virtual_call(PATH, "toAbsolutePath", PATH_RESULT, linker)?),
+                    W::Call(virtual_call(PATH, "normalize", PATH_RESULT, linker)?),
+                ]);
+                Ok(vec![PAYLOAD])
             }
             Self::SetLocation(paths) => set_location(paths, linker, code),
             Self::Location(paths) => get_location(paths, linker, code),
+            Self::ClassLoader => class_loader(linker, code),
+            Self::ServiceLoader => service_loader(linker, code),
+            Self::Option(handle) => options::emit(handle, linker, code),
             Self::HasLocation => {
                 nonnull(1, linker, code);
                 if linker.classes.target_release() >= 11 {
@@ -242,6 +276,7 @@ fn create<R: Read + Seek>(
         W::Call(linker.import(Import::NewJavaCompilerArchiveCache)),
         W::Call(linker.import(Import::NewJavaCompilerModuleTable)),
         W::RefNull(NULL_REF),
+        W::I32Const(0),
         W::StructNew(manager),
     ]);
     Ok(vec![PAYLOAD])
@@ -273,7 +308,45 @@ pub(super) fn select_task_release<R: Read + Seek>(
     ]);
 }
 
-fn path_from_string<R: Read + Seek>(
+// Only strings supplied by the caller go through the custom factory.
+// Stored paths have already been translated.
+fn factory_path<R: Read + Seek>(
+    item: u32,
+    factory: u32,
+    linker: &mut Linker<R>,
+    code: &mut Vec<W<'static>>,
+) -> Result<()> {
+    if linker.classes.target_release() < 9 {
+        code.push(W::LocalGet(item));
+        return path_from_string(linker, code);
+    }
+    let ty = linker.builtin_instance(MANAGER);
+    field(ty, FACTORY, 0, code);
+    code.extend([
+        W::LocalTee(factory),
+        W::RefIsNull,
+        W::If(BlockType::Result(PAYLOAD)),
+        W::LocalGet(item),
+    ]);
+    path_from_string(linker, code)?;
+    code.extend([
+        W::Else,
+        W::LocalGet(factory),
+        W::LocalGet(item),
+        W::I32Const(0),
+        W::ArrayNewDefault(linker.classes.load("[Ljava/lang/String;")?),
+        W::Call(virtual_call(
+            Builtin::Compiler(PathFactory),
+            "getPath",
+            "(Ljava/lang/String;[Ljava/lang/String;)Ljava/nio/file/Path;",
+            linker,
+        )?),
+        W::End,
+    ]);
+    Ok(())
+}
+
+pub(super) fn path_from_string<R: Read + Seek>(
     linker: &mut Linker<R>,
     code: &mut Vec<W<'static>>,
 ) -> Result<()> {
@@ -344,20 +417,10 @@ fn files<R: Read + Seek>(
     code.push(W::LocalGet(ITEM));
     linker.checked_cast(class, ITEM, code);
     match input {
-        Input::String if linker.classes.target_release() >= 9 => {
+        Input::String => {
             code.push(W::LocalSet(ITEM));
-            let ty = linker.builtin_instance(MANAGER);
-            field(ty, FACTORY, 0, code);
-            code.extend([W::LocalTee(PATH_LOCAL), W::RefIsNull,
-                W::If(BlockType::Result(PAYLOAD)), W::LocalGet(ITEM)]);
-            path_from_string(linker, code)?;
-            code.extend([W::Else, W::LocalGet(PATH_LOCAL), W::LocalGet(ITEM),
-                W::I32Const(0), W::ArrayNewDefault(linker.classes.load("[Ljava/lang/String;")?),
-                W::Call(virtual_call(Builtin::Compiler(PathFactory), "getPath",
-                    "(Ljava/lang/String;[Ljava/lang/String;)Ljava/nio/file/Path;", linker)?),
-                W::End]);
+            factory_path(ITEM, PATH_LOCAL, linker, code)?;
         }
-        Input::String => path_from_string(linker, code)?,
         Input::File => code.push(W::Call(virtual_call(
             Builtin::File,
             "toPath",
@@ -429,15 +492,25 @@ fn path_file<R: Read + Seek>(
     linker: &mut Linker<R>,
     code: &mut Vec<W<'static>>,
 ) -> Result<()> {
+    managed_path_file(0, path, W::LocalGet(kind), linker, code)
+}
+
+pub(super) fn managed_path_file<R: Read + Seek>(
+    owner: u32,
+    path: u32,
+    kind: W<'static>,
+    linker: &mut Linker<R>,
+    code: &mut Vec<W<'static>>,
+) -> Result<()> {
     let file = linker.builtin_instance(PATH_FILE);
     let manager = linker.classes.load_builtin(MANAGER);
     code.extend([
         W::LocalGet(path),
         W::Call(virtual_call(PATH, "toUri", "()Ljava/net/URI;", linker)?),
-        W::LocalGet(kind),
+        kind,
         W::LocalGet(path),
     ]);
-    field(manager, CHARSET, 0, code);
+    field(manager, CHARSET, owner, code);
     code.push(W::StructNew(file));
     Ok(())
 }
@@ -517,12 +590,34 @@ fn same_file<R: Read + Seek>(
     Ok(vec![])
 }
 
+// JDK 8 takes a snapshot of location options on first access. Direct
+// setLocation calls can still change a location after initialization.
+fn initialize_locations<R: Read + Seek>(
+    manager: u32,
+    linker: &mut Linker<R>,
+    code: &mut Vec<W<'static>>,
+) {
+    if linker.classes.target_release() == 8 {
+        let class = linker.classes.load_builtin(MANAGER);
+        code.extend([
+            W::LocalGet(manager),
+            W::RefCastNonNull(HeapType::Concrete(class)),
+            W::I32Const(1),
+            W::StructSet {
+                struct_type_index: class,
+                field_index: LOCATIONS_INITIALIZED,
+            },
+        ]);
+    }
+}
+
 fn get_paths<R: Read + Seek>(
     manager: u32,
     location: W<'static>,
     linker: &mut Linker<R>,
     code: &mut Vec<W<'static>>,
 ) -> Result<()> {
+    initialize_locations(manager, linker, code);
     let class = linker.classes.load_builtin(MANAGER);
     if linker.classes.target_release() >= 11 {
         let module = linker
@@ -572,6 +667,23 @@ fn get_paths<R: Read + Seek>(
     Ok(())
 }
 
+// PATCH_MODULE_PATH only exposes module-specific paths.
+fn reject_patch_parent<R: Read + Seek>(linker: &mut Linker<R>, code: &mut Vec<W<'static>>) {
+    if linker.classes.target_release() >= 9 {
+        let standard = Builtin::Compiler(StandardLocation);
+        let class = linker.classes.load_builtin(standard);
+        code.extend([
+            W::Call(linker.initialize(class)),
+            W::LocalGet(1),
+            W::GlobalGet(linker.object_constant(standard, "PATCH_MODULE_PATH").index),
+            W::RefEq,
+            W::If(BlockType::Empty),
+        ]);
+        code.extend(exceptions::throw_new(linker.exception(Builtin::UnsupportedOperationException)));
+        code.push(W::End);
+    }
+}
+
 fn set_location<R: Read + Seek>(
     paths: bool,
     linker: &mut Linker<R>,
@@ -581,7 +693,9 @@ fn set_location<R: Read + Seek>(
     const ITERATOR: u32 = 4;
     const ITEM: u32 = 5;
     let manager = linker.classes.load_builtin(MANAGER);
+    reject_patch_parent(linker, code);
     nonnull(1, linker, code);
+    initialize_locations(0, linker, code);
     code.extend([W::LocalGet(2), W::RefIsNull, W::If(BlockType::Empty)]);
     field(manager, LOCATIONS, 0, code);
     code.extend([
@@ -654,10 +768,57 @@ fn set_location<R: Read + Seek>(
         code,
     );
     code.extend([W::End, W::End]);
+    store_location(RESULT, linker, code)?;
+    Ok(vec![PAYLOAD; 3])
+}
+
+fn store_location<R: Read + Seek>(
+    result: u32,
+    linker: &mut Linker<R>,
+    code: &mut Vec<W<'static>>,
+) -> Result<()> {
+    let standard = Builtin::Compiler(StandardLocation);
+    let location = linker.classes.load_builtin(standard);
+    let chars = linker.classes.load("[C")?;
+    let array = linker.classes.load("[Ljava/lang/Object;")?;
+    let string = linker.runtime_string();
+    code.extend([
+        W::Call(linker.initialize(location)),
+        W::LocalGet(1),
+        W::GlobalGet(linker.object_constant(standard, "CLASS_PATH").index),
+        W::RefEq,
+        W::If(BlockType::Empty),
+        W::LocalGet(result),
+        W::Call(virtual_call(LIST, "toArray", "()[Ljava/lang/Object;", linker)?),
+        W::RefCastNonNull(HeapType::Concrete(array)),
+        W::I32Const(i32::from(linker.classes.target_release())),
+        W::I32Const(0),
+        W::ArrayNewDefault(chars),
+        W::StructNewDefault(string),
+        W::Call(linker.import(Import::ExpandJavaCompilerClassPath)),
+        W::Call(static_call(
+            Builtin::Streams(streams::Class::Arrays),
+            "asList",
+            "([Ljava/lang/Object;)Ljava/util/List;",
+            linker,
+        )?),
+        W::LocalSet(result),
+        W::End,
+    ]);
+    put_location(result, linker, code)?;
+    modules::reset(linker, code)
+}
+
+fn put_location<R: Read + Seek>(
+    result: u32,
+    linker: &mut Linker<R>,
+    code: &mut Vec<W<'static>>,
+) -> Result<()> {
+    let manager = linker.classes.load_builtin(MANAGER);
     field(manager, LOCATIONS, 0, code);
     code.extend([
         W::LocalGet(1),
-        W::LocalGet(RESULT),
+        W::LocalGet(result),
         W::Call(virtual_call(
             MAP,
             "put",
@@ -666,8 +827,7 @@ fn set_location<R: Read + Seek>(
         )?),
         W::Drop,
     ]);
-    modules::reset(linker, code)?;
-    Ok(vec![PAYLOAD; 3])
+    Ok(())
 }
 
 fn list_get<R: Read + Seek>(linker: &mut Linker<R>) -> Result<u32> {
@@ -679,6 +839,163 @@ fn list_get<R: Read + Seek>(linker: &mut Linker<R>) -> Result<u32> {
     )
 }
 
+pub(super) const CLASS_LOADER: &str =
+    "(Ljavax/tools/JavaFileManager$Location;)Ljava/lang/ClassLoader;";
+
+fn class_loader<R: Read + Seek>(
+    linker: &mut Linker<R>,
+    code: &mut Vec<W<'static>>,
+) -> Result<Vec<ValType>> {
+    input::require_package_location(linker, code)?;
+    get_paths(0, W::LocalGet(1), linker, code)?;
+    url_loader(2, 3, 4, 5, linker, code)?;
+    Ok(vec![PAYLOAD, PAYLOAD, PAYLOAD, ValType::I32])
+}
+
+fn service_loader<R: Read + Seek>(
+    linker: &mut Linker<R>,
+    code: &mut Vec<W<'static>>,
+) -> Result<Vec<ValType>> {
+    const PATHS: u32 = 3;
+    const NAMES: u32 = 4;
+    const TEMP: u32 = 5;
+    const ITER: u32 = 6;
+    const URLS: u32 = 7;
+    const INDEX: u32 = 8;
+    const EXPLICIT: u32 = 9;
+    nonnull(1, linker, code);
+    nonnull(2, linker, code);
+    let location = Builtin::Compiler(FileManagerLocation);
+    let string = linker.runtime_string();
+    let chars = linker.classes.load("[C")?;
+    let array = linker.classes.load("[Ljava/lang/Object;")?;
+    let as_list = static_call(Builtin::Streams(streams::Class::Arrays), "asList",
+        "([Ljava/lang/Object;)Ljava/util/List;", linker)?;
+    code.extend([
+        W::LocalGet(1),
+        W::Call(virtual_call(location, "isModuleOrientedLocation", "()Z", linker)?),
+        W::If(BlockType::Empty),
+    ]);
+    get_paths(0, W::LocalGet(1), linker, code)?;
+    code.push(W::LocalSet(PATHS));
+    nonnull(PATHS, linker, code);
+    code.extend([
+        W::LocalGet(PATHS),
+        W::Call(virtual_call(Builtin::Collections(collections::Class::Collection),
+            "toArray", "()[Ljava/lang/Object;", linker)?),
+        W::RefCastNonNull(HeapType::Concrete(array)),
+        W::I32Const(i32::from(linker.classes.target_release())),
+        W::LocalGet(2),
+        W::Call(virtual_call(Builtin::Class, "getName", STR, linker)?),
+        W::LocalSet(TEMP),
+    ]);
+    code.extend(standard::text(TEMP, string, chars));
+    code.extend([
+        W::StructNewDefault(string),
+        W::Call(linker.import(Import::JavaCompilerResolveServices)),
+        W::LocalSet(INDEX), // Zero on success, ready for URL array construction.
+        W::LocalSet(TEMP), W::LocalSet(EXPLICIT), W::LocalSet(NAMES), W::LocalSet(PATHS),
+        W::LocalGet(TEMP), W::RefIsNull, W::I32Eqz,
+        W::If(BlockType::Empty),
+        W::LocalGet(TEMP), W::RefCastNonNull(HeapType::Concrete(chars)),
+        W::StructNew(string), W::LocalSet(TEMP),
+    ]);
+    use crate::wasm::archive_runtime::compiler_modules as abi;
+    for (kind, exception) in [
+        (abi::RESOLUTION_ERROR, Builtin::ModuleResolutionException),
+        (abi::LAYER_ERROR, Builtin::LayerInstantiationException),
+    ] {
+        code.extend([W::LocalGet(INDEX), W::I32Const(kind), W::I32Eq, W::If(BlockType::Empty)]);
+        exceptions::throw_new_with_message(linker.exception(exception), W::LocalGet(TEMP), code);
+        code.push(W::End);
+    }
+    exceptions::throw_new_with_message(linker.exception(Builtin::ModuleFindException),
+        W::LocalGet(TEMP), code);
+    code.extend([
+        W::End, W::LocalGet(EXPLICIT), W::Call(as_list), W::LocalSet(EXPLICIT),
+        W::LocalGet(NAMES), W::Call(as_list), W::LocalSet(NAMES),
+        W::LocalGet(PATHS), W::Call(as_list),
+    ]);
+    url_loader(PATHS, ITER, URLS, INDEX, linker, code)?;
+    code.push(W::LocalSet(URLS));
+    crate::wasm::bytecode::services::check_compiler_access(2, TEMP, linker, code)?;
+    crate::wasm::bytecode::services::compiler_module_loader(2, URLS, NAMES, EXPLICIT, TEMP, linker, code);
+    code.extend([W::Return, W::End]);
+    crate::wasm::bytecode::services::check_compiler_access(2, TEMP, linker, code)?;
+    code.extend([
+        W::LocalGet(2),
+        W::LocalGet(0),
+        W::LocalGet(1),
+        W::Call(virtual_call(Builtin::Compiler(JavaFileManager), "getClassLoader", CLASS_LOADER, linker)?),
+        W::Call(static_call(
+            Builtin::Services(crate::wasm::bytecode::services::Class::Loader),
+            "load",
+            "(Ljava/lang/Class;Ljava/lang/ClassLoader;)Ljava/util/ServiceLoader;",
+            linker,
+        )?),
+    ]);
+    Ok(vec![PAYLOAD, PAYLOAD, PAYLOAD, PAYLOAD, PAYLOAD, ValType::I32, PAYLOAD])
+}
+
+fn url_loader<R: Read + Seek>(
+    paths: u32, iter: u32, urls: u32, index: u32,
+    linker: &mut Linker<R>,
+    code: &mut Vec<W<'static>>,
+) -> Result<()> {
+    use crate::wasm::bytecode::http;
+    let array = linker.classes.load("[Ljava/net/URL;")?;
+    code.extend([
+        W::LocalTee(paths),
+        W::RefIsNull,
+        W::If(BlockType::Empty),
+        W::RefNull(NULL_REF),
+        W::Return,
+        W::End,
+        W::LocalGet(paths),
+        W::Call(virtual_call(
+            Builtin::Collections(collections::Class::Collection),
+            "size",
+            "()I",
+            linker,
+        )?),
+        W::ArrayNewDefault(array),
+        W::LocalSet(urls),
+    ]);
+    let iteration = Iteration::new(linker)?;
+    iteration.begin(paths, iter, code);
+    path_from_string(linker, code)?;
+    code.extend([
+        W::Call(virtual_call(PATH, "toUri", "()Ljava/net/URI;", linker)?),
+        W::Call(virtual_call(
+            Builtin::Http(http::Class::Uri),
+            "toURL",
+            "()Ljava/net/URL;",
+            linker,
+        )?),
+        W::LocalSet(paths),
+        W::LocalGet(urls),
+        W::RefCastNonNull(HeapType::Concrete(array)),
+        W::LocalGet(index),
+        W::LocalGet(paths),
+        W::ArraySet(array),
+        W::LocalGet(index),
+        W::I32Const(1),
+        W::I32Add,
+        W::LocalSet(index),
+    ]);
+    iteration.finish(code);
+    code.extend([
+        W::LocalGet(urls),
+        W::Call(static_call(
+            Builtin::UrlClassLoader,
+            "newInstance",
+            "([Ljava/net/URL;)Ljava/net/URLClassLoader;",
+            linker,
+        )?),
+    ]);
+    Ok(())
+}
+
 fn get_location<R: Read + Seek>(
     paths: bool,
     linker: &mut Linker<R>,
@@ -688,6 +1005,7 @@ fn get_location<R: Read + Seek>(
     const RESULT: u32 = 3;
     const ITERATOR: u32 = 4;
     const ITEM: u32 = 5;
+    reject_patch_parent(linker, code);
     nonnull(1, linker, code);
     get_paths(0, W::LocalGet(1), linker, code)?;
     code.extend([
@@ -698,6 +1016,25 @@ fn get_location<R: Read + Seek>(
         W::Return,
         W::End,
     ]);
+    if linker.classes.target_release() >= 9 {
+        let standard = Builtin::Compiler(StandardLocation);
+        code.extend([
+            W::LocalGet(1),
+            W::GlobalGet(linker.object_constant(standard, "MODULE_SOURCE_PATH").index),
+            W::RefEq,
+            W::If(BlockType::Empty),
+            W::LocalGet(INPUT),
+            W::Call(virtual_call(Builtin::Collections(collections::Class::Collection),
+                "isEmpty", "()Z", linker)?),
+            W::If(BlockType::Empty),
+        ]);
+        exceptions::throw_new_with_message(
+            linker.exception(Builtin::IllegalStateException),
+            W::Call(concat::word("paths not available", linker)),
+            code,
+        );
+        code.extend([W::End, W::End]);
+    }
     let list = ListBuilder::new(linker)?;
     let iteration = Iteration::new(linker)?;
     list.allocate(RESULT, code);
@@ -741,8 +1078,8 @@ pub(super) fn task_locations<R: Read + Seek>(
         "()[Ljava/lang/Object;",
         linker,
     )?;
-    for name in ["CLASS_PATH", "MODULE_PATH"] {
-        if name == "MODULE_PATH" && linker.classes.target_release() < 11 {
+    for name in ["CLASS_PATH", "MODULE_PATH", "PATCH_MODULE_PATH"] {
+        if name != "CLASS_PATH" && linker.classes.target_release() < 11 {
             code.push(W::RefNull(HeapType::Concrete(array)));
             continue;
         }

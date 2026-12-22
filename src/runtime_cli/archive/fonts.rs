@@ -9,7 +9,14 @@ mod engine;
 mod hints;
 pub(super) use hints::{HintKeys, link_hints};
 mod layout;
+mod metadata;
+mod hsb;
+mod measure;
+mod numeric;
 mod raster;
+mod vector;
+mod strike;
+use strike::Strike;
 
 use super::http::{GuestArray, char_array, string};
 use engine::{Face, Glyph};
@@ -78,7 +85,13 @@ fn unshaped(face: &Face, text: &[u16], size: f32) -> Vec<Glyph> {
 
 pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
     layout::link(linker)?;
+    metadata::link(linker)?;
+    hsb::link(linker)?;
+    strike::link(linker)?;
+    measure::link(linker)?;
+    numeric::link(linker)?;
     raster::link(linker)?;
+    vector::link(linker)?;
     affine::link(linker)?;
     path2d::link(linker)?;
     gradient::link(linker)?;
@@ -92,6 +105,25 @@ pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
             logical(&name, style)
                 .map(|f| ExternRef::new(&mut c, f))
                 .transpose()
+        },
+    )?;
+    linker.func_wrap(
+        abi::MODULE,
+        Import::FontCollection.name(),
+        |mut c: Caller<'_, T>, input: Handle| -> Result<_> {
+            let bytes = super::structured::take_bytes(&c, &input)?;
+            let Some(faces) = Face::collection(bytes) else { return Ok((None, 0i32)) };
+            let count = faces.len() as i32;
+            Ok((Some(ExternRef::new(&mut c, faces)?), count))
+        },
+    )?;
+    linker.func_wrap(
+        abi::MODULE,
+        Import::FontFaceAt.name(),
+        |mut c: Caller<'_, T>, h: Handle, index: i32| {
+            let face = get::<Vec<Arc<Face>>, _>(&c, &h)?
+                .get(index as usize).context("invalid font collection index")?.clone();
+            ExternRef::new(&mut c, face)
         },
     )?;
     linker.func_wrap(
@@ -127,42 +159,20 @@ pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
     linker.func_wrap(
         abi::MODULE,
         Import::FontShape.name(),
-        |mut c: Caller<'_, T>,
-         h: Handle,
-         text: GuestArray,
-         start: i32,
-         len: i32,
-         size: f32,
-         mode: i32,
-         fractional: i32| {
-            let text = super::char_range(&mut c, &text, start, len)?;
-            let face = get::<Arc<Face>, _>(&c, &h)?;
-            let mut run = if mode < 0 {
-                unshaped(face, &text, size)
-            } else if mode & 16 != 0 {
-                face.shape_legacy(&text, size, mode & 1 != 0)
-            } else {
-                face.shape(&text, size, mode & 1 != 0, mode & 32 != 0)
-            };
-            let mut end = 0.;
-            let mut adjustment = 0.;
-            for g in &mut run {
-                if fractional == 0 {
-                    g.x += adjustment;
-                    adjustment += g.advance.round() - g.advance;
-                    g.advance = g.advance.round();
-                }
-                end += g.advance;
-            }
-            let run = (run, end);
-            ExternRef::new(&mut c, run)
+        |c: Caller<'_, T>, h: Handle, text: GuestArray, start: i32, len: i32, size: f32, mode: i32, fractional: i32| {
+            shape_vector(c, h, text, start, len, size, mode, fractional, 0.)
         },
     )?;
+    linker.func_wrap(abi::MODULE, Import::FontShapeTracked.name(), shape_vector::<T>)?;
     linker.func_wrap(
         abi::MODULE,
         Import::GlyphInfo.name(),
         |c: Caller<'_, T>, h: Handle, index: i32, kind: i32| -> Result<i32> {
-            let (run, _) = get::<(Vec<Glyph>, f32), _>(&c, &h)?;
+            let vector = vector::read(&c, &h)?;
+            if kind == 3 {
+                return Ok(vector.flags | i32::from(vector.transformed()));
+            }
+            let run = &vector.glyphs;
             if kind == 0 {
                 return Ok(run.len() as i32);
             }
@@ -173,11 +183,25 @@ pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
     linker.func_wrap(
         abi::MODULE,
         Import::GlyphStrikeMetrics.name(),
-        |c: Caller<'_, T>, face: Handle, handle: Handle, index: i32, size: f32, fractional: i32| {
+        |c: Caller<'_, T>, face: Handle, handle: Handle, index: i32, _size: f32, fractional: i32| {
             let face = get::<Arc<Face>, _>(&c, &face)?;
-            let (run, _) = get::<(Vec<Glyph>, f32), _>(&c, &handle)?;
+            let vector = vector::read(&c, &handle)?;
+            let run = &vector.glyphs;
             let glyph = run.get(index as usize).context("glyph index")?;
-            let mut metrics = face.strike_metrics(glyph.id as u32, size, fractional != 0);
+            let mut metrics = face.strike_metrics(glyph.id as u32, vector.size, fractional != 0);
+            if vector.transformed() || vector.has_font_matrix() {
+                let [a, b, _, _, _, _] = vector.combined(index as usize);
+                let advance = metrics.0 as f64;
+                metrics.0 = (advance * a) as f32;
+                metrics.1 = (advance * b) as f32;
+                let path = vector.geometry(index, false, -glyph.x, -glyph.y, true);
+                if let [lo, hi] = path.bounds_points().as_slice() {
+                    metrics.2 = lo[0] as f32;
+                    metrics.3 = lo[1] as f32;
+                    metrics.4 = (hi[0] - lo[0]) as f32;
+                    metrics.5 = (hi[1] - lo[1]) as f32;
+                }
+            }
             if metrics.4 == 0.0 && metrics.5 == 0.0 {
                 // Empty visual bounds are at the origin of the vector.
                 metrics.2 = 0.0 - glyph.x;
@@ -190,13 +214,70 @@ pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
         abi::MODULE,
         Import::GlyphPosition.name(),
         |c: Caller<'_, T>, h: Handle, index: i32| -> Result<(f32, f32)> {
-            let (run, end) = get::<(Vec<Glyph>, f32), _>(&c, &h)?;
+            let vector = vector::read(&c, &h)?;
+            let run = &vector.glyphs;
             Ok(if let Some(g) = run.get(index as usize) {
                 (g.x, g.y)
             } else {
-                (*end, 0.)
+                vector.end
             })
         },
     )?;
     Ok(())
+}
+
+// Tracking is expressed in ems and added after rounding individual glyph
+// advances, including for non-fractional FontRenderContexts.
+fn tracking_delta(tracking: f32, size: f32) -> f32 {
+    if (-1.0..=10.0).contains(&tracking) {
+        tracking * size
+    } else {
+        0.
+    }
+}
+
+fn shape_vector<T>(
+    mut c: Caller<'_, T>,
+    h: Handle,
+    text: GuestArray,
+    start: i32,
+    len: i32,
+    size: f32,
+    mode: i32,
+    fractional: i32,
+    tracking: f32,
+) -> Result<Handle> {
+    let text = super::char_range(&mut c, &text, start, len)?;
+    let (strike,size) = Strike::load(&c,&h,size)?;
+    let face=&strike.face;
+    let mut run = if mode < 0 {
+        unshaped(face, &text, size)
+    } else if mode & 16 != 0 {
+        face.shape_legacy(&text, size, mode & 1 != 0, mode)
+    } else {
+        face.shape(&text, size, mode & 1 != 0, mode & 32 != 0, mode)
+    };
+    let mut advances=face.advances(size,fractional!=0);
+    let mut end = 0.;
+    let mut adjustment = 0.;
+    let delta = tracking_delta(tracking, size);
+    for g in &mut run {
+        let width = advances.adjust(g.id,g.advance);
+        g.x += adjustment;
+        adjustment += width + delta - g.advance;
+        g.advance = width + delta;
+        end += g.advance;
+    }
+    let flags = if mode < 0 {
+        if delta == 0. { 0 } else { 2 }
+    } else {
+        let rtl = mode & 1 != 0;
+        let complex = run.iter().enumerate().any(|(i, g)| {
+            g.cluster as usize != if rtl { run.len() - 1 - i } else { i }
+        });
+        // Layout positions are explicit, even when all advances are nominal.
+        2 | if complex { 8 } else if rtl { 4 } else { 0 }
+    };
+    let run = vector::with_matrix(face, run, end, size, flags, &strike, fractional!=0);
+    ExternRef::new(&mut c, run)
 }

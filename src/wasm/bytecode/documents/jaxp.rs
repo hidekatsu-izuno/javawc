@@ -65,11 +65,7 @@ pub(super) fn defaults<R: Read + Seek>(
     ]);
     malformed(kind, linker, code);
     code.extend([W::Throw(exceptions::TAG), W::End]);
-    // SchemaFactory only exposes these values on Java 25 and later.
-    if schema && release < 25 {
-        code.extend([NONE, NONE]);
-        return Ok(());
-    }
+    // Before Java 25 the policy still applies even though getProperty hides it.
     let primary = if schema {
         "javax.xml.accessExternalSchema"
     } else {
@@ -100,8 +96,17 @@ pub(super) fn secure<R: Read + Seek>(
     linker: &mut Linker<R>,
     code: &mut Vec<W<'static>>,
 ) {
+    secure_at(class, 4, linker, code);
+}
+
+pub(super) fn secure_at<R: Read + Seek>(
+    class: u32,
+    first: u32,
+    linker: &mut Linker<R>,
+    code: &mut Vec<W<'static>>,
+) {
     code.extend([W::LocalGet(2), W::If(BlockType::Empty)]);
-    for slot in [4, 5] {
+    for slot in [first, first + 1] {
         field(class, slot, 0, code);
         code.extend([
             W::RefIsNull,

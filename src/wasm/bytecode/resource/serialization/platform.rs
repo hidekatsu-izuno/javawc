@@ -24,6 +24,9 @@ use crate::wasm::bytecode::{
 };
 
 pub(in crate::wasm::bytecode) type Fields = &'static [(&'static str, &'static str)];
+pub(in crate::wasm::bytecode) const SEGMENTS: &str =
+    "[Ljava/util/concurrent/ConcurrentHashMap$Segment;";
+pub(in crate::wasm::bytecode) const REENTRANT_LOCK: Builtin = Builtin::Concurrent(Atomic::ReentrantLock);
 pub(in crate::wasm::bytecode) const LIST_ELEMENTS: u32 = collections::ARRAY_LIST_ELEMENTS;
 pub(in crate::wasm::bytecode) const LIST_SIZE: u32 = collections::ARRAY_LIST_SIZE;
 
@@ -48,6 +51,10 @@ pub(in crate::wasm::bytecode) const RELATION_NOTIFICATION: Builtin =
 
 pub(in crate::wasm::bytecode) fn slot(builtin: Builtin, name: &str) -> Option<u32> {
     Some(match (builtin, name) {
+        (Builtin::Concurrent(Atomic::MapSegment), "loadFactor") => 4,
+        (Builtin::Concurrent(Atomic::QueuedSynchronizer), "state") => {
+            crate::wasm::bytecode::concurrent::locks::DEPTH
+        }
         (Builtin::Language(LanguageClass::Management(Management::Jmx(Jmx::Open(k)))), name) => {
             return open_wire::slot(k, name);
         }
@@ -393,6 +400,22 @@ pub(in crate::wasm::bytecode) fn descriptor(builtin: Builtin, release: u16) -> O
             false,
         ),
         Collections(Collection::LinkedList) => (876323262645176354, &[], true),
+        Collections(Collection::ConcurrentHashMap) => (
+            7249069246763182397,
+            &[("segmentMask", "I"), ("segmentShift", "I"), ("segments", SEGMENTS)],
+            true,
+        ),
+        Concurrent(Atomic::MapSegment) => (2249069246763182397, &[("loadFactor", "F")], false),
+        REENTRANT_LOCK => (
+            7373984872572414699,
+            &[("sync", "Ljava/util/concurrent/locks/ReentrantLock$Sync;")],
+            false,
+        ),
+        Concurrent(Atomic::LockFairSync) => (-3000897897090466540, &[], false),
+        Concurrent(Atomic::LockNonfairSync) => (7316153563782823691, &[], false),
+        Concurrent(Atomic::LockSync) => (-5179523762034025860, &[], false),
+        Concurrent(Atomic::QueuedSynchronizer) => (7373984972572414691, &[("state", "I")], false),
+        Concurrent(Atomic::OwnableSynchronizer) => (3737899427754241961, &[], false),
         Collections(Collection::HashMap) => (
             362498820763181265,
             &[("loadFactor", "F"), ("threshold", "I")],

@@ -377,9 +377,9 @@ fn open<R: Read + Seek>(
     let generator = instance(KeyGenerator, l);
     c.extend([
         LocalGet(provider),
-        literal("SunJCE", l),
-        Call(lookup),
-        RefEq,
+        RefTestNonNull(HeapType::Concrete(
+            l.classes.load_builtin(Builtin::SecurityDomain(Security::SunJce)),
+        )),
         If(E),
     ]);
     let equals = virtual_call(
@@ -435,6 +435,8 @@ fn open<R: Read + Seek>(
     let missing = Builtin::Crypto(NoAlgorithm);
     throw(missing, l, c);
     c.push(End);
+    c.extend([LocalGet(provider), RefIsNull]);
+    fail_if(missing, l, c);
     let get = virtual_call(
         PROVIDER,
         "getService",

@@ -10,6 +10,7 @@ mod factory;
 mod feature;
 mod info;
 mod lookup;
+pub(super) use lookup::find_in_methods;
 mod property;
 mod persistence;
 mod statement;
@@ -51,6 +52,16 @@ pub(super) enum Class {
     AccessibleApplet,
     AccessiblePanel,
     AccessibleWidget,
+    AccessibleEditor,
+    AccessibleButton,
+    AccessibleCheck,
+    AccessibleSlider,
+    AccessibleList,
+    AccessibleListItem,
+    AccessibleChoice,
+    AccessibleMenuBar,
+    AccessibleMenuItem,
+    AccessibleMenuCheck,
     AppletContext,
     AppletStub,
     Panel,
@@ -106,6 +117,16 @@ impl Class {
         AccessibleApplet,
         AccessiblePanel,
         AccessibleWidget,
+        AccessibleEditor,
+        AccessibleButton,
+        AccessibleCheck,
+        AccessibleSlider,
+        AccessibleList,
+        AccessibleListItem,
+        AccessibleChoice,
+        AccessibleMenuBar,
+        AccessibleMenuItem,
+        AccessibleMenuCheck,
         AppletContext,
         AppletStub,
         Panel,
@@ -159,6 +180,18 @@ impl Class {
             AccessibleApplet => "java/applet/Applet$AccessibleApplet",
             AccessiblePanel => "java/awt/Panel$AccessibleAWTPanel",
             AccessibleWidget => "javawc/internal/AccessibleWidget",
+            AccessibleEditor => "javawc/internal/AccessibleEditor",
+            AccessibleButton => "javawc/internal/AccessibleButton",
+            AccessibleCheck => "javawc/internal/AccessibleCheck",
+            AccessibleSlider => "javawc/internal/AccessibleSlider",
+            AccessibleList => "javawc/internal/AccessibleList",
+            AccessibleListItem => "javawc/internal/AccessibleListItem",
+            AccessibleChoice => "javawc/internal/AccessibleChoice",
+            AccessibleMenuBar => "javawc/internal/AccessibleMenuBar",
+            AccessibleMenuItem => "javawc/internal/AccessibleMenuItem",
+            AccessibleMenuCheck => "javawc/internal/AccessibleMenuCheck",
+
+
             AppletContext => "java/applet/AppletContext",
             AppletStub => "java/applet/AppletStub",
             Panel => "java/awt/Panel",
@@ -224,6 +257,9 @@ impl Class {
         match self {
             Applet => Builtin::Beans(Panel),
             AccessibleApplet => Builtin::Beans(AccessiblePanel),
+            AccessibleEditor | AccessibleButton | AccessibleCheck | AccessibleSlider | AccessibleList | AccessibleListItem | AccessibleChoice | AccessibleMenuBar => Builtin::Beans(AccessibleWidget),
+            AccessibleMenuItem => Builtin::Beans(AccessibleMenuBar),
+            AccessibleMenuCheck => Builtin::Beans(AccessibleMenuItem),
             AccessiblePanel | AccessibleWidget => Builtin::Accessibility(super::accessibility::Class::AccessibleContext),
             Panel => Builtin::Desktop(super::desktop::Class::Container),
             XMLEncoder => Builtin::Beans(Encoder),
@@ -246,6 +282,14 @@ impl Class {
     pub fn interfaces(self) -> &'static [Builtin] {
         match self {
             XMLDecoder | XMLEncoder => &[Builtin::AutoCloseable],
+            AccessibleEditor => &[Builtin::Accessibility(super::accessibility::Class::AccessibleText)],
+            AccessibleButton | AccessibleChoice => &[Builtin::Accessibility(super::accessibility::Class::AccessibleAction)],
+            AccessibleCheck | AccessibleMenuItem => &[Builtin::Accessibility(super::accessibility::Class::AccessibleAction), Builtin::Accessibility(super::accessibility::Class::AccessibleValue)],
+            AccessibleSlider => &[Builtin::Accessibility(super::accessibility::Class::AccessibleValue)],
+            AccessibleList | AccessibleMenuBar => &[Builtin::Accessibility(super::accessibility::Class::AccessibleSelection)],
+            AccessibleListItem => &[Builtin::Accessibility(super::accessibility::Class::Accessible)],
+
+            AccessiblePanel | AccessibleWidget => &[Builtin::Accessibility(super::accessibility::Class::AccessibleComponent)],
             Applet | Panel => &[Builtin::Accessibility(super::accessibility::Class::Accessible)],
             DefaultExceptionListener => &[Builtin::Beans(ExceptionListener)],
             PropertyEditorSupport | EnumEditor => &[Builtin::Beans(PropertyEditor)],
@@ -263,7 +307,8 @@ impl Class {
     pub fn fields(self) -> &'static [ValType] {
         match self {
             Applet => &[PAYLOAD, ValType::I32],
-            AccessibleWidget => &[PAYLOAD],
+            AccessibleWidget | AccessiblePanel => &[PAYLOAD; 2],
+            AccessibleListItem => &[ValType::I32],
             Encoder => &[PAYLOAD; 4],
             XMLEncoder => xml_writer::FIELDS,
             XMLDecoder => &[PAYLOAD, PAYLOAD, PAYLOAD, ValType::I32, ValType::I32],

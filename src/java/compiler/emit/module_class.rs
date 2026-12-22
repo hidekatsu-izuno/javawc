@@ -22,7 +22,6 @@ pub(super) fn emit(
     release: JavaVersion,
     declarations: &Declarations<'_>,
     resolver: &Resolver<'_, '_>,
-    classpath: &ClassPath,
     annotations: &annotations::Declarations,
 ) -> Result<ClassOutput> {
     let name = joined(&module.name, ".");
@@ -40,7 +39,6 @@ pub(super) fn emit(
                     release,
                     declarations,
                     resolver,
-                    classpath,
                 },
             )
             .map_err(|error| source_error(source, Some(directive.span), format!("{error:#}")))?;
@@ -179,7 +177,6 @@ struct ContextForModule<'a, 'tree> {
     release: JavaVersion,
     declarations: &'a Declarations<'tree>,
     resolver: &'a Resolver<'a, 'tree>,
-    classpath: &'a ClassPath,
 }
 
 impl Attribute {
@@ -203,11 +200,11 @@ impl Attribute {
                     "java.base cannot require another module"
                 );
                 ensure!(
-                    !context.classpath.depends_on(&dependency, name),
+                    !context.resolver.module_depends_on(&dependency, name),
                     "cyclic module dependency on {dependency}"
                 );
                 ensure!(
-                    context.classpath.has_module(&dependency)
+                    context.resolver.has_module(&dependency)
                         || crate::java::platform::has_module(
                             context.release.release(),
                             &dependency
@@ -248,7 +245,8 @@ impl Attribute {
                             .as_deref()
                             == Some(name)
                             && source.package.as_deref() == Some(&package)
-                            && !source.top_level_types.is_empty()),
+                            && !source.top_level_types.is_empty())
+                            || context.resolver.has_compiled_package(name, &package),
                         "exported package is empty or missing: {package}"
                     );
                     (&mut self.exports, "exports")

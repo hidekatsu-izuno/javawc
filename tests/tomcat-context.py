@@ -71,4 +71,4 @@ def run(command):
 
 
 run(["java", "-cp", cp, "ServletReferenceServer", base, f"{work}/{mode}.war", "--context-path", "/site"])
-run([cli, "serve", "--listen", "127.0.0.1:0", "--context-path", "/site", f"{work}/{mode}.wasm"])
+run([cli, "run", "--listen", "127.0.0.1:0", "--context-path", "/site", f"{work}/{mode}.wasm"])

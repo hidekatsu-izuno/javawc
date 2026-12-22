@@ -5,7 +5,7 @@ use crate::wasm::bytecode::{
     collections::{self, Class as Collection},
     concat::{object_string, word},
     crypto::Class as Crypto,
-    documents::{cast, field, nonnull, throw, virtual_call},
+    documents::{cast, field, nonnull, throw, virtual_call, virtual_call_from},
     exceptions::{self, Builtin, PAYLOAD},
     instant::static_call,
     link::Linker,
@@ -342,7 +342,8 @@ impl Method {
                     End,
                     LocalGet(0),
                     LocalGet(1),
-                    Call(virtual_call(
+                    Call(virtual_call_from(
+                        id,
                         Identity.builtin(),
                         "identityEquals",
                         "(Ljava/security/Identity;)Z",

@@ -40,6 +40,7 @@ struct State {
     pending: Option<Bytes>,
     end: Option<End>,
     cancelled: bool,
+    framing: body_eof::Framing,
 }
 
 struct Shared {
@@ -181,7 +182,10 @@ impl Publisher {
     }
 
     pub(super) fn open(transport: IncomingTransport, registration: BodyRegistration) -> Self {
-        let shared = Arc::new(Shared::new(State::default()));
+        let shared = Arc::new(Shared::new(State {
+            framing: transport.framing(),
+            ..State::default()
+        }));
         let worker = runtime::spawn(receive(Arc::clone(&shared), transport, registration));
         Self {
             shared,
@@ -226,6 +230,15 @@ impl Publisher {
         state.cancelled = true;
         self.shared.stop.send_replace(true);
         was_active
+    }
+
+    pub(super) fn cancellation_failure(&self) -> Option<body_eof::Failure> {
+        let state = self.shared.state.lock_unpoisoned();
+        if state.cancelled && state.end.is_none() {
+            state.framing.cancelled()
+        } else {
+            None
+        }
     }
 
     pub(super) fn abort(&self) {
@@ -282,6 +295,9 @@ impl Shared {
                 }
                 if state.pending.is_none() && state.demand > 0 {
                     state.demand -= 1;
+                    // Count bytes admitted under Flow demand. The transport
+                    // can already be reading the next frame at cancellation.
+                    state.framing.record(bytes.len());
                     state.pending = Some(bytes);
                     state.notify();
                     return true;

@@ -86,7 +86,7 @@ pub(super) fn install(
     export_keys: bool,
 ) -> Result<(), ErrorStack> {
     let index = *METADATA.as_ref().map_err(Clone::clone)?;
-    // OpenSSL calls this after reassembling each handshake message.
+    // SAFETY: OpenSSL calls this after reassembling each handshake message.
     unsafe { SSL_CTX_set_msg_callback(context.as_ptr(), Some(message)) };
     if export_keys {
         context.set_keylog_callback(move |ssl, line| {
@@ -213,7 +213,9 @@ pub(super) fn pending(ssl: &SslRef) -> Option<Pending> {
 }
 
 pub(super) fn pending_cipher(ssl: &SslRef) -> Option<&SslCipherRef> {
+    // SAFETY: The pending cipher belongs to this SSL.
     let cipher = unsafe { SSL_get_pending_cipher(ssl.as_ptr()) };
+    // SAFETY: The borrowed cipher is non-null and tied to the SSL lifetime.
     (!cipher.is_null()).then(|| unsafe { SslCipherRef::from_ptr(cipher.cast_mut()) })
 }
 
@@ -222,7 +224,7 @@ fn early_negotiation(ssl: &SslRef, offer: &ClientOffer) -> Option<(&'static str,
 
     const MIN_PROTOCOL: c_int = 130;
     const MAX_PROTOCOL: c_int = 131;
-    // OpenSSL's min/max protocol accessors are SSL_ctrl macros.
+    // SAFETY: OpenSSL's min/max protocol accessors are SSL_ctrl macros.
     let min = unsafe { ffi::SSL_ctrl(ssl.as_ptr(), MIN_PROTOCOL, 0, ptr::null_mut()) };
     let max = unsafe { ffi::SSL_ctrl(ssl.as_ptr(), MAX_PROTOCOL, 0, ptr::null_mut()) };
     let enabled = |version: c_int| {
@@ -244,10 +246,12 @@ fn early_negotiation(ssl: &SslRef, offer: &ClientOffer) -> Option<(&'static str,
     } else {
         return None;
     };
+    // SAFETY: This query borrows the live SSL.
     let ciphers = unsafe { SSL_get_ciphers(ssl.as_ptr()) };
     let mut cipher = UNSET_CIPHER;
     if !ciphers.is_null() {
         // Before OpenSSL selects a cipher, a single shared suite is the only possible choice.
+        // SAFETY: The non-null stack remains owned by the borrowed SSL.
         let ciphers = unsafe { StackRef::<SslCipher>::from_ptr(ciphers) };
         let mut common = ciphers.iter().filter(|candidate| {
             (candidate.version() == "TLSv1.3") == version13
@@ -269,7 +273,7 @@ pub(super) fn shared_schemes(ssl: &SslRef) -> Vec<u16> {
     loop {
         let mut sign = 0;
         let mut hash = 0;
-        // SSL_get_shared_sigalgs only reads the negotiated OpenSSL state.
+        // SAFETY: SSL_get_shared_sigalgs only reads the negotiated OpenSSL state.
         let count = unsafe {
             SSL_get_shared_sigalgs(
                 ssl.as_ptr(),
@@ -300,11 +304,12 @@ unsafe extern "C" fn message(
     _argument: *mut c_void,
 ) {
     const HANDSHAKE: c_int = 22;
-    if content_type != HANDSHAKE || length < 4 || message.is_null() || ssl.is_null() {
+    if content_type != HANDSHAKE || !(4..=isize::MAX as usize).contains(&length) || message.is_null() || ssl.is_null() {
         return;
     }
-    // OpenSSL owns both inputs for the duration of the callback.
+    // SAFETY: OpenSSL owns both inputs for the duration of the callback.
     let bytes = unsafe { slice::from_raw_parts(message.cast::<u8>(), length) };
+    // SAFETY: The callback supplies a live, non-null SSL.
     let ssl = unsafe { SslRef::from_ptr(ssl) };
     let Some(mut state) = METADATA
         .as_ref()

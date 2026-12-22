@@ -173,6 +173,7 @@ pub(super) fn constants(builtin: Builtin, release: u16) -> Option<&'static [&'st
         Builtin::CdiEvent(super::cdievent::Class::TransactionPhase)=>Some(&["IN_PROGRESS","BEFORE_COMPLETION","AFTER_COMPLETION","AFTER_FAILURE","AFTER_SUCCESS"]),
         Builtin::Opcodes(kind) => Some(super::opcodes::constants(kind)),
         Builtin::Xpath(super::xpath::Class::ResultType)=>Some(super::xpath::NAMES),
+        Builtin::Desktop(super::desktop::Class::NumericRange) => Some(crate::wasm::archive_runtime::numeric::NAMES),
         Builtin::Desktop(super::desktop::Class::GradientCycle) => Some(&["NO_CYCLE", "REFLECT", "REPEAT"]),
         Builtin::Desktop(super::desktop::Class::GradientSpace) => Some(&["SRGB", "LINEAR_RGB"]),
         Builtin::AwtDesktop(super::awtdesktop::Class::QuitStrategy) =>

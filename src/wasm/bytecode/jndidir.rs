@@ -16,6 +16,7 @@ use anyhow::Result;
 pub(super) use api::{Class, method_exceptions, signature};
 use std::io::{Read, Seek};
 use wasm_encoder::{BlockType, Instruction as W, ValType};
+pub(super) const BINDINGS: i32 = 2;
 const INT: ValType = ValType::I32;
 const VECTOR: Builtin = Builtin::Collections(collections::Class::Vector);
 const ATTR: Builtin = Builtin::JndiDir(Attribute);

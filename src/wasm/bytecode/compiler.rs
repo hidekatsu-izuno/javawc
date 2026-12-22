@@ -11,7 +11,7 @@ mod tool;
 mod util;
 mod visitors;
 
-use manager::{FILE_OBJECTS, GET_STANDARD_MANAGER, LOCATION, SET_FILE_LOCATION, SET_PATH_LOCATION};
+use manager::{CLASS_LOADER, FILE_OBJECTS, GET_STANDARD_MANAGER, LOCATION, SET_FILE_LOCATION, SET_PATH_LOCATION};
 use task::{DOCUMENTATION_TASK, FILE_FOR_OUTPUT, GET_TASK};
 
 use std::io::{Read, Seek};
@@ -1193,14 +1193,18 @@ impl Method {
             Self::Task(task::Method::Configure(name == "addModules")),
         (JavaFileManager, "getFileForOutputForOriginatingFiles", RESOURCE) => Self::Forward(forwarding::Method::Origin(false)),
         (JavaFileManager, "getJavaFileForOutputForOriginatingFiles", JAVA) => Self::Forward(forwarding::Method::Origin(true)),
+        (JavacFileManager, "getClassLoader", CLASS_LOADER) => Self::Manager(manager::Method::ClassLoader),
+        (JavacFileManager, "getServiceLoader", SERVICE) => Self::Manager(manager::Method::ServiceLoader),
         (JavaFileManager, "getServiceLoader", SERVICE) => Self::Forward(forwarding::Method::Unsupported),
         (JavaFileManager, "contains", CONTAINS) => Self::Forward(forwarding::Method::Unsupported),
         (JavacFileManager, "contains", CONTAINS) => Self::Forward(forwarding::Method::Contains),
         (JavaFileManager, "getJavaFileForOutput", FILE_FOR_OUTPUT) => Self::Abstract,
-        (JavaFileManager, "getClassLoader", "(Ljavax/tools/JavaFileManager$Location;)Ljava/lang/ClassLoader;") => Self::Abstract,
+        (JavaFileManager, "getClassLoader", CLASS_LOADER) => Self::Abstract,
         (JavaFileManager, "list", "(Ljavax/tools/JavaFileManager$Location;Ljava/lang/String;Ljava/util/Set;Z)Ljava/lang/Iterable;") => Self::Abstract,
         (JavaFileManager, "inferBinaryName", "(Ljavax/tools/JavaFileManager$Location;Ljavax/tools/JavaFileObject;)Ljava/lang/String;") => Self::Abstract,
         (JavaFileManager, "isSameFile", "(Ljavax/tools/FileObject;Ljavax/tools/FileObject;)Z") => Self::Abstract,
+        (JavacFileManager, "isSupportedOption", "(Ljava/lang/String;)I") => Self::Manager(manager::Method::Option(false)),
+        (JavacFileManager, "handleOption", "(Ljava/lang/String;Ljava/util/Iterator;)Z") => Self::Manager(manager::Method::Option(true)),
         (JavaFileManager, "handleOption", "(Ljava/lang/String;Ljava/util/Iterator;)Z") => Self::Abstract,
         (JavaFileManager, "hasLocation", "(Ljavax/tools/JavaFileManager$Location;)Z") => Self::Abstract,
         (JavaFileManager, "getJavaFileForInput", "(Ljavax/tools/JavaFileManager$Location;Ljava/lang/String;Ljavax/tools/JavaFileObject$Kind;)Ljavax/tools/JavaFileObject;") => Self::Abstract,

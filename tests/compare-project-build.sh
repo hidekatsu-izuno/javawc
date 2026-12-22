@@ -1,0 +1,107 @@
+#!/usr/bin/env bash
+# A self-contained repository. Never fetch from Maven Central in this test.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+cli="$PWD/target/debug/javawc-cli"
+jwc="$PWD/target/debug/jwc-cli"
+work=$(mktemp -d)
+trap 'rm -rf "$work"' EXIT
+mkdir -p "$work/demo/src/main/java/example" "$work/demo/src/main/resources" "$work/cache"
+export XDG_CACHE_HOME="$work/cache"
+cd "$work/demo"
+"$jwc" init
+cp jwc.config.json initial
+if "$cli" init 2>error; then exit 1; fi
+cmp initial jwc.config.json
+"$cli" --config jwc.config.json compile --help >/dev/null
+cat >jwc.config.json <<'JSON'
+{
+  "project": {"name":"demo","mainClass":"example.Main"},
+  "dependencies": {"demo:api":"1","demo:extra":{"version":"1","scope":"runtime"}},
+  "compile": ["--release","17"],
+  "build": {"repositories":["repo"]}
+}
+JSON
+mkdir -p source/demo classes
+echo 'package demo; public class Shared { public static String value(){return "resolved";} }' >source/demo/Shared.java
+javac --release 17 -d classes source/demo/Shared.java
+for name in api extra shared bom; do
+    base=repo/demo/$name/1
+    mkdir -p "$base"
+    pom="$base/$name-1.pom"
+    echo "<project><modelVersion>4.0.0</modelVersion><groupId>demo</groupId><artifactId>$name</artifactId><version>1</version>" >"$pom"
+    case $name in
+        api)
+            cat >>"$pom" <<'XML'
+<dependencyManagement><dependencies>
+<dependency><groupId>demo</groupId><artifactId>bom</artifactId><version>1</version><type>pom</type><scope>import</scope></dependency>
+</dependencies></dependencyManagement>
+<dependencies>
+<dependency><groupId>demo</groupId><artifactId>shared</artifactId></dependency>
+<dependency><groupId>demo</groupId><artifactId>unavailable</artifactId><version>1</version><optional>true</optional></dependency>
+</dependencies>
+XML
+            ;;
+        bom)
+            cat >>"$pom" <<'XML'
+<properties><shared.version>1</shared.version></properties>
+<dependencyManagement><dependencies>
+<dependency><groupId>demo</groupId><artifactId>shared</artifactId><version>${shared.version}</version></dependency>
+</dependencies></dependencyManagement>
+XML
+            ;;
+    esac
+    echo '</project>' >>"$pom"
+    if [[ $name == shared ]]; then
+        jar cf "$base/$name-1.jar" -C classes .
+    elif [[ $name != bom ]]; then
+        jar cf "$base/$name-1.jar" "$pom"
+    fi
+done
+cat >src/main/java/example/Main.java <<'JAVA'
+package example;
+public class Main {
+    public static void main(String[] args) {
+        System.out.println("main-ran-" + demo.Shared.value());
+    }
+}
+JAVA
+echo app-resource >src/main/resources/probe.txt
+"$jwc" compile --release 17 -d direct source/demo/Shared.java
+test -s direct/demo/Shared.class
+"$jwc" build --target compile --offline
+test -s build/classes/example/Main.class
+test ! -e build/demo.jar
+"$jwc" jar --offline
+test -s build/demo.jar
+test ! -e build/demo.wasm
+"$jwc" build --target=wasm --offline
+test -s build/demo.wasm
+cp build/demo.wasm previous.wasm
+cp build/demo.jar previous.jar
+"$jwc" build --offline >first
+cmp previous.jar build/demo.jar
+cmp previous.wasm build/demo.wasm
+! grep -q main-ran first
+test -s build/demo.jar && test -s build/demo.wasm
+test -s jwc.lock
+jar tf build/demo.jar | grep '^probe.txt$'
+java -jar build/demo.jar >expected
+grep -qx main-ran-resolved expected
+"$cli" run --allow-dir "" build/demo.wasm >actual
+diff -u expected actual
+"$cli" --config jwc.config.json build --offline --locked >second
+if [[ $(uname -s) == Linux ]]; then
+    grep 'AOT created' first
+    grep 'AOT reused' second
+    "$jwc" aot build/demo.wasm | grep 'AOT reused'
+fi
+sed -i '/"compile":/a\  "wasm":["--split-jar","shared-1.jar"],' jwc.config.json
+"$jwc" build --target wasm --offline --locked
+test -s build/demo.libs/shared-1.wasm
+"$cli" run --allow-dir "" build/demo.wasm >actual
+diff -u expected actual
+echo corrupt >>repo/demo/shared/1/shared-1.jar
+if "$cli" build --offline --locked >out 2>error; then exit 1; fi
+grep 'checksum mismatch' error
+echo 'PASS project init, Maven BOM, offline build, JAR, Wasm and cache'

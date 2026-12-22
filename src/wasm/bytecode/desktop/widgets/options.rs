@@ -14,6 +14,8 @@ pub(in crate::wasm::bytecode) enum Operation {
     Selected,
     Select(bool),
     Items,
+    Indexes,
+    IsSelected,
     Clear,
 }
 
@@ -167,7 +169,20 @@ impl Operation {
                     c.extend([W::LocalGet(1), W::ArrayGet(strings)]);
                 }
             }
-            Self::Index | Self::Selected | Self::Items => {
+            Self::IsSelected => {
+                c.push(W::LocalGet(1));
+                field(class, COUNT, 0, c);
+                c.extend([
+                    W::I32GeU,
+                    W::If(BlockType::Empty),
+                    W::I32Const(0),
+                    W::Return,
+                    W::End,
+                ]);
+                array(class, 0, FLAGS, flags, c);
+                c.extend([W::LocalGet(1), W::ArrayGet(flags)]);
+            }
+            Self::Index | Self::Selected | Self::Items | Self::Indexes => {
                 c.extend([W::I32Const(-1), W::LocalSet(2)]);
                 begin(class, 0, 1, c);
                 array(class, 0, FLAGS, flags, c);
@@ -184,10 +199,15 @@ impl Operation {
                     W::End,
                 ]);
                 end(1, c);
-                if matches!(self, Self::Items) {
+                if matches!(self, Self::Items | Self::Indexes) {
+                    let result = if matches!(self, Self::Indexes) {
+                        flags
+                    } else {
+                        strings
+                    };
                     c.extend([
                         W::LocalGet(3),
-                        W::ArrayNewDefault(strings),
+                        W::ArrayNewDefault(result),
                         W::LocalSet(4),
                         W::I32Const(0),
                         W::LocalSet(3),
@@ -199,14 +219,17 @@ impl Operation {
                         W::ArrayGet(flags),
                         W::If(BlockType::Empty),
                         W::LocalGet(4),
-                        cast(strings),
+                        cast(result),
                         W::LocalGet(3),
                     ]);
-                    array(class, 0, LABELS, strings, c);
+                    if matches!(self, Self::Indexes) {
+                        c.push(W::LocalGet(1));
+                    } else {
+                        array(class, 0, LABELS, strings, c);
+                        c.extend([W::LocalGet(1), W::ArrayGet(strings)]);
+                    }
                     c.extend([
-                        W::LocalGet(1),
-                        W::ArrayGet(strings),
-                        W::ArraySet(strings),
+                        W::ArraySet(result),
                         W::LocalGet(3),
                         W::I32Const(1),
                         W::I32Add,

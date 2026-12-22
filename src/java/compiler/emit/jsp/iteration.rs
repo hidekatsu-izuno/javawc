@@ -90,21 +90,10 @@ impl Helpers<'_> {
         let Some(binding) = binding else {
             return property::read(self, pool, code, &Value::Lookup(name.into()), key);
         };
+        // A loop item can be a bean or a map even when the requested
+        // property is named key or value. Dispatch on the actual receiver.
         if binding.status.as_deref() != Some(name) {
-            let getter = match key {
-                "key" => "getKey",
-                "value" => "getValue",
-                _ => return property::read(self, pool, code, &Value::Lookup(name.into()), key),
-            };
-            self.page_value(pool, code, name)?;
-            let entry = "java/util/Map$Entry";
-            code.indexed(0xc0, pool.class(entry)?, 1, 1)?;
-            return interface(
-                code,
-                pool.member(11, entry, getter, "()Ljava/lang/Object;")?,
-                1,
-                1,
-            );
+            return property::read(self, pool, code, &Value::Lookup(name.into()), key);
         }
         let offset = match key {
             "index" => INDEX,

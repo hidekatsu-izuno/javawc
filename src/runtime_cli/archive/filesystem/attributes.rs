@@ -144,6 +144,7 @@ mod platform {
 
     fn set_mode(fd: &OwnedFd, value: i32) -> Result<(), Errno> {
         loop {
+            // SAFETY: The owned fd pins the inode and the empty C path is static.
             let result = unsafe {
                 libc::syscall(
                     libc::SYS_fchmodat2,

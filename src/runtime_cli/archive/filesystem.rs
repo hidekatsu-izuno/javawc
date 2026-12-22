@@ -507,19 +507,14 @@ fn logging_configuration(
         return read_bytes(runtime, &path, release);
     }
     let mut bytes = Vec::new();
-    match Configuration::Logging.chunks(runtime, release, |chunk| bytes.extend(chunk)) {
-        Ok(()) => return Ok(bytes),
-        Err(ErrorCode::NoEntry) => {}
-        Err(error) => return Err(error),
-    }
-    let mut data = include_bytes!("../../runtime_data/logging.properties").to_vec();
-    if release >= 9 {
-        data.extend_from_slice(b"java.util.logging.FileHandler.maxLocks=100\n");
-    }
-    if release <= 11 {
-        data.extend_from_slice(b"com.xyz.foo.level=SEVERE\n");
-    }
-    Ok(data)
+    Configuration::Logging.chunks(runtime, release, |chunk| {
+        if bytes.is_empty() {
+            bytes = chunk;
+        } else {
+            bytes.extend(chunk);
+        }
+    })?;
+    Ok(bytes)
 }
 
 /// An explicit guest mount shadows the host even if the file is absent
@@ -674,6 +669,31 @@ pub(super) fn read_class_directory(
         }
     }
     Ok(classes)
+}
+
+/// Keep compiler JAR reads seekable so scanning manifest links does not
+/// require a second full in-memory copy of each class path archive.
+pub(super) fn compiler_archive(
+    runtime: &Runtime,
+    path: &[u16],
+    release: i32,
+) -> std::result::Result<std::sync::Arc<std::fs::File>, ErrorCode> {
+    use abi::filesystem::output::NATIVE_CHANNEL;
+    let location = Location::resolve(runtime, path, release).ok_or(ErrorCode::Access)?;
+    let descriptor = in_tokio(async {
+        output::OpenedFile::open(location, NATIVE_CHANNEL).await?.take()
+    })?;
+    match descriptor {
+        Descriptor::File(file) => Ok(file.file),
+        Descriptor::Dir(_) => Err(ErrorCode::IsDirectory),
+    }
+}
+
+pub(super) fn compiler_modified(runtime: &Runtime, path: &str, release: i32) -> Option<u128> {
+    let path: Vec<_> = path.encode_utf16().collect();
+    let stat = Location::resolve(runtime, &path, release)?.stat(true).ok()?;
+    let time = stat.data_modification_timestamp?;
+    Some(u128::from(time.seconds) * 1000 + u128::from(time.nanoseconds / 1_000_000))
 }
 
 pub(super) fn compiler_file_type(

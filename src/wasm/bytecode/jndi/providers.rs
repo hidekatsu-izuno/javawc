@@ -144,16 +144,17 @@ pub(super) fn url_or_default<R: Read + Seek>(
             "(Ljava/lang/String;Ljava/util/Hashtable;)Ljavax/naming/Context;",
             l,
         )?),
-        W::LocalTee(1),
-        W::RefIsNull,
-        W::BrIf(0),
-        W::LocalGet(1),
-        W::Return,
-        W::End,
-        W::LocalGet(0),
-        W::Call(default_context(l)?),
     ]);
-    Ok(vec![ValType::I32])
+    let mut locals = vec![ValType::I32];
+    if l.bean_discovery.environment.entries.is_empty() {
+        c.extend([W::LocalTee(1), W::RefIsNull, W::BrIf(0), W::LocalGet(1), W::Return]);
+    } else {
+        locals.push(PAYLOAD);
+        c.extend([W::LocalTee(3), W::RefIsNull, W::I32Eqz, W::If(E), W::LocalGet(3), W::Return, W::End]);
+        environment::fallback(class, l, c)?;
+    }
+    c.extend([W::End, W::LocalGet(0), W::Call(default_context(l)?)]);
+    Ok(locals)
 }
 
 pub(super) fn copy_environment<R: Read + Seek>(

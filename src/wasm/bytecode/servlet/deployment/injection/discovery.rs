@@ -15,6 +15,8 @@ pub(super) struct Alternatives {
 
 #[derive(Default)]
 pub(in crate::wasm::bytecode) struct Discovery {
+    pub(in crate::wasm::bytecode) naming_context: Option<u32>,
+    pub(in crate::wasm::bytecode) environment: crate::wasm::http::Environment,
     // Portable extension class, deployment instance global and constructor.
     pub(in crate::wasm::bytecode) extensions: Vec<(u32, u32, u32)>,
     pub(in crate::wasm::bytecode) xml_selection: bool,

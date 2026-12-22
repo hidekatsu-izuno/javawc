@@ -1,5 +1,7 @@
 //! Module locations in the Rust standard Java file manager.
 
+mod source;
+
 use crate::runtime_cli::MutexExt;
 use std::{
     collections::HashMap,
@@ -14,8 +16,6 @@ use javawc::{
         compiler::{
             classpath::ClassPath,
             platform,
-            syntax::{self, UnitDeclaration},
-            tokenize,
         },
         source_version::NameQuery,
     },
@@ -29,7 +29,7 @@ use wasmtime_wasi::p2::bindings::filesystem::types::{DescriptorType, ErrorCode};
 
 use super::{
     super::{
-        filesystem::{compiler_directory_entries, compiler_file_type},
+        filesystem::{compiler_directory_entries, compiler_file_type, compiler_modified},
         object::{Payload, PayloadAllocator},
     },
     GuestArray, Runtime, char_array,
@@ -45,6 +45,7 @@ struct Scope {
     groups: Vec<Vec<Module>>,
     explicit: Vec<Module>,
     output: bool,
+    source: source::Options,
 }
 
 struct Module {
@@ -53,6 +54,76 @@ struct Module {
     paths: Vec<String>,
     system: bool,
     object: Option<WeakGcRef>,
+}
+
+pub(super) type SourceRoots = HashMap<String, Vec<String>>;
+
+pub(super) fn source_roots<T>(caller: &Caller<'_, T>, token: &Rooted<ExternRef>) -> Result<SourceRoots> {
+    let table = table(caller, token)?;
+    let scopes = table.lock_unpoisoned();
+    let mut roots = SourceRoots::new();
+    if let Some(scope) = scopes.get("MODULE_SOURCE_PATH") {
+        for module in scope.explicit.iter().chain(scope.groups.iter().flatten()) {
+            roots.entry(module.name.clone()).or_insert_with(|| module.paths.clone());
+        }
+    }
+    Ok(roots)
+}
+
+pub(super) fn command_sources(
+    runtime: &Runtime,
+    release: i32,
+    options: &[&str],
+    requested: &[&str],
+    sources: &[&str],
+    output: Option<&str>,
+) -> anyhow::Result<(Vec<String>, Vec<String>, SourceRoots)> {
+    let mut files: Vec<_> = sources.iter().map(|path| path.to_string()).collect();
+    if options.is_empty() {
+        anyhow::ensure!(requested.is_empty(), "--module requires --module-source-path");
+        return Ok((files, Vec::new(), SourceRoots::new()));
+    }
+    let mut config = source::Options::default();
+    for value in options {
+        let paths = value.split_terminator(':').map(str::to_owned).collect();
+        config.configure(runtime, release, value, paths)?;
+    }
+    let modules = config.modules();
+    let mut seen = std::collections::HashSet::new();
+    let mut names = Vec::new();
+    for source in sources {
+        let path = absolute(runtime, source);
+        let module = modules.iter().find(|module| module.matches_file(runtime, &path, false))
+            .ok_or_else(|| anyhow::anyhow!("{source} is not on the module source path"))?;
+        names.push(module.name.clone());
+        seen.insert(path);
+    }
+    for &name in requested {
+        anyhow::ensure!(valid_name(name, release), "invalid module name");
+        let output = output.ok_or_else(|| anyhow::anyhow!("--module requires -d"))?;
+        let module = modules.iter().find(|module| module.name == name)
+            .ok_or_else(|| anyhow::anyhow!("module not found on module source path: {name}"))?;
+        for root in &module.paths {
+            for path in super::file_manager::source_files(runtime, root, release)? {
+                if !seen.insert(absolute(runtime, &path)) {
+                    continue;
+                }
+                let relative = path.strip_prefix(root.trim_end_matches('/')).unwrap_or(&path)
+                    .trim_start_matches('/').trim_end_matches(".java");
+                let class = join(output, &format!("{name}/{relative}.class"));
+                if let (Some(source), Some(compiled)) = (
+                    compiler_modified(runtime, &path, release),
+                    compiler_modified(runtime, &class, release),
+                ) && source <= compiled {
+                    continue;
+                }
+                files.push(path);
+                names.push(name.to_owned());
+            }
+        }
+    }
+    let roots = modules.into_iter().map(|module| (module.name, module.paths)).collect();
+    Ok((files, names, roots))
 }
 
 pub(super) fn binary_module_entries(
@@ -114,6 +185,7 @@ pub(super) fn link<T: 'static>(
     linker: &mut Linker<T>,
     runtime: fn(&mut T) -> &mut Runtime,
 ) -> Result<()> {
+    source::link(linker, runtime)?;
     linker.func_wrap(
         MODULE,
         Import::NewJavaCompilerModuleTable.name(),
@@ -508,6 +580,33 @@ fn discover(
     paths: &[String],
     version: JavaVersion,
 ) -> anyhow::Result<Vec<Vec<Module>>> {
+    if kind == abi::SOURCE_PATH {
+        if paths.is_empty() {
+            return Ok(Vec::new());
+        }
+        return Ok(vec![source::discover(
+            runtime,
+            paths.iter().map(|path| (path.as_str(), "")),
+            i32::from(version.release()),
+        )?]);
+    }
+    if parent == "PATCH_MODULE_PATH" {
+        // Patches name the target explicitly. Neither the file name nor a
+        // module descriptor inside a patch JAR determines membership.
+        let mut modules = Vec::<Module>::new();
+        for entry in paths {
+            let (name, path) = entry.split_once('=')
+                .ok_or_else(|| anyhow::anyhow!("invalid patch module entry"))?;
+            if path.is_empty() {
+                modules.push(Module::new(format!("{parent}[{name}]"), name.into(), Vec::new()));
+            } else {
+                let module = modules.last_mut().filter(|module| module.name == name)
+                    .ok_or_else(|| anyhow::anyhow!("missing patch module name"))?;
+                module.paths.push(path.to_owned());
+            }
+        }
+        return Ok(vec![modules]);
+    }
     if parent == "SYSTEM_MODULES" && paths.is_empty() {
         let mut names: Vec<_> = platform::modules(version).collect();
         names.sort_unstable();
@@ -534,7 +633,7 @@ fn discover(
                     group.push(Module::new(format!("{parent}[{name}]"), name, vec![child]));
                 }
             }
-        } else if let Some(name) = declared_name(runtime, path, kind, version)? {
+        } else if let Some(name) = declared_name(runtime, path, version)? {
             group.push(Module::new(
                 format!("{parent}[{index}:{name}]"),
                 name,
@@ -542,13 +641,9 @@ fn discover(
             ));
         } else if directory(runtime, path, release)? {
             for child in directory_children(runtime, path, release)? {
-                if let Some(name) = declared_name(runtime, &child, kind, version)? {
+                if let Some(name) = declared_name(runtime, &child, version)? {
                     let child_index = group.len();
-                    let display = if kind == abi::SOURCE_PATH {
-                        format!("{parent}[{name}]")
-                    } else {
-                        format!("{parent}[{index}.{child_index}:{name}]")
-                    };
+                    let display = format!("{parent}[{index}.{child_index}:{name}]");
                     group.push(Module::new(display, name, vec![child]));
                 }
             }
@@ -582,7 +677,6 @@ fn directory_children(runtime: &Runtime, path: &str, release: i32) -> anyhow::Re
 fn declared_name(
     runtime: &Runtime,
     path: &str,
-    kind: i32,
     version: JavaVersion,
 ) -> anyhow::Result<Option<String>> {
     let release = i32::from(version.release());
@@ -592,15 +686,7 @@ fn declared_name(
         Err(error) => anyhow::bail!("cannot examine {path}: {error:?}"),
     };
     if file_type == DescriptorType::Directory {
-        let source = kind == abi::SOURCE_PATH;
-        let descriptor = join(
-            path,
-            if source {
-                "module-info.java"
-            } else {
-                "module-info.class"
-            },
-        );
+        let descriptor = join(path, "module-info.class");
         let bytes = match read_bytes(
             runtime,
             &descriptor.encode_utf16().collect::<Vec<_>>(),
@@ -612,28 +698,9 @@ fn declared_name(
             }
             Err(error) => anyhow::bail!("cannot read {descriptor}: {error:?}"),
         };
-        if source {
-            let text: Vec<_> = std::str::from_utf8(&bytes)?.encode_utf16().collect();
-            let tokens = tokenize(&text, version);
-            let tree = syntax::parse_compilation_unit(&tokens)
-                .map_err(|error| anyhow::anyhow!("invalid descriptor {descriptor}: {error:?}"))?;
-            let UnitDeclaration::Modular(module) = tree.declaration else {
-                anyhow::bail!("invalid source module descriptor {descriptor}");
-            };
-            let name = module
-                .name
-                .into_iter()
-                .map(|part| part.text)
-                .collect::<Vec<_>>()
-                .join(".");
-            return Ok(Some(name));
-        }
         return ClassPath::module_name(&bytes, version).map(Some);
     }
-    if kind == abi::SOURCE_PATH
-        || file_type != DescriptorType::RegularFile
-        || !path.ends_with(".jar")
-    {
+    if file_type != DescriptorType::RegularFile || !path.ends_with(".jar") {
         return Ok(None);
     }
     let bytes = read_bytes(runtime, &path.encode_utf16().collect::<Vec<_>>(), release)
@@ -655,7 +722,7 @@ fn file_name(path: &str) -> &str {
     path.rsplit('/').next().unwrap_or(path)
 }
 
-fn valid_name(name: &str, release: i32) -> bool {
+pub(super) fn valid_name(name: &str, release: i32) -> bool {
     NameQuery::Qualified.check(&name.encode_utf16().collect::<Vec<_>>(), release, release)
         == Some(true)
 }

@@ -38,7 +38,7 @@ pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
             } else {
                 ffi::X509_PURPOSE_SSL_SERVER
             };
-            // The reference remains alive for OpenSSL's extension queries.
+            // SAFETY: The reference remains alive for OpenSSL's extension queries.
             let allowed = unsafe {
                 let pointer = leaf.as_ptr();
                 let flags = ffi::X509_get_extension_flags(pointer);

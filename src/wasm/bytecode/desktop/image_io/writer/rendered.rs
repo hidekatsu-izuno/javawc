@@ -85,6 +85,7 @@ pub(in crate::wasm::bytecode::desktop::image_io) fn view<R: Read + Seek>(
     }
     // Width, height, storage kind, array, row stride and pixel base are
     // shared by Raster and BufferedImage. Never retain the caller's view.
+    b.push(W::F32Const(0.5.into()));
     for slot in 0..6 {
         field(raster, slot, scratch, b);
     }

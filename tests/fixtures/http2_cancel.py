@@ -118,6 +118,8 @@ class Handler(BaseHTTPRequestHandler):
                 self.wfile.write(headers(stream) + frame(0, 1, stream, b"reused"))
                 if transfer.sibling:
                     self.wfile.write(frame(0, 1, transfer.sibling, b"-suffix"))
+                if key.startswith("stream-"):
+                    continue
                 return
 
     def log_message(self, *args):

@@ -42,13 +42,14 @@ impl<T> Table<T> {
     // The caller provides the count and first element of the flexible array
     // that IP Helper allocated in this table.
     unsafe fn rows<R>(&self, count: u32, first: *const R) -> &[R] {
+        // SAFETY: The caller guarantees an IP Helper array of count rows owned by self.
         unsafe { slice::from_raw_parts(first, count as usize) }
     }
 }
 
 impl<T> Drop for Table<T> {
     fn drop(&mut self) {
-        // These tables are allocated by GetIfTable2/Get*IpAddressTable.
+        // SAFETY: These tables are allocated by GetIfTable2/Get*IpAddressTable.
         unsafe { FreeMibTable(self.0.cast()) };
     }
 }
@@ -63,46 +64,55 @@ fn status(code: u32) -> io::Result<()> {
 
 pub(super) fn platform_interfaces(ipv4_only: bool) -> io::Result<Vec<Interface>> {
     let family = if ipv4_only { AF_INET } else { AF_UNSPEC };
+    // SAFETY: load supplies writable storage for a MIB_IF_TABLE2 pointer.
     let adapters = Table::<MIB_IF_TABLE2>::load(|table| unsafe { GetIfTable2(table) })?;
+    // SAFETY: load supplies the matching out pointer and family is valid.
     let unicast = Table::<MIB_UNICASTIPADDRESS_TABLE>::load(|table| unsafe {
         GetUnicastIpAddressTable(family, table)
     })?;
+    // SAFETY: load supplies the matching out pointer and family is valid.
     let anycast = Table::<MIB_ANYCASTIPADDRESS_TABLE>::load(|table| unsafe {
         GetAnycastIpAddressTable(family, table)
     })?;
     let mut addresses = HashMap::<u64, Vec<Binding>>::new();
-    // The table wrappers retain the backing memory for all row slices.
+    // SAFETY: The table wrappers retain the backing memory for all row slices.
     let unicast_rows =
         unsafe { unicast.rows((*unicast.0).NumEntries, &raw const (*unicast.0).Table[0]) };
     for entry in unicast_rows {
         if entry.DadState == IpDadStatePreferred || entry.DadState == IpDadStateDeprecated {
             let address = binding(&entry.Address, Some(entry.OnLinkPrefixLength))?;
             addresses
+                // SAFETY: The table initializes all 64 bits of the LUID union.
                 .entry(unsafe { entry.InterfaceLuid.Value })
                 .or_default()
                 .push(address);
         }
     }
+    // SAFETY: Both fields come from the same live anycast allocation.
     let anycast_rows =
         unsafe { anycast.rows((*anycast.0).NumEntries, &raw const (*anycast.0).Table[0]) };
     for entry in anycast_rows {
         let address = binding(&entry.Address, None)?;
         addresses
+            // SAFETY: The table initializes all 64 bits of the LUID union.
             .entry(unsafe { entry.InterfaceLuid.Value })
             .or_default()
             .push(address);
     }
 
+    // SAFETY: Both fields come from the same live adapter allocation.
     let rows =
         unsafe { adapters.rows((*adapters.0).NumEntries, &raw const (*adapters.0).Table[0]) };
     rows.iter()
         .map(|row| {
             let mut name = row.Description;
             name.fill(0);
+            // SAFETY: The LUID is live and name has the given UTF-16 capacity.
             status(unsafe {
                 ConvertInterfaceLuidToNameW(&row.InterfaceLuid, name.as_mut_ptr(), name.len())
             })?;
             let mut bindings = addresses
+                // SAFETY: This adapter row contains an initialized 64-bit LUID.
                 .remove(&unsafe { row.InterfaceLuid.Value })
                 .unwrap_or_default();
             // OpenJDK inserts the address-table entries at the head of the list.
@@ -125,7 +135,7 @@ fn without_nul(units: &[u16]) -> &[u16] {
 }
 
 fn binding(value: &SOCKADDR_INET, length: Option<u8>) -> io::Result<Binding> {
-    // Select the union member indicated by si_family before reading it.
+    // SAFETY: Select the union member indicated by si_family before reading it.
     let (address, broadcast) = unsafe {
         match value.si_family {
             AF_INET => {
@@ -168,6 +178,7 @@ pub(super) fn platform_property(index: i32, property: Property) -> io::Result<Pr
             .ok_or(io::ErrorKind::InvalidInput)?,
         ..MIB_IF_ROW2::default()
     };
+    // SAFETY: The initialized row is writable and contains the requested index.
     status(unsafe { GetIfEntry2(&mut row) })?;
     Ok(match property {
         Property::Up => PropertyValue::Number(i32::from(

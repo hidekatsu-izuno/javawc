@@ -118,6 +118,14 @@ OpenJDK 8・11・17・21・25 の標準プロバイダーで以下の結果を�
 
 [XmlValidationStaxProbe](../tests/fixtures/XmlValidationStaxProbe.java) の `subtree` は親要素を読み、次の `order` 開始イベントを残した `XMLEventReader` を `StAXSource` に渡す。`<order><count/></order>` は文書全体または `XMLStreamReader` の部分木なら検証に成功する。同じ部分木をイベントリーダーで検証すると `SAXException` となり、直後の `peek()` は `END_ELEMENT`（2）を返す。8・11 の診断では、子要素 `count` を期待した位置に再び `order` が現れたと報告される。
 
+**javawc の互換方針**　全対象バージョンで、有効な入力は検証を成功させる。別の DOM 文書への出力でも ID 属性として登録し、検証だけの場合は入力を変更しない。イベントリーダーの部分木は開始イベントを 1 回だけ処理し、直後の兄弟要素を残す。[javawc の回帰試験](../tests/compare-xml-validation-extensions.sh) で両方を検査する。
+
+<a id="validation-reset"></a>
+
+## Validator の設定変更後に reset すると初回の検証が失敗する
+
+OpenJDK 8u514、11.0.33.1、17.0.21、21.0.2、25.0.2 で確認した。[再現コード](../tests/fixtures/XmlValidatorResetProbe.java) は引数なしの `SchemaFactory.newSchema()` から作った検証器で `ACCESS_EXTERNAL_SCHEMA` または `FEATURE_SECURE_PROCESSING` を設定し、初回の `validate(StreamSource)` より前に `reset()` を呼ぶ。全版で次の検証が `NullPointerException` になった。OpenJDK 25 では `StreamValidatorHelper.initialize` から `XMLDocumentFragmentScannerImpl.setProperty` に渡ったセキュリティ設定の管理オブジェクトが null だった。設定を変更せずに `reset()` した場合は、同じ入力を検証できた。
+
 ## XSLT 1.0 のテンプレート照合、結果ツリー断片、採番、キー検索
 
 [再現コード](../tests/fixtures/OpenJdkXsltIssues.java) を OpenJDK 8u514、11.0.33.1、17.0.21.1、21.0.2、25.0.2 で実行し、5 版とも次の出力を確認した。上記の再現スクリプトに含まれる。
@@ -226,7 +234,7 @@ OpenJDK 8u514・11.0.33.1・17.0.21.1・21.0.2・25.0.2 で次の二つの現象
 | 5 | 12345 | 12345 |
 | 6 | 123456 | 123456 |
 
-[同一ファイルを交換するテスト](../tests/fixtures/ImageInterlacedGifProbe.java)では javawc が元の行順を復元した。javawc は行を保持し、明示的な指定や画像メタデータがない場合に限って高さ2〜4の出力を順次形式にする。これにより OpenJDK での行欠落を避ける。
+[同一ファイルを交換するテスト](../tests/compare-image-gif-rows.sh)（[比較用の画像生成と検査](../tests/fixtures/ImageInterlacedGifProbe.java)）では javawc が元の行順を復元した。javawc は行を保持し、明示的な指定や画像メタデータがない場合に限って高さ2〜4の出力を順次形式にする。これにより OpenJDK での行欠落を避ける。
 
 ### 開始パスを1以上にすると出力先が更新されない
 
@@ -334,6 +342,22 @@ OpenJDK 25 で上記コードの `encode(BufferedImage.TYPE_USHORT_565_RGB, new 
 [再現コード](../tests/fixtures/RegexRegionPairProbe.java) で `猫猫😀` に対して `region(1, 3)` を指定すると、絵文字の上位サロゲートだけが領域に入る。`((?:猫|猫猫)+)(😀|x)` を検索したとき、8u514 と 11.0.33.1 は `regionEnd() == 3` にもかかわらず `find()` が成功して `end() == 4` となる。17.0.21.1、21.0.2、25.0.2 は一致しない。javawc は全設定で領域内の UTF-16 コード単位だけを照合し、後者に合わせる。
 
 <a id="tomcat-jsp-param"></a>
+
+<a id="tomcat-script-free-alias"></a>
+
+## Tomcat の互換性メモ — JSPX の接頭辞で ScriptFreeTLV の検査結果が変わる
+
+[翻訳比較](../tests/compare-jsp-tlv.py)で Tomcat 11.0.27 の JspC と JSTL API 3.0.2 を使用した。`jsp` と `j` をともに `http://java.sun.com/JSP/Page` に束縛すると、式を禁止したページで `jsp:expression` は拒否されるが `j:expression` は受理される。禁止した `j:scriptlet` と `j:declaration` も受理された。これは JSP と JSTL の組み合わせでの観測で、OpenJDK 単体の問題ではない。
+
+[Jakarta Pages 4.0](https://jakarta.ee/specifications/pages/4.0/jakarta-server-pages-spec-4.0) は JSP 文書の要素を名前空間 URI で識別する。javawc の事前変換はどちらの接頭辞にも同じ禁止設定を適用する。`allowExpressions=true` の場合は両処理系とも `j:expression` を許可する。
+
+<a id="tomcat-mapping-record"></a>
+
+## Tomcat の互換性メモ — JSP からリクエストのマッピングを参照すると例外になる
+
+Tomcat 11.0.27 と OpenJDK 25 で、`pageContext.request.httpServletMapping` を変数 `mapping` に保存し、`${not empty mapping.pattern}` を評価すると HTTP 500 になった。`jakarta.el.RecordELResolver` が非公開の `org.apache.catalina.core.ApplicationMapping$MappingImpl` のメンバーを呼び出す際に `IllegalAccessException` が発生した。
+
+javawc は公開インターフェイス `HttpServletMapping` の getter を呼び出す。[比較スクリプト](../tests/fixtures/compare_servlet.py) は [検査ページ](../tests/fixtures/mappingGetters.jsp) を javawc だけに要求し、`pattern` と `servletName` が空でなく、`matchValue` と `mappingMatch` が null でないことを確認する。
 
 ## Tomcat の互換性メモ — jsp:attribute で渡した jsp:param の値が分割される
 

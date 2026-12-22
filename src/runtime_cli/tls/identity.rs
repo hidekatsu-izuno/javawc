@@ -81,7 +81,7 @@ pub(super) fn configure(
     };
     let index = *IDENTITIES.as_ref().map_err(Clone::clone)?;
     context.set_ex_data(index, Arc::new(credentials));
-    // The callback reads owned credentials from the SSL_CTX's ex-data.
+    // SAFETY: The callback reads owned credentials from the SSL_CTX's ex-data.
     unsafe { SSL_CTX_set_cert_cb(context.as_ptr(), Some(select_certificate), ptr::null_mut()) };
     Ok(())
 }
@@ -102,7 +102,10 @@ pub(in crate::runtime_cli) fn prepare_server(ssl: &mut SslRef) -> Result<(), Err
 }
 
 unsafe extern "C" fn select_certificate(raw: *mut ffi::SSL, _argument: *mut c_void) -> c_int {
-    // OpenSSL supplies an exclusive, live SSL for this synchronous callback.
+    if raw.is_null() {
+        return 0;
+    }
+    // SAFETY: OpenSSL supplies an exclusive, live SSL for this synchronous callback.
     let ssl = unsafe { SslRef::from_ptr_mut(raw) };
     match select(ssl) {
         Ok(1) if ssl.is_server() && ssl.certificate().is_some() => {
@@ -159,6 +162,7 @@ impl Credential {
     }
 
     fn compatible(&self, ssl: &SslRef, leaf: &X509) -> bool {
+        // SAFETY: The live SSL, leaf, key and chain are borrowed for this check.
         let compatible = unsafe {
             SSL_check_chain(
                 ssl.as_ptr(),
@@ -173,7 +177,7 @@ impl Credential {
     fn apply(&self, ssl: &mut SslRef) -> Result<(), ErrorStack> {
         ssl.set_certificate(&self.identity.certificates[0])?;
         ssl.set_private_key(&self.identity.key)?;
-        // SSL_set1_chain retains the certificates independently of the configured manager.
+        // SAFETY: SSL_set1_chain retains the certificates independently of the configured manager.
         if unsafe { ffi::SSL_ctrl(ssl.as_ptr(), SSL_CTRL_CHAIN, 1, self.chain.as_ptr().cast()) }
             != 1
         {
@@ -184,11 +188,12 @@ impl Credential {
 }
 
 fn peer_authorities(ssl: &SslRef) -> Option<&StackRef<X509Name>> {
+    // SAFETY: The peer authority list is borrowed from this handshake.
     let list = unsafe { SSL_get0_peer_CA_list(ssl.as_ptr()) };
     if list.is_null() {
         return None;
     }
-    // The stack stays valid until OpenSSL resumes the current handshake.
+    // SAFETY: The stack stays valid until OpenSSL resumes the current handshake.
     Some(unsafe { StackRef::from_ptr(list.cast_mut()) })
 }
 

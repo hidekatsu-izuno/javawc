@@ -3,6 +3,17 @@ package demo;
 import java.awt.*;
 
 public class BrowserLayouts {
+    static class Steps implements LayoutManager {
+        public void addLayoutComponent(String name, Component child) {}
+        public void removeLayoutComponent(Component child) {}
+        public Dimension minimumLayoutSize(Container p) { return new Dimension(90, 100); }
+        public Dimension preferredLayoutSize(Container p) { return new Dimension(180, 160); }
+        public void layoutContainer(Container p) {
+            for (int i = 0; i < p.getComponentCount(); i++)
+                p.getComponent(i).setBounds(11 + i * 9, 8 + i * 26, 80 + p.getWidth() / 4, 21);
+        }
+    }
+
     public static void main(String[] args) {
         GridLayout grid = new GridLayout(2, 5, 8, 6);
         Panel cells = new Panel(grid);
@@ -18,6 +29,19 @@ public class BrowserLayouts {
             throw new AssertionError();
         } catch (IllegalArgumentException expected) {}
         if (single.getRows() != 1 || single.getColumns() != 0) throw new AssertionError();
+        Panel sizing = new Panel(new GridLayout(1, 0, 3, 2));
+        Canvas first = new Canvas(), second = new Canvas();
+        first.setPreferredSize(new Dimension(31, 19));
+        second.setPreferredSize(new Dimension(22, 24));
+        first.setMinimumSize(new Dimension(10, 5));
+        second.setMinimumSize(new Dimension(12, 4));
+        sizing.add(first);
+        sizing.add(second);
+        second.setVisible(false);
+        if (!sizing.getPreferredSize().equals(new Dimension(65, 24)) ||
+                !sizing.getMinimumSize().equals(new Dimension(27, 5))) throw new AssertionError();
+        sizing.setLayout(new FlowLayout(FlowLayout.LEFT, 2, 3));
+        if (!sizing.getPreferredSize().equals(new Dimension(35, 25))) throw new AssertionError();
         if (GraphicsEnvironment.isHeadless()) {
             System.out.println(grid.getHgap() + "," + grid.getVgap());
             return;
@@ -36,6 +60,19 @@ public class BrowserLayouts {
         Panel footer = new Panel(new FlowLayout(FlowLayout.RIGHT, 7, 4));
         Button change = new Button("Two columns");
         change.addActionListener(e -> {
+            if (cells.getLayout() instanceof Steps) {
+                frame.setSize(580, 320);
+                state.setText("Resized");
+                return;
+            }
+            if (grid.getRows() == 0) {
+                cells.getComponent(0).setPreferredSize(new Dimension(33, 44));
+                cells.setLayout(new Steps());
+                state.setText("Steps");
+                change.setLabel("Widen");
+                return;
+            }
+            change.setLabel("Custom");
             grid.setColumns(2);
             grid.setRows(0);
             grid.setHgap(12);

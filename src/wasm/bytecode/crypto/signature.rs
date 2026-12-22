@@ -1,9 +1,9 @@
 //! Java Signature methods and their OpenSSL archive ABI.
 
 mod keys;
+pub(super) mod parameters;
 mod signed;
 mod spi;
-pub(super) mod parameters;
 
 use std::io::{Read, Seek};
 
@@ -45,8 +45,7 @@ pub(super) enum Input {
 #[derive(Clone, Copy)]
 pub(super) enum Op {
     Signed(signed::Method),
-    Open(bool),
-    OpenProvider,
+    Open(u8),
     Provider,
     Clone,
     Text,
@@ -71,9 +70,9 @@ pub(super) enum Op {
 impl Op {
     runtime_methods! {
         class, name, descriptor => Self;
-        (Signature, "getInstance", "(Ljava/lang/String;)Ljava/security/Signature;") => Self::Open(false),
-        (Signature, "getInstance", "(Ljava/lang/String;Ljava/lang/String;)Ljava/security/Signature;") => Self::Open(true),
-        (Signature, "getInstance", "(Ljava/lang/String;Ljava/security/Provider;)Ljava/security/Signature;") => Self::OpenProvider,
+        (Signature, "getInstance", "(Ljava/lang/String;)Ljava/security/Signature;") => Self::Open(0),
+        (Signature, "getInstance", "(Ljava/lang/String;Ljava/lang/String;)Ljava/security/Signature;") => Self::Open(1),
+        (Signature, "getInstance", "(Ljava/lang/String;Ljava/security/Provider;)Ljava/security/Signature;") => Self::Open(2),
         (SignedObject, "<init>", "(Ljava/io/Serializable;Ljava/security/PrivateKey;Ljava/security/Signature;)V") => Self::Signed(signed::Method::Init),
         (SignedObject, "getObject", "()Ljava/lang/Object;") => Self::Signed(signed::Method::Object),
         (SignedObject, "getSignature", "()[B") => Self::Signed(signed::Method::Bytes),
@@ -119,7 +118,7 @@ impl Op {
 
     pub(super) fn flags(self) -> u16 {
         match self {
-            Self::Open(_) | Self::OpenProvider => PUBLIC | STATIC,
+            Self::Open(_) => PUBLIC | STATIC,
             Self::Signed(_) | Self::Clone | Self::Text => PUBLIC,
             Self::CertificateKey(true) => PUBLIC,
             Self::CertificateKey(false) => PUBLIC | ABSTRACT,
@@ -178,88 +177,10 @@ impl Op {
                 Ok(vec![ValType::I32])
             }
             Self::Provider => {
-                native(class, code);
-                code.extend([
-                    W::Call(linker.import(Import::SignatureProvider)),
-                    W::LocalTee(1),
-                    W::If(BlockType::Result(PAYLOAD)),
-                    W::LocalGet(1),
-                    W::I32Const(1),
-                    W::I32Eq,
-                    W::If(BlockType::Result(PAYLOAD)),
-                    literal("SunRsaSign", linker),
-                    W::Else,
-                    literal("SunEC", linker),
-                    W::End,
-                    W::Else,
-                    literal("SUN", linker),
-                    W::End,
-                    W::Call(static_call(
-                        class,
-                        Builtin::SecurityDomain(Security::Security),
-                        "getProvider",
-                        "(Ljava/lang/String;)Ljava/security/Provider;",
-                        linker,
-                    )?),
-                ]);
-                Ok(vec![ValType::I32])
+                field(class, 5, 0, code);
+                Ok(vec![])
             }
-            Self::OpenProvider => {
-                nonnull(0, linker, code);
-                nonnull_with(1, ARGUMENT, linker, code);
-                code.extend([
-                    W::LocalGet(1),
-                    W::Call(virtual_call(
-                        Builtin::SecurityDomain(Security::Provider),
-                        "getName",
-                        "()Ljava/lang/String;",
-                        linker,
-                    )?),
-                    W::LocalSet(2),
-                    W::LocalGet(2),
-                    W::Call(static_call(
-                        class,
-                        Builtin::SecurityDomain(Security::Security),
-                        "getProvider",
-                        "(Ljava/lang/String;)Ljava/security/Provider;",
-                        linker,
-                    )?),
-                    W::LocalGet(1),
-                    W::RefEq,
-                    W::I32Eqz,
-                ]);
-                fail_if(Builtin::Crypto(NoAlgorithm), linker, code);
-                code.extend([
-                    W::LocalGet(0),
-                    W::LocalGet(2),
-                    W::Call(static_call(
-                        class,
-                        Builtin::Crypto(Signature),
-                        "getInstance",
-                        "(Ljava/lang/String;Ljava/lang/String;)Ljava/security/Signature;",
-                        linker,
-                    )?),
-                ]);
-                Ok(vec![PAYLOAD])
-            }
-            Self::Open(provider) => {
-                let handle = if provider { 2 } else { 1 };
-                open_arguments(provider, linker, code)?;
-                code.extend([
-                    W::Call(linker.import(Import::SignatureOpen)),
-                    W::LocalSet(handle),
-                ]);
-                open_status(handle + 1, linker, code);
-                code.extend([
-                    W::LocalGet(handle),
-                    NULL,
-                    W::LocalGet(0),
-                    NULL,
-                    W::I32Const(0),
-                    W::StructNew(instance(SignatureImpl, linker)),
-                ]);
-                Ok(vec![EXTERN, ValType::I32])
-            }
+            Self::Open(mode) => open(class, mode, linker, code),
             Self::Algorithm => {
                 field(class, 2, 0, code);
                 Ok(vec![])
@@ -299,7 +220,9 @@ impl Op {
                         ),
                         W::LocalGet(1),
                         W::I32Const(0),
-                        NULL, NULL, W::StructNew(instance(AlgorithmParameters, linker)),
+                        NULL,
+                        NULL,
+                        W::StructNew(instance(AlgorithmParameters, linker)),
                     ],
                     code,
                 );
@@ -308,6 +231,227 @@ impl Op {
             Self::Parameters(op) => op.emit(class, linker, code),
         }
     }
+}
+
+// Resolve a name through the guest registry once. A supplied provider object
+// can remain usable after removal, but a matching name alone grants no SPI.
+fn open<R: Read + Seek>(
+    class: u32,
+    mode: u8,
+    linker: &mut Linker<R>,
+    code: &mut Vec<W<'static>>,
+) -> Result<Vec<ValType>> {
+    use W::*;
+    let selected = if mode == 0 { 1 } else { 2 };
+    let handle = selected + 2;
+    let id = handle + 1;
+    if mode != 0 {
+        nonnull(0, linker, code);
+        let concat = virtual_call(
+            Builtin::String,
+            "concat",
+            "(Ljava/lang/String;)Ljava/lang/String;",
+            linker,
+        )?;
+        super::factory::resolve_provider(
+            class,
+            mode,
+            [1, selected, selected + 1],
+            concat,
+            linker,
+            code,
+        )?;
+    }
+    open_arguments(false, linker, code)?;
+    code.extend([Call(linker.import(Import::SignatureOpen)), LocalSet(handle)]);
+    open_status(id, linker, code);
+    code.extend([
+        LocalGet(handle),
+        RefAsNonNull,
+        Call(linker.import(Import::SignatureProvider)),
+        LocalSet(id),
+    ]);
+    select_builtin(class, mode, selected, id, false, linker, code)?;
+    // A digest-based signature needs the native digest provider as well.
+    // PSS parameters are supplied later and EdDSA has no such dependency.
+    code.extend([
+        LocalGet(handle),
+        RefAsNonNull,
+        Call(linker.import(Import::SignatureNeedsDigest)),
+        If(BlockType::Empty),
+        literal("SUN", linker),
+        Call(static_call(
+            class,
+            Builtin::SecurityDomain(Security::Security),
+            "getProvider",
+            "(Ljava/lang/String;)Ljava/security/Provider;",
+            linker,
+        )?),
+        RefTestNonNull(HeapType::Concrete(
+            linker.classes.load_builtin(Builtin::SecurityDomain(Security::SunProvider)),
+        )),
+        I32Eqz,
+    ]);
+    fail_if(Builtin::Crypto(NoAlgorithm), linker, code);
+    code.push(End);
+    code.extend([
+        LocalGet(handle),
+        NULL,
+        LocalGet(0),
+        NULL,
+        I32Const(0),
+        LocalGet(selected),
+        StructNew(instance(SignatureImpl, linker)),
+    ]);
+    let mut locals = vec![PAYLOAD, PAYLOAD, EXTERN, ValType::I32];
+    if mode == 0 && linker.classes.target_release() <= 11 {
+        locals.push(ValType::I32);
+    }
+    Ok(locals)
+}
+
+// Java 8 and 11 also expose RSA services through the legacy JSSE provider.
+// Select in registration order, retaining the actual provider object.
+fn legacy_rsa<R: Read + Seek>(
+    class: u32,
+    mode: u8,
+    selected: u32,
+    index: u32,
+    linker: &mut Linker<R>,
+    code: &mut Vec<W<'static>>,
+) -> Result<()> {
+    use W::*;
+    let rsa = linker.classes.load_builtin(Builtin::SecurityDomain(Security::SunRsaSign));
+    let jsse = linker.classes.load_builtin(Builtin::SecurityDomain(Security::LegacySunJsse));
+    let providers = selected + 1;
+    if mode == 0 {
+        let storage = linker.classes.load("[Ljava/security/Provider;")?;
+        code.extend([
+            Call(static_call(class, Builtin::SecurityDomain(Security::Security),
+                "getProviders", "()[Ljava/security/Provider;", linker)?),
+            LocalSet(providers),
+            I32Const(0),
+            LocalSet(index),
+            Loop(BlockType::Empty),
+            LocalGet(index),
+            LocalGet(providers),
+            cast(storage),
+            ArrayLen,
+            I32GeU,
+        ]);
+        fail_if(Builtin::Crypto(NoAlgorithm), linker, code);
+        code.extend([
+            LocalGet(providers),
+            cast(storage),
+            LocalGet(index),
+            ArrayGet(storage),
+            LocalSet(selected),
+            LocalGet(index),
+            I32Const(1),
+            I32Add,
+            LocalSet(index),
+        ]);
+    }
+    code.extend([
+        LocalGet(selected),
+        RefTestNonNull(HeapType::Concrete(rsa)),
+        LocalGet(selected),
+        RefTestNonNull(HeapType::Concrete(jsse)),
+        I32Or,
+        I32Eqz,
+    ]);
+    if mode == 0 {
+        // The key factory also uses this local for its optional custom SPI.
+        code.extend([BrIf(0), End, NULL, LocalSet(providers)]);
+    } else {
+        fail_if(Builtin::Crypto(NoAlgorithm), linker, code);
+    }
+    Ok(())
+}
+
+// SignatureProvider returns a provider ID. AsymmetricOpen returns a key
+// algorithm ID instead, with RSA and RSA-PSS occupying the first two slots.
+fn select_builtin<R: Read + Seek>(
+    class: u32,
+    mode: u8,
+    selected: u32,
+    id: u32,
+    key: bool,
+    linker: &mut Linker<R>,
+    code: &mut Vec<W<'static>>,
+) -> Result<()> {
+    use W::*;
+    code.extend([
+        LocalGet(id),
+        I32Const(1),
+        if key { I32LeU } else { I32Eq },
+        If(BlockType::Empty),
+    ]);
+    let release = linker.classes.target_release();
+    if release <= 11 {
+        if !key {
+            code.extend([
+                LocalGet(id - 1),
+                RefAsNonNull,
+                I32Const(i32::from(release)),
+                Call(linker.import(Import::SignatureLegacyJsse)),
+                If(BlockType::Empty),
+            ]);
+        }
+        legacy_rsa(class, mode, selected, id + 1, linker, code)?;
+        if !key {
+            code.push(Else);
+        }
+    }
+    let mut select = |name: &str, kind: Security, code: &mut Vec<W<'static>>| -> Result<()> {
+        if mode == 0 {
+            code.extend([
+                literal(name, linker),
+                Call(static_call(
+                    class,
+                    Builtin::SecurityDomain(Security::Security),
+                    "getProvider",
+                    "(Ljava/lang/String;)Ljava/security/Provider;",
+                    linker,
+                )?),
+                LocalSet(selected),
+            ]);
+        }
+        let expected = linker.classes.load_builtin(Builtin::SecurityDomain(kind));
+        code.extend([
+            LocalGet(selected),
+            RefTestNonNull(HeapType::Concrete(expected)),
+            I32Eqz,
+        ]);
+        fail_if(Builtin::Crypto(NoAlgorithm), linker, code);
+        Ok(())
+    };
+    if release > 11 || !key {
+        select("SunRsaSign", Security::SunRsaSign, code)?;
+    }
+    if release <= 11 && !key {
+        code.push(End);
+    }
+    code.extend([
+        Else,
+        LocalGet(id),
+        I32Const(if key { sig::DSA } else { 0 }),
+        I32Eq,
+        If(BlockType::Empty),
+    ]);
+    select("SUN", Security::SunProvider, code)?;
+    code.push(Else);
+    if key {
+        code.extend([LocalGet(id), I32Const(sig::DH), I32Eq, If(BlockType::Empty)]);
+        select("SunJCE", Security::SunJce, code)?;
+        code.push(Else);
+    }
+    select("SunEC", Security::SunEc, code)?;
+    if key {
+        code.push(End);
+    }
+    code.extend([End, End]);
+    Ok(())
 }
 
 fn chars<R: Read + Seek>(

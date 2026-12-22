@@ -225,6 +225,9 @@ impl Operation {
                 if matches!(self, Self::At) {
                     c.push(W::LocalGet(2));
                 } else {
+                    if menu == l.classes.load_builtin(COMPONENT) {
+                        custom::child(false, 2, 4, l, c)?;
+                    }
                     c.extend([W::LocalGet(3), W::RefIsNull, W::If(BlockType::Empty)]);
                     for (owner, slot) in [(0, FIRST), (3, NEXT)] {
                         if owner == 3 {
@@ -242,6 +245,11 @@ impl Operation {
                     put(menu, 2, PARENT, NIL, c);
                     put(menu, 2, NEXT, NIL, c);
                     change_count(menu, -1, c);
+                    if menu == l.classes.load_builtin(COMPONENT) {
+                        put(menu,2,MEASURED,NIL,c);
+                        container::notify(false,2,4,l,c)?;
+                        return Ok(vec![PAYLOAD,PAYLOAD,PAYLOAD,PAYLOAD,ValType::I32]);
+                    }
                 }
                 return Ok(vec![PAYLOAD; 2]);
             }

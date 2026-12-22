@@ -63,6 +63,7 @@ fn platform_id(now: Timestamp) -> Option<String> {
     };
 
     let mut info = DYNAMIC_TIME_ZONE_INFORMATION::default();
+    // SAFETY: The output is a writable structure of the required type.
     if unsafe { GetDynamicTimeZoneInformation(&mut info) } == TIME_ZONE_ID_INVALID {
         return None;
     }
@@ -197,6 +198,7 @@ fn platform_offset(now: Timestamp) -> i32 {
     };
 
     let mut info = TIME_ZONE_INFORMATION::default();
+    // SAFETY: The stack value is writable and remains live for the call.
     let adjustment = match unsafe { GetTimeZoneInformation(&mut info) } {
         TIME_ZONE_ID_INVALID => return 0,
         TIME_ZONE_ID_STANDARD => info.StandardBias,

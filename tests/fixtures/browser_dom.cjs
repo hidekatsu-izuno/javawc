@@ -21,6 +21,7 @@ async function controls(page) {
   await expect("B false");
   const area = role("textbox", "Notes");
   assert.equal(await area.evaluate(e => e.cols), 18);
+  assert.deepEqual(await area.evaluate(e => [e.selectionStart, e.selectionEnd, e.readOnly]), [1, 4, false]);
   await area.fill("abc\ndef");
   await area.press("Tab");
   await expect("Edit 7");
@@ -157,6 +158,19 @@ async function windowstate(page) {
   await page.waitForFunction(() => document.querySelector("section").offsetLeft === 290);
   await button("Bounds").click();
   await expect("290,225 320x150");
+  await button("Palettes").click();
+  for (const [role, name, opacity] of [["region", "Tool palette", "0.75"],
+          ["region", "Overlay", "0.5"], ["dialog", "Notice", "0.875"]]) {
+    const surface = page.getByRole(role, {name, exact: true});
+    await surface.waitFor();
+    assert.equal(await surface.locator("header:visible, .grip:visible").count(), 0);
+    assert.deepEqual(await surface.evaluate(el => {
+      const css = getComputedStyle(el);
+      return [css.opacity, css.borderTopWidth];
+    }), [opacity, "0px"]);
+  }
+  await page.getByRole("button", {name: "Dismiss palette"}).click();
+  await page.getByRole("region", {name: "Tool palette"}).waitFor({state: "detached"});
 }
 
 async function frames(page) {
@@ -171,6 +185,13 @@ async function frames(page) {
   await editor.getByText("Selected Tools").waitFor();
   await editor.getByRole("button", { name: "Show tools" }).press("Control+k");
   await editor.getByText("Selected Editor").waitFor();
+  await front("Editor");
+  const pin = editor.getByRole("button", { name: "Pin tools" });
+  await pin.click();
+  await editor.getByText("Pinned", { exact: true }).waitFor();
+  await front("Tools");
+  await pin.click();
+  await editor.getByText("Unpinned", { exact: true }).waitFor();
   await front("Editor");
   const menu = page.getByRole("navigation", { name: "Tool options" });
   await target.click({ button: "right" });
@@ -290,6 +311,30 @@ async function styles(page) {
   await page.getByText("Cleared").waitFor();
   assert.equal((await appearance())[0], "crosshair");
   assert.notEqual((await appearance())[4], "20px");
+  const transform = page.getByRole("button", {name: "Transform"});
+  const checkbox = page.getByRole("checkbox", {name: "Enabled"});
+  const label = page.locator("main span[id]").filter({hasText: "JavaWC"});
+  await transform.click();
+  await page.getByText(/^Scaled /).waitFor();
+  const metrics = (await page.getByText(/^Scaled /).textContent()).split(" ").slice(1).map(Number);
+  assert.equal(metrics[0], Math.round((await label.boundingBox()).width));
+  assert.ok(Math.abs(metrics[0] * 2 - width) <= 1);
+  assert.ok(metrics[1] > 0 && metrics[2] > 0);
+  const matrix = await transform.evaluate(button => {
+    const ink = button.querySelector("span > span");
+    const m = new DOMMatrix(getComputedStyle(ink).transform);
+    return [m.a, m.d, m.f, getComputedStyle(button).transform];
+  });
+  assert.equal(matrix[0], 0.5);
+  assert.ok(Math.abs(matrix[1] - 2 / 3) < 0.00001);
+  assert.deepEqual(matrix.slice(2), [-7.5, "none"]);
+  await checkbox.check();
+  assert.ok(await checkbox.isChecked());
+  await transform.click();
+  await page.getByText("Restored").waitFor();
+  assert.equal(await transform.locator("span").count(), 0);
+  assert.equal(Math.round((await label.boundingBox()).width), width);
+  assert.ok(await checkbox.isChecked());
 }
 
 async function transfer(page) {
@@ -598,6 +643,16 @@ async function paintwheel(page) {
   assert.deepEqual(await pixel(14, 101), [255, 0, 0, 255]);
   assert.deepEqual(await pixel(14, 102), [255, 0, 255, 255]);
   assert.deepEqual(await pixel(14, 103), [255, 0, 255, 255]);
+  assert.deepEqual(await pixel(14, 104), [128, 0, 127, 255]);
+  assert.deepEqual(await pixel(10, 104), [240, 240, 240, 255]);
+  assert.deepEqual(await pixel(11, 104), [240, 240, 240, 255]);
+  assert.deepEqual(await pixel(12, 107), [0, 255, 0, 255]);
+  assert.deepEqual(await pixel(10, 105), [0, 0, 255, 255]);
+  assert.deepEqual(await pixel(10, 107), [0, 0, 255, 255]);
+  assert.deepEqual(await pixel(15, 106), [100, 100, 100, 255]);
+  assert.deepEqual(await pixel(11, 109), [0, 0, 255, 255]);
+  assert.deepEqual(await pixel(14, 110), [128, 0, 127, 255]);
+  assert.deepEqual(await pixel(17, 110), [255, 0, 0, 255]);
   await page.setViewportSize({width: 900, height: 600});
   await page.waitForFunction(() => lastViewport === "900x600");
   await page.getByRole("button", { name: "Timer" }).click();
@@ -625,7 +680,7 @@ async function menuaccess(page) {
 }
 
 async function check(browser, kind, test) {
-  const server = spawn(cli, ["serve", "--listen=127.0.0.1:0", join(work, kind + ".wasm")],
+  const server = spawn(cli, ["run", "--listen=127.0.0.1:0", join(work, kind + ".wasm")],
     { stdio: ["ignore", "inherit", "pipe"] });
   const exit = once(server, "exit");
   try {
@@ -662,6 +717,20 @@ async function check(browser, kind, test) {
   const browser = await chromium.launch({ executablePath: process.env.JAVAWC_CHROMIUM });
   try {
     if (process.argv[4] === "session") {
+      await check(browser, "frames", frames);
+      await check(browser, "input", input);
+      await check(browser, "text", text);
+      await check(browser, "actions", actions);
+      await check(browser, "menuaccess", menuaccess);
+      await check(browser, "styles", styles);
+      await check(browser, "transfer", transfer);
+      await check(browser, "keys", keys);
+      await check(browser, "provider", provider);
+      await check(browser, "applet", applet);
+      await check(browser, "applet", embeddedApplet);
+      await check(browser, "focus", focus);
+      await check(browser, "windowstate", windowstate);
+      await check(browser, "events", events);
       await check(browser, "paintwheel", paintwheel);
       await check(browser, "synclayout", async page => {
         await page.getByRole("button", {name: "Measure"}).click();
@@ -696,6 +765,17 @@ async function check(browser, kind, test) {
         assert.equal((await box("First")).y, (await box("Second")).y);
         assert.ok((await box("Third")).y > (await box("First")).y);
         assert.ok((await box("Fifth")).y > (await box("Third")).y);
+        await page.getByRole("button", {name: "Custom"}).click();
+        await page.getByText("Steps").waitFor();
+        const placed = page.getByText("First", {exact: true});
+        await page.waitForFunction(el => el.offsetWidth === 80 + Math.floor(el.parentElement.offsetWidth / 4),
+          await placed.elementHandle());
+        const start = await box("First");
+        const end = await box("Fifth");
+        assert.deepEqual([end.x - start.x, end.y - start.y, start.height], [36, 104, 21]);
+        await page.getByRole("button", {name: "Widen"}).click();
+        await page.waitForFunction(([el, width]) => el.offsetWidth === width + 30,
+          [await placed.elementHandle(), start.width]);
       });
       await check(browser, "main", main);
       for (const kind of ["counter", "counterApplet"]) {

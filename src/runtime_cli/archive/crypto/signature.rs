@@ -432,6 +432,7 @@ impl State {
         let context = active.context.as_mut().ok_or(sig::FAILED)?;
         // OpenSSL can queue errors for an invalid RSA signature. Its result
         // code distinguishes an invalid signature from a failed operation.
+        // SAFETY: The verification context and both counted byte slices are live.
         let result = unsafe {
             if self.algorithm.one_shot() {
                 ffi::EVP_DigestVerify(
@@ -554,6 +555,32 @@ pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
             let state = state::<State, _>(&caller, &handle)?;
             let result = state.lock_unpoisoned().set_pss(parameters);
             Ok(result.err().unwrap_or(OK))
+        },
+    )?;
+    linker.func_wrap(
+        abi::MODULE,
+        Import::SignatureLegacyJsse.name(),
+        |caller: Caller<'_, T>, handle: Handle, release: i32| {
+            use openssl::nid::Nid;
+            let state = state::<State, _>(&caller, &handle)?;
+            let state = state.lock_unpoisoned();
+            let algorithm = &state.algorithm;
+            let available = match (algorithm.family, algorithm.digest.map(MdRef::type_)) {
+                (Family::Rsa, Some(Nid::MD5 | Nid::SHA1)) => release <= 11,
+                (Family::Rsa, Some(Nid::SHA3_224 | Nid::SHA3_256 | Nid::SHA3_384 | Nid::SHA3_512)) => false,
+                (Family::Rsa | Family::RsaPss, _) => release == 11,
+                _ => false,
+            };
+            Ok(i32::from(available))
+        },
+    )?;
+    linker.func_wrap(
+        abi::MODULE,
+        Import::SignatureNeedsDigest.name(),
+        |caller: Caller<'_, T>, handle: Handle| {
+            let state = state::<State, _>(&caller, &handle)?;
+            let required = state.lock_unpoisoned().algorithm.digest.is_some();
+            Ok(i32::from(required))
         },
     )?;
     linker.func_wrap(

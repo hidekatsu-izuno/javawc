@@ -295,6 +295,7 @@ pub(super) async fn fetch_async(
         | super::TransferError::Refused { .. }
         | super::TransferError::RetryLimitAfterNoHead
         | super::TransferError::NoResponseHead(_)
+        | super::TransferError::UnexpectedContent204
         | super::TransferError::EarlyUpgrade
         | super::TransferError::Protocol(_) => abi::HTTP_IO_ERROR,
     })?;

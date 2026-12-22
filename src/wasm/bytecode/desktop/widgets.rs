@@ -2,24 +2,51 @@
 //! and component IDs cross the WebSocket boundary.
 use super::*;
 use crate::wasm::bytecode::{
-    NIL, Value, beans,
-    documents::{cast, field},
+    NIL, Value, beans, boxing::Primitive,
+    documents::{cast, field, virtual_call_from},
 };
 pub(in crate::wasm::bytecode) mod bag;
 mod canvas;
 pub(in crate::wasm::bytecode) use canvas::paintable;
 mod controls;
+mod editor;
+use editor::Op as Edit;
+mod container;
+use container::Op as Tree;
 mod display;
+mod events;
+mod input;
+mod ime;
+use ime::Op as Ime;
+mod style;
+use style::Op as Style;
+pub(in crate::wasm::bytecode) mod drag;
+use drag::Op as Drag;
+pub(in crate::wasm::bytecode) mod transfer;
+use transfer::Op as Transfer;
+mod keys;
+use keys::Op as Keys;
+use input::Op as Input;
+mod focus;
+use focus::Op as Focus;
+mod frame;
+use frame::Op as FrameOp;
+pub(in crate::wasm::bytecode) mod access;
+use events::Op as EventOp;
 mod options;
 use controls::Operation as Control;
 use options::Operation as Options;
 const BASE: u32 = FIELDS.len() as u32;
 mod geometry;
+mod sizing;
+mod custom;
 mod layout;
 mod measurement;
 mod menu;
 mod scroll;
 mod window;
+mod property;
+use property::Op as Property;
 pub(in crate::wasm::bytecode) use display::Display;
 use geometry::Operation as Geo;
 pub(in crate::wasm::bytecode) use layout::init_panel;
@@ -64,6 +91,10 @@ const MINIMUM: u32 = 28;
 const ORIENTATION: u32 = 29;
 const WHEEL: u32 = 30;
 const FONT: u32 = 31;
+const NAME: u32 = 71;
+const NAME_SET: u32 = 72;
+const MAXIMUM: u32 = 73;
+const LAYOUT_VALID: u32 = 74;
 const MENU: Builtin = Builtin::Desktop(MenuComponent);
 const ITEM: &str = "(Ljava/awt/event/ItemEvent;)V";
 pub(in crate::wasm::bytecode) const FIELDS: &[ValType] = &[
@@ -109,18 +140,46 @@ pub(in crate::wasm::bytecode) const FIELDS: &[ValType] = &[
     ValType::I32, // clip width
     ValType::I32, // clip height
     ValType::I64, // repaint deadline in monotonic milliseconds
+    PAYLOAD, // component listeners
+    ValType::I32, // pending layout notifications
+    PAYLOAD, // container listeners
+    PAYLOAD, // focus listeners
+    ValType::I32, // focusability (0 default, 1 yes, 2 no)
+    PAYLOAD, // traversal policy
+    ValType::I32, // focus cycle root
+    ValType::I32, // traversal policy provider
+    PAYLOAD, // mouse listeners
+    PAYLOAD, // motion listeners
+    PAYLOAD, // key listeners
+    PAYLOAD, PAYLOAD, PAYLOAD, PAYLOAD, // focus traversal key sets
+    PAYLOAD, PAYLOAD, PAYLOAD, PAYLOAD, // serialized bindings
+    PAYLOAD, // drag recognizer
+    PAYLOAD, // drop target
+    PAYLOAD, // cursor
+    PAYLOAD, // foreground
+    PAYLOAD, // background
+    PAYLOAD, // input method listeners
+    ValType::I32, // input methods disabled
+    PAYLOAD, // input context on a display root
+    PAYLOAD, // text input requests
+    PAYLOAD, // property change support
+    PAYLOAD, // component or menu name
+    ValType::I32, // name explicitly assigned (including null)
+    PAYLOAD, // maximum size
+    ValType::I32, // application layout up to date
 ];
 
 #[derive(Clone, Copy)]
 pub(in crate::wasm::bytecode) enum Method {
     Init(bool, bool),
     TextInit(bool),
+    Edit(Edit),
+    Click,
     CheckInit,
     Accessible(&'static str),
     Empty,
     Abstract,
-    Add,
-    Constrained(bool),
+    Tree(Tree),
     Listen(u32),
     MenuOp(menu::Operation),
     Flow(u32),
@@ -129,6 +188,9 @@ pub(in crate::wasm::bytecode) enum Method {
     Card(layout::Card),
     Bag(bag::Operation),
     WindowOp(window::Operation),
+    Property(Property),
+    LayoutSize(bool),
+    Insets(bool),
     Set(u32, u32),
     Get(u32),
     Geometry(Geo),
@@ -136,14 +198,24 @@ pub(in crate::wasm::bytecode) enum Method {
     Control(Control),
     Options(Options),
     Synchronize,
+    DoLayout,
+    Layout,
+    Invalidate,
     Repaint(u32, bool),
     Units,
-    MousePoint,
+    Transfer(Transfer),
+    Drag(Drag),
+    Style(Style),
+    Input(Input),
+    Ime(Ime),
+    Keys(Keys),
     Later,
     DispatchThread,
     Measure(measurement::Query),
     Constant(i32),
-    DimensionArg,
+    Focus(Focus),
+    Event(EventOp),
+    FrameOp(FrameOp),
     Flag(u32, bool),
     ActionCommand,
 }
@@ -151,6 +223,224 @@ pub(in crate::wasm::bytecode) enum Method {
 impl Method {
     runtime_methods! {
         [pub(in crate::wasm::bytecode::desktop) fn] class, name, descriptor => Self;
+        (AwtCursor, "<init>", "(I)V") => Self::Drag(Drag::Cursor(0)),
+        (AwtCursor, "getDefaultCursor", "()Ljava/awt/Cursor;") => Self::Drag(Drag::Cursor(1)),
+        (AwtCursor, "getPredefinedCursor", "(I)Ljava/awt/Cursor;") => Self::Drag(Drag::Cursor(2)),
+        (AwtCursor, "getName", STRING) => Self::Get(1),
+        (AwtCursor, "getType", "()I") => Self::Get(0),
+        (Component, "setCursor", "(Ljava/awt/Cursor;)V") => Self::Set(drag::CURSOR,1),
+        (Component, "getCursor", "()Ljava/awt/Cursor;") => Self::Drag(Drag::Inherited),
+        (Component, "isCursorSet", "()Z") => Self::Drag(Drag::CursorSet),
+        (Component, "getDropTarget", "()Ljava/awt/dnd/DropTarget;") => Self::Get(drag::TARGET),
+        (Component, "setDropTarget", "(Ljava/awt/dnd/DropTarget;)V") => Self::Drag(Drag::Attach(true)),
+        (DragSource, "<init>", "()V") => Self::Drag(Drag::Source(false)),
+        (DragSource, "getDefaultDragSource", "()Ljava/awt/dnd/DragSource;") => Self::Drag(Drag::Source(true)),
+        (DragSource, "isDragImageSupported", "()Z") => Self::Drag(Drag::Images),
+        (DragSource, "createDefaultDragGestureRecognizer", "(Ljava/awt/Component;ILjava/awt/dnd/DragGestureListener;)Ljava/awt/dnd/DragGestureRecognizer;") => Self::Drag(Drag::Recognizer),
+        (DragGestureListener, "dragGestureRecognized", "(Ljava/awt/dnd/DragGestureEvent;)V") => Self::Abstract,
+        (DragGestureRecognizer, "getComponent", "()Ljava/awt/Component;") => Self::Get(1),
+        (DragGestureRecognizer, "getDragSource", "()Ljava/awt/dnd/DragSource;") => Self::Get(0),
+        (DragGestureRecognizer, "getSourceActions", "()I") => Self::Get(2),
+        (DragGestureRecognizer, "setSourceActions", "(I)V") => Self::Set(2,1),
+        (DragGestureRecognizer, "setComponent", "(Ljava/awt/Component;)V") => Self::Drag(Drag::Move),
+        (DragGestureEvent, "getSourceAsDragGestureRecognizer", "()Ljava/awt/dnd/DragGestureRecognizer;") => Self::Get(0),
+        (DragGestureEvent, "getDragOrigin", "()Ljava/awt/Point;") => Self::Get(1),
+        (DragGestureEvent, "getDragAction", "()I") => Self::Get(2),
+        (DragGestureEvent, "getTriggerEvent", "()Ljava/awt/event/InputEvent;") => Self::Get(3),
+        (DragGestureEvent, "getComponent", "()Ljava/awt/Component;") => Self::Drag(Drag::Gesture(1)),
+        (DragGestureEvent, "getDragSource", "()Ljava/awt/dnd/DragSource;") => Self::Drag(Drag::Gesture(0)),
+        (DragGestureEvent, "startDrag", "(Ljava/awt/Cursor;Ljava/awt/datatransfer/Transferable;)V") => Self::Drag(Drag::Start(false)),
+        (DragGestureEvent, "startDrag", "(Ljava/awt/Cursor;Ljava/awt/datatransfer/Transferable;Ljava/awt/dnd/DragSourceListener;)V") => Self::Drag(Drag::Start(true)),
+        (DragSourceContext, "getComponent", "()Ljava/awt/Component;") => Self::Drag(Drag::Context(1)),
+        (DragSourceContext, "getDragSource", "()Ljava/awt/dnd/DragSource;") => Self::Drag(Drag::Context(0)),
+        (DragSourceContext, "getSourceActions", "()I") => Self::Drag(Drag::Context(2)),
+        (DragSourceContext, "getTrigger", "()Ljava/awt/dnd/DragGestureEvent;") => Self::Get(0),
+        (DragSourceContext, "getTransferable", "()Ljava/awt/datatransfer/Transferable;") => Self::Get(1),
+        (DragSourceContext, "getCursor", "()Ljava/awt/Cursor;") => Self::Get(3),
+        (DragSourceContext, "setCursor", "(Ljava/awt/Cursor;)V") => Self::Set(3,1),
+        (DragSourceAdapter | DropTargetAdapter, "<init>", "()V") => Self::Empty,
+        (DragSourceListener, "dragDropEnd", "(Ljava/awt/dnd/DragSourceDropEvent;)V") => Self::Abstract,
+        (DragSourceListener, "dragEnter" | "dragOver" | "dropActionChanged", "(Ljava/awt/dnd/DragSourceDragEvent;)V") => Self::Abstract,
+        (DragSourceListener, "dragExit", "(Ljava/awt/dnd/DragSourceEvent;)V") => Self::Abstract,
+        (DragSourceMotionListener, "dragMouseMoved", "(Ljava/awt/dnd/DragSourceDragEvent;)V") => Self::Abstract,
+        (DragSourceAdapter, "dragDropEnd", "(Ljava/awt/dnd/DragSourceDropEvent;)V") => Self::Empty,
+        (DragSourceAdapter, "dragEnter" | "dragOver" | "dropActionChanged" | "dragMouseMoved", "(Ljava/awt/dnd/DragSourceDragEvent;)V") => Self::Empty,
+        (DragSourceAdapter, "dragExit", "(Ljava/awt/dnd/DragSourceEvent;)V") => Self::Empty,
+        (DragSourceEvent, "getDragSourceContext", "()Ljava/awt/dnd/DragSourceContext;") => Self::Get(0),
+        (DragSourceEvent, "getX", "()I") => Self::Get(1),
+        (DragSourceEvent, "getY", "()I") => Self::Get(2),
+        (DragSourceDropEvent, "getDropAction", "()I") => Self::Get(4),
+        (DragSourceDropEvent, "getDropSuccess", "()Z") => Self::Get(5),
+        (DropTarget, "<init>", "()V") => Self::Drag(Drag::Target(0)),
+        (DropTarget, "<init>", "(Ljava/awt/Component;Ljava/awt/dnd/DropTargetListener;)V") => Self::Drag(Drag::Target(2)),
+        (DropTarget, "<init>", "(Ljava/awt/Component;ILjava/awt/dnd/DropTargetListener;)V") => Self::Drag(Drag::Target(3)),
+        (DropTarget, "<init>", "(Ljava/awt/Component;ILjava/awt/dnd/DropTargetListener;Z)V") => Self::Drag(Drag::Target(4)),
+        (DropTarget, "getComponent", "()Ljava/awt/Component;") => Self::Get(0),
+        (DropTarget, "setComponent", "(Ljava/awt/Component;)V") => Self::Drag(Drag::Attach(false)),
+        (DropTarget, "getDefaultActions", "()I") => Self::Get(1),
+        (DropTarget, "setDefaultActions", "(I)V") => Self::Set(1,1),
+        (DropTarget, "setActive", "(Z)V") => Self::Set(3,1),
+        (DropTarget, "isActive", "()Z") => Self::Get(3),
+        (DropTarget, "getDropTargetContext", "()Ljava/awt/dnd/DropTargetContext;") => Self::Get(4),
+        (DropTargetContext, "getDropTarget", "()Ljava/awt/dnd/DropTarget;") => Self::Get(0),
+        (DropTargetContext, "getComponent", "()Ljava/awt/Component;") => Self::Drag(Drag::TargetOwner),
+        (DropTargetListener, "dragEnter" | "dragOver" | "dropActionChanged", "(Ljava/awt/dnd/DropTargetDragEvent;)V") => Self::Abstract,
+        (DropTargetListener, "dragExit", "(Ljava/awt/dnd/DropTargetEvent;)V") => Self::Abstract,
+        (DropTargetListener, "drop", "(Ljava/awt/dnd/DropTargetDropEvent;)V") => Self::Abstract,
+        (DropTargetAdapter, "dragEnter" | "dragOver" | "dropActionChanged", "(Ljava/awt/dnd/DropTargetDragEvent;)V") => Self::Empty,
+        (DropTargetAdapter, "dragExit", "(Ljava/awt/dnd/DropTargetEvent;)V") => Self::Empty,
+        (DropTarget, "dragEnter" | "dragOver" | "dropActionChanged", "(Ljava/awt/dnd/DropTargetDragEvent;)V") => Self::Drag(Drag::Forward(if name=="dragEnter"{2}else if name=="dragOver"{3}else{7})),
+        (DropTarget, "dragExit", "(Ljava/awt/dnd/DropTargetEvent;)V") => Self::Drag(Drag::Forward(4)),
+        (DropTarget, "drop", "(Ljava/awt/dnd/DropTargetDropEvent;)V") => Self::Drag(Drag::Forward(5)),
+        (DropTargetEvent, "getDropTargetContext", "()Ljava/awt/dnd/DropTargetContext;") => Self::Get(1),
+        (DropTargetDragEvent | DropTargetDropEvent, "getLocation", "()Ljava/awt/Point;") => Self::Get(2),
+        (DropTargetDragEvent | DropTargetDropEvent, "getDropAction", "()I") => Self::Get(3),
+        (DropTargetDragEvent | DropTargetDropEvent, "getSourceActions", "()I") => Self::Get(4),
+        (DropTargetDragEvent | DropTargetDropEvent, "getTransferable", "()Ljava/awt/datatransfer/Transferable;") => Self::Get(5),
+        (DropTargetDragEvent | DropTargetDropEvent, "getCurrentDataFlavors", "()[Ljava/awt/datatransfer/DataFlavor;") => Self::Drag(Drag::Flavors),
+        (DropTargetDragEvent | DropTargetDropEvent, "isDataFlavorSupported", "(Ljava/awt/datatransfer/DataFlavor;)Z") => Self::Drag(Drag::Supports),
+        (DropTargetDropEvent, "isLocalTransfer", "()Z") => Self::Get(6),
+        (DropTargetDropEvent, "acceptDrop", "(I)V") => Self::Drag(Drag::Accept(true)),
+        (DropTargetDragEvent, "acceptDrag", "(I)V") => Self::Drag(Drag::Accept(false)),
+        (DropTargetDropEvent, "rejectDrop", "()V") => Self::Drag(Drag::Reject),
+        (DropTargetDragEvent, "rejectDrag", "()V") => Self::Drag(Drag::Reject),
+        (DropTargetDropEvent, "dropComplete", "(Z)V") => Self::Drag(Drag::Complete),
+        (ActionEvent, "getWhen", "()J") => Self::Get(3),
+        (ActionEvent, "getModifiers", "()I") => Self::Get(4),
+        (ActionEvent, "<init>", "(Ljava/lang/Object;ILjava/lang/String;)V") => Self::Transfer(Transfer::Action(3)),
+        (ActionEvent, "<init>", "(Ljava/lang/Object;ILjava/lang/String;I)V") => Self::Transfer(Transfer::Action(4)),
+        (ActionEvent, "<init>", "(Ljava/lang/Object;ILjava/lang/String;JI)V") => Self::Transfer(Transfer::Action(5)),
+        (AccessibleClick, "run", "()V") => Self::Click,
+        (ClipboardNotification, "run", "()V") => Self::Transfer(Transfer::Notify),
+        (Clipboard, "<init>", "(Ljava/lang/String;)V") => Self::Set(0,1),
+        (Clipboard, "getName", STRING) => Self::Get(0),
+        (Clipboard, "getContents", "(Ljava/lang/Object;)Ljava/awt/datatransfer/Transferable;") => Self::Get(1),
+        (Clipboard, "setContents", "(Ljava/awt/datatransfer/Transferable;Ljava/awt/datatransfer/ClipboardOwner;)V") => Self::Transfer(Transfer::Replace),
+        (Clipboard, "getAvailableDataFlavors", "()[Ljava/awt/datatransfer/DataFlavor;") => Self::Transfer(Transfer::Available),
+        (Clipboard, "isDataFlavorAvailable", "(Ljava/awt/datatransfer/DataFlavor;)Z") => Self::Transfer(Transfer::Read(false)),
+        (Clipboard, "getData", "(Ljava/awt/datatransfer/DataFlavor;)Ljava/lang/Object;") => Self::Transfer(Transfer::Read(true)),
+        (Clipboard, "addFlavorListener", "(Ljava/awt/datatransfer/FlavorListener;)V") => Self::Listen(3),
+        (Clipboard, "removeFlavorListener", "(Ljava/awt/datatransfer/FlavorListener;)V") => Self::Event(EventOp::Remove(3)),
+        (Clipboard, "getFlavorListeners", "()[Ljava/awt/datatransfer/FlavorListener;") => Self::Event(EventOp::List(3,"[Ljava/awt/datatransfer/FlavorListener;")),
+        (FlavorEvent, "<init>", "(Ljava/awt/datatransfer/Clipboard;)V") => Self::Transfer(Transfer::Event),
+        (FlavorListener, "flavorsChanged", "(Ljava/awt/datatransfer/FlavorEvent;)V") => Self::Abstract,
+        (ClipboardOwner, "lostOwnership", "(Ljava/awt/datatransfer/Clipboard;Ljava/awt/datatransfer/Transferable;)V") => Self::Abstract,
+        (StringSelection, "lostOwnership", "(Ljava/awt/datatransfer/Clipboard;Ljava/awt/datatransfer/Transferable;)V") => Self::Empty,
+        (Transferable, "getTransferDataFlavors", "()[Ljava/awt/datatransfer/DataFlavor;") => Self::Abstract,
+        (Transferable, "isDataFlavorSupported", "(Ljava/awt/datatransfer/DataFlavor;)Z") => Self::Abstract,
+        (Transferable, "getTransferData", "(Ljava/awt/datatransfer/DataFlavor;)Ljava/lang/Object;") => Self::Abstract,
+        (StringSelection, "<init>", "(Ljava/lang/String;)V") => Self::Set(0,1),
+        (StringSelection, "getTransferDataFlavors", "()[Ljava/awt/datatransfer/DataFlavor;") => Self::Transfer(Transfer::Flavors),
+        (StringSelection, "isDataFlavorSupported", "(Ljava/awt/datatransfer/DataFlavor;)Z") => Self::Transfer(Transfer::Selection(false)),
+        (StringSelection, "getTransferData", "(Ljava/awt/datatransfer/DataFlavor;)Ljava/lang/Object;") => Self::Transfer(Transfer::Selection(true)),
+        (UnsupportedFlavorException, "<init>", "(Ljava/awt/datatransfer/DataFlavor;)V") => Self::Transfer(Transfer::Exception),
+        (DataFlavor, "<init>", "(Ljava/lang/Class;Ljava/lang/String;)V") => Self::Transfer(Transfer::Class),
+        (DataFlavor, "<init>", "(Ljava/lang/String;)V" | "(Ljava/lang/String;Ljava/lang/String;)V") => Self::Transfer(Transfer::Mime(descriptor == "(Ljava/lang/String;)V")),
+        (DataFlavor, "getRepresentationClass", "()Ljava/lang/Class;") => Self::Get(0),
+        (DataFlavor, "getHumanPresentableName", STRING) => Self::Get(2),
+        (DataFlavor, "setHumanPresentableName", "(Ljava/lang/String;)V") => Self::Set(2,1),
+        (DataFlavor, "getMimeType", STRING) => Self::Get(3),
+        (DataFlavor, "getParameter", "(Ljava/lang/String;)Ljava/lang/String;") => Self::Transfer(Transfer::Parameter),
+        (DataFlavor, "getPrimaryType" | "getSubType", STRING) => Self::Transfer(Transfer::Part(name=="getPrimaryType")),
+        (DataFlavor, "equals", "(Ljava/lang/Object;)Z" | "(Ljava/awt/datatransfer/DataFlavor;)Z") => Self::Transfer(Transfer::Equal),
+        (DataFlavor, "match", "(Ljava/awt/datatransfer/DataFlavor;)Z") => Self::Transfer(Transfer::Equal),
+        (DataFlavor, "hashCode", "()I") => Self::Transfer(Transfer::Hash),
+        (DataFlavor, "isFlavorTextType", "()Z") => Self::Transfer(Transfer::Text),
+        (DataFlavor, "getReaderForText", "(Ljava/awt/datatransfer/Transferable;)Ljava/io/Reader;") => Self::Transfer(Transfer::Reader),
+        (DataFlavor, "clone", "()Ljava/lang/Object;") => Self::Transfer(Transfer::Clone),
+        (SystemFlavorMap, "encodeJavaMIMEType", "(Ljava/lang/String;)Ljava/lang/String;") => Self::Transfer(Transfer::Encode(false)),
+        (SystemFlavorMap, "encodeDataFlavor", "(Ljava/awt/datatransfer/DataFlavor;)Ljava/lang/String;") => Self::Transfer(Transfer::Encode(true)),
+        (SystemFlavorMap, "isJavaMIMEType", "(Ljava/lang/String;)Z") => Self::Transfer(Transfer::IsJava),
+        (SystemFlavorMap, "decodeJavaMIMEType", "(Ljava/lang/String;)Ljava/lang/String;") => Self::Transfer(Transfer::Decode(false)),
+        (SystemFlavorMap, "decodeDataFlavor", "(Ljava/lang/String;)Ljava/awt/datatransfer/DataFlavor;") => Self::Transfer(Transfer::Decode(true)),
+        (SystemFlavorMap, "getDefaultFlavorMap", "()Ljava/awt/datatransfer/FlavorMap;") => Self::Transfer(Transfer::NativeMap),
+        (Toolkit, "getSystemClipboard" | "getSystemSelection", "()Ljava/awt/datatransfer/Clipboard;") => Self::Transfer(Transfer::System),
+        (AWTKeyStroke, "<init>", "()V") => Self::Keys(Keys::New(false)),
+        (AWTKeyStroke, "<init>", "(CIIZ)V") => Self::Keys(Keys::New(true)),
+        (AWTKeyStroke, "getAWTKeyStroke", "(C)Ljava/awt/AWTKeyStroke;") => Self::Keys(Keys::Typed),
+        (AWTKeyStroke, "getAWTKeyStroke", "(Ljava/lang/Character;I)Ljava/awt/AWTKeyStroke;") => Self::Keys(Keys::Boxed),
+        (AWTKeyStroke, "getAWTKeyStroke", "(II)Ljava/awt/AWTKeyStroke;") => Self::Keys(Keys::Code(false)),
+        (AWTKeyStroke, "getAWTKeyStroke", "(IIZ)Ljava/awt/AWTKeyStroke;") => Self::Keys(Keys::Code(true)),
+        (AWTKeyStroke, "getAWTKeyStroke", "(Ljava/lang/String;)Ljava/awt/AWTKeyStroke;") => Self::Keys(Keys::Parse),
+        (AWTKeyStroke, "getAWTKeyStrokeForEvent", "(Ljava/awt/event/KeyEvent;)Ljava/awt/AWTKeyStroke;") => Self::Keys(Keys::Event),
+        (AWTKeyStroke, "getKeyChar", "()C") => Self::Get(0),
+        (AWTKeyStroke, "getKeyCode", "()I") => Self::Get(1),
+        (AWTKeyStroke, "getModifiers", "()I") => Self::Get(2),
+        (AWTKeyStroke, "isOnKeyRelease", "()Z") => Self::Get(3),
+        (AWTKeyStroke, "getKeyEventType", "()I") => Self::Keys(Keys::Type),
+        (AWTKeyStroke, "hashCode", "()I") => Self::Keys(Keys::Hash),
+        (AWTKeyStroke, "equals", "(Ljava/lang/Object;)Z") => Self::Keys(Keys::Equal),
+        (AWTKeyStroke, "toString", "()Ljava/lang/String;") => Self::Keys(Keys::String),
+        (Component, "areFocusTraversalKeysSet", "(I)Z") => Self::Keys(Keys::IsSet),
+        (Component, "getFocusTraversalKeys", "(I)Ljava/util/Set;") => Self::Keys(Keys::Get(false)),
+        (Component, "setFocusTraversalKeys", "(ILjava/util/Set;)V") => Self::Keys(Keys::Set(false)),
+        (KeyboardFocusManager, "getDefaultFocusTraversalKeys", "(I)Ljava/util/Set;") => Self::Keys(Keys::Get(true)),
+        (KeyboardFocusManager, "setDefaultFocusTraversalKeys", "(ILjava/util/Set;)V") => Self::Keys(Keys::Set(true)),
+        (FocusAdapter | FocusTraversalPolicy | ContainerOrderFocusTraversalPolicy | DefaultFocusTraversalPolicy | KeyboardFocusManager | DefaultKeyboardFocusManager,"<init>","()V") => Self::Empty,
+        (FocusListener,"focusGained" | "focusLost","(Ljava/awt/event/FocusEvent;)V") => Self::Abstract,
+        (FocusAdapter,"focusGained" | "focusLost","(Ljava/awt/event/FocusEvent;)V") => Self::Empty,
+        (FocusEvent,"<init>","(Ljava/awt/Component;I)V") => Self::Focus(Focus::New(2)),
+        (FocusEvent,"<init>","(Ljava/awt/Component;IZ)V") => Self::Focus(Focus::New(3)),
+        (FocusEvent,"<init>","(Ljava/awt/Component;IZLjava/awt/Component;)V") => Self::Focus(Focus::New(4)),
+        (FocusEvent,"isTemporary","()Z") => Self::Get(2),
+        (FocusEvent,"getOppositeComponent","()Ljava/awt/Component;") => Self::Get(3),
+        (Component,"addFocusListener","(Ljava/awt/event/FocusListener;)V") => Self::Listen(focus::LISTENERS),
+        (Component,"removeFocusListener","(Ljava/awt/event/FocusListener;)V") => Self::Event(EventOp::Remove(focus::LISTENERS)),
+        (Component,"getFocusListeners","()[Ljava/awt/event/FocusListener;") => Self::Event(EventOp::List(focus::LISTENERS,"[Ljava/awt/event/FocusListener;")),
+        (Component,"isDisplayable","()Z") => Self::Focus(Focus::Displayable),
+        (Component,"isShowing","()Z") => Self::Focus(Focus::Showing),
+        (Component,"hasFocus" | "isFocusOwner","()Z") => Self::Focus(Focus::Has),
+        (Component,"isFocusable" | "isFocusTraversable","()Z") => Self::Focus(Focus::Focusable(false)),
+        (Component,"setFocusable","(Z)V") => Self::Focus(Focus::Focusable(true)),
+        (Component,"requestFocusInWindow","()Z") => Self::Focus(Focus::Request(true)),
+        (Component,"requestFocus","()V") => Self::Focus(Focus::Request(false)),
+        (Component,"transferFocus" | "nextFocus","()V") => Self::Focus(Focus::Move(false)),
+        (Component,"transferFocusBackward","()V") => Self::Focus(Focus::Move(true)),
+        (Component,"getFocusCycleRootAncestor","()Ljava/awt/Container;") => Self::Focus(Focus::Ancestor),
+        (Container,"transferFocusDownCycle","()V") => Self::Focus(Focus::Down),
+        (Container,"isFocusCycleRoot","()Z") => Self::Focus(Focus::Root),
+        (Container,"setFocusCycleRoot","(Z)V") => Self::Property(Property::Set(focus::ROOT,"focusCycleRoot")),
+        (Container,"isFocusTraversalPolicyProvider","()Z") => Self::Get(focus::PROVIDER),
+        (Container,"setFocusTraversalPolicyProvider","(Z)V") => Self::Property(Property::Set(focus::PROVIDER,"focusTraversalPolicyProvider")),
+        (Container,"setFocusTraversalPolicy","(Ljava/awt/FocusTraversalPolicy;)V") => Self::Property(Property::Set(focus::POLICY,"focusTraversalPolicy")),
+        (Container,"isFocusTraversalPolicySet","()Z") => Self::Focus(Focus::PolicySet),
+        (Container,"getFocusTraversalPolicy","()Ljava/awt/FocusTraversalPolicy;") => Self::Focus(Focus::Policy),
+        (Window,"getFocusOwner","()Ljava/awt/Component;") => Self::Focus(Focus::WindowOwner),
+        (KeyboardFocusManager,"getCurrentKeyboardFocusManager","()Ljava/awt/KeyboardFocusManager;") => Self::Focus(Focus::Manager),
+        (KeyboardFocusManager,"getFocusOwner" | "getPermanentFocusOwner","()Ljava/awt/Component;") => Self::Focus(Focus::Owner),
+        (KeyboardFocusManager,"getFocusedWindow","()Ljava/awt/Window;") => Self::Focus(Focus::Window),
+        (KeyboardFocusManager,"getDefaultFocusTraversalPolicy","()Ljava/awt/FocusTraversalPolicy;") => Self::Focus(Focus::Default),
+        (KeyboardFocusManager,"setDefaultFocusTraversalPolicy","(Ljava/awt/FocusTraversalPolicy;)V") => Self::Focus(Focus::SetDefault),
+        (KeyboardFocusManager,"focusNextComponent","()V" | "(Ljava/awt/Component;)V") => Self::Focus(Focus::ManagerMove(false,descriptor.starts_with("(L"))),
+        (KeyboardFocusManager,"focusPreviousComponent","()V" | "(Ljava/awt/Component;)V") => Self::Focus(Focus::ManagerMove(true,descriptor.starts_with("(L"))),
+        (FocusTraversalPolicy,"getFirstComponent" | "getLastComponent" | "getDefaultComponent","(Ljava/awt/Container;)Ljava/awt/Component;") => Self::Abstract,
+        (FocusTraversalPolicy,"getComponentAfter" | "getComponentBefore","(Ljava/awt/Container;Ljava/awt/Component;)Ljava/awt/Component;") => Self::Abstract,
+        (FocusTraversalPolicy,"getInitialComponent","(Ljava/awt/Window;)Ljava/awt/Component;") => Self::Focus(Focus::Initial),
+        (ContainerOrderFocusTraversalPolicy,"getFirstComponent" | "getDefaultComponent","(Ljava/awt/Container;)Ljava/awt/Component;") => Self::Focus(Focus::Order(false,false)),
+        (ContainerOrderFocusTraversalPolicy,"getLastComponent","(Ljava/awt/Container;)Ljava/awt/Component;") => Self::Focus(Focus::Order(true,false)),
+        (ContainerOrderFocusTraversalPolicy,"getComponentAfter","(Ljava/awt/Container;Ljava/awt/Component;)Ljava/awt/Component;") => Self::Focus(Focus::Order(false,true)),
+        (ContainerOrderFocusTraversalPolicy,"getComponentBefore","(Ljava/awt/Container;Ljava/awt/Component;)Ljava/awt/Component;") => Self::Focus(Focus::Order(true,true)),
+        (ContainerOrderFocusTraversalPolicy,"setImplicitDownCycleTraversal","(Z)V") => Self::Flag(0,true),
+        (ContainerOrderFocusTraversalPolicy,"getImplicitDownCycleTraversal","()Z") => Self::Flag(0,false),
+        (ComponentAdapter,"<init>","()V") => Self::Empty,
+        (ComponentEvent,"<init>","(Ljava/awt/Component;I)V") => Self::Event(EventOp::New),
+        (ComponentListener,"componentMoved" | "componentResized" | "componentShown" | "componentHidden","(Ljava/awt/event/ComponentEvent;)V") => Self::Abstract,
+        (ComponentAdapter,"componentMoved" | "componentResized" | "componentShown" | "componentHidden","(Ljava/awt/event/ComponentEvent;)V") => Self::Empty,
+        (Component,"addComponentListener","(Ljava/awt/event/ComponentListener;)V") => Self::Listen(events::COMPONENTS),
+        (Component,"removeComponentListener","(Ljava/awt/event/ComponentListener;)V") => Self::Event(EventOp::Remove(events::COMPONENTS)),
+        (Component,"getComponentListeners","()[Ljava/awt/event/ComponentListener;") => Self::Event(EventOp::List(events::COMPONENTS,"[Ljava/awt/event/ComponentListener;")),
+        (Component,"removeMouseWheelListener","(Ljava/awt/event/MouseWheelListener;)V") => Self::Event(EventOp::Remove(WHEEL)),
+        (Component,"getMouseWheelListeners","()[Ljava/awt/event/MouseWheelListener;") => Self::Event(EventOp::List(WHEEL,"[Ljava/awt/event/MouseWheelListener;")),
+        (Window,"removeWindowListener","(Ljava/awt/event/WindowListener;)V") => Self::Event(EventOp::Remove(window::LISTENERS)),
+        (Window,"getWindowListeners","()[Ljava/awt/event/WindowListener;") => Self::Event(EventOp::List(window::LISTENERS,"[Ljava/awt/event/WindowListener;")),
+        (Button | MenuItem | AwtList | TextField,"removeActionListener","(Ljava/awt/event/ActionListener;)V") => Self::Event(EventOp::Remove(LISTENERS)),
+        (Button | MenuItem | AwtList | TextField,"getActionListeners","()[Ljava/awt/event/ActionListener;") => Self::Event(EventOp::List(LISTENERS,"[Ljava/awt/event/ActionListener;")),
+        (TextComponent,"removeTextListener","(Ljava/awt/event/TextListener;)V") => Self::Event(EventOp::Remove(ITEMS)),
+        (TextComponent,"getTextListeners","()[Ljava/awt/event/TextListener;") => Self::Event(EventOp::List(ITEMS,"[Ljava/awt/event/TextListener;")),
+        (Choice | AwtList | CheckboxMenuItem | Checkbox,"removeItemListener","(Ljava/awt/event/ItemListener;)V") => Self::Event(EventOp::Remove(ITEMS)),
+        (Choice | AwtList | CheckboxMenuItem | Checkbox,"getItemListeners","()[Ljava/awt/event/ItemListener;") => Self::Event(EventOp::List(ITEMS,"[Ljava/awt/event/ItemListener;")),
+        (Scrollbar,"removeAdjustmentListener","(Ljava/awt/event/AdjustmentListener;)V") => Self::Event(EventOp::Remove(ITEMS)),
+        (Scrollbar,"getAdjustmentListeners","()[Ljava/awt/event/AdjustmentListener;") => Self::Event(EventOp::List(ITEMS,"[Ljava/awt/event/AdjustmentListener;")),
         (Canvas, "<init>", "()V") => Self::Empty,
         (Canvas, "getAccessibleContext", "()Ljavax/accessibility/AccessibleContext;") => Self::Accessible("CANVAS"),
         (Component, "paint", "(Ljava/awt/Graphics;)V") => Self::Empty,
@@ -158,21 +448,143 @@ impl Method {
         (Component, "repaint", "(J)V") => Self::Repaint(0, true),
         (Component, "repaint", "(IIII)V") => Self::Repaint(1, false),
         (Component, "repaint", "(JIIII)V") => Self::Repaint(2, true),
-        (Component, "setFont", "(Ljava/awt/Font;)V") => Self::Set(FONT,1),
-        (Component, "getFont", "()Ljava/awt/Font;") => Self::Get(FONT),
+        (Component, "addPropertyChangeListener" | "removePropertyChangeListener", "(Ljava/beans/PropertyChangeListener;)V" | "(Ljava/lang/String;Ljava/beans/PropertyChangeListener;)V") =>
+            Self::Property(Property::Edit(name == "addPropertyChangeListener", descriptor.starts_with("(Ljava/lang/String;"))),
+        (Component, "getPropertyChangeListeners", "()[Ljava/beans/PropertyChangeListener;" | "(Ljava/lang/String;)[Ljava/beans/PropertyChangeListener;") =>
+            Self::Property(Property::List(!descriptor.starts_with("()"))),
+        (Component, "firePropertyChange", "(Ljava/lang/String;Ljava/lang/Object;Ljava/lang/Object;)V") => Self::Property(Property::Fire(None)),
+        (Component, "firePropertyChange", "(Ljava/lang/String;ZZ)V" | "(Ljava/lang/String;II)V" | "(Ljava/lang/String;BB)V" | "(Ljava/lang/String;SS)V" | "(Ljava/lang/String;CC)V" | "(Ljava/lang/String;JJ)V" | "(Ljava/lang/String;FF)V" | "(Ljava/lang/String;DD)V") =>
+            Self::Property(Property::Fire(Primitive::of(descriptor.as_bytes()[descriptor.len() - 3]))),
+        (Component, "setFont", "(Ljava/awt/Font;)V") => Self::Property(Property::Set(FONT, "font")),
+        (Component, "getFont", "()Ljava/awt/Font;") => Self::Style(Style::Get(FONT)),
+        (Component, "isFontSet", "()Z") => Self::Style(Style::IsSet(FONT)),
+        (Component, "getForeground", "()Ljava/awt/Color;") => Self::Style(Style::Get(style::FG)),
+        (Component, "getBackground", "()Ljava/awt/Color;") => Self::Style(Style::Get(style::BG)),
+        (Component, "isForegroundSet", "()Z") => Self::Style(Style::IsSet(style::FG)),
+        (Component, "isBackgroundSet", "()Z") => Self::Style(Style::IsSet(style::BG)),
+        (Component, "setForeground", "(Ljava/awt/Color;)V") => Self::Property(Property::Set(style::FG, "foreground")),
+        (Component, "setBackground", "(Ljava/awt/Color;)V") => Self::Property(Property::Set(style::BG, "background")),
+        (BrowserFontMetrics, "stringWidth", "(Ljava/lang/String;)I") => Self::Style(Style::Advance),
+        (BrowserFontMetrics, "getWidths", "()[I") => Self::Style(Style::Widths),
+        (BrowserFontMetrics, "getAscent", "()I") => Self::Style(Style::Line(1)),
+        (BrowserFontMetrics, "getDescent", "()I") => Self::Style(Style::Line(2)),
         (Component, "addMouseWheelListener", "(Ljava/awt/event/MouseWheelListener;)V") => Self::Listen(WHEEL),
         (MouseWheelListener, "mouseWheelMoved", "(Ljava/awt/event/MouseWheelEvent;)V") => Self::Abstract,
-        (InputEvent, "getModifiersEx", "()I") => Self::Get(2),
-        (MouseEvent, "getX", "()I") => Self::Get(3),
-        (MouseEvent, "getY", "()I") => Self::Get(4),
-        (MouseEvent, "getPoint", "()Ljava/awt/Point;") => Self::MousePoint,
-        (MouseWheelEvent, "getScrollType", "()I") => Self::Get(5),
-        (MouseWheelEvent, "getScrollAmount", "()I") => Self::Get(6),
-        (MouseWheelEvent, "getWheelRotation", "()I") => Self::Get(7),
-        (MouseWheelEvent, "getPreciseWheelRotation", "()D") => Self::Get(8),
+        (Component,"addMouseListener","(Ljava/awt/event/MouseListener;)V") => Self::Listen(input::MOUSE),
+        (Component,"removeMouseListener","(Ljava/awt/event/MouseListener;)V") => Self::Event(EventOp::Remove(input::MOUSE)),
+        (Component,"getMouseListeners","()[Ljava/awt/event/MouseListener;") => Self::Event(EventOp::List(input::MOUSE,"[Ljava/awt/event/MouseListener;")),
+        (MouseListener,"mousePressed" | "mouseReleased" | "mouseEntered" | "mouseExited" | "mouseClicked","(Ljava/awt/event/MouseEvent;)V") => Self::Abstract,
+        (MouseAdapter,"mousePressed" | "mouseReleased" | "mouseEntered" | "mouseExited" | "mouseClicked","(Ljava/awt/event/MouseEvent;)V") => Self::Empty,
+        (Component,"addMouseMotionListener","(Ljava/awt/event/MouseMotionListener;)V") => Self::Listen(input::MOTION),
+        (Component,"removeMouseMotionListener","(Ljava/awt/event/MouseMotionListener;)V") => Self::Event(EventOp::Remove(input::MOTION)),
+        (Component,"getMouseMotionListeners","()[Ljava/awt/event/MouseMotionListener;") => Self::Event(EventOp::List(input::MOTION,"[Ljava/awt/event/MouseMotionListener;")),
+        (MouseMotionListener,"mouseMoved" | "mouseDragged","(Ljava/awt/event/MouseEvent;)V") => Self::Abstract,
+        (MouseAdapter | MouseMotionAdapter,"mouseMoved" | "mouseDragged","(Ljava/awt/event/MouseEvent;)V") => Self::Empty,
+        (Component,"enableInputMethods","(Z)V") => Self::Flag(ime::DISABLED,true),
+        (Component,"getInputContext","()Ljava/awt/im/InputContext;") => Self::Ime(Ime::Context),
+        (Component,"getInputMethodRequests","()Ljava/awt/im/InputMethodRequests;") => Self::Ime(Ime::Null),
+        (TextComponent,"getInputMethodRequests","()Ljava/awt/im/InputMethodRequests;") => Self::Ime(Ime::Requests),
+        (Component,"addInputMethodListener","(Ljava/awt/event/InputMethodListener;)V") => Self::Listen(ime::LISTENERS),
+        (Component,"removeInputMethodListener","(Ljava/awt/event/InputMethodListener;)V") => Self::Event(EventOp::Remove(ime::LISTENERS)),
+        (Component,"getInputMethodListeners","()[Ljava/awt/event/InputMethodListener;") => Self::Event(EventOp::List(ime::LISTENERS,"[Ljava/awt/event/InputMethodListener;")),
+        (InputMethodListener,"inputMethodTextChanged"|"caretPositionChanged","(Ljava/awt/event/InputMethodEvent;)V") => Self::Abstract,
+        (InputMethodEvent,"<init>","(Ljava/awt/Component;IJLjava/text/AttributedCharacterIterator;ILjava/awt/font/TextHitInfo;Ljava/awt/font/TextHitInfo;)V") => Self::Ime(Ime::Event(7)),
+        (InputMethodEvent,"<init>","(Ljava/awt/Component;ILjava/text/AttributedCharacterIterator;ILjava/awt/font/TextHitInfo;Ljava/awt/font/TextHitInfo;)V") => Self::Ime(Ime::Event(6)),
+        (InputMethodEvent,"<init>","(Ljava/awt/Component;ILjava/awt/font/TextHitInfo;Ljava/awt/font/TextHitInfo;)V") => Self::Ime(Ime::Event(4)),
+        (InputMethodEvent,"getWhen","()J") => Self::Get(2),
+        (InputMethodEvent,"getText","()Ljava/text/AttributedCharacterIterator;") => Self::Get(3),
+        (InputMethodEvent,"getCommittedCharacterCount","()I") => Self::Get(4),
+        (InputMethodEvent,"getCaret","()Ljava/awt/font/TextHitInfo;") => Self::Get(5),
+        (InputMethodEvent,"getVisiblePosition","()Ljava/awt/font/TextHitInfo;") => Self::Get(6),
+        (InputMethodEvent,"consume","()V") => Self::Ime(Ime::Consume),
+        (InputMethodEvent,"isConsumed","()Z") => Self::Get(7),
+        (InputMethodEvent,"paramString",STRING) => Self::Ime(Ime::Describe),
+        (InputMethodHighlight,"<init>","(ZI)V") => Self::Ime(Ime::Highlight(2)),
+        (InputMethodHighlight,"<init>","(ZII)V") => Self::Ime(Ime::Highlight(3)),
+        (InputMethodHighlight,"<init>","(ZIILjava/util/Map;)V") => Self::Ime(Ime::Highlight(4)),
+        (InputMethodHighlight,"isSelected","()Z") => Self::Get(0),
+        (InputMethodHighlight,"getState","()I") => Self::Get(1),
+        (InputMethodHighlight,"getVariation","()I") => Self::Get(2),
+        (InputMethodHighlight,"getStyle","()Ljava/util/Map;") => Self::Get(3),
+        (InputContext,"getInstance","()Ljava/awt/im/InputContext;") => Self::Ime(Ime::NewContext),
+        (InputContext,"<init>","()V") => Self::Ime(Ime::InitContext),
+        (InputContext,"selectInputMethod","(Ljava/util/Locale;)Z") => Self::Ime(Ime::Unsupported),
+        (InputContext,"setCharacterSubsets","([Ljava/lang/Character$Subset;)V") => Self::Ime(Ime::Unsupported),
+        (InputContext,"setCompositionEnabled","(Z)V") => Self::Ime(Ime::Unsupported),
+        (InputContext,"isCompositionEnabled","()Z") => Self::Ime(Ime::Unsupported),
+        (InputContext,"reconvert"|"endComposition","()V") => Self::Ime(Ime::Unsupported),
+        (InputContext,"getLocale","()Ljava/util/Locale;") => Self::Ime(Ime::Null),
+        (InputContext,"getInputMethodControlObject","()Ljava/lang/Object;") => Self::Ime(Ime::Null),
+        (InputContext,"dispatchEvent","(Ljava/awt/AWTEvent;)V") => Self::Ime(Ime::Unsupported),
+        (InputContext,"removeNotify","(Ljava/awt/Component;)V") => Self::Empty,
+        (InputContext,"dispose","()V") => Self::Empty,
+        (InputMethodRequests,"getInsertPositionOffset","()I") => Self::Abstract,
+        (EditorRequests,"getInsertPositionOffset","()I") => Self::Ime(Ime::Caret),
+        (InputMethodRequests,"getCommittedTextLength","()I") => Self::Abstract,
+        (EditorRequests,"getCommittedTextLength","()I") => Self::Ime(Ime::Length),
+        (InputMethodRequests,"getSelectedText","([Ljava/text/AttributedCharacterIterator$Attribute;)Ljava/text/AttributedCharacterIterator;") => Self::Abstract,
+        (EditorRequests,"getSelectedText","([Ljava/text/AttributedCharacterIterator$Attribute;)Ljava/text/AttributedCharacterIterator;") => Self::Ime(Ime::Selected),
+        (InputMethodRequests,"getCommittedText","(II[Ljava/text/AttributedCharacterIterator$Attribute;)Ljava/text/AttributedCharacterIterator;") => Self::Abstract,
+        (EditorRequests,"getCommittedText","(II[Ljava/text/AttributedCharacterIterator$Attribute;)Ljava/text/AttributedCharacterIterator;") => Self::Ime(Ime::Committed),
+        (InputMethodRequests,"cancelLatestCommittedText","([Ljava/text/AttributedCharacterIterator$Attribute;)Ljava/text/AttributedCharacterIterator;") => Self::Abstract,
+        (EditorRequests,"cancelLatestCommittedText","([Ljava/text/AttributedCharacterIterator$Attribute;)Ljava/text/AttributedCharacterIterator;") => Self::Ime(Ime::Null),
+        (InputMethodRequests,"getTextLocation","(Ljava/awt/font/TextHitInfo;)Ljava/awt/Rectangle;") => Self::Abstract,
+        (EditorRequests,"getTextLocation","(Ljava/awt/font/TextHitInfo;)Ljava/awt/Rectangle;") => Self::Ime(Ime::Unsupported),
+        (InputMethodRequests,"getLocationOffset","(II)Ljava/awt/font/TextHitInfo;") => Self::Abstract,
+        (EditorRequests,"getLocationOffset","(II)Ljava/awt/font/TextHitInfo;") => Self::Ime(Ime::Unsupported),
+        (Component,"addKeyListener","(Ljava/awt/event/KeyListener;)V") => Self::Listen(input::KEYS),
+        (Component,"removeKeyListener","(Ljava/awt/event/KeyListener;)V") => Self::Event(EventOp::Remove(input::KEYS)),
+        (Component,"getKeyListeners","()[Ljava/awt/event/KeyListener;") => Self::Event(EventOp::List(input::KEYS,"[Ljava/awt/event/KeyListener;")),
+        (KeyListener,"keyPressed" | "keyTyped" | "keyReleased","(Ljava/awt/event/KeyEvent;)V") => Self::Abstract,
+        (KeyAdapter,"keyPressed" | "keyTyped" | "keyReleased","(Ljava/awt/event/KeyEvent;)V") => Self::Empty,
+        (MouseAdapter | MouseMotionAdapter | KeyAdapter,"<init>","()V") => Self::Empty,
+        (MouseAdapter,"mouseWheelMoved","(Ljava/awt/event/MouseWheelEvent;)V") => Self::Empty,
+        (Component,"dispatchEvent","(Ljava/awt/AWTEvent;)V") => Self::Input(Input::Dispatch),
+        (MouseEvent,"<init>","(Ljava/awt/Component;IJIIIIZ)V") => Self::Input(Input::Mouse(8)),
+        (MouseEvent,"<init>","(Ljava/awt/Component;IJIIIIZI)V") => Self::Input(Input::Mouse(9)),
+        (MouseEvent,"<init>","(Ljava/awt/Component;IJIIIIIIZI)V") => Self::Input(Input::Mouse(11)),
+        (KeyEvent,"<init>","(Ljava/awt/Component;IJIIC)V") => Self::Input(Input::Key(false)),
+        (KeyEvent,"<init>","(Ljava/awt/Component;IJIICI)V") => Self::Input(Input::Key(true)),
+        (KeyEvent,"setKeyCode","(I)V") => Self::Set(5,1),
+        (KeyEvent,"setKeyChar","(C)V") => Self::Set(6,1),
+        (InputEvent,"consume","()V") => Self::Input(Input::Consume),
+        (InputEvent,"getMaskForButton","(I)I") => Self::Input(Input::Mask),
+        (InputEvent,"getModifiersEx","()I") => Self::Input(Input::Modifiers),
+        (InputEvent,"getModifiers","()I") => Self::Input(Input::Legacy),
+        (MouseEvent,"getPoint","()Ljava/awt/Point;") => Self::Input(Input::Point(5)),
+        (MouseEvent,"getLocationOnScreen","()Ljava/awt/Point;") => Self::Input(Input::Point(7)),
+        (MouseEvent,"translatePoint","(II)V") => Self::Input(Input::Translate),
+        (InputEvent,"isShiftDown","()Z") => Self::Input(Input::Down(64)),
+        (InputEvent,"isControlDown","()Z") => Self::Input(Input::Down(128)),
+        (InputEvent,"isMetaDown","()Z") => Self::Input(Input::Down(256)),
+        (InputEvent,"isAltDown","()Z") => Self::Input(Input::Down(512)),
+        (InputEvent,"isAltGraphDown","()Z") => Self::Input(Input::Down(8192)),
+        (InputEvent,"getWhen","()J") => Self::Get(3),
+        (InputEvent,"isConsumed","()Z") => Self::Get(4),
+        (MouseEvent,"getX","()I") => Self::Get(5),
+        (MouseEvent,"getY","()I") => Self::Get(6),
+        (MouseEvent,"getXOnScreen","()I") => Self::Get(7),
+        (MouseEvent,"getYOnScreen","()I") => Self::Get(8),
+        (MouseEvent,"getClickCount","()I") => Self::Get(9),
+        (MouseEvent,"isPopupTrigger","()Z") => Self::Get(10),
+        (MouseEvent,"getButton","()I") => Self::Get(11),
+        (MouseWheelEvent,"getScrollType","()I") => Self::Get(12),
+        (MouseWheelEvent,"getScrollAmount","()I") => Self::Get(13),
+        (MouseWheelEvent,"getWheelRotation","()I") => Self::Get(14),
+        (MouseWheelEvent,"getPreciseWheelRotation","()D") => Self::Get(15),
+        (KeyEvent,"getKeyCode","()I") => Self::Get(5),
+        (KeyEvent,"getKeyChar","()C") => Self::Get(6),
+        (KeyEvent,"getKeyLocation","()I") => Self::Get(7),
         (MouseWheelEvent, "getUnitsToScroll", "()I") => Self::Units,
         (Component, "validate", "()V") => Self::Synchronize,
-        (Container, "doLayout" | "layout", "()V") => Self::Synchronize,
+        (Container, "doLayout", "()V") => Self::DoLayout,
+        (Container, "layout", "()V") => Self::Layout,
+        (Component, "invalidate", "()V") => Self::Invalidate,
+        (LayoutManager, "addLayoutComponent", "(Ljava/lang/String;Ljava/awt/Component;)V") => Self::Abstract,
+        (LayoutManager2, "addLayoutComponent", "(Ljava/awt/Component;Ljava/lang/Object;)V") => Self::Abstract,
+        (LayoutManager, "removeLayoutComponent", "(Ljava/awt/Component;)V") => Self::Abstract,
+        (FlowLayout | GridLayout, "addLayoutComponent", "(Ljava/lang/String;Ljava/awt/Component;)V") => Self::Empty,
+        (FlowLayout | GridLayout, "removeLayoutComponent", "(Ljava/awt/Component;)V") => Self::Empty,
         (GridBagLayout | GridLayout | CardLayout | BorderLayout | FlowLayout, "layoutContainer", "(Ljava/awt/Container;)V") => Self::Synchronize,
         (EventQueue,"invokeLater","(Ljava/lang/Runnable;)V") => Self::Later,
         (EventQueue,"isDispatchThread","()Z") => Self::DispatchThread,
@@ -192,9 +604,23 @@ impl Method {
         (TextArea,"<init>","(Ljava/lang/String;II)V") => Self::Control(Control::Area(true,2)),
         (TextArea,"<init>","(Ljava/lang/String;III)V") => Self::Control(Control::Area(true,3)),
         (TextArea,"append" | "appendText","(Ljava/lang/String;)V") => Self::Control(Control::Append),
-        (TextArea,"getRows","()I") => Self::Get(BASE),
-        (TextArea,"setRows","(I)V") => Self::Set(BASE,1),
-        (TextArea,"getScrollbarVisibility","()I") => Self::Get(BASE+1),
+        (TextComponent,"select","(II)V") => Self::Edit(Edit::Select),
+        (TextComponent,"selectAll","()V") => Self::Edit(Edit::All),
+        (TextComponent,"getSelectionStart","()I") => Self::Get(editor::START),
+        (TextComponent,"getSelectionEnd","()I") => Self::Get(editor::END),
+        (TextComponent,"setSelectionStart","(I)V") => Self::Edit(Edit::Boundary(true)),
+        (TextComponent,"setSelectionEnd","(I)V") => Self::Edit(Edit::Boundary(false)),
+        (TextComponent,"getCaretPosition","()I") => Self::Get(editor::CARET),
+        (TextComponent,"setCaretPosition","(I)V") => Self::Edit(Edit::Caret),
+        (TextComponent,"getSelectedText",STRING) => Self::Edit(Edit::Selected),
+        (TextComponent,"isEditable","()Z") => Self::Edit(Edit::Editable(false)),
+        (TextComponent,"setEditable","(Z)V") => Self::Edit(Edit::Editable(true)),
+        (TextComponent,"setText","(Ljava/lang/String;)V") => Self::Edit(Edit::Set),
+        (TextArea,"insert"|"insertText","(Ljava/lang/String;I)V") => Self::Edit(Edit::Replace(true)),
+        (TextArea,"replaceRange"|"replaceText","(Ljava/lang/String;II)V") => Self::Edit(Edit::Replace(false)),
+        (TextArea,"getRows","()I") => Self::Get(editor::ROWS),
+        (TextArea,"setRows","(I)V") => Self::Set(editor::ROWS,1),
+        (TextArea,"getScrollbarVisibility","()I") => Self::Get(editor::BARS),
         (TextComponent,"addTextListener","(Ljava/awt/event/TextListener;)V") => Self::Listen(ITEMS),
         (TextListener,"textValueChanged","(Ljava/awt/event/TextEvent;)V") => Self::Abstract,
         (Choice,"<init>","()V") => Self::Options(Options::Init(0)),
@@ -211,6 +637,8 @@ impl Method {
         (Choice | AwtList,"select","(I)V") => Self::Options(Options::Select(true)),
         (Choice | AwtList,"removeAll","()V") => Self::Options(Options::Clear),
         (AwtList,"deselect","(I)V") => Self::Options(Options::Select(false)),
+        (AwtList,"isIndexSelected"|"isSelected","(I)Z") => Self::Options(Options::IsSelected),
+        (AwtList,"getSelectedIndexes","()[I") => Self::Options(Options::Indexes),
         (AwtList,"getSelectedItems","()[Ljava/lang/String;") => Self::Options(Options::Items),
         (AwtList,"getRows","()I") => Self::Get(COLUMNS),
         (AwtList,"isMultipleMode","()Z") => Self::Get(BASE+2),
@@ -218,6 +646,8 @@ impl Method {
         (Scrollbar,"<init>","(I)V") => Self::Control(Control::Bar(1)),
         (Scrollbar,"<init>","(IIIII)V") => Self::Control(Control::Bar(5)),
         (Scrollbar,"getAccessibleContext","()Ljavax/accessibility/AccessibleContext;") => Self::Accessible("SCROLL_BAR"),
+        (Scrollbar,"getValueIsAdjusting","()Z") => Self::Get(BASE+7),
+        (Scrollbar,"setValueIsAdjusting","(Z)V") => Self::Control(Control::Adjusting),
         (Scrollbar,"getOrientation","()I") => Self::Get(BASE),
         (Scrollbar,"getValue","()I") => Self::Get(BASE+1),
         (Scrollbar,"getVisibleAmount" | "getVisible","()I") => Self::Get(BASE+2),
@@ -255,10 +685,14 @@ impl Method {
         (ScrollPaneAdjustable, "setValue", "(I)V") => Self::Scroll(Scroll::Value),
         (ScrollPaneAdjustable, "addAdjustmentListener", "(Ljava/awt/event/AdjustmentListener;)V") => Self::Listen(3),
         (AdjustmentListener, "adjustmentValueChanged", "(Ljava/awt/event/AdjustmentEvent;)V") => Self::Abstract,
+        (TextEvent, "<init>", "(Ljava/lang/Object;I)V") => Self::Event(EventOp::New),
+        (ItemEvent, "<init>", "(Ljava/awt/ItemSelectable;ILjava/lang/Object;I)V") => Self::Event(EventOp::Item),
+        (AdjustmentEvent, "<init>", "(Ljava/awt/Adjustable;III)V") => Self::Event(EventOp::Adjustment(false)),
+        (AdjustmentEvent, "<init>", "(Ljava/awt/Adjustable;IIIZ)V") => Self::Event(EventOp::Adjustment(true)),
         (AdjustmentEvent, "getValue", "()I") => Self::Get(2),
         (AdjustmentEvent, "getAdjustable", "()Ljava/awt/Adjustable;") => Self::Get(0),
-        (AdjustmentEvent, "getAdjustmentType", "()I") => Self::Constant(5),
-        (AdjustmentEvent, "getValueIsAdjusting", "()Z") => Self::Constant(0),
+        (AdjustmentEvent, "getAdjustmentType", "()I") => Self::Get(3),
+        (AdjustmentEvent, "getValueIsAdjusting", "()Z") => Self::Get(4),
         (Frame, "<init>", "()V") => Self::Init(true, false),
         (Frame, "<init>", "(Ljava/lang/String;)V") => Self::Init(true, true),
         (Button | Label | TextField | Checkbox, "<init>", "()V") => Self::Init(false, false),
@@ -279,6 +713,13 @@ impl Method {
         (FlowLayout, "<init>", "()V") => Self::Flow(0),
         (FlowLayout, "<init>", "(I)V") => Self::Flow(1),
         (FlowLayout, "<init>", "(III)V") => Self::Flow(3),
+        (FlowLayout, "getAlignOnBaseline", "()Z") => Self::Get(3),
+        (FlowLayout, "setAlignOnBaseline", "(Z)V") => Self::Set(3, 1),
+        (Container, "getInsets" | "insets", "()Ljava/awt/Insets;") => Self::Insets(name == "getInsets"),
+        (LayoutManager, "preferredLayoutSize" | "minimumLayoutSize", "(Ljava/awt/Container;)Ljava/awt/Dimension;") => Self::Abstract,
+        (LayoutManager, "layoutContainer", "(Ljava/awt/Container;)V") => Self::Abstract,
+        (FlowLayout | GridLayout | CardLayout | BorderLayout | GridBagLayout,
+            "preferredLayoutSize" | "minimumLayoutSize", "(Ljava/awt/Container;)Ljava/awt/Dimension;") => Self::LayoutSize(name == "preferredLayoutSize"),
         (FlowLayout, "getAlignment", "()I") => Self::Get(layout::ALIGN),
         (FlowLayout, "setAlignment", "(I)V") => Self::Set(layout::ALIGN, 1),
         (GridLayout, "<init>", "()V") => Self::Grid(0),
@@ -304,9 +745,9 @@ impl Method {
         (GridLayout | FlowLayout | BorderLayout | CardLayout, "getVgap", "()I") => Self::Get(layout::VGAP),
         (GridLayout | FlowLayout | BorderLayout | CardLayout, "setHgap", "(I)V") => Self::Set(layout::HGAP, 1),
         (GridLayout | FlowLayout | BorderLayout | CardLayout, "setVgap", "(I)V") => Self::Set(layout::VGAP, 1),
-        (Frame, "setTitle", "(Ljava/lang/String;)V") => Self::Set(TEXT, 1),
+        (Frame, "setTitle", "(Ljava/lang/String;)V") => Self::Property(Property::Set(TEXT, "title")),
         (Frame, "getTitle", STRING) => Self::Get(TEXT),
-        (Label | TextComponent, "setText", "(Ljava/lang/String;)V") => Self::Set(TEXT, 1),
+        (Label, "setText", "(Ljava/lang/String;)V") => Self::Set(TEXT, 1),
         (Label | TextComponent, "getText", STRING) => Self::Get(TEXT),
         (Button | Checkbox | MenuItem, "setLabel", "(Ljava/lang/String;)V") => Self::Set(TEXT, 1),
         (Button | Checkbox | MenuItem, "getLabel", STRING) => Self::Get(TEXT),
@@ -338,6 +779,8 @@ impl Method {
         (Menu | MenuBar, "remove", "(I)V") => Self::MenuOp(menu::Operation::RemoveIndex),
         (Menu | MenuBar, "remove", "(Ljava/awt/MenuComponent;)V") => Self::MenuOp(menu::Operation::Remove),
         (Menu, "removeAll", "()V") => Self::MenuOp(menu::Operation::Clear),
+        (MenuComponent, "getFont", "()Ljava/awt/Font;") => Self::Get(FONT),
+        (MenuComponent, "setFont", "(Ljava/awt/Font;)V") => Self::Set(FONT,1),
         (MenuBar, "getAccessibleContext", "()Ljavax/accessibility/AccessibleContext;") => Self::Accessible("MENU_BAR"),
         (Menu, "getAccessibleContext", "()Ljavax/accessibility/AccessibleContext;") => Self::Accessible("MENU"),
         (PopupMenu, "getAccessibleContext", "()Ljavax/accessibility/AccessibleContext;") => Self::Accessible("POPUP_MENU"),
@@ -353,18 +796,34 @@ impl Method {
         (ItemEvent, "getItemSelectable", "()Ljava/awt/ItemSelectable;") => Self::Get(0),
         (Button | MenuItem, "setActionCommand", "(Ljava/lang/String;)V") => Self::Set(COMMAND, 1),
         (Button | MenuItem, "getActionCommand", STRING) => Self::ActionCommand,
-        (AwtList | Button | MenuItem, "addActionListener", "(Ljava/awt/event/ActionListener;)V") => Self::Listen(LISTENERS),
+        (AwtList | Button | MenuItem | TextField, "addActionListener", "(Ljava/awt/event/ActionListener;)V") => Self::Listen(LISTENERS),
         (ActionListener, "actionPerformed", ACTION) => Self::Abstract,
         (AWTEvent, "getID", "()I") => Self::Get(1),
         (ActionEvent, "getActionCommand", STRING) => Self::Get(2),
-        (Container, "add", "(Ljava/awt/Component;)Ljava/awt/Component;") => Self::Add,
-        (Container, "add", "(Ljava/awt/Component;Ljava/lang/Object;)V") => Self::Constrained(false),
-        (Container, "add", "(Ljava/lang/String;Ljava/awt/Component;)Ljava/awt/Component;") => Self::Constrained(true),
+        (ContainerAdapter,"<init>","()V") => Self::Empty,
+        (ContainerListener,"componentAdded" | "componentRemoved","(Ljava/awt/event/ContainerEvent;)V") => Self::Abstract,
+        (ContainerAdapter,"componentAdded" | "componentRemoved","(Ljava/awt/event/ContainerEvent;)V") => Self::Empty,
+        (ContainerEvent,"<init>","(Ljava/awt/Container;ILjava/awt/Component;)V") => Self::Tree(Tree::New),
+        (ContainerEvent,"getContainer","()Ljava/awt/Container;") => Self::Get(0),
+        (ContainerEvent,"getChild","()Ljava/awt/Component;") => Self::Get(2),
+        (Container,"addContainerListener","(Ljava/awt/event/ContainerListener;)V") => Self::Listen(container::LISTENERS),
+        (Container,"removeContainerListener","(Ljava/awt/event/ContainerListener;)V") => Self::Event(EventOp::Remove(container::LISTENERS)),
+        (Container,"getContainerListeners","()[Ljava/awt/event/ContainerListener;") => Self::Event(EventOp::List(container::LISTENERS,"[Ljava/awt/event/ContainerListener;")),
+        (Container,"isAncestorOf","(Ljava/awt/Component;)Z") => Self::Tree(Tree::Ancestor),
+        (Container,"removeAll","()V") => Self::Tree(Tree::Clear),
+        (Container,"getComponents","()[Ljava/awt/Component;") => Self::Tree(Tree::All),
+        (Container,"getComponentZOrder","(Ljava/awt/Component;)I") => Self::Tree(Tree::Order),
+        (Container,"addImpl","(Ljava/awt/Component;Ljava/lang/Object;I)V") => Self::Tree(Tree::Insert),
+        (Container,"add","(Ljava/awt/Component;I)Ljava/awt/Component;") => Self::Tree(Tree::Add(false,false,true)),
+        (Container,"add","(Ljava/awt/Component;Ljava/lang/Object;I)V") => Self::Tree(Tree::Add(false,true,true)),
+        (Container, "add", "(Ljava/awt/Component;)Ljava/awt/Component;") => Self::Tree(Tree::Add(false,false,false)),
+        (Container, "add", "(Ljava/awt/Component;Ljava/lang/Object;)V") => Self::Tree(Tree::Add(false,true,false)),
+        (Container, "add", "(Ljava/lang/String;Ljava/awt/Component;)Ljava/awt/Component;") => Self::Tree(Tree::Add(true,true,false)),
         (Container, "getComponentCount", "()I") => Self::Get(COUNT),
         (Container, "getLayout", "()Ljava/awt/LayoutManager;") => Self::Get(LAYOUT),
         (Container, "setLayout", "(Ljava/awt/LayoutManager;)V") => Self::Set(LAYOUT, 1),
-        (Component, "setSize", "(II)V") => Self::Set(WIDTH, 2),
-        (Component, "setSize", "(Ljava/awt/Dimension;)V") => Self::DimensionArg,
+        (Component, "setSize", "(II)V") => Self::Event(EventOp::Bounds(WIDTH,2)),
+        (Component, "setSize", "(Ljava/awt/Dimension;)V") => Self::Event(EventOp::ObjectBounds(WIDTH,2)),
         (Component, "getSize", "()Ljava/awt/Dimension;") => Self::Geometry(Geo::Copy(WIDTH,false)),
         (Component, "getSize", "(Ljava/awt/Dimension;)Ljava/awt/Dimension;") => Self::Geometry(Geo::Copy(WIDTH,true)),
         (Component, "getLocation", "()Ljava/awt/Point;") => Self::Geometry(Geo::Copy(X,false)),
@@ -377,13 +836,27 @@ impl Method {
         (Component, "getComponentAt", "(Ljava/awt/Point;)Ljava/awt/Component;") => Self::Geometry(Geo::Hit(false,true)),
         (Container, "findComponentAt", "(II)Ljava/awt/Component;") => Self::Geometry(Geo::Hit(true,false)),
         (Container, "findComponentAt", "(Ljava/awt/Point;)Ljava/awt/Component;") => Self::Geometry(Geo::Hit(true,true)),
-        (Component, "getPreferredSize", "()Ljava/awt/Dimension;") => Self::Geometry(Geo::Size(PREFERRED)),
-        (Component, "getMinimumSize", "()Ljava/awt/Dimension;") => Self::Geometry(Geo::Size(MINIMUM)),
-        (Component, "setPreferredSize", "(Ljava/awt/Dimension;)V") => Self::Set(PREFERRED,1),
-        (Component, "setMinimumSize", "(Ljava/awt/Dimension;)V") => Self::Set(MINIMUM,1),
+        (Component | MenuComponent, "getName", STRING) => Self::Property(Property::Name(class == MenuComponent)),
+        (Component | MenuComponent, "setName", "(Ljava/lang/String;)V") => Self::Property(Property::Set(NAME, "name")),
+        (Component, "isPreferredSizeSet", "()Z") => Self::Style(Style::IsSet(PREFERRED)),
+        (Component, "isMinimumSizeSet", "()Z") => Self::Style(Style::IsSet(MINIMUM)),
+        (Component, "isMaximumSizeSet", "()Z") => Self::Style(Style::IsSet(MAXIMUM)),
+        (Component, "getMaximumSize", "()Ljava/awt/Dimension;") => Self::Geometry(Geo::Size(MAXIMUM)),
+        (Component, "setMaximumSize", "(Ljava/awt/Dimension;)V") => Self::Property(Property::Set(MAXIMUM, "maximumSize")),
+        (Component, "getAlignmentX" | "getAlignmentY", "()F") => Self::Geometry(Geo::Alignment(Some(name == "getAlignmentX"))),
+        (LayoutManager2, "maximumLayoutSize", "(Ljava/awt/Container;)Ljava/awt/Dimension;") => Self::Abstract,
+        (LayoutManager2, "getLayoutAlignmentX" | "getLayoutAlignmentY", "(Ljava/awt/Container;)F") => Self::Abstract,
+        (LayoutManager2, "invalidateLayout", "(Ljava/awt/Container;)V") => Self::Abstract,
+        (GridBagLayout | CardLayout | BorderLayout, "maximumLayoutSize", "(Ljava/awt/Container;)Ljava/awt/Dimension;") => Self::Geometry(Geo::LayoutMaximum),
+        (GridBagLayout | CardLayout | BorderLayout, "getLayoutAlignmentX" | "getLayoutAlignmentY", "(Ljava/awt/Container;)F") => Self::Geometry(Geo::Alignment(None)),
+        (GridBagLayout | CardLayout | BorderLayout, "invalidateLayout", "(Ljava/awt/Container;)V") => Self::Empty,
+        (Component, "getPreferredSize" | "preferredSize", "()Ljava/awt/Dimension;") => Self::Geometry(Geo::Size(PREFERRED)),
+        (Component, "getMinimumSize" | "minimumSize", "()Ljava/awt/Dimension;") => Self::Geometry(Geo::Size(MINIMUM)),
+        (Component, "setPreferredSize", "(Ljava/awt/Dimension;)V") => Self::Property(Property::Set(PREFERRED, "preferredSize")),
+        (Component, "setMinimumSize", "(Ljava/awt/Dimension;)V") => Self::Property(Property::Set(MINIMUM, "minimumSize")),
         (Component, "getBaseline", "(II)I") => Self::Constant(-1),
         (Component, "applyComponentOrientation", "(Ljava/awt/ComponentOrientation;)V") => Self::Geometry(Geo::Apply),
-        (Component, "setComponentOrientation", "(Ljava/awt/ComponentOrientation;)V") => Self::Set(ORIENTATION,1),
+        (Component, "setComponentOrientation", "(Ljava/awt/ComponentOrientation;)V") => Self::Property(Property::Set(ORIENTATION, "componentOrientation")),
         (Component, "getComponentOrientation", "()Ljava/awt/ComponentOrientation;") => Self::Geometry(Geo::Orientation),
         (ComponentOrientation, "isLeftToRight", "()Z") => Self::Get(0),
         (ComponentOrientation, "isHorizontal", "()Z") => Self::Constant(1),
@@ -391,26 +864,51 @@ impl Method {
         (GridBagLayout, "getLayoutDimensions", "()[[I") => Self::Measure(measurement::Query::Axes(false)),
         (GridBagLayout, "getLayoutWeights", "()[[D") => Self::Measure(measurement::Query::Axes(true)),
         (GridBagLayout, "location", "(II)Ljava/awt/Point;") => Self::Measure(measurement::Query::Location),
-        (Component, "setBounds", "(IIII)V") => Self::Set(X, 4),
-        (Component, "setLocation", "(II)V") => Self::Set(X, 2),
+        (Component, "setBounds", "(Ljava/awt/Rectangle;)V") => Self::Event(EventOp::ObjectBounds(X,4)),
+        (Component, "setLocation", "(Ljava/awt/Point;)V") => Self::Event(EventOp::ObjectBounds(X,2)),
+        (Component, "setBounds", "(IIII)V") => Self::Event(EventOp::Bounds(X,4)),
+        (Component, "setLocation", "(II)V") => Self::Event(EventOp::Bounds(X,2)),
         (Component, "getX", "()I") => Self::Geometry(Geo::Axis(X)),
         (Component, "getY", "()I") => Self::Geometry(Geo::Axis(Y)),
         (Component, "getWidth", "()I") => Self::Geometry(Geo::Axis(WIDTH)),
         (Component, "getHeight", "()I") => Self::Geometry(Geo::Axis(HEIGHT)),
         (Component, "getParent", "()Ljava/awt/Container;") => Self::Get(PARENT),
-        (Component, "setVisible", "(Z)V") => Self::Flag(HIDDEN, true),
+        (Component, "setVisible", "(Z)V") => Self::Event(EventOp::Visible),
         (Component, "isVisible", "()Z") => Self::Flag(HIDDEN, false),
         (Component, "setEnabled", "(Z)V") => Self::Flag(DISABLED, true),
         (Component, "isEnabled", "()Z") => Self::Flag(DISABLED, false),
-        (Dialog, "<init>", "(Ljava/awt/Frame;)V") => Self::WindowOp(window::Operation::Init(false,false)),
+        (Window, "<init>", "(Ljava/awt/Frame;)V" | "(Ljava/awt/Window;)V") => Self::WindowOp(window::Operation::Init(false,false)),
+        (Window, "getAccessibleContext", "()Ljavax/accessibility/AccessibleContext;") => Self::Accessible("WINDOW"),
+        (Window, "getParent", "()Ljava/awt/Container;") => Self::Get(window::OWNER),
+        (Window, "getOpacity", "()F") => Self::Get(window::OPACITY),
+        (Window | Frame | Dialog, "setOpacity", "(F)V") => Self::WindowOp(window::Operation::Opacity),
+        (Frame | Dialog, "setUndecorated", "(Z)V") => Self::WindowOp(window::Operation::Decorate),
+        (Frame | Dialog, "isUndecorated", "()Z") => Self::Get(window::BARE),
+        (Dialog, "<init>", "(Ljava/awt/Frame;)V" | "(Ljava/awt/Dialog;)V" | "(Ljava/awt/Window;)V") => Self::WindowOp(window::Operation::Init(false,false)),
         (Dialog, "<init>", "(Ljava/awt/Frame;Z)V") => Self::WindowOp(window::Operation::Init(false,true)),
-        (Dialog, "<init>", "(Ljava/awt/Frame;Ljava/lang/String;)V" | "(Ljava/awt/Dialog;Ljava/lang/String;)V") => Self::WindowOp(window::Operation::Init(true,false)),
+        (Dialog, "<init>", "(Ljava/awt/Frame;Ljava/lang/String;)V" | "(Ljava/awt/Dialog;Ljava/lang/String;)V" | "(Ljava/awt/Window;Ljava/lang/String;)V") => Self::WindowOp(window::Operation::Init(true,false)),
         (Dialog, "<init>", "(Ljava/awt/Frame;Ljava/lang/String;Z)V" | "(Ljava/awt/Dialog;Ljava/lang/String;Z)V") => Self::WindowOp(window::Operation::Init(true,true)),
         (Dialog, "getTitle", STRING) => Self::Get(TEXT),
-        (Dialog, "setTitle", "(Ljava/lang/String;)V") => Self::Set(TEXT,1),
+        (Dialog, "setTitle", "(Ljava/lang/String;)V") => Self::Property(Property::Set(TEXT, "title")),
         (Dialog, "isModal", "()Z") => Self::Get(CHECKED),
         (Dialog, "setModal", "(Z)V") => Self::Set(CHECKED,1),
         (Dialog, "getAccessibleContext", "()Ljavax/accessibility/AccessibleContext;") => Self::Accessible("DIALOG"),
+        (Frame, "getFrames", "()[Ljava/awt/Frame;") => Self::WindowOp(window::Operation::List(window::Filter::Frames)),
+        (Window, "getWindows", "()[Ljava/awt/Window;") => Self::WindowOp(window::Operation::List(window::Filter::All)),
+        (Window, "getOwnerlessWindows", "()[Ljava/awt/Window;") => Self::WindowOp(window::Operation::List(window::Filter::Ownerless)),
+        (Window, "getOwnedWindows", "()[Ljava/awt/Window;") => Self::WindowOp(window::Operation::List(window::Filter::Owned)),
+        (Window, "isAlwaysOnTop", "()Z") => Self::WindowOp(window::Operation::IsAlwaysOnTop),
+        (Window, "setAlwaysOnTop", "(Z)V") => Self::WindowOp(window::Operation::AlwaysOnTop),
+        (Window, "toFront", "()V") => Self::WindowOp(window::Operation::Order(true)),
+        (Window, "toBack", "()V") => Self::WindowOp(window::Operation::Order(false)),
+        (Window, "isActive", "()Z") => Self::WindowOp(window::Operation::Active(false)),
+        (Window, "isFocused", "()Z") => Self::WindowOp(window::Operation::Focused),
+        (KeyboardFocusManager,"getActiveWindow","()Ljava/awt/Window;") => Self::WindowOp(window::Operation::Active(true)),
+        (Window, "addWindowFocusListener", "(Ljava/awt/event/WindowFocusListener;)V") => Self::Listen(window::FOCUS),
+        (Window, "getWindowFocusListeners", "()[Ljava/awt/event/WindowFocusListener;") => Self::Event(EventOp::List(window::FOCUS,"[Ljava/awt/event/WindowFocusListener;")),
+        (Window, "removeWindowFocusListener", "(Ljava/awt/event/WindowFocusListener;)V") => Self::Event(EventOp::Remove(window::FOCUS)),
+        (WindowFocusListener,"windowGainedFocus"|"windowLostFocus",WINDOW_EVENT) => Self::Abstract,
+        (WindowAdapter,"windowGainedFocus"|"windowLostFocus",WINDOW_EVENT) => Self::Empty,
         (Window, "getOwner", "()Ljava/awt/Window;") => Self::Get(window::OWNER),
         (Window, "pack", "()V") => Self::WindowOp(window::Operation::Pack),
         (Window, "setVisible", "(Z)V") => Self::WindowOp(window::Operation::Visible),
@@ -418,6 +916,23 @@ impl Method {
         (Frame | Dialog, "isResizable", "()Z") => Self::Flag(window::FIXED,false),
         (Frame | Dialog, "setResizable", "(Z)V") => Self::Flag(window::FIXED,true),
         (Window, "addWindowListener", "(Ljava/awt/event/WindowListener;)V") => Self::Listen(window::LISTENERS),
+        (Window, "setLocationRelativeTo", "(Ljava/awt/Component;)V") => Self::FrameOp(FrameOp::Relative),
+        (Frame, "setState", "(I)V") => Self::FrameOp(FrameOp::Change(true)),
+        (Frame, "setExtendedState", "(I)V") => Self::FrameOp(FrameOp::Change(false)),
+        (Frame, "getState", "()I") => Self::FrameOp(FrameOp::Icon),
+        (Frame, "getExtendedState", "()I") => Self::Get(frame::STATE),
+        (Window, "addWindowStateListener", "(Ljava/awt/event/WindowStateListener;)V") => Self::Listen(frame::LISTENERS),
+        (Window, "getWindowStateListeners", "()[Ljava/awt/event/WindowStateListener;") => Self::Event(EventOp::List(frame::LISTENERS,"[Ljava/awt/event/WindowStateListener;")),
+        (Window, "removeWindowStateListener", "(Ljava/awt/event/WindowStateListener;)V") => Self::Event(EventOp::Remove(frame::LISTENERS)),
+        (WindowStateListener,"windowStateChanged",WINDOW_EVENT) => Self::Abstract,
+        (WindowAdapter,"windowStateChanged",WINDOW_EVENT) => Self::Empty,
+        (WindowEvent,"<init>","(Ljava/awt/Window;I)V") => Self::FrameOp(FrameOp::Event(false,false)),
+        (WindowEvent,"<init>","(Ljava/awt/Window;III)V") => Self::FrameOp(FrameOp::Event(false,true)),
+        (WindowEvent,"<init>","(Ljava/awt/Window;ILjava/awt/Window;)V") => Self::FrameOp(FrameOp::Event(true,false)),
+        (WindowEvent,"<init>","(Ljava/awt/Window;ILjava/awt/Window;II)V") => Self::FrameOp(FrameOp::Event(true,true)),
+        (WindowEvent,"getOldState","()I") => Self::Get(2),
+        (WindowEvent,"getNewState","()I") => Self::Get(3),
+        (WindowEvent,"getOppositeWindow","()Ljava/awt/Window;") => Self::Get(4),
         (WindowAdapter, "<init>", "()V") => Self::Empty,
         (WindowListener, "windowOpened" | "windowClosing" | "windowClosed" | "windowIconified" | "windowDeiconified" | "windowActivated" | "windowDeactivated", WINDOW_EVENT) => Self::Abstract,
         (WindowAdapter, "windowOpened" | "windowClosing" | "windowClosed" | "windowIconified" | "windowDeiconified" | "windowActivated" | "windowDeactivated", WINDOW_EVENT) => Self::Empty,
@@ -426,7 +941,21 @@ impl Method {
     }
 
     pub(super) fn access(self) -> u16 {
-        if matches!(self, Self::Later | Self::DispatchThread) {
+        if matches!(self, Self::Ime(Ime::NewContext) | Self::WindowOp(window::Operation::List(window::Filter::Frames | window::Filter::All | window::Filter::Ownerless))) {
+            PUBLIC | STATIC
+        } else if matches!(self, Self::WindowOp(window::Operation::AlwaysOnTop | window::Operation::IsAlwaysOnTop)) {
+            PUBLIC | FINAL
+        } else if matches!(self, Self::Property(Property::Fire(None | Some(Primitive::Int | Primitive::Boolean))) | Self::Ime(Ime::InitContext)) {
+            PROTECTED
+        } else if let Self::Drag(op) = self {
+            op.access()
+        } else if let Self::Transfer(op) = self {
+            op.access()
+        } else if let Self::Keys(op) = self {
+            op.access()
+        } else if matches!(self,Self::Tree(Tree::Insert)) {
+            PROTECTED
+        } else if matches!(self, Self::Later | Self::DispatchThread | Self::Input(Input::Mask) | Self::Focus(Focus::Manager)) {
             PUBLIC | STATIC
         } else if matches!(self, Self::Abstract) {
             PUBLIC | ABSTRACT
@@ -445,14 +974,21 @@ impl Method {
         match self {
             Self::Repaint(arg, timed) => canvas::repaint(arg, timed, l, c),
             Self::Units => {
-                field(class, 6, 0, c);
-                field(class, 7, 0, c);
+                field(class, 13, 0, c);
+                field(class, 14, 0, c);
                 c.push(W::I32Mul);
             }
-            Self::MousePoint => {
-                field(class, 3, 0, c);
-                field(class, 4, 0, c);
-                c.push(W::StructNew(l.builtin_instance(point::OWNER)));
+            Self::Keys(op) => return op.emit(class,l,c),
+            Self::Transfer(op) => return op.emit(class,l,c),
+            Self::Drag(op) => return op.emit(class,l,c),
+            Self::Style(op) => return op.emit(class,l,c),
+            Self::Input(op) => return op.emit(class,l,c),
+            Self::DoLayout => c.extend([W::LocalGet(0), W::Call(virtual_call(Builtin::Desktop(Container), "layout", "()V", l)?)]),
+            Self::Invalidate => custom::invalidate(l, c)?,
+            Self::Layout => {
+                custom::layout(l, c)?;
+                Self::Synchronize.emit(class, l, c)?;
+                return Ok(vec![PAYLOAD]);
             }
             Self::Synchronize => {
                 if let Some(d) = l.browser {
@@ -480,6 +1016,9 @@ impl Method {
             Self::Options(op) => return op.emit(class, l, c),
             Self::Empty => {}
             Self::Abstract => c.push(W::Unreachable),
+            Self::Click => return access::actions::Op::Dispatch.emit(class,l,c),
+            Self::Ime(op) => return op.emit(class, l, c),
+            Self::Edit(op) => return op.emit(class,l,c),
             Self::TextInit(text) => {
                 Self::Init(false, text).emit(class, l, c)?;
                 let arg = if text { 2 } else { 1 };
@@ -500,7 +1039,18 @@ impl Method {
                 put(component, 0, CHECKED, W::LocalGet(2), c);
             }
             Self::Accessible(role) => {
-                let context = Builtin::Beans(beans::Class::AccessibleWidget);
+                let context = Builtin::Beans(match role {
+                    "TEXT" => beans::Class::AccessibleEditor,
+                    "PUSH_BUTTON" => beans::Class::AccessibleButton,
+                    "CHECK_BOX" if class == l.classes.load_builtin(Builtin::Desktop(Checkbox)) => beans::Class::AccessibleCheck,
+                    "SCROLL_BAR" => beans::Class::AccessibleSlider,
+                    "LIST" => beans::Class::AccessibleList,
+                    "COMBO_BOX" => beans::Class::AccessibleChoice,
+                    "MENU_BAR" => beans::Class::AccessibleMenuBar,
+                    "MENU_ITEM" | "MENU" | "POPUP_MENU" => beans::Class::AccessibleMenuItem,
+                    "CHECK_BOX" => beans::Class::AccessibleMenuCheck,
+                    _ => beans::Class::AccessibleWidget,
+                });
                 let ty = l.builtin_instance(context);
                 let ctor = beans::accessibility_constructor(class, context, "()V", l)?;
                 field(component, CONTEXT, 0, c);
@@ -523,6 +1073,7 @@ impl Method {
                     W::GlobalGet(l.object_constant(roles, role).index),
                     c,
                 );
+                put(ty, 1, access::OWNER, W::LocalGet(0), c);
                 put(component, 0, CONTEXT, W::LocalGet(1), c);
                 c.push(W::End);
                 field(component, CONTEXT, 0, c);
@@ -535,6 +1086,10 @@ impl Method {
                 ]);
                 c.extend(exceptions::throw_new(l.exception(HEADLESS)));
                 c.push(W::End);
+                let editor_class = l.classes.load_builtin(Builtin::Desktop(TextComponent));
+                if text && l.classes.is_subclass(class, editor_class) {
+                    editor::normalize(l,c);
+                }
                 put(
                     component,
                     0,
@@ -543,17 +1098,21 @@ impl Method {
                     c,
                 );
                 if frame {
+                    put(component, 0, window::OPACITY, W::F32Const(1f32.into()), c);
                     let border = l.builtin_instance(Builtin::Desktop(BorderLayout));
                     put(component, 0, LAYOUT, W::StructNewDefault(border), c);
                     put(component, 0, HIDDEN, W::I32Const(1), c);
                     if let Some(display) = l.browser {
-                        put(component, 0, NEXT, W::GlobalGet(display.roots), c);
-                        c.extend([W::LocalGet(0), W::GlobalSet(display.roots)]);
+                        window::append(display.roots, component, if text {2} else {1}, c);
+                        return Ok(vec![PAYLOAD]);
                     }
                 }
             }
             Self::Get(index) => field(class, index, 0, c),
             Self::Set(index, count) => {
+                if index == LAYOUT {
+                    put(component, 0, LAYOUT_VALID, W::I32Const(0), c);
+                }
                 if (index == X || index == WIDTH) && count >= 2 {
                     put(component, 0, MEASURED, NIL, c);
                 }
@@ -578,6 +1137,15 @@ impl Method {
                     c.push(W::I32Eqz);
                 }
             }
+            Self::LayoutSize(preferred) => return sizing::emit(class, preferred, l, c),
+            Self::Insets(delegate) => {
+                if delegate {
+                    c.extend([W::LocalGet(0), W::Call(virtual_call(Builtin::Desktop(Container), "insets", "()Ljava/awt/Insets;", l)?)]);
+                } else {
+                    c.push(W::StructNewDefault(l.builtin_instance(point::INSETS)));
+                }
+            }
+            Self::Property(op) => return op.emit(class, l, c),
             Self::WindowOp(op) => return op.emit(class, l, c),
             Self::Flow(args) => layout::flow(class, args, c),
             Self::Grid(args) => layout::grid(class, args, l, c),
@@ -588,109 +1156,16 @@ impl Method {
             Self::Geometry(op) => return op.emit(l, c),
             Self::Scroll(op) => return op.emit(l, c),
             Self::Measure(op) => return op.emit(l, c),
-            Self::DimensionArg => {
-                put(component, 0, MEASURED, NIL, c);
-                null_check(l, c);
-                let dim = l.classes.load_builtin(point::DIMENSION);
-                for index in 0..2 {
-                    c.extend([W::LocalGet(0), cast(component)]);
-                    field(dim, index, 1, c);
-                    c.push(store(component, WIDTH + index));
-                }
-            }
+            Self::FrameOp(op) => return op.emit(class, l, c),
+            Self::Focus(op) => return op.emit(class, l, c),
+            Self::Event(op) => return op.emit(class, l, c),
             Self::ActionCommand => command(component, 0, c),
-            Self::Add | Self::Constrained(_) => {
-                let component = l.classes.load_builtin(COMPONENT);
-                let scratch = if matches!(self, Self::Add) { 2 } else { 3 };
-                if matches!(self, Self::Constrained(true)) {
-                    // Normalize add(String, Component) to the component-first order.
-                    c.extend([
-                        W::LocalGet(1),
-                        W::LocalGet(2),
-                        W::LocalSet(1),
-                        W::LocalSet(2),
-                    ]);
-                }
-                null_check(l, c);
-                // Reject cycles before mutating either end of the child list.
-                c.extend([
-                    W::LocalGet(0),
-                    W::LocalSet(scratch),
-                    W::Loop(BlockType::Empty),
-                    W::LocalGet(scratch),
-                    W::LocalGet(1),
-                    W::RefEq,
-                    W::If(BlockType::Empty),
-                ]);
-                c.extend(exceptions::throw_new(
-                    l.exception(Builtin::IllegalArgumentException),
-                ));
-                c.push(W::End);
-                field(component, PARENT, scratch, c);
-                c.extend([
-                    W::LocalTee(scratch),
-                    W::RefIsNull,
-                    W::I32Eqz,
-                    W::BrIf(0),
-                    W::End,
-                ]);
-                field(component, PARENT, 1, c);
-                c.extend([
-                    W::RefIsNull,
-                    W::I32Eqz,
-                    W::LocalGet(1),
-                    W::RefTestNonNull(HeapType::Concrete(
-                        l.classes.load_builtin(Builtin::Desktop(Window)),
-                    )),
-                    W::I32Or,
-                    W::If(BlockType::Empty),
-                ]);
-                c.extend(exceptions::throw_new(
-                    l.exception(Builtin::IllegalArgumentException),
-                ));
-                c.push(W::End);
-                if matches!(self, Self::Constrained(_)) {
-                    layout::constraint(component, scratch, l, c);
-                    bag::add(component, l, c)?;
-                }
-                layout::add_card(component, matches!(self, Self::Constrained(_)), l, c);
-                // A ScrollPane replaces its sole child when another is added.
-                c.extend([
-                    W::LocalGet(0),
-                    W::RefTestNonNull(HeapType::Concrete(
-                        l.classes.load_builtin(Builtin::Desktop(ScrollPane)),
-                    )),
-                    W::If(BlockType::Empty),
-                ]);
-                field(component, FIRST, 0, c);
-                c.extend([
-                    W::LocalTee(scratch),
-                    W::RefIsNull,
-                    W::I32Eqz,
-                    W::If(BlockType::Empty),
-                ]);
-                put(component, scratch, PARENT, NIL, c);
-                put(component, 0, LAST, NIL, c);
-                put(component, 0, COUNT, W::I32Const(0), c);
-                c.extend([W::End, W::End]);
-                put(component, 1, PARENT, W::LocalGet(0), c);
-                field(component, LAST, 0, c);
-                c.extend([W::LocalTee(scratch), W::RefIsNull, W::If(BlockType::Empty)]);
-                put(component, 0, FIRST, W::LocalGet(1), c);
-                c.push(W::Else);
-                put(component, scratch, NEXT, W::LocalGet(1), c);
-                c.push(W::End);
-                put(component, 0, LAST, W::LocalGet(1), c);
-                c.extend([W::LocalGet(0), cast(component)]);
-                field(component, COUNT, 0, c);
-                c.extend([W::I32Const(1), W::I32Add, store(component, COUNT)]);
-                if !matches!(self, Self::Constrained(false)) {
-                    c.push(W::LocalGet(1));
-                }
-                return Ok(vec![PAYLOAD]);
-            }
+            Self::Tree(op) => return op.emit(class, l, c),
             Self::MenuOp(op) => return op.emit(class, l, c),
             Self::Listen(slot) => {
+                if matches!(slot, focus::LISTENERS | window::FOCUS) && let Some(d) = l.browser {
+                    c.extend([W::I32Const(1), W::GlobalSet(d.track_focus)]);
+                }
                 let link = l.builtin_instance(LINK);
                 c.extend([
                     W::LocalGet(1),

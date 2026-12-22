@@ -122,7 +122,7 @@ fn skip_attributes(input: &mut Reader<'_>) -> Result<()> {
 
 // Decouple opcodes from their operands for late compilation. Switch tables
 // include the original alignment padding because their targets are PC-relative.
-fn operands(input: &mut Reader<'_>, op: u8, pc: usize) -> Result<()> {
+pub(crate) fn operands(input: &mut Reader<'_>, op: u8, pc: usize) -> Result<()> {
     let n = match op {
         0x10 | 0x12 | 0x15..=0x19 | 0x36..=0x3a | 0xa9 | 0xbc => 1,
         0x11

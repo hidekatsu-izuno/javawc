@@ -15,8 +15,8 @@ impl Registry {
         let node = l.classes.load("[Ljava/lang/Object;")?;
         Ok(Self {
             node,
-            head: l.global(Value::Ref(node)),
-            count: l.global(Value::Int),
+            head: l.builtin_global("java/lang/instrument/loadedHead", Value::Ref(node)),
+            count: l.builtin_global("java/lang/instrument/loadedCount", Value::Int),
         })
     }
 
@@ -43,6 +43,11 @@ pub(super) fn snapshot<R: Read + Seek>(
     c: &mut Vec<W<'static>>,
 ) -> Result<Vec<ValType>> {
     let array = l.classes.load("[Ljava/lang/Class;")?;
+    if l.agent_classes.is_none() && l.classes.shared_builtin_state() && l.uses_runtime_modules() {
+        // A class defined by the system loader may receive the launcher image's
+        // instrumentation instance. Its snapshot must see the same mirrors.
+        l.agent_classes = Some(Registry::new(l)?);
+    }
     let Some(reg) = l.agent_classes else {
         // Only a launcher with a two-argument agentmain creates the implementation.
         c.push(W::ArrayNewFixed {

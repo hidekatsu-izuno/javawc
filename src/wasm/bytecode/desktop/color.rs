@@ -1,10 +1,12 @@
 //! sRGB colors and the predefined AWT color constants.
 
 use super::*;
+mod space;
+use crate::wasm::archive_runtime::Import;
 use crate::wasm::bytecode::{boxing::Primitive, documents::cast};
 
 pub(in crate::wasm::bytecode) const CLASS: Builtin = Builtin::Desktop(Color);
-pub(super) const FIELDS: &[ValType] = &[ValType::I32, PAYLOAD];
+pub(super) const FIELDS: &[ValType] = &[ValType::I32, PAYLOAD, PAYLOAD, PAYLOAD];
 const VALUE: u32 = 0;
 const COMPONENTS: u32 = 1;
 const ARGB: &str = "()I";
@@ -80,10 +82,16 @@ const SYSTEM_RGB: [i32; SYSTEM_NAMES.len()] = [
     0x00_0000, // infoText
 ];
 
-pub(in crate::wasm::bytecode) fn system_constant(index: usize, class: u32, code: &mut Vec<W<'static>>) {
+pub(in crate::wasm::bytecode) fn system_constant(
+    index: usize,
+    class: u32,
+    code: &mut Vec<W<'static>>,
+) {
     code.extend([
         W::I32Const(SYSTEM_RGB[index] | OPAQUE),
         W::RefNull(super::super::link::NULL_REF),
+        crate::wasm::bytecode::NIL,
+        crate::wasm::bytecode::NIL,
         W::I32Const(index as i32),
         W::StructNew(class),
     ]);
@@ -153,6 +161,11 @@ pub(in crate::wasm::bytecode) enum Method {
     Decode,
     Transparency,
     Components(bool),
+    Native(bool, bool),
+    FromSpace,
+    FromHsb(bool),
+    ToHsb,
+    Property(u32),
     Space,
 }
 
@@ -177,14 +190,25 @@ impl Method {
         (Color, "darker", COLOR) => Self::Brightness(false),
         (Color, "decode", "(Ljava/lang/String;)Ljava/awt/Color;") => Self::Decode,
         (Color, "getTransparency", ARGB) => Self::Transparency,
-        (Color, "getRGBComponents" | "getComponents", FLOATS) => Self::Components(true),
-        (Color, "getRGBColorComponents" | "getColorComponents", FLOATS) => Self::Components(false),
+        (Color, "getColor", "(Ljava/lang/String;)Ljava/awt/Color;") => Self::Property(0),
+        (Color, "getColor", "(Ljava/lang/String;I)Ljava/awt/Color;") => Self::Property(1),
+        (Color, "getColor", "(Ljava/lang/String;Ljava/awt/Color;)Ljava/awt/Color;") => Self::Property(2),
+        (Color, "getHSBColor","(FFF)Ljava/awt/Color;") => Self::FromHsb(true),
+        (Color, "HSBtoRGB","(FFF)I") => Self::FromHsb(false),
+        (Color, "RGBtoHSB","(III[F)[F") => Self::ToHsb,
+        (Color,"<init>","(Ljava/awt/color/ColorSpace;[FF)V") => Self::FromSpace,
+        (Color, "getComponents" | "getColorComponents", FLOATS | "(Ljava/awt/color/ColorSpace;[F)[F") => Self::Native(descriptor!=FLOATS,name=="getComponents"),
+        (Color, "getRGBComponents", FLOATS) => Self::Components(true),
+        (Color, "getRGBColorComponents", FLOATS) => Self::Components(false),
         (Color, "getColorSpace", "()Ljava/awt/color/ColorSpace;") => Self::Space,
     }
 
     pub(super) fn access(self) -> u16 {
         PUBLIC
-            | if matches!(self, Self::Decode) {
+            | if matches!(
+                self,
+                Self::Decode | Self::FromHsb(_) | Self::ToHsb | Self::Property(_)
+            ) {
                 STATIC
             } else {
                 0
@@ -300,7 +324,106 @@ impl Method {
                 return Ok(vec![ValType::I32]);
             }
             Self::Components(alpha) => return components(class, alpha, linker, code),
+            Self::FromSpace => return space::construct(class, linker, code),
+            Self::Native(convert, alpha) => {
+                return space::components(class, convert, alpha, linker, code);
+            }
+            Self::Property(mode) => {
+                use W::*;
+                let int = Builtin::Wrapper(Primitive::Int);
+                code.extend([
+                    LocalGet(0),
+                    Call(static_call(
+                        class,
+                        int,
+                        "getInteger",
+                        "(Ljava/lang/String;)Ljava/lang/Integer;",
+                        linker,
+                    )?),
+                    LocalTee(0),
+                    RefIsNull,
+                    If(BlockType::Empty),
+                ]);
+                code.push(if mode == 0 {
+                    crate::wasm::bytecode::NIL
+                } else {
+                    LocalGet(1)
+                });
+                if mode == 1 {
+                    code.extend([I32Const(OPAQUE), I32Or]);
+                    new_color(linker.builtin_instance(CLASS), code);
+                }
+                code.extend([
+                    Return,
+                    End,
+                    LocalGet(0),
+                    Call(virtual_call(int, "intValue", ARGB, linker)?),
+                    I32Const(OPAQUE),
+                    I32Or,
+                ]);
+                new_color(linker.builtin_instance(CLASS), code);
+            }
+            Self::FromHsb(object) => {
+                code.extend([
+                    W::LocalGet(0),
+                    W::LocalGet(1),
+                    W::LocalGet(2),
+                    W::Call(linker.import(Import::ColorFromHsb)),
+                ]);
+                if object {
+                    new_color(linker.builtin_instance(CLASS), code);
+                }
+            }
+            Self::ToHsb => {
+                use W::*;
+                let array = linker.classes.load("[F")?;
+                code.extend([
+                    LocalGet(3),
+                    RefIsNull,
+                    If(BlockType::Empty),
+                    I32Const(3),
+                    ArrayNewDefault(array),
+                    LocalSet(3),
+                    End,
+                    LocalGet(0),
+                    LocalGet(1),
+                    LocalGet(2),
+                    Call(linker.import(Import::ColorToHsb)),
+                    LocalSet(6),
+                    LocalSet(5),
+                    LocalSet(4),
+                ]);
+                for i in 0..3 {
+                    code.extend([
+                        LocalGet(3),
+                        cast(array),
+                        ArrayLen,
+                        I32Const(i),
+                        I32LeU,
+                        If(BlockType::Empty),
+                    ]);
+                    crate::wasm::bytecode::documents::throw(
+                        Builtin::ArrayIndexOutOfBoundsException,
+                        linker,
+                        code,
+                    );
+                    code.extend([
+                        End,
+                        LocalGet(3),
+                        cast(array),
+                        I32Const(i),
+                        LocalGet(4 + i as u32),
+                        ArraySet(array),
+                    ]);
+                }
+                code.push(LocalGet(3));
+                return Ok(vec![ValType::F32; 3]);
+            }
             Self::Space => {
+                field(class, space::SPACE, code);
+                code.extend([W::RefIsNull, W::I32Eqz, W::If(BlockType::Empty)]);
+                field(class, space::SPACE, code);
+                code.extend([W::Return, W::End]);
                 let get = static_call(
                     class,
                     color_space::SPACE,
@@ -329,6 +452,8 @@ fn field(class: u32, index: u32, code: &mut Vec<W<'static>>) {
 fn new_color(class: u32, code: &mut Vec<W<'static>>) {
     code.extend([
         W::RefNull(super::super::link::NULL_REF),
+        crate::wasm::bytecode::NIL,
+        crate::wasm::bytecode::NIL,
         W::StructNew(class),
     ]);
 }
@@ -640,7 +765,11 @@ pub(super) fn solid_context<R: Read + Seek>(
 ) -> Result<Vec<ValType>> {
     let model = Builtin::Desktop(ColorModel);
     code.push(W::Call(static_call(
-        class, model, "getRGBdefault", "()Ljava/awt/image/ColorModel;", linker,
+        class,
+        model,
+        "getRGBdefault",
+        "()Ljava/awt/image/ColorModel;",
+        linker,
     )?));
     if !raster {
         return Ok(Vec::new());
@@ -649,7 +778,10 @@ pub(super) fn solid_context<R: Read + Seek>(
         W::LocalGet(3),
         W::LocalGet(4),
         W::Call(virtual_call(
-            model, "createCompatibleWritableRaster", "(II)Ljava/awt/image/WritableRaster;", linker,
+            model,
+            "createCompatibleWritableRaster",
+            "(II)Ljava/awt/image/WritableRaster;",
+            linker,
         )?),
         W::LocalTee(5),
         W::I32Const(0),
@@ -664,7 +796,10 @@ pub(super) fn solid_context<R: Read + Seek>(
         W::I32Mul,
         W::ArrayNew(linker.classes.load("[I")?),
         W::Call(virtual_call(
-            Builtin::Desktop(WritableRaster), "setDataElements", "(IIIILjava/lang/Object;)V", linker,
+            Builtin::Desktop(WritableRaster),
+            "setDataElements",
+            "(IIIILjava/lang/Object;)V",
+            linker,
         )?),
         W::LocalGet(5),
     ]);

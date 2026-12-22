@@ -28,7 +28,21 @@ pub(in crate::wasm::bytecode) fn getter<R: Read + Seek>(
 
 pub(super) fn get<R: Read + Seek>(l: &mut Linker<R>, c: &mut Vec<W<'static>>) {
     if l.classes.system_loader().is_none() {
-        c.push(Call(l.loader(SYSTEM)));
+        // A dynamically linked image does not have the launch manifest.
+        if l.classes.shared_builtin_state() && l.uses_runtime_modules() {
+            let global = slot(l);
+            c.extend([
+                GlobalGet(global),
+                RefIsNull,
+                If(BlockType::Result(PAYLOAD)),
+                Call(l.loader(SYSTEM)),
+                Else,
+                GlobalGet(global),
+                End,
+            ]);
+        } else {
+            c.push(Call(l.loader(SYSTEM)));
+        }
         return;
     }
     let global = slot(l);
@@ -119,20 +133,19 @@ pub(in crate::wasm::bytecode) fn set_context<R: Read + Seek>(
     Ok(())
 }
 
-// Resolve the agent and main class through the installed loader in launch
-// order, without initializing either before its entry point is validated.
-pub(in crate::wasm::bytecode) fn lookup<R: Read + Seek>(
-    target: u32,
+// Leave the actual mirror on the stack for launcher dispatch.
+pub(in crate::wasm::bytecode) fn resolve<R: Read + Seek>(
+    binary: &str,
+    loader: Option<W<'static>>,
     l: &mut Linker<R>,
     code: &mut Vec<W<'static>>,
 ) -> Result<()> {
     let owner = l.classes.load_builtin(LOADER);
-    let binary = l.classes.binary_name(target);
-    let text = word(&binary, l);
+    let text = word(binary, l);
     code.extend([
         Call(text),
         I32Const(0),
-        GlobalGet(slot(l)),
+        loader.unwrap_or_else(|| GlobalGet(slot(l))),
         Call(static_call(
             owner,
             Builtin::Class,
@@ -140,19 +153,6 @@ pub(in crate::wasm::bytecode) fn lookup<R: Read + Seek>(
             "(Ljava/lang/String;ZLjava/lang/ClassLoader;)Ljava/lang/Class;",
             l,
         )?),
-        Call(l.class_mirror(target).1),
-        RefEq,
-        I32Eqz,
-        If(BlockType::Empty),
     ]);
-    exceptions::throw_new_with_message(
-        l.exception(Builtin::LinkageError),
-        Call(word(
-            &format!("system loader returned a different definition of {binary}"),
-            l,
-        )),
-        code,
-    );
-    code.push(End);
     Ok(())
 }

@@ -1,7 +1,6 @@
 //! State for native HTML radio groups, multiline editors and range controls.
 use super::*;
 const BAR_CLASS: Builtin = Builtin::Desktop(Scrollbar);
-const AREA: Builtin = Builtin::Desktop(TextArea);
 const CHECK: Builtin = Builtin::Desktop(Checkbox);
 const GROUP: Builtin = Builtin::Desktop(CheckboxGroup);
 const VALUE: u32 = BASE + 1;
@@ -20,6 +19,7 @@ pub(in crate::wasm::bytecode) enum Operation {
     Increment(u32),
     Values,
     Value,
+    Adjusting,
 }
 
 fn at_least_one(local: u32, c: &mut Vec<W<'static>>) {
@@ -144,9 +144,28 @@ impl Operation {
                 for i in 2..=4 {
                     put(class, 0, BASE + i, W::LocalGet(i), c);
                 }
+                field(class, VALUE, 0, c);
+                c.push(W::LocalSet(5));
                 set_value(class, 1, c);
+                access::actions::property(class, 0, VALUE, 5, None, l, c)?;
+                return Ok(vec![ValType::I32]);
             }
-            Self::Value => set_value(class, 1, c),
+            Self::Value | Self::Adjusting => {
+                let (slot, key) = if matches!(self, Self::Value) {
+                    (VALUE, None)
+                } else {
+                    (BASE + 7, Some("BUSY"))
+                };
+                field(class, slot, 0, c);
+                c.push(W::LocalSet(2));
+                if slot == VALUE {
+                    set_value(class, 1, c);
+                } else {
+                    put(class, 0, slot, W::LocalGet(1), c);
+                }
+                access::actions::property(class, 0, slot, 2, key, l, c)?;
+                return Ok(vec![ValType::I32]);
+            }
             Self::Increment(slot) => {
                 at_least_one(1, c);
                 put(class, 0, slot, W::LocalGet(1), c);
@@ -165,7 +184,7 @@ impl Operation {
                             W::I32Const(0),
                             W::I32GtS,
                             W::Select,
-                            store(class, [BASE, COLUMNS][i as usize]),
+                            store(class, [editor::ROWS, COLUMNS][i as usize]),
                         ]);
                     }
                 }
@@ -176,7 +195,7 @@ impl Operation {
                         W::I32LeU,
                         W::If(BlockType::Empty),
                     ]);
-                    put(class, 0, BASE + 1, W::LocalGet(4), c);
+                    put(class, 0, editor::BARS, W::LocalGet(4), c);
                     c.push(W::End);
                 }
             }
@@ -224,7 +243,10 @@ impl Operation {
                 let group = l.classes.load_builtin(GROUP);
                 field(class, BASE, 0, c);
                 c.extend([W::LocalTee(2), W::RefIsNull, W::If(BlockType::Empty)]);
+                field(class, CHECKED, 0, c);
+                c.push(W::LocalSet(3));
                 put(class, 0, CHECKED, W::LocalGet(1), c);
+                access::actions::property(class, 0, CHECKED, 3, Some("CHECKED"), l, c)?;
                 c.extend([
                     W::Else,
                     W::LocalGet(1),
@@ -243,7 +265,7 @@ impl Operation {
                 c.extend([W::LocalGet(0), W::RefEq, W::I32Eqz, W::If(BlockType::Empty)]);
                 put(class, 0, CHECKED, W::I32Const(0), c);
                 c.extend([W::End, W::End, W::End]);
-                return Ok(vec![PAYLOAD]);
+                return Ok(vec![PAYLOAD, ValType::I32]);
             }
             Self::SelectRadio => {
                 let check = l.classes.load_builtin(CHECK);
@@ -270,7 +292,18 @@ impl Operation {
                     W::I32Eqz,
                     W::If(BlockType::Empty),
                 ]);
+                c.extend([
+                    W::LocalGet(2),
+                    W::LocalGet(1),
+                    W::RefEq,
+                    W::If(BlockType::Empty),
+                    W::Return,
+                    W::End,
+                ]);
+                field(check, CHECKED, 2, c);
+                c.push(W::LocalSet(3));
                 put(check, 2, CHECKED, W::I32Const(0), c);
+                access::actions::property(check, 2, CHECKED, 3, Some("CHECKED"), l, c)?;
                 c.push(W::End);
                 put(class, 0, 0, W::LocalGet(1), c);
                 c.extend([
@@ -279,9 +312,12 @@ impl Operation {
                     W::I32Eqz,
                     W::If(BlockType::Empty),
                 ]);
+                field(check, CHECKED, 1, c);
+                c.push(W::LocalSet(3));
                 put(check, 1, CHECKED, W::I32Const(1), c);
+                access::actions::property(check, 1, CHECKED, 3, Some("CHECKED"), l, c)?;
                 c.push(W::End);
-                return Ok(vec![PAYLOAD]);
+                return Ok(vec![PAYLOAD, ValType::I32]);
             }
         }
         Ok(vec![])
@@ -371,6 +407,8 @@ pub(super) fn input<R: Read + Seek>(
         W::I32Const(601),
     ]);
     field(bar, VALUE, node, c);
+    c.push(W::I32Const(5)); // AdjustmentEvent.TRACK
+    field(bar, BASE + 7, node, c);
     c.push(W::StructNew(
         l.builtin_instance(Builtin::Desktop(AdjustmentEvent)),
     ));
@@ -393,41 +431,26 @@ pub(super) fn render<R: Read + Seek>(
     l: &mut Linker<R>,
     c: &mut Vec<W<'static>>,
 ) {
-    for (ty, prefix, slots) in [
-        (AREA, "edit\t", &[BASE, BASE + 1][..]),
-        (
-            BAR_CLASS,
-            "range\t",
-            &[BASE, MIN, MAX, VALUE, BASE + 5, BASE + 6][..],
-        ),
-    ] {
-        let class = l.classes.load_builtin(ty);
-        c.extend([
-            W::LocalGet(node),
-            W::RefTestNonNull(HeapType::Concrete(class)),
-            W::If(BlockType::Empty),
-            literal(prefix, l),
-        ]);
-        field(class, ID, node, c);
+    editor::render(node, number, to_chars, exchange, l, c);
+    let class = l.classes.load_builtin(BAR_CLASS);
+    c.extend([
+        W::LocalGet(node),
+        W::RefTestNonNull(HeapType::Concrete(class)),
+        W::If(BlockType::Empty),
+        literal("range\t", l),
+    ]);
+    field(class, ID, node, c);
+    c.push(W::Call(number));
+    for slot in [BASE, MIN, MAX, VALUE, BASE + 5, BASE + 6] {
+        c.push(literal("\t", l));
+        field(class, slot, node, c);
+        if slot == MAX {
+            field(class, EXTENT, node, c);
+            c.push(W::I32Sub);
+        }
         c.push(W::Call(number));
-        if ty == AREA {
-            c.push(literal("\ttrue", l));
-        }
-        for &slot in slots {
-            c.push(literal("\t", l));
-            field(class, slot, node, c);
-            if slot == MAX {
-                field(class, EXTENT, node, c);
-                c.push(W::I32Sub);
-            }
-            c.push(W::Call(number));
-        }
-        c.push(W::Call(l.concatenate_strings(if ty == AREA {
-            7
-        } else {
-            14
-        })));
-        display::send(to_chars, exchange, c);
-        c.push(W::End);
     }
+    c.push(W::Call(l.concatenate_strings(14)));
+    display::send(to_chars, exchange, c);
+    c.push(W::End);
 }

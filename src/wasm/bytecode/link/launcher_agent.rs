@@ -24,6 +24,18 @@ pub(super) fn resolve<R: Read + Seek>(
     let binary = linker
         .classes
         .canonical_archive_name(name.replace('.', "/"));
+    if linker.classes.system_loader().is_some() {
+        // The configured loader can supply an agent that is absent from the
+        // archive or whose entry point differs from the archive declaration.
+        linker.agent_classes = Some(language::instrumentation::loaded::Registry::new(linker)?);
+        let name = binary.replace('/', ".");
+        return Ok(Resolution::Ready(Some(command::Agent::Custom {
+            name: concat::word(&name, linker),
+            access_error: concat::word(
+                &format!("method {name}.agentmain must be declared public"), linker,
+            ),
+        })));
+    }
     let failure = |description: String| {
         Resolution::Failure(format!(
             "Exception in thread \"main\" {description}\nerror loading java agent {name}\n"
@@ -89,8 +101,7 @@ pub(super) fn resolve<R: Read + Seek>(
                 descriptor: method.descriptor.clone(),
             }))
         });
-        return Ok(Resolution::Ready(Some(command::Agent {
-            owner,
+        return Ok(Resolution::Ready(Some(command::Agent::Linked {
             initialize: linker.initialize(owner),
             function,
             instrumentation,

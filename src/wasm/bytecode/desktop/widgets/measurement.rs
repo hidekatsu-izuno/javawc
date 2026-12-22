@@ -38,6 +38,7 @@ pub(super) struct Input {
     pub length: u32,
     pub index: u32,
     pub tmp: u32,
+    pub pending: u32,
 }
 impl Input {
     pub(super) fn emit<R: Read + Seek>(
@@ -53,6 +54,7 @@ impl Input {
             length,
             index,
             tmp,
+            pending,
         } = *self;
         let chars = l.classes.load("[C")?;
         let class = l.classes.load_builtin(COMPONENT);
@@ -68,6 +70,11 @@ impl Input {
             W::LocalTee(tmp),
             W::RefIsNull,
             W::I32Eqz,
+            W::LocalGet(node),
+            W::RefTestNonNull(HeapType::Concrete(
+                l.classes.load_builtin(Builtin::Desktop(Window)),
+            )),
+            W::I32Or,
             W::If(BlockType::Empty),
             W::I32Const(2),
             W::LocalSet(index),
@@ -81,12 +88,54 @@ impl Input {
         field(class, ID, node, c);
         word(chars, buffer, Some(index), 0, c);
         c.push(W::I32Eq);
-        field(class, ID, tmp, c);
-        word(chars, buffer, Some(index), 1, c);
         c.extend([
-            W::I32Eq,
-            W::I32And,
+            W::LocalGet(tmp),
+            W::RefIsNull,
+            W::If(BlockType::Result(ValType::I32)),
+            W::I32Const(0),
+            W::Else,
+        ]);
+        field(class, ID, tmp, c);
+        c.push(W::End);
+        word(chars, buffer, Some(index), 1, c);
+        c.extend([W::I32Eq, W::I32And, W::If(BlockType::Empty)]);
+        // A fixed-position application layout needs another pass only
+        // when its available space actually changes.
+        field(class, LAYOUT_VALID, node, c);
+        c.push(W::If(BlockType::Empty));
+        events::changed(node, WIDTH, 2, |i, c| {
+            integer(chars, buffer, Some(index), 6 + i as i32 * 2, c)
+        }, l, c);
+        c.push(W::If(BlockType::Empty));
+        put(class, node, LAYOUT_VALID, W::I32Const(0), c);
+        c.extend([W::I32Const(1), W::LocalSet(pending), W::End, W::End]);
+        field(class, events::COMPONENTS, node, c);
+        c.extend([
+            W::RefIsNull,
+            W::I32Eqz,
             W::If(BlockType::Empty),
+            W::LocalGet(node),
+            cast(class),
+        ]);
+        field(class, events::PENDING, node, c);
+        events::changed(
+            node,
+            X,
+            4,
+            |i, c| integer(chars, buffer, Some(index), 2 + i as i32 * 2, c),
+            l,
+            c,
+        );
+        c.extend([
+            W::I32Or,
+            store(class, events::PENDING),
+            W::LocalGet(pending),
+        ]);
+        field(class, events::PENDING, node, c);
+        c.extend([
+            W::I32Or,
+            W::LocalSet(pending),
+            W::End,
             W::LocalGet(node),
             cast(class),
         ]);

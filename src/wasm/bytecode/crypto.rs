@@ -1862,7 +1862,7 @@ impl Class {
             KeyRep => &[PAYLOAD; 4],
             SignedObject => &[PAYLOAD; 3],
             SignatureSpi => &[EXTERN, PAYLOAD],
-            Signature => &[PAYLOAD, PAYLOAD, ValType::I32],
+            Signature => &[PAYLOAD, PAYLOAD, ValType::I32, PAYLOAD],
             DsaParameterSpec | EcParameterSpec | EcPoint | EcField | EcFieldFp | EllipticCurve
             | EdEcPoint | RsaOtherPrimeInfo => interface_specs::fields(self),
             PublicKeyImpl => &[EXTERN],
@@ -1904,6 +1904,7 @@ impl Class {
                 PAYLOAD,
                 PAYLOAD,
                 ValType::I32,
+                ValType::I32, // SunJCE provider selection pending
             ],
             Cipher => &[EXTERN, PAYLOAD, PAYLOAD, PAYLOAD, ValType::I32, ValType::I32],
             SealedObject => &[PAYLOAD; 4],

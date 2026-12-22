@@ -1,8 +1,9 @@
 //! JAXP feature and property dispatch. A new factory uses
-//! secure processing and a closed set of explicitly supplied grammars.
+//! secure processing and the effective JAXP access settings.
 use super::*;
 
 const FACTORY_INSECURE: u32 = 2;
+const FACTORY_NULL_PROPERTIES: u32 = 6;
 pub(super) const ALLOW_HINTS: u32 = 3;
 const VALIDATOR_INSECURE: u32 = 4;
 const SECURE: &str = "http://javax.xml.XMLConstants/feature/secure-processing";
@@ -22,9 +23,10 @@ pub(super) fn reset(class: u32, legacy: bool, c: &mut Vec<W<'static>>) {
             store(class, VALIDATOR_INSECURE),
         ]);
     }
-    for slot in [5, 6] {
-        c.extend([W::LocalGet(0), cast(class), NONE, store(class, slot)]);
-    }
+    c.extend([W::LocalGet(0), cast(class), NONE, store(class, 5)]);
+    c.extend([W::LocalGet(0), cast(class)]);
+    field(class, 7, 0, c);
+    c.push(store(class, 6));
 }
 
 pub(super) fn emit<R: Read + Seek>(
@@ -52,20 +54,50 @@ pub(super) fn emit<R: Read + Seek>(
         VALIDATOR_INSECURE
     };
     if property {
-        // These properties never authorize automatic I/O. Only an explicit
-        // application resolver can supply an external grammar or DTD.
         for (index, key) in ACCESS.iter().enumerate() {
             let slot = (if factory { 4 } else { 5 }) + index as u32;
             key_test(key, l, c);
+            let flag = 1_i32 << index;
             if set {
+                let string = l.classes.load_builtin(Builtin::String);
+                c.extend([
+                    W::LocalGet(2),
+                    W::RefTestNullable(HeapType::Concrete(string)),
+                    W::I32Eqz,
+                ]);
+                reject(Builtin::ClassCastException, l, c);
+                // An explicit null denies I/O. Preserve the distinction from
+                // an empty string for SchemaFactory.getProperty on Java 25.
+                if factory {
+                    c.extend([W::LocalGet(0), cast(class)]);
+                    field(class, FACTORY_NULL_PROPERTIES, 0, c);
+                    c.extend([
+                        W::I32Const(!flag),
+                        W::I32And,
+                        W::I32Const(flag),
+                        W::I32Const(0),
+                        W::LocalGet(2),
+                        W::RefIsNull,
+                        W::Select,
+                        W::I32Or,
+                        store(class, FACTORY_NULL_PROPERTIES),
+                    ]);
+                }
                 c.extend([
                     W::LocalGet(0),
                     cast(class),
+                    W::Block(BlockType::Result(PAYLOAD)),
                     W::LocalGet(2),
+                    W::BrOnNonNull(0),
+                    literal("", l),
+                    W::End,
                     store(class, slot),
                     W::Return,
                 ]);
             } else if factory && l.classes.target_release() >= 25 {
+                field(class, FACTORY_NULL_PROPERTIES, 0, c);
+                c.extend([W::I32Const(flag), W::I32And]);
+                reject(unknown, l, c);
                 field(class, slot, 0, c);
                 c.extend([
                     W::RefIsNull,
@@ -111,9 +143,6 @@ pub(super) fn emit<R: Read + Seek>(
             let options = instance(SchemaOptions, l);
             if set {
                 c.extend([cast(options), W::LocalGet(2), W::I32Eqz, store(options, 0)]);
-                if factory && l.classes.target_release() >= 25 {
-                    jaxp::secure(class, l, c);
-                }
             } else {
                 self::insecure(l, c);
                 c.push(W::I32Eqz);
@@ -135,6 +164,9 @@ pub(super) fn emit<R: Read + Seek>(
         } else {
             field(class, slot, 0, c);
             c.push(W::I32Eqz);
+        }
+        if key == SECURE && set {
+            jaxp::secure_at(class, if factory { 4 } else { 5 }, l, c);
         }
         c.extend([W::Return, W::End]);
     }
@@ -269,7 +301,7 @@ pub(super) fn factory<R: Read + Seek>(
         _ => 1,
     };
     jaxp::defaults(class, kind, first, l, c)?;
-    c.push(W::StructNew(instance(SchemaFactoryImpl, l)));
+    c.extend([W::I32Const(0), W::StructNew(instance(SchemaFactoryImpl, l))]);
     Ok(())
 }
 fn insecure<R: Read + Seek>(l: &mut Linker<R>, c: &mut Vec<W<'static>>) {
@@ -297,5 +329,6 @@ pub(super) fn finish_schema<R: Read + Seek>(
     } else {
         c.push(W::I32Const(0));
     }
+    field(class, 5, 0, c);
     c.push(W::StructNew(instance(SchemaImpl, l)));
 }

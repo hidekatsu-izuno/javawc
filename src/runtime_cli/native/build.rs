@@ -176,7 +176,32 @@ fn write_helpers(file: &mut fs::File, module: &Module, engine: &Engine) -> Resul
     Ok(())
 }
 
-pub(crate) fn build(wasm: &[u8], servlet: bool, output: &Path) -> Result<()> {
+pub(crate) fn build(wasm: &[u8], output: &Path) -> Result<()> {
+    use javawc::wasm::archive_runtime as abi;
+    ensure!(
+        wasmparser::Parser::is_core_wasm(wasm),
+        "native requires a core Wasm module"
+    );
+    let records_data = metadata(wasm)?;
+    let has = |name| binary_servlet::section(&records_data, name).is_some();
+    let servlet = has(abi::SERVLET_SECTION);
+    let desktop = has(abi::DESKTOP_SECTION);
+    ensure!(
+        !has(javawc::wasm::split::SECTION),
+        "native requires an unsplit module"
+    );
+    ensure!(
+        !has(abi::BROWSER_SECTION),
+        "Web AWT requires javawc-cli run"
+    );
+    ensure!(
+        servlet || has(abi::COMMAND_SECTION),
+        "native requires a JavaWC command or Servlet"
+    );
+    ensure!(
+        !(desktop && servlet),
+        "conflicting desktop and Servlet entries"
+    );
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
     ensure!(
         root.join("src/native_main.rs").is_file(),
@@ -200,7 +225,7 @@ pub(crate) fn build(wasm: &[u8], servlet: bool, output: &Path) -> Result<()> {
     write_image(&mut file, &module.serialize()?)?;
     write_helpers(&mut file, &module, &engine)?;
     drop(file);
-    fs::write(&records, metadata(wasm)?)?;
+    fs::write(&records, records_data)?;
     fs::write(&selection, &plan)?;
     drop(module);
     drop(engine);
@@ -216,7 +241,10 @@ pub(crate) fn build(wasm: &[u8], servlet: bool, output: &Path) -> Result<()> {
         .tempdir_in(parent)?;
     // rustc interprets commas in --emit paths as output separators. Keep
     // user-supplied paths out of that argument, including non-UTF-8 names.
-    let executable = temp.path().canonicalize()?.join("application");
+    let executable = temp
+        .path()
+        .canonicalize()?
+        .join(format!("application{}", std::env::consts::EXE_SUFFIX));
     let path = executable
         .to_str()
         .context("native builds require a UTF-8 temporary directory")?;
@@ -253,6 +281,9 @@ pub(crate) fn build(wasm: &[u8], servlet: bool, output: &Path) -> Result<()> {
             "-Cstrip=symbols",
         ])
         .arg(format!("--emit=link={path}"));
+    if desktop {
+        cargo.args(["--cfg", "javawc_desktop"]);
+    }
     ensure!(
         cargo
             .status()

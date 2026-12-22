@@ -34,7 +34,7 @@ fn generate(bits: i32, qbits: i32) -> Option<Dsa<Params>> {
         ctx.paramgen_init().ok()?;
         ctx.set_dsa_paramgen_bits(bits as u32).ok()?;
         let value = if qbits == 224 { c"224" } else { c"256" };
-        // The context is exclusively owned and the arguments are static C strings.
+        // SAFETY: The context is exclusively owned and the arguments are static C strings.
         if unsafe {
             EVP_PKEY_CTX_ctrl_str(
                 ctx.as_ptr(),
@@ -52,7 +52,7 @@ fn generate(bits: i32, qbits: i32) -> Option<Dsa<Params>> {
 }
 
 fn der(domain: &Dsa<Params>) -> Option<Vec<u8>> {
-    // Query the encoded size first. The domain cannot change between calls.
+    // SAFETY: Query the encoded size first. The domain cannot change between calls.
     let len = unsafe { i2d_DSAparams(domain.as_ptr(), ptr::null_mut()) };
     if len <= 0 {
         let _ = ErrorStack::get();
@@ -60,6 +60,7 @@ fn der(domain: &Dsa<Params>) -> Option<Vec<u8>> {
     }
     let mut bytes = vec![0; len as usize];
     let mut cursor = bytes.as_mut_ptr();
+    // SAFETY: The unchanged domain fits the buffer sized by the preceding query.
     if unsafe { i2d_DSAparams(domain.as_ptr(), &mut cursor) } != len {
         let _ = ErrorStack::get();
         return None;
@@ -69,12 +70,13 @@ fn der(domain: &Dsa<Params>) -> Option<Vec<u8>> {
 
 fn decode(bytes: &[u8]) -> Option<Dsa<Params>> {
     let mut cursor = bytes.as_ptr();
-    // A null output slot requests a new, owned DSA object.
+    // SAFETY: A null output slot requests a new, owned DSA object.
     let raw = unsafe { d2i_DSAparams(ptr::null_mut(), &mut cursor, bytes.len().try_into().ok()?) };
     if raw.is_null() {
         let _ = ErrorStack::get();
         return None;
     }
+    // SAFETY: The non-null decoder result transfers ownership to Dsa.
     let domain = unsafe { Dsa::<Params>::from_ptr(raw) };
     (der(&domain)? == bytes).then_some(domain)
 }
@@ -108,7 +110,7 @@ fn configure(p: &BigNum, q: &BigNum, g: &BigNum) -> Option<PKey<Params>> {
     }
     let key = PKey::from_dsa(domain(p, q, g)?).ok()?;
     let ctx = PkeyCtx::new(&key).ok()?;
-    // The context borrows a live EVP_PKEY containing the caller's domain.
+    // SAFETY: The context borrows a live EVP_PKEY containing the caller's domain.
     if unsafe { EVP_PKEY_param_check(ctx.as_ptr()) } != 1 {
         let _ = ErrorStack::get();
         return None;

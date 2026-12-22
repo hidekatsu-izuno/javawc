@@ -1,3 +1,5 @@
+#![forbid(unsafe_code)]
+
 //! Direct file transfers through aligned host buffers and existing WASI capabilities.
 
 use std::{
@@ -199,32 +201,23 @@ fn uncached(descriptor: &WasiFile, append: bool) -> io::Result<File> {
 
 #[cfg(target_os = "macos")]
 fn file_alignment(file: &File) -> io::Result<usize> {
-    use std::os::fd::AsRawFd;
-    let mut stat: libc::statvfs = unsafe { std::mem::zeroed() };
-    if unsafe { libc::fstatvfs(file.as_raw_fd(), &mut stat) } < 0 {
-        return Err(io::Error::last_os_error());
-    }
-    usize::try_from(stat.f_frsize).map_err(io::Error::other)
+    usize::try_from(rustix::fs::fstatvfs(file)?.f_frsize).map_err(io::Error::other)
 }
 
 #[cfg(target_os = "macos")]
 fn uncached(descriptor: &WasiFile, append: bool) -> io::Result<File> {
-    use std::os::fd::AsRawFd;
+    use rustix::fs::{OFlags, fcntl_getfl, fcntl_nocache, fcntl_setfl};
 
     let file = descriptor.file.try_clone()?;
-    let fd = file.as_raw_fd();
-    let flags = unsafe { libc::fcntl(fd, libc::F_GETFL) };
-    if flags < 0
-        || (append && unsafe { libc::fcntl(fd, libc::F_SETFL, flags | libc::O_APPEND) } < 0)
-    {
-        return Err(io::Error::last_os_error());
+    let flags = fcntl_getfl(&file)?;
+    if append {
+        fcntl_setfl(&file, flags | OFlags::APPEND)?;
     }
-    if unsafe { libc::fcntl(fd, libc::F_NOCACHE, 1) } < 0 {
-        let error = io::Error::last_os_error();
+    if let Err(error) = fcntl_nocache(&file, true) {
         if append {
-            unsafe { libc::fcntl(fd, libc::F_SETFL, flags) };
+            let _ = fcntl_setfl(&file, flags);
         }
-        return Err(error);
+        return Err(error.into());
     }
     Ok(file)
 }

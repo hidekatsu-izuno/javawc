@@ -141,6 +141,8 @@ impl Method {
             }
             Self::WithInitial => {
                 nonnull(0, linker, &mut code);
+                // Another image may be the first to call get() on this key.
+                linker.publish_shared_object(0, &mut code);
                 let supplied = linker.builtin_instance(Builtin::ThreadLocal(Class::Supplied));
                 code.extend([
                     W::RefNull(NULL_REF),
@@ -161,6 +163,7 @@ impl Method {
                 code.extend([W::Call(linker.current_thread()), W::LocalSet(2)]);
                 let slot = Slot::current(class, 4, linker, &mut code);
                 writable_map(class, thread, 2, 3, slot, linker, &mut code)?;
+                linker.publish_shared_object(1, &mut code);
                 code.push(W::LocalGet(3));
                 field(class, KEY, 0, &mut code);
                 code.extend([
@@ -203,6 +206,10 @@ fn attach_key<R: Read + Seek>(
     code: &mut Vec<W<'static>>,
 ) {
     let key = linker.builtin_instance(Builtin::ThreadLocal(Class::Key));
+    if inheritable {
+        // Thread construction can call this owner's childValue in another image.
+        linker.publish_shared_object(receiver, code);
+    }
     code.extend([
         W::LocalGet(receiver),
         cast(class),
@@ -273,6 +280,7 @@ fn get<R: Read + Seek>(
     ]);
     // The initializer can allocate or change this thread's storage itself.
     writable_map(class, thread, THREAD, VALUES, slot, linker, code)?;
+    linker.publish_shared_object(VALUE, code);
     code.push(W::LocalGet(VALUES));
     field(class, KEY, 0, code);
     code.extend([
@@ -448,6 +456,7 @@ pub(super) fn inherit<R: Read + Seek>(
         W::LocalSet(value),
     ]);
     writable_map(thread, thread, 0, values, Slot::Inheritable, linker, code)?;
+    linker.publish_shared_object(value, code);
     code.extend([
         W::LocalGet(values),
         W::LocalGet(key),

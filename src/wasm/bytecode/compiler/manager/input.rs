@@ -257,7 +257,7 @@ impl Search {
     }
 }
 
-fn require_package_location<R: Read + Seek>(
+pub(super) fn require_package_location<R: Read + Seek>(
     linker: &mut Linker<R>,
     code: &mut Vec<W<'static>>,
 ) -> Result<()> {

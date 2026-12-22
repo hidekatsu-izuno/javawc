@@ -35,7 +35,7 @@ fn target(class: Class) -> Option<(Class, &'static str)> {
 }
 
 pub(super) fn signatures(class: Class) -> impl Iterator<Item = (&'static str, &'static str)> {
-    target(class).into_iter().flat_map(|(owner, init)| {
+    target(class).into_iter().flat_map(move |(owner, init)| {
         std::iter::once(("<init>", init))
             .chain(super::Method::operation_signatures(owner))
             .chain((class == ForwardingJavaFileManager).then_some(OPTION))

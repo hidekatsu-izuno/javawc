@@ -130,8 +130,9 @@ public final class ProxyDefaultProbe {
             InvocationHandler.invokeDefault(receiver, method, args);
             throw new AssertionError("default method should be rejected");
         } catch (IllegalArgumentException failure) {
-            if (args.length == 0) System.out.println(failure.getMessage());
+            System.out.println(failure.getMessage());
             Throwable cause = failure.getCause();
+            if (cause != null) System.out.println(cause.getMessage());
             System.out.println("rejected " + (cause == null ? "-" : cause.getClass().getSimpleName()));
         }
     }

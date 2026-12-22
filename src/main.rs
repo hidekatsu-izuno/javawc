@@ -1,15 +1,18 @@
+#![deny(unsafe_op_in_unsafe_fn)]
+
 use javawc::java::{
     JavaVersion,
     binary_archive::{
-        BOOT_PROPERTIES, BinaryArchive, ENABLE_MULTI_RELEASE, JAR_VERSION, Kind, ModuleOptions, ModulePathJar,
+        BOOT_PROPERTIES, BinaryArchive, ENABLE_MULTI_RELEASE, JAR_VERSION, Kind, ModuleOptions,
+        ModulePathJar,
     },
 };
 mod cli_config;
 mod runtime_cli;
 
 use javawc::wasm::{
-    binary_servlet_component, compile_binary_command_with_namespace, compile_binary_entry,
-    compile_binary_web_archive,
+    archive_runtime::DisplayTarget, binary_servlet_component,
+    compile_binary_command_with_namespace, compile_binary_entry, compile_binary_web_archive,
 };
 use std::env;
 use std::ffi::{OsStr, OsString};
@@ -27,15 +30,76 @@ fn show_help(text: &str) -> Result<ExitCode, String> {
 }
 
 fn run(args: impl Iterator<Item = OsString>) -> Result<ExitCode, String> {
-    let mut args = cli_config::expand(args)?.into_iter();
+    let mut test = None;
+    let mut args = cli_config::expand_command(args, &mut test)?.into_iter();
     let command = args.next();
-    let action = match command.as_deref().and_then(OsStr::to_str) {
-        Some("--help" | "-h") => return show_help(&cli_config::usage()),
-        Some(action @ ("run" | "serve")) => return runtime_cli::run(action, args),
-        Some(action @ ("compile" | "native")) => action,
-        _ => return Err("expected a subcommand: compile, native, run or serve".into()),
-    };
-    let native = action == "native";
+    let action =
+        match command.as_deref().and_then(OsStr::to_str) {
+            Some("--help" | "-h") => return show_help(&cli_config::usage()),
+            Some("javac") => return cli_config::project::compile_sources(args),
+            Some("aot") => return cli_config::project::aot(args),
+            Some("build") => return cli_config::project::build(args),
+            Some("init") => return cli_config::project::init(args),
+            Some("test" | "run") => return runtime_cli::run(args, test),
+            Some("native") => return native_command(args),
+            Some("compile") => "wasm",
+            _ => return Err(
+                "expected a subcommand: init, build, compile, jar, wasm, aot, native, run or test"
+                    .into(),
+            ),
+        };
+    compile_archive(action, args, &[])
+}
+
+fn native_command(mut args: impl Iterator<Item = OsString>) -> Result<ExitCode, String> {
+    let mut input = None;
+    let mut output = None;
+    let mut options = true;
+    while let Some(arg) = args.next() {
+        match (options, arg.to_str()) {
+            (true, Some("--help" | "-h")) => return show_help(&cli_config::usage()),
+            (true, Some("--")) => options = false,
+            (true, Some("-o" | "--output")) if output.is_none() => {
+                output = Some(PathBuf::from(
+                    args.next().ok_or("--output requires a file path")?,
+                ));
+            }
+            (true, Some(flag)) if flag.starts_with('-') => {
+                return Err(format!("unknown or duplicate native option {flag}"));
+            }
+            _ if input.is_none() => input = Some(PathBuf::from(arg)),
+            _ => return Err("native expects one Wasm file".into()),
+        }
+    }
+    let input = input.ok_or("native expects one Wasm file")?;
+    build_native(&input, output)?;
+    Ok(ExitCode::SUCCESS)
+}
+
+fn build_native(input: &Path, output: Option<PathBuf>) -> Result<PathBuf, String> {
+    if archive_kind(input).is_some() {
+        return Err(
+            "native requires Wasm input. Convert the archive with javawc-cli wasm first".into(),
+        );
+    }
+    let output = output.unwrap_or_else(|| input.with_extension(env::consts::EXE_EXTENSION));
+    if input == output
+        || fs::canonicalize(&output)
+            .is_ok_and(|p| fs::canonicalize(input).is_ok_and(|src| src == p))
+    {
+        return Err("the executable output path must differ from the input Wasm".into());
+    }
+    let wasm = fs::read(input).map_err(|e| format!("{}: {e}", input.display()))?;
+    runtime_cli::native::build(&wasm, &output)
+        .map_err(|e| format!("{}: {e:#}", input.display()))?;
+    Ok(output)
+}
+
+fn compile_archive(
+    action: &str,
+    mut args: impl Iterator<Item = OsString>,
+    libraries: &[PathBuf],
+) -> Result<ExitCode, String> {
     let mut keep_classes = Vec::new();
     let mut version = JavaVersion::default();
     let mut preview = false;
@@ -53,6 +117,9 @@ fn run(args: impl Iterator<Item = OsString>) -> Result<ExitCode, String> {
     let mut launch_properties = std::collections::HashMap::new();
     let mut module_options = ModuleOptions::default();
     let mut path = None;
+    let mut with_aot = false;
+    let mut cache_dir = None;
+    let mut display = None;
     let mut selection = None;
     let mut servlet = None;
     let mut wasi_http_component = false;
@@ -70,17 +137,11 @@ fn run(args: impl Iterator<Item = OsString>) -> Result<ExitCode, String> {
                     .ok_or("--java-version requires a release number")?
                     .parse()?;
             }
-            (true, Some("--keep-class")) if native => keep_classes.push(
+            (true, Some("--keep-class")) => keep_classes.push(
                 args.next()
                     .and_then(|s| s.into_string().ok())
                     .ok_or("--keep-class requires a Java class pattern")?,
             ),
-            (
-                true,
-                Some("--entry" | "--split-jar" | "--split-report" | "--wasi-http-component" | "--lifetime-report"),
-            ) if native => {
-                return Err(format!("{} is not supported by native", arg.to_string_lossy()));
-            }
             (true, Some("--split-jar")) => specs.push(
                 args.next()
                     .and_then(|s| s.into_string().ok())
@@ -114,11 +175,29 @@ fn run(args: impl Iterator<Item = OsString>) -> Result<ExitCode, String> {
                         .ok_or("--entry requires a method with a JVM descriptor")?,
                 );
             }
-            (true, Some(option)) if !native && runtime_cli::browser::selector(option).is_some() => {
+            (true, Some("--with-aot")) => with_aot = true,
+            (true, Some("--aot-cache-dir")) if cache_dir.is_none() => {
+                cache_dir = Some(PathBuf::from(
+                    args.next()
+                        .filter(|s| !s.is_empty())
+                        .ok_or("--aot-cache-dir requires a directory")?,
+                ));
+            }
+            (true, Some(flag @ ("--web" | "--desktop"))) => {
+                if display.is_some() {
+                    return Err("specify only one of --web and --desktop".into());
+                }
+                display = Some(if flag == "--web" {
+                    DisplayTarget::Web
+                } else {
+                    DisplayTarget::Desktop
+                });
+            }
+            (true, Some(option)) if runtime_cli::browser::selector(option).is_some() => {
                 if selection.is_some() {
                     return Err("specify only one of --applet-class and --main-class".into());
                 }
-                selection = Some(runtime_cli::browser::parse(option, &mut args)?);
+                selection = Some(runtime_cli::browser::parse(option)?);
             }
             (true, Some("--servlet")) => {
                 if servlet.is_some() {
@@ -165,6 +244,9 @@ fn run(args: impl Iterator<Item = OsString>) -> Result<ExitCode, String> {
         }
     }
 
+    if cache_dir.is_some() && !with_aot {
+        return Err("--aot-cache-dir requires --with-aot".into());
+    }
     if binary_entry.is_some() && servlet.is_some() {
         return Err("--entry and --servlet select different entry points".into());
     }
@@ -172,27 +254,20 @@ fn run(args: impl Iterator<Item = OsString>) -> Result<ExitCode, String> {
         return Err("--module-path requires a modular command entry point".into());
     }
     let path = path.ok_or_else(cli_config::usage)?;
+    let output = output.unwrap_or_else(|| path.with_extension("wasm"));
+    if path == output
+        || fs::canonicalize(&output)
+            .is_ok_and(|resolved| fs::canonicalize(&path).is_ok_and(|input| resolved == input))
+    {
+        return Err("the Wasm output path must differ from the input archive".into());
+    }
+    let context = |error: anyhow::Error| format!("{}: {error:#}", path.display());
     let war = archive_kind(&path).ok_or_else(|| {
         format!(
             "{}: {action} expects a JAR or WAR containing compiled classes",
             path.display()
         )
     })?;
-    let output = output.unwrap_or_else(|| {
-        path.with_extension(if native {
-            std::env::consts::EXE_EXTENSION
-        } else {
-            "wasm"
-        })
-    });
-    if path == output
-        || fs::canonicalize(&output)
-            .is_ok_and(|resolved| fs::canonicalize(&path).is_ok_and(|input| resolved == input))
-    {
-        let kind = if native { "executable" } else { "Wasm" };
-        return Err(format!("the {kind} output path must differ from the input archive"));
-    }
-    let context = |error: anyhow::Error| format!("{}: {error:#}", path.display());
     let input = fs::File::open(&path).map_err(|error| context(error.into()))?;
     let mut archive = BinaryArchive::open_deployment(
         input,
@@ -203,17 +278,32 @@ fn run(args: impl Iterator<Item = OsString>) -> Result<ExitCode, String> {
         module_path.is_none().then_some(path.as_path()),
     )
     .map_err(context)?;
-    if selection.is_some()
-        && (archive.kind() != Kind::Jar
+    if !libraries.is_empty() {
+        archive
+            .append_class_path(libraries, version)
+            .map_err(context)?;
+    }
+    if selection.is_some() && display.is_none() {
+        return Err("--main-class and --applet-class require --web or --desktop".into());
+    }
+    if display.is_some()
+        && (war
+            || archive.kind() != Kind::Jar
             || servlet.is_some()
             || binary_entry.is_some()
             || module_path.is_some()
             || !specs.is_empty())
     {
-        return Err("--applet-class and --main-class require a plain JAR without --servlet, --entry, --module-path or --split-jar".into());
+        return Err(
+            "--web and --desktop require a plain JAR without --servlet, --entry, --module-path or --split-jar"
+                .into(),
+        );
     }
     if !war && selection.is_none() {
-        archive.require_jar_main().map_err(context)?;
+        let main = archive.require_jar_main().map_err(context)?;
+        if display.is_some() {
+            selection = Some(format!("main:{main}"));
+        }
     }
     if let Some(dirs) = extension_dirs {
         archive.install_extensions(&dirs).map_err(context)?;
@@ -230,10 +320,7 @@ fn run(args: impl Iterator<Item = OsString>) -> Result<ExitCode, String> {
         module_options,
     )
     .map_err(context)?;
-    let web_archive = archive.kind() == Kind::War
-        && archive.main_class().is_none()
-        && archive.start_class().is_none();
-    let binary_servlet = binary_entry.is_none() && (servlet.is_some() || web_archive);
+    let binary_servlet = binary_entry.is_none() && (servlet.is_some() || war);
     if cdi_xml_alternatives && !binary_servlet {
         return Err("--cdi-xml-alternatives requires a binary Servlet deployment".into());
     }
@@ -241,7 +328,7 @@ fn run(args: impl Iterator<Item = OsString>) -> Result<ExitCode, String> {
     if wasi_http_component && !binary_servlet {
         return Err("--wasi-http-component requires a binary Servlet deployment".into());
     }
-    if native {
+    if !keep_classes.is_empty() {
         javawc::wasm::select_native_classes(&mut archive, &keep_classes, version, remap_javax)
             .map_err(context)?;
     }
@@ -257,8 +344,15 @@ fn run(args: impl Iterator<Item = OsString>) -> Result<ExitCode, String> {
         Some(javawc::wasm::split::Plan::select(&archive, &specs).map_err(context)?)
     };
     let compile = || {
-        if let Some(entry) = selection.as_deref() {
-            javawc::wasm::compile_binary_browser(archive, version, preview, remap_javax, entry)
+        if let (Some(target), Some(entry)) = (display, selection.as_deref()) {
+            javawc::wasm::compile_binary_display(
+                archive,
+                version,
+                preview,
+                remap_javax,
+                entry,
+                target,
+            )
         } else if let Some(entry) = binary_entry.as_deref() {
             compile_binary_entry(archive, version, preview, entry, remap_javax)
         } else if binary_servlet {
@@ -339,10 +433,6 @@ fn run(args: impl Iterator<Item = OsString>) -> Result<ExitCode, String> {
     } else {
         compile().map_err(context)?
     };
-    if native {
-        runtime_cli::native::build(&wasm, binary_servlet, &output).map_err(context)?;
-        return Ok(ExitCode::SUCCESS);
-    }
     if wasi_http_component {
         wasm = binary_servlet_component(&wasm).map_err(|error| context(error.into()))?;
     }
@@ -351,6 +441,11 @@ fn run(args: impl Iterator<Item = OsString>) -> Result<ExitCode, String> {
         write_wasm(&file, &json).map_err(|e| format!("{}: {e}", file.display()))?;
     }
     write_wasm(&output, &wasm).map_err(|error| format!("{}: {error}", output.display()))?;
+    if with_aot {
+        drop(wasm);
+        runtime_cli::project::precompile(&output, cache_dir.as_deref())
+            .map_err(|e| format!("{}: {e:#}", output.display()))?;
+    }
     Ok(ExitCode::SUCCESS)
 }
 

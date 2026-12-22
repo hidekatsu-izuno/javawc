@@ -172,6 +172,7 @@ fn contention(error: &io::Error) -> bool {
 fn change_lock(file: &File, range: Range, mode: Mode) -> io::Result<()> {
     use std::os::fd::AsRawFd;
 
+    // SAFETY: flock holds integers only. Zero also sets the required OFD pid.
     let mut request: libc::flock = unsafe { std::mem::zeroed() };
     request.l_whence = libc::SEEK_SET as _;
     request.l_start = range
@@ -187,7 +188,7 @@ fn change_lock(file: &File, range: Range, mode: Mode) -> io::Result<()> {
         Mode::Exclusive => libc::F_WRLCK,
         Mode::Unlock => libc::F_UNLCK,
     } as _;
-    // fcntl reads the initialized flock only for the duration of the call.
+    // SAFETY: fcntl reads the initialized flock only for the duration of the call.
     // OFD locks conflict with native process locks and isolate distinct opens
     // of the same file within the Wasmtime host process.
     if unsafe { libc::fcntl(file.as_raw_fd(), libc::F_OFD_SETLK, &raw mut request) } < 0 {

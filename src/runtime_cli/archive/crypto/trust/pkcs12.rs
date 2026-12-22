@@ -2,7 +2,7 @@
 
 use std::{
     collections::BTreeMap,
-    ffi::{CStr, c_char, c_int, c_long, c_void},
+    ffi::{CStr, c_char, c_int, c_long},
     ptr,
 };
 
@@ -70,6 +70,13 @@ foreign_type! {
     pub struct BagRef;
 }
 
+impl BagRef {
+    fn nid(&self) -> c_int {
+        // SAFETY: The borrowed bag remains live for the type query.
+        unsafe { PKCS12_SAFEBAG_get_nid(self.as_ptr()) }
+    }
+}
+
 impl Stackable for Bag {
     type StackType = ffi::OPENSSL_STACK;
 }
@@ -105,12 +112,14 @@ impl ProtectedKey {
     }
 
     fn from_bag(bag: &BagRef) -> Result<Self, ErrorStack> {
+        // SAFETY: A null output requests the DER size of the borrowed bag.
         let len = unsafe { i2d_PKCS12_SAFEBAG(bag.as_ptr(), ptr::null_mut()) };
         if len <= 0 {
             return Err(ErrorStack::get());
         }
         let mut bytes = Zeroizing::new(vec![0; len as usize]);
         let mut output = bytes.as_mut_ptr();
+        // SAFETY: The bag is unchanged and the output has the queried capacity.
         if unsafe { i2d_PKCS12_SAFEBAG(bag.as_ptr(), &mut output) } != len {
             return Err(ErrorStack::get());
         }
@@ -120,26 +129,32 @@ impl ProtectedKey {
     fn bag(&self) -> Result<Bag, ErrorStack> {
         let length = c_long::try_from(self.0.len()).map_err(|_| ErrorStack::get())?;
         let mut input = self.0.as_ptr();
+        // SAFETY: The checked input length covers exactly the borrowed DER.
         let bag = unsafe { d2i_PKCS12_SAFEBAG(ptr::null_mut(), &mut input, length) };
         if bag.is_null() {
             return Err(ErrorStack::get());
         }
+        // SAFETY: The decoder returned a new non-null bag for this owner.
         Ok(unsafe { Bag::from_ptr(bag) })
     }
 
     pub(super) fn recover(&self, password: Option<&str>) -> Result<PKey<Private>, ErrorStack> {
         let bag = self.bag()?;
-        let key = if unsafe { PKCS12_SAFEBAG_get_nid(bag.as_ptr()) } == ffi::NID_keyBag {
+        let key = if bag.nid() == ffi::NID_keyBag {
+            // SAFETY: The keyBag check selects the PKCS#8 member of this live bag.
             let p8 = unsafe { PKCS12_SAFEBAG_get0_p8inf(bag.as_ptr()) };
             if p8.is_null() {
                 return Err(ErrorStack::get());
             }
             // The decoded bag owns the unencrypted PKCS#8 value.
+            // SAFETY: The checked pointer belongs to the borrowed bag.
             unsafe { ffi::EVP_PKCS82PKEY(p8) }
         } else {
-            let (pass, len) = password_bytes(password.unwrap_or_default())?;
+            let (pass, len) = Password::new(password.unwrap_or_default())?.parts();
+            // SAFETY: The live bag and checked password cover the entire call.
             let mut p8 = unsafe { PKCS12_decrypt_skey(bag.as_ptr(), pass, len) };
             if p8.is_null() && len == 0 {
+                // SAFETY: A null password has a zero length.
                 p8 = unsafe { PKCS12_decrypt_skey(bag.as_ptr(), ptr::null(), 0) };
                 if !p8.is_null() {
                     let _ = ErrorStack::get();
@@ -149,13 +164,16 @@ impl ProtectedKey {
                 return Err(ErrorStack::get());
             }
             // Decryption returns a new PKCS#8 value, independent from the key we construct.
+            // SAFETY: Decryption returned a non-null PKCS#8 value.
             let key = unsafe { ffi::EVP_PKCS82PKEY(p8) };
+            // SAFETY: The conversion borrows its input. Release the owned value once.
             unsafe { ffi::PKCS8_PRIV_KEY_INFO_free(p8) };
             key
         };
         if key.is_null() {
             return Err(ErrorStack::get());
         }
+        // SAFETY: Conversion produced a new non-null key, now owned by PKey.
         Ok(unsafe { PKey::from_ptr(key) })
     }
 }
@@ -184,40 +202,42 @@ pub(super) fn entries(
     password: Option<&str>,
 ) -> Result<BTreeMap<String, Entry>, LoadError> {
     let file = Pkcs12::from_der(bytes)?;
-    let password = password.map(password_bytes).transpose()?;
-    let password = match password {
-        Some((pass, len)) if unsafe { PKCS12_mac_present(file.as_ptr()) } != 0 => {
-            // OpenSSL distinguishes an empty password from a historically null password.
-            if unsafe { PKCS12_verify_mac(file.as_ptr(), pass, len) } == 1 {
-                Some((pass, len))
-            } else if len == 0 && unsafe { PKCS12_verify_mac(file.as_ptr(), ptr::null(), 0) } == 1 {
-                let _ = ErrorStack::get();
-                Some((ptr::null(), 0))
-            } else {
-                let _ = ErrorStack::get();
-                return Err(LoadError::Password);
-            }
+    let mut password = password.map(Password::new).transpose()?;
+    if let Some(candidate) = password
+        // SAFETY: The parsed file is live throughout the query.
+        && unsafe { PKCS12_mac_present(file.as_ptr()) } != 0
+        && !candidate.verifies(&file)
+    {
+        // OpenSSL distinguishes an empty password from a historically null password.
+        let _ = ErrorStack::get();
+        if !candidate.value.is_some_and(str::is_empty) || !Password::NULL.verifies(&file) {
+            let _ = ErrorStack::get();
+            return Err(LoadError::Password);
         }
-        password => password,
-    };
+        password = Some(Password::NULL);
+    }
 
     // Each unpack function transfers ownership of the stack and its elements.
+    // SAFETY: The parsed file is borrowed only while unpacking.
     let safes = unsafe { PKCS12_unpack_authsafes(file.as_ptr()) };
     if safes.is_null() {
         return Err(ErrorStack::get().into());
     }
+    // SAFETY: Take the non-null stack and its owned PKCS7 entries once.
     let safes = unsafe { Stack::<Safe>::from_ptr(safes) };
     let trusted = Asn1Object::from_str("2.16.840.1.113894.746875.1.1")?;
     let mut certificates = Vec::new();
     let mut keys = Vec::new();
     for safe in &safes {
         // The Pkcs7Ref borrows the safe for the duration of the iteration.
+        // SAFETY: SafeRef borrows exactly one PKCS7 from the live stack.
         let kind = unsafe { Pkcs7Ref::from_ptr(safe.as_ptr()) }
             .type_()
             .map(|oid| oid.nid().as_raw());
         let bags = match (kind, password) {
+            // SAFETY: Only the data variant is passed to the data unpacker.
             (Some(ffi::NID_pkcs7_data), _) => unsafe { PKCS12_unpack_p7data(safe.as_ptr()) },
-            (Some(ffi::NID_pkcs7_encrypted), Some((pass, len))) => encrypted_bags(safe, pass, len),
+            (Some(ffi::NID_pkcs7_encrypted), Some(pass)) => encrypted_bags(safe, pass),
             // A null Java password leaves encrypted certificate bags unread.
             (Some(ffi::NID_pkcs7_encrypted), None) => continue,
             _ => return Err(ErrorStack::get().into()),
@@ -225,15 +245,18 @@ pub(super) fn entries(
         if bags.is_null() {
             return Err(ErrorStack::get().into());
         }
+        // SAFETY: Both unpackers transfer an owned stack of bags on success.
         let bags = unsafe { Stack::<Bag>::from_ptr(bags) };
         let mut pending: Vec<_> = bags.iter().enumerate().rev().collect();
         while let Some((index, bag)) = pending.pop() {
-            match unsafe { PKCS12_SAFEBAG_get_nid(bag.as_ptr()) } {
+            match bag.nid() {
                 ffi::NID_certBag => {
+                    // SAFETY: The matched certBag remains live during extraction.
                     let pointer = unsafe { PKCS12_SAFEBAG_get1_cert(bag.as_ptr()) };
                     if pointer.is_null() {
                         return Err(ErrorStack::get().into());
                     }
+                    // SAFETY: The checked get1 pointer transfers one certificate reference.
                     let certificate = unsafe { X509::from_ptr(pointer) };
                     let alias = alias(bag);
                     let local_id = local_key_id(bag);
@@ -267,10 +290,12 @@ pub(super) fn entries(
                     keys.push((alias, local_id, ProtectedKey::from_bag(bag)?, metadata));
                 }
                 ffi::NID_safeContentsBag => {
+                    // SAFETY: The safeContentsBag tag selects the nested stack.
                     let nested = unsafe { PKCS12_SAFEBAG_get0_safes(bag.as_ptr()) };
                     if !nested.is_null() {
                         // Nested bags borrow their parent and are kept alive by the owned outer stack.
                         pending.extend(
+                            // SAFETY: The parent stack outlives every pending borrowed bag.
                             unsafe { StackRef::<Bag>::from_ptr(nested.cast_mut()) }
                                 .iter()
                                 .enumerate()
@@ -356,37 +381,64 @@ fn creation_date(local_key_id: &[u8]) -> Option<i64> {
     text.parse().ok()
 }
 
-fn encrypted_bags(safe: &SafeRef, pass: *const c_char, len: c_int) -> *mut ffi::OPENSSL_STACK {
+fn encrypted_bags(safe: &SafeRef, password: Password<'_>) -> *mut ffi::OPENSSL_STACK {
+    let (pass, len) = password.parts();
+    // SAFETY: The caller matched encrypted data and the password borrow covers len.
     let bags = unsafe { PKCS12_unpack_p7encdata(safe.as_ptr(), pass, len) };
     #[cfg(javawc_openssl3)]
     if bags.is_null()
-        && let Some(legacy) = legacy::unpack_rc2(safe, pass, len)
+        && let Some(legacy) = legacy::unpack_rc2(safe, password)
     {
         return legacy;
     }
     bags
 }
 
-fn password_bytes(value: &str) -> Result<(*const c_char, c_int), ErrorStack> {
-    let pass = if value.is_empty() {
-        c"".as_ptr()
-    } else {
-        value.as_ptr().cast()
-    };
-    let len = c_int::try_from(value.len()).map_err(|_| ErrorStack::get())?;
-    Ok((pass, len))
+// Keep the source borrow through the FFI call, including the NULL vs empty
+// distinction. The outer Option<Password> means verification was not requested.
+#[derive(Clone, Copy)]
+struct Password<'a> {
+    value: Option<&'a str>,
+    length: c_int,
+}
+
+impl<'a> Password<'a> {
+    const NULL: Self = Self { value: None, length: 0 };
+
+    fn new(value: &'a str) -> Result<Self, ErrorStack> {
+        let length = c_int::try_from(value.len()).map_err(|_| ErrorStack::get())?;
+        Ok(Self { value: Some(value), length })
+    }
+
+    fn parts(self) -> (*const c_char, c_int) {
+        let pointer = match self.value {
+            None => ptr::null(),
+            Some("") => c"".as_ptr(),
+            Some(value) => value.as_ptr().cast(),
+        };
+        (pointer, self.length)
+    }
+
+    fn verifies(self, file: &Pkcs12) -> bool {
+        let (pass, len) = self.parts();
+        // SAFETY: file and the length-checked UTF-8 borrow remain live.
+        unsafe { PKCS12_verify_mac(file.as_ptr(), pass, len) == 1 }
+    }
 }
 
 fn local_key_id(bag: &BagRef) -> Option<Vec<u8>> {
+    // SAFETY: The local ID attribute is borrowed from the live bag.
     let attribute = unsafe { PKCS12_SAFEBAG_get0_attr(bag.as_ptr(), ffi::NID_localKeyID) };
     if attribute.is_null() {
         return None;
     }
+    // SAFETY: A null output with zero capacity queries the required length.
     let len = unsafe { ASN1_TYPE_get_octetstring(attribute, ptr::null_mut(), 0) };
     if len <= 0 {
         return None;
     }
     let mut id = vec![0; len as usize];
+    // SAFETY: The output has exactly the requested writable length.
     (unsafe { ASN1_TYPE_get_octetstring(attribute, id.as_mut_ptr(), len) } == len).then_some(id)
 }
 
@@ -422,11 +474,12 @@ fn certificate_chain(leaf: &CertificateBag, certificates: &[CertificateBag]) -> 
 }
 
 fn trusted_certificate(bag: &BagRef, oid: &Asn1ObjectRef) -> bool {
+    // SAFETY: The bag owns the borrowed attribute stack.
     let attrs = unsafe { PKCS12_SAFEBAG_get0_attrs(bag.as_ptr()) };
     if attrs.is_null() {
         return false;
     }
-    // The attribute stack, its entries and their object identifiers are borrowed from the bag.
+    // SAFETY: The attribute stack, its entries and their object identifiers are borrowed from the bag.
     unsafe {
         (0..ffi::OPENSSL_sk_num(attrs)).any(|index| {
             let attribute = ffi::OPENSSL_sk_value(attrs, index).cast::<ffi::X509_ATTRIBUTE>();
@@ -440,22 +493,34 @@ fn trusted_certificate(bag: &BagRef, oid: &Asn1ObjectRef) -> bool {
 }
 
 fn alias(bag: &BagRef) -> Option<String> {
+    // SAFETY: This call borrows a live bag and returns an owned string.
     let pointer = unsafe { PKCS12_get_friendlyname(bag.as_ptr()) };
     if pointer.is_null() {
         return None;
     }
-    // OpenSSL owns the UTF-8 conversion; copy it before releasing its buffer.
-    let alias = unsafe { CStr::from_ptr(pointer) }
-        .to_string_lossy()
-        .into_owned();
-    unsafe { ffi::OPENSSL_free(pointer.cast::<c_void>()) };
-    Some(alias)
+    // SAFETY: The non-null, owned friendly name is terminated and allocated
+    // by OpenSSL. Its guard frees the original even during conversion failure.
+    let name = unsafe { openssl::string::OpensslString::from_ptr(pointer) };
+    // SAFETY: Borrow the terminated bytes only while the OpenSSL guard lives.
+    Some(unsafe { CStr::from_ptr(name.as_ptr()) }.to_string_lossy().into_owned())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::runtime_cli::tls::test_contexts;
+
+    #[test]
+    fn password_bytes_distinguish_absent_empty_and_embedded_nul() {
+        assert_eq!(Password::NULL.parts(), (ptr::null(), 0));
+        let (empty, length) = Password::new("").unwrap().parts();
+        assert!(!empty.is_null());
+        assert_eq!(length, 0);
+        let text = "a\0日";
+        let (pointer, length) = Password::new(text).unwrap().parts();
+        assert_eq!(pointer, text.as_ptr().cast());
+        assert_eq!(length, 5);
+    }
 
     #[test]
     fn tls_keystore_checks_mac_and_does_not_trust_unmarked_certificate_bags() {

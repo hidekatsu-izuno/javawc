@@ -174,6 +174,7 @@ pub(in crate::wasm::bytecode) enum Helper {
     NullReceiver { accessible: bool },
     InvalidReceiver,
     Arity,
+    DefaultArity,
     ExecutableArity(Call),
     Wrap(Call),
     WrapCast(Call),
@@ -276,7 +277,7 @@ impl Helper {
                 linker.type_test(owner, &mut code);
                 require_true(illegal, &mut code);
             }
-            Self::Arity | Self::ExecutableArity(_) => {
+            Self::Arity | Self::DefaultArity | Self::ExecutableArity(_) => {
                 signature.params.push(Value::Int);
                 code.extend([
                     W::LocalGet(0),
@@ -301,7 +302,7 @@ impl Helper {
                         W::I32Ne,
                         W::If(BlockType::Empty),
                     ]);
-                    let message = if release >= 21 {
+                    let message = if self == Self::DefaultArity || release >= 21 {
                         let chars = linker.classes.load("[C")?;
                         let decimal = [
                             W::I64ExtendI32U,
@@ -309,14 +310,21 @@ impl Helper {
                             W::RefCastNonNull(HeapType::Concrete(chars)),
                             W::StructNew(linker.runtime_string()),
                         ];
-                        code.extend([
-                            W::Call(word("wrong number of arguments: ", linker)),
-                            W::LocalGet(2),
-                        ]);
-                        code.extend(decimal.clone());
-                        code.extend([W::Call(word(" expected: ", linker)), W::LocalGet(1)]);
+                        let parts = if self == Self::DefaultArity {
+                            code.push(W::Call(word("array is not of length ", linker)));
+                            2
+                        } else {
+                            code.extend([
+                                W::Call(word("wrong number of arguments: ", linker)),
+                                W::LocalGet(2),
+                            ]);
+                            code.extend(decimal.clone());
+                            code.push(W::Call(word(" expected: ", linker)));
+                            4
+                        };
+                        code.push(W::LocalGet(1));
                         code.extend(decimal);
-                        linker.concatenate_strings(4)
+                        linker.concatenate_strings(parts)
                     } else {
                         word("wrong number of arguments", linker)
                     };
@@ -471,37 +479,21 @@ fn invalid_argument<R: Read + Seek>(
         conversion::fail(call, param, linker, code);
         return;
     }
-    let executable = executable.is_some();
-    if !executable && !matches!(mode, Helper::DefaultArgument(_)) {
+    if let Helper::DefaultArgument(param) = mode {
+        conversion::fail_default(param, illegal, linker, code);
+        return;
+    }
+    if executable.is_none() {
         code.extend(exceptions::throw_new(illegal));
         return;
     }
-    if unboxing && executable {
+    if unboxing {
         code.extend([W::LocalGet(0), W::RefIsNull, W::If(BlockType::Empty)]);
         code.extend(exceptions::throw_new(illegal));
         code.push(W::End);
-    } else if unboxing {
-        code.extend([W::LocalGet(0), W::RefIsNull, W::If(BlockType::Empty)]);
-        code.extend(exceptions::new_throwable(
-            illegal,
-            W::StructNewDefault(linker.exception(Builtin::NullPointerException)),
-            W::RefNull(NULL_REF),
-            true,
-        ));
-        code.extend([W::Throw(TAG), W::End]);
     }
-    if executable {
-        let message = W::Call(word("argument type mismatch", linker));
-        exceptions::throw_new_with_message(illegal, message, code);
-        return;
-    }
-    code.extend(exceptions::new_throwable(
-        illegal,
-        W::StructNewDefault(linker.exception(Builtin::ClassCastException)),
-        W::RefNull(NULL_REF),
-        true,
-    ));
-    code.push(W::Throw(TAG));
+    let message = W::Call(word("argument type mismatch", linker));
+    exceptions::throw_new_with_message(illegal, message, code);
 }
 
 fn require_true(illegal: u32, code: &mut Vec<W<'static>>) {

@@ -439,6 +439,14 @@ fn open<R: Read + Seek>(
     // The default lookup already resolved SUN. Avoid pulling the entire
     // reflective service constructor path into digest-only applications.
     if mode == 0 {
+        c.extend([
+            LocalGet(provider),
+            RefTestNonNull(HeapType::Concrete(
+                l.classes.load_builtin(Builtin::SecurityDomain(Security::SunProvider)),
+            )),
+            I32Eqz,
+        ]);
+        fail_if(Builtin::Crypto(NoAlgorithm), l, c);
         open_digest(0, len, handle, jca::HASH, l, c)?;
     } else {
         c.extend([

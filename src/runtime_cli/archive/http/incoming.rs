@@ -91,6 +91,10 @@ impl IncomingTransport {
         bytes
     }
 
+    pub(super) fn framing(&self) -> body_eof::Framing {
+        self.framing.clone()
+    }
+
     pub(super) fn at_end(&self) -> bool {
         self.body.at_end() && self.framing.terminal().is_none()
     }
@@ -275,10 +279,19 @@ pub(super) fn link<T: 'static>(linker: &mut Linker<T>, runtime: Access<T>) -> Re
         abi::MODULE,
         Import::HttpBodyFailure.name(),
         |mut caller: Caller<'_, T>, stream: Option<Rooted<ExternRef>>| {
-            let body = body(&caller, stream)?;
-            let failure = match *body.state.lock_unpoisoned() {
-                State::Failed(failure) => Some(failure),
-                _ => None,
+            let failure = if let Some(handle) = &stream
+                && let Some(publisher) = super::super::host_ref_opt::<
+                    Arc<super::response::Publisher>,
+                    _,
+                >(&caller, handle)?
+            {
+                publisher.cancellation_failure()
+            } else {
+                let body = body(&caller, stream)?;
+                match *body.state.lock_unpoisoned() {
+                    State::Failed(failure) => Some(failure),
+                    _ => None,
+                }
             };
             if let Some(failure) = failure
                 && let Some(factory) = body_eof::Failure::factory(&mut caller)?

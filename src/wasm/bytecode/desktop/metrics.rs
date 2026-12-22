@@ -19,6 +19,7 @@ const METRICS: &str = "(Ljava/awt/Font;)Ljava/awt/FontMetrics;";
 const WIDTH: &str = "(Ljava/lang/String;)I";
 const LINE_STRING: &str =
     "(Ljava/lang/String;Ljava/awt/font/FontRenderContext;)Ljava/awt/font/LineMetrics;";
+const MAX_BOUNDS: &str = "(Ljava/awt/font/FontRenderContext;)Ljava/awt/geom/Rectangle2D;";
 const EMPTY: BlockType = BlockType::Empty;
 
 pub(in crate::wasm::bytecode) fn new_metrics<R: Read + Seek>(
@@ -48,8 +49,7 @@ pub(in crate::wasm::bytecode) enum Method {
     StringWidth,
     Chars(bool),
     Uniform,
-    Line(u32, &'static str),
-    Bounds(u32),
+    WithContext(u32, &'static str, &'static str),
     Text,
     GraphicsDefault,
     GraphicsAbstract,
@@ -82,15 +82,15 @@ impl Method {
        (FontMetrics,"charsWidth","([CII)I")=>Self::Chars(false),
        (FontMetrics,"bytesWidth","([BII)I")=>Self::Chars(true),
        (FontMetrics,"hasUniformLineMetrics","()Z")=>Self::Uniform,
-       (FontMetrics,"getLineMetrics","(Ljava/lang/String;Ljava/awt/Graphics;)Ljava/awt/font/LineMetrics;")=>Self::Line(2,LINE_STRING),
-       (FontMetrics,"getLineMetrics","(Ljava/lang/String;IILjava/awt/Graphics;)Ljava/awt/font/LineMetrics;")=>Self::Line(4,"(Ljava/lang/String;IILjava/awt/font/FontRenderContext;)Ljava/awt/font/LineMetrics;"),
-       (FontMetrics,"getLineMetrics","([CIILjava/awt/Graphics;)Ljava/awt/font/LineMetrics;")=>Self::Line(4,"([CIILjava/awt/font/FontRenderContext;)Ljava/awt/font/LineMetrics;"),
-       (FontMetrics,"getLineMetrics","(Ljava/text/CharacterIterator;IILjava/awt/Graphics;)Ljava/awt/font/LineMetrics;")=>Self::Line(4,"(Ljava/text/CharacterIterator;IILjava/awt/font/FontRenderContext;)Ljava/awt/font/LineMetrics;"),
-       (FontMetrics,"getStringBounds","(Ljava/lang/String;Ljava/awt/Graphics;)Ljava/awt/geom/Rectangle2D;")=>Self::Bounds(0),
-       (FontMetrics,"getStringBounds","(Ljava/lang/String;IILjava/awt/Graphics;)Ljava/awt/geom/Rectangle2D;")=>Self::Bounds(1),
-       (FontMetrics,"getStringBounds","([CIILjava/awt/Graphics;)Ljava/awt/geom/Rectangle2D;")=>Self::Bounds(2),
-       (FontMetrics,"getStringBounds","(Ljava/text/CharacterIterator;IILjava/awt/Graphics;)Ljava/awt/geom/Rectangle2D;")=>Self::Bounds(3),
-       (FontMetrics,"getMaxCharBounds","(Ljava/awt/Graphics;)Ljava/awt/geom/Rectangle2D;")=>Self::Bounds(4),
+       (FontMetrics,"getLineMetrics","(Ljava/lang/String;Ljava/awt/Graphics;)Ljava/awt/font/LineMetrics;")=>Self::WithContext(2,"getLineMetrics",LINE_STRING),
+       (FontMetrics,"getLineMetrics","(Ljava/lang/String;IILjava/awt/Graphics;)Ljava/awt/font/LineMetrics;")=>Self::WithContext(4,"getLineMetrics","(Ljava/lang/String;IILjava/awt/font/FontRenderContext;)Ljava/awt/font/LineMetrics;"),
+       (FontMetrics,"getLineMetrics","([CIILjava/awt/Graphics;)Ljava/awt/font/LineMetrics;")=>Self::WithContext(4,"getLineMetrics","([CIILjava/awt/font/FontRenderContext;)Ljava/awt/font/LineMetrics;"),
+       (FontMetrics,"getLineMetrics","(Ljava/text/CharacterIterator;IILjava/awt/Graphics;)Ljava/awt/font/LineMetrics;")=>Self::WithContext(4,"getLineMetrics","(Ljava/text/CharacterIterator;IILjava/awt/font/FontRenderContext;)Ljava/awt/font/LineMetrics;"),
+       (FontMetrics,"getStringBounds","(Ljava/lang/String;Ljava/awt/Graphics;)Ljava/awt/geom/Rectangle2D;")=>Self::WithContext(2,"getStringBounds","(Ljava/lang/String;Ljava/awt/font/FontRenderContext;)Ljava/awt/geom/Rectangle2D;"),
+       (FontMetrics,"getStringBounds","(Ljava/lang/String;IILjava/awt/Graphics;)Ljava/awt/geom/Rectangle2D;")=>Self::WithContext(4,"getStringBounds","(Ljava/lang/String;IILjava/awt/font/FontRenderContext;)Ljava/awt/geom/Rectangle2D;"),
+       (FontMetrics,"getStringBounds","([CIILjava/awt/Graphics;)Ljava/awt/geom/Rectangle2D;")=>Self::WithContext(4,"getStringBounds","([CIILjava/awt/font/FontRenderContext;)Ljava/awt/geom/Rectangle2D;"),
+       (FontMetrics,"getStringBounds","(Ljava/text/CharacterIterator;IILjava/awt/Graphics;)Ljava/awt/geom/Rectangle2D;")=>Self::WithContext(4,"getStringBounds","(Ljava/text/CharacterIterator;IILjava/awt/font/FontRenderContext;)Ljava/awt/geom/Rectangle2D;"),
+       (FontMetrics,"getMaxCharBounds","(Ljava/awt/Graphics;)Ljava/awt/geom/Rectangle2D;")=>Self::WithContext(1,"getMaxCharBounds",MAX_BOUNDS),
        (FontMetrics,"toString",STRING)=>Self::Text,
        (FontDesignMetrics,"getAscent","()I")=>Self::Measure("getAscent"),
        (FontDesignMetrics,"getDescent","()I")=>Self::Measure("getDescent"),
@@ -98,7 +98,7 @@ impl Method {
        (FontDesignMetrics,"stringWidth",WIDTH)=>Self::Advance,
        (FontDesignMetrics,"charWidth","(C)I")=>Self::Char(false),
        (FontDesignMetrics,"charWidth","(I)I")=>Self::Char(true),
-       (FontDesignMetrics,"getMaxAdvance","()I")=>Self::Max,
+       (FontDesignMetrics | BrowserFontMetrics,"getMaxAdvance","()I")=>Self::Max,
     }
     pub(super) fn access(self) -> u16 {
         match self {
@@ -163,44 +163,55 @@ impl Method {
                 field(class, 0, 0, c);
                 c.push(literal("", l));
                 field(class, 1, 0, c);
-                c.extend([
-                    Call(virtual_call(FONT, "getLineMetrics", LINE_STRING, l)?),
-                    Call(virtual_call(LINE, name, "()F", l)?),
-                    F32Const(0.95f32.into()),
-                    F32Add,
-                    I32TruncSatF32S,
-                ]);
+                c.extend([Call(virtual_call(FONT, "getLineMetrics", LINE_STRING, l)?)]);
+                if name == "getLeading" {
+                    // Round the bottom of the line before subtracting the
+                    // rounded descent, preserving the total line height.
+                    locals.push(PAYLOAD);
+                    c.extend([
+                        LocalTee(1),
+                        Call(virtual_call(LINE, "getDescent", "()F", l)?),
+                        F32Const(0.95f32.into()),
+                        F32Add,
+                        LocalGet(1),
+                        Call(virtual_call(LINE, name, "()F", l)?),
+                        F32Add,
+                        I32TruncSatF32S,
+                        LocalGet(1),
+                        Call(virtual_call(LINE, "getDescent", "()F", l)?),
+                        F32Const(0.95f32.into()),
+                        F32Add,
+                        I32TruncSatF32S,
+                        I32Sub,
+                    ]);
+                } else {
+                    c.extend([
+                        Call(virtual_call(LINE, name, "()F", l)?),
+                        F32Const(0.95f32.into()),
+                        F32Add,
+                        I32TruncSatF32S,
+                    ]);
+                }
             }
-            Self::Max if !design => c.push(I32Const(-1)),
+            Self::Max if class == l.classes.load_builtin(FM) => c.push(I32Const(-1)),
             Self::Max => {
-                // Estimate maximum advance from the font's Latin-1 advances.
-                locals.extend([PAYLOAD, ValType::I32, ValType::I32, ValType::I32]);
-                let a = l.classes.load("[I")?;
+                // Maximum advance covers the entire face, including glyphs
+                // outside the 256 entries exposed by getWidths().
+                field(class, 0, 0, c);
                 c.extend([
                     LocalGet(0),
-                    Call(virtual_call(FM, "getWidths", "()[I", l)?),
-                    LocalSet(1),
-                    Loop(EMPTY),
-                    LocalGet(1),
-                    cast(a),
-                    LocalGet(2),
-                    ArrayGet(a),
-                    LocalTee(3),
-                    LocalGet(4),
-                    I32GtS,
-                    If(EMPTY),
-                    LocalGet(3),
-                    LocalSet(4),
-                    End,
-                    LocalGet(2),
-                    I32Const(1),
-                    I32Add,
-                    LocalTee(2),
-                    I32Const(256),
-                    I32LtU,
-                    BrIf(0),
-                    End,
-                    LocalGet(4),
+                    Call(virtual_call(FM, "getFontRenderContext", GET_CONTEXT, l)?),
+                    Call(virtual_call(FONT, "getMaxCharBounds", MAX_BOUNDS, l)?),
+                    Call(virtual_call(
+                        Builtin::Desktop(Rectangle2D),
+                        "getWidth",
+                        "()D",
+                        l,
+                    )?),
+                    F32DemoteF64,
+                    F32Const(0.99f32.into()),
+                    F32Add,
+                    I32TruncSatF32S,
                 ]);
             }
             Self::Forward(name) => c.extend([LocalGet(0), Call(int(name, l)?)]),
@@ -365,7 +376,7 @@ impl Method {
                     I32TruncSatF32S,
                 ]);
             }
-            Self::Line(n, desc) => {
+            Self::WithContext(n, method, desc) => {
                 field(class, 0, 0, c);
                 for i in 1..n {
                     c.push(LocalGet(i));
@@ -379,88 +390,7 @@ impl Method {
                     Else,
                     StructNewDefault(l.builtin_instance(FRC)),
                     End,
-                    Call(virtual_call(FONT, "getLineMetrics", desc, l)?),
-                ]);
-            }
-            Self::Bounds(kind) => {
-                c.extend([
-                    F32Const(0f32.into()),
-                    LocalGet(0),
-                    Call(int("getAscent", l)?),
-                    F32ConvertI32S,
-                    F32Neg,
-                    LocalGet(0),
-                ]);
-                match kind {
-                    0 => c.extend([
-                        LocalGet(1),
-                        Call(virtual_call(FM, "stringWidth", WIDTH, l)?),
-                    ]),
-                    1 => c.extend([
-                        LocalGet(1),
-                        LocalGet(2),
-                        LocalGet(3),
-                        Call(virtual_call(
-                            Builtin::String,
-                            "substring",
-                            "(II)Ljava/lang/String;",
-                            l,
-                        )?),
-                        Call(virtual_call(FM, "stringWidth", WIDTH, l)?),
-                    ]),
-                    2 => c.extend([
-                        LocalGet(1),
-                        LocalGet(2),
-                        LocalGet(3),
-                        LocalGet(2),
-                        I32Sub,
-                        Call(virtual_call(FM, "charsWidth", "([CII)I", l)?),
-                    ]),
-                    3 => {
-                        let it =
-                            Builtin::Text(crate::wasm::bytecode::text::Class::CharacterIterator);
-                        locals.extend([ValType::I32, ValType::I32]);
-                        c.extend([
-                            LocalGet(1),
-                            Call(virtual_call(it, "getIndex", "()I", l)?),
-                            LocalSet(5),
-                            Block(EMPTY),
-                            Loop(EMPTY),
-                            LocalGet(2),
-                            LocalGet(3),
-                            I32GeS,
-                            BrIf(1),
-                            LocalGet(6),
-                            LocalGet(0),
-                            LocalGet(1),
-                            LocalGet(2),
-                            Call(virtual_call(it, "setIndex", "(I)C", l)?),
-                            Call(virtual_call(FM, "charWidth", "(C)I", l)?),
-                            I32Add,
-                            LocalSet(6),
-                            LocalGet(2),
-                            I32Const(1),
-                            I32Add,
-                            LocalSet(2),
-                            Br(0),
-                            End,
-                            End,
-                            LocalGet(1),
-                            LocalGet(5),
-                            Call(virtual_call(it, "setIndex", "(I)C", l)?),
-                            Drop,
-                            Drop,
-                            LocalGet(6),
-                        ]);
-                    }
-                    _ => c.push(Call(int("getMaxAdvance", l)?)),
-                }
-                c.extend([
-                    F32ConvertI32S,
-                    LocalGet(0),
-                    Call(int("getHeight", l)?),
-                    F32ConvertI32S,
-                    StructNew(l.builtin_instance(Builtin::Desktop(RectangleFloat))),
+                    Call(virtual_call(FONT, method, desc, l)?),
                 ]);
             }
             Self::Text => {

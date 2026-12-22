@@ -4,6 +4,7 @@ use crate::runtime_cli::unix_filesystem::open::resolve_mount_entry;
 #[cfg(any(unix, windows))]
 use std::path::PathBuf;
 
+#[derive(Clone, Copy)]
 pub(in crate::runtime_cli::archive) enum Configuration<'a> {
     Guest(&'a [u16]),
     Logging,
@@ -13,6 +14,70 @@ pub(in crate::runtime_cli::archive) enum Configuration<'a> {
 
 impl Configuration<'_> {
     pub(super) fn chunks(
+        self,
+        runtime: &Runtime,
+        release: i32,
+        mut consume: impl FnMut(Vec<u8>),
+    ) -> Result<(), ErrorCode> {
+        // An existing empty file is a full replacement. Never fall back
+        // after a partial read, an access error or an explicit guest path.
+        let mut started = false;
+        let result = self.read_override(runtime, release, |chunk| {
+            started = true;
+            consume(chunk);
+        });
+        if matches!(result, Err(ErrorCode::NoEntry)) && !started {
+            consume(self.bundled(release)?);
+            return Ok(());
+        }
+        result
+    }
+
+    fn bundled(self, release: i32) -> Result<Vec<u8>, ErrorCode> {
+        let block: &[u8] = match self {
+            Self::Logging => {
+                include_bytes!("../../../runtime_data/configuration/logging.properties.lz4")
+            }
+            Self::Network => {
+                include_bytes!("../../../runtime_data/configuration/net.properties.lz4")
+            }
+            Self::Xml => include_bytes!("../../../runtime_data/configuration/jaxp.properties.lz4"),
+            Self::Guest(_) => return Err(ErrorCode::NoEntry),
+        };
+        let bit: u8 = match release {
+            8 => 1,
+            11 => 2,
+            17 => 4,
+            21 => 8,
+            25 => 16,
+            _ => return Err(ErrorCode::NoEntry),
+        };
+        let [presence, lo, hi, compressed @ ..] = block else {
+            return Err(ErrorCode::Io);
+        };
+        if presence & bit == 0 {
+            return Err(ErrorCode::NoEntry);
+        }
+        let len = usize::from(u16::from_le_bytes([*lo, *hi]));
+        let mut rows = lz4_flex::block::decompress(compressed, len).map_err(|_| ErrorCode::Io)?;
+        // Compact in place. The mask itself may be CR or LF, so only scan
+        // for a line terminator after consuming the mask.
+        let (mut read, mut written) = (0, 0);
+        while read < rows.len() {
+            let mask = rows[read];
+            read += 1;
+            let end = read + memchr::memchr(b'\n', &rows[read..]).ok_or(ErrorCode::Io)? + 1;
+            if mask & bit != 0 {
+                rows.copy_within(read..end, written);
+                written += end - read;
+            }
+            read = end;
+        }
+        rows.truncate(written);
+        Ok(rows)
+    }
+
+    fn read_override(
         self,
         runtime: &Runtime,
         release: i32,

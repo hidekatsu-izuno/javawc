@@ -1,4 +1,4 @@
-//! Compile explicitly supplied grammars. The guest resolves each request
+//! Compile grammars supplied through the guest. The guest resolves each request
 //! outside the host call so application code may throw or re-enter JAXP.
 use crate::runtime_cli::MutexExt;
 use super::*;
@@ -109,8 +109,7 @@ fn resolve(base: Option<&str>, location: &str) -> String {
     if url::Url::parse(location).is_ok() {
         return location.to_owned();
     }
-    base.and_then(|s| url::Url::parse(s).ok())
-        .and_then(|b| b.join(location).ok())
+    external::resolve(base, location)
         .map(|uri| uri.to_string())
         .unwrap_or_else(|| location.to_owned())
 }
@@ -685,6 +684,9 @@ pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
         abi::MODULE,
         Import::XmlSchemaRequest.name(),
         |mut caller: Caller<'_, T>, state: Handle, field: i32, template: GuestArray| {
+            // Field 3 uses the effective policy as the output array template.
+            // Never hold a compilation lock while accessing guest memory.
+            let policy = (field == 3).then(|| string(&mut caller, &template)).transpose()?;
             let text = {
                 let batch = data::<Mutex<Compilation>, _>(&caller, &state)?
                     .lock_unpoisoned();
@@ -692,6 +694,18 @@ pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
                 match field {
                     0 => req.namespace.clone(),
                     1 => req.location.clone(),
+                    3 => req.location.as_deref().map(|href| {
+                        let target = system_id(req.base.as_deref(), href);
+                        let remote_jar = target.split_once(':').is_some_and(|(scheme, inner)| {
+                            scheme.eq_ignore_ascii_case("jar")
+                                && !inner.split_once(':').is_some_and(|(p, _)| p.eq_ignore_ascii_case("file"))
+                        });
+                        if !remote_jar && external::allowed(policy.as_deref().unwrap_or(""), &target) {
+                            target
+                        } else {
+                            String::new()
+                        }
+                    }),
                     _ => req.base.clone(),
                 }
             };

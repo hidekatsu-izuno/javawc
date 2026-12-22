@@ -6,7 +6,7 @@ mod arc;
 mod regions;
 pub(super) type Matrix = [f64; 6];
 
-fn multiply([a, b, c, d, e, f]: Matrix, [g, h, i, j, k, l]: Matrix) -> Matrix {
+pub(super) fn multiply([a, b, c, d, e, f]: Matrix, [g, h, i, j, k, l]: Matrix) -> Matrix {
     [
         a * g + c * h,
         b * g + d * h,

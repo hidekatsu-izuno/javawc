@@ -833,6 +833,18 @@ impl<'a, 'tree> Resolver<'a, 'tree> {
         }
     }
 
+    pub(super) fn has_module(&self, name: &str) -> bool {
+        self.modules.contains(name)
+    }
+
+    pub(super) fn has_compiled_package(&self, module: &str, package: &str) -> bool {
+        self.classpath.contains_package_types(module, package)
+    }
+
+    pub(super) fn module_depends_on(&self, root: &str, required: &str) -> bool {
+        self.modules.depends_on(root, required)
+    }
+
     fn source_module(&self, source: usize) -> &str {
         self.declarations.sources()[source]
             .module

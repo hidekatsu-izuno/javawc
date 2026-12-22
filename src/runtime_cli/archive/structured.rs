@@ -3,6 +3,7 @@
 use crate::runtime_cli::MutexExt;
 mod dom;
 mod dtd_values;
+mod external;
 mod json;
 mod output;
 pub(super) use output::{StreamEncoder, decode_chars, encode_array};

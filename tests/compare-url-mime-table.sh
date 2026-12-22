@@ -27,6 +27,6 @@ for table in content empty missing; do
     echo "PASS UrlMimeTableProbe ($table, Java $version)"
 done
 # Without a preopen even a valid absolute host path must behave as missing.
-"$cli" run "$work/app.wasm" -- "$work/root/content" >"$work/out"
+"$cli" run --allow-dir "" "$work/app.wasm" -- "$work/root/content" >"$work/out"
 diff -u "$work/ref" "$work/out"
 echo "PASS UrlMimeTableProbe (unmounted, Java $version)"

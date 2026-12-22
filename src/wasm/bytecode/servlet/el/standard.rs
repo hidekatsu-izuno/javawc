@@ -20,7 +20,7 @@ const VARS: u32 = 7;
 const FUNCS: u32 = 8;
 const CHAIN: u32 = 9;
 const CUSTOM: u32 = 10;
-const BEANS: u32 = 11;
+pub(in crate::wasm::bytecode) const BEANS: u32 = 11;
 
 fn init<R: Read + Seek>(
     class: u32,

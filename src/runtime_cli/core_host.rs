@@ -429,8 +429,6 @@ pub(super) fn run(
     let mut linker = Linker::new(&engine);
     {
         super::archive::link(&mut linker, runtime, Some(wasi))?;
-        #[cfg(feature = "compiler")]
-        super::browser::Display::link(display, &mut linker)?;
         link_system(
             &mut linker,
             javawc::wasm::uses_core_process_exit(bytes)
@@ -438,6 +436,12 @@ pub(super) fn run(
         )?;
     }
     let host = host(path, arguments, directories, environment, processes, bytes, cache)?;
+    #[cfg(feature = "compiler")]
+    let host = {
+        let mut host = host;
+        host.archive.display = display.map(std::sync::Arc::new);
+        host
+    };
     let mut store = Store::new(&engine, host);
     store
         .data_mut()

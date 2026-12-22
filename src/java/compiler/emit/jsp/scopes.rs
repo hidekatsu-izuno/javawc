@@ -12,6 +12,56 @@ pub(crate) enum Scope {
     Application,
 }
 
+// Candidates for scoped reads and writes. A computed name can match
+// any name in the same scope, including another computed name. An
+// unqualified EL assignment may update any of the existing scopes.
+#[derive(Default)]
+pub(super) struct Bindings<T> {
+    named: std::collections::BTreeMap<String, Vec<(Option<Scope>, T)>>,
+    computed: Vec<(Option<Scope>, T)>,
+}
+
+impl<T: Copy + PartialEq> Bindings<T> {
+    pub(super) fn insert(&mut self, name: Option<&str>, scope: Option<Scope>, value: T) {
+        let entries = match name {
+            Some(name) => self.named.entry(name.to_owned()).or_default(),
+            None => &mut self.computed,
+        };
+        if !entries.contains(&(scope, value)) {
+            entries.push((scope, value));
+        }
+    }
+
+    pub(super) fn candidates(
+        &self,
+        name: Option<&str>,
+        scope: Option<Scope>,
+    ) -> impl Iterator<Item = T> + '_ {
+        use std::ops::Bound::{Included, Unbounded};
+        let bound = name.map_or(Unbounded, Included);
+        self.named
+            .range::<str, _>((bound, bound))
+            .flat_map(|(_, entries)| entries)
+            .chain(&self.computed)
+            .filter_map(move |&(s, v)| (scope.is_none() || s.is_none() || scope == s).then_some(v))
+    }
+}
+
+pub(super) fn attribute_key(value: &Value) -> Option<(Option<&str>, Scope)> {
+    let (key, scope) = match value {
+        Value::PageAttribute(key) => (key, Scope::Page),
+        Value::Attribute(key) => (key, Scope::Request),
+        Value::SessionAttribute(key) => (key, Scope::Session),
+        Value::ApplicationAttribute(key) => (key, Scope::Application),
+        _ => return None,
+    };
+    let name = match key.as_ref() {
+        Value::Literal(name) => Some(name.as_str()),
+        _ => None,
+    };
+    Some((name, scope))
+}
+
 pub(super) const SESSION: &str = "jakarta/servlet/http/HttpSession";
 const GET: &str = "(Ljava/lang/String;)Ljava/lang/Object;";
 const FIND: &str = "(Ljava/lang/Object;Ljakarta/servlet/http/HttpServletRequest;Ljava/lang/String;)Ljava/lang/Object;";
@@ -294,6 +344,10 @@ impl Helpers<'_> {
         scope: Option<Scope>,
         value: Option<&Value>,
     ) -> Result<()> {
+        if let Some(value) = value {
+            self.properties
+                .remember(Some(key), Some(scope.unwrap_or(Scope::Page)), value);
+        }
         if let Some(target) = scope
             && target != Scope::Page
         {

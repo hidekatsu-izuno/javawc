@@ -1,5 +1,6 @@
-//! Inert applet surface for headless applications. Never create a UI peer.
+//! Applet lifecycle and accessible contexts for the server-side AWT tree.
 use super::*;
+use crate::wasm::bytecode::desktop::widgets::access::{self, Query, text::ReadText, actions::Op as Act};
 use crate::java::classfile::FINAL;
 use crate::wasm::bytecode::{instant::static_call, link::NULL_REF, soundclip};
 use wasm_encoder::BlockType;
@@ -20,12 +21,16 @@ pub(in crate::wasm::bytecode) enum Method {
     Abstract,
     Constructor,
     PanelInit(bool),
-    Context,
-    ContextInit,
+    Context(bool),
+    ContextInit(bool),
     WidgetRole,
+    AccessibleComponent,
+    Forward(&'static str, &'static str),
     Role(bool),
     States(bool),
-    Index(i32),
+    AccessibleQuery(Query),
+    TextQuery(ReadText),
+    ControlQuery(Act),
     Empty,
     Null,
     SetStub,
@@ -74,18 +79,119 @@ impl Method {
         (Applet, "getAppletInfo", GET_STRING) => Self::Null,
         (Applet, "getLocale", "()Ljava/util/Locale;") => Self::Locale,
         (Applet, "getParameterInfo", "()[[Ljava/lang/String;") => Self::Null,
-        (Applet, "getAccessibleContext", "()Ljavax/accessibility/AccessibleContext;") => Self::Context,
-        (AccessibleApplet, "<init>", ACTIVATE) => Self::ContextInit,
-        (AccessibleWidget, "<init>", "()V") => Self::ContextInit,
+        (Applet, "getAccessibleContext", "()Ljavax/accessibility/AccessibleContext;") => Self::Context(true),
+        (Panel, "getAccessibleContext", "()Ljavax/accessibility/AccessibleContext;") => Self::Context(false),
+        (AccessibleApplet, "<init>", ACTIVATE) => Self::ContextInit(true),
+        (AccessibleEditor, "getAccessibleText", "()Ljavax/accessibility/AccessibleText;") => Self::TextQuery(ReadText::Context),
+        (AccessibleEditor, "getCharCount", "()I") => Self::TextQuery(ReadText::Count),
+        (AccessibleEditor, "getCaretPosition", "()I") => Self::TextQuery(ReadText::Position("getCaretPosition")),
+        (AccessibleEditor, "getSelectionStart", "()I") => Self::TextQuery(ReadText::Position("getSelectionStart")),
+        (AccessibleEditor, "getSelectionEnd", "()I") => Self::TextQuery(ReadText::Position("getSelectionEnd")),
+        (AccessibleEditor, "getSelectedText", GET_STRING) => Self::TextQuery(ReadText::Selected),
+        (AccessibleEditor, "getAfterIndex", "(II)Ljava/lang/String;") => Self::TextQuery(ReadText::Segment(1)),
+        (AccessibleEditor, "getBeforeIndex", "(II)Ljava/lang/String;") => Self::TextQuery(ReadText::Segment(-1)),
+        (AccessibleEditor, "getAtIndex", "(II)Ljava/lang/String;") => Self::TextQuery(ReadText::Segment(0)),
+        (AccessibleEditor, "getIndexAtPoint", "(Ljava/awt/Point;)I") => Self::TextQuery(ReadText::NoIndex),
+        (AccessibleEditor, "getCharacterBounds", "(I)Ljava/awt/Rectangle;") => Self::Null,
+        (AccessibleEditor, "getCharacterAttribute", "(I)Ljavax/swing/text/AttributeSet;") => Self::Null,
+        (AccessibleMenuBar, "getAccessibleComponent", "()Ljavax/accessibility/AccessibleComponent;") => Self::ControlQuery(Act::This),
+        (AccessibleMenuBar, "getAccessibleSelection", "()Ljavax/accessibility/AccessibleSelection;") => Self::ControlQuery(Act::This),
+        (AccessibleMenuBar, "getAccessibleSelectionCount", "()I") => Self::ControlQuery(Act::Constant(0)),
+        (AccessibleMenuBar, "getAccessibleSelection", "(I)Ljavax/accessibility/Accessible;") => Self::Null,
+        (AccessibleMenuBar, "isAccessibleChildSelected", "(I)Z") => Self::ControlQuery(Act::Constant(0)),
+        (AccessibleMenuBar, "addAccessibleSelection" | "removeAccessibleSelection", "(I)V") => Self::Empty,
+        (AccessibleMenuBar, "clearAccessibleSelection" | "selectAllAccessibleSelection", "()V") => Self::Empty,
+        (AccessibleMenuBar, "isEnabled" | "isShowing" | "isVisible" | "isFocusTraversable", "()Z") => Self::ControlQuery(Act::Constant(1)),
+        (AccessibleMenuBar, "contains", "(Ljava/awt/Point;)Z") => Self::ControlQuery(Act::Constant(0)),
+        (AccessibleMenuBar, "getBackground" | "getForeground", "()Ljava/awt/Color;") => Self::Null,
+        (AccessibleMenuBar, "getCursor", "()Ljava/awt/Cursor;") => Self::Null,
+        (AccessibleMenuBar, "getLocation" | "getLocationOnScreen", "()Ljava/awt/Point;") => Self::Null,
+        (AccessibleMenuBar, "getSize", "()Ljava/awt/Dimension;") => Self::Null,
+        (AccessibleMenuBar, "getBounds", "()Ljava/awt/Rectangle;") => Self::Null,
+        (AccessibleMenuBar, "getAccessibleAt", "(Ljava/awt/Point;)Ljavax/accessibility/Accessible;") => Self::Null,
+        (AccessibleMenuBar, "getFont", "()Ljava/awt/Font;") => Self::ControlQuery(Act::MenuFont(false)),
+        (AccessibleMenuBar, "setFont", "(Ljava/awt/Font;)V") => Self::ControlQuery(Act::MenuFont(true)),
+        (AccessibleMenuBar, "getFontMetrics", "(Ljava/awt/Font;)Ljava/awt/FontMetrics;") => Self::Null,
+        (AccessibleMenuBar, "setBackground" | "setForeground", "(Ljava/awt/Color;)V") => Self::Empty,
+        (AccessibleMenuBar, "setCursor", "(Ljava/awt/Cursor;)V") => Self::Empty,
+        (AccessibleMenuBar, "setEnabled" | "setVisible", "(Z)V") => Self::Empty,
+        (AccessibleMenuBar, "setLocation", "(Ljava/awt/Point;)V") => Self::Empty,
+        (AccessibleMenuBar, "setSize", "(Ljava/awt/Dimension;)V") => Self::Empty,
+        (AccessibleMenuBar, "setBounds", "(Ljava/awt/Rectangle;)V") => Self::Empty,
+        (AccessibleMenuBar, "requestFocus", "()V") => Self::Empty,
+        (AccessibleMenuBar, "addFocusListener" | "removeFocusListener", "(Ljava/awt/event/FocusListener;)V") => Self::Empty,
+        (AccessibleButton | AccessibleCheck | AccessibleChoice | AccessibleMenuItem, "getAccessibleAction", "()Ljavax/accessibility/AccessibleAction;") => Self::ControlQuery(Act::This),
+        (AccessibleSlider | AccessibleCheck | AccessibleMenuItem, "getAccessibleValue", "()Ljavax/accessibility/AccessibleValue;") => Self::ControlQuery(Act::This),
+        (AccessibleList, "getAccessibleSelection", "()Ljavax/accessibility/AccessibleSelection;") => Self::ControlQuery(Act::This),
+        (AccessibleListItem, "getAccessibleContext", "()Ljavax/accessibility/AccessibleContext;") => Self::ControlQuery(Act::This),
+        (AccessibleButton | AccessibleMenuItem, "getAccessibleActionCount", "()I") => Self::ControlQuery(Act::Constant(1)),
+        (AccessibleButton | AccessibleMenuItem, "getAccessibleActionDescription", "(I)Ljava/lang/String;") => Self::ControlQuery(Act::Description),
+        (AccessibleButton | AccessibleMenuItem, "doAccessibleAction", "(I)Z") => Self::ControlQuery(Act::Click),
+        (AccessibleCheck | AccessibleChoice | AccessibleMenuCheck, "getAccessibleActionCount", "()I") => Self::ControlQuery(Act::Constant(0)),
+        (AccessibleCheck | AccessibleChoice | AccessibleMenuCheck, "getAccessibleActionDescription", "(I)Ljava/lang/String;") => Self::Null,
+        (AccessibleCheck | AccessibleChoice | AccessibleMenuCheck, "doAccessibleAction", "(I)Z") => Self::ControlQuery(Act::Constant(0)),
+        (AccessibleCheck | AccessibleMenuCheck, "getCurrentAccessibleValue", "()Ljava/lang/Number;") => Self::Null,
+        (AccessibleCheck | AccessibleMenuCheck, "getMinimumAccessibleValue", "()Ljava/lang/Number;") => Self::Null,
+        (AccessibleCheck | AccessibleMenuCheck, "getMaximumAccessibleValue", "()Ljava/lang/Number;") => Self::Null,
+        (AccessibleCheck | AccessibleMenuItem, "setCurrentAccessibleValue", "(Ljava/lang/Number;)Z") => Self::ControlQuery(Act::Constant(0)),
+        (AccessibleMenuItem, "getCurrentAccessibleValue" | "getMinimumAccessibleValue" | "getMaximumAccessibleValue", "()Ljava/lang/Number;") => Self::ControlQuery(Act::ZeroValue),
+        (AccessibleSlider, "getCurrentAccessibleValue", "()Ljava/lang/Number;") => Self::ControlQuery(Act::Value("getValue")),
+        (AccessibleSlider, "getMinimumAccessibleValue", "()Ljava/lang/Number;") => Self::ControlQuery(Act::Value("getMinimum")),
+        (AccessibleSlider, "getMaximumAccessibleValue", "()Ljava/lang/Number;") => Self::ControlQuery(Act::Value("getMaximum")),
+        (AccessibleSlider, "setCurrentAccessibleValue", "(Ljava/lang/Number;)Z") => Self::ControlQuery(Act::SetValue),
+        (AccessibleList, "getAccessibleChildrenCount", "()I") => Self::ControlQuery(Act::Count(false)),
+        (AccessibleList, "getAccessibleChild", "(I)Ljavax/accessibility/Accessible;") => Self::ControlQuery(Act::Child(false)),
+        (AccessibleList, "getAccessibleSelectionCount", "()I") => Self::ControlQuery(Act::Count(true)),
+        (AccessibleList, "getAccessibleSelection", "(I)Ljavax/accessibility/Accessible;") => Self::ControlQuery(Act::Child(true)),
+        (AccessibleList, "isAccessibleChildSelected", "(I)Z") => Self::ControlQuery(Act::IsSelected),
+        (AccessibleList, "addAccessibleSelection", "(I)V") => Self::ControlQuery(Act::Select(true)),
+        (AccessibleList, "removeAccessibleSelection", "(I)V") => Self::ControlQuery(Act::Select(false)),
+        (AccessibleList, "selectAllAccessibleSelection", "()V") => Self::ControlQuery(Act::All(true)),
+        (AccessibleList, "clearAccessibleSelection", "()V") => Self::ControlQuery(Act::All(false)),
+        (AccessibleListItem, "getAccessibleName", "()Ljava/lang/String;") => Self::ControlQuery(Act::Name),
+        (AccessibleListItem, "getAccessibleParent", "()Ljavax/accessibility/Accessible;") => Self::ControlQuery(Act::Parent),
+        (AccessibleListItem, "getAccessibleIndexInParent", "()I") => Self::ControlQuery(Act::Index),
+        (AccessibleListItem, "getAccessibleStateSet", "()Ljavax/accessibility/AccessibleStateSet;") => Self::ControlQuery(Act::ItemStates),
+        (AccessibleListItem, "getAccessibleChildrenCount", "()I") => Self::ControlQuery(Act::Constant(0)),
+        (AccessibleListItem, "getAccessibleChild", "(I)Ljavax/accessibility/Accessible;") => Self::Null,
+        (AccessibleWidget | AccessibleEditor | AccessibleButton | AccessibleCheck | AccessibleSlider | AccessibleList | AccessibleListItem | AccessibleChoice | AccessibleMenuBar | AccessibleMenuItem | AccessibleMenuCheck, "<init>", "()V") => Self::ContextInit(false),
         (AccessibleWidget, "getAccessibleRole", "()Ljavax/accessibility/AccessibleRole;") => Self::WidgetRole,
-        (AccessiblePanel, "<init>", "(Ljava/awt/Panel;)V") => Self::ContextInit,
+        (AccessiblePanel, "<init>", "(Ljava/awt/Panel;)V") => Self::ContextInit(true),
         (AccessibleApplet, "getAccessibleRole", "()Ljavax/accessibility/AccessibleRole;") => Self::Role(true),
         (AccessiblePanel, "getAccessibleRole", "()Ljavax/accessibility/AccessibleRole;") => Self::Role(false),
         (AccessibleApplet, "getAccessibleStateSet", "()Ljavax/accessibility/AccessibleStateSet;") => Self::States(true),
         (AccessiblePanel | AccessibleWidget, "getAccessibleStateSet", "()Ljavax/accessibility/AccessibleStateSet;") => Self::States(false),
-        (AccessiblePanel | AccessibleWidget, "getAccessibleIndexInParent", "()I") => Self::Index(-1),
-        (AccessiblePanel | AccessibleWidget, "getAccessibleChildrenCount", "()I") => Self::Index(0),
-        (AccessiblePanel | AccessibleWidget, "getAccessibleChild", "(I)Ljavax/accessibility/Accessible;") => Self::Null,
+        (AccessiblePanel | AccessibleWidget, "getAccessibleIndexInParent", "()I") => Self::AccessibleQuery(Query::Index),
+        (AccessiblePanel | AccessibleWidget, "getAccessibleChildrenCount", "()I") => Self::AccessibleQuery(Query::Count),
+        (AccessiblePanel | AccessibleWidget, "getAccessibleChild", "(I)Ljavax/accessibility/Accessible;") => Self::AccessibleQuery(Query::Child),
+        (AccessiblePanel | AccessibleWidget, "getAccessibleParent", "()Ljavax/accessibility/Accessible;") => Self::AccessibleQuery(Query::Parent),
+        (AccessiblePanel | AccessibleWidget, "getAccessibleComponent", "()Ljavax/accessibility/AccessibleComponent;") => Self::AccessibleComponent,
+        (AccessiblePanel | AccessibleWidget, "isShowing", "()Z") => Self::Forward("isShowing", "()Z"),
+        (AccessiblePanel | AccessibleWidget, "getFontMetrics", "(Ljava/awt/Font;)Ljava/awt/FontMetrics;") => Self::Forward("getFontMetrics", "(Ljava/awt/Font;)Ljava/awt/FontMetrics;"),
+        (AccessiblePanel | AccessibleWidget, "getForeground", "()Ljava/awt/Color;") => Self::Forward("getForeground", "()Ljava/awt/Color;"),
+        (AccessiblePanel | AccessibleWidget, "setForeground", "(Ljava/awt/Color;)V") => Self::Forward("setForeground", "(Ljava/awt/Color;)V"),
+        (AccessiblePanel | AccessibleWidget, "getBackground", "()Ljava/awt/Color;") => Self::Forward("getBackground", "()Ljava/awt/Color;"),
+        (AccessiblePanel | AccessibleWidget, "setBackground", "(Ljava/awt/Color;)V") => Self::Forward("setBackground", "(Ljava/awt/Color;)V"),
+        (AccessiblePanel | AccessibleWidget, "getCursor", "()Ljava/awt/Cursor;") => Self::Forward("getCursor", "()Ljava/awt/Cursor;"),
+        (AccessiblePanel | AccessibleWidget, "setCursor", "(Ljava/awt/Cursor;)V") => Self::Forward("setCursor", "(Ljava/awt/Cursor;)V"),
+        (AccessiblePanel | AccessibleWidget, "isEnabled", "()Z") => Self::Forward("isEnabled", "()Z"),
+        (AccessiblePanel | AccessibleWidget, "isVisible", "()Z") => Self::Forward("isVisible", "()Z"),
+        (AccessiblePanel | AccessibleWidget, "isFocusTraversable", "()Z") => Self::Forward("isFocusTraversable", "()Z"),
+        (AccessiblePanel | AccessibleWidget, "requestFocus", "()V") => Self::Forward("requestFocus", "()V"),
+        (AccessiblePanel | AccessibleWidget, "setEnabled", "(Z)V") => Self::Forward("setEnabled", "(Z)V"),
+        (AccessiblePanel | AccessibleWidget, "setVisible", "(Z)V") => Self::Forward("setVisible", "(Z)V"),
+        (AccessiblePanel | AccessibleWidget, "addFocusListener", "(Ljava/awt/event/FocusListener;)V") => Self::Forward("addFocusListener", "(Ljava/awt/event/FocusListener;)V"),
+        (AccessiblePanel | AccessibleWidget, "removeFocusListener", "(Ljava/awt/event/FocusListener;)V") => Self::Forward("removeFocusListener", "(Ljava/awt/event/FocusListener;)V"),
+        (AccessiblePanel | AccessibleWidget, "contains", "(Ljava/awt/Point;)Z") => Self::Forward("contains", "(Ljava/awt/Point;)Z"),
+        (AccessiblePanel | AccessibleWidget, "getBounds", "()Ljava/awt/Rectangle;") => Self::Forward("getBounds", "()Ljava/awt/Rectangle;"),
+        (AccessiblePanel | AccessibleWidget, "getSize", "()Ljava/awt/Dimension;") => Self::Forward("getSize", "()Ljava/awt/Dimension;"),
+        (AccessiblePanel | AccessibleWidget, "getLocation", "()Ljava/awt/Point;") => Self::Forward("getLocation", "()Ljava/awt/Point;"),
+        (AccessiblePanel | AccessibleWidget, "getFont", "()Ljava/awt/Font;") => Self::Forward("getFont", "()Ljava/awt/Font;"),
+        (AccessiblePanel | AccessibleWidget, "setBounds", "(Ljava/awt/Rectangle;)V") => Self::Forward("setBounds", "(Ljava/awt/Rectangle;)V"),
+        (AccessiblePanel | AccessibleWidget, "setSize", "(Ljava/awt/Dimension;)V") => Self::Forward("setSize", "(Ljava/awt/Dimension;)V"),
+        (AccessiblePanel | AccessibleWidget, "setLocation", "(Ljava/awt/Point;)V") => Self::Forward("setLocation", "(Ljava/awt/Point;)V"),
+        (AccessiblePanel | AccessibleWidget, "setFont", "(Ljava/awt/Font;)V") => Self::Forward("setFont", "(Ljava/awt/Font;)V"),
+        (AccessibleWidget, "getAccessibleName", GET_STRING) => Self::AccessibleQuery(Query::Name),
         (AccessiblePanel | AccessibleWidget, "getLocale", "()Ljava/util/Locale;") => Self::Locale,
     }
 
@@ -129,8 +235,12 @@ impl Method {
                 c.push(W::End);
                 crate::wasm::bytecode::desktop::widgets::init_panel(false, l, c);
             }
-            Self::Context => {
-                let context = Builtin::Beans(AccessibleApplet);
+            Self::Context(applet) => {
+                let (context, desc) = if applet {
+                    (Builtin::Beans(AccessibleApplet), ACTIVATE)
+                } else {
+                    (Builtin::Beans(AccessiblePanel), "(Ljava/awt/Panel;)V")
+                };
                 c.extend(get(class, ACCESSIBLE, 0));
                 c.extend([
                     W::RefIsNull,
@@ -138,19 +248,36 @@ impl Method {
                     W::StructNewDefault(l.builtin_instance(context)),
                     W::LocalTee(1),
                     W::LocalGet(0),
-                    W::Call(accessibility_constructor(class, context, ACTIVATE, l)?),
+                    W::Call(accessibility_constructor(class, context, desc, l)?),
                 ]);
                 c.extend(set(class, ACCESSIBLE, W::LocalGet(1)));
                 c.push(W::End);
                 c.extend(get(class, ACCESSIBLE, 0));
                 return Ok(vec![PAYLOAD]);
             }
-            Self::ContextInit => {
+            Self::ContextInit(owner) => {
                 let context = Builtin::Accessibility(Access::AccessibleContext);
                 c.extend([
                     W::LocalGet(0),
                     W::Call(accessibility_constructor(class, context, "()V", l)?),
                 ]);
+                if owner {
+                    c.extend(set(class, access::OWNER, W::LocalGet(1)));
+                }
+            }
+            Self::AccessibleComponent => {
+                c.extend(get(class, access::OWNER, 0));
+                let component = l.classes.load_builtin(Builtin::Desktop(crate::wasm::bytecode::desktop::Class::Component));
+                c.extend([W::RefTestNonNull(wasm_encoder::HeapType::Concrete(component)),
+                    W::If(BlockType::Result(PAYLOAD)), W::LocalGet(0), W::Else, nil, W::End]);
+            }
+            Self::Forward(name, descriptor) => {
+                c.extend(get(class, access::OWNER, 0));
+                if !descriptor.starts_with("()") {
+                    c.push(W::LocalGet(1));
+                }
+                let component = Builtin::Desktop(crate::wasm::bytecode::desktop::Class::Component);
+                c.push(W::Call(virtual_call(component, name, descriptor, l)?));
             }
             Self::WidgetRole => c.extend(get(class, 5, 0)),
             Self::Role(applet) => {
@@ -185,10 +312,13 @@ impl Method {
                         W::Drop,
                     ]);
                 }
+                access::states(class,l,c)?;
                 c.push(W::LocalGet(1));
-                return Ok(vec![PAYLOAD]);
+                return Ok(vec![PAYLOAD;4]);
             }
-            Self::Index(value) => c.push(W::I32Const(value)),
+            Self::ControlQuery(query) => return query.emit(class,l,c),
+            Self::TextQuery(query) => return query.emit(class,l,c),
+            Self::AccessibleQuery(query) => return query.emit(class,l,c),
             Self::Empty => {}
             Self::Null => c.push(nil),
             Self::SetStub => c.extend(set(class, STUB, W::LocalGet(1))),
@@ -248,8 +378,12 @@ impl Method {
                         SET_STRING,
                         l,
                     )?),
-                    W::End,
                 ]);
+                if let Some(display) = l.browser {
+                    c.push(W::Else);
+                    display.status(l, c)?;
+                }
+                c.push(W::End);
                 return Ok(vec![PAYLOAD]);
             }
         }

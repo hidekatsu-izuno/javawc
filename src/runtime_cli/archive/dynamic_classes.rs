@@ -115,6 +115,7 @@ pub(super) struct DefinedClasses {
     nests: nests::Nests,
     epoch: u64,
     exception_tag: Option<Tag>,
+    thread_pause_tag: Option<Tag>,
     builtin_dispatch_images: builtin_dispatch::Images,
     builtin_reflection_images: builtin_reflection::Images,
     builtin_proxy_defaults: proxy_default::BuiltinImages,
@@ -126,6 +127,24 @@ pub(super) struct DefinedClasses {
 }
 
 impl DefinedClasses {
+    pub(super) fn boot_module_bindings(
+        &self,
+    ) -> (
+        impl Iterator<Item = &str>,
+        impl Iterator<Item = &str>,
+        &javawc::java::compiler::classpath::services::ParentModules,
+    ) {
+        let graph = &self.archive_classes;
+        (
+            graph.module_readability.keys().map(String::as_str),
+            graph
+                .module_uses
+                .values()
+                .flat_map(|entry| entry.services.iter().map(String::as_str)),
+            &graph.service_parents,
+        )
+    }
+
     fn method_slots(&self, count: usize) -> Result<Range<usize>> {
         let first = self.methods.len();
         let end = first

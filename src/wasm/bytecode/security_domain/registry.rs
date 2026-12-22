@@ -1,4 +1,4 @@
-//! Registration and lookup of explicitly declared Java security services.
+//! Java security services registered through putService or provider properties.
 
 use std::io::{Read, Seek};
 
@@ -141,17 +141,30 @@ fn lookup<R: Read + Seek>(
         nonnull(1, linker, code);
     }
     nonnull(2, linker, code);
-    field(class, layout.services, 0, code);
-    code.extend([
-        W::LocalTee(3),
-        W::RefIsNull,
-        W::If(BlockType::Result(PAYLOAD)),
-        W::RefNull(NULL_REF),
-        W::Else,
-        W::LocalGet(3),
-    ]);
-    key(1, 2, linker, code)?;
-    code.extend([W::Call(virtual_call(MAP, "get", GET, linker)?), W::End]);
+    // Explicit services take precedence over legacy property registrations.
+    for slot in [layout.services, layout.legacy] {
+        field(class, slot, 0, code);
+        code.extend([
+            W::LocalTee(3),
+            W::RefIsNull,
+            W::If(BlockType::Empty),
+            W::Else,
+            W::LocalGet(3),
+        ]);
+        key(1, 2, linker, code)?;
+        code.extend([
+            W::Call(virtual_call(MAP, "get", GET, linker)?),
+            W::LocalTee(3),
+            W::RefIsNull,
+            W::I32Eqz,
+            W::If(BlockType::Empty),
+            W::LocalGet(3),
+            W::Return,
+            W::End,
+            W::End,
+        ]);
+    }
+    code.push(W::RefNull(NULL_REF));
     Ok(vec![PAYLOAD])
 }
 
@@ -193,6 +206,29 @@ fn services<R: Read + Seek>(
             linker,
         )?),
         W::Call(create_from_values),
+        W::End,
+    ]);
+    field(class, layout.legacy, 0, code);
+    code.extend([
+        W::LocalTee(2),
+        W::RefIsNull,
+        W::I32Eqz,
+        W::If(BlockType::Empty),
+        W::LocalGet(1),
+        W::LocalGet(2),
+        W::Call(virtual_call(
+            MAP,
+            "values",
+            "()Ljava/util/Collection;",
+            linker,
+        )?),
+        W::Call(virtual_call(
+            concrete_set,
+            "addAll",
+            "(Ljava/util/Collection;)Z",
+            linker,
+        )?),
+        W::Drop,
         W::End,
         W::LocalGet(1),
         W::Call(freeze),
@@ -423,4 +459,139 @@ fn each<R: Read + Seek>(
     body(linker, code)?;
     code.extend([W::Br(0), W::End, W::End]);
     Ok(())
+}
+
+// Index the legacy "type.algorithm" property without rewriting the provider's
+// original properties. Conditional mutations may leave the old value intact.
+pub(super) fn legacy<R: Read + Seek>(
+    class: u32,
+    previous: u32,
+    get: u32,
+    starts_with: u32,
+    linker: &mut Linker<R>,
+    code: &mut Vec<W<'static>>,
+) -> Result<Vec<ValType>> {
+    use W::*;
+    let layout = provider::Layout::new();
+    let value = previous + 1;
+    let kind = previous + 2;
+    let algorithm = previous + 3;
+    let index = previous + 4;
+    let entry = previous + 5;
+    let dot = previous + 6;
+    let string = HeapType::Concrete(linker.runtime_string());
+    let find = virtual_call(Builtin::String, "indexOf", "(I)I", linker)?;
+    let (map, init) = collections::constructor(class, MAP, "()V", linker)?;
+    let (service, construct) = collections::constructor(
+        class,
+        PROVIDER_SERVICE,
+        "(Ljava/security/Provider;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/util/List;Ljava/util/Map;)V",
+        linker,
+    )?;
+    code.extend([
+        Block(BlockType::Empty),
+        LocalGet(1),
+        RefTestNonNull(string),
+        I32Eqz,
+        BrIf(0),
+        LocalGet(0),
+        LocalGet(1),
+        Call(get),
+        LocalTee(value),
+        LocalGet(previous),
+        RefEq,
+        BrIf(0),
+        LocalGet(1),
+        I32Const('.' as i32),
+        Call(find),
+        LocalTee(dot),
+        I32Const(0),
+        I32LeS,
+        BrIf(0),
+        LocalGet(1),
+        I32Const(' ' as i32),
+        Call(find),
+        I32Const(0),
+        I32GeS,
+        BrIf(0),
+        LocalGet(1),
+        Call(word("Alg.Alias.", linker)),
+        Call(starts_with),
+        BrIf(0),
+        LocalGet(1),
+        I32Const(0),
+        LocalGet(dot),
+        Call(virtual_call(
+            Builtin::String,
+            "substring",
+            "(II)Ljava/lang/String;",
+            linker,
+        )?),
+        LocalSet(kind),
+        LocalGet(1),
+        LocalGet(dot),
+        I32Const(1),
+        I32Add,
+        Call(virtual_call(
+            Builtin::String,
+            "substring",
+            "(I)Ljava/lang/String;",
+            linker,
+        )?),
+        LocalTee(algorithm),
+        Call(virtual_call(Builtin::String, "length", "()I", linker)?),
+        I32Eqz,
+        BrIf(0),
+    ]);
+    field(class, layout.legacy, 0, code);
+    code.extend([
+        LocalSet(index),
+        LocalGet(value),
+        RefTestNonNull(string),
+        If(BlockType::Empty),
+        LocalGet(index),
+        RefIsNull,
+        If(BlockType::Empty),
+        StructNewDefault(map),
+        LocalTee(index),
+        Call(init),
+    ]);
+    permission::store(class, layout.legacy, 0, LocalGet(index), code);
+    code.extend([
+        End,
+        StructNewDefault(service),
+        LocalTee(entry),
+        LocalGet(0),
+        LocalGet(kind),
+        LocalGet(algorithm),
+        LocalGet(value),
+        RefNull(NULL_REF),
+        RefNull(NULL_REF),
+        Call(construct),
+        LocalGet(index),
+    ]);
+    key(kind, algorithm, linker, code)?;
+    code.extend([
+        LocalGet(entry),
+        Call(virtual_call(MAP, "put", PUT, linker)?),
+        Drop,
+        Else,
+        LocalGet(index),
+        RefIsNull,
+        BrIf(1),
+        LocalGet(index),
+    ]);
+    key(kind, algorithm, linker, code)?;
+    code.extend([Call(virtual_call(MAP, "remove", GET, linker)?), Drop, End]);
+    permission::store(class, layout.snapshot, 0, RefNull(NULL_REF), code);
+    code.push(End);
+    Ok(vec![
+        PAYLOAD,
+        PAYLOAD,
+        PAYLOAD,
+        PAYLOAD,
+        PAYLOAD,
+        PAYLOAD,
+        ValType::I32,
+    ])
 }

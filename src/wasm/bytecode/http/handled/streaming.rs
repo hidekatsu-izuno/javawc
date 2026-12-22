@@ -9,8 +9,10 @@ use crate::{
 
 use super::*;
 
+const HANDLER: &str = "()Ljava/net/http/HttpResponse$BodyHandler;";
 const FACTORY: &str = "()Ljava/net/http/HttpResponse$BodySubscriber;";
-const CURRENT: &str = "(Ljavawc/internal/HttpSubscriberInputStream;)Ljava/nio/ByteBuffer;";
+const CURRENT: &str =
+    "(Ljdk/internal/net/http/ResponseSubscribers$HttpResponseInputStream;)Ljava/nio/ByteBuffer;";
 const REQUEST: &str = "(J)V";
 
 const UPSTREAM: u32 = 0;
@@ -24,9 +26,12 @@ const FLAGS: u32 = 6;
 const SUBSCRIBED: i32 = 1;
 const ENDED: i32 = 2;
 const CLOSED: i32 = 4;
+const EOF: i32 = 8;
 
 #[derive(Clone, Copy)]
 pub(in crate::wasm::bytecode) enum Method {
+    Handler,
+    Apply,
     Create,
     Body,
     Subscribe,
@@ -41,6 +46,8 @@ pub(in crate::wasm::bytecode) enum Method {
 impl Method {
     runtime_methods! {
         [pub(super) fn] class, name, descriptor => Self;
+        (Handlers, "ofInputStream", HANDLER) => Self::Handler,
+        (InputStreamHandler, "apply", APPLY) => Self::Apply,
         (BodySubscribers, "ofInputStream", FACTORY) => Self::Create,
         (SubscriberInputStream, "getBody", BODY) => Self::Body,
         (SubscriberInputStream, "onSubscribe", SUBSCRIBE) => Self::Subscribe,
@@ -55,7 +62,7 @@ impl Method {
     }
 
     pub(super) fn is_static(self) -> bool {
-        matches!(self, Self::Create | Self::Current)
+        matches!(self, Self::Handler | Self::Create | Self::Current)
     }
 
     pub(super) fn is_internal(self) -> bool {
@@ -69,7 +76,14 @@ impl Method {
         mut code: Vec<W<'static>>,
     ) -> Result<Body> {
         let locals = match self {
-            Self::Create => {
+            Self::Handler => {
+                // Even an unwrapped stream must use the managed exchange.
+                // Blocking in a host read would prevent a Java interrupter
+                // from running while the next body chunk is outstanding.
+                code.push(W::StructNewDefault(instance(InputStreamHandler, linker)));
+                Vec::new()
+            }
+            Self::Apply | Self::Create => {
                 create(linker, &mut code);
                 Vec::new()
             }
@@ -89,6 +103,7 @@ impl Method {
             }
             Self::Subscribe => {
                 nonnull(1, linker, &mut code);
+                exceptions::open_catch(&mut code);
                 has_flag(class, SUBSCRIBED | CLOSED, &mut code);
                 code.extend([
                     W::If(BlockType::Empty),
@@ -103,8 +118,16 @@ impl Method {
                     W::LocalGet(1),
                     W::I64Const(1),
                     W::Call(upstream(linker, "request", REQUEST)?),
+                    W::Return,
                 ]);
-                Vec::new()
+                exceptions::close_catch(&mut code);
+                // A failing request or duplicate subscription cancellation is
+                // reported by the stream, not thrown from onSubscribe.
+                code.push(W::LocalSet(2));
+                set(class, FAILURE, W::LocalGet(2), &mut code);
+                mark(class, ENDED, &mut code);
+                close(class, 2, 3, linker, &mut code)?;
+                vec![PAYLOAD; 2]
             }
             Self::Next => {
                 nonnull(1, linker, &mut code);
@@ -187,6 +210,27 @@ fn close<R: Read + Seek>(
         W::If(BlockType::Empty),
         W::LocalGet(source),
         W::Call(upstream(linker, "cancel", COMPLETE)?),
+    ]);
+    // Only a direct transport subscription reports the incomplete body's
+    // framing error back to the closed stream. Decorators own their errors.
+    let subscription = linker
+        .classes
+        .load_builtin(Builtin::Http(ResponseSubscription));
+    code.extend(get(class, 0, FAILURE));
+    code.extend([
+        W::RefIsNull,
+        W::LocalGet(source),
+        W::RefTestNonNull(HeapType::Concrete(subscription)),
+        W::I32And,
+        W::If(BlockType::Empty),
+        W::LocalGet(0),
+        cast(class),
+    ]);
+    code.extend(get(subscription, source, 0));
+    code.extend([
+        W::Call(linker.import(Import::HttpBodyFailure)),
+        put(class, FAILURE),
+        W::End,
         W::End,
     ]);
     Ok(())
@@ -238,13 +282,6 @@ fn current<R: Read + Seek>(
     let has_next = virtual_call(linker, iter, "hasNext", "()Z", true)?;
     let next = virtual_call(linker, iter, "next", "()Ljava/lang/Object;", true)?;
     let request = upstream(linker, "request", REQUEST)?;
-    let join = virtual_call(
-        linker,
-        concurrent::Class::Completable.name(),
-        "join",
-        "()Ljava/lang/Object;",
-        false,
-    )?;
     code.push(W::Loop(BlockType::Empty));
 
     code.extend(get(class, 0, BUFFER));
@@ -300,6 +337,33 @@ fn current<R: Read + Seek>(
     set(class, BUFFER, W::LocalGet(SAVED), code);
     code.extend([W::Br(2), W::End, W::End]);
 
+    // BlockingQueue.take checks interruption even when a list is queued.
+    // Reads within the current list and repeated EOF never take the queue.
+    has_flag(class, EOF, code);
+    code.extend([
+        W::If(BlockType::Empty),
+        W::RefNull(NULL_REF),
+        W::Return,
+        W::End,
+        W::Call(super::super::lifecycle::interrupted(class, linker)?),
+        W::If(BlockType::Empty),
+    ]);
+    close(class, VALUE, SAVED, linker, code)?;
+    code.extend([
+        W::Call(linker.current_thread()),
+        W::Call(virtual_call(
+            linker,
+            Builtin::Thread.name(),
+            "interrupt",
+            COMPLETE,
+            false,
+        )?),
+        W::StructNewDefault(linker.exception(Builtin::InterruptedException)),
+        W::LocalSet(SAVED),
+    ]);
+    exceptions::wrap_cause(io, SAVED, linker, code)?;
+    code.extend([W::Throw(TAG), W::End]);
+
     code.extend(get(class, 0, PENDING));
     code.extend([
         W::LocalTee(VALUE),
@@ -330,12 +394,9 @@ fn current<R: Read + Seek>(
     ]);
 
     has_flag(class, ENDED, code);
-    code.extend([
-        W::If(BlockType::Empty),
-        W::RefNull(NULL_REF),
-        W::Return,
-        W::End,
-    ]);
+    code.push(W::If(BlockType::Empty));
+    mark(class, EOF, code);
+    code.extend([W::RefNull(NULL_REF), W::Return, W::End]);
     code.extend(get(class, 0, WAITING));
     code.extend([
         W::LocalTee(VALUE),
@@ -345,13 +406,14 @@ fn current<R: Read + Seek>(
         W::LocalSet(VALUE),
     ]);
     set(class, WAITING, W::LocalGet(VALUE), code);
-    // Waiting for a new list keeps pumping the owning store's HTTP events,
-    // so an upstream callback can complete this private future.
+    // Service completions in bounded intervals, just like send(), so a
+    // Java thread can interrupt this read without waiting for body data.
     code.extend([
         W::End,
         W::LocalGet(VALUE),
-        W::Call(join),
-        W::Drop,
+        cast(linker.builtin_instance(Builtin::Concurrent(concurrent::Class::Completable))),
+        W::I64Const(5_000_000),
+        W::Call(concurrent::drive(linker)),
         W::Br(0),
         W::End,
         W::Unreachable,

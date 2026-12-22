@@ -31,7 +31,7 @@ pub(super) fn range() -> [u16; 2] {
 fn sysctl_port(name: &std::ffi::CStr) -> Option<u16> {
     let mut value: libc::c_int = 0;
     let mut length = size_of::<libc::c_int>();
-    // The sysctl writes one C int into the provided buffer.
+    // SAFETY: The sysctl writes one C int into the provided buffer.
     let result = unsafe {
         libc::sysctlbyname(
             name.as_ptr(),

@@ -135,20 +135,8 @@ impl SocketFile {
             .udp_bound
             .lock_unpoisoned()
             .or_else(|| self.local_ip_address().ok());
-        let address = libc::sockaddr {
-            sa_family: libc::AF_UNSPEC as _,
-            sa_data: [0; 14],
-        };
-        // Linux unconnects UDP when connect receives a valid AF_UNSPEC address.
-        let result = unsafe {
-            libc::connect(
-                self.socket.as_raw_fd(),
-                &raw const address,
-                std::mem::size_of_val(&address) as _,
-            )
-        };
-        if result < 0 {
-            return status(io::Error::last_os_error());
+        if let Err(error) = rustix::net::connect_unspec(&self.socket) {
+            return status(error.into());
         }
         if let Some(original) = original
             && self
@@ -276,12 +264,12 @@ fn in_addr(address: Ipv4Addr) -> libc::in_addr {
 
 fn storage(address: Ipv6Addr, interface: u32) -> libc::sockaddr_storage {
     let mut address = SockAddr::from(SocketAddrV6::new(address, 0, 0, interface)).as_storage();
-    // socket2's storage wraps the host sockaddr_storage, fully initialized by SockAddr.
+    // SAFETY: socket2's storage wraps the host sockaddr_storage, fully initialized by SockAddr.
     unsafe { *address.view_as::<libc::sockaddr_storage>() }
 }
 
 fn set_option<T>(socket: &Socket, level: i32, option: i32, value: &T) -> io::Result<()> {
-    // Each caller pairs its fixed Linux option with the kernel's request struct.
+    // SAFETY: Each caller pairs its fixed Linux option with the kernel's request struct.
     let result = unsafe {
         libc::setsockopt(
             socket.as_raw_fd(),

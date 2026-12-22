@@ -359,7 +359,7 @@ pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
         Import::CertificateCanVerify.name(),
         |caller: Caller<'_, T>, handle: Handle| {
             let cert = object::<X509, _>(&caller, &handle)?;
-            // The extension is borrowed from the rooted certificate while OpenSSL inspects it.
+            // SAFETY: The extension is borrowed from the rooted certificate while OpenSSL inspects it.
             let permitted = unsafe {
                 let cert = cert.as_ptr();
                 let index = ffi::X509_get_ext_by_NID(cert, ffi::NID_key_usage, -1);

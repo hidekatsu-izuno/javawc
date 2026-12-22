@@ -14,12 +14,13 @@ fn request<R: Read + Seek>(
     l: &mut Linker<R>,
     c: &mut Vec<W<'static>>,
 ) -> Result<()> {
+    c.extend([W::LocalGet(state), W::RefAsNonNull, W::I32Const(key)]);
+    if key == 3 {
+        transform::chars(temp, false, l, c)?;
+    } else {
+        c.extend([W::I32Const(0), W::ArrayNewDefault(l.classes.load("[C")?)]);
+    }
     c.extend([
-        W::LocalGet(state),
-        W::RefAsNonNull,
-        W::I32Const(key),
-        W::I32Const(0),
-        W::ArrayNewDefault(l.classes.load("[C")?),
         W::Call(l.import(Import::XmlSchemaRequest)),
         W::LocalTee(temp),
         W::RefIsNull,
@@ -129,25 +130,38 @@ pub(super) fn resolve<R: Read + Seek>(
     report(class, 0, None, l, c)?;
     c.extend([W::End, W::LocalGet(pending), W::I32Eqz, W::BrIf(1)]);
     field(class, if dynamic { 2 } else { 1 }, 0, c);
-    c.extend([W::LocalTee(input), W::RefIsNull, W::If(BlockType::Empty)]);
-    if dynamic {
-        // Finish with an empty grammar for an unresolved root. The normal
-        // validation path reports a recoverable undeclared-element error.
-        c.push(W::Br(2));
-    } else {
-        report(class, 0, None, l, c)?;
-    }
-    c.extend([W::End, W::LocalGet(input), literal(XSD, l)]);
+    c.extend([
+        W::LocalTee(input),
+        W::RefIsNull,
+        W::I32Eqz,
+        W::If(BlockType::Empty),
+        W::LocalGet(input),
+        literal(XSD, l),
+    ]);
     request(state, temp, 0, l, c)?;
     c.push(NONE);
     request(state, temp, 1, l, c)?;
     request(state, temp, 2, l, c)?;
     c.extend([
         resolve_resource(l)?,
-        W::LocalTee(input),
+        W::LocalSet(input),
+        W::End,
+        W::LocalGet(input),
         W::RefIsNull,
         W::If(BlockType::Empty),
     ]);
+    // Only an unresolved reference reaches the automatic access check.
+    // The host returns a logical URI, never the contents of a host file.
+    c.push(W::Block(BlockType::Result(PAYLOAD)));
+    field(class, if dynamic { 6 } else { 5 }, 0, c);
+    c.extend([
+        W::BrOnNonNull(0),
+        literal("all", l),
+        W::End,
+        W::LocalSet(temp),
+    ]);
+    request(state, temp, 3, l, c)?;
+    c.extend([W::LocalTee(system), W::RefIsNull, W::If(BlockType::Empty)]);
     if dynamic {
         // The host distinguishes a required schema from a lax wildcard.
         // Resume the request loop without parsing a null LSInput.
@@ -158,12 +172,30 @@ pub(super) fn resolve<R: Read + Seek>(
             W::LocalSet(source),
             NONE,
             W::LocalSet(system),
-            W::Br(1),
+            W::Br(2),
         ]);
     } else {
         report(class, 0, None, l, c)?;
     }
     c.extend([
+        W::End,
+        W::LocalGet(system),
+        W::Call(virtual_call(Builtin::String, "isEmpty", "()Z", l)?),
+        W::If(BlockType::Empty),
+    ]);
+    report(class, 0, None, l, c)?;
+    c.extend([
+        W::End,
+        NONE,
+        NONE,
+        NONE,
+        W::LocalGet(system),
+        NONE,
+        NONE,
+        NONE,
+        W::I32Const(0),
+        W::StructNew(instance(InputImpl, l)),
+        W::LocalSet(input),
         W::End,
         W::LocalGet(input),
         W::Call(virtual_call(

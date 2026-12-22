@@ -188,7 +188,7 @@ impl SocketFile {
             interest |= Interest::PRIORITY;
         }
         let descriptor = self.socket.as_fd().try_clone_to_owned()?;
-        // The readiness registration owns its descriptor until deregistration.
+        // SAFETY: The readiness registration owns its descriptor until deregistration.
         let socket = unsafe { AsyncFd::register_with_interest(descriptor, interest) }?;
         Ok(SocketPoll {
             socket,

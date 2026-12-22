@@ -1,5 +1,5 @@
 //! String operations on UTF-16 units, including unpaired surrogates.
-mod bidi;
+pub(super) mod bidi;
 mod idn;
 
 use javawc::wasm::archive_runtime::{Import, MODULE};
@@ -211,7 +211,7 @@ fn offset(input: &[u16], index: i32, count: i32) -> Option<i32> {
 }
 
 // Character.isWhitespace excludes non-breaking spaces and includes file separators.
-fn whitespace(c: u16) -> bool {
+pub(super) fn whitespace(c: u16) -> bool {
     matches!(c,9..=13|28..=32|0x1680|0x2000..=0x2006|0x2008..=0x200a|0x2028|0x2029|0x205f|0x3000)
 }
 

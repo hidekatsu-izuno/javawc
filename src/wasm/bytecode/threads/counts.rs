@@ -12,9 +12,9 @@ pub(super) struct Counters {
 impl Counters {
     pub(super) fn new<R: Read + Seek>(linker: &mut Linker<R>) -> Self {
         Self {
-            live: linker.global(Value::Int),
-            peak: linker.global(Value::Int),
-            started: linker.global(Value::Long),
+            live: linker.builtin_global("java/lang/Thread/live", Value::Int),
+            peak: linker.builtin_global("java/lang/Thread/peak", Value::Int),
+            started: linker.builtin_global("java/lang/Thread/started", Value::Long),
         }
     }
 

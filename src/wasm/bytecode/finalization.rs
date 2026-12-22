@@ -129,7 +129,7 @@ pub(super) fn run<R: Read + Seek>(thread: u32, linker: &mut Linker<R>) -> Result
         &mut code,
     );
     threads::contention::Event::Waited.start(0, linker, &mut code);
-    code.push(W::Suspend(scheduler::PAUSE));
+    code.push(scheduler::pause(linker));
     threads::contention::Event::Waited.finish(0, linker, &mut code);
     super::documents::field(thread, threads::WAIT_TARGET, 0, &mut code);
     code.push(W::LocalSet(1));

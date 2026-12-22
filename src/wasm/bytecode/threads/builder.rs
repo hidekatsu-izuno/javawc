@@ -325,6 +325,7 @@ impl Method {
             }
             Operation::Handler | Operation::Group => {
                 nonnull(1, linker, code);
+                linker.publish_shared_object(1, code);
                 let slot = if matches!(self.op, Operation::Group) {
                     GROUP
                 } else {

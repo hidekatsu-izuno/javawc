@@ -3,6 +3,8 @@ package demo;
 import java.awt.*;
 import java.awt.event.*;
 import java.awt.image.*;
+import java.awt.font.*;
+import java.text.AttributedString;
 
 public class BrowserPaintWheel {
     private int badge = 1; // 1=red, 2=blue, 0=transparent
@@ -12,14 +14,21 @@ public class BrowserPaintWheel {
 
     private static BufferedImage swatch;
 
-    // Exercise the same compiled entry, raster and font APIs in run and serve.
+    // Exercise the same raster and font APIs in CLI and Web AWT builds.
     public static void main(String[] args) {
         Canvas target = new Canvas();
         Toolkit toolkit = Toolkit.getDefaultToolkit();
-        Font font = new Font("Dialog", Font.PLAIN, 14);
+        Font font = Font.decode("Dialog-PLAIN-14");
+        Rectangle region = new Rectangle(new Point(2, 3), new Dimension(4, 4));
+        region.grow(1, 2);
+        region.translate(1, -1);
+        if (!region.equals(new Rectangle(2, 0, 6, 8)) ||
+                !region.contains(new Point(3, 3)) ||
+                !font.getFamily().equals("Dialog") || font.canDisplayUpTo("Test") != -1 ||
+                font.deriveFont(Font.BOLD).getSize() != 14) throw new AssertionError();
         if (target.getToolkit() != toolkit || target.getFontMetrics(font).stringWidth("Test") <= 0)
             throw new AssertionError();
-        swatch = new BufferedImage(9, 4, BufferedImage.TYPE_INT_ARGB);
+        swatch = new BufferedImage(9, 11, BufferedImage.TYPE_INT_ARGB);
         float[] stops = {0, .5f, 1};
         Color[] colors = {Color.RED, Color.GREEN, Color.BLUE};
         sample(new LinearGradientPaint(0, 0, 8, 0, stops, colors,
@@ -27,17 +36,71 @@ public class BrowserPaintWheel {
         sample(new RadialGradientPaint(4, 0, 4, stops, colors), 1);
         Graphics2D pen = swatch.createGraphics();
         pen.setStroke(new BasicStroke(2, BasicStroke.CAP_BUTT, BasicStroke.JOIN_MITER));
-        pen.setColor(Color.MAGENTA);
+        if (font.getStringBounds("Test", pen.getFontRenderContext()).getWidth() <= 0)
+            throw new AssertionError();
+        checkTextRuns(font, pen.getFontRenderContext());
+        pen.setColor(Color.getHSBColor(5f / 6, 1, 1));
         pen.drawLine(0, 3, 9, 3);
+        pen.setColor(Color.BLUE);
+        pen.fillRect(0, 4, 9, 1);
+        pen.setComposite(AlphaComposite.SrcOver.derive(.5f));
+        pen.setColor(Color.RED);
+        pen.fillRect(0, 4, 9, 1);
+        pen.setComposite(AlphaComposite.Clear);
+        pen.fillRect(0, 4, 1, 1);
+        pen.setComposite(AlphaComposite.Src.derive(0f));
+        pen.fillRect(1, 4, 1, 1);
+        pen.setPaintMode();
+        Polygon box = new Polygon(new int[]{0, 4, 4, 0}, new int[]{5, 5, 9, 9}, 4);
+        if (!pen.hit(new Rectangle(1, 6, 1, 1), box, false) ||
+                !pen.hit(new Rectangle(4, 6, 1, 1), box, true)) throw new AssertionError();
+        pen.setColor(Color.GREEN);
+        pen.fillPolygon(box);
+        pen.setStroke(new BasicStroke());
+        pen.setColor(Color.BLUE);
+        pen.drawPolygon(box);
+        pen.setColor(new Color(70, 70, 70));
+        pen.fill3DRect(5, 5, 4, 4, true);
+        BufferedImage strip = new BufferedImage(4, 1, BufferedImage.TYPE_INT_ARGB);
+        if (strip.getAccelerationPriority() != 0.5f) throw new AssertionError();
+        strip.setAccelerationPriority(0.25f);
+        Graphics2D test = strip.createGraphics();
+        test.setColor(Color.RED);
+        test.fillRect(0, 0, 1, 1);
+        test.copyArea(0, 0, 1, 1, 1, 0);
+        test.setXORMode(Color.GREEN);
+        test.fillRect(1, 0, 1, 1);
+        test.dispose();
+        if (strip.getAccelerationPriority() != 0.25f || strip.getRGB(1, 0) != Color.GREEN.getRGB())
+            throw new AssertionError();
+        strip.setRGB(0, 0, Color.GREEN.getRGB());
+        strip.setRGB(1, 0, Color.RED.getRGB());
+        strip.setRGB(2, 0, 0x80ff0000);
+        if (!pen.drawImage(strip, 0, 9, 9, 11, 4, 0, 1, 1, Color.BLUE, null))
+            throw new AssertionError();
         pen.dispose();
         MediaTracker tracker = new MediaTracker(target);
         tracker.addImage(swatch, 1);
         if (!tracker.checkAll(true) || tracker.isErrorAny() ||
+                swatch.getRGB(1, 9) != Color.BLUE.getRGB() ||
+                swatch.getRGB(4, 10) != 0xff80007f ||
+                swatch.getRGB(7, 10) != Color.RED.getRGB() ||
+                swatch.getRGB(2, 7) != Color.GREEN.getRGB() ||
+                swatch.getRGB(0, 5) != Color.BLUE.getRGB() ||
+                swatch.getRGB(0, 7) != Color.BLUE.getRGB() ||
+                swatch.getRGB(5, 6) != 0xff646464 ||
+                swatch.getRGB(1, 4) != 0x00ff0000 ||
+                swatch.getRGB(4, 4) != 0xff80007f || swatch.getRGB(0, 4) != 0 ||
                 swatch.getRGB(4, 2) != Color.MAGENTA.getRGB() ||
                 swatch.getRGB(4, 3) != Color.MAGENTA.getRGB() ||
                 swatch.getRGB(4, 0) != Color.GREEN.getRGB() ||
                 swatch.getRGB(4, 1) != Color.RED.getRGB()) throw new AssertionError();
         if (GraphicsEnvironment.isHeadless()) {
+            if (toolkit.isAlwaysOnTopSupported()) throw new AssertionError();
+            try {
+                toolkit.isFrameStateSupported(Frame.ICONIFIED);
+                throw new AssertionError();
+            } catch (HeadlessException expected) {}
             try {
                 toolkit.getScreenSize();
                 throw new AssertionError();
@@ -46,9 +109,117 @@ public class BrowserPaintWheel {
             }
             return;
         }
+        if (!toolkit.isAlwaysOnTopSupported() || toolkit.isFrameStateSupported(-1) ||
+                toolkit.isFrameStateSupported(8)) throw new AssertionError();
+        for (int i = 0; i < 8; i++)
+            if (!toolkit.isFrameStateSupported(i)) throw new AssertionError();
         if (toolkit.getScreenResolution() != 96 || toolkit.getColorModel() != ColorModel.getRGBdefault())
             throw new AssertionError();
         new BrowserPaintWheel().open();
+    }
+
+    private static void checkTextRuns(Font font, FontRenderContext context) {
+        Font plain = new Font("SansSerif", Font.PLAIN, 36);
+        java.util.Map<TextAttribute,Object> features = new java.util.HashMap<>();
+        features.put(TextAttribute.KERNING, TextAttribute.KERNING_ON);
+        features.put(TextAttribute.LIGATURES, TextAttribute.LIGATURES_ON);
+        Font shapedFont = plain.deriveFont(features);
+        if (new TextLayout("AV", shapedFont, context).getAdvance() >=
+                new TextLayout("AV", plain, context).getAdvance() ||
+                shapedFont.layoutGlyphVector(context, "ffi".toCharArray(), 0, 3, 0).getNumGlyphs() >= 3)
+            throw new AssertionError();
+        features.put(TextAttribute.TRACKING, .125f);
+        Font tracked = plain.deriveFont(features);
+        float delta = new TextLayout("ffi", tracked, context).getAdvance()
+                - new TextLayout("ffi", shapedFont, context).getAdvance();
+        if (Math.abs(delta - 4.5f) > .01f) throw new AssertionError();
+        BufferedImage lines = new BufferedImage(90, 48, BufferedImage.TYPE_INT_ARGB);
+        Graphics2D ink = lines.createGraphics();
+        features.clear();
+        features.put(TextAttribute.UNDERLINE, TextAttribute.UNDERLINE_ON);
+        features.put(TextAttribute.STRIKETHROUGH, TextAttribute.STRIKETHROUGH_ON);
+        ink.setFont(plain.deriveFont(features));
+        ink.setColor(Color.BLUE);
+        ink.drawString("    ", 3, 32);
+        ink.dispose();
+        if (lines.getRGB(8, 32) != Color.BLUE.getRGB() || lines.getRGB(8, 22) != Color.BLUE.getRGB()
+                || lines.getRGB(8, 27) != 0 || lines.getRGB(72, 32) != 0) throw new AssertionError();
+        features.clear();
+        features.put(TextAttribute.SWAP_COLORS, TextAttribute.SWAP_COLORS_ON);
+        TextLayout swapped = new TextLayout("    ", plain.deriveFont(features), context);
+        Graphics2D paint = lines.createGraphics();
+        paint.setColor(Color.YELLOW);
+        swapped.draw(paint, 0, 34);
+        if (lines.getRGB(4, 24) != Color.YELLOW.getRGB()) throw new AssertionError();
+        paint.setColor(Color.RED);
+        swapped.draw(paint, 0, 34);
+        if (lines.getRGB(4, 24) != Color.RED.getRGB() || !Color.RED.equals(paint.getColor()))
+            throw new AssertionError();
+        paint.dispose();
+        TextLayout kanji = new TextLayout("日本語", font, context);
+        TextLayout wide = kanji.getJustifiedLayout(kanji.getAdvance() + 24);
+        TextHitInfo middle = TextHitInfo.leading(1);
+        if (Math.abs(wide.getAdvance() - kanji.getAdvance() - 24) > .01f ||
+                Math.abs(wide.getCaretInfo(middle)[0] - kanji.getCaretInfo(middle)[0] - 6) > .01f ||
+                wide.getCaretShapes(1)[1] != null) throw new AssertionError();
+        AttributedString rtl = new AttributedString("abc אב  ");
+        rtl.addAttribute(TextAttribute.FONT, font);
+        rtl.addAttribute(TextAttribute.RUN_DIRECTION, TextAttribute.RUN_DIRECTION_RTL);
+        rtl.addAttribute(TextAttribute.JUSTIFICATION, 0.5f);
+        TextLayout direction = new TextLayout(rtl.getIterator(), context);
+        float visible = direction.getVisibleAdvance();
+        if (direction.isLeftToRight() || direction.getCharacterLevel(0) != 2 ||
+                visible >= direction.getAdvance() ||
+                Math.abs(direction.getJustifiedLayout(visible + 20).getVisibleAdvance() - visible - 10) > .01f)
+            throw new AssertionError();
+        AttributedString digits = new AttributedString("123");
+        digits.addAttribute(TextAttribute.FONT, font);
+        digits.addAttribute(TextAttribute.NUMERIC_SHAPING, NumericShaper.getShaper(NumericShaper.ARABIC));
+        TextLayout shaped = new TextLayout(digits.getIterator(), context);
+        if (Math.abs(shaped.getAdvance() - new TextLayout("١٢٣", font, context).getAdvance()) > .01f)
+            throw new AssertionError();
+        GlyphVector glyphs = font.createGlyphVector(context, "WW");
+        Object copy = font.createGlyphVector(context, "WW");
+        if (!copy.equals(glyphs) || glyphs.hashCode() != copy.hashCode()) throw new AssertionError();
+        glyphs.setGlyphPosition(1, new Point(40, 0));
+        if (copy.equals(glyphs)) throw new AssertionError();
+        Font narrow = font.deriveFont(java.util.Collections.singletonMap(
+                TextAttribute.WIDTH, TextAttribute.WIDTH_CONDENSED));
+        AttributedString widths = new AttributedString("WW");
+        widths.addAttribute(TextAttribute.FONT, narrow, 0, 1);
+        widths.addAttribute(TextAttribute.FONT, font, 1, 2);
+        float normal = new TextLayout("W", font, context).getAdvance();
+        if (Math.abs(new TextLayout(widths.getIterator(), context).getAdvance() - 1.75f * normal) > .01f)
+            throw new AssertionError();
+        Font large = font.deriveFont(28f);
+        AttributedString text = new AttributedString("WW");
+        text.addAttribute(TextAttribute.FONT, font, 0, 1);
+        text.addAttribute(TextAttribute.FONT, large, 1, 2);
+        text.addAttribute(TextAttribute.FOREGROUND, Color.RED, 0, 1);
+        text.addAttribute(TextAttribute.FOREGROUND, Color.BLUE, 1, 2);
+        TextLayout layout = new TextLayout(text.getIterator(), context);
+        float first = new TextLayout("W", font, context).getAdvance();
+        float second = new TextLayout("W", large, context).getAdvance();
+        if (Math.abs(layout.getAdvance() - first - second) > .01f) throw new AssertionError();
+        BufferedImage image = new BufferedImage(64, 40, BufferedImage.TYPE_INT_ARGB);
+        Graphics2D g = image.createGraphics();
+        layout.draw(g, 0, 32);
+        AttributedString marks = new AttributedString("##");
+        marks.addAttribute(TextAttribute.FOREGROUND, Color.GREEN);
+        marks.addAttribute(TextAttribute.CHAR_REPLACEMENT,
+                new ShapeGraphicAttribute(new Rectangle(0, -4, 5, 5), 0, false));
+        TextLayout graphics = new TextLayout(marks.getIterator(), context);
+        graphics.draw(g, 50, 8);
+        if (graphics.getAdvance() != 10 || image.getRGB(51, 6) != Color.GREEN.getRGB()
+                || image.getRGB(56, 6) != Color.GREEN.getRGB()) throw new AssertionError();
+        g.dispose();
+        boolean red = false, blue = false;
+        for (int y = 0; y < 40; y++) for (int x = 0; x < 64; x++) {
+            int rgb = image.getRGB(x, y);
+            red |= x < first && (rgb & 0xffffff) == 0xff0000;
+            blue |= x >= first && (rgb & 0xffffff) == 0xff;
+        }
+        if (!red || !blue) throw new AssertionError();
     }
 
     private static void sample(MultipleGradientPaint paint, int y) {

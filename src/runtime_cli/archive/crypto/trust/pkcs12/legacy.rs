@@ -1,6 +1,6 @@
 //! Open older RC2 certificate bags without enabling the OpenSSL legacy provider globally.
 
-use std::sync::OnceLock;
+use std::{ffi::c_void, sync::OnceLock};
 
 use openssl::{lib_ctx::LibCtx, provider::Provider};
 
@@ -44,10 +44,11 @@ fn legacy_context() -> Option<&'static LegacyContext> {
 
 pub(super) fn unpack_rc2(
     safe: &SafeRef,
-    pass: *const c_char,
-    len: c_int,
+    password: Password<'_>,
 ) -> Option<*mut ffi::OPENSSL_STACK> {
+    let (pass, len) = password.parts();
     // The caller identified this safe as PKCS7 encrypted data before selecting the union arm.
+    // SAFETY: The caller matched encrypted data. Check each borrowed pointer.
     let encrypted = unsafe {
         safe.as_ptr()
             .as_ref()?
@@ -61,6 +62,7 @@ pub(super) fn unpack_rc2(
         return None;
     }
     let mut oid = ptr::null();
+    // SAFETY: The checked algorithm is live and only the OID output is requested.
     unsafe {
         ffi::X509_ALGOR_get0(
             &mut oid,
@@ -71,6 +73,7 @@ pub(super) fn unpack_rc2(
     };
     if oid.is_null()
         || !matches!(
+            // SAFETY: The non-null OID is still owned by the algorithm.
             unsafe { ffi::OBJ_obj2nid(oid) },
             ffi::NID_pbe_WithSHA1And40BitRC2_CBC | ffi::NID_pbe_WithSHA1And128BitRC2_CBC
         )
@@ -79,6 +82,7 @@ pub(super) fn unpack_rc2(
     }
     let _ = ErrorStack::get();
     let context = legacy_context()?;
+    // SAFETY: The context, algorithm, password and encrypted bytes remain live.
     let bags = unsafe {
         PKCS12_item_decrypt_d2i_ex(
             encrypted.algorithm,

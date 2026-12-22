@@ -6,7 +6,7 @@ use anyhow::Result;
 use wasm_encoder::{BlockType, HeapType, Instruction as W, ValType};
 
 use crate::wasm::{
-    archive_runtime::{HTTP_BYTES, HTTP_DISCARD, HTTP_PUBLISH, HTTP_STREAM, HTTP_TEXT, Import},
+    archive_runtime::{HTTP_BYTES, HTTP_DISCARD, HTTP_PUBLISH, HTTP_TEXT, Import},
     bytecode::{collections, concat, documents, nio},
 };
 
@@ -188,13 +188,7 @@ fn apply_buffered<R: Read + Seek>(
     linker: &mut Linker<R>,
     code: &mut Vec<W<'static>>,
 ) -> Result<()> {
-    for mode in [
-        HTTP_DISCARD,
-        HTTP_BYTES,
-        HTTP_TEXT,
-        HTTP_PUBLISH,
-        HTTP_STREAM,
-    ] {
+    for mode in [HTTP_DISCARD, HTTP_BYTES, HTTP_TEXT, HTTP_PUBLISH] {
         code.extend(get(class, 0, 0));
         code.extend([W::I32Const(mode), W::I32Eq, W::If(BlockType::Empty)]);
         match mode {
@@ -206,7 +200,6 @@ fn apply_buffered<R: Read + Seek>(
             ]),
             HTTP_BYTES => collector([W::RefNull(NULL_REF)], linker, code),
             HTTP_PUBLISH => super::publishing::create(linker, code),
-            HTTP_STREAM => super::streaming::create(linker, code),
             HTTP_TEXT => {
                 response_charset(1, 2, linker, code)?;
                 code.push(W::LocalSet(2));

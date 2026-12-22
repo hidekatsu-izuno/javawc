@@ -33,7 +33,12 @@ impl Value {
                 } else {
                     value.emit_property(pool, code, helpers)?;
                 }
-                helpers.call(pool, code, "empty", "(Ljava/lang/Object;)Z", 1)?;
+                code.indexed(
+                    0xb8,
+                    pool.member(10, "javawc/internal/ElEval", "evalEmpty", "(Ljava/lang/Object;)Z")?,
+                    1,
+                    1,
+                )?;
             } else {
                 value.emit(pool, code, helpers)?;
                 code.indexed(

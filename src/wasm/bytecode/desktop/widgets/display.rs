@@ -5,7 +5,15 @@ use crate::wasm::{archive_runtime::Import, bytecode::arrays::ARRAY_HEAP};
 
 #[derive(Clone, Copy)]
 pub(in crate::wasm::bytecode) struct Display {
+    pub focus: u32,
+    pub request_focus: u32,
+    pub track_focus: u32,
+    pub custom_order: u32,
+    pub custom_keys: u32,
+    pub gesture: u32,
+    pub drag: u32,
     pub roots: u32,
+    pub active: u32,
     next_id: u32,
     frame: u32,
     pub measuring: u32,
@@ -22,8 +30,18 @@ const NO_ARRAY: W<'static> = W::RefNull(ARRAY_HEAP);
 impl Display {
     pub(in crate::wasm::bytecode) fn new<R: Read + Seek>(l: &mut Linker<R>, applet: bool) -> Self {
         let class = l.classes.load_builtin(COMPONENT);
+        let gesture = l.classes.load_builtin(Builtin::Desktop(DragGestureEvent));
+        let drag = l.classes.load_builtin(Builtin::Desktop(DragSourceContext));
         Self {
+            focus: l.global(Value::Ref(class)),
+            request_focus: l.global(Value::Ref(class)),
+            track_focus: l.global(Value::Int),
+            custom_order: l.global(Value::Int),
+            custom_keys: l.global(Value::Int),
+            gesture: l.global(Value::Ref(gesture)),
+            drag: l.global(Value::Ref(drag)),
             roots: l.global(Value::Ref(class)),
+            active: l.global(Value::Ref(class)),
             next_id: l.global(Value::Int),
             frame: l.global(Value::Int),
             measuring: l.global(Value::Int),
@@ -34,6 +52,28 @@ impl Display {
             applet_root: l.global(Value::Ref(class)),
             applet,
         }
+    }
+
+    pub(in crate::wasm::bytecode) fn status<R: Read + Seek>(
+        self, l: &mut Linker<R>, c: &mut Vec<W<'static>>,
+    ) -> Result<()> {
+        // The embedded applet has no Java host stub. Only its own messages
+        // belong in this display's status line.
+        c.extend([
+            W::GlobalGet(self.applet_root), W::LocalGet(0), W::RefEq,
+            W::If(BlockType::Empty),
+            literal("status\t", l),
+            W::LocalGet(1), W::RefIsNull, W::If(BlockType::Result(PAYLOAD)),
+            literal("", l), W::Else, W::LocalGet(1), W::End,
+            W::Call(l.concatenate_strings(2)),
+        ]);
+        send(
+            virtual_call(Builtin::String, "toCharArray", "()[C", l)?,
+            l.import(Import::BrowserExchange),
+            c,
+        );
+        c.push(W::End);
+        Ok(())
     }
 
     // The launcher's receiver is local 0, already constructed but not initialized.
@@ -145,6 +185,23 @@ impl Display {
         let height = width + 1;
         let deadline = height + 1;
         locals.extend([ValType::I32, ValType::I32, ValType::I64]);
+        let sequence = deadline + 1;
+        let pending = sequence + 1;
+        let flags = pending + 1;
+        let tracking = flags + 4;
+        locals.extend([
+            ValType::I32,
+            ValType::I32,
+            ValType::I32,
+            PAYLOAD,
+            PAYLOAD,
+            ValType::I32,
+            ValType::I32,
+        ]);
+        let focus_tmp = tracking + 1;
+        locals.extend([ValType::I32, PAYLOAD, PAYLOAD, PAYLOAD, ValType::I32, ValType::I32]);
+        let style_tmp = focus_tmp + 6;
+        locals.extend([PAYLOAD; 4]);
 
         c.extend([
             W::LocalGet(1),
@@ -176,6 +233,9 @@ impl Display {
             W::I32Const(1),
             W::I32Add,
             W::GlobalSet(self.frame),
+        ]);
+        focus::scan(self, class, node, c);
+        c.extend([
             W::End,
             // Render the complete desktop, but start an input pass at
             // the modal dialog so even forged events cannot reach its owner.
@@ -201,6 +261,15 @@ impl Display {
             W::I32Eqz,
             W::If(BlockType::Empty),
         ]);
+        field(class, events::COMPONENTS, node, c);
+        c.extend([
+            W::RefIsNull,
+            W::I32Eqz,
+            W::LocalGet(tracking),
+            W::I32Or,
+            W::LocalSet(tracking),
+        ]);
+        custom::render(node, listener, tracking, l, c)?;
         assign_id(class, node, next_id, l, c);
         render(class, node, event, number, l, c)?;
         send(to_chars, exchange, c);
@@ -215,6 +284,8 @@ impl Display {
         c.extend([W::Call(number), W::Call(l.concatenate_strings(2))]);
         send(to_chars, exchange, c);
         c.push(W::End);
+        style::render(node, style_tmp, number, to_chars, exchange, l, c)?;
+        drag::render(node, number, to_chars, exchange, l, c);
         canvas::Paint {
             node,
             width,
@@ -228,6 +299,7 @@ impl Display {
             exchange,
         }
         .emit(l, c)?;
+        frame::render(node, event, number, to_chars, exchange, l, c);
         scroll::render(node, number, to_chars, exchange, l, c);
         controls::render(node, number, to_chars, exchange, l, c);
         options::render(node, length, number, to_chars, exchange, l, c)?;
@@ -273,6 +345,19 @@ impl Display {
         send(to_chars, exchange, c);
         c.push(W::End);
         c.push(W::Else);
+        // A second traversal after the final bounds batch lets listeners
+        // inspect the updated geometry of all siblings during a callback.
+        c.extend([
+            W::LocalGet(op),
+            W::I32Const(25),
+            W::I32Eq,
+            W::If(BlockType::Empty),
+        ]);
+        field(class, events::PENDING, node, c);
+        c.extend([W::LocalTee(flags), W::If(BlockType::Empty)]);
+        put(class, node, events::PENDING, W::I32Const(0), c);
+        events::dispatch(node, flags, l, c)?;
+        c.extend([W::End, W::End]);
         measurement::Input {
             node,
             op,
@@ -280,6 +365,7 @@ impl Display {
             buffer,
             length,
             index: report_index,
+            pending,
             tmp: event,
         }
         .emit(l, c)?;
@@ -337,10 +423,13 @@ impl Display {
         }
         put(popup, current, HIDDEN, W::I32Const(0), c);
         c.push(W::End);
+        drag::receive(self, node, op, buffer, length, focus_tmp, l, c)?;
+        frame::input(node, op, buffer, event, l, c)?;
+        focus::receive(self, node, op, buffer, length, focus_tmp, style_tmp, l, c)?;
+        input::receive(node, op, buffer, length, focus_tmp, l, c)?;
         canvas::wheel(node, op, buffer, length, listener, event, l, c)?;
         controls::input(node, op, buffer, listener, event, l, c)?;
         options::input(node, op, buffer, listener, event, report_index, l, c)?;
-        let text = l.classes.load_builtin(Builtin::Desktop(TextComponent));
         let checkbox = l.classes.load_builtin(Builtin::Desktop(Checkbox));
         let value = static_call(
             class,
@@ -349,30 +438,7 @@ impl Display {
             "([CII)Ljava/lang/String;",
             l,
         )?;
-        c.extend([
-            W::LocalGet(node),
-            W::RefTestNonNull(HeapType::Concrete(text)),
-            W::LocalGet(op),
-            W::I32Const(1),
-            W::I32Eq,
-            W::LocalGet(op),
-            W::I32Const(2),
-            W::I32Eq,
-            W::I32Or,
-            W::I32And,
-            W::If(BlockType::Empty),
-            W::LocalGet(node),
-            cast(class),
-            W::LocalGet(buffer),
-            W::I32Const(2),
-            W::LocalGet(length),
-            W::I32Const(2),
-            W::I32Sub,
-            W::Call(value),
-            store(class, TEXT),
-        ]);
-        controls::text_event(node, listener, event, l, c)?;
-        c.extend([W::End]);
+        editor::receive(node, op, buffer, length, listener, event, focus_tmp, value, l, c)?;
         c.extend([
             W::LocalGet(node),
             W::RefTestNonNull(HeapType::Concrete(checkbox)),
@@ -444,6 +510,9 @@ impl Display {
             W::If(BlockType::Empty),
         ]);
         window::dispatch(node, listener, event, 201, l, c)?;
+        c.extend([W::Else,W::LocalGet(op),W::I32Const(8),W::I32Eq,W::LocalGet(node),
+            W::RefTestNonNull(HeapType::Concrete(window)),W::I32And,W::If(BlockType::Empty),
+            W::LocalGet(node),W::Call(virtual_call(Builtin::Desktop(Window),"toFront","()V",l)?),W::End]);
         c.push(W::End);
         if self.applet {
             c.extend([
@@ -487,7 +556,25 @@ impl Display {
         field(class, FIRST, node, c);
         c.extend([W::RefIsNull, W::I32Eqz, W::If(BlockType::Empty)]);
         field(class, FIRST, node, c);
-        c.extend([W::LocalSet(node), W::Br(2), W::End, W::End]);
+        c.extend([W::LocalSet(node), W::Br(2), W::End, W::Else]);
+        // Preserve hidden HTML controls and their uncommitted text. CardLayout
+        // manages the lifetime of its pages by omitting inactive subtrees.
+        field(class, CARD_NAME, node, c);
+        c.push(W::RefIsNull);
+        field(class, PARENT, node, c);
+        c.extend([
+            W::RefIsNull,
+            W::I32Eqz,
+            W::I32And,
+            W::LocalGet(op),
+            W::I32Eqz,
+            W::I32And,
+            W::If(BlockType::Empty),
+        ]);
+        assign_id(class, node, next_id, l, c);
+        render(class, node, event, number, l, c)?;
+        send(to_chars, exchange, c);
+        c.extend([W::End, W::End]);
         // Otherwise visit a sibling, walking back up through exhausted parents.
         c.extend([
             W::Loop(BlockType::Empty),
@@ -512,6 +599,39 @@ impl Display {
             W::Br(0),
             W::End,
             W::End,
+            W::End,
+            W::LocalGet(op),
+            W::I32Const(12),
+            W::I32Eq,
+            W::LocalGet(id),
+            W::I32Const(1),
+            W::I32And,
+            W::I32Eqz,
+            W::I32And,
+            W::LocalGet(pending),
+            W::I32Eqz,
+            W::I32Eqz,
+            W::I32And,
+            W::LocalGet(1),
+            W::I32Eqz,
+            W::I32And,
+            W::If(BlockType::Empty),
+            W::I32Const(0),
+            W::LocalSet(pending),
+            W::I32Const(25),
+            W::LocalSet(op),
+            W::I32Const(0),
+            W::LocalSet(id),
+            W::Br(1),
+            W::End,
+            W::LocalGet(op),
+            W::I32Const(25),
+            W::I32Eq,
+            W::If(BlockType::Empty),
+            literal("refresh\t0", l),
+        ]);
+        send(to_chars, exchange, c);
+        c.extend([
             W::End,
             // Geometry reports do not cause another render or advance the
             // browser's input acknowledgement sequence.
@@ -547,7 +667,21 @@ impl Display {
             W::End,
             W::LocalGet(visible),
             W::If(BlockType::Empty),
-            literal("bounds\t2", l),
+            W::LocalGet(tracking),
+            W::If(BlockType::Result(ValType::I32)),
+            W::LocalGet(sequence),
+            W::I32Const(65534),
+            W::I32RemU,
+            W::I32Const(2),
+            W::I32Add,
+            W::Else,
+            W::I32Const(2),
+            W::End,
+            W::LocalSet(sequence),
+            literal("bounds\t", l),
+            W::LocalGet(sequence),
+            W::Call(number),
+            W::Call(l.concatenate_strings(2)),
         ]);
         send(to_chars, exchange, c);
         c.extend([
@@ -625,12 +759,32 @@ impl Display {
             W::I32Const(21),
             W::I32Eq,
             W::BrIf(1),
+            // Ignore late reports sent before a subsequent application edit.
+            W::LocalGet(op),
+            W::I32Const(12),
+            W::I32Eq,
+            W::LocalGet(tracking),
+            W::I32And,
+            W::LocalGet(id),
+            W::I32Const(-2),
+            W::I32And,
+            W::LocalGet(sequence),
+            W::I32Ne,
+            W::I32And,
+            W::If(BlockType::Empty),
+            W::I32Const(11),
+            W::LocalSet(op),
+            W::I32Const(0),
+            W::LocalSet(id),
+            W::End,
             W::Br(0),
             W::End,
             W::End,
             W::End,
         ]);
         c.push(W::End);
+        // The display loop emits canvas surface accesses outside desktop::Method.
+        super::super::priority::resolve(l, c);
         Ok(crate::wasm::bytecode::Body::new(locals, code))
     }
 }
@@ -688,7 +842,8 @@ pub(super) fn notify<R: Read + Seek>(
         c.push(W::I32Const(1001));
         command(class, node, c);
         c.extend([
-            NIL,
+            W::Call(static_call(class, Builtin::System, "currentTimeMillis", "()J", l)?),
+            W::I32Const(0),
             W::StructNew(l.builtin_instance(Builtin::Desktop(ActionEvent))),
         ]);
     }
@@ -727,7 +882,7 @@ fn render<R: Read + Seek>(
         (Builtin::Desktop(AwtList), "list\t"),
         (Builtin::Desktop(TextArea), "area\t"),
         (Builtin::Desktop(ScrollPane), "scrollpane\t"),
-        (Builtin::Desktop(Frame), "frame\t"),
+        (Builtin::Desktop(Window), "frame\t"),
         (Builtin::Desktop(Dialog), "dialog\t"),
         (Builtin::Desktop(TextField), "text\t"),
         (Builtin::Desktop(Checkbox), "checkbox\t"),
@@ -785,8 +940,14 @@ fn render<R: Read + Seek>(
         }
         c.push(W::Call(number));
     }
-    c.extend([literal("\ttrue\ttrue\t", l), literal("\tfalse\ttrue\t", l)]);
+    c.extend([literal("\ttrue\t", l), literal("\tfalse\t", l)]);
     field(class, POSITIONED, node, c);
+    c.extend([
+        W::TypedSelect(PAYLOAD),
+        literal("false\t", l),
+        literal("true\t", l),
+    ]);
+    field(class, HIDDEN, node, c);
     c.extend([
         W::TypedSelect(PAYLOAD),
         literal("false", l),
@@ -801,9 +962,15 @@ fn render<R: Read + Seek>(
     field(class, CHECKED, node, c);
     c.extend([
         W::LocalGet(node),
-        W::RefTestNonNull(HeapType::Concrete(
-            l.classes.load_builtin(Builtin::Desktop(Frame)),
-        )),
+        W::GlobalGet(l.browser.unwrap().active),
+        W::RefEq,
+        W::LocalGet(node),
+        W::RefTestNonNull(HeapType::Concrete(l.classes.load_builtin(Builtin::Desktop(Window)))),
+        W::I32And,
+        W::LocalGet(node),
+        W::RefTestNonNull(HeapType::Concrete(l.classes.load_builtin(Builtin::Desktop(Dialog)))),
+        W::I32Eqz,
+        W::I32And,
         W::I32Or,
         W::TypedSelect(PAYLOAD),
     ]);
@@ -849,7 +1016,7 @@ fn render<R: Read + Seek>(
     c.extend([
         W::RefIsNull,
         W::TypedSelect(PAYLOAD),
-        W::Call(l.concatenate_strings(26)),
+        W::Call(l.concatenate_strings(27)),
     ]);
     Ok(())
 }

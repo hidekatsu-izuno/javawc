@@ -6,6 +6,9 @@ use super::{
 };
 use anyhow::{Result, bail};
 
+const CONNECTION: &str = "jakarta/servlet/ServletConnection";
+const MAPPING: &str = "jakarta/servlet/http/HttpServletMapping";
+const PRINCIPAL: &str = "java/security/Principal";
 const OUT: &str = "jakarta/servlet/jsp/JspWriter";
 const PAGE: &str = "jakarta/servlet/Servlet";
 const CONFIG: &str = "jakarta/servlet/ServletConfig";
@@ -37,6 +40,13 @@ const GETTERS: &[Getter] = getters! {
     }
     REQ => {
         method: getMethod => TEXT,
+        requestId: getRequestId => TEXT,
+        protocolRequestId: getProtocolRequestId => TEXT,
+        servletConnection: getServletConnection => "Ljakarta/servlet/ServletConnection;",
+        httpServletMapping: getHttpServletMapping => "Ljakarta/servlet/http/HttpServletMapping;",
+        userPrincipal: getUserPrincipal => "Ljava/security/Principal;",
+        trailerFieldsReady: isTrailerFieldsReady => "Z",
+        trailerFields: getTrailerFields => "Ljava/util/Map;",
         contextPath: getContextPath => TEXT,
         requestURI: getRequestURI => TEXT,
         requestURL: getRequestURL => "Ljava/lang/StringBuffer;",
@@ -76,6 +86,21 @@ const GETTERS: &[Getter] = getters! {
         cookies: getCookies => "[Ljakarta/servlet/http/Cookie;",
         session: getSession => "Ljakarta/servlet/http/HttpSession;",
         servletContext: getServletContext => APPLICATION,
+    }
+    CONNECTION => {
+        connectionId: getConnectionId => TEXT,
+        protocol: getProtocol => TEXT,
+        protocolConnectionId: getProtocolConnectionId => TEXT,
+        secure: isSecure => "Z",
+    }
+    MAPPING => {
+        matchValue: getMatchValue => TEXT,
+        pattern: getPattern => TEXT,
+        servletName: getServletName => TEXT,
+        mappingMatch: getMappingMatch => "Ljakarta/servlet/http/MappingMatch;",
+    }
+    PRINCIPAL => {
+        name: getName => TEXT,
     }
     RES => {
         status: getStatus => "I",
@@ -118,21 +143,102 @@ const GETTERS: &[Getter] = getters! {
 
 impl Value {
     pub(crate) fn servlet_property(base: &str, key: &str) -> Result<Option<Self>> {
-        let owner = match base {
-            "pageContext.page" if matches!(key, "servletInfo" | "servletConfig") => PAGE,
-            "pageContext.out" => OUT,
-            "pageContext.request" => REQ,
-            "pageContext.response" => RES,
-            "pageContext.session" => SESSION,
-            "pageContext.servletConfig" => CONFIG,
-            "pageContext.servletContext" => CONTEXT,
-            _ => return Ok(None),
+        let Some(owner) = base.strip_prefix("pageContext.").and_then(page_owner) else {
+            return Ok(None);
         };
         let Some(getter) = GETTERS.iter().find(|g| g.owner == owner && g.key == key) else {
+            if owner == PAGE {
+                return Ok(None);
+            }
             bail!("unsupported EL expression {base}.{key}")
         };
         Ok(Some(Self::ServletProperty(getter)))
     }
+}
+
+fn page_owner(name: &str) -> Option<&'static str> {
+    Some(match name {
+        "page" => PAGE,
+        "out" => OUT,
+        "request" => REQ,
+        "response" => RES,
+        "session" => SESSION,
+        "servletConfig" => CONFIG,
+        "servletContext" => CONTEXT,
+        _ => return None,
+    })
+}
+
+// Restrict a computed name to the public contract of the receiver. A key
+// supplied by the client must not pull in same-named application getters.
+#[derive(Default)]
+pub(super) struct Aliases {
+    variables: scopes::Bindings<&'static str>,
+}
+
+impl Aliases {
+    // Assignments can be conditional. Keep the possible interfaces and test
+    // the actual receiver in readProperty, including after a rebinding.
+    pub(super) fn remember(&mut self, key: Option<&str>, scope: Option<Scope>, value: &Value) {
+        for owner in self.receivers(value) {
+            self.variables.insert(key, scope, owner);
+        }
+    }
+
+    fn saved(&self, id: Option<&str>, scope: Option<Scope>) -> Vec<&'static str> {
+        self.variables.candidates(id, scope).collect()
+    }
+
+    pub(super) fn receivers(&self, base: &Value) -> Vec<&'static str> {
+        match base {
+            Value::ScopedMember(root, name) if matches!(root.as_ref(), Value::PageContext) => {
+                return page_owner(name).into_iter().collect();
+            }
+            Value::ServletProperty(getter) => return getter.receiver_type().into_iter().collect(),
+            Value::Lookup(id) => return self.saved(Some(id), None),
+            Value::Member(id, name) => return self.results(self.saved(Some(id), None), name),
+            Value::ScopedMember(root, name) => return self.results(self.receivers(root), name),
+            Value::Index(root, key) => {
+                let owners = self.receivers(root);
+                if owners.is_empty() {
+                    return Vec::new();
+                }
+                let mut keys = Vec::new();
+                let fixed = super::property::property_names(key, &mut keys);
+                GETTERS
+                    .iter()
+                    .filter(|g| owners.contains(&g.owner) && (!fixed || keys.contains(&g.key)))
+                    .filter_map(Getter::receiver_type)
+                    .collect()
+            }
+            Value::Select(_, yes, no) => {
+                let mut types = self.receivers(yes);
+                types.extend(self.receivers(no));
+                return types;
+            }
+            Value::Sequence(values) => {
+                return values.last().map(|v| self.receivers(v)).unwrap_or_default();
+            }
+            Value::Assign(_, v) => return self.receivers(v),
+            _ => scopes::attribute_key(base)
+                .map(|(key, scope)| self.saved(key, Some(scope)))
+                .unwrap_or_default(),
+        }
+    }
+
+    fn results(&self, owners: Vec<&str>, name: &str) -> Vec<&'static str> {
+        named(name)
+            .filter(|g| owners.contains(&g.owner))
+            .filter_map(Getter::receiver_type)
+            .collect()
+    }
+}
+
+pub(super) fn keys(owner: &'static str) -> impl Iterator<Item = &'static str> {
+    GETTERS
+        .iter()
+        .filter(move |g| g.owner == owner)
+        .map(|g| g.key)
 }
 
 pub(super) fn named(key: &str) -> impl Iterator<Item = &'static Getter> + '_ {
@@ -140,6 +246,11 @@ pub(super) fn named(key: &str) -> impl Iterator<Item = &'static Getter> + '_ {
 }
 
 impl Getter {
+    fn receiver_type(&self) -> Option<&'static str> {
+        let ty = self.ty.strip_prefix('L')?.strip_suffix(';')?;
+        GETTERS.iter().any(|g| g.owner == ty).then_some(ty)
+    }
+
     pub(super) fn is_string(&self) -> bool {
         self.ty == TEXT
     }
@@ -193,7 +304,12 @@ impl Getter {
         }
         if matches!(
             self.ty,
-            APPLICATION | "Ljakarta/servlet/http/HttpSession;" | "Ljakarta/servlet/ServletConfig;"
+            APPLICATION
+                | "Ljakarta/servlet/http/HttpSession;"
+                | "Ljakarta/servlet/ServletConfig;"
+                | "Ljakarta/servlet/ServletConnection;"
+                | "Ljakarta/servlet/http/HttpServletMapping;"
+                | "Ljava/security/Principal;"
         ) {
             helpers.properties.servlet = true;
         }

@@ -1,5 +1,7 @@
 //! Private, atomically published cache files for Linux's executable mmap.
 
+#![forbid(unsafe_code)]
+
 use std::{
     env,
     fmt::Write as _,
@@ -26,8 +28,7 @@ pub(super) struct Directory {
 
 impl Directory {
     pub(super) fn open(mounts: &[(PathBuf, String)], directory: Option<&Path>) -> Option<Self> {
-        // SAFETY: geteuid has no arguments or caller preconditions.
-        let uid = unsafe { libc::geteuid() };
+        let uid = rustix::process::geteuid().as_raw();
         let mounts = mounts
             .iter()
             .map(|(host, _)| host.canonicalize())

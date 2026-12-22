@@ -17,6 +17,7 @@ if [[ ${1:-} == --enable-preview ]]; then
     flags+=(--enable-preview)
 fi
 for main in StaticChild InstanceChild NoConstructor AbstractChild DefaultChild HiddenChild InvalidChild InvalidImplementation \
+    'MainContainer$Inner' 'MainContainer$AbstractInner' 'MainContainer$Nested' 'MainContainer$OwnMain' \
     ConflictingMain ReabstractedMain UncaughtConflict UncaughtReabstraction; do
     jar cfe "$work/app.jar" "$main" -C "$work/classes" .
     expected=0

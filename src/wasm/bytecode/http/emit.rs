@@ -1179,7 +1179,6 @@ fn accept_push<R: Read + Seek>(
         instance(Class::ResponseImpl, linker),
         instance(Class::Headers, linker),
         MODE,
-        instance(Class::IncomingStream, linker),
         instance(Class::ResponsePublisher, linker),
         (
             linker.builtin_instance(Builtin::Crypto(crypto::Class::HttpSessionImpl)),
@@ -1236,7 +1235,6 @@ fn send<R: Read + Seek>(
     let handler = linker
         .classes
         .load_builtin(Builtin::Http(Class::BufferedHandler));
-    let incoming = instance(Class::IncomingStream, linker);
     let publisher = instance(Class::ResponsePublisher, linker);
     let redirect = linker.classes.load_builtin(Builtin::Http(Class::Redirect));
     let bytes = linker.classes.load("[B")?;
@@ -1393,7 +1391,6 @@ fn send<R: Read + Seek>(
             response,
             headers,
             STATUS,
-            incoming,
             publisher,
             (session, bindings),
             code,
@@ -1450,7 +1447,6 @@ fn send<R: Read + Seek>(
             response,
             headers,
             STATUS,
-            incoming,
             publisher,
             (session, bindings),
             code,
@@ -1614,7 +1610,7 @@ pub(in crate::wasm::bytecode) fn request_timeout<R: Read + Seek>(
     exceptions::new_throwable(timeout, W::RefNull(NULL_REF), W::Call(detail), false)
 }
 
-pub(in crate::wasm::bytecode) const EXCHANGE_FAILURES: [i32; 12] = [
+pub(in crate::wasm::bytecode) const EXCHANGE_FAILURES: [i32; 13] = [
     abi::HTTP_CONNECT_REFUSED,
     abi::HTTP_CONNECT_CLOSED,
     abi::HTTP_CONNECT_RETRY_LIMIT,
@@ -1627,6 +1623,7 @@ pub(in crate::wasm::bytecode) const EXCHANGE_FAILURES: [i32; 12] = [
     abi::HTTP_UNPROCESSED,
     abi::HTTP_UNPROCESSED_RETRY_LIMIT,
     abi::HTTP_EARLY_UPGRADE,
+    abi::HTTP_UNEXPECTED_CONTENT_204,
 ];
 
 pub(super) fn unprocessed<R: Read + Seek>(linker: &mut Linker<R>) -> [W<'static>; 6] {
@@ -1641,9 +1638,17 @@ pub(in crate::wasm::bytecode) fn exchange_failure<R: Read + Seek>(
     linker: &mut Linker<R>,
     code: &mut Vec<W<'static>>,
 ) -> Result<()> {
-    if status == abi::HTTP_EARLY_UPGRADE {
+    if matches!(
+        status,
+        abi::HTTP_EARLY_UPGRADE | abi::HTTP_UNEXPECTED_CONTENT_204
+    ) {
         let io = linker.exception(Builtin::IOException);
-        let detail = concat::word("Unable to handle 101 while waiting for 100", linker);
+        let message = if status == abi::HTTP_EARLY_UPGRADE {
+            "Unable to handle 101 while waiting for 100"
+        } else {
+            "unexpected content length header with 204 response"
+        };
+        let detail = concat::word(message, linker);
         code.extend(exceptions::new_throwable(
             io,
             W::RefNull(NULL_REF),
@@ -1802,22 +1807,12 @@ fn response_template(
     response: u32,
     headers: u32,
     mode: u32,
-    incoming: u32,
     publisher: u32,
     session: (u32, u32),
     code: &mut Vec<W<'static>>,
 ) {
     // The witnesses supply concrete GC layouts to the host for this response.
     code.push(W::I32Const(0));
-    code.push(W::LocalGet(mode));
-    code.extend([
-        W::I32Const(abi::HTTP_STREAM),
-        W::I32Eq,
-        W::If(BlockType::Result(PAYLOAD)),
-        W::RefNull(RefType::EXTERNREF.heap_type),
-        W::StructNew(incoming),
-        W::Else,
-    ]);
     code.push(W::LocalGet(mode));
     code.extend([
         W::I32Const(abi::HTTP_PUBLISH),
@@ -1827,7 +1822,6 @@ fn response_template(
         W::StructNew(publisher),
         W::Else,
         W::RefNull(NULL_REF),
-        W::End,
         W::End,
         W::RefNull(NULL_REF),
         W::RefNull(NULL_REF),

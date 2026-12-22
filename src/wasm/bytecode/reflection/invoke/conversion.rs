@@ -1,4 +1,4 @@
-//! Failure paths for the method-handle accessors used since Java 21.
+//! Conversion failures for default methods and reflective method-handle accessors.
 use super::*;
 use crate::wasm::bytecode::{constant_dynamic::cast::null_unbox_detail, documents, resource};
 
@@ -28,6 +28,24 @@ pub(super) fn fail<R: Read + Seek>(
         W::Call(linker.reflect_helper(Helper::ConversionFailure(call, None))),
         W::Unreachable,
     ]);
+}
+
+// InvocationHandler.invokeDefault retains both the cause and its detail,
+// without prepending the cause's class name to the outer message.
+pub(super) fn fail_default<R: Read + Seek>(
+    param: Type,
+    illegal: u32,
+    linker: &mut Linker<R>,
+    code: &mut Vec<W<'static>>,
+) {
+    cause(param, linker, code);
+    code.push(W::LocalSet(0));
+    let throwable = linker.classes.load_builtin(Builtin::Throwable);
+    let [inner, trace, _, flags, suppressed, construct] =
+        exceptions::new_throwable(illegal, W::LocalGet(0), W::Nop, true);
+    code.extend([inner, trace]);
+    documents::field(throwable, exceptions::DETAIL_FIELD, 0, code);
+    code.extend([flags, suppressed, construct, W::Throw(TAG)]);
 }
 
 // Throw the conversion error in its own frame before the accessor catches

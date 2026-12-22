@@ -2,6 +2,8 @@
 //! The configuration keeps only the color model and its device, never the
 //! original pixel storage. Snapshots must own a separate array.
 use super::*;
+mod environment;
+use environment::Op as Env;
 use crate::wasm::bytecode::{
     concat,
     documents::{cast, nonnull, throw},
@@ -34,6 +36,7 @@ const STATE: u32 = 2;
 #[derive(Clone, Copy)]
 pub(in crate::wasm::bytecode) enum Method {
     Abstract,
+    Env(Env),
     Init,
     Base,
     Flush(bool),
@@ -87,6 +90,19 @@ impl Method {
         (BufferConfig,"getColorModel",SELECT)=>Self::Select,
         (BufferConfig,"getDefaultTransform"|"getNormalizingTransform",TX)=>Self::Identity,
         (BufferConfig,"getBounds","()Ljava/awt/Rectangle;")=>Self::Bounds,
+        (GraphicsConfigTemplate,"<init>","()V")=>Self::Env(Env::Init),
+        (GraphicsConfigTemplate,"getBestConfiguration","([Ljava/awt/GraphicsConfiguration;)Ljava/awt/GraphicsConfiguration;")=>Self::Abstract,
+        (GraphicsConfigTemplate,"isGraphicsConfigSupported","(Ljava/awt/GraphicsConfiguration;)Z")=>Self::Abstract,
+        (GraphicsDevice,"getBestConfiguration","(Ljava/awt/GraphicsConfigTemplate;)Ljava/awt/GraphicsConfiguration;")=>Self::Env(Env::Best),
+        (GraphicsDevice,"getAvailableAcceleratedMemory","()I")=>Self::Int(-1),
+        (GraphicsEnvironment,"createGraphics","(Ljava/awt/image/BufferedImage;)Ljava/awt/Graphics2D;")=>Self::Abstract,
+        (HeadlessEnvironment,"createGraphics","(Ljava/awt/image/BufferedImage;)Ljava/awt/Graphics2D;")=>Self::Env(Env::Graphics),
+        (GraphicsEnvironment,"getAllFonts","()[Ljava/awt/Font;")=>Self::Abstract,
+        (GraphicsEnvironment,"getAvailableFontFamilyNames","()[Ljava/lang/String;"|"(Ljava/util/Locale;)[Ljava/lang/String;")=>Self::Abstract,
+        (HeadlessEnvironment,"getAllFonts","()[Ljava/awt/Font;")=>Self::Env(Env::Fonts(false,false)),
+        (HeadlessEnvironment,"getAvailableFontFamilyNames","()[Ljava/lang/String;"|"(Ljava/util/Locale;)[Ljava/lang/String;")=>Self::Env(Env::Fonts(true,descriptor.starts_with("(L"))),
+        (GraphicsEnvironment,"registerFont","(Ljava/awt/Font;)Z")=>Self::Env(Env::Register),
+        (GraphicsEnvironment,"preferLocaleFonts"|"preferProportionalFonts","()V")=>Self::Env(Env::Init),
         (GraphicsDevice,"getType","()I")=>Self::Abstract,
         (GraphicsDevice,"getIDstring",STRING)=>Self::Abstract,
         (GraphicsDevice,"getConfigurations",DEVICES)=>Self::Abstract,
@@ -130,6 +146,7 @@ impl Method {
         let get = |slot, c: &mut Vec<W<'static>>| rectangle::get(class, 0, slot, c);
         match self {
             Self::Abstract => c.push(Unreachable),
+            Self::Env(op) => return environment::emit(op,class,l,c),
             Self::Init => c.extend([LocalGet(0), cast(class), I32Const(3), set(class, 0)]),
             Self::Base | Self::Flush(false) => {}
             Self::Flush(true) => {
@@ -258,6 +275,7 @@ impl Method {
                     LocalSet(model + 1),
                 ]);
                 let raster = l.classes.load_builtin(Builtin::Desktop(Raster));
+                c.push(F32Const(0.5.into()));
                 for slot in 0..6 {
                     rectangle::get(raster, model + 1, slot, c);
                 }
@@ -283,6 +301,7 @@ impl Method {
                     c.push(End);
                 }
                 c.extend([
+                    F32Const(0.5.into()),
                     mode.clone(),
                     LocalGet(0),
                     LocalGet(1),
@@ -416,6 +435,7 @@ impl Method {
                         array_type_index_src: array,
                     },
                 ]);
+                c.push(F32Const(0.5.into()));
                 for slot in 0..3 {
                     rectangle::get(image, 1, slot, c);
                 }

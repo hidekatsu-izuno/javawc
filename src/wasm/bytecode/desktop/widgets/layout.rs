@@ -23,6 +23,7 @@ pub(in crate::wasm::bytecode) fn init_panel<R: Read + Seek>(
             W::I32Const(5),
             W::I32Const(5),
             W::I32Const(1),
+            W::I32Const(0),
             W::StructNew(l.builtin_instance(Builtin::Desktop(FlowLayout))),
         ]);
     }
@@ -155,10 +156,9 @@ pub(super) fn name<R: Read + Seek>(
     l: &mut Linker<R>,
     c: &mut Vec<W<'static>>,
 ) {
-    c.extend([literal("fixed", l), literal("flow", l)]);
-    field(class, LAYOUT, node, c);
-    c.extend([W::RefIsNull, W::TypedSelect(PAYLOAD)]);
+    c.push(literal("fixed", l));
     for (kind, name) in [
+        (FlowLayout, "flow"),
         (GridLayout, "grid"),
         (BorderLayout, "border"),
         (CardLayout, "card"),

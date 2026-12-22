@@ -19,6 +19,42 @@ public final class ServletPageObjects extends HttpServlet {
         }
     }
 
+    public static final class SqlFactory implements javax.naming.spi.InitialContextFactory {
+        public javax.naming.Context getInitialContext(java.util.Hashtable<?, ?> env)
+                throws javax.naming.NamingException {
+            return new SqlContext(false);
+        }
+    }
+
+    public static final class InvalidSqlFactory implements javax.naming.spi.InitialContextFactory {
+        public javax.naming.Context getInitialContext(java.util.Hashtable<?, ?> env)
+                throws javax.naming.NamingException {
+            return new SqlContext(false) {
+                @Override public Object lookup(String name) { return "not a Context"; }
+            };
+        }
+    }
+
+    private static class SqlContext extends javax.naming.InitialContext {
+        private final boolean component;
+        SqlContext(boolean component) throws javax.naming.NamingException {
+            super(true);
+            this.component = component;
+        }
+        @Override public Object lookup(String name) throws javax.naming.NamingException {
+            if (!component && "java:comp/env".equals(name)) return new SqlContext(true);
+            if (component && "jdbc/orders".equals(name)) {
+                return new JdbcRecord().proxy(javax.sql.DataSource.class);
+            }
+            if (component && "jdbc/null".equals(name)) return null;
+            // This name is also a valid fixture URL. Only a naming failure
+            // should permit fallback to the registered JDBC driver.
+            if (component && "jdbc:fixture:shadow".equals(name)) return "wrong type";
+            throw new javax.naming.NameNotFoundException(name);
+        }
+        @Override public void close() {}
+    }
+
     public static final class FixtureDriver implements java.sql.Driver {
         private final boolean registered;
         public FixtureDriver() { this(false); }
@@ -184,8 +220,13 @@ public final class ServletPageObjects extends HttpServlet {
             req.getRequestDispatcher("/WEB-INF/xmlFilter.jsp").forward(req, res);
             return;
         }
-        if ("source".equals(req.getParameter("sql"))) {
+        boolean invalidContext = "invalidContext".equals(req.getParameter("sql"));
+        if ("source".equals(req.getParameter("sql")) || invalidContext) {
             FixtureDriver driver = new FixtureDriver(true);
+            req.setAttribute("settings", new Settings());
+            String key = javax.naming.Context.INITIAL_CONTEXT_FACTORY;
+            String previous = System.setProperty(key, invalidContext
+                    ? InvalidSqlFactory.class.getName() : SqlFactory.class.getName());
             try {
                 java.sql.DriverManager.registerDriver(driver);
                 try {
@@ -195,6 +236,9 @@ public final class ServletPageObjects extends HttpServlet {
                 }
             } catch (java.sql.SQLException e) {
                 throw new ServletException(e);
+            } finally {
+                if (previous == null) System.clearProperty(key);
+                else System.setProperty(key, previous);
             }
             return;
         }

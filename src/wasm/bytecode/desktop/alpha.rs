@@ -1,4 +1,4 @@
-//! Immutable Porter-Duff compositing rules and application-facing raster contexts.
+//! Porter-Duff and bitwise XOR compositing for graphics and raster contexts.
 use super::*;
 use crate::wasm::bytecode::{
     NIL,
@@ -45,6 +45,7 @@ impl Method {
        (AlphaComposite,"hashCode","()I")=>Self::Hash,
        (AlphaComposite,"equals","(Ljava/lang/Object;)Z")=>Self::Equals,
        (AlphaComposite,"createContext","(Ljava/awt/image/ColorModel;Ljava/awt/image/ColorModel;Ljava/awt/RenderingHints;)Ljava/awt/CompositeContext;")=>Self::Context,
+       (XorComposite,"createContext","(Ljava/awt/image/ColorModel;Ljava/awt/image/ColorModel;Ljava/awt/RenderingHints;)Ljava/awt/CompositeContext;")=>Self::Context,
        (AlphaContext,"dispose","()V")=>Self::Dispose,
        (AlphaContext,"compose","(Ljava/awt/image/Raster;Ljava/awt/image/Raster;Ljava/awt/image/WritableRaster;)V")=>Self::Compose,
     }
@@ -243,6 +244,23 @@ fn compose<R: Read + Seek>(
             End,
         ]);
     }
+    let xor = l.classes.load_builtin(Builtin::Desktop(XorComposite));
+    field(class, 0, 0, c);
+    c.extend([
+        RefTestNonNull(HeapType::Concrete(xor)),
+        If(BlockType::Empty),
+    ]);
+    field(class, 0, 0, c);
+    c.extend([
+        RefCastNonNull(HeapType::Concrete(xor)),
+        StructGet { struct_type_index: xor, field_index: 0 },
+        I32Const(XOR_IMAGE),
+        I32Or,
+        LocalSet(RULE_ID),
+        I32Const(255),
+        LocalSet(EXTRA),
+        Else,
+    ]);
     field(class, 0, 0, c);
     c.extend([
         Call(virtual_call(CLASS, "getRule", "()I", l)?),
@@ -257,6 +275,7 @@ fn compose<R: Read + Seek>(
         F32Add,
         I32TruncF32S,
         LocalSet(EXTRA),
+        End,
     ]);
     c.extend([
         Loop(BlockType::Empty),
@@ -288,80 +307,7 @@ fn compose<R: Read + Seek>(
         }
         c.push(LocalSet(alpha));
     }
-    // Each rule selects zero, one, the other alpha, or its complement.
-    for (slot, own, other, one, direct, inverse) in [
-        (FS, SA, DA, &[2, 3][..], &[5, 10][..], &[4, 7, 11, 12][..]),
-        (FD, DA, SA, &[4, 9][..], &[6, 11][..], &[3, 8, 10, 12][..]),
-    ] {
-        c.extend([I32Const(0), LocalSet(slot)]);
-        for (kind, rules) in [one, direct, inverse].iter().enumerate() {
-            for (j, &id) in rules.iter().enumerate() {
-                c.extend([LocalGet(RULE_ID), I32Const(id), I32Eq]);
-                if j != 0 {
-                    c.push(I32Or);
-                }
-            }
-            c.extend([If(BlockType::Empty), LocalGet(own)]);
-            if kind != 0 {
-                if kind == 1 {
-                    c.push(LocalGet(other));
-                } else {
-                    c.extend([I32Const(255), LocalGet(other), I32Sub]);
-                }
-                mul255(c);
-            }
-            c.extend([LocalSet(slot), End]);
-        }
-    }
-    c.extend([
-        LocalGet(FS),
-        LocalGet(FD),
-        I32Add,
-        LocalTee(A),
-        I32Const(24),
-        I32Shl,
-        LocalSet(RGB),
-        LocalGet(A),
-        If(BlockType::Empty),
-    ]);
-    for shift in [16, 8, 0] {
-        c.push(LocalGet(RGB));
-        for (pixel, weight) in [(SRC, FS), (DST, FD)] {
-            c.extend([
-                LocalGet(pixel),
-                I32Const(shift),
-                I32ShrU,
-                I32Const(255),
-                I32And,
-                LocalGet(weight),
-            ]);
-            mul255(c);
-        }
-        c.extend([
-            I32Add,
-            I32Const(255),
-            I32Mul,
-            LocalGet(A),
-            I32Const(1),
-            I32ShrU,
-            I32Add,
-            LocalGet(A),
-            I32DivU,
-            I32Const(shift),
-            I32Shl,
-            I32Or,
-            LocalSet(RGB),
-        ]);
-    }
-    c.push(End);
-    // Preserve unassociated RGB exactly on straight copies.
-    for (rule, pixel) in [(2, SRC), (9, DST)] {
-        c.extend([LocalGet(RULE_ID), I32Const(rule), I32Eq]);
-        if rule == 2 {
-            c.extend([LocalGet(EXTRA), I32Const(255), I32Eq, I32And]);
-        }
-        c.extend([If(BlockType::Empty), LocalGet(pixel), LocalSet(RGB), End]);
-    }
+    blend([SRC, DST, SA, DA, RULE_ID, EXTRA, FS, FD, A, RGB], None, c);
     c.extend([LocalGet(3), LocalGet(X), LocalGet(Y)]);
     field(class, 2, 0, c);
     c.extend([
@@ -395,7 +341,148 @@ fn compose<R: Read + Seek>(
     Ok(vec![ValType::I32; 14])
 }
 
-fn mul255(c: &mut Vec<W<'static>>) {
+// Graphics.setXORMode is a reversible bitwise operation, distinct from
+// AlphaComposite.XOR. The sign bit marks this mode and the low bits carry RGB.
+pub(super) const XOR_IMAGE: i32 = 1 << 30;
+
+pub(super) fn blend(
+    slots: [u32; 10],
+    coverage: Option<u32>,
+    c: &mut Vec<W<'static>>,
+) {
+    use W::*;
+    let [src, dst, _, _, mode, _, _, _, _, rgb] = slots;
+    c.extend([
+        LocalGet(mode),
+        I32Const(0),
+        I32LtS,
+        If(BlockType::Empty),
+        LocalGet(dst),
+        LocalGet(src),
+        LocalGet(mode),
+        I32Xor,
+        I32Const(0xffffff),
+        I32And,
+        I32Xor,
+        LocalGet(dst),
+        LocalGet(mode),
+        I32Const(XOR_IMAGE),
+        I32And,
+        I32Eqz,
+        LocalGet(src),
+        I32Const(0),
+        I32LtS,
+        I32Or,
+        Select,
+        LocalSet(rgb),
+        Else,
+    ]);
+    porter_duff(slots, coverage, c);
+    c.push(End);
+}
+
+fn porter_duff(
+    [src, dst, sa, da, rule_id, extra, fs, fd, a, rgb]: [u32; 10],
+    coverage: Option<u32>,
+    c: &mut Vec<W<'static>>,
+) {
+    use W::*;
+    // Each rule selects zero, one, the other alpha, or its complement.
+    for (slot, own, other, one, direct, inverse) in [
+        (fs, sa, da, &[2, 3][..], &[5, 10][..], &[4, 7, 11, 12][..]),
+        (fd, da, sa, &[4, 9][..], &[6, 11][..], &[3, 8, 10, 12][..]),
+    ] {
+        c.extend([I32Const(0), LocalSet(slot)]);
+        for (kind, rules) in [one, direct, inverse].iter().enumerate() {
+            for (j, &id) in rules.iter().enumerate() {
+                c.extend([LocalGet(rule_id), I32Const(id), I32Eq]);
+                if j != 0 {
+                    c.push(I32Or);
+                }
+            }
+            c.extend([If(BlockType::Empty), LocalGet(own)]);
+            if kind != 0 {
+                if kind == 1 {
+                    c.push(LocalGet(other));
+                } else {
+                    c.extend([I32Const(255), LocalGet(other), I32Sub]);
+                }
+                mul255(c);
+            }
+            c.extend([LocalSet(slot), End]);
+        }
+    }
+    // Interpolate the premultiplied result with the original destination.
+    // Compute the removed destination weight once to avoid double rounding.
+    if let Some(mask) = coverage {
+        c.extend([LocalGet(fs), LocalGet(mask)]);
+        mul255(c);
+        c.extend([
+            LocalSet(fs),
+            LocalGet(da),
+            LocalGet(da),
+            LocalGet(fd),
+            I32Sub,
+            LocalGet(mask),
+        ]);
+        mul255(c);
+        c.extend([I32Sub, LocalSet(fd)]);
+    }
+    c.extend([
+        LocalGet(fs),
+        LocalGet(fd),
+        I32Add,
+        LocalTee(a),
+        I32Const(24),
+        I32Shl,
+        LocalSet(rgb),
+        LocalGet(a),
+        If(BlockType::Empty),
+    ]);
+    for shift in [16, 8, 0] {
+        c.push(LocalGet(rgb));
+        for (pixel, weight) in [(src, fs), (dst, fd)] {
+            c.extend([
+                LocalGet(pixel),
+                I32Const(shift),
+                I32ShrU,
+                I32Const(255),
+                I32And,
+                LocalGet(weight),
+            ]);
+            mul255(c);
+        }
+        c.extend([
+            I32Add,
+            I32Const(255),
+            I32Mul,
+            LocalGet(a),
+            I32Const(1),
+            I32ShrU,
+            I32Add,
+            LocalGet(a),
+            I32DivU,
+            I32Const(shift),
+            I32Shl,
+            I32Or,
+            LocalSet(rgb),
+        ]);
+    }
+    c.push(End);
+    // Preserve unassociated RGB exactly on straight copies.
+    for (rule, pixel) in [(2, src), (9, dst)] {
+        c.extend([LocalGet(rule_id), I32Const(rule), I32Eq]);
+        if rule == 2 {
+            c.extend([LocalGet(extra), I32Const(255), I32Eq, I32And]);
+            if let Some(mask) = coverage {
+                c.extend([LocalGet(mask), I32Const(255), I32Eq, I32And]);
+            }
+        }
+        c.extend([If(BlockType::Empty), LocalGet(pixel), LocalSet(rgb), End]);
+    }
+}
+
+pub(super) fn mul255(c: &mut Vec<W<'static>>) {
     c.extend([
         W::I32Mul,
         W::I32Const(127),

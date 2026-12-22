@@ -82,6 +82,10 @@ pub(super) fn image<R: Read + Seek>(
                 W::Call(accepts),
                 W::If(BlockType::Empty),
             ]);
+            if target == image {
+                // Image.accelerationPriority precedes the producer and pixel cache.
+                c.push(W::F32Const(0.5.into()));
+            }
             url_image::source(class, scratch, l, c)?;
             if target == image {
                 c.push(crate::wasm::bytecode::NIL);

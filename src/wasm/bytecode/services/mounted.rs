@@ -1,5 +1,6 @@
 //! Service configurations visible through a runtime class loader.
 use super::*;
+mod factory;
 use crate::wasm::{
     archive_runtime::Import,
     bytecode::{boxing::Primitive, documents, instant::static_call, standard},
@@ -32,9 +33,12 @@ pub(in crate::wasm::bytecode) fn emit<R: Read + Seek>(
         Helper::Discover => discover(loader, linker, &mut code)?,
         Helper::Resolve => {
             resolve(loader, linker, &mut code)?;
-            vec![PAYLOAD, PAYLOAD]
+            vec![PAYLOAD, PAYLOAD, PAYLOAD, ValType::I32, PAYLOAD, PAYLOAD]
         }
         Helper::Construct => {
+            if linker.classes.target_release() >= 9 {
+                factory::invoke(loader, linker, &mut code)?;
+            }
             code.extend([
                 W::LocalGet(0),
                 W::Call(invoke_virtual(
@@ -71,6 +75,31 @@ pub(in crate::wasm::bytecode) fn emit<R: Read + Seek>(
         configuration_error(3, linker, &mut code);
         code.extend([W::Return, W::End]);
         if linker.classes.target_release() >= 9 {
+            // Module-backed providers wrap linkage failures during class
+            // loading. Class-path providers propagate the original error.
+            code.extend(get(loader, MODULE_NAMES, 0));
+            code.extend([
+                W::RefIsNull,
+                W::I32Eqz,
+                W::LocalGet(cause),
+                W::RefTestNonNull(HeapType::Concrete(linker.exception(Builtin::LinkageError))),
+                W::I32And,
+                W::If(BlockType::Empty),
+            ]);
+            code.extend(get(loader, SERVICE_NAME, 0));
+            code.extend([
+                W::Call(concat::word(": Unable to load ", linker)),
+                W::LocalGet(3),
+                W::Call(linker.concatenate_strings(3)),
+                W::LocalSet(3),
+            ]);
+            code.extend(exceptions::new_throwable(
+                linker.exception(Builtin::ServiceConfigurationError),
+                W::LocalGet(cause),
+                W::LocalGet(3),
+                true,
+            ));
+            code.extend([W::Return, W::End]);
             code.extend([
                 W::LocalGet(cause),
                 W::RefTestNonNull(HeapType::Concrete(
@@ -112,6 +141,9 @@ pub(in crate::wasm::bytecode) fn emit<R: Read + Seek>(
     } else if helper == Helper::Discover {
         discovery_failure(loader, cause, linker, &mut code)?;
     } else {
+        if linker.classes.target_release() >= 9 {
+            factory::failure(linker, &mut code)?;
+        }
         let mirror = linker.classes.load_builtin(Builtin::Class);
         code.extend(get(mirror, CLASS_NAME, 1));
         code.push(W::Call(concat::word(": Provider ", linker)));
@@ -234,8 +266,8 @@ fn configuration_error<R: Read + Seek>(
     ));
 }
 
-// Entries start as binary names. A modern iterator caches either a class
-// mirror or a pending error during hasNext, without running initializers.
+// Entries start as binary names. Since Java 9, hasNext caches a class mirror,
+// a factory Method or a pending error without running initializers.
 fn resolve<R: Read + Seek>(
     loader: u32,
     linker: &mut Linker<R>,
@@ -280,6 +312,9 @@ fn resolve<R: Read + Seek>(
             W::Return,
             W::End,
         ]);
+    }
+    if linker.classes.target_release() >= 9 {
+        factory::resolve(loader, linker, code)?;
     }
     code.extend(get(loader, SERVICE, 0));
     code.extend([
@@ -398,7 +433,20 @@ fn discover<R: Read + Seek>(
         cast(loader),
         W::LocalGet(VISITED),
         set(loader, SEEN),
-        W::End,
+    ]);
+    // Module-path providers come from descriptors. Do not also scan class
+    // path resources, which could expose unrelated or undeclared providers.
+    code.extend(get(loader, MODULE_NAMES, 0));
+    code.extend([
+        W::RefIsNull,
+        W::I32Eqz,
+        W::If(BlockType::Empty),
+        W::LocalGet(N),
+    ]);
+    code.extend(get(loader, MODULE_NAMES, 0));
+    code.extend([
+        W::Call(cache_method(linker, "addAll", "(Ljava/util/Collection;)Z")?),
+        W::Drop, W::End, W::End,
     ]);
     code.extend(get(loader, SEEN, 0));
     code.push(W::LocalSet(VISITED));
@@ -442,6 +490,10 @@ fn discover<R: Read + Seek>(
         W::I32Const(1),
         W::Return,
         W::End,
+    ]);
+    code.extend(get(loader, MODULE_NAMES, 0));
+    code.extend([
+        W::RefIsNull, W::I32Eqz, W::If(BlockType::Empty), W::I32Const(0), W::Return, W::End,
         W::LocalGet(URLS),
         W::RefIsNull,
         W::If(BlockType::Empty),

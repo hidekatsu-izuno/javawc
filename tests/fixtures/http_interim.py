@@ -1,4 +1,4 @@
-"""Send an exact number of informational heads, counting 100 Continue."""
+"""Serve informational responses, protocol upgrades and bodyless responses."""
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import subprocess
 import sys
@@ -12,7 +12,34 @@ def frame(kind, flags, stream, data=b""):
 class Peer(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
 
+    def metadata(self, status):
+        self.send_response(status)
+        self.send_header("X-Method", self.command)
+        if self.path.endswith("/length"):
+            self.send_header("Content-Length", "17")
+        else:
+            self.send_header("Transfer-Encoding", "chunked")
+        self.end_headers()
+
+    def do_HEAD(self):
+        self.metadata(200)
+
+    do_HeAd = do_head = do_HEAD
+
     def do_GET(self):
+        if self.path.startswith("/304/"):
+            self.metadata(304)
+            return
+        if self.path.startswith("/204/"):
+            field = {
+                "/204/absent": b"",
+                "/204/zero": b"Content-Length: 0\r\n",
+                "/204/nonzero": b"Content-Length: 3\r\n",
+                "/204/chunked": b"Transfer-Encoding: chunked\r\n",
+            }[self.path]
+            self.wfile.write(b"HTTP/1.1 204 No Content\r\n"
+                             + field + b"\r\n")
+            return
         assert self.path == "/id"
         body = str(self.client_address[1]).encode()
         self.send_response(200)

@@ -46,7 +46,8 @@ public final class Pkcs12StoreProbe {
             fixture.load(input, "fixturepass".toCharArray());
         }
         Certificate expected = fixture.getCertificate("original");
-        char[] password = "containerpass".toCharArray();
+        char[] password = args.length > 2 && "empty".equals(args[2])
+                ? new char[0] : "containerpass".toCharArray();
         KeyStore store = KeyStore.getInstance("PKCS12");
         if (args[0].equals("read")) {
             try (InputStream input = new FileInputStream(args[1])) { store.load(input, password); }

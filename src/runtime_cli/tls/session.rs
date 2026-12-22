@@ -632,7 +632,7 @@ fn prepend_leaf(leaf: X509, chain: Option<&StackRef<X509>>, includes_leaf: bool)
 fn local_chain(ssl: &SslRef) -> Option<&StackRef<X509>> {
     const SSL_CTRL_GET_CHAIN_CERTS: std::ffi::c_int = 115;
     let mut chain: *mut ffi::stack_st_X509 = ptr::null_mut();
-    // SSL_get0_chain_certs is a macro. The returned stack is borrowed from this SSL.
+    // SAFETY: SSL_get0_chain_certs is a macro. The returned stack is borrowed from this SSL.
     let found = unsafe {
         ffi::SSL_ctrl(
             ssl.as_ptr(),
@@ -642,6 +642,7 @@ fn local_chain(ssl: &SslRef) -> Option<&StackRef<X509>> {
         )
     };
     if found == 1 && !chain.is_null() {
+        // SAFETY: The successful query returned a non-null stack borrowed from ssl.
         Some(unsafe { StackRef::from_ptr(chain) })
     } else {
         None

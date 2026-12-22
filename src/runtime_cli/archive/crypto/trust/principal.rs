@@ -293,13 +293,14 @@ fn tlv<'a>(input: &mut &'a [u8]) -> Option<(u8, &'a [u8])> {
 }
 
 pub(super) fn numeric_oid(oid: &Asn1ObjectRef) -> Result<String> {
-    // First ask OpenSSL for the full length of the dotted representation.
+    // SAFETY: First ask OpenSSL for the full length of the dotted representation.
     let length = unsafe { openssl_sys::OBJ_obj2txt(std::ptr::null_mut(), 0, oid.as_ptr(), 1) };
     wasmtime::ensure!(length > 0, "invalid X.500 attribute OID");
     let capacity = length
         .checked_add(1)
         .context("X.500 attribute OID is too long")?;
     let mut bytes = vec![0; capacity as usize];
+    // SAFETY: The writable buffer includes space for the terminator.
     let written = unsafe {
         openssl_sys::OBJ_obj2txt(
             bytes.as_mut_ptr().cast::<c_char>(),

@@ -1006,6 +1006,11 @@ PYJMX
         # Reflection does not guarantee a declaration order.
         for file in "$dir/reference" "$dir/actual"; do LC_ALL=C sort -o "$file" "$file"; done
     fi
+    if [[ $name == CharsetInventoryProbe && $version == 8 ]]; then
+        # Only the reference JDK may advertise the excluded X11 codec.
+        sed '/^x-COMPOUND_TEXT /d' "$dir/reference" >"$dir/supported"
+        mv "$dir/supported" "$dir/reference"
+    fi
     diff -u "$dir/reference" "$dir/actual"
     if [[ ${probe_tls:-false} == true ]]; then
         echo "PASS $name (Java $version, TLS)"
@@ -2590,10 +2595,7 @@ fi
 if [[ ${1:-} == --charset-registry ]]; then
     release=8 compare_probe UnmodifiableSortedMapProbe
     release=8 compare_probe CharsetRegistryProbe
-    # Java 8 still has the X11-specific x-COMPOUND_TEXT entry.
-    if (( version >= 11 )); then
-        release=8 compare_probe CharsetInventoryProbe
-    fi
+    release=8 compare_probe CharsetInventoryProbe
     release=8 compare_probe CharsetAliasesProbe
     release=8 compare_probe SingleByteProbe
     exit 0

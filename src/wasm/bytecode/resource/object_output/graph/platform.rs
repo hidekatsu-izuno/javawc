@@ -33,6 +33,27 @@ pub(super) fn fields<R: Read + Seek>(
         .builtin(target)
         .expect("platform stream class");
     match builtin {
+        platform::REENTRANT_LOCK => {
+            use crate::wasm::bytecode::concurrent::{Class as Lock, locks};
+            // Keep the live lock compact. Recreate its sync object only for
+            // serialization so replacement hooks and handles see its real type.
+            let fair = linker.builtin_instance(Builtin::Concurrent(Lock::LockFairSync));
+            let nonfair = linker.builtin_instance(Builtin::Concurrent(Lock::LockNonfairSync));
+            let mut sync = Vec::new();
+            field(target, locks::FAIR, 1, &mut sync);
+            sync.push(W::If(BlockType::Result(PAYLOAD)));
+            for class in [fair, nonfair] {
+                if class == nonfair {
+                    sync.push(W::Else);
+                }
+                sync.extend([W::RefNull(crate::wasm::bytecode::link::NULL_REF), W::RefNull(crate::wasm::bytecode::link::NULL_REF)]);
+                field(target, locks::DEPTH, 1, &mut sync);
+                sync.push(W::StructNew(class));
+            }
+            sync.push(W::End);
+            write_member(sync, linker, code);
+            Ok(vec![])
+        }
         platform::ICC_PROFILE => {
             use crate::wasm::bytecode::{concat,link::NULL_REF};
             // ICC_Profile.writeObject writes the version and two objects.

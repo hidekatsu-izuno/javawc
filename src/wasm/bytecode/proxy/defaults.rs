@@ -268,7 +268,7 @@ pub(in crate::wasm::bytecode) fn adapter<R: Read + Seek>(
     let mut code = vec![
         W::LocalGet(1),
         W::I32Const(params.len() as i32),
-        W::Call(linker.reflect_helper(InvokeHelper::Arity)),
+        W::Call(linker.reflect_helper(InvokeHelper::DefaultArity)),
         W::LocalGet(0),
     ];
     for (index, parameter) in params.into_iter().enumerate() {

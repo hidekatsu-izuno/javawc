@@ -68,7 +68,9 @@ impl Phase {
             }
             (Self::Reject, _) => {
                 let (exception, message) = match launch {
-                    Launch::InvalidBootName(name) => (Builtin::ClassNotFoundException, W::Call(name)),
+                    Launch::InvalidBootName(name) => {
+                        (Builtin::ClassNotFoundException, W::Call(name))
+                    }
                     Launch::Missing { class, args } => {
                         let name = linker.classes.name(class).replace('/', ".");
                         let params = if args { "[Ljava.lang.String;" } else { "" };
@@ -146,8 +148,8 @@ impl Phase {
         };
         let release = classes.target_release();
         let (mut frames, call, args) = match target {
-            Launch::Diagnostic(_) | Launch::AbstractInstance { .. } => {
-                unreachable!("ordinary JAR launch")
+            Launch::Diagnostic(_) | Launch::AbstractInstance { .. } | Launch::Dynamic { .. } => {
+                unreachable!("no linked Boot phase")
             }
             Launch::Unresolved {
                 signature_loader: Some(scope),
@@ -182,9 +184,11 @@ impl Phase {
                 );
                 (frames, "getDeclaredMethod", true)
             }
-            Launch::InvalidBootName(_) => {
-                (resource::lookup::lookup_frames(release, true), "forName", false)
-            }
+            Launch::InvalidBootName(_) => (
+                resource::lookup::lookup_frames(release, true),
+                "forName",
+                false,
+            ),
             Launch::Unresolved { definitions, .. } => {
                 let mut frames = definition_frames(classes, definitions, resource::APPLICATION);
                 frames.extend(resource::lookup::lookup_frames(release, true));
@@ -515,4 +519,79 @@ fn class_loading_frames<R: Read + Seek>(
     frames.push(site(&jar, "loadClass", "loadClass", load_site)?);
     frames.push(site(&launched, "loadClass", "loadClass", 0)?);
     Some(frames)
+}
+
+/// PropertiesLauncher creates its wrapper while the outer loader is still the
+/// thread context. Only the wrapper becomes the context for the entry point.
+pub(super) fn install_loader<R: Read + Seek>(
+    main: &str,
+    tmp: u32,
+    linker: &mut Linker<R>,
+    code: &mut Vec<W<'static>>,
+) -> Result<()> {
+    use crate::java::classfile::MethodRef;
+    use anyhow::{Context, ensure};
+    use resource::system;
+
+    let name = linker
+        .classes
+        .boot_class_loader()
+        .context("missing loader.classLoader")?
+        .to_owned();
+    let internal = name.replace('.', "/");
+    let owner = linker.classes.load_builtin(Builtin::ClassLoader);
+    let ty = linker
+        .classes
+        .load(&internal)
+        .with_context(|| format!("cannot load loader.classLoader={name}"))?;
+    ensure!(
+        linker.classes.is_subclass(ty, owner),
+        "loader.classLoader={name} does not extend java.lang.ClassLoader"
+    );
+    let file = linker
+        .classes
+        .file(ty)
+        .context("expected an application loader class")?;
+    let descriptor = [
+        "(Ljava/lang/ClassLoader;)V",
+        "([Ljava/net/URL;Ljava/lang/ClassLoader;)V",
+        "()V",
+    ]
+    .into_iter()
+    .find(|d| {
+        file.methods
+            .iter()
+            .any(|m| m.name == "<init>" && m.descriptor == *d)
+    })
+    .with_context(|| format!("no supported constructor for loader.classLoader={name}"))?;
+    linker.reflect_allocate(ty)?;
+    // The launcher makes the selected declared constructor accessible.
+    let ctor = linker
+        .construct(
+            ty,
+            &MethodRef {
+                class: internal,
+                name: "<init>".into(),
+                descriptor: descriptor.into(),
+            },
+            ty,
+            ty,
+        )?
+        .context("missing Boot wrapper constructor")?;
+    system::set_context(W::Call(system::getter(owner, linker)?), linker, code)?;
+    code.extend([
+        W::Call(linker.initialize(ty)),
+        linker.new_object(ty),
+        W::LocalTee(tmp),
+    ]);
+    if descriptor.starts_with("([") {
+        let urls = linker.classes.load("[Ljava/net/URL;")?;
+        code.extend([W::I32Const(0), W::ArrayNewDefault(urls)]);
+    }
+    if descriptor != "()V" {
+        code.push(W::Call(linker.loader(resource::APPLICATION)));
+    }
+    code.push(W::Call(ctor));
+    system::set_context(W::LocalGet(tmp), linker, code)?;
+    system::resolve(main, Some(W::LocalGet(tmp)), linker, code)
 }

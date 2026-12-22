@@ -14,7 +14,7 @@ use javawc::wasm::{
         CLASS_ID_BASE, LOADER_CALLBACKS, MIRROR_ID, MIRROR_KIND, OBJECT_CLASS,
         PLATFORM_LOADER_GLOBAL, PROXY_CLASS_KIND, PROXY_MIRROR_BASE, PROXY_ORIGIN,
         ResourceReceiver, SHARED_MIRROR_BASE, STANDARD_STREAM_DELEGATE, SYNTHETIC_INVOKE_MODULE,
-        SYNTHETIC_PROBE_MODULE, SYNTHETIC_TRANSFERS, SYSTEM_LOADER_GLOBAL,
+        SYNTHETIC_PROBE_MODULE, SYNTHETIC_TRANSFERS, SYSTEM_LOADER_GLOBAL, THREAD_CALLBACK,
     },
 };
 use wasmtime::{
@@ -653,6 +653,26 @@ pub(super) fn call_registered_proxy<T>(
     Ok(true)
 }
 
+// Reentering Wasm through Func::call starts a fresh Wasmtime stack chain.
+// A blocking callback cannot suspend across this Rust frame. Mark it so
+// the guest can service the same runnable queue until its wait completes.
+fn call_guest<T>(
+    caller: &mut Caller<'_, T>,
+    runtime: Runtime<T>,
+    function: Func,
+    arguments: &[Val],
+    results: &mut [Val],
+) -> Result<()> {
+    let Some(&flag) = runtime(caller.data_mut()).builtin_globals.get(THREAD_CALLBACK) else {
+        return function.call(&mut *caller, arguments, results);
+    };
+    let previous = flag.get(&mut *caller);
+    flag.set(&mut *caller, Val::I32(1))?;
+    let outcome = function.call(&mut *caller, arguments, results);
+    flag.set(&mut *caller, previous)?;
+    outcome
+}
+
 fn call_classified<T>(
     caller: &mut Caller<'_, T>,
     runtime: Runtime<T>,
@@ -664,7 +684,7 @@ fn call_classified<T>(
     // Older Wasm commands have no classifier. Their arguments may be passed
     // back as results, so the destination cannot assume it owns those values.
     let Some(classify) = object_classifier(caller) else {
-        return function.call(&mut *caller, arguments, results);
+        return call_guest(caller, runtime, function, arguments, results);
     };
     // Synthetic dispatch can call back into the very same Wasm instance.
     // Its arguments and results still belong to this image. Registering a
@@ -673,12 +693,12 @@ fn call_classified<T>(
     if let Some(target) = destination
         && classify.to_raw(&mut *caller) == target.to_raw(&mut *caller)
     {
-        return function.call(&mut *caller, arguments, results);
+        return call_guest(caller, runtime, function, arguments, results);
     }
     for value in arguments {
         record_transfer(caller, runtime, classify, value)?;
     }
-    if let Err(error) = function.call(&mut *caller, arguments, results) {
+    if let Err(error) = call_guest(caller, runtime, function, arguments, results) {
         if let Some(classify) = destination
             && error.is::<ThrownException>()
         {

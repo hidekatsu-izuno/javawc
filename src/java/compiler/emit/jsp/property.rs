@@ -162,6 +162,7 @@ fn helper(
 
     // Dynamic names must not make every accessor in every dependency reachable.
     let mut keys: BTreeSet<_> = properties.keys.union(&properties.cookie_keys).collect();
+    keys.extend(&properties.servlet_keys);
     if !properties.dynamic[write as usize].is_empty()
         && let Some(beans) = beans
     {
@@ -193,8 +194,13 @@ fn helper(
                     || properties.dynamic[write as usize].contains(&a.owner)
             });
         let mut named = Code::default();
-        if properties.servlet && !write && properties.keys.contains(entry) {
+        if properties.servlet && !write {
             for getter in servlet_properties::named(key) {
+                if !properties.keys.contains(entry)
+                    && !properties.servlet_owners.contains(getter.owner())
+                {
+                    continue;
+                }
                 let class = pool.class(getter.owner())?;
                 named.op(&[0x2a], 0, 1)?;
                 named.indexed(0xc1, class, 1, 1)?;
@@ -214,7 +220,8 @@ fn helper(
         let zone = general.then(|| formatting_accessor(write, key)).flatten();
         let readonly = (general && !write)
             .then(|| {
-                error_accessor(key)
+                entry_accessor(key)
+                    .or_else(|| error_accessor(key))
                     .or_else(|| dom_accessor(key))
                     .or_else(|| sql_accessor(key))
                     .or_else(|| throwable_accessor(key))
@@ -407,6 +414,18 @@ fn throwable_accessor(key: &str) -> Option<Accessor> {
     Some(Accessor::bean("java/lang/Throwable", "get", suffix, ty))
 }
 
+fn entry_accessor(key: &str) -> Option<Accessor> {
+    let suffix = match key {
+        "key" => "Key",
+        "value" => "Value",
+        _ => return None,
+    };
+    Some(Accessor {
+        interface: true,
+        ..Accessor::bean("java/util/Map$Entry", "get", suffix, "Ljava/lang/Object;")
+    })
+}
+
 fn sql_accessor(key: &str) -> Option<Accessor> {
     let (prefix, suffix, ty) = match key {
         "rows" => ("get", "Rows", "[Ljava/util/SortedMap;"),
@@ -549,6 +568,7 @@ impl Accessor {
 pub(crate) struct Beans {
     accessors: BTreeMap<(bool, String), Vec<Accessor>>,
     parents: BTreeMap<String, String>,
+    origins: origins::Origins,
 }
 
 impl Beans {
@@ -575,17 +595,71 @@ impl Beans {
         Ok(hierarchy)
     }
 
-    pub(crate) fn add(&mut self, class: ClassFile) {
+    fn receiver_types(
+        &self,
+        owners: BTreeSet<String>,
+        keys: &[String],
+    ) -> Result<BTreeSet<String>> {
+        let mut next = BTreeSet::new();
+        let mut add = |getter: &Accessor| {
+            if let Some(declared) = getter
+                .ty
+                .strip_prefix('L')
+                .and_then(|t| t.strip_suffix(';'))
+            {
+                next.insert(declared.to_owned());
+                self.origins.getter(getter, &mut next);
+            }
+        };
+        if keys.is_empty() {
+            // A computed intermediate key can select any readable property
+            // of these types. Scan once per step, not once per path.
+            let mut hierarchy = BTreeSet::new();
+            for owner in &owners {
+                hierarchy.extend(self.hierarchy(owner)?);
+            }
+            if !hierarchy.is_empty() {
+                for ((setter, _), accessors) in &self.accessors {
+                    if !setter {
+                        for getter in accessors {
+                            if hierarchy.contains(getter.owner.as_str()) {
+                                add(getter);
+                            }
+                        }
+                    }
+                }
+            }
+        } else {
+            for key in keys {
+                let Some(accessors) = self.accessors.get(&(false, key.clone())) else {
+                    continue;
+                };
+                for owner in &owners {
+                    if let Some(getter) = self
+                        .hierarchy(owner)?
+                        .into_iter()
+                        .find_map(|ty| accessors.iter().find(|a| a.owner == ty))
+                    {
+                        add(getter);
+                    }
+                }
+            }
+        }
+        Ok(next)
+    }
+
+    pub(crate) fn add(&mut self, class: ClassFile, attributes: bool) {
+        self.origins.collect(&class, attributes);
         if class.access & (PUBLIC | INTERFACE) != PUBLIC {
             return;
         }
-        if let Some(parent) = class.super_class
+        if let Some(parent) = class.super_class.as_ref()
             && parent != "java/lang/Object"
         {
-            self.parents.insert(class.name.clone(), parent);
+            self.parents.insert(class.name.clone(), parent.clone());
         }
         let mut methods = BTreeMap::<(bool, String), Vec<Accessor>>::new();
-        for method in class.methods {
+        for method in &class.methods {
             if method.access & (PUBLIC | STATIC | SYNTHETIC) != PUBLIC {
                 continue;
             }
@@ -628,9 +702,9 @@ impl Beans {
             methods.entry((setter, key)).or_default().push(Accessor {
                 interface: false,
                 owner: class.name.clone(),
-                name: method.name,
+                name: method.name.clone(),
                 ty: ty.into(),
-                descriptor: method.descriptor,
+                descriptor: method.descriptor.clone(),
             });
         }
         // Prefer isX for boolean properties. Resolve overloaded setters only
@@ -661,8 +735,8 @@ impl Beans {
 
 #[derive(Default)]
 pub(super) struct Properties {
-    declarations: BTreeMap<String, (Scope, String)>,
     dynamic: [BTreeSet<String>; 2],
+    receivers: receivers::Receivers,
     bindings: BTreeMap<String, String>,
     pub read: bool,
     pub write: bool,
@@ -671,11 +745,14 @@ pub(super) struct Properties {
     keys: BTreeSet<(bool, String)>,
     jsp_keys: BTreeSet<(bool, String)>,
     cookie_keys: BTreeSet<(bool, String)>,
+    pub(super) aliases: servlet_properties::Aliases,
+    servlet_keys: BTreeSet<(bool, String)>,
+    servlet_owners: BTreeSet<&'static str>,
 }
 
 // Keep the typed index path if even one possible key is a number or
 // unknown. Visiting the AST must never evaluate the condition or the key.
-fn property_names<'a>(key: &'a Value, names: &mut Vec<&'a str>) -> bool {
+pub(super) fn property_names<'a>(key: &'a Value, names: &mut Vec<&'a str>) -> bool {
     match key {
         Value::Literal(name)
             if name.starts_with(|c: char| c.is_alphabetic() || matches!(c, '_' | '$')) =>
@@ -723,35 +800,28 @@ pub(super) enum Names {
 }
 
 impl Properties {
-    fn dynamic_owner(&self, base: &Value) -> Option<&str> {
-        let (key, expected) = match base {
-            Value::Lookup(id) => return self.declarations.get(id).map(|(_, ty)| ty.as_str()),
-            Value::PageAttribute(key) => (key, Scope::Page),
-            Value::Attribute(key) => (key, Scope::Request),
-            Value::SessionAttribute(key) => (key, Scope::Session),
-            Value::ApplicationAttribute(key) => (key, Scope::Application),
-            _ => return None,
-        };
-        let Value::Literal(id) = key.as_ref() else {
-            return None;
-        };
-        self.declarations
-            .get(id)
-            .and_then(|(scope, ty)| (*scope == expected).then_some(ty.as_str()))
-    }
-
     pub(super) fn register_names(&mut self, base: &Value, write: bool, key: &Value) -> Names {
         let mut names = Vec::new();
         if !property_names(key, &mut names) {
+            let mut known = false;
+            if !write {
+                for owner in self.aliases.receivers(base) {
+                    known = true;
+                    self.servlet = true;
+                    if self.servlet_owners.insert(owner) {
+                        self.servlet_keys.extend(
+                            servlet_properties::keys(owner).map(|name| (false, name.into())),
+                        );
+                    }
+                }
+            }
             if matches!(base, Value::Cookie(_)) {
                 self.cookie_keys.extend(
                     COOKIE_PROPERTIES
                         .iter()
                         .map(|(name, _, _)| (write, (*name).into())),
                 );
-            } else if let Some(owner) = self.dynamic_owner(base).map(str::to_owned) {
-                self.dynamic[write as usize].insert(owner);
-            } else {
+            } else if !self.receivers.register(base, write) && !known {
                 return Names::Unknown;
             }
             return Names::Dynamic;
@@ -777,7 +847,7 @@ impl Properties {
         !self.keys.is_empty()
             || !self.jsp_keys.is_empty()
             || !self.bindings.is_empty()
-            || self.dynamic.iter().any(|owners| !owners.is_empty())
+            || !self.receivers.is_empty()
     }
 
     pub(super) fn emit(
@@ -787,11 +857,7 @@ impl Properties {
         helpers: &mut Helpers<'_>,
     ) -> Result<()> {
         if let Some(beans) = beans {
-            for owners in &mut self.dynamic {
-                for owner in std::mem::take(owners) {
-                    owners.extend(beans.hierarchy(&owner)?.into_iter().map(str::to_owned));
-                }
-            }
+            self.receivers.resolve(beans, &mut self.dynamic)?;
         }
         let jsp = Properties {
             keys: std::mem::take(&mut self.jsp_keys),
@@ -832,4 +898,6 @@ impl Properties {
 }
 
 mod bean;
+mod origins;
+mod receivers;
 pub(super) use bean::{emit_parameters, lookup_bean, parameter, parameters, use_bean};

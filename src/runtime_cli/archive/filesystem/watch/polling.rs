@@ -2,8 +2,8 @@
 //! Read through WASI descriptors only. A service owns one lazy host worker,
 //! so changes can be queued even when Java is not calling poll().
 use super::super::{
-    DescriptorFlags, DescriptorType, ErrorCode, Filesystem, HostDescriptor,
-    HostDirectoryEntryStream, OpenFlags, PathFlags, copy, in_tokio,
+    Descriptor, DescriptorFlags, DescriptorType, ErrorCode, Filesystem, HostDescriptor,
+    HostDirectoryEntryStream, OpenFlags, PathFlags, Resource, copy, in_tokio,
 };
 use super::{Event, Location, Queues, op, path_io};
 use crate::runtime_cli::MutexExt;
@@ -27,84 +27,96 @@ fn status(error: wasmtime_wasi::p2::FsError) -> i32 {
     }
 }
 
+async fn open_directory(
+    fs: &mut Filesystem,
+    location: Location,
+) -> Result<(Resource<Descriptor>, Identity), i32> {
+    let (root, path) = fs.location(location).map_err(|_| path_io::FAILED)?;
+    let mut view = fs.view();
+    let dir = view
+        .open_at(
+            root,
+            PathFlags::SYMLINK_FOLLOW,
+            path,
+            OpenFlags::DIRECTORY,
+            DescriptorFlags::READ,
+        )
+        .await
+        .map_err(status)?;
+    let id = view.metadata_hash(copy(&dir)).await.map_err(status)?;
+    Ok((dir, (id.lower, id.upper)))
+}
+
 fn snapshot(location: Location, tree: bool) -> Result<(Identity, Entries), i32> {
     in_tokio(async {
         let mut fs = Filesystem::default();
-        let (root, path) = fs.location(location).map_err(|_| path_io::FAILED)?;
-        let mut view = fs.view();
-        let dir = view
-            .open_at(
-                root,
-                PathFlags::SYMLINK_FOLLOW,
-                path,
-                OpenFlags::DIRECTORY,
-                DescriptorFlags::READ,
-            )
-            .await
-            .map_err(status)?;
-        let id = view.metadata_hash(copy(&dir)).await.map_err(status)?;
-        let stream = view.read_directory(copy(&dir)).await.map_err(status)?;
-        let mut entries = Entries::new();
-        // Descend a component at a time, retaining descriptors only for
-        // ancestors. Never resolve a child symlink as part of FILE_TREE.
-        let mut stack = vec![(dir, stream, String::new())];
-        while let Some((dir, stream, prefix)) = stack.last() {
-            let Some(entry) = view
-                .read_directory_entry(copy(stream))
-                .await
-                .map_err(status)?
-            else {
-                let (dir, stream, _) = stack.pop().unwrap();
-                HostDirectoryEntryStream::drop(&mut view, stream).map_err(|_| path_io::FAILED)?;
-                HostDescriptor::drop(&mut view, dir).map_err(|_| path_io::FAILED)?;
-                continue;
-            };
-            let Ok(stat) = view
-                .stat_at(copy(dir), PathFlags::empty(), entry.name.clone())
-                .await
-            else {
-                // A child can disappear between readdir and stat.
-                continue;
-            };
-            let modified = stat
-                .data_modification_timestamp
-                .map(|t| (t.seconds, t.nanoseconds));
-            let name = if prefix.is_empty() {
-                entry.name.clone()
-            } else {
-                format!("{prefix}/{}", entry.name)
-            };
-            if tree && stat.type_ == DescriptorType::Directory {
-                match view
-                    .open_at(
-                        copy(dir),
-                        PathFlags::empty(),
-                        entry.name,
-                        OpenFlags::DIRECTORY,
-                        DescriptorFlags::READ,
-                    )
-                    .await
-                {
-                    Ok(child) => {
-                        let child_stream =
-                            view.read_directory(copy(&child)).await.map_err(status)?;
-                        stack.push((child, child_stream, name.clone()));
-                    }
-                    Err(e)
-                        if matches!(
-                            e.downcast_ref(),
-                            Some(ErrorCode::NoEntry | ErrorCode::NotDirectory | ErrorCode::Loop)
-                        ) =>
-                    {
-                        continue;
-                    }
-                    Err(e) => return Err(status(e)),
-                }
-            }
-            entries.insert(name, modified);
-        }
-        Ok(((id.lower, id.upper), entries))
+        let (dir, identity) = open_directory(&mut fs, location).await?;
+        Ok((identity, list(&mut fs, dir, tree).await?))
     })
+}
+
+async fn list(fs: &mut Filesystem, dir: Resource<Descriptor>, tree: bool) -> Result<Entries, i32> {
+    let mut view = fs.view();
+    let stream = view.read_directory(copy(&dir)).await.map_err(status)?;
+    let mut entries = Entries::new();
+    // Descend a component at a time, retaining descriptors only for
+    // ancestors. Never resolve a child symlink as part of FILE_TREE.
+    let mut stack = vec![(dir, stream, String::new())];
+    while let Some((dir, stream, prefix)) = stack.last() {
+        let Some(entry) = view
+            .read_directory_entry(copy(stream))
+            .await
+            .map_err(status)?
+        else {
+            let (dir, stream, _) = stack.pop().unwrap();
+            HostDirectoryEntryStream::drop(&mut view, stream).map_err(|_| path_io::FAILED)?;
+            HostDescriptor::drop(&mut view, dir).map_err(|_| path_io::FAILED)?;
+            continue;
+        };
+        let Ok(stat) = view
+            .stat_at(copy(dir), PathFlags::empty(), entry.name.clone())
+            .await
+        else {
+            // A child can disappear between readdir and stat.
+            continue;
+        };
+        let modified = stat
+            .data_modification_timestamp
+            .map(|t| (t.seconds, t.nanoseconds));
+        let name = if prefix.is_empty() {
+            entry.name.clone()
+        } else {
+            format!("{prefix}/{}", entry.name)
+        };
+        if tree && stat.type_ == DescriptorType::Directory {
+            match view
+                .open_at(
+                    copy(dir),
+                    PathFlags::empty(),
+                    entry.name,
+                    OpenFlags::DIRECTORY,
+                    DescriptorFlags::READ,
+                )
+                .await
+            {
+                Ok(child) => {
+                    let child_stream = view.read_directory(copy(&child)).await.map_err(status)?;
+                    stack.push((child, child_stream, name.clone()));
+                }
+                Err(e)
+                    if matches!(
+                        e.downcast_ref(),
+                        Some(ErrorCode::NoEntry | ErrorCode::NotDirectory | ErrorCode::Loop)
+                    ) =>
+                {
+                    continue;
+                }
+                Err(e) => return Err(status(e)),
+            }
+        }
+        entries.insert(name, modified);
+    }
+    Ok(entries)
 }
 
 struct Registration {
@@ -233,10 +245,25 @@ impl Service {
         mask: i32,
         limit: usize,
     ) -> Result<i32, i32> {
-        let (identity, entries) = snapshot(location.clone(), mask & op::FILE_TREE != 0)?;
+        let mut fs = Filesystem::default();
+        let (dir, identity) = in_tokio(open_directory(&mut fs, location.clone()))?;
         let mut state = self.shared.state.lock_unpoisoned();
         if state.closed {
             return Err(-op::REGISTER_CLOSED);
+        }
+        // Keep the previous baseline for unchanged coverage. In particular,
+        // a change since the last poll must still be visible after registration.
+        let existing = state
+            .watches
+            .iter()
+            .find_map(|(&id, w)| (w.identity == identity).then_some(id));
+        let tree = mask & op::FILE_TREE != 0;
+        let mut entries = None;
+        if existing.is_none_or(|id| (state.watches[&id].mask ^ mask) & op::FILE_TREE != 0) {
+            // A large recursive listing must not block delivery on other keys.
+            drop(state);
+            entries = Some(in_tokio(list(&mut fs, dir, tree))?);
+            state = self.shared.state.lock_unpoisoned();
         }
         if self.worker.is_none() {
             let shared = self.shared.clone();
@@ -255,12 +282,10 @@ impl Service {
             _ => self.interval,
         };
         let due = Instant::now() + interval;
-        if let Some((&id, watch)) = state
-            .watches
-            .iter_mut()
-            .find(|(_, w)| w.identity == identity)
+        if let Some(id) = existing
+            && let Some(watch) = state.watches.get_mut(&id)
         {
-            if (watch.mask ^ mask) & op::FILE_TREE != 0 {
+            if let Some(entries) = entries {
                 // Changing recursion preserves the key and pending events,
                 // but existing descendants are not new creations/deletions.
                 watch.entries = entries;
@@ -283,7 +308,7 @@ impl Service {
             Registration {
                 location,
                 identity,
-                entries,
+                entries: entries.expect("new watch requires a baseline"),
                 mask,
                 interval,
                 due,
@@ -330,16 +355,26 @@ impl Drop for Service {
     }
 }
 
-#[cfg(all(test, unix))]
+#[cfg(all(test, any(unix, windows)))]
 mod tests {
     use super::*;
-    use std::{fs, os::unix::fs::symlink, path::Path};
+    #[cfg(unix)]
+    use std::os::unix::fs::symlink;
+    use std::{fs, path::Path};
     use wasmtime_wasi::{FsPerms, OpenMode, filesystem::Dir};
 
     fn location(base: &Path, path: &str) -> Location {
+        let mut options = fs::File::options();
+        options.read(true);
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::OpenOptionsExt;
+            use windows_sys::Win32::Storage::FileSystem::FILE_FLAG_BACKUP_SEMANTICS;
+            options.custom_flags(FILE_FLAG_BACKUP_SEMANTICS);
+        }
         Location {
             dir: Dir::new(
-                fs::File::open(base).unwrap(),
+                options.open(base).unwrap(),
                 FsPerms::ReadOnly,
                 OpenMode::READ,
                 true,
@@ -362,11 +397,84 @@ mod tests {
     }
 
     #[test]
+    fn polling_short_lived_changes_and_notification_delay() {
+        let root = tempfile::tempdir().unwrap();
+        let base = root.path();
+        let stable = base.join("stable");
+        let timestamp = std::time::UNIX_EPOCH + Duration::from_secs(3600);
+        let write = |bytes: &[u8]| {
+            fs::write(&stable, bytes).unwrap();
+            fs::File::options()
+                .write(true)
+                .open(&stable)
+                .unwrap()
+                .set_modified(timestamp)
+                .unwrap();
+        };
+        write(b"old");
+        let loc = location(base, ".");
+        let mut service = Service::new().unwrap();
+        let mask = op::CREATE | op::MODIFY | op::DELETE;
+        let id = service.register(loc.clone(), mask, 10).unwrap();
+        let due = service.shared.state.lock_unpoisoned().watches[&id].due;
+        // The first complete scan cannot start before the registered deadline.
+        // Verify that all three operations fit in this particular blind interval.
+        let transient = base.join("transient");
+        fs::write(&transient, b"x").unwrap();
+        fs::remove_file(transient).unwrap();
+        write(b"new");
+        let start = Instant::now();
+        fs::write(base.join("persistent"), b"x").unwrap();
+        assert!(Instant::now() < due, "test setup missed the first scan");
+        assert_eq!(service.action(0, op::POLL), 0);
+        wait_key(&mut service, id);
+        let observed = Instant::now();
+        assert!(observed >= due);
+        eprintln!(
+            "watch delay {:?}, after deadline {:?}",
+            observed - start,
+            observed - due
+        );
+        let event = service.next(id).unwrap();
+        assert_eq!(
+            (event.kind, event.name.as_deref()),
+            (op::CREATE, Some("persistent"))
+        );
+        assert!(service.next(id).is_none());
+        service.action(0, op::CLOSE);
+        service.worker.take().unwrap().join().unwrap();
+    }
+
+    #[test]
+    fn polling_modifiers_and_deadlines() {
+        let root = tempfile::tempdir().unwrap();
+        let mut service = Service::new().unwrap();
+        assert_eq!(
+            service.action(0, op::SUPPORTS_TREE),
+            i32::from(cfg!(windows))
+        );
+        let loc = location(root.path(), ".");
+        let id = service.register(loc.clone(), op::CREATE, 10).unwrap();
+        for (hint, seconds) in [(op::POLL_LOW, 30), (op::POLL_MEDIUM, 10), (0, 2)] {
+            assert_eq!(service.register(loc.clone(), op::CREATE | hint, 10), Ok(id));
+            let state = service.shared.state.lock_unpoisoned();
+            let watch = &state.watches[&id];
+            let expected = if cfg!(windows) { 2 } else { seconds };
+            assert_eq!(watch.interval, Duration::from_secs(expected));
+            assert_eq!(state.deadlines.len(), 1);
+            assert!(state.deadlines.contains(&(watch.due, id)));
+        }
+        service.action(0, op::CLOSE);
+        service.worker.take().unwrap().join().unwrap();
+    }
+
+    #[test]
     fn polling_directory_identity_and_lifetime() {
         let root = tempfile::tempdir().unwrap();
         let base = root.path();
         let dir = base.join("watched");
         fs::create_dir(&dir).unwrap();
+        #[cfg(unix)]
         symlink("watched", base.join("alias")).unwrap();
         let mut service = Service::new().unwrap();
         service.interval = Duration::from_millis(25);
@@ -374,15 +482,8 @@ mod tests {
         let id = service
             .register(location(base, "watched"), mask, 10)
             .unwrap();
+        #[cfg(unix)]
         assert_eq!(service.register(location(base, "alias"), mask, 10), Ok(id));
-        for (hint, seconds) in [(op::POLL_LOW, 30), (op::POLL_MEDIUM, 10)] {
-            assert_eq!(
-                service.register(location(base, "alias"), mask | hint, 10),
-                Ok(id)
-            );
-            let interval = service.shared.state.lock_unpoisoned().watches[&id].interval;
-            assert_eq!(interval, Duration::from_secs(seconds));
-        }
         assert_eq!(
             service.register(location(base, "watched"), mask, 10),
             Ok(id)
@@ -436,6 +537,48 @@ mod tests {
     }
 
     #[test]
+    fn polling_reregistration_keeps_pending_changes() {
+        let root = tempfile::tempdir().unwrap();
+        let base = root.path();
+        let sub = base.join("sub");
+        fs::create_dir(&sub).unwrap();
+        for index in 0..512 {
+            fs::write(sub.join(index.to_string()), "").unwrap();
+        }
+        let loc = location(base, ".");
+        let mut service = Service::new().unwrap();
+        service.interval = Duration::from_secs(60);
+        let mask = op::CREATE | op::FILE_TREE;
+        let id = service.register(loc.clone(), mask, 10).unwrap();
+        fs::write(sub.join("pending"), "").unwrap();
+        let start = Instant::now();
+        for _ in 0..8 {
+            assert_eq!(service.register(loc.clone(), mask, 10), Ok(id));
+        }
+        let renew = start.elapsed();
+        let start = Instant::now();
+        for _ in 0..8 {
+            assert_eq!(snapshot(loc.clone(), true).unwrap().1.len(), 514);
+        }
+        eprintln!(
+            "8 renewals {renew:?}, 8 full listings {:?}",
+            start.elapsed()
+        );
+        let scan = snapshot(loc.clone(), true);
+        service.shared.state.lock_unpoisoned().update(id, scan);
+        assert_eq!(service.action(0, op::POLL), id);
+        assert_eq!(service.register(loc, mask | op::DELETE, 10), Ok(id));
+        let event = service.next(id).unwrap();
+        assert_eq!(
+            (event.kind, event.name.as_deref()),
+            (op::CREATE, Some("sub/pending"))
+        );
+        assert!(service.next(id).is_none());
+        service.action(0, op::CLOSE);
+        service.worker.take().unwrap().join().unwrap();
+    }
+
+    #[test]
     fn polling_tree_reregistration() {
         let root = tempfile::tempdir().unwrap();
         let base = root.path();
@@ -473,10 +616,14 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         let base = root.path().join("mount");
         fs::create_dir(&base).unwrap();
-        fs::create_dir(root.path().join("private")).unwrap();
-        symlink("../private", base.join("outside")).unwrap();
+        #[cfg(unix)]
+        {
+            fs::create_dir(root.path().join("private")).unwrap();
+            symlink("../private", base.join("outside")).unwrap();
+        }
         fs::write(base.join("regular"), "x").unwrap();
         let mut service = Service::new().unwrap();
+        #[cfg(unix)]
         assert!(
             service
                 .register(location(&base, "outside"), op::CREATE, 2)

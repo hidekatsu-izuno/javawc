@@ -160,3 +160,46 @@ pub(super) fn invalid_number<R: Read + Seek>(
     exceptions::throw_new_with_message(linker.exception(exception), W::LocalGet(message), code);
     Ok(())
 }
+
+pub(in crate::wasm::bytecode::resource::object_input::graph) fn read_concurrent_map<R: Read + Seek>(
+    stream: u32,
+    wire: u32,
+    linker: &mut Linker<R>,
+) -> Result<(Signature, Body)> {
+    use crate::wasm::bytecode::concurrent::Class::{LockFairSync, LockNonfairSync, MapSegment};
+    let map = linker.builtin_instance(Builtin::Collections(Collection::ConcurrentHashMap));
+    // These classes need not appear in the application's constant pool.
+    linker.classes.load(platform::SEGMENTS)?;
+    for class in [MapSegment, LockNonfairSync, LockFairSync] {
+        linker.builtin_instance(Builtin::Concurrent(class));
+    }
+    let block = linker.classes.load_builtin(BLOCK);
+    let read_object = virtual_call(STREAM, "readObject", "()Ljava/lang/Object;", linker)?;
+    // Read the full legacy graph through the regular handle/filter machinery.
+    // Neither the segment array nor the two integer fields size the live table.
+    let mut code = vec![
+        W::LocalGet(0),
+        W::LocalGet(1),
+        null(),
+        null(),
+        W::Call(linker.object_graph(Helper::ReadSlot)),
+        W::Drop,
+    ];
+    let input = 3;
+    field(stream, FRAMING, 0, &mut code);
+    code.push(W::LocalSet(input));
+    block::resume(block, input, &mut code);
+    let locals = table::concurrent::restore(map, 2, read_object, linker, &mut code)?;
+    code.extend([
+        W::LocalGet(0),
+        W::Call(linker.object_graph(Helper::SkipCustom)),
+        W::End,
+    ]);
+    Ok((
+        Signature {
+            params: vec![Value::Ref(stream), Value::Ref(wire), Value::Ref(map)],
+            result: None,
+        },
+        Body::new(locals, code),
+    ))
+}

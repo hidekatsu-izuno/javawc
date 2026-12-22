@@ -36,6 +36,11 @@ public class BrowserText {
                 !"Next line. ".equals(text.getAfterIndex(AccessibleText.SENTENCE, 1)) ||
                 !"Red 42 blue. ".equals(text.getBeforeIndex(AccessibleText.SENTENCE, 14)))
             throw new AssertionError();
+        if (text.getAtIndex(99, 0) != null ||
+                text.getAfterIndex(AccessibleText.CHARACTER, text.getCharCount() - 1) != null ||
+                text.getBeforeIndex(AccessibleText.WORD, 0) != null ||
+                text.getCharacterBounds(0) != null || text.getIndexAtPoint(new Point(0, 0)) != -1)
+            throw new AssertionError();
         title.setCaretPosition(500);
         if (text.getCaretPosition() != text.getCharCount() || text.getSelectedText() != null ||
                 !title.getSelectedText().isEmpty()) throw new AssertionError();

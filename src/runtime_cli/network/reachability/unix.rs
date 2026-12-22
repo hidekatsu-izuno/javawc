@@ -2,11 +2,11 @@ use std::{
     io::{self, ErrorKind},
     mem::MaybeUninit,
     net::SocketAddr,
-    os::fd::AsRawFd,
     sync::atomic::{AtomicU64, Ordering},
     time::{Duration, Instant},
 };
 
+use rustix::event::{PollFd, PollFlags, Timespec, poll};
 use socket2::{Protocol, SockAddr, Socket, Type};
 
 use super::{Request, ResultCode, no_route, wait_until};
@@ -28,6 +28,8 @@ pub(super) fn echo(request: Request) -> Option<ResultCode> {
     #[cfg(target_os = "linux")]
     if !ipv4 {
         let checksum_offset = 2_i32;
+        use std::os::fd::AsRawFd;
+        // SAFETY: Pass one live i32 with its exact byte size.
         // Linux handles the IPv6 pseudo-header checksum on this raw socket.
         // Match OpenJDK's explicit checksum offset for kernels that require it.
         unsafe {
@@ -91,14 +93,16 @@ fn receive(
     query: &[u8; 20],
 ) -> io::Result<bool> {
     let mut buffer = [MaybeUninit::<u8>::uninit(); 128];
-    while wait(socket, libc::POLLIN, deadline)? {
-        match socket.recv_from(&mut buffer) {
-            Ok((count, sender)) => {
-                // recv_from has initialized exactly the returned byte count.
-                let bytes = unsafe { std::slice::from_raw_parts(buffer.as_ptr().cast(), count) };
-                if sender.as_socket().is_some_and(|sender| {
-                    sender.ip() == target.ip() || target.ip().is_unspecified()
-                }) && is_reply(target.is_ipv4(), bytes, query)
+    while wait(socket, PollFlags::IN, deadline)? {
+        let result = rustix::net::recvfrom(socket, &mut buffer, rustix::net::RecvFlags::empty());
+        match result.map_err(io::Error::from) {
+            Ok(((bytes, _), _, sender)) => {
+                if sender
+                    .and_then(|a| SocketAddr::try_from(a).ok())
+                    .is_some_and(|sender| {
+                        sender.ip() == target.ip() || target.ip().is_unspecified()
+                    })
+                    && is_reply(target.is_ipv4(), bytes, query)
                 {
                     return Ok(true);
                 }
@@ -149,23 +153,17 @@ fn checksum(packet: &[u8; 20]) -> u16 {
 }
 
 pub(super) fn writable(socket: &Socket, deadline: Instant) -> io::Result<bool> {
-    wait(socket, libc::POLLOUT, deadline)
+    wait(socket, PollFlags::OUT, deadline)
 }
 
-fn wait(socket: &Socket, events: i16, deadline: Instant) -> io::Result<bool> {
-    let mut fd = libc::pollfd {
-        fd: socket.as_raw_fd(),
-        events,
-        revents: 0,
-    };
+fn wait(socket: &Socket, events: PollFlags, deadline: Instant) -> io::Result<bool> {
+    let mut fd = [PollFd::new(socket, events)];
     wait_until(deadline, |millis| {
-        // poll borrows one descriptor until it returns.
-        let result = unsafe { libc::poll(&mut fd, 1, millis) };
-        if result < 0 {
-            Err(io::Error::last_os_error())
-        } else {
-            Ok(result != 0)
-        }
+        let timeout = Timespec {
+            tv_sec: (millis / 1000).into(),
+            tv_nsec: ((millis % 1000) * 1_000_000).into(),
+        };
+        Ok(poll(&mut fd, Some(&timeout))? != 0)
     })
 }
 

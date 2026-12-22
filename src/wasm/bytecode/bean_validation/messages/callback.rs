@@ -148,8 +148,20 @@ pub(in crate::wasm::bytecode::bean_validation) fn delegate<R: Read + Seek>(
                 rules::message_attributes(a)
             };
             for (key, value) in params {
+                use crate::java::classfile::AnnotationValue as A;
+                let kind = match a.elements.get(key) {
+                    Some(A::Integer(_)) => Some(Primitive::Int),
+                    Some(A::Boolean(_)) => Some(Primitive::Boolean),
+                    Some(A::Long(_)) => Some(Primitive::Long),
+                    None if !registry.contains(&a.descriptor) => match key {
+                        "min" | "max" => Some(Primitive::Int),
+                        "inclusive" => Some(Primitive::Boolean),
+                        _ => None,
+                    },
+                    _ => None,
+                };
                 attributes
-                    .entry((key.to_owned(), value))
+                    .entry((key.to_owned(), value, kind))
                     .or_insert_with(Vec::new)
                     .push(id);
             }

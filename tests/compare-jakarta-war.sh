@@ -45,7 +45,7 @@ javac --release 17 -d "$web/classes" "$work/Marker.java"
 legacy=javax.example.extension.Endpoint
 echo "$legacy"\$Startup >"$web/classes/META-INF/services/javax.servlet.ServletContainerInitializer"
 check_response() {
-    "$cli" serve --listen 127.0.0.1:0 "$work/app.wasm" >"$work/log" 2>&1 &
+    "$cli" run --listen 127.0.0.1:0 "$work/app.wasm" >"$work/log" 2>&1 &
     pid=$!
     for ((i=0; i<900; i++)); do
         url=$(sed -n 's|.*Serving HTTP on \(http://127\.0\.0\.1:[0-9]*/\).*|\1|p' "$work/log")

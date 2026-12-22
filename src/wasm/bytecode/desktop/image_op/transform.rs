@@ -356,6 +356,7 @@ fn create<T: Read + Seek>(
         ]);
     }
     c.extend([End, LocalSet(3)]);
+    c.push(W::F32Const(0.5.into()));
     for field in 0..6 {
         rectangle::get(l.classes.load_builtin(RASTER), 3, field, c);
     }

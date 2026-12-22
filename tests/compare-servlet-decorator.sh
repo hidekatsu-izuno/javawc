@@ -19,7 +19,9 @@ import probe.ServletDecoratorProbe.*;
 class Reference {
     public static void main(String[] args) {
         Weld weld = new Weld().disableDiscovery().addBeanClasses(ServletDecoratorProbe.class,
-            Plain.class, Shared.class, Label.class, Outer.class, Inner.class, XmlEnabled.class,
+            Maker.class, ProductDecorator.class,
+            Plain.class, Seal.class, Border.class, Shared.class, Label.class, Outer.class, Inner.class, XmlEnabled.class,
+            Counter.class, InfoDecorator.class, StatsField.class, StatsConstructor.class, StatsInitializer.class,
             Disabled.class, Special.class, Words.class, Numbers.class, WordDecorator.class)
             .enableDecorators(XmlEnabled.class);
         try (var container = weld.initialize()) {
@@ -39,7 +41,7 @@ for namespace in jakarta javax; do
     if [[ $namespace == jakarta ]]; then
         javac -cp "$classes:$cp" -d "$work/ref" "$work/Reference.java"
         java -cp "$work/ref:$classes:$cp" Reference >"$work/expected"
-        grep -Fxq 'true field1(xml(plain1)) field1(xml(plain1)) field1(constructor(xml(shared1))) field2(constructor(xml(shared2))) only(words) numbers' "$work/expected"
+        grep -Fxq 'true field1(xml(plain1)) field1(xml(plain1)) field1(constructor(xml(shared1))) field2(constructor(xml(shared2))) only(words) numbers field(n=5) 13 info(count=5) info(count=5) field3(constructor(xml(shared3))) shared3 shared4 field1(xml(plain11)) plain12:12 field1(xml(plain1)):1 [seal1] [seal2]:2' "$work/expected"
     fi
     cat >"$work/$namespace/WEB-INF/beans.xml" <<'XML'
 <beans bean-discovery-mode="annotated">
@@ -56,10 +58,19 @@ XML
     done
 done
 
-# Missing and multiple delegates are definition errors, not alternative beans.
+# Invalid decorators are definition errors, not alternative beans.
 classes="$work/jakarta/WEB-INF/classes"
-for mode in missing multiple; do
-    if [[ $mode == missing ]]; then
+for mode in missing multiple unrelated finalmethod finalclass; do
+    if [[ $mode == finalmethod ]]; then
+        sed 's/public String text() { return "plain"/public final String text() { return "plain"/' \
+            tests/fixtures/ServletDecoratorProbe.java >"$work/ServletDecoratorProbe.java"
+    elif [[ $mode == finalclass ]]; then
+        sed 's/class Plain extends/final class Plain extends/' \
+            tests/fixtures/ServletDecoratorProbe.java >"$work/ServletDecoratorProbe.java"
+    elif [[ $mode == unrelated ]]; then
+        sed '/public abstract long total(double factor);/a\        public abstract void absent();' \
+            tests/fixtures/ServletDecoratorProbe.java >"$work/ServletDecoratorProbe.java"
+    elif [[ $mode == missing ]]; then
         sed 's/@Inject @Delegate @Any private Message next;/private Message next;/' \
             tests/fixtures/ServletDecoratorProbe.java >"$work/ServletDecoratorProbe.java"
     else
@@ -68,15 +79,27 @@ for mode in missing multiple; do
     fi
     javac --release 17 -cp "$tomcat:$weld" -d "$classes" "$work/ServletDecoratorProbe.java"
     if java -cp "$work/ref:$classes:$tomcat:$weld" Reference >"$work/weld-error" 2>&1; then
-        echo "Weld accepted $mode delegates" >&2
+        echo "Weld accepted $mode decorator" >&2
         exit 1
     fi
-    grep -qi 'delegate' "$work/weld-error"
+    if [[ $mode == finalmethod ]]; then
+        grep -Fq 'WELD-001503' "$work/weld-error"
+        diagnostic='with final method probe/ServletDecoratorProbe$PlainBase.text'
+    elif [[ $mode == finalclass ]]; then
+        grep -Fq 'WELD-000073' "$work/weld-error"
+        diagnostic='cannot decorate final bean'
+    elif [[ $mode == unrelated ]]; then
+        grep -Fq 'WELD-000090' "$work/weld-error"
+        diagnostic='is not a delegate method'
+    else
+        grep -qi 'delegate' "$work/weld-error"
+        diagnostic='must declare exactly one @Delegate injection point'
+    fi
     jar cf "$work/invalid.war" -C "$work/jakarta" .
     if "$cli" compile "$work/invalid.war" -o "$work/invalid.wasm" >"$work/compiler-error" 2>&1; then
-        echo "javawc accepted $mode delegates" >&2
+        echo "javawc accepted $mode decorator" >&2
         exit 1
     fi
-    grep -Fq 'must declare exactly one @Delegate injection point' "$work/compiler-error"
-    echo "PASS ServletDecoratorProbe ($mode delegates)"
+    grep -Fq "$diagnostic" "$work/compiler-error"
+    echo "PASS ServletDecoratorProbe ($mode decorator)"
 done

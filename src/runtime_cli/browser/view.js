@@ -95,6 +95,12 @@ function reportText(node, id, op) {
 
 // Keep the preview local during pointer capture. Only the final rectangle
 // becomes an AWT move/resize, so slow snapshots cannot pull it backwards.
+function updateGrips(node) {
+  const movable = !node.undecorated && !node.frameState;
+  node.classList.toggle("movable", movable);
+  node.classList.toggle("resizable", movable && node.resizable);
+}
+
 function installDesktop(node, id) {
   const header = node.querySelector(":scope > header");
   const dialog = node instanceof HTMLDialogElement;
@@ -675,7 +681,48 @@ function cssFont(style, size, name) {
   return (spec.italic === "italic" ? "italic " : "") + (spec.bold === "bold" ? "bold " : "") + spec.size + " " + spec.family;
 }
 
-function appearance(node, foreground, background, cursor, style, size, name) {
+// Keep the native control and its text node. Only the inline glyph box
+// receives the font matrix, so borders, focus rings and input stay put.
+function transformCaption(node, matrix, font) {
+  if (node.captionBox) {
+    node.captionBox.replaceWith(node.captionBox.firstChild.firstChild);
+    node.captionBox = null;
+  }
+  if (matrix.length !== 6 || !node.matches("span,button,label")) return;
+  const text = node.lastChild;
+  if (text?.nodeType !== Node.TEXT_NODE || !text.data) return;
+  const values = matrix.map(Number);
+  if (!values.every(n => Number.isFinite(n) && Math.abs(n) <= MAX_CANVAS)) return;
+  const [a,b,c,d,tx,ty] = values;
+  const ctx = measurementContext(font);
+  const width = ctx.measureText(text.data).width;
+  const line = ctx.measureText("Mg");
+  const height = (line.fontBoundingBoxAscent ?? line.actualBoundingBoxAscent) +
+    (line.fontBoundingBoxDescent ?? line.actualBoundingBoxDescent);
+  const box = document.createElement("span");
+  const ink = document.createElement("span");
+  // Transforms do not affect intrinsic HTML sizes. Reserve the projected
+  // rectangle, keeping translation independent of the text advance.
+  const w = Math.abs(a) * width + Math.abs(c) * height;
+  const h = Math.abs(b) * width + Math.abs(d) * height;
+  if (w > 1e7 || h > 1e7) return;
+  Object.assign(box.style, {
+    display: "inline-block", verticalAlign: "middle", pointerEvents: "none",
+    width: w + "px", height: h + "px"
+  });
+  Object.assign(ink.style, {
+    position: "absolute", whiteSpace: "pre", lineHeight: height + "px",
+    left: -Math.min(0, a * width) - Math.min(0, c * height) + "px",
+    top: -Math.min(0, b * width) - Math.min(0, d * height) + "px",
+    transformOrigin: "0 0", transform: `matrix(${a},${b},${c},${d},${tx},${ty})`
+  });
+  text.replaceWith(box);
+  box.append(ink);
+  ink.append(text);
+  node.captionBox = box;
+}
+
+function appearance(node, foreground, background, cursor, style, size, name, matrix = []) {
   node.style.color = cssColor(foreground);
   node.style.backgroundColor = cssColor(background);
   node.style.cursor = cursorNames[cursor] || "";
@@ -689,20 +736,28 @@ function appearance(node, foreground, background, cursor, style, size, name) {
     node.style.fontStyle = node.style.fontWeight = node.style.fontSize = node.style.fontFamily = "";
   }
   if (node.tagName === "LABEL") node.firstChild.style.cursor = node.style.cursor;
+  transformCaption(node, matrix, cssFont(style, size, name));
+
 }
 
 let measuring;
+function measurementContext(font) {
+  if (!measuring) measuring = document.createElement("canvas").getContext("2d");
+  measuring.font = font || "1px system-ui";
+  return measuring;
+}
+
 function measureFont(data) {
   const [, mode, style, size, name, ...text] = data.split("\t");
-  if (!measuring) measuring = document.createElement("canvas").getContext("2d");
-  measuring.font = cssFont(+style, +size, name) || "1px system-ui";
-  const pixels = n => +size > 0 ? Math.min(2147483647, Math.max(0, Math.round(n))) : 0;
+  const ctx = measurementContext(cssFont(+style, +size, name));
+  const unit = mode.endsWith("64") ? 64 : 1;
+  const pixels = n => +size > 0 ? Math.min(2147483647, Math.max(0, Math.round(n * unit))) : 0;
   let result;
-  if (mode === "widths") {
-    result = Array.from({length: 256}, (_, i) => pixels(measuring.measureText(String.fromCharCode(i)).width));
+  if (mode === "widths" || mode === "widths64") {
+    result = Array.from({length: 256}, (_, i) => pixels(ctx.measureText(String.fromCharCode(i)).width));
   } else {
-    const metrics = measuring.measureText(text.join("\t"));
-    const sample = measuring.measureText("Mg");
+    const metrics = ctx.measureText(text.join("\t"));
+    const sample = ctx.measureText("Mg");
     result = [pixels(metrics.width), pixels(sample.fontBoundingBoxAscent ?? sample.actualBoundingBoxAscent),
       pixels(sample.fontBoundingBoxDescent ?? sample.actualBoundingBoxDescent)];
   }
@@ -749,7 +804,11 @@ function update(message) {
     appletId = id;
     node.dataset.applet = "";
     node.setAttribute("role", name ? "region" : "group");
-    if (+w + "x" + +h === lastViewport) resizePending = false;
+    // init() can set an explicit size after the handshake. Fit the first
+    // rendered applet to the viewport even when the browser never resized.
+    const renderedSize = +w + "x" + +h;
+    if (!ready) lastViewport = renderedSize;
+    if (renderedSize === lastViewport) resizePending = false;
   }
   const accessible = kind === "menu" ? node.firstChild : control;
   if (name || (kind === "popup" && value)) accessible.setAttribute("aria-label", name || value);
@@ -873,13 +932,18 @@ function configure(data) {
       target.minW = +c;
       target.minH = +rest[0];
       target.relativeTo = rest[1];
-      target.classList.toggle("movable", !target.frameState);
-      target.classList.toggle("resizable", !target.frameState && b === "true");
+      target.undecorated = rest[2] === "1";
+      target.classList.toggle("undecorated", target.undecorated);
+      target.querySelector(":scope > header").hidden = target.undecorated;
+      target.style.opacity = rest[3] === undefined ? "" : String(Number(rest[3]) / 1000000);
+      target.resizable = b === "true";
+      updateGrips(target);
       break;
     case "frameState": {
       if (!target?.minimize) break;
       const prior = target.frameState;
       const state = target.frameState = +a;
+      updateGrips(target);
       const minimized = Boolean(state & 1);
       const maximized = Boolean(state & 6);
       target.classList.toggle("minimized", minimized);
@@ -903,7 +967,7 @@ function configure(data) {
     }
     case "appearance": {
       if (!target) break;
-      appearance(target, a, b, +c, +rest[0], +rest[1], rest[2]);
+      appearance(target, a, b, +c, +rest[0], +rest[1], rest[2], rest.slice(3));
       target.hasAppearance = true;
       break;
     }

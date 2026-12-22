@@ -153,16 +153,24 @@ fn system_lookup(name: &str, family: Family) -> Vec<SocketAddr> {
         ai_next: ptr::null_mut(),
     };
     let mut result = ptr::null_mut();
-    // The name is NUL terminated; no service or port is requested. A
+    // SAFETY: The name is NUL terminated; no service or port is requested. A
     // successful call transfers the list until freeaddrinfo.
     if unsafe { libc::getaddrinfo(name.as_ptr(), ptr::null(), &hints, &mut result) } != 0
         || result.is_null()
     {
         return Vec::new();
     }
+    struct Addresses(*mut libc::addrinfo);
+    impl Drop for Addresses {
+        fn drop(&mut self) {
+            // SAFETY: This guard owns the non-null list from the successful lookup.
+            unsafe { libc::freeaddrinfo(self.0) };
+        }
+    }
+    let list = Addresses(result);
     let mut addresses = Vec::new();
-    let mut next = result;
-    // Only inspect the address layout matching ai_family and ai_addrlen.
+    let mut next = list.0;
+    // SAFETY: Only inspect the address layout matching ai_family and ai_addrlen.
     unsafe {
         while let Some(entry) = next.as_ref() {
             let length = entry.ai_addrlen as usize;
@@ -185,7 +193,6 @@ fn system_lookup(name: &str, family: Family) -> Vec<SocketAddr> {
             }
             next = entry.ai_next;
         }
-        libc::freeaddrinfo(result);
     }
     addresses
 }
@@ -212,15 +219,23 @@ fn system_lookup(name: &str, family: Family) -> Vec<SocketAddr> {
         ..ADDRINFOW::default()
     };
     let mut result = ptr::null_mut();
-    // GetAddrInfoW borrows the terminated name and returns an owned list.
+    // SAFETY: GetAddrInfoW borrows the terminated name and returns an owned list.
     if unsafe { GetAddrInfoW(name.as_ptr(), ptr::null(), &hints, &mut result) } != 0
         || result.is_null()
     {
         return Vec::new();
     }
+    struct Addresses(*mut ADDRINFOW);
+    impl Drop for Addresses {
+        fn drop(&mut self) {
+            // SAFETY: This guard owns the non-null list from the successful lookup.
+            unsafe { FreeAddrInfoW(self.0) };
+        }
+    }
+    let list = Addresses(result);
     let mut addresses = Vec::new();
-    let mut next = result;
-    // Winsock supplies the union member corresponding to ai_family.
+    let mut next = list.0;
+    // SAFETY: Winsock supplies the union member corresponding to ai_family.
     unsafe {
         while let Some(entry) = next.as_ref() {
             if !entry.ai_addr.is_null() {
@@ -243,7 +258,6 @@ fn system_lookup(name: &str, family: Family) -> Vec<SocketAddr> {
             }
             next = entry.ai_next;
         }
-        FreeAddrInfoW(result);
     }
     addresses
 }

@@ -186,7 +186,7 @@ pub(super) fn configure_packet_size(ssl: &mut SslRef, packet_size: usize) -> io:
     if limit == jca::APPLICATION_SIZE as usize {
         return Ok(());
     }
-    // SSL_set_max_send_fragment is a macro over SSL_ctrl. The handle is
+    // SAFETY: SSL_set_max_send_fragment is a macro over SSL_ctrl. The handle is
     // exclusive here, before any handshake or I/O on this connection.
     const SET_MAX_SEND_FRAGMENT: i32 = 52;
     if unsafe {
@@ -210,7 +210,7 @@ pub(super) fn protocols(ssl: &mut SslRef, protocols: i32) -> Result<(), ErrorSta
 }
 
 pub(super) fn set_option(ssl: &mut SslRef, option: SslOptions, enabled: bool) {
-    // The connection owns its option mask independently of its context.
+    // SAFETY: The connection owns its option mask independently of its context.
     unsafe {
         if enabled {
             SSL_set_options(ssl.as_ptr(), option.bits());
@@ -297,7 +297,7 @@ fn set_server_names(ssl: &mut SslRef, names: &[ServerName]) -> io::Result<()> {
         return Err(io::Error::other("invalid or unsupported SNI server name"));
     }
     let name = CString::new(name.wire.as_slice())?;
-    // OpenSSL copies the hostname. Use its byte-oriented API for SNIHostName(byte[]).
+    // SAFETY: OpenSSL copies the hostname. Use its byte-oriented API for SNIHostName(byte[]).
     let status = unsafe { ffi::SSL_set_tlsext_host_name(ssl.as_ptr(), name.as_ptr().cast_mut()) };
     if status == 1 {
         Ok(())
@@ -331,7 +331,7 @@ fn verify_client_name(
                     || certificate_name(certificate, &peer, address)
             });
             if !matched {
-                // This is an OpenSSL-defined X509 verification error.
+                // SAFETY: This is an OpenSSL-defined X509 verification error.
                 context.set_error(unsafe {
                     X509VerifyResult::from_raw(ffi::X509_V_ERR_HOSTNAME_MISMATCH)
                 });
@@ -352,10 +352,10 @@ fn certificate_name(certificate: &X509Ref, name: &str, address: Option<IpAddr>) 
     let flags = X509CheckFlags::NO_PARTIAL_WILDCARDS.bits();
     if let Some(address) = address {
         let address = CString::new(address.to_string()).expect("IP address has no NUL");
-        // The certificate and the NUL-terminated address live through the call.
+        // SAFETY: The certificate and the NUL-terminated address live through the call.
         unsafe { ffi::X509_check_ip_asc(certificate.as_ptr(), address.as_ptr(), flags) == 1 }
     } else {
-        // OpenSSL reads exactly the supplied hostname length and needs no output buffer.
+        // SAFETY: OpenSSL reads exactly the supplied hostname length and needs no output buffer.
         unsafe {
             ffi::X509_check_host(
                 certificate.as_ptr(),

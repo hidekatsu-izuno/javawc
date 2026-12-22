@@ -1,0 +1,1 @@
+<%@ page contentType="text/plain;charset=UTF-8" session="false" %><%@ taglib prefix="c" uri="jakarta.tags.core" %><c:set var="mapping" value="${pageContext.request.httpServletMapping}"/>mapping=${not empty mapping.pattern}:${not empty mapping.servletName}:${mapping.matchValue != null}:${mapping.mappingMatch != null}

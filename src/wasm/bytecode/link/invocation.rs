@@ -8,6 +8,7 @@ use crate::wasm::bytecode::{
 };
 use deployment::injection::{Lifecycle, Stage};
 mod context;
+pub(super) mod direct;
 
 type Key = (String, String);
 #[derive(Clone)]
@@ -30,10 +31,136 @@ enum Endpoint {
 #[derive(Default)]
 pub(super) struct Plans {
     beans: HashMap<u32, HashMap<Key, Chain>>,
+    direct: direct::Plans,
+    // Declaration -> (generated subclass, delegate interface). The actual
+    // delegate varies per injection and never belongs in the class cache.
+    decorators: HashMap<u32, (u32, u32)>,
+    // Normal-scope proxy -> (decorated interface, next client factory).
+    clients: HashMap<u32, (u32, u32)>,
     pub(super) contexts: HashMap<u32, Invocation>,
 }
 
 impl<R: Read + Seek> Linker<R> {
+    pub(in crate::wasm::bytecode) fn prepare_decorator(
+        &mut self,
+        parent: u32,
+        delegate: u32,
+    ) -> Result<()> {
+        if self.interception.decorators.contains_key(&parent) {
+            return Ok(());
+        }
+        // Only abstract methods from the decorated contract may be supplied
+        // by the container. Ignore declarations overridden in a subclass.
+        let mut seen = HashSet::new();
+        for owner in self.classes.ancestors(parent) {
+            let Some(file) = self.classes.file(owner) else {
+                continue;
+            };
+            for method in &file.methods {
+                if method.access & (STATIC | PRIVATE) != 0
+                    || !seen.insert((method.name.clone(), method.descriptor.clone()))
+                    || method.access & ABSTRACT == 0
+                {
+                    continue;
+                }
+                let reference = MethodRef {
+                    class: self.classes.name(delegate).into(),
+                    name: method.name.clone(),
+                    descriptor: method.descriptor.clone(),
+                };
+                ensure!(
+                    self.find_method(delegate, &reference, false)
+                        .is_ok_and(|m| m.access & (STATIC | PRIVATE) == 0),
+                    "abstract decorator method {}.{}{} is not a delegate method",
+                    self.classes.name(owner),
+                    method.name,
+                    method.descriptor
+                );
+            }
+        }
+        let class = self.classes.define_decorator(parent, 1);
+        self.interception
+            .decorators
+            .insert(parent, (class, delegate));
+        Ok(())
+    }
+
+    pub(in crate::wasm::bytecode) fn decorator_class(&self, parent: u32) -> Option<u32> {
+        self.interception.decorators.get(&parent).map(|pair| pair.0)
+    }
+
+    // Called only after ordinary virtual lookup found no concrete method.
+    pub(super) fn decorator_target(
+        &mut self,
+        receiver: u32,
+        reference: &MethodRef,
+    ) -> Result<Option<u32>> {
+        if self.interception.decorators.is_empty() {
+            return Ok(None);
+        }
+        let binding = self.classes.ancestors(receiver).find_map(|class| {
+            let parent = self.classes.parent(class)?;
+            let &(subclass, interface) = self.interception.decorators.get(&parent)?;
+            (class == subclass).then_some((parent, subclass, interface))
+        });
+        let Some((parent, subclass, interface)) = binding else {
+            return Ok(None);
+        };
+        let target = MethodRef {
+            class: self.classes.name(interface).into(),
+            name: reference.name.clone(),
+            descriptor: reference.descriptor.clone(),
+        };
+        if !self
+            .find_method(interface, &target, false)
+            .is_ok_and(|m| m.access & (STATIC | PRIVATE) == 0)
+        {
+            return Ok(None);
+        }
+        let invoke = self.virtual_call(parent, &target, true)?.0;
+        Ok(Some(
+            self.request(Task::DecoratorInvoke(subclass, invoke, target)),
+        ))
+    }
+
+    pub(in crate::wasm::bytecode) fn register_decorated_client(
+        &mut self,
+        proxy: u32,
+        interface: u32,
+        next: u32,
+    ) {
+        self.interception.clients.insert(proxy, (interface, next));
+    }
+
+    pub(super) fn decorated_client_target(
+        &mut self,
+        proxy: u32,
+        factory: u32,
+        call: &VirtualCall,
+    ) -> Result<Option<(u32, u32)>> {
+        let Some(&(interface, next)) = self.interception.clients.get(&proxy) else {
+            return Ok(None);
+        };
+        let target = MethodRef {
+            class: self.classes.name(interface).into(),
+            name: call.method.name.clone(),
+            descriptor: call.method.descriptor.clone(),
+        };
+        if self
+            .find_method(interface, &target, false)
+            .is_ok_and(|m| m.access & (STATIC | PRIVATE) == 0 && m.owner != OBJECT)
+        {
+            // Invoke the interface on the actual decorator, not the class
+            // method on the externally visible bean proxy.
+            let method = self.virtual_call(interface, &target, true)?.0;
+            Ok(Some((factory, method)))
+        } else {
+            // A method outside this decorator's contract belongs to the
+            // next layer. It may in turn implement another decorated type.
+            Ok(Some((next, self.request(Task::Virtual(call.clone())))))
+        }
+    }
+
     pub(in crate::wasm::bytecode) fn intercepted_bean(
         &mut self,
         class: u32,

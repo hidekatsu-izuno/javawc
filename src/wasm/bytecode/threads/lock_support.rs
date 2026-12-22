@@ -206,7 +206,7 @@ pub(super) fn park<R: Read + Seek>(thread: u32, linker: &mut Linker<R>) -> Body 
         &mut code,
     );
     store(thread, CURRENT, STATE, W::I32Const(PARKED), &mut code);
-    code.push(W::Suspend(scheduler::PAUSE));
+    code.push(scheduler::pause(linker));
     store(thread, CURRENT, PARK_PERMIT, W::I32Const(0), &mut code);
     code.extend([W::I32Const(1), W::LocalSet(RESUMED), W::End]);
     contention::Event::Waited.finish(CURRENT, linker, &mut code);

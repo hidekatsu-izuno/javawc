@@ -5,14 +5,13 @@ const ARRAY: &str = "java/lang/reflect/Array";
 const BUILDER: &str = "java/lang/StringBuilder";
 
 pub(super) fn emit(pool: &mut Pool, code: &mut Code, locals: &[Type], name: &str) -> Result<()> {
-    let empty = name == "empty";
     code.op(&[0x2a], 0, 1)?;
     let mut missing = Code::default();
     if name == "join" {
         literal(pool, &mut missing, "")?;
         missing.op(&[0xb0], 1, 0)?;
     } else {
-        missing.op(&[if empty { 0x04 } else { 0x03 }], 0, 1)?;
+        missing.op(&[0x03], 0, 1)?;
         missing.op(&[0xac], 1, 0)?;
     }
     skip(code, 0xc7, locals, missing)?; // ifnonnull
@@ -27,9 +26,7 @@ pub(super) fn emit(pool: &mut Pool, code: &mut Code, locals: &[Type], name: &str
         let mut matched = Code::default();
         matched.op(&[0x2a], 0, 1)?;
         matched.indexed(0xc0, class, 1, 1)?;
-        let (method, desc) = if empty {
-            ("isEmpty", "()Z")
-        } else if owner == STRING {
+        let (method, desc) = if owner == STRING {
             ("length", "()I")
         } else {
             ("size", "()I")
@@ -42,55 +39,37 @@ pub(super) fn emit(pool: &mut Pool, code: &mut Code, locals: &[Type], name: &str
         matched.op(&[0xac], 1, 0)?;
         skip(code, 0x99, locals, matched)?;
     }
-    if empty {
-        // EL tests Object[] only. Primitive arrays and iterators are not empty.
-        let array = pool.class("[Ljava/lang/Object;")?;
+    for (owner, has, next) in [
+        ("java/util/Iterator", "hasNext", "next"),
+        ("java/util/Enumeration", "hasMoreElements", "nextElement"),
+    ] {
+        let class = pool.class(owner)?;
         code.op(&[0x2a], 0, 1)?;
-        code.indexed(0xc1, array, 1, 1)?;
+        code.indexed(0xc1, class, 1, 1)?;
         let mut matched = Code::default();
+        matched.op(&[0x03, 0x3c], 0, 0)?; // counter = 0
+        let loop_locals = [locals[0], Type::Integer];
+        let start = loop_head(&mut matched, &loop_locals);
         matched.op(&[0x2a], 0, 1)?;
-        matched.indexed(0xc0, array, 1, 1)?;
-        matched.op(&[0xbe], 1, 1)?;
-        let mut zero = Code::default();
-        zero.op(&[0x04], 0, 1)?;
-        zero.op(&[0xac], 1, 0)?;
-        skip(&mut matched, 0x9a, locals, zero)?;
-        // Both a non-array and a nonempty array fall through to false.
+        matched.indexed(0xc0, class, 1, 1)?;
+        interface(&mut matched, pool.member(11, owner, has, "()Z")?, 1, 1)?;
+        let mut done = Code::default();
+        done.op(&[0x1b], 0, 1)?;
+        done.op(&[0xac], 1, 0)?;
+        skip(&mut matched, 0x9a, &loop_locals, done)?;
+        matched.op(&[0x2a], 0, 1)?;
+        matched.indexed(0xc0, class, 1, 1)?;
+        interface(
+            &mut matched,
+            pool.member(11, owner, next, "()Ljava/lang/Object;")?,
+            1,
+            1,
+        )?;
+        matched.op(&[0x57, 0x84, 1, 1], 1, 0)?;
+        repeat(&mut matched, start)?;
         skip(code, 0x99, locals, matched)?;
-        code.op(&[0x03], 0, 1)?;
-    } else {
-        for (owner, has, next) in [
-            ("java/util/Iterator", "hasNext", "next"),
-            ("java/util/Enumeration", "hasMoreElements", "nextElement"),
-        ] {
-            let class = pool.class(owner)?;
-            code.op(&[0x2a], 0, 1)?;
-            code.indexed(0xc1, class, 1, 1)?;
-            let mut matched = Code::default();
-            matched.op(&[0x03, 0x3c], 0, 0)?; // counter = 0
-            let loop_locals = [locals[0], Type::Integer];
-            let start = loop_head(&mut matched, &loop_locals);
-            matched.op(&[0x2a], 0, 1)?;
-            matched.indexed(0xc0, class, 1, 1)?;
-            interface(&mut matched, pool.member(11, owner, has, "()Z")?, 1, 1)?;
-            let mut done = Code::default();
-            done.op(&[0x1b], 0, 1)?;
-            done.op(&[0xac], 1, 0)?;
-            skip(&mut matched, 0x9a, &loop_locals, done)?;
-            matched.op(&[0x2a], 0, 1)?;
-            matched.indexed(0xc0, class, 1, 1)?;
-            interface(
-                &mut matched,
-                pool.member(11, owner, next, "()Ljava/lang/Object;")?,
-                1,
-                1,
-            )?;
-            matched.op(&[0x57, 0x84, 1, 1], 1, 0)?;
-            repeat(&mut matched, start)?;
-            skip(code, 0x99, locals, matched)?;
-        }
-        array_length(pool, code)?;
     }
+    array_length(pool, code)?;
     code.op(&[0xac], 1, 0)
 }
 

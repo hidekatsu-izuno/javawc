@@ -2,6 +2,7 @@ package demo;
 
 import java.awt.*;
 import java.awt.event.*;
+import javax.accessibility.AccessibleState;
 
 public class BrowserMenuBar {
     public static void main(String[] args) {
@@ -12,6 +13,12 @@ public class BrowserMenuBar {
         frame.setMenuBar(bar);
         Menu file = bar.add(new Menu("File", true));
         Menu options = new Menu("Options");
+        if (bar.getAccessibleContext().getAccessibleParent() != frame ||
+                bar.getAccessibleContext().getAccessibleChild(0) != file ||
+                file.getAccessibleContext().getAccessibleParent() != bar ||
+                file.getAccessibleContext().getAccessibleIndexInParent() != 0 ||
+                !"File".equals(file.getAccessibleContext().getAccessibleName()))
+            throw new AssertionError();
         if (!file.isTearOff() || options.isTearOff()) throw new AssertionError();
         Label state = new Label("Waiting");
         CheckboxMenuItem preview = new CheckboxMenuItem("Preview", false);
@@ -19,6 +26,8 @@ public class BrowserMenuBar {
             if (e.getItemSelectable() != preview || !e.getItem().equals("Preview") ||
                     e.getStateChange() != (preview.getState() ? ItemEvent.SELECTED : ItemEvent.DESELECTED))
                 throw new AssertionError();
+            if (preview.getAccessibleContext().getAccessibleStateSet().contains(AccessibleState.CHECKED)
+                    != preview.getState()) throw new AssertionError();
             state.setText("Preview " + preview.getState());
         });
         options.add(preview);

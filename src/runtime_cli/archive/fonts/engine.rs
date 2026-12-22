@@ -30,6 +30,25 @@ impl Face {
         Self::new_with_format(data, 0)
     }
 
+    pub(super) fn collection(data: Vec<u8>) -> Option<Vec<std::sync::Arc<Self>>> {
+        use skrifa::font::{Format, Source};
+        let Format::Sfnt(count) = Format::new(&data)? else {
+            return None;
+        };
+        // Bound the number of parsed faces even if the directory aliases one offset.
+        if !(1..=4096).contains(&count) {
+            return None;
+        }
+        let source = Source::from(data);
+        (0..count)
+            .map(|index| {
+                let font = Font::new(source.clone(), index)?;
+                (font.num_glyphs() > 0 && font.units_per_em() > 0)
+                    .then(|| std::sync::Arc::new(Self(font)))
+            })
+            .collect()
+    }
+
     pub(super) fn new_with_format(data: Vec<u8>, format: i32) -> Option<Self> {
         use skrifa::font::Kind;
         let font = Font::new(data, 0)?;
@@ -39,6 +58,20 @@ impl Face {
             _ => return None,
         }
         (font.num_glyphs() > 0 && font.units_per_em() > 0).then_some(Self(font))
+    }
+
+    pub(super) fn metadata(&self, postscript: bool) -> String {
+        let id = if postscript {
+            NameId::POSTSCRIPT_NAME
+        } else {
+            NameId::FAMILY_NAME
+        };
+        self.0
+            .names()
+            .get(id)
+            .and_then(|names| names.english_or_first())
+            .map(|entry| entry.name().to_string())
+            .unwrap_or_else(|| self.name())
     }
 
     pub(super) fn name(&self) -> String {
@@ -78,7 +111,9 @@ impl Face {
             return (0., 0., 0., 0., 0., 0.);
         }
         let advance = self.advance(glyph, size);
-        let advance = if fractional { advance } else { advance.round() };
+        let advance = self
+            .advances(size, fractional)
+            .adjust(glyph as i32, advance);
         let Some(ink) = self.0.glyph_metrics().extents(GlyphId::new(glyph)) else {
             return (advance, -0., 0., 0., 0., 0.);
         };
@@ -100,19 +135,26 @@ impl Face {
         size: f32,
         rtl: bool,
         hidden_glyph: bool,
+        flags: i32,
     ) -> Vec<Glyph> {
         let profile = if hidden_glyph {
             Shaping::Java25
         } else {
             Shaping::Java11
         };
-        self.shape_runs(text, size, [(0..text.len(), rtl)], profile)
+        self.shape_runs(text, size, [(0..text.len(), rtl)], profile, flags)
     }
 
     /// Java 8's layout engine kept a zero-width glyph for the low surrogate.
     /// Its position in visual order precedes the base glyph in RTL runs.
-    pub(super) fn shape_legacy(&self, text: &[u16], size: f32, rtl: bool) -> Vec<Glyph> {
-        let glyphs = self.shape_runs(text, size, [(0..text.len(), rtl)], Shaping::Java8);
+    pub(super) fn shape_legacy(
+        &self,
+        text: &[u16],
+        size: f32,
+        rtl: bool,
+        flags: i32,
+    ) -> Vec<Glyph> {
+        let glyphs = self.shape_runs(text, size, [(0..text.len(), rtl)], Shaping::Java8, flags);
         if !text.iter().any(|c| (0xd800..=0xdbff).contains(c)) {
             return glyphs;
         }
@@ -171,6 +213,15 @@ impl Face {
 
     /// Layout for a whole line with direction determined from its text.
     pub(super) fn layout(&self, text: &[u16], size: f32) -> (Vec<Glyph>, u8, Vec<u8>) {
+        self.layout_with_features(text, size, 0)
+    }
+
+    pub(super) fn layout_with_features(
+        &self,
+        text: &[u16],
+        size: f32,
+        flags: i32,
+    ) -> (Vec<Glyph>, u8, Vec<u8>) {
         let bidi = BidiInfo::new(text, None);
         let mut runs = Vec::new();
         for para in &bidi.paragraphs {
@@ -185,7 +236,7 @@ impl Face {
         let base = bidi.paragraphs.first().map_or(0, |p| p.level.number());
         let levels = bidi.levels.iter().map(|level| level.number()).collect();
         (
-            self.shape_runs(text, size, runs, Shaping::Java25),
+            self.shape_runs(text, size, runs, Shaping::Java25, flags),
             base,
             levels,
         )
@@ -197,14 +248,16 @@ impl Face {
         size: f32,
         runs: impl IntoIterator<Item = (Range<usize>, bool)>,
         profile: Shaping,
+        flags: i32,
     ) -> Vec<Glyph> {
         let font = ShaperFont::new(&self.0);
         let scale = size / self.0.units_per_em() as f32;
         // Java enables optional ligatures and kerning through TextAttribute.
         // Keep required script features, e.g. Arabic joining, enabled.
+        use super::abi::font_features::*;
         let features = [
-            Feature::new(Tag::new(b"kern"), 0, ..),
-            Feature::new(Tag::new(b"liga"), 0, ..),
+            Feature::new(Tag::new(b"kern"), u32::from(flags & KERNING != 0), ..),
+            Feature::new(Tag::new(b"liga"), u32::from(flags & LIGATURES != 0), ..),
         ];
         let mut glyphs = Vec::with_capacity(text.len());
         let mut position = 0.0;
@@ -353,6 +406,53 @@ impl PathSink for Outline {
     }
 }
 
+// Resolve advances once per run. Hinted TrueType glyphs may move phantom
+// points, so rounding the design-unit advance alone is insufficient.
+pub(super) struct Advances<'a> {
+    face: &'a Face,
+    scaler: Option<ScalerFont>,
+    size: f32,
+    widths: std::collections::HashMap<u32, f32>,
+}
+impl Face {
+    pub(super) fn advances(&self, size: f32, fractional: bool) -> Advances<'_> {
+        let scaler = (!fractional && size > 0. && size.is_finite()).then(|| {
+            ScalerFont::hinted(
+                self.0.clone(),
+                size,
+                skrifa::HintOptions::interpreter().with_target(skrifa::RasterTarget::Mono),
+            )
+        });
+        Advances {
+            face: self,
+            scaler,
+            size,
+            widths: Default::default(),
+        }
+    }
+}
+impl Advances<'_> {
+    pub(super) fn adjust(&mut self, id: i32, advance: f32) -> f32 {
+        let Some(scaler) = &self.scaler else {
+            return (advance * 65536.).round() / 65536.;
+        };
+        if id < 0 || id >= self.face.count() || advance == 0. {
+            return advance;
+        }
+        let id = id as u32;
+        let nominal = self.face.advance(id, self.size);
+        let width = self.widths.entry(id).or_insert_with(|| {
+            scaler
+                .outline(GlyphId::new(id))
+                .and_then(|g| g.draw(DrawMemory::Scratch, &mut Outline::default()).ok())
+                .and_then(|m| m.h_advance)
+                .unwrap_or(nominal)
+                .round()
+        });
+        *width + (advance - nominal).round()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -433,7 +533,7 @@ mod tests {
             2
         );
         let shape =
-            |s: &str, rtl| face.shape(&s.encode_utf16().collect::<Vec<_>>(), 16., rtl, true);
+            |s: &str, rtl| face.shape(&s.encode_utf16().collect::<Vec<_>>(), 16., rtl, true, 0);
         assert_eq!(shape("a\u{200d}b", false)[1].id, 65535);
         assert_eq!(shape("😀\u{fe0f}", false).len(), 1);
         let av = shape("AV", false);
@@ -447,7 +547,7 @@ mod tests {
         );
         let text: Vec<_> = "A😀B".encode_utf16().collect();
         for rtl in [false, true] {
-            let legacy = face.shape_legacy(&text, 16., rtl);
+            let legacy = face.shape_legacy(&text, 16., rtl, 0);
             assert_eq!(legacy.len(), 4);
             let placeholder = legacy[if rtl { 1 } else { 2 }];
             assert_eq!(

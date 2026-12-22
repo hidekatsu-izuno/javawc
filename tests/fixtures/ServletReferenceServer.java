@@ -40,6 +40,16 @@ public final class ServletReferenceServer {
         }
         String mount = args.length > 3 && args[2].equals("--context-path") ? args[3] : "";
         Context root = server.addWebapp(mount, Path.of(args[1]).toAbsolutePath().toString());
+        Path tags = Path.of(args[1]).resolveSibling("reference-jstl.path");
+        if (java.nio.file.Files.isRegularFile(tags)) {
+            var resources = new org.apache.catalina.webresources.StandardRoot(root);
+            // Jasper scans the server classpath for TLDs. Let the webapp
+            // resolve the same implementation classes before its parent.
+            resources.addPostResources(new org.apache.catalina.webresources.JarResourceSet(
+                    resources, "/WEB-INF/classes",
+                    java.nio.file.Files.readString(tags).strip(), "/"));
+            root.setResources(resources);
+        }
         if (args.length > 2 && args[2].equals("--declare-roles")) {
             for (String role : new String[] {"reader", "writer", "after", "base", "**", "annotated", "listener"}) {
                 String user = role.equals("**") ? "stars" : role;

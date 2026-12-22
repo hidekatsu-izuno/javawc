@@ -28,6 +28,7 @@ pub(super) struct ArchiveClasses {
     mirrors: HashMap<i32, Vec<i32>>,
     issued: i32,
     pub(super) module_access: module_access::Catalogue,
+    pub(super) service_parents: javawc::java::compiler::classpath::services::ParentModules,
     pub(super) module_uses: std::collections::BTreeMap<String, module_access::ServiceUses>,
     pub(super) native_access: Option<module_access::Targets>,
     pub(super) module_readability: module_access::Readability,
@@ -61,6 +62,7 @@ impl ArchiveClasses {
                         self.module_access.extend(graph.packages);
                         self.module_readability.extend(graph.reads);
                         self.module_uses.extend(graph.uses);
+                        self.service_parents.extend(graph.service_parents);
                     }
                     // Older images store the relations as separate JSON sections.
                     module_access::SECTION => {

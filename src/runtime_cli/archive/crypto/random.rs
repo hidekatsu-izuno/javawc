@@ -138,7 +138,9 @@ fn add_seed<T>(caller: &Caller<'_, T>, handle: Option<&Handle>, seed: &[u8]) -> 
         state(caller, handle)?.lock_unpoisoned().seed(seed);
     } else {
         // Credit entropy only to the operating system, even for a predictable Java seed.
-        unsafe { openssl_sys::RAND_add(seed.as_ptr().cast(), seed.len() as i32, 0.0) };
+        let length = i32::try_from(seed.len())?;
+        // SAFETY: RAND_add reads only the checked length during this call.
+        unsafe { openssl_sys::RAND_add(seed.as_ptr().cast(), length, 0.0) };
     }
     Ok(())
 }

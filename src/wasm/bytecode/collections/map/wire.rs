@@ -1,5 +1,7 @@
 //! Java object-stream access to the hash table and encounter order.
 
+pub(in crate::wasm::bytecode) mod concurrent;
+
 use super::*;
 
 pub(in crate::wasm::bytecode) const WIRE_LOAD_FACTOR: u32 = LOAD_FACTOR;

@@ -14,7 +14,7 @@ mkdir "$work/bin" "$work/classes"
 export XDG_CACHE_HOME="$work/cache"
 
 reject() {
-    if "$cli" native "$@" >"$work/rejection" 2>&1; then
+    if "$cli" "$@" >"$work/rejection" 2>&1; then
         echo "unexpected success: $*" >&2
         exit 1
     fi
@@ -27,8 +27,10 @@ case $mode in
 esac
 build_command() {
     local host=$1
-    shift
-    "$cli" native --java-version 17 "$@" 2>build.log || { cat build.log >&2; exit 1; }
+    local source=$2
+    shift 2
+    "$cli" wasm --java-version 17 "$source"
+    "$cli" native "${source%.jar}.wasm" "$@" 2>build.log || { cat build.log >&2; exit 1; }
     cat build.log >&2
     grep -Fq ", $host host" build.log
 }
@@ -44,12 +46,12 @@ public class Hello {
 JAVA
     javac --release 17 -d classes Hello.java
     jar cfe hello.jar Hello -C classes Hello.class
-    reject --keep-class 'bad..name' hello.jar
+    reject wasm --keep-class 'bad..name' hello.jar
     grep -q 'invalid --keep-class' rejection
-    reject --keep-class 'missing.**' hello.jar
+    reject wasm --keep-class 'missing.**' hello.jar
     grep -q 'no matching class' rejection
-    reject --split-jar '*' hello.jar
-    reject hello.jar -o hello.jar
+    reject native --split-jar '*' hello.jar
+    reject native hello.jar
     build_command archive hello.jar
     mv hello bin/
     mv hello.jar hidden.jar
@@ -108,8 +110,9 @@ JAVA
     done
     javac --release 17 -d classes Reflect.java First.java Second.java Exact.java Skip.java
     jar cfe reflect.jar Reflect -C classes Reflect.class -C classes sample
-    echo '{"native":["--java-version","17","--keep-class","sample.plugins.**"]}' >config.json
-    "$cli" native --config config.json --keep-class sample.Exact reflect.jar -o inspect-classes
+    echo '{"wasm":["--java-version","17","--keep-class","sample.plugins.**"]}' >config.json
+    "$cli" wasm --config config.json --keep-class sample.Exact reflect.jar
+    "$cli" native reflect.wasm -o inspect-classes
     mv inspect-classes bin/
     mv reflect.jar hidden-reflect.jar
     (
@@ -139,7 +142,9 @@ JAVA
     javac --release 17 -cp "$api" -d app/WEB-INF/classes Endpoint.java
     echo 'from WAR' >app/test.txt
     jar cf server.war -C app .
-    "$cli" native --java-version 17 server.war -o web
+    reject native server.war
+    "$cli" wasm --java-version 17 server.war
+    "$cli" native server.wasm -o web
     mv web bin/
     mv server.war hidden-server.war
     cd bin

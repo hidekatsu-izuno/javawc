@@ -14,7 +14,7 @@ mod vectors;
 pub(super) use array_deques::read as read_array_deque;
 pub(super) use bit_sets::read as read_bit_set;
 pub(super) use enum_maps::read as read_enum_map;
-pub(super) use hash_maps::read as read_hash_map;
+pub(super) use hash_maps::{read as read_hash_map, read_concurrent_map};
 pub(super) use hash_sets::read as read_hash_set;
 pub(super) use hashtables::read as read_hashtable;
 pub(super) use identity_maps::read as read_identity_hash_map;
@@ -89,6 +89,18 @@ pub(super) fn apply<R: Read + Seek>(class: u32, linker: &mut Linker<R>) -> Resul
         ]);
         if builtin == Builtin::Throwable {
             apply_throwable(class, name, linker, &mut code)?;
+        } else if builtin == platform::REENTRANT_LOCK {
+            // ReentrantLock.Sync.readObject resets ownership and hold count.
+            // Only the concrete synchronizer's fairness survives.
+            use crate::wasm::bytecode::concurrent::{Class::LockFairSync, locks};
+            let fair = linker.classes.load_builtin(Builtin::Concurrent(LockFairSync));
+            put(
+                class,
+                locks::FAIR,
+                INSTANCE,
+                [W::LocalGet(VALUE), W::RefTestNonNull(HeapType::Concrete(fair))],
+                &mut code,
+            );
         } else if builtin == SINGLETON {
             let array = linker.classes.load("[Ljava/lang/Object;")?;
             put(

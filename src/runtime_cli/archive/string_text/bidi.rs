@@ -51,24 +51,35 @@ fn resolve(text: &[u16], base: u8) -> Vec<u8> {
         .collect()
 }
 
+// Shared by java.text.Bidi and the attributed TextLayout shaper. Negative
+// Java embedding levels override direction, positive levels resolve a run.
+pub(in crate::runtime_cli::archive) fn apply_embeddings(
+    text: &[u16],
+    base: u8,
+    embeddings: &[u8],
+    levels: &mut [u8],
+) {
+    let mut start = 0;
+    for run in embeddings.chunk_by(|a, b| a == b) {
+        let end = start + run.len();
+        let signed = run[0] as i8;
+        let magnitude = signed.unsigned_abs();
+        let explicit = if magnitude > 125 { base } else { magnitude };
+        if signed < 0 {
+            levels[start..end].fill(explicit);
+        } else if explicit != 0 {
+            levels[start..end].copy_from_slice(&resolve(&text[start..end], explicit));
+        }
+        start = end;
+    }
+}
+
 impl Layout {
     fn paragraph(text: Vec<u16>, flags: i32, embeddings: Option<Vec<u8>>) -> Self {
         let base = base_level(&text, flags);
         let mut levels = resolve(&text, base);
         if let Some(embeddings) = embeddings {
-            let mut start = 0;
-            for run in embeddings.chunk_by(|a, b| a == b) {
-                let end = start + run.len();
-                let signed = run[0] as i8;
-                let magnitude = signed.unsigned_abs();
-                let explicit = if magnitude > 125 { base } else { magnitude };
-                if signed < 0 {
-                    levels[start..end].fill(explicit);
-                } else if explicit != 0 {
-                    levels[start..end].copy_from_slice(&resolve(&text[start..end], explicit));
-                }
-                start = end;
-            }
+            apply_embeddings(&text, base, &embeddings, &mut levels);
         }
         Self::new(text, levels, base)
     }

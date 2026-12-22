@@ -11,7 +11,7 @@ pub(super) fn is_delegate(annotations: &[RuntimeAnnotation]) -> bool {
     annotations.iter().any(|a| a.descriptor == DELEGATE)
 }
 
-fn delegate<R: Read + Seek>(
+pub(super) fn delegate<R: Read + Seek>(
     class: u32,
     linker: &mut Linker<R>,
 ) -> Result<(Request, Vec<RuntimeAnnotation>)> {
@@ -109,68 +109,76 @@ fn delegate<R: Read + Seek>(
     ))
 }
 
-pub(super) fn wrap<R: Read + Seek>(
-    mut bean: Bean,
-    request: &Request,
-    linker: &mut Linker<R>,
-) -> Result<Bean> {
+// A client proxy represents the managed bean, even when the object
+// implementing the outermost method belongs to a decorator class.
+pub(super) fn client_type(bean: &Bean, scope: BeanScope) -> u32 {
+    let mut base = bean;
+    while let Some(next) = base.delegate.as_deref() {
+        base = next;
+    }
+    if !matches!(scope, BeanScope::Dependent | BeanScope::Singleton) {
+        base.class
+    } else {
+        bean.class
+    }
+}
+
+pub(super) fn reference_type<R: Read + Seek>(bean: &Bean, l: &mut Linker<R>) -> Result<u32> {
+    if bean.delegate.is_none() {
+        return Ok(bean.class);
+    }
+    Ok(client_type(bean, bean.scope(l)?))
+}
+
+pub(super) fn wrap<R: Read + Seek>(mut bean: Bean, linker: &mut Linker<R>) -> Result<Bean> {
+    // CDI Full, Decorators: returning an object from a producer does not
+    // decorate it. Synthetic creators also supply their own finished object.
+    // In particular an interface lookup must not change that object's identity.
     if linker.bean_discovery.decorators.is_empty()
-        || linker.classes.access(request.ty) & INTERFACE == 0
+        || bean.producer.is_some()
+        || bean.synthetic.is_some()
     {
         return Ok(bean);
     }
-    let owner = if let Some(target) = &bean.producer {
-        linker.classes.load(&target.class)?
-    } else {
-        bean.class
-    };
-    let unit = linker.classes.archive_unit(owner);
+    let direct = matches!(
+        bean.scope(linker)?,
+        BeanScope::Dependent | BeanScope::Singleton
+    );
+    let unit = linker.classes.archive_unit(bean.class);
     let mut ordered = Vec::new();
-    for class in enabled(unit, Some(request.ty), linker)? {
+    for class in enabled(unit, linker)? {
         let (site, _) = delegate(class, linker)?;
-        if !linker.classes.is_assignable(site.ty, request.ty) {
+        if !linker.classes.is_assignable(bean.class, site.ty)
+            || !site.qualifiers.matches(bean.class, linker)?
+            || selection::rank(bean.class, site.ty, linker)?.is_none()
+        {
             continue;
         }
-        // Match the delegate's own qualifiers and type against this bean, not
-        // against any other candidate that also satisfies the injection point.
-        if let Some(index) = bean.synthetic {
-            if !linker.bean_discovery.synthetic[index]
-                .clone()
-                .matches(&site, linker)?
-            {
-                continue;
-            }
-        } else if let Some(target) = &bean.producer {
-            if producer::candidate(target, &site, linker)?.is_none() {
-                continue;
-            }
-        } else {
-            if !linker.classes.is_assignable(bean.class, site.ty)
-                || !site.qualifiers.matches(bean.class, linker)?
-                || selection::rank(bean.class, site.ty, linker)?.is_none()
-            {
-                continue;
-            }
-            if !site.arguments.is_empty()
-                && !generics::matches_arguments(
-                    &generics::arguments(bean.class, &bean.arguments, site.ty, linker)?,
-                    &site.arguments,
-                    linker,
-                )?
-            {
-                continue;
-            }
+        if !site.arguments.is_empty()
+            && !generics::matches_arguments(
+                &generics::arguments(bean.class, &bean.arguments, site.ty, linker)?,
+                &site.arguments,
+                linker,
+            )?
+        {
+            continue;
         }
-        ensure!(
-            linker.classes.access(class) & ABSTRACT == 0,
-            "abstract decorator {} requires a generated subclass",
-            linker.classes.name(class)
-        );
-        ordered.push(class);
+        if direct || linker.classes.access(class) & ABSTRACT != 0 {
+            linker.prepare_decorator(class, site.ty)?;
+        }
+        ordered.push((class, site.ty));
+    }
+    if ordered.is_empty() {
+        return Ok(bean);
+    }
+    check_decorated_class(bean.class, linker)?;
+    if direct {
+        linker.prepare_direct_bean(&bean, &ordered);
+        return Ok(bean);
     }
     // Lower priorities run first. Wrap innermost first so the first enabled
     // decorator is the object returned to the injection point.
-    for class in ordered.into_iter().rev() {
+    for (class, _) in ordered.into_iter().rev() {
         bean = Bean {
             class,
             arguments: Default::default(),
@@ -183,18 +191,40 @@ pub(super) fn wrap<R: Read + Seek>(
     Ok(bean)
 }
 
-fn enabled<R: Read + Seek>(
-    unit: Option<usize>,
-    required: Option<u32>,
-    linker: &mut Linker<R>,
-) -> Result<Vec<u32>> {
+fn check_decorated_class<R: Read + Seek>(class: u32, linker: &Linker<R>) -> Result<()> {
+    use crate::java::classfile::{PROTECTED, PUBLIC};
+    use crate::wasm::bytecode::classes::package;
+
+    let name = linker.classes.name(class);
+    ensure!(
+        linker.classes.access(class) & FINAL == 0,
+        "cannot decorate final bean {name}"
+    );
+    for owner in linker.classes.ancestors(class) {
+        let Some(file) = linker.classes.file(owner) else {
+            break;
+        };
+        if let Some(method) = file.methods.iter().find(|m| {
+            m.access & (FINAL | STATIC | PRIVATE) == FINAL
+                && (m.access & (PUBLIC | PROTECTED) != 0 || package(&file.name) == package(name))
+        }) {
+            bail!(
+                "cannot decorate {name} with final method {}.{}",
+                file.name,
+                method.name
+            );
+        }
+    }
+    Ok(())
+}
+
+fn enabled<R: Read + Seek>(unit: Option<usize>, linker: &mut Linker<R>) -> Result<Vec<u32>> {
     let mut ordered = Vec::new();
     for name in linker.bean_discovery.decorators.clone() {
         let class = linker.classes.load(&name)?;
         if linker
             .bean_discovery
             .excluded(class, linker.classes.archive_unit(class))
-            || required.is_some_and(|ty| !linker.classes.is_assignable(class, ty))
         {
             continue;
         }

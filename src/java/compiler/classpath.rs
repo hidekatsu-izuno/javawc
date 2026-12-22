@@ -1,4 +1,5 @@
 //! Class and module names from the compilation task's binary libraries.
+pub mod services;
 
 use std::{
     collections::{HashMap, HashSet, hash_map::Entry},
@@ -199,6 +200,7 @@ pub(super) struct BinaryField {
 struct Namespace {
     packages: HashSet<String>,
     top_level: HashMap<String, BinaryTypeId>,
+    sources: HashMap<String, usize>,
     members: HashMap<String, HashMap<String, BinaryTypeId>>,
     binary: HashMap<String, BinaryTypeId>,
 }
@@ -211,6 +213,7 @@ pub struct ClassPath {
     namespaces: HashMap<String, Namespace>,
     application_fallback: Namespace,
     types: Vec<BinaryType>,
+    requested_sources: std::sync::Mutex<std::collections::BTreeSet<usize>>,
 }
 
 impl ClassPath {
@@ -336,25 +339,11 @@ impl ClassPath {
         class_path
     }
 
-    pub(super) fn has_module(&self, name: &str) -> bool {
+    pub fn has_module(&self, name: &str) -> bool {
         self.modules.contains_key(name)
             || self
                 .platform
                 .is_some_and(|system| system.descriptors.contains_key(name))
-    }
-
-    pub(super) fn depends_on(&self, root: &str, required: &str) -> bool {
-        let mut pending = vec![root];
-        let mut seen = HashSet::new();
-        while let Some(module) = pending.pop() {
-            if module == required {
-                return true;
-            }
-            if let Some(descriptor) = self.modules.get(module).filter(|_| seen.insert(module)) {
-                pending.extend(descriptor.requires.iter().map(|(name, _)| name.as_str()));
-            }
-        }
-        false
     }
 
     /// Select the explicitly resolved module roots for an unnamed compilation.
@@ -494,6 +483,18 @@ impl ClassPath {
         self.add_directory(files, "", target, preview)
     }
 
+    /// Register patches before the module itself. The first class found wins
+    /// and only the original descriptor contributes exports and dependencies.
+    pub fn add_module_patch(
+        &mut self,
+        name: &str,
+        files: &[(String, Vec<u8>)],
+        target: JavaVersion,
+    ) -> Result<()> {
+        ensure!(!name.is_empty(), "module patch requires a module name");
+        self.add_directory(files, name, target, false)
+    }
+
     /// Load the descriptor and classes of an exploded module.
     pub fn add_module_directory(
         &mut self,
@@ -560,8 +561,31 @@ impl ClassPath {
         self.lookup_type(module, |namespace| namespace.binary.get(name).copied())
     }
 
+    /// Associate a candidate file with its conventional top-level name.
+    /// Merely listing a package must not parse unrelated source files.
+    pub fn index_source(&mut self, module: &str, name: String, index: usize) {
+        let namespace = self.namespaces.entry(module.to_owned()).or_default();
+        if let Some((package, _)) = name.rsplit_once('.') {
+            namespace.packages.extend(package_prefixes(package).map(str::to_owned));
+        }
+        namespace.sources.entry(name).or_insert(index);
+    }
+
+    pub fn take_source_requests(&mut self) -> Vec<usize> {
+        let requested = std::mem::take(self.requested_sources.get_mut().unwrap());
+        if !requested.is_empty() {
+            for namespace in self.namespaces.values_mut() {
+                namespace.sources.retain(|_, index| !requested.contains(index));
+            }
+        }
+        requested.into_iter().collect()
+    }
+
     pub(super) fn top_level(&self, module: &str, canonical: &str) -> Option<BinaryTypeId> {
         self.lookup_type(module, |namespace| {
+            if let Some(index) = namespace.sources.get(canonical) {
+                self.requested_sources.lock().unwrap().insert(*index);
+            }
             namespace.top_level.get(canonical).copied()
         })
     }
@@ -588,6 +612,16 @@ impl ClassPath {
             self.namespaces.get(&ty.module)?
         };
         namespace.members.get(&ty.name)?.get(name).copied()
+    }
+
+    // Namespace.packages also contains prefixes, which cannot be exported
+    // unless the package itself contains a type.
+    pub(super) fn contains_package_types(&self, module: &str, package: &str) -> bool {
+        self.namespaces.get(module).is_some_and(|namespace| {
+            namespace.top_level.keys().chain(namespace.sources.keys()).any(|class| {
+                class.rsplit_once('.').is_some_and(|(owner, _)| owner == package)
+            })
+        })
     }
 
     pub(super) fn has_package(&self, module: &str, name: &str) -> bool {

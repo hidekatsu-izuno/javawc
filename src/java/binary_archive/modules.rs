@@ -297,7 +297,7 @@ impl<R: Read + Seek> BinaryArchive<R> {
         Ok(warnings)
     }
 
-    fn read_module(
+    pub(crate) fn read_module(
         &mut self,
         file: Option<&str>,
         target: JavaVersion,

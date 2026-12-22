@@ -4,10 +4,18 @@ cd "$(dirname "$0")/.."
 cli=${JAVAWC_CLI:-target/debug/javawc-cli}
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
+probes=(ProxyNullArgumentsProbe ProxyResultErrorsProbe ProxyRejectionProbe)
+defaults=(ProxyDefaultProbe ProxyDefaultErrorsProbe)
+case ${1:-} in
+    --arguments) shift ;;
+    --defaults) probes=("${defaults[@]}"); shift ;;
+    --loaders) probes=(ProxySignatureVisibilityProbe); shift ;;
+    *) probes+=("${defaults[@]}" ProxySignatureVisibilityProbe) ;;
+esac
 if (( $# == 0 )); then set -- "${JAVAWC_REFERENCE_JAVA:-java}"; fi
-for probe in ProxyRejectionProbe ProxyDefaultErrorsProbe ProxySignatureVisibilityProbe; do
+for probe in "${probes[@]}"; do
     minimum=8
-    if [[ $probe == ProxyDefaultErrorsProbe ]]; then minimum=17; fi
+    if [[ $probe == ProxyDefault* ]]; then minimum=17; fi
     if [[ $probe == ProxySignatureVisibilityProbe ]]; then
         minimum=11
         javac --release "$minimum" -Xlint:-options -d "$work/$probe" \
@@ -25,7 +33,7 @@ for probe in ProxyRejectionProbe ProxyDefaultErrorsProbe ProxySignatureVisibilit
             awk '/java.specification.version =/ { sub(/^1\./, "", $3); print $3 }')
         if (( version < minimum )); then continue; fi
         "$java" -jar "$work/app.jar" >"$work/expected"
-        "$cli" compile --java-version "$version" "$work/app.jar" -o "$work/app.wasm"
+        "$cli" wasm --java-version "$version" "$work/app.jar" -o "$work/app.wasm"
         "$cli" run "$work/app.wasm" >"$work/actual"
         diff -u "$work/expected" "$work/actual"
         echo "PASS $probe (Java $version, $(wc -c < "$work/app.wasm") bytes)"

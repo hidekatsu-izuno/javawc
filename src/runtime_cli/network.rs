@@ -189,7 +189,7 @@ pub(super) fn local_hostname() -> Option<String> {
 #[cfg(unix)]
 fn platform_hostname() -> Option<String> {
     let mut name = [0u8; 1025];
-    // gethostname receives the complete writable buffer. It can omit the
+    // SAFETY: gethostname receives the complete writable buffer. It can omit the
     // terminator on truncation, so decoding stays inside the buffer.
     let status = unsafe { libc::gethostname(name.as_mut_ptr().cast(), name.len()) };
     if status != 0 {
@@ -211,7 +211,7 @@ impl Winsock {
         use windows_sys::Win32::Networking::WinSock::WSAStartup;
 
         let mut data = std::mem::MaybeUninit::uninit();
-        // Winsock writes the startup data before returning success.
+        // SAFETY: Winsock writes the startup data before returning success.
         if unsafe { WSAStartup(0x0202, data.as_mut_ptr()) } != 0 {
             return None;
         }
@@ -222,7 +222,7 @@ impl Winsock {
 #[cfg(windows)]
 impl Drop for Winsock {
     fn drop(&mut self) {
-        // This guard is constructed only after a successful WSAStartup.
+        // SAFETY: This guard is constructed only after a successful WSAStartup.
         unsafe { windows_sys::Win32::Networking::WinSock::WSACleanup() };
     }
 }
@@ -233,7 +233,7 @@ fn platform_hostname() -> Option<String> {
 
     let _winsock = Winsock::start()?;
     let mut name = [0u16; 256];
-    // GetHostNameW receives the capacity in UTF-16 units.
+    // SAFETY: GetHostNameW receives the capacity in UTF-16 units.
     let status = unsafe { GetHostNameW(name.as_mut_ptr(), name.len() as i32) };
     if status != 0 {
         return None;

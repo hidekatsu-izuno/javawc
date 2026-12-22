@@ -77,6 +77,25 @@ impl Modules {
         graph
     }
 
+    pub fn contains(&self, module: &str) -> bool {
+        self.descriptors.contains_key(module)
+    }
+
+    // Cycle checks follow every requires edge, including non-transitive ones.
+    pub fn depends_on(&self, root: &str, required: &str) -> bool {
+        let mut pending = vec![root];
+        let mut seen = HashSet::new();
+        while let Some(module) = pending.pop() {
+            if module == required {
+                return true;
+            }
+            if let Some(descriptor) = self.descriptors.get(module).filter(|_| seen.insert(module)) {
+                pending.extend(descriptor.requires.iter().map(|(name, _)| name.as_str()));
+            }
+        }
+        false
+    }
+
     pub fn readable_from(&self, module: &str) -> &[String] {
         self.reads.get(module).map_or(&[], Vec::as_slice)
     }

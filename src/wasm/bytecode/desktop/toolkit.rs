@@ -26,12 +26,14 @@ const EMPTY: BlockType = BlockType::Empty;
 pub(in crate::wasm::bytecode) enum Method {
     Default,
     ComponentToolkit,
+    AlwaysOnTop,
+    FrameState,
     ScreenSize,
     Resolution,
     Model,
     Property,
     Fonts,
-    Metrics,
+    Metrics(bool),
     Bytes,
     Slice,
     Producer,
@@ -42,7 +44,9 @@ impl Method {
     runtime_methods! {
         [pub(super) fn] class,name,descriptor=>Self;
         (Component,"getToolkit","()Ljava/awt/Toolkit;")=>Self::ComponentToolkit,
-        (Component,"getFontMetrics",METRICS)=>Self::Metrics,
+        (Component,"getFontMetrics",METRICS)=>Self::Metrics(true),
+        (Toolkit | Window,"isAlwaysOnTopSupported","()Z")=>Self::AlwaysOnTop,
+        (Toolkit,"isFrameStateSupported","(I)Z")=>Self::FrameState,
         (HeadlessToolkit,"getScreenSize","()Ljava/awt/Dimension;")=>Self::ScreenSize,
         (HeadlessToolkit,"getScreenResolution","()I")=>Self::Resolution,
         (HeadlessToolkit,"getColorModel","()Ljava/awt/image/ColorModel;")=>Self::Model,
@@ -50,7 +54,7 @@ impl Method {
         (Toolkit,"getProperty","(Ljava/lang/String;Ljava/lang/String;)Ljava/lang/String;")=>Self::Property,
         (Toolkit,"createImage","([B)Ljava/awt/Image;")=>Self::Bytes,
         (HeadlessToolkit,"getFontList",FONTS)=>Self::Fonts,
-        (HeadlessToolkit,"getFontMetrics",METRICS)=>Self::Metrics,
+        (HeadlessToolkit,"getFontMetrics",METRICS)=>Self::Metrics(false),
         (HeadlessToolkit,"createImage",BYTES)=>Self::Slice,
         (HeadlessToolkit,"createImage",PRODUCER)=>Self::Producer,
         (HeadlessToolkit,"createImage"|"getImage",FILE|URL)=>Self::Load(name=="getImage",descriptor==FILE),
@@ -78,7 +82,11 @@ impl Method {
                 "()Ljava/awt/Toolkit;",
                 l,
             )?)),
-            Self::Model | Self::Resolution | Self::ScreenSize => {
+            Self::AlwaysOnTop => c.extend([
+                Call(static_call(class, ENVIRONMENT, "isHeadless", "()Z", l)?),
+                I32Eqz,
+            ]),
+            Self::Model | Self::Resolution | Self::ScreenSize | Self::FrameState => {
                 c.extend([
                     Call(static_call(class, ENVIRONMENT, "isHeadless", "()Z", l)?),
                     If(EMPTY),
@@ -93,6 +101,8 @@ impl Method {
                         "()Ljava/awt/image/ColorModel;",
                         l,
                     )?)),
+                    // The browser implements the three independent Frame state bits.
+                    Self::FrameState => c.extend([LocalGet(1), I32Const(7), I32LeU]),
                     Self::Resolution => c.push(I32Const(96)), // Browser layout uses CSS pixels.
                     Self::ScreenSize => {
                         use crate::wasm::{archive_runtime::Import, bytecode::arrays::ARRAY_HEAP};
@@ -178,8 +188,19 @@ impl Method {
                     array_size: 5,
                 });
             }
-            Self::Metrics => {
+            Self::Metrics(component) => {
                 nonnull(1, l, c);
+                if component && l.browser.is_some() {
+                    // Only displayed controls have a browser font. Detached
+                    // components and offscreen graphics use server metrics.
+                    c.extend([
+                        LocalGet(0),
+                        Call(virtual_call(Builtin::Desktop(Component), "isShowing", "()Z", l)?),
+                        If(EMPTY), LocalGet(1), I32Const(0), I32Const(0), NIL, I32Const(0), NIL,
+                        StructNew(l.builtin_instance(Builtin::Desktop(BrowserFontMetrics))),
+                        Return, End,
+                    ]);
+                }
                 metrics::new_metrics(1, l, c);
             }
             Self::Bytes => {
@@ -211,7 +232,7 @@ impl Method {
             }
             Self::Producer => {
                 nonnull(1, l, c);
-                c.extend([LocalGet(1), NIL, StructNew(l.builtin_instance(IMAGE))]);
+                c.extend([F32Const(0.5.into()), LocalGet(1), NIL, StructNew(l.builtin_instance(IMAGE))]);
             }
             Self::Load(cache, file) => {
                 nonnull(1, l, c);
@@ -345,6 +366,7 @@ fn wrap<R: Read + Seek>(
         StructNewDefault(vector),
         LocalTee(tmp),
         Call(init),
+        F32Const(0.5.into()),
         LocalGet(input),
         NIL,
         LocalGet(tmp),

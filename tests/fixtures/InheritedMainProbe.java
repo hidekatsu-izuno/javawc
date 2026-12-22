@@ -64,3 +64,14 @@ class ReabstractedMain implements UpdatedBase {
 }
 class UncaughtConflict implements MainDefault, UpdatedMain {}
 class UncaughtReabstraction implements UpdatedBase {}
+
+class MainContainer {
+    class Inner extends InstanceBase {
+        Inner() { throw new AssertionError("unexpected construction"); }
+    }
+    abstract class AbstractInner extends InstanceBase {}
+    static class Nested extends InstanceBase {}
+    class OwnMain {
+        void main() { throw new AssertionError("unexpected invocation"); }
+    }
+}

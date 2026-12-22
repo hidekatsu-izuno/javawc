@@ -113,6 +113,7 @@ pub(super) fn create_image<R: Read + Seek>(
         c.push(W::End);
     }
     let raster = l.classes.load_builtin(RASTER);
+    c.push(W::F32Const(0.5.into()));
     for field in 0..6 {
         rectangle::get(raster, 4, field, c);
     }

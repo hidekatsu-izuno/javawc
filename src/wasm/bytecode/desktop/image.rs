@@ -25,13 +25,15 @@ use surface_index::DESCRIPTOR as INDEX_SURFACE;
 
 pub(super) const GRAPHICS_OPERATIONS: Builtin = gray::CONVERSIONS;
 pub(super) const BLIT: i32 = fill::BLIT;
+pub(super) const SOLID_FLAG: i32 = 1 << 24;
 pub(super) const DRAW_RECTANGLE: &str = fill::DRAW;
 pub(super) const RECTANGLE_ARGS: &str = fill::ARGS;
 pub(super) const DRAW_LINE: &str = line::DRAW;
 pub(super) const LINE_ARGS: &str = line::ARGS;
 
 /// Wrap a tightly packed Canvas surface in a TYPE_INT_ARGB image.
-pub(super) fn canvas_surface(
+pub(super) fn canvas_surface<R: Read + Seek>(
+    linker: &mut Linker<R>,
     class: u32,
     image: u32,
     width: u32,
@@ -40,6 +42,7 @@ pub(super) fn canvas_surface(
     code: &mut Vec<W<'static>>,
 ) {
     code.extend([W::StructNewDefault(class), W::LocalSet(image)]);
+    priority::initialize(image, linker, code);
     for (field_index, value) in [
         (WIDTH, W::LocalGet(width)),
         (HEIGHT, W::LocalGet(height)),
@@ -100,6 +103,7 @@ const SHORT_RGB_565: i32 = 8;
 #[derive(Clone, Copy)]
 pub(in crate::wasm::bytecode) enum Method {
     Abstract,
+    Priority(bool),
     BufferBits,
     LookupBase,
     LookupInit(bool, bool),
@@ -153,6 +157,8 @@ impl Method {
         (Kernel, "getYOrigin", "()I") => Self::KernelOrigin(HEIGHT),
         (Kernel, "getKernelData", "([F)[F") => Self::KernelData,
         (Kernel, "clone", "()Ljava/lang/Object;") => Self::KernelCopy,
+        (Image,"getAccelerationPriority","()F")=>Self::Priority(false),
+        (Image,"setAccelerationPriority","(F)V")=>Self::Priority(true),
         (Image,"getProperty",PROPERTY)=>Self::Abstract,
         (BufferedImage,"getProperty",PROPERTY | "(Ljava/lang/String;)Ljava/lang/Object;")=>Self::Resolution(Resolution::Property),
         (RenderedImage,"getProperty","(Ljava/lang/String;)Ljava/lang/Object;")=>Self::Abstract,
@@ -231,7 +237,23 @@ impl Method {
         linker: &mut Linker<R>,
         code: &mut Vec<W<'static>>,
     ) -> Result<Vec<ValType>> {
+        if matches!(self, Self::Init | Self::IndexedInit | Self::AttachedInit |
+            Self::Resolution(Resolution::Constructor | Resolution::Init(_))) {
+            priority::initialize(0,linker,code);
+        }
         match self {
+            Self::Priority(false) => read(class,0,code),
+            Self::Priority(true) => {
+                code.extend([
+                    W::LocalGet(1), W::F32Const(0.0.into()), W::F32Lt,
+                    W::LocalGet(1), W::F32Const(1.0.into()), W::F32Gt,
+                    W::I32Or, W::If(BlockType::Empty),
+                ]);
+                exceptions::throw_new_with_message(linker.exception(Builtin::IllegalArgumentException),
+                    literal("Priority must be a value between 0 and 1, inclusive",linker),code);
+                code.push(W::End);
+                write(class,0,[W::LocalGet(1)],code);
+            }
             Self::Resolution(op) => return op.emit(class, linker, code),
             Self::Abstract => code.push(W::Unreachable),
             Self::AdjustAlpha=>return Ok(color_model::coerce::adjust(linker,code)),

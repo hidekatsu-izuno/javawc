@@ -96,44 +96,8 @@ pub(super) fn open<R: Read + Seek>(
     open_arguments(false, l, c)?;
     c.extend([Call(l.import(Import::AsymmetricOpen)), LocalSet(kind)]);
     open_status(status, l, c);
-    // The algorithm IDs follow the OpenSSL key handle ABI in signature/keys.rs.
-    c.extend([
-        LocalGet(kind),
-        I32Const(1),
-        I32LeU,
-        If(BlockType::Result(PAYLOAD)),
-        literal("SunRsaSign", l),
-        Else,
-        LocalGet(kind),
-        I32Const(3),
-        I32Eq,
-        If(BlockType::Result(PAYLOAD)),
-        literal("SUN", l),
-        Else,
-        LocalGet(kind),
-        I32Const(sig::DH),
-        I32Eq,
-        If(BlockType::Result(PAYLOAD)),
-        literal("SunJCE", l),
-        Else,
-        literal("SunEC", l),
-        End,
-        End,
-        End,
-        Call(static_call(
-            caller,
-            Builtin::SecurityDomain(Security::Security),
-            "getProvider",
-            "(Ljava/lang/String;)Ljava/security/Provider;",
-            l,
-        )?),
-    ]);
-    if mode == 0 {
-        c.push(LocalSet(provider));
-        nonnull_with(provider, MISSING, l, c);
-    } else {
-        c.extend([LocalGet(provider), RefEq, I32Eqz]);
-        fail_if(MISSING, l, c);
+    select_builtin(caller, mode, provider, kind, true, l, c)?;
+    if mode != 0 {
         c.push(End);
     }
     c.extend([LocalGet(0), LocalGet(kind)]);

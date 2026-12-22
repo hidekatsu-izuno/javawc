@@ -28,6 +28,7 @@ public class ProxyRejectionProbe {
     }
     public static void main(String[] args) {
         Class<?>[] tooMany = new Class<?>[65536];
+        check(tooMany);
         java.util.Arrays.fill(tooMany, Runnable.class);
         check(tooMany);
         checkWith(null, Example.class);

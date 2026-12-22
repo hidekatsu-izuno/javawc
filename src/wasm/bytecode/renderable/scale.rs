@@ -321,6 +321,7 @@ pub(in crate::wasm::bytecode) fn instance<T: Read + Seek>(
         )?,
         LocalGet(4),
         Call(init),
+        F32Const(0.5.into()),
         LocalGet(5),
         NIL,
         StructNew(l.builtin_instance(B(ToolkitImage))),

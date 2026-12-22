@@ -1082,6 +1082,27 @@ impl DefinitionHierarchy {
         self.same_package(result, linker, code)?;
         code.extend([W::I32Eqz, W::If(BlockType::Empty)]);
         self.throw(Builtin::IllegalAccessError, self.name, linker, code);
+        if linker.classes.target_release() >= 9 {
+            // Public supertypes still require a runtime export to the defining
+            // module. A qualified export to a later layer may not be active.
+            let module = Builtin::Language(crate::wasm::bytecode::language::Class::Module);
+            let exported = documents::virtual_call(
+                module,
+                "isExported",
+                "(Ljava/lang/String;Ljava/lang/Module;)Z",
+                linker,
+            )?;
+            code.push(W::Else);
+            documents::field(self.class, MODULE, result, code);
+            documents::field(self.class, super::lookup::PACKAGE_NAME, result, code);
+            code.extend([
+                W::LocalGet(self.module),
+                W::Call(exported),
+                W::I32Eqz,
+                W::If(BlockType::Empty),
+            ]);
+            self.throw(Builtin::IllegalAccessError, self.name, linker, code);
+        }
         code.push(W::End);
 
         documents::field(self.class, FLAGS, result, code);

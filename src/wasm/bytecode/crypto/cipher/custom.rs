@@ -474,13 +474,6 @@ pub(super) fn open<R: Read + Seek>(
 
     let cipher_ty = instance(Cipher, linker);
     let spi_ty = linker.classes.load_builtin(SPI);
-    let get_prov = static_call(
-        class,
-        SECURITY,
-        "getProvider",
-        "(Ljava/lang/String;)Ljava/security/Provider;",
-        linker,
-    )?;
     let get_service = virtual_call(
         PROVIDER,
         "getService",
@@ -546,9 +539,9 @@ pub(super) fn open<R: Read + Seek>(
     // Check SunJCE native cipher if provider == SunJCE.
     code.extend([
         LocalGet(provider),
-        literal("SunJCE", linker),
-        Call(get_prov),
-        RefEq,
+        RefTestNonNull(HeapType::Concrete(
+            linker.classes.load_builtin(Builtin::SecurityDomain(Security::SunJce)),
+        )),
         If(E),
     ]);
     chars(0, linker, code)?;

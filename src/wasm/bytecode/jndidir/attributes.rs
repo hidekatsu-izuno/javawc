@@ -43,6 +43,37 @@ fn cursor<R: Read + Seek>(
         ]);
         field(class, 1, 0, c);
         c.extend([W::I32Const(1), W::I32Add, store(class, 1)]);
+        if !l.bean_discovery.environment.entries.is_empty() {
+            // A WAR listing stores the context at index zero and relative
+            // NameClassPairs after it. Resolve values only as next() consumes them.
+            field(class, 2, 0, c);
+            c.extend([
+                W::I32Const(BINDINGS),
+                W::I32Eq,
+                W::If(BlockType::Empty),
+                W::LocalGet(1),
+                call(contract("javax/naming/NameClassPair"), "getName", TEXT, l)?,
+                W::LocalTee(1),
+                W::RefNull(NULL_REF),
+                W::RefNull(NULL_REF),
+                W::I32Const(1),
+            ]);
+            field(class, 0, 0, c);
+            c.extend([
+                W::I32Const(0),
+                list("get", GET, l)?,
+                W::LocalGet(1),
+                call(
+                    contract("javax/naming/Context"),
+                    "lookup",
+                    "(Ljava/lang/String;)Ljava/lang/Object;",
+                    l,
+                )?,
+                W::StructNew(l.builtin_instance(contract("javax/naming/Binding"))),
+                W::Return,
+                W::End,
+            ]);
+        }
         field(class, 2, 0, c);
         c.extend([
             W::If(BlockType::Result(PAYLOAD)),

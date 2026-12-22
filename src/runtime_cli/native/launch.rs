@@ -180,6 +180,16 @@ fn command<const SYSTEM_HOST: bool>(app: &'static Application) -> Result<ExitCod
         ),
         program.to_string_lossy().into_owned(),
     )];
+    let desktop =
+        binary_servlet::section(app.metadata, javawc::wasm::archive_runtime::DESKTOP_SECTION)
+            .is_some();
+    env.push((
+        format!(
+            "{}java.awt.headless",
+            javawc::wasm::SYSTEM_PROPERTY_ENV_PREFIX
+        ),
+        (!desktop).to_string(),
+    ));
     let command = std::iter::once(program.as_os_str())
         .chain(args.iter().map(OsString::as_os_str))
         .map(|s| s.to_string_lossy())
@@ -272,7 +282,9 @@ fn serve(app: &'static Application) -> Result<ExitCode, String> {
                 runtime_cli::parse_listen(option, &mut args, &mut addr)?;
             }
             Some("--allow-net") => {
-                let spec = args.next().ok_or("--allow-net requires HOST[:PORT] or CIDR")?;
+                let spec = args
+                    .next()
+                    .ok_or("--allow-net requires HOST[:PORT] or CIDR")?;
                 network.add(spec.to_str().ok_or("--allow-net requires UTF-8")?)?;
             }
             Some("--ipp-uri") => archive::ipp::configure(args.next())?,

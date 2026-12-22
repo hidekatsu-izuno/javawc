@@ -10,6 +10,7 @@ public class BrowserInput implements InputMethodListener {
     private final TextField field = new TextField("ABC", 16);
     private final Label status = new Label("Waiting");
     private int edits;
+    private AttributedCharacterIterator selection;
 
     public static void main(String[] args) { new BrowserInput().open(); }
 
@@ -30,6 +31,11 @@ public class BrowserInput implements InputMethodListener {
         frame.add(disable);
         frame.add(status);
         InputMethodRequests requests = field.getInputMethodRequests();
+        selection = requests.getSelectedText(null);
+        try {
+            requests.getCommittedText(0, 4, null);
+            throw new AssertionError();
+        } catch (IllegalArgumentException expected) {}
         if (requests.getCommittedTextLength() != 3 || requests.getSelectedText(null).first() != 'B' ||
                 requests.getCommittedText(0, 1, null).first() != 'A' || field.getInputContext() != frame.getInputContext() ||
                 field.getInputMethodListeners()[0] != this || !InputMethodHighlight.SELECTED_RAW_TEXT_HIGHLIGHT.isSelected() ||
@@ -65,6 +71,12 @@ public class BrowserInput implements InputMethodListener {
         String s = "";
         if (it != null) {
             for (char c = it.first(); c != AttributedCharacterIterator.DONE; c = it.next()) s += c;
+        }
+        if (e.getCommittedCharacterCount() > 0) {
+            InputMethodRequests requests = field.getInputMethodRequests();
+            if (requests.getInsertPositionOffset() != field.getCaretPosition() ||
+                    requests.getCommittedTextLength() != field.getText().length() ||
+                    selection.first() != 'B' || selection.next() != 'C') throw new AssertionError();
         }
         status.setText(s + " committed " + e.getCommittedCharacterCount() + " edits " + edits);
     }

@@ -9,7 +9,7 @@ use wasmtime::{Instance, Linker, Store};
 
 #[derive(Default)]
 pub(super) struct Libraries {
-    modules: Vec<(String, Vec<u8>)>,
+    pub(super) modules: Vec<(String, Vec<u8>)>,
     resources: Option<Vec<u8>>,
 }
 

@@ -28,33 +28,44 @@ impl Method {
         code: &mut Vec<W<'static>>,
     ) -> Result<Vec<ValType>> {
         match self {
-            Self::Find => find(linker, code),
+            Self::Find => {
+                code.extend([
+                    W::LocalGet(0),
+                    W::Call(virtual_call(
+                        Builtin::Class,
+                        "getMethods",
+                        "()[Ljava/lang/reflect/Method;",
+                        linker,
+                    )?),
+                    W::LocalGet(1),
+                    W::LocalGet(2),
+                    W::LocalGet(3),
+                    W::Call(linker.find_bean_method()),
+                ]);
+                Ok(Vec::new())
+            }
             Self::Decapitalize => decapitalize(linker, code),
         }
     }
 }
 
-fn find<R: Read + Seek>(
+// The caller supplies the method array. Event discovery can reuse its
+// snapshot without requesting an unrestricted Class.getMethods lookup.
+pub(in crate::wasm::bytecode) fn find_in_methods<R: Read + Seek>(
     linker: &mut Linker<R>,
-    code: &mut Vec<W<'static>>,
-) -> Result<Vec<ValType>> {
-    const METHODS: u32 = 4;
-    const COUNT: u32 = 5;
-    const INDEX: u32 = 6;
-    const BEST: u32 = 7;
-    const CANDIDATE: u32 = 8;
-    const TYPES: u32 = 9;
-    const OWNER: u32 = 10;
-    const BEST_OWNER: u32 = 11;
-    const ARG: u32 = 12;
+) -> Result<Body> {
+    let mut code = Vec::new();
+    const METHODS: u32 = 0;
+    const COUNT: u32 = 4;
+    const INDEX: u32 = 5;
+    const BEST: u32 = 6;
+    const CANDIDATE: u32 = 7;
+    const TYPES: u32 = 8;
+    const OWNER: u32 = 9;
+    const BEST_OWNER: u32 = 10;
+    const ARG: u32 = 11;
     let methods = linker.classes.load("[Ljava/lang/reflect/Method;")?;
     let types = linker.classes.load("[Ljava/lang/Class;")?;
-    let get_methods = virtual_call(
-        Builtin::Class,
-        "getMethods",
-        "()[Ljava/lang/reflect/Method;",
-        linker,
-    )?;
     let name = virtual_call(Builtin::Method, "getName", GET_STRING, linker)?;
     let equal = virtual_call(Builtin::String, "equals", EQUALS, linker)?;
     let parameters = virtual_call(Builtin::Method, "getParameterTypes", PARAMETERS, linker)?;
@@ -70,9 +81,7 @@ fn find<R: Read + Seek>(
         linker,
     )?;
     code.extend([
-        W::LocalGet(0),
-        W::Call(get_methods),
-        W::LocalTee(METHODS),
+        W::LocalGet(METHODS),
         cast(methods),
         W::ArrayLen,
         W::LocalSet(COUNT),
@@ -200,18 +209,21 @@ fn find<R: Read + Seek>(
         W::End,
         W::End,
         W::LocalGet(BEST),
+        W::End,
     ]);
-    Ok(vec![
-        PAYLOAD,
-        ValType::I32,
-        ValType::I32,
-        PAYLOAD,
-        PAYLOAD,
-        PAYLOAD,
-        PAYLOAD,
-        PAYLOAD,
-        ValType::I32,
-    ])
+    Ok(Body::new(
+        [
+            ValType::I32,
+            ValType::I32,
+            PAYLOAD,
+            PAYLOAD,
+            PAYLOAD,
+            PAYLOAD,
+            PAYLOAD,
+            ValType::I32,
+        ],
+        code,
+    ))
 }
 
 fn decapitalize<R: Read + Seek>(

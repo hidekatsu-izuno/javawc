@@ -2253,6 +2253,12 @@ fn emit<'a, R: Read + Seek>(
                     {
                         return Ok(Flow::Next);
                     }
+                    if matches!(kind, CallKind::Interface(_) | CallKind::Virtual)
+                        && let Some(wrapped) = link.decorator_self_call(owner, current, function, method)
+                    {
+                        code.extend([W::LocalGet(0), W::Call(wrapped)]);
+                        return Ok(Flow::Next);
+                    }
                     if !hash_receiver.is_some_and(|hint| link.literal_hash(hint, function, code)) {
                         code.push(W::Call(function));
                     }

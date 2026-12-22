@@ -1,18 +1,39 @@
-//! Link an existing JAR entry directly. The server executes the Wasm command
-//! once per WebSocket session. Both launch modes use the same Rust builtins.
+//! Link a display entry and retain its chosen host in the artifact.
 use super::*;
 use crate::java::classfile::ClassFile;
 
 pub fn compile_binary_browser<R: Read + Seek>(
-    mut archive: BinaryArchive<R>,
+    archive: BinaryArchive<R>,
     target: JavaVersion,
     preview: bool,
     remap: bool,
     selection: &str,
 ) -> Result<Vec<u8>> {
+    compile_binary_display(
+        archive,
+        target,
+        preview,
+        remap,
+        selection,
+        archive_runtime::DisplayTarget::Web,
+    )
+}
+
+pub fn compile_binary_display<R: Read + Seek>(
+    mut archive: BinaryArchive<R>,
+    target: JavaVersion,
+    preview: bool,
+    remap: bool,
+    selection: &str,
+    display: archive_runtime::DisplayTarget,
+) -> Result<Vec<u8>> {
+    let section = match display {
+        archive_runtime::DisplayTarget::Web => archive_runtime::BROWSER_SECTION,
+        archive_runtime::DisplayTarget::Desktop => archive_runtime::DESKTOP_SECTION,
+    };
     ensure!(
         archive.kind() == Kind::Jar,
-        "browser compilation requires a plain JAR"
+        "display compilation requires a plain JAR"
     );
     let (kind, binary) = selection
         .split_once(':')
@@ -21,8 +42,8 @@ pub fn compile_binary_browser<R: Read + Seek>(
         "main" | "applet" => {}
         _ => bail!("invalid display entry kind"),
     }
-    let name = binary.replace('.', "/");
     let index = archive.class_index();
+    let name = binary.replace('.', "/");
     let &(unit, entry) = index
         .candidates(&name)
         .first()
@@ -64,7 +85,7 @@ pub fn compile_binary_browser<R: Read + Seek>(
             && Builtin::provided(ty, target.release(), false).is_none()
         {
             bail!(
-                "{} is currently unsupported by the Rust browser runtime",
+                "{} is currently unsupported by the Rust display runtime",
                 ty.replace('/', ".")
             );
         }
@@ -114,7 +135,7 @@ pub fn compile_binary_browser<R: Read + Seek>(
         &[("_start", root)],
         &[
             (archive_runtime::COMMAND_SECTION, &[]),
-            (archive_runtime::BROWSER_SECTION, selection.as_bytes()),
+            (section, selection.as_bytes()),
         ],
     )
 }

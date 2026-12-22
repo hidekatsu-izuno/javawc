@@ -1,0 +1,439 @@
+//! Resolve inherited AWT styles against the current tree, including after
+//! reparenting. An explicit null restores inheritance.
+use super::*;
+use crate::wasm::{
+    archive_runtime::Import,
+    bytecode::{arrays::ARRAY_HEAP, documents::nonnull},
+};
+use W::*;
+const E: BlockType = BlockType::Empty;
+const REF: BlockType = BlockType::Result(PAYLOAD);
+const FACE: Builtin = Builtin::Desktop(Font);
+const FM: Builtin = Builtin::Desktop(FontMetrics);
+pub(super) const FG: u32 = 64;
+pub(super) const BG: u32 = 65;
+#[derive(Clone, Copy)]
+pub(in crate::wasm::bytecode) enum Op {
+    Get(u32),
+    IsSet(u32),
+    Advance,
+    Line(u32),
+    Widths,
+}
+
+fn resolve(class: u32, node: u32, scratch: u32, slot: u32, c: &mut Vec<W<'static>>) {
+    c.extend([LocalGet(node), LocalSet(scratch), Block(REF), Loop(E)]);
+    field(class, slot, scratch, c);
+    c.extend([RefIsNull, I32Eqz, If(E)]);
+    field(class, slot, scratch, c);
+    c.extend([Br(2), End]);
+    field(class, PARENT, scratch, c);
+    c.extend([LocalTee(scratch), RefIsNull, I32Eqz, BrIf(0), End, NIL, End]);
+}
+
+// Both messages use the same CSS font description. Keep a tab in the font
+// name from being mistaken for the start of the text to measure.
+fn spec<R: Read + Seek>(
+    font: u32,
+    number: u32,
+    l: &mut Linker<R>,
+    c: &mut Vec<W<'static>>,
+) -> Result<()> {
+    c.extend([
+        LocalGet(font),
+        Call(virtual_call(FACE, "getStyle", "()I", l)?),
+        Call(number),
+        literal("\t", l),
+        LocalGet(font),
+        Call(virtual_call(FACE, "getSize2D", "()F", l)?),
+        Call(static_call(
+            l.classes.load_builtin(FACE),
+            Builtin::String,
+            "valueOf",
+            "(F)Ljava/lang/String;",
+            l,
+        )?),
+        literal("\t", l),
+        LocalGet(font),
+        Call(virtual_call(FACE, "getName", STRING, l)?),
+        I32Const(9),
+        I32Const(32),
+        Call(virtual_call(
+            Builtin::String,
+            "replace",
+            "(CC)Ljava/lang/String;",
+            l,
+        )?),
+        Call(l.concatenate_strings(5)),
+    ]);
+    Ok(())
+}
+
+// Append the six Java2D coefficients only for transformed fonts. The
+// browser applies them to the text, leaving the control and hit area intact.
+fn appearance_matrix<R: Read + Seek>(
+    font: u32,
+    scratch: u32,
+    l: &mut Linker<R>,
+    c: &mut Vec<W<'static>>,
+) -> Result<()> {
+    let tx = l.classes.load_builtin(Builtin::Desktop(AffineTransform));
+    let number = static_call(
+        l.classes.load_builtin(FACE),
+        Builtin::String,
+        "valueOf",
+        "(D)Ljava/lang/String;",
+        l,
+    )?;
+    c.extend([
+        LocalGet(font),
+        Call(virtual_call(FACE, "isTransformed", "()Z", l)?),
+        If(REF),
+        LocalGet(font),
+        Call(virtual_call(
+            FACE,
+            "getTransform",
+            "()Ljava/awt/geom/AffineTransform;",
+            l,
+        )?),
+        LocalSet(scratch),
+    ]);
+    for slot in 0..6 {
+        c.push(literal("\t", l));
+        field(tx, slot, scratch, c);
+        c.push(Call(number));
+    }
+    c.extend([
+        Call(l.concatenate_strings(12)),
+        Else,
+        literal("", l),
+        End,
+        Call(l.concatenate_strings(2)),
+    ]);
+    Ok(())
+}
+
+// The HTML client reports untransformed CSS measurements in 1/64 px
+// for transformed fonts. Round once, after projection onto the baseline.
+struct Projection {
+    width: u32,
+    height: u32,
+    shift: u32,
+    script: u32,
+    width_sq: u32,
+}
+impl Projection {
+    fn new(locals: &mut Vec<ValType>, text: bool) -> Self {
+        let width = locals.len() as u32 + 1 + u32::from(text);
+        locals.extend([
+            ValType::F64,
+            ValType::F64,
+            ValType::F64,
+            ValType::I32,
+            ValType::F64,
+        ]);
+        Self {
+            width,
+            height: width + 1,
+            shift: width + 2,
+            script: width + 3,
+            width_sq: width + 4,
+        }
+    }
+
+    fn request<R: Read + Seek>(
+        &self,
+        font: u32,
+        scratch: u32,
+        widths: bool,
+        l: &mut Linker<R>,
+        c: &mut Vec<W<'static>>,
+    ) -> Result<()> {
+        c.extend([
+            LocalGet(font),
+            Call(virtual_call(FACE, "isTransformed", "()Z", l)?),
+            If(REF),
+        ]);
+        super::super::font::matrix_fields(font, scratch, false, l, c)?;
+        // The translation affects line metrics only for superscript and subscript.
+        c.extend([
+            LocalSet(self.script),
+            F64Const(0.0.into()),
+            LocalGet(self.script),
+            Select,
+            LocalSet(self.shift),
+            Drop,
+            F64Const(64.0.into()),
+            F64Div,
+            LocalSet(self.height),
+            Drop,
+            LocalTee(self.width_sq),
+            LocalGet(self.width_sq),
+            F64Mul,
+            LocalSet(self.width_sq),
+            LocalTee(self.width),
+            LocalGet(self.width),
+            F64Mul,
+            LocalGet(self.width_sq),
+            F64Add,
+            F64Sqrt,
+            F64Const(64.0.into()),
+            F64Div,
+            LocalSet(self.width),
+            literal(
+                if widths {
+                    "metrics\twidths64\t"
+                } else {
+                    "metrics\ttext64\t"
+                },
+                l,
+            ),
+            Else,
+            F64Const(1.0.into()),
+            LocalSet(self.width),
+            F64Const(1.0.into()),
+            LocalSet(self.height),
+            literal(
+                if widths {
+                    "metrics\twidths\t"
+                } else {
+                    "metrics\ttext\t"
+                },
+                l,
+            ),
+            End,
+        ]);
+        Ok(())
+    }
+
+    fn pixels(&self, slot: u32, c: &mut Vec<W<'static>>) {
+        c.extend([
+            F64ConvertI32S,
+            LocalGet(if slot == 4 { self.width } else { self.height }),
+            F64Mul,
+        ]);
+        if slot != 4 {
+            c.extend([
+                LocalGet(self.shift),
+                if slot == 1 { F64Sub } else { F64Add },
+            ]);
+        }
+        c.extend([F64Const(0.5.into()), F64Add, F64Floor, I32TruncSatF64S]);
+    }
+}
+
+pub(super) fn render<R: Read + Seek>(
+    node: u32,
+    tmp: u32,
+    number: u32,
+    to_chars: u32,
+    exchange: u32,
+    l: &mut Linker<R>,
+    c: &mut Vec<W<'static>>,
+) -> Result<()> {
+    let class = l.classes.load_builtin(COMPONENT);
+    let (fg, bg, cursor, font) = (tmp, tmp + 1, tmp + 2, tmp + 3);
+    c.push(I32Const(0));
+    for (slot, local) in [(FG, fg), (BG, bg), (drag::CURSOR, cursor), (FONT, font)] {
+        resolve(class, node, local, slot, c);
+        c.extend([LocalTee(local), RefIsNull, I32Eqz, I32Or]);
+    }
+    c.extend([If(E), literal("appearance\t", l)]);
+    field(class, ID, node, c);
+    c.push(Call(number));
+    for local in [fg, bg, cursor] {
+        let (kind, name, unset) = if local == cursor {
+            (AwtCursor, "getType", "-1")
+        } else {
+            (Color, "getRGB", "")
+        };
+        c.extend([
+            literal("\t", l),
+            LocalGet(local),
+            RefIsNull,
+            If(REF),
+            literal(unset, l),
+            Else,
+            LocalGet(local),
+            Call(virtual_call(Builtin::Desktop(kind), name, "()I", l)?),
+            Call(number),
+            End,
+        ]);
+    }
+    c.extend([
+        literal("\t", l),
+        LocalGet(font),
+        RefIsNull,
+        If(REF),
+        literal("0\t0\t", l),
+        Else,
+    ]);
+    spec(font, number, l, c)?;
+    appearance_matrix(font, fg, l, c)?;
+    c.extend([End, Call(l.concatenate_strings(10))]);
+    display::send(to_chars, exchange, c);
+    c.push(End);
+    Ok(())
+}
+
+impl Op {
+    pub(super) fn emit<R: Read + Seek>(
+        self,
+        class: u32,
+        l: &mut Linker<R>,
+        c: &mut Vec<W<'static>>,
+    ) -> Result<Vec<ValType>> {
+        match self {
+            Self::Get(slot) => {
+                resolve(class, 0, 1, slot, c);
+                return Ok(vec![PAYLOAD]);
+            }
+            Self::IsSet(slot) => {
+                field(class, slot, 0, c);
+                c.extend([RefIsNull, I32Eqz]);
+            }
+            Self::Line(slot) => {
+                field(class, 3, 0, c);
+                c.extend([
+                    RefIsNull,
+                    If(E),
+                    LocalGet(0),
+                    literal("Mg", l),
+                    Call(virtual_call(FM, "stringWidth", "(Ljava/lang/String;)I", l)?),
+                    Drop,
+                    End,
+                ]);
+                field(class, slot, 0, c);
+            }
+            Self::Advance | Self::Widths => {
+                if l.browser.is_none() {
+                    crate::wasm::bytecode::documents::throw(
+                        Builtin::UnsupportedOperationException,
+                        l,
+                        c,
+                    );
+                    return Ok(vec![]);
+                }
+                let widths = matches!(self, Self::Widths);
+                let (font, buf, index, output) = (2, 3, 4, 5);
+                let chars = l.classes.load("[C")?;
+                let ints = l.classes.load("[I")?;
+                let number = static_call(
+                    class,
+                    Builtin::String,
+                    "valueOf",
+                    "(I)Ljava/lang/String;",
+                    l,
+                )?;
+                if widths {
+                    field(class, 5, 0, c);
+                    c.extend([RefIsNull, If(E)]);
+                } else {
+                    nonnull(1, l, c);
+                    c.extend([
+                        LocalGet(1),
+                        Call(virtual_call(Builtin::String, "length", "()I", l)?),
+                        I32Eqz,
+                        If(E),
+                        I32Const(0),
+                        Return,
+                        End,
+                    ]);
+                    field(class, 3, 0, c);
+                    c.extend([RefIsNull, I32Eqz, If(E), LocalGet(1)]);
+                    field(class, 3, 0, c);
+                    c.extend([Call(l.string_equals()), If(E)]);
+                    field(class, 4, 0, c);
+                    c.extend([Return, End, End]);
+                }
+                field(class, 0, 0, c);
+                c.push(LocalSet(font));
+                let mut locals = if widths {
+                    vec![PAYLOAD, PAYLOAD, PAYLOAD, ValType::I32, PAYLOAD]
+                } else {
+                    vec![PAYLOAD; 2]
+                };
+                let projection = Projection::new(&mut locals, !widths);
+                projection.request(font, buf, widths, l, c)?;
+                spec(font, number, l, c)?;
+                if widths {
+                    c.push(Call(l.concatenate_strings(2)));
+                } else {
+                    c.extend([
+                        literal("\t", l),
+                        LocalGet(1),
+                        Call(l.concatenate_strings(4)),
+                    ]);
+                }
+                c.extend([
+                    Call(virtual_call(Builtin::String, "toCharArray", "()[C", l)?),
+                    RefCastNonNull(ARRAY_HEAP),
+                    RefNull(ARRAY_HEAP),
+                    I32Const(if widths { 512 } else { 6 }),
+                    l.new_array(chars),
+                    LocalTee(buf),
+                    RefCastNonNull(ARRAY_HEAP),
+                    Call(l.import(Import::BrowserExchange)),
+                    Drop,
+                ]);
+                if widths {
+                    c.extend([
+                        I32Const(256),
+                        ArrayNewDefault(ints),
+                        LocalSet(output),
+                        Loop(E),
+                        LocalGet(output),
+                        cast(ints),
+                        LocalGet(index),
+                        I32Const(1),
+                        I32ShrU,
+                    ]);
+                    measurement::integer(chars, buf, Some(index), 0, c);
+                    projection.pixels(4, c);
+                    c.extend([
+                        ArraySet(ints),
+                        LocalGet(index),
+                        I32Const(2),
+                        I32Add,
+                        LocalTee(index),
+                        I32Const(512),
+                        I32LtU,
+                        BrIf(0),
+                        End,
+                    ]);
+                    put(class, 0, 5, LocalGet(output), c);
+                    c.extend([
+                        End,
+                        I32Const(256),
+                        ArrayNewDefault(ints),
+                        LocalTee(output),
+                        cast(ints),
+                        I32Const(0),
+                    ]);
+                    field(class, 5, 0, c);
+                    c.extend([
+                        cast(ints),
+                        I32Const(0),
+                        I32Const(256),
+                        ArrayCopy {
+                            array_type_index_dst: ints,
+                            array_type_index_src: ints,
+                        },
+                        LocalGet(output),
+                    ]);
+                    return Ok(locals);
+                }
+                for (slot, offset) in [(4, 0), (1, 2), (2, 4)] {
+                    c.extend([LocalGet(0), cast(class)]);
+                    measurement::integer(chars, buf, None, offset, c);
+                    projection.pixels(slot, c);
+                    c.push(store(class, slot));
+                }
+                put(class, 0, 3, LocalGet(1), c);
+                field(class, 4, 0, c);
+                return Ok(locals);
+            }
+        }
+        Ok(vec![])
+    }
+}

@@ -1,11 +1,11 @@
 //! One browser session owns one JavaWC store. Only the server chooses an entry.
 mod canvas;
-use crate::runtime_cli::MutexExt;
 use super::{
     aot_cache::Cache,
     archive::http::{self, GuestArray, websocket::wire},
     core_host,
 };
+use crate::runtime_cli::MutexExt;
 use anyhow::{Context, Result, bail, ensure};
 use http_body_util::Full;
 use hyper::{
@@ -20,7 +20,7 @@ use javawc::wasm::archive_runtime as abi;
 use openssl::{base64, sha};
 use std::{
     convert::Infallible,
-    ffi::{OsStr, OsString},
+    ffi::OsStr,
     net::SocketAddr,
     path::PathBuf,
     sync::{Arc, Mutex},
@@ -39,23 +39,18 @@ pub(crate) fn selector(option: &str) -> Option<&'static str> {
     }
 }
 
-pub(crate) fn parse(
-    option: &str,
-    args: &mut impl Iterator<Item = OsString>,
-) -> Result<String, String> {
+pub(crate) fn parse(option: &str) -> Result<String, String> {
     let kind = selector(option).unwrap();
-    let class = match option.split_once('=') {
-        Some((_, s)) => s.to_owned(),
-        None => args
-            .next()
-            .and_then(|s| s.into_string().ok())
-            .unwrap_or_default(),
+    let Some((flag, class)) = option.split_once('=') else {
+        return Err(format!("{option} requires =CLASS"));
     };
     if class.split('.').any(str::is_empty)
         || class.contains(['/', ':', '-', '=', '\0'])
         || class.contains(char::is_whitespace)
     {
-        return Err(format!("--{kind}-class requires a Java binary class name"));
+        return Err(format!(
+            "{flag} requires a Java binary class name after '='"
+        ));
     }
     Ok(format!("{kind}:{class}"))
 }
@@ -181,7 +176,11 @@ async fn respond(
         "/view.js" => {
             let mut result = reply(
                 StatusCode::OK,
-                concat!(include_str!("browser/view.js"), "\n", include_str!("browser/gridbag.js")),
+                concat!(
+                    include_str!("browser/view.js"),
+                    "\n",
+                    include_str!("browser/gridbag.js")
+                ),
             );
             result.headers_mut().insert(
                 header::CONTENT_TYPE,
@@ -214,7 +213,9 @@ async fn respond(
         format!("{key}258EAFA5-E914-47DA-95CA-C5AB0DC85B11").as_bytes(),
     ));
     // Clients without a viewport keep the applet's own initial dimensions.
-    let viewport = request.uri().query()
+    let viewport = request
+        .uri()
+        .query()
         .and_then(|q| q.strip_prefix("viewport="))
         .and_then(|s| s.split_once('x'))
         .and_then(|(w, h)| Some([w.parse::<u16>().ok()?, h.parse::<u16>().ok()?]))
@@ -263,11 +264,16 @@ async fn respond(
                 });
             if let Err(error) = worker {
                 eprintln!("browser thread: {error}");
-            } else if let Err(error) = session(TokioIo::new(socket), input, metrics, layout, frames).await {
+            } else if let Err(error) =
+                session(TokioIo::new(socket), input, metrics, layout, frames).await
+            {
                 // A browser closing a tab can drop TCP before the close reply.
-                if !error.downcast_ref::<std::io::Error>().is_some_and(|e| matches!(
-                    e.kind(), std::io::ErrorKind::BrokenPipe | std::io::ErrorKind::ConnectionReset
-                )) {
+                if !error.downcast_ref::<std::io::Error>().is_some_and(|e| {
+                    matches!(
+                        e.kind(),
+                        std::io::ErrorKind::BrokenPipe | std::io::ErrorKind::ConnectionReset
+                    )
+                }) {
                     eprintln!("browser session: {error:#}");
                 }
             }
@@ -294,9 +300,9 @@ pub(super) struct Display {
 impl Display {
     // The display worker sleeps until an input, disconnection, or the earliest
     // repaint. An unsolicited frame must not acknowledge a pending browser edit.
-    fn read_event(
+    fn read_event<T>(
         &self,
-        caller: &mut Caller<'_, core_host::Host>,
+        caller: &mut Caller<'_, T>,
         buffer: GuestArray,
         delay: Option<i64>,
     ) -> wasmtime::Result<i32> {
@@ -304,36 +310,48 @@ impl Display {
         let events = self.events.lock_unpoisoned();
         let event = match delay {
             None => events.recv().ok(),
-            Some(ms) => match events.recv_timeout(std::time::Duration::from_millis(ms.max(0) as u64)) {
-                Ok(event) => Some(event),
-                Err(RecvTimeoutError::Disconnected) => None,
-                Err(RecvTimeoutError::Timeout) => {
-                    if self.output.blocking_send((wire::TEXT, b"refresh".to_vec())).is_err() {
-                        return Ok(-1);
+            Some(ms) => {
+                match events.recv_timeout(std::time::Duration::from_millis(ms.max(0) as u64)) {
+                    Ok(event) => Some(event),
+                    Err(RecvTimeoutError::Disconnected) => None,
+                    Err(RecvTimeoutError::Timeout) => {
+                        if self
+                            .output
+                            .blocking_send((wire::TEXT, b"refresh".to_vec()))
+                            .is_err()
+                        {
+                            return Ok(-1);
+                        }
+                        Some(vec![0, 0])
                     }
-                    Some(vec![0, 0])
                 }
-            },
+            }
         };
         let Some(event) = event else { return Ok(-1) };
         if let [_, 10, width, height] = event.as_slice() {
             *self.viewport.lock_unpoisoned() = Some([*width, *height]);
         }
-        wasmtime::ensure!(event.len() <= buffer.len(&mut *caller)? as usize, "browser event too large");
+        wasmtime::ensure!(
+            event.len() <= buffer.len(&mut *caller)? as usize,
+            "browser event too large"
+        );
         buffer.copy_i16_range_from_slice(caller, 0, &event)?;
         Ok(event.len() as i32)
     }
 
-    pub(super) fn link(display: Option<Self>, linker: &mut Linker<core_host::Host>) -> Result<()> {
+    pub(super) fn link<T: 'static>(
+        runtime: fn(&mut T) -> &mut super::archive::Runtime,
+        linker: &mut Linker<T>,
+    ) -> wasmtime::Result<()> {
         linker.func_wrap(
             abi::MODULE,
             abi::Import::BrowserExchange.name(),
-            move |mut caller: Caller<'_, core_host::Host>,
+            move |mut caller: Caller<'_, T>,
                   message: Option<GuestArray>,
                   pixels: Option<GuestArray>,
                   input: Option<GuestArray>|
                   -> wasmtime::Result<i32> {
-                let Some(display) = &display else {
+                let Some(display) = runtime(caller.data_mut()).display.clone() else {
                     return Ok(-1);
                 };
                 let frame = if let Some(text) = message {
@@ -343,24 +361,43 @@ impl Display {
                     );
                     let message = http::string(&mut caller, &text)?;
                     if let Some(args) = message.strip_prefix("argb\t") {
-                        let pixels = pixels.ok_or_else(|| wasmtime::Error::msg("missing canvas pixels"))?;
+                        let pixels =
+                            pixels.ok_or_else(|| wasmtime::Error::msg("missing canvas pixels"))?;
                         canvas::paint(&mut caller, &display.output, args, pixels, input)?;
                         return Ok(0);
                     }
                     if let Some(delay) = message.strip_prefix("paint-wait\t") {
-                        let buffer = input.ok_or_else(|| wasmtime::Error::msg("missing paint event buffer"))?;
-                        return display.read_event(&mut caller, buffer, Some(delay.parse().map_err(wasmtime::Error::new)?));
+                        let buffer = input
+                            .ok_or_else(|| wasmtime::Error::msg("missing paint event buffer"))?;
+                        return display.read_event(
+                            &mut caller,
+                            buffer,
+                            Some(delay.parse().map_err(wasmtime::Error::new)?),
+                        );
                     }
-                    if message == "layout-read" && let Some(buffer) = input.as_ref() {
-                        let report = display.reports.lock_unpoisoned()
+                    if message == "layout-read"
+                        && let Some(buffer) = input.as_ref()
+                    {
+                        let report = display
+                            .reports
+                            .lock_unpoisoned()
                             .recv_timeout(std::time::Duration::from_secs(15))
-                            .map_err(|error| wasmtime::Error::new(error).context("waiting for browser layout"))?;
-                        wasmtime::ensure!(report.len() <= buffer.len(&mut caller)? as usize, "invalid layout report");
+                            .map_err(|error| {
+                                wasmtime::Error::new(error).context("waiting for browser layout")
+                            })?;
+                        wasmtime::ensure!(
+                            report.len() <= buffer.len(&mut caller)? as usize,
+                            "invalid layout report"
+                        );
                         buffer.copy_i16_range_from_slice(&mut caller, 0, &report)?;
                         return Ok(report.len() as i32);
                     }
-                    if message == "viewport" && let Some(buffer) = input.as_ref() {
-                        let Some(size) = *display.viewport.lock_unpoisoned() else { return Ok(0) };
+                    if message == "viewport"
+                        && let Some(buffer) = input.as_ref()
+                    {
+                        let Some(size) = *display.viewport.lock_unpoisoned() else {
+                            return Ok(0);
+                        };
                         wasmtime::ensure!(buffer.len(&mut caller)? == 2, "invalid viewport buffer");
                         buffer.copy_i16_range_from_slice(&mut caller, 0, &size)?;
                         return Ok(2);
@@ -388,7 +425,10 @@ impl Display {
                     .replies
                     .lock_unpoisoned()
                     .recv_timeout(std::time::Duration::from_secs(15))?;
-                wasmtime::ensure!(reply.len() == buffer.len(&mut caller)? as usize, "invalid font reply");
+                wasmtime::ensure!(
+                    reply.len() == buffer.len(&mut caller)? as usize,
+                    "invalid font reply"
+                );
                 buffer.copy_i16_range_from_slice(&mut caller, 0, &reply)?;
                 Ok(reply.len() as i32)
             },
@@ -430,15 +470,45 @@ fn browser_event(text: &str) -> Result<Vec<u16>> {
             // Phase, component-relative coordinates, action, locality, optional plain text.
             event.extend(value.encode_utf16());
             ensure!((7..=8199).contains(&event.len()), "invalid drag event size");
-            ensure!((1..=7).contains(&event[2]) && event[5] <= 2 && event[6] <= 1, "invalid drag event");
-            ensure!(event.len() == 7 || (event[2] == 5 && event[6] == 0), "unexpected drag data");
+            ensure!(
+                (1..=7).contains(&event[2]) && event[5] <= 2 && event[6] <= 1,
+                "invalid drag event"
+            );
+            ensure!(
+                event.len() == 7 || (event[2] == 5 && event[6] == 0),
+                "unexpected drag data"
+            );
+        }
+        (8, BrowserValue::Text(value)) => {
+            event[1] = match value.as_str() {
+                "minimize" => 26,
+                "maximize" => 27,
+                "restore" => 28,
+                _ => 8,
+            };
+        }
+        (10, BrowserValue::Text(value)) if value.matches(',').count() == 3 => {
+            // A malformed drag must leave the last accepted bounds intact.
+            // Return a normal snapshot to acknowledge the pointer release.
+            event[1] = 24;
+            let mut parts = value.split(',').map(str::parse::<i32>);
+            if let (Some(Ok(x)), Some(Ok(y)), Some(Ok(w)), Some(Ok(h))) =
+                (parts.next(), parts.next(), parts.next(), parts.next())
+                && w > 0
+                && h > 0
+            {
+                event[1] = 29;
+                for n in [x, y, w, h] {
+                    event.extend([n as u16, (n >> 16) as u16]);
+                }
+            }
         }
         (10, BrowserValue::Text(value)) if value.contains(',') => {
-            let (x,y) = value.split_once(',').context("invalid scroll position")?;
+            let (x, y) = value.split_once(',').context("invalid scroll position")?;
             event[1] = 20;
-            for coord in [x,y] {
+            for coord in [x, y] {
                 let n = coord.parse::<i32>().context("invalid scroll coordinate")?;
-                event.extend([n as u16,(n >> 16) as u16]);
+                event.extend([n as u16, (n >> 16) as u16]);
             }
         }
         (10, BrowserValue::Text(value)) => {
@@ -454,23 +524,38 @@ fn browser_event(text: &str) -> Result<Vec<u16>> {
             let value = if op == 4 {
                 ensure!(n != 0 && n != i32::MIN, "invalid option");
                 n.abs() - 1
-            } else { n };
+            } else {
+                n
+            };
             event.extend([value as u16, (value >> 16) as u16]);
-            if op == 4 { event.push((n > 0) as u16); }
+            if op == 4 {
+                event.push((n > 0) as u16);
+            }
         }
-        (1..=3 | 6..=9 | 17 | 18, BrowserValue::Text(value)) => {
+        (1..=3 | 6 | 7 | 9 | 17 | 18, BrowserValue::Text(value)) => {
             ensure!(text.len() <= 32768, "browser event exceeds limit");
             event.extend(value.encode_utf16());
             ensure!(event.len() <= 8194, "text exceeds limit");
         }
-        (1 | 2, BrowserValue::Selection { text, start, end, backward }) => {
+        (
+            1 | 2,
+            BrowserValue::Selection {
+                text,
+                start,
+                end,
+                backward,
+            },
+        ) => {
             // Preserve the legacy text-only protocol. The guest receives
             // action/edit plus selection as a single dispatch.
             event[1] = op + 13;
             event.extend([start, end, backward as u16]);
             event.extend(text.encode_utf16());
             ensure!(event.len() <= 8197, "text exceeds limit");
-            ensure!(start <= end && usize::from(end) <= event.len() - 5, "invalid selection");
+            ensure!(
+                start <= end && usize::from(end) <= event.len() - 5,
+                "invalid selection"
+            );
         }
         (21 | 24, BrowserValue::Text(value)) if id == 0 && value.is_empty() => {}
         (11 | 22, BrowserValue::Grid { origin, rtl, axes }) => {
@@ -481,7 +566,10 @@ fn browser_event(text: &str) -> Result<Vec<u16>> {
             }
             event.extend([rtl as u16, axes[0].len() as u16, axes[1].len() as u16]);
             for (size, weight) in axes.into_iter().flatten() {
-                ensure!(size >= 0 && weight.is_finite() && weight >= 0.0, "invalid grid track");
+                ensure!(
+                    size >= 0 && weight.is_finite() && weight >= 0.0,
+                    "invalid grid track"
+                );
                 event.extend([size as u16, (size >> 16) as u16]);
                 let bits = weight.to_bits();
                 for shift in [0, 16, 32, 48] {
@@ -490,14 +578,20 @@ fn browser_event(text: &str) -> Result<Vec<u16>> {
             }
         }
         (13, BrowserValue::Metrics(values)) if id == 0 => {
-            ensure!(matches!(values.len(), 3 | 256), "invalid font metrics count");
+            ensure!(
+                matches!(values.len(), 3 | 256),
+                "invalid font metrics count"
+            );
             for n in values {
                 ensure!(n >= 0, "negative font metric");
                 event.extend([n as u16, (n >> 16) as u16]);
             }
         }
         (12 | 23, BrowserValue::Bounds(rows)) => {
-            ensure!(!rows.is_empty() && rows.len() <= 4096, "invalid bounds count");
+            ensure!(
+                !rows.is_empty() && rows.len() <= 4096,
+                "invalid bounds count"
+            );
             for (child, parent, x, y, width, height) in rows {
                 ensure!(width >= 0 && height >= 0, "invalid component size");
                 event.extend([child, parent]);
@@ -567,10 +661,16 @@ async fn session(
                 text.clear();
                 if matches!(event[1], 21..=23) {
                     // Keep synchronous measurements separate from queued user input.
-                    if event[1] != 21 { event[1] -= 11; }
-                    layout.try_send(event).context("layout report queue full or closed")?;
+                    if event[1] != 21 {
+                        event[1] -= 11;
+                    }
+                    layout
+                        .try_send(event)
+                        .context("layout report queue full or closed")?;
                 } else if event[1] == 13 {
-                    metrics.try_send(event[2..].to_vec()).context("unexpected font metrics")?;
+                    metrics
+                        .try_send(event[2..].to_vec())
+                        .context("unexpected font metrics")?;
                 } else {
                     input
                         .try_send(event)

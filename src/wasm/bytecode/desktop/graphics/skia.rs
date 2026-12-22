@@ -33,6 +33,7 @@ pub(super) fn font<R: Read + Seek>(
     code.extend([
         W::I32Const(0),
         W::Call(linker.import(Import::FontOpen)),
+        W::I32Const(12), crate::wasm::bytecode::NIL, crate::wasm::bytecode::NIL, W::I32Const(0),
         W::StructNew(linker.builtin_instance(Builtin::Desktop(Font))),
         W::StructSet {
             struct_type_index: class,
@@ -50,12 +51,12 @@ pub(super) fn draw<R: Read + Seek>(
     linker: &mut Linker<R>,
     code: &mut Vec<W<'static>>,
 ) -> Result<Vec<ValType>> {
-    let blit = matches!(method, Method::Blit(_));
+    let blit = matches!(method, Method::Blit { .. });
     let target = match method {
         Method::Path(_) => 2,
-        Method::Curve(_) | Method::Blit(true) => 7,
-        Method::Blit(false)
-        | Method::Oval(_)
+        Method::Curve(_) => 7,
+        Method::Blit { coordinates, background } => 3 + coordinates + u32::from(background),
+        Method::Oval(_)
         | Method::Fill(_)
         | Method::Line
         | Method::Outline => 5,
@@ -116,7 +117,7 @@ pub(super) fn draw<R: Read + Seek>(
                 W::Call(linker.import(Import::GraphicsPath)),
             ]);
         }
-        Method::Blit(scale) => {
+        Method::Blit { coordinates, background } => {
             code.extend([
                 W::LocalGet(1),
                 W::RefIsNull,
@@ -164,10 +165,18 @@ pub(super) fn draw<R: Read + Seek>(
                 W::Return,
                 W::End,
             ]);
-            get(class, RASTER_TRANSFORM, code);
-            code.extend([W::RefIsNull, W::If(BlockType::Empty)]);
-            shared_blit(class, image, target, scale, draw, linker, code)?;
-            code.push(W::End);
+            let region = coordinates == 8;
+            let bg = coordinates + 2;
+            if !region {
+                get(class, RASTER_TRANSFORM, code);
+                code.push(W::RefIsNull);
+                if background {
+                    code.extend([W::LocalGet(bg), W::RefIsNull, W::I32And]);
+                }
+                code.push(W::If(BlockType::Empty));
+                shared_blit(class, image, target, coordinates == 4, draw, linker, code)?;
+                code.push(W::End);
+            }
             code.extend([W::LocalGet(1), W::I32Const(0), W::I32Const(0)]);
             field(image, 0, 1, code);
             field(image, 1, 1, code);
@@ -192,13 +201,41 @@ pub(super) fn draw<R: Read + Seek>(
                 get(class, t, code);
                 code.push(W::I32Add);
             }
-            if scale {
-                code.extend([W::LocalGet(4), W::LocalGet(5)]);
-            } else {
-                field(image, 0, 1, code);
-                field(image, 1, 1, code);
+            match coordinates {
+                2 => {
+                    field(image, 0, 1, code);
+                    field(image, 1, 1, code);
+                }
+                4 => code.extend([W::LocalGet(4), W::LocalGet(5)]),
+                8 => {
+                    for i in [2, 3] {
+                        code.extend([W::LocalGet(i + 2), W::LocalGet(i), W::I32Sub]);
+                    }
+                }
+                _ => unreachable!(),
             }
-            code.push(W::Call(linker.import(Import::GraphicsImage)));
+            if region || background {
+                if region {
+                    code.extend((6..=9).map(W::LocalGet));
+                } else {
+                    code.extend([W::I32Const(0), W::I32Const(0)]);
+                    field(image, 0, 1, code);
+                    field(image, 1, 1, code);
+                }
+                // A negative i64 distinguishes null from every unsigned ARGB value.
+                if background {
+                    code.extend([
+                        W::LocalGet(bg), W::RefIsNull, W::If(BlockType::Result(ValType::I64)),
+                        W::I64Const(-1), W::Else, W::LocalGet(bg), W::Call(color),
+                        W::I64ExtendI32U, W::End,
+                    ]);
+                } else {
+                    code.push(W::I64Const(-1));
+                }
+                code.push(W::Call(linker.import(Import::GraphicsImageRegion)));
+            } else {
+                code.push(W::Call(linker.import(Import::GraphicsImage)));
+            }
         }
         Method::Polygon(kind) => {
             let ints = linker.classes.load("[I")?;
@@ -290,6 +327,16 @@ pub(super) fn draw<R: Read + Seek>(
             }
             code.push(W::LocalSet(face));
             let ty = linker.classes.load_builtin(Builtin::Desktop(Font));
+            if !vector {
+                // A font with layout attributes needs the same shaping and
+                // tracking as TextLayout. Its draw call re-enters via a vector.
+                field(ty, 5, face, code);
+                code.push(W::RefIsNull);
+                field(ty, 6, face, code);
+                code.extend([W::RefIsNull, W::I32And, W::I32Eqz, W::If(BlockType::Empty)]);
+                text::draw_with_font(class, face, target, integer, linker, code)?;
+                code.extend([W::Return, W::End]);
+            }
             field(ty, 3, face, code);
             code.extend([W::LocalTee(mask), W::RefIsNull, W::If(BlockType::Empty)]);
             throw(Builtin::Desktop(AwtError), linker, code);
@@ -369,6 +416,13 @@ pub(super) fn draw<R: Read + Seek>(
         W::LocalGet(y),
         W::LocalGet(len),
         W::I32Const(1),
+    ]);
+    let clear = matches!(method, Method::Fill(true));
+    if !clear {
+        get(class, MODE, code);
+        code.extend([W::If(BlockType::Result(ValType::I32)), W::LocalGet(rgb), W::Else]);
+    }
+    code.extend([
         W::LocalGet(rgb),
         W::I32Const(0xffffff),
         W::I32And,
@@ -384,8 +438,13 @@ pub(super) fn draw<R: Read + Seek>(
         W::I32Const(24),
         W::I32Shl,
         W::I32Or,
-        W::I32Const(if blit { image::BLIT } else { i32::from(matches!(method, Method::Fill(true))) }),
     ]);
+    if clear {
+        code.push(W::I32Const(1));
+    } else {
+        code.push(W::End);
+        composite::span_mode(class, Some(alpha), blit, code);
+    }
     get(class, CLIP, code);
     code.push(W::Call(draw));
     if let Some(paint) = &paint {
@@ -493,8 +552,8 @@ fn shared_blit<R: Read + Seek>(
         W::LocalGet(x),
         W::ArrayGet(ints),
         W::End,
-        W::I32Const(0),
     ]);
+    composite::span_mode(class, None, true, code);
     get(class, CLIP, code);
     code.push(W::Call(draw));
     for (offset, limit) in [(x, width), (y, height)] {

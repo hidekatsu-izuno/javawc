@@ -1,11 +1,33 @@
 //! Core imports used by the Rust runtime for compiled JVM archives.
 
 pub mod tls_algorithms;
+pub mod numeric;
 
 pub mod rmi {
     // Only used by RmiRegistryCall. The flag describes the bound reference,
     // independent of the connection used to send the registry update.
     pub const TLS_TARGET: i32 = 1 << 8;
+}
+
+// FontShape mode and TextLayout metrics share the high bits.
+// Styled layouts store these flags separately for each logical run.
+pub mod font_features {
+    pub const KERNING: i32 = 64;
+    pub const LIGATURES: i32 = 128;
+    pub const STRIKE: i32 = 256;
+    // Three bits each. Zero is absent, 1..=6 encode the Java styles 0..=5.
+    pub const UNDERLINE_SHIFT: i32 = 9;
+    pub const IM_UNDERLINE_SHIFT: i32 = 12;
+    pub const HAS_BACKGROUND: i32 = 1 << 15;
+}
+
+pub mod awt_layout {
+    pub const FLOW: i32 = 0;
+    pub const GRID: i32 = 1;
+    pub const CARD: i32 = 2;
+    pub const BORDER: i32 = 3;
+    pub const BAG: i32 = 4;
+    pub const FLOW_MINIMUM: i32 = 5;
 }
 
 pub mod bidi {
@@ -407,6 +429,8 @@ pub mod compiler_files {
 }
 
 pub mod compiler_modules {
+    pub const RESOLUTION_ERROR: i32 = 1;
+    pub const LAYER_ERROR: i32 = 2;
     pub const FIND_NAME: i32 = 0;
     pub const FIND_FILE: i32 = 1;
     pub const FIND_ARCHIVE: i32 = 2;
@@ -423,6 +447,12 @@ pub mod compiler_modules {
 pub const MODULE: &str = "javawc:archive-runtime";
 pub const STRIPPED_ASSERTIONS_SECTION: &str = "javawc-stripped-assertions";
 pub const ASSERTION_OPTIONS_ENV: &str = "JAVAWC_ASSERTION_OPTIONS";
+pub const DESKTOP_SECTION: &str = "javawc-desktop-v1";
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum DisplayTarget {
+    Web,
+    Desktop,
+}
 pub const BROWSER_SECTION: &str = "javawc-browser-v1";
 pub const COMMAND_SECTION: &str = "javawc-archive-command";
 pub const SERVLET_SECTION: &str = "javawc-archive-servlet";
@@ -1788,6 +1818,7 @@ mod import_table {
     }
 
     define_imports! {
+        AwtLayoutSize => "awt-layout-size" : [I32, STRUCT_REF, ARRAY_REF, ARRAY_REF, ARRAY_REF] -> [I32, I32],
         BrowserExchange => "browser-exchange" : [NULLABLE_ARRAY, NULLABLE_ARRAY, NULLABLE_ARRAY] -> [I32],
         ProcessEnvironment => "process-environment" : [ARRAY_REF, ARRAY_REF] -> [ARRAY_REF],
         ProcessStart => "process-start" : [ARRAY_REF, NULLABLE_ARRAY, ARRAY_REF] -> [EXTERN, NULLABLE_ARRAY],
@@ -2256,6 +2287,12 @@ mod import_table {
         CompileJavaTask => "compile-java-task" : [ARRAY_REF, ARRAY_REF, I32, I32, ARRAY_REF] -> [I32, I64, I64, I64, I64, NULLABLE_ARRAY, EXTERN],
         CompileJavaTaskWithLocations => "compile-java-task-with-locations" : [ARRAY_REF, ARRAY_REF, I32, I32, ARRAY_REF, NULLABLE_ARRAY, NULLABLE_ARRAY] -> [I32, I64, I64, I64, I64, NULLABLE_ARRAY, EXTERN],
         CompileJavaTaskWithModulePath => "compile-java-task-with-module-path" : [ARRAY_REF, ARRAY_REF, I32, I32, ARRAY_REF, NULLABLE_ARRAY, NULLABLE_ARRAY, NULLABLE_ARRAY] -> [I32, I64, I64, I64, I64, NULLABLE_ARRAY, EXTERN],
+        CompileJavaTaskWithPatches => "compile-java-task-with-patches" : [ARRAY_REF, ARRAY_REF, I32, I32, ARRAY_REF, NULLABLE_ARRAY, NULLABLE_ARRAY, NULLABLE_ARRAY, NULLABLE_ARRAY] -> [I32, I64, I64, I64, I64, NULLABLE_ARRAY, EXTERN],
+        CompileJavaTaskWithSourceModules => "compile-java-task-with-source-modules" : [ARRAY_REF, ARRAY_REF, I32, I32, ARRAY_REF, NULLABLE_ARRAY, NULLABLE_ARRAY, NULLABLE_ARRAY, NULLABLE_ARRAY, NULLABLE_ARRAY] -> [I32, I64, I64, I64, I64, NULLABLE_ARRAY, EXTERN],
+        CompileJavaTaskWithSourceTable => "compile-java-task-with-source-table" : [ARRAY_REF, ARRAY_REF, I32, I32, ARRAY_REF, NULLABLE_ARRAY, NULLABLE_ARRAY, NULLABLE_ARRAY, NULLABLE_ARRAY, NULLABLE_ARRAY, EXTERN] -> [I32, I64, I64, I64, I64, NULLABLE_ARRAY, EXTERN],
+        CompileJavaTaskWithEncoding => "compile-java-task-with-encoding" : [ARRAY_REF, ARRAY_REF, I32, I32, ARRAY_REF, NULLABLE_ARRAY, NULLABLE_ARRAY, NULLABLE_ARRAY, NULLABLE_ARRAY, NULLABLE_ARRAY, EXTERN, NULLABLE_ARRAY] -> [I32, I64, I64, I64, I64, NULLABLE_ARRAY, EXTERN],
+        JavaCompilationSourcePath => "java-compilation-source-path" : [EXTERN_REF, I32, ARRAY_REF] -> [ARRAY_REF],
+        JavaCompilationOutputModule => "java-compilation-output-module" : [EXTERN_REF, I32, ARRAY_REF] -> [ARRAY_REF],
         JavaCompilationOutput => "java-compilation-output" : [EXTERN_REF, I32, ARRAY_REF, ARRAY_REF] -> [I32, NULLABLE_ARRAY, NULLABLE_ARRAY],
         ReadJavaCompilerFile => "read-java-compiler-file" : [ARRAY_REF, I32, ARRAY_REF] -> [I32, NULLABLE_ARRAY],
         SearchJavaCompilerFiles => "search-java-compiler-files" : [NULLABLE_ARRAY, ARRAY_REF, NULLABLE_ARRAY, I32, I32, I32, I32, EXTERN_REF] -> [I32, NULLABLE_ARRAY, EXTERN],
@@ -2263,10 +2300,15 @@ mod import_table {
         JavaCompilerFileAt => "java-compiler-file-at" : [EXTERN_REF, I32, ARRAY_REF] -> [I32, NULLABLE_ARRAY, NULLABLE_ARRAY, NULLABLE_ARRAY, NULLABLE_ARRAY, EXTERN],
         ReadJavaCompilerArchiveMember => "read-java-compiler-archive-member" : [EXTERN_REF, ARRAY_REF] -> [NULLABLE_ARRAY],
         InferJavaCompilerBinaryName => "infer-java-compiler-binary-name" : [NULLABLE_ARRAY, ARRAY_REF, NULLABLE_ARRAY] -> [NULLABLE_ARRAY],
+        JavaCompilerResolveServices => "java-compiler-resolve-services" : [ARRAY_REF, I32, ARRAY_REF, STRUCT_REF] -> [NULLABLE_ARRAY, NULLABLE_ARRAY, NULLABLE_ARRAY, NULLABLE_ARRAY, I32],
+        JavaCompilerModuleBindings => "java-compiler-module-bindings" : [ARRAY_REF, I32, ARRAY_REF, STRUCT_REF] -> [NULLABLE_ARRAY, NULLABLE_ARRAY, NULLABLE_ARRAY, NULLABLE_ARRAY],
+        JavaCompilerModuleServices => "java-compiler-module-services" : [ARRAY_REF, I32, ARRAY_REF, STRUCT_REF] -> [NULLABLE_ARRAY, NULLABLE_ARRAY, NULLABLE_ARRAY],
+        ExpandJavaCompilerClassPath => "expand-java-compiler-class-path" : [ARRAY_REF, I32, ARRAY_REF, STRUCT_REF] -> [ARRAY_REF],
         NewJavaCompilerArchiveCache => "new-java-compiler-archive-cache" : [] -> [EXTERN_REF],
         JavaCompilationTaskTarget => "java-compilation-task-target" : [ARRAY_REF, I32] -> [I32],
         NewJavaCompilerModuleTable => "new-java-compiler-module-table" : [] -> [EXTERN_REF],
         ResetJavaCompilerModules => "reset-java-compiler-modules" : [EXTERN_REF, ARRAY_REF] -> [],
+        ConfigureJavaModuleSources => "configure-java-module-sources" : [EXTERN_REF, ARRAY_REF, ARRAY_REF, I32, ARRAY_REF, STRUCT_REF, STRUCT_REF] -> [I32, NULLABLE_ARRAY],
         ResolveJavaCompilerModules => "resolve-java-compiler-modules" : [EXTERN_REF, ARRAY_REF, I32, NULLABLE_ARRAY, I32, NULLABLE_ARRAY, NULLABLE_ARRAY, I32, ARRAY_REF, STRUCT_REF, STRUCT_REF] -> [I32, NULLABLE_ARRAY, NULLABLE_ARRAY],
         Utf8DecoderNew => "utf8-decoder-new" : [] -> [EXTERN_REF],
         Utf8DecoderPush => "utf8-decoder-push" : [EXTERN_REF, ARRAY_REF, I32] -> [],
@@ -2840,13 +2882,26 @@ mod import_table {
         SignatureOpen => "signature-open" : [ARRAY_REF, NULLABLE_ARRAY, I32] -> [I32, EXTERN],
         SignatureInit => "signature-init" : [EXTERN_REF, I32, EXTERN, NULLABLE_ARRAY] -> [I32],
         SignatureParams => "signature-params" : [EXTERN_REF, ARRAY_REF, ARRAY_REF, ARRAY_REF, I32, I32] -> [I32],
+        SignatureLegacyJsse => "signature-legacy-jsse" : [EXTERN_REF, I32] -> [I32],
+        SignatureNeedsDigest => "signature-needs-digest" : [EXTERN_REF] -> [I32],
         SignatureProvider => "signature-provider" : [EXTERN_REF] -> [I32],
         SignatureState => "signature-state" : [EXTERN_REF] -> [I32],
         SignatureUpdate => "signature-update" : [EXTERN_REF, NULLABLE_ARRAY, I32, I32] -> [I32],
         SignatureFinish => "signature-finish" : [EXTERN_REF, I32, NULLABLE_ARRAY, I32, I32, ARRAY_REF] -> [I32, I32, NULLABLE_ARRAY],
+        FontStrike => "font-strike" : [EXTERN_REF, F64, F64, F64, F64, F64, F64, I32] -> [EXTERN_REF],
         FontLineMetrics => "font-line-metrics" : [EXTERN_REF, F32] -> [EXTERN_REF],
         TextLayout => "text-layout" : [EXTERN_REF, ARRAY_REF, F32, I32] -> [EXTERN_REF],
+        TextLayoutTracked => "text-layout-tracked" : [EXTERN_REF, ARRAY_REF, F32, I32, F32] -> [EXTERN_REF],
         TextMeasure => "text-measure" : [EXTERN_REF, I32] -> [F32],
+        TextGeometry => "text-geometry" : [EXTERN_REF, EXTERN_REF, F32, I32, I32, I32, F32, F32] -> [EXTERN_REF],
+        TextStyled => "text-styled" : [ARRAY_REF, ARRAY_REF, ARRAY_REF, I32] -> [EXTERN_REF],
+        TextBackground => "text-background" : [EXTERN_REF, I32, F32, F32] -> [EXTERN_REF],
+        TextDecoration => "text-decoration" : [EXTERN_REF, I32, F32, F32] -> [EXTERN],
+        TextStyleRun => "text-style-run" : [EXTERN_REF, I32] -> [EXTERN_REF],
+        TextRun => "text-run" : [EXTERN_REF, EXTERN_REF, F32] -> [EXTERN_REF],
+        TextJustify => "text-justify" : [EXTERN_REF,F32] -> [EXTERN_REF],
+        TextRanges => "text-ranges" : [EXTERN_REF, F32, F32, ARRAY_REF] -> [ARRAY_REF],
+        TextCaret => "text-caret" : [EXTERN_REF, I32, I32, F32] -> [I32],
         TextLevel => "text-level" : [EXTERN_REF, I32] -> [I32],
         GraphicsTransform => "graphics-transform" : [F64, F64, F64, F64, F64, F64] -> [EXTERN, I32, I32],
         GraphicsClipPath => "graphics-clip-path" : [EXTERN, EXTERN_REF, EXTERN, I32, I32, I32] -> [I32, I32, I32, I32, EXTERN_REF, I32],
@@ -2876,6 +2931,7 @@ mod import_table {
         GraphicsGlyphs => "graphics-glyphs" : [I32, I32, EXTERN, I32, EXTERN_REF, F32, EXTERN, NULLABLE_ARRAY, F32, F32] -> [EXTERN],
         GraphicsSpan => "graphics-span" : [EXTERN_REF, I32] -> [I32, I32, I32, I32, I32],
         GraphicsImage => "graphics-image" : [I32, I32, EXTERN, I32, ARRAY_REF, I32, I32, I32, I32, I32, I32] -> [EXTERN],
+        GraphicsImageRegion => "graphics-image-region" : [I32, I32, EXTERN, I32, ARRAY_REF, I32, I32, I32, I32, I32, I32, I32, I32, I32, I32, I64] -> [EXTERN],
         GraphicsImageSpan => "graphics-image-span" : [EXTERN_REF, I32] -> [I32, I32, I32, I32, I32],
         Affine => "affine" : [I32, F64, F64, F64, F64, F64, F64, F64, F64, F64, F64, F64, F64] -> [F64, F64, F64, F64, F64, F64, I32],
         CurveBounds => "curve-bounds" : [I32, F64, F64, F64, F64, F64, F64, F64, F64] -> [F64, F64, F64, F64],
@@ -2885,13 +2941,32 @@ mod import_table {
         CurveRoots => "curve-roots" : [F64, F64, F64, F64] -> [F64, F64, F64, I32],
         AffineInfo => "affine-info" : [I32, F64, F64, F64, F64, F64, F64] -> [I32],
         FontRegisterHint => "font-register-hint" : [EQ, EQ, I32] -> [I32],
+        NumericShape => "numeric-shape" : [ARRAY_REF, I32, I32, I64, I32, I32, I32] -> [],
+        NumericDescription => "numeric-description" : [ARRAY_REF, I64, I32, I32, I32, I32] -> [ARRAY_REF],
+        FontCodes => "font-codes" : [EXTERN_REF, ARRAY_REF, F32, I32] -> [EXTERN_REF],
+        ColorFromHsb => "color-from-hsb" : [F32,F32,F32] -> [I32],
+        ColorToHsb => "color-to-hsb" : [I32,I32,I32] -> [F32,F32,F32],
+        FontCoverage => "font-coverage" : [EXTERN, ARRAY_REF, I32, I32] -> [I32],
+        FontBounds => "font-bounds" : [EXTERN_REF, ARRAY_REF, I32, I32, F32, I32] -> [F32,F32,F32],
+        FontBoundsTracked => "font-bounds-tracked" : [EXTERN_REF, ARRAY_REF, I32, I32, F32, I32, F32] -> [F32,F32,F32],
+        FontDescribe => "font-describe" : [EXTERN_REF, ARRAY_REF, I32, I32, I32, I32] -> [ARRAY_REF],
+        FontDecode => "font-decode" : [ARRAY_REF] -> [ARRAY_REF, I32, I32],
         FontOpen => "font-open" : [ARRAY_REF, I32] -> [EXTERN],
+        FontCollection => "font-collection" : [EXTERN_REF] -> [EXTERN, I32],
+        FontFaceAt => "font-face-at" : [EXTERN_REF, I32] -> [EXTERN_REF],
         FontLoad => "font-load" : [EXTERN_REF, I32] -> [EXTERN],
         FontName => "font-name" : [EXTERN_REF, ARRAY_REF] -> [ARRAY_REF],
         FontGlyph => "font-glyph" : [EXTERN_REF, I32] -> [I32],
         FontShape => "font-shape" : [EXTERN_REF, ARRAY_REF, I32, I32, F32, I32, I32] -> [EXTERN_REF],
+        FontShapeTracked => "font-shape-tracked" : [EXTERN_REF, ARRAY_REF, I32, I32, F32, I32, I32, F32] -> [EXTERN_REF],
         GlyphInfo => "glyph-info" : [EXTERN_REF, I32, I32] -> [I32],
         GlyphStrikeMetrics => "glyph-strike-metrics" : [EXTERN_REF, EXTERN_REF, I32, F32, I32] -> [F32, F32, F32, F32, F32, F32],
+        GlyphEdit => "glyph-edit" : [EXTERN_REF, I32, F32, F32] -> [],
+        GlyphSetMatrix => "glyph-set-matrix" : [EXTERN_REF, I32, F64, F64, F64, F64, F64, F64] -> [],
+        GlyphMatrix => "glyph-matrix" : [EXTERN_REF, I32] -> [F64, F64, F64, F64, F64, F64],
+        GlyphEquals => "glyph-equals" : [EXTERN_REF, EXTERN_REF] -> [I32],
+        GlyphGeometry => "glyph-geometry" : [EXTERN_REF, I32, I32, F32, F32, I32] -> [EXTERN_REF],
+        GlyphLogical => "glyph-logical" : [EXTERN_REF] -> [F32, F32, F32, F32],
         GlyphPosition => "glyph-position" : [EXTERN_REF, I32] -> [F32, F32],
         ImageSniff => "image-sniff" : [ARRAY_REF, I32] -> [I32],
         ImageReaderOpen => "image-reader-open" : [EXTERN_REF, ARRAY_REF] -> [EXTERN, I32, I32],
@@ -3563,6 +3638,11 @@ pub mod http_body_eof {
     pub const FIXED: i32 = 0;
     pub const CHUNK_DATA: i32 = 1;
     pub const UNPROCESSED: i32 = 2;
+    pub const CANCELLED_FIXED: i32 = 3;
+    pub const CANCELLED_CHUNK_DATA: i32 = 4;
+    pub const CANCELLED_CHUNK_LENGTH: i32 = 5;
+    pub const CANCELLED_UNTIL_CLOSE: i32 = 6;
+    pub const CANCELLED_HTTP2: i32 = 7;
 }
 
 pub mod http_chunk_control {
@@ -3603,6 +3683,7 @@ pub const HTTP_REQUEST_CANCELLED: i32 = -22;
 pub const HTTP_UNPROCESSED: i32 = -23;
 pub const HTTP_UNPROCESSED_RETRY_LIMIT: i32 = -24;
 pub const HTTP_EARLY_UPGRADE: i32 = -25;
+pub const HTTP_UNEXPECTED_CONTENT_204: i32 = -26;
 pub const HTTP_VERSION_UNSPECIFIED: i32 = 0;
 pub const HTTP_VERSION_1_1: i32 = 1;
 pub const HTTP_VERSION_2: i32 = 2;

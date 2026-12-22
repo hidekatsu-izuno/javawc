@@ -67,6 +67,7 @@ pub(super) fn emit<R: Read + Seek>(
     code.push(W::LocalSet(MODEL));
 
     let image_class = linker.builtin_instance(Builtin::Desktop(BufferedImage));
+    code.push(W::F32Const(0.5.into()));
     shared_fields(class, code);
     code.extend([
         W::LocalGet(CHILD),

@@ -12,11 +12,24 @@ const LEN: u32 = POS + 1;
 const CH: u32 = POS + 2;
 const EL: u32 = POS + 3;
 const END: u32 = POS + 4;
-pub(super) const LOCALS: [ValType; 5] = [ValType::I32; 5];
+const CTX: u32 = END + 1;
+const TOKEN: u32 = END + 2;
+const TMP: u32 = END + 3;
+pub(super) const LOCALS: [ValType; 8] = [
+    ValType::I32,
+    ValType::I32,
+    ValType::I32,
+    ValType::I32,
+    ValType::I32,
+    PAYLOAD,
+    PAYLOAD,
+    PAYLOAD,
+];
+type Attributes = BTreeMap<(String, String, Option<Primitive>), Vec<i32>>;
 
 pub(super) fn emit<R: Read + Seek>(
     class: u32,
-    attributes: BTreeMap<(String, String), Vec<i32>>,
+    attributes: Attributes,
     l: &mut Linker<R>,
     c: &mut Code,
 ) -> Result<()> {
@@ -163,14 +176,14 @@ pub(super) fn emit<R: Read + Seek>(
         W::LocalGet(OUT),
         W::Block(BlockType::Result(PAYLOAD)),
     ]);
-    for ((name, value), ids) in attributes {
-        for (i, id) in ids.into_iter().enumerate() {
+    for ((name, value, _), ids) in &attributes {
+        for (i, id) in ids.iter().copied().enumerate() {
             c.extend([W::LocalGet(ID), W::I32Const(id), W::I32Eq]);
             if i > 0 {
                 c.push(W::I32Or);
             }
         }
-        let key = concat::word(&name, l);
+        let key = concat::word(name, l);
         c.extend([
             W::If(EMPTY),
             // Attribute interpolation runs first, so ${min} retains '$'.
@@ -182,7 +195,7 @@ pub(super) fn emit<R: Read + Seek>(
             W::If(BlockType::Result(PAYLOAD)),
             W::Call(concat::word(&format!("${value}"), l)),
             W::Else,
-            W::Call(concat::word(&value, l)),
+            W::Call(concat::word(value, l)),
             W::End,
             W::Br(2),
             W::End,
@@ -192,7 +205,7 @@ pub(super) fn emit<R: Read + Seek>(
             W::Call(l.string_equals()),
             W::I32And,
             W::If(EMPTY),
-            W::Call(concat::word(&value, l)),
+            W::Call(concat::word(value, l)),
             W::Br(2),
             W::End,
             W::End,
@@ -219,6 +232,14 @@ pub(super) fn emit<R: Read + Seek>(
         W::LocalGet(POS),
         W::LocalGet(END),
         W::Call(slice),
+        W::LocalSet(TOKEN),
+        W::LocalGet(EL),
+        W::If(EMPTY),
+    ]);
+    expression(class, attributes, l, c)?;
+    c.extend([
+        W::End,
+        W::LocalGet(TOKEN),
         W::End,
         W::Call(append),
         W::Drop,
@@ -240,6 +261,135 @@ pub(super) fn emit<R: Read + Seek>(
         W::LocalGet(OUT),
         W::Call(virtual_call(Builtin::StringBuilder, "toString", STRING, l)?),
         W::Return,
+    ]);
+    Ok(())
+}
+
+// Build a private context lazily for the first nontrivial expression. In
+// particular, a missing validatedValue is a binding to null, not an unknown name.
+fn expression<R: Read + Seek>(
+    class: u32,
+    attributes: Attributes,
+    l: &mut Linker<R>,
+    c: &mut Code,
+) -> Result<()> {
+    use crate::wasm::bytecode::servlet::{Class::*, EL_BEANS};
+    use Builtin::Servlet as S;
+    let (standard, init) = collections::constructor(
+        class,
+        S(ElStandardContext),
+        "(Ljakarta/el/ExpressionFactory;)V",
+        l,
+    )?;
+    let put = virtual_call(
+        J(C::Map),
+        "put",
+        "(Ljava/lang/Object;Ljava/lang/Object;)Ljava/lang/Object;",
+        l,
+    )?;
+    c.extend([
+        W::LocalGet(CTX),
+        W::RefIsNull,
+        W::If(EMPTY),
+        W::StructNewDefault(standard),
+        W::LocalTee(CTX),
+        W::StructNewDefault(l.builtin_instance(S(ElFactoryImpl))),
+        W::Call(init),
+    ]);
+    field(standard, EL_BEANS, CTX, c);
+    c.push(W::LocalSet(TMP));
+    for ((name, value, kind), ids) in attributes {
+        for (i, id) in ids.into_iter().enumerate() {
+            c.extend([W::LocalGet(ID), W::I32Const(id), W::I32Eq]);
+            if i > 0 {
+                c.push(W::I32Or);
+            }
+        }
+        c.extend([
+            W::If(EMPTY),
+            W::LocalGet(TMP),
+            W::Call(concat::word(&name, l)),
+        ]);
+        if let Some(kind) = kind {
+            let (constant, desc) = match kind {
+                Primitive::Boolean => (
+                    W::I32Const(i32::from(value.parse::<bool>()?)),
+                    "(Z)Ljava/lang/Boolean;",
+                ),
+                Primitive::Int => (W::I32Const(value.parse()?), "(I)Ljava/lang/Integer;"),
+                Primitive::Long => (W::I64Const(value.parse()?), "(J)Ljava/lang/Long;"),
+                _ => unreachable!(),
+            };
+            c.extend([
+                constant,
+                W::Call(static_call(
+                    class,
+                    Builtin::Wrapper(kind),
+                    "valueOf",
+                    desc,
+                    l,
+                )?),
+            ]);
+        } else {
+            c.push(W::Call(concat::word(&value, l)));
+        }
+        c.extend([W::Call(put), W::Drop, W::End]);
+    }
+    c.extend([
+        W::LocalGet(TMP),
+        W::Call(concat::word("validatedValue", l)),
+        W::LocalGet(CURRENT),
+        W::Call(put),
+        W::Drop,
+        W::End,
+    ]);
+    // Failed terms retain the original spelling. Do not swallow application Errors.
+    exceptions::open_catch(c);
+    c.extend([
+        W::LocalGet(TOKEN),
+        W::I32Const(0),
+        W::LocalGet(TOKEN),
+        W::Call(virtual_call(Builtin::String, "length", "()I", l)?),
+        W::RefNull(NULL_REF),
+        W::RefNull(NULL_REF),
+        W::I32Const(0),
+        W::I32Const(0),
+        W::StructNew(l.builtin_instance(S(ElParser))),
+        W::I32Const(1),
+        W::Call(virtual_call(
+            S(ElParser),
+            "parseTemplate",
+            "(Z)Ljavawc/internal/ElNode;",
+            l,
+        )?),
+        W::LocalGet(CTX),
+        W::Call(static_call(
+            class,
+            S(ElEval),
+            "evalMessage",
+            "(Ljavawc/internal/ElNode;Ljakarta/el/ELContext;)Ljava/lang/Object;",
+            l,
+        )?),
+        W::LocalTee(TMP),
+        W::RefIsNull,
+        W::If(BlockType::Result(PAYLOAD)),
+        W::Call(concat::word("", l)),
+        W::Else,
+        W::LocalGet(TMP),
+        W::Call(virtual_call(Builtin::Object, "toString", STRING, l)?),
+        W::End,
+        W::Br(3),
+    ]);
+    exceptions::close_catch(c);
+    c.push(W::LocalTee(TMP));
+    let runtime = l.classes.load_builtin(Builtin::RuntimeException);
+    l.type_test(runtime, c);
+    c.extend([
+        W::I32Eqz,
+        W::If(EMPTY),
+        W::LocalGet(TMP),
+        W::Throw(exceptions::TAG),
+        W::End,
     ]);
     Ok(())
 }

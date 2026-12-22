@@ -21,6 +21,7 @@ const CONVERT: &str = "(Ljava/lang/Object;Ljava/lang/Class;)Ljava/lang/Object;";
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(in super::super) enum Action {
     Eval,
+    EvalMessage,
     EvalComposite,
     EvalIdent,
     EvalProperty,
@@ -304,11 +305,15 @@ impl Action {
             l,
         )?;
         match self {
-            Eval => {
+            Eval | EvalMessage => {
                 // static eval(ElNode node, ELContext ctx) -> Object
                 // locals: 2=kind (I32), 3=left (PAYLOAD), 4=right (PAYLOAD), 5=cmp (I32)
-                let to_bool =
-                    call_eval(class, "toBool", "(Ljava/lang/Object;Ljakarta/el/ELContext;)Z", l)?;
+                let to_bool = call_eval(
+                    class,
+                    "toBool",
+                    "(Ljava/lang/Object;Ljakarta/el/ELContext;)Z",
+                    l,
+                )?;
                 node_field(node_ty, 0, 0, c);
                 c.extend([
                     W::LocalTee(2),
@@ -319,71 +324,152 @@ impl Action {
                 node_field(node_ty, 1, 0, c);
                 c.extend([W::Return, W::End]);
 
-                for (kind, helper, desc, pass_node) in [
-                    (
-                        NODE_COMPOSITE,
-                        "evalComposite",
-                        "(Ljava/util/ArrayList;Ljakarta/el/ELContext;)Ljava/lang/String;",
-                        false,
-                    ),
-                    (NODE_IDENT, "evalIdent", EVAL_DESC, true),
-                    (NODE_PROPERTY, "evalProperty", EVAL_DESC, true),
-                    (NODE_METHOD_CALL, "evalMethodCall", EVAL_DESC, true),
-                    (NODE_CALL, "evalCall", EVAL_DESC, true),
-                    (NODE_FUNC, "evalFunc", EVAL_DESC, true),
-                    (
-                        NODE_LIST,
-                        "evalList",
-                        "(Ljava/util/ArrayList;Ljakarta/el/ELContext;)Ljava/lang/Object;",
-                        false,
-                    ),
-                    (
-                        NODE_SET,
-                        "evalSet",
-                        "(Ljava/util/ArrayList;Ljakarta/el/ELContext;)Ljava/lang/Object;",
-                        false,
-                    ),
-                ] {
+                // A validation message can only read its own bindings and properties.
+                // Recurse through the same entry point even in operators and subscripts.
+                let message = self == EvalMessage;
+                let recurse = call_eval(
+                    class,
+                    if message { "evalMessage" } else { "eval" },
+                    EVAL_DESC,
+                    l,
+                )?;
+                let child = |field, c: &mut Vec<W<'static>>| {
+                    node_field(node_ty, field, 0, c);
+                    c.extend([W::LocalGet(1), W::Call(recurse)]);
+                };
+                if message {
                     c.extend([
                         W::LocalGet(2),
-                        W::I32Const(kind),
+                        W::I32Const(NODE_IDENT),
                         W::I32Eq,
                         W::If(BlockType::Empty),
                     ]);
-                    if pass_node {
-                        c.push(W::LocalGet(0));
-                    } else {
-                        node_field(node_ty, 1, 0, c);
+                    let standard = l.classes.load_builtin(Builtin::Servlet(ElStandardContext));
+                    c.extend(get(standard, standard::BEANS, 1));
+                    c.push(W::LocalSet(3));
+                    node_field(node_ty, 1, 0, c);
+                    c.extend([
+                        W::LocalSet(4),
+                        W::LocalGet(3),
+                        W::LocalGet(4),
+                        W::Call(virtual_call(
+                            MAP,
+                            "containsKey",
+                            "(Ljava/lang/Object;)Z",
+                            l,
+                        )?),
+                        W::If(BlockType::Empty),
+                        W::LocalGet(3),
+                        W::LocalGet(4),
+                        W::Call(virtual_call(
+                            MAP,
+                            "get",
+                            "(Ljava/lang/Object;)Ljava/lang/Object;",
+                            l,
+                        )?),
+                        W::Return,
+                        W::End,
+                    ]);
+                    throw(Builtin::Servlet(ElPropertyNotFoundException), l, c);
+                    c.push(W::End);
+                    c.extend([
+                        W::LocalGet(2),
+                        W::I32Const(NODE_PROPERTY),
+                        W::I32Eq,
+                        W::If(BlockType::Empty),
+                    ]);
+                    child(1, c);
+                    c.extend([W::LocalTee(3), W::RefIsNull, W::If(BlockType::Empty)]);
+                    throw(Builtin::Servlet(ElPropertyNotFoundException), l, c);
+                    c.push(W::End);
+                    child(2, c);
+                    c.extend([
+                        W::LocalSet(4),
+                        W::Call(word("class", l)),
+                        W::LocalGet(4),
+                        W::Call(l.string_equals()),
+                        W::If(BlockType::Empty),
+                    ]);
+                    throw(Builtin::Servlet(ElPropertyNotFoundException), l, c);
+                    c.push(W::End);
+                    emit_set_resolved(1, 0, l, c)?;
+                    emit_get_resolver(1, l, c)?;
+                    c.extend([
+                        W::LocalGet(1), W::LocalGet(3), W::LocalGet(4),
+                        W::Call(virtual_call(RESOLVER,"getValue",
+                            "(Ljakarta/el/ELContext;Ljava/lang/Object;Ljava/lang/Object;)Ljava/lang/Object;",l)?),
+                        W::LocalSet(3),
+                    ]);
+                    emit_is_resolved(1, l, c)?;
+                    c.extend([W::If(BlockType::Empty), W::LocalGet(3), W::Return, W::End]);
+                    throw(Builtin::Servlet(ElPropertyNotFoundException), l, c);
+                    c.push(W::End);
+                } else {
+                    for (kind, helper, desc, pass_node) in [
+                        (
+                            NODE_COMPOSITE,
+                            "evalComposite",
+                            "(Ljava/util/ArrayList;Ljakarta/el/ELContext;)Ljava/lang/String;",
+                            false,
+                        ),
+                        (NODE_IDENT, "evalIdent", EVAL_DESC, true),
+                        (NODE_PROPERTY, "evalProperty", EVAL_DESC, true),
+                        (NODE_METHOD_CALL, "evalMethodCall", EVAL_DESC, true),
+                        (NODE_CALL, "evalCall", EVAL_DESC, true),
+                        (NODE_FUNC, "evalFunc", EVAL_DESC, true),
+                        (
+                            NODE_LIST,
+                            "evalList",
+                            "(Ljava/util/ArrayList;Ljakarta/el/ELContext;)Ljava/lang/Object;",
+                            false,
+                        ),
+                        (
+                            NODE_SET,
+                            "evalSet",
+                            "(Ljava/util/ArrayList;Ljakarta/el/ELContext;)Ljava/lang/Object;",
+                            false,
+                        ),
+                    ] {
+                        c.extend([
+                            W::LocalGet(2),
+                            W::I32Const(kind),
+                            W::I32Eq,
+                            W::If(BlockType::Empty),
+                        ]);
+                        if pass_node {
+                            c.push(W::LocalGet(0));
+                        } else {
+                            node_field(node_ty, 1, 0, c);
+                        }
+                        c.extend([
+                            W::LocalGet(1),
+                            W::Call(call_eval(class, helper, desc, l)?),
+                            W::Return,
+                            W::End,
+                        ]);
                     }
+
+                    // NODE_MAP
+                    c.extend([
+                        W::LocalGet(2),
+                        W::I32Const(NODE_MAP),
+                        W::I32Eq,
+                        W::If(BlockType::Empty),
+                    ]);
+                    node_field(node_ty, 1, 0, c);
+                    node_field(node_ty, 2, 0, c);
                     c.extend([
                         W::LocalGet(1),
-                        W::Call(call_eval(class, helper, desc, l)?),
+                        W::Call(call_eval(
+                            class,
+                            "evalMap",
+                            "(Ljava/util/ArrayList;Ljava/util/ArrayList;Ljakarta/el/ELContext;)Ljava/lang/Object;",
+                            l,
+                        )?),
                         W::Return,
                         W::End,
                     ]);
                 }
-
-                // NODE_MAP
-                c.extend([
-                    W::LocalGet(2),
-                    W::I32Const(NODE_MAP),
-                    W::I32Eq,
-                    W::If(BlockType::Empty),
-                ]);
-                node_field(node_ty, 1, 0, c);
-                node_field(node_ty, 2, 0, c);
-                c.extend([
-                    W::LocalGet(1),
-                    W::Call(call_eval(
-                        class,
-                        "evalMap",
-                        "(Ljava/util/ArrayList;Ljava/util/ArrayList;Ljakarta/el/ELContext;)Ljava/lang/Object;",
-                        l,
-                    )?),
-                    W::Return,
-                    W::End,
-                ]);
-
                 // NODE_NEG
                 c.extend([
                     W::LocalGet(2),
@@ -391,7 +477,7 @@ impl Action {
                     W::I32Eq,
                     W::If(BlockType::Empty),
                 ]);
-                emit_eval_child(class, node_ty, 1, 0, 1, l, c)?;
+                child(1, c);
                 c.extend([
                     W::Call(call_eval(
                         class,
@@ -410,7 +496,7 @@ impl Action {
                     W::I32Eq,
                     W::If(BlockType::Empty),
                 ]);
-                emit_eval_child(class, node_ty, 1, 0, 1, l, c)?;
+                child(1, c);
                 c.extend([
                     W::LocalGet(1),
                     W::Call(to_bool),
@@ -427,7 +513,7 @@ impl Action {
                     W::I32Eq,
                     W::If(BlockType::Empty),
                 ]);
-                emit_eval_child(class, node_ty, 1, 0, 1, l, c)?;
+                child(1, c);
                 c.extend([
                     W::Call(call_eval(class, "evalEmpty", "(Ljava/lang/Object;)Z", l)?),
                     W::Call(bool_box),
@@ -446,9 +532,9 @@ impl Action {
                     W::I32And,
                     W::If(BlockType::Empty),
                 ]);
-                emit_eval_child(class, node_ty, 1, 0, 1, l, c)?;
+                child(1, c);
                 c.push(W::LocalSet(3));
-                emit_eval_child(class, node_ty, 2, 0, 1, l, c)?;
+                child(2, c);
                 c.extend([
                     W::LocalSet(4),
                     W::LocalGet(2),
@@ -475,14 +561,14 @@ impl Action {
                     W::If(BlockType::Empty),
                     W::LocalGet(1),
                 ]);
-                emit_eval_child(class, node_ty, 1, 0, 1, l, c)?;
+                child(1, c);
                 c.extend([
                     W::Call(str_mirror),
                     W::Call(convert),
                     W::LocalSet(3),
                     W::LocalGet(1),
                 ]);
-                emit_eval_child(class, node_ty, 2, 0, 1, l, c)?;
+                child(2, c);
                 c.extend([
                     W::Call(str_mirror),
                     W::Call(convert),
@@ -510,9 +596,9 @@ impl Action {
                     W::I32Or,
                     W::If(BlockType::Empty),
                 ]);
-                emit_eval_child(class, node_ty, 1, 0, 1, l, c)?;
+                child(1, c);
                 c.push(W::LocalSet(3));
-                emit_eval_child(class, node_ty, 2, 0, 1, l, c)?;
+                child(2, c);
                 c.extend([
                     W::LocalSet(4),
                     W::LocalGet(3),
@@ -544,9 +630,9 @@ impl Action {
                     W::I32And,
                     W::If(BlockType::Empty),
                 ]);
-                emit_eval_child(class, node_ty, 1, 0, 1, l, c)?;
+                child(1, c);
                 c.push(W::LocalSet(3));
-                emit_eval_child(class, node_ty, 2, 0, 1, l, c)?;
+                child(2, c);
                 c.extend([
                     W::LocalSet(4),
                     W::LocalGet(3),
@@ -628,7 +714,7 @@ impl Action {
                     W::I32Eq,
                     W::If(BlockType::Empty),
                 ]);
-                emit_eval_child(class, node_ty, 1, 0, 1, l, c)?;
+                child(1, c);
                 c.extend([
                     W::LocalGet(1),
                     W::Call(to_bool),
@@ -639,7 +725,7 @@ impl Action {
                     W::Return,
                     W::End,
                 ]);
-                emit_eval_child(class, node_ty, 2, 0, 1, l, c)?;
+                child(2, c);
                 c.extend([
                     W::LocalGet(1),
                     W::Call(to_bool),
@@ -655,7 +741,7 @@ impl Action {
                     W::I32Eq,
                     W::If(BlockType::Empty),
                 ]);
-                emit_eval_child(class, node_ty, 1, 0, 1, l, c)?;
+                child(1, c);
                 c.extend([
                     W::LocalGet(1),
                     W::Call(to_bool),
@@ -665,7 +751,7 @@ impl Action {
                     W::Return,
                     W::End,
                 ]);
-                emit_eval_child(class, node_ty, 2, 0, 1, l, c)?;
+                child(2, c);
                 c.extend([
                     W::LocalGet(1),
                     W::Call(to_bool),
@@ -681,16 +767,17 @@ impl Action {
                     W::I32Eq,
                     W::If(BlockType::Empty),
                 ]);
-                emit_eval_child(class, node_ty, 1, 0, 1, l, c)?;
-                c.extend([
-                    W::LocalGet(1),
-                    W::Call(to_bool),
-                    W::If(BlockType::Empty),
-                ]);
-                emit_eval_child(class, node_ty, 2, 0, 1, l, c)?;
+                child(1, c);
+                c.extend([W::LocalGet(1), W::Call(to_bool), W::If(BlockType::Empty)]);
+                child(2, c);
                 c.extend([W::Return, W::End]);
-                emit_eval_child(class, node_ty, 3, 0, 1, l, c)?;
+                child(3, c);
                 c.extend([W::Return, W::End]);
+
+                if message {
+                    throw(Builtin::Servlet(ElException), l, c);
+                    return Ok(vec![ValType::I32, PAYLOAD, PAYLOAD, ValType::I32]);
+                }
 
                 // NODE_ASSIGN
                 c.extend([

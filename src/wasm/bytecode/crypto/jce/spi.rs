@@ -23,6 +23,7 @@ pub(in crate::wasm::bytecode::crypto) const MAC_PROVIDER: u32 = 4;
 pub(in crate::wasm::bytecode::crypto) const MAC_SPI_SLOT: u32 = 5;
 pub(in crate::wasm::bytecode::crypto) const MAC_KEY_BYTES: u32 = 6;
 pub(in crate::wasm::bytecode::crypto) const MAC_DIRTY: u32 = 7;
+const MAC_PENDING: u32 = 8;
 
 // SecretKeyFactory struct slots (slots 0..=1 match key_specs.rs):
 // 0: PAYLOAD (algorithm), 1: I32 (native kind), 2: PAYLOAD (provider), 3: PAYLOAD (SecretKeyFactorySpi).
@@ -135,6 +136,9 @@ fn provider_of<R: Read + Seek>(owner: Class, id: u32, l: &mut Linker<R>, c: &mut
         SecretKeyFactory => (SKF_PROVIDER, SKF_SPI_SLOT),
         _ => unreachable!(),
     };
+    if owner == Mac {
+        select_mac(id, ProviderException, l, c)?;
+    }
     if owner == Cipher {
         set_field(id, crate::wasm::bytecode::crypto::cipher::PROVIDER_PENDING, [I32Const(0)], c);
         c.extend([
@@ -265,6 +269,38 @@ fn mac_spi_buffer<R: Read + Seek>(
     Ok(vec![ValType::I32, PAYLOAD])
 }
 
+// SunJCE HmacCore needs a MessageDigest when the implementation is
+// selected. Explicit providers select immediately, implicit ones on use.
+fn require_mac_digest<R: Read + Seek>(
+    id: u32,
+    error: Class,
+    l: &mut Linker<R>,
+    c: &mut Code,
+) -> Result<()> {
+    c.extend([
+        literal("SUN", l),
+        Call(static_call(id, SECURITY, "getProvider", "(Ljava/lang/String;)Ljava/security/Provider;", l)?),
+        RefTestNonNull(HeapType::Concrete(l.classes.load_builtin(Builtin::SecurityDomain(Security::SunProvider)))),
+        I32Eqz,
+    ]);
+    fail_if(Builtin::Crypto(error), l, c);
+    Ok(())
+}
+
+fn select_mac<R: Read + Seek>(
+    id: u32,
+    error: Class,
+    l: &mut Linker<R>,
+    c: &mut Code,
+) -> Result<()> {
+    field(id, MAC_PENDING, 0, c);
+    c.push(If(E));
+    require_mac_digest(id, error, l, c)?;
+    set_field(id, MAC_PENDING, [I32Const(0)], c);
+    c.push(End);
+    Ok(())
+}
+
 fn open_mac<R: Read + Seek>(
     mode: u8,
     id: u32,
@@ -322,8 +358,8 @@ fn open_mac<R: Read + Seek>(
     }
     // Check SunJCE native HMAC first if this provider is SunJCE.
     c.push(LocalGet(provider));
-    sun_provider(id, l, c)?;
-    c.extend([RefEq, If(E)]);
+    let native = l.classes.load_builtin(Builtin::SecurityDomain(Security::SunJce));
+    c.extend([RefTestNonNull(HeapType::Concrete(native)), If(E)]);
     c.push(I32Const(jca::HMAC));
     text(0, l, c)?;
     c.extend([
@@ -334,6 +370,11 @@ fn open_mac<R: Read + Seek>(
         RefIsNull,
         I32Eqz,
         If(E),
+    ]);
+    if mode != 0 {
+        require_mac_digest(id, NoAlgorithm, l, c)?;
+    }
+    c.extend([
         LocalGet(handle),
         LocalGet(0),
         LocalGet(length),
@@ -342,6 +383,7 @@ fn open_mac<R: Read + Seek>(
         NULL,
         NULL,
         I32Const(0),
+        I32Const(i32::from(mode == 0)),
         StructNew(mac_ty),
         Return,
         End,
@@ -367,6 +409,7 @@ fn open_mac<R: Read + Seek>(
         LocalGet(provider),
         LocalGet(service),
         NULL,
+        I32Const(0),
         I32Const(0),
         StructNew(mac_ty),
         Return,
@@ -394,6 +437,7 @@ fn clone_mac<R: Read + Seek>(
     c: &mut Code,
 ) -> Result<Vec<ValType>> {
     let bytes = l.classes.load("[B")?;
+    select_mac(id, ProviderException, l, c)?;
     let (cloned, extra, length, handle) = (1, 2, 3, 4);
     field(id, MAC_SPI_SLOT, 0, c);
     c.extend([RefIsNull, I32Eqz, If(E)]);
@@ -442,7 +486,7 @@ fn clone_mac<R: Read + Seek>(
     field(id, MAC_PROVIDER, 0, c);
     c.push(NULL);
     field(id, MAC_KEY_BYTES, 0, c);
-    c.extend([I32Const(0), StructNew(instance(Mac, l))]);
+    c.extend([I32Const(0), I32Const(0), StructNew(instance(Mac, l))]);
     Ok(vec![PAYLOAD, PAYLOAD, ValType::I32, EXTERN])
 }
 
@@ -463,6 +507,8 @@ pub(in crate::wasm::bytecode::crypto) fn dispatch_mac<R: Read + Seek>(
         | CryptoOp::Reset => {}
         _ => return Ok(()),
     }
+    let error = if matches!(op, CryptoOp::InitMac(_)) { InvalidKey } else { ProviderException };
+    select_mac(class, error, l, c)?;
     let bytes = l.classes.load("[B")?;
     field(class, MAC_SPI_SLOT, 0, c);
     c.extend([RefIsNull, I32Eqz, If(E)]);
@@ -649,8 +695,8 @@ fn open_skf<R: Read + Seek>(
         ]);
     }
     c.push(LocalGet(provider));
-    sun_provider(id, l, c)?;
-    c.extend([RefEq, If(E)]);
+    let native = l.classes.load_builtin(Builtin::SecurityDomain(Security::SunJce));
+    c.extend([RefTestNonNull(HeapType::Concrete(native)), If(E)]);
     text(0, l, c)?;
     c.extend([
         NULL,

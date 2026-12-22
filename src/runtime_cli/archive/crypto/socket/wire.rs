@@ -131,16 +131,8 @@ impl Transport {
 
     #[cfg(unix)]
     pub(super) fn available(&self) -> io::Result<i32> {
-        use std::os::fd::AsRawFd;
-        let mut count = 0i32;
-        // SAFETY: self owns the socket and FIONREAD writes one int.
-        let status =
-            unsafe { libc::ioctl(self.socket_ref().as_raw_fd(), libc::FIONREAD, &mut count) };
-        if status == 0 {
-            Ok(count)
-        } else {
-            Err(io::Error::last_os_error())
-        }
+        let count = rustix::io::ioctl_fionread(&*self.socket_ref())?;
+        Ok(i32::try_from(count).unwrap_or(i32::MAX))
     }
 
     #[cfg(windows)]

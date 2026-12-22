@@ -68,7 +68,7 @@ pub(super) fn routes(bytes: &[u8]) -> Option<&[u8]> {
     section(bytes, abi::SERVLET_SECTION)
 }
 
-fn section<'a>(bytes: &'a [u8], name: &str) -> Option<&'a [u8]> {
+pub(super) fn section<'a>(bytes: &'a [u8], name: &str) -> Option<&'a [u8]> {
     use wasmparser::{Parser, Payload};
     if !Parser::is_core_wasm(bytes) {
         return None;

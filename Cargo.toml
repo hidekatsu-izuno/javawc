@@ -18,6 +18,12 @@ path = "src/main.rs"
 required-features = ["compiler"]
 
 [[bin]]
+name = "jwc-cli"
+path = "src/jwc_cli.rs"
+required-features = ["compiler"]
+test = false
+
+[[bin]]
 name = "javawc-native"
 path = "src/native_main.rs"
 required-features = ["native-runtime"]
@@ -47,6 +53,7 @@ encoding_rs = "0.8"
 [dependencies]
 anyhow = "1"
 bitflags = "2"
+bytemuck = { version = "1.25", features = ["extern_crate_alloc"] }
 bytes = "1"
 encoding_rs = "0.8"
 fastxml = { version = "0.12", default-features = false }
@@ -109,7 +116,7 @@ zlib-rs = { version = "=0.6.9", default-features = false, features = ["std", "__
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
-rustix = { version = "1.1", features = ["fs"] }
+rustix = { version = "1.1", features = ["event", "fs", "net", "param", "process", "termios", "time"] }
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.101", features = ["Wdk_Foundation", "Wdk_Storage_FileSystem", "Win32_Security_Cryptography", "Win32_Networking_WinSock", "Win32_NetworkManagement_IpHelper", "Win32_NetworkManagement_Ndis", "Win32_Storage_FileSystem", "Win32_System_Console", "Win32_System_IO", "Win32_System_SystemServices", "Win32_System_Time"] }

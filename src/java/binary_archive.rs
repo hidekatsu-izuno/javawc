@@ -279,11 +279,32 @@ pub struct BinaryArchive<R> {
 }
 
 impl<R: Read + Seek> BinaryArchive<R> {
+    /// Read class-path links without indexing classes or selecting a multi-release view.
+    pub fn read_class_path_links(input: R, release: u16) -> Result<Vec<String>> {
+        let mut root = ZipArchive::new(input).context("invalid class-path JAR")?;
+        let attributes = manifest(&mut root, release)?;
+        Ok(class_path::entries(&attributes).map(str::to_owned).collect())
+    }
+
     /// Open the root of an ordinary class-path JAR, including its
     /// multi-release view, without expanding nested application libraries.
     pub fn open_class_path(input: R, target: JavaVersion) -> Result<Self> {
         let root = ZipArchive::new(input).context("invalid class-path JAR")?;
         Self::from_class_path(root, target, JarView::default())
+    }
+
+    /// Compiler file managers can select intermediate multi-release versions
+    /// independently of the runtime's class-file target.
+    pub fn open_compiler_path(input: R, target: JavaVersion, feature: u32) -> Result<Self> {
+        let root = ZipArchive::new(input).context("invalid compiler class-path JAR")?;
+        Self::from_class_path(root, target, JarView {
+            ceiling: Some(feature),
+            disabled: false,
+        })
+    }
+
+    pub fn is_multi_release_jar(&self) -> bool {
+        self.units.first().is_some_and(|unit| multi_release(&unit.manifest))
     }
 
     fn from_class_path(
@@ -629,6 +650,10 @@ impl<R: Read + Seek> BinaryArchive<R> {
 
     pub fn launch_class(&self) -> Option<&str> {
         self.launch.main.as_deref().or(self.start_class())
+    }
+
+    pub(crate) fn boot_class_loader(&self) -> Option<&str> {
+        self.launch.class_loader.as_deref()
     }
 
     pub(crate) fn has_external_boot_paths(&self) -> bool {

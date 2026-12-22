@@ -47,13 +47,14 @@ pub(in crate::wasm::bytecode) struct Globals {
 impl Globals {
     pub fn new<R: Read + Seek>(linker: &mut Linker<R>) -> Self {
         Self {
-            current: linker.global(Value::Ref(OBJECT)),
-            identifiers: linker.global(Value::Long),
-            names: linker.global(Value::Int),
-            default_handler: linker.global(Value::Ref(OBJECT)),
-            head: linker.global(Value::Ref(OBJECT)),
-            tail: linker.global(Value::Ref(OBJECT)),
-            foreground: linker.global(Value::Int),
+            current: linker.builtin_global("java/lang/Thread/current", Value::Ref(OBJECT)),
+            identifiers: linker.builtin_global("java/lang/Thread/identifiers", Value::Long),
+            names: linker.builtin_global("java/lang/Thread/names", Value::Int),
+            default_handler: linker
+                .builtin_global("java/lang/Thread/defaultHandler", Value::Ref(OBJECT)),
+            head: linker.builtin_global("java/lang/Thread/head", Value::Ref(OBJECT)),
+            tail: linker.builtin_global("java/lang/Thread/tail", Value::Ref(OBJECT)),
+            foreground: linker.builtin_global("java/lang/Thread/foreground", Value::Int),
             counts: counts::Counters::new(linker),
             start_order: (linker.classes.target_release() == 8).then(|| linker.global(Value::Long)),
         }
@@ -64,6 +65,7 @@ impl Globals {
 pub(in crate::wasm::bytecode) enum Operation {
     Enqueue,
     Drive,
+    CallbackWait,
     BeginShutdown,
     StartHooks,
     StartFinalizer,
@@ -86,7 +88,11 @@ impl Operation {
         let thread = linker.classes.load_builtin(Builtin::Thread);
         let (params, result, body) = match self {
             Self::Enqueue => (vec![Value::Ref(OBJECT)], None, enqueue(layout)),
-            Self::Drive => (vec![], None, drive(thread, layout, linker)),
+            Self::Drive | Self::CallbackWait => (
+                vec![],
+                None,
+                drive(thread, layout, self == Self::CallbackWait, linker),
+            ),
             Self::BeginShutdown => unreachable!("shutdown dispatch is emitted after linkage"),
             Self::StartHooks => (vec![], None, shutdown::begin(linker)?),
             Self::StartFinalizer => (vec![], None, super::super::finalization::start(linker)),
@@ -148,7 +154,7 @@ impl Operation {
                     W::Select,
                     super::set(thread, STATE),
                 ]);
-                code.extend([W::Suspend(PAUSE), W::End]);
+                code.extend([pause(linker), W::End]);
                 (vec![Value::Ref(OBJECT)], None, Body::new([PAYLOAD], code))
             }
         };
@@ -363,18 +369,35 @@ fn tick<R: Read + Seek>(globals: Globals, linker: &mut Linker<R>) -> Body {
         W::If(BlockType::Empty),
         W::Return,
         W::End,
-        W::Suspend(PAUSE),
+        pause(linker),
     ]);
     stop::poll(current, stop::Delivery::Runnable, linker, &mut code);
     code.push(W::End);
     Body::new([], code)
 }
 
-fn drive<R: Read + Seek>(thread: u32, globals: Globals, linker: &mut Linker<R>) -> Body {
+pub(in crate::wasm::bytecode) fn pause<R: Read + Seek>(linker: &mut Linker<R>) -> W<'static> {
+    if linker.classes.shared_builtin_state() {
+        W::Call(linker.thread_op(Operation::CallbackWait))
+    } else {
+        W::Suspend(PAUSE)
+    }
+}
+
+fn drive<R: Read + Seek>(
+    thread: u32,
+    globals: Globals,
+    callback: bool,
+    linker: &mut Linker<R>,
+) -> Body {
     let (node, prev, running, now, earliest, deadline, saved, next, mode) =
         (0, 1, 2, 3, 4, 5, 6, 7, 8);
     let shutdown = linker.shutdown_globals();
-    let begin_shutdown = linker.thread_op(Operation::BeginShutdown);
+    // A callback has a live host frame. Keep its place in the queue with
+    // a null continuation, and return to Rust when that entry becomes ready.
+    let waiter = 9;
+    let callback_flag = callback
+        .then(|| linker.builtin_global(crate::wasm::dynamic_class::THREAD_CALLBACK, Value::Int));
     let clock = linker.thread_cpu_schedule();
     let account = |phase, code: &mut Vec<W<'static>>| {
         if let Some(clock) = clock {
@@ -383,32 +406,58 @@ fn drive<R: Read + Seek>(thread: u32, globals: Globals, linker: &mut Linker<R>) 
             code.push(W::Call(clock));
         }
     };
-    let mut code = vec![
-        W::Block(BlockType::Empty),
-        W::Loop(BlockType::Empty),
-        W::GlobalGet(shutdown.phase),
-        W::I32Const(shutdown::SHUTTING_DOWN),
-        W::I32Ne,
-        W::If(BlockType::Empty),
-        W::GlobalGet(globals.foreground),
-        W::I32Eqz,
-        W::GlobalGet(shutdown.phase),
-        W::I32Const(shutdown::REQUESTED),
-        W::I32Eq,
-        W::I32Or,
-        W::If(BlockType::Empty),
-        W::I32Const(shutdown::SHUTTING_DOWN),
-        W::GlobalSet(shutdown.phase),
-        W::Call(begin_shutdown),
-        W::End,
-        W::End,
-        W::GlobalGet(shutdown.phase),
-        W::I32Const(shutdown::SHUTTING_DOWN),
-        W::I32Eq,
-        W::GlobalGet(shutdown.running),
-        W::I32Eqz,
-        W::I32And,
-        W::BrIf(1),
+    let mut code = Vec::new();
+    if let Some(flag) = callback_flag {
+        code.extend([
+            W::GlobalGet(flag),
+            W::I32Eqz,
+            W::If(BlockType::Empty),
+            W::Suspend(PAUSE),
+            W::Return,
+            W::End,
+            W::I32Const(0),
+            W::GlobalSet(flag),
+            W::GlobalGet(globals.current),
+            W::LocalTee(running),
+            W::RefNull(HeapType::Concrete(CONT)),
+            W::RefNull(NULL_REF),
+            W::I32Const(0),
+            W::StructNew(ENTRY),
+            W::LocalTee(waiter),
+            W::Call(linker.thread_op(Operation::Enqueue)),
+        ]);
+        account(THREAD_CPU_PAUSE, &mut code);
+    }
+    code.extend([W::Block(BlockType::Empty), W::Loop(BlockType::Empty)]);
+    if !callback {
+        let begin_shutdown = linker.thread_op(Operation::BeginShutdown);
+        code.extend([
+            W::GlobalGet(shutdown.phase),
+            W::I32Const(shutdown::SHUTTING_DOWN),
+            W::I32Ne,
+            W::If(BlockType::Empty),
+            W::GlobalGet(globals.foreground),
+            W::I32Eqz,
+            W::GlobalGet(shutdown.phase),
+            W::I32Const(shutdown::REQUESTED),
+            W::I32Eq,
+            W::I32Or,
+            W::If(BlockType::Empty),
+            W::I32Const(shutdown::SHUTTING_DOWN),
+            W::GlobalSet(shutdown.phase),
+            W::Call(begin_shutdown),
+            W::End,
+            W::End,
+            W::GlobalGet(shutdown.phase),
+            W::I32Const(shutdown::SHUTTING_DOWN),
+            W::I32Eq,
+            W::GlobalGet(shutdown.running),
+            W::I32Eqz,
+            W::I32And,
+            W::BrIf(1),
+        ]);
+    }
+    code.extend([
         W::I32Const(1),
         W::Call(linker.import(Import::SystemTime)),
         W::LocalSet(now),
@@ -423,7 +472,24 @@ fn drive<R: Read + Seek>(thread: u32, globals: Globals, linker: &mut Linker<R>) 
         W::LocalGet(node),
         W::RefIsNull,
         W::BrIf(1),
-    ];
+    ]);
+    if callback {
+        // A further callback must not resume an outer Rust activation.
+        field(ENTRY, CONTINUATION, node, &mut code);
+        code.extend([
+            W::RefIsNull,
+            W::LocalGet(node),
+            W::LocalGet(waiter),
+            W::RefEq,
+            W::I32Eqz,
+            W::I32And,
+            W::If(BlockType::Empty),
+            W::LocalGet(node),
+            W::LocalSet(prev),
+        ]);
+        field(ENTRY, NEXT, node, &mut code);
+        code.extend([W::LocalSet(node), W::Br(1), W::End]);
+    }
     field(ENTRY, OWNER, node, &mut code);
     code.push(W::LocalSet(running));
     field(thread, STATE, running, &mut code);
@@ -575,6 +641,18 @@ fn drive<R: Read + Seek>(thread: u32, globals: Globals, linker: &mut Linker<R>) 
     code.push(W::End);
     store(thread, running, DEADLINE, W::I64Const(0), &mut code);
     account(THREAD_CPU_RESUME, &mut code);
+    if let Some(flag) = callback_flag {
+        code.extend([
+            W::LocalGet(node),
+            W::LocalGet(waiter),
+            W::RefEq,
+            W::If(BlockType::Empty),
+            W::I32Const(1),
+            W::GlobalSet(flag),
+            W::Return,
+            W::End,
+        ]);
+    }
     let continuation = ValType::Ref(RefType {
         nullable: true,
         heap_type: HeapType::Concrete(CONT),
@@ -633,6 +711,7 @@ fn drive<R: Read + Seek>(thread: u32, globals: Globals, linker: &mut Linker<R>) 
         W::RefNull(NULL_REF),
         &mut code,
     );
+    store(thread, running, SCOPED_CACHE, W::RefNull(NULL_REF), &mut code);
     store(thread, running, SUBJECT, W::RefNull(NULL_REF), &mut code);
     store(thread, running, SCOPES, W::RefNull(NULL_REF), &mut code);
     store(thread, running, HANDLER, W::RefNull(NULL_REF), &mut code);
@@ -703,7 +782,9 @@ fn drive<R: Read + Seek>(thread: u32, globals: Globals, linker: &mut Linker<R>) 
             continuation,
             PAYLOAD,
             ValType::I32,
-        ],
+        ]
+        .into_iter()
+        .chain(callback.then_some(PAYLOAD)),
         code,
     )
 }
@@ -841,7 +922,7 @@ fn join_until<R: Read + Seek>(
     store(thread, current, DEADLINE, W::LocalGet(timeout), code);
     store(thread, current, STATE, W::I32Const(JOINING), code);
     Event::Waited.start(current, linker, code);
-    code.push(W::Suspend(PAUSE));
+    code.push(pause(linker));
     Event::Waited.finish(current, linker, code);
     stop::poll(W::LocalGet(current), stop::Delivery::Blocking, linker, code);
     interrupt(thread, current, linker, code);
@@ -912,7 +993,7 @@ fn sleep_until<R: Read + Seek>(
     code.extend([W::Return, W::End]);
     store(thread, current, DEADLINE, W::LocalGet(timeout), code);
     store(thread, current, STATE, W::I32Const(SLEEPING), code);
-    code.push(W::Suspend(PAUSE));
+    code.push(pause(linker));
     Event::Waited.finish(current, linker, code);
     stop::poll(W::LocalGet(current), stop::Delivery::Blocking, linker, code);
     interrupt(thread, current, linker, code);
@@ -1100,7 +1181,7 @@ fn object_wait<R: Read + Seek>(
     store(thread, current, STATE, W::I32Const(WAITING), code);
     Event::Waited.start(current, linker, code);
     code.extend([
-        W::Suspend(PAUSE),
+        pause(linker),
         W::Loop(BlockType::Empty),
         W::LocalGet(0),
         W::Call(linker.monitor(monitor::Operation::Enter)),
@@ -1150,7 +1231,7 @@ fn park_lock<R: Read + Seek>(thread: u32, linker: &mut Linker<R>) -> Body {
         set(thread, STATE),
     ]);
     Event::Waited.start(CURRENT, linker, &mut code);
-    code.push(W::Suspend(PAUSE));
+    code.push(pause(linker));
     Event::Waited.finish(CURRENT, linker, &mut code);
     code.push(W::End);
     Body::new([PAYLOAD], code)
@@ -1190,7 +1271,7 @@ fn park_reference<R: Read + Seek>(thread: u32, linker: &mut Linker<R>) -> Body {
         &mut code,
     );
     Event::Waited.start(CURRENT, linker, &mut code);
-    code.push(W::Suspend(PAUSE));
+    code.push(pause(linker));
     Event::Waited.finish(CURRENT, linker, &mut code);
     stop::poll(
         W::LocalGet(CURRENT),

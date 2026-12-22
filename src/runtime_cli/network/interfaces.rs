@@ -99,7 +99,7 @@ struct IfAddresses(*mut libc::ifaddrs);
 impl IfAddresses {
     fn read() -> io::Result<Self> {
         let mut list = std::ptr::null_mut();
-        // On success, getifaddrs supplies an owned linked list.
+        // SAFETY: On success, getifaddrs supplies an owned linked list.
         if unsafe { libc::getifaddrs(&mut list) } != 0 {
             return Err(io::Error::last_os_error());
         }
@@ -107,7 +107,7 @@ impl IfAddresses {
     }
 
     fn iter(&self) -> impl Iterator<Item = &libc::ifaddrs> {
-        // The entries and strings remain valid for the lifetime of the list.
+        // SAFETY: The entries and strings remain valid for the lifetime of the list.
         std::iter::successors(unsafe { self.0.as_ref() }, |entry| unsafe {
             entry.ifa_next.as_ref()
         })
@@ -118,7 +118,7 @@ impl IfAddresses {
 impl Drop for IfAddresses {
     fn drop(&mut self) {
         if !self.0.is_null() {
-            // The list belongs to this guard after a successful getifaddrs.
+            // SAFETY: The list belongs to this guard after a successful getifaddrs.
             unsafe { libc::freeifaddrs(self.0) };
         }
     }
@@ -132,7 +132,7 @@ fn platform_interfaces(ipv4_only: bool) -> io::Result<Vec<Interface>> {
     };
 
     fn read_address(ptr: *const libc::sockaddr) -> Option<SocketAddr> {
-        // The kernel puts the matching sockaddr variant behind each family.
+        // SAFETY: The kernel puts the matching sockaddr variant behind each family.
         unsafe {
             match ptr.as_ref()?.sa_family as libc::c_int {
                 libc::AF_INET => {
@@ -159,16 +159,19 @@ fn platform_interfaces(ipv4_only: bool) -> io::Result<Vec<Interface>> {
         if (ipv4_only && address.is_ipv6()) || entry.ifa_name.is_null() {
             continue;
         }
+        // SAFETY: The live list owns this non-null terminated interface name.
         let name = unsafe { CStr::from_ptr(entry.ifa_name) }.to_string_lossy();
         let index = if let Some(interface) = interfaces.iter().position(|entry| entry.name == name)
         {
             interface
         } else {
+            // SAFETY: The same name remains live until the list is dropped.
             let mut index = unsafe { libc::if_nametoindex(entry.ifa_name) };
             if index == 0
                 && let Some((base, _)) = name.split_once(':')
             {
                 let base = CString::new(base).unwrap();
+                // SAFETY: base owns a terminated name for the entire call.
                 index = unsafe { libc::if_nametoindex(base.as_ptr()) };
             }
             let position = interfaces.len();

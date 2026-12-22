@@ -544,6 +544,10 @@ impl<R: Read + Seek> Classes<R> {
         self.archive.launcher_agent().is_some()
     }
 
+    pub(super) fn boot_class_loader(&self) -> Option<&str> {
+        self.archive.boot_class_loader()
+    }
+
     pub(super) fn system_loader(&self) -> Option<&str> {
         self.archive.system_loader.as_deref()
     }
@@ -2150,6 +2154,30 @@ impl<R: Read + Seek> Classes<R> {
         class
     }
 
+    // Keep the inherited field offsets. A decorator stores its delegate,
+    // while a decorated pseudo-scoped bean owns one slot per decorator.
+    pub fn define_decorator(&mut self, parent: u32, count: usize) -> u32 {
+        self.define_hidden_subclass(parent, "Decorator", count)
+    }
+
+    pub fn define_hidden_subclass(&mut self, parent: u32, kind: &str, count: usize) -> u32 {
+        if self.shared_builtin_state() {
+            self.define_nominal_type_marker(&format!("{}#{kind}#{}", self.name(parent), self.count()));
+        }
+        let class = self.define_hidden(parent, kind, vec![], &[]);
+        let mut fields = self.layouts[parent as usize].fields.clone();
+        fields.extend((0..count).map(|_| FieldType {
+            element_type: StorageType::Val(Value::Ref(OBJECT).wasm()),
+            mutable: true,
+        }));
+        let interfaces = self.superinterfaces(parent).clone();
+        let layout = &mut self.layouts[class as usize];
+        layout.parent = Some(parent);
+        layout.fields = fields;
+        layout.superinterfaces = interfaces;
+        class
+    }
+
     pub fn define_intercepted_bean(&mut self, parent: u32, count: usize) -> u32 {
         let class = self.define_client_proxy(parent);
         self.layouts[class as usize]
@@ -2873,7 +2901,10 @@ impl<R> Classes<R> {
             Builtin::Language(super::language::Class::FrameImpl) => {
                 &[PAYLOAD, PAYLOAD, ValType::I32, ValType::I32]
             }
-            Builtin::Language(super::language::Class::ScopedCarrier) => &[PAYLOAD; 3],
+            Builtin::Language(super::language::Class::ScopedValue) => &[ValType::I32; 2],
+            Builtin::Language(super::language::Class::ScopedCarrier) => {
+                &[PAYLOAD, PAYLOAD, PAYLOAD, ValType::I32]
+            }
             Builtin::Language(
                 super::language::Class::CharacterSubset | super::language::Class::ClassValue,
             ) => &[PAYLOAD],

@@ -43,7 +43,7 @@ use crate::java::classfile::{
     ABSTRACT, BRIDGE, ENUM, FINAL, INTERFACE, PRIVATE, PROTECTED, PUBLIC, STATIC, SYNCHRONIZED,
     SYNTHETIC, VARARGS,
 };
-use crate::wasm::archive_runtime::{HTTP_BYTES, HTTP_DISCARD, HTTP_STREAM, HTTP_TEXT, http_layout};
+use crate::wasm::archive_runtime::{HTTP_BYTES, HTTP_DISCARD, HTTP_TEXT, http_layout};
 
 use super::exceptions::{Builtin, PAYLOAD};
 use super::resource::StreamMethod;
@@ -166,6 +166,7 @@ pub(super) enum Class {
     ResponseFileSubscriber,
     IncomingStream,
     SubscriberInputStream,
+    InputStreamHandler,
     LineHandler,
     LineSubscriber,
     LineIterator,
@@ -327,10 +328,11 @@ impl Class {
             Self::ResponseFileSubscriber => {
                 "jdk/internal/net/http/ResponseSubscribers$PathSubscriber"
             }
-            Self::IncomingStream => {
+            Self::IncomingStream => "javawc/internal/HttpIncomingStream",
+            Self::SubscriberInputStream => {
                 "jdk/internal/net/http/ResponseSubscribers$HttpResponseInputStream"
             }
-            Self::SubscriberInputStream => "javawc/internal/HttpSubscriberInputStream",
+            Self::InputStreamHandler => "javawc/internal/HttpInputStreamHandler",
             Self::LineHandler => "javawc/internal/HttpLineHandler",
             Self::LineSubscriber => "javawc/internal/HttpLineSubscriber",
             Self::LineIterator => "javawc/internal/HttpLineIterator",
@@ -473,6 +475,7 @@ impl Class {
         Self::ResponseFileSubscriber,
         Self::IncomingStream,
         Self::SubscriberInputStream,
+        Self::InputStreamHandler,
         Self::LineHandler,
         Self::LineSubscriber,
         Self::LineIterator,
@@ -576,6 +579,7 @@ impl Class {
             Self::BufferedHandler
             | Self::ByteConsumerHandler
             | Self::BufferingHandler
+            | Self::InputStreamHandler
             | Self::LineHandler
             | Self::LineAdapterHandler
             | Self::CharsetHandler
@@ -1234,7 +1238,6 @@ impl Method {
             (Handlers, "ofString", HANDLER) => Op::Handler(HTTP_TEXT),
             (Handlers, "ofByteArray", HANDLER) => Op::Handler(HTTP_BYTES),
             (Handlers, "discarding", HANDLER) => Op::Handler(HTTP_DISCARD),
-            (Handlers, "ofInputStream", HANDLER) => Op::Handler(HTTP_STREAM),
             (IncomingStream, "read", "()I") => Op::Incoming(StreamMethod::Read),
             (IncomingStream, "read", "([BII)I") => Op::Incoming(StreamMethod::ReadRange),
             (IncomingStream, "readAllBytes", "()[B") => Op::Incoming(StreamMethod::ReadAll),

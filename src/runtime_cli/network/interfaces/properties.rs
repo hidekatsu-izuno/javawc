@@ -53,7 +53,7 @@ fn platform_property(name: Option<&str>, _: i32, property: Property) -> io::Resu
     let name = name
         .filter(|name| name.len() < libc::IFNAMSIZ && !name.is_empty())
         .ok_or(io::ErrorKind::InvalidInput)?;
-    // A zero-filled ifreq initially has an empty name and an unused payload.
+    // SAFETY: A zero-filled ifreq initially has an empty name and an unused payload.
     let mut request: libc::ifreq = unsafe { std::mem::zeroed() };
     for (destination, byte) in request.ifr_name.iter_mut().zip(name.bytes()) {
         *destination = byte as libc::c_char;
@@ -74,10 +74,11 @@ fn platform_property(name: Option<&str>, _: i32, property: Property) -> io::Resu
         Property::HardwareAddress => libc::SIOCGIFHWADDR,
         _ => libc::SIOCGIFFLAGS,
     };
-    // The kernel writes the union member specified by command.
+    // SAFETY: The kernel writes the union member specified by command.
     if unsafe { libc::ioctl(socket.as_raw_fd(), command as _, &mut request) } < 0 {
         return Err(io::Error::last_os_error());
     }
+    // SAFETY: The successful ioctl initialized the field selected by property.
     Ok(unsafe {
         match property {
             Property::Mtu => PropertyValue::Number(request.ifr_ifru.ifru_mtu),
@@ -102,6 +103,7 @@ fn platform_property(name: Option<&str>, _: i32, property: Property) -> io::Resu
     let name = name.ok_or(io::ErrorKind::InvalidInput)?;
     let list = super::IfAddresses::read()?;
     let mut interfaces = list.iter().filter(|entry| {
+        // SAFETY: The live list owns every non-null terminated name.
         !entry.ifa_name.is_null()
             && unsafe { CStr::from_ptr(entry.ifa_name) }.to_bytes() == name.as_bytes()
     });
@@ -128,6 +130,7 @@ fn link_property<'a>(
 ) -> io::Result<PropertyValue> {
     let entry = interfaces
         .find(|entry| {
+            // SAFETY: The borrowed list owns all non-null addresses.
             unsafe { entry.ifa_addr.as_ref() }
                 .is_some_and(|address| i32::from(address.sa_family) == libc::AF_LINK)
         })
@@ -137,12 +140,17 @@ fn link_property<'a>(
             // The link address has a variable tail containing the name
             // followed immediately by the hardware address.
             let link = entry.ifa_addr.cast::<libc::sockaddr_dl>();
-            let name_length = unsafe { (*link).sdl_nlen } as usize;
-            let address_length = unsafe { (*link).sdl_alen } as usize;
+            // SAFETY: AF_LINK identifies the fixed header in the live list.
+            let (name_length, address_length, length) = unsafe {
+                (
+                    (*link).sdl_nlen as usize,
+                    (*link).sdl_alen as usize,
+                    (*link).sdl_len as usize,
+                )
+            };
             let start = std::mem::offset_of!(libc::sockaddr_dl, sdl_data) + name_length;
-            let bytes = if address_length == 6
-                && start + address_length <= unsafe { (*link).sdl_len } as usize
-            {
+            let bytes = if address_length == 6 && start + address_length <= length {
+                // SAFETY: The checked range fits within this live AF_LINK record.
                 unsafe { std::slice::from_raw_parts(link.cast::<u8>().add(start), address_length) }
                     .to_vec()
             } else {
@@ -163,7 +171,7 @@ fn link_property<'a>(
     target_os = "openbsd",
 ))]
 fn link_mtu(entry: &libc::ifaddrs) -> io::Result<PropertyValue> {
-    // BSD attaches the link-layer if_data structure to AF_LINK entries.
+    // SAFETY: BSD attaches the link-layer if_data structure to AF_LINK entries.
     let data = unsafe { entry.ifa_data.cast::<libc::if_data>().as_ref() }
         .ok_or(io::ErrorKind::Unsupported)?;
     let mtu = i32::try_from(data.ifi_mtu).map_err(|_| io::ErrorKind::InvalidData)?;

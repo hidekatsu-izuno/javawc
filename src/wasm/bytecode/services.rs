@@ -40,6 +40,9 @@ const SOURCE: u32 = 8;
 const NAMES: u32 = 9;
 const CONFIGS: u32 = 10;
 const SEEN: u32 = 11;
+// Immutable provider names bound from external descriptors, retained on reload.
+const MODULE_NAMES: u32 = 12;
+const EXPLICIT_PROVIDERS: u32 = 13;
 
 const OWNER: u32 = 0;
 const CURSOR: u32 = 1;
@@ -48,6 +51,7 @@ const EXPECTED_GENERATION: u32 = 2;
 const PROVIDER_ID: u32 = 0;
 const PROVIDER_SERVICE: u32 = 1;
 const PROVIDER_TYPE: u32 = 2;
+const PROVIDER_TARGET: u32 = 3;
 
 const CLASS_NAME: u32 = 2;
 const CLASS_ID: u32 = 3;
@@ -101,10 +105,12 @@ impl Class {
                 PAYLOAD,
                 PAYLOAD,
                 PAYLOAD,
+                PAYLOAD,
+                PAYLOAD,
             ],
             Self::Iterator | Self::ProviderIterator => &[PAYLOAD, ValType::I32, ValType::I32],
             Self::ProviderInterface => &[],
-            Self::Provider => &[ValType::I32, PAYLOAD, PAYLOAD],
+            Self::Provider => &[ValType::I32, PAYLOAD, PAYLOAD, PAYLOAD],
         }
     }
 
@@ -307,7 +313,7 @@ impl Method {
             Self::ProviderGet => {
                 code.extend(get(class, PROVIDER_ID, 0));
                 code.extend([W::I32Const(-1), W::I32Eq, W::If(BlockType::Result(PAYLOAD))]);
-                code.extend(get(class, PROVIDER_TYPE, 0));
+                code.extend(get(class, PROVIDER_TARGET, 0));
                 code.extend(get(class, PROVIDER_SERVICE, 0));
                 code.extend([W::Call(linker.service_helper(Helper::Construct)), W::Else]);
                 code.extend(get(class, PROVIDER_ID, 0));
@@ -407,6 +413,23 @@ pub(super) fn module_loader<R: Read + Seek>(
     finish_loader(scratch, class, None, linker, code);
 }
 
+pub(super) fn compiler_module_loader<R: Read + Seek>(
+    service: u32, source: u32, names: u32, explicit: u32, scratch: u32,
+    linker: &mut Linker<R>, code: &mut Vec<W<'static>>,
+) {
+    let class = linker.builtin_instance(Builtin::Services(Loader));
+    let mirror = linker.classes.load_builtin(Builtin::Class);
+    code.extend(get(mirror, CLASS_NAME, service));
+    code.extend(get(mirror, CLASS_ID, service));
+    code.push(W::I32Const(i32::from(BOOT_LAYER)));
+    finish_loader(service, class, Some(source), linker, code);
+    code.extend([
+        W::LocalTee(scratch), cast(class), W::LocalGet(names), set(class, MODULE_NAMES),
+        W::LocalGet(scratch), cast(class), W::LocalGet(explicit), set(class, EXPLICIT_PROVIDERS),
+        W::LocalGet(scratch),
+    ]);
+}
+
 fn finish_loader<R: Read + Seek>(
     service: u32,
     class: u32,
@@ -428,6 +451,8 @@ fn finish_loader<R: Read + Seek>(
         W::I32Const(0),
         W::LocalGet(service),
         source.map_or(W::RefNull(NULL_REF), W::LocalGet),
+        W::RefNull(NULL_REF),
+        W::RefNull(NULL_REF),
         W::RefNull(NULL_REF),
         W::RefNull(NULL_REF),
         W::RefNull(NULL_REF),
@@ -620,6 +645,46 @@ fn module_scope(loader: u32, source: u32, parent: u32, code: &mut Vec<W<'static>
     ]);
 }
 
+/// JavacFileManager adds a uses edge dynamically, but ServiceLoader still
+/// checks the caller's access to the service type after module resolution.
+pub(super) fn check_compiler_access<R: Read + Seek>(
+    service: u32,
+    scratch: u32,
+    linker: &mut Linker<R>,
+    code: &mut Vec<W<'static>>,
+) -> Result<()> {
+    if linker.classes.target_release() < 9 {
+        return Ok(());
+    }
+    let mirror = linker.classes.load_builtin(Builtin::Class);
+    let exported = invoke_virtual(
+        Builtin::Language(language::Class::Module),
+        "isExported",
+        "(Ljava/lang/String;Ljava/lang/Module;)Z",
+        linker,
+    )?;
+    code.extend(get(mirror, super::resource::class_type::MODIFIERS, service));
+    code.extend([W::I32Const(i32::from(PUBLIC)), W::I32And]);
+    code.extend(get(mirror, MODULE, service));
+    code.extend(get(mirror, super::resource::lookup::PACKAGE_NAME, service));
+    code.extend([
+        W::Call(linker.boot_module("jdk.compiler")),
+        W::Call(exported),
+        W::I32And,
+        W::I32Eqz,
+        W::If(BlockType::Empty),
+    ]);
+    code.extend(get(mirror, CLASS_NAME, service));
+    code.extend([
+        W::Call(concat::word(": service type not accessible to module jdk.compiler", linker)),
+        W::Call(linker.concatenate_strings(2)),
+        W::LocalSet(scratch),
+    ]);
+    throw_service_error(scratch, linker, code);
+    code.push(W::End);
+    Ok(())
+}
+
 fn throw_service_error<R: Read + Seek>(
     message: u32,
     linker: &mut Linker<R>,
@@ -723,6 +788,7 @@ fn iterator<R: Read + Seek>(
         code.extend([
             W::LocalGet(ITERATOR_ENTRY),
             W::Call(linker.service_helper(Helper::Describe)),
+            W::RefNull(NULL_REF),
             W::StructNew(provider),
         ]);
     } else {
@@ -777,7 +843,18 @@ fn iterator<R: Read + Seek>(
         W::LocalGet(RESULT),
     ]);
     if descriptors {
-        code.push(W::StructNew(linker.builtin_instance(Builtin::Services(Provider))));
+        let method = linker.classes.load_builtin(Builtin::Method);
+        code.extend([
+            W::RefTestNonNull(HeapType::Concrete(method)),
+            W::If(BlockType::Result(PAYLOAD)),
+            W::LocalGet(RESULT),
+            W::Call(invoke_virtual(Builtin::Method, "getReturnType", "()Ljava/lang/Class;", linker)?),
+            W::Else,
+            W::LocalGet(RESULT),
+            W::End,
+            W::LocalGet(RESULT),
+            W::StructNew(linker.builtin_instance(Builtin::Services(Provider))),
+        ]);
     } else {
         code.extend(get(loader, SERVICE, LOADER));
         code.push(W::Call(linker.service_helper(Helper::Construct)));

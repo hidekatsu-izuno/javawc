@@ -74,7 +74,7 @@ def request(port, threshold, large):
 
 def measure(threshold, large):
     with tempfile.TemporaryFile() as log:
-        proc = subprocess.Popen([sys.argv[1], 'serve', '--listen', '127.0.0.1:0', sys.argv[2]],
+        proc = subprocess.Popen([sys.argv[1], 'run', '--listen', '127.0.0.1:0', sys.argv[2]],
                                 stdout=log, stderr=subprocess.STDOUT)
         try:
             deadline = time.monotonic() + 120

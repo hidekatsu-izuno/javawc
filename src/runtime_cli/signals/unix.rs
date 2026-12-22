@@ -77,10 +77,11 @@ impl Process {
         }
 
         let mut original = MaybeUninit::<libc::sigaction>::zeroed();
+        // SAFETY: Only query the disposition into writable original storage.
         if unsafe { libc::sigaction(host_number, ptr::null(), original.as_mut_ptr()) } != 0 {
             return Err(());
         }
-        // sigaction initialized the complete action on success. Only replace
+        // SAFETY: sigaction initialized the complete action on success. Only replace
         // default or ignored dispositions, leaving other host handlers in place.
         let original = unsafe { original.assume_init() };
         let previous = match original.sa_sigaction {
@@ -125,6 +126,7 @@ impl Process {
 
 impl Drop for Process {
     fn drop(&mut self) {
+        // SAFETY: Each original came from sigaction for the same signal.
         for registration in self.registrations.values() {
             unsafe {
                 libc::sigaction(
@@ -141,7 +143,7 @@ impl Drop for Process {
 }
 
 fn set_action(number: libc::c_int, disposition: u8) -> Result<(), ()> {
-    // Zeroed sigaction has no mask or restorer and we set its handler before use.
+    // SAFETY: Zeroed sigaction has no mask or restorer and we set its handler before use.
     let mut action: libc::sigaction = unsafe { std::mem::zeroed() };
     action.sa_sigaction = match disposition {
         JAVA => receive as *const () as libc::sighandler_t,
@@ -149,6 +151,7 @@ fn set_action(number: libc::c_int, disposition: u8) -> Result<(), ()> {
         _ => libc::SIG_DFL,
     };
     action.sa_flags = libc::SA_RESTART;
+    // SAFETY: Initialize the mask before passing the complete action to sigaction.
     if unsafe { libc::sigemptyset(&mut action.sa_mask) } != 0
         || unsafe { libc::sigaction(number, &action, ptr::null_mut()) } != 0
     {

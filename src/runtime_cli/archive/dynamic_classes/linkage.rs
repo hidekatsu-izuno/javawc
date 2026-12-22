@@ -785,15 +785,24 @@ fn bind<T: 'static>(
         }
         if let ExternType::Tag(ty) = import.ty()
             && import.module() == dynamic_class::STATE_MODULE
-            && import.name() == dynamic_class::EXCEPTION_TAG
         {
-            let tag = match state(caller.data_mut()).defined_classes.exception_tag {
-                Some(tag) => tag,
-                None => {
-                    let tag = Tag::new(&mut caller, &ty)?;
-                    state(caller.data_mut()).defined_classes.exception_tag = Some(tag);
-                    tag
+            let classes = &state(caller.data_mut()).defined_classes;
+            let existing = match import.name() {
+                dynamic_class::EXCEPTION_TAG => classes.exception_tag,
+                dynamic_class::THREAD_PAUSE_TAG => classes.thread_pause_tag,
+                _ => return Err(wasmtime::format_err!("unknown class state tag")),
+            };
+            let tag = if let Some(tag) = existing {
+                tag
+            } else {
+                let tag = Tag::new(&mut caller, &ty)?;
+                let classes = &mut state(caller.data_mut()).defined_classes;
+                if import.name() == dynamic_class::EXCEPTION_TAG {
+                    classes.exception_tag = Some(tag);
+                } else {
+                    classes.thread_pause_tag = Some(tag);
                 }
+                tag
             };
             linker.define(&caller, import.module(), import.name(), tag)?;
             continue;

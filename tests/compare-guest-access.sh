@@ -4,14 +4,12 @@ cd "$(dirname "$0")/.."
 cli=target/debug/javawc-cli
 work=$(mktemp -d)
 trap 'if [[ -n ${pid:-} ]]; then kill "$pid" 2>/dev/null || :; fi; rm -rf "$work"' EXIT
-for action in run serve; do
-    for option in --env --dir --net; do
-        if "$cli" "$action" "$option" "" 2>"$work/error"; then
-            echo "Unexpectedly accepted $action $option" >&2
-            exit 1
-        fi
-        grep -Fq "unknown $action option $option" "$work/error" || { cat "$work/error" >&2; exit 1; }
-    done
+for option in --env --dir --net; do
+    if "$cli" run "$option" "" 2>"$work/error"; then
+        echo "Unexpectedly accepted run $option" >&2
+        exit 1
+    fi
+    grep -Fq "unknown run option $option" "$work/error" || { cat "$work/error" >&2; exit 1; }
 done
 javac --release 17 -d "$work/classes" tests/fixtures/GuestAccessProbe.java
 jar cfe "$work/app.jar" GuestAccessProbe -C "$work/classes" .

@@ -1,0 +1,316 @@
+//! Keep normal bounds independent of a maximized browser surface.
+use super::*;
+use W::*;
+const E: BlockType = BlockType::Empty;
+const WINDOW: Builtin = Builtin::Desktop(Window);
+const FRAME: Builtin = Builtin::Desktop(Frame);
+pub(super) const STATE: u32 = BASE + 5;
+pub(super) const LISTENERS: u32 = STATE + 1;
+pub(super) const RELATIVE: u32 = STATE + 2;
+const ANCHOR: u32 = STATE + 3;
+
+#[derive(Clone, Copy)]
+pub(in crate::wasm::bytecode) enum Op {
+    Icon,
+    Change(bool),
+    Relative,
+    Event(bool, bool),
+}
+
+impl Op {
+    pub(super) fn emit<R: Read + Seek>(
+        self,
+        class: u32,
+        l: &mut Linker<R>,
+        c: &mut Vec<W<'static>>,
+    ) -> Result<Vec<ValType>> {
+        match self {
+            Self::Icon => {
+                field(class, STATE, 0, c);
+                c.extend([I32Const(1), I32And]);
+            }
+            Self::Relative => {
+                put(class, 0, RELATIVE, I32Const(1), c);
+                put(class, 0, ANCHOR, LocalGet(1), c);
+                put(class, 0, MEASURED, NIL, c);
+            }
+            Self::Event(opposite, states) => {
+                c.extend([LocalGet(1), RefIsNull, If(E)]);
+                c.extend(exceptions::throw_new(
+                    l.exception(Builtin::IllegalArgumentException),
+                ));
+                c.push(End);
+                put(class, 0, 0, LocalGet(1), c);
+                put(class, 0, 1, LocalGet(2), c);
+                if opposite {
+                    put(class, 0, 4, LocalGet(3), c);
+                }
+                if states {
+                    put(class, 0, 2, LocalGet(3 + u32::from(opposite)), c);
+                    put(class, 0, 3, LocalGet(4 + u32::from(opposite)), c);
+                }
+            }
+            Self::Change(icon_only) => {
+                field(class, STATE, 0, c);
+                c.push(LocalSet(2));
+                if icon_only {
+                    c.extend([
+                        LocalGet(2),
+                        I32Const(!1),
+                        I32And,
+                        LocalGet(1),
+                        I32Const(1),
+                        I32Eq,
+                        I32Or,
+                        LocalSet(1),
+                    ]);
+                }
+                c.extend([
+                    LocalGet(1),
+                    I32Const(7),
+                    I32GtU,
+                    LocalGet(1),
+                    LocalGet(2),
+                    I32Eq,
+                    I32Or,
+                    If(E),
+                    Return,
+                    End,
+                ]);
+                put(class, 0, STATE, LocalGet(1), c);
+                put(class, 0, MEASURED, NIL, c);
+                field(class, HIDDEN, 0, c);
+                c.extend([
+                    If(E),
+                    Return,
+                    End,
+                    LocalGet(1),
+                    LocalGet(2),
+                    I32Xor,
+                    I32Const(1),
+                    I32And,
+                    If(E),
+                    LocalGet(1),
+                    I32Const(1),
+                    I32And,
+                    If(E),
+                ]);
+                window::dispatch(0, 3, 4, 203, l, c)?;
+                c.push(Else);
+                window::dispatch(0, 3, 4, 204, l, c)?;
+                c.extend([End, End]);
+                let listener = Builtin::Desktop(WindowStateListener);
+                let link = l.classes.load_builtin(LINK);
+                field(class, LISTENERS, 0, c);
+                c.extend([
+                    LocalTee(3),
+                    RefIsNull,
+                    I32Eqz,
+                    If(E),
+                    LocalGet(0),
+                    I32Const(209),
+                    LocalGet(2),
+                    LocalGet(1),
+                    NIL,
+                    StructNew(l.builtin_instance(Builtin::Desktop(WindowEvent))),
+                    LocalSet(4),
+                    Loop(E),
+                ]);
+                field(link, 0, 3, c);
+                field(link, 1, 3, c);
+                c.extend([
+                    LocalSet(3),
+                    LocalGet(4),
+                    Call(virtual_call(
+                        listener,
+                        "windowStateChanged",
+                        WINDOW_EVENT,
+                        l,
+                    )?),
+                    LocalGet(3),
+                    RefIsNull,
+                    I32Eqz,
+                    BrIf(0),
+                    End,
+                    End,
+                ]);
+                return Ok(vec![ValType::I32, PAYLOAD, PAYLOAD]);
+            }
+        }
+        Ok(vec![])
+    }
+}
+
+pub(super) fn render<R: Read + Seek>(
+    node: u32,
+    tmp: u32,
+    number: u32,
+    to_chars: u32,
+    exchange: u32,
+    l: &mut Linker<R>,
+    c: &mut Vec<W<'static>>,
+) {
+    let window = l.classes.load_builtin(WINDOW);
+    let frame = l.classes.load_builtin(FRAME);
+    let component = l.classes.load_builtin(COMPONENT);
+    let dim = l.classes.load_builtin(point::DIMENSION);
+    c.extend([
+        LocalGet(node),
+        RefTestNonNull(HeapType::Concrete(window)),
+        If(E),
+    ]);
+    for state in [false, true] {
+        if state {
+            c.extend([
+                LocalGet(node),
+                RefTestNonNull(HeapType::Concrete(frame)),
+                If(E),
+            ]);
+        }
+        c.push(literal(if state { "frameState\t" } else { "desktop\t" }, l));
+        field(window, ID, node, c);
+        c.extend([Call(number), literal("\t", l)]);
+        if state {
+            field(window, STATE, node, c);
+        } else {
+            field(window, window::RANK, node, c);
+        }
+        c.extend([Call(number), literal("\tfalse", l), literal("\ttrue", l)]);
+        field(window, window::FIXED, node, c);
+        c.push(TypedSelect(PAYLOAD));
+        if !state {
+            field(window, MINIMUM, node, c);
+            c.push(LocalSet(tmp));
+            for i in 0..2 {
+                c.extend([
+                    literal("\t", l),
+                    LocalGet(tmp),
+                    RefIsNull,
+                    If(BlockType::Result(ValType::I32)),
+                    I32Const(0),
+                    Else,
+                ]);
+                field(dim, i, tmp, c);
+                c.extend([End, Call(number)]);
+            }
+            c.push(literal("\t", l));
+            field(window, RELATIVE, node, c);
+            c.push(If(BlockType::Result(ValType::I32)));
+            field(window, ANCHOR, node, c);
+            c.extend([
+                LocalTee(tmp),
+                RefIsNull,
+                If(BlockType::Result(ValType::I32)),
+                I32Const(0),
+                Else,
+            ]);
+            field(component, ID, tmp, c);
+            c.extend([End, Else, I32Const(-1), End, Call(number), literal("\t", l)]);
+            field(window, window::BARE, node, c);
+            c.extend([Call(number), literal("\t", l)]);
+            field(window, window::OPACITY, node, c);
+            c.extend([
+                F32Const(1_000_000f32.into()),
+                F32Mul,
+                F32Nearest,
+                I32TruncSatF32S,
+                Call(number),
+            ]);
+        }
+        c.push(Call(l.concatenate_strings(if state { 5 } else { 15 })));
+        display::send(to_chars, exchange, c);
+        if state {
+            c.push(End);
+        }
+    }
+    c.push(End);
+}
+
+pub(super) fn input<R: Read + Seek>(
+    node: u32,
+    op: u32,
+    buffer: u32,
+    tmp: u32,
+    l: &mut Linker<R>,
+    c: &mut Vec<W<'static>>,
+) -> Result<()> {
+    let window = l.classes.load_builtin(WINDOW);
+    let frame = l.classes.load_builtin(FRAME);
+    let chars = l.classes.load("[C")?;
+    let dim = l.classes.load_builtin(point::DIMENSION);
+    c.extend([
+        LocalGet(node),
+        RefTestNonNull(HeapType::Concrete(frame)),
+        If(E),
+    ]);
+    field(window, window::BARE, node, c);
+    c.extend([I32Eqz, If(E)]);
+    for action in [26, 27, 28] {
+        c.extend([LocalGet(op), I32Const(action), I32Eq, If(E), LocalGet(node)]);
+        match action {
+            26 => {
+                field(window, STATE, node, c);
+                c.extend([I32Const(1), I32Or]);
+            }
+            27 => {
+                field(window, window::FIXED, node, c);
+                c.push(If(BlockType::Result(ValType::I32)));
+                field(window, STATE, node, c);
+                c.extend([Else, I32Const(6), End]);
+            }
+            _ => {
+                field(window, STATE, node, c);
+                c.extend([I32Const(1), I32And, If(BlockType::Result(ValType::I32))]);
+                field(window, STATE, node, c);
+                c.extend([I32Const(!1), I32And, Else, I32Const(0), End]);
+            }
+        }
+        c.extend([
+            Call(virtual_call(FRAME, "setExtendedState", "(I)V", l)?),
+            End,
+        ]);
+    }
+    c.extend([
+        End,
+        End,
+        LocalGet(node),
+        RefTestNonNull(HeapType::Concrete(window)),
+        LocalGet(op),
+        I32Const(29),
+        I32Eq,
+        I32And,
+        If(E),
+    ]);
+    field(window, STATE, node, c);
+    field(window, window::BARE, node, c);
+    c.extend([I32Or, I32Eqz, If(E)]);
+    field(window, MINIMUM, node, c);
+    c.extend([LocalSet(tmp), LocalGet(node)]);
+    for i in 0..4 {
+        if i < 2 {
+            measurement::integer(chars, buffer, None, 2 + i * 2, c);
+            continue;
+        }
+        field(window, window::FIXED, node, c);
+        c.push(If(BlockType::Result(ValType::I32)));
+        geometry::value(node, X + i as u32, l, c);
+        c.push(Else);
+        measurement::integer(chars, buffer, None, 2 + i * 2, c);
+        c.push(F64ConvertI32S);
+        c.extend([
+            LocalGet(tmp),
+            RefIsNull,
+            If(BlockType::Result(ValType::I32)),
+            I32Const(0),
+            Else,
+        ]);
+        field(dim, i as u32 - 2, tmp, c);
+        c.extend([End, F64ConvertI32S, F64Max, I32TruncSatF64S, End]);
+    }
+    c.extend([
+        Call(virtual_call(COMPONENT, "setBounds", "(IIII)V", l)?),
+        End,
+        End,
+    ]);
+    Ok(())
+}

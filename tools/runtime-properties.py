@@ -1,10 +1,18 @@
-"""Measure shared configuration data with tools/low-load python3 tools/runtime-properties.py JAVA8 JAVA11 JAVA17 JAVA21 JAVA25."""
+"""Usage: tools/low-load python3 tools/runtime-properties.py [--write|--check] JAVA8 JAVA11 JAVA17 JAVA21 JAVA25
+
+With no option only measure the candidate formats. Publish only after all
+input JDKs have reloaded and compared every effective property.
+"""
 import ctypes
 import ctypes.util
 from pathlib import Path
 import subprocess
 import sys
 import tempfile
+
+mode = sys.argv.pop(1) if sys.argv[1:2] in (["--check"], ["--write"]) else None
+destination = Path(__file__).resolve().parents[1] / "src/runtime_data/configuration"
+bundles = {}
 
 if len(sys.argv) != 6:
     sys.exit(__doc__)
@@ -44,6 +52,21 @@ def measure(files):
             for line in path.read_bytes().splitlines(keepends=True):
                 values[line] = values.get(line, 0) | (1 << i)
     packed = bytes([presence]) + b"".join(bytes([mask]) + line for line, mask in sorted(values.items()))
+    name = files[0].name
+    if name != "java.security" and mode:
+        # The presence mask stays outside the compressed block. A missing
+        # file (notably jaxp.properties before 21) costs no decompression.
+        data = packed[1:]
+        if mode == "--write":
+            bundles[name] = packed[:1] + len(data).to_bytes(2, "little") + compress(data)
+        else:
+            block = (destination / (name + ".lz4")).read_bytes()
+            size = int.from_bytes(block[1:3], "little")
+            decoded = ctypes.create_string_buffer(size)
+            if (len(block) < 3 or block[0] != presence or
+                    lz4.LZ4_decompress_safe(block[3:], decoded, len(block) - 3, size) != size
+                    or decoded.raw != data):
+                raise ValueError(f"Bundled settings differ for {name}")
     # Mask bytes can be LF or CR. Consume the mask before looking for a newline.
     for i, path in enumerate(files):
         if packed[0] & (1 << i):
@@ -82,3 +105,10 @@ with tempfile.TemporaryDirectory() as tmp:
     for folder, args in runs:
         subprocess.run([*args, "verify"], check=True)
     print("PASS Properties.load round trip")
+    if mode == "--write":
+        destination.mkdir(parents=True, exist_ok=True)
+        for name, block in bundles.items():
+            (destination / (name + ".lz4")).write_bytes(block)
+            print(f"Wrote {name}.lz4 ({len(block)} bytes)")
+    elif mode == "--check":
+        print("PASS bundled logging, network and XML settings")

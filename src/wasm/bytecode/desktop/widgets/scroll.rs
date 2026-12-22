@@ -114,6 +114,8 @@ impl Operation {
                     W::LocalGet(0),
                     W::I32Const(601),
                     W::LocalGet(1),
+                    W::I32Const(5), // AdjustmentEvent.TRACK
+                    W::I32Const(0),
                     W::StructNew(l.builtin_instance(Builtin::Desktop(AdjustmentEvent))),
                     W::LocalSet(3),
                     W::Loop(BlockType::Empty),

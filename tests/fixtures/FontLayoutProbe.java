@@ -62,6 +62,18 @@ public class FontLayoutProbe {
             System.out.println(layout.getCharacterCount() + ":" + layout.isLeftToRight()
                     + ":" + layout.isVertical() + ":" + Math.round(layout.getAdvance() * 10));
             System.out.println(layout.getAscent() + ":" + layout.getDescent() + ":" + layout.getLeading());
+            TextLayout.CaretPolicy second = new TextLayout.CaretPolicy() {
+                public TextHitInfo getStrongCaret(TextHitInfo a, TextHitInfo b, TextLayout line) {
+                    return b;
+                }
+            };
+            for (int i = 0; i <= layout.getCharacterCount(); i++) {
+                TextHitInfo h = TextHitInfo.afterOffset(i);
+                System.out.println(text + " " + i + " " + layout.getNextLeftHit(h) + " "
+                        + layout.getNextRightHit(h) + " " + layout.getVisualOtherHit(h));
+                System.out.println(layout.getNextLeftHit(i) + " " + layout.getNextRightHit(i));
+                System.out.println(layout.getNextLeftHit(i, second) + " " + layout.getNextRightHit(i, second));
+            }
             for (int i = -1; i <= layout.getCharacterCount(); i++) {
                 System.out.println(layout.getCharacterLevel(i));
             }

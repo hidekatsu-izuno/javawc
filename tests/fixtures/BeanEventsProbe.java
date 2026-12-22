@@ -7,6 +7,9 @@ public class BeanEventsProbe {
         void changed(PropertyChangeEvent event);
         void unrelated(String name);
         void clear();
+        void changed(PropertyChangeEvent[] events);
+        void changed(PropertyChangeEvent event, int index);
+        void changed(int index);
     }
 
     public static class Base {
@@ -17,6 +20,8 @@ public class BeanEventsProbe {
     public static class Source extends Base {
         public void addURLListener(URLListener listener) throws TooManyListenersException {}
         public void removeURLListener(URLListener listener) {}
+        public void removeURLListener(Object unrelated) {}
+        public URLListener[] getURLListeners(int index) { return null; }
         public URLListener[] getURLListeners() { return null; }
         public void addInvalidListener(URLListener listener) {}
         public void removeInvalidListener(URLListener listener) {}
@@ -40,6 +45,7 @@ public class BeanEventsProbe {
                 System.out.println(event.getName() + " " + event.getListenerType().getName());
                 System.out.println(event.getAddListenerMethod().getName());
                 System.out.println(event.getRemoveListenerMethod().getName());
+                System.out.println(event.getRemoveListenerMethod().getParameterTypes()[0] == event.getListenerType());
                 System.out.println(event.getGetListenerMethod() == null ? "-" : event.getGetListenerMethod().getName());
                 System.out.println(event.isUnicast() + " " + event.isInDefaultEventSet());
                 event.setUnicast(!event.isUnicast());

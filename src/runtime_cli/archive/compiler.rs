@@ -2,9 +2,11 @@
 
 mod file_manager;
 mod documentation;
+mod implicit;
 mod modules;
 
 use std::io::Cursor;
+use super::structured::Encoding;
 
 use javawc::{
     java::{
@@ -46,12 +48,12 @@ pub(super) fn link<T: 'static>(
             let count = if matches!(option.as_str(), "-proc:none" | "-parameters") {
                 0
             } else if release >= 9
-                && ["--release", "--add-modules"].iter().any(|name| {
+                && (option == "-m" || ["--release", "--add-modules", "--module"].iter().any(|name| {
                     option == *name
                         || option
                             .strip_prefix(name)
                             .is_some_and(|suffix| suffix.starts_with('='))
-                })
+                }))
             {
                 1
             } else {
@@ -144,6 +146,10 @@ pub(super) fn link<T: 'static>(
                     chars,
                     locations: None,
                     module_paths: None,
+                    patch_paths: None,
+                    source_modules: None,
+                    source_table: None,
+                    encoding: None,
                 },
             )
         },
@@ -170,6 +176,10 @@ pub(super) fn link<T: 'static>(
                     chars,
                     locations: Some((location_paths, output_path)),
                     module_paths: None,
+                    patch_paths: None,
+                    source_modules: None,
+                    source_table: None,
+                    encoding: None,
                 },
             )
         },
@@ -197,8 +207,176 @@ pub(super) fn link<T: 'static>(
                     chars,
                     locations: Some((location_paths, output_path)),
                     module_paths,
+                    patch_paths: None,
+                    source_modules: None,
+                    source_table: None,
+                    encoding: None,
                 },
             )
+        },
+    )?;
+    linker.func_wrap(
+        MODULE,
+        Import::CompileJavaTaskWithPatches.name(),
+        move |mut caller: Caller<'_, T>,
+              arguments: GuestArray,
+              sources: GuestArray,
+              version,
+              custom_output,
+              chars: GuestArray,
+              location_paths,
+              output_path,
+              module_paths,
+              patch_paths| {
+            compile_guest_task(
+                &mut caller,
+                runtime,
+                TaskRequest {
+                    arguments,
+                    sources,
+                    version,
+                    custom_output,
+                    chars,
+                    locations: Some((location_paths, output_path)),
+                    module_paths,
+                    patch_paths,
+                    source_modules: None,
+                    source_table: None,
+                    encoding: None,
+                },
+            )
+        },
+    )?;
+    linker.func_wrap(
+        MODULE,
+        Import::CompileJavaTaskWithSourceModules.name(),
+        move |mut caller: Caller<'_, T>,
+              arguments: GuestArray,
+              sources: GuestArray,
+              version,
+              custom_output,
+              chars: GuestArray,
+              location_paths,
+              output_path,
+              module_paths,
+              patch_paths,
+              source_modules| {
+            compile_guest_task(
+                &mut caller,
+                runtime,
+                TaskRequest {
+                    arguments,
+                    sources,
+                    version,
+                    custom_output,
+                    chars,
+                    locations: Some((location_paths, output_path)),
+                    module_paths,
+                    patch_paths,
+                    source_modules,
+                    source_table: None,
+                    encoding: None,
+                },
+            )
+        },
+    )?;
+    linker.func_wrap(
+        MODULE,
+        Import::CompileJavaTaskWithSourceTable.name(),
+        move |mut caller: Caller<'_, T>,
+              arguments: GuestArray,
+              sources: GuestArray,
+              version,
+              custom_output,
+              chars: GuestArray,
+              location_paths,
+              output_path,
+              module_paths,
+              patch_paths,
+              source_modules,
+              source_table| {
+            compile_guest_task(
+                &mut caller,
+                runtime,
+                TaskRequest {
+                    arguments,
+                    sources,
+                    version,
+                    custom_output,
+                    chars,
+                    locations: Some((location_paths, output_path)),
+                    module_paths,
+                    patch_paths,
+                    source_modules,
+                    source_table,
+                    encoding: None,
+                },
+            )
+        },
+    )?;
+    linker.func_wrap(
+        MODULE,
+        Import::CompileJavaTaskWithEncoding.name(),
+        move |mut caller: Caller<'_, T>,
+              arguments: GuestArray,
+              sources: GuestArray,
+              version,
+              custom_output,
+              chars: GuestArray,
+              location_paths,
+              output_path,
+              module_paths,
+              patch_paths,
+              source_modules,
+              source_table,
+              encoding| {
+            compile_guest_task(
+                &mut caller,
+                runtime,
+                TaskRequest {
+                    arguments,
+                    sources,
+                    version,
+                    custom_output,
+                    chars,
+                    locations: Some((location_paths, output_path)),
+                    module_paths,
+                    patch_paths,
+                    source_modules,
+                    source_table,
+                    encoding,
+                },
+            )
+        },
+    )?;
+    linker.func_wrap(
+        MODULE,
+        Import::JavaCompilationSourcePath.name(),
+        |mut caller: Caller<'_, T>, token: Rooted<ExternRef>, index: i32, chars: GuestArray| {
+            let path = if let Some(path) = super::host_ref_opt::<String, _>(&caller, &token)? {
+                path.clone()
+            } else {
+                let batch = super::host_ref::<implicit::Batch, _>(&caller, &token, "invalid compiler batch")?;
+                batch.classes.get(index as usize)
+                    .and_then(|class| class.source_index.checked_sub(batch.explicit))
+                    .and_then(|i| batch.paths.get(i))
+                    .context("missing implicit source for compiler output")?
+                    .clone()
+            };
+            char_array(&mut caller, &chars, path.encode_utf16())
+        },
+    )?;
+    linker.func_wrap(
+        MODULE,
+        Import::JavaCompilationOutputModule.name(),
+        |mut caller: Caller<'_, T>, token: Rooted<ExternRef>, index: i32, chars: GuestArray| {
+            let batch = crate::runtime_cli::archive::host_ref::<implicit::Batch, _>(
+                &caller, &token, "invalid compiler batch",
+            )?;
+            let module = batch.classes.get(index as usize)
+                .and_then(|class| batch.modules.get(class.source_index)).cloned()
+                .context("missing module for compiler output")?;
+            char_array(&mut caller, &chars, module.encode_utf16())
         },
     )?;
     linker.func_wrap(
@@ -209,11 +387,11 @@ pub(super) fn link<T: 'static>(
          index: i32,
          chars: GuestArray,
          bytes: GuestArray| {
-            let outputs = crate::runtime_cli::archive::host_ref::<Vec<ClassOutput>, _>(&caller, &outputs, "invalid Java compiler output batch")?;
-            let Some(output) = outputs.get(index as usize) else {
+            let outputs = crate::runtime_cli::archive::host_ref::<implicit::Batch, _>(&caller, &outputs, "invalid Java compiler output batch")?;
+            let Some(output) = outputs.classes.get(index as usize) else {
                 return Ok((-1, None, None));
             };
-            let source = output.source_index as i32;
+            let source = if output.source_index < outputs.explicit { output.source_index as i32 } else { -2 };
             let binary_name = output.internal_name.replace('/', ".");
             let contents = output.bytes.clone();
             let bytes = bytes_array(&mut caller, &bytes, &contents)?;
@@ -244,6 +422,10 @@ struct TaskRequest {
     chars: GuestArray,
     locations: Option<(Option<GuestArray>, Option<GuestArray>)>,
     module_paths: Option<GuestArray>,
+    patch_paths: Option<GuestArray>,
+    source_modules: Option<GuestArray>,
+    source_table: Option<Rooted<ExternRef>>,
+    encoding: Option<GuestArray>,
 }
 
 type TaskReply = (
@@ -269,7 +451,15 @@ fn compile_guest_task<T>(
         chars,
         locations,
         module_paths,
+        patch_paths,
+        source_modules,
+        source_table,
+        encoding,
     } = request;
+    let encoding = encoding
+        .map(|name| units(&mut *caller, &name))
+        .transpose()?
+        .map(|name| String::from_utf16_lossy(&name));
     let width = if locations.is_some() { 3 } else { 2 };
     let (location_paths, output_path) = locations.unwrap_or_default();
     let arguments = guest_strings(&mut *caller, &arguments)?;
@@ -321,10 +511,25 @@ fn compile_guest_task<T>(
         .iter()
         .map(|path| String::from_utf16_lossy(path))
         .collect();
+    let patch_paths: Vec<_> = patch_paths
+        .map(|paths| guest_strings(&mut *caller, &paths))
+        .transpose()?
+        .unwrap_or_default()
+        .iter()
+        .map(|path| String::from_utf16_lossy(path))
+        .collect();
+    let source_modules: Vec<_> = source_modules
+        .map(|paths| guest_strings(&mut *caller, &paths))
+        .transpose()?
+        .unwrap_or_default()
+        .iter()
+        .map(|path| String::from_utf16_lossy(path))
+        .collect();
     let output_path = output_path
         .map(|path| units(&mut *caller, &path))
         .transpose()?
         .map(|path| String::from_utf16_lossy(&path));
+    let roots = source_table.map(|token| modules::source_roots(caller, &token)).transpose()?.unwrap_or_default();
     let result = compile_task(
         runtime(caller.data_mut()),
         java_version(version)?,
@@ -335,6 +540,10 @@ fn compile_guest_task<T>(
             source_paths: &source_paths,
             class_path: &location_paths,
             module_path: &module_paths,
+            patch_paths: &patch_paths,
+            source_modules: &source_modules,
+            roots: &roots,
+            encoding: encoding.as_deref(),
             output: output_path.as_deref(),
         },
     );
@@ -346,8 +555,14 @@ fn compile_guest_task<T>(
             Ok((-1, -1, -1, -1, -1, None, outputs))
         }
         Err(error) => {
-            let (source, start, end, line, column) = diagnostic_location(&error, &files);
+            // -1 has no source. -2 identifies an implicit path in the reply handle.
             let message = char_array(&mut *caller, &chars, format!("{error:#}").encode_utf16())?;
+            if let Some(diagnostic) = error.downcast_ref::<implicit::Diagnostic>() {
+                let (_, start, end, line, column) = diagnostic.location;
+                let path = ExternRef::new(&mut *caller, diagnostic.path.clone())?;
+                return Ok((-2, start, end, line, column, Some(message), Some(path)));
+            }
+            let (source, start, end, line, column) = diagnostic_location(&error, &files);
             Ok((source, start, end, line, column, Some(message), None))
         }
     }
@@ -384,6 +599,10 @@ fn diagnostic_location(
     let Some(error) = error.downcast_ref::<CompileError>() else {
         return (-1, -1, -1, -1, -1);
     };
+    if error.source_index >= files.len() {
+        // Implicit files have no corresponding JavaFileObject in the caller's unit array.
+        return (-1, -1, -1, -1, -1);
+    }
     let index = error.source_index as i32;
     let Some(span) = error.span else {
         return (index, -1, -1, -1, -1);
@@ -431,13 +650,27 @@ impl Failure {
     }
 }
 
+fn source_encoding(name: &str) -> anyhow::Result<Encoding> {
+    Encoding::open(name).ok_or_else(|| anyhow::anyhow!("unsupported encoding: {name}"))
+}
+
+fn decode_source(bytes: &[u8], encoding: Encoding, path: &str) -> anyhow::Result<Vec<u16>> {
+    let text = encoding.decode_strict(bytes)
+        .ok_or_else(|| anyhow::anyhow!("{path}: invalid {} source", encoding.name()))?;
+    Ok(text.encode_utf16().collect())
+}
+
 struct Arguments<'a> {
+    encoding: Encoding,
     target: JavaVersion,
     options: emit::Options,
     destination: Option<&'a str>,
     class_path: Option<&'a str>,
     module_path: Option<&'a str>,
     module_roots: Vec<&'a str>,
+    module_sources: Vec<&'a str>,
+    selected_modules: Vec<&'a str>,
+    patches: Vec<(&'a str, &'a str)>,
     sources: Vec<&'a str>,
 }
 
@@ -449,6 +682,7 @@ impl<'a> Arguments<'a> {
     ) -> std::result::Result<Self, Failure> {
         let mut arguments = Self {
             target: release,
+            encoding: Encoding::Utf8,
             options: emit::Options {
                 compiler_release: release,
                 parameter_names: false,
@@ -457,6 +691,9 @@ impl<'a> Arguments<'a> {
             class_path: None,
             module_path: None,
             module_roots: Vec::new(),
+            module_sources: Vec::new(),
+            selected_modules: Vec::new(),
+            patches: Vec::new(),
             sources: Vec::new(),
         };
         let mut args = args.iter().map(String::as_str);
@@ -473,13 +710,36 @@ impl<'a> Arguments<'a> {
                     .ok_or_else(|| Failure::usage(format!("option {option} requires an argument")))
             };
             match option {
+                "-encoding" if command => {
+                    arguments.encoding = source_encoding(value()?)
+                        .map_err(|error| Failure::usage(error.to_string()))?;
+                }
                 "-d" => arguments.destination = Some(value()?),
                 "-classpath" | "-cp" => arguments.class_path = Some(value()?),
                 "--class-path" if release >= JavaVersion::Java11 => {
                     arguments.class_path = Some(value()?)
                 }
+                "--module" | "-m" if release >= JavaVersion::Java11 => {
+                    let modules = value()?;
+                    if modules.is_empty() {
+                        return Err(Failure::usage("missing module name"));
+                    }
+                    arguments.selected_modules = modules.split(',').collect();
+                }
+                "--module-source-path" if command && release >= JavaVersion::Java11 => {
+                    arguments.module_sources.push(value()?);
+                }
                 "--module-path" | "-p" if release >= JavaVersion::Java11 => {
                     arguments.module_path = Some(value()?);
+                }
+                "--patch-module" if release >= JavaVersion::Java11 => {
+                    let (name, paths) = value()?.split_once('=')
+                        .filter(|(name, paths)| !name.is_empty() && !paths.is_empty() && !name.contains('/'))
+                        .ok_or_else(|| Failure::usage("invalid --patch-module argument"))?;
+                    if arguments.patches.iter().any(|(existing, _)| *existing == name) {
+                        return Err(Failure::usage("duplicate --patch-module argument"));
+                    }
+                    arguments.patches.push((name, paths));
                 }
                 "--add-modules" if release >= JavaVersion::Java11 => {
                     arguments.module_roots.extend(value()?.split(','));
@@ -502,11 +762,11 @@ impl<'a> Arguments<'a> {
                 _ => return Err(Failure::usage(format!("invalid flag: {arg}"))),
             }
         }
-        if command && arguments.sources.is_empty() {
+        if command && arguments.sources.is_empty() && arguments.selected_modules.is_empty() {
             return Err(Failure::usage("no source files"));
         }
         if arguments.target < JavaVersion::Java11
-            && (arguments.module_path.is_some() || !arguments.module_roots.is_empty())
+            && (!arguments.selected_modules.is_empty() || arguments.module_path.is_some() || !arguments.module_roots.is_empty() || !arguments.patches.is_empty())
         {
             return Err(Failure::usage(
                 "module options require a modular Java release",
@@ -525,10 +785,17 @@ fn run(
     let release = i32::from(release.release());
     check_destination(runtime, release, arguments.destination)?;
     let read = |path: &str| read_bytes(runtime, &path.encode_utf16().collect::<Vec<_>>(), release);
-    let class_path = load_class_path(runtime, release, &arguments, &[], &[])
+    let mut class_path = load_class_path(runtime, release, &arguments, &[], &[], &[])
         .map_err(|error| Failure::compilation(format!("{error:#}")))?;
-    let sources = arguments
-        .sources
+    let (paths, source_modules, roots) = modules::command_sources(
+        runtime, release, &arguments.module_sources, &arguments.selected_modules,
+        &arguments.sources, arguments.destination,
+    ).map_err(|error| Failure::compilation(format!("{error:#}")))?;
+    if paths.is_empty() && !arguments.selected_modules.is_empty() {
+        return Ok(());
+    }
+    let paths: Vec<_> = paths.iter().map(String::as_str).collect();
+    let sources = paths
         .iter()
         .map(|&path| {
             let bytes = read(path).map_err(|error| match error {
@@ -537,13 +804,11 @@ fn run(
                 }
                 _ => Failure::compilation(format!("cannot read {path}: {error:?}")),
             })?;
-            let text = std::str::from_utf8(&bytes)
-                .map_err(|error| Failure::compilation(format!("{path}: invalid UTF-8: {error}")))?;
-            Ok(text.encode_utf16().collect::<Vec<_>>())
+            decode_source(&bytes, arguments.encoding, path)
+                .map_err(|error| Failure::compilation(error.to_string()))
         })
         .collect::<std::result::Result<Vec<_>, Failure>>()?;
-    let files: Vec<_> = arguments
-        .sources
+    let files: Vec<_> = paths
         .iter()
         .zip(&sources)
         .map(|(&path, text)| SourceFile {
@@ -551,23 +816,27 @@ fn run(
             text,
         })
         .collect();
-    let classes =
-        emit::compile_with_options(&files, arguments.target, &class_path, arguments.options)
-            .map_err(|error| Failure::compilation(format!("{error:#}")))?;
+    let batch = implicit::compile(runtime, &arguments, &mut class_path, &files, &source_modules,
+        &roots, arguments.destination).map_err(|error| Failure::compilation(format!("{error:#}")))?;
     write_outputs(
         runtime,
         release,
         arguments.destination,
-        &arguments.sources,
-        classes,
+        &paths,
+        &batch.modules,
+        batch.classes,
     )
     .map_err(|error| Failure::compilation(format!("{error:#}")))
 }
 
 struct Locations<'a> {
+    encoding: Option<&'a str>,
     source_paths: &'a [&'a str],
     class_path: &'a [String],
     module_path: &'a [String],
+    patch_paths: &'a [String],
+    source_modules: &'a [String],
+    roots: &'a modules::SourceRoots,
     output: Option<&'a str>,
 }
 
@@ -578,34 +847,39 @@ fn compile_task(
     files: &[SourceFile<'_>],
     custom_output: bool,
     locations: Locations<'_>,
-) -> anyhow::Result<Option<Vec<ClassOutput>>> {
-    let arguments = Arguments::parse(version, options, false)
+) -> anyhow::Result<Option<implicit::Batch>> {
+    let mut arguments = Arguments::parse(version, options, false)
         .map_err(|error| anyhow::anyhow!(error.message))?;
     let release = i32::from(version.release());
+    if let Some(name) = locations.encoding {
+        arguments.encoding = source_encoding(name)?;
+    }
     anyhow::ensure!(!files.is_empty(), "no source files");
     let destination = arguments.destination.or(locations.output);
     if !custom_output {
         check_destination(runtime, release, destination)
             .map_err(|error| anyhow::anyhow!(error.message))?;
     }
-    let class_path = load_class_path(
+    let mut class_path = load_class_path(
         runtime,
         release,
         &arguments,
         locations.class_path,
         locations.module_path,
+        locations.patch_paths,
     )?;
-    let classes =
-        emit::compile_with_options(files, arguments.target, &class_path, arguments.options)?;
+    let batch = implicit::compile(runtime, &arguments, &mut class_path, files,
+        locations.source_modules, locations.roots, destination)?;
     if custom_output {
-        return Ok(Some(classes));
+        return Ok(Some(batch));
     }
     write_outputs(
         runtime,
         release,
         destination,
         locations.source_paths,
-        classes,
+        &batch.modules,
+        batch.classes,
     )?;
     Ok(None)
 }
@@ -631,6 +905,7 @@ fn load_class_path(
     arguments: &Arguments<'_>,
     fallback: &[String],
     module_locations: &[String],
+    patch_paths: &[String],
 ) -> anyhow::Result<ClassPath> {
     let mut class_path = ClassPath::with_platform(arguments.target);
     let paths: Vec<_> = match arguments.class_path {
@@ -640,11 +915,21 @@ fn load_class_path(
             .collect(),
         None => fallback.iter().map(String::as_str).collect(),
     };
-    for path in paths {
-        let bytes = match read_bytes(runtime, &path.encode_utf16().collect::<Vec<_>>(), release) {
-            Ok(bytes) => bytes,
+    // A compiler class path contains ordinary JAR roots, even when a JAR
+    // happens to contain a Spring Boot launcher. Follow manifest links in
+    // depth-first order before registering the next explicit path.
+    let mut pending: Vec<_> = paths.into_iter().rev().map(str::to_owned).collect();
+    let mut seen = std::collections::HashSet::new();
+    while let Some(path) = pending.pop() {
+        let absolute = super::filesystem::settings_path(runtime, &path);
+        if !seen.insert(super::filesystem::settings_identity(runtime, &absolute)) {
+            continue;
+        }
+        let file = match super::filesystem::compiler_archive(runtime, &absolute, release) {
+            Ok(file) => file,
+            Err(ErrorCode::NoEntry | ErrorCode::NotDirectory) => continue,
             Err(ErrorCode::IsDirectory) => {
-                let files = read_class_directory(runtime, path, release)
+                let files = read_class_directory(runtime, &path, release)
                     .map_err(|error| anyhow::anyhow!("cannot read {path}: {error:?}"))?;
                 class_path
                     .add_class_directory(&files, arguments.target, false)
@@ -653,8 +938,11 @@ fn load_class_path(
             }
             Err(error) => anyhow::bail!("cannot read {path}: {error:?}"),
         };
-        let archive = BinaryArchive::open(Cursor::new(bytes), arguments.target, false)
+        let archive = BinaryArchive::open_class_path(std::io::BufReader::new(file.as_ref()), arguments.target)
             .map_err(|error| anyhow::anyhow!("cannot read {path}: {error:#}"))?;
+        file_manager::extend_class_path(
+            &mut pending, &path, &absolute, archive.manifest_class_path(), release,
+        )?;
         class_path
             .add_archive(archive, Location::ClassPath, arguments.target, false)
             .map_err(|error| anyhow::anyhow!("cannot read {path}: {error:#}"))?;
@@ -671,7 +959,38 @@ fn load_class_path(
         arguments.target >= JavaVersion::Java11 || module_paths.is_empty(),
         "a module path requires a modular Java release"
     );
-    for (name, path) in modules::binary_module_entries(runtime, &module_paths, arguments.target)? {
+    let entries = modules::binary_module_entries(runtime, &module_paths, arguments.target)?;
+    let patches = patch_paths.iter().filter_map(|entry| entry.split_once('='))
+        .chain(arguments.patches.iter().flat_map(|&(name, paths)| {
+            paths.split(':').map(move |path| (name, path))
+        }));
+    for (name, path) in patches {
+        anyhow::ensure!(arguments.target >= JavaVersion::Java11, "patches require a modular Java release");
+        if path.is_empty() || !(class_path.has_module(name) || entries.iter().any(|(m, _)| m == name)) {
+            continue;
+        }
+        let files = match compiler_file_type(runtime, path, release) {
+            Ok(DescriptorType::Directory) => read_class_directory(runtime, path, release)
+                .map_err(|error| anyhow::anyhow!("cannot read {path}: {error:?}"))?,
+            Ok(DescriptorType::RegularFile) => {
+                let bytes = read_bytes(runtime, &path.encode_utf16().collect::<Vec<_>>(), release)
+                    .map_err(|error| anyhow::anyhow!("cannot read {path}: {error:?}"))?;
+                let mut archive = BinaryArchive::open_class_path(Cursor::new(bytes), arguments.target)?;
+                let mut files = Vec::new();
+                for index in 0..archive.units()[0].entries.len() {
+                    let entry = &archive.units()[0].entries[index].name;
+                    if entry.ends_with(".class") && !entry.starts_with("META-INF/") && entry != "module-info.class" {
+                        files.push((entry.clone(), archive.read_entry(0, index)?));
+                    }
+                }
+                files
+            }
+            Err(ErrorCode::NoEntry | ErrorCode::NotDirectory) => continue,
+            other => anyhow::bail!("cannot open module patch {path}: {other:?}"),
+        };
+        class_path.add_module_patch(name, &files, arguments.target)?;
+    }
+    for (name, path) in entries {
         let read = |path: &str| {
             read_bytes(runtime, &path.encode_utf16().collect::<Vec<_>>(), release)
                 .map_err(|error| anyhow::anyhow!("cannot read {path}: {error:?}"))
@@ -695,11 +1014,68 @@ fn load_class_path(
     Ok(class_path)
 }
 
+// The source resolver prefers declarations in this invocation. Previously
+// emitted classes supply the rest of each selected module, including modules
+// with no new source units at all.
+fn load_previous_modules(
+    runtime: &Runtime,
+    release: i32,
+    target: JavaVersion,
+    selected: &[&str],
+    destination: Option<&str>,
+    class_path: &mut ClassPath,
+) -> anyhow::Result<()> {
+    let Some(output) = destination else { return Ok(()) };
+    let mut seen = std::collections::HashSet::new();
+    for &module in selected {
+        anyhow::ensure!(modules::valid_name(module, release), "invalid module name");
+        if !seen.insert(module) || class_path.has_module(module) {
+            continue;
+        }
+        let root = file_manager::join(output, module);
+        match compiler_file_type(runtime, &root, release) {
+            Ok(DescriptorType::Directory) => {}
+            Err(ErrorCode::NoEntry) => continue,
+            other => anyhow::bail!("cannot open module output {root}: {other:?}"),
+        }
+        let files = read_class_directory(runtime, &root, release)
+            .map_err(|error| anyhow::anyhow!("cannot read {root}: {error:?}"))?;
+        let descriptor = file_manager::join(&root, "module-info.class");
+        match read_bytes(runtime, &descriptor.encode_utf16().collect::<Vec<_>>(), release) {
+            Ok(bytes) => {
+                anyhow::ensure!(
+                    ClassPath::module_name(&bytes, target)? == module,
+                    "wrong module descriptor in {root}"
+                );
+                class_path.add_module_directory(&bytes, &files, target)?;
+            }
+            // The descriptor itself may be one of the missing outputs.
+            Err(ErrorCode::NoEntry) => class_path.add_module_patch(module, &files, target)?,
+            Err(error) => anyhow::bail!("cannot read {descriptor}: {error:?}"),
+        }
+    }
+    Ok(())
+}
+
+fn validate_modules(modules: &[String], target: JavaVersion, output: Option<&str>) -> anyhow::Result<()> {
+    if modules.is_empty() {
+        return Ok(());
+    }
+    anyhow::ensure!(target >= JavaVersion::Java11, "module source path requires a modular Java release");
+    anyhow::ensure!(output.is_some(), "no class output directory specified");
+    // Names provided by a guest file manager become output path components.
+    for name in modules {
+        anyhow::ensure!(modules::valid_name(name, i32::from(target.release())), "source is not in a valid module on the module source path");
+    }
+    Ok(())
+}
+
 fn write_outputs(
     runtime: &Runtime,
     release: i32,
     destination: Option<&str>,
     source_paths: &[&str],
+    source_modules: &[String],
     classes: Vec<ClassOutput>,
 ) -> anyhow::Result<()> {
     for class in classes {
@@ -709,7 +1085,11 @@ fn write_outputs(
             } else {
                 destination
             };
-            format!("{destination}/{}.class", class.internal_name)
+            if let Some(module) = source_modules.get(class.source_index) {
+                format!("{destination}/{module}/{}.class", class.internal_name)
+            } else {
+                format!("{destination}/{}.class", class.internal_name)
+            }
         } else {
             let source = source_paths
                 .get(class.source_index)

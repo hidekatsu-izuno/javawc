@@ -246,13 +246,62 @@ fn write_all_at(file: &File, mut data: &[u8], mut offset: u64) -> io::Result<()>
 }
 
 #[cfg(target_os = "linux")]
-fn cache_is_loaded(file: &File, offset: u64, length: usize) -> io::Result<bool> {
-    use std::{os::fd::AsRawFd, ptr};
+struct CacheView {
+    address: *mut libc::c_void,
+    length: usize,
+}
 
-    // Use a non-accessible view to query the kernel cache. All actual guest
-    // reads and writes use positioned I/O so truncation reports an I/O error.
-    let page_size =
-        usize::try_from(unsafe { libc::sysconf(libc::_SC_PAGESIZE) }).map_err(io::Error::other)?;
+#[cfg(target_os = "linux")]
+impl CacheView {
+    const PAGES: usize = 256;
+
+    fn new(file: &File, offset: libc::off_t, length: usize) -> io::Result<Self> {
+        use std::os::fd::AsRawFd;
+
+        // SAFETY: The kernel chooses a fresh range. PROT_NONE and no exposed
+        // references allow the file to be truncated while residency is queried.
+        let address = unsafe {
+            libc::mmap(
+                std::ptr::null_mut(),
+                length,
+                libc::PROT_NONE,
+                libc::MAP_SHARED,
+                file.as_raw_fd(),
+                offset,
+            )
+        };
+        if address == libc::MAP_FAILED {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(Self { address, length })
+    }
+
+    fn is_loaded(&self) -> io::Result<bool> {
+        let mut resident = [0; Self::PAGES];
+        let pages = self.length.div_ceil(rustix::param::page_size());
+        let flags = resident
+            .get_mut(..pages)
+            .ok_or(io::ErrorKind::InvalidInput)?;
+        // SAFETY: The mapping is live and page-aligned. The checked slice
+        // contains one writable byte for each page, including a partial page.
+        if unsafe { libc::mincore(self.address, self.length, flags.as_mut_ptr()) } != 0 {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(flags.iter().all(|byte| byte & 1 != 0))
+    }
+}
+
+#[cfg(target_os = "linux")]
+impl Drop for CacheView {
+    fn drop(&mut self) {
+        // SAFETY: This owner releases its original mmap range exactly once.
+        unsafe { libc::munmap(self.address, self.length) };
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn cache_is_loaded(file: &File, offset: u64, length: usize) -> io::Result<bool> {
+    let page_size = rustix::param::page_size();
     if page_size == 0 {
         return Err(io::ErrorKind::Unsupported.into());
     }
@@ -261,34 +310,16 @@ fn cache_is_loaded(file: &File, offset: u64, length: usize) -> io::Result<bool> 
     let length = length
         .checked_add(leading)
         .ok_or(io::ErrorKind::InvalidInput)?;
-    let mut resident = [0; 256];
-    let chunk_size = page_size * resident.len();
+    let chunk_size = page_size
+        .checked_mul(CacheView::PAGES)
+        .ok_or(io::ErrorKind::InvalidInput)?;
     for consumed in (0..length).step_by(chunk_size) {
         let size = chunk_size.min(length - consumed);
-        let offset = libc::off_t::try_from(start + consumed as u64).map_err(io::Error::other)?;
-        let view = unsafe {
-            libc::mmap(
-                ptr::null_mut(),
-                size,
-                libc::PROT_NONE,
-                libc::MAP_SHARED,
-                file.as_raw_fd(),
-                offset,
-            )
-        };
-        if view == libc::MAP_FAILED {
-            return Err(io::Error::last_os_error());
-        }
-        let status = unsafe { libc::mincore(view, size, resident.as_mut_ptr()) };
-        let error = (status != 0).then(io::Error::last_os_error);
-        unsafe { libc::munmap(view, size) };
-        if let Some(error) = error {
-            return Err(error);
-        }
-        if resident[..size.div_ceil(page_size)]
-            .iter()
-            .any(|byte| byte & 1 == 0)
-        {
+        let at = start
+            .checked_add(consumed as u64)
+            .ok_or(io::ErrorKind::InvalidInput)?;
+        let offset = libc::off_t::try_from(at).map_err(io::Error::other)?;
+        if !CacheView::new(file, offset, size)?.is_loaded()? {
             return Ok(false);
         }
     }
@@ -303,23 +334,39 @@ fn cache_is_loaded(_: &File, _: u64, _: usize) -> io::Result<bool> {
 
 #[cfg(target_os = "linux")]
 fn discard_cached(file: &File, offset: u64, length: u64) -> io::Result<()> {
-    use std::os::fd::AsRawFd;
+    use rustix::fs::{Advice, fadvise};
 
-    if length == 0 {
+    let Some(length) = std::num::NonZeroU64::new(length) else {
         return Ok(());
-    }
-    let offset = libc::off_t::try_from(offset).map_err(io::Error::other)?;
-    let length = libc::off_t::try_from(length).map_err(io::Error::other)?;
-    let status =
-        unsafe { libc::posix_fadvise(file.as_raw_fd(), offset, length, libc::POSIX_FADV_DONTNEED) };
-    if status == 0 {
-        Ok(())
-    } else {
-        Err(io::Error::from_raw_os_error(status))
-    }
+    };
+    libc::off_t::try_from(offset).map_err(io::Error::other)?;
+    libc::off_t::try_from(length.get()).map_err(io::Error::other)?;
+    fadvise(file, offset, Some(length), Advice::DontNeed)?;
+    Ok(())
 }
 
 #[cfg(not(target_os = "linux"))]
 fn discard_cached(_: &File, _: u64, _: u64) -> io::Result<()> {
     Ok(())
+}
+
+#[cfg(all(test, target_os = "linux"))]
+#[test]
+fn cache_queries_check_range_and_release_views_on_failure() {
+    let file = tempfile::tempfile().unwrap();
+    let page = rustix::param::page_size();
+    let length = page * CacheView::PAGES + 1;
+    file.set_len(length as u64).unwrap();
+    let view = CacheView::new(&file, 0, length).unwrap();
+    assert_eq!(
+        view.is_loaded().unwrap_err().kind(),
+        io::ErrorKind::InvalidInput
+    );
+    drop(view);
+    assert!(CacheView::new(&file, 0, 0).is_err());
+    assert!(cache_is_loaded(&file, 1, usize::MAX).is_err());
+    assert!(cache_is_loaded(&file, 1, length - 1).is_ok());
+    assert!(discard_cached(&file, u64::MAX, 1).is_err());
+    assert!(discard_cached(&file, 0, u64::MAX).is_err());
+    assert!(discard_cached(&file, 0, 0).is_ok());
 }

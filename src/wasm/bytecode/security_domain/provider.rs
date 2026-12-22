@@ -18,7 +18,15 @@ use crate::wasm::bytecode::{
 
 use super::{Class, permission};
 
-pub(super) const FIELDS: &[ValType] = &[PAYLOAD, ValType::F64, PAYLOAD, PAYLOAD, PAYLOAD, PAYLOAD];
+pub(super) const FIELDS: &[ValType] = &[
+    PAYLOAD,
+    ValType::F64,
+    PAYLOAD,
+    PAYLOAD,
+    PAYLOAD,
+    PAYLOAD,
+    PAYLOAD,
+];
 const PROPERTIES: Builtin = Builtin::Collections(Collection::Properties);
 const PUT: &str = "(Ljava/lang/Object;Ljava/lang/Object;)Ljava/lang/Object;";
 const REMOVE: &str = "(Ljava/lang/Object;)Ljava/lang/Object;";
@@ -31,6 +39,7 @@ pub(super) struct Layout {
     info: u32,
     pub(super) services: u32,
     pub(super) snapshot: u32,
+    pub(super) legacy: u32,
 }
 
 impl Layout {
@@ -44,6 +53,7 @@ impl Layout {
             info: offset + 3,
             services: offset + 4,
             snapshot: offset + 5,
+            legacy: offset + 6,
         }
     }
 }
@@ -146,7 +156,7 @@ impl Method {
                 code.push(W::Call(linker.concatenate_strings(3)));
             }
             Self::Mutate(name, descriptor, arguments, predicate) => {
-                mutate(class, name, descriptor, arguments, predicate, linker, code)?;
+                return mutate(class, name, descriptor, arguments, predicate, linker, code);
             }
             Self::Forward(name, descriptor, args) => {
                 code.extend((0..=args).map(W::LocalGet));
@@ -175,7 +185,7 @@ impl Method {
             Self::Clear => {
                 let clear = properties_method(class, "clear", "()V", linker)?;
                 code.extend([W::LocalGet(0), W::Call(clear)]);
-                for slot in [layout.services, layout.snapshot] {
+                for slot in [layout.services, layout.snapshot, layout.legacy] {
                     permission::store(class, slot, 0, W::RefNull(NULL_REF), code);
                 }
                 put_identity(class, &layout, 1, linker, code)?;
@@ -344,7 +354,7 @@ fn mutate<R: Read + Seek>(
     predicate: bool,
     linker: &mut Linker<R>,
     code: &mut Vec<W<'static>>,
-) -> Result<()> {
+) -> Result<Vec<ValType>> {
     let starts_with = virtual_call(
         Builtin::String,
         "startsWith",
@@ -368,9 +378,18 @@ fn mutate<R: Read + Seek>(
         W::End,
         W::End,
     ]);
+    let get = properties_method(class, "get", REMOVE, linker)?;
+    let previous = arguments + 1;
+    code.extend([
+        W::LocalGet(0),
+        W::LocalGet(1),
+        W::Call(get),
+        W::LocalSet(previous),
+    ]);
     code.extend((0..=arguments).map(W::LocalGet));
     code.push(W::Call(properties_method(class, name, descriptor, linker)?));
-    Ok(())
+    // Leave the mutation result on the stack while updating the service index.
+    super::registry::legacy(class, previous, get, starts_with, linker, code)
 }
 
 pub(super) fn properties_method<R: Read + Seek>(

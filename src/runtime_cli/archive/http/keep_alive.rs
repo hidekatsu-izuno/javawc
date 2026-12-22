@@ -323,7 +323,10 @@ impl Pool {
         let reuse = reusable
             && response.version() == Version::HTTP_11
             && !close(response.headers())
-            && !response.status().is_informational();
+            && !response.status().is_informational()
+            // Hyper considers a 204 complete at the end of its headers.
+            // Reject invalid framing before the lease can be returned.
+            && !super::invalid_no_content(response.status(), response.headers());
         let response = connection.label.attach(response).map(|body| {
             let mut lease = Lease {
                 body,

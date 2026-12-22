@@ -400,9 +400,11 @@ pub(super) struct GuestInstance {
 
 impl Plan {
     pub fn new<R: Read + Seek>(
-        deployment: BinaryDeployment,
+        mut deployment: BinaryDeployment,
         linker: &mut Linker<R>,
     ) -> Result<Self> {
+        injection::resource::prepare(&mut deployment.context.environment, linker)?;
+        linker.bean_discovery.environment = std::mem::take(&mut deployment.context.environment);
         let may_dispatch_async = deployment.may_dispatch_async();
         let require_descriptor_security = (!deployment.mappings.descriptor_security.is_empty())
             .then(|| linker.import(Import::ServletRequireDescriptorSecurity));

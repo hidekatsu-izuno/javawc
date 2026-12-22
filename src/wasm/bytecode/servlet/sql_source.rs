@@ -160,15 +160,15 @@ fn resolve<R: Read + Seek>(
 ) -> Result<Vec<ValType>> {
     use wasm_encoder::HeapType;
     let source = l.classes.load_builtin(INTERFACES[0]);
-    let instance = virtual_call(Builtin::Class, "isInstance", "(Ljava/lang/Object;)Z", l)?;
     c.extend([
         W::LocalGet(0),
         W::RefTestNonNull(HeapType::Concrete(l.builtin_instance(Builtin::String))),
         W::I32Eqz,
         W::If(BlockType::Empty),
-        W::Call(l.class_mirror(source).1),
         W::LocalGet(0),
-        W::Call(instance),
+    ]);
+    l.type_test(source, c);
+    c.extend([
         W::If(BlockType::Empty),
         W::LocalGet(0),
         W::Return,
@@ -187,19 +187,17 @@ fn resolve<R: Read + Seek>(
     c.extend([
         W::Call(word("java:comp/env", l)),
         W::Call(static_call(class, initial, "doLookup", LOOKUP, l)?),
+    ]);
+    // Preserve both Java checkcasts. A provider returning the wrong type
+    // must not trigger JDBC fallback, and a null binding survives the cast.
+    let context_type = l.classes.load_builtin(context);
+    l.checked_cast(context_type, 1, c);
+    c.extend([
         W::LocalGet(0),
         W::Call(virtual_call(context, "lookup", LOOKUP, l)?),
-        W::LocalSet(1),
-        W::Call(l.class_mirror(source).1),
-        W::LocalGet(1),
-        W::Call(instance),
-        W::I32Eqz,
-        W::If(BlockType::Empty),
     ]);
-    c.extend(exceptions::throw_new(
-        l.exception(Builtin::ClassCastException),
-    ));
-    c.extend([W::End, W::LocalGet(1), W::Return]);
+    l.checked_cast(source, 1, c);
+    c.push(W::Return);
     exceptions::close_catch(c);
     c.extend([
         W::LocalTee(1),

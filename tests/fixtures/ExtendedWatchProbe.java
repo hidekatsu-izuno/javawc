@@ -35,6 +35,7 @@ public class ExtendedWatchProbe {
         WatchEvent.Modifier tree = ExtendedWatchEventModifier.valueOf("FILE_TREE");
         System.out.println(tree == ExtendedWatchEventModifier.values()[0]);
         Path dir = Files.createDirectory(Paths.get("watched"));
+        Path child = Files.createDirectory(dir.resolve("child"));
         WatchEvent.Kind<?>[] kinds = {ENTRY_CREATE};
         try (WatchService service = dir.getFileSystem().newWatchService()) {
             WatchKey first = null;
@@ -52,11 +53,26 @@ public class ExtendedWatchProbe {
             rejected(dir, service, null, custom);
             rejected(dir, service, custom, null);
             rejected(dir.resolve("absent"), service, custom);
+            WatchKey recursive = null;
             try {
-                dir.register(service, kinds, high, tree);
-                throw new AssertionError("FILE_TREE accepted on Linux");
+                recursive = dir.register(service, kinds, high, tree);
             } catch (UnsupportedOperationException expected) {
                 System.out.println("tree rejected");
+            }
+            if (recursive != null) {
+                if (recursive != first) throw new AssertionError("changed key entering FILE_TREE");
+                Files.createFile(child.resolve("nested"));
+                if (service.poll(8, TimeUnit.SECONDS) != first)
+                    throw new AssertionError("missing recursive event");
+                // Changing coverage must not discard a queued notification.
+                if (dir.register(service, kinds, high) != first)
+                    throw new AssertionError("changed key leaving FILE_TREE");
+                WatchEvent<?> nested = first.pollEvents().get(0);
+                String path = nested.context().toString().replace('\\', '/');
+                if (nested.kind() != ENTRY_CREATE || !path.equals("child/nested"))
+                    throw new AssertionError("wrong recursive event " + path);
+                System.out.println("tree " + path);
+                if (!first.reset()) throw new AssertionError("invalid after FILE_TREE");
             }
             try {
                 dir.register(service, kinds, high, null);
@@ -66,8 +82,10 @@ public class ExtendedWatchProbe {
             }
             if (dir.register(service, kinds, high, SensitivityWatchEventModifier.LOW) != first)
                 throw new AssertionError("multiple hints");
+            // LOW can mean 30 seconds. Return to HIGH before waiting for a change.
+            if (dir.register(service, kinds, high) != first) throw new AssertionError("changed key");
             Files.createFile(dir.resolve("file"));
-            WatchKey ready = service.poll(2, TimeUnit.SECONDS);
+            WatchKey ready = service.poll(8, TimeUnit.SECONDS);
             if (ready == null || ready != first) throw new AssertionError("missing event");
             WatchEvent<?> event = ready.pollEvents().get(0);
             System.out.println(event.kind().name() + "/" + event.context());

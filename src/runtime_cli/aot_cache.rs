@@ -6,6 +6,7 @@ use wasmtime::{Engine, Module, Result, component::Component};
 
 #[cfg(target_os = "linux")]
 mod linux;
+pub(super) mod project;
 
 #[derive(Clone)]
 pub(super) struct Cache {

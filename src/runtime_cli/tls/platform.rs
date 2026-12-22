@@ -35,12 +35,13 @@ pub(in crate::runtime_cli) fn issuers() -> Vec<X509> {
 
 #[cfg(any(windows, target_os = "macos"))]
 pub(super) fn install(builder: &mut SslContextBuilder) {
+    // SAFETY: The builder is live and this static callback needs no user data.
     unsafe { SSL_CTX_set_cert_verify_callback(builder.as_ptr(), Some(verify), ptr::null_mut()) }
 }
 
 #[cfg(any(windows, target_os = "macos"))]
 unsafe extern "C" fn verify(raw: *mut ffi::X509_STORE_CTX, _: *mut c_void) -> c_int {
-    // Both pointers are owned by libssl for this handshake.
+    // SAFETY: Both pointers are owned by libssl for this handshake.
     unsafe {
         let index = ffi::SSL_get_ex_data_X509_STORE_CTX_idx();
         if index >= 0 {
@@ -66,6 +67,7 @@ fn check_with(
 ) -> bool {
     let result = verify_path(ctx, evaluate);
     if result.is_none() {
+        // SAFETY: The constant is an OpenSSL-defined verification result.
         ctx.set_error(unsafe {
             X509VerifyResult::from_raw(ffi::X509_V_ERR_APPLICATION_VERIFICATION)
         });
@@ -78,10 +80,12 @@ fn verify_path(
     evaluate: impl FnOnce(&[Vec<u8>]) -> Option<Vec<Vec<u8>>>,
 ) -> Option<bool> {
     let raw = ctx.as_ptr();
+    // SAFETY: The context owns the borrowed leaf for the entire query.
     let leaf = unsafe { X509_STORE_CTX_get0_cert(raw) };
     if leaf.is_null() {
         return None;
     }
+    // SAFETY: The checked leaf and its chain are still owned by ctx.
     let peer = unsafe { certificate_chain(raw, X509Ref::from_ptr(leaf)) };
     let input = peer
         .iter()
@@ -100,7 +104,7 @@ fn verify_path(
         intermediates.push(X509::from_der(der).ok()?).ok()?;
     }
     // Preserve OpenSSL's endpoint, purpose, algorithm and session checks.
-    // set0 borrows the two temporary stacks. Restore the peer input and
+    // SAFETY: set0 borrows the two temporary stacks. Restore the peer input and
     // detach the trusted stack before either is freed. The verified chain
     // holds its own certificate references.
     unsafe {

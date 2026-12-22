@@ -74,10 +74,16 @@ pub(in crate::wasm::bytecode) fn special_declaration<R: Read + Seek>(
     ))
 }
 
+pub(in crate::wasm::bytecode) enum Search {
+    Reflection,
+    Special,
+    Launcher,
+}
+
 pub(in crate::wasm::bytecode) fn query<R: Read + Seek>(
     search: bool,
     public: bool,
-    special: bool,
+    mode: Search,
     linker: &mut Linker<R>,
 ) -> Result<(Signature, Body)> {
     let class = linker.builtin_instance(Builtin::Class);
@@ -86,6 +92,7 @@ pub(in crate::wasm::bytecode) fn query<R: Read + Seek>(
     let parameters = linker.classes.load("[Ljava/lang/Class;")?;
     let method = linker.builtin_instance(Builtin::Method);
     let methods = linker.classes.load("[Ljava/lang/reflect/Method;")?;
+    let special = matches!(mode, Search::Special);
     let declared = if special {
         linker.special_declaration()
     } else {
@@ -110,7 +117,10 @@ pub(in crate::wasm::bytecode) fn query<R: Read + Seek>(
     } else {
         code.extend([W::RefNull(ARRAY_HEAP), W::RefNull(ARRAY_HEAP)]);
     }
-    let mut flags = i32::from(public);
+    // Bit zero traverses the hierarchy. The declaration callback separately
+    // controls visibility, so the Java 25 launcher can search all declarations
+    // without widening Class.getDeclaredMethod.
+    let mut flags = i32::from(public || matches!(mode, Search::Launcher));
     if public && linker.classes.target_release() == 8 {
         flags |= dynamic_class::JAVA8_PUBLIC_LOOKUP;
     }

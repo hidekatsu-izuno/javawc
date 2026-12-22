@@ -34,6 +34,10 @@ public class FontMetricsProbe {
         Graphics2D g = new BufferedImage(20, 20, BufferedImage.TYPE_INT_ARGB).createGraphics();
         g.setFont(font);
         FontMetrics fm = g.getFontMetrics();
+        // Bounds follow Font and the supplied graphics context, even if
+        // the FontMetrics subclass overrides integer advance methods.
+        check(fixed.getStringBounds("abc", g).equals(font.getStringBounds("abc", g.getFontRenderContext())));
+        check(fixed.getMaxCharBounds(g).equals(font.getMaxCharBounds(g.getFontRenderContext())));
         check(fm.getFont() == font && g.getFontMetrics(font).getFont() == font);
         check(fm.getAscent() > 0 && fm.getDescent() >= 0 && fm.getHeight() > 0);
         check(fm.getMaxAdvance() > 0);

@@ -16,11 +16,17 @@ fn candidates<R: Read + Seek>(
 ) -> Result<()> {
     let array = linker.classes.load("[Ljava/lang/reflect/Method;")?;
     let types = linker.classes.load("[Ljava/lang/Class;")?;
+    use crate::wasm::bytecode::reflection::BeanMethods;
+    let methods = linker.bean_methods(match base {
+        EventListener => BeanMethods::EventSets,
+        EventObject => BeanMethods::Callbacks,
+        _ => unreachable!(),
+    })?;
     let base = linker.classes.load_builtin(Builtin::Beans(base));
     construct(LIST, RESULT, linker, code)?;
     code.extend([
         W::LocalGet(0),
-        W::Call(virtual_call(Builtin::Class, "getMethods", METHODS, linker)?),
+        W::Call(methods),
         W::LocalTee(CANDIDATES),
         cast(array),
         W::ArrayLen,
@@ -142,7 +148,7 @@ pub(super) fn discover_events<R: Read + Seek>(
     )?;
     let ends = virtual_call(Builtin::String, "endsWith", STARTS, linker)?;
     let length = virtual_call(Builtin::String, "length", "()I", linker)?;
-    let find = call(class, INTROSPECTOR, "findMethod", lookup::FIND, linker)?;
+    let find = linker.find_bean_method();
     let array = linker.classes.load("[Ljava/lang/Class;")?;
     let owner = virtual_call(Builtin::Method, "getDeclaringClass", GET_CLASS, linker)?;
     let returns = virtual_call(Builtin::Method, "getReturnType", GET_CLASS, linker)?;
@@ -196,7 +202,7 @@ pub(super) fn discover_events<R: Read + Seek>(
     code.extend([
         W::I32Eqz,
         W::BrIf(0),
-        W::LocalGet(0),
+        W::LocalGet(CANDIDATES),
         W::Call(word("remove", linker)),
         W::LocalGet(KEY),
         W::Call(concat),
@@ -291,7 +297,7 @@ pub(super) fn discover_events<R: Read + Seek>(
     // The optional getter must return an array of this exact listener type.
     code.extend([
         W::Block(BlockType::Empty),
-        W::LocalGet(0),
+        W::LocalGet(CANDIDATES),
         W::Call(word("get", linker)),
         W::LocalGet(KEY),
         W::Call(concat),

@@ -29,7 +29,7 @@ exception declarations, annotations or compatibility with headless execution.
 |---|---:|---:|---:|
 | java.base | 1599/1622 | 14590/15164 | 2258/2268 |
 | java.compiler | 130/137 | 617/672 | 128/134 |
-| java.desktop | 533/553 | 4540/5021 | 1972/2168 |
+| java.desktop | 539/553 | 4746/5021 | 2090/2168 |
 | java.instrument | 6/6 | 28/28 | 0/0 |
 | java.logging | 17/17 | 184/184 | 18/18 |
 | java.management | 191/191 | 1460/1460 | 102/113 |
@@ -46,7 +46,7 @@ exception declarations, annotations or compatibility with headless execution.
 | java.transaction.xa | 3/3 | 16/16 | 39/39 |
 | java.xml | 194/194 | 1456/1494 | 218/220 |
 | java.xml.crypto | 58/58 | 247/253 | 72/72 |
-| Total | 3070/3120 | 26415/27569 | 5204/5429 |
+| Total | 3076/3120 | 26621/27569 | 5322/5429 |
 
 ## java.base
 
@@ -127,9 +127,9 @@ exception declarations, annotations or compatibility with headless execution.
 | Package | Types | Methods and constructors | Fields |
 |---|---:|---:|---:|
 | java.applet | 5/5 | 48/48 | 0/0 |
-| java.awt | 54/54 | 479/586 | 375/385 |
+| java.awt | 54/54 | 586/586 | 385/385 |
 | java.awt.color | 7/7 | 25/45 | 152/152 |
-| java.awt.font | 14/20 | 117/216 | 91/199 |
+| java.awt.font | 20/20 | 216/216 | 199/199 |
 | java.awt.geom | 36/36 | 602/602 | 106/106 |
 | java.awt.image | 40/54 | 533/774 | 43/86 |
 | java.awt.image.renderable | 7/7 | 98/98 | 3/3 |

@@ -120,7 +120,7 @@ impl HandshakeAlgorithms {
             if list.is_empty() {
                 return Err(io::Error::other("no enabled TLS algorithms"));
             }
-            // SSL_set1_groups_list and SSL_set1_sigalgs_list are SSL_ctrl
+            // SAFETY: SSL_set1_groups_list and SSL_set1_sigalgs_list are SSL_ctrl
             // macros. Both borrow the NUL-terminated list only during the call.
             let set = |value: &CStr| unsafe {
                 ffi::SSL_ctrl(ssl.as_ptr(), command, 0, value.as_ptr().cast_mut().cast()) > 0

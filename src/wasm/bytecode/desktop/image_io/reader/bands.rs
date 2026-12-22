@@ -187,6 +187,7 @@ pub(in crate::wasm::bytecode::desktop::image_io) fn new_image<R: Read + Seek>(
         W::I32And,
         W::Select,
     ];
+    b.push(W::F32Const(0.5.into()));
     b.extend([W::LocalGet(width), W::LocalGet(height)]);
     b.extend(storage.clone());
     b.extend([

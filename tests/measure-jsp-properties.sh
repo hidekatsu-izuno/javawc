@@ -23,7 +23,7 @@ for population in base empty getters; do
         } > "$work/Unrelated.java"
         javac --release 17 -d "$classes" "$work/Unrelated.java"
     fi
-    for key in 'item[param.key]' 'item.label'; do
+    for key in 'item[param.key]' 'item.label' 'pageScope[param.slot][param.key]'; do
         printf '<%%@ page session="false" %%><jsp:useBean id="item" class="fixture.PageBean"/>${%s}' \
             "$key" > "$work/app/index.jsp"
         jar cf "$work/app.war" -C "$work/app" .

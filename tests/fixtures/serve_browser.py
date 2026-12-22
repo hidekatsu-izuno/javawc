@@ -42,6 +42,11 @@ def expect_rejection(addr, status, **options):
 def controls(ws, frames):
     assert node(frames, "grid")[2:] == ["2", "6", "4", "0"]
     assert node(frames, "area")[-1] == "memo!"
+    assert node(frames, "edit")[2:] == ["true", "3", "0", "1", "4", "4"]
+    selection = {"text": "memo!", "start": 0, "end": 3, "backward": True}
+    frames = send(ws, "area", 2, selection, frames=frames)
+    assert node(frames, "edit")[-3:] == ["0", "3", "0"]
+    assert node(frames, "label")[-1] == "Waiting"
     assert node(frames, "range")[2:] == ["0", "0", "90", "30", "3", "17"]
     for kind, op, value, expected in [
         ("choice", 4, "2", "Blue 1"),
@@ -141,6 +146,16 @@ def window_state(ws, frames):
     frames = send(ws, "frame", 10, "16,24,invalid,140", frames=frames)
     assert node(frames, "frame")[3:7] == ["16", "24", "320", "150"]
 
+    palette = next(s.split("\t")[1] for s in frames if s.endswith("\tPalettes"))
+    ws.send(json.dumps([int(palette), 1, ""]))
+    frames = render(ws)
+    metadata = [s.split("\t")[-2:] for s in frames if s.startswith("desktop\t")]
+    assert metadata == [["0", "1000000"], ["1", "750000"], ["1", "500000"], ["1", "875000"]], metadata
+    tool = next(s.split("\t") for s in frames if s.endswith("\tTool palette"))
+    ws.send(json.dumps([int(tool[1]), 10, "16,24,300,140"]))
+    frames = render(ws)
+    assert next(s.split("\t")[3:7] for s in frames if s.endswith("\tTool palette")) == ["560","30","210","90"]
+
 
 def windows(ws, frames):
     def labels(kind):
@@ -158,7 +173,14 @@ def windows(ws, frames):
     frames = event(editor, 8)
     assert [row[10] for row in labels("frame")] == ["true", "false"]
     assert [row[2] for row in labels("desktop")] == ["2", "1"]
-    reopen, target = labels("button")
+    reopen, pin, target = labels("button")
+    frames = event(pin, 1)
+    assert node(frames, "label")[-1] == "Pinned"
+    assert [row[10] for row in labels("frame")] == ["true", "false"]
+    assert [row[2] for row in labels("desktop")] == ["1", "2"]
+    frames = event(pin, 1)
+    assert node(frames, "label")[-1] == "Unpinned"
+    assert [row[2] for row in labels("desktop")] == ["2", "1"]
     for item, code, other in [(target, 1004, reopen), (target, 1005, reopen), (reopen, 1004, target)]:
         other_id = int(other[1])
         frames = event(item, 6, "".join(map(chr, [code, other_id & 255, other_id >> 8])))
@@ -248,7 +270,7 @@ def actions(ws, frames):
     for count in (1, 2):
         frames = send(ws, "button", 1, frames=frames)
         assert node(frames, "label")[-1] == f"Applied {count}"
-        assert node(frames, "range")[-1] == "90"
+        assert node(frames, "range")[2:] == ["0", "0", "90", "90", "1", "10"]
         options = [s.split("\t") for s in frames if s.startswith("option\t")]
         assert [row[-1] for row in options if row[3] == "true"] == ["Three"]
 
@@ -267,6 +289,22 @@ def styles(ws, frames):
     ws.send(json.dumps([0, 13, [12] * 256]))
     assert node(render(ws), "label")[-1] == "Width 72 height 23"
     assert node(render(ws), "label")[-1] == "Cleared"
+    transform = next(row.split("\t")[1] for row in frames
+                     if row.startswith("button\t") and row.endswith("\tTransform"))
+    ws.send(json.dumps([int(transform), 1, ""]))
+    query = ws.recv().split("\t")
+    assert query[0:3] == ["metrics", "text64", "1"] and query[4:] == ["Monospaced", "JavaWC"]
+    # 72.75 and 12.75 must be halved before rounding to a whole pixel.
+    ws.send(json.dumps([0, 13, [4656, 18 * 64, 5 * 64]]))
+    assert ws.recv().startswith("metrics\twidths64\t")
+    ws.send(json.dumps([0, 13, [816] * 256]))
+    scaled = render(ws)
+    assert node(scaled, "label")[-1] == "Scaled 36 6 20 -4", scaled
+    spec = next(row.split("\t") for row in scaled if row.startswith("appearance\t" + transform + "\t"))
+    assert spec[7] == "Monospaced"
+    assert list(map(float, spec[8:])) == [0.5, 0, 0, 2 / 3, 0, -7.5], spec
+    ws.send(json.dumps([int(transform), 1, ""]))
+    assert node(render(ws), "label")[-1] == "Restored"
 
 
 def transfer(ws, frames):
@@ -301,6 +339,8 @@ def input_methods(ws, frames):
     frames = send(ws, "button", 1, frames=frames)
     assert node(frames, "label")[-1] == "Disabled"
     assert not any(row.startswith("ime\t") for row in frames)
+    frames = send(ws, "text", 17, "ignored", frames=frames)
+    assert node(frames, "label")[-1] == "Disabled"
 
 
 def keys(ws, frames):
@@ -501,7 +541,7 @@ def menu_access(ws, frames):
 def probe(cli, work, name):
     log = work / (name + ".log")
     with log.open("w") as output:
-        process = subprocess.Popen([cli, "serve", "--listen=127.0.0.1:0", work / (name + ".wasm")],
+        process = subprocess.Popen([cli, "run", "--listen=127.0.0.1:0", work / (name + ".wasm")],
                                    stdout=output, stderr=output)
         try:
             for _ in range(300):
@@ -564,6 +604,10 @@ def probe(cli, work, name):
                     frames = send(ws, "button", 1, frames=frames)
                     assert node(frames, "label")[-1] == "Changed"
                     assert node(frames, "grid")[2:] == ["2", "12", "6", "0"]
+                    frames = send(ws, "button", 1, frames=frames)
+                    assert node(frames, "panel")[11] == "fixed"
+                    first = next(r.split("\t") for r in frames if isinstance(r, str) and r.endswith("\tFirst"))
+                    assert first[3:7] == ["11", "8", "80", "21"], first
                 elif name in ("counter", "counterApplet"):
                     if name == "counter":
                         assert node(frames, "frame")[3:7] == ["47", "31", "340", "160"]

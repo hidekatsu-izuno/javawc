@@ -1,5 +1,7 @@
 //! Effective Servlet deployment metadata from web.xml and source annotations.
 
+mod environment;
+pub(in crate::wasm) use environment::Environment;
 mod pages;
 mod security_constraints;
 mod tomcat;
@@ -496,6 +498,7 @@ pub(super) struct Deployment {
     context_name: Option<String>,
     effective_version: (u8, u8),
     context_params: Parameters,
+    environment: Environment,
     request_encoding: Option<String>,
     response_encoding: Option<String>,
     locale_encodings: Parameters,
@@ -592,6 +595,7 @@ impl BinaryDeployment {
 }
 
 pub(in crate::wasm) struct BinaryContext {
+    pub environment: Environment,
     pub name: Option<String>,
     pub params: Parameters,
     pub ordered_libraries: Option<Vec<String>>,
@@ -793,6 +797,7 @@ pub(in crate::wasm) fn binary_registrations<R: Read + Seek>(
             jsp: settings.jsp_config,
             name: settings.context_name,
             params: settings.context_params,
+            environment: settings.environment,
             ordered_libraries: libraries.ordered_names(),
             effective_version: settings.effective_version,
             session_timeout,
@@ -860,6 +865,7 @@ impl Deployment {
             effective_version: servlet_version(web)?,
             distributable: single_element(web, "distributable")?.is_some(),
             context_params: Vec::new(),
+            environment: Environment::default(),
             request_encoding: None,
             response_encoding: None,
             locale_encodings: Vec::new(),
@@ -918,6 +924,7 @@ impl Deployment {
         let annotations = scan_annotations(deploy_annotations, &providers)?;
 
         deployment.context_name = field(web, "display-name")?.map(|value| value.trim().to_owned());
+        deployment.environment = Environment::read(&layers)?;
         deployment.context_params = combine_parameters(&layers, "context-param")?;
         deployment.request_encoding =
             select_field(&layers, "request-character-encoding", |root| {

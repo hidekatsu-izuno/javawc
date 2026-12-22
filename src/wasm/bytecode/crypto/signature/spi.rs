@@ -235,11 +235,6 @@ pub(super) fn dispatch<R: Read + Seek>(
     c: &mut Code,
 ) -> Result<()> {
     let (name, desc, count) = match op {
-        Op::Provider => {
-            field(class, 0, 0, c);
-            c.extend([RefIsNull, If(E), NULL, Return, End]);
-            return Ok(());
-        }
         Op::GetParameters => ("engineGetParameters", GET, 0),
         Op::SetParameters => ("engineSetParameter", PARAM, 1),
         Op::Legacy(true) => ("engineSetParameter", LEGACY_SET, 2),

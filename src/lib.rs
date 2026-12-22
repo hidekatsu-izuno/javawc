@@ -1,3 +1,5 @@
+#![deny(unsafe_op_in_unsafe_fn)]
+
 //! Java archive input and WebAssembly GC compilation.
 
 pub mod java;

@@ -268,7 +268,10 @@ pub(in crate::runtime_cli) fn wrap(
     options: RequestOptions,
     connection: impl Send + Unpin + 'static,
 ) -> Response<WasiBody> {
-    timed_response(response, options, connection)
+    let id = response.body().stream.stream_id();
+    let mut response = timed_response(response, options, connection);
+    response.extensions_mut().insert(id);
+    response
 }
 
 pub(super) async fn by_deadline<T>(

@@ -445,7 +445,7 @@ if options in (["--tls-attributes"], ["--legacy-tls-attributes"]):
     certificate = root / "cert.pem"
     key = root / "key.pem"
     reference = ["java", "-cp", classpath, "ServletReferenceServer", root / "tomcat", root / "app.war"]
-    runtime = [cli, "serve", "--listen", "127.0.0.1:0"]
+    runtime = [cli, "run", "--listen", "127.0.0.1:0"]
     for secure in (False, True):
         reference_flags = ["--tls", certificate, key] if secure else []
         runtime_flags = ["--tls-cert", certificate, "--tls-key", key] if secure else []
@@ -615,7 +615,7 @@ if options == ["--mime-types"]:
         "font.WOFF2": "font/woff2", "data.CSV": "application/x-table",
         "site.wcdemo": "application/x-demo", "image.avif": "image/avif",
         "movie.mp4": "video/mp4", "download.javawcUnknown": None,
-        "library.ico": "image/vnd.microsoft.icon", "code.java": "text/plain",
+        "library.ico": "image/vnd.microsoft.icon", "archive.gz": "application/gzip",
         "app.mjs": "text/javascript", "README.md": "text/markdown",
         "guide.MARKDOWN": "text/markdown", "config.yml": "application/yaml",
         "photo.jxl": "image/jxl",
@@ -707,6 +707,23 @@ if pages_probe:
         cases += [("GET", f"/dispatch{count}.jsp?q=a%26b%3Dc") for count in (246, 247, 248, 300)]
     if (root / "app/getters.jsp").is_file():
         cases.append(("GET", "/getters.jsp"))
+        cases.append(("GET", "/loopGetters.jsp"))
+        cases.append(("GET", "/requestGetters.jsp"))
+        cases += [("GET", "/dynamicBeanGetters.jsp?prop=label&dynamic=description&side=side&field=" + key + "&alt=" + alt)
+                  for key in ("rank", "active", "name") for alt in ("yes", "no")]
+        cases += [("GET", "/dynamicBeanGettersForward?key=text&local=localText&direct=directText&named=name&caught=reason&passed=message&alt=" + alt)
+                  for alt in ("yes", "no")]
+        cases += [("GET", "/dynamicBeanGettersForward?field=custom&other=fixed&method=method&slot=" + slot)
+                  for slot in ("selected", "different")]
+        cases += [("GET", "/dynamicBeanGettersChain.jsp?first=holder&second=item&last=description"
+                          "&store=stored&key=label&conn=servletConnection&prop=secure&other=" + query)
+                  for query in ("description&alt=yes", "side&alt=no")]
+        cases += [("GET", "/dynamicBeanGettersAlias.jsp?dynamic=description&requestName=method&alt=" + alt)
+                  for alt in ("yes", "no")]
+        cases += [("GET", "/dynamicServletGetters.jsp?" + query) for query in (
+            "req=method&res=status&conn=secure&app=majorVersion&position=1",
+            "req=contentLengthLong&res=committed&conn=protocol&app=contextPath&position=0",
+            "req=requestURI&res=characterEncoding&conn=secure&app=minorVersion&position=1")]
     if (root / "app/pageEl.jsp").is_file():
         cases += [("GET", "/pageEl.jsp?el=1"), ("GET", "/factory"), ("GET", "/factory?session=yes")]
     if options in (["--jsp-script"], ["--jsp-tags"]):
@@ -854,6 +871,7 @@ if pages_probe:
         cases.append(("GET", "/objects?sql=query&id=0"))
         cases.append(("GET", "/objects?sql=transaction&level=repeatable_read"))
         cases.append(("GET", "/objects?sql=source&user=user%2B1"))
+        cases.append(("GET", "/objects?sql=invalidContext"))
         cases.append(("GET", "/objects?filterXml=1"))
         cases += [("GET", "/objects?sql=1" + suffix) for suffix in ("", "&value=O%27Brien%3F")]
         cases += [("GET", "/objects?field=" + field) for field in
@@ -1018,7 +1036,7 @@ if context_listener_failure_probe and len(options) > 1 and options[1] != "shutdo
     commands = [
         ("Tomcat", ["java", "-Djava.awt.headless=true", "-cp", classpath,
                     "ServletReferenceServer", root / "tomcat", root / "app.war", *reference_options]),
-        *((artifact, [cli, "serve", "--listen", "127.0.0.1:0", root / artifact])
+        *((artifact, [cli, "run", "--listen", "127.0.0.1:0", root / artifact])
           for artifact in ("app.wasm", "app.component.wasm")),
     ]
     if phase == "construct":
@@ -1063,6 +1081,31 @@ with (contextlib.nullcontext() if options == ["--mime-types"] else reference) as
             expected.append((200, static_types[path[1:]], body if method == "GET" else b""))
     else:
         expected = [observe(port, *case) for case in cases]
+    if pages_probe:
+        for case, result in zip(cases, expected):
+            path = case[1]
+            if not path.startswith("/dynamicBeanGetters"):
+                continue
+            alternate = path.endswith("&alt=yes")
+            choice = b"first:fresh" if alternate else b"second:stored"
+            required = [b"choice=" + choice, b"built=right" if alternate else b"built=left"]
+            if path.startswith("/dynamicBeanGettersForward?"):
+                name = b"alternate" if alternate else b"request"
+                required = [b"scopes=" + name + b":" + name + b":session:application", b"change=updated",
+                            b"local=local:direct" if alternate else b"local=factory:direct",
+                            b"named=yes::caught:argument" if alternate else b"named=:no:caught:argument"]
+            if path.startswith("/dynamicBeanGettersForward?field="):
+                fixed = b"external" if path.endswith("=selected") else b""
+                required = [b"read=external:1:" + fixed + b":internal", b"write=after", b"alias=GET"]
+            if path.startswith("/dynamicBeanGettersChain.jsp?"):
+                required = [b"chain=fresh:3" if alternate else b"chain=stored:3", b"write=changed",
+                            b"condition=first" if alternate else b"condition=left", b"connection=false"]
+            if path.startswith("/dynamicBeanGettersAlias.jsp?"):
+                required = [b"alias=" + choice, b"assignment=" + choice,
+                            b"selection=first" if alternate else b"selection=stored",
+                            b"servlet=GET"]
+            if result[0] != 200 or any(line not in result[2].splitlines() for line in required):
+                raise RuntimeError(f"unexpected reference bean properties for {path}: {result}")
     if context_listener_failure_probe and expected != [(200, b"available")]:
         raise RuntimeError(f"Tomcat context listener shutdown fixture failed: {expected}")
     if date_headers_probe:
@@ -1173,6 +1216,14 @@ with (contextlib.nullcontext() if options == ["--mime-types"] else reference) as
                 raise RuntimeError(f"Tomcat async I/O handoff probe failed: {expected}")
     if pages_probe:
         for case, item in zip(cases, expected):
+            if item[0] == 200 and case[1].startswith(("/objects?sql=source&", "/objects?sql=invalidContext")):
+                required = {b"type=java.lang.ClassCastException"}
+                if case[1].startswith("/objects?sql=source&"):
+                    required.update((b"named=3,3", b"binding=true:true"))
+                if not required.issubset(item[2].splitlines()):
+                    raise RuntimeError(f"Unexpected JSP JNDI reference response: {item}")
+            if case[1] == "/loopGetters.jsp" and item[2].strip() != b"bean=17/17;map=23/23;entry=42/42;":
+                raise RuntimeError(f"Unexpected loop property reference response: {item}")
             if case[1] == "/getters.jsp" and item[2].strip() != b"child:17:true:next:":
                 raise RuntimeError(f"Unexpected JSP getter reference response: {item}")
         error_pages = {"/failed.jsp?i=0", "/failed.jsp?i=x"}
@@ -1455,8 +1506,14 @@ for artifact in ("app.wasm", "app.component.wasm"):
     # Keep request deadlines and the reference server timeout independent.
     path = root / artifact
     startup = 900 if (pages_probe or options == ["--reflection-adapters"]) and path.stat().st_size >= 32 * 1024**2 else 90
-    with server([cli, "serve", "--listen", "127.0.0.1:0", *runtime_options, path],
+    with server([cli, "run", "--listen", "127.0.0.1:0", *runtime_options, path],
                 env=env, startup_timeout=startup) as port:
+        if ("GET", "/requestGetters.jsp") in cases:
+            # Tomcat 11.0.27 RecordELResolver fails on the package-private
+            # MappingImpl record. Check the public interface independently.
+            mapping = observe(port, "GET", "/mappingGetters.jsp")
+            if mapping[0] != 200 or mapping[2].strip() != b"mapping=true:true:true:true":
+                raise RuntimeError(f"{artifact} JSP mapping getters: {mapping}")
         for case, reference in zip(cases, expected):
             cold_jdbc = pages_probe and case[1] == "/objects?sql=query&id=0"
             if cold_jdbc:
@@ -1524,7 +1581,7 @@ for artifact in ("app.wasm", "app.component.wasm"):
                     raise RuntimeError(f"unexpected javawc redirect body: {actual}")
                 actual, reference = actual[:2], reference[:2]
             if reference != actual:
-                print(artifact, case, "Tomcat", reference, "javawc", actual, sep="\n")
+                print(artifact, case, "expected", reference, "javawc", actual, sep="\n")
                 mismatches += 1
         if pages_probe:
             # JSP 5.6 requires the same encoding for named attributes.

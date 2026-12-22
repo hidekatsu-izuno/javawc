@@ -30,6 +30,12 @@ public class ServletCdiSynthesisProbe extends HttpServlet {
 
     public interface Service { String value(); }
 
+    @jakarta.decorator.Decorator @jakarta.annotation.Priority(10)
+    public static class MarkerDecorator implements Service {
+        @Inject @jakarta.decorator.Delegate @Marker Service delegate;
+        public String value() { return "wrapped(" + delegate.value() + ")"; }
+    }
+
     @Dependent public static class Plain implements Service {
         public String value() { return "plain"; }
     }
@@ -66,6 +72,7 @@ public class ServletCdiSynthesisProbe extends HttpServlet {
 
         @Registration(types = Service.class)
         public void register(BeanInfo bean, Messages messages) {
+            if (bean.declaringClass().name().equals("probe.ServletCdiSynthesisProbe$MarkerDecorator")) return;
             if (bean.isClassBean()) {
                 if (ordinary || synthesized || bean.isSynthetic())
                     throw new AssertionError("ordinary registration order");
@@ -87,7 +94,7 @@ public class ServletCdiSynthesisProbe extends HttpServlet {
         @Synthesis public void synthesize(SyntheticComponents components, Messages messages) {
             if (!ordinary || synthesized) throw new AssertionError("synthesis order");
             synthesized = true;
-            components.addBean(Impl.class).type(Service.class).scope(Dependent.class)
+            components.addBean(Impl.class).type(Service.class).type(Impl.class).scope(Dependent.class)
                     .qualifier(Marker.class).name("generated")
                     .withParam("key", "text").createWith(Creator.class);
             components.addBean(Counter.class).type(Counter.class).scope(ApplicationScoped.class)
@@ -104,12 +111,14 @@ public class ServletCdiSynthesisProbe extends HttpServlet {
 
     @Inject Service plain;
     @Inject @Marker Service generated;
+    @Inject @Marker Impl concrete;
     @Inject @Marker Instance<Service> generatedLookup;
     @Inject Counter counter;
 
     public String result() {
         Service next = generatedLookup.get();
-        if (next == generated || !generated.value().equals(next.value()))
+        if (next == generated || !generated.value().equals(next.value())
+                || !generated.value().equals(concrete.value()))
             throw new AssertionError("expected a fresh dependent instance");
         return plain.value() + "/" + generated.value() + "/" + counter.next();
     }

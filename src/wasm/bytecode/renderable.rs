@@ -231,6 +231,7 @@ impl Method {
             }
         };
         code.push(W::End);
+        super::desktop::priority::resolve(l, &mut code);
         Ok(Body::new(locals, code))
     }
 }

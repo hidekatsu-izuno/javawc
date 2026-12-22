@@ -71,6 +71,7 @@ pub(in crate::wasm::bytecode) use event::registration_observers;
 mod discovery;
 pub(in crate::wasm::bytecode) use discovery::Discovery;
 mod dependents;
+pub(in crate::wasm::bytecode) mod resource;
 pub(in crate::wasm::bytecode) use dependents::Dependents;
 mod generics;
 pub(in crate::wasm::bytecode) mod interceptor;
@@ -196,7 +197,15 @@ pub(super) fn members<R: Read + Seek>(
                 &field.name,
                 &field.descriptor,
             )?;
-            if !injected(&annotations) {
+            let resource = resource::binding(
+                owner,
+                file,
+                &field.name,
+                &field.descriptor,
+                &annotations,
+                linker,
+            )?;
+            if resource.is_none() && !injected(&annotations) {
                 continue;
             }
             ensure!(
@@ -210,28 +219,32 @@ pub(super) fn members<R: Read + Seek>(
                 descriptor: field.descriptor.clone(),
             };
             let slot = linker.constant_field(owner, &target, false)?;
-            let mut descriptor = field.descriptor.as_str();
-            let ty = InjectionType::read(&mut descriptor, linker)?;
-            ensure!(descriptor.is_empty(), "invalid injectable field descriptor");
-            let mut generic = field.signature.as_deref().and_then(signatures::field);
-            if let Some(t) = &mut generic {
-                bindings.apply(t)?;
-            }
-            let value = injection_value(
-                0,
-                InjectionSite {
-                    class,
-                    member: &target,
-                    position: None,
-                    transient: field.access & TRANSIENT != 0,
-                },
-                ty,
-                generic.as_ref(),
-                &annotations,
-                passivating.filter(|_| field.access & TRANSIENT == 0),
-                linker,
-            )
-            .with_context(|| format!("injecting {name}.{}", field.name))?;
+            let value = if let Some(value) = resource {
+                value
+            } else {
+                let mut descriptor = field.descriptor.as_str();
+                let ty = InjectionType::read(&mut descriptor, linker)?;
+                ensure!(descriptor.is_empty(), "invalid injectable field descriptor");
+                let mut generic = field.signature.as_deref().and_then(signatures::field);
+                if let Some(t) = &mut generic {
+                    bindings.apply(t)?;
+                }
+                injection_value(
+                    0,
+                    InjectionSite {
+                        class,
+                        member: &target,
+                        position: None,
+                        transient: field.access & TRANSIENT != 0,
+                    },
+                    ty,
+                    generic.as_ref(),
+                    &annotations,
+                    passivating.filter(|_| field.access & TRANSIENT == 0),
+                    linker,
+                )
+                .with_context(|| format!("injecting {name}.{}", field.name))?
+            };
             let mut code = vec![W::RefCastNonNull(HeapType::Concrete(slot.owner))];
             code.extend(value);
             code.push(W::StructSet {
@@ -241,14 +254,24 @@ pub(super) fn members<R: Read + Seek>(
             operations.push(code);
         }
         for method in &file.methods {
-            if method.name == CONSTRUCTOR
-                || !injected(&linker.bean_discovery.member_annotations(
-                    class,
-                    &file,
-                    &method.name,
-                    &method.descriptor,
-                )?)
-            {
+            if method.name == CONSTRUCTOR {
+                continue;
+            }
+            let annotations = linker.bean_discovery.member_annotations(
+                class,
+                file,
+                &method.name,
+                &method.descriptor,
+            )?;
+            let resource = resource::binding(
+                owner,
+                file,
+                &method.name,
+                &method.descriptor,
+                &annotations,
+                linker,
+            )?;
+            if resource.is_none() && !injected(&annotations) {
                 continue;
             }
             ensure!(
@@ -278,6 +301,11 @@ pub(super) fn members<R: Read + Seek>(
             } else {
                 linker.virtual_call(owner, &target, false)?
             };
+            if let Some(mut value) = resource {
+                value.push(W::Call(call.0));
+                operations.push(value);
+                continue;
+            }
             operations.push(injection_call(
                 class,
                 &target,
@@ -654,6 +682,20 @@ fn injection_value<R: Read + Seek>(
     let class = location.class;
     let unbox = site.unbox;
     let mut code = vec![];
+    let decorator = if decorator::is_delegate(annotations) {
+        linker
+            .bean_path
+            .last()
+            .and_then(|bean| linker.decorator_class(bean.class))
+    } else {
+        None
+    };
+    if let Some(subclass) = decorator {
+        code.extend([
+            W::LocalGet(owner),
+            W::RefCastNonNull(HeapType::Concrete(subclass)),
+        ]);
+    }
     if let Some(slot) = slot {
         let binding = linker.builtin_instance(Builtin::Cdi(
             crate::wasm::bytecode::cdi::Class::FactoryBinding,
@@ -714,6 +756,16 @@ fn injection_value<R: Read + Seek>(
     if slot.is_some() {
         code.push(W::End);
     }
+    if let Some(subclass) = decorator {
+        // Store and return exactly the value selected by this injection,
+        // including a replacement supplied by an extension.
+        let index = linker.classes.field_index(subclass, 0);
+        code.push(W::StructSet {
+            struct_type_index: subclass,
+            field_index: index,
+        });
+        crate::wasm::bytecode::documents::field(subclass, index, owner, &mut code);
+    }
     Ok(code)
 }
 
@@ -733,8 +785,24 @@ fn linked_value<R: Read + Seek>(
             .and_then(|b| b.delegate.as_deref())
             .cloned()
             .context("@Delegate outside a decorator")?;
+        if linker.direct_bean(&delegate).is_some() {
+            let owner = linker.bean_path.last().context("missing decorator")?.class;
+            let subclass = linker
+                .decorator_class(owner)
+                .context("missing decorator subclass")?;
+            // The contextual instance supplies this layer's continuation before
+            // construction. Do not recursively construct another target.
+            return Ok(vec![
+                W::RefCastNonNull(HeapType::Concrete(subclass)),
+                W::StructGet {
+                    struct_type_index: subclass,
+                    field_index: linker.classes.field_index(subclass, 0),
+                },
+            ]);
+        }
+        let delegate_type = decorator::reference_type(&delegate, linker)?;
         ensure!(
-            linker.classes.is_assignable(delegate.class, site.class),
+            linker.classes.is_assignable(delegate_type, site.class),
             "incompatible decorator delegate"
         );
         return Ok(vec![
@@ -926,8 +994,9 @@ fn linked_value<R: Read + Seek>(
     let bean = resolve(target, arguments, qualifier, archive, false, linker)?
         .context("missing provider binding")?;
     let function = linker.provider_target(bean.clone());
+    let reference = decorator::reference_type(&bean, linker)?;
     let class =
-        crate::wasm::bytecode::lambda::bean_provider(ty, bean.class, function, false, linker);
+        crate::wasm::bytecode::lambda::bean_provider(ty, reference, function, false, linker);
     let queue = linker.classes.load("[Ljava/lang/Object;")?;
     Ok(vec![
         W::I32Const(2),
@@ -1106,11 +1175,12 @@ fn bean_descriptor<R: Read + Seek>(
         None => class,
     };
     let bean = match request {
-        Some(key) => decorator::wrap(bean.clone(), key, l)?,
+        Some(_) => decorator::wrap(bean.clone(), l)?,
         None => bean.clone(),
     };
     let function = l.provider_target(bean.clone());
-    let closure = lambda::bean_provider(provider, bean.class, function, true, l);
+    let reference = decorator::reference_type(&bean, l)?;
+    let closure = lambda::bean_provider(provider, reference, function, true, l);
     let custom = bean.custom_scope(l)?;
     let scope = if let Some(scope) = custom {
         scope.class
@@ -1383,7 +1453,7 @@ fn resolve<R: Read + Seek>(
         origin: None,
         delegate: None,
     };
-    let bean = decorator::wrap(bean, &key, linker)?;
+    let bean = decorator::wrap(bean, linker)?;
     linker.bean_bindings.insert(key, bean.clone());
     Ok(Some(bean))
 }
@@ -1426,6 +1496,12 @@ pub(in crate::wasm::bytecode) enum BeanScope {
 }
 
 impl Bean {
+    pub(in crate::wasm::bytecode) fn decoration_key(&self) -> Self {
+        let mut key = self.clone();
+        key.origin = None;
+        key
+    }
+
     // A decorator belongs to the contextual instance of its underlying bean.
     // Keep wrapper state and destruction callbacks in the same context.
     fn scope<R: Read + Seek>(&self, linker: &mut Linker<R>) -> Result<BeanScope> {
@@ -1631,7 +1707,9 @@ fn client_proxy<R: Read + Seek>(
         return Ok(None);
     }
     validate_proxy(bean, linker)?;
-    Ok(Some(linker.client_proxy(bean)))
+    Ok(Some(
+        linker.client_proxy(bean, decorator::client_type(bean, scope)),
+    ))
 }
 
 fn validate_proxy<R: Read + Seek>(bean: &Bean, linker: &Linker<R>) -> Result<()> {
@@ -1659,7 +1737,22 @@ fn factory<R: Read + Seek>(bean: Bean, linker: &mut Linker<R>) -> Result<u32> {
         .classes
         .file(class)
         .with_context(|| format!("missing injectable class {name}"))?;
-    let scope = bean.scope(linker)?;
+    let direct = linker.direct_bean(&bean);
+    let continuation = bean
+        .delegate
+        .as_deref()
+        .and_then(|target| linker.direct_bean(target))
+        .and_then(|plan| {
+            plan.layers
+                .iter()
+                .find(|layer| layer.decorator == class)
+                .map(|layer| layer.forwarder)
+        });
+    let scope = if continuation.is_some() {
+        BeanScope::Dependent
+    } else {
+        bean.scope(linker)?
+    };
     let session = scope == BeanScope::Session;
     let passivating = bean.passivating_dependency(linker)?;
     match scope {
@@ -1691,7 +1784,17 @@ fn factory<R: Read + Seek>(bean: Bean, linker: &mut Linker<R>) -> Result<u32> {
     let constructor = selected
         .or(default)
         .with_context(|| format!("missing injectable constructor for {name}"))?;
-    linker.allocate(class, &name)?;
+    let concrete = if let Some(plan) = &direct {
+        linker.reflect_allocate(plan.class)?;
+        plan.class
+    } else if bean.delegate.is_some()
+        && let Some(subclass) = linker.decorator_class(class)
+    {
+        linker.reflect_allocate(subclass)?;
+        subclass
+    } else {
+        linker.allocate(class, &name)?
+    };
     let target = MethodRef {
         class: name,
         name: CONSTRUCTOR.into(),
@@ -1706,10 +1809,12 @@ fn factory<R: Read + Seek>(bean: Bean, linker: &mut Linker<R>) -> Result<u32> {
     let mut callbacks = lifecycle.destruction_methods();
     // Never attach a partially initialized bean's dependencies to the
     // caller. A failed Provider.get() must leave earlier results intact.
-    let owns_dependencies =
-        !interceptors.is_empty() || constructor.descriptor != "()V" || lifecycle.has_pre_destroy();
+    let owns_dependencies = direct.is_some()
+        || !interceptors.is_empty()
+        || constructor.descriptor != "()V"
+        || lifecycle.has_pre_destroy();
     let (implementation, attach, constructor_wrapper) = linker.intercepted_bean(
-        class,
+        concrete,
         proxy.map(|p| p.0),
         interceptors,
         (&target, init),
@@ -1741,6 +1846,45 @@ fn factory<R: Read + Seek>(bean: Bean, linker: &mut Linker<R>) -> Result<u32> {
         linker.new_object(implementation),
         W::LocalSet(2),
     ]);
+    if let Some(forwarder) = continuation {
+        code.extend([
+            W::LocalGet(2),
+            W::RefCastNonNull(HeapType::Concrete(concrete)),
+            W::LocalGet(0),
+            W::StructNew(forwarder),
+            W::StructSet {
+                struct_type_index: concrete,
+                field_index: linker.classes.field_index(concrete, 0),
+            },
+        ]);
+    }
+    let mut decorate = Vec::new();
+    if let Some(plan) = direct {
+        linker.direct_implementation(implementation, &plan);
+        // An initializer can already invoke its delegate. Construct the
+        // innermost layer first and keep every layer owned by the real bean.
+        for (index, layer) in plan.layers.iter().enumerate().rev() {
+            let wrapper = Bean {
+                class: layer.decorator,
+                arguments: Default::default(),
+                producer: None,
+                synthetic: None,
+                origin: None,
+                delegate: Some(Box::new(bean.clone())),
+            };
+            decorate.extend([
+                W::LocalGet(2),
+                W::RefCastNonNull(HeapType::Concrete(concrete)),
+                W::LocalGet(2),
+                W::RefNull(NULL_REF),
+                W::Call(build(wrapper, linker)?),
+                W::StructSet {
+                    struct_type_index: concrete,
+                    field_index: linker.classes.field_index(concrete, index),
+                },
+            ]);
+        }
+    }
     // A constructor interceptor needs its instance before the chain starts.
     // Ordinary interceptors keep their existing post-construction timing.
     let (before, after) = if constructor_wrapper.is_some() {
@@ -1753,6 +1897,7 @@ fn factory<R: Read + Seek>(bean: Bean, linker: &mut Linker<R>) -> Result<u32> {
         .chain(std::iter::once(W::LocalGet(2)))
         .chain(bind_owner(&params, 2))
         .chain(after)
+        .chain(decorate)
         .chain(lifecycle.post_construct(2));
     if owns_dependencies {
         let mut rollback = vec![W::LocalSet(3)];
@@ -1789,9 +1934,26 @@ fn factory<R: Read + Seek>(bean: Bean, linker: &mut Linker<R>) -> Result<u32> {
     let locals = [PAYLOAD; 2]
         .into_iter()
         .chain(session.then_some(ValType::I64));
+    if let Some((proxy_class, _, _)) = proxy
+        && decorator::client_type(&bean, scope) != class
+    {
+        let (site, _) = decorator::delegate(class, linker)?;
+        let next = bean
+            .delegate
+            .as_deref()
+            .context("missing decorator delegate")?;
+        let factory = linker
+            .bean_factory(next)
+            .context("missing delegate factory")?;
+        linker.register_decorated_client(proxy_class, site.ty, factory);
+    }
     let actual = linker.register_bean_factory(bean, Body::new(locals, code));
-    if let Some((class, get_proxy, _)) = proxy {
-        linker.client_factories.insert(class, (actual, false));
+    if let Some((proxy_class, get_proxy, _)) = proxy {
+        // Abstract decorator methods live on the generated contextual
+        // instance, not on the declared parent of the normal-scope proxy.
+        linker
+            .client_factories
+            .insert(proxy_class, (actual, concrete != class));
         Ok(get_proxy)
     } else {
         Ok(actual)

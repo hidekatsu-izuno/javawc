@@ -119,7 +119,7 @@ fn open_target(dir: &File, path: &str) -> rustix::io::Result<std::os::fd::OwnedF
 fn access_descriptor(target: &std::os::fd::OwnedFd, access: i32) -> std::io::Result<()> {
     use std::os::fd::AsRawFd;
     loop {
-        // The live O_PATH descriptor pins the target after the confined lookup.
+        // SAFETY: The live O_PATH descriptor pins the target after the confined lookup.
         let status = unsafe {
             libc::syscall(
                 libc::SYS_faccessat2,
@@ -171,7 +171,7 @@ fn platform_query(dir: &File, path: &str, query: Query) -> i64 {
             stat.f_frsize.wrapping_mul(blocks) as i64
         }
         Query::NameLimit => {
-            // fpathconf takes a borrowed fd and returns the name limit for its filesystem.
+            // SAFETY: fpathconf takes a borrowed fd and returns the name limit for its filesystem.
             let limit = unsafe { libc::fpathconf(target.as_raw_fd(), libc::_PC_NAME_MAX) };
             i64::from(i32::try_from(limit).unwrap_or(i32::MAX))
         }
@@ -198,7 +198,7 @@ fn set_mode(target: &std::os::fd::OwnedFd, access: i32, enable: bool, owner_only
     } else {
         current & !mask
     };
-    // chmodat2 with an empty path updates the same inode that supplied the mode.
+    // SAFETY: chmodat2 with an empty path updates the same inode that supplied the mode.
     retry_on_interrupt(|| unsafe {
         libc::syscall(
             libc::SYS_fchmodat2,

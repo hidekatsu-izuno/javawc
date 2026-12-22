@@ -70,6 +70,7 @@ public class ImageContentProbe implements ImageConsumer {
         new ImageContentProbe((ImageProducer)broken.getContent()).read();
         new ImageContentProbe((ImageProducer)url.getContent()).read();
         Image image = (Image)url.getContent(new Class[]{Image.class});
+        if (image.getAccelerationPriority() != 0.5f) throw new AssertionError();
         show(image);
         show(image.getSource());
         new ImageContentProbe(image.getSource()).read();

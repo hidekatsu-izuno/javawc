@@ -231,11 +231,7 @@ impl Program {
 // units is not a candidate. Resume at the next aligned position, preserving
 // overlapping occurrences even if an earlier occurrence failed its suffix.
 fn find_prefix(prefix: &Finder<'_>, text: &[u16]) -> Option<usize> {
-    // SAFETY: u16 has no padding or uninitialized bytes. The read-only view
-    // has the same extent and lifetime as the slice and u8 needs no alignment.
-    let bytes = unsafe {
-        std::slice::from_raw_parts(text.as_ptr().cast::<u8>(), std::mem::size_of_val(text))
-    };
+    let bytes: &[u8] = bytemuck::cast_slice(text);
     let mut pos = 0;
     loop {
         pos += prefix.find(&bytes[pos..])?;
@@ -244,6 +240,17 @@ fn find_prefix(prefix: &Finder<'_>, text: &[u16]) -> Option<usize> {
         }
         pos += 1;
     }
+}
+
+#[test]
+fn prefix_search_skips_odd_byte_matches_without_skipping_overlaps() {
+    let finder = Finder::new(&[7, 7]);
+    let odd = u16::from_ne_bytes([0, 7]);
+    let even = u16::from_ne_bytes([7, 7]);
+    assert_eq!(find_prefix(&finder, &[]), None);
+    assert_eq!(find_prefix(&finder, &[odd, u16::from_ne_bytes([7, 0])]), None);
+    assert_eq!(find_prefix(&finder, &[odd, even]), Some(1));
+    assert_eq!(find_prefix(&finder, &[even, even]), Some(0));
 }
 
 // A matching BMP range consumes exactly one UTF-16 unit. In particular,

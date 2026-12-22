@@ -53,6 +53,7 @@ pub(super) const SCOPED_BINDINGS: u32 = 30;
 pub(super) const SCOPES: u32 = 31;
 pub(super) const SUBJECT: u32 = 32;
 pub(super) const IO_CHANNEL: u32 = 33;
+pub(super) const SCOPED_CACHE: u32 = 34;
 
 pub(super) const NEW: i32 = 0;
 pub(super) const RUNNABLE: i32 = 1;
@@ -108,6 +109,7 @@ pub(super) const FIELDS: &[ValType] = &[
     ValType::I64,
     ValType::I64,
     ValType::I64,
+    PAYLOAD,
     PAYLOAD,
     PAYLOAD,
     PAYLOAD,
@@ -373,6 +375,8 @@ impl Method {
                 Vec::new()
             }
             Self::Handler(true) => {
+                // The launcher may dispatch on this thread in another Wasm image.
+                linker.publish_shared_object(1, &mut code);
                 store(class, 0, HANDLER, W::LocalGet(1), &mut code);
                 Vec::new()
             }
@@ -383,6 +387,7 @@ impl Method {
             Self::DefaultHandler(set_handler) => {
                 let global = linker.thread_globals().default_handler;
                 if set_handler {
+                    linker.publish_shared_object(0, &mut code);
                     code.extend([W::LocalGet(0), W::GlobalSet(global)]);
                 } else {
                     code.push(W::GlobalGet(global));
@@ -978,6 +983,8 @@ impl Init {
         group::clamp(group, chosen_group, priority, limit, code);
         code.push(set(class, PRIORITY));
         if self.target {
+            // A thread may be started by a different image from its creator.
+            linker.publish_shared_object(target, code);
             store(class, 0, TARGET, W::LocalGet(target), code);
         }
         let ids = linker.thread_globals().identifiers;
@@ -1114,6 +1121,7 @@ fn initial_fields(
         W::I64Const(0),
         W::I64Const(0),
         W::I64Const(0),
+        W::RefNull(NULL_REF),
         W::RefNull(NULL_REF),
         W::RefNull(NULL_REF),
         W::RefNull(NULL_REF),

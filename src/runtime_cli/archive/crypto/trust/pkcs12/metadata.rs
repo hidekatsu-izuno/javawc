@@ -56,12 +56,15 @@ impl Metadata {
             usage: None,
             extra: Vec::new(),
         };
+        // SAFETY: The borrowed bag owns the attribute stack for this traversal.
         let attrs = unsafe { PKCS12_SAFEBAG_get0_attrs(bag.as_ptr()) };
         if attrs.is_null() {
             return Ok(metadata);
         }
+        // SAFETY: The stack was checked for null.
         for index in 0..unsafe { ffi::OPENSSL_sk_num(attrs) } {
             let attribute =
+                // SAFETY: This index is below the unchanged stack length.
                 unsafe { ffi::OPENSSL_sk_value(attrs, index) }.cast::<ffi::X509_ATTRIBUTE>();
             if attribute.is_null() {
                 return Err(ErrorStack::get());
@@ -122,6 +125,7 @@ fn attribute_der(name: &str, set: &[u8]) -> Result<Vec<u8>, ErrorStack> {
 fn attribute_fields(
     attribute: *mut ffi::X509_ATTRIBUTE,
 ) -> Result<(String, Vec<u8>, Vec<u8>), ErrorStack> {
+    // SAFETY: The borrowed attribute is stable for the size query and write.
     let encoded = der_output(|output| unsafe { ffi::i2d_X509_ATTRIBUTE(attribute, output) })?;
     let body = next_element(&mut encoded.as_slice())
         .ok_or_else(ErrorStack::get)?
@@ -134,11 +138,14 @@ fn attribute_fields(
     let mut members = Vec::new();
     // Serializing the whole OpenSSL attribute sorts the SET, while Java exposes the
     // member order from the input bag.
+    // SAFETY: The checked attribute is owned by the live bag.
     for index in 0..unsafe { ffi::X509_ATTRIBUTE_count(attribute) } {
+        // SAFETY: The index is in range and the attribute has not changed.
         let member = unsafe { ffi::X509_ATTRIBUTE_get0_type(attribute, index) };
         if member.is_null() {
             return Err(ErrorStack::get());
         }
+        // SAFETY: The member is non-null and remains live during both DER calls.
         members.extend(der_output(|output| unsafe {
             ffi::i2d_ASN1_TYPE(member, output)
         })?);

@@ -548,7 +548,7 @@ fn spawn(
         #[cfg(unix)]
         {
             use std::os::unix::process::CommandExt;
-            // dup2 is async-signal-safe. Both streams share the exact same
+            // SAFETY: dup2 is async-signal-safe. Both streams share the exact same
             // pipe or file description, preserving interleaved writes.
             unsafe {
                 command.pre_exec(|| {
@@ -601,13 +601,8 @@ fn spawn(
 
 #[cfg(unix)]
 fn configure_stdin(stdin: &ChildStdin) -> std::io::Result<()> {
-    use std::os::fd::AsRawFd;
-    let fd = stdin.as_raw_fd();
-    // The ChildStdin owns this descriptor for both calls.
-    let flags = unsafe { libc::fcntl(fd, libc::F_GETFL) };
-    if flags == -1 || unsafe { libc::fcntl(fd, libc::F_SETFL, flags | libc::O_NONBLOCK) } == -1 {
-        return Err(std::io::Error::last_os_error());
-    }
+    use rustix::fs::{OFlags, fcntl_getfl, fcntl_setfl};
+    fcntl_setfl(stdin, fcntl_getfl(stdin)? | OFlags::NONBLOCK)?;
     Ok(())
 }
 
@@ -621,7 +616,8 @@ fn terminate(child: &mut Child, force: bool) -> bool {
     if !force {
         if matches!(child.try_wait(), Ok(None)) {
             // The child remains owned and unreaped while the process mutex is held.
-            return unsafe { libc::kill(child.id() as libc::pid_t, libc::SIGTERM) == 0 };
+            use rustix::process::{Pid, Signal, kill_process};
+            return kill_process(Pid::from_child(child), Signal::TERM).is_ok();
         }
         return false;
     }

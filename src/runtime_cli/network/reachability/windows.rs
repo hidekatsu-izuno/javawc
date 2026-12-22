@@ -29,13 +29,13 @@ struct IcmpHandle(HANDLE);
 
 impl Drop for IcmpHandle {
     fn drop(&mut self) {
-        // The handle was acquired by an ICMP create call.
+        // SAFETY: The handle was acquired by an ICMP create call.
         unsafe { IcmpCloseHandle(self.0) };
     }
 }
 
 pub(super) fn echo(request: Request) -> Option<ResultCode> {
-    // Both APIs return INVALID_HANDLE_VALUE on failure.
+    // SAFETY: Both APIs return INVALID_HANDLE_VALUE on failure.
     let handle = unsafe {
         if request.destination.is_ipv4() {
             IcmpCreateFile()
@@ -44,6 +44,7 @@ pub(super) fn echo(request: Request) -> Option<ResultCode> {
         }
     };
     if handle == INVALID_HANDLE_VALUE {
+        // SAFETY: Read the current thread error immediately after create failed.
         let code = unsafe { GetLastError() };
         if code == ERROR_ACCESS_DENIED {
             return None;
@@ -81,6 +82,7 @@ fn send(handle: &IcmpHandle, request: Request) -> ResultCode {
         SocketAddr::V4(destination) => {
             let dest = u32::from_ne_bytes(destination.ip().octets());
             let count = match request.source {
+                // SAFETY: The synchronous call borrows live data and a bounded reply buffer.
                 Some(SocketAddr::V4(source)) => unsafe {
                     IcmpSendEcho2Ex(
                         handle.0,
@@ -97,6 +99,7 @@ fn send(handle: &IcmpHandle, request: Request) -> ResultCode {
                         timeout.max(1000),
                     )
                 },
+                // SAFETY: The request and response buffers live until this synchronous call returns.
                 _ => unsafe {
                     IcmpSendEcho(
                         handle.0,
@@ -111,8 +114,10 @@ fn send(handle: &IcmpHandle, request: Request) -> ResultCode {
                 },
             };
             if count == 0 {
+                // SAFETY: Read the current thread error after a failed send.
                 return failed(unsafe { GetLastError() });
             }
+            // SAFETY: A nonzero count guarantees a reply header in the aligned buffer.
             let reply = unsafe { &*reply.as_ptr().cast::<ICMP_ECHO_REPLY>() };
             acknowledge(reply.Status, reply.RoundTripTime, timeout)
         }
@@ -121,6 +126,7 @@ fn send(handle: &IcmpHandle, request: Request) -> ResultCode {
                 Some(SocketAddr::V6(source)) => source,
                 _ => SocketAddrV6::new(Ipv6Addr::UNSPECIFIED, 0, 0, 0),
             };
+            // SAFETY: The IPv6 addresses and both buffers live until synchronous completion.
             let count = unsafe {
                 Icmp6SendEcho2(
                     handle.0,
@@ -138,8 +144,10 @@ fn send(handle: &IcmpHandle, request: Request) -> ResultCode {
                 )
             };
             if count == 0 {
+                // SAFETY: Read the current thread error after a failed send.
                 return failed(unsafe { GetLastError() });
             }
+            // SAFETY: A nonzero count guarantees a reply header in the aligned buffer.
             let reply = unsafe { &*reply.as_ptr().cast::<ICMPV6_ECHO_REPLY_LH>() };
             acknowledge(reply.Status, reply.RoundTripTime, timeout)
         }
@@ -189,9 +197,10 @@ pub(super) fn writable(socket: &Socket, deadline: Instant) -> io::Result<bool> {
         revents: 0,
     };
     wait_until(deadline, |millis| {
-        // WSAPoll borrows one descriptor until it returns.
+        // SAFETY: WSAPoll borrows one descriptor until it returns.
         let result = unsafe { WSAPoll(&mut fd, 1, millis) };
         if result < 0 {
+            // SAFETY: Read the thread-local Winsock error immediately after WSAPoll.
             Err(io::Error::from_raw_os_error(unsafe { WSAGetLastError() }))
         } else {
             Ok(result != 0)

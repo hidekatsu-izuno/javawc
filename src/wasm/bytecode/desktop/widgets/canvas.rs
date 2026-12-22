@@ -154,22 +154,8 @@ impl Paint {
         } = *self;
         let class = l.classes.load_builtin(COMPONENT);
         let ints = l.classes.load("[I")?;
-        field(class, WHEEL, node, c);
+        focus::render(node, width, graphics, number, to_chars, exchange, l, c)?;
         c.extend([
-            W::RefIsNull,
-            W::I32Eqz,
-            W::If(BlockType::Empty),
-            literal("input\t", l),
-        ]);
-        field(class, ID, node, c);
-        c.extend([
-            W::Call(number),
-            literal("\t1536", l),
-            W::Call(l.concatenate_strings(3)),
-        ]);
-        display::send(to_chars, exchange, c);
-        c.extend([
-            W::End,
             W::Block(BlockType::Empty),
             W::LocalGet(node),
             W::Call(l.browser_paintable()),
@@ -238,8 +224,10 @@ impl Paint {
             W::ArrayNewDefault(ints),
             W::LocalSet(pixels),
         ]);
+        let surface = l.builtin_instance(IMAGE);
         super::super::image::canvas_surface(
-            l.builtin_instance(IMAGE),
+            l,
+            surface,
             graphics,
             width,
             height,
@@ -259,16 +247,26 @@ impl Paint {
             field(class, CLIP + i, node, c);
         }
         c.push(W::Call(virtual_call(G, "setClip", "(IIII)V", l)?));
-        field(class, FONT, node, c);
+        c.extend([W::LocalGet(node), W::Call(virtual_call(COMPONENT, "getFont", "()Ljava/awt/Font;", l)?)]);
         c.extend([
             W::RefIsNull,
             W::I32Eqz,
             W::If(BlockType::Empty),
             W::LocalGet(graphics),
         ]);
-        field(class, FONT, node, c);
+        c.extend([W::LocalGet(node), W::Call(virtual_call(COMPONENT, "getFont", "()Ljava/awt/Font;", l)?)]);
         c.extend([
             W::Call(virtual_call(G, "setFont", "(Ljava/awt/Font;)V", l)?),
+            W::End,
+            W::LocalGet(node),
+            W::Call(virtual_call(COMPONENT, "getForeground", "()Ljava/awt/Color;", l)?),
+            W::RefIsNull,
+            W::I32Eqz,
+            W::If(BlockType::Empty),
+            W::LocalGet(graphics),
+            W::LocalGet(node),
+            W::Call(virtual_call(COMPONENT, "getForeground", "()Ljava/awt/Color;", l)?),
+            W::Call(virtual_call(G, "setColor", "(Ljava/awt/Color;)V", l)?),
             W::End,
             // Capture the current clip before paint can request a different one.
             literal("argb\t", l),
@@ -358,7 +356,18 @@ pub(super) fn wheel<R: Read + Seek>(
         W::LocalGet(node),
         W::I32Const(507),
     ]);
-    for offset in 3..=8 {
+    read(3, c);
+    c.push(W::Call(static_call(component, Builtin::System, "currentTimeMillis", "()J", l)?));
+    c.push(W::I32Const(0));
+    read(4, c);
+    read(5, c);
+    for offset in [10, 11] {
+        c.extend([W::LocalGet(length), W::I32Const(12), W::I32GeU, W::If(BlockType::Result(ValType::I32))]);
+        read(offset, c);
+        c.extend([W::I32Const(16384), W::I32Sub, W::Else, W::I32Const(0), W::End]);
+    }
+    c.extend([W::I32Const(0), W::I32Const(0), W::I32Const(0)]);
+    for offset in 6..=8 {
         read(offset, c);
     }
     // The optional correction carries the fractional turns accumulated by

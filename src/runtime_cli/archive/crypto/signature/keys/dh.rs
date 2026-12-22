@@ -108,7 +108,7 @@ impl Parameters {
             let mut ctx = BigNumContext::new_secure()?;
             y.mod_exp(&self.g, &x, &self.p, &mut ctx)?;
             let dh = Dh::from_pqg(self.p.to_owned()?, None, self.g.to_owned()?)?.set_key(y, x)?;
-            // This owned DH is not shared with an EVP_PKEY until after the update.
+            // SAFETY: This owned DH is not shared with an EVP_PKEY until after the update.
             if unsafe { DH_set_length(dh.as_ptr(), self.bits.into()) } != 1 {
                 return Err(ErrorStack::get());
             }
@@ -180,9 +180,11 @@ pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
             // The DH handle owns a live reference for the whole accessor call.
             let length = if private != 0 {
                 let dh = object::<PKey<Private>, _>(&caller, &key)?.dh()?;
+                // SAFETY: The local DH reference remains live during the query.
                 unsafe { DH_get_length(dh.as_ptr()) }
             } else {
                 let dh = object::<PKey<Public>, _>(&caller, &key)?.dh()?;
+                // SAFETY: The local DH reference remains live during the query.
                 unsafe { DH_get_length(dh.as_ptr()) }
             };
             Ok(length as i32)

@@ -438,6 +438,7 @@ pub(super) enum Method {
     ExceptionInit,
     AttributeInit,
     AttributeName,
+    ResolveTextAttribute,
     AttributeString,
     Boundary(boundaries::Method),
     CharacterIterator(character_iterator::Method),
@@ -550,6 +551,7 @@ impl Method {
         (ParseException, "getErrorOffset", "()I") => Self::PositionField(ERROR_OFFSET, false),
         (CharacterAttribute | TextAttribute | FormatField | MessageField | NumberField, "<init>", "(Ljava/lang/String;)V") => Self::AttributeInit,
         (DateField, "getCalendarField", "()I") => Self::CalendarField,
+        (TextAttribute, "readResolve", "()Ljava/lang/Object;") => Self::ResolveTextAttribute,
         (CharacterAttribute, "getName", STRING) => Self::AttributeName,
         (CharacterAttribute, "toString", STRING) => Self::AttributeString,
     }
@@ -624,7 +626,7 @@ impl Method {
             Self::ToolFind => PUBLIC | STATIC,
             Self::ToolRun(streams) => PUBLIC | crate::java::classfile::VARARGS | if streams { 0 } else { ABSTRACT },
             Self::ToolName | Self::Abstract | Self::Attributed(attributed::Method::Abstract) => PUBLIC | ABSTRACT,
-            Self::FormatInit | Self::AttributeInit | Self::AttributeName => PROTECTED,
+            Self::FormatInit | Self::AttributeInit | Self::AttributeName | Self::ResolveTextAttribute => PROTECTED,
             Self::Choice(choice::Method::Step(Some(_))) => PUBLIC | STATIC | FINAL,
             Self::Choice(choice::Method::Step(None)) => PUBLIC | STATIC,
             Self::BidiOp(bidi::Method::Requires | bidi::Method::Reorder) => PUBLIC | STATIC,
@@ -801,6 +803,10 @@ impl Method {
             }
             Self::CalendarField => {
                 read(class, 0, 1, &mut code);
+                Vec::new()
+            }
+            Self::ResolveTextAttribute => {
+                text_attribute::resolve(class, linker, &mut code)?;
                 Vec::new()
             }
             Self::AttributeName => {

@@ -35,6 +35,7 @@ impl Owned {
 }
 impl Drop for Owned {
     fn drop(&mut self) {
+        // SAFETY: This guard owns one non-null Create or Copy result.
         unsafe { CFRelease(self.0) }
     }
 }
@@ -43,17 +44,24 @@ unsafe fn der(cert: Ref) -> Option<Vec<u8>> {
     if cert.is_null() {
         return None;
     }
+    // SAFETY: The caller supplies a live SecCertificate. Owned retains the
+    // copied CFData throughout the bounded read of its bytes.
     unsafe {
         let data = Owned::new(SecCertificateCopyData(cert))?;
         let size = CFDataGetLength(data.0);
         if size <= 0 {
             return None;
         }
-        Some(slice::from_raw_parts(CFDataGetBytePtr(data.0), size as usize).to_vec())
+        let bytes = CFDataGetBytePtr(data.0);
+        if bytes.is_null() {
+            return None;
+        }
+        Some(slice::from_raw_parts(bytes, size as usize).to_vec())
     }
 }
 
 pub(super) fn issuers() -> Option<Vec<Vec<u8>>> {
+    // SAFETY: The owned anchor array keeps every in-range certificate live.
     unsafe {
         let mut anchors = ptr::null();
         if SecTrustCopyAnchorCertificates(&mut anchors) != 0 {
@@ -70,6 +78,8 @@ pub(super) fn evaluate(input: &[Vec<u8>], client: bool) -> Option<Vec<Vec<u8>>> 
     if input.is_empty() {
         return None;
     }
+    // SAFETY: Counts are checked, and the certificate guards outlive the
+    // borrowing array and trust object. Only in-range indices are read.
     unsafe {
         let mut certificates = Vec::with_capacity(input.len());
         for bytes in input {

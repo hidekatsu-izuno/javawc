@@ -3,7 +3,7 @@
 pub(super) mod mapping;
 mod perf_data;
 
-use std::{alloc, cell::RefCell, collections::BTreeMap, ops::Range};
+use std::{cell::RefCell, collections::BTreeMap, ops::Range};
 
 use wasmtime::{Result, ensure, error::Context};
 use wasmtime_wasi::filesystem::File as WasiFile;
@@ -411,11 +411,8 @@ pub(super) fn zeroed(bytes: usize) -> Option<Vec<u8>> {
     if bytes == 0 {
         return None;
     }
-    let layout = alloc::Layout::array::<u8>(bytes).ok()?;
-    // Vec takes ownership of the initialized storage using the same allocator
-    // and the layout that produced it. Empty blocks never reach the allocator.
-    let pointer = unsafe { alloc::alloc_zeroed(layout) };
-    (!pointer.is_null()).then(|| unsafe { Vec::from_raw_parts(pointer, bytes, bytes) })
+    // Keep zeroed allocation fallible without eagerly writing every page.
+    bytemuck::try_zeroed_vec(bytes).ok()
 }
 
 fn scalar_width(width: i32) -> Result<usize> {
@@ -427,6 +424,9 @@ fn scalar_width(width: i32) -> Result<usize> {
 }
 
 pub(super) fn read_load_average(sample: &mut [f64; 3], requested: i32) -> i32 {
+    if !(0..=sample.len() as i32).contains(&requested) {
+        return -1;
+    }
     #[cfg(any(
         target_os = "linux",
         target_os = "macos",
@@ -438,7 +438,7 @@ pub(super) fn read_load_average(sample: &mut [f64; 3], requested: i32) -> i32 {
         target_os = "solaris"
     ))]
     {
-        // The caller validated that the number of samples fits the buffer.
+        // SAFETY: The checked count fits the exclusively borrowed output array.
         unsafe { libc::getloadavg(sample.as_mut_ptr(), requested) }
     }
     #[cfg(not(any(
@@ -460,15 +460,13 @@ pub(super) fn read_load_average(sample: &mut [f64; 3], requested: i32) -> i32 {
 fn process_identity(kind: i32) -> i64 {
     #[cfg(unix)]
     {
-        // POSIX identity queries take no pointers and do not change credentials.
-        let id = unsafe {
-            match kind {
-                0 => libc::getuid(),
-                1 => libc::geteuid(),
-                2 => libc::getgid(),
-                3 => libc::getegid(),
-                _ => return -1,
-            }
+        use rustix::process;
+        let id = match kind {
+            0 => process::getuid().as_raw(),
+            1 => process::geteuid().as_raw(),
+            2 => process::getgid().as_raw(),
+            3 => process::getegid().as_raw(),
+            _ => return -1,
         };
         i64::from(id)
     }
@@ -719,6 +717,18 @@ mod tests {
     use std::fs;
 
     use super::*;
+
+    #[test]
+    fn allocation_and_load_average_limits() {
+        assert!(zeroed(0).is_none());
+        assert!(zeroed(usize::MAX).is_none());
+        assert_eq!(zeroed(17).unwrap(), [0; 17]);
+        let mut sample = [42.0; 3];
+        for count in [-1, 4, i32::MAX] {
+            assert_eq!(read_load_average(&mut sample, count), -1);
+            assert_eq!(sample, [42.0; 3]);
+        }
+    }
 
     #[test]
     fn rejects_unallocated_addresses_and_preserves_valid_blocks() {

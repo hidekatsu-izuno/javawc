@@ -14,6 +14,7 @@ pub(super) fn emit(
     value: &Value,
 ) -> Result<()> {
     value.emit_raw(pool, code, helpers)?;
+    helpers.properties.assignment(target, value);
     code.op(&[0x59], 1, 2)?;
     if let Value::Lookup(name) = target {
         if !helpers.methods.iter().any(|m| m.name == "assignAttribute") {

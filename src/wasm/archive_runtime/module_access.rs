@@ -49,6 +49,8 @@ pub struct Graph {
     pub packages: Catalogue,
     pub reads: Readability,
     pub uses: BTreeMap<String, ServiceUses>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub service_parents: crate::java::compiler::classpath::services::ParentModules,
 }
 
 #[derive(Deserialize, Serialize)]

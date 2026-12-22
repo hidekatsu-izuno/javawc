@@ -180,7 +180,7 @@ pub(in crate::wasm::bytecode) type Code = Vec<W<'static>>;
 pub(in crate::wasm::bytecode) const NIL: W<'static> = W::RefNull(link::NULL_REF);
 
 pub use link::{
-    compile_binary_archive, compile_binary_archive_with_namespace, compile_binary_browser, compile_binary_command,
+    compile_binary_archive, compile_binary_archive_with_namespace, compile_binary_browser, compile_binary_display, compile_binary_command,
     compile_binary_command_with_namespace, compile_binary_entry, compile_binary_servlet,
     compile_binary_web_archive,
 };

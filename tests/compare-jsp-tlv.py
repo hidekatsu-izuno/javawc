@@ -22,6 +22,7 @@ cli = os.environ.get("JAVAWC_CLI", "target/debug/javawc-cli")
 directive = '<%@ taglib prefix="v" uri="urn:validator" %>'
 other = '<%@ taglib prefix="t" uri="urn:other" %>'
 root = '<jsp:root xmlns:jsp="http://java.sun.com/JSP/Page" xmlns:v="urn:validator" version="3.1">'
+alias = root.replace(' version=', ' xmlns:j="http://java.sun.com/JSP/Page" version=')
 cases = [
     ("plain", True, directive + '<%-- <%= 1 %> --%>${1+1}', {}),
     ("declaration", False, directive + '<%! int n; %>', {}),
@@ -53,8 +54,12 @@ cases = [
      {"permittedTaglibs": "urn:extra"}),
     ("xml-nested", True, root + '<x xmlns:t="urn:other">plain</x></jsp:root>',
      {"permittedTaglibs": "urn:extra"}),
-    ("xml-alias", True, root.replace(' version=', ' xmlns:j="http://java.sun.com/JSP/Page" version=') +
-     '<j:expression>42</j:expression></jsp:root>', {}),
+    ("xml-alias", False, alias + '<j:expression>42</j:expression></jsp:root>', {}),
+    ("xml-alias-allowed", True, alias + '<j:expression>42</j:expression></jsp:root>',
+     {"allowExpressions": "true"}),
+    ("xml-alias-scriptlet", False, alias + '<j:scriptlet>int n=1;</j:scriptlet></jsp:root>',
+     {"allowExpressions": "true"}),
+    ("xml-alias-declaration", False, alias + '<j:declaration>int n;</j:declaration></jsp:root>', {}),
     ("xml-forbidden", False, root.replace(' version=', ' xmlns:t="urn:other" version=') + '</jsp:root>', {"permittedTaglibs": "urn:extra"}),
 ]
 
@@ -110,9 +115,10 @@ def check(work, name, accepted, source, options):
     for kind, cmd in commands.items():
         if (kind == "javawc" and "--reference-only" in sys.argv) or (kind == "JspC" and "--guest-only" in sys.argv):
             continue
-        # Track the pending prefix-policy difference explicitly.
-        differs = name == "xml-alias" and kind == "javawc"
-        expect_success = accepted and not differs
+        # Pages 4.0 identifies JSP elements by namespace URI. JspC with
+        # JSTL 3.0.2 misses the disallowed scripting elements using "j:".
+        differs = kind == "JspC" and name in {"xml-alias", "xml-alias-scriptlet", "xml-alias-declaration"}
+        expect_success = accepted or differs
         proc = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
         if (proc.returncode == 0) != expect_success or (not expect_success and
                 ("TagLibraryValidator" if kind == "JspC" else validator) not in proc.stdout):

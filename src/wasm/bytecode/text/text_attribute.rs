@@ -109,3 +109,29 @@ pub(in crate::wasm::bytecode) fn initialize<R: Read + Seek>(
         ]),
     }
 }
+
+// Serialized keys must recover the exact singleton used by attributed maps.
+pub(super) fn resolve<R: Read + Seek>(
+    class: u32,
+    l: &mut Linker<R>,
+    c: &mut Vec<W<'static>>,
+) -> Result<()> {
+    let equals = virtual_call(Builtin::String, "equals", "(Ljava/lang/Object;)Z", l)?;
+    c.push(W::Call(l.initialize(class)));
+    for &name in NAMES {
+        let Key(label) = value(name) else { continue };
+        c.push(W::Call(concat::word(label, l)));
+        read(class, 0, 0, c);
+        c.extend([
+            W::Call(equals),
+            W::If(BlockType::Empty),
+            W::GlobalGet(l.object_constant(TextAttribute.builtin(), name).index),
+            W::Return,
+            W::End,
+        ]);
+    }
+    c.extend(exceptions::throw_new(
+        l.exception(Builtin::by_name("java/io/InvalidObjectException").unwrap()),
+    ));
+    Ok(())
+}

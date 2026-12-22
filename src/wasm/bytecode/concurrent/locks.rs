@@ -33,7 +33,7 @@ pub(super) use synchronizer::{
 
 pub(in crate::wasm::bytecode) const OWNER: u32 = 0;
 const WAITERS: u32 = 1;
-const DEPTH: u32 = 2;
+pub(in crate::wasm::bytecode) const DEPTH: u32 = 2;
 pub(in crate::wasm::bytecode) const FAIR: u32 = 3;
 
 const TIMED: &str = "(JLjava/util/concurrent/TimeUnit;)Z";

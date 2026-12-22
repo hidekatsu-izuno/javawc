@@ -39,6 +39,23 @@ public class BrowserControls {
         TextArea notes = new TextArea("memo", 3, 18);
         notes.getAccessibleContext().setAccessibleName("Notes");
         notes.append("!");
+        notes.insert("😀", 1);
+        notes.select(1, 3);
+        if (!"😀".equals(notes.getSelectedText())) throw new AssertionError();
+        notes.replaceRange("", 1, 3);
+        notes.selectAll();
+        if (!"memo!".equals(notes.getSelectedText())) throw new AssertionError();
+        notes.setCaretPosition(100);
+        if (notes.getCaretPosition() != 5) throw new AssertionError();
+        try {
+            notes.setCaretPosition(-1);
+            throw new AssertionError();
+        } catch (IllegalArgumentException expected) {}
+        notes.setSelectionStart(1);
+        notes.setSelectionEnd(4);
+        notes.setEditable(false);
+        if (notes.isEditable() || !"emo".equals(notes.getSelectedText())) throw new AssertionError();
+        notes.setEditable(true);
         notes.addTextListener(e -> result.setText("Edit " + notes.getText().length()));
         frame.add(notes);
 

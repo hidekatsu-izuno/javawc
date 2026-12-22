@@ -1,3 +1,5 @@
+#![forbid(unsafe_code)]
+
 //! WasmGC channel buffers and endpoints for the shared WASI TCP backend.
 
 use std::{
@@ -240,16 +242,18 @@ pub(in crate::runtime_cli) fn link<T: 'static>(
                 #[cfg(target_os = "linux")]
                 if let Some(socket) = sockets(caller.data_mut()).native.socket(fd) {
                     let mut data = Vec::with_capacity(length);
-                    let result = socket
-                        .socket
-                        .recv_with_flags(data.spare_capacity_mut(), libc::MSG_DONTWAIT);
+                    let result = rustix::net::recv(
+                        &socket.socket,
+                        rustix::buffer::spare_capacity(&mut data),
+                        rustix::net::RecvFlags::DONTWAIT,
+                    );
                     let size = match result {
-                        Ok(0) => return Ok(channel::EOF),
-                        Ok(size) => size,
-                        Err(error) => return Ok(failure(super::super::inherited::status(error))),
+                        Ok((0, _)) => return Ok(channel::EOF),
+                        Ok((size, _)) => size,
+                        Err(error) => {
+                            return Ok(failure(super::super::inherited::status(error.into())));
+                        }
                     };
-                    // The socket initialized exactly the returned portion of the capacity.
-                    unsafe { data.set_len(size) };
                     return Ok(if buffer.write(&mut caller, position, &data)? {
                         size as i32
                     } else {

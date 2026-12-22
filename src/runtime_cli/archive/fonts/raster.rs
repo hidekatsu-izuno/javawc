@@ -162,6 +162,7 @@ pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
             let mut path = PathBuilder::with_fill_type(FillType::EvenOdd);
             let mut x = [0; 1024];
             let mut y = [0; 1024];
+            let mut first = None;
             let mut offset = 0;
             while offset < n {
                 let count = (n - offset).min(x.len() as i32) as usize;
@@ -172,6 +173,7 @@ pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
                     let px = x[i].wrapping_add(dx) as f32 + shift;
                     let py = y[i].wrapping_add(dy) as f32 + shift;
                     if offset == 0 && i == 0 {
+                        first = Some((x[i].wrapping_add(dx), y[i].wrapping_add(dy)));
                         path.move_to(px, py);
                     } else {
                         path.line_to(px, py);
@@ -182,7 +184,8 @@ pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
             if kind != 0 {
                 path.close();
             }
-            let pixels = drawing::mask(
+            let integer_outline = kind == 1 && transform.is_none() && flags & 1 == 0;
+            let mut pixels = drawing::mask(
                 width,
                 height,
                 affine::load(&c, transform)?,
@@ -194,6 +197,15 @@ pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
                     canvas.draw_path(&path.build(), paint);
                 },
             );
+            // Hairline segments can both omit the closing vertex. Include it
+            // once in the coverage mask so translucent strokes never blend twice.
+            if integer_outline
+                && let (Some((x, y)), Some(bytes)) = (first, pixels.as_mut())
+                && (0..width).contains(&x)
+                && (0..height).contains(&y)
+            {
+                bytes[(y * width + x) as usize] = 255;
+            }
             mask(&mut c, width, height, pixels)
         },
     )?;
@@ -235,29 +247,40 @@ pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
          y: f32| {
             let face = get::<Arc<Face>, _>(&c, &h)?.clone();
             let pixels = if let Some(vector) = vector {
-                let (glyphs, _) = get::<(Vec<Glyph>, f32), _>(&c, &vector)?;
-                drawing::glyphs(
-                    width,
-                    height,
-                    affine::load(&c, transform)?,
-                    flags & 2 != 0,
-                    &face,
-                    size,
-                    glyphs,
-                    x,
-                    y,
-                )
+                let run = vector::read(&c, &vector)?;
+                if run.transformed() || run.has_font_matrix() {
+                    let path = run.geometry(-1, false, x, y, true).draw_path(0, 0);
+                    drawing::mask(
+                        width,
+                        height,
+                        affine::load(&c, transform)?,
+                        flags & 2 != 0,
+                        |canvas, paint| {
+                            canvas.draw_path(&path, paint);
+                        },
+                    )
+                } else {
+                    drawing::glyphs(
+                        width,
+                        height,
+                        affine::load(&c, transform)?,
+                        flags & 2 != 0,
+                        &face,
+                        run.size,
+                        &run.glyphs,
+                        x,
+                        y,
+                    )
+                }
             } else {
                 let units =
                     super::super::http::units(&mut c, &text.context("missing glyph input")?)?;
                 let (mut glyphs, _, _) = face.layout(&units, size);
+                let mut advances = face.advances(size, flags & 4 != 0);
                 let mut shift = 0.;
                 for glyph in &mut glyphs {
-                    if flags & 4 != 0 {
-                        break;
-                    }
                     glyph.x += shift;
-                    shift += glyph.advance.round() - glyph.advance;
+                    shift += advances.adjust(glyph.id, glyph.advance) - glyph.advance;
                 }
                 drawing::glyphs(
                     width,

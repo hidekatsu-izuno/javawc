@@ -142,6 +142,7 @@ pub(super) fn slots<R: Read + Seek>(
         (Collection::TreeMap, Helper::ReadTree(true)),
         (Collection::TreeSet, Helper::ReadTree(false)),
         (Collection::HashMap, Helper::ReadHashMap),
+        (Collection::ConcurrentHashMap, Helper::ReadConcurrentHashMap),
         (Collection::Hashtable, Helper::ReadHashtable),
         (Collection::IdentityHashMap, Helper::ReadIdentityHashMap),
         (Collection::EnumMap, Helper::ReadEnumMap),
@@ -169,6 +170,7 @@ pub(super) fn slots<R: Read + Seek>(
         if matches!(
             read,
             Helper::ReadHashMap
+                | Helper::ReadConcurrentHashMap
                 | Helper::ReadHashtable
                 | Helper::ReadIdentityHashMap
                 | Helper::ReadBitSet

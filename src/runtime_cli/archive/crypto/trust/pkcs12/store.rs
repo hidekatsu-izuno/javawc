@@ -86,7 +86,7 @@ pub(in crate::runtime_cli::archive::crypto::trust) fn encode(
                     return Err(ErrorStack::get());
                 };
                 let bag = key.bag()?;
-                let bag = if unsafe { PKCS12_SAFEBAG_get_nid(bag.as_ptr()) } == ffi::NID_keyBag {
+                let bag = if bag.nid() == ffi::NID_keyBag {
                     encrypted_key(&key.recover(None)?, password.unwrap_or_default())?
                 } else {
                     bag
@@ -132,7 +132,7 @@ pub(in crate::runtime_cli::archive::crypto::trust) fn encode(
         }
     }
 
-    let pass = password.map(password_bytes).transpose()?;
+    let pass = password.map(Password::new).transpose()?;
     let mut safes = Stack::<Safe>::new()?;
     if !key_bags.is_empty() {
         safes.push(data_safe(&key_bags, None)?)?;
@@ -140,12 +140,16 @@ pub(in crate::runtime_cli::archive::crypto::trust) fn encode(
     safes.push(data_safe(&cert_bags, pass)?)?;
 
     // OpenSSL copies the serialized safe contents into its PKCS12 object.
+    // SAFETY: The input stack stays live while its entries are copied.
     let pointer = unsafe { PKCS12_add_safes(safes.as_ptr(), ffi::NID_pkcs7_data) };
     if pointer.is_null() {
         return Err(ErrorStack::get());
     }
+    // SAFETY: The constructor returned a non-null owned file.
     let file = unsafe { Pkcs12::from_ptr(pointer) };
-    if let Some((pass, len)) = pass {
+    if let Some(password) = pass {
+        let (pass, len) = password.parts();
+        // SAFETY: The file is live, password length checked and salt generated internally.
         success(unsafe {
             ffi::PKCS12_set_mac(
                 file.as_ptr(),
@@ -162,6 +166,7 @@ pub(in crate::runtime_cli::archive::crypto::trust) fn encode(
 }
 
 fn bag_der(bag: &BagRef) -> Result<Vec<u8>, ErrorStack> {
+    // SAFETY: The bag is stable for the size query and exact-size write.
     metadata::der_output(|output| unsafe { i2d_PKCS12_SAFEBAG(bag.as_ptr(), output) })
 }
 
@@ -181,12 +186,14 @@ fn ordered_bag(
 }
 
 fn encrypted_key(key: &PKey<Private>, password: &str) -> Result<Bag, ErrorStack> {
-    let (pass, len) = password_bytes(password)?;
+    let (pass, len) = Password::new(password)?.parts();
+    // SAFETY: The conversion borrows key and returns independently owned data.
     let pkcs8 = unsafe { ffi::EVP_PKEY2PKCS8(key.as_ptr()) };
     if pkcs8.is_null() {
         return Err(ErrorStack::get());
     }
     // Bag creation encrypts the input and leaves ownership of the PKCS8 structure with us.
+    // SAFETY: The password covers len bytes. The bag does not retain pkcs8.
     let bag = unsafe {
         let bag = PKCS12_SAFEBAG_create_pkcs8_encrypt(
             ffi::NID_aes_256_cbc,
@@ -203,11 +210,12 @@ fn encrypted_key(key: &PKey<Private>, password: &str) -> Result<Bag, ErrorStack>
     owned_bag(bag)
 }
 
-fn data_safe(bags: &[u8], password: Option<(*const c_char, c_int)>) -> Result<Safe, ErrorStack> {
+fn data_safe(bags: &[u8], password: Option<Password<'_>>) -> Result<Safe, ErrorStack> {
     let empty = Stack::<Bag>::new()?;
     // Let OpenSSL allocate the content object and generate the PBE parameters.
+    // SAFETY: The stack and optional password live through the selected pack call.
     let pointer = unsafe {
-        match password {
+        match password.map(Password::parts) {
             Some((pass, len)) => PKCS12_pack_p7encdata(
                 ffi::NID_aes_256_cbc,
                 pass,
@@ -223,15 +231,21 @@ fn data_safe(bags: &[u8], password: Option<(*const c_char, c_int)>) -> Result<Sa
     if pointer.is_null() {
         return Err(ErrorStack::get());
     }
+    // SAFETY: Exactly one owner adopts the checked packing result.
     let safe = unsafe { Safe::from_ptr(pointer) };
     let encoded = der(0x30, bags);
-    let length = c_int::try_from(encoded.len()).map_err(|_| ErrorStack::get())?;
     // Using the opaque SafeContents bytes retains the original order of attribute values.
-    if let Some((pass, len)) = password {
-        replace_encrypted_contents(&safe, pass, len, &encoded, length)?;
+    if let Some(password) = password {
+        replace_encrypted_contents(&safe, password, &encoded)?;
     } else {
+        let length = c_int::try_from(encoded.len()).map_err(|_| ErrorStack::get())?;
         // The data packing function initialized the data arm of this owned PKCS7.
+        // SAFETY: Only the unencrypted packing branch reaches this union access.
         let contents = unsafe { (*safe.as_ptr()).d.data };
+        if contents.is_null() {
+            return Err(ErrorStack::get());
+        }
+        // SAFETY: The checked target copies length bytes from encoded.
         success(unsafe { ffi::ASN1_OCTET_STRING_set(contents, encoded.as_ptr(), length) })?;
     }
     Ok(safe)
@@ -239,14 +253,22 @@ fn data_safe(bags: &[u8], password: Option<(*const c_char, c_int)>) -> Result<Sa
 
 fn replace_encrypted_contents(
     safe: &SafeRef,
-    pass: *const c_char,
-    pass_len: c_int,
+    password: Password<'_>,
     contents: &[u8],
-    length: c_int,
 ) -> Result<(), ErrorStack> {
+    let (pass, pass_len) = password.parts();
+    let length = c_int::try_from(contents.len()).map_err(|_| ErrorStack::get())?;
     // The encrypted data packing function initialized this union arm and both fields.
-    let content = unsafe { &*(*(*safe.as_ptr()).d.encrypted).enc_data };
+    // SAFETY: The encrypted packer initialized this arm. Check each nested pointer.
+    let content = unsafe {
+        let encrypted = (*safe.as_ptr()).d.encrypted.as_ref().ok_or_else(ErrorStack::get)?;
+        encrypted.enc_data.as_ref().ok_or_else(ErrorStack::get)?
+    };
+    if content.algorithm.is_null() || content.enc_data.is_null() {
+        return Err(ErrorStack::get());
+    }
     let mut encrypted_len = 0;
+    // SAFETY: Both input lengths come from live slices and the algorithm is present.
     let encrypted = unsafe {
         PKCS12_pbe_crypt(
             content.algorithm,
@@ -263,6 +285,7 @@ fn replace_encrypted_contents(
         return Err(ErrorStack::get());
     }
     // The setter copies the bytes. Release the temporary buffer through OpenSSL.
+    // SAFETY: Copy the owned output before releasing it with its matching allocator.
     let status = unsafe {
         let status = ffi::ASN1_OCTET_STRING_set(content.enc_data, encrypted, encrypted_len);
         ffi::OPENSSL_free(encrypted.cast());
@@ -272,6 +295,7 @@ fn replace_encrypted_contents(
 }
 
 fn certificate(certificate: &X509) -> Result<Bag, ErrorStack> {
+    // SAFETY: The borrowed certificate is live and the result transfers ownership.
     owned_bag(unsafe { PKCS12_SAFEBAG_create_cert(certificate.as_ptr()) })
 }
 
@@ -279,23 +303,31 @@ fn owned_bag(bag: *mut RawBag) -> Result<Bag, ErrorStack> {
     if bag.is_null() {
         Err(ErrorStack::get())
     } else {
+        // SAFETY: Only successful owning constructors supply non-null pointers here.
         Ok(unsafe { Bag::from_ptr(bag) })
     }
 }
 
 fn friendly_name(bag: &BagRef, name: &str) -> Result<(), ErrorStack> {
-    let (name, len) = password_bytes(name)?;
+    let (name, len) = Password::new(name)?.parts();
+    // SAFETY: The UTF-8 borrow covers the explicit byte length.
     success(unsafe { PKCS12_add_friendlyname_utf8(bag.as_ptr(), name, len) })
 }
 
 fn key_id(bag: &BagRef, id: &[u8]) -> Result<(), ErrorStack> {
     let len = c_int::try_from(id.len()).map_err(|_| ErrorStack::get())?;
+    // SAFETY: The checked length describes the entire live ID slice.
     success(unsafe { PKCS12_add_localkeyid(bag.as_ptr(), id.as_ptr(), len) })
 }
 
 fn trusted(bag: &BagRef) -> Result<(), ErrorStack> {
     // A length of -1 tells the attribute writer to copy the supplied ASN.1 object.
+    // SAFETY: This built-in NID resolves to a borrowed OpenSSL object.
     let usage = unsafe { ffi::OBJ_nid2obj(ffi::NID_anyExtendedKeyUsage) };
+    if usage.is_null() {
+        return Err(ErrorStack::get());
+    }
+    // SAFETY: The non-null OID is copied into the live bag as an ASN.1 object.
     success(unsafe {
         PKCS12_add1_attr_by_txt(
             bag.as_ptr(),

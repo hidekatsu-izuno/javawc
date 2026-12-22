@@ -571,6 +571,13 @@ fn supported<R: Read + Seek>(target: u32, linker: &mut Linker<R>) -> bool {
         .ancestors(target)
         .take_while(|&class| linker.classes.is_assignable(class, serializable))
         .all(|class| {
+            // The legacy ConcurrentHashMap descriptor is readable. Its custom
+            // entry stream cannot be emitted by the default field writer.
+            if linker.classes.builtin(class) == Some(Builtin::Collections(
+                crate::wasm::bytecode::collections::Class::ConcurrentHashMap,
+            )) {
+                return false;
+            }
             linker.classes.file(class).is_some()
                 || serialization::platform::linked(class, linker).is_some()
         })

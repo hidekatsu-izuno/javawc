@@ -599,7 +599,7 @@ pub(super) fn helper(
             locals.fill(Type::Object(pool.class("java/lang/Object")?));
             super::comparison::helper(owner, pool, &mut code, &locals, name)?;
         }
-        "length" | "empty" | "join" => {
+        "length" | "join" => {
             locals[0] = Type::Object(pool.class("java/lang/Object")?);
             objects::emit(pool, &mut code, &locals, name)?;
         }

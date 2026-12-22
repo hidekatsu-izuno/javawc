@@ -1,5 +1,7 @@
 //! Rectangle operations and the shared frame of rectangular shapes.
 mod ellipse;
+mod integer;
+use integer::Op as Int;
 mod round;
 
 use super::*;
@@ -53,6 +55,7 @@ pub(in crate::wasm::bytecode) enum Method {
     RealSet(bool),
     DefaultReal,
     IntegerFrame,
+    Integer(Int),
     Edge(u32, u32),
     Frame(bool),
     SetFrom(bool),
@@ -134,7 +137,7 @@ impl Method {
         (RectangleDouble | RectangleFloat | Rectangle, "createUnion", "(Ljava/awt/geom/Rectangle2D;)Ljava/awt/geom/Rectangle2D;") => Self::Create(true),
         (RectangleDouble | RectangleFloat | Rectangle, "createIntersection", "(Ljava/awt/geom/Rectangle2D;)Ljava/awt/geom/Rectangle2D;") => Self::Create(false),
         (RectangularShape, "clone", "()Ljava/lang/Object;") => Self::Clone,
-        (RoundRectangle2D | Ellipse2D | Rectangle2D, "equals", "(Ljava/lang/Object;)Z") => Self::Equals,
+        (RoundRectangle2D | Ellipse2D | Rectangle2D | Rectangle, "equals", "(Ljava/lang/Object;)Z") => Self::Equals,
         (RoundRectangle2D | Ellipse2D | Rectangle2D, "hashCode", "()I") => Self::Hash,
         (Rectangle2D, "intersectsLine", "(DDDD)Z") => Self::IntersectsLine,
         (Rectangle2D, "outcode", "(DD)I") => Self::Abstract,
@@ -161,6 +164,22 @@ impl Method {
         (RectangularShape, "getBounds", RECTANGLE) => Self::RealBounds,
         (RoundFloat | RoundDouble | EllipseDouble | EllipseFloat | RectangleDouble | RectangleFloat, "isEmpty", "()Z") => Self::RealEmpty,
         (RectangleDouble | RectangleFloat, "contains", "(DD)Z") => Self::RealContains,
+        (Rectangle, "<init>", "(Ljava/awt/Point;)V") => Self::Integer(Int::New(true,false)),
+        (Rectangle, "<init>", "(Ljava/awt/Dimension;)V") => Self::Integer(Int::New(false,true)),
+        (Rectangle, "<init>", "(Ljava/awt/Point;Ljava/awt/Dimension;)V") => Self::Integer(Int::New(true,true)),
+        (Rectangle, "getLocation", "()Ljava/awt/Point;") => Self::Integer(Int::Get(false)),
+        (Rectangle, "getSize", "()Ljava/awt/Dimension;") => Self::Integer(Int::Get(true)),
+        (Rectangle, "move" | "setLocation", "(II)V") => Self::Integer(Int::Set(false,false)),
+        (Rectangle, "resize" | "setSize", "(II)V") => Self::Integer(Int::Set(true,false)),
+        (Rectangle, "setLocation", "(Ljava/awt/Point;)V") => Self::Integer(Int::Set(false,true)),
+        (Rectangle, "setSize", "(Ljava/awt/Dimension;)V") => Self::Integer(Int::Set(true,true)),
+        (Rectangle, "contains", "(Ljava/awt/Point;)Z") => Self::Integer(Int::Point(false)),
+        (Rectangle, "contains", "(Ljava/awt/Rectangle;)Z") => Self::Integer(Int::Contains(true)),
+        (Rectangle, "contains", "(IIII)Z") => Self::Integer(Int::Contains(false)),
+        (Rectangle, "translate" | "grow", "(II)V") => Self::Integer(Int::Adjust(name=="grow")),
+        (Rectangle, "union", INTERSECTION) => Self::Integer(Int::Union),
+        (Rectangle, "add", "(Ljava/awt/Point;)V") => Self::Integer(Int::Point(true)),
+        (Rectangle, "add", "(II)V" | COPY_INTO) => Self::Integer(Int::Add(descriptor==COPY_INTO)),
         (Rectangle, "<init>", "()V") => Self::Init(0),
         (Rectangle, "<init>", "(II)V") => Self::Init(2),
         (Rectangle, "<init>" | "reshape", "(IIII)V") => Self::Init(4),
@@ -385,6 +404,9 @@ impl Method {
             Self::Clone => super::point::clone_shape(class, linker, code)?,
             Self::IntersectsLine => return intersects_line(linker, code),
             Self::Equals => {
+                let comparable = if class == linker.classes.load_builtin(OWNER) {
+                    linker.classes.load_builtin(RECT2)
+                } else { class };
                 code.extend([
                     W::LocalGet(0),
                     W::LocalGet(1),
@@ -394,7 +416,7 @@ impl Method {
                     W::Return,
                     W::End,
                     W::LocalGet(1),
-                    W::RefTestNonNull(HeapType::Concrete(class)),
+                    W::RefTestNonNull(HeapType::Concrete(comparable)),
                     W::I32Eqz,
                     W::If(BlockType::Empty),
                     W::I32Const(0),
@@ -685,6 +707,7 @@ impl Method {
                 code.push(W::I32And);
             }
             Self::Abstract => code.push(W::Unreachable),
+            Self::Integer(op) => return integer::emit(op, class, linker, code),
             Self::Init(mode) => initialize(class, mode, linker, code),
             Self::Bounds => {
                 for index in 0..4 {

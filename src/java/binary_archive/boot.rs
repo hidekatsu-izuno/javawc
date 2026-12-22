@@ -11,6 +11,7 @@ pub const BOOT_PROPERTIES: &[&str] = &[
     "loader.config.name",
     "loader.path",
     "loader.main",
+    "loader.classLoader",
     "loader.args",
     "loader.system",
 ];
@@ -18,6 +19,7 @@ pub const BOOT_PROPERTIES: &[&str] = &[
 #[derive(Default)]
 pub(super) struct Launch {
     pub main: Option<String>,
+    pub class_loader: Option<String>,
     pub command: Vec<u8>,
     pub paths: Vec<String>,
     home: Option<PathBuf>,
@@ -136,6 +138,10 @@ pub(super) fn load<R: Read + Seek>(
         .or_else(|| attribute("Start-Class"))
         .map(resolve)
         .transpose()?;
+    let class_loader = lookup("loader.classLoader")
+        .or_else(|| attribute("Loader-ClassLoader"))
+        .map(resolve)
+        .transpose()?;
     let configured = lookup("loader.path")
         .or_else(|| attribute("Loader-Path"))
         .map(resolve)
@@ -198,6 +204,7 @@ pub(super) fn load<R: Read + Seek>(
     }
     Ok(Launch {
         main,
+        class_loader,
         command,
         paths,
         home,

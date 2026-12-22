@@ -2,9 +2,10 @@
 
 #[cfg(feature = "compiler")]
 mod aot_cache;
+#[cfg(feature = "compiler")]
+pub(crate) mod project;
 #[cfg(not(feature = "compiler"))]
 use native::launch as aot_cache;
-pub(crate) mod native;
 mod archive;
 mod binary_servlet;
 #[cfg(feature = "compiler")]
@@ -22,15 +23,16 @@ mod host_text;
 mod http_host;
 mod http_io;
 mod http_tls;
+pub(crate) mod native;
 mod native_memory;
 mod network;
 mod servlet_connection;
 mod servlet_host;
 mod servlet_path;
 mod servlet_realm;
-mod servlet_transport;
 mod servlet_routing;
 mod servlet_tls;
+mod servlet_transport;
 mod signals;
 mod split;
 mod terminal_echo;
@@ -99,7 +101,10 @@ pub(super) fn is_assertion_switch(option: &str) -> bool {
 }
 
 #[cfg(feature = "compiler")]
-pub fn run(action: &str, mut args: impl Iterator<Item = OsString>) -> Result<ExitCode, String> {
+pub fn run(
+    mut args: impl Iterator<Item = OsString>,
+    mut test: Option<crate::cli_config::project::TestLibraries>,
+) -> Result<ExitCode, String> {
     let mut cache_dir = None;
 
     let mut module = None;
@@ -141,10 +146,13 @@ pub fn run(action: &str, mut args: impl Iterator<Item = OsString>) -> Result<Exi
             Some("--no-aot-cache") => aot_enabled = false,
             Some("--ipp-uri") => archive::ipp::configure(args.next())?,
             Some("--aot-cache-dir") if cache_dir.is_none() => {
-                cache_dir = Some(PathBuf::from(args.next().filter(|v| !v.is_empty())
-                    .ok_or("--aot-cache-dir requires a directory")?));
+                cache_dir = Some(PathBuf::from(
+                    args.next()
+                        .filter(|v| !v.is_empty())
+                        .ok_or("--aot-cache-dir requires a directory")?,
+                ));
             }
-            Some("--module") if matches!(action, "run" | "serve") => {
+            Some("--module") => {
                 let spec = args.next().ok_or("--module requires NAME=PATH")?;
                 let (name, path) = spec
                     .to_str()
@@ -157,11 +165,11 @@ pub fn run(action: &str, mut args: impl Iterator<Item = OsString>) -> Result<Exi
                 }
                 preloads.push((name.to_owned(), PathBuf::from(path)));
             }
-            Some("--invoke") if action == "run" && invoke.is_none() => {
+            Some("--invoke") if invoke.is_none() => {
                 let name = args.next().ok_or("--invoke requires an export name")?;
                 invoke = Some(name);
             }
-            Some("--java-version") if action == "run" => {
+            Some("--java-version") => {
                 java_version = Some(
                     args.next()
                         .as_deref()
@@ -170,22 +178,24 @@ pub fn run(action: &str, mut args: impl Iterator<Item = OsString>) -> Result<Exi
                         .parse::<JavaVersion>()?,
                 );
             }
-            Some("--enable-opentelemetry") if action == "run" => opentelemetry = Some(true),
-            Some("--disable-opentelemetry") if action == "run" => opentelemetry = Some(false),
-            Some("--keep-assertions") if action == "run" => keep_assertions = true,
-            Some("--enable-preview") if action == "run" => {
+            Some("--enable-opentelemetry") => opentelemetry = Some(true),
+            Some("--disable-opentelemetry") => opentelemetry = Some(false),
+            Some("--keep-assertions") => keep_assertions = true,
+            Some("--enable-preview") => {
                 preview = true;
                 vm_arguments.push("--enable-preview".to_owned());
             }
-            Some("--module-path") if action == "run" && module_path.is_none() => {
+            Some("--module-path") if module_path.is_none() => {
                 module_path = Some(args.next().ok_or("--module-path requires a path list")?);
             }
-            Some(option) if action == "run" && crate::is_module_option(option) => {
+            Some(option) if crate::is_module_option(option) => {
                 crate::read_module_option(option, &mut module_options, &mut args)?;
             }
-            Some("--disable-javax-to-jakarta") if action == "run" => remap_javax = false,
+            Some("--disable-javax-to-jakarta") => remap_javax = false,
             Some("--allow-net") => {
-                let spec = args.next().ok_or("--allow-net requires HOST[:PORT] or CIDR")?;
+                let spec = args
+                    .next()
+                    .ok_or("--allow-net requires HOST[:PORT] or CIDR")?;
                 network.add(spec.to_str().ok_or("--allow-net requires UTF-8")?)?;
             }
             Some("--allow-dir") => {
@@ -223,7 +233,7 @@ pub fn run(action: &str, mut args: impl Iterator<Item = OsString>) -> Result<Exi
                     values.remove(name);
                 }
             }
-            Some("--allow-process") if action == "run" => {
+            Some("--allow-process") => {
                 let spec = args
                     .next()
                     .ok_or("--allow-process requires NAME=ABSOLUTE_PATH")?;
@@ -261,17 +271,17 @@ pub fn run(action: &str, mut args: impl Iterator<Item = OsString>) -> Result<Exi
                 assertion_arguments.push(option.to_owned());
                 vm_arguments.push(option.to_owned());
             }
-            Some("--handler") if action == "serve" && handler.is_none() => {
+            Some("--handler") if handler.is_none() => {
                 handler = Some(
                     args.next()
                         .and_then(|value| value.into_string().ok())
                         .ok_or("--handler requires a component export name")?,
                 );
             }
-            Some(option) if action == "serve" && is_listen_option(option) => {
+            Some(option) if is_listen_option(option) => {
                 parse_listen(option, &mut args, &mut addr)?;
             }
-            Some("--context-path") if action == "serve" && context_path.is_none() => {
+            Some("--context-path") if context_path.is_none() => {
                 let value = args
                     .next()
                     .and_then(|p| p.into_string().ok())
@@ -282,26 +292,36 @@ pub fn run(action: &str, mut args: impl Iterator<Item = OsString>) -> Result<Exi
                 }
                 context_path = Some(path);
             }
-            Some("--max-locales") if action == "serve" && max_locales.is_none() => {
+            Some("--max-locales") if max_locales.is_none() => {
                 max_locales = Some(parse_max_locales(args.next())?);
             }
-            Some("--realm") if action == "serve" && realm.is_none() => {
+            Some("--realm") if realm.is_none() => {
                 realm = Some(PathBuf::from(args.next().ok_or("--realm requires a path")?));
             }
-            Some("--https-redirect-origin") if action == "serve" && https_redirect.is_none() => {
-                let origin = args.next().and_then(|origin| origin.into_string().ok())
+            Some("--https-redirect-origin") if https_redirect.is_none() => {
+                let origin = args
+                    .next()
+                    .and_then(|origin| origin.into_string().ok())
                     .ok_or("--https-redirect-origin requires an HTTPS origin")?;
-                https_redirect = Some(servlet_transport::HttpsRedirect::parse(&origin)
-                    .map_err(|error| format!("{error:#}"))?);
+                https_redirect = Some(
+                    servlet_transport::HttpsRedirect::parse(&origin)
+                        .map_err(|error| format!("{error:#}"))?,
+                );
             }
-            Some("--tls-cert") if action == "serve" && tls_cert.is_none() => {
-                tls_cert = Some(PathBuf::from(args.next().ok_or("--tls-cert requires a PEM certificate path")?));
+            Some("--tls-cert") if tls_cert.is_none() => {
+                tls_cert = Some(PathBuf::from(
+                    args.next()
+                        .ok_or("--tls-cert requires a PEM certificate path")?,
+                ));
             }
-            Some("--tls-key") if action == "serve" && tls_key.is_none() => {
-                tls_key = Some(PathBuf::from(args.next().ok_or("--tls-key requires a PEM private key path")?));
+            Some("--tls-key") if tls_key.is_none() => {
+                tls_key = Some(PathBuf::from(
+                    args.next()
+                        .ok_or("--tls-key requires a PEM private key path")?,
+                ));
             }
             Some(option) if option.starts_with('-') => {
-                return Err(format!("unknown {action} option {option}"));
+                return Err(format!("unknown run option {option}"));
             }
             _ if module.is_none() => module = Some(PathBuf::from(arg)),
             _ => return Err("specify one Wasm file and put its arguments after --".into()),
@@ -310,13 +330,15 @@ pub fn run(action: &str, mut args: impl Iterator<Item = OsString>) -> Result<Exi
 
     network.install()?;
     environment.extend(guest_env.unwrap_or_else(|| {
-        std::env::vars_os().filter_map(|(name, value)| {
-            let name = name.into_string().ok()?;
-            if !archive::guest_environment_name(&name) {
-                return None;
-            }
-            Some((name, value.into_string().ok()?))
-        }).collect()
+        std::env::vars_os()
+            .filter_map(|(name, value)| {
+                let name = name.into_string().ok()?;
+                if !archive::guest_environment_name(&name) {
+                    return None;
+                }
+                Some((name, value.into_string().ok()?))
+            })
+            .collect()
     }));
     let module = module.ok_or_else(crate::cli_config::runtime_help)?;
     let runtime_arguments = javawc::wasm::archive_runtime::management::RUNTIME_ARGUMENTS_ENV;
@@ -338,7 +360,10 @@ pub fn run(action: &str, mut args: impl Iterator<Item = OsString>) -> Result<Exi
         if !environment.iter().any(|(key, _)| *key == user_dir) {
             environment.push((user_dir, cwd.to_string_lossy().into_owned()));
         }
-        let root = cwd.ancestors().last().ok_or("working directory has no root")?;
+        let root = cwd
+            .ancestors()
+            .last()
+            .ok_or("working directory has no root")?;
         directories.push((root.to_owned(), "/".into()));
     } else {
         processes.directory = directories.first().map(|(host, _)| host.clone());
@@ -358,11 +383,11 @@ pub fn run(action: &str, mut args: impl Iterator<Item = OsString>) -> Result<Exi
             None
         }
     };
-    let archive = action == "run"
-        && module
-            .extension()
-            .is_some_and(|ext| ext.eq_ignore_ascii_case("jar") || ext.eq_ignore_ascii_case("war"));
-    if archive {
+    let archive = module
+        .extension()
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("jar") || ext.eq_ignore_ascii_case("war"));
+    let dev_test = test.is_some();
+    let compiled = if archive {
         if invoke.is_some() {
             return Err("--invoke requires a Wasm artifact compiled with --entry".into());
         }
@@ -386,6 +411,9 @@ pub fn run(action: &str, mut args: impl Iterator<Item = OsString>) -> Result<Exi
             if !war {
                 archive.require_jar_main()?;
             }
+            if let Some(test) = test.take() {
+                archive.append_class_path(&test.resolve()?, version)?;
+            }
             if let Some(dirs) = extensions {
                 archive.install_extensions(&dirs)?;
             }
@@ -398,8 +426,17 @@ pub fn run(action: &str, mut args: impl Iterator<Item = OsString>) -> Result<Exi
                 version,
                 preview,
                 remap_javax,
-                module_options,
+                std::mem::take(&mut module_options),
             )?;
+            if war && !dev_test {
+                return javawc::wasm::compile_binary_web_archive(
+                    archive,
+                    version,
+                    preview,
+                    None,
+                    remap_javax,
+                );
+            }
             javawc::wasm::compile_binary_command_with_namespace(
                 archive,
                 version,
@@ -408,33 +445,34 @@ pub fn run(action: &str, mut args: impl Iterator<Item = OsString>) -> Result<Exi
             )
         })()
         .map_err(|error| format!("{}: {error:#}", module.display()))?;
-        return embedded_status(core_host::run(
-            &wasm,
-            &module,
-            None,
-            &trailing,
-            &directories,
-            &environment,
-            &processes,
-            core_host::Preloads::new(&preloads),
-            open_cache().as_ref(),
-        ));
-    }
-    if opentelemetry.is_some() {
-        return Err("OpenTelemetry provider selection requires a JAR or WAR".into());
-    }
-    if java_version.is_some() || preview {
-        return Err("Java version and preview options require a JAR or WAR".into());
-    }
-    if module_path.is_some() {
-        return Err("--module-path requires a JAR".into());
-    }
-    if !module_options.is_empty() {
-        return Err("module options require archive conversion".into());
-    }
-    if action == "serve" && !trailing.is_empty() {
-        return Err("serve accepts one HTTP component without guest arguments".into());
-    }
+        Some(wasm)
+    } else {
+        if opentelemetry.is_some() {
+            return Err("OpenTelemetry provider selection requires a JAR or WAR".into());
+        }
+        if java_version.is_some() || preview {
+            return Err("Java version and preview options require a JAR or WAR".into());
+        }
+        if module_path.is_some() || !module_options.is_empty() {
+            return Err("module options require archive conversion".into());
+        }
+        None
+    };
+    let regenerated = match test {
+        Some(test)
+            if test.has_dev
+                && module
+                    .extension()
+                    .is_some_and(|s| s.eq_ignore_ascii_case("wasm")) =>
+        {
+            Some(test.regenerate(&module, keep_assertions)?)
+        }
+        _ => None,
+    };
+    let module = regenerated
+        .as_ref()
+        .map(|(_, path)| path.clone())
+        .unwrap_or(module);
     let read = |path: &Path| -> Result<Vec<u8>, String> {
         let bytes = read(path)?;
         if keep_assertions {
@@ -476,9 +514,36 @@ pub fn run(action: &str, mut args: impl Iterator<Item = OsString>) -> Result<Exi
     if handler.is_some() && context_path.is_some() {
         return Err("--context-path requires a binary Servlet deployment".into());
     }
+    let mut app = match compiled {
+        Some(bytes) => bytes,
+        None => read(&module)?,
+    };
+    let desktop = javawc::wasm::archive_runtime::DESKTOP_SECTION;
+    if memchr::memmem::find(&app, desktop.as_bytes()).is_some()
+        && binary_servlet::section(&app, desktop).is_some()
+    {
+        return Err("desktop GUI rendering is not implemented yet".into());
+    }
+    let display = browser::entry(&app).map_err(|e| e.to_string())?;
+    let web = display.is_some() || handler.is_some() || is_web_deployment(&app);
+    if web {
+        if !trailing.is_empty() || invoke.is_some() || !processes.programs.is_empty() {
+            return Err(
+                "Web deployments do not accept guest arguments, --invoke or --allow-process".into(),
+            );
+        }
+    } else if addr.is_some()
+        || context_path.is_some()
+        || max_locales.is_some()
+        || realm.is_some()
+        || https_redirect.is_some()
+        || tls_paths.is_some()
+    {
+        return Err("server options require a Web deployment".into());
+    }
     if let Some(handler) = handler {
         if !preloads.is_empty() {
-            return Err("--module for serve requires a split Servlet deployment".into());
+            return Err("--module for web execution requires a split Servlet deployment".into());
         }
         if tls_paths.is_some() {
             return Err("--tls-cert and --tls-key require a binary Servlet deployment".into());
@@ -489,9 +554,8 @@ pub fn run(action: &str, mut args: impl Iterator<Item = OsString>) -> Result<Exi
         if realm.is_some() {
             return Err("--realm requires a Servlet deployment".into());
         }
-        let java = read(&module)?;
         let bytes =
-            javawc::wasm::http_component(&java, &handler).map_err(|error| error.to_string())?;
+            javawc::wasm::http_component(&app, &handler).map_err(|error| error.to_string())?;
         launch_properties(
             javawc::wasm::uses_vm_launch_properties(&bytes),
             &mut environment,
@@ -510,24 +574,41 @@ pub fn run(action: &str, mut args: impl Iterator<Item = OsString>) -> Result<Exi
             open_cache().as_ref(),
         )
         .map(|()| ExitCode::SUCCESS);
-    } else if action == "serve" {
-        let bytes = read(&module)?;
-        if let Some(entry) = browser::entry(&bytes).map_err(|e| e.to_string())? {
-            if !preloads.is_empty() || max_locales.is_some() || context_path.is_some()
-                || tls_paths.is_some() || https_redirect.is_some() || realm.is_some()
+    } else if web {
+        let bytes = app;
+        if let Some(entry) = display {
+            if !preloads.is_empty()
+                || max_locales.is_some()
+                || context_path.is_some()
+                || tls_paths.is_some()
+                || https_redirect.is_some()
+                || realm.is_some()
             {
-                return Err("browser display does not support Servlet, TLS or split-module options".into());
+                return Err(
+                    "browser display does not support Servlet, TLS or split-module options".into(),
+                );
             }
-            launch_properties(javawc::wasm::uses_vm_launch_properties(&bytes), &mut environment);
+            launch_properties(
+                javawc::wasm::uses_vm_launch_properties(&bytes),
+                &mut environment,
+            );
             let cache = open_cache();
             return browser::serve(
-                bytes, module, entry, addr.as_deref(), directories, environment, cache,
-            ).map(|()| ExitCode::SUCCESS).map_err(|e| format!("browser display: {e:#}"));
+                bytes,
+                module,
+                entry,
+                addr.as_deref(),
+                directories,
+                environment,
+                cache,
+            )
+            .map(|()| ExitCode::SUCCESS)
+            .map_err(|e| format!("browser display: {e:#}"));
         }
         let libraries =
             split::Libraries::open(&bytes, &module, &preloads).map_err(|e| format!("{e:#}"))?;
         if !preloads.is_empty() && libraries.is_empty() {
-            return Err("--module for serve requires a split deployment".into());
+            return Err("--module for web execution requires a split deployment".into());
         }
         let core = javawc::wasm::binary_servlet_component_core(&bytes);
         launch_properties(
@@ -565,7 +646,7 @@ pub fn run(action: &str, mut args: impl Iterator<Item = OsString>) -> Result<Exi
         )
         .map(|()| ExitCode::SUCCESS);
     }
-    let mut app = read(&module)?;
+
     if wasmparser::Parser::is_component(&app) {
         if !processes.programs.is_empty() {
             return Err("--allow-process requires an embedded Java archive command".into());
@@ -602,9 +683,7 @@ pub fn run(action: &str, mut args: impl Iterator<Item = OsString>) -> Result<Exi
             open_cache().as_ref(),
         ));
     }
-    if browser::entry(&app).map_err(|e| e.to_string())?.is_some() {
-        browser::headless(&mut environment, true);
-    }
+    browser::headless(&mut environment, true);
     let mut inputs = core_host::Preloads::new(&preloads);
     let needs_launch_properties = inputs.inspect(&app);
     launch_properties(needs_launch_properties, &mut environment);
@@ -652,6 +731,44 @@ fn archive_engine(scheduler: bool, java_traces: bool) -> anyhow::Result<wasmtime
     wasmtime::Engine::new(&config).map_err(Into::into)
 }
 
+#[cfg(feature = "compiler")]
+fn is_web_deployment(bytes: &[u8]) -> bool {
+    use wasmparser::{Parser, Payload};
+    if Parser::is_core_wasm(bytes) {
+        return memchr::memmem::find(
+            bytes,
+            javawc::wasm::archive_runtime::SERVLET_SECTION.as_bytes(),
+        )
+        .is_some()
+            && binary_servlet::routes(bytes).is_some();
+    }
+    if !Parser::is_component(bytes) {
+        return false;
+    }
+    if javawc::wasm::is_servlet_component(bytes) {
+        return true;
+    }
+    // Only public HTTP handlers select server mode, never nested components.
+    let mut depth = 0;
+    for payload in Parser::new(0).parse_all(bytes).map_while(Result::ok) {
+        match payload {
+            Payload::ComponentSection { .. } | Payload::ModuleSection { .. } => depth += 1,
+            Payload::End(_) if depth > 0 => depth -= 1,
+            Payload::ComponentExportSection(exports) if depth == 0 => {
+                if exports
+                    .into_iter()
+                    .flatten()
+                    .any(|e| e.name.name.split('@').next() == Some("wasi:http/incoming-handler"))
+                {
+                    return true;
+                }
+            }
+            _ => {}
+        }
+    }
+    false
+}
+
 pub(super) fn is_listen_option(option: &str) -> bool {
     option == "--listen" || option.starts_with("--listen=")
 }
@@ -677,7 +794,8 @@ fn parse_listen(
 }
 
 fn parse_max_locales(value: Option<std::ffi::OsString>) -> Result<i32, String> {
-    value.and_then(|count| count.into_string().ok()?.parse::<i32>().ok())
+    value
+        .and_then(|count| count.into_string().ok()?.parse::<i32>().ok())
         .filter(|&count| count >= -1)
         .ok_or_else(|| "--max-locales requires a non-negative integer or -1".into())
 }

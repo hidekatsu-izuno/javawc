@@ -1601,6 +1601,14 @@ pub(crate) fn platform_method_exceptions(
             _ => &[],
         };
     }
+    if owner.starts_with("java/awt/datatransfer/") {
+        return match name {
+            "getTransferData" | "getData" | "getReaderForText" => &["java/awt/datatransfer/UnsupportedFlavorException", "java/io/IOException"],
+            "decodeDataFlavor" => &["java/lang/ClassNotFoundException"],
+            "<init>" if owner.ends_with("/DataFlavor") && descriptor == "(Ljava/lang/String;)V" => &["java/lang/ClassNotFoundException"],
+            _ => &[],
+        };
+    }
     if owner.starts_with("javax/imageio/stream/") { return super::imagestream::method_exceptions(owner,name,descriptor); }
     if owner.starts_with("javax/imageio/metadata/") { return super::imagemeta::method_exceptions(owner,name,descriptor); }
     if owner.starts_with("javax/imageio/") { return super::imagespi::method_exceptions(owner,name,descriptor); }
@@ -3831,11 +3839,18 @@ pub(super) fn members(builtin: Builtin, kind: MemberKind, release: u16) -> Vec<(
             ],
             super::desktop::widgets::bag::MANAGER => super::desktop::widgets::bag::TRACKS,
             super::desktop::widgets::bag::CELL => super::desktop::widgets::bag::FIELDS,
+            Builtin::Desktop(super::desktop::Class::Image) => &[(PROTECTED, "accelerationPriority", "F")],
             Builtin::Desktop(super::desktop::Class::VolatileImage) => &[(PROTECTED, "transparency", "I")],
             super::desktop::point::DIMENSION => &[(PUBLIC, "width", "I"), (PUBLIC, "height", "I")],
             super::desktop::point::INSETS => &[
                 (PUBLIC, "top", "I"), (PUBLIC, "left", "I"),
                 (PUBLIC, "bottom", "I"), (PUBLIC, "right", "I"),
+            ],
+            Builtin::Desktop(super::desktop::Class::Font) => &[
+                (PROTECTED, "name", "Ljava/lang/String;"),
+                (PROTECTED, "style", "I"),
+                (PROTECTED, "pointSize", "F"),
+                (PROTECTED, "size", "I"),
             ],
             super::desktop::point::OWNER => &[(PUBLIC, "x", "I"), (PUBLIC, "y", "I")],
             super::desktop::point::FLOAT => &[(PUBLIC, "x", "F"), (PUBLIC, "y", "F")],
@@ -4502,6 +4517,21 @@ pub(super) fn object_constants(builtin: Builtin, release: u16) -> Option<&'stati
         super::logging::jul::logger::LOGGER => Some(&["global"]),
         Builtin::Desktop(super::desktop::Class::Image) => Some(&["UndefinedProperty"]),
         Builtin::Desktop(super::desktop::Class::TransformAttribute) => Some(&["IDENTITY"]),
+        Builtin::Desktop(super::desktop::Class::DragSource) => Some(&[
+            "DefaultCopyDrop", "DefaultCopyNoDrop", "DefaultMoveDrop", "DefaultMoveNoDrop", "DefaultLinkDrop", "DefaultLinkNoDrop",
+        ]),
+        Builtin::Desktop(super::desktop::Class::InputSubset) => Some(&[
+            "LATIN", "LATIN_DIGITS", "TRADITIONAL_HANZI", "SIMPLIFIED_HANZI", "KANJI", "HANJA",
+            "HALFWIDTH_KATAKANA", "FULLWIDTH_LATIN", "FULLWIDTH_DIGITS",
+        ]),
+        Builtin::Desktop(super::desktop::Class::InputMethodHighlight) => Some(&[
+            "UNSELECTED_RAW_TEXT_HIGHLIGHT", "SELECTED_RAW_TEXT_HIGHLIGHT",
+            "UNSELECTED_CONVERTED_TEXT_HIGHLIGHT", "SELECTED_CONVERTED_TEXT_HIGHLIGHT",
+        ]),
+        Builtin::Desktop(super::desktop::Class::DataFlavor) => Some(&[
+            "stringFlavor", "imageFlavor", "plainTextFlavor", "javaFileListFlavor",
+            "selectionHtmlFlavor", "fragmentHtmlFlavor", "allHtmlFlavor",
+        ]),
         Builtin::Desktop(super::desktop::Class::TextLayout) => Some(&["DEFAULT_CARET_POLICY"]),
         Builtin::Text(super::text::Class::TextAttribute) => Some(super::text::text_attribute::NAMES),
         Builtin::Text(super::text::Class::CharacterAttribute) => Some(&["LANGUAGE", "READING", "INPUT_METHOD_SEGMENT"]),
@@ -4572,6 +4602,9 @@ pub(super) fn object_constants(builtin: Builtin, release: u16) -> Option<&'stati
 }
 
 fn object_constant_type(builtin: Builtin, name: &str) -> Builtin {
+    if builtin == Builtin::Desktop(super::desktop::Class::DragSource) && name.starts_with("Default") {
+        return Builtin::Desktop(super::desktop::Class::AwtCursor);
+    }
     if builtin == Builtin::Desktop(super::desktop::Class::Image) { return Builtin::Object; }
     if builtin == Builtin::Desktop(super::desktop::Class::TextLayout) {
         return Builtin::Desktop(super::desktop::Class::CaretPolicy);

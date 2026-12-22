@@ -215,7 +215,14 @@ impl Tree {
         while let Some((id, link)) = pending.pop() {
             let entry = &self.nodes[id];
             let index = records.len();
-            let kind = entry.copied_kind(retain_ids, matches!(link, Link::Root));
+            let mut kind = entry.copied_kind(retain_ids, matches!(link, Link::Root));
+            // A validated DOMResult installs ID attributes in its destination
+            // document. A detached clone must not participate in ID lookup.
+            if validated && matches!(link, Link::Attribute(_))
+                && let Kind::Attribute(attr) = &mut kind
+            {
+                attr.id_registered = attr.is_id;
+            }
             let attributes = entry
                 .attributes()
                 .iter()

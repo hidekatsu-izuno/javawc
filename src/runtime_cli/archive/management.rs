@@ -292,15 +292,17 @@ fn unix_identity() -> &'static Option<(String, String)> {
             use std::{ffi::CStr, mem::MaybeUninit};
 
             let mut address = MaybeUninit::<libc::utsname>::uninit();
-            // uname fills its output structure, and its text fields are terminated C strings.
+            // SAFETY: address is writable and the return value guards initialization.
             if unsafe { libc::uname(address.as_mut_ptr()) } == 0 {
+                // SAFETY: uname succeeded and initialized this structure.
                 let address = unsafe { address.assume_init() };
                 let decode = |value: &[libc::c_char]| {
-                    unsafe { CStr::from_ptr(value.as_ptr()) }
+                    Some(CStr::from_bytes_until_nul(bytemuck::cast_slice(value))
+                        .ok()?
                         .to_string_lossy()
-                        .into_owned()
+                        .into_owned())
                 };
-                return Some((decode(&address.sysname), decode(&address.release)));
+                return Some((decode(&address.sysname)?, decode(&address.release)?));
             }
         }
         None
@@ -365,14 +367,9 @@ impl Measurements {
 
 #[cfg(target_os = "linux")]
 fn process_cpu_time() -> Option<i64> {
-    use std::mem::MaybeUninit;
+    use rustix::time::{ClockId, DynamicClockId, clock_gettime_dynamic};
 
-    let mut value = MaybeUninit::<libc::timespec>::uninit();
-    // The CPU clock writes exactly one timespec on success.
-    if unsafe { libc::clock_gettime(libc::CLOCK_PROCESS_CPUTIME_ID, value.as_mut_ptr()) } != 0 {
-        return None;
-    }
-    let value = unsafe { value.assume_init() };
+    let value = clock_gettime_dynamic(DynamicClockId::Known(ClockId::ProcessCPUTime)).ok()?;
     i64::try_from(i128::from(value.tv_sec) * 1_000_000_000 + i128::from(value.tv_nsec)).ok()
 }
 
@@ -387,15 +384,15 @@ fn memory_quantity(which: i32, cgroup: container_metrics::Snapshot) -> Option<i6
         if which == COMMITTED_VIRTUAL_MEMORY {
             let statm = std::fs::read_to_string("/proc/self/statm").ok()?;
             let pages = statm.split_ascii_whitespace().next()?.parse::<i64>().ok()?;
-            // sysconf with _SC_PAGESIZE takes no pointer or state from the guest.
-            let size = unsafe { libc::sysconf(libc::_SC_PAGESIZE) };
+            let size = rustix::param::page_size();
             return (size > 0).then(|| pages.saturating_mul(size as i64));
         }
         let mut info = MaybeUninit::<libc::sysinfo>::uninit();
-        // The Linux sysinfo API fills all fields of the structure on success.
+        // SAFETY: Supply writable storage and preserve the syscall failure path.
         if unsafe { libc::sysinfo(info.as_mut_ptr()) } != 0 {
             return None;
         }
+        // SAFETY: sysinfo succeeded and initialized the result.
         let info = unsafe { info.assume_init() };
         let bytes = |units: libc::c_ulong| {
             i64::try_from(u128::from(units) * u128::from(info.mem_unit)).unwrap_or(i64::MAX)

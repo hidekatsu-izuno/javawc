@@ -673,6 +673,7 @@ runtime_methods! {
         (ElParser, "parseList", "()Ljavawc/internal/ElNode;") => Op::El(Operation::Parse(parser::Action::ParseList)),
         (ElParser, "parseBrace", "()Ljavawc/internal/ElNode;") => Op::El(Operation::Parse(parser::Action::ParseBrace)),
         (ElEval, "eval", "(Ljavawc/internal/ElNode;Ljakarta/el/ELContext;)Ljava/lang/Object;") => Op::El(Operation::Eval(eval::Action::Eval)),
+        (ElEval, "evalMessage", "(Ljavawc/internal/ElNode;Ljakarta/el/ELContext;)Ljava/lang/Object;") => Op::El(Operation::Eval(eval::Action::EvalMessage)),
         (ElEval, "evalComposite", "(Ljava/util/ArrayList;Ljakarta/el/ELContext;)Ljava/lang/String;") => Op::El(Operation::Eval(eval::Action::EvalComposite)),
         (ElEval, "evalIdent", "(Ljavawc/internal/ElNode;Ljakarta/el/ELContext;)Ljava/lang/Object;") => Op::El(Operation::Eval(eval::Action::EvalIdent)),
         (ElEval, "evalProperty", "(Ljavawc/internal/ElNode;Ljakarta/el/ELContext;)Ljava/lang/Object;") => Op::El(Operation::Eval(eval::Action::EvalProperty)),

@@ -2,8 +2,8 @@
 //! guest. Only the bounding box of pixels that actually changed crosses the wire.
 use super::*;
 
-pub(super) fn paint(
-    caller: &mut Caller<'_, core_host::Host>,
+pub(super) fn paint<T>(
+    caller: &mut Caller<'_, T>,
     output: &mpsc::Sender<Frame>,
     args: &str,
     pixels: GuestArray,

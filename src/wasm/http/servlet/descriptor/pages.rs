@@ -1367,6 +1367,7 @@ fn property(expr: &str) -> Result<Value> {
 fn bean_accessors<R: Read + Seek>(archive: &mut BinaryArchive<R>) -> Result<Beans> {
     use crate::java::classfile::ClassFile;
     let mut beans = Beans::default();
+    let attribute = memchr::memmem::Finder::new(b"setAttribute");
     let mut seen = std::collections::HashSet::new();
     for unit in archive.class_unit_order() {
         for entry in 0..archive.units()[unit].entries.len() {
@@ -1393,7 +1394,7 @@ fn bean_accessors<R: Read + Seek>(archive: &mut BinaryArchive<R>) -> Result<Bean
                     .strip_suffix(".class")
                     == Some(class.name.as_str())
             {
-                beans.add(class);
+                beans.add(class, attribute.find(&bytes).is_some());
             }
         }
     }
