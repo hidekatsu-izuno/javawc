@@ -219,7 +219,7 @@ pub(super) fn decode<T: 'static>(
     template: GuestArray,
     palette: &mut indexed::Output,
 ) -> Result<(GuestArray, i32, i32, i32)> {
-    let Some(frame) = first_frame(data, 4, palette.enabled()) else {
+    let Some(frame) = first_frame(data, 4, true) else {
         return Ok((template, 0, 0, -1));
     };
     palette.set(caller, template, frame.palette())?;

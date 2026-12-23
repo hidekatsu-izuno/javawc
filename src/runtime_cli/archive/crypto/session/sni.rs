@@ -81,18 +81,6 @@ pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
     )?;
     linker.func_wrap(
         abi::MODULE,
-        Import::SniRegexCompile.name(),
-        |mut caller: Caller<'_, T>, expression: GuestArray| {
-            // Earlier modules did not pass the target Java release.
-            let source = units(&mut caller, &expression)?;
-            CompleteMatch::new(&source, abi::regex::CASE_INSENSITIVE, 25)
-                .ok()
-                .map(|regex| ExternRef::new(&mut caller, regex))
-                .transpose()
-        },
-    )?;
-    linker.func_wrap(
-        abi::MODULE,
         Import::SniRegexCompileVersioned.name(),
         |mut caller: Caller<'_, T>, expression: GuestArray, release: i32| {
             let source = units(&mut caller, &expression)?;

@@ -16,7 +16,6 @@ use wasmtime_wasi::{
 use super::mapping::{Backing, Endpoint, logical_offset};
 use super::{CHUNK_SIZE, Channel, Filesystem, Handle, channel, copy, in_tokio};
 
-use crate::runtime_cli::archive::http::GuestArray;
 
 type SharedJob = Arc<Mutex<Job>>;
 type ChannelRef = Weak<Mutex<Option<super::File>>>;
@@ -33,41 +32,10 @@ struct Transfer {
 }
 
 pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
-    // Older archives import the array-only signatures.
-    linker.func_wrap(
-        MODULE,
-        Import::NioAsyncFileSubmit.name(),
-        |caller: Caller<'_, T>,
-         handle: Handle,
-         array: GuestArray,
-         start: i32,
-         length: i32,
-         position: i64,
-         read: i32,
-         inline: i32| {
-            submit_transfer(
-                caller,
-                handle,
-                Some(array.to_eqref()),
-                start,
-                length,
-                position,
-                read,
-                inline,
-            )
-        },
-    )?;
     linker.func_wrap(
         MODULE,
         Import::NioAsyncFileSubmitBuffer.name(),
         submit_transfer::<T>,
-    )?;
-    linker.func_wrap(
-        MODULE,
-        Import::NioAsyncFilePoll.name(),
-        |caller: Caller<'_, T>, handle: Handle, array: Option<GuestArray>, start: i32| {
-            poll_transfer(caller, handle, array.map(|array| array.to_eqref()), start)
-        },
     )?;
     linker.func_wrap(
         MODULE,

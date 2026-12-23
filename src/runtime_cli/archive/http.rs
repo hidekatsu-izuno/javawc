@@ -1,6 +1,6 @@
 //! Core Wasm bindings to the transport used by Wasmtime's WASI HTTP host.
 
-use crate::runtime_cli::archive::object::{Payload as _, PayloadAllocator, PayloadType as _};
+use crate::runtime_cli::archive::object::{Payload as _, PayloadAllocator};
 
 pub(super) mod asynchronous;
 mod authentication;
@@ -9,8 +9,6 @@ pub(in crate::runtime_cli) mod cleartext;
 pub(in crate::runtime_cli) mod continue_upload;
 mod cookie_store;
 mod cookie_value;
-mod rest_cache;
-mod rest_cookie;
 pub(super) mod cookies;
 mod download;
 pub(in crate::runtime_cli) mod h2_exchange;
@@ -26,6 +24,8 @@ pub(in crate::runtime_cli) mod proxy;
 mod redirect;
 pub(in crate::runtime_cli) mod request_headers;
 pub(super) mod response;
+mod rest_cache;
+mod rest_cookie;
 pub(super) mod upload;
 mod url_connection;
 mod url_input;
@@ -62,7 +62,6 @@ use crate::runtime_cli::{
 };
 
 pub(in crate::runtime_cli) type GuestArray = Rooted<ArrayRef>;
-type Exchange = (i32, Option<GuestArray>, Option<GuestArray>);
 
 pub(super) fn link<T: 'static>(
     linker: &mut Linker<T>,
@@ -110,25 +109,6 @@ pub(super) fn link<T: 'static>(
     )?;
     linker.func_wrap(
         abi::MODULE,
-        Import::ValidateHttpUri.name(),
-        |mut caller: Caller<'_, T>, text: GuestArray| -> Result<i32> {
-            Ok(i32::from(
-                client_uri(&string(&mut caller, &text)?).is_some(),
-            ))
-        },
-    )?;
-    linker.func_wrap(
-        abi::MODULE,
-        Import::ValidateHttpMethod.name(),
-        |mut caller: Caller<'_, T>, text: GuestArray| -> Result<i32> {
-            let text = string(&mut caller, &text)?;
-            Ok(i32::from(
-                text != "CONNECT" && text.parse::<Method>().is_ok(),
-            ))
-        },
-    )?;
-    linker.func_wrap(
-        abi::MODULE,
         Import::HttpMethodError.name(),
         |mut caller: Caller<'_, T>, text: GuestArray, builder: i32| -> Result<Option<GuestArray>> {
             let method = units(&mut caller, &text)?;
@@ -158,45 +138,12 @@ pub(super) fn link<T: 'static>(
     )?;
     linker.func_wrap(
         abi::MODULE,
-        Import::AddHttpHeader.name(),
-        |mut caller: Caller<'_, T>, fields, name, value, replace: i32| {
-            request_headers::add_legacy(&mut caller, fields, name, value, replace != 0)
-        },
-    )?;
-    linker.func_wrap(
-        abi::MODULE,
         Import::EncodeUtf8.name(),
         |mut caller: Caller<'_, T>, text: GuestArray, template: GuestArray| -> Result<GuestArray> {
             // BodyPublishers.ofString always uses UTF-8, independent of file.encoding.
             super::structured::encode_array(&mut caller, &text, &template, |units| {
                 super::decoder::encode_known(abi::charset_decoder::UTF8, units)
             })
-        },
-    )?;
-    linker.func_wrap(abi::MODULE, Import::SendHttp.name(), send::<T>)?;
-    linker.func_wrap(
-        abi::MODULE,
-        Import::SendHttpWithPolicy.name(),
-        |caller: Caller<'_, T>,
-         original,
-         response,
-         mode,
-         request_timeout,
-         connect_timeout,
-         policy,
-         bytes| {
-            send_with_policy(
-                caller,
-                original,
-                response,
-                mode,
-                request_timeout,
-                connect_timeout,
-                policy,
-                bytes,
-                None,
-                None,
-            )
         },
     )?;
     linker.func_wrap(
@@ -220,8 +167,8 @@ pub(super) fn link<T: 'static>(
                 connect_timeout,
                 policy,
                 bytes,
-                Some(client),
-                Some(runtime),
+                client,
+                runtime,
             )
         },
     )?;
@@ -238,19 +185,15 @@ pub(super) fn link<T: 'static>(
     )?;
     linker.func_wrap(
         abi::MODULE,
-        Import::HttpResponseCharset.name(),
-        |caller: Caller<'_, T>, content_type: Option<GuestArray>, template: GuestArray| {
-            response_charset(caller, content_type, template, 0)
-        },
-    )?;
-    linker.func_wrap(
-        abi::MODULE,
         Import::HttpResponseCharsetLabel.name(),
         |mut caller: Caller<'_, T>, content_type: Option<GuestArray>, template: GuestArray| {
             let value = content_type
                 .map(|header| string(&mut caller, &header))
                 .transpose()?;
-            let label = value.as_deref().and_then(response_charset_parameter).unwrap_or("UTF-8");
+            let label = value
+                .as_deref()
+                .and_then(response_charset_parameter)
+                .unwrap_or("UTF-8");
             char_array(&mut caller, &template, label.encode_utf16())
         },
     )?;
@@ -275,83 +218,6 @@ fn response_charset<T>(
     char_array(&mut caller, &template, charset.name().encode_utf16())
 }
 
-fn send<T>(
-    mut caller: Caller<'_, T>,
-    address: GuestArray,
-    method: GuestArray,
-    fields: GuestArray,
-    body: Option<GuestArray>,
-    offset: i32,
-    length: i32,
-    mode: i32,
-    request_timeout: i64,
-    connect_timeout: i64,
-    byte_template: GuestArray,
-) -> Result<Exchange> {
-    check_mode(mode, false)?;
-    let address_text = string(&mut caller, &address)?;
-    let method = string(&mut caller, &method)?;
-    let Some(headers) = request_headers(&mut caller, &fields)? else {
-        return Ok((abi::HTTP_IO_ERROR, None, None));
-    };
-    let body = body
-        .map(|body| payload(&mut caller, &body, offset, length))
-        .transpose()?;
-    let Some(request) =
-        RequestData::client(address_text, &method, headers, body.map(RequestBody::Bytes))
-    else {
-        return Ok((abi::HTTP_IO_ERROR, None, None));
-    };
-    let result = runtime::in_tokio(transfer(
-        request,
-        TransferOptions {
-            push: None,
-            mode,
-            release: 0,
-            request_timeout,
-            connect_timeout,
-            redirect: abi::HTTP_REDIRECT_NEVER,
-            retry_limit: None,
-            replay: Replay::Disabled,
-            retry_connect: None,
-            retry_unprocessed: false,
-            report_early_upgrade: false,
-            observe_chunk_control: false,
-            interim_limit: 0,
-            header_limit: 0,
-            receive_settings: None,
-            version: abi::HTTP_VERSION_1_1,
-            tls: ClientTls::default(),
-            socket_options: None,
-            user_agent: None,
-            tls_callbacks: None,
-            cookies: None,
-            legacy: None,
-        },
-        None,
-        None,
-    ));
-    let Transfer { mut hops, body } = match result {
-        Ok(result) => result,
-        Err(error) => return Ok((error_status(error, false), None, None)),
-    };
-    let TransferBody::Buffered(body) = body else {
-        unreachable!("buffered HTTP response")
-    };
-    let hop = hops.pop().expect("HTTP response");
-    let result = match mode {
-        abi::HTTP_TEXT => Some(char_array(
-            &mut caller,
-            &address,
-            decode(&hop.headers, &body, hop.release)?,
-        )?),
-        abi::HTTP_BYTES => Some(bytes_array(&mut caller, &byte_template, &body)?),
-        _ => None,
-    };
-    let fields = header_arrays(&mut caller, &fields, &address, &hop.headers)?;
-    Ok((i32::from(hop.status), result, Some(fields)))
-}
-
 fn send_with_policy<T: 'static>(
     mut caller: Caller<'_, T>,
     original: Rooted<StructRef>,
@@ -361,16 +227,16 @@ fn send_with_policy<T: 'static>(
     connect_timeout: i64,
     policy: i32,
     byte_template: GuestArray,
-    client: Option<Rooted<StructRef>>,
-    runtime_state: Option<fn(&mut T) -> &mut super::Runtime>,
+    client: Rooted<StructRef>,
+    runtime: fn(&mut T) -> &mut super::Runtime,
 ) -> Result<(i32, Option<Rooted<StructRef>>)> {
-    check_mode(mode, client.is_some())?;
+    check_mode(mode)?;
     let (policy, features) = decode_policy(policy)?;
     let layout = RequestLayout::read(&mut caller, original)?;
-    let Some(request) = layout.decode(&mut caller, runtime_state)? else {
+    let Some(request) = layout.decode(&mut caller, runtime)? else {
         return Ok((abi::HTTP_IO_ERROR, None));
     };
-    let release = client_release(&mut caller, client.as_ref())?;
+    let release = client_release(&mut caller, &client)?;
     let options = TransferOptions {
         push: None,
         mode,
@@ -379,99 +245,69 @@ fn send_with_policy<T: 'static>(
         request_timeout,
         connect_timeout,
         redirect: policy,
-        retry_limit: (features & abi::HTTP_ENFORCE_RETRY_LIMIT != 0).then(|| {
-            runtime_state.map_or(redirect::DEFAULT_ATTEMPTS, |runtime| {
-                redirect::retry_limit(runtime(caller.data_mut()), release)
-            })
-        }),
-        retry_connect: connect_policy(
-            features,
-            runtime_state.map(|runtime| runtime(caller.data_mut())),
-        ),
+        retry_limit: (features & abi::HTTP_ENFORCE_RETRY_LIMIT != 0)
+            .then(|| redirect::retry_limit(runtime(caller.data_mut()), release)),
+        retry_connect: connect_policy(features, Some(runtime(caller.data_mut()))),
         retry_unprocessed: release >= 25 && features & abi::HTTP_RETRY_UNPROCESSED != 0,
         report_early_upgrade: features & abi::HTTP_REPORT_EARLY_UPGRADE != 0,
-        replay: Replay::policy(
-            features,
-            runtime_state.map(|runtime| runtime(caller.data_mut())),
-        ),
+        replay: Replay::policy(features, Some(runtime(caller.data_mut()))),
         observe_chunk_control: features & abi::HTTP_OBSERVE_CHUNK_CONTROL != 0,
-        header_limit: runtime_state.map_or(DEFAULT_HEADER_LIMIT, |runtime| {
-            header_limit(runtime(caller.data_mut()), release)
-        }),
-        receive_settings: runtime_state
-            .map(|runtime| h2_receive_settings(runtime(caller.data_mut()), release, false)),
-        interim_limit: if features & abi::HTTP_ENFORCE_INTERIM_LIMIT != 0 {
-            runtime_state.map_or(interim::DEFAULT_LIMIT, |runtime| {
-                interim::limit(runtime(caller.data_mut()), release)
-            })
-        } else {
-            0
-        },
-        version: client_version(&mut caller, client.as_ref())?,
-        tls: tls_settings(&mut caller, client.as_ref())?,
-        socket_options: SocketOptions::read(&mut caller, client.as_ref(), runtime_state, release)?,
-        user_agent: runtime_state
-            .map(|runtime| request_headers::user_agent(runtime(caller.data_mut()), release)),
-        tls_callbacks: if let (Some(client), Some(runtime)) = (client, runtime_state) {
-            handshake::register(&mut caller, client, &layout.address_chars, runtime)?
-        } else {
-            None
-        },
-        cookies: if let (Some(client), Some(runtime)) = (client, runtime_state) {
-            cookies::register(
-                &mut caller,
-                client,
-                &layout.address_chars,
-                &layout.fields,
-                runtime,
-            )?
-        } else {
-            None
-        },
+        header_limit: header_limit(runtime(caller.data_mut()), release),
+        receive_settings: Some(h2_receive_settings(
+            runtime(caller.data_mut()),
+            release,
+            false,
+        )),
+        interim_limit: (features & abi::HTTP_ENFORCE_INTERIM_LIMIT != 0)
+            .then(|| interim::limit(runtime(caller.data_mut()), release))
+            .unwrap_or_default(),
+        version: client_version(&mut caller, &client)?,
+        tls: tls_settings(&mut caller, &client)?,
+        socket_options: SocketOptions::read(&mut caller, &client, runtime, release)?,
+        user_agent: Some(request_headers::user_agent(
+            runtime(caller.data_mut()),
+            release,
+        )),
+        tls_callbacks: handshake::register(&mut caller, client, &layout.address_chars, runtime)?,
+        cookies: cookies::register(
+            &mut caller,
+            client,
+            &layout.address_chars,
+            &layout.fields,
+            runtime,
+        )?,
     };
     // Register synchronous exchanges with the same per-client admission and
     // completion tracking as asynchronous exchanges.
-    if let (Some(client), Some(runtime_state)) = (client, runtime_state) {
-        let source = request.upload();
-        let wake = Arc::clone(&runtime_state(caller.data_mut()).stages.ready);
-        let tasks = asynchronous::get_or_create(&mut caller, &client)?;
-        tasks
-            .cleartext
-            .http1
-            .configure(runtime_state(caller.data_mut()), release);
-        let job = asynchronous::spawn(tasks, wake, Some(request), options)?;
-        let result = match job.drive_transfer(&mut caller, runtime_state)? {
-            asynchronous::Completion::Transfer(result) => result,
-            asynchronous::Completion::Closed => return Ok((abi::HTTP_CLIENT_CLOSED, None)),
-            asynchronous::Completion::Aborted => return Ok((abi::HTTP_CLIENT_ABORTED, None)),
-        };
-        if matches!(result, Err(TransferError::Transport(Error::Tls(_))))
-            && let Some(failure) = job.tls_failure(&mut caller, runtime_state)
-        {
-            return Ok((abi::HTTP_TLS_CALLBACK_FAILURE, Some(failure)));
-        }
-        if result.is_err()
-            && let Some(failure) = job.request_callback_failure(&mut caller, runtime_state)
-        {
-            return Ok((abi::HTTP_COOKIE_CALLBACK_FAILURE, Some(failure)));
-        }
-        if result.is_err()
-            && let Some(source) = source
-            && let Some(failure) = upload::failure(&mut caller, runtime_state, &source)
-        {
-            return Ok((abi::HTTP_UPLOAD_FAILURE, Some(failure)));
-        }
-        return finish_transfer(
-            &mut caller,
-            layout,
-            response,
-            byte_template,
-            mode,
-            result,
-            Some(runtime_state),
-        );
+    let source = request.upload();
+    let wake = Arc::clone(&runtime(caller.data_mut()).stages.ready);
+    let tasks = asynchronous::get_or_create(&mut caller, &client)?;
+    tasks
+        .cleartext
+        .http1
+        .configure(runtime(caller.data_mut()), release);
+    let job = asynchronous::spawn(tasks, wake, Some(request), options)?;
+    let result = match job.drive_transfer(&mut caller, runtime)? {
+        asynchronous::Completion::Transfer(result) => result,
+        asynchronous::Completion::Closed => return Ok((abi::HTTP_CLIENT_CLOSED, None)),
+        asynchronous::Completion::Aborted => return Ok((abi::HTTP_CLIENT_ABORTED, None)),
+    };
+    if matches!(result, Err(TransferError::Transport(Error::Tls(_))))
+        && let Some(failure) = job.tls_failure(&mut caller, runtime)
+    {
+        return Ok((abi::HTTP_TLS_CALLBACK_FAILURE, Some(failure)));
     }
-    let result = runtime::in_tokio(transfer(request, options, None, None));
+    if result.is_err()
+        && let Some(failure) = job.request_callback_failure(&mut caller, runtime)
+    {
+        return Ok((abi::HTTP_COOKIE_CALLBACK_FAILURE, Some(failure)));
+    }
+    if result.is_err()
+        && let Some(source) = source
+        && let Some(failure) = upload::failure(&mut caller, runtime, &source)
+    {
+        return Ok((abi::HTTP_UPLOAD_FAILURE, Some(failure)));
+    }
     finish_transfer(
         &mut caller,
         layout,
@@ -479,7 +315,7 @@ fn send_with_policy<T: 'static>(
         byte_template,
         mode,
         result,
-        runtime_state,
+        Some(runtime),
     )
 }
 
@@ -498,14 +334,10 @@ impl RequestLayout {
         let uri_object = struct_field(caller, &original, layout::REQUEST_URI)?;
         let uri_text = struct_field(caller, &uri_object, 0)?;
         let address_chars = array_field(&mut *caller, &uri_text, 0)?;
-        let metadata = if uri_object.ty(&*caller)?.payload_field(1).is_some() {
-            reference_field(&mut *caller, &uri_object, 1)?
-                .map(|reference| reference.as_array(&*caller))
-                .transpose()?
-                .flatten()
-        } else {
-            None
-        };
+        let metadata = reference_field(&mut *caller, &uri_object, 1)?
+            .map(|reference| reference.as_array(&*caller))
+            .transpose()?
+            .flatten();
         let address_chars = super::uri::request_address(caller, address_chars, metadata)?;
         Ok(Self {
             original,
@@ -521,7 +353,7 @@ impl RequestLayout {
     fn decode<T>(
         &self,
         caller: &mut Caller<'_, T>,
-        runtime: Option<fn(&mut T) -> &mut super::Runtime>,
+        runtime: fn(&mut T) -> &mut super::Runtime,
     ) -> Result<Option<RequestData>> {
         let Some(headers) = request_headers(caller, &self.fields)? else {
             return Ok(None);
@@ -532,7 +364,6 @@ impl RequestLayout {
                 .context("invalid HTTP body publisher layout")?;
             let kind = upload::kind(caller, publisher)?;
             if matches!(kind, abi::HTTP_UPLOAD_STREAM | abi::HTTP_UPLOAD_FLOW) {
-                let runtime = runtime.context("missing HTTP streaming runtime")?;
                 Some(RequestBody::Stream(upload::register(
                     caller,
                     runtime,
@@ -562,18 +393,9 @@ impl RequestLayout {
         let address = string(caller, &self.address_chars)?;
         let method_chars = array_field(&mut *caller, &self.method_text, 0)?;
         let method = string(caller, &method_chars)?;
-        let version = version_field(
-            caller,
-            &self.original,
-            layout::REQUEST_VERSION,
-            abi::HTTP_VERSION_UNSPECIFIED,
-        )?;
-        let expect_continue = version_field(
-            caller,
-            &self.original,
-            layout::REQUEST_EXPECT_CONTINUE,
-            abi::HTTP_EXPECT_DISABLED,
-        )?;
+        let version = version_field(caller, &self.original, layout::REQUEST_VERSION)?;
+        let expect_continue =
+            version_field(caller, &self.original, layout::REQUEST_EXPECT_CONTINUE)?;
         Ok(
             RequestData::client(address, &method, headers, body).map(|mut request| {
                 request.version = version;
@@ -582,18 +404,6 @@ impl RequestLayout {
             }),
         )
     }
-}
-
-// Older Wasm artifacts omit the trailing version, expect-continue or
-// cached headers fields. Redirects and pushed requests use the same layout.
-fn request_field_count(ty: &wasmtime::StructType) -> Result<usize> {
-    let count = ty.payload_fields().len();
-    ensure!(
-        (layout::REQUEST_VERSION as usize..=layout::REQUEST_HEADERS_VIEW as usize + 1)
-            .contains(&count),
-        "invalid HTTP request layout"
-    );
-    Ok(count)
 }
 
 fn finish_transfer<T>(
@@ -605,20 +415,6 @@ fn finish_transfer<T>(
     result: TransferResult,
     runtime: Option<fn(&mut T) -> &mut super::Runtime>,
 ) -> Result<(i32, Option<Rooted<StructRef>>)> {
-    let response_type = response.ty(&*caller)?;
-    let has_session = response_type
-        .payload_field(layout::RESPONSE_SSL_SESSION as usize)
-        .is_some();
-    let has_version = response_type
-        .payload_field(layout::RESPONSE_VERSION as usize)
-        .is_some();
-    let has_label = response_type
-        .payload_field(layout::RESPONSE_CONNECTION_LABEL as usize)
-        .is_some();
-    let response_fields = layout::RESPONSE_SSL_SESSION as usize
-        + usize::from(has_session)
-        + usize::from(has_version)
-        + usize::from(has_label);
     let Transfer { hops, body } = match result {
         Ok(result) => result,
         Err(error) => {
@@ -659,7 +455,7 @@ fn finish_transfer<T>(
                 let message = struct_like(caller, &request.uri_text, &[entry(chars)])?;
                 return Ok((status, Some(message)));
             }
-            return Ok((error_status(error, has_session), None));
+            return Ok((error_status(error, true), None));
         }
     };
     let RequestLayout {
@@ -672,17 +468,8 @@ fn finish_transfer<T>(
         publisher,
     } = request;
     let headers_template = struct_field(caller, &response, layout::RESPONSE_HEADERS)?;
-    let ssl_session = if has_session {
-        Some(struct_field(
-            caller,
-            &response,
-            layout::RESPONSE_SSL_SESSION,
-        )?)
-    } else {
-        None
-    };
+    let ssl_session = struct_field(caller, &response, layout::RESPONSE_SSL_SESSION)?;
     let timeout = reference_field(&mut *caller, &original, layout::REQUEST_TIMEOUT)?;
-    let request_fields = request_field_count(&original.ty(&*caller)?)?;
     let last = hops.len() - 1;
     let mut body = Some(body);
     // A redirect chain and an asynchronous result can reach a different
@@ -692,7 +479,7 @@ fn finish_transfer<T>(
     let mut previous = None;
     let mut previous_address = String::new();
     let mut sent = fields;
-    let mut views = if last > 0 && request_fields > layout::REQUEST_HEADERS_VIEW as usize {
+    let mut views = if last > 0 {
         reference_field(&mut *caller, &original, layout::REQUEST_HEADERS_VIEW)?
             .map(|value| value.as_array(&*caller))
             .transpose()?
@@ -708,10 +495,9 @@ fn finish_transfer<T>(
             // URI.resolve can return the previous URI itself. Reuse the guest
             // object, including any derived spelling from an earlier hop.
             if !matches!(hop.request.redirect_view, RedirectView::ReuseBase) {
-                let uri_fields = 1 + usize::from(uri_object.ty(&*caller)?.payload_field(1).is_some());
                 // Header pairs and URI component tables both use guest char[][].
                 let (text, metadata) = match &hop.request.redirect_view {
-                    RedirectView::Derived(view) if uri_fields == 2 => (
+                    RedirectView::Derived(view) => (
                         &view.text,
                         entry(super::uri::guest_fields(
                             caller,
@@ -725,7 +511,7 @@ fn finish_transfer<T>(
                 let chars = char_array(caller, &address_chars, text.encode_utf16())?;
                 let address = struct_like(caller, &uri_text, &[entry(chars)])?;
                 let uri_payload = [structure(address), metadata];
-                uri = struct_like(caller, &uri_object, &uri_payload[..uri_fields])?;
+                uri = struct_like(caller, &uri_object, &uri_payload)?;
             }
             let chars = char_array(
                 caller,
@@ -748,8 +534,11 @@ fn finish_transfer<T>(
                 sent = array(&mut *caller, &sent, &forwarded)?;
                 if let Some(cache) = views {
                     let mut slots: Vec<_> = cache.elems(&mut *caller)?.collect();
-                    let header_slot = (layout::REQUEST_HEADERS - layout::REQUEST_PUBLISHER) as usize;
-                    let slot = slots.get_mut(header_slot).context("invalid request views")?;
+                    let header_slot =
+                        (layout::REQUEST_HEADERS - layout::REQUEST_PUBLISHER) as usize;
+                    let slot = slots
+                        .get_mut(header_slot)
+                        .context("invalid request views")?;
                     *slot = if !forwarded.is_empty()
                         && let Some(value) = slot.anyref().flatten()
                         && let Some(headers) = value.as_struct(&*caller)?
@@ -772,7 +561,7 @@ fn finish_transfer<T>(
                 Val::I32(hop.request.expect_continue),
                 views.map_or(Val::AnyRef(None), entry),
             ];
-            struct_like(caller, &original, &fields[..request_fields])?
+            struct_like(caller, &original, &fields)?
         };
         previous_address = hop.request.address;
         let response_body = if index == last {
@@ -820,14 +609,12 @@ fn finish_transfer<T>(
             hop.header_text,
         )?;
         let header_fields = [entry(received), Val::AnyRef(None)];
-        let count = headers_template.ty(&*caller)?.payload_fields().len();
-        ensure!((1..=2).contains(&count), "invalid HTTP header layout");
-        let headers = struct_like(caller, &headers_template, &header_fields[..count])?;
-        let session = match (ssl_session.as_ref(), hop.session) {
-            (Some(template), Some(session)) => structure(super::crypto::session::guest(
+        let headers = struct_like(caller, &headers_template, &header_fields)?;
+        let session = match hop.session {
+            Some(session) => structure(super::crypto::session::guest(
                 caller,
                 session,
-                template,
+                &ssl_session,
                 &uri_text,
                 &address_chars,
                 runtime,
@@ -845,7 +632,7 @@ fn finish_transfer<T>(
             Val::I32(hop.version),
             Val::I64(hop.label.map_or(0, ConnectionLabel::token)),
         ];
-        let hop = struct_like(caller, &response, &fields[..response_fields])?;
+        let hop = struct_like(caller, &response, &fields)?;
         if let Some((state, classify)) = classifier {
             super::array_classes::record_transfer(caller, state, classify, &structure(hop))?;
         }
@@ -854,10 +641,16 @@ fn finish_transfer<T>(
     Ok((0, previous))
 }
 
-fn check_mode(mode: i32, stream: bool) -> Result<()> {
+fn check_mode(mode: i32) -> Result<()> {
     ensure!(
-        matches!(mode, abi::HTTP_TEXT | abi::HTTP_BYTES | abi::HTTP_DISCARD)
-            || stream && matches!(mode, abi::HTTP_STREAM | abi::HTTP_PUBLISH),
+        matches!(
+            mode,
+            abi::HTTP_TEXT
+                | abi::HTTP_BYTES
+                | abi::HTTP_DISCARD
+                | abi::HTTP_STREAM
+                | abi::HTTP_PUBLISH
+        ),
         "invalid HTTP body mode"
     );
     Ok(())
@@ -1217,7 +1010,6 @@ impl Replay {
     }
 }
 
-// Older guests cannot decode the dedicated ConnectException statuses.
 fn connect_policy(features: i32, runtime: Option<&mut super::Runtime>) -> Option<bool> {
     (features & abi::HTTP_RETRY_CONNECT != 0).then(|| {
         runtime.is_none_or(|runtime| {
@@ -1430,7 +1222,8 @@ async fn transfer(
                 outgoing.extensions_mut().insert(limit.clone());
             }
             if let Some(mut receive_settings) = receive_settings {
-                receive_settings.idle_timeout = owner.and_then(|client| client.cleartext.http1.h2_timeout());
+                receive_settings.idle_timeout =
+                    owner.and_then(|client| client.cleartext.http1.h2_timeout());
                 outgoing.extensions_mut().insert(receive_settings);
             }
             if let Some(head) = &head {
@@ -1460,10 +1253,13 @@ async fn transfer(
                 let response = if let Some(legacy) = &mut legacy {
                     // Keep proxy credentials out of origin requests, TLS
                     // tunnels, cookie callbacks and redirect history.
-                    if legacy.proxy.is_some() && outgoing.uri().scheme_str() == Some("http")
+                    if legacy.proxy.is_some()
+                        && outgoing.uri().scheme_str() == Some("http")
                         && let Some(value) = &legacy.proxy_header
                     {
-                        outgoing.headers_mut().insert(header::PROXY_AUTHORIZATION, value.clone());
+                        outgoing
+                            .headers_mut()
+                            .insert(header::PROXY_AUTHORIZATION, value.clone());
                     }
                     let connection = match legacy.prepared.take() {
                         Some(connection) => connection,
@@ -1477,7 +1273,8 @@ async fn transfer(
                             .await?
                             {
                                 http_tls::legacy::Attempt::Connected(connection) => connection,
-                                http_tls::legacy::Attempt::Challenge(_, _) | http_tls::legacy::Attempt::SocksPassword(_) => {
+                                http_tls::legacy::Attempt::Challenge(_, _)
+                                | http_tls::legacy::Attempt::SocksPassword(_) => {
                                     return Err(Error::HttpProtocolError);
                                 }
                             }
@@ -1717,7 +1514,9 @@ async fn transfer(
                 body_eof::Framing::Http2 {
                     // Java 21 resets the stream without forwarding the reset
                     // cause to a closed response InputStream. Java 25 does.
-                    stream: parts.extensions.get::<h2::StreamId>()
+                    stream: parts
+                        .extensions
+                        .get::<h2::StreamId>()
                         .filter(|_| release >= 25)
                         .map(|id| id.as_u32()),
                     retry_unprocessed,
@@ -1942,61 +1741,26 @@ fn error_status(error: TransferError, ssl_exception: bool) -> i32 {
     }
 }
 
-fn client_version<T>(
-    caller: &mut Caller<'_, T>,
-    client: Option<&Rooted<StructRef>>,
-) -> Result<i32> {
-    match client {
-        Some(client) => version_field(
-            caller,
-            client,
-            layout::CLIENT_VERSION,
-            abi::HTTP_VERSION_1_1,
-        ),
-        None => Ok(abi::HTTP_VERSION_1_1),
-    }
+fn client_version<T>(caller: &mut Caller<'_, T>, client: &Rooted<StructRef>) -> Result<i32> {
+    version_field(caller, client, layout::CLIENT_VERSION)
 }
 
-fn client_release<T>(
-    caller: &mut Caller<'_, T>,
-    client: Option<&Rooted<StructRef>>,
-) -> Result<i32> {
-    match client {
-        Some(client) => version_field(caller, client, layout::CLIENT_AUTH_RELEASE, 0),
-        None => Ok(0),
-    }
+fn client_release<T>(caller: &mut Caller<'_, T>, client: &Rooted<StructRef>) -> Result<i32> {
+    version_field(caller, client, layout::CLIENT_AUTH_RELEASE)
 }
 
 fn version_field<T>(
     caller: &mut Caller<'_, T>,
     object: &Rooted<StructRef>,
     field: u32,
-    default: i32,
 ) -> Result<i32> {
-    if object.ty(&*caller)?.payload_field(field as usize).is_none() {
-        return Ok(default);
-    }
     object
         .payload_field(caller, field as usize)?
         .i32()
         .context("invalid HTTP version field")
 }
 
-fn tls_settings<T>(
-    caller: &mut Caller<'_, T>,
-    client: Option<&Rooted<StructRef>>,
-) -> Result<ClientTls> {
-    let Some(client) = client else {
-        return Ok(ClientTls::default());
-    };
-    if client
-        .ty(&*caller)?
-        .payload_field(layout::CLIENT_SSL_CONTEXT as usize)
-        .is_none()
-    {
-        // Earlier artifacts used the platform default without carrying a Java SSLContext.
-        return Ok(ClientTls::default());
-    }
+fn tls_settings<T>(caller: &mut Caller<'_, T>, client: &Rooted<StructRef>) -> Result<ClientTls> {
     let context = struct_field(caller, client, layout::CLIENT_SSL_CONTEXT)?;
     let handle = context.payload_field(&mut *caller, 0)?;
     let handle = handle
@@ -2016,11 +1780,7 @@ fn tls_settings<T>(
     let protocols = protocols
         .map(|array| protocol_mask(caller, &array))
         .transpose()?;
-    let ciphers = if parameters
-        .ty(&*caller)?
-        .payload_field(jca::PARAMETERS_CIPHERS)
-        .is_some()
-    {
+    let ciphers = {
         let ciphers = reference_field(&mut *caller, &parameters, jca::PARAMETERS_CIPHERS as u32)?;
         if let Some(ciphers) = ciphers {
             let ciphers = ciphers
@@ -2044,8 +1804,6 @@ fn tls_settings<T>(
         } else {
             None
         }
-    } else {
-        None
     };
     let server_names = super::crypto::server_names(caller, &parameters)?;
     Ok(ClientTls {
@@ -2234,13 +1992,12 @@ fn decode(headers: &HeaderMap, body: &[u8], release: i32) -> Result<Vec<u16>> {
         })
     });
     // BodyHandlers.ofString uses the same malformed-sequence boundaries
-    // as the Java String constructor. Older imports supply release zero.
+    // as the Java String constructor.
     let encoding = content_charset(content_type.as_deref().unwrap_or_default(), release);
     super::structured::decode_chars(encoding.for_release(release), body, release == 11)
 }
 
 fn content_charset(content_type: &str, release: i32) -> Encoding {
-    // Older Wasm imports do not pass a release. Match the default target.
     let registry = abi::charsets::registry(match release {
         11 | 17 | 21 => release as u16,
         _ => 25,

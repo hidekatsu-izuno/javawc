@@ -1,5 +1,4 @@
-//! A palette is an optional, independently owned guest array. New decoders
-//! transfer it once. Older guests continue to get an expanded color image.
+//! A palette is transferred once as an independently owned guest array.
 use super::*;
 use javawc::wasm::archive_runtime::image_storage::{
     PALETTE_GRAY, PALETTE_START, PALETTE_TRANSPARENCY, PALETTE_TRANSPARENT,
@@ -7,24 +6,10 @@ use javawc::wasm::archive_runtime::image_storage::{
 
 #[derive(Default)]
 pub(super) struct Output {
-    legacy: bool,
-    pub layouts: bool,
     pub table: Option<GuestArray>,
 }
 
 impl Output {
-    pub fn legacy() -> Self {
-        Self {
-            legacy: true,
-            layouts: false,
-            table: None,
-        }
-    }
-
-    pub fn enabled(&self) -> bool {
-        !self.legacy
-    }
-
     pub fn set<T>(
         &mut self,
         c: &mut Caller<'_, T>,

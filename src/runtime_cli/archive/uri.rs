@@ -16,23 +16,6 @@ pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
     rest::link(linker)?;
     linker.func_wrap(
         abi::MODULE,
-        Import::RmiName.name(),
-        |mut caller: Caller<'_, T>, input: GuestArray| -> Result<_> {
-            let raw = read(&mut caller, &input)?;
-            let Some((port, _, _, prefix, name)) = rmi_name(&raw) else {
-                return Ok((-1, None, None));
-            };
-            let prefix = char_array(&mut caller, &input, prefix.encode_utf16())?;
-            let name = if name.is_empty() {
-                None
-            } else {
-                Some(char_array(&mut caller, &input, name.encode_utf16())?)
-            };
-            Ok((port, Some(prefix), name))
-        },
-    )?;
-    linker.func_wrap(
-        abi::MODULE,
         Import::RmiEndpoint.name(),
         |mut caller: Caller<'_, T>, input: GuestArray| -> Result<_> {
             let raw = read(&mut caller, &input)?;
@@ -48,12 +31,6 @@ pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
             };
             Ok((local, port, Some(host), Some(prefix), name))
         },
-    )?;
-    // Keep the original import available for previously compiled archives.
-    linker.func_wrap(
-        abi::MODULE,
-        Import::UriCheck.name(),
-        |caller: Caller<'_, T>, input: GuestArray| check_uri(caller, input, 25),
     )?;
     linker.func_wrap(
         abi::MODULE,
@@ -198,15 +175,6 @@ pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
             let text = read(&mut caller, &input)?;
             let parsed = parse(&text).ok().context("invalid stored URI")?;
             Ok(parsed.server.map_or(-1, |server| server.port))
-        },
-    )?;
-    linker.func_wrap(
-        abi::MODULE,
-        Import::UriValue.name(),
-        |mut caller: Caller<'_, T>, first: GuestArray, second: Option<GuestArray>| {
-            let first = units(&mut caller, &first)?;
-            let second = second.map(|array| units(&mut caller, &array)).transpose()?;
-            value::operation(&first, second.as_deref())
         },
     )?;
     linker.func_wrap(

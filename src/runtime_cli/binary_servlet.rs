@@ -186,15 +186,8 @@ impl Host {
                 .imports()
                 .any(|import| import.module() == abi::MODULE && import.name() == feature.name())
         };
-        if max_locales.is_some_and(|n| n != abi::SERVLET_MAX_LOCALES)
-            && imports(Import::ServletRequestLocales)
-        {
-            anyhow::bail!("recompile the WAR to use --max-locales with this deployment");
-        }
         let default_dispatch = if imports(Import::ServletStaticRedispatch) {
             DefaultServlet::Redispatch
-        } else if imports(Import::ServletStaticResponse) {
-            DefaultServlet::Synchronous
         } else {
             DefaultServlet::ExistingFiles
         };
@@ -1240,23 +1233,6 @@ fn link(linker: &mut Linker<Host>) -> wasmtime::Result<()> {
             value
                 .map(|units| char_array(&mut caller, &template, units))
                 .transpose()
-        },
-    )?;
-    linker.func_wrap(
-        abi::MODULE,
-        Import::ServletMethod.name(),
-        |mut caller: Caller<'_, Host>, token: i64| {
-            active(&mut caller, token).map_or(
-                abi::SERVLET_REQUEST_OTHER,
-                |exchange| match *exchange.dispatch_method() {
-                    Method::GET => abi::SERVLET_REQUEST_GET,
-                    Method::HEAD => abi::SERVLET_REQUEST_HEAD,
-                    Method::POST => abi::SERVLET_REQUEST_POST,
-                    Method::PUT => abi::SERVLET_REQUEST_PUT,
-                    Method::DELETE => abi::SERVLET_REQUEST_DELETE,
-                    _ => abi::SERVLET_REQUEST_OTHER,
-                },
-            )
         },
     )?;
     linker.func_wrap(

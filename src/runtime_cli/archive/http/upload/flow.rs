@@ -16,7 +16,6 @@ use wasmtime::{
 use wasmtime_wasi_http::Error;
 
 use super::{Access, Action, Attempt, Callback, Chunk, Driver, Reference, export};
-use crate::runtime_cli::archive::http::GuestArray;
 
 #[derive(Clone)]
 pub(super) struct Exports {
@@ -266,25 +265,6 @@ pub(in crate::runtime_cli::archive::http) fn link<T: 'static>(
         },
     )?;
     // Keep the array-only import for archives compiled before mapped uploads.
-    linker.func_wrap(
-        abi::MODULE,
-        Import::HttpFlowBytes.name(),
-        move |mut caller: Caller<'_, T>,
-              token: Option<Rooted<ExternRef>>,
-              array: GuestArray,
-              offset: i32,
-              length: i32| {
-            submit(
-                &mut caller,
-                runtime,
-                token,
-                Some(array.to_eqref()),
-                offset,
-                length,
-            )
-            .map(|_| ())
-        },
-    )?;
     linker.func_wrap(
         abi::MODULE,
         Import::HttpFlowBuffer.name(),

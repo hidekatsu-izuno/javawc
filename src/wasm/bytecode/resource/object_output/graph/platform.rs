@@ -138,6 +138,7 @@ pub(super) fn fields<R: Read + Seek>(
                     vec![W::LocalGet(2)]
                 } else if matches!((builtin, name),
                     (platform::component::BUTTON, "buttonSerializedDataVersion")
+                    | (platform::component::BAR, "scrollbarSerializedDataVersion")
                     | (platform::component::CHECKBOX, "checkboxSerializedDataVersion")
                     | (platform::component::CONTAINER, "containerSerializedDataVersion")) {
                     vec![W::I32Const(1)]

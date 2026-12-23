@@ -29,7 +29,6 @@ use wasmtime_wasi::{
 };
 
 use super::{ErrorCode, Filesystem, Location, copy, in_tokio, output::OpenedFile};
-use crate::runtime_cli::archive::http::GuestArray;
 use mapping::{Backing, Endpoint, logical_offset};
 
 use crate::runtime_cli::archive::Handle;
@@ -56,29 +55,6 @@ pub(super) fn link<T: 'static>(
         |mut caller: Caller<'_, T>| {
             let channel: Channel = Arc::new(Mutex::new(None));
             ExternRef::new(&mut caller, channel)
-        },
-    )?;
-    // Older archives import the array-only signature.
-    linker.func_wrap(
-        MODULE,
-        Import::NioChannelTransfer.name(),
-        move |caller: Caller<'_, T>,
-              handle: Handle,
-              array: GuestArray,
-              start: i32,
-              length: i32,
-              offset: i64,
-              read: i32| {
-            transfer(
-                Command { runtime, wasi },
-                caller,
-                handle,
-                Some(array.to_eqref()),
-                start,
-                length,
-                offset,
-                read,
-            )
         },
     )?;
     linker.func_wrap(

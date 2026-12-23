@@ -7385,7 +7385,7 @@ Java 17 以降で暗黙の `NullPointerException` を生成する箇所が 8 件
 | インポート総件数 | 80,849 | 58,005 |
 | Code（B） | 50,149,544 | 49,972,927 |
 
-- [ソース位置情報](../src/wasm/archive_runtime/stack_trace/packed.rs)は関数番号、命令位置、行番号、バイトコード位置の差分を可変長整数で格納する。関数境界で約 256 KiB に分け、LZ4 で小さくなる場合だけ圧縮する。展開作業領域は最大 4 MiB。旧 JSON 形式・新形式ともに [StackWalker](../tests/fixtures/StackWalkerProbe.java) は OpenJDK 25 と一致。WAR の Java フレームは 14,394 件から 14,396 件に変わり、関数番号を除く内容の差は Bean を扱うページ 1 件の生成メソッドに限られた。
+- [ソース位置情報](../src/wasm/archive_runtime/stack_trace/packed.rs)は関数番号、命令位置、行番号、バイトコード位置の差分を可変長整数で格納する。関数境界で約 256 KiB に分け、LZ4 で小さくなる場合だけ圧縮する。展開作業領域は最大 4 MiB。旧 JSON 形式の読み込みは削除済み。 [StackWalker](../tests/fixtures/StackWalkerProbe.java) は OpenJDK 25 と一致。WAR の Java フレームは 14,394 件から 14,396 件に変わり、関数番号を除く内容の差は Bean を扱うページ 1 件の生成メソッドに限られた。
 - [仮想呼び出し](../src/wasm/bytecode/link.rs)で組み込み型とアプリの両方が対象になり得る場合、同じメソッドのインポートを `javawc.virtual-dispatch` にまとめる。ローカルで解決できる実装はそのまま呼び、他のイメージへの呼び出しは[ランタイム](../src/runtime_cli/archive/dynamic_classes/builtin_dispatch.rs)で登録済みクラスミラーから選択する。旧形式の呼び出しも受け付ける。[標準入出力・ロケールの共有](../tests/fixtures/SharedBuiltinStateProbe.java)は OpenJDK 25 と一致した。
 
 
@@ -8706,12 +8706,15 @@ Linux で1 CPU に固定し、毎回新しいプロセスで実行した。変�
 
 [現在の変換](../src/wasm/bytecode/lower.rs)は複数の基本ブロックを外側の `loop` と `br_table` で実行する。条件分岐では `select` で次のブロック番号を選び、`ProgramCounter` に保存して分岐表へ戻る。隣のブロックへ進むだけでも番号を書き換える。Java のオペランドスタックに値が残るときは `Operand` 用のローカルに退避し、行き先で読み戻す。
 
-1. **分岐先の番号を介さずに進む。** [LLVM の CFG Stackification](https://llvm.org/docs/doxygen/WebAssemblyCFGStackify_8cpp_source.html) を参考に、まずスタックが空の辺だけを持つ単一入口のループを選ぶ。連続するブロックはそのまま実行し、先頭の終了条件を外側の `block` への `br_if`、末尾の戻り辺を内側の `loop` への `br` にする。検証済みの分岐先と[先行ブロックの情報](../src/wasm/bytecode/lower/non_null.rs)を使う。複数入口のループ、例外ハンドラー、旧 `jsr/ret` を含むメソッドは当初、従来の変換を使う。
+1. **分岐先の番号を介さずに進む。** [LLVM の CFG Stackification](https://llvm.org/docs/doxygen/WebAssemblyCFGStackify_8cpp_source.html) を参考に、まず基本ブロックの境界でスタックが空になる単一入口のループを選ぶ。連続するブロックはそのまま実行し、先頭の終了条件を外側の `block` への `br_if`、末尾の戻り辺を内側の `loop` への `br` にする。検証済みの分岐先と[先行ブロックの情報](../src/wasm/bytecode/lower/non_null.rs)を使う。複数入口のループ、例外ハンドラー、旧 `jsr/ret` を含むメソッドは当初、従来の変換を使う。
 2. **合流点に値を直接渡す。** 次に三項演算の両側で同じ型の値を一つ積む場合を `if (result T)` にする。片側だけで実行する呼び出しや除算を両側で評価しない。複数値を渡す場合は[ブロックの引数・結果](https://hacks.mozilla.org/2019/11/multi-value-all-the-wasm/)の型定義を含めて比較する。第52節の[ローカル再利用](../src/wasm/bytecode/lower/local_slots.rs)の前に処理し、Java のフレーム検証、行番号、[ループ入口のスケジューラー呼び出し](../src/wasm/bytecode/body.rs)の位置と回数を保つ。
+3. **入れ子のループに広げる。** [Ramsey の Beyond Relooper](https://www.cs.tufts.edu/~nr/pubs/relooper.pdf) を参考に、支配木と深さ優先探索の逆後順を使って `block` の範囲を決める。変換対象のメソッド数、生成時間、最大の入れ子の深さを記録する。Java の `switch` や[関数の集約](../src/wasm/bytecode/body.rs)にも `br_table` を使うため、効果の集計では基本ブロック選択用の分岐表を区別する。
 
 ### WasmGC の型検査で得た参照を使い続ける
 
 [配列ループ](../src/wasm/bytecode/lower/array_loop.rs)は `a[i] += b[i]` の高速経路で、入口の配列型検査と長さの確認後も、反復内で書き込み先と二つの読み取り元に計3個の `ref.cast` を発行する。[Wasm の型付き分岐](https://webassembly.github.io/spec/core/exec/instructions.html)を使い、`br_on_cast_fail` の成功時に残る非 null の配列参照を具体型のローカルに保存する。失敗時に分岐先へ渡る元の参照はそこで消費する。正常経路ではそのまま `array.get`・`array.set` に渡す。[WasmGC の最適化例](https://v8.dev/blog/wasm-gc-porting)と同様の検査除去が Wasmtime でも起きるか、AOT 後の機械語で確認する。
+
+**実装時の注意**　[`Value::wasm`](../src/wasm/bytecode.rs) は Java 参照を `eqref` に統一し、[スロットの再利用](../src/wasm/bytecode/lower/local_slots.rs)もこの型を前提にしている。配列の具体型を保つ作業用ローカルを別に確保し、初回は再利用の対象外とする。すべての読み出しに先立って代入が済むことを Wasm の検証器でも確認する。
 
 `n <= 0` のときは null でも配列を読まない。型や長さの検査に失敗したら添字0から元のループに入り、途中までの書き込みと Java 例外の順序を保つ。[ArrayLoopProbe](../tests/fixtures/ArrayLoopProbe.java) の同一配列、短い配列、符号、浮動小数点を照合し、[計測用の byte-add](../tests/measure-lowering.sh) で短い入力と長い入力を比べる。次の候補は[オブジェクトの clone](../src/wasm/bytecode/classes.rs)で、派生型から調べる順番を保ち、フィールドごとの再キャストを減らす。
 

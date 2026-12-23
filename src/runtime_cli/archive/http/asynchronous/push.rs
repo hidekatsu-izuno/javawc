@@ -8,7 +8,7 @@ use super::super::{
     struct_field, struct_like, structure,
 };
 use super::{ClientTasks, Runtime, abi, host_data};
-use crate::runtime_cli::archive::object::{Payload as _, PayloadType as _};
+use crate::runtime_cli::archive::object::Payload as _;
 use std::{
     collections::VecDeque,
     sync::{
@@ -144,13 +144,7 @@ impl Dispatch {
         let method_text = struct_field(caller, &original, abi::http_layout::REQUEST_METHOD)?;
         let handler = self.handler.to_rooted(&mut *caller);
         let template = self.template.to_rooted(&mut *caller);
-        // Older compiled acceptors have only the token and request fields.
-        let executor = if template.ty(&*caller)?.payload_field(2).is_some() {
-            Some(template.payload_field(&mut *caller, 2)?)
-        } else {
-            None
-        };
-        let request_fields = super::super::request_field_count(&original.ty(&*caller)?)?;
+        let executor = template.payload_field(&mut *caller, 2)?;
         for offer in offers {
             let req = &offer.request;
             let chars = char_array(caller, &address_chars, req.address.encode_utf16())?;
@@ -200,15 +194,13 @@ impl Dispatch {
                     Val::I32(req.version),
                     Val::I32(req.expect_continue),
                     Val::AnyRef(None),
-                ][..request_fields],
+                ],
             )?;
             let pending = Arc::new(Mutex::new(Some(offer)));
             let token = ExternRef::new(
                 &mut *caller,
                 Token {
-                    executor: executor
-                        .as_ref()
-                        .is_some_and(|v| v.anyref().flatten().is_some()),
+                    executor: executor.anyref().flatten().is_some(),
                     client: self.client.clone(),
                     offer: pending.clone(),
                 },
@@ -216,12 +208,12 @@ impl Dispatch {
             let fields = [
                 Val::ExternRef(Some(token)),
                 structure(promised),
-                executor.unwrap_or(Val::AnyRef(None)),
+                executor,
             ];
             let acceptor = struct_like(
                 caller,
                 &template,
-                &fields[..2 + usize::from(executor.is_some())],
+                &fields,
             )?;
             self.delivering.store(true, Ordering::Release);
             let result = self.callback.call(
@@ -253,7 +245,7 @@ pub(super) fn accept<T>(
     mode: i32,
     runtime: fn(&mut T) -> &mut Runtime,
 ) -> Result<Option<Rooted<ExternRef>>> {
-    check_mode(mode, true)?;
+    check_mode(mode)?;
     let token = host_data::<Token, T>(&caller, &token)?;
     let Some(offer) = token.offer.lock_unpoisoned().take() else {
         return Ok(None);

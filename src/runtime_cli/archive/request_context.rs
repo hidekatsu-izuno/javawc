@@ -43,19 +43,11 @@ pub(super) fn link<T: 'static>(
         Import::ServletRequestActive.name(),
         move |mut caller: Caller<'_, T>| i32::from(exchange(caller.data_mut()).is_some()),
     )?;
-    // Keep the old ABI for archives compiled before manual activation.
-    linker.func_wrap(
-        MODULE,
-        Import::ServletRequestBean.name(),
-        move |caller: Caller<'_, T>, slot: i32, instance: Guest| {
-            bean(caller, runtime, exchange, None, slot, instance)
-        },
-    )?;
     linker.func_wrap(
         MODULE,
         Import::ServletContextualRequestBean.name(),
         move |caller: Caller<'_, T>, thread: i64, slot: i32, instance: Guest| {
-            bean(caller, runtime, exchange, Some(thread), slot, instance)
+            bean(caller, runtime, exchange, thread, slot, instance)
         },
     )?;
     linker.func_wrap(
@@ -72,7 +64,7 @@ fn bean<T: 'static>(
     mut caller: Caller<'_, T>,
     runtime: Archive<T>,
     exchange: Exchange<T>,
-    thread: Option<i64>,
+    thread: i64,
     slot: i32,
     instance: Guest,
 ) -> Result<Guest> {
@@ -82,7 +74,7 @@ fn bean<T: 'static>(
     let host = caller.data_mut();
     let beans = if let Some(beans) = exchange(host) {
         beans
-    } else if let Some(active) = thread.and_then(|id| runtime(host).manual_requests.get_mut(&id)) {
+    } else if let Some(active) = runtime(host).manual_requests.get_mut(&thread) {
         &mut active.beans
     } else {
         return Ok(None);

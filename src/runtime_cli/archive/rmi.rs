@@ -48,53 +48,10 @@ pub(super) fn link<T: 'static>(
     )?;
     linker.func_wrap(
         abi::MODULE,
-        Import::RmiChange.name(),
-        |_port: i32, _chars: GuestArray| -> (Option<GuestArray>, Option<GuestArray>, i32, i32) {
-            (None, None, 0, 0)
-        },
-    )?;
-    linker.func_wrap(
-        abi::MODULE,
-        Import::RmiMutate.name(),
-        move |mut caller: Caller<'_, T>,
-              port: i32,
-              key: GuestArray,
-              _target: Option<GuestArray>,
-              _target_port: i32,
-              _tls: i32,
-              op: i32|
-              -> Result<i32> {
-            let name = units(&mut caller, &key)?;
-            Ok(runtime(caller.data_mut())
-                .rmi_registries
-                .update(port, name, op))
-        },
-    )?;
-    linker.func_wrap(
-        abi::MODULE,
-        Import::RmiListen.name(),
-        move |mut caller: Caller<'_, T>, port: i32| {
-            runtime(caller.data_mut())
-                .rmi_registries
-                .create(port)
-                .unwrap_or(0)
-        },
-    )?;
-    linker.func_wrap(
-        abi::MODULE,
         Import::RmiStop.name(),
         move |mut caller: Caller<'_, T>, port: i32| {
             runtime(caller.data_mut()).rmi_registries.stop(port);
         },
-    )?;
-    linker.func_wrap(
-        abi::MODULE,
-        Import::RmiPublish.name(),
-        |_port: i32,
-         _key: GuestArray,
-         _target: Option<GuestArray>,
-         _target_port: i32,
-         _tls: i32| {},
     )?;
     linker.func_wrap(
         abi::MODULE,
@@ -352,19 +309,6 @@ pub(super) fn link<T: 'static>(
                 Some(bytes_array(&mut caller, &bytes, &stream)?),
                 0,
             ))
-        },
-    )?;
-    // Retain the two-result import for previously compiled archives.
-    linker.func_wrap(
-        abi::MODULE,
-        Import::RmiInvoke.name(),
-        |caller: Caller<'_, T>,
-         token: GuestArray,
-         hash: i64,
-         handle: Option<Rooted<ExternRef>>,
-         stream: GuestArray| {
-            let (status, result, _) = guest_invoke(caller, token, hash, handle, stream)?;
-            Ok((status, result))
         },
     )?;
     linker.func_wrap(

@@ -373,7 +373,6 @@ impl Runtime {
                     self.properties
                         .insert("jdk.module.main.class".into(), class);
                 } else if !section.data().is_empty() {
-                    // Older artifacts already prepend their defaults in Wasm.
                     let (defaults, startup) = javawc::java::binary_archive::boot_launch(
                         section.data(),
                         &mut self.properties,

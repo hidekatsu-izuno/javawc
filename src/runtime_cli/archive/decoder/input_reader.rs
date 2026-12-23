@@ -87,35 +87,6 @@ pub(super) fn link<T: 'static>(
     )?;
     linker.func_wrap(
         MODULE,
-        "input-reader-read",
-        |caller: Caller<'_, T>,
-         handle: Handle,
-         output: GuestArray,
-         offset: i32,
-         count: i32,
-         malformed: i32,
-         unmappable: i32,
-         replacement: i32,
-         revision: i32|
-         -> Result<(i32, i32)> {
-            let value = &[replacement as u16];
-            read_into(
-                caller,
-                handle,
-                output,
-                offset,
-                count,
-                Options {
-                    malformed,
-                    unmappable,
-                    replacement: value,
-                    revision,
-                },
-            )
-        },
-    )?;
-    linker.func_wrap(
-        MODULE,
         Import::InputReaderRead.name(),
         |mut caller: Caller<'_, T>,
          handle: Handle,

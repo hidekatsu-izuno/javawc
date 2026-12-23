@@ -20,7 +20,7 @@ use wasmtime::{
 };
 
 use super::{
-    super::{Runtime, array_classes, object::{PayloadAllocator, PayloadType}},
+    super::{Runtime, array_classes, object::PayloadAllocator},
     GuestArray, Import, MODULE, Object, Payload, char_array,
     public_methods::structure,
     string_units,
@@ -179,7 +179,6 @@ pub(super) fn link<T: 'static>(
         move |mut caller: Caller<'_, T>, module: Object| -> Result<i32> {
             let name = text(&mut caller, module, MODULE_NAME)?;
             let archives = &state(caller.data_mut()).defined_classes.archive_classes;
-            // Older command images have no grant catalogue.
             Ok(archives
                 .native_access
                 .as_ref()
@@ -273,29 +272,15 @@ pub(super) fn link<T: 'static>(
             )
         },
     )?;
-    // Previously compiled images expect a boolean. New images need
-    // the index so that Java can name the rejected interface.
-    for (name, legacy) in [
-        ("check-proxy-interfaces-access", true),
-        (Import::CheckProxyInterfacesAccess.name(), false),
-    ] {
-        linker.func_wrap(
-            MODULE,
-            name,
-            move |mut caller: Caller<'_, T>,
-                  owner: Object,
-                  interfaces: GuestArray,
-                  release: i32| {
-                let mirrors = interfaces.elems(&mut caller)?.collect::<Vec<_>>();
-                let denied = denied_interface(&mut caller, state, owner, mirrors, release)?;
-                Ok(if legacy {
-                    i32::from(denied.is_none())
-                } else {
-                    denied.map_or(-1, |index| index as i32)
-                })
-            },
-        )?;
-    }
+    linker.func_wrap(
+        MODULE,
+        Import::CheckProxyInterfacesAccess.name(),
+        move |mut caller: Caller<'_, T>, owner: Object, interfaces: GuestArray, release: i32| {
+            let mirrors = interfaces.elems(&mut caller)?.collect::<Vec<_>>();
+            let denied = denied_interface(&mut caller, state, owner, mirrors, release)?;
+            Ok(denied.map_or(-1, |index| index as i32))
+        },
+    )?;
     Ok(())
 }
 
@@ -330,10 +315,6 @@ pub(super) fn denied_interface<T>(
             continue;
         }
         let archives = &state(caller.data_mut()).defined_classes.archive_classes;
-        // Older Wasm images did not record the readability graph.
-        if archives.module_readability.is_empty() {
-            break;
-        }
         let readable = owner_module.name.as_deref().is_none_or(|owner| {
             archives
                 .module_readability
@@ -444,9 +425,7 @@ pub(super) fn package_access<T>(
         return Ok(None);
     };
     let Some(access) = packages.get(&package) else {
-        // Older images omit packages without external grants. Let their
-        // compiled membership check decide self-access in that case.
-        return Ok((!same).then_some(false));
+        return Ok(Some(false));
     };
     let targets = if open { &access.opens } else { &access.exports };
     // An unqualified query differs from one targeting an unnamed module.
@@ -711,8 +690,6 @@ fn new_module<T>(
         .then(|| new_string(caller, template, &module_name(id)))
         .transpose()?;
     let ty = base.ty(&*caller)?;
-    // Older archives lack the controller grant at the end of the payload.
-    let count = ty.payload_fields().len();
     let allocate = PayloadAllocator::new(&mut *caller, ty);
     let fields = [
         Val::AnyRef(name.map(|name| name.to_anyref())),
@@ -725,8 +702,7 @@ fn new_module<T>(
         Val::AnyRef(None),
         Val::I32(0),
     ];
-    let values = fields.get(..count).context("unsupported module layout")?;
-    PayloadAllocator::allocate(caller, &allocate, values)
+    PayloadAllocator::allocate(caller, &allocate, &fields)
 }
 
 fn new_string<T>(caller: &mut Caller<'_, T>, template: Object, value: &str) -> Result<Object> {

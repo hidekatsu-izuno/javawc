@@ -164,13 +164,11 @@ impl Cache {
     }
 
     fn remove(&self, entry: &Entry) {
-        self.0
-            .lock_unpoisoned()
-            .retain(|value| {
-                value.origin != entry.origin
-                    || value.realm != entry.realm
-                    || value.header != entry.header
-            });
+        self.0.lock_unpoisoned().retain(|value| {
+            value.origin != entry.origin
+                || value.realm != entry.realm
+                || value.header != entry.header
+        });
     }
 
     fn accept(&self, mut entry: Entry, final_path: &str) {
@@ -438,153 +436,133 @@ pub(super) fn link<T: 'static>(
               reference: Rooted<ExternRef>,
               cache: Option<Rooted<ExternRef>>| {
             let cache = selected_cache(&mut caller, cache, runtime)?;
-            let mut connection = connection(&caller, &reference)?
-                .lock_unpoisoned();
+            let mut connection = connection(&caller, &reference)?.lock_unpoisoned();
             if connection.do_output && connection.framing().is_some() {
                 prepare(&mut connection, &cache);
             }
             Ok(())
         },
     )?;
-    for (import, tunnel) in [
-        (Import::HttpUrlAuthChallenge, false),
-        (Import::HttpUrlTunnelChallenge, true),
-    ] {
-        linker.func_wrap(
-            abi::MODULE,
-            import.name(),
-            move |mut caller: Caller<'_, T>,
-                  reference: Rooted<ExternRef>,
-                  cache: Option<Rooted<ExternRef>>,
-                  chars: GuestArray,
-                  bytes: GuestArray| {
-                let cache = selected_cache(&mut caller, cache, runtime)?;
-                let mut kind = 1;
-                // Java 8 consults the current user.name. Later targets
-                // snapshot it from the guest launch properties.
-                let user = if tunnel {
-                    let state = runtime(caller.data_mut());
-                    state.properties.get("user.name").cloned()
-                } else {
-                    None
-                };
-                let pending = {
-                    let mut state = connection(&caller, &reference)?
-                        .lock_unpoisoned();
-                    if tunnel {
-                        if let Some(route) = state.socks() {
-                            kind = op::SOCKS_PASSWORD;
-                            if state.release == 8 {
-                                route.set_user(
-                                    user.as_deref()
-                                        .unwrap_or(javawc::java::properties::GUEST_USER),
-                                );
-                            }
-                        }
-                        match tunnel_step(&mut state, &cache) {
-                            Ok(pending) => pending,
-                            Err(status) => return Ok((status, None, None)),
-                        }
-                    } else {
-                        step(&mut state, &cache, false)
+    linker.func_wrap(
+        abi::MODULE,
+        Import::HttpUrlTunnelChallenge.name(),
+        move |mut caller: Caller<'_, T>,
+              reference: Rooted<ExternRef>,
+              cache: Option<Rooted<ExternRef>>,
+              chars: GuestArray,
+              bytes: GuestArray| {
+            let cache = selected_cache(&mut caller, cache, runtime)?;
+            let mut kind = 1;
+            // Java 8 consults the current user.name. Later targets
+            // snapshot it from the guest launch properties.
+            let user = {
+                let state = runtime(caller.data_mut());
+                state.properties.get("user.name").cloned()
+            };
+            let pending = {
+                let mut state = connection(&caller, &reference)?.lock_unpoisoned();
+                if let Some(route) = state.socks() {
+                    kind = op::SOCKS_PASSWORD;
+                    if state.release == 8 {
+                        route.set_user(
+                            user.as_deref()
+                                .unwrap_or(javawc::java::properties::GUEST_USER),
+                        );
                     }
-                };
-                let Some((realm, address)) = pending else {
-                    return Ok((0, None, None));
-                };
-                let realm = char_array(&mut caller, &chars, realm.encode_utf16())?;
-                let address = address
-                    .map(|address| match address {
-                        IpAddr::V4(address) => bytes_array(&mut caller, &bytes, &address.octets()),
-                        IpAddr::V6(address) => bytes_array(&mut caller, &bytes, &address.octets()),
-                    })
-                    .transpose()?;
-                Ok((kind, Some(realm), address))
-            },
-        )?;
-    }
-    for (import, streaming) in [
-        (Import::HttpUrlAuthWithCookies, false),
-        (Import::HttpUrlAuthWithCookieStreaming, true),
-    ] {
-        linker.func_wrap(
-            abi::MODULE,
-            import.name(),
-            move |mut caller: Caller<'_, T>,
-                  reference: Rooted<ExternRef>,
-                  cache: Option<Rooted<ExternRef>>,
-                  handler: Option<Rooted<EqRef>>,
-                  chars: GuestArray,
-                  bytes: GuestArray,
-                  objects: GuestArray,
-                  string: Rooted<StructRef>,
-                  list: Rooted<StructRef>| {
-                let cache = selected_cache(&mut caller, cache, runtime)?;
-                let (release, request_names, use_cookies) = {
-                    let mut state = connection(&caller, &reference)?
-                        .lock_unpoisoned();
-                    if state.receiving {
-                        return Ok((0, None, None, None));
-                    }
-                    prepare(&mut state, &cache);
-                    (
-                        state.release,
-                        Arc::new(state.request_header_names.clone()),
-                        (streaming || state.framing().is_none()) && state.response.is_none(),
-                    )
-                };
-                let pending = if let Some(handler) = handler.filter(|_| use_cookies) {
-                    let witnesses = cookies::LegacyWitnesses {
-                        chars: &chars,
-                        objects: &objects,
-                        string: &string,
-                        list: &list,
-                    };
-                    let source = cookies::register_legacy(
-                        &mut caller,
-                        handler,
-                        witnesses,
-                        release,
-                        request_names,
-                        runtime,
-                    )?;
-                    match cookie_drive::drive(&mut caller, &reference, &cache, &source, runtime)? {
-                        cookie_drive::Result::Failure(failure) => {
-                            return Ok((0, None, None, Some(failure.to_eqref())));
-                        }
-                        cookie_drive::Result::Challenge(pending) => pending,
-                    }
-                } else {
-                    step(
-                        &mut connection(&caller, &reference)?
-                            .lock_unpoisoned(),
-                        &cache,
-                        false,
-                    )
-                };
-                let Some((realm, address)) = pending else {
+                }
+                match tunnel_step(&mut state, &cache) {
+                    Ok(pending) => pending,
+                    Err(status) => return Ok((status, None, None)),
+                }
+            };
+            let Some((realm, address)) = pending else {
+                return Ok((0, None, None));
+            };
+            let realm = char_array(&mut caller, &chars, realm.encode_utf16())?;
+            let address = address
+                .map(|address| match address {
+                    IpAddr::V4(address) => bytes_array(&mut caller, &bytes, &address.octets()),
+                    IpAddr::V6(address) => bytes_array(&mut caller, &bytes, &address.octets()),
+                })
+                .transpose()?;
+            Ok((kind, Some(realm), address))
+        },
+    )?;
+    linker.func_wrap(
+        abi::MODULE,
+        Import::HttpUrlAuthWithCookieStreaming.name(),
+        move |mut caller: Caller<'_, T>,
+              reference: Rooted<ExternRef>,
+              cache: Option<Rooted<ExternRef>>,
+              handler: Option<Rooted<EqRef>>,
+              chars: GuestArray,
+              bytes: GuestArray,
+              objects: GuestArray,
+              string: Rooted<StructRef>,
+              list: Rooted<StructRef>| {
+            let cache = selected_cache(&mut caller, cache, runtime)?;
+            let (release, request_names, use_cookies) = {
+                let mut state = connection(&caller, &reference)?.lock_unpoisoned();
+                if state.receiving {
                     return Ok((0, None, None, None));
+                }
+                prepare(&mut state, &cache);
+                (
+                    state.release,
+                    Arc::new(state.request_header_names.clone()),
+                    state.response.is_none(),
+                )
+            };
+            let pending = if let Some(handler) = handler.filter(|_| use_cookies) {
+                let witnesses = cookies::LegacyWitnesses {
+                    chars: &chars,
+                    objects: &objects,
+                    string: &string,
+                    list: &list,
                 };
-                let realm = char_array(&mut caller, &chars, realm.encode_utf16())?;
-                let address = address
-                    .map(|address| match address {
-                        IpAddr::V4(address) => bytes_array(&mut caller, &bytes, &address.octets()),
-                        IpAddr::V6(address) => bytes_array(&mut caller, &bytes, &address.octets()),
-                    })
-                    .transpose()?;
-                let socks = connection(&caller, &reference)?
-                    .lock_unpoisoned()
-                    .socks()
-                    .is_some_and(|route| route.pending());
-                Ok((
-                    if socks { op::SOCKS_PASSWORD } else { 1 },
-                    Some(realm),
-                    address,
-                    None,
-                ))
-            },
-        )?;
-    }
+                let source = cookies::register_legacy(
+                    &mut caller,
+                    handler,
+                    witnesses,
+                    release,
+                    request_names,
+                    runtime,
+                )?;
+                match cookie_drive::drive(&mut caller, &reference, &cache, &source, runtime)? {
+                    cookie_drive::Result::Failure(failure) => {
+                        return Ok((0, None, None, Some(failure.to_eqref())));
+                    }
+                    cookie_drive::Result::Challenge(pending) => pending,
+                }
+            } else {
+                step(
+                    &mut connection(&caller, &reference)?.lock_unpoisoned(),
+                    &cache,
+                    false,
+                )
+            };
+            let Some((realm, address)) = pending else {
+                return Ok((0, None, None, None));
+            };
+            let realm = char_array(&mut caller, &chars, realm.encode_utf16())?;
+            let address = address
+                .map(|address| match address {
+                    IpAddr::V4(address) => bytes_array(&mut caller, &bytes, &address.octets()),
+                    IpAddr::V6(address) => bytes_array(&mut caller, &bytes, &address.octets()),
+                })
+                .transpose()?;
+            let socks = connection(&caller, &reference)?
+                .lock_unpoisoned()
+                .socks()
+                .is_some_and(|route| route.pending());
+            Ok((
+                if socks { op::SOCKS_PASSWORD } else { 1 },
+                Some(realm),
+                address,
+                None,
+            ))
+        },
+    )?;
     linker.func_wrap(
         abi::MODULE,
         Import::HttpUrlAuthRetry.name(),
@@ -594,8 +572,7 @@ pub(super) fn link<T: 'static>(
             let password = password
                 .map(|value| authentication::Password::decode(&mut caller, value))
                 .transpose()?;
-            let mut connection = connection(&caller, &reference)?
-                .lock_unpoisoned();
+            let mut connection = connection(&caller, &reference)?.lock_unpoisoned();
             if let Some(route) = connection.socks()
                 && route.pending()
             {

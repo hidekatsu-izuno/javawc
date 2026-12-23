@@ -18,6 +18,7 @@ pub(in crate::wasm::bytecode) enum Operation {
     Area(bool, u32),
     Append,
     Bar(u32),
+    BarOrientation,
     Increment(u32),
     Values,
     Range(u32),
@@ -58,8 +59,12 @@ impl Operation {
         c: &mut Vec<W<'static>>,
     ) -> Result<Vec<ValType>> {
         match self {
-            Self::Bar(n) => {
-                Method::Init(false, false).emit(class, l, c)?;
+            Self::Bar(_) | Self::BarOrientation => {
+                let n = if let Self::Bar(n) = self { n } else { 1 };
+                let init = matches!(self, Self::Bar(_));
+                if init {
+                    Method::Init(false, false).emit(class, l, c)?;
+                }
                 if n != 0 {
                     c.extend([
                         W::LocalGet(1),
@@ -67,10 +72,19 @@ impl Operation {
                         W::I32GtU,
                         W::If(BlockType::Empty),
                     ]);
-                    c.extend(exceptions::throw_new(
+                    exceptions::throw_new_with_detail(
                         l.exception(Builtin::IllegalArgumentException),
-                    ));
+                        [literal("illegal scrollbar orientation", l)], c,
+                    );
                     c.push(W::End);
+                }
+                if !init {
+                    field(class, BASE, 0, c);
+                    c.extend([W::LocalTee(2), W::LocalGet(1), W::I32Eq, W::If(BlockType::Empty), W::Return, W::End]);
+                    put(class, 0, BASE, W::LocalGet(1), c);
+                    validation::if_valid(0, l, c)?;
+                    access::actions::property(class, 0, BASE, 2, Some("VERTICAL"), l, c)?;
+                    return Ok(vec![ValType::I32]);
                 }
                 put(
                     class,

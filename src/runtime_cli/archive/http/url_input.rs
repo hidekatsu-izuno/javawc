@@ -17,31 +17,6 @@ pub(super) fn link<T: 'static>(
             runtime(caller.data_mut()).url_redirect_limit.unwrap_or(20)
         },
     )?;
-    linker.func_wrap(
-        abi::MODULE,
-        Import::OpenHttpUrl.name(),
-        move |mut caller: Caller<'_, T>, source: GuestArray, release: i32| {
-            let text = string(&mut caller, &source)?;
-            let agent = request_headers::url_user_agent(runtime(caller.data_mut()), release);
-            match runtime::in_tokio(fetch_async(
-                &text,
-                release,
-                &Method::GET,
-                HeaderMap::new(),
-                true,
-                agent,
-                None,
-                None,
-            )) {
-                Ok(response) if response.status < 400 => Ok((
-                    response.status,
-                    Some(ExternRef::new(&mut caller, response.body)?),
-                )),
-                Ok(response) => Ok((response.status, None)),
-                Err(status) => Ok((status, None)),
-            }
-        },
-    )?;
     Ok(())
 }
 

@@ -5,14 +5,14 @@ use std::{
     net::{IpAddr, SocketAddr},
 };
 
+use crate::runtime_cli::network;
 use hyper::Request;
 use javawc::wasm::archive_runtime::http_layout;
 use tokio::net::{TcpSocket, TcpStream};
-use crate::runtime_cli::network;
 use wasmtime::{Caller, Result, Rooted, StructRef, error::Context};
 use wasmtime_wasi_http::Error;
 
-use crate::runtime_cli::archive::object::{Payload as _, PayloadType as _};
+use crate::runtime_cli::archive::object::Payload as _;
 
 use super::{array_field, inet_address, payload, reference_field};
 
@@ -26,14 +26,14 @@ pub(in crate::runtime_cli) struct SocketOptions {
 impl SocketOptions {
     pub(super) fn read<T>(
         caller: &mut Caller<'_, T>,
-        client: Option<&Rooted<StructRef>>,
-        runtime: Option<fn(&mut T) -> &mut super::super::Runtime>,
+        client: &Rooted<StructRef>,
+        runtime: fn(&mut T) -> &mut super::super::Runtime,
         release: i32,
     ) -> Result<Option<Self>> {
         let local = Self::source(caller, client)?;
-        let properties = runtime.map(|runtime| &runtime(caller.data_mut()).properties);
+        let properties = &runtime(caller.data_mut()).properties;
         let size = |name: &str| {
-            let value = properties?.get(name)?;
+            let value = properties.get(name)?;
             u32::try_from(super::proxy::decode_number(value, release)?)
                 .ok()
                 .filter(|&bytes| bytes > 0)
@@ -56,18 +56,8 @@ impl SocketOptions {
 
     fn source<T>(
         caller: &mut Caller<'_, T>,
-        client: Option<&Rooted<StructRef>>,
+        client: &Rooted<StructRef>,
     ) -> Result<Option<SocketAddr>> {
-        let Some(client) = client else {
-            return Ok(None);
-        };
-        if client
-            .ty(&*caller)?
-            .payload_field(http_layout::CLIENT_LOCAL_ADDRESS as usize)
-            .is_none()
-        {
-            return Ok(None);
-        }
         let Some(address) =
             reference_field(&mut *caller, client, http_layout::CLIENT_LOCAL_ADDRESS)?
         else {

@@ -312,8 +312,7 @@ pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
             let result = {
                 let mut builder = builder(&caller, &handle)?.lock_unpoisoned();
                 if pattern != 0 {
-                    // Older modules pass 1 for a pattern instead of the release.
-                    builder.append_for(&input, if pattern == 1 { 25 } else { pattern })
+                    builder.append_for(&input, pattern)
                 } else {
                     builder.append_literal(input);
                     Ok(())

@@ -1,7 +1,6 @@
 //! Preferred Servlet request locales, ordered by HTTP Accept-Language quality.
 
 use hyper::header;
-use javawc::wasm::archive_runtime::SERVLET_MAX_LOCALES;
 use wasmtime::{Caller, Result, Rooted, StructRef};
 
 use crate::runtime_cli::archive::locale::{Locale, allocate_locales, old_language_codes};
@@ -19,28 +18,6 @@ pub(super) fn standard_parser(environment: &[(String, String)]) -> bool {
             name.strip_prefix(javawc::wasm::SYSTEM_PROPERTY_ENV_PREFIX) == Some(PROPERTY)
         })
         .is_some_and(|(_, value)| value.eq_ignore_ascii_case("true"))
-}
-
-// Previously compiled images truncate the array in Wasm and report overflow there.
-pub(super) fn locales(
-    caller: Caller<'_, Host>,
-    token: i64,
-    release: i32,
-    layout: Rooted<StructRef>,
-    text: Rooted<StructRef>,
-    chars: GuestArray,
-    array: GuestArray,
-) -> Result<GuestArray> {
-    let mut caller = caller;
-    let values = collect(&mut caller, token, release, SERVLET_MAX_LOCALES);
-    allocate_locales(
-        caller,
-        layout,
-        text,
-        chars,
-        array,
-        values.into_iter().map(Ok),
-    )
 }
 
 pub(super) fn limited_locales(

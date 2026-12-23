@@ -508,21 +508,6 @@ pub(super) fn link<T: 'static>(
     )?;
     linker.func_wrap(
         abi::MODULE,
-        Import::TlsInitTrust.name(),
-        |caller: Caller<'_, T>, handle: Handle, manager: Option<Handle>, explicit: i32| {
-            initialize_tls(
-                &caller,
-                handle,
-                Trust::Native {
-                    manager,
-                    explicit: explicit != 0,
-                },
-                Keys::Native(None),
-            )
-        },
-    )?;
-    linker.func_wrap(
-        abi::MODULE,
         Import::TlsInitManagers.name(),
         |caller: Caller<'_, T>,
          handle: Handle,
@@ -555,27 +540,14 @@ pub(super) fn link<T: 'static>(
             )
         },
     )?;
-    // Earlier archives only dispatch the client trust callback.
-    for (import, roles) in [
-        (Import::TlsInitJavaTrust, tls::verification::Roles::Client),
-        (Import::TlsInitJavaPeerTrust, tls::verification::Roles::Both),
-    ] {
-        linker.func_wrap(
-            abi::MODULE,
-            import.name(),
-            move |caller: Caller<'_, T>,
-                  handle: Handle,
-                  identities: Option<Handle>,
-                  java_keys: i32| {
-                let keys = if java_keys == 0 {
-                    Keys::Native(identities)
-                } else {
-                    Keys::Java
-                };
-                initialize_tls(&caller, handle, Trust::Java(roles), keys)
-            },
-        )?;
-    }
+    linker.func_wrap(
+        abi::MODULE,
+        Import::TlsInitJavaPeerTrust.name(),
+        |caller: Caller<'_, T>, handle: Handle, identities: Option<Handle>, java_keys: i32| {
+            let keys = if java_keys == 0 { Keys::Native(identities) } else { Keys::Java };
+            initialize_tls(&caller, handle, Trust::Java(tls::verification::Roles::Both), keys)
+        },
+    )?;
     trust::link(linker, runtime)?;
     session::link(linker, runtime)?;
     cipher::link(linker)?;

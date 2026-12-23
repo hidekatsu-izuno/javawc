@@ -65,24 +65,6 @@ pub(super) fn link<T: 'static>(
             Ok(result.err().unwrap_or(path_io::OK))
         },
     )?;
-    // Older guests only recognize the original error codes.
-    for (import, group) in [(Import::FileOwnerSet, false), (Import::FileGroupSet, true)] {
-        linker.func_wrap(
-            MODULE,
-            import.name(),
-            move |mut caller: Caller<'_, T>, path: GuestArray, follow: i32, id: i32| {
-                let text = units(&mut caller, &path)?;
-                let result = location(runtime(caller.data_mut()), &text)
-                    .ok_or(path_io::DENIED)
-                    .and_then(|location| platform::set_principal(location, follow != 0, id, group));
-                Ok(match result {
-                    Err(path_io::INVALID_ARGUMENT) => path_io::FAILED,
-                    Err(path_io::OPERATION_NOT_PERMITTED) => path_io::DENIED,
-                    other => other.err().unwrap_or(path_io::OK),
-                })
-            },
-        )?;
-    }
     linker.func_wrap(
         MODULE,
         Import::FileBasicPrincipal.name(),

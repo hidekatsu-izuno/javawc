@@ -453,8 +453,6 @@ fn compact_match<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
             Ok(i32::from(len != 0))
         },
     )?;
-    // Old images have no Java release argument. As with SniRegexCompile,
-    // use the latest supported Java tables. Keep the nullable error ABI.
     Ok(())
 }
 

@@ -465,30 +465,6 @@ pub(super) fn link<T: 'static>(
 ) -> Result<()> {
     linker.func_wrap(
         abi::MODULE,
-        Import::StartHttp.name(),
-        move |caller: Caller<'_, T>,
-              client: Rooted<StructRef>,
-              original: Rooted<StructRef>,
-              mode: i32,
-              request_timeout: i64,
-              connect_timeout: i64,
-              policy: i32| {
-            start(
-                caller,
-                client,
-                original,
-                mode,
-                request_timeout,
-                connect_timeout,
-                policy,
-                0,
-                None,
-                runtime,
-            )
-        },
-    )?;
-    linker.func_wrap(
-        abi::MODULE,
         Import::PrepareHttp.name(),
         move |caller: Caller<'_, T>,
               client: Rooted<StructRef>,
@@ -628,13 +604,13 @@ fn start<T>(
     pushes: Option<(Rooted<wasmtime::EqRef>, Rooted<StructRef>)>,
     runtime: fn(&mut T) -> &mut Runtime,
 ) -> Result<Rooted<ExternRef>> {
-    super::check_mode(mode, true)?;
+    super::check_mode(mode)?;
     let (policy, features) = decode_policy(policy)?;
     let layout = RequestLayout::read(&mut caller, original)?;
-    let request = layout.decode(&mut caller, Some(runtime))?;
+    let request = layout.decode(&mut caller, runtime)?;
     let tasks = get_or_create(&mut caller, &client)?;
     let wake_stages = Arc::clone(&runtime(caller.data_mut()).stages.ready);
-    let release = client_release(&mut caller, Some(&client))?;
+    let release = client_release(&mut caller, &client)?;
     tasks
         .cleartext
         .http1
@@ -675,9 +651,9 @@ fn start<T>(
         interim_limit: (features & abi::HTTP_ENFORCE_INTERIM_LIMIT != 0)
             .then(|| interim::limit(runtime(caller.data_mut()), release))
             .unwrap_or_default(),
-        version: client_version(&mut caller, Some(&client))?,
-        tls: tls_settings(&mut caller, Some(&client))?,
-        socket_options: SocketOptions::read(&mut caller, Some(&client), Some(runtime), release)?,
+        version: client_version(&mut caller, &client)?,
+        tls: tls_settings(&mut caller, &client)?,
+        socket_options: SocketOptions::read(&mut caller, &client, runtime, release)?,
         user_agent: Some(request_headers::user_agent(
             runtime(caller.data_mut()),
             release,

@@ -19,7 +19,7 @@ impl Eq for StructKey {}
 
 fn header(ty: &StructType) -> usize {
     // Archive modules linked with identity hashes prepend a nullable i31 hash.
-    // Earlier archives and modules without identity hashing have payload only.
+    // Modules without identity hashing have payload only.
     usize::from(ty.field(0).is_some_and(|field| {
         matches!(field.element_type(), StorageType::ValType(ValType::Ref(reference))
             if matches!(reference.heap_type(), HeapType::I31))

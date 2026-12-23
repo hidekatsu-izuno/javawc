@@ -120,7 +120,6 @@ struct Opening {
     options: Options,
     timeout: i64,
     connect_timeout: i64,
-    with_client: bool,
     local: Option<local_address::SocketOptions>,
     tls: Option<ClientTls>,
     tls_callbacks: Option<Arc<handshake::Source>>,
@@ -164,60 +163,6 @@ pub(super) fn link<T: 'static>(
     frames::link(linker, runtime)?;
     linker.func_wrap(
         abi::MODULE,
-        Import::StartWebSocket.name(),
-        move |mut caller: Caller<'_, T>,
-              address: GuestArray,
-              headers: GuestArray,
-              protocols: GuestArray,
-              timeout: i64,
-              direct: i32,
-              release: i32| {
-            start(
-                &mut caller,
-                OpeningInput {
-                    address,
-                    fields: None,
-                    headers,
-                    protocols,
-                    timeout,
-                    direct,
-                    release,
-                },
-                None,
-                runtime,
-            )
-        },
-    )?;
-    linker.func_wrap(
-        abi::MODULE,
-        Import::StartWebSocketWithClient.name(),
-        move |mut caller: Caller<'_, T>,
-              address: GuestArray,
-              headers: GuestArray,
-              protocols: GuestArray,
-              timeout: i64,
-              connect_timeout: i64,
-              direct: i32,
-              release: i32,
-              client: Rooted<StructRef>| {
-            start(
-                &mut caller,
-                OpeningInput {
-                    address,
-                    fields: None,
-                    headers,
-                    protocols,
-                    timeout,
-                    direct,
-                    release,
-                },
-                Some((client, connect_timeout)),
-                runtime,
-            )
-        },
-    )?;
-    linker.func_wrap(
-        abi::MODULE,
         Import::StartWebSocketWithCookies.name(),
         move |mut caller: Caller<'_, T>,
               address: GuestArray,
@@ -233,23 +178,17 @@ pub(super) fn link<T: 'static>(
                 &mut caller,
                 OpeningInput {
                     address,
-                    fields: Some(fields),
+                    fields,
                     headers,
                     protocols,
                     timeout,
                     direct,
                     release,
                 },
-                Some((client, connect_timeout)),
+                client,
+                connect_timeout,
                 runtime,
             )
-        },
-    )?;
-    linker.func_wrap(
-        abi::MODULE,
-        Import::PollWebSocket.name(),
-        move |mut caller: Caller<'_, T>, task: Handle, chars: GuestArray, fields: GuestArray| {
-            poll(&mut caller, &task, &chars, &fields, None, runtime).map(|(result, _)| result)
         },
     )?;
     linker.func_wrap(
@@ -266,18 +205,10 @@ pub(super) fn link<T: 'static>(
                 &task,
                 &chars,
                 &fields,
-                Some((&text, &session)),
+                (&text, &session),
                 runtime,
             )?;
             Ok((status, code, socket, message, headers, body, ssl))
-        },
-    )?;
-    linker.func_wrap(
-        abi::MODULE,
-        Import::CancelWebSocket.name(),
-        |caller: Caller<'_, T>, handle: Handle| {
-            object::<Task, _>(&caller, &handle)?.take();
-            Ok(())
         },
     )?;
     linker.func_wrap(
@@ -313,7 +244,7 @@ pub(super) fn link<T: 'static>(
 }
 
 struct OpeningInput {
-    fields: Option<GuestArray>,
+    fields: GuestArray,
     address: GuestArray,
     headers: GuestArray,
     protocols: GuestArray,
@@ -325,7 +256,8 @@ struct OpeningInput {
 fn start<T: 'static>(
     caller: &mut Caller<'_, T>,
     input: OpeningInput,
-    client: Option<(Rooted<StructRef>, i64)>,
+    client: Rooted<StructRef>,
+    connect_timeout: i64,
     runtime: fn(&mut T) -> &mut Runtime,
 ) -> Result<Handle> {
     let address = string(caller, &input.address)?;
@@ -340,14 +272,13 @@ fn start<T: 'static>(
         request_headers::restrictions(runtime(caller.data_mut())),
         || input.release < 25 || runtime(caller.data_mut()).exception_details().non_socket,
     )
-    .and_then(|options| options.route(&input, runtime(caller.data_mut()), client.is_some()));
+    .and_then(|options| options.route(&input, runtime(caller.data_mut())));
     let opening = match options {
         Ok((options, default_proxy)) => {
             let mut opening = Opening {
                 options,
                 timeout: input.timeout,
-                connect_timeout: 0,
-                with_client: client.is_some(),
+                connect_timeout,
                 local: None,
                 tls: None,
                 tls_callbacks: None,
@@ -356,49 +287,36 @@ fn start<T: 'static>(
                 default_proxy,
                 proxy_authentication: None,
             };
-            if let Some((client, connect_timeout)) = client {
-                opening.connect_timeout = connect_timeout;
-                opening.local = local_address::SocketOptions::read(
-                    caller,
-                    Some(&client),
-                    Some(runtime),
-                    input.release,
-                )?;
-                if let Some(fields) = &input.fields {
-                    opening.proxy =
-                        cookies::register(caller, client, &input.address, fields, runtime)?;
-                } else if input.direct == 0 || opening.default_proxy.is_some() {
-                    opening.proxy =
-                        cookies::register_proxy(caller, client, &input.address, runtime)?;
-                }
-                if input.direct == 0
-                    && !opening
-                        .proxy
-                        .as_deref()
-                        .is_some_and(cookies::Source::selects_proxy)
-                {
-                    return finish_start(
-                        caller,
-                        Err((
-                            status::UNSUPPORTED,
-                            "WebSocket proxy selector unavailable".into(),
-                        )),
-                        runtime,
-                    );
-                }
-                if opening
+            opening.local =
+                local_address::SocketOptions::read(caller, &client, runtime, input.release)?;
+            opening.proxy =
+                cookies::register(caller, client, &input.address, &input.fields, runtime)?;
+            if input.direct == 0
+                && !opening
                     .proxy
                     .as_deref()
-                    .is_some_and(cookies::Source::proxy_authenticates)
-                {
-                    opening.proxy_authentication =
-                        Some(asynchronous::get_or_create(caller, &client)?);
-                }
-                if opening.options.secure {
-                    opening.tls = Some(super::tls_settings(caller, Some(&client))?);
-                    opening.tls_callbacks =
-                        handshake::register(caller, client, &input.address, runtime)?;
-                }
+                    .is_some_and(cookies::Source::selects_proxy)
+            {
+                return finish_start(
+                    caller,
+                    Err((
+                        status::UNSUPPORTED,
+                        "WebSocket proxy selector unavailable".into(),
+                    )),
+                    runtime,
+                );
+            }
+            if opening
+                .proxy
+                .as_deref()
+                .is_some_and(cookies::Source::proxy_authenticates)
+            {
+                opening.proxy_authentication = Some(asynchronous::get_or_create(caller, &client)?);
+            }
+            if opening.options.secure {
+                opening.tls = Some(super::tls_settings(caller, &client)?);
+                opening.tls_callbacks =
+                    handshake::register(caller, client, &input.address, runtime)?;
             }
             Ok(opening)
         }
@@ -463,7 +381,7 @@ fn poll<T>(
     handle: &Handle,
     chars: &GuestArray,
     fields: &GuestArray,
-    security: Option<PollSecurity<'_>>,
+    (text, template): PollSecurity<'_>,
     runtime: fn(&mut T) -> &mut Runtime,
 ) -> Result<(Poll, Option<Rooted<StructRef>>)> {
     let task = object::<Task, _>(caller, handle)?;
@@ -526,7 +444,7 @@ fn poll<T>(
             body,
             session,
         } => {
-            if let (Some((text, template)), Some(session)) = (security, session) {
+            if let Some(session) = session {
                 ssl = Some(session::guest(
                     caller,
                     session,
@@ -637,14 +555,7 @@ impl Options {
         self,
         input: &OpeningInput,
         runtime: &Runtime,
-        has_client: bool,
     ) -> std::result::Result<(Self, Option<DefaultProxy>), (i32, String)> {
-        if self.secure && !has_client {
-            return Err((
-                status::UNSUPPORTED,
-                "WebSocket TLS transport is unsupported".into(),
-            ));
-        }
         let selected = if input.direct == 1 {
             let scheme = if self.secure { "https" } else { "http" };
             super::proxy::select(runtime, scheme, &self.tunnel_host, input.release)
@@ -652,12 +563,6 @@ impl Options {
         } else {
             None
         };
-        if !has_client && (input.direct == 0 || selected.is_some()) {
-            return Err((
-                status::UNSUPPORTED,
-                "WebSocket proxy transport is unsupported".into(),
-            ));
-        }
         let proxy = selected.and_then(|(kind, host, port)| {
             (kind == http_proxy::HTTP).then(|| DefaultProxy {
                 endpoint: Endpoint::new(host, port),
@@ -673,7 +578,6 @@ async fn open(opening: Opening) -> Outcome {
         mut options,
         timeout,
         connect_timeout,
-        with_client,
         local,
         tls,
         tls_callbacks,
@@ -776,10 +680,9 @@ async fn open(opening: Opening) -> Outcome {
     let transport = if let Some(deadline) = connect_deadline {
         match time::timeout_at(deadline, connect).await {
             Ok(result) => result,
-            Err(_) if with_client => {
+            Err(_) => {
                 return Outcome::Failure(status::CONNECT_TIMEOUT, "HTTP connect timed out".into());
             }
-            Err(_) => return Outcome::Failure(status::TIMEOUT, "request timed out".into()),
         }
     } else {
         connect.await
@@ -822,7 +725,6 @@ async fn open(opening: Opening) -> Outcome {
     let result = if let Some(deadline) = request_deadline {
         match time::timeout_at(deadline, upgrade).await {
             Ok(result) => result,
-            Err(_) => return Outcome::Failure(status::TIMEOUT, "request timed out".into()),
         }
     } else {
         upgrade.await

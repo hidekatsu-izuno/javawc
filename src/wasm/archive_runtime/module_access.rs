@@ -5,8 +5,6 @@ use std::collections::{BTreeMap, BTreeSet};
 use lz4_flex::frame::{FrameDecoder, FrameEncoder, FrameInfo};
 use serde::{Deserialize, Serialize};
 
-pub const SECTION: &str = "javawc.module-access";
-pub const READABILITY_SECTION: &str = "javawc.module-readability";
 pub const NATIVE_SECTION: &str = "javawc.module-native-access";
 pub const MODULE_NAME: usize = 0;
 pub const MODULE_LOADER: usize = 1;

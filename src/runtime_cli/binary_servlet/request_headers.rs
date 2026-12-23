@@ -12,11 +12,6 @@ pub(super) fn link(linker: &mut Linker<Host>) -> Result<()> {
     linker.func_wrap(MODULE, Import::ServletRequestHeaders.name(), headers)?;
     linker.func_wrap(
         MODULE,
-        Import::ServletRequestLocales.name(),
-        super::request_locales::locales,
-    )?;
-    linker.func_wrap(
-        MODULE,
         Import::ServletRequestLocalePreferences.name(),
         super::request_locales::limited_locales,
     )?;

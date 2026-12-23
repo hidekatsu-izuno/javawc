@@ -279,10 +279,7 @@ pub(super) fn bind<'m, T: 'static>(
                 if array_classes::call_registered_proxy(&mut caller, state, object, args, results)? {
                     return Ok(());
                 }
-                // Older application images did not register EventHandler.
-                if !event_handler {
-                    wasmtime::bail!("missing method handle proxy origin");
-                }
+                wasmtime::bail!("missing proxy origin");
             }
             if let Some(owner) = Owner::of(&class)
                 && let Some(query) = owner.find(

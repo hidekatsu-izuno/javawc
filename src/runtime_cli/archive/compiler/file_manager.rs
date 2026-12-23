@@ -68,25 +68,6 @@ pub(super) fn link<T: 'static>(
             string_array(&mut caller, paths, chars, string, expanded)
         },
     )?;
-    // Older images return fewer arrays and report all errors as FindException.
-    linker.func_wrap(
-        MODULE,
-        Import::JavaCompilerModuleServices.name(),
-        move |caller: Caller<'_, T>, paths: GuestArray, release: i32,
-              chars: GuestArray, string: Rooted<StructRef>| {
-            let (paths, names, _, error, _) = resolve_services(caller, runtime, paths, release, chars, string)?;
-            Ok::<_, wasmtime::Error>((paths, names, error))
-        },
-    )?;
-    linker.func_wrap(
-        MODULE,
-        Import::JavaCompilerModuleBindings.name(),
-        move |caller: Caller<'_, T>, paths: GuestArray, release: i32,
-              chars: GuestArray, string: Rooted<StructRef>| {
-            let (paths, names, explicit, error, _) = resolve_services(caller, runtime, paths, release, chars, string)?;
-            Ok::<_, wasmtime::Error>((paths, names, explicit, error))
-        },
-    )?;
     linker.func_wrap(
         MODULE,
         Import::JavaCompilerResolveServices.name(),

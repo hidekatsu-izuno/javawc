@@ -21,36 +21,13 @@ pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
         Import::HttpHeaderFirstValue.name(),
         |mut caller: Caller<'_, T>, pairs: GuestArray, name: GuestArray, release: i32| {
             let wanted = units(&mut caller, &name)?;
-            Ok(select(&mut caller, &pairs, &wanted, release, true)?
-                .pop()
-                .map(|(_, value)| value))
-        },
-    )?;
-    linker.func_wrap(
-        MODULE,
-        Import::HttpHeaderCanonicalName.name(),
-        |mut caller: Caller<'_, T>, pairs: GuestArray, name: GuestArray, release: i32| {
-            let wanted = units(&mut caller, &name)?;
-            Ok(select(&mut caller, &pairs, &wanted, release, true)?
-                .pop()
-                .map(|(name, _)| name))
-        },
-    )?;
-    linker.func_wrap(
-        MODULE,
-        Import::HttpHeaderValues.name(),
-        |mut caller: Caller<'_, T>,
-         pairs: GuestArray,
-         template: GuestArray,
-         name: Rooted<StructRef>,
-         release: i32| {
-            let wanted = array_field(&mut caller, &name, 0)?;
-            let wanted = units(&mut caller, &wanted)?;
-            let matches = select(&mut caller, &pairs, &wanted, release, false)?
-                .into_iter()
-                .map(|(_, value)| Ok(structure(struct_like(&mut caller, &name, &[entry(value)])?)))
-                .collect::<Result<Vec<_>>>()?;
-            array(&mut caller, &template, &matches)
+            let case = CaseData::load(release)?;
+            for (key, value) in pair_arrays(&mut caller, &pairs)? {
+                if insensitive_order(&units(&mut caller, &key)?, &wanted, &case, release).is_eq() {
+                    return Ok(Some(value));
+                }
+            }
+            Ok(None)
         },
     )?;
     linker.func_wrap(
@@ -128,26 +105,6 @@ pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
         },
     )?;
     Ok(())
-}
-
-fn select<T>(
-    caller: &mut Caller<'_, T>,
-    pairs: &GuestArray,
-    wanted: &[u16],
-    release: i32,
-    first: bool,
-) -> Result<Vec<(GuestArray, GuestArray)>> {
-    let case = CaseData::load(release)?;
-    let mut matches = Vec::new();
-    for (key, value) in pair_arrays(caller, pairs)? {
-        if insensitive_order(&units(caller, &key)?, wanted, &case, release).is_eq() {
-            matches.push((key, value));
-            if first {
-                break;
-            }
-        }
-    }
-    Ok(matches)
 }
 
 struct Header {

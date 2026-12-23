@@ -866,6 +866,7 @@ impl Method {
         (Scrollbar,"getAccessibleContext","()Ljavax/accessibility/AccessibleContext;") => Self::Accessible("SCROLL_BAR"),
         (Scrollbar,"getValueIsAdjusting","()Z") => Self::Get(BASE+7),
         (Scrollbar,"setValueIsAdjusting","(Z)V") => Self::Control(Control::Adjusting),
+        (Scrollbar,"setOrientation","(I)V") => Self::Control(Control::BarOrientation),
         (Scrollbar,"getOrientation","()I") => Self::Get(BASE),
         (Scrollbar,"getValue","()I") => Self::Get(BASE+1),
         (Scrollbar,"getVisibleAmount" | "getVisible","()I") => Self::Get(BASE+2),

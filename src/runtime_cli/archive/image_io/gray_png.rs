@@ -267,23 +267,6 @@ impl Samples {
 pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
     linker.func_wrap(
         MODULE,
-        "image-png-samples",
-        |c: Caller<'_, T>,
-         pixels: GuestArray,
-         width: i32,
-         height: i32,
-         kind: i32,
-         stride: i32,
-         base: i32,
-         options: Option<GuestArray>,
-         template: GuestArray| {
-            encode(
-                c, pixels, width, height, kind, stride, base, options, template, None, None,
-            )
-        },
-    )?;
-    linker.func_wrap(
-        MODULE,
         Import::ImagePngSamples.name(),
         |c: Caller<'_, T>,
          pixels: GuestArray,

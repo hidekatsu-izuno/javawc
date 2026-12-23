@@ -1,4 +1,4 @@
-use crate::runtime_cli::archive::object::{Payload as _, PayloadType as _};
+use crate::runtime_cli::archive::object::Payload as _;
 
 use std::{io, sync::Arc};
 
@@ -315,11 +315,6 @@ impl Update {
         let Some(mut update) = Self::decode(caller, 1, endpoint, ciphers, alpn)? else {
             return Ok(None);
         };
-        // Older compiled modules have a shorter SSLParameters layout.
-        if parameters
-            .ty(&*caller)?
-            .payload_field(jca::PARAMETERS_GROUPS)
-            .is_some()
         {
             let mut names = |field| -> Result<_> {
                 array_field(caller, parameters, field)?
@@ -333,10 +328,6 @@ impl Update {
         }
         update.server_names = server_names(caller, parameters)?;
         update.packet_size = packet_size(caller, parameters)?;
-        if parameters
-            .ty(&*caller)?
-            .payload_field(jca::PARAMETERS_SNI_MATCHERS)
-            .is_some()
         {
             let value = parameters.payload_field(&mut *caller, jca::PARAMETERS_SNI_MATCHERS)?;
             if let Some(value) = value.anyref().flatten() {
@@ -351,16 +342,10 @@ impl Update {
         update.client_auth = parameters
             .payload_field(&mut *caller, jca::PARAMETERS_CLIENT_AUTH)?
             .i32();
-        if parameters
-            .ty(&*caller)?
-            .payload_field(jca::PARAMETERS_CIPHER_ORDER)
-            .is_some()
-        {
-            update.prefer_local_cipher_order = parameters
-                .payload_field(&mut *caller, jca::PARAMETERS_CIPHER_ORDER)?
-                .i32()
-                .map(|value| value != 0);
-        }
+        update.prefer_local_cipher_order = parameters
+            .payload_field(&mut *caller, jca::PARAMETERS_CIPHER_ORDER)?
+            .i32()
+            .map(|value| value != 0);
         Ok(Some(update))
     }
 
@@ -416,13 +401,6 @@ pub(in crate::runtime_cli::archive) fn packet_size<T>(
     caller: &mut Caller<'_, T>,
     parameters: &Rooted<StructRef>,
 ) -> Result<Option<usize>> {
-    if parameters
-        .ty(&*caller)?
-        .payload_field(jca::PARAMETERS_PACKET_SIZE)
-        .is_none()
-    {
-        return Ok(None);
-    }
     Ok(parameters
         .payload_field(&mut *caller, jca::PARAMETERS_PACKET_SIZE)?
         .i32()
@@ -433,13 +411,6 @@ pub(in crate::runtime_cli::archive) fn server_names<T>(
     caller: &mut Caller<'_, T>,
     parameters: &Rooted<StructRef>,
 ) -> Result<Option<Arc<[ServerName]>>> {
-    if parameters
-        .ty(&*caller)?
-        .payload_field(jca::PARAMETERS_SERVER_NAMES)
-        .is_none()
-    {
-        return Ok(None);
-    }
     let value = parameters.payload_field(&mut *caller, jca::PARAMETERS_SERVER_NAMES)?;
     let Some(list) = value.anyref().flatten() else {
         return Ok(None);

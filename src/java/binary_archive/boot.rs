@@ -419,8 +419,6 @@ struct Command {
     jar_only: bool,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     startup: BTreeMap<String, String>,
-    // Older artifacts carry no target release in this section.
-    #[serde(default)]
     release: Option<u16>,
     properties: BTreeMap<String, String>,
     args: Option<String>,
@@ -529,9 +527,7 @@ pub fn boot_launch(
             system.insert(key.to_owned(), value);
         }
     }
-    if let Some(release) = command.release {
-        add_profile_defaults(system, release);
-    }
+    add_profile_defaults(system, command.release.context("missing Boot target release")?);
     command.prepare(system, env)?;
     let lookup = |key: &str| command.lookup(key, system, env);
     let mut args = Vec::new();

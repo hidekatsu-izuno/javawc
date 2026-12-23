@@ -55,7 +55,7 @@ pub(super) fn link<T: 'static>(
                 Ok(key) => {
                     let text = units(&mut caller, &value)?;
                     let value = super::char_array_from_slice(&mut caller, &value, trim(&text))?;
-                    Ok((Some(add(&mut caller, fields, name, value, &key, replace != 0, true)?), None))
+                    Ok((Some(add(&mut caller, fields, name, value, &key, replace != 0)?), None))
                 }
                 Err(message) => Ok((None, Some(message))),
             }
@@ -298,19 +298,6 @@ pub(super) fn url_user_agent(runtime: &mut Runtime, release: i32) -> HeaderValue
         .clone()
 }
 
-pub(super) fn add_legacy<T>(
-    caller: &mut Caller<'_, T>,
-    fields: GuestArray,
-    name: GuestArray,
-    value: GuestArray,
-    replace: bool,
-) -> Result<Option<GuestArray>> {
-    let Some((key, _)) = parse_legacy(caller, &name, &value)? else {
-        return Ok(None);
-    };
-    add(caller, fields, name, value, &key, replace, false).map(Some)
-}
-
 fn add<T>(
     caller: &mut Caller<'_, T>,
     fields: GuestArray,
@@ -318,13 +305,12 @@ fn add<T>(
     value: GuestArray,
     key: &HeaderName,
     replace: bool,
-    keep_case: bool,
 ) -> Result<GuestArray> {
     let mut entries = Vec::new();
     let mut found = false;
     for (existing, existing_value) in pair_arrays(caller, &fields)? {
         let same_name = string(caller, &existing)?.eq_ignore_ascii_case(key.as_str());
-        if same_name && keep_case && !found {
+        if same_name && !found {
             name = existing;
             found = true;
         }

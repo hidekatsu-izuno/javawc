@@ -85,59 +85,22 @@ pub(super) const fn services<T: 'static>() -> &'static [super::Service<T>] {
 fn link_decoders<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
     linker.func_wrap(
         MODULE,
-        "image-decode",
-        |caller: Caller<'_, T>, input: Rooted<ExternRef>, release: i32, template: GuestArray| {
-            decode(
-                caller,
-                input,
-                release,
-                template,
-                &mut indexed::Output::legacy(),
-            )
+        Import::ImageDecode.name(),
+        move |caller: Caller<'_, T>,
+              input: Rooted<ExternRef>,
+              release: i32,
+              template: GuestArray|
+              -> Result<_> {
+            let mut palette = indexed::Output::default();
+            let (pixels, width, height, kind) =
+                decode(caller, input, release, template, &mut palette)?;
+            Ok((pixels, width, height, kind, palette.table))
         },
     )?;
-    for (name, layouts) in [
-        ("image-decode-palette", false),
-        (Import::ImageDecode.name(), true),
-    ] {
-        linker.func_wrap(
-            MODULE,
-            name,
-            move |caller: Caller<'_, T>,
-                  input: Rooted<ExternRef>,
-                  release: i32,
-                  template: GuestArray|
-                  -> Result<_> {
-                let mut palette = indexed::Output::default();
-                palette.layouts = layouts;
-                let (pixels, width, height, kind) =
-                    decode(caller, input, release, template, &mut palette)?;
-                Ok((pixels, width, height, kind, palette.table))
-            },
-        )?;
-    }
-
     Ok(())
 }
 
 fn link_encoders<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
-    linker.func_wrap(
-        MODULE,
-        "image-encode",
-        |caller: Caller<'_, T>,
-         name: GuestArray,
-         pixels: GuestArray,
-         width: i32,
-         height: i32,
-         kind: i32,
-         release: i32,
-         options: Option<GuestArray>,
-         template: GuestArray| {
-            encode(
-                caller, name, pixels, width, height, kind, release, options, template, None, None,
-            )
-        },
-    )?;
     linker.func_wrap(
         MODULE,
         Import::ImageEncode.name(),
@@ -176,7 +139,6 @@ fn decode<T>(
     }
     if format == ImageFormat::Bmp
         && let Some(raster) = bmp::Raster::open(bytes)
-        && (palette.enabled() || raster.colors.is_empty())
     {
         palette.set(&mut caller, template, &raster.colors)?;
         return raster.into_guest(&mut caller, template);
@@ -201,7 +163,7 @@ fn decode<T>(
     }
     if format == ImageFormat::Png
         && let Some((reader, layout, colors)) =
-            gray_png::Samples::reader(bytes, false, release != 8, palette.enabled())
+            gray_png::Samples::reader(bytes, false, release != 8, true)
     {
         palette.set(&mut caller, template, &colors)?;
         return reader::full_samples(&mut caller, template, reader, layout);
@@ -228,7 +190,7 @@ fn decode<T>(
         (planes.as_slice(), w, h, CMYK8)
     } else {
         let decoded = if tiff {
-            match tiff::decode_for(bytes, 0, None, palette.enabled(), None) {
+            match tiff::decode_for(bytes, 0, None, true, None) {
                 Some(tiff::Decoded::Samples(samples)) => {
                     palette.set(&mut caller, template, &samples.colors)?;
                     return samples.into_guest(&mut caller, template);
@@ -294,7 +256,7 @@ fn decode<T>(
         result.copy_i32_range_from_slice(&mut caller, offset, dst)?;
         offset += dst.len() as u32;
     }
-    let kind = if tiff && palette.layouts && matches!(kind, 5..=7) {
+    let kind = if tiff && matches!(kind, 5..=7) {
         kind | javawc::wasm::archive_runtime::image_storage::TIFF_LAYOUT
     } else {
         kind
@@ -351,9 +313,7 @@ fn encode<T>(
     }
     let mut params = [1, 0, 0, 0, 0, width, height, 1, 1, 0, 0, 75, 0, 0, 0, 0, 3];
     if let Some(options) = options {
-        // Older compiled writers have no BMP orientation slot.
-        let len = (options.len(&caller)? as usize).clamp(12, params.len());
-        options.copy_i32_range_to_slice(&mut caller, 0, &mut params[..len])?;
+        options.copy_i32_range_to_slice(&mut caller, 0, &mut params)?;
     }
     let [
         compression,
@@ -472,7 +432,6 @@ fn encode<T>(
     };
     if format == Some(ImageFormat::Bmp) {
         let output = bmp::Output {
-            // Older Wasm modules pass an array converted by getRGB.
             kind: if bmp_raw { kind } else { 5 },
             width,
             height,

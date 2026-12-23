@@ -69,13 +69,19 @@ pub(in crate::wasm::bytecode::desktop::widgets) fn property<R: Read + Seek>(
         let ty = l.classes.load_builtin(STATE);
         c.push(Call(l.initialize(ty)));
         let value = l.object_constant(STATE, key).index;
+        // A scrollbar always has one of the two orientation states.
+        let off = if key == "VERTICAL" {
+            GlobalGet(l.object_constant(STATE, "HORIZONTAL").index)
+        } else {
+            NIL
+        };
         c.extend([
             GlobalGet(value),
-            NIL,
+            off.clone(),
             LocalGet(old),
             TypedSelect(PAYLOAD),
             GlobalGet(value),
-            NIL,
+            off,
         ]);
         field(class, slot, node, c);
         c.push(TypedSelect(PAYLOAD));

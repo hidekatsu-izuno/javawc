@@ -546,12 +546,5 @@ pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
                 .context("invalid URI port value")
         },
     )?;
-    linker.func_wrap(
-        abi::MODULE,
-        Import::UriHttpAddress.name(),
-        |mut caller: Caller<'_, T>, text: GuestArray, metadata: Option<GuestArray>| {
-            request_address(&mut caller, text, metadata)
-        },
-    )?;
     Ok(())
 }

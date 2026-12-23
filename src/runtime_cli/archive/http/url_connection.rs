@@ -615,7 +615,6 @@ pub(super) fn link<T: 'static>(
     auth::link(linker, runtime)?;
     cookie_stream::link(linker, runtime)?;
     for (import, supports_proxy_auth) in [
-        (Import::HttpUrlProxy, false),
         (Import::HttpUrlAuthenticatedProxy, true),
         (Import::HttpUrlSocksProxy, false),
     ] {
@@ -640,7 +639,6 @@ pub(super) fn link<T: 'static>(
                     route.set_user(user);
                     endpoint.socks = Some(route);
                 }
-                // Older Wasm callers can only issue SERVER callbacks.
                 let rules = proxy::AuthenticationRules::new(&runtime(caller.data_mut()).properties);
                 let mut state = connection(&caller, &reference)?
                     .lock_unpoisoned();
@@ -701,19 +699,6 @@ pub(super) fn link<T: 'static>(
                     auth: auth::State::default(),
                 }),
             )
-        },
-    )?;
-    linker.func_wrap(
-        abi::MODULE,
-        Import::OpenHttpUrlOutput.name(),
-        |mut caller: Caller<'_, T>, reference: Rooted<ExternRef>| {
-            let stream = connection(&caller, &reference)?
-                .lock_unpoisoned()
-                .output();
-            match stream {
-                Ok(stream) => Ok((0, Some(ExternRef::new(&mut caller, stream)?))),
-                Err(status) => Ok((status, None)),
-            }
         },
     )?;
     output::link(linker)?;

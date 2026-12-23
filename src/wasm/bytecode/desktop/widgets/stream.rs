@@ -335,6 +335,7 @@ pub(in crate::wasm::bytecode) fn restore_children<R: Read + Seek>(
     Ok(())
 }
 
+pub(in crate::wasm::bytecode) const BAR: Builtin = Builtin::Desktop(Scrollbar);
 pub(in crate::wasm::bytecode) const LABEL: Builtin = Builtin::Desktop(Label);
 pub(in crate::wasm::bytecode) const BUTTON: Builtin = Builtin::Desktop(Button);
 pub(in crate::wasm::bytecode) const CHECKBOX: Builtin = Builtin::Desktop(Checkbox);
@@ -342,6 +343,13 @@ pub(in crate::wasm::bytecode) const GROUP: Builtin = Builtin::Desktop(CheckboxGr
 
 pub(in crate::wasm::bytecode) fn control_slot(owner: Builtin, name: &str) -> Option<u32> {
     Some(match (owner, name) {
+        (BAR, "orientation") => BASE,
+        (BAR, "value") => BASE + 1,
+        (BAR, "visibleAmount") => BASE + 2,
+        (BAR, "minimum") => BASE + 3,
+        (BAR, "maximum") => BASE + 4,
+        (BAR, "lineIncrement") => BASE + 5,
+        (BAR, "pageIncrement") => BASE + 6,
         (LABEL, "alignment") => COLUMNS,
         (LABEL, "text") | (BUTTON | CHECKBOX, "label") => TEXT,
         (BUTTON, "actionCommand") => COMMAND,
@@ -357,6 +365,7 @@ pub(in crate::wasm::bytecode) fn groups(owner: Builtin) -> &'static [ListenerGro
     match owner {
         BASE_CLASS => &GROUPS,
         CONTAINER => &CONTAINER_GROUPS,
+        BAR => &[&[("adjustmentL", ITEMS, "Adjustment")]],
         BUTTON => &[&[("actionL", LISTENERS, "Action")]],
         CHECKBOX => &[&[("itemL", ITEMS, "Item")]],
         _ => &[],

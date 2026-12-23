@@ -8,27 +8,19 @@ const UNKNOWN: i32 = -1;
 
 fn slots<T>(c: &mut Caller<'_, T>, a: &Option<GuestArray>) -> Result<Vec<i32>> {
     let Some(a) = a else { return Ok(Vec::new()) };
-    // Earlier guests used byte snapshots and encoded UNKNOWN as 0xff.
-    let legacy = match a.ty(&*c)?.element_type() {
-        StorageType::I8 => true,
-        StorageType::ValType(ValType::I32) => false,
-        _ => wasmtime::bail!("invalid local snapshot"),
-    };
+    ensure!(
+        matches!(
+            a.ty(&*c)?.element_type(),
+            StorageType::ValType(ValType::I32)
+        ),
+        "invalid local snapshot"
+    );
     ensure!(a.len(&*c)? <= 65535, "invalid local count");
-    Ok(a.elems(c)?
-        .map(|v| {
-            let tag = v.unwrap_i32();
-            if legacy { i32::from(tag as i8) } else { tag }
-        })
-        .collect())
+    Ok(a.elems(c)?.map(|v| v.unwrap_i32()).collect())
 }
 
 fn tags_array<T>(c: &mut Caller<'_, T>, template: &GuestArray, tags: &[i32]) -> Result<GuestArray> {
     let ty = template.ty(&*c)?;
-    if matches!(ty.element_type(), StorageType::I8) {
-        let bytes = tags.iter().map(|&tag| tag as u8).collect::<Vec<_>>();
-        return crate::runtime_cli::http_io::bytes_array(c, template, &bytes);
-    }
     ensure!(
         matches!(ty.element_type(), StorageType::ValType(ValType::I32)),
         "invalid local template"
@@ -106,38 +98,6 @@ fn store<T>(
     tags_array(&mut c, &template, &v)
 }
 
-fn join<T>(
-    mut c: Caller<'_, T>,
-    old: Option<GuestArray>,
-    incoming: Option<GuestArray>,
-) -> Result<Option<GuestArray>> {
-    if old.is_none() || incoming.is_none() {
-        return Ok(None);
-    }
-    let mut a = slots(&mut c, &old)?;
-    let b = slots(&mut c, &incoming)?;
-    if a == b {
-        return Ok(old);
-    }
-    a.truncate(b.len());
-    for i in 0..a.len() {
-        if a[i] == 5 && b[i] >= 9 {
-            a[i] = b[i];
-        } else if a[i] >= 9 && b[i] == 5 {
-            continue;
-        } else if a[i] != b[i] || (a[i] == SECOND && (i == 0 || !matches!(a[i - 1], 3 | 4))) {
-            a[i] = TOP;
-        }
-    }
-    while a.last() == Some(&TOP) {
-        a.pop();
-    }
-    if a.is_empty() {
-        return Ok(None);
-    }
-    tags_array(&mut c, old.as_ref().unwrap(), &a).map(Some)
-}
-
 // Verification entries use one item even for two-slot long and double.
 // A zero result delegates to the same_locals encoding in the guest.
 fn frame<T>(
@@ -177,21 +137,23 @@ fn frame<T>(
 pub(super) fn link<T: 'static>(l: &mut Linker<T>) -> Result<()> {
     l.func_wrap(MODULE, Import::ClassFileLoadLocal.name(), load::<T>)?;
     l.func_wrap(MODULE, Import::ClassFileStoreLocal.name(), store::<T>)?;
-    l.func_wrap(MODULE, Import::ClassFileJoinLocals.name(), join::<T>)?;
     l.func_wrap(MODULE, Import::ClassFileFrameLocals.name(), frame::<T>)?;
     Ok(())
 }
 
 #[test]
-fn legacy_frame_snapshots() -> Result<()> {
+fn frame_snapshots() -> Result<()> {
     use wasmtime::{ArrayType, Config, Engine, FieldType, Mutability, Store};
     let engine = Engine::new(Config::new().wasm_gc(true))?;
     let mut linker = Linker::new(&engine);
     link(&mut linker)?;
     let mut c = Store::new(&engine, ());
-    let ty = ArrayType::new(&engine, FieldType::new(Mutability::Var, StorageType::I8));
+    let ty = ArrayType::new(
+        &engine,
+        FieldType::new(Mutability::Var, StorageType::ValType(ValType::I32)),
+    );
     let pre = ArrayRefPre::new(&mut c, ty);
-    let template = ArrayRef::new_from_i8_slice(&mut c, &pre, &[])?;
+    let template = ArrayRef::new_fixed(&mut c, &pre, &[])?;
     let store = linker
         .get(&mut c, MODULE, Import::ClassFileStoreLocal.name())
         .unwrap()

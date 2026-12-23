@@ -8,7 +8,6 @@ use super::{
     GuestArray, GuestObject, Outcome, Reply, array, bounds, number, require_callback, set_number,
     source, valid_range,
 };
-use crate::runtime_cli::archive::object::PayloadType;
 use crate::runtime_cli::{archive::base64::codec, http_io::GuestBytes};
 
 struct Encoder {
@@ -41,12 +40,10 @@ pub(super) fn write<T: 'static>(
     range: Option<Func>,
     chars: GuestArray,
 ) -> Result<Reply> {
-    // Older archive modules have only the destination in FilterOutputStream.
-    let shift = u32::from(wrapper.ty(&caller)?.payload_fields().len() > abi::BUFFER as usize + 1);
-    let release = number(&mut caller, &wrapper, abi::RELEASE + shift)?;
+    let release = number(&mut caller, &wrapper, abi::RELEASE + 1)?;
     let input = match operation {
         WRITE => {
-            if number(&mut caller, &wrapper, abi::CLOSED + shift)? != 0 {
+            if number(&mut caller, &wrapper, abi::CLOSED + 1)? != 0 {
                 return Outcome::Io("Stream is closed".into()).reply(&mut caller, &chars);
             }
             if release <= 17 && (offset < 0 || length < 0) {
@@ -73,30 +70,26 @@ pub(super) fn write<T: 'static>(
         array: require_callback(array)?.typed(&caller)?,
         range: require_callback(range)?.typed(&caller)?,
     };
-    let mut encoder = Encoder::load(&mut caller, &wrapper, shift)?;
+    let mut encoder = Encoder::load(&mut caller, &wrapper)?;
     let result = match input {
         Some(input) => encoder.write(&mut caller, &input, &output),
         None => encoder.finish(&mut caller, &output),
     };
-    encoder.store(&mut caller, &wrapper, shift)?;
+    encoder.store(&mut caller, &wrapper)?;
     result?;
     Ok((0, None))
 }
 
 impl Encoder {
-    fn load<T: 'static>(
-        caller: &mut Caller<'_, T>,
-        wrapper: &Rooted<StructRef>,
-        shift: u32,
-    ) -> Result<Self> {
+    fn load<T: 'static>(caller: &mut Caller<'_, T>, wrapper: &Rooted<StructRef>) -> Result<Self> {
         Ok(Self {
-            url: number(&mut *caller, wrapper, abi::DIALECT + shift)? == base64::URL,
-            padding: number(&mut *caller, wrapper, abi::PADDING + shift)? != 0,
-            width: usize::try_from(number(&mut *caller, wrapper, abi::WIDTH + shift)?)?,
-            column: usize::try_from(number(&mut *caller, wrapper, abi::COLUMN + shift)?)?,
-            tail: number(&mut *caller, wrapper, abi::TAIL + shift)?.to_be_bytes(),
-            newline: array(&mut *caller, wrapper, abi::NEWLINE + shift)?,
-            buffer: array(caller, wrapper, abi::BUFFER + shift)?,
+            url: number(&mut *caller, wrapper, abi::DIALECT + 1)? == base64::URL,
+            padding: number(&mut *caller, wrapper, abi::PADDING + 1)? != 0,
+            width: usize::try_from(number(&mut *caller, wrapper, abi::WIDTH + 1)?)?,
+            column: usize::try_from(number(&mut *caller, wrapper, abi::COLUMN + 1)?)?,
+            tail: number(&mut *caller, wrapper, abi::TAIL + 1)?.to_be_bytes(),
+            newline: array(&mut *caller, wrapper, abi::NEWLINE + 1)?,
+            buffer: array(caller, wrapper, abi::BUFFER + 1)?,
         })
     }
 
@@ -104,18 +97,12 @@ impl Encoder {
         &self,
         caller: &mut Caller<'_, T>,
         wrapper: &Rooted<StructRef>,
-        shift: u32,
     ) -> Result<()> {
-        set_number(
-            &mut *caller,
-            wrapper,
-            abi::COLUMN + shift,
-            self.column as i32,
-        )?;
+        set_number(&mut *caller, wrapper, abi::COLUMN + 1, self.column as i32)?;
         set_number(
             caller,
             wrapper,
-            abi::TAIL + shift,
+            abi::TAIL + 1,
             i32::from_be_bytes(self.tail),
         )
     }

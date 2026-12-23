@@ -197,7 +197,7 @@ fn native_transfer<R: Read + Seek>(
     code.extend([
         W::I64Const(-1),
         W::I32Const(i32::from(read)),
-        W::Call(linker.import(Import::NioChannelTransfer)),
+        W::Call(linker.import(Import::NioChannelTransferBuffer)),
         W::LocalTee(result),
         W::I32Const(abi::CLOSED),
         W::I32Eq,

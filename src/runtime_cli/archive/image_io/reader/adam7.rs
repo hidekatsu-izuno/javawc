@@ -80,7 +80,7 @@ pub(super) fn read<T>(
         &src.data,
         existing,
         gray_png::Layout::use_key(src.java8, target),
-        palette.enabled(),
+        true,
     ) {
         let mut layout = kind;
         if !existing {

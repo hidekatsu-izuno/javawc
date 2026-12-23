@@ -50,18 +50,16 @@ pub(super) fn link<T: 'static>(
             }
             Some(Failure::InvalidBytecode(message)) => {
                 let message = char_array(&mut caller, &chars, message.encode_utf16())?;
-                if let Some(throw) = caller
+                let throw = caller
                     .get_export(THROW_VERIFY_ERROR)
                     .and_then(Extern::into_func)
-                {
-                    throw.call(
-                        &mut caller,
-                        &[Val::AnyRef(Some(message.to_anyref()))],
-                        &mut [],
-                    )?;
-                }
-                // Older Wasm artifacts use the linkage error returned through this import.
-                Ok(Some(message))
+                    .context("missing VerifyError callback")?;
+                throw.call(
+                    &mut caller,
+                    &[Val::AnyRef(Some(message.to_anyref()))],
+                    &mut [],
+                )?;
+                wasmtime::bail!("VerifyError callback returned")
             }
         },
     )?;

@@ -418,7 +418,7 @@ pub(super) fn slots<R: Read + Seek>(
     }
     use serialization::platform::component;
     for owner in [component::BASE_CLASS, component::CONTAINER, component::LABEL,
-                  component::BUTTON, component::CHECKBOX] {
+                  component::BUTTON, component::CHECKBOX, component::BAR] {
         let Some(class) = linker.classes.loaded(owner.name()) else { continue };
         field(wire, wire_values::MIRROR, 1, &mut code);
         code.extend([
@@ -431,7 +431,7 @@ pub(super) fn slots<R: Read + Seek>(
             commit(slot_value, 2, linker, &mut code);
             code.extend([null(), W::LocalSet(slot_value), W::End]);
         }
-        if matches!(owner, component::LABEL | component::BUTTON | component::CHECKBOX) {
+        if matches!(owner, component::LABEL | component::BUTTON | component::CHECKBOX | component::BAR) {
             component::check_display(class, linker, &mut code)?;
         }
         if !component::groups(owner).is_empty() {

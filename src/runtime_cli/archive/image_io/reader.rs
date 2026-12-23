@@ -396,31 +396,18 @@ pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
 
     linker.func_wrap(
         MODULE,
-        "image-reader-read",
-        |c: Caller<'_, T>, handle: Rooted<ExternRef>, opts: GuestArray, template: GuestArray| {
-            read(c, handle, opts, template, &mut indexed::Output::legacy())
+        Import::ImageReaderRead.name(),
+        move |c: Caller<'_, T>,
+              handle: Rooted<ExternRef>,
+              opts: GuestArray,
+              template: GuestArray|
+              -> Result<_> {
+            let mut palette = indexed::Output::default();
+            let (pixels, x, y, width, height, kind) =
+                read(c, handle, opts, template, &mut palette)?;
+            Ok((pixels, x, y, width, height, kind, palette.table))
         },
     )?;
-    for (name, layouts) in [
-        ("image-reader-read-palette", false),
-        (Import::ImageReaderRead.name(), true),
-    ] {
-        linker.func_wrap(
-            MODULE,
-            name,
-            move |c: Caller<'_, T>,
-                  handle: Rooted<ExternRef>,
-                  opts: GuestArray,
-                  template: GuestArray|
-                  -> Result<_> {
-                let mut palette = indexed::Output::default();
-                palette.layouts = layouts;
-                let (pixels, x, y, width, height, kind) =
-                    read(c, handle, opts, template, &mut palette)?;
-                Ok((pixels, x, y, width, height, kind, palette.table))
-            },
-        )?;
-    }
     Ok(())
 }
 fn read<T>(
@@ -666,10 +653,7 @@ fn read<T>(
             && (reduced || existing)
             && matches!(src.data.get(24..26), Some([8, 2 | 6]))
             && adam7::static_image(&src.data);
-        // Legacy imports cannot return a custom palette. Keep their
-        // fallback conversion for files with a nonstandard color table.
         let stream_samples = !src.embedded
-            && (existing || palette.enabled())
             && matches!(src.data.get(25), Some(0 | 3 | 4))
             && adam7::static_image(&src.data);
         let mut extra = [0; BAND_OPTIONS - 16];
@@ -721,13 +705,7 @@ fn read<T>(
             Some(tiff::Window::Prototype) => (1, 1),
             None => (width, height),
         };
-        match tiff::decode_for(
-            &src.data,
-            offset,
-            dimensions,
-            palette.enabled(),
-            tiff_window,
-        ) {
+        match tiff::decode_for(&src.data, offset, dimensions, true, tiff_window) {
             Some(tiff::Decoded::Samples(s)) => {
                 if let Some(mapping) = &mut raster_mapping {
                     mapping.gray_input(s.layout.kind);
@@ -748,7 +726,7 @@ fn read<T>(
             &src.data,
             existing,
             gray_png::Layout::use_key(src.java8, options[12]),
-            palette.enabled(),
+            true,
         )
     } else {
         None
@@ -758,7 +736,6 @@ fn read<T>(
     {
         bmp::Raster::open(&src.data).filter(|r| {
             (r.width, r.height) == (width, height)
-                && (existing || palette.enabled() || r.colors.is_empty())
                 && (!existing || options[12] == r.kind)
                 && (raster_mapping.is_none() || r.kind == 5)
         })
@@ -842,7 +819,7 @@ fn read<T>(
         }
         let count = if passes[0] == 0 { passes[1] } else { 4 };
         let Some(indexed) = gif_codec::frame(&src.data, offset)
-            .and_then(|data| gif_codec::first_frame(data, count, palette.enabled()))
+            .and_then(|data| gif_codec::first_frame(data, count, true))
         else {
             return Ok(failed());
         };
@@ -1009,7 +986,7 @@ fn read<T>(
     } else {
         raster_kind.unwrap_or(kind)
     };
-    let kind = if src.tiff && !existing && palette.layouts && matches!(kind, 5..=7) {
+    let kind = if src.tiff && !existing && matches!(kind, 5..=7) {
         kind | javawc::wasm::archive_runtime::image_storage::TIFF_LAYOUT
     } else {
         kind

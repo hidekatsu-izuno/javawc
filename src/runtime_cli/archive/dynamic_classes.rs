@@ -23,7 +23,6 @@ mod public_methods;
 
 use std::{
     collections::{HashMap, HashSet, hash_map::Entry},
-    io::{Cursor, Read},
     ops::Range,
     sync::{Arc, Mutex},
 };
@@ -32,7 +31,7 @@ use javawc::{
     java::JavaVersion,
     wasm::{
         archive_runtime::{
-            CLASS_BINDINGS_SECTION, Import, MODULE, management as metrics,
+            Import, MODULE, management as metrics,
             method_metadata::{Owner as ReflectionOwner, Query as ReflectionQuery},
         },
         dynamic_class::{self, Class, ClassMetadata, ReflectionMetadata},
@@ -120,7 +119,6 @@ pub(super) struct DefinedClasses {
     builtin_reflection_images: builtin_reflection::Images,
     builtin_proxy_defaults: proxy_default::BuiltinImages,
     resolution_constructors: resolution_errors::Constructors,
-    bindings: Vec<zip::ZipArchive<Cursor<Vec<u8>>>>,
     archive_classes: linked_archive::ArchiveClasses,
     proxy_modules: proxy_modules::ProxyModules,
     constraints: constraints::LoadingConstraints,
@@ -216,21 +214,7 @@ impl DefinedClasses {
     }
 
     pub(super) fn register_bindings(&mut self, bytes: &[u8]) -> anyhow::Result<()> {
-        use wasmparser::{Parser, Payload};
-
-        // Only the general CLI can load legacy Wasm with ZIP class bindings.
-        // Native images always use the current packed resource section.
-        #[cfg(feature = "compiler")]
-        for payload in Parser::new(0).parse_all(bytes) {
-            if let Payload::CustomSection(section) = payload?
-                && section.name() == CLASS_BINDINGS_SECTION
-            {
-                let archive = zip::ZipArchive::new(Cursor::new(section.data().to_vec()))?;
-                self.bindings.push(archive);
-            }
-        }
-        self.archive_classes.read(bytes)?;
-        Ok(())
+        self.archive_classes.read(bytes)
     }
 
     pub(super) fn resources(&mut self) -> &mut javawc::wasm::archive_runtime::resources::Store {
@@ -238,21 +222,7 @@ impl DefinedClasses {
     }
 
     fn binding(&mut self, digest: &[u8; 32]) -> anyhow::Result<Option<Vec<u8>>> {
-        if let Some(bytes) = self.archive_classes.resources.class(digest, true)? {
-            return Ok(Some(bytes));
-        }
-        let member = dynamic_class::binding_member(digest);
-        for archive in &mut self.bindings {
-            let mut entry = match archive.by_name(&member) {
-                Ok(entry) => entry,
-                Err(zip::result::ZipError::FileNotFound) => continue,
-                Err(error) => return Err(error.into()),
-            };
-            let mut body = Vec::new();
-            entry.read_to_end(&mut body)?;
-            return Ok(Some(body));
-        }
-        Ok(None)
+        self.archive_classes.resources.class(digest, true)
     }
 
     fn prune(&mut self, epoch: u64) {
@@ -1988,8 +1958,6 @@ fn invocation_failure<T>(
         .iter()
         .position(|&candidate| name.as_deref() == Some(candidate))
         .unwrap_or(0);
-    // Older callers reconstruct the error from the status and detail.
-    // Typed callers also receive the original throwable, including its cause.
     Ok((0, 0, status + kind as i32, detail, value))
 }
 

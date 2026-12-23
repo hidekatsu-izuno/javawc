@@ -695,27 +695,6 @@ pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
     )?;
     linker.func_wrap(
         abi::MODULE,
-        Import::TextRanges.name(),
-        |mut c: Caller<'_, T>, h: Handle, start: f32, end: f32, template: GuestArray| {
-            let layout = get::<Layout, _>(&c, &h)?;
-            let mut ranges = Vec::new();
-            let mut inside = false;
-            for (index, &[a, b]) in layout.edges.iter().enumerate() {
-                let middle = (a + b) / 2.;
-                let selected = middle >= start.min(end) && middle < start.max(end);
-                if selected != inside {
-                    ranges.push(wasmtime::Val::I32(index as i32));
-                    inside = selected;
-                }
-            }
-            if inside {
-                ranges.push(wasmtime::Val::I32(layout.edges.len() as i32));
-            }
-            super::super::http::array(&mut c, &template, &ranges)
-        },
-    )?;
-    linker.func_wrap(
-        abi::MODULE,
         Import::TextHitTest.name(),
         |c: Caller<'_, T>,
          h: Handle,
@@ -817,8 +796,6 @@ pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
                     end
                 }
                 1 => layout.line_break_index(index, value),
-                // Earlier compiled images pass only the horizontal coordinate.
-                2 => layout.hit_test(value, 0., None),
                 _ => layout.navigate(index, op),
             })
         },
@@ -929,12 +906,10 @@ impl Layout {
         // Decorations and glyphs form a single area within each style run.
         // Keep undecorated Beziers intact and avoid joining neighboring runs.
         let mut decorated_runs = Vec::new();
-        if matches!(op, 0 | 5) {
+        if op == 5 {
             for run in 0..self.styles.len().max(1) {
                 let mut lines = path.clone();
-                // Older modules (op 0) append replacement shapes directly.
-                // New modules (op 5) union them with their own lines in the guest.
-                if op == 0 || !self.styles.get(run).is_some_and(|s| s.graphic.is_some()) {
+                if !self.styles.get(run).is_some_and(|s| s.graphic.is_some()) {
                     self.decorate(&mut lines, run, [x, y], Purpose::Outline);
                 }
                 decorated_runs.push((!lines.commands.is_empty()).then(|| (path.clone(), lines)));
@@ -978,7 +953,7 @@ impl Layout {
                     [(u + g.x + x) as f64, (v + g.y + y) as f64]
                 }
             };
-            if matches!(op, 0 | 5) {
+            if op == 5 {
                 // The guest appends the actual GraphicAttribute outline.
                 if graphic.is_some() {
                     continue;
@@ -1014,7 +989,7 @@ impl Layout {
             }
         }
         let purpose = match op {
-            0 | 5 => {
+            5 => {
                 for (mut ink, lines) in decorated_runs.into_iter().flatten() {
                     path2d::union_outline(&mut ink, &lines);
                     path.commands.append(&mut ink.commands);
@@ -1109,15 +1084,10 @@ fn styled<T>(
     let mut styles = Vec::new();
     let mut paragraph_metrics = None;
     let mut previous = 0;
-    // Older modules pass font/paint pairs. New modules also carry the
-    // guest graphic reference and a snapshot of its virtual measurements.
     let count = ends.len(&*c)?;
-    let stride = attrs
-        .len(&*c)?
-        .checked_div(count)
-        .context("empty text runs")?;
+    const STRIDE: u32 = 5;
     wasmtime::ensure!(
-        matches!(stride, 2 | 4 | 5) && attrs.len(&*c)? == count * stride,
+        count != 0 && count.checked_mul(STRIDE) == Some(attrs.len(&*c)?),
         "invalid run attributes"
     );
     let mut direction = None;
@@ -1127,7 +1097,7 @@ fn styled<T>(
         let end = ends.get(&mut *c, i)?.i32().context("run limit")? as usize;
         wasmtime::ensure!(previous < end && end <= text.len(), "invalid text run");
         let font = attrs
-            .get(&mut *c, stride * i)?
+            .get(&mut *c, STRIDE * i)?
             .anyref()
             .flatten()
             .context("run font")?
@@ -1137,51 +1107,35 @@ fn styled<T>(
         let field = font.payload_field(&mut *c, 3)?;
         let handle = field.externref().flatten().context("font face")?;
         let face = get::<Arc<Face>, _>(c, handle)?.clone();
-        let mut matrix = [1., 0., 0., 1., 0., 0.];
-        let mut script = 0;
-        let mut features = 0;
-        let mut tracking = 0.;
-        if stride == 5 {
-            let options = attrs
-                .get(&mut *c, stride * i + 4)?
-                .anyref()
-                .flatten()
-                .context("layout options")?
-                .as_array(&*c)?
-                .context("layout options array")?;
-            let option_count = options.len(&*c)?;
-            let mut read = |slot| options.get(&mut *c, slot)?.i32().context("layout option");
-            if i == 0 {
-                direction = match read(0)? {
-                    0 => Some(unicode_bidi::Level::ltr()),
-                    1 => Some(unicode_bidi::Level::rtl()),
-                    _ => None,
-                };
-                ratio = f32::from_bits(read(2)? as u32).clamp(0., 1.);
-            }
-            if option_count >= 4 {
-                features = read(3)?;
-            }
-            if option_count >= 5 {
-                tracking = f32::from_bits(read(4)? as u32);
-            }
-            if option_count >= 18 {
-                for (i, v) in matrix.iter_mut().enumerate() {
-                    let slot = 5 + 2 * i as u32;
-                    *v = f64::from_bits(
-                        read(slot)? as u32 as u64 | ((read(slot + 1)? as u64) << 32),
-                    );
-                }
-                script = read(17)?;
-            }
-            let level = read(1)?;
-            if (-61..=61).contains(&level) {
-                embeddings[previous..end].fill(level as u8);
-            }
+        let mut matrix = [0.; 6];
+        let options = attrs
+            .get(&mut *c, STRIDE * i + 4)?
+            .anyref()
+            .flatten()
+            .context("layout options")?
+            .as_array(&*c)?
+            .context("layout options array")?;
+        let mut read = |slot| options.get(&mut *c, slot)?.i32().context("layout option");
+        if i == 0 {
+            direction = match read(0)? {
+                0 => Some(unicode_bidi::Level::ltr()),
+                1 => Some(unicode_bidi::Level::rtl()),
+                _ => None,
+            };
+            ratio = f32::from_bits(read(2)? as u32).clamp(0., 1.);
         }
-        let graphic = if stride >= 4
-            && let Some(data) = attrs.get(&mut *c, stride * i + 3)?.anyref().flatten()
-        {
+        let features = read(3)?;
+        let tracking = f32::from_bits(read(4)? as u32);
+        for (i, v) in matrix.iter_mut().enumerate() {
+            let slot = 5 + 2 * i as u32;
+            *v = f64::from_bits(read(slot)? as u32 as u64 | ((read(slot + 1)? as u64) << 32));
+        }
+        let script = read(17)?;
+        let level = read(1)?;
+        if (-61..=61).contains(&level) {
+            embeddings[previous..end].fill(level as u8);
+        }
+        let graphic = if let Some(data) = attrs.get(&mut *c, STRIDE * i + 3)?.anyref().flatten() {
             let values = data.as_array(&*c)?.context("graphic metrics")?;
             let mut read = |n| values.get(&mut *c, n)?.f32().context("graphic metric");
             Some(Graphic {
@@ -1447,7 +1401,9 @@ fn assemble(
             );
             g.id as u32 == face.glyph(0x20)
         };
-        let char_width = if hidden_space || (g.id != -1 && spacing[i] == Spacing::Whitespace && text[i] > 0x20) {
+        let char_width = if hidden_space
+            || (g.id != -1 && spacing[i] == Spacing::Whitespace && text[i] > 0x20)
+        {
             let (strike, size, delta) = plain.unwrap_or_else(|| {
                 let style = &styles[styles.partition_point(|s| s.end <= i)];
                 (&style.strike, style.size, style.tracking)

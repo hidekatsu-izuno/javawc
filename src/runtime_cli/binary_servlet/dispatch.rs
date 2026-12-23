@@ -34,7 +34,6 @@ const ATTRIBUTE_FIELDS: [&str; 6] = [
 #[derive(Clone, Copy, Eq, PartialEq)]
 pub(super) enum DefaultServlet {
     ExistingFiles,
-    Synchronous,
     Redispatch,
 }
 
@@ -127,10 +126,6 @@ impl Routing {
         }
         let default_missing = match self.default_dispatch {
             DefaultServlet::ExistingFiles => false,
-            DefaultServlet::Synchronous => matches!(
-                kind,
-                abi::DISPATCH_REQUEST | abi::DISPATCH_FORWARD | abi::DISPATCH_INCLUDE
-            ),
             DefaultServlet::Redispatch => true,
         };
         let application = self.application(path);

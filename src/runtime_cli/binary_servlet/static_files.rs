@@ -24,9 +24,6 @@ const ALLOW: &str = "OPTIONS, GET, HEAD, POST";
 const UTF8_BOM: [u8; 3] = [0xEF, 0xBB, 0xBF];
 
 pub(super) fn link(linker: &mut Linker<Host>) -> wasmtime::Result<()> {
-    linker.func_wrap(abi::MODULE, Import::ServletStatic.name(), service)?;
-    linker.func_wrap(abi::MODULE, Import::ServletStaticPrepare.name(), prepare)?;
-    linker.func_wrap(abi::MODULE, Import::ServletStaticText.name(), text)?;
     linker.func_wrap(
         abi::MODULE,
         Import::ServletStaticTextChunk.name(),
@@ -34,18 +31,8 @@ pub(super) fn link(linker: &mut Linker<Host>) -> wasmtime::Result<()> {
     )?;
     linker.func_wrap(
         abi::MODULE,
-        Import::ServletStaticPlan.name(),
-        prepare_plan::<false, false>,
-    )?;
-    linker.func_wrap(
-        abi::MODULE,
-        Import::ServletStaticResponse.name(),
-        prepare_plan::<true, false>,
-    )?;
-    linker.func_wrap(
-        abi::MODULE,
         Import::ServletStaticRedispatch.name(),
-        prepare_plan::<true, true>,
+        prepare_plan,
     )?;
     linker.func_wrap(abi::MODULE, Import::ServletStaticHeader.name(), plan_header)?;
     linker.func_wrap(abi::MODULE, Import::ServletStaticPart.name(), plan_part)?;
@@ -60,7 +47,7 @@ enum GuestPlan {
     Missing(String),
 }
 
-fn prepare_plan<const REPORT_MISSING: bool, const ERROR_REDISPATCH: bool>(
+fn prepare_plan(
     mut caller: Caller<'_, Host>,
     token: i64,
     direct: i32,
@@ -78,9 +65,7 @@ fn prepare_plan<const REPORT_MISSING: bool, const ERROR_REDISPATCH: bool>(
     if exchange.token != token {
         return Ok((0, 0, 0, 0, None));
     }
-    if REPORT_MISSING
-        && let Some((status, message)) = missing_resource(web, exchange, ERROR_REDISPATCH)
-    {
+    if let Some((status, message)) = missing_resource(web, exchange) {
         let handle = message
             .map(|message| ExternRef::new(&mut caller, GuestPlan::Missing(message)))
             .transpose()?;
@@ -305,69 +290,6 @@ fn write_plan(
     Ok(())
 }
 
-// Older modules use the same bounded output path, without range negotiation.
-fn service(mut caller: Caller<'_, Host>, token: i64) -> wasmtime::Result<()> {
-    let Host {
-        routing,
-        exchange,
-        resources,
-        ..
-    } = caller.data_mut();
-    if let (Some(web), Some(exchange)) = (routing.web.as_ref(), exchange.as_mut())
-        && exchange.token == token
-        && let Some((path, file, head)) = select(web, exchange)
-    {
-        let entry = resources
-            .id(path)
-            .context("missing static file catalogue entry")?;
-        let plan = Plan::full(file.len());
-        apply_plan(file, exchange.body.is_empty(), &plan, exchange)?;
-        if !head && !file.is_empty() {
-            return write_plan(&mut caller, token, entry, &plan);
-        }
-    }
-    flush_pending(&mut caller, token)?;
-    Ok(())
-}
-
-fn prepare(mut caller: Caller<'_, Host>, token: i64, direct: i32) -> wasmtime::Result<(i32, i32)> {
-    let Host {
-        archive,
-        routing,
-        exchange,
-        resources,
-        ..
-    } = caller.data_mut();
-    let (Some(web), Some(exchange)) = (routing.web.as_ref(), exchange.as_mut()) else {
-        return Ok((0, 0));
-    };
-    if exchange.token != token {
-        return Ok((0, 0));
-    }
-    let Some((path, file, head)) = select(web, exchange) else {
-        return Ok((0, 0));
-    };
-    if direct != 0 && (head || file.is_empty() || exchange.output != Mode::Writer) {
-        let plan = Plan::full(file.len());
-        apply_plan(file, exchange.body.is_empty(), &plan, exchange)?;
-        if !head && !file.is_empty() {
-            exchange.output = Mode::Stream;
-            let entry = resources
-                .id(path)
-                .context("missing static file catalogue entry")?;
-            write_plan(&mut caller, token, entry, &plan)?;
-        } else {
-            flush_pending(&mut caller, token)?;
-        }
-        return Ok((0, 0));
-    }
-    let length = exchange.body.is_empty() && !exchange.including() && !exchange.is_committed();
-    Ok((
-        resources.id(path).unwrap_or(0),
-        response_flags(file, exchange, head, length, archive.resources())?,
-    ))
-}
-
 fn response_flags(
     file: &File,
     exchange: &Exchange,
@@ -480,38 +402,11 @@ fn text_chunk(
 }
 
 // Compatibility for modules compiled before chunked writer output.
-fn text(
-    mut caller: Caller<'_, Host>,
-    id: i32,
-    template: GuestArray,
-) -> wasmtime::Result<Option<GuestArray>> {
-    let data = caller.data_mut();
-    let Some(file) = data
-        .routing
-        .web
-        .as_ref()
-        .and_then(|web| web.static_file(data.resources.file_path(id)?))
-    else {
-        return Ok(None);
-    };
-    let content = file
-        .range(data.archive.resources(), 0..file.len())
-        .map_err(|e| wasmtime::format_err!("{e:#}"))?;
-    let bytes = content.strip_prefix(&UTF8_BOM).unwrap_or(&content);
-    let text = String::from_utf8_lossy(bytes);
-    char_array(&mut caller, &template, text.encode_utf16()).map(Some)
-}
-
-fn missing_resource(
-    web: &Resources,
-    exchange: &mut Exchange,
-    error_redispatch: bool,
-) -> Option<(i32, Option<String>)> {
+fn missing_resource(web: &Resources, exchange: &mut Exchange) -> Option<(i32, Option<String>)> {
     if !matches!(
         *exchange.dispatch_method(),
         Method::GET | Method::HEAD | Method::POST
-    ) || !error_redispatch && exchange.active_error.is_some()
-    {
+    ) {
         return None;
     }
     let view = exchange.included_path().unwrap_or(&exchange.view);

@@ -1,10 +1,6 @@
 //! Class files, mirrors, and storage retained by a compiled application archive.
 
-use std::{
-    collections::HashMap,
-    io::{Cursor, Read},
-    sync::Arc,
-};
+use std::{collections::HashMap, sync::Arc};
 
 use javawc::{
     java::JavaVersion,
@@ -24,7 +20,6 @@ use super::{
 #[derive(Default)]
 pub(super) struct ArchiveClasses {
     pub(super) resources: javawc::wasm::archive_runtime::resources::Store,
-    archives: Vec<zip::ZipArchive<Cursor<Vec<u8>>>>,
     mirrors: HashMap<i32, Vec<i32>>,
     issued: i32,
     pub(super) module_access: module_access::Catalogue,
@@ -53,10 +48,6 @@ impl ArchiveClasses {
                     javawc::wasm::archive_runtime::resources::SECTION => {
                         self.resources.register(section.data())?
                     }
-                    #[cfg(feature = "compiler")]
-                    dynamic_class::ARCHIVE_CLASSES_SECTION => self
-                        .archives
-                        .push(zip::ZipArchive::new(Cursor::new(section.data().to_vec()))?),
                     module_access::GRAPH_SECTION => {
                         let graph = module_access::Graph::decode(section.data())?;
                         self.module_access.extend(graph.packages);
@@ -64,19 +55,8 @@ impl ArchiveClasses {
                         self.module_uses.extend(graph.uses);
                         self.service_parents.extend(graph.service_parents);
                     }
-                    // Older images store the relations as separate JSON sections.
-                    module_access::SECTION => {
-                        self.module_access.extend(
-                            serde_json::from_slice::<module_access::Catalogue>(section.data())?,
-                        )
-                    }
                     module_access::NATIVE_SECTION => {
                         self.native_access = Some(serde_json::from_slice(section.data())?);
-                    }
-                    module_access::READABILITY_SECTION => {
-                        self.module_readability.extend(serde_json::from_slice::<
-                            module_access::Readability,
-                        >(section.data())?)
                     }
                     _ => {}
                 }
@@ -86,21 +66,12 @@ impl ArchiveClasses {
     }
 
     fn class_file(&mut self, key: &[u8; 32]) -> anyhow::Result<Vec<u8>> {
-        if let Some(bytes) = self.resources.class(key, false)? {
-            return Ok(bytes);
-        }
-        let name = dynamic_class::binding_member(key);
-        for archive in &mut self.archives {
-            let mut entry = match archive.by_name(&name) {
-                Ok(entry) => entry,
-                Err(zip::result::ZipError::FileNotFound) => continue,
-                Err(error) => return Err(error.into()),
-            };
-            let mut bytes = Vec::new();
-            entry.read_to_end(&mut bytes)?;
-            return Ok(bytes);
-        }
-        anyhow::bail!("missing compiled archive class file {name}")
+        self.resources.class(key, false)?.with_context(|| {
+            format!(
+                "missing compiled archive class file {}",
+                dynamic_class::binding_member(key)
+            )
+        })
     }
 }
 

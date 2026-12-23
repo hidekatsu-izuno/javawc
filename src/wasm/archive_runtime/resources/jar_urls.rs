@@ -5,8 +5,8 @@ use bytes::Buf;
 use std::{cmp::Ordering, collections::BTreeMap};
 
 const HEADER: usize = 4;
-// URL length, offset, archive key and handler kind. Keep 0 (ordinary) and
-// 1 (Boot runtime selection) readable for older images. 2 is a nested JAR
+// URL length, offset, archive key and handler kind. 0 is an ordinary JAR,
+// 1 selects a Boot runtime version and 2 is a nested JAR
 // without a version header, 3 a directory and 4 an external JAR root.
 // JarUrlLookup adds one
 // to reserve zero for misses in the Wasm URL_FILE field. Bit 3 records

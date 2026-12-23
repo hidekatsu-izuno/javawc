@@ -29,10 +29,7 @@ use super::{
     reference_field,
     request_headers::parse_legacy as header_value_pair,
 };
-use crate::runtime_cli::archive::{
-    Runtime,
-    object::{Payload as _, PayloadType as _},
-};
+use crate::runtime_cli::archive::{Runtime, object::Payload as _};
 
 use crate::runtime_cli::http_tls::ResponseHead;
 
@@ -307,53 +304,22 @@ pub(super) fn register<T>(
     fields: &GuestArray,
     runtime: Access<T>,
 ) -> Result<Option<Arc<Source>>> {
-    register_with(caller, client, chars, Some(fields), runtime)
-}
-
-pub(super) fn register_proxy<T>(
-    caller: &mut Caller<'_, T>,
-    client: Object,
-    chars: &GuestArray,
-    runtime: Access<T>,
-) -> Result<Option<Arc<Source>>> {
-    register_with(caller, client, chars, None, runtime)
-}
-
-fn register_with<T>(
-    caller: &mut Caller<'_, T>,
-    client: Object,
-    chars: &GuestArray,
-    fields: Option<&GuestArray>,
-    runtime: Access<T>,
-) -> Result<Option<Arc<Source>>> {
-    let cookies = if let Some(fields) = fields {
-        receiver(
-            caller,
-            &client,
-            http_layout::CLIENT_COOKIE_HANDLER,
-            abi::HTTP_COOKIE_CALLBACK,
-        )?
-        .map(|(handler, callback)| -> Result<CookieHandler> {
-            Ok(CookieHandler {
-                handler,
-                fields: fields.to_owned_rooted(&mut *caller)?,
-                callback: callback.typed(&*caller)?,
-                legacy: None,
-            })
+    let cookies = receiver(
+        caller,
+        &client,
+        http_layout::CLIENT_COOKIE_HANDLER,
+        abi::HTTP_COOKIE_CALLBACK,
+    )?
+    .map(|(handler, callback)| -> Result<CookieHandler> {
+        Ok(CookieHandler {
+            handler,
+            fields: fields.to_owned_rooted(&mut *caller)?,
+            callback: callback.typed(&*caller)?,
+            legacy: None,
         })
-        .transpose()?
-    } else {
-        None
-    };
-    let proxy_field = if client
-        .ty(&*caller)?
-        .payload_field(http_layout::CLIENT_EFFECTIVE_PROXY as usize)
-        .is_some()
-    {
-        http_layout::CLIENT_EFFECTIVE_PROXY
-    } else {
-        http_layout::CLIENT_PROXY_SELECTOR
-    };
+    })
+    .transpose()?;
+    let proxy_field = http_layout::CLIENT_EFFECTIVE_PROXY;
     let proxy = receiver(caller, &client, proxy_field, abi::HTTP_PROXY_CALLBACK)?
         .map(|(selector, callback)| -> Result<_> { Ok((selector, callback.typed(&*caller)?)) })
         .transpose()?;

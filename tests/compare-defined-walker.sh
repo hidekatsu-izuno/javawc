@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# A retained frame must identify its defining class even after the walk escapes.
+# getCallerClass must distinguish identical classes defined by different loaders.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 cli=${JAVAWC_CLI:-target/debug/javawc-cli}

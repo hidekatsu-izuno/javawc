@@ -132,7 +132,7 @@ pub(in crate::wasm::bytecode) fn slot(builtin: Builtin, name: &str) -> Option<u3
         (AFFINE, "m11") => 3,
         (AFFINE, "m02") => 4,
         (AFFINE, "m12") => 5,
-        (component::LABEL | component::BUTTON | component::CHECKBOX | component::GROUP, _) =>
+        (component::LABEL | component::BUTTON | component::CHECKBOX | component::BAR | component::GROUP, _) =>
             return component::control_slot(builtin, name),
         (component::CONTAINER, _) => return component::container_slot(name),
         (component::ORDER_POLICY, "implicitDownCycleTraversal") => 0,
@@ -452,6 +452,13 @@ pub(in crate::wasm::bytecode) fn descriptor(builtin: Builtin, release: u16) -> O
             false,
         ),
         component::LABEL => (3094126758329070636, &[("alignment", "I"), ("text", "Ljava/lang/String;")], false),
+        component::BAR => (
+            8451667562882310543,
+            &[("lineIncrement", "I"), ("maximum", "I"), ("minimum", "I"), ("orientation", "I"),
+              ("pageIncrement", "I"), ("scrollbarSerializedDataVersion", "I"), ("value", "I"),
+              ("visibleAmount", "I")],
+            true,
+        ),
         component::BUTTON => (
             -8774683716313001058,
             &[("buttonSerializedDataVersion", "I"), ("actionCommand", "Ljava/lang/String;"),
