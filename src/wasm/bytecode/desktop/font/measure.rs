@@ -17,6 +17,74 @@ pub(in crate::wasm::bytecode) enum Input {
     Chars,
     Iterator,
 }
+// Read lazily. A caller can observe both how far we read and the position
+// left by a failed surrogate lookahead.
+fn iterator_coverage<R: Read + Seek>(
+    class: u32,
+    l: &mut Linker<R>,
+    c: &mut Vec<W<'static>>,
+) -> Result<Vec<ValType>> {
+    let character = Builtin::by_name("java/lang/Character").unwrap();
+    let next = virtual_call(ITER, "next", "()C", l)?;
+    let (unit, low) = (4, 5);
+    nonnull(1, l, c);
+    c.extend([
+        LocalGet(1),
+        LocalGet(2),
+        Call(virtual_call(ITER, "setIndex", "(I)C", l)?),
+        LocalSet(unit),
+        Block(BlockType::Empty),
+        Loop(BlockType::Empty),
+        LocalGet(2),
+        LocalGet(3),
+        I32GeS,
+        BrIf(1),
+        LocalGet(unit),
+        Call(static_call(class, character, "isHighSurrogate", "(C)Z", l)?),
+        If(BlockType::Empty),
+        LocalGet(1),
+        Call(next),
+        LocalTee(low),
+        Call(static_call(class, character, "isLowSurrogate", "(C)Z", l)?),
+        I32Eqz,
+        If(BlockType::Empty),
+        LocalGet(2),
+        Return,
+        End,
+        LocalGet(unit),
+        LocalGet(low),
+        Call(static_call(class, character, "toCodePoint", "(CC)I", l)?),
+        LocalSet(unit),
+        End,
+    ]);
+    handle(class, 3, c);
+    c.extend([
+        LocalGet(unit),
+        Call(l.import(if l.classes.target_release() < 25 { Import::FontGlyphCmap } else { Import::FontGlyph })),
+        I32Eqz,
+        If(BlockType::Empty),
+        LocalGet(2),
+        Return,
+        End,
+        LocalGet(2),
+        I32Const(1),
+        I32Add,
+        LocalGet(unit),
+        I32Const(0xffff),
+        I32GtU,
+        I32Add,
+        LocalSet(2),
+        LocalGet(1),
+        Call(next),
+        LocalSet(unit),
+        Br(0),
+        End,
+        End,
+        I32Const(-1),
+    ]);
+    Ok(vec![ValType::I32; 2])
+}
+
 impl Op {
     pub(super) fn emit<R: Read + Seek>(
         self,
@@ -24,6 +92,21 @@ impl Op {
         l: &mut Linker<R>,
         c: &mut Vec<W<'static>>,
     ) -> Result<Vec<ValType>> {
+        if matches!(self, Self::Coverage(Input::Iterator)) {
+            return iterator_coverage(class, l, c);
+        }
+        if matches!(self, Self::Coverage(Input::Chars)) {
+            // An empty scan never accesses the array.
+            c.extend([
+                LocalGet(2),
+                LocalGet(3),
+                I32GeS,
+                If(BlockType::Empty),
+                I32Const(-1),
+                Return,
+                End,
+            ]);
+        }
         let ty = l.classes.load("[C")?;
         let (input, text, frc, base) = match self {
             Self::Bounds(Input::String) => (Input::String, 1, 2, 3),
@@ -34,7 +117,7 @@ impl Op {
             Self::Max => (Input::Chars, 0, 1, 2),
             Self::IteratorGlyphs => (Input::Iterator, 2, 1, 3),
         };
-        let [buf, begin, limit, index, offset] = [0, 1, 2, 3, 4].map(|i| base + i);
+        let [buf, begin, limit, index, unit] = [0, 1, 2, 3, 4].map(|i| base + i);
         if frc != 0 {
             nonnull(frc, l, c);
         }
@@ -75,9 +158,19 @@ impl Op {
                     fail(Builtin::IndexOutOfBoundsException, l, c);
                     c.extend([LocalGet(2), LocalSet(begin), LocalGet(3), LocalSet(limit)]);
                 }
-                if matches!(self, Self::Bounds(_)) {
+                let glyphs = matches!(self, Self::IteratorGlyphs);
+                c.extend([
+                    LocalGet(limit),
+                    LocalGet(begin),
+                    I32Sub,
+                    ArrayNewDefault(ty),
+                    LocalSet(buf),
+                    LocalGet(text),
+                ]);
+                if glyphs {
+                    c.extend([Call(virtual_call(ITER, "first", "()C", l)?), LocalSet(unit)]);
+                } else {
                     c.extend([
-                        LocalGet(text),
                         LocalGet(begin),
                         Call(virtual_call(ITER, "setIndex", "(I)C", l)?),
                         Drop,
@@ -85,42 +178,38 @@ impl Op {
                 }
                 c.extend([
                     LocalGet(begin),
-                    LocalTee(offset),
                     LocalSet(index),
-                    LocalGet(limit),
-                    LocalGet(begin),
-                    I32Sub,
-                    ArrayNewDefault(ty),
-                    LocalSet(buf),
                     Block(BlockType::Empty),
                     Loop(BlockType::Empty),
                     LocalGet(index),
                     LocalGet(limit),
                     I32GeS,
                     BrIf(1),
+                ]);
+                if glyphs {
+                    // StandardGlyphVector stops at DONE, even for an embedded U+FFFF.
+                    c.extend([LocalGet(unit), I32Const(0xffff), I32Eq, BrIf(1)]);
+                }
+                c.extend([
                     LocalGet(buf),
                     cast(ty),
                     LocalGet(index),
                     LocalGet(begin),
                     I32Sub,
-                    LocalGet(text),
                 ]);
-                if matches!(self, Self::Bounds(_)) {
-                    c.extend([
-                        Call(virtual_call(ITER, "current", "()C", l)?),
-                        ArraySet(ty),
-                        LocalGet(text),
-                        Call(virtual_call(ITER, "next", "()C", l)?),
-                        Drop,
-                    ]);
+                if glyphs {
+                    c.push(LocalGet(unit));
                 } else {
                     c.extend([
-                        LocalGet(index),
-                        Call(virtual_call(ITER, "setIndex", "(I)C", l)?),
-                        ArraySet(ty),
+                        LocalGet(text),
+                        Call(virtual_call(ITER, "current", "()C", l)?),
                     ]);
                 }
                 c.extend([
+                    ArraySet(ty),
+                    LocalGet(text),
+                    Call(virtual_call(ITER, "next", "()C", l)?),
+                    LocalSet(unit),
                     LocalGet(index),
                     I32Const(1),
                     I32Add,
@@ -174,7 +263,9 @@ impl Op {
                         I32Or,
                     ]);
                     fail(
-                        if matches!(self, Self::Bounds(_)) {
+                        if matches!(input, Input::Slice) {
+                            Builtin::StringIndexOutOfBoundsException
+                        } else if matches!(self, Self::Bounds(_)) {
                             Builtin::IndexOutOfBoundsException
                         } else {
                             Builtin::ArrayIndexOutOfBoundsException
@@ -240,21 +331,8 @@ impl Op {
                         StructNew(l.builtin_instance(Builtin::Desktop(RectangleFloat))),
                     ]);
                 } else {
-                    c.push(Call(l.import(Import::FontCoverage)));
-                    if matches!(input, Input::Iterator) {
-                        c.extend([
-                            LocalTee(index),
-                            I32Const(0),
-                            I32LtS,
-                            If(BlockType::Result(ValType::I32)),
-                            I32Const(-1),
-                            Else,
-                            LocalGet(index),
-                            LocalGet(offset),
-                            I32Add,
-                            End,
-                        ]);
-                    }
+                    let import = if l.classes.target_release() < 25 { Import::FontCoverageCmap } else { Import::FontCoverage };
+                    c.push(Call(l.import(import)));
                 }
             }
         }

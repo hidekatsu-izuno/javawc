@@ -7,6 +7,21 @@ fn choice<'a, T>(caller: &'a Caller<'_, T>, handle: &'a Handle) -> Result<&'a Ch
     crate::runtime_cli::archive::host_ref(caller, &handle, "invalid ChoiceFormat handle")
 }
 
+fn compile<T: 'static>(
+    mut caller: Caller<'_, T>,
+    input: GuestArray,
+    release: i32,
+) -> Result<(Option<Handle>, Option<GuestArray>, i32)> {
+    match Choice::compile(&units(&mut caller, &input)?, release) {
+        Ok(program) => Ok((Some(ExternRef::new(&mut caller, program)?), None, 0)),
+        Err(error) => Ok((
+            None,
+            Some(char_array(&mut caller, &input, error.message)?),
+            i32::from(error.status == super::pattern::Error::BAD_CHOICE_NUMBER),
+        )),
+    }
+}
+
 pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
     linker.func_wrap(
         MODULE,
@@ -89,14 +104,14 @@ pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
             Ok(hash ^ arms.len() as i32)
         },
     )?;
+    linker.func_wrap(MODULE, Import::ChoiceCompileChecked.name(), compile::<T>)?;
+    // Keep the original two-result import available for existing archives.
     linker.func_wrap(
         MODULE,
         Import::ChoiceCompile.name(),
-        |mut caller: Caller<'_, T>, input: GuestArray, release: i32| -> Result<_> {
-            match Choice::compile(&units(&mut caller, &input)?, release) {
-                Ok(program) => Ok((Some(ExternRef::new(&mut caller, program)?), None)),
-                Err(error) => Ok((None, Some(char_array(&mut caller, &input, error.message)?))),
-            }
+        |caller: Caller<'_, T>, input: GuestArray, release: i32| -> Result<_> {
+            let (program, message, _) = compile(caller, input, release)?;
+            Ok((program, message))
         },
     )?;
     linker.func_wrap(

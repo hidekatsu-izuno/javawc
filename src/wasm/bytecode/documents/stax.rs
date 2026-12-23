@@ -1,6 +1,7 @@
 //! Java XMLStreamReader methods backed by the archive runtime cursor.
 
 mod events;
+mod factory;
 mod input;
 mod metadata;
 mod output;
@@ -40,6 +41,7 @@ const NO_REF: W<'static> = W::RefNull(NULL_REF);
 #[derive(Clone, Copy)]
 pub(super) enum Method {
     Abstract,
+    NamedFactory(Class),
     Factory(u16),
     EventFactory(u16),
     OutputFactory(u16),
@@ -102,6 +104,10 @@ impl Method {
         (XmlEventAllocator, "newInstance", "()Ljavax/xml/stream/util/XMLEventAllocator;") => Self::Abstract,
         (XmlEventAllocator, "allocate", "(Ljavax/xml/stream/XMLStreamReader;)Ljavax/xml/stream/events/XMLEvent;") => Self::Abstract,
         (XmlEventAllocator, "allocate", "(Ljavax/xml/stream/XMLStreamReader;Ljavax/xml/stream/util/XMLEventConsumer;)V") => Self::Abstract,
+        (XmlInputFactory, "newFactory" | "newInstance", "(Ljava/lang/String;Ljava/lang/ClassLoader;)Ljavax/xml/stream/XMLInputFactory;") => Self::NamedFactory(XmlInputFactory),
+        (XmlOutputFactory, "newInstance", "(Ljava/lang/String;Ljava/lang/ClassLoader;)Ljavax/xml/stream/XMLInputFactory;") => Self::NamedFactory(XmlInputFactory),
+        (XmlOutputFactory, "newFactory", "(Ljava/lang/String;Ljava/lang/ClassLoader;)Ljavax/xml/stream/XMLOutputFactory;") => Self::NamedFactory(XmlOutputFactory),
+        (XmlEventFactory, "newFactory" | "newInstance", "(Ljava/lang/String;Ljava/lang/ClassLoader;)Ljavax/xml/stream/XMLEventFactory;") => Self::NamedFactory(XmlEventFactory),
         (XmlEventFactory, "newFactory" | "newInstance", "()Ljavax/xml/stream/XMLEventFactory;") => Self::EventFactory(8),
         (XmlEventFactory, "newDefaultFactory", "()Ljavax/xml/stream/XMLEventFactory;") => Self::EventFactory(9),
         (XmlOutputFactory, "newFactory" | "newInstance", "()Ljavax/xml/stream/XMLOutputFactory;") => Self::OutputFactory(8),
@@ -225,7 +231,7 @@ impl Method {
             | Self::Output(output::Op::Abstract)
             | Self::Input(input::Op::Abstract)
             | Self::Events(events::Op::Abstract) => PUBLIC | ABSTRACT,
-            Self::OutputFactory(_) | Self::Factory(_) | Self::EventFactory(_) | Self::Read => {
+            Self::NamedFactory(_) | Self::OutputFactory(_) | Self::Factory(_) | Self::EventFactory(_) | Self::Read => {
                 PUBLIC | STATIC
             }
             Self::Constructor => crate::java::classfile::PROTECTED,
@@ -253,6 +259,7 @@ impl Method {
             Self::Abstract => code.push(W::Unreachable),
             Self::Delegate(d) => d.emit(class, linker, code)?,
             Self::Constructor => {}
+            Self::NamedFactory(api) => return factory::named(class, api, linker, code),
             Self::OutputFactory(_) => {
                 code.push(W::StructNewDefault(instance(XmlOutputFactoryImpl, linker)))
             }
@@ -320,6 +327,7 @@ impl Method {
                 let exception = error_fields(NO_REF, message, linker, code);
                 code.extend([
                     NO_REF,
+                    NO_REF,
                     W::StructNew(exception),
                     W::Throw(exceptions::TAG),
                     W::End,
@@ -383,11 +391,16 @@ impl Method {
                         field_index: 5,
                     },
                 ]);
+                if cause {
+                    code.extend([
+                        W::LocalGet(0),
+                        cast(class),
+                        W::LocalGet(3),
+                        streams::store(class, 6),
+                    ]);
+                }
             }
-            Self::NestedException => {
-                code.push(W::LocalGet(0));
-                code.extend(exceptions::get_cause(linker.exception(Builtin::Throwable)));
-            }
+            Self::NestedException => field(class, 6, 0, code),
             Self::Name(attribute) => return metadata::name(class, attribute, linker, code),
             Self::Location => {
                 metadata::location(class, 1, linker, code);
@@ -644,6 +657,7 @@ fn advance<R: Read + Seek>(
         W::Else,
         NO_REF,
         W::End,
+        W::LocalGet(CAUSE),
         W::StructNew(exception),
         W::Throw(exceptions::TAG),
         W::End,

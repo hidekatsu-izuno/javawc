@@ -7,6 +7,29 @@ use wasmtime::ExternRef;
 
 use crate::runtime_cli::archive::Handle;
 
+pub(in crate::runtime_cli::archive) fn line_levels(
+    text: &[u16],
+    levels: &mut [u8],
+    mut base: u8,
+) -> u8 {
+    // L1 resets trailing whitespace at the new line boundary.
+    for (class, n) in classes(text).zip(levels.iter_mut()).rev() {
+        if !matches!(
+            class,
+            WS | S | B | BN | FSI | LRI | RLI | PDI | LRE | RLE | LRO | RLO | PDF
+        ) {
+            break;
+        }
+        *n = base;
+    }
+    let parity = levels[0] & 1;
+    if levels.iter().all(|n| n & 1 == parity) {
+        base = (base + 1 - parity) & !1 | parity;
+        levels.fill(base);
+    }
+    base
+}
+
 struct Layout {
     text: Vec<u16>,
     levels: Vec<u8>,
@@ -111,22 +134,7 @@ impl Layout {
         }
         let text = self.text.get(range.clone())?.to_vec();
         let mut levels = self.levels[range].to_vec();
-        // L1 resets trailing whitespace at the new line boundary.
-        for (class, n) in classes(&text).zip(levels.iter_mut()).rev() {
-            if !matches!(
-                class,
-                WS | S | B | BN | FSI | LRI | RLI | PDI | LRE | RLE | LRO | RLO | PDF
-            ) {
-                break;
-            }
-            *n = self.base;
-        }
-        let mut base = self.base;
-        let parity = levels[0] & 1;
-        if levels.iter().all(|n| n & 1 == parity) {
-            base = (base + 1 - parity) & !1 | parity;
-            levels.fill(base);
-        }
+        let base = line_levels(&text, &mut levels, self.base);
         Some(Self::new(text, levels, base))
     }
     fn query(&self, op: i32, index: i32) -> i32 {

@@ -177,25 +177,39 @@ impl Method {
             code.extend(standard::text(1, string, chars));
             code.extend([
                 W::I32Const(i32::from(linker.classes.target_release())),
-                W::Call(linker.import(Import::ChoiceCompile)),
+                W::Call(linker.import(Import::ChoiceCompileChecked)),
+                W::LocalSet(4),
                 W::LocalSet(3),
                 W::LocalTee(2),
                 W::RefIsNull,
                 W::If(BlockType::Empty),
-                W::LocalGet(3),
-                cast(chars),
-                W::StructNew(string),
-                W::LocalSet(3),
             ]);
-            throw_message(
-                Builtin::IllegalArgumentException,
-                W::LocalGet(3),
-                linker,
-                code,
-            );
+            if linker.classes.target_release() == 8 {
+                // Java 8 discards both the numeric cause and the pattern diagnostic.
+                code.extend(exceptions::throw_new(
+                    linker.exception(Builtin::IllegalArgumentException),
+                ));
+            } else {
+                code.extend([
+                    W::LocalGet(3),
+                    cast(chars),
+                    W::StructNew(string),
+                    W::LocalSet(3),
+                    W::LocalGet(4),
+                    W::If(BlockType::Empty),
+                ]);
+                throw_message(Builtin::NumberFormatException, W::LocalGet(3), linker, code);
+                code.push(W::End);
+                throw_message(
+                    Builtin::IllegalArgumentException,
+                    W::LocalGet(3),
+                    linker,
+                    code,
+                );
+            }
             code.push(W::End);
             put(class, 0, PROGRAM, W::LocalGet(2), code);
-            return Ok(vec![EXTERN, PAYLOAD]);
+            return Ok(vec![EXTERN, PAYLOAD, ValType::I32]);
         }
         if matches!(self, Self::Parse) {
             nonnull(1, linker, code);

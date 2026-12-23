@@ -76,6 +76,14 @@ impl Method {
                 collector([charset], linker, &mut code);
                 Vec::new()
             }
+            Self::ApplyCharset if linker.classes.declares_charset_provider() => {
+                code.extend(get(class, 0, 0));
+                code.extend([W::LocalTee(2), W::RefIsNull, W::If(BlockType::Empty)]);
+                response_charset(1, 2, linker, &mut code)?;
+                code.extend([W::LocalSet(2), W::End]);
+                collector([W::LocalGet(2)], linker, &mut code);
+                vec![PAYLOAD]
+            }
             Self::ApplyCharset => {
                 collector(get(class, 0, 0), linker, &mut code);
                 Vec::new()
@@ -252,12 +260,50 @@ pub(super) fn response_charset<R: Read + Seek>(
             array_type_index: chars,
             array_size: 0,
         },
-        W::I32Const(i32::from(linker.classes.target_release())),
-        W::Call(linker.import(Import::HttpResponseCharsetForRelease)),
-        W::StructNew(string),
-        W::RefNull(NULL_REF),
-        W::StructNew(linker.builtin_instance(Builtin::Document(documents::Class::Charset))),
     ]);
+    let charset = Builtin::Document(documents::Class::Charset);
+    if linker.classes.declares_charset_provider() {
+        // Resolve the original label in the application so provider aliases work.
+        // HttpClient falls back to UTF-8 even if a provider throws during lookup.
+        let lookup = crate::wasm::bytecode::instant::static_call(
+            string,
+            charset,
+            "forName",
+            "(Ljava/lang/String;)Ljava/nio/charset/Charset;",
+            linker,
+        )?;
+        code.extend([
+            W::Call(linker.import(Import::HttpResponseCharsetLabel)),
+            W::StructNew(string),
+            W::LocalSet(headers_local),
+            W::Block(BlockType::Empty),
+        ]);
+        exceptions::open_catch(code);
+        code.extend([
+            W::LocalGet(headers_local),
+            W::Call(lookup),
+            W::LocalSet(headers_local),
+            W::Br(2),
+        ]);
+        exceptions::close_catch(code);
+        code.extend([
+            W::Drop,
+            W::Call(concat::word("UTF-8", linker)),
+            W::RefNull(NULL_REF),
+            W::StructNew(linker.builtin_instance(charset)),
+            W::LocalSet(headers_local),
+            W::End,
+            W::LocalGet(headers_local),
+        ]);
+    } else {
+        code.extend([
+            W::I32Const(i32::from(linker.classes.target_release())),
+            W::Call(linker.import(Import::HttpResponseCharsetForRelease)),
+            W::StructNew(string),
+            W::RefNull(NULL_REF),
+            W::StructNew(linker.builtin_instance(charset)),
+        ]);
+    }
     Ok(())
 }
 

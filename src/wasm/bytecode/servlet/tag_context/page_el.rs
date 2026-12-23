@@ -56,8 +56,15 @@ pub(super) fn context<R: Read + Seek>(
             l,
         )?),
     ]);
-    super::super::jsp_factory::connect(l, c)?;
+    // JSP 4.0 §2.10: implicit names precede application resolvers. The latter
+    // can still intercept scoped attributes and properties of resolved objects.
     let add = virtual_call(COMPOSITE, "add", "(Ljakarta/el/ELResolver;)V", l)?;
+    c.extend([
+        W::LocalGet(2),
+        W::StructNewDefault(l.builtin_instance(Builtin::Servlet(JspImplicitResolver))),
+        W::Call(add),
+    ]);
+    super::super::jsp_factory::connect(l, c)?;
     c.extend([W::LocalGet(2), W::LocalGet(3), W::Call(add)]);
     for ty in [
         ElMapResolver,
@@ -183,17 +190,10 @@ pub(in super::super) fn emit<R: Read + Seek>(
         }
         return Ok(vec![]);
     }
-    // Keep Jasper's page-specific type and write semantics. Reads go
-    // through the JSP implicit, scoped, import and fallback resolvers.
+    // PageResolver supplies page-specific type and write semantics only.
+    // Leave reads unresolved for the remaining standard resolvers.
     if name == "getValue" {
-        let implicit = Builtin::Servlet(JspImplicitResolver);
-        c.extend([
-            W::StructNewDefault(l.builtin_instance(implicit)),
-            W::LocalGet(1),
-            W::LocalGet(2),
-            W::LocalGet(3),
-            W::Call(virtual_call(implicit, name, &method.descriptor, l)?),
-        ]);
+        c.push(W::RefNull(NULL_REF));
         return Ok(vec![]);
     }
     nonnull(1, l, c);
@@ -246,7 +246,6 @@ pub(in super::super) fn emit<R: Read + Seek>(
         W::LocalSet(3),
     ]);
     let local = if name == "setValue" { 5 } else { 4 };
-    implicit_metadata(name, l, c)?;
     match name {
         "isReadOnly" => c.push(W::I32Const(0)),
         "setValue" => {
@@ -319,32 +318,6 @@ pub(in crate::wasm::bytecode::servlet) const IMPLICIT: [(&str, &str); 11] = [
     ("initParam", "InitParameterMap"),
     ("cookie", "CookieMap"),
 ];
-
-fn implicit_metadata<R: Read + Seek>(
-    name: &str,
-    l: &mut Linker<R>,
-    c: &mut Vec<W<'static>>,
-) -> Result<()> {
-    let equals = virtual_call(Builtin::String, "equals", "(Ljava/lang/Object;)Z", l)?;
-    for (key, _) in IMPLICIT {
-        c.extend([
-            W::LocalGet(3),
-            W::Call(word(key, l)),
-            W::Call(equals),
-            W::If(BlockType::Empty),
-        ]);
-        match name {
-            "isReadOnly" => c.push(W::I32Const(1)),
-            "setValue" => c.extend(exceptions::throw_new(
-                l.exception(Builtin::Servlet(ElPropertyNotWritableException)),
-            )),
-            "getType" => c.push(W::RefNull(NULL_REF)),
-            _ => unreachable!(),
-        }
-        c.extend([W::Return, W::End]);
-    }
-    Ok(())
-}
 
 pub(in crate::wasm::bytecode::servlet) fn implicit_value<R: Read + Seek>(
     class: u32,

@@ -4,6 +4,86 @@ import java.util.EventListener;
 import java.io.*;
 
 public class AwtInputEventsProbe {
+    static class Manager extends DefaultKeyboardFocusManager {
+        void checkSnapshots() {
+            if (getKeyEventDispatchers() == null) {
+                System.out.println("initial " + (getKeyEventPostProcessors() == null));
+                return;
+            }
+            getKeyEventDispatchers().clear();
+            getKeyEventPostProcessors().clear();
+            System.out.println("handlers " + getKeyEventDispatchers().size() + " "
+                    + getKeyEventPostProcessors().size());
+        }
+
+        public boolean postProcessKeyEvent(KeyEvent e) {
+            System.out.println("manager " + e.isConsumed());
+            return super.postProcessKeyEvent(e);
+        }
+
+        public void focusNextComponent(Component c) { System.out.println("forward"); }
+    }
+
+    static KeyEvent press(Canvas c, int code) {
+        return new KeyEvent(c, KeyEvent.KEY_PRESSED, 1, 0, code, KeyEvent.CHAR_UNDEFINED);
+    }
+
+    static void dispatchKeys() {
+        Manager manager = new Manager();
+        KeyboardFocusManager old = KeyboardFocusManager.getCurrentKeyboardFocusManager();
+        KeyboardFocusManager.setCurrentKeyboardFocusManager(manager);
+        Canvas c = new Canvas();
+        c.addKeyListener(new KeyAdapter() {
+            public void keyPressed(KeyEvent e) {
+                System.out.println("listener " + e.getKeyCode() + " " + e.isActionKey());
+            }
+        });
+        manager.addKeyEventDispatcher(null);
+        manager.addKeyEventPostProcessor(null);
+        manager.checkSnapshots();
+        KeyEventDispatcher second = e -> {
+            System.out.println("second");
+            return false;
+        };
+        KeyEventDispatcher first = e -> {
+            System.out.println("first " + e.getKeyCode());
+            manager.removeKeyEventDispatcher(second);
+            if (e.getKeyCode() == KeyEvent.VK_B) e.consume();
+            return e.getKeyCode() == KeyEvent.VK_C;
+        };
+        KeyEventPostProcessor after = e -> {
+            System.out.println("after " + e.isConsumed());
+            return e.getKeyCode() == KeyEvent.VK_D;
+        };
+        manager.addKeyEventDispatcher(first);
+        manager.addKeyEventDispatcher(second);
+        manager.addKeyEventDispatcher(second);
+        manager.addKeyEventPostProcessor(after);
+        manager.addKeyEventPostProcessor(after);
+        manager.removeKeyEventPostProcessor(after);
+        manager.checkSnapshots();
+        c.dispatchEvent(press(c, KeyEvent.VK_F1));
+        c.setFocusable(true);
+        c.addNotify();
+        try {
+            for (int k : new int[]{KeyEvent.VK_A, KeyEvent.VK_B, KeyEvent.VK_C, KeyEvent.VK_D,
+                    KeyEvent.VK_TAB, KeyEvent.VK_F24}) c.dispatchEvent(press(c, k));
+            KeyEvent typed = new KeyEvent(c, KeyEvent.KEY_TYPED, 2, 0, 0, '\t');
+            manager.processKeyEvent(c, press(c, KeyEvent.VK_TAB));
+            manager.processKeyEvent(c, typed);
+            System.out.println("typed " + typed.isConsumed());
+            manager.redispatchEvent(c, press(c, KeyEvent.VK_HOME));
+            KeyEventDispatcher direct = manager;
+            System.out.println(direct.dispatchKeyEvent(press(c, KeyEvent.VK_ESCAPE)));
+            manager.removeKeyEventDispatcher(first);
+            manager.removeKeyEventPostProcessor(after);
+            manager.checkSnapshots();
+        } finally {
+            c.removeNotify();
+            KeyboardFocusManager.setCurrentKeyboardFocusManager(old);
+        }
+    }
+
     static class Source implements Adjustable, ItemSelectable {
         public int getOrientation() { return HORIZONTAL; }
         public int getMinimum() { return 0; }
@@ -257,7 +337,106 @@ public class AwtInputEventsProbe {
         root.removeNotify();
     }
 
+    static void observers() {
+        Toolkit tk = Toolkit.getDefaultToolkit();
+        Panel panel = new Panel();
+        long mouse = AWTEvent.MOUSE_EVENT_MASK;
+        long motion = AWTEvent.MOUSE_MOTION_EVENT_MASK;
+        long high = 1L << 61;
+        AWTEventListener second = event -> System.out.println("second " + event.getID());
+        AWTEventListener first = event -> {
+            System.out.println("first " + event.getID());
+            if (event.getID() == MouseEvent.MOUSE_PRESSED) tk.removeAWTEventListener(second);
+        };
+        AWTEventListenerProxy wrapped = new AWTEventListenerProxy(motion, first);
+        tk.addAWTEventListener(null, mouse);
+        tk.removeAWTEventListener(null);
+        tk.addAWTEventListener(wrapped, mouse | high);
+        tk.addAWTEventListener(second, mouse);
+        tk.addAWTEventListener(first, mouse | motion);
+        AWTEventListener[] all = tk.getAWTEventListeners();
+        AWTEventListenerProxy proxy = (AWTEventListenerProxy) all[0];
+        if (all.length != 2 || proxy.getListener() != first || proxy == wrapped
+                || proxy.getEventMask() != (mouse | motion | high)
+                || tk.getAWTEventListeners(mouse | motion).length != 1
+                || tk.getAWTEventListeners(high).length != 1
+                || tk.getAWTEventListeners(mouse).length != 2
+                || tk.getAWTEventListeners(0).length != 2) throw new AssertionError("observer masks");
+        all[0] = null;
+        panel.addMouseListener(new MouseAdapter() {
+            public void mousePressed(MouseEvent e) { System.out.println("local"); }
+        });
+        wrapped.eventDispatched(new ComponentEvent(panel, ComponentEvent.COMPONENT_MOVED));
+        for (int id : new int[]{MouseEvent.MOUSE_MOVED, MouseEvent.MOUSE_PRESSED,
+                MouseEvent.MOUSE_RELEASED, MouseEvent.MOUSE_DRAGGED})
+            panel.dispatchEvent(new MouseEvent(panel, id, 1, 0, 2, 3, 1, false));
+        tk.removeAWTEventListener(proxy);
+        tk.removeAWTEventListener(first);
+        tk.addAWTEventListener(second, AWTEvent.CONTAINER_EVENT_MASK);
+        Panel child = new Panel();
+        panel.add(child);
+        panel.remove(child);
+        tk.removeAWTEventListener(second);
+        if (tk.getAWTEventListeners().length != 0) throw new AssertionError("remove observers");
+    }
+
+    static void modifiers() {
+        try {
+            Toolkit.getDefaultToolkit().areExtraMouseButtonsEnabled();
+            throw new AssertionError();
+        } catch (HeadlessException expected) {}
+        Panel source = new Panel();
+        KeyEvent key = new KeyEvent(source, KeyEvent.KEY_PRESSED, 1, 0, KeyEvent.VK_A, 'a');
+        for (int mask : new int[]{0, 1, 4, 8, 16, 28, 63, 64, 128, 256, 512, 1024,
+                2048, 4096, 8192, 0x3fc0, 0x3fff, 1 | InputEvent.CTRL_DOWN_MASK,
+                InputEvent.BUTTON3_MASK | InputEvent.BUTTON1_DOWN_MASK,
+                InputEvent.getMaskForButton(4), InputEvent.getMaskForButton(20),
+                Integer.MIN_VALUE, -1}) {
+            System.out.println("text " + mask + " [" + KeyEvent.getKeyModifiersText(mask)
+                    + "][" + MouseEvent.getMouseModifiersText(mask)
+                    + "][" + InputEvent.getModifiersExText(mask) + "]");
+            key.setModifiers(mask);
+            System.out.println("key " + key.getModifiers() + " " + key.getModifiersEx());
+            for (int id : new int[]{MouseEvent.MOUSE_PRESSED, MouseEvent.MOUSE_RELEASED,
+                    MouseEvent.MOUSE_CLICKED, MouseEvent.MOUSE_DRAGGED}) {
+                for (int button = 0; button <= 3; button++) {
+                    MouseEvent event = new MouseEvent(source, id, 1, mask, 0, 0, 0, false, button);
+                    System.out.println(id + " " + button + " -> " + event.getButton()
+                            + " " + event.getModifiers() + " " + event.getModifiersEx());
+                }
+            }
+        }
+    }
+
+    static class Shortcut extends MenuShortcut {
+        Shortcut(int code, boolean shift) { super(code, shift); }
+        String parameters() { return paramString(); }
+    }
+
+    static void shortcuts() {
+        for (int key : new int[]{KeyEvent.VK_S, KeyEvent.VK_8, KeyEvent.VK_F4, KeyEvent.VK_LEFT,
+                KeyEvent.VK_NUMPAD2, KeyEvent.VK_ENTER, KeyEvent.VK_EURO_SIGN,
+                KeyEvent.VK_UNDEFINED, 0x010003bb}) {
+            for (boolean shift : new boolean[]{false, true}) {
+                Shortcut value = new Shortcut(key, shift);
+                MenuShortcut copy = new MenuShortcut(key, shift);
+                if (!value.equals(copy) || !copy.equals((Object)value) || value.equals(null)
+                        || value.equals("S") || value.equals(new MenuShortcut(key, !shift))
+                        || value.equals(new MenuShortcut(key + 1, shift))) throw new AssertionError();
+                System.out.println(KeyEvent.getKeyText(key) + " " + value.toString() + " "
+                        + value.parameters() + " " + value.hashCode());
+            }
+        }
+    }
+
     public static void main(String[] args) throws Exception {
+        observers();
+        modifiers();
+        shortcuts();
+        try {
+            new MenuBar();
+            throw new AssertionError();
+        } catch (HeadlessException expected) {}
         try {
             new MenuItem("test");
             throw new AssertionError();
@@ -341,5 +520,6 @@ public class AwtInputEventsProbe {
         } catch (IllegalArgumentException expected) {
             System.out.println("invalid typed");
         }
+        dispatchKeys();
     }
 }

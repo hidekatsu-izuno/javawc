@@ -1096,7 +1096,7 @@ fn open_file<R: Read + Seek>(
     code.push(W::LocalGet(ADDRESS));
     code.extend(standard::backing(string, chars));
     code.extend([
-        W::I32Const(abi::LOCAL_FILE),
+        W::I32Const(abi::LOCAL_JAR_FILE),
         W::I32Const(i32::from(linker.classes.target_release())),
         W::Call(linker.import(Import::UrlText)),
         W::LocalTee(ADDRESS),

@@ -343,9 +343,24 @@ OpenJDK 25 で上記コードの `encode(BufferedImage.TYPE_USHORT_565_RGB, new 
 
 [再現コード](../tests/fixtures/RegexRegionPairProbe.java) で `猫猫😀` に対して `region(1, 3)` を指定すると、絵文字の上位サロゲートだけが領域に入る。`((?:猫|猫猫)+)(😀|x)` を検索したとき、8u514 と 11.0.33.1 は `regionEnd() == 3` にもかかわらず `find()` が成功して `end() == 4` となる。17.0.21.1、21.0.2、25.0.2 は一致しない。javawc は全設定で領域内の UTF-16 コード単位だけを照合し、後者に合わせる。
 
+<a id="tomcat-jsp-attribute-namespace"></a>
+## Tomcat の互換性メモ — JSPX の名前付き属性で名前空間が失われる
+
+Tomcat 11.0.27 では、`xmlns:b="urn:second"` の下で動的属性を [直接指定](../tests/fixtures/scriptDynamic.jspx)すると URI は `urn:second` になる。[本文指定](../tests/fixtures/scriptNamedNamespace.jspx)の `<jsp:attribute name="b:body">named</jsp:attribute>` では URI が `null` になる。どちらもローカル名は `body`、値は `named` だった。
+
+[Jakarta Pages 4.0 の jsp:attribute](https://jakarta.ee/specifications/pages/4.0/jakarta-server-pages-spec-4.0) は QName を認めている。[DynamicAttributes.setDynamicAttribute](https://jakarta.ee/specifications/pages/4.0/apidocs/jakarta.servlet.jsp/jakarta/servlet/jsp/tagext/DynamicAttributes.html) に従い、javawc では両方とも接頭辞から解決した URI を渡す。`tests/compare-servlet.sh --jsp-script` で javawc の URI が欠落した場合は失敗とする。
+
 <a id="tomcat-jsp-param"></a>
 
 <a id="tomcat-script-free-alias"></a>
+
+<a id="tomcat-missing-resource"></a>
+
+## Tomcat の互換性メモ — 未設定の環境値と未解決の参照
+
+[独立した三つの WAR](../tests/compare-servlet-unresolved.sh) で組み込み Tomcat 9.0.118・11.0.27 を比較した。String の setter に名前だけを指定した `@Resource` と、存在しない環境値を lookup で指定した場合は、いずれも初回アクセス時に NameNotFoundException で HTTP 500 となった。javawc は前者で [Jakarta EE 11 第 5.4 節](https://jakarta.ee/specifications/platform/11/jakarta-platform-spec-11.0) に従い初期値を維持する。後者は HTTP 500 となる。
+
+未設定の DataSource でも両者が HTTP 500 となった。比較用の Tomcat では DBCP の BasicDataSourceFactory がクラスパスに存在しないため NamingException が発生した。DBCP 同梱時の動作はこの試験の対象外。javawc では設定された接続先がないため注入に失敗する。
 
 <a id="tomcat-resource-lookup"></a>
 
@@ -384,6 +399,10 @@ Tomcat 11.0.27 の Jasper は、`jsp:param` の通常の `value` 属性を URL �
 
 [Jakarta Server Pages 4.0 第5.6節・第5.7節](https://jakarta.ee/specifications/pages/4.0/jakarta-server-pages-spec-4.0)では、パラメーターを転送先の URL に追加する場合、リクエストの文字エンコーディングを使い、名前と値の両方を `application/x-www-form-urlencoded` 形式にするよう定めている。`jsp:attribute` は属性値を指定する別の書式で、この規則の例外にはならない。javawc は両形式とも `a&b=c` を一つの値として渡す。Tomcat 側の不具合認定や修正状況は未確認。
 
+## Tomcat の互換性メモ — 列挙定数と文字列の大小比較
+
+[比較用 Servlet](../tests/fixtures/ServletComparisonProbe.java) の `first` は、定数名が `ZETA`、`toString()` が `display` の列挙定数。Tomcat EL 11.0.27 の `ELProcessor` は `first lt 'ZZZ'` で `ELException` を送出した。[Jakarta EL 6.0 第 1.9.1 節と第 1.25.2 節](https://jakarta.ee/specifications/expression-language/6.0/jakarta-expression-language-spec-6.0) に従い、javawc は `name()` で文字列に変換し、辞書順で比較して `true` を返す。[テスト](../tests/compare-jsp-comparison.sh) では左右を入れ替えた `'ZZZ' gt first` も確認する。等値判定では列挙型への変換が優先され、存在しない名前はエラーになる。
+
 ## Tomcat の互換性メモ — jsp:element の属性式で加算が文字列連結になる
 
 Tomcat 11.0.27 で、Jasper が生成する Java ソースを確認した。次の例では属性式の周りに括弧がなく、開始タグを作る文字列に `first` と `second` が順に連結される。
@@ -417,3 +436,25 @@ JSPX では本文の `${param.q}` は文字列として出力される。一方�
 OpenJDK 25 の `CachedRowSetWriter.insertNewRow` は検索結果の先頭行を調べる。`isPKNameValid` は主キー列名と `getColumnClassName` の戻り値を比較するため、通常の列名では事前検査が働かない。また判定対象になっても複合主キー全体の一致を調べていない。
 
 [再現用クラス](../tests/fixtures/RowSetCompositeKeyProbe.java) を H2 2.5.252 で実行した。OpenJDK 17・21・25 では列 A、B に対し、一方だけの一致による誤拒否は再現しなかった。既存行と同じ組のみが拒否された。javawc はこの事前照会を省略し、挿入時の一意性をデータベースに判定させる。
+
+<a id="rowset-partial-key"></a>
+
+## CachedRowSet.setKeyColumns が無効な列番号を拒否した後に不完全なキーを返す
+
+OpenJDK 8・11・17・21・25 で、列数 3、設定済みキー `[3, 1]` のときに `setKeyColumns(new int[]{1, 4})` を呼ぶと、`SQLException` の後に `getKeyColumns()` が `[1, 0]` を返した。[API の列番号の条件](https://docs.oracle.com/en/java/javase/25/docs/api/java.sql.rowset/javax/sql/rowset/CachedRowSet.html#setKeyColumns(int%5B%5D))を満たさない 0 が残る。配列の長さが列数を超える場合は変更前のキーが残る。
+
+[再現用クラス](../tests/fixtures/RowSetKeysProbe.java) に引数 `invalid` を渡すと、例外の種類と直後の配列を表示する。OpenJDK 25 の実装では、長さを検査してから新しい配列をフィールドに設定し、各列番号を検査しながらコピーするため、失敗した位置以降は初期値のまま残る。
+
+<a id="rowset-insert-delete"></a>
+
+## CachedRowSet の挿入行で deleteRow が ClassCastException を送出する
+
+OpenJDK 21 で既存行から `moveToInsertRow()` に移り、`deleteRow()` を呼ぶと、内部の `InsertRow` を `Row` に変換しようとして `ClassCastException` が発生した。javawc は [JDBC の deleteRow](https://docs.oracle.com/en/java/javase/25/docs/api/java.sql/java/sql/ResultSet.html#deleteRow()) に従い、既存の行を変更せず `SQLException` を送出する。[比較試験](../tests/compare-rowset-cancel.sh)は、この呼び出しに限り参照 JVM の例外名を補正し、javawc では `SQLException` を要求する。
+
+<a id="rowset-cancel-timing"></a>
+
+## CachedRowSet.cancelRowUpdates が updateRow の後だけ変更を取り消す
+
+[JDBC の cancelRowUpdates](https://docs.oracle.com/en/java/javase/25/docs/api/java.sql/java/sql/ResultSet.html#cancelRowUpdates()) は、`updateRow()` より前の変更を取り消し、呼び出し後は変更しないと定める。
+
+[再現用クラス](../tests/fixtures/RowSetCancelProbe.java) に `timing` を渡すと、OpenJDK 8・11・17・21・25 のすべてで、初期値 10 を 20 に変更して取り消した直後も 20 が残り、列は更新済みだった。続いて 30 を設定し、`updateRow()` の後で取り消すと 10 に戻り、行と列の更新フラグが消えた。OpenJDK 25 の `CachedRowSetImpl` は行の更新フラグが立っているときだけ取り消す。

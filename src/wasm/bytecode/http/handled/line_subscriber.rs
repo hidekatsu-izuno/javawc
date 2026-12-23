@@ -1,6 +1,7 @@
 //! Push-based HTTP response decoding for a downstream Flow.Subscriber<String>.
 
 mod decode;
+mod guest;
 
 use wasm_encoder::{RefType, ValType};
 
@@ -19,6 +20,7 @@ const SUBSCRIBER: &str =
 const SUBSCRIBER_FINISHER: &str = "(Ljava/util/concurrent/Flow$Subscriber;Ljava/util/function/Function;Ljava/nio/charset/Charset;Ljava/lang/String;)Ljava/net/http/HttpResponse$BodySubscriber;";
 const DRAIN: &str = "(Ljdk/internal/net/http/LineSubscriberAdapter;)V";
 const SCAN: &str = "(Ljdk/internal/net/http/LineSubscriberAdapter;)Ljava/lang/String;";
+const READ_UNIT: &str = "(Ljdk/internal/net/http/LineSubscriberAdapter;)I";
 const PATTERN: &str = "([C)[I";
 const REQUEST: &str = "(J)V";
 
@@ -39,6 +41,8 @@ const REQUESTED: u32 = 13;
 const MATCHED: u32 = 14;
 const CARRY: u32 = 15;
 const FLAGS: u32 = 16;
+const LEFTOVER: u32 = 17;
+const OUTPUT: u32 = 18;
 
 const SUBSCRIBED: i32 = 1;
 const DRAINING: i32 = 2;
@@ -65,6 +69,8 @@ pub(super) const FIELDS: &[ValType] = &[
     ValType::I32,
     ValType::I32,
     ValType::I32,
+    PAYLOAD,
+    PAYLOAD,
 ];
 
 #[derive(Clone, Copy)]
@@ -79,6 +85,7 @@ pub(in crate::wasm::bytecode) enum Method {
     Cancel,
     Drain,
     Scan,
+    GuestUnit,
     Pattern,
 }
 
@@ -98,6 +105,7 @@ impl Method {
         (LineAdapterSubscription, "request", REQUEST) => Self::Request,
         (LineAdapterSubscription, "cancel", COMPLETE) => Self::Cancel,
         (LineAdapter, "drain", DRAIN) => Self::Drain,
+        (LineAdapter, "readGuestUnit", READ_UNIT) => Self::GuestUnit,
         (LineAdapter, "nextLine", SCAN) => Self::Scan,
         (LineAdapter, "separatorPrefixes", PATTERN) => Self::Pattern,
     }
@@ -107,7 +115,10 @@ impl Method {
     }
 
     pub(super) fn is_internal(self) -> bool {
-        matches!(self, Self::Drain | Self::Scan | Self::Pattern)
+        matches!(
+            self,
+            Self::Drain | Self::Scan | Self::GuestUnit | Self::Pattern
+        )
     }
 
     pub(super) fn emit<R: Read + Seek>(
@@ -148,13 +159,14 @@ impl Method {
                 ]);
                 set(class, 0, UPSTREAM, W::LocalGet(1), &mut code);
                 mark(class, 0, SUBSCRIBED, 0, &mut code);
+                guest::subscribe(class, linker, &mut code)?;
                 code.extend(get(class, 0, SUBSCRIBER_REF));
                 code.extend([
                     W::LocalGet(0),
                     W::StructNew(instance(LineAdapterSubscription, linker)),
                     W::Call(downstream(linker, "onSubscribe", SUBSCRIBE)?),
                 ]);
-                Vec::new()
+                vec![PAYLOAD]
             }
             Self::Next => {
                 nonnull(1, linker, &mut code);
@@ -186,6 +198,7 @@ impl Method {
                 vec![PAYLOAD]
             }
             Self::Drain => drain(class, linker, &mut code)?,
+            Self::GuestUnit => guest::read(class, linker, &mut code)?,
             Self::Scan => decode::scan(class, linker, &mut code)?,
             Self::Pattern => decode::prefix_table(linker, &mut code)?,
         };
@@ -273,9 +286,6 @@ fn create<R: Read + Seek>(
     code: &mut Vec<W<'static>>,
 ) -> Result<()> {
     let string = linker.runtime_string();
-    let chars = linker.classes.load("[C")?;
-    let bytes = linker.classes.load("[B")?;
-    let charset_class = linker.builtin_instance(Builtin::Document(documents::Class::Charset));
     code.push(W::StructNewDefault(future(linker)));
     code.extend(subscriber);
     code.extend(finisher);
@@ -290,20 +300,7 @@ fn create<R: Read + Seek>(
     code.extend(get(string, pattern, 0));
     // No prefix table is needed until a partial match has to backtrack.
     code.extend([W::End, W::RefNull(NULL_REF)]);
-    if let Some(charset) = charset {
-        code.extend(get(charset_class, charset, 0));
-        code.extend([
-            cast(string),
-            W::StructGet {
-                struct_type_index: string,
-                field_index: 0,
-            },
-            cast(chars),
-        ]);
-    } else {
-        code.push(W::RefNull(HeapType::Concrete(chars)));
-    }
-    code.push(W::Call(linker.import(Import::TextDecoderNew)));
+    code.push(W::RefNull(RefType::EXTERNREF.heap_type));
     construct(
         Builtin::Collections(collections::Class::ArrayDeque),
         pattern + 1,
@@ -311,8 +308,8 @@ fn create<R: Read + Seek>(
         code,
     )?;
     code.extend([
-        W::I32Const(CHUNK_SIZE),
-        W::ArrayNewDefault(bytes),
+        // Keep the Charset until onSubscribe, when the JDK creates its decoder.
+        charset.map_or(W::RefNull(NULL_REF), W::LocalGet),
         W::RefNull(NULL_REF),
         W::RefNull(NULL_REF),
         W::RefNull(NULL_REF),
@@ -322,6 +319,8 @@ fn create<R: Read + Seek>(
         W::I32Const(0),
         W::I32Const(-1),
         W::I32Const(0),
+        W::RefNull(NULL_REF),
+        W::RefNull(NULL_REF),
         W::StructNew(instance(LineAdapter, linker)),
     ]);
     Ok(())
@@ -542,7 +541,7 @@ fn report_error<R: Read + Seek>(
 
 fn stop(class: u32, owner: u32, code: &mut Vec<W<'static>>) {
     mark(class, owner, TERMINATED, DRAINING, code);
-    for field in [INPUT, LINE, PARTIAL] {
+    for field in [INPUT, LINE, PARTIAL, CHUNK, LEFTOVER, OUTPUT] {
         set(class, owner, field, W::RefNull(NULL_REF), code);
     }
 }

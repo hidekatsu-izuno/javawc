@@ -172,6 +172,8 @@ mod tests {
                     dynamic_page: false,
                     page_map: false,
                     custom_tags: false,
+                    resolve_items: false,
+                    deferred_names: &Default::default(),
                     classic_tags: &Default::default(),
                     id_consumers: &Default::default(),
                     invocation: false,

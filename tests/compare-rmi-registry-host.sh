@@ -1,39 +1,38 @@
 #!/usr/bin/env bash
+# javawc deliberately keeps the standard registry private to the Wasm instance.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 work=$(mktemp -d)
-cleanup() {
-    if [[ -n ${server:-} ]]; then
-        kill "$server" 2>/dev/null || true
-        wait "$server" 2>/dev/null || true
-    fi
-    rm -rf "$work"
-}
-trap cleanup EXIT
-javac --release 8 -Xlint:-options -d "$work" tests/fixtures/RmiRegistry{Host,Client}.java
+trap 'rm -rf "$work"' EXIT
+javac --release 8 -Xlint:-options -d "$work" tests/fixtures/RmiRegistryHost.java
 jar cfe "$work/app.jar" RmiRegistryHost -C "$work" RmiRegistryHost.class
-compare_host() {
-    local result=$1 port
-    shift
-    port=$(python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); print(s.getsockname()[1])')
-    "$@" "$port" > "$result.host" &
-    server=$!
-    for ((i=0;i<1800;i++)); do
-        if grep -qFx ready "$result.host"; then break; fi
-        kill -0 "$server"
-        sleep 0.1
-    done
-    timeout 9s java -cp "$work" RmiRegistryClient "$port" > "$result"
-    wait "$server"
-    server=
-    grep -Fx closed "$result.host"
-    cat "$result.host" >> "$result"
-}
-compare_host "$work/ref" java -Djava.rmi.server.hostname=127.0.0.1 -jar "$work/app.jar"
 if (( $# == 0 )); then set -- 25; fi
 for release in "$@"; do
-    target/debug/javawc-cli compile --java-version "$release" "$work/app.jar" -o "$work/app.wasm"
-    compare_host "$work/out" target/debug/javawc-cli run "$work/app.wasm" --
-    diff -u "$work/ref" "$work/out"
-    echo "PASS OpenJDK client to JRMP registry (Java $release)"
+    target/debug/javawc-cli wasm --java-version "$release" "$work/app.jar" -o "$work/app.wasm"
+    python3 - "$work/app.wasm" <<'PY'
+import socket, subprocess, sys
+with socket.socket() as probe:
+    probe.bind(("127.0.0.1", 0))
+    address = probe.getsockname()
+with subprocess.Popen(["target/debug/javawc-cli", "run", sys.argv[1], "--", str(address[1])],
+                      stdin=subprocess.PIPE, stdout=subprocess.PIPE) as guest:
+    try:
+        assert guest.stdout.readline().strip() == b"ready"
+        with socket.socket() as peer:
+            peer.settimeout(2)
+            try:
+                peer.connect(address)
+            except ConnectionRefusedError:
+                pass
+            else:
+                raise AssertionError("standard RMI listener exposed")
+        with socket.socket() as owner:
+            owner.bind(address)
+        out, _ = guest.communicate(b"x\n", timeout=30)
+        assert guest.returncode == 0 and out.strip() == b"closed", out
+    finally:
+        if guest.poll() is None:
+            guest.kill()
+PY
+    echo "PASS private RMI registry (Java $release)"
 done

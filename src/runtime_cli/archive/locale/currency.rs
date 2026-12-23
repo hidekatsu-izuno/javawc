@@ -171,6 +171,10 @@ impl Table {
     }
 }
 
+pub(in crate::runtime_cli::archive) fn known(release:i32,code:&str)->Result<bool> {
+    Ok(table(release)?.codes.contains_key(code))
+}
+
 pub(in crate::runtime_cli::archive) fn localized_text<'a>(
     release: i32,
     raw: &'a str,

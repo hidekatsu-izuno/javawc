@@ -1,15 +1,26 @@
 mod parse;
+mod settings;
 
 use super::*;
 use wasm_encoder::AbstractHeapType;
 
 pub(in crate::wasm::bytecode) const CALENDAR: u32 = 0;
-pub(super) const DATE_FIELDS: &[ValType] = &[PAYLOAD];
-const PROGRAM: u32 = 1;
-const PATTERN: u32 = 2;
-const CENTURY_START: u32 = 3;
-const CENTURY_YEAR: u32 = 4;
-pub(super) const FIELDS: &[ValType] = &[EXTERN, PAYLOAD, ValType::I64, ValType::I32];
+pub(in crate::wasm::bytecode) const NUMBER: u32 = 1;
+pub(super) const DATE_FIELDS: &[ValType] = &[PAYLOAD, PAYLOAD];
+const PROGRAM: u32 = 2;
+const PATTERN: u32 = 3;
+const CENTURY_START: u32 = 4;
+const CENTURY_YEAR: u32 = 5;
+const SYMBOLS: u32 = 6;
+const LOCATION: u32 = 7;
+pub(super) const FIELDS: &[ValType] = &[
+    EXTERN,
+    PAYLOAD,
+    ValType::I64,
+    ValType::I32,
+    PAYLOAD,
+    PAYLOAD,
+];
 const BUFFER: &str =
     "(Ljava/util/Date;Ljava/lang/StringBuffer;Ljava/text/FieldPosition;)Ljava/lang/StringBuffer;";
 const STRING_ARG: &str = "(Ljava/lang/String;)V";
@@ -28,6 +39,13 @@ pub(in crate::wasm::bytecode) enum Method {
     Base,
     Abstract,
     Init(u32),
+    InitSymbols,
+    Number(bool),
+    Symbols(bool),
+    LocalPattern(bool),
+    Describe,
+    Equal(bool),
+    Hash(bool),
     Apply,
     Pattern,
     DateOne,
@@ -57,6 +75,16 @@ impl Method {
         (DateFormat, "format", "(Ljava/util/Date;)Ljava/lang/String;") => Self::DateOne,
         (DateFormat, "format", FORMAT_BUFFER) => Self::FormatObject,
         (DateFormat, "format", BUFFER) => Self::Abstract,
+        (DateFormat, "getNumberFormat", "()Ljava/text/NumberFormat;") => Self::Number(false),
+        (DateFormat, "setNumberFormat", "(Ljava/text/NumberFormat;)V") => Self::Number(true),
+        (DateFormat | SimpleDateFormat, "equals", "(Ljava/lang/Object;)Z") => Self::Equal(class==SimpleDateFormat),
+        (DateFormat | SimpleDateFormat, "hashCode", "()I") => Self::Hash(class==SimpleDateFormat),
+        (SimpleDateFormat, "<init>", "(Ljava/lang/String;Ljava/text/DateFormatSymbols;)V") => Self::InitSymbols,
+        (SimpleDateFormat, "getDateFormatSymbols", "()Ljava/text/DateFormatSymbols;") => Self::Symbols(false),
+        (SimpleDateFormat, "setDateFormatSymbols", "(Ljava/text/DateFormatSymbols;)V") => Self::Symbols(true),
+        (SimpleDateFormat, "applyLocalizedPattern", STRING_ARG) => Self::LocalPattern(true),
+        (SimpleDateFormat, "toLocalizedPattern", STRING) => Self::LocalPattern(false),
+        (SimpleDateFormat, "toString", STRING) => Self::Describe,
         (DateFormat, "getCalendar", CALENDAR_GET) => Self::CalendarGet,
         (DateFormat, "setCalendar", CALENDAR_SET) => Self::CalendarSet,
         (DateFormat, "getTimeZone", ZONE_GET) => Self::TimeZone(false),
@@ -102,8 +130,49 @@ impl Method {
                 code.push(W::Unreachable);
                 Vec::new()
             }
-            Self::Init(params) => compile(class, params, false, linker, code)?,
-            Self::Apply => compile(class, 1, true, linker, code)?,
+            Self::Number(set) => {
+                if set {
+                    put(class, 0, NUMBER, W::LocalGet(1), code);
+                } else {
+                    read(class, 0, NUMBER, code);
+                }
+                vec![]
+            }
+            Self::InitSymbols => {
+                nonnull(2, linker, code);
+                let locals = compile(class, 2, false, true, linker, code)?;
+                settings::symbols(class, 2, linker, code);
+                locals
+            }
+            Self::Symbols(true) => {
+                nonnull(1, linker, code);
+                settings::symbols(class, 1, linker, code);
+                vec![]
+            }
+            Self::Symbols(false) => {
+                read(class, 0, SYMBOLS, code);
+                code.push(W::Call(linker.object_clone()));
+                vec![]
+            }
+            Self::LocalPattern(set) => settings::translate(class, set, linker, code)?,
+            Self::Describe => settings::describe(class, linker, code)?,
+            Self::Equal(simple) => settings::equals(class, simple, linker, code)?,
+            Self::Hash(simple) => {
+                read(class, 0, if simple { PATTERN } else { NUMBER }, code);
+                code.push(W::Call(virtual_call(
+                    if simple {
+                        Builtin::String
+                    } else {
+                        NumberFormat.builtin()
+                    },
+                    "hashCode",
+                    "()I",
+                    linker,
+                )?));
+                vec![]
+            }
+            Self::Init(params) => compile(class, params, false, false, linker, code)?,
+            Self::Apply => compile(class, 1, true, false, linker, code)?,
             Self::Pattern => {
                 read(class, 0, PATTERN, code);
                 Vec::new()
@@ -181,6 +250,7 @@ fn compile<R: Read + Seek>(
     class: u32,
     params: u32,
     apply: bool,
+    custom: bool,
     linker: &mut Linker<R>,
     code: &mut Vec<W<'static>>,
 ) -> Result<Vec<ValType>> {
@@ -193,7 +263,7 @@ fn compile<R: Read + Seek>(
         nonnull(1, linker, code);
         code.extend(standard::text(1, string, chars));
     }
-    if params == 2 {
+    if params == 2 && !custom {
         nonnull(2, linker, code);
         code.extend([
             W::LocalGet(2),
@@ -253,7 +323,7 @@ fn compile<R: Read + Seek>(
         let factory = MethodRef {
             class: CALENDAR_TYPE.name().into(),
             name: "getInstance".into(),
-            descriptor: if params == 2 {
+            descriptor: if params == 2 && !custom {
                 CALENDAR_LOCALE
             } else {
                 CALENDAR_GET
@@ -261,13 +331,42 @@ fn compile<R: Read + Seek>(
             .into(),
         };
         code.extend([W::LocalGet(0), cast(base)]);
-        if params == 2 {
+        if params == 2 && !custom {
             code.push(W::LocalGet(2));
         }
         code.extend([
             W::Call(linker.call(class, &factory, false)?),
             write(base, CALENDAR),
         ]);
+        if params == 2 && !custom {
+            put(class, 0, LOCATION, W::LocalGet(2), code);
+        } else if !custom {
+            put(class, 0, LOCATION, W::Call(linker.format_locale()), code);
+        }
+        code.extend([W::LocalGet(0), cast(base)]);
+        defaults(
+            class,
+            if params == 2 && !custom {
+                Some(2)
+            } else {
+                None
+            },
+            true,
+            linker,
+            code,
+        )?;
+        code.push(write(base, NUMBER));
+        if !custom {
+            code.extend([W::LocalGet(0), cast(class)]);
+            defaults(
+                class,
+                if params == 2 { Some(2) } else { None },
+                false,
+                linker,
+                code,
+            )?;
+            code.push(write(class, SYMBOLS));
+        }
         put(class, 0, CENTURY_YEAR, W::I32Const(i32::MIN), code);
     }
     Ok(vec![EXTERN, PAYLOAD, PAYLOAD])
@@ -541,4 +640,39 @@ fn factory<R: Read + Seek>(
         W::LocalGet(result),
     ]);
     Ok(vec![PAYLOAD; if explicit { 1 } else { 2 }])
+}
+
+pub(in crate::wasm::bytecode::text) fn defaults<R: Read + Seek>(
+    class: u32,
+    locale: Option<u32>,
+    number: bool,
+    linker: &mut Linker<R>,
+    code: &mut Vec<W<'static>>,
+) -> Result<()> {
+    let (owner, name, descriptor) = if number {
+        (
+            NumberFormat,
+            "getIntegerInstance",
+            "(Ljava/util/Locale;)Ljava/text/NumberFormat;",
+        )
+    } else {
+        (
+            DateSymbols,
+            "getInstance",
+            "(Ljava/util/Locale;)Ljava/text/DateFormatSymbols;",
+        )
+    };
+    code.push(if let Some(local) = locale {
+        W::LocalGet(local)
+    } else {
+        W::Call(linker.format_locale())
+    });
+    code.push(W::Call(crate::wasm::bytecode::instant::static_call(
+        class,
+        owner.builtin(),
+        name,
+        descriptor,
+        linker,
+    )?));
+    Ok(())
 }

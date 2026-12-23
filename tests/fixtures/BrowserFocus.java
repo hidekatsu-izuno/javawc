@@ -33,7 +33,32 @@ public class BrowserFocus extends ContainerAdapter implements FocusListener {
 
     public static void main(String[] args) { new BrowserFocus().open(); }
 
+    private void palette(String command) {
+        Dialog dialog = new Dialog(frame, command, false);
+        Button done = new Button("Done");
+        dialog.add(done);
+        dialog.setBounds(20, 260, 180, 100);
+        done.addActionListener(e -> {
+            if (dialog.getFocusOwner() != done) throw new AssertionError("palette owner");
+            if (command.equals("disable")) dialog.setFocusableWindowState(false);
+            else if (command.equals("hide")) dialog.setVisible(false);
+            else {
+                if (command.equals("override")) first.requestFocus();
+                dialog.dispose();
+            }
+        });
+        dialog.setVisible(true);
+        done.requestFocus();
+    }
+
     private void open() {
+        if (!frame.getFocusableWindowState() || !frame.isFocusableWindow() || !frame.isAutoRequestFocus())
+            throw new AssertionError("window defaults");
+        if (frame.getMostRecentFocusOwner() != frame) throw new AssertionError("empty frame");
+        frame.setAutoRequestFocus(false);
+        if (frame.isAutoRequestFocus() || !frame.isFocusableWindow()) throw new AssertionError();
+        int[] changesToState = {0};
+        frame.addPropertyChangeListener("focusableWindowState", e -> changesToState[0]++);
         frame.setLayout(new FlowLayout());
         frame.add(left);
         frame.add(right);
@@ -53,7 +78,12 @@ public class BrowserFocus extends ContainerAdapter implements FocusListener {
         if (left.getContainerListeners()[0] != this || first.getFocusListeners()[0] != this)
             throw new AssertionError();
         first.addActionListener(e -> first.transferFocusBackward());
-        last.addActionListener(e -> KeyboardFocusManager.getCurrentKeyboardFocusManager().focusNextComponent());
+        last.addActionListener(e -> {
+            String command = last.getText();
+            if (command.equals("hide") || command.equals("dispose")
+                    || command.equals("disable") || command.equals("override")) palette(command);
+            else KeyboardFocusManager.getCurrentKeyboardFocusManager().focusNextComponent();
+        });
         move.addActionListener(e -> {
             if (frame.getFocusOwner() != move) throw new AssertionError();
             if (frame.isFocusTraversalPolicySet()) {
@@ -72,12 +102,18 @@ public class BrowserFocus extends ContainerAdapter implements FocusListener {
         });
         frame.setSize(640, 200);
         frame.setVisible(true);
+        frame.setFocusableWindowState(false);
+        frame.setFocusableWindowState(false);
+        if (frame.isFocusableWindow() || frame.getMostRecentFocusOwner() != null || first.requestFocusInWindow() || !first.isFocusable())
+            throw new AssertionError("blocked window");
+        frame.setFocusableWindowState(true);
+        if (changesToState[0] != 2) throw new AssertionError("window property");
         FocusTraversalPolicy policy = frame.getFocusTraversalPolicy();
         if (!frame.isFocusCycleRoot() || first.getFocusCycleRootAncestor() != frame ||
                 policy.getFirstComponent(frame) != first || policy.getLastComponent(frame) != move ||
                 policy.getComponentAfter(frame, first) != last || policy.getComponentBefore(frame, first) != move)
             throw new AssertionError();
-        if (skip.isFocusable() || skip.requestFocusInWindow() || !first.requestFocusInWindow())
+        if (frame.getMostRecentFocusOwner() != first || skip.isFocusable() || skip.requestFocusInWindow() || !first.requestFocusInWindow())
             throw new AssertionError();
     }
 
@@ -92,7 +128,7 @@ public class BrowserFocus extends ContainerAdapter implements FocusListener {
     }
 
     public void focusLost(FocusEvent e) {
-        if (e.getComponent().hasFocus()) throw new AssertionError();
+        if (e.getComponent().hasFocus() || frame.getMostRecentFocusOwner() != e.getComponent()) throw new AssertionError();
         if (e.getComponent() == first) leftFirst = e.getOppositeComponent() == last;
     }
 

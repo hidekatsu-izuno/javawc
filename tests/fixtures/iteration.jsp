@@ -22,3 +22,5 @@ none=<c:forEach begin="3" end="1">bad</c:forEach><c:forEach items="${requestScop
 <c:catch var="failure"><c:forEach end="2" begin="${large}" var="i">${i},</c:forEach></c:catch>large=[${failure}|${failure.cause}]
 <c:catch var="failure"><c:forEach end="2" begin="${missing}" var="i">${i},</c:forEach></c:catch>missing=[${failure}|${failure.cause}]
 <c:forEach begin="${4294967297}" end="${2.9}" var="k">constant=${k}</c:forEach>
+<c:forEach begin="1" end="2" varStatus="loopInfo"><c:catch var="noSuchField">${loopInfo.unknown}</c:catch>caught=${not empty noSuchField}:${loopInfo.count};</c:forEach>
+<c:catch var="unusedField"><c:forEach items="${null}" varStatus="loopInfo">${loopInfo.unknown}</c:forEach></c:catch>unused=${empty unusedField}

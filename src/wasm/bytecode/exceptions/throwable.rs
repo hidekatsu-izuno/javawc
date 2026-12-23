@@ -574,6 +574,7 @@ pub(in crate::wasm::bytecode) struct ThrowableMethod(Operation);
 
 enum Operation {
     Constructor(Constructor, u16),
+    StreamConstructor(Constructor),
     MissingTypeConstructor(Constructor),
     CharsetConstructor(Builtin, Constructor),
     CharsetName(Builtin),
@@ -584,6 +585,8 @@ enum Operation {
     LocalizedMessage,
     Cause,
     SynchronizedCause,
+    SuperCause,
+    WrapperCause,
     LegacyCause,
     RootCause,
     JspRootCause,
@@ -663,6 +666,9 @@ impl ThrowableMethod {
     pub fn find(class: Builtin, name: &str, descriptor: &str) -> Option<Self> {
         use Builtin::*;
         Some(Self(match (class, name, descriptor) {
+            (Document(super::super::documents::Class::XmlStreamError), "<init>", descriptor) => {
+                Operation::StreamConstructor(Constructor::find(class, descriptor)?)
+            }
             (TYPE_NOT_PRESENT, "<init>", descriptor) => {
                 Operation::MissingTypeConstructor(Constructor::find(class, descriptor)?)
             }
@@ -735,10 +741,10 @@ impl ThrowableMethod {
                 GET_CAUSE,
             ) => Operation::LegacyCause,
             (InvocationTargetException, "getCause", GET_CAUSE)
-            | (UncheckedIOException, "getCause", GET_CAUSE | GET_IO_CAUSE)
-            | (ClassNotFoundException | ExceptionInInitializerError, "getException", GET_CAUSE)
             | (InvocationTargetException, "getTargetException", GET_CAUSE) => Operation::Cause,
-            (UndeclaredThrowableException, "getUndeclaredThrowable", GET_CAUSE) => Operation::Cause,
+            (UncheckedIOException, "getCause", GET_CAUSE | GET_IO_CAUSE) => Operation::SuperCause,
+            (ClassNotFoundException | ExceptionInInitializerError, "getException", GET_CAUSE)
+            | (UndeclaredThrowableException, "getUndeclaredThrowable", GET_CAUSE) => Operation::WrapperCause,
             (Servlet(super::super::servlet::Class::Exception), "getRootCause", GET_CAUSE) => {
                 Operation::RootCause
             }
@@ -792,6 +798,16 @@ impl ThrowableMethod {
                 ctor.emit(throwable, linker, &mut code)?;
                 if matches!(ctor.message, Message::AssertionDetail(Argument::Object)) {
                     locals.push(PAYLOAD);
+                }
+            }
+            Operation::StreamConstructor(ctor) => {
+                ctor.emit(throwable, linker, &mut code)?;
+                if let Some(cause) = ctor.cause {
+                    let class = linker.classes.load_builtin(Builtin::Document(
+                        super::super::documents::Class::XmlStreamError,
+                    ));
+                    receiver(class, &mut code);
+                    code.extend([W::LocalGet(cause), set_field(class, 6)]);
                 }
             }
             Operation::MissingTypeConstructor(ctor) => {
@@ -885,7 +901,14 @@ impl ThrowableMethod {
                 code.extend(get_cause(throwable));
                 code.push(W::End);
             }
-            Operation::Cause | Operation::SynchronizedCause | Operation::LegacyCause => {
+            Operation::SuperCause => super_cause(linker, &mut code)?,
+            Operation::WrapperCause if linker.classes.target_release() >= 17 => {
+                super_cause(linker, &mut code)?;
+            }
+            Operation::Cause
+            | Operation::WrapperCause
+            | Operation::SynchronizedCause
+            | Operation::LegacyCause => {
                 code.push(W::LocalGet(0));
                 code.extend(get_cause(throwable));
             }
@@ -912,10 +935,16 @@ impl ThrowableMethod {
             Operation::AddSuppressed | Operation::GetSuppressed => {
                 let array = linker.classes.load("[Ljava/lang/Throwable;")?;
                 let add = matches!(self.0, Operation::AddSuppressed);
-                if add {
+                let empty = if add {
                     suppression_checks(linker, &mut code);
-                }
-                return Ok(suppressed(throwable, array, add, code));
+                    None
+                } else {
+                    Some(linker.builtin_global(
+                        "java/lang/Throwable/EMPTY_THROWABLE_ARRAY",
+                        Value::Ref(array),
+                    ))
+                };
+                return Ok(suppressed(throwable, array, empty, code));
             }
         }
         code.push(W::End);
@@ -1031,6 +1060,26 @@ pub(in crate::wasm::bytecode) fn wrap_cause<R: Read + Seek>(
         W::StructNew(class),
         W::Call(linker.stack_capture(stack_trace::Capture::Ensure)),
     ]);
+    Ok(())
+}
+
+// The wrapper accessor itself is not synchronized. Calling the base
+// implementation takes the monitor without dispatching to a user override.
+pub(in crate::wasm::bytecode) fn super_cause<R: Read + Seek>(
+    linker: &mut Linker<R>,
+    code: &mut Vec<W<'static>>,
+) -> Result<()> {
+    let throwable = linker.classes.load_builtin(Builtin::Throwable);
+    let (get, _) = linker.special_call(
+        throwable,
+        &MethodRef {
+            class: Builtin::Throwable.name().into(),
+            name: "getCause".into(),
+            descriptor: GET_CAUSE.into(),
+        },
+        false,
+    )?;
+    code.extend([W::LocalGet(0), W::Call(get)]);
     Ok(())
 }
 

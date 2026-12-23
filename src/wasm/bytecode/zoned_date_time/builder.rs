@@ -1,5 +1,6 @@
 //! Java DateTimeFormatterBuilder operations over an owned native pattern.
 
+mod directives;
 use super::*;
 use wasm_encoder::{AbstractHeapType, RefType};
 
@@ -21,6 +22,8 @@ const FRACTION: &str =
 
 #[derive(Clone, Copy)]
 pub(in crate::wasm::bytecode) enum Method {
+    Directive(i32, bool),
+    Skeleton(bool),
     Init,
     Insensitive(bool),
     Append { pattern: bool, character: bool },
@@ -45,6 +48,29 @@ pub(in crate::wasm::bytecode) enum Number {
 impl Method {
     runtime_methods! {
         [pub(super) fn] class, name, descriptor => Self;
+        (FormatterBuilder, "parseStrict", "()Ljava/time/format/DateTimeFormatterBuilder;") => Self::Directive(0, true),
+        (FormatterBuilder, "parseLenient", "()Ljava/time/format/DateTimeFormatterBuilder;") => Self::Directive(0, false),
+        (FormatterBuilder, "padNext", "(I)Ljava/time/format/DateTimeFormatterBuilder;") => Self::Directive(1, false),
+        (FormatterBuilder, "padNext", "(IC)Ljava/time/format/DateTimeFormatterBuilder;") => Self::Directive(1, true),
+        (FormatterBuilder, "parseDefaulting", "(Ljava/time/temporal/TemporalField;J)Ljava/time/format/DateTimeFormatterBuilder;") => Self::Directive(2, false),
+        (FormatterBuilder, "appendValueReduced", "(Ljava/time/temporal/TemporalField;III)Ljava/time/format/DateTimeFormatterBuilder;") => Self::Directive(3, false),
+        (FormatterBuilder, "appendValueReduced", "(Ljava/time/temporal/TemporalField;IILjava/time/chrono/ChronoLocalDate;)Ljava/time/format/DateTimeFormatterBuilder;") => Self::Directive(3, true),
+        (FormatterBuilder, "appendChronologyId", "()Ljava/time/format/DateTimeFormatterBuilder;") => Self::Directive(4, false),
+        (FormatterBuilder, "appendChronologyText", "(Ljava/time/format/TextStyle;)Ljava/time/format/DateTimeFormatterBuilder;") => Self::Directive(4, true),
+        (FormatterBuilder, "appendOffset", "(Ljava/lang/String;Ljava/lang/String;)Ljava/time/format/DateTimeFormatterBuilder;") => Self::Directive(5, false),
+        (FormatterBuilder, "appendLocalizedOffset", "(Ljava/time/format/TextStyle;)Ljava/time/format/DateTimeFormatterBuilder;") => Self::Directive(6, false),
+        (FormatterBuilder, "appendZoneRegionId", "()Ljava/time/format/DateTimeFormatterBuilder;") => Self::Directive(7, false),
+        (FormatterBuilder, "appendZoneId", "()Ljava/time/format/DateTimeFormatterBuilder;") => Self::Directive(8, false),
+        (FormatterBuilder, "appendZoneOrOffsetId", "()Ljava/time/format/DateTimeFormatterBuilder;") => Self::Directive(14, false),
+        (FormatterBuilder, "appendLocalized", "(Ljava/time/format/FormatStyle;Ljava/time/format/FormatStyle;)Ljava/time/format/DateTimeFormatterBuilder;") => Self::Directive(12, false),
+        (FormatterBuilder, "appendLocalized", "(Ljava/lang/String;)Ljava/time/format/DateTimeFormatterBuilder;") => Self::Directive(13, false),
+        (FormatterBuilder, "appendZoneText", "(Ljava/time/format/TextStyle;)Ljava/time/format/DateTimeFormatterBuilder;") => Self::Directive(9, false),
+        (FormatterBuilder, "appendZoneText", "(Ljava/time/format/TextStyle;Ljava/util/Set;)Ljava/time/format/DateTimeFormatterBuilder;") => Self::Directive(9, true),
+        (FormatterBuilder, "appendGenericZoneText", "(Ljava/time/format/TextStyle;)Ljava/time/format/DateTimeFormatterBuilder;") => Self::Directive(10, false),
+        (FormatterBuilder, "appendGenericZoneText", "(Ljava/time/format/TextStyle;Ljava/util/Set;)Ljava/time/format/DateTimeFormatterBuilder;") => Self::Directive(10, true),
+        (FormatterBuilder, "appendDayPeriodText", "(Ljava/time/format/TextStyle;)Ljava/time/format/DateTimeFormatterBuilder;") => Self::Directive(11, false),
+        (FormatterBuilder, "getLocalizedDateTimePattern", "(Ljava/lang/String;Ljava/time/chrono/Chronology;Ljava/util/Locale;)Ljava/lang/String;") => Self::Skeleton(true),
+        (Formatter, "ofLocalizedPattern", "(Ljava/lang/String;)Ljava/time/format/DateTimeFormatter;") => Self::Skeleton(false),
         (FormatterBuilder, "<init>", "()V") => Self::Init,
         (FormatterBuilder, "parseCaseInsensitive", BUILDER) => Self::Insensitive(true),
         (FormatterBuilder, "parseCaseSensitive", BUILDER) => Self::Insensitive(false),
@@ -69,6 +95,8 @@ impl Method {
         code: &mut Vec<W<'static>>,
     ) -> Result<Vec<ValType>> {
         match self {
+            Self::Skeleton(pattern) => return directives::skeleton(class, pattern, linker, code),
+            Self::Directive(op, extra) => return directives::emit(class,op,extra,linker,code),
             Self::Init => code.extend([
                 W::LocalGet(0),
                 W::RefCastNonNull(HeapType::Concrete(class)),
@@ -531,6 +559,7 @@ fn finish<R: Read + Seek>(
     super::formatters::push_resolver("SMART", linker, code);
     fields::snapshot(class, linker, code)?;
     decimal::standard(linker, code);
+    code.push(W::RefNull(NULL_REF));
     code.extend([W::StructNew(linker.builtin_instance(Formatter.builtin()))]);
     Ok(locals)
 }

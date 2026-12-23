@@ -726,12 +726,18 @@ if pages_probe:
             "req=method&res=status&conn=secure&app=majorVersion&position=1",
             "req=contentLengthLong&res=committed&conn=protocol&app=contextPath&position=0",
             "req=requestURI&res=characterEncoding&conn=secure&app=minorVersion&position=1")]
+    if (root / "app/deferredResolver.jsp").is_file():
+        cases += [("GET", "/deferredResolver.jsp?q=one&q=two"), ("GET", "/deferredInput.jsp")]
     if (root / "app/pageEl.jsp").is_file():
         cases += [("GET", "/pageEl.jsp?el=1"), ("GET", "/factory"), ("GET", "/factory?session=yes")]
     if options in (["--jsp-script"], ["--jsp-tags"]):
         cases += [("GET", "/pageBeanLocal.jsp")]
         cases += [("GET", "/iteration.jsp" + query) for query in
                   ("", "?x=", "?x=one,,two;three;", "?x=%3C%26&x=2&x=3&x=4&x=5&x=6", "?x=%F0%9F%92%BB")]
+        cases += [("GET", "/deferredLoop.jsp" + query) for query in
+                  ("", "?q=a,b&q=second", "?q=%E6%97%A5&q=2")]
+        cases += [("GET", "/deferredScript.jsp?q=aa,bb&q=cc")]
+        cases += [("GET", "/deferredLiteral.jsp?q=page"), ("GET", "/deferredGroup.jsp?q=group")]
         cases += [("GET", "/scriptRange.jsp?end=" + end) for end in ("0", "1", "6")]
         cases += [("GET", "/scriptItems.jsp" + query) for query in ("", "?words=a,b%3Bc&word=one&word=two", "?consume=1")]
         cases += [("GET", "/scriptDynamic.jspx" + query) for query in ("", "?q=abc")]
@@ -746,6 +752,9 @@ if pages_probe:
         cases += [("GET", "/scriptBean.jsp" + query) for query in ("", "?existing=1", "?remove=1")]
         cases += [("GET", page + query) for page in ("/scriptChoice.jsp", "/scriptChoice.jspx")
                   for query in ("", "?q=first", "?q=skip", "?q=other")]
+        cases += [("GET", "/urls.jsp" + query) for query in
+                  ("", "?q=", "?q=one+two&q=A%2BB&name=%26", "?q=%3C%26%22%2F%25",
+                   "?q=!~*%27%28%29-_.", "?q=%E6%97%A5%F0%9F%92%BB", "?go=true&q=A+B")]
         cases += [("GET", "/scriptTransfer.jsp" + query) for query in
                   ("", "?action=direct", "?action=forward&q=a%26b", "?action=redirect&q=A+B")]
         cases += [("GET", page + query) for page in ("/scriptActions.jsp", "/scriptActions.jspx")
@@ -799,9 +808,6 @@ if pages_probe:
         cases += [("GET", "/pass.jsp?view=/WEB-INF/decode.jsp&q=" + value)
                   for value in ("ascii", "%C3%A9%E6%97%A5")]
         cases += [("GET", path) for path in jsp_cookie_headers]
-        cases += [("GET", "/urls.jsp" + query) for query in
-                  ("", "?q=", "?q=one+two&q=A%2BB&name=%26", "?q=%3C%26%22%2F%25",
-                   "?q=!~*%27%28%29-_.", "?q=%E6%97%A5%F0%9F%92%BB", "?go=true&q=A+B")]
         cases += [("GET", "/urlLatin.jsp?q=%C3%A9%E6%97%A5"), ("GET", "/urlSession.jsp")]
         cases += [("GET", "/catching.jsp" + query) for query in ("", "?start=0", "?start=2", "?start=invalid")]
         cases += [("GET", "/dynamicScope.jsp" + query) for query in (
@@ -1225,6 +1231,12 @@ with (contextlib.nullcontext() if options == ["--mime-types"] else reference) as
                 raise RuntimeError(f"Tomcat async I/O handoff probe failed: {expected}")
     if pages_probe:
         for case, item in zip(cases, expected):
+            if case[1].startswith("/deferredResolver.jsp?") and item[2].strip() != (
+                    b"custom=[first:first][second:intercepted]\nimplicit=[one][two]"):
+                raise RuntimeError(f"Unexpected JSP resolver reference response: {item}")
+            if case[1] == "/deferredInput.jsp" and item[2].strip() != (
+                    b"items=[first][second]\ntokens=[green][blue]\nscript=firstsecond"):
+                raise RuntimeError(f"Unexpected JSP iteration input reference response: {item}")
             if item[0] == 200 and case[1].startswith(("/objects?sql=source&", "/objects?sql=invalidContext")):
                 required = {b"type=java.lang.ClassCastException"}
                 if case[1].startswith("/objects?sql=source&"):
@@ -1533,6 +1545,19 @@ for artifact in ("app.wasm", "app.component.wasm"):
                 raise TimeoutError(f"{artifact} timed out on {case}") from error
             if cold_jdbc:
                 print(f"{artifact} JDBC query {time.monotonic() - started:.3f}s")
+            if case[1] == "/scriptNamedNamespace.jspx":
+                # Pages permits a QName in jsp:attribute. DynamicAttributes
+                # takes its namespace URI, even when Jasper drops the URI.
+                named = b"[urn:second:body=named]<empty>end!"
+                jasper = b"[null:body=named]<empty>end!"
+                if reference[2] not in (jasper, named) or actual[2] != named:
+                    raise RuntimeError(f"{artifact} dynamic attribute URI: {reference}, {actual}")
+                reference = (*reference[:2], named, reference[3])
+            if case[1].startswith("/scriptCatch.jsp"):
+                indexed = b"indexed=true" if "?mode=" in case[1] else b"indexed=false"
+                if (b"skipped=true" not in actual[2] or actual[2].count(indexed) != 2
+                        or any(b"missing=true:" + n not in actual[2] for n in (b"1", b"2"))):
+                    raise RuntimeError(f"{artifact} loop property resolution: {actual}")
             if case[1] == "/scriptRaw.jspx?q=expanded&mode=direct":
                 # JSP 4.0 §2.2 excludes tag-dependent template content from EL.
                 # Jasper evaluates XML attributes in the three raw bodies.
@@ -1582,13 +1607,8 @@ for artifact in ("app.wasm", "app.component.wasm"):
                     raise RuntimeError(f"unexpected reference request encoding: {reference}")
                 reference = (*reference[:2], (prefix + "UTF-8:é").encode(), reference[3])
             if pages_probe and case[1].startswith(("/urls.jsp?go=true", "/scriptTransfer.jsp?action=redirect")):
-                # The containers supply different redirect notes. Check each
-                # body independently, then compare status and Location.
                 if reference != (302, "/next?from=A+B&prior=v", b""):
                     raise RuntimeError(f"unexpected reference redirect: {reference}")
-                if actual[2] != b"Redirecting to /next?from=A+B&prior=v":
-                    raise RuntimeError(f"unexpected javawc redirect body: {actual}")
-                actual, reference = actual[:2], reference[:2]
             if reference != actual:
                 print(artifact, case, "expected", reference, "javawc", actual, sep="\n")
                 mismatches += 1

@@ -52,17 +52,17 @@ impl Method {
         (StringCharacterIterator, "<init>", TEXT_ARG | TEXT_POSITION | TEXT_RANGE) =>
             Self::Initialize(descriptor == TEXT_RANGE, descriptor != TEXT_ARG),
         (StringCharacterIterator, "setText", TEXT_ARG) => Self::Reset,
-        (StringCharacterIterator | SafeCharacterIterator | StringCursor | AttributeCursor, "setIndex", SET_INDEX) => Self::SetIndex,
-        (StringCharacterIterator | SafeCharacterIterator | StringCursor | AttributeCursor, "first", CHAR) => Self::First,
-        (StringCharacterIterator | SafeCharacterIterator | StringCursor | AttributeCursor, "last", CHAR) => Self::Last,
-        (StringCharacterIterator | SafeCharacterIterator | StringCursor | AttributeCursor, "next" | "previous", CHAR) => Self::Step(name == "next"),
-        (StringCharacterIterator | SafeCharacterIterator | StringCursor | AttributeCursor, "current", CHAR) => Self::Current,
-        (StringCharacterIterator | SafeCharacterIterator | StringCursor | AttributeCursor, "getBeginIndex", INT) => Self::Index(BEGIN),
-        (StringCharacterIterator | SafeCharacterIterator | StringCursor | AttributeCursor, "getEndIndex", INT) => Self::Index(END),
-        (StringCharacterIterator | SafeCharacterIterator | StringCursor | AttributeCursor, "getIndex", INT) => Self::Index(POS),
+        (StringCharacterIterator | CharArrayIterator | SafeCharacterIterator | StringCursor | AttributeCursor, "setIndex", SET_INDEX) => Self::SetIndex,
+        (StringCharacterIterator | CharArrayIterator | SafeCharacterIterator | StringCursor | AttributeCursor, "first", CHAR) => Self::First,
+        (StringCharacterIterator | CharArrayIterator | SafeCharacterIterator | StringCursor | AttributeCursor, "last", CHAR) => Self::Last,
+        (StringCharacterIterator | CharArrayIterator | SafeCharacterIterator | StringCursor | AttributeCursor, "next" | "previous", CHAR) => Self::Step(name == "next"),
+        (StringCharacterIterator | CharArrayIterator | SafeCharacterIterator | StringCursor | AttributeCursor, "current", CHAR) => Self::Current,
+        (StringCharacterIterator | CharArrayIterator | SafeCharacterIterator | StringCursor | AttributeCursor, "getBeginIndex", INT) => Self::Index(BEGIN),
+        (StringCharacterIterator | CharArrayIterator | SafeCharacterIterator | StringCursor | AttributeCursor, "getEndIndex", INT) => Self::Index(END),
+        (StringCharacterIterator | CharArrayIterator | SafeCharacterIterator | StringCursor | AttributeCursor, "getIndex", INT) => Self::Index(POS),
         (StringCharacterIterator, "equals", EQUALS) => Self::Equals,
         (StringCharacterIterator, "hashCode", INT) => Self::Hash,
-        (StringCharacterIterator | SafeCharacterIterator | StringCursor | AttributeCursor, "clone", CLONE) => Self::Clone,
+        (StringCharacterIterator | CharArrayIterator | SafeCharacterIterator | StringCursor | AttributeCursor, "clone", CLONE) => Self::Clone,
     }
 
     pub(super) fn access(self) -> u16 {
@@ -276,6 +276,12 @@ fn current<R: Read + Seek>(
     if linker.classes.builtin(class) == Some(SafeCharacterIterator.builtin()) {
         let set = virtual_call(CharacterIterator.builtin(), "setIndex", SET_INDEX, linker)?;
         code.extend([W::LocalGet(index), W::Call(set)]);
+    } else if linker.classes.builtin(class) == Some(CharArrayIterator.builtin()) {
+        // Font paragraphs expose absolute offsets over a compact UTF-16 copy.
+        let chars = linker.classes.load("[C")?;
+        code.extend([cast(chars), W::LocalGet(index)]);
+        read(class, 0, BEGIN, code);
+        code.extend([W::I32Sub, W::ArrayGetU(chars)]);
     } else {
         let string = linker.classes.load_builtin(Builtin::String);
         let chars = linker.classes.load("[C")?;

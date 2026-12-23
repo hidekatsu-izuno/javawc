@@ -20,26 +20,60 @@ use super::{
 const OWNER: &str = "java/lang/runtime/ObjectMethods";
 pub(super) const BOOTSTRAP: &str = "(Ljava/lang/invoke/MethodHandles$Lookup;Ljava/lang/String;Ljava/lang/invoke/TypeDescriptor;Ljava/lang/Class;Ljava/lang/String;[Ljava/lang/invoke/MethodHandle;)Ljava/lang/Object;";
 
-pub(super) fn is_bootstrap(site: &DynamicCall<'_>) -> bool {
-    site.bootstrap.class == OWNER
+pub(super) fn is_bootstrap(site: &DynamicCall<'_>, release: u16) -> bool {
+    let bootstrap = &site.bootstrap;
+    site.handle_kind == 6
+        && !site.interface
+        && bootstrap.class == OWNER
+        && Builtin::Language(super::language::Class::ObjectMethods).available(release)
+        && matches!(
+            (bootstrap.name.as_str(), bootstrap.descriptor.as_str()),
+            ("bootstrap", BOOTSTRAP)
+        )
 }
 
-pub(super) fn check_bootstrap(site: &DynamicCall<'_>) -> Result<()> {
-    ensure!(
-        is_bootstrap(site)
-            && site.handle_kind == 6
-            && !site.interface
-            && site.bootstrap.name == "bootstrap"
-            && site.bootstrap.descriptor == BOOTSTRAP,
-        "invalid ObjectMethods bootstrap reference"
-    );
-    ensure!(
-        matches!(site.name.as_str(), "equals" | "hashCode" | "toString")
-            && site.arguments.len() >= 2,
-        "invalid ObjectMethods bootstrap arguments for {}",
-        site.name
-    );
-    Ok(())
+// Only lower a fully static recipe. Computed constants may execute user
+// code, and invalid recipes must fail at first invocation, not at link time.
+pub(super) fn requires_resolution(file: &ClassFile, site: &DynamicCall<'_>) -> bool {
+    let [owner, labels, getters @ ..] = site.arguments else {
+        return true;
+    };
+    let (Ok(name), Ok(Literal::String(names))) = (file.class_ref(*owner), file.literal(*labels)) else {
+        return true;
+    };
+    let expected = match site.name.as_str() {
+        "equals" => format!("(L{name};Ljava/lang/Object;)Z"),
+        "hashCode" => format!("(L{name};)I"),
+        "toString" if component_names(&names).len() == getters.len() => {
+            format!("(L{name};)Ljava/lang/String;")
+        }
+        _ => return true,
+    };
+    if site.descriptor != expected {
+        return true;
+    }
+    getters.iter().any(|&index| {
+        let Ok(handle) = file.method_handle(index) else {
+            return true;
+        };
+        let target = &handle.target;
+        match handle.kind {
+            1 => target.class != name,
+            5 | 7 | 9 => target.class != name || !target.descriptor.starts_with("()")
+                || target.descriptor.ends_with('V'),
+            6 => !target.descriptor.starts_with(&format!("(L{name};)"))
+                || target.descriptor.ends_with('V'),
+            _ => true,
+        }
+    })
+}
+
+fn component_names(names: &[u16]) -> Vec<&[u16]> {
+    let mut names: Vec<_> = names.split(|&unit| unit == u16::from(b';')).collect();
+    while names.last().is_some_and(|name| name.is_empty()) {
+        names.pop();
+    }
+    names
 }
 
 pub(super) fn compile<R: Read + Seek>(
@@ -48,23 +82,12 @@ pub(super) fn compile<R: Read + Seek>(
     site: &DynamicCall<'_>,
     linker: &mut Linker<R>,
 ) -> Result<(Signature, Body)> {
-    check_bootstrap(site)?;
+    debug_assert!(is_bootstrap(site, linker.classes.target_release()));
     let name = file.class_ref(site.arguments[0])?;
     let Literal::String(names) = file.literal(site.arguments[1])? else {
         bail!("ObjectMethods component names must be a string");
     };
     let record = linker.classes.load(&name)?;
-    let expected = match site.name.as_str() {
-        "equals" => format!("(L{name};Ljava/lang/Object;)Z"),
-        "hashCode" => format!("(L{name};)I"),
-        "toString" => format!("(L{name};)Ljava/lang/String;"),
-        _ => unreachable!("checked ObjectMethods bootstrap name"),
-    };
-    ensure!(
-        site.descriptor == expected,
-        "invalid ObjectMethods method type {}",
-        site.descriptor
-    );
     let signature = linker.signature(&site.descriptor)?;
     let caller_site = MethodRef {
         class: file.name.clone(),
@@ -303,14 +326,7 @@ fn to_string<R: Read + Seek>(
     getters: &[Getter],
     linker: &mut Linker<R>,
 ) -> Result<Body> {
-    let mut names: Vec<_> = if names.is_empty() {
-        Vec::new()
-    } else {
-        names.split(|&unit| unit == u16::from(b';')).collect()
-    };
-    while names.last().is_some_and(|name| name.is_empty()) {
-        names.pop();
-    }
+    let names = component_names(names);
     ensure!(
         names.len() == getters.len(),
         "ObjectMethods component name and getter counts differ"

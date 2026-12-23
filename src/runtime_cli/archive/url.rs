@@ -241,7 +241,7 @@ pub(super) fn link<T: 'static>(
                 Ok(url) => url,
                 // LOCAL_FILE is also used to probe system IDs before URL
                 // dispatch. Application protocols are resolved in the guest.
-                Err(_) if component == abi::LOCAL_FILE => return Ok(None),
+                Err(_) if matches!(component, abi::LOCAL_FILE | abi::LOCAL_JAR_FILE) => return Ok(None),
                 Err(_) => wasmtime::bail!("invalid stored URL"),
             };
             let text = match component {
@@ -264,6 +264,10 @@ pub(super) fn link<T: 'static>(
                     }
                 }),
                 abi::LOCAL_FILE => url.local_path(),
+                // URLJarFile decodes URL.getFile(), including the query.
+                // A regular FileURLConnection opens URL.getPath() instead.
+                abi::LOCAL_JAR_FILE if url.is_local_file() => decode_path(&url.file()),
+                abi::LOCAL_JAR_FILE => None,
                 _ => wasmtime::bail!("unknown URL component"),
             };
             text.map(|text| char_array(&mut caller, &input, text.encode_utf16()))
@@ -362,7 +366,8 @@ impl<'a> Url<'a> {
         let (location, query) = file
             .split_once('?')
             .map_or((file, None), |(path, query)| (path, Some(query)));
-        if protocol == "jar" && !location.contains("!/") {
+        // The inner URL may contain a query before the entry separator.
+        if protocol == "jar" && !file.contains("!/") {
             return Err("no !/ in spec".into());
         }
         if protocol == "mailto" && location.trim().is_empty() {
@@ -388,10 +393,13 @@ impl<'a> Url<'a> {
         })
     }
 
-    fn local_path(&self) -> Option<String> {
-        if self.protocol == "file"
+    fn is_local_file(&self) -> bool {
+        self.protocol == "file"
             && (self.host.is_empty() || self.host.eq_ignore_ascii_case("localhost") || self.host == "~")
-        {
+    }
+
+    fn local_path(&self) -> Option<String> {
+        if self.is_local_file() {
             decode_path(self.path)
         } else {
             None

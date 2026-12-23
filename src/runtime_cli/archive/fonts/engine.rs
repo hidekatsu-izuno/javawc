@@ -25,6 +25,9 @@ enum Shaping {
     Java25,
 }
 
+// HarfRust reads up to five Unicode scalars on each side of a run.
+pub(super) const CONTEXT_UNITS: usize = 10;
+
 impl Face {
     pub(super) fn new(data: Vec<u8>) -> Option<Self> {
         Self::new_with_format(data, 0)
@@ -83,16 +86,38 @@ impl Face {
     }
 
     pub(super) fn glyph(&self, codepoint: u32) -> u32 {
-        // AWT exposes these controls as invisible glyphs even when the
-        // font's character map contains no entry for them.
-        if matches!(codepoint, 9 | 10 | 13 | 0x200b..=0x200f | 0x202a..=0x202e | 0x206a..=0x206f) {
+        // OpenJDK 25 maps default-ignorable characters to an invisible
+        // glyph even when the physical font has a cmap entry for them.
+        if matches!(codepoint,
+            9 | 10 | 13 | 0xad | 0x34f | 0x61c | 0x17b4..=0x17b5 |
+            0x180b..=0x180e | 0x200b..=0x200f | 0x202a..=0x202e |
+            0x2060..=0x206f | 0xfe00..=0xfe0f | 0xfeff | 0xfff0..=0xfff8 |
+            0x1d173..=0x1d17a | 0xe0000..=0xe0fff
+        ) {
             return 0xffff;
         }
+        self.cmap_glyph(codepoint)
+    }
+
+    fn cmap_glyph(&self, codepoint: u32) -> u32 {
         self.0
             .charmap()
             .map_unicode(codepoint)
             .unwrap_or_default()
             .to_u32()
+    }
+
+    pub(super) fn direct_glyph(&self, codepoint: u32, prefer_cmap: bool) -> u32 {
+        // Earlier CMap implementations consulted the font for format
+        // controls first, substituting the invisible glyph only if absent.
+        if !prefer_cmap || matches!(codepoint, 9 | 10 | 13) {
+            return self.glyph(codepoint);
+        }
+        let glyph = self.cmap_glyph(codepoint);
+        if glyph == 0 && matches!(codepoint, 0x200c..=0x200f | 0x2028..=0x202e | 0x206a..=0x206f) {
+            return 0xffff;
+        }
+        glyph
     }
 
     pub(super) fn count(&self) -> i32 {
@@ -140,6 +165,7 @@ impl Face {
     pub(super) fn shape(
         &self,
         text: &[u16],
+        range: Range<usize>,
         size: f32,
         rtl: bool,
         hidden_glyph: bool,
@@ -150,7 +176,7 @@ impl Face {
         } else {
             Shaping::Java11
         };
-        self.shape_runs(text, size, [(0..text.len(), rtl)], profile, flags)
+        self.shape_runs(text, range.start, size, [(range, rtl)], profile, flags)
     }
 
     /// Java 8's layout engine kept a zero-width glyph for the low surrogate.
@@ -158,11 +184,20 @@ impl Face {
     pub(super) fn shape_legacy(
         &self,
         text: &[u16],
+        range: Range<usize>,
         size: f32,
         rtl: bool,
         flags: i32,
     ) -> Vec<Glyph> {
-        let glyphs = self.shape_runs(text, size, [(0..text.len(), rtl)], Shaping::Java8, flags);
+        let glyphs = self.shape_runs(
+            text,
+            range.start,
+            size,
+            [(range.clone(), rtl)],
+            Shaping::Java8,
+            flags,
+        );
+        let text = &text[range];
         if !text.iter().any(|c| (0xd800..=0xdbff).contains(c)) {
             return glyphs;
         }
@@ -231,28 +266,45 @@ impl Face {
         flags: i32,
     ) -> (Vec<Glyph>, u8, Vec<u8>) {
         let bidi = BidiInfo::new(text, None);
+        let base = bidi.paragraphs.first().map_or(0, |p| p.level.number());
+        let levels = bidi.levels.iter().map(|level| level.number()).collect();
+        (
+            self.layout_resolved(text, 0, size, flags, &bidi),
+            base,
+            levels,
+        )
+    }
+
+    pub(super) fn layout_resolved(
+        &self,
+        text: &[u16],
+        offset: usize,
+        size: f32,
+        flags: i32,
+        bidi: &BidiInfo<'_>,
+    ) -> Vec<Glyph> {
         let mut runs = Vec::new();
         for para in &bidi.paragraphs {
             if !para.range.is_empty() {
                 let (levels, ranges) = bidi.visual_runs(para, para.range.clone());
                 for range in ranges {
                     let rtl = levels[range.start].is_rtl();
-                    runs.push((range, rtl));
+                    runs.push((offset + range.start..offset + range.end, rtl));
                 }
             }
         }
-        let base = bidi.paragraphs.first().map_or(0, |p| p.level.number());
-        let levels = bidi.levels.iter().map(|level| level.number()).collect();
-        (
-            self.shape_runs(text, size, runs, Shaping::Java25, flags),
-            base,
-            levels,
-        )
+        let profile = if flags & super::abi::font_features::SPACE_FOR_IGNORABLES != 0 {
+            Shaping::Java11
+        } else {
+            Shaping::Java25
+        };
+        self.shape_runs(text, offset, size, runs, profile, flags)
     }
 
     fn shape_runs(
         &self,
         text: &[u16],
+        origin: usize,
         size: f32,
         runs: impl IntoIterator<Item = (Range<usize>, bool)>,
         profile: Shaping,
@@ -267,7 +319,7 @@ impl Face {
             Feature::new(Tag::new(b"kern"), u32::from(flags & KERNING != 0), ..),
             Feature::new(Tag::new(b"liga"), u32::from(flags & LIGATURES != 0), ..),
         ];
-        let mut glyphs = Vec::with_capacity(text.len());
+        let mut glyphs = Vec::new();
         let mut position = 0.0;
         let mut buf = Buffer::new();
         // A combining mark that survives shaping retains its own Java index.
@@ -294,6 +346,16 @@ impl Face {
             for (span, script) in scripts.drain(..) {
                 buf.clear();
                 buf.push_utf16(&text[span.clone()], span.start as u32);
+                // Keep contextual forms across run boundaries without allowing
+                // the neighbouring characters to produce glyphs in this run.
+                if span.start > 0 {
+                    let before = &text[span.start.saturating_sub(CONTEXT_UNITS)..span.start];
+                    buf.set_pre_context(&String::from_utf16_lossy(before));
+                }
+                if span.end < text.len() {
+                    let after = &text[span.end..text.len().min(span.end + CONTEXT_UNITS)];
+                    buf.set_post_context(&String::from_utf16_lossy(after));
+                }
                 buf.set_direction(if rtl {
                     Direction::RightToLeft
                 } else {
@@ -330,7 +392,7 @@ impl Face {
                     }
                     glyphs.push(Glyph {
                         id,
-                        cluster: info.cluster as i32,
+                        cluster: (info.cluster as usize - origin) as i32,
                         x: position + pos.x_offset as f32 * scale,
                         y: -(pos.y_offset as f32) * scale,
                         advance,
@@ -340,6 +402,94 @@ impl Face {
             }
         }
         glyphs
+    }
+
+    // TrueType stores successive off-curve controls without their shared
+    // endpoint. Transform the controls on the strike grid before computing
+    // that midpoint, otherwise a rotation can shift the bounds by one unit.
+    pub(super) fn quadratic_ink(
+        &self,
+        glyph: u32,
+        size: f32,
+        matrix: [f64; 4],
+    ) -> Option<(f32, f32, f32, f32)> {
+        use skrifa::{
+            FontRef, OutlineGlyphCollection,
+            font::{Kind, Source},
+            instance::{LocationRef, Size},
+        };
+        let (Kind::Sfnt(_, index), Source::Blob(data)) = (self.0.kind(), self.0.source()) else {
+            return None;
+        };
+        let font = FontRef::from_index(data, index).ok()?;
+        let outlines = OutlineGlyphCollection::new(&font);
+        let outline = outlines.get(GlyphId::new(glyph))?;
+        let [a, b, c, d] = matrix.map(|v| (v * 65536.).trunc() / 65536.);
+        outline
+            .with_scaled_glyf_outline(Size::new(size), LocationRef::default(), None, |raw| {
+                let transform = |i: usize| {
+                    let p = raw.points[i];
+                    let x = f64::from(p.x.to_bits());
+                    let y = -f64::from(p.y.to_bits());
+                    [
+                        (a * x).round() + (c * y).round(),
+                        (b * x).round() + (d * y).round(),
+                    ]
+                };
+                let mut lo = [f64::INFINITY; 2];
+                let mut hi = [f64::NEG_INFINITY; 2];
+                let mut start = 0;
+                for &last in raw.contours.iter() {
+                    let end = last as usize;
+                    if end < start || end >= raw.points.len() || end >= raw.flags.len() {
+                        return Ok(None);
+                    }
+                    for i in start..=end {
+                        let control = transform(i);
+                        let mut include = |axis: usize, value: f64| {
+                            lo[axis] = lo[axis].min(value);
+                            hi[axis] = hi[axis].max(value);
+                        };
+                        if raw.flags[i].is_on_curve() {
+                            include(0, control[0]);
+                            include(1, control[1]);
+                            continue;
+                        }
+                        let endpoint = |k: usize| {
+                            let mut p = transform(k);
+                            if !raw.flags[k].is_on_curve() {
+                                for j in 0..2 {
+                                    p[j] = ((p[j] + control[j]) * 0.5).trunc();
+                                }
+                            }
+                            p
+                        };
+                        let from = endpoint(if i == start { end } else { i - 1 });
+                        let to = endpoint(if i == end { start } else { i + 1 });
+                        for j in 0..2 {
+                            include(j, from[j]);
+                            include(j, to[j]);
+                            let u = from[j] - control[j];
+                            let v = to[j] - control[j];
+                            if u * v > 0. {
+                                include(j, from[j] - (u * u / (u + v)).round());
+                            }
+                        }
+                    }
+                    start = end + 1;
+                }
+                if !lo[0].is_finite() {
+                    return Ok(None);
+                }
+                Ok(Some((
+                    lo[0] as f32 / 64.,
+                    lo[1] as f32 / 64.,
+                    (hi[0] - lo[0]) as f32 / 64.,
+                    (hi[1] - lo[1]) as f32 / 64.,
+                )))
+            })
+            .ok()
+            .flatten()
     }
 
     /// Preserve quadratic and cubic segments so a renderer may flatten them
@@ -561,8 +711,10 @@ mod tests {
                 .count(),
             2
         );
-        let shape =
-            |s: &str, rtl| face.shape(&s.encode_utf16().collect::<Vec<_>>(), 16., rtl, true, 0);
+        let shape = |s: &str, rtl| {
+            let text = s.encode_utf16().collect::<Vec<_>>();
+            face.shape(&text, 0..text.len(), 16., rtl, true, 0)
+        };
         assert_eq!(shape("a\u{200d}b", false)[1].id, 65535);
         assert_eq!(shape("😀\u{fe0f}", false).len(), 1);
         let av = shape("AV", false);
@@ -576,7 +728,7 @@ mod tests {
         );
         let text: Vec<_> = "A😀B".encode_utf16().collect();
         for rtl in [false, true] {
-            let legacy = face.shape_legacy(&text, 16., rtl, 0);
+            let legacy = face.shape_legacy(&text, 0..text.len(), 16., rtl, 0);
             assert_eq!(legacy.len(), 4);
             let placeholder = legacy[if rtl { 1 } else { 2 }];
             assert_eq!(

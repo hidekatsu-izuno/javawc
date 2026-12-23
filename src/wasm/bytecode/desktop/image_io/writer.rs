@@ -1,6 +1,6 @@
 pub(super) mod gif;
 pub(super) mod rendered;
-use super::super::image_params::GIF_CODEC;
+use super::super::image_params::{CODEC, CODEC_FLAG, GIF_CODEC, init_web_codec};
 use super::*;
 use crate::wasm::bytecode::{collections, documents::field, imagespi::Class as Spi};
 const WRITER: Builtin = Builtin::Desktop(CodecWriter);
@@ -49,23 +49,7 @@ pub(super) fn params<R: Read + Seek>(
         }
         b.push(W::Call(init));
         if matches!(name, "png" | "gif") {
-            use crate::wasm::bytecode::threads::store;
-            let common = l.classes.load_builtin(Builtin::Desktop(ImageWriteParam));
-            store(
-                common,
-                1,
-                9,
-                W::I32Const(if name == "gif" { GIF_CODEC } else { 4 }),
-                b,
-            );
-            store(common, 1, 11, W::I32Const(3), b);
-            store(
-                common,
-                1,
-                12,
-                W::I32Const(if name == "gif" { 3 } else { 1 }),
-                b,
-            );
+            init_web_codec(name == "gif", l, b)?;
         }
         b.push(W::LocalGet(1));
         if !name.is_empty() {
@@ -280,7 +264,7 @@ pub(super) fn options<R: Read + Seek>(
     // PNG selects one of ten Deflate levels. Round once, directly
     // from the Java float, to avoid shifting quality thresholds.
     b.extend([W::F32Const(9.0.into()), W::F32Const(100.0.into())]);
-    field(common, 9, 3, b);
+    field(common, CODEC, 3, b);
     b.extend([
         W::I32Const(4),
         W::I32Eq,
@@ -299,11 +283,11 @@ pub(super) fn options<R: Read + Seek>(
         W::RefTestNonNull(HeapType::Concrete(bmp)),
         W::If(BlockType::Result(ValType::I32)),
     ]);
-    field(bmp, 15, 3, b);
+    field(bmp, CODEC_FLAG, 3, b);
     b.extend([W::Else, W::I32Const(0), W::End]);
     // With no metadata GIF defaults to interlacing, JPEG and PNG to sequential.
     // Preserve the GIF copy mode separately from an explicit MODE_DEFAULT.
-    field(common, 9, 3, b);
+    field(common, CODEC, 3, b);
     b.extend([
         W::I32Const(GIF_CODEC),
         W::I32Eq,
@@ -316,7 +300,7 @@ pub(super) fn options<R: Read + Seek>(
     b.extend([W::I32Const(3), W::I32Eq, W::Select, W::Else]);
     field(common, 11, 3, b);
     b.extend([W::I32Const(1), W::I32Eq, W::End]);
-    field(common, 15, 3, b);
+    field(common, CODEC_FLAG, 3, b);
     b.extend([W::LocalGet(4), W::RefIsNull, W::I32Eqz]);
     field(common, 12, 3, b);
     b.push(W::ArrayNewFixed {

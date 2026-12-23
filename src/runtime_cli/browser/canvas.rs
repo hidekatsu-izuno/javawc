@@ -61,6 +61,37 @@ pub(super) fn paint<T>(
             return Ok(());
         }
     }
+    let png = encode(caller, pixels, w, [left, top, right, bottom])?;
+    if (left, top, right, bottom) != (0, 0, w, h) {
+        let patch = format!("patch\t{id}\t{w}\t{h}\t{left}\t{top}");
+        if output
+            .blocking_send((wire::TEXT, patch.into_bytes()))
+            .is_err()
+        {
+            return Ok(());
+        }
+    }
+    let _ = output.blocking_send((wire::BINARY, png));
+    Ok(())
+}
+
+pub(super) fn icon<T>(
+    caller: &mut Caller<'_, T>,
+    id: &str,
+    pixels: GuestArray,
+) -> wasmtime::Result<String> {
+    let id = id.parse::<u16>().map_err(wasmtime::Error::new)?;
+    wasmtime::ensure!(pixels.len(&mut *caller)? == 256, "invalid icon buffer");
+    let png = encode(caller, pixels, 16, [0, 0, 16, 16])?;
+    Ok(format!("icon\t{id}\t{}", base64::encode_block(&png)))
+}
+
+fn encode<T>(
+    caller: &mut Caller<'_, T>,
+    pixels: GuestArray,
+    w: i32,
+    [left, top, right, bottom]: [i32; 4],
+) -> wasmtime::Result<Vec<u8>> {
     let mut rgba = Vec::with_capacity(((right - left) * (bottom - top) * 4) as usize);
     let mut line = vec![0; (right - left) as usize];
     for row in top..bottom {
@@ -81,15 +112,5 @@ pub(super) fn paint<T>(
             .write_image_data(&rgba)
             .map_err(wasmtime::Error::new)?;
     }
-    if (left, top, right, bottom) != (0, 0, w, h) {
-        let patch = format!("patch\t{id}\t{w}\t{h}\t{left}\t{top}");
-        if output
-            .blocking_send((wire::TEXT, patch.into_bytes()))
-            .is_err()
-        {
-            return Ok(());
-        }
-    }
-    let _ = output.blocking_send((wire::BINARY, png));
-    Ok(())
+    Ok(png)
 }

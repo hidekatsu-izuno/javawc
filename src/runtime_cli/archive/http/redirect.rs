@@ -11,6 +11,11 @@ use super::{super::Runtime, HeaderText, RequestData, http_uri, proxy, url_input}
 
 pub(super) const DEFAULT_ATTEMPTS: usize = 5;
 
+// HttpClient removes these user headers from both the next request and
+// HttpResponse.request(). Proxy credentials are handled separately on the wire.
+pub(super) const CROSS_ORIGIN_REMOVALS: [&str; 5] =
+    ["authorization", "cookie", "origin", "referer", "host"];
+
 pub(super) fn retry_limit(runtime: &mut Runtime, release: i32) -> usize {
     *runtime.http_retry_limit.get_or_insert_with(|| {
         runtime
@@ -139,15 +144,15 @@ pub(super) fn next(
         same_origin(&request.address, &address)
     };
     if !same_destination {
-        if url_connection {
-            headers.remove("cookie2");
+        let removals: &[&str] = if url_connection {
+            &["authorization", "cookie", "cookie2", "host"]
         } else {
-            headers.remove("origin");
-            headers.remove("referer");
-        }
-        for name in ["authorization", "cookie", "host", "proxy-authorization"] {
+            &CROSS_ORIGIN_REMOVALS
+        };
+        for &name in removals {
             headers.remove(name);
         }
+        headers.remove("proxy-authorization");
     }
     let as_get = if url_connection {
         !strict_post && status != 307 && request.method == Method::POST

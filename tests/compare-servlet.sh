@@ -3,6 +3,16 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 combined_el=false
+resolver_probe=false
+resolver_listener=DeferredResolver
+if [[ ${1:-} == --jsp-reflective-resolver ]]; then
+    resolver_listener=ReflectiveDeferredResolver
+    set -- --jsp-resolver
+fi
+if [[ ${1:-} == --jsp-resolver ]]; then
+    resolver_probe=true
+    set -- --jsp-only
+fi
 getter_probe=false
 setter_probe=false
 if [[ ${1:-} == --jsp-setter ]]; then
@@ -408,7 +418,7 @@ JSP
     cat >"$work/library/META-INF/resources/library.jsp" <<'JSP'
 <%@ page contentType="text/plain;charset=UTF-8" session="false" %><%@ include file="/WEB-INF/parts/banner.jspf" %>library=${param.name}
 JSP
-    if [[ $1 == --jsp-tags || $1 == --jsp-script ]] || $getter_probe; then
+    if [[ $1 == --jsp-tags || $1 == --jsp-script ]] || $getter_probe || $resolver_probe; then
         # The reference container supplies JSTL. Keep its API and implementation
         # off the application class path in the WAR consumed by both engines.
         api=${JAVAWC_TAGS_API:-$repo/jakarta/servlet/jsp/jstl/jakarta.servlet.jsp.jstl-api/3.0.2/jakarta.servlet.jsp.jstl-api-3.0.2.jar}
@@ -459,6 +469,7 @@ JSP
     <include-coda>/WEB-INF/end.jspf</include-coda>
     <default-content-type>text/plain</default-content-type>
   </jsp-property-group>
+  <jsp-property-group><url-pattern>/deferredGroup.jsp</url-pattern><deferred-syntax-allowed-as-literal>true</deferred-syntax-allowed-as-literal></jsp-property-group>
   <jsp-property-group><url-pattern>/writerGroup.jsp</url-pattern><buffer>2kb</buffer></jsp-property-group>
   </jsp-config>
   <welcome-file-list><welcome-file>index.jsp</welcome-file></welcome-file-list>
@@ -505,6 +516,12 @@ XML
         cat >"$work/app/jstlApi.jsp" <<'JSP'
 <%@ page contentType="text/plain;charset=UTF-8" %><%@ taglib prefix="app" uri="urn:javawc:jstl-api" %><app:config/>|<app:locale/>
 JSP
+    fi
+    if $resolver_probe; then
+        javac --release 17 -cp "$tomcat:$jasper:$el" -d "$work/app/WEB-INF/classes" \
+            tests/fixtures/DeferredValues.java "tests/fixtures/$resolver_listener.java"
+        echo "  <listener><listener-class>$resolver_listener</listener-class></listener>" >>"$work/app/WEB-INF/web.xml"
+        cp tests/fixtures/deferred{Resolver,Input}.jsp "$work/app/"
     fi
     if [[ $1 == --jsp-el ]] || $combined_el; then
         javac --release 17 -encoding UTF-8 -cp "$tomcat:$jasper:$el" -d "$work/app/WEB-INF/classes" tests/fixtures/PageElTag.java tests/fixtures/PageBean.java tests/fixtures/JspFactoryServlet.java
@@ -578,13 +595,14 @@ PYTHON
         cp tests/fixtures/scriptActions.jsp tests/fixtures/scriptActions.jspx tests/fixtures/scriptTransfer.jsp tests/fixtures/scriptChoice.jsp tests/fixtures/scriptChoice.jspx tests/fixtures/scriptRange.jsp tests/fixtures/scriptItems.jsp tests/fixtures/scriptBean.jsp tests/fixtures/scriptClassic.jsp tests/fixtures/scriptDynamic.jspx tests/fixtures/scriptXml.jsp "$work/app/"
         cp tests/fixtures/scriptClassic.tld "$work/app/WEB-INF/"
         cp tests/fixtures/scriptNamedNamespace.jspx "$work/app/"
+        cp tests/fixtures/deferred{Loop,Group,Literal,Script}.jsp "$work/app/"
         cp tests/fixtures/scriptCatch.jsp tests/fixtures/scriptCapture.jsp tests/fixtures/scriptReader.jsp "$work/app/"
         javac --release 17 -d "$work/app/WEB-INF/classes" tests/fixtures/ScriptIterator.java tests/fixtures/PageReader.java
         if [[ $1 == --jsp-script ]]; then
             mkdir -p "$work/app/WEB-INF/tags"
             cp tests/fixtures/jsp-files/WEB-INF/tags/extra.tag "$work/app/WEB-INF/tags/"
-            cp tests/fixtures/pageBeanLocal.jsp tests/fixtures/iteration.jsp "$work/app/"
-            javac --release 17 -cp "$tomcat:$jasper:$el" -d "$work/app/WEB-INF/classes" tests/fixtures/PageBean.java tests/fixtures/PageClassic.java
+            cp tests/fixtures/pageBeanLocal.jsp tests/fixtures/iteration.jsp tests/fixtures/urls.jsp "$work/app/"
+            javac --release 17 -cp "$tomcat:$jasper:$el" -d "$work/app/WEB-INF/classes" tests/fixtures/PageBean.java tests/fixtures/PageClassic.java tests/fixtures/IndependentElContext.java
         fi
     fi
     if $getter_probe; then
@@ -745,23 +763,24 @@ compare_war() {
     local flags=(--java-version 25)
     if [[ ${1:-} == --legacy-roles ]]; then flags+=(--disable-javax-to-jakarta); fi
     local started=$SECONDS
-    "$cli" compile "${flags[@]}" "$war" -o "$work/app.wasm"
+    "$cli" wasm "${flags[@]}" "$war" -o "$work/app.wasm"
     if [[ ${1:-} == --libraries ]]; then
         python3 tests/check-jar-blocks.py "$work/Direct" "$work/app.wasm"
     fi
     if $getter_probe || [[ ${1:-} == --jsp-tags || ${1:-} == --jsp-el || ${1:-} == --jsp-jstl-api ]]; then
         printf 'JSP core Wasm %s bytes, compilation %ss\n' "$(wc -c <"$work/app.wasm")" "$((SECONDS - started))"
     fi
-    # This small page should never need the large reflection tables and
-    # extended startup timeout (32 MiB) used for the full JSP test suite.
-    if $getter_probe && (( $(wc -c <"$work/app.wasm") >= 32 * 1024 * 1024 )); then
-        echo "Unexpected dependency expansion for JSP getters" >&2
+    # Fixed JSP references, including a WAR with an independent EL context,
+    # must not pull in the large reflection tables of the full JSP suite.
+    if { $getter_probe || [[ ${1:-} == --jsp-script ]]; } &&
+            (( $(wc -c <"$work/app.wasm") >= 32 * 1024 * 1024 )); then
+        echo "Unexpected dependency expansion for JSP getters or scripts" >&2
         exit 1
     fi
     if [[ ${1:-} == --dynamic-servlets || ${1:-} == --legacy-servlets ]]; then
         LC_ALL=C grep -aq $'javawc-archive-servletJWR\x01' "$work/app.wasm"
     fi
-    "$cli" compile "${flags[@]}" --wasi-http-component "$war" -o "$work/app.component.wasm"
+    "$cli" wasm "${flags[@]}" --wasi-http-component "$war" -o "$work/app.component.wasm"
     if [[ ${1:-} == --locale-limits ]]; then
         for count in 2 0 -1; do
             python3 tests/fixtures/compare_servlet.py "$work" "$work/server:$tomcat:$annotations" "$cli" --max-locales "$count"

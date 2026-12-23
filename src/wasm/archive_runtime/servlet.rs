@@ -9,6 +9,8 @@ use super::{DISPATCH_REQUEST, DISPATCH_TYPES, web};
 #[derive(Default, PartialEq, serde::Serialize, serde::Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct TomcatContext {
+    pub context_get_resource_requires_slash: Option<bool>,
+    pub send_redirect_body: Option<bool>,
     pub use_relative_redirects: Option<bool>,
     pub cookies: Option<bool>,
     pub session_cookie_name: Option<String>,

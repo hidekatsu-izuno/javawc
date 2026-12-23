@@ -110,37 +110,7 @@ impl Method {
                         LocalGet(4),
                         Call(virtual_call(toolkit, name, desc, l)?),
                     ]);
-                    if load {
-                        // The headless toolkit decodes synchronously. Notify an observer
-                        // even on a failed decode so a tracker can finish its wait.
-                        c.extend([
-                            I32Eqz,
-                            If(EMPTY),
-                            LocalGet(4),
-                            RefIsNull,
-                            I32Eqz,
-                            If(EMPTY),
-                            LocalGet(4),
-                            LocalGet(1),
-                            I32Const(192),
-                            I32Const(-1),
-                            I32Const(-1),
-                            I32Const(-1),
-                            I32Const(-1),
-                            Call(virtual_call(
-                                Builtin::Desktop(ImageObserver),
-                                "imageUpdate",
-                                "(Ljava/awt/Image;IIIII)Z",
-                                l,
-                            )?),
-                            Drop,
-                            End,
-                            I32Const(0),
-                            Return,
-                            End,
-                            I32Const(1),
-                        ]);
-                    }
+
                 }
                 return Ok(vec![]);
             }

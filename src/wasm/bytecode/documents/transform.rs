@@ -63,6 +63,7 @@ pub(super) enum Op {
     Location(bool),
     Forward(u8),
     FactoryCause(bool),
+    FactoryMessage,
     Abstract,
     Constructor,
     FileId,
@@ -119,7 +120,7 @@ impl Op {
         (TransformFactoryError | ParserFactoryError, "<init>", "(Ljava/lang/Exception;)V" | "(Ljava/lang/Exception;Ljava/lang/String;)V") => Self::FactoryCause(descriptor.contains("String")),
         (TransformFactoryError | ParserFactoryError, "getCause", "()Ljava/lang/Throwable;") => Self::Get(exceptions::CAUSE_FIELD),
         (TransformFactoryError | ParserFactoryError, "getException", "()Ljava/lang/Exception;") => Self::Get(exceptions::CAUSE_FIELD),
-        (TransformFactoryError | ParserFactoryError, "getMessage", GET_STRING) => Self::Get(exceptions::DETAIL_FIELD),
+        (TransformFactoryError | ParserFactoryError, "getMessage", GET_STRING) => Self::FactoryMessage,
         (SourceLocator, "getPublicId", "()Ljava/lang/String;") => Self::Abstract,
         (SourceLocator, "getSystemId", "()Ljava/lang/String;") => Self::Abstract,
         (SourceLocator, "getLineNumber", "()I") => Self::Abstract,
@@ -350,6 +351,31 @@ impl Op {
                         store(class, exceptions::DETAIL_FIELD),
                     ]);
                 }
+            }
+            Self::FactoryMessage => {
+                // The two-argument constructor can supply a null detail. In that
+                // case JAXP queries the nested exception on each getMessage().
+                field(class, exceptions::DETAIL_FIELD, 0, code);
+                code.extend([W::LocalTee(1), W::RefIsNull, W::If(BlockType::Empty)]);
+                field(class, exceptions::CAUSE_FIELD, 0, code);
+                code.extend([
+                    W::LocalTee(1),
+                    W::RefIsNull,
+                    W::I32Eqz,
+                    W::If(BlockType::Empty),
+                    W::LocalGet(1),
+                    W::Call(virtual_call(
+                        Builtin::Throwable,
+                        "getMessage",
+                        GET_STRING,
+                        linker,
+                    )?),
+                    W::LocalSet(1),
+                    W::End,
+                    W::End,
+                    W::LocalGet(1),
+                ]);
+                return Ok(vec![PAYLOAD]);
             }
             Self::Location(message) => return errors::location(class, message, linker, code),
             Self::Forward(method) => errors::forward(class, method, linker, code)?,

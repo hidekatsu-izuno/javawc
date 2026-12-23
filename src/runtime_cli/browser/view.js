@@ -98,7 +98,7 @@ function closeMenus(target) {
 document.addEventListener("keydown", e => {
   if (!(e.ctrlKey || e.metaKey) || e.altKey || e.isComposing || root.inert ||
       root.querySelector("dialog:modal")) return;
-  const code = e.shiftKey ? -e.keyCode : e.keyCode;
+  const code = awtCode(e) * (e.shiftKey ? -1 : 1);
   const scope = e.target.closest("section") || root.querySelector("section.active") || root;
   for (const control of root.querySelectorAll("nav [aria-keyshortcuts]")) {
     const owner = control.closest(".palette")?.ownerMenu || control;
@@ -122,6 +122,10 @@ function textState(node) {
     backward: node.selectionDirection === "backward"};
 }
 
+// New guests decide Enter actions after Java key dispatch. Older guests
+// still expect a separate action message from the control.
+const ENTER_ACTION = 8192;
+
 function reportText(node, id, op) {
   if (node.composing || !node.isConnected) return;
   const previous = node.editState;
@@ -136,8 +140,8 @@ function reportText(node, id, op) {
   send(id, op, state);
 }
 
-// Keep the preview local during pointer capture. Only the final rectangle
-// becomes an AWT move/resize, so slow snapshots cannot pull it backwards.
+// During capture the pointer owns the preview, even when a snapshot
+// acknowledges an earlier size.
 function updateGrips(node) {
   const movable = !node.undecorated && !node.frameState;
   node.classList.toggle("movable", movable);
@@ -160,8 +164,25 @@ function installDesktop(node, id) {
     const minH = Math.min(height, Math.max(header.offsetHeight + 2, node.minH));
     const initial = node.style.cssText;
     const events = new AbortController();
-    let bounds;
+    let bounds, lastResize, animation;
     node.dragging = true;
+    function submit(rect) {
+      send(id, 10, rect);
+      node.boundsSent = sent;
+    }
+    function scheduleResize() {
+      if (!edge || !node.dynamicLayout || !bounds || animation ||
+          node.boundsSent >= received || lastResize === bounds) return;
+      animation = requestAnimationFrame(() => {
+        animation = null;
+        if (!node.isConnected || !node.dynamicLayout || !node.classList.contains("resizable")) return;
+        submit(bounds);
+        lastResize = bounds;
+      });
+    }
+    // One intermediate update in flight per window. Acknowledgement of a
+    // previous drag or a slow Java callback releases the latest pending size.
+    node.scheduleResize = scheduleResize;
     function move(event) {
       if (event.pointerId !== e.pointerId) return;
       const dx = Math.round(event.clientX - e.clientX);
@@ -187,16 +208,23 @@ function installDesktop(node, id) {
       node.style.top = y + "px";
       node.style.width = w + "px";
       node.style.height = h + "px";
-      bounds = [x, y, w, h];
+      bounds = [x, y, w, h].join(",");
+      scheduleResize();
     }
     function finish(event) {
       if (event.pointerId !== e.pointerId) return;
       events.abort();
+      cancelAnimationFrame(animation);
+      node.scheduleResize = null;
       node.dragging = false;
       if (event.type === "pointerup" && bounds) {
-        send(id, 10, bounds.join(","));
-        node.boundsSent = sent;
-      } else if (bounds) node.style.cssText = initial;
+        // Always commit the final rectangle, including a last move before
+        // the next animation frame or while a preview is in flight.
+        submit(bounds);
+      } else if (bounds) {
+        node.style.cssText = initial;
+        if (lastResize && node.isConnected) submit([left, top, width, height].join(","));
+      }
     }
     handle.addEventListener("pointermove", move, {signal: events.signal});
     for (const type of ["pointerup", "pointercancel", "lostpointercapture"])
@@ -442,7 +470,8 @@ function create(kind, id) {
     for (const type of ["input", "select", "selectionchange", "keyup", "pointerup"])
       node.addEventListener(type, edit);
     node.onkeydown = e => {
-      if (kind === "text" && !e.isComposing && e.key === "Enter") reportText(node, id, 1);
+      if (kind === "text" && !e.isComposing && e.key === "Enter")
+        reportText(node, id, node.inputMask & ENTER_ACTION ? 2 : 1);
     };
   }
   if (kind === "checkbox" || kind === "menucheck") {
@@ -465,7 +494,9 @@ function create(kind, id) {
     };
     if (kind === "list") {
       node.ondblclick = () => send(id, 1);
-      node.onkeydown = e => { if (e.key === "Enter") send(id, 1); };
+      node.onkeydown = e => {
+        if (e.key === "Enter" && !e.isComposing && !(node.inputMask & ENTER_ACTION)) send(id, 1);
+      };
     }
   }
   if (kind === "canvas") node.setAttribute("role", "img");
@@ -518,22 +549,39 @@ function create(kind, id) {
 // Listener bits are shared with Component.inputMask. Keep native keyboard
 // activation and text editing, and make interactive drawing surfaces tabbable.
 const specialKeys = {Enter: 10, Backspace: 8, Tab: 9, Delete: 127, Escape: 27};
+const shortcutNames = {
+  8: "Backspace", 9: "Tab", 10: "Enter", 27: "Escape", 32: "Space",
+  33: "PageUp", 34: "PageDown", 35: "End", 36: "Home", 37: "ArrowLeft",
+  38: "ArrowUp", 39: "ArrowRight", 40: "ArrowDown", 44: ",", 45: "-",
+  46: ".", 47: "/", 59: ";", 61: "=", 91: "[", 92: "\\", 93: "]",
+  127: "Delete", 155: "Insert", 192: "`", 222: "'"
+};
+function shortcutName(code) {
+  if ((code >= 48 && code <= 57) || (code >= 65 && code <= 90)) return String.fromCharCode(code);
+  if (code >= 112 && code <= 123) return "F" + (code - 111);
+  if (code >= 61440 && code <= 61451) return "F" + (code - 61427);
+  return shortcutNames[code];
+}
+
 function awtCode(e) {
+  if (/^F(1[3-9]|2[0-4])$/.test(e.key)) return 61427 + Number(e.key.slice(1));
   const punctuation = {Insert: 155, Comma: 44, Minus: 45, Period: 46, Slash: 47,
     Semicolon: 59, Equal: 61, BracketLeft: 91, Backslash: 92, BracketRight: 93};
   return specialKeys[e.key] ?? punctuation[e.code] ?? e.keyCode;
 }
 
 function bindInput(node, id, mask) {
+  if (node.closest("section,dialog")?.focusBlocked) mask = (mask | 32) & ~(64 | 128);
   node.traversal = node.nextTraversal;
   if ((node.inputMask || 0) === mask) return;
   node.inputMask = mask;
-  node.events?.abort();
   const control = node.tagName === "LABEL" ? node.firstChild : node;
+  // Let the old blur listener notify the server before removing it.
+  if ((mask & 32) && document.activeElement === control) control.blur();
+  node.events?.abort();
   control.awtFocusId = +id;
   if (mask & 32) {
     control.tabIndex = -1;
-    if (document.activeElement === control) control.blur();
   } else if ((control.tagName === "DIV" || control.tagName === "SPAN") && (mask & 76)) control.tabIndex = 0;
   else control.removeAttribute("tabindex");
   if (!mask) return;
@@ -545,13 +593,15 @@ function bindInput(node, id, mask) {
   }
   function modifiers(e) {
     return (e.shiftKey ? 64 : 0) | (e.ctrlKey ? 128 : 0) | (e.metaKey ? 256 : 0)
-      | (e.altKey ? 512 : 0) | (e.buttons & 1 ? 1024 : 0)
+      | (e.altKey ? 512 : 0) | (e.getModifierState?.("AltGraph") ? 8192 : 0)
+      | (e.buttons & 1 ? 1024 : 0)
       | (e.buttons & 4 ? 2048 : 0) | (e.buttons & 2 ? 4096 : 0);
   }
   const emit = (...fields) => send(id, 6, String.fromCharCode(...fields));
   const position = v => Math.max(0, Math.min(32767, Math.round(v) + 16384));
   function mouse(e, code) {
     const button = [500,501,502].includes(code) ? e.button + 1 : 0;
+    if (button > 3) return;
     // The target is always the control. Its local coordinates retain the
     // correct pixel when the browser rounds clientX/Y on fractional layouts.
     emit(code, modifiers(e), position(e.offsetX), position(e.offsetY),
@@ -613,9 +663,14 @@ function bindInput(node, id, mask) {
       const code = awtCode(e);
       const mods = modifiers(e) | (e.getModifierState("AltGraph") ? 8192 : 0);
       let matched = false;
-      for (const [key, flags, up, direction] of node.traversal) {
-        if (key !== code || flags !== mods) continue;
+      for (const [binding, flags, up, direction] of node.traversal) {
+        if (binding !== code || flags !== mods) continue;
         matched = true;
+        // Global dispatchers must see the original event before traversal.
+        if (mask & 4096) {
+          key(e, released ? 402 : 401);
+          break;
+        }
         if (Boolean(up) === released) {
           emit(9, direction);
           break;
@@ -670,13 +725,16 @@ function bindInput(node, id, mask) {
       pending.delta += delta;
     });
   }
+  function key(e, code) {
+    if (e.isComposing) return;
+    const char = e.key.length === 1 ? e.key.charCodeAt(0) : (specialKeys[e.key] ?? 65535);
+    const fields = [code, modifiers(e), awtCode(e), char];
+    if (mask & 2048) fields.push(e.location + 1);
+    if (mask & ENTER_ACTION && code === 401 && e.key === "Enter") fields.push(1);
+    emit(...fields);
+    if (code === 401 && char !== 65535) emit(400, modifiers(e), 0, char);
+  }
   if (mask & 4) {
-    function key(e, code) {
-      if (e.isComposing) return;
-      const char = e.key.length === 1 ? e.key.charCodeAt(0) : (specialKeys[e.key] ?? 65535);
-      emit(code, modifiers(e), awtCode(e), char, ...(mask & 2048 ? [e.location + 1] : []));
-      if (code === 401 && char !== 65535) emit(400, modifiers(e), 0, char);
-    }
     on("keydown", e => key(e, 401));
     on("keyup", e => key(e, 402));
   }
@@ -701,8 +759,9 @@ function cssColor(value) {
   return "rgba(" + [(n >> 16) & 255, (n >> 8) & 255, n & 255, (n >>> 24) / 255].join(",") + ")";
 }
 
-function fontSpec(style, size, name) {
+function fontSpec(encoded, size, name) {
   if (!Number.isFinite(size) || !(size > 0)) return null;
+  const [style, tracking, features] = String(encoded).split(",").map(Number);
   const clamped = Math.min(MAX_CANVAS, size);
   const logical = new Map([
     ["dialog", "system-ui"], ["dialoginput", "monospace"], ["serif", "serif"],
@@ -713,13 +772,17 @@ function fontSpec(style, size, name) {
   return {
     italic: (style & 2) ? "italic" : "normal",
     bold: (style & 1) ? "bold" : "normal",
+    // Match archive_runtime::font_features.
+    features,
+    kerning: features & 64 ? "normal" : "none",
+    ligatures: features & 128 ? "common-ligatures" : "no-common-ligatures",
+    spacing: tracking >= -1 && tracking <= 10 ? tracking * clamped : 0,
     size: clamped + "px",
     family
   };
 }
 
-function cssFont(style, size, name) {
-  const spec = fontSpec(style, size, name);
+function cssFont(spec) {
   if (!spec) return "";
   return (spec.italic === "italic" ? "italic " : "") + (spec.bold === "bold" ? "bold " : "") + spec.size + " " + spec.family;
 }
@@ -738,7 +801,7 @@ function transformCaption(node, matrix, font) {
   if (!values.every(n => Number.isFinite(n) && Math.abs(n) <= MAX_CANVAS)) return;
   const [a,b,c,d,tx,ty] = values;
   const ctx = measurementContext(font);
-  const width = ctx.measureText(text.data).width;
+  const width = textWidth(ctx, font, text.data);
   const line = ctx.measureText("Mg");
   const height = (line.fontBoundingBoxAscent ?? line.actualBoundingBoxAscent) +
     (line.fontBoundingBoxDescent ?? line.actualBoundingBoxDescent);
@@ -779,29 +842,118 @@ function appearance(node, foreground, background, cursor, style, size, name, mat
     node.style.fontStyle = node.style.fontWeight = node.style.fontSize = node.style.fontFamily = "";
   }
   if (node.tagName === "LABEL") node.firstChild.style.cursor = node.style.cursor;
-  transformCaption(node, matrix, cssFont(style, size, name));
+  applyShaping(node, spec);
+  // Restore the original text node before unwrapping the transformed box.
+  if (node.decoration) {
+    node.decoration.outer.replaceWith(node.decoration.text);
+    node.decoration = null;
+  }
+  transformCaption(node, matrix, spec);
+  decorateCaption(node, spec);
+}
 
+function decorateCaption(node, spec) {
+  const flags = spec?.features;
+  if (!(flags & 0x7f00)) {
+    if (node.matches("input,textarea,select") && node.style.textDecorationLine) {
+      node.style.textDecoration = node.style.textUnderlineOffset = node.style.textDecorationSkipInk = "";
+    }
+    return;
+  }
+  const strike = flags & 256;
+  const underline = (flags >> 9) & 7;
+  const inputLine = (flags >> 12) & 7;
+  if (node.matches("input,textarea,select")) {
+    // Native editors cannot contain inline decoration spans.
+    setDecoration(node, strike, inputLine || underline);
+    return;
+  }
+  if (!node.matches("span,button,label")) return;
+  const text = (node.captionBox?.firstChild || node).lastChild;
+  if (text?.nodeType !== Node.TEXT_NODE || !text.data) return;
+  // CSS assigns a single style to all lines on an element. Nest inline
+  // spans so a dashed underline does not also dash the strikeout.
+  for (const line of [strike ? -1 : 0, underline, inputLine]) {
+    if (!line) continue;
+    const span = document.createElement("span");
+    span.style.pointerEvents = "none";
+    setDecoration(span, line === -1, line > 0 ? line : 0);
+    if (line >= 4 && line <= 6) {
+      const metrics = measurementContext(spec).measureText("Mg");
+      if (Number.isFinite(metrics.fontBoundingBoxAscent)) {
+        span.dataset.underline = ["dotted", "gray", "dashed"][line - 4];
+        span.style.setProperty("--baseline", Math.round(metrics.fontBoundingBoxAscent) + "px");
+      }
+    }
+    text.replaceWith(span);
+    span.append(text);
+    node.decoration ??= {outer: span, text};
+  }
+}
+
+function setDecoration(el, strike, line) {
+  const style = el.style;
+  style.textDecorationLine = [strike && "line-through", line && "underline"].filter(Boolean).join(" ");
+  style.textDecorationStyle = line === 6 ? "dashed" : line === 4 || line === 5 ? "dotted" : "solid";
+  style.textDecorationThickness = line > 1 ? (line === 3 ? "2px" : "1px") : "from-font";
+  style.textUnderlineOffset = line > 1 ? "2px" : "auto";
+  style.textDecorationSkipInk = "none";
+}
+
+function applyShaping(node, spec) {
+  node.style.letterSpacing = spec?.spacing ? spec.spacing + "px" : spec ? "normal" : "";
+  node.style.fontKerning = spec?.kerning || "";
+  node.style.fontVariantLigatures = spec?.ligatures || "";
+  // Letter spacing disables optional ligatures by default. A Java font
+  // with LIGATURES_ON applies tracking once per shaped glyph.
+  node.style.fontFeatureSettings = spec?.spacing && (spec.features & 128) ? '"liga" 1' : "";
+}
+
+// Canvas has no independent switch for common ligatures. Measure runs with
+// the same CSS as the visible controls. Keep single-character width tables
+// on the canvas so they do not force 256 synchronous layouts.
+let widthProbe;
+function textWidth(ctx, spec, text) {
+  if (!spec || text.length < 2) return ctx.measureText(text).width;
+  if (!widthProbe) {
+    widthProbe = document.createElement("span");
+    widthProbe.setAttribute("aria-hidden", "true");
+    Object.assign(widthProbe.style, {
+      position: "fixed", visibility: "hidden", whiteSpace: "pre",
+      width: "max-content", left: "0", top: "0", pointerEvents: "none"
+    });
+    document.body.append(widthProbe);
+  }
+  widthProbe.style.font = cssFont(spec);
+  applyShaping(widthProbe, spec);
+  widthProbe.textContent = text.replace(/[\t\n\r\f]/g, " ");
+  const width = widthProbe.getBoundingClientRect().width;
+  widthProbe.textContent = "";
+  return width;
 }
 
 let measuring;
 function measurementContext(font) {
   if (!measuring) measuring = document.createElement("canvas").getContext("2d");
-  measuring.font = font || "1px system-ui";
+  measuring.font = cssFont(font) || "1px system-ui";
+  measuring.fontKerning = font?.kerning || "auto";
+  measuring.letterSpacing = (font?.spacing || 0) + "px";
   return measuring;
 }
 
 function measureFont(data) {
   const [, mode, style, size, name, ...text] = data.split("\t");
-  const ctx = measurementContext(cssFont(+style, +size, name));
+  const spec = fontSpec(style, +size, name);
+  const ctx = measurementContext(spec);
   const unit = mode.endsWith("64") ? 64 : 1;
   const pixels = n => +size > 0 ? Math.min(2147483647, Math.max(0, Math.round(n * unit))) : 0;
   let result;
   if (mode === "widths" || mode === "widths64") {
     result = Array.from({length: 256}, (_, i) => pixels(ctx.measureText(String.fromCharCode(i)).width));
   } else {
-    const metrics = ctx.measureText(text.join("\t"));
+    const width = textWidth(ctx, spec, text.join("\t"));
     const sample = ctx.measureText("Mg");
-    result = [pixels(metrics.width), pixels(sample.fontBoundingBoxAscent ?? sample.actualBoundingBoxAscent),
+    result = [pixels(width), pixels(sample.fontBoundingBoxAscent ?? sample.actualBoundingBoxAscent),
       pixels(sample.fontBoundingBoxDescent ?? sample.actualBoundingBoxDescent)];
   }
   // This is a reply to a blocked guest call, not a new user action.
@@ -836,9 +988,18 @@ function update(message) {
   node.painted = false;
   seen.add(id);
   const last = previous.get(container);
-  const next = last ? last.nextElementSibling : container.querySelector(":scope > [id]");
+  // A control's paint layer follows it in the same stacking context.
+  // Skip it when reconciling children so focused editors stay in place.
+  let next = last ? last.nextElementSibling : container.querySelector(":scope > [id]");
+  if (next && next === last?.overlay) next = next.nextElementSibling;
   if (next !== node) container.insertBefore(node, next);
   previous.set(container, node);
+  // AWT lists the frontmost child first. Keep that DOM order for keyboard
+  // navigation while reversing the paint order of overlapping siblings.
+  if (node.awtParent) {
+    node.style.zIndex = container.className === "fixed"
+      ? String(last ? Number(last.style.zIndex) - 1 : 2147483647) : "";
+  }
   const control = kind === "checkbox" || kind === "menucheck" ? node.firstChild : node;
   node.hidden = visible !== "true";
   control.disabled = enabled !== "true" || owner.inert;
@@ -875,7 +1036,17 @@ function update(message) {
     node.style.margin = node.style.justifySelf = node.style.alignSelf = "";
     node.gridBagChild = false;
   }
-  if ((positioned === "true" && container !== root) || container.className === "fixed") {
+  if (container.onscroll) {
+    // The Java child location already contains the negative scroll offset.
+    // Native scrolling applies that displacement to the content exactly once.
+    node.style.position = node.style.left = node.style.top = "";
+    node.style.minWidth = node.style.minHeight = "100%";
+    node.scrollChild = true;
+  } else if (node.scrollChild) {
+    node.style.minWidth = node.style.minHeight = "";
+    node.scrollChild = false;
+  }
+  if (!container.onscroll && ((positioned === "true" && container !== root) || container.className === "fixed")) {
     node.style.position = "absolute";
     node.style.left = x + "px";
     node.style.top = y + "px";
@@ -892,9 +1063,9 @@ function update(message) {
   }
   if (kind === "menuitem" || kind === "menucheck") {
     control.shortcut = +columns;
-    const key = Math.abs(control.shortcut);
-    if ((key >= 48 && key <= 57) || (key >= 65 && key <= 90)) {
-      const suffix = (control.shortcut < 0 ? "Shift+" : "") + String.fromCharCode(key);
+    const key = shortcutName(Math.abs(control.shortcut));
+    if (key) {
+      const suffix = (control.shortcut < 0 ? "Shift+" : "") + key;
       control.setAttribute("aria-keyshortcuts", "Control+" + suffix + " Meta+" + suffix);
     } else control.removeAttribute("aria-keyshortcuts");
   }
@@ -970,6 +1141,9 @@ function configure(data) {
     case "ime":
       if (target) target.nextIme = true;
       break;
+    case "icon":
+      if (target?.matches("section,dialog")) target.nextIcon = a;
+      break;
     case "desktop":
       if (!target || !target.matches("section,dialog")) break;
       if (!target.desktop) installDesktop(target, id);
@@ -977,11 +1151,18 @@ function configure(data) {
       target.style.zIndex = a;
       target.minW = +c;
       target.minH = +rest[0];
+      // pack() delegates the preferred size to HTML. Respect explicit minima
+      // even when neither width nor height has been assigned by Java.
+      target.style.minWidth = target.minW > 0 ? target.minW + "px" : "";
+      target.style.minHeight = target.minH > 0 ? target.minH + "px" : "";
       target.relativeTo = rest[1];
       target.undecorated = rest[2] === "1";
       target.classList.toggle("undecorated", target.undecorated);
       target.querySelector(":scope > header").hidden = target.undecorated;
       target.style.opacity = rest[3] === undefined ? "" : String(Number(rest[3]) / 1000000);
+      target.focusBlocked = rest[4] === "0";
+      target.autoRequestFocus = rest[5] !== "0";
+      target.dynamicLayout = rest[6] === "1";
       target.resizable = b === "true";
       updateGrips(target);
       break;
@@ -996,11 +1177,21 @@ function configure(data) {
       target.classList.toggle("maximized", maximized && !minimized);
       target.contentBox.hidden = target.menuBox.hidden = minimized;
       if (minimized) {
+        target.style.minWidth = target.style.minHeight = "";
         target.style.width = "min(18rem, 100%)";
         target.style.height = "auto";
       } else {
-        if (state & 2) { target.style.left = "0"; target.style.width = "100%"; }
-        if (state & 4) { target.style.top = "0"; target.style.height = "100%"; }
+        // Frame.setMaximizedBounds lets each axis keep individual system defaults.
+        const bound = (value, fallback) =>
+          value === undefined || +value === 2147483647 ? fallback : +value + "px";
+        if (state & 2) {
+          target.style.left = bound(c, "0");
+          target.style.width = bound(rest[1], "100%");
+        }
+        if (state & 4) {
+          target.style.top = bound(rest[0], "0");
+          target.style.height = bound(rest[2], "100%");
+        }
       }
       target.minimize.hidden = false;
       target.minimize.setAttribute("aria-label", minimized ? "Restore" : "Minimize");
@@ -1013,7 +1204,7 @@ function configure(data) {
     }
     case "appearance": {
       if (!target) break;
-      appearance(target, a, b, +c, +rest[0], +rest[1], rest[2], rest.slice(3));
+      appearance(target, a, b, +c, rest[0], +rest[1], rest[2], rest.slice(3));
       target.hasAppearance = true;
       break;
     }
@@ -1030,7 +1221,7 @@ function configure(data) {
       if (target && (a === "ltr" || a === "rtl")) target.dir = a;
       break;
     case "focus":
-      if (target) requestedFocus = target;
+      if (target) requestedFocus = {target, restore: a === "restore"};
       break;
     case "input":
       if (target) {
@@ -1095,6 +1286,9 @@ function configure(data) {
       if (!(node.lastEdit > received)) node.value = rest[0];
       node.style.writingMode = +a === 1 ? "vertical-lr" : "horizontal-tb";
       break;
+    case "viewport":
+      if (target) target.viewportId = +id;
+      break;
     case "scroll":
       if (!node) break;
       node.style.overflow = ["auto", "scroll", "hidden"][+a] || "auto";
@@ -1157,8 +1351,65 @@ function configure(data) {
 
 let lastBoundsSequence;
 window.addEventListener("resize", () => {
+  positionOverlays();
   if (lastBoundsSequence && root.querySelector("section.maximized")) reportBounds(lastBoundsSequence);
 });
+
+// Measure the browser's scrollbar thickness independently of whether the
+// document currently overflows. Overlay scrollbars reserve zero pixels.
+let barSize;
+function reportViewport(node, sync) {
+  if (!node.getClientRects().length || socket.readyState !== WebSocket.OPEN) return;
+  if (!barSize) {
+    const probe = document.createElement("div");
+    probe.style.cssText = "position:absolute;visibility:hidden;overflow:scroll;width:100px;height:100px";
+    document.body.append(probe);
+    barSize = [probe.offsetWidth - probe.clientWidth, probe.offsetHeight - probe.clientHeight];
+    probe.remove();
+  }
+  const left = node.clientLeft;
+  const right = node.offsetWidth - node.clientWidth - left;
+  const bottom = node.offsetHeight - node.clientHeight;
+  const bars = node.style.overflow === "hidden" ? [0, 0] : barSize;
+  const report = JSON.stringify([node.viewportId, sync ? 34 : 33,
+    [left, bottom, right, ...bars, node.clientWidth, node.clientHeight, node.scrollWidth, node.scrollHeight]]);
+  if (sync || node.lastViewportReport !== report) {
+    socket.send(report);
+    node.lastViewportReport = report;
+  }
+}
+
+function paintSurface(node) {
+  return node.overlay || node.querySelector(":scope > canvas:not(.control-ink)");
+}
+
+// Inputs cannot contain a canvas. Use an absolutely positioned sibling so
+// labels, text selection, keyboard focus and native accessibility stay intact.
+function positionOverlays() {
+  for (const node of nodes.values()) {
+    const canvas = node.overlay;
+    if (!canvas) continue;
+    if (node.nextElementSibling !== canvas) node.after(canvas);
+    canvas.hidden = !node.getClientRects().length;
+    if (canvas.hidden) continue;
+    const rect = node.getBoundingClientRect();
+    const parent = node.offsetParent;
+    if (!parent) continue;
+    const origin = parent.getBoundingClientRect();
+    const style = canvas.style;
+    style.left = (rect.left - origin.left - parent.clientLeft + parent.scrollLeft) + "px";
+    style.top = (rect.top - origin.top - parent.clientTop + parent.scrollTop) + "px";
+    style.zIndex = node.style.zIndex;
+    // A layout report can precede the resized image by one frame.
+    if (node.onscroll) {
+      // Keep direct drawing fixed over the visible viewport and off the scrollbars.
+      style.clipPath = "inset(0 " + (node.offsetWidth - node.clientWidth - node.clientLeft) +
+        "px " + (node.offsetHeight - node.clientHeight) + "px " + node.clientLeft + "px)";
+    }
+    style.width = Math.min(canvas.width, rect.width) + "px";
+    style.height = Math.min(canvas.height, rect.height) + "px";
+  }
+}
 
 function reportBounds(sequence, op = 12) {
   if (socket.readyState !== WebSocket.OPEN) return;
@@ -1180,7 +1431,7 @@ function reportBounds(sequence, op = 12) {
     const y = node.offsetTop - (parent?.onscroll ? parent.scrollTop : 0);
     if (node.painted && node.awtParent && node.offsetWidth && node.offsetHeight) {
       const size = [node.offsetWidth, node.offsetHeight].map(n => Math.min(MAX_CANVAS, n)).join("x");
-      const surface = node.querySelector(":scope > canvas");
+      const surface = paintSurface(node);
       if (size !== node.reportedSize && size !== surface?.width + "x" + surface?.height)
         refresh = true;
       node.reportedSize = size;
@@ -1206,14 +1457,20 @@ async function render(data) {
     const bitmap = await createImageBitmap(data);
     try {
       if (!current || bitmap.width > MAX_CANVAS || bitmap.height > MAX_CANVAS) return;
-      let canvas = current.querySelector(":scope > canvas");
+      let canvas = paintSurface(current);
       if (!canvas) {
         canvas = document.createElement("canvas");
-        if (current.getAttribute("role") !== "img") {
-          canvas.className = "backdrop";
+        if (current.onscroll || current.matches("input, textarea, select, button, label, span")) {
+          canvas.className = "control-ink";
           canvas.setAttribute("aria-hidden", "true");
+          current.overlay = canvas;
+        } else {
+          if (current.getAttribute("role") !== "img") {
+            canvas.className = "backdrop";
+            canvas.setAttribute("aria-hidden", "true");
+          }
+          current.prepend(canvas);
         }
-        current.prepend(canvas);
       }
       const patch = current.pendingPatch;
       current.pendingPatch = null;
@@ -1238,6 +1495,10 @@ async function render(data) {
     const sync = data === "layout";
     if (!sync) received++;
     for (const [id, node] of nodes) {
+      if (node.overlay && (!seen.has(id) || !node.painted)) {
+        node.overlay.remove();
+        node.overlay = null;
+      }
       if (!seen.has(id)) {
         if (node instanceof HTMLDialogElement) node.close();
         if (node.matches(".popup:popover-open")) {
@@ -1252,6 +1513,22 @@ async function render(data) {
         node.dragEvents?.abort();
         if (localDrag?.id === id) localDrag = null;
       } else {
+        if (node.nextIcon !== node.icon) {
+          const header = node.querySelector(":scope > header");
+          let image = header.querySelector("img");
+          if (node.nextIcon) {
+            if (!image) {
+              image = document.createElement("img");
+              image.alt = "";
+              image.width = image.height = 16;
+              image.draggable = false;
+              header.prepend(image);
+            }
+            image.src = "data:image/png;base64," + node.nextIcon;
+          } else image?.remove();
+          node.icon = node.nextIcon;
+        }
+        node.nextIcon = undefined;
         if (!node.painted && node.matches("section, dialog")) {
           node.querySelector(":scope > canvas.backdrop")?.remove();
         }
@@ -1266,8 +1543,13 @@ async function render(data) {
           node.querySelector("button:enabled, input:enabled, summary")?.focus();
         }
         if (node instanceof HTMLDialogElement && !node.open) {
+          const prior = document.activeElement;
           if (node.modal) node.showModal();
           else node.show();
+          if (node.focusBlocked || !node.autoRequestFocus) {
+            if (node.contains(document.activeElement)) document.activeElement.blur();
+            if (!node.modal) prior?.focus();
+          }
         }
       }
     }
@@ -1277,6 +1559,8 @@ async function render(data) {
       layoutGridBag(box, bag);
     }
     for (const node of nodes.values()) {
+      if (!sync) node.scheduleResize?.();
+      if (node.viewportId) reportViewport(node, sync);
       if (node.pendingScroll) {
         node.lastPosition = node.pendingScroll.join(",");
         node.scrollTo(...node.pendingScroll);
@@ -1288,6 +1572,7 @@ async function render(data) {
       if (node.relativeTo >= 0 && !node.frameState && !node.dragging && !(node.boundsSent > received))
         placeWindow(node);
     }
+    positionOverlays();
     // Reports have no reply and must not advance the input sequence.
     for (const [box, bag] of gridBags) {
       if (!bag.report || !box.getClientRects().length) continue;
@@ -1304,8 +1589,13 @@ async function render(data) {
       boundsSequence = null;
     }
     if (sync && socket.readyState === WebSocket.OPEN) socket.send(JSON.stringify([0, 21, ""]));
+    // A modal dialog can return focus to a native menu heading. Menu
+    // components are outside the server's Component focus history.
+    if (requestedFocus?.restore && document.activeElement?.closest("nav")) requestedFocus = null;
+    if (requestedFocus?.target.closest("section,dialog")?.focusBlocked) requestedFocus = null;
     if (requestedFocus) {
-      const control = requestedFocus.tagName === "LABEL" ? requestedFocus.firstChild : requestedFocus;
+      const {target} = requestedFocus;
+      const control = target.tagName === "LABEL" ? target.firstChild : target;
       if (control.tabIndex < 0) control.tabIndex = -1;
       control.focus();
       requestedFocus = null;

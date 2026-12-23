@@ -18,6 +18,7 @@ pub(in crate::wasm::bytecode) enum Operation {
     Bar(u32),
     Increment(u32),
     Values,
+    Range(u32),
     Value,
     Adjusting,
 }
@@ -95,6 +96,21 @@ impl Operation {
                     put(class, 0, EXTENT, W::I32Const(10), c);
                     put(class, 0, MAX, W::I32Const(100), c);
                 }
+            }
+            Self::Range(slot) => {
+                use W::*;
+                if slot == MAX {
+                    c.extend([LocalGet(1), I32Const(i32::MIN), I32Eq, If(BlockType::Empty),
+                        I32Const(i32::MIN + 1), LocalSet(1), End]);
+                    field(class, MIN, 0, c);
+                    c.extend([LocalGet(1), I32GeS, If(BlockType::Empty), LocalGet(0), cast(class),
+                        LocalGet(1), I32Const(1), I32Sub, store(class, MIN), End]);
+                }
+                c.push(LocalGet(0));
+                for key in [VALUE, EXTENT, MIN, MAX] {
+                    if key == slot { c.push(LocalGet(1)); } else { field(class, key, 0, c); }
+                }
+                c.push(Call(virtual_call(BAR_CLASS, "setValues", "(IIII)V", l)?));
             }
             Self::Values => {
                 // The positive span must fit a signed Java int even at the endpoints.

@@ -128,6 +128,17 @@ pub(super) fn link<T: 'static>(
     )?;
     linker.func_wrap(
         abi::MODULE,
+        Import::LocaleTimeZone.name(),
+        |mut caller: Caller<'_, T>, locale: Object, chars: Array, release: i32| {
+            let extensions = read_extensions(&mut caller, &locale)?;
+            unicode_value(extensions.as_deref(), "tz")
+                .and_then(|key| zone_id(key, release))
+                .map(|id| char_array(&mut caller, &chars, id.encode_utf16()))
+                .transpose()
+        },
+    )?;
+    linker.func_wrap(
+        abi::MODULE,
         Import::LocaleExtensionValue.name(),
         lookup_extension::<T>,
     )?;
@@ -742,6 +753,32 @@ fn unicode_value<'a>(extensions: Option<&'a str>, expected: &str) -> Option<&'a 
 pub(super) fn calendar_type<T>(caller: &mut Caller<'_, T>, locale: &Object) -> Result<Option<String>> {
     let extensions = read_extensions(caller, locale)?;
     Ok(unicode_value(extensions.as_deref(), "ca").map(str::to_owned))
+}
+
+fn zone_id(key: &str, release: i32) -> Option<&'static str> {
+    use std::{collections::HashMap, sync::LazyLock};
+
+    // Only changed IDs have separate entries, ordered by target release.
+    static IDS: LazyLock<HashMap<&str, &str>> = LazyLock::new(|| {
+        include_str!("../../runtime_data/locale-zones.txt")
+            .lines()
+            .map(|row| row.split_once(' ').expect("invalid locale zone entry"))
+            .collect()
+    });
+    let ids = *IDS.get(key)?;
+    let id = if ids.contains('|') {
+        let index = match release {
+            11 => 0,
+            17 => 1,
+            21 => 2,
+            25 => 3,
+            _ => return None,
+        };
+        ids.split('|').nth(index)?
+    } else {
+        ids
+    };
+    (!id.is_empty()).then_some(id)
 }
 
 fn region_override(locale: &Locale, release: i32) -> Option<String> {

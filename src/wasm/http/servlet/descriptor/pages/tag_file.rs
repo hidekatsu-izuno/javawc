@@ -70,6 +70,7 @@ impl Page<'_> {
                         }
                         "trimDirectiveWhitespaces" => self.trim = value.parse()?,
                         "isELIgnored" => self.ignore_el = value.parse()?,
+                        "deferredSyntaxAllowedAsLiteral" => self.deferred_literal = value.parse()?,
                         _ => bail!("unsupported tag directive attribute {key}"),
                     }
                 }
@@ -186,6 +187,8 @@ impl Page<'_> {
         ensure!(child.open.is_empty(), "unclosed tag in {path}");
         child.validate_imports(&path)?;
         self.total = child.total;
+        self.deferred_names.extend(child.deferred_names);
+        self.unbound_deferred |= child.unbound_deferred;
         self.custom_tags = true;
         if child.invocation.get() {
             self.invocation.set(true);

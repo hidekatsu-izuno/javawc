@@ -11,6 +11,7 @@ mod clock;
 pub(super) mod custom;
 mod fields;
 mod formatters;
+mod adapters;
 pub(super) use formatters::{message_temporal, preset};
 mod offset_factory;
 mod offset_values;
@@ -101,6 +102,7 @@ pub(super) enum Class {
     ResolverStyle,
     Formatter,
     FormatterBuilder,
+    FormatAdapter,
     Parsed,
     Queries,
     QueryValue,
@@ -113,7 +115,7 @@ pub(super) enum Class {
 }
 
 impl Class {
-    pub const ALL: [Self; 41] = [
+    pub const ALL: [Self; 42] = [
         Self::Zoned,
         Self::OffsetDateTime,
         Self::OffsetTime,
@@ -146,6 +148,7 @@ impl Class {
         Self::ResolverStyle,
         Self::Formatter,
         Self::FormatterBuilder,
+        Self::FormatAdapter,
         Self::Parsed,
         Self::Queries,
         Self::QueryValue,
@@ -194,6 +197,7 @@ impl Class {
             Self::SignStyle => "java/time/format/SignStyle",
             Self::ResolverStyle => "java/time/format/ResolverStyle",
             Self::Formatter => "java/time/format/DateTimeFormatter",
+            Self::FormatAdapter => "javawc/internal/TemporalFormat",
             Self::FormatterBuilder => "java/time/format/DateTimeFormatterBuilder",
             Self::Parsed => "java/time/format/Parsed",
             Self::Queries => "java/time/temporal/TemporalQueries",
@@ -210,6 +214,7 @@ impl Class {
     pub fn parent(self) -> Builtin {
         match self {
             Self::TextStyle | Self::FormatStyle | Self::SignStyle | Self::ResolverStyle | Self::TimeDefinition => Builtin::Enum,
+            Self::FormatAdapter => Builtin::Text(super::text::Class::Format),
             Self::IsoChronology => Self::AbstractChronology.builtin(),
             Self::ZoneRegion | Self::ZoneOffset => Self::ZoneId.builtin(),
             Self::SystemClock
@@ -272,6 +277,7 @@ impl Class {
             Self::TickClock => &[ValType::I64, PAYLOAD],
             Self::FixedClock | Self::OffsetClock | Self::SourceClock => &[PAYLOAD; 2],
             Self::DecimalStyle => &[ValType::I32; 4],
+            Self::FormatAdapter => &[PAYLOAD;2],
             Self::Formatter => formatters::FIELDS,
             Self::FormatterBuilder => builder::FIELDS,
             Self::Parsed => parsed::FIELDS,
@@ -510,6 +516,7 @@ pub(super) enum Method {
     Parsed(parsed::Method),
     Decimal(decimal::Method),
     Builder(builder::Method),
+    Adapter(adapters::Method),
     FormatWith,
     Text,
     ZoneOf(bool),
@@ -674,6 +681,7 @@ impl Method {
             .or_else(|| clock::Method::operation(class, name, descriptor).map(Self::Clock))
             .or_else(|| parsed::Method::operation(class, name, descriptor).map(Self::Parsed))
             .or_else(|| decimal::Method::operation(class, name, descriptor).map(Self::Decimal))
+            .or_else(|| adapters::Method::operation(class,name,descriptor).map(Self::Adapter))
             .or_else(|| builder::Method::operation(class, name, descriptor).map(Self::Builder))
     }
 
@@ -691,11 +699,19 @@ impl Method {
             .chain(clock::Method::operation_signatures(class))
             .chain(parsed::Method::operation_signatures(class))
             .chain(decimal::Method::operation_signatures(class))
+            .chain(adapters::Method::operation_signatures(class))
             .chain(builder::Method::operation_signatures(class))
     }
 
     pub fn since(self) -> u16 {
-        if matches!(self, Self::Calendar(chronology::Method::IsoBased)) {
+        if matches!(self, Self::Adapter(adapters::Method::Localized)) { return 10; }
+        if matches!(self, Self::Builder(builder::Method::Skeleton(_) | builder::Method::Directive(13, _))) {
+            19
+        } else if matches!(self, Self::Builder(builder::Method::Directive(11, _))) {
+            16
+        } else if matches!(self, Self::Builder(builder::Method::Directive(10, _))) {
+            9
+        } else if matches!(self, Self::Calendar(chronology::Method::IsoBased)) {
             19
         } else if matches!(
             self,
@@ -710,6 +726,9 @@ impl Method {
     }
 
     pub fn access(self) -> u16 {
+        if matches!(self, Self::Adapter(adapters::Method::Best | adapters::Method::With(true))) {
+            return PUBLIC | crate::java::classfile::VARARGS;
+        }
         if let Self::Decimal(method) = self { return method.access(); }
         if let Self::Calendar(method) = self {
             return method.access();
@@ -743,6 +762,7 @@ impl Method {
         PUBLIC
             | match self {
                 Self::Localized(_)
+                | Self::Builder(builder::Method::Skeleton(_))
                 | Self::EnumValues
                 | Self::EnumValueOf
                 | Self::Parse(_)
@@ -785,6 +805,7 @@ impl Method {
             Self::Clock(method) => locals = method.emit(kind, class, linker, &mut code)?,
             Self::Parsed(method) => locals = method.emit(class, linker, &mut code)?,
             Self::Decimal(method) => locals = method.emit(class, linker, &mut code)?,
+            Self::Adapter(method) => locals = method.emit(class,linker,&mut code)?,
             Self::Builder(method) => locals = method.emit(class, linker, &mut code)?,
             Self::Abstract => code.push(W::Unreachable),
             Self::Parse(formatter) => {
@@ -837,8 +858,8 @@ impl Method {
             }
             Self::Format => format(class, linker, &mut locals, &mut code)?,
             Self::FormatTo => {
-                locals.extend([PAYLOAD; 2]);
-                format_to(class, linker, &mut code)?;
+                locals.extend([PAYLOAD, ValType::I32]);
+                format_to(class, linker, &mut locals, &mut code)?;
             }
             Self::Pattern(locale) => {
                 formatters::of_pattern(locale, linker, &mut locals, &mut code)?
@@ -1799,25 +1820,33 @@ fn formatter_input<R: Read + Seek>(
 fn format_to<R: Read + Seek>(
     class: u32,
     linker: &mut Linker<R>,
+    locals: &mut Vec<ValType>,
     code: &mut Vec<W<'static>>,
 ) -> Result<()> {
     const BUFFER: u32 = 3;
-    const ERROR: u32 = 4;
+    const ERROR: u32 = 1;
     require_nonnull(1, "temporal", linker, code);
     require_nonnull(2, "appendable", linker, code);
-    // The destination can observe the type and number of append calls.
-    // Finish rendering before calling application code.
+    let builder = linker.classes.load_builtin(Builtin::StringBuilder);
+    let append = virtual_call(
+        Builtin::StringBuilder, "append",
+        "(Ljava/lang/String;)Ljava/lang/StringBuilder;", linker,
+    )?;
     exceptions::open_catch(code);
-    code.push(W::LocalGet(2));
+    code.extend([
+        W::LocalGet(2),
+        W::RefTestNonNull(HeapType::Concrete(builder)),
+        W::If(BlockType::Empty),
+    ]);
+    formatters::render(class, Some(append), linker, locals, code)?;
+    // Other Appendables receive a single StringBuilder only after success.
+    code.extend([W::End, W::LocalGet(2)]);
     super::formatter::new_builder(class, BUFFER, linker, code)?;
     code.extend([
         W::LocalGet(0),
         W::LocalGet(1),
         W::Call(virtual_call(Formatter.builtin(), "format", FORMAT, linker)?),
-        W::Call(virtual_call(
-            Builtin::StringBuilder, "append",
-            "(Ljava/lang/String;)Ljava/lang/StringBuilder;", linker,
-        )?),
+        W::Call(append),
         W::Call(virtual_call(
             super::formatter::APPENDABLE, "append",
             "(Ljava/lang/CharSequence;)Ljava/lang/Appendable;", linker,
@@ -1859,7 +1888,7 @@ fn format<R: Read + Seek>(
         .load_builtin(Builtin::LocalDate(local_date::Class::Date));
     let style = 2;
     locals.extend([ValType::I32, PAYLOAD, ValType::I32]);
-    formatters::render(class, linker, locals, code)?;
+    formatters::render(class, None, linker, locals, code)?;
     field(class, STYLE, 0, code);
     code.push(W::LocalSet(style));
     code.extend([

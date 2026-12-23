@@ -13,6 +13,7 @@ public class HttpIterablePublisherProbe {
         final byte[][] arrays;
         int iterations;
         int reads;
+        int checks;
 
         Parts(byte[]... arrays) {
             this.arrays = arrays;
@@ -24,6 +25,7 @@ public class HttpIterablePublisherProbe {
                 private int index;
 
                 public boolean hasNext() {
+                    checks++;
                     return index < arrays.length;
                 }
 
@@ -36,7 +38,7 @@ public class HttpIterablePublisherProbe {
     }
 
     static final class Trace implements Flow.Subscriber<ByteBuffer> {
-        final Runnable onFirst;
+        Runnable onFirst;
         final boolean requestMore;
         final StringBuilder chunks = new StringBuilder();
         Flow.Subscription subscription;
@@ -74,12 +76,44 @@ public class HttpIterablePublisherProbe {
         }
     }
 
+    static void observe(long demand, boolean cancel, boolean reentrant, byte[]... data) {
+        Parts parts = new Parts(data);
+        Trace trace = new Trace(null, reentrant);
+        HttpRequest.BodyPublishers.ofByteArrays(parts).subscribe(trace);
+        if (cancel) trace.onFirst = trace.subscription::cancel;
+        trace.subscription.request(demand);
+        System.out.println("pull " + parts.checks + "/" + parts.reads + " "
+                + trace.chunks + trace.complete);
+    }
+
+    static void invalidInCallback(long demand, byte[]... data) {
+        Trace trace = new Trace(null, false);
+        HttpRequest.BodyPublishers.ofByteArrays(new Parts(data)).subscribe(trace);
+        trace.onFirst = () -> trace.subscription.request(-7);
+        trace.subscription.request(demand);
+        System.out.println("during callback " + trace.calls + " " + trace.complete + " "
+                + (trace.failure == null ? "ok" : trace.failure.getMessage()));
+    }
+
     private static HttpRequest request(String address, HttpRequest.BodyPublisher body) {
         return HttpRequest.newBuilder(URI.create(address)).timeout(Duration.ofSeconds(8))
                 .POST(body).build();
     }
 
     public static void main(String[] args) throws Exception {
+        byte[] first = {11}, second = {22}, skip = {};
+        observe(1, false, false);
+        observe(1, false, false, first, second);
+        observe(2, false, false, first, second);
+        observe(3, false, false, first, second);
+        observe(1, false, false, skip, skip, first, second);
+        observe(4, false, false, skip, skip, first, skip);
+        observe(1, false, true, first, second);
+        observe(3, true, false, first, second);
+        observe(2, true, false, new byte[16385], second);
+        invalidInCallback(1, first, second);
+        invalidInCallback(2, first, second);
+        invalidInCallback(1, first);
         byte[] large = new byte[16 * 1024 + 1];
         large[0] = 17;
         large[large.length - 1] = 23;
@@ -114,9 +148,56 @@ public class HttpIterablePublisherProbe {
         System.out.println("invalid demand " + bad.calls + " "
                 + (bad.failure instanceof IllegalArgumentException));
 
+        System.out.println("zero " + bad.failure.getMessage());
+        Trace negative = new Trace(null, false);
+        publisher.subscribe(negative);
+        negative.subscription.request(Long.MIN_VALUE);
+        System.out.println("negative " + negative.failure.getMessage());
+
+        RuntimeException exception = new IllegalStateException("subscriber");
+        Trace throwing = new Trace(() -> { throw exception; }, false);
+        publisher.subscribe(throwing);
+        try {
+            throwing.subscription.request(1);
+        } catch (RuntimeException e) {
+            System.out.println("thrown " + (e == exception));
+        }
+        System.out.println("callback " + throwing.calls + " " + (throwing.failure == exception));
+        Trace broken = new Trace(null, false);
+        HttpRequest.BodyPublishers.ofByteArrays(() -> new Iterator<byte[]>() {
+            public boolean hasNext() { return true; }
+            public byte[] next() { throw exception; }
+        }).subscribe(broken);
+        try {
+            broken.subscription.request(1);
+        } catch (RuntimeException e) {
+            System.out.println("iterator thrown " + (e == exception));
+        }
+        System.out.println("iterator " + (broken.failure == exception));
+
+        Trace lookahead = new Trace(null, false);
+        HttpRequest.BodyPublishers.ofByteArrays(() -> new Iterator<byte[]>() {
+            boolean sent;
+            public boolean hasNext() {
+                if (sent) throw exception;
+                return true;
+            }
+            public byte[] next() { sent = true; return new byte[]{1}; }
+        }).subscribe(lookahead);
+        try {
+            lookahead.subscription.request(1);
+        } catch (RuntimeException e) {
+            System.out.println("lookahead thrown " + (e == exception));
+        }
+        System.out.println("lookahead " + lookahead.calls + " " + (lookahead.failure == exception));
+
         Trace invalid = new Trace(null, false);
         HttpRequest.BodyPublishers.ofByteArrays(new Parts((byte[]) null)).subscribe(invalid);
-        invalid.subscription.request(1);
+        try {
+            invalid.subscription.request(1);
+        } catch (NullPointerException e) {
+            System.out.println("null thrown");
+        }
         System.out.println("null element " + (invalid.failure instanceof NullPointerException));
 
         Trace empty = new Trace(null, false);

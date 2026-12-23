@@ -2,6 +2,7 @@
 
 use crate::runtime_cli::MutexExt;
 mod index;
+mod legacy;
 use std::sync::{Arc, Mutex};
 
 use javawc::wasm::archive_runtime::{self as abi, Import, cookie::*};
@@ -75,7 +76,6 @@ fn operate<T>(
                 let objects = template.context("missing cookie selection list")?;
                 let text = witness.context("missing cookie output string witness")?;
                 select(&mut caller, &target, &objects, &text, op == SELECT_LEGACY)
-                    .map(|array| (0, Some(array)))
             }
             _ => unreachable!(),
         };
@@ -216,9 +216,10 @@ fn select<T>(
     list: &GuestArray,
     text: &Object,
     legacy_order: bool,
-) -> Result<GuestArray> {
+) -> Result<Outcome> {
     let elements: Vec<_> = list.elems(&mut *caller)?.collect();
     let mut cookies = Vec::<Cookie>::new();
+    let mut selected = Vec::new();
     let path = target
         .path
         .as_deref()
@@ -247,19 +248,55 @@ fn select<T>(
         {
             continue;
         }
+        if legacy_order {
+            selected.push(object);
+        }
         cookies.push(cookie);
     }
     if legacy_order {
-        legacy_path_order(&mut cookies);
-    } else {
-        cookies.sort_by_cached_key(|cookie| {
-            let length = cookie.path.as_deref().unwrap_or("").encode_utf16().count();
-            (std::cmp::Reverse(length), cookie.created)
-        });
+        // A custom store may return the same Java object more than once.
+        // Do not allocate guest objects while using the GC reference hashes.
+        use std::{
+            collections::HashMap,
+            hash::{DefaultHasher, Hasher},
+        };
+        let mut identities = HashMap::<u64, Vec<usize>>::new();
+        let mut ordered = Vec::with_capacity(selected.len());
+        'next: for (i, object) in selected.iter().enumerate() {
+            let mut key = DefaultHasher::new();
+            object.ref_hash(&*caller, &mut key)?;
+            let bucket = identities.entry(key.finish()).or_default();
+            for &index in bucket.iter() {
+                if Rooted::ref_eq(&*caller, object, &selected[index])? {
+                    ordered.push(&cookies[index]);
+                    continue 'next;
+                }
+            }
+            bucket.push(i);
+            ordered.push(&cookies[i]);
+        }
+        if !legacy::sort(&mut ordered) {
+            return Ok((1, None));
+        }
+        return header(caller, list, text, ordered.into_iter());
     }
+    cookies.sort_by_cached_key(|cookie| {
+        let length = cookie.path.as_deref().unwrap_or("").encode_utf16().count();
+        (std::cmp::Reverse(length), cookie.created)
+    });
+    header(caller, list, text, cookies.iter())
+}
+
+fn header<'a, T>(
+    caller: &mut Caller<'_, T>,
+    list: &GuestArray,
+    text: &Object,
+    cookies: impl Iterator<Item = &'a Cookie>,
+) -> Result<Outcome> {
+    let mut cookies = cookies.peekable();
     let chars = array_field(&mut *caller, text, 0)?;
     let mut values = Vec::new();
-    if cookies.first().is_some_and(|cookie| cookie.version > 0) {
+    if cookies.peek().is_some_and(|cookie| cookie.version > 0) {
         values.push(structure(new_string(
             caller,
             text,
@@ -270,42 +307,5 @@ fn select<T>(
     for cookie in cookies {
         values.push(structure(new_string(caller, text, &chars, &cookie.text())?));
     }
-    array(caller, list, &values)
-}
-
-// Java 8 and 11 compare paths only for cookies with the same name.
-// Different names compare equal even between two ordered values, so this
-// relation cannot be passed to Rust's general-purpose sort. Follow the
-// initial run and binary insertion order used by Java for small lists.
-fn legacy_path_order(cookies: &mut [Cookie]) {
-    let before = |a: &Cookie, b: &Cookie| {
-        a.name == b.name
-            && a.path
-                .as_deref()
-                .unwrap_or("")
-                .starts_with(b.path.as_deref().unwrap_or(""))
-    };
-    if cookies.len() < 2 {
-        return;
-    }
-    let descending = before(&cookies[1], &cookies[0]);
-    let mut run = 2;
-    while run < cookies.len() && before(&cookies[run], &cookies[run - 1]) == descending {
-        run += 1;
-    }
-    if descending {
-        cookies[..run].reverse();
-    }
-    for i in run..cookies.len() {
-        let (mut lo, mut hi) = (0, i);
-        while lo < hi {
-            let mid = lo + (hi - lo) / 2;
-            if before(&cookies[i], &cookies[mid]) {
-                hi = mid;
-            } else {
-                lo = mid + 1;
-            }
-        }
-        cookies[lo..=i].rotate_right(1);
-    }
+    Ok((0, Some(array(caller, list, &values)?)))
 }

@@ -5,6 +5,7 @@ mod filter;
 mod grabber;
 mod memory;
 pub(super) mod offscreen;
+pub(super) mod observer;
 mod operation;
 mod parameters;
 mod producer;
@@ -136,7 +137,7 @@ impl Class {
     pub(super) fn fields(self) -> &'static [ValType] {
         match self {
             Parameters => &[R, R],
-            ToolkitImage => &[R, R],
+            ToolkitImage => &[R, R, R, I, R, I, I, R],
             MemorySource => memory::FIELDS,
             Grabber => grabber::FIELDS,
             BufferedFilter => &[R, R, R],
@@ -146,7 +147,8 @@ impl Class {
             RgbFilter => &[R, R, I],
             Crop => &[I, I, I, I],
             Filtered => &[R, R, R],
-            UrlSource | Offscreen | Operation | Producer | Context => &[R, R, R],
+            UrlSource => &[R, R, R, I],
+            Offscreen | Operation | Producer | Context => &[R, R, R],
             _ => &[],
         }
     }

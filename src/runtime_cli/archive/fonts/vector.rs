@@ -12,6 +12,7 @@ pub(super) struct Run {
     font: Matrix,
     pub(super) shift: f32,
     fractional: bool,
+    tracking: f32,
     pub(super) glyphs: Vec<Glyph>,
     pub(super) end: (f32, f32),
     transforms: std::collections::BTreeMap<usize, Matrix>,
@@ -46,11 +47,22 @@ pub(super) fn with_matrix(
     flags: i32,
     strike: &Strike,
     fractional: bool,
+    tracking: f32,
+    shaped: bool,
 ) -> Mutex<Run> {
     let font = strike.matrix;
     let [a, b, c, d, _, _] = font;
     let mut endpoint = (end, 0.);
-    if font != IDENTITY {
+    if shaped && font != IDENTITY {
+        // The shaper has already placed its glyphs in user space. Retain
+        // the font matrix for outlines and subsequent default layout.
+        let (dx, dy) = origin(font);
+        for g in &mut glyphs {
+            g.x += dx;
+            g.y += dy;
+        }
+        endpoint = (end + dx, dy);
+    } else if font != IDENTITY {
         // Accumulate advances at float precision in user space. Keep the
         // shaping offsets relative to each glyph's original pen position.
         let mut pen = 0.;
@@ -68,8 +80,16 @@ pub(super) fn with_matrix(
         }
     }
     let mut run = placed(face, glyphs, endpoint, size, flags, font);
-    run.get_mut().unwrap().shift = strike.shift;
-    run.get_mut().unwrap().fractional = fractional;
+    let state = run.get_mut().unwrap();
+    state.shift = strike.shift;
+    state.fractional = fractional;
+    if font[4] != 0. || font[5] != 0. {
+        state.flags |= 2;
+    }
+    state.tracking = tracking_delta(tracking, size);
+    if state.tracking != 0. {
+        state.apply_tracking(shaped);
+    }
     run
 }
 
@@ -85,6 +105,7 @@ pub(super) fn placed(
         font,
         shift: 0.,
         fractional: true,
+        tracking: 0.,
         face: face.clone(),
         size,
         glyphs,
@@ -116,6 +137,41 @@ pub(super) fn append_outline(
     }
 }
 
+// Compute the strike rectangle on the 26.6 grid before adding the
+// glyph position. TextLayout and GlyphVector place this ink independently.
+pub(super) fn glyph_ink(
+    face: &Face,
+    size: f32,
+    id: u32,
+    [a, b, c, d]: [f64; 4],
+) -> Option<[f32; 4]> {
+    let (x, y, width, height) = if [a, b, c, d] == [1., 0., 0., 1.] {
+        let (_, _, x, y, w, h) = face.strike_metrics(id, size, true);
+        (x, y, w, h)
+    } else if let Some(bounds) = face.quadratic_ink(id, size, [a, b, c, d]) {
+        bounds
+    } else {
+        let outline = face.outline(id, size)?;
+        let mut path = Path {
+            rule: 1,
+            tight: true,
+            commands: Vec::with_capacity(outline.len()),
+        };
+        append_outline(&mut path, &outline, |u, v| {
+            let product = |s: f64, t: f32| (s * f64::from(t) * 64.).round();
+            [product(a, u) + product(c, v), product(b, u) + product(d, v)]
+        });
+        let bounds = path.bounds_points();
+        let [lo, hi] = bounds.as_slice() else {
+            return None;
+        };
+        let grid = |n: f64| n.round() as f32 / 64.;
+        let (x, y) = (grid(lo[0]), grid(lo[1]));
+        (x, y, grid(hi[0]) - x, grid(hi[1]) - y)
+    };
+    (width > 0. && height > 0.).then_some([x, y, width, height])
+}
+
 impl Run {
     pub(super) fn transformed(&self) -> bool {
         !self.transforms.is_empty()
@@ -132,22 +188,92 @@ impl Run {
         linear[5] = 0.;
         affine::multiply(self.matrix(index), linear)
     }
+    // Direct mapping advances each glyph. In a shaped vector consecutive
+    // positions sharing a coordinate also share its tracking adjustment.
+    fn apply_tracking(&mut self, shaped: bool) {
+        for axis in 0..2 {
+            let step = self.tracking * self.font[axis] as f32;
+            if step == 0. {
+                continue;
+            }
+            let mut previous = None;
+            let mut offset = 0.;
+            let positions = self
+                .glyphs
+                .iter_mut()
+                .map(|g| if axis == 0 { &mut g.x } else { &mut g.y });
+            let end = if axis == 0 {
+                &mut self.end.0
+            } else {
+                &mut self.end.1
+            };
+            for pos in positions.chain(std::iter::once(end)) {
+                if !shaped || previous != Some(*pos) {
+                    if previous.is_some() {
+                        offset += step;
+                    }
+                    previous = Some(*pos);
+                }
+                *pos += offset;
+            }
+        }
+    }
+
     fn reset(&mut self) {
         let (mut x, mut y) = origin(self.font);
         let mut linear = self.font;
         linear[4] = 0.;
         linear[5] = 0.;
+        let mut advances = self.face.advances(self.size, self.fractional);
         for (i, g) in self.glyphs.iter_mut().enumerate() {
+            // Discard pair kerning and other positioning from the shaper.
+            g.advance = advances.adjust(g.id, self.face.advance(g.id as u32, self.size));
             g.x = x;
             g.y = y;
             let [a, b, _, _, e, f] =
                 affine::multiply(self.transforms.get(&i).copied().unwrap_or(IDENTITY), linear);
             x += strike::project(g.advance, a as f32, self.fractional) + e as f32;
             y += strike::project(g.advance, b as f32, self.fractional) + f as f32;
+            x += self.tracking * self.font[0] as f32;
+            y += self.tracking * self.font[1] as f32;
         }
         self.end = (x, y);
-        self.flags &= !2;
+        if self.tracking == 0. {
+            self.flags &= !2;
+        }
     }
+    pub(super) fn ink_bounds(&self, index: usize) -> Option<[f32; 4]> {
+        let g = &self.glyphs[index];
+        let [a, b, c, d, dx, dy] = self.combined(index);
+        let [x, y, width, height] = glyph_ink(&self.face, self.size, g.id as u32, [a, b, c, d])?;
+        Some([
+            (x as f64 + g.x as f64 + dx) as f32,
+            (y as f64 + g.y as f64 + dy) as f32,
+            width,
+            height,
+        ])
+    }
+
+    fn visual_bounds(&self, index: i32) -> [f32; 4] {
+        if index >= 0 {
+            return self.ink_bounds(index as usize).unwrap_or_default();
+        }
+        let mut bounds = (0..self.glyphs.len()).filter_map(|i| self.ink_bounds(i));
+        let Some(first) = bounds.next() else {
+            return [0.; 4];
+        };
+        bounds.fold(first, |[x, y, w, h], [u, v, a, b]| {
+            let left = x.min(u);
+            let top = y.min(v);
+            [
+                left,
+                top,
+                (x + w).max(u + a) - left,
+                (y + h).max(v + b) - top,
+            ]
+        })
+    }
+
     pub(super) fn geometry(&self, index: i32, logical: bool, x: f32, y: f32, tight: bool) -> Path {
         let mut path = Path {
             tight,
@@ -313,6 +439,19 @@ pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
          -> Result<_> {
             let path = read(&c, &h)?.geometry(i, logical != 0, x, y, tight != 0);
             ExternRef::new(&mut c, Mutex::new(path))
+        },
+    )?;
+    linker.func_wrap(
+        abi::MODULE,
+        Import::GlyphVisual.name(),
+        |c: Caller<'_, T>, h: Handle, index: i32| -> Result<_> {
+            let run = read(&c, &h)?;
+            wasmtime::ensure!(
+                index == -1 || (index as usize) < run.glyphs.len(),
+                "glyph index"
+            );
+            let [x, y, w, h] = run.visual_bounds(index);
+            Ok((x, y, w, h))
         },
     )?;
     linker.func_wrap(

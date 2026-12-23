@@ -222,7 +222,7 @@ const RECORD_TOTAL_COUNT: i32 = 7;
 const RECORD_BUILTIN_COUNT: i32 = 8;
 const ENTRY_FLAGS: i32 = 2;
 const DIRECTORY_LISTING: i32 = 8;
-const JAR_FRAGMENT: i32 = 16;
+const BAD_JAR_URL: i32 = 16;
 const DIRECTORY_FILE: i32 = 32;
 const INVALID_JAR_UTF8: i32 = 64;
 const ENTRY_MODULE: i32 = 5;
@@ -1602,7 +1602,7 @@ pub(super) fn classpath_address(
 impl Table {
     pub fn build<R: Read + Seek>(linker: &mut Linker<R>) -> Result<Self> {
         let release = linker.classes.target_release();
-        let mut has_fragment = false;
+        let mut has_bad_jar_url = false;
         let mut invalid_jar_utf8 = false;
         let mut modules: BTreeMap<i32, Vec<i32>> = linker
             .classes
@@ -1905,9 +1905,9 @@ impl Table {
                     }
                     std::collections::hash_map::Entry::Vacant(slot) => {
                         let zip = linker.classes.resource_is_zip(entry);
-                        let fragment = if entry.jar_fragment {
-                            has_fragment = true;
-                            JAR_FRAGMENT
+                        let url_flag = if entry.malformed_jar_url {
+                            has_bad_jar_url = true;
+                            BAD_JAR_URL
                         } else {
                             0
                         };
@@ -1921,7 +1921,7 @@ impl Table {
                         {
                             let address = classpath_address(child, logical, Some(origin), member)?;
                             let row = &data.entries[*first as usize..];
-                            let flags = (row[ENTRY_FLAGS as usize] & !JAR_FRAGMENT) | fragment;
+                            let flags = (row[ENTRY_FLAGS as usize] & !BAD_JAR_URL) | url_flag;
                             data.record(
                                 row[0],
                                 row[1],
@@ -1946,7 +1946,7 @@ impl Table {
                             let address = classpath_address(child, logical, archive, &member)?;
                             // Directory files behave like file streams after close.
                             // Only stored ZIP members use the ZIP EOF convention.
-                            let mut flags = i32::from(zip && stored) | fragment;
+                            let mut flags = i32::from(zip && stored) | url_flag;
                             if entry.directory_listing {
                                 flags |= DIRECTORY_LISTING;
                             } else if !zip {
@@ -2024,7 +2024,7 @@ impl Table {
             if system_count == 1 && visible_count == 1 && hidden.is_empty() {
                 let index = *matches.last().unwrap() as usize;
                 let flags = data.entries[index + 2];
-                if flags & (DIRECTORY_LISTING | DIRECTORY_FILE | JAR_FRAGMENT | INVALID_JAR_UTF8)
+                if flags & (DIRECTORY_LISTING | DIRECTORY_FILE | BAD_JAR_URL | INVALID_JAR_UTF8)
                     == 0
                 {
                     let start = records[row as usize] as usize;
@@ -2142,7 +2142,7 @@ impl Table {
                     super::concat::word("Error decoding percent encoded characters", linker),
                 )
             }),
-            malformed_jar_url: has_fragment
+            malformed_jar_url: has_bad_jar_url
                 .then(|| linker.exception(Builtin::MalformedURLException)),
             payload: payload.finish(&mut linker.resources)?,
             read: linker.import(Import::ResourceBytes),
@@ -2534,13 +2534,13 @@ impl Table {
         Ok(Body::new([ValType::I32; 3], code))
     }
 
-    fn check_fragment(self, entry: u32, direct: bool, code: &mut Vec<W<'static>>) {
+    fn check_jar_url(self, entry: u32, direct: bool, code: &mut Vec<W<'static>>) {
         let Some(error) = self.malformed_jar_url else {
             return;
         };
         self.int(self.entries, entry, ENTRY_FLAGS, code);
         code.extend([
-            W::I32Const(JAR_FRAGMENT),
+            W::I32Const(BAD_JAR_URL),
             W::I32And,
             W::If(BlockType::Empty),
         ]);
@@ -2560,9 +2560,9 @@ impl Table {
         code: &mut Vec<W<'static>>,
     ) {
         self.entries.init(self.ints, code);
-        // On newer JDKs the loader can read classes from this JAR, but
-        // the fragment consumes the !/ separator of its resource URLs.
-        self.check_fragment(entry, direct, code);
+        // A fragment or a Boot query can hide the !/ separator even
+        // when the class loader successfully opened the backing JAR.
+        self.check_jar_url(entry, direct, code);
         // A loader stream bypasses JarURLConnection. Preserve its decode
         // failure when the JAR URL contains encoded surrogate code units.
         if let Some((error, detail)) = self.invalid_jar_utf8 {

@@ -15,7 +15,11 @@ const OFFSET: u32 = 7;
 const STRIDE: u32 = 8;
 const ACTIVE: u32 = 9;
 const FLAGS: u32 = 10;
-pub(super) const FIELDS: &[ValType] = &[R, I, I, I, I, R, R, I, I, I, I];
+// Only ToolkitImage's private consumer stays registered after SINGLEFRAMEDONE.
+pub(super) const STREAM: u32 = 11;
+pub(super) const DIRTY: u32 = 12;
+pub(super) const OWNER: u32 = 13;
+pub(super) const FIELDS: &[ValType] = &[R, I, I, I, I, R, R, I, I, I, I, I, I, R];
 const CM: Builtin = Builtin::Desktop(Desktop::ColorModel);
 const CLIENT: &str = "(Ljava/awt/image/ImageConsumer;)V";
 const FRAME: i32 = 16;
@@ -56,6 +60,25 @@ fn allocate(class: u32, array: u32, c: &mut Code) {
     });
     store(class, OFFSET, c, |c| c.push(I32Const(0)));
     store(class, STRIDE, c, |c| field(class, WIDTH, 0, c));
+}
+
+// A public PixelGrabber has no owner. Only the toolkit's private reader
+// forwards producer events to the ImageObserver list.
+fn notify<T: Read + Seek>(
+    class: u32,
+    l: &mut Linker<T>,
+    c: &mut Code,
+    event: impl FnOnce(&mut Code),
+) -> Result<()> {
+    field(class, OWNER, 0, c);
+    c.extend([RefIsNull, I32Eqz, If(EMPTY)]);
+    field(class, OWNER, 0, c);
+    event(c);
+    c.extend([
+        call(B(ToolkitImage), observer::UPDATE, observer::UPDATE_DESC, l)?,
+        End,
+    ]);
+    Ok(())
 }
 
 pub(super) fn emit<T: Read + Seek>(
@@ -120,13 +143,35 @@ pub(super) fn emit<T: Read + Seek>(
                 }
                 c.push(I32Or);
             });
+            field(class, STREAM, 0, c);
+            c.extend([LocalGet(1), I32Const(2), I32Eq, I32And, I32Eqz, If(EMPTY)]);
+            store(class, STREAM, c, |c| c.push(I32Const(0)));
             field(class, SOURCE, 0, c);
             c.extend([
                 LocalGet(0),
                 call(B(ImageProducer), "removeConsumer", CLIENT, l)?,
+                End,
                 LocalGet(0),
                 call(Builtin::Object, "notifyAll", "()V", l)?,
             ]);
+            notify(class, l, c, |c| {
+                c.push(I32Const(ERROR));
+                for (status, mask) in [(2, FRAME), (3, ALL), (4, ABORT)] {
+                    c.extend([I32Const(mask), LocalGet(1), I32Const(status), I32Ne, Select]);
+                }
+                for slot in [X, Y, WIDTH, HEIGHT] {
+                    field(class, slot, 0, c);
+                    c.extend([
+                        I32Const(-1),
+                        LocalGet(1),
+                        I32Const(2),
+                        I32Sub,
+                        I32Const(2),
+                        I32LtU,
+                        Select,
+                    ]);
+                }
+            })?;
         }
         "startGrabbing" => start(class, l, c)?,
         "grabPixels" if desc == "()Z" => c.extend([
@@ -168,7 +213,23 @@ pub(super) fn emit<T: Read + Seek>(
             c.extend([I32Const(GRABBED), I32And, I32Eqz, I32Eqz]);
             return Ok(vec![ValType::I64; 2]);
         }
-        "setProperties" | "setHints" | "setColorModel" => {}
+        "setProperties" => {
+            // Publish the table before notifying observers. A callback may
+            // immediately look up the property on this same image.
+            let image = l.classes.load_builtin(B(ToolkitImage));
+            notify(class, l, c, |c| {
+                field(class, OWNER, 0, c);
+                c.extend([cast(image), LocalGet(1), set(image, url_image::PROPERTIES)]);
+                c.extend([
+                    I32Const(4),
+                    I32Const(0),
+                    I32Const(0),
+                    I32Const(0),
+                    I32Const(0),
+                ]);
+            })?;
+        }
+        "setHints" | "setColorModel" => {}
         "setDimensions" => {
             for (slot, origin, arg) in [(WIDTH, X, 1), (HEIGHT, Y, 2)] {
                 field(class, slot, 0, c);
@@ -200,6 +261,15 @@ pub(super) fn emit<T: Read + Seek>(
             allocate(class, l.classes.load("[I")?, c);
             c.extend([End, End]);
             mark(class, 3, c);
+            notify(class, l, c, |c| {
+                c.extend([
+                    I32Const(3),
+                    I32Const(0),
+                    I32Const(0),
+                    LocalGet(1),
+                    LocalGet(2),
+                ]);
+            })?;
         }
         "setPixels" => return accept(class, desc.contains("[B"), l, c),
         _ => unreachable!(),
@@ -233,6 +303,7 @@ const TO: u32 = 11;
 const INDEX: u32 = 12;
 const DELTA: u32 = 13;
 const RAW: u32 = 14;
+const UPDATE_HEIGHT: u32 = 15;
 
 fn clip(class: u32, c: &mut Code) {
     for (origin, extent) in [(Y, HEIGHT), (X, WIDTH)] {
@@ -343,6 +414,7 @@ fn accept<T: Read + Seek>(
     let ints = l.classes.load("[I")?;
     let src = if byte { bytes } else { ints };
     clip(class, c);
+    c.extend([LocalGet(HEIGHT), LocalSet(UPDATE_HEIGHT)]);
     field(class, PIXELS, 0, c);
     c.extend([RefIsNull, If(EMPTY)]);
     allocate(class, src, c);
@@ -462,6 +534,21 @@ fn accept<T: Read + Seek>(
         End,
         End,
     ]);
+    store(class, DIRTY, c, |c| c.push(I32Const(1)));
     mark(class, 8, c);
-    Ok(vec![R, R, I, I, I, I])
+    // Once the first frame is complete only frame boundaries trigger
+    // repaint. Initial SOMEBITS notifications use the clipped update rectangle.
+    field(class, FLAGS, 0, c);
+    c.extend([I32Const(FRAME), I32And, I32Eqz, If(EMPTY)]);
+    notify(class, l, c, |c| {
+        c.extend([
+            I32Const(8),
+            LocalGet(X),
+            LocalGet(Y),
+            LocalGet(WIDTH),
+            LocalGet(UPDATE_HEIGHT),
+        ]);
+    })?;
+    c.push(End);
+    Ok(vec![R, R, I, I, I, I, I])
 }

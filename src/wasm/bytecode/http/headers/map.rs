@@ -271,7 +271,16 @@ pub(super) fn view<R: Read + Seek>(
         linker,
     )?;
     code.extend(get(class, VIEW, 0));
-    code.extend([W::LocalTee(RESULT), W::RefIsNull, W::If(BlockType::Empty)]);
+    // The cache initially contains sorted name/list references for
+    // HttpHeaders.of, or null for transport headers. Both become a map.
+    code.extend([
+        W::LocalTee(RESULT),
+        W::RefIsNull,
+        W::LocalGet(RESULT),
+        W::RefTestNonNull(wasm_encoder::HeapType::Concrete(objects)),
+        W::I32Or,
+        W::If(BlockType::Empty),
+    ]);
     code.extend(get(class, 0, 0));
     code.extend([
         cast(pairs),
@@ -284,6 +293,9 @@ pub(super) fn view<R: Read + Seek>(
         W::StructNewDefault(map),
         W::LocalTee(BACKING),
         W::Call(constructor),
+        W::LocalGet(RESULT),
+        W::RefIsNull,
+        W::If(BlockType::Result(PAYLOAD)),
     ]);
     code.extend(get(class, 0, 0));
     code.extend([
@@ -301,6 +313,9 @@ pub(super) fn view<R: Read + Seek>(
         cast(list),
         W::I32Const(release),
         W::Call(linker.import(Import::HttpHeaderEntries)),
+        W::Else,
+        W::LocalGet(RESULT),
+        W::End,
         W::LocalSet(ENTRIES),
         W::Block(BlockType::Empty),
         W::Loop(BlockType::Empty),

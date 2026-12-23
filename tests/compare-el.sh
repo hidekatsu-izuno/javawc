@@ -5,7 +5,7 @@ cli=${JAVAWC_CLI:-target/debug/javawc-cli}
 api=${JAVAWC_EL_API:-$HOME/.m2/repository/org/apache/tomcat/embed/tomcat-embed-el/11.0.27/tomcat-embed-el-11.0.27.jar}
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
-probes=(ElManagerProbe ElProcessorProbe ElIdentifierProbe ElOperatorProbe ElFactoryProbe ElProviderProbe ElProviderPropertyProbe ElProviderMissingProbe ElMetadataProbe ElContextProbe ElResolverProbe ElIndexProbe ElLambdaProbe ElConverterProbe ElBeanNameProbe ElImportProbe ElImportConflictProbe ElStaticImportProbe ElImportModuleProbe ElOptionalProbe ElCoercionProbe ElArrayCoercionProbe ElNumericProbe ElBeanResolverProbe ElBeanPropertyProbe ElCustomBeanProbe ElBeanInvokeProbe ElStaticFieldProbe ElStaticInvokeProbe ElRecordProbe ElOverloadProbe)
+probes=(ElManagerProbe ElProcessorProbe ElIdentifierProbe ElOperatorProbe ElEnumComparisonProbe ElFactoryProbe ElProviderProbe ElProviderPropertyProbe ElProviderMissingProbe ElMetadataProbe ElContextProbe ElResolverProbe ElIndexProbe ElLambdaProbe ElConverterProbe ElBeanNameProbe ElImportProbe ElImportConflictProbe ElStaticImportProbe ElImportModuleProbe ElOptionalProbe ElCoercionProbe ElArrayCoercionProbe ElNumericProbe ElBeanResolverProbe ElBeanPropertyProbe ElCustomBeanProbe ElBeanInvokeProbe ElStaticFieldProbe ElStaticInvokeProbe ElRecordProbe ElOverloadProbe)
 if (( $# )); then probes=("$@"); fi
 for probe in "${probes[@]}"; do
     sources=("tests/fixtures/$probe.java")
@@ -69,6 +69,9 @@ PYTHON
     if [[ ${JAVAWC_REPORT_SIZE:-0} == 1 ]]; then echo "$probe Wasm $(wc -c <"$work/probe.wasm") bytes"; fi
     "$cli" run "$work/probe.wasm" >"$work/actual"
     diff -u "$work/expected" "$work/actual"
+    if [[ $probe == ElEnumComparisonProbe ]]; then
+        "$cli" run "$work/probe.wasm" -- boundaries
+    fi
     if [[ $probe == ElStaticImportProbe ]]; then
         "$cli" compile --enable-opentelemetry --java-version 17 "$work/probe.jar" -o "$work/otel.wasm"
         "$cli" run "$work/otel.wasm" -- enabled >"$work/enabled"

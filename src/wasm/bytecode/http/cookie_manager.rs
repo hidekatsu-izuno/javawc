@@ -243,11 +243,19 @@ fn manager_get<R: Read + Seek>(
         SELECT
     };
     cookie_store::select(order, 1, None, Some(ARRAY), linker, code);
-    code.extend([
-        W::LocalSet(ARRAY),
-        W::Drop,
-        W::Call(concat::word("Cookie", linker)),
-    ]);
+    code.push(W::LocalSet(ARRAY));
+    if order == SELECT_LEGACY {
+        code.push(W::If(BlockType::Empty));
+        exceptions::throw_new_with_message(
+            linker.exception(Builtin::IllegalArgumentException),
+            W::Call(concat::word("Comparison method violates its general contract!", linker)),
+            code,
+        );
+        code.push(W::End);
+    } else {
+        code.push(W::Drop);
+    }
+    code.push(W::Call(concat::word("Cookie", linker)));
     mutable_list(ARRAY, LIST, class, linker, code)?;
     code.push(W::Call(map));
     Ok(vec![PAYLOAD; 2])

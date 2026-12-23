@@ -56,12 +56,13 @@ fn logical(name: &str, style: i32) -> Option<Arc<Face>> {
         .clone()
 }
 
-fn unshaped(face: &Face, text: &[u16], size: f32) -> Vec<Glyph> {
+fn unshaped(face: &Face, text: &[u16], size: f32, prefer_cmap: bool) -> Vec<Glyph> {
     let mut x = 0.;
     let mut result = Vec::with_capacity(text.len());
     for ch in char::decode_utf16(text.iter().copied()) {
-        let ch = ch.unwrap_or(char::REPLACEMENT_CHARACTER);
-        let id = face.glyph(ch as u32);
+        // Direct glyph mapping keeps malformed UTF-16 distinct from a
+        // literal replacement character supplied by the caller.
+        let id = ch.as_ref().map_or(0, |c| face.direct_glyph(*c as u32, prefer_cmap));
         let advance = face.advance(id, size);
         result.push(Glyph {
             id: id as i32,
@@ -71,7 +72,7 @@ fn unshaped(face: &Face, text: &[u16], size: f32) -> Vec<Glyph> {
             advance,
         });
         x += advance;
-        if ch.len_utf16() == 2 {
+        if ch.is_ok_and(|c| c.len_utf16() == 2) {
             result.push(Glyph {
                 id: 0xffff,
                 cluster: result.len() as i32,
@@ -145,18 +146,20 @@ pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
             char_array(&mut c, &template, name.encode_utf16())
         },
     )?;
-    linker.func_wrap(
-        abi::MODULE,
-        Import::FontGlyph.name(),
-        |c: Caller<'_, T>, h: Handle, cp: i32| -> Result<i32> {
-            let face = get::<Arc<Face>, _>(&c, &h)?;
-            Ok(if cp < 0 {
-                face.count()
-            } else {
-                face.glyph(cp as u32) as i32
-            })
-        },
-    )?;
+    for (import, prefer_cmap) in [(Import::FontGlyph, false), (Import::FontGlyphCmap, true)] {
+        linker.func_wrap(
+            abi::MODULE,
+            import.name(),
+            move |c: Caller<'_, T>, h: Handle, cp: i32| -> Result<i32> {
+                let face = get::<Arc<Face>, _>(&c, &h)?;
+                Ok(if cp < 0 {
+                    face.count()
+                } else {
+                    face.direct_glyph(cp as u32, prefer_cmap) as i32
+                })
+            },
+        )?;
+    }
     linker.func_wrap(
         abi::MODULE,
         Import::FontShape.name(),
@@ -195,19 +198,12 @@ pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
                 let advance = metrics.0 as f64;
                 metrics.0 = (advance * a) as f32;
                 metrics.1 = (advance * b) as f32;
-                let path = vector.geometry(index, false, -glyph.x, -glyph.y, true);
-                if let [lo, hi] = path.bounds_points().as_slice() {
-                    metrics.2 = lo[0] as f32;
-                    metrics.3 = lo[1] as f32;
-                    metrics.4 = (hi[0] - lo[0]) as f32;
-                    metrics.5 = (hi[1] - lo[1]) as f32;
-                }
             }
-            if metrics.4 == 0.0 && metrics.5 == 0.0 {
-                // Empty visual bounds are at the origin of the vector.
-                metrics.2 = 0.0 - glyph.x;
-                metrics.3 = 0.0 - glyph.y;
-            }
+            let [x, y, w, h] = vector.ink_bounds(index as usize).unwrap_or_default();
+            metrics.2 = x - glyph.x;
+            metrics.3 = y - glyph.y;
+            metrics.4 = w;
+            metrics.5 = h;
             Ok::<_, wasmtime::Error>(metrics)
         },
     )?;
@@ -248,26 +244,50 @@ fn shape_vector<T>(
     fractional: i32,
     tracking: f32,
 ) -> Result<Handle> {
-    let text = super::char_range(&mut c, &text, start, len)?;
-    let (strike,size) = Strike::load(&c,&h,size)?;
-    let face=&strike.face;
+    // OpenJDK's HarfBuzz path passes the full array even with the two
+    // NO_CONTEXT flags. The legacy engine uses each bound independently.
+    let end = start.checked_add(len).context("glyph range overflow")?;
+    let limit = i32::try_from(text.len(&c)?)?;
+    wasmtime::ensure!(start >= 0 && len >= 0 && end <= limit, "invalid glyph range");
+    let context = engine::CONTEXT_UNITS as i32;
+    let bounds = if mode & 16 != 0 { mode } else { 0 };
+    let before = if bounds & 2 == 0 { start.min(context) } else { 0 };
+    let after = if bounds & 4 == 0 { (limit - end).min(context) } else { 0 };
+    let text = super::char_range(&mut c, &text, start - before, before + len + after)?;
+    let range = before as usize..(before + len) as usize;
+    let point_size = size;
+    let (strike, size) = Strike::load(&c, &h, size)?;
+    let face = &strike.face;
     let mut run = if mode < 0 {
-        unshaped(face, &text, size)
+        unshaped(face, &text, size, mode == abi::font_features::DIRECT_CMAP)
     } else if mode & 16 != 0 {
-        face.shape_legacy(&text, size, mode & 1 != 0, mode)
+        face.shape_legacy(&text, range, point_size, mode & 1 != 0, mode)
     } else {
-        face.shape(&text, size, mode & 1 != 0, mode & 32 != 0, mode)
+        face.shape(&text, range, point_size, mode & 1 != 0, mode & 32 != 0, mode)
     };
-    let mut advances=face.advances(size,fractional!=0);
+    let mut advances = face.advances(size, fractional != 0);
     let mut end = 0.;
     let mut adjustment = 0.;
     let delta = tracking_delta(tracking, size);
     for g in &mut run {
-        let width = advances.adjust(g.id,g.advance);
+        let nominal = if mode < 0 { g.advance } else { face.advance(g.id as u32, size) };
+        let natural = advances.adjust(g.id, nominal);
+        let width = if mode < 0 {
+            natural
+        } else if strike.matrix[0] != 1. || size != point_size {
+            // Horizontal shaping reads the strike's x advance. Pair positioning
+            // is specified in font units at the original point size.
+            let kern = g.advance - face.advance(g.id as u32, point_size);
+            strike::project(natural, strike.matrix[0] as f32, fractional != 0) + kern
+        } else {
+            advances.adjust(g.id, g.advance)
+        };
         g.x += adjustment;
-        adjustment += width + delta - g.advance;
-        g.advance = width + delta;
-        end += g.advance;
+        adjustment += width - g.advance;
+        // Logical glyph bounds and default layout use the strike independently
+        // of the positions selected by the shaping engine.
+        g.advance = natural;
+        end += width;
     }
     let flags = if mode < 0 {
         if delta == 0. { 0 } else { 2 }
@@ -279,6 +299,8 @@ fn shape_vector<T>(
         // Layout positions are explicit, even when all advances are nominal.
         2 | if complex { 8 } else if rtl { 4 } else { 0 }
     };
-    let run = vector::with_matrix(face, run, end, size, flags, &strike, fractional!=0);
+    let run = vector::with_matrix(
+        face, run, end, size, flags, &strike, fractional != 0, tracking, mode >= 0,
+    );
     ExternRef::new(&mut c, run)
 }

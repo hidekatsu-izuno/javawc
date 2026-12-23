@@ -7,11 +7,85 @@ public class FontStyledRunsProbe {
     static void close(float actual, float expected) {
         if (!(Math.abs(actual - expected) <= 0.02f)) throw new AssertionError(actual + " != " + expected);
     }
+    static void visual(String name, TextLayout line) {
+        visual(name, line.getBounds());
+    }
+    static void visual(String name, java.awt.geom.Rectangle2D box) {
+        System.out.println("visual " + name + " " + Math.round(box.getX() * 64) + " "
+                + Math.round(box.getY() * 64) + " " + Math.round(box.getWidth() * 64) + " "
+                + Math.round(box.getHeight() * 64));
+    }
+
+    static void transformedInk(Font base, FontRenderContext context) {
+        for (java.awt.geom.AffineTransform tx : new java.awt.geom.AffineTransform[] {
+                java.awt.geom.AffineTransform.getShearInstance(.5, 0),
+                java.awt.geom.AffineTransform.getShearInstance(-.375, 0),
+                java.awt.geom.AffineTransform.getScaleInstance(1.5, 1),
+                new java.awt.geom.AffineTransform(1, 0, .5, 1, 2.25, -4.5)}) {
+            Font variant = base.deriveFont(tx);
+            TextLayout one = new TextLayout("O", variant, context);
+            visual("transformed", one);
+            visual("black", one.getBlackBoxBounds(0, 1).getBounds2D());
+            AttributedString parts = new AttributedString("jOOj");
+            parts.addAttribute(TextAttribute.FONT, base);
+            parts.addAttribute(TextAttribute.FONT, variant, 1, 3);
+            parts.addAttribute(TextAttribute.FOREGROUND, Color.BLUE, 1, 3);
+            TextLayout mixed = new TextLayout(parts.getIterator(), context);
+            visual("transformed mixed", mixed);
+            visual("black mixed", mixed.getBlackBoxBounds(1, 3).getBounds2D());
+            visual("black reversed", mixed.getBlackBoxBounds(3, 2).getBounds2D());
+        }
+    }
+
+    static void checkVisualBounds(Font base, FontRenderContext context) {
+        for (int script : new int[] {1, -1, 2, -2}) {
+            Font shifted = base.deriveFont(java.util.Collections.singletonMap(TextAttribute.SUPERSCRIPT, script));
+            for (TextAttribute attr : new TextAttribute[] {TextAttribute.STRIKETHROUGH, TextAttribute.UNDERLINE,
+                    TextAttribute.BACKGROUND}) {
+                Object value = Color.RED;
+                if (attr == TextAttribute.STRIKETHROUGH) value = Boolean.TRUE;
+                if (attr == TextAttribute.UNDERLINE) value = TextAttribute.UNDERLINE_ON;
+                Font font = shifted.deriveFont(java.util.Collections.singletonMap(attr, value));
+                visual("script" + script, new TextLayout("   ", font, context));
+                visual("letter" + script, new TextLayout("I I", font, context));
+            }
+        }
+        for (String text : new String[] {"   ", " I ", "I  ", "  I"}) {
+            AttributedString parts = new AttributedString(text);
+            parts.addAttribute(TextAttribute.FONT, base);
+            parts.addAttribute(TextAttribute.FOREGROUND, Color.RED, 1, 2);
+            visual("spaces", new TextLayout(parts.getIterator(), context));
+        }
+        for (double angle : new double[] {0.35, -0.65, Math.PI / 2}) {
+            Font rotated = base.deriveFont(java.awt.geom.AffineTransform.getRotateInstance(angle));
+            visual("rotation", new TextLayout("Ij", rotated, context));
+            visual("rotation", new TextLayout("jW", rotated, context));
+            Font marked = rotated.deriveFont(java.util.Collections.singletonMap(
+                    TextAttribute.UNDERLINE, TextAttribute.UNDERLINE_ON));
+            visual("rotated line", new TextLayout("jW ", marked, context));
+            AttributedString turns = new AttributedString("IjWi");
+            turns.addAttribute(TextAttribute.FONT, rotated, 0, 2);
+            turns.addAttribute(TextAttribute.FONT, base, 2, 4);
+            visual("mixed rotation", new TextLayout(turns.getIterator(), context));
+        }
+    }
+
     static void checkTransforms(Font base, FontRenderContext context) {
         Font narrow = base.deriveFont(java.util.Collections.singletonMap(
                 TextAttribute.WIDTH, TextAttribute.WIDTH_CONDENSED));
         Font high = base.deriveFont(java.util.Collections.singletonMap(
                 TextAttribute.SUPERSCRIPT, TextAttribute.SUPERSCRIPT_SUPER));
+        AttributedString spaces = new AttributedString("    ");
+        spaces.addAttribute(TextAttribute.FONT, high);
+        spaces.addAttribute(TextAttribute.UNDERLINE, TextAttribute.UNDERLINE_ON, 1, 3);
+        Font crossed = high.deriveFont(java.util.Collections.singletonMap(
+                TextAttribute.STRIKETHROUGH, TextAttribute.STRIKETHROUGH_ON));
+        for (TextLayout line : new TextLayout[] {new TextLayout(spaces.getIterator(), context),
+                new TextLayout("    ", crossed, context)}) {
+            java.awt.geom.Rectangle2D ink = line.getOutline(null).getBounds2D();
+            System.out.println("decoration " + Math.round(ink.getY() * 64) + " "
+                    + Math.round(ink.getHeight() * 64));
+        }
         AttributedString text = new AttributedString("ABCD");
         text.addAttribute(TextAttribute.FONT, narrow, 0, 2);
         text.addAttribute(TextAttribute.FONT, high, 2, 4);
@@ -83,6 +157,44 @@ public class FontStyledRunsProbe {
         pen.dispose();
     }
 
+    static void ink(TextLayout layout, float x, float y) {
+        Rectangle r = layout.getPixelBounds(null, x, y);
+        System.out.println("ink " + r.x + " " + r.y + " " + r.width + " " + r.height);
+    }
+
+    static void contours(String name, TextLayout text) {
+        Shape outline = text.getOutline(null);
+        java.awt.geom.PathIterator path = outline.getPathIterator(null);
+        int starts = 0, closes = 0;
+        double[] coords = new double[6];
+        while (!path.isDone()) {
+            int op = path.currentSegment(coords);
+            if (op == java.awt.geom.PathIterator.SEG_MOVETO) starts++;
+            if (op == java.awt.geom.PathIterator.SEG_CLOSE) closes++;
+            path.next();
+        }
+        System.out.println("contours " + name + " " + starts + " " + closes);
+    }
+
+    static void checkDecorationUnion(Font big, FontRenderContext context) {
+        Font crossed = big.deriveFont(java.util.Collections.singletonMap(
+                TextAttribute.STRIKETHROUGH, TextAttribute.STRIKETHROUGH_ON));
+        for (String text : new String[] {"II", "I I", "O", "OO", "H"})
+            contours(text, new TextLayout(text, crossed, context));
+        Font underlined = big.deriveFont(java.util.Collections.singletonMap(
+                TextAttribute.UNDERLINE, TextAttribute.UNDERLINE_ON));
+        contours("underline", new TextLayout("pp", underlined, context));
+        AttributedString mixed = new AttributedString("IIIIII");
+        mixed.addAttribute(TextAttribute.FONT, big);
+        mixed.addAttribute(TextAttribute.STRIKETHROUGH, Boolean.TRUE, 1, 5);
+        contours("partial", new TextLayout(mixed.getIterator(), context));
+        AttributedString lines = new AttributedString("    ");
+        lines.addAttribute(TextAttribute.FONT, big);
+        lines.addAttribute(TextAttribute.UNDERLINE, TextAttribute.UNDERLINE_ON);
+        lines.addAttribute(TextAttribute.INPUT_METHOD_UNDERLINE, TextAttribute.UNDERLINE_LOW_TWO_PIXEL);
+        contours("double", new TextLayout(lines.getIterator(), context));
+    }
+
     static void checkDecorations(Font big) {
         FontRenderContext context = new FontRenderContext(null, false, false);
         for (int id = -1; id <= 5; id++) {
@@ -91,6 +203,7 @@ public class FontStyledRunsProbe {
             else options.put(TextAttribute.UNDERLINE, Integer.valueOf(id));
             Font decorated = big.deriveFont(options);
             TextLayout layout = new TextLayout("    ", decorated, context);
+            ink(layout, 4, 30);
             java.awt.geom.Rectangle2D outline = layout.getOutline(null).getBounds2D();
             System.out.println("line " + id + " " + Math.round(outline.getY() * 64) + " "
                     + Math.round(outline.getWidth() * 64) + " " + Math.round(outline.getHeight() * 64)
@@ -114,6 +227,15 @@ public class FontStyledRunsProbe {
                 }
             }
             System.out.println(first + " " + rows + " " + count);
+            // Equal ink counts can hide a shifted dash phase or reversed gray rows.
+            if (id >= 3) {
+                for (int y = first; y < first + rows; y++) {
+                    int pattern = 0;
+                    for (int x = 4; x < 20; x++)
+                        pattern = (pattern << 1) | (image.getRGB(x, y) == Color.BLUE.getRGB() ? 1 : 0);
+                    System.out.println(pattern);
+                }
+            }
         }
         AttributedString text = new AttributedString("        ");
         text.addAttribute(TextAttribute.FONT, big);
@@ -125,7 +247,19 @@ public class FontStyledRunsProbe {
         BufferedImage image = new BufferedImage(90, 48, BufferedImage.TYPE_INT_ARGB);
         Graphics2D pen = image.createGraphics();
         pen.setColor(Color.GREEN);
-        new TextLayout(text.getIterator(), context).draw(pen, 0, 32);
+        TextLayout runs = new TextLayout(text.getIterator(), context);
+        ink(runs, 0, 32);
+        runs.draw(pen, 0, 32);
+        for (Color color : new Color[] { Color.BLUE, Color.WHITE }) {
+            AttributedString painted = new AttributedString("     ");
+            painted.addAttribute(TextAttribute.FONT, big);
+            painted.addAttribute(TextAttribute.BACKGROUND, color, 1, 4);
+            TextLayout layout = new TextLayout(painted.getIterator(), context);
+            ink(layout, -3, 5);
+            for (int i = 1; i < 8; i++) ink(layout, -3 + i / 8f, 5 + i / 8f);
+        }
+        Font white = big.deriveFont(java.util.Collections.singletonMap(TextAttribute.FOREGROUND, Color.WHITE));
+        ink(new TextLayout("I", white, context), 0, 0);
         System.out.println(image.getRGB(15, 32) == Color.RED.getRGB()
                 && image.getRGB(35, 32) == 0 && image.getRGB(45, 23) == Color.BLUE.getRGB()
                 && image.getRGB(64, 33) == Color.GREEN.getRGB() && image.getRGB(65, 33) == 0
@@ -183,11 +317,14 @@ public class FontStyledRunsProbe {
         FontRenderContext frc = new FontRenderContext(null, true, true);
         java.util.Map<TextAttribute,Object> options = new java.util.HashMap<>();
         options.put(TextAttribute.KERNING, TextAttribute.KERNING_ON);
+        transformedInk(small.deriveFont(17.25f), frc);
+        checkVisualBounds(big, frc);
         checkTransforms(big, frc);
         checkSlants(big, small, frc);
         checkTransforms(big, new FontRenderContext(null, true, false));
         checkSwap(big, small);
         checkDecorations(big);
+        checkDecorationUnion(big, frc);
         checkTracking(big, frc, .1f);
         checkTracking(big, new FontRenderContext(null, true, false), -.05f);
         for (float value : new float[]{-2f, -1f, 10f, 11f, Float.NaN}) {

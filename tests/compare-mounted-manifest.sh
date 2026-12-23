@@ -13,7 +13,8 @@ jar cfe "$work/app.jar" MountedManifestProbe -C "$work/classes" .
 "$cli" compile --java-version "$release" "$work/app.jar" -o "$work/app.wasm"
 echo 'package plugin; public class Message { static { System.out.println("transitive"); } }' >"$work/Message.java"
 echo 'package loose; public class Entry { static { System.out.println("directory"); } }' >"$work/Entry.java"
-javac --release 8 -Xlint:-options -d "$work" "$work/Message.java" "$work/Entry.java"
+echo 'package plugin; public class Versioned { static { System.out.println("query"); } }' >"$work/Versioned.java"
+javac --release 8 -Xlint:-options -d "$work" "$work/Message.java" "$work/Entry.java" "$work/Versioned.java"
 python3 - "$work" <<'PY'
 from pathlib import Path
 import sys, zipfile
@@ -26,6 +27,8 @@ directory = root / 'loose classes'
 (directory / 'shared.txt').write_text('D')
 (directory / 'data %20#?.txt').write_text('F')
 (root / 'outside.txt').write_text('X')
+(root / 'plain.txt').write_text('F')
+(root / 'plain.txt?v=1').write_text('W')
 def make(name, marker, deps=None):
     with zipfile.ZipFile(root / name, 'w') as jar:
         if deps:
@@ -34,8 +37,14 @@ def make(name, marker, deps=None):
         if marker == 'T':
             jar.write(work / 'plugin/Message.class', 'plugin/Message.class')
             jar.writestr('unique.txt', 'T')
+        if marker == 'V':
+            jar.write(work / 'plugin/Versioned.class', 'plugin/Versioned.class')
 make('app.jar', 'A', 'lib/b.jar bad.jar lib/\r\n c.jar lib/b.jar')
-make('lib/b.jar', 'B', 'missing.jar dep%20one.jar ../loose%20classes/')
+make('lib/b.jar', 'B', 'missing.jar dep%20one.jar ../loose%20classes/ ?query.jar rev.jar?v=1+2%20a')
+make('lib/?query.jar', 'Q')
+make('lib/b.jar?query.jar', 'W')
+make('lib/rev.jar?v=1+2 a', 'V')
+make('lib/rev.jar', 'R')
 make('lib/dep one.jar', 'T', '../app.jar')
 make('bad.jar', 'X', 'ignored.jar unknown-handler:item')
 make('ignored.jar', 'Y')

@@ -16,11 +16,18 @@ public class BrowserSyncLayout {
         frame.add(measure, c);
         frame.add(result, c);
         measure.addActionListener(e -> {
+            if (!frame.isValid() || !measure.isValid()) throw new AssertionError("initial validation");
             frame.setSize(440, 200);
+            if (frame.isValid()) throw new AssertionError("resize");
             frame.validate();
+            if (!frame.isValid()) throw new AssertionError("validation");
             int width = measure.getWidth();
             if (width <= 400 || layout.getLayoutDimensions()[0][0] != width)
                 throw new AssertionError();
+            measure.invalidate();
+            if (frame.isValid() || measure.isValid()) throw new AssertionError("invalidation");
+            measure.revalidate();
+            if (!frame.isValid() || !measure.isValid()) throw new AssertionError("revalidation");
             frame.setSize(600, 200);
             frame.doLayout();
             if (measure.getWidth() != width + 160 ||

@@ -1,5 +1,6 @@
 //! JSR 105 DOM signature bindings for binary archives.
 
+mod applied;
 mod context;
 mod results;
 mod keyinfo;
@@ -54,6 +55,8 @@ pub(super) enum Op {
     Stream(i32),
     Algorithm(i32),
     AlgorithmName,
+    FactoryProvider(u8),
+    Dereferenced,
     Reference(u8),
     Info(bool),
     New(bool),
@@ -153,6 +156,12 @@ impl Op {
         (XmlProperties | XmlPropertiesImpl | XmlProperty | XmlPropertyImpl | XmlObject | XmlObjectImpl | XmlManifest | XmlManifestImpl, "getId", GET_STRING) => Self::ContextGet(1),
         (XmlObject | XmlObjectImpl, "getMimeType", GET_STRING) => Self::ContextGet(2),
         (XmlObject | XmlObjectImpl, "getEncoding", GET_STRING) => Self::ContextGet(3),
+        (XmlFactory, "getInstance", "(Ljava/lang/String;Ljava/lang/String;)Ljavax/xml/crypto/dsig/XMLSignatureFactory;") => Self::FactoryProvider(1),
+        (XmlFactory, "getInstance", "(Ljava/lang/String;Ljava/security/Provider;)Ljavax/xml/crypto/dsig/XMLSignatureFactory;") => Self::FactoryProvider(2),
+        (XmlFactory, "getProvider", "()Ljava/security/Provider;") => Self::FactoryProvider(0),
+        (XmlFactory, "getURIDereferencer", "()Ljavax/xml/crypto/URIDereferencer;") => Self::ExtraKey(keyinfo::Method::Resolver),
+        (XmlReference | XmlReferenceImpl, "getDereferencedData", "()Ljavax/xml/crypto/Data;") => Self::Dereferenced,
+        (XmlFactory, "newReference", "(Ljava/lang/String;Ljavax/xml/crypto/dsig/DigestMethod;Ljava/util/List;Ljavax/xml/crypto/Data;Ljava/util/List;Ljava/lang/String;Ljava/lang/String;)Ljavax/xml/crypto/dsig/Reference;") => Self::Reference(3),
         (XmlFactory, "getKeyInfoFactory", "()Ljavax/xml/crypto/dsig/keyinfo/KeyInfoFactory;") => Self::OpenKeyFactory(2),
         (XmlKeyFactory, "getInstance", "()Ljavax/xml/crypto/dsig/keyinfo/KeyInfoFactory;") => Self::OpenKeyFactory(0),
         (XmlKeyFactory, "getInstance", "(Ljava/lang/String;)Ljavax/xml/crypto/dsig/keyinfo/KeyInfoFactory;") => Self::OpenKeyFactory(1),
@@ -259,9 +268,10 @@ impl Op {
 
     pub(super) fn flags(self, class: Class) -> u16 {
         match self {
+            Self::FactoryProvider(0) => PUBLIC | crate::java::classfile::FINAL,
             Self::ContextGet(_) if class == XmlTransformService => PUBLIC | crate::java::classfile::FINAL,
             Self::Abstract => PUBLIC | ABSTRACT,
-            Self::ExtraKey(keyinfo::Method::Provider(1 | 2)) | Self::TransformFactory(_) | Self::OpenKeyFactory(0 | 1) | Self::MakeSelector => PUBLIC | STATIC,
+            Self::FactoryProvider(1 | 2) | Self::ExtraKey(keyinfo::Method::Provider(1 | 2)) | Self::TransformFactory(_) | Self::OpenKeyFactory(0 | 1) | Self::MakeSelector => PUBLIC | STATIC,
             Self::SelectorInit => PROTECTED,
             Self::Select if class == XmlKeySelector => PUBLIC | ABSTRACT,
             _ if class.access() & INTERFACE != 0 => PUBLIC | ABSTRACT,
@@ -350,6 +360,9 @@ impl Op {
                 field(class, 0, 0, code);
                 Ok(vec![])
             }
+            Self::FactoryProvider(mode) => keyinfo::provider(mode, XmlFactoryImpl, linker, code),
+            Self::Dereferenced => applied::cached(class, linker, code),
+            Self::Reference(3) => applied::reference(class, linker, code),
             Self::Reference(arity) => reference(arity, linker, code),
             Self::Info(named) => signed_info(named, linker, code),
             Self::New(named) => new_signature(named, linker, code),
@@ -467,6 +480,9 @@ impl Op {
                         W::I32Const(0),
                         W::Call(linker.import(Import::XmlDsigPart)),
                     ]);
+                }
+                if result == XmlInfoImpl {
+                    code.push(NONE);
                 }
                 code.push(W::StructNew(instance(result, linker)));
                 Ok(vec![])
@@ -652,6 +668,8 @@ fn reference<R: Read + Seek>(
     fail_if(ARGUMENT, linker, code);
     code.extend([
         W::LocalGet(result),
+        NONE,
+        W::I32Const(0),
         W::StructNew(instance(XmlReferenceImpl, linker)),
     ]);
     Ok(vec![EXTERN])
@@ -675,6 +693,7 @@ fn signed_info<R: Read + Seek>(
     method_text(1, linker, code)?;
     method_text(2, linker, code)?;
     list_array(3, false, linker, code)?;
+    code.extend([W::LocalTee(3), cast(linker.classes.load("[Ljava/lang/Object;")?)]);
     if named {
         text(4, true, linker, code)?;
     } else {
@@ -687,6 +706,7 @@ fn signed_info<R: Read + Seek>(
     fail_if(ARGUMENT, linker, code);
     code.extend([
         W::LocalGet(result),
+        W::LocalGet(3),
         W::StructNew(instance(XmlInfoImpl, linker)),
     ]);
     Ok(vec![EXTERN])
@@ -731,6 +751,7 @@ fn new_signature<R: Read + Seek>(
     code.extend([
         W::Call(linker.import(Import::XmlDsigNew)),
         NONE,
+        W::LocalGet(1),
         W::StructNew(instance(XmlSignatureImpl, linker)),
     ]);
     Ok(vec![])
@@ -784,7 +805,7 @@ fn read_signature<R: Read + Seek>(
         XmlSignatureImpl
     };
     code.push(W::LocalGet(3));
-    if !key_info { code.push(NONE); }
+    if !key_info { code.extend([NONE, NONE]); }
     code.push(W::StructNew(instance(implementation, linker)));
     Ok(vec![PAYLOAD, EXTERN])
 }
@@ -894,12 +915,19 @@ fn run<R: Read + Seek>(
         nullable_bytes(2, linker, code)?;
     }
     field(base, IDS, 1, code);
+    if signing {
+        applied::inputs(class, linker, code)?;
+    }
     code.extend([W::Call(linker.import(Import::XmlDsigRun)), W::LocalSet(3)]);
     fail_if(SIGNATURE, linker, code);
     if !signing {
         code.push(W::LocalGet(3));
     }
-    Ok(vec![PAYLOAD, ValType::I32, EXTERN, PAYLOAD])
+    let mut locals = vec![PAYLOAD, ValType::I32, EXTERN, PAYLOAD];
+    if signing {
+        locals.extend([PAYLOAD, ValType::I32, PAYLOAD, PAYLOAD, PAYLOAD, EXTERN, ValType::I32]);
+    }
+    Ok(locals)
 }
 
 fn array_template<R: Read + Seek>(
@@ -969,6 +997,8 @@ fn read_list<R: Read + Seek>(
             W::I32Const(field),
             W::LocalGet(3),
             W::Call(linker.import(Import::XmlDsigPart)),
+            NONE,
+            W::I32Const(0),
             W::StructNew(instance(XmlReferenceImpl, linker)),
         ]);
     } else if field == ds::KEY_VALUES || field == ds::X509_ENTRIES {

@@ -84,6 +84,9 @@ pub(super) fn translate<R: Read + Seek>(
             &mut catalog,
             libraries,
         );
+        page.deferred_literal = groups(&deployment.jsp_config, &path)
+            .find_map(|group| group.properties[5].as_deref())
+            .map_or(deployment.effective_version < (2, 5), |value| value == "true");
         for group in groups(&deployment.jsp_config, &path) {
             page.scripts.disabled |= group.properties[3].as_deref() == Some("true");
             page.ignore_el |= group.properties[0].as_deref() == Some("true");
@@ -137,6 +140,13 @@ pub(super) fn translate<R: Read + Seek>(
         page.scripts.resolve_setters(&mut beans, || bean_accessors(archive))
             .with_context(|| format!("resolving JSP setters in {path}"))?;
         let script_parent = scripts.add(&name, &path, page.scripts, &page.parts, page.session);
+        // Without a loop variable no binding is needed. Keep the compiled items
+        // expression unless an application resolver can affect its value.
+        let resolve_items = page.unbound_deferred && scripts.has_resolver(archive)?;
+        if resolve_items || !page.deferred_names.is_empty() {
+            scripts.deferred_loop(&path);
+            page.custom_tags = true;
+        }
         let bytecode = servlet(
             &name,
             archive.target_release(),
@@ -153,6 +163,8 @@ pub(super) fn translate<R: Read + Seek>(
                 dynamic_page: page.dynamic_page.get(),
                 page_map: page.page_map.get() || page.custom_tags,
                 custom_tags: page.custom_tags,
+                resolve_items,
+                deferred_names: &page.deferred_names,
                 classic_tags: &page.catalog.classic,
                 id_consumers: &page.catalog.id_consumers,
                 invocation: page.invocation.get(),
@@ -250,6 +262,9 @@ struct Page<'a> {
     dynamic_page: std::cell::Cell<bool>,
     page_map: std::cell::Cell<bool>,
     ignore_el: bool,
+    deferred_literal: bool,
+    unbound_deferred: bool,
+    deferred_names: std::collections::BTreeSet<String>,
     trim: bool,
     total: usize,
 }
@@ -293,6 +308,9 @@ impl<'a> Page<'a> {
             dynamic_page: Default::default(),
             page_map: Default::default(),
             ignore_el: false,
+            deferred_literal: false,
+            unbound_deferred: false,
+            deferred_names: Default::default(),
             trim: false,
             total: 0,
         }
@@ -974,6 +992,7 @@ impl<'a> Page<'a> {
                 "contentType" => self.content_type = Some(value.into()),
                 "pageEncoding" => {}
                 "isELIgnored" => self.ignore_el = value.parse()?,
+                "deferredSyntaxAllowedAsLiteral" => self.deferred_literal = value.parse()?,
                 "trimDirectiveWhitespaces" => self.trim = value.parse()?,
                 _ => bail!("unsupported page attribute {name}"),
             }
@@ -1018,16 +1037,30 @@ impl<'a> Page<'a> {
         write: fn(&mut Self, &str),
     ) -> Result<()> {
         let source = text;
-        while !self.ignore_el
-            && let Some((before, tail)) = text.split_once("${")
-        {
-            if let Some(literal) = before.strip_suffix('\\') {
+        while !self.ignore_el {
+            // Scan only template text. A quoted "#{" inside an immediate
+            // expression belongs to the EL parser.
+            let immediate = text.find("${");
+            let prefix = &text[..immediate.unwrap_or(text.len())];
+            if !self.deferred_literal && let Some((before, tail)) = prefix.split_once("#{") {
+                let Some(literal) = before.strip_suffix('\\') else {
+                    *line += source[..source.len() - text.len() + before.len()].matches('\n').count();
+                    bail!("deferred expression in JSP template text");
+                };
+                write(self, literal);
+                self.literal("#{");
+                text = &text[prefix.len() - tail.len()..];
+                continue;
+            }
+            let Some(offset) = immediate else { break };
+            let tail = &text[offset + 2..];
+            if let Some(literal) = prefix.strip_suffix('\\') {
                 write(self, literal);
                 self.literal("${");
                 text = tail;
                 continue;
             }
-            write(self, before);
+            write(self, prefix);
             let (value, rest) = split_expression(tail)
                 .context("unclosed EL expression")
                 .and_then(|(expr, rest)| Ok((self.expression(expr)?, rest)))
@@ -1362,14 +1395,10 @@ fn property(expr: &str) -> Result<Value> {
     bail!("unsupported EL expression {expr}")
 }
 
-// A single lazy scan per deployment, only for pages with bean properties.
-// Do not load, initialize or include shadowed application definitions.
-fn bean_accessors<R: Read + Seek>(archive: &mut BinaryArchive<R>) -> Result<Beans> {
-    use crate::java::classfile::ClassFile;
-    let mut beans = Beans::default();
-    let attribute = memchr::memmem::Finder::new(b"setAttribute");
-    // Resolve the class path before inspecting return types. A factory
-    // can refer to an interface in a later JAR. Read each class body once.
+// Resolve shadowing identically for JSP analysis and script compilation.
+fn application_classes<R: Read + Seek>(
+    archive: &BinaryArchive<R>,
+) -> (std::collections::HashSet<String>, Vec<(usize, usize)>) {
     let mut classes = std::collections::HashSet::new();
     let mut entries = Vec::new();
     for unit in archive.class_unit_order() {
@@ -1392,6 +1421,17 @@ fn bean_accessors<R: Read + Seek>(archive: &mut BinaryArchive<R>) -> Result<Bean
             entries.push((unit, entry));
         }
     }
+    (classes, entries)
+}
+
+// A single lazy scan per deployment, only for pages with bean properties.
+fn bean_accessors<R: Read + Seek>(archive: &mut BinaryArchive<R>) -> Result<Beans> {
+    use crate::java::classfile::ClassFile;
+    let mut beans = Beans::default();
+    let attribute = memchr::memmem::Finder::new(b"setAttribute");
+    // Resolve the class path before inspecting return types. A factory
+    // can refer to an interface in a later JAR. Read each class body once.
+    let (classes, entries) = application_classes(archive);
     for (unit, entry) in entries {
         let bytes = archive.read_entry(unit, entry)?;
         if let Ok((class, _)) = ClassFile::read_model(&bytes)

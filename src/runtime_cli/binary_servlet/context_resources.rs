@@ -178,8 +178,22 @@ fn find(mut caller: Caller<'_, Host>, raw: Option<GuestArray>) -> wasmtime::Resu
         return Ok(web::INVALID_PATH);
     };
     let raw = string(&mut caller, &raw)?;
-    let Some(path) = canonical(&raw) else {
+    // By default Tomcat accepts relative names for URL and stream lookups.
+    // Directory listing still requires an absolute context path.
+    let absolute;
+    let name = if raw.starts_with('/') {
+        raw.as_str()
+    } else if caller.data().context_get_resource_requires_slash {
         return Ok(web::INVALID_PATH);
+    } else {
+        absolute = format!("/{raw}");
+        &absolute
+    };
+    if name.contains('\\') {
+        return Ok(web::NO_RESOURCE);
+    }
+    let Some(path) = canonical(name) else {
+        return Ok(web::REJECTED_PATH);
     };
     let catalogue = &caller.data().resources;
     let key = if path == "/" {
@@ -277,6 +291,9 @@ fn paths(
         return Ok((web::NO_RESOURCE, None));
     };
     let raw = string(&mut caller, &raw)?;
+    if raw.starts_with('/') && raw.contains('\\') {
+        return Ok((web::NO_RESOURCE, None));
+    }
     let Some(path) = canonical(&raw) else {
         return Ok((web::INVALID_PATH, None));
     };

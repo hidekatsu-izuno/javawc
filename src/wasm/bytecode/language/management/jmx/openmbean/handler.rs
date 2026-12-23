@@ -1,4 +1,5 @@
 //! InvocationHandler for getter interfaces backed by CompositeData.
+mod factory;
 use super::*;
 use crate::wasm::bytecode::{
     boxing::Primitive,
@@ -836,6 +837,7 @@ fn map_table<R: Read + Seek>(id: u32, types: u32, l: &mut Linker<R>, c: &mut Cod
 // Convert a single open value in NAME to the Java type in PROP, leaving the
 // result on the stack for either an array element or the getter itself.
 fn map_value<R: Read + Seek>(id: u32, l: &mut Linker<R>, c: &mut Code) -> Result<()> {
+    factory::emit(id, l, c)?;
     let class = Builtin::Class;
     // Management snapshots use their public from(CompositeData) factories.
     // The same mapping applies recursively to array elements and map values.

@@ -1,10 +1,10 @@
 //! Alarm state is updated even when the corresponding notification is disabled.
 use super::*;
 use crate::wasm::bytecode::sam::COMPARABLE;
-const RUNTIME: i32 = 1;
-const MISSING: i32 = 2;
-pub(super) const ATTRIBUTE_ERROR: i32 = 4;
-pub(super) const TYPE_ERROR: i32 = 8;
+const RUNTIME: i32 = 8;
+const MISSING: i32 = 1;
+pub(super) const ATTRIBUTE_ERROR: i32 = 2;
+pub(super) const TYPE_ERROR: i32 = 4;
 pub(super) const THRESHOLD_ERROR: i32 = 16;
 pub(super) const UNREGISTERED: &str = "The monitor must be registered in the MBean server or an MBeanServerConnection must be explicitly supplied.";
 pub(super) fn error<R: Read + Seek>(

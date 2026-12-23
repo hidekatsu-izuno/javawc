@@ -12,14 +12,14 @@ pub(in crate::wasm::bytecode::desktop::widgets) fn render<R: Read + Seek>(
 ) -> Result<()> {
     let d = l.browser.unwrap();
     let class = l.classes.load_builtin(COMPONENT);
-    routing::enabled(class, node, WHEEL, c);
+    routing::enabled(class, node, WHEEL, l, c);
     c.extend([I32Const(1536), I32Mul, LocalSet(mask)]);
     for (slot, bit) in [
         (super::super::input::MOUSE, 1 | 2048),
         (super::super::input::MOTION, 2 | 2048),
         (super::super::input::KEYS, 4 | 2048),
     ] {
-        routing::enabled(class, node, slot, c);
+        routing::enabled(class, node, slot, l, c);
         c.extend([
             If(E),
             LocalGet(mask),
@@ -29,7 +29,7 @@ pub(in crate::wasm::bytecode::desktop::widgets) fn render<R: Read + Seek>(
             End,
         ]);
     }
-    legacy::subscriptions(node,mask,l,c);
+    legacy::subscriptions(node, mask, l, c);
     field(class, MODE, node, c);
     c.extend([
         I32Const(2),
@@ -44,8 +44,16 @@ pub(in crate::wasm::bytecode::desktop::widgets) fn render<R: Read + Seek>(
         If(E),
     ]);
     traversal::candidate(class, node, l, c);
-    routing::enabled(class, node, LISTENERS, c);
+    routing::enabled(class, node, LISTENERS, l, c);
+    field(class, ROOT, node, c);
     c.extend([
+        I32Or,
+        I32Or,
+        // The initial component of an empty frame can be the frame itself.
+        LocalGet(node),
+        RefTestNonNull(HeapType::Concrete(
+            l.classes.load_builtin(Builtin::Desktop(Window)),
+        )),
         I32Or,
         If(E),
         LocalGet(mask),
@@ -59,6 +67,45 @@ pub(in crate::wasm::bytecode::desktop::widgets) fn render<R: Read + Seek>(
         LocalSet(mask),
         End,
         End,
+        End,
+    ]);
+    c.extend([LocalGet(mask), I32Const(64), I32And, If(E)]);
+    key_dispatch::subscriptions(scratch, mask, l, c)?;
+    c.push(End);
+    // Negotiate server-side Enter actions only on controls reporting key events.
+    c.extend([
+        LocalGet(mask),
+        I32Const(4),
+        I32And,
+        If(E),
+        LocalGet(node),
+        RefTestNonNull(HeapType::Concrete(
+            l.classes.load_builtin(Builtin::Desktop(TextField)),
+        )),
+        LocalGet(node),
+        RefTestNonNull(HeapType::Concrete(
+            l.classes.load_builtin(Builtin::Desktop(AwtList)),
+        )),
+        I32Or,
+        If(E),
+        LocalGet(mask),
+        I32Const(8192 | 2048),
+        I32Or,
+        LocalSet(mask),
+        End,
+        End,
+    ]);
+    // Suppress native Tab navigation without consuming the key event.
+    // Keep the configured bindings intact for re-enabling traversal.
+    field(class, TRAVERSAL_DISABLED, node, c);
+    c.extend([
+        If(E),
+        LocalGet(mask),
+        I32Const(!128),
+        I32And,
+        I32Const(256),
+        I32Or,
+        LocalSet(mask),
         End,
         LocalGet(mask),
         If(E),
@@ -101,7 +148,14 @@ pub(in crate::wasm::bytecode::desktop::widgets) fn render<R: Read + Seek>(
         literal("focus\t", l),
     ]);
     field(class, ID, node, c);
-    c.extend([Call(number), Call(l.concatenate_strings(2))]);
+    c.extend([
+        Call(number),
+        literal("\trestore", l),
+        literal("", l),
+        GlobalGet(d.restoring_focus),
+        TypedSelect(PAYLOAD),
+        Call(l.concatenate_strings(3)),
+    ]);
     display::send(to_chars, exchange, c);
     c.push(End);
     Ok(())
@@ -146,15 +200,46 @@ pub(in crate::wasm::bytecode::desktop::widgets) fn receive<R: Read + Seek>(
         I32LtU,
         BrIf(1),
     ]);
+    field(class, TRAVERSAL_DISABLED, node, c);
+    c.push(BrIf(1));
     c.extend(word(3));
+    c.push(LocalSet(code));
+    for (direction, method) in [
+        "focusNextComponent",
+        "focusPreviousComponent",
+        "upFocusCycle",
+        "downFocusCycle",
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        c.extend([LocalGet(code), I32Const(direction as i32), I32Eq, If(E)]);
+        let descriptor = if direction == 3 {
+            let container = l.classes.load_builtin(CONTAINER);
+            c.extend([
+                LocalGet(node),
+                RefTestNonNull(HeapType::Concrete(container)),
+                I32Eqz,
+                BrIf(2),
+            ]);
+            "(Ljava/awt/Container;)V"
+        } else {
+            "(Ljava/awt/Component;)V"
+        };
+        c.extend([
+            Call(static_call(
+                class,
+                MANAGER,
+                "getCurrentKeyboardFocusManager",
+                "()Ljava/awt/KeyboardFocusManager;",
+                l,
+            )?),
+            LocalGet(node),
+            Call(virtual_call(MANAGER, method, descriptor, l)?),
+            End,
+        ]);
+    }
     c.extend([
-        If(E),
-        LocalGet(node),
-        Call(virtual_call(COMPONENT, "transferFocusBackward", "()V", l)?),
-        Else,
-        LocalGet(node),
-        Call(virtual_call(COMPONENT, "transferFocus", "()V", l)?),
-        End,
         Br(1),
         End,
         LocalGet(code),
@@ -163,6 +248,9 @@ pub(in crate::wasm::bytecode::desktop::widgets) fn receive<R: Read + Seek>(
         If(E),
         LocalGet(node),
         GlobalSet(d.focus),
+    ]);
+    cycle::gained(node, other, l, c)?;
+    c.extend([
         Else,
         LocalGet(code),
         I32Const(1005),
@@ -231,6 +319,18 @@ pub(in crate::wasm::bytecode::desktop::widgets) fn receive<R: Read + Seek>(
         c.extend([LocalSet(root), Br(0), End, End]);
     }
     c.extend([
+        LocalGet(current),
+        RefIsNull,
+        I32Eqz,
+        LocalGet(code),
+        I32Const(1004),
+        I32Eq,
+        I32And,
+        If(E),
+    ]);
+    put(win, current, window::RECENT, LocalGet(node), c);
+    c.extend([
+        End,
         LocalGet(current),
         RefIsNull,
         I32Eqz,

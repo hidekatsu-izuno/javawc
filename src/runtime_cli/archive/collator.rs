@@ -31,9 +31,67 @@ use super::{
     locale,
 };
 
-use crate::runtime_cli::archive::Object;
+use crate::runtime_cli::archive::{Handle, Object, host_ref};
+use std::sync::Arc;
 pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
     cursor::link(linker)?;
+    linker.func_wrap(
+        MODULE,
+        Import::CollatorCompile.name(),
+        |mut caller: Caller<'_, T>, array: GuestArray, release: i32| -> Result<_> {
+            let rules = units(&mut caller, &array)?;
+            let compiled = match data(release)?.tables.iter().find(|v| v.rules == rules) {
+                Some(table) => Arc::clone(table),
+                None => match Table::from_rules(rules) {
+                    Ok(table) => Arc::new(table),
+                    Err((message, offset)) => {
+                        return Ok((
+                            None,
+                            Some(char_array(&mut caller, &array, message.encode_utf16())?),
+                            offset,
+                        ));
+                    }
+                },
+            };
+            Ok((
+                Some(wasmtime::ExternRef::new(&mut caller, compiled)?),
+                None,
+                0,
+            ))
+        },
+    )?;
+    linker.func_wrap(
+        MODULE,
+        Import::CollatorCompareWithRules.name(),
+        |mut caller: Caller<'_, T>,
+         left: GuestArray,
+         right: GuestArray,
+         id: i32,
+         strength: i32,
+         mode: i32,
+         release: i32,
+         custom: Option<Handle>| {
+            let left = units(&mut caller, &left)?;
+            let right = units(&mut caller, &right)?;
+            let table = resolve(&caller, id, release, custom)?;
+            Ok(compare(&table, &left, &right, strength, mode))
+        },
+    )?;
+    linker.func_wrap(
+        MODULE,
+        Import::CollationKeyWithRules.name(),
+        |mut caller: Caller<'_, T>,
+         source: GuestArray,
+         id: i32,
+         strength: i32,
+         mode: i32,
+         release: i32,
+         custom: Option<Handle>| {
+            let input = units(&mut caller, &source)?;
+            let table = resolve(&caller, id, release, custom)?;
+            char_array(&mut caller, &source, key(&table, &input, strength, mode))
+        },
+    )?;
     linker.func_wrap(
         MODULE,
         Import::DirectoryListing.name(),
@@ -153,6 +211,25 @@ pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
         },
     )?;
     Ok(())
+}
+
+fn resolve<T: 'static>(
+    caller: &Caller<'_, T>,
+    id: i32,
+    release: i32,
+    custom: Option<Handle>,
+) -> Result<Arc<Table>> {
+    match custom {
+        Some(handle) => {
+            host_ref::<Arc<Table>, _>(caller, &handle, "invalid rule-based collation table")
+                .cloned()
+        }
+        None => data(release)?
+            .tables
+            .get(id as usize)
+            .cloned()
+            .context("unknown collation table"),
+    }
 }
 
 fn table(id: i32, release: i32) -> Result<&'static Table> {

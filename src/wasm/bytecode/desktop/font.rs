@@ -1,6 +1,7 @@
 //! Headless font and glyph-vector lowering. Physical faces and shaped runs
 //! are externrefs so derived fonts can share immutable font data.
 use super::*;
+use crate::java::classfile::MethodRef;
 use crate::wasm::{
     archive_runtime::Import,
     bytecode::{
@@ -27,7 +28,8 @@ const EXT: ValType = ValType::Ref(RefType::EXTERNREF);
 pub(super) const PATH: &[ValType] = &[EXT];
 pub(super) const FONT: &[ValType] = &[PAYLOAD, ValType::I32, ValType::F32, EXT, ValType::I32, PAYLOAD, PAYLOAD, ValType::I32];
 pub(super) const LAYOUT: &[ValType] = &[ValType::I32, EXT];
-pub(super) const RUN: &[ValType] = &[PAYLOAD, PAYLOAD, EXT];
+// Font, rendering context, validated host run and optional caller-owned int[].
+pub(super) const RUN: &[ValType] = &[PAYLOAD, PAYLOAD, EXT, PAYLOAD];
 
 // Orientation, advances, a snapshot of the float bounds and the signed type byte.
 pub(super) const METRICS: &[ValType] = &[
@@ -92,6 +94,9 @@ pub(in crate::wasm::bytecode) enum Method {
     HitEquals,
     HitString,
     Line(bool),
+    LineEquals,
+    LineHash,
+    LineClone,
     PathTransform(bool),
     GetLayoutPath,
     Layout,
@@ -159,6 +164,9 @@ impl Method {
         (Font, "getLineMetrics", "(Ljava/lang/String;IILjava/awt/font/FontRenderContext;)Ljava/awt/font/LineMetrics;"
             | "([CIILjava/awt/font/FontRenderContext;)Ljava/awt/font/LineMetrics;"
             | "(Ljava/text/CharacterIterator;IILjava/awt/font/FontRenderContext;)Ljava/awt/font/LineMetrics;") => Self::Line(true),
+        (FontLineMetrics, "equals", "(Ljava/lang/Object;)Z") => Self::LineEquals,
+        (FontLineMetrics, "hashCode", "()I") => Self::LineHash,
+        (FontLineMetrics, "clone", "()Ljava/lang/Object;") => Self::LineClone,
         (LineMetrics, "<init>", "()V") => Self::Base,
         (LineMetrics | FontLineMetrics, "getNumChars", "()I") => Self::Get(0),
         (LineMetrics | FontLineMetrics, "getBaselineIndex", "()I") => Self::Zero,
@@ -410,14 +418,28 @@ impl Method {
                 ]);
             }
             Self::Justification => {
-                for i in [1, 3, 4, 5, 7, 8, 9] {
+                for (i, message) in [
+                    (1, "weight is negative"),
+                    (3, "Invalid grow priority"),
+                    (4, "growLeftLimit is negative"),
+                    (5, "growRightLimit is negative"),
+                    (7, "Invalid shrink priority"),
+                    (8, "shrinkLeftLimit is negative"),
+                    (9, "shrinkRightLimit is negative"),
+                ] {
                     code.push(W::LocalGet(i));
                     if i == 3 || i == 7 {
                         code.extend([W::I32Const(3), W::I32GtU]);
                     } else {
                         code.extend([W::F32Const(0.0.into()), W::F32Lt]);
                     }
-                    fail(Builtin::IllegalArgumentException, linker, code);
+                    code.push(W::If(BlockType::Empty));
+                    exceptions::throw_new_with_message(
+                        linker.exception(Builtin::IllegalArgumentException),
+                        literal(message, linker),
+                        code,
+                    );
+                    code.push(W::End);
                 }
                 for field_index in 0..9 {
                     code.extend([
@@ -540,6 +562,43 @@ impl Method {
                 code.extend([End, End]);
                 field(class, 7, 0, code);
             }
+            Self::LineClone => {
+                field(class, 0, 0, code);
+                handle(class, 1, code);
+                code.push(W::StructNew(linker.builtin_instance(Builtin::Desktop(FontLineMetrics))));
+            }
+            Self::LineEquals => {
+                use W::*;
+                nonnull(1, linker, code);
+                code.extend([
+                    LocalGet(0), LocalGet(1), RefEq, If(BlockType::Empty),
+                    I32Const(1), Return, End,
+                    LocalGet(1), RefTestNonNull(HeapType::Concrete(class)), I32Eqz,
+                    If(BlockType::Empty), I32Const(0), Return, End,
+                ]);
+                // Character count and rendering context are not part of CoreMetrics.
+                // Height and all three offsets are derived from ascent/descent/leading.
+                let measure = linker.import(Import::TextMeasure);
+                for slot in (1..=7).chain([12, 13]) {
+                    for object in [0, 1] {
+                        field(class, 1, object, code);
+                        code.extend([RefAsNonNull, I32Const(slot), Call(measure)]);
+                    }
+                    code.extend([F32Ne, If(BlockType::Empty), I32Const(0), Return, End]);
+                }
+                code.push(I32Const(1));
+            }
+            Self::LineHash => {
+                for slot in [1, 12] {
+                    handle(class, 1, code);
+                    code.extend([W::I32Const(slot), W::Call(linker.import(Import::TextMeasure))]);
+                }
+                code.extend([W::F32Add, W::Call(linker.call(class, &MethodRef {
+                    class: "java/lang/Float".into(),
+                    name: "floatToIntBits".into(),
+                    descriptor: "(F)I".into(),
+                }, false)?)]);
+            }
             Self::Line(range) => {
                 nonnull(if range { 4 } else { 2 }, linker, code);
                 if range {
@@ -561,18 +620,13 @@ impl Method {
                 return Ok(vec![PAYLOAD]);
             }
             Self::Layout => {
-                for local in 1..=3 {
-                    code.extend([W::LocalGet(local), W::RefIsNull]);
-                    fail(Builtin::IllegalArgumentException, linker, code);
-                }
+                layout::check_string(false, linker, code)?;
+                nonnull(3, linker, code);
                 let text = standard::text(1, linker.runtime_string(), linker.classes.load("[C")?);
                 code.extend([W::LocalGet(0), cast(class)]);
                 code.extend(text.clone());
                 code.push(W::ArrayLen);
                 set(class, 0, code);
-                field(class, 0, 0, code);
-                code.push(W::I32Eqz);
-                fail(Builtin::IllegalArgumentException, linker, code);
                 code.extend([W::LocalGet(0), cast(class)]);
                 let font = linker.classes.load_builtin(Builtin::Desktop(Font));
                 properties::strike(2, 4, linker, code)?;
@@ -648,7 +702,7 @@ impl Method {
                     code.push(W::I32Eqz);
                 } else {
                     code.extend([W::LocalTee(1), W::I32Const(0), W::I32LtS]);
-                    fail(Builtin::IllegalArgumentException, linker, code);
+                    layout::invalid("Index is out of range in getCharacterLevel.", linker, code);
                     code.push(W::LocalGet(1));
                 }
             }
@@ -706,7 +760,12 @@ impl Method {
                 code.extend([W::LocalGet(2),cast(linker.classes.load("[I")?)]);
                 field(class,2,0,code);
                 field(linker.classes.load_builtin(Builtin::Desktop(FontRenderContext)),1,1,code);
-                code.extend([W::Call(linker.import(Import::FontCodes)),W::StructNew(linker.builtin_instance(Builtin::Desktop(GlyphRun)))]);
+                tracking(0, 3, linker, code)?;
+                code.extend([
+                    W::Call(linker.import(Import::FontCodesTracked)),
+                    W::LocalGet(2),
+                    W::StructNew(linker.builtin_instance(Builtin::Desktop(GlyphRun))),
+                ]);
                 return Ok(vec![PAYLOAD]);
             }
             Self::Angle => {
@@ -737,7 +796,8 @@ impl Method {
                 } else {
                     W::LocalGet(1)
                 });
-                code.push(W::Call(linker.import(Import::FontGlyph)));
+                let import = if linker.classes.target_release() < 25 { Import::FontGlyphCmap } else { Import::FontGlyph };
+                code.push(W::Call(linker.import(import)));
                 if !count {
                     code.extend([W::I32Const(0), W::I32Ne]);
                 }
@@ -1018,6 +1078,8 @@ impl Method {
                     }
                     features(0, 6, linker, code)?;
                     code.push(W::I32Or);
+                } else if linker.classes.target_release() < 25 {
+                    code.push(W::I32Const(crate::wasm::archive_runtime::font_features::DIRECT_CMAP));
                 } else {
                     code.push(W::I32Const(-1));
                 }
@@ -1032,6 +1094,7 @@ impl Method {
                 tracking(0, if layout { 6 } else { 3 }, linker, code)?;
                 code.extend([
                     W::Call(linker.import(Import::FontShapeTracked)),
+                    crate::wasm::bytecode::NIL,
                     W::StructNew(linker.builtin_instance(Builtin::Desktop(GlyphRun))),
                 ]);
                 return Ok(vec![PAYLOAD]);
@@ -1051,6 +1114,10 @@ impl Method {
                         if at_end { W::I32GtU } else { W::I32GeU },
                     ]);
                     fail(Builtin::ArrayIndexOutOfBoundsException, linker, code);
+                }
+                if matches!(self, Self::Info(1)) {
+                    glyph_code(class, linker, code)?;
+                    return Ok(vec![]);
                 }
                 handle(class, 2, code);
                 if let Self::Info(k) = self {
@@ -1154,6 +1221,28 @@ fn copy_transform<R: Read + Seek>(local: u32, linker: &mut Linker<R>, code: &mut
 }
 
 // The position range includes the extra endpoint after the last glyph.
+// The public code array remains live even after the strike has validated
+// and snapshotted its glyphs. The caller has checked the index in local 1.
+fn glyph_code<R: Read + Seek>(
+    class: u32,
+    linker: &mut Linker<R>,
+    code: &mut Vec<W<'static>>,
+) -> Result<()> {
+    field(class, 3, 0, code);
+    code.extend([W::RefIsNull, W::If(BlockType::Result(ValType::I32))]);
+    handle(class, 2, code);
+    code.extend([
+        W::LocalGet(1),
+        W::I32Const(1),
+        W::Call(linker.import(Import::GlyphInfo)),
+        W::Else,
+    ]);
+    field(class, 3, 0, code);
+    let array = linker.classes.load("[I")?;
+    code.extend([cast(array), W::LocalGet(1), W::ArrayGet(array), W::End]);
+    Ok(())
+}
+
 fn glyph_range<R: Read + Seek>(
     class: u32,
     kind: i32,
@@ -1227,6 +1316,8 @@ fn glyph_range<R: Read + Seek>(
                 linker,
             )?),
         ]);
+    } else if kind == 1 {
+        glyph_code(class, linker, code)?;
     } else {
         handle(class, 2, code);
         code.push(W::LocalGet(1));

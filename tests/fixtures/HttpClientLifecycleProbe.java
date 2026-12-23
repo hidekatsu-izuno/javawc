@@ -65,7 +65,14 @@ public class HttpClientLifecycleProbe {
             closed.send(request, BodyHandlers.ofString());
             throw new AssertionError("closed client accepted send");
         } catch (IOException e) {
-            System.out.println("rejected send " + e.getClass().getSimpleName() + " " + e.getMessage());
+            System.out.println("rejected send " + e + " cause=" + e.getCause());
+        }
+        Thread.currentThread().interrupt();
+        try {
+            closed.send(request, BodyHandlers.ofString());
+            throw new AssertionError("interrupted send accepted");
+        } catch (InterruptedException expected) {
+            System.out.println("rejected interrupt cleared " + !Thread.interrupted());
         }
         var future = closed.sendAsync(request, BodyHandlers.ofString());
         System.out.println("rejected async " + future.isCompletedExceptionally() + " " + failure(future));
@@ -137,6 +144,9 @@ public class HttpClientLifecycleProbe {
             return;
         }
         String root = "http://127.0.0.1:" + args[0];
+        HttpClient closed = client();
+        closed.close();
+        rejection(closed, root);
         try (var peer = client()) {
             orderly(peer, root);
             live(peer, root);

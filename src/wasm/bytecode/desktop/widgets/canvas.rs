@@ -1,6 +1,7 @@
 //! Custom painting uses the same packed ARGB BufferedImage as headless Java2D.
 //! A detached canvas must send a full frame when it becomes visible again.
 use super::*;
+pub(super) mod direct;
 use crate::wasm::bytecode::arrays::ARRAY_HEAP;
 const CANVAS: Builtin = Builtin::Desktop(Canvas);
 const IMAGE: Builtin = Builtin::Desktop(BufferedImage);
@@ -10,7 +11,7 @@ const LAST_FRAME: u32 = OLD + 1;
 const WIDE: u32 = OLD + 2;
 const HIGH: u32 = OLD + 3;
 pub(super) const DIRTY: u32 = OLD + 4;
-const CLIP: u32 = OLD + 5;
+pub(super) const CLIP: u32 = OLD + 5;
 pub(super) const DUE: u32 = CLIP + 4;
 
 pub(super) fn now<R: Read + Seek>(l: &mut Linker<R>, c: &mut Vec<W<'static>>) {
@@ -27,7 +28,10 @@ pub(super) fn now<R: Read + Seek>(l: &mut Linker<R>, c: &mut Vec<W<'static>>) {
 pub(in crate::wasm::bytecode) fn paintable<R: Read + Seek>(
     l: &mut Linker<R>,
 ) -> crate::wasm::bytecode::Body {
-    let panel = l.classes.load_builtin(Builtin::Beans(beans::Class::Panel));
+    let component = l.classes.load_builtin(COMPONENT);
+    // Controls paint above their native HTML, containers behind children.
+    let excluded = [Window, Canvas]
+        .map(|kind| l.classes.load_builtin(Builtin::Desktop(kind)));
     let canvas = l.classes.load_builtin(CANVAS);
     let mut code = vec![
         W::LocalGet(0),
@@ -35,8 +39,11 @@ pub(in crate::wasm::bytecode) fn paintable<R: Read + Seek>(
     ];
     field(l.classes.load_builtin(COMPONENT), STRATEGY, 0, &mut code);
     code.extend([W::RefIsNull, W::I32Eqz, W::I32Or]);
+    field(component, direct::LIVE, 0, &mut code);
+    code.extend([W::RefIsNull, W::I32Eqz, W::I32Or]);
     for class in l.classes.java_types() {
-        if l.classes.is_subclass(class, panel)
+        if l.classes.is_subclass(class, component)
+            && !excluded.iter().any(|&ty| l.classes.is_subclass(class, ty))
             && let Some(file) = l.classes.file(class)
             && file.methods.iter().any(|m| {
                 m.name == "paint"
@@ -53,75 +60,6 @@ pub(in crate::wasm::bytecode) fn paintable<R: Read + Seek>(
     }
     code.push(W::End);
     crate::wasm::bytecode::Body::new([], code)
-}
-
-pub(super) fn repaint<R: Read + Seek>(
-    arg: u32,
-    timed: bool,
-    l: &mut Linker<R>,
-    c: &mut Vec<W<'static>>,
-) {
-    let class = l.classes.load_builtin(COMPONENT);
-    if arg != 0 {
-        for dim in [arg + 2, arg + 3] {
-            c.extend([
-                W::LocalGet(dim),
-                W::I32Const(0),
-                W::I32LeS,
-                W::If(BlockType::Empty),
-                W::Return,
-                W::End,
-            ]);
-        }
-    }
-    if timed {
-        // Local 1 is the long delay. Reserve i64::MAX for an idle display.
-        c.extend([
-            W::LocalGet(1),
-            W::I64Const(0),
-            W::I64GtS,
-            W::If(BlockType::Result(ValType::I64)),
-        ]);
-        now(l, c);
-        c.extend([
-            W::LocalGet(1),
-            W::I64Add,
-            W::LocalTee(1),
-            W::I64Const(i64::MAX - 1),
-            W::I64GtU,
-            W::If(BlockType::Result(ValType::I64)),
-            W::I64Const(i64::MAX - 1),
-            W::Else,
-            W::LocalGet(1),
-            W::End,
-            W::Else,
-            W::I64Const(0),
-            W::End,
-            W::LocalSet(1),
-        ]);
-        field(class, DIRTY, 0, c);
-        c.extend([W::I32Eqz, W::LocalGet(1)]);
-        field(class, DUE, 0, c);
-        c.extend([W::I64LtS, W::I32Or, W::If(BlockType::Empty)]);
-        put(class, 0, DUE, W::LocalGet(1), c);
-        c.push(W::End);
-    } else {
-        put(class, 0, DUE, W::I64Const(0), c);
-    }
-    if arg != 0 {
-        // Coalesce multiple invalidations into a full paint.
-        field(class, DIRTY, 0, c);
-        c.extend([W::I32Eqz, W::If(BlockType::Empty)]);
-        for i in 0..4 {
-            put(class, 0, CLIP + i, W::LocalGet(arg + i), c);
-        }
-        put(class, 0, DIRTY, W::I32Const(2), c);
-        c.push(W::Else);
-    }
-    put(class, 0, DIRTY, W::I32Const(1), c);
-    if arg != 0 {
-        c.push(W::End);
-    }
 }
 
 pub(super) struct Paint {
@@ -189,15 +127,9 @@ impl Paint {
                 W::End,
             ]);
         }
-        field(class, LAST_FRAME, node, c);
-        c.extend([W::I32Const(1), W::I32Add, W::GlobalGet(frame), W::I32Ne]);
-        for (slot, local) in [(WIDE, width), (HIGH, height)] {
-            field(class, slot, node, c);
-            c.extend([W::LocalGet(local), W::I32Ne, W::I32Or]);
-        }
+        direct::flush(self, l, c)?;
         field(class, OLD, node, c);
-        c.extend([W::RefIsNull, W::I32Or, W::If(BlockType::Empty)]);
-        put(class, node, OLD, NIL, c);
+        c.extend([W::RefIsNull, W::If(BlockType::Empty)]);
         put(class, node, DUE, W::I64Const(0), c);
         put(class, node, DIRTY, W::I32Const(1), c);
         c.push(W::End);
@@ -286,9 +218,11 @@ impl Paint {
             W::RefCastNonNull(ARRAY_HEAP),
         ]);
         strategy::present(node, pixels, width, height, l, c)?;
+        c.extend([W::I32Eqz, W::If(BlockType::Empty)]);
+        // Each HTML child has its own layer. A super.paint call must not
+        // duplicate lightweight children in the parent's background.
+        put(class, node, painting::SUPPRESS_CHILDREN, W::I32Const(1), c);
         c.extend([
-            W::I32Eqz,
-            W::If(BlockType::Empty),
             W::LocalGet(node),
             W::LocalGet(graphics),
             W::Call(virtual_call(
@@ -297,6 +231,9 @@ impl Paint {
                 "(Ljava/awt/Graphics;)V",
                 l,
             )?),
+        ]);
+        put(class, node, painting::SUPPRESS_CHILDREN, W::I32Const(0), c);
+        c.extend([
             W::End,
             W::LocalGet(graphics),
             W::Call(virtual_call(G, "dispose", "()V", l)?),
@@ -307,7 +244,9 @@ impl Paint {
         field(class, OLD, node, c);
         c.extend([W::RefIsNull, W::If(BlockType::Empty)]);
         put(class, node, OLD, W::LocalGet(pixels), c);
-        c.extend([W::End, W::End]);
+        c.push(W::End);
+        direct::sync(class, node, ints, c);
+        c.push(W::End);
         // Also pick up a new request made inside paint itself.
         field(class, DIRTY, node, c);
         c.extend([W::I32Eqz, W::BrIf(0)]);

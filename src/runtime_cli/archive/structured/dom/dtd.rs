@@ -296,14 +296,14 @@ fn delimiter(s: &str, delimiters: &[u8]) -> Option<usize> {
     None
 }
 pub(super) fn parse(bytes: &[u8], skip_comments: bool) -> io::Result<Option<(Declaration, usize)>> {
-    prepare(bytes, skip_comments, None, None).map(|(_, doctype)| doctype)
+    prepare(bytes, skip_comments, None, None, None).map(|(_, doctype)| doctype)
 }
 
 pub(in super::super) fn validation_input<'a>(
     bytes: &'a [u8],
     original: &mut super::super::validation::locations::Original,
 ) -> io::Result<Cow<'a, [u8]>> {
-    prepare(bytes, false, None, Some(original)).map(|(input, _)| input)
+    prepare(bytes, false, None, Some(original), None).map(|(input, _)| input)
 }
 
 pub(super) enum External<'a> {
@@ -318,6 +318,7 @@ pub(super) fn prepare<'a>(
     skip_comments: bool,
     external: Option<External<'_>>,
     original: Option<&mut super::super::validation::locations::Original>,
+    reference_target: Option<&str>,
 ) -> io::Result<(Cow<'a, [u8]>, Option<(Declaration, usize)>)> {
     let invalid = || io::Error::new(io::ErrorKind::InvalidData, "Invalid XML DTD subset");
     let Some((mut dt, before, offset)) = header(bytes, skip_comments) else {
@@ -331,7 +332,7 @@ pub(super) fn prepare<'a>(
     }
     let mut input = Cow::Borrowed(bytes);
     let expand_subset = dt.subset.as_ref().is_some_and(|s| {
-        s.contains("<!ENTITY") && (external.is_some() || original.is_some() || s.contains('%'))
+        s.contains("<!ENTITY") && (external.is_some() || original.is_some() || reference_target.is_some() || s.contains('%'))
     });
     if expand_subset || (external.is_some() && dt.system.is_some()) {
         let end = offset + dt.subset.as_ref().map_or(0, |text| text.len() + 2);
@@ -346,19 +347,19 @@ pub(super) fn prepare<'a>(
             Some(External::Resolver(base, resolve)) => {
                 let tail = std::str::from_utf8(&bytes[end..]).map_err(|_| invalid())?;
                 let (expanded, body) =
-                    parameters::resolved(&dt, base, resolve, tail, origin).ok_or_else(invalid)?;
+                    parameters::resolved(&dt, base, resolve, tail, origin, reference_target).ok_or_else(invalid)?;
                 content = body;
                 Some(expanded)
             }
             Some(External::Supplied(text)) => {
                 parameters::declarations(dt.subset.as_deref(), Some(text))
             }
-            None if origin.is_some() => {
+            None if origin.is_some() || reference_target.is_some() => {
                 let tail = std::str::from_utf8(&bytes[end..]).map_err(|_| invalid())?;
                 // Local declarations only. A system identifier alone never
                 // authorizes loading a resource.
                 let system = dt.system.take();
-                let (expanded, body) = parameters::resolved(&dt, None, &mut |_| None, tail, origin)
+                let (expanded, body) = parameters::resolved(&dt, None, &mut |_| None, tail, origin, reference_target)
                     .ok_or_else(invalid)?;
                 dt.system = system;
                 content = body;

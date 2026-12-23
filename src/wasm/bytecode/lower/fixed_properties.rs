@@ -128,7 +128,7 @@ fn values<R: Read + Seek>(
     };
     if matches.system_count != 1
         || entry.directory_alias
-        || entry.jar_fragment
+        || entry.malformed_jar_url
         || entry.directory_listing
         || classes.resource_in_named_module(*entry)
     {

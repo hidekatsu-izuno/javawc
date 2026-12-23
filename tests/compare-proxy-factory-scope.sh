@@ -11,7 +11,7 @@ javac --release 8 -Xlint:-options -d "$work/classes" tests/fixtures/ProxyFactory
 for probe in ProxyFactoryScopeProbe 'ProxyFactoryScopeProbe$Mixed'; do
     jar cfe "$work/app.jar" "$probe" -C "$work/classes" .
     "$java" -jar "$work/app.jar" >"$work/expected"
-    "$cli" compile --java-version "$version" "$work/app.jar" -o "$work/app.wasm"
+    "$cli" wasm --java-version "$version" "$work/app.jar" -o "$work/app.wasm"
     "$cli" run "$work/app.wasm" >"$work/actual"
     diff -u "$work/expected" "$work/actual"
     echo "PASS $probe (Java $version, $(wc -c < "$work/app.wasm") bytes)"

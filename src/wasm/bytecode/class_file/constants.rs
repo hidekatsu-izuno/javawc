@@ -450,27 +450,29 @@ pub(in crate::wasm::bytecode) fn describe_enum<R: Read + Seek>(
     Ok(())
 }
 
-fn enum_factory<R: Read + Seek>(l: &mut Linker<R>, c: &mut Vec<W<'static>>) -> Result<()> {
-    nonnull(0, l, c);
-    nonnull(1, l, c);
+fn validate_name<R: Read + Seek>(
+    slot: u32,
+    l: &mut Linker<R>,
+    c: &mut Vec<W<'static>>,
+) -> Result<()> {
     let eq = virtual_call(Builtin::String, "equals", "(Ljava/lang/Object;)Z", l)?;
     let index = virtual_call(Builtin::String, "indexOf", "(I)I", l)?;
     c.push(W::Block(BlockType::Empty));
     for special in ["<init>", "<clinit>"] {
         c.extend([
-            W::LocalGet(1),
+            W::LocalGet(slot),
             W::Call(word(special, l)),
             W::Call(eq),
             W::BrIf(0),
         ]);
     }
     c.extend([
-        W::LocalGet(1),
+        W::LocalGet(slot),
         W::Call(virtual_call(Builtin::String, "isEmpty", "()Z", l)?),
     ]);
     for b in b".;[/<>" {
         c.extend([
-            W::LocalGet(1),
+            W::LocalGet(slot),
             W::I32Const(i32::from(*b)),
             W::Call(index),
             W::I32Const(0),
@@ -482,10 +484,16 @@ fn enum_factory<R: Read + Seek>(l: &mut Linker<R>, c: &mut Vec<W<'static>>) -> R
     c.extend(exceptions::throw_new(
         l.exception(Builtin::IllegalArgumentException),
     ));
+    c.extend([W::End, W::End]);
+    Ok(())
+}
+
+fn enum_factory<R: Read + Seek>(l: &mut Linker<R>, c: &mut Vec<W<'static>>) -> Result<()> {
+    nonnull(0, l, c);
+    nonnull(1, l, c);
+    validate_name(1, l, c)?;
     let owner = l.classes.load_builtin(OWNER);
     c.extend([
-        W::End,
-        W::End,
         W::Call(l.initialize(owner)),
         W::LocalGet(1),
         W::LocalGet(0),
@@ -574,7 +582,25 @@ pub(super) fn value<R: Read + Seek>(
     l: &mut Linker<R>,
     c: &mut Vec<W<'static>>,
 ) -> Result<Vec<ValType>> {
+    if name.starts_with("dynamic") {
+        return dynamic(name, receiver, l, c);
+    }
     let mut locals = vec![];
+    if matches!(name, "description" | "resolve") {
+        field(receiver, 4, 0, c);
+        c.extend([
+            W::I32Const(ARRAY_ARGUMENTS),
+            W::I32Eq,
+            W::If(BlockType::Empty),
+        ]);
+        let method = if name == "description" {
+            "toString"
+        } else {
+            "resolveConstantDesc"
+        };
+        locals = super::super::memberentry::emit_dynamic_constant(method, receiver, l, c)?;
+        c.extend([W::Return, W::End]);
+    }
     if matches!(
         name,
         "descriptorHash" | "bootstrapArgs" | "bootstrapArgsList"
@@ -838,4 +864,114 @@ pub(super) fn factory<R: Read + Seek>(
             "ofMethod", memberentry::METHOD_FACTORY, l)?),
     ]);
     Ok(vec![ValType::I32, PAYLOAD])
+}
+
+// Share the array-backed representation with constant-pool entries. The
+// constructor also initializes subclasses allocated by guest bytecode.
+fn dynamic<R: Read + Seek>(
+    name: &str,
+    receiver: u32,
+    l: &mut Linker<R>,
+    c: &mut Vec<W<'static>>,
+) -> Result<Vec<ValType>> {
+    use W::*;
+    let array = l.classes.load("[Ljava/lang/constant/ConstantDesc;")?;
+    let init = name == "dynamicInit";
+    let offset = u32::from(init);
+    nonnull(offset, l, c);
+    if matches!(name, "dynamicEmpty" | "dynamicOf") {
+        c.extend([
+            LocalGet(0),
+            Call(word("_", l)),
+            LocalGet(0),
+            Call(virtual_call(
+                Builtin::MemberEntry(super::super::memberentry::Class::DirectMethodHandleDesc),
+                "invocationType",
+                "()Ljava/lang/constant/MethodTypeDesc;",
+                l,
+            )?),
+            Call(virtual_call(
+                MethodTypeDesc.builtin(),
+                "returnType",
+                "()Ljava/lang/constant/ClassDesc;",
+                l,
+            )?),
+        ]);
+        if name == "dynamicEmpty" {
+            c.extend([I32Const(0), ArrayNewDefault(array)]);
+        } else {
+            c.push(LocalGet(1));
+        }
+        c.push(Call(static_call(receiver,DynamicConstantDesc.builtin(),"ofNamed","(Ljava/lang/constant/DirectMethodHandleDesc;Ljava/lang/String;Ljava/lang/constant/ClassDesc;[Ljava/lang/constant/ConstantDesc;)Ljava/lang/constant/DynamicConstantDesc;",l)?));
+        return Ok(vec![]);
+    }
+    nonnull(offset + 1, l, c);
+    validate_name(offset + 1, l, c)?;
+    nonnull(offset + 2, l, c);
+    nonnull(offset + 3, l, c);
+    if name == "dynamicCanonical" {
+        let owner = l.classes.load_builtin(OWNER);
+        c.extend([
+            Call(l.initialize(owner)),
+            LocalGet(3),
+            cast(array),
+            ArrayLen,
+            I32Eqz,
+            If(BlockType::Empty),
+        ]);
+        for key in [
+            "BSM_NULL_CONSTANT",
+            "BSM_ENUM_CONSTANT",
+            "BSM_PRIMITIVE_CLASS",
+        ] {
+            c.extend([
+                LocalGet(0),
+                GlobalGet(l.object_constant(OWNER, key).index),
+                RefEq,
+                If(BlockType::Empty),
+            ]);
+            match key {
+                "BSM_NULL_CONSTANT"=> c.extend([GlobalGet(l.object_constant(OWNER,"NULL").index),Return]),
+                "BSM_ENUM_CONSTANT"=> c.extend([LocalGet(2),LocalGet(1),Call(static_call(receiver,EnumDesc.builtin(),"of","(Ljava/lang/constant/ClassDesc;Ljava/lang/String;)Ljava/lang/Enum$EnumDesc;",l)?),Return]),
+                _=> {
+                    c.extend([LocalGet(2),GlobalGet(l.object_constant(OWNER,"CD_Class").index),Call(virtual_call(ClassDesc.builtin(),"equals","(Ljava/lang/Object;)Z",l)?),If(BlockType::Empty),LocalGet(1),Call(static_call(receiver,ClassDesc.builtin(),"ofDescriptor","(Ljava/lang/String;)Ljava/lang/constant/ClassDesc;",l)?),Return,End]);
+                }
+            }
+            c.push(End);
+        }
+        c.push(End);
+    }
+    super::super::crypto::clone_array(array, offset + 3, offset + 4, offset + 5, false, c);
+    if init {
+        for (field_index, slot) in [2, 3, 1, 5].into_iter().enumerate() {
+            c.extend([
+                LocalGet(0),
+                cast(receiver),
+                LocalGet(slot),
+                StructSet {
+                    struct_type_index: receiver,
+                    field_index: field_index as u32,
+                },
+            ]);
+        }
+        c.extend([
+            LocalGet(0),
+            cast(receiver),
+            I32Const(ARRAY_ARGUMENTS),
+            StructSet {
+                struct_type_index: receiver,
+                field_index: 4,
+            },
+        ]);
+    } else {
+        c.extend([
+            LocalGet(1),
+            LocalGet(2),
+            LocalGet(0),
+            LocalGet(4),
+            I32Const(ARRAY_ARGUMENTS),
+            StructNew(l.builtin_instance(AnonymousDescriptor.builtin())),
+        ]);
+    }
+    Ok(vec![PAYLOAD, ValType::I32])
 }

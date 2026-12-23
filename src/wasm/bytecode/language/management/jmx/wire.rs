@@ -25,6 +25,7 @@ pub(in crate::wasm::bytecode) enum Class {
     ConnectionStub,
     ClientView,
     NotificationSink,
+    ClientPoll,
 }
 use Class::*;
 
@@ -41,6 +42,7 @@ impl Class {
         ConnectionStub,
         ClientView,
         NotificationSink,
+        ClientPoll,
     ];
     pub(in crate::wasm::bytecode) fn name(self) -> &'static str {
         match self {
@@ -49,6 +51,7 @@ impl Class {
             RMIConnectionImpl => "javax/management/remote/rmi/RMIConnectionImpl",
             RMIConnectorServer => "javax/management/remote/rmi/RMIConnectorServer",
             ServerStub => "javax/management/remote/rmi/RMIServerImpl_Stub",
+            ClientPoll => "javawc/internal/JmxClientPoll",
             NotificationSink => "javawc/internal/JmxNotificationSink",
             ClientView => "javax/management/remote/rmi/RMIConnector$RemoteMBeanServerConnection",
             ConnectionStub => "javax/management/remote/rmi/RMIConnectionImpl_Stub",
@@ -67,6 +70,7 @@ impl Class {
     }
     pub(in crate::wasm::bytecode) fn parent(self) -> Builtin {
         match self {
+            ClientPoll => Builtin::Concurrent(crate::wasm::bytecode::concurrent::Class::TimerTask),
             RMIJRMPServerImpl => wire(RMIServerImpl),
             RMIConnectorServer => jmx(Jmx::ConnectorServer),
             ServerStub | ConnectionStub => rmi::builtin(rmi::Class::RemoteStub),
@@ -82,7 +86,7 @@ impl Class {
             }
             ServerStub => const { &[wire(RMIServer)] },
             ConnectionStub => const { &[wire(RMIConnection)] },
-            RMIJRMPServerImpl | RMIConnectorServer => &[],
+            RMIJRMPServerImpl | RMIConnectorServer | ClientPoll => &[],
             RMIServer => &[REMOTE],
             RMIConnection => &[Builtin::Closeable, REMOTE],
             NotificationSink => const { &[jmx(Jmx::NotificationListener)] },
@@ -100,6 +104,7 @@ impl Class {
     }
     pub(in crate::wasm::bytecode) fn fields(self) -> &'static [ValType] {
         match self {
+            ClientPoll => &[PAYLOAD, PAYLOAD, PAYLOAD, ValType::I64, PAYLOAD],
             ClientView => &[PAYLOAD],
             RMIConnector => &[
                 PAYLOAD,
@@ -110,6 +115,8 @@ impl Class {
                 PAYLOAD,
                 PAYLOAD,
                 ValType::I32,
+                PAYLOAD,
+                ValType::I64,
             ],
             RMIConnectionImpl => &[PAYLOAD, PAYLOAD, PAYLOAD, ValType::I32, PAYLOAD],
             RMIJRMPServerImpl => &[ValType::I32, PAYLOAD, PAYLOAD],
@@ -127,7 +134,7 @@ impl Class {
                 ValType::I64,
                 ValType::I32,
             ],
-            RMIConnectorServer => &[PAYLOAD, PAYLOAD, PAYLOAD, ValType::I32],
+            RMIConnectorServer => &[PAYLOAD, PAYLOAD, PAYLOAD, ValType::I32, PAYLOAD],
             _ => &[],
         }
     }

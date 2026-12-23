@@ -11,6 +11,7 @@ pub(in crate::wasm::bytecode) enum Operation {
     AddLabel,
     At,
     RemoveIndex,
+    Detach,
     Remove,
     Clear,
     TearOff,
@@ -188,7 +189,7 @@ impl Operation {
                 put(menu, 0, COUNT, W::I32Const(0), c);
                 return Ok(vec![PAYLOAD]);
             }
-            Self::At | Self::Remove | Self::RemoveIndex => {
+            Self::At | Self::Remove | Self::Detach | Self::RemoveIndex => {
                 // Locals 2 and 3 hold the current and preceding entries.
                 field(menu, FIRST, 0, c);
                 c.extend([
@@ -199,7 +200,7 @@ impl Operation {
                     W::RefIsNull,
                     W::If(BlockType::Empty),
                 ]);
-                if matches!(self, Self::Remove) {
+                if matches!(self, Self::Remove | Self::Detach) {
                     c.push(W::Return);
                 } else {
                     c.extend(exceptions::throw_new(
@@ -207,7 +208,7 @@ impl Operation {
                     ));
                 }
                 c.extend([W::End, W::LocalGet(1)]);
-                if matches!(self, Self::Remove) {
+                if matches!(self, Self::Remove | Self::Detach) {
                     c.extend([W::LocalGet(2), W::RefEq, W::BrIf(1)]);
                 } else {
                     c.extend([
@@ -226,9 +227,11 @@ impl Operation {
                     c.push(W::LocalGet(2));
                 } else {
                     if menu == l.classes.load_builtin(COMPONENT) {
-                        hierarchy::child_peer(2, false, l, c)?;
+                        if !matches!(self, Self::Detach) {
+                            hierarchy::child_peer(2, false, l, c)?;
+                        }
                         layout::register(false, 2, 4, l, c)?;
-                        custom::child(false, 2, 4, l, c)?;
+                        custom::child(false, false, 2, 4, l, c)?;
                     }
                     c.extend([W::LocalGet(3), W::RefIsNull, W::If(BlockType::Empty)]);
                     for (owner, slot) in [(0, FIRST), (3, NEXT)] {

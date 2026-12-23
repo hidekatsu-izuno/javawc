@@ -17,6 +17,9 @@ pub const WEB_RESOURCES: &str = "META-INF/resources/";
 pub const DEFAULT_SERVLET: i32 = i32::MAX;
 pub const INVALID_PATH: i32 = -1;
 pub const NO_RESOURCE: i32 = 0;
+// ServletResource returns negative catalogue IDs. A rejected traversal
+// must throw for both URL and stream lookups, unlike a null argument.
+pub const REJECTED_PATH: i32 = 1;
 pub const ADDRESS: i32 = 0;
 pub const MIME_TYPE: i32 = 1;
 pub const ENTRY_PATH: i32 = 2;

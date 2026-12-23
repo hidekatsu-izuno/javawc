@@ -7,6 +7,7 @@ pub(super) use bridge::read_stream_callback;
 mod ext;
 mod features;
 mod filter;
+pub(super) use filter::driver;
 mod legacy;
 mod parse_error;
 pub(super) const ERROR_LOCATION: u32 = parse_error::LOCATION;
@@ -67,7 +68,8 @@ pub(super) enum Method {
     Ignore,
     Null,
     ThrowArgument,
-    Factory(bool, u16),
+    Factory(bool, u16, bool),
+    DefaultXInclude,
     Parser,
     Reset,
     ResetUnsupported,
@@ -98,9 +100,19 @@ impl Method {
         [pub(super) fn] class, name, descriptor => Self;
         (SaxFactory, "<init>", "()V") => Self::Ignore,
         (SaxParser, "<init>", "()V") => Self::Ignore,
-        (SaxFactory, "newInstance", FACTORY) => Self::Factory(false, 8),
-        (SaxFactory, "newDefaultInstance", FACTORY) => Self::Factory(false, 9),
-        (SaxFactory, "newNSInstance" | "newDefaultNSInstance", FACTORY) => Self::Factory(true, 13),
+        (SaxFactory, "newInstance", FACTORY) => Self::Factory(false, 8, false),
+        (SaxFactory, "newDefaultInstance", FACTORY) => Self::Factory(false, 9, false),
+        (SaxFactory, "newNSInstance" | "newDefaultNSInstance", FACTORY) => Self::Factory(true, 13, false),
+        (SaxFactory, "newInstance", "(Ljava/lang/String;Ljava/lang/ClassLoader;)Ljavax/xml/parsers/SAXParserFactory;") => Self::Factory(false, 8, true),
+        (SaxFactory, "newNSInstance", "(Ljava/lang/String;Ljava/lang/ClassLoader;)Ljavax/xml/parsers/SAXParserFactory;") => Self::Factory(true, 13, true),
+        (SaxFactory, "isXIncludeAware", "()Z") => Self::FactoryOption(abi::XINCLUDE, false),
+        (SaxFactory, "setXIncludeAware", "(Z)V") => Self::FactoryOption(abi::XINCLUDE, true),
+        (SaxFactory, "getSchema", "()Ljavax/xml/validation/Schema;") => Self::Get(1),
+        (SaxFactory, "setSchema", "(Ljavax/xml/validation/Schema;)V") => Self::Set(1),
+        (SaxParser, "getSchema", "()Ljavax/xml/validation/Schema;") => Self::Null,
+        (SaxParserImpl, "getSchema", "()Ljavax/xml/validation/Schema;") => Self::Get(1),
+        (SaxParser, "isXIncludeAware", "()Z") => Self::DefaultXInclude,
+        (SaxParserImpl, "isXIncludeAware", "()Z") => Self::ParserOption(abi::XINCLUDE),
         (SaxFactory, "isNamespaceAware", "()Z") => Self::FactoryOption(abi::NAMESPACES, false),
         (SaxFactory, "setNamespaceAware", "(Z)V") => Self::FactoryOption(abi::NAMESPACES, true),
         (SaxFactory, "isValidating", "()Z") => Self::FactoryOption(abi::VALIDATION, false),
@@ -233,7 +245,7 @@ impl Method {
     pub(super) fn since(self) -> u16 {
         match self {
             Self::Declaration => 14,
-            Self::Factory(_, release) => release,
+            Self::Factory(_, release, _) => release,
             _ => 8,
         }
     }
@@ -253,10 +265,17 @@ impl Method {
             Self::Declaration | Self::Ignore => {}
             Self::Null => code.push(NO_REF),
             Self::ThrowArgument => code.extend([W::LocalGet(1), W::Throw(exceptions::TAG)]),
-            Self::Factory(aware, _) => code.extend([
-                W::I32Const(if aware { abi::NAMESPACES } else { 0 }),
-                W::StructNew(instance(SaxFactoryImpl, linker)),
-            ]),
+            Self::DefaultXInclude => code.push(W::I32Const(0)),
+            Self::Factory(aware, _, named) => {
+                if named {
+                    parser_provider(SaxFactory, linker, code);
+                }
+                code.extend([
+                    W::I32Const(if aware { abi::NAMESPACES } else { 0 }),
+                    NO_REF,
+                    W::StructNew(instance(SaxFactoryImpl, linker)),
+                ]);
+            }
             Self::Parser => {
                 code.extend([NO_REF, NO_REF, NO_REF, NO_REF]);
                 features::factory_flags(instance(SaxFactory, linker), code);
@@ -274,8 +293,9 @@ impl Method {
                         linker,
                     )?),
                     W::StructNew(instance(SaxReaderImpl, linker)),
-                    W::StructNew(instance(SaxParserImpl, linker)),
                 ]);
+                field(instance(SaxFactory, linker), 1, 0, code);
+                code.push(W::StructNew(instance(SaxParserImpl, linker)));
                 return Ok(vec![ValType::I32]);
             }
             Self::ResetUnsupported => throw(Builtin::UnsupportedOperationException, linker, code),

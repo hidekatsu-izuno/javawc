@@ -237,7 +237,12 @@ pub(super) fn entries(class: Class) -> &'static [(&'static str, &'static str)] {
             "(Ljava/awt/image/renderable/ParameterBlock;Ljava/awt/RenderingHints;)Ljava/awt/image/RenderedImage;",
         )],
         ToolkitImage => &[
+            (super::observer::WATCH, super::observer::WATCH_DESC),
+            (super::observer::UPDATE, super::observer::UPDATE_DESC),
+            ("flush", "()V"),
             ("decode", super::url_image::DECODE),
+            ("getGraphics", "()Ljava/awt/Graphics;"),
+            ("getProperty", "(Ljava/lang/String;Ljava/awt/image/ImageObserver;)Ljava/lang/Object;"),
             ("getSource", "()Ljava/awt/image/ImageProducer;"),
             ("getWidth", "(Ljava/awt/image/ImageObserver;)I"),
             ("getHeight", "(Ljava/awt/image/ImageObserver;)I"),

@@ -5,15 +5,16 @@ cli=${JAVAWC_CLI:-target/debug/javawc-cli}
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 probe=DomBuilderOptionsProbe
+printf '%s' '<root>hello</root>' >"$work/input.xml"
 javac --release 8 -Xlint:-options -d "$work/classes" "tests/fixtures/$probe.java"
 jar cfe "$work/probe.jar" "$probe" -C "$work/classes" .
 if (( $# == 0 )); then set -- "${JAVAWC_REFERENCE_JAVA:-java}"; fi
 for java in "$@"; do
     release=$("$java" -XshowSettings:properties -version 2>&1 |
         awk '/java.specification.version =/ { sub(/^1\./, "", $3); print $3 }')
-    "$java" -jar "$work/probe.jar" >"$work/expected"
+    "$java" -jar "$work/probe.jar" "$work/input.xml" >"$work/expected"
     "$cli" compile --java-version "$release" "$work/probe.jar" -o "$work/probe.wasm"
-    "$cli" run "$work/probe.wasm" >"$work/actual"
+    "$cli" run --allow-dir "$work::/fixtures" "$work/probe.wasm" -- /fixtures/input.xml >"$work/actual"
     diff -u "$work/expected" "$work/actual"
     echo "PASS $probe (Java $release)"
 done

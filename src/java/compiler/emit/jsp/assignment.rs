@@ -17,6 +17,16 @@ pub(super) fn emit(
     helpers.properties.assignment(target, value);
     code.op(&[0x59], 1, 2)?;
     if let Value::Lookup(name) = target {
+        if helpers.deferred_names.contains(name) {
+            helpers.deferred_context(pool, code)?;
+            literal(pool, code, name)?;
+            return code.indexed(
+                0xb8,
+                pool.member(10, iteration::DEFERRED, "assign", "(Ljava/lang/Object;Ljakarta/servlet/jsp/PageContext;Ljava/lang/String;)V")?,
+                3,
+                0,
+            );
+        }
         if !helpers.methods.iter().any(|m| m.name == "assignAttribute") {
             helpers
                 .methods

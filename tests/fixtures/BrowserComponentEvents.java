@@ -8,6 +8,9 @@ public class BrowserComponentEvents extends ComponentAdapter {
     private final Label log = new Label("Waiting");
     private String events = "";
     private int step;
+    private int actions;
+    private int presses;
+    private boolean showSize;
 
     public static void main(String[] args) {
         new BrowserComponentEvents().open();
@@ -19,9 +22,51 @@ public class BrowserComponentEvents extends ComponentAdapter {
         field.getAccessibleContext().setAccessibleName("Sample");
         frame.add(field);
         Button change = new Button("Change");
-        change.addActionListener(e -> change());
+        Toolkit toolkit = frame.getToolkit();
+        if (toolkit.isDynamicLayoutActive()
+                || !Boolean.TRUE.equals(toolkit.getDesktopProperty("awt.dynamicLayoutSupported"))
+                || !Integer.valueOf(3).equals(toolkit.getDesktopProperty("awt.mouse.numButtons"))
+                || !Integer.valueOf(50).equals(toolkit.getDesktopProperty("DnD.Autoscroll.interval")))
+            throw new AssertionError("desktop properties");
+        java.beans.PropertyChangeListener property = e -> { throw new AssertionError(); };
+        toolkit.addPropertyChangeListener("sample", property);
+        if (toolkit.getPropertyChangeListeners("sample")[0] != property) throw new AssertionError();
+        toolkit.removePropertyChangeListener("sample", property);
+        if (toolkit.getPropertyChangeListeners("sample").length != 0) throw new AssertionError();
+        AWTEventListener observer = e -> {
+            if (e.getSource() != change) return;
+            if (e.getID() == ActionEvent.ACTION_PERFORMED) actions++;
+            if (e.getID() == MouseEvent.MOUSE_PRESSED && ((MouseEvent)e).getButton() == 2)
+                presses++;
+            if (e.getID() == MouseEvent.MOUSE_RELEASED && ((MouseEvent)e).getButton() == 2)
+                log.setText("Observed middle " + presses);
+        };
+        toolkit.addAWTEventListener(observer, AWTEvent.ACTION_EVENT_MASK | AWTEvent.MOUSE_EVENT_MASK);
+        change.addActionListener(e -> {
+            if (step >= 4) return;
+            if (actions != step + 1) throw new AssertionError("toolkit action order");
+            change();
+            if (step == 4) {
+                toolkit.removeAWTEventListener(observer);
+                if (toolkit.getAWTEventListeners().length != 0) throw new AssertionError();
+            }
+        });
         frame.add(change);
         frame.add(log);
+        Button live = new Button("Live resize");
+        live.addActionListener(e -> {
+            boolean active = !toolkit.isDynamicLayoutActive();
+            toolkit.setDynamicLayout(active);
+            showSize = true;
+            if (toolkit.isDynamicLayoutActive() != active) throw new AssertionError("resize mode");
+            log.setText(active ? "Live" : "On release");
+        });
+        frame.add(live);
+        frame.addComponentListener(new ComponentAdapter() {
+            public void componentResized(ComponentEvent e) {
+                if (showSize) log.setText("Size " + frame.getWidth() + "x" + frame.getHeight());
+            }
+        });
         field.addComponentListener(this);
         ComponentListener[] listeners = field.getComponentListeners();
         if (listeners.length != 1 || listeners[0] != this) throw new AssertionError();

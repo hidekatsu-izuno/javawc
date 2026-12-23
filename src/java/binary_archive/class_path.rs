@@ -155,11 +155,14 @@ impl Archives {
             .context("expected an application JAR file")?;
         let root = Url::from_file_path(&application)
             .map_err(|()| anyhow!("cannot represent {} as a file URL", application.display()))?;
+        let root = LoaderUrl::new(root);
         let mut pending = Vec::new();
         extend(&mut pending, &root, manifest, target)
             .with_context(|| format!("invalid manifest Class-Path in {}", application.display()))?;
         let mut origins = HashMap::from([(root.clone(), String::from("."))]);
         let mut seen = HashSet::from([root.clone()]);
+        let mut deployment_names = HashSet::from([String::from(".")]);
+        let mut alias = 0usize;
         let mut links = vec![(root, pending.clone())];
         while let Some(mut url) = pending.pop() {
             let jar_fragment = take_jar_fragment(&mut url);
@@ -191,11 +194,26 @@ impl Archives {
             if extend(&mut pending, &url, &unit.manifest, target).is_err() {
                 continue;
             }
+            // Different URL spellings can decode to the same file. Keep
+            // sharing its snapshot but give each loader a distinct address
+            // for URL equality and for the child loader's manifest graph.
+            if !deployment_names.insert(origin.clone()) {
+                let leaf = origin.trim_end_matches('/').rsplit('/').next().unwrap();
+                let suffix = if directory { "/" } else { "" };
+                loop {
+                    alias += 1;
+                    let candidate = format!("@alias/{alias}/{leaf}{suffix}");
+                    if deployment_names.insert(candidate.clone()) {
+                        origin = candidate;
+                        break;
+                    }
+                }
+            }
             origins.insert(url.clone(), origin.clone());
             if start != pending.len() {
                 links.push((url, pending[start..].to_vec()));
             }
-            unit.jar_fragment = jar_fragment;
+            unit.malformed_jar_url = jar_fragment;
             unit.path = origin;
             unit.scope = scope;
             entries.push((unit, dependency));
@@ -263,7 +281,7 @@ impl CachedLibrary {
                 scope: Scope::Dependency,
                 index,
                 library: None,
-                jar_fragment: false,
+                malformed_jar_url: false,
                 archive_modified: self.modified,
             },
             Dependency::Jar(self.archive),
@@ -430,7 +448,7 @@ impl Archives {
                         manifest: Arc::default(),
                     }),
                     library: None,
-                    jar_fragment: false,
+                    malformed_jar_url: false,
                     archive_modified: 0,
                 },
                 Dependency::Directory(directory),
@@ -451,8 +469,8 @@ pub(super) fn entries(manifest: &Manifest) -> impl DoubleEndedIterator<Item = &s
 // loader. A malformed URL invalidates that loader and all its outgoing
 // links. A well-formed remote URL is simply outside the local search path.
 pub(super) fn extend(
-    pending: &mut Vec<Url>,
-    base: &Url,
+    pending: &mut Vec<LoaderUrl>,
+    base: &LoaderUrl,
     manifest: &Manifest,
     target: JavaVersion,
 ) -> Result<()> {
@@ -470,7 +488,101 @@ pub(super) fn extend(
     Ok(())
 }
 
-fn resolve_entry(base: &Url, entry: &str, release: u16) -> Result<Option<Url>> {
+// URLClassPath deduplicates by URL spelling, before FileURLMapper decodes
+// the filename. In particular a literal non-ASCII character and its UTF-8
+// escapes are distinct, as are an empty authority and explicit localhost.
+#[derive(Clone, Eq, PartialEq, Hash)]
+pub(super) struct LoaderUrl {
+    url: Url,
+    localhost: bool,
+    // URLStreamHandler normalizes dot segments only on relative joins.
+    // Keep absolute spellings for loader identity and filesystem traversal.
+    #[cfg(unix)]
+    literal_path: Option<Box<str>>,
+}
+
+impl LoaderUrl {
+    pub(super) fn new(url: Url) -> Self {
+        #[cfg(unix)]
+        let url = {
+            let mut url = url;
+            // A launch path already comes from Url::from_file_path. Protect
+            // its escapes just like those in subsequent manifest references.
+            if url.path().contains('%') {
+                url.set_path(&url.path().replace('%', "%25"));
+            }
+            url
+        };
+        Self {
+            url,
+            localhost: false,
+            #[cfg(unix)]
+            literal_path: None,
+        }
+    }
+
+    pub(super) fn has_query(&self) -> bool {
+        self.url.query().is_some()
+    }
+
+    pub(super) fn join(&self, entry: &str) -> Result<Self> {
+        let spec = if entry.get(..5).is_some_and(|s| s.eq_ignore_ascii_case("file:")) {
+            &entry[5..]
+        } else {
+            entry
+        };
+        let authority = spec.strip_prefix("//");
+        let localhost = authority.map_or(self.localhost, |s| {
+            s.split(['/', '?', '#'])
+                .next()
+                .is_some_and(|host| host.eq_ignore_ascii_case("localhost"))
+        });
+        // A query without a filename replaces the last path component in
+        // java.net.URL. FileURLMapper then includes '?' in the filename.
+        let query_only = spec.starts_with('?');
+        #[cfg(unix)]
+        let literal_path = {
+            let raw = spec.split(['?', '#']).next().unwrap_or_default();
+            if raw.is_empty() {
+                if query_only {
+                    self.literal_path.as_deref().and_then(|p| {
+                        let dir = &p[..=p.rfind('/')?];
+                        has_dot_segment(dir).then(|| dir.into())
+                    })
+                } else {
+                    self.literal_path.clone()
+                }
+            } else {
+                let path = raw
+                    .strip_prefix("//")
+                    .and_then(|s| s.find('/').map(|i| &s[i..]))
+                    .unwrap_or(raw);
+                (path.starts_with('/') && has_dot_segment(path)).then(|| path.into())
+            }
+        };
+        let entry = if query_only { spec } else { entry };
+        // Keep escaped dot segments opaque through URL resolution. A Unix
+        // backslash is a filename byte, not a directory separator.
+        #[cfg(unix)]
+        let entry = if entry.contains(['%', '\\']) {
+            std::borrow::Cow::Owned(entry.replace('%', "%25").replace('\\', "%5C"))
+        } else {
+            std::borrow::Cow::Borrowed(entry)
+        };
+        Ok(Self {
+            url: if query_only {
+                self.url.join("./")?.join(entry.as_ref())?
+            } else {
+                self.url.join(entry.as_ref())?
+            },
+            localhost,
+            #[cfg(unix)]
+            literal_path,
+        })
+    }
+}
+
+fn resolve_entry(base: &LoaderUrl, entry: &str, release: u16) -> Result<Option<LoaderUrl>> {
     // java.net.URL accepts a single optional URL: prefix.
     let entry = if entry
         .get(..4)
@@ -480,9 +592,10 @@ fn resolve_entry(base: &Url, entry: &str, release: u16) -> Result<Option<Url>> {
     } else {
         entry
     };
-    let url = base.join(entry)?;
+    let resolved = base.join(entry)?;
+    let url = &resolved.url;
     match url.scheme() {
-        "file" if !url.has_host() => return Ok(Some(url)),
+        "file" if !url.has_host() => return Ok(Some(resolved)),
         "file" | "ftp" | "http" | "https" => {}
         "jrt" | "jmod" if release >= 9 => {}
         "mailto" => ensure!(!url.path().is_empty(), "missing mail address"),
@@ -503,37 +616,64 @@ fn resolve_entry(base: &Url, entry: &str, release: u16) -> Result<Option<Url>> {
     Ok(None)
 }
 
-fn is_directory(url: &Url) -> bool {
-    url.query().unwrap_or(url.path()).ends_with('/')
+#[cfg(unix)]
+fn has_dot_segment(path: &str) -> bool {
+    path.split('/').any(|part| matches!(part, "." | ".."))
+}
+
+fn is_directory(loader: &LoaderUrl) -> bool {
+    let path = loader.url.path();
+    #[cfg(unix)]
+    let path = loader.literal_path.as_deref().unwrap_or(path);
+    loader.url.query().unwrap_or(path).ends_with('/')
+}
+
+fn decode_escapes(value: &[u8]) -> Option<Vec<u8>> {
+    let mut bytes = value.iter().copied();
+    let mut result = Vec::with_capacity(value.len());
+    while let Some(byte) = bytes.next() {
+        result.push(if byte == b'%' {
+            let high = char::from(bytes.next()?).to_digit(16)?;
+            let low = char::from(bytes.next()?).to_digit(16)?;
+            (high * 16 + low) as u8
+        } else {
+            byte
+        });
+    }
+    Some(result)
 }
 
 // URLClassPath and FileURLMapper use URL.getFile(), which includes '?' and
 // the query. Keep the original URL for deduplication and relative references.
-pub(super) fn local_path(url: &Url) -> Option<(PathBuf, bool)> {
+pub(super) fn local_path(loader: &LoaderUrl) -> Option<(PathBuf, bool)> {
+    let url = &loader.url;
     let mut path = url.to_file_path().ok()?;
-    if let Some(query) = url.query() {
-        let mut bytes = query.bytes();
-        let mut suffix = vec![b'?'];
-        while let Some(byte) = bytes.next() {
-            suffix.push(if byte == b'%' {
-                let high = char::from(bytes.next()?).to_digit(16)?;
-                let low = char::from(bytes.next()?).to_digit(16)?;
-                (high * 16 + low) as u8
-            } else {
-                byte
-            });
+    #[cfg(unix)]
+    {
+        use std::os::unix::ffi::{OsStrExt, OsStringExt};
+        let bytes = loader.literal_path.as_deref().map_or_else(
+            || path.as_os_str().as_bytes(),
+            str::as_bytes,
+        );
+        if loader.literal_path.is_some() || bytes.contains(&b'%') {
+            path = std::ffi::OsString::from_vec(decode_escapes(bytes)?).into();
         }
-        path.as_mut_os_string()
-            .push(String::from_utf8(suffix).ok()?);
     }
-    Some((path, is_directory(url)))
+    if let Some(query) = url.query() {
+        let suffix = decode_escapes(query.as_bytes())?;
+        #[cfg(unix)]
+        let suffix = decode_escapes(&suffix)?;
+        path.as_mut_os_string().push("?");
+        path.as_mut_os_string().push(String::from_utf8(suffix).ok()?);
+    }
+    Some((path, is_directory(loader)))
 }
 
 // Loader identity ignores fragments, including when the first lookup
 // failed on Java 8/11. A directory does not construct a jar: URL.
-pub(super) fn take_jar_fragment(url: &mut Url) -> bool {
-    let jar_fragment = url.fragment().is_some() && !is_directory(url);
-    url.set_fragment(None);
+pub(super) fn take_jar_fragment(loader: &mut LoaderUrl) -> bool {
+    let jar_fragment = loader.url.fragment().is_some() && !is_directory(loader);
+    loader.url.set_fragment(None);
     jar_fragment
 }
 

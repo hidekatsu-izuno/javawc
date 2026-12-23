@@ -618,6 +618,8 @@ enum RuntimeProxyState {
     Incompatible(u32),
 }
 
+type ProxyDeclarations = Rc<proxy::Declarations>;
+
 pub(super) struct Linker<R> {
     pub classes: Classes<R>,
     queue: Vec<Task>,
@@ -790,6 +792,7 @@ pub(super) struct Linker<R> {
     reflection_permissions: BTreeMap<u32, u32>,
     pub(super) annotation_instances: instances::Instances,
     proxies: proxy::Plan,
+    proxy_declarations: std::cell::RefCell<HashMap<u32, ProxyDeclarations>>,
     declaration_annotations: Option<annotation_declarations::Declarations>,
     class_packages: BTreeMap<u32, Option<u32>>,
     package_objects: HashMap<PackageKey, u32>,
@@ -1023,6 +1026,7 @@ impl<R: Read + Seek> Linker<R> {
             reflection_permissions: BTreeMap::new(),
             annotation_instances: instances::Instances::default(),
             proxies: proxy::Plan::default(),
+            proxy_declarations: Default::default(),
             declaration_annotations: None,
             class_packages: BTreeMap::new(),
             package_objects: HashMap::new(),
@@ -1546,19 +1550,17 @@ impl<R: Read + Seek> Linker<R> {
             .context("missing invokedynamic caller")?;
         let site = file.dynamic_call(index)?;
         let signature = self.signature(&site.descriptor)?;
-        let needs_bootstrap = if lambda::is_bootstrap(&site) {
-            lambda::check_bootstrap(&site)?;
+        // Specialize only exact bootstrap handles. Other overloads on the
+        // same owner still need normal JVM resolution and a catchable error
+        // at the individual instruction, even if the class is well known.
+        let needs_bootstrap = if lambda::is_bootstrap(&site)
+            || super::language::template::is_bootstrap(&site)
+            || super::switch::is_bootstrap(&site, self.classes.target_release())
+        {
             false
-        } else if record::is_bootstrap(&site) {
-            record::check_bootstrap(&site)?;
-            false
-        } else if super::language::template::is_bootstrap(&site) {
-            false
-        } else if super::switch::is_bootstrap(&site) {
-            super::switch::check_bootstrap(&site)?;
-            false
-        } else if concat::is_bootstrap(&site) {
-            concat::check_bootstrap(&site)?;
+        } else if record::is_bootstrap(&site, self.classes.target_release()) {
+            record::requires_resolution(&file, &site)
+        } else if concat::is_bootstrap(&site, self.classes.target_release()) {
             concat::wrong_arity(&site)
                 || concat::type_error(&site, &signature, self).is_some()
                 || concat::requires_resolution(&file, &site, signature.params.len())?
@@ -1570,8 +1572,8 @@ impl<R: Read + Seek> Linker<R> {
             .then(|| self.request(Task::BootstrapSite(owner, index, current.clone(), offset)));
         // A lowered switch has no BootstrapSite task, but failed class
         // arguments still have independent state per invokedynamic instruction.
-        let switch_site =
-            super::switch::is_bootstrap(&site).then(|| Box::new((current.clone(), offset)));
+        let switch_site = super::switch::is_bootstrap(&site, self.classes.target_release())
+            .then(|| Box::new((current.clone(), offset)));
         Ok((
             signature,
             self.request(Task::Dynamic(owner, index, resolve, switch_site)),
@@ -4038,6 +4040,28 @@ impl<R: Read + Seek> Linker<R> {
             .method(class, &target.name, &target.descriptor, self)
             .context("missing proxy cache method")?;
         self.proxy_method_object(class, owner, &method)
+    }
+
+    // Interface declarations are immutable within this linker. Cache by
+    // class id (not name) so equal names in different loaders stay distinct.
+    // Keep original positions, including non-public and static methods.
+    pub(super) fn proxy_declarations(&self, owner: u32) -> ProxyDeclarations {
+        if let Some(table) = self.proxy_declarations.borrow().get(&owner) {
+            #[cfg(test)]
+            size_profile::proxy_table(table.methods.len(), true);
+            return Rc::clone(table);
+        }
+        let table = Rc::new(proxy::Declarations::new(
+            self.reflected_declarations(owner, MemberKind::Method),
+        ));
+        if self.classes.is_interface(owner) || owner == OBJECT {
+            #[cfg(test)]
+            size_profile::proxy_table(table.methods.len(), false);
+            self.proxy_declarations
+                .borrow_mut()
+                .insert(owner, Rc::clone(&table));
+        }
+        table
     }
 
     pub(super) fn proxy_method_object(
@@ -7232,6 +7256,13 @@ impl<R: Read + Seek> Linker<R> {
         self.scoped_construct(from)
     }
 
+    // Provider.Service uses getConstructor or (on Java 8) getConstructors.
+    // Only public zero-argument or single-reference constructors can match.
+    pub(super) fn invoke_provider_constructor(&mut self) -> Result<u32> {
+        self.reflection.provider_construct = true;
+        self.scoped_construct(OBJECT)
+    }
+
     fn scoped_construct(&mut self, from: u32) -> Result<u32> {
         self.enable_reflection()?;
         self.reflection.invokes.insert((from, Call::Construct));
@@ -7884,7 +7915,21 @@ impl<R: Read + Seek> Linker<R> {
                 .chain(self.classes.superinterfaces(class).iter().copied())
                 .any(unavailable)
         };
+        // The public bootstrap methods on these factories have complete
+        // declarations. An unresolved overload is a linkage failure even
+        // when the symbolic owner is supplied by the runtime.
+        use super::language::Class as Language;
+        let bootstrap_factory = matches!(
+            self.classes.builtin(class),
+            Some(Builtin::Language(
+                Language::LambdaMetafactory
+                    | Language::StringConcatFactory
+                    | Language::ObjectMethods
+                    | Language::SwitchBootstraps
+            ))
+        );
         if version_mismatch
+            || bootstrap_factory
             || self.classes.file(class).is_some()
                 && (exact || self.archive_member_hierarchy(class) && !object_method)
         {
@@ -8606,6 +8651,14 @@ impl<R: Read + Seek> Linker<R> {
             (Builtin::DataOutputStream, "written", "I") => {
                 (resource::data_output::WRITTEN, Value::Int, PROTECTED)
             }
+            (Builtin::Document(super::documents::Class::XmlStreamError), name, descriptor) => {
+                let index = match (name, descriptor) {
+                    ("location", "Ljavax/xml/stream/Location;") => 5,
+                    ("nested", "Ljava/lang/Throwable;") => 6,
+                    _ => return None,
+                };
+                (index, field_type(descriptor, |name| self.classes.load(name)).ok()?, PROTECTED)
+            }
             (Builtin::Document(super::documents::Class::StreamTokenizer), "ttype", "I") => (
                 super::documents::stream_tokenizer::TTYPE,
                 Value::Int,
@@ -8624,6 +8677,11 @@ impl<R: Read + Seek> Linker<R> {
                 super::documents::stream_tokenizer::SVAL,
                 Value::Ref(self.classes.load_builtin(Builtin::String)),
                 PUBLIC,
+            ),
+            (Builtin::Text(super::text::Class::DateFormat), "numberFormat", "Ljava/text/NumberFormat;") => (
+                super::text::date_format::NUMBER,
+                Value::Ref(self.classes.load_builtin(Builtin::Text(super::text::Class::NumberFormat))),
+                PROTECTED,
             ),
             (Builtin::Text(super::text::Class::DateFormat), "calendar", "Ljava/util/Calendar;") => {
                 (
@@ -8917,6 +8975,12 @@ impl<R: Read + Seek> Linker<R> {
             (Builtin::Collections(collections::Class::Uuid), "leastSigBits", "J") => {
                 (collections::uuid::LEAST, Value::Long, PRIVATE | FINAL)
             }
+            (Builtin::Desktop(k @ (super::desktop::Class::IIOParam | super::desktop::Class::ImageReadParam | super::desktop::Class::ImageWriteParam)), name, descriptor) => {
+                let (fields, offset) = super::desktop::image_params::declared(k);
+                let index = fields.iter().position(|&(_, n, d)| name == n && descriptor == d)?;
+                let ty = field_type(descriptor, |name| self.classes.load(name)).ok()?;
+                ((offset + index) as u32, ty, PROTECTED)
+            }
             (Builtin::Desktop(super::desktop::Class::SampleModel), name, descriptor) => {
                 let (slot, ty) = match (name, descriptor) {
                     ("width", "I") => (0, Value::Int),
@@ -8938,6 +9002,14 @@ impl<R: Read + Seek> Linker<R> {
                     _ => return None,
                 };
                 (slot, ty, PROTECTED)
+            }
+            (Builtin::Desktop(super::desktop::Class::ImageTypeSpecifier), name, descriptor) => {
+                let (slot, class) = match (name, descriptor) {
+                    ("colorModel", "Ljava/awt/image/ColorModel;") => (1, "java/awt/image/ColorModel"),
+                    ("sampleModel", "Ljava/awt/image/SampleModel;") => (2, "java/awt/image/SampleModel"),
+                    _ => return None,
+                };
+                (slot, Value::Ref(self.classes.load(class).ok()?), PROTECTED)
             }
             (Builtin::Desktop(super::desktop::Class::Raster), name, descriptor) => {
                 let (slot, ty) = match (name, descriptor) {
@@ -9026,6 +9098,10 @@ impl<R: Read + Seek> Linker<R> {
             (Builtin::Desktop(super::desktop::Class::VolatileImage), "transparency", "I") => (1, Value::Int, PROTECTED),
             (Builtin::Desktop(super::desktop::Class::AWTEventMulticaster), name @ ("a" | "b"), "Ljava/util/EventListener;") =>
                 (u32::from(name == "b"), Value::Ref(self.classes.load("java/util/EventListener").ok()?), PROTECTED | FINAL),
+            (Builtin::Desktop(super::desktop::Class::Toolkit), "desktopProperties", "Ljava/util/Map;") =>
+                (1, Value::Ref(self.classes.load("java/util/Map").ok()?), PROTECTED | FINAL),
+            (Builtin::Desktop(super::desktop::Class::Toolkit), "desktopPropsSupport", "Ljava/beans/PropertyChangeSupport;") =>
+                (2, Value::Ref(self.classes.load("java/beans/PropertyChangeSupport").ok()?), PROTECTED | FINAL),
             (Builtin::Desktop(super::desktop::Class::FontMetrics), "font", "Ljava/awt/Font;") =>
                 (0, Value::Ref(self.classes.load_builtin(Builtin::Desktop(super::desktop::Class::Font))), PROTECTED),
             (Builtin::Desktop(super::desktop::Class::Polygon), name, descriptor) => {
@@ -10347,6 +10423,12 @@ impl<R: Read + Seek> Linker<R> {
                     ]);
                 } else if builtin == Builtin::Foreign(super::foreign::Class::Value) {
                     super::foreign::layouts::constant(name, self, &mut code);
+                } else if builtin == Builtin::Desktop(super::desktop::Class::Dialog) {
+                    let value = self.object_constant(
+                        Builtin::Desktop(super::desktop::Class::ModalityType),
+                        "APPLICATION_MODAL",
+                    );
+                    code.extend([W::Call(self.initialize(value.owner)), W::GlobalGet(value.index)]);
                 } else if builtin == super::desktop::color::CLASS {
                     super::desktop::color::constant(name, class, &mut code);
                 } else if builtin == super::desktop::color::SYSTEM {
@@ -10450,9 +10532,9 @@ impl<R: Read + Seek> Linker<R> {
                     let label = name
                         .replace('_', " ")
                         .to_ascii_lowercase()
-                        .replace("hour0", "hour 0")
+                        .replace("hour0", "hour")
                         .replace("hour1", "hour 1")
-                        .replace("day0", "day 0")
+                        .replace("day0", "day")
                         .replace("day1", "day 1");
                     code.extend([
                         W::Call(super::concat::word(&label, self)),
@@ -11147,7 +11229,12 @@ impl<R: Read + Seek> Linker<R> {
                 && matches!(
                     self.classes.builtin(class),
                     Some(
-                        Builtin::String
+                        // A worker that can suspend indefinitely must stay on
+                        // its scheduler. A nested host callback would keep the
+                        // scheduler alive even after the last user thread exits.
+                        Builtin::Concurrent(super::concurrent::Class::TimerWorker)
+                            | Builtin::Reference(super::references::Class::CleanerState)
+                            | Builtin::String
                             | Builtin::Wrapper(_)
                             | Builtin::Http(_)
                             | Builtin::ClassFileApi(
@@ -11211,11 +11298,15 @@ impl<R: Read + Seek> Linker<R> {
                     // delegate. Exact class matches keep byte buffers and
                     // filters local without bypassing a foreign override.
                     use resource::serialization::Class as Serial;
-                    let stream_target = self.classes.shared_builtin_state()
+                    let shared_target = self.classes.shared_builtin_state()
                         && matches!(
                             self.classes.builtin(class),
                             Some(
-                                Builtin::PrintStream
+                                // A ThreadLocal may store itself as a recursion guard
+                                // (Charset.lookup). Publishing the value also publishes
+                                // the receiver of subsequent get/set/remove calls.
+                                Builtin::ThreadLocal(super::threads::local::Class::ThreadLocal)
+                                    | Builtin::PrintStream
                                     // A shared filter can call a local predicate or
                                     // another filter that still belongs to this image.
                                     | Builtin::Serialization(
@@ -11294,7 +11385,7 @@ impl<R: Read + Seek> Linker<R> {
                             ));
                     if self.classes.builtin(class).is_none()
                         || (!archive_target
-                            && !stream_target
+                            && !shared_target
                             && !self.callback_receivers.contains(&class))
                     {
                         continue;
@@ -12932,6 +13023,7 @@ fn emit_with_archive<R: Read + Seek>(
         None
     };
     let mut definitions = Vec::new();
+    let mut failed_bootstraps = HashSet::new();
     let mut literal_slots = batches::LiteralSlots::default();
     let mut pending_image_methods = Vec::new();
     let mut pending_jsp = BTreeMap::new();
@@ -13538,6 +13630,22 @@ fn emit_with_archive<R: Read + Seek>(
                                     ],
                                 ),
                             )
+                        }
+                        // wait and notify are final. The caller's monitor table and
+                        // scheduler own the lock even after a receiver has been
+                        // published to another Wasm image (e.g. a timer worker).
+                        Ok(declaration)
+                            if declaration.owner == OBJECT
+                                && scheduler::ObjectMonitor::find(
+                                    &call.method.name, &call.method.descriptor,
+                                ).is_some() =>
+                        {
+                            let target = linker.request(Task::Method(declaration.method));
+                            let mut body: Vec<_> = (0..signature.params.len() as u32)
+                                .map(W::LocalGet)
+                                .collect();
+                            body.extend([W::Call(target), W::End]);
+                            Definition::Method(signature, Body::new([], body))
                         }
                         Ok(declaration) => {
                             let incompatible = linker
@@ -15264,8 +15372,11 @@ fn emit_with_archive<R: Read + Seek>(
                     function: definitions.len() as u32,
                 },
                 Task::BootstrapSite(owner, index, _, _) => {
-                    let (signature, body) =
+                    let (signature, body, always_throws) =
                         super::constant_dynamic::bootstrap_site(owner, index, &mut linker)?;
+                    if always_throws {
+                        failed_bootstraps.insert(definitions.len() as u32);
+                    }
                     Definition::Method(signature, body)
                 }
                 Task::Dynamic(owner, index, resolve, _) => {
@@ -15274,13 +15385,23 @@ fn emit_with_archive<R: Read + Seek>(
                         .file(owner)
                         .context("missing invokedynamic caller")?;
                     let site = file.dynamic_call(index)?;
-                    let compiled = if concat::is_bootstrap(&site) {
+                    let compiled = if concat::is_bootstrap(&site, linker.classes.target_release()) {
                         concat::compile(&file, &site, resolve, &mut linker)
                     } else if let Some(resolve) = resolve {
-                        super::constant_dynamic::invoke_site(owner, &site, resolve, &mut linker)
+                        // BootstrapSite precedes its invocation in the work queue.
+                        // Keep its per-instruction error cache, but don't link a
+                        // MethodHandle.invokeExact dispatch that cannot execute.
+                        if failed_bootstraps.contains(&resolve) {
+                            Ok((
+                                linker.signature(&site.descriptor)?,
+                                Body::new([], vec![W::Call(resolve), W::Unreachable, W::End]),
+                            ))
+                        } else {
+                            super::constant_dynamic::invoke_site(owner, &site, resolve, &mut linker)
+                        }
                     } else if lambda::is_bootstrap(&site) {
                         lambda::compile(owner, &file, &site, &mut linker)
-                    } else if record::is_bootstrap(&site) {
+                    } else if record::is_bootstrap(&site, linker.classes.target_release()) {
                         record::compile(owner, &file, &site, &mut linker)
                     } else if super::language::template::is_bootstrap(&site) {
                         super::language::template::compile(owner, &file, &site, &mut linker)
@@ -19183,6 +19304,9 @@ fn compile_method<R: Read + Seek>(
             }
         }
         let backing = match &method {
+            BuiltinMethod::Print(print) if print.locking() && linker.classes.target_release() == 21 => {
+                Some(super::print_stream::PRINT_LOCK)
+            }
             BuiltinMethod::Collections(method) => method.backing_monitor(),
             BuiltinMethod::Concurrent(method) => method.backing_monitor(),
             BuiltinMethod::FilteredOutput(method) => {

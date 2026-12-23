@@ -8,7 +8,7 @@ const ITER: Builtin = Builtin::Collections(C::Iterator);
 const GET: &str = "(I)Ljava/util/Set;";
 const ELEMENT: &str = "(Ljava/lang/Object;)Z";
 const FIRST_SET: u32 = 53;
-const DEFAULTS: [&str; 2] = ["9,0,0,0 9,128,0,0 ", "9,64,0,1 9,192,0,1 "];
+const DEFAULTS: [&str; 4] = ["9,0,0,0 9,128,0,0 ", "9,64,0,1 9,192,0,1 ", "", ""];
 
 fn load(class: u32, base: u32, node: u32, c: &mut Vec<W<'static>>) {
     c.push(Block(BlockType::Result(PAYLOAD)));
@@ -139,21 +139,29 @@ pub(super) fn emit<R: Read + Seek>(
         c.extend([End, LocalGet(2)]);
         return Ok(vec![PAYLOAD]);
     }
-    let (copy, it, key, wire) = (3, 4, 5, 6);
-    c.extend([LocalGet(2), RefIsNull]);
+    let (copy, it, key, wire, old) = (3, 4, 5, 6, 7);
+    let (owner, getter) = if manager {
+        (MANAGER, "getDefaultFocusTraversalKeys")
+    } else {
+        (COMPONENT, "getFocusTraversalKeys")
+    };
+    let get = virtual_call(owner, getter, GET, l)?;
+    // Component notifications report the local setting, including null
+    // for inheritance. Manager defaults are initialized on first access.
+    if manager {
+        c.extend([LocalGet(0), LocalGet(1), Call(get)]);
+    } else {
+        load(class, base, 0, c);
+    }
+    c.extend([LocalSet(old), Block(E), LocalGet(2), RefIsNull]);
     if manager {
         reject(l, c);
     } else {
         c.push(If(E));
         assign(class, base, 2, c);
         assign(class, base + 4, 2, c);
-        c.extend([Return, End]);
+        c.extend([Br(1), End]);
     }
-    let get = if manager {
-        virtual_call(MANAGER, "getDefaultFocusTraversalKeys", GET, l)?
-    } else {
-        virtual_call(COMPONENT, "getFocusTraversalKeys", GET, l)?
-    };
     c.extend([
         StructNewDefault(ty),
         LocalTee(copy),
@@ -242,7 +250,38 @@ pub(super) fn emit<R: Read + Seek>(
             GlobalSet(d.custom_keys),
         ]);
     }
-    Ok(vec![PAYLOAD; 4])
+    c.extend([End, LocalGet(0), Block(BlockType::Result(PAYLOAD))]);
+    let suffix = if manager {
+        "DefaultFocusTraversalKeys"
+    } else {
+        "FocusTraversalKeys"
+    };
+    for (id, direction) in ["forward", "backward", "upCycle", "downCycle"]
+        .iter()
+        .enumerate()
+    {
+        if id < 3 {
+            c.extend([LocalGet(1), I32Const(id as i32), I32Eq, If(E)]);
+        }
+        c.push(literal(&format!("{direction}{suffix}"), l));
+        if id < 3 {
+            c.extend([Br(1), End]);
+        }
+    }
+    // The event carries the caller's set. The stored copy remains immutable.
+    c.extend([
+        End,
+        LocalGet(old),
+        LocalGet(2),
+        Call(virtual_call_from(
+            class,
+            owner,
+            "firePropertyChange",
+            property::OBJECT,
+            l,
+        )?),
+    ]);
+    Ok(vec![PAYLOAD; 5])
 }
 
 // Cache wire strings only for explicit sets. Resolve inheritance at render
@@ -262,7 +301,18 @@ pub(in crate::wasm::bytecode::desktop::widgets) fn bindings<R: Read + Seek>(
         "()Ljava/awt/KeyboardFocusManager;",
         l,
     )?;
+    let container = l.classes.load_builtin(Builtin::Desktop(Container));
+    let window = l.classes.load_builtin(Builtin::Desktop(Window));
     for (i, default) in DEFAULTS.iter().enumerate() {
+        // A down-cycle key is consumed only by a focused cycle root.
+        if i == 3 {
+            c.extend([
+                LocalGet(node),
+                RefTestNonNull(HeapType::Concrete(container)),
+            ]);
+            focus::root(component, node, window, c);
+            c.extend([I32And, If(BlockType::Result(PAYLOAD))]);
+        }
         c.extend([
             LocalGet(node),
             LocalSet(scratch),
@@ -294,9 +344,12 @@ pub(in crate::wasm::bytecode::desktop::widgets) fn bindings<R: Read + Seek>(
             End,
             End,
         ]);
+        if i == 3 {
+            c.extend([Else, literal("", l), End]);
+        }
     }
     c.extend([
-        Call(l.concatenate_strings(2)),
+        Call(l.concatenate_strings(4)),
         Call(virtual_call(
             Builtin::String,
             "trim",

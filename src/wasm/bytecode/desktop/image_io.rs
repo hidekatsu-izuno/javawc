@@ -1,5 +1,6 @@
 //! ImageIO stream adapters over WasmGC BufferedImage and the preopened filesystem.
 pub(super) mod lookup;
+mod pairs;
 mod provider;
 mod reader;
 use provider::{FROM_IMAGE, Spec, WRITERS};
@@ -27,6 +28,10 @@ const WRITE_FILE: &str = "(Ljava/awt/image/RenderedImage;Ljava/lang/String;Ljava
 pub(in crate::wasm::bytecode) enum Method {
     Names(&'static [&'static str], bool),
     Scan,
+    Pair(bool),
+    Transcoders,
+    TranscoderIter(bool),
+    RemoveProvider,
     CreateStream(bool),
     UseCache(bool),
     CacheDirectory(bool),
@@ -38,6 +43,7 @@ pub(in crate::wasm::bytecode) enum Method {
     View(reader::lazy::Op),
     Open,
     Spec(Spec),
+    Factory(provider::factories::Op),
     WriterParams,
     Iter(bool, bool),
     WriterWrite,
@@ -68,6 +74,17 @@ impl Method {
         (ImageIo, "getReaderFormatNames" | "getWriterFormatNames", "()[Ljava/lang/String;") => Self::Names(NAMES,name.starts_with("getReader")),
         (ImageIo, "getReaderMIMETypes" | "getWriterMIMETypes", "()[Ljava/lang/String;") => Self::Names(MIME,name.starts_with("getReader")),
         (ImageIo, "getReaderFileSuffixes" | "getWriterFileSuffixes", "()[Ljava/lang/String;") => Self::Names(SUFFIXES,name.starts_with("getReader")),
+        (ImageTypeSpecifier,"createPacked","(Ljava/awt/color/ColorSpace;IIIIIZ)Ljavax/imageio/ImageTypeSpecifier;")=>Self::Factory(provider::factories::Op::Packed),
+        (ImageTypeSpecifier,"createInterleaved","(Ljava/awt/color/ColorSpace;[IIZZ)Ljavax/imageio/ImageTypeSpecifier;")=>Self::Factory(provider::factories::Op::Interleaved),
+        (ImageTypeSpecifier,"createIndexed","([B[B[B[BII)Ljavax/imageio/ImageTypeSpecifier;")=>Self::Factory(provider::factories::Op::Indexed),
+        (ImageTypeSpecifier,"createGrayscale","(IIZZ)Ljavax/imageio/ImageTypeSpecifier;")=>Self::Factory(provider::factories::Op::Grayscale(true)),
+        (ImageTypeSpecifier,"createGrayscale","(IIZ)Ljavax/imageio/ImageTypeSpecifier;")=>Self::Factory(provider::factories::Op::Grayscale(false)),
+        (ImageTypeSpecifier,"createBanded","(Ljava/awt/color/ColorSpace;[I[IIZZ)Ljavax/imageio/ImageTypeSpecifier;")=>Self::Factory(provider::factories::Op::Banded),
+        (ImageTypeSpecifier,"<init>","(Ljava/awt/image/ColorModel;Ljava/awt/image/SampleModel;)V")=>Self::Spec(Spec::Models),
+        (ImageTypeSpecifier,"getSampleModel","()Ljava/awt/image/SampleModel;")=>Self::Spec(Spec::Sample),
+        (ImageTypeSpecifier,"getSampleModel","(II)Ljava/awt/image/SampleModel;")=>Self::Spec(Spec::Resize),
+        (ImageTypeSpecifier,"equals","(Ljava/lang/Object;)Z")=>Self::Spec(Spec::Equals),
+        (ImageTypeSpecifier,"hashCode","()I")=>Self::Spec(Spec::Hash),
         (ImageTypeSpecifier,"createFromRenderedImage",FROM_IMAGE)=>Self::Spec(Spec::From),
         (ImageTypeSpecifier,"createFromBufferedImageType","(I)Ljavax/imageio/ImageTypeSpecifier;")=>Self::Spec(Spec::FromKind),
         (ImageTypeSpecifier,"<init>","(Ljava/awt/image/RenderedImage;)V")=>Self::Spec(Spec::Init),
@@ -77,6 +94,12 @@ impl Method {
         (ImageTypeSpecifier,"getNumComponents","()I")=>Self::Spec(Spec::Components),
         (ImageTypeSpecifier,"getBitsPerBand","(I)I")=>Self::Spec(Spec::Bits),
         (ImageTypeSpecifier,"createBufferedImage","(II)Ljava/awt/image/BufferedImage;")=>Self::Spec(Spec::Create),
+        (ImageIo,"getImageReader","(Ljavax/imageio/ImageWriter;)Ljavax/imageio/ImageReader;")=>Self::Pair(true),
+        (ImageIo,"getImageWriter","(Ljavax/imageio/ImageReader;)Ljavax/imageio/ImageWriter;")=>Self::Pair(false),
+        (ImageIo,"getImageTranscoders","(Ljavax/imageio/ImageReader;Ljavax/imageio/ImageWriter;)Ljava/util/Iterator;")=>Self::Transcoders,
+        (TranscoderIterator | ReaderIterator | WriterIterator,"remove","()V")=>Self::RemoveProvider,
+        (TranscoderIterator,"hasNext","()Z")=>Self::TranscoderIter(false),
+        (TranscoderIterator,"next","()Ljava/lang/Object;")=>Self::TranscoderIter(true),
         (ImageIo,"getImageWriters",WRITERS)=>Self::Lookup("canEncodeImage",false),
         (ImageIo,"getImageWritersByFormatName",LOOKUP)=>Self::Lookup("getFormatNames",false),
         (ImageIo,"getImageWritersByMIMEType",LOOKUP)=>Self::Lookup("getMIMETypes",false),
@@ -136,6 +159,8 @@ impl Method {
             Self::Spec(_)
                 | Self::Error(_)
                 | Self::Iter(..)
+                | Self::TranscoderIter(_)
+                | Self::RemoveProvider
                 | Self::Reader(_)
                 | Self::View(_)
                 | Self::WriterWrite
@@ -223,7 +248,15 @@ impl Method {
             }
             Self::Read(file) => read(class, file, false, linker, code),
             Self::ReadImageStream => read(class, false, true, linker, code),
+            Self::Factory(op) => provider::factories::emit(op, class, linker, code),
             Self::Spec(op) => provider::spec(op, class, linker, code),
+            Self::Pair(read) => pairs::pair(class, read, linker, code),
+            Self::Transcoders => pairs::transcoders(class, linker, code),
+            Self::RemoveProvider => {
+                throw(Builtin::UnsupportedOperationException, linker, code);
+                Ok(vec![])
+            }
+            Self::TranscoderIter(next) => pairs::iter(class, next, linker, code),
             Self::Lookup(by, read) => lookup::lookup(class, by, read, linker, code),
             Self::View(op) => reader::lazy::emit(op, class, linker, code),
             Self::Reader(op) => reader::emit(op, class, linker, code),

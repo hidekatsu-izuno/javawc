@@ -5,7 +5,7 @@ use std::sync::Mutex;
 use wasmtime::ExternRef;
 
 struct Cursor {
-    table: &'static Table,
+    table: Arc<Table>,
     source: Vec<u16>,
     mode: i32,
     orders: Vec<(u32, usize)>,
@@ -28,7 +28,7 @@ impl Cursor {
 
     fn apply(&mut self, operation: i32, value: i32, strength: i32, mode: i32) -> i32 {
         if self.mode != mode {
-            self.orders = collation::ordered_offsets(self.table, &self.source, mode);
+            self.orders = collation::ordered_offsets(&self.table, &self.source, mode);
             self.mode = mode;
             self.seek(self.offset);
         }
@@ -112,33 +112,41 @@ impl Cursor {
 }
 
 pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
+    let cursor = |mut caller: Caller<'_, T>,
+                  array: GuestArray,
+                  begin: i32,
+                  id: i32,
+                  mode: i32,
+                  release: i32,
+                  custom: Option<Handle>|
+     -> Result<_> {
+        let table = resolve(&caller, id, release, custom)?;
+        let source = units(&mut caller, &array)?;
+        let orders = collation::ordered_offsets(&table, &source, mode);
+        ExternRef::new(
+            &mut caller,
+            Mutex::new(Cursor {
+                table,
+                source,
+                mode,
+                orders,
+                begin,
+                position: 0,
+                offset: 0,
+                reverse_marker: false,
+            }),
+        )
+    };
+    linker.func_wrap(MODULE, Import::CollationCursorWithRules.name(), cursor)?;
     linker.func_wrap(
         MODULE,
         Import::CollationCursor.name(),
-        |mut caller: Caller<'_, T>,
-         array: GuestArray,
-         begin: i32,
-         id: i32,
-         mode: i32,
-         release: i32|
-         -> Result<_> {
-            let table = table(id, release)?;
-            let source = units(&mut caller, &array)?;
-            let orders = collation::ordered_offsets(table, &source, mode);
-            ExternRef::new(
-                &mut caller,
-                Mutex::new(Cursor {
-                    table,
-                    source,
-                    mode,
-                    orders,
-                    begin,
-                    position: 0,
-                    offset: 0,
-                    reverse_marker: false,
-                }),
-            )
-        },
+        move |caller: Caller<'_, T>,
+              array: GuestArray,
+              begin: i32,
+              id: i32,
+              mode: i32,
+              release: i32| cursor(caller, array, begin, id, mode, release, None),
     )?;
     linker.func_wrap(
         MODULE,
@@ -150,7 +158,11 @@ pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
          strength: i32,
          mode: i32|
          -> Result<i32> {
-            let cursor = crate::runtime_cli::archive::host_ref::<Mutex<Cursor>, _>(&caller, &handle, "invalid collation cursor")?;
+            let cursor = crate::runtime_cli::archive::host_ref::<Mutex<Cursor>, _>(
+                &caller,
+                &handle,
+                "invalid collation cursor",
+            )?;
             let mut cursor = cursor
                 .lock()
                 .map_err(|_| wasmtime::Error::msg("invalid collation cursor state"))?;

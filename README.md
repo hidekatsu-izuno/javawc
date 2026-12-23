@@ -404,6 +404,14 @@ preserves assertions. A Wasm file marked as stripped must be recompiled
 before assertions can be enabled. In `jwc.config.json`, add
 `"--keep-assertions"` to the `wasm` or `run` argument array.
 
+### Optional Java libraries
+
+The standard RMI registry stays inside the Wasm instance. It opens no
+listening socket, even on loopback. For an application that needs an
+external JMX endpoint, Swing models or Swing look and feels, see [Optional Java libraries](java/README.md).
+Build and link only the JARs you need. The optional JRMP endpoint currently
+supports a subset of management calls over plaintext TCP or mutual TLS.
+
 ### OpenTelemetry API selection
 
 JavaWC uses the application's OpenTelemetry classes by default. To give the
@@ -521,7 +529,14 @@ Tab and Shift+Tab.
 The [style example](tests/fixtures/BrowserStyles.java) changes a label's
 font, colors and cursor through `AccessibleComponent`. **Measure** reads
 the rendered text width in CSS pixels. Click it again to restore inherited
-styles. Headless components use the software font backend. In both modes,
+styles. **Transform** applies a condensed superscript font with letter
+spacing, a dashed underline and a solid strikethrough to the label, button
+and checkbox. Click **Features** to compare kerning and standard ligatures
+in “AVAV ffi ffi”, first separately, then together with normal, wider and
+tighter spacing. The sixth click restores the default font settings.
+The example reports the width Java receives. Click **Underline** to cycle
+through dotted, gray and dashed lines, then clear the underline.
+Headless components use the software font backend. In both modes,
 `GlyphVector` and `TextLayout` account for horizontal and vertical LCD
 filter margins when measuring pixel bounds.
 
@@ -573,6 +588,8 @@ borderless Frame, a plain Window and a modeless Dialog with different
 opacity settings. Each keeps its accessible name when the title bar is hidden.
 The [component event example](tests/fixtures/BrowserComponentEvents.java)
 shows the resize, move, hide and show notifications delivered to Java.
+Click **Live resize** and drag a window edge to see the frame dimensions
+update during the drag. Click it again to update only on release.
 
 The [synchronous layout example](tests/fixtures/BrowserSyncLayout.java)
 resizes a visible frame twice in one callback. **Measure** reads the
@@ -610,11 +627,13 @@ See [AWT compatibility](docs/COMPATIBILITY.md#headless-awt) for the software
 font catalog, text layout limits and links to the OpenJDK comparisons.
 
 The [menu example](tests/fixtures/BrowserMenuBar.java) opens **File** →
-**Options** → **Preview**. Select **Save** or press Ctrl+S (Command+S on
+**Options** → **Preview**. Ctrl+Shift+F2 toggles **Preview** even when the
+menu is closed. Select **Save** or press Ctrl+S (Command+S on
 macOS) to send an action to the server. **Detach** keeps the File menu
 open in a floating panel. Drag its title to move it and select **Reattach**
 to return it to the bar. Click or right-click **More** to open a popup.
-Its **Choose** action updates the File menu.
+Its **Choose** action removes the **Preview** shortcut and assigns
+Ctrl+Enter to **Save again**.
 
 In the [dialog example](tests/fixtures/BrowserMenus.java), **File** →
 **Apply** opens a modal confirmation. Choose **OK** to approve or press

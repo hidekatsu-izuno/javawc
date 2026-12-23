@@ -110,6 +110,42 @@ fn convert<R: Read + Seek>(class: u32, l: &mut Linker<R>) -> Result<u32> {
     )
 }
 
+// EL 1.25.2. JSP expressions can call this directly without linking
+// conversion for arrays, numbers and arbitrary target classes.
+pub(super) fn string_argument<R: Read + Seek>(
+    l: &mut Linker<R>,
+    c: &mut Vec<W<'static>>,
+) -> Result<()> {
+    c.extend([
+        W::LocalGet(0),
+        W::RefIsNull,
+        W::If(BlockType::Empty),
+        W::Call(word("", l)),
+        W::Return,
+        W::End,
+        W::LocalGet(0),
+        W::RefTestNonNull(HeapType::Concrete(l.classes.load_builtin(Builtin::Enum))),
+        W::If(BlockType::Empty),
+        W::LocalGet(0),
+        W::Call(virtual_call(
+            Builtin::Enum,
+            "name",
+            "()Ljava/lang/String;",
+            l,
+        )?),
+        W::Return,
+        W::End,
+        W::LocalGet(0),
+        W::Call(virtual_call(
+            Builtin::Object,
+            "toString",
+            "()Ljava/lang/String;",
+            l,
+        )?),
+    ]);
+    Ok(())
+}
+
 // Conversion after resolver delegation. Recursing through this helper
 // never re-enters an application ELResolver for each array element.
 pub(super) fn fallback<R: Read + Seek>(
@@ -141,28 +177,11 @@ pub(super) fn fallback<R: Read + Seek>(
     c.extend([
         W::If(BlockType::Empty),
         W::LocalGet(0),
-        W::RefIsNull,
-        W::If(BlockType::Empty),
-        W::Call(word("", l)),
-        W::Return,
-        W::End,
-        W::LocalGet(0),
-        W::RefTestNonNull(HeapType::Concrete(l.classes.load_builtin(Builtin::Enum))),
-        W::If(BlockType::Empty),
-        W::LocalGet(0),
-        W::Call(virtual_call(
-            Builtin::Enum,
-            "name",
-            "()Ljava/lang/String;",
-            l,
-        )?),
-        W::Return,
-        W::End,
-        W::LocalGet(0),
-        W::Call(virtual_call(
-            Builtin::Object,
-            "toString",
-            "()Ljava/lang/String;",
+        W::Call(static_call(
+            class,
+            Builtin::Servlet(ElIndex),
+            "stringArgument",
+            "(Ljava/lang/Object;)Ljava/lang/String;",
             l,
         )?),
         W::Return,

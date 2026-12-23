@@ -21,8 +21,20 @@ pub(super) use imports::link;
 const NS: &str = "http://www.w3.org/2000/09/xmldsig#";
 const ENVELOPED: &str = "http://www.w3.org/2000/09/xmldsig#enveloped-signature";
 
+struct CachedInput {
+    bytes: Vec<u8>,
+    document: Option<Xml>,
+    nodes: Vec<Xml>,
+}
+
+#[derive(Default)]
+struct SigningInputs {
+    ids: Vec<(String, Xml)>,
+    applied: HashMap<usize, Vec<u8>>,
+}
+
 struct Digests {
-    input: Option<Vec<u8>>,
+    input: Option<CachedInput>,
     expected: Option<Vec<u8>>,
     calculated: Option<Vec<u8>>,
 }
@@ -148,12 +160,12 @@ fn dereference(
 
 fn reference_digest(
     reference: &Reference,
-    tree: &Tree,
+    tree: &mut Tree,
     at: &Location,
     signature: Id,
     ids: &[(String, Xml)],
     cache: bool,
-) -> Option<(Vec<u8>, Option<Vec<u8>>)> {
+) -> Option<(Vec<u8>, Option<CachedInput>)> {
     let (target, comments) = dereference(tree, at, reference.uri.as_deref(), ids)?;
     let mut skip = None;
     let mut canonical = None;
@@ -169,9 +181,28 @@ fn reference_digest(
     }
     let canonical = canonical.unwrap_or_else(Canonical::inclusive);
     let data = canonical.write(tree, target, skip, comments)?;
-    hash(digest(&reference.digest)?, &data)
-        .ok()
-        .map(|value| (value.to_vec(), cache.then_some(data)))
+    let bytes = hash(digest(&reference.digest)?, &data).ok()?.to_vec();
+    let input = cache.then(|| {
+        // Dereferenced data precedes transforms. Keep the selected nodes
+        // alive, including attributes, separately from the digest octets.
+        let mut selected = Vec::new();
+        for id in std::iter::once(target).chain(tree.descendants(target)) {
+            let node = &tree.nodes[id];
+            match node.kind {
+                Kind::Document | Kind::Dtd(_) => continue,
+                Kind::Characters(doc::XML_COMMENT, _) if !comments => continue,
+                _ => {}
+            }
+            selected.extend_from_slice(node.attributes());
+            selected.push(id);
+        }
+        CachedInput {
+            bytes: data,
+            document: Some(tree.handle(&at.tree, 0)),
+            nodes: selected.into_iter().map(|id| tree.handle(&at.tree, id)).collect(),
+        }
+    });
+    Some((bytes, input))
 }
 
 fn element(tree: &mut Tree, parent: Option<Id>, prefix: &str, local: &str) -> Id {
@@ -249,7 +280,7 @@ impl Signature {
         next: Option<&Xml>,
         prefix: &str,
         key: &[u8],
-        ids: &[(String, Xml)],
+        inputs: &SigningInputs,
         cache: bool,
     ) -> Option<()> {
         if !prefix.is_empty()
@@ -275,10 +306,19 @@ impl Signature {
                     key_info.write(tree, root, prefix)?;
                 }
                 let mut results = Vec::with_capacity(self.info.references.len());
-                for (reference, node) in self.info.references.iter().zip(digest_values) {
-                    let (bytes, input) = match &reference.supplied_digest {
-                        Some(bytes) => (bytes.clone(), None),
-                        None => reference_digest(reference, tree, at, root, ids, cache)?,
+                for (index, (reference, node)) in self.info.references.iter().zip(digest_values).enumerate() {
+                    let (bytes, input) = if let Some(data) = inputs.applied.get(&index) {
+                        let bytes = hash(digest(&reference.digest)?, data).ok()?.to_vec();
+                        let input = cache.then(|| CachedInput {
+                            bytes: data.clone(),
+                            document: None,
+                            nodes: Vec::new(),
+                        });
+                        (bytes, input)
+                    } else if let Some(bytes) = &reference.supplied_digest {
+                        (bytes.clone(), None)
+                    } else {
+                        reference_digest(reference, tree, at, root, &inputs.ids, cache)?
                     };
                     tree.set_text(
                         node,
@@ -546,7 +586,7 @@ mod tests {
         let private = key.private_key_to_pkcs8().unwrap();
         let public = key.public_key_to_der().unwrap();
         signature
-            .sign(&root, None, "ds", &private, &[], false)
+            .sign(&root, None, "ds", &private, &SigningInputs::default(), false)
             .unwrap();
         let node = signature
             .location
@@ -588,7 +628,7 @@ mod tests {
         });
         let signature = signature("#duplicate");
         assert_eq!(
-            signature.sign(&root, None, "", b"unused key", &[], false),
+            signature.sign(&root, None, "", b"unused key", &SigningInputs::default(), false),
             None
         );
         root.with_tree(|at, tree| assert_eq!(tree.children(at.id).count(), 2));

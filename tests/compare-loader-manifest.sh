@@ -25,7 +25,8 @@ printf 'Class-Path: left.jar unknown-handler:item right.jar\n' >"$work/bad.mf"
 jar cfm "$root/lib/bad.jar" "$work/bad.mf" -C "$work/X" .
 jar cf "$root/lib/left.jar" -C "$work/Y" .
 jar cf "$root/lib/right.jar" -C "$work/Z" .
-printf 'Class-Path: lib/a.jar lib/bad.jar URL:lib/b.jar lib/a.jar\n' >"$work/root.mf"
+# The encoded spelling points at the same bytes but has a distinct loader URL.
+printf 'Class-Path: lib/a.jar lib/bad.jar URL:lib/b.jar lib/a.jar lib/%%61.jar\n' >"$work/root.mf"
 printf 'Class-Path: absent.jar transitive%%20dep.jar ../config/\n' >"$work/a.mf"
 printf 'Class-Path: jar:file:/missing.jar!/ a.jar\n' >"$work/t.mf"
 jar cfm "$root/lib/transitive dep.jar" "$work/t.mf" -C "$work/T" .

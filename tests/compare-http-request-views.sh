@@ -15,3 +15,13 @@ mv "$work/app.jar" "$work/saved.jar"
 "$cli" run "$work/app.wasm" >"$work/out"
 diff -u "$work/ref" "$work/out"
 echo "PASS HttpRequestViewsProbe (Java $version)"
+if (( version >= 17 )); then
+    javac --release 17 -d "$work/filtered" tests/fixtures/HttpFilteredHeadersProbe.java
+    jar cfe "$work/filtered.jar" HttpFilteredHeadersProbe -C "$work/filtered" .
+    "$java" -jar "$work/filtered.jar" >"$work/ref"
+    "$cli" compile --java-version "$version" "$work/filtered.jar" -o "$work/filtered.wasm"
+    mv "$work/filtered.jar" "$work/filtered-saved.jar"
+    "$cli" run "$work/filtered.wasm" >"$work/out"
+    diff -u "$work/ref" "$work/out"
+    echo "PASS HttpFilteredHeadersProbe (Java $version)"
+fi

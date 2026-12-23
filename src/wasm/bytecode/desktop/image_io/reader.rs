@@ -267,7 +267,7 @@ fn read<R: Read + Seek>(
         },
         W::Else,
     ]);
-    for (slot, local) in [(9, 3), (0, 4), (7, 5)] {
+    for (slot, local) in [(13, 3), (0, 4), (7, 5)] {
         field(param, slot, 2, b);
         b.push(W::LocalSet(local));
     }

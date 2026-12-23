@@ -174,6 +174,7 @@ impl Op {
                     RefTestNonNull(HeapType::Concrete(window)),
                     If(E),
                 ]);
+                put(window, 0, window::PLATFORM, I32Const(0), c);
                 put(window, 0, frame::RELATIVE, I32Const(0), c);
                 c.push(End);
                 put(class, 0, POSITIONED, I32Const(1), c);
@@ -182,6 +183,23 @@ impl Op {
                 for i in 0..4 {
                     put(class, 0, X + i, LocalGet(i + 1), c);
                 }
+                field(class, hierarchy::PEER, 0, c);
+                c.extend([
+                    LocalGet(flags),
+                    I32Eqz,
+                    I32Eqz,
+                    I32And,
+                    If(E),
+                    LocalGet(flags),
+                    I32Const(1),
+                    I32And,
+                    If(E),
+                    LocalGet(0),
+                    Call(virtual_call(COMPONENT, "invalidate", "()V", l)?),
+                    Else,
+                ]);
+                validation::parent(l, c)?;
+                c.extend([End, End]);
                 dispatch(0, flags, l, c)?;
                 return Ok(vec![ValType::I32]);
             }
@@ -206,6 +224,7 @@ impl Op {
                 c.extend([I32Const(i32::from(show)), I32Eq, If(E)]);
                 put(class, 0, HIDDEN, I32Const(i32::from(!show)), c);
                 visibility(show, l, c)?;
+                validation::parent(l, c)?;
                 c.push(End);
             }
         }
@@ -219,7 +238,7 @@ pub(super) fn visibility<R: Read + Seek>(
     c: &mut Vec<W<'static>>,
 ) -> Result<()> {
     hierarchy::showing(l, c)?;
-    routing::enabled(l.classes.load_builtin(COMPONENT), 0, COMPONENTS, c);
+    routing::enabled(l.classes.load_builtin(COMPONENT), 0, COMPONENTS, l, c);
     c.extend([
         If(E),
         LocalGet(0),
@@ -260,7 +279,7 @@ pub(super) fn dispatch<R: Read + Seek>(
     c: &mut Vec<W<'static>>,
 ) -> Result<()> {
     let class = l.classes.load_builtin(COMPONENT);
-    routing::enabled(class, node, COMPONENTS, c);
+    routing::enabled(class, node, COMPONENTS, l, c);
     // A moved Frame or Dialog can receive WINDOW_MOVED without a listener.
     let window = l.classes.load_builtin(Builtin::Desktop(Window));
     c.extend([

@@ -3,6 +3,7 @@ mod columns;
 mod connection;
 mod cursor;
 mod join;
+mod key_columns;
 mod match_columns;
 mod original;
 mod populate;
@@ -323,13 +324,15 @@ impl Method {
             }
             (_, "clearWarnings") => {}
             (_, "getConnection") => field(class, CONNECTION, 0, c),
-            (_, "getPageSize" | "getTableName" | "getKeyColumns" | "getFilter" | "isClosed") => {
+            (_, "getKeyColumns" | "setKeyColumns") => {
+                locals = key_columns::emit(name == "getKeyColumns", class, l, c)?;
+            }
+            (_, "getPageSize" | "getTableName" | "getFilter" | "isClosed") => {
                 field(
                     class,
                     match name {
                         "getPageSize" => PAGE,
                         "getTableName" => TABLE,
-                        "getKeyColumns" => KEYS,
                         "getFilter" => FILTER,
                         _ => CLOSED,
                     },
@@ -337,10 +340,20 @@ impl Method {
                     c,
                 )
             }
-            (_, "setPageSize" | "setTableName" | "setKeyColumns" | "setFilter") => {
+            (_, "setPageSize" | "setTableName" | "setFilter") => {
                 if name == "setPageSize" {
                     c.extend([W::LocalGet(1), W::I32Const(0), W::I32LtS]);
-                    reject(l, c)
+                    reject(l, c);
+                    // A zero maxRows means that the row count is unlimited.
+                    c.push(W::LocalGet(1));
+                    field(class, rowbase::MAX_ROWS, 0, c);
+                    c.push(W::I32GtS);
+                    field(class, rowbase::MAX_ROWS, 0, c);
+                    c.extend([W::I32Const(0), W::I32Ne, W::I32And]);
+                    reject(l, c);
+                } else if name == "setTableName" {
+                    c.extend([W::LocalGet(1), W::RefIsNull]);
+                    reject(l, c);
                 }
                 threads::store(
                     class,
@@ -348,7 +361,6 @@ impl Method {
                     match name {
                         "setPageSize" => PAGE,
                         "setTableName" => TABLE,
-                        "setKeyColumns" => KEYS,
                         _ => FILTER,
                     },
                     W::LocalGet(1),

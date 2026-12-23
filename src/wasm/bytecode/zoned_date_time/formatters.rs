@@ -4,6 +4,7 @@ use super::*;
 use crate::wasm::archive_runtime::zoned_date_time::pattern;
 use wasm_encoder::{AbstractHeapType, RefType};
 
+pub(super) const RESOLVER_FIELDS: u32 = 8;
 pub(super) const PROGRAM: u32 = 1;
 const LOCALE: u32 = 2;
 pub(super) const DECIMAL: u32 = 7;
@@ -18,6 +19,7 @@ const EXTERN: ValType = ValType::Ref(RefType::EXTERNREF);
 pub(super) const FIELDS: &[ValType] = &[
     ValType::I32,
     EXTERN,
+    PAYLOAD,
     PAYLOAD,
     PAYLOAD,
     PAYLOAD,
@@ -67,6 +69,7 @@ pub(super) fn constant<R: Read + Seek>(
     );
     code.push(W::RefNull(NULL_REF));
     decimal::standard(linker, code);
+    code.push(W::RefNull(NULL_REF));
     code.push(W::StructNew(class));
 }
 
@@ -107,6 +110,7 @@ pub(super) fn resolver<R: Read + Seek>(
         code.push(W::LocalGet(1));
         field(class, fields::FORMAT_FIELDS, 0, code);
         field(class, DECIMAL, 0, code);
+        field(class, RESOLVER_FIELDS, 0, code);
         code.push(W::StructNew(class));
     }
 }
@@ -178,6 +182,7 @@ fn finish_pattern<R: Read + Seek>(locale: u32, linker: &mut Linker<R>, code: &mu
     push_resolver("SMART", linker, code);
     code.push(W::RefNull(NULL_REF));
     decimal::standard(linker, code);
+    code.push(W::RefNull(NULL_REF));
     code.push(W::StructNew(linker.builtin_instance(Formatter.builtin())));
 }
 
@@ -280,6 +285,7 @@ pub(super) fn override_value<R: Read + Seek>(
     field(class, RESOLVER, 0, code);
     field(class, fields::FORMAT_FIELDS, 0, code);
     field(class, DECIMAL, 0, code);
+    field(class, RESOLVER_FIELDS, 0, code);
     code.push(W::StructNew(class));
     Ok(())
 }
@@ -337,6 +343,7 @@ pub(super) fn with_locale<R: Read + Seek>(
     field(class, RESOLVER, 0, code);
     field(class, fields::FORMAT_FIELDS, 0, code);
     field(class, DECIMAL, 0, code);
+    field(class, RESOLVER_FIELDS, 0, code);
     code.push(W::StructNew(class));
     Ok(())
 }
@@ -659,6 +666,7 @@ fn render_arguments<R: Read + Seek>(
 
 pub(super) fn render<R: Read + Seek>(
     class: u32,
+    append: Option<u32>,
     linker: &mut Linker<R>,
     locals: &mut Vec<ValType>,
     code: &mut Vec<W<'static>>,
@@ -673,30 +681,35 @@ pub(super) fn render<R: Read + Seek>(
         EXTERN,
         PAYLOAD,
     ]);
-    field(class, PROGRAM, 0, code);
-    code.push(W::RefIsNull);
-    field(class, ZONE_OVERRIDE, 0, code);
-    code.extend([W::LocalTee(ZONE_LOCAL), W::RefIsNull, W::I32And, W::I32Eqz]);
-    // Fixed ISO formatters can have a non-ISO override on an ordinary LocalDate.
-    field(class, CHRONOLOGY, 0, code);
-    let iso_class = linker.classes.load_builtin(IsoChronology.builtin());
-    code.extend([
-        W::RefTestNullable(HeapType::Concrete(iso_class)),
-        W::I32Eqz,
-        W::I32Or,
-    ]);
-    // Optional offsets depend on the fields exposed by the source temporal.
-    field(class, STYLE, 0, code);
-    code.extend([W::I32Const(abi::ISO_OPTIONAL_DATE), W::I32GeS, W::I32Or]);
-    // Unknown ChronoLocalDate implementations have no built-in payload layout.
-    // The fixed ISO fast path only knows LocalDate and ZonedDateTime.
-    for owner in [local_date::Class::Date.builtin(), Zoned.builtin()] {
+    if append.is_some() {
+        field(class, ZONE_OVERRIDE, 0, code);
+        code.push(W::LocalSet(ZONE_LOCAL));
+    } else {
+        field(class, PROGRAM, 0, code);
+        code.push(W::RefIsNull);
+        field(class, ZONE_OVERRIDE, 0, code);
+        code.extend([W::LocalTee(ZONE_LOCAL), W::RefIsNull, W::I32And, W::I32Eqz]);
+        // Fixed ISO formatters can have a non-ISO override on an ordinary LocalDate.
+        field(class, CHRONOLOGY, 0, code);
+        let iso_class = linker.classes.load_builtin(IsoChronology.builtin());
         code.extend([
-            W::LocalGet(1),
-            W::RefTestNonNull(HeapType::Concrete(linker.classes.load_builtin(owner))),
+            W::RefTestNullable(HeapType::Concrete(iso_class)),
+            W::I32Eqz,
+            W::I32Or,
         ]);
+        // Optional offsets depend on the fields exposed by the source temporal.
+        field(class, STYLE, 0, code);
+        code.extend([W::I32Const(abi::ISO_OPTIONAL_DATE), W::I32GeS, W::I32Or]);
+        // Unknown ChronoLocalDate implementations have no built-in payload layout.
+        // The fixed ISO fast path only knows LocalDate and ZonedDateTime.
+        for owner in [local_date::Class::Date.builtin(), Zoned.builtin()] {
+            code.extend([
+                W::LocalGet(1),
+                W::RefTestNonNull(HeapType::Concrete(linker.classes.load_builtin(owner))),
+            ]);
+        }
+        code.extend([W::I32Or, W::I32Eqz, W::I32Or, W::If(BlockType::Empty)]);
     }
-    code.extend([W::I32Or, W::I32Eqz, W::I32Or, W::If(BlockType::Empty)]);
     adjust_temporal(class, linker, code)?;
     let parsed = linker.classes.load_builtin(Parsed.builtin());
     code.extend([
@@ -747,37 +760,41 @@ pub(super) fn render<R: Read + Seek>(
     code.extend([W::I32Or, W::LocalSet(AVAILABLE)]);
     provider_override(class, linker, code)?;
     code.push(W::End);
-    field(class, fields::FORMAT_FIELDS, 0, code);
-    code.extend([
-        W::RefIsNull,
-        W::LocalGet(AVAILABLE),
-        W::I32Const(pattern::APPLICATION),
-        W::I32And,
-        W::I32Eqz,
-    ]);
-    // ISO week dates are computed from the epoch day rather than Y/M/D.
-    field(class, STYLE, 0, code);
-    code.extend([
-        W::I32Const(abi::ISO_WEEK_DATE),
-        W::I32Eq,
-        W::I32Or,
-        W::I32And,
-        W::If(BlockType::Empty),
-    ]);
-    empty_chars(linker, code)?;
-    field(class, STYLE, 0, code);
-    field(class, PROGRAM, 0, code);
+    if append.is_none() {
+        field(class, fields::FORMAT_FIELDS, 0, code);
+        code.extend([
+            W::RefIsNull,
+            W::LocalGet(AVAILABLE),
+            W::I32Const(pattern::APPLICATION),
+            W::I32And,
+            W::I32Eqz,
+        ]);
+        // ISO week dates are computed from the epoch day rather than Y/M/D.
+        field(class, STYLE, 0, code);
+        code.extend([
+            W::I32Const(abi::ISO_WEEK_DATE),
+            W::I32Eq,
+            W::I32Or,
+            W::I32And,
+            W::If(BlockType::Empty),
+        ]);
+        empty_chars(linker, code)?;
+        field(class, STYLE, 0, code);
+        field(class, PROGRAM, 0, code);
+        render_arguments(linker, code)?;
+        code.extend([
+            W::Call(linker.import(Import::ZonedPatternFormatFrom)),
+            W::LocalSet(STATUS),
+            W::StructNew(linker.runtime_string()),
+            W::LocalSet(TEXT),
+            W::Else,
+        ]);
+    }
     render_arguments(linker, code)?;
-    code.extend([
-        W::Call(linker.import(Import::ZonedPatternFormatFrom)),
-        W::LocalSet(STATUS),
-        W::StructNew(linker.runtime_string()),
-        W::LocalSet(TEXT),
-        W::Else,
-    ]);
-    render_arguments(linker, code)?;
-    fields::render(class, linker, locals, code)?;
-    code.push(W::End);
+    fields::render(class, append, linker, locals, code)?;
+    if append.is_none() {
+        code.push(W::End);
+    }
     for (status, class) in [
         (1, Builtin::DateTimeException),
         (2, UnsupportedField.builtin()),
@@ -796,7 +813,11 @@ pub(super) fn render<R: Read + Seek>(
         ));
         code.extend([W::Throw(TAG), W::End]);
     }
-    code.extend([W::LocalGet(TEXT), W::Return, W::End]);
+    if let Some(append) = append {
+        code.extend([W::LocalGet(2), W::LocalGet(TEXT), W::Call(append), W::Drop, W::Return]);
+    } else {
+        code.extend([W::LocalGet(TEXT), W::Return, W::End]);
+    }
     Ok(())
 }
 
@@ -1392,6 +1413,7 @@ impl Localized {
         push_resolver("SMART", linker, code);
         code.push(W::RefNull(NULL_REF));
         decimal::standard(linker, code);
+        code.push(W::RefNull(NULL_REF));
         code.push(W::StructNew(linker.builtin_instance(Formatter.builtin())));
         Ok(vec![PAYLOAD])
     }

@@ -807,6 +807,7 @@ pub(super) struct Registry {
     pub(super) invoked_owners: BTreeSet<u32>,
     pub unrestricted_construct: bool,
     pub no_arg_construct: bool,
+    pub provider_construct: bool,
     pub bean_readers: bool,
     pub bean_arities: u8,
     pub custom_bean_accessors: bool,
@@ -882,6 +883,7 @@ struct AdapterScan {
     annotation_members: Option<u32>,
     unrestricted_construct: bool,
     no_arg_construct: bool,
+    provider_construct: bool,
     unrestricted: bool,
 }
 
@@ -1097,18 +1099,20 @@ impl Registry {
         reference: &MethodRef,
         linker: &mut Linker<R>,
     ) -> Result<u32> {
-        let (position, (access, declaration)) = linker
-            .reflected_declarations(owner, Kind::Method)
-            .into_iter()
-            .enumerate()
-            .find(|(_, (_, method))| method == reference)
+        let declarations = linker.proxy_declarations(owner);
+        let position = declarations
+            .positions(Some((&reference.name, &reference.descriptor)))
+            .find(|&i| declarations.methods[i].1 == *reference)
             .with_context(|| {
                 format!(
                     "missing reflected method {}.{}",
                     reference.class, reference.name
                 )
             })?;
-        self.insert_member(owner, Kind::Method, position, access, declaration, linker)
+        let (access, declaration) = &declarations.methods[position];
+        self.insert_member(
+            owner, Kind::Method, position, *access, declaration.clone(), linker,
+        )
     }
 
     pub(super) fn force_field<R: Read + Seek>(
@@ -1605,15 +1609,22 @@ impl Registry {
                 && self.adapter_scan.unrestricted == unrestricted
                 && self.adapter_scan.unrestricted_construct == self.unrestricted_construct
                 && self.adapter_scan.no_arg_construct == self.no_arg_construct
+                && self.adapter_scan.provider_construct == self.provider_construct
             {
                 self.adapter_scan.members
             } else {
                 0
             };
-            // Open Method.invoke in a WAR can enumerate the entire SDK. Keep
-            // scoped lookups and already linked adapters on the direct path.
-            let runtime_methods =
-                unrestricted && portable_fields && linker.servlet_deployment().is_some();
+            // Model descriptors can select public SDK methods by name even
+            // in a standalone JAR. EL shares model_operations, but should not
+            // change dispatch for a deployment without RequiredModelMBean.
+            let runtime_methods = portable_fields
+                && ((unrestricted && linker.servlet_deployment().is_some())
+                    || (self.model_operations
+                        && invoke_callers.iter().any(|&caller| {
+                            linker.classes.name(caller)
+                                == "javax/management/modelmbean/RequiredModelMBean"
+                        })));
             #[cfg(test)]
             let runtime_methods = runtime_methods && !super::link::size_profile::baseline();
             let record = self.record_methods.then(|| linker.classes.load_builtin(Builtin::Record));
@@ -1631,8 +1642,10 @@ impl Registry {
                     if call == Call::Construct
                         && !self.unrestricted_construct
                         && !(self.no_arg_construct && member.reference.descriptor == "()V")
-                        && (member.access & PUBLIC == 0
-                            || member.reference.descriptor != "(Ljava/lang/String;)V")
+                        && !(member.access & PUBLIC != 0
+                            && (member.reference.descriptor == "(Ljava/lang/String;)V"
+                                || (self.provider_construct
+                                    && matches!(member.params.as_slice(), [] | [Type::Reference(_)]))))
                     {
                         continue;
                     }
@@ -1709,6 +1722,11 @@ impl Registry {
                             && call == Call::Invoke
                             && member.access & PUBLIC != 0
                             && linker.classes.builtin(member.owner).is_some()
+                            // Object.getClass needs the current image's class mirrors.
+                            // A separate adapter can break subsequent lookups of
+                            // application methods on the same Model MBean.
+                            && !(linker.classes.builtin(member.owner) == Some(Builtin::Object)
+                                && member.reference.name == "getClass")
                             && (member.access & (STATIC | FINAL) != 0
                                 || linker.classes.access(member.owner) & FINAL != 0)
                             && !self.named_methods.contains(&member.reference.name)
@@ -1764,6 +1782,7 @@ impl Registry {
                 annotation_members: self.annotation_members,
                 unrestricted_construct: self.unrestricted_construct,
                 no_arg_construct: self.no_arg_construct,
+                provider_construct: self.provider_construct,
                 unrestricted,
             };
             for &(caller, _) in &self.invokes {

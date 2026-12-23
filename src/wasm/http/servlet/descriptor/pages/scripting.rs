@@ -7,6 +7,7 @@ use crate::java::compiler::emit::jsp::{
 
 mod dispatch;
 mod element;
+mod resolver;
 mod setter;
 mod tag_file;
 use crate::java::compiler::{
@@ -387,6 +388,13 @@ impl Page<'_> {
     // Keep Java statements and surrounding Java locals in the same frame.
     // All generated locals include the loop id for nested and sibling tags.
     pub(super) fn push_loop(&mut self, mut spec: Box<Iteration>, body: Vec<Part>) -> Result<()> {
+        let deferred = spec.binds_variable();
+        self.unbound_deferred |= spec.deferred.is_some() && !deferred;
+        let bind = spec.binding_method();
+        if deferred {
+            self.custom_tags = true;
+            self.deferred_names.insert(spec.var.clone().context("missing deferred loop variable")?);
+        }
         if !self.open.is_empty() || !body.iter().any(scripted) {
             self.parts.push(Part::Loop(spec, body));
             return Ok(());
@@ -407,7 +415,13 @@ impl Page<'_> {
         self.script("scriptlet", "{")?;
         if items || status.is_some() {
             let cursor = self.script_value(ScriptValue::Loop(spec))?;
-            self.script("scriptlet", &format!("Object _jwcCursor{id} = {cursor};"))?;
+            if deferred {
+                self.script("scriptlet", &format!(
+                    "DeferredLoop _jwcLoop{id} = (DeferredLoop){cursor}; Object _jwcCursor{id} = _jwcLoop{id}.cursor;"
+                ))?;
+            } else {
+                self.script("scriptlet", &format!("Object _jwcCursor{id} = {cursor};"))?;
+            }
         }
         let mut supplied = Vec::new();
         for (key, value, default, min) in bounds {
@@ -488,7 +502,9 @@ impl Page<'_> {
         if items || scoped {
             self.script("scriptlet", &format!("Object _jwcCurrent{id} = {current};"))?;
         }
-        if let Some(name) = &name {
+        if deferred {
+            self.script("scriptlet", &format!("_jwcLoop{id}.{bind}((int){var});"))?;
+        } else if let Some(name) = &name {
             self.script(
                 "scriptlet",
                 &format!("pageContext.setAttribute({name}, _jwcCurrent{id});"),
@@ -534,6 +550,9 @@ impl Page<'_> {
         self.script("scriptlet", "}")?;
         if scoped {
             self.script("scriptlet", "} finally {")?;
+            if deferred {
+                self.script("scriptlet", &format!("_jwcLoop{id}.restore();"))?;
+            }
             for key in name.iter().chain(&status) {
                 self.script(
                     "scriptlet",
@@ -832,8 +851,53 @@ impl Page<'_> {
 }
 
 #[derive(Default)]
-pub(super) struct Sources(Vec<(String, String, Vec<u16>)>);
+pub(super) struct Sources {
+    files: Vec<(String, String, Vec<u16>)>,
+    resolver_registration: Option<bool>,
+    resolver_candidates: Vec<usize>,
+}
+
 impl Sources {
+    fn scan_sources(&mut self, release: crate::java::JavaVersion) {
+        if self.resolver_registration != Some(true)
+            && self.resolver_candidates.drain(..)
+                .any(|i| resolver::in_source(&self.files[i].2, release))
+        {
+            self.resolver_registration = Some(true);
+        }
+    }
+
+    // Only unbound deferred loops need this information before script compilation.
+    pub(super) fn has_resolver<R: Read + Seek>(
+        &mut self,
+        archive: &mut BinaryArchive<R>,
+    ) -> Result<bool> {
+        let release = crate::java::JavaVersion::from_release(archive.target_release())
+            .context("unsupported JSP Java release")?;
+        self.scan_sources(release);
+        if let Some(found) = self.resolver_registration {
+            return Ok(found);
+        }
+        for (unit, entry) in super::application_classes(archive).1 {
+            if resolver::in_class(&archive.read_entry(unit, entry)?) {
+                self.resolver_registration = Some(true);
+                return Ok(true);
+            }
+        }
+        self.resolver_registration = Some(false);
+        Ok(false)
+    }
+
+    pub(super) fn deferred_loop(&mut self, path: &str) {
+        if !self.files.iter().any(|(_, name, _)| name == "DeferredLoop.java") {
+            self.files.push((
+                path.into(),
+                "DeferredLoop.java".into(),
+                include_str!("DeferredLoop.java").encode_utf16().collect(),
+            ));
+        }
+    }
+
     pub(super) fn add(
         &mut self,
         page: &str,
@@ -902,7 +966,12 @@ impl Sources {
             text.push_str("}\n");
         }
         text.push_str("}\n");
-        self.0.push((
+        // Do not tokenize unrelated scriptlets a second time. Unicode escapes
+        // may spell part of a method name, including inside a string literal.
+        if text.contains("ELResolver") || text.contains("JspApplicationContext") || text.contains('\\') {
+            self.resolver_candidates.push(self.files.len());
+        }
+        self.files.push((
             path.into(),
             format!("{name}.java"),
             text.encode_utf16().collect(),
@@ -910,49 +979,49 @@ impl Sources {
         Some(parent)
     }
     pub(super) fn compile<R: Read + Seek>(
-        self,
+        mut self,
         archive: &mut BinaryArchive<R>,
         classes: &mut BTreeMap<String, Vec<u8>>,
     ) -> Result<()> {
-        if self.0.is_empty() {
+        if self.files.is_empty() {
             return Ok(());
         }
-        let release = archive
-            .target_release()
-            .to_string()
-            .parse()
-            .map_err(anyhow::Error::msg)?;
+        let release = crate::java::JavaVersion::from_release(archive.target_release())
+            .context("unsupported JSP Java release")?;
         let mut cp = ClassPath::with_platform(release);
-        // Apply the runtime's class precedence before parsing any shadowed bytes.
-        let mut seen = std::collections::HashSet::new();
-        for unit in archive.class_unit_order() {
-            for entry in 0..archive.units()[unit].entries.len() {
-                let item = &archive.units()[unit].entries[entry];
-                if !item.is_class() || item.name.starts_with("META-INF/") {
-                    continue;
-                }
-                let name = item.name.strip_suffix(".class").unwrap();
-                if name.starts_with("java/")
-                    || crate::wasm::bytecode::declarations::runtime_class_exists(
-                        archive.target_release(),
-                        archive.opentelemetry,
-                        name,
-                    )
-                    || !seen.insert(name.to_owned())
-                {
-                    continue;
-                }
-                cp.add_class_directory(
-                    &[(item.name.clone(), archive.read_entry(unit, entry)?)],
-                    release,
-                    false,
-                )?;
+        let deferred = self.files.iter().position(|(_, name, _)| name == "DeferredLoop.java");
+        // Keep the full resolver chain reachable for application registrations,
+        // including those in JSP declarations and scriptlets.
+        if deferred.is_some() {
+            self.scan_sources(release);
+        }
+        for (unit, entry) in super::application_classes(archive).1 {
+            let name = archive.units()[unit].entries[entry].name.clone();
+            let bytes = archive.read_entry(unit, entry)?;
+            if deferred.is_some()
+                && self.resolver_registration.is_none()
+                && resolver::in_class(&bytes)
+            {
+                self.resolver_registration = Some(true);
             }
+            cp.add_class_directory(&[(name, bytes)], release, false)?;
+        }
+        if let Some(index) = deferred {
+            let reference = if self.resolver_registration == Some(true) {
+                include_str!("resolver/DeferredReference.java")
+            } else {
+                include_str!("DeferredReference.java")
+            };
+            self.files.push((
+                self.files[index].0.clone(),
+                "DeferredReference.java".into(),
+                reference.encode_utf16().collect(),
+            ));
         }
         // Compiler-only declaration. The implementation is a runtime builtin.
         let base:Vec<u16>="package javawc.internal; public abstract class HttpJspBase extends jakarta.servlet.http.HttpServlet implements jakarta.servlet.jsp.HttpJspPage { public void jspInit() {} public void jspDestroy() {} }".encode_utf16().collect();
         let mut files: Vec<_> = self
-            .0
+            .files
             .iter()
             .map(|(_, name, text)| SourceFile {
                 file_name: name,
@@ -971,16 +1040,16 @@ impl Sources {
         let outputs = emit::compile(&files, release, &cp).map_err(|err| {
             let path = err
                 .downcast_ref::<emit::CompileError>()
-                .and_then(|e| self.0.get(e.source_index))
+                .and_then(|e| self.files.get(e.source_index))
                 .map_or("JSP", |entry| entry.0.as_str());
             err.context(format!("compiling Java source in {path}"))
         })?;
         for out in outputs {
-            if out.source_index >= self.0.len() {
+            if out.source_index >= self.files.len() {
                 continue;
             }
             let prefix = self
-                .0
+                .files
                 .get(out.source_index)
                 .context("unknown JSP source")?
                 .1

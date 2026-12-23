@@ -244,12 +244,19 @@ impl Method {
                 W::LocalGet(value),
                 W::LocalGet(locale),
                 W::Call(factory),
+            ]);
+            date_format::defaults(class, Some(locale), true, linker, code)?;
+            code.extend([
                 W::LocalGet(compiled),
                 W::LocalGet(raw),
                 cast(chars),
                 W::StructNew(linker.runtime_string()),
                 W::I64Const(0),
                 W::I32Const(i32::MIN),
+            ]);
+            date_format::defaults(class, Some(locale), false, linker, code)?;
+            code.extend([
+                W::LocalGet(locale),
                 W::StructNew(date),
                 W::LocalSet(value),
                 W::End,

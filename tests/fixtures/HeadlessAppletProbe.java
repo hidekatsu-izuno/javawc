@@ -25,6 +25,7 @@ public class HeadlessAppletProbe implements AppletInitializer, AppletStub {
     public static void main(String[] args) throws Exception {
         HeadlessAppletProbe callbacks = new HeadlessAppletProbe();
         System.out.println(Applet.class.getSuperclass().getName());
+        System.out.println(Applet.class.getDeclaredMethod("getLocale").getReturnType().getName());
         Class<?> context = Sample.contextClass();
         System.out.println(context.getSuperclass().getName());
         System.out.println(context.getDeclaredConstructor(Applet.class).getParameterCount());

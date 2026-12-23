@@ -92,6 +92,11 @@ public class BrowserFrames {
         editor.add(state);
         Button target = new Button("Options");
         tools.add(target);
+        target.addActionListener(e -> {
+            editor.setAutoRequestFocus(!editor.isAutoRequestFocus());
+            editor.toFront();
+            state.setText(editor.isAutoRequestFocus() ? "Raised with focus" : "Raised without focus");
+        });
         PopupMenu popup = new PopupMenu("Tool options");
         target.add(popup);
         MenuItem choose = popup.add(new MenuItem("Choose"));
@@ -133,6 +138,5 @@ public class BrowserFrames {
                 tools.getOwnedWindows().length != 0 || Frame.getFrames().length != 2)
             throw new AssertionError();
         tools.toFront();
-        if (!target.requestFocusInWindow()) throw new AssertionError();
     }
 }

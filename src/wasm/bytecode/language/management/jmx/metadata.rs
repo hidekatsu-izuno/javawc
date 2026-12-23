@@ -1,4 +1,6 @@
-//! Persistent fields of MBean metadata and notification filters. The descriptor is custom stream data.
+//! Persistent fields of MBean metadata, relations and notification filters.
+use super::monitor::Class::MonitorNotification;
+use super::relation::Class as Rel;
 use super::{Class, Class::*, builtin};
 use crate::wasm::bytecode::{
     exceptions::Builtin,
@@ -8,10 +10,126 @@ use crate::wasm::bytecode::{
 pub(in crate::wasm::bytecode) const CUSTOM: [(Builtin, u32); 2] =
     [(builtin(Feature), 2), (builtin(Info), 6)];
 pub(in crate::wasm::bytecode) const DESCRIPTOR_INTERFACE: Builtin = builtin(Class::Descriptor);
+pub(in crate::wasm::bytecode) const PRINCIPAL: Builtin = builtin(JmxPrincipal);
+pub(in crate::wasm::bytecode) const REMOTE_NOTIFICATIONS: [Builtin; 2] =
+    [builtin(TargetedNotification), builtin(NotificationResult)];
 
 pub(in crate::wasm::bytecode) fn descriptor(k: Class) -> Option<Descriptor> {
     let (uid, fields): (i64, Fields) = match k {
+        Instance => (
+            -4099952623687795850,
+            &[
+                ("className", "Ljava/lang/String;"),
+                ("name", "Ljavax/management/ObjectName;"),
+            ],
+        ),
+        JmxPrincipal => (-4184480100214577411, &[("name", "Ljava/lang/String;")]),
+        AttributeList => (-4077085769279709076, &[]),
+        // Role lists inherit ArrayList's stream data. Their typeSafe and
+        // tainted flags are transient, including after asList() was called.
+        Relation(Rel::RoleList) => (5568344346499649313, &[]),
+        Relation(Rel::RoleUnresolvedList) => (4054902803091433324, &[]),
+        Relation(Rel::Role) => (
+            -279985518429862552,
+            &[
+                ("name", "Ljava/lang/String;"),
+                ("objectNameList", "Ljava/util/List;"),
+            ],
+        ),
+        Relation(Rel::RoleUnresolved) => (
+            -48350262537070138,
+            &[
+                ("problemType", "I"),
+                ("roleName", "Ljava/lang/String;"),
+                ("roleValue", "Ljava/util/List;"),
+            ],
+        ),
+        Relation(Rel::RoleResult) => (
+            -6304063118040985512,
+            &[
+                ("roleList", "Ljavax/management/relation/RoleList;"),
+                (
+                    "unresolvedRoleList",
+                    "Ljavax/management/relation/RoleUnresolvedList;",
+                ),
+            ],
+        ),
+        Relation(Rel::RoleInfo) => (
+            2504952983494636987,
+            &[
+                ("isReadable", "Z"),
+                ("isWritable", "Z"),
+                ("maxDegree", "I"),
+                ("minDegree", "I"),
+                ("description", "Ljava/lang/String;"),
+                ("name", "Ljava/lang/String;"),
+                ("referencedMBeanClassName", "Ljava/lang/String;"),
+            ],
+        ),
+        Relation(Rel::RelationTypeSupport) => (
+            4611072955724144607,
+            &[
+                ("isInRelationService", "Z"),
+                ("roleName2InfoMap", "Ljava/util/Map;"),
+                ("typeName", "Ljava/lang/String;"),
+            ],
+        ),
+        ChangeNotification => (
+            535176054565814134,
+            &[
+                ("attributeName", "Ljava/lang/String;"),
+                ("attributeType", "Ljava/lang/String;"),
+                ("newValue", "Ljava/lang/Object;"),
+                ("oldValue", "Ljava/lang/Object;"),
+            ],
+        ),
+        ServerNotification => (
+            2876477500475969677,
+            &[("objectName", "Ljavax/management/ObjectName;")],
+        ),
+        TimerNotification => (
+            1798492029603825750,
+            &[("notificationID", "Ljava/lang/Integer;")],
+        ),
+        Monitor(MonitorNotification) => (
+            -4608189663661929204,
+            &[
+                ("derivedGauge", "Ljava/lang/Object;"),
+                ("observedAttribute", "Ljava/lang/String;"),
+                ("observedObject", "Ljavax/management/ObjectName;"),
+                ("trigger", "Ljava/lang/Object;"),
+            ],
+        ),
+        ConnectionNotification => (
+            -2331308725952627538,
+            &[("connectionId", "Ljava/lang/String;")],
+        ),
+        TargetedNotification => (
+            7676132089779300926,
+            &[
+                ("id", "Ljava/lang/Integer;"),
+                ("notif", "Ljavax/management/Notification;"),
+            ],
+        ),
+        NotificationResult => (
+            1191800228721395279,
+            &[
+                ("earliestSequenceNumber", "J"),
+                ("nextSequenceNumber", "J"),
+                (
+                    "targetedNotifications",
+                    "[Ljavax/management/remote/TargetedNotification;",
+                ),
+            ],
+        ),
         FilterSupport => (6579080007561786969, &[("enabledTypes", "Ljava/util/List;")]),
+        ServerFilter => (
+            2605900539589789736,
+            &[
+                ("deselectedNames", "Ljava/util/List;"),
+                ("selectedNames", "Ljava/util/List;"),
+            ],
+        ),
         ChangeFilter => (
             -6347317584796410029,
             &[("enabledAttributes", "Ljava/util/Vector;")],
@@ -62,13 +180,57 @@ pub(in crate::wasm::bytecode) fn descriptor(k: Class) -> Option<Descriptor> {
     Some(Descriptor {
         uid,
         fields,
-        custom: matches!(k, Feature | Info),
+        custom: matches!(
+            k,
+            Feature
+                | Info
+                | ServerFilter
+                | Relation(
+                    Rel::Role
+                        | Rel::RoleUnresolved
+                        | Rel::RoleInfo
+                        | Rel::RoleResult
+                        | Rel::RelationTypeSupport
+                )
+        ),
     })
 }
 
 pub(in crate::wasm::bytecode) fn slot(k: Class, name: &str) -> Option<u32> {
     Some(match (k, name) {
+        (Instance | JmxPrincipal, "name") => 0,
+        (Instance, "className") => 1,
+        (Relation(Rel::Role | Rel::RoleInfo), "name")
+        | (Relation(Rel::RoleUnresolved), "roleName")
+        | (Relation(Rel::RoleResult), "roleList")
+        | (Relation(Rel::RelationTypeSupport), "typeName") => 0,
+        (Relation(Rel::Role), "objectNameList")
+        | (Relation(Rel::RoleUnresolved), "roleValue")
+        | (Relation(Rel::RoleResult), "unresolvedRoleList")
+        | (Relation(Rel::RoleInfo), "referencedMBeanClassName")
+        | (Relation(Rel::RelationTypeSupport), "roleName2InfoMap") => 1,
+        (Relation(Rel::RoleUnresolved), "problemType")
+        | (Relation(Rel::RoleInfo), "isReadable")
+        | (Relation(Rel::RelationTypeSupport), "isInRelationService") => 2,
+        (Relation(Rel::RoleInfo), "isWritable") => 3,
+        (Relation(Rel::RoleInfo), "minDegree") => 4,
+        (Relation(Rel::RoleInfo), "maxDegree") => 5,
+        (Relation(Rel::RoleInfo), "description") => 6,
+        (ChangeNotification, "attributeName")
+        | (ServerNotification, "objectName")
+        | (TimerNotification, "notificationID")
+        | (Monitor(MonitorNotification), "observedObject")
+        | (ConnectionNotification, "connectionId") => 7,
+        (ChangeNotification, "attributeType")
+        | (Monitor(MonitorNotification), "observedAttribute") => 8,
+        (ChangeNotification, "oldValue") | (Monitor(MonitorNotification), "derivedGauge") => 9,
+        (ChangeNotification, "newValue") | (Monitor(MonitorNotification), "trigger") => 10,
+        (TargetedNotification, "notif") | (NotificationResult, "earliestSequenceNumber") => 0,
+        (TargetedNotification, "id") | (NotificationResult, "nextSequenceNumber") => 1,
+        (NotificationResult, "targetedNotifications") => 2,
         (FilterSupport, "enabledTypes") | (ChangeFilter, "enabledAttributes") => 0,
+        (ServerFilter, "selectedNames") => 1,
+        (ServerFilter, "deselectedNames") => 2,
         (Feature, "name") | (Info, "className") => 0,
         (Feature | Info, "description") => 1,
         (Info, "attributes") => 2,

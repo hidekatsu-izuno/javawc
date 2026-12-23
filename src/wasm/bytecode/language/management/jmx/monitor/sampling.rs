@@ -19,6 +19,7 @@ const STATUS: u32 = 3;
 const LIMIT: u32 = 4;
 const EXCEEDED: u32 = 5;
 const ERRORS: u32 = 6;
+const POSITION: u32 = 7;
 fn store(class: u32, field: u32) -> W<'static> {
     W::StructSet {
         struct_type_index: class,
@@ -122,6 +123,7 @@ pub(super) fn add<R: Read + Seek>(
         W::End,
         NULL,
         W::I32Const(0),
+        W::I32Const(0),
         W::StructNew(l.builtin_instance(builtin(Reading))),
         W::Call(virtual_call(
             MAP,
@@ -194,6 +196,32 @@ const AUX: u32 = 17;
 const POS: u32 = 18;
 const END: u32 = 19;
 const PART: u32 = 20;
+// Keep the protected legacy view in sync with the authoritative reading.
+fn mirror_flags<R: Read + Seek>(
+    base: u32,
+    owner: u32,
+    row: u32,
+    index: u32,
+    l: &mut Linker<R>,
+    c: &mut Vec<W<'static>>,
+) -> Result<()> {
+    let ints = l.classes.load("[I")?;
+    let reading = l.classes.load_builtin(builtin(Reading));
+    field(base, FLAGS, owner, c);
+    c.extend([cast(ints), W::LocalGet(index)]);
+    field(reading, ERRORS, row, c);
+    c.extend([
+        W::ArraySet(ints),
+        W::LocalGet(index),
+        W::I32Eqz,
+        W::If(BlockType::Empty),
+        W::LocalGet(owner),
+        cast(base),
+    ]);
+    field(reading, ERRORS, row, c);
+    c.extend([store(base, NOTIFIED), W::End]);
+    Ok(())
+}
 fn set_row(row: u32, key: u32, value: W<'static>, c: &mut Vec<W<'static>>) {
     c.extend([W::LocalGet(ROW), cast(row), value, store(row, key)]);
 }
@@ -290,10 +318,15 @@ pub(super) fn poll<R: Read + Seek>(
         W::BrIf(0),
     ]);
     alarm::validate(reading, l, c)?;
+    // Cached positions track additions and removals made by callback code.
+    field(reading, POSITION, ROW, c);
+    c.push(W::LocalSet(POS));
     c.extend([W::LocalGet(ERROR), W::If(BlockType::Empty)]);
     alarm::failure(reading, c);
+    mirror_flags(base, OWNER, ROW, POS, l, c)?;
     c.push(W::Else);
     set_row(reading, ERRORS, W::I32Const(0), c);
+    mirror_flags(base, OWNER, ROW, POS, l, c)?;
     c.extend([W::LocalGet(ROW), cast(reading)]);
     now(l, c);
     c.push(store(reading, STAMP));

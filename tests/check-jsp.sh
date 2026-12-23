@@ -18,13 +18,34 @@ PY
 }
 reject() {
     package
-    if "$cli" compile "$work/app.war" -o "$work/app.wasm" >"$work/log" 2>&1; then
+    if "$cli" wasm "$work/app.war" -o "$work/app.wasm" >"$work/log" 2>&1; then
         echo "Unexpected success for $1" >&2
         exit 1
     fi
     grep -Fq "$1" "$work/log" || { cat "$work/log" >&2; exit 1; }
 }
 echo '<web-app version="6.1"/>' >"$work/app/WEB-INF/web.xml"
+printf '%s\n' 'before' '#{param.name}' >"$work/app/index.jsp"
+reject 'deferred expression in JSP template text'
+# Fixed deferred sources must not pull the general EL parser and bean
+# introspection into a WAR. Compare like-for-like with the same CLI.
+cat > "$work/app/index.jsp" <<'JSP'
+<%@ taglib prefix="c" uri="jakarta.tags.core" %>
+<% /* addELResolver is not called here. */ String note = "no ELResolver"; %>
+<c:forEach items="${paramValues.q}" var="row">${row}</c:forEach>
+<c:forTokens items="${param.q}" delims="," var="word">${word}</c:forTokens>
+JSP
+package
+"$cli" wasm --java-version 25 "$work/app.war" -o "$work/ordinary.wasm"
+sed -i 's/items="\${/items="#{/g' "$work/app/index.jsp"
+package
+"$cli" wasm --java-version 25 "$work/app.war" -o "$work/deferred.wasm"
+ordinary=$(wc -c < "$work/ordinary.wasm")
+deferred=$(wc -c < "$work/deferred.wasm")
+if (( deferred > ordinary + 1048576 )); then
+    echo "Unexpected fixed JSTL loop overhead ($ordinary -> $deferred bytes)" >&2
+    exit 1
+fi
 for content in scriptless empty; do
     sed "s@<body-content>JSP</body-content>@<body-content>$content</body-content>@" \
         tests/fixtures/scriptClassic.tld > "$work/app/WEB-INF/restricted.tld"
@@ -79,7 +100,7 @@ printf '<%%@ page pageEncoding="Shift_JIS" %%>\x87\x40' >"$work/app/index.jsp"
 reject '/index.jsp: invalid Shift_JIS input'
 printf '<%%@ page pageEncoding="windows-31j" %%>\x87\x40' >"$work/app/index.jsp"
 package
-"$cli" compile "$work/app.war" -o "$work/app.wasm"
+"$cli" wasm "$work/app.war" -o "$work/app.wasm"
 printf '<%%@ page pageEncoding="windows-1252" %%>\x81' >"$work/app/index.jsp"
 reject '/index.jsp: invalid windows-1252 input'
 cat >"$work/app/index.jsp" <<'JSP'
@@ -157,7 +178,7 @@ echo '${(x -> )(1)}' >"$work/app/WEB-INF/part.jspf"
 reject 'missing EL operand'
 echo '\${1+=2} ${1 += 2} ${1 != 2} ${1 >= 2} ${1 <= 2} ${1 == 2}' >"$work/app/WEB-INF/part.jspf"
 package
-"$cli" compile "$work/app.war" -o "$work/app.wasm"
+"$cli" wasm "$work/app.war" -o "$work/app.wasm"
 # Constant folding must still validate unreachable expressions.
 echo '${false && items[]}' >"$work/app/WEB-INF/part.jspf"
 reject 'missing EL operand'
@@ -167,7 +188,7 @@ echo '${param.x * }' >"$work/app/WEB-INF/part.jspf"
 reject 'missing EL operand'
 echo '${empty param.name}:${empty initParam.name}:${true}:${null}:${-123}' >"$work/app/WEB-INF/part.jspf"
 package
-"$cli" compile "$work/app.war" -o "$work/app.wasm"
+"$cli" wasm "$work/app.war" -o "$work/app.wasm"
 echo 'value=${param.x} ${empty param.x} ${not empty param.name} ${!empty header.test} ${empty null} ${true} ${null} ${-123} ${applicationScope.title} ${initParam.name} ${pageContext.request.method}'  >"$work/app/WEB-INF/part.jspf"
 cat >>"$work/app/WEB-INF/part.jspf" <<'JSP'
 ${'a}b'}:${'can\'t'}:${"a\"b"}:${'a\\b'}:${empty 'a}b'}:${param['q}x']}
@@ -428,6 +449,6 @@ ${pageContext.servletContext['attributeNames'] == null}
 JSP
 package
 for version in 8 11 17 21 25; do
-    "$cli" compile --java-version "$version" "$work/app.war" -o "$work/app.wasm"
+    "$cli" wasm --java-version "$version" "$work/app.war" -o "$work/app.wasm"
 done
 echo 'PASS JSP translation and diagnostics'

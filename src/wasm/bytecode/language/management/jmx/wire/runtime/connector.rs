@@ -7,6 +7,7 @@ const ADDRESS: u32 = super::super::super::notifications::SUPPORT_FIELDS.len() as
 const ENV: u32 = ADDRESS + 1;
 const IMPL: u32 = ENV + 1;
 const STATE: u32 = IMPL + 1;
+const BOUND: u32 = STATE + 1;
 const EQUALS: &str = "(Ljava/lang/Object;)Z";
 const STARTS: &str = "(Ljava/lang/String;)Z";
 const JRMP_INIT: &str = "(ILjava/rmi/server/RMIClientSocketFactory;Ljava/rmi/server/RMIServerSocketFactory;Ljava/util/Map;)V";
@@ -245,23 +246,7 @@ pub(super) fn emit<R: Read + Seek>(
             ]);
             return Ok(vec![PAYLOAD; 6]);
         }
-        Stop => {
-            field(class, STATE, 0, c);
-            c.extend([
-                LocalSet(1),
-                LocalGet(0),
-                cast(class),
-                I32Const(2),
-                set(class, STATE),
-                LocalGet(1),
-                I32Const(1),
-                I32Eq,
-                If(BlockType::Empty),
-            ]);
-            field(class, IMPL, 0, c);
-            c.extend([Call(virtual_call(SERVER, "close", "()V", l)?), End]);
-            return Ok(vec![ValType::I32]);
-        }
+        Stop => return stop(class, l, c),
         Start => return start(class, l, c),
         _ => unreachable!(),
     }
@@ -531,6 +516,122 @@ fn active(class: u32, c: &mut Vec<W<'static>>) {
     c.extend([I32Const(1), I32Eq]);
 }
 
+// Resolve before exporting any endpoint. Local 1 is the MBeanServer,
+// 6 is the resolved loader and 7 is the optional registered name.
+fn server_loader<R: Read + Seek>(
+    class: u32,
+    l: &mut Linker<R>,
+    c: &mut Vec<W<'static>>,
+) -> Result<()> {
+    const E: BlockType = BlockType::Empty;
+    attribute(class, ENV, "jmx.remote.default.class.loader", l, c)?;
+    c.push(LocalSet(6));
+    attribute(class, ENV, "jmx.remote.default.class.loader.name", l, c)?;
+    c.extend([
+        LocalTee(7),
+        RefIsNull,
+        I32Eqz,
+        LocalGet(6),
+        RefIsNull,
+        I32Eqz,
+        I32And,
+    ]);
+    reject(
+        Builtin::IllegalArgumentException,
+        "Only one of jmx.remote.default.class.loader or jmx.remote.default.class.loader.name should be specified.",
+        l,
+        c,
+    );
+    for (local, kind, message) in [
+        (
+            6,
+            Builtin::ClassLoader,
+            "ClassLoader object is not an instance of java.lang.ClassLoader : ",
+        ),
+        (
+            7,
+            Builtin::by_name("javax/management/ObjectName").unwrap(),
+            "ClassLoader name is not an instance of javax.management.ObjectName : ",
+        ),
+    ] {
+        c.extend([LocalGet(local), RefIsNull, I32Eqz, If(E), LocalGet(local)]);
+        let ty = l.classes.load_builtin(kind);
+        l.type_test(ty, c);
+        c.extend([I32Eqz, If(E)]);
+        exceptions::throw_new_with_detail(
+            l.exception(Builtin::IllegalArgumentException),
+            [
+                Call(word(message, l)),
+                LocalGet(local),
+                Call(virtual_call(
+                    Builtin::Object,
+                    "getClass",
+                    "()Ljava/lang/Class;",
+                    l,
+                )?),
+                Call(virtual_call(Builtin::Class, "getName", STR, l)?),
+                Call(l.concatenate_strings(2)),
+            ],
+            c,
+        );
+        c.extend([End, End]);
+    }
+    c.extend([
+        LocalGet(6),
+        RefIsNull,
+        If(E),
+        LocalGet(7),
+        RefIsNull,
+        If(E),
+        Call(static_call(
+            class,
+            Builtin::Thread,
+            "currentThread",
+            "()Ljava/lang/Thread;",
+            l,
+        )?),
+        Call(virtual_call(
+            Builtin::Thread,
+            "getContextClassLoader",
+            GET_LOADER,
+            l,
+        )?),
+        LocalSet(6),
+        Else,
+        Block(E),
+    ]);
+    exceptions::open_catch(c);
+    c.extend([
+        LocalGet(1),
+        LocalGet(7),
+        Call(virtual_call(
+            jmx(Jmx::Server),
+            "getClassLoader",
+            "(Ljavax/management/ObjectName;)Ljava/lang/ClassLoader;",
+            l,
+        )?),
+        LocalSet(6),
+        Br(2),
+    ]);
+    exceptions::close_catch(c);
+    rethrow_unless(jmx(Jmx::InstanceNotFound), 7, l, c);
+    c.extend([
+        Call(word("ClassLoader not found: ", l)),
+        LocalGet(7),
+        Call(l.object_to_string()?),
+        Call(l.concatenate_strings(2)),
+        LocalSet(6),
+    ]);
+    c.extend(exceptions::new_throwable(
+        l.exception(Builtin::IllegalArgumentException),
+        LocalGet(7),
+        LocalGet(6),
+        true,
+    ));
+    c.extend([Throw(exceptions::TAG), End, End, End]);
+    Ok(())
+}
+
 fn start<R: Read + Seek>(
     class: u32,
     l: &mut Linker<R>,
@@ -553,28 +654,17 @@ fn start<R: Read + Seek>(
         c,
     );
     field(class, ADDRESS, 0, c);
-    c.extend([
-        LocalTee(2),
-        Call(virtual_call(URL, "getURLPath", STR, l)?),
-        Call(word("/jndi/", l)),
-        Call(virtual_call(Builtin::String, "startsWith", STARTS, l)?),
-    ]);
-    reject(
-        Builtin::IOException,
-        "JMX RMI directory binding is unavailable",
-        l,
-        c,
-    );
+    c.push(LocalSet(2));
     for key in [
         "jmx.remote.x.access.file",
         "jmx.remote.x.password.file",
         "jmx.remote.x.login.config",
-        "jmx.remote.default.class.loader.name",
     ] {
         attribute(class, ENV, key, l, c)?;
         c.extend([RefIsNull, I32Eqz]);
         reject(Builtin::UnsupportedOperationException, key, l, c);
     }
+    server_loader(class, l, c)?;
     field(class, IMPL, 0, c);
     c.extend([LocalTee(3), RefIsNull, If(BlockType::Empty)]);
     let (jrmp, init) = collections::constructor(class, wire(RMIJRMPServerImpl), JRMP_INIT, l)?;
@@ -592,7 +682,6 @@ fn start<R: Read + Seek>(
     }
     field(class, ENV, 0, c);
     c.push(Call(init));
-    put(class, IMPL, 3, c);
     let server = l.classes.load_builtin(SERVER);
     c.extend([
         End,
@@ -606,8 +695,8 @@ fn start<R: Read + Seek>(
         )?),
         LocalGet(3),
     ]);
-    attribute(class, ENV, "jmx.remote.default.class.loader", l, c)?;
     c.extend([
+        LocalGet(6),
         Call(virtual_call(
             SERVER,
             "setDefaultClassLoader",
@@ -621,7 +710,50 @@ fn start<R: Read + Seek>(
         LocalGet(3),
         Call(virtual_call_from(class, SERVER, "export", "()V", l)?),
     ]);
+    // Directory operations reuse locals 2 and 3. Keep the exported server
+    // in 1 until registration succeeds, so a retry can create a fresh server.
+    c.extend([LocalGet(3), LocalSet(1)]);
     exceptions::open_catch(c);
+    const STUB: u32 = 8;
+    const REBIND: u32 = 9;
+    c.extend([
+        LocalGet(3),
+        Call(virtual_call(SERVER, "toStub", "()Ljava/rmi/Remote;", l)?),
+        LocalSet(STUB),
+    ]);
+    directory::check_server(STUB, l, c);
+    c.extend([
+        LocalGet(2),
+        Call(virtual_call(URL, "getURLPath", STR, l)?),
+        LocalTee(directory::NAME),
+        Call(word("/jndi/", l)),
+        Call(virtual_call(Builtin::String, "startsWith", STARTS, l)?),
+        If(BlockType::Empty),
+        LocalGet(directory::NAME),
+        I32Const(6),
+        Call(virtual_call(
+            Builtin::String,
+            "substring",
+            "(I)Ljava/lang/String;",
+            l,
+        )?),
+        LocalSet(directory::NAME),
+    ]);
+    attribute(class, ENV, "jmx.remote.jndi.rebind", l, c)?;
+    directory::boolean(l, c)?;
+    c.push(LocalSet(REBIND));
+    directory::perform(
+        class,
+        ENV,
+        directory::Action::Bind {
+            stub: STUB,
+            rebind: REBIND,
+        },
+        l,
+        c,
+    )?;
+    put(class, BOUND, directory::NAME, c);
+    c.push(Else);
     let bytes = Builtin::by_name("java/io/ByteArrayOutputStream").unwrap();
     let output = Builtin::ObjectOutputStream;
     let (bt, binit) = collections::constructor(class, bytes, "()V", l)?;
@@ -635,8 +767,7 @@ fn start<R: Read + Seek>(
         LocalGet(4),
         Call(oinit),
         LocalGet(5),
-        LocalGet(3),
-        Call(virtual_call(SERVER, "toStub", "()Ljava/rmi/Remote;", l)?),
+        LocalGet(STUB),
         Call(virtual_call(
             output,
             "writeObject",
@@ -681,6 +812,8 @@ fn start<R: Read + Seek>(
         Call(init),
     ]);
     put(class, ADDRESS, 6, c);
+    c.push(End);
+    put(class, IMPL, 1, c);
     c.extend([
         LocalGet(0),
         cast(class),
@@ -689,14 +822,101 @@ fn start<R: Read + Seek>(
         Return,
     ]);
     exceptions::close_catch(c);
+    // Preserve the original registration failure if cleanup also fails.
+    c.extend([LocalSet(4), Block(BlockType::Empty)]);
+    exceptions::open_catch(c);
     c.extend([
-        LocalSet(4),
+        LocalGet(1),
+        Call(virtual_call(SERVER, "close", "()V", l)?),
+        Br(2),
+    ]);
+    exceptions::close_catch(c);
+    rethrow_unless(Builtin::Exception, 3, l, c);
+    c.extend([End, LocalGet(4), Throw(exceptions::TAG)]);
+    let mut locals = vec![PAYLOAD; 8];
+    locals.push(ValType::I32);
+    Ok(locals)
+}
+
+fn rethrow_unless<R: Read + Seek>(
+    kind: Builtin,
+    local: u32,
+    l: &mut Linker<R>,
+    c: &mut Vec<W<'static>>,
+) {
+    c.push(LocalTee(local));
+    let ty = l.classes.load_builtin(kind);
+    l.type_test(ty, c);
+    c.extend([
+        I32Eqz,
+        If(BlockType::Empty),
+        LocalGet(local),
+        Throw(exceptions::TAG),
+        End,
+    ]);
+}
+
+fn stop<R: Read + Seek>(
+    class: u32,
+    l: &mut Linker<R>,
+    c: &mut Vec<W<'static>>,
+) -> Result<Vec<ValType>> {
+    const E: BlockType = BlockType::Empty;
+    field(class, STATE, 0, c);
+    c.extend([
+        I32Const(2),
+        I32Eq,
+        If(E),
+        Return,
+        End,
+        LocalGet(0),
+        cast(class),
+        I32Const(2),
+        set(class, STATE),
+    ]);
+    // Stop is final even if close or unbind fails. Preserve the first IOException.
+    field(class, IMPL, 0, c);
+    c.extend([LocalTee(3), RefIsNull, I32Eqz, If(E), Block(E)]);
+    exceptions::open_catch(c);
+    c.extend([
         LocalGet(3),
         Call(virtual_call(SERVER, "close", "()V", l)?),
-        LocalGet(4),
-        Throw(exceptions::TAG),
+        Br(2),
     ]);
-    Ok(vec![PAYLOAD; 6])
+    exceptions::close_catch(c);
+    rethrow_unless(Builtin::IOException, 1, l, c);
+    c.extend([End, End]);
+    field(class, BOUND, 0, c);
+    c.extend([
+        LocalTee(directory::NAME),
+        RefIsNull,
+        I32Eqz,
+        If(E),
+        Block(E),
+    ]);
+    exceptions::open_catch(c);
+    directory::perform(class, ENV, directory::Action::Unbind, l, c)?;
+    c.push(Br(2));
+    exceptions::close_catch(c);
+    rethrow_unless(Builtin::IOException, 2, l, c);
+    c.extend([
+        LocalGet(1),
+        RefIsNull,
+        If(E),
+        LocalGet(2),
+        LocalSet(1),
+        End,
+        End,
+        End,
+        LocalGet(1),
+        RefIsNull,
+        I32Eqz,
+        If(E),
+        LocalGet(1),
+        Throw(exceptions::TAG),
+        End,
+    ]);
+    Ok(vec![PAYLOAD; 7])
 }
 
 pub(super) fn new_client<R: Read + Seek>(

@@ -34,6 +34,7 @@ mod pkcs12_attribute;
 pub(super) mod pkix_error;
 mod pkix_parameters;
 mod revocation;
+mod cert_text;
 mod policy_qualifier;
 mod random;
 mod drbg;
@@ -455,6 +456,7 @@ pub(super) enum Class {
     CertPathChecker,
     PkixChecker,
     PkixRevocationChecker,
+    ProviderRevocationChecker,
     PkixRevocationOption,
     PkixParameters,
     PkixBuilderParameters,
@@ -913,6 +915,7 @@ impl Class {
         CertPathChecker,
         PkixChecker,
         PkixRevocationChecker,
+        ProviderRevocationChecker,
         PkixRevocationOption,
         PkixParameters,
         PkixBuilderParameters,
@@ -1366,6 +1369,7 @@ impl Class {
             CertPathParameters => "java/security/cert/CertPathParameters",
             CertPathChecker => "java/security/cert/CertPathChecker",
             PkixChecker => "java/security/cert/PKIXCertPathChecker",
+            ProviderRevocationChecker => "sun/security/provider/certpath/RevocationChecker",
             PkixRevocationChecker => "java/security/cert/PKIXRevocationChecker",
             PkixRevocationOption => "java/security/cert/PKIXRevocationChecker$Option",
             PkixParameters => "java/security/cert/PKIXParameters",
@@ -1490,6 +1494,7 @@ impl Class {
             CollectionCertStore => Api(CertStoreSpi),
             PkixValidatorSpi => Api(CertPathValidatorSpi),
             PkixBuilderParameters => Api(PkixParameters),
+            ProviderRevocationChecker => Api(PkixRevocationChecker),
             PkixRevocationChecker => Api(PkixChecker),
             PkixBuilderSpi => Api(CertPathBuilderSpi),
             PkixBuilderResult => Api(PkixValidatorResult),
@@ -1917,13 +1922,15 @@ impl Class {
             GcmParameterSpec => &[PAYLOAD, ValType::I32],
             AlgorithmParameters => &[PAYLOAD, ValType::I32, PAYLOAD, ValType::I32, PAYLOAD, PAYLOAD],
             AlgorithmParameterGenerator => &[PAYLOAD, PAYLOAD, PAYLOAD, ValType::I32, ValType::I32, ValType::I32],
-            XmlDigest | XmlSignatureImpl => &[EXTERN, PAYLOAD],
+            XmlDigest | XmlInfoImpl => &[EXTERN, PAYLOAD],
+            XmlSignatureImpl => &[EXTERN, PAYLOAD, PAYLOAD],
+            XmlReferenceImpl => &[EXTERN, PAYLOAD, ValType::I32],
             XmlHMAC => &[ValType::I32],
             XmlXPathType => &[PAYLOAD; 3],
             XmlMethodImpl | XmlTransformImpl | XmlCanonicalImpl | XmlXPath1 => &[PAYLOAD; 2],
             XmlXPathFilter | XmlXPath2 | XmlExcC14N | XmlXSLT | XmlRSAPSS | XmlSelectorPurpose
             | XmlSingletonSelector => &[PAYLOAD],
-            XmlReferenceImpl | XmlInfoImpl | XmlSigValueImpl
+            XmlSigValueImpl
             | XmlKeyInfoImpl | XmlKeyValueImpl => &[EXTERN],
             XmlManifestImpl | XmlPropertiesImpl => &[PAYLOAD; 2],
             XmlTransformService | XmlPropertyImpl | XmlOctets => &[PAYLOAD; 3],
@@ -2150,6 +2157,7 @@ enum Op {
     PkixParameters(pkix_parameters::Method),
     PkixError(pkix_error::Method),
     Revocation(revocation::Method),
+    CertText(cert_text::Method),
     Validator(validator::Method),
     PathBuilder(path_builder::Method),
     PolicyQualifier(policy_qualifier::Method),
@@ -2452,6 +2460,9 @@ impl Method {
                     flags: method.access(),
                 });
             }
+            if let Some(method) = cert_text::Method::operation(class, name, descriptor) {
+                return Some(Self {op: Op::CertText(method), flags: PUBLIC});
+            }
             if let Some(method) = revocation::Method::operation(class, name, descriptor) {
                 return Some(Self {
                     op: Op::Revocation(method),
@@ -2577,6 +2588,7 @@ impl Method {
             .chain(pkix_parameters::Method::operation_signatures(class))
             .chain(pkix_error::Method::operation_signatures(class))
             .chain(revocation::Method::operation_signatures(class))
+            .chain(cert_text::Method::operation_signatures(class))
             .chain(validator::Method::operation_signatures(class))
             .chain(path_builder::Method::operation_signatures(class))
             .chain(policy_qualifier::Method::operation_signatures(class))
@@ -2686,6 +2698,7 @@ impl Method {
             Op::TrustAnchor(method) => locals.extend(method.emit(class, linker, &mut code)?),
             Op::PkixParameters(method) => locals.extend(method.emit(class, linker, &mut code)?),
             Op::Revocation(method) => locals.extend(method.emit(class, linker, &mut code)?),
+            Op::CertText(method) => locals.extend(method.emit(class, linker, &mut code)?),
             Op::PkixError(method) => locals.extend(method.emit(class, linker, &mut code)?),
             Op::Validator(method) => locals.extend(method.emit(class, linker, &mut code)?),
             Op::PathBuilder(method) => locals.extend(method.emit(class, linker, &mut code)?),

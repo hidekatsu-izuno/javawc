@@ -129,10 +129,9 @@ pub(super) fn fields<R: Read + Seek>(
             if let Some(locals) = jmx::descriptor(builtin, stream, target, linker, code)? {
                 return Ok(locals);
             }
-            if matches!(
-                builtin,
-                platform::NOTIFICATION | platform::RELATION_NOTIFICATION
-            ) {
+            // A writeObject that only calls defaultWriteObject still
+            // terminates its custom data, even when the block is empty.
+            if descriptor.custom {
                 tag(stream, TC_ENDBLOCKDATA, linker, code)?;
             }
             Ok(vec![])

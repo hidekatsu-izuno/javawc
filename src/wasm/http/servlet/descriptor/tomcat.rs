@@ -62,6 +62,8 @@ pub(super) fn read(web: &web::Resources, params: &mut Parameters) -> Result<Tomc
     let view = root.view();
     let attribute = |name: &str| view.get_attribute(name).filter(|s| !s.is_empty());
     Ok(TomcatContext {
+        context_get_resource_requires_slash: boolean(root, "contextGetResourceRequiresSlash")?,
+        send_redirect_body: boolean(root, "sendRedirectBody")?,
         use_relative_redirects: boolean(root, "useRelativeRedirects")?,
         cookies: boolean(root, "cookies")?,
         session_cookie_name: attribute("sessionCookieName"),

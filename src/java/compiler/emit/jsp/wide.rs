@@ -81,6 +81,8 @@ pub(super) fn generate(release: u16) -> Result<Vec<u8>> {
         ("elEqual", COMPARE, 2),
         ("elLess", COMPARE, 2),
         ("elLessEqual", COMPARE, 2),
+        ("elGreater", COMPARE, 2),
+        ("elGreaterEqual", COMPARE, 2),
     ] {
         let mut method = functions::helper(CLASS, &mut pool, name, desc, n)?;
         method.access = STATIC;

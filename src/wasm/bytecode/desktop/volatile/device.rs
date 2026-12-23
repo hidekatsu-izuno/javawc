@@ -28,6 +28,10 @@ pub(in crate::wasm::bytecode) enum Op {
     Name,
     FullScreen,
     ComponentConfig,
+    ComponentModel,
+    FromProducer,
+    Offscreen(bool),
+    WithCaps,
 }
 
 pub(super) fn emit<R: Read + Seek>(
@@ -253,6 +257,118 @@ pub(super) fn emit<R: Read + Seek>(
                 set(config, 1),
                 End,
                 GlobalGet(cached),
+            ]);
+            return Ok(vec![PAYLOAD]);
+        }
+        Op::ComponentModel | Op::FromProducer => {
+            let toolkit = Builtin::Desktop(Toolkit);
+            if matches!(op, Op::ComponentModel) {
+                c.extend([
+                    Call(static_call(class, ENVIRONMENT, "isHeadless", "()Z", l)?),
+                    If(EMPTY),
+                    Call(static_call(class, CM, "getRGBdefault", MODEL, l)?),
+                    Return,
+                    End,
+                ]);
+            }
+            c.extend([
+                LocalGet(0),
+                Call(virtual_call(COMP, "getToolkit", "()Ljava/awt/Toolkit;", l)?),
+            ]);
+            if matches!(op, Op::FromProducer) {
+                c.extend([
+                    LocalGet(1),
+                    Call(virtual_call(toolkit, "createImage", FROM_PRODUCER, l)?),
+                ]);
+            } else {
+                c.push(Call(virtual_call(toolkit, "getColorModel", MODEL, l)?));
+            }
+        }
+        Op::WithCaps => {
+            // Component delegates to the virtual two-argument overload.
+            c.extend([
+                LocalGet(0),
+                LocalGet(1),
+                LocalGet(2),
+                Call(virtual_call(COMP, "createVolatileImage", VOLATILE, l)?),
+            ]);
+        }
+        Op::Offscreen(volatile) => {
+            let (name, desc, factory, result) = if volatile {
+                (
+                    "createVolatileImage",
+                    VOLATILE,
+                    "createCompatibleVolatileImage",
+                    VOLATILE,
+                )
+            } else {
+                (
+                    "createImage",
+                    OFFSCREEN,
+                    "createCompatibleImage",
+                    "(II)Ljava/awt/image/BufferedImage;",
+                )
+            };
+            c.extend([
+                LocalGet(0),
+                Call(virtual_call(COMP, "isDisplayable", "()Z", l)?),
+                I32Eqz,
+                If(EMPTY),
+                RefNull(NULL_REF),
+                Return,
+                End,
+                LocalGet(0),
+                Call(virtual_call(COMP, "isLightweight", "()Z", l)?),
+                If(EMPTY),
+                LocalGet(0),
+                Call(virtual_call(
+                    COMP,
+                    "getParent",
+                    "()Ljava/awt/Container;",
+                    l,
+                )?),
+                LocalTee(3),
+                RefIsNull,
+                If(EMPTY),
+                RefNull(NULL_REF),
+                Return,
+                End,
+                LocalGet(3),
+                LocalGet(1),
+                LocalGet(2),
+                Call(virtual_call(COMP, name, desc, l)?),
+                Return,
+                End,
+                Call(static_call(class, ENVIRONMENT, "isHeadless", "()Z", l)?),
+                If(EMPTY),
+                RefNull(NULL_REF),
+                Return,
+                End,
+                LocalGet(0),
+                Call(virtual_call(COMP, "getGraphicsConfiguration", CONFIG, l)?),
+                LocalTee(3),
+                RefIsNull,
+                If(EMPTY),
+                Call(static_call(
+                    class,
+                    ENVIRONMENT,
+                    "getLocalGraphicsEnvironment",
+                    "()Ljava/awt/GraphicsEnvironment;",
+                    l,
+                )?),
+                Call(virtual_call(
+                    ENVIRONMENT,
+                    "getDefaultScreenDevice",
+                    DEVICE,
+                    l,
+                )?),
+                Call(virtual_call(DEV, "getDefaultConfiguration", CONFIG, l)?),
+                LocalSet(3),
+                End,
+                LocalGet(3),
+                LocalGet(1),
+                LocalGet(2),
+                Call(virtual_call(GC, factory, result, l)?),
             ]);
             return Ok(vec![PAYLOAD]);
         }

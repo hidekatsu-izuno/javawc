@@ -76,7 +76,7 @@ pub(super) fn link<T: 'static>(
     inet_address::link(linker, runtime)?;
     network_interface::link(linker, runtime)?;
     download::link(linker, runtime)?;
-    cookie_value::link(linker)?;
+    cookie_value::link(linker, runtime)?;
     rest_cache::link(linker)?;
     rest_cookie::link(linker)?;
     cookie_store::link(linker)?;
@@ -240,6 +240,17 @@ pub(super) fn link<T: 'static>(
         Import::HttpResponseCharset.name(),
         |caller: Caller<'_, T>, content_type: Option<GuestArray>, template: GuestArray| {
             response_charset(caller, content_type, template, 0)
+        },
+    )?;
+    linker.func_wrap(
+        abi::MODULE,
+        Import::HttpResponseCharsetLabel.name(),
+        |mut caller: Caller<'_, T>, content_type: Option<GuestArray>, template: GuestArray| {
+            let value = content_type
+                .map(|header| string(&mut caller, &header))
+                .transpose()?;
+            let label = value.as_deref().and_then(response_charset_parameter).unwrap_or("UTF-8");
+            char_array(&mut caller, &template, label.encode_utf16())
         },
     )?;
     linker.func_wrap(
@@ -724,10 +735,7 @@ fn finish_transfer<T>(
                 let mut forwarded = Vec::new();
                 for (name, value) in pair_arrays(caller, &sent)? {
                     let key = string(caller, &name)?;
-                    if !["authorization", "cookie", "origin", "referer", "host"]
-                        .iter()
-                        .any(|excluded| key.eq_ignore_ascii_case(excluded))
-                    {
+                    if request_headers::forward_header(&key) {
                         forwarded.extend([entry(name), entry(value)]);
                     }
                 }
@@ -735,7 +743,15 @@ fn finish_transfer<T>(
                 if let Some(cache) = views {
                     let mut slots: Vec<_> = cache.elems(&mut *caller)?.collect();
                     let header_slot = (layout::REQUEST_HEADERS - layout::REQUEST_PUBLISHER) as usize;
-                    *slots.get_mut(header_slot).context("invalid request views")? = Val::AnyRef(None);
+                    let slot = slots.get_mut(header_slot).context("invalid request views")?;
+                    *slot = if !forwarded.is_empty()
+                        && let Some(value) = slot.anyref().flatten()
+                        && let Some(headers) = value.as_struct(&*caller)?
+                    {
+                        structure(request_headers::copy_headers(caller, headers, sent, true)?)
+                    } else {
+                        Val::AnyRef(None)
+                    };
                     views = Some(array(&mut *caller, &cache, &slots)?);
                 }
             }

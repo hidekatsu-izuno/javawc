@@ -1,5 +1,9 @@
 //! Shared incremental decoder for java.util.Properties and archive launch settings.
 pub mod index;
+mod platform;
+
+use crate::wasm::archive_runtime::filesystem::temporary;
+
 pub type Entry = (Vec<u16>, Vec<u16>);
 const BACKSLASH: u16 = 92;
 
@@ -17,6 +21,14 @@ pub const PROFILE_KEYS: &[&str] = &[
     "java.home",
     "java.version",
     "java.specification.version",
+    "java.specification.name",
+    "java.specification.vendor",
+    "java.library.path",
+    "os.name",
+    "os.arch",
+    "os.version",
+    "sun.arch.data.model",
+    temporary::PROPERTY,
     "java.vm.specification.version",
     "java.vm.specification.name",
     "java.vm.specification.vendor",
@@ -47,7 +59,14 @@ pub fn profile_value(name: &str, release: i32) -> Option<String> {
         "java.vm.vendor" => "JavaWC".into(),
         "java.vm.version" => env!("CARGO_PKG_VERSION").into(),
         "java.vm.specification.name" => "Java Virtual Machine Specification".into(),
-        "java.vm.specification.vendor" => "Oracle Corporation".into(),
+        "java.specification.name" => "Java Platform API Specification".into(),
+        "java.specification.vendor" | "java.vm.specification.vendor" => "Oracle Corporation".into(),
+        "java.library.path" => String::new(),
+        "os.name" => platform::system_name(),
+        "os.arch" => platform::architecture().into(),
+        "os.version" => platform::system_version(),
+        "sun.arch.data.model" => usize::BITS.to_string(),
+        temporary::PROPERTY => temporary::DEFAULT.into(),
         "file.encoding" | "sun.jnu.encoding" => "UTF-8".into(),
         "native.encoding" if release >= 17 => "UTF-8".into(),
         "stdout.encoding" | "stderr.encoding" if release >= 19 => "UTF-8".into(),

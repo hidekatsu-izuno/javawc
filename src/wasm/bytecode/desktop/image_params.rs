@@ -6,15 +6,112 @@ use crate::wasm::bytecode::{
 };
 
 const I: ValType = ValType::I32;
-// Fields inherited by both readers and writers, in order: source region,
-// subsampling periods and offsets, bands, destination type and offset, controller.
-pub(super) const BASE: &[ValType] = &[PAYLOAD, I, I, I, I, PAYLOAD, PAYLOAD, PAYLOAD, PAYLOAD];
-// Destination image, bands, minimum pass and number of passes.
-pub(super) const READ: &[ValType] = &[PAYLOAD, PAYLOAD, I, I];
-// Codec (0 generic, 1 BMP, 2 JPEG, 3 TIFF, 4 PNG, 5 GIF), locale, progressive mode, compression
-// mode, type, quality, then the codec-specific top-down or optimize flag.
-pub(super) const WRITE: &[ValType] = &[I, PAYLOAD, I, I, PAYLOAD, ValType::F32, I];
+pub(super) const BASE: &[ValType] = &[
+    PAYLOAD, I, I, I, I, PAYLOAD, PAYLOAD, PAYLOAD, PAYLOAD, PAYLOAD,
+];
+pub(super) const READ: &[ValType] = &[PAYLOAD, I, I, PAYLOAD, I, PAYLOAD];
+pub(super) const WRITE: &[ValType] = &[
+    PAYLOAD,
+    I,
+    I,
+    PAYLOAD,
+    ValType::F32,
+    I,
+    I,
+    I,
+    I,
+    I,
+    I,
+    I,
+    I,
+    PAYLOAD,
+    I,
+    I,
+    PAYLOAD,
+    I,
+    I,
+];
+// Two private slots after ImageWriteParam's protected fields.
+pub(super) const CODEC_FLAG: u32 = 27;
+pub(super) const CODEC: u32 = 28;
 pub(super) const GIF_CODEC: i32 = 5;
+type Fields = &'static [(u16, &'static str, &'static str)];
+pub(in crate::wasm::bytecode) fn declared(k: Class) -> (Fields, usize) {
+    match k {
+        IIOParam => (
+            &[
+                (PROTECTED, "sourceRegion", "Ljava/awt/Rectangle;"),
+                (PROTECTED, "sourceXSubsampling", "I"),
+                (PROTECTED, "sourceYSubsampling", "I"),
+                (PROTECTED, "subsamplingXOffset", "I"),
+                (PROTECTED, "subsamplingYOffset", "I"),
+                (PROTECTED, "sourceBands", "[I"),
+                (
+                    PROTECTED,
+                    "destinationType",
+                    "Ljavax/imageio/ImageTypeSpecifier;",
+                ),
+                (PROTECTED, "destinationOffset", "Ljava/awt/Point;"),
+                (
+                    PROTECTED,
+                    "controller",
+                    "Ljavax/imageio/IIOParamController;",
+                ),
+                (
+                    PROTECTED,
+                    "defaultController",
+                    "Ljavax/imageio/IIOParamController;",
+                ),
+            ],
+            0,
+        ),
+        ImageReadParam => (
+            &[
+                (PROTECTED, "destinationBands", "[I"),
+                (PROTECTED, "minProgressivePass", "I"),
+                (PROTECTED, "numProgressivePasses", "I"),
+                (PROTECTED, "destination", "Ljava/awt/image/BufferedImage;"),
+                (PROTECTED, "canSetSourceRenderSize", "Z"),
+                (PROTECTED, "sourceRenderSize", "Ljava/awt/Dimension;"),
+            ],
+            BASE.len(),
+        ),
+        ImageWriteParam => (
+            &[
+                (PROTECTED, "locale", "Ljava/util/Locale;"),
+                (PROTECTED, "progressiveMode", "I"),
+                (PROTECTED, "compressionMode", "I"),
+                (PROTECTED, "compressionType", "Ljava/lang/String;"),
+                (PROTECTED, "compressionQuality", "F"),
+                (PROTECTED, "canWriteTiles", "Z"),
+                (PROTECTED, "tilingMode", "I"),
+                (PROTECTED, "tileWidth", "I"),
+                (PROTECTED, "tileHeight", "I"),
+                (PROTECTED, "tileGridXOffset", "I"),
+                (PROTECTED, "tileGridYOffset", "I"),
+                (PROTECTED, "canOffsetTiles", "Z"),
+                (PROTECTED, "tilingSet", "Z"),
+                (PROTECTED, "preferredTileSizes", "[Ljava/awt/Dimension;"),
+                (PROTECTED, "canWriteProgressive", "Z"),
+                (PROTECTED, "canWriteCompressed", "Z"),
+                (PROTECTED, "compressionTypes", "[Ljava/lang/String;"),
+            ],
+            BASE.len(),
+        ),
+        _ => unreachable!(),
+    }
+}
+const TIFF: &[&str] = &[
+    "CCITT RLE",
+    "CCITT T.4",
+    "CCITT T.6",
+    "LZW",
+    "JPEG",
+    "ZLib",
+    "PackBits",
+    "Deflate",
+    "Exif JPEG",
+];
 const BMP: &[&str] = &[
     "BI_RGB",
     "BI_RLE8",
@@ -35,12 +132,10 @@ const UNSUPPORTED: Builtin = Builtin::UnsupportedOperationException;
 pub(in crate::wasm::bytecode) enum Method {
     Init(Class, bool),
     Tiling(usize),
-    TiffTypes(bool),
+    RenderSize(bool),
     Get(u32),
     Set(u32),
-    False,
-    Null,
-    Unsupported(&'static str),
+
     SourceRegion(bool),
     Offset(bool),
     Bands(u32, bool),
@@ -97,42 +192,35 @@ impl Method {
         (IIOParam, "setDestinationOffset", "(Ljava/awt/Point;)V") => Self::Offset(true),
         (IIOParam, "getController", "()Ljavax/imageio/IIOParamController;") => Self::Get(8),
         (IIOParam, "setController", "(Ljavax/imageio/IIOParamController;)V") => Self::Set(8),
-        (IIOParam, "getDefaultController", "()Ljavax/imageio/IIOParamController;") => Self::Null,
+        (IIOParam, "getDefaultController", "()Ljavax/imageio/IIOParamController;") => Self::Get(9),
         (IIOParam, "hasController", "()Z") => Self::HasController,
         (IIOParam, "activateController", "()Z") => Self::Activate,
         (IIOParamController, "activate", "(Ljavax/imageio/IIOParam;)Z") => Self::Abstract,
         (ImageReadParam, "setDestinationType", "(Ljavax/imageio/ImageTypeSpecifier;)V") => Self::DestinationType,
-        (ImageReadParam, "setDestination", "(Ljava/awt/image/BufferedImage;)V") => Self::Set(9),
-        (ImageReadParam, "getDestination", "()Ljava/awt/image/BufferedImage;") => Self::Get(9),
+        (ImageReadParam, "setDestination", "(Ljava/awt/image/BufferedImage;)V") => Self::Set(13),
+        (ImageReadParam, "getDestination", "()Ljava/awt/image/BufferedImage;") => Self::Get(13),
         (ImageReadParam, "getDestinationBands", "()[I") => Self::Bands(10, false),
         (ImageReadParam, "setDestinationBands", "([I)V") => Self::Bands(10, true),
         (ImageReadParam, "setSourceProgressivePasses", "(II)V") => Self::Passes,
         (ImageReadParam, "getSourceMinProgressivePass", "()I") => Self::Get(11),
         (ImageReadParam, "getSourceNumProgressivePasses", "()I") => Self::Get(12),
         (ImageReadParam, "getSourceMaxProgressivePass", "()I") => Self::MaxPass,
-        (ImageReadParam, "canSetSourceRenderSize", "()Z") => Self::False,
-        (ImageReadParam, "getSourceRenderSize", "()Ljava/awt/Dimension;") => Self::Null,
-        (ImageReadParam, "setSourceRenderSize", "(Ljava/awt/Dimension;)V") => Self::Unsupported("Can't set source render size!"),
+        (ImageReadParam, "canSetSourceRenderSize", "()Z")  => Self::Get(14),
+        (ImageReadParam, "getSourceRenderSize", "()Ljava/awt/Dimension;") => Self::RenderSize(false),
+        (ImageReadParam, "setSourceRenderSize", "(Ljava/awt/Dimension;)V") => Self::RenderSize(true),
         (TiffWriteParam,"<init>","()V")=>Self::Init(class,false),
-        (TiffWriteParam,"canWriteTiles","()Z")=>Self::Tiling(0),
-        (TiffWriteParam,"getPreferredTileSizes","()[Ljava/awt/Dimension;")=>Self::Null,
-        (TiffWriteParam,"getTilingMode","()I")=>Self::Get(16),
-        (TiffWriteParam,"setTilingMode","(I)V")=>Self::Tiling(1),
-        (TiffWriteParam,"setTiling","(IIII)V")=>Self::Tiling(2),
-        (TiffWriteParam,"unsetTiling","()V")=>Self::Tiling(3),
-        (TiffWriteParam,"getTileWidth","()I")=>Self::Tiling(4),
-        (TiffWriteParam,"getTileHeight","()I")=>Self::Tiling(5),
-        (TiffWriteParam,"getTileGridXOffset" | "getTileGridYOffset","()I")=>Self::Tiling(6),
-        (TiffWriteParam,"getCompressionTypes","()[Ljava/lang/String;")=>Self::TiffTypes(false),
-        (TiffWriteParam,"setCompressionType","(Ljava/lang/String;)V")=>Self::TiffTypes(true),
+        (ImageWriteParam,"canWriteTiles","()Z")=>Self::Get(15),
+        (ImageWriteParam,"canOffsetTiles","()Z")=>Self::Get(21),
+        (ImageWriteParam,"getPreferredTileSizes","()[Ljava/awt/Dimension;")=>Self::Tiling(8),
+        (ImageWriteParam,"getTilingMode","()I")=>Self::Tiling(0),
+        (ImageWriteParam,"setTilingMode","(I)V")=>Self::Tiling(1),
+        (ImageWriteParam,"setTiling","(IIII)V")=>Self::Tiling(2),
+        (ImageWriteParam,"unsetTiling","()V")=>Self::Tiling(3),
+        (ImageWriteParam,"getTileWidth","()I")=>Self::Tiling(4),
+        (ImageWriteParam,"getTileHeight","()I")=>Self::Tiling(5),
+        (ImageWriteParam,"getTileGridXOffset","()I")=>Self::Tiling(6),
+        (ImageWriteParam,"getTileGridYOffset","()I")=>Self::Tiling(7),
         (ImageWriteParam, "getLocale", "()Ljava/util/Locale;") => Self::Get(10),
-        (ImageWriteParam, "canWriteTiles" | "canOffsetTiles", "()Z") => Self::False,
-        (ImageWriteParam, "getTilingMode", "()I") => Self::Unsupported("Tiling not supported"),
-        (ImageWriteParam, "getTileWidth" | "getTileHeight" | "getTileGridXOffset" | "getTileGridYOffset", "()I") => Self::Unsupported("Tiling not supported!"),
-        (ImageWriteParam, "setTilingMode", "(I)V") => Self::Unsupported("Tiling not supported!"),
-        (ImageWriteParam, "setTiling", "(IIII)V") => Self::Unsupported("Tiling not supported!"),
-        (ImageWriteParam, "unsetTiling", "()V") => Self::Unsupported("Tiling not supported!"),
-        (ImageWriteParam, "getPreferredTileSizes", "()[Ljava/awt/Dimension;") => Self::Unsupported("Tiling not supported"),
         (ImageWriteParam, "canWriteProgressive", "()Z") => Self::Progressive,
         (ImageWriteParam, "getProgressiveMode", "()I") => Self::ProgressMode(false),
         (ImageWriteParam, "setProgressiveMode", "(I)V") => Self::ProgressMode(true),
@@ -150,10 +238,10 @@ impl Method {
         (ImageWriteParam, "getBitRate", "(F)F") => Self::Rate,
         (ImageWriteParam | JPEGImageWriteParam, "getCompressionQualityDescriptions", "()[Ljava/lang/String;") => Self::Descriptions,
         (ImageWriteParam | JPEGImageWriteParam, "getCompressionQualityValues", "()[F") => Self::Values,
-        (BMPImageWriteParam, "isTopDown", "()Z") => Self::Get(15),
-        (BMPImageWriteParam, "setTopDown", "(Z)V") => Self::Set(15),
-        (JPEGImageWriteParam, "getOptimizeHuffmanTables", "()Z") => Self::Get(15),
-        (JPEGImageWriteParam, "setOptimizeHuffmanTables", "(Z)V") => Self::Set(15),
+        (BMPImageWriteParam, "isTopDown", "()Z") => Self::Get(CODEC_FLAG),
+        (BMPImageWriteParam, "setTopDown", "(Z)V") => Self::Set(CODEC_FLAG),
+        (JPEGImageWriteParam, "getOptimizeHuffmanTables", "()Z") => Self::Get(CODEC_FLAG),
+        (JPEGImageWriteParam, "setOptimizeHuffmanTables", "(Z)V") => Self::Set(CODEC_FLAG),
         (JPEGImageReadParam | JPEGImageWriteParam, "areTablesSet", "()Z") => Self::HasTables(start(class)),
         (JPEGImageReadParam, "setDecodeTables", TABLES) => Self::Tables(start(class), true),
         (JPEGImageWriteParam, "setEncodeTables", TABLES) => Self::Tables(start(class), true),
@@ -179,46 +267,7 @@ impl Method {
         use self::Method::*;
         let mut locals = vec![];
         match self {
-            Tiling(op) => tiling(op, c, l, b),
-            TiffTypes(setter) => {
-                let names = &[
-                    "CCITT RLE",
-                    "CCITT T.4",
-                    "CCITT T.6",
-                    "LZW",
-                    "JPEG",
-                    "ZLib",
-                    "PackBits",
-                    "Deflate",
-                    "Exif JPEG",
-                ];
-                if setter {
-                    field(c, 12, 0, b);
-                    b.extend([W::I32Const(2), W::I32Ne]);
-                    check(STATE, "Compression mode not MODE_EXPLICIT!", l, b);
-                    b.extend([
-                        W::LocalGet(1),
-                        W::RefIsNull,
-                        W::I32Eqz,
-                        W::If(BlockType::Empty),
-                        W::I32Const(0),
-                    ]);
-                    for name in names {
-                        b.extend([
-                            W::LocalGet(1),
-                            literal(name, l),
-                            W::Call(l.string_equals()),
-                            W::I32Or,
-                        ]);
-                    }
-                    b.push(W::I32Eqz);
-                    check(BAD, "Unknown compression type!", l, b);
-                    b.push(W::End);
-                    set(c, 13, W::LocalGet(1), b);
-                } else {
-                    strings(names, l, b)?;
-                }
-            }
+            Tiling(op) => tiling(op, c, l, b, &mut locals)?,
             Init(owner, locale) => {
                 set(c, 1, W::I32Const(1), b);
                 set(c, 2, W::I32Const(1), b);
@@ -234,40 +283,65 @@ impl Method {
                 if locale {
                     set(c, 10, W::LocalGet(1), b);
                 }
-                if owner == TiffWriteParam {
-                    for i in [9, 12, 16] {
+                if matches!(
+                    owner,
+                    ImageWriteParam | BMPImageWriteParam | JPEGImageWriteParam | TiffWriteParam
+                ) {
+                    for i in [11, 12, 16] {
                         set(c, i, W::I32Const(3), b);
                     }
                     set(c, 14, float(1.), b);
-                }
-                if matches!(owner, BMPImageWriteParam | JPEGImageWriteParam) {
-                    let jpeg = owner == JPEGImageWriteParam;
-                    set(c, 9, W::I32Const(if jpeg { 2 } else { 1 }), b);
-                    set(c, 12, W::I32Const(3), b);
-                    set(c, 13, literal(if jpeg { "JPEG" } else { BMP[0] }, l), b);
-                    set(c, 14, float(if jpeg { 0.75 } else { 1. }), b);
+                    if owner != ImageWriteParam {
+                        let (codec, names) = match owner {
+                            TiffWriteParam => (3, TIFF),
+                            BMPImageWriteParam => (1, BMP),
+                            _ => (2, &["JPEG"][..]),
+                        };
+                        set(c, CODEC, W::I32Const(codec), b);
+                        set(c, 25, W::I32Const(1), b);
+                        b.extend([W::LocalGet(0), cast(c)]);
+                        strings(names, l, b)?;
+                        b.push(put(c, 26));
+                        if owner == TiffWriteParam {
+                            set(c, 15, W::I32Const(1), b);
+                        } else {
+                            set(c, 13, literal(names[0], l), b);
+                        }
+                        if owner == JPEGImageWriteParam {
+                            set(c, 24, W::I32Const(1), b);
+                            set(c, 11, W::I32Const(0), b);
+                            set(c, 14, float(0.75), b);
+                        }
+                    }
                 }
             }
             Get(n) => field(c, n, 0, b),
             Set(n) => set(c, n, W::LocalGet(1), b),
-            False => b.push(W::I32Const(0)),
-            Null => b.push(NULL),
             Abstract => b.push(W::Unreachable),
-            Unsupported(m) => fail(UNSUPPORTED, m, l, b),
             DestinationType => {
                 set(c, 6, W::LocalGet(1), b);
-                set(c, 9, NULL, b);
+                set(c, 13, NULL, b);
             }
             HasController | HasTables(_) => {
                 field(c, if let HasTables(n) = self { n } else { 8 }, 0, b);
                 b.extend([W::RefIsNull, W::I32Eqz]);
             }
             Activate => {
-                field(c, 8, 0, b);
-                b.push(W::RefIsNull);
+                invoke_param(IIOParam, "hasController", "()Z", l, b)?;
+                b.push(W::I32Eqz);
                 check(STATE, "hasController() == false!", l, b);
-                field(c, 8, 0, b);
+                invoke_param(
+                    IIOParam,
+                    "getController",
+                    "()Ljavax/imageio/IIOParamController;",
+                    l,
+                    b,
+                )?;
+                locals.push(PAYLOAD);
+                b.extend([W::LocalTee(1), W::RefIsNull]);
+                check(Builtin::NullPointerException, "Controller is null", l, b);
                 b.extend([
+                    W::LocalGet(1),
                     W::LocalGet(0),
                     W::Call(virtual_call(
                         Builtin::Desktop(IIOParamController),
@@ -340,35 +414,57 @@ impl Method {
                 field(c, 12, 0, b);
                 b.extend([W::I32Add, W::I32Const(1), W::I32Sub, W::End]);
             }
-            SourceRegion(setter) | Offset(setter) => {
+            SourceRegion(setter) | Offset(setter) | RenderSize(setter) => {
                 let region = matches!(self, SourceRegion(_));
-                let t =
-                    l.builtin_instance(Builtin::Desktop(if region { Rectangle } else { Point }));
-                let index = if region { 0 } else { 7 };
+                let render = matches!(self, RenderSize(_));
+                let (kind, index) = if region {
+                    (Rectangle, 0)
+                } else if render {
+                    (Dimension, 15)
+                } else {
+                    (Point, 7)
+                };
+                let t = l.builtin_instance(Builtin::Desktop(kind));
+                if render && setter {
+                    invoke_param(ImageReadParam, "canSetSourceRenderSize", "()Z", l, b)?;
+                    b.push(W::I32Eqz);
+                    check(UNSUPPORTED, "Can't set source render size!", l, b);
+                }
                 if setter {
                     b.extend([W::LocalGet(1), W::RefIsNull]);
-                    if region {
+                    if region || render {
                         b.extend([W::If(BlockType::Empty)]);
                         set(c, index, NULL, b);
                         b.extend([W::Return, W::End]);
-                        for (n, m) in [
-                            (0, "sourceRegion.x < 0!"),
-                            (1, "sourceRegion.y < 0!"),
-                            (2, "sourceRegion.width <= 0!"),
-                            (3, "sourceRegion.height <= 0!"),
-                        ] {
-                            field(t, n, 1, b);
-                            b.extend([W::I32Const(0), if n < 2 { W::I32LtS } else { W::I32LeS }]);
-                            check(BAD, m, l, b);
-                        }
-                        for (n, m) in [
-                            (2, "sourceRegion.width <= subsamplingXOffset!"),
-                            (3, "sourceRegion.height <= subsamplingYOffset!"),
-                        ] {
-                            field(t, n, 1, b);
-                            field(c, n + 1, 0, b);
-                            b.push(W::I32LeS);
-                            check(STATE, m, l, b);
+                        if render {
+                            for i in 0..2 {
+                                field(t, i, 1, b);
+                                b.extend([W::I32Const(0), W::I32LeS]);
+                                check(BAD, "width or height <= 0!", l, b);
+                            }
+                        } else {
+                            for (n, m) in [
+                                (0, "sourceRegion.x < 0!"),
+                                (1, "sourceRegion.y < 0!"),
+                                (2, "sourceRegion.width <= 0!"),
+                                (3, "sourceRegion.height <= 0!"),
+                            ] {
+                                field(t, n, 1, b);
+                                b.extend([
+                                    W::I32Const(0),
+                                    if n < 2 { W::I32LtS } else { W::I32LeS },
+                                ]);
+                                check(BAD, m, l, b);
+                            }
+                            for (n, m) in [
+                                (2, "sourceRegion.width <= subsamplingXOffset!"),
+                                (3, "sourceRegion.height <= subsamplingYOffset!"),
+                            ] {
+                                field(t, n, 1, b);
+                                field(c, n + 1, 0, b);
+                                b.push(W::I32LeS);
+                                check(STATE, m, l, b);
+                            }
                         }
                     } else {
                         check(BAD, "destinationOffset == null!", l, b);
@@ -451,7 +547,7 @@ impl Method {
                     }
                 }
             }
-            _ => self.compression(c, l, b)?,
+            _ => self.compression(c, l, b, &mut locals)?,
         }
         Ok(locals)
     }
@@ -461,19 +557,20 @@ impl Method {
         c: u32,
         l: &mut Linker<R>,
         b: &mut Vec<W<'static>>,
+        locals: &mut Vec<ValType>,
     ) -> Result<()> {
         use self::Method::*;
         match self {
             Compressed => {
-                can_compress(c, l, b);
+                field(c, 25, 0, b);
                 return Ok(());
             }
             Progressive => {
-                progressive(c, b);
+                field(c, 24, 0, b);
                 return Ok(());
             }
             ProgressMode(setter) => {
-                progressive(c, b);
+                invoke_param(ImageWriteParam, "canWriteProgressive", "()Z", l, b)?;
                 b.push(W::I32Eqz);
                 check(UNSUPPORTED, "Progressive output not supported", l, b);
                 if setter {
@@ -493,7 +590,7 @@ impl Method {
             }
             _ => {}
         }
-        can_compress(c, l, b);
+        invoke_param(ImageWriteParam, "canWriteCompressed", "()Z", l, b)?;
         b.push(W::I32Eqz);
         let unsupported = match self {
             Types | CompressionType(true) | Unset | Lossless | Quality(true) => {
@@ -516,7 +613,9 @@ impl Method {
                         W::I32Eq,
                         W::If(BlockType::Empty),
                     ]);
-                    reset(c, l, b);
+                    // ImageIO plug-ins may supply their own explicit-mode defaults.
+                    // The override must already observe the new compressionMode.
+                    invoke_param(ImageWriteParam, "unsetCompression", "()V", l, b)?;
                     b.push(W::End);
                 } else {
                     field(c, 12, 0, b);
@@ -524,72 +623,59 @@ impl Method {
                 return Ok(());
             }
             Types => {
-                is_jpeg(c, b);
-                b.push(W::If(BlockType::Result(PAYLOAD)));
-                strings(&["JPEG"], l, b)?;
-                b.push(W::Else);
-                is_png(c, b);
-                b.push(W::If(BlockType::Result(PAYLOAD)));
-                strings(&["Deflate"], l, b)?;
-                b.push(W::Else);
-                is_gif(c, b);
-                b.push(W::If(BlockType::Result(PAYLOAD)));
-                strings(gif_types(l.classes.target_release()), l, b)?;
-                b.push(W::Else);
-                strings(BMP, l, b)?;
-                b.extend([W::End, W::End, W::End]);
+                locals.extend([PAYLOAD, PAYLOAD]);
+                field(c, 26, 0, b);
+                b.push(W::LocalSet(1));
+                copy_array(l.classes.load("[Ljava/lang/String;")?, 1, 2, b);
                 return Ok(());
             }
             _ => {}
         }
-        field(c, 12, 0, b);
+        invoke_param(ImageWriteParam, "getCompressionMode", "()I", l, b)?;
         b.extend([W::I32Const(2), W::I32Ne]);
         check(STATE, "Compression mode not MODE_EXPLICIT!", l, b);
         match self {
             CompressionType(true) => {
+                locals.extend([PAYLOAD, I]);
+                let a = l.classes.load("[Ljava/lang/String;")?;
+                invoke_param(
+                    ImageWriteParam,
+                    "getCompressionTypes",
+                    "()[Ljava/lang/String;",
+                    l,
+                    b,
+                )?;
+                b.extend([W::LocalTee(2), W::RefIsNull]);
+                check(UNSUPPORTED, "No settable compression types", l, b);
                 b.extend([
                     W::LocalGet(1),
                     W::RefIsNull,
                     W::I32Eqz,
                     W::If(BlockType::Empty),
-                ]);
-                is_jpeg(c, b);
-                b.extend([
-                    W::If(BlockType::Result(I)),
+                    W::Block(BlockType::Empty),
+                    W::Loop(BlockType::Empty),
+                    W::LocalGet(3),
+                    W::LocalGet(2),
+                    cast(a),
+                    W::ArrayLen,
+                    W::I32GeU,
+                    W::BrIf(1),
                     W::LocalGet(1),
-                    literal("JPEG", l),
+                    W::LocalGet(2),
+                    cast(a),
+                    W::LocalGet(3),
+                    W::ArrayGet(a),
                     W::Call(l.string_equals()),
-                    W::Else,
+                    W::BrIf(2),
+                    W::LocalGet(3),
+                    W::I32Const(1),
+                    W::I32Add,
+                    W::LocalSet(3),
+                    W::Br(0),
+                    W::End,
+                    W::End,
                 ]);
-                is_png(c, b);
-                b.extend([
-                    W::If(BlockType::Result(I)),
-                    W::LocalGet(1),
-                    literal("Deflate", l),
-                    W::Call(l.string_equals()),
-                    W::Else,
-                ]);
-                is_gif(c, b);
-                b.push(W::If(BlockType::Result(I)));
-                for (index, names) in [gif_types(l.classes.target_release()), BMP]
-                    .into_iter()
-                    .enumerate()
-                {
-                    if index != 0 {
-                        b.push(W::Else);
-                    }
-                    b.push(W::I32Const(0));
-                    for name in names {
-                        b.extend([
-                            W::LocalGet(1),
-                            literal(name, l),
-                            W::Call(l.string_equals()),
-                            W::I32Or,
-                        ]);
-                    }
-                }
-                b.extend([W::End, W::End, W::End, W::I32Eqz]);
-                check(BAD, "Unknown compression type!", l, b);
+                fail(BAD, "Unknown compression type!", l, b);
                 b.push(W::End);
                 set(c, 13, W::LocalGet(1), b);
                 return Ok(());
@@ -608,11 +694,36 @@ impl Method {
             }
             _ => {}
         }
-        field(c, 13, 0, b);
+        if !matches!(self, Localized) {
+            invoke_param(
+                ImageWriteParam,
+                "getCompressionTypes",
+                "()[Ljava/lang/String;",
+                l,
+                b,
+            )?;
+            b.extend([W::RefIsNull, W::I32Eqz, W::If(BlockType::Empty)]);
+        }
+        invoke_param(
+            ImageWriteParam,
+            "getCompressionType",
+            "()Ljava/lang/String;",
+            l,
+            b,
+        )?;
         b.push(W::RefIsNull);
         check(STATE, "No compression type set!", l, b);
+        if !matches!(self, Localized) {
+            b.push(W::End);
+        }
         match self {
-            Localized => field(c, 13, 0, b),
+            Localized => invoke_param(
+                ImageWriteParam,
+                "getCompressionType",
+                "()Ljava/lang/String;",
+                l,
+                b,
+            )?,
             Lossless => b.push(W::I32Const(1)),
             Quality(false) => field(c, 14, 0, b),
             Quality(true) | Rate => {
@@ -704,11 +815,11 @@ fn check<R: Read + Seek>(kind: Builtin, m: &str, l: &mut Linker<R>, b: &mut Vec<
     b.push(W::End);
 }
 fn is_jpeg(c: u32, b: &mut Vec<W<'static>>) {
-    field(c, 9, 0, b);
+    field(c, CODEC, 0, b);
     b.extend([W::I32Const(2), W::I32Eq]);
 }
 fn is_png(c: u32, b: &mut Vec<W<'static>>) {
-    field(c, 9, 0, b);
+    field(c, CODEC, 0, b);
     b.extend([W::I32Const(4), W::I32Eq]);
 }
 fn gif_types(release: u16) -> &'static [&'static str] {
@@ -719,23 +830,38 @@ fn gif_types(release: u16) -> &'static [&'static str] {
     }
 }
 fn is_gif(c: u32, b: &mut Vec<W<'static>>) {
-    field(c, 9, 0, b);
+    field(c, CODEC, 0, b);
     b.extend([W::I32Const(GIF_CODEC), W::I32Eq]);
 }
-fn progressive(c: u32, b: &mut Vec<W<'static>>) {
-    is_gif(c, b);
-    is_jpeg(c, b);
-    b.push(W::I32Or);
-    is_png(c, b);
-    b.push(W::I32Or);
-}
-fn can_compress<R: Read + Seek>(c: u32, l: &Linker<R>, b: &mut Vec<W<'static>>) {
-    field(c, 9, 0, b);
-    b.extend([W::I32Eqz, W::I32Eqz]);
-    if l.classes.target_release() == 8 {
-        is_png(c, b);
-        b.extend([W::I32Eqz, W::I32And]);
+pub(super) fn init_web_codec<R: Read + Seek>(
+    gif: bool,
+    l: &mut Linker<R>,
+    b: &mut Vec<W<'static>>,
+) -> Result<()> {
+    use crate::wasm::bytecode::threads::store;
+    let c = l.classes.load_builtin(Builtin::Desktop(ImageWriteParam));
+    store(c, 1, CODEC, W::I32Const(if gif { GIF_CODEC } else { 4 }), b);
+    store(c, 1, 24, W::I32Const(1), b);
+    if gif || l.classes.target_release() != 8 {
+        store(c, 1, 25, W::I32Const(1), b);
+        b.extend([W::LocalGet(1), cast(c)]);
+        strings(
+            if gif {
+                gif_types(l.classes.target_release())
+            } else {
+                &["Deflate"]
+            },
+            l,
+            b,
+        )?;
+        b.push(put(c, 26));
+        if !gif {
+            store(c, 1, 12, W::I32Const(1), b);
+            store(c, 1, 13, literal("Deflate", l), b);
+            store(c, 1, 14, float(0.5), b);
+        }
     }
+    Ok(())
 }
 fn reset<R: Read + Seek>(c: u32, l: &mut Linker<R>, b: &mut Vec<W<'static>>) {
     is_png(c, b);
@@ -850,12 +976,93 @@ fn validate_bands<R: Read + Seek>(a: u32, l: &mut Linker<R>, b: &mut Vec<W<'stat
     b.push(W::End);
 }
 
-// TIFF extends ImageWriteParam with tiling mode and the requested dimensions.
-// A zero width indicates that setTiling has not yet been called.
-fn tiling<R: Read + Seek>(op: usize, c: u32, l: &mut Linker<R>, b: &mut Vec<W<'static>>) {
+// ImageIO plug-ins can override the capability checks and the state accessors.
+fn invoke_param<R: Read + Seek>(
+    class: Class,
+    name: &'static str,
+    descriptor: &'static str,
+    l: &mut Linker<R>,
+    b: &mut Vec<W<'static>>,
+) -> Result<()> {
+    b.extend([
+        W::LocalGet(0),
+        W::Call(virtual_call(Builtin::Desktop(class), name, descriptor, l)?),
+    ]);
+    Ok(())
+}
+
+fn tiling<R: Read + Seek>(
+    op: usize,
+    c: u32,
+    l: &mut Linker<R>,
+    b: &mut Vec<W<'static>>,
+    locals: &mut Vec<ValType>,
+) -> Result<()> {
+    invoke_param(ImageWriteParam, "canWriteTiles", "()Z", l, b)?;
+    b.push(W::I32Eqz);
+    check(
+        UNSUPPORTED,
+        if op == 0 || op == 8 {
+            "Tiling not supported"
+        } else {
+            "Tiling not supported!"
+        },
+        l,
+        b,
+    );
     if op == 0 {
-        b.push(W::I32Const(1));
-        return;
+        field(c, 16, 0, b);
+        return Ok(());
+    }
+    if op == 8 {
+        let a = l.classes.load("[Ljava/awt/Dimension;")?;
+        let d = l.builtin_instance(Builtin::Desktop(Dimension));
+        locals.extend([PAYLOAD, PAYLOAD, I, PAYLOAD]);
+        field(c, 23, 0, b);
+        b.extend([
+            W::LocalTee(1),
+            W::RefIsNull,
+            W::If(BlockType::Empty),
+            NULL,
+            W::Return,
+            W::End,
+            W::LocalGet(1),
+            cast(a),
+            W::ArrayLen,
+            W::ArrayNewDefault(a),
+            W::LocalSet(2),
+            W::Block(BlockType::Empty),
+            W::Loop(BlockType::Empty),
+            W::LocalGet(3),
+            W::LocalGet(1),
+            cast(a),
+            W::ArrayLen,
+            W::I32GeU,
+            W::BrIf(1),
+            W::LocalGet(1),
+            cast(a),
+            W::LocalGet(3),
+            W::ArrayGet(a),
+            W::LocalSet(4),
+            W::LocalGet(2),
+            cast(a),
+            W::LocalGet(3),
+        ]);
+        field(d, 0, 4, b);
+        field(d, 1, 4, b);
+        b.extend([
+            W::StructNew(d),
+            W::ArraySet(a),
+            W::LocalGet(3),
+            W::I32Const(1),
+            W::I32Add,
+            W::LocalSet(3),
+            W::Br(0),
+            W::End,
+            W::End,
+            W::LocalGet(2),
+        ]);
+        return Ok(());
     }
     if op == 1 {
         validate_mode(l, b);
@@ -863,41 +1070,97 @@ fn tiling<R: Read + Seek>(op: usize, c: u32, l: &mut Linker<R>, b: &mut Vec<W<'s
         b.extend([
             W::LocalGet(1),
             W::I32Const(2),
-            W::I32Ne,
+            W::I32Eq,
             W::If(BlockType::Empty),
-            W::Return,
-            W::End,
         ]);
-    } else {
-        field(c, 16, 0, b);
-        b.extend([W::I32Const(2), W::I32Ne]);
-        check(STATE, "Tiling mode not MODE_EXPLICIT!", l, b);
+        invoke_param(ImageWriteParam, "unsetTiling", "()V", l, b)?;
+        b.push(W::End);
+        return Ok(());
     }
+    invoke_param(ImageWriteParam, "getTilingMode", "()I", l, b)?;
+    b.extend([W::I32Const(2), W::I32Ne]);
+    check(STATE, "Tiling mode not MODE_EXPLICIT!", l, b);
     match op {
-        1 | 3 => {
-            for n in [17, 18] {
+        3 => {
+            for n in [17, 18, 19, 20, 22] {
                 set(c, n, W::I32Const(0), b);
             }
         }
         2 => {
-            b.extend([W::LocalGet(3), W::LocalGet(4), W::I32Or]);
-            check(UNSUPPORTED, "Can't offset tiles!", l, b);
             for n in [1, 2] {
                 b.extend([W::LocalGet(n), W::I32Const(0), W::I32LeS]);
                 check(BAD, "tile dimensions are non-positive!", l, b);
             }
-            set(c, 17, W::LocalGet(1), b);
-            set(c, 18, W::LocalGet(2), b);
-        }
-        _ => {
-            field(c, 17, 0, b);
-            b.push(W::I32Eqz);
-            check(STATE, "Tiling parameters not set!", l, b);
-            if op == 6 {
-                b.push(W::I32Const(0));
-            } else {
-                field(c, if op == 4 { 17 } else { 18 }, 0, b);
+            invoke_param(ImageWriteParam, "canOffsetTiles", "()Z", l, b)?;
+            b.extend([
+                W::I32Eqz,
+                W::LocalGet(3),
+                W::LocalGet(4),
+                W::I32Or,
+                W::I32Eqz,
+                W::I32Eqz,
+                W::I32And,
+            ]);
+            check(UNSUPPORTED, "Can't offset tiles!", l, b);
+            let a = l.classes.load("[Ljava/awt/Dimension;")?;
+            let d = l.builtin_instance(Builtin::Desktop(Dimension));
+            locals.extend([PAYLOAD, I, PAYLOAD]);
+            field(c, 23, 0, b);
+            b.extend([
+                W::LocalTee(5),
+                W::RefIsNull,
+                W::I32Eqz,
+                W::If(BlockType::Empty),
+                W::Block(BlockType::Empty),
+                W::Loop(BlockType::Empty),
+                W::LocalGet(6),
+                W::LocalGet(5),
+                cast(a),
+                W::ArrayLen,
+                W::I32GeU,
+                W::BrIf(1),
+            ]);
+            for cmp in [W::I32LtS, W::I32GtS] {
+                b.extend([
+                    W::LocalGet(6),
+                    W::LocalGet(5),
+                    cast(a),
+                    W::ArrayLen,
+                    W::I32GeU,
+                ]);
+                check(
+                    Builtin::ArrayIndexOutOfBoundsException,
+                    "Missing tile size",
+                    l,
+                    b,
+                );
+                b.extend([
+                    W::LocalGet(5),
+                    cast(a),
+                    W::LocalGet(6),
+                    W::ArrayGet(a),
+                    W::LocalSet(7),
+                ]);
+                for n in [1, 2] {
+                    b.push(W::LocalGet(n));
+                    field(d, n - 1, 7, b);
+                    b.push(cmp.clone());
+                    check(BAD, "Illegal tile size!", l, b);
+                }
+                b.extend([W::LocalGet(6), W::I32Const(1), W::I32Add, W::LocalSet(6)]);
+            }
+            b.extend([W::Br(0), W::End, W::End, W::End]);
+            set(c, 22, W::I32Const(1), b);
+            for i in 1..=4 {
+                set(c, 16 + i, W::LocalGet(i), b);
             }
         }
+        _ => {
+            field(c, 22, 0, b);
+            b.push(W::I32Eqz);
+            check(STATE, "Tiling parameters not set!", l, b);
+            field(c, 13 + op as u32, 0, b);
+        }
     }
+    Ok(())
 }

@@ -57,12 +57,13 @@ pub(super) struct Segment {
     start: f64,
     end: f64,
     origin: [f64; 2],
-    basis: Basis,
+    tip: [f64; 2],
+    tangent: [f64; 2],
 }
 
 impl Segment {
     fn point(self, advance: f64, offset: f64) -> [f64; 2] {
-        let Basis { cos, sin, .. } = self.basis;
+        let [cos, sin] = self.tangent;
         let t = advance - self.start;
         [
             self.origin[0] + cos * t - sin * offset,
@@ -71,8 +72,15 @@ impl Segment {
     }
     fn project(self, x: f64, y: f64) -> [f64; 2] {
         let (u, v) = (x - self.origin[0], y - self.origin[1]);
-        let Basis { cos, sin, .. } = self.basis;
-        [self.start + cos * u + sin * v, cos * v - sin * u]
+        let length = self.end - self.start;
+        if length == 0. {
+            let [cos, sin] = self.tangent;
+            return [cos * u + sin * v, cos * v - sin * u];
+        }
+        let dx = self.tip[0] - self.origin[0];
+        let dy = self.tip[1] - self.origin[1];
+        let along = ((u * dx + v * dy) / length).clamp(0., length);
+        [self.start + along, (v * dx - u * dy) / length]
     }
 }
 
@@ -84,24 +92,39 @@ impl Layout {
         }
         let mut origin = [0., 0.];
         let mut start = 0.;
-        let mut append = |basis: Basis, end: f64| {
+        let mut previous_edge = 0f32;
+        let mut first_basis = None;
+        let mut append = |basis: Basis, edge: f32| {
+            first_basis.get_or_insert(basis);
             origin[0] += basis.origin[0];
             origin[1] += basis.origin[1];
-            let seg = Segment {
-                start,
-                end,
-                origin,
-                basis,
-            };
-            self.path.push(seg);
-            origin = seg.point(end, 0.);
+            // Component advances are float differences. Accumulate the
+            // actual lengths of their transformed segments in double precision.
+            let width = f64::from(edge - previous_edge);
+            previous_edge = edge;
+            let tip = [origin[0] + width * basis.cos, origin[1] + width * basis.sin];
+            if tip == origin {
+                return;
+            }
+            let dx = tip[0] - origin[0];
+            let dy = tip[1] - origin[1];
+            let end = start + (dx * dx + dy * dy).sqrt();
+            if end > start {
+                self.path.push(Segment {
+                    start,
+                    end,
+                    origin,
+                    tip,
+                    tangent: [dx / (end - start), dy / (end - start)],
+                });
+            }
+            origin = tip;
             start = end;
         };
-        let width = self.metrics[0] as f64;
-        if self.styles.is_empty() {
-            append(self.basis, width);
-            return;
-        }
+        let width = self.metrics[0];
+        // Each directional component contributes its own translation,
+        // including when the whole paragraph uses the same font.
+        let basis = |k: usize| self.styles.get(k).map_or(self.basis, |s| s.basis);
         let mut previous: Option<(usize, u8)> = None;
         for v in 0..self.edges.len() {
             let i = self.order.as_ref().map_or(v, |o| o.logical[v]);
@@ -111,12 +134,26 @@ impl Layout {
                 && (prev, level) != run
             {
                 let [a, b] = self.edges[i];
-                append(self.styles[prev].basis, a.min(b) as f64);
+                append(basis(prev), a.min(b));
             }
             previous = Some(run);
         }
         if let Some((prev, _)) = previous {
-            append(self.styles[prev].basis, width);
+            append(basis(prev), width);
+        }
+        // With no line segments Java maps through the first component's
+        // baseline transform directly (LayoutPathImpl.EmptyPath).
+        if self.path.is_empty()
+            && let Some(basis) = first_basis
+            && basis != Basis::FLAT
+        {
+            self.path.push(Segment {
+                start: 0.,
+                end: 0.,
+                origin: basis.origin,
+                tip: basis.origin,
+                tangent: [basis.cos, basis.sin],
+            });
         }
     }
 
@@ -131,34 +168,56 @@ impl Layout {
     }
 
     pub(super) fn to_path(&self, x: f64, y: f64) -> ([f64; 2], bool) {
+        if let [seg] = self.path.as_slice()
+            && seg.start == seg.end
+        {
+            let point = seg.project(x, y);
+            return (point, point[0] > 0.);
+        }
         let mut best = ([x, y], false);
         let mut distance = f64::INFINITY;
         for (i, &seg) in self.path.iter().enumerate() {
-            let [mut advance, offset] = seg.project(x, y);
-            if i > 0 {
-                advance = advance.max(seg.start);
-            }
-            if i + 1 < self.path.len() {
-                advance = advance.min(seg.end);
-            }
-            let [u, v] = seg.point(advance, 0.);
-            let d = (x - u).powi(2) + (y - v).powi(2);
-            if d <= distance {
-                let mut candidate = ([advance, offset], false);
-                if advance == seg.start && i > 0 {
-                    let prev = self.path[i - 1];
-                    let before = prev.project(x, y)[1];
-                    if prev.point(prev.end, 0.) == seg.origin && before.abs() > offset.abs() {
-                        candidate = ([advance, before], true);
-                    }
-                } else if advance == seg.end
-                    && i + 1 < self.path.len()
-                    && self.path[i + 1].origin != [u, v]
-                {
-                    candidate.1 = true;
+            let [sx, sy] = seg.origin;
+            let dx = seg.tip[0] - sx;
+            let dy = seg.tip[1] - sy;
+            let length = seg.end - seg.start;
+            let dot = dx * (x - sx) + dy * (y - sy);
+            let squared = length * length;
+            // The first and last segments extend beyond the line. At an
+            // internal corner the following segment owns the shared vertex.
+            let (u, v, advance, pinned) = if dot < 0. && i > 0 {
+                (sx, sy, seg.start, false)
+            } else if dot >= squared && i + 1 < self.path.len() {
+                if self.path[i + 1].origin == seg.tip {
+                    continue;
                 }
-                best = candidate;
-                distance = d;
+                (seg.tip[0], seg.tip[1], seg.end, true)
+            } else {
+                // Project using the original endpoints. Normalizing before
+                // the dot product can change the winner on overlapping runs.
+                let t = dot / squared;
+                (sx + t * dx, sy + t * dy, seg.start + t * length, false)
+            };
+            let d = (x - u).powi(2) + (y - v).powi(2);
+            if d > distance {
+                continue;
+            }
+            distance = d;
+            if pinned {
+                best = (seg.project(x, y), true);
+            } else if [u, v] == seg.origin {
+                let point = seg.project(x, y);
+                best = (point, false);
+                if i > 0 {
+                    let prev = self.path[i - 1];
+                    let before = prev.project(x, y);
+                    if prev.tip == seg.origin && before[1].abs() > point[1].abs() {
+                        best = (before, true);
+                    }
+                }
+            } else {
+                let sign = if (x - u) * dy > (y - v) * dx { -1. } else { 1. };
+                best = ([advance, sign * d.sqrt()], false);
             }
         }
         best

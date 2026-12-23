@@ -26,6 +26,8 @@ const KEY_ALG: u32 = 12;
 const EXTENDED: u32 = 13;
 const POLICY: u32 = 14;
 const SAN: u32 = 15;
+const PATH_NAMES: u32 = 16;
+const NAME_CONSTRAINTS: u32 = 17;
 const SET: Builtin = Builtin::Collections(collections::Class::Set);
 const X509: Builtin = Builtin::Crypto(Class::X509Certificate);
 const PRINCIPAL: Builtin = Builtin::Crypto(Class::X500Principal);
@@ -48,6 +50,8 @@ pub(super) const FIELDS: &[ValType] = &[
     PAYLOAD,
     PAYLOAD,
     super::EXTERN,
+    super::EXTERN,
+    PAYLOAD,
 ];
 
 #[derive(Clone, Copy)]
@@ -63,9 +67,8 @@ pub(super) enum Method {
     Oids(u32),
     Bytes(u32, bool),
     Constraints,
-    AddName,
-    SetNames,
-    Names,
+    SetNames(u32, bool),
+    Names(u32),
     Clone,
     Match,
 }
@@ -102,9 +105,14 @@ impl Method {
         (Class::X509CertSelector, "getBasicConstraints", "()I") => Self::Field(CONSTRAINTS),
         (Class::X509CertSelector, "setMatchAllSubjectAltNames", "(Z)V") => Self::Set(MATCH_ALL),
         (Class::X509CertSelector, "getMatchAllSubjectAltNames", "()Z") => Self::Field(MATCH_ALL),
-        (Class::X509CertSelector, "addSubjectAlternativeName", "(ILjava/lang/String;)V" | "(I[B)V") => Self::AddName,
-        (Class::X509CertSelector, "setSubjectAlternativeNames", "(Ljava/util/Collection;)V") => Self::SetNames,
-        (Class::X509CertSelector, "getSubjectAlternativeNames", "()Ljava/util/Collection;") => Self::Names,
+        (Class::X509CertSelector, "addSubjectAlternativeName", "(ILjava/lang/String;)V" | "(I[B)V") => Self::SetNames(SAN,true),
+        (Class::X509CertSelector, "setSubjectAlternativeNames", "(Ljava/util/Collection;)V") => Self::SetNames(SAN,false),
+        (Class::X509CertSelector, "getSubjectAlternativeNames", "()Ljava/util/Collection;") => Self::Names(SAN),
+        (Class::X509CertSelector, "addPathToName", "(ILjava/lang/String;)V" | "(I[B)V") => Self::SetNames(PATH_NAMES,true),
+        (Class::X509CertSelector, "setPathToNames", "(Ljava/util/Collection;)V") => Self::SetNames(PATH_NAMES,false),
+        (Class::X509CertSelector, "getPathToNames", "()Ljava/util/Collection;") => Self::Names(PATH_NAMES),
+        (Class::X509CertSelector, "setNameConstraints", "([B)V") => Self::Bytes(NAME_CONSTRAINTS,true),
+        (Class::X509CertSelector, "getNameConstraints", "()[B") => Self::Bytes(NAME_CONSTRAINTS,false),
         (Class::X509CertSelector, "clone", CLONE) => Self::Clone,
         (Class::X509CertSelector, "match", "(Ljava/security/cert/Certificate;)Z") => Self::Match,
     }
@@ -128,10 +136,12 @@ impl Method {
             }
             Self::Set(slot) => set_field(class, slot, [W::LocalGet(1)], code),
             Self::Field(slot) => field(class, slot, 0, code),
-            Self::AddName | Self::SetNames => {
-                return set_names(class, matches!(self, Self::AddName), linker, code);
+            Self::SetNames(slot, add) => {
+                return set_names(class, slot, add, linker, code);
             }
-            Self::Names => return super::alternate_names::selector_names(class, SAN, linker, code),
+            Self::Names(slot) => {
+                return super::alternate_names::selector_names(class, slot, linker, code);
+            }
             Self::Constraints => {
                 code.extend([
                     W::LocalGet(1),
@@ -458,6 +468,34 @@ fn usage<R: Read + Seek>(
         field(class, slot, 0, code);
         code.push(W::LocalSet(1));
     }
+    if set && slot == NAME_CONSTRAINTS {
+        let chars = linker.classes.load("[C")?;
+        code.extend([
+            W::LocalGet(1),
+            W::RefIsNull,
+            W::I32Eqz,
+            W::If(BlockType::Empty),
+            W::LocalGet(1),
+            cast(array),
+            W::I32Const(0),
+            W::ArrayNewDefault(chars),
+            W::Call(linker.import(super::Import::CertificateAnchorConstraints)),
+            W::LocalTee(2),
+            W::RefIsNull,
+            W::I32Eqz,
+            W::If(BlockType::Empty),
+            W::LocalGet(2),
+            cast(chars),
+            W::StructNew(linker.runtime_string()),
+            W::LocalSet(2),
+        ]);
+        exceptions::throw_new_with_message(
+            linker.exception(Builtin::IOException),
+            W::LocalGet(2),
+            code,
+        );
+        code.extend([W::End, W::End]);
+    }
     super::clone_array(array, 1, 2, 3, true, code);
     if set {
         set_field(class, slot, [W::LocalGet(2)], code);
@@ -653,6 +691,43 @@ fn match_extra<R: Read + Seek>(
         "(Ljava/lang/String;)[B",
         l,
     )?;
+    field(class, PATH_NAMES, 0, c);
+    c.extend([RefIsNull, I32Eqz, If(BlockType::Empty)]);
+    field(class, PATH_NAMES, 0, c);
+    c.extend([
+        RefAsNonNull,
+        LocalGet(1),
+        Call(crate::wasm::bytecode::concat::word("2.5.29.30", l)),
+        Call(getter),
+        RefCastNullable(ARRAY_HEAP),
+        Call(l.import(super::Import::SelectorPathNames)),
+        I32Eqz,
+    ]);
+    reject(c);
+    c.push(End);
+    field(class, NAME_CONSTRAINTS, 0, c);
+    c.extend([RefIsNull, I32Eqz, If(BlockType::Empty)]);
+    field(class, NAME_CONSTRAINTS, 0, c);
+    c.extend([
+        RefCastNonNull(ARRAY_HEAP),
+        LocalGet(1),
+        Call(virtual_call(
+            X509,
+            "getSubjectX500Principal",
+            "()Ljavax/security/auth/x500/X500Principal;",
+            l,
+        )?),
+        Call(virtual_call(PRINCIPAL, "getEncoded", "()[B", l)?),
+        RefCastNonNull(ARRAY_HEAP),
+        LocalGet(1),
+        Call(crate::wasm::bytecode::concat::word("2.5.29.17", l)),
+        Call(getter),
+        RefCastNullable(ARRAY_HEAP),
+        Call(l.import(super::Import::SelectorConstraints)),
+        I32Eqz,
+    ]);
+    reject(c);
+    c.push(End);
     field(class, SAN, 0, c);
     c.extend([RefIsNull, I32Eqz, If(BlockType::Empty)]);
     field(class, SAN, 0, c);
@@ -712,6 +787,7 @@ fn match_extra<R: Read + Seek>(
 // and Object.clone can then safely share the snapshot until either selector changes.
 fn set_names<R: Read + Seek>(
     class: u32,
+    slot: u32,
     add: bool,
     l: &mut Linker<R>,
     c: &mut Vec<W<'static>>,
@@ -725,7 +801,7 @@ fn set_names<R: Read + Seek>(
     const ROW: u32 = 7;
     let mut locals = vec![];
     if add {
-        field(class, SAN, 0, c);
+        field(class, slot, 0, c);
         c.extend([
             LocalSet(HANDLE),
             LocalGet(1),
@@ -830,6 +906,6 @@ fn set_names<R: Read + Seek>(
         c.extend([Br(0), End, End, End]);
         locals.extend([PAYLOAD, PAYLOAD]);
     }
-    set_field(class, SAN, [LocalGet(HANDLE)], c);
+    set_field(class, slot, [LocalGet(HANDLE)], c);
     Ok(locals)
 }

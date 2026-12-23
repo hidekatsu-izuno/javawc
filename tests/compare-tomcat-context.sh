@@ -19,10 +19,13 @@ cat > "$work/app/WEB-INF/web.xml" <<'XML'
   <session-config><cookie-config><name>APPID</name><path>/original</path></cookie-config></session-config>
 </web-app>
 XML
+printf A > "$work/app/marker.txt"
+mkdir -p "$work/app/assets/sub folder"
+printf B > "$work/app/assets/sub folder/item.txt"
 for relative in false true default; do
     if [[ $relative != default ]]; then
         cat > "$work/app/META-INF/context.xml" <<XML
-<Context useRelativeRedirects="$relative" sessionCookieName="SITEID"
+<Context sendRedirectBody="$relative" contextGetResourceRequiresSlash="$relative" useRelativeRedirects="$relative" sessionCookieName="SITEID"
          sessionCookiePath="/site" sessionCookiePathUsesTrailingSlash="true"
          sessionCookieDomain="example.test" useHttpOnly="$relative" cookies="$([[ $relative == true ]] && echo false || echo true)">
   <Parameter name="keep" value="container" />
@@ -35,6 +38,7 @@ XML
     fi
     jar cf "$work/$relative.war" -C "$work/app" .
     "$cli" compile "$work/$relative.war" -o "$work/$relative.wasm"
+    "$cli" compile --wasi-http-component "$work/$relative.war" -o "$work/$relative.component.wasm"
     python3 tests/tomcat-context.py "$work" "$relative" "$work/server:$tomcat:$annotations" "$cli"
 done
 echo '<Context useRelativeRedirects="maybe"/>' > "$work/app/META-INF/context.xml"

@@ -46,9 +46,8 @@ pub(super) const FETCH_SIZE: u32 = 19;
 pub(super) const TYPE_MAP: u32 = 20;
 pub(super) const LISTENERS: u32 = 21;
 pub(super) const PARAMS: u32 = 22;
-pub(super) const CONFLICT_ROW: u32 = BASE_FIELDS.len() as u32;
-pub(super) const CONFLICT_STATUS: u32 = CONFLICT_ROW + 1;
-const CONFLICT_CURSOR: u32 = CONFLICT_ROW + 2;
+pub(super) const CONFLICTS: u32 = BASE_FIELDS.len() as u32;
+const CONFLICT_CURSOR: u32 = CONFLICTS + 1;
 pub(super) const BASE_FIELDS: &[ValType] = &[
     PAYLOAD, PAYLOAD, PAYLOAD, PAYLOAD, PAYLOAD, PAYLOAD, PAYLOAD, PAYLOAD, PAYLOAD, INT, INT, INT,
     INT, INT, INT, INT, INT, INT, INT, INT, PAYLOAD, PAYLOAD, PAYLOAD,
@@ -123,7 +122,7 @@ impl Class {
             Base => BASE_FIELDS,
             ProviderImpl => &[PAYLOAD, INT, PAYLOAD, PAYLOAD],
             ProviderError => &[PAYLOAD],
-            ResolverImpl => &[INT, INT, INT],
+            ResolverImpl => &[PAYLOAD, INT],
             _ => &[],
         }
     }

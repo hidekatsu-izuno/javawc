@@ -267,9 +267,9 @@ fn default_reader<R: Read + Seek>(l: &mut Linker<R>, c: &mut Vec<W<'static>>) {
     c.extend([W::LocalGet(1), W::Return]);
 }
 
-// Resolve only SAX implementations. General Class.newInstance dispatch would
+// Resolve only implementations of the requested XML API. General Class.newInstance dispatch would
 // make unrelated runtime constructors reachable from every XML reader.
-pub(super) fn driver<R: Read + Seek>(
+pub(in crate::wasm::bytecode::documents) fn driver<R: Read + Seek>(
     class: u32,
     api: Class,
     l: &mut Linker<R>,
@@ -277,10 +277,10 @@ pub(super) fn driver<R: Read + Seek>(
 ) -> Result<()> {
     use anyhow::Context;
     let graph = l.classes.bean_subtypes(|_| {});
-    let builtins: &[Class] = if api == SaxReader {
-        &[SaxFilterImpl, SaxParserAdapter]
-    } else {
-        &[SaxXmlReaderAdapter]
+    let builtins: &[Class] = match api {
+        SaxReader => &[SaxFilterImpl, SaxParserAdapter],
+        XmlInputFactory | XmlOutputFactory | XmlEventFactory => &[],
+        _ => &[SaxXmlReaderAdapter],
     };
     let mut pending = vec![Builtin::Document(api).name().to_owned()];
     let mut candidates = std::collections::BTreeSet::new();
@@ -318,7 +318,7 @@ pub(super) fn driver<R: Read + Seek>(
                 ty,
                 ty,
             )?
-            .context("SAX driver constructor")?;
+            .context("XML provider constructor")?;
         c.extend([
             W::Call(concat::word(&name.replace('/', "."), l)),
             W::LocalGet(0),

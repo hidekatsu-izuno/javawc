@@ -2,7 +2,7 @@
 mod sampling;
 use super::Class as Jmx;
 use crate::{
-    java::classfile::{ABSTRACT, INTERFACE, MethodRef, PUBLIC},
+    java::classfile::{ABSTRACT, INTERFACE, MethodRef, PROTECTED, PUBLIC},
     wasm::bytecode::{
         boxing::Primitive,
         collections::{self, Class as Coll},
@@ -96,9 +96,22 @@ impl Class {
                 PAYLOAD,
                 ValType::I64,
                 PAYLOAD,
+                INT,
+                INT,
+                PAYLOAD,
+                PAYLOAD,
             ],
             PollTask => &[PAYLOAD, PAYLOAD],
-            Reading => &[PAYLOAD, ValType::I64, PAYLOAD, INT, PAYLOAD, PAYLOAD, INT],
+            Reading => &[
+                PAYLOAD,
+                ValType::I64,
+                PAYLOAD,
+                INT,
+                PAYLOAD,
+                PAYLOAD,
+                INT,
+                INT,
+            ],
             CounterMonitor => &[PAYLOAD, PAYLOAD, PAYLOAD, INT, INT],
             GaugeMonitor => &[PAYLOAD, PAYLOAD, INT, INT, INT],
             StringMonitor => &[PAYLOAD, INT, INT],
@@ -115,7 +128,23 @@ const CLOCK: u32 = 7;
 const READINGS: u32 = 8;
 const SEQUENCE: u32 = 9;
 const ROOT: u32 = 10;
-const FIRST: u32 = 11;
+const COUNT: u32 = 11;
+const NOTIFIED: u32 = 12;
+const FLAGS: u32 = 13;
+const TAG: u32 = 14;
+pub(super) const INSTANCE_FIELDS: &[(u32, u16, &str, &str)] = &[
+    (COUNT, PROTECTED, "elementCount", "I"),
+    (NOTIFIED, PROTECTED, "alreadyNotified", "I"),
+    (FLAGS, PROTECTED, "alreadyNotifieds", "[I"),
+    (
+        SERVER,
+        PROTECTED,
+        "server",
+        "Ljavax/management/MBeanServer;",
+    ),
+    (TAG, PROTECTED, "dbgTag", "Ljava/lang/String;"),
+];
+const FIRST: u32 = TAG + 1;
 const SECOND: u32 = FIRST + 1;
 const THIRD: u32 = FIRST + 2;
 const FOURTH: u32 = FIRST + 3;
@@ -139,7 +168,6 @@ pub(in crate::wasm::bytecode) enum Method {
     Read(bool, bool),
     Pre,
     Post,
-    ClearServer,
     Get(u32),
     Set(u32),
     Period,
@@ -161,7 +189,7 @@ impl Method {
     (MonitorSettingException,"<init>",TEXT)=>Self::Init(class,true),
     (Monitor,"preRegister","(Ljavax/management/MBeanServer;Ljavax/management/ObjectName;)Ljavax/management/ObjectName;")=>Self::Pre,
     (Monitor,"postRegister","(Ljava/lang/Boolean;)V")=>Self::Post,
-    (Monitor,"postDeregister","()V")=>Self::ClearServer,
+    (Monitor,"postDeregister","()V")=>Self::Post,
     (Monitor|MonitorMBean,"start"|"stop","()V")=>Self::Abstract,
     (Monitor|MonitorMBean,"isActive","()Z")=>Self::Active,
     (CounterMonitor|GaugeMonitor|StringMonitor,"start","()V")=>Self::Start,
@@ -298,6 +326,17 @@ impl Method {
                         list(c);
                         c.push(W::Call(ctor));
                         store(PERIOD, W::I64Const(10000), c);
+                        store(TAG, W::Call(word("javax.management.monitor.Monitor", l)), c);
+                        c.extend([
+                            W::LocalGet(0),
+                            cast(class),
+                            W::I32Const(16),
+                            W::ArrayNewDefault(l.classes.load("[I")?),
+                            W::StructSet {
+                                struct_type_index: class,
+                                field_index: FLAGS,
+                            },
+                        ]);
                         let (ty, ctor) = collections::constructor(class, sampling::MAP, "()V", l)?;
                         store(READINGS, W::StructNewDefault(ty), c);
                         field(class, READINGS, 0, c);
@@ -330,7 +369,6 @@ impl Method {
                 c.push(W::LocalGet(2));
             }
             Self::Post => {}
-            Self::ClearServer => store(SERVER, W::RefNull(NULL_REF), c),
             Self::Get(index) => field(class, index, 0, c),
             Self::Set(DIFFERENCE) => {
                 field(class, DIFFERENCE, 0, c);
@@ -445,6 +483,7 @@ impl Method {
                     W::Drop,
                 ]);
                 sampling::add(class, l, c)?;
+                return sampling::reset(class, sampling::Reset::Objects, l, c);
             }
             Self::Remove => {
                 field(class, READINGS, 0, c);
@@ -462,8 +501,12 @@ impl Method {
                 c.extend([
                     W::LocalGet(1),
                     invoke("remove", "(Ljava/lang/Object;)Z", l)?,
-                    W::Drop,
+                    W::I32Eqz,
+                    W::If(BlockType::Empty),
+                    W::Return,
+                    W::End,
                 ]);
+                return sampling::reset(class, sampling::Reset::Objects, l, c);
             }
             Self::Contains => contains(l, c)?,
             Self::Threshold(named) => return sampling::threshold(class, named, l, c),

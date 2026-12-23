@@ -12,6 +12,8 @@ use std::collections::{BTreeMap, BTreeSet};
 pub(super) const READ: &str = "(Ljava/lang/Object;Ljava/lang/String;)Ljava/lang/Object;";
 const WRITE: &str = "(Ljava/lang/Object;Ljava/lang/String;Ljava/lang/Object;)Ljava/lang/Object;";
 
+pub(super) const NOT_FOUND: &str = "jakarta/el/PropertyNotFoundException";
+
 pub(super) fn read(
     helpers: &mut Helpers<'_>,
     pool: &mut Pool,
@@ -350,7 +352,7 @@ fn helper(
             skip(code, 0x99, locals, named)?;
         }
     }
-    let err = "java/lang/IllegalArgumentException";
+    let err = if write { "java/lang/IllegalArgumentException" } else { NOT_FOUND };
     code.indexed(0xbb, pool.class(err)?, 0, 1)?;
     code.op(&[0x59, 0x2b], 1, 3)?;
     code.indexed(

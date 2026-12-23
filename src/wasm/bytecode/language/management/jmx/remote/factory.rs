@@ -122,6 +122,40 @@ pub(super) fn emit<R: Read + Seek>(
     ]);
     configured(class, provider, l, c)?;
     discover(class, provider, l, c)?;
+    // Explicit and service-loaded providers take priority. Constructing the
+    // built-in connector neither exports a server nor opens a connection.
+    use super::super::wire::Class::{RMIConnector, RMIConnectorServer};
+    let (kind, descriptor) = if server {
+        (
+            RMIConnectorServer,
+            "(Ljavax/management/remote/JMXServiceURL;Ljava/util/Map;Ljavax/management/MBeanServer;)V",
+        )
+    } else {
+        (
+            RMIConnector,
+            "(Ljavax/management/remote/JMXServiceURL;Ljava/util/Map;)V",
+        )
+    };
+    let (ty, init) = collections::constructor(class, builtin(Wire(kind)), descriptor, l)?;
+    c.extend([
+        W::LocalGet(PROTOCOL),
+        W::Call(word("rmi", l)),
+        W::Call(virtual_call(
+            Builtin::String,
+            "equals",
+            "(Ljava/lang/Object;)Z",
+            l,
+        )?),
+        W::If(BlockType::Empty),
+        W::StructNewDefault(ty),
+        W::LocalTee(TMP),
+        W::LocalGet(URL),
+        W::LocalGet(ENV),
+    ]);
+    if server {
+        c.push(W::LocalGet(MBEAN_SERVER));
+    }
+    c.extend([W::Call(init), W::LocalGet(TMP), W::Return, W::End]);
     c.extend([
         W::Call(word("Unsupported protocol: ", l)),
         W::LocalGet(PROTOCOL),

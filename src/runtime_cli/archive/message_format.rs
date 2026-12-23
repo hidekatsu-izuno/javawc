@@ -61,6 +61,37 @@ pub(super) fn link<T: 'static>(
             compile(caller, chars, 8, locale, previous, runtime)
         },
     )?;
+    // MessageFormat keeps the literal text without argument placeholders.
+    // The hash uses just that text. Equality also compares insertion points
+    // and argument numbers, then the guest compares the mutable subformats.
+    linker.func_wrap(
+        MODULE,
+        Import::MessageLiteralHash.name(),
+        |caller: Caller<'_, T>, handle: Handle| -> Result<_> {
+            let mut hash = 0i32;
+            for part in &program(&caller, &handle)?.parts {
+                if let Part::Literal(units) = part {
+                    for &unit in units {
+                        hash = hash.wrapping_mul(31).wrapping_add(i32::from(unit));
+                    }
+                }
+            }
+            Ok(hash)
+        },
+    )?;
+    linker.func_wrap(
+        MODULE,
+        Import::MessageShapeEqual.name(),
+        |caller: Caller<'_, T>, a: Handle, b: Handle| -> Result<_> {
+            let a = &program(&caller, &a)?.parts;
+            let b = &program(&caller, &b)?.parts;
+            Ok(i32::from(a.len() == b.len() && a.iter().zip(b).all(|(x, y)| match (x,y) {
+                (Part::Literal(x), Part::Literal(y)) => x == y,
+                (Part::Argument {index: x,..}, Part::Argument {index: y,..}) => x == y,
+                _ => false,
+            })))
+        },
+    )?;
     linker.func_wrap(
         MODULE,
         Import::MessageCounts.name(),

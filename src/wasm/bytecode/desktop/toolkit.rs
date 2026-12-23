@@ -1,5 +1,6 @@
 //! Headless toolkit. File and URL images share a per-toolkit cache. Decoding
 //! is deferred until a consumer requests pixels or calls prepareImage.
+mod properties;
 use super::*;
 use crate::wasm::bytecode::{
     NIL, collections,
@@ -10,7 +11,6 @@ use W::*;
 
 const TOOLKIT: Builtin = Builtin::Desktop(Toolkit);
 const IMAGE: Builtin = Builtin::Renderable(renderable::Class::ToolkitImage);
-const SOURCE: Builtin = Builtin::Renderable(renderable::Class::UrlSource);
 const MAP: Builtin = Builtin::Collections(collections::Class::HashMap);
 const FILE: &str = "(Ljava/lang/String;)Ljava/awt/Image;";
 const URL: &str = "(Ljava/net/URL;)Ljava/awt/Image;";
@@ -22,15 +22,39 @@ const METRICS: &str = "(Ljava/awt/Font;)Ljava/awt/FontMetrics;";
 const FONTS: &str = "()[Ljava/lang/String;";
 const EMPTY: BlockType = BlockType::Empty;
 
+// Rendering a window need not initialize the default toolkit. The initial
+// setting is false until the application opts into live resize events.
+pub(super) fn dynamic_layout<R: Read + Seek>(l: &mut Linker<R>, c: &mut Vec<W<'static>>) {
+    let slot = l.object_constant(TOOLKIT, "toolkit").index;
+    let class = l.classes.load_builtin(TOOLKIT);
+    c.extend([
+        GlobalGet(slot), RefIsNull, If(BlockType::Result(ValType::I32)),
+        I32Const(0), Else, GlobalGet(slot), cast(class),
+        StructGet { struct_type_index: class, field_index: properties::REQUESTED }, End,
+    ]);
+}
+
 #[derive(Clone, Copy)]
 pub(in crate::wasm::bytecode) enum Method {
     Default,
+    Init,
+    InitializeProperties,
+    GetProperty,
+    SetProperty,
+    LazyProperty,
+    SetDynamic,
+    RequestedDynamic,
+    ActiveDynamic,
     ComponentToolkit,
     TreeLock(bool),
     AlwaysOnTop,
+    Modality,
+    Exclusion,
     FrameState,
+    ShortcutMask(bool),
     ScreenSize,
     Buttons,
+    ExtraButtons,
     Pointer,
     MousePosition(bool),
     PointerDevice,
@@ -49,6 +73,15 @@ pub(in crate::wasm::bytecode) enum Method {
 impl Method {
     runtime_methods! {
         [pub(super) fn] class,name,descriptor=>Self;
+        (Toolkit,"<init>","()V")=>Self::Init,
+        (Toolkit,"initializeDesktopProperties","()V")=>Self::InitializeProperties,
+        (Toolkit,"lazilyLoadDesktopProperty","(Ljava/lang/String;)Ljava/lang/Object;")=>Self::LazyProperty,
+        (Toolkit,"getDesktopProperty","(Ljava/lang/String;)Ljava/lang/Object;")=>Self::GetProperty,
+        (Toolkit,"setDesktopProperty","(Ljava/lang/String;Ljava/lang/Object;)V")=>Self::SetProperty,
+        (Toolkit,"setDynamicLayout","(Z)V")=>Self::SetDynamic,
+        (Toolkit,"isDynamicLayoutSet","()Z")=>Self::RequestedDynamic,
+        (Toolkit,"isDynamicLayoutActive","()Z")=>Self::ActiveDynamic,
+        (Toolkit,"areExtraMouseButtonsEnabled","()Z")=>Self::ExtraButtons,
         (MouseInfo,"getNumberOfButtons","()I")=>Self::Buttons,
         (MouseInfo,"getPointerInfo","()Ljava/awt/PointerInfo;")=>Self::Pointer,
         (PointerInfo,"getDevice","()Ljava/awt/GraphicsDevice;")=>Self::PointerDevice,
@@ -60,7 +93,10 @@ impl Method {
         (Component,"getToolkit","()Ljava/awt/Toolkit;")=>Self::ComponentToolkit,
         (Component,"getFontMetrics",METRICS)=>Self::Metrics(true),
         (Toolkit | Window,"isAlwaysOnTopSupported","()Z")=>Self::AlwaysOnTop,
+        (Toolkit,"isModalityTypeSupported","(Ljava/awt/Dialog$ModalityType;)Z")=>Self::Modality,
+        (Toolkit,"isModalExclusionTypeSupported","(Ljava/awt/Dialog$ModalExclusionType;)Z")=>Self::Exclusion,
         (Toolkit,"isFrameStateSupported","(I)Z")=>Self::FrameState,
+        (Toolkit,"getMenuShortcutKeyMask"|"getMenuShortcutKeyMaskEx","()I")=>Self::ShortcutMask(name.ends_with("Ex")),
         (HeadlessToolkit,"getScreenSize","()Ljava/awt/Dimension;")=>Self::ScreenSize,
         (HeadlessToolkit,"getScreenResolution","()I")=>Self::Resolution,
         (HeadlessToolkit,"getColorModel","()Ljava/awt/image/ColorModel;")=>Self::Model,
@@ -76,6 +112,12 @@ impl Method {
         (HeadlessToolkit,"checkImage",CHECK)=>Self::Check(false),
     }
     pub(super) fn access(self) -> u16 {
+        match self {
+            Self::Init | Self::InitializeProperties | Self::LazyProperty | Self::RequestedDynamic => return PROTECTED,
+            Self::GetProperty => return PUBLIC | FINAL | crate::java::classfile::SYNCHRONIZED,
+            Self::SetProperty => return PROTECTED | FINAL,
+            _ => {}
+        }
         if let Self::TreeLock(menu) = self {
             return FINAL | if menu { PROTECTED } else { PUBLIC };
         }
@@ -92,6 +134,8 @@ impl Method {
         c: &mut Vec<W<'static>>,
     ) -> Result<Vec<ValType>> {
         match self {
+            Self::Init | Self::InitializeProperties | Self::GetProperty | Self::SetProperty | Self::LazyProperty | Self::SetDynamic | Self::RequestedDynamic | Self::ActiveDynamic =>
+                return properties::emit(self, class, l, c),
             Self::TreeLock(_) => {
                 // Components and menus synchronize on the same monitor across all trees.
                 let slot = l.object_constant(Builtin::Desktop(Component), "LOCK").index;
@@ -113,6 +157,23 @@ impl Method {
                 "()Ljava/awt/Toolkit;",
                 l,
             )?)),
+            Self::Modality | Self::Exclusion => {
+                c.extend([
+                    Call(static_call(class, ENVIRONMENT, "isHeadless", "()Z", l)?),
+                    I32Eqz,
+                    LocalGet(1),
+                ]);
+                if matches!(self, Self::Modality) {
+                    enum_constant(ModalityType, "MODELESS", l, c);
+                    c.extend([RefEq, LocalGet(1)]);
+                    enum_constant(ModalityType, "APPLICATION_MODAL", l, c);
+                    c.extend([RefEq, I32Or]);
+                } else {
+                    enum_constant(ModalExclusionType, "NO_EXCLUDE", l, c);
+                    c.push(RefEq);
+                }
+                c.push(I32And);
+            }
             Self::AlwaysOnTop => c.extend([
                 Call(static_call(class, ENVIRONMENT, "isHeadless", "()Z", l)?),
                 I32Eqz,
@@ -123,8 +184,8 @@ impl Method {
                 field(class, 2, 0, c);
                 c.push(StructNew(l.builtin_instance(point::OWNER)));
             }
-            Self::Model | Self::Resolution | Self::ScreenSize | Self::FrameState
-            | Self::Buttons | Self::Pointer | Self::MousePosition(_) => {
+            Self::Model | Self::Resolution | Self::ScreenSize | Self::FrameState | Self::ShortcutMask(_)
+            | Self::ExtraButtons | Self::Buttons | Self::Pointer | Self::MousePosition(_) => {
                 c.extend([
                     Call(static_call(class, ENVIRONMENT, "isHeadless", "()Z", l)?),
                     If(EMPTY),
@@ -132,6 +193,8 @@ impl Method {
                 c.extend(exceptions::throw_new(l.exception(HEADLESS)));
                 c.push(End);
                 match self {
+                    Self::ShortcutMask(extended) => c.push(I32Const(if extended { 128 } else { 2 })),
+                    Self::ExtraButtons => c.push(I32Const(0)),
                     Self::Buttons => c.push(I32Const(3)),
                     Self::Pointer | Self::MousePosition(_) => {
                         use crate::wasm::{archive_runtime::Import, bytecode::arrays::ARRAY_HEAP};
@@ -230,13 +293,17 @@ impl Method {
                     StructNewDefault(map),
                     LocalTee(0),
                     Call(init),
-                    LocalGet(0),
+                    NIL, NIL, NIL, I32Const(0), LocalGet(0),
                     StructNew(ty),
-                    GlobalSet(slot),
+                    LocalSet(0),
+                ]);
+                properties::initialize(class, l, c)?;
+                c.extend([
+                    LocalGet(0), GlobalSet(slot),
                     End,
                     GlobalGet(slot),
                 ]);
-                return Ok(vec![PAYLOAD]);
+                return Ok(vec![PAYLOAD; 2]);
             }
             Self::Property => {
                 nonnull(0, l, c);
@@ -323,12 +390,13 @@ impl Method {
             }
             Self::Producer => {
                 nonnull(1, l, c);
-                c.extend([F32Const(0.5.into()), LocalGet(1), NIL, StructNew(l.builtin_instance(IMAGE))]);
+                c.extend([F32Const(0.5.into()), LocalGet(1)]);
+                renderable::url_image::toolkit_image(l, c);
             }
             Self::Load(cache, file) => {
                 nonnull(1, l, c);
                 if cache {
-                    field(class, 0, 0, c);
+                    field(class, 4, 0, c);
                     c.extend([
                         LocalGet(1),
                         Call(virtual_call(
@@ -368,7 +436,7 @@ impl Method {
                 wrap(class, if file { 2 } else { 1 }, 3, l, c)?;
                 if cache {
                     c.push(LocalSet(2));
-                    field(class, 0, 0, c);
+                    field(class, 4, 0, c);
                     c.extend([
                         LocalGet(1),
                         LocalGet(2),
@@ -401,6 +469,7 @@ impl Method {
                     Return,
                     End,
                 ]);
+                renderable::observer::register(1, 4, l, c)?;
                 if prepare {
                     c.extend([
                         LocalGet(1),
@@ -413,27 +482,10 @@ impl Method {
                         RefIsNull,
                         I32Eqz,
                     ]);
+                    renderable::scale::streaming(image, 1, l, c);
+                    c.extend([I32Eqz, I32And]);
                 } else {
-                    field(image, 1, 1, c);
-                    c.extend([RefIsNull, I32Eqz, If(EMPTY), I32Const(39), Return, End]);
-                    let source = l.classes.load_builtin(SOURCE);
-                    field(image, 0, 1, c);
-                    c.extend([
-                        LocalTee(5),
-                        RefTestNonNull(HeapType::Concrete(source)),
-                        If(EMPTY),
-                    ]);
-                    field(source, 0, 5, c);
-                    c.extend([
-                        RefIsNull,
-                        If(EMPTY),
-                        I32Const(192),
-                        Return,
-                        End,
-                        End,
-                        I32Const(0),
-                    ]);
-                    return Ok(vec![PAYLOAD]);
+                    field(image, renderable::scale::STATUS, 1, c);
                 }
             }
         }
@@ -447,23 +499,8 @@ fn wrap<R: Read + Seek>(
     l: &mut Linker<R>,
     c: &mut Vec<W<'static>>,
 ) -> Result<()> {
-    let (vector, init) = collections::constructor(
-        class,
-        Builtin::Collections(collections::Class::Vector),
-        "()V",
-        l,
-    )?;
-    c.extend([
-        StructNewDefault(vector),
-        LocalTee(tmp),
-        Call(init),
-        F32Const(0.5.into()),
-        LocalGet(input),
-        NIL,
-        LocalGet(tmp),
-        StructNew(l.builtin_instance(SOURCE)),
-        NIL,
-        StructNew(l.builtin_instance(IMAGE)),
-    ]);
+    c.push(F32Const(0.5.into()));
+    renderable::url_image::source(class, input, tmp, l, c)?;
+    renderable::url_image::toolkit_image(l, c);
     Ok(())
 }

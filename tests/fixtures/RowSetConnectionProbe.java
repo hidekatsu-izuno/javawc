@@ -88,6 +88,20 @@ public class RowSetConnectionProbe implements InvocationHandler, Driver {
         System.out.println(rows.size()+":"+rows.next()+":"+rows.getInt("id")+":"+rows.getString(2)+":"+rows.rowInserted());
         rows.commit();
         rows.rollback();
+        // No statement can run on the insert row, but the explicit argument
+        // still replaces (or clears) the connection visible to RowSetInternal.
+        rows.moveToInsertRow();
+        Connection other = (Connection)driver.proxy(Connection.class);
+        for (Connection supplied : new Connection[]{other, null, con}) {
+            try {
+                rows.acceptChanges(supplied);
+                throw new AssertionError("accepted insert row");
+            } catch (javax.sql.rowset.spi.SyncProviderException expected) {
+                if (((RowSetInternal)rows).getConnection() != supplied)
+                    throw new AssertionError("stale connection");
+            }
+        }
+        rows.moveToCurrentRow();
         CachedRowSet change=factory.createCachedRowSet();
         change.setCommand("UPDATE items SET id = ?");
         change.setInt(1,10);

@@ -22,7 +22,7 @@ for probe in "${probes[@]}"; do
         "$java" -jar "$work/app.jar" >"$work/expected"
         "$java" -Xshare:off -jar "$work/app.jar" >"$work/unshared"
         diff -u "$work/expected" "$work/unshared"
-        "$cli" compile --java-version "$version" "$work/app.jar" -o "$work/app.wasm"
+        "$cli" wasm --java-version "$version" "$work/app.jar" -o "$work/app.wasm"
         "$cli" run "$work/app.wasm" >"$work/actual"
         diff -u "$work/expected" "$work/actual"
         echo "PASS $probe (Java $version)"

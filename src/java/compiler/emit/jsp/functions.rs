@@ -168,6 +168,7 @@ impl Value {
 }
 
 pub(super) struct Helpers<'a> {
+    pub deferred_names: &'a std::collections::BTreeSet<String>,
     pub name: &'a str,
     pub methods: Vec<Member>,
     pub release: u16,
@@ -179,6 +180,7 @@ pub(super) struct Helpers<'a> {
     pub page_array: Option<u16>,
     pub page_map: Option<u16>,
     pub custom_tags: bool,
+    pub resolve_items: bool,
     pub(super) tag_variables: Option<super::tag_file::Bindings>,
     pub script_control: bool,
     pub script_xml: Option<u16>,
@@ -456,7 +458,11 @@ impl Helpers<'_> {
                 )?);
             }
             let arithmetic = super::arithmetic::is_helper(name);
-            if matches!(name, "elEqual" | "elLess" | "elLessEqual") || arithmetic {
+            if matches!(
+                name,
+                "elEqual" | "elLess" | "elLessEqual" | "elGreater" | "elGreaterEqual"
+            ) || arithmetic
+            {
                 for (method, desc) in [
                     ("elLong", "(Ljava/lang/Object;)J"),
                     ("elDouble", "(Ljava/lang/Object;)D"),
@@ -595,7 +601,7 @@ pub(super) fn helper(
             locals.fill(Type::Object(pool.class("java/lang/Object")?));
             super::arithmetic::helper(owner, pool, &mut code, &locals, name)?;
         }
-        "elEqual" | "elLess" | "elLessEqual" => {
+        "elEqual" | "elLess" | "elLessEqual" | "elGreater" | "elGreaterEqual" => {
             locals.fill(Type::Object(pool.class("java/lang/Object")?));
             super::comparison::helper(owner, pool, &mut code, &locals, name)?;
         }

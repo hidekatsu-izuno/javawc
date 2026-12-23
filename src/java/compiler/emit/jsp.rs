@@ -264,6 +264,8 @@ pub(crate) struct PageSettings<'a> {
     pub dynamic_page: bool,
     pub page_map: bool,
     pub custom_tags: bool,
+    pub resolve_items: bool,
+    pub deferred_names: &'a std::collections::BTreeSet<String>,
     pub classic_tags: &'a std::collections::BTreeSet<String>,
     pub id_consumers: &'a std::collections::BTreeSet<String>,
     pub invocation: bool,
@@ -291,6 +293,8 @@ pub(crate) fn servlet(
         dynamic_page,
         page_map,
         custom_tags,
+        resolve_items,
+        deferred_names,
         classic_tags,
         id_consumers,
         invocation,
@@ -308,6 +312,8 @@ pub(crate) fn servlet(
         page_array: None,
         page_map: None,
         custom_tags,
+        resolve_items,
+        deferred_names,
         fragment_parent: None,
         script_beans: Default::default(),
         script_control: false,
@@ -956,6 +962,15 @@ fn render(
     Ok(true)
 }
 
+fn el_string(pool: &mut Pool) -> Result<u16> {
+    pool.member(
+        10,
+        "javawc/internal/ElIndex",
+        "stringArgument",
+        "(Ljava/lang/Object;)Ljava/lang/String;",
+    )
+}
+
 impl Value {
     fn emit(&self, pool: &mut Pool, code: &mut Code, helpers: &mut Helpers<'_>) -> Result<()> {
         self.emit_or(pool, code, helpers, None)
@@ -1038,6 +1053,9 @@ impl Value {
             return literal(pool, code, text);
         }
         self.emit_property(pool, code, helpers)?;
+        if default.is_none() && self.object_property() {
+            return code.indexed(0xb8, el_string(pool)?, 1, 1);
+        }
         if let Some(default) = default {
             default.emit(pool, code, helpers)?;
         } else {

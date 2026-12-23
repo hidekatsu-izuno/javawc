@@ -35,7 +35,7 @@ impl Method {
         c: &mut Code,
     ) -> Result<Vec<ValType>> {
         match self {
-            Self::Provider(mode) => return provider(mode, l, c),
+            Self::Provider(mode) => return provider(mode, XmlKeyFactoryImpl, l, c),
             Self::Pgp(n) => {
                 nonnull(1, l, c);
                 if n == 2 {
@@ -246,12 +246,8 @@ impl Method {
                     W::RefIsNull,
                 ]);
                 fail_if(URI_ERR, l, c);
-                c.extend([Get(3), W::StructNew(instance(XmlNodeSetImpl, l))]);
-                return Ok(vec![PAYLOAD]);
-            }
-            Self::Iterator => {
-                field(class, 0, 0, c);
                 c.extend([
+                    Get(3),
                     Call(static_call(
                         class,
                         Builtin::Collections(Collection::Collections),
@@ -259,6 +255,13 @@ impl Method {
                         "(Ljava/lang/Object;)Ljava/util/List;",
                         l,
                     )?),
+                    W::StructNew(instance(XmlNodeSetImpl, l)),
+                ]);
+                return Ok(vec![PAYLOAD]);
+            }
+            Self::Iterator => {
+                field(class, 0, 0, c);
+                c.extend([
                     Call(virtual_call(
                         Builtin::Collections(Collection::List),
                         "iterator",
@@ -272,7 +275,7 @@ impl Method {
     }
 }
 
-fn provider<R: Read + Seek>(mode: u8, l: &mut Linker<R>, c: &mut Code) -> Result<Vec<ValType>> {
+pub(super) fn provider<R: Read + Seek>(mode: u8, factory: Class, l: &mut Linker<R>, c: &mut Code) -> Result<Vec<ValType>> {
     if mode != 0 {
         nonnull(0, l, c);
         nonnull(1, l, c);
@@ -293,7 +296,7 @@ fn provider<R: Read + Seek>(mode: u8, l: &mut Linker<R>, c: &mut Code) -> Result
             W::I32Eqz,
         ]);
         fail_if(Builtin::Crypto(NoMechanism), l, c);
-        c.push(W::StructNew(instance(XmlKeyFactoryImpl, l)));
+        c.push(W::StructNew(instance(factory, l)));
         return Ok(vec![]);
     }
     let cached = l

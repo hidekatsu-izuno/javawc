@@ -7,6 +7,13 @@ public final class ThreadLocalProbe {
     public static void main(String[] args) throws InterruptedException {
         initialValues();
         identity();
+        selfReference(new ThreadLocal<>());
+        selfReference(new ThreadLocal<Object>() {
+            @Override public Object get() {
+                System.out.print("override ");
+                return super.get();
+            }
+        });
         inheritance();
         weakStorage();
         terminatedStorage();
@@ -56,6 +63,17 @@ public final class ThreadLocalProbe {
         Thread fresh = new Thread(() -> System.out.println("fresh:" + reentrant.get() + ":" + side.get()));
         fresh.start();
         fresh.join();
+    }
+
+    // Charset provider lookup uses a thread-local key as its own marker.
+    private static void selfReference(ThreadLocal<Object> guard) {
+        guard.set(guard);
+        System.out.println(guard.get() == guard);
+        guard.remove();
+        System.out.println(guard.get() == null);
+        guard.set("next");
+        System.out.println(guard.get());
+        guard.remove();
     }
 
     private static void identity() {

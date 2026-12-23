@@ -1511,6 +1511,19 @@ pub(super) fn open<R: Read + Seek>(
         code,
     );
     code.push(W::End);
+    // URLClassLoader opens a connection directly, bypassing URL.openStream.
+    if table.malformed_jar_url.is_some() {
+        field(url, 0, 0, code);
+        code.extend([
+            W::LocalTee(2),
+            W::I32Const(0),
+            W::I32GeS,
+            W::If(BlockType::Empty),
+        ]);
+        table.entries.init(table.ints, code);
+        table.check_jar_url(2, true, code);
+        code.push(W::End);
+    }
     // Indexed directory snapshots retain their synthetic deployment URL,
     // but have the same stream ownership and metadata as file connections.
     if table.directory.is_some() {

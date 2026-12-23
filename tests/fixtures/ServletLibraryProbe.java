@@ -54,6 +54,27 @@ public final class ServletLibraryProbe extends HttpServlet {
     protected void doGet(HttpServletRequest request, HttpServletResponse response) throws IOException {
         PrintWriter out = response.getWriter();
         ClassLoader loader = ServletLibraryProbe.class.getClassLoader();
+        for (String path : new String[] {null, "", "assets", "assets/shared.txt", "/../assets", "/assets/../../",
+                "/assets/./merged/", "/assets//merged", "/assets/merged/../shared.txt",
+                "/assets/shared.txt/.", "/assets\\shared.txt", "/assets/%2e%2e/shared.txt"}) {
+            out.print("lookup " + path);
+            try {
+                out.print(" url=" + (getServletContext().getResource(path) != null));
+            } catch (Exception e) {
+                out.print(" url=" + e.getClass().getSimpleName());
+            }
+            try (InputStream stream = getServletContext().getResourceAsStream(path)) {
+                out.print(" stream=" + (stream != null));
+            } catch (Exception e) {
+                out.print(" stream=" + e.getClass().getSimpleName());
+            }
+            try {
+                Set<String> entries = getServletContext().getResourcePaths(path);
+                out.println(" paths=" + (entries == null ? -1 : entries.size()));
+            } catch (Exception e) {
+                out.println(" paths=" + e.getClass().getSimpleName());
+            }
+        }
         classResources(loader, out);
         int checked = 0;
         try (ZipInputStream jar = new ZipInputStream(

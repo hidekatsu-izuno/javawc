@@ -4,7 +4,7 @@ pub(super) mod io;
 mod throwable;
 
 pub(super) use throwable::{
-    RESOURCE_CLASS, RESOURCE_KEY, ThrowableMethod, initialization_error, wrap_cause,
+    RESOURCE_CLASS, RESOURCE_KEY, ThrowableMethod, initialization_error, super_cause, wrap_cause,
 };
 
 use std::{borrow::Cow, collections::HashMap, fmt, sync::LazyLock};
@@ -1306,7 +1306,7 @@ impl Builtin {
             return 16;
         }
         if self == Self::Language(language::Class::SwitchBootstraps) {
-            return 21;
+            return 17;
         }
         if self == Self::Language(language::Class::ExactConversionsSupport) {
             return 23;
@@ -3302,9 +3302,10 @@ pub(super) const THROWABLE_FIELDS: &[ValType] = &[PAYLOAD, PAYLOAD, PAYLOAD, Val
 pub(super) fn suppressed(
     throwable: u32,
     array: u32,
-    add: bool,
+    empty: Option<u32>,
     mut code: Vec<W<'static>>,
 ) -> super::Body {
+    let add = empty.is_none();
     let original = if add { 2 } else { 1 };
     let (length, result) = (original + 1, original + 2);
     let heap = HeapType::Concrete(throwable);
@@ -3342,7 +3343,24 @@ pub(super) fn suppressed(
         W::End,
         W::LocalTee(length),
     ]);
-    if add {
+    if let Some(global) = empty {
+        // Only the zero-length result is safe to share across throwables.
+        code.extend([
+            W::I32Eqz,
+            W::If(BlockType::Empty),
+            W::GlobalGet(global),
+            W::RefIsNull,
+            W::If(BlockType::Empty),
+            W::I32Const(0),
+            W::ArrayNewDefault(array),
+            W::GlobalSet(global),
+            W::End,
+            W::GlobalGet(global),
+            W::Return,
+            W::End,
+            W::LocalGet(length),
+        ]);
+    } else {
         code.extend([W::I32Const(1), W::I32Add]);
     }
     code.extend([

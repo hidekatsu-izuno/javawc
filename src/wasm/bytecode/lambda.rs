@@ -32,26 +32,14 @@ pub(super) fn bridge_flag(release: u16) -> u16 {
 }
 
 pub(super) fn is_bootstrap(site: &DynamicCall<'_>) -> bool {
-    site.bootstrap.class == FACTORY
-}
-
-pub(super) fn check_bootstrap(site: &DynamicCall<'_>) -> Result<()> {
-    ensure!(
-        site.handle_kind == 6
-            && !site.interface
-            && is_bootstrap(site)
-            && matches!(
-                (
-                    site.bootstrap.name.as_str(),
-                    site.bootstrap.descriptor.as_str()
-                ),
-                ("metafactory", METAFACTORY) | ("altMetafactory", ALT_METAFACTORY)
-            ),
-        "unsupported LambdaMetafactory bootstrap {}{}",
-        site.bootstrap.name,
-        site.bootstrap.descriptor
-    );
-    Ok(())
+    let bootstrap = &site.bootstrap;
+    site.handle_kind == 6
+        && !site.interface
+        && bootstrap.class == FACTORY
+        && matches!(
+            (bootstrap.name.as_str(), bootstrap.descriptor.as_str()),
+            ("metafactory", METAFACTORY) | ("altMetafactory", ALT_METAFACTORY)
+        )
 }
 
 #[derive(Clone)]
@@ -729,7 +717,7 @@ fn compile_resolved<R: Read + Seek>(
     linker: &mut Linker<R>,
     checks: &mut Vec<u32>,
 ) -> Result<(Signature, Body)> {
-    check_bootstrap(site)?;
+    debug_assert!(is_bootstrap(site));
     let factory = MethodType::read(&site.descriptor, linker)?;
     let Type::Reference(interface) = factory.result else {
         bail!("lambda factory must return an interface");

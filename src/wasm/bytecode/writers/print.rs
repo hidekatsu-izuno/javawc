@@ -142,25 +142,25 @@ pub(super) fn print<R: Read + Seek>(
     linker: &mut Linker<R>,
     code: &mut Vec<W<'static>>,
 ) -> Result<Vec<ValType>> {
-    code.push(W::LocalGet(0));
+    code.extend([W::LocalGet(0), W::LocalGet(1)]);
     let descriptor = if array {
-        code.push(W::LocalGet(1));
         CHARS
     } else if matches!(argument, Some(Argument::Primitive(Primitive::Char))) {
-        code.push(W::LocalGet(1));
         CHAR
     } else {
-        let chars = linker.classes.load("[C")?;
-        let string = linker.runtime_string();
-        concat::argument_chars(
-            argument.expect("print value"),
-            1,
-            string,
-            chars,
+        // write(String) is virtual. Preserve the exact valueOf result,
+        // including a null reference returned by an object's toString().
+        let parameter = match argument.expect("print value") {
+            Argument::Object | Argument::String => "Ljava/lang/Object;",
+            Argument::Primitive(primitive) => primitive.descriptor(),
+        };
+        code.push(W::Call(static_call(
+            class,
+            Builtin::String,
+            "valueOf",
+            &format!("({parameter})Ljava/lang/String;"),
             linker,
-            code,
-        )?;
-        code.push(W::StructNew(string));
+        )?));
         TEXT
     };
     code.push(W::Call(writer(class, "write", descriptor, linker)?));

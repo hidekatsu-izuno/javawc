@@ -1,5 +1,7 @@
 //! Linked Java dynamic proxies and InvocationHandler calls.
 
+mod declarations;
+pub(super) use declarations::Declarations;
 pub(super) mod defaults;
 mod metadata;
 mod rejection;
@@ -29,7 +31,7 @@ use super::{
     documents::{cast, field, nonnull, virtual_call},
     exceptions::{self, Builtin, PAYLOAD, TAG},
     link::{Linker, NULL_REF},
-    reflection::{CLASS_ID, Kind, Type},
+    reflection::{CLASS_ID, Type},
     resource::class_type::CLASS_KIND,
 };
 
@@ -404,12 +406,10 @@ impl Plan {
         }
         interfaces.iter().find_map(|&interface| {
             let mut selected = None;
-            for (owner, method) in interface_methods(interface, linker) {
-                if method.name == name
-                    && method.descriptor == descriptor
-                    && selected
-                        .as_ref()
-                        .is_none_or(|(previous, _)| linker.classes.is_assignable(owner, *previous))
+            for (owner, method) in matching_methods(interface, linker, Some((name, descriptor))) {
+                if selected
+                    .as_ref()
+                    .is_none_or(|(previous, _)| linker.classes.is_assignable(owner, *previous))
                 {
                     selected = Some((owner, method));
                 }
@@ -572,28 +572,30 @@ fn interface_methods<'a, R: Read + Seek>(
     interface: u32,
     linker: &'a Linker<R>,
 ) -> impl Iterator<Item = (u32, MethodRef)> + 'a {
-    // Keep inherited signatures in the same order as Class.getMethods (Registry::ids).
+    matching_methods(interface, linker, None)
+}
+
+fn matching_methods<'a, R: Read + Seek>(
+    interface: u32,
+    linker: &'a Linker<R>,
+    signature: Option<(&'a str, &'a str)>,
+) -> impl Iterator<Item = (u32, MethodRef)> + 'a {
+    // Preserve Class.getMethods order and clone only matching declarations.
+    let legacy = linker.classes.target_release() == 8;
     std::iter::once(interface)
-        .chain(
-            linker
-                .classes
-                .superinterfaces(interface)
-                .iter()
-                .rev()
-                .copied(),
-        )
+        .chain(linker.classes.superinterfaces(interface).iter().rev().copied())
         .flat_map(move |owner| {
-            linker
-                .reflected_declarations(owner, Kind::Method)
-                .into_iter()
-                // Java 8's generator also caches public static methods from
-                // the direct interface. Static methods are never inherited.
-                .filter(move |(flags, _)| {
-                    flags & (PUBLIC | PRIVATE) == PUBLIC
-                        && (flags & STATIC == 0
-                            || (owner == interface && linker.classes.target_release() == 8))
-                })
-                .map(move |(_, method)| (owner, method))
+            let declarations = linker.proxy_declarations(owner);
+            declarations.positions(signature).filter_map(move |index| {
+                let (flags, method) = &declarations.methods[index];
+                // Java 8 caches public static methods of the direct interface.
+                if flags & (PUBLIC | PRIVATE) != PUBLIC
+                    || (flags & STATIC != 0 && !(legacy && owner == interface))
+                {
+                    return None;
+                }
+                Some((owner, method.clone()))
+            })
         })
 }
 
@@ -1482,10 +1484,8 @@ pub(super) fn checked_exceptions<R: Read + Seek>(
     let mut owners = BTreeSet::from([owner]);
     for &interface in linker.proxy_interfaces(proxy) {
         owners.extend(
-            interface_methods(interface, linker).filter_map(|(owner, declaration)| {
-                (declaration.name == method.name && declaration.descriptor == method.descriptor)
-                    .then_some(owner)
-            }),
+            matching_methods(interface, linker, Some((&method.name, &method.descriptor)))
+                .map(|(owner, _)| owner),
         );
     }
     let groups: Vec<Vec<_>> = owners

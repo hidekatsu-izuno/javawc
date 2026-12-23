@@ -15,7 +15,23 @@ public class BrowserApplet extends Applet {
     }
     public void init() {
         System.out.println("init");
+        int[] changes = {0};
+        setStub(new java.applet.AppletStub() {
+            public void appletResize(int w, int h) {
+                if (getWidth() != w || getHeight() != h) throw new AssertionError();
+                changes[0]++;
+            }
+            public boolean isActive() { return true; }
+            public java.net.URL getDocumentBase() { return null; }
+            public java.net.URL getCodeBase() { return null; }
+            public String getParameter(String name) { return null; }
+            public java.applet.AppletContext getAppletContext() { return null; }
+        });
+        resize(new Dimension(336, 169));
         setSize(340, 170);
+        resize(340, 170);
+        if (changes[0] != 2) throw new AssertionError("applet resize");
+        setStub(null);
         Button b = new Button("Count");
         b.addActionListener(e -> {
             clicks++;

@@ -297,7 +297,57 @@ public class AwtLayoutSizeProbe {
         System.out.println(a.isVisible() + " " + b.isVisible());
     }
 
+    static class Validating extends Panel {
+        int layouts;
+        boolean root, fail;
+        Validating(boolean root) { super(null); this.root = root; }
+        public boolean isValidateRoot() { return root; }
+        public void doLayout() {
+            layouts++;
+            if (fail) throw new IllegalArgumentException();
+            super.doLayout();
+        }
+    }
+
+    static void validation() {
+        Validating outer = new Validating(false);
+        Validating inner = new Validating(true);
+        Canvas child = new Canvas();
+        outer.add(inner);
+        inner.add(child);
+        outer.validate();
+        System.out.println("unrealized " + outer.isValid() + " " + outer.layouts);
+        outer.addNotify();
+        outer.validate();
+        outer.validate();
+        System.out.println("validated " + outer.layouts + " " + inner.layouts + " " + child.isValid());
+        child.setSize(25, 18);
+        System.out.println("resize " + outer.isValid() + " " + inner.isValid() + " " + child.isValid());
+        child.revalidate();
+        System.out.println("root " + outer.isValid() + " " + inner.isValid() + " " + child.isValid());
+        outer.validate();
+        child.setLocation(4, 5);
+        System.out.println("move " + outer.isValid() + " " + inner.isValid() + " " + child.isValid());
+        outer.validate();
+        child.setLocale(java.util.Locale.JAPAN);
+        System.out.println("locale " + outer.isValid() + " " + child.isValid());
+        outer.validate();
+        inner.add(new Canvas());
+        System.out.println("add " + outer.isValid() + " " + inner.isValid());
+        inner.fail = true;
+        try { outer.validate(); throw new AssertionError(); }
+        catch (IllegalArgumentException expected) {}
+        inner.fail = false;
+        outer.validate();
+        System.out.println("retry " + inner.isValid() + " " + inner.layouts + " " + outer.layouts);
+        inner.remove(child);
+        System.out.println("remove " + outer.isValid() + " " + child.isValid());
+        outer.removeNotify();
+        System.out.println("removed " + outer.isValid() + " " + inner.isValid());
+    }
+
     public static void main(String[] args) {
+        validation();
         management();
         borderRegions();
         baselines();

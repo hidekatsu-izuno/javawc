@@ -1477,7 +1477,7 @@ pub(crate) fn platform_method_exceptions(
         return &["java/io/IOException"];
     }
     match (owner,name) {
-        ("javax/xml/crypto/dsig/keyinfo/KeyInfoFactory", "getInstance") if descriptor.starts_with("(Ljava/lang/String;Ljava/lang/String;") => return &["java/security/NoSuchProviderException"],
+        ("javax/xml/crypto/dsig/keyinfo/KeyInfoFactory" | "javax/xml/crypto/dsig/XMLSignatureFactory", "getInstance") if descriptor.starts_with("(Ljava/lang/String;Ljava/lang/String;") => return &["java/security/NoSuchProviderException"],
         ("javax/xml/crypto/dsig/keyinfo/KeyInfoFactory", "newKeyValue") | ("javax/xml/crypto/dsig/keyinfo/KeyValue","getPublicKey") => return &["java/security/KeyException"],
         ("javax/xml/crypto/dsig/keyinfo/KeyInfoFactory", "unmarshalKeyInfo") | ("javax/xml/crypto/dsig/keyinfo/KeyInfo","marshal") => return &["javax/xml/crypto/MarshalException"],
         ("javax/xml/crypto/dsig/keyinfo/RetrievalMethod","dereference") => return &["javax/xml/crypto/URIReferenceException"],
@@ -3420,6 +3420,7 @@ pub(super) fn interfaces(builtin: Builtin, release: u16) -> Vec<Builtin> {
         Builtin::Text(
             super::text::Class::AttributedIterator
             | super::text::Class::StringCharacterIterator
+            | super::text::Class::CharArrayIterator
             | super::text::Class::SafeCharacterIterator,
         ) => {
             vec![Builtin::Text(super::text::Class::CharacterIterator)]
@@ -3723,6 +3724,10 @@ pub(super) fn members(builtin: Builtin, kind: MemberKind, release: u16) -> Vec<(
                 (PROTECTED, "lock", "Ljava/lang/Object;"),
                 (PRIVATE, "skipBuffer", "[C"),
             ],
+            Builtin::Document(super::documents::Class::XmlStreamError) => &[
+                (PROTECTED, "location", "Ljavax/xml/stream/Location;"),
+                (PROTECTED, "nested", "Ljava/lang/Throwable;"),
+            ],
             Builtin::Document(super::documents::Class::StreamTokenizer) => &[
                 (PUBLIC, "ttype", "I"),
                 (PUBLIC, "nval", "D"),
@@ -3730,7 +3735,8 @@ pub(super) fn members(builtin: Builtin, kind: MemberKind, release: u16) -> Vec<(
             ],
             Builtin::DataOutputStream => &[(PROTECTED, "written", "I")],
             Builtin::Text(super::text::Class::DateFormat) => {
-                &[(PROTECTED, "calendar", "Ljava/util/Calendar;")]
+                &[(PROTECTED, "calendar", "Ljava/util/Calendar;"),
+                  (PROTECTED, "numberFormat", "Ljava/text/NumberFormat;")]
             }
             Builtin::ZipReader(super::zip_reader::Class::Attributes) => {
                 &[(PROTECTED, "map", "Ljava/util/Map;")]
@@ -3861,6 +3867,7 @@ pub(super) fn members(builtin: Builtin, kind: MemberKind, release: u16) -> Vec<(
             super::desktop::point::OWNER => &[(PUBLIC, "x", "I"), (PUBLIC, "y", "I")],
             super::desktop::point::FLOAT => &[(PUBLIC, "x", "F"), (PUBLIC, "y", "F")],
             super::desktop::point::DOUBLE => &[(PUBLIC, "x", "D"), (PUBLIC, "y", "D")],
+            Builtin::Desktop(k @ (super::desktop::Class::IIOParam | super::desktop::Class::ImageReadParam | super::desktop::Class::ImageWriteParam)) => super::desktop::image_params::declared(k).0,
             Builtin::Desktop(super::desktop::Class::SampleModel) => &[
                 (PROTECTED, "width", "I"),
                 (PROTECTED, "height", "I"),
@@ -3874,6 +3881,10 @@ pub(super) fn members(builtin: Builtin, kind: MemberKind, release: u16) -> Vec<(
                 (PROTECTED, "numBanks", "I"),
                 (PROTECTED, "scanlineStride", "I"),
                 (PROTECTED, "pixelStride", "I"),
+            ],
+            Builtin::Desktop(super::desktop::Class::ImageTypeSpecifier) => &[
+                (PROTECTED, "colorModel", "Ljava/awt/image/ColorModel;"),
+                (PROTECTED, "sampleModel", "Ljava/awt/image/SampleModel;"),
             ],
             Builtin::Desktop(super::desktop::Class::Raster) => &[
                 (PROTECTED, "sampleModel", "Ljava/awt/image/SampleModel;"),
@@ -4038,6 +4049,7 @@ pub(super) fn members(builtin: Builtin, kind: MemberKind, release: u16) -> Vec<(
             Builtin::ZonedDateTime(
                 super::zoned_date_time::Class::Clock
                 | super::zoned_date_time::Class::AbstractChronology
+                | super::zoned_date_time::Class::FormatterBuilder
                 | super::zoned_date_time::Class::ZoneRulesProvider,
             ) => vec!["()V".into()],
             Builtin::Naming(class) => super::naming::Method::operation_signatures(class)
@@ -4150,11 +4162,19 @@ pub(super) fn members(builtin: Builtin, kind: MemberKind, release: u16) -> Vec<(
                 .map(|(_, descriptor)| descriptor.into())
                 .chain(throwable.iter().cloned())
                 .collect(),
-            Builtin::Document(class @ super::documents::Class::SaxError) => super::documents::Method::signatures(class)
-                .filter(|&(name, _)| name == CONSTRUCTOR)
-                .map(|(_, descriptor)| descriptor.to_owned())
-                .chain(throwable)
-                .collect(),
+            // XML exceptions also expose constructors taking a locator,
+            // a stream location or an Exception instead of a Throwable.
+            Builtin::Document(class) => {
+                let mut descriptors = throwable;
+                for (_, descriptor) in super::documents::Method::signatures(class)
+                    .filter(|&(name, _)| name == CONSTRUCTOR)
+                {
+                    if !descriptors.iter().any(|d| d == descriptor) {
+                        descriptors.push(descriptor.to_owned());
+                    }
+                }
+                descriptors
+            }
             Builtin::Annotation(class) if throwable.is_empty() => super::annotation::Method::operation_signatures(class)
                 .filter(|&(name, _)| name == CONSTRUCTOR)
                 .map(|(_, descriptor)| descriptor.into())
@@ -4165,6 +4185,10 @@ pub(super) fn members(builtin: Builtin, kind: MemberKind, release: u16) -> Vec<(
                 .chain(throwable)
                 .collect(),
             Builtin::SecurityDomain(class) => super::security_domain::Method::signatures(class)
+                .filter(|&(name, _)| name == CONSTRUCTOR)
+                .map(|(_, descriptor)| descriptor.into())
+                .collect(),
+            Builtin::Text(class) => super::text::Method::signatures(class)
                 .filter(|&(name, _)| name == CONSTRUCTOR)
                 .map(|(_, descriptor)| descriptor.into())
                 .collect(),
@@ -4223,10 +4247,6 @@ pub(super) fn members(builtin: Builtin, kind: MemberKind, release: u16) -> Vec<(
                 .map(|(_, descriptor)| descriptor.into())
                 .collect(),
             Builtin::Reference(class) => super::references::Method::signatures(class)
-                .filter(|&(name, _)| name == CONSTRUCTOR)
-                .map(|(_, descriptor)| descriptor.into())
-                .collect(),
-            Builtin::Text(class) => super::text::Method::signatures(class)
                 .filter(|&(name, _)| name == CONSTRUCTOR)
                 .map(|(_, descriptor)| descriptor.into())
                 .collect(),
@@ -4348,10 +4368,6 @@ pub(super) fn members(builtin: Builtin, kind: MemberKind, release: u16) -> Vec<(
                 .filter(|&(name, _)| name == CONSTRUCTOR)
                 .map(|(_, descriptor)| descriptor.into())
                 .collect(),
-            Builtin::Document(class) => super::documents::Method::signatures(class)
-                .filter(|&(name, _)| name == CONSTRUCTOR)
-                .map(|(_, descriptor)| descriptor.into())
-                .collect(),
             Builtin::Crypto(class) => super::crypto::Method::signatures(class)
                 .filter(|&(name, _)| name == CONSTRUCTOR)
                 .map(|(_, descriptor)| descriptor.into())
@@ -4440,6 +4456,7 @@ pub(super) fn literal_fields(
 
 pub(super) fn object_constants(builtin: Builtin, release: u16) -> Option<&'static [&'static str]> {
     match builtin {
+        Builtin::Desktop(super::desktop::Class::Dialog) => Some(&["DEFAULT_MODALITY_TYPE"]),
         Builtin::Desktop(super::desktop::Class::ComponentOrientation) => Some(&["UNKNOWN","LEFT_TO_RIGHT","RIGHT_TO_LEFT"]),
         Builtin::Rest(class) => class.static_fields().or_else(||enums::constants(builtin, release)),
         Builtin::Servlet(super::servlet::Class::TagData) => Some(&["REQUEST_TIME_VALUE"]),
@@ -4698,6 +4715,9 @@ pub(super) fn object_descriptor(builtin: Builtin, name: &str) -> String {
 }
 
 pub(super) fn object_constant_declared_type(builtin: Builtin, name: &str) -> Builtin {
+    if builtin == Builtin::Desktop(super::desktop::Class::Dialog) && name == "DEFAULT_MODALITY_TYPE" {
+        return Builtin::Desktop(super::desktop::Class::ModalityType);
+    }
     if builtin == super::language::management::jmx::OPEN_TYPE && name == "ALLOWED_CLASSNAMES_LIST" {
         return Builtin::Collections(collections::Class::List);
     }

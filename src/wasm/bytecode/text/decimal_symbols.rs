@@ -18,6 +18,8 @@ pub(in crate::wasm::bytecode) enum Method {
     New(bool),
     Factory(bool),
     Clone,
+    Locale,
+    Compare(bool),
     Character(i32, bool),
     Text(i32, bool),
 }
@@ -28,6 +30,10 @@ impl Method {
         (DecimalSymbols, "<init>", "()V" | LOCALE_ARG) => Self::New(descriptor == LOCALE_ARG),
         (DecimalSymbols, "getInstance", SYMBOLS | LOCALIZED_SYMBOLS) => Self::Factory(descriptor == LOCALIZED_SYMBOLS),
         (DecimalSymbols, "clone", "()Ljava/lang/Object;") => Self::Clone,
+        (DecimalSymbols,"setInternationalCurrencySymbol",SET_STRING)=>Self::Text(abi::INTERNATIONAL_CURRENCY,true),
+        (DecimalSymbols,"getLocale",LOCALE)=>Self::Locale,
+        (DecimalSymbols,"equals","(Ljava/lang/Object;)Z")=>Self::Compare(false),
+        (DecimalSymbols,"hashCode","()I")=>Self::Compare(true),
         (DecimalSymbols, "getZeroDigit", CHARACTER) => Self::Character(abi::ZERO_DIGIT, false),
         (DecimalSymbols, "setZeroDigit", SET_CHARACTER) => Self::Character(abi::ZERO_DIGIT, true),
         (DecimalSymbols, "getGroupingSeparator", CHARACTER) => Self::Character(abi::GROUPING_SEPARATOR, false),
@@ -63,6 +69,7 @@ impl Method {
 
     pub(super) fn since(self) -> u16 {
         match self {
+            Self::Locale => 19,
             Self::Character(abi::MONETARY_GROUPING_SEPARATOR, _) => 15,
             _ => 8,
         }
@@ -82,6 +89,23 @@ impl Method {
         code: &mut Vec<W<'static>>,
     ) -> Result<Vec<ValType>> {
         let locals = match self {
+            Self::Locale => {
+                locale(class, 0, linker, code)?;
+                vec![]
+            }
+            Self::Compare(hash) => {
+                if !hash {
+                    collator::exact_class(linker, code)?;
+                }
+                handle(class, 0, code);
+                if hash {
+                    code.push(W::RefNull(RefType::EXTERNREF.heap_type));
+                } else {
+                    read(class, 1, 0, code);
+                }
+                code.push(W::Call(linker.import(Import::DecimalSymbolsCompare)));
+                vec![]
+            }
             Self::Currency(set) => return currency(class, 0, set, linker, code),
             Self::New(locale) => {
                 code.extend([W::LocalGet(0), cast(class)]);
@@ -226,28 +250,22 @@ pub(super) fn currency<R: Read + Seek>(
             write(class, slot),
         ]);
     }
-    read(class, 0, slot, code);
-    code.extend([
-        W::RefAsNonNull,
-        W::I32Const(abi::INTERNATIONAL_CURRENCY),
-        W::I32Const(i32::from(set)),
-    ]);
-    if set {
-        code.extend(standard::text(2, string, chars));
-    } else {
-        code.push(W::RefNull(HeapType::Concrete(chars)));
-    }
-    code.extend([
-        W::I32Const(0),
-        W::ArrayNewDefault(chars),
-        W::Call(linker.import(Import::DecimalSymbolsText)),
-    ]);
-    if set {
-        code.push(W::Drop);
-        Ok(vec![PAYLOAD])
-    } else {
+    if !set {
+        read(class, 0, slot, code);
         code.extend([
             W::RefAsNonNull,
+            W::I32Const(1),
+            W::I32Const(0),
+            W::ArrayNewDefault(chars),
+            W::Call(linker.import(Import::DecimalSymbolsMeta)),
+            W::LocalTee(1),
+            W::RefIsNull,
+            W::If(BlockType::Empty),
+            W::RefNull(NULL_REF),
+            W::Return,
+            W::End,
+            W::LocalGet(1),
+            cast(chars),
             W::StructNew(string),
             W::Call(crate::wasm::bytecode::instant::static_call(
                 class,
@@ -257,6 +275,47 @@ pub(super) fn currency<R: Read + Seek>(
                 linker,
             )?),
         ]);
-        Ok(vec![])
+        return Ok(vec![PAYLOAD]);
     }
+    read(class, 0, slot, code);
+    code.extend([
+        W::RefAsNonNull,
+        W::I32Const(abi::INTERNATIONAL_CURRENCY),
+        W::I32Const(1),
+    ]);
+    code.extend(standard::text(2, string, chars));
+    code.extend([
+        W::I32Const(0),
+        W::ArrayNewDefault(chars),
+        W::Call(linker.import(Import::DecimalSymbolsText)),
+        W::Drop,
+    ]);
+    Ok(vec![PAYLOAD])
+}
+
+pub(super) fn locale<R: Read + Seek>(
+    class: u32,
+    slot: u32,
+    l: &mut Linker<R>,
+    b: &mut Vec<W<'static>>,
+) -> Result<()> {
+    let chars = l.classes.load("[C")?;
+    read(class, 0, slot, b);
+    b.extend([
+        W::RefAsNonNull,
+        W::I32Const(0),
+        W::I32Const(0),
+        W::ArrayNewDefault(chars),
+        W::Call(l.import(Import::DecimalSymbolsMeta)),
+        cast(chars),
+        W::StructNew(l.runtime_string()),
+        W::Call(crate::wasm::bytecode::instant::static_call(
+            class,
+            Builtin::Collections(crate::wasm::bytecode::collections::Class::Locale),
+            "forLanguageTag",
+            "(Ljava/lang/String;)Ljava/util/Locale;",
+            l,
+        )?),
+    ]);
+    Ok(())
 }

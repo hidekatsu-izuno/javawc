@@ -316,7 +316,22 @@ impl Helpers<'_> {
         interface(code, pool.member(11, owner, "getAttribute", GET)?, 2, 1)
     }
 
+    pub(super) fn deferred_context(&mut self, pool: &mut Pool, code: &mut Code) -> Result<()> {
+        self.load_input(code, self.page_map.expect("deferred loop context") + 2, false)?;
+        code.indexed(0xc0, pool.class("jakarta/servlet/jsp/PageContext")?, 1, 1)
+    }
+
     pub(super) fn lookup(&mut self, pool: &mut Pool, code: &mut Code, key: &str) -> Result<()> {
+        if self.deferred_names.contains(key) {
+            self.deferred_context(pool, code)?;
+            literal(pool, code, key)?;
+            return code.indexed(
+                0xb8,
+                pool.member(10, iteration::DEFERRED, "lookup", "(Ljakarta/servlet/jsp/PageContext;Ljava/lang/String;)Ljava/lang/Object;")?,
+                2,
+                1,
+            );
+        }
         if !self
             .methods
             .iter()

@@ -25,6 +25,8 @@ pub(super) struct Error {
 }
 
 impl Error {
+    pub const BAD_CHOICE_NUMBER: i32 = -1;
+
     pub fn invalid(text: impl AsRef<str>) -> Self {
         Self {
             message: text.as_ref().encode_utf16().collect(),
@@ -327,7 +329,15 @@ fn format(name: &[u16], style: &[u16], ctx: &Context) -> Result<Format, Error> {
                 Style::Custom(decimal, pattern)
             }
         })),
-        "choice" => Ok(Format::Choice(Choice::compile(style, release)?)),
+        "choice" => Ok(Format::Choice(Choice::compile(style, release).map_err(
+            |err| {
+                if err.status == Error::BAD_CHOICE_NUMBER {
+                    Error::invalid("Choice Pattern incorrect")
+                } else {
+                    err
+                }
+            },
+        )?)),
         "date" | "time" => {
             let location = ctx.location.ok_or_else(|| Error {
                 status: abi::NULL_LOCALE,
@@ -382,14 +392,23 @@ impl Choice {
                     text.push(QUOTE);
                 }
                 QUOTE => quoted = !quoted,
-                0x0023 | 0x003c | 0x2264 if !quoted => {
-                    let bound = String::from_utf16_lossy(&text);
-                    let bound = match bound.trim() {
-                        "∞" => f64::INFINITY,
-                        "-∞" => f64::NEG_INFINITY,
-                        value => value
-                            .parse::<f64>()
-                            .map_err(|_| Error::invalid("Choice Pattern incorrect"))?,
+                // In JDK 25 the first relation starts the format portion.
+                // Any further relations before the next '|' are label text.
+                0x0023 | 0x003c | 0x2264 if !quoted && (release < 25 || limit.is_none()) => {
+                    if text.is_empty() || limit.is_some() {
+                        return Err(Error::invalid(
+                            "Each interval must contain a number before a format",
+                        ));
+                    }
+                    let bound = match text.as_slice() {
+                        [0x221e] => f64::INFINITY,
+                        [0x2d, 0x221e] => f64::NEG_INFINITY,
+                        value => super::super::floating_parse::parse_units(value, true, release)
+                            .map(f64::from_bits)
+                            .map_err(|message| Error {
+                                message,
+                                status: Error::BAD_CHOICE_NUMBER,
+                            })?,
                     };
                     let bound = if unit == 0x003c && bound.is_finite() {
                         bound.next_up()
@@ -407,8 +426,11 @@ impl Choice {
                 0x007c if !quoted => {
                     if let Some(bound) = limit.take() {
                         arms.push((bound, std::mem::take(&mut text)));
-                    } else {
-                        text.clear();
+                    } else if release < 25 {
+                        // Legacy parsers commit an empty format with the last
+                        // limit, retaining any unfinished numeric segment.
+                        let previous = arms.last().map_or(0.0, |(bound, _)| *bound);
+                        arms.push((previous, Vec::new()));
                     }
                 }
                 _ => text.push(unit),

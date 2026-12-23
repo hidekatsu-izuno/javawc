@@ -17,6 +17,7 @@ use anyhow::Context;
 mod buffer;
 mod client;
 mod connector;
+mod directory;
 use connector::EVENT;
 mod stubs;
 const SERVER: Builtin = wire(RMIServerImpl);
@@ -82,6 +83,7 @@ pub(in crate::wasm::bytecode) enum Op {
     Subscribe,
     Unsubscribe,
     Receive,
+    Poll,
     Fetch,
     InitServer,
     InitJrmp,
@@ -152,6 +154,7 @@ impl Op {
         (RMIConnectionImpl,"addNotificationListeners","([Ljavax/management/ObjectName;[Ljava/rmi/MarshalledObject;[Ljavax/security/auth/Subject;)[Ljava/lang/Integer;")=>Self::Subscribe,
         (RMIConnectionImpl,"removeNotificationListeners","(Ljavax/management/ObjectName;[Ljava/lang/Integer;Ljavax/security/auth/Subject;)V")=>Self::Unsubscribe,
         (RMIConnectionImpl,"fetchNotifications","(JIJ)Ljavax/management/remote/NotificationResult;")=>Self::Fetch,
+        (ClientPoll,"run","()V")=>Self::Poll,
         (NotificationSink,"handleNotification","(Ljavax/management/Notification;Ljava/lang/Object;)V")=>Self::Receive,
         (RMIConnectionImpl,"close","()V")=>Self::Close,
         (RMIConnectionImpl,"unreferenced","()V")=>Self::Unreferenced,
@@ -240,6 +243,7 @@ impl Op {
             Subscribe => return buffer::subscribe(class, l, c),
             Unsubscribe => return buffer::unsubscribe(class, l, c),
             Fetch => return buffer::fetch(class, l, c),
+            Poll => return client::subscriptions::poll(class, l, c),
             Receive => return buffer::receive(class, l, c),
             Abstract(_) => c.push(Unreachable),
             Get(i) => field(class, i, 0, c),

@@ -32,6 +32,9 @@ const DEVICE: &str = "()Ljava/awt/GraphicsDevice;";
 const DEVICES: &str = "()[Ljava/awt/GraphicsConfiguration;";
 const SELECT: &str = "(I)Ljava/awt/image/ColorModel;";
 const COMPAT: &str = "(III)Ljava/awt/image/BufferedImage;";
+const OFFSCREEN: &str = "(II)Ljava/awt/Image;";
+const VOLATILE: &str = "(II)Ljava/awt/image/VolatileImage;";
+const FROM_PRODUCER: &str = "(Ljava/awt/image/ImageProducer;)Ljava/awt/Image;";
 const SURFACE: u32 = 1;
 const STATE: u32 = 2;
 
@@ -122,6 +125,11 @@ impl Method {
         (ScreenConfig,"getBounds","()Ljava/awt/Rectangle;")=>Self::Dev(Dev::Viewport),
         (ScreenDevice,"getType","()I")=>Self::Int(0),
         (ScreenDevice,"getIDstring",STRING)=>Self::Dev(Dev::Name),
+        (Component,"getColorModel",MODEL)=>Self::Dev(Dev::ComponentModel),
+        (Component,"createImage",FROM_PRODUCER)=>Self::Dev(Dev::FromProducer),
+        (Component,"createImage",OFFSCREEN)=>Self::Dev(Dev::Offscreen(false)),
+        (Component,"createVolatileImage",VOLATILE)=>Self::Dev(Dev::Offscreen(true)),
+        (Component,"createVolatileImage","(IILjava/awt/ImageCapabilities;)Ljava/awt/image/VolatileImage;")=>Self::Dev(Dev::WithCaps),
         (Component,"getGraphicsConfiguration",CONFIG)=>Self::Dev(Dev::ComponentConfig),
         (GraphicsConfiguration,"createCompatibleImage","(II)Ljava/awt/image/BufferedImage;")=>Self::Compatible(false),
         (GraphicsConfiguration,"createCompatibleImage",COMPAT)=>Self::Compatible(true),

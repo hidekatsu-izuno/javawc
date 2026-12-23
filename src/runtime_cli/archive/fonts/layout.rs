@@ -5,10 +5,17 @@ use baseline::Basis;
 mod decoration;
 mod hit;
 mod selection;
+mod visual;
 use decoration::Purpose;
 fn decorated(flags: i32) -> bool {
     use abi::font_features::*;
-    flags & (HAS_BACKGROUND | STRIKE | (7 << UNDERLINE_SHIFT) | (7 << IM_UNDERLINE_SHIFT)) != 0
+    flags
+        & (HAS_FOREGROUND
+            | HAS_BACKGROUND
+            | STRIKE
+            | (7 << UNDERLINE_SHIFT)
+            | (7 << IM_UNDERLINE_SHIFT))
+        != 0
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -32,8 +39,12 @@ impl Spacing {
 
 #[derive(Clone)]
 struct Layout {
+    // Logical UTF-16 text after numeric shaping, shared by justified copies.
+    text: Arc<[u16]>,
     basis: Basis,
     path: Vec<baseline::Segment>,
+    plain_source: Option<Box<Style>>,
+    fractional: i32,
     plain_features: i32,
     plain_size: f32,
     plain_lines: [f32; 4],
@@ -86,7 +97,7 @@ impl Layout {
     // TextLayout indexes justification records by visual glyph ordinal
     // within each directional style run. Shaping clusters are UTF-16 offsets
     // and can skip units for ligatures, combining marks and surrogate pairs.
-    fn justification_runs(&self) -> Vec<(std::ops::Range<usize>, std::ops::Range<usize>)> {
+    fn directional_runs(&self) -> Vec<(std::ops::Range<usize>, std::ops::Range<usize>)> {
         let mut runs = Vec::new();
         let mut first = 0;
         while let Some(g) = self.glyphs.get(first) {
@@ -118,6 +129,61 @@ impl Layout {
         runs
     }
 
+    fn line_break_index(&self, start: i32, mut width: f32) -> i32 {
+        const EPSILON: f32 = 0.005;
+        let mut i = start as usize;
+        while i < self.edges.len() {
+            let run = self.styles.partition_point(|s| s.end <= i);
+            let Some(style) = self.styles.get(run).or(self.plain_source.as_deref()) else {
+                break;
+            };
+            let limit = style.end.min(self.edges.len());
+            if let Some(graphic) = style.graphic {
+                // GraphicComponent reports a count relative to the run origin,
+                // even when measurement starts partway through the run.
+                let first = if run == 0 {
+                    0
+                } else {
+                    self.styles[run - 1].end
+                };
+                let count = ((width / graphic.advance) as i32).min((limit - i) as i32);
+                if count < (limit - first) as i32 {
+                    return (first as i32).wrapping_add(count);
+                }
+                width -= graphic.advance * count as f32;
+                i = limit;
+                continue;
+            }
+
+            // A line can omit its last positive tracking gap. Charge the
+            // full advance if measurement continues into another run.
+            let level = self.levels[i];
+            let mut available = width + style.break_tracking.max(0.);
+            if available < -EPSILON || available.is_nan() {
+                return i as i32 - 1;
+            }
+            // Glyph positions include transformed tracking, whereas line
+            // fitting uses the font's integer point size before transforms.
+            let gap = style.tracking * style.strike.axes().0;
+            let mut used = 0.;
+            while i < limit && self.levels[i] == level {
+                let [a, b] = self.edges[i];
+                let mut advance = if level & 1 == 0 { b - a } else { a - b };
+                if advance != 0. {
+                    advance += style.break_tracking - gap;
+                }
+                available -= advance;
+                if available < -EPSILON {
+                    return i as i32;
+                }
+                used += advance;
+                i += 1;
+            }
+            width -= used;
+        }
+        i as i32
+    }
+
     fn justify(&mut self, width: f32) {
         let limit = self.justify_limit;
         if limit == 0 || self.justify_ratio == 0. {
@@ -130,7 +196,7 @@ impl Layout {
         }
         // Whitespace takes priority. Only interior sides contribute to the
         // weight, so outer margins and trailing whitespace stay unchanged.
-        let runs = self.justification_runs();
+        let runs = self.directional_runs();
         let mut indices = vec![None; self.glyphs.len()];
         let mut first = indices.len();
         let mut last = 0;
@@ -139,7 +205,9 @@ impl Layout {
             // Java clips the visual glyph range by the number of included
             // UTF-16 units, counting from the right for a reversed run.
             let count = glyphs.len().min(limit.saturating_sub(chars.start));
-            if count != 0 {
+            // GraphicComponent has no justification records. Its placeholder
+            // glyphs move with preceding runs but never define an outer edge.
+            if count != 0 && self.glyphs[glyphs.start].id != -1 {
                 let start = if rtl {
                     glyphs.end - count
                 } else {
@@ -163,7 +231,7 @@ impl Layout {
         let mut priority = Spacing::Intercharacter;
         for i in first..=last {
             let Some(k) = indices[i] else { continue };
-            if self.edges[k][0] == self.edges[k][1] {
+            if self.glyphs[i].id == -1 || self.edges[k][0] == self.edges[k][1] {
                 continue;
             }
             let kind = self.spacing[k];
@@ -365,51 +433,39 @@ impl Layout {
     }
 }
 
+// Font.getLineMetrics has no shaped glyphs, runs or paragraph state.
+// Slots 0..=11 share TextMeasure's layout indices. The final two values
+// retain the superscript shift and italic angle used by CoreMetrics.
+struct LineMetrics([f32; 14]);
+
 pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
     baseline::link(linker)?;
     linker.func_wrap(
         abi::MODULE,
         Import::FontLineMetrics.name(),
         |mut c: Caller<'_, T>, h: Handle, size: f32| {
-            let (font, size) = Strike::load(&c, &h, size)?;
-            let [ascent, descent, leading] = font.lines(size);
+            let (font, glyph_size) = Strike::load(&c, &h, size)?;
+            let [ascent, descent, leading] = font.lines(glyph_size);
             let [strike, strike_size, underline, underline_size] = font.decorations(size);
-            let metrics = [
-                ascent + descent + leading,
-                ascent,
-                descent,
-                leading,
-                strike,
-                strike_size,
-                underline,
-                underline_size,
-            ];
+            let [roman, center, hanging] = font_offsets(ascent, descent);
             ExternRef::new(
                 &mut c,
-                Layout {
-                    basis: Basis::FLAT,
-                    path: vec![],
-                    plain_features: 0,
-                    plain_size: size,
-                    plain_lines: [0.; 4],
-                    plain_shift: 0.,
-                    plain_transform: None,
-                    styles: vec![],
-                    glyphs: Vec::new(),
-                    spacing: Vec::new(),
-                    justified: false,
-                    justify_ratio: 1.,
-                    justify_limit: 0,
-                    visible_edge: None,
-                    base: 0,
-                    levels: Vec::new(),
-                    order: None,
-                    edges: Vec::new(),
-                    caret_stops: Vec::new(),
-                    metrics,
-                    baseline: 0,
-                    offsets: font_offsets(ascent, descent),
-                },
+                LineMetrics([
+                    ascent + descent + leading,
+                    ascent,
+                    descent,
+                    leading,
+                    strike,
+                    strike_size,
+                    underline,
+                    underline_size,
+                    0.,
+                    roman,
+                    center,
+                    hanging,
+                    font.shift,
+                    strike::slope(font.matrix),
+                ]),
             )
         },
     )?;
@@ -425,6 +481,7 @@ pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
         Import::TextLayoutTracked.name(),
         plain_layout::<T>,
     )?;
+    linker.func_wrap(abi::MODULE, Import::TextLine.name(), paragraph_line::<T>)?;
     linker.func_wrap(
         abi::MODULE,
         Import::TextStyled.name(),
@@ -439,7 +496,7 @@ pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
         Import::TextBackground.name(),
         |mut c: Caller<'_, T>, h: Handle, index: i32, x: f32, y: f32| -> Result<Handle> {
             let layout = get::<Layout, _>(&c, &h)?;
-            let run = index as usize;
+            let run = (index & i32::MAX) as usize;
             wasmtime::ensure!(run < layout.styles.len().max(1), "invalid background run");
             let mut path = clip::path::Path {
                 tight: true,
@@ -447,6 +504,15 @@ pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
                 commands: vec![],
             };
             layout.decorate(&mut path, run, [x, y], Purpose::Background);
+            if index < 0 && layout.path.is_empty() {
+                // Java2D normalizes non-antialiased rectangle edges to the
+                // nearest quarter-offset pixel before filling the span.
+                for segment in &mut path.commands {
+                    for axis in &mut segment.points[0] {
+                        *axis = (*axis + 0.25).floor();
+                    }
+                }
+            }
             ExternRef::new(&mut c, std::sync::Mutex::new(path))
         },
     )?;
@@ -455,14 +521,20 @@ pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
         Import::TextDecoration.name(),
         |mut c: Caller<'_, T>, h: Handle, index: i32, x: f32, y: f32| -> Result<Option<Handle>> {
             let layout = get::<Layout, _>(&c, &h)?;
-            let run = index.max(0) as usize;
+            // -1 is the plain draw call. GraphicAttribute outlines use
+            // -2 - run to request unsnapped decoration geometry.
+            let (run, purpose) = if index < -1 {
+                ((-2 - index) as usize, Purpose::Outline)
+            } else {
+                (index.max(0) as usize, Purpose::Draw)
+            };
             wasmtime::ensure!(run < layout.styles.len().max(1), "invalid decoration run");
             let mut path = clip::path::Path {
                 tight: true,
                 rule: 1,
                 commands: vec![],
             };
-            layout.decorate(&mut path, run, [x, y], Purpose::Draw);
+            layout.decorate(&mut path, run, [x, y], purpose);
             if path.commands.is_empty() {
                 return Ok(None);
             }
@@ -549,12 +621,7 @@ pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
             // TextLine applies only the fractional origin to each component
             // and adds the integral translation to the finished rectangle.
             let (ix, iy) = (x.floor(), y.floor());
-            let complex = !layout.path.is_empty()
-                || layout
-                    .styles
-                    .iter()
-                    .any(|s| s.graphic.is_some() || decorated(s.features))
-                || decorated(layout.plain_features);
+            let complex = layout.needs_raster_bounds();
             let mut ink = if complex {
                 pixels::Pixels::new(pixels::IDENTITY, 0, 0)
             } else {
@@ -709,6 +776,7 @@ pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
                     (p[(op - 18) as usize] as f32).to_bits() as i32
                 }
                 6 => i32::from(layout.justified),
+                24 => i32::from(layout.needs_raster_bounds()),
                 // Between separated glyphs the caret bisects the gap. Its
                 // endpoints still identify the side belonging to this hit.
                 11..=13 => layout.caret_vertical(index, op).to_bits() as i32,
@@ -748,18 +816,7 @@ pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
                     }
                     end
                 }
-                1 => {
-                    let mut end = index;
-                    let mut used = 0.;
-                    for edge in edges.iter().skip(index as usize) {
-                        used += (edge[1] - edge[0]).abs();
-                        if used > value {
-                            break;
-                        }
-                        end += 1;
-                    }
-                    end
-                }
+                1 => layout.line_break_index(index, value),
                 // Earlier compiled images pass only the horizontal coordinate.
                 2 => layout.hit_test(value, 0., None),
                 _ => layout.navigate(index, op),
@@ -782,6 +839,13 @@ pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
         abi::MODULE,
         Import::TextMeasure.name(),
         |c: Caller<'_, T>, h: Handle, index: i32| -> Result<f32> {
+            if let Some(line) = super::super::host_ref_opt::<LineMetrics, _>(&c, &h)? {
+                return line
+                    .0
+                    .get(index as usize)
+                    .copied()
+                    .context("invalid line metric");
+            }
             let l = get::<Layout, _>(&c, &h)?;
             Ok(match index {
                 8 => l.baseline as f32,
@@ -797,6 +861,17 @@ pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
 }
 
 impl Layout {
+    // Color, decorations, replacement callbacks and rotated baselines can
+    // all change the set of visible pixels independently of glyph metrics.
+    fn needs_raster_bounds(&self) -> bool {
+        !self.path.is_empty()
+            || decorated(self.plain_features)
+            || self
+                .styles
+                .iter()
+                .any(|s| s.graphic.is_some() || decorated(s.features))
+    }
+
     fn geometry(
         &self,
         face: &Face,
@@ -814,6 +889,14 @@ impl Layout {
         };
         let from = range.start.min(range.end);
         let to = range.end.max(range.start);
+        if op == 1 {
+            self.black_boxes(face, from.max(0) as usize..to.max(0) as usize, &mut path);
+            return path;
+        }
+        if op == 2 {
+            self.visual_bounds(face, &mut path);
+            return path;
+        }
         if op == 4 {
             for &[a, b] in self
                 .edges
@@ -843,6 +926,20 @@ impl Layout {
             }
             return path;
         }
+        // Decorations and glyphs form a single area within each style run.
+        // Keep undecorated Beziers intact and avoid joining neighboring runs.
+        let mut decorated_runs = Vec::new();
+        if matches!(op, 0 | 5) {
+            for run in 0..self.styles.len().max(1) {
+                let mut lines = path.clone();
+                // Older modules (op 0) append replacement shapes directly.
+                // New modules (op 5) union them with their own lines in the guest.
+                if op == 0 || !self.styles.get(run).is_some_and(|s| s.graphic.is_some()) {
+                    self.decorate(&mut lines, run, [x, y], Purpose::Outline);
+                }
+                decorated_runs.push((!lines.commands.is_empty()).then(|| (path.clone(), lines)));
+            }
+        }
         for g in &self.glyphs {
             if !(from..to).contains(&g.cluster) {
                 continue;
@@ -850,11 +947,11 @@ impl Layout {
             let mut graphic = None;
             let g = self.placed(*g);
             let mut transform = self.plain_transform.map(|(s, m)| (s, self.basis.rotate(m)));
+            let run = self.styles.partition_point(|s| s.end <= g.cluster as usize);
             let (face, size) = if self.styles.is_empty() {
                 (face, self.plain_transform.map_or(size, |t| t.0))
             } else {
-                let style =
-                    &self.styles[self.styles.partition_point(|s| s.end <= g.cluster as usize)];
+                let style = &self.styles[run];
                 graphic = style.graphic;
                 if graphic.is_none() {
                     transform = Some((style.size, style.basis.rotate(style.strike.matrix)));
@@ -881,13 +978,16 @@ impl Layout {
                     [(u + g.x + x) as f64, (v + g.y + y) as f64]
                 }
             };
-            if op == 0 {
+            if matches!(op, 0 | 5) {
                 // The guest appends the actual GraphicAttribute outline.
                 if graphic.is_some() {
                     continue;
                 }
                 if let Some(outline) = face.outline(g.id as u32, size) {
-                    vector::append_outline(&mut path, &outline, p);
+                    let ink = decorated_runs[run]
+                        .as_mut()
+                        .map_or(&mut path, |(ink, _)| ink);
+                    vector::append_outline(ink, &outline, p);
                 }
             } else {
                 let [left, top, w, h] = if let Some(graphic) = graphic {
@@ -914,8 +1014,13 @@ impl Layout {
             }
         }
         let purpose = match op {
-            0 => Purpose::Outline,
-            2 => Purpose::Bounds,
+            0 | 5 => {
+                for (mut ink, lines) in decorated_runs.into_iter().flatten() {
+                    path2d::union_outline(&mut ink, &lines);
+                    path.commands.append(&mut ink.commands);
+                }
+                return path;
+            }
             3 => Purpose::Pixels,
             _ => return path,
         };
@@ -940,10 +1045,12 @@ struct Graphic {
 struct Style {
     basis: Basis,
     tracking: f32,
+    break_tracking: f32,
     features: i32,
     graphic: Option<Graphic>,
     end: usize,
     strike: Strike,
+    point_size: f32,
     size: f32,
     indices: Vec<usize>,
 }
@@ -981,6 +1088,14 @@ fn font_offsets(ascent: f32, descent: f32) -> [f32; 3] {
     [0., (descent * 0.5 - ascent) * 0.5, -ascent]
 }
 
+// Paragraph offsets use the original font's signed line metrics. Removing
+// the baseline rotation or clamping a superscript's descent changes them.
+fn paragraph_offsets(strike: &Strike, point_size: f32) -> [f32; 3] {
+    let (font, size) = strike.clone().scaled(point_size);
+    let [a, d, _] = font.lines(size);
+    font_offsets(a, d)
+}
+
 fn styled<T>(
     c: &mut Caller<'_, T>,
     text: GuestArray,
@@ -992,6 +1107,7 @@ fn styled<T>(
     use unicode_bidi::utf16::BidiInfo;
     let text = super::super::http::units(c, &text)?;
     let mut styles = Vec::new();
+    let mut paragraph_metrics = None;
     let mut previous = 0;
     // Older modules pass font/paint pairs. New modules also carry the
     // guest graphic reference and a snapshot of its virtual measurements.
@@ -1022,7 +1138,7 @@ fn styled<T>(
         let handle = field.externref().flatten().context("font face")?;
         let face = get::<Arc<Face>, _>(c, handle)?.clone();
         let mut matrix = [1., 0., 0., 1., 0., 0.];
-        let mut shift = 0.;
+        let mut script = 0;
         let mut features = 0;
         let mut tracking = 0.;
         if stride == 5 {
@@ -1056,9 +1172,7 @@ fn styled<T>(
                         read(slot)? as u32 as u64 | ((read(slot + 1)? as u64) << 32),
                     );
                 }
-                if read(17)? != 0 {
-                    shift = matrix[5] as f32;
-                }
+                script = read(17)?;
             }
             let level = read(1)?;
             if (-61..=61).contains(&level) {
@@ -1081,20 +1195,22 @@ fn styled<T>(
         } else {
             None
         };
-        let mut strike = Strike {
-            face,
-            matrix,
-            shift,
-        };
+        let point_size = size;
+        let mut strike = Strike::new(face, matrix, script);
+        if graphic.is_none() && paragraph_metrics.is_none() {
+            paragraph_metrics = Some((0, paragraph_offsets(&strike, point_size)));
+        }
         let basis = Basis::extract(&mut strike);
         let (strike, size) = strike.scaled(size);
         styles.push(Style {
             basis,
             tracking: tracking_delta(tracking, size),
+            break_tracking: tracking_delta(tracking, point_size.round()),
             features,
             graphic,
             end,
             strike,
+            point_size,
             size,
             indices: Vec::new(),
         });
@@ -1117,6 +1233,31 @@ fn styled<T>(
                 .context("invalid bidi level")?;
         }
     }
+    let layout = make_styled(
+        &text,
+        0,
+        styles,
+        fractional,
+        ratio,
+        bidi,
+        base,
+        levels,
+        paragraph_metrics,
+    )?;
+    ExternRef::new(c, layout)
+}
+
+fn make_styled(
+    paragraph: &[u16],
+    offset: usize,
+    mut styles: Vec<Style>,
+    fractional: i32,
+    ratio: f32,
+    bidi: unicode_bidi::utf16::BidiInfo<'_>,
+    base: u8,
+    mut levels: Vec<u8>,
+    paragraph_metrics: Option<(usize, [f32; 3])>,
+) -> Result<Layout> {
     let mut glyphs = Vec::new();
     let mut x = 0.;
     for para in &bidi.paragraphs {
@@ -1157,10 +1298,11 @@ fn styled<T>(
                     continue;
                 }
                 let mut run = style.strike.face.shape(
-                    &text[start..end],
+                    paragraph,
+                    offset + start..offset + end,
                     style.size,
                     rtl,
-                    true,
+                    style.features & abi::font_features::SPACE_FOR_IGNORABLES == 0,
                     style.features,
                 );
                 let width = position(
@@ -1187,9 +1329,8 @@ fn styled<T>(
     }
     // The first text font establishes the paragraph baselines, even
     // when the paragraph starts with inline graphics.
-    let (baseline, offsets) = if let Some(s) = styles.iter().find(|s| s.graphic.is_none()) {
-        let [a, d, _] = s.strike.lines(s.size);
-        (0, font_offsets(a, d))
+    let (baseline, offsets) = if let Some(metrics) = paragraph_metrics {
+        metrics
     } else {
         let g = styles[0].graphic.context("missing first graphic")?;
         let b = g.alignment.clamp(0, 2) as usize;
@@ -1230,13 +1371,19 @@ fn styled<T>(
         }
     }
     let mut layout = assemble(
-        &text, glyphs, base, levels, fractional, metrics, None, styles,
+        bidi.text,
+        glyphs,
+        base,
+        levels,
+        fractional,
+        metrics,
+        (baseline, offsets),
+        None,
+        styles,
     );
     layout.rebuild_path();
     layout.justify_ratio = ratio;
-    layout.baseline = baseline;
-    layout.offsets = offsets;
-    ExternRef::new(c, layout)
+    Ok(layout)
 }
 
 fn assemble(
@@ -1246,6 +1393,7 @@ fn assemble(
     levels: Vec<u8>,
     fractional: i32,
     [ascent, descent, leading]: [f32; 3],
+    (baseline, offsets): (usize, [f32; 3]),
     plain: Option<(&Strike, f32, f32)>,
     styles: Vec<Style>,
 ) -> Layout {
@@ -1258,7 +1406,9 @@ fn assemble(
 
     let mut previous_style: Option<usize> = None;
     let mut run_offset = 0.;
-    let mut spacing: Vec<_> = text.iter().copied().map(Spacing::of).collect();
+    // The original UTF-16 units determine trailing whitespace even when
+    // GraphicAttribute replaces their ink and advance.
+    let spacing: Vec<_> = text.iter().copied().map(Spacing::of).collect();
     for g in &mut glyphs {
         let i = g.cluster as usize;
         if i >= text.len() {
@@ -1279,9 +1429,6 @@ fn assemble(
             g.x += run_offset;
         }
         let rtl = levels[i] & 1 != 0;
-        if g.id == -1 {
-            spacing[i] = Spacing::Fixed;
-        }
         let width = g.advance;
         if !seen[i] {
             edges[i][rtl as usize] = advance;
@@ -1290,7 +1437,17 @@ fn assemble(
         // A missing Unicode space can be shaped as a normal space with a
         // synthetic advance. The next glyph follows the shaped position,
         // while Java measures this character using the actual strike.
-        let char_width = if spacing[i] == Spacing::Whitespace && text[i] > 0x20 {
+        // Older shaping engines hide format controls with a space glyph.
+        // Its strike advance still defines a caret stop, while the shaped
+        // advance (and therefore the next glyph's position) remains zero.
+        let hidden_space = width == 0. && g.id != -1 && g.id != 0xffff && {
+            let face = plain.map_or_else(
+                || &styles[styles.partition_point(|s| s.end <= i)].strike.face,
+                |(strike, _, _)| &strike.face,
+            );
+            g.id as u32 == face.glyph(0x20)
+        };
+        let char_width = if hidden_space || (g.id != -1 && spacing[i] == Spacing::Whitespace && text[i] > 0x20) {
             let (strike, size, delta) = plain.unwrap_or_else(|| {
                 let style = &styles[styles.partition_point(|s| s.end <= i)];
                 (&style.strike, style.size, style.tracking)
@@ -1309,12 +1466,10 @@ fn assemble(
         advance += width;
         // Visible advance uses Character.isSpaceChar. Justification uses
         // Character.isWhitespace, which excludes nonbreaking spaces.
-        if g.id == -1
-            || !matches!(
-                text[i],
-                0x20 | 0xa0 | 0x1680 | 0x2000..=0x200a | 0x2028 | 0x2029 | 0x202f | 0x205f | 0x3000
-            )
-        {
+        if !matches!(
+            text[i],
+            0x20 | 0xa0 | 0x1680 | 0x2000..=0x200a | 0x2028 | 0x2029 | 0x202f | 0x205f | 0x3000
+        ) {
             visible = advance;
             if base == 0 || first_visible.is_none() {
                 visible_edge = Some(i);
@@ -1370,9 +1525,12 @@ fn assemble(
         .rposition(|&s| s != Spacing::Whitespace)
         .map_or(0, |i| i + 1);
     Layout {
+        text: Arc::from(text),
         basis: Basis::FLAT,
         path: vec![],
         caret_stops: seen,
+        plain_source: None,
+        fractional,
         plain_features: 0,
         plain_size: plain.map_or(0., |(_, size, _)| size),
         plain_lines: [0.; 4],
@@ -1389,10 +1547,97 @@ fn assemble(
         order: VisualOrder::new(&levels),
         levels,
         edges,
-        baseline: 0,
-        offsets: font_offsets(ascent, descent),
+        baseline,
+        offsets,
         metrics: [advance, ascent, descent, leading, visible, 0., 0., 0.],
     }
+}
+
+// A line inherits the paragraph direction even when it contains only a
+// run of the opposite direction. Keep the line's own clipped style runs.
+fn paragraph_line<T>(
+    mut c: Caller<'_, T>,
+    parent: Handle,
+    h: Handle,
+    text: GuestArray,
+    start: i32,
+) -> Result<Handle> {
+    use unicode_bidi::{Level, utf16::BidiInfo};
+    let paragraph = get::<Layout, _>(&c, &parent)?;
+    let line = get::<Layout, _>(&c, &h)?;
+    let start = usize::try_from(start).ok().context("negative line start")?;
+    let slice = paragraph
+        .levels
+        .get(start..)
+        .and_then(|s| s.get(..line.levels.len()))
+        .context("line outside paragraph")?;
+    let base = paragraph.base;
+    let metrics = (paragraph.baseline, paragraph.offsets);
+    let ratio = paragraph.justify_ratio;
+    let end = start + slice.len();
+    wasmtime::ensure!(
+        !slice.is_empty() && text.len(&c)? as usize == slice.len(),
+        "invalid line text"
+    );
+    let text = &paragraph.text[start..end];
+    // Non-ASCII neighbours can change the contextual form of a glyph
+    // even when the line's embedding levels and metrics are unchanged.
+    let joining = [start, end].into_iter().any(|i| {
+        i > 0
+            && i < paragraph.text.len()
+            && (paragraph.text[i - 1] > 127 || paragraph.text[i] > 127)
+    });
+    let same = !joining
+        && base == line.base
+        && metrics == (line.baseline, line.offsets)
+        && ratio == line.justify_ratio;
+    if same && slice == line.levels && slice.iter().all(|&n| n == base) {
+        return Ok(h);
+    }
+    let mut levels = slice.to_vec();
+    super::super::string_text::bidi::line_levels(text, &mut levels, base);
+    if same && levels == line.levels {
+        return Ok(h);
+    }
+    let mut bidi = BidiInfo::new(
+        text,
+        Some(if base == 0 {
+            Level::ltr()
+        } else {
+            Level::rtl()
+        }),
+    );
+    for (slot, &n) in bidi.levels.iter_mut().zip(&levels) {
+        *slot = Level::new(n).ok().context("invalid line level")?;
+    }
+    let mut result = if let Some(source) = &line.plain_source {
+        let glyphs = source.strike.face.layout_resolved(
+            &paragraph.text,
+            start,
+            source.size,
+            source.features,
+            &bidi,
+        );
+        make_plain(text, source.clone(), glyphs, base, levels, metrics)
+    } else {
+        let mut styles = line.styles.clone();
+        for style in &mut styles {
+            style.indices.clear();
+        }
+        make_styled(
+            &paragraph.text,
+            start,
+            styles,
+            line.fractional,
+            ratio,
+            bidi,
+            base,
+            levels,
+            Some(metrics),
+        )?
+    };
+    result.justify_ratio = ratio;
+    ExternRef::new(&mut c, result)
 }
 
 fn plain_layout<T>(
@@ -1406,16 +1651,51 @@ fn plain_layout<T>(
     let text = super::super::http::units(&mut c, &text)?;
     let point_size = size;
     let mut strike = Strike::unscaled(&c, &h)?;
+    let offsets = paragraph_offsets(&strike, point_size);
     let basis = Basis::extract(&mut strike);
     let (strike, size) = strike.scaled(size);
+    let (glyphs, base, levels) = strike.face.layout_with_features(&text, size, fractional);
+    let source = Box::new(Style {
+        basis,
+        tracking: tracking_delta(tracking, size),
+        break_tracking: tracking_delta(tracking, point_size.round()),
+        features: fractional,
+        graphic: None,
+        end: text.len(),
+        strike,
+        point_size,
+        size,
+        indices: Vec::new(),
+    });
+    ExternRef::new(
+        &mut c,
+        make_plain(&text, source, glyphs, base, levels, (0, offsets)),
+    )
+}
+
+fn make_plain(
+    text: &[u16],
+    source: Box<Style>,
+    mut glyphs: Vec<Glyph>,
+    base: u8,
+    levels: Vec<u8>,
+    paragraph_metrics: (usize, [f32; 3]),
+) -> Layout {
+    let Style {
+        basis,
+        tracking: delta,
+        features: fractional,
+        ref strike,
+        point_size,
+        size,
+        ..
+    } = *source;
     let face = &strike.face;
-    let (mut glyphs, base, levels) = face.layout_with_features(&text, size, fractional);
     let (sx, sy) = strike.axes();
-    let delta = tracking_delta(tracking, size);
-    position(&mut glyphs, &strike, size, delta, fractional);
+    position(&mut glyphs, strike, size, delta, fractional);
     let [up, down, lead] = face.line_metrics(size);
     let mut layout = assemble(
-        &text,
+        text,
         glyphs,
         base,
         levels,
@@ -1425,7 +1705,8 @@ fn plain_layout<T>(
             (down * sy + strike.shift).max(0.),
             lead * sy,
         ],
-        Some((&strike, size, delta)),
+        paragraph_metrics,
+        Some((strike, size, delta)),
         vec![],
     );
     // Keep caret distances on the baseline. Move the ink into user
@@ -1444,8 +1725,9 @@ fn plain_layout<T>(
         layout.plain_transform = Some((size, strike.matrix));
     }
     layout.plain_features = fractional;
-    layout.plain_lines = strike.decorations(size);
-    ExternRef::new(&mut c, layout)
+    layout.plain_lines = strike.decorations(point_size);
+    layout.plain_source = Some(source);
+    layout
 }
 
 // Resolve offsets and advances before assembling a paragraph. Both single

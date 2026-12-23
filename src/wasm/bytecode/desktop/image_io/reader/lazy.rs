@@ -45,9 +45,9 @@ pub(super) fn rendered<R: Read + Seek>(
             W::LocalGet(0),
             W::LocalGet(1),
         ]);
-        for slot in 0..13 {
+        for slot in 0..16 {
             match slot {
-                0 | 6 | 8 | 9 => b.push(W::RefNull(NULL_REF)),
+                0 | 6 | 8 | 9 | 13 | 15 => b.push(W::RefNull(NULL_REF)),
                 11 => b.push(W::I32Const(0)),
                 12 => b.push(W::I32Const(i32::MAX)),
                 _ => field(param, slot, 2, b),
@@ -173,7 +173,7 @@ pub(in crate::wasm::bytecode::desktop::image_io) fn emit<R: Read + Seek>(
                 b.push(W::I32Mul);
             }
             b.push(W::StructNew(rect));
-            for slot in 1..13 {
+            for slot in 1..16 {
                 field(param, slot, saved, b);
             }
             b.extend([

@@ -698,7 +698,7 @@ impl<R: Read + Seek> BinaryArchive<R> {
         let mut jar_roots = HashSet::new();
         // getURLs lists explicit paths, but class lookup expands manifests
         // immediately. A later explicit URL can already be in the lookup path.
-        let mut indexed = HashMap::<(Url, Option<String>), String>::new();
+        let mut indexed = HashMap::<(class_path::LoaderUrl, Option<String>), String>::new();
         let mut additions = Vec::new();
         let app_priority = self
             .launch
@@ -799,13 +799,14 @@ impl<R: Read + Seek> BinaryArchive<R> {
                     Url::from_file_path(&path)
                 }
                 .map_err(|()| anyhow::anyhow!("invalid external Boot path {}", path.display()))?;
+                let url = class_path::LoaderUrl::new(url);
                 let explicit = (url.clone(), dot_spelling(&path));
                 let mut pending = vec![url];
                 let mut spelling = explicit.1.clone();
                 while let Some(mut candidate) = pending.pop() {
                     let jar_fragment = class_path::take_jar_fragment(&mut candidate);
-                    // Manifest Class-Path URLs are resolved by URL.join, which
-                    // normalizes dot segments. Only the first URL is explicit.
+                    // Only the first URL came from loader.path. Manifest
+                    // references retain their spelling in LoaderUrl itself.
                     let key = (candidate.clone(), spelling.take());
                     if indexed.contains_key(&key) {
                         continue;
@@ -844,7 +845,9 @@ impl<R: Read + Seek> BinaryArchive<R> {
                     {
                         continue;
                     }
-                    unit.jar_fragment = jar_fragment;
+                    // Boot's jar handler treats a query as the end of the
+                    // nested file path, hiding the !/ separator from openStream.
+                    unit.malformed_jar_url = jar_fragment || (!directory && candidate.has_query());
                     unit.path = origin;
                     additions.push((priority, unit, dependency));
                 }
@@ -1002,7 +1005,7 @@ impl NestedPaths<'_> {
                         }),
                         scope: Scope::Dependency,
                         library: None,
-                        jar_fragment: false,
+                        malformed_jar_url: false,
                         archive_modified: 0,
                     },
                     Dependency::ExternalPrefix {

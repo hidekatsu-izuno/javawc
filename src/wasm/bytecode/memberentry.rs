@@ -3,6 +3,7 @@
 mod api;
 mod arguments;
 mod descriptors;
+pub(super) use descriptors::emit_dynamic_constant;
 mod declarations;
 mod dynamic;
 mod handles;

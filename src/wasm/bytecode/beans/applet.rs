@@ -35,9 +35,10 @@ pub(in crate::wasm::bytecode) enum Method {
     Empty,
     Null,
     SetStub,
+    Resize(bool),
+    AppletLocale,
     Stub(&'static str, &'static str),
     Root,
-    Locale,
     Clip,
     Status,
 }
@@ -70,15 +71,16 @@ impl Method {
         (Applet, "getCodeBase", URL) => Self::Stub("getCodeBase", URL),
         (Applet, "getParameter", PARAM) => Self::Stub("getParameter", PARAM),
         (Applet, "getAppletContext", CONTEXT) => Self::Stub("getAppletContext", CONTEXT),
-        (Applet, "resize", "(II)V" | "(Ljava/awt/Dimension;)V") => Self::Empty,
+        (Applet, "resize", "(II)V") => Self::Resize(false),
+        (Applet, "resize", "(Ljava/awt/Dimension;)V") => Self::Resize(true),
         (Applet, "isValidateRoot", ACTIVE) => Self::Root,
         (Applet, "showStatus", SET_STRING) => Self::Status,
         (Applet, "getImage", IMAGE | "(Ljava/net/URL;Ljava/lang/String;)Ljava/awt/Image;") => Self::Null,
         (Applet, "newAudioClip", AUDIO) => Self::Clip,
         (Applet, "getAudioClip", AUDIO | "(Ljava/net/URL;Ljava/lang/String;)Ljava/applet/AudioClip;") => Self::Null,
         (Applet, "play", "(Ljava/net/URL;)V" | "(Ljava/net/URL;Ljava/lang/String;)V") => Self::Empty,
+        (Applet, "getLocale", "()Ljava/util/Locale;") => Self::AppletLocale,
         (Applet, "getAppletInfo", GET_STRING) => Self::Null,
-        (Applet, "getLocale", "()Ljava/util/Locale;") => Self::Locale,
         (Applet, "getParameterInfo", "()[[Ljava/lang/String;") => Self::Null,
         (Applet, "getAccessibleContext", "()Ljavax/accessibility/AccessibleContext;") => Self::Context(true),
         (Panel, "getAccessibleContext", "()Ljavax/accessibility/AccessibleContext;") => Self::Context(false),
@@ -194,7 +196,7 @@ impl Method {
         (AccessiblePanel | AccessibleWidget, "setLocation", "(Ljava/awt/Point;)V") => Self::Forward("setLocation", "(Ljava/awt/Point;)V"),
         (AccessiblePanel | AccessibleWidget, "setFont", "(Ljava/awt/Font;)V") => Self::Forward("setFont", "(Ljava/awt/Font;)V"),
         (AccessibleWidget, "getAccessibleName", GET_STRING) => Self::AccessibleQuery(Query::Name),
-        (AccessiblePanel | AccessibleWidget, "getLocale", "()Ljava/util/Locale;") => Self::Locale,
+        (AccessiblePanel | AccessibleWidget, "getLocale", "()Ljava/util/Locale;") => Self::AccessibleQuery(Query::Locale),
     }
 
     pub(super) fn access(self) -> u16 {
@@ -334,6 +336,46 @@ impl Method {
             Self::ControlQuery(query) => return query.emit(class,l,c),
             Self::TextQuery(query) => return query.emit(class,l,c),
             Self::AccessibleQuery(query) => return query.emit(class,l,c),
+            Self::AppletLocale => {
+                // Retain Applet's own declaration for reflection. Component
+                // handles explicit, inherited and browser-default locales.
+                let target = crate::java::classfile::MethodRef {
+                    class: "java/awt/Panel".into(),
+                    name: "getLocale".into(),
+                    descriptor: "()Ljava/util/Locale;".into(),
+                };
+                c.extend([W::LocalGet(0), W::Call(l.special_call(class, &target, false)?.0)]);
+            }
+            Self::Resize(object) => {
+                use crate::wasm::bytecode::{desktop::Class as Awt, documents::nonnull};
+                let component = Builtin::Desktop(Awt::Component);
+                let dimension = l.classes.load_builtin(Builtin::Desktop(Awt::Dimension));
+                if object {
+                    nonnull(1, l, c);
+                    c.push(W::LocalGet(0));
+                    for axis in 0..2 {
+                        c.extend(get(dimension, axis, 1));
+                    }
+                    c.push(W::Call(virtual_call(component, "resize", "(II)V", l)?));
+                } else {
+                    c.extend([W::LocalGet(0), W::Call(virtual_call(
+                        component, "size", "()Ljava/awt/Dimension;", l,
+                    )?), W::LocalSet(3)]);
+                    for axis in 0..2 {
+                        c.extend(get(dimension, axis, 3));
+                        c.extend([W::LocalGet(1 + axis), W::I32Ne]);
+                    }
+                    let (resize, _) = l.special_call(class, &reference(component, "resize", "(II)V"), false)?;
+                    c.extend([W::I32Or, W::If(BlockType::Empty),
+                        W::LocalGet(0), W::LocalGet(1), W::LocalGet(2), W::Call(resize)]);
+                    c.extend(get(class, STUB, 0));
+                    c.extend([W::LocalTee(3), W::RefIsNull, W::I32Eqz, W::If(BlockType::Empty),
+                        W::LocalGet(3), W::LocalGet(1), W::LocalGet(2),
+                        W::Call(virtual_call(Builtin::Beans(AppletStub), "appletResize", "(II)V", l)?),
+                        W::End, W::End]);
+                    return Ok(vec![PAYLOAD]);
+                }
+            }
             Self::Empty => {}
             Self::Null => c.push(nil),
             Self::SetStub => c.extend(set(class, STUB, W::LocalGet(1))),
@@ -341,13 +383,6 @@ impl Method {
             Self::Clip => c.push(W::StructNewDefault(
                 l.builtin_instance(Builtin::SoundClip(soundclip::Class::JavaSoundClip)),
             )),
-            Self::Locale => c.push(W::Call(static_call(
-                class,
-                LOCALE,
-                "getDefault",
-                "()Ljava/util/Locale;",
-                l,
-            )?)),
             Self::Stub(name, desc) => {
                 c.extend(get(class, STUB, 0));
                 c.extend([W::RefIsNull, W::If(BlockType::Empty)]);

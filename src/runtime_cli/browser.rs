@@ -139,7 +139,7 @@ fn reply(status: StatusCode, content: &'static str) -> Reply {
     Response::builder().status(status)
         .header(header::CACHE_CONTROL, "no-store")
         .header("X-Content-Type-Options", "nosniff")
-        .header("Content-Security-Policy", "default-src 'self'; connect-src 'self'; style-src 'self' 'unsafe-inline'; frame-ancestors 'none'")
+        .header("Content-Security-Policy", "default-src 'self'; connect-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; frame-ancestors 'none'")
         .header(header::CONTENT_TYPE, "text/html; charset=utf-8")
         .body(Full::new(Bytes::from_static(content.as_bytes()))).unwrap()
 }
@@ -168,7 +168,7 @@ async fn respond(
             if app.applet {
                 page.headers_mut().insert(
                     header::CONTENT_SECURITY_POLICY,
-                    header::HeaderValue::from_static("default-src 'self'; connect-src 'self'; style-src 'self' 'unsafe-inline'; frame-ancestors 'self'"),
+                    header::HeaderValue::from_static("default-src 'self'; connect-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; frame-ancestors 'self'"),
                 );
             }
             return Ok(page);
@@ -435,6 +435,12 @@ impl Display {
                         buffer.copy_i16_range_from_slice(&mut caller, 0, &size)?;
                         return Ok(2);
                     }
+                    let message = if let Some(id) = message.strip_prefix("icon\t") {
+                        let pixels = pixels.ok_or_else(|| wasmtime::Error::msg("missing icon pixels"))?;
+                        canvas::icon(&mut caller, id, pixels)?
+                    } else {
+                        message
+                    };
                     (wire::TEXT, message.into_bytes())
                 } else if let Some(image) = pixels {
                     let len = image.len(&mut caller)? as usize;
@@ -630,6 +636,16 @@ fn browser_event(text: &str) -> Result<Vec<u16>> {
                 event.extend([n as u16, (n >> 16) as u16]);
             }
         }
+        (33 | 34, BrowserValue::Metrics(values)) if id != 0 => {
+            ensure!(
+                values.len() == 9 && values.iter().all(|&v| v >= 0)
+                    && values[5] <= values[7] && values[6] <= values[8],
+                "invalid scroll pane measurements"
+            );
+            for n in values {
+                event.extend([n as u16, (n >> 16) as u16]);
+            }
+        }
         (31 | 32, BrowserValue::ScreenBounds(rows)) => {
             ensure!(!rows.is_empty() && rows.len() <= 4096, "invalid bounds count");
             for (child, parent, x, y, width, height, dx, dy) in rows {
@@ -717,9 +733,10 @@ async fn session(
                     // A position sample is independent of the event loop. It
                     // neither dispatches a Java event nor requests a snapshot.
                     *pointer.lock_unpoisoned() = event.split_off(2);
-                } else if matches!(event[1], 21..=23 | 32) {
+                } else if matches!(event[1], 21..=23 | 32 | 34) {
                     // Keep synchronous measurements separate from queued user input.
                     event[1] = match event[1] {
+                        34 => 33,
                         32 => 31,
                         21 => 21,
                         op => op - 11,

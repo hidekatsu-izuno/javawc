@@ -1676,9 +1676,10 @@ impl Class {
                 PAYLOAD, // next live range
                 PAYLOAD, // previous live range
             ],
-            SaxFactory => &[ValType::I32],
+            SaxFactory => &[ValType::I32, PAYLOAD],
             SaxError => &[PAYLOAD],
-            SaxParserImpl | SaxAttributesImpl | SaxAttributes2Impl => &[PAYLOAD],
+            SaxParserImpl => &[PAYLOAD; 2],
+            SaxAttributesImpl | SaxAttributes2Impl => &[PAYLOAD],
             SaxLocator2Impl => &[PAYLOAD, PAYLOAD],
             SaxLocatorImpl => &[PAYLOAD, PAYLOAD, ValType::I32, ValType::I32, PAYLOAD, PAYLOAD],
             SaxFilterImpl => &[PAYLOAD; 5],
@@ -1724,7 +1725,7 @@ impl Class {
             XmlInputFactory => &[ValType::I32, PAYLOAD, PAYLOAD, PAYLOAD],
             XmlStreamReaderImpl => &[EXTERN, PAYLOAD, PAYLOAD, ValType::I32, PAYLOAD, PAYLOAD, PAYLOAD, PAYLOAD],
             XmlLocationImpl => &[PAYLOAD, ValType::I32, ValType::I32, ValType::I32],
-            XmlStreamError => &[PAYLOAD],
+            XmlStreamError => &[PAYLOAD; 2],
             XmlQualifiedName => &[PAYLOAD; 3],
             XmlNamespaceContextImpl => &[EXTERN],
             _ => &[],
@@ -1789,7 +1790,10 @@ enum Op {
     Scalar(i32, i32, bool),
     Text(i32, bool),
     Dom(dom::Op),
-    NewFactory(bool),
+    NewFactory(bool, bool, u16),
+    ParserInit,
+    ParseLocation(bool),
+    ExpandEntities(bool),
     ParserFeature(bool),
     ParserAttribute(bool),
     ParserSet(i32),
@@ -1888,8 +1892,18 @@ impl Method {
         (ObjectImpl | ArrayImpl | StringImpl | NumberImpl | Literal, "toString", STRING) => Op::Text(doc::SERIALIZE, false),
         (ValueType, "values", "()[Ljakarta/json/JsonValue$ValueType;") => Op::Values,
         (ValueType, "valueOf", "(Ljava/lang/String;)Ljakarta/json/JsonValue$ValueType;") => Op::ValueOf,
-        (Factory, "newInstance" | "newDefaultInstance", "()Ljavax/xml/parsers/DocumentBuilderFactory;") => Op::NewFactory(false),
-        (Factory, "newNSInstance" | "newDefaultNSInstance", "()Ljavax/xml/parsers/DocumentBuilderFactory;") => Op::NewFactory(true),
+        (Factory | Builder, "<init>", "()V") => Op::ParserInit,
+        (Factory, "newInstance", "()Ljavax/xml/parsers/DocumentBuilderFactory;") => Op::NewFactory(false, false, 8),
+        (Factory, "newDefaultInstance", "()Ljavax/xml/parsers/DocumentBuilderFactory;") => Op::NewFactory(false, false, 9),
+        (Factory, "newNSInstance" | "newDefaultNSInstance", "()Ljavax/xml/parsers/DocumentBuilderFactory;") => Op::NewFactory(true, false, 13),
+        (Factory, "newInstance", "(Ljava/lang/String;Ljava/lang/ClassLoader;)Ljavax/xml/parsers/DocumentBuilderFactory;") => Op::NewFactory(false, true, 8),
+        (Factory, "newNSInstance", "(Ljava/lang/String;Ljava/lang/ClassLoader;)Ljavax/xml/parsers/DocumentBuilderFactory;") => Op::NewFactory(true, true, 13),
+        (Factory, "setExpandEntityReferences", "(Z)V") => Op::ExpandEntities(true),
+        (Factory, "isExpandEntityReferences", "()Z") => Op::ExpandEntities(false),
+        (Factory, "setXIncludeAware", "(Z)V") => Op::ParserSet(doc::PARSE_XINCLUDE),
+        (Factory | Builder, "isXIncludeAware", "()Z") => Op::ParserGet(doc::PARSE_XINCLUDE),
+        (Builder, "parse", "(Ljava/io/File;)Lorg/w3c/dom/Document;") => Op::ParseLocation(true),
+        (Builder, "parse", "(Ljava/lang/String;)Lorg/w3c/dom/Document;") => Op::ParseLocation(false),
         (Factory, "getFeature", "(Ljava/lang/String;)Z") => Op::ParserFeature(false),
         (Factory, "setFeature", "(Ljava/lang/String;Z)V") => Op::ParserFeature(true),
         (Factory, "setValidating", "(Z)V") => Op::ParserSet(doc::PARSE_VALIDATING),
@@ -2083,10 +2097,10 @@ impl Method {
             || matches!(op, Op::JsonBuilderFactory(method) if method.is_default())
             || matches!(op, Op::JsonNumberMethod(method) if method.is_default())
             || matches!(op, Op::BuildJson(operation) if operation.has_default());
-        let flags = if matches!(op, Op::ReaderInit(_) | Op::CharsetProviderInit) {
+        let flags = if matches!(op, Op::ParserInit | Op::ReaderInit(_) | Op::CharsetProviderInit) {
             crate::java::classfile::PROTECTED
         } else if class == DOMImplementationRegistry && name == "newInstance"
-            || matches!(op, Op::NewFactory(_) | Op::Values | Op::ValueOf)
+            || matches!(op, Op::NewFactory(..) | Op::Values | Op::ValueOf)
             || matches!(op, Op::BuildJson(operation) if operation.is_static())
             || matches!(op, Op::JsonPointer(method) if method.is_static())
             || matches!(op, Op::JsonMergePatch(method) if method.is_static())
@@ -2123,6 +2137,7 @@ impl Method {
             Op::ReaderValue(operation) => operation.since(),
             Op::FileReader(operation) => operation.since(),
             Op::SequenceReader(_) => 24,
+            Op::NewFactory(_, _, release) => release,
             Op::Validation(validation::Op::Factory(true)) => 9,
             Op::Transform(operation) => operation.since(),
             Op::Sax(operation) => operation.since(),
@@ -2403,12 +2418,45 @@ impl Method {
                     if set { W::LocalGet(1) } else { W::RefNull(RefType::EQREF.heap_type) },
                     W::StructSet { struct_type_index: class, field_index: 1 }]);
             }
-            Op::NewFactory(namespace) => code.extend([
-                W::I32Const(i32::from(namespace)),
-                W::RefNull(RefType::EQREF.heap_type),
-                W::RefNull(RefType::EQREF.heap_type),
-                W::StructNew(instance(Factory, linker)),
-            ]),
+            Op::ParserInit => {}
+            Op::NewFactory(namespace, named, _) => {
+                if named {
+                    parser_provider(Factory, linker, &mut code);
+                }
+                code.extend([
+                    W::I32Const(i32::from(namespace)),
+                    W::RefNull(RefType::EQREF.heap_type),
+                    W::RefNull(RefType::EQREF.heap_type),
+                    W::StructNew(instance(Factory, linker)),
+                ]);
+            }
+            Op::ParseLocation(file) => {
+                nonnull_with(1, Builtin::IllegalArgumentException, linker, &mut code);
+                code.extend([W::LocalGet(0), W::RefNull(RefType::EQREF.heap_type),
+                    W::RefNull(RefType::EQREF.heap_type), W::LocalGet(1)]);
+                if file {
+                    code.extend([
+                        W::Call(virtual_call(Builtin::File, "toURI", "()Ljava/net/URI;", linker)?),
+                        W::Call(virtual_call(Builtin::Http(super::http::Class::Uri),
+                            "toASCIIString", "()Ljava/lang/String;", linker)?),
+                    ]);
+                }
+                code.extend([
+                    W::RefNull(RefType::EQREF.heap_type), W::RefNull(RefType::EQREF.heap_type),
+                    W::StructNew(instance(InputSource, linker)),
+                    W::Call(virtual_call(Builtin::Document(Builder), "parse",
+                        "(Lorg/xml/sax/InputSource;)Lorg/w3c/dom/Document;", linker)?),
+                ]);
+            }
+            Op::ExpandEntities(set) => {
+                if set {
+                    code.extend([W::LocalGet(1), W::I32Eqz, W::LocalSet(1)]);
+                }
+                parser_flag(class, doc::PARSE_PRESERVE_ENTITIES, set.then_some(1), &mut code);
+                if !set {
+                    code.push(W::I32Eqz);
+                }
+            }
             Op::ParserSet(flag) => parser_flag(class, flag, Some(1), &mut code),
             Op::ParserGet(flag) => parser_flag(class, flag, None, &mut code),
             Op::ParserAttribute(set) => {
@@ -3136,6 +3184,24 @@ fn text_at<R: Read + Seek>(
         W::End,
     ]);
     Ok(())
+}
+
+// Accept the JDK provider names as aliases for the bundled fastxml implementations.
+fn parser_provider<R: Read + Seek>(factory: Class, linker: &mut Linker<R>, code: &mut Vec<W<'static>>) {
+    let (jdk, implementation) = if factory == Factory {
+        ("com.sun.org.apache.xerces.internal.jaxp.DocumentBuilderFactoryImpl", Factory)
+    } else {
+        ("com.sun.org.apache.xerces.internal.jaxp.SAXParserFactoryImpl", SaxFactoryImpl)
+    };
+    let error = Builtin::Document(ParserFactoryError);
+    nonnull_with(0, error, linker, code);
+    for name in [jdk, &implementation.name().replace('/', ".")] {
+        code.extend([W::LocalGet(0), W::Call(super::concat::word(name, linker)),
+            W::Call(linker.string_equals())]);
+    }
+    code.extend([W::I32Or, W::I32Eqz, W::If(BlockType::Empty)]);
+    throw(error, linker, code);
+    code.push(W::End);
 }
 
 fn parser_flag(class: u32, flag: i32, parameter: Option<u32>, code: &mut Vec<W<'static>>) {

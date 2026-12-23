@@ -56,8 +56,48 @@ pub(super) fn english_zones(release: i32, initial: u16) -> impl Iterator<Item = 
     buckets.get(usize::from(first.wrapping_sub(b'A'))).into_iter().flatten().copied()
 }
 
+// SimpleDateFormat checks the formatter zone and the JVM default before
+// falling back to the locale's full zone table. The short names in this
+// table precede long names in storage, but parsing tries long names first.
+pub(super) fn preferred_zone(
+    release: i32,
+    tag: &str,
+    zones: [Option<&'static str>; 2],
+    matches: impl Fn(&str) -> bool,
+) -> Option<(usize, &'static str, Option<i64>)> {
+    use javawc::wasm::archive_runtime::zoned_date_time::pattern::zone_names;
+    let language = tag.split('-').next().unwrap_or(tag);
+    for (index, zone) in zones.into_iter().enumerate() {
+        let Some(zone) = zone else { continue };
+        if index == 1 && zones[0] == Some(zone) {
+            continue;
+        }
+        let label = |style| {
+            zone_names::display(release, 'T', tag, zone, style)
+                .or_else(|| zone_names::display(release, 'T', language, zone, style))
+        };
+        for style in [1, 0, 3, 2] {
+            let Some(name) = label(style) else { continue };
+            if name.is_empty() || !matches(&name) {
+                continue;
+            }
+            let dst = if style >= 2 {
+                let savings = legacy_time_zone::lookup(zone).savings();
+                (savings != 0).then_some(i64::from(savings))
+            } else {
+                // If both labels are identical the calendar determines DST.
+                let same = label(style + 2).is_some_and(|other| name.eq_ignore_ascii_case(&other));
+                (!same).then_some(0)
+            };
+            return Some((name.encode_utf16().count(), zone, dst));
+        }
+    }
+    None
+}
+
 fn servlet_date_context() -> DateContext {
     DateContext {
+        custom: None,
         symbols: symbols(
             25,
             &["en".into(), String::new(), "US".into(), String::new()],
@@ -107,7 +147,7 @@ pub(super) fn link<T: 'static>(
             char_array(&mut caller, &template, pattern.encode_utf16())
         },
     )?;
-    parse::link(linker)?;
+    parse::link(linker, runtime)?;
     linker.func_wrap(
         MODULE,
         Import::DatePattern.name(),
@@ -241,6 +281,7 @@ pub(super) fn link<T: 'static>(
 
 pub(super) fn describe(runtime: &super::Runtime, release: i32, value: i64) -> Vec<u16> {
     let context = DateContext {
+        custom: None,
         symbols: symbols(
             release,
             &["en".into(), String::new(), "US".into(), String::new()],
@@ -273,6 +314,7 @@ fn date_context(
     let (time, year) = super::calendar::parse::century_start(&zone, symbols);
     (
         DateContext {
+            custom: None,
             symbols,
             zero: message_format::formatter_symbols(release, location).0,
             zone,
@@ -367,6 +409,7 @@ fn program<'a, T>(caller: &'a Caller<'_, T>, handle: &Handle) -> Result<&'a Prog
 
 #[derive(Clone)]
 struct DateContext {
+    custom: Option<std::sync::Arc<date_symbols::Custom>>,
     symbols: &'static Symbols,
     zero: char,
     zone: DateZone,
@@ -476,6 +519,10 @@ impl Program {
         let in_day = local.rem_euclid(86_400_000) as i64;
         let (year, month, day) = calendar::civil(epoch_day, calendar::CUTOVER);
         let symbols = self.context.symbols;
+        let label = |field:usize, index:usize, fallback:&'static str| {
+            self.context.custom.as_ref().and_then(|s| s.labels[field].get(index))
+                .map(String::as_str).unwrap_or(fallback)
+        };
         let year_start = epoch_first_day(year, 1);
         let year_week = week_start(year_start, symbols);
         let next_year = week_start(epoch_first_day(year + 1, 1), symbols);
@@ -506,7 +553,7 @@ impl Program {
                 Part::Field(letter, count) => (*letter, *count),
             };
             let (id, item) = match letter {
-                b'G' => (0, Item::Text(symbols.eras[usize::from(year >= 1)])),
+                b'G' => (0, Item::Text(label(5, usize::from(year >= 1), symbols.eras[usize::from(year >= 1)]))),
                 b'y' | b'Y' => {
                     let mut value = if letter == b'Y' { week_year } else { year };
                     if symbols.calendar == "buddhist" {
@@ -527,7 +574,7 @@ impl Program {
                         (false, true) => &symbols.months,
                         (false, false) => &symbols.short_months,
                     };
-                    (2, Item::Text(texts[month as usize - 1]))
+                    (2, Item::Text(label(usize::from(count < 4), month as usize - 1, texts[month as usize - 1])))
                 }
                 b'M' | b'L' => (2, Item::Number(month)),
                 b'd' => (3, Item::Number(day)),
@@ -539,9 +586,9 @@ impl Program {
                 b'E' => (
                     9,
                     Item::Text(if count >= 4 {
-                        symbols.weekdays[weekday]
+                        label(2, weekday, symbols.weekdays[weekday])
                     } else {
-                        symbols.short_weekdays[weekday]
+                        label(3, weekday, symbols.short_weekdays[weekday])
                     }),
                 ),
                 b'u' => (9, Item::Number((weekday as i64 + 5).rem_euclid(7) + 1)),
@@ -556,11 +603,17 @@ impl Program {
                             + 1,
                     ),
                 ),
-                b'a' => (14, Item::Text(symbols.am_pm[(hour / 12) as usize])),
+                b'a' => (14, Item::Text(label(4,(hour / 12) as usize,symbols.am_pm[(hour / 12) as usize]))),
                 b'h' => (15, Item::Number(if hour12 == 0 { 12 } else { hour12 })),
                 b'K' => (16, Item::Number(hour12)),
                 b'z' => {
-                    if let Some(name) = active.fixed_name.as_deref() {
+                    let id = active.fixed_name.as_deref().or_else(|| active.zone.iana_name()).unwrap_or("UTC");
+                    let custom = self.context.custom.as_ref().and_then(|s| s.zones.iter()
+                        .find(|row| row.first().is_some_and(|name| name == id)))
+                        .and_then(|row| row.get(1 + usize::from(count < 4) + 2 * usize::from(zone.dst().is_dst())));
+                    if let Some(name) = custom {
+                        (17, Item::Text(name))
+                    } else if let Some(name) = active.fixed_name.as_deref() {
                         (17, Item::Text(name))
                     } else if count >= 4 && zone.abbreviation() == "UTC" {
                         (17, Item::Text(symbols.utc))
@@ -753,6 +806,7 @@ impl Symbols {
             short_weekdays: names(5, &self.short_weekdays),
             standalone_weekdays: names(7, &self.weekdays),
             short_standalone_weekdays: names(8, &self.short_weekdays),
+            iso_chronology: std::array::from_fn(|style| self.time_text.era_and_calendar[3 * style + 2]),
             offset_prefix: self.offset_prefix,
             am_pm: names(6, &self.am_pm),
         }

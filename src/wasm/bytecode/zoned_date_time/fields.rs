@@ -177,13 +177,14 @@ pub(super) fn week_key<R: Read + Seek>(
 
 pub(super) fn render<R: Read + Seek>(
     class: u32,
+    append: Option<u32>,
     l: &mut Linker<R>,
     locals: &mut Vec<ValType>,
     c: &mut Code,
 ) -> Result<()> {
     use formatters::{STATUS, TEXT};
     use wasm_encoder::RefType;
-    let cursor = locals.len() as u32 + 2;
+    let cursor = locals.len() as u32 + 2 + u32::from(append.is_some());
     let (pos, key, present, number) = (cursor + 1, cursor + 2, cursor + 3, cursor + 4);
     let (template, prefix, suffix) = (cursor + 5, cursor + 6, cursor + 7);
     let (program, receiver) = (cursor + 8, cursor + 9);
@@ -250,6 +251,45 @@ pub(super) fn render<R: Read + Seek>(
         W::LocalSet(pos),
         W::LocalSet(suffix),
         W::LocalSet(prefix),
+    ]);
+    if let Some(append) = append {
+        // An application field can inspect the StringBuilder. Apply any
+        // rollback before exposing the new text or invoking the next field.
+        let rewind = cursor + 10;
+        locals.push(ValType::I32);
+        let length = virtual_call(Builtin::StringBuilder, "length", "()I", l)?;
+        let truncate = virtual_call(Builtin::StringBuilder, "setLength", "(I)V", l)?;
+        c.extend([
+            W::LocalGet(template),
+            W::RefAsNonNull,
+            W::LocalGet(cursor),
+            W::RefAsNonNull,
+            W::Call(l.import(Import::ZonedBuilderEdit)),
+            W::LocalSet(rewind),
+            W::LocalSet(TEXT),
+            W::LocalGet(rewind),
+            W::If(BlockType::Empty),
+            W::LocalGet(2),
+            W::LocalGet(2),
+            W::Call(length),
+            W::LocalGet(rewind),
+            W::I32Sub,
+            W::Call(truncate),
+            W::End,
+            W::LocalGet(TEXT),
+            W::RefIsNull,
+            W::I32Eqz,
+            W::If(BlockType::Empty),
+            W::LocalGet(2),
+            W::LocalGet(TEXT),
+            W::RefCastNonNull(ARRAY_HEAP),
+            W::StructNew(string),
+            W::Call(append),
+            W::Drop,
+            W::End,
+        ]);
+    }
+    c.extend([
         // Field requests use bit 2, optional bit 0, reduced bit 1.
         // Bit 3 requests a calendar type after a successful read.
         W::LocalGet(STATUS),

@@ -118,7 +118,7 @@ impl Rules {
         [raw + i64::from(self.adjustment), dst]
     }
 
-    fn savings(&self) -> i32 {
+    pub(super) fn savings(&self) -> i32 {
         if let Some(simple) = &self.simple {
             return simple.savings();
         }
@@ -305,7 +305,21 @@ fn profile(release: i32) -> &'static [ZoneEntry] {
     })
 }
 
-fn available_ids(release: i32, mode: i32, offset: i32) -> Vec<Vec<u16>> {
+// Resolve guest TimeZone IDs against the selected JDK's display-name table.
+// Custom IDs do not participate in SimpleDateFormat's named-zone search.
+pub(super) fn named_id(id: &[u16], release: i32) -> Option<&'static str> {
+    let zones = profile(release);
+    let index = zones
+        .binary_search_by(|entry| entry.id.encode_utf16().cmp(id.iter().copied()))
+        .ok()?;
+    Some(zones[index].id)
+}
+
+pub(super) fn default_id(runtime: &mut Runtime, release: i32) -> Option<&'static str> {
+    named_id(get_default(runtime).id(), release)
+}
+
+pub(super) fn available_ids(release: i32, mode: i32, offset: i32) -> Vec<Vec<u16>> {
     let entries = profile(release);
     let mut ids: Vec<_> = entries
         .iter()

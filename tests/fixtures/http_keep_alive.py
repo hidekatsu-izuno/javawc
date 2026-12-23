@@ -26,6 +26,9 @@ class Handler(BaseHTTPRequestHandler):
         self.send_response(200)
         self.send_header("X-Connection", str(self.client_address[1]))
         self.send_header("X-Upgrade", self.headers.get("Upgrade", "none"))
+        if self.path == "/custom-charset":
+            self.send_header("Content-Type", 'text/plain; charset="x-pairs"')
+            body = b"\x00A\x00\r\x00\n\x00B\x01\x02\x00"
         if self.path == "/close":
             self.send_header("Connection", "close")
         if self.path == "/chunk":

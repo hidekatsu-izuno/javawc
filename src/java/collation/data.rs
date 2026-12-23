@@ -6,6 +6,7 @@ use std::{
     sync::{Arc, OnceLock},
 };
 
+mod rules;
 use crate::java::JavaVersion;
 use anyhow::{Context, Result};
 use zip::ZipArchive;

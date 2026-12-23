@@ -34,6 +34,17 @@ fn lookup<'a, V: 'static, T>(caller: &'a Caller<'_, T>, handle: &Handle) -> Resu
     Ok(crate::runtime_cli::archive::host_ref_opt::<V, _>(caller, &handle)?)
 }
 
+fn signing_inputs<T>(caller: &Caller<'_, T>, registered: Option<&Handle>) -> Result<Arc<Mutex<SigningInputs>>> {
+    let mut inputs = SigningInputs::default();
+    if let Some(handle) = registered {
+        if let Some(prepared) = lookup::<Arc<Mutex<SigningInputs>>, _>(caller, handle)? {
+            return Ok(prepared.clone());
+        }
+        inputs.ids = data::<IdRegistry, _>(caller, handle)?.lock_unpoisoned().clone();
+    }
+    Ok(Arc::new(Mutex::new(inputs)))
+}
+
 fn algorithms<T>(
     caller: &mut Caller<'_, T>,
     array: Option<GuestArray>,
@@ -551,6 +562,29 @@ pub(in crate::runtime_cli::archive::structured::dom) fn link<T: 'static>(
     )?;
     linker.func_wrap(
         abi::MODULE,
+        Import::XmlDsigApply.name(),
+        |mut caller: Caller<'_, T>, registered: Option<Handle>, index: i32, buffer: Handle| {
+            let bytes = crate::runtime_cli::archive::structured::take_bytes(&caller, &buffer)?;
+            let inputs = signing_inputs(&caller, registered.as_ref())?;
+            inputs.lock_unpoisoned().applied.insert(index as usize, bytes);
+            ExternRef::new(&mut caller, inputs)
+        },
+    )?;
+    linker.func_wrap(
+        abi::MODULE,
+        Import::XmlDsigCachedNode.name(),
+        |caller: Caller<'_, T>, handle: Handle, index: i32| {
+            let reference = data::<Arc<Reference>, _>(&caller, &handle)?;
+            let node = reference.values.lock_unpoisoned().input.as_ref()
+                .and_then(|input| input.nodes.get(index as usize)).cloned();
+            Ok(node.map_or((0, 0), |node| {
+                let (kind, id) = node.tag_and_id();
+                (kind, id as i32)
+            }))
+        },
+    )?;
+    linker.func_wrap(
+        abi::MODULE,
         Import::XmlDsigRun.name(),
         |mut caller: Caller<'_, T>,
          operation: i32,
@@ -563,12 +597,9 @@ pub(in crate::runtime_cli::archive::structured::dom) fn link<T: 'static>(
             let cache = operation < 0;
             let operation = operation & i32::MAX;
             let node = xml(&caller, &node)?.clone();
-            let ids = match registered {
-                Some(registered) => data::<IdRegistry, _>(&caller, &registered)?
-                    .lock_unpoisoned()
-                    .clone(),
-                None => Vec::new(),
-            };
+            let inputs = signing_inputs(&caller, registered.as_ref())?;
+            let inputs = inputs.lock_unpoisoned();
+            let ids = &inputs.ids;
             let key = key
                 .map(|key| bytes(&mut caller, &key))
                 .transpose()?
@@ -577,7 +608,7 @@ pub(in crate::runtime_cli::archive::structured::dom) fn link<T: 'static>(
                 let reference = data::<Arc<Reference>, _>(&caller, &item)?;
                 node.with_tree(|at, tree| {
                     let (computed, input) =
-                        reference_digest(reference, tree, at, at.id, &ids, cache)?;
+                        reference_digest(reference, tree, at, at.id, ids, cache)?;
                     let mut values = reference.values.lock().ok()?;
                     let valid = compare(values.expected.as_deref()?, &computed);
                     values.calculated = Some(computed);
@@ -592,10 +623,10 @@ pub(in crate::runtime_cli::archive::structured::dom) fn link<T: 'static>(
                 if operation == ds::SIGN {
                     let prefix = string_argument(&mut caller, prefix)?.unwrap_or_default();
                     let next = before.as_ref().map(|next| xml(&caller, next)).transpose()?;
-                    item.sign(&node, next, &prefix, &key, &ids, cache)
+                    item.sign(&node, next, &prefix, &key, &inputs, cache)
                         .map(|()| true)
                 } else {
-                    item.verify(&node, &key, &ids, operation == ds::VERIFY, cache)
+                    item.verify(&node, &key, ids, operation == ds::VERIFY, cache)
                 }
             };
             Ok(match valid {
@@ -680,7 +711,7 @@ pub(in crate::runtime_cli::archive::structured::dom) fn link<T: 'static>(
                 let reference = data::<Arc<Reference>, _>(&caller, &item)?;
                 let digest = reference.values.lock_unpoisoned();
                 if field == ds::DIGEST_BYTES {
-                    digest.input.clone()
+                    digest.input.as_ref().map(|input| input.bytes.clone())
                 } else if field == ds::EXPECTED_DIGEST {
                     digest.expected.clone()
                 } else {
@@ -697,6 +728,12 @@ pub(in crate::runtime_cli::archive::structured::dom) fn link<T: 'static>(
         Import::XmlDsigPart.name(),
         |mut caller: Caller<'_, T>, item: Handle, field: i32, index: i32| {
             let handle = match field {
+                ds::CACHED_DATA => {
+                    let reference = data::<Arc<Reference>, _>(&caller, &item)?;
+                    let document = reference.values.lock_unpoisoned().input.as_ref()
+                        .and_then(|input| input.document.clone());
+                    document.map(|doc| ExternRef::new(&mut caller, Node::Xml(doc))).transpose()?
+                }
                 ds::SIGNED_INFO => {
                     let info = data::<Arc<Signature>, _>(&caller, &item)?.info.clone();
                     Some(ExternRef::new(&mut caller, info)?)
@@ -726,6 +763,11 @@ pub(in crate::runtime_cli::archive::structured::dom) fn link<T: 'static>(
         abi::MODULE,
         Import::XmlDsigCount.name(),
         |caller: Caller<'_, T>, item: Handle, field: i32| {
+            if field == ds::CACHED_DATA {
+                let reference = data::<Arc<Reference>, _>(&caller, &item)?;
+                let values = reference.values.lock_unpoisoned();
+                return Ok(values.input.as_ref().map_or(-1, |input| input.nodes.len() as i32));
+            }
             let length = if field == ds::REFERENCES {
                 data::<Arc<Info>, _>(&caller, &item)?.references.len()
             } else if field == ds::KEY_VALUES {

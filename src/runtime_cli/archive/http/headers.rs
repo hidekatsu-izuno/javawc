@@ -158,13 +158,13 @@ struct Header {
 struct Builder {
     release: i32,
     case: CaseData,
-    accepted: Vec<Header>,
+    accepted: Vec<(usize, Header)>,
     skipped: Vec<Vec<u16>>,
 }
 
 impl Builder {
     fn add(&mut self, name: Vec<u16>, values: Vec<Vec<u16>>) -> bool {
-        let position = self.accepted.binary_search_by(|entry| {
+        let position = self.accepted.binary_search_by(|(_, entry)| {
             insensitive_order(&entry.name, &name, &self.case, self.release)
         });
         let Err(position) = position else {
@@ -180,7 +180,8 @@ impl Builder {
                 Ok(_) => return false,
             }
         } else {
-            self.accepted.insert(position, Header { name, values });
+            let input = self.accepted.len();
+            self.accepted.insert(position, (input, Header { name, values }));
         }
         true
     }
@@ -229,6 +230,28 @@ fn link_factory<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
             Ok(i32::from(valid))
         },
     )?;
+    // Reorder the guest's original String/List references using the same
+    // case-insensitive ordering as the transport pairs. The builder holds
+    // only integer positions, never guest roots across host calls.
+    linker.func_wrap(
+        MODULE,
+        Import::HttpHeaderSnapshot.name(),
+        |mut caller: Caller<'_, T>, state: Rooted<ExternRef>, source: GuestArray| {
+            let input = source.elems(&mut caller)?.collect::<Vec<Val>>();
+            let mut sorted = Vec::with_capacity(input.len());
+            {
+                let builder = state_ref(&caller, &state)?.lock_unpoisoned();
+                wasmtime::ensure!(
+                    input.len() == builder.accepted.len() * 2,
+                    "invalid HTTP header snapshot length"
+                );
+                for &(index, _) in &builder.accepted {
+                    sorted.extend_from_slice(&input[index * 2..index * 2 + 2]);
+                }
+            }
+            array(&mut caller, &source, &sorted)
+        },
+    )?;
     linker.func_wrap(
         MODULE,
         Import::FinishHttpHeaders.name(),
@@ -242,7 +265,7 @@ fn link_factory<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
                     .accepted,
             );
             let mut entries = Vec::new();
-            for header in headers {
+            for (_, header) in headers {
                 let name = char_array(&mut caller, &chars, header.name)?;
                 for value in header.values {
                     entries.push(entry(name));

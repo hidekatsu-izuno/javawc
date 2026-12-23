@@ -86,12 +86,9 @@ pub(super) fn image<R: Read + Seek>(
                 // Image.accelerationPriority precedes the producer and pixel cache.
                 c.push(W::F32Const(0.5.into()));
             }
-            url_image::source(class, scratch, l, c)?;
+            url_image::source(class, 0, scratch, l, c)?;
             if target == image {
-                c.push(crate::wasm::bytecode::NIL);
-                c.push(W::StructNew(l.builtin_instance(Builtin::Renderable(
-                    renderable::Class::ToolkitImage,
-                ))));
+                url_image::toolkit_image(l, c);
             }
             c.extend([W::Return, W::End]);
         }
@@ -106,7 +103,7 @@ pub(super) fn image<R: Read + Seek>(
             W::RefNull(NULL_REF),
         ]);
     } else {
-        url_image::source(class, scratch, l, c)?;
+        url_image::source(class, 0, scratch, l, c)?;
     }
     c.extend([W::Return, W::End]);
     Ok(())

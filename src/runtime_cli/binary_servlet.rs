@@ -105,6 +105,8 @@ pub(super) struct Host {
     resources: context_resources::Catalogue,
     default_encodings: DefaultEncodings,
     locale_encodings: response_locale::Charsets,
+    context_get_resource_requires_slash: bool,
+    send_redirect_body: bool,
     relative_redirects: bool,
     standard_accept_language: bool,
     max_locales: i32,
@@ -211,6 +213,10 @@ impl Host {
             resources,
             default_encodings,
             locale_encodings,
+            context_get_resource_requires_slash: tomcat
+                .context_get_resource_requires_slash
+                .unwrap_or(false),
+            send_redirect_body: tomcat.send_redirect_body.unwrap_or(false),
             relative_redirects: tomcat.use_relative_redirects.unwrap_or(true),
             standard_accept_language: request_locales::standard_parser(environment),
             max_locales: max_locales.unwrap_or(abi::SERVLET_MAX_LOCALES),
@@ -488,6 +494,7 @@ impl Deployment {
             default_encodings,
         );
         exchange.relative_redirects = host.relative_redirects;
+        exchange.send_redirect_body = host.send_redirect_body;
         exchange.multipart = multipart;
         exchange.upgrade = upgrade;
         exchange.async_allowed = async_allowed;
@@ -580,6 +587,7 @@ struct Exchange {
     method: Method,
     version: Version,
     relative_redirects: bool,
+    send_redirect_body: bool,
     sockets: Option<SocketConnection>,
     tls: Option<Arc<servlet_tls::Attributes>>,
     close_connection: Option<CloseConnection>,
@@ -623,7 +631,7 @@ struct Exchange {
 enum RedirectBody {
     Keep,
     Empty,
-    Message,
+    ContextDefault,
 }
 
 impl Exchange {
@@ -701,6 +709,7 @@ impl Exchange {
             method: request.method,
             version: request.version,
             relative_redirects: true,
+            send_redirect_body: false,
             sockets: request.extensions.get::<SocketConnection>().copied(),
             tls: request
                 .extensions
@@ -1007,25 +1016,39 @@ impl Exchange {
         else {
             return abi::SERVLET_REDIRECT_BAD_INPUT;
         };
-        let Ok(location_header) = HeaderValue::from_str(&location) else {
-            return abi::SERVLET_REDIRECT_BAD_INPUT;
+        let target = match location {
+            redirect_location::Resolution::Location(location) => {
+                let Ok(header) = HeaderValue::from_str(&location) else {
+                    return abi::SERVLET_REDIRECT_BAD_INPUT;
+                };
+                if status < 100 || self.status(status) == 0 {
+                    return abi::SERVLET_REDIRECT_BAD_INPUT;
+                }
+                Some((location, header))
+            }
+            // Tomcat suspends the response with 404 when absolute URL
+            // resolution fails. This is not a sendError dispatch.
+            redirect_location::Resolution::AboveRoot => {
+                self.status = StatusCode::NOT_FOUND;
+                None
+            }
         };
-        if status < 100 || self.status(status) == 0 {
-            return abi::SERVLET_REDIRECT_BAD_INPUT;
-        }
         if !matches!(body, RedirectBody::Keep) {
             self.body.clear();
+            self.encoding.discard_buffer();
+            self.output = response_output::Mode::Unselected;
             self.headers.remove(header::CONTENT_LENGTH);
         }
-        if matches!(body, RedirectBody::Message) {
-            self.body.extend_from_slice(b"Redirecting to ");
-            self.body.extend_from_slice(location.as_bytes());
-            self.headers.insert(
-                header::CONTENT_TYPE,
-                HeaderValue::from_static("text/plain; charset=UTF-8"),
-            );
+        if let Some((location, location_header)) = target {
+            if matches!(body, RedirectBody::ContextDefault)
+                && self.send_redirect_body
+                && self.select_writer() == 1
+            {
+                let note = redirect_location::message(&location);
+                self.body = self.encoding.encode(&note.encode_utf16().collect::<Vec<_>>());
+            }
+            self.headers.insert(header::LOCATION, location_header);
         }
-        self.headers.insert(header::LOCATION, location_header);
         self.committed = true;
         self.closed = true;
         1
@@ -1283,12 +1306,12 @@ fn link(linker: &mut Linker<Host>) -> wasmtime::Result<()> {
             let location = location
                 .map(|value| string(&mut caller, &value))
                 .transpose()?;
+            let body = if clear == 0 {
+                RedirectBody::Keep
+            } else {
+                RedirectBody::ContextDefault
+            };
             let result = active(&mut caller, token).map_or(0, |exchange| {
-                let body = if clear != 0 {
-                    RedirectBody::Message
-                } else {
-                    RedirectBody::Keep
-                };
                 exchange.redirect(location.as_deref(), status, body)
             });
             if result == 1 {

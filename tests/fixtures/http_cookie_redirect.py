@@ -25,6 +25,8 @@ class Handler(BaseHTTPRequestHandler):
         elif self.path == "/async":
             self.send_response(200)
             self.send_header("Set-Cookie", "sid=removed; Path=/; Max-Age=0")
+        elif self.path == "/" + "x" * 864:
+            self.send_response(200)
         else:
             self.send_error(404)
             return
@@ -44,5 +46,8 @@ with ThreadingHTTPServer(("127.0.0.1", 0), Handler) as server:
         thread.join()
     redirected = "sid=before; path=local" if int(sys.argv[1]) <= 11 else "path=local; sid=before"
     expected = [("/start", ""), ("/private/next", redirected), ("/async", "sid=after")]
-    if server.seen != expected:
+    if server.seen[:-1] != expected or server.seen[-1][0] != "/" + "x" * 864:
         raise AssertionError(server.seen)
+    cookies = server.seen[-1][1].split("; ")
+    if sorted(int(cookie.split("=")[1]) for cookie in cookies) != list(range(32)):
+        raise AssertionError(cookies)

@@ -6,13 +6,27 @@ use W::*;
 
 const SUPPORT: Builtin = Builtin::Beans(beans::Class::PropertyChangeSupport);
 const SLOT: u32 = 70;
-const OBJECT: &str = "(Ljava/lang/String;Ljava/lang/Object;Ljava/lang/Object;)V";
+pub(super) const LOCALE: u32 = 85;
+pub(super) const GET_LOCALE: &str = "()Ljava/util/Locale;";
+
+pub(super) fn default_locale<R: Read + Seek>(class: u32, l: &mut Linker<R>) -> Result<W<'static>> {
+    let locale = Builtin::Collections(collections::Class::Locale);
+    Ok(Call(static_call(
+        class,
+        locale,
+        "getDefault",
+        GET_LOCALE,
+        l,
+    )?))
+}
+pub(super) const OBJECT: &str = "(Ljava/lang/String;Ljava/lang/Object;Ljava/lang/Object;)V";
 pub(super) const BOOL: &str = "(Ljava/lang/String;ZZ)V";
 const E: BlockType = BlockType::Empty;
 
 #[derive(Clone, Copy)]
 pub(in crate::wasm::bytecode) enum Op {
     Name(bool),
+    Locale(bool),
     Edit(bool, bool),
     List(bool),
     Fire(Option<Primitive>),
@@ -26,7 +40,58 @@ impl Op {
         l: &mut Linker<R>,
         c: &mut Vec<W<'static>>,
     ) -> Result<Vec<ValType>> {
+        let support = if class == l.classes.load_builtin(Builtin::Desktop(KeyboardFocusManager)) {
+            9
+        } else if class == l.classes.load_builtin(Builtin::Desktop(Toolkit)) {
+            2
+        } else {
+            SLOT
+        };
         let (name, desc, args) = match self {
+            Self::Locale(window) => {
+                field(class, LOCALE, 0, c);
+                c.extend([
+                    LocalTee(1),
+                    RefIsNull,
+                    I32Eqz,
+                    If(E),
+                    LocalGet(1),
+                    Return,
+                    End,
+                ]);
+                if !window {
+                    field(class, PARENT, 0, c);
+                    c.extend([
+                        LocalTee(1),
+                        RefIsNull,
+                        I32Eqz,
+                        If(E),
+                        LocalGet(1),
+                        Call(virtual_call(COMPONENT, "getLocale", GET_LOCALE, l)?),
+                        Return,
+                        End,
+                    ]);
+                    // A browser applet has a viewport host outside the component tree.
+                    let applet = l.classes.load_builtin(APPLET);
+                    c.extend([
+                        LocalGet(0),
+                        RefTestNonNull(HeapType::Concrete(applet)),
+                        I32Eqz,
+                        If(E),
+                    ]);
+                    exceptions::throw_new_with_message(
+                        l.exception(Builtin::Desktop(IllegalComponentStateException)),
+                        literal(
+                            "This component must have a parent in order to determine its locale",
+                            l,
+                        ),
+                        c,
+                    );
+                    c.push(End);
+                }
+                c.push(default_locale(class, l)?);
+                return Ok(vec![PAYLOAD]);
+            }
             Self::Name(menu) => {
                 name_of(class, menu, l, c)?;
                 return Ok(vec![]);
@@ -54,7 +119,7 @@ impl Op {
                 u32::from(named),
             ),
             Self::Fire(primitive) => {
-                field(class, SLOT, 0, c);
+                field(class, support, 0, c);
                 c.extend([RefIsNull, If(E), Return, End]);
                 if let Some(p) = primitive {
                     let eq = match p {
@@ -65,7 +130,7 @@ impl Op {
                     };
                     c.extend([LocalGet(2), LocalGet(3), eq, If(E), Return, End]);
                 }
-                field(class, SLOT, 0, c);
+                field(class, support, 0, c);
                 c.push(LocalGet(1));
                 let boxed = if let Some(p) = primitive {
                     Some(static_call(
@@ -115,11 +180,15 @@ impl Op {
                 {
                     c.extend([I32Const(1), GlobalSet(d.track_focus)]);
                 }
-                let desc = if matches!(slot, focus::ROOT | focus::PROVIDER) {
+                let desc = if matches!(slot, focus::ROOT | focus::PROVIDER | window::FOCUSABLE) {
                     BOOL
                 } else {
                     OBJECT
                 };
+                if slot == window::FOCUSABLE {
+                    field(class, slot, 0, c);
+                    c.extend([LocalGet(1), I32Eq, If(E), Return, End]);
+                }
                 c.extend([LocalGet(0), literal(name, l)]);
                 field(class, slot, 0, c);
                 put(class, 0, slot, LocalGet(1), c);
@@ -133,10 +202,22 @@ impl Op {
                         l,
                     )?),
                 ]);
+                if slot == window::FOCUSABLE {
+                    // A property listener can re-enable the window or request
+                    // focus elsewhere before the setter returns.
+                    field(class, slot, 0, c);
+                    c.extend([I32Eqz, If(E)]);
+                    window::release_focus(false, 2, l, c)?;
+                    c.push(End);
+                    return Ok(vec![PAYLOAD; 2]);
+                }
+                if matches!(slot, LOCALE | FONT | ORIENTATION) {
+                    validation::if_valid(0, l, c)?;
+                }
                 return Ok(vec![]);
             }
         };
-        field(class, SLOT, 0, c);
+        field(class, support, 0, c);
         c.extend([RefIsNull, If(E)]);
         let mut locals = vec![];
         match self {
@@ -150,7 +231,7 @@ impl Op {
                     LocalGet(0),
                     Call(init),
                 ]);
-                put(class, 0, SLOT, LocalGet(args + 1), c);
+                put(class, 0, support, LocalGet(args + 1), c);
             }
             Self::List(_) => c.extend([
                 I32Const(0),
@@ -160,7 +241,7 @@ impl Op {
             _ => c.push(Return),
         }
         c.push(End);
-        field(class, SLOT, 0, c);
+        field(class, support, 0, c);
         for arg in 1..=args {
             c.push(LocalGet(arg));
         }

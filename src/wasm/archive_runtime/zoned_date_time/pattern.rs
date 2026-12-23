@@ -4,6 +4,9 @@ use super::*;
 use crate::wasm::archive_runtime::chrono::Field as ChronoField;
 
 mod builder;
+mod extensions;
+pub use extensions::localized_skeleton;
+use extensions::Directive;
 pub(super) mod calendar_date;
 mod day_period;
 pub use day_period::DayPeriods;
@@ -78,6 +81,7 @@ pub struct Names<'a> {
     pub short_standalone_weekdays: &'a [&'a str],
     pub weekdays: &'a [&'a str],
     pub short_weekdays: &'a [&'a str],
+    pub iso_chronology: [&'a str;6],
     pub offset_prefix: &'a str,
     pub periods: Option<&'a DayPeriods>,
     pub am_pm: &'a [&'a str],
@@ -85,6 +89,7 @@ pub struct Names<'a> {
 
 #[derive(Clone, Default)]
 pub struct Pattern {
+    pub resolver_mask: Option<i64>,
     pub decimal: Option<[u16; 4]>,
     pub iso_week: bool,
     parts: Vec<Part>,
@@ -97,6 +102,18 @@ pub struct RenderCursor {
     output: Vec<u16>,
     checkpoints: Vec<(usize, usize)>,
     index: usize,
+    // Only formatTo(StringBuilder) publishes text between field callbacks.
+    published: usize,
+    rewind: usize,
+}
+
+impl RenderCursor {
+    /// Return the edit since the previous callback, in UTF-16 code units.
+    /// An optional section may have been visible before a field went missing.
+    pub fn builder_edit(&mut self) -> (usize, Vec<u16>) {
+        let start = std::mem::replace(&mut self.published, self.output.len());
+        (std::mem::take(&mut self.rewind), self.output[start..].to_vec())
+    }
 }
 
 pub enum RenderStep {
@@ -118,6 +135,7 @@ enum Part {
     // Relative spans survive append(formatter) without rebasing indices.
     Start(usize),
     End,
+    Extra(Directive),
     Invalid(String),
     Literal(Vec<u16>),
     Insensitive(bool),
@@ -459,6 +477,8 @@ impl Pattern {
             output,
             checkpoints,
             index,
+            published,
+            rewind,
         } = cursor;
         while *index < self.parts.len() {
             match &self.parts[*index] {
@@ -522,11 +542,20 @@ impl Pattern {
                         custom,
                     ) {
                         if missing && let Some((end, length)) = checkpoints.pop() {
+                            if length < *published {
+                                *rewind += *published - length;
+                                *published = length;
+                            }
                             output.truncate(length);
                             *index = end;
                             continue;
                         }
                         return RenderStep::Error(message, missing);
+                    }
+                    if *index > 0 && let Part::Extra(Directive::Pad(width,pad)) = self.parts[*index-1] {
+                        let size=output.len()-begin;
+                        if size>width {return RenderStep::Error(format!("Cannot print as output of {size} characters exceeds pad width of {width}"),false);}
+                        output.splice(begin..begin,std::iter::repeat_n(pad,width-size));
                     }
                     if let Some(style) = self.decimal
                         && part.numeric()
@@ -539,7 +568,11 @@ impl Pattern {
             }
             *index += 1;
         }
-        RenderStep::Done(std::mem::take(output))
+        let mut text = std::mem::take(output);
+        if *published != 0 {
+            text.drain(..std::mem::take(published));
+        }
+        RenderStep::Done(text)
     }
 
     pub fn parse(
@@ -596,7 +629,7 @@ impl Pattern {
         if length != text.len() {
             return Err(ParseError::trailing(length));
         }
-        Ok(fields)
+        self.filter_fields(fields)
     }
 
     fn read_prefix(
@@ -787,6 +820,7 @@ impl Part {
                 output.extend_from_slice(text);
                 return Ok(());
             }
+            Part::Extra(d) => return d.render(output,value,available,remaining,zone,names,release),
             Part::Insensitive(_) | Part::Boundary => return Ok(()),
             Part::Lookup(field, table) => {
                 table.format(
@@ -1078,6 +1112,7 @@ impl Part {
                 return Ok(());
             }
             Part::Invalid(message) => return Err(ParseError::invalid(message.clone())),
+            Part::Extra(d) => return d.read(parser,fields,names,case_insensitive,release),
             Part::Boundary => return Ok(()),
             Part::Lookup(field, table) => {
                 table.parse(*field, parser, fields, insensitive, release)?;
@@ -1149,6 +1184,7 @@ impl Part {
             }
             Part::Field(field, width) => (*field, *width),
         };
+        let width = if fields.lenient && width==2 && !matches!(field,Field::Offset(_) | Field::Zone(_) | Field::Fraction | Field::Year(_)) {1} else {width};
         let number_width = if width == 1 { 2 } else { width };
         match field {
             Field::Era(standalone) => {
@@ -1607,6 +1643,7 @@ fn insensitive_eq(left: &[u16], right: &[u16]) -> bool {
 
 #[derive(Clone, Default)]
 struct Parsed {
+    lenient: bool,
     leap_second: bool,
     reduced: [bool; 2],
     calendar: i32,

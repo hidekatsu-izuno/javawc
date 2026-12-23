@@ -36,8 +36,9 @@ static DATA: LazyLock<(Index, Vec<Row>)> = LazyLock::new(|| {
 });
 
 pub(super) struct Compact {
+    pub(super) description: String,
     release: i32,
-    rules: Cow<'static, str>,
+    pub(super) rules: Cow<'static, str>,
     fallback: Option<Decimal>,
     patterns: Vec<Vec<Pattern>>,
 }
@@ -150,6 +151,11 @@ impl Decimal {
         Some(row.template.get_or_init(|| {
             let mut fields = row.data.split('\t');
             let compact = Compact {
+                description: format!(
+                    "{}\", compact patterns: \"[{}]",
+                    symbols.number_pattern(1).unwrap_or("#,##0.###"),
+                    row.data.split('\t').skip(1).collect::<Vec<_>>().join(", ")
+                ),
                 release,
                 fallback: None,
                 rules: Cow::Borrowed(fields.next().unwrap()),

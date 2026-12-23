@@ -12,7 +12,7 @@ use super::{
         Body, Signature, Value, concat,
         exceptions::{self, Builtin, PAYLOAD, SUPPRESSED_FIELD, TRACE_FIELD},
         link::{Linker, NULL_REF},
-        writers,
+        monitor, print_stream, writers,
     },
     cast, get, set,
 };
@@ -116,8 +116,27 @@ pub(in crate::wasm::bytecode) fn print_to<R: Read + Seek>(
     let null = linker.exception(Builtin::NullPointerException);
     code.extend([W::LocalGet(SINK), W::RefIsNull, W::If(BlockType::Empty)]);
     code.extend(exceptions::throw_new(null));
+    // Hold the destination monitor across the entire traversal, including
+    // user overrides of println, toString and getCause.
+    const LOCK: u32 = 2;
+    const ERROR: u32 = 3;
+    let exit = linker.monitor(monitor::Operation::Exit);
+    code.push(W::End);
+    if linker.classes.target_release() == 21 {
+        let class = linker.builtin_instance(sink.class());
+        match sink {
+            Sink::Writer => code.extend(get(class, writers::LOCK, SINK)),
+            Sink::Stream => code.extend(get(class, print_stream::PRINT_LOCK, SINK)),
+        }
+    } else {
+        code.push(W::LocalGet(SINK));
+    }
     code.extend([
-        W::End,
+        W::LocalTee(LOCK),
+        W::Call(linker.monitor(monitor::Operation::Enter)),
+    ]);
+    exceptions::open_catch(&mut code);
+    code.extend([
         W::LocalGet(THROWN),
         W::LocalGet(SINK),
         W::RefNull(NULL_REF),
@@ -126,9 +145,20 @@ pub(in crate::wasm::bytecode) fn print_to<R: Read + Seek>(
         W::StructNewDefault(visit),
         W::I32Const(1),
         W::Call(linker.stack_print(sink)),
+        W::LocalGet(LOCK),
+        W::Call(exit),
+        W::Return,
+    ]);
+    exceptions::close_catch(&mut code);
+    code.extend([
+        W::LocalSet(ERROR),
+        W::LocalGet(LOCK),
+        W::Call(exit),
+        W::LocalGet(ERROR),
+        W::Throw(exceptions::TAG),
         W::End,
     ]);
-    Ok(Body::new([], code))
+    Ok(Body::new([PAYLOAD; 2], code))
 }
 
 const THROWN: u32 = 0;
@@ -159,6 +189,7 @@ pub(in crate::wasm::bytecode) fn emit<R: Read + Seek>(
     let output = linker.classes.load_builtin(sink.class());
     let visit = linker.classes.load_builtin(Builtin::TracePrintVisit);
     let array = linker.enable_stack_traces()?.array;
+    let suppressed_array = linker.classes.load("[Ljava/lang/Throwable;")?;
     let string = linker.runtime_string();
     let chars = linker.classes.load("[C")?;
 
@@ -326,7 +357,7 @@ pub(in crate::wasm::bytecode) fn emit<R: Read + Seek>(
     // original array for the duration of this iteration.
     code.extend(get(throwable, SUPPRESSED_FIELD, THROWN));
     code.push(W::LocalSet(SUPPRESSED));
-    length(array, SUPPRESSED, &mut code);
+    length(suppressed_array, SUPPRESSED, &mut code);
     code.extend([W::LocalTee(SUPPRESSED_COUNT), W::If(BlockType::Empty)]);
     code.extend([
         W::LocalGet(PREFIX),
@@ -342,7 +373,7 @@ pub(in crate::wasm::bytecode) fn emit<R: Read + Seek>(
         W::I32GeU,
         W::BrIf(1),
     ]);
-    array_entry(array, SUPPRESSED, INDEX, &mut code);
+    array_entry(suppressed_array, SUPPRESSED, INDEX, &mut code);
     child(CHILD_PREFIX, "Suppressed: ", traverse, linker, &mut code);
     next(&mut code);
     code.extend([

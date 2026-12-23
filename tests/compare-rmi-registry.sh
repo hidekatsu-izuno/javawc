@@ -9,7 +9,7 @@ jar cfe "$work/app.jar" RmiRegistryProbe -C "$work/classes" .
 timeout 30s java -Djava.rmi.server.hostname=127.0.0.1 -jar "$work/app.jar" "$port" > "$work/ref"
 if (( $# == 0 )); then set -- 25; fi
 for release in "$@"; do
-    target/debug/javawc-cli compile --java-version "$release" "$work/app.jar" -o "$work/app.wasm"
+    target/debug/javawc-cli wasm --java-version "$release" "$work/app.jar" -o "$work/app.wasm"
     target/debug/javawc-cli run "$work/app.wasm" -- "$port" > "$work/out"
     diff -u "$work/ref" "$work/out"
     echo "PASS RMI registry (Java $release)"

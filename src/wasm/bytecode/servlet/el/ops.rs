@@ -732,31 +732,23 @@ impl Action {
                     W::Return,
                     W::End,
                 ]);
-                // Enum vs String
-                is_type(0, Builtin::Enum, l, c);
-                is_type(1, STR, l, c);
-                c.extend([
-                    W::I32And,
-                    W::If(BlockType::Empty),
-                    W::LocalGet(0),
-                    W::Call(virtual_call(Builtin::Enum, "name", "()Ljava/lang/String;", l)?),
-                    W::LocalGet(1),
-                    W::Call(obj_eq),
-                    W::Return,
-                    W::End,
-                ]);
-                is_type(1, Builtin::Enum, l, c);
-                is_type(0, STR, l, c);
-                c.extend([
-                    W::I32And,
-                    W::If(BlockType::Empty),
-                    W::LocalGet(1),
-                    W::Call(virtual_call(Builtin::Enum, "name", "()Ljava/lang/String;", l)?),
-                    W::LocalGet(0),
-                    W::Call(obj_eq),
-                    W::Return,
-                    W::End,
-                ]);
+                // EL 1.9.2 asks the context to convert the other operand.
+                // This preserves custom resolvers and rejects unknown names.
+                for (value, other) in [(0, 1), (1, 0)] {
+                    is_type(value, Builtin::Enum, l, c);
+                    c.extend([
+                        W::If(BlockType::Empty),
+                        W::LocalGet(value),
+                        W::LocalGet(2),
+                        W::LocalGet(other),
+                        W::LocalGet(value),
+                        W::Call(virtual_call(Builtin::Enum, "getDeclaringClass", "()Ljava/lang/Class;", l)?),
+                        W::Call(convert),
+                        W::RefEq,
+                        W::Return,
+                        W::End,
+                    ]);
+                }
                 // String
                 either_type(0, 1, STR, l, c);
                 c.extend([
@@ -779,7 +771,7 @@ impl Action {
             }
             EvalCompare => {
                 // static evalCompare(Object a, Object b, ELContext ctx) -> I
-                // locals: 3=da (F64), 4=db (F64), 5=la (I64), 6=lb (I64)
+                // locals: 3=da (F64), 4=db (F64), 5=la (I64), 6=lb (I64), 7=right comparison
                 let to_bd = call_eval(class, "toBigDecimal", "(Ljava/lang/Object;)Ljava/math/BigDecimal;", l)?;
                 let to_bi = call_eval(class, "toBigInteger", "(Ljava/lang/Object;)Ljava/math/BigInteger;", l)?;
                 let to_l = long_arg(class, l)?;
@@ -913,10 +905,16 @@ impl Action {
                     W::LocalGet(1),
                     W::Call(is_instance),
                     W::If(BlockType::Empty),
-                    W::I32Const(0),
+                    // Reverse the sign without negating Integer.MIN_VALUE.
                     W::LocalGet(1),
                     W::LocalGet(0),
                     W::Call(virtual_call(COMP, "compareTo", "(Ljava/lang/Object;)I", l)?),
+                    W::LocalTee(7),
+                    W::I32Const(0),
+                    W::I32LtS,
+                    W::LocalGet(7),
+                    W::I32Const(0),
+                    W::I32GtS,
                     W::I32Sub,
                     W::Return,
                     W::End,
@@ -926,7 +924,7 @@ impl Action {
                     W::Call(word("Cannot compare values", l)),
                     c,
                 );
-                return Ok(vec![ValType::F64, ValType::F64, ValType::I64, ValType::I64]);
+                return Ok(vec![ValType::F64, ValType::F64, ValType::I64, ValType::I64, ValType::I32]);
             }
         }
         Ok(vec![])

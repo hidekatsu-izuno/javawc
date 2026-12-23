@@ -14,14 +14,18 @@ import http.server, subprocess, sys, threading
 work, java, cli = sys.argv[1:]
 observed = []
 class Handler(http.server.BaseHTTPRequestHandler):
+    protocol_version = "HTTP/1.1"
     def log_message(self, *args):
         pass
     def do_GET(self):
-        observed.append((self.path, self.headers.get("Proxy-Authorization")))
+        names = ("Authorization", "Cookie", "Origin", "Referer", "Proxy-Authorization")
+        observed.append((self.path, tuple(self.headers.get(key) for key in names)))
         body = self.rfile.read(int(self.headers.get('Content-Length', 0)))
         if self.path.startswith('/start/'):
             self.send_response(int(self.path.split('/')[-1]))
-            self.send_header('Location', f'http://127.0.0.1:{other.server_port}/middle')
+            # 301 stays on the first origin. All other chains change ports.
+            target = '/middle' if self.path == '/start/301' else f'http://127.0.0.1:{other.server_port}/middle'
+            self.send_header('Location', target)
             data = b''
         elif self.path == '/middle':
             self.send_response(307)
@@ -42,7 +46,12 @@ for name, command in [('ref', [java, '-jar', work + '/app.jar']),
     observed.clear()
     with open(work + '/' + name, 'wb') as out:
         subprocess.run(command + [str(first.server_port)], check=True, stdout=out, timeout=120)
-    assert len(observed) == 12 and all(value is None for _, value in observed), observed
+    original = ("example", "id=test", "local", "local", None)
+    expected = []
+    for status in (301, 302, 303, 307, 308):
+        forwarded = original if status == 301 else (None,) * len(original)
+        expected.extend([(f"/start/{status}", original), ("/middle", forwarded), ("/finish", forwarded)])
+    assert observed == expected, (name, observed)
 PY
 diff -u "$work/ref" "$work/out"
 echo "PASS HttpRedirectViewsProbe (Java $version)"

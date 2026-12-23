@@ -7,7 +7,12 @@ use hyper::Version;
 use super::{Exchange, request_origin, session_urls::valid_reference};
 use crate::runtime_cli::servlet_path;
 
-pub(super) fn resolve<'a>(exchange: &Exchange, location: &'a str) -> Option<Cow<'a, str>> {
+pub(super) enum Resolution<'a> {
+    Location(Cow<'a, str>),
+    AboveRoot,
+}
+
+pub(super) fn resolve<'a>(exchange: &Exchange, location: &'a str) -> Option<Resolution<'a>> {
     if !valid_reference(location) {
         return None;
     }
@@ -15,13 +20,13 @@ pub(super) fn resolve<'a>(exchange: &Exchange, location: &'a str) -> Option<Cow<
         || (exchange.relative_redirects
             && !matches!(exchange.version, Version::HTTP_09 | Version::HTTP_10))
     {
-        return Some(Cow::Borrowed(location));
+        return Some(Resolution::Location(Cow::Borrowed(location)));
     }
     if location.starts_with("//") {
-        return Some(Cow::Owned(format!(
+        return Some(Resolution::Location(Cow::Owned(format!(
             "{}:{location}",
             request_origin::scheme(exchange)
-        )));
+        ))));
     }
 
     let (path, suffix) = location.split_at(location.find(['?', '#']).unwrap_or(location.len()));
@@ -33,9 +38,19 @@ pub(super) fn resolve<'a>(exchange: &Exchange, location: &'a str) -> Option<Cow<
         Cow::Owned(join_directory(directory, path))
     };
     let mut absolute = request_origin::origin(exchange);
-    normalize_path(&path, &mut absolute)?;
+    if normalize_path(&path, &mut absolute).is_none() {
+        return Some(Resolution::AboveRoot);
+    }
     absolute.push_str(suffix);
-    Some(Cow::Owned(absolute))
+    Some(Resolution::Location(Cow::Owned(absolute)))
+}
+
+pub(super) fn message(location: &str) -> String {
+    let mut escaped = String::new();
+    super::error::escape_html(location, &mut escaped);
+    // Tomcat's HTML element escaping also quotes forward slashes.
+    let escaped = escaped.replace('/', "&#47;");
+    format!(r#"<html><body><p>Redirecting to <a href="{escaped}">{escaped}</a></p></body></html>"#)
 }
 
 fn has_scheme(location: &str) -> bool {

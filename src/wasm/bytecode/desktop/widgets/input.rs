@@ -1,10 +1,12 @@
 //! Mouse and keyboard events use the same listener snapshots for direct
 //! dispatchEvent calls and input received from the display.
+mod modifiers;
 use super::*;
 use W::*;
 pub(super) const MOUSE: u32 = 50;
 pub(super) const MOTION: u32 = 51;
 pub(super) const KEYS: u32 = 52;
+pub(super) const DELIVERED_TO: u32 = 8;
 const E: BlockType = BlockType::Empty;
 const MASKS: [(i32, i32); 6] = [
     (1, 64),
@@ -21,6 +23,8 @@ pub(in crate::wasm::bytecode) enum Op {
     Key(bool),
     Consume,
     Mask,
+    Text(Class),
+    SetModifiers,
     Modifiers,
     Legacy,
     Down(i32),
@@ -45,24 +49,9 @@ impl Op {
             Self::Mouse(_) | Self::Wheel(_) | Self::Key(_) => {
                 c.extend([LocalGet(1), RefIsNull]);
                 invalid(l, c);
-                for (i, j) in [(0, 1), (1, 2), (2, 4), (3, 3), (5, 5), (6, 6)] {
+                for (i, j) in [(0, 1), (1, 2), (3, 3), (5, 5), (6, 6)] {
                     put(class, 0, i, LocalGet(j), c);
                 }
-                // Promote legacy flags when no extended flag was supplied.
-                c.extend([LocalGet(4), I32Const(!63), I32And, I32Eqz, If(E)]);
-                for (old, new) in MASKS {
-                    c.extend([
-                        LocalGet(4),
-                        I32Const(old),
-                        I32And,
-                        If(E),
-                        LocalGet(0),
-                        cast(class),
-                    ]);
-                    field(class, 2, 0, c);
-                    c.extend([I32Const(new), I32Or, store(class, 2), End]);
-                }
-                c.push(End);
                 if let Self::Mouse(n) | Self::Wheel(n) = self {
                     let wheel = matches!(self, Self::Wheel(_));
                     let absolute = if wheel { n >= 13 } else { n == 11 };
@@ -74,6 +63,12 @@ impl Op {
                     }
                     put(class, 0, 9, LocalGet(click), c);
                     put(class, 0, 10, LocalGet(click + 1), c);
+                    if !wheel && n != 8 {
+                        c.extend([LocalGet(n), I32Const(3), I32GtU]);
+                        invalid(l, c);
+                        put(class, 0, 11, LocalGet(n), c);
+                    }
+                    modifiers::promote(class, 4, true, c);
                     if wheel {
                         for i in 0..3 {
                             put(class, 0, 12 + i, LocalGet(click + 2 + i), c);
@@ -87,11 +82,6 @@ impl Op {
                         c.push(store(class, 15));
                         return Ok(vec![]);
                     }
-                    if n != 8 {
-                        c.extend([LocalGet(n), I32Const(3), I32GtU]);
-                        invalid(l, c);
-                        put(class, 0, 11, LocalGet(n), c);
-                    }
                     if !absolute {
                         // A detached source leaves absolute coordinates at zero.
                         let point = l.classes.load_builtin(point::OWNER);
@@ -100,7 +90,12 @@ impl Op {
                             Call(virtual_call(COMPONENT, "isShowing", "()Z", l)?),
                             If(E),
                             LocalGet(1),
-                            Call(virtual_call(COMPONENT, "getLocationOnScreen", "()Ljava/awt/Point;", l)?),
+                            Call(virtual_call(
+                                COMPONENT,
+                                "getLocationOnScreen",
+                                "()Ljava/awt/Point;",
+                                l,
+                            )?),
                             LocalSet(n + 1),
                         ]);
                         for axis in 0..2 {
@@ -112,6 +107,7 @@ impl Op {
                         return Ok(vec![PAYLOAD]);
                     }
                 } else {
+                    modifiers::promote(class, 4, false, c);
                     if matches!(self, Self::Key(true)) {
                         c.extend([LocalGet(7), I32Const(4), I32GtU]);
                         invalid(l, c);
@@ -151,22 +147,9 @@ impl Op {
                 field(class, 2, 0, c);
                 c.extend([I32Const(!63), I32And]);
             }
-            Self::Legacy => {
-                field(class, 2, 0, c);
-                c.extend([I32Const(63), I32And]);
-                for (old, new) in MASKS {
-                    field(class, 2, 0, c);
-                    c.extend([
-                        I32Const(new),
-                        I32And,
-                        I32Eqz,
-                        I32Eqz,
-                        I32Const(old),
-                        I32Mul,
-                        I32Or,
-                    ]);
-                }
-            }
+            Self::Legacy => return Ok(modifiers::legacy(class, l, c)),
+            Self::Text(kind) => modifiers::text(kind, l, c),
+            Self::SetModifiers => modifiers::promote(class, 1, false, c),
             Self::Down(bit) => {
                 field(class, 2, 0, c);
                 c.extend([I32Const(bit), I32And, I32Eqz, I32Eqz]);
@@ -194,6 +177,7 @@ pub(super) fn receive<R: Read + Seek>(
     buffer: u32,
     length: u32,
     code: u32,
+    event: u32,
     l: &mut Linker<R>,
     c: &mut Vec<W<'static>>,
 ) -> Result<()> {
@@ -270,14 +254,82 @@ pub(super) fn receive<R: Read + Seek>(
                 If(BlockType::Result(ValType::I32)),
             ]);
             c.extend(word(6));
-            c.extend([Else, I32Const(0), End]);
+            c.extend([Else, I32Const(0), End, NIL]);
         }
-        c.extend([
-            StructNew(l.builtin_instance(Builtin::Desktop(kind))),
-            Call(send),
-            End,
-        ]);
+        let ty = l.builtin_instance(Builtin::Desktop(kind));
+        c.extend([StructNew(ty), LocalTee(event), Call(send)]);
+        if kind == KeyEvent {
+            // The optional sixth word requests an Enter action. Older
+            // displays send that action separately, so never infer it.
+            c.extend([Block(E), LocalGet(length), I32Const(8), I32Ne, BrIf(0)]);
+            c.extend(word(7));
+            c.extend([
+                I32Const(1),
+                I32Ne,
+                BrIf(0),
+                LocalGet(code),
+                I32Const(401),
+                I32Ne,
+                BrIf(0),
+            ]);
+            c.extend(word(4));
+            c.extend([I32Const(10), I32Ne, BrIf(0)]);
+            enter_action(node, event, ty, l, c)?;
+            c.push(End);
+        }
+        c.push(End);
     }
     c.push(End);
+    Ok(())
+}
+
+// Called inside the Enter request block, after post-processors have run.
+fn enter_action<R: Read + Seek>(
+    node: u32,
+    event: u32,
+    key: u32,
+    l: &mut Linker<R>,
+    c: &mut Vec<W<'static>>,
+) -> Result<()> {
+    field(key, DELIVERED_TO, event, c);
+    c.extend([LocalGet(node), RefEq, I32Eqz, BrIf(0)]);
+    field(key, 4, event, c);
+    c.push(BrIf(0));
+    field(key, 5, event, c);
+    c.extend([I32Const(10), I32Ne, BrIf(0)]);
+    let text = l.classes.load_builtin(Builtin::Desktop(TextField));
+    let list = Builtin::Desktop(AwtList);
+    let list_class = l.classes.load_builtin(list);
+    c.extend([
+        LocalGet(node),
+        LocalGet(node),
+        I32Const(1001),
+        LocalGet(node),
+        RefTestNonNull(HeapType::Concrete(text)),
+        If(BlockType::Result(PAYLOAD)),
+    ]);
+    command(text, node, c);
+    c.extend([
+        Else,
+        LocalGet(node),
+        RefTestNonNull(HeapType::Concrete(list_class)),
+        I32Eqz,
+        BrIf(1),
+        LocalGet(node),
+        Call(virtual_call(list, "getSelectedItem", STRING, l)?),
+        End,
+    ]);
+    field(key, 3, event, c);
+    c.extend([
+        LocalGet(event),
+        Call(virtual_call(
+            Builtin::Desktop(InputEvent),
+            "getModifiers",
+            "()I",
+            l,
+        )?),
+        StructNew(l.builtin_instance(Builtin::Desktop(ActionEvent))),
+        Call(routing::send(l)?),
+    ]);
     Ok(())
 }

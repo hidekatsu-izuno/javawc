@@ -166,6 +166,39 @@ fn subscribe<R: Read + Seek>(
     Ok(vec![PAYLOAD; 3])
 }
 
+// Both InputStream and Iterable publishers use the JDK PullPublisher
+// subscription. Local 1 holds the original signed request count.
+pub(super) fn invalid_demand<R: Read + Seek>(
+    scratch: u32,
+    linker: &mut Linker<R>,
+    code: &mut Vec<W<'static>>,
+) -> Result<()> {
+    let prefix = if linker.classes.target_release() <= 11 {
+        "illegal non-positive request:"
+    } else {
+        "non-positive subscription request: "
+    };
+    let prefix = concat::word(prefix, linker);
+    let chars = linker.classes.load("[C")?;
+    let string = linker.runtime_string();
+    code.extend([
+        W::Call(prefix),
+        W::LocalGet(1),
+        W::Call(linker.integral_chars()),
+        cast(chars),
+        W::StructNew(string),
+        W::Call(linker.concatenate_strings(2)),
+        W::LocalSet(scratch),
+    ]);
+    code.extend(exceptions::new_throwable(
+        linker.exception(Builtin::IllegalArgumentException),
+        W::RefNull(NULL_REF),
+        W::LocalGet(scratch),
+        false,
+    ));
+    Ok(())
+}
+
 fn request<R: Read + Seek>(
     class: u32,
     linker: &mut Linker<R>,
@@ -186,30 +219,8 @@ fn request<R: Read + Seek>(
         W::I64LeS,
         W::If(BlockType::Empty),
     ]);
-    let prefix = if linker.classes.target_release() <= 11 {
-        "illegal non-positive request:"
-    } else {
-        "non-positive subscription request: "
-    };
-    let prefix = concat::word(prefix, linker);
-    let chars = linker.classes.load("[C")?;
-    let string = linker.runtime_string();
-    code.extend([
-        W::Call(prefix),
-        W::LocalGet(1),
-        W::Call(linker.integral_chars()),
-        cast(chars),
-        W::StructNew(string),
-        W::Call(linker.concatenate_strings(2)),
-        W::LocalSet(FAILURE),
-    ]);
     code.extend([W::LocalGet(0), cast(class)]);
-    code.extend(exceptions::new_throwable(
-        linker.exception(Builtin::IllegalArgumentException),
-        W::RefNull(NULL_REF),
-        W::LocalGet(FAILURE),
-        false,
-    ));
+    invalid_demand(FAILURE, linker, code)?;
     code.extend([put(class, ERROR), W::Else, W::LocalGet(0), cast(class)]);
     code.extend(get(class, DEMAND, 0));
     code.extend([

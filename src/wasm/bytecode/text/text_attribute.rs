@@ -130,8 +130,92 @@ pub(super) fn resolve<R: Read + Seek>(
             W::End,
         ]);
     }
+    c.extend(exceptions::throw_new(l.exception(
+        Builtin::by_name("java/io/InvalidObjectException").unwrap(),
+    )));
+    Ok(())
+}
+
+pub(super) fn calendar_field<R: Read + Seek>(
+    class: u32,
+    l: &mut Linker<R>,
+    c: &mut Vec<W<'static>>,
+) {
+    use crate::wasm::archive_runtime::message_format::{CALENDAR_FIELDS, DATE_FIELDS};
+    c.extend([
+        W::LocalGet(0),
+        W::I32Const(17),
+        W::I32GeU,
+        W::If(BlockType::Empty),
+    ]);
     c.extend(exceptions::throw_new(
-        l.exception(Builtin::by_name("java/io/InvalidObjectException").unwrap()),
+        l.exception(Builtin::IllegalArgumentException),
     ));
+    c.extend([W::End, W::Call(l.initialize(class))]);
+    for (&name, index) in DATE_FIELDS.iter().zip(CALENDAR_FIELDS) {
+        if index < 0 {
+            continue;
+        }
+        c.extend([
+            W::LocalGet(0),
+            W::I32Const(index),
+            W::I32Eq,
+            W::If(BlockType::Empty),
+            W::GlobalGet(l.object_constant(DateField.builtin(), name).index),
+            W::Return,
+            W::End,
+        ]);
+    }
+    // Calendar's two offset fields have no DateFormat.Field.
+    c.push(W::RefNull(NULL_REF));
+}
+
+pub(super) fn resolve_field<R: Read + Seek>(
+    owner: Class,
+    class: u32,
+    l: &mut Linker<R>,
+    c: &mut Vec<W<'static>>,
+) -> Result<()> {
+    let keys = crate::wasm::bytecode::declarations::object_constants(
+        owner.builtin(),
+        l.classes.target_release(),
+    )
+    .unwrap();
+    c.extend([
+        W::LocalGet(0),
+        W::Call(virtual_call(
+            Builtin::Object,
+            "getClass",
+            "()Ljava/lang/Class;",
+            l,
+        )?),
+        W::Call(l.class_mirror(class).1),
+        W::RefEq,
+        W::If(BlockType::Empty),
+        W::Call(l.initialize(class)),
+    ]);
+    for &name in keys {
+        let key = l.object_constant(owner.builtin(), name).index;
+        c.extend([
+            W::GlobalGet(key),
+            crate::wasm::bytecode::documents::cast(class),
+            W::StructGet {
+                struct_type_index: class,
+                field_index: 0,
+            },
+        ]);
+        read(class, 0, 0, c);
+        c.extend([
+            W::Call(l.string_equals()),
+            W::If(BlockType::Empty),
+            W::GlobalGet(key),
+            W::Return,
+            W::End,
+        ]);
+    }
+    c.push(W::End);
+    c.extend(exceptions::throw_new(l.exception(
+        Builtin::by_name("java/io/InvalidObjectException").unwrap(),
+    )));
     Ok(())
 }

@@ -25,26 +25,16 @@ const FACTORY: &str = "java/lang/invoke/StringConcatFactory";
 const CONCAT: &str = "(Ljava/lang/invoke/MethodHandles$Lookup;Ljava/lang/String;Ljava/lang/invoke/MethodType;)Ljava/lang/invoke/CallSite;";
 const CONCAT_CONSTANTS: &str = "(Ljava/lang/invoke/MethodHandles$Lookup;Ljava/lang/String;Ljava/lang/invoke/MethodType;Ljava/lang/String;[Ljava/lang/Object;)Ljava/lang/invoke/CallSite;";
 
-pub(super) fn is_bootstrap(site: &DynamicCall<'_>) -> bool {
-    site.bootstrap.class == FACTORY
-}
-
-pub(super) fn check_bootstrap(site: &DynamicCall<'_>) -> Result<()> {
+pub(super) fn is_bootstrap(site: &DynamicCall<'_>, release: u16) -> bool {
     let bootstrap = &site.bootstrap;
-    ensure!(
-        site.handle_kind == 6
-            && !site.interface
-            && bootstrap.class == FACTORY
-            && matches!(
-                (bootstrap.name.as_str(), bootstrap.descriptor.as_str()),
-                ("makeConcat", CONCAT) | ("makeConcatWithConstants", CONCAT_CONSTANTS)
-            ),
-        "unsupported invokedynamic bootstrap {}.{}{}",
-        bootstrap.class,
-        bootstrap.name,
-        bootstrap.descriptor
-    );
-    Ok(())
+    site.handle_kind == 6
+        && !site.interface
+        && bootstrap.class == FACTORY
+        && Builtin::Language(super::language::Class::StringConcatFactory).available(release)
+        && matches!(
+            (bootstrap.name.as_str(), bootstrap.descriptor.as_str()),
+            ("makeConcat", CONCAT) | ("makeConcatWithConstants", CONCAT_CONSTANTS)
+        )
 }
 
 // The classfile can be valid even when the factory will reject its
@@ -157,7 +147,7 @@ pub(super) fn compile<R: Read + Seek>(
     resolve: Option<u32>,
     linker: &mut Linker<R>,
 ) -> Result<(Signature, Body)> {
-    check_bootstrap(site)?;
+    debug_assert!(is_bootstrap(site, linker.classes.target_release()));
     let signature = linker.signature(&site.descriptor)?;
     let string = linker.runtime_string();
     if wrong_arity(site) || type_error(site, &signature, linker).is_some() {

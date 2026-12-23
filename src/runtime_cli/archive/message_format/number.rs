@@ -400,13 +400,13 @@ pub(super) fn symbols(release: i32, locale: &[String; 4]) -> &'static Symbols {
         .expect("decimal data for the selected JDK release")
 }
 
-#[derive(Clone, Default)]
+#[derive(Clone, Default, PartialEq)]
 struct Affix {
     before: Vec<AffixPart>,
     after: Vec<AffixPart>,
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq)]
 enum AffixPart {
     Text(char),
     Currency(bool),
@@ -436,7 +436,8 @@ pub(super) struct Decimal {
     exponent_digits: usize,
     decimal_always: bool,
     monetary: bool,
-    multiplier: u32,
+    multiplier: i32,
+    strict: bool,
 }
 
 impl Decimal {
@@ -553,6 +554,7 @@ impl Decimal {
             decimal_always: base.ends_with('.'),
             monetary,
             multiplier,
+            strict: false,
         })
     }
 
@@ -651,6 +653,8 @@ impl Decimal {
     pub(super) fn setting(&self, key: i32) -> Option<i32> {
         use javawc::wasm::archive_runtime::decimal_format as abi;
         Some(match key {
+            abi::MULTIPLIER => self.multiplier,
+            abi::STRICT => i32::from(self.strict),
             abi::ROUNDING => self.rounding as i32,
             abi::MIN_INTEGER => self.min_integer as i32,
             abi::MAX_INTEGER => self.max_integer as i32,
@@ -667,6 +671,8 @@ impl Decimal {
         use javawc::wasm::archive_runtime::decimal_format as abi;
         let digits = value.max(0) as usize;
         match key {
+            abi::MULTIPLIER => self.multiplier = value,
+            abi::STRICT => self.strict = value != 0,
             abi::ROUNDING => {
                 if let Some(mode) = Rounding::VALUES.get(value as usize) {
                     self.rounding = *mode;
@@ -716,12 +722,72 @@ impl Decimal {
         (result, &affix.after)
     }
 
-    fn affixes(&self, symbols: &Symbols, negative: bool) -> (String, String) {
+    pub(super) fn affixes(&self, symbols: &Symbols, negative: bool) -> (String, String) {
         let mut pos = Position::new(-1);
         let (prefix, parts) = self.prefix(symbols, negative, &mut pos);
         let mut suffix = String::new();
         render_affix(parts, symbols, &mut suffix, &mut pos);
         (prefix, suffix)
+    }
+
+    pub(super) fn update_affix(&mut self, key: i32, value: &str) {
+        // The implicit negative prefix must retain its original value if the
+        // positive prefix changes independently after pattern compilation.
+        if self.negative.is_none() {
+            let mut negative = self.positive.clone();
+            negative.before.insert(0, AffixPart::Minus);
+            self.negative = Some(negative);
+        }
+        let target = if key < 2 {
+            &mut self.positive
+        } else {
+            self.negative.as_mut().unwrap()
+        };
+        let parts = if key % 2 == 0 {
+            &mut target.before
+        } else {
+            &mut target.after
+        };
+        *parts = value.chars().map(AffixPart::Text).collect();
+    }
+
+    pub(super) fn localized_pattern(&self, symbols: &Symbols) -> String {
+        let local = symbols.characters();
+        let standard = ['0', ',', '.', '‰', '%', '#', ';', '-'];
+        let mut out = String::new();
+        let mut quoted = false;
+        for ch in self.pattern().chars() {
+            if ch == '\'' {
+                quoted = !quoted;
+            }
+            if !quoted && ch == 'E' {
+                out.push_str(&symbols.exponent);
+            } else if !quoted && let Some(i) = standard.iter().position(|&c| c == ch) {
+                out.push(char::from_u32(u32::from(local[i])).unwrap_or(ch));
+            } else {
+                out.push(ch);
+            }
+        }
+        out
+    }
+
+    pub(super) fn description_pattern(&self) -> String {
+        if let Some(compact) = &self.compact {
+            compact.description.clone()
+        } else {
+            self.pattern()
+        }
+    }
+
+    pub(super) fn equivalent(&self, other: &Self) -> bool {
+        use javawc::wasm::archive_runtime::decimal_format as abi;
+        (abi::MIN_FRACTION..=abi::STRICT).all(|key| self.setting(key) == other.setting(key))
+            && self.positive == other.positive
+            && self.negative == other.negative
+            && self.monetary == other.monetary
+            && self.exponent_digits == other.exponent_digits
+            && self.compact.as_ref().map(|c| (&c.rules, &c.description))
+                == other.compact.as_ref().map(|c| (&c.rules, &c.description))
     }
 
     fn separator(&self, symbols: &Symbols) -> char {
@@ -778,14 +844,20 @@ impl Decimal {
             }
             Number::Float(value) => value.is_sign_negative(),
         };
+        if self.multiplier == 0 && !value.as_float().is_finite() {
+            pos.record(Field::Integer, 0, symbols.nan.len());
+            return Some(symbols.nan.to_string());
+        }
+        let negative = (negative ^ (self.multiplier < 0))
+            && (self.multiplier != 0 || matches!(value, Number::Float(_)));
         let (mut result, suffix) = self.prefix(symbols, negative, pos);
         let mut exponent = None;
         let ascii = match value {
-            Number::Int(value) if self.exponent_digits == 0 => {
-                (u128::from(value.unsigned_abs()) * u128::from(self.multiplier)).to_string()
-            }
+            Number::Int(value) if self.exponent_digits == 0 => (u128::from(value.unsigned_abs())
+                * u128::from(self.multiplier.unsigned_abs()))
+            .to_string(),
             _ => {
-                let value = value.as_float().abs() * f64::from(self.multiplier);
+                let value = value.as_float().abs() * f64::from(self.multiplier.unsigned_abs());
                 if !value.is_finite() {
                     let start = result.len();
                     result.push_str(&symbols.infinity);
@@ -828,10 +900,36 @@ impl Decimal {
         scale: i32,
         pos: &mut Position,
     ) -> Option<String> {
-        let negative = coefficient.starts_with('-');
+        let factor = self.multiplier.unsigned_abs();
+        let negative = (coefficient.starts_with('-') ^ (self.multiplier < 0))
+            && factor != 0
+            && coefficient != "0";
         let digits = coefficient.trim_start_matches('-');
-        let mut point =
-            digits.len() as i64 - i64::from(scale) + i64::from(self.multiplier.ilog10());
+        let scaled;
+        let (digits, shift) = match factor {
+            1 => (digits, 0),
+            10 => (digits, 1),
+            100 => (digits, 2),
+            1000 => (digits, 3),
+            0 => ("0", 0),
+            _ => {
+                let mut carry = 0u64;
+                let mut bytes = Vec::with_capacity(digits.len() + 10);
+                for digit in digits.bytes().rev() {
+                    carry += u64::from(digit - b'0') * u64::from(factor);
+                    bytes.push(b'0' + (carry % 10) as u8);
+                    carry /= 10;
+                }
+                while carry != 0 {
+                    bytes.push(b'0' + (carry % 10) as u8);
+                    carry /= 10;
+                }
+                bytes.reverse();
+                scaled = String::from_utf8(bytes).ok()?;
+                (scaled.as_str(), 0)
+            }
+        };
+        let mut point = digits.len() as i64 - i64::from(scale) + shift;
         let scientific = self.exponent_digits != 0;
         let keep = if scientific {
             (self.integer_digits + self.max_fraction) as i64
@@ -1056,10 +1154,12 @@ impl Decimal {
         integer_only: bool,
         exact: bool,
     ) -> Option<(Parsed, usize)> {
-        if let Some(compact) = &self.compact {
-            return compact.parse(self, symbols, source, integer_only, exact);
-        }
-        self.parse_number(symbols, source, integer_only, exact)
+        let result = if let Some(compact) = &self.compact {
+            compact.parse(self, symbols, source, integer_only, exact)
+        } else {
+            self.parse_number(symbols, source, integer_only, exact)
+        };
+        result.filter(|(_, n)| !self.strict || *n == source.len())
     }
 
     fn parse_number(
@@ -1098,15 +1198,29 @@ impl Decimal {
                 let mut point = false;
                 let mut digits = 0;
                 let mut length = 0;
+                let mut last_separator: Option<usize> = None;
                 let sep = self.separator(symbols) as u16;
                 for &unit in text {
                     if let Some(value) = super::super::big_integer::digit(unit, 10) {
                         ascii.push(char::from(b'0' + value as u8));
                         digits += 1;
                     } else if !point && unit == sep && !integer_only {
+                        if self.strict
+                            && last_separator.is_some_and(|n| digits - n != self.grouping)
+                        {
+                            return None;
+                        }
                         ascii.push('.');
                         point = true;
                     } else if !point && unit == symbols.grouping as u16 && self.grouping_used {
+                        if self.strict
+                            && (digits == 0
+                                || digits > self.grouping && last_separator.is_none()
+                                || last_separator.is_some_and(|n| digits - n != self.grouping))
+                        {
+                            return None;
+                        }
+                        last_separator = Some(digits);
                         if text
                             .get(length + 1)
                             .and_then(|&next| super::super::big_integer::digit(next, 10))
@@ -1119,6 +1233,12 @@ impl Decimal {
                     }
                     length += 1;
                 }
+                if self.strict
+                    && !point
+                    && last_separator.is_some_and(|n| digits - n != self.grouping)
+                {
+                    return None;
+                }
                 if digits != 0 && self.compact.is_none() {
                     length += parse_exponent(symbols, &text[length..], &mut ascii);
                 }
@@ -1126,23 +1246,31 @@ impl Decimal {
                     return None;
                 }
                 let consumed = prefix.len() + length + suffix.len();
+                let negative = negative ^ (self.multiplier < 0);
                 if negative {
                     ascii.insert(0, '-');
                 }
-                if exact {
-                    return Some((Parsed::Exact(ascii, self.multiplier), consumed));
-                }
-                if !point
-                    && let Ok(integer) = ascii.parse::<i64>()
-                    && integer % i64::from(self.multiplier) == 0
-                    && (integer_only || !negative || integer != 0)
-                {
+                let divisor = self.multiplier.unsigned_abs();
+                if divisor == 0 {
                     return Some((
-                        Parsed::Primitive(Number::Int(integer / i64::from(self.multiplier))),
+                        Parsed::Primitive(Number::Float(ascii.parse::<f64>().ok()? / 0.0)),
                         consumed,
                     ));
                 }
-                let float = ascii.parse::<f64>().ok()? / f64::from(self.multiplier);
+                if exact {
+                    return Some((Parsed::Exact(ascii, divisor), consumed));
+                }
+                if !point
+                    && let Ok(integer) = ascii.parse::<i64>()
+                    && integer % i64::from(divisor) == 0
+                    && (integer_only || !negative || integer != 0)
+                {
+                    return Some((
+                        Parsed::Primitive(Number::Int(integer / i64::from(divisor))),
+                        consumed,
+                    ));
+                }
+                let float = ascii.parse::<f64>().ok()? / f64::from(divisor);
                 let integral = float as i64;
                 let exact = !float.is_sign_negative() || float != 0.0;
                 let value = if exact && float == integral as f64 && float < i64::MAX as f64 {

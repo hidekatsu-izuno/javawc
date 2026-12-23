@@ -75,7 +75,26 @@ public class BrowserLayouts {
         Panel footer = new Panel(new FlowLayout(FlowLayout.RIGHT, 7, 4));
         Button change = new Button("Two columns");
         change.addActionListener(e -> {
+            if (cells.getLayout() == null) {
+                Component front = cells.getComponent(0);
+                cells.setComponentZOrder(front, cells.getComponentCount() - 1);
+                if (cells.getComponentAt(15, 15) != cells.getComponent(0) || !front.isDisplayable())
+                    throw new AssertionError("hit order");
+                state.setText("Reordered");
+                return;
+            }
             if (cells.getLayout() instanceof Steps) {
+                if (frame.getWidth() == 580) {
+                    cells.setLayout(null);
+                    for (Component child : cells.getComponents()) child.setBounds(10, 10, 100, 40);
+                    try {
+                        cells.setComponentZOrder(new Label("Detached"), 0);
+                        throw new AssertionError("cross-window move");
+                    } catch (IllegalArgumentException expected) {}
+                    change.setLabel("Reorder");
+                    state.setText("Overlapping");
+                    return;
+                }
                 frame.setSize(580, 320);
                 state.setText("Resized");
                 return;

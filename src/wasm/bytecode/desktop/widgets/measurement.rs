@@ -109,7 +109,7 @@ impl Input {
         c.push(W::If(BlockType::Empty));
         put(class, node, LAYOUT_VALID, W::I32Const(0), c);
         c.extend([W::I32Const(1), W::LocalSet(pending), W::End, W::End]);
-        routing::enabled(class, node, events::COMPONENTS, c);
+        routing::enabled(class, node, events::COMPONENTS, l, c);
         c.extend([
             W::If(BlockType::Empty),
             W::LocalGet(node),

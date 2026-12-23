@@ -99,7 +99,7 @@ pub(super) fn system(
                 W::I32Eqz,
                 W::If(BlockType::Empty),
             ]);
-            super::print_stream::console(stream, index as i32 + 1, &mut code);
+            super::print_stream::console(stream, index as i32 + 1, release, &mut code);
             code.extend([
                 W::GlobalSet(global),
                 W::I32Const(1),

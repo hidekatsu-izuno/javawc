@@ -21,6 +21,8 @@ use Class::{
 const TABLE: u32 = 0;
 const STRENGTH: u32 = 1;
 const DECOMPOSITION: u32 = 2;
+const CUSTOM: u32 = 3;
+const RULES: u32 = 4;
 const SOURCE: u32 = 0;
 const KEY: u32 = 1;
 const LOCALE: Builtin = Builtin::Collections(crate::wasm::bytecode::collections::Class::Locale);
@@ -35,6 +37,7 @@ pub(super) const COLLATOR_FIELDS: &[ValType] = &[ValType::I32; 3];
 pub(in crate::wasm::bytecode) enum Method {
     Abstract,
     Init,
+    Compile,
     KeyInit,
     Factory(bool),
     Available,
@@ -61,6 +64,7 @@ pub(in crate::wasm::bytecode) enum Method {
 impl Method {
     runtime_methods! {
         [pub(super) fn] class, name, descriptor => Self;
+        (RuleBasedCollator, "<init>", "(Ljava/lang/String;)V") => Self::Compile,
         (Collator, "<init>", "()V") => Self::Init,
         (Collator, "getInstance", "()Ljava/text/Collator;") => Self::Factory(false),
         (Collator, "getInstance", "(Ljava/util/Locale;)Ljava/text/Collator;") => Self::Factory(true),
@@ -193,6 +197,44 @@ impl Method {
             Self::Cursor(create, iterator) => {
                 return cursor(class, collator, create, iterator, linker, code);
             }
+            Self::Compile => {
+                nonnull(1, linker, code);
+                let chars = linker.classes.load("[C")?;
+                let string = linker.runtime_string();
+                let failure = linker.builtin_instance(Class::ParseException.builtin());
+                let init = super::constructor(
+                    class,
+                    Class::ParseException.builtin(),
+                    failure,
+                    "(Ljava/lang/String;I)V",
+                    linker,
+                )?;
+                code.extend(standard::text(1, string, chars));
+                code.extend([
+                    release,
+                    W::Call(linker.import(Import::CollatorCompile)),
+                    W::LocalSet(4),
+                    W::LocalSet(3),
+                    W::LocalTee(2),
+                    W::RefIsNull,
+                    W::If(BlockType::Empty),
+                    W::StructNewDefault(failure),
+                    W::LocalTee(5),
+                    W::LocalGet(3),
+                    cast(chars),
+                    W::StructNew(string),
+                    W::LocalGet(4),
+                    W::Call(init),
+                    W::LocalGet(5),
+                    W::Throw(super::TAG),
+                    W::End,
+                ]);
+                put(class, 0, CUSTOM, W::LocalGet(2), code);
+                put(class, 0, RULES, W::LocalGet(1), code);
+                put(class, 0, STRENGTH, W::I32Const(2), code);
+                put(class, 0, DECOMPOSITION, W::I32Const(1), code);
+                return Ok(vec![super::EXTERN, PAYLOAD, ValType::I32, PAYLOAD]);
+            }
             Self::Init => {
                 put(class, 0, STRENGTH, W::I32Const(2), code);
                 put(class, 0, DECOMPOSITION, W::I32Const(1), code);
@@ -219,6 +261,8 @@ impl Method {
                     cast(locale),
                     release,
                     W::Call(linker.import(Import::CollatorProfile)),
+                    W::RefNull(wasm_encoder::HeapType::EXTERN),
+                    W::RefNull(NULL_REF),
                     W::StructNew(implementation),
                 ]);
             }
@@ -256,7 +300,9 @@ impl Method {
                 for field in [TABLE, STRENGTH, DECOMPOSITION] {
                     read(collator, 0, field, code);
                 }
-                code.extend([release, W::Call(linker.import(Import::CollatorCompare))]);
+                code.push(release);
+                read(class, 0, CUSTOM, code);
+                code.push(W::Call(linker.import(Import::CollatorCompareWithRules)));
             }
             Self::CompareObjects | Self::EqualStrings => {
                 let target = virtual_call(Collator.builtin(), "compare", COMPARE, linker)?;
@@ -277,10 +323,7 @@ impl Method {
             }
             Self::Equal(rules) => {
                 exact_class(linker, code)?;
-                for field in [STRENGTH, DECOMPOSITION]
-                    .into_iter()
-                    .chain(rules.then_some(TABLE))
-                {
+                for field in [STRENGTH, DECOMPOSITION] {
                     read(collator, 0, field, code);
                     read(collator, 1, field, code);
                     code.extend([
@@ -291,7 +334,23 @@ impl Method {
                         W::End,
                     ]);
                 }
-                code.push(W::I32Const(1));
+                if rules {
+                    let getter = virtual_call(
+                        RuleBasedCollator.builtin(),
+                        "getRules",
+                        super::STRING,
+                        linker,
+                    )?;
+                    code.extend([
+                        W::LocalGet(0),
+                        W::Call(getter),
+                        W::LocalGet(1),
+                        W::Call(getter),
+                        W::Call(linker.string_equals()),
+                    ]);
+                } else {
+                    code.push(W::I32Const(1));
+                }
             }
             Self::Clone => {
                 // Object.clone preserves the Java subclass and copies its fields.
@@ -307,6 +366,10 @@ impl Method {
                 code.extend([W::LocalGet(0), W::Call(clone)]);
             }
             Self::Rules => {
+                read(class, 0, RULES, code);
+                code.extend([W::RefIsNull, W::I32Eqz, W::If(BlockType::Empty)]);
+                read(class, 0, RULES, code);
+                code.extend([W::Return, W::End]);
                 let string = linker.runtime_string();
                 let chars = linker.classes.load("[C")?;
                 code.extend([W::I32Const(0), W::ArrayNewDefault(chars)]);
@@ -319,6 +382,14 @@ impl Method {
                 ]);
             }
             Self::Hash => {
+                read(class, 0, RULES, code);
+                code.extend([W::RefIsNull, W::I32Eqz, W::If(BlockType::Empty)]);
+                read(class, 0, RULES, code);
+                code.extend([
+                    W::Call(virtual_call(Builtin::String, "hashCode", "()I", linker)?),
+                    W::Return,
+                    W::End,
+                ]);
                 read(collator, 0, TABLE, code);
                 code.extend([release, W::Call(linker.import(Import::CollatorHash))]);
             }
@@ -344,9 +415,10 @@ impl Method {
                 for field in [TABLE, STRENGTH, DECOMPOSITION] {
                     read(collator, 0, field, code);
                 }
+                code.push(release);
+                read(class, 0, CUSTOM, code);
                 code.extend([
-                    release,
-                    W::Call(linker.import(Import::CollationKey)),
+                    W::Call(linker.import(Import::CollationKeyWithRules)),
                     cast(chars),
                     W::StructNew(string),
                     W::StructNew(key),
@@ -420,7 +492,10 @@ impl Method {
     }
 }
 
-fn exact_class<R: Read + Seek>(linker: &mut Linker<R>, code: &mut Vec<W<'static>>) -> Result<()> {
+pub(super) fn exact_class<R: Read + Seek>(
+    linker: &mut Linker<R>,
+    code: &mut Vec<W<'static>>,
+) -> Result<()> {
     let get_class = virtual_call(Builtin::Object, "getClass", "()Ljava/lang/Class;", linker)?;
     code.extend([
         W::LocalGet(1),
@@ -526,10 +601,14 @@ fn cursor<R: Read + Seek>(
     }
     read(collator, 2, TABLE, code);
     read(collator, 2, DECOMPOSITION, code);
-    code.extend([
-        W::I32Const(i32::from(linker.classes.target_release())),
-        W::Call(linker.import(Import::CollationCursor)),
-    ]);
+    code.push(W::I32Const(i32::from(linker.classes.target_release())));
+    read(
+        linker.classes.load_builtin(RuleBasedCollator.builtin()),
+        2,
+        CUSTOM,
+        code,
+    );
+    code.push(W::Call(linker.import(Import::CollationCursorWithRules)));
     if create {
         code.push(W::RefNull(NULL_REF));
         code.push(W::StructNew(

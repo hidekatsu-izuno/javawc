@@ -169,8 +169,13 @@ public class HttpHeadersProbe {
 
     private static void responseHeaders(String port) throws Exception {
         var client = HttpClient.newBuilder().version(HttpClient.Version.HTTP_1_1).build();
-        var request = HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + port + "/header-views")).build();
+        var builder = HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + port + "/header-views"))
+                .headers("X-Item", " first ", "x-item", "second", "X-Change", "old");
+        var request = builder.copy().setHeader("x-change", "new").build();
+        builder.setHeader("X-Item", "later");
         var response = client.send(request, HttpResponse.BodyHandlers.discarding());
+        System.out.println("wire " + response.headers().firstValue("X-Received").get()
+                + "/" + response.headers().firstValue("X-Replaced").get());
         var async = client.sendAsync(request, info -> {
             System.out.println("response info " + info.headers().map().get("X-MULTI"));
             return HttpResponse.BodySubscribers.discarding();

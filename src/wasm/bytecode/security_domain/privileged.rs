@@ -317,6 +317,9 @@ impl ExceptionMethod {
                     },
                 ]);
             }
+            Self::GetException if linker.classes.target_release() >= 17 => {
+                exceptions::super_cause(linker, code)?;
+            }
             Self::GetException | Self::LegacyCause => {
                 field(class, exceptions::CAUSE_FIELD, 0, code)
             }

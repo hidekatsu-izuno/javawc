@@ -1,5 +1,10 @@
 import java.io.ByteArrayInputStream;
 import java.io.StringReader;
+import java.io.File;
+import javax.xml.parsers.SAXParser;
+import javax.xml.parsers.SAXParserFactory;
+import javax.xml.validation.Schema;
+import javax.xml.validation.SchemaFactory;
 import javax.xml.XMLConstants;
 import javax.xml.parsers.DocumentBuilder;
 import javax.xml.parsers.DocumentBuilderFactory;
@@ -22,7 +27,45 @@ public class DomBuilderOptionsProbe {
         }
     }
 
+    private static void parserOptions(String location) throws Exception {
+        String xerces = "com.sun.org.apache.xerces.internal.jaxp.";
+        DocumentBuilderFactory dom = DocumentBuilderFactory.newInstance(
+                xerces + "DocumentBuilderFactoryImpl", null);
+        System.out.println(dom.isExpandEntityReferences() + " " + dom.isXIncludeAware());
+        dom.setExpandEntityReferences(false);
+        DocumentBuilder builder = dom.newDocumentBuilder();
+        dom.setXIncludeAware(true);
+        System.out.println(dom.isExpandEntityReferences() + " " + dom.isXIncludeAware()
+                + " " + builder.isXIncludeAware() + " " + dom.newDocumentBuilder().isXIncludeAware());
+        File file = new File(location);
+        System.out.println(builder.parse(file).getDocumentElement().getNodeName());
+        System.out.println(builder.parse(file.toURI().toASCIIString()).getDocumentElement().getTextContent());
+        String xml = "<!DOCTYPE r [<!ENTITY a 'value'>]><r><?javawc-ref-0 test?>&a;&amp;</r>";
+        NodeList children = builder.parse(new InputSource(new StringReader(xml)))
+                .getDocumentElement().getChildNodes();
+        for (int i = 0; i < children.getLength(); i++) {
+            Node child = children.item(i);
+            System.out.println(child.getNodeType() + " " + child.getNodeName());
+        }
+
+        SAXParserFactory sax = SAXParserFactory.newInstance(xerces + "SAXParserFactoryImpl", null);
+        Schema schema = SchemaFactory.newInstance(XMLConstants.W3C_XML_SCHEMA_NS_URI).newSchema();
+        sax.setSchema(schema);
+        sax.setXIncludeAware(true);
+        System.out.println((sax.getSchema() == schema) + " " + sax.isXIncludeAware());
+        SAXParser parser = sax.newSAXParser();
+        sax.setXIncludeAware(false);
+        sax.setSchema(null);
+        System.out.println((parser.getSchema() == schema) + " " + parser.isXIncludeAware());
+        try {
+            DocumentBuilderFactory.newInstance("missing.Provider", null);
+        } catch (javax.xml.parsers.FactoryConfigurationError expected) {
+            System.out.println("missing provider");
+        }
+    }
+
     public static void main(String[] args) throws Exception {
+        if (args.length > 0) parserOptions(args[0]);
         System.out.println(XMLConstants.class.getField("XML_NS_URI").get(null));
         DocumentBuilderFactory factory = DocumentBuilderFactory.newInstance();
         try {

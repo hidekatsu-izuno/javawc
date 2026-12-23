@@ -74,6 +74,12 @@ public class ImageContentProbe implements ImageConsumer {
         show(image);
         show(image.getSource());
         new ImageContentProbe(image.getSource()).read();
+        draw(image);
+        image.flush();
+        draw(image);
+    }
+
+    static void draw(Image image) throws Exception {
         BufferedImage out = new BufferedImage(2, 1, BufferedImage.TYPE_INT_ARGB);
         java.awt.Graphics graphics = out.createGraphics();
         try {

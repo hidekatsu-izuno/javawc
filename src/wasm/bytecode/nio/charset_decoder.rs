@@ -42,6 +42,36 @@ const ACTION: &str = "()Ljava/nio/charset/CodingErrorAction;";
 const CHANGE: &str = "(Ljava/nio/charset/CodingErrorAction;)Ljava/nio/charset/CharsetDecoder;";
 const STRING: &str = "()Ljava/lang/String;";
 
+/// Consume a Charset and leave its decoder configured like InputStreamReader.
+pub(in crate::wasm::bytecode) fn replacing_decoder<R: Read + Seek>(
+    linker: &mut Linker<R>,
+    code: &mut Vec<W<'static>>,
+) -> Result<()> {
+    use crate::wasm::bytecode::documents::{Class as Document, virtual_call};
+    let replace = linker.object_constant(Class::Action.builtin(), "REPLACE");
+    code.extend([
+        W::Call(virtual_call(
+            Builtin::Document(Document::Charset),
+            "newDecoder",
+            "()Ljava/nio/charset/CharsetDecoder;",
+            linker,
+        )?),
+        W::Call(linker.initialize(replace.owner)),
+    ]);
+    for name in ["onMalformedInput", "onUnmappableCharacter"] {
+        code.extend([
+            W::GlobalGet(replace.index),
+            W::Call(virtual_call(
+                Class::Decoder.builtin(),
+                name,
+                CHANGE,
+                linker,
+            )?),
+        ]);
+    }
+    Ok(())
+}
+
 pub(in crate::wasm::bytecode) const ACTIONS: &[&str] = &["IGNORE", "REPLACE", "REPORT"];
 
 #[derive(Clone, Copy, Eq, PartialEq)]

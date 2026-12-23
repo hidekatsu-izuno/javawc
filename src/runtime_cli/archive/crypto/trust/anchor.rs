@@ -29,7 +29,7 @@ pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
     Ok(())
 }
 
-fn validate(mut bytes: &[u8]) -> std::result::Result<(), &'static str> {
+pub(super) fn validate(mut bytes: &[u8]) -> std::result::Result<(), &'static str> {
     let (0x30, mut constraints) = next_element(&mut bytes).ok_or(OUTER)? else {
         return Err(OUTER);
     };

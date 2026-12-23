@@ -185,6 +185,7 @@ impl Number {
                 parse_integer(parser, 2, max, false).ok_or_else(|| ParseError::syntax(start))?
             }
             Self::Value { min, max, sign } => {
+                let (min,max) = if parsed.lenient {(1,9)}else{(min,max)};
                 let positive = parser.take(b'+');
                 let negative = !positive && parser.take(b'-');
                 let allowed = match sign {

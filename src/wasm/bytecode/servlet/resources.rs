@@ -36,8 +36,19 @@ impl Operation {
                     W::Call(linker.import(Import::ServletResource)),
                     W::LocalSet(2),
                 ]);
+                reject_path(
+                    web::REJECTED_PATH,
+                    Builtin::IllegalArgumentException,
+                    linker,
+                    code,
+                );
                 if matches!(self, Self::Url) {
-                    invalid_path(2, Builtin::MalformedURLException, linker, code);
+                    reject_path(
+                        web::INVALID_PATH,
+                        Builtin::MalformedURLException,
+                        linker,
+                        code,
+                    );
                 }
                 code.extend([
                     W::LocalGet(2),
@@ -84,7 +95,12 @@ impl Operation {
                     W::LocalSet(3),
                     W::LocalSet(2),
                 ]);
-                invalid_path(2, Builtin::IllegalArgumentException, linker, code);
+                reject_path(
+                    web::INVALID_PATH,
+                    Builtin::IllegalArgumentException,
+                    linker,
+                    code,
+                );
                 code.extend([
                     W::LocalGet(3),
                     W::RefIsNull,
@@ -100,15 +116,15 @@ impl Operation {
     }
 }
 
-fn invalid_path<R: Read + Seek>(
-    entry: u32,
+fn reject_path<R: Read + Seek>(
+    status: i32,
     exception: Builtin,
     linker: &mut Linker<R>,
     code: &mut Vec<W<'static>>,
 ) {
     code.extend([
-        W::LocalGet(entry),
-        W::I32Const(web::INVALID_PATH),
+        W::LocalGet(2),
+        W::I32Const(status),
         W::I32Eq,
         W::If(BlockType::Empty),
     ]);

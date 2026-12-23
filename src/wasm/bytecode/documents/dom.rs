@@ -1112,7 +1112,7 @@ pub(super) fn throw_dom<R: Read + Seek>(
     code.extend([W::StructNew(exception), W::Throw(TAG)]);
 }
 
-pub(super) fn new_document<R: Read + Seek>(
+pub(in crate::wasm::bytecode) fn new_document<R: Read + Seek>(
     linker: &mut Linker<R>,
     code: &mut Vec<W<'static>>,
 ) -> Result<()> {

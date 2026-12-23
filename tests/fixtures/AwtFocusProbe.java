@@ -35,15 +35,44 @@ public class AwtFocusProbe {
     }
 
     public static void main(String[] args) {
+        try {
+            Frame frame = new Frame();
+            frame.setFocusableWindowState(false);
+            frame.setAutoRequestFocus(false);
+            System.out.println(frame.getFocusableWindowState() || frame.isAutoRequestFocus() || frame.isFocusableWindow());
+        } catch (HeadlessException expected) {
+            System.out.println("headless frame");
+        }
         System.out.println(Window.getWindows().length + " " + Window.getOwnerlessWindows().length
                 + " " + Frame.getFrames().length);
         System.out.println(KeyboardFocusManager.getCurrentKeyboardFocusManager().getActiveWindow() == null);
         Toolkit toolkit = Toolkit.getDefaultToolkit();
         System.out.println(toolkit.isAlwaysOnTopSupported());
+        for (Window.Type type : Window.Type.values())
+            System.out.println(Window.Type.valueOf(type.name()) == type);
+        System.out.println(Dialog.DEFAULT_MODALITY_TYPE);
+        for (Dialog.ModalityType type : Dialog.ModalityType.values())
+            System.out.println(type.name() + " " + toolkit.isModalityTypeSupported(type)
+                    + " " + (Dialog.ModalityType.valueOf(type.name()) == type));
+        for (Dialog.ModalExclusionType type : Dialog.ModalExclusionType.values())
+            System.out.println(type.name() + " " + toolkit.isModalExclusionTypeSupported(type)
+                    + " " + (Dialog.ModalExclusionType.valueOf(type.name()) == type));
+        try {
+            new Dialog((Window)null, "Headless", Dialog.DEFAULT_MODALITY_TYPE);
+            throw new AssertionError();
+        } catch (HeadlessException expected) { System.out.println("no dialog"); }
         try {
             toolkit.isFrameStateSupported(Frame.NORMAL);
             throw new AssertionError();
         } catch (HeadlessException expected) { System.out.println("no frame states"); }
+        try {
+            toolkit.getMenuShortcutKeyMask();
+            throw new AssertionError();
+        } catch (HeadlessException expected) { System.out.println("no menu shortcut mask"); }
+        try {
+            new Frame((GraphicsConfiguration)null);
+            throw new AssertionError();
+        } catch (HeadlessException expected) { System.out.println("no configured frame"); }
         WindowFocusListener windowListener = new WindowAdapter() {};
         System.out.println(windowListener instanceof WindowListener);
         Panel root = new Panel(), group = new Panel();
@@ -69,6 +98,11 @@ public class AwtFocusProbe {
         root.setFocusable(false);
         root.setFocusable(false);
         root.setFocusable(true);
+        System.out.println(root.getFocusTraversalKeysEnabled());
+        root.setFocusTraversalKeysEnabled(false);
+        root.setFocusTraversalKeysEnabled(false);
+        System.out.println(root.getFocusTraversalKeysEnabled());
+        root.setFocusTraversalKeysEnabled(true);
         root.setFocusCycleRoot(true);
         root.setFocusCycleRoot(false);
         root.setFocusTraversalPolicyProvider(true);
@@ -125,10 +159,42 @@ public class AwtFocusProbe {
         System.out.println(manager == KeyboardFocusManager.getCurrentKeyboardFocusManager() &&
                 manager.getFocusOwner() == null && manager.getFocusedWindow() == null);
         System.out.println(root.getFocusTraversalPolicy() == null);
+        System.out.println(first.isFocusCycleRoot(null) && !first.isFocusCycleRoot(group));
         root.setFocusCycleRoot(true);
+        System.out.println(root.isFocusCycleRoot(root) && root.isFocusCycleRoot(null)
+                && first.isFocusCycleRoot(root) && !first.isFocusCycleRoot(null));
+        group.setFocusCycleRoot(true);
+        System.out.println(group.isFocusCycleRoot(group) && group.isFocusCycleRoot(root)
+                && !first.isFocusCycleRoot(root) && first.isFocusCycleRoot(group));
+        java.beans.PropertyChangeListener cycles = change -> System.out.println(change.getPropertyName()
+                + " " + (change.getSource() == manager) + " " + (change.getNewValue() == group)
+                + " " + (manager.getCurrentFocusCycleRoot() == change.getNewValue()));
+        manager.addPropertyChangeListener("currentFocusCycleRoot", cycles);
+        System.out.println(manager.getCurrentFocusCycleRoot() == null);
+        manager.downFocusCycle(group);
+        System.out.println(manager.getCurrentFocusCycleRoot() == group);
+        manager.downFocusCycle(group);
+        manager.upFocusCycle(first);
+        manager.downFocusCycle(null);
+        manager.upFocusCycle(null);
+        manager.upFocusCycle();
+        manager.downFocusCycle();
+        System.out.println(manager.getCurrentFocusCycleRoot() == group);
+        manager.setGlobalCurrentFocusCycleRoot(root);
+        System.out.println(new DefaultKeyboardFocusManager().getCurrentFocusCycleRoot() == root);
+        manager.removePropertyChangeListener("currentFocusCycleRoot", cycles);
+        manager.setGlobalCurrentFocusCycleRoot(null);
+        System.out.println(manager.getPropertyChangeListeners("currentFocusCycleRoot").length);
+        group.setFocusCycleRoot(false);
         System.out.println(first.getFocusCycleRootAncestor() == root &&
                 root.getFocusTraversalPolicy() == manager.getDefaultFocusTraversalPolicy());
         ContainerOrderFocusTraversalPolicy policy = new ContainerOrderFocusTraversalPolicy();
+        try {
+            policy.getInitialComponent(null);
+            throw new AssertionError();
+        } catch (IllegalArgumentException expected) {
+            System.out.println(expected.getMessage());
+        }
         root.setFocusTraversalPolicy(policy);
         System.out.println(!root.isShowing() && !ac.isShowing() && policy.getFirstComponent(root) == null);
         group.setFocusTraversalPolicyProvider(true);
@@ -138,5 +204,116 @@ public class AwtFocusProbe {
         System.out.println(policy.getImplicitDownCycleTraversal());
         root.setFocusTraversalPolicy(null);
         System.out.println(root.isFocusTraversalPolicySet());
+        traversal();
+        managerChanges();
+    }
+
+    static class TestManager extends DefaultKeyboardFocusManager {
+        final Panel owner = new Panel();
+        public Component getFocusOwner() { return owner; }
+        public void focusNextComponent(Component c) { System.out.println("next " + (c == owner)); }
+        public void focusPreviousComponent(Component c) { System.out.println("previous " + (c == owner)); }
+    }
+
+    static void managerChanges() {
+        KeyboardFocusManager original = KeyboardFocusManager.getCurrentKeyboardFocusManager();
+        TestManager next = new TestManager();
+        java.beans.PropertyChangeListener changed = event -> System.out.println(
+                event.getPropertyName() + " " + (event.getSource() == next)
+                + " " + event.getOldValue() + " " + event.getNewValue()
+                + " " + (KeyboardFocusManager.getCurrentKeyboardFocusManager() == next));
+        original.addPropertyChangeListener("managingFocus", changed);
+        next.addPropertyChangeListener("managingFocus", changed);
+        KeyboardFocusManager.setCurrentKeyboardFocusManager(next);
+        KeyboardFocusManager.setCurrentKeyboardFocusManager(next);
+        next.focusNextComponent();
+        next.focusPreviousComponent();
+        FocusTraversalPolicy previous = next.getDefaultFocusTraversalPolicy();
+        FocusTraversalPolicy policy = new ContainerOrderFocusTraversalPolicy();
+        next.addPropertyChangeListener("defaultFocusTraversalPolicy", event -> System.out.println(
+                event.getPropertyName() + " " + (event.getOldValue() == previous)
+                + " " + (event.getNewValue() == next.getDefaultFocusTraversalPolicy())));
+        next.setDefaultFocusTraversalPolicy(policy);
+        next.setDefaultFocusTraversalPolicy(policy);
+        try {
+            next.setDefaultFocusTraversalPolicy(null);
+            throw new AssertionError();
+        } catch (IllegalArgumentException expected) {
+            System.out.println(expected.getMessage());
+        }
+        Panel panel = next.owner;
+        for (int direction = 0; direction < 4; direction++) {
+            final int id = direction;
+            java.util.Set<AWTKeyStroke> keys = java.util.Collections.singleton(
+                    AWTKeyStroke.getAWTKeyStroke(KeyEvent.VK_F5 + id, 0));
+            java.util.Set<AWTKeyStroke> old = next.getDefaultFocusTraversalKeys(id);
+            java.beans.PropertyChangeListener listener = event -> System.out.println(
+                    event.getPropertyName() + " " + (event.getOldValue() == old)
+                    + " " + (event.getOldValue() == null) + " " + (event.getNewValue() == keys)
+                    + " " + panel.areFocusTraversalKeysSet(id)
+                    + " " + panel.getFocusTraversalKeys(id).contains(keys.iterator().next()));
+            next.addPropertyChangeListener(listener);
+            panel.addPropertyChangeListener(listener);
+            next.setDefaultFocusTraversalKeys(id, keys);
+            panel.setFocusTraversalKeys(id, keys);
+            panel.setFocusTraversalKeys(id, keys);
+            panel.setFocusTraversalKeys(id, null);
+            next.removePropertyChangeListener(listener);
+            panel.removePropertyChangeListener(listener);
+        }
+        KeyboardFocusManager.setCurrentKeyboardFocusManager(null);
+        KeyboardFocusManager fresh = KeyboardFocusManager.getCurrentKeyboardFocusManager();
+        System.out.println(fresh != original && fresh != next && fresh instanceof DefaultKeyboardFocusManager);
+        KeyboardFocusManager.setCurrentKeyboardFocusManager(original);
+        original.removePropertyChangeListener("managingFocus", changed);
+    }
+
+    static void traversal() {
+        Panel root = new Panel(), nested = new Panel();
+        Canvas first = new Canvas(), inner = new Canvas(), last = new Canvas();
+        root.setFocusCycleRoot(true);
+        nested.setFocusCycleRoot(true);
+        root.setFocusable(false);
+        nested.setFocusable(false);
+        first.setFocusable(true);
+        inner.setFocusable(true);
+        last.setFocusable(true);
+        root.add(first);
+        root.add(nested);
+        nested.add(inner);
+        root.add(last);
+        DefaultFocusTraversalPolicy policy = new DefaultFocusTraversalPolicy();
+        root.setFocusTraversalPolicy(policy);
+        root.addNotify();
+        try {
+            System.out.println(policy.getFirstComponent(root) == first && policy.getLastComponent(root) == last);
+            System.out.println(policy.getComponentAfter(root, first) == inner
+                    && policy.getComponentBefore(root, last) == inner);
+            policy.setImplicitDownCycleTraversal(false);
+            System.out.println(policy.getComponentAfter(root, first) == last
+                    && policy.getComponentBefore(root, last) == first);
+            System.out.println(policy.getComponentBefore(root, first) == last
+                    && policy.getComponentAfter(root, last) == first);
+            try {
+                policy.getComponentAfter(root, inner);
+                throw new AssertionError();
+            } catch (IllegalArgumentException expected) {
+                System.out.println(expected.getMessage());
+            }
+            ContainerOrderFocusTraversalPolicy custom = new ContainerOrderFocusTraversalPolicy() {
+                protected boolean accept(Component c) { return c == last && super.accept(c); }
+                public Component getFirstComponent(Container c) { return first; }
+            };
+            custom.setImplicitDownCycleTraversal(false);
+            System.out.println(custom.getDefaultComponent(root) == first && custom.getLastComponent(root) == last);
+            last.setEnabled(false);
+            System.out.println(custom.getLastComponent(root) == null);
+            first.setVisible(false);
+            System.out.println(policy.getFirstComponent(root) == null);
+            root.setFocusable(true);
+            System.out.println(policy.getFirstComponent(root) == root);
+        } finally {
+            root.removeNotify();
+        }
     }
 }

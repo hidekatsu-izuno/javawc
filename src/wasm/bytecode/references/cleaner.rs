@@ -436,7 +436,18 @@ fn run<R: Read + Seek>(
     code: &mut Vec<W<'static>>,
 ) -> Result<Vec<ValType>> {
     let thread = linker.builtin_instance(Builtin::Thread);
-    let remove = virtual_call(builtin(Queue), "remove", TIMED_REMOVE, linker)?;
+    // init() creates this private queue with exactly ReferenceQueue's layout.
+    // Suspend the daemon directly on its scheduler, without a host callback.
+    let queue = linker.builtin_instance(builtin(Queue));
+    let (remove, _) = linker.special_call(
+        queue,
+        &MethodRef {
+            class: builtin(Queue).name().into(),
+            name: "remove".into(),
+            descriptor: TIMED_REMOVE.into(),
+        },
+        false,
+    )?;
     let clean = virtual_call(builtin(Cleanable), "clean", CLEAN, linker)?;
     code.push(W::Loop(BlockType::Empty));
     code.extend(get(class, 0, HEAD));

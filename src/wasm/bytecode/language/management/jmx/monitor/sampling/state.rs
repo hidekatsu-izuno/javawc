@@ -10,6 +10,7 @@ pub(in super::super) enum Reset {
     Modulus,
     Offset,
     Attribute,
+    Objects,
 }
 
 pub(in super::super) fn unchanged<R: Read + Seek>(
@@ -39,6 +40,26 @@ pub(in super::super) fn reset<R: Read + Seek>(
 ) -> Result<Vec<ValType>> {
     let i = if why == Reset::Limits { 3 } else { 2 };
     let row = i + 1;
+    if why == Reset::Objects {
+        // Rebuild only on membership changes. Existing rows retain their flags.
+        c.extend([W::LocalGet(0), cast(class)]);
+        field(class, OBJECTS, 0, c);
+        c.extend([
+            W::Call(virtual_call(LIST, "size", "()I", l)?),
+            store(class, COUNT),
+            W::LocalGet(0),
+            cast(class),
+            W::I32Const(0),
+            store(class, NOTIFIED),
+            W::LocalGet(0),
+            cast(class),
+        ]);
+        field(class, COUNT, 0, c);
+        c.extend([
+            W::ArrayNewDefault(l.classes.load("[I")?),
+            store(class, FLAGS),
+        ]);
+    }
     let reading = l.classes.load_builtin(builtin(Reading));
     c.extend([
         W::Block(BlockType::Empty),
@@ -90,6 +111,12 @@ pub(in super::super) fn reset<R: Read + Seek>(
         c.extend([W::LocalGet(row), cast(reading)]);
         field(reading, ERRORS, row, c);
         c.extend([W::I32Const(!mask), W::I32And, store(reading, ERRORS)]);
+    }
+    if why == Reset::Objects {
+        clear(POSITION, W::LocalGet(i), c);
+    }
+    if mask != 0 || why == Reset::Objects {
+        mirror_flags(class, 0, row, i, l, c)?;
     }
     c.extend([
         W::LocalGet(i),

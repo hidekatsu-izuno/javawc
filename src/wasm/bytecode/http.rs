@@ -740,6 +740,7 @@ impl Class {
                 ValType::I32,
                 ValType::I64,
                 ValType::I32,
+                PAYLOAD,
             ],
             Self::FlowAdapter => &[PAYLOAD, ValType::I64],
             Self::UploadSubscriber => &[ValType::Ref(RefType::EXTERNREF), PAYLOAD, ValType::I32],

@@ -21,9 +21,6 @@ pub(super) fn binding<R: Read + Seek>(
     l: &mut Linker<R>,
 ) -> Result<Option<Vec<W<'static>>>> {
     let env = &l.bean_discovery.environment;
-    if env.entries.is_empty() {
-        return Ok(None);
-    }
     let annotation = annotations.iter().find(|a| {
         matches!(
             a.descriptor.as_str(),
@@ -69,6 +66,30 @@ pub(super) fn binding<R: Read + Seek>(
         return Ok(None);
     };
     let Some((declared, value)) = resolve(env, &name) else {
+        // EE 11 §5.4 leaves an unspecified environment value untouched.
+        // A lookup or a required connection factory must instead fail at
+        // component creation. Never fall back to a host naming service.
+        let key = Environment::relative(&name);
+        let lookup = annotation
+            .map(|a| attribute(a, "lookup"))
+            .transpose()?
+            .flatten();
+        let data_source = matches!(
+            descriptor,
+            "Ljavax/sql/DataSource;" | "(Ljavax/sql/DataSource;)V"
+        ) || annotation.is_some_and(|a| {
+            matches!(a.elements.get("type"),
+                Some(AnnotationValue::Class(ty)) if ty == "Ljavax/sql/DataSource;")
+        });
+        if data_source
+            || lookup.is_some()
+            || env.unresolved.contains(key)
+            || env.entries.get(key).is_some_and(|e| e.lookup.is_some())
+        {
+            use crate::wasm::bytecode::naming::Class::NameNotFoundException;
+            let error = l.exception(Builtin::Naming(NameNotFoundException));
+            return Ok(Some(exceptions::throw_new(error).to_vec()));
+        }
         return Ok(None);
     };
     let mut desc = if method {
@@ -181,6 +202,7 @@ pub(in crate::wasm::bytecode::servlet::deployment) fn prepare<R: Read + Seek>(
         // Keep external references out of the WAR-local context. The
         // canonical target is always the last name in the lookup chain.
         if !env.entries.contains_key(&target) && env.entries[&alias].annotation_only {
+            env.unresolved.insert(alias.clone());
             env.entries.remove(&alias);
             continue;
         }

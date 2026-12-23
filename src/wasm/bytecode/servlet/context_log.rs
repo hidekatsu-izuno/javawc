@@ -113,7 +113,7 @@ pub(super) fn emit<R: Read + Seek>(
         W::StructNewDefault(writer_class),
         W::LocalTee(3),
     ]);
-    print_stream::console(stream_class, DIAGNOSTICS, code);
+    print_stream::console(stream_class, DIAGNOSTICS, linker.classes.target_release(), code);
     code.extend([
         W::I32Const(1),
         W::Call(init),

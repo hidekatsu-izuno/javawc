@@ -32,7 +32,30 @@ public class HttpRequestViewsProbe {
         }
     }
 
+    private static void headerReferences() {
+        String key = new String("X-Name");
+        String value = new String("plain");
+        String second = new String("plain");
+        String replacement = new String("replaced");
+        var builder = HttpRequest.newBuilder(URI.create("https://example.org/"))
+                .header(key, value).headers("x-name", second, "X-Pad", " padded ");
+        var before = builder.build().headers();
+        var copy = builder.copy();
+        var again = copy.build().headers();
+        var after = builder.setHeader("X-NAME", replacement).build().headers();
+        System.out.println("key " + (before.map().keySet().iterator().next() == key) + "/"
+                + (after.map().keySet().iterator().next() == key));
+        System.out.println("values " + (before.firstValue("x-name").get() == value)
+                + "/" + (again.allValues(key).get(1) == second)
+                + "/" + (after.firstValue(key).get() == replacement));
+        System.out.println("trim " + before.firstValue("X-Pad").get() + "/"
+                + (before.firstValue("X-Pad").get() == again.firstValue("X-Pad").get()));
+        System.out.println("copies " + before.allValues(key) + "/" + again.allValues(key)
+                + "/" + after.allValues(key) + "/" + (before.allValues(key) == again.allValues(key)));
+    }
+
     public static void main(String[] args) {
+        headerReferences();
         var builder = HttpRequest.newBuilder(URI.create("https://example.org/a"));
         type(builder);
         var empty = builder.build();

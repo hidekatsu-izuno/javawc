@@ -67,9 +67,10 @@ pub(super) fn resolved<'a>(
     resolver: &'a mut Resolve<'a>,
     tail: &str,
     origin: Option<(&mut Original, Cursor)>,
+    reference_target: Option<&str>,
 ) -> Option<(String, Option<String>)> {
     let mut subset = load(doctype, base, resolver, None)?;
-    let content = subset.content(tail, origin)?;
+    let content = subset.content(tail, origin, reference_target)?;
     Some((subset.output, content))
 }
 

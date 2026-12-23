@@ -1237,6 +1237,11 @@ impl Method {
         (EnumDesc, "resolveConstantDesc", "(Ljava/lang/invoke/MethodHandles$Lookup;)Ljava/lang/Enum;") => Self::DescriptorValue("enumResolve"),
         (EnumDesc, "resolveConstantDesc", "(Ljava/lang/invoke/MethodHandles$Lookup;)Ljava/lang/Object;") => Self::DescriptorValue("enumBridge"),
         (EnumDesc, "toString", TEXT) => Self::DescriptorValue("description"),
+        (DynamicConstantDesc, "<init>", "(Ljava/lang/constant/DirectMethodHandleDesc;Ljava/lang/String;Ljava/lang/constant/ClassDesc;[Ljava/lang/constant/ConstantDesc;)V") => Self::DescriptorValue("dynamicInit"),
+        (DynamicConstantDesc, "of", "(Ljava/lang/constant/DirectMethodHandleDesc;)Ljava/lang/constant/DynamicConstantDesc;") => Self::DescriptorValue("dynamicEmpty"),
+        (DynamicConstantDesc, "of", "(Ljava/lang/constant/DirectMethodHandleDesc;[Ljava/lang/constant/ConstantDesc;)Ljava/lang/constant/DynamicConstantDesc;") => Self::DescriptorValue("dynamicOf"),
+        (DynamicConstantDesc, "ofNamed", "(Ljava/lang/constant/DirectMethodHandleDesc;Ljava/lang/String;Ljava/lang/constant/ClassDesc;[Ljava/lang/constant/ConstantDesc;)Ljava/lang/constant/DynamicConstantDesc;") => Self::DescriptorValue("dynamicNamed"),
+        (DynamicConstantDesc, "ofCanonical", "(Ljava/lang/constant/DirectMethodHandleDesc;Ljava/lang/String;Ljava/lang/constant/ClassDesc;[Ljava/lang/constant/ConstantDesc;)Ljava/lang/constant/ConstantDesc;") => Self::DescriptorValue("dynamicCanonical"),
         (DynamicConstantDesc, "equals", "(Ljava/lang/Object;)Z") => Self::DescriptorValue("descriptorEquals"),
         (DynamicConstantDesc, "hashCode", "()I") => Self::DescriptorValue("descriptorHash"),
         (DynamicConstantDesc, "constantName", TEXT) => Self::DescriptorValue("constantName"),
@@ -2205,6 +2210,9 @@ impl Method {
 
     pub fn access(self) -> u16 {
         use crate::java::classfile::VARARGS;
+        if matches!(self, Self::DescriptorValue("dynamicInit")) {
+            return crate::java::classfile::PROTECTED | VARARGS;
+        }
         if matches!(self, Self::Custom(custom::Op::Init)) {
             return crate::java::classfile::PROTECTED;
         }
@@ -2226,7 +2234,8 @@ impl Method {
                 Self::OptionOp(op) => op.access(),
                 Self::Handles(op) => op.access(),
                 Self::Pool(pool::Op::Factory(_)) => STATIC,
-                Self::DescriptorValue("enumOf") => STATIC,
+                Self::DescriptorValue("enumOf" | "dynamicCanonical" | "dynamicEmpty") => STATIC,
+                Self::DescriptorValue("dynamicOf" | "dynamicNamed") => STATIC | VARARGS,
                 Self::DescriptorValue("enumBridge") => crate::java::classfile::BRIDGE | crate::java::classfile::SYNTHETIC,
                 Self::DescriptorValue("descriptorEquals" | "descriptorHash") => FINAL,
                 Self::Compose(sym::FACTORY) | Self::BootstrapFactory(_) => STATIC | VARARGS,

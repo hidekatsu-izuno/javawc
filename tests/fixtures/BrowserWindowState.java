@@ -17,8 +17,15 @@ public class BrowserWindowState extends WindowAdapter {
             frame.setOpacity(.5f);
             throw new AssertionError();
         } catch (IllegalComponentStateException expected) {}
-        Frame bare = new Frame("Tool palette");
+        Frame bare = new Frame("Tool palette", null);
+        if (bare.getType() != Window.Type.NORMAL) throw new AssertionError();
+        bare.setType(Window.Type.UTILITY);
+        try {
+            bare.setType(null);
+            throw new AssertionError();
+        } catch (IllegalArgumentException expected) {}
         bare.setUndecorated(true);
+        bare.setFocusableWindowState(false);
         bare.setOpacity(.75f);
         try {
             bare.setOpacity(1.1f);
@@ -32,13 +39,30 @@ public class BrowserWindowState extends WindowAdapter {
         Button dismiss = new Button("Dismiss palette");
         dismiss.addActionListener(e -> bare.dispose());
         bare.add(dismiss);
+        if (bare.isLocationByPlatform()) throw new AssertionError("default placement");
+        bare.setLocationByPlatform(true);
+        bare.setSize(250, 100);
+        if (!bare.isLocationByPlatform()) throw new AssertionError("resize");
         bare.pack();
+        if (!bare.isLocationByPlatform()) throw new AssertionError("pack");
+        bare.setLocation(new Point(0, 0));
+        if (bare.isLocationByPlatform()) throw new AssertionError("explicit location");
+        bare.setLocationByPlatform(true);
+        bare.setLocationRelativeTo(null);
+        if (bare.isLocationByPlatform()) throw new AssertionError("relative location");
+        bare.setLocationByPlatform(true);
+        try {
+            bare.setType(Window.Type.POPUP);
+            throw new AssertionError();
+        } catch (IllegalComponentStateException expected) {}
+        if (bare.getType() != Window.Type.UTILITY) throw new AssertionError();
         if (!bare.isDisplayable() || !dismiss.isDisplayable() || dismiss.isShowing()) throw new AssertionError();
         try {
             bare.setUndecorated(true);
             throw new AssertionError();
         } catch (IllegalComponentStateException expected) {}
         bare.setBounds(560, 30, 210, 90);
+        if (bare.isLocationByPlatform()) throw new AssertionError("explicit bounds");
         GraphicsEnvironment env = GraphicsEnvironment.getLocalGraphicsEnvironment();
         GraphicsDevice screen = env.getDefaultScreenDevice();
         GraphicsConfiguration config = screen.getDefaultConfiguration();
@@ -77,16 +101,42 @@ public class BrowserWindowState extends WindowAdapter {
         if (!bare.isDisplayable() || dismiss.isShowing()) throw new AssertionError();
         bare.dispose();
         if (bare.isDisplayable() || dismiss.isDisplayable()) throw new AssertionError();
+        bare.setType(Window.Type.POPUP);
+        if (bare.getType() != Window.Type.POPUP) throw new AssertionError();
         bare.setOpacity(1);
         bare.setUndecorated(false);
         bare.setUndecorated(true);
         bare.setOpacity(.75f);
-        Window child = new Window(frame);
+        Window child = new Window(frame, config);
         child.getAccessibleContext().setAccessibleName("Overlay");
         child.setBounds(560, 140, 210, 70);
         child.setOpacity(.5f);
-        child.add(new Label("Overlay text"));
-        Dialog dialog = new Dialog((Window)frame, "Notice");
+        Label overlayText = new Label("Overlay text");
+        child.add(overlayText);
+        if (!child.getFocusableWindowState() || child.isFocusableWindow())
+            throw new AssertionError("hidden owner");
+        Toolkit toolkit = Toolkit.getDefaultToolkit();
+        for (Dialog.ModalityType mode : Dialog.ModalityType.values()) {
+            boolean supported = mode == Dialog.ModalityType.MODELESS || mode == Dialog.ModalityType.APPLICATION_MODAL;
+            if (toolkit.isModalityTypeSupported(mode) != supported) throw new AssertionError(mode);
+        }
+        for (Dialog.ModalExclusionType mode : Dialog.ModalExclusionType.values()) {
+            if (toolkit.isModalExclusionTypeSupported(mode) != (mode == Dialog.ModalExclusionType.NO_EXCLUDE))
+                throw new AssertionError(mode);
+            child.setModalExclusionType(mode);
+            if (child.getModalExclusionType() != Dialog.ModalExclusionType.NO_EXCLUDE) throw new AssertionError();
+        }
+        Dialog dialog = new Dialog(frame, "Notice", Dialog.DEFAULT_MODALITY_TYPE, config);
+        if (child.getGraphicsConfiguration() != config || dialog.getGraphicsConfiguration() != config)
+            throw new AssertionError("window configuration");
+        if (!dialog.isModal() || dialog.getModalityType() != Dialog.ModalityType.APPLICATION_MODAL)
+            throw new AssertionError();
+        dialog.setModalityType(Dialog.ModalityType.DOCUMENT_MODAL);
+        if (dialog.isModal()) throw new AssertionError();
+        dialog.setModal(true);
+        if (dialog.getModalityType() != Dialog.DEFAULT_MODALITY_TYPE) throw new AssertionError();
+        dialog.setModalityType(null);
+        if (dialog.getModalityType() != Dialog.ModalityType.MODELESS) throw new AssertionError();
         dialog.setUndecorated(true);
         dialog.setOpacity(.875f);
         dialog.setBounds(560, 230, 210, 85);
@@ -100,9 +150,24 @@ public class BrowserWindowState extends WindowAdapter {
         frame.toBack();
         if (child.isAlwaysOnTop() || nested.isAlwaysOnTop() || dialog.isAlwaysOnTop())
             throw new AssertionError();
+        frame.setLocationByPlatform(true);
+        frame.setVisible(false);
+        if (frame.isLocationByPlatform()) throw new AssertionError("hidden");
         frame.setLayout(new FlowLayout());
+        frame.setBounds(90, 70, 200, 180);
+        frame.setMinimumSize(new Dimension(320, 150));
+        if (!frame.getBounds().equals(new Rectangle(90, 70, 320, 180)))
+            throw new AssertionError("minimum must enlarge an existing window");
+        frame.setSize(410, 40);
+        if (!frame.getSize().equals(new Dimension(410, 150))) throw new AssertionError("size");
+        frame.setBounds(20, 30, 50, 60);
+        if (!frame.getBounds().equals(new Rectangle(20, 30, 320, 150))) throw new AssertionError("bounds");
+        frame.setMinimumSize(null);
+        frame.setSize(200, 100);
+        if (frame.getWidth() != 200 || frame.getHeight() != 100) throw new AssertionError("clear minimum");
         frame.setBounds(90, 70, 420, 180);
         frame.setMinimumSize(new Dimension(320, 150));
+        if (frame.getMaximizedBounds() != null) throw new AssertionError("default maximized bounds");
         frame.setExtendedState(Frame.MAXIMIZED_HORIZ);
         frame.setState(Frame.ICONIFIED);
         if (frame.getExtendedState() != (Frame.MAXIMIZED_HORIZ | Frame.ICONIFIED))
@@ -138,13 +203,54 @@ public class BrowserWindowState extends WindowAdapter {
         show.addActionListener(e -> {
             bare.setVisible(true);
             child.setVisible(true);
+            dialog.setLocationByPlatform(true);
             dialog.setVisible(true);
+            if (dialog.isLocationByPlatform() || dialog.getX() != 72 || dialog.getY() != 72)
+                throw new AssertionError("dialog cascade");
+            dialog.setLocationByPlatform(false);
+            try {
+                dialog.setLocationByPlatform(true);
+                throw new AssertionError("cannot enable while showing");
+            } catch (IllegalComponentStateException expected) {}
             if (!dismiss.isShowing() || !dialog.isDisplayable()) throw new AssertionError();
         });
+        frame.setIconImage(new java.awt.image.BufferedImage(16, 16, java.awt.image.BufferedImage.TYPE_INT_ARGB));
+        if (!child.getIconImages().isEmpty() || !dialog.getIconImages().isEmpty())
+            throw new AssertionError("implicit owner icon is not part of child list");
         frame.add(show);
+        Button limit = new Button("Limit");
+        limit.addActionListener(e -> {
+            Rectangle current = frame.getMaximizedBounds();
+            if (current == null) {
+                Rectangle requested = new Rectangle(35, 25, 710, 440);
+                frame.setMaximizedBounds(requested);
+                if (frame.getMaximizedBounds() != requested) throw new AssertionError("maximized bounds");
+                frame.setExtendedState(Frame.MAXIMIZED_BOTH);
+            } else if (current.x == 35) {
+                frame.setMaximizedBounds(new Rectangle(32, Integer.MAX_VALUE, 650, 390));
+                status.setText("Updated limits");
+            } else if (current.x == 32) {
+                frame.setMaximizedBounds(new Rectangle(Integer.MAX_VALUE, 40, Integer.MAX_VALUE, 380));
+                frame.setExtendedState(Frame.MAXIMIZED_VERT);
+            } else {
+                frame.setMaximizedBounds(null);
+                frame.setExtendedState(Frame.NORMAL);
+            }
+        });
+        frame.add(limit);
         frame.add(status);
         frame.setVisible(true);
+        Rectangle overlay = child.getBounds();
+        child.setLocationByPlatform(true);
+        child.setSize(screenSize);
         child.setVisible(true);
+        if (child.getX() != 0 || child.getY() != 0 || child.isLocationByPlatform())
+            throw new AssertionError("viewport-sized window");
+        if (child.isFocusableWindow()) throw new AssertionError("no traversal target");
+        overlayText.setFocusable(true);
+        if (!child.isFocusableWindow()) throw new AssertionError("focusable overlay");
+        overlayText.setFocusable(false);
+        child.setBounds(overlay);
         frame.setVisible(false);
         if (child.isVisible() || !child.isDisplayable()) throw new AssertionError();
         frame.setVisible(true);

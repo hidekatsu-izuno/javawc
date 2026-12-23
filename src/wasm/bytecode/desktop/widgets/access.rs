@@ -14,6 +14,7 @@ pub(in crate::wasm::bytecode) enum Query {
     Child,
     Count,
     Name,
+    Locale,
 }
 
 fn read<R: Read + Seek>(slot: u32, node: u32, l: &mut Linker<R>, c: &mut Vec<W<'static>>) {
@@ -50,6 +51,16 @@ impl Query {
         field(class, OWNER, 0, c);
         c.push(LocalSet(obj));
         match self {
+            Self::Locale => {
+                let menu = l.classes.load_builtin(MENU);
+                let owner = l.classes.load_builtin(COMPONENT);
+                c.extend([LocalGet(obj), RefTestNonNull(HeapType::Concrete(menu)), If(E)]);
+                field(menu, PARENT, obj, c);
+                c.extend([LocalSet(obj), End,
+                    LocalGet(obj), RefTestNonNull(HeapType::Concrete(owner)), If(BlockType::Result(PAYLOAD)),
+                    LocalGet(obj), Call(virtual_call(COMPONENT, "getLocale", property::GET_LOCALE, l)?),
+                    Else, property::default_locale(class, l)?, End]);
+            }
             Self::Name => {
                 field(class, 1, 0, c);
                 c.extend([

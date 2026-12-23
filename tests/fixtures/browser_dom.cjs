@@ -17,6 +17,10 @@ async function controls(page) {
   await expect("Selected 2 1");
   await role("listbox", "Items").selectOption({ label: "Second" });
   await expect("Selected 1 2");
+  await role("listbox", "Items").press("Control+Enter");
+  await expect("List blocked");
+  await role("listbox", "Items").press("Shift+Enter");
+  await expect("Activate Second 1 1");
   await role("radio", "B").check();
   await expect("B false");
   const area = role("textbox", "Notes");
@@ -45,6 +49,12 @@ async function menubar(page) {
   await bar.getByText("Options", {exact: true}).press("Space");
   await bar.getByRole("checkbox", {name: "Preview"}).press("Space");
   await page.getByText("Preview true").waitFor();
+  const preview = bar.locator('input[type=checkbox]');
+  assert.equal(await preview.getAttribute("aria-keyshortcuts"), "Control+Shift+F2 Meta+Shift+F2");
+  await page.keyboard.press("Control+Shift+F2");
+  await page.getByText("Preview false").waitFor();
+  await page.keyboard.press("Control+Shift+F2");
+  await page.getByText("Preview true").waitFor();
   await page.keyboard.press("Control+s");
   await page.getByText("save true").waitFor();
   await heading.click();
@@ -61,6 +71,8 @@ async function menubar(page) {
   await palette.waitFor({state: "detached"});
   await heading.press("Escape");
   const more = page.getByRole("button", {name: "More"});
+  await more.click({button: "middle"});
+  await page.getByText("Alt+Button2 released 0", {exact: true}).waitFor();
   await more.click({button: "right"});
   await page.getByRole("button", {name: "Choose"}).waitFor();
   await page.keyboard.press("Escape");
@@ -71,6 +83,9 @@ async function menubar(page) {
   await heading.click();
   await bar.getByRole("button", {name: "Save again"}).waitFor();
   assert.equal(await bar.getByText("Unavailable").count(), 0);
+  assert.equal(await preview.getAttribute("aria-keyshortcuts"), null);
+  await page.keyboard.press("Control+Enter");
+  await page.getByText("save false").waitFor();
 }
 
 async function menus(page) {
@@ -180,6 +195,28 @@ async function windowstate(page) {
   assert.deepEqual(await frame.boundingBox(), {x: 0, y: 70, width: 900, height: 180});
   await button("Restore").click();
   await expect("2 to 0 counts 1/1");
+  await button("Limit").click();
+  await expect("0 to 6 counts 1/1");
+  assert.deepEqual(await frame.boundingBox(), {x: 35, y: 25, width: 710, height: 440});
+  await button("Bounds").click();
+  await expect("35,25 710x440");
+  await button("Limit").click();
+  await expect("Updated limits");
+  assert.deepEqual(await frame.boundingBox(), {x: 32, y: 0, width: 650, height: 390});
+  await button("Bounds").click();
+  await expect("32,0 650x390");
+  await button("Full width").click();
+  await expect("6 to 2 counts 1/1");
+  assert.deepEqual(await frame.boundingBox(), {x: 32, y: 70, width: 650, height: 180});
+  await button("Limit").click();
+  await expect("2 to 4 counts 1/1");
+  assert.deepEqual(await frame.boundingBox(), {x: 90, y: 40, width: 420, height: 380});
+  await button("Full width").click();
+  await expect("4 to 2 counts 1/1");
+  assert.deepEqual(await frame.boundingBox(), {x: 0, y: 70, width: 900, height: 180});
+  await button("Limit").click();
+  await expect("2 to 0 counts 1/1");
+  assert.deepEqual(await frame.boundingBox(), {x: 90, y: 70, width: 420, height: 180});
   await button("Toggle resize").click();
   await button("Maximize").waitFor({state: "hidden"});
   assert.equal(await frame.locator(".grip:visible").count(), 0);
@@ -209,7 +246,14 @@ async function windowstate(page) {
       return [css.opacity, css.borderTopWidth];
     }), [opacity, "0px"]);
   }
-  await page.getByRole("button", {name: "Dismiss palette"}).click();
+  const notice = await page.getByRole("dialog", {name: "Notice"}).boundingBox();
+  assert.deepEqual([notice.x, notice.y], [72, 72]);
+  const dismiss = page.getByRole("button", {name: "Dismiss palette"});
+  assert.equal(await dismiss.evaluate(button => {
+    button.focus();
+    return button.tabIndex === -1 && document.activeElement !== button;
+  }), true);
+  await dismiss.click();
   await page.getByRole("region", {name: "Tool palette"}).waitFor({state: "detached"});
 }
 
@@ -246,17 +290,42 @@ async function frames(page) {
   await editor.getByText("Tools closed").waitFor();
   await editor.getByRole("button", { name: "Show tools" }).click();
   await target.waitFor();
+  await page.waitForFunction(() => document.activeElement.textContent === "Options");
+  // Remember a non-default control, then move back to the tools frame.
+  await pin.focus();
+  await front("Editor");
+  await target.focus();
+  await front("Tools");
+  await page.keyboard.press("Enter");
+  await editor.getByText("Raised without focus").waitFor();
+  await front("Editor");
+  assert(await target.evaluate(el => el === document.activeElement));
+  await page.keyboard.press("Enter");
+  await page.waitForFunction(() => document.activeElement.textContent === "Pin tools");
 }
 
 async function cards(page) {
   const button = name => page.getByRole("button", { name });
   const pane = page.getByRole("region", { name: "Document" });
+  const checkLayer = async (x, expected) => {
+    await page.waitForFunction(() => document.querySelector('[role="region"] + canvas.control-ink'));
+    const result = await pane.evaluate((el, x) => {
+      const layer = el.nextElementSibling;
+      const a = el.getBoundingClientRect(), b = layer.getBoundingClientRect();
+      return [Math.round(a.x - b.x), Math.round(a.y - b.y),
+        el.contains(document.elementFromPoint(a.x + x, a.y + 15)),
+        ...layer.getContext("2d").getImageData(x, 15, 1, 1).data];
+    }, x);
+    assert.deepEqual(result, [0, 0, true, ...expected]);
+  };
   await button("Next").click();
   await pane.waitFor();
   await button("Next").waitFor({ state: "hidden" });
+  await checkLayer(13, [0, 0, 255, 255]);
   await button("Back").click();
   await button("Next").waitFor();
   await pane.waitFor({ state: "hidden" });
+  await page.locator("canvas.control-ink").waitFor({ state: "detached" });
   await button("Jump").click();
   await page.getByText("Scroll 180").waitFor();
   assert.deepEqual(await pane.evaluate(el => [el.scrollLeft, el.scrollTop]), [12, 180]);
@@ -267,8 +336,16 @@ async function cards(page) {
   await pane.evaluate(el => el.scrollTo(12, 240));
   await page.getByText("Scroll 240").waitFor();
   const content = await pane.locator(":scope > [id]").first().boundingBox();
+  await checkLayer(13, [0, 0, 255, 255]);
+  const title = await pane.evaluate(el =>
+    `Pages ${el.clientWidth}x${el.clientHeight} ${el.scrollWidth}x${el.scrollHeight} ${el.offsetWidth-el.clientWidth}x${el.offsetHeight-el.clientHeight}`);
   await button("Position").click();
   await page.getByText(`At ${Math.round(content.x)},${Math.round(content.y)}`, {exact: true}).waitFor();
+  await page.getByRole("heading", { name: title, exact: true }).waitFor();
+  await checkLayer(22, [255, 0, 0, 255]);
+  await pane.press("ArrowDown");
+  await page.getByText("Scroll 247").waitFor();
+  await checkLayer(22, [255, 0, 0, 255]);
 }
 
 async function gridbag(page) {
@@ -304,9 +381,26 @@ async function gridbag(page) {
 async function text(page) {
   const title = page.getByRole("textbox", { name: "Title" });
   const notes = page.getByRole("textbox", { name: "Notes" });
+  const inspect = page.getByRole("button", { name: "Inspect notes" });
+  const checkInk = async (control, color) => {
+    const ink = control.locator("xpath=following-sibling::*[1][self::canvas]");
+    await ink.waitFor();
+    assert.equal(await ink.getAttribute("aria-hidden"), "true");
+    const box = await control.boundingBox(), overlay = await ink.boundingBox();
+    assert.ok(Math.abs(box.x - overlay.x) < 1 && Math.abs(box.y - overlay.y) < 1);
+    assert.deepEqual(await ink.evaluate(c =>
+      Array.from(c.getContext("2d").getImageData(5, 5, 1, 1).data)), color);
+    assert.deepEqual(await control.evaluate(el => {
+      const r = el.getBoundingClientRect();
+      const hit = x => document.elementFromPoint(r.left + x, r.top + 5);
+      // The window reserves the leftmost six pixels for its resize grip.
+      return [hit(5)?.dataset.edge, hit(8) === el];
+    }), ["w", true]);
+  };
   const range = () => title.evaluate(el => [el.selectionStart, el.selectionEnd]);
   const expect = value => page.getByText(value, { exact: true }).waitFor();
   assert.deepEqual(await range(), [0, 3]);
+  await checkInk(title, [0, 0, 255, 255]);
   await title.fill("A😀字");
   await expect("Edit 1 at 4");
   await title.evaluate(el => el.setSelectionRange(1, 3, "backward"));
@@ -314,10 +408,15 @@ async function text(page) {
   await expect("1-3 at 1 😀 edits 1");
   await notes.focus();
   await notes.evaluate(el => el.setSelectionRange(9, 13, "forward"));
-  await page.getByRole("button", { name: "Inspect notes" }).click();
+  await inspect.click();
   await expect("9-13 at 13 Line edits 1");
   await page.waitForFunction(() => document.activeElement.getAttribute("aria-label") === "Title");
   assert.deepEqual(await range(), [0, 4]);
+  await checkInk(inspect, [255, 0, 0, 255]);
+  await checkInk(title, [0, 0, 255, 255]);
+  const box = await inspect.boundingBox();
+  await page.mouse.click(box.x + 8, box.y + 5);
+  await page.waitForFunction(() => document.activeElement.getAttribute("aria-label") === "Title");
 }
 
 async function actions(page) {
@@ -340,6 +439,20 @@ async function actions(page) {
 }
 
 async function styles(page) {
+  const icon = page.locator("section > header > img");
+  const iconPixel = () => icon.evaluate(async img => {
+    await img.decode();
+    const ctx = document.createElement("canvas").getContext("2d");
+    ctx.drawImage(img, 0, 0);
+    return [img.alt, img.naturalWidth, img.naturalHeight, ...ctx.getImageData(8, 8, 1, 1).data];
+  });
+  assert.deepEqual(await iconPixel(), ["", 16, 16, 0, 255, 0, 255]);
+  const layers = page.locator(":has(> canvas.backdrop):has(> * > canvas.backdrop)");
+  await layers.waitFor();
+  const ink = (selector, x) => layers.locator(selector).evaluate((el, x) =>
+    Array.from(el.getContext("2d").getImageData(x, x, 1, 1).data), x);
+  assert.deepEqual(await ink(":scope > canvas.backdrop", 3), [255, 0, 0, 255]);
+  assert.deepEqual(await ink(":scope > * > canvas.backdrop", 1), [0, 0, 255, 255]);
   const sample = page.locator("main").getByText("JavaWC", { exact: true });
   const measure = page.getByRole("button", { name: "Measure" });
   const appearance = () => sample.evaluate(el => {
@@ -350,8 +463,10 @@ async function styles(page) {
   const width = Math.round((await sample.boundingBox()).width);
   await measure.click();
   await page.getByText(new RegExp("^Width " + width + " height [1-9][0-9]*$")).waitFor();
+  assert.deepEqual(await iconPixel(), ["", 16, 16, 255, 0, 0, 255]);
   await measure.click();
   await page.getByText("Cleared").waitFor();
+  await icon.waitFor({state: "detached"});
   assert.equal((await appearance())[0], "crosshair");
   assert.notEqual((await appearance())[4], "20px");
   const transform = page.getByRole("button", {name: "Transform"});
@@ -361,7 +476,9 @@ async function styles(page) {
   await page.getByText(/^Scaled /).waitFor();
   const metrics = (await page.getByText(/^Scaled /).textContent()).split(" ").slice(1).map(Number);
   assert.equal(metrics[0], Math.round((await label.boundingBox()).width));
-  assert.ok(Math.abs(metrics[0] * 2 - width) <= 1);
+  // Six characters at 20px gain 2.5px each before the horizontal scale.
+  assert.ok(Math.abs(metrics[0] * 2 - width - 15) <= 1);
+  assert.equal(await transform.evaluate(el => getComputedStyle(el).letterSpacing), "2.5px");
   assert.ok(metrics[1] > 0 && metrics[2] > 0);
   const matrix = await transform.evaluate(button => {
     const ink = button.querySelector("span > span");
@@ -371,13 +488,90 @@ async function styles(page) {
   assert.equal(matrix[0], 0.5);
   assert.ok(Math.abs(matrix[1] - 2 / 3) < 0.00001);
   assert.deepEqual(matrix.slice(2), [-7.5, "none"]);
+  const lines = () => transform.locator("span").evaluateAll(spans =>
+    spans.map(el => getComputedStyle(el)).filter(css => css.textDecorationLine !== "none")
+      .map(css => [css.textDecorationLine, css.textDecorationStyle]));
+  assert.deepEqual(await lines(), [["line-through", "solid"], ["underline", "dashed"]]);
   await checkbox.check();
   assert.ok(await checkbox.isChecked());
+  assert.deepEqual(await lines(), [["line-through", "solid"], ["underline", "dashed"]]);
   await transform.click();
   await page.getByText("Restored").waitFor();
   assert.equal(await transform.locator("span").count(), 0);
+  assert.equal(await transform.evaluate(el => getComputedStyle(el).letterSpacing), "normal");
   assert.equal(Math.round((await label.boundingBox()).width), width);
   assert.ok(await checkbox.isChecked());
+
+  const shape = page.getByRole("button", {name: "Features", exact: true});
+  const example = page.locator("main span[id]").filter({hasText: "AVAV ffi ffi"});
+  const widths = [];
+  for (const mode of [1, 2, 3, 4, 5, 0]) {
+    await shape.click();
+    const status = page.getByText(new RegExp("^Features " + mode + " width "));
+    await status.waitFor();
+    const [kerning, ligatures, advance] = await example.evaluate(el => {
+      const css = getComputedStyle(el);
+      return [css.fontKerning, css.fontVariantLigatures, el.getBoundingClientRect().width];
+    });
+    const flags = Math.min(mode, 3);
+    assert.equal(kerning, flags & 1 ? "normal" : "none");
+    assert.equal(ligatures, flags & 2 ? "common-ligatures" : "no-common-ligatures");
+    assert.equal(await status.textContent(), "Features " + mode + " width " + Math.round(advance));
+    widths[mode] = advance;
+  }
+  const hasSerif = await page.evaluate(() =>
+    new FontFace("LocalSerif", 'local("DejaVu Serif")').load().then(() => true, () => false));
+  if (hasSerif) {
+    assert.ok(widths[1] < widths[0], widths.join(", "));
+    assert.ok(widths[2] < widths[0], widths.join(", "));
+    assert.ok(widths[3] < Math.min(widths[1], widths[2]), widths.join(", "));
+    // DejaVu Serif shapes each ffi as two glyphs, leaving ten advances.
+    assert.equal(widths[4] - widths[3], 40);
+    assert.equal(widths[5] - widths[3], -20);
+  }
+
+  const linesButton = page.getByRole("button", {name: "Underline", exact: true});
+  const patterns = [["10"], ["10", "01"], ["11110000"]];
+  for (let index = 0; index < patterns.length; index++) {
+    await linesButton.click();
+    await page.getByText("Underline " + (index + 1), {exact: true}).waitFor();
+    const run = example.locator("[data-underline]");
+    assert.equal((await example.boundingBox()).width, widths[0]);
+    // Inspect the actual painted rows, including the phase of the two
+    // staggered rows of UNDERLINE_LOW_GRAY. Ignore fractional edge pixels.
+    const png = await run.screenshot({scale: "css"});
+    const rows = await page.evaluate(async data => {
+      const img = new Image();
+      img.src = "data:image/png;base64," + data;
+      await img.decode();
+      const canvas = document.createElement("canvas");
+      canvas.width = img.width;
+      canvas.height = img.height;
+      const ctx = canvas.getContext("2d");
+      ctx.drawImage(img, 0, 0);
+      const result = [];
+      for (let y = 0; y < img.height; y++) {
+        const pixels = ctx.getImageData(0, y, 64, 1).data;
+        let row = "";
+        for (let x = 0; x < 64; x++) row += pixels[x * 4] < 128 ? "1" : "0";
+        if (row.includes("1")) result.push(row);
+      }
+      return result;
+    }, png.toString("base64"));
+    const strokes = patterns[index];
+    const actual = rows.slice(-strokes.length);
+    assert.ok([0, 1].some(offset => strokes.every((pattern, row) =>
+      actual[row]?.slice(offset, offset + 56) === pattern.repeat(56 / pattern.length))), actual.join("/"));
+    if (index === 1) {
+      await page.emulateMedia({forcedColors: "active"});
+      assert.equal(await run.evaluate(el => getComputedStyle(el).backgroundImage), "none");
+      assert.equal(await run.evaluate(el => getComputedStyle(el).textDecorationLine), "underline");
+      await page.emulateMedia({forcedColors: "none"});
+    }
+  }
+  await linesButton.click();
+  await page.getByText("Underline 0", {exact: true}).waitFor();
+  assert.equal(await example.locator("span").count(), 0);
 }
 
 async function transfer(page) {
@@ -424,11 +618,37 @@ async function keys(page) {
   const active = name => page.waitForFunction(expected =>
     document.activeElement.getAttribute("aria-label") === expected, name);
   await active("First");
+  await page.keyboard.press("F3");
+  await page.getByText("Blocked F3", {exact: true}).waitFor();
+  await active("First");
+  await page.keyboard.press("F3");
+  await page.getByText("Outer cycle", {exact: true}).waitFor();
+  await page.keyboard.press("F4");
+  await page.getByText("Inner cycle", {exact: true}).waitFor();
+  await active("First");
+  const toggle = page.getByRole("button", {name: "Toggle"});
+  await toggle.click();
+  await page.getByText("Traversal off", {exact: true}).waitFor();
+  await active("First");
+  await page.keyboard.press("Tab");
+  await page.getByText("Tab delivered", {exact: true}).waitFor();
+  for (const [modifier, label] of [["Control", "Stopped"], ["Shift", "Consumed"], ["Alt", "Post"]]) {
+    await page.keyboard.press(modifier + "+Enter");
+    await page.getByText(label + " Enter", {exact: true}).waitFor();
+  }
+  await active("First");
+  await page.keyboard.press("Enter");
+  await page.getByText("Submit 1", {exact: true}).waitFor();
+  await toggle.click();
+  await page.getByText("Traversal on", {exact: true}).waitFor();
+  await active("First");
   await page.keyboard.press("Tab");
   await page.keyboard.type("abc");
   assert.equal(await page.getByRole("textbox", {name: "First"}).inputValue(), "abc");
   await page.keyboard.press("Enter");
   await active("Second");
+  await page.keyboard.press("F7");
+  await page.getByText("Post F7", {exact: true}).waitFor();
   await page.keyboard.press("Enter");
   await page.keyboard.down("Shift");
   await page.keyboard.down("F2");
@@ -437,10 +657,10 @@ async function keys(page) {
   await active("First");
   await page.keyboard.up("Shift");
   await page.getByRole("button", {name: "Reset"}).click();
-  await page.getByText("Reset 0", {exact: true}).waitFor();
+  await page.getByText("Reset 1", {exact: true}).waitFor();
   await active("First");
   await page.keyboard.press("Enter");
-  await page.getByText("Submit 1", {exact: true}).waitFor();
+  await page.getByText("Submit 2", {exact: true}).waitFor();
   await page.keyboard.press("Tab");
   await active("Second");
   await page.keyboard.press("Shift+Tab");
@@ -497,6 +717,11 @@ async function focus(page) {
   // Activating Move again clears the policy and restores DOM order.
   await press("Enter", "Last");
   await press("Tab", "First");
+  for (const command of ["hide", "dispose", "override", "disable"]) {
+    await field("Last").fill(command);
+    await press("Enter", "Done");
+    await press("Enter", command === "override" ? "First" : "Last");
+  }
 }
 
 async function events(page) {
@@ -505,6 +730,9 @@ async function events(page) {
   let expected = "size move";
   // The initial layout callback updates the label without any user input.
   await page.getByText(expected, { exact: true }).waitFor();
+  // The button has no local mouse listener.
+  await change.click({button: "middle"});
+  await page.getByText("Observed middle 1", {exact: true}).waitFor();
   await field.fill("Kept");
   for (const suffix of ["size move", "hide", "show", "stopped"]) {
     await change.click();
@@ -518,6 +746,44 @@ async function events(page) {
       assert.deepEqual(bounds, [24, 70, suffix === "stopped" ? 210 : 180, 36]);
     }
   }
+  const toggle = page.getByRole("button", {name: "Live resize"});
+  const grip = page.locator('section [data-edge="se"]');
+  const expect = text => page.getByText(text, {exact: true}).waitFor();
+  async function startResize() {
+    const box = await grip.boundingBox();
+    const x = box.x + box.width / 2, y = box.y + box.height / 2;
+    await page.mouse.move(x, y);
+    await page.mouse.down();
+    return (dx, dy) => page.mouse.move(x + dx, y + dy, {steps: 4});
+  }
+  await toggle.click();
+  await expect("Live");
+  let move = await startResize();
+  await move(40, 20);
+  await expect("Size 700x240");
+  await move(60, 30);
+  await expect("Size 720x250");
+  await move(80, 40);
+  await page.mouse.up();
+  await expect("Size 740x260");
+
+  // Losing capture after a live update restores both Java and HTML bounds.
+  move = await startResize();
+  await move(-30, -10);
+  await expect("Size 710x250");
+  await grip.evaluate(el => el.releasePointerCapture(1));
+  await page.mouse.up();
+  await expect("Size 740x260");
+  assert.equal((await page.locator("section").boundingBox()).width, 740);
+
+  await toggle.click();
+  await expect("On release");
+  move = await startResize();
+  await move(-80, -40);
+  await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+  assert(await page.getByText("On release", {exact: true}).isVisible());
+  await page.mouse.up();
+  await expect("Size 660x220");
 }
 
 async function direction(page) {
@@ -654,8 +920,17 @@ async function paintwheel(page) {
   await page.getByText("Badge 2", { exact: true }).waitFor();
   assert.deepEqual(await pixel(25, 25), [0, 0, 255, 255]);
   assert.deepEqual(await pixel(5, 5), [240, 240, 240, 255]);
+  const ink = page.getByRole("button", {name: "Ink", exact: true});
+  await ink.click();
+  await page.getByText("Ink drawn", {exact: true}).waitFor();
+  assert.deepEqual(await pixel(61, 21), [0, 255, 0, 255]);
+  assert.deepEqual(await pixel(65, 21), [255, 0, 255, 255]);
   await page.getByRole("button", { name: "Clear" }).click();
   await page.getByText("Cleared", { exact: true }).waitFor();
+  await ink.click();
+  await page.getByText("Ink added", {exact: true}).waitFor();
+  assert.deepEqual(await pixel(69, 21), [0, 255, 0, 255]);
+  assert.deepEqual(await pixel(61, 21), [0, 255, 0, 255]);
   assert.deepEqual(await pixel(25, 25), [0, 0, 0, 0]);
   assert.deepEqual(await pixel(5, 5), [240, 240, 240, 255]);
   const board = page.getByRole("img", {name: "Board"});
@@ -679,6 +954,7 @@ async function paintwheel(page) {
   await board.waitFor({state: "detached"});
   await page.getByRole("button", { name: "Attach" }).click();
   await page.getByText("Attached", {exact: true}).waitFor();
+  assert.deepEqual(await pixel(61, 21), [240, 240, 240, 255]);
   assert.deepEqual(await pixel(5, 5), [240, 240, 240, 255]);
   assert.deepEqual(await pixel(25, 25), [0, 0, 0, 0]);
   assert.deepEqual(await pixel(85, 25), [0, 180, 0, 255]);
@@ -828,6 +1104,17 @@ async function check(browser, kind, test) {
         await page.getByRole("button", {name: "Widen"}).click();
         await page.waitForFunction(([el, width]) => el.offsetWidth === width + 30,
           [await placed.elementHandle(), start.width]);
+        await page.getByRole("button", {name: "Widen"}).click();
+        await page.getByText("Overlapping", {exact: true}).waitFor();
+        const topLabel = () => placed.evaluate(el => {
+          const r = el.getBoundingClientRect();
+          return document.elementFromPoint(r.x + 5, r.y + 5).textContent;
+        });
+        assert.equal(await topLabel(), "First");
+        await page.getByRole("button", {name: "Reorder"}).click();
+        await page.getByText("Reordered", {exact: true}).waitFor();
+        assert.equal(await topLabel(), "Second");
+        assert.equal(await placed.evaluate(el => el.parentElement.lastElementChild === el), true);
       });
       await check(browser, "main", main);
       for (const kind of ["counter", "counterApplet"]) {

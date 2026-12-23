@@ -9,36 +9,66 @@ import javax.sql.rowset.spi.SyncResolver;
 public class RowSetWriterProbe implements InvocationHandler {
     final List<Object> parameters = new ArrayList<>();
     String sql;
+    Object metadata, statement;
+    String separator = ".";
+    boolean prefix = true;
+    String quote;
+    int metadataCalls, quoteCalls, prepares;
     int count = 1, commits, rollbacks, closes, writes;
-    boolean autoCommit = true, fail;
+    boolean autoCommit = true, fail, rollbackFails, commitFails;
+    SQLException executionError;
+    int[] counts;
+    int position;
 
     static void check(boolean ok) {
         if (!ok) throw new AssertionError();
     }
-    Object proxy(Class<?> type) {
-        return Proxy.newProxyInstance(RowSetWriterProbe.class.getClassLoader(), new Class<?>[]{type}, this);
-    }
     public Object invoke(Object p, Method m, Object[] a) throws Throwable {
-        switch (m.getName()) {
+        return dispatch(p, m.getName(), a);
+    }
+    Object dispatch(Object p, String name, Object[] a) throws SQLException {
+        switch (name) {
+            case "getMetaData":
+                metadataCalls++;
+                if (metadata == null) metadata = Drivers.create(DatabaseMetaData.class, this);
+                return metadata;
+            case "getIdentifierQuoteString": quoteCalls++; return quote;
+            case "getCatalogSeparator": return separator;
+            case "isCatalogAtStart": return prefix;
             case "getAutoCommit": return autoCommit;
             case "setAutoCommit": autoCommit = (Boolean)a[0]; return null;
             case "prepareStatement":
+                prepares++;
                 check(!autoCommit);
                 sql = (String)a[0];
                 parameters.clear();
-                return proxy(PreparedStatement.class);
+                if (statement == null) statement = Drivers.create(PreparedStatement.class, this);
+                return statement;
             case "setObject": case "setNull":
                 check((Integer)a[0] == parameters.size()+1);
-                parameters.add(m.getName().equals("setNull") ? null : a[1]);
+                parameters.add(name.equals("setNull") ? null : a[1]);
                 return null;
             case "executeUpdate":
                 writes++;
+                if (counts != null) {
+                    int result = counts[position++];
+                    if (result == -1) throw new SQLException("constraint", "23505");
+                    if (result == -2) throw new SQLException("connection", "08006");
+                    return result;
+                }
+                if (executionError != null) throw executionError;
                 if (fail) throw new SQLException("duplicate key", "23505");
                 return count;
-            case "commit": commits++; return null;
-            case "rollback": rollbacks++; return null;
+            case "commit":
+                if (commitFails) throw new SQLException("commit rejected", "40001");
+                commits++;
+                return null;
+            case "rollback":
+                rollbacks++;
+                if (rollbackFails) throw new SQLException("lost connection");
+                return null;
             case "close": check(!(p instanceof Connection)); closes++; return null;
-            default: throw new AssertionError(m.getName());
+            default: throw new AssertionError(name);
         }
     }
 
@@ -54,9 +84,117 @@ public class RowSetWriterProbe implements InvocationHandler {
         }
     }
 
+    static SyncResolver conflicts(CachedRowSet rows, Connection db, RowSetWriterProbe calls,
+                                  int... counts) throws Exception {
+        int commits = calls.commits, rollbacks = calls.rollbacks, closes = calls.closes;
+        calls.counts = counts;
+        calls.position = 0;
+        try { rows.acceptChanges(db); throw new AssertionError("accepted conflicting batch"); }
+        catch (SyncProviderException expected) {
+            check(calls.autoCommit && calls.commits == commits && calls.rollbacks == rollbacks + 1);
+            check(calls.position == counts.length && calls.closes == closes + counts.length);
+            return expected.getSyncResolver();
+        } finally {
+            calls.counts = null;
+        }
+    }
+
+    static void borrowedConnection(RowSetMetaDataImpl meta) throws Exception {
+        RowSetWriterProbe first = new RowSetWriterProbe(), second = new RowSetWriterProbe();
+        Connection a = (Connection)Drivers.create(Connection.class, first);
+        Connection b = (Connection)Drivers.create(Connection.class, second);
+        CachedRowSet rows = RowSetProvider.newFactory().createCachedRowSet();
+        javax.sql.RowSetInternal internal = (javax.sql.RowSetInternal)rows;
+        rows.setMetaData(meta);
+        rows.setTableName("ITEMS");
+        rows.moveToInsertRow();
+        rows.updateInt(1, 1);
+        rows.updateInt(2, 1);
+        rows.updateString(3, "old");
+        rows.insertRow();
+        rows.moveToCurrentRow();
+        rows.acceptChanges(a);
+        check(internal.getConnection() == a && rows.first());
+        rows.updateString(3, "new");
+        rows.updateRow();
+        second.commitFails = true;
+        try { rows.acceptChanges(b); throw new AssertionError("commit accepted"); }
+        catch (SyncProviderException expected) {
+            check(!expected.getSyncResolver().nextConflict());
+        }
+        check(internal.getConnection() == b && second.autoCommit && second.rollbacks == 1);
+        check(rows.first() && rows.rowUpdated() && rows.columnUpdated(3));
+        second.commitFails = false;
+        rows.acceptChanges();
+        check(first.writes == 1 && first.commits == 1 && first.rollbacks == 0);
+        check(second.writes == 2 && second.closes == 2 && second.commits == 1);
+        check(second.parameters.equals(Arrays.asList("new", 1, 1, "old")));
+        check(internal.getConnection() == b && rows.first() && !rows.rowUpdated());
+    }
+
+    static void multipleConflicts(RowSetMetaDataImpl meta) throws Exception {
+        RowSetWriterProbe calls = new RowSetWriterProbe();
+        Connection db = (Connection)Drivers.create(Connection.class, calls);
+        CachedRowSet rows = RowSetProvider.newFactory().createCachedRowSet();
+        rows.setMetaData(meta);
+        rows.setTableName("ITEMS");
+        for (int id = 1; id <= 4; id++) {
+            rows.moveToInsertRow();
+            rows.updateInt(1, id);
+            rows.updateInt(2, 0);
+            rows.updateString(3, "original");
+            rows.insertRow();
+            rows.moveToCurrentRow();
+        }
+        rows.acceptChanges(db);
+        check(rows.next());
+        rows.updateString(3, "first");
+        rows.updateRow();
+        check(rows.next());
+        rows.updateString(3, "discarded");
+        rows.updateRow();
+        rows.refreshRow();
+        rows.updateRow();
+        check(!rows.rowUpdated() && !rows.columnUpdated(3));
+        check("original".equals(rows.getString(3)));
+        rows.deleteRow();
+        rows.setShowDeleted(true);
+        rows.undoDelete();
+        rows.setShowDeleted(false);
+        check(!rows.rowDeleted() && rows.next());
+        rows.updateString(3, "third");
+        rows.updateRow();
+        check(rows.next());
+        rows.deleteRow();
+
+        // Row 2 was restored and must issue no SQL. Row 3 matched.
+        SyncResolver r = conflicts(rows, db, calls, 0, 1, 0);
+        check(!r.previousConflict() && r.getRow() == 0 && r.getStatus() == SyncResolver.NO_ROW_CONFLICT);
+        check(r.nextConflict() && r.getRow() == 1 && r.getStatus() == SyncResolver.UPDATE_ROW_CONFLICT);
+        check(r.nextConflict() && r.getRow() == 4 && r.getStatus() == SyncResolver.DELETE_ROW_CONFLICT);
+        check(!r.nextConflict() && !r.nextConflict() && r.getRow() == 0);
+        check(r.getStatus() == SyncResolver.NO_ROW_CONFLICT);
+        check(r.previousConflict() && r.getRow() == 4);
+        check(r.previousConflict() && r.getRow() == 1);
+        check(!r.previousConflict() && !r.previousConflict());
+
+        // Ambiguous counts and driver exceptions stop the batch immediately.
+        // Earlier row conflicts survive. A transport error is not a conflict.
+        for (int failure : new int[]{2, -1, -2}) {
+            SyncResolver mixed = conflicts(rows, db, calls, 0, failure);
+            check(mixed.nextConflict() && mixed.getRow() == 1);
+            if (failure != -2) check(mixed.nextConflict() && mixed.getRow() == 3);
+            check(!mixed.nextConflict());
+        }
+        int writes = calls.writes;
+        rows.acceptChanges(db);
+        check(calls.writes == writes + 3 && calls.commits == 2 && rows.size() == 3);
+        check(r.nextConflict() && r.getRow() == 1 && r.nextConflict() && r.getRow() == 4);
+    }
+
     public static void main(String[] args) throws Exception {
         RowSetWriterProbe calls = new RowSetWriterProbe();
-        Connection db = (Connection)calls.proxy(Connection.class);
+        Connection db = (Connection)Drivers.create(Connection.class, calls);
         CachedRowSet rows = RowSetProvider.newFactory().createCachedRowSet();
         RowSetMetaDataImpl meta = new RowSetMetaDataImpl();
         meta.setColumnCount(3);
@@ -64,6 +202,8 @@ public class RowSetWriterProbe implements InvocationHandler {
             meta.setColumnName(i, i == 1 ? "A" : i == 2 ? "B" : "LABEL");
             meta.setColumnType(i, i == 3 ? Types.VARCHAR : Types.INTEGER);
         }
+        borrowedConnection(meta);
+        multipleConflicts(meta);
         rows.setMetaData(meta);
         rows.setKeyColumns(new int[]{1,2});
         rows.setTableName("ITEMS");
@@ -105,6 +245,110 @@ public class RowSetWriterProbe implements InvocationHandler {
         check(calls.parameters.equals(Arrays.asList(1,3,"O'Brien")));
         check(rows.size() == 0 && calls.commits == 3 && calls.autoCommit);
         check(calls.writes == 7 && calls.closes == 7);
+        check(calls.metadataCalls == 0);
+        meta.setSchemaName(1, " sales ");
+        meta.setCatalogName(1, " retail ");
+        rows.moveToInsertRow();
+        rows.updateInt(1, 4);
+        rows.updateInt(2, 5);
+        rows.updateString(3, "new");
+        rows.insertRow();
+        rows.moveToCurrentRow();
+        rows.acceptChanges(db);
+        check(calls.sql.equals("INSERT INTO retail.sales.ITEMS (A, B, LABEL) VALUES (?, ?, ?)"));
+        check(rows.next());
+        rows.deleteRow();
+        int writes = calls.writes;
+        calls.prefix = false;
+        calls.separator = " ; ";
+        try { rows.acceptChanges(db); throw new AssertionError("invalid catalog separator"); }
+        catch (SyncProviderException expected) { check(calls.writes == writes); }
+        calls.separator = ":";
+        meta.setSchemaName(1, "bad.schema");
+        try { rows.acceptChanges(db); throw new AssertionError("invalid schema"); }
+        catch (SyncProviderException expected) { check(calls.writes == writes); }
+        meta.setSchemaName(1, "sales");
+        rows.acceptChanges(db);
+        check(calls.sql.equals("DELETE FROM sales.ITEMS:retail WHERE A = ? AND B = ? AND LABEL = ?"));
+        check(rows.size() == 0 && calls.autoCommit);
+        // Exercise the same names in each statement, including the WHERE clause.
+        meta.setSchemaName(1, "販売");
+        meta.setCatalogName(1, "");
+        meta.setColumnName(2, "line-no");
+        meta.setColumnName(3, "表示 名");
+        rows.setTableName("Order Items");
+        rows.moveToInsertRow();
+        rows.updateInt(1, 7);
+        rows.updateInt(2, 8);
+        rows.updateString(3, "old");
+        rows.insertRow();
+        rows.moveToCurrentRow();
+        int prepares = calls.prepares;
+        for (String quote : new String[]{null, " ", "x", "\"\""}) {
+            calls.quote = quote;
+            try { rows.acceptChanges(db); throw new AssertionError("invalid quote"); }
+            catch (SyncProviderException expected) {
+                check(calls.prepares == prepares && calls.autoCommit);
+            }
+        }
+        calls.quote = "\"";
+        for (String column : new String[]{"bad.name", "a\"b", "a`b", "a;b", "a\nb", ""}) {
+            meta.setColumnName(3, column);
+            try { rows.acceptChanges(db); throw new AssertionError(column); }
+            catch (SyncProviderException expected) { check(calls.prepares == prepares); }
+        }
+        meta.setColumnName(3, "表示 名");
+        int lookups = calls.metadataCalls, quotes = calls.quoteCalls;
+        rows.acceptChanges(db);
+        check(calls.metadataCalls == lookups+1 && calls.quoteCalls == quotes+1);
+        String table = "\"販売\".\"Order Items\"";
+        check(calls.sql.equals("INSERT INTO "+table+" (A, \"line-no\", \"表示 名\") VALUES (?, ?, ?)"));
+        check(calls.parameters.equals(Arrays.asList(7,8,"old")));
+        System.out.println(calls.sql);
+        check(rows.next());
+        rows.updateString(3, "new");
+        rows.updateRow();
+        rows.acceptChanges(db);
+        String where = " WHERE A = ? AND \"line-no\" = ? AND \"表示 名\" = ?";
+        check(calls.sql.equals("UPDATE "+table+" SET \"表示 名\" = ?"+where));
+        check(calls.parameters.equals(Arrays.asList("new",7,8,"old")));
+        System.out.println(calls.sql);
+        check(rows.next());
+        rows.deleteRow();
+        rows.acceptChanges(db);
+        check(calls.sql.equals("DELETE FROM "+table+where));
+        check(calls.parameters.equals(Arrays.asList(7,8,"new")));
+        System.out.println(calls.sql);
+        calls.quote = "`";
+        meta.setCatalogName(1, "shop-db");
+        rows.moveToInsertRow();
+        rows.updateInt(1, 9);
+        rows.updateInt(2, 10);
+        rows.updateNull(3);
+        rows.insertRow();
+        rows.moveToCurrentRow();
+        lookups = calls.metadataCalls;
+        rows.acceptChanges(db);
+        check(calls.metadataCalls == lookups+1);
+        check(calls.sql.equals("INSERT INTO `販売`.`Order Items`:`shop-db` (A, `line-no`, `表示 名`) VALUES (?, ?, ?)"));
+        check(rows.next());
+        rows.deleteRow();
+        calls.executionError = new SQLIntegrityConstraintViolationException("referenced");
+        conflict(rows, db, SyncResolver.DELETE_ROW_CONFLICT);
+        calls.executionError = new SQLIntegrityConstraintViolationException("foreign key", "HY000");
+        conflict(rows, db, SyncResolver.DELETE_ROW_CONFLICT);
+        calls.executionError = new SQLException("unavailable", "08006");
+        calls.rollbackFails = true;
+        try { rows.acceptChanges(db); throw new AssertionError("connection failure"); }
+        catch (SyncProviderException expected) {
+            check(!expected.getSyncResolver().nextConflict());
+            check(!calls.autoCommit);
+        }
+        calls.rollbackFails = false;
+        db.rollback();
+        calls.executionError = null;
+        rows.acceptChanges(db);
+        check(rows.size() == 0 && !calls.autoCommit);
         System.out.println("PASS RowSetWriterProbe");
     }
 }

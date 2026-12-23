@@ -10,6 +10,17 @@ use super::{
 use crate::runtime_cli::MutexExt;
 use std::sync::Mutex;
 
+// Combine an outline and its decorations using the same non-zero fill
+// operation as Area.add. Normalize overlapping lines even on empty glyphs.
+pub(super) fn union_outline(ink: &mut Path, lines: &Path) {
+    if ink.commands.is_empty() {
+        ink.commands.clone_from(&lines.commands);
+        area::apply(ink, None, 0);
+    } else {
+        area::apply(ink, Some(lines), 1);
+    }
+}
+
 fn current(path: &Path) -> Option<[f64; 2]> {
     let seg = path.commands.last()?;
     if seg.kind == 4 {

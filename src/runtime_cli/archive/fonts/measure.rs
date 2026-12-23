@@ -12,72 +12,43 @@ pub(super) fn link<T: 'static>(l: &mut Linker<T>) -> Result<()> {
     l.func_wrap(
         abi::MODULE,
         Import::FontCodes.name(),
-        |mut c: Caller<'_, T>,
-         h: Handle,
-         array: GuestArray,
-         size: f32,
-         fractional: i32|
-         -> Result<_> {
-            let mut codes = vec![0; array.len(&mut c)? as usize];
-            array.copy_i32_range_to_slice(&mut c, 0, &mut codes)?;
-            let (strike, size) = Strike::load(&c, &h, size)?;
-            let face = &strike.face;
-            let mut advances = face.advances(size, fractional != 0);
-            let mut x = 0.;
-            let mut glyphs = Vec::with_capacity(codes.len());
-            for (i, id) in codes.into_iter().enumerate() {
-                let advance = if id == 0xffff || id == 0xfffe {
-                    0.
-                } else {
-                    face.advance(
-                        if id >= 0 && id < face.count() {
-                            id as u32
-                        } else {
-                            0
-                        },
-                        size,
-                    )
-                };
-                let advance = advances.adjust(id, advance);
-                glyphs.push(Glyph {
-                    id,
-                    x,
-                    y: 0.,
-                    cluster: i as i32,
-                    advance,
-                });
-                x += advance;
-            }
-            let run = vector::with_matrix(face, glyphs, x, size, 0, &strike, fractional != 0);
-            ExternRef::new(&mut c, run)
+        |c: Caller<'_, T>, h: Handle, array: GuestArray, size: f32, fractional: i32| {
+            font_codes(c, h, array, size, fractional, 0.)
         },
     )?;
     l.func_wrap(
         abi::MODULE,
-        Import::FontCoverage.name(),
-        |mut c: Caller<'_, T>,
-         h: Option<Handle>,
-         array: GuestArray,
-         start: i32,
-         len: i32|
-         -> Result<i32> {
-            let text = super::super::char_range(&mut c, &array, start, len)?;
-            if let Some(h) = h {
-                let face = get::<Arc<Face>, _>(&c, &h)?;
-                let mut i = start;
-                for ch in char::decode_utf16(text) {
-                    let Ok(ch) = ch else { return Ok(i) };
-                    if face.glyph(ch as u32) == 0 {
-                        return Ok(i);
-                    }
-                    i += ch.len_utf16() as i32;
-                }
-                Ok(-1)
-            } else {
-                Ok(i32::from(text.into_iter().any(complex)))
-            }
-        },
+        Import::FontCodesTracked.name(),
+        font_codes::<T>,
     )?;
+    for (import, prefer_cmap) in [(Import::FontCoverage, false), (Import::FontCoverageCmap, true)] {
+        l.func_wrap(
+            abi::MODULE,
+            import.name(),
+            move |mut c: Caller<'_, T>,
+             h: Option<Handle>,
+             array: GuestArray,
+             start: i32,
+             len: i32|
+             -> Result<i32> {
+                let text = super::super::char_range(&mut c, &array, start, len)?;
+                if let Some(h) = h {
+                    let face = get::<Arc<Face>, _>(&c, &h)?;
+                    let mut i = start;
+                    for ch in char::decode_utf16(text) {
+                        let Ok(ch) = ch else { return Ok(i) };
+                        if face.direct_glyph(ch as u32, prefer_cmap) == 0 {
+                            return Ok(i);
+                        }
+                        i += ch.len_utf16() as i32;
+                    }
+                    Ok(-1)
+                } else {
+                    Ok(i32::from(text.into_iter().any(complex)))
+                }
+            },
+        )?;
+    }
     l.func_wrap(
         abi::MODULE,
         Import::FontBounds.name(),
@@ -95,6 +66,53 @@ pub(super) fn link<T: 'static>(l: &mut Linker<T>) -> Result<()> {
         font_bounds::<T>,
     )?;
     Ok(())
+}
+
+fn font_codes<T>(
+    mut c: Caller<'_, T>,
+    h: Handle,
+    array: GuestArray,
+    size: f32,
+    fractional: i32,
+    tracking: f32,
+) -> Result<Handle> {
+    let mut codes = vec![0; array.len(&mut c)? as usize];
+    array.copy_i32_range_to_slice(&mut c, 0, &mut codes)?;
+    let (strike, size) = Strike::load(&c, &h, size)?;
+    let face = &strike.face;
+    let mut advances = face.advances(size, fractional != 0);
+    let mut x = 0.;
+    let mut glyphs = Vec::with_capacity(codes.len());
+    for (i, id) in codes.into_iter().enumerate() {
+        // The guest retains the original codes for queries. All strike,
+        // outline, equality and rendering operations use validated IDs.
+        let id = if matches!(id, 0xfffe | 0xffff) || (0..face.count()).contains(&id) {
+            id
+        } else {
+            0
+        };
+        let advance = advances.adjust(id, face.advance(id as u32, size));
+        glyphs.push(Glyph {
+            id,
+            x,
+            y: 0.,
+            cluster: i as i32,
+            advance,
+        });
+        x += advance;
+    }
+    let run = vector::with_matrix(
+        face,
+        glyphs,
+        x,
+        size,
+        0,
+        &strike,
+        fractional != 0,
+        tracking,
+        false,
+    );
+    ExternRef::new(&mut c, run)
 }
 
 fn font_bounds<T>(
@@ -122,7 +140,7 @@ fn font_bounds<T>(
             .map(|id| face.advance(id as u32, size).round())
             .fold(0.0, f32::max)
     } else if delta != 0.
-        || fractional & !1 != 0
+        || fractional & !(1 | abi::font_features::SPACE_FOR_IGNORABLES) != 0
         || text
             .iter()
             .copied()
@@ -139,7 +157,10 @@ fn font_bounds<T>(
     } else {
         text.iter()
             .map(|ch| {
-                let id = face.glyph(*ch as u32);
+                let id = face.direct_glyph(
+                    *ch as u32,
+                    fractional & abi::font_features::SPACE_FOR_IGNORABLES != 0,
+                );
                 strike::project(
                     advances.adjust(id as i32, face.advance(id, size)),
                     sx,

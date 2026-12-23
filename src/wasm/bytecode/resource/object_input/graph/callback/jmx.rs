@@ -109,3 +109,59 @@ pub(super) fn descriptors<R: Read + Seek>(
     }
     Ok(())
 }
+
+// The two remote notification containers use default fields on the wire,
+// but their readObject methods enforce the same invariants as construction.
+pub(super) fn restore_notification<R: Read + Seek>(
+    kind: Builtin,
+    class: u32,
+    object: u32,
+    linker: &mut Linker<R>,
+    code: &mut Vec<W<'static>>,
+) -> Result<()> {
+    if kind == metadata::REMOTE_NOTIFICATIONS[0] {
+        for (slot, message) in [
+            (0, "Invalid notification: null"),
+            (1, "Invalid listener ID: null"),
+        ] {
+            field(class, slot, object, code);
+            code.extend([W::RefIsNull, W::If(BlockType::Empty)]);
+            fail(INVALID_OBJECT, message, linker, code);
+            code.push(W::End);
+        }
+        return Ok(());
+    }
+    field(class, 2, object, code);
+    code.extend([W::RefIsNull, W::If(BlockType::Empty)]);
+    fail(INVALID_OBJECT, "Notifications null", linker, code);
+    code.push(W::End);
+    for slot in [0, 1] {
+        field(class, slot, object, code);
+        code.extend([W::I64Const(0), W::I64LtS]);
+    }
+    code.extend([W::I32Or, W::If(BlockType::Empty)]);
+    fail(INVALID_OBJECT, "Bad sequence numbers", linker, code);
+    code.push(W::End);
+    // A second object in the stream can retain the original array.
+    let array = linker
+        .classes
+        .load("[Ljavax/management/remote/TargetedNotification;")?;
+    field(class, 2, object, code);
+    code.extend([
+        cast(array),
+        W::ArrayLen,
+        W::If(BlockType::Empty),
+        W::LocalGet(object),
+        cast(class),
+    ]);
+    field(class, 2, object, code);
+    code.extend([
+        W::Call(linker.object_clone()),
+        W::StructSet {
+            struct_type_index: class,
+            field_index: 2,
+        },
+        W::End,
+    ]);
+    Ok(())
+}

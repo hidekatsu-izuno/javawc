@@ -26,13 +26,30 @@ for ns in jakarta javax; do
     javac --release 17 -cp "$cp" -d "$app/WEB-INF/classes" "$root/ServletUnresolvedResource.java"
     javac --release 17 -cp "$cp" -d "$root/ref" tests/fixtures/ServletReferenceServer.java
     echo '<web-app/>' >"$app/WEB-INF/web.xml"
-    jar cf "$root/app.war" -C "$app" .
     for path in plain explicit db; do
-        echo "$ns $path"
-        if ! BASE="$root/tomcat-$path" REFERENCE_CP="$root/ref:$cp" python3 tests/fixtures/serve_injection.py "$work/reference" "$root/app.war" "/$path" >"$root/out" 2>&1; then
-            grep -oE 'RuntimeError: .{0,30}|NameNotFoundException.{0,140}|NamingException.{0,150}' "$root/out" || { head -c 400 "$root/out"; exit 1; }
-        else
-            cat "$root/out"
+        dest="$root/$path/WEB-INF/classes/probe"
+        mkdir -p "$dest"
+        cp "$app/WEB-INF/web.xml" "$root/$path/WEB-INF/"
+        prefix="$app/WEB-INF/classes/probe/ServletUnresolvedResource"
+        cp "$prefix.class" "$prefix\$Base.class" "$prefix\$${path^}.class" "$dest/"
+        jar cf "$root/app.war" -C "$root/$path" .
+        # The embedded Tomcat classpath lacks DBCP. This checks the
+        # unbound deployment only, never an actual database connection.
+        if BASE="$root/tomcat-$path" REFERENCE_CP="$root/ref:$cp" python3 tests/fixtures/serve_injection.py "$work/reference" "$root/app.war" "/$path" >"$root/out" 2>&1; then
+            echo "Unexpected Tomcat success: $ns $path"; exit 1
         fi
+        grep -Fq 'RuntimeError: (500,' "$root/out" || { cat "$root/out"; exit 1; }
+        if [[ $path == db ]]; then
+            grep -q 'NamingException' "$root/out"
+        else
+            grep -q 'NameNotFoundException' "$root/out"
+        fi
+        "$cli" wasm "$root/app.war" -o "$root/$path.wasm"
+        if python3 tests/fixtures/serve_injection.py "$cli" "$root/$path.wasm" "/$path" >"$root/out" 2>&1; then
+            [[ $path == plain ]] && grep -Fxq initial "$root/out" || { cat "$root/out"; exit 1; }
+        else
+            [[ $path != plain ]] && grep -Fq 'RuntimeError: (500,' "$root/out" || { cat "$root/out"; exit 1; }
+        fi
+        echo "PASS $ns $path"
     done
 done

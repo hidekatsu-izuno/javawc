@@ -36,10 +36,11 @@ const CLOSING: u32 = ERROR + 1;
 const CHARSET: u32 = CLOSING + 1;
 const FORMATTER: u32 = CHARSET + 1;
 const LEGACY_SEPARATOR: u32 = FORMATTER + 1;
+pub(super) const PRINT_LOCK: u32 = LEGACY_SEPARATOR + 1;
 
 const I32: ValType = ValType::I32;
 const EXTERN: ValType = ValType::Ref(RefType::EXTERNREF);
-pub(super) const FIELDS: &[ValType] = &[I32, EXTERN, I32, I32, I32, PAYLOAD, PAYLOAD, PAYLOAD];
+pub(super) const FIELDS: &[ValType] = &[I32, EXTERN, I32, I32, I32, PAYLOAD, PAYLOAD, PAYLOAD, PAYLOAD];
 
 pub(super) const RANGE: &str = "([BII)V";
 
@@ -383,7 +384,7 @@ impl Method {
     }
 }
 
-pub(super) fn console(class: u32, stream: i32, code: &mut Vec<W<'static>>) {
+pub(super) fn console(class: u32, stream: i32, release: u16, code: &mut Vec<W<'static>>) {
     code.extend([
         W::RefNull(NULL_REF),
         W::I32Const(0),
@@ -395,6 +396,11 @@ pub(super) fn console(class: u32, stream: i32, code: &mut Vec<W<'static>>) {
         W::RefNull(NULL_REF),
         W::RefNull(NULL_REF),
         W::RefNull(NULL_REF),
+        if release == 21 {
+            W::StructNewDefault(super::classes::OBJECT)
+        } else {
+            W::RefNull(NULL_REF)
+        },
         W::StructNew(class),
     ]);
 }
@@ -498,6 +504,27 @@ fn init<R: Read + Seek>(
             W::StructSet {
                 struct_type_index: class,
                 field_index: LEGACY_SEPARATOR,
+            },
+        ]);
+    }
+    // JDK 21 uses an internal lock for exact PrintStreams. Subclasses
+    // retain receiver synchronization for compatibility with overrides.
+    if linker.classes.target_release() == 21 {
+        code.extend([
+            W::LocalGet(0),
+            cast(class),
+            W::LocalGet(0),
+            W::Call(linker.object_class_function()),
+            W::Call(linker.class_mirror(class).1),
+            W::RefEq,
+            W::If(BlockType::Result(PAYLOAD)),
+            W::StructNewDefault(linker.builtin_instance(Builtin::Object)),
+            W::Else,
+            W::LocalGet(0),
+            W::End,
+            W::StructSet {
+                struct_type_index: class,
+                field_index: PRINT_LOCK,
             },
         ]);
     }

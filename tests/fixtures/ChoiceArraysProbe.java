@@ -2,6 +2,7 @@ import java.text.ChoiceFormat;
 
 public class ChoiceArraysProbe {
     public static void main(String[] args) {
+        System.out.println(new ChoiceFormat(" 0x1.0p-1D #half|1f#one|0x1p1#two").toPattern());
         double[] limits = {0, 1, ChoiceFormat.nextDouble(1)};
         String[] labels = {"zero", "one", "many"};
         ChoiceFormat format = new ChoiceFormat(limits, labels);

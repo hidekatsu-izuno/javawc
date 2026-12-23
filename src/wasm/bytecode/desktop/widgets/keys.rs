@@ -20,6 +20,7 @@ const MODIFIERS: [(&str, i32, i32); 8] = [
 ];
 #[derive(Clone, Copy)]
 pub(in crate::wasm::bytecode) enum Op {
+    KeyText,
     New(bool),
     Typed,
     Boxed,
@@ -54,9 +55,12 @@ impl Op {
     pub(super) fn access(self) -> u16 {
         match self {
             Self::New(_) => PROTECTED,
-            Self::Typed | Self::Boxed | Self::Code(_) | Self::Parse | Self::Event => {
-                PUBLIC | STATIC
-            }
+            Self::KeyText
+            | Self::Typed
+            | Self::Boxed
+            | Self::Code(_)
+            | Self::Parse
+            | Self::Event => PUBLIC | STATIC,
             _ => PUBLIC,
         }
     }
@@ -67,6 +71,51 @@ impl Op {
         c: &mut Vec<W<'static>>,
     ) -> Result<Vec<ValType>> {
         match self {
+            Self::KeyText => {
+                for (name, code) in codes(l.classes.target_release()) {
+                    if name == "UNDEFINED" || name == "SEPARATER" {
+                        continue;
+                    }
+                    c.extend([
+                        LocalGet(0),
+                        I32Const(code),
+                        I32Eq,
+                        If(E),
+                        literal(&key_label(name), l),
+                        Return,
+                        End,
+                    ]);
+                }
+                c.extend([
+                    LocalGet(0),
+                    I32Const(0x01000000),
+                    I32And,
+                    If(E),
+                    LocalGet(0),
+                    I32Const(0xffff),
+                    I32And,
+                    Call(static_call(
+                        class,
+                        Builtin::String,
+                        "valueOf",
+                        "(C)Ljava/lang/String;",
+                        l,
+                    )?),
+                    Return,
+                    End,
+                    literal("Unknown keyCode: 0x", l),
+                    LocalGet(0),
+                    I32Const(16),
+                    Call(static_call(
+                        class,
+                        Builtin::Wrapper(Primitive::Int),
+                        "toString",
+                        "(II)Ljava/lang/String;",
+                        l,
+                    )?),
+                    Call(l.concatenate_strings(2)),
+                ]);
+            }
             Self::New(full) => {
                 if full {
                     for i in 0..4 {
@@ -418,4 +467,43 @@ fn parse<R: Read + Seek>(class: u32, l: &mut Linker<R>, c: &mut Vec<W<'static>>)
     ));
     c.extend([End, End]);
     Ok(())
+}
+
+// Most English display names are the VK constant split into words.
+fn key_label(name: &str) -> String {
+    if let Some(digit) = name.strip_prefix("NUMPAD") {
+        return format!("NumPad-{digit}");
+    }
+    match name {
+        "BACK_SPACE" => "Backspace",
+        "PRINTSCREEN" => "Print Screen",
+        "BRACELEFT" => "Left Brace",
+        "BRACERIGHT" => "Right Brace",
+        "QUOTEDBL" => "Double Quote",
+        "EURO_SIGN" => "Euro",
+        "DEAD_ABOVEDOT" => "Dead Above Dot",
+        "DEAD_ABOVERING" => "Dead Above Ring",
+        "DEAD_DOUBLEACUTE" => "Dead Double Acute",
+        "NONCONVERT" => "No Convert",
+        "MODECHANGE" => "Mode Change",
+        "FULL_WIDTH" => "Full-Width",
+        "HALF_WIDTH" => "Half-Width",
+        "INPUT_METHOD_ON_OFF" => "Input Method On/Off",
+        "MULTIPLY" => "NumPad *",
+        "ADD" => "NumPad +",
+        "SEPARATOR" => "NumPad ,",
+        "SUBTRACT" => "NumPad -",
+        "DECIMAL" => "NumPad .",
+        "DIVIDE" => "NumPad /",
+        _ => {
+            return name
+                .strip_prefix("KP_")
+                .unwrap_or(name)
+                .split('_')
+                .map(|s| format!("{}{}", &s[..1], s[1..].to_ascii_lowercase()))
+                .collect::<Vec<_>>()
+                .join(" ");
+        }
+    }
+    .to_owned()
 }

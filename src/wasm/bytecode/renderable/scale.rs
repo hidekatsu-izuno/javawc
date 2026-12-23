@@ -323,27 +323,112 @@ pub(in crate::wasm::bytecode) fn instance<T: Read + Seek>(
         Call(init),
         F32Const(0.5.into()),
         LocalGet(5),
-        NIL,
-        StructNew(l.builtin_instance(B(ToolkitImage))),
     ]);
+    url_image::toolkit_image(l, c);
     Ok(vec![R, R])
 }
 
-// The draw path needs a concrete surface. URL sources already decode to one.
-// For a filter chain, request ARGB once and cache the first completed frame.
+const SURFACE: u32 = 1;
+pub(super) const READER: u32 = 2;
+// FRAMEBITS remains set when the last frame is followed by ALLBITS.
+pub(in crate::wasm::bytecode) const STATUS: u32 = 3;
+pub(super) const LAST_WIDTH: u32 = 5;
+pub(super) const LAST_HEIGHT: u32 = 6;
+
+pub(in crate::wasm::bytecode) fn streaming<T: Read + Seek>(
+    class: u32,
+    image: u32,
+    l: &mut Linker<T>,
+    c: &mut Code,
+) {
+    let grab = l.classes.load_builtin(B(Grabber));
+    field(class, READER, image, c);
+    c.extend([RefIsNull, If(BlockType::Result(I)), I32Const(0), Else]);
+    field(class, READER, image, c);
+    c.extend([
+        cast(grab),
+        StructGet {
+            struct_type_index: grab,
+            field_index: grabber::STREAM,
+        },
+        End,
+    ]);
+}
+
+pub(super) fn flush<T: Read + Seek>(
+    class: u32,
+    l: &mut Linker<T>,
+    c: &mut Code,
+) -> Result<Vec<ValType>> {
+    url_image::invalidate(class, 1, l, c)?;
+    // WIDTH, HEIGHT and PROPERTIES survive flush, including when the
+    // subsequent load fails. Keep only dimensions, not the old raster.
+    field(class, SURFACE, 0, c);
+    c.extend([LocalTee(1), RefIsNull, I32Eqz, If(EMPTY)]);
+    for (slot, name) in [(LAST_WIDTH, "getWidth"), (LAST_HEIGHT, "getHeight")] {
+        c.extend([
+            LocalGet(0),
+            cast(class),
+            LocalGet(1),
+            call(Builtin::Desktop(Desktop::BufferedImage), name, "()I", l)?,
+            set(class, slot),
+        ]);
+    }
+    c.extend([End, LocalGet(0), cast(class)]);
+    field(class, STATUS, 0, c);
+    c.extend([I32Const(7), I32And, set(class, STATUS)]);
+    field(class, READER, 0, c);
+    c.push(LocalSet(1));
+    for slot in [READER, SURFACE] {
+        c.extend([LocalGet(0), cast(class), NIL, set(class, slot)]);
+    }
+    c.extend([
+        LocalGet(1),
+        RefIsNull,
+        I32Eqz,
+        If(EMPTY),
+        LocalGet(1),
+        call(B(Grabber), "abortGrabbing", "()V", l)?,
+        Else,
+        LocalGet(0),
+        I32Const(128),
+        I32Const(-1),
+        I32Const(-1),
+        I32Const(-1),
+        I32Const(-1),
+        call(B(ToolkitImage), observer::UPDATE, observer::UPDATE_DESC, l)?,
+        End,
+    ]);
+    Ok(vec![R])
+}
+
+// Keep a single consumer across animated frames. Coalesce partial row
+// updates until the next draw, reusing the same ARGB surface.
 pub(super) fn decode<T: Read + Seek>(
     class: u32,
     l: &mut Linker<T>,
     c: &mut Code,
 ) -> Result<Vec<ValType>> {
     let url = l.classes.load_builtin(B(UrlSource));
-    field(class, 1, 0, c);
+    let (grab, init) = collections::constructor(
+        class,
+        B(Grabber),
+        "(Ljava/awt/image/ImageProducer;IIII[III)V",
+        l,
+    )?;
+    let image = Builtin::Desktop(Desktop::BufferedImage);
+    let (buf, new_image) = collections::constructor(class, image, "(III)V", l)?;
+    // A callback may draw the image while startProduction is running.
+    // Share the current reader without starting another production cycle.
+    field(class, READER, 0, c);
+    c.extend([LocalTee(3), RefIsNull, If(EMPTY)]);
+    field(class, SURFACE, 0, c);
     c.extend([
-        LocalTee(1),
+        LocalTee(2),
         RefIsNull,
         I32Eqz,
         If(EMPTY),
-        LocalGet(1),
+        LocalGet(2),
         Return,
         End,
     ]);
@@ -355,16 +440,10 @@ pub(super) fn decode<T: Read + Seek>(
         LocalGet(1),
         call(B(UrlSource), "decode", url_image::DECODE, l)?,
         LocalSet(2),
-        Else,
     ]);
-    let (grab, init) = collections::constructor(
-        class,
-        B(Grabber),
-        "(Ljava/awt/image/ImageProducer;IIII[III)V",
-        l,
-    )?;
-    let image = Builtin::Desktop(Desktop::BufferedImage);
-    let (buf, new_image) = collections::constructor(class, image, "(III)V", l)?;
+    assign(class, SURFACE, 2, c);
+    url_image::publish(class, l, c)?;
+    c.extend([LocalGet(2), Return, End]);
     c.extend([
         StructNewDefault(grab),
         LocalTee(3),
@@ -378,24 +457,83 @@ pub(super) fn decode<T: Read + Seek>(
         I32Const(0),
         Call(init),
         LocalGet(3),
-        call(B(Grabber), "grabPixels", "()Z", l)?,
+        cast(grab),
+        I32Const(1),
+        set(grab, grabber::STREAM),
+        LocalGet(3),
+        cast(grab),
+        LocalGet(0),
+        set(grab, grabber::OWNER),
+    ]);
+    assign(class, READER, 3, c);
+    c.extend([LocalGet(3), call(B(Grabber), "grabPixels", "()Z", l)?]);
+    // A nested draw can finish the same image, or a callback can flush it.
+    // In either case do not write the previous reader's pixels back.
+    field(class, READER, 0, c);
+    c.extend([LocalGet(3), RefEq, I32Eqz, If(EMPTY)]);
+    field(class, SURFACE, 0, c);
+    c.extend([
+        Return,
+        End,
+        I32Eqz,
+        If(EMPTY),
+        LocalGet(0),
+        cast(class),
+        NIL,
+        set(class, READER),
+        NIL,
+        Return,
+        End,
+        End,
+    ]);
+    field(class, SURFACE, 0, c);
+    c.push(LocalSet(2));
+    field(grab, grabber::STREAM, 3, c);
+    c.extend([
+        I32Eqz,
+        If(EMPTY),
+        LocalGet(0),
+        cast(class),
+        NIL,
+        set(class, READER),
+        End,
+    ]);
+    // Java2D exposes the first raster at FRAMEBITS or ALLBITS. A draw
+    // during the initial SOMEBITS callbacks leaves the destination alone.
+    field(class, STATUS, 0, c);
+    c.extend([
+        I32Const(16 | 32),
+        I32And,
         I32Eqz,
         If(EMPTY),
         NIL,
         Return,
         End,
-        LocalGet(3),
-        call(B(Grabber), "getWidth", "()I", l)?,
-        LocalSet(4),
-        LocalGet(3),
-        call(B(Grabber), "getHeight", "()I", l)?,
+    ]);
+    field(grab, grabber::DIRTY, 3, c);
+    c.extend([I32Eqz, If(EMPTY), LocalGet(2), Return, End]);
+    field(grab, grabber::WIDTH, 3, c);
+    c.push(LocalSet(4));
+    field(grab, grabber::HEIGHT, 3, c);
+    c.extend([
         LocalSet(5),
+        LocalGet(2),
+        RefIsNull,
+        If(EMPTY),
         StructNewDefault(buf),
         LocalTee(2),
         LocalGet(4),
         LocalGet(5),
         I32Const(2),
         Call(new_image),
+    ]);
+    assign(class, SURFACE, 2, c);
+    c.push(End);
+    c.extend([
+        LocalGet(3),
+        cast(grab),
+        I32Const(0),
+        set(grab, grabber::DIRTY),
         LocalGet(2),
         I32Const(0),
         I32Const(0),
@@ -406,9 +544,7 @@ pub(super) fn decode<T: Read + Seek>(
         I32Const(0),
         LocalGet(4),
         call(image, "setRGB", "(IIII[III)V", l)?,
-        End,
     ]);
-    assign(class, 1, 2, c);
     c.push(LocalGet(2));
-    Ok(vec![R, R, R, I, I])
+    Ok(vec![R, R, R, I, I, I])
 }

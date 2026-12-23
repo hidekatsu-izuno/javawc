@@ -35,6 +35,7 @@ fn application<R: Read + Seek>(
 
 pub(super) fn child<R: Read + Seek>(
     add: bool,
+    moving: bool,
     child: u32,
     manager: u32,
     l: &mut Linker<R>,
@@ -42,6 +43,7 @@ pub(super) fn child<R: Read + Seek>(
 ) -> Result<()> {
     let class = l.classes.load_builtin(COMPONENT);
     put(class, 0, LAYOUT_VALID, I32Const(0), c);
+    validation::if_valid(0, l, c)?;
     application(0, manager, l, c);
     c.push(If(E));
     if add {
@@ -62,6 +64,8 @@ pub(super) fn child<R: Read + Seek>(
             Else,
             LocalGet(2),
             RefTestNonNull(HeapType::Concrete(l.runtime_string())),
+            I32Const(i32::from(moving)),
+            I32Or,
             If(E),
             LocalGet(manager),
             LocalGet(2),
@@ -94,6 +98,7 @@ pub(super) fn child<R: Read + Seek>(
 pub(super) fn invalidate<R: Read + Seek>(l: &mut Linker<R>, c: &mut Vec<W<'static>>) -> Result<()> {
     let class = l.classes.load_builtin(COMPONENT);
     put(class, 0, LAYOUT_VALID, I32Const(0), c);
+    put(class, 0, validation::STATE, I32Const(0), c);
     field(class, LAYOUT, 0, c);
     let ty = l.classes.load_builtin(LM2);
     l.type_test(ty, c);
@@ -119,6 +124,11 @@ pub(super) fn layout<R: Read + Seek>(l: &mut Linker<R>, c: &mut Vec<W<'static>>)
     application(0, 1, l, c);
     c.push(If(E));
     put(class, 0, LAYOUT_VALID, I32Const(1), c);
+    if l.browser.is_some() {
+        c.push(Else);
+        validation::in_layout(class, c);
+        c.extend([If(E), Return, End]);
+    }
     c.extend([
         End,
         LocalGet(1),

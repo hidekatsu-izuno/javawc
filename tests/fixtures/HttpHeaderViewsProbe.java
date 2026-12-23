@@ -38,7 +38,28 @@ public class HttpHeaderViewsProbe {
                 + "/" + headers.firstValue("X-Item-35a") + "/" + headers.allValues("Z"));
     }
 
+    private static void sourceIdentity() {
+        String key = new String("X-Name");
+        String value = new String("value");
+        String[] accepted = new String[2];
+        List<String> source = new java.util.ArrayList<>(List.of(value, " value "));
+        HttpHeaders headers = HttpHeaders.of(Map.of(key, source), (name, text) -> {
+            accepted[0] = name;
+            accepted[1] = text;
+            return true;
+        });
+        source.clear();
+        List<String> snapshot = headers.allValues("x-name");
+        System.out.println("source " + (key == headers.map().keySet().iterator().next())
+                + "/" + (value == headers.firstValue("X-NAME").get())
+                + "/" + (accepted[0] == headers.map().keySet().iterator().next())
+                + "/" + (accepted[1] == snapshot.get(1)) + "/" + (snapshot.get(0) != snapshot.get(1)));
+        try { snapshot.add("bad"); }
+        catch (UnsupportedOperationException e) { System.out.println("immutable " + snapshot); }
+    }
+
     public static void main(String[] args) {
+        sourceIdentity();
         manyHeaders();
         HttpHeaders empty = HttpHeaders.of(Map.of(), (k, v) -> true);
         System.out.println("empty " + (empty.map() == Map.<String, List<String>>of()) + " "

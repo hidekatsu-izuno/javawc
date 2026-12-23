@@ -28,6 +28,54 @@ public class ProxyCacheFieldProbe {
 
     static Method received;
 
+    interface Parent {
+        void read() throws java.io.IOException;
+        void read(int n);
+        static void helper() {}
+    }
+
+    interface Child extends Parent {}
+
+    interface Narrow {
+        void read() throws java.io.FileNotFoundException;
+    }
+
+    static void checkInherited() throws Exception {
+        InvocationHandlerForRead handler = new InvocationHandlerForRead();
+        ClassLoader loader = Child.class.getClassLoader();
+        Child both = (Child) Proxy.newProxyInstance(loader,
+                new Class<?>[]{Child.class, Narrow.class}, handler);
+        Child single = (Child) Proxy.newProxyInstance(loader, new Class<?>[]{Child.class}, handler);
+        try {
+            both.read();
+            throw new AssertionError();
+        } catch (java.lang.reflect.UndeclaredThrowableException e) {
+            System.out.println("narrow " + (e.getCause() == handler.failure)
+                    + " " + (received.getDeclaringClass() == Parent.class));
+        }
+        try {
+            single.read();
+            throw new AssertionError();
+        } catch (java.io.IOException e) {
+            System.out.println("single " + (e == handler.failure));
+        }
+        try {
+            single.read(1);
+            throw new AssertionError();
+        } catch (java.lang.reflect.UndeclaredThrowableException e) {
+            System.out.println("overload " + (e.getCause() == handler.failure));
+        }
+        System.out.println("inherited fields " + single.getClass().getDeclaredFields().length);
+    }
+
+    static class InvocationHandlerForRead implements java.lang.reflect.InvocationHandler {
+        final java.io.IOException failure = new java.io.IOException();
+        public Object invoke(Object proxy, Method method, Object[] args) throws Throwable {
+            received = method;
+            throw failure;
+        }
+    }
+
     static void checkOrder() throws Exception {
         Object proxy = Proxy.newProxyInstance(First.class.getClassLoader(),
                 new Class<?>[]{First.class, StaticOnly.class, Second.class}, (p, m, a) -> { received = m; return 42; });
@@ -74,5 +122,6 @@ public class ProxyCacheFieldProbe {
         }
         System.out.println("handler " + (received != null));
         checkOrder();
+        checkInherited();
     }
 }

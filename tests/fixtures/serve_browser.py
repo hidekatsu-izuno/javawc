@@ -52,6 +52,8 @@ def controls(ws, frames):
         ("choice", 4, "2", "Blue 1"),
         ("list", 4, "2", "Selected 2 1"),
         ("list", 4, "-1", "Selected 1 2"),
+        ("list", 6, "".join(map(chr, [401, 128, 10, 10, 1, 1])), "List blocked"),
+        ("list", 6, "".join(map(chr, [401, 64, 10, 10, 1, 1])), "Activate Second 1 1"),
         ("area", 2, "abc\ndef", "Edit 7"),
         ("scrollbar", 5, "99", "Level 90"),
     ]:
@@ -146,10 +148,24 @@ def window_state(ws, frames):
     frames = send(ws, "frame", 10, "16,24,invalid,140", frames=frames)
     assert node(frames, "frame")[3:7] == ["16", "24", "320", "150"]
 
+    limit = next(s.split("\t")[1] for s in frames if s.endswith("\tLimit"))
+    for expected in [
+        ["6", "true", "35", "25", "710", "440"],
+        ["6", "true", "32", "2147483647", "650", "390"],
+        ["4", "true", "2147483647", "40", "2147483647", "380"],
+        ["0", "true"],
+    ]:
+        ws.send(json.dumps([int(limit), 1, ""]))
+        frames = render(ws)
+        assert node(frames, "frameState")[2:] == expected
+        assert node(frames, "frame")[3:7] == ["16", "24", "320", "150"]
+
     palette = next(s.split("\t")[1] for s in frames if s.endswith("\tPalettes"))
     ws.send(json.dumps([int(palette), 1, ""]))
     frames = render(ws)
-    metadata = [s.split("\t")[-2:] for s in frames if s.startswith("desktop\t")]
+    inherited = [s.split("\t")[2] for s in frames if s.startswith("icon\t")]
+    assert len(inherited) == 3 and len(set(inherited)) == 1
+    metadata = [s.split("\t")[7:9] for s in frames if s.startswith("desktop\t")]
     assert metadata == [["0", "1000000"], ["1", "750000"], ["1", "500000"], ["1", "875000"]], metadata
     tool = next(s.split("\t") for s in frames if s.endswith("\tTool palette"))
     ws.send(json.dumps([int(tool[1]), 10, "16,24,300,140"]))
@@ -170,10 +186,12 @@ def windows(ws, frames):
     assert [editor[10], tools[10]] == ["false", "true"]
     assert editor[3:5] == ["40", "35"] and tools[3:5] == ["280", "75"]
     assert [row[2] for row in labels("desktop")] == ["1", "2"]
+    reopen, pin, target = labels("button")
+    assert node(frames, "focus")[1] == target[1]
     frames = event(editor, 8)
+    assert not labels("focus"), "DOM activation already selected its focus target"
     assert [row[10] for row in labels("frame")] == ["true", "false"]
     assert [row[2] for row in labels("desktop")] == ["2", "1"]
-    reopen, pin, target = labels("button")
     frames = event(pin, 1)
     assert node(frames, "label")[-1] == "Pinned"
     assert [row[10] for row in labels("frame")] == ["true", "false"]
@@ -196,12 +214,20 @@ def windows(ws, frames):
     assert not labels("popup")
     frames = event(reopen, 1)
     assert [row[1] for row in labels("frame")] == [editor[1], tools[1]]
+    assert node(frames, "focus")[1] == target[1]
+    event(pin, 6, chr(1004))
+    event(pin, 6, chr(1005))
+    event(target, 6, chr(1004))
+    frames = event(target, 1)
+    assert not labels("focus")
+    frames = event(target, 1)
+    assert node(frames, "focus")[1] == pin[1]
 
 
 def cards(ws, frames):
     def state():
         return next(row.split("\t")[-1] for row in frames
-                    if row.startswith("label\t") and not row.endswith("Page two"))
+                    if isinstance(row, str) and row.startswith("label\t") and not row.endswith("Page two"))
 
     buttons = {s.split("\t")[-1]: int(s.split("\t")[1])
                for s in frames if s.startswith("button\t")}
@@ -225,9 +251,21 @@ def cards(ws, frames):
         else:
             pane_id = int(node(frames, "scrollpane")[1])
             assert node(frames, "scrollpane")[8] == "true"
+            assert node(frames, "viewport")[1] == str(pane_id)
+            assert any(isinstance(row, bytes) for row in frames)
     assert node(frames, "scroll")[5:] == ["12", "180", "1", "10", "7", "41"]
     frames = send(ws, "scrollpane", 10, "12,240", frames=frames)
     assert state() == "Scroll 240"
+    ws.send(json.dumps([pane_id, 33, [0, 12, 15, 15, 12, 245, 98, 520, 600]]))
+    child_id = next(int(row.split("	")[1]) for row in frames
+                    if isinstance(row, str) and row.startswith("panel	")
+                    and int(row.split("	")[2]) == pane_id)
+    ws.send(json.dumps([0, 12, [[pane_id, cards_id, 4, 4, 260, 110],
+                               [child_id, pane_id, -12, -240, 520, 600]]]))
+    ws.send(json.dumps([buttons["Position"], 1, ""]))
+    frames = render(ws)
+    assert node(frames, "frame")[-1] == "Pages 245x98 520x600 15x12"
+    assert f"patch\t{pane_id}\t260\t110\t21\t14" in frames
 
 
 def gridbag(ws, frames):
@@ -249,6 +287,8 @@ def gridbag(ws, frames):
 
 
 def accessible_text(ws, frames):
+    assert "surface\t" + node(frames, "text")[1] in frames
+    assert any(isinstance(row, bytes) and row.startswith(b"\x89PNG") for row in frames)
     assert node(frames, "edit")[-3:] == ["0", "3", "3"]
     state = {"text": "A😀字", "start": 4, "end": 4, "backward": False}
     frames = send(ws, "text", 2, state, frames=frames)
@@ -260,6 +300,8 @@ def accessible_text(ws, frames):
     frames = send(ws, "area", 2, state, frames=frames)
     frames = send(ws, "button", 1, frames=frames)
     assert node(frames, "label")[-1] == "9-13 at 13 Line edits 1"
+    assert "surface\t" + node(frames, "button")[1] in frames
+    assert any(isinstance(row, bytes) and row.startswith(b"\x89PNG") for row in frames)
     assert node(frames, "edit")[-3:] == ["0", "4", "4"]
 
 
@@ -290,21 +332,31 @@ def styles(ws, frames):
     assert node(render(ws), "label")[-1] == "Width 72 height 23"
     assert node(render(ws), "label")[-1] == "Cleared"
     transform = next(row.split("\t")[1] for row in frames
-                     if row.startswith("button\t") and row.endswith("\tTransform"))
+                     if isinstance(row, str) and row.startswith("button\t") and row.endswith("\tTransform"))
     ws.send(json.dumps([int(transform), 1, ""]))
     query = ws.recv().split("\t")
-    assert query[0:3] == ["metrics", "text64", "1"] and query[4:] == ["Monospaced", "JavaWC"]
+    assert query[0:3] == ["metrics", "text64", "1,0.125,3328"] and query[4:] == ["Monospaced", "JavaWC"]
     # 72.75 and 12.75 must be halved before rounding to a whole pixel.
     ws.send(json.dumps([0, 13, [4656, 18 * 64, 5 * 64]]))
-    assert ws.recv().startswith("metrics\twidths64\t")
+    assert ws.recv().startswith("metrics\twidths64\t1,0.125,3328\t")
     ws.send(json.dumps([0, 13, [816] * 256]))
     scaled = render(ws)
     assert node(scaled, "label")[-1] == "Scaled 36 6 20 -4", scaled
-    spec = next(row.split("\t") for row in scaled if row.startswith("appearance\t" + transform + "\t"))
-    assert spec[7] == "Monospaced"
+    spec = next(row.split("\t") for row in scaled if isinstance(row, str) and row.startswith("appearance\t" + transform + "\t"))
+    assert spec[5] == "1,0.125,3328" and spec[7] == "Monospaced"
     assert list(map(float, spec[8:])) == [0.5, 0, 0, 2 / 3, 0, -7.5], spec
     ws.send(json.dumps([int(transform), 1, ""]))
     assert node(render(ws), "label")[-1] == "Restored"
+    shape = next(row.split("\t")[1] for row in frames
+                 if isinstance(row, str) and row.startswith("button\t") and row.endswith("\tFeatures"))
+    for mode in (1, 2, 3, 4, 5, 0):
+        ws.send(json.dumps([int(shape), 1, ""]))
+        query = ws.recv().split("\t")
+        assert query[:2] == ["metrics", "text"] and query[4:] == ["DejaVu Serif", "AVAV ffi ffi"]
+        gap = {4: .125, 5: -.0625}.get(mode, 0)
+        assert list(map(float, query[2].split(","))) == ([0, gap, min(3, mode) * 64] if mode else [0]), query
+        ws.send(json.dumps([0, 13, [175, 30, 8]]))
+        assert node(render(ws), "label")[-1] == f"Features {mode} width 175"
 
 
 def transfer(ws, frames):
@@ -350,15 +402,50 @@ def keys(ws, frames):
         row = next(r for r in frames if r.startswith(f"input\t{target}\t"))
         return set(row.split("\t")[3].split())
 
-    assert bindings(frames, first) == {"10,0,0,0", "113,64,1,1"}
-    assert bindings(frames, second) == {"113,64,1,1"}
+    assert bindings(frames, first) == {"10,0,0,0", "113,64,1,1", "114,0,0,2"}
+    assert bindings(frames, second) == {"113,64,1,1", "114,0,0,2"}
+    panel = node(frames, "panel")[1]
+    assert "115,0,0,3" in bindings(frames, panel)
+    send(ws, "text", 6, chr(1004), frames=frames)
+    f3 = "".join(map(chr, [401, 0, 114, 65535, 1]))
+    frames = send(ws, "text", 6, f3, frames=frames)
+    assert node(frames, "label")[-1] == "Blocked F3"
+    assert not any(r.startswith("focus\t") for r in frames)
+    frames = send(ws, "text", 6, f3, frames=frames)
+    assert node(frames, "focus")[1] == panel
+    frames = send(ws, "panel", 6, chr(1004), frames=frames)
+    assert node(frames, "label")[-1] == "Outer cycle"
+    frames = send(ws, "panel", 6, chr(9) + chr(3), frames=frames)
+    assert node(frames, "focus")[1] == first
+    frames = send(ws, "text", 6, chr(1004), frames=frames)
+    assert node(frames, "label")[-1] == "Inner cycle"
+    toggle = next(int(row.split("\t")[1]) for row in frames if row.endswith("\tToggle"))
+    ws.send(json.dumps([toggle, 1, ""]))
+    frames = render(ws)
+    mask = int(next(r for r in frames if r.startswith(f"input\t{first}\t")).split("\t")[2])
+    assert mask & 256 and not mask & 128
+    assert mask & 8192
+    for modifiers, expected in [(128, "Stopped Enter"), (64, "Consumed Enter"), (512, "Post Enter")]:
+        payload = "".join(map(chr, [401, modifiers, 10, 10, 1, 1]))
+        frames = send(ws, "text", 6, payload, frames=frames)
+        assert node(frames, "label")[-1] == expected
+    ignored = send(ws, "text", 6, chr(9) + chr(0), frames=frames)
+    assert not any(r.startswith("focus\t") for r in ignored)
+    ws.send(json.dumps([toggle, 1, ""]))
+    frames = render(ws)
+    assert bindings(frames, first) == {"10,0,0,0", "113,64,1,1", "114,0,0,2"}
     send(ws, "text", 6, chr(1004), frames=frames)
     frames = send(ws, "text", 6, chr(9) + chr(0), frames=frames)
     assert node(frames, "focus")[1] == second
+    ws.send(json.dumps([int(second), 6, chr(1004)]))
+    render(ws)
+    ws.send(json.dumps([int(second), 6, chr(9) + chr(1)]))
+    frames = render(ws)
+    assert node(frames, "focus")[1] == first
     frames = send(ws, "button", 1, frames=frames)
     assert node(frames, "label")[-1] == "Reset 0"
     assert bindings(frames, first) == bindings(frames, second) == {
-        "9,0,0,0", "9,128,0,0", "9,64,0,1", "9,192,0,1"
+        "9,0,0,0", "9,128,0,0", "9,64,0,1", "9,192,0,1", "114,0,0,2"
     }
 
 
@@ -380,6 +467,7 @@ def provider(ws, frames):
 
 
 def focus(ws, frames):
+    assert node(frames, "desktop")[-2:] == ["1", "0"]
     first, skip, last = [int(s.split("\t")[1]) for s in frames if s.startswith("text\t")]
     button = int(node(frames, "button")[1])
     assert int(node(frames, "focus")[1]) == first
@@ -409,9 +497,28 @@ def focus(ws, frames):
     traverse(last, 1, first)
     traverse(first, 1, button)
     traverse(button, 0, first)
+    change(first, 1005, last)
+    change(last, 1004, first)
+    for command in ("hide", "dispose", "disable", "override"):
+        state = dict(text=command, start=0, end=0, backward=False)
+        ws.send(json.dumps([last, 1, state]))
+        palette = render(ws)
+        done = int(node(palette, "focus")[1])
+        assert any(row.startswith(f"button\t{done}\t") and row.endswith("\tDone") for row in palette)
+        change(last, 1005, done)
+        change(done, 1004, last)
+        ws.send(json.dumps([done, 1, ""]))
+        target = first if command == "override" else last
+        request = node(render(ws), "focus")
+        assert int(request[1]) == target
+        assert request[2:] == ([] if command == "override" else ["restore"])
+        if command == "disable":
+            change(done, 1005, target)
+        change(target, 1004, done)
 
 
 def component_events(ws, frames):
+    assert len(node(frames, "desktop")) == 11
     field = node(frames, "text")
     row = [int(field[1]), int(field[2]), 8, 8, 120, 32]
     # Dispatch after the last batch. Reading the same geometry twice must
@@ -436,6 +543,11 @@ def component_events(ws, frames):
         assert node(frames, "label")[-1] == expected, frames
         assert (node(frames, "text")[8] == "false") == (suffix == "hide")
         row[2:] = [24, 70, 180, 36]
+    toggle = next(s.split("\t")[1] for s in frames if s.endswith("\tLive resize"))
+    for active in (True, False):
+        ws.send(json.dumps([int(toggle), 1, ""]))
+        frames = render(ws)
+        assert node(frames, "desktop")[11:] == (["1"] if active else [])
 
 
 def direction(ws, frames):
@@ -492,11 +604,19 @@ def paint_wheel(ws, frames):
     frames = click("Noop", frames)
     assert node(frames, "label")[-1] == "Noop"
     assert not any(isinstance(x, bytes) for x in frames)
+    frames = click("Ink", frames)
+    assert f"patch\t{cid}\t200\t120\t60\t20" in frames
+    image, = [r for r in frames if isinstance(r, bytes)]
+    assert struct.unpack_from(">II", image, 16) == (8, 5)
     # Partial repaint(20, 20, 30, 30) clears the badge via a cropped patch.
     frames = click("Clear", frames)
     assert node(frames, "label")[-1] == "Cleared"
     assert f"patch\t{cid}\t200\t120\t20\t20" in frames
     assert next(x for x in frames if isinstance(x, bytes)).startswith(b"\x89PNG")
+    frames = click("Ink", frames)
+    assert f"patch\t{cid}\t200\t120\t68\t20" in frames
+    image, = [r for r in frames if isinstance(r, bytes)]
+    assert struct.unpack_from(">II", image, 16) == (4, 5)
     # MouseWheelEvent triggers listener and partial repaint at (80, 20, 20, 20).
     wheel = "".join(map(chr, [507, 0, 16384 + 45, 16384 + 35, 0, 3, 16384 + 2]))
     frames = send(ws, "canvas", 6, wheel, frames=frames)
@@ -572,7 +692,8 @@ def probe(cli, work, name):
                     button = int(node(frames, "button")[1])
                     parent = int(node(frames, "frame")[1])
                     ws.send(json.dumps([button, 1, ""]))
-                    for width in (438, 598):
+                    # validate(), child.revalidate(), then explicit doLayout().
+                    for width in (438, 438, 598):
                         while True:
                             row = ws.recv()
                             if row == "layout":

@@ -9,6 +9,7 @@ pub(super) struct Strike {
     pub face: Arc<Face>,
     pub matrix: Matrix,
     pub shift: f32,
+    decoration_scale: f64,
 }
 pub(super) fn link<T: 'static>(l: &mut Linker<T>) -> Result<()> {
     l.func_wrap(
@@ -34,23 +35,37 @@ pub(super) fn link<T: 'static>(l: &mut Linker<T>) -> Result<()> {
          -> Result<_> {
             let face = get::<Arc<Face>, _>(&caller, &h)?.clone();
             let matrix = [a, b, c, d, x, y];
-            if matrix == IDENTITY {
+            if matrix == IDENTITY && script == 0 {
                 return Ok(h);
             }
-            ExternRef::new(
-                &mut caller,
-                Strike {
-                    face,
-                    matrix,
-                    shift: if script != 0 { y as f32 } else { 0. },
-                },
-            )
+            ExternRef::new(&mut caller, Strike::new(face, matrix, script))
         },
     )?;
     Ok(())
 }
 
 impl Strike {
+    pub fn new(face: Arc<Face>, matrix: Matrix, script: i32) -> Self {
+        // Project the unrounded vertical axis onto the normal to the baseline.
+        // Font.getTransform also includes the script scale, whereas Java2D
+        // applies only the explicit character transform to style metrics.
+        let [a, b, c, d, _, y] = matrix;
+        let length = a.hypot(b);
+        let vertical = if length > 0. && length.is_finite() {
+            (a / length) * d - (b / length) * c
+        } else {
+            d
+        };
+        let level = script.unsigned_abs().min(7);
+        let script_scale = (2.0_f64 / 3.0).powf(level as f64);
+        Self {
+            face,
+            matrix,
+            shift: if script != 0 { y as f32 } else { 0. },
+            decoration_scale: vertical / script_scale,
+        }
+    }
+
     pub fn load<T>(c: &Caller<'_, T>, h: &Handle, size: f32) -> Result<(Self, f32)> {
         Ok(Self::unscaled(c, h)?.scaled(size))
     }
@@ -60,6 +75,7 @@ impl Strike {
                 face: get::<Arc<Face>, _>(c, h)?.clone(),
                 matrix: IDENTITY,
                 shift: 0.,
+                decoration_scale: 1.,
             });
         };
         Ok(strike.clone())
@@ -103,10 +119,10 @@ impl Strike {
             l * y,
         ]
     }
-    pub fn decorations(&self, size: f32) -> [f32; 4] {
-        let [s, t, u, v] = self.face.decorations(size);
-        let y = self.matrix[3] as f32;
-        [s * y + self.shift, t * y, u * y + self.shift, v * y]
+    pub fn decorations(&self, point_size: f32) -> [f32; 4] {
+        let [s, t, u, v] = self.face.decorations(point_size)
+            .map(|metric| (metric as f64 * self.decoration_scale) as f32);
+        [s + self.shift, t, u + self.shift, v]
     }
 }
 

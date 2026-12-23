@@ -202,5 +202,21 @@ public class HttpCookieManagerProbe {
         var again = HttpRequest.newBuilder(URI.create(server + "/async")).build();
         System.out.println("async " + client.sendAsync(again, BodyHandlers.ofString()).join().body());
         System.out.println("stored " + manager.getCookieStore().getCookies());
+
+        // Distinct paths avoid replacement in the default cookie store.
+        CookieStore jar = manager.getCookieStore();
+        jar.removeAll();
+        String path = "/" + "x".repeat(864);
+        URI target = URI.create(server + path);
+        int state = 1;
+        for (int i = 0; i < 32; i++) {
+            state = state * 1664525 + 1013904223;
+            HttpCookie cookie = new HttpCookie("c" + ((state >>> 8) % 2), "" + i);
+            cookie.setVersion(0);
+            cookie.setPath(path.substring(0, 1 + (state >>> 16) % 27 * 32 + i));
+            jar.add(target, cookie);
+        }
+        var bulk = HttpRequest.newBuilder(target).build();
+        System.out.println("bulk " + client.send(bulk, BodyHandlers.ofString()).body());
     }
 }

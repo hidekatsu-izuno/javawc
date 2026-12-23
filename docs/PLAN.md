@@ -13,7 +13,7 @@
 ### 標準モジュール実装と対象範囲
 
 - **標準モジュールの Rust 実装原則**　Java SE・Jakarta EE・`jdk.internal`・`jdk.unsupported` の標準モジュールは Java ソース同梱ではなく Rust ランタイム（および必要に応じた WasmGC ローワリング）として実装する。標準 API の本体を Java ファイルとして持ち込まない。ブラウザー表示でも Java ソースの同梱や追加コンパイルを行わず、Rust ランタイムで実装する。
-- **対象・対象外モジュール**　`java.se`（各版のプレビュー API は原則対象外、正式化 API は対象）、Jakarta EE Core Profile 11 と追加 8 仕様、`jdk.unsupported`（3 パッケージ）を対象とする。`jdk.*`（`jdk.unsupported` と必要分の `jdk.internal` を除く）、`javafx.*`、`javax.swing` は移植対象外とする。
+- **対象・対象外モジュール**　`java.se`（各版のプレビュー API は原則対象外、正式化 API は対象）、Jakarta EE Core Profile 11 と追加 8 仕様、`jdk.unsupported`（3 パッケージ）を対象とする。`jdk.*`（`jdk.unsupported` と必要分の `jdk.internal` を除く）、`javafx.*`、`javax.swing` はランタイムへの組み込み対象外とする。Swing は [任意の Java ライブラリ](../java/README.md)として提供する。
 - **AWT と Applet の二本立て方針**
   - **ヘッドレス実行**: 通常実行（`javawc-cli run` を含む）はヘッドレス OpenJDK 互換を基準とし、`Applet` の生成は `HeadlessException` とする。[Java SE 25 の API 宣言集計](COMPATIBILITY.md#api-support)はヘッドレス向けを対象とし、ブラウザー表示専用実装やデスクトップ専用 API を含めない。
   - **ブラウザー表示モード**: `wasm --web --main-class=CLASS` / `wasm --web --applet-class=CLASS` と `run --listen HOST:PORT` による WebSocket ベースのブラウザー実行では、`java.awt` の完全実装および `java.applet`（`AccessibleApplet` を含む）を対象とする。アクセシビリティを重視し、標準コンポーネントは HTML 要素に対応付け、独自描画のみ Canvas（PNG 等）を用いるハイブリッド方式とする。`wasm --desktop` の成果物は Windows の `native` で GUI サブシステムの EXE に変換する。OS ネイティブ GUI の描画は当面保留し、CLI 用にビルドした場合はヘッドレスで起動する。
@@ -95,9 +95,17 @@ Java SE とは別に、OpenJDK 25 の `jdk.unsupported` が公開する 3 パッ
 
 <a id="scope-jmx"></a>
 
-## 実装中 — JMX の全機能と OpenTelemetry Java API の Rust 移植
+## 実装中 — ローカル JMX・JMX クライアントと OpenTelemetry Java API の Rust 移植
 
 **承認済みの方針**　RMI と OpenTelemetry はどちらも既定で無効とする。ランタイムの設定でそれぞれを明示的に有効にした場合に限り起動する。一方を有効にしても他方の設定は変えない。ローカル JMX はどの設定でも利用できる。
+
+**標準 RMI は外部からの接続を受け付けない。**　`LocateRegistry.createRegistry` のポートは同一 Wasm の登録表を識別し、ホストの TCP ポートを開かない。ループバックからの接続も受け付けない。標準の MBeanServer、通知、アプリ内のコネクターと JNDI 登録、外部サーバーに接続するクライアントは維持する。
+
+**任意の JMX/RMI サーバー**　外部からの監視が必要なアプリだけが [remote-rmi](../java/src/remote-rmi/) を通常の依存 JAR としてリンクし、アプリの指定するアドレスで明示的に起動する。Java 標準 API で実装し、追加 JAR 専用の Rust 実装や Wasm import は設けない。OpenJDK のクライアントから標準の JMX サービス URL を使って接続できることを[別プロセスの試験](../tests/compare-optional-java.sh)で確認する。JFR の記録機能はこのライブラリに含めない。
+
+**任意の Java ライブラリによる監視**　監視が必要なアプリだけが通常の依存 JAR として監視ライブラリを追加し、ビルド時にアプリと同じ Wasm にリンクする。アプリから初期化したライブラリは `ManagementFactory.getPlatformMBeanServer()` で共有の MBeanServer を取得する。独自の MBeanServer はアプリから直接渡す。属性の読み取りには `getAttribute`、操作には `invoke`、通知には `addNotificationListener` を使う。ライブラリからアプリへのコールバックは同じゲスト内で実行し、利用終了時にはリスナーを解除する。記録や転送はライブラリが必要に応じて行う。専用プロセス、外部 JMX ポート、RMI の有効化は不要。ライブラリを指定しないアプリには監視用の初期化や通信を追加しない。
+
+[同一 Wasm の比較試験](../tests/compare-jmx-local-observer.sh)では、[監視ライブラリ](../tests/fixtures/JmxLocalObserver.java)を独立した JAR として作り、[アプリ](../tests/fixtures/JmxLocalObserverProbe.java)のマニフェストの `Class-Path` からリンクした。変換後に両方の JAR を移動して Wasm 単体で実行し、属性値の取得、操作による更新、アプリでの直接更新、両方の通知からアプリへのコールバック、解除後の通知停止が OpenJDK 25 と一致した。
 
 <a id="runtime-class-priority"></a>
 
@@ -107,7 +115,7 @@ Java SE とは別に、OpenJDK 25 の `jdk.unsupported` が公開する 3 パッ
 
 | 機能 | 未設定・無効時 | 明示的に有効にした場合 |
 | --- | --- | --- |
-| RMI | 同一ランタイム内の登録と呼び出し、外部レジストリでの一覧取得とレジストリ参照の検索・登録・変更・解除、複数インターフェースを持つ外部サービスの呼び出しに対応。外部からの接続待ち受けとリモート JMX は未対応。 | 設定した接続先や待ち受け先で RMI と標準 JMX コネクターを利用できる。 |
+| RMI | 同一ランタイム内の登録と呼び出し、外部レジストリでの一覧取得とレジストリ参照の検索・登録・変更・解除、複数インターフェースを持つ外部サービスの呼び出しに対応。 | 設定に従って汎用 RMI と外向きの JMX 接続を利用できるようにする。標準ランタイムは外部接続を待ち受けない。 |
 | OpenTelemetry | **OFF** ではランタイムの OpenTelemetry Java API を解決対象から外し、WAR・JAR などに含まれるアプリ側の API を使う。ランタイムは Rust SDK の初期化、定期収集、外部送信を行わない。アプリ独自の計測はアプリの設定に従う。 | **ON** ではランタイム同梱の API を使い、WAR・JAR などに含まれる同名の OpenTelemetry API は参照しない。Rust 版 API・SDK で計測し、設定に従って OTLP で出力する。 |
 
 JMX の登録状態と管理操作は `MBeanServer` が管理する。メモリ、GC、CPU、スレッドの計測元を JMX と OpenTelemetry で共有し、OpenTelemetry の有効時には指定した MBean 属性もメトリクスとして出力できるようにする。ローカルの属性取得・更新、操作呼び出し、通知配送は外部への送信状況に依存させない。
@@ -148,11 +156,11 @@ JMX の登録状態と管理操作は `MBeanServer` が管理する。メモリ�
 
 **JMX クライアントの探索**　[`JMXConnectorFactory`](../tests/fixtures/JmxConnectorFactoryProbe.java) は環境マップ、システムプロパティの順でパッケージ指定を読み、指定パッケージの `ClientProvider` を順に検索する。該当クラスがなければ `ServiceLoader` の登録順で試す。環境マップのコピー、接続時の元のマップの受け渡し、プロバイダー生成失敗時の原因、サービスが null を返した場合の Java 8 と後続版の差を OpenJDK 8・11・17・21・25 と照合した。型検査後のコンストラクター検索を `JMXConnectorProvider` 実装に限定し、無関係な SDK クラスと Servlet 依存の取り込みを防ぐ。指定したローダーとプロバイダーの定義ローダーが異なるときは、指定ローダーを親とする子ローダーを環境マップのコピーに設定する。
 
-**JMX サーバーの探索と接続管理**　[`JMXConnectorServerFactory`](../tests/fixtures/JmxConnectorServerProbe.java) はクライアントと探索順を共有し、`ServerProvider` または `JMXConnectorServerProvider` のサービス登録からサーバーを生成する。`JMXConnectorServer` は重複を含めて接続 ID を登録順に保持し、開通・切断・障害の通知をサーバー間で共通の連番で送る。登録コールバックで初めて MBeanServer を受け取った場合は ObjectName を通知元にし、登録解除時に稼働中のサーバーを停止する。`SubjectDelegationPermission` は BasicPermission の名前照合を使い、非 null の actions を拒否する。接続 ID のスナップショット、通知元と連番、登録コールバックの直接呼び出し、2 段の MBeanServerForwarder、クライアントへの変換、例外メッセージを OpenJDK 8・11・17・21・25 と照合した。MBeanServer への登録・起動・属性取得・登録解除にも対応する。組み込み RMI 接続は残課題とする。
+**JMX サーバーの探索と接続管理**　[`JMXConnectorServerFactory`](../tests/fixtures/JmxConnectorServerProbe.java) はクライアントと探索順を共有し、`ServerProvider` または `JMXConnectorServerProvider` のサービス登録からサーバーを生成する。`JMXConnectorServer` は重複を含めて接続 ID を登録順に保持し、開通・切断・障害の通知をサーバー間で共通の連番で送る。登録コールバックで初めて MBeanServer を受け取った場合は ObjectName を通知元にし、登録解除時に稼働中のサーバーを停止する。`SubjectDelegationPermission` は BasicPermission の名前照合を使い、非 null の actions を拒否する。接続 ID のスナップショット、通知元と連番、登録コールバックの直接呼び出し、2 段の MBeanServerForwarder、クライアントへの変換、例外メッセージを OpenJDK 8・11・17・21・25 と照合した。MBeanServer への登録・起動・属性取得・登録解除にも対応する。指定プロバイダーとサービスから取得できなかった場合、両ファクトリーとも `rmi` に対して組み込みのコネクターを生成する。サーバーの起動は `start()` まで行わない。
 
 **標準 MBean の登録**　[比較試験](../tests/fixtures/JmxStandardProbe.java) では公開された `FooMBean` を実装する `Foo` とその派生クラスを扱う。ビルド時に管理インターフェースから属性と操作を抽出し、シグネチャに対応するメソッドを呼び出す。`DynamicMBean` の実装を優先し、通知・登録コールバックは元のオブジェクトに渡す。継承、オーバーロード、一括操作、例外の原因、通知元、タイマーとコネクターサーバーの登録を OpenJDK 8・11・17・21・25 と照合した。公開コンストラクターは登録対象の具象クラスから抽出し、親クラスのものや非公開のものを除外する。引数の名前と型をビルド時に生成し、未使用のコンストラクター本体を取り込まないことも確認する。[リフレクションの比較試験](../tests/fixtures/JmxReflectionProbe.java) では、`Constructor` と `Method` からコンストラクター・操作・属性の情報を生成する。引数の型と位置名、操作の戻り値、属性の読み書き可否と boolean 判定、アクセサーの不整合による `IntrospectionException` を検証する。MXBean の型変換は残課題とする。
 
-**JMX の記述子**　[`Descriptor` と `DescriptorRead` の比較試験](../tests/fixtures/JmxDescriptorProbe.java) では、`ImmutableDescriptor` の文字列・名前と値の配列・Map からの生成、大文字小文字を区別しない検索、配列値のコピー、読み取り専用の更新規則を扱う。`MBeanInfo` と各機能の情報に記述子を指定でき、省略時には空の記述子を共有する。標準 MBean の自動登録時には `interfaceClassName`、`mxbean`、`immutableInfo` を生成する。[値と結合の比較試験](../tests/fixtures/JmxDescriptorValueProbe.java) では、入れ子の配列を含む等価性・ハッシュ・文字列化、`union` の競合判定、既存の記述子を再利用する条件を検証する。アノテーションからの抽出は残課題とする。可変記述子の対応範囲は次表に示す。
+**JMX の記述子**　[`Descriptor` と `DescriptorRead` の比較試験](../tests/fixtures/JmxDescriptorProbe.java) では、`ImmutableDescriptor` の文字列・名前と値の配列・Map からの生成、大文字小文字を区別しない検索、配列値のコピー、読み取り専用の更新規則を扱う。`MBeanInfo` と各機能の情報に記述子を指定でき、省略時には空の記述子を共有する。標準 MBean の自動登録時には `interfaceClassName`、`mxbean`、`immutableInfo` を生成する。[値と結合の比較試験](../tests/fixtures/JmxDescriptorValueProbe.java) では、入れ子の配列を含む等価性・ハッシュ・文字列化、`union` の競合判定、既存の記述子を再利用する条件を検証する。コンストラクター・操作・属性の `@DescriptorKey` は[注釈の比較試験](../tests/fixtures/JmxMetadataProbe.java)で検証した。可変記述子の対応範囲は次表に示す。
 
 **JMX 通知フィルター**　`tests/compare-runtime.sh --jmx-notifications` でサーバーのリスナー、通知、[フィルター](../tests/fixtures/JmxNotificationFilterProbe.java) を OpenJDK 21・25 と比較した。NotificationFilterSupport は型名を前方一致で判定し、getEnabledTypes が返す Vector の変更を反映する。MBeanServerNotificationFilter は型名の完全一致と ObjectName の選択・除外を組み合わせ、対象名の一覧は複製して返す。RelationService の内部フィルターは参照先の索引を共有し、登録解除された名前が索引にある場合に限り通知を渡す。
 
@@ -160,18 +168,30 @@ JMX の登録状態と管理操作は `MBeanServer` が管理する。メモリ�
 
 | パッケージと比較試験 | 追加した処理 | 主な残課題 |
 |---|---|---|
-| [modelmbean](../tests/fixtures/JmxModelProbe.java) | ModelMBean、ModelMBeanInfo、通知用インターフェース、PersistentMBean、関連例外、DescriptorSupport の更新・検証・複製・等価判定・XML 入出力、DescriptorAccess、属性・操作・コンストラクター・通知の情報クラス（既定値、記述子検証、複製、文字列化、リフレクションからの生成）。空の署名、XML の特殊文字、null、括弧付き文字列、7 種類のラッパー、独自クラス、変換失敗時の例外を OpenJDK 21・25 と比較済み。ModelMBeanInfoSupport の名前・種別による検索、空配列、記述子の列挙順、同名操作の一括更新、途中失敗時の更新範囲、複製後の共有と独立、例外 12 ケースを OpenJDK 21・25 と比較済み。RequiredModelMBean の既定情報と複製、管理対象の指定、MBeanServer への登録・解除と更新制限、既定通知と独自通知の組み合わせ、load・store の例外（MBeanException の原因は ServiceNotFoundException）を OpenJDK 21・25 と比較済み。一般通知と属性変更通知の配送順、AttributeChangeNotificationFilter の属性選択と変更、複数登録・解除、不正な呼び出し 10 件も両 JDK と比較済み。[通知ログ](../tests/fixtures/JmxModelLogProbe.java) は記述子からの設定継承、個別の出力先と無効化、追記、書き込み失敗時の通知配送を OpenJDK 21・25 と比較済み | 動的なメソッド探索で生成される Wasm のサイズ削減 |
+| [modelmbean](../tests/fixtures/JmxModelProbe.java) | ModelMBean、ModelMBeanInfo、通知用インターフェース、PersistentMBean、関連例外、DescriptorSupport の更新・検証・複製・等価判定・XML 入出力、DescriptorAccess、属性・操作・コンストラクター・通知の情報クラス（既定値、記述子検証、複製、文字列化、リフレクションからの生成）。空の署名、XML の特殊文字、null、括弧付き文字列、7 種類のラッパー、独自クラス、変換失敗時の例外を OpenJDK 21・25 と比較済み。ModelMBeanInfoSupport の名前・種別による検索、空配列、記述子の列挙順、同名操作の一括更新、途中失敗時の更新範囲、複製後の共有と独立、例外 12 ケースを OpenJDK 21・25 と比較済み。RequiredModelMBean の既定情報と複製、管理対象の指定、MBeanServer への登録・解除と更新制限、既定通知と独自通知の組み合わせ、load・store の例外（MBeanException の原因は ServiceNotFoundException）を OpenJDK 21・25 と比較済み。一般通知と属性変更通知の配送順、AttributeChangeNotificationFilter の属性選択と変更、複数登録・解除、不正な呼び出し 10 件も両 JDK と比較済み。[通知ログ](../tests/fixtures/JmxModelLogProbe.java) は記述子からの設定継承、個別の出力先と無効化、追記、書き込み失敗時の通知配送を OpenJDK 21・25 と比較済み | 組み込み操作の初回生成と事前生成の範囲を確認中 |
 | [monitor](../tests/fixtures/JmxMonitorProbe.java) | 監視対象一覧、Counter・Gauge・String の設定と閾値検証、標準 MBean 登録、周期実行と停止、対象ごとの派生ゲージ・時刻・差分計算、通知情報と発火、エラー通知の重複抑止、閾値の自動更新、複合属性パス（配列長・CompositeData・JavaBeans）。通知・複合属性・エラーからの復帰・次の閾値が Long.MAX_VALUE に一致するケースを OpenJDK 25 と比較済み | 次の閾値が long の範囲を超える場合の扱い |
 | [openmbean](../tests/fixtures/JmxOpenProbe.java) | OpenType の許可クラス一覧（読み取り専用リストと独立した旧配列）、SimpleType の14定数と値検証、CompositeData、CompositeDataView、CompositeType と関連例外、CompositeDataSupport の配列／Map 入力・型検証・検索・読み取り専用ビュー・等価比較・ハッシュ・文字列表現、TabularType の索引検証・行型の互換性、TabularData と TabularDataSupport の複合キー・検索・一括登録時の事前検証・Map 操作・複製・等価比較、ArrayType の生成・多次元型の正規化・プリミティブ配列・複合型と表形式の配列検証、Open MBean 情報の5インターフェース、OpenMBeanConstructorInfoSupport と OpenMBeanOperationInfoSupport の引数・戻り値・記述子・比較、OpenMBeanInfoSupport の防御的コピーと順序・重複を無視した比較、OpenMBeanAttributeInfoSupport と OpenMBeanParameterInfoSupport の既定値・許容集合・上下限・記述子の検証と比較、記述子の文字列・多次元文字列配列の変換と例外の連鎖、[Date(String) と Date.parse](../tests/fixtures/LegacyDateParseProbe.java) を使った日付変換、[基本型・配列・複合データ・表・情報クラス5種類と関連例外4種類の標準直列化](../tests/fixtures/JmxOpenWireProbe.java)、旧形式の属性・引数・操作情報からの記述子の復元 | — |
 | [relation](../tests/fixtures/JmxRelationProbe.java) | Role、RoleInfo、RoleUnresolved、RoleStatus、RoleList、RoleUnresolvedList、RoleResult、RelationType、RelationTypeSupport のロール検証・複製・検索と関連例外、RelationService の標準 MBean 登録・関係型の登録と変更制限・検索・削除、ロールの読み書き権限・参照数・参照先の登録と型の検証（MBeanServer.isInstanceOf）、RelationNotification の生成・検証とリストの複製、RelationSupport の生成・標準 MBean 登録・参照先集計・ロール単一／一括取得、基本関係の作成・検索・削除、関係型削除時の連動削除、作成・削除通知と sendRoleUpdateNotification、参照先ごとの索引と updateRoleMap、関係型とロールで絞り込む参照・関連検索、setRole・setRoles による検証・更新通知・索引反映と部分成功、MBeanServerNotification の購読による登録解除検知、即時処理と purgeRelations による保留分の処理、最小参照数に応じたロール更新・関係削除、外部の関係 MBean の登録・双方向検索・ロール操作の委譲・通知・登録解除。外部 MBean の登録失敗と 8 操作の例外変換を OpenJDK 21・25 と比較済み。通知の直列化は下記の相互読み取りテストで確認済み | — |
-| [remote.rmi](../tests/fixtures/JmxRmiContractProbe.java) | 直接接続と切断、MBean 操作、スタブ転送、通知バッファー | プロセス間通信、認証と認可、URL 探索、クライアントの自動通知取得、JConsole との相互運用 |
+| [remote.rmi](../tests/fixtures/JmxRmiContractProbe.java) | 直接接続と切断、MBean 操作、スタブ転送、通知バッファー、直接接続での[自動通知取得](#jmx-client-notifications)、[JNDI による接続先の検索](#jmx-directory) | 外向き接続時の認証と認可、組み込みレジストリー探索、直列化スタブ URL、自動再接続 |
 
 **RequiredModelMBean の操作と属性**　`tests/compare-runtime.sh --jmx-model` に次の比較を追加した。OpenJDK 21・25 の出力と照合済み。
 
 - [操作呼び出し](../tests/fixtures/JmxModelOperationProbe.java) では管理対象、記述子の `targetObject`、MBean 自身を呼び分ける。クラス名付きの操作、プリミティブ型と参照型の引数、対象やメソッドがない場合、呼び出し先が投げる例外を比較した。`currencyTimeLimit` の継承、負値での無効化、0 での無期限保持、正値での失効と再利用を、呼び出し回数に応じて変わる戻り値と記述子の更新で確認した。
 - [属性](../tests/fixtures/JmxModelAttributeProbe.java) では記述子の値と既定値、getter・setter、キャッシュ、変更通知、部分的に失敗する一括読み書き、型の不一致、サーバー登録前後のクラス解決を比較した。
 
-Java 25 向けの操作呼び出しの比較用 Wasm は 39,436,894 バイトだった。操作名や対象クラスを実行時に指定できるため、公開 static メソッドと、生成されるオブジェクトから呼び出せる公開メソッドが候補になる。通常の `Method.invoke` がある場合は探索範囲を制限しない。サイズ削減時にも記述子の変更、管理対象の差し替え、継承メソッドの呼び出しを維持する。
+**Model MBean の動的呼び出しと Wasm サイズ。** 操作名、記述子、管理対象を実行時に変更できるため、公開 static メソッドと、生成されるオブジェクトから呼び出せる公開メソッドを探索対象に残す。[反射のリンク処理](../src/wasm/bytecode/reflection.rs)では、共有状態を使う JAR でも `RequiredModelMBean` から呼び出す組み込み型の公開 static・final メソッドと final クラスの公開メソッドに、ランタイムの呼び出し処理を再利用する。アプリのメソッド、上書き可能なメソッド、明示的に検索したもの、呼び出し元に依存するものは従来どおりリンクする。EL 単独ではこの変更を有効にしない。
+
+[Java 25 の比較試験](../tests/compare-jmx-model-dispatch.sh)で下記の 3 件が OpenJDK と一致した。サイズは同じ試験ソースから共有 CLI で順次生成した Wasm 全体のバイト数。共有作業ツリーでの前後比較のため、他の変更による差も含み得る。
+
+| 試験 | 変更前 | 変更後 | 削減率 |
+| --- | ---: | ---: | ---: |
+| 操作と例外 | 39,969,642 | 31,377,348 | 21.5% |
+| 属性と通知 | 39,886,366 | 31,294,471 | 21.5% |
+| [組み込み操作とオーバーライド](../tests/fixtures/JmxModelDispatchProbe.java) | 未測定 | 31,341,391 | — |
+
+`Object.getClass()` を別の Wasm から呼ぶ試作では、その直後に親クラス名を指定した操作の検索が `NoSuchMethodException` になった。このメソッドは元の Wasm で処理し、前後とも子クラスの実装が呼ばれることを検査する。
+
+初回の負荷は方針確認中。低負荷設定のデバッグ版で、切り分け用の試験中に直前の出力から `substring` の初回の結果まで約 16 秒、`parseInt` では約 18 秒かかった。繰り返しは同じ秒内に結果が出た。出力間隔には他の処理も含む。リリース版の呼び出し時間や変更前後の速度差は未測定。
 
 小規模な単一アーカイブではクラス名と定数プールを調べ、標準 MBean の候補がなければ呼び出し処理を省く。分割ビルド、128 クラスを超えるアーカイブ、反射による生成の可能性がある場合は処理を残す。Java 25 向けの [DynamicMBean のみのテスト](../tests/fixtures/JmxDynamicServerProbe.java) では、対応前 421,448 バイト、常に処理を含めた場合 459,193 バイト、候補判定と Attribute の文字列化を含む対応後 421,860 バイトだった。
 
@@ -219,9 +239,7 @@ Java 25 向けの操作呼び出しの比較用 Wasm は 39,436,894 バイトだ
 
 **✅ 標準 TCP 接続の JRMP クライアント側分散 GC**　[リース更新と解放の比較](../tests/compare-rmi-lease.sh)で Java 8・25 設定を OpenJDK 25 と照合した。重複取得した参照はリースを共有し、`dirty` で取得・更新する。800 ミリ秒のリースで 3.6 秒後も両方の参照を使用できた。60 秒のリースでは最後の参照を GC した後、20 秒以内にサーバーが `Unreferenced` 通知を受けた。
 
-**✅ JRMP レジストリのループバック待ち受け**　[OpenJDK クライアントからの比較](../tests/compare-rmi-registry-host.sh)で Java 8・25 設定を照合した。固定ポートの再利用と重複公開の拒否、OS が割り当てたポートへの接続、登録名一覧、レジストリ参照の検索、削除済みの名前の `NotBoundException` を確認した。アプリケーションサービスへの着信は未対応。
-
-**✅ JRMP レジストリの外部からの登録変更**　[OpenJDK クライアントとの比較](../tests/compare-rmi-registry-host.sh)で Java 8・25 設定を照合した。レジストリ参照の `bind`・`rebind`・`unbind`、重複と削除済みの例外、標準 TLS ファクトリー付き参照の往復、javawc 内の登録表への反映を確認した。
+**JRMP レジストリの分離**　旧版のループバック待ち受け、外部からの登録変更、ホストから Wasm への変更同期は廃止した。[分離試験](../tests/compare-rmi-registry-host.sh)はレジストリの存続中に別プロセスから接続できず、同じポートに OS 上のソケットを割り当てられることを確認する。旧 Wasm の import もソケットを開かない。
 
 **✅ JRMP レジストリの受領確認**　[分散 GC の比較](../tests/compare-rmi-lease.sh)で Java 8・25 設定の TCP と相互認証付き TLS 1.2・1.3 を OpenJDK 25 と照合した。同じサービスを 2 回取得し、リースを共有する場合も各 `lookup` の応答 UID を元のレジストリへ返す。リース解放と登録解除後に、サービス本体と戻り値の子オブジェクトの両方がサーバー側で回収されることを弱参照で確認した。
 
@@ -244,6 +262,8 @@ Java 25 向けの操作呼び出しの比較用 Wasm は 39,436,894 バイトだ
 **✅ UDP とネットワーク API の比較**　Java 25 で [DatagramSocket のループバック通信](../tests/compare-datagram-socket.sh)、[IDN と ResponseCache](../tests/compare-net-cache-idn.sh)、[URLPermission](../tests/compare-url-permission.sh) を照合した。URLConnection からの ResponseCache の自動使用は未対応。
 
 **✅ ファイルのユーザー拡張属性**　[Linux の比較](../tests/compare-copy-user-attributes.sh)で `COPY_ATTRIBUTES` とマウントをまたぐ移動を検証した。WASI のファイル記述子から取得できる `user.*` が対象。
+
+**✅ ChoiceFormat のパターンと例外**　[ChoicePatternProbe](../tests/compare-choice-pattern.sh) で Java 8・11・17・21・25 の各 OpenJDK と同じ JAR の実行結果を比較した。区間の重複、ラベル内の関係記号、空区間、数値の解析失敗、更新失敗後の書式保持を含む。Java 8 の例外は詳細メッセージを持たず、Java 11 以降の不正な数値には Double.parseDouble と同じ例外を返す。
 
 **✅ java.text の追加比較**　[ChoiceFormat の配列操作](../tests/compare-choice-arrays.sh)は Java 8・11・17・21・25 の全設定で照合した。Java 25 で [ListFormat](../tests/compare-list-format.sh) の組み込み書式と独自パターン、[MessageFormat](../tests/compare-message-lists.sh) のリスト書式 1,157 ロケール、[AttributedString](../tests/compare-attributed-string.sh) の属性とコピー、[TextAttribute と Bidi](../tests/compare-bidi-attributes.sh)、[CollationElementIterator](../tests/compare-collation-elements.sh) の移動と位置を確認した。
 
@@ -283,6 +303,12 @@ Java 25 向けの操作呼び出しの比較用 Wasm は 39,436,894 バイトだ
 
 **JMX の直列化**　[相互読み取りテスト](../tests/fixtures/JmxWireProbe.java) は `ObjectName` のプロパティ順・正規名・パターンと、`Notification` の通知元として共有した `Attribute`、ユーザーデータから通知への循環参照を確認した。RelationNotification は更新・削除、通知元の共有、ロール値の防御的コピー、不正な通知元の拒否を含む。標準の直列化形式で Java 8・11・17・21 向けは OpenJDK 21、25 向けは OpenJDK 25 と双方向に交換した。
 
+**✅ JMX の関係管理と属性の直列化**　[双方向の試験](../tests/compare-jmx-relation-wire.sh)で `Role`、`RoleUnresolved`、両方のリスト、`RoleResult`、`RoleInfo`、`RelationTypeSupport`、`AttributeList`、`ObjectInstance`、`JMXPrincipal` の 10 型を OpenJDK 8・11・17・21・25 と交換した。各 JDK が生成したデータを同じ Java 設定の Wasm で読み、再保存して元の JDK で復元した。共有参照、空と null の区別、復元後のリストの型検査、後続データの読み取り、名前が null の主体を `InvalidObjectException` で拒否することを確認した。
+
+**✅ JMX のリモート通知とフィルターの直列化**　[双方向の試験](../tests/compare-jmx-notification-wire.sh)で OpenJDK 8・11・17・21・25 の各版が生成したデータを同じ Java 設定の Wasm で復元し、再保存したデータを元の JDK で読み戻した。`AttributeChangeNotification`、`MBeanServerNotification`、`TimerNotification`、`MonitorNotification`、`JMXConnectionNotification` を `TargetedNotification` と `NotificationResult` でまとめ、通知元の共有、循環参照、64 ビットの連番、空の配列、復元時の配列の防御的コピーを確認した。通知・リスナー ID・配列の欠落、先頭・次の連番が負の計 5 件で `InvalidObjectException` とメッセージが一致した。
+
+`MBeanServerNotificationFilter` は選択・除外の 2 つのリストを保存し、通常はどちらか一方だけを確保する。通知型のリストの共有と名前一覧のコピー、復元後の選択・除外の変更も上記 5 版で確認した。[既存の通知配送試験](../tests/fixtures/JmxNotificationFilterProbe.java)は Java 25 で再確認した。クライアントの[自動通知取得](#jmx-client-notifications)は別の試験で確認した。
+
 `tools/low-load bash tests/compare-runtime.sh --jmx-open-wire` で OpenJDK 21・25 と双方向にストリームを交換した。OpenType、SimpleType、ArrayType、CompositeType、CompositeDataSupport、TabularType、TabularDataSupport を対象に、単純型の定数との参照同一性、プリミティブ多次元配列の型名、複合型のキー一覧、表の復元後の検索・削除・再登録を確認した。読み取り専用リストは共通の形式で保存し、復元時に元のリストに応じて `RandomAccess` を付ける。
 
 [情報クラスの直列化](../src/wasm/bytecode/language/management/jmx/metadata.rs) は、MBeanInfo と MBeanFeatureInfo の通常フィールドに続く記述子を扱う。ImmutableDescriptor はフィールド名と値の配列、アプリ独自の Descriptor はオブジェクトとして交換する。OpenMBeanInfoSupport、属性・引数・操作・コンストラクターの各 Support クラスで、共有した引数の参照、既定値・上下限・許容値、通知型を確認した。OpenDataException、InvalidKeyException、InvalidOpenTypeException、KeyAlreadyExistsException は原因の共有、抑制例外の順序、メッセージを比較した。Java 8・11・17 向けの Wasm も OpenJDK 21 と双方向で比較した。Java 8 向けでも配列の型名を生成できるよう、次元数分の `[` を Wasm の配列命令で直接生成する。
@@ -314,7 +340,7 @@ Java 25 向けの操作呼び出しの比較用 Wasm は 39,436,894 バイトだ
 - [ ] Java 8・11・17・21・25 の各仕様に合わせて `java.lang.management` と `javax.management` およびそのサブパッケージを Rust で実装する。既存の [DynamicMBean の登録と操作](../src/wasm/bytecode/language/management/jmx/registry.rs) を拡張し、Standard MBean、MXBean、プラットフォーム MXBean の自動登録、Open MBean、Model MBean、クエリー、通知、クラスの読み込み、Monitor、Timer のサーバー登録、Relation に対応する。
 - [ ] OpenTelemetry Java API（`opentelemetry-api`、`opentelemetry-context`、`opentelemetry-common`）を Rust で実装してランタイムに同梱する。Trace、Metrics、Logs、Baggage、伝播を扱う。Java スレッドごとの `Context` と `Scope`、`GlobalOpenTelemetry` の初期化、非同期計測のコールバックと解除を参照実装と比較する。
 - [ ] `java.rmi` モジュール全体（`javax.rmi.ssl` を含む）を移植対象と [Java SE の API 集計](../tests/JavaSeDeclarations.java) に戻した。リモート呼び出しで扱う他の JMX 型にも直列化の相互運用を広げ、JRMP、リモート参照、分散 GC、外部 RMI Registry、JNDI、TLS 経由のリモート呼び出しに対応する。
-- [ ] `javax.management.remote` と `javax.management.remote.rmi` のクライアントとサーバーを実装する。OpenJDK と javawc の役割を入れ替え、認証・認可、デシリアライズフィルター、属性の読み書き、操作呼び出し、通知、切断を検証する。JConsole からの接続も確認する。
+- [ ] `javax.management.remote` と `javax.management.remote.rmi` のプロセス内での動作とクライアント機能を実装する。javawc から OpenJDK の JMX サーバーへ接続し、認証・認可、デシリアライズフィルター、属性の読み書き、操作呼び出し、通知、切断を検証する。
 - [ ] 未設定、RMI のみ、OpenTelemetry のみ、両方有効の4通りで同じアプリを実行する。各構成でローカル JMX が動作し、ランタイムが無効な機能の専用スレッドや通信を開始しないこと、有効な機能が設定どおり動作することを確認する。同じ WAR に識別可能な OpenTelemetry API を入れ、ON ではアプリ側の静的初期化が一度も走らず、OFF ではアプリ側の実装が呼ばれることを、直接呼び出しとリフレクションの両方で検証する。設定の切り替え順を逆にして AOT キャッシュ再利用時も確認する。[残課題一覧](#todo-jmx)。
 
 ## 残課題一覧
@@ -333,7 +359,7 @@ Java 25 向けの操作呼び出しの比較用 Wasm は 39,436,894 バイトだ
 
 | 課題 | 残作業 | 対象と確認内容 |
 | --- | --- | --- |
-| <a id="todo-jmx"></a>[JMX、RMI と OpenTelemetry](#scope-jmx) | 実装・検証 | JMX の全機能と OpenTelemetry Java API を移植する。同一 Wasm の起動時の提供元選択、RMI と OpenTelemetry の個別設定、既定での無効化、OpenJDK との相互接続を検証する。 |
+| <a id="todo-jmx"></a>[JMX、RMI と OpenTelemetry](#scope-jmx) | 実装・検証 | ローカル JMX・JMX クライアントと OpenTelemetry Java API を移植する。同一 Wasm の起動時の提供元選択、RMI と OpenTelemetry の個別設定、既定での無効化、OpenJDK の JMX サーバーへの接続を検証する。 |
 | <a id="todo-foreign"></a>[外部メモリと関数呼び出し](#scope-foreign) | 実装・検証 | 仮想アドレスとホストポインターの扱い、外部関数呼び出し。 |
 | <a id="todo-instrument"></a>[Instrumentation](#scope-instrument) | 実装 | VM エージェントの取り付けと実行中のクラス再定義。 |
 | <a id="todo-proxy"></a>[動的プロキシと組み込み型](#scope-proxy) | 実装 | 生成フィールドの旧版での書き換え（方針確認中）、クラスファイル未登録のレシーバーの一般呼び出し、変更可能な静的状態の共有、例外メッセージの差異。 |
@@ -354,11 +380,11 @@ Java 25 向けの操作呼び出しの比較用 Wasm は 39,436,894 バイトだ
 | 課題 | 残作業 | 対象と確認内容 |
 | --- | --- | --- |
 | <a id="todo-sessions"></a>[HTTP セッションの永続化と複製](#scope-sessions) | 実装 | 単一配備のメモリ内セッションを自動退避・復元し、再起動後に復元する。プロセス間・サーバー間の複製と CDI の SessionScoped の状態を扱う。 |
-| <a id="todo-cdi"></a>[CDI の依存解決とライフサイクル](#scope-cdi) | 実装・検証 | リソース注入、管理 Bean のライフサイクル、Bean 探索、会話スコープ、プロキシ、イベント、ビルド時拡張。未解決の `@Resource` を扱う方針を確認中。 |
+| <a id="todo-cdi"></a>[CDI の依存解決とライフサイクル](#scope-cdi) | 実装・検証 | リソース注入、管理 Bean のライフサイクル、Bean 探索、会話スコープ、プロキシ、イベント、ビルド時拡張。外部リソースの提供範囲を確認する。 |
 | <a id="todo-servlet-auth"></a>[Servlet の認証と実行主体](#scope-servlet-auth) | 実装 | クライアント証明書による認証と、`@RunAs` による EJB 呼び出し先への実行主体の伝播。証明書の信頼先とユーザーの対応付け、未提示時の扱い、EJB の対応範囲は確認中。 |
 | <a id="todo-validation"></a>[Jakarta Validation 3.1](#scope-validation) | 実装・検証 | 検証実装の選択と設定、型変数の解決、メッセージ内の EL、CDI の実行時検証の互換性を扱う。 |
 | <a id="todo-jsp"></a>[JSP の事前変換](#scope-jsp) | 実装・検証 | 一般の EL 式、カスタムタグ、[JSTL 3.0](#scope-jstl) の残りのタグと関数の事前解決と描画、依存関係による差分再生成と JSP API の互換性（第48節）。動的登録は事前変換済みページへの対応付けに限り、リクエスト中に翻訳しない。 |
-| <a id="todo-rowset"></a>[RowSet](#scope-rowset) | 実装 | 書き戻しの検証、複数競合の列値取得と解決、識別子と JDBC ドライバーごとの互換性。 |
+| <a id="todo-rowset"></a>[RowSet](#scope-rowset) | 実装 | 複数競合の列値取得と解決、キー列の検査、識別子と JDBC ドライバーごとの互換性。H2 と HSQLDB の競合・再試行は 5 版で検証済み。 |
 | <a id="todo-windows-cng"></a>[Windows 版の OpenSSL 依存廃止](#scope-windows-cng) | 実装・検証 | コンパイラーとランタイムの暗号を CNG、TLS を Schannel に移行する。Crypt32 による信頼判定を維持し、ビルド・実行双方から OpenSSL を除く。 |
 | <a id="todo-kerberos"></a>[Kerberos と SASL](#scope-kerberos) | 実装 | KDC と SASL の GSSAPI。DIGEST-MD5 と NTLM は既定で無効にし、明示的に有効化した方式だけを提供する。`jdk.sasl.disabledMechanisms` の禁止を優先する。 |
 | <a id="todo-jgss"></a>[JGSS](#scope-jgss) | 実装 | 資格情報の取得、認証確立、暗号化通信。 |
@@ -485,6 +511,17 @@ Linux で Java 8・11・17・21・25 の 5 版を検査した。ログ 15、プ�
 tools/low-load python3 tools/runtime-properties.py "$JAVA8" "$JAVA11" "$JAVA17" "$JAVA21" "$JAVA25"
 ```
 
+**同一内容での初回参照と起動コスト**　Linux で `tools/low-load bash tests/check-configuration-access.sh --equivalent` を実行した。ランタイムの版別マスクから復元した正規化済みファイルを一時プロファイルに置き、同じ CLI と Wasm で同梱値を使う場合と交互に比較した。各版・各条件で初回の起動を除く 4 回の中央値を求め、さらに版間の中央値を示す。再参照は各回 64 回の平均から算出した。JAXP はファイルがある Java 21・25 のみを集計した。
+
+| 対象 | プロセス全体 ms 同梱 / 外部 | 初回 µs 同梱 / 外部 | 再参照 µs 同梱 / 外部 |
+| --- | ---: | ---: | ---: |
+| API 未使用 | 90.72 / 92.44 | — | — |
+| ログ | 93.32 / 93.16 | 1439.83 / 1488.14 | 5.25 / 5.22 |
+| ネットワーク | 92.19 / 93.00 | 399.43 / 433.59 | 11.32 / 11.20 |
+| JAXP | 91.35 / 91.24 | 497.41 / 476.75 | 15.05 / 14.48 |
+
+計 200 回の起動で、外部ファイルは対象 API を使った場合にだけ 1 回開き、未使用または同梱値を使う場合は開かなかった。プロセス全体の差の方向は一定しない。同梱前のバイナリとの比較でも、圧縮処理だけの測定でもない。
+
 ### 公開範囲と移行
 
 - 既定のホスト側ディレクトリを丸ごと WASI にマウントしない。ランタイムが認識する相対名だけを起点ディレクトリの権限内で開く。絶対パス、親参照、シンボリックリンク等による範囲外の参照を防ぐ。利用者の秘密鍵、キータブ、パスワードファイルや任意のファイルを自動取得しない。機密情報を含む設定の利用は明示指定に限定する。
@@ -525,7 +562,15 @@ tools/low-load python3 tools/runtime-properties.py "$JAVA8" "$JAVA11" "$JAVA17" 
 - ✅ [WebRowSet XML](../tests/compare-rowset-xml.sh) は Java 8・11・17・21・25 で `Reader` と `InputStream` からの復元、`Writer` と `OutputStream` への出力、`ResultSet` からの出力を照合した。複合キー、列定義、挿入・変更・削除、null、空文字、エスケープ、数値・小数・日付・時刻を検証。比較した 8・11・17 では `updateValue`、21・25 では `updateRow` で更新を表す。読み込みは両方の形式を扱う。元と同じ値を指定した更新を含め、列名と列番号の両方で `columnUpdated()` を検証した。SQL 型マップのキーとクラス名を保存し、読み込み時はブートストラップローダーで解決する。アプリ側だけにあるクラスの拒否も確認した。
 - ✅ [JoinRowSet](../tests/compare-rowset-join.sh) は同じ 5 バージョンで `addRowSet` の 5 オーバーロード、列名・列番号の設定と解除、複合キー、重複キー、空の結果、結合後の列順・行順・表名を照合した。右側の行を Java のキーでまとめ、両側を逆順に走査して結果の先頭への反復挿入を避ける。対応する結合種別は OpenJDK と同じ内部結合。
 - ✅ [CachedRowSet の接続利用](../tests/compare-rowset-connection.sh) は Java 8・11・17・21・25 で JDBC プロキシを使い、パラメーター、クエリー設定、検索・更新、コミット・ロールバックと借用接続の維持を比較した。[変更前の行の取得と復元](../tests/fixtures/RowSetProbe.java)では `getOriginal()`、`getOriginalRow()`、`restoreOriginal()`、削除後の `setOriginalRow()` を照合した。[書き戻し](../src/wasm/bytecode/rowset/connection/writer.rs) はゲストの JDBC 接続と PreparedStatement を使う。挿入時は主キーの一部で判断せず、DB の一意制約で判定する。[複合主キーの比較](../tests/fixtures/RowSetCompositeKeyProbe.java) では H2 2.5.252 と OpenJDK 17・21・25 で、既存の (1,2) に対し (1,3)、(4,2)、(4,3) は成功し、(1,2) は競合した。[OpenJDK の事前照会](ISSUES_OpenJDK.md#rowset-composite-key) は再現しない。
-- [書き戻し試験](../tests/check-rowset-writer.sh) は更新する列、変更前の全列を条件にした更新・削除、NULL、影響行数、借用接続、コミット・ロールバックを扱う。現在は単純な英数字と下線の識別子を使い、最初の競合で中止する。複数競合の列値取得と解決は[残課題](#todo-rowset)。
+- [書き戻し前の変更と通知](../tests/compare-rowset-cancel.sh)を Java 8・11・17・21・25 で比較した。通常行の `moveToCurrentRow` で編集中の値を保持する。変更のない `updateRow` はリスナーに通知し、更新対象には加えない。`refreshRow` は元の値と列の更新状態を通知なしで復元する。`undoDelete` は削除行を表示しているときに限り、削除済みの行を復元して一度だけ通知する。挿入行での [deleteRow の例外](ISSUES_OpenJDK.md#rowset-insert-delete) は JDBC 仕様に合わせる。[cancelRowUpdates の取り消し時点](ISSUES_OpenJDK.md#rowset-cancel-timing)は別途確認中。
+- **書き戻し時の接続の切り替え。** [acceptChanges(Connection)](../src/wasm/bytecode/rowset/connection/writer.rs) に明示した接続を [RowSetInternal.getConnection()](https://docs.oracle.com/en/java/javase/25/docs/api/java.sql/javax/sql/RowSetInternal.html#getConnection()) と次の引数なしの書き戻しで使う。明示的な `null` は以前の接続を解除する。URL から内部で開いた接続は保存しない。挿入行で拒否された場合も接続が切り替わることを OpenJDK 8・11・17・21・25 で確認し、[Java 25 設定の比較試験](../tests/compare-rowset-connection.sh)で一致した。Java 25 設定の[書き戻し試験](../tests/fixtures/RowSetWriterProbe.java)では、2 本目の接続でコミットに失敗しても変更前の値と更新フラグを保持し、引数なしの再試行が 1 本目に送られないことを確認した。
+- [書き戻し試験](../tests/check-rowset-writer.sh)では、更新と削除を取り消した行に SQL を発行せず、前後の行の競合位置を維持することを Java 25 設定で確認した。更新列の選択、更新・削除時の変更前の全列との照合、NULL、影響行数、借用接続、コミット・ロールバックを検査する。SQLState が `23` で始まる場合に加え、`SQLIntegrityConstraintViolationException` の場合は SQLState が null や独自コードでも制約違反として扱う。接続障害を行競合として扱わず、ロールバックに失敗した場合は自動コミットを再開しない。影響行数が 0 件なら後続の処理を続け、競合が 1 件でもあれば全体をロールバックする。複数行を変更した場合や JDBC 例外時はそこで中止する。先に検出した競合を保持し、最後の失敗が行競合ならその行も登録する。
+- [SyncResolver](https://docs.oracle.com/en/java/javase/25/docs/api/java.sql.rowset/javax/sql/rowset/spi/SyncResolver.html) の[競合カーソル](../src/wasm/bytecode/rowbase/spi.rs)は初回の競合時のみ元の行数分のバイト配列を確保し、競合の種類を記録する。`nextConflict` と `previousConflict` は未変更行と書き込み成功行を飛ばし、`getRow` は元の行番号を返す。[テスト](../tests/fixtures/RowSetWriterProbe.java)では 4 行中 1 行目の更新と 4 行目の削除が競合する場合、途中で接続障害・制約違反・複数行更新が起きる場合、再試行後に以前のカーソルを使う場合を検査した。Java 8・11・17・21・25 設定で記録用 JDBC 実装による競合試験と H2 による SQL 再実行が通った。データソース側の列値取得と `setResolvedValue` による解決は[残課題](#todo-rowset)。
+- **キー列と書き戻し先の設定。** [キー配列](../src/wasm/bytecode/rowset/key_columns.rs)は `setKeyColumns` と `getKeyColumns` の両方でコピーする。メタデータ未設定のときは列数の検査を保留し、設定後は列数より長い配列を `SQLException` で拒否する。`null` は `NullPointerException` となる。初期値と空配列を区別する。[比較試験](../tests/compare-rowset-keys.sh)では Java 8・11・17・21・25 で、入力・出力配列の変更、重複列、長さ超過、空配列、`null`、`setTableName(null)` と `setPageSize` の上限超過時の設定保持を確認した。同じ 5 版の [WebRowSet の XML 往復試験](../tests/fixtures/RowSetXmlProbe.java)でも、設定時と取得時の配列を変更した後に元のキー `[1, 3]` が維持された。個々の列番号が不正な場合の検査と[失敗後のキーの扱い](ISSUES_OpenJDK.md#rowset-partial-key)は方針確認中。
+- **書き戻し先の識別子。** 先頭列のスキーマとカタログを使い、ドライバーが指定する順序でテーブル名を修飾する。カタログ区切りは `.` と `:` に限る。従来の英数字・下線の単純名はそのまま使う。先頭が数字の名前、Unicode の文字、空白・ハイフンを含む名前は、[JDBC の getIdentifierQuoteString](https://docs.oracle.com/en/java/javase/25/docs/api/java.sql/java/sql/DatabaseMetaData.html#getIdentifierQuoteString()) が二重引用符かバッククォートを返す場合に引用する。メタデータと引用符は書き戻し 1 回につきそれぞれ最大 1 回取得する。SQL 断片や引用済みの名前、引用非対応時の特殊名は文の準備前に拒否する。単純名の予約語判定と大文字・小文字の補正は行わない。H2 2.5.252 では引用なしの `order` は SQLState 42001 になり、`by` と `"by"` は別テーブルを指し得た。[getSQLKeywords](https://docs.oracle.com/en/java/javase/25/docs/api/java.sql/java/sql/DatabaseMetaData.html#getSQLKeywords()) は SQL:2003 の語を含まないため、予約語の引用範囲は方針確認中。
+- **実際の JDBC ドライバーとの書き戻し試験。** [check-rowset-jdbc.sh](../tests/check-rowset-jdbc.sh) は Java 8・11・17・21・25 の Wasm を H2 2.5.252 と HSQLDB 2.7.4 で各 1 回、計 10 通り検証した。ローカル Maven リポジトリーに両ドライバーを用意し、JDK 25 で実行する。[ゲスト](../tests/fixtures/RowSetJdbcProbe.java)の SQL とバインド値を標準入出力で[試験用ホスト](../tests/fixtures/RowSetJdbcHost.java)に渡し、実際の更新件数と SQLState を返す。ドライバーはホスト JVM 内で動作し、配布ランタイムには加えない。
+  - 複合主キーの一部だけが共通する 3 行を挿入後、別接続で 1・3 行目を書き換える。更新と削除の競合位置、2 行目の更新のロールバック、再試行による更新と削除、主キー全体が一致する再挿入の拒否（SQLState 23505）を確認した。各段階で別接続から全行を読み、元の接続の自動コミット設定と文の終了も検査する。
+- **JDBC の検証方法。** [記録用の JDBC 実装](../tests/fixtures/GenerateRowSetAdapters.java) で SQL とバインド値を検査する。ローカル Maven リポジトリーに H2 2.5.252 があれば、ゲストが生成した日本語のスキーマ・列名を含む 3 文を[ホスト上の H2 で再実行](../tests/fixtures/RowSetH2Replay.java)し、各文の影響行数を確認する。Java 8・11・17・21・25 設定で各 3 文、計 15 文を確認済み。動的プロキシの検証は[生成候補とサイズの比較](#rowset-proxy-cost)を参照。
 - ✅ 同じ 5 バージョンの比較で、登録済みの JDBC ドライバーを使って `JdbcRowSet` を実行し、カーソルの移動、列名指定の取得、`JoinRowSet.addRowSet(Joinable)`、結合後のカーソル位置と接続の終了を照合した。結合には残りの行と数値の結合キーを複製する。列番号を同時に渡すオーバーロードは OpenJDK と同様に `ClassCastException` を投げる。`populate()` で列定義を複製し、取得元の列名を変えても複製先に影響しないことを Java 25 で確認した。
 
 - <a id="scope-xpath"></a>✅ `javax.xml.xpath` の `fastxml` による式のコンパイル、名前空間、DOM ノードの同一性、`InputSource`、型指定と自動判定を `XPathProbe` と `XPathTypedProbe` で照合した。[リゾルバーの比較](../tests/fixtures/XPathBindingsProbe.java)では OpenJDK 8・11・17・21・25 で独自変数、名前空間付き拡張関数、述語・短絡評価、別の文書のノード集合、関数内からの別の式の評価、例外とセキュア処理を照合した。コンパイル時のリゾルバーを保持し、値は評価時に取得する。拡張関数に直接渡す Java の数値は元の型を保つ。セキュア処理時のアプリ登録関数は 8・11・17・21 で拒否し、25 で許可する。
@@ -602,6 +647,16 @@ javawc のコンパイラは JAR・WAR 内のクラスファイルを入力と�
 **✅ 任意の依存クラスの検索を OpenJDK 21・25 と比較済み。** [比較スクリプト](../tests/compare-optional-plugins.sh) で通常 JAR、Spring Boot fat JAR、実行可能 WAR の 3 形式を比較した。依存 JAR 間で同名のリソースを置き、欠落したクラスの例外、クラスローダーの一致、初期化とインスタンス生成の順序、依存順に応じたリソースの選択を確認した。コンパイル後に入力アーカイブと外部依存を移動してから Wasm を実行する。
 
 **✅ 実行時の追加定義を OpenJDK 21・25 と比較済み。** `bash tests/compare-optional-plugins.sh --defined` で [同じ名前の再検索](../tests/fixtures/boot/DefinedPluginProbe.java) を確認した。最初の `ClassNotFoundException` の後、リソースを `Lookup.defineClass()` で定義すると、次の `Class.forName()` で初期化され、コンストラクターを呼び出せる。
+
+**✅ 同じファイルを指す別の URL の比較と子ローダーの検索順を検証済み。** [ManifestClassPathProbe](../tests/fixtures/ManifestClassPathProbe.java) で Java 8・11・17・21・25 の `URL.equals` と `sameFile` を比較した。復号後の配備パスが重なる場合は、2件目以降に `@alias/<番号>/` を付け、同じ内容を共有しながら検索先を区別する。URL の外部表記には javawc の仮想配備パスを使う。[子 URLClassLoader の比較](../tests/compare-loader-manifest.sh) でも Java 25 で循環する依存と別表記の JAR の列挙順が一致した。既存の Wasm は再コンパイルが必要。
+
+**✅ 同一 JAR を指すマニフェスト URL の列挙順を5世代で比較済み。** [比較スクリプト](../tests/compare-runtime.sh) の `--manifest-file-names` で Java 8・11・17・21・25 と一致した。Unix では日本語とその UTF-8 エスケープ、バックスラッシュと `%5C`・`%5c`、空のホスト名と明示的な `localhost` を区別し、同じ URL の繰り返しは除く。実ファイルの内容は引き続き共有する。Java 25 ではクエリ付きファイル名と [Spring Boot 4.2.0 の外部依存](../tests/compare-boot-manifest.sh) も比較した。既存の Wasm は再コンパイルが必要。
+
+**✅ マニフェストの絶対パスとクエリだけの参照を比較済み。** Unix の [通常 JAR](../tests/compare-manifest-url-paths.sh) で OpenJDK 8・11・17・21・25 と一致した。絶対パスの `.` と `..` を検索位置の識別とファイル参照まで保持し、シンボリックリンクや存在しない中間ディレクトリを考慮する。`?test.jar` は参照元と同じディレクトリから読み込む。既存の Wasm には再コンパイルが必要。
+
+**✅ [Spring Boot 4.2.0 の PropertiesLauncher](../tests/compare-boot-manifest.sh) を OpenJDK 17・21・25 と比較済み。** 外部 JAR のマニフェストが `?query.jar` を参照すると、クラスは実行でき、リソース URL も取得できる。`getResourceAsStream()` は `null` を返し、`openConnection()` と `openStream()` は `MalformedURLException` を投げる。ファイル名に `%3F` を含む JAR からはリソースを読み出せる。直接実行と元の配備物を移動した後の Wasm で照合した。
+
+**✅ Unix のマニフェスト依存のファイル名を5世代で比較済み。** [比較スクリプト](../tests/compare-runtime.sh) の `--manifest-file-names` で Java 8・11・17・21・25 と一致した。`Class-Path` 中のバックスラッシュをファイル名の一部として扱い、URL 解決時に処理する `..` とファイル参照時に復号する `%2e%2e` を区別する。変換後に元の JAR を移動しても、推移的な依存クラスと同名リソースの取得順が一致した。既存の Wasm は再コンパイルが必要。
 
 **✅ クエリ付きのマニフェスト依存を OpenJDK 21・25 と比較済み。** ローカルの `Class-Path` にあるクエリをファイル名に含める処理を通常 JAR と Spring Boot の外部依存で共有。`tests/compare-runtime.sh --manifest-queries` で推移的な依存、空白とプラス記号、同じベース名の JAR 間のリソース検索順を照合する。
 
@@ -682,6 +737,8 @@ Java 25 を基準とし、Java 8・11・17・21 も対象にする。クラス�
 **✅ [署名付き依存 JAR の重複クラス](../tests/compare-duplicate-class.sh) を OpenJDK 25 と比較済み。** `--signed` で同じ署名対象のクラスを2件列挙し、証明書の取得と各実装の呼び出しを確認した。先に格納したクラスだけを変更した場合に、javawc が実装の組み込みを拒否することも確認した。
 
 **✅ [Spring Boot 内の重複エントリの選択](../tests/compare-resource-order.sh) を OpenJDK 17・21・25 と比較済み。** Spring Boot Loader 4.2.0 のネスト JAR と通常 JAR の両方で、同名クラスのメソッド実行、圧縮されたリソースの読み込み、ディレクトリの末尾スラッシュの有無、列挙順と件数を確認した。変換後は元のアーカイブを移動して Wasm を実行した。 JarURLConnection から取得した JarFile の名前検索、圧縮方式、同名の全項目を列挙した直後と列挙終了後の読み取りも照合した。ネスト JAR では保存した JarEntry は元の位置から、コピーは名前を再検索して読み取る。
+
+**✅ [WAR のコマンド起動と依存関係の検索順](../tests/compare-resource-order.sh) を Java 17・21・25 で比較済み。** 通常 WAR は展開した `WEB-INF/classes` と `WEB-INF/lib` を指定した OpenJDK のクラスパスを基準にし、実行可能 WAR は Spring Boot 4.2.0 の WarLauncher を基準にした。通常 WAR では Web ルートと `WEB-INF/lib-provided` のマーカーがクラスローダーから見えず、実行可能 WAR では両方が見え、後続の通常ライブラリより先に provided 側の同名クラスが実行された。通常 JAR・Boot JAR を含む計12件で Wasm 単体の出力が一致した。
 
 **✅ [同名クラスを含む JAR の仮想化](../tests/compare-duplicate-class.sh) を OpenJDK 8・11・17・21・25 と比較済み。** アプリ本体と外部依存の両方で、通常のロードは最後のクラスを選択し、列挙では各宣言を保持する。元の JAR を移動してから、別々のローダーで各仮想クラスを定義し、それぞれのメソッドの実行結果を照合した。
 
@@ -772,6 +829,7 @@ Core Profile に加えて次の 8 仕様を対象とする。既存の `javax.*`
   - ✅ [メッセージ補間](../tests/fixtures/ValidationInterpolatorProbe.java) はファクトリーと検証器ごとの `MessageInterpolator` に元のテンプレート、制約情報、値を渡す。[既定処理への委譲](../tests/fixtures/ValidationDelegateProbe.java) では宣言時の式を再利用し、明示したロケールでアプリのバンドルを選択する。Java 17・21・25 で独自処理、既定処理への委譲、例外の原因、不要な getter の非実行を比較した。
   - ✅ [動的な検証メッセージ](../tests/fixtures/ValidationDynamicTemplateProbe.java) では、独自の補間器がテンプレートを変更して既定処理に渡すと、[委譲時の共通処理](../src/wasm/bytecode/bean_validation/messages/callback/dynamic.rs) が制約属性、`${validatedValue}`、エスケープを展開する。置換結果は式として再評価しない。`@Size(min=4)` では `{max}` は 2147483647、`${min}` は `$4`、`${ min }` は `4`。フィールドとメソッド引数、null、補助文字を含む通常出力と既存の補間テストを Java 17・21・25 で比較し、計 12 件が一致した。実行時に変更した式の一般的な演算・プロパティ参照は下記の試作で採用判断待ち。副作用のある `toString()` の回数は確認中。Hibernate Validator 9.1.6.Final と Tomcat EL 11.0.27 の組み合わせでは式の表示用文字列の取得と結果の変換で式ごとに 2 回、javawc では 1 回呼ばれる。Java 25 で比較プログラムに `trace` を渡すと、2 式でそれぞれ `v2`・`v4` と `v1`・`v2` になった。
   - **動的 EL の試作とサイズ比較**　[比較用の制約と補間器](../tests/fixtures/ValidationDynamicElProbe.java) で、演算、条件分岐、短絡、getter と角括弧による参照、未知のプロパティ、禁止したメソッドの呼び出し回数が 0 のままになること、構文エラー後も補間が続くことを Java 17・21・25 の Hibernate Validator 9.1.6.Final と比較し、3 件が一致した。試作途中の同一 JAR（角括弧・入れ子の禁止メソッド・未知のプロパティをテストに追加する前）を Java 25 向けに変換したところ、汎用 EL のパーサーと演算、標準コンテキストを使うと 6,618,226 → 19,026,908 バイトになった。データ節が 5,883,519、コード節が 4,964,775、インポート節が 1,414,009 バイト増えた。リソースは両方とも 376,360 バイト。既存の検証用 getter と演算に絞る案を含め、採用方針を確認中。
+  - [既定補間器の到達範囲を分けた再計測](../tests/measure-validation-el.sh) では、同じ検証対象を Java 25 向けに変換した。標準のみ 6,674,875 バイト、独自補間器のみ 6,683,301 バイト、独自補間器に既定補間器を渡すだけで 19,295,719 バイト、実際に委譲すると 19,296,998 バイトだった。既定補間器の取得で 12,612,418 バイト増え、委譲の追加は 1,279 バイト。生成されるコールバックは MessageInterpolator インターフェース経由で呼び出すため、既定補間器が到達可能になると、その実装から汎用 EL のパーサー・標準コンテキストもリンクされる。実行時の遅延初期化だけではこの増加を防げない。
   - 判断保留。[プロパティへのアクセス制御](../tests/fixtures/ValidationTraversalProbe.java) は Hibernate Validator 9.1.6.Final で getter に制約が 2 つあると 2 回呼び出す。`validateProperty` では指定外の `@Valid` にも到達可否とカスケード可否を問い合わせる。副作用と最適化の扱いを確認中。
   - ✅ [既定サービスの同一性](../tests/fixtures/ValidationServiceIdentity.java) は時計をランタイム内で共有し、引数名プロバイダーと制約検証器ファクトリーは同じ `Configuration` から生成したファクトリーの間で共有する。Java 17・21・25 で参照比較した。
   - ✅ [CDI の既定 Bean](../tests/compare-servlet-validation.sh) はアプリに該当する Bean がない場合に `ValidatorFactory` と `Validator` をデプロイ単位で共有する。Weld と Hibernate Validator を参照し、通常の Wasm と WASI HTTP で注入、遅延取得、アプリの producer の優先を確認した。`BeanManager` と `createInstance()` からの検索、`@Any` と既定の修飾子の区別も両出力で比較した。暗黙の `@Default` は後続の明示的な選択で置き換えられる。
@@ -865,6 +923,14 @@ REST の互換性は [Jakarta REST 4.0 仕様](https://jakarta.ee/specifications
 
 **✅ Tomcat のコンテキスト設定を一部実装・比較済み。** WAR 直下の `META-INF/context.xml` から `useRelativeRedirects`、セッション Cookie 設定、`Parameter` を読み込む。[比較テスト](../tests/compare-tomcat-context.sh) で、Tomcat 11 と javawc の HTTP/1.0・1.1 リダイレクト、Cookie の継続と無効化、web.xml との優先順位、設定ファイルなしの動作を確認した。[対応範囲](COMPATIBILITY.md#tomcat-context-settings)
 
+**✅ リダイレクトのルート超過と JSP 本文を比較済み。** [HTTP/1.0・1.1 の比較](../tests/tomcat-context.py) で、絶対 URL の組み立て時に `..` がサーバーのルートを越える場合は Location なしの 404、相対 URL をそのまま返す場合は指定した 307 になることを確認した。どちらも `clearBuffer=false` の既存の出力を保持する。`JAVAWC_JSP_CASES='^/(urls|scriptTransfer)\.jsp' bash tests/compare-servlet.sh --jsp-script` では [JSTL](../tests/fixtures/urls.jsp) と [スクリプト内の転送](../tests/fixtures/scriptTransfer.jsp) の 302 応答を本文まで照合した。通常 Wasm と WASI HTTP コンポーネントで各14件と jsp_precompile 付き各7件が Tomcat 11.0.27 と一致した。
+
+**✅ 静的ディレクトリへのリダイレクトを Tomcat 11.0.27 と比較済み。** 末尾のスラッシュを補う 302 応答でも `sendRedirectBody` を反映する。[比較テスト](../tests/tomcat-context.py) で通常のパスと空白を含むパス、GET・HEAD・POST、HTTP/1.0・1.1、設定の有効・無効・既定を組み合わせ、通常 Wasm と WASI HTTP コンポーネントの各36件でステータス、クエリ付き Location、本文を確認した。
+
+**✅ リダイレクト本文を Tomcat 11.0.27 と比較済み。** `META-INF/context.xml` の `sendRedirectBody` は既定で無効。有効時はバッファをクリアするリダイレクトで、転送先を HTML エスケープし応答の文字コードでリンクを出力する。`clearBuffer=false` は既存の本文を維持する。[通常 Wasm と WASI HTTP コンポーネントの比較](../tests/compare-tomcat-context.sh) で HTTP/1.0・1.1 の 302、303、307、相対・絶対 URL、UTF-16BE の出力を確認した。案内文は英語のみ。
+
+**✅ ServletContext の相対パス設定を比較済み。** `META-INF/context.xml` の `contextGetResourceRequiresSlash` を WAR の変換時に取り込み、明示的な true・false と設定ファイルなしの3通りを [Tomcat 11.0.27、通常 Wasm、WASI HTTP コンポーネント](../tests/compare-tomcat-context.sh) で検証した。true の場合、先頭のスラッシュがない名前に対して `getResource` は `MalformedURLException` を送出し、`getResourceAsStream` は null を返す。`getResourcePaths` は設定にかかわらず相対名を拒否する。
+
 **✅ WAR の REST リソースへの基本的な振り分けを比較済み。** [比較テスト](../tests/compare-rest.sh) では OpenJDK 25 上の Jersey 4.0.0 と、Jakarta 版の Wasm および WASI HTTP コンポーネント、旧 `javax.ws.rs` 版の Wasm で各 9 ケースを照合した。固定パスと末尾の変数、クエリ、ヘッダー、既定値、リクエストごとのインスタンス生成、200・204・404・405 の応答を確認。未対応の `@Provider` がある場合はフィルターを無視せず変換を止める。複数のアプリケーション、プロバイダー、独自の本文変換、CDI 連携、例外マッピングは残課題。[対応範囲](COMPATIBILITY.md#rest-resource-dispatch)
 
 **✅ REST の複数パス変数を比較済み。** [WAR の比較](../tests/compare-rest.sh) に 9 ケースを追加した。クラスとメソッドで指定した変数をフィールドと引数へ割り当て、固定部分の多いパスを優先してからメディア型を選択する。変数の順序、空白を含む値、整数への変換失敗、区間の過不足を OpenJDK 25 と 3 形式で照合した。
@@ -893,7 +959,9 @@ REST の互換性は [Jakarta REST 4.0 仕様](https://jakarta.ee/specifications
 
 **✅ 値を指定した `env-entry` の注入。** [Jakarta EE 11 第5.4節](https://jakarta.ee/specifications/platform/11/jakarta-platform-spec-11.0) の単純な環境値を対象に、[配備記述子の読込](../src/wasm/http/servlet/descriptor/environment.rs)で WAR ごとに名前と型を整理し、[注入コードの生成](../src/wasm/bytecode/servlet/deployment/injection/resource.rs)でフィールドと setter に結び付ける。相対名と `java:comp/env/` を同じ名前として解決する。Servlet の公開初期化パラメーターとは分離し、ホストの環境変数は参照しない。
 
-[比較テスト](../tests/compare-servlet-resource.sh)で Tomcat 9・11 と対応する両名前空間の通常 Wasm を比較した。親クラスのフィールド、既定の名前、文字列・int・Boolean・char・long、非公開 setter の呼出し回数と `@PostConstruct` 時点の値が一致した。XML だけで指定する `injection-target`、列挙型、`Class`、`lookup-name` の別名、循環と型不一致の拒否は javawc 単独で検証した。外部リソースと注入先の未解決時の扱いは[残課題](#todo-cdi)。
+[比較テスト](../tests/compare-servlet-resource.sh)で Tomcat 9・11 と対応する両名前空間の通常 Wasm を比較した。親クラスのフィールド、既定の名前、文字列・int・Boolean・char・long、非公開 setter の呼出し回数と `@PostConstruct` 時点の値が一致した。XML だけで指定する `injection-target`、列挙型、`Class`、`lookup-name` の別名、循環と型不一致の拒否は javawc 単独で検証した。外部リソースの提供範囲は[残課題](#todo-cdi)。
+
+**未解決のリソース注入。** [Jakarta EE 11 第 5.4 節と第 5.7 節](https://jakarta.ee/specifications/platform/11/jakarta-platform-spec-11.0) に従い、単純な環境値が未指定なら setter を呼ばず初期値を維持する。明示的な lookup の参照先がない場合や必須の DataSource が未解決の場合は、コンポーネントの生成時に NameNotFoundException で失敗する。ホストの設定や外部の名前サービスを使わない。[比較試験](../tests/compare-servlet-unresolved.sh) は Jakarta と javax の計 6 件を確認した。[組み込み Tomcat との差異](ISSUES_OpenJDK.md#tomcat-missing-resource) も記録した。
 
 **アノテーションによる WAR 内の別名。** クラスの `@Resources`・`@Resource` と、親クラスを含むフィールド・setter の `@Resource(lookup=...)` から、明示された環境値や DataSource までを配備時にたどる。名前を省略した注入先には宣言クラス名とフィールド名またはプロパティ名を使う（例 `setURLTitle` は `URLTitle`）。同名の XML に値や参照先があればそちらを優先する。[文字列の別名](../tests/fixtures/ServletResourceAlias.java)は [Tomcat 11 との差異](ISSUES_OpenJDK.md#tomcat-resource-lookup)があるため、Jakarta・javax 両方で期待値を直接検証した。
 
@@ -1325,7 +1393,9 @@ Servlet は引き続き別途提供する。各仕様の動作確認とプロフ
 
 ### Java SE の実装と比較
 
-- ✅ [HttpClient のリダイレクト履歴](../tests/compare-http-redirect-views.sh) を OpenJDK 25 と比較。302・303・307・308 の各応答で別ポートに転送し、その後の 307 で同一ポート内に転送した。各段階のメソッド、本文の有無、利用者指定ヘッダー、タイムアウト、ヘッダーオブジェクトの共有を確認した。`Proxy-Authorization` は利用者指定の履歴に残り、直接接続の全 12 要求でサーバーに送信されなかった。
+- ✅ [HttpClient の終了処理](../tests/compare-http-client-lifecycle.sh) を OpenJDK 21・25 と比較。終了済みと終了待ちのクライアントで `send` の IOException が原因例外を保持し、`sendAsync` が例外完了することを確認した。割り込み済みの同期送信は InterruptedException を優先する。ローカルサーバーで応答を保留し、通常終了時の完了待ち、応答ストリームの解放、強制終了、close 中の割り込み復元と、新規要求がサーバーへ届かないことを照合した。既存の Wasm は再コンパイルが必要。
+- ✅ [HttpClient の転送上限と例外の原因](../tests/compare-http-redirect-limit.sh) を OpenJDK 11・17・21・25 で比較。各版で `jdk.httpclient.redirects.retrylimit` の既定値・0・1・2・6、同期・非同期、連続転送と Location の欠落・不正を組み合わせた。全120ケースでサーバーの受信順、応答履歴、本文、例外と原因の型・メッセージが一致した。上限 0 では通信せず、同期版の IOException に元の IOException を保持する。修正の反映には再コンパイルが必要。
+- ✅ [HttpClient のリダイレクト履歴と実際の送信ヘッダー](../tests/compare-http-redirect-views.sh) を OpenJDK 11.0.33.1・17.0.21.1・21.0.13.1・25.0.2 と比較。301 は同一ポート、302・303・307・308 は別ポートに転送し、その後の 307 で同一ポート内に転送した。各版15要求でメソッド、本文、タイムアウト、ヘッダーの共有と転送先での Authorization・Cookie・Origin・Referer の有無を確認した。Proxy-Authorization は履歴に残り、直接接続では送信されなかった。21.0.2 と更新版の差は [互換性メモ](COMPATIBILITY.md#http-clients) に記載した。
 - ✅ [HTTP リダイレクトと接続先の制限](../tests/compare-http-access.sh) を OpenJDK 25 と比較。直接接続と HTTP プロキシの両方で 307 応答後の POST 本文と送信順が一致した。許可ポートを限定した場合、許可されていない転送先への要求はプロキシにも届かず、次の許可された要求は成功した。
 - ✅ [CLI のアクセス制限](../tests/compare-guest-access.sh) を Linux 上の同一 Wasm で検証。環境変数・ディレクトリ・ネットワークの全拒否、ネットワークだけの拒否、複数の許可先、指定なしを比較した。シンボリックリンクによるディレクトリ外へのアクセス、ネイティブ TCP と WASI TCP、UDP の bind、待ち受け、HTTP の到達先を確認した。[指定方法](../README.md#configure-the-runtime)
 - ✅ [NIO チャネルと SPI](../tests/compare-nio-providers.sh) の 10 例を OpenJDK 25 と比較。パイプ、UDP の受信前後の選択と切り詰め、TCP オプション、選択キーのキャンセル、コールバック、同期・非同期プロバイダーを確認。
@@ -1412,6 +1482,7 @@ Servlet は引き続き別途提供する。各仕様の動作確認とプロフ
 - ✅ [子レイヤーの生成](../tests/fixtures/ModuleLayerProbe.java)を単一・複数・アプリ指定ローダーで比較。読み取り、公開、開放の変更は各レイヤーのモジュールに限定する。
 - ✅ [独自 ModuleReader のクラス読み込み](../tests/compare-layer-reader.sh) を OpenJDK 21・25 と比較した。単一・複数ローダーの両方で担当パッケージを検索し、位置指定済みの直接バッファからクラスを定義する。リーダーの再利用、open 失敗の保持、read 失敗後の再試行、クラス形式エラー時を含むバッファ解放、所属モジュール、コードソース、初期化とメソッド実行、addOpens 前後の非公開メソッドへのアクセスを確認した。
 - ✅ [子レイヤーのリソース取得](../tests/compare-layer-resources.sh) を OpenJDK 21・25 と比較した。Class と Module からの検索で同じ ModuleReader を再利用し、相対名、絶対名、addOpens の前後、.class の例外扱い、欠落時や IOException 発生時の違いを確認した。子レイヤーの ClassLoader は親より先に担当モジュールを検索する。単一・複数ローダーでの検索範囲、ディレクトリ、無条件の opens と限定公開の違い、親への委譲順、getResources での例外伝播も確認した。
+- ✅ [実行時モジュールパスの検索](../tests/compare-layer-path.sh) を OpenJDK 21・25 と比較した。変換後に用意したモジュール JAR、展開済みモジュール、自動モジュールを ModuleFinder.of から解決し、子レイヤーでクラスを定義してメソッドを実行した。パス順の優先、同じディレクトリ内の重複、無効な JAR、ModuleReader によるリソース取得と close 後の例外を確認した。自動モジュールのファイル名からのバージョン抽出、マニフェストの Main-Class、`--allow-dir ""` による検索拒否も確認した。
 - ✅ [モジュール間のクラス読み込み](../tests/compare-layer-peers.sh) を OpenJDK 21・25 と比較した。構成の解決時に読み取り可能なモジュールの公開パッケージから委譲先を決める。同じレイヤーの別ローダーと親レイヤーへの委譲、限定公開、自動モジュール、別モジュールのクラスを継承した子クラスからの静的メソッド呼び出しを確認した。
 - ✅ [ブートレイヤーとの重複検査](../tests/compare-layer-boot.sh) を OpenJDK 21・25 と比較した。システムクラスローダーを指定すると、起動時に解決したアプリと依存 JAR のモジュール名・非公開を含むパッケージ名との重複を拒否する。失敗後の再試行と、別ローダーで同じ名前を使えることも確認した。
 - ✅ [子レイヤー間のローダー再利用](../tests/compare-layer-reuse.sh) を OpenJDK 21・25 と比較。同一ローダーの既存モジュール名、別モジュールに所属するパッケージ、無名モジュールでクラスを定義済みのパッケージの重複を検出する。別ローダーへの同名モジュールの登録と、独自ローダーが後から定義したクラスの所属モジュールも確認した。
@@ -1423,7 +1494,21 @@ Servlet は引き続き別途提供する。各仕様の動作確認とプロフ
 
 **✅ RMIConnection の通知取得**　[JmxRmiBufferProbe](../tests/fixtures/JmxRmiBufferProbe.java) で複数リスナーへの配信、フィルターの直列化、部分登録の取り消し、再取得、待機、解除、1,005 件の通知での上書き、切断後の戻り値を OpenJDK 25 と比較した。再実行は `tools/low-load bash tests/compare-jmx-rmi-buffer.sh`。[通知バッファー](../src/wasm/bytecode/language/management/jmx/wire/runtime/buffer.rs) は同じ `RMIServerImpl` の初回使用時に `jmx.remote.x.notification.buffer.size` を読み、RMIServerImpl の環境マップ、ゲストのシステムプロパティ、既定の 1,000 件の順で容量を決める。環境マップでは Number と10進文字列に対応する。負数・整数範囲外・不正な型や文字列のフォールバック、容量 0 の例外、初期化後に設定を変えても保持件数が変わらないことを含む10通りを OpenJDK 25 と比較した。通知と送信元を配列の2要素で記録するため、容量が 1,073,741,823 件を超える場合は配列長のオーバーフローを避けるため `OutOfMemoryError` とする。同じ `RMIServerImpl` の複数接続で履歴を共有し、購読 ID とフィルターは各接続の取得時に照合する。初期化時に登録済みの通知元を探索し、その後の登録変更は MBeanServerDelegate から受け取る。最後の購読を解除した後もサーバーを閉じるまで履歴を保持する。初回購読前、同名での再登録、別接続の ID による解除の拒否、片方の切断後の配信、購読者がいない期間を含む 3 件の履歴の上書きを OpenJDK 25 と比較した。同じ MBeanServer を使う別々の `RMIServerImpl` 間の共有は未対応。
 
-**✅ RMIConnector の直接接続**　[JmxConnectorClientProbe](../tests/fixtures/JmxConnectorClientProbe.java) で環境マップの検証と読み取り時点、認証情報の優先順位、接続・切断の通知、MBean の生成・属性操作・メソッド呼び出し・検索・登録解除を OpenJDK 25 と比較した。再実行は `tools/low-load bash tests/compare-jmx-connector-client.sh`。URL からの接続先探索、クライアントの自動通知取得、自動再接続は未完。
+**✅ RMIConnector の直接接続**　[JmxConnectorClientProbe](../tests/fixtures/JmxConnectorClientProbe.java) で環境マップの検証と読み取り時点、認証情報の優先順位、接続・切断の通知、MBean の生成・属性操作・メソッド呼び出し・検索・登録解除を OpenJDK 25 と比較した。再実行は `tools/low-load bash tests/compare-jmx-connector-client.sh`。自動再接続は未完。
+
+<a id="jmx-directory"></a>
+
+**✅ アプリ指定の JNDI プロバイダーによる JMX 接続**　`RMIConnector.connect()` は `/jndi/` の直後から最初の `;` の手前（なければ末尾）までを名前としてゲストの `InitialContext` に渡す。接続時の設定を優先し、検索結果を `RMIServer` として検査してから `newClient` を呼ぶ。JNDI の環境には認証情報も含まれ得るため、アプリが信頼するプロバイダーを指定する。[OpenJDK 25 との比較試験](../tests/compare-jmx-directory.sh)で両ファクトリーの選択、スタブ検査で拒否した後の再検索、接続済みの場合の再検索抑止、設定の上書き、不正なパスと戻り値の型、名前がないときの `IOException` と原因を確認した。組み込みでの `rmi://` 解決と `/stub/` の復元は未対応。
+
+**✅ アプリ指定の JNDI プロバイダーへの JMX サーバー登録**　`RMIConnectorServer.start()` は `/jndi/` に続く名前を使ってゲストの `InitialContext.bind()` にスタブを登録する。`jmx.remote.jndi.rebind` に文字列の `true` を指定した場合は `rebind()` を使う。失敗時にはサーバーを閉じ、登録に成功した名前だけを `stop()` で解除する。サーバーを閉じる処理と登録解除が両方失敗したときは、先に発生した I/O 例外を返す。外部レジストリーは使用せず、アプリが渡した `RMIServerImpl` のスタブで確認した。
+
+**✅ JMX サーバーのクラスローダー選択**　起動時に設定がなければスレッドのコンテキストローダーを使う。`jmx.remote.default.class.loader` は直接指定、`jmx.remote.default.class.loader.name` は MBeanServer に登録した `ObjectName` を指定する。同時指定と型不一致は公開前に拒否し、未登録名では `InstanceNotFoundException` を原因として保持する。[登録・再登録・解除とクラスローダーの試験](../tests/compare-jmx-directory.sh)は Java 25 の javawc と OpenJDK 25 で一致。参照側は OpenJDK 11・17・21 でも同じ出力を確認した。
+
+<a id="jmx-client-notifications"></a>
+
+**✅ RMIConnector の直接接続での自動通知取得**　[クライアント](../src/wasm/bytecode/language/management/jmx/wire/runtime/client/subscriptions.rs)は `MBeanServerConnection` に登録されたリスナーと handback を手元に保持し、フィルターの直列化コピーを `RMIConnection.addNotificationListeners` で送る。返された ID と `fetchNotifications` の連番を使って通知を配送する。協調実行中に長時間待機しないよう、登録がある間だけ接続ごとにデーモンタイマーを動かし、50 ms ごとに待機時間 0 で最大 1,000 件を取得する。実際の配送時刻はスケジューラーの実行機会に依存する。最後のリスナーを解除したとき、切断時、取得結果が null のとき、取得中の IOException で停止する。
+
+[Java 25 の比較](../tests/compare-jmx-client-notifications.sh)では、同じリスナーの複数登録、登録後のフィルター変更、handback の参照同一性、個別・一括解除、コールバック例外後の配送、切断後の再登録拒否を OpenJDK と照合した。サーバーのデリゲートから登録解除通知を取得できる場合、同名で再登録された MBean には古いリスナーを引き継がない。試験用の接続で連番に 1 件と 3 件の欠落を作り、`NOTIFS_LOST` の独立した連番・件数・メッセージも確認した。試験は同一プロセス内の直接接続に限る。外部 JMX サーバーへの接続、通信障害後の再接続と再登録は[残課題](#todo-jmx)。
 
 **✅ MBean の生成とドメイン列挙**　[JmxCreationProbe](../tests/fixtures/JmxCreationProbe.java) で `MBeanServer.instantiate` の 4 形式、ローカルおよびプロセス内の RMI 経由の `createMBean`、名前付きローダー、基本型と参照型を含むコンストラクター、失敗時の例外変換、登録解除に伴う `getDomains` の変化を OpenJDK 25 と比較した。再実行は `tools/low-load bash tests/compare-jmx-creation.sh`。
 
@@ -1474,7 +1559,7 @@ Servlet は引き続き別途提供する。各仕様の動作確認とプロフ
 
 **✅ JNDI と LDAP 制御**　`tests/compare-jndi-ldap.sh` でページング・ソートの BER、異常な応答、StartTLS の OID 検証、アプリ内のディレクトリ用ファクトリーとビルダーを OpenJDK 25 と比較した。LDAP 接続はアプリ提供のプロバイダーに委譲する。
 
-**✅ JMX/RMI のプロセス内呼び出し**　`tests/compare-jmx-rmi.sh` で接続の生成・終了、MBeanServer への委譲、RemoteRef 呼び出しと例外変換を OpenJDK 25 と比較した。外部レジストリへの登録とプロセス間通信は未完。
+**✅ JMX/RMI のプロセス内呼び出し**　`tests/compare-jmx-rmi.sh` で接続の生成・終了、MBeanServer への委譲、RemoteRef 呼び出しと例外変換を OpenJDK 25 と比較した。外部 JMX の待ち受けは任意の Java ライブラリに限定する。
 
 **✅ JMX の管理インターフェイスとクエリを OpenJDK 25 と比較済み**　[標準 MBean](../tests/compare-jmx-wrapper.sh) の実装差し替え・メタデータ・通知、[サーバーの構築](../tests/compare-jmx-delegate.sh) とデリゲートの通知順序、[検索式](../tests/compare-jmx-query.sh) の属性・演算・パターン照合と評価時のサーバー設定、[権限値](../tests/compare-jmx-permission.sh) の包含判定・集合を確認した。リモートへの検索式の直列化、複合式の文字列表現、複雑な MXBean 型変換は残っている。
 
@@ -1499,6 +1584,8 @@ Servlet は引き続き別途提供する。各仕様の動作確認とプロフ
 **✅ JNDI の継続処理と LDAP ソート制御**　[OpenJDK 25 との比較](../tests/compare-jndi-ldap.sh) で URL の解決、継続先の Context の再利用、環境の複製と例外の引き渡し、属性 ID が null の場合の BER 符号化と不正な配列の例外を確認した。
 
 **✅ JMX のローカル呼び出し**　[JmxClientProbe](../tests/fixtures/JmxClientProbe.java) で MXBean 判定、複合データの読み取り、プロキシの属性・操作と通知情報を OpenJDK 25 と比較した。入れ子のインターフェイスと列挙型への変換、両者の一次元配列での null 要素の保持も確認した。同じテストで `List<T>`、`Set<T>`、`SortedSet<T>` の復元、リストの順序・重複・null、集合の重複時の例外を OpenJDK 11・17・21・25 と比較した。同じ4バージョンで `TabularData` から `Map<K,V>` と `SortedMap<K,V>` への復元、列挙型キー、複合データと null の値、行順・キー順、重複キーの例外も確認した。一般の MXBean 型変換は未完。
+
+**独自の型への複合データの復元**　`CompositeDataInvocationHandler` の戻り値について、[変換処理](../src/wasm/bytecode/language/management/jmx/openmbean/handler/factory.rs)がリンク済みの公開型に宣言された `public static T from(CompositeData)` を検出する。該当する型の変換時にクラスを初期化して直接呼び出す。全依存 JAR のメソッドをリフレクション用に保持する必要はない。[比較試験](../tests/compare-jmx-composite-factory.sh)では単一値・配列・リスト・null、非 static と戻り型不一致の拒否、復元処理が投げた例外を `InvocationTargetException` と `InvalidObjectException` が包む順序を確認する。公開された親クラスのメソッドの継承と子クラスでの再宣言を含め、OpenJDK 8・11・17・21・25 と一致した。コンストラクターを使った復元はこの処理に含めていない。
 
 **✅ Open MBean の再帰的な型変換**　[JmxClientProbe](../tests/fixtures/JmxClientProbe.java) で `List<List<State>>`、`State[][]`、`List<Map<State, Detail>>`、`Map<State, List<State>>` の復元を OpenJDK 11・17・21・25 と比較した。空の配列と null 要素の保持も確認した。
 
@@ -1643,6 +1730,16 @@ Servlet は引き続き別途提供する。各仕様の動作確認とプロフ
 **✅ String.lines の遅延読み出し** [専用 Spliterator](../src/wasm/bytecode/streams/string_lines.rs) は元の UTF-16 配列を参照し、要求された行だけを文字列にする。直接の `count()` は行境界を走査し、途中に `peek` やフィルターがあれば通常のパイプラインを通す。[走査テスト](../tests/fixtures/StringLineTraversalProbe.java) で改行、分割、残りサイズ、例外、消費後の状態を OpenJDK 11・17・21・25 と比較した。旧 Wasm 向けの全行取得 import は維持した。
 
 Java 25 向けの開発ビルドで [4,096 行の計測](../tests/measure-lowering.sh) を同じランタイム上で新旧の順序を入れ替えて 3 組実施した。組ごとの中央値の中央は先頭取得が 25.88 ms → 16.00 µs、全件カウントが 24.25 ms → 53.59 µs。生成 Wasm はそれぞれ 3,555 B、3,785 B 増えた。[262,144 行の先頭取得](../tests/measure-string-lines.sh) ではプロセス最大 RSS の 3 回の中央値が 182,548 KiB → 118,584 KiB に下がった。
+
+**✅ 日時書式の途中出力を Java 8・11・17・21・25 で比較済み**　[`DateTimeFormatter.formatTo` の比較](../tests/fixtures/FormatToProbe.java)で、`StringBuilder` に対する例外発生時の途中出力、独自フィールドから見える文字列、任意の書式部分の省略と UTF-16 単位の巻き戻しを確認した。他の `Appendable` は書式処理に成功した時点で一度だけ呼び出す。Java 25 では [独自フィールド](../tests/fixtures/FormatterCustomFieldProbe.java) と [日時書式ビルダー](../tests/fixtures/TemporalBuilderExtensionsProbe.java) の比較も通過した。
+
+**✅ 日時書式のタイムゾーン指定を Java 11・17・21・25 で比較済み**　`DateTimeFormatter.localizedBy` は Unicode ロケール拡張 `tz` を対象版のゾーン ID に変換し、指定がない場合や未登録の場合は元のゾーンを維持する。[比較スクリプト](../tests/compare-locale-zones.sh) で 468 キー × 4 版の結果が一致した。Java 8 にこのメソッドはない。[対応表の生成ツール](../tools/locale-zones.py) には各版の `java` 実行ファイルを 11・17・21・25 の順で渡す。実行時は Rust に埋め込んだ表を使用する。
+
+**✅ Java SE 25 の宣言差分を再集計**　[比較スクリプト](../tests/compare-java-se.sh)の対象である 3,125 型、メソッド・コンストラクター 27,605 件、フィールド 5,438 件が OpenJDK 25 と一致した。最後に `java.text` 43 件と `java.time.format` 34 件を追加し、`Applet.getLocale()` の宣言も復元した。実行時の互換性は個別に検証する。[数値書式](../tests/fixtures/DecimalApiProbe.java)、[書式の比較](../tests/fixtures/TextFormatIdentityProbe.java)、[日時書式](../tests/fixtures/TemporalBuilderExtensionsProbe.java)、[ヘッドレス Applet](../tests/fixtures/HeadlessAppletProbe.java) の出力は一致した。
+
+**✅ ImageIO のサブクラス呼び出しを Java 8・11・17・21・25 で比較済み**　[圧縮設定](../tests/fixtures/ImageWriteParamOverrideProbe.java) と [プラグイン設定](../tests/fixtures/ImagePluginParamProbe.java) で、明示モードへの変更時の圧縮・タイル設定のリセット、圧縮形式、プログレッシブ出力、描画サイズ、コントローラーのオーバーライドを検証した。[バンド番号の検査](../tests/fixtures/ImageBandBoundsProbe.java) では負の番号でも Java 8 は `getNumBands()` を呼び、11 以降は先に拒否する。[比較スクリプト](../tests/compare-image-params.sh) の各版5件、計25件が OpenJDK と一致した。
+
+**✅ JMX の周期監視とタイマーの終了を比較済み**　`Object.wait` と通知処理がロックを取得した Wasm のモニターを参照するようにした。`Timer` と `Cleaner` のワーカーを同じスケジューラーで待機させ、デーモンだけが残った際の終了待ちを解消した。[保護フィールド](../tests/fixtures/JmxMonitorFieldsProbe.java)、[周期監視](../tests/fixtures/JmxMonitorProbe.java)、[タイマー](../tests/fixtures/TimerProbe.java) の出力は OpenJDK 25 と一致した。
 
 **✅ Java SE 25 と Jakarta の宣言件数を統合** [Java SE のパッケージ別一覧](COMPATIBILITY.md#java-se-packages) と [Jakarta のパッケージ別一覧](COMPATIBILITY.md#jakarta-packages) は、標準ライブラリや Jakarta API の実装が一区切りつくごとに `tools/low-load python3 tests/update-api-support.py` で更新する。両方の宣言を同じテストバイナリから一度に出力する。備考はパッケージ名をキーに引き継ぐ。型・メソッドとコンストラクター・フィールドの宣言を仮想クラスファイルで照合し、動作は個別の比較テストで確認する。Java SE の母数には画面表示を伴う API、CDI の母数には Lite の範囲外も含む。
 
@@ -1959,6 +2056,8 @@ PKCS#12 の秘密鍵はエントリー単位で保持し、`KeyStore.getKey()` �
 
 **✅ PropertiesLauncher の独自クラスローダーを比較済み** [起動比較](../tests/compare-boot-wrapper.sh) で Spring Boot Loader 4.2.0 と OpenJDK 21・25 を使用した。マニフェストの Loader-ClassLoader、loader.properties 内のプレースホルダー、-Dloader.classLoader の優先順位と、3 種類のコンストラクター選択を確認した。元の JAR を移動した後の Wasm で親ローダー、コンテキストの切り替え、メインクラスの検索と初期化、リソース読み取りを比較した。ローダーの変更には再コンパイルが必要。
 
+**✅ PropertiesLauncher の環境別設定を比較済み**　[Spring Boot Loader 4.2.0 と OpenJDK 17・21・25 の比較](../tests/compare-boot-platform.sh)で、`Loader-Config-Name: platform-${os.arch}` による起動クラスの選択、JAR を移動した後の Wasm 起動、引数の展開、環境変数の継承と `--allow-env` の制限を確認した。設定ファイルは変換時に決まり、引数の展開は実行時に行う。[システムプロパティの取得・消去・再初期化](../tests/fixtures/PlatformPropertiesProbe.java) は OpenJDK 8・11・17・21・25 と一致した。
+
 **✅ PropertiesLauncher の標準プロパティ展開を比較済み。** [起動設定の比較](../tests/compare-boot-profile.sh)で Spring Boot Loader 4.2.0 と OpenJDK 21・25 を使用した。`Loader-Config-Name` から対象 Java バージョン別の設定を選択し、`loader.main`、`loader.system`、`loader.args` に反映した。JAR の直接実行、元の JAR と設定を移動した後の Wasm 実行、起動時の上書きを確認した。OpenJDK 25 では既存の [PropertiesLauncher 比較](../tests/compare-boot-properties.sh) 23 件も通過した。
 
 **✅ PropertiesLauncher の別名パスを比較済み** [URL 別名の比較](../tests/compare-boot-aliases.sh) を Spring Boot Loader 4.2.0 と OpenJDK 17・21・25 で各15件実行した。同一のファイルを指す別の URL は検索順を維持し、同一 URL の再指定は重複を除く。シンボリックリンク経由の JAR ではリンクの位置を基準にマニフェストの相対依存を解決する。クラス選択、URL 件数、リソース列挙順、元の JAR と依存先の移動後の単体 Wasm 実行を確認した。 外部 JAR の有無による埋め込みパスの前方一致、入れ子の JAR とディレクトリの別名、検索範囲が重なる場合の重複除去も含む。OpenJDK 25 では [入れ子パス](../tests/compare-boot-nested-paths.sh) 10件と [ディレクトリ探索](../tests/compare-boot-directory.sh) 9件も比較した。
@@ -2024,6 +2123,8 @@ PKCS#12 の秘密鍵はエントリー単位で保持し、`KeyStore.getKey()` �
 **✅ マルチリリース JAR の検索下限を比較済み**　実効バージョンが 9 以上なら `META-INF/versions/8/` も検索し、8 の場合はルートを使用する。[通常 JAR](../tests/compare-jar-view.sh) のアプリ内リソースと依存クラスを OpenJDK 21・25 の設定値 8・9 で照合した。Java 25 では検索無効時と、[実行時に追加した JAR](../tests/compare-loader-jar-view.sh) の既定・無効時も確認した。[通常のストリーム](../tests/compare-archive-streams.sh) と [Spring Boot の実行可能 JAR・WAR](../tests/compare-boot-versions.sh) で列挙順と実際の格納名を比較した。Spring Boot の `versionedStream()` は実行バージョンまでの名前を出現順に集め、内容は個々の JAR の設定で解決する。
 
 **✅ マルチリリース JAR の起動設定**　[通常 JAR](../tests/compare-jar-view.sh) で OpenJDK 8・11・17・21・25 と `jdk.util.jar.version` の 16・7・99、`jdk.util.jar.enableMultiRelease` の false・force を比較した。アプリと依存 JAR のクラス、論理名と物理名からのリソース取得、元ファイルを移動した後の Wasm 起動を確認した。[Spring Boot Loader 4.2.0](../tests/compare-boot-versions.sh) では Java 25 の実行可能 JAR・WAR を 17 指定と無効化の両方で照合した。
+
+**✅ 実行時にマウントしたクエリ付き JAR**　[MountedManifestProbe](../tests/compare-mounted-manifest.sh) で OpenJDK 25 と比較した。変換後に追加した JAR の `Class-Path` から `?query.jar` と `rev.jar?v=1+2%20a` を読み込み、8 件のリソース列挙順とクラス初期化が一致した。`jar:file:` ではクエリを含むファイル名を復号し、通常の `file:` ではクエリを除く。既存の Wasm に反映するには更新した CLI で再コンパイルする。
 
 **✅ マウントしたディレクトリの検索**　[URLClassLoader の比較](../tests/compare-mounted-manifest.sh)で OpenJDK 8・11・17・21・25 と照合した。直接指定とマニフェストの相対 URL の両方で、クラス初期化、コードソース、特殊文字を含むリソース、JAR と混在する検索順が一致した。親ディレクトリを参照する名前の拒否と、ローダーを閉じた後のストリームの読み取りも比較した。
 
@@ -2975,7 +3076,7 @@ Java 25 の双方向の保持量は IBM 942 の組が85,120バイト、943 が87
 
 **✅ 完了** 別の Wasm インスタンスで生成されたプロキシの公開メソッドとコンストラクターを `Class` から検索・列挙し、`Method.invoke` と `Constructor.newInstance` で呼び出せる。宣言元の `Class`、引数型、戻り値型、修飾子、宣言例外を生成元から取得する。Java 8・11・17・21 の JAR 実行と Java 25 の CLI が出力した Wasm を OpenJDK と照合した。生成したクラスの名前を使う反射メンバーのハッシュ値も Java 25 と照合した。比較用 JAR では `ProxyExecutableReflectionProbe$Contract.class` を `proxy-executable-contract.bin` に移す。[比較用フィクスチャ](../tests/fixtures/ProxyExecutableReflectionProbe.java)
 
-**✅ 生成フィールドの番号と読み取りを比較済み**　[比較テスト](../tests/compare-proxy-fields.sh) の `--linked` で OpenJDK 8・11・17・21・25 の既定設定と `-Xshare:off`、`--runtime` で独自ローダーが定義するインターフェースを使った OpenJDK 25 の結果と照合した。 `m0`〜`m2` を順に `hashCode`、`equals`、`toString` とし、`m3` 以降は OpenJDK と同じく指定されたインターフェースごとに `getMethods()` の列挙順で重複を除いて採番する。直接指定したインターフェースの公開静的メソッドは Java 8 でのみ番号を割り当てる。[同じクラスファイル](../tests/fixtures/ProxyCacheFieldProbe.java) でも `apply(int)` は OpenJDK 8・11 で `m8`、17・21・25 の既定設定で `m3`、`-Xshare:off` では全版で `m8` になった。実行環境間で番号が異なる場合も、各環境での列挙順との対応を検証する。フィールドは非公開の静的な `Method` で 17・21・25 では `final` が付く。反射で読み出す値はハンドラーが受け取るオブジェクトを再利用する。全対象版の `Field.hashCode()` は OpenJDK 25 に合わせ、実行時の宣言クラス名とフィールド名の文字列ハッシュの排他的論理和を返す。別の Wasm で生成した場合も、リンク時の仮名を使わず生成元の値を参照する。8・11 の書き換えは方針確認中。
+**✅ 生成フィールドの番号と読み取りを比較済み**　[比較テスト](../tests/compare-proxy-fields.sh) の `--linked` で OpenJDK 8・11・17・21・25 の既定設定と `-Xshare:off`、`--runtime` で独自ローダーが定義するインターフェースを使った OpenJDK 25 の結果と照合した。 `m0`〜`m2` を順に `hashCode`、`equals`、`toString` とし、`m3` 以降は OpenJDK と同じく指定されたインターフェースごとに `getMethods()` の列挙順で重複を除いて採番する。直接指定したインターフェースの公開静的メソッドは Java 8 でのみ番号を割り当てる。[同じクラスファイル](../tests/fixtures/ProxyCacheFieldProbe.java) でも `apply(int)` は OpenJDK 8・11 で `m8`、17・21・25 の既定設定で `m3`、`-Xshare:off` では全版で `m8` になった。実行環境間で番号が異なる場合も、各環境での列挙順との対応を検証する。フィールドは非公開の静的な `Method` で 17・21・25 では `final` が付く。反射で読み出す値はハンドラーが受け取るオブジェクトを再利用する。全対象版の `Field.hashCode()` は OpenJDK 25 に合わせ、実行時の宣言クラス名とフィールド名の文字列ハッシュの排他的論理和を返す。別の Wasm で生成した場合も、リンク時の仮名を使わず生成元の値を参照する。[書き換えの比較](../tests/fixtures/ProxyMethodWriteProbe.java)では、非公開の静的フィールドを反射で変更すると OpenJDK 8・11 は first() の呼び出しでもハンドラーに second の Method を渡し、復元後は first に戻った。17・21・25 は IllegalAccessException で変更を拒否した。javawc は現在全版で変更を拒否する。8・11 の書き換えは方針確認中。
 
 **✅ 完了** `Module.getPackages` は、名前付きモジュールでは記述子の変更不可なパッケージ集合を返す。別の Wasm インスタンスからも、定義元の名前付きモジュールの記述子とパッケージ集合を取得できる。無名モジュールでは定義済みのパッケージから新しい集合を作り、Java 11 は定義ローダーの全パッケージを、Java 17 以降は無名モジュールのパッケージを含める。Java 11・17・21・25 の名前付き起動に加え、Java 25 の通常 JAR 起動と CLI が出力した Wasm で、クラスロード、独自ローダーによるパッケージ定義、動的プロキシを OpenJDK と照合した。比較用 JAR では `ModulePackagesReader.class` と `DefinedPackageClass.class` を、JAR のルートに `module-packages-reader.bin` と `defined-package.bin` として格納する。名前付き起動では `proxy.fixture` の JAR もモジュールパスに置く。[比較用フィクスチャ](../tests/fixtures/module-packages/ModulePackagesProbe.java) · [OpenJDK 11 の Module.getPackages](https://github.com/openjdk/jdk11u/blob/master/src/java.base/share/classes/java/lang/Module.java#L970) · [Java SE 25 の Module.getPackages](https://docs.oracle.com/en/java/javase/25/docs/api/java.base/java/lang/Module.html#getPackages())
 
@@ -3070,6 +3171,10 @@ Java 25 の双方向の保持量は IBM 942 の組が85,120バイト、943 が87
 上記のコレクション・乱数・日時の比較は対象の JDK を PATH に設定し、CLI のビルド後に [`bash tests/compare-runtime.sh`](../tests/compare-runtime.sh) で再検証できる。
 
 <a id="scope-proxy"></a>
+
+**リンク中のメソッド宣言の再利用。** 同じインターフェースや `Object` の宣言を、リンク処理ごとにクラス ID で共有する。名前と JVM 記述子を指定した検索に限り、[元の宣言位置を並べた索引](../src/wasm/bytecode/proxy/declarations.rs)を作る。列挙順、継承元の優先順、Java 8 で直接のインターフェースにある static メソッドの扱いを維持する。例外の宣言はプロキシのインターフェースの組ごとに判定する。索引は出力 Wasm に含めない。
+
+[宣言とフィールドの比較試験](../tests/compare-proxy-fields.sh) の `--linked` で OpenJDK 8・11・17・21・25 と一致した。同じ親のメソッドを継承したプロキシに、許容する検査例外が狭い別のインターフェースを加えた場合だけ、元の IOException が UndeclaredThrowableException に包まれることを確認した。例外を宣言しない同名のオーバーロードも分けて検査した。`--runtime` では独自ローダーで定義した型に対するフィールド、メソッド、コンストラクターの反射操作が OpenJDK 25 と一致した。
 
 **組み込みインターフェースの未解決型。** [プロキシの型検査](../src/wasm/bytecode/proxy/type_resolution.rs) はクラスファイルのない組み込みインターフェースでも、公開メソッドの引数と戻り値を確認する。型が不足する場合はそのプロキシの生成要求時に `NoClassDefFoundError` を送出する。これにより反射でプロキシのフィールドを列挙できるようにしただけで、無関係な型の不足がアプリ全体の変換を止める問題を修正した。[Spring Boot 形式のパッケージ検索](../src/runtime_cli/archive/bytecode_tests.rs)と同じソースを Java 25 で JAR にし、変更前は `java/awt/event/FocusListener` の解決に失敗し、変更後は変換と実行に成功した。
 
@@ -3259,6 +3364,16 @@ Java 11 以降では、`javawc-cli compile` と `run` の `--module-path` で通
 **✅ 比較済み** [分岐後の NullPointerException](../tests/fixtures/NullFlowProbe.java) では、前方分岐の全経路で同じ命令が生成した値に限り、原因となる式の情報を引き継ぐ。同名の変数を別の命令で読み込んだ場合は名前を省く。引数への代入は到達する経路だけに反映し、例外ハンドラーでは新しいスタックから追跡を始める。フィールドと配列の表示は最大 5 段とした。`bash tests/compare-runtime.sh --null-flow` で条件式、switch、ループ、catch を含む 20 ケースを対象 5 バージョンの OpenJDK と比較し、`-g` と `-g:none` の両方で一致した。
 
 **✅ 初期化失敗時の原因取得と同期を比較済み** [例外の比較](../tests/fixtures/ThrowableCauseProbe.java) と [仮想クラスの比較](../tests/compare-throwable-declarations.sh) で Java 8・11・17・21・25 の `getCause()` の宣言元、修飾子、呼び出し結果を確認した。`ExceptionInInitializerError` など 4 型は Java 8・11 で独自に宣言し、17 以降は `Throwable` から継承する。初期化に失敗したときの例外のモニターを保持し、別スレッドの `getCause()`、`addSuppressed()`、`getSuppressed()` の待機状態を照合した。
+
+**✅ PrintWriter のオーバーライド呼び出しを5世代で比較済み。** [PrintWriterIdentityProbe](../tests/fixtures/PrintWriterIdentityProbe.java) で Java 8・11・17・21・25 の出力が一致した。`print(Object)` は `String.valueOf` の戻り値をそのまま `write(String)` に渡す。元の文字列の参照、`toString()` が返す null と文字列 "null" の区別、`println(Object)` の変換とロック取得の順序を確認した。既存の Wasm は再コンパイルが必要。
+
+**✅ 通常出力と例外出力のロック競合を5世代で比較済み。** [PrintStreamMonitorProbe](../tests/fixtures/PrintStreamMonitorProbe.java) で Java 8・11・17・21・25 の出力が一致した。Java 21 の通常の `PrintStream` は生成時に専用ロックを用意し、通常出力と `printStackTrace` で共有する。サブクラスと他の4世代はストリーム自身をロックする。例外の文字列化中に別スレッドが開始した書き込みが、例外出力の後に完了することを確認した。既存の Wasm は再コンパイルが必要。
+
+**✅ 抑制例外を含むスタックトレース出力を5世代で比較済み。** [ThrowablePrintProbe](../tests/fixtures/ThrowablePrintProbe.java) で Java 8・11・17・21・25 の出力が一致した。`printStackTrace` は抑制例外を `Throwable[]` として読み、循環参照を表示し、共通フレームを省略する。出力中はロックを保持し、例外で中断しても解放する。Java 21 の `PrintWriter` は writer のロック、通常の `PrintStream` は専用のロック、同クラスのサブクラスは自身のモニターを使う。既存の Wasm は再コンパイルが必要。
+
+**✅ 抑制例外の配列と原因例外の変更を5世代で比較済み。** [ThrowableMutationProbe](../tests/fixtures/ThrowableMutationProbe.java) で Java 8・11・17・21・25 の出力が一致した。`getSuppressed()` は抑制無効時も含めて空配列を共有し、要素がある場合は呼び出しごとにコピーする。`addSuppressed` の自己参照と null の検査、`initCause` の上書き時に `toString` が null を返す場合と例外を投げる場合も確認した。既存の Wasm には再コンパイルで反映される。
+
+**✅ 原因例外を読むときの同期を5世代で比較済み。** [ロック競合の比較](../tests/fixtures/WrapperCauseProbe.java) で、Java 17 以降の `ExceptionInInitializerError`、`ClassNotFoundException`、`UndeclaredThrowableException`、`PrivilegedActionException` の専用アクセサーは同期された `Throwable.getCause()` を直接呼び、Java 8・11 ではロックを待たないことを確認した。`UncheckedIOException.getCause()` は5世代でロックを待ち、`InvocationTargetException.getTargetException()` は待たない。サブクラスが getCause を上書きしても初期化失敗の元の例外を取得できる。再コンパイルで反映される。
 
 **✅ 完了** [初期化失敗の比較](../tests/fixtures/InitializationFailureProbe.java) で原因の共有、`initCause` の可否、独自の `getStackTrace()` が配列や null を返す場合と例外を投げる場合を Java 8・11・17・21・25 で確認した。再検証は `bash tests/compare-runtime.sh --initialization-failure`。
 
@@ -3532,6 +3647,8 @@ Java 21 以降の `List.reversed()` は添字と走査方向を反転したラ�
 
 バイナリ経路の `sendAsync` は、Rust の通信タスクを開始して `CompletableFuture` を返す。複数の通信は並行し、完了結果は呼び出し側の WasmGC ストアで Java オブジェクトになる。`get(timeout, unit)` の待ち時間が切れても通信は続き、`cancel(true)` は進行中の通信を中断する。Java 21 以降の `shutdown()` は新規要求を拒否し、受理済みの通信を完了させる。`shutdownNow()` は未完了の通信を中断する。`awaitTermination(Duration)` の待機中は他の Java スレッドを実行でき、割り込みを処理する。`close()` は割り込み時に未完了の通信をキャンセルし、割り込みフラグを復元する。クライアントは明示的な `ProxySelector` または作成時の既定セレクターを使う。組み込みの既定セレクターはリクエストごとに Java のプロキシプロパティと除外パターンを評価する。HTTP は絶対 URI を送り、HTTPS は通信ごとに CONNECT トンネルを作る。リダイレクトは決定済みのルートを引き継ぐ。HTTP の転送と HTTPS CONNECT は Basic プロキシ認証に対応し、接続先とプロキシの認証情報を別々に管理する。デスクトップ環境のプロキシ検出は実装途上。[非同期送信の Rust 実装](../src/runtime_cli/archive/http/asynchronous.rs) · [Future の実装](../src/wasm/bytecode/concurrent.rs) · [終了処理の比較](../tests/fixtures/HttpClientLifecycleProbe.java) · [プロキシの比較](../tests/fixtures/HttpProxyProbe.java) · [既定のプロキシの比較](../tests/fixtures/HttpDefaultProxyProbe.java) · [プロキシ認証の比較](../tests/fixtures/HttpProxyAuthenticationProbe.java)
 
+**✅ HttpHeaders.of の入力文字列とフィルターの参照を比較済み。** [比較テスト](../tests/compare-http-header-views.sh) で OpenJDK 11・17・21・25 と一致した。フィルターが受け取った名前と値を保持し、同じ内容の別の文字列も区別する。入力リストの変更は反映せず、公開する値リストは変更できない。Rust 側の整列結果を使って Java 側の参照を並べ、初回アクセス時にマップを作る。Java 25 の `--loopback` で同期・非同期 HTTP 応答のヘッダーも比較した。新しい Wasm の `http-header-snapshot` インポートには更新後のランタイムが必要。
+
 **✅ HTTP ヘッダーの二分探索と空マップ**　[ヘッダーの比較](../tests/compare-http-header-views.sh) で OpenJDK 11・17・21・25 と照合した。空ヘッダーは `Map.of()` を共有し、値がある場合は整列済みの名前とリストを二分探索する。65 種類のヘッダー、重複値、範囲内外の欠落キー、Unicode の大小文字を確認した。`--loopback` で [同期・非同期の応答](../tests/fixtures/HttpHeadersProbe.java) を、Java 25 では `--http-cross-image` で [モジュール間の参照](../tests/fixtures/CrossImageHttpProbe.java) を比較した。
 
 **✅ HTTP ヘッダーの参照同一性を比較済み** [比較テスト](../tests/compare-http-header-views.sh) で OpenJDK 11・17・21・25 と一致。名前の大文字小文字を変えても `allValues()` と `firstValue()` は `map()` と同じリストと文字列を返す。フィルターで除外した名前や存在しない名前の空リスト、変更の拒否、ビルダー更新後の既存リクエストも確認した。
@@ -3542,7 +3659,17 @@ Java 21 以降の `List.reversed()` は添字と走査方向を反転したラ�
 
 `HttpClient.Builder.cookieHandler()` はアプリケーションで実装した `CookieHandler` を保持する。同期・非同期送信とリダイレクトの各ホップで、送信前に `get()`、応答時に `put()` を呼ぶ。引数のヘッダーは読み取り専用で、コールバックが投げた Java 例外を呼び出し元へ伝える。`CookieManager` はメモリー内の既定 `CookieStore` と `CookiePolicy` を使う。取得した `HttpCookie` はストア内の同じオブジェクトを参照し、Cookie を送るときに接続先のパス、ポート、セキュリティ属性を適用する。`CookieHandler` のグローバル既定値も設定・取得できる。`getCookies()` は追加・置換・削除・期限切れを反映する変更不能なビューを返す。旧式の有効期限表記のうち、2 桁年と数値の GMT オフセットに対応する。`URLConnection` への統合は実装途上。[Cookie の処理](../src/runtime_cli/archive/http/cookies.rs) · [比較用フィクスチャ](../tests/fixtures/HttpCookieHandlerProbe.java) · [CookieManager の比較](../tests/fixtures/HttpCookieManagerProbe.java)
 
+**✅ Cookie の送信順序を Java 8・11・17・21・25 で比較済み**　[独自ストアの比較](../tests/fixtures/HttpCookieMergeProbe.java) で 31～513 件の Cookie を使った各版 88 ケースが一致した。Java 8・11 では名前の異なる Cookie が同順位になるため、OpenJDK と同じ順序で部分列をマージし、比較規則に矛盾が検出された場合は Java の `IllegalArgumentException` を送出する。Java 17 以降はパスの長さと作成時刻を使う。[ループバック比較](../tests/compare-http-cookies.sh) の `--loopback` では Java 11・17・21・25 の HTTP/1.1 で 32 件の送信順序、リダイレクト、非同期送信を確認した。
+
+**✅ Cookie の有効期限と日時書式のタイムゾーン優先順位を比較済み**　Java 8・11・17・21・25 の各版で [HttpCookie](../tests/fixtures/HttpCookieZoneProbe.java) の1月・7月の時差と [SimpleDateFormat](../tests/fixtures/LegacyZonePreferenceProbe.java) の日時、地域 ID、解析終了位置が OpenJDK と一致した。CST や IST の解釈には書式のカレンダー、次に JVM の既定タイムゾーンを使う。Cookie の書式は米国英語と GMT を使う。
+
 `BodyPublishers.ofString(String, Charset)` と `BodyHandlers.ofString(Charset)` は、指定された文字セットを使う。引数なしの文字列ハンドラーは、応答の `Content-Type` を読んで文字セットを選び、未指定または未対応なら UTF-8 を使う。`BodySubscribers.ofString(Charset)` と `ofByteArray()` は、渡された各 `ByteBuffer` の現在位置から上限までを蓄積し、転送完了後に結果を返す。異常終了時は原因を保持し、完了後は蓄積用バッファの参照を解放する。[購読処理](../src/wasm/bytecode/http/handled/body.rs) · [Java BodySubscribers](https://docs.oracle.com/en/java/javase/25/docs/api/java.net.http/java/net/http/HttpResponse.BodySubscribers.html)
+
+**✅ HTTP のアプリ独自文字コード**　[比較スクリプト](../tests/compare-http-custom-charset.sh) の `--loopback` で OpenJDK 11・17・21・25 と比較済み。`BodySubscribers.ofLines(Charset)` はアプリのデコーダーを `InputStreamReader` と `BufferedReader` から呼び、標準文字コードは従来の増分デコーダーを使う。`CharsetProvider` がある場合は `BodyHandlers.ofString()` と `ofLines()` が応答ヘッダーの名前をゲストで解決する。分割入力、CRLF、不正な末尾の置換、購読のキャンセル、デコーダー生成失敗、未知の名前の UTF-8 へのフォールバック、同期・非同期の文字列受信と同期の行受信を確認した。
+
+**✅ 独自文字コード検索時の追加コンパイルを削減**　再入防止用の `ThreadLocal` が自身を値として保存すると、他の Wasm から呼び出せるようにその実クラスが登録される。以後の呼び出しでは、登録されたクラスと WasmGC の型が一致する標準の `ThreadLocal` について、リンク済みのメソッドを再利用する。Java 11 向けの同一計測用 JAR から変更前後に生成した Wasm を同じデバッグ版 CLI で `--no-aot-cache` を指定して順に実行した。通信なしで 47.186 秒から 2.240 秒に短縮し、標準出力は一致した。Wasm サイズは 1,013,914 バイトから 1,014,170 バイトに増えた。以前の約 63 秒の計測も、ホストのファイルシステムを継承していたため AOT キャッシュは無効だった。HTTP 比較の制限を通常の 45 秒に戻し、OpenJDK 11・17・21・25 と比較した。[スレッドローカルの比較](../tests/compare-cross-image-thread.sh) は Java 25 で `storage` と `locals` が一致した。
+
+**✅ HTTP の行購読でアプリのデコーダーを使用**　`BodySubscribers.fromLineSubscriber` と `BodyHandlers.fromLineSubscriber` は購読開始時にアプリの `Charset.newDecoder()` を呼び、`InputStreamReader` と同じ置換設定を使う。未復号のバイトを次のバッファーに引き継ぐ。入力終了時に未復号のバイトがなければ、末尾の行を先に渡してからデコーダーをフラッシュする。[HTTP 比較](../tests/compare-http-custom-charset.sh)の `--loopback` で OpenJDK 11・17・21・25 と直接購読および非同期の HTTP 応答を照合した。標準名 UTF-8 を使う独自実装、行ごとの要求、1 バイトずつの直接バッファー入力、読み取り専用バッファー、変換できない文字、出力バッファーを超える長い行、終了時の追加出力とデコーダー生成失敗を含む。標準デコーダーの[区切り文字の分割](../tests/fixtures/HttpLineSeparatorProbe.java)も Java 25 で照合した。
 
 **✅ [HTTP 応答本文の不正なバイト列](../tests/fixtures/HttpContentTypeProbe.java) を OpenJDK 11・17・21・25 と比較済み。** `file.encoding=ISO-8859-1` で既存 32 ケースと追加 6 ケースが一致した。文字コードの指定なし・未知の名前・UTF-8 指定での不正なサロゲートと末尾の欠損、UTF-16BE の壊れたペア、UTF-8 BOM、CESU-8 を同期・非同期の `ofString()` と `ofLines()` で確認した。Java 25 では `--websocket-opening` も比較済み。
 
@@ -3602,7 +3729,11 @@ Java 21 以降の `List.reversed()` は添字と走査方向を反転したラ�
 
 **✅ リダイレクト履歴と空の Optional の共有を比較済み** [ループバック比較](../tests/compare-http-response-views.sh) で OpenJDK 11・17・21・25 の 307 → 302 → 200 の応答、独自ハンドラーの ResponseInfo、ヘッダーの参照同一性、previousResponse と sslSession の繰り返し取得を照合した。アプリとランタイムの Wasm 間で Optional.empty() を共有する。平文 HTTP を使い、SSL セッションがない場合を検証した。
 
+**✅ 送信後の HTTP ヘッダーの参照を4世代で比較済み。** Java 11・17・21・25 の [同期・非同期送信と再送](../tests/compare-http-sent-request.sh) で、アプリ独自のリクエストも含めて、送信ごとにヘッダーと値リストを作り直し、名前と値の文字列を保持することを確認した。[リダイレクト比較](../tests/compare-http-redirect-views.sh) では同一オリジンでリストを共有し、別オリジンでは除外対象を取り除いた新しいリストに元の文字列を保持する。実際に受信したヘッダーも照合した。新しい Wasm の `copy-http-request-views` インポートは更新後のランタイムで利用できる。
+
 **✅ 送信時の HTTP リクエストを比較済み** [ループバック比較](../tests/compare-http-sent-request.sh) で Java 11・17・21・25 の同期 GET、非同期 POST と再送を確認。ビルダーの生成物と送信ごとの HttpRequestImpl を分け、HttpResponse.request() の型・参照同一性、ヘッダー、バージョン、本文とタイムアウトの取得結果を照合した。リダイレクトと HTTP/2 プッシュは今回の比較対象外。
+
+**✅ HTTP リクエストのヘッダー設定とコピーを比較済み。** [リクエスト比較](../tests/compare-http-request-views.sh) で Java 11・17・21・25 の `header`、`headers`、`setHeader`、`copy`、`build` の結果が一致した。ビルダーは変更まで元の文字列配列を共有する。名前の大文字小文字を変えて置換しても先に登録した名前を保持し、値の前後の空白はビルドごとに取り除く。Java 17・21・25 ではフィルター付きコピーの参照と除外動作も比較した。Java 25 の [ループバック比較](../tests/compare-http-header-views.sh) では複数値と置換後の値をサーバーで取得し、同期・非同期の応答を照合した。新しい Wasm の `set-http-request-header` と `build-http-request-headers` は更新後のランタイムで利用できる。
 
 **✅ HTTP リクエストの参照同一性を比較済み** [比較テスト](../tests/compare-http-request-views.sh) で OpenJDK 11・17・21・25 のビルダーとリクエストの具体型、同一リクエストで繰り返し取得するヘッダーと Optional の参照、ビルダーのコピーと変更後も既存のリクエストが値を保持することを確認した。
 
@@ -3625,6 +3756,10 @@ Java 21 以降の `List.reversed()` は添字と走査方向を反転したラ�
 `BodyHandlers.ofFileDownload` は WASI プリオープン上の保存先ディレクトリを確認し、最初の `Content-Disposition` ヘッダーの `attachment` と `filename` からファイル名を決める。パス区切りより前の部分を除去し、不正なファイル名は Java の I/O 例外で返す。オプションに従って既存のファイル購読処理で保存する。独自のファイルシステムプロバイダーは実装途上。[保存名と例外の処理](../src/runtime_cli/archive/http/download.rs)
 
 独自の `BodyPublisher` と `BodyPublishers.fromPublisher` は、Rust の送信処理が必要とするたびに WasmGC ストア上で `Subscription.request(1)` を呼び出す。`ByteBuffer` の残りの範囲を使用し、固定長では本文の不足と超過を検出する。継続処理から後で届く本文や、キャンセル後に到着した `onSubscribe` も処理する。各リダイレクトの再送は新しく subscribe する。[Flow の Rust 実装](../src/runtime_cli/archive/http/upload/flow.rs) · [Java BodyPublisher](https://docs.oracle.com/en/java/javase/25/docs/api/java.net.http/java/net/http/HttpRequest.BodyPublisher.html)
+
+**✅ HTTP 送信時のイテレーターの呼び出し順**　[配列本文の比較](../tests/compare-http-iterable.sh) に 12 ケース追加し、OpenJDK 11・17・21・25 で照合した。連続した空配列を読み飛ばし、末尾の空配列は長さゼロのバッファーとして送る。要求数の過不足、再要求、キャンセル時の `hasNext()` と `next()` の回数、`onNext()` 内で負の要求を出した場合の完了とエラーの通知を比較した。`--direct` は通信なしで購読処理を確認する。引数なしでは同期・非同期の HTTP 送信と 307 再送も確認する。
+
+**✅ HTTP の配列イテレーターと購読側の例外**　[比較スクリプト](../tests/compare-http-iterable.sh) で OpenJDK 11・17・21・25 と照合した。`onNext` と要求分の送信後に行う `hasNext` の例外は呼び出し元に伝える。要求分を取得中のイテレーターの例外は Java 11 では直接伝え、17・21・25 では `onError` に渡す。`request(0)` と `request(Long.MIN_VALUE)` のエラーメッセージも確認した。ローカル HTTP サーバーで初回 POST、307 後の再送、非同期 POST の各本文 16,386 バイトと、固定長・チャンク転送の選択を比較した。
 
 `BodyPublishers.ofByteArrays` は購読ごとに新しいイテレーターを取得し、要求された分を最大 16 KiB のバッファーに分けて渡す。リダイレクトの再送でも改めて列挙する。Java 11 では固定長を計算して保持し、Java 17 以降では長さ未確定として送る。[Flow の配列本文](../src/wasm/bytecode/http/iterable.rs) · [同期・非同期アップロードの比較](../tests/fixtures/HttpIterablePublisherProbe.java)
 
@@ -3795,6 +3930,8 @@ Servlet 2.2 と 2.3 の DTD 形式の配備記述子を読み込み、実効バ�
 バイナリ WAR の `sendError()`、未マッピング URL の 404、フィルターチェーンから伝播した Java 例外は、`web.xml` のエラーページに接続する。例外は継承階層で最も近い型を選び、必要に応じて `ServletException` の原因を照合する。HTTP ステータス別と既定のページも扱う。応答の確定前はエラー Servlet を GET として起動し、元のメソッド・URI・クエリや例外をリクエスト属性で取得できる。`ERROR` にマップされたフィルターが実行される。[エラー処理の実装](../src/runtime_cli/binary_servlet/error.rs) · [Jakarta Servlet のエラー処理](https://jakarta.ee/specifications/servlet/6.1/jakarta-servlet-spec-6.1.html#error-handling)
 
 **✅ 比較済み** 同期 Servlet の応答確定後の例外は、元のメソッドと出力先を維持してエラーページを `INCLUDE` する。確定前に例外用のページ自身が失敗しても、設定したステータスと書き込み済みの本文を維持する。HTTP/1 で接続を閉じるステータスを Tomcat に合わせ、`HEAD` の明示的な長さとフラッシュ時のヘッダーを保持する。[比較スクリプト](../tests/compare-servlet.sh) は [同じ WAR](../tests/fixtures/ServletCommittedErrorProbe.java) を OpenJDK 25 上の Tomcat 11.0.27、javawc-cli のコア Wasm、WASI HTTP 0.2 コンポーネントで実行した。HTTP/1.1 の 33 経路を POST と HEAD で照合し、両形式とも 66 件でステータス、対象ヘッダー、本文、応答の完了状態、接続再利用の結果が一致した。Tomcat は比較用の別プロセスでのみ使用する。
+
+**✅ ServletContext のリソースパスを Tomcat 11.0.27 と比較済み**　[WAR の比較](../tests/fixtures/ServletLibraryProbe.java) に、先頭のスラッシュを省いた名前、空文字列、null、重複スラッシュ、ドット区間、バックスラッシュ、パーセント表記を追加した。URL とストリームは相対名を Web ルートから検索し、一覧取得は先頭のスラッシュを要求する。ルートを越える `..` は3つの API で `IllegalArgumentException` になる。Java 25 で `bash tests/compare-servlet.sh --libraries` を実行し、通常 Wasm と WASI HTTP コンポーネントの各11リクエストが一致した。例外処理の変更を反映するには再コンパイルする。
 
 **✅ WAR 内の URLClassLoader を比較済み** `bash tests/compare-servlet.sh --library-loader` で ServletContext.getResource が返す WEB-INF/classes/ と WEB-INF/lib 直下の 2 個の JAR をそれぞれ独立したローダーで検索した。空白を含む JAR 名、クラス定義、リソースの分離、CodeSource、封印属性を確認した。各クラスの静的メソッドをリフレクションで 2 回呼び、初期化後のカウンターが 41、42 と進むこと、次のリクエストで同じクラスを新しいローダーから読み込むと再び 41、42 となることを確認した。元の WAR と展開ディレクトリを移動した後も、通常の Wasm と WASI HTTP 0.2 コンポーネントの応答が Tomcat 11 と一致した。
 
@@ -5055,11 +5192,15 @@ Java 21・25 の `jdk.internal.opt.CommandLine` は Rust ランタイムで処�
 
 `Hashtable` の同期付きマップ操作と `Properties` の既定値、テキスト読み書き、読み取り失敗前に登録した値の保持を Java 8・11・17・21・25 で照合した。参照型の `Optional` にフィルター、連鎖、遅延評価を追加した。`Properties` の XML 読み書きは fastxml で処理し、同じ5バージョンで DTD 検証とストリーム操作を照合した。オブジェクト直列化は実装途上。[Hashtable](https://docs.oracle.com/en/java/javase/25/docs/api/java.base/java/util/Hashtable.html) · [Properties](https://docs.oracle.com/en/java/javase/25/docs/api/java.base/java/util/Properties.html)
 
+**✅ レコード用 `ObjectMethods.bootstrap` の動的引数と失敗時の再実行**　[比較スクリプト](../tests/compare-record-sites.sh) で OpenJDK 17・21・25 と照合した。動的定数から得る項目名とアクセサーは初回に解決し、アクセサーは呼び出すたびに実行する。項目数の不一致、呼び出し型の不一致、未知の操作名、必要な引数の不足は実行時に `BootstrapMethodError` を捕捉できる。8 箇所を各 2 回呼び、初回の原因例外と再実行時の違いを確認した。静的な呼び出しには従来の専用変換を使う。動的引数の検証用 Wasm は 35〜39 MB で、メソッドハンドル処理のサイズ削減が残る。
+
 **✅** [ObjectMethods.bootstrap の直接呼び出し](../tests/compare-object-methods.sh) を OpenJDK 25 と比較した。MethodHandle と ConstantCallSite の両形式、アクセサー順序、null と浮動小数点、空のレコード、不正引数を検証した。
 
 型パターンと enum の `switch` は Javac が生成するブートストラップを WasmGC の型検査と分岐に変換する。ガード失敗後の再試行を Java 17 のプレビュー版と Java 21・25 で照合し、Java 21・25 ではレコード分解と `MatchException` も照合した。[SwitchBootstraps](https://docs.oracle.com/en/java/javase/25/docs/api/java.base/java/lang/runtime/SwitchBootstraps.html)
 
 **✅ 実装・比較済み** Java 25 のプレビューを有効にすると、プリミティブセレクターの `typeSwitch`、ブートストラップのプリミティブ型・真偽値ラベル、および `instanceof` が使う厳密な数値変換を Wasm に下げる。符号付きゼロ、NaN、無限大、整数への変換境界、ガード失敗後の再試行を OpenJDK と比較した。符号付きの `byte`・`short` と符号なしの `char` の間では、変換後の値を元の i32 値と比較する。全 65,536 通りの 16 ビット値で双方向の判定と束縛値を照合した。[プリミティブパターンの変換](../src/wasm/bytecode/switch.rs) · [比較用フィクスチャ](../tests/fixtures/PrimitiveSwitchProbe.java)
+
+**✅ 標準ブートストラップの参照先を実行時に解決できない場合**　[同じクラスファイルを使った比較](../tests/compare-bootstrap-links.sh) で OpenJDK 8・11・17・21・25 と照合した。文字列連結・ラムダ・レコード・パターン switch の専用変換は対象リリース、ハンドル種別、所有クラス、メソッド名、記述子が一致する場合に適用する。存在しないオーバーロード、クラスをインターフェースとして参照した場合、正常な文字列連結の計 6 箇所を各 2 回実行し、例外型と捕捉後の継続を確認した。リンク失敗が確定した箇所では命令ごとの解決処理と例外を保持し、到達しない `MethodHandle.invokeExact` の生成を省く。この比較用 JAR の Java 17 設定では Wasm が 35,261,978 バイトから 254,050 バイトになった。Java 25 では既存の連結型、パターン switch、ブートストラップのリンク、ラムダのインターフェース差し替えも再比較した。
 
 **✅ ブートストラップのハンドル解決を比較済み。** [比較テスト](../tests/fixtures/BootstrapHandleProbe.java) はフィールドの読み書き、仮想・特殊・インターフェイス呼び出し、引数が不足する静的メソッドを指定し、使用時の `BootstrapMethodError` と原因、再試行、正常な呼び出しのキャッシュを確認する。`bash tests/compare-runtime.sh --bootstrap-handles` で `invokedynamic` は OpenJDK 8・11・17・21・25、動的定数は 11・17・21・25 と一致した。動的定数では不正なシグネチャの検出が入れ子の引数の評価に先行することも確認した。
 
@@ -5665,6 +5806,8 @@ x86-64 Linux、Wasmtime 51。2個の core を個別にネイティブ AOT コン
 
 ### Applet と Swing および AWT の対象範囲
 
+**任意の Java ライブラリ**　外付けの対象は [Swing と外部 JMX/RMI の待ち受け](../java/README.md) に限定する。ほかの標準パッケージはランタイムに残す。`java/src/swing` のリスト、コンボボックス、範囲、選択、テーブル、ツリーのモデルとイベントを独立 JAR にまとめ、アプリの依存として明示されたときにリンクする。[Java 25 の比較試験](../tests/compare-optional-java.sh)でリスト・コンボボックス・範囲変更通知・表の更新通知・ツリー操作を確認した。モデル限定版は `swing-models`、L&F を含む版は `swing` でビルドし、片方だけをリンクする。Basic、Metal、Nimbus、Synth、Motif、Multi と付属リソースを収録し、Windows、Aqua、GTK は対象外とする。`UIManager` の既定の候補は Metal、Nimbus、CDE/Motif とする。JDK 25 のヘッドレス環境での L&F 検証と、Wasm での動作検証を区別する。Wasm での Swing 描画やウィンドウは未対応。
+
 **✅ ヘッドレス Applet**　`java.beans.AppletInitializer` と `java.applet` のインターフェイスを維持し、ヘッドレス時の `Applet` 生成は `HeadlessException` とする。[HeadlessAppletProbe](../tests/fixtures/HeadlessAppletProbe.java) で直接生成、サブクラス、リフレクション、`Beans.instantiate` の例外と初期化コールバックの有無をOpenJDK 8・11・17・21・25 と比較した。
 
 **Applet と AWT のブラウザー表示（Rust 移植中）**　`wasm --web --main-class=CLASS` と `wasm --web --applet-class=CLASS` は JAR のエントリーを直接リンクする。Web 用の Wasm を `run` で起動すると接続ごとにサーバー側で Wasm を実行する。ブラウザーは HTML 表示と WebSocket による入出力を担当する。
@@ -5676,6 +5819,10 @@ x86-64 Linux、Wasmtime 51。2個の core を個別にネイティブ AOT コン
 **AWT の動作確認**　`java.awt` は CLI のヘッドレス実行と Web AWT のブラウザー実行の両方を対象とする。[共通の実行例](../tests/fixtures/BrowserPaintWheel.java) をそれぞれの用途にコンパイルし、[両モードの比較テスト](../tests/compare-browser.sh) で文字幅、画像の読み込み、線形・放射状のグラデーションと画面情報の取得を確認する。ヘッドレスの宣言数とは別に、ブラウザー上の表示・入力・アクセシビリティを検証する。
 
 **✅ ヘッドレス向けの API 集計** ブラウザー表示用の実装はヘッドレス向け集計には含めない。ヘッドレス集計では `java.awt.datatransfer`、`java.awt.desktop`、`java.awt.dnd`、`java.awt.event`、`java.awt.im` とその配下（`java.awt.im.spi` を含む）、およびウィンドウ、GUI 部品とレイアウト、キーボード・ポインター操作、画面操作の自動化、画面表示用のバッファ戦略を除外する。ヘッドレス対象に残す判定、色、画像処理は `bash tests/compare-runtime.sh --headless-awt` で OpenJDK 8・11・17・21・25 と比較し、全 15 件が一致した。
+
+**✅ ImageIO の型指定とプロバイダーの対応付け**　OpenJDK 25 と [型指定](../tests/fixtures/ImageSpecifierProbe.java)、[6 種の生成メソッド](../tests/fixtures/ImageFactoriesProbe.java)、[Reader・Writer の相互検索と Transcoder の遅延生成](../tests/fixtures/ImagePairsProbe.java) を比較した。[読み書きパラメーターの比較](../tests/compare-image-params.sh)にはサブクラスからの保護フィールドの読み書きを含めた。
+
+**✅ Java SE 25 の宣言差分解消後の動作確認**　[ImageSpecifierProbe](../tests/fixtures/ImageSpecifierProbe.java) で標準型の共有とインデックスカラー画像のパレット保持を確認した。[ImagePairsProbe](../tests/fixtures/ImagePairsProbe.java) では登録順を指定したプロバイダーを使い、次の候補までの探索、生成のタイミング、反復終了後の例外を OpenJDK 25 と比較した。[XmlFactoryErrorsProbe](../tests/fixtures/XmlFactoryErrorsProbe.java) で JAXP の 2 種のファクトリーエラーが詳細メッセージ未指定時に原因例外のメッセージを毎回取得することを確認した。
 
 **✅ ImageIO のプラグイン登録と形式一覧** [比較テスト](../tests/compare-image-plugins.sh)で OpenJDK 8・11・17・21・25 と手動登録、`META-INF/services` からの検出、登録解除、`scanForPlugins()` による再検出を照合した。読込用・書込用の形式名、MIME 型、拡張子の重複を除き、拡張子一覧が null のときの Java 8 の例外も再現する。明示的に生成した独自 `ImageReader` の `read(int)` と、独自 `ImageWriter` に画像を渡す両オーバーロードも確認した。形式名、拡張子、MIME 型によるリーダー・ライター検索では、組み込みのライターと登録済みの独自プロバイダーを照合する。独自リーダー・ライターの生成はイテレーターの `next()` まで遅らせる。登録処理への到達が後から判明した場合は該当する ImageIO の関数を再生成する。独自プロバイダーを使わない `ImageIoGifProbe` の Java 25 向け Wasm は変更前240,765 B、無条件に組み込むと248,959 B、到達判定後240,883 B。
 
@@ -6912,7 +7059,7 @@ Latin-1 と UTF-16 の 132・260・4,100 単位で、範囲限定の後読みの
 
 **JSPX の名前空間付き動的属性。** [XML の読み取り](../src/wasm/http/servlet/descriptor/pages/xml.rs)で接頭辞の有無と宣言のスコープを解決し、Java の `DynamicAttributes.setDynamicAttribute` に URI とローカル名を渡す。接頭辞のない属性には null を渡す。[Pages 4.0 第8章](https://jakarta.ee/specifications/pages/4.0/jakarta-server-pages-spec-4.0) に従い、タグファイルでは URI 付き属性も評価するが動的属性の Map からは除く。[比較ページ](../tests/fixtures/scriptDynamic.jspx) で同じローカル名の複数属性、接頭辞の再宣言、EL の副作用、名前空間なしの本文指定が Tomcat 11.0.27 と両 Wasm 形式で一致した。[変換時の検査](../tests/check-jsp.sh) で必須属性の不足、未束縛の接頭辞、別の接頭辞で同じ URI とローカル名を指定した重複を拒否した。
 
-**判断待ち。** [名前空間付きの本文指定](../tests/fixtures/scriptNamedNamespace.jspx) で `<jsp:attribute name="b:body">` を使うと Tomcat 11.0.27 は URI を null にし、javawc は `urn:second` を渡す。どちらもローカル名は `body`。直接 `b:body="named"` と書いた場合は両者とも URI を渡す。`--jsp-script` の比較では差異をそのまま検出する。
+**JSPX の動的属性の名前空間。** [名前付き属性の本文](../tests/fixtures/scriptNamedNamespace.jspx)で `<jsp:attribute name="b:body">` を指定した場合も、[直接指定](../tests/fixtures/scriptDynamic.jspx)と同じく `setDynamicAttribute("urn:second", "body", "named")` に変換する。[Tomcat 11.0.27 との差異](ISSUES_OpenJDK.md#tomcat-jsp-attribute-namespace)は URI と出力全体を別々に検証する。
 
 **✅ JSP タグファイルの事前展開を比較済み。** [WAR の .tag と .tagx](../tests/fixtures/jsp-files/pageFile.jsp) は `tagdir` と XML 名前空間から解決し、[TLD の tag-file](../tests/fixtures/jsp-files/pageFileJar.jsp) は宣言元の WAR または JAR から読み込む。タグごとのページ変数と呼び出し元の本文を分離する。相対パスの取り込み、入れ子、本文の反復と省略、型付き属性を Tomcat 11.0.27、コア Wasm、WASI HTTP で比較した。TLD 関数と既存の独自タグ、[名前付きフラグメント](../tests/fixtures/jsp-files/pageFileFragments.jsp) の反復と省略、`varReader`、[動的属性](../tests/fixtures/jsp-files/pageFileExtra.jsp) の有無まで含め、各形式で通常 66 件、`jsp_precompile` 付き 7 件を確認した。[変数の公開](../tests/fixtures/jsp-files/pageFileVars.jsp) と [本文が失敗する場合](../tests/fixtures/jsp-files/pageFileVarError.jsp) の比較では、`NESTED` の復元、`AT_BEGIN` と `AT_END` の反映、属性で指定した公開名とタグ内の別名を確認した。
 
@@ -7318,6 +7465,45 @@ Servlet と JSP のそれぞれから同じ補助処理に到達し得る。固�
 
 全ページの WAR は `objects` 登録あり 140,246,864 B、登録なし 140,246,747 B だった。未使用の getter が原因の増加を防いでも、他の経路で広範囲のクラス探索が必要になる場合は大きいまま残る。 `objects` 登録なしで SQL の 4 ページを固定文にした場合も 140,251,734 B。一方、固定ページの一つに `DriverManager.getDrivers()` だけを追加すると 137,069,392 B、`sqlSource.jsp` だけを復元すると 136,806,628 B になった。[JDBC のドライバー探索](../src/wasm/bytecode/sql/manager/drivers.rs) は可視性の検査や `jdbc.drivers` に指定されたクラスの初期化で動的な `Class.forName` を使う。SQL の除外だけで全体が小さくなるとは限らない。
 
+<a id="rowset-proxy-cost"></a>
+
+**通常 JAR の JDBC プロキシ生成コスト。** [書き戻し試験](../tests/check-rowset-writer.sh) の Java 25 設定で Connection、PreparedStatement、DatabaseMetaData の 3 型を使った。共有デバッグ CLI で各 1 回の測定。アプリの SQL と検査内容は共通で、生成メソッドだけを変えた。実行時間には Wasmtime の起動処理を含む。測定の間に共有 CLI の更新があるため、秒単位の差は比較対象にしない。
+
+| 生成方法 | コア Wasm（バイト） | 結果 |
+|---|---:|---|
+| `--proxy 25` で Class 引数を配列に入れる | 6,237,287 | テスト全体が 350 秒で時間切れ |
+| `--literal-proxy 25` で各型のクラスリテラルから配列を作る | 40,840,962 | 変換 43.1 秒、実行 235.3 秒で成功 |
+| 補足実験で `getProxyClass` に 3 型を個別に渡す分岐を追加 | 40,831,883 | 変換 42.7 秒、実行 233.8 秒で成功 |
+
+同一 CLI で、ローダーをローカル変数に置いた生成メソッドの 2 版も比較した。JDBC のクラスリテラルを追加すると Wasm は 6,237,942 B から 40,842,941 B、定義関数は 18,631 個から 121,649 個に増えた。増加量は Code が 20,195,490 B、Data が 8,311,950 B、Import が 5,651,772 B、圧縮リソースが 258 B。`javawc.virtual-dispatch` のインポートは 1,054 件から 25,062 件、`javawc.synthetic-receiver` と `javawc.synthetic-dispatch` はそれぞれ 551 件から 9,367 件に増加した。JDBC 以外のメソッドも多数含まれる。リンク時にどの検索が対象を広げたかは、この集計だけでは特定できない。
+
+**生成元別の再測定。** `tools/low-load bash tests/check-rowset-writer.sh --profile` で、同じ Java 25 用リンカーに 2 種類の JAR を渡した。[計測処理](../src/wasm/bytecode/link/size_profile.rs) はテスト専用。下表の値は Wasm 内の関数本体のバイト数であり、データやインポートは含まない。
+
+| 生成元 | 動的生成（B） | 3 型の事前生成（B） |
+|---|---:|---:|
+| プロキシ用メソッド | 0 | 176,615 |
+| 反射呼び出しの引数と戻り値を変換するメソッド | 18,012 | 3,142,325 |
+| 反射での仮想メソッド呼び出し | 30,392 | 3,029,724 |
+| 反射の呼び出し先の振り分け | 22,565 | 1,537,411 |
+| ジェネリック型情報 | 600,925 | 1,707,300 |
+| 全関数本体（表にない生成元を含む） | 2,992,718 | 23,059,323 |
+
+**宣言の共有と反射の登録順。** [プロキシの署名索引](#scope-proxy)を追加後の再測定では、3 型の事前生成時に 9 個の表を 20,286 回再利用し、延べ 1,077,515 件の宣言の再構築を省いた。テスト時は索引検索の結果と元の宣言を順に検索した結果が位置と順序を含めて一致することも検査する。動的生成だけの変換では表を作らなかった。この測定の Wasm は動的生成が 6,243,346 B、事前生成が 40,868,409 B。上表の測定後に他の変更も入っており、時間やサイズの差を索引単独の効果とはみなさない。
+
+事前生成時のリンク処理を順に追うと、次の順で反射の対象が広がっていた。順序はリンク中の初回登録を指し、ゲストがこれらのメソッドを実行することを意味しない。
+
+1. `Provider.Service.newInstance` がコンストラクターの対象を限定せずに登録した。
+2. 反射経由で `java.beans.EventHandler` が生成候補に入り、同クラスの `invoke` が対象を限定しないメソッド呼び出しを登録した。プロキシの `toString` から `InvocationHandler.invoke` を経て到達する経路がある。
+3. `Class.getMethods` の列挙対象の限定が外れた。その後、`CounterMonitor.start` で初めて `MonitorPollTask` が生成候補に入った。完成後の呼び出しグラフには `MonitorPollTask.run` から `Class.getMethods` に至る経路もあるが、初回の原因ではない。
+
+エクスポート、開始関数、コールバックから到達しない関数本体は事前生成時で 1 件、124 B だけだった。出力後の未使用関数の除去だけでは削減余地が小さい。
+
+**Provider.Service の反射対象の限定。** [サービスの生成](../src/wasm/bytecode/security_domain/service/instance.rs) からの呼び出しでは、公開かつ引数なし、または公開かつ参照型引数 1 個のコンストラクターだけを生成対象とする。Java 8 の代入可能な型の検索もこの範囲に含まれる。アプリが別途 `Constructor.newInstance` を使う場合は限定を外す。[登録・削除、引数、非公開クラス、例外の比較](../tests/compare-security-provider-instance.sh) が OpenJDK 8・25 と一致した。
+
+同じ Java 25 向け JDBC 試験 JAR を変更前後の共有 CLI で変換した。事前生成版は 40,870,158 B から 40,591,211 B、動的生成版は 6,243,372 B から 6,243,379 B。別の変更も含むため参考値とする。通常 JAR への反射処理の遅延生成の拡張は、[WAR で観測した初回呼び出しの負荷](../tests/fixtures/ServletReflectionAdapterProbe.java)を考慮して方針確認後に判断する。
+
+事前生成した 2 例では書き戻しまで完了したが、配布サイズは元の約 6.5 倍になった。通常 JAR に Web アプリ向けの追跡を一律に広げる変更は保留する。今後は、実際に生成・受け渡し可能なハンドラーや監視タスクの判定と、動的生成に要する時間の内訳を調べる。
+
 **JDBC の初回プロキシ生成と JSP 全体の比較。** [比較 Servlet](../tests/fixtures/ServletPageObjects.java) は `proxy(Connection.class)` のような呼び出しを通して `Proxy.newProxyInstance` にインターフェースを渡す。[引数の追跡](../src/wasm/bytecode/lower/literal_arrays.rs) は、Web アプリで呼び出し先が確定し、先頭の Class 引数をそのまま 1 要素の Class 配列に入れてプロキシを返す小さなメソッドを対象とする。クラスリテラルで分かる組み込みインターフェースを既存の生成候補に追加する。実行時の引数、ローダーの検査、未知のインターフェースを処理する経路を維持する。
 
 `tools/low-load bash tests/compare-servlet.sh --jsp-tags-el` でケースを絞らずに確認した。最初の `/objects?sql=query&id=0` は変更前のコア Wasm で 120 秒を超えてタイムアウトした。事前登録後は同じ制限でコア Wasm が 43 ms、WASI HTTP が 39 ms（各 1 回、起動時間を含まない）。コア Wasm は 140,354,855 B から 141,563,352 B に増加（+1,208,497 B、約 0.86%）。初回待ちの短縮を優先した。両形式で各 414 件、`jsp_precompile` 付き各 7 件、JSP 宣言のライフサイクルが通過した。Tomcat と JSTL 3.0.1 の既知の差異は [比較コード](../tests/fixtures/compare_servlet.py) の個別検査に従う。今回も `c:import` の再読込で参照実装が変数の外に書いたバイト列を検出し、javawc は変数への取り込みを確認した。
@@ -7331,8 +7517,6 @@ Servlet と JSP のそれぞれから同じ補助処理に到達し得る。固�
 
 **✅ EL の任意精度演算と比較を照合済み。** [数値の変換と振り分け](../src/java/compiler/emit/jsp/wide.rs) は [Jakarta EL 6.0](https://jakarta.ee/specifications/expression-language/6.0/jakarta-expression-language-spec-6.0) 第1.7、1.9、1.25.3節に従う。通常の数値や文字列に限定できる式には任意精度の分岐を追加しない。型が実行時に決まる場合は生成した共通メソッドを通じてランタイムの BigDecimal と BigInteger を使う。[比較ページ](../tests/fixtures/objects.jsp) では加減乗除、剰余、単項マイナス、文字列と浮動小数点数の変換、2 の 53 乗を超える整数、ゼロ除算を検証した。BigDecimal の 2.00 と整数 2 は等値判定では異なり、大小比較では同じ値になる。Character の 0xffff は符号付き short を経由して -1 に変換する。不正な数値文字列の比較では原因なしの ELException、加算では NumberFormatException となることも確認した。コア Wasm と WASI HTTP の両方で Tomcat 11.0.27 と一致した。
 
-**列挙型と文字列の大小比較は確認待ち。** Jakarta EL 6.0 第1.9.1節では文字列を含む大小比較は文字列順になる。一方、Tomcat 11.0.27 の ELProcessor は列挙定数 ZED と文字列 `'a'` の比較で、定数 a がない場合に ELException を送出した。第1.9.2節の等値判定では文字列を列挙型に変換する。
-
 **✅ EL の代入と連続式を比較済み。** [代入と連続式](../src/wasm/http/servlet/descriptor/pages/assignment.rs) はビルド時に分解する。右辺を一度だけ評価し、`a = b = value` は右から更新する。セミコロンで区切った式は左から実行し、最後の値と型を保持する。[生成コード](../src/java/compiler/emit/jsp/assignment.rs) はスコープ指定のない既存属性を検索順に更新し、新しい名前はページに保存する。マップ、リスト、配列への書き込みは [ランタイム](../src/wasm/bytecode/servlet/el/resolver/index.rs) で共有し、固定名の Bean プロパティは既存の setter 選択を使う。三項演算子から候補を列挙できる場合は setter も事前に選ぶ。[比較ページ](../tests/fixtures/assignment.jsp) で短絡、例外、スコープの重複、null と重複キーを比較した。[Servlet のオブジェクト](../tests/fixtures/objects.jsp) を使い、Bean の更新と int[] への文字列の代入も確認した。
 
 **EL の即時呼び出しラムダを事前変換。** [ラムダの仮引数](../src/wasm/http/servlet/descriptor/pages/lambda.rs) をビルド時に解決し、[生成メソッド](../src/java/compiler/emit/jsp/logical.rs) に実引数と本文が参照する外側の変数を渡す。ラムダオブジェクトを生成せず、未使用の引数も呼び出し時に左から一度ずつ評価する。[比較ページ](../tests/fixtures/lambdas.jsp) の入れ子、仮引数による同名変数の隠蔽、条件分岐、余分な引数、例外を含めて、代入、連結、コレクション、スコープ、Servlet のオブジェクトを比較した。通常 50 件と jsp_precompile 付き 7 件はコア Wasm と WASI HTTP の両方で Tomcat 11.0.27 と一致した。引数不足は呼び出した時点で ELException を送出する。渡した引数の副作用、c:catch による捕捉、短絡で呼び出されなかった場合を上記比較に含めた。[変換と診断のテスト](../tests/check-jsp.sh) も通過した。
@@ -7341,7 +7525,7 @@ Servlet と JSP のそれぞれから同じ補助処理に到達し得る。固�
 
 セッションを使わない単一 JSP の最小 WAR で、`${p=param.x;p}` は 406,170 B、`${p=param.x;(x->x)(p)}` は 406,359 B、`${p=param.x;f=x->x;f(p)}` は 420,251 B、`${p=param.x;f=x->y->x;g=f(p);g(2)}` は 425,294 B だった。いずれも同じ CLI によるコア Wasm の単発計測。
 
-**✅ EL の大小比較と等値判定を比較済み。** [比較ページ](../tests/fixtures/comparisons.jsp) で `lt`・`le`・`gt`・`ge`・`eq`・`ne` と各記号を確認した。文字列同士は辞書順で比較し、数値を含む場合は整数と浮動小数点数を区別する。JSTL 関数の戻り値、ループの位置、スコープ変数の型を保持し、比較結果を条件分岐に直接渡す。64 ビット整数の上限付近、小数と指数表記、真偽値、空文字列、欠損値、厳密な不等号で左辺が null の場合の右辺の評価省略を Tomcat 11、コア Wasm、WASI HTTP で照合した。列挙型、独自クラスの型変換は残課題。
+**✅ EL の大小比較と等値判定を比較済み。** [比較ページ](../tests/fixtures/comparisons.jsp) で `lt`・`le`・`gt`・`ge`・`eq`・`ne` と各記号を確認した。文字列同士は辞書順で比較し、数値を含む場合は整数と浮動小数点数を区別する。JSTL 関数の戻り値、ループの位置、スコープ変数の型を保持し、比較結果を条件分岐に直接渡す。64 ビット整数の上限付近、小数と指数表記、真偽値、空文字列、欠損値、厳密な不等号で左辺が null の場合の右辺の評価省略を Tomcat 11、コア Wasm、WASI HTTP で照合した。[列挙型と独自クラスの比較](../tests/compare-jsp-comparison.sh) はコア Wasm で 21 件を確認した。等値判定は列挙定数名の解決、大小比較は文字列への変換または左辺を優先する `Comparable.compareTo` を使う。17 件は Tomcat EL 11.0.27 と一致し、列挙型と文字列の大小比較・直接出力・連結の 4 件は Jakarta EL 6.0 第 1.9.1 節と第 1.25.2 節に従う。JSP の式と動的 EL は[文字列変換](../src/wasm/bytecode/servlet/el/coercion.rs)を共有し、列挙定数の `name()` を使う。
 
 **✅ EL の短絡評価と条件式を比較済み。** [比較ページ](../tests/fixtures/logical.jsp) で括弧、`!`・`not`、`&&`・`and`、`||`・`or`、入れ子の `?:` を事前変換した。生成する分岐用メソッドには式が参照するページ変数とループ変数だけをリクエストに加えて渡す。選ばれなかった式の数値変換で例外が発生しないこと、選んだ式の例外を `c:catch` で捕捉できること、`null` と配列を `c:out`・`fn:length` に渡せることを Tomcat 11、コア Wasm、WASI HTTP で確認した。
 
@@ -7375,11 +7559,28 @@ Java コードのブロックに渡す Bean が JVM の引数上限を超える�
 
 **JSTL の整数引数を事前変換。** [ループ範囲](../tests/fixtures/iteration.jsp)、[substring](../tests/fixtures/functions.jsp)、[書式の桁数](../tests/fixtures/numbers.jsp)、[SQL の行範囲](../tests/fixtures/sqlQuery.jsp) は共通の [整数変換](../src/java/compiler/emit/jsp/functions.rs) を使う。定数なら int へ畳み込み、動的な値は実行時の型を保って [ElIndex.integerArgument](../src/wasm/bytecode/servlet/el/coercion.rs) に渡す。ページごとの index メソッドを削除した。Number は intValue()、文字列は整数として解析し、null と空文字は 0 とする。小数の文字列、範囲外の文字列、真偽値をループの引数に渡した場合は原因なしの ELException となる。リストの添字用変換とは真偽値の扱いが異なる。OpenJDK 25・Tomcat 11.0.27・JSTL 3.0.1 とコア Wasm・WASI HTTP でそれぞれ通常 29 件と jsp_precompile 付き 7 件が一致した。
 
-**✅ JSTL の繰り返し処理を比較済み。** [繰り返しの比較ページ](../tests/fixtures/iteration.jsp) と [Servlet 属性の比較ページ](../tests/fixtures/objects.jsp) で `c:forEach`・`c:forTokens` を事前変換した。数値範囲はカウンター、配列は添字、Collection・Map・Iterator・Enumeration は逐次走査で処理する。`begin`・`end`・`step`、入れ子、区切り文字の連続、Map エントリー、本文実行時と終了後に残る要素数を比較した。`varStatus` の 8 プロパティはローカル変数から参照する。動的な負の begin・end と 0 以下の step は JSTL API 3.0.2 の LoopTagSupport に従い JspTagException を送出する。遅延式は残る。`tools/low-load bash tests/check-jsp.sh` で Java 8・11・17・21・25 向けの変換と不正な属性の診断を確認し、`tools/low-load bash tests/compare-servlet.sh --jsp-tags` で OpenJDK 25・Tomcat 11.0.27 とコア Wasm・WASI HTTP コンポーネントの各 60 件が一致した。
+**ループ状態の未定義プロパティ。** [JSTL のループ](../tests/fixtures/iteration.jsp)で `${s.missing}` を含むだけではページの変換を拒否しない。空のループでは評価を省き、実行した場合は [BeanELResolver.getValue](https://jakarta.ee/specifications/expression-language/6.0/apidocs/jakarta.el/jakarta/el/beanelresolver) に従い `jakarta.el.PropertyNotFoundException` を送出する。既知の 8 項目は引き続き直接読み取る。[例外の比較](../tests/fixtures/scriptCatch.jsp)では固定名とリクエストから選んだ添字の両方で、`c:catch` が受け取る例外型と次の反復への継続を確認する。
+
+**✅ JSTL の繰り返し処理を比較済み。** [繰り返しの比較ページ](../tests/fixtures/iteration.jsp) と [Servlet 属性の比較ページ](../tests/fixtures/objects.jsp) で `c:forEach`・`c:forTokens` を事前変換した。数値範囲はカウンター、配列は添字、Collection・Map・Iterator・Enumeration は逐次走査で処理する。`begin`・`end`・`step`、入れ子、区切り文字の連続、Map エントリー、本文実行時と終了後に残る要素数を比較した。`varStatus` の 8 プロパティはローカル変数から参照する。動的な負の begin・end と 0 以下の step は JSTL API 3.0.2 の LoopTagSupport に従い JspTagException を送出する。遅延式の変数束縛は下記を参照。`tools/low-load bash tests/check-jsp.sh` で Java 8・11・17・21・25 向けの変換と不正な属性の診断を確認し、`tools/low-load bash tests/compare-servlet.sh --jsp-tags` で OpenJDK 25・Tomcat 11.0.27 とコア Wasm・WASI HTTP コンポーネントの各 60 件が一致した。
+
+**JSP の遅延式とリテラル。** [Jakarta Pages 4.0](https://jakarta.ee/specifications/pages/4.0/jakarta-server-pages-spec-4.0) に合わせ、Servlet 2.5 以降のテンプレート本文では未許可の `#{` を変換時に診断する。`\#{` はエスケープとして扱う。[ページ指令](../tests/fixtures/deferredLiteral.jsp)の `deferredSyntaxAllowedAsLiteral` と [web.xml の設定](../tests/fixtures/deferredGroup.jsp)の `deferred-syntax-allowed-as-literal` を反映する。ページ指令を優先し、タグファイルは自身の指令を使う。
+
+[変数を公開しない反復](../tests/fixtures/deferredLoop.jsp)では `c:forEach` と `c:forTokens` の `items` 全体が単一の遅延式なら、ビルド時に解析し、ループ開始時に一度だけ評価する。`varStatus` も利用できる。変換時にアプリによるリゾルバーの登録が見つかると、ページの ELContext で評価する。検出されなければ従来の事前変換を使う。どちらも反復ごとの変数登録を行わない。
+
+**変数付き反復の遅延式。** [Jakarta Tags 3.0 第 6 節](https://jakarta.ee/specifications/tags/3.0/jakarta-tags-spec-3.0) に従い、変数付きの遅延式または独自リゾルバーを経由する遅延式を含む WAR では [DeferredLoop](../src/wasm/http/servlet/descriptor/pages/DeferredLoop.java) と参照用の補助クラスを各 1 回生成する。配列と List は添字付きの式、それ以外は同じ IteratedExpression を共有する IteratedValueExpression を反復ごとに VariableMapper に登録する。既存の同名ページ属性は反復中に書き換えず、終了時に削除する。以前の変数の対応は通常終了と例外時に復元する。[Java 本文](../tests/fixtures/deferredScript.jsp)と [EL 本文](../tests/fixtures/deferredLoop.jsp)で、参照元の差し替え、入れ子、例外終了、変数への書き戻しを検査する。
+
+- [固定の参照](../src/wasm/http/servlet/descriptor/pages/DeferredReference.java)は単純名と暗黙オブジェクトの定数キーをビルド時に抽出する。参照先の値は固定せず、読み書きのたびに対象を取得する。リゾルバーの登録が見つかれば、WAR 単位で[汎用の解決順](../src/wasm/http/servlet/descriptor/pages/resolver/DeferredReference.java)を維持する。複雑な式の扱いは方針確認中。
+- [登録の判定](../src/wasm/http/servlet/descriptor/pages/scripting/resolver.rs)ではランタイムと同名のクラスを除き、アプリの定数プールからメソッド名、所有クラス、引数型を調べる。独立した `StandardELContext` や `ELManager` への登録を除外する。JSP の Java 部分は字句解析でコメントを除く。未使用のメソッド参照、反射用の文字列 `"addELResolver"`、Java ソース内の同名の識別子などは保守的に登録候補とする。登録名を実行時に組み立てる場合も、同じクラスで `JspApplicationContext` の型参照と反射によるメソッド検索・呼び出しを検出すれば、ページの解決順を維持する。JSP の Java 部分では同じ生成ソース内の識別子を検査する。別々の目的で両方を使うクラスでも汎用経路を選ぶことがあり、型参照と反射を別クラスに分けて `Object` 経由で渡す場合などは検出できない。
+- [反射による登録の比較](../tests/fixtures/ReflectiveDeferredResolver.java)ではメソッド名を `"add".concat(ELResolver.class.getSimpleName())` で作り、`Class.getMethod` と `Method.invoke` で登録する。修正前は `var` の有無にかかわらず独自リゾルバーの返す配列・文字列の反復結果が空だった。`--jsp-reflective-resolver` は修正後に OpenJDK 25・Tomcat 11.0.27 とコア Wasm、WASI HTTP の各 46 件と `jsp_precompile` 付き各 7 件で一致した。独立した EL コンテキストと無関係な反射を含む `--jsp-script` も各 146 件と同各 7 件が通り、コア Wasm は試験上限の 32 MiB 未満を維持した。
+- Java 25 の最小 WAR で `c:forEach items="#{paramValues.q}" var="row"` のコア Wasm を測定した。[独立した EL コンテキストを使うクラス](../tests/fixtures/IndependentElContext.java)と同等の未使用クラスを加えた場合は 38,726,264 B から 775,382 B、Java コメントに `addELResolver` とだけ書いた場合は 38,720,727 B から 774,373 B になった。比較用に何も加えない場合は変更前 774,295 B、変更後 774,354 B。
+- Java 25 用の試験 WAR では、汎用の式生成で 40,562,575 B、汎用 ELResolver の呼び出しだけを足した別測定でも 38,697,093 B になった。固定参照の実装では同一 CLI で通常式 1,940,728 B、遅延式 2,022,088 B（差 81,360 B）。変数なしの別構成は 1,895,912 B。[変換試験](../tests/check-jsp.sh)に最小 WAR の通常式と遅延式の差が 1 MiB を超えた場合に検出する回帰試験を追加した。
+- [JSP 比較試験](../tests/compare-servlet.sh)の `--jsp-script` を OpenJDK 25・Tomcat 11.0.27 と比較し、コア Wasm と WASI HTTP の各 146 件と `jsp_precompile` 付き各 7 件が通った。仕様を優先した差異は javawc の期待値で検査した。
+- [Jakarta Pages 4.0 第 2.10 節](https://jakarta.ee/specifications/pages/4.0/jakarta-server-pages-spec-4.0) に従い、[ページの ELContext](../src/wasm/bytecode/servlet/tag_context/page_el.rs) は暗黙オブジェクト、アプリが登録したリゾルバー、配列やスコープなどの順に解決する。`--jsp-resolver` で[独自リゾルバー](../tests/fixtures/DeferredResolver.java)を登録し、[遅延式](../tests/fixtures/deferredResolver.jsp)で変数と配列要素を解決できること、同名の `paramValues` を上書きできないことを確認した。[`var` を省略した別ページ](../tests/fixtures/deferredInput.jsp)では配列の反復、開始位置を指定した文字列の分割、Java 本文からの `varStatus.current` の参照を確認した。コア Wasm と WASI HTTP の各 46 件と `jsp_precompile` 付き各 7 件が通った。既存の `--jsp-el` でも各 47 件と同各 7 件が通った。
 
 ✅ **引き継ぎ後の個別比較（2026-12-20）**　次の11件で参照側と javawc の出力一致を確認した。全 API の互換性や宣言数の再集計は含まない。
 
 - OpenJDK 25 と [ClassFile・暗号・NIO の比較](../tests/compare-lang-runtime.sh) を実施した。`ClassFileApiProbe`、`ClassFileOptionsProbe`、`ClassFilePoolProbe`、`ClassFileEnumsProbe`、`CryptoProviderProbe`、`CryptoRemainingProbe`、`EncryptedOidProbe`、`SelectorCancellationProbe` が対象。セレクターは未接続の TCP チャネルで検証した。
+- [動的 EL の列挙型比較](../tests/fixtures/ElEnumComparisonProbe.java) は `ELContext.convertToType` に相手の値と列挙型の宣言クラスを渡す。空文字、未知の名前、左右の入れ替えなど 10 件を Tomcat 11.0.27 と照合した。定数固有のクラスと、右辺の `compareTo` が `Integer.MIN_VALUE` を返す場合を含む境界値 6 件は Wasm で検査した。`ElOperatorProbe`、`ElNumericProbe`、`ElCoercionProbe` も一致した。
 - Tomcat 11.0.27 と [EL の比較](../tests/compare-el.sh) を実施した。`ElIdentifierProbe`、`ElOperatorProbe`、`ElProcessorProbe` が対象。単独実行の `empty` は Tomcat に合わせ、要素数ゼロの参照型配列とプリミティブ配列を区別する。
 
 **Jakarta EL 6.0 公開 API の実装状況。** [ランタイム](../src/wasm/bytecode/servlet/el.rs) の仮想クラスファイルを Jakarta EL API 6.0.1 と照合し、36/36 型、227/227 メソッド・コンストラクターが一致した。[比較スクリプト](../tests/compare-el.sh) のメタデータ・例外、コンテキスト、リゾルバー、配列・リスト、ラムダ式、型変換、BeanNameResolver、ImportHandler、Optional、コンテキストからの型変換、数値・列挙型変換、レコード、Bean 名の解決、静的フィールド、Bean のプロパティ、配列変換、静的・インスタンスメソッド、独自 Bean、式ファクトリー、ELManager の 21 ケースは Tomcat 11.0.27 の EL 実装と比較済み。レコードのアクセサーが送出した例外は根本原因を比較した。API 6.0.1 と同じく直接の原因に元の例外を設定し、Tomcat が残す InvocationTargetException は外す。メソッド参照の配列、ラムダ引数の入れ子、評価通知、Map、ResourceBundle、複数のリゾルバーによる null の解決を含む。[添字の変換](../src/wasm/bytecode/servlet/el/resolver/index.rs) は JSP とリスト・配列リゾルバーで共用する。JSP は各 Wasm 形式で通常の 33 件と jsp_precompile 付きの 7 件を比較済み。[ImportHandler](../src/wasm/bytecode/servlet/el/imports.rs) はコンテキストごとに遅延生成し、スレッドのコンテキストクラスローダーで解決する。[比較用クラス](../tests/fixtures/elimports/Deferred.java) の静的初期化はフィールドの初回アクセスまで行わない。`ELProcessor` と `ExpressionFactory` による値式・メソッド式の処理は [ElProcessorProbe](../tests/fixtures/ElProcessorProbe.java) で比較する。

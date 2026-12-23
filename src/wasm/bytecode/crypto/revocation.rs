@@ -4,7 +4,7 @@
 use super::{
     Builtin, Class, Linker, PAYLOAD, clone_array, field, nonnull, set_field, virtual_call,
 };
-use crate::java::classfile::{ABSTRACT, BRIDGE, PROTECTED, PUBLIC, STATIC, SYNTHETIC};
+use crate::java::classfile::{ABSTRACT, BRIDGE, FINAL, PROTECTED, PUBLIC, STATIC, SYNTHETIC};
 use crate::wasm::bytecode::{
     collections::{self, Class as C},
     enums,
@@ -14,6 +14,7 @@ use anyhow::Result;
 use std::io::{Read, Seek};
 use wasm_encoder::{BlockType, Instruction as W, ValType};
 
+const CHECKER: &str = "()Ljava/security/cert/CertPathChecker;";
 const URI: u32 = 0;
 const CERT: u32 = 1;
 const EXTENSIONS: u32 = 2;
@@ -24,6 +25,14 @@ const OPTION: Builtin = Builtin::Crypto(Class::PkixRevocationOption);
 
 #[derive(Clone, Copy)]
 pub(super) enum Method {
+    Delegate(Class),
+    Unsupported,
+    Factory,
+    Start,
+    Forward,
+    Supported,
+    Failures,
+    Check,
     Init,
     Get(u32),
     Set(u32),
@@ -38,7 +47,15 @@ pub(super) enum Method {
 impl Method {
     runtime_methods! {
         [pub(super) fn] class, name, descriptor => Self;
-        (Class::PkixRevocationChecker, "<init>", "()V") => Self::Init,
+        (Class::CertPathBuilder | Class::CertPathValidator, "getRevocationChecker", CHECKER) => Self::Delegate(class),
+        (Class::CertPathBuilderSpi | Class::CertPathValidatorSpi, "engineGetRevocationChecker", CHECKER) => Self::Unsupported,
+        (Class::PkixBuilderSpi | Class::PkixValidatorSpi, "engineGetRevocationChecker", CHECKER) => Self::Factory,
+        (Class::ProviderRevocationChecker, "init", "(Z)V") => Self::Start,
+        (Class::ProviderRevocationChecker, "isForwardCheckingSupported", "()Z") => Self::Forward,
+        (Class::ProviderRevocationChecker, "getSupportedExtensions", "()Ljava/util/Set;") => Self::Supported,
+        (Class::ProviderRevocationChecker, "getSoftFailExceptions", "()Ljava/util/List;") => Self::Failures,
+        (Class::ProviderRevocationChecker, "check", "(Ljava/security/cert/Certificate;Ljava/util/Collection;)V") => Self::Check,
+        (Class::PkixRevocationChecker | Class::ProviderRevocationChecker, "<init>", "()V") => Self::Init,
         (Class::PkixRevocationChecker, "getOcspResponder", "()Ljava/net/URI;") => Self::Get(URI),
         (Class::PkixRevocationChecker, "setOcspResponder", "(Ljava/net/URI;)V") => Self::Set(URI),
         (Class::PkixRevocationChecker, "getOcspResponderCert", "()Ljava/security/cert/X509Certificate;") => Self::Get(CERT),
@@ -58,6 +75,7 @@ impl Method {
 
     pub(super) fn access(self) -> u16 {
         match self {
+            Self::Delegate(_) => PUBLIC | FINAL,
             Self::Init => PROTECTED,
             Self::SoftFailures => PUBLIC | ABSTRACT,
             Self::Values | Self::ValueOf => PUBLIC | STATIC,
@@ -74,6 +92,70 @@ impl Method {
     ) -> Result<Vec<ValType>> {
         use W::*;
         match self {
+            Self::Delegate(owner) => {
+                field(class, 2, 0, c);
+                let spi = if owner == Class::CertPathBuilder {
+                    Class::CertPathBuilderSpi
+                } else {
+                    Class::CertPathValidatorSpi
+                };
+                c.push(Call(virtual_call(
+                    Builtin::Crypto(spi),
+                    "engineGetRevocationChecker",
+                    CHECKER,
+                    l,
+                )?));
+            }
+            Self::Unsupported => c.extend(crate::wasm::bytecode::exceptions::throw_new(
+                l.exception(Builtin::UnsupportedOperationException),
+            )),
+            Self::Factory => {
+                let (ty, init) = collections::constructor(
+                    class,
+                    Builtin::Crypto(Class::ProviderRevocationChecker),
+                    "()V",
+                    l,
+                )?;
+                c.extend([StructNewDefault(ty), LocalTee(1), Call(init), LocalGet(1)]);
+                return Ok(vec![PAYLOAD]);
+            }
+            Self::Forward => c.push(I32Const(0)),
+            Self::Supported => c.push(RefNull(crate::wasm::bytecode::link::NULL_REF)),
+            Self::Failures => c.push(Call(static_call(
+                class,
+                COLLECTIONS,
+                "emptyList",
+                "()Ljava/util/List;",
+                l,
+            )?)),
+            Self::Start | Self::Check => {
+                // CertPathValidatorException adds path, index and reason fields.
+                // Run its constructor even when no validation context exists.
+                let (ty, init) = collections::constructor(
+                    class,
+                    Builtin::Crypto(Class::CertPathValidatorError),
+                    "(Ljava/lang/String;)V",
+                    l,
+                )?;
+                let (local, message) = if matches!(self, Self::Start) {
+                    c.extend([LocalGet(1), If(BlockType::Empty)]);
+                    (2, "forward checking not supported")
+                } else {
+                    (3, "Could not determine revocation status")
+                };
+                c.extend([
+                    StructNewDefault(ty),
+                    LocalTee(local),
+                    Call(crate::wasm::bytecode::concat::word(message, l)),
+                    Call(init),
+                    LocalGet(local),
+                    Throw(crate::wasm::bytecode::exceptions::TAG),
+                ]);
+                if matches!(self, Self::Start) {
+                    c.push(End);
+                }
+                return Ok(vec![PAYLOAD]);
+            }
             Self::Init => {
                 for (slot, name, desc) in [
                     (EXTENSIONS, "emptyList", "()Ljava/util/List;"),

@@ -23,6 +23,10 @@ const NAMES: u32 = 21;
 const UPDATED: u32 = 22;
 const DELETED: u32 = 23;
 const EXECUTING: u32 = 24;
+const METADATA: u32 = 25;
+const QUOTE: u32 = 26;
+const CONFLICTS: u32 = 27;
+const DRIVER: &str = "java/sql/DatabaseMetaData";
 
 type Code = Vec<W<'static>>;
 
@@ -36,22 +40,69 @@ fn require<R: Read + Seek>(l: &mut Linker<R>, c: &mut Code) {
     c.push(W::End);
 }
 
+// Driver metadata is optional on the common unqualified ASCII path.
+// Share it across schema, catalog and all columns in one write-back.
+fn driver_metadata<R: Read + Seek>(l: &mut Linker<R>, c: &mut Code) -> Result<()> {
+    c.extend([
+        W::LocalGet(METADATA),
+        W::RefIsNull,
+        W::If(EMPTY),
+        W::LocalGet(DB),
+        call(CON, "getMetaData", "()Ljava/sql/DatabaseMetaData;", l)?,
+        W::LocalTee(METADATA),
+        W::RefIsNull,
+        W::I32Eqz,
+    ]);
+    require(l, c);
+    c.push(W::End);
+    Ok(())
+}
+
 fn identifier<R: Read + Seek>(local: u32, l: &mut Linker<R>, c: &mut Code) -> Result<()> {
-    // Do not interpolate arbitrary table names or SQL expressions from metadata.
+    let matches = virtual_call(Builtin::String, "matches", "(Ljava/lang/String;)Z", l)?;
     c.extend([W::LocalGet(local), W::RefIsNull, W::If(EMPTY)]);
     throw(SYNC, l, c);
     c.extend([
         W::End,
+        W::Block(EMPTY),
         W::LocalGet(local),
         literal("[A-Za-z_][A-Za-z_0-9]*", l),
-        W::Call(virtual_call(
-            Builtin::String,
-            "matches",
-            "(Ljava/lang/String;)Z",
-            l,
-        )?),
+        W::Call(matches),
+        W::BrIf(0),
+        // Only quote a single name. Reject delimiters, pre-quoted SQL,
+        // comments outside quotes, controls and qualified expressions.
+        W::LocalGet(local),
+        literal(r"[\p{L}\p{Nd}_][\p{L}\p{M}\p{Nd}_ -]*", l),
+        W::Call(matches),
     ]);
     require(l, c);
+    c.extend([W::LocalGet(QUOTE), W::RefIsNull, W::If(EMPTY)]);
+    driver_metadata(l, c)?;
+    c.extend([
+        W::LocalGet(METADATA),
+        call(
+            DRIVER,
+            "getIdentifierQuoteString",
+            "()Ljava/lang/String;",
+            l,
+        )?,
+        W::LocalTee(QUOTE),
+        W::RefIsNull,
+        W::I32Eqz,
+    ]);
+    require(l, c);
+    // JDBC specifies one space when identifier quoting is unavailable.
+    c.extend([W::LocalGet(QUOTE), literal("[\"`]", l), W::Call(matches)]);
+    require(l, c);
+    c.extend([
+        W::End,
+        W::LocalGet(QUOTE),
+        W::LocalGet(local),
+        W::LocalGet(QUOTE),
+        W::Call(l.concatenate_strings(3)),
+        W::LocalSet(local),
+        W::End,
+    ]);
     Ok(())
 }
 
@@ -96,6 +147,86 @@ fn bind<R: Read + Seek>(class: u32, l: &mut Linker<R>, c: &mut Code) -> Result<(
     Ok(())
 }
 
+// The first result column identifies the source schema and catalog even
+// when setTableName overrides the bare table name. A missing qualifier
+// must not introduce a separator or trigger a driver metadata lookup.
+fn qualify<R: Read + Seek>(class: u32, l: &mut Linker<R>, c: &mut Code) -> Result<()> {
+    let trim = virtual_call(Builtin::String, "trim", "()Ljava/lang/String;", l)?;
+    let empty = virtual_call(Builtin::String, "isEmpty", "()Z", l)?;
+    c.extend([W::LocalGet(TABLE_NAME), W::RefIsNull, W::I32Eqz]);
+    require(l, c);
+    c.extend([
+        W::LocalGet(TABLE_NAME),
+        W::Call(trim),
+        W::LocalSet(TABLE_NAME),
+    ]);
+    identifier(TABLE_NAME, l, c)?;
+    for key in ["getSchemaName", "getCatalogName"] {
+        c.push(W::Block(EMPTY));
+        field(class, META, 0, c);
+        c.extend([
+            W::I32Const(1),
+            call(META_API, key, "(I)Ljava/lang/String;", l)?,
+            W::LocalTee(NAME),
+            W::RefIsNull,
+            W::BrIf(0),
+            W::LocalGet(NAME),
+            W::Call(trim),
+            W::LocalTee(NAME),
+            W::Call(empty),
+            W::BrIf(0),
+        ]);
+        identifier(NAME, l, c)?;
+        if key == "getSchemaName" {
+            c.extend([
+                W::LocalGet(NAME),
+                literal(".", l),
+                W::LocalGet(TABLE_NAME),
+                W::Call(l.concatenate_strings(3)),
+            ]);
+        } else {
+            driver_metadata(l, c)?;
+            c.extend([
+                W::LocalGet(METADATA),
+                call(DRIVER, "getCatalogSeparator", "()Ljava/lang/String;", l)?,
+                W::LocalTee(TEXT),
+                W::RefIsNull,
+                W::I32Eqz,
+            ]);
+            require(l, c);
+            // Only accept known catalog delimiters in generated SQL.
+            c.extend([
+                W::LocalGet(TEXT),
+                literal("[.:]", l),
+                W::Call(virtual_call(
+                    Builtin::String,
+                    "matches",
+                    "(Ljava/lang/String;)Z",
+                    l,
+                )?),
+            ]);
+            require(l, c);
+            c.extend([
+                W::LocalGet(METADATA),
+                call(DRIVER, "isCatalogAtStart", "()Z", l)?,
+                W::If(BlockType::Result(PAYLOAD)),
+                W::LocalGet(NAME),
+                W::LocalGet(TEXT),
+                W::LocalGet(TABLE_NAME),
+                W::Call(l.concatenate_strings(3)),
+                W::Else,
+                W::LocalGet(TABLE_NAME),
+                W::LocalGet(TEXT),
+                W::LocalGet(NAME),
+                W::Call(l.concatenate_strings(3)),
+                W::End,
+            ]);
+        }
+        c.extend([W::LocalSet(TABLE_NAME), W::End]);
+    }
+    Ok(())
+}
+
 fn sql<R: Read + Seek>(class: u32, array: u32, l: &mut Linker<R>, c: &mut Code) -> Result<()> {
     // Prepare the column names once, independently of the number of rows.
     count(class, l, c)?;
@@ -110,7 +241,7 @@ fn sql<R: Read + Seek>(class: u32, array: u32, l: &mut Linker<R>, c: &mut Code) 
         W::LocalSet(TABLE_NAME),
         W::End,
     ]);
-    identifier(TABLE_NAME, l, c)?;
+    qualify(class, l, c)?;
     c.extend([
         W::LocalGet(WIDTH),
         W::ArrayNewDefault(array),
@@ -163,6 +294,34 @@ fn selected(array: u32, c: &mut Code) {
         W::End,
         W::If(EMPTY),
     ]);
+}
+
+// Allocate only on the first conflict. Keep original row numbers even when
+// successful and unchanged rows separate conflicts in the same transaction.
+fn record_conflict<R: Read + Seek>(l: &mut Linker<R>, c: &mut Code) -> Result<()> {
+    let bytes = l.classes.load("[B")?;
+    c.extend([
+        W::LocalGet(CONFLICTS),
+        W::RefIsNull,
+        W::If(EMPTY),
+        W::LocalGet(ROW_COUNT),
+        W::ArrayNewDefault(bytes),
+        W::LocalSet(CONFLICTS),
+        W::End,
+        W::LocalGet(CONFLICTS),
+        cast(bytes),
+        W::LocalGet(ROW_INDEX),
+        // Zero denotes no conflict. Encode UPDATE, DELETE, INSERT as 1, 2, 3.
+        W::I32Const(2),
+        W::I32Const(1),
+        W::I32Const(3),
+        W::LocalGet(UPDATED),
+        W::Select,
+        W::LocalGet(DELETED),
+        W::Select,
+        W::ArraySet(bytes),
+    ]);
+    Ok(())
 }
 
 fn write<R: Read + Seek>(class: u32, array: u32, l: &mut Linker<R>, c: &mut Code) -> Result<()> {
@@ -332,13 +491,20 @@ fn write<R: Read + Seek>(class: u32, array: u32, l: &mut Linker<R>, c: &mut Code
         W::LocalSet(EXECUTING),
         W::LocalGet(STATEMENT),
         call(PREP, "executeUpdate", "()I", l)?,
+        W::LocalTee(PARAM_INDEX),
         W::I32Const(1),
         W::I32Ne,
+        W::If(EMPTY),
+        // With zero affected rows the statement made no change. Keep
+        // collecting conflicts. An ambiguous write must stop immediately.
+        W::LocalGet(PARAM_INDEX),
         W::If(EMPTY),
         W::I32Const(2),
         W::LocalSet(EXECUTING),
     ]);
     throw(SQL, l, c);
+    c.push(W::End);
+    record_conflict(l, c)?;
     c.extend([
         W::End,
         W::I32Const(0),
@@ -363,6 +529,9 @@ pub(super) fn emit<R: Read + Seek>(
         c.push(call(CACHE, "acceptChanges", "(Ljava/sql/Connection;)V", l)?);
         return Ok(vec![]);
     }
+    // RowSetInternal exposes the last supplied connection even when the
+    // write fails. An explicit null clears it. Never retain an owned connection.
+    threads::store(class, 0, CONNECTION, W::LocalGet(1), c);
     field(class, INSERT, 0, c);
     c.push(W::I32Eqz);
     require(l, c);
@@ -424,6 +593,10 @@ pub(super) fn emit<R: Read + Seek>(
     write(class, array, l, c)?;
     c.extend([W::End, W::End]);
     end(ROW_INDEX, c);
+    // Route all count conflicts through the same rollback and cleanup path.
+    c.extend([W::LocalGet(CONFLICTS), W::RefIsNull, W::I32Eqz, W::If(EMPTY)]);
+    throw(SQL, l, c);
+    c.push(W::End);
     c.extend([W::LocalGet(DB), call(CON, "commit", "()V", l)?, W::Br(2)]);
     exceptions::close_catch(c);
     c.extend([
@@ -500,8 +673,15 @@ pub(super) fn emit<R: Read + Seek>(
         W::I32Const(1),
         W::I32Eq,
         W::If(EMPTY),
-        W::I32Const(0),
-        W::LocalSet(EXECUTING),
+        // Drivers may signal integrity violations by subtype alone,
+        // including when getSQLState() is null or vendor-specific.
+        W::LocalGet(ERROR),
+        W::RefTestNonNull(HeapType::Concrete(
+            l.builtin_instance(Builtin::Sql(sql::Class::IntegrityConstraintViolation)),
+        )),
+        W::LocalTee(EXECUTING),
+        W::I32Eqz,
+        W::If(EMPTY),
         W::LocalGet(ERROR),
         W::Call(virtual_call(SQL, "getSQLState", "()Ljava/lang/String;", l)?),
         W::LocalTee(VALUE),
@@ -519,32 +699,23 @@ pub(super) fn emit<R: Read + Seek>(
         W::LocalSet(EXECUTING),
         W::End,
         W::End,
+        W::End,
         W::LocalGet(EXECUTING),
         W::If(EMPTY),
     ]);
+    record_conflict(l, c)?;
     let resolver = l.builtin_instance(Builtin::RowBase(rowbase::Class::ResolverImpl));
     c.extend([
+        W::End,
+        W::LocalGet(CONFLICTS),
+        W::RefIsNull,
+        W::I32Eqz,
+        W::If(EMPTY),
         W::StructNewDefault(resolver),
         W::LocalTee(VALUE),
         cast(resolver),
-        W::LocalGet(ROW_INDEX),
-        W::I32Const(1),
-        W::I32Add,
-        set(resolver, rowbase::CONFLICT_ROW),
-        W::LocalGet(VALUE),
-        cast(resolver),
-        W::LocalGet(DELETED),
-        W::If(BlockType::Result(I)),
-        W::I32Const(1),
-        W::Else,
-        W::LocalGet(UPDATED),
-        W::If(BlockType::Result(I)),
-        W::I32Const(0),
-        W::Else,
-        W::I32Const(2),
-        W::End,
-        W::End,
-        set(resolver, rowbase::CONFLICT_STATUS),
+        W::LocalGet(CONFLICTS),
+        set(resolver, rowbase::CONFLICTS),
         W::Else,
         NIL,
         W::LocalSet(VALUE),
@@ -598,6 +769,6 @@ pub(super) fn emit<R: Read + Seek>(
     cursor::notify(class, "notifyRowSetChanged", l, c)?;
     Ok(vec![
         PAYLOAD, PAYLOAD, PAYLOAD, PAYLOAD, PAYLOAD, I, I, PAYLOAD, PAYLOAD, PAYLOAD, PAYLOAD,
-        PAYLOAD, PAYLOAD, I, I, I, I, I, I, PAYLOAD, I, I, I,
+        PAYLOAD, PAYLOAD, I, I, I, I, I, I, PAYLOAD, I, I, I, PAYLOAD, PAYLOAD, PAYLOAD,
     ])
 }

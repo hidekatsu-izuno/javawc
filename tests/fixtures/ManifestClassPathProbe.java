@@ -11,8 +11,16 @@ public class ManifestClassPathProbe {
     public static void main(String[] args) throws IOException {
         System.out.println(route(7));
         Enumeration<URL> resources = ClassLoader.getSystemResources("manifest-path.txt");
+        java.util.List<URL> previous = new java.util.ArrayList<>();
         while (resources.hasMoreElements()) {
-            try (InputStream input = resources.nextElement().openStream()) {
+            URL member = resources.nextElement();
+            for (URL seen : previous) {
+                if (seen.sameFile(member) || seen.equals(member)) {
+                    throw new AssertionError("Duplicate resource URL " + member);
+                }
+            }
+            previous.add(member);
+            try (InputStream input = member.openStream()) {
                 System.out.println(input.read());
             }
         }

@@ -2,7 +2,6 @@
 //! materializing the input or allocating a status object per element.
 use super::functions::skip;
 use super::*;
-use anyhow::bail;
 
 const OBJECT: &str = "java/lang/Object";
 const ARRAY: &str = "java/lang/reflect/Array";
@@ -13,7 +12,10 @@ const INTEGER: &str = "java/lang/Integer";
 pub(super) const HAS: &str = "(Ljava/lang/Object;I)Z";
 pub(super) const ITEM: &str = "(Ljava/lang/Object;I)Ljava/lang/Object;";
 
+pub(super) const DEFERRED: &str = "javawc/pages/DeferredLoop";
+
 pub(crate) struct Iteration {
+    pub deferred: Option<String>,
     pub var: Option<String>,
     pub status: Option<String>,
     pub items: Option<Value>,
@@ -104,7 +106,9 @@ impl Helpers<'_> {
             "first" => FIRST,
             "last" => LAST,
             "current" => return self.load_input(code, binding.base + CURRENT, false),
-            _ => bail!("unsupported loop status {key}"),
+            // A missing property is an EL evaluation error. The loop may be
+            // empty, and c:catch must be able to observe it if evaluated.
+            _ => return property::read(self, pool, code, &Value::Lookup(name.into()), key),
         };
         if offset <= STEP && !binding.supplied[(offset - 1) as usize] {
             return code.op(&[0x01], 0, 1);
@@ -274,7 +278,42 @@ pub(super) fn helper(
     }
 }
 
+// Use the parsed EL tree so escaped keys, quoted brackets and folded string
+// constants have the same meaning at cursor creation and on later reads.
+fn fixed_reference(items: &Value) -> Option<(&str, Option<&str>)> {
+    let (root, key) = match items {
+        Value::Lookup(name) => return Some((name, None)),
+        Value::Parameter(key) => ("param", key),
+        Value::ParameterValues(key) => ("paramValues", key),
+        Value::Header(key) => ("header", key),
+        Value::HeaderValues(key) => ("headerValues", key),
+        Value::Cookie(key) => ("cookie", key),
+        Value::InitParameter(key) => ("initParam", key),
+        Value::Attribute(key) => ("requestScope", key),
+        Value::SessionAttribute(key) => ("sessionScope", key),
+        Value::ApplicationAttribute(key) => ("applicationScope", key),
+        Value::PageAttribute(key) => ("pageScope", key),
+        _ => return None,
+    };
+    match key.as_ref() {
+        Value::Literal(key) => Some((root, Some(key))),
+        _ => None,
+    }
+}
+
 impl Iteration {
+    pub(crate) fn binds_variable(&self) -> bool {
+        self.deferred.is_some() && self.var.is_some()
+    }
+
+    pub(crate) fn binding_method(&self) -> &'static str {
+        if self.items.as_ref().and_then(fixed_reference).is_some() {
+            "bindFixed"
+        } else {
+            "bind"
+        }
+    }
+
     pub(super) fn cursor(
         &self,
         pool: &mut Pool,
@@ -282,13 +321,70 @@ impl Iteration {
         helpers: &mut Helpers<'_>,
     ) -> Result<()> {
         if let Some(items) = &self.items {
-            if let Some(delims) = &self.delimiters {
+            if let (Some(expression), Some(var)) = (&self.deferred, &self.var) {
+                code.indexed(0xbb, pool.class(DEFERRED)?, 0, 1)?;
+                code.op(&[0x59], 1, 2)?;
+                helpers.deferred_context(pool, code)?;
+                literal(pool, code, var)?;
+                helpers.deferred_context(pool, code)?;
+                literal(pool, code, expression)?;
+                if let Some((root, key)) = fixed_reference(items) {
+                    literal(pool, code, root)?;
+                    if let Some(key) = key {
+                        literal(pool, code, key)?;
+                    } else {
+                        code.op(&[0x01], 0, 1)?;
+                    }
+                    code.indexed(
+                        0xb8,
+                        pool.member(10, DEFERRED, "fixed", "(Ljakarta/servlet/jsp/PageContext;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;)Ljakarta/el/ValueExpression;")?,
+                        4,
+                        1,
+                    )?;
+                } else {
+                    code.indexed(
+                        0xb8,
+                        pool.member(10, DEFERRED, "dynamic", "(Ljakarta/servlet/jsp/PageContext;Ljava/lang/String;)Ljakarta/el/ValueExpression;")?,
+                        2,
+                        1,
+                    )?;
+                }
+                if let Some(delims) = &self.delimiters {
+                    delims.emit(pool, code, helpers)?;
+                } else {
+                    code.op(&[0x01], 0, 1)?;
+                }
+                return code.indexed(
+                    0xb7,
+                    pool.member(10, DEFERRED, "<init>", "(Ljakarta/servlet/jsp/PageContext;Ljava/lang/String;Ljakarta/el/ValueExpression;Ljava/lang/String;)V")?,
+                    5,
+                    0,
+                );
+            }
+            if self.delimiters.is_some() {
                 tokenizer(pool, code)?;
+            }
+            if helpers.resolve_items && let Some(expression) = &self.deferred {
+                helpers.deferred_context(pool, code)?;
+                literal(pool, code, expression)?;
+                code.indexed(
+                    0xb8,
+                    pool.member(10, DEFERRED, "evaluate", "(Ljakarta/servlet/jsp/PageContext;Ljava/lang/String;)Ljava/lang/Object;")?,
+                    2,
+                    1,
+                )?;
+                if self.delimiters.is_some() {
+                    code.indexed(0xb8, el_string(pool)?, 1, 1)?;
+                }
+            } else if self.delimiters.is_some() {
                 items.emit(pool, code, helpers)?;
+            } else {
+                items.emit_raw(pool, code, helpers)?;
+            }
+            if let Some(delims) = &self.delimiters {
                 delims.emit(pool, code, helpers)?;
                 init_tokens(pool, code)?;
             } else {
-                items.emit_raw(pool, code, helpers)?;
                 helpers.call(
                     pool,
                     code,
@@ -313,11 +409,20 @@ impl Iteration {
         max_locals: &mut u16,
         sink: Sink,
     ) -> Result<()> {
-        let base = u16::try_from(locals.len())?;
-        *max_locals = (*max_locals).max(u16::try_from(locals.len() + 9)?);
-        let mut state = locals.to_vec();
+        let mut cleanup = locals.to_vec();
         let object = VerificationType::Object(pool.class(OBJECT)?);
         self.cursor(pool, code, helpers)?;
+        let binding_slot = u16::try_from(locals.len())?;
+        let deferred = self.binds_variable();
+        if deferred {
+            code.op(&[0x59], 1, 2)?;
+            code.local(0x3a, binding_slot, 1, 0)?;
+            cleanup.push(VerificationType::Object(pool.class(DEFERRED)?));
+            code.indexed(0xb4, pool.member(9, DEFERRED, "cursor", "Ljava/lang/Object;")?, 1, 1)?;
+        }
+        let base = u16::try_from(cleanup.len())?;
+        *max_locals = (*max_locals).max(u16::try_from(cleanup.len() + 9)?);
+        let mut state = cleanup.clone();
         code.local(0x3a, base, 1, 0)?;
         state.push(object);
         let load = |code: &mut Code, n| code.local(0x15, base + n, 0, 1);
@@ -466,7 +571,11 @@ impl Iteration {
             box_int(pool, code)?;
         }
         code.local(0x3a, base + CURRENT, 1, 0)?;
-        if let Some(var) = &self.var {
+        if deferred {
+            code.local(0x19, binding_slot, 0, 1)?;
+            load(code, INDEX)?;
+            code.indexed(0xb6, pool.member(10, DEFERRED, self.binding_method(), "(I)V")?, 2, 0)?;
+        } else if let Some(var) = &self.var {
             code.local(0x19, base + CURRENT, 0, 1)?;
             helpers.store_page(pool, code, var)?;
         }
@@ -550,8 +659,16 @@ impl Iteration {
         // A surrounding c:catch can resume after this loop fails. Remove
         // the exposed page variable before the outer handler sees it.
         let names = || self.var.iter().chain(&self.status);
-        if helpers.protected && names().next().is_some() {
-            catching::handler(pool, code, locals, protected_start, code.position())?;
+        let restore = |pool: &mut Pool, code: &mut Code| -> Result<()> {
+            if deferred {
+                code.local(0x19, binding_slot, 0, 1)?;
+                code.indexed(0xb6, pool.member(10, DEFERRED, "restore", "()V")?, 1, 0)?;
+            }
+            Ok(())
+        };
+        if deferred || (helpers.protected && names().next().is_some()) {
+            catching::handler(pool, code, &cleanup, protected_start, code.position())?;
+            restore(pool, code)?;
             for var in names() {
                 code.op(&[0x01], 0, 1)?;
                 helpers.store_page(pool, code, var)?;
@@ -561,7 +678,8 @@ impl Iteration {
         for exit in exits {
             code.patch_jump(exit, exit + 1, code.position())?;
         }
-        frame(code, locals);
+        frame(code, &cleanup);
+        restore(pool, code)?;
         for var in names() {
             code.op(&[0x01], 0, 1)?;
             helpers.store_page(pool, code, var)?;
@@ -664,12 +782,12 @@ pub(super) fn read_status(
         }
     }
     if key.is_none() {
-        let error = pool.class("java/lang/IllegalArgumentException")?;
+        let error = pool.class(property::NOT_FOUND)?;
         status.indexed(0xbb, error, 0, 1)?;
         status.op(&[0x59], 1, 2)?;
         status.indexed(
             0xb7,
-            pool.member(10, "java/lang/IllegalArgumentException", "<init>", "()V")?,
+            pool.member(10, property::NOT_FOUND, "<init>", "()V")?,
             1,
             0,
         )?;

@@ -27,22 +27,16 @@ const STATIC_FINAL: &str = "(Ljava/lang/invoke/MethodHandles$Lookup;Ljava/lang/S
 const ENUM_DESC: &str = "Ljava/lang/Enum$EnumDesc;";
 const CLASS_DESC: &str = "Ljava/lang/constant/ClassDesc;";
 
-pub(super) fn is_bootstrap(site: &DynamicCall<'_>) -> bool {
-    site.bootstrap.class == OWNER
-}
-
-pub(super) fn check_bootstrap(site: &DynamicCall<'_>) -> Result<()> {
-    ensure!(
-        !site.interface
-            && site.handle_kind == 6
-            && site.bootstrap.descriptor == BOOTSTRAP
-            && matches!(site.bootstrap.name.as_str(), "typeSwitch" | "enumSwitch"),
-        "invalid pattern switch bootstrap {}.{}{}",
-        site.bootstrap.class,
-        site.bootstrap.name,
-        site.bootstrap.descriptor,
-    );
-    Ok(())
+pub(super) fn is_bootstrap(site: &DynamicCall<'_>, release: u16) -> bool {
+    let bootstrap = &site.bootstrap;
+    site.handle_kind == 6
+        && !site.interface
+        && bootstrap.class == OWNER
+        && Builtin::Language(super::language::Class::SwitchBootstraps).available(release)
+        && matches!(
+            (bootstrap.name.as_str(), bootstrap.descriptor.as_str()),
+            ("typeSwitch" | "enumSwitch", BOOTSTRAP)
+        )
 }
 
 enum Label {

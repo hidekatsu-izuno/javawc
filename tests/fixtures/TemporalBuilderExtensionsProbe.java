@@ -1,0 +1,63 @@
+import java.text.Format;
+import java.text.ParsePosition;
+import java.time.*;
+import java.time.chrono.IsoChronology;
+import java.time.format.*;
+import java.time.temporal.*;
+import java.util.*;
+
+public class TemporalBuilderExtensionsProbe {
+    public static void main(String[] args) throws Exception {
+        LocalDate day = LocalDate.of(2025, 3, 4);
+        DateTimeFormatter date = DateTimeFormatter.ofPattern("uuuu-MM-dd", Locale.US);
+        System.out.println(date.toString());
+        ParsePosition p = new ParsePosition(2);
+        System.out.println(LocalDate.from(date.parse("--2025-03-04!", p)));
+        System.out.println(p.getIndex());
+        p = new ParsePosition(0);
+        TemporalAccessor raw = date.parseUnresolved("2025-15-35", p);
+        System.out.println(raw.getLong(ChronoField.MONTH_OF_YEAR));
+        System.out.println(p.getIndex());
+        p = new ParsePosition(0);
+        System.out.println(date.parseUnresolved("bad", p) == null);
+        System.out.println(p.getErrorIndex());
+        System.out.println(date.parseBest("2025-03-04", LocalDateTime::from, LocalDate::from) instanceof LocalDate);
+        Format format = date.toFormat(LocalDate::from);
+        System.out.println(format.format(day));
+        System.out.println(format.parseObject("2025-03-04"));
+        System.out.println(date.toFormat().format(day));
+        System.out.println(date.localizedBy(Locale.US).getLocale());
+        System.out.println(date.getResolverFields() == null);
+        DateTimeFormatter year = date.withResolverFields(ChronoField.YEAR);
+        System.out.println(year.getResolverFields().size());
+        System.out.println(year.parse("2025-03-04").isSupported(ChronoField.MONTH_OF_YEAR));
+        System.out.println(date.withResolverFields(year.getResolverFields()).getResolverFields().contains(ChronoField.YEAR));
+
+        DateTimeFormatter reduced = new DateTimeFormatterBuilder().appendValueReduced(ChronoField.YEAR, 2, 2, 1970)
+            .appendLiteral('-').appendValue(ChronoField.MONTH_OF_YEAR, 2)
+            .parseDefaulting(ChronoField.DAY_OF_MONTH, 1).toFormatter(Locale.US);
+        System.out.println(reduced.format(day));
+        System.out.println(LocalDate.parse("69-04", reduced));
+        System.out.println(new DateTimeFormatterBuilder().appendValueReduced(ChronoField.YEAR, 2, 2, day)
+            .appendLiteral('/').padNext(3, '_').appendValue(ChronoField.DAY_OF_MONTH).toFormatter().format(day));
+        DateTimeFormatter flex = new DateTimeFormatterBuilder().parseLenient().appendValue(ChronoField.MONTH_OF_YEAR, 2)
+            .appendLiteral('/').parseStrict().appendValue(ChronoField.DAY_OF_MONTH, 2).toFormatter();
+        System.out.println(flex.parse("3/04").getLong(ChronoField.MONTH_OF_YEAR));
+        ZonedDateTime value = day.atTime(12, 34).atZone(ZoneId.of("Asia/Tokyo"));
+        DateTimeFormatter zones = new DateTimeFormatterBuilder()
+            .appendZoneId().appendLiteral('|').appendZoneOrOffsetId().appendLiteral('|').appendZoneRegionId()
+            .appendLiteral('|').appendOffset("+HH:MM", "zero").appendLiteral('|').appendLocalizedOffset(TextStyle.FULL)
+            .appendLiteral('|').appendChronologyId().toFormatter(Locale.US);
+        System.out.println(zones.format(value));
+        Set<ZoneId> preferred = Collections.singleton(ZoneId.of("Asia/Shanghai"));
+        DateTimeFormatter named = new DateTimeFormatterBuilder().appendZoneText(TextStyle.SHORT, preferred).toFormatter(Locale.US);
+        System.out.println(named.parse("CST", ZoneId::from).getId());
+        System.out.println(new DateTimeFormatterBuilder().appendGenericZoneText(TextStyle.FULL, preferred)
+            .appendLiteral('|').appendDayPeriodText(TextStyle.FULL)
+            .appendLiteral('|').appendChronologyText(TextStyle.FULL).toFormatter(Locale.US).format(value));
+        System.out.println(DateTimeFormatterBuilder.getLocalizedDateTimePattern("yMMMd", IsoChronology.INSTANCE, Locale.US));
+        System.out.println(DateTimeFormatter.ofLocalizedPattern("yMMMd").withLocale(Locale.US).format(day));
+        System.out.println(new DateTimeFormatterBuilder().appendLocalized("yMMMd").toFormatter(Locale.US).format(day));
+        System.out.println(new DateTimeFormatterBuilder().appendLocalized(FormatStyle.SHORT, null).toFormatter(Locale.US).format(day));
+    }
+}

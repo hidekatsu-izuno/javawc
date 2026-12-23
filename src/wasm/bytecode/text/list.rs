@@ -95,7 +95,7 @@ pub(super) fn patterns<R: Read + Seek>(
     Ok(vec![])
 }
 
-fn pattern<R: Read + Seek>(
+pub(super) fn pattern<R: Read + Seek>(
     class: u32,
     local: u32,
     index: i32,

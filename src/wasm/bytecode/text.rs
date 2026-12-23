@@ -14,6 +14,7 @@ mod date_symbols;
 mod decimal_format;
 mod decimal_symbols;
 mod list;
+mod format_identity;
 pub(super) mod message;
 mod normalization;
 mod position;
@@ -70,6 +71,7 @@ pub(super) enum Class {
     CharacterIterator,
     StringCharacterIterator,
     SafeCharacterIterator,
+    CharArrayIterator,
     Collator,
     CollationElementIterator,
     RuleBasedCollator,
@@ -140,6 +142,7 @@ impl Class {
         CharacterIterator,
         StringCharacterIterator,
         SafeCharacterIterator,
+        CharArrayIterator,
         Collator,
         CollationElementIterator,
         RuleBasedCollator,
@@ -212,6 +215,7 @@ impl Class {
                 "sun/util/locale/provider/BreakIteratorProviderImpl$GraphemeBreakIterator"
             }
             CharacterIterator => "java/text/CharacterIterator",
+            CharArrayIterator => "java/awt/font/CharArrayIterator",
             SafeCharacterIterator => "sun/text/RuleBasedBreakIterator$SafeCharIterator",
             StringCharacterIterator => "java/text/StringCharacterIterator",
             Collator => "java/text/Collator",
@@ -284,6 +288,7 @@ impl Class {
             StringCharacterIterator | RegexPattern | RegexMatcher | CompactNumberFormat | ListFormat => {
                 PUBLIC | FINAL
             }
+            CharArrayIterator => 0,
             Collector
             | StringCursor
             | AttributeCursor
@@ -344,10 +349,10 @@ impl Class {
             ToolProvider | BreakIterator | CharacterIterator | DictionaryBreakIterator => &[],
             RuleBreakIterator | GraphemeBreakIterator => boundaries::FIELDS,
             StringCharacterIterator => character_iterator::FIELDS,
-            SafeCharacterIterator => character_iterator::SAFE_FIELDS,
+            SafeCharacterIterator | CharArrayIterator => character_iterator::SAFE_FIELDS,
             Collator => collator::COLLATOR_FIELDS,
             CollationElementIterator => &[PAYLOAD, EXTERN, PAYLOAD],
-            RuleBasedCollator => &[],
+            RuleBasedCollator => &[EXTERN, PAYLOAD],
             CollationKey | RuleBasedCollationKey => &[PAYLOAD],
             RegexPattern => regular::PATTERN_FIELDS,
             RegexPredicate => &[PAYLOAD, ValType::I32],
@@ -389,6 +394,9 @@ pub(super) enum Method {
     Normalize(bool),
     Forms(Class, bool),
     ListFactory(bool),
+    DescribeFormat(Class),
+    MessageIdentity(bool),
+    ChoiceStrict,
     ListCustom,
     ListLocale,
     ListEquals,
@@ -439,6 +447,11 @@ pub(super) enum Method {
     AttributeInit,
     AttributeName,
     ResolveTextAttribute,
+    ResolveFormatField(Class),
+    AttributeEquals,
+    AttributeHash,
+    DateFieldInit,
+    CalendarLookup,
     AttributeString,
     Boundary(boundaries::Method),
     CharacterIterator(character_iterator::Method),
@@ -462,6 +475,11 @@ impl Method {
         (ListFormat, "getInstance", "()Ljava/text/ListFormat;") => Self::ListFactory(true),
         (ListFormat, "getInstance", "(Ljava/util/Locale;Ljava/text/ListFormat$Type;Ljava/text/ListFormat$Style;)Ljava/text/ListFormat;") => Self::ListFactory(false),
         (ListFormat, "getInstance", "([Ljava/lang/String;)Ljava/text/ListFormat;") => Self::ListCustom,
+        (ListFormat | ChoiceFormat | MessageFormat, "toString", STRING) => Self::DescribeFormat(class),
+        (MessageFormat, "equals", "(Ljava/lang/Object;)Z") => Self::MessageIdentity(false),
+        (MessageFormat, "hashCode", "()I") => Self::MessageIdentity(true),
+        (ChoiceFormat, "isStrict", "()Z") => Self::ChoiceStrict,
+        (ChoiceFormat, "setStrict", "(Z)V") => Self::ChoiceStrict,
         (ListFormat, "equals", "(Ljava/lang/Object;)Z") => Self::ListEquals,
         (ListFormat, "hashCode", "()I") => Self::ListHash,
         (ListFormat, "formatToCharacterIterator", "(Ljava/lang/Object;)Ljava/text/AttributedCharacterIterator;") => Self::ListIterator,
@@ -517,7 +535,7 @@ impl Method {
         (MessageFormat, "format", "([Ljava/lang/Object;Ljava/lang/StringBuffer;Ljava/text/FieldPosition;)Ljava/lang/StringBuffer;" | FORMAT_BUFFER) => Self::FormatInto(descriptor == FORMAT_BUFFER),
         (ListFormat | ClassicFormat, "format", FORMAT_BUFFER) => Self::Adapter(false),
         (ListFormat | ClassicFormat, "parseObject", PARSE_OBJECT) => Self::Adapter(true),
-        (DateFormat, "clone", "()Ljava/lang/Object;") => Self::CloneDate,
+        (DateFormat | SimpleDateFormat, "clone", "()Ljava/lang/Object;") => Self::CloneDate,
         (MessageFormat, "clone", "()Ljava/lang/Object;") => Self::CloneMessage,
         (MessageFormat, "applyPattern", "(Ljava/lang/String;)V") => Self::Apply,
         (MessageFormat, "toPattern", STRING) => Self::Pattern,
@@ -550,6 +568,11 @@ impl Method {
         (ParseException, "<init>", "(Ljava/lang/String;I)V") => Self::ExceptionInit,
         (ParseException, "getErrorOffset", "()I") => Self::PositionField(ERROR_OFFSET, false),
         (CharacterAttribute | TextAttribute | FormatField | MessageField | NumberField, "<init>", "(Ljava/lang/String;)V") => Self::AttributeInit,
+        (DateField, "<init>", "(Ljava/lang/String;I)V") => Self::DateFieldInit,
+        (DateField, "ofCalendarField", "(I)Ljava/text/DateFormat$Field;") => Self::CalendarLookup,
+        (CharacterAttribute, "equals", "(Ljava/lang/Object;)Z") => Self::AttributeEquals,
+        (CharacterAttribute, "hashCode", "()I") => Self::AttributeHash,
+        (CharacterAttribute | DateField | NumberField | MessageField, "readResolve", "()Ljava/lang/Object;") => Self::ResolveFormatField(class),
         (DateField, "getCalendarField", "()I") => Self::CalendarField,
         (TextAttribute, "readResolve", "()Ljava/lang/Object;") => Self::ResolveTextAttribute,
         (CharacterAttribute, "getName", STRING) => Self::AttributeName,
@@ -600,8 +623,13 @@ impl Method {
 
     pub(super) fn since(self) -> u16 {
         match self {
+            Self::ChoiceStrict => 23,
+            Self::DescribeFormat(ListFormat) => 22,
+            Self::DescribeFormat(_) => 25,
             Self::ToolDescription => 19,
             Self::ToolFind | Self::ToolRun(_) | Self::ToolName | Self::ProviderNull(2 | 3) => 9,
+            Self::Decimal(decimal_format::Method::Setting(crate::wasm::archive_runtime::decimal_format::STRICT,_)) => 23,
+            Self::Decimal(decimal_format::Method::Describe(_)) => 19,
             Self::Decimal(decimal_format::Method::Init(4)) => 14,
             Self::Decimal(decimal_format::Method::Init(3)) | Self::CompactProvider => 12,
             Self::Regex(method) => method.since(),
@@ -623,7 +651,9 @@ impl Method {
             Self::DateSymbols(method) => method.access(),
             Self::DecimalSymbols(method) => method.access(),
             Self::Decimal(method) => method.access(),
-            Self::ToolFind => PUBLIC | STATIC,
+            Self::ToolFind | Self::CalendarLookup => PUBLIC | STATIC,
+            Self::AttributeEquals | Self::AttributeHash => PUBLIC | FINAL,
+            Self::ResolveFormatField(_) | Self::DateFieldInit => PROTECTED,
             Self::ToolRun(streams) => PUBLIC | crate::java::classfile::VARARGS | if streams { 0 } else { ABSTRACT },
             Self::ToolName | Self::Abstract | Self::Attributed(attributed::Method::Abstract) => PUBLIC | ABSTRACT,
             Self::FormatInit | Self::AttributeInit | Self::AttributeName | Self::ResolveTextAttribute => PROTECTED,
@@ -647,6 +677,13 @@ impl Method {
             Self::Normalize(test) => normalization::normalize(test, linker, &mut code)?,
             Self::ListFactory(default) => list::factory(default, linker, &mut code)?,
             Self::ListCustom => list::custom(linker, &mut code)?,
+            Self::DescribeFormat(kind) => format_identity::describe(kind, class, linker, &mut code)?,
+            Self::MessageIdentity(hash) => format_identity::message(class, hash, linker, &mut code)?,
+            Self::ChoiceStrict => {
+                let message = concat::word("ChoiceFormat does not utilize leniency when parsing", linker);
+                throw_message(Builtin::UnsupportedOperationException, W::Call(message), linker, &mut code);
+                vec![]
+            }
             Self::ListEquals => list::equals(class, linker, &mut code)?,
             Self::ListHash => list::hash(class, linker, &mut code)?,
             Self::ListIterator => list::iterator(class, linker, &mut code)?,
@@ -726,6 +763,12 @@ impl Method {
                     code.extend([
                         W::Call(copy),
                         write(class, date_format::CALENDAR),
+                        W::LocalGet(1), cast(class),
+                    ]);
+                    read(class, 0, date_format::NUMBER, &mut code);
+                    code.extend([
+                        W::Call(linker.object_clone()),
+                        write(class, date_format::NUMBER),
                         W::LocalGet(1),
                     ]);
                     vec![PAYLOAD]
@@ -799,6 +842,29 @@ impl Method {
             }
             Self::AttributeInit => {
                 put(class, 0, 0, W::LocalGet(1), &mut code);
+                Vec::new()
+            }
+            Self::DateFieldInit => {
+                put(class, 0, 0, W::LocalGet(1), &mut code);
+                put(class, 0, 1, W::LocalGet(2), &mut code);
+                Vec::new()
+            }
+            Self::CalendarLookup => {
+                text_attribute::calendar_field(class, linker, &mut code);
+                Vec::new()
+            }
+            Self::AttributeEquals => {
+                code.extend([W::LocalGet(0), W::LocalGet(1), W::RefEq]);
+                Vec::new()
+            }
+            Self::AttributeHash => {
+                code.extend([W::LocalGet(0), W::Call(super::instant::static_call(
+                    class, Builtin::System, "identityHashCode", "(Ljava/lang/Object;)I", linker,
+                )?)]);
+                Vec::new()
+            }
+            Self::ResolveFormatField(owner) => {
+                text_attribute::resolve_field(owner, class, linker, &mut code)?;
                 Vec::new()
             }
             Self::CalendarField => {

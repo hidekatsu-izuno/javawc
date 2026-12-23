@@ -105,7 +105,7 @@ pub struct Unit {
     pub scope: Scope,
     index: Arc<UnitIndex>,
     library: Option<usize>,
-    jar_fragment: bool,
+    malformed_jar_url: bool,
     // Per origin, never shared with the content-addressed UnitIndex.
     pub(crate) archive_modified: i64,
 }
@@ -218,7 +218,7 @@ pub(crate) struct ResourceEntry {
     // A slashless URL may still refer to the original directory member.
     pub(crate) directory_alias: bool,
     pub directory_listing: bool,
-    pub jar_fragment: bool,
+    pub malformed_jar_url: bool,
     library: Option<usize>,
     index: usize,
 }
@@ -338,7 +338,7 @@ impl<R: Read + Seek> BinaryArchive<R> {
                 scope: Scope::Application,
                 index,
                 library: None,
-                jar_fragment: false,
+                malformed_jar_url: false,
                 archive_modified: 0,
             }],
             libraries_before_application: 0,
@@ -509,7 +509,7 @@ impl<R: Read + Seek> BinaryArchive<R> {
                 manifest: Arc::new(manifest),
             }),
             library: None,
-            jar_fragment: false,
+            malformed_jar_url: false,
             archive_modified: 0,
         }];
         let mut root_libraries = HashMap::new();
@@ -534,7 +534,7 @@ impl<R: Read + Seek> BinaryArchive<R> {
                     }),
                     scope: Scope::Dependency,
                     library: Some(dependencies.len()),
-                    jar_fragment: false,
+                    malformed_jar_url: false,
                     archive_modified: 0,
                 });
                 dependencies.push(Dependency::Prefix);
@@ -584,7 +584,7 @@ impl<R: Read + Seek> BinaryArchive<R> {
                     Scope::WebRoot
                 },
                 library: None,
-                jar_fragment: false,
+                malformed_jar_url: false,
                 archive_modified: 0,
                 index: Arc::new(UnitIndex {
                     boot_members: Default::default(),
@@ -767,7 +767,7 @@ impl<R: Read + Seek> BinaryArchive<R> {
                     manifest: Arc::default(),
                 }),
                 library: Some(library),
-                jar_fragment: false,
+                malformed_jar_url: false,
                 archive_modified: 0,
             },
         );
@@ -884,7 +884,7 @@ impl<R: Read + Seek> BinaryArchive<R> {
                     index,
                     directory_alias,
                     directory_listing,
-                    jar_fragment: library.is_some_and(|id| self.units[id + 1].jar_fragment),
+                    malformed_jar_url: library.is_some_and(|id| self.units[id + 1].malformed_jar_url),
                 });
                 names.system_count += usize::from(system);
                 names.extension_count += usize::from(
@@ -2332,7 +2332,7 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn manifest_file_query_is_part_of_the_local_filename() {
-        let base = url::Url::parse("file:///lib/app.jar").unwrap();
+        let base = class_path::LoaderUrl::new(url::Url::parse("file:///lib/app.jar").unwrap());
         for (entry, expected, directory) in [
             ("a.jar?x+y%20z#ignored", "/lib/a.jar?x+y z", false),
             ("a.jar?", "/lib/a.jar?", false),

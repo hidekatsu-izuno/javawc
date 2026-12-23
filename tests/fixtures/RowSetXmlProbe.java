@@ -19,7 +19,11 @@ public class RowSetXmlProbe {
         meta.setColumnType(3, Types.BIGINT);
         meta.setSigned(3, true);
         rows.setMetaData(meta);
-        rows.setKeyColumns(new int[] {1, 3});
+        int[] keys = {1, 3};
+        rows.setKeyColumns(keys);
+        // Neither alias may change the key columns serialized to XML.
+        keys[0] = 2;
+        rows.getKeyColumns()[1] = 2;
         rows.setTableName("items");
         java.util.Map<String,Class<?>> types = new java.util.LinkedHashMap<>();
         types.put("MY_TEXT", String.class);

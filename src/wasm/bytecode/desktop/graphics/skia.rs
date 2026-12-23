@@ -62,6 +62,7 @@ pub(super) fn draw<R: Read + Seek>(
         | Method::Outline => 5,
         _ => 4,
     };
+    let streaming = target + 9;
     let face = target + 1;
     let mask = target + 2;
     let [rgb, start, x, y, len, alpha] = [3, 4, 5, 6, 7, 8].map(|o| target + o);
@@ -147,7 +148,13 @@ pub(super) fn draw<R: Read + Seek>(
                 W::RefTestNonNull(HeapType::Concrete(toolkit)),
                 W::If(BlockType::Empty),
             ]);
-            code.push(W::LocalGet(1));
+            // URL and byte-array decoding can complete within this call.
+            // Memory producers subscribe after delivering their first frame.
+            field(toolkit, 0, 1, code);
+            let url = linker.classes.load_builtin(Builtin::Renderable(Renderable::UrlSource));
+            code.extend([W::RefTestNonNull(HeapType::Concrete(url)), W::If(BlockType::Empty)]);
+            crate::wasm::bytecode::renderable::observer::register(1, target - 1, linker, code)?;
+            code.extend([W::End, W::LocalGet(1)]);
             code.extend([
                 W::Call(virtual_call(
                     Builtin::Renderable(Renderable::ToolkitImage),
@@ -155,6 +162,14 @@ pub(super) fn draw<R: Read + Seek>(
                     url_image::DECODE,
                     linker,
                 )?),
+            ]);
+            field(toolkit, 0, 1, code);
+            code.extend([W::RefTestNonNull(HeapType::Concrete(url)), W::I32Eqz, W::If(BlockType::Empty)]);
+            crate::wasm::bytecode::renderable::observer::register(1, target - 1, linker, code)?;
+            code.push(W::End);
+            crate::wasm::bytecode::renderable::scale::streaming(toolkit, 1, linker, code);
+            code.extend([
+                W::LocalSet(streaming),
                 W::LocalSet(1),
                 W::End,
                 W::LocalGet(1),
@@ -455,10 +470,13 @@ pub(super) fn draw<R: Read + Seek>(
         paint.dispose(linker, code)?;
     }
     if blit {
-        code.push(W::I32Const(1));
+        code.extend([W::LocalGet(streaming), W::I32Eqz]);
     }
     let mut locals = vec![PAYLOAD, PAYLOAD, ValType::Ref(RefType::EXTERNREF)];
     locals.extend([ValType::I32; 6]);
+    if blit {
+        locals.push(ValType::I32);
+    }
     if patterned {
         locals.extend(pattern::Pattern::LOCALS);
     }

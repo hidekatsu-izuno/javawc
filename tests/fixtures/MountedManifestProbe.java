@@ -6,6 +6,12 @@ import java.util.Enumeration;
 
 public class MountedManifestProbe {
     public static void main(String[] args) throws Exception {
+        // FileURLConnection ignores the query, URLJarFile includes it.
+        try (InputStream plain = new URL(args[0] + "plain.txt?v=1").openStream();
+             InputStream jar = new URL("jar:" + args[0] + "lib/rev.jar?v=1+2%20a!/shared.txt").openStream()) {
+            System.out.println(plain.read());
+            System.out.println(jar.read());
+        }
         URL[] roots = { new URL(args[0] + "app.jar"), new URL(args[0] + "last.jar") };
         try (URLClassLoader loader = new URLClassLoader(roots, null)) {
             Enumeration<URL> matches = loader.findResources("shared.txt");
@@ -21,6 +27,8 @@ public class MountedManifestProbe {
             }
             Class<?> type = Class.forName("plugin.Message", true, loader);
             System.out.println(type.getClassLoader() == loader);
+            Class<?> versioned = Class.forName("plugin.Versioned", true, loader);
+            System.out.println(versioned.getClassLoader() == loader);
             URL directory = new URL(args[0] + "loose%20classes/");
             checkDirectory(loader, directory);
             System.out.println(loader.getURLs().length);

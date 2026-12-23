@@ -42,28 +42,15 @@ pub(super) fn link<T: 'static>(
         move |mut caller: Caller<'_, T>, port: i32| {
             runtime(caller.data_mut())
                 .rmi_registries
-                .create(port, true)
+                .create(port)
                 .unwrap_or(0)
         },
     )?;
     linker.func_wrap(
         abi::MODULE,
         Import::RmiChange.name(),
-        move |mut caller: Caller<'_, T>, port: i32, chars: GuestArray| -> Result<_> {
-            let Some((key, endpoint)) = runtime(caller.data_mut()).rmi_registries.take_change(port)
-            else {
-                return Ok((None, None, 0, 0));
-            };
-            let key = Some(char_array(&mut caller, &chars, key)?);
-            match endpoint {
-                Some((host, port, tls)) => Ok((
-                    key,
-                    Some(char_array(&mut caller, &chars, host)?),
-                    port,
-                    i32::from(tls),
-                )),
-                None => Ok((key, None, 0, 0)),
-            }
+        |_port: i32, _chars: GuestArray| -> (Option<GuestArray>, Option<GuestArray>, i32, i32) {
+            (None, None, 0, 0)
         },
     )?;
     linker.func_wrap(
@@ -72,21 +59,15 @@ pub(super) fn link<T: 'static>(
         move |mut caller: Caller<'_, T>,
               port: i32,
               key: GuestArray,
-              target: Option<GuestArray>,
-              target_port: i32,
-              tls: i32,
+              _target: Option<GuestArray>,
+              _target_port: i32,
+              _tls: i32,
               op: i32|
               -> Result<i32> {
             let name = units(&mut caller, &key)?;
-            let host = target.as_ref().map(|h| units(&mut caller, h)).transpose()?;
-            Ok(runtime(caller.data_mut()).rmi_registries.update(
-                port,
-                name,
-                host,
-                target_port,
-                tls != 0,
-                op,
-            ))
+            Ok(runtime(caller.data_mut())
+                .rmi_registries
+                .update(port, name, op))
         },
     )?;
     linker.func_wrap(
@@ -95,7 +76,7 @@ pub(super) fn link<T: 'static>(
         move |mut caller: Caller<'_, T>, port: i32| {
             runtime(caller.data_mut())
                 .rmi_registries
-                .create(port, false)
+                .create(port)
                 .unwrap_or(0)
         },
     )?;
@@ -109,25 +90,11 @@ pub(super) fn link<T: 'static>(
     linker.func_wrap(
         abi::MODULE,
         Import::RmiPublish.name(),
-        move |mut caller: Caller<'_, T>,
-              port: i32,
-              key: GuestArray,
-              target: Option<GuestArray>,
-              target_port: i32,
-              tls: i32|
-              -> Result<()> {
-            let name = units(&mut caller, &key)?;
-            let host = target.as_ref().map(|h| units(&mut caller, h)).transpose()?;
-            runtime(caller.data_mut()).rmi_registries.update(
-                port,
-                name,
-                host,
-                target_port,
-                tls != 0,
-                if target_port < 0 { 4 } else { 3 },
-            );
-            Ok(())
-        },
+        |_port: i32,
+         _key: GuestArray,
+         _target: Option<GuestArray>,
+         _target_port: i32,
+         _tls: i32| {},
     )?;
     linker.func_wrap(
         abi::MODULE,
@@ -179,7 +146,8 @@ pub(super) fn link<T: 'static>(
         Import::RmiDgcActive.name(),
         |caller: Caller<'_, T>, handle: Option<Rooted<ExternRef>>| -> Result<i32> {
             let Some(handle) = handle else { return Ok(0) };
-            let owner = crate::runtime_cli::archive::host_ref_opt::<dgc::Owner, _>(&caller, &handle)?;
+            let owner =
+                crate::runtime_cli::archive::host_ref_opt::<dgc::Owner, _>(&caller, &handle)?;
             Ok(i32::from(owner.is_some_and(|sender| !sender.is_closed())))
         },
     )?;
@@ -757,9 +725,9 @@ async fn send(
         let addresses = crate::runtime_cli::network::endpoints((host, port)).await?;
         TcpStream::connect(addresses.as_slice()).await
     })
-        .await
-        .map_err(|_| CONNECT)?
-        .map_err(|_| CONNECT)?;
+    .await
+    .map_err(|_| CONNECT)?
+    .map_err(|_| CONNECT)?;
     let mut response = Vec::new();
     timeout(Duration::from_secs(10), async {
         socket.write_all(request).await?;

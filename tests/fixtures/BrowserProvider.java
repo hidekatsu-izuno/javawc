@@ -53,6 +53,22 @@ public class BrowserProvider {
                 policy.getComponentAfter(group, a) != null || policy.getComponentBefore(group, b) != null ||
                 policy.getComponentAfter(frame, a) != end || policy.getComponentBefore(frame, b) != start)
             throw new AssertionError();
+        group.setFocusTraversalPolicyProvider(false);
+        pair.setFocusTraversalPolicyProvider(false);
+        pair.setFocusCycleRoot(true);
+        DefaultFocusTraversalPolicy order = new DefaultFocusTraversalPolicy();
+        if (order.getComponentAfter(frame, start) != b || order.getComponentBefore(frame, end) != b)
+            throw new AssertionError("nested default");
+        order.setImplicitDownCycleTraversal(false);
+        if (order.getComponentAfter(frame, start) != end || order.getComponentBefore(frame, end) != start)
+            throw new AssertionError("skip nested cycle");
+        try {
+            order.getComponentBefore(frame, a);
+            throw new AssertionError("wrong cycle");
+        } catch (IllegalArgumentException expected) {}
+        pair.setFocusCycleRoot(false);
+        group.setFocusTraversalPolicyProvider(true);
+        pair.setFocusTraversalPolicyProvider(true);
         start.requestFocusInWindow();
     }
 

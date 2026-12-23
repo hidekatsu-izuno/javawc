@@ -35,24 +35,47 @@ fn resolve(class: u32, node: u32, scratch: u32, slot: u32, c: &mut Vec<W<'static
 // name from being mistaken for the start of the text to measure.
 fn spec<R: Read + Seek>(
     font: u32,
+    scratch: u32,
     number: u32,
     l: &mut Linker<R>,
     c: &mut Vec<W<'static>>,
 ) -> Result<()> {
+    let float = static_call(
+        l.classes.load_builtin(FACE),
+        Builtin::String,
+        "valueOf",
+        "(F)Ljava/lang/String;",
+        l,
+    )?;
+    use crate::wasm::archive_runtime::font_features::*;
+    let caption_flags =
+        KERNING | LIGATURES | STRIKE | (7 << UNDERLINE_SHIFT) | (7 << IM_UNDERLINE_SHIFT);
+    // Tracking in ems and caption flags share the style field so font names
+    // and arbitrary text (including tabs) keep their existing positions.
     c.extend([
         LocalGet(font),
         Call(virtual_call(FACE, "getStyle", "()I", l)?),
         Call(number),
+        LocalGet(font),
+        Call(virtual_call(FACE, "hasLayoutAttributes", "()Z", l)?),
+        If(REF),
+        literal(",", l),
+    ]);
+    super::super::font::tracking(font, scratch, l, c)?;
+    c.extend([Call(float), literal(",", l)]);
+    super::super::font::features(font, scratch, l, c)?;
+    c.extend([
+        I32Const(caption_flags),
+        I32And,
+        Call(number),
+        Call(l.concatenate_strings(4)),
+        Else,
+        literal("", l),
+        End,
         literal("\t", l),
         LocalGet(font),
         Call(virtual_call(FACE, "getSize2D", "()F", l)?),
-        Call(static_call(
-            l.classes.load_builtin(FACE),
-            Builtin::String,
-            "valueOf",
-            "(F)Ljava/lang/String;",
-            l,
-        )?),
+        Call(float),
         literal("\t", l),
         LocalGet(font),
         Call(virtual_call(FACE, "getName", STRING, l)?),
@@ -64,7 +87,7 @@ fn spec<R: Read + Seek>(
             "(CC)Ljava/lang/String;",
             l,
         )?),
-        Call(l.concatenate_strings(5)),
+        Call(l.concatenate_strings(6)),
     ]);
     Ok(())
 }
@@ -268,7 +291,7 @@ pub(super) fn render<R: Read + Seek>(
         literal("0\t0\t", l),
         Else,
     ]);
-    spec(font, number, l, c)?;
+    spec(font, fg, number, l, c)?;
     appearance_matrix(font, fg, l, c)?;
     c.extend([End, Call(l.concatenate_strings(10))]);
     display::send(to_chars, exchange, c);
@@ -355,7 +378,7 @@ impl Op {
                 };
                 let projection = Projection::new(&mut locals, !widths);
                 projection.request(font, buf, widths, l, c)?;
-                spec(font, number, l, c)?;
+                spec(font, buf, number, l, c)?;
                 if widths {
                     c.push(Call(l.concatenate_strings(2)));
                 } else {

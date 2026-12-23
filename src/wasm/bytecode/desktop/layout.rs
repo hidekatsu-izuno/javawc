@@ -1,4 +1,7 @@
 //! Text snapshots, UTF-16 ranges and visual caret coordinates.
+mod carets;
+mod line_break;
+mod pixels;
 mod runs;
 use super::*;
 use crate::wasm::{
@@ -20,9 +23,11 @@ pub(super) const FIELDS: &[ValType] = &[
     PAYLOAD, // UTF-16 run limits (null for one run)
     PAYLOAD, // font, paint attributes, replacement and metrics per logical run
     PAYLOAD, // cached LayoutPath for this layout
+    PAYLOAD, // complex line pixel bounds at the default integral origin
 ];
 // Whole-paragraph layout, start index, current position, break iterator, snapshot.
 pub(super) const MEASURER: &[ValType] = &[PAYLOAD, I, I, PAYLOAD, PAYLOAD];
+pub(super) const LINE_MEASURER: &[ValType] = &[PAYLOAD, I, I, PAYLOAD, PAYLOAD, PAYLOAD];
 const TL: Builtin = Builtin::Desktop(TextLayout);
 const FONT: Builtin = Builtin::Desktop(Font);
 const HIT: Builtin = Builtin::Desktop(TextHitInfo);
@@ -130,6 +135,7 @@ impl Method {
                 c.push(StructNew(class));
             }
             Self::Map => {
+                check_string(true, l, c)?;
                 // Use the same shaping and replacement path for uniform maps.
                 let string = Builtin::Text(TextClass::AttributedString);
                 let (ty, new) = collections::constructor(
@@ -169,7 +175,8 @@ impl Method {
                 )?;
                 c.push(LocalGet(0));
                 {
-                    nonnull(1, l, c);
+                    c.extend([LocalGet(1), RefIsNull]);
+                    invalid("Null iterator passed to TextLayout constructor.", l, c);
                     let it = Builtin::Text(TextClass::CharacterIterator);
                     let chars = l.classes.load("[C")?;
                     locals.extend([I, I, PAYLOAD, I, PAYLOAD]);
@@ -187,7 +194,7 @@ impl Method {
                         LocalTee(4),
                         I32Eqz,
                     ]);
-                    fail(l, c);
+                    invalid("Zero length iterator passed to TextLayout constructor.", l, c);
                     c.extend([
                         LocalGet(4),
                         ArrayNewDefault(chars),
@@ -257,6 +264,16 @@ impl Method {
                 } else {
                     3
                 };
+                if bi && matches!(self, Self::Init(_)) {
+                    let it = Builtin::Text(TextClass::CharacterIterator);
+                    nonnull(1, l, c);
+                    c.extend([
+                        LocalGet(1), Call(virtual_call(it, "getEndIndex", "()I", l)?),
+                        LocalGet(1), Call(virtual_call(it, "getBeginIndex", "()I", l)?),
+                        I32LeS,
+                    ]);
+                    invalid("Text must contain at least one character.", l, c);
+                }
                 locals.push(PAYLOAD);
                 let (ty, init) = collections::constructor(class, TL, ATTR, l)?;
                 c.extend([StructNewDefault(ty), LocalTee(scratch), LocalGet(1)]);
@@ -304,14 +321,7 @@ impl Method {
                         }
                         c.push(store(class, 3));
                     }
-                    field(class, 3, 0, c);
-                    read_layout(class, tl, 2, c);
-                    c.push(Call(virtual_call(
-                        BI,
-                        "setText",
-                        "(Ljava/lang/String;)V",
-                        l,
-                    )?));
+                    line_break::reset(class, tl, matches!(self, Self::Update), l, c)?;
                 }
             }
             Self::Position => field(class, 2, 0, c),
@@ -321,10 +331,11 @@ impl Method {
                 c.push(I32Sub);
                 read_layout(class, tl, 0, c);
                 c.push(I32GtU);
-                fail(l, c);
                 if matches!(self, Self::SetPosition) {
+                    invalid("position is out of range", l, c);
                     c.extend([LocalGet(0), cast(class), LocalGet(1), store(class, 2)]);
                 } else {
+                    fail(l, c);
                     break_index(class, tl, 1, 2, l, c);
                 }
             }
@@ -346,120 +357,15 @@ impl Method {
                     c.push(Call(virtual_call(TL, "getAdvance", "()F", l)?));
                 }
             }
-            Self::Next(layout, full) => {
-                let start = if full { 4 } else { 2 };
-                let end = start + 1;
-                let limit = start + 2;
-                locals.extend([I, I, I, PAYLOAD]);
-                field(class, 2, 0, c);
-                c.push(LocalSet(start));
-                read_layout(class, tl, 0, c);
-                field(class, 1, 0, c);
-                c.extend([I32Add, LocalSet(limit)]);
-                c.extend([
-                    LocalGet(start),
-                    LocalGet(limit),
-                    I32GeS,
-                    If(BlockType::Empty),
-                    if layout { NIL } else { LocalGet(start) },
-                    Return,
-                    End,
-                ]);
-                if full {
-                    c.extend([LocalGet(2), LocalGet(start), I32LeS]);
-                    fail(l, c);
-                }
-                read_layout(class, tl, 1, c);
-                c.extend([RefAsNonNull, I32Const(7)]);
-                break_index(class, tl, start, 1, l, c);
-                field(class, 1, 0, c);
-                c.extend([
-                    I32Sub,
-                    F32Const(0f32.into()),
-                    Call(l.import(Import::TextCaret)),
-                ]);
-                field(class, 1, 0, c);
-                c.push(I32Add);
-                c.push(LocalSet(end));
-                c.extend([LocalGet(end), LocalGet(limit), I32LtS, If(BlockType::Empty)]);
-                field(class, 3, 0, c);
-                c.push(LocalGet(end));
-                field(class, 1, 0, c);
-                c.extend([
-                    I32Sub,
-                    I32Const(1),
-                    I32Add,
-                    Call(virtual_call(BI, "preceding", "(I)I", l)?),
-                ]);
-                field(class, 1, 0, c);
-                c.extend([
-                    I32Add,
-                    LocalTee(limit),
-                    LocalGet(start),
-                    I32GtS,
-                    If(BlockType::Empty),
-                    LocalGet(limit),
-                    LocalSet(end),
-                    Else,
-                ]);
-                if full {
-                    c.extend([
-                        LocalGet(3),
-                        If(BlockType::Empty),
-                        LocalGet(start),
-                        LocalSet(end),
-                        Else,
-                    ]);
-                }
-                c.extend([
-                    LocalGet(end),
-                    LocalGet(start),
-                    I32Eq,
-                    If(BlockType::Empty),
-                    LocalGet(start),
-                    I32Const(1),
-                    I32Add,
-                    LocalSet(end),
-                    End,
-                ]);
-                if full {
-                    c.push(End);
-                }
-                c.extend([End, End]);
-                if full {
-                    c.extend([
-                        LocalGet(end),
-                        LocalGet(2),
-                        I32GtS,
-                        If(BlockType::Empty),
-                        LocalGet(2),
-                        LocalSet(end),
-                        End,
-                    ]);
-                }
-                if layout {
-                    c.extend([
-                        LocalGet(start),
-                        LocalGet(end),
-                        I32Eq,
-                        If(BlockType::Empty),
-                        NIL,
-                        Return,
-                        End,
-                    ]);
-                    runs::range(class, tl, start, end, start + 3, l, c)?;
-                    c.extend([LocalGet(0), cast(class), LocalGet(end), store(class, 2)]);
-                } else {
-                    c.push(LocalGet(end));
-                }
-            }
+            Self::Next(layout, full) => return line_break::next(class, tl, layout, full, l, c),
             Self::Baseline => {
                 measure(class, 8, l, c);
                 c.push(I32TruncSatF32S);
             }
             Self::Visible => measure(class, 4, l, c),
             Self::Draw => {
-                nonnull(1, l, c);
+                c.extend([LocalGet(1), RefIsNull]);
+                invalid("Null Graphics2D passed to TextLayout.draw()", l, c);
                 locals.push(PAYLOAD);
                 runs::draw(class, l, c, &mut locals)?;
                 let graphics = Builtin::Desktop(Graphics);
@@ -510,6 +416,7 @@ impl Method {
                 }
                 c.extend([
                     Call(l.import(Import::TextRun)),
+                    NIL,
                     StructNew(l.builtin_instance(Builtin::Desktop(GlyphRun))),
                     LocalGet(2),
                     LocalGet(3),
@@ -544,8 +451,13 @@ impl Method {
             }
             Self::Justify(create) => {
                 if create {
-                    c.extend([LocalGet(1), F32Const(0f32.into()), F32Le]);
-                    fail(l, c);
+                    c.extend([LocalGet(1), F32Const(0f32.into()), F32Le, If(BlockType::Empty)]);
+                    exceptions::throw_new_with_message(
+                        l.exception(Builtin::IllegalArgumentException),
+                        literal("justificationWidth <= 0 passed to TextLayout.getJustifiedLayout()", l),
+                        c,
+                    );
+                    c.push(End);
                     field(class, 1, 0, c);
                     c.extend([
                         RefAsNonNull,
@@ -571,11 +483,14 @@ impl Method {
                     for i in 2..7 {
                         field(class, i, 0, c);
                     }
-                    c.push(NIL); // Justification changes the path lengths.
+                    c.extend([NIL, NIL]); // Justification changes the path and ink bounds.
                     c.push(StructNew(class));
                 }
             }
             Self::Geometry(op) => {
+                if op == 3 {
+                    pixels::complex_line(class, l, c)?;
+                }
                 let font = l.classes.load_builtin(FONT);
                 field(class, 1, 0, c);
                 c.push(RefAsNonNull);
@@ -593,15 +508,19 @@ impl Method {
                     }
                 }
                 if op == 3 {
-                    return font::pixels(class, 4, 1, Import::TextPixels, l, c);
+                    let mut slots = font::pixels(class, 4, 1, Import::TextPixels, l, c)?;
+                    slots.extend(pixels::EXTRA);
+                    return Ok(slots);
                 }
-                c.push(I32Const(op));
+                // Outline mode 5 leaves graphic decorations to runs::outline,
+                // which can invoke user-defined GraphicAttribute.getOutline.
+                c.push(I32Const(if op == 0 { 5 } else { op }));
                 if op == 1 {
                     for slot in 1..=2 {
                         c.push(LocalGet(slot));
                         field(class, 0, 0, c);
                         c.push(I32GtU);
-                        fail(l, c);
+                        invalid("Invalid range passed to TextLayout.getBlackBoxBounds()", l, c);
                     }
                     c.extend([LocalGet(1), LocalGet(2)]);
                 } else {
@@ -609,7 +528,7 @@ impl Method {
                     field(class, 0, 0, c);
                 }
                 c.extend([F32Const(0f32.into()), F32Const(0f32.into())]);
-                let path = Builtin::Desktop(PathDouble);
+                let path = Builtin::Desktop(if op == 1 { GeneralPath } else { PathDouble });
                 c.extend([
                     Call(l.import(Import::TextGeometry)),
                     StructNew(l.builtin_instance(path)),
@@ -645,97 +564,30 @@ impl Method {
                     _ => {}
                 }
             }
-            Self::Carets(n) => {
-                c.push(LocalGet(1));
-                field(class, 0, 0, c);
-                c.push(I32GtU);
-                fail(l, c);
-                let left = n + 1;
-                let right = n + 2;
-                locals.extend([PAYLOAD, PAYLOAD]);
-                let ht = l.builtin_instance(HIT);
-                c.extend([
-                    LocalGet(1),
-                    I32Const(1),
-                    StructNew(ht),
-                    LocalSet(left),
-                    LocalGet(1),
-                    I32Const(1),
-                    I32Sub,
-                    I32Const(0),
-                    StructNew(ht),
-                    LocalSet(right),
-                ]);
-                if n == 3 {
-                    nonnull(3, l, c);
-                    c.extend([LocalGet(3),LocalGet(left),LocalGet(right),LocalGet(0),Call(virtual_call(Builtin::Desktop(CaretPolicy),"getStrongCaret","(Ljava/awt/font/TextHitInfo;Ljava/awt/font/TextHitInfo;Ljava/awt/font/TextLayout;)Ljava/awt/font/TextHitInfo;",l)?),LocalGet(right),RefEq,If(BlockType::Empty),LocalGet(left),LocalGet(right),LocalSet(left),LocalSet(right),End]);
-                }
-                let desc = if n >= 2 {
-                    "(Ljava/awt/font/TextHitInfo;Ljava/awt/geom/Rectangle2D;)Ljava/awt/Shape;"
-                } else {
-                    "(Ljava/awt/font/TextHitInfo;)Ljava/awt/Shape;"
-                };
-                let shape = virtual_call(TL, "getCaretShape", desc, l)?;
-                for slot in [left, right] {
-                    if slot == right {
-                        c.extend([
-                            LocalGet(0),
-                            LocalGet(left),
-                            Call(virtual_call(TL, "getVisualOtherHit", WITH_HIT, l)?),
-                            LocalGet(right),
-                            Call(virtual_call(
-                                HIT,
-                                "equals",
-                                "(Ljava/awt/font/TextHitInfo;)Z",
-                                l,
-                            )?),
-                            I32Eqz,
-                            If(BlockType::Result(PAYLOAD)),
-                        ]);
-                    }
-                    c.extend([LocalGet(0), LocalGet(slot)]);
-                    if n >= 2 {
-                        c.push(LocalGet(2));
-                    }
-                    c.push(Call(shape));
-                }
-                c.extend([
-                    Else,
-                    NIL,
-                    End,
-                    ArrayNewFixed {
-                        array_type_index: l.classes.load("[Ljava/awt/Shape;")?,
-                        array_size: 2,
-                    },
-                ]);
-            }
+            Self::Carets(n) => return carets::shapes(class, n, l, c),
             Self::Highlight(..) | Self::Ranges => {
                 let (visual, bounds) = match self {
                     Self::Highlight(visual, bounds) => (visual, bounds),
                     _ => (true, false),
                 };
+                if bounds && !visual {
+                    c.extend([LocalGet(3), RefIsNull]);
+                    invalid("Null Rectangle2D passed to TextLayout.getLogicalHighlightShape()", l, c);
+                }
                 field(class, 1, 0, c);
                 c.push(RefAsNonNull);
                 for slot in 1..=2 {
                     if visual {
-                        c.extend([LocalGet(slot), RefIsNull]);
-                        fail(l, c);
-                        c.extend([
-                            LocalGet(slot),
-                            Call(virtual_call(HIT, "getInsertionIndex", "()I", l)?),
-                        ]);
-                    } else {
-                        c.push(LocalGet(slot));
-                    }
-                    field(class, 0, 0, c);
-                    c.push(I32GtU);
-                    fail(l, c);
-                    if visual {
+                        carets::check_hit(class, slot, l, c)?;
                         field(hit, 0, slot, c);
                         c.extend([I32Const(1), I32Shl]);
                         field(hit, 1, slot, c);
                         c.extend([I32Eqz, I32Or]);
                     } else {
+                        c.push(LocalGet(slot));
+                        field(class, 0, 0, c);
+                        c.push(I32GtU);
+                        invalid("Range is invalid in TextLayout.getLogicalHighlightShape()", l, c);
                         c.push(LocalGet(slot));
                     }
                 }
@@ -750,8 +602,10 @@ impl Method {
                 } else {
                     c.extend([I32Const(i32::from(visual)), I32Const(i32::from(bounds))]);
                     if bounds {
-                        c.extend([LocalGet(3), RefIsNull]);
-                        fail(l, c);
+                        if visual {
+                            c.extend([LocalGet(3), RefIsNull]);
+                            invalid("Null Rectangle2D passed to TextLayout.getVisualHighlightShape()", l, c);
+                        }
                         for name in ["getMinX", "getMinY", "getMaxX", "getMaxY"] {
                             c.extend([
                                 LocalGet(3),
@@ -770,7 +624,7 @@ impl Method {
                     }
                     c.extend([
                         Call(l.import(Import::TextHighlight)),
-                        StructNew(l.builtin_instance(Builtin::Desktop(PathDouble))),
+                        StructNew(l.builtin_instance(Builtin::Desktop(GeneralPath))),
                     ]);
                 }
             }
@@ -791,10 +645,19 @@ impl Method {
                         Call(virtual_call(TL, name, POLICY, l)?),
                     ]);
                 } else {
+                    // OpenJDK checks the policy first only for leftward movement.
+                    if op == 3 {
+                        c.extend([LocalGet(2), RefIsNull]);
+                        invalid("Null CaretPolicy passed to TextLayout.getNextLeftHit()", l, c);
+                    }
                     c.push(LocalGet(1));
                     field(class, 0, 0, c);
-                    c.extend([I32GtU, LocalGet(2), RefIsNull, I32Or]);
-                    fail(l, c);
+                    c.push(I32GtU);
+                    invalid(&format!("Offset out of bounds in TextLayout.{name}()"), l, c);
+                    if op == 4 {
+                        c.extend([LocalGet(2), RefIsNull]);
+                        invalid("Null CaretPolicy passed to TextLayout.getNextRightHit()", l, c);
+                    }
                     let strong = virtual_call(
                         Builtin::Desktop(CaretPolicy),
                         "getStrongCaret",
@@ -871,15 +734,7 @@ impl Method {
                     }
                     c.push(Call(l.import(Import::TextHitTest)));
                 } else {
-                    c.extend([LocalGet(1), RefIsNull]);
-                    fail(l, c);
-                    c.extend([
-                        LocalGet(1),
-                        Call(virtual_call(HIT, "getInsertionIndex", "()I", l)?),
-                    ]);
-                    field(class, 0, 0, c);
-                    c.push(I32GtU);
-                    fail(l, c);
+                    carets::check_hit(class, 1, l, c)?;
                     field(class, 1, 0, c);
                     c.extend([RefAsNonNull, I32Const(op)]);
                     hit_code(hit, l, c);
@@ -908,22 +763,16 @@ impl Method {
             }
             Self::Point | Self::Info(_) | Self::Caret(_) => {
                 if matches!(self, Self::Point) {
-                    nonnull(1, l, c);
-                    nonnull(2, l, c);
-                } else {
-                    c.extend([LocalGet(1), RefIsNull]);
-                    fail(l, c);
+                    for (index, message) in [(1, "hit can't be null"), (2, "point can't be null")] {
+                        c.extend([LocalGet(index), RefIsNull, If(BlockType::Empty)]);
+                        exceptions::throw_new_with_message(l.exception(Builtin::NullPointerException), literal(message, l), c);
+                        c.push(End);
+                    }
                 }
-                c.extend([
-                    LocalGet(1),
-                    Call(virtual_call(HIT, "getInsertionIndex", "()I", l)?),
-                ]);
-                field(class, 0, 0, c);
-                c.push(I32GtU);
-                fail(l, c);
+                carets::check_hit(class, 1, l, c)?;
                 if matches!(self, Self::Caret(true)) {
                     c.extend([LocalGet(2), RefIsNull]);
-                    fail(l, c);
+                    invalid("Null Rectangle2D passed to TextLayout.getCaret()", l, c);
                 }
                 if matches!(self, Self::Info(true)) {
                     nonnull(2, l, c);
@@ -986,10 +835,23 @@ impl Method {
                             array_size: 6,
                         });
                     } else {
-                        for op in 20..=23 {
+                        // Carets are open, mutable even-odd GeneralPaths.
+                        let path = if matches!(self, Self::Caret(true)) { 3 } else { 2 };
+                        locals.push(PAYLOAD);
+                        c.extend([
+                            I32Const(0),
+                            I32Const(1),
+                            Call(l.import(Import::GraphicsBeginPath)),
+                            StructNew(l.builtin_instance(Builtin::Desktop(GeneralPath))),
+                            LocalSet(path),
+                        ]);
+                        for (op, method) in [(20, "moveTo"), (22, "lineTo")] {
+                            c.push(LocalGet(path));
                             pos(op, l, c);
+                            pos(op + 1, l, c);
+                            c.push(Call(virtual_call(Builtin::Desktop(PathFloat), method, "(FF)V", l)?));
                         }
-                        c.push(StructNew(l.builtin_instance(Builtin::Desktop(LineFloat))));
+                        c.push(LocalGet(path));
                     }
                 }
             }
@@ -1003,6 +865,28 @@ fn store(class: u32, field_index: u32) -> W<'static> {
         field_index,
     }
 }
+pub(super) fn invalid<R: Read + Seek>(message: &str, l: &mut Linker<R>, c: &mut Vec<W<'static>>) {
+    c.push(If(BlockType::Empty));
+    exceptions::throw_new_with_message(l.exception(Builtin::IllegalArgumentException), literal(message, l), c);
+    c.push(End);
+}
+
+pub(super) fn check_string<R: Read + Seek>(map: bool, l: &mut Linker<R>, c: &mut Vec<W<'static>>) -> Result<()> {
+    let string = (1, "Null string passed to TextLayout constructor.");
+    let checks = if map {
+        [string, (2, "Null map passed to TextLayout constructor.")]
+    } else {
+        [(2, "Null font passed to TextLayout constructor."), string]
+    };
+    for (slot, message) in checks {
+        c.extend([LocalGet(slot), RefIsNull]);
+        invalid(message, l, c);
+    }
+    c.extend([LocalGet(1), Call(virtual_call(Builtin::String, "length", "()I", l)?), I32Eqz]);
+    invalid("Zero length string passed to TextLayout constructor.", l, c);
+    Ok(())
+}
+
 fn fail<R: Read + Seek>(l: &mut Linker<R>, c: &mut Vec<W<'static>>) {
     c.push(If(BlockType::Empty));
     throw(Builtin::IllegalArgumentException, l, c);

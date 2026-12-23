@@ -3,8 +3,51 @@
 use super::super::super::pkcs12_attribute::oid_bytes;
 use super::super::selector::bytes;
 use super::*;
+mod constraints;
 
 pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
+    constraints::link(linker)?;
+    linker.func_wrap(
+        abi::MODULE,
+        Import::CertificateHexDump.name(),
+        |mut caller: Caller<'_, T>, input: GuestArray, template: GuestArray| {
+            let data = bytes(&mut caller, &input)?;
+            let output = hex_dump(&data);
+            char_array(&mut caller, &template, output.encode_utf16())
+        },
+    )?;
+    linker.func_wrap(
+        abi::MODULE,
+        Import::SelectorNamesText.name(),
+        |mut caller: Caller<'_, T>, current: Handle, path: i32, template: GuestArray| {
+            let mut output = String::new();
+            if let Names::Valid(entries) = object::<Names, _>(&caller, &current)? {
+                for n in entries {
+                    use std::fmt::Write;
+                    let value = if path != 0 { criterion(n) } else { None };
+                    let text = match value.as_ref().unwrap_or(&n.value) {
+                        Value::Text(s) => s.clone(),
+                        Value::Der(bytes) => hex_dump(bytes),
+                    };
+                    if path != 0 {
+                        let label = match n.kind {
+                            1 => "RFC822Name: ",
+                            2 => "DNSName: ",
+                            4 => "",
+                            6 => "URIName: ",
+                            7 => "IPAddress: ",
+                            8 => "OIDName: ",
+                            _ => "",
+                        };
+                        writeln!(output, "    {label}{text}")?;
+                    } else {
+                        writeln!(output, "    type {}, name {text}", n.kind)?;
+                    }
+                }
+            }
+            char_array(&mut caller, &template, output.encode_utf16())
+        },
+    )?;
     linker.func_wrap(
         abi::MODULE,
         Import::SelectorAddName.name(),
@@ -146,4 +189,32 @@ fn criterion(entry: &Name) -> Option<Value> {
             Some(name(tag, bytes, 25).ok()?.value)
         }
     }
+}
+
+fn hex_dump(data: &[u8]) -> String {
+    use std::fmt::Write;
+    let mut out = String::new();
+    for (i, line) in data.chunks(16).enumerate() {
+        write!(out, "{:04X}: ", (i * 16) & 65535).unwrap();
+        for j in 0..16 {
+            if j == 8 {
+                out.push_str("  ");
+            }
+            if let Some(byte) = line.get(j) {
+                write!(out, "{byte:02X} ").unwrap();
+            } else {
+                out.push_str("   ");
+            }
+        }
+        out.push(' ');
+        out.extend(line.iter().map(|&v| {
+            if (b' '..=b'z').contains(&v) {
+                char::from(v)
+            } else {
+                '.'
+            }
+        }));
+        out.push('\n');
+    }
+    out
 }

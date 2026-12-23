@@ -45,9 +45,18 @@ pub(super) fn scan<R: Read + Seek>(
         W::I32LtS,
         W::If(BlockType::Empty),
     ]);
+    code.extend(get(class, 0, DECODER));
+    code.extend([
+        W::RefIsNull,
+        W::If(BlockType::Result(ValType::I32)),
+        W::LocalGet(0),
+        W::Call(internal("readGuestUnit", READ_UNIT, linker)?),
+        W::Else,
+    ]);
     decoder(class, code);
     code.extend([
         W::Call(linker.import(Import::Utf8DecoderRead)),
+        W::End,
         W::LocalSet(UNIT),
         W::Else,
     ]);
@@ -58,6 +67,14 @@ pub(super) fn scan<R: Read + Seek>(
         W::I32Const(NEED_BYTES),
         W::I32Eq,
         W::If(BlockType::Empty),
+    ]);
+    code.extend(get(class, 0, DECODER));
+    code.extend([
+        W::RefIsNull,
+        W::If(BlockType::Empty),
+        W::RefNull(NULL_REF),
+        W::Return,
+        W::End,
     ]);
     refill(class, linker, code)?;
     code.extend([W::Br(1), W::End]);

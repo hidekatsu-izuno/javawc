@@ -1,3 +1,4 @@
+import java.awt.Dimension;
 import java.awt.Point;
 import java.awt.Rectangle;
 import java.awt.image.BufferedImage;
@@ -94,7 +95,61 @@ public class ImageParamsProbe {
         System.out.println(p.getCompressionType());
     }
 
+    static final class ReaderParams extends ImageReadParam {
+        void probe() {
+            canSetSourceRenderSize = true;
+            defaultController = param -> true;
+            setController(defaultController);
+            System.out.println(getDefaultController() == controller);
+            setSourceSubsampling(3, 4, 1, 2);
+            System.out.println(sourceXSubsampling + " " + sourceYSubsampling + " "
+                    + subsamplingXOffset + " " + subsamplingYOffset);
+            sourceRegion = new Rectangle(1, 2, 10, 12);
+            sourceBands = new int[] {1};
+            destinationBands = new int[] {0};
+            System.out.println(getSourceRegion().getWidth() + " " + getSourceBands()[0]
+                    + " " + getDestinationBands()[0] + " " + destinationOffset.getX());
+            System.out.println(destination == null && destinationType == null);
+            setSourceProgressivePasses(2, 7);
+            System.out.println(minProgressivePass + " " + numProgressivePasses);
+            Dimension d = new Dimension(5, 7);
+            setSourceRenderSize(d);
+            d.width = 10;
+            getSourceRenderSize().height = 11;
+            System.out.println(sourceRenderSize.width + " " + sourceRenderSize.height);
+        }
+    }
+
+    static final class WriterParams extends ImageWriteParam {
+        void probe() {
+            canWriteTiles = canOffsetTiles = canWriteCompressed = canWriteProgressive = true;
+            System.out.println(tilingMode + " " + compressionMode + " " + progressiveMode
+                    + " " + compressionQuality + " " + (locale == null));
+            preferredTileSizes = new Dimension[] {new Dimension(2, 2), new Dimension(8, 8)};
+            getPreferredTileSizes()[0].width = 9;
+            setTilingMode(MODE_EXPLICIT);
+            setTiling(3, 4, -1, 2);
+            System.out.println(tilingSet + " " + tileWidth + " " + tileHeight + " "
+                    + tileGridXOffset + " " + tileGridYOffset + " " + getTileGridXOffset());
+            try {
+                setTiling(10, 2, 0, 0);
+            } catch (IllegalArgumentException ex) {
+                System.out.println(ex.getMessage());
+            }
+            unsetTiling();
+            System.out.println(tilingSet);
+            compressionTypes = new String[] {"custom"};
+            getCompressionTypes()[0] = "changed";
+            setCompressionMode(MODE_EXPLICIT);
+            setCompressionType("custom");
+            setCompressionQuality(0.25f);
+            System.out.println(compressionType + " " + compressionQuality);
+        }
+    }
+
     public static void main(String[] args) {
+        new ReaderParams().probe();
+        new WriterParams().probe();
         ImageReadParam base = new ImageReadParam();
         common(base);
         System.out.println(base.getSourceMaxProgressivePass());

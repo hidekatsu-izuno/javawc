@@ -11,7 +11,6 @@ pub(super) enum Purpose {
     Background,
     Draw,
     Outline,
-    Bounds,
     Pixels,
 }
 
@@ -30,7 +29,7 @@ impl Layout {
             (style.features, start..style.end)
         };
         let background = purpose == Purpose::Background
-            || (matches!(purpose, Purpose::Bounds | Purpose::Pixels)
+            || (purpose == Purpose::Pixels
                 && flags & HAS_BACKGROUND != 0);
         if !background && flags & (STRIKE | (7 << UNDERLINE_SHIFT) | (7 << IM_UNDERLINE_SHIFT)) == 0
         {
@@ -40,7 +39,17 @@ impl Layout {
             self.plain_lines
         } else {
             let style = &self.styles[run];
-            style.strike.decorations(style.size)
+            if let Some(graphic) = style.graphic {
+                let thickness = graphic.ascent / 12.;
+                [
+                    graphic.offset - graphic.ascent / 2.,
+                    thickness,
+                    graphic.offset + graphic.descent / 3.,
+                    thickness,
+                ]
+            } else {
+                style.strike.decorations(style.point_size)
+            }
         };
         let mut vertical = [-self.metrics[1], self.metrics[1] + self.metrics[2]];
         if background && let Some(style) = self.styles.get(run) {
@@ -105,10 +114,6 @@ struct Line<'a> {
 
 impl Line<'_> {
     fn stroke(&mut self, center: f32, thickness: f32, style: i32) {
-        if self.purpose == Purpose::Bounds {
-            self.rect(0., 0., self.width, (center + thickness).max(0.));
-            return;
-        }
         let (top, height) = if self.purpose == Purpose::Outline {
             (center - thickness / 2., thickness)
         } else {

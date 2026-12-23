@@ -273,8 +273,8 @@ impl Op {
     }
 }
 
-fn enabled(class: u32, node: u32, c: &mut Vec<W<'static>>) {
-    routing::enabled(class, node, LISTENERS, c);
+fn enabled<R: Read + Seek>(class: u32, node: u32, l: &mut Linker<R>, c: &mut Vec<W<'static>>) {
+    routing::enabled(class, node, LISTENERS, l, c);
     field(class, DISABLED, node, c);
     c.extend([I32Eqz, I32And]);
 }
@@ -287,7 +287,7 @@ pub(super) fn render<R: Read + Seek>(
     l: &mut Linker<R>,
     c: &mut Vec<W<'static>>,
 ) {
-    enabled(class, node, c);
+    enabled(class, node, l, c);
     c.extend([If(E), literal("ime\t", l)]);
     field(class, ID, node, c);
     c.extend([Call(number), Call(l.concatenate_strings(2))]);
@@ -307,7 +307,7 @@ pub(super) fn receive<R: Read + Seek>(
     l: &mut Linker<R>,
     c: &mut Vec<W<'static>>,
 ) -> Result<()> {
-    enabled(class, node, c);
+    enabled(class, node, l, c);
     c.extend([
         LocalGet(op),
         I32Const(17),

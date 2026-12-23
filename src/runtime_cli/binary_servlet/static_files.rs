@@ -565,7 +565,7 @@ fn select<'a>(web: &'a Resources, exchange: &mut Exchange) -> Option<(&'a str, &
                 location.push('?');
                 location.push_str(query);
             }
-            exchange.redirect(Some(&location), 302, RedirectBody::Empty);
+            exchange.redirect(Some(&location), 302, RedirectBody::ContextDefault);
         } else {
             let message = error::missing_resource(&view.uri);
             exchange.send_error(404, Some(message));

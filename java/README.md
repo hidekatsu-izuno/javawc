@@ -1,0 +1,98 @@
+# Optional Java libraries
+
+These libraries are built separately from the Rust runtime. They use Java
+APIs and have no private Wasm imports. Build the selected libraries from the checkout
+root with a JDK that supports the selected release targets.
+
+```sh
+tools/low-load bash java/build.sh remote-rmi swing
+```
+
+| Argument | Output | Class file target |
+| --- | --- | --- |
+| `remote-rmi` | `target/java/javawc-remote-rmi.jar` | Java 11 |
+| `swing` | `target/java/javawc-swing.jar` | JDK 25 |
+| `swing-models` | `target/java/javawc-swing-models.jar` | Java 8 |
+
+Use the selected JAR on the compilation class path. For an application JAR,
+put the dependency beside it and add its relative path to the manifest.
+For a WAR, put it in `WEB-INF/lib/`. The default Wasm build links the
+dependency into the application. No dependency JAR is needed at runtime.
+
+```sh
+# From the checkout root after building remote-rmi
+mkdir -p target/java/app
+javac --release 11 -cp target/java/javawc-remote-rmi.jar \
+    -d target/java/app tests/fixtures/OptionalJmxServer.java tests/fixtures/SslRmiHandshakeProbe.java
+printf 'Main-Class: OptionalJmxServer\nClass-Path: javawc-remote-rmi.jar\n\n' > target/java/app.mf
+jar cfm target/java/app.jar target/java/app.mf -C target/java/app .
+target/debug/javawc-cli wasm --java-version 25 target/java/app.jar -o target/java/app.wasm
+```
+
+## JMX over RMI
+
+The built-in registry uses a Wasm-local namespace, including for loopback
+addresses. To accept connections, explicitly construct
+`org.javawc.management.RemoteJmxServer` with a concrete address, port,
+MBean server connection and JMX authenticator. The constructor opens the
+socket. Call `serve()` on an application-owned thread, or call `serveOnce()`
+in a loop. Close the server when finished. Merely adding the JAR opens no
+ports.
+
+The registry and connector share one port. The client URL is
+`service:jmx:rmi:///jndi/rmi://127.0.0.1:PORT/jmxrmi` for IPv4 loopback.
+The [server fixture](../tests/fixtures/OptionalJmxServer.java) and
+[OpenJDK client](../tests/fixtures/OptionalJmxClient.java) use disposable
+test credentials.
+
+This is a partial JRMP implementation. It supports authentication, connection
+IDs, domain and MBean discovery, metadata and attribute reads. It does not
+implement the full OpenJDK management agent, remote writes, operation
+invocation, notification forwarding, arbitrary query objects, or JFR.
+
+**Use only on a trusted test network.** The four-argument constructor uses
+plaintext TCP. Credentials and responses are unencrypted in this mode.
+Pass an initialized `SSLContext` as the fifth argument for mutual TLS on
+both the registry and the connector. The client must supply a certificate,
+configure its default TLS context and set `com.sun.jndi.rmi.factory.socket`
+to an `SslRMIClientSocketFactory`. JMX authentication is still required.
+Every authenticated client gets
+the same access to the supplied MBean server connection. Supply a restricted
+view if necessary. The server does not provide per-user authorization.
+Do not expose it to an untrusted network.
+
+## Swing
+
+Choose one Swing JAR. Both contain the list, combo box, bounded range,
+selection, table and tree models and events.
+
+* `swing-models` builds the subset in [swing-models.list](swing-models.list)
+  for applications that only need those classes.
+* `swing` also includes Swing components and Basic, Metal, Nimbus, Synth,
+  Motif and Multi look and feels. Build it with JDK 25. The compiler uses
+  `--patch-module java.desktop` for access to JDK internals. Windows, Aqua
+  and GTK are excluded. The installed list contains Metal, Nimbus and
+  CDE/Motif. Basic is an abstract base, Synth supports custom styles and
+  Multi multiplexes UI delegates. The system default falls back to the
+  cross-platform look and feel unless `swing.systemlaf` is set.
+
+OpenJDK normally loads Swing from its own java.desktop module. The test
+patches that module with the built JAR to exercise the packaged look and
+feels in headless mode. Wasm testing covers the model subset. Including
+the Java sources does not supply the AWT peers and JDK internal services
+needed for a full GUI on Wasm.
+
+Sources are from OpenJDK 25.0.2 `java.desktop` in `lib/src.zip`. Icons,
+sounds and text resources come from the same JDK's `java.desktop.jmod`.
+The model subset omits `java.io.Serial` annotations for Java 8. UIManager
+omits OS-specific look and feel registration and selection. Source files
+retain their original headers. See [LICENSE](../LICENSE) for GPLv2 with
+the Classpath Exception.
+
+## Verification
+
+```sh
+tools/low-load bash tests/compare-rmi-registry-host.sh 8 25
+tools/low-load bash tests/compare-optional-java.sh swing
+tools/low-load bash tests/compare-optional-java.sh remote-rmi
+```

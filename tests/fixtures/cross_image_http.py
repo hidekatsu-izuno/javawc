@@ -13,6 +13,8 @@ class Handler(BaseHTTPRequestHandler):
             self.send_header("X-Multi", "first, comma")
             self.send_header("x-mULTI", "second")
             self.send_header("X-Number", "17")
+            self.send_header("X-Received", "|".join(self.headers.get_all("X-Item", [])))
+            self.send_header("X-Replaced", "|".join(self.headers.get_all("X-Change", [])))
             self.send_header("Content-Length", "0")
             self.end_headers()
             return

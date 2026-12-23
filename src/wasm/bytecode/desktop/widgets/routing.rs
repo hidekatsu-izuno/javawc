@@ -74,12 +74,13 @@ routes! {
     "MouseWheel", MouseWheelEvent, MouseWheelListener, WHEEL, 131072, &[(507,"mouseWheelMoved")];
 }
 
-pub(super) fn enabled(class: u32, node: u32, slot: u32, c: &mut Vec<W<'static>>) {
+pub(super) fn enabled<R: Read + Seek>(class: u32, node: u32, slot: u32, l: &mut Linker<R>, c: &mut Vec<W<'static>>) {
     let route = ROUTES.iter().find(|r| r.slot == slot).unwrap();
     // Used by producers with a dedicated listener slot. Several controls
     // reuse ITEMS, so dispatch for those always uses the exact route.
     debug_assert_ne!(slot, ITEMS);
     interested(class, node, route, c);
+    c.extend([GlobalGet(observers::mask(l)), I64Const(route.mask), I64And, I64Eqz, I32Eqz, I32Or]);
 }
 
 fn interested(class: u32, node: u32, route: &Route, c: &mut Vec<W<'static>>) {
@@ -149,6 +150,8 @@ impl Op {
         }
         let dispatch = matches!(self, Self::Dispatch);
         if dispatch {
+            observers::notify(6, l, c)?;
+            key_dispatch::process_component(owner, l, c)?;
             field(owner, NEW_EVENTS, 0, c);
             c.extend([I32Eqz, If(E)]);
             legacy::fallback(false, l, c)?;
@@ -210,7 +213,7 @@ impl Op {
             ]);
         }
         Ok(if dispatch {
-            vec![ValType::I32, PAYLOAD, ValType::I32, ValType::I32]
+            vec![ValType::I32, PAYLOAD, ValType::I32, ValType::I32, PAYLOAD, ValType::I32, PAYLOAD, ValType::I32, ValType::I32]
         } else {
             vec![ValType::I32]
         })
@@ -285,6 +288,7 @@ fn menu_dispatch<R: Read + Seek>(
     let menu = l.classes.load_builtin(MENU);
     let item = l.classes.load_builtin(Builtin::Desktop(MenuItem));
     let awt = l.classes.load_builtin(Builtin::Desktop(AWTEvent));
+    observers::notify(4, l, c)?;
     let process = virtual_call_from(menu, MENU, "processEvent", EVENT, l)?;
     field(menu, PARENT, 0, c);
     c.push(LocalSet(2));
@@ -363,7 +367,7 @@ fn menu_dispatch<R: Read + Seek>(
         Call(virtual_call(MENU, "dispatchEvent", EVENT, l)?),
         End,
     ]);
-    Ok(vec![PAYLOAD, PAYLOAD])
+    Ok(vec![PAYLOAD, PAYLOAD, PAYLOAD, ValType::I32, PAYLOAD, ValType::I32, ValType::I32])
 }
 
 fn menu_process<R: Read + Seek>(
@@ -402,4 +406,10 @@ fn menu_process<R: Read + Seek>(
         ]);
     }
     Ok(vec![])
+}
+
+// Toolkit filters operate on the event ID even for application event subclasses.
+pub(super) fn event_bits() -> impl Iterator<Item=(i32, i32)> {
+    ROUTES.iter().flat_map(|r| r.callbacks.iter().map(move |&(id, _)| (id, r.mask.trailing_zeros() as i32)))
+        .chain([(800, 13), (801, 13), (1200, 14)])
 }

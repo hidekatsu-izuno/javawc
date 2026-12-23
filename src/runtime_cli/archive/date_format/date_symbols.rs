@@ -11,7 +11,147 @@ use crate::runtime_cli::archive::{
 
 use crate::runtime_cli::archive::Object;
 
+pub(super) struct Custom {
+    pub(super) labels: [Vec<String>; 6],
+    pub(super) zones: Vec<Vec<String>>,
+}
+
+fn strings<T>(c: &mut Caller<'_, T>, row: Val) -> Result<Vec<String>> {
+    let Some(row) = row.anyref().flatten() else {
+        return Ok(vec![]);
+    };
+    let row = row.as_array(&*c)?.expect("symbol array");
+    let mut labels = Vec::new();
+    for i in 0..row.len(&*c)? {
+        let text = row.get(&mut *c, i)?;
+        labels.push(if text.anyref().flatten().is_some() {
+            String::from_utf16_lossy(&locale::read_string(c, text)?)
+        } else {
+            String::new()
+        });
+    }
+    Ok(labels)
+}
+
+fn translate(pattern: &[u16], local: &[u16], apply: bool) -> std::result::Result<Vec<u16>, String> {
+    let canonical: Vec<_> = "GyMdkHmsSEDFwWahKzZYuXL".encode_utf16().collect();
+    let (from, to) = if apply {
+        (local, canonical.as_slice())
+    } else {
+        (canonical.as_slice(), local)
+    };
+    let mut quoted = false;
+    let mut result = Vec::with_capacity(pattern.len());
+    for &unit in pattern {
+        if unit == 39 {
+            quoted = !quoted;
+        }
+        if !quoted && matches!(unit,65..=90|97..=122) {
+            let Some(index) = from.iter().position(|&u| u == unit) else {
+                return Err(format!(
+                    "Illegal pattern character '{}'",
+                    char::from(unit as u8)
+                ));
+            };
+            result.push(to.get(index).copied().unwrap_or(unit));
+        } else {
+            result.push(unit);
+        }
+    }
+    if quoted {
+        return Err("Unfinished quote".into());
+    }
+    Ok(result)
+}
+
 pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
+    use super::Handle;
+    linker.func_wrap(
+        MODULE,
+        Import::DateTranslate.name(),
+        |mut caller: Caller<'_, T>,
+         pattern: GuestArray,
+         local: GuestArray,
+         apply: i32|
+         -> Result<(GuestArray, i32)> {
+            let (result, status) = match translate(
+                &units(&mut caller, &pattern)?,
+                &units(&mut caller, &local)?,
+                apply != 0,
+            ) {
+                Ok(out) => (out, 0),
+                Err(msg) => (msg.encode_utf16().collect(), 1),
+            };
+            Ok((char_array(&mut caller, &pattern, result)?, status))
+        },
+    )?;
+    linker.func_wrap(
+        MODULE,
+        Import::DateSymbolsApply.name(),
+        |mut caller: Caller<'_, T>, handle: Handle, symbols: Object| -> Result<Handle> {
+            let mut program = super::program(&caller, &handle)?.clone();
+            let mut custom = Custom {
+                labels: Default::default(),
+                zones: vec![],
+            };
+            for (i, names) in custom.labels.iter_mut().enumerate() {
+                let row = symbols.payload_field(&mut caller, i)?;
+                *names = strings(&mut caller, row)?;
+            }
+            let table = symbols.payload_field(&mut caller, 7)?;
+            if let Some(table) = table.anyref().flatten() {
+                let rows = table.as_array(&caller)?.expect("zone rows");
+                for i in 0..rows.len(&caller)? {
+                    let row = rows.get(&mut caller, i)?;
+                    custom.zones.push(strings(&mut caller, row)?);
+                }
+            }
+            program.context.custom = Some(std::sync::Arc::new(custom));
+            wasmtime::ExternRef::new(&mut caller, program)
+        },
+    )?;
+    linker.func_wrap(
+        MODULE,
+        Import::DateZones.name(),
+        |mut caller: Caller<'_, T>,
+         location: Object,
+         string: Object,
+         chars: GuestArray,
+         row: GuestArray,
+         table: GuestArray,
+         release: i32|
+         -> Result<GuestArray> {
+            let locale = locale::decimal_locale(&mut caller, &location)?;
+            let string_ty = string.ty(&caller)?;
+            let row_ty = row.ty(&caller)?;
+            let table_ty = table.ty(&caller)?;
+            let row = ArrayRefPre::new(&mut caller, row_ty);
+            let table = ArrayRefPre::new(&mut caller, table_ty);
+            let string = PayloadAllocator::new(&mut caller, string_ty);
+            let mut rows = vec![];
+            for id in super::legacy_time_zone::available_ids(
+                release,
+                javawc::wasm::archive_runtime::legacy_time_zone::ALL_IDS,
+                0,
+            ) {
+                let name = String::from_utf16_lossy(&id);
+                let mut cells = vec![locale::java_string(&mut caller, &string, &chars, id)?];
+                for style in [1, 0, 3, 2] {
+                    let label = zone_name(release, &locale, &name, style, true)?;
+                    let label = if label.is_empty() { &name } else { &label };
+                    cells.push(locale::java_string(
+                        &mut caller,
+                        &string,
+                        &chars,
+                        label.encode_utf16().collect(),
+                    )?);
+                }
+                let row = ArrayRef::new_fixed(&mut caller, &row, &cells)?;
+                rows.push(Val::AnyRef(Some(row.to_anyref())));
+            }
+            ArrayRef::new_fixed(&mut caller, &table, &rows)
+        },
+    )?;
     for (import, legacy) in [
         (Import::ZoneDisplayName, false),
         (Import::LegacyZoneDisplayName, true),

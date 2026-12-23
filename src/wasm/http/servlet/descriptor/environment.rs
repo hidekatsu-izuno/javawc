@@ -8,6 +8,9 @@ type Settings = BTreeMap<String, String>;
 pub(in crate::wasm) struct Environment {
     pub sources: BTreeMap<String, Settings>,
     pub entries: HashMap<String, Entry>,
+    // Required references remain injection points even when they cannot
+    // be exposed as bindings in the local naming context.
+    pub unresolved: HashSet<String>,
     pub targets: HashMap<String, HashMap<String, String>>,
 }
 
@@ -211,6 +214,8 @@ impl Environment {
                 if self_lookup {
                     return Err(invalid(format!("cyclic env-entry lookup for {name}")));
                 }
+                result.add_targets(node, &name)?;
+                result.unresolved.insert(name);
                 continue;
             }
             if let Some(ty) = field(node, "res-type")?

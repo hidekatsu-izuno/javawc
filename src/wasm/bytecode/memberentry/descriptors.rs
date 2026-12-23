@@ -24,7 +24,7 @@ pub(super) fn emit<R: Read + Seek>(
         PackageDescImpl => {
             emit_named_impl(class, PackageDesc, "internalName", "PackageDesc[", m.name, l, c)
         }
-        DynamicConstantSymbol => emit_dynamic_constant(m, class, l, c),
+        DynamicConstantSymbol => emit_dynamic_constant(m.name, class, l, c),
         _ => unreachable!(),
     }
 }
@@ -229,14 +229,14 @@ fn emit_named_impl<R: Read + Seek>(
     Ok(vec![])
 }
 
-fn emit_dynamic_constant<R: Read + Seek>(
-    m: Method,
+pub(in crate::wasm::bytecode) fn emit_dynamic_constant<R: Read + Seek>(
+    name: &str,
     class: u32,
     l: &mut Linker<R>,
     c: &mut Code,
 ) -> Result<Vec<ValType>> {
     let args = l.classes.load("[Ljava/lang/constant/ConstantDesc;")?;
-    match m.name {
+    match name {
         "toString" => {
             let direct = Builtin::MemberEntry(DirectMethodHandleDesc);
             let b = TextBuilder::start(1, l, c)?;

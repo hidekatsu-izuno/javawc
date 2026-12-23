@@ -220,6 +220,11 @@ impl Op {
                 Call(l.import(Import::GlyphLogical)),
                 StructNew(l.builtin_instance(Builtin::Desktop(RectangleFloat))),
             ]),
+            Self::Visual | Self::GlyphBounds(false) => c.extend([
+                if indexed { LocalGet(1) } else { I32Const(-1) },
+                Call(l.import(Import::GlyphVisual)),
+                StructNew(l.builtin_instance(Builtin::Desktop(RectangleFloat))),
+            ]),
             Self::Pixel(one) => {
                 c.push(if one { LocalGet(1) } else { I32Const(-1) });
                 return pixels(class, 1, 1 + u32::from(one), Import::GlyphPixels, l, c);
@@ -238,9 +243,6 @@ impl Op {
                     Call(l.import(Import::GlyphGeometry)),
                     StructNew(l.builtin_instance(Builtin::Desktop(GeneralPath))),
                 ]);
-                if matches!(self, Self::Visual | Self::GlyphBounds(false)) {
-                    c.push(Call(virtual_call(SHAPE, "getBounds2D", BOUNDS, l)?));
-                }
             }
         }
         Ok(vec![])

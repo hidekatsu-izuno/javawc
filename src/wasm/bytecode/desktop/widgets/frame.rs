@@ -8,6 +8,7 @@ pub(super) const STATE: u32 = BASE + 5;
 pub(super) const LISTENERS: u32 = STATE + 1;
 pub(super) const RELATIVE: u32 = STATE + 2;
 const ANCHOR: u32 = STATE + 3;
+pub(super) const MAXIMIZED_BOUNDS: u32 = window::RECENT + 1;
 
 #[derive(Clone, Copy)]
 pub(in crate::wasm::bytecode) enum Op {
@@ -30,6 +31,7 @@ impl Op {
                 c.extend([I32Const(1), I32And]);
             }
             Self::Relative => {
+                put(class, 0, window::PLATFORM, I32Const(0), c);
                 put(class, 0, RELATIVE, I32Const(1), c);
                 put(class, 0, ANCHOR, LocalGet(1), c);
                 put(class, 0, MEASURED, NIL, c);
@@ -129,6 +131,7 @@ pub(super) fn render<R: Read + Seek>(
         RefTestNonNull(HeapType::Concrete(window)),
         If(E),
     ]);
+    icons::render(node, tmp, number, to_chars, exchange, l, c);
     for state in [false, true] {
         if state {
             c.extend([
@@ -148,7 +151,19 @@ pub(super) fn render<R: Read + Seek>(
         c.extend([Call(number), literal("\tfalse", l), literal("\ttrue", l)]);
         field(window, window::FIXED, node, c);
         c.push(TypedSelect(PAYLOAD));
-        if !state {
+        if state {
+            // Keep the default frameState message unchanged. Only a custom
+            // rectangle adds the four optional fields, in x/y/width/height order.
+            field(frame, MAXIMIZED_BOUNDS, node, c);
+            c.extend([LocalTee(tmp), RefIsNull, If(BlockType::Result(PAYLOAD)), literal("", l), Else]);
+            let rect = l.classes.load_builtin(rectangle::OWNER);
+            for axis in 0..4 {
+                c.push(literal("\t", l));
+                field(rect, axis, tmp, c);
+                c.push(Call(number));
+            }
+            c.extend([Call(l.concatenate_strings(8)), End]);
+        } else {
             field(window, MINIMUM, node, c);
             c.push(LocalSet(tmp));
             for i in 0..2 {
@@ -186,8 +201,17 @@ pub(super) fn render<R: Read + Seek>(
                 I32TruncSatF32S,
                 Call(number),
             ]);
+            for slot in [window::FOCUSABLE, window::AUTO_REQUEST] {
+                c.push(literal("\t", l));
+                field(window, slot, node, c);
+                c.push(Call(number));
+            }
+            // Older modules omit this optional desktop field.
+            c.extend([literal("\t1", l), literal("", l)]);
+            toolkit::dynamic_layout(l, c);
+            c.push(TypedSelect(PAYLOAD));
         }
-        c.push(Call(l.concatenate_strings(if state { 5 } else { 15 })));
+        c.push(Call(l.concatenate_strings(if state { 6 } else { 20 })));
         display::send(to_chars, exchange, c);
         if state {
             c.push(End);

@@ -378,13 +378,7 @@ fn invoke<R: Read + Seek>(
     code: &mut Vec<W<'static>>,
 ) -> Result<()> {
     let arguments = linker.classes.load("[Ljava/lang/Object;")?;
-    let constructor = Builtin::ReflectConstructor;
-    let invoke = virtual_call(
-        constructor,
-        "newInstance",
-        "([Ljava/lang/Object;)Ljava/lang/Object;",
-        linker,
-    )?;
+    let invoke = linker.invoke_provider_constructor()?;
     if has_parameter {
         code.push(W::LocalGet(1));
     }

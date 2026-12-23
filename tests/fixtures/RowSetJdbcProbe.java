@@ -1,0 +1,108 @@
+import java.io.*;
+import java.sql.*;
+import javax.sql.rowset.*;
+import javax.sql.rowset.spi.*;
+
+// Guest side of a synchronous, test-only JDBC adapter. The host owns the
+// actual database and supplies every update count and SQLState.
+public class RowSetJdbcProbe {
+    private final BufferedReader input = new BufferedReader(new InputStreamReader(System.in));
+
+    String exchange(String request) throws SQLException {
+        System.out.println(request);
+        System.out.flush();
+        try {
+            String reply = input.readLine();
+            if (reply == null) throw new AssertionError("host disconnected");
+            if (reply.startsWith("!")) throw new SQLException(request, reply.substring(1));
+            return reply;
+        } catch (IOException e) {
+            throw new AssertionError(e);
+        }
+    }
+
+    Object dispatch(Object receiver, String name, Object[] a) throws SQLException {
+        switch (name) {
+            case "getAutoCommit": return Boolean.valueOf(exchange(name));
+            case "setAutoCommit": exchange(name + " " + a[0]); break;
+            case "getMetaData": return Drivers.create(DatabaseMetaData.class, this);
+            case "getIdentifierQuoteString": return exchange(name);
+            case "prepareStatement":
+                exchange(name + " " + a[0]);
+                return Drivers.create(PreparedStatement.class, this);
+            case "setObject":
+                exchange((a[1] instanceof Integer ? "int " : "text ") + a[0] + " " + a[1]);
+                break;
+            case "setNull": exchange("null " + a[0] + " " + a[1]); break;
+            case "executeUpdate": return Integer.valueOf(exchange(name));
+            case "close":
+                if (receiver instanceof Connection) throw new AssertionError("borrowed connection");
+                exchange(name);
+                break;
+            case "commit": case "rollback": exchange(name); break;
+            default: throw new AssertionError(name);
+        }
+        return null;
+    }
+
+    static void check(boolean result) {
+        if (!result) throw new AssertionError();
+    }
+
+    static void append(CachedRowSet rows, int id) throws SQLException {
+        rows.afterLast();
+        rows.moveToInsertRow();
+        rows.updateInt(1, 1);
+        rows.updateInt(2, id);
+        rows.updateNull(3);
+        rows.insertRow();
+        rows.moveToCurrentRow();
+    }
+
+    static SyncResolver conflicts(CachedRowSet rows, Connection db) throws SQLException {
+        try {
+            rows.acceptChanges(db);
+            throw new AssertionError("expected conflict");
+        } catch (SyncProviderException e) {
+            return e.getSyncResolver();
+        }
+    }
+
+    public static void main(String[] args) throws Exception {
+        RowSetJdbcProbe adapter = new RowSetJdbcProbe();
+        Connection db = (Connection)Drivers.create(Connection.class, adapter);
+        CachedRowSet rows = RowSetProvider.newFactory().createCachedRowSet();
+        RowSetMetaDataImpl meta = new RowSetMetaDataImpl();
+        meta.setColumnCount(3);
+        for (int i = 1; i <= 3; i++) {
+            meta.setColumnName(i, i == 1 ? "A" : i == 2 ? "B" : "item label");
+            meta.setColumnType(i, i == 3 ? Types.VARCHAR : Types.INTEGER);
+        }
+        rows.setMetaData(meta);
+        rows.setTableName("ITEMS");
+        rows.setKeyColumns(new int[]{1, 2});
+        for (int i = 1; i <= 3; i++) append(rows, i);
+        rows.acceptChanges(db);
+        adapter.exchange("concurrent");
+        check(rows.first());
+        rows.updateString(3, "first");
+        rows.updateRow();
+        check(rows.next());
+        rows.updateString(3, "O'Brien");
+        rows.updateRow();
+        check(rows.next());
+        rows.deleteRow();
+        SyncResolver r = conflicts(rows, db);
+        check(r.nextConflict() && r.getRow() == 1 && r.getStatus() == SyncResolver.UPDATE_ROW_CONFLICT);
+        check(r.nextConflict() && r.getRow() == 3 && r.getStatus() == SyncResolver.DELETE_ROW_CONFLICT);
+        check(!r.nextConflict());
+        adapter.exchange("restore");
+        rows.acceptChanges(db);
+        check(rows.size() == 2 && rows.first() && !rows.rowUpdated());
+        append(rows, 2);
+        r = conflicts(rows, db);
+        check(r.nextConflict() && r.getRow() == 3 && r.getStatus() == SyncResolver.INSERT_ROW_CONFLICT);
+        check(!r.nextConflict());
+        adapter.exchange("done");
+    }
+}

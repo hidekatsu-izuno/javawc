@@ -140,7 +140,72 @@ fn make_body<R: Read + Seek>(
         false,
     )?;
     code.extend(get(class, 0, INPUT));
-    code.push(W::LocalTee(1));
+    code.push(W::LocalSet(1));
+    code.extend(get(class, 0, CHARSET));
+    code.push(W::LocalSet(2));
+    if documents::streams::custom_charset(
+        documents::streams::CharsetArg::Object,
+        2,
+        3,
+        linker,
+        code,
+    )?
+    .is_some()
+    {
+        // A guest Charset may use an arbitrary decoder, even for a familiar name.
+        let reader = Builtin::Document(documents::Class::InputStreamReader);
+        let buffered = Builtin::Document(documents::Class::BufferedReader);
+        let (reader, init) = collections::constructor(
+            class,
+            reader,
+            "(Ljava/io/InputStream;Ljava/nio/charset/Charset;)V",
+            linker,
+        )?;
+        let (buffer, wrap) =
+            collections::constructor(class, buffered, "(Ljava/io/Reader;)V", linker)?;
+        let lines = virtual_call(
+            linker,
+            buffered.name(),
+            "lines",
+            "()Ljava/util/stream/Stream;",
+            false,
+        )?;
+        let failed = crate::wasm::bytecode::instant::static_call(
+            class,
+            Builtin::Concurrent(concurrent::Class::Completable),
+            "failedFuture",
+            "(Ljava/lang/Throwable;)Ljava/util/concurrent/CompletableFuture;",
+            linker,
+        )?;
+        // The JDK maps the stream in a CompletionStage. Decoder construction
+        // failures therefore complete the stage exceptionally.
+        exceptions::open_catch(code);
+        code.extend([
+            W::StructNewDefault(reader),
+            W::LocalTee(3),
+            W::LocalGet(1),
+            W::LocalGet(2),
+            W::Call(init),
+            W::StructNewDefault(buffer),
+            W::LocalTee(2),
+            W::LocalGet(3),
+            W::Call(wrap),
+            W::LocalGet(2),
+            W::Call(lines),
+            W::StructNewDefault(iterator),
+            W::LocalTee(3),
+            cast(iterator),
+            W::LocalGet(1),
+            put(iterator, INPUT),
+            W::LocalGet(3),
+            W::Call(on_close),
+            W::Call(completed),
+            W::Return,
+        ]);
+        exceptions::close_catch(code);
+        code.extend([W::Call(failed), W::Return, W::End]);
+    }
+    code.push(W::LocalGet(1));
     let label = get(class, 0, CHARSET).into_iter().chain([
         cast(charset),
         W::StructGet {
@@ -164,7 +229,7 @@ fn make_body<R: Read + Seek>(
     ]);
     streams::iterator_stream(1, linker, code);
     code.extend([W::LocalGet(1), W::Call(on_close), W::Call(completed)]);
-    Ok(vec![PAYLOAD])
+    Ok(vec![PAYLOAD; 3])
 }
 
 fn has_next<R: Read + Seek>(

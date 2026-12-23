@@ -10,7 +10,7 @@ use crate::{
     wasm::{
         archive_runtime::Import,
         bytecode::{
-            collections::Class as Collection,
+            collections::{self, Class as Collection},
             concat,
             exceptions::{self, Builtin, PAYLOAD},
             link::Linker,
@@ -36,6 +36,8 @@ pub(super) fn emit<R: Read + Seek>(
     const VALUE_ITERATOR: u32 = 6;
     const ACCEPTED: u32 = 7;
     const VALUE: u32 = 8;
+    const VIEW: u32 = 9;
+    const STRINGS: u32 = 10;
 
     nonnull(0, linker, code);
     nonnull(1, linker, code);
@@ -111,7 +113,9 @@ pub(super) fn emit<R: Read + Seek>(
     let list_class = linker.classes.load(Collection::List.name())?;
     let (list, constructor) = new_collection(class, Collection::ArrayList, linker)?;
     let illegal = linker.exception(Builtin::IllegalArgumentException);
-
+    // The transport needs UTF-16 pairs, while the public view must retain
+    // the exact trimmed Java strings passed to the predicate.
+    let objects = linker.classes.load("[Ljava/lang/Object;")?;
     code.extend([
         W::I32Const(release),
         W::Call(linker.import(Import::NewHttpHeaders)),
@@ -141,6 +145,9 @@ pub(super) fn emit<R: Read + Seek>(
         W::StructNewDefault(list),
         W::LocalTee(ACCEPTED),
         W::Call(constructor),
+        W::StructNewDefault(list),
+        W::LocalTee(STRINGS),
+        W::Call(constructor),
     ]);
     iterate(VALUE_ITERATOR, has_next, next, code);
     trim_string(VALUE, string, trim, linker, code);
@@ -150,6 +157,10 @@ pub(super) fn emit<R: Read + Seek>(
         W::LocalGet(VALUE),
         W::Call(test),
         W::If(BlockType::Empty),
+        W::LocalGet(STRINGS),
+        W::LocalGet(VALUE),
+        W::Call(add),
+        W::Drop,
         W::LocalGet(ACCEPTED),
     ]);
     code.extend(standard::text(VALUE, string, chars));
@@ -168,6 +179,7 @@ pub(super) fn emit<R: Read + Seek>(
         W::LocalGet(ACCEPTED),
         empty_array(pairs),
         W::Call(array),
+        W::LocalTee(VALUE),
         cast(pairs),
         W::Call(linker.import(Import::AddHttpHeaderValues)),
         W::I32Eqz,
@@ -180,8 +192,46 @@ pub(super) fn emit<R: Read + Seek>(
     exceptions::throw_new_with_message(illegal, W::LocalGet(VALUE), code);
     code.extend([
         W::End,
+        W::LocalGet(VALUE),
+        cast(pairs),
+        W::ArrayLen,
+        W::If(BlockType::Empty),
+        W::LocalGet(VIEW),
+        W::RefIsNull,
+        W::If(BlockType::Empty),
+        W::StructNewDefault(list),
+        W::LocalTee(VIEW),
+        W::Call(constructor),
+        W::End,
+        W::LocalGet(VIEW),
+        W::LocalGet(NAME),
+        W::Call(add),
+        W::Drop,
+        W::LocalGet(VIEW),
+    ]);
+    collections::snapshot_list(linker, code, |_, code| {
+        code.extend([W::LocalGet(STRINGS), empty_array(objects), W::Call(array)]);
+        Ok(())
+    })?;
+    code.extend([
+        W::Call(add),
+        W::Drop,
+        W::End,
         W::Br(0),
         W::End,
+        W::End,
+        W::LocalGet(VIEW),
+        W::RefIsNull,
+        W::I32Eqz,
+        W::If(BlockType::Empty),
+        W::LocalGet(BUILDER),
+        W::RefAsNonNull,
+        W::LocalGet(VIEW),
+        empty_array(objects),
+        W::Call(array),
+        cast(objects),
+        W::Call(linker.import(Import::HttpHeaderSnapshot)),
+        W::LocalSet(VIEW),
         W::End,
         W::LocalGet(BUILDER),
         W::RefAsNonNull,
@@ -190,9 +240,27 @@ pub(super) fn emit<R: Read + Seek>(
         W::Call(linker.import(Import::FinishHttpHeaders)),
     ]);
     super::wrap_pairs(VALUE, linker, code)?;
+    code.extend([
+        W::LocalSet(VALUE),
+        W::LocalGet(VIEW),
+        W::RefIsNull,
+        W::I32Eqz,
+        W::If(BlockType::Empty),
+        W::LocalGet(VALUE),
+        cast(class),
+        W::LocalGet(VIEW),
+        W::StructSet {
+            struct_type_index: class,
+            field_index: 1,
+        },
+        W::End,
+        W::LocalGet(VALUE),
+    ]);
     Ok(vec![
         PAYLOAD,
         ValType::Ref(RefType::EXTERNREF),
+        PAYLOAD,
+        PAYLOAD,
         PAYLOAD,
         PAYLOAD,
         PAYLOAD,

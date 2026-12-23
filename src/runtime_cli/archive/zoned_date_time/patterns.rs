@@ -149,6 +149,140 @@ pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
     )?;
     linker.func_wrap(
         MODULE,
+        Import::ZonedDescription.name(),
+        |mut caller: Caller<'_, T>, template: GuestArray, style: i32, handle: Option<Handle>| {
+            let layout = match handle {
+                Some(h) => get(&caller, &h)?.pattern.clone(),
+                None => Compiled::fixed(style)?,
+            };
+            char_array(&mut caller, &template, layout.description().encode_utf16())
+        },
+    )?;
+    linker.func_wrap(
+        MODULE,
+        Import::ZonedResolverFields.name(),
+        |mut caller: Caller<'_, T>,
+         style: i32,
+         handle: Option<Handle>,
+         locale: Object,
+         release: i32,
+         mask: i64| {
+            let (compiled, localized) = match handle {
+                Some(h) => {
+                    let p = get(&caller, &h)?;
+                    (p.pattern.clone(), p.localized)
+                }
+                None => (Compiled::fixed(style)?, None),
+            };
+            let mut layout = (*compiled).clone();
+            layout.resolver_mask = (mask != -1).then_some(mask);
+            let names =
+                locale::pattern_names(&mut caller, &locale, release, layout.has_week_fields())?;
+            ExternRef::new(
+                &mut caller,
+                Program {
+                    pattern: Compiled::Other(Arc::new(layout)),
+                    localized,
+                    names,
+                    release,
+                },
+            )
+        },
+    )?;
+    linker.func_wrap(
+        MODULE,
+        Import::ZonedParsePosition.name(),
+        |mut caller: Caller<'_, T>,
+         input: GuestArray,
+         style: i32,
+         handle: Option<Handle>,
+         resolver: i32,
+         zone: Option<GuestArray>,
+         release: i32,
+         locale: Object,
+         start: i32,
+         raw: i32| {
+            let units = units(&mut caller, &input)?;
+            let zone = text(&mut caller, zone)?;
+            let calendar = resolver & (pattern::CALENDAR | pattern::APPLICATION);
+            let resolver =
+                abi::Resolver::from_ordinal(resolver & !(pattern::CALENDAR | pattern::APPLICATION))
+                    .context("invalid resolver style")?;
+            let Some(tail) = units.get(start as usize..) else {
+                return Ok((None, None, i32::MIN));
+            };
+            let layout = match handle {
+                Some(h) => get(&caller, &h)?.pattern.clone(),
+                None => Compiled::fixed(style)?,
+            };
+            let names =
+                locale::pattern_names(&mut caller, &locale, release, layout.has_week_fields())?;
+            match layout.positional(
+                tail,
+                &names,
+                release,
+                calendar,
+                resolver,
+                zone.as_deref(),
+                raw != 0,
+            ) {
+                Ok((parsed, end)) => {
+                    let zone = parsed
+                        .zone_id()
+                        .map(|id| char_array(&mut caller, &input, id.encode_utf16()))
+                        .transpose()?;
+                    Ok((
+                        Some(ExternRef::new(&mut caller, parsed)?),
+                        zone,
+                        start + end as i32,
+                    ))
+                }
+                Err(error) => Ok((None, None, !(start + error.index as i32))),
+            }
+        },
+    )?;
+    linker.func_wrap(
+        MODULE,
+        Import::ZonedBuilderDirective.name(),
+        |mut caller: Caller<'_, T>,
+         handle: Handle,
+         operation: i32,
+         field: i32,
+         a: i32,
+         b: i32,
+         value: i64,
+         first: Option<GuestArray>,
+         second: Option<GuestArray>,
+         template: GuestArray| {
+            let first = text(&mut caller, first)?.unwrap_or_default();
+            let second = text(&mut caller, second)?.unwrap_or_default();
+            let result = builder(&caller, &handle)?
+                .lock_unpoisoned()
+                .directive(operation, field, a, b, value, first, second);
+            result
+                .err()
+                .map(|message| char_array(&mut caller, &template, message.encode_utf16()))
+                .transpose()
+        },
+    )?;
+    linker.func_wrap(
+        MODULE,
+        Import::ZonedSkeleton.name(),
+        |mut caller: Caller<'_, T>, input: GuestArray, locale: Object, release: i32| {
+            let name = String::from_utf16_lossy(&units(&mut caller, &input)?);
+            let names = locale::pattern_names(&mut caller, &locale, release, false)?;
+            let (value, error) = match pattern::localized_skeleton(&name, names.locale_tag) {
+                Ok(value) => (value, 0),
+                Err(error) => (error, 1),
+            };
+            Ok((
+                char_array(&mut caller, &input, value.encode_utf16())?,
+                error,
+            ))
+        },
+    )?;
+    linker.func_wrap(
+        MODULE,
         Import::ZonedBuilderOptional.name(),
         |caller: Caller<'_, T>, handle: Handle, start: i32| -> Result<i32> {
             let mut pattern = builder(&caller, &handle)?.lock_unpoisoned();
@@ -362,13 +496,17 @@ pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
         MODULE,
         Import::ZonedBuilderFinish.name(),
         |mut caller: Caller<'_, T>, handle: Handle, locale: Object, release: i32| {
-            let pattern = {
+            let mut pattern = {
                 let mut active = builder(&caller, &handle)?.lock_unpoisoned();
                 active.close_optionals();
                 active.clone()
             };
             let names =
                 locale::pattern_names(&mut caller, &locale, release, pattern.has_week_fields())?;
+            if pattern.has_styles() {
+                let location=locale::decimal_locale(&mut caller,&locale)?;
+                pattern.bind_styles(date_format::symbols(release,&location).time_styles.as_slice(),names.locale_tag);
+            }
             ExternRef::new(
                 &mut caller,
                 Program {
@@ -524,20 +662,26 @@ pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
             let release = previous.release;
             let program = if let Some(style) = previous.localized {
                 let decimal = previous.pattern.decimal;
+                let resolver_mask=previous.pattern.resolver_mask;
                 let location = locale::decimal_locale(&mut caller, &locale)?;
                 let mut program = localized(release, &location, style);
                 if let Compiled::Other(pattern) = &mut program.pattern {
                     Arc::make_mut(pattern).decimal = decimal;
+                    Arc::make_mut(pattern).resolver_mask = resolver_mask;
                 }
                 program
             } else {
-                let pattern = previous.pattern.clone();
+                let mut pattern = previous.pattern.clone();
                 let mut names = locale::pattern_names(
                     &mut caller,
                     &locale,
                     release,
                     pattern.has_week_fields(),
                 )?;
+                if pattern.has_styles() && let Compiled::Other(layout)=&mut pattern {
+                    let location=locale::decimal_locale(&mut caller,&locale)?;
+                    Arc::make_mut(layout).bind_styles(date_format::symbols(release,&location).time_styles.as_slice(),names.locale_tag);
+                }
                 if pattern.iso_week {
                     names.week =
                         javawc::wasm::archive_runtime::chrono::week::Rule::new(1, 4).unwrap();
@@ -587,6 +731,22 @@ pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
         MODULE,
         Import::ZonedStartFieldsFrom.name(),
         start_fields::<T>,
+    )?;
+    linker.func_wrap(
+        MODULE,
+        Import::ZonedBuilderEdit.name(),
+        |mut caller: Caller<'_, T>, template: GuestArray, state: Handle| {
+            let state = crate::runtime_cli::archive::host_ref::<FieldRender, _>(
+                &caller, &state, "invalid field render cursor",
+            )?;
+            let (rewind, units) = state.cursor.lock_unpoisoned().builder_edit();
+            let chars = if units.is_empty() {
+                None
+            } else {
+                Some(char_array(&mut caller, &template, units)?)
+            };
+            Ok((chars, rewind as i32))
+        },
     )?;
     linker.func_wrap(MODULE, Import::ZonedStepFields.name(), step_fields::<T>)?;
     linker.func_wrap(

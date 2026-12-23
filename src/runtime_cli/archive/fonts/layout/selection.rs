@@ -3,6 +3,8 @@
 use super::*;
 use clip::path::{Path, Segment};
 
+type Side = ([f64; 2], Option<[f64; 2]>, [f64; 2]);
+
 impl Layout {
     pub(super) fn visual_caret(&self, code: i32) -> usize {
         let n = self.edges.len();
@@ -82,38 +84,60 @@ impl Layout {
         if right < left || bottom < top {
             return path;
         }
-        let mut strip = |from: [f64; 2], to: [f64; 2]| {
-            let mut push = |kind, point| {
-                path.commands.push(Segment {
-                    kind,
-                    points: [point, [0.; 2], [0.; 2]],
-                })
+        // The direction of the segment matters to PathIterator. Traverse
+        // each caret from the lesser x, starting at the bottom for ties.
+        let caret = |index| {
+            let [hi, lo] = self.caret_ends(index);
+            let slope = (((hi as f32 - lo as f32) as f64 / (bottom - top)) as f32) as f64;
+            let intercept = (lo + slope * bottom) as f32 as f64;
+            let (y0, y1) = if slope >= 0. {
+                (bottom, top)
+            } else {
+                (top, bottom)
             };
-            // Clip each side to the rectangle, retaining the bend where a
-            // slanted caret intersects a vertical edge.
-            for (start, end, y0, y1, kind) in [
-                (from[0], from[1], top, bottom, 0),
-                (to[1], to[0], bottom, top, 1),
-            ] {
-                let clamp = |x: f64| x.max(left).min(right);
-                push(kind, [clamp(start), y0]);
-                let limits = if start < end {
-                    [left, right]
+            let mut x0 = intercept - y0 * slope;
+            let mut x1 = intercept - y1 * slope;
+            let mut bend = None;
+            // Horizontal TextLayout clips one side at a time. At the
+            // opposite edge the entire caret can collapse onto the border.
+            if x0 < left {
+                if slope > 0. && x1 > left {
+                    bend = Some([left, y1 + (x1 - left) / slope]);
+                    x1 = x1.min(right);
                 } else {
-                    [right, left]
-                };
-                for x in limits {
-                    if x > start.min(end) && x < start.max(end) {
-                        push(1, [x, y0 + (y1 - y0) * (x - start) / (end - start)]);
-                    }
+                    x1 = left;
                 }
-                push(1, [clamp(end), y1]);
+                x0 = left;
+            } else if x1 > right {
+                if slope < 0. && x0 < right {
+                    bend = Some([right, y0 + (x0 - right) / slope]);
+                } else {
+                    x0 = right;
+                }
+                x1 = right;
             }
-            push(4, [0.; 2]);
+            ([x0, y0], bend, [x1, y1])
+        };
+        let border = |x| ([x, bottom], None, [x, top]);
+        let mut strip = |(a, ab, b): Side, (c, cd, d): Side| {
+            for (i, point) in [Some(a), ab, Some(b), Some(d), cd, Some(c)]
+                .into_iter()
+                .flatten()
+                .enumerate()
+            {
+                path.commands.push(Segment {
+                    kind: if i == 0 { 0 } else { 1 },
+                    points: [point.map(|v| v as f32 as f64), [0.; 2], [0.; 2]],
+                });
+            }
+            path.commands.push(Segment {
+                kind: 4,
+                points: [[0.; 2]; 3],
+            });
         };
         let (extend_left, extend_right) = if visual {
             let (first, last) = (self.visual_caret(a), self.visual_caret(b));
-            strip(self.caret_ends(first), self.caret_ends(last));
+            strip(caret(first.min(last)), caret(first.max(last)));
             (first.min(last) == 0, first.max(last) == n)
         } else {
             let start = a.min(b) as usize;
@@ -123,7 +147,7 @@ impl Layout {
             }
             let mut i = start;
             if start == end {
-                let edge = self.caret_ends(self.visual_caret(2 * a));
+                let edge = caret(self.visual_caret(2 * a));
                 strip(edge, edge);
             }
             while i < end {
@@ -134,7 +158,7 @@ impl Layout {
                 }
                 let first = self.visual_caret(2 * begin as i32);
                 let last = self.visual_caret(2 * i as i32 - 1);
-                strip(self.caret_ends(first), self.caret_ends(last));
+                strip(caret(first.min(last)), caret(first.max(last)));
             }
             let edges = (start == 0 && start != end, end == n && start != end);
             if self.base == 0 {
@@ -143,11 +167,18 @@ impl Layout {
                 (edges.1, edges.0)
             }
         };
-        if extend_left {
-            strip([left; 2], self.caret_ends(0));
+        // End extensions are appended only for nonempty integer bounds.
+        let nonempty = |edge: Side, x: f64| {
+            let x = x as f32;
+            let lo = (edge.0[0] as f32).min(x);
+            let hi = (edge.2[0] as f32).max(x);
+            lo.floor() < hi.ceil() && (top as f32).floor() < (bottom as f32).ceil()
+        };
+        if extend_left && nonempty(caret(0), left) {
+            strip(border(left), caret(0));
         }
-        if extend_right {
-            strip(self.caret_ends(n), [right; 2]);
+        if extend_right && nonempty(caret(n), right) {
+            strip(caret(n), border(right));
         }
         self.map_polygons(&mut path, 0, [0.; 2]);
         path

@@ -7,6 +7,9 @@ use crate::wasm::{archive_runtime::Import, bytecode::arrays::ARRAY_HEAP};
 pub(in crate::wasm::bytecode) struct Display {
     pub focus: u32,
     pub request_focus: u32,
+    pub restoring_focus: u32,
+    pub auto_focus_window: u32,
+    pub browser_activation: u32,
     pub track_focus: u32,
     pub custom_order: u32,
     pub custom_keys: u32,
@@ -36,6 +39,9 @@ impl Display {
         Self {
             focus: l.global(Value::Ref(class)),
             request_focus: l.global(Value::Ref(class)),
+            restoring_focus: l.global(Value::Int),
+            auto_focus_window: l.global(Value::Ref(class)),
+            browser_activation: l.global(Value::Ref(class)),
             track_focus: l.global(Value::Int),
             custom_order: l.global(Value::Int),
             custom_keys: l.global(Value::Int),
@@ -135,6 +141,7 @@ impl Display {
                 W::LocalGet(0),
                 W::Call(virtual_call(APPLET, "start", "()V", l)?),
             ]);
+            validation::tree(0, l, c)?;
         }
         c.extend([NIL, W::I32Const(0), W::Call(l.browser_loop())]);
         if self.applet {
@@ -240,6 +247,13 @@ impl Display {
             W::I32Const(1),
             W::I32Add,
             W::GlobalSet(self.frame),
+            W::LocalGet(1),
+            W::I32Eqz,
+            W::If(BlockType::Empty),
+        ]);
+        window::auto_focus(self, node, l, c)?;
+        c.extend([
+            W::End,
             W::I32Const(1),
             W::GlobalSet(self.rendering),
         ]);
@@ -270,7 +284,7 @@ impl Display {
             W::I32Eqz,
             W::If(BlockType::Empty),
         ]);
-        routing::enabled(class, node, events::COMPONENTS, c);
+        routing::enabled(class, node, events::COMPONENTS, l, c);
         c.extend([
             W::LocalGet(tracking),
             W::I32Or,
@@ -378,6 +392,9 @@ impl Display {
         .emit(l, c)?;
         field(class, ID, node, c);
         c.extend([W::LocalGet(id), W::I32Eq, W::If(BlockType::Empty)]);
+        c.extend([W::LocalGet(op), W::I32Const(33), W::I32Eq, W::If(BlockType::Empty)]);
+        scroll::report(node, chars, buffer, l, c);
+        c.push(W::End);
         field(class, DISABLED, node, c);
         c.extend([W::I32Eqz, W::If(BlockType::Empty)]);
         c.extend([
@@ -388,6 +405,13 @@ impl Display {
             W::RefTestNonNull(HeapType::Concrete(
                 l.classes.load_builtin(Builtin::Desktop(ScrollPane)),
             )),
+            W::I32And,
+        ]);
+        // A browser can report a final scroll after its child was removed.
+        field(class, FIRST, node, c);
+        c.extend([
+            W::RefIsNull,
+            W::I32Eqz,
             W::I32And,
             W::If(BlockType::Empty),
             W::LocalGet(node),
@@ -433,7 +457,7 @@ impl Display {
         drag::receive(self, node, op, buffer, length, focus_tmp, l, c)?;
         frame::input(node, op, buffer, event, l, c)?;
         focus::receive(self, node, op, buffer, length, focus_tmp, style_tmp, l, c)?;
-        input::receive(node, op, buffer, length, focus_tmp, l, c)?;
+        input::receive(node, op, buffer, length, focus_tmp, event, l, c)?;
         canvas::wheel(node, op, buffer, length, l, c)?;
         controls::input(node, op, buffer, l, c)?;
         options::input(node, op, buffer, report_index, l, c)?;
@@ -519,7 +543,10 @@ impl Display {
         window::dispatch(node, 201, l, c)?;
         c.extend([W::Else,W::LocalGet(op),W::I32Const(8),W::I32Eq,W::LocalGet(node),
             W::RefTestNonNull(HeapType::Concrete(window)),W::I32And,W::If(BlockType::Empty),
-            W::LocalGet(node),W::Call(virtual_call(Builtin::Desktop(Window),"toFront","()V",l)?),W::End]);
+            // The DOM already chose the pointer or keyboard target.
+            W::LocalGet(node), W::GlobalSet(self.browser_activation),
+            W::LocalGet(node), W::Call(virtual_call(Builtin::Desktop(Window),"toFront","()V",l)?),
+            NIL, W::GlobalSet(self.browser_activation), W::End]);
         c.push(W::End);
         if self.applet {
             c.extend([
@@ -646,6 +673,10 @@ impl Display {
             W::I32Eq,
             W::LocalGet(op),
             W::I32Const(12),
+            W::I32Eq,
+            W::I32Or,
+            W::LocalGet(op),
+            W::I32Const(33),
             W::I32Eq,
             W::I32Or,
             W::I32Eqz,

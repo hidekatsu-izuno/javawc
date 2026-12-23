@@ -999,11 +999,28 @@ impl Page<'_> {
                 Action::Param(name, value)
             }
             "forEach" | "forTokens" => {
+                let mut deferred = None;
                 let items = attrs
                     .remove("items")
-                    .map(|text| self.attribute(text))
+                    .map(|text| {
+                        if !self.ignore_el && !self.deferred_literal
+                            && let Some(tail) = text.strip_prefix("#{")
+                        {
+                            let (expr, rest) = super::split_expression(tail)
+                                .context("unclosed deferred loop expression")?;
+                            if rest.is_empty() {
+                                deferred = Some(text.to_owned());
+                                return self.expression(expr);
+                            }
+                        }
+                        self.attribute(text)
+                    })
                     .transpose()?;
-                self.iteration(kind, attrs, items)?
+                let mut action = self.iteration(kind, attrs, items)?;
+                if let Action::Loop(spec) = &mut action {
+                    spec.deferred = deferred;
+                }
+                action
             }
             "set" | "remove" => {
                 let (key, scope) = variable(attrs)?;
@@ -1118,6 +1135,7 @@ impl Page<'_> {
             "numeric forEach requires begin and end"
         );
         Ok(Action::Loop(Box::new(Iteration {
+            deferred: None,
             var,
             status,
             items,

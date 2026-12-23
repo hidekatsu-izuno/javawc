@@ -128,9 +128,9 @@ Generated with OpenJDK 25.0.2+10-69 by `bash tests/compare-java-se.sh`.
 
 | Module | Package | Types | Methods + constructors | Fields | Runtime notes |
 |---|---|---:|---:|---:|---|
-|  | **Java SE 25 total** | 3,125/3,125 | 27,420/27,605 | 5,389/5,438 | 158/158 packages have at least one matching type. |
+|  | **Java SE 25 total** | 3,125/3,125 | 27,605/27,605 | 5,438/5,438 | 158/158 packages have at least one matching type. |
 | `java.desktop` | `java.applet` | 5/5 | 48/48 | — | Construction in `run` throws `HeadlessException`. `AudioClip` playback is silent. |
-| `java.desktop` | `java.awt` | 58/58 | 615/615 | 394/394 | Requests that require graphics acceleration throw `AWTException`. Drawing a scaled image caches the first completed frame and skips later frames. See [browser display](#browser-display) for interactive support. |
+| `java.desktop` | `java.awt` | 58/58 | 615/615 | 394/394 | Requests that require graphics acceleration throw `AWTException`. Scaled images accept successive frames on redraw. See [browser display](#browser-display) for interactive support. |
 | `java.desktop` | `java.awt.color` | 7/7 | 45/45 | 152/152 | ICC profile I/O is limited to the five bundled profiles. Arbitrary device profiles are unsupported. |
 | `java.desktop` | `java.awt.font` | 20/20 | 216/216 | 199/199 | See [text layout limitations](#headless-awt) for mixed styles and bidirectional text. |
 | `java.desktop` | `java.awt.geom` | 36/36 | 602/602 | 106/106 |  |
@@ -146,7 +146,7 @@ Generated with OpenJDK 25.0.2+10-69 by `bash tests/compare-java-se.sh`.
 | `java.base` | `java.lang.classfile.attribute` | 55/55 | 246/246 | 16/16 |  |
 | `java.base` | `java.lang.classfile.constantpool` | 26/26 | 111/111 | 17/17 |  |
 | `java.base` | `java.lang.classfile.instruction` | 37/37 | 125/125 | 9/9 |  |
-| `java.base` | `java.lang.constant` | 12/12 | 86/91 | 77/77 |  |
+| `java.base` | `java.lang.constant` | 12/12 | 91/91 | 77/77 | Dynamic constant canonicalization covers null, enum and primitive class bootstraps. |
 | `java.base` | `java.lang.foreign` | 25/25 | 244/244 | 17/17 | The linker models a 64-bit guest ABI. File mappings are limited to `Integer.MAX_VALUE` bytes. Native calls and GC-triggered cleanup are unsupported. |
 | `java.instrument` | `java.lang.instrument` | 6/6 | 28/28 | — | Agents can register transformers, but the runtime does not rewrite bytecode. |
 | `java.base` | `java.lang.invoke` | 25/25 | 279/279 | 52/52 | Reflection exposes `Proxy` as the superclass of runtime lambdas. |
@@ -172,15 +172,15 @@ Generated with OpenJDK 25.0.2+10-69 by `bash tests/compare-java-se.sh`.
 | `java.rmi` | `java.rmi.registry` | 3/3 | 14/14 | 1/1 | Hosted registries use IPv4 loopback for standard registry handles. |
 | `java.rmi` | `java.rmi.server` | 27/27 | 114/114 | 12/12 | `getClientHost()` reports loopback during dispatch. |
 | `java.base` | `java.security` | 94/94 | 615/615 | 27/27 | `getInstanceStrong` selects OpenSSL-backed NativePRNG. There is no built-in DRBG engine. Automatic selection of custom signature providers, dynamic installation via `system.scope` and serialization of legacy identities are incomplete. |
-| `java.base` | `java.security.cert` | 54/54 | 373/390 | 30/30 | Application PKIX checkers run after OpenSSL path validation. OCSP settings and LDAP or URI store parameters do not trigger network retrieval. |
+| `java.base` | `java.security.cert` | 54/54 | 390/390 | 30/30 | Application PKIX checkers run after OpenSSL path validation. OCSP settings and LDAP or URI store parameters do not trigger network retrieval. |
 | `java.base` | `java.security.interfaces` | 19/19 | 44/44 | 8/8 | Multi-prime RSA generation is unsupported. |
 | `java.base` | `java.security.spec` | 35/35 | 146/146 | 26/26 |  |
 | `java.sql` | `java.sql` | 55/55 | 1,055/1,055 | 189/189 | Applications supply JDBC drivers. Database access is partial. |
-| `java.base` | `java.text` | 35/35 | 400/471 | 87/88 |  |
+| `java.base` | `java.text` | 35/35 | 471/471 | 88/88 | Custom date number formats and the default time zone name table have partial support. Complex collation rules, localized patterns and exact hash values need further comparison. |
 | `java.base` | `java.text.spi` | 6/6 | 21/21 | — | Locale matching ignores extensions. |
 | `java.base` | `java.time` | 19/19 | 748/748 | 43/43 | Time zone names cover 25 locale tags per release. |
 | `java.base` | `java.time.chrono` | 21/21 | 375/375 | 17/17 |  |
-| `java.base` | `java.time.format` | 8/8 | 73/107 | 34/34 | `formatTo` buffers output before calling the supplied `Appendable`. |
+| `java.base` | `java.time.format` | 8/8 | 107/107 | 34/34 | `formatTo` exposes partial output to `StringBuilder` and buffers writes to other `Appendable` implementations. `localizedBy` resolves Unicode `tz` keywords using versioned CLDR data for Java 11, 17, 21 and 25. Custom temporal fields, other locale extensions and localized templates have limited coverage. |
 | `java.base` | `java.time.temporal` | 16/16 | 115/115 | 58/58 |  |
 | `java.base` | `java.time.zone` | 6/6 | 62/62 | 3/3 |  |
 | `java.base` | `java.util` | 134/134 | 2,108/2,108 | 126/126 | Time zone names cover 25 locale tags per release. With `URLClassLoader`, `ServiceLoader` searches visible boot-layer module providers before classpath resources. |
@@ -201,7 +201,7 @@ Generated with OpenJDK 25.0.2+10-69 by `bash tests/compare-java-se.sh`.
 | `java.base` | `javax.crypto` | 35/35 | 253/253 | 9/9 | Multi-party DH and explicit agreement parameters are unavailable. KEM and KDF require application providers. |
 | `java.base` | `javax.crypto.interfaces` | 4/4 | 8/8 | 3/3 |  |
 | `java.base` | `javax.crypto.spec` | 22/22 | 97/97 | 4/4 |  |
-| `java.desktop` | `javax.imageio` | 11/11 | 259/273 | 26/61 | Writers produce single images. Classic TIFF requires Java 11 or later. Explicit cache directories must be preopened. |
+| `java.desktop` | `javax.imageio` | 11/11 | 273/273 | 61/61 | Factory-created image types use AWT color and sample models. Writers produce single images. Classic TIFF requires Java 11 or later. Explicit cache directories must be preopened. |
 | `java.desktop` | `javax.imageio.event` | 5/5 | 24/24 | — |  |
 | `java.desktop` | `javax.imageio.metadata` | 6/6 | 165/165 | 31/31 | Codec-specific metadata is incomplete. |
 | `java.desktop` | `javax.imageio.plugins.bmp` | 1/1 | 4/4 | — | The default BMP writer produces 24-bit images. |
@@ -216,7 +216,7 @@ Generated with OpenJDK 25.0.2+10-69 by `bash tests/compare-java-se.sh`.
 | `java.management` | `javax.management` | 73/73 | 477/477 | 31/31 | Reflective metadata rejects nested annotation values. Remote query serialization and complex MXBean conversions are incomplete. |
 | `java.management` | `javax.management.loading` | 3/3 | 6/6 | — |  |
 | `java.management` | `javax.management.modelmbean` | 12/12 | 125/125 | — |  |
-| `java.management` | `javax.management.monitor` | 10/10 | 129/129 | 10/21 |  |
+| `java.management` | `javax.management.monitor` | 10/10 | 129/129 | 21/21 | Periodic sampling uses the runtime timer and cooperative thread scheduler. |
 | `java.management` | `javax.management.openmbean` | 25/25 | 212/212 | 16/16 | General MXBean conversion is incomplete. |
 | `java.management` | `javax.management.relation` | 27/27 | 223/223 | 14/14 |  |
 | `java.management` | `javax.management.remote` | 18/18 | 75/75 | 13/13 | Built-in RMI transport is unavailable. |
@@ -259,17 +259,17 @@ Generated with OpenJDK 25.0.2+10-69 by `bash tests/compare-java-se.sh`.
 | `java.xml` | `javax.xml.catalog` | 8/8 | 26/26 | 7/7 | File access requires guest directory grants. Catalog chains are limited to 64 levels. |
 | `java.xml.crypto` | `javax.xml.crypto` | 15/15 | 65/65 | 4/4 |  |
 | `java.xml.crypto` | `javax.xml.crypto.dom` | 3/3 | 22/22 | — |  |
-| `java.xml.crypto` | `javax.xml.crypto.dsig` | 18/18 | 92/98 | 58/58 | Digest input is retained only when reference caching is enabled. |
+| `java.xml.crypto` | `javax.xml.crypto.dsig` | 18/18 | 98/98 | 58/58 | Digest input is retained only when reference caching is enabled. Signing preprocessed octet streams requires an empty list of remaining transforms. |
 | `java.xml.crypto` | `javax.xml.crypto.dsig.dom` | 2/2 | 12/12 | — |  |
 | `java.xml.crypto` | `javax.xml.crypto.dsig.keyinfo` | 8/8 | 35/35 | 6/6 | External key retrieval is unsupported. |
 | `java.xml.crypto` | `javax.xml.crypto.dsig.spec` | 12/12 | 21/21 | 4/4 |  |
 | `java.xml` | `javax.xml.datatype` | 6/6 | 98/98 | 38/38 | Calendar and duration arithmetic uses fixed-width integers. Custom provider discovery and arbitrary-precision arithmetic are incomplete. |
 | `java.xml` | `javax.xml.namespace` | 2/2 | 13/13 | — |  |
-| `java.xml` | `javax.xml.parsers` | 6/6 | 69/90 | — |  |
-| `java.xml` | `javax.xml.stream` | 15/15 | 186/197 | 25/27 | Namespace repair is incomplete. |
+| `java.xml` | `javax.xml.parsers` | 6/6 | 90/90 | — | XInclude expansion and schema validation of SAX events remain incomplete. |
+| `java.xml` | `javax.xml.stream` | 15/15 | 197/197 | 27/27 | Named factories consult system properties and archived services. Namespace repair is incomplete. |
 | `java.xml` | `javax.xml.stream.events` | 14/14 | 59/59 | — |  |
 | `java.xml` | `javax.xml.stream.util` | 4/4 | 66/66 | — |  |
-| `java.xml` | `javax.xml.transform` | 12/12 | 67/73 | 12/12 | XSLT 1.0 support is partial. |
+| `java.xml` | `javax.xml.transform` | 12/12 | 73/73 | 12/12 | XSLT 1.0 support is partial. |
 | `java.xml` | `javax.xml.transform.dom` | 3/3 | 20/20 | 2/2 |  |
 | `java.xml` | `javax.xml.transform.sax` | 5/5 | 33/33 | 4/4 |  |
 | `java.xml` | `javax.xml.transform.stax` | 2/2 | 13/13 | 2/2 |  |
@@ -387,6 +387,8 @@ inventory. See [JDK compatibility limits](#jdkunsupported).
 ## Tomcat context settings
 
 - `META-INF/context.xml`: read only from the outer WAR archive (UTF-8) at compile time, so changes require recompilation; external Tomcat configuration files and Spring Boot property binding are outside this mechanism.
+- `sendRedirectBody` defaults to `false`. When enabled, `sendRedirect` with buffer clearing writes an English HTML link using the response character encoding. Directory redirects from the default servlet use the same setting. With `clearBuffer=false`, the existing body is preserved. The [redirect comparison](../tests/tomcat-context.py) covers HTTP/1.0 and HTTP/1.1, including HTML escaping and UTF-16BE. Localized redirect messages are not implemented.
+- `contextGetResourceRequiresSlash` defaults to `false`. With `true`, a relative path passed to `ServletContext.getResource` throws `MalformedURLException` and `getResourceAsStream` returns `null`. The setting does not affect `getResourcePaths`, which always requires a leading slash for non-null paths.
 - Tomcat `Context` configuration: only a subset of [Tomcat Context configuration](https://tomcat.apache.org/tomcat-11.0-doc/config/context.html) is supported; other root attributes have no effect, `WatchedResource` is ignored, and unsupported child elements such as `Valve` or `Resource` are rejected at compile time.
 
 ## REST resource dispatch
@@ -473,11 +475,17 @@ defaults to loopback without authentication or TLS.
   per-pixel window translucency and hardware display changes are unavailable.
 - Applets receive viewport dimensions before `init`, then `start`. They
   receive `stop` and `destroy` when the session disconnects.
+  Both `resize` overloads update the component before calling an installed
+  `AppletStub.appletResize`. Repeating the same size sends no notification.
 - [Frames](../tests/fixtures/BrowserWindowState.java) support explicit bounds,
   visibility, closing, moving, resizing, minimum dimensions, minimization,
   maximization on either axis and restoration. A window state listener receives
   the old and new state. Browser measurements supply maximized dimensions,
   leaving the requested normal bounds available for restoration.
+  `Frame.setMaximizedBounds` overrides the position and size on maximized
+  axes. Each `Integer.MAX_VALUE` field keeps its viewport default, and
+  `null` resets the whole rectangle. Setting a window minimum grows an
+  undersized window immediately and constrains subsequent size requests.
 - [Containers](../tests/compare-awt-container-events.sh) support indexed insertion,
   removal, moving children between parents, ancestry queries and snapshots
   of the child list. Container listeners see each change after the parent
@@ -532,10 +540,24 @@ defaults to loopback without authentication or TLS.
   `HeadlessException`.
 - Child bounds use whole CSS pixels relative to the parent content area.
   `getComponentAt` returns the direct child and `findComponentAt` descends
-  into visible children. Hit tests use rectangular bounds. Measurements
-  normally arrive asynchronously and leave explicit preferred sizes intact.
-  On a visible display, `validate()` and `doLayout()` request a layout pass
-  and wait for the browser to report bounds and grid geometry. User input
+  into visible children. Hit tests honor overrides of `contains` and `inside`.
+  Measurements normally arrive asynchronously and leave explicit preferred
+  sizes intact.
+- [Container order](../tests/compare-awt-container-events.sh) puts index zero
+  in front. `setComponentZOrder` within one parent preserves the component
+  peer and layout constraints and sends a hierarchy event without a remove
+  and add pair. Moving between parents requires the same enclosing window.
+  In [fixed layouts](../tests/fixtures/BrowserLayouts.java), overlapping HTML
+  controls follow the Java hit order while the DOM and accessible child
+  lists retain the component order.
+- [Layout validation](../tests/compare-awt-layout-size.sh) tracks validity
+  separately from browser measurements. A component needs a peer to be
+  valid. Moving a realized child invalidates its parent. Resizing the child
+  also invalidates the child itself. `revalidate()` validates the subtree
+  of the nearest ancestor that returns true from `isValidateRoot()`, or
+  the topmost component if there is no such ancestor. On a visible display,
+  validating an invalid container or calling `doLayout()` explicitly waits
+  for the browser to report bounds and grid geometry. User input
   stays queued until the callback returns. Hidden and detached components
   have no browser measurements.
 - [Screen locations](../tests/fixtures/BrowserSyncLayout.java) combine local
@@ -554,6 +576,17 @@ defaults to loopback without authentication or TLS.
   reports the resulting position. Both pane axes and standalone `Scrollbar`
   controls support unit and block increments for arrow and page keys.
   Wheel and pointer scrolling use browser behavior.
+  [Viewport measurements](../tests/fixtures/BrowserCards.java) include scrollbar
+  thickness, insets, visible amounts and scrollable extents. Overlay scrollbars
+  reserve zero pixels. `doLayout()` expands the child to at least the viewport
+  size, updates both adjustment ranges and clamps the current position. Before
+  layout or measurement, the browser clips pending requests. The pane owns its layout manager and adjustment
+  ranges. Attempts to replace them throw `AWTError`.
+  Direct drawing and custom paint callbacks use viewport coordinates and
+  stay in place when the child scrolls. `printComponents()` intersects the
+  caller's clip with the viewport and translates a copy of the graphics
+  context to the child's current position. Scroll changes update that
+  position before adjustment listeners run.
 - `Choice` and `List` support adding options, querying and changing selection,
   clearing the options and handling item events. A list can allow multiple
   selections. `CheckboxGroup` uses native radio buttons. `TextArea` supports
@@ -584,6 +617,9 @@ defaults to loopback without authentication or TLS.
   handlers. The window stays open until application code hides or disposes
   it. Legacy `show`, `hide`, `move`, `resize`, `reshape`, `location`, `size`
   and `bounds` are available in both headless and browser execution.
+  The `setEnabled` methods on components and menu items dispatch through
+  `enable(boolean)` and then `enable()` or `disable()` so overrides receive
+  each call.
 - `ItemSelectable.getSelectedObjects()` returns a fresh selection array.
   An empty list returns an empty string array. Unchecked boxes and checkbox
   menu items, and choices without a selection, return null.
@@ -605,15 +641,35 @@ defaults to loopback without authentication or TLS.
   can read text field changes and checkbox state and update labels.
   Accessible names and descriptions are reflected in HTML.
 - [Browser font measurements](../tests/fixtures/BrowserStyles.java) use the
-  CSS font of a displayed component. For transformed fonts the browser
+  CSS font of a displayed component. HTML controls and width measurements
+  apply `TextAttribute.TRACKING` before the font transform. Explicit fonts
+  enable kerning and common ligatures independently through
+  `TextAttribute.KERNING_ON` and `TextAttribute.LIGATURES_ON`. Both default
+  to off. Multi-character widths use a hidden HTML span with the same CSS.
+  Single-character widths use Canvas 2D and require `letterSpacing` for
+  tracking. Browser fonts and shaping rules can differ from the server.
+  When tracking and ligatures are both requested, the browser explicitly
+  enables the OpenType `liga` feature so tracking applies after shaping.
+  Labels, buttons and checkboxes use separate inline spans for strikethrough,
+  underline and input method underline. Dots alternate every CSS pixel,
+  gray alternates between two rows, and dashes cover four pixels out of
+  eight. Forced colors and browsers without font ascent measurements use
+  native CSS decorations, with a dotted fallback for gray. Line offsets
+  can differ from Java2D. Native editors and lists share one CSS decoration
+  style and prefer the input method underline when both are set.
+  For transformed fonts the browser
   reports unscaled widths and line metrics in 1/64 CSS pixel units. The
   server applies the transform and superscript offset before rounding.
   Labels, button captions and checkbox text use inline HTML with the font
   matrix. The control and focus outline keep their original orientation.
   Native text editors and select options still use the base CSS font.
-- A sized `Canvas` and subclasses of `Panel` or `Applet` that override or
-  inherit a custom `paint(Graphics)` draw on server-side ARGB images.
-  Panels and applets display the image behind their HTML children.
+- A sized `Canvas` and custom subclasses of `Component` and `Container`,
+  including panels and applets, can draw on server-side ARGB images.
+  The browser displays each custom paint layer behind its HTML children.
+  [HTML controls](../tests/fixtures/BrowserText.java) keep their native appearance
+  and accept custom painting on a transparent canvas above the control. The
+  canvas ignores pointer events and is hidden from assistive technology.
+  Window chrome keeps its HTML presentation.
   A panel can take its initial size from browser layout measurements.
   The HTML client displays a PNG on the first paint and after reattachment.
   Repaints send the bounding rectangle of changed pixels, including alpha.
@@ -623,43 +679,182 @@ defaults to loopback without authentication or TLS.
   deadline. Multiple dirty rectangles can trigger a full paint. A resize
   or reattachment forces an immediate full paint.
   A standalone `Canvas` exposes an image role, accessible name and description.
-  Panel and applet backgrounds are hidden from assistive technology.
+  Background layers are hidden from assistive technology.
+- [Explicit painting and printing](../tests/compare-awt-paint.sh) support
+  `paintAll`, `printAll`, `paintComponents` and `printComponents` in both modes.
+  Containers visit children back to front in separate lightweight and heavyweight
+  passes. Each child receives a translated, clipped copy of the graphics context.
+  Offscreen rendering does not reproduce the browser's native control styling.
+- [Component images](../tests/fixtures/BrowserPaintWheel.java) use software
+  surfaces for `createImage(width, height)` and `createVolatileImage` in the
+  browser. Lightweight components delegate to their parent. Without a displayable
+  peer or in headless mode the default implementation returns null. The overload
+  with `ImageCapabilities` calls the two-argument method. Both modes support
+  `getColorModel()` and `createImage(ImageProducer)` even before display.
+- [Image updates](../tests/compare-awt-paint.sh) reach components through
+  `ImageObserver`. Frame and image completion request an immediate repaint.
+  Partial updates use `awt.image.incrementaldraw` and `awt.image.redrawrate`
+  (defaults `true` and 100 ms). JavaWC reads these settings on the first
+  partial update. OpenJDK reads them during component class initialization.
+  Shorter `repaint` overloads dispatch to `repaint(long, int, int, int, int)`.
+  Lightweight children translate repaint requests to parent coordinates and
+  retain a separate dirty region for their browser layer.
+- [Direct drawing](../tests/fixtures/BrowserPaintWheel.java) via
+  `Component.getGraphics()` shares a writable surface between contexts on
+  a sized, displayable browser canvas, panel, applet, window, scroll pane or HTML control. Each context
+  has its own drawing state. The next display update sends changed pixels,
+  including writes outside a pending repaint region. Resizing or detaching
+  can invalidate a saved context.
+  [Lightweight components](../tests/compare-awt-paint.sh) translate and
+  clip graphics obtained from their parent. The default headless hierarchy
+  has no screen graphics and returns null.
 - [Component listeners](../tests/fixtures/BrowserComponentEvents.java) receive resize, move, show and hide notifications. Browser measurements are applied in batches. Duplicate measurements do not repeat a notification. Programmatic changes currently call listeners synchronously, including in [headless mode](../tests/compare-awt-component-events.sh).
 - [Accessible contexts](../tests/compare-awt-accessible-tree.sh) query the current parent, sibling index and children. Accessible states are fresh snapshots. Buttons, labels and menu items use their current label when no accessible name was set.
 - [Multiple windows](../tests/fixtures/BrowserFrames.java) keep creation order separate from stacking order. `toFront()`, `toBack()` and browser activation change the active window. `setAlwaysOnTop(true)` keeps a window above ordinary windows without taking their keyboard focus. Owned windows inherit the setting. `toBack()` clears it even while hidden. The browser toolkit supports all combinations of iconification and horizontal and vertical maximization. The headless toolkit reports no always-on-top support and throws `HeadlessException` for frame state queries. Window focus notifications use the opposite component’s enclosing window when available. `getWindows()`, `getFrames()`, `getOwnerlessWindows()` and `getOwnedWindows()` return fresh arrays. The session keeps references to disposed windows so they can be shown again. [Headless window lists](../tests/compare-awt-focus.sh) are empty.
+- [Window focus](../tests/fixtures/BrowserFocus.java) distinguishes
+  `setFocusableWindowState` from the focusability of individual controls.
+  A disabled focus state blocks explicit focus requests and removes controls
+  from the tab order while preserving pointer actions. Plain windows need
+  a default traversal component and a showing owner frame or dialog.
+  `getMostRecentFocusOwner()` remembers the last control confirmed by
+  the browser while it belongs to the window. With no such control, a
+  focusable window asks its traversal policy for the initial component.
+  The default policy falls back to the window itself.
+  Hiding, disposing or disabling focus on a focused window restores
+  focus to the last eligible control in its owner chain. An explicit
+  request for a control in another window takes priority.
+  [Showing or raising a window](../tests/fixtures/BrowserFrames.java)
+  with `setVisible(true)` or `toFront()` requests focus automatically
+  unless `setAutoRequestFocus(false)` was set. The server resolves the
+  destination after the handler finishes so explicit requests take priority.
+  Browser activation preserves the control selected by the user.
+  Closing a modal dialog preserves focus on a native menu heading
+  when the browser returns it there.
 - [Component property listeners](../tests/compare-awt-focus.sh) support global and named registration, removal and listener snapshots. Notifications cover name, foreground, background, font, minimum, preferred and maximum sizes, component orientation, focusability, focus cycle root, traversal policy and provider, window title and the always-on-top setting. Components and menus generate names lazily with separate counters for each kind. An explicit `setName(null)` disables automatic naming.
 - [Component sizing](../tests/fixtures/AwtFocusProbe.java) exposes the three size-set flags and returns copies of dimensions. Containers consult `LayoutManager2` for maximum dimensions and alignment. An explicit maximum overrides the layout manager until cleared. Browser layouts can exceed a component’s maximum when the manager allocates a larger area.
 - [Focus listeners](../tests/fixtures/BrowserFocus.java) receive gain and loss events with the opposite component when both controls are known. The browser confirms focus before Java observes the new owner. A custom traversal policy can change Tab and Shift+Tab order. [Headless requests](../tests/compare-awt-focus.sh) leave the focus owner unset.
-- [Traversal keys](../tests/fixtures/BrowserKeys.java) support forward and backward movement on key press or release. The runtime copies each set, rejects conflicting directions and typed characters, and resolves inherited settings after reparenting. A null component setting restores inheritance. An empty set disables that direction. [Nested providers](../tests/fixtures/BrowserProvider.java) can return control to their parent at either end.
-- [Accessible text](../tests/fixtures/BrowserText.java) provides caret and selection offsets, character counts, and character, word and sentence navigation. Edits fire `ACCESSIBLE_TEXT_PROPERTY`. Character bounds and character attributes return null. Point lookup returns -1.
+- [Traversal keys](../tests/fixtures/BrowserKeys.java) support forward, backward,
+  up-cycle and down-cycle movement on key press or release. Up-cycle traversal
+  focuses an eligible enclosing root. Down-cycle traversal from a root requests
+  its policy's default component. The runtime copies each set, rejects conflicting
+  directions and typed characters, and resolves inherited settings after reparenting.
+  A null component setting restores inheritance. An empty set disables that direction.
+  `Component.setFocusTraversalKeysEnabled(false)` suspends traversal on the
+  individual component and leaves its key bindings intact. Tab reaches
+  registered key listeners without moving focus. Re-enabling traversal
+  restores the configured bindings. A nested focus cycle root belongs to
+  its own cycle and its nearest ancestor's cycle. Windows always remain roots.
+  `KeyboardFocusManager.getCurrentFocusCycleRoot()` exposes the current cycle.
+  Managers share this state within the application. The manager making the
+  change notifies listeners for `currentFocusCycleRoot`.
+  [Container-order traversal](../tests/fixtures/AwtFocusProbe.java) includes the
+  root itself and honors overrides of `accept` and `getFirstComponent`.
+  Entering a nested cycle uses its default component in either direction.
+  `setImplicitDownCycleTraversal(false)` skips this automatic descent.
+  [Nested providers](../tests/fixtures/BrowserProvider.java) can return control to their parent at either end.
+- [Replacing the keyboard focus manager](../tests/fixtures/BrowserKeys.java)
+  routes traversal keys through the installed manager's directional methods.
+  Passing null to `setCurrentKeyboardFocusManager` restores a fresh default
+  manager on the next lookup. Listeners on the outgoing and incoming managers
+  receive `managingFocus` changes in that order. [Property notifications](../tests/fixtures/AwtFocusProbe.java)
+  also cover the default traversal policy and all four traversal key sets.
+  Components report a null local set when inheriting bindings.
+- [Keyboard event dispatch](../tests/fixtures/AwtInputEventsProbe.java)
+  calls registered `KeyEventDispatcher` instances before component delivery
+  and `KeyEventPostProcessor` instances afterward. Each stage uses its own
+  snapshot in registration order. Returning true ends that stage. A dispatcher
+  returning true also skips component delivery and post-processing.
+  Consumed events still reach post-processors. `redispatchEvent` bypasses
+  the dispatcher chain. [Browser traversal keys](../tests/fixtures/BrowserKeys.java)
+  pass through these handlers when registered, including release bindings.
+  For [text fields](../tests/fixtures/BrowserKeys.java) and
+  [lists](../tests/fixtures/BrowserControls.java) receiving key events, Enter
+  triggers an action only after the key reaches the control and remains
+  unconsumed through post-processing. The action uses the key's timestamp
+  and modifiers. A dispatcher can stop the action by returning true.
+  Asynchronous server callbacks cannot cancel native browser text edits
+  or browser shortcuts that have already taken effect.
+- [Accessible text](../tests/fixtures/BrowserText.java) provides caret and selection offsets, character counts, and character, word and sentence navigation. Edits fire `ACCESSIBLE_TEXT_PROPERTY`. As in OpenJDK 25's `TextComponent`, character bounds and character attributes return null, and point lookup returns -1.
 - [Accessible actions and values](../tests/fixtures/BrowserActions.java) queue button clicks and expose scrollbar values, adjustment state, checkbox state changes and list selections. A list entry has its own accessible context. [Menu actions](../tests/fixtures/BrowserMenuAccess.java) use the event queue and preserve the menu hierarchy.
 - [Applet input](../tests/fixtures/BrowserApplet.java) includes focus events through `AccessibleComponent`, mouse clicks and typed characters. `showStatus` updates the page status line. The first render reconciles sizes requested in `init()` with the browser or iframe viewport.
+- The [browser toolkit](../tests/fixtures/BrowserComponentEvents.java)
+  reports three mouse buttons through `awt.mouse.numButtons`. The desktop
+  property `awt.dynamicLayoutSupported` is true. By default, Java receives
+  window bounds on pointer release. With `Toolkit.setDynamicLayout(true)`,
+  `isDynamicLayoutActive()` returns true and Java also receives intermediate
+  bounds while the user drags a resize handle. The browser keeps the latest
+  size while awaiting a response. Canceling a drag restores the initial bounds.
+- [Toolkit event listeners](../tests/fixtures/AwtInputEventsProbe.java) observe
+  component and menu dispatch before local listeners run. Registering a
+  listener multiple times combines the masks for queries and preserves its
+  call count per event type. The filtered `getAWTEventListeners(mask)` query
+  returns fresh `AWTEventListenerProxy` objects for registrations containing
+  all requested bits. Removal during a callback affects subsequent dispatches.
+  The [browser example](../tests/fixtures/BrowserComponentEvents.java) receives
+  mouse events on a button with only an application-wide mouse subscription.
+  Only events routed through AWT dispatch are observable.
 - [Mouse and key listeners](../tests/compare-awt-input-events.sh) receive events from the display. Removing a listener during a callback affects subsequent dispatches. The browser supplies CSS pixel coordinates and the server timestamps input on receipt.
+  The browser reports three mouse buttons. A release identifies the changed
+  button through `getButton()` and the legacy mask, while `getModifiersEx()`
+  reports the buttons still held down. The legacy middle and right button
+  masks share bits with Alt and Meta. `MouseEvent.getMouseModifiersText`
+  displays both meanings. `KeyEvent.getKeyModifiersText` uses keyboard names
+  for these bits. `InputEvent.getModifiersExText` distinguishes modifiers
+  and all 20 button masks. These display names are in English.
 - `MouseWheelListener` receives component coordinates, extended modifiers,
   unit or block mode, integer rotation and fractional rotation. Pixel
   deltas use 100 CSS pixels per turn and accumulate across animation frames.
 - Menu bars support nested menus, separators, disabled items, checkbox
   items, action commands, and adding and removing items. HTML disclosure
-  controls expose the menus to the keyboard. Letter and digit shortcuts
-  use Ctrl or Meta with optional Shift when the browser delivers the key.
+  controls expose the menus to the keyboard. [Menu shortcuts](../tests/fixtures/BrowserMenuBar.java)
+  use Ctrl or Meta with optional Shift for letters, digits, function keys,
+  navigation keys and common punctuation when the browser delivers the key.
+  Controls advertise the bindings through `aria-keyshortcuts`.
+  `MenuBar.shortcuts()` takes a snapshot of leaf shortcuts in menu order,
+  including duplicates and disabled items. `getShortcutMenuItem` finds the
+  first match and `deleteShortcut` clears all matches in nested menus.
+  `KeyEvent.getKeyText` uses English key names. `MenuShortcut.toString()`
+  uses Ctrl in browser mode and omits the platform modifier in headless mode.
+  The toolkit reports `CTRL_MASK` and `CTRL_DOWN_MASK` for
+  `getMenuShortcutKeyMask()` and `getMenuShortcutKeyMaskEx()` respectively.
+  Both methods throw `HeadlessException` in headless mode.
   A component can own one popup opened by `PopupMenu.show` or a browser
   context-menu event on that component. A tear-off menu can be moved and
   reattached within the page. It stays in the same WebSocket session.
+- [Window icons](../tests/fixtures/BrowserStyles.java) keep a shallow copy of
+  the Java image list. `Frame.getIconImage()` returns the first image. The
+  browser title bar displays a decorative HTML image using the closest
+  match to 16 × 16 CSS pixels, with the first entry winning ties. An owned
+  window with no display image inherits its owner's icon. Each setter
+  fires an `iconImage` change with null old and new values. Images are
+  sampled when assigned. Set the icon again after editing its pixels.
+- [Window placement](../tests/fixtures/BrowserWindowState.java) uses the top left of
+  the browser viewport as the origin. `setLocationByPlatform(true)` cascades
+  windows in 24-pixel steps on their next show, wrapping after eight positions
+  or when the requested size would exceed the viewport. Explicit locations,
+  bounds and relative positioning cancel automatic placement. Resizing and
+  packing preserve it. The first window reads `java.awt.Window.locationByPlatform`
+  for the session default.
 - [Window decoration](../tests/fixtures/BrowserWindowState.java) supports plain `Window` instances and undecorated frames and dialogs. `pack()` and first display make the window and attached children displayable. Hiding preserves this state until disposal. Hiding an owner hides its visible child windows and showing it restores those children. Disposal also disposes owned windows recursively. Changes to decorations on a displayable window throw `IllegalComponentStateException`. Undecorated windows accept uniform opacity through `setOpacity`. Browser rendering rounds opacity to six decimal places. Native window shapes and per-pixel translucency remain unsupported.
 - Modal and modeless `Dialog` windows use the HTML dialog element. During
   modal `setVisible(true)`, the server processes input only for the dialog
   and resumes the caller after dismissal. Window listeners can handle
   opening, a close request, and disposal. Without a listener, a close
   request disposes the window. `pack()` delegates sizing to the browser.
-  Modality types and native window resizing are outside this subset.
+  The browser toolkit supports `MODELESS`, `APPLICATION_MODAL` and
+  `NO_EXCLUDE`. Other modality and exclusion requests fall back to
+  `MODELESS` and `NO_EXCLUDE`. The headless toolkit reports no support.
+  `Window.setType` accepts `NORMAL`, `UTILITY` and `POPUP` before the
+  window becomes displayable. These hints do not change the HTML window
+  decoration. Native window resizing remains unsupported.
 
 - [Text fields and areas](../tests/fixtures/BrowserControls.java) synchronize editable state, selection direction and caret position in UTF-16 units. Selection changes alone do not fire `TextEvent`. Text areas support insertion, appending and range replacement.
 - [Input method events](../tests/compare-awt-ime.sh) support explicit dispatch, listener registration, caret hits and committed character counts in both modes. [Browser editors](../tests/fixtures/BrowserInput.java) deliver composition updates separately from text edits. Input requests expose snapshots of selected and committed plain text and the current insertion offset. Each window or Applet shares a context with its children. Native IME selection, reconversion and screen coordinate queries throw `UnsupportedOperationException`.
-- [Component styles](../tests/compare-awt-styles.sh) inherit fonts, colors and cursors from the current parent. Setting a property to null restores inheritance. [Visible components](../tests/fixtures/BrowserStyles.java) query the browser for text advances, ascent, descent and the 256 Latin-1 character widths.
+- [Component styles](../tests/compare-awt-styles.sh) inherit fonts, colors, cursors and locale from the current parent. Setting a property to null restores inheritance. Accessible contexts follow locale changes and reparenting. Windows and browser-hosted applets default to the runtime locale. A detached component without a locale throws `IllegalComponentStateException` on lookup. [Visible components](../tests/fixtures/BrowserStyles.java) query the browser for text advances, ascent, descent and the 256 Latin-1 character widths.
 - [Local clipboards](../tests/compare-awt-clipboard.sh) support string selection, transfer flavors, ownership changes and flavor listeners in both modes. Notifications run synchronously in headless mode. Native clipboard and selection access throw `HeadlessException` in headless mode and `UnsupportedOperationException` in browser sessions.
 - [Drag and drop](../tests/fixtures/BrowserTransfer.java) supports local transfers, cancellation and external plain text drops. Local transfer objects remain on the server. External file drops and native flavor maps are unsupported.
 
-The Rust migration still lacks custom painting on general containers, native peer sizing,
+The Rust migration still lacks native peer sizing,
 complete window focus handling, full accessibility and event APIs,
 and native input method control. Use `tests/compare-browser.sh --widgets` to run the interactive widget scenarios separately.
 
@@ -675,16 +870,126 @@ image priority, reversed image regions, area copies, XOR and screen queries.
 - [Browser buffers](../tests/fixtures/BrowserBuffers.java) support software rendering on `Canvas` and `Window`. Drawing updates a single buffer directly. With two or more buffers, each `show()` copies the chain one step toward the visible surface. The browser receives the visible surface on the next display update, so repeated calls in one handler can coalesce. A resize recreates the buffers on the next `getDrawGraphics()` and sets `contentsRestored()` for that draw. Surfaces are limited to 4096 pixels per axis and 64 Mi pixels across the chain. Hardware acceleration and page flipping are unavailable.
 - [Integer rectangles](../tests/compare-awt-rectangle.sh) support translation, growth, containment and unions at the limits of signed 32-bit coordinates.
 - [Font creation](../tests/compare-font-collection.sh) accepts font files and streams. TrueType collections share their input bytes. The software environment exposes Java logical families and DejaVu families. Font preferences do not change this fixed catalog. Registration belongs to the current Wasm instance.
+- [Line metrics](../tests/compare-font-measure.sh) returned by `Font.getLineMetrics`
+  compare by measured values, including decoration metrics, superscript shift
+  and italic angle. Character counts can differ between equal results. Each
+  call to `getBaselineOffsets()` returns a fresh array. Underlines and
+  strikethroughs use the original point size and the character transform
+  relative to the baseline. Superscripts and subscripts shift the lines
+  while preserving their thickness. Inline graphics use their own ascent
+  and descent for decoration metrics.
 - [Font properties](../tests/compare-font-properties.sh) include decoding, style and size derivation, transforms and text attributes. `Font.getTransform()` combines the explicit matrix with `TextAttribute.WIDTH` and up to seven levels of superscript or subscript. String bounds, line metrics, glyph vectors and `TextLayout` use the derived font transform. [Mixed-style text](../tests/compare-font-styled-runs.sh) preserves width and baseline shifts for each font run. Integer advances use font hints when available. [Software text rendering](../tests/compare-graphics-text.sh) applies the transform to glyph outlines. Rotated runs in mixed-style layouts and HTML control styling do not yet apply all font transforms. [Text measurement](../tests/compare-font-measure.sh) accepts strings, character arrays and character iterators. Font fallback, localized names and transformed metrics can differ from a desktop JVM.
-- [Text decorations](../tests/fixtures/FontStyledRunsProbe.java) support strikethrough, the six underline styles and input method underlines. The renderer uses each run’s foreground paint and recomputes visual spans after justification. Outlines include these lines. Black-box bounds cover glyph ink only. Device pixel alignment can differ under transforms or antialiasing. Dotted and dashed lines use a solid fallback when a single span would require more than 65,536 repetitions.
-- [Text measurement and wrapping](../tests/compare-font-measurer.sh) use `TextMeasurer` and `LineBreakMeasurer`. [Styled runs](../tests/compare-font-styled-runs.sh) preserve font, foreground and background changes across line breaks and subranges. Backgrounds follow each run’s visual spans, ascent and descent. `TextAttribute.SWAP_COLORS` uses the current graphics paint when the foreground is missing. With no explicit background it chooses black or white text according to the resulting background brightness. The headless and browser runtimes honor optional OpenType kerning and standard ligatures on fonts with `TextAttribute.KERNING_ON` and `TextAttribute.LIGATURES_ON` in `TextLayout`, `Font.layoutGlyphVector` and `Font.getStringBounds`. `Font.createGlyphVector` keeps the direct glyph mapping. `TextAttribute.TRACKING` adjusts the advance of each resulting glyph in ems after metrics rounding. Values outside the range from −1 through 10 are ignored. `Graphics2D.drawString` uses the same layout for fonts with these attributes. Shaping splits at style boundaries, which can affect joining and ligatures. Complex bidirectional carets and justification can differ from OpenJDK. [Numeric shaping](../tests/compare-numeric-shaper.sh) supports contextual ranges.
+  `Font.getStringBounds` measures a substring independently of surrounding text.
+  `Font.canDisplayUpTo` scans a character iterator from the requested position
+  and leaves it at the first unsupported character or after a surrogate lookahead.
+  `Font.createGlyphVector` traverses the iterator from `first()` to `DONE`.
+  Direct glyph mapping uses the missing glyph for unpaired UTF-16 surrogates
+  and preserves a literal U+FFFD.
+  For default-ignorable Unicode characters, Java 25 targets use the invisible
+  glyph. Java 21 targets consult the physical font's character map for
+  `createGlyphVector`, `canDisplay` and `canDisplayUpTo`. Shaped text can
+  use a space glyph with zero advance on Java 21. Its nominal width still
+  affects caret stops and character bounds. Recompile existing modules to
+  select the target-specific behavior.
+  When given an `int[]`, `Font.createGlyphVector` retains the array for
+  `getGlyphCode` and `getGlyphCodes`. Metrics, equality and rendering use
+  the codes validated at construction. Out-of-range codes select the missing
+  glyph, except for the invisible codes `0xFFFE` and `0xFFFF`.
+  [Default glyph layout](../tests/compare-font-glyphs.sh) recomputes positions
+  from the font's glyph advances, discarding manual positions and pair kerning.
+  It retains per-glyph transforms and adds tracking along the font baseline.
+  Tracking also applies to vectors created from an explicit array of codes.
+  Visual bounds combine nonempty glyph rectangles. For transformed TrueType
+  outlines, the runtime transforms the control points on a 1/64-unit grid
+  before resolving implied points and curve extrema. Glyph metrics use the
+  same rectangles relative to the glyph positions. Other outline formats
+  use geometric bounds and can differ in rounding.
+- [Visual bounds](../tests/fixtures/FontStyledRunsProbe.java) from
+  `TextLayout.getBounds()` combine glyphs, backgrounds and decoration
+  extents for each directional style run before rotating its rectangle.
+  Both layout bounds and character bounds use the same transformed
+  glyph outlines as `GlyphVector` when measuring slanted or scaled text.
+  A run of spaces contributes its origin even when it has no visible ink.
+  Strikethrough extends the horizontal span without adding height.
+  [Inline graphics](../tests/fixtures/FontReplacementProbe.java) use their
+  own bounds and baseline alignment.
+- [Character bounds](../tests/fixtures/FontLayoutProbe.java) from
+  `TextLayout.getBlackBoxBounds()` follow logical UTF-16 order, including
+  right-to-left runs. A range can select part of a ligature, surrogate
+  pair or combining sequence. Each selected unit contributes its cluster’s
+  ink rectangle to a `GeneralPath`, excluding empty rectangles and text
+  decorations. For clusters longer than two units, later rectangles follow
+  OpenJDK 25’s repeated conversion of run-relative coordinates to extents.
+- [Text decorations](../tests/fixtures/FontStyledRunsProbe.java) support strikethrough, the six underline styles and input method underlines. The renderer uses each run’s foreground paint and recomputes visual spans after justification. `TextLayout.getOutline` unions the lines with glyphs and [inline graphics](../tests/fixtures/FontReplacementProbe.java) within each decorated run. This removes internal edges at crossings. Curves cut by a line can be approximated by short straight segments. Recompile existing Wasm modules to apply the union to inline graphics. Device pixel alignment can differ under transforms or antialiasing. Dotted and dashed lines use a solid fallback when a single span would require more than 65,536 repetitions.
+- [Text measurement and wrapping](../tests/compare-font-measurer.sh) use `TextMeasurer` and `LineBreakMeasurer`.
+  Line fitting allows a 0.005-unit rounding tolerance for text and omits
+  positive tracking after the last character on the line. Inline graphics
+  use their own advance without the text tolerance.
+  [Bidirectional lines](../tests/fixtures/FontDirectionProbe.java) retain
+  the paragraph direction across both plain and styled ranges. When a line
+  begins or ends inside an Arabic word, shaping uses the surrounding paragraph
+  to select the joining forms. This also applies to a change of foreground color.
+  Trailing whitespace resets to the paragraph level at each line boundary.
+  Contextual numeric shaping uses the `NUMERIC_SHAPING` attribute at the
+  paragraph start and the text preceding the line. Measuring a styled subrange
+  preserves the shaped digits without changing the caller’s iterator text.
+  Baseline offsets come from the first text font’s signed line metrics,
+  including rotation and superscript displacement. A line cut from the
+  paragraph retains these offsets even when its font changes.
+  The supplied `BreakIterator` sees the original UTF-16 start and end indices,
+  including when the paragraph is a subrange. At whitespace it chooses the
+  next boundary, so a character iterator can include just one of several
+  spaces. Insertions and deletions reset the cursor to the paragraph start.
+  The [browser comparison](../tests/fixtures/BrowserStyles.java) checks that
+  `nextOffset` leaves the cursor unchanged and `nextLayout` advances it.
+  [Styled runs](../tests/compare-font-styled-runs.sh) preserve font, foreground and background changes across line breaks and subranges. Backgrounds follow each run’s visual spans, ascent and descent. `TextAttribute.SWAP_COLORS` uses the current graphics paint when the foreground is missing. With no explicit background it chooses black or white text according to the resulting background brightness. The headless and browser runtimes honor optional OpenType kerning and standard ligatures on fonts with `TextAttribute.KERNING_ON` and `TextAttribute.LIGATURES_ON` in `TextLayout`, `Font.layoutGlyphVector` and `Font.getStringBounds`. `Font.createGlyphVector` keeps the direct glyph mapping. `TextAttribute.TRACKING` adjusts the advance of each resulting glyph in ems after metrics rounding. Values outside the range from −1 through 10 are ignored. `Graphics2D.drawString` uses the same layout for fonts with these attributes. Ligatures can still split at style boundaries. [Glyph vector ranges](../tests/compare-font-glyphs.sh) use surrounding characters for contextual forms and report UTF-16 indices relative to the requested range. As observed on OpenJDK 25, Arabic joining uses this context even with `LAYOUT_NO_START_CONTEXT` or `LAYOUT_NO_LIMIT_CONTEXT` set. Complex bidirectional carets and justification can differ from OpenJDK. [Numeric shaping](../tests/compare-numeric-shaper.sh) supports contextual ranges.
 - [Glyph vector equality](../tests/compare-glyph-vector.sh) compares both positions and transform matrices. OpenJDK 25.0.2 threw `ArrayIndexOutOfBoundsException` when comparing a pair of two-glyph vectors with a scale on the first glyph. The comparison uses six glyphs on both runtimes and tests the short case separately on JavaWC.
+- [Animated images](../tests/compare-scaled-image.sh) from `MemoryImageSource`
+  retain a consumer across frames. Drawing picks up partial and full updates
+  through `getScaledInstance`, including updates without frame notification.
+  `Image.flush()` releases the consumer and discards the cached surface.
+  The next draw requests fresh pixels. Observers registered through
+  `drawImage`, `prepareImage` and `checkImage` receive frame completion
+  notifications in registration order. Producer callbacks can query
+  dimensions and `checkImage` as soon as those values are published.
+  For `MemoryImageSource`, drawing from an initial `SOMEBITS` callback leaves
+  the destination unchanged. The first `FRAMEBITS` or `ALLBITS` callback
+  can draw the image without restarting the producer.
+  Repeated draws with the same observer
+  keep one registration. Returning `false` removes it. Flushing a running
+  image sends `ABORT`. The [browser test](../tests/fixtures/BrowserPaintWheel.java)
+  checks that a canvas receives one repaint request per updated frame.
+  The runtime holds strong observer references until removal or completion.
+- [Toolkit image properties](../tests/fixtures/ScaledImageProbe.java) are available
+  inside the `ImageObserver.PROPERTIES` callback. `MemoryImageSource` shares
+  the caller’s table. Scaling filters copy it and add the destination size
+  under `rescale`. The copy survives `flush()` until the next load.
+  Unknown keys on loaded images return `Image.UndefinedProperty`. A null
+  name throws `NullPointerException`. Toolkit images reject `getGraphics()`
+  with `UnsupportedOperationException`.
+- [Toolkit image loading](../tests/compare-awt-toolkit.sh) decodes URL and
+  byte-array images synchronously on demand. Observers receive dimensions,
+  scanline updates and completion for a decoded raster. A failed load reports
+  `ERROR`. A subsequent preparation of the failed image reports
+  `ERROR | ABORT` to its observer. `Image.flush()` discards the decoded
+  pixels and clears a previous failure. Known dimensions remain available.
+  The next load reopens the URL or reads the original byte-array slice again.
+  The comparisons cover non-interlaced PNG data, local file URLs and
+  [images from JAR resources](../tests/fixtures/ImageContentProbe.java).
+  Progressive decoding and animation of encoded images are not implemented.
 - [Image regions](../tests/compare-graphics-region.sh) support reversed source and destination axes and a background color. [Image operations](../tests/compare-graphics-image-ops.sh) accept transformed and rendered images. A general `RenderedImage` can require a full raster copy. [Image priority](../tests/compare-image-priority.sh) is a stored hint for the software renderer.
 - [Area copies](../tests/compare-graphics-copy-area.sh) handle overlapping rectangles. [XOR mode](../tests/compare-graphics-xor.sh) operates on RGB values. Exact behavior on indexed and translucent surfaces remains unverified.
 - [Multi-stop paints](../tests/compare-awt-gradient.sh) support linear and radial paint contexts, all three cycle methods, sRGB and linear RGB, transformed bounds and off-center focus. The rasterizer samples in gradient space. Pixel rounding can differ near stop boundaries. [`Graphics2D.setPaint`](../tests/compare-graphics-paint.sh) installs gradients, textures and custom paints for server-side and headless drawing. The renderer requests one raster per horizontal span and reads it from (0, 0). Custom contexts receive the image bounds as device bounds. For lines, paths, polygons and text, the image bounds also serve as approximate user bounds.
 - [`FontMetrics`](../tests/compare-font-metrics.sh) uses the software font backend. String and maximum character bounds delegate to the font with the supplied graphics context. The maximum advance uses the full server-side face, including for HTML controls.
 - [`MediaTracker`](../tests/compare-media-tracker.sh) tracks image readiness, errors and removal by ID. A wait for pending asynchronous work from a custom provider throws `UnsupportedOperationException`.
 - [`Toolkit`](../tests/compare-awt-toolkit.sh) supports image loading, caching and font queries. Image preparation is synchronous. Property lookup covers common English key names with a caller-supplied fallback.
+  [Desktop properties](../tests/fixtures/AwtDesktopPropertiesProbe.java)
+  support named change listeners, lazy initialization and per-toolkit caching.
+  `getDesktopProperty` copies mutable `RenderingHints` on each read.
+  Both modes supply the OpenJDK Linux drag autoscroll defaults of 50 ms
+  for the initial delay and interval and 5 pixels for cursor hysteresis.
+  Unknown properties return null. Headless dynamic layout methods throw
+  `HeadlessException` and the corresponding desktop property returns null.
 - [`Graphics2D.hit`](../tests/compare-graphics-shapes.sh) tests a device-space rectangle against a transformed path independently of the drawing clip. With `onStroke` enabled, it applies the current stroke in user space first. The same comparison covers `drawPolygon(Polygon)`, `fillPolygon(Polygon)` and raised and recessed rectangles drawn with `draw3DRect` and `fill3DRect`.
 - [`Polygon`](../tests/compare-awt-polygon.sh) supports mutable vertex arrays, bounds, containment, intersections and transformed paths. A path iterator captures the vertices when created.
 - [`GradientPaint` and `TexturePaint`](../tests/compare-awt-paint.sh) expose paint contexts for two-color gradients and repeated image tiles. The contexts produce packed ARGB rasters. Texture sampling uses nearest neighbors regardless of interpolation hints.
@@ -697,15 +1002,21 @@ image priority, reversed image regions, area copies, XOR and screen queries.
 - [Identity ICC chains](../tests/compare-color-convert-op.sh) use source-over compositing when both endpoints and every intermediate profile refer to the same object. Indexed output uses the final requested color space for an intermediate image and clips the draw to the supplied destination. [Attached rasters](../tests/compare-attached-raster.sh) use their color model and data elements for rectangular painting. Custom byte layouts whose pixel stride exceeds the size of the compatible one-pixel buffer can raise `RasterFormatException` during graphics creation.
 - `ICC_Profile.getInstance(int)` provides metadata for the five standard color spaces. The runtime shares profile objects with their `ICC_ColorSpace` instances. The built-in gray and RGB profiles expose media white points, gamma or tone curves, and RGB matrices based on the OpenJDK 25 profiles. Other JDK distributions can ship different profiles. The four ICC_ColorSpace conversion methods reuse the Rust matrix and tone curve code. Each of the OpenJDK 21 and 25 reference runs covered 396 component values with a maximum difference of 5 unsigned 16-bit units. Identity transforms matched exactly in those runs. The bundled PhotoYCC profile uses separate mAB and lut16 pipelines. The [additional 108 components](../tests/compare-icc-color-space.sh) differed by at most 6 unsigned 16-bit units on both JDKs. The [8-bit image and raster samples](../tests/compare-photo-ycc.sh) matched exactly. Profile reads recognize the bundled binary data with the OpenJDK 21 and 25 platform signatures. Stream reads limit the declared size to 16 MiB. File operations use the Java file stream permissions. The profile reader accepts edits to supported tags on the bundled layouts. Java 25 rejects changes to built-in singletons. [Edited RGB matrices and tone curves](../tests/compare-icc-transform.sh) affect conversions through explicit `ICC_ColorSpace` instances, including component and direct color models. The Java 21 and 25 targets reproduce the reference JDKs’ `NullPointerException` when writing packed ARGB into a byte component model with a noncanonical ICC gray space. The unsigned short gray path uses the model’s linear luminance weights. [`ColorConvertOp`](../tests/compare-icc-operator.sh) snapshots the supplied RGB and gray profile matrices and curves once per filter call. It preserves the selected profile when creating the destination image and reuses the transform for each scanline. For two-profile 8-bit RGBA conversions, Rust reproduces the reference JDKs’ fixed-point alpha division and rounds the output curve before premultiplication. Rebuilt tag order and header timestamps can differ from OpenJDK.
 - [Paragraph direction and justification](../tests/compare-font-direction.sh) support `TextAttribute.RUN_DIRECTION`, signed `BIDI_EMBEDDING` levels and the `JUSTIFICATION` ratio. Layout applies `NUMERIC_SHAPING` to a private copy of the text. For right-to-left paragraphs, visible advance excludes whitespace at the visual left edge. [Justification](../tests/compare-font-justify.sh) distributes spacing by font size, prioritizes Java whitespace, and excludes trailing logical whitespace. Each space allows one em of expansion or a quarter em of compression on its right before the remaining adjustment is shared across interior sides. Caret adjustments follow visual glyph order within each directional style run, including surrogate pairs and combined characters. Without adjustable spaces it uses the interior sides of BMP Han ideographs, Hangul syllables and CJK compatibility ideographs. The caret position bisects the resulting gap. Custom glyph justification priorities and script-specific limits remain incomplete.
+- [Justification with inline graphics](../tests/fixtures/FontJustifyProbe.java)
+  includes each replacement's advance when measuring the line. Only text
+  glyphs participate in spacing adjustments. Images and shapes move with
+  the preceding text and keep their own width. The original character
+  determines whether the replacement counts as trailing whitespace for
+  `getVisibleAdvance()` and `getJustifiedLayout()`.
 - `Font.getItalicAngle()` and horizontal `TextLayout` caret endpoints use the
   vertical axis of the transformed font. The line advance includes the final
   run’s italic overhang. Adjacent runs with different slants are spaced in
   visual order using the vertical overlap of their ascent and descent ranges.
   Glyph positions and caret coordinates include the resulting gaps.
-- `TextLayout.CaretPolicy` selects the strong caret from two hits using their bidirectional levels. Horizontal layouts derive baseline offsets from the first text font or, for an all-graphic line, the first graphic. Each query returns a fresh array. [Visual caret navigation](../tests/compare-font-layout.sh) uses bidirectional runs for left and right movement and for `getVisualOtherHit`. Offset-based movement applies the caret policy both before and after moving. Caret movement skips the interior of a shaped cluster and preserves stops at tabs and line breaks. Vertical layout is unavailable.
-- [Pixel bounds](../tests/compare-font-layout.sh) for built-in glyph vectors and simple text layouts apply the rendering context’s device transform and round each glyph origin separately. `GlyphVector.getGlyphPixelBounds` includes position and transform edits. `TextLayout.getPixelBounds` adds the integral part of the origin after measuring its components. Horizontal and vertical LCD text hints expand the bounds along the filter axis. RGB and BGR ordering share the same bounds. A space can have a filter margin and zero area in a glyph vector. A text layout omits that empty image. The [browser comparison](../tests/fixtures/BrowserStyles.java) checks the filter direction and the different translations under 2× scaling. The Java 25 comparison uses DejaVu Sans. LCD bounds do not enable subpixel color rendering. Large strikes and the painted extents of decorated text, bent baselines or custom graphic replacements remain approximate.
-- [Transformed baselines](../tests/compare-font-layout.sh) use the rotation and translation of each font in visual order. `TextLayout.getLayoutPath()` returns a cached path that maps advance and perpendicular offset to user coordinates and back. At a bend, `pathToPoint` uses the preceding flag to choose a segment. Hit testing, caret positions, selections, decorations and glyph placement share the same baseline. The [browser test](../tests/fixtures/BrowserStyles.java) checks a quarter turn. This supports rotated horizontal text. Vertical typesetting, zero-length run boundaries and overlaps between folded runs are not fully covered.
-- [Horizontal text selection](../tests/compare-font-layout.sh) uses visual caret order to recover UTF-16 ranges, including distinct offsets at the same horizontal position. `TextLayout.hitTestChar` takes the point’s height, run size, slant and optional horizontal bounds into account. Logical and visual highlights follow slanted caret edges and extend to the supplied bounds at line ends. The [browser comparison](../tests/fixtures/BrowserStyles.java) checks these operations in the server-side layout engine.
+- `TextLayout.CaretPolicy` selects the strong caret from two hits using their bidirectional levels. At a bidirectional boundary, `getCaretShapes` returns the strong shape first. It calls the policy only when there are two visual carets and compares the returned hit by value. The [browser test](../tests/fixtures/BrowserStyles.java) covers both default and custom ordering. Horizontal layouts derive baseline offsets from the first text font or, for an all-graphic line, the first graphic. Each query returns a fresh array. [Visual caret navigation](../tests/compare-font-layout.sh) uses bidirectional runs for left and right movement and for `getVisualOtherHit`. Offset-based movement applies the caret policy both before and after moving. Caret movement skips the interior of a shaped cluster and preserves stops at tabs and line breaks. Rotating the baseline preserves horizontal typesetting.
+- [Pixel bounds](../tests/compare-font-layout.sh) for built-in glyph vectors and simple text layouts apply the rendering context’s device transform and round each glyph origin separately. `GlyphVector.getGlyphPixelBounds` includes position and transform edits. `TextLayout.getPixelBounds` adds the integral part of the origin after measuring its components. Horizontal and vertical LCD text hints expand the bounds along the filter axis. RGB and BGR ordering share the same bounds. A space can have a filter margin and zero area in a glyph vector. A text layout omits that empty image. The [browser comparison](../tests/fixtures/BrowserStyles.java) checks the filter direction and the different translations under 2× scaling. The Java 25 comparison uses DejaVu Sans. LCD bounds do not enable subpixel color rendering. For lines with [graphic replacements](../tests/compare-font-replacement.sh), [text decorations or explicit colors](../tests/compare-font-styled-runs.sh), or a layout path, the runtime draws onto a white ARGB surface and measures nonwhite pixels. Transparent image margins and white backgrounds contribute no ink. Integer origins with the layout’s rendering context share cached bounds and return independent rectangles. Surfaces larger than 16,777,216 pixels use geometric bounds to limit temporary memory. Large strikes, decorations and bent baselines can still give approximate results.
+- [Transformed baselines](../tests/compare-font-layout.sh) use the rotation and translation of each font in visual order. `TextLayout.getLayoutPath()` returns a cached path that maps advance and perpendicular offset to user coordinates and back. At a bend, `pathToPoint` uses the preceding flag to choose a segment. Hit testing, caret positions, selections, decorations and glyph placement share the same baseline. Each directional run applies the font translation separately. A component with zero advance contributes no segment. For an entirely zero-width line the first component's baseline transform maps coordinates directly. For folded baselines, `pointToPath` projects onto each transformed segment and chooses the nearest point. A distance tie favors the later segment. The [layout comparison](../tests/fixtures/FontLayoutProbe.java) covers overlapping and separated parallel runs on horizontal, vertical and oblique axes. The [browser test](../tests/fixtures/BrowserStyles.java) checks hit testing after a half turn and quarter turns with and without advance. As in OpenJDK 25, `TextLayout.isVertical()` returns false even for a rotated baseline.
+- [Horizontal text selection](../tests/compare-font-layout.sh) uses visual caret order to recover UTF-16 ranges, including distinct offsets at the same horizontal position. `TextLayout.hitTestChar` takes the point’s height, run size, slant and optional horizontal bounds into account. Carets and both logical and visual highlights return independent, mutable `GeneralPath` objects with even-odd winding. Highlights follow the visual order of the two carets in each directional span. They clip slanted edges to the supplied rectangle and extend to its edges at line ends. The [browser comparison](../tests/fixtures/BrowserStyles.java) checks these operations in the server-side layout engine.
 - `GraphicAttribute` supports custom subclasses, bounds, outlines and justification information. `ImageGraphicAttribute` draws an image relative to its origin. `ShapeGraphicAttribute` fills or strokes a shape, using its original bounds for layout. Drawing uses the existing `Graphics2D` shape support. [Inline graphics](../tests/compare-font-replacement.sh) use `TextAttribute.CHAR_REPLACEMENT` in a map or attributed iterator. Each replaced UTF-16 unit contributes its own advance, bounds, outline and draw callback. Text measurement and line breaking use the replacement width. The [browser drawing example](../tests/fixtures/BrowserPaintWheel.java) also checks repeated shape replacements in headless mode.
 - `TransformAttribute` copies affine transforms on construction and retrieval. A null or identity transform compares equal to `TransformAttribute.IDENTITY`. Its custom Java serialization format is unavailable.
 - `GlyphMetrics` stores horizontal or vertical advances, side bearings, glyph type and an independent copy of the supplied bounds. [Horizontal glyph vectors](../tests/compare-font-glyphs.sh) return physical glyph metrics and validate glyph indices. Per-glyph justification information is null.
@@ -792,7 +1103,8 @@ image priority, reversed image regions, area copies, XOR and screen queries.
 - For `PropertiesLauncher`, an archive manifest cannot select an absolute external JAR—archive-supplied search paths stay under the launcher home, and absolute external paths must be supplied explicitly at compile time on direct runs.
 - The [PropertiesLauncher wrapper](../tests/compare-boot-wrapper.sh) is selected at compile time from `loader.classLoader` or the `Loader-ClassLoader` manifest attribute. JavaWC tries declared constructors in order of `(ClassLoader)`, `(URL[], ClassLoader)` with an empty array, then `()`. The wrapper becomes the thread context loader before the main class lookup.
 - For `PropertiesLauncher`, the target release and explicitly supplied configuration properties (`loader.home`, `loader.config.name`, `loader.config.location`, `loader.path`, `loader.main`, `loader.classLoader`, `loader.args`, and `loader.system`) are embedded at compile time as defaults in the Wasm artifact; a runtime `-D` overrides the property default without changing the linked classes, and older artifacts must be recompiled to retain these defaults.
-- The runtime does not read the host environment implicitly when resolving `loader.args`; it checks only `-Dloader.args` and explicit environment entries named `loader.args`, `loader_args`, and `LOADER_ARGS`.
+- [PropertiesLauncher configuration](../tests/compare-boot-platform.sh) can use system properties such as `os.arch` and `java.io.tmpdir` in placeholders. Configuration selection uses the compilation host's platform defaults. Argument expansion uses the runtime host's defaults. Use explicit properties when the deployment hosts differ.
+- At launch, `loader.args` checks system properties first, then the guest environment under `loader.args`, `loader_args` and `LOADER_ARGS`. The CLI inherits the host environment by default. Repeated `--allow-env` options restrict it to the listed entries, and `--allow-env ""` clears the list.
 - Compiled Wasm artifacts embed local resources and compile-time launch choices (entry class, archive paths, and configuration selected via `-D` and `--allow-env`); private files and secrets must be kept out of these inputs.
 - Embedded Boot resources use a virtual `/deployment` path in `jar:nested:` URLs and external dependencies use virtual `@external/` origins in the Wasm rather than the original archive path.
 - For Spring Core 7.1.0, the first Wasmtime compilation can take several minutes and use several GiB of memory.
@@ -940,7 +1252,8 @@ memory or the combined size of all instances.
 - [Module loader delegation](../tests/compare-layer-peers.sh) follows readable modules in the same layer and parent layers. The Java 21 and 25 comparisons cover qualified exports, automatic modules, cross-loader inheritance and static calls. Opening a package alone does not add a delegation route. Module-specific `Class.forName` searches only the requested module.
 - [Boot layer conflicts](../tests/compare-layer-boot.sh) are checked by loader identity. Reusing the system loader rejects duplicate names and packages from resolved application modules, including concealed packages in dependency JARs. Java 21 and 25 comparisons cover a retry after rejection and reuse of names on a different loader.
 - [Child layer native access](../tests/compare-native-access.sh) tracks `Controller.enableNativeAccess` on each target module. The Java 25 comparison uses a caller with native access enabled and checks the flag from both archived and dynamically defined classes. Caller warnings and denial for restricted native access remain unsupported. Recompile archives to use the updated module layout.
-- Searching external module paths and discovering runtime-defined providers remain in progress.
+- [Runtime module paths](../tests/compare-layer-path.sh) support `ModuleFinder.of(Path...)` on the guest filesystem. Paths can name modular JARs, automatic JARs, exploded modules or directories of modules. Automatic modules can derive a version from the filename and a main class from the manifest. Each lookup scans path elements on demand and respects `--allow-dir`. The reader indexes names at discovery and opens files through their URLs, so applications must keep these external files accessible at runtime. Custom filesystem providers and updates to a directory after discovery are outside this implementation.
+- Discovering runtime-defined service providers remains in progress.
 - Built-in `java.*` packages (Java 8 profile): `Package` implementation vendor and version identify the JavaWC profile.
 - Resolved module references: report a `javawc:` URI as the location for embedded archives (and `jrt:` for system modules).
 - `ModuleReader`: serves declaration-only virtual `.class` files (system modules expose virtual `.class` entries for registered Rust runtime types and generated `module-info.class`); non-class system resources and general URL handlers remain in progress.
@@ -1023,7 +1336,6 @@ memory or the combined size of all instances.
 - **JSTL validators and diagnostics**: `PermittedTaglibsTLV` and `ScriptFreeTLV` use the runtime StAX reader rather than SAX so malformed XML diagnostics can differ from the reference implementation; invalid locale names can also produce different diagnostics, and `fmt` date/number parsing failures and invalid dynamic types and styles select English or Japanese diagnostics from the default language independently of the parsing locale.
 - **`c:catch` and `jstl-url`**: `c:catch` does not yet reproduce every Jasper exception wrapper or message, and `jstl-url` raises `IllegalArgumentException` on invalid explicit context paths.
 - **`c:import` (local static files)**: On repeated imports of the same static file, Tomcat 11.0.27 can send the final body directly to the page even with `var` set, whereas `javawc` stores the text in the scoped variable.
-- **`c:redirect`**: `javawc` sends a plain-text note in the redirect response body, whereas Tomcat 11.0.27 sends an empty body.
 - **JSTL iteration (`c:forEach`, `c:forTokens`)**: Deferred expressions and full JSP exception mapping for invalid dynamic bounds remain unsupported.
 - **JSTL SQL** — The [transaction](../tests/fixtures/sqlTransaction.jsp) and [data source](../tests/fixtures/sqlSource.jsp) comparisons cover dynamic isolation levels, JDBC URLs, and comma-delimited connection settings after a failed JNDI lookup. An application-provided `InitialContextFactory` can supply a named `DataSource` under `java:comp/env`. The tests cover successful lookup, a null binding, and a wrong type at either lookup step. [Deployment-defined data sources](PLAN.md#managed-data-source) use the application's public no-argument constructor and explicit setter values on first lookup or injection. XML takes precedence over a same-name annotation. A `resource-ref` can inject a same-name DataSource without a `lookup-name`. An explicit `res-type` for this case must be `javax.sql.DataSource`. Names are local to the WAR, including `java:global`. XA, pool settings, explicit transactional participation and isolation settings are rejected. Credentials supplied in definitions remain in the distributed Wasm.
 - **JSTL XML**: For `x:forEach step="2"`, `javawc` visits the first and third nodes as specified by Jakarta Tags, whereas Tags 3.0.1 on Tomcat visits the second and third; XML filters using the SAX reader supplied to the JAXP identity transformer are pending comparison.
@@ -1126,6 +1438,8 @@ memory or the combined size of all instances.
 
 ### HTTP clients
 
+- [HTTP redirects](../tests/compare-http-redirect-views.sh) follow the updated OpenJDK behavior for all supported `HttpClient` profiles. Cross-origin redirects drop `Authorization`, `Cookie`, `Origin`, `Referer` and `Host` from the redirected request. OpenJDK 21.0.2 retained the first four headers in the request history in our comparison. Use a patched reference such as 21.0.13.1 for the Java 21 test. A caller-supplied `Proxy-Authorization` remains visible in the Java request history but is excluded from direct requests to the origin.
+
 - **WASI HTTP component timeouts**: Unlike the archive runtime, the separate WASI HTTP component host defaults each unspecified transport timeout to 600 seconds.
 - **Header size limits**: Setting `jdk.http.maxHeaderSize` to a nonpositive value disables only the Java size check; the underlying transport still enforces its own buffer and field-count limits.
 - [HTTP stream interruption](../tests/compare-http-subscriber-interrupt.sh) uses Flow for synchronous and asynchronous `BodyHandlers.ofInputStream()`, `BodySubscribers.ofInputStream()` and `ofLines()`. When interrupted while waiting for the next buffer list, Java 11 and 17 clear the flag and resume reading. Java 11 also inherits the zero result of `InputStream.available()` and acquires a buffer before checking the destination range. Java 21 and 25 cancel the subscription, restore the flag and throw `IOException` caused by `InterruptedException`. A subsequent read on a cancelled direct HTTP/1.1 stream reports the byte count or chunk parser state. [HTTP/2 stream interruption](../tests/fixtures/Http2StreamInterruptProbe.java) leaves the connection reusable in all four profiles. Java 11 and 17 consume the remaining data. Java 21 and 25 reset the stream with CANCEL. Only Java 25 reports the stream ID on the next read. Comparisons cover HTTP/1.1, h2c and HTTP/2 over TLS.
@@ -1139,8 +1453,8 @@ memory or the combined size of all instances.
 - **SOCKS4 and SOCKS5 null-password fallback username**: Uses the guest `user.name`, which defaults to `javawc` (overridable with `-Duser.name`) and never reads the host account.
 - **Java 25 `jdk.includeInExceptions`**: Java 25 applications must be recompiled to enable the HTTP request validation check.
 - **`HttpClient.Builder.proxy()`**: Desktop proxy discovery remains in progress.
-- **`HttpClient` cookie legacy expiry date parsing**: Locale-specific time zone names and preference for the caller's current zone when an English name is ambiguous remain incomplete.
-- **`HttpClient` cookie ordering on Java 8 and 11**: For large lists of mixed-name cookies, merge order can differ from the runtime's binary insertion order because the Java 8 and 11 comparators only compare paths for identically named cookies.
+- **Legacy time zone names** — `HttpCookie` parses legacy expiry dates in US English and uses the current default time zone to resolve ambiguous labels such as CST and IST after checking GMT. `SimpleDateFormat` checks its calendar first. Fallback matching outside those preferred zones still has limited coverage for non-English names.
+- [Cookie ordering](../tests/fixtures/HttpCookieMergeProbe.java) follows the target release. Java 8 and 11 compare paths only for cookies with the same name. The runtime reproduces OpenJDK's run merging and can throw `IllegalArgumentException` when the comparator violates its contract. Java 17 and later order cookies by descending path length and then by creation time.
 - **HTTP/1.1 case variants of `HEAD`** preserve the method spelling and yield an empty body. If the transport expects unread body bytes for a method such as `HeAd`, JavaWC closes that connection and may reuse fewer connections than OpenJDK.
 - **`HttpClient` HTTP/1.1 case-variant methods such as `connect`**: JavaWC omits the zero content length on empty requests and keeps HTTP framing on nonempty bodies so the receiver can identify the end of the request, whereas tested OpenJDK versions omitted the length even for a fixed-size body.
 - **HTTP/1.1 framing**: JavaWC enforces HTTP/1.1 framing when later JDKs tolerate malformed delimiters or trailers.
@@ -1262,7 +1576,7 @@ memory or the combined size of all instances.
 - `ZoneRules`: `getStandardOffset`, `getDaylightSavings`, and `isDaylightSavings` estimate the standard offset from nearby seasonal transitions in TZif data, so historical changes to the base offset can differ from OpenJDK.
 - Time-zone database and custom zone providers: bundled time-zone database revisions may differ from the installed JDK; provider registration is explicit, while service discovery and some custom-zone conversions remain open.
 - `HijrahDate` / `HijrahChronology`: separately configured variants are unsupported; only the default Umm al-Qura calendar (AH 1300–1600) is supported.
-- `DateTimeFormatter`: long time-zone names remain incomplete; `formatTo` buffers formatted text before writing to the `Appendable` (leaving a destination `StringBuilder` unchanged on failure instead of a partial prefix); partial-date `DateTimeException` field-name order can differ from OpenJDK's map iteration order; and `parse` with application-defined `Chronology` providers uses the JDK 21 cause message when parsing text fields across all target JDK profiles.
+- `DateTimeFormatter`: long time-zone names remain incomplete; partial-date `DateTimeException` field-name order can differ from OpenJDK's map iteration order; and `parse` with application-defined `Chronology` providers uses the JDK 21 cause message when parsing text fields across all target JDK profiles.
 - `ConstantDescs` and boxed constant descriptor values: bootstrap method handles, dynamic `null` and boolean constants, and boxed types requiring dynamic constant descriptors (other than `int`, `long`, `float`, `double`, and `String`) remain unsupported.
 - Class-File API (`CodeBuilder`): class generation and modification remain in progress.
 

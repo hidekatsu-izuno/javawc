@@ -262,9 +262,18 @@ pub(super) fn emit<R: Read + Seek>(
             c.extend([W::ArrayNewDefault(l.classes.load(ROW)?), set(class, BUFFER)]);
             threads::store(class, 0, INSERT, W::I32Const(1), c)
         }
-        "moveToCurrentRow" | "cancelRowUpdates" => {
+        "moveToCurrentRow" => {
+            field(class, INSERT, 0, c);
+            c.push(W::If(BlockType::Empty));
             threads::store(class, 0, BUFFER, NIL, c);
-            threads::store(class, 0, INSERT, W::I32Const(0), c)
+            threads::store(class, 0, INSERT, W::I32Const(0), c);
+            c.push(W::End);
+        }
+        "cancelRowUpdates" => {
+            field(class, INSERT, 0, c);
+            reject(l, c);
+            valid(class, l, c)?;
+            threads::store(class, 0, BUFFER, NIL, c);
         }
         "insertRow" => {
             field(class, INSERT, 0, c);
@@ -316,10 +325,10 @@ pub(super) fn emit<R: Read + Seek>(
             ])
         }
         "updateRow" | "refreshRow" | "setOriginalRow" => {
+            field(class, INSERT, 0, c);
+            reject(l, c);
             valid(class, l, c)?;
             if name == "setOriginalRow" {
-                field(class, INSERT, 0, c);
-                reject(l, c);
                 flag(class, l, c)?;
                 c.extend([W::I32Const(4), W::I32And, W::If(BlockType::Empty)]);
                 remove_current(class, l, c)?;
@@ -333,7 +342,7 @@ pub(super) fn emit<R: Read + Seek>(
             };
             if name == "updateRow" {
                 field(class, BUFFER, 0, c);
-                c.extend([W::RefIsNull, W::If(BlockType::Empty), W::Return, W::End])
+                c.extend([W::RefIsNull, W::I32Eqz, W::If(BlockType::Empty)]);
             }
             field(class, target, 0, c);
             field(class, POS, 0, c);
@@ -377,18 +386,44 @@ pub(super) fn emit<R: Read + Seek>(
                 l,
                 c,
             )?;
-            notify(class, "notifyRowChanged", l, c)?;
+            if name == "updateRow" {
+                // A no-op update still notifies listeners, without marking the row dirty.
+                c.push(W::End);
+                notify(class, "notifyRowChanged", l, c)?;
+            }
         }
         "undoInsert" | "undoUpdate" => {
+            if name == "undoInsert" {
+                field(class, INSERT, 0, c);
+                reject(l, c);
+            }
             valid(class, l, c)?;
             flag(class, l, c)?;
             c.extend([W::I32Const(1), W::I32And, W::I32Eqz]);
             reject(l, c);
             remove_current(class, l, c)?;
+            threads::store(class, 0, BUFFER, NIL, c);
             notify(class, "notifyRowChanged", l, c)?;
         }
         "deleteRow" | "undoDelete" => {
+            if name == "undoDelete" {
+                field(class, rowbase::DELETED, 0, c);
+                c.extend([W::I32Eqz, W::If(BlockType::Empty), W::Return, W::End]);
+            }
+            field(class, INSERT, 0, c);
+            reject(l, c);
             valid(class, l, c)?;
+            if name == "undoDelete" {
+                flag(class, l, c)?;
+                c.extend([
+                    W::I32Const(4),
+                    W::I32And,
+                    W::I32Eqz,
+                    W::If(BlockType::Empty),
+                    W::Return,
+                    W::End,
+                ]);
+            }
             change_flag(class, if name == "deleteRow" { 4 } else { !4 }, l, c)?;
             notify(class, "notifyRowChanged", l, c)?;
         }

@@ -20,6 +20,7 @@ impl Decimal {
         let mut decimal = Decimal::compile("0")?;
         decimal.max_integer = 309;
         decimal.compact = Some(Arc::new(Compact {
+            description: format!("{base}\", compact patterns: \"[{}]", inputs.join(", ")),
             release,
             fallback: Some(fallback),
             rules: Cow::Owned(normalize(rules)?),

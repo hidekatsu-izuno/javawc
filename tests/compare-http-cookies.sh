@@ -14,7 +14,7 @@ if [[ ${1:-} == --loopback ]]; then
     shift
 fi
 if (( $# == 0 )); then
-    set -- HttpCookieStoreProbe HttpCookieParseProbe HttpCookieOrderProbe
+    set -- HttpCookieStoreProbe HttpCookieParseProbe HttpCookieZoneProbe HttpCookieOrderProbe HttpCookieMergeProbe
     if ((version >= 11)); then set -- "$@" HttpCookieManagerProbe; fi
 fi
 for probe in "$@"; do

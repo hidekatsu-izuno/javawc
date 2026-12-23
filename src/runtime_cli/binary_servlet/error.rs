@@ -191,7 +191,7 @@ impl Exchange {
     }
 }
 
-fn escape_html(text: &str, output: &mut String) {
+pub(super) fn escape_html(text: &str, output: &mut String) {
     for character in text.chars() {
         output.push_str(match character {
             '&' => "&amp;",

@@ -308,6 +308,39 @@ if [[ ${1:-} == --jar-relative-resources ]]; then
     exit 0
 fi
 
+if [[ ${1:-} == --manifest-file-names ]]; then
+    mkdir -p "$work/"{classes,removed,dir}
+    javac --release 8 -Xlint:-options -d "$work/classes" tests/fixtures/ManifestClassPathProbe.java
+    # On Unix the literal backslash names a different JAR from the path with a slash.
+    echo L >"$work/classes/manifest-path.txt"
+    echo 'Class-Path: dir/%2E./helper.jar' >"$work/library.mf"
+    jar cfm "$work/dir\lib.jar" "$work/library.mf" -C "$work/classes" ArchiveLibrary.class -C "$work/classes" manifest-path.txt
+    echo H >"$work/classes/manifest-path.txt"
+    jar cf "$work/helper.jar" -C "$work/classes" ArchiveHelper.class -C "$work/classes" manifest-path.txt
+    echo D >"$work/classes/manifest-path.txt"
+    jar cf "$work/dir/lib.jar" -C "$work/classes" manifest-path.txt
+    echo X >"$work/classes/manifest-path.txt"
+    jar cf "$work/skip.jar" -C "$work/classes" manifest-path.txt
+    echo U >"$work/classes/manifest-path.txt"
+    jar cf "$work/日本.jar" -C "$work/classes" manifest-path.txt
+    echo P >"$work/classes/manifest-path.txt"
+    jar cf "$work/%61.jar" -C "$work/classes" manifest-path.txt
+    # A literal .. is resolved before opening files. Encoded dots are decoded later.
+    # Distinct spellings of the same local file retain separate search positions.
+    paths='dir\lib.jar absent/%2e%2E/skip.jar absent/../dir/lib.jar dir/lib.jar'
+    paths+=' dir%5Clib.jar dir%5clib.jar dir\lib.jar 日本.jar %E6%97%A5%E6%9C%AC.jar %2561.jar'
+    paths+=" file://localhost$work/dir/lib.jar"
+    printf 'Class-Path: %s\n' "$paths" >"$work/app.mf"
+    jar cefm ManifestClassPathProbe "$work/app.jar" "$work/app.mf" -C "$work/classes" ManifestClassPathProbe.class
+    "$reference_java" -jar "$work/app.jar" >"$work/reference"
+    "$cli" compile --java-version "$version" "$work/app.jar" -o "$work/app.wasm"
+    mv "$work/"*.jar "$work/dir" "$work/removed/"
+    "$cli" run "$work/app.wasm" -- >"$work/actual"
+    diff -u "$work/reference" "$work/actual"
+    echo "PASS manifest file names (Java $version)"
+    exit 0
+fi
+
 if [[ ${1:-} == --manifest-queries ]]; then
     mkdir -p "$work/"{classes,removed}
     javac --release 8 -Xlint:-options -d "$work/classes" tests/fixtures/ManifestClassPathProbe.java
@@ -1967,6 +2000,10 @@ if [[ ${1:-} == --initialization-failure ]]; then
     release=8
     compare_probe InitializationFailureProbe
     compare_probe InitializationReentryProbe
+    compare_probe WrapperCauseProbe
+    compare_probe ThrowableMutationProbe
+    compare_probe ThrowablePrintProbe
+    compare_probe PrintStreamMonitorProbe
     compare_probe ThrowableCauseProbe
     if (( version >= 11 )); then
         release=11
@@ -2338,6 +2375,7 @@ fi
 
 if [[ ${1:-} == --print-writer ]]; then
     release=8 compare_probe PrintWriterProbe
+    release=8 compare_probe PrintWriterIdentityProbe
     release=8 compare_probe PrintWriterFormatProbe
     exit 0
 fi
@@ -3286,6 +3324,7 @@ if [[ ${1:-} == --date-fields ]]; then
     release=8
     compare_probe LegacyDateFieldsProbe
     compare_probe LegacyDateParseProbe
+    compare_probe LegacyZonePreferenceProbe
     compare_probe SqlDateTimeProbe
     exit 0
 fi
@@ -3295,6 +3334,7 @@ if [[ ${1:-} == --date-styles ]]; then
     compare_probe DateStyleProbe
     compare_probe DateFormatParseProbe
     compare_probe LegacyDateParseProbe
+    compare_probe LegacyZonePreferenceProbe
     compare_probe FormatterLocaleProbe
     compare_probe FormatterChronologyProbe
     compare_probe OffsetParseProbe

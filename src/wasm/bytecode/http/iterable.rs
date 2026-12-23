@@ -8,7 +8,7 @@ use wasm_encoder::{BlockType, HeapType, Instruction as W, ValType};
 use crate::{
     java::classfile::MethodRef,
     wasm::bytecode::{
-        Body, concat,
+        Body,
         documents::{field, nonnull},
         exceptions::{self, Builtin, PAYLOAD, TAG},
         link::{Linker, NULL_REF},
@@ -23,6 +23,7 @@ const ARRAY: u32 = 2;
 const OFFSET: u32 = 3;
 const DEMAND: u32 = 4;
 const PHASE: u32 = 5;
+const ERROR: u32 = 6;
 
 const IDLE: i32 = 0;
 const DRAINING: i32 = 1;
@@ -93,6 +94,7 @@ pub(super) fn subscription<R: Read + Seek>(linker: &mut Linker<R>, code: &mut Ve
         W::I32Const(0),
         W::I64Const(0),
         W::I32Const(IDLE),
+        W::RefNull(NULL_REF),
         W::StructNew(linker.builtin_instance(Builtin::Http(Class::IterableSubscription))),
     ]);
 }
@@ -218,6 +220,7 @@ fn request<R: Read + Seek>(
     const TOTAL: u32 = 7;
     const MORE: u32 = 8;
     const BUFFER_SIZE: u32 = 9;
+    const READING: u32 = 10;
     code.extend(super::emit::buffer_size(linker));
     code.push(W::LocalSet(BUFFER_SIZE));
     let calls = IteratorCalls::link(linker)?;
@@ -246,7 +249,9 @@ fn request<R: Read + Seek>(
         W::I64LeS,
         W::If(BlockType::Empty),
     ]);
-    set(class, DEMAND, [W::I64Const(-1)], code);
+    code.extend([W::LocalGet(0), W::RefCastNonNull(HeapType::Concrete(class))]);
+    super::stream_publisher::invalid_demand(VALUE, linker, code)?;
+    code.push(put(class, ERROR));
     code.push(W::Else);
     field(class, DEMAND, 0, code);
     code.extend([W::LocalGet(1), W::I64Add, W::LocalSet(TOTAL)]);
@@ -271,39 +276,43 @@ fn request<R: Read + Seek>(
     code.push(W::LocalSet(ITER));
 
     exceptions::open_catch(code);
+    // PullPublisher processes a scheduled error before starting a drain.
+    // Reentrant demand is accumulated by request() while onNext is running.
     code.push(W::Loop(BlockType::Empty));
-    phase_is(class, ENDED, code);
-    code.extend([W::If(BlockType::Empty), W::Return, W::End]);
     demand_failed(class, code);
     code.push(W::If(BlockType::Empty));
-    let illegal = linker.exception(Builtin::IllegalArgumentException);
-    let message = concat::word("non-positive subscription request", linker);
-    code.extend(exceptions::new_throwable(
-        illegal,
-        W::RefNull(NULL_REF),
-        W::Call(message),
-        true,
-    ));
-    code.extend([W::Throw(TAG), W::End]);
+    end(class, code);
+    field(class, SUBSCRIBER, 0, code);
+    field(class, ERROR, 0, code);
+    code.extend([W::Call(on_error), W::Return, W::End]);
 
     let cast = || W::RefCastNonNull(HeapType::Concrete(calls.bytes));
+    code.extend([W::Block(BlockType::Empty), W::Loop(BlockType::Empty)]);
+    field(class, DEMAND, 0, code);
+    code.extend([W::I64Eqz, W::BrIf(1)]);
+    code.extend([W::LocalGet(0), W::RefCastNonNull(HeapType::Concrete(class))]);
+    field(class, DEMAND, 0, code);
+    code.extend([W::I64Const(1), W::I64Sub, put(class, DEMAND)]);
+    phase_is(class, ENDED, code);
+    code.push(W::BrIf(1));
     field(class, ARRAY, 0, code);
     code.extend([W::LocalTee(VALUE), W::RefIsNull, W::If(BlockType::Empty)]);
+    // Only the iterator accesses inside the demand loop report failures
+    // via onError on Java 17+. Callbacks and the final probe propagate.
+    if linker.classes.target_release() >= 17 {
+        code.extend([W::I32Const(1), W::LocalSet(READING)]);
+    }
     nonnull(ITER, linker, code);
     code.extend([
         W::LocalGet(ITER),
         W::Call(calls.has_next),
-        W::LocalSet(MORE),
+        W::I32Eqz,
+        W::BrIf(2),
+        // Empty arrays are skipped within a single next() operation.
+        // The last empty array is delivered as a zero-length buffer.
+        W::Loop(BlockType::Empty),
     ]);
-    interrupted(class, 1, code);
-    code.extend([W::LocalGet(MORE), W::I32Eqz, W::If(BlockType::Empty)]);
-    end(class, code);
-    field(class, SUBSCRIBER, 0, code);
-    code.extend([W::Call(on_complete), W::Return, W::End]);
-
-    wait_for_demand(class, code);
     calls.take(ITER, VALUE, linker, code);
-    interrupted(class, 1, code);
     code.extend([
         W::LocalGet(VALUE),
         cast(),
@@ -313,11 +322,12 @@ fn request<R: Read + Seek>(
         W::If(BlockType::Empty),
         W::LocalGet(ITER),
         W::Call(calls.has_next),
-        W::BrIf(2),
+        W::BrIf(1),
         W::End,
+        W::End,
+        W::I32Const(0),
+        W::LocalSet(READING),
     ]);
-    interrupted(class, 1, code);
-
     // Snapshot multi-buffer arrays before the first callback. Later demand
     // continues from that snapshot even if the publisher's source is mutated.
     code.extend([
@@ -343,7 +353,6 @@ fn request<R: Read + Seek>(
     set(class, OFFSET, [W::I32Const(0)], code);
     code.push(W::End);
 
-    wait_for_demand(class, code);
     code.extend([W::LocalGet(VALUE), cast(), W::ArrayLen]);
     field(class, OFFSET, 0, code);
     code.extend([
@@ -378,9 +387,6 @@ fn request<R: Read + Seek>(
     code.extend([W::LocalGet(0), W::RefCastNonNull(HeapType::Concrete(class))]);
     field(class, OFFSET, 0, code);
     code.extend([W::LocalGet(COUNT), W::I32Add, put(class, OFFSET), W::End]);
-    code.extend([W::LocalGet(0), W::RefCastNonNull(HeapType::Concrete(class))]);
-    field(class, DEMAND, 0, code);
-    code.extend([W::I64Const(1), W::I64Sub, put(class, DEMAND)]);
     field(class, SUBSCRIBER, 0, code);
     code.extend([
         W::LocalGet(COPY),
@@ -390,7 +396,32 @@ fn request<R: Read + Seek>(
         W::Call(on_next),
         W::Br(0),
         W::End,
+        W::End,
+        // PullTask checks hasNext again after the drain, even on cancel.
+        // A queued buffer satisfies this check without polling the source.
+        W::I32Const(0),
+        W::LocalSet(READING),
+        W::LocalGet(REMAINING),
+        W::LocalGet(COUNT),
+        W::I32GtU,
+        W::If(BlockType::Result(ValType::I32)),
+        W::I32Const(1),
+        W::Else,
+        W::LocalGet(ITER),
+        W::Call(calls.has_next),
+        W::End,
+        W::LocalSet(MORE),
     ]);
+    phase_is(class, ENDED, code);
+    code.extend([W::If(BlockType::Empty), W::Return, W::End]);
+    code.extend([W::LocalGet(MORE), W::I32Eqz, W::If(BlockType::Empty)]);
+    end(class, code);
+    field(class, SUBSCRIBER, 0, code);
+    code.extend([W::Call(on_complete), W::Return, W::End]);
+    demand_failed(class, code);
+    code.push(W::BrIf(0));
+    set(class, PHASE, [W::I32Const(IDLE)], code);
+    code.extend([W::Return, W::End]);
     exceptions::close_catch(code);
 
     code.push(W::LocalSet(VALUE));
@@ -401,6 +432,9 @@ fn request<R: Read + Seek>(
         W::Throw(TAG),
         W::End,
     ]);
+    code.extend([W::LocalGet(READING), W::I32Eqz, W::If(BlockType::Empty)]);
+    set(class, PHASE, [W::I32Const(IDLE)], code);
+    code.extend([W::LocalGet(VALUE), W::Throw(TAG), W::End]);
     end(class, code);
     field(class, SUBSCRIBER, 0, code);
     code.extend([W::LocalGet(VALUE), W::Call(on_error)]);
@@ -413,25 +447,13 @@ fn request<R: Read + Seek>(
         ValType::I64,
         ValType::I32,
         ValType::I32,
+        ValType::I32,
     ])
 }
 
-fn wait_for_demand(class: u32, code: &mut Vec<W<'static>>) {
-    field(class, DEMAND, 0, code);
-    code.extend([W::I64Eqz, W::If(BlockType::Empty)]);
-    set(class, PHASE, [W::I32Const(IDLE)], code);
-    code.extend([W::Return, W::End]);
-}
-
-fn interrupted(class: u32, loop_depth: u32, code: &mut Vec<W<'static>>) {
-    phase_is(class, ENDED, code);
-    demand_failed(class, code);
-    code.extend([W::I32Or, W::BrIf(loop_depth)]);
-}
-
 fn demand_failed(class: u32, code: &mut Vec<W<'static>>) {
-    field(class, DEMAND, 0, code);
-    code.extend([W::I64Const(0), W::I64LtS]);
+    field(class, ERROR, 0, code);
+    code.extend([W::RefIsNull, W::I32Eqz]);
 }
 
 fn phase_is(class: u32, phase: i32, code: &mut Vec<W<'static>>) {

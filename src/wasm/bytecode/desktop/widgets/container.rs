@@ -4,6 +4,8 @@ use crate::wasm::bytecode::documents::virtual_call_from;
 use W::*;
 const E: BlockType = BlockType::Empty;
 const OWNER: Builtin = Builtin::Desktop(Container);
+pub(super) const MOVE: &str = "(Ljava/awt/Container;Ljava/awt/Component;Ljava/lang/Object;I)V";
+pub(super) const DETACH: &str = "(Ljava/awt/Container;Ljava/awt/Component;)V";
 const REMOVE: &str = "(Ljava/awt/Component;)V";
 pub(super) const LISTENERS: u32 = 44;
 pub(super) const ADD: &str = "(Ljava/awt/Component;Ljava/lang/Object;I)V";
@@ -12,6 +14,9 @@ pub(super) const ADD: &str = "(Ljava/awt/Component;Ljava/lang/Object;I)V";
 pub(in crate::wasm::bytecode) enum Op {
     Add(bool, bool, bool),
     Insert,
+    Count,
+    SetOrder,
+    Move,
     Ancestor,
     All,
     Clear,
@@ -26,11 +31,16 @@ pub(super) fn notify<R: Read + Seek>(
     c: &mut Vec<W<'static>>,
 ) -> Result<()> {
     let class = l.classes.load_builtin(OWNER);
-    routing::enabled(class, 0, LISTENERS, c);
+    routing::enabled(class, 0, LISTENERS, l, c);
     c.extend([
-        If(E), LocalGet(0), LocalGet(0), I32Const(if added { 300 } else { 301 }),
-        LocalGet(child), StructNew(l.builtin_instance(Builtin::Desktop(ContainerEvent))),
-        Call(routing::send(l)?), End,
+        If(E),
+        LocalGet(0),
+        LocalGet(0),
+        I32Const(if added { 300 } else { 301 }),
+        LocalGet(child),
+        StructNew(l.builtin_instance(Builtin::Desktop(ContainerEvent))),
+        Call(routing::send(l)?),
+        End,
     ]);
     hierarchy::parent_changed(child, l, c)
 }
@@ -82,9 +92,26 @@ impl Op {
                     c.push(LocalGet(child));
                 }
             }
-            Self::Insert => {
+            Self::Count => c.extend([
+                LocalGet(0),
+                Call(virtual_call(OWNER, "countComponents", "()I", l)?),
+            ]),
+            Self::SetOrder => c.extend([
+                LocalGet(0),
+                LocalGet(1),
+                NIL,
+                LocalGet(2),
+                Call(static_call(class, OWNER, "moveChild", MOVE, l)?),
+            ]),
+            Self::Insert | Self::Move => {
+                let moving = matches!(self, Self::Move);
                 null_check(l, c);
-                c.extend([LocalGet(3), I32Const(-1), I32LtS, LocalGet(3)]);
+                c.extend([
+                    LocalGet(3),
+                    I32Const(if moving { 0 } else { -1 }),
+                    I32LtS,
+                    LocalGet(3),
+                ]);
                 field(component, COUNT, 0, c);
                 c.extend([
                     I32GtS,
@@ -108,18 +135,32 @@ impl Op {
                 reject(l, c);
                 field(component, PARENT, 4, c);
                 c.extend([LocalTee(4), RefIsNull, I32Eqz, BrIf(0), End]);
+                if moving {
+                    reorder(component, l, c)?;
+                }
                 let remove = virtual_call(OWNER, "remove", REMOVE, l)?;
                 field(component, PARENT, 1, c);
-                c.extend([
-                    LocalTee(4),
-                    RefIsNull,
-                    I32Eqz,
-                    If(E),
-                    LocalGet(4),
-                    LocalGet(1),
-                    Call(remove),
-                    LocalGet(3),
-                ]);
+                c.extend([LocalTee(4), RefIsNull, I32Eqz, If(E)]);
+                if moving {
+                    // The server can retain the peer and its browser ID across a
+                    // reparent within one display. Detach it only when necessary.
+                    field(component, hierarchy::PEER, 1, c);
+                    field(component, hierarchy::PEER, 0, c);
+                    c.extend([
+                        I32Eqz,
+                        I32And,
+                        If(E),
+                        LocalGet(1),
+                        Call(virtual_call(COMPONENT, "removeNotify", "()V", l)?),
+                        End,
+                        LocalGet(4),
+                        LocalGet(1),
+                        Call(static_call(class, OWNER, "detachChild", DETACH, l)?),
+                    ]);
+                } else {
+                    c.extend([LocalGet(4), LocalGet(1), Call(remove)]);
+                }
+                c.extend([LocalGet(3)]);
                 field(component, COUNT, 0, c);
                 c.push(I32GtS);
                 reject(l, c);
@@ -152,46 +193,19 @@ impl Op {
                 }
                 layout::register(true, 1, 4, l, c)?;
                 put(component, 1, PARENT, LocalGet(0), c);
-                // A negative index appends in constant time. For insertion, find
-                // the predecessor and retain both links before overwriting them.
-                c.extend([LocalGet(3), I32Const(-1), I32Eq, If(E)]);
-                field(component, LAST, 0, c);
-                c.extend([LocalSet(4), Else, NIL, LocalSet(4)]);
-                field(component, FIRST, 0, c);
-                c.extend([
-                    LocalSet(5),
-                    Block(E),
-                    Loop(E),
-                    LocalGet(3),
-                    I32Eqz,
-                    BrIf(1),
-                    LocalGet(5),
-                    LocalSet(4),
-                ]);
-                field(component, NEXT, 5, c);
-                c.extend([
-                    LocalSet(5),
-                    LocalGet(3),
-                    I32Const(1),
-                    I32Sub,
-                    LocalSet(3),
-                    Br(0),
-                    End,
-                    End,
-                    End,
-                ]);
-                put(component, 1, NEXT, LocalGet(5), c);
-                c.extend([LocalGet(4), RefIsNull, If(E)]);
-                put(component, 0, FIRST, LocalGet(1), c);
-                c.push(Else);
-                put(component, 4, NEXT, LocalGet(1), c);
-                c.extend([End, LocalGet(5), RefIsNull, If(E)]);
-                put(component, 0, LAST, LocalGet(1), c);
-                c.extend([End, LocalGet(0), cast(component)]);
+                insert(component, c);
+                c.extend([LocalGet(0), cast(component)]);
                 field(component, COUNT, 0, c);
                 c.extend([I32Const(1), I32Add, store(component, COUNT)]);
+                if moving {
+                    field(component, hierarchy::PEER, 1, c);
+                    c.extend([I32Eqz, If(E)]);
+                }
                 hierarchy::child_peer(1, true, l, c)?;
-                custom::child(true, 1, 4, l, c)?;
+                if moving {
+                    c.push(End);
+                }
+                custom::child(true, moving, 1, 4, l, c)?;
                 notify(true, 1, l, c)?;
                 return Ok(vec![PAYLOAD, PAYLOAD, ValType::I32]);
             }
@@ -270,4 +284,122 @@ impl Op {
         }
         Ok(vec![])
     }
+}
+
+// Both addImpl and moveChild receive the child in local 1 and index in 3.
+// Locals 4 and 5 are scratch references to adjacent siblings.
+fn insert(component: u32, c: &mut Vec<W<'static>>) {
+    c.push(NIL);
+    c.push(LocalSet(5));
+    // A negative index appends in constant time. For insertion, find
+    // the predecessor and retain both links before overwriting them.
+    c.extend([LocalGet(3), I32Const(-1), I32Eq, If(E)]);
+    field(component, LAST, 0, c);
+    c.extend([LocalSet(4), Else, NIL, LocalSet(4)]);
+    field(component, FIRST, 0, c);
+    c.extend([
+        LocalSet(5),
+        Block(E),
+        Loop(E),
+        LocalGet(3),
+        I32Eqz,
+        BrIf(1),
+        LocalGet(5),
+        LocalSet(4),
+    ]);
+    field(component, NEXT, 5, c);
+    c.extend([
+        LocalSet(5),
+        LocalGet(3),
+        I32Const(1),
+        I32Sub,
+        LocalSet(3),
+        Br(0),
+        End,
+        End,
+        End,
+    ]);
+    put(component, 1, NEXT, LocalGet(5), c);
+    c.extend([LocalGet(4), RefIsNull, If(E)]);
+    put(component, 0, FIRST, LocalGet(1), c);
+    c.push(Else);
+    put(component, 4, NEXT, LocalGet(1), c);
+    c.extend([End, LocalGet(5), RefIsNull, If(E)]);
+    put(component, 0, LAST, LocalGet(1), c);
+    c.push(End);
+}
+
+fn reorder<R: Read + Seek>(
+    component: u32,
+    l: &mut Linker<R>,
+    c: &mut Vec<W<'static>>,
+) -> Result<()> {
+    // Find each enclosing Window. Two detached trees both have a null window.
+    let window = l.classes.load_builtin(Builtin::Desktop(Window));
+    for node in [0, 1] {
+        let tmp = 4 + node;
+        c.extend([
+            LocalGet(node),
+            LocalSet(tmp),
+            Block(E),
+            Loop(E),
+            LocalGet(tmp),
+            RefTestNonNull(HeapType::Concrete(window)),
+            BrIf(1),
+        ]);
+        field(component, PARENT, tmp, c);
+        c.extend([LocalTee(tmp), RefIsNull, I32Eqz, BrIf(0), End, End]);
+    }
+    c.extend([LocalGet(4), LocalGet(5), RefEq, I32Eqz]);
+    reject(l, c);
+    field(component, PARENT, 1, c);
+    c.extend([LocalGet(0), RefEq, If(E)]);
+    field(component, COUNT, 0, c);
+    c.extend([LocalGet(3), I32Eq]);
+    reject(l, c);
+    // Relink in place. Keep layout constraints, peer and child count intact.
+    c.extend([NIL, LocalSet(4)]);
+    field(component, FIRST, 0, c);
+    c.extend([
+        LocalSet(5),
+        Block(E),
+        Loop(E),
+        LocalGet(5),
+        LocalGet(1),
+        RefEq,
+        BrIf(1),
+        LocalGet(5),
+        LocalSet(4),
+    ]);
+    field(component, NEXT, 5, c);
+    c.extend([
+        LocalSet(5),
+        LocalGet(6),
+        I32Const(1),
+        I32Add,
+        LocalSet(6),
+        Br(0),
+        End,
+        End,
+        LocalGet(6),
+        LocalGet(3),
+        I32Eq,
+        If(E),
+        Return,
+        End,
+    ]);
+    field(component, NEXT, 1, c);
+    c.extend([LocalSet(5), LocalGet(4), RefIsNull, If(E)]);
+    put(component, 0, FIRST, LocalGet(5), c);
+    c.push(Else);
+    put(component, 4, NEXT, LocalGet(5), c);
+    c.extend([End, LocalGet(5), RefIsNull, If(E)]);
+    put(component, 0, LAST, LocalGet(4), c);
+    c.push(End);
+    insert(component, c);
+    put(component, 0, LAYOUT_VALID, I32Const(0), c);
+    validation::if_valid(0, l, c)?;
+    hierarchy::changed(1, 1400, l, c)?;
+    c.extend([Return, End]);
+    Ok(())
 }

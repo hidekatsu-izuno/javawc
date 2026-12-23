@@ -282,7 +282,9 @@ impl Method {
                 for i in 2..formatters::DECIMAL {
                     field(class, i, 0, c);
                 }
-                c.extend([LocalGet(1), StructNew(class)]);
+                c.push(LocalGet(1));
+                field(class, formatters::RESOLVER_FIELDS, 0, c);
+                c.push(StructNew(class));
             }
         }
         Ok(vec![])

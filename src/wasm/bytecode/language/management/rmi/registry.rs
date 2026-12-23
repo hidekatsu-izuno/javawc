@@ -853,115 +853,22 @@ impl Action {
         if !naming {
             c.push(W::End);
         }
-        // Apply incoming registry mutations on the store thread. No WasmGC
-        // object escapes to a network task. Keep local-only object identity.
-        let chars = l.classes.load("[C")?;
-        let change = endpoint.socket;
-        c.extend([
-            W::Block(BlockType::Empty),
-            W::LocalGet(bindings),
-            W::RefIsNull,
-            W::BrIf(0),
-            W::Loop(BlockType::Empty),
-            W::LocalGet(port),
-            W::I32Const(0),
-            W::ArrayNewDefault(chars),
-            W::Call(l.import(Import::RmiChange)),
-            W::LocalSet(index),
-            W::LocalSet(tcp_port),
-            W::LocalSet(host),
-            W::LocalTee(change),
-            W::RefIsNull,
-            W::BrIf(1),
-            W::LocalGet(change),
-            cast(chars),
-            W::StructNew(string),
-            W::LocalSet(tmp),
-            W::LocalGet(tcp_port),
-            W::If(BlockType::Empty),
-            W::LocalGet(bindings),
-            W::LocalGet(tmp),
-            W::I32Const(-2),
-            W::RefNull(NULL_REF),
-            W::LocalGet(host),
-            W::LocalGet(tcp_port),
-            W::LocalGet(index),
-            W::If(BlockType::Result(PAYLOAD)),
-            W::StructNewDefault(l.builtin_instance(network::TLS_FACTORY)),
-            W::Else,
-            W::RefNull(NULL_REF),
-            W::End,
-            W::StructNew(ty),
-            W::Call(virtual_call(MAP, "put", PUT, l)?),
-            W::Drop,
-            W::Else,
-            W::LocalGet(bindings),
-            W::LocalGet(tmp),
-            W::Call(virtual_call(MAP, "remove", GET, l)?),
-            W::Drop,
-            W::End,
-            W::Br(0),
-            W::End,
-            W::End,
-        ]);
-        if set || self == Self::Unbind {
-            // Check for conflicts under the same lock as incoming writes.
-            let chars = l.classes.load("[C")?;
+        // All mutations are local to the guest. No network shadow copy.
+        if matches!(self, Self::Bind | Self::Unbind) {
             c.extend([
-                W::RefNull(NULL_REF),
-                W::LocalSet(host),
-                W::I32Const(if set { 0 } else { -1 }),
-                W::LocalSet(tcp_port),
-                W::I32Const(0),
-                W::LocalSet(index),
+                W::LocalGet(bindings),
+                W::LocalGet(name),
+                W::Call(virtual_call(
+                    MAP,
+                    "containsKey",
+                    "(Ljava/lang/Object;)Z",
+                    l,
+                )?),
             ]);
-            if set {
-                let value = name + 1;
-                let tls = l.classes.load_builtin(network::TLS_FACTORY);
-                c.extend([
-                    W::Block(BlockType::Empty),
-                    W::LocalGet(value),
-                    W::RefTestNonNull(wasm_encoder::HeapType::Concrete(ty)),
-                    W::I32Eqz,
-                    W::BrIf(0),
-                ]);
-                field(ty, FACTORY, value, c);
-                c.extend([
-                    W::LocalTee(tmp),
-                    W::RefIsNull,
-                    W::I32Eqz,
-                    W::If(BlockType::Empty),
-                    W::LocalGet(tmp),
-                    W::Call(l.object_class_function()),
-                    W::Call(l.class_mirror(tls).1),
-                    W::RefEq,
-                    W::I32Eqz,
-                    W::BrIf(1),
-                    W::I32Const(1),
-                    W::LocalSet(index),
-                    W::End,
-                ]);
-                field(ty, HOST, value, c);
-                c.push(W::LocalSet(host));
-                field(ty, TCP_PORT, value, c);
-                c.extend([W::LocalSet(tcp_port), W::End]);
+            if self == Self::Unbind {
+                c.push(W::I32Eqz);
             }
-            c.push(W::LocalGet(port));
-            c.extend(standard::text(name, string, chars));
-            c.extend([
-                W::LocalGet(host),
-                W::RefCastNullable(wasm_encoder::HeapType::Concrete(chars)),
-                W::LocalGet(tcp_port),
-                W::LocalGet(index),
-                W::I32Const(match self {
-                    Self::Bind => 0,
-                    Self::Rebind => 3,
-                    Self::Unbind => 4,
-                    _ => unreachable!(),
-                }),
-                W::Call(l.import(Import::RmiMutate)),
-                W::If(BlockType::Empty),
-            ]);
+            c.push(W::If(BlockType::Empty));
             exceptions::throw_new_with_message(
                 l.exception(builtin(if set {
                     AlreadyBoundException
@@ -1053,8 +960,6 @@ impl Action {
                 ]);
             }
             Self::Unbind => {
-                // The host already checked existence atomically. An incoming
-                // bind can have committed between the drain and our removal.
                 c.extend([
                     W::LocalGet(name),
                     W::Call(virtual_call(MAP, "remove", GET, l)?),

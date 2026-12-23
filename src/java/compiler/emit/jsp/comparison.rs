@@ -124,9 +124,6 @@ impl Comparison {
     ) -> Result<()> {
         use Comparison::*;
         const DESC: &str = "(Ljava/lang/Object;Ljava/lang/Object;)Z";
-        if matches!(self, Greater | GreaterEqual) {
-            code.op(&[0x5f], 2, 2)?;
-        }
         if direct_equality && matches!(self, Equal | Unequal) {
             code.indexed(
                 0xb8,
@@ -137,8 +134,10 @@ impl Comparison {
         } else {
             let name = match self {
                 Equal | Unequal => "elEqual",
-                Less | Greater => "elLess",
-                LessEqual | GreaterEqual => "elLessEqual",
+                Less => "elLess",
+                Greater => "elGreater",
+                LessEqual => "elLessEqual",
+                GreaterEqual => "elGreaterEqual",
             };
             helpers.numeric_call(pool, code, name, DESC, 2, wide)?;
         }
@@ -152,9 +151,11 @@ impl Comparison {
 
 pub(super) fn predicate(code: &mut Code, locals: &[Type], name: &str) -> Result<()> {
     let jump = match name {
-        "elEqual" => 0x99, // ifeq
-        "elLess" => 0x9b,  // iflt
-        _ => 0x9e,         // ifle
+        "elEqual" => 0x99,        // ifeq
+        "elLess" => 0x9b,         // iflt
+        "elGreater" => 0x9d,      // ifgt
+        "elGreaterEqual" => 0x9c, // ifge
+        _ => 0x9e,                // ifle
     };
     code.op(&[jump, 0, 5], 1, 0)?;
     code.op(&[0x03, 0xac], 0, 0)?;
@@ -179,7 +180,18 @@ pub(super) fn helper(
     )?;
     code.op(&[0x2a, 0x2b], 0, 2)?;
     code.op(&[0xa6, 0, 5], 2, 0)?;
-    code.op(&[if name == "elLess" { 0x03 } else { 0x04 }, 0xac], 0, 0)?;
+    code.op(
+        &[
+            if matches!(name, "elLess" | "elGreater") {
+                0x03
+            } else {
+                0x04
+            },
+            0xac,
+        ],
+        0,
+        0,
+    )?;
     frame(code, locals);
     for load in [0x2a, 0x2b] {
         code.op(&[load], 0, 1)?;
@@ -210,6 +222,9 @@ pub(super) fn helper(
         if owner == super::wide::CLASS && conversion.is_some() {
             // Decimal precedes floating point, BigInteger precedes long.
             super::wide::compare(pool, code, locals, name, types[0] == "java/lang/Double")?;
+        }
+        if conversion.is_none() && name != "elEqual" {
+            continue;
         }
         for (i, ty) in types.iter().enumerate() {
             for load in [0x2a, 0x2b] {
@@ -250,6 +265,95 @@ pub(super) fn helper(
         skip(code, 0x99, locals, matched)?;
     }
     let numeric_end = code.position();
+    // EL 1.9.2 gives enum coercion precedence over String coercion.
+    // Identity and null were already handled above. An empty string
+    // coerces to null. Other names must resolve, even for a negative test.
+    if owner == super::wide::CLASS && name == "elEqual" {
+        let enumeration = "java/lang/Enum";
+        // Normalize a right-hand enum once, sharing the emitted conversion.
+        code.op(&[0x2b], 0, 1)?;
+        code.indexed(0xc1, pool.class(enumeration)?, 1, 1)?;
+        let mut swap = Code::default();
+        swap.op(&[0x2a, 0x2b], 0, 2)?;
+        swap.op(&[0x4b, 0x4c], 2, 0)?;
+        skip(code, 0x99, locals, swap)?;
+        let (value, other) = (0x2a, 0x2b);
+        code.op(&[value], 0, 1)?;
+        code.indexed(0xc1, pool.class(enumeration)?, 1, 1)?;
+        let mut matched = Code::default();
+        let declaring = pool.member(10, enumeration, "getDeclaringClass", "()Ljava/lang/Class;")?;
+        matched.op(&[value], 0, 1)?;
+        matched.indexed(0xc0, pool.class(enumeration)?, 1, 1)?;
+        matched.indexed(0xb6, declaring, 1, 1)?;
+        matched.op(&[other], 0, 1)?;
+        matched.indexed(
+            0xb6,
+            pool.member(10, "java/lang/Class", "isInstance", "(Ljava/lang/Object;)Z")?,
+            2,
+            1,
+        )?;
+        // Distinct constants of the same enum are never equal.
+        matched.op(&[0x99, 0, 5], 1, 0)?;
+        matched.op(&[0x03, 0xac], 0, 0)?;
+        frame(&mut matched, locals);
+        matched.op(&[other], 0, 1)?;
+        matched.indexed(0xc1, pool.class(string)?, 1, 1)?;
+        let mut invalid = Code::default();
+        super::arithmetic::invalid_number(pool, &mut invalid)?;
+        skip(&mut matched, 0x9a, locals, invalid)?;
+        matched.op(&[other], 0, 1)?;
+        matched.indexed(0xc0, pool.class(string)?, 1, 1)?;
+        matched.indexed(0xb6, pool.member(10, string, "isEmpty", "()Z")?, 1, 1)?;
+        matched.op(&[0x99, 0, 5], 1, 0)?;
+        matched.op(&[0x03, 0xac], 0, 0)?;
+        frame(&mut matched, locals);
+        matched.op(&[value, value], 0, 2)?;
+        matched.indexed(0xc0, pool.class(enumeration)?, 1, 1)?;
+        matched.indexed(0xb6, declaring, 1, 1)?;
+        matched.op(&[other], 0, 1)?;
+        matched.indexed(0xc0, pool.class(string)?, 1, 1)?;
+        matched.indexed(
+            0xb8,
+            pool.member(
+                10,
+                enumeration,
+                "valueOf",
+                "(Ljava/lang/Class;Ljava/lang/String;)Ljava/lang/Enum;",
+            )?,
+            2,
+            1,
+        )?;
+        matched.op(&[0xa5, 0, 5], 2, 0)?;
+        matched.op(&[0x03, 0xac], 0, 0)?;
+        frame(&mut matched, locals);
+        matched.op(&[0x04, 0xac], 0, 0)?;
+        skip(code, 0x99, locals, matched)?;
+    }
+    let enum_end = code.position();
+    for load in [0x2a, 0x2b] {
+        code.op(&[load], 0, 1)?;
+        code.indexed(0xc1, pool.class(string)?, 1, 1)?;
+    }
+    code.op(&[0x80], 2, 1)?;
+    let mut lexical = Code::default();
+    let as_string = if owner == super::wide::CLASS {
+        super::el_string(pool)?
+    } else {
+        text
+    };
+    for load in [0x2a, 0x2b] {
+        lexical.op(&[load], 0, 1)?;
+        lexical.indexed(0xb8, as_string, 1, 1)?;
+    }
+    lexical.indexed(
+        0xb6,
+        pool.member(10, string, "compareTo", "(Ljava/lang/String;)I")?,
+        2,
+        1,
+    )?;
+    predicate(&mut lexical, locals, name)?;
+    skip(code, 0x99, locals, lexical)?;
+    let compare_start = code.position();
     if name == "elEqual" {
         code.op(&[0x2a, 0x2b], 0, 2)?;
         code.indexed(
@@ -265,17 +369,55 @@ pub(super) fn helper(
         )?;
         code.op(&[0xac], 1, 0)?;
     } else {
-        for load in [0x2a, 0x2b] {
-            code.op(&[load], 0, 1)?;
-            code.indexed(0xb8, text, 1, 1)?;
+        let comparable = "java/lang/Comparable";
+        for (value, other) in [(0x2a, 0x2b), (0x2b, 0x2a)] {
+            code.op(&[value], 0, 1)?;
+            code.indexed(0xc1, pool.class(comparable)?, 1, 1)?;
+            let mut matched = Code::default();
+            matched.op(&[value], 0, 1)?;
+            matched.indexed(0xc0, pool.class(comparable)?, 1, 1)?;
+            matched.op(&[other], 0, 1)?;
+            super::interface(
+                &mut matched,
+                pool.member(11, comparable, "compareTo", "(Ljava/lang/Object;)I")?,
+                2,
+                1,
+            )?;
+            // Reverse the predicate instead of negating Integer.MIN_VALUE.
+            let test = match (value, name) {
+                (0x2b, "elLess") => "elGreater",
+                (0x2b, "elLessEqual") => "elGreaterEqual",
+                (0x2b, "elGreater") => "elLess",
+                (0x2b, "elGreaterEqual") => "elLessEqual",
+                _ => name,
+            };
+            predicate(&mut matched, locals, test)?;
+            skip(code, 0x99, locals, matched)?;
         }
-        code.indexed(
-            0xb6,
-            pool.member(10, string, "compareTo", "(Ljava/lang/String;)I")?,
-            2,
-            1,
+        let compare_end = code.position();
+        super::arithmetic::invalid_number(pool, code)?;
+        super::catching::typed(
+            pool,
+            code,
+            locals,
+            compare_start,
+            compare_end,
+            "java/lang/Exception",
         )?;
-        predicate(code, locals, name)?;
+        code.op(&[0x57], 1, 0)?;
+        super::arithmetic::invalid_number(pool, code)?;
+    }
+    if enum_end != numeric_end {
+        super::catching::typed(
+            pool,
+            code,
+            locals,
+            numeric_end,
+            enum_end,
+            "java/lang/IllegalArgumentException",
+        )?;
+        code.op(&[0x57], 1, 0)?;
+        super::arithmetic::invalid_number(pool, code)?;
     }
     // Comparison coercion reports ELException without a cause. Arithmetic
     // intentionally leaves the same parse failure as NumberFormatException.

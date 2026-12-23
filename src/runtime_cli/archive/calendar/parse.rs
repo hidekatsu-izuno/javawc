@@ -49,6 +49,16 @@ pub(in crate::runtime_cli::archive) fn explicit_century<T>(
     Ok(calendar.fields[YEAR] as i32)
 }
 
+pub(in crate::runtime_cli::archive) fn zone_id<T>(
+    caller: &Caller<'_, T>,
+    handle: &Handle,
+    release: i32,
+) -> Result<Option<&'static str>> {
+    let calendar = state(caller, handle)?.lock_unpoisoned();
+    let current = calendar.zone.lock_unpoisoned();
+    Ok(legacy_time_zone::named_id(current.id(), release))
+}
+
 pub(in crate::runtime_cli::archive) fn same_zone<T>(
     caller: &Caller<'_, T>,
     handle: &Handle,

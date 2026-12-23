@@ -5,6 +5,7 @@ import java.awt.font.LayoutPath;
 import java.awt.geom.Point2D;
 import java.awt.geom.AffineTransform;
 import java.awt.font.TextLayout;
+import java.awt.font.TextAttribute;
 import java.awt.font.LineMetrics;
 import java.text.StringCharacterIterator;
 import java.awt.font.TextHitInfo;
@@ -72,7 +73,65 @@ public class FontLayoutProbe {
                 + "," + Math.round(r.getWidth() * 100) + "," + Math.round(r.getHeight() * 100));
     }
 
+    static void pathSamples(String label, TextLayout line) {
+        LayoutPath path = line.getLayoutPath();
+        System.out.println(label + " " + (path != null) + " " + Math.round(line.getAdvance() * 64));
+        if (path == null) return;
+        for (double x : new double[]{-2, 0, 3, 13, 25, 35, line.getAdvance(), line.getAdvance() + 3}) {
+            for (boolean before : new boolean[]{true, false}) {
+                Point2D p = new Point2D.Double(x, 2);
+                path.pathToPoint(p, before, p);
+                coordinates(p);
+                System.out.print(path.pointToPath(p, p) + " ");
+                coordinates(p);
+                System.out.println();
+            }
+        }
+    }
+
+    static void folds(Font font, FontRenderContext context) {
+        float step = new TextLayout("A", font, context).getAdvance();
+        for (double[] axis : new double[][]{{1, 0}, {0, 1}, {.6, .8}, {-.8, .6}}) {
+            double a = axis[0], b = axis[1];
+            Font forward = font.deriveFont(new AffineTransform(a, b, -b, a, 0, 0));
+            for (double gap : new double[]{0, 5}) {
+                Font back = font.deriveFont(new AffineTransform(-a, -b, b, -a, -gap*b, gap*a));
+                java.text.AttributedString runs = new java.text.AttributedString("AAAA");
+                runs.addAttribute(TextAttribute.FONT, forward, 0, 2);
+                runs.addAttribute(TextAttribute.FONT, back, 2, 4);
+                TextLayout line = new TextLayout(runs.getIterator(), context);
+                LayoutPath path = line.getLayoutPath();
+                for (double s : new double[]{-3, 0, 4, step, 2*step, 2*step+4}) {
+                    for (double t : new double[]{-4, 0, 2.5, 5, 8}) {
+                        Point2D p = new Point2D.Double(s*a-t*b, s*b+t*a);
+                        TextHitInfo hit = line.hitTestChar((float)p.getX(), (float)p.getY());
+                        boolean before = path.pointToPath(p, p);
+                        System.out.print("fold " + a + " " + gap + " " + s + " " + t + " "
+                                + hit.getInsertionIndex() + " " + before + " ");
+                        coordinates(p);
+                        path.pathToPoint(p, before, p);
+                        coordinates(p);
+                        System.out.println();
+                    }
+                }
+            }
+        }
+    }
+
     static void paths(Font font, FontRenderContext context) {
+        folds(font, context);
+        Font turned = font.deriveFont(AffineTransform.getQuadrantRotateInstance(1));
+        Font moved = font.deriveFont(AffineTransform.getTranslateInstance(3, 8));
+        pathSamples("empty turn", new TextLayout("\u200b", turned, context));
+        pathSamples("empty translation", new TextLayout("\u200b", moved, context));
+        pathSamples("bidi translation", new TextLayout("AאבB", moved, context));
+        for (String text : new String[]{"\u200bA", "A\u200b", "A\u200bB", "\u200b\u200b"}) {
+            java.text.AttributedString runs = new java.text.AttributedString(text);
+            runs.addAttribute(TextAttribute.FONT, font);
+            int i = text.indexOf('\u200b');
+            runs.addAttribute(TextAttribute.FONT, turned, i, i + 1);
+            pathSamples("empty run " + i, new TextLayout(runs.getIterator(), context));
+        }
         for (AffineTransform tx : new AffineTransform[]{
                 AffineTransform.getQuadrantRotateInstance(1),
                 AffineTransform.getQuadrantRotateInstance(2),
@@ -203,7 +262,24 @@ public class FontLayoutProbe {
         }
     }
 
+    static void contour(java.awt.Shape shape) {
+        java.awt.geom.PathIterator path = shape.getPathIterator(null);
+        double[] xy = new double[6];
+        int hash = 1;
+        while (!path.isDone()) {
+            int kind = path.currentSegment(xy);
+            hash = hash * 31 + kind;
+            if (kind != java.awt.geom.PathIterator.SEG_CLOSE) {
+                hash = hash * 31 + (int)Math.round(xy[0] * 64);
+                hash = hash * 31 + (int)Math.round(xy[1] * 64);
+            }
+            path.next();
+        }
+        System.out.print((shape instanceof java.awt.geom.GeneralPath) + "/" + path.getWindingRule() + "/" + hash + " ");
+    }
+
     static void highlight(java.awt.Shape shape) {
+        contour(shape);
         java.awt.geom.Rectangle2D bounds = shape.getBounds2D();
         System.out.print(Math.round(bounds.getX() * 32) + "," + Math.round(bounds.getWidth() * 32) + " ");
         for (int y : new int[] {-14, 3}) {
@@ -219,6 +295,7 @@ public class FontLayoutProbe {
         for (int i = 0; i <= n; i++) {
             TextHitInfo a = TextHitInfo.leading(i);
             TextHitInfo b = TextHitInfo.trailing(n - i - 1);
+            contour(line.getCaretShape(a, bounds));
             for (int v : line.getLogicalRangesForVisualSelection(a, b)) System.out.print(v + ",");
             System.out.print(" / ");
             highlight(line.getVisualHighlightShape(a, b, bounds));
@@ -240,13 +317,21 @@ public class FontLayoutProbe {
     }
 
     static void hitTests(Font font, FontRenderContext context) {
+        for (int cp : new int[]{0xad, 0x34f, 0x61c, 0x17b4, 0x180b, 0x200b, 0x200d, 0x202b,
+                0x2060, 0x206a, 0xfe0f, 0xfeff, 0xfff0, 0x1d173, 0xe0001, 0xe0100, 0xe1000}) {
+            String text = "A" + new String(Character.toChars(cp)) + "B";
+            System.out.println("control " + cp + " " + font.canDisplay(cp) + " "
+                    + font.canDisplayUpTo(text) + " "
+                    + font.canDisplayUpTo(new StringCharacterIterator(text), 0, text.length()) + " "
+                    + font.createGlyphVector(context, text).getGlyphCode(1));
+        }
         for (String text : new String[]{"iWi", "a😀b", "a\u0301b", "abc אבג", "אב 123", "אבג", "A\tB"})
         {
             TextLayout sample = new TextLayout(text, font, context);
             hits(sample);
             selections(sample);
         }
-        for (char control : new char[]{'\t','\n','\r','\u200b'}) {
+        for (char control : new char[]{'\t','\n','\r','\u200b','\u200c','\u200d','\u200e','\u200f'}) {
             String s = "A" + control + "B";
             TextLayout line = new TextLayout(s, font, context);
             System.out.println(line.getNextRightHit(0).getInsertionIndex() + " "
@@ -260,6 +345,16 @@ public class FontLayoutProbe {
         TextLayout tilted = new TextLayout("AXY", slanted, context);
         hits(tilted);
         selections(tilted);
+        for (double shear : new double[] {-0.4, 0.4}) {
+            TextLayout clipped = new TextLayout("AXY", font.deriveFont(
+                    AffineTransform.getShearInstance(shear, 0)), context);
+            for (int x : new int[] {0, 3, 8, 12, 17}) {
+                java.awt.Rectangle r = new java.awt.Rectangle(x, -15, 9, 19);
+                highlight(clipped.getLogicalHighlightShape(1, 2, r));
+                highlight(clipped.getVisualHighlightShape(TextHitInfo.leading(2), TextHitInfo.leading(0), r));
+                System.out.println();
+            }
+        }
         try {
             tilted.hitTestChar(3, 0, null);
             throw new AssertionError();
@@ -269,6 +364,115 @@ public class FontLayoutProbe {
         text.addAttribute(java.awt.font.TextAttribute.FONT, slanted.deriveFont(10f), 1, 3);
         text.addAttribute(java.awt.font.TextAttribute.FONT, font, 3, 4);
         hits(new TextLayout(text.getIterator(), context));
+    }
+
+    static void boxes(String name, TextLayout layout) {
+        int length = layout.getCharacterCount();
+        if (!layout.getBlackBoxBounds(length, length).getPathIterator(null).isDone())
+            throw new AssertionError("empty range");
+        for (int invalid : new int[] {-1, length + 1}) {
+            try {
+                layout.getBlackBoxBounds(invalid, 0);
+                throw new AssertionError("invalid range");
+            } catch (IllegalArgumentException expected) {}
+        }
+        for (int i = 0; i <= length; i++) {
+            // Also check reversed endpoints and logical order in the combined path.
+            java.awt.Shape shape = i == length ? layout.getBlackBoxBounds(length, 0)
+                    : layout.getBlackBoxBounds(i, i + 1);
+            if (!(shape instanceof java.awt.geom.GeneralPath)) throw new AssertionError("path type");
+            java.awt.geom.Rectangle2D box = shape.getBounds2D();
+            java.awt.geom.PathIterator iter = shape.getPathIterator(null);
+            double[] xy = new double[6];
+            int starts = 0, order = 0;
+            while (!iter.isDone()) {
+                if (iter.currentSegment(xy) == java.awt.geom.PathIterator.SEG_MOVETO) {
+                    starts++;
+                    order = order * 31 + (int)Math.round(xy[0] * 64);
+                }
+                iter.next();
+            }
+            System.out.println("box " + name + " " + i + " " + starts + " " + order + " "
+                    + Math.round(box.getX() * 64) + " " + Math.round(box.getY() * 64) + " "
+                    + Math.round(box.getWidth() * 64) + " " + Math.round(box.getHeight() * 64));
+        }
+    }
+
+    static void characterBounds(Font font, FontRenderContext context) {
+        Font joined = font.deriveFont(java.util.Collections.singletonMap(
+                java.awt.font.TextAttribute.LIGATURES, java.awt.font.TextAttribute.LIGATURES_ON));
+        for (String text : new String[] {"fi", "ffi", "XffiY", "A\ud83d\ude00B", "e\u0301", "x\u0301B",
+                "Z\u0301\u0323", "A\u200dB", "A\tB", "\u05d0\u05d1", "X\u05d0\u05d1Y",
+                "\u0644\u0627", "\u05d0\u05b0\u05d1"}) {
+            boxes(text, new TextLayout(text, joined, context));
+        }
+        java.text.AttributedString mixed = new java.text.AttributedString("AffiB");
+        mixed.addAttribute(java.awt.font.TextAttribute.FONT, font);
+        mixed.addAttribute(java.awt.font.TextAttribute.FONT, joined, 1, 4);
+        boxes("styled", new TextLayout(mixed.getIterator(), context));
+    }
+
+    static void invalid(Runnable call) {
+        try {
+            call.run();
+            throw new AssertionError("layout argument accepted");
+        } catch (IllegalArgumentException e) {
+            System.out.println("invalid " + e.getMessage());
+        } catch (NullPointerException e) {
+            System.out.println("null " + e.getMessage());
+        }
+    }
+
+    static void caretPairs(Font font, FontRenderContext context) {
+        java.awt.Rectangle bounds = new java.awt.Rectangle(-10, -20, 180, 35);
+        int[] calls = {0};
+        TextLayout.CaretPolicy before = new TextLayout.CaretPolicy() {
+            public TextHitInfo getStrongCaret(TextHitInfo a, TextHitInfo b, TextLayout l) {
+                calls[0]++;
+                if (!a.isLeadingEdge() || b.isLeadingEdge()) throw new AssertionError();
+                return TextHitInfo.trailing(b.getCharIndex());
+            }
+        };
+        for (String text : new String[]{"AB", "AאבB", "אב12גד", "ab אב", "אב ab", "A😀B"}) {
+            TextLayout line = new TextLayout(text, font, context);
+            for (int i = 0; i <= line.getCharacterCount(); i++) {
+                calls[0] = 0;
+                System.out.print("carets " + text + " " + i);
+                for (java.awt.Shape[] pair : new java.awt.Shape[][]{line.getCaretShapes(i),
+                        line.getCaretShapes(i, bounds), line.getCaretShapes(i, bounds, before)}) {
+                    for (java.awt.Shape shape : pair)
+                        System.out.print(shape == null ? " -" : " " + Math.round(shape.getBounds2D().getX() * 100));
+                }
+                System.out.println(" calls=" + calls[0]);
+            }
+        }
+        TextLayout line = new TextLayout("ab", font, context);
+        TextHitInfo h = TextHitInfo.leading(1);
+        invalid(() -> new TextLayout(null, (Font)null, context));
+        invalid(() -> new TextLayout(null, font, context));
+        invalid(() -> new TextLayout("", font, context));
+        invalid(() -> new TextLayout("a", (java.util.Map<TextAttribute, Object>)null, context));
+        invalid(() -> new TextLayout("", java.util.Collections.emptyMap(), context));
+        invalid(() -> new TextLayout(null, context));
+        invalid(() -> new TextLayout(new java.text.AttributedString("").getIterator(), context));
+        invalid(() -> line.getCharacterLevel(3));
+        invalid(() -> line.getCaretShapes(-1, null, null));
+        invalid(() -> line.getCaretShapes(1, null, null));
+        invalid(() -> line.getCaretShapes(1, bounds, null));
+        invalid(() -> line.getCaretShape(h, null));
+        invalid(() -> line.getCaretInfo(null));
+        invalid(() -> line.getVisualOtherHit(TextHitInfo.trailing(2)));
+        invalid(() -> line.getNextRightHit(-1, null));
+        invalid(() -> line.getNextLeftHit(-1, null));
+        invalid(() -> line.getNextLeftHit(3));
+        invalid(() -> line.getNextRightHit(0, null));
+        invalid(() -> line.getLogicalHighlightShape(-1, 0, null));
+        invalid(() -> line.getLogicalHighlightShape(3, 0));
+        invalid(() -> line.getVisualHighlightShape(h, h, null));
+        invalid(() -> line.getBlackBoxBounds(3, 0));
+        invalid(() -> line.hitToPoint(null, null));
+        invalid(() -> line.hitToPoint(h, null));
+        invalid(() -> line.draw(null, 0, 0));
     }
 
     public static void main(String[] args) throws Exception {
@@ -293,6 +497,8 @@ public class FontLayoutProbe {
         Font font = Font.createFont(Font.TRUETYPE_FONT,
                 FontLayoutProbe.class.getResourceAsStream("/DejaVuSans.ttf")).deriveFont(16f);
         FontRenderContext context = new FontRenderContext(null, true, true);
+        caretPairs(font, context);
+        characterBounds(font, context);
         pixels(font, context);
         lcdBounds(font);
         paths(font, context);

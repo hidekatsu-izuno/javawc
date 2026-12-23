@@ -18,12 +18,21 @@ pub(super) fn parent_changed<R: Read + Seek>(
     l: &mut Linker<R>,
     c: &mut Vec<W<'static>>,
 ) -> Result<()> {
+    changed(child, 1, l, c)
+}
+
+pub(super) fn changed<R: Read + Seek>(
+    child: u32,
+    flags: i64,
+    l: &mut Linker<R>,
+    c: &mut Vec<W<'static>>,
+) -> Result<()> {
     c.extend([
         LocalGet(child),
         I32Const(1400),
         LocalGet(child),
         LocalGet(0),
-        I64Const(1),
+        I64Const(flags),
         Call(dispatch(l)?),
     ]);
     Ok(())
@@ -64,7 +73,7 @@ pub(super) fn bounds_changed<R: Read + Seek>(
     Ok(())
 }
 
-fn snapshot<R: Read + Seek>(tmp: u32, l: &mut Linker<R>, c: &mut Vec<W<'static>>) -> Result<u32> {
+pub(super) fn snapshot<R: Read + Seek>(tmp: u32, l: &mut Linker<R>, c: &mut Vec<W<'static>>) -> Result<u32> {
     let owner = l.classes.load_builtin(COMPONENT);
     // Snapshot the children before a listener can mutate their sibling links.
     field(owner, FIRST, 0, c);
@@ -130,9 +139,9 @@ pub(super) fn emit<R: Read + Seek>(
         I32Eq,
         If(BlockType::Result(ValType::I32)),
     ]);
-    routing::enabled(owner, 0, CHANGE, c);
+    routing::enabled(owner, 0, CHANGE, l, c);
     c.extend([Else, LocalGet(0), LocalGet(2), RefEq, If(E), Return, End]);
-    routing::enabled(owner, 0, BOUNDS, c);
+    routing::enabled(owner, 0, BOUNDS, l, c);
     c.extend([
         End,
         I32Eqz,
@@ -233,9 +242,11 @@ pub(super) fn peer<R: Read + Seek>(
     let owner = l.classes.load_builtin(COMPONENT);
     if !add {
         children(false, l, c)?;
+        canvas::direct::detach(owner, 0, c);
     }
+    put(owner, 0, validation::STATE, I32Const(0), c);
     put(owner, 0, PEER, I32Const(i32::from(add)), c);
-    routing::enabled(owner, 0, CHANGE, c);
+    routing::enabled(owner, 0, CHANGE, l, c);
     // JDK tests visibility up the ancestor chain independently of peers.
     // Even a repeated explicit addNotify/removeNotify sends a change.
     c.extend([If(E), LocalGet(0), LocalSet(3), Loop(E)]);
@@ -337,4 +348,44 @@ pub(super) fn lightweight<R: Read + Seek>(
     }
     c.push(End);
     Ok(())
+}
+
+pub(super) fn opaque<R: Read + Seek>(
+    window: bool,
+    l: &mut Linker<R>,
+    c: &mut Vec<W<'static>>,
+) -> Result<Vec<ValType>> {
+    if window {
+        c.extend([
+            LocalGet(0),
+            Call(virtual_call(
+                COMPONENT,
+                "getBackground",
+                "()Ljava/awt/Color;",
+                l,
+            )?),
+            LocalTee(1),
+            RefIsNull,
+            If(BlockType::Result(ValType::I32)),
+            I32Const(1),
+            Else,
+            LocalGet(1),
+            Call(virtual_call(color::CLASS, "getAlpha", "()I", l)?),
+            I32Const(255),
+            I32Eq,
+            End,
+        ]);
+        return Ok(vec![PAYLOAD]);
+    }
+    field(l.classes.load_builtin(COMPONENT), PEER, 0, c);
+    c.extend([
+        If(BlockType::Result(ValType::I32)),
+        LocalGet(0),
+        Call(virtual_call(COMPONENT, "isLightweight", "()Z", l)?),
+        I32Eqz,
+        Else,
+        I32Const(0),
+        End,
+    ]);
+    Ok(vec![])
 }

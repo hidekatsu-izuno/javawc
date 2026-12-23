@@ -436,15 +436,7 @@ pub(super) fn link<T: 'static>(
     Ok(())
 }
 
-const STANDARD_PROPERTIES: &[&str] = &[
-    "java.class.path",
-    "java.library.path",
-    "os.name",
-    "os.arch",
-    "os.version",
-    "user.dir",
-    abi::filesystem::temporary::PROPERTY,
-];
+const STANDARD_PROPERTIES: &[&str] = &["java.class.path", "user.dir"];
 
 pub(in crate::runtime_cli) fn guest_environment_name(name: &str) -> bool {
     use javawc::wasm::{LAUNCH_COMMAND_ENV, LAUNCH_VM_ARGUMENTS_ENV, SYSTEM_PROPERTY_ENV_PREFIX};
@@ -525,12 +517,8 @@ fn replace_property(runtime: &mut Runtime, key: Vec<u16>, value: Option<Vec<u16>
 
 fn system_property(name: &str, release: i32) -> Option<String> {
     Some(match name {
-        "java.class.path" | "java.library.path" => String::new(),
-        "os.name" => super::management::system_name(),
-        "os.arch" => super::management::architecture().into(),
-        "os.version" => super::management::system_version(),
+        "java.class.path" => String::new(),
         "user.dir" => abi::filesystem::ROOT.into(),
-        abi::filesystem::temporary::PROPERTY => abi::filesystem::temporary::DEFAULT.into(),
         _ => return javawc::java::properties::profile_value(name, release),
     })
 }

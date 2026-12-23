@@ -511,7 +511,7 @@ impl Class {
             ChangeNotification => &[PAYLOAD; 4],
             ChangeFilter | ServerNotification | FilterSupport => &[PAYLOAD],
             ReferenceFilter => &[PAYLOAD; 2],
-            ServerFilter => &[PAYLOAD, ValType::I32],
+            ServerFilter => &[PAYLOAD; 2],
             ServerInput | RepoImpl => &[PAYLOAD],
             StandardBean => &[PAYLOAD, PAYLOAD, PAYLOAD, ValType::I32],
             EmitterBean => &[PAYLOAD; 2],
@@ -560,6 +560,7 @@ impl Class {
         self,
     ) -> &'static [(u32, u16, &'static str, &'static str)] {
         match self {
+            Monitor(monitor::Class::Monitor) => monitor::INSTANCE_FIELDS,
             Feature => &[
                 (0, PROTECTED, "name", "Ljava/lang/String;"),
                 (1, PROTECTED, "description", "Ljava/lang/String;"),

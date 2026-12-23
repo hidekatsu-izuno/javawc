@@ -4,13 +4,15 @@ use hyper::{
     Request,
     header::{self, HeaderName, HeaderValue},
 };
-use javawc::wasm::archive_runtime::{Import, MODULE};
-use wasmtime::{AsContextMut, Caller, Linker, Result};
+use javawc::wasm::archive_runtime::{Import, MODULE, http_layout as layout};
+use wasmtime::{AsContextMut, Caller, Linker, Result, Rooted, StructRef, Val, error::Context};
 use wasmtime_wasi_http::Error;
 
 use crate::runtime_cli::archive::Runtime;
 
-use super::{GuestArray, array, char_array, entry, pair_arrays, string, units};
+use super::{
+    GuestArray, array, array_field, char_array, entry, pair_arrays, string, struct_like, structure, units,
+};
 
 const RESTRICTED_PROPERTY: &str = "jdk.httpclient.allowRestrictedHeaders";
 const RESTRICTED: &[&str] = &["connection", "content-length", "expect", "host", "upgrade"];
@@ -49,41 +51,170 @@ pub(super) fn link<T: 'static>(
               value: GuestArray,
               replace: i32| {
             let mask = restrictions(runtime(caller.data_mut()));
-            let key = string(&mut caller, &name)?;
-            let (key, prefix, argument) = match key.parse::<HeaderName>() {
-                Err(_) => (None, "invalid header name", &name),
-                Ok(key) if restricted(&key, mask) => (None, "restricted header name", &name),
-                Ok(key) => (Some(key), "invalid header value", &value),
-            };
-            if let Some(key) = key {
-                let text = units(&mut caller, &value)?;
-                if parse_value(&text).is_some() {
-                    let trimmed = trim(&text);
-                    let value = super::char_array_from_slice(&mut caller, &value, trimmed)?;
-                    return Ok((
-                        Some(add(
-                            &mut caller,
-                            fields,
-                            name,
-                            value,
-                            &key,
-                            replace != 0,
-                            true,
-                        )?),
-                        None,
-                    ));
+            match validate(&mut caller, &name, &value, mask)? {
+                Ok(key) => {
+                    let text = units(&mut caller, &value)?;
+                    let value = super::char_array_from_slice(&mut caller, &value, trim(&text))?;
+                    Ok((Some(add(&mut caller, fields, name, value, &key, replace != 0, true)?), None))
                 }
+                Err(message) => Ok((None, Some(message))),
             }
-            let text = units(&mut caller, argument)?;
-            let message = prefix
-                .encode_utf16()
-                .chain(": \"".encode_utf16())
-                .chain(text)
-                .chain([u16::from(b'"')]);
-            Ok((None, Some(char_array(&mut caller, argument, message)?)))
         },
     )?;
+    linker.func_wrap(
+        MODULE,
+        Import::SetHttpRequestHeader.name(),
+        move |mut caller: Caller<'_, T>, fields: GuestArray,
+              mut name: Rooted<StructRef>, value: Rooted<StructRef>, replace: i32| {
+            let mask = restrictions(runtime(caller.data_mut()));
+            let key_chars = array_field(&mut caller, &name, 0)?;
+            let value_chars = array_field(&mut caller, &value, 0)?;
+            let key = match validate(&mut caller, &key_chars, &value_chars, mask)? {
+                Ok(key) => key,
+                Err(message) => return Ok((None, Some(message))),
+            };
+            // Builder copies share an immutable array until either is changed.
+            // TreeMap.put keeps the first key object even on replacement.
+            let mut updated = Vec::new();
+            for (previous, item) in string_pairs(&mut caller, &fields)? {
+                let chars = array_field(&mut caller, &previous, 0)?;
+                if string(&mut caller, &chars)?.eq_ignore_ascii_case(key.as_str()) {
+                    name = previous;
+                    if replace != 0 {
+                        continue;
+                    }
+                }
+                updated.extend([structure(previous), structure(item)]);
+            }
+            updated.extend([structure(name), structure(value)]);
+            Ok((Some(array(&mut caller, &fields, &updated)?), None))
+        },
+    )?;
+    linker.func_wrap(
+        MODULE,
+        Import::CopyHttpRequestViews.name(),
+        |mut caller: Caller<'_, T>, headers: Rooted<StructRef>, template: GuestArray| {
+            let wire = array_field(&mut caller, &headers, 0)?;
+            if wire.len(&caller)? == 0 {
+                return Ok(None);
+            }
+            let snapshot = copy_headers(&mut caller, headers, wire, false)?;
+            let count = (layout::REQUEST_VERSION - layout::REQUEST_PUBLISHER + 1) as usize;
+            let mut slots = vec![Val::AnyRef(None); count];
+            slots[(layout::REQUEST_HEADERS - layout::REQUEST_PUBLISHER) as usize] = structure(snapshot);
+            Ok(Some(array(&mut caller, &template, &slots)?))
+        },
+    )?;
+    linker.func_wrap(MODULE, Import::BuildHttpRequestHeaders.name(), build_headers::<T>)?;
     Ok(())
+}
+
+// A new send or a change of origin creates fresh lists, but preserves
+// the immutable String objects. Never rebuild the transport data from
+// a cached Java map: the wire pairs are validated and filtered separately.
+pub(super) fn copy_headers(
+    caller: &mut impl AsContextMut,
+    headers: Rooted<StructRef>,
+    wire: GuestArray,
+    cross_origin: bool,
+) -> Result<Rooted<StructRef>> {
+    let Some(view) = super::reference_field(&mut *caller, &headers, 1)? else {
+        return struct_like(caller, &headers, &[entry(wire), Val::AnyRef(None)]);
+    };
+    // Before map() the cache contains the sorted snapshot itself.
+    // Afterwards the same array is held by the read-only map's delegate.
+    let entries = if let Some(entries) = view.as_array(caller.as_context())? {
+        entries
+    } else {
+        let map = view.as_struct(caller.as_context())?.context("invalid header map")?;
+        let delegate = super::struct_field(caller, &map, 0)?;
+        array_field(&mut *caller, &delegate, 1)?
+    };
+    let mut result = Vec::new();
+    for (name, list) in string_pairs(caller, &entries)? {
+        if cross_origin {
+            let chars = array_field(&mut *caller, &name, 0)?;
+            if !forward_header(&string(caller, &chars)?) {
+                continue;
+            }
+        }
+        let elements = array_field(&mut *caller, &list, 1)?;
+        let copy = struct_like(caller, &list, &[Val::I32(0), entry(elements)])?;
+        result.extend([structure(name), structure(copy)]);
+    }
+    let snapshot = array(&mut *caller, &entries, &result)?;
+    struct_like(caller, &headers, &[entry(wire), entry(snapshot)])
+}
+
+pub(super) fn forward_header(name: &str) -> bool {
+    !super::redirect::CROSS_ORIGIN_REMOVALS
+        .iter()
+        .any(|excluded| name.eq_ignore_ascii_case(excluded))
+}
+
+fn validate(
+    caller: &mut impl AsContextMut,
+    name: &GuestArray,
+    value: &GuestArray,
+    mask: u8,
+) -> Result<Result<HeaderName, GuestArray>> {
+    let (prefix, argument) = match string(caller, name)?.parse::<HeaderName>() {
+        Err(_) => ("invalid header name", name),
+        Ok(key) if restricted(&key, mask) => ("restricted header name", name),
+        Ok(key) if parse_value(&units(caller, value)?).is_some() => return Ok(Ok(key)),
+        Ok(_) => ("invalid header value", value),
+    };
+    let message = prefix.encode_utf16()
+        .chain(": \"".encode_utf16())
+        .chain(units(caller, argument)?)
+        .chain([u16::from(b'"')]);
+    Ok(Err(char_array(caller, argument, message)?))
+}
+
+fn string_pairs(
+    caller: &mut impl AsContextMut,
+    fields: &GuestArray,
+) -> Result<Vec<(Rooted<StructRef>, Rooted<StructRef>)>> {
+    let entries: Vec<_> = fields.elems(caller.as_context_mut())?.collect();
+    wasmtime::ensure!(entries.len() % 2 == 0, "incomplete request header");
+    let object = |value: &Val| {
+        value.anyref().flatten().context("missing request header")?
+            .as_struct(caller.as_context())?.context("invalid request header")
+    };
+    entries.chunks_exact(2).map(|pair| Ok((object(&pair[0])?, object(&pair[1])?))).collect()
+}
+
+fn build_headers<T>(
+    mut caller: Caller<'_, T>,
+    fields: GuestArray,
+    pairs: GuestArray,
+    list: Rooted<StructRef>,
+) -> Result<(GuestArray, GuestArray)> {
+    let mut groups = std::collections::BTreeMap::new();
+    let mut wire = Vec::new();
+    for (name, value) in string_pairs(&mut caller, &fields)? {
+        let key = array_field(&mut caller, &name, 0)?;
+        let chars = array_field(&mut caller, &value, 0)?;
+        let text = units(&mut caller, &chars)?;
+        let trimmed = trim(&text);
+        let (chars, value) = if trimmed.len() != text.len() {
+            let chars = super::char_array_from_slice(&mut caller, &chars, trimmed)?;
+            (chars, struct_like(&mut caller, &value, &[entry(chars)])?)
+        } else {
+            (chars, value)
+        };
+        wire.extend([entry(key), entry(chars)]);
+        // Header names have already passed ASCII token validation.
+        groups.entry(string(&mut caller, &key)?.to_ascii_lowercase())
+            .or_insert_with(|| (name, Vec::new())).1.push(structure(value));
+    }
+    let mut entries = Vec::with_capacity(groups.len() * 2);
+    for (name, values) in groups.into_values() {
+        let elements = array(&mut caller, &fields, &values)?;
+        let snapshot = struct_like(&mut caller, &list, &[Val::I32(0), entry(elements)])?;
+        entries.extend([structure(name), structure(snapshot)]);
+    }
+    Ok((array(&mut caller, &pairs, &wire)?, array(&mut caller, &fields, &entries)?))
 }
 
 fn trim(text: &[u16]) -> &[u16] {

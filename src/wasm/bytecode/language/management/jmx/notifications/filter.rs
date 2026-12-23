@@ -10,9 +10,10 @@ use crate::wasm::bytecode::{
 };
 const VECTOR: Builtin = Builtin::Collections(collections::Class::Vector);
 const PREFIXES: u32 = 0;
-const NAMES: u32 = 1;
-// One list suffices: it holds selected names, or exceptions to enable-all.
-const EXCLUDE: u32 = 2;
+// Match the two nullable lists on the wire. Normal construction allocates
+// just one vector. A serialized list may also be shared outside the filter.
+const SELECTED: u32 = 1;
+const DESELECTED: u32 = 2;
 const MEMBER: &str = "(Ljava/lang/Object;)Z";
 const NULL: W<'static> = W::RefNull(NULL_REF);
 
@@ -145,7 +146,7 @@ impl Op {
                     let (_, init) =
                         collections::constructor(class, builtin(FilterSupport), "()V", l)?;
                     c.extend([W::LocalGet(0), W::Call(init)]);
-                    vector(class, NAMES, l, c)?;
+                    vector(class, SELECTED, l, c)?;
                     let enable = virtual_call(
                         builtin(FilterSupport),
                         "enableType",
@@ -172,26 +173,36 @@ impl Op {
                 change(class, PREFIXES, enable, l, c)?;
             }
             Self::All(enabled) => {
-                vector(class, NAMES, l, c)?;
-                set(0, class, EXCLUDE, W::I32Const(i32::from(enabled)), c);
+                let (active, inactive) = if enabled {
+                    (DESELECTED, SELECTED)
+                } else {
+                    (SELECTED, DESELECTED)
+                };
+                vector(class, active, l, c)?;
+                set(0, class, inactive, NULL, c);
                 return Ok(vec![PAYLOAD]);
             }
             Self::Name(enable) => {
                 required("Invalid parameter.", l, c);
-                field(class, EXCLUDE, 0, c);
-                c.push(W::If(BlockType::Empty));
-                change(class, NAMES, !enable, l, c)?;
-                c.push(W::Else);
-                change(class, NAMES, enable, l, c)?;
-                c.push(W::End);
+                let (remove, add) = if enable {
+                    (DESELECTED, SELECTED)
+                } else {
+                    (SELECTED, DESELECTED)
+                };
+                for (slot, insert) in [(remove, false), (add, true)] {
+                    field(class, slot, 0, c);
+                    c.extend([W::RefIsNull, W::I32Eqz, W::If(BlockType::Empty)]);
+                    change(class, slot, insert, l, c)?;
+                    c.push(W::End);
+                }
             }
             Self::Names(disabled) => {
                 let (ty, copy) =
                     collections::constructor(class, VECTOR, "(Ljava/util/Collection;)V", l)?;
-                field(class, EXCLUDE, 0, c);
+                let slot = if disabled { DESELECTED } else { SELECTED };
+                field(class, slot, 0, c);
                 c.extend([
-                    W::I32Const(i32::from(disabled)),
-                    W::I32Ne,
+                    W::RefIsNull,
                     W::If(BlockType::Empty),
                     NULL,
                     W::Return,
@@ -199,7 +210,7 @@ impl Op {
                     W::StructNewDefault(ty),
                     W::LocalTee(1),
                 ]);
-                field(class, NAMES, 0, c);
+                field(class, slot, 0, c);
                 c.extend([W::Call(copy), W::LocalGet(1)]);
                 return Ok(vec![PAYLOAD]);
             }
@@ -217,11 +228,12 @@ fn change<R: Read + Seek>(
     l: &mut Linker<R>,
     c: &mut Vec<W<'static>>,
 ) -> Result<()> {
+    let list = Builtin::Collections(collections::Class::List);
     if add {
         field(class, slot, 0, c);
         c.extend([
             W::LocalGet(1),
-            W::Call(virtual_call(VECTOR, "contains", MEMBER, l)?),
+            W::Call(virtual_call(list, "contains", MEMBER, l)?),
             W::If(BlockType::Empty),
             W::Return,
             W::End,
@@ -231,7 +243,7 @@ fn change<R: Read + Seek>(
     c.extend([
         W::LocalGet(1),
         W::Call(virtual_call(
-            VECTOR,
+            list,
             if add { "add" } else { "remove" },
             MEMBER,
             l,
@@ -268,7 +280,6 @@ fn server_accept<R: Read + Seek>(
         W::Return,
         W::End,
     ]);
-    field(class, NAMES, 0, c);
     c.push(W::LocalGet(1));
     let id = l.classes.load_builtin(builtin(ServerNotification));
     l.checked_cast(id, 2, c);
@@ -279,10 +290,21 @@ fn server_accept<R: Read + Seek>(
             "()Ljavax/management/ObjectName;",
             l,
         )?),
-        W::Call(virtual_call(VECTOR, "contains", MEMBER, l)?),
+        W::LocalSet(2),
     ]);
-    field(class, EXCLUDE, 0, c);
-    c.push(W::I32Xor);
+    let list = Builtin::Collections(collections::Class::List);
+    let contains = virtual_call(list, "contains", MEMBER, l)?;
+    for slot in [SELECTED, DESELECTED] {
+        field(class, slot, 0, c);
+        c.extend([W::RefIsNull, W::I32Eqz, W::If(BlockType::Empty)]);
+        field(class, slot, 0, c);
+        c.extend([W::LocalGet(2), W::Call(contains)]);
+        if slot == DESELECTED {
+            c.push(W::I32Eqz);
+        }
+        c.extend([W::Return, W::End]);
+    }
+    c.push(W::I32Const(0));
     Ok(vec![PAYLOAD])
 }
 

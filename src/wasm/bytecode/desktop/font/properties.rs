@@ -331,6 +331,9 @@ pub(in crate::wasm::bytecode::desktop) fn features<R: Read + Seek>(
     c.push(I32Or);
     let boolean = l.classes.load_builtin(Builtin::Wrapper(Primitive::Boolean));
     field(class, 6, font, c);
+    key("FOREGROUND", l, c);
+    c.extend([Call(get), RefIsNull, I32Eqz, I32Const(HAS_FOREGROUND), I32Mul, I32Or]);
+    field(class, 6, font, c);
     key("BACKGROUND", l, c);
     c.extend([Call(get), RefIsNull, I32Eqz]);
     field(class, 6, font, c);
@@ -381,6 +384,9 @@ pub(in crate::wasm::bytecode::desktop) fn features<R: Read + Seek>(
         c.extend([I32Const(5), I32LeU, Select, Else, I32Const(0), End, I32Or]);
     }
     c.push(End);
+    if (9..25).contains(&l.classes.target_release()) {
+        c.extend([I32Const(SPACE_FOR_IGNORABLES), I32Or]);
+    }
     Ok(())
 }
 
@@ -1000,15 +1006,18 @@ pub(in crate::wasm::bytecode::desktop) fn matrix_fields<R: Read + Seek>(
         Else,
         LocalGet(tmp),
     ]);
+    // Preserve the level, not just its presence. The glyph transform
+    // includes script scaling, while underline and strike metrics do not.
     key("SUPERSCRIPT", l, c);
     c.extend([
-        Call(virtual_call(
-            MAP,
-            "containsKey",
-            "(Ljava/lang/Object;)Z",
-            l,
-        )?),
-        End,
+        Call(virtual_call(MAP, "get", "(Ljava/lang/Object;)Ljava/lang/Object;", l)?),
+        LocalTee(tmp),
+        RefIsNull,
+        If(BlockType::Result(ValType::I32)),
+        I32Const(0),
+        Else,
     ]);
+    field(l.classes.load_builtin(Builtin::Wrapper(Primitive::Int)), 0, tmp, c);
+    c.extend([End, End]);
     Ok(())
 }

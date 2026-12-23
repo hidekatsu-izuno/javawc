@@ -25,6 +25,59 @@ const FILTER: &str = "(Ljava/util/Map;Ljava/util/function/BiPredicate;)Ljava/net
 const SET_VERSION: &str = "(Ljava/net/http/HttpClient$Version;)Ljava/net/http/HttpRequest$Builder;";
 const BYTE_BODY: &str = "()Ljava/net/http/HttpRequest$BodyPublisher;";
 
+// Materialize the wire pairs and immutable Java view together. The builder
+// keeps original String references, so each build performs its own trim.
+pub(super) fn snapshot_headers<R: Read + Seek>(
+    class: u32,
+    linker: &mut Linker<R>,
+    code: &mut Vec<W<'static>>,
+) -> Result<()> {
+    use crate::wasm::{
+        archive_runtime::{Import, http_layout::*},
+        bytecode::collections::{self, Class as Collection},
+    };
+    use super::emit::empty_array;
+
+    const WIRE: u32 = 1;
+    const ENTRIES: u32 = 2;
+    const VIEWS: u32 = 3;
+    let objects = linker.classes.load("[Ljava/lang/Object;")?;
+    let pairs = linker.classes.load("[[C")?;
+    let list = linker.builtin_instance(Builtin::Collections(Collection::ImmutableList));
+    code.extend(get(class, REQUEST_HEADERS, 0));
+    code.extend([
+        cast(objects),
+        W::ArrayLen,
+        W::If(BlockType::Empty),
+    ]);
+    code.extend(get(class, REQUEST_HEADERS, 0));
+    code.extend([cast(objects), empty_array(pairs)]);
+    collections::snapshot_list(linker, code, |_, code| {
+        code.push(empty_array(objects));
+        Ok(())
+    })?;
+    code.extend([
+        cast(list),
+        W::Call(linker.import(Import::BuildHttpRequestHeaders)),
+        W::LocalSet(ENTRIES),
+        W::LocalSet(WIRE),
+        W::I32Const((REQUEST_VERSION - REQUEST_PUBLISHER + 1) as i32),
+        W::ArrayNewDefault(objects),
+        W::LocalTee(VIEWS),
+        cast(objects),
+        W::I32Const((REQUEST_HEADERS - REQUEST_PUBLISHER) as i32),
+        W::LocalGet(WIRE),
+        W::LocalGet(ENTRIES),
+        W::StructNew(instance(Class::Headers, linker)),
+        W::ArraySet(objects),
+        W::Else,
+        empty_array(pairs),
+        W::LocalSet(WIRE),
+        W::End,
+    ]);
+    Ok(())
+}
+
 pub(super) fn copy<R: Read + Seek>(
     class: u32,
     linker: &mut Linker<R>,
@@ -35,6 +88,7 @@ pub(super) fn copy<R: Read + Seek>(
     const INDEX: u32 = 4;
     const VALUE: u32 = 5;
     const METHOD: u32 = 6;
+    const ITEM: u32 = 7;
     let request = Class::Request.name();
     let headers = Class::Headers.name();
     let address = virtual_call(linker, request, "uri", URI, false)?;
@@ -49,9 +103,9 @@ pub(super) fn copy<R: Read + Seek>(
     let map = virtual_call(linker, headers, "map", "()Ljava/util/Map;", false)?;
     let filter = linker.call(class, &method(headers, "of", FILTER), false)?;
     let header = builder_call(linker, "header", REQUEST_HEADER)?;
-    let chars = linker.classes.load("[C")?;
-    let pairs = linker.classes.load("[[C")?;
-    let string = linker.runtime_string();
+    let objects = linker.classes.load("[Ljava/lang/Object;")?;
+    let size = virtual_call(linker, "java/util/List", "size", "()I", true)?;
+    let item = virtual_call(linker, "java/util/List", "get", "(I)Ljava/lang/Object;", true)?;
     let fields_type = instance(Class::Headers, linker);
     let optional = instance(Class::Optional, linker);
 
@@ -73,16 +127,47 @@ pub(super) fn copy<R: Read + Seek>(
         W::Call(filter),
         W::LocalSet(FIELDS),
     ]);
-    code.extend(get(fields_type, 0, FIELDS));
-    code.push(W::LocalSet(FIELDS));
-    iterate(FIELDS, pairs, INDEX, code);
-    code.push(W::LocalGet(BUILDER));
-    for offset in [0, 1] {
-        array_value(FIELDS, pairs, INDEX, offset, code);
-        code.extend([cast(chars), W::StructNew(string)]);
-    }
-    code.extend([W::Call(header), W::Drop]);
+    // HttpHeaders.of just created this snapshot. Its view slot still holds
+    // the sorted String/List entries, or null for the shared empty headers.
+    code.extend(get(fields_type, 1, FIELDS));
+    code.extend([
+        W::LocalTee(FIELDS),
+        W::RefIsNull,
+        W::I32Eqz,
+        W::If(BlockType::Empty),
+    ]);
+    iterate(FIELDS, objects, INDEX, code);
+    array_value(FIELDS, objects, INDEX, 1, code);
+    code.extend([
+        W::LocalSet(VALUE),
+        W::I32Const(0),
+        W::LocalSet(ITEM),
+        W::Block(BlockType::Empty),
+        W::Loop(BlockType::Empty),
+        W::LocalGet(ITEM),
+        W::LocalGet(VALUE),
+        W::Call(size),
+        W::I32GeU,
+        W::BrIf(1),
+        W::LocalGet(BUILDER),
+    ]);
+    array_value(FIELDS, objects, INDEX, 0, code);
+    code.extend([
+        W::LocalGet(VALUE),
+        W::LocalGet(ITEM),
+        W::Call(item),
+        W::Call(header),
+        W::Drop,
+        W::LocalGet(ITEM),
+        W::I32Const(1),
+        W::I32Add,
+        W::LocalSet(ITEM),
+        W::Br(0),
+        W::End,
+        W::End,
+    ]);
     step(INDEX, code);
+    code.push(W::End);
 
     for (getter, setter) in [("version", SET_VERSION), ("timeout", REQUEST_TIMEOUT)] {
         let read = virtual_call(linker, request, getter, OPTIONAL, false)?;
@@ -154,7 +239,7 @@ pub(super) fn copy<R: Read + Seek>(
         W::LocalGet(VALUE),
         W::Call(set_method),
     ]);
-    Ok(vec![PAYLOAD, PAYLOAD, ValType::I32, PAYLOAD, PAYLOAD])
+    Ok(vec![PAYLOAD, PAYLOAD, ValType::I32, PAYLOAD, PAYLOAD, ValType::I32])
 }
 
 pub(super) fn add_pairs<R: Read + Seek>(

@@ -226,6 +226,6 @@ pub(super) fn emit<R: Read + Seek>(
         W::End,
     ]);
     let error = error_fields(W::LocalGet(TEMP), NO_REF, linker, code);
-    code.extend([NO_REF, W::StructNew(error), W::Throw(exceptions::TAG)]);
+    code.extend([NO_REF, W::LocalGet(TEMP), W::StructNew(error), W::Throw(exceptions::TAG)]);
     Ok(vec![PAYLOAD, ValType::I32])
 }

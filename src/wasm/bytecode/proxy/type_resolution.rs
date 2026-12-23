@@ -58,7 +58,7 @@ pub(super) fn public_methods<R: Read + Seek>(
         // before creating mN fields, so an unavailable type fails only a request
         // for this proxy, not every image with reflective field access.
         if linker.classes.builtin(owner).is_some() {
-            for (flags, method) in linker.reflected_declarations(owner, super::Kind::Method) {
+            for (flags, method) in &linker.proxy_declarations(owner).methods {
                 if flags & PUBLIC == 0 {
                     continue;
                 }

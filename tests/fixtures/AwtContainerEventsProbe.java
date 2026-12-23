@@ -30,7 +30,26 @@ public class AwtContainerEventsProbe extends ContainerAdapter {
             System.out.println(name(child) + " " + left.getComponentZOrder(child));
         System.out.println(root.isAncestorOf(c));
         System.out.println(left.isAncestorOf(left));
-        right.add(a);
+        left.setSize(100, 100);
+        for (Component child : snapshot) child.setBounds(0, 0, 40, 40);
+        c.addHierarchyListener(e -> System.out.println("order " + e.getChangeFlags() + " "
+                + (e.getChanged() == c) + " " + (e.getChangedParent() == left)));
+        left.setComponentZOrder(c, 0);
+        left.setComponentZOrder(c, 0);
+        System.out.println(left.getComponentAt(4, 4) == c && left.getComponent(0) == c
+                && c.getAccessibleContext().getAccessibleIndexInParent() == 0);
+        left.setComponentZOrder(c, 2);
+        System.out.println(left.getComponentAt(4, 4) == a && left.getComponent(2) == c
+                && left.countComponents() == 3 && left.getComponentZOrder(b) == 1);
+        try { left.setComponentZOrder(c, 3); throw new AssertionError(); }
+        catch (IllegalArgumentException expected) {}
+        try { left.setComponentZOrder(c, -1); throw new AssertionError(); }
+        catch (IllegalArgumentException expected) {}
+        try { left.setComponentZOrder(root, 0); throw new AssertionError(); }
+        catch (IllegalArgumentException expected) {}
+        try { left.setComponentZOrder(null, 0); throw new AssertionError(); }
+        catch (NullPointerException expected) {}
+        right.setComponentZOrder(a, 0);
         System.out.println(left.getComponentZOrder(a));
         right.getContainerListeners()[0] = null;
         right.removeAll();

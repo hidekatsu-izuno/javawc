@@ -71,29 +71,7 @@ pub(super) fn emit<R: Read + Seek>(
                 set(class, RESOLVER, W::LocalGet(1), c);
             }
         }
-        ResolverImpl => match name {
-            "getStatus" | "getRow" => {
-                let status = name == "getStatus";
-                field(class, CONFLICT_CURSOR, 0, c);
-                c.extend([W::I32Const(1), W::I32Eq, W::If(BlockType::Result(INT))]);
-                field(class, if status { CONFLICT_STATUS } else { CONFLICT_ROW }, 0, c);
-                c.extend([W::Else, W::I32Const(if status { 3 } else { 0 }), W::End]);
-            }
-            "nextConflict" | "previousConflict" => {
-                // The writer rolls back at the first conflict. Cursor positions
-                // 0, 1 and 2 mean before, on, and after that row.
-                let forward = name == "nextConflict";
-                field(class, CONFLICT_ROW, 0, c);
-                c.extend([W::I32Eqz, W::If(BlockType::Empty), W::I32Const(0), W::Return, W::End]);
-                field(class, CONFLICT_CURSOR, 0, c);
-                c.extend([W::I32Const(if forward { 0 } else { 2 }), W::I32Eq, W::If(BlockType::Empty)]);
-                set(class, CONFLICT_CURSOR, W::I32Const(1), c);
-                c.extend([W::I32Const(1), W::Return, W::End]);
-                set(class, CONFLICT_CURSOR, W::I32Const(if forward { 2 } else { 0 }), c);
-                c.push(W::I32Const(0));
-            }
-            _ => fail(ERROR, "No current conflict", l, c),
-        },
+        ResolverImpl => return resolver(name, class, l, c),
         ProviderImpl => match name {
             "getProviderID" => field(class, 0, 0, c),
             "getProviderGrade" => {
@@ -129,6 +107,93 @@ pub(super) fn emit<R: Read + Seek>(
     }
     Ok(vec![])
 }
+
+// The one-based cursor is 0 before the first row and length + 1 after the
+// last. A zero byte skips unchanged rows and successful writes. Nonzero
+// entries encode the SyncResolver status plus one.
+fn resolver<R: Read + Seek>(
+    name: &str,
+    class: u32,
+    l: &mut Linker<R>,
+    c: &mut Vec<W<'static>>,
+) -> Result<Vec<ValType>> {
+    if !matches!(name, "getStatus" | "getRow" | "nextConflict" | "previousConflict") {
+        fail(ERROR, "No current conflict", l, c);
+        return Ok(vec![]);
+    }
+    let bytes = l.classes.load("[B")?;
+    let outside = if name == "getStatus" { 3 } else { 0 };
+    field(class, CONFLICTS, 0, c);
+    c.extend([
+        W::LocalTee(1),
+        W::RefIsNull,
+        W::If(BlockType::Empty),
+        W::I32Const(outside),
+        W::Return,
+        W::End,
+        W::LocalGet(1),
+        cast(bytes),
+        W::ArrayLen,
+        W::LocalSet(3),
+    ]);
+    field(class, CONFLICT_CURSOR, 0, c);
+    c.push(W::LocalSet(2));
+    let current = [
+        W::LocalGet(1),
+        cast(bytes),
+        W::LocalGet(2),
+        W::I32Const(1),
+        W::I32Sub,
+        W::ArrayGetU(bytes),
+    ];
+    if matches!(name, "getRow" | "getStatus") {
+        c.extend([
+            W::LocalGet(2),
+            W::I32Const(1),
+            W::I32Sub,
+            W::LocalGet(3),
+            W::I32LtU,
+            W::If(BlockType::Result(INT)),
+        ]);
+        if name == "getStatus" {
+            c.extend(current);
+            c.extend([W::I32Const(1), W::I32Sub]);
+        } else {
+            c.push(W::LocalGet(2));
+        }
+        c.extend([W::Else, W::I32Const(outside), W::End]);
+    } else {
+        let forward = name == "nextConflict";
+        // Repeating a move past the boundary must not move farther away.
+        if forward {
+            c.extend([W::LocalGet(3), W::I32Const(1), W::I32Add]);
+        } else {
+            c.push(W::I32Const(0));
+        }
+        c.extend([
+            W::LocalSet(4),
+            W::Block(BlockType::Empty),
+            W::Loop(BlockType::Empty),
+            W::LocalGet(2),
+            W::LocalGet(4),
+            W::I32Eq,
+            W::BrIf(1),
+            W::LocalGet(2),
+            W::I32Const(if forward { 1 } else { -1 }),
+            W::I32Add,
+            W::LocalTee(2),
+            W::LocalGet(4),
+            W::I32Eq,
+            W::BrIf(1),
+        ]);
+        c.extend(current);
+        c.extend([W::I32Eqz, W::BrIf(0), W::End, W::End]);
+        set(class, CONFLICT_CURSOR, W::LocalGet(2), c);
+        c.extend([W::LocalGet(2), W::LocalGet(4), W::I32Ne]);
+    }
+    Ok(vec![PAYLOAD, INT, INT, INT])
+}
+
 fn provider<R: Read + Seek>(xml: bool, l: &mut Linker<R>, c: &mut Vec<W<'static>>) {
     c.extend([
         literal(if xml { XML } else { OPT }, l),

@@ -615,7 +615,7 @@ impl Method {
                 } else {
                     code.push(W::RefNull(NULL_REF));
                 }
-                let headers = linker.classes.load("[[C")?;
+                let headers = linker.classes.load("[Ljava/lang/Object;")?;
                 code.extend([
                     W::Call(literal("GET", linker)),
                     W::RefNull(NULL_REF),
@@ -719,14 +719,16 @@ impl Method {
                     );
                     code.push(W::End);
                 }
-                let headers = linker.classes.load("[[C")?;
+                let headers = linker.classes.load("[Ljava/lang/Object;")?;
                 code.extend(get(class, HEADERS, 0));
                 code.push(cast(headers));
-                string_chars(1, linker, &mut code)?;
-                string_chars(2, linker, &mut code)?;
                 code.extend([
+                    W::LocalGet(1),
+                    cast(string),
+                    W::LocalGet(2),
+                    cast(string),
                     W::I32Const(i32::from(replace)),
-                    W::Call(linker.import(Import::WriteHttpRequestHeader)),
+                    W::Call(linker.import(Import::SetHttpRequestHeader)),
                     W::LocalSet(4),
                     W::LocalSet(3),
                     W::LocalGet(4),
@@ -761,11 +763,19 @@ impl Method {
                     code.push(W::End);
                     code.push(W::Call(linker.import(Import::InitializeHttpHeaders)));
                 }
+                if building {
+                    locals.extend([PAYLOAD; 3]);
+                    super::request_builder::snapshot_headers(class, linker, &mut code)?;
+                }
                 for field in ADDRESS..=REQUEST_EXPECT_CONTINUE {
-                    code.extend(get(class, field, 0));
+                    if building && field == HEADERS {
+                        code.push(W::LocalGet(1));
+                    } else {
+                        code.extend(get(class, field, 0));
+                    }
                 }
                 let result = if building {
-                    code.push(W::RefNull(NULL_REF));
+                    code.push(W::LocalGet(3));
                     Class::ImmutableRequest
                 } else {
                     Class::RequestBuilderImpl
@@ -838,6 +848,11 @@ impl Method {
                     W::End,
                     W::LocalGet(2),
                 ]);
+            }
+            // With an application CharsetProvider, response headers must be
+            // resolved in the guest. A null charset means choose it at apply().
+            Op::Handler(abi::HTTP_TEXT) if linker.classes.declares_charset_provider() => {
+                code.push(W::StructNewDefault(instance(Class::CharsetHandler, linker)));
             }
             Op::Handler(mode) => {
                 code.extend([
@@ -1261,6 +1276,10 @@ fn send<R: Read + Seek>(
         ]);
         code.extend(get(client, http_layout::CLIENT_EXECUTOR, 0));
         code.extend([W::RefIsNull, W::I32Eqz, W::I32Or]);
+        // Closed clients return an already failed future. Use the same
+        // synchronous exception wrapper as a shutdown during the exchange.
+        code.extend(get(client, http_layout::CLIENT_SHUTDOWN, 0));
+        code.push(W::I32Or);
         // A blocking host call would prevent other Java threads from
         // interrupting this send. Use the managed exchange when they exist.
         super::super::threads::scheduler::first_group_member(linker, SCRATCH, code);
@@ -1299,8 +1318,8 @@ fn send<R: Read + Seek>(
         super::handled::await_response(SCRATCH, linker, code)?;
         code.push(W::End);
     }
-    code.extend(get(client, http_layout::CLIENT_SHUTDOWN, 0));
     if asynchronous {
+        code.extend(get(client, http_layout::CLIENT_SHUTDOWN, 0));
         code.extend([W::If(BlockType::Empty), W::I32Const(2)]);
         code.extend(super::lifecycle::failure("closed", linker));
         concurrent::empty_links(code);
@@ -1308,10 +1327,6 @@ fn send<R: Read + Seek>(
             concurrent::Class::Completable,
         ))));
         code.extend([W::Return, W::End]);
-    } else {
-        code.push(W::If(BlockType::Empty));
-        code.extend(super::lifecycle::failure("closed", linker));
-        code.extend([W::Throw(exceptions::TAG), W::End]);
     }
 
     let immutable = instance(Class::ImmutableRequest, linker);
@@ -1340,8 +1355,15 @@ fn send<R: Read + Seek>(
     for index in ADDRESS..=REQUEST_EXPECT_CONTINUE {
         code.extend(get(immutable, index, 1));
     }
+    let user_headers = super::upload::virtual_call(
+        linker, Class::Request.name(), "headers", super::HEADERS, false,
+    )?;
     code.extend([
-        W::RefNull(NULL_REF),
+        W::LocalGet(1),
+        W::Call(user_headers),
+        cast(headers),
+        empty_array(linker.classes.load("[Ljava/lang/Object;")?),
+        W::Call(linker.import(Import::CopyHttpRequestViews)),
         W::StructNew(request),
         W::LocalSet(1),
         W::End,
@@ -1508,9 +1530,15 @@ fn send<R: Read + Seek>(
         W::I32Eq,
         W::BrIf(0),
     ]);
-    for status in [abi::HTTP_TLS_FAILURE, abi::HTTP_PROTOCOL_FAILURE]
-        .into_iter()
-        .chain(EXCHANGE_FAILURES)
+    for status in [
+        abi::HTTP_TLS_FAILURE,
+        abi::HTTP_PROTOCOL_FAILURE,
+        abi::HTTP_RETRY_LIMIT,
+        abi::HTTP_CLIENT_CLOSED,
+        abi::HTTP_CLIENT_ABORTED,
+    ]
+    .into_iter()
+    .chain(EXCHANGE_FAILURES)
     {
         code.extend([
             W::LocalGet(STATUS),
@@ -1523,6 +1551,11 @@ fn send<R: Read + Seek>(
                 linker.exception(Builtin::Crypto(crypto::Class::HandshakeException)),
             )),
             abi::HTTP_PROTOCOL_FAILURE => code.extend(protocol_failure(SCRATCH, linker)),
+            abi::HTTP_RETRY_LIMIT => {
+                code.extend(super::lifecycle::failure("Too many retries", linker))
+            }
+            abi::HTTP_CLIENT_CLOSED => code.extend(super::lifecycle::failure("closed", linker)),
+            abi::HTTP_CLIENT_ABORTED => code.extend(super::lifecycle::failure("shutdownNow", linker)),
             _ => exchange_failure(status, SCRATCH, linker, code)?,
         }
         code.extend([W::LocalSet(SCRATCH), W::Br(1), W::End]);
@@ -1538,20 +1571,6 @@ fn send<R: Read + Seek>(
     ]);
     super::inet_address::bind_failure(SCRATCH, true, linker, code);
     code.extend([W::Throw(exceptions::TAG), W::End]);
-    for (status, message) in [
-        (abi::HTTP_CLIENT_CLOSED, "closed"),
-        (abi::HTTP_CLIENT_ABORTED, "shutdownNow"),
-        (abi::HTTP_RETRY_LIMIT, "Too many retries"),
-    ] {
-        code.extend([
-            W::LocalGet(STATUS),
-            W::I32Const(status),
-            W::I32Eq,
-            W::If(BlockType::Empty),
-        ]);
-        code.extend(super::lifecycle::failure(message, linker));
-        code.extend([W::Throw(exceptions::TAG), W::End]);
-    }
     code.extend([
         W::LocalGet(STATUS),
         W::I32Const(abi::HTTP_TIMEOUT),

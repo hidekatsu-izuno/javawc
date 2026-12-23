@@ -12,10 +12,72 @@ use super::{
 pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
     linker.func_wrap(
         MODULE,
+        Import::DecimalFormatText.name(),
+        |mut caller: Caller<'_, T>,
+         reference: Handle,
+         symbols: Handle,
+         key: i32,
+         input: Option<GuestArray>,
+         template: GuestArray|
+         -> Result<(Handle, GuestArray)> {
+            let label = input.map(|v| units(&mut caller, &v)).transpose()?;
+            let symbols = decimal_symbols::format_symbols(&caller, &symbols)?;
+            let decimal = crate::runtime_cli::archive::host_ref::<Decimal, _>(
+                &caller,
+                &reference,
+                "invalid DecimalFormat handle",
+            )?;
+            if let Some(label) = label {
+                let mut updated = decimal.clone();
+                updated.update_affix(key, &String::from_utf16_lossy(&label));
+                return Ok((ExternRef::new(&mut caller, updated)?, template));
+            }
+            let text = match key {
+                4 => decimal.localized_pattern(&symbols),
+                5 => decimal.description_pattern(),
+                _ => {
+                    let (before, after) = decimal.affixes(&symbols, key >= 2);
+                    if key % 2 == 0 { before } else { after }
+                }
+            };
+            Ok((
+                reference,
+                char_array(&mut caller, &template, text.encode_utf16())?,
+            ))
+        },
+    )?;
+    linker.func_wrap(
+        MODULE,
+        Import::DecimalFormatEqual.name(),
+        |caller: Caller<'_, T>, left: Option<Handle>, right: Option<Handle>| -> Result<i32> {
+            let default = Decimal::compile("#,##0.###").expect("number format defaults");
+            let mut default = default;
+            default.configure(
+                javawc::wasm::archive_runtime::decimal_format::MAX_INTEGER,
+                40,
+            );
+            let resolve = |r| {
+                crate::runtime_cli::archive::host_ref::<Decimal, _>(
+                    &caller,
+                    r,
+                    "invalid DecimalFormat handle",
+                )
+            };
+            let left = left.as_ref().map(resolve).transpose()?.unwrap_or(&default);
+            let right = right.as_ref().map(resolve).transpose()?.unwrap_or(&default);
+            Ok(i32::from(left.equivalent(right)))
+        },
+    )?;
+    linker.func_wrap(
+        MODULE,
         Import::DecimalPattern.name(),
         |mut caller: Caller<'_, T>, reference: Handle, template: GuestArray| {
-            let pattern = crate::runtime_cli::archive::host_ref::<Decimal, _>(&caller, &reference, "invalid DecimalFormat handle")?
-                .pattern();
+            let pattern = crate::runtime_cli::archive::host_ref::<Decimal, _>(
+                &caller,
+                &reference,
+                "invalid DecimalFormat handle",
+            )?
+            .pattern();
             char_array(&mut caller, &template, pattern.encode_utf16())
         },
     )?;
@@ -87,7 +149,11 @@ pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
                 );
                 ExternRef::new(&mut caller, base)?
             };
-            let decimal = crate::runtime_cli::archive::host_ref::<Decimal, _>(&caller, &reference, "invalid DecimalFormat handle")?;
+            let decimal = crate::runtime_cli::archive::host_ref::<Decimal, _>(
+                &caller,
+                &reference,
+                "invalid DecimalFormat handle",
+            )?;
             let old = decimal.setting(key).context("invalid decimal setting")?;
             if set == 0 || old == value {
                 return Ok((reference, old));
@@ -156,7 +222,11 @@ pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
          coefficient: Handle,
          scale: i32| {
             let symbols = decimal_symbols::format_symbols(&caller, &symbols)?;
-            let decimal = crate::runtime_cli::archive::host_ref::<Decimal, _>(&caller, &reference, "invalid DecimalFormat handle")?;
+            let decimal = crate::runtime_cli::archive::host_ref::<Decimal, _>(
+                &caller,
+                &reference,
+                "invalid DecimalFormat handle",
+            )?;
             let value = super::super::big_integer::value(&caller, &coefficient)?;
             let digits = super::super::big_integer::render(value, 10)
                 .context("decimal coefficient conversion failed")?;
@@ -174,7 +244,11 @@ pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
                   bits: i64,
                   fractional: i32| {
         let symbols = decimal_symbols::format_symbols(&caller, &symbols)?;
-        let decimal = crate::runtime_cli::archive::host_ref::<Decimal, _>(&caller, &reference, "invalid DecimalFormat handle")?;
+        let decimal = crate::runtime_cli::archive::host_ref::<Decimal, _>(
+            &caller,
+            &reference,
+            "invalid DecimalFormat handle",
+        )?;
         let number = if fractional != 0 {
             Number::Float(f64::from_bits(bits as u64))
         } else {
@@ -213,7 +287,11 @@ pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
          -> Result<(i64, i32, i32, Option<Handle>)> {
             let source = units(&mut caller, &input)?;
             let symbols = decimal_symbols::format_symbols(&caller, &symbols)?;
-            let decimal = crate::runtime_cli::archive::host_ref::<Decimal, _>(&caller, &reference, "invalid DecimalFormat handle")?;
+            let decimal = crate::runtime_cli::archive::host_ref::<Decimal, _>(
+                &caller,
+                &reference,
+                "invalid DecimalFormat handle",
+            )?;
             let parsed = source
                 .get(start as usize..)
                 .and_then(|tail| decimal.parse(&symbols, tail, integer != 0, exact != 0));
@@ -257,7 +335,11 @@ fn render_fields<T>(
     runs: Option<Handle>,
 ) -> Result<(Option<GuestArray>, i32, i32)> {
     let symbols = decimal_symbols::format_symbols(&caller, &symbols)?;
-    let decimal = crate::runtime_cli::archive::host_ref::<Decimal, _>(&caller, &reference, "invalid DecimalFormat handle")?;
+    let decimal = crate::runtime_cli::archive::host_ref::<Decimal, _>(
+        &caller,
+        &reference,
+        "invalid DecimalFormat handle",
+    )?;
     let mut pos = if runs.is_some() {
         Position::all()
     } else {

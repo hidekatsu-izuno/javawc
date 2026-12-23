@@ -451,6 +451,7 @@ pub(super) fn draw<R: Read + Seek>(
         End,
     ]);
     paints(map, temp, paint, l, c)?;
+    let hints = l.classes.load_builtin(font::HINTS);
     c.extend([
         LocalGet(paint),
         RefIsNull,
@@ -474,6 +475,21 @@ pub(super) fn draw<R: Read + Seek>(
         LocalGet(index),
         I32Const(STRIDE),
         I32DivU,
+        // The high bit requests device-pixel alignment for untransformed fills.
+        LocalGet(copy),
+        Call(virtual_call(g2, "getTransform", "()Ljava/awt/geom/AffineTransform;", l)?),
+        Call(virtual_call(Builtin::Desktop(AffineTransform), "isIdentity", "()Z", l)?),
+        Call(l.initialize(hints)),
+        LocalGet(copy),
+        GlobalGet(l.object_constant(font::HINTS, "KEY_ANTIALIASING").index),
+        Call(virtual_call(g2, "getRenderingHint", "(Ljava/awt/RenderingHints$Key;)Ljava/lang/Object;", l)?),
+        GlobalGet(l.object_constant(font::HINTS, "VALUE_ANTIALIAS_ON").index),
+        RefEq,
+        I32Eqz,
+        I32And,
+        I32Const(31),
+        I32Shl,
+        I32Or,
         LocalGet(2),
         LocalGet(3),
         Call(l.import(Import::TextBackground)),
@@ -557,6 +573,7 @@ pub(super) fn draw<R: Read + Seek>(
         I32Const(STRIDE),
         I32DivU,
         Call(l.import(Import::TextStyleRun)),
+        NIL,
         StructNew(l.builtin_instance(Builtin::Desktop(GlyphRun))),
         LocalGet(2),
         LocalGet(3),
@@ -667,6 +684,46 @@ pub(super) fn snapshot<R: Read + Seek>(
         LocalTee(tmp),
         LocalGet(1),
         Call(init),
+    ]);
+    // Numeric shaping is a paragraph attribute. A new line can start after
+    // the strong character that selected its digits, or inside a run with
+    // a different shaper. Keep the paragraph's private UTF-16 copy and
+    // suppress a second shaping pass on subsequent subrange constructors.
+    let numeric = l
+        .object_constant(Builtin::Text(TextClass::TextAttribute), "NUMERIC_SHAPING")
+        .index;
+    c.extend([
+        LocalGet(1),
+        Call(virtual_call(
+            ITER,
+            "getAllAttributeKeys",
+            "()Ljava/util/Set;",
+            l,
+        )?),
+        GlobalGet(numeric),
+        Call(virtual_call(
+            Builtin::Collections(collections::Class::Set),
+            "contains",
+            "(Ljava/lang/Object;)Z",
+            l,
+        )?),
+        If(EMPTY),
+        LocalGet(tmp),
+        cast(ty),
+    ]);
+    read_layout(class, tl, 2, c);
+    c.extend([
+        store(ty, 0),
+        LocalGet(tmp),
+        GlobalGet(numeric),
+        NIL,
+        Call(virtual_call(
+            STRING,
+            "addAttribute",
+            "(Ljava/text/AttributedCharacterIterator$Attribute;Ljava/lang/Object;)V",
+            l,
+        )?),
+        End,
         LocalGet(0),
         cast(class),
         LocalGet(tmp),
@@ -699,9 +756,32 @@ pub(super) fn range<R: Read + Seek>(
     }
     c.push(Call(virtual_call(STRING,"getIterator","([Ljava/text/AttributedCharacterIterator$Attribute;II)Ljava/text/AttributedCharacterIterator;",l)?));
     read_layout(class, tl, 4, c);
-    c.extend([Call(init), LocalGet(tmp), End]);
+    c.extend([Call(init), LocalGet(tmp), End, LocalSet(tmp)]);
+    // Keep the sliced guest attributes, but resolve the line within its paragraph.
+    c.extend([LocalGet(tmp), cast(tl)]);
+    read_layout(class, tl, 1, c);
+    c.push(RefAsNonNull);
+    field(tl, 1, tmp, c);
+    c.push(RefAsNonNull);
+    field(tl, 2, tmp, c);
+    c.extend([
+        Call(virtual_call(Builtin::String, "toCharArray", "()[C", l)?),
+        cast(l.classes.load("[C")?),
+        LocalGet(start),
+    ]);
+    field(class, 1, 0, c);
+    c.extend([
+        I32Sub,
+        Call(l.import(Import::TextLine)),
+        store(tl, 1),
+        LocalGet(tmp),
+    ]);
     Ok(())
 }
+
+// Additional locals in outline() for a decorated inline graphic.
+const GRAPHIC_PATH: u32 = 8;
+const GRAPHIC_LINES: u32 = 9;
 
 // Each graphic replaces one UTF-16 unit. Query the final visual positions
 // after shaping and justification, without sending Java objects to the host.
@@ -735,12 +815,38 @@ fn replacement<R: Read + Seek>(
         RefIsNull,
         I32Eqz,
         If(EMPTY),
-        Loop(EMPTY),
     ]);
+    if gc.is_none() {
+        // Keep the ordinary append path for graphics without decoration.
+        field(class, 1, 0, c);
+        c.extend([
+            RefAsNonNull,
+            I32Const(-2),
+            LocalGet(index),
+            I32Const(STRIDE),
+            I32DivU,
+            I32Sub,
+            F32Const(0f32.into()),
+            F32Const(0f32.into()),
+            Call(l.import(Import::TextDecoration)),
+            LocalTee(GRAPHIC_LINES),
+            RefIsNull,
+            If(BlockType::Result(PAYLOAD)),
+            LocalGet(2),
+            Else,
+            I32Const(1),
+            I32Const(1),
+            Call(l.import(Import::GraphicsBeginPath)),
+            StructNew(l.builtin_instance(Builtin::Desktop(PathDouble))),
+            End,
+            LocalSet(GRAPHIC_PATH),
+        ]);
+    }
+    c.push(Loop(EMPTY));
     if let Some(gc) = gc {
         c.extend([LocalGet(graphic), LocalGet(gc)]);
     } else {
-        c.extend([LocalGet(2), LocalGet(graphic)]);
+        c.extend([LocalGet(GRAPHIC_PATH), LocalGet(graphic)]);
     }
     for (op, local) in [(8, start), (9, index)] {
         field(class, 1, 0, c);
@@ -799,10 +905,30 @@ fn replacement<R: Read + Seek>(
         I32LtU,
         BrIf(0),
         End,
-        End,
-        LocalGet(limit),
-        LocalSet(start),
     ]);
+    if gc.is_none() {
+        c.extend([LocalGet(GRAPHIC_LINES), RefIsNull, I32Eqz, If(EMPTY)]);
+        let path = l.classes.load_builtin(Builtin::Desktop(PathDouble));
+        field(path, 0, GRAPHIC_PATH, c);
+        c.extend([
+            RefAsNonNull,
+            LocalGet(GRAPHIC_LINES),
+            I32Const(1), // Area.add
+            Call(l.import(Import::AreaOperation)),
+            Drop,
+            LocalGet(2),
+            LocalGet(GRAPHIC_PATH),
+            I32Const(0),
+            Call(virtual_call(
+                Builtin::Desktop(Path2D),
+                "append",
+                "(Ljava/awt/Shape;Z)V",
+                l,
+            )?),
+            End,
+        ]);
+    }
+    c.extend([End, LocalGet(limit), LocalSet(start)]);
     Ok(())
 }
 
@@ -813,7 +939,8 @@ pub(super) fn outline<R: Read + Seek>(
     locals: &mut Vec<ValType>,
 ) -> Result<()> {
     let (attrs, index, start, limit, graphic) = (3, 4, 5, 6, 7);
-    locals.extend([PAYLOAD, I, I, I, PAYLOAD]);
+    locals.extend([PAYLOAD, I, I, I, PAYLOAD, PAYLOAD]);
+    locals.push(ValType::Ref(wasm_encoder::RefType::EXTERNREF));
     field(class, 6, 0, c);
     c.extend([LocalTee(attrs), RefIsNull, I32Eqz, If(EMPTY), Loop(EMPTY)]);
     replacement(class, attrs, index, start, limit, graphic, None, l, c)?;

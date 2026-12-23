@@ -10,12 +10,158 @@ public class BrowserPaintWheel {
     private int badge = 1; // 1=red, 2=blue, 0=transparent
     private int wheelCount;
     private int stage;
+    private Graphics direct;
     private final Label status = new Label("Waiting");
 
     private static BufferedImage swatch;
 
     // Exercise the same raster and font APIs in CLI and Web AWT builds.
-    public static void main(String[] args) {
+    private static void checkComponentPainting() {
+        Panel panel = new Panel(null);
+        panel.setSize(16, 16);
+        Canvas canvas = new Canvas() {
+            public void paint(Graphics g) { g.fillRect(-1, -1, 10, 10); }
+            public void print(Graphics g) { g.setColor(Color.BLUE); paint(g); }
+        };
+        canvas.setBounds(4, 5, 6, 7);
+        canvas.setForeground(Color.RED);
+        panel.add(canvas);
+        if (canvas.createImage(2, 3) != null || canvas.createVolatileImage(2, 3) != null)
+            throw new AssertionError("undisplayable canvas");
+        panel.addNotify();
+        if (canvas.getColorModel() == null) throw new AssertionError("color model");
+        Image copy = canvas.createImage(2, 3);
+        VolatileImage buffer = canvas.createVolatileImage(4, 5);
+        if (GraphicsEnvironment.isHeadless()) {
+            if (copy != null || buffer != null) throw new AssertionError("headless surface");
+        } else {
+            if (copy.getWidth(null) != 2 || copy.getHeight(null) != 3 ||
+                    buffer.getWidth() != 4 || buffer.getHeight() != 5)
+                throw new AssertionError("offscreen dimensions");
+            Graphics pen = copy.getGraphics();
+            pen.setColor(Color.RED);
+            pen.fillRect(0, 0, 2, 3);
+            pen.dispose();
+            pen = buffer.getGraphics();
+            pen.drawImage(copy, 1, 1, null);
+            pen.dispose();
+            if (buffer.getSnapshot().getRGB(2, 3) != Color.RED.getRGB())
+                throw new AssertionError("offscreen copy");
+        }
+        BufferedImage image = new BufferedImage(16, 16, BufferedImage.TYPE_INT_ARGB);
+        Graphics2D g = image.createGraphics();
+        panel.paintComponents(g);
+        if (image.getRGB(4, 5) != Color.RED.getRGB() || image.getRGB(3, 5) != 0 ||
+                image.getRGB(10, 9) != 0) throw new AssertionError("component paint");
+        panel.printAll(g);
+        if (image.getRGB(4, 5) != Color.BLUE.getRGB()) throw new AssertionError("component print");
+        g.dispose();
+        panel.removeNotify();
+    }
+
+    private static void checkAnimatedImage() {
+        int[] rgba = {Color.RED.getRGB(), Color.GREEN.getRGB()};
+        java.util.Hashtable<String, Object> properties = new java.util.Hashtable<>();
+        Object token = new Object();
+        properties.put("token", token);
+        MemoryImageSource source = new MemoryImageSource(2, 1, rgba, 0, 2, properties);
+        source.setAnimated(true);
+        Image scaled = Toolkit.getDefaultToolkit().createImage(source).getScaledInstance(4, 2, Image.SCALE_FAST);
+        BufferedImage out = new BufferedImage(4, 2, BufferedImage.TYPE_INT_ARGB);
+        Graphics g = out.getGraphics();
+        int[] repaints = {0};
+        Canvas observer = new Canvas() {
+            public void repaint(long delay, int x, int y, int w, int h) {
+                repaints[0]++;
+                g.drawImage(scaled, 0, 0, this);
+            }
+        };
+        g.drawImage(scaled, 0, 0, observer);
+        if (out.getRGB(3, 1) != Color.GREEN.getRGB()) throw new AssertionError("initial frame");
+        if (scaled.getProperty("token", null) != token || !"4x2".equals(scaled.getProperty("rescale", null))
+                || scaled.getProperty("missing", null) != Image.UndefinedProperty)
+            throw new AssertionError("filtered properties");
+        rgba[0] = rgba[1] = Color.BLUE.getRGB();
+        source.newPixels(1, 0, 1, 1);
+        if (repaints[0] != 1) throw new AssertionError("frame repaint");
+        source.newPixels(1, 0, 1, 1);
+        if (repaints[0] != 2) throw new AssertionError("duplicate repaint");
+        if (out.getRGB(0, 0) != Color.RED.getRGB() || out.getRGB(3, 1) != Color.BLUE.getRGB())
+            throw new AssertionError("partial update");
+        scaled.flush();
+        g.drawImage(scaled, 0, 0, null);
+        if (out.getRGB(0, 0) != Color.BLUE.getRGB()) throw new AssertionError("flushed frame");
+        source.setAnimated(false);
+        g.dispose();
+    }
+
+    private static void checkFirstFrame() {
+        Toolkit tk = Toolkit.getDefaultToolkit();
+        int[] pixels = {Color.RED.getRGB(), Color.GREEN.getRGB()};
+        Image image = tk.createImage(new MemoryImageSource(2, 1, pixels, 0, 2));
+        BufferedImage target = new BufferedImage(2, 1, BufferedImage.TYPE_INT_ARGB);
+        Graphics g = target.getGraphics();
+        tk.prepareImage(image, -1, -1, (img, flags, x, y, w, h) -> {
+            int state = tk.checkImage(img, -1, -1, null);
+            if (img.getWidth(null) != 2 || img.getHeight(null) != 1 || (state & 3) != 3)
+                throw new AssertionError("dimensions during production");
+            if (flags == ImageObserver.SOMEBITS && (g.drawImage(img, 0, 0, null)
+                    || target.getRGB(0, 0) != 0)) throw new AssertionError("premature pixels");
+            if (flags == ImageObserver.ALLBITS && (state != 39 || !g.drawImage(img, 0, 0, null)))
+                throw new AssertionError("first complete frame");
+            return true;
+        });
+        g.dispose();
+        if (target.getRGB(1, 0) != Color.GREEN.getRGB()) throw new AssertionError("observer draw");
+    }
+
+    private static void checkDecodedImage() throws java.io.IOException {
+        BufferedImage raster = new BufferedImage(3, 2, BufferedImage.TYPE_INT_RGB);
+        raster.setRGB(2, 1, Color.RED.getRGB());
+        java.io.ByteArrayOutputStream png = new java.io.ByteArrayOutputStream();
+        if (!javax.imageio.ImageIO.write(raster, "png", png)) throw new AssertionError("encode");
+        Toolkit tk = Toolkit.getDefaultToolkit();
+        byte[] data = png.toByteArray();
+        Image source = tk.createImage(data);
+        BufferedImage out = new BufferedImage(3, 2, BufferedImage.TYPE_INT_RGB);
+        Graphics g = out.getGraphics();
+        int[] received = {0};
+        g.drawImage(source, 0, 0, (img, flags, x, y, width, height) -> {
+            if (img != source || width != 3 || img.getHeight(null) != 2)
+                throw new AssertionError("decoded image dimensions");
+            if (flags == ImageObserver.SOMEBITS && (y != received[0]-1 || height != 1))
+                throw new AssertionError("scanline notification");
+            received[0]++;
+            return true;
+        });
+        g.dispose();
+        if (received[0] != 4 || out.getRGB(2, 1) != Color.RED.getRGB())
+            throw new AssertionError("decoded image draw");
+        if (source.getProperty("missing", null) != Image.UndefinedProperty)
+            throw new AssertionError("decoded properties");
+        byte signature = data[0];
+        data[0] = 0;
+        if (!tk.prepareImage(source, -1, -1, null)) throw new AssertionError("cached image");
+        source.flush();
+        if (tk.prepareImage(source, -1, -1, null)) throw new AssertionError("stale pixels");
+        data[0] = signature;
+        source.flush();
+        if (!tk.prepareImage(source, -1, -1, null) || source.getWidth(null) != 3)
+            throw new AssertionError("reload after failure");
+        Image broken = tk.createImage(new byte[]{1, 2, 3});
+        int[] failure = {0};
+        tk.prepareImage(broken, -1, -1, (img, flags, x, y, w, h) -> {
+            failure[0] = flags;
+            return false;
+        });
+        if (failure[0] != ImageObserver.ERROR) throw new AssertionError("decode error");
+    }
+
+    public static void main(String[] args) throws java.io.IOException {
+        checkFirstFrame();
+        checkDecodedImage();
+        checkAnimatedImage();
+        checkComponentPainting();
         Canvas target = new Canvas();
         Toolkit toolkit = Toolkit.getDefaultToolkit();
         Font font = Font.decode("Dialog-PLAIN-14");
@@ -120,6 +266,11 @@ public class BrowserPaintWheel {
 
     private static void checkTextRuns(Font font, FontRenderContext context) {
         Font plain = new Font("SansSerif", Font.PLAIN, 36);
+        LineMetrics one = plain.getLineMetrics("A", context);
+        LineMetrics many = plain.getLineMetrics("Many", context);
+        if (!one.equals(many) || one.hashCode() != many.hashCode() ||
+                one.equals(font.getLineMetrics("A", context)))
+            throw new AssertionError("line metrics");
         java.util.Map<TextAttribute,Object> features = new java.util.HashMap<>();
         features.put(TextAttribute.KERNING, TextAttribute.KERNING_ON);
         features.put(TextAttribute.LIGATURES, TextAttribute.LIGATURES_ON);
@@ -288,6 +439,9 @@ public class BrowserPaintWheel {
             }
         };
         board.setSize(200, 120);
+        board.setForeground(Color.MAGENTA);
+        board.setBackground(Color.WHITE);
+        if (board.getGraphics() != null) throw new AssertionError("detached canvas");
         board.getAccessibleContext().setAccessibleName("Board");
         board.getAccessibleContext().setAccessibleDescription("Patch\tcanvas\nboard");
         board.setFont(new Font("SansSerif\t;color:red\n", Font.PLAIN, 14));
@@ -306,7 +460,9 @@ public class BrowserPaintWheel {
         toggle.addActionListener(e -> {
             badge = badge == 1 ? 2 : 1;
             status.setText("Badge " + badge);
-            board.repaint();
+            ImageObserver observer = board;
+            if (observer.imageUpdate(swatch, ImageObserver.ALLBITS, 0, 0, 9, 11))
+                throw new AssertionError("image complete");
         });
         Button clear = new Button("Clear");
         clear.addActionListener(e -> {
@@ -322,12 +478,34 @@ public class BrowserPaintWheel {
         bar.add(toggle);
         bar.add(clear);
         bar.add(noop);
+        Button ink = new Button("Ink");
+        ink.addActionListener(e -> {
+            if (direct == null) {
+                direct = board.getGraphics();
+                Graphics2D other = (Graphics2D)board.getGraphics();
+                if (direct == other || direct.getFont() != board.getFont() ||
+                        !other.getBackground().equals(Color.WHITE) ||
+                        !other.getColor().equals(Color.MAGENTA)) throw new AssertionError("direct state");
+                direct.setColor(Color.GREEN);
+                direct.fillRect(60, 20, 4, 5);
+                other.fillRect(64, 20, 4, 5);
+                other.dispose();
+                status.setText("Ink drawn");
+            } else {
+                direct.fillRect(68, 20, 4, 5);
+                direct.dispose();
+                direct = null;
+                status.setText("Ink added");
+            }
+        });
+        bar.add(ink);
 
         Panel holder = new Panel();
         holder.add(board);
         Button detach = new Button("Detach");
         detach.addActionListener(e -> {
             frame.remove(holder);
+            if (board.getGraphics() != null) throw new AssertionError("removed canvas");
             status.setText("Detached");
         });
         Button attach = new Button("Attach");

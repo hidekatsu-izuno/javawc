@@ -19,6 +19,10 @@ pub mod font_features {
     pub const UNDERLINE_SHIFT: i32 = 9;
     pub const IM_UNDERLINE_SHIFT: i32 = 12;
     pub const HAS_BACKGROUND: i32 = 1 << 15;
+    pub const HAS_FOREGROUND: i32 = 1 << 16;
+    // Older HarfBuzz layouts use a zero-advance space for default ignorables.
+    pub const SPACE_FOR_IGNORABLES: i32 = 1 << 17;
+    pub const DIRECT_CMAP: i32 = -2;
 }
 
 pub mod awt_layout {
@@ -184,6 +188,7 @@ pub mod url {
     pub const LOADER_ROOT: i32 = 13;
     pub const WEB_LOADER_ROOT: i32 = 14;
     pub const NESTED_ARCHIVE: i32 = 15;
+    pub const LOCAL_JAR_FILE: i32 = 16;
 }
 
 pub mod url_connection {
@@ -561,6 +566,8 @@ pub mod document {
     pub const PARSE_SKIP_ELEMENT_SPACE: i32 = 128;
     // Private XSLT stream input, never exposed as a DOM NamedNodeMap.
     pub const PARSE_XSLT_STREAM: i32 = 256;
+    pub const PARSE_XINCLUDE: i32 = 512;
+    pub const PARSE_PRESERVE_ENTITIES: i32 = 1024;
     pub const WRITE_LS_NEWLINE: i32 = 4;
     pub const WRITE_LS: i32 = 8;
     pub const WRITE_VALIDATOR: i32 = 16;
@@ -1073,6 +1080,7 @@ pub mod xml_signature {
     pub const RETRIEVAL_ITEM: i32 = 9;
     pub const PGP_ID: i32 = 102;
     pub const PGP_PACKET: i32 = 103;
+    pub const CACHED_DATA: i32 = 104;
 }
 
 pub mod crypto {
@@ -1600,6 +1608,8 @@ pub mod decimal_format {
     pub const GROUPING_SIZE: i32 = 5;
     pub const ALWAYS_DECIMAL: i32 = 6;
     pub const ROUNDING: i32 = 7;
+    pub const MULTIPLIER: i32 = 8;
+    pub const STRICT: i32 = 9;
 
     pub const ZERO_DIGIT: i32 = 0;
     pub const GROUPING_SEPARATOR: i32 = 1;
@@ -1933,6 +1943,9 @@ mod import_table {
         DateDescribe => "date-describe" : [ARRAY_REF, I64, I32] -> [ARRAY_REF],
         ZoneDisplayName => "zone-display-name" : [STRUCT_REF, ARRAY_REF, I32, I32] -> [ARRAY_REF],
         TimeDisplayName => "time-display-name" : [STRUCT_REF, ARRAY_REF, I32, I32, I32, I32] -> [ARRAY_REF],
+        DateSymbolsApply => "date-symbols-apply" : [EXTERN_REF, STRUCT_REF] -> [EXTERN_REF],
+        DateTranslate => "date-translate" : [ARRAY_REF, ARRAY_REF, I32] -> [ARRAY_REF, I32],
+        DateZones => "date-zones" : [STRUCT_REF, STRUCT_REF, ARRAY_REF, ARRAY_REF, ARRAY_REF, I32] -> [ARRAY_REF],
         DateSymbolsLoad => "date-symbols-load" : [STRUCT_REF, STRUCT_REF, STRUCT_REF, ARRAY_REF, ARRAY_REF, I32] -> [],
         SqlDateTimeCompose => "sql-date-time-compose" : [I32, I32, I32, I32, I32, I32] -> [I64],
         SqlDateTimeParts => "sql-date-time-parts" : [I64] -> [I32, I32, I32, I32, I32, I32],
@@ -2126,6 +2139,11 @@ mod import_table {
         ZonedPatternPreset => "zoned-pattern-preset" : [I32, STRUCT_REF, I32] -> [EXTERN_REF],
         ZonedPatternLayout => "zoned-pattern-layout-v1" : [I64, I64, I64, STRUCT_REF, I32] -> [EXTERN_REF],
         ZonedBuilderNew => "zoned-builder-new" : [] -> [EXTERN_REF],
+        ZonedDescription => "zoned-description" : [ARRAY_REF, I32, EXTERN] -> [ARRAY_REF],
+        ZonedResolverFields => "zoned-resolver-fields" : [I32, EXTERN, STRUCT_REF, I32, I64] -> [EXTERN_REF],
+        ZonedParsePosition => "zoned-parse-position" : [ARRAY_REF, I32, EXTERN, I32, NULLABLE_ARRAY, I32, STRUCT_REF, I32, I32] -> [EXTERN, NULLABLE_ARRAY, I32],
+        ZonedBuilderDirective => "zoned-builder-directive" : [EXTERN_REF, I32, I32, I32, I32, I64, NULLABLE_ARRAY, NULLABLE_ARRAY, ARRAY_REF] -> [NULLABLE_ARRAY],
+        ZonedSkeleton => "zoned-skeleton" : [ARRAY_REF, STRUCT_REF, I32] -> [ARRAY_REF, I32],
         ZonedBuilderOptional => "zoned-builder-optional" : [EXTERN_REF, I32] -> [I32],
         ZonedBuilderCase => "zoned-builder-case" : [EXTERN_REF, I32] -> [],
         ZonedBuilderAppend => "zoned-builder-append" : [EXTERN_REF, ARRAY_REF, I32] -> [NULLABLE_ARRAY],
@@ -2186,6 +2204,10 @@ mod import_table {
         ResourceZipOpen => "resource-zip-open" : [I64] -> [EXTERN, I32],
         ResourceZipOpenNested => "resource-zip-open-nested" : [I64] -> [EXTERN, I32],
         DirectoryListing => "directory-listing" : [ARRAY_REF, STRUCT_REF, I32] -> [ARRAY_REF],
+        CollatorCompile => "collator-compile" : [ARRAY_REF, I32] -> [EXTERN, NULLABLE_ARRAY, I32],
+        CollatorCompareWithRules => "collator-compare-with-rules" : [ARRAY_REF, ARRAY_REF, I32, I32, I32, I32, EXTERN] -> [I32],
+        CollationKeyWithRules => "collation-key-with-rules" : [ARRAY_REF, I32, I32, I32, I32, EXTERN] -> [ARRAY_REF],
+        CollationCursorWithRules => "collation-cursor-with-rules" : [ARRAY_REF, I32, I32, I32, I32, EXTERN] -> [EXTERN_REF],
         CollationCursor => "collation-cursor" : [ARRAY_REF, I32, I32, I32, I32] -> [EXTERN_REF],
         CollationMove => "collation-move" : [EXTERN_REF, I32, I32, I32, I32] -> [I32],
         CollatorProfile => "collator-profile" : [STRUCT_REF, I32] -> [I32, I32, I32],
@@ -2197,6 +2219,10 @@ mod import_table {
         CollatorLocales => "collator-locales" : [STRUCT_REF, STRUCT_REF, ARRAY_REF, ARRAY_REF, I32] -> [ARRAY_REF],
         MessageCompile8 => "message-compile-8" : [ARRAY_REF, NULLABLE_STRUCT, EXTERN] -> [EXTERN, NULLABLE_ARRAY, I32],
         MessageCompile => "message-compile" : [ARRAY_REF, I32, NULLABLE_STRUCT] -> [EXTERN, NULLABLE_ARRAY, I32],
+        DecimalFormatText => "decimal-format-text" : [EXTERN_REF, EXTERN_REF, I32, NULLABLE_ARRAY, ARRAY_REF] -> [EXTERN_REF, ARRAY_REF],
+        DecimalFormatEqual => "decimal-format-equal" : [EXTERN, EXTERN] -> [I32],
+        DecimalSymbolsMeta => "decimal-symbols-meta" : [EXTERN_REF, I32, ARRAY_REF] -> [NULLABLE_ARRAY],
+        DecimalSymbolsCompare => "decimal-symbols-compare" : [EXTERN_REF, EXTERN] -> [I32],
         DecimalSymbolsNew => "decimal-symbols-new" : [STRUCT_REF, I32] -> [EXTERN_REF],
         DecimalSymbolsClone => "decimal-symbols-clone" : [EXTERN_REF] -> [EXTERN_REF],
         DecimalSymbolsChar => "decimal-symbols-char" : [EXTERN_REF, I32, I32] -> [I32],
@@ -2213,6 +2239,8 @@ mod import_table {
         MessageSlot => "message-slot" : [EXTERN_REF, I32] -> [I32],
         MessageDateState => "message-date-state" : [EXTERN_REF, I32, ARRAY_REF] -> [EXTERN_REF, ARRAY_REF, EXTERN_REF],
         MessageDefault => "message-default" : [EXTERN_REF, I32, ARRAY_REF, NULLABLE_STRUCT, I32] -> [I32, EXTERN, NULLABLE_ARRAY],
+        MessageLiteralHash => "message-literal-hash" : [EXTERN_REF] -> [I32],
+        MessageShapeEqual => "message-shape-equal" : [EXTERN_REF, EXTERN_REF] -> [I32],
         MessagePatternSlots => "message-pattern-slots" : [EXTERN_REF, ARRAY_REF, NULLABLE_ARRAY, NULLABLE_STRUCT, I32] -> [ARRAY_REF],
         DecimalPattern => "decimal-pattern" : [EXTERN_REF, ARRAY_REF] -> [ARRAY_REF],
         ChoiceFromArrays => "choice-from-arrays" : [ARRAY_REF, ARRAY_REF, I32] -> [EXTERN_REF],
@@ -2221,6 +2249,7 @@ mod import_table {
         ChoiceLabel => "choice-label" : [EXTERN_REF, I32, ARRAY_REF] -> [ARRAY_REF],
         ChoiceEqual => "choice-equal" : [EXTERN_REF, EXTERN_REF] -> [I32],
         ChoiceHash => "choice-hash" : [EXTERN_REF] -> [I32],
+        ChoiceCompileChecked => "choice-compile-checked" : [ARRAY_REF, I32] -> [EXTERN, NULLABLE_ARRAY, I32],
         ChoiceCompile => "choice-compile" : [ARRAY_REF, I32] -> [EXTERN, NULLABLE_ARRAY],
         ChoiceRender => "choice-render" : [EXTERN_REF, ARRAY_REF, F64] -> [NULLABLE_ARRAY],
         ChoiceParse => "choice-parse" : [EXTERN_REF, ARRAY_REF, I32] -> [F64, I32],
@@ -2525,6 +2554,7 @@ mod import_table {
         LocaleBuilderNew => "locale-builder-new" : [] -> [EXTERN_REF],
         LocaleBuilderUpdate => "locale-builder-update" : [EXTERN_REF, I32, I32, NULLABLE_STRUCT, NULLABLE_STRUCT, ARRAY_REF] -> [NULLABLE_ARRAY, I32],
         LocaleBuilderBuild => "locale-builder-build" : [EXTERN_REF, STRUCT_REF, STRUCT_REF, ARRAY_REF, I32] -> [],
+        LocaleTimeZone => "locale-time-zone" : [STRUCT_REF, ARRAY_REF, I32] -> [NULLABLE_ARRAY],
         LocaleExtensionValue => "locale-extension-value" : [STRUCT_REF, ARRAY_REF, I32] -> [NULLABLE_ARRAY, I32],
         LocaleExtensionKeys => "locale-extension-keys" : [STRUCT_REF] -> [I32],
         LocaleUnicodeNames => "locale-unicode-names" : [STRUCT_REF, I32, ARRAY_REF, ARRAY_REF, STRUCT_REF] -> [ARRAY_REF],
@@ -2588,6 +2618,9 @@ mod import_table {
         HttpDefaultProxy => "http-default-proxy" : [ARRAY_REF, I32] -> [I32, I32, NULLABLE_ARRAY],
         AddHttpHeader => "add-http-header" : [ARRAY_REF, ARRAY_REF, ARRAY_REF, I32] -> [NULLABLE_ARRAY],
         InitializeHttpHeaders => "initialize-http-headers" : [] -> [],
+        SetHttpRequestHeader => "set-http-request-header" : [ARRAY_REF, STRUCT_REF, STRUCT_REF, I32] -> [NULLABLE_ARRAY, NULLABLE_ARRAY],
+        CopyHttpRequestViews => "copy-http-request-views" : [STRUCT_REF, ARRAY_REF] -> [NULLABLE_ARRAY],
+        BuildHttpRequestHeaders => "build-http-request-headers" : [ARRAY_REF, ARRAY_REF, STRUCT_REF] -> [ARRAY_REF, ARRAY_REF],
         WriteHttpRequestHeader => "write-http-request-header" : [ARRAY_REF, ARRAY_REF, ARRAY_REF, I32] -> [NULLABLE_ARRAY, NULLABLE_ARRAY],
         RestCacheParse => "rest-cache-parse" : [STRUCT_REF, STRUCT_REF, ARRAY_REF] -> [NULLABLE_ARRAY, NULLABLE_ARRAY, NULLABLE_ARRAY, NULLABLE_ARRAY],
         RestCacheText => "rest-cache-text" : [STRUCT_REF, STRUCT_REF, ARRAY_REF, ARRAY_REF, ARRAY_REF, ARRAY_REF] -> [NULLABLE_STRUCT],
@@ -2664,6 +2697,7 @@ mod import_table {
         HttpHeadersText => "http-headers-text" : [ARRAY_REF, ARRAY_REF, I32] -> [ARRAY_REF],
         NewHttpHeaders => "new-http-headers" : [I32] -> [EXTERN_REF],
         AddHttpHeaderValues => "add-http-header-values" : [EXTERN_REF, ARRAY_REF, ARRAY_REF] -> [I32],
+        HttpHeaderSnapshot => "http-header-snapshot" : [EXTERN_REF, ARRAY_REF] -> [ARRAY_REF],
         FinishHttpHeaders => "finish-http-headers" : [EXTERN_REF, ARRAY_REF, ARRAY_REF] -> [ARRAY_REF],
         CheckHttpDownloadDirectory => "check-http-download-directory" : [ARRAY_REF] -> [NULLABLE_ARRAY],
         HttpDownloadFilename => "http-download-filename" : [ARRAY_REF, ARRAY_REF, I32, I32] -> [NULLABLE_ARRAY, NULLABLE_ARRAY],
@@ -2675,6 +2709,7 @@ mod import_table {
         ReadHttpFile => "read-http-file" : [EXTERN_REF, ARRAY_REF] -> [I32, NULLABLE_ARRAY],
         CloseHttpFile => "close-http-file" : [EXTERN_REF] -> [],
         HttpResponseCharset => "http-response-charset" : [NULLABLE_ARRAY, ARRAY_REF] -> [ARRAY_REF],
+        HttpResponseCharsetLabel => "http-response-charset-label" : [NULLABLE_ARRAY, ARRAY_REF] -> [ARRAY_REF],
         HttpResponseCharsetForRelease => "http-response-charset-for-release" : [NULLABLE_ARRAY, ARRAY_REF, I32] -> [ARRAY_REF],
         TextCharsetName => "text-charset-name" : [ARRAY_REF, ARRAY_REF] -> [NULLABLE_ARRAY],
         JavaCharsetName => "java-charset-name" : [ARRAY_REF, I32] -> [NULLABLE_ARRAY],
@@ -2883,6 +2918,8 @@ mod import_table {
         XmlDsigKeyInfo => "xml-dsig-key-info" : [ARRAY_REF, NULLABLE_ARRAY] -> [I32, EXTERN],
         XmlDsigPublicKey => "xml-dsig-public-key" : [EXTERN_REF] -> [EXTERN_REF],
         XmlDsigAlgorithm => "xml-dsig-algorithm" : [I32, ARRAY_REF] -> [I32],
+        XmlDsigApply => "xml-dsig-apply" : [EXTERN, I32, EXTERN_REF] -> [EXTERN_REF],
+        XmlDsigCachedNode => "xml-dsig-cached-node" : [EXTERN_REF, I32] -> [I32, I32],
         XmlDsigReference => "xml-dsig-reference" : [NULLABLE_ARRAY, ARRAY_REF, NULLABLE_ARRAY, NULLABLE_ARRAY, NULLABLE_ARRAY, NULLABLE_ARRAY] -> [I32, EXTERN],
         XmlDsigInfo => "xml-dsig-info" : [ARRAY_REF, ARRAY_REF, ARRAY_REF, NULLABLE_ARRAY] -> [I32, EXTERN],
         XmlDsigNew => "xml-dsig-new" : [EXTERN_REF, NULLABLE_ARRAY, NULLABLE_ARRAY, EXTERN] -> [EXTERN_REF],
@@ -2911,6 +2948,7 @@ mod import_table {
         TextPixels => "text-pixels" : [EXTERN_REF, EXTERN_REF, F32, F32, F32, I32, I32, F64, F64, F64, F64, F64, F64] -> [I32, I32, I32, I32],
         GlyphPixels => "glyph-pixels" : [EXTERN_REF, I32, F32, F32, I32, I32, F64, F64, F64, F64, F64, F64] -> [I32, I32, I32, I32],
         TextGeometry => "text-geometry" : [EXTERN_REF, EXTERN_REF, F32, I32, I32, I32, F32, F32] -> [EXTERN_REF],
+        TextLine => "text-line" : [EXTERN_REF, EXTERN_REF, ARRAY_REF, I32] -> [EXTERN_REF],
         TextStyled => "text-styled" : [ARRAY_REF, ARRAY_REF, ARRAY_REF, I32] -> [EXTERN_REF],
         TextBackground => "text-background" : [EXTERN_REF, I32, F32, F32] -> [EXTERN_REF],
         TextDecoration => "text-decoration" : [EXTERN_REF, I32, F32, F32] -> [EXTERN],
@@ -2965,10 +3003,12 @@ mod import_table {
         FontRegisterHint => "font-register-hint" : [EQ, EQ, I32] -> [I32],
         NumericShape => "numeric-shape" : [ARRAY_REF, I32, I32, I64, I32, I32, I32] -> [],
         NumericDescription => "numeric-description" : [ARRAY_REF, I64, I32, I32, I32, I32] -> [ARRAY_REF],
+        FontCodesTracked => "font-codes-tracked" : [EXTERN_REF, ARRAY_REF, F32, I32, F32] -> [EXTERN_REF],
         FontCodes => "font-codes" : [EXTERN_REF, ARRAY_REF, F32, I32] -> [EXTERN_REF],
         ColorFromHsb => "color-from-hsb" : [F32,F32,F32] -> [I32],
         ColorToHsb => "color-to-hsb" : [I32,I32,I32] -> [F32,F32,F32],
         FontCoverage => "font-coverage" : [EXTERN, ARRAY_REF, I32, I32] -> [I32],
+        FontCoverageCmap => "font-coverage-cmap" : [EXTERN, ARRAY_REF, I32, I32] -> [I32],
         FontBounds => "font-bounds" : [EXTERN_REF, ARRAY_REF, I32, I32, F32, I32] -> [F32,F32,F32],
         FontBoundsTracked => "font-bounds-tracked" : [EXTERN_REF, ARRAY_REF, I32, I32, F32, I32, F32] -> [F32,F32,F32],
         FontDescribe => "font-describe" : [EXTERN_REF, ARRAY_REF, I32, I32, I32, I32] -> [ARRAY_REF],
@@ -2979,6 +3019,7 @@ mod import_table {
         FontLoad => "font-load" : [EXTERN_REF, I32] -> [EXTERN],
         FontName => "font-name" : [EXTERN_REF, ARRAY_REF] -> [ARRAY_REF],
         FontGlyph => "font-glyph" : [EXTERN_REF, I32] -> [I32],
+        FontGlyphCmap => "font-glyph-cmap" : [EXTERN_REF, I32] -> [I32],
         FontShape => "font-shape" : [EXTERN_REF, ARRAY_REF, I32, I32, F32, I32, I32] -> [EXTERN_REF],
         FontShapeTracked => "font-shape-tracked" : [EXTERN_REF, ARRAY_REF, I32, I32, F32, I32, I32, F32] -> [EXTERN_REF],
         GlyphInfo => "glyph-info" : [EXTERN_REF, I32, I32] -> [I32],
@@ -2988,6 +3029,7 @@ mod import_table {
         GlyphMatrix => "glyph-matrix" : [EXTERN_REF, I32] -> [F64, F64, F64, F64, F64, F64],
         GlyphEquals => "glyph-equals" : [EXTERN_REF, EXTERN_REF] -> [I32],
         GlyphGeometry => "glyph-geometry" : [EXTERN_REF, I32, I32, F32, F32, I32] -> [EXTERN_REF],
+        GlyphVisual => "glyph-visual" : [EXTERN_REF, I32] -> [F32, F32, F32, F32],
         GlyphLogical => "glyph-logical" : [EXTERN_REF] -> [F32, F32, F32, F32],
         GlyphPosition => "glyph-position" : [EXTERN_REF, I32] -> [F32, F32],
         ImageSniff => "image-sniff" : [ARRAY_REF, I32] -> [I32],
@@ -3141,6 +3183,10 @@ mod import_table {
         CertificateExtensionValue => "certificate-extension-value" : [EXTERN_REF, NULLABLE_ARRAY, ARRAY_REF] -> [NULLABLE_ARRAY],
         SelectorAddName => "selector-add-name" : [EXTERN, I32, NULLABLE_ARRAY, NULLABLE_ARRAY] -> [EXTERN],
         SelectorNameCount => "selector-name-count" : [EXTERN_REF] -> [I32],
+        SelectorNamesText => "selector-names-text" : [EXTERN_REF, I32, ARRAY_REF] -> [ARRAY_REF],
+        CertificateHexDump => "certificate-hex-dump" : [ARRAY_REF, ARRAY_REF] -> [ARRAY_REF],
+        SelectorPathNames => "selector-path-names" : [EXTERN_REF, NULLABLE_ARRAY] -> [I32],
+        SelectorConstraints => "selector-constraints" : [ARRAY_REF, ARRAY_REF, NULLABLE_ARRAY] -> [I32],
         SelectorMatchNames => "selector-match-names" : [EXTERN_REF, NULLABLE_ARRAY, I32] -> [I32],
         SelectorOidValid => "selector-oid-valid" : [ARRAY_REF] -> [I32],
         SelectorPublicKey => "selector-public-key" : [ARRAY_REF] -> [EXTERN],
@@ -3547,6 +3593,7 @@ mod import_table {
         ZonedStartFieldsFrom => "zoned-start-fields-from" : [I64, I32, I32, NULLABLE_ARRAY, I32, EXTERN] -> [EXTERN_REF],
         ZonedPatternFormatFrom => "zoned-pattern-format-from" : [ARRAY_REF, I32, EXTERN, I64, I32, I32, NULLABLE_ARRAY, I32, EXTERN] -> [ARRAY_REF, I32],
         ZonedBuilderCustomFraction => "zoned-builder-custom-fraction" : [EXTERN_REF, I32, I32, I32, I64, I64, ARRAY_REF] -> [NULLABLE_ARRAY],
+        ZonedBuilderEdit => "zoned-builder-edit" : [ARRAY_REF, EXTERN_REF] -> [NULLABLE_ARRAY, I32],
         ZonedStepFields => "zoned-step-fields" : [ARRAY_REF, EXTERN_REF, EXTERN_REF, I32, I64] -> [NULLABLE_ARRAY, NULLABLE_ARRAY, I32, I32],
         ZonedCustomValue => "zoned-custom-value" : [EXTERN_REF, I32] -> [I64, I32],
         ZonedTemporalAttach => "zoned-temporal-attach" : [EXTERN_REF, I64, I64, NULLABLE_ARRAY, I32] -> [EXTERN],
@@ -3845,6 +3892,7 @@ pub mod sax {
     pub const NAMESPACE_PREFIXES: i32 = 4;
     pub const XMLNS_URIS: i32 = 8;
     pub const VALIDATION: i32 = 32;
+    pub const XINCLUDE: i32 = 64;
     pub const START_DOCUMENT: i32 = 0;
     pub const END_DOCUMENT: i32 = 1;
     pub const START_ELEMENT: i32 = 2;

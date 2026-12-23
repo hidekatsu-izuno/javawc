@@ -4,7 +4,13 @@ import java.awt.*;
 import javax.accessibility.*;
 
 public class BrowserText {
-    private final TextField title = new TextField("Red 42 blue. Next line. End.", 28);
+    private final TextField title = new TextField("Red 42 blue. Next line. End.", 28) {
+        public void paint(Graphics g) {
+            super.paint(g);
+            g.setColor(Color.BLUE);
+            g.fillRect(3, 3, 6, 6);
+        }
+    };
     private final TextArea notes = new TextArea("Line one\nLine two", 3, 24);
     private final Label status = new Label("Waiting");
     private int edits;
@@ -14,6 +20,7 @@ public class BrowserText {
     private void open() {
         Frame frame = new Frame("Accessible text");
         frame.setLayout(new GridLayout(4, 1, 2, 4));
+        title.setSize(240, 44);
         AccessibleContext context = title.getAccessibleContext();
         context.setAccessibleName("Title");
         notes.getAccessibleContext().setAccessibleName("Notes");
@@ -55,7 +62,13 @@ public class BrowserText {
         });
         title.addActionListener(e -> report(title));
         Button inspect = new Button("Inspect notes");
+        inspect.setSize(180, 44);
         inspect.addActionListener(e -> {
+            Graphics g = inspect.getGraphics();
+            if (g == null) throw new AssertionError("button drawing");
+            g.setColor(Color.RED);
+            g.fillRect(4, 4, 6, 6);
+            g.dispose();
             report(notes);
             title.selectAll();
             title.requestFocusInWindow();

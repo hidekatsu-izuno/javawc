@@ -35,6 +35,7 @@ pub(super) fn parse_message(format: &Program, input: &[u16]) -> Option<(i64, usi
         at: 0,
         fields: Vec::new(),
         zone: None,
+        preferred: [None; 2],
         ambiguous: None,
         century_year: i64::from(format.century.1),
     };
@@ -51,7 +52,10 @@ pub(super) fn parse_message(format: &Program, input: &[u16]) -> Option<(i64, usi
     .map(|value| (value, parsed.at))
 }
 
-pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
+pub(super) fn link<T: 'static>(
+    linker: &mut Linker<T>,
+    runtime: fn(&mut T) -> &mut Runtime,
+) -> Result<()> {
     linker.func_wrap(
         MODULE,
         Import::DateCentury.name(),
@@ -70,15 +74,29 @@ pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
     linker.func_wrap(
         MODULE,
         Import::LegacyDateParse.name(),
-        |mut caller: Caller<'_, T>,
-         handle: Handle,
-         source: GuestArray,
-         calendar: Handle,
-         start: i32,
-         century: i64,
-         century_year: i32|
-         -> Result<(i64, i32, i32, Option<GuestArray>)> {
+        move |mut caller: Caller<'_, T>,
+              handle: Handle,
+              source: GuestArray,
+              calendar: Handle,
+              start: i32,
+              century: i64,
+              century_year: i32|
+              -> Result<(i64, i32, i32, Option<GuestArray>)> {
             let input = units(&mut caller, &source)?;
+            let format = program(&caller, &handle)?;
+            let preferred = if format
+                .parts
+                .iter()
+                .any(|part| matches!(part, Part::Field(b'z' | b'Z', _)))
+            {
+                let release = format.context.symbols.release;
+                [
+                    calendar_parse::zone_id(&caller, &calendar, release)?,
+                    legacy_time_zone::default_id(runtime(caller.data_mut()), release),
+                ]
+            } else {
+                [None; 2]
+            };
             let program = program(&caller, &handle)?;
             if start < 0 && !program.parts.is_empty() {
                 return Ok((0, start, -2, None));
@@ -93,6 +111,7 @@ pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
                 at: start as usize,
                 fields: Vec::new(),
                 zone: None,
+                preferred,
                 ambiguous: None,
                 century_year: i64::from(century_year),
             };
@@ -131,6 +150,7 @@ struct Parser<'a> {
     at: usize,
     fields: Fields,
     zone: Option<&'static str>,
+    preferred: [Option<&'static str>; 2],
     ambiguous: Option<Field>,
     century_year: i64,
 }
@@ -138,6 +158,9 @@ struct Parser<'a> {
 impl Parser<'_> {
     fn parse(&mut self, program: &Program) -> Parsed<()> {
         let symbols = program.context.symbols;
+        let custom = program.context.custom.as_ref().map(|data|
+            data.labels.each_ref().map(|labels| labels.iter().map(String::as_str).collect::<Vec<_>>())
+        );
         let standalone = program
             .parts
             .iter()
@@ -156,7 +179,7 @@ impl Parser<'_> {
             };
             let adjacent = matches!(program.parts.get(index + 1), Some(Part::Field(next, width))
                 if numeric(*next, *width));
-            self.parse_field(letter, count, adjacent, standalone, symbols)?;
+            self.parse_field(letter, count, adjacent, standalone, symbols, custom.as_ref())?;
         }
         Ok(())
     }
@@ -168,6 +191,7 @@ impl Parser<'_> {
         adjacent: bool,
         standalone: bool,
         symbols: &Symbols,
+        custom: Option<&[Vec<&str>;6]>,
     ) -> Parsed<()> {
         let start = self.at;
         while matches!(self.source.get(self.at), Some(9 | 32)) {
@@ -175,6 +199,16 @@ impl Parser<'_> {
         }
         if self.at >= self.source.len() {
             return Err(self.at);
+        }
+        if let Some(labels) = custom {
+            let named = match letter {
+                b'G' => Some((Field::Era, self.text(start, &[&labels[5]],0)?)),
+                b'M' | b'L' if count >= 3 => Some((Field::Month,self.text(start, &[&labels[0], &labels[1]],0)?)),
+                b'E' => Some((Field::Weekday,self.text(start, &[&labels[2], &labels[3]],1)?)),
+                b'a' => Some((Field::AmPm,self.text(start, &[&labels[4]],0)?)),
+                _ => None,
+            };
+            if let Some(field)=named { self.fields.push(field);return Ok(()); }
         }
         let field = match letter {
             b'G' => (Field::Era, self.text(start, &[&symbols.eras], 0)?),
@@ -321,18 +355,30 @@ impl Parser<'_> {
                 }
             }
             _ => {
-                let named = [(symbols.utc, "UTC", 0), (symbols.gmt, "GMT", 0)];
-                let (name, zone, dst) = named
-                    .into_iter()
-                    .chain(english_zones(symbols.release, *self.source.get(start).ok_or(self.at)?))
-                    .filter(|(name, _, _)| starts_with(self.source, self.at, name))
-                    .max_by_key(|(name, _, _)| name.encode_utf16().count())
-                    .ok_or(self.at)?;
-                self.at += name.encode_utf16().count();
+                let initial = *self.source.get(start).ok_or(self.at)?;
+                let matches = |name: &str| starts_with(self.source, self.at, name);
+                let (length, zone, dst) = preferred_zone(
+                    symbols.release,
+                    symbols.tag,
+                    [self.zone.or(self.preferred[0]), self.preferred[1]],
+                    matches,
+                )
+                .or_else(|| {
+                    [(symbols.utc, "UTC", 0), (symbols.gmt, "GMT", 0)]
+                        .into_iter()
+                        .chain(english_zones(symbols.release, initial))
+                        .filter(|(name, _, _)| matches(name))
+                        .map(|(name, id, dst)| (name.encode_utf16().count(), id, Some(dst)))
+                        .max_by_key(|entry| entry.0)
+                })
+                .ok_or(self.at)?;
+                self.at += length;
                 self.zone = Some(zone);
                 self.fields
                     .retain(|&(field, _)| field != Field::RawOffset && field != Field::DstOffset);
-                self.fields.push((Field::DstOffset, dst));
+                if let Some(dst) = dst {
+                    self.fields.push((Field::DstOffset, dst));
+                }
                 return Ok(());
             }
         };

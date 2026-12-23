@@ -53,8 +53,9 @@ impl Subset<'_> {
         &mut self,
         tail: &str,
         origin: Option<(&mut Original, Cursor)>,
+        reference_target: Option<&str>,
     ) -> Option<Option<String>> {
-        if origin.is_none()
+        if reference_target.is_none() && origin.is_none()
             && !self
                 .general
                 .values()
@@ -67,7 +68,7 @@ impl Subset<'_> {
             Some((map, at)) => (Some(map), at),
             None => (None, Cursor::default()),
         };
-        self.fragment(tail, &mut out, map, start, None)?;
+        self.fragment(tail, &mut out, map, start, None, reference_target)?;
         Some(Some(out))
     }
 
@@ -78,6 +79,7 @@ impl Subset<'_> {
         mut original: Option<&mut Original>,
         mut cursor: Cursor,
         ids: Option<Ids>,
+        reference_target: Option<&str>,
     ) -> Option<()> {
         let mut depth = 0usize;
         while let Some(pos) = raw.find(['<', '&']) {
@@ -97,6 +99,20 @@ impl Subset<'_> {
                     if depth == 0 && self.active.is_empty() {
                         return None;
                     }
+                    if let Some(target) = reference_target {
+                        // Preserve parsed entities without resolving an external resource.
+                        self.general.get(name)?.as_ref()?;
+                        if !valid_name(name) {
+                            return None;
+                        }
+                        out.push_str("<?");
+                        out.push_str(target);
+                        out.push(' ');
+                        out.push_str(name);
+                        out.push_str("?>");
+                        raw = tail;
+                        continue;
+                    }
                     let resolve = self.resolver.take()?;
                     let replacement = self.enter(name, resolve)?;
                     self.resolver = Some(resolve);
@@ -109,6 +125,7 @@ impl Subset<'_> {
                         original.as_deref_mut(),
                         replacement.start,
                         child,
+                        None,
                     )?;
                     self.active.pop();
                 }

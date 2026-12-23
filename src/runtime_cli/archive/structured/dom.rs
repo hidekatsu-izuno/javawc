@@ -843,6 +843,7 @@ type NamespaceScope = Vec<(String, Option<Arc<str>>)>;
 
 #[derive(Default)]
 struct Builder {
+    reference_target: Option<String>,
     declarations: Option<Arc<dtd::AttributeLists>>,
     element_only: std::collections::HashSet<String>,
     stack: Vec<(Id, NamespaceScope)>,
@@ -853,7 +854,7 @@ impl Builder {
     fn accept(&mut self, tree: &mut Tree, event: &XmlEvent, flags: i32, byte_input: bool) -> fastxml::Result<()> {
         let aware = flags & doc::PARSE_NAMESPACES != 0;
         let coalesce = flags & doc::PARSE_COALESCE != 0;
-        let Self { stack, scopes, declarations, element_only } = self;
+        let Self { stack, scopes, declarations, element_only, .. } = self;
         let parent = stack.last().map_or(0, |entry| entry.0);
         match event {
             XmlEvent::StartElement {
@@ -1010,6 +1011,13 @@ impl Builder {
                 tree.metadata.encoding = encoding.clone();
                 tree.metadata.standalone = standalone.unwrap_or(false);
             }
+            XmlEvent::ProcessingInstruction { target, content: Some(name) }
+                if self.reference_target.as_ref() == Some(target) =>
+            {
+                let node = dtd::Declaration::new(doc::XML_ENTITY_REFERENCE, name.clone());
+                let id = tree.add(Kind::Dtd(Box::new(node)));
+                tree.insert(parent, id, None);
+            }
             XmlEvent::ProcessingInstruction { target, content } => {
                 let id = tree.add(Kind::Instruction(
                     Arc::from(target.as_str()),
@@ -1036,13 +1044,27 @@ fn parse_xml_with_subset(
         .map(str::to_owned);
     let mut original = super::validation::locations::Original::default();
     let tracked = flags & doc::PARSE_SCHEMA_LOCATIONS != 0;
+    // fastxml has no EntityReference event. Reserve a PI target absent from
+    // this input so application instructions always round-trip unchanged.
+    let reference_target = if flags & doc::PARSE_PRESERVE_ENTITIES != 0 {
+        let text = std::str::from_utf8(bytes).ok()?;
+        let occupied: std::collections::HashSet<_> = text.split("<?javawc-ref-")
+            .skip(1).filter_map(|tail| tail.split([' ', '\t', '\r', '\n', '?']).next()?.parse::<usize>().ok())
+            .collect();
+        let id = (0..).find(|n| !occupied.contains(n))?;
+        Some(format!("javawc-ref-{id}"))
+    } else {
+        None
+    };
     let (input, mut doctype) = dtd::prepare(
         bytes,
         flags & doc::PARSE_SKIP_COMMENTS != 0,
         external,
         tracked.then_some(&mut original),
+        reference_target.as_deref(),
     ).ok()?;
     let mut builder = Builder {
+        reference_target,
         declarations: doctype.as_ref().map(|(info, _)| info.attributes.clone()),
         element_only: doctype.as_mut()
             .map(|(info, _)| std::mem::take(&mut info.element_only))

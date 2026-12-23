@@ -10,6 +10,11 @@ pub(super) const BARE: u32 = OWNER + 11;
 pub(super) const OPACITY: u32 = OWNER + 12;
 const SHOW_WITH_OWNER: u32 = OWNER + 13;
 pub(super) const ALWAYS_ON_TOP: u32 = OWNER + 14;
+const TYPE: u32 = OWNER + 15;
+pub(super) const PLATFORM: u32 = OWNER + 16;
+pub(super) const FOCUSABLE: u32 = icons::PIXELS + 1;
+pub(super) const AUTO_REQUEST: u32 = FOCUSABLE + 1;
+pub(super) const RECENT: u32 = AUTO_REQUEST + 1;
 
 #[derive(Clone, Copy)]
 pub(in crate::wasm::bytecode) enum Filter {
@@ -26,10 +31,26 @@ const OPENED: u32 = OWNER + 3;
 pub(super) const RANK: u32 = OWNER + 4;
 
 #[derive(Clone, Copy)]
+pub(in crate::wasm::bytecode) enum Mode {
+    Absent,
+    Boolean,
+    Type,
+}
+
+#[derive(Clone, Copy)]
 pub(in crate::wasm::bytecode) enum Operation {
-    Init(bool, bool),
+    Init(bool, Mode),
+    Configured(Class, &'static str, u32),
+    GetModality,
+    SetModality,
+    GetExclusion,
     AddNotify,
     Pack,
+    Minimum,
+    Reshape,
+    Platform,
+    GetType,
+    SetType,
     Decorate,
     Opacity,
     List(Filter),
@@ -115,6 +136,48 @@ impl Operation {
                     c.extend([LocalGet(0), RefEq]);
                 }
             }
+            Self::GetModality => {
+                field(class, CHECKED, 0, c);
+                c.push(If(BlockType::Result(PAYLOAD)));
+                enum_constant(ModalityType, "APPLICATION_MODAL", l, c);
+                c.push(Else);
+                enum_constant(ModalityType, "MODELESS", l, c);
+                c.push(End);
+            }
+            Self::SetModality => set_modality(class, 1, l, c),
+            // HTML modal dialogs block all other windows in the session.
+            Self::GetExclusion => enum_constant(ModalExclusionType, "NO_EXCLUDE", l, c),
+            Self::Platform => {
+                c.extend([
+                    LocalGet(1),
+                    If(E),
+                    LocalGet(0),
+                    Call(virtual_call(COMPONENT, "isShowing", "()Z", l)?),
+                ]);
+                invalid_state("The window is showing on screen.", l, c);
+                c.push(End);
+                put(class, 0, PLATFORM, LocalGet(1), c);
+            }
+            Self::GetType => {
+                field(class, TYPE, 0, c);
+                c.extend([RefIsNull, If(BlockType::Result(PAYLOAD))]);
+                enum_constant(WindowType, "NORMAL", l, c);
+                c.push(Else);
+                field(class, TYPE, 0, c);
+                c.push(End);
+            }
+            Self::SetType => {
+                c.extend([LocalGet(1), RefIsNull, If(E)]);
+                exceptions::throw_new_with_message(
+                    l.exception(Builtin::IllegalArgumentException),
+                    literal("type should not be null.", l),
+                    c,
+                );
+                c.push(End);
+                field(class, hierarchy::PEER, 0, c);
+                invalid_state("The window is displayable.", l, c);
+                put(class, 0, TYPE, LocalGet(1), c);
+            }
             Self::Decorate => {
                 let dialog = class == l.classes.load_builtin(Builtin::Desktop(Dialog));
                 field(class, hierarchy::PEER, 0, c);
@@ -173,8 +236,37 @@ impl Operation {
                 c.push(End);
                 put(class, 0, OPACITY, LocalGet(1), c);
             }
+            Self::Configured(owner, descriptor, arg) => {
+                // Reject non-screen devices before registering a browser root.
+                // Headless execution must fail without consulting the device.
+                c.extend([
+                    Call(static_call(class, ENVIRONMENT, "isHeadless", "()Z", l)?),
+                    If(E),
+                ]);
+                c.extend(exceptions::throw_new(l.exception(HEADLESS)));
+                c.extend([End, LocalGet(arg), RefIsNull, I32Eqz, If(E), LocalGet(arg)]);
+                c.push(Call(virtual_call(
+                    Builtin::Desktop(GraphicsConfiguration),
+                    "getDevice",
+                    "()Ljava/awt/GraphicsDevice;",
+                    l,
+                )?));
+                c.extend([
+                    Call(virtual_call(Builtin::Desktop(GraphicsDevice), "getType", "()I", l)?),
+                    If(E),
+                ]);
+                c.extend(exceptions::throw_new(l.exception(Builtin::IllegalArgumentException)));
+                c.extend([End, End]);
+                let (_, init) = crate::wasm::bytecode::collections::constructor(
+                    class, Builtin::Desktop(owner), descriptor, l,
+                )?;
+                c.extend((0..arg).map(LocalGet));
+                c.push(Call(init));
+                put(class, 0, GRAPHICS_CONFIG, LocalGet(arg), c);
+            }
             Self::Init(title, modal) => {
                 Method::Init(false, false).emit(class, l, c)?;
+                window_defaults(class, l, c)?;
                 put(class, 0, OWNER, W::LocalGet(1), c);
                 c.extend([
                     LocalGet(1),
@@ -194,8 +286,11 @@ impl Operation {
                 if title {
                     put(class, 0, TEXT, W::LocalGet(2), c);
                 }
-                if modal {
-                    put(class, 0, CHECKED, W::LocalGet(if title { 3 } else { 2 }), c);
+                let arg = if title { 3 } else { 2 };
+                match modal {
+                    Mode::Absent => {}
+                    Mode::Boolean => put(class, 0, CHECKED, LocalGet(arg), c),
+                    Mode::Type => set_modality(class, arg, l, c),
                 }
                 put(class, 0, HIDDEN, W::I32Const(1), c);
                 put(
@@ -209,7 +304,7 @@ impl Operation {
                     append(
                         d.roots,
                         l.classes.load_builtin(COMPONENT),
-                        2 + u32::from(title) + u32::from(modal),
+                        arg + u32::from(!matches!(modal, Mode::Absent)),
                         c,
                     );
                     return Ok(vec![PAYLOAD]);
@@ -223,12 +318,50 @@ impl Operation {
                 c.push(End);
                 return hierarchy::peer(true, l, c);
             }
+            Self::Minimum => {
+                Property::Set(MINIMUM, "minimumSize").emit(class, l, c)?;
+                // Listeners may have changed or cleared the minimum.
+                field(class, MINIMUM, 0, c);
+                c.extend([LocalTee(1), RefIsNull, If(E), Return, End]);
+                for axis in [WIDTH, HEIGHT] {
+                    geometry::value(0, axis, l, c);
+                    c.push(LocalSet(2 + axis - WIDTH));
+                }
+                enforce_minimum(1, 2, l, c);
+                events::changed(0, WIDTH, 2, |i, c| c.push(LocalGet(2 + i)), l, c);
+                c.extend([
+                    If(E),
+                    LocalGet(0),
+                    LocalGet(2),
+                    LocalGet(3),
+                    Call(virtual_call(COMPONENT, "setSize", "(II)V", l)?),
+                    End,
+                ]);
+                return Ok(vec![ValType::I32; 2]);
+            }
+            Self::Reshape => {
+                // Clamp before Component.reshape compares bounds and emits events.
+                c.extend([
+                    LocalGet(0),
+                    Call(virtual_call(COMPONENT, "isMinimumSizeSet", "()Z", l)?),
+                    If(E),
+                    LocalGet(0),
+                    Call(virtual_call(COMPONENT, "getMinimumSize", "()Ljava/awt/Dimension;", l)?),
+                    LocalSet(6),
+                ]);
+                enforce_minimum(6, 3, l, c);
+                c.push(End);
+                let mut locals = EventOp::Reshape.emit(class, l, c)?;
+                locals.push(PAYLOAD);
+                return Ok(locals);
+            }
             Self::Pack => {
                 realize(0, l, c)?;
                 // With no explicit size the HTML container uses its content size.
                 for axis in [WIDTH, HEIGHT] {
                     put(class, 0, axis, W::I32Const(0), c);
                 }
+                validation::tree(0, l, c)?;
                 return Ok(vec![PAYLOAD]);
             }
             Self::Show => {
@@ -243,6 +376,9 @@ impl Operation {
                 ]);
                 realize(0, l, c)?;
                 put(class, 0, HIDDEN, W::I32Const(0), c);
+                // Reuse the first reference and two integer locals of order().
+                place(class, 1, 6, 7, l, c)?;
+                validation::tree(0, l, c)?;
                 events::visibility(true, l, c)?;
                 let locals = order(Some(true), true, 1, l, c)?;
                 owned(ChildAction::Restore, 1, l, c)?;
@@ -378,6 +514,14 @@ fn owned<R: Read + Seek>(
     Ok(())
 }
 
+// Only APPLICATION_MODAL is supported. Null and unsupported modes
+// fall back to MODELESS as in Dialog.setModalityType.
+fn set_modality<R: Read + Seek>(class: u32, arg: u32, l: &mut Linker<R>, c: &mut Vec<W<'static>>) {
+    c.extend([LocalGet(0), cast(class), LocalGet(arg)]);
+    enum_constant(ModalityType, "APPLICATION_MODAL", l, c);
+    c.extend([RefEq, store(class, CHECKED)]);
+}
+
 fn invalid_state<R: Read + Seek>(message: &str, l: &mut Linker<R>, c: &mut Vec<W<'static>>) {
     c.push(If(E));
     exceptions::throw_new_with_message(
@@ -388,6 +532,106 @@ fn invalid_state<R: Read + Seek>(message: &str, l: &mut Linker<R>, c: &mut Vec<W
     c.push(End);
 }
 
+// Capture the property once for the session, shared by all window classes.
+pub(super) fn window_defaults<R: Read + Seek>(
+    class: u32,
+    l: &mut Linker<R>,
+    c: &mut Vec<W<'static>>,
+) -> Result<()> {
+    put(class, 0, FOCUSABLE, I32Const(1), c);
+    put(class, 0, AUTO_REQUEST, I32Const(1), c);
+    let cache = l.object_constant(WIN, "locationByPlatformProp").index;
+    c.extend([
+        GlobalGet(cache),
+        RefIsNull,
+        If(E),
+        literal("true", l),
+        literal("java.awt.Window.locationByPlatform", l),
+        Call(static_call(class, Builtin::System, "getProperty", "(Ljava/lang/String;)Ljava/lang/String;", l)?),
+        Call(virtual_call(Builtin::String, "equals", "(Ljava/lang/Object;)Z", l)?),
+        RefI31,
+        GlobalSet(cache),
+        End,
+        LocalGet(0),
+        cast(class),
+        GlobalGet(cache),
+        RefCastNonNull(HeapType::I31),
+        I31GetU,
+        store(class, PLATFORM),
+    ]);
+    Ok(())
+}
+
+// Start at the viewport origin and cascade by one title bar per visible
+// window. Wrap after eight positions or when the requested size won't fit.
+fn place<R: Read + Seek>(
+    class: u32,
+    node: u32,
+    offset: u32,
+    flags: u32,
+    l: &mut Linker<R>,
+    c: &mut Vec<W<'static>>,
+) -> Result<()> {
+    let Some(display) = l.browser else { return Ok(()) };
+    let component = l.classes.load_builtin(COMPONENT);
+    field(class, PLATFORM, 0, c);
+    c.push(If(E));
+    put(class, 0, PLATFORM, I32Const(0), c);
+    c.extend([
+        I32Const(0), LocalSet(offset),
+        GlobalGet(display.roots), LocalSet(node),
+        Block(E), Loop(E),
+        LocalGet(node), RefIsNull, BrIf(1),
+        LocalGet(node), RefTestNonNull(HeapType::Concrete(class)),
+        LocalGet(node), LocalGet(0), RefEq, I32Eqz, I32And, If(E),
+    ]);
+    field(class, HIDDEN, node, c);
+    c.extend([I32Eqz, LocalGet(offset), I32Add, LocalSet(offset), End]);
+    field(component, NEXT, node, c);
+    c.extend([
+        LocalSet(node), Br(0), End, End,
+        LocalGet(offset), I32Const(7), I32And, I32Const(24), I32Mul,
+        LocalTee(offset), If(E),
+        LocalGet(0), Call(virtual_call(COMPONENT, "getToolkit", "()Ljava/awt/Toolkit;", l)?),
+        Call(virtual_call(Builtin::Desktop(Toolkit), "getScreenSize", "()Ljava/awt/Dimension;", l)?),
+        LocalSet(node),
+    ]);
+    let dim = l.classes.load_builtin(point::DIMENSION);
+    for axis in [WIDTH, HEIGHT] {
+        field(dim, axis - WIDTH, node, c);
+        geometry::value(0, axis, l, c);
+        c.extend([I32Sub, LocalGet(offset), I32LtS, If(E), I32Const(0), LocalSet(offset), End]);
+    }
+    c.push(End);
+    events::changed(0, X, 2, |_, c| c.push(LocalGet(offset)), l, c);
+    c.push(LocalSet(flags));
+    put(class, 0, frame::RELATIVE, I32Const(0), c);
+    put(class, 0, POSITIONED, I32Const(1), c);
+    put(class, 0, MEASURED, NIL, c);
+    for axis in [X, Y] {
+        put(class, 0, axis, LocalGet(offset), c);
+    }
+    events::dispatch(0, flags, l, c)?;
+    c.push(End);
+    Ok(())
+}
+
+fn enforce_minimum<R: Read + Seek>(
+    minimum: u32,
+    width: u32,
+    l: &mut Linker<R>,
+    c: &mut Vec<W<'static>>,
+) {
+    let dim = l.classes.load_builtin(point::DIMENSION);
+    for axis in 0..2 {
+        c.push(LocalGet(width + axis));
+        field(dim, axis, minimum, c);
+        c.extend([I32LtS, If(E)]);
+        field(dim, axis, minimum, c);
+        c.extend([LocalSet(width + axis), End]);
+    }
+}
+
 fn realize<R: Read + Seek>(node: u32, l: &mut Linker<R>, c: &mut Vec<W<'static>>) -> Result<()> {
     field(l.classes.load_builtin(WIN), hierarchy::PEER, node, c);
     c.extend([I32Eqz, If(E), LocalGet(node), Call(virtual_call(COMPONENT, "addNotify", "()V", l)?), End]);
@@ -395,6 +639,7 @@ fn realize<R: Read + Seek>(node: u32, l: &mut Linker<R>, c: &mut Vec<W<'static>>
 }
 
 fn hide<R: Read + Seek>(class: u32, l: &mut Linker<R>, c: &mut Vec<W<'static>>) -> Result<()> {
+    put(class, 0, PLATFORM, I32Const(0), c);
     field(class, HIDDEN, 0, c);
     c.extend([I32Eqz, If(E)]);
     put(class, 0, HIDDEN, I32Const(1), c);
@@ -644,22 +889,34 @@ fn order<R: Read + Seek>(
                 LocalSet(top),
                 End,
             ]);
-            for global in [d.focus, d.request_focus] {
-                root(component, global, node, c);
-                c.extend([
-                    LocalGet(node),
-                    LocalGet(0),
-                    RefEq,
-                    If(E),
-                    NIL,
-                    GlobalSet(global),
-                    End,
-                ]);
-            }
+            release_focus(true, base, l, c)?;
         }
     }
     if !activate {
         return Ok(locals);
+    }
+    if front == Some(true) {
+        // Distinguish Java toFront/show from DOM focusin or pointerdown.
+        // Clear the marker before dispatching reentrant activation listeners.
+        c.extend([
+            GlobalGet(d.browser_activation),
+            LocalGet(0),
+            RefEq,
+            If(E),
+            NIL,
+            GlobalSet(d.browser_activation),
+            Else,
+        ]);
+        field(win, AUTO_REQUEST, 0, c);
+        field(win, FOCUSABLE, 0, c);
+        c.extend([
+            I32And,
+            If(E),
+            LocalGet(0),
+            GlobalSet(d.auto_focus_window),
+            End,
+            End,
+        ]);
     }
     c.extend([
         LocalGet(old),
@@ -687,6 +944,122 @@ fn order<R: Read + Seek>(
     c.push(End);
     Ok(locals)
 }
+
+// Resolve the last automatic request after the Java handler finishes. A
+// later explicit request, including one made by windowOpened, takes priority.
+pub(super) fn auto_focus<R: Read + Seek>(
+    d: display::Display,
+    node: u32,
+    l: &mut Linker<R>,
+    c: &mut Vec<W<'static>>,
+) -> Result<()> {
+    let win = l.classes.load_builtin(WIN);
+    c.extend([
+        Block(E),
+        GlobalGet(d.auto_focus_window),
+        LocalSet(node),
+        NIL,
+        GlobalSet(d.auto_focus_window),
+        LocalGet(node),
+        RefIsNull,
+        BrIf(0),
+        GlobalGet(d.request_focus),
+        RefIsNull,
+        I32Eqz,
+        BrIf(0),
+    ]);
+    field(win, HIDDEN, node, c);
+    c.push(BrIf(0));
+    field(win, frame::STATE, node, c);
+    c.extend([
+        I32Const(1),
+        I32And,
+        BrIf(0),
+        LocalGet(node),
+        Call(virtual_call(WIN, "isFocusableWindow", "()Z", l)?),
+        I32Eqz,
+        BrIf(0),
+        LocalGet(node),
+        Call(virtual_call(WIN, "getMostRecentFocusOwner", "()Ljava/awt/Component;", l)?),
+        LocalTee(node),
+        RefIsNull,
+        BrIf(0),
+        LocalGet(node),
+        Call(virtual_call(COMPONENT, "requestFocusInWindow", "()Z", l)?),
+        Drop,
+        End,
+    ]);
+    Ok(())
+}
+
+// Keep focus on an explicitly requested destination. Otherwise walk the
+// owner chain and try the last confirmed control in each surviving window.
+pub(super) fn release_focus<R: Read + Seek>(
+    closing: bool,
+    base: u32,
+    l: &mut Linker<R>,
+    c: &mut Vec<W<'static>>,
+) -> Result<()> {
+    let Some(d) = l.browser else { return Ok(()) };
+    let component = l.classes.load_builtin(COMPONENT);
+    let win = l.classes.load_builtin(WIN);
+    let (node, owner) = (base, base + 1);
+    root(component, d.request_focus, node, c);
+    c.extend([
+        LocalGet(node),
+        LocalGet(0),
+        RefEq,
+        If(E),
+        NIL,
+        GlobalSet(d.request_focus),
+        End,
+    ]);
+    root(component, d.focus, node, c);
+    c.extend([LocalGet(node), LocalGet(0), RefEq, If(E)]);
+    // A hidden window leaves the input tree, so no blur will reach it.
+    // A disabled window still receives the DOM blur and its FocusEvent.
+    if closing {
+        c.extend([NIL, GlobalSet(d.focus)]);
+    }
+    c.extend([
+        GlobalGet(d.request_focus),
+        RefIsNull,
+        If(E),
+        LocalGet(0),
+        LocalSet(owner),
+        Block(E),
+        Loop(E),
+    ]);
+    field(win, OWNER, owner, c);
+    c.extend([LocalTee(owner), RefIsNull, BrIf(1)]);
+    field(win, RECENT, owner, c);
+    c.extend([LocalTee(node), RefIsNull, BrIf(0)]);
+    // Do not follow a remembered control that moved into another window.
+    c.extend([
+        Block(E),
+        Loop(E),
+        LocalGet(node),
+        LocalGet(owner),
+        RefEq,
+        BrIf(1),
+    ]);
+    field(component, PARENT, node, c);
+    c.extend([LocalTee(node), RefIsNull, BrIf(2), Br(0), End, End]);
+    field(win, RECENT, owner, c);
+    c.extend([
+        Call(virtual_call(COMPONENT, "requestFocusInWindow", "()Z", l)?),
+        I32Eqz,
+        BrIf(0),
+        I32Const(1),
+        GlobalSet(d.restoring_focus),
+        End,
+        End,
+        End,
+        End,
+    ]);
+    Ok(())
+}
+
 fn root(component: u32, global: u32, node: u32, c: &mut Vec<W<'static>>) {
     c.extend([
         GlobalGet(global),

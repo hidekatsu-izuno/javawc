@@ -14,26 +14,30 @@ pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
         Import::ParseFloating.name(),
         |mut caller: Caller<'_, T>, input: GuestArray, wide: i32, release: i32| {
             let text = units(&mut caller, &input)?;
-            let start = text
-                .iter()
-                .position(|&unit| unit > 32)
-                .unwrap_or(text.len());
-            let end = text
-                .iter()
-                .rposition(|&unit| unit > 32)
-                .map_or(start, |index| index + 1);
-            let trimmed = &text[start..end];
-            let parsed = String::from_utf16(trimmed)
-                .ok()
-                .and_then(|text| parse(&text, wide != 0));
-            if let Some(bits) = parsed {
-                return Ok((bits as i64, None));
-            }
-            let message = error_message(&text, trimmed, release);
+            let message = match parse_units(&text, wide != 0, release) {
+                Ok(bits) => return Ok((bits as i64, None)),
+                Err(message) => message,
+            };
             Ok((0, Some(char_array(&mut caller, &input, message)?)))
         },
     )?;
     Ok(())
+}
+
+pub(super) fn parse_units(text: &[u16], wide: bool, release: i32) -> Result<u64, Vec<u16>> {
+    let start = text
+        .iter()
+        .position(|&unit| unit > 32)
+        .unwrap_or(text.len());
+    let end = text
+        .iter()
+        .rposition(|&unit| unit > 32)
+        .map_or(start, |index| index + 1);
+    let trimmed = &text[start..end];
+    let parsed = String::from_utf16(trimmed)
+        .ok()
+        .and_then(|text| parse(&text, wide));
+    parsed.ok_or_else(|| error_message(text, trimmed, release))
 }
 
 fn error_message(original: &[u16], trimmed: &[u16], release: i32) -> Vec<u16> {

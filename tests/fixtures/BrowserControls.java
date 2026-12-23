@@ -28,6 +28,17 @@ public class BrowserControls {
         list.add("Second");
         list.select(0);
         list.addItemListener(e -> result.setText("Selected " + list.getSelectedItems().length + " " + e.getStateChange()));
+        int[] activations = {0};
+        list.addKeyListener(new java.awt.event.KeyAdapter() {
+            public void keyPressed(java.awt.event.KeyEvent event) {
+                if (event.getKeyCode() == java.awt.event.KeyEvent.VK_ENTER && event.isControlDown()) {
+                    event.consume();
+                    result.setText("List blocked");
+                }
+            }
+        });
+        list.addActionListener(event -> result.setText("Activate " + event.getActionCommand()
+                + " " + event.getModifiers() + " " + ++activations[0]));
         frame.add(list);
 
         CheckboxGroup group = new CheckboxGroup();
@@ -60,6 +71,15 @@ public class BrowserControls {
         frame.add(notes);
 
         Scrollbar bar = new Scrollbar(Scrollbar.HORIZONTAL, 30, 10, 0, 100);
+        Adjustable range = bar;
+        range.setMaximum(Integer.MIN_VALUE);
+        if (range.getMinimum() != Integer.MIN_VALUE || range.getMaximum() != Integer.MIN_VALUE + 1 ||
+                range.getVisibleAmount() != 1) throw new AssertionError("range minimum");
+        range.setMinimum(10);
+        range.setMaximum(37);
+        range.setVisibleAmount(50);
+        if (range.getVisibleAmount() != 27 || range.getValue() != 10) throw new AssertionError("range");
+        bar.setValues(30, 10, 0, 100);
         bar.setUnitIncrement(3);
         bar.setBlockIncrement(17);
         if (bar.getUnitIncrement() != 3 || bar.getBlockIncrement() != 17 ||

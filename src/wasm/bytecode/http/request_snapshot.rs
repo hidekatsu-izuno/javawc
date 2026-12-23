@@ -28,6 +28,7 @@ const EXPECT: u32 = 5;
 const BODY: u32 = 6;
 const TEMP: u32 = 7;
 const INDEX: u32 = 8;
+const USER_HEADERS: u32 = 9;
 
 pub(super) const NULL_VERSION: i32 = -1;
 
@@ -35,7 +36,7 @@ pub(super) fn emit<R: Read + Seek>(
     request: u32,
     linker: &mut Linker<R>,
     code: &mut Vec<W<'static>>,
-) -> Result<[ValType; 8]> {
+) -> Result<[ValType; 9]> {
     accessor("method", STRING, linker, code)?;
     code.push(W::LocalSet(METHOD));
     validate_method(linker, code)?;
@@ -53,10 +54,10 @@ pub(super) fn emit<R: Read + Seek>(
     accessor("timeout", OPTIONAL, linker, code)?;
     optional_value(TIMEOUT, Builtin::Http(Class::Duration), linker, code);
     accessor("headers", HEADERS, linker, code)?;
-    code.push(W::LocalSet(FIELDS));
-    nonnull(FIELDS, linker, code);
+    code.push(W::LocalSet(USER_HEADERS));
+    nonnull(USER_HEADERS, linker, code);
     let headers = instance(Class::Headers, linker);
-    code.extend(get(headers, 0, FIELDS));
+    code.extend(get(headers, 0, USER_HEADERS));
     code.push(W::LocalSet(FIELDS));
     validate_headers(linker, code)?;
     validate_uri(ADDRESS, TEMP, linker, code)?;
@@ -113,7 +114,10 @@ pub(super) fn emit<R: Read + Seek>(
         W::I32Const(abi::HTTP_EXPECT_DISABLED),
         W::LocalGet(EXPECT),
         W::Select,
-        W::RefNull(NULL_REF),
+        W::LocalGet(USER_HEADERS),
+        cast(headers),
+        empty_array(linker.classes.load("[Ljava/lang/Object;")?),
+        W::Call(linker.import(Import::CopyHttpRequestViews)),
         W::StructNew(request),
     ]);
     Ok([
@@ -125,6 +129,7 @@ pub(super) fn emit<R: Read + Seek>(
         PAYLOAD,
         PAYLOAD,
         ValType::I32,
+        PAYLOAD,
     ])
 }
 

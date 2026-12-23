@@ -9,6 +9,7 @@ thread_local! {
     static BATCHES: RefCell<BTreeMap<u32, &'static str>> = const { RefCell::new(BTreeMap::new()) };
     static BASELINE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     static FULL_BEAN_LOOKUP: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    static PROXY_TABLES: std::cell::Cell<(usize,usize,usize)> = const { std::cell::Cell::new((0,0,0)) };
     static TOTALS: RefCell<Option<Totals>> = const { RefCell::new(None) };
 }
 
@@ -20,6 +21,15 @@ pub(in crate::wasm::bytecode) fn full_bean_lookup() -> bool {
     FULL_BEAN_LOOKUP.get()
 }
 
+pub(super) fn proxy_table(len: usize, hit: bool) {
+    let (tables, hits, spared) = PROXY_TABLES.get();
+    PROXY_TABLES.set(if hit {
+        (tables, hits + 1, spared + len)
+    } else {
+        (tables + 1, hits, spared)
+    });
+}
+
 pub(super) fn call_graph(count: usize) -> Option<Vec<Vec<u32>>> {
     (TOTALS.with_borrow(Option::is_some) && !baseline()).then(|| vec![Vec::new(); count])
 }
@@ -28,7 +38,9 @@ pub(super) fn call_graph(count: usize) -> Option<Vec<Vec<u32>>> {
 // identify which class hierarchy required the extra members.
 pub(in crate::wasm::bytecode) fn widened_lookup(base: &str, open: bool, inherited: bool) {
     if TOTALS.with_borrow(Option::is_some) && !baseline() {
-        println!("Unbounded method lookup from {base}: open={open}, runtime inheritance={inherited}");
+        println!(
+            "Unbounded method lookup from {base}: open={open}, runtime inheritance={inherited}"
+        );
     }
 }
 
@@ -37,7 +49,7 @@ pub(in crate::wasm::bytecode) fn widened_lookup(base: &str, open: bool, inherite
 // originating method and must not be attributed to the next queue entry.
 #[derive(Default)]
 pub(super) struct Discovery {
-    seen: [bool; 9],
+    seen: [bool; 11],
     triggers: Vec<(&'static str, usize)>,
 }
 
@@ -46,8 +58,18 @@ impl Discovery {
         (TOTALS.with_borrow(Option::is_some) && !baseline()).then(Self::default)
     }
 
-    pub(super) fn observe<R>(&mut self, linker: &super::Linker<R>, origin: Option<usize>) {
+    pub(super) fn observe<R: std::io::Read + std::io::Seek>(
+        &mut self,
+        linker: &super::Linker<R>,
+        origin: Option<usize>,
+    ) {
         let registry = &linker.reflection;
+        let allocated = |name: &str| {
+            linker
+                .classes
+                .loaded(name)
+                .is_some_and(|id| linker.allocated.contains(&id))
+        };
         let events = [
             (
                 "unbounded method lookup",
@@ -61,12 +83,26 @@ impl Discovery {
             ("public static methods", registry.public_static_methods),
             ("literal members", registry.literal_members.is_some()),
             ("record methods", registry.record_methods),
+            (
+                "EventHandler receiver",
+                !self.seen[9] && allocated("java/beans/EventHandler"),
+            ),
+            (
+                "MonitorPollTask receiver",
+                !self.seen[10] && allocated("javawc/internal/MonitorPollTask"),
+            ),
         ];
         for (seen, (name, active)) in self.seen.iter_mut().zip(events) {
             if active && !*seen {
                 *seen = true;
                 if let Some(i) = origin {
                     self.triggers.push((name, i));
+                    match &linker.queue[i] {
+                        Task::Method(m) => {
+                            println!("{name} from {}.{}{}", m.class, m.name, m.descriptor)
+                        }
+                        task => println!("{name} from {}", category(task)),
+                    }
                 }
                 println!(
                     "First {name}: task {origin:?}, {} members, {} queued",
@@ -95,6 +131,25 @@ pub(super) fn lookup_paths(
         goals.push(("findSpecial", i));
     } else {
         println!("No findSpecial lookup");
+    }
+    // JDBC test doubles should not need unrelated reflective callbacks.
+    // Report the first such target as well as the registry-wide transition.
+    if tasks
+        .iter()
+        .any(|t| matches!(t, Task::Method(m) if m.class == "RowSetWriterProbe"))
+    {
+        for (label, prefix) in [
+            ("JDBC receiver", "java/sql/"),
+            ("classfile receiver", "java/lang/classfile/"),
+            ("CDI receiver", "jakarta/enterprise/"),
+        ] {
+            if let Some(i) = tasks
+                .iter()
+                .position(|t| matches!(t, Task::Virtual(v) if v.method.class.starts_with(prefix)))
+            {
+                goals.push((label, i));
+            }
+        }
     }
     let mut sources = [Vec::new(), Vec::new(), Vec::new()];
     sources[0].extend(roots.iter().map(|&(_, i)| i as usize));
@@ -149,6 +204,7 @@ pub(super) fn lookup_paths(
                         let member = &members[*id as usize].reference;
                         format!("{}({}.{})", category(&tasks[i]), member.class, member.name)
                     }
+                    Task::ProxyInvoke(_, _, m) => format!("proxy({}.{})", m.class, m.name),
                     Task::HandleFindSpecial => "findSpecial".into(),
                     t => category(t).into(),
                 });
@@ -193,7 +249,9 @@ fn category(task: &Task) -> &'static str {
         InternalMethod(..) | ArrayMethod(..) => "specialized methods",
         MethodType(..) => "method type",
         DirectHandlePage(..) | DirectHandleDispatch => "handle dispatch",
-        HandleFindSpecial | QuerySpecialMethod | SpecialDeclaration | SpecialAdapter => "special lookup",
+        HandleFindSpecial | QuerySpecialMethod | SpecialDeclaration | SpecialAdapter => {
+            "special lookup"
+        }
         HandleFieldSearch(..) | FieldHandleFind(..) => "handle field search",
         Array(..) => "array operations",
         UnsafeAllocatePage(..) => "unsafe allocation",
@@ -303,26 +361,46 @@ fn bean_info_code_sizes() -> anyhow::Result<()> {
         let full = full?;
         println!("Profile {jar}, property method enumeration");
         let scoped = measure(Some(jar))?;
-        println!("{jar} lookup size change: {} bytes", scoped as i64 - full as i64);
+        println!(
+            "{jar} lookup size change: {} bytes",
+            scoped as i64 - full as i64
+        );
+    }
+    Ok(())
+}
+
+#[test]
+#[ignore = "run tests/check-rowset-writer.sh --profile via tools/low-load"]
+fn rowset_proxy_code_sizes() -> anyhow::Result<()> {
+    use crate::java::JavaVersion;
+    for name in ["proxy.jar", "literal-proxy.jar"] {
+        println!("Profile {name}");
+        measure_target(Some(name), JavaVersion::Java25)?;
     }
     Ok(())
 }
 
 fn measure(jar: Option<&str>) -> anyhow::Result<usize> {
-    use crate::java::{JavaVersion, binary_archive::BinaryArchive};
-    use std::{fs::File, path::PathBuf};
-    use wasmparser::{Parser, Payload};
-    let dir = PathBuf::from(std::env::var_os("JAVAWC_MEASURE_DIR").unwrap());
+    use crate::java::JavaVersion;
     let target = if jar.is_some() {
         JavaVersion::Java17
     } else {
         JavaVersion::Java25
     };
+    measure_target(jar, target)
+}
+
+fn measure_target(jar: Option<&str>, target: crate::java::JavaVersion) -> anyhow::Result<usize> {
+    use crate::java::binary_archive::BinaryArchive;
+    use std::{fs::File, path::PathBuf};
+    use wasmparser::{Parser, Payload};
+    let dir = PathBuf::from(std::env::var_os("JAVAWC_MEASURE_DIR").unwrap());
     let archive = BinaryArchive::open(
         File::open(dir.join(jar.unwrap_or("app.war")))?,
         target,
         jar.is_none(),
     )?;
+    PROXY_TABLES.set((0, 0, 0));
     TOTALS.set(Some(Totals::new()));
     let bytes = if jar.is_some() {
         super::compile_binary_command(archive, target, false)?
@@ -330,6 +408,8 @@ fn measure(jar: Option<&str>) -> anyhow::Result<usize> {
         super::compile_binary_web_archive(archive, target, false, None, true)?
     };
     let mut totals = TOTALS.take().unwrap();
+    let (tables, hits, spared) = PROXY_TABLES.get();
+    println!("Proxy declarations: {tables} tables, {hits} hits, {spared} declarations reused");
     let mut all = (0usize, 0usize);
     // All address-taken functions are possible callbacks. Do not infer that
     // a function is dead simply because there is no direct call to it.

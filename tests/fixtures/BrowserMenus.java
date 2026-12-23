@@ -169,7 +169,8 @@ public class BrowserMenus {
 
     void confirm(String command) {
         approved = false;
-        Dialog dialog = new Dialog(frame, "Confirm " + command, true);
+        Dialog dialog = new Dialog(frame, Dialog.ModalityType.APPLICATION_MODAL);
+        dialog.setTitle("Confirm " + command);
         if (!dialog.isModal() || dialog.getOwner() != frame || dialog.isVisible())
             throw new AssertionError();
         dialog.setLayout(new FlowLayout());

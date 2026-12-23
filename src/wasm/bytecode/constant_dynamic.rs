@@ -113,13 +113,13 @@ pub(super) fn bootstrap_site<R: Read + Seek>(
     caller: u32,
     index: u16,
     linker: &mut Linker<R>,
-) -> Result<(Signature, Body)> {
+) -> Result<(Signature, Body, bool)> {
     let file = linker
         .classes
         .file(caller)
         .context("missing invokedynamic caller")?;
     let site = file.dynamic_call(index)?;
-    if super::concat::is_bootstrap(&site) {
+    if super::concat::is_bootstrap(&site, linker.classes.target_release()) {
         let array = linker.classes.load("[Ljava/lang/String;")?;
         let kind = Value::Ref(array);
         let signature = Signature {
@@ -128,7 +128,8 @@ pub(super) fn bootstrap_site<R: Read + Seek>(
         };
         let mut resolution = Resolution::default();
         let result = concat_constants(caller, &file, &site, array, linker, &mut resolution);
-        return finish(kind, signature, site, resolution, result, linker);
+        let (signature, body) = finish(kind, signature, site, resolution, result, linker)?;
+        return Ok((signature, body, false));
     }
     let kind = Value::Ref(linker.classes.load_builtin(language::call_site::BASE));
     let signature = Signature {
@@ -137,7 +138,11 @@ pub(super) fn bootstrap_site<R: Read + Seek>(
     };
     let mut resolution = Resolution::default();
     let result = bootstrap::emit(caller, &file, &site, linker, &mut resolution, true).map(|_| true);
-    finish(kind, signature, site, resolution, result, linker)
+    // finish converts a linkage failure to an unconditional cached throw.
+    // Other compilation errors still propagate to the caller.
+    let always_throws = result.is_err();
+    let (signature, body) = finish(kind, signature, site, resolution, result, linker)?;
+    Ok((signature, body, always_throws))
 }
 
 fn require_concat_value<R: Read + Seek>(

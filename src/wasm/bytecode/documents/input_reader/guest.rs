@@ -7,7 +7,6 @@ const BYTE: Builtin = Builtin::Nio(Nio::ByteBuffer);
 const CHAR: Builtin = Builtin::Nio(Nio::CharBuffer);
 const BUF: Builtin = Builtin::Nio(Nio::Buffer);
 const RESULT: Builtin = Builtin::Nio(Nio::CoderResult);
-const CHANGE: &str = "(Ljava/nio/charset/CodingErrorAction;)Ljava/nio/charset/CharsetDecoder;";
 
 pub(super) fn factory<R: Read + Seek>(
     class: u32,
@@ -15,10 +14,6 @@ pub(super) fn factory<R: Read + Seek>(
     linker: &mut Linker<R>,
     code: &mut Vec<W<'static>>,
 ) -> Result<()> {
-    let replace = linker.object_constant(
-        Builtin::Nio(Nio::Decoder(charset_decoder::Class::Action)),
-        "REPLACE",
-    );
     let init = linker
         .construct(
             class,
@@ -31,25 +26,9 @@ pub(super) fn factory<R: Read + Seek>(
             class,
         )?
         .expect("decoder constructor");
-    code.extend([
-        W::LocalGet(0),
-        W::LocalGet(1),
-        W::LocalGet(cs),
-        W::Call(virtual_call(
-            Builtin::Document(Charset),
-            "newDecoder",
-            "()Ljava/nio/charset/CharsetDecoder;",
-            linker,
-        )?),
-        W::Call(linker.initialize(replace.owner)),
-        W::GlobalGet(replace.index),
-        W::Call(virtual_call(DEC, "onMalformedInput", CHANGE, linker)?),
-        W::GlobalGet(replace.index),
-        W::Call(virtual_call(DEC, "onUnmappableCharacter", CHANGE, linker)?),
-        W::Call(init),
-        W::Return,
-        W::End,
-    ]);
+    code.extend([W::LocalGet(0), W::LocalGet(1), W::LocalGet(cs)]);
+    charset_decoder::replacing_decoder(linker, code)?;
+    code.extend([W::Call(init), W::Return, W::End]);
     Ok(())
 }
 

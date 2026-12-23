@@ -15,5 +15,10 @@ for java in "$@"; do
     "$cli" compile --java-version "$version" "$work/$probe.jar" -o "$work/$probe.wasm"
     "$cli" run --allow-dir "" "$work/$probe.wasm" >"$work/actual"
     diff -u "$work/expected" "$work/actual"
+    for property in -Dawt.image.incrementaldraw=false -Dawt.image.redrawrate=17 -Dawt.image.redrawrate=-3; do
+        "$java" -Djava.awt.headless=true "$property" -jar "$work/$probe.jar" notifications >"$work/expected"
+        "$cli" run "$property" "$work/$probe.wasm" -- notifications >"$work/actual"
+        diff -u "$work/expected" "$work/actual"
+    done
     echo "PASS $probe (Java $version)"
 done
