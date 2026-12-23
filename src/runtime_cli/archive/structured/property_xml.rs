@@ -9,7 +9,7 @@ use std::{
 };
 
 use fastxml::{Parser, event::XmlEvent};
-use javawc::wasm::archive_runtime::{Import, MODULE};
+use unjw::wasm::archive_runtime::{Import, MODULE};
 use wasmtime::{Caller, EqRef, Func, Linker, OwnedRooted, Result, Rooted, StructRef};
 
 use super::{

@@ -1,7 +1,7 @@
 //! Run the compiler's archive probes with the same Wasmtime imports and
 //! shared class state as the CLI. Only the observed I/O is test-specific.
 use super::Runtime;
-use javawc::{
+use unjw::{
     java::JavaVersion,
     wasm::{
         compile_binary_archive, compile_binary_command, compile_binary_entry,
@@ -50,7 +50,7 @@ fn start<T: 'static>(
     let instance = linker.instantiate(&mut store, module).unwrap();
     let resolver = instance.get_func(
         &mut store,
-        javawc::wasm::dynamic_class::RESOLVE_ARCHIVE_CLASS,
+        unjw::wasm::dynamic_class::RESOLVE_ARCHIVE_CLASS,
     );
     store.data_mut().runtime.archive_class_resolver = resolver;
     (store, instance)
@@ -62,7 +62,7 @@ fn instantiate(module: &Module, bytes: &[u8]) -> (Store<Host<()>>, Instance) {
 
 #[test]
 fn package_queries_use_the_spring_boot_callers_loader() {
-    use javawc::java::compiler::{
+    use unjw::java::compiler::{
         classpath::ClassPath,
         emit::{SourceFile, compile},
     };
@@ -112,7 +112,7 @@ fn package_queries_use_the_spring_boot_callers_loader() {
     let wasm = compile_binary_archive(archive, target, false, "probe.Probe.run()Z").unwrap();
     // Open reflective calls can link continuations even in a single-threaded
     // probe. Use the CLI's feature detection for the generated module.
-    let engine = super::super::engine(javawc::wasm::uses_thread_scheduler(&wasm)).unwrap();
+    let engine = super::super::engine(unjw::wasm::uses_thread_scheduler(&wasm)).unwrap();
     let module = wasmtime::Module::new(&engine, &wasm).unwrap();
     let (mut store, instance) = instantiate(&module, &wasm);
     let run = instance
@@ -123,7 +123,7 @@ fn package_queries_use_the_spring_boot_callers_loader() {
 
 #[test]
 fn looks_up_packages_in_their_defining_class_loader() {
-    use javawc::java::compiler::{
+    use unjw::java::compiler::{
         classpath::ClassPath,
         emit::{SourceFile, compile},
     };
@@ -179,7 +179,7 @@ fn looks_up_packages_in_their_defining_class_loader() {
 
 #[test]
 fn enforces_package_sealing_at_the_first_archive_class_use() {
-    use javawc::java::compiler::{
+    use unjw::java::compiler::{
         classpath::ClassPath,
         emit::{SourceFile, compile},
     };
@@ -276,7 +276,7 @@ fn enforces_package_sealing_at_the_first_archive_class_use() {
 
 #[test]
 fn reflects_annotations_from_package_and_module_descriptors() {
-    use javawc::java::{
+    use unjw::java::{
         binary_archive::BinaryArchive,
         compiler::{
             classpath::ClassPath,
@@ -437,7 +437,7 @@ fn instantiates_binary_classpath_providers_through_service_loader() {
 
 #[test]
 fn shares_a_guest_reference_across_request_and_context_attribute_events() {
-    use javawc::{java::binary_archive::BinaryArchive, wasm::archive_runtime as abi};
+    use unjw::{java::binary_archive::BinaryArchive, wasm::archive_runtime as abi};
 
     let mut class = class_with_constants(&[
             b"\x01\0\x0bFilterProbe",
@@ -855,7 +855,7 @@ fn concatenates_an_invokedynamic_recipe_with_numeric_and_static_arguments() {
 
 #[test]
 fn stack_trace_maps_the_throwable_construction_site() {
-    use javawc::wasm::archive_runtime::{Import, MODULE, stack_trace};
+    use unjw::wasm::archive_runtime::{Import, MODULE, stack_trace};
     use wasmtime::{ArrayRef, Caller, Rooted, StructRef, WasmBacktrace};
 
     let mut class = class_with_constants(&[
@@ -1057,7 +1057,7 @@ fn reflective_append_mutates_and_returns_the_runtime_builder() {
 }
 
 fn link_unexpected_exit<T: 'static>(linker: &mut wasmtime::Linker<T>) {
-    use javawc::wasm::archive_runtime::{Import, MODULE};
+    use unjw::wasm::archive_runtime::{Import, MODULE};
 
     linker
         .func_wrap(
@@ -1069,7 +1069,7 @@ fn link_unexpected_exit<T: 'static>(linker: &mut wasmtime::Linker<T>) {
 }
 
 fn link_unexpected_stack_capture<T: 'static>(linker: &mut wasmtime::Linker<T>) {
-    use javawc::wasm::archive_runtime::{Import, MODULE};
+    use unjw::wasm::archive_runtime::{Import, MODULE};
     use wasmtime::{ArrayRef, Rooted, StructRef};
 
     linker
@@ -1090,7 +1090,7 @@ fn link_unexpected_stack_capture<T: 'static>(linker: &mut wasmtime::Linker<T>) {
 #[test]
 fn reflection_uses_the_backing_constructor_and_field_storage_of_a_virtual_class() {
     let implementation = member_reflection_probe();
-    let declaration = javawc::java::bound_declaration_stub(&implementation).unwrap();
+    let declaration = unjw::java::bound_declaration_stub(&implementation).unwrap();
     let backing = class_archive([("Probe.class", implementation.as_slice())]).into_inner();
     let archive = class_archive([
         ("WEB-INF/classes/Probe.class", declaration.as_slice()),
@@ -1239,7 +1239,7 @@ fn native_reflection_probe() -> Vec<u8> {
 
 #[test]
 fn launches_manifest_main_with_gc_arguments_and_string_literals() {
-    use javawc::wasm::archive_runtime::{self, Import};
+    use unjw::wasm::archive_runtime::{self, Import};
     use wasmtime::{ArrayRef, Caller, Rooted, Val};
 
     let app = launch_class();
@@ -1249,7 +1249,7 @@ fn launches_manifest_main_with_gc_arguments_and_string_literals() {
         ("META-INF/MANIFEST.MF", manifest.as_slice()),
     ]);
     let version = JavaVersion::Java8;
-    let archive = javawc::java::binary_archive::BinaryArchive::open(input, version, false).unwrap();
+    let archive = unjw::java::binary_archive::BinaryArchive::open(input, version, false).unwrap();
     let bytes = compile_binary_command(archive, version, false).unwrap();
     let engine = wasmtime::Engine::default();
     let module = wasmtime::Module::new(&engine, &bytes).unwrap();

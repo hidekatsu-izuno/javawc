@@ -3,8 +3,8 @@ import java.util.Map;
 import java.util.Properties;
 
 public final class SystemPropertiesProbe {
-    private static final String LAUNCH = "javawc.properties.probe";
-    private static final String KEY = "javawc.properties.updated";
+    private static final String LAUNCH = "unjw.properties.probe";
+    private static final String KEY = "unjw.properties.updated";
 
     public static void main(String[] args) {
         Charset charset = Charset.defaultCharset();

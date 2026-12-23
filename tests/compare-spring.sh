@@ -2,7 +2,7 @@
 # Run against unmodified Spring libraries already installed in a Maven repository.
 set -euo pipefail
 cd "$(dirname "$0")/.."
-cli=${JAVAWC_CLI:-target/debug/javawc-cli}
+cli=${UNJW_CLI:-target/debug/unjw}
 repo=${MAVEN_REPO:-$HOME/.m2/repository}
 version=$(javac -version | awk -F '[ .]' '{print $2}')
 work=$(mktemp -d)

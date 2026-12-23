@@ -15,9 +15,9 @@ jar cfe "$work/test.jar" RowSetJdbcProbe -C "$work/classes" .
 javac -d "$work" tests/fixtures/RowSetJdbcHost.java
 if (($# == 0)); then set -- 8 11 17 21 25; fi
 for version in "$@"; do
-    target/debug/javawc-cli wasm --java-version "$version" "$work/test.jar" -o "$work/test.wasm"
+    target/debug/unjw wasm --java-version "$version" "$work/test.jar" -o "$work/test.wasm"
     for i in "${!drivers[@]}"; do
-        timeout 600s java -cp "$work:${jars[i]}" RowSetJdbcHost "${drivers[i]}" target/debug/javawc-cli "$work/test.wasm"
+        timeout 600s java -cp "$work:${jars[i]}" RowSetJdbcHost "${drivers[i]}" target/debug/unjw "$work/test.wasm"
         echo "PASS RowSetJdbcProbe Java $version ${drivers[i]}"
     done
 done

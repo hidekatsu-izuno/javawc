@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 set -euo pipefail
 cd "$(dirname "$0")/.."
-cli=${JAVAWC_CLI:-target/debug/javawc-cli}
-if (( $# == 0 )); then set -- "${JAVAWC_REFERENCE_JAVA:-java}"; fi
+cli=${UNJW_CLI:-target/debug/unjw}
+if (( $# == 0 )); then set -- "${UNJW_REFERENCE_JAVA:-java}"; fi
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 src=tests/fixtures/private-proxy-modules

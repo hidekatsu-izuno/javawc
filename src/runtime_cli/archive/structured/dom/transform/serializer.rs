@@ -131,7 +131,7 @@ fn render(
                     }
                 })
                 .collect();
-            let mut alias = String::from("javawcXsi");
+            let mut alias = String::from("unjwXsi");
             while prefixes.contains(alias.as_str()) {
                 alias.push('_');
             }

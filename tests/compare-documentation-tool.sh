@@ -10,7 +10,7 @@ done
 javac --release 25 -d "$work/classes" tests/fixtures/DocumentationToolProbe.java
 jar cfe "$work/app.jar" DocumentationToolProbe -C "$work/classes" .
 java -jar "$work/app.jar" "$work/ref" >"$work/ref.txt"
-target/debug/javawc-cli run --java-version 25 --allow-dir "$work/guest::/data" "$work/app.jar" -- /data >"$work/guest.txt"
+target/debug/unjw run --java-version 25 --allow-dir "$work/guest::/data" "$work/app.jar" -- /data >"$work/guest.txt"
 diff -u "$work/ref.txt" "$work/guest.txt"
 for dir in ref guest; do
     test -s "$work/$dir/task/index.html"

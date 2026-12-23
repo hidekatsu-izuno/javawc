@@ -3,7 +3,7 @@
 use std::sync::Arc;
 
 use indexmap::IndexMap;
-use javawc::wasm::archive_runtime::json_parser as abi;
+use unjw::wasm::archive_runtime::json_parser as abi;
 use sonic_rs::Value;
 
 use super::{Json, Parser};

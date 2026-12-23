@@ -63,9 +63,9 @@ impl Class {
     pub(super) fn name(self) -> &'static str {
         match self {
             PrinterJob => "java/awt/print/PrinterJob",
-            RasterJob => "javawc/internal/RasterPrinterJob",
+            RasterJob => "unjw/internal/RasterPrinterJob",
             PrinterGraphics => "java/awt/print/PrinterGraphics",
-            PrinterSurface => "javawc/internal/PrinterGraphics",
+            PrinterSurface => "unjw/internal/PrinterGraphics",
             Printable => "java/awt/print/Printable",
             Pageable => "java/awt/print/Pageable",
             Book => "java/awt/print/Book",

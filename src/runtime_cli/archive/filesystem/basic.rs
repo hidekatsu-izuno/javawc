@@ -1,6 +1,6 @@
 //! BasicFileAttributes snapshots and timestamp changes on preopened paths.
 
-use javawc::wasm::archive_runtime::{
+use unjw::wasm::archive_runtime::{
     MODULE,
     filesystem::{basic as abi, file_time::FileTime, path_io},
 };
@@ -171,7 +171,7 @@ fn snapshot<'a, T>(caller: &'a Caller<'_, T>, handle: &Handle) -> Result<&'a Sna
 
 #[cfg(target_os = "linux")]
 mod platform {
-    use javawc::wasm::archive_runtime::instant::NANOS_PER_SECOND;
+    use unjw::wasm::archive_runtime::instant::NANOS_PER_SECOND;
     use rustix::{
         fs::{AtFlags, FileType, StatxFlags, Timestamps, fstat, statx, utimensat},
         io::Errno,
@@ -180,7 +180,7 @@ mod platform {
 
     use super::{FileTime, Location, Snapshot, abi, path_io};
     use crate::runtime_cli::unix_filesystem::open::pin_path;
-    use javawc::wasm::archive_runtime::filesystem::file_time::NANOS;
+    use unjw::wasm::archive_runtime::filesystem::file_time::NANOS;
 
     pub(super) fn owner(location: Location, follow: bool) -> Result<u32, i32> {
         let fd = pin_path(&location.dir.dir, location.path.as_bytes(), follow).map_err(status)?;

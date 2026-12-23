@@ -10,9 +10,9 @@ for ignore in false true; do
 done
 if (( $# == 0 )); then set -- 25; fi
 for release in "$@"; do
-    target/debug/javawc-cli compile --java-version "$release" "$work/app.jar" -o "$work/app.wasm"
+    target/debug/unjw compile --java-version "$release" "$work/app.jar" -o "$work/app.wasm"
     for ignore in false true; do
-        target/debug/javawc-cli run "$work/app.wasm" -- "$ignore" > "$work/out"
+        target/debug/unjw run "$work/app.wasm" -- "$ignore" > "$work/out"
         diff -u "$work/ref-$ignore" "$work/out"
         echo "PASS RMI generated stubs (Java $release, ignoreStubClasses=$ignore)"
     done

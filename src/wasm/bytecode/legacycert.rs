@@ -43,7 +43,7 @@ impl Class {
             Expired => "javax/security/cert/CertificateExpiredException",
             NotValid => "javax/security/cert/CertificateNotYetValidException",
             Parsing => "javax/security/cert/CertificateParsingException",
-            Impl => "javawc/internal/LegacyX509",
+            Impl => "unjw/internal/LegacyX509",
         }
     }
     pub(super) fn since(self) -> u16 {

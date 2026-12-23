@@ -191,7 +191,7 @@ pub(super) fn descend<R: Read + Seek>(
         W::Call(virtual_call_from(
             engine,
             B(Engine),
-            "javawcCheck",
+            "unjwCheck",
             SCAN,
             l,
         )?),

@@ -13,7 +13,7 @@ mod roll;
 
 use std::{cmp::Ordering, sync::Mutex};
 
-use javawc::wasm::archive_runtime::{Import, MODULE, calendar as abi};
+use unjw::wasm::archive_runtime::{Import, MODULE, calendar as abi};
 use jiff::{
     Timestamp,
     tz::{AmbiguousOffset, TimeZone},

@@ -8,7 +8,7 @@ use wasmtime_wasi::filesystem::Dir;
 use super::abi;
 use super::{Caller, Datagrams, HostState, LinkerInstance, Memory, Result};
 
-pub(in crate::runtime_cli) const INTERFACE: &str = "javawc:runtime/network@0.19.0";
+pub(in crate::runtime_cli) const INTERFACE: &str = "unjw:runtime/network@0.19.0";
 
 impl Datagrams {
     fn unix_socket_open(&mut self) -> i32 {

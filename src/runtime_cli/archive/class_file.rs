@@ -1,6 +1,6 @@
 //! Host imports for archive Java class-file models.
 
-use javawc::wasm::archive_runtime::{Import, MODULE, class_file::ReadModel};
+use unjw::wasm::archive_runtime::{Import, MODULE, class_file::ReadModel};
 use wasmtime::{Caller, ExternRef, Linker, Result, StorageType, ensure, error::Context};
 
 mod frame_locals;
@@ -39,7 +39,7 @@ pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
          index: i32,
          template: GuestArray| {
             // A byte[] template transfers the stored bytes without UTF-16 conversion.
-            use javawc::wasm::archive_runtime::class_file::{ATTRIBUTE_BYTES, HASH_BYTES};
+            use unjw::wasm::archive_runtime::class_file::{ATTRIBUTE_BYTES, HASH_BYTES};
             if matches!(category, ATTRIBUTE_BYTES | HASH_BYTES) {
                 let source = model(&caller, &handle)?;
                 let bytes = if category == ATTRIBUTE_BYTES {
@@ -49,27 +49,27 @@ pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
                 }.context("invalid class file byte payload")?.to_vec();
                 return crate::runtime_cli::http_io::bytes_array(&mut caller, &template, &bytes).map(Some);
             }
-            if category == javawc::wasm::archive_runtime::class_file::PARAMETER_NAME {
+            if category == unjw::wasm::archive_runtime::class_file::PARAMETER_NAME {
                 return model(&caller, &handle)?
                     .parameter_name(property, index)
                     .map(|units| char_array(&mut caller, &template, units))
                     .transpose();
             }
-            if category == javawc::wasm::archive_runtime::class_file::BUILDER_KEY {
+            if category == unjw::wasm::archive_runtime::class_file::BUILDER_KEY {
                 return model(&caller, &handle)?.builder_key(property, index)
                     .map(|units| char_array(&mut caller, &template, units))
                     .transpose();
             }
-            if category == javawc::wasm::archive_runtime::class_file::DEBUG_STRING {
+            if category == unjw::wasm::archive_runtime::class_file::DEBUG_STRING {
                 let text = model(&caller, &handle)?.debug_string(property, index);
                 return text.map(|s| char_array(&mut caller, &template, s.encode_utf16())).transpose();
             }
-            if category == javawc::wasm::archive_runtime::class_file::POOL_RECORD {
+            if category == unjw::wasm::archive_runtime::class_file::POOL_RECORD {
                 return model(&caller, &handle)?.pool_utf8(index)
                     .map(|units| char_array(&mut caller, &template, units))
                     .transpose();
             }
-            if category == javawc::wasm::archive_runtime::class_file::NODE {
+            if category == unjw::wasm::archive_runtime::class_file::NODE {
                 let text = model(&caller, &handle)?
                     .annotation_text(index, property)
                     .map(<[u16]>::to_vec);

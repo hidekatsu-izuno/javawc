@@ -46,7 +46,7 @@ public class SaxEntityEventsProbe extends DefaultHandler2 {
         r.parse(xml("<!DOCTYPE r [<!ENTITY % decl \"<!ENTITY z 'Z'>\">%decl;"
             + "<!ENTITY e 'E'><!ENTITY f '&e;'><!ENTITY g 'x&e;'><!ENTITY h '&amp;y'>"
             + "<!ENTITY x 'x<i/>y'><!ENTITY c 'x&amp;y'>]><r>&z;&f;A&g;B&h;C&x;D&c;E</r>"));
-        r.parse(xml("<?jwc-sax hi?><r><?jwc-sax +fake?><?jwc-sax- x?>&amp;</r><?jwc-sax tail?>"));
+        r.parse(xml("<?unjw-sax hi?><r><?unjw-sax +fake?><?unjw-sax- x?>&amp;</r><?unjw-sax tail?>"));
         r.setEntityResolver(h);
         r.parse(xml(dtd + body));
         r.parse(xml("<!DOCTYPE r SYSTEM 'ext.dtd'><r>A&data;B</r>"));

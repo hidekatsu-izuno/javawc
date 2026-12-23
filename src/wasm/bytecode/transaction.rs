@@ -83,9 +83,9 @@ impl Class {
             TransactionRequiredException => "jakarta/transaction/TransactionRequiredException",
             Status => "jakarta/transaction/Status",
             TransactionManager => "jakarta/transaction/TransactionManager",
-            Manager => "javawc/internal/TransactionManager",
-            Local => "javawc/internal/LocalTransaction",
-            Branch => "javawc/internal/TransactionBranch",
+            Manager => "unjw/internal/TransactionManager",
+            Local => "unjw/internal/LocalTransaction",
+            Branch => "unjw/internal/TransactionBranch",
             XAException => "javax/transaction/xa/XAException",
         }
     }

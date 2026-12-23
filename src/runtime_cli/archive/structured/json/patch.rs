@@ -5,7 +5,7 @@ mod retained;
 
 use std::fmt;
 
-use javawc::wasm::archive_runtime::{
+use unjw::wasm::archive_runtime::{
     Import, MODULE, document as doc, json_patch as abi, json_pointer,
 };
 use sonic_rs::JsonContainerTrait;

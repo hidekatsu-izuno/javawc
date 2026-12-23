@@ -6,7 +6,7 @@ use std::{
 };
 
 use fastxml::event::XmlEvent;
-use javawc::wasm::archive_runtime::sax as abi;
+use unjw::wasm::archive_runtime::sax as abi;
 
 use super::validation;
 

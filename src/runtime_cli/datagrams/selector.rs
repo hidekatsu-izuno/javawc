@@ -9,7 +9,7 @@ use std::{
     time::Duration,
 };
 
-use javawc::wasm::{datagram_address as datagram, epoll_abi as abi};
+use unjw::wasm::{datagram_address as datagram, epoll_abi as abi};
 use wasmtime_wasi::p2::bindings::io::poll::Host;
 
 use super::{
@@ -17,7 +17,7 @@ use super::{
     HostPollable, HostState, LinkerInstance, Memory, Result, WasiSocketsView, borrow,
 };
 
-pub(in crate::runtime_cli) const INTERFACE: &str = "javawc:runtime/network@0.12.0";
+pub(in crate::runtime_cli) const INTERFACE: &str = "unjw:runtime/network@0.12.0";
 
 const ADD: i32 = 1;
 const DEL: i32 = 2;

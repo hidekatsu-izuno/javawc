@@ -6,8 +6,8 @@ use wasmtime::Caller;
 
 use super::http_host::HostState;
 
-pub(super) const CORE_MODULE: &str = "javawc:runtime/terminal-echo";
-pub(super) const COMPONENT_INTERFACE: &str = "javawc:runtime/terminal-echo@0.1.0";
+pub(super) const CORE_MODULE: &str = "unjw:runtime/terminal-echo";
+pub(super) const COMPONENT_INTERFACE: &str = "unjw:runtime/terminal-echo@0.1.0";
 const ECHO: &str = "set-echo";
 
 #[derive(Default)]

@@ -18,9 +18,9 @@ def disk_reserves(root):
         target = target.parent
     yield target, 8
     if "microsoft" in os.uname().release.lower():
-        drive = Path(os.environ.get("JAVAWC_WSL_HOST_DRIVE", "/mnt/c"))
+        drive = Path(os.environ.get("UNJW_WSL_HOST_DRIVE", "/mnt/c"))
         if not drive.is_mount():
-            raise OSError(f"cannot check WSL host volume {drive}, set JAVAWC_WSL_HOST_DRIVE")
+            raise OSError(f"cannot check WSL host volume {drive}, set UNJW_WSL_HOST_DRIVE")
         yield drive, 16
 
 
@@ -39,7 +39,7 @@ def snapshot():
 
 
 def main():
-    root = Path(os.environ["JAVAWC_LOW_LOAD_ROOT"])
+    root = Path(os.environ["UNJW_LOW_LOAD_ROOT"])
     try:
         volumes = list(disk_reserves(root))
         for path, reserve in volumes:

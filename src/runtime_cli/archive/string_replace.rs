@@ -1,4 +1,4 @@
-use javawc::wasm::archive_runtime::{Import, MODULE};
+use unjw::wasm::archive_runtime::{Import, MODULE};
 use wasmtime::{Caller, Linker, Result};
 
 use super::http::{GuestArray, char_array_from_slice, units};

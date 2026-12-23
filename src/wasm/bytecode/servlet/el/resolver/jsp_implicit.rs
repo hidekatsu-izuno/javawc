@@ -26,7 +26,7 @@ pub(super) fn emit<R: Read + Seek>(
     let equals = virtual_call(Builtin::String, "equals", "(Ljava/lang/Object;)Z", l)?;
     let resolved = virtual_call(CONTEXT, "setPropertyResolved", "(Z)V", l)?;
     let cache = l.classes.load_builtin(Builtin::Servlet(PageResolver));
-    let views = read && l.classes.load("javawc/pages/RequestScope").is_ok();
+    let views = read && l.classes.load("unjw/pages/RequestScope").is_ok();
     if read {
         let context = virtual_call(
             CONTEXT,

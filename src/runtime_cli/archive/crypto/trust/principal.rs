@@ -12,7 +12,7 @@ use std::{
 
 use foreign_types::ForeignTypeRef;
 use icu_normalizer::DecomposingNormalizerBorrowed;
-use javawc::wasm::archive_runtime::{self as abi, Import};
+use unjw::wasm::archive_runtime::{self as abi, Import};
 use openssl::{
     asn1::Asn1ObjectRef,
     x509::{X509, X509Crl, X509Name, X509NameRef},

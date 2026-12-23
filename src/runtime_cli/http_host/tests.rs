@@ -1,7 +1,7 @@
 use super::*;
 use crate::runtime_cli::tls;
 use hyper::Version;
-use javawc::wasm::archive_runtime::crypto as jca;
+use unjw::wasm::archive_runtime::crypto as jca;
 use std::pin::Pin;
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
@@ -249,7 +249,7 @@ async fn component_tunnel_negotiates_h2_without_forwarding_credentials() {
         let peer = tokio::spawn(async move {
             let (mut stream, _) = listener.accept().await.unwrap();
             let head = read_head(&mut stream).await;
-            assert!(head.starts_with("connect test.javawc:443 http/1.1\r\n"));
+            assert!(head.starts_with("connect test.unjw:443 http/1.1\r\n"));
             assert!(head.contains("proxy-authorization: basic abc\r\n"));
             stream.write_all(b"HTTP/1.1 200 OK\r\n\r\n").await.unwrap();
             let mut stream =
@@ -259,7 +259,7 @@ async fn component_tunnel_negotiates_h2_without_forwarding_credentials() {
             assert_eq!(stream.ssl().selected_alpn_protocol(), Some(&b"h2"[..]));
             let mut connection = h2::server::handshake(stream).await.unwrap();
             let (request, mut reply) = connection.accept().await.unwrap().unwrap();
-            assert_eq!(request.uri(), "https://test.javawc/resource?q=1");
+            assert_eq!(request.uri(), "https://test.unjw/resource?q=1");
             assert!(!request.headers().contains_key(header::PROXY_AUTHORIZATION));
             let response = Response::builder()
                 .header(header::PROXY_AUTHENTICATE, "Basic")
@@ -269,7 +269,7 @@ async fn component_tunnel_negotiates_h2_without_forwarding_credentials() {
             while connection.accept().await.is_some() {}
         });
         assert!(state.routing.select(&address, "Basic abc"));
-        let response = get(&mut state, types::Scheme::Https, "test.javawc").await;
+        let response = get(&mut state, types::Scheme::Https, "test.unjw").await;
         assert_eq!(response.version(), Version::HTTP_2);
         assert!(!response.headers().contains_key(header::PROXY_AUTHENTICATE));
         peer.await.unwrap();
@@ -285,7 +285,7 @@ async fn component_preserves_proxy_challenge_then_falls_back_to_http1() {
         let address = listener.local_addr().unwrap().to_string();
         let peer = tokio::spawn(async move {
             let (mut proxy, _) = listener.accept().await.unwrap();
-            assert!(read_head(&mut proxy).await.starts_with("connect test.javawc:443 "));
+            assert!(read_head(&mut proxy).await.starts_with("connect test.unjw:443 "));
             proxy.write_all(b"HTTP/1.1 407 Proxy Authentication Required\r\nProxy-Authenticate: Basic\r\nContent-Length: 4\r\n\r\nauth").await.unwrap();
             let (mut direct, _) = listener.accept().await.unwrap();
             let head = read_head(&mut direct).await;
@@ -295,7 +295,7 @@ async fn component_preserves_proxy_challenge_then_falls_back_to_http1() {
         });
         let mut state = HostState::new(WasiCtx::builder().build());
         assert!(state.routing.select(&address, ""));
-        let challenge = get(&mut state, types::Scheme::Https, "test.javawc").await;
+        let challenge = get(&mut state, types::Scheme::Https, "test.unjw").await;
         assert_eq!(challenge.status(), StatusCode::PROXY_AUTHENTICATION_REQUIRED);
         assert_eq!(challenge.headers()[header::PROXY_AUTHENTICATE],"Basic");
         assert_eq!(challenge.body().as_ref(), b"auth");

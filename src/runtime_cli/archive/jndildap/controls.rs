@@ -1,6 +1,6 @@
 //! BER for the LDAP paged-results and server-side sort controls.
 use super::Value;
-use javawc::wasm::archive_runtime::ldap_control::*;
+use unjw::wasm::archive_runtime::ldap_control::*;
 
 fn append(out: &mut Vec<u8>, tag: u8, bytes: &[u8]) {
     out.push(tag);

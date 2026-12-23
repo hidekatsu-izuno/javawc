@@ -115,7 +115,7 @@ pub(super) fn read(
     code.op(&[0x2b], 0, 1)?;
     code.indexed(
         0xb8,
-        pool.member(10, "javawc/internal/ElIndex", "position", INDEX)?,
+        pool.member(10, "unjw/internal/ElIndex", "position", INDEX)?,
         1,
         1,
     )?;

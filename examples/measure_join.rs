@@ -29,7 +29,7 @@ fn main() -> Result<()> {
         // This entry point has no class loader queries. Only registration
         // is omitted, identically in both variants.
         for import in app.imports().filter(|i| i.module() != "pool") {
-            assert_eq!(import.module(), "javawc:archive-runtime");
+            assert_eq!(import.module(), "unjw:archive-runtime");
             assert_eq!(import.name(), "register-loader-package-name");
             linker.func_new(
                 import.module(),

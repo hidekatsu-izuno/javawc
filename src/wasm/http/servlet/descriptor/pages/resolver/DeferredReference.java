@@ -1,6 +1,6 @@
 // WARs with application resolvers must give them the opportunity to intercept
 // both variable resolution and indexed reads and writes.
-package javawc.pages;
+package unjw.pages;
 
 import jakarta.el.ValueExpression;
 import jakarta.servlet.jsp.PageContext;

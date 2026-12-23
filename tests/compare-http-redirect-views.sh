@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 set -euo pipefail
 cd "$(dirname "$0")/.."
-cli=target/debug/javawc-cli
-java=${JAVAWC_REFERENCE_JAVA:-java}
+cli=target/debug/unjw
+java=${UNJW_REFERENCE_JAVA:-java}
 version=$("$java" -XshowSettings:properties -version 2>&1 | awk '/java.specification.version =/ {print $3}')
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT

@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 set -euo pipefail
 cd "$(dirname "$0")/.."
-cli=${JAVAWC_CLI:-target/debug/javawc-cli}
-java=${JAVAWC_REFERENCE_JAVA:-java}
+cli=${UNJW_CLI:-target/debug/unjw}
+java=${UNJW_REFERENCE_JAVA:-java}
 dir=$(mktemp -d)
 trap 'rm -rf "$dir"' EXIT
 mkdir -p "$dir"/{parent,child}/META-INF/services "$dir/ext"
@@ -22,8 +22,8 @@ option="-Djava.ext.dirs=$dir/absent:$dir/ext:$dir/ext"
 "$java" "$option" -jar "$dir/app.jar" > "$dir/ref"
 "$cli" run --java-version 8 "$option" "$dir/app.jar" > "$dir/direct"
 diff -u "$dir/ref" "$dir/direct"
-printf '{"compile":["--java-version","8","%s"]}\n' "$option" > "$dir/jwc.config.json"
-"$cli" compile --config "$dir/jwc.config.json" "$dir/app.jar" -o "$dir/app.wasm"
+printf '{"compile":["--java-version","8","%s"]}\n' "$option" > "$dir/unjw.config.json"
+"$cli" compile --config "$dir/unjw.config.json" "$dir/app.jar" -o "$dir/app.wasm"
 mv "$dir/ext" "$dir/removed"
 "$cli" run "$dir/app.wasm" > "$dir/compiled"
 diff -u "$dir/ref" "$dir/compiled"

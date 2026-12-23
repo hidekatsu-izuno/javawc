@@ -14,12 +14,12 @@ use crate::wasm::http::{http_error, mem};
 use crate::wasm::{Result, component, file_descriptor::Host, memory};
 
 const FILESYSTEM: &str = "wasi:filesystem/types@0.2.0";
-const UNIX_FILESYSTEM: &str = "javawc:runtime/unix-filesystem@0.1.0";
-const FILE_MAPPING: &str = "javawc:runtime/file-mapping@0.1.0";
-const FILE_CHANNEL: &str = "javawc:runtime/file-channel@0.1.0";
-const FILE_LOCKS: &str = "javawc:runtime/file-locks@0.1.0";
-const FILE_DIRECT: &str = "javawc:runtime/file-direct@0.1.0";
-const FILE_COPY: &str = "javawc:runtime/file-copy@0.1.0";
+const UNIX_FILESYSTEM: &str = "unjw:runtime/unix-filesystem@0.1.0";
+const FILE_MAPPING: &str = "unjw:runtime/file-mapping@0.1.0";
+const FILE_CHANNEL: &str = "unjw:runtime/file-channel@0.1.0";
+const FILE_LOCKS: &str = "unjw:runtime/file-locks@0.1.0";
+const FILE_DIRECT: &str = "unjw:runtime/file-direct@0.1.0";
+const FILE_COPY: &str = "unjw:runtime/file-copy@0.1.0";
 const STREAMS: &str = "wasi:io/streams@0.2.0";
 const PREOPENS: i32 = 128;
 const RESULT: i32 = 0;
@@ -50,7 +50,7 @@ pub(in crate::wasm) fn link(
         let duplicate = exports.contains(&Host::Duplicate.name());
         component::link_adapter(
             app,
-            "javawc-filesystem",
+            "unjw-filesystem",
             build(
                 permissions,
                 mapping,
@@ -67,21 +67,21 @@ pub(in crate::wasm) fn link(
 }
 
 const EXPORTS: [&str; 49] = [
-    "javawc-fs-directories",
-    "javawc-fs-directory-handle",
-    "javawc-fs-directory-name-length",
-    "javawc-fs-directory-name-byte",
-    "javawc-fs-release-directories",
-    "javawc-fs-stage-byte",
-    "javawc-fs-open-at",
-    "javawc-fs-stat-size",
-    "javawc-fs-read-at",
-    "javawc-fs-read-byte",
-    "javawc-fs-write-at",
-    "javawc-fs-append",
-    "javawc-fs-sync",
-    "javawc-fs-close",
-    "javawc-fs-unlink-at",
+    "unjw-fs-directories",
+    "unjw-fs-directory-handle",
+    "unjw-fs-directory-name-length",
+    "unjw-fs-directory-name-byte",
+    "unjw-fs-release-directories",
+    "unjw-fs-stage-byte",
+    "unjw-fs-open-at",
+    "unjw-fs-stat-size",
+    "unjw-fs-read-at",
+    "unjw-fs-read-byte",
+    "unjw-fs-write-at",
+    "unjw-fs-append",
+    "unjw-fs-sync",
+    "unjw-fs-close",
+    "unjw-fs-unlink-at",
     Host::Close.name(),
     Host::Sync.name(),
     Host::Kind.name(),
@@ -277,7 +277,7 @@ fn build(
     let file_identity = file_identity.then(|| import(FILE_COPY, "identity", &[I32; 2], &[]));
 
     let mut world = String::from(
-        "package javawc:filesystem; world host {\n\
+        "package unjw:filesystem; world host {\n\
         import wasi:filesystem/types@0.2.0;\n\
         import wasi:filesystem/preopens@0.2.0;\n\
         import wasi:io/streams@0.2.0;\n\

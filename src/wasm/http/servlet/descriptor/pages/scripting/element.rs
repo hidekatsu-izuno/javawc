@@ -48,14 +48,14 @@ impl Page<'_> {
         for (i, attr) in attrs.iter_mut().enumerate() {
             if attr.value.is_none() {
                 let value = self.named_text(std::mem::take(&mut attr.body))?;
-                self.script("scriptlet", &format!("String _jwcAttr{i} = {value};"))?;
+                self.script("scriptlet", &format!("String _unjwAttr{i} = {value};"))?;
             }
         }
         let name = self.element_value(name)?;
         self.script(
             "scriptlet",
             &format!(
-                "java.lang.StringBuilder _jwcStart = new java.lang.StringBuilder(\"<\" + {name});"
+                "java.lang.StringBuilder _unjwStart = new java.lang.StringBuilder(\"<\" + {name});"
             ),
         )?;
         for i in order {
@@ -69,20 +69,20 @@ impl Page<'_> {
             };
             let value = match attr.value.take() {
                 Some(value) => self.element_value(value)?,
-                None => format!("_jwcAttr{i}"),
+                None => format!("_unjwAttr{i}"),
             };
             let prefix = java_string(&format!(" {}=\"", attr.name));
             let guard = test.map(|t| format!("if (!({t})) ")).unwrap_or_default();
             self.script(
                 "scriptlet",
-                &format!("{guard}_jwcStart.append({prefix} + {value} + \"\\\"\");"),
+                &format!("{guard}_unjwStart.append({prefix} + {value} + \"\\\"\");"),
             )?;
         }
         // Write only after the entire start tag has succeeded.
         let end = if body.is_some() { ">" } else { "/>" };
         self.script(
             "scriptlet",
-            &format!("out.write(_jwcStart.append(\"{end}\").toString()); }}"),
+            &format!("out.write(_unjwStart.append(\"{end}\").toString()); }}"),
         )?;
         if let Some(body) = body {
             self.script_parts(body)?;

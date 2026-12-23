@@ -2,7 +2,7 @@
 
 use std::borrow::Cow;
 
-use javawc::wasm::archive_runtime::{Import, MODULE};
+use unjw::wasm::archive_runtime::{Import, MODULE};
 use wasmtime::{Caller, Linker, Result};
 
 use super::{GuestArray, char_array, first_header, headers, string, units};

@@ -2,7 +2,7 @@
 use super::super::filesystem::compiler_modified;
 use super::*;
 use file_manager::join;
-use javawc::java::compiler::{
+use unjw::java::compiler::{
     syntax::{self, Directive, UnitDeclaration},
     tokenize,
 };

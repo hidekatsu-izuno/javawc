@@ -8,7 +8,7 @@ public final class SecurityProviderProbe {
     }
 
     public static void main(String[] args) {
-        Example provider = new Example("JavaWC", 3.125, "example description");
+        Example provider = new Example("unjw", 3.125, "example description");
         System.out.println(provider.getClass().getSuperclass().getName());
         System.out.println(Provider.class.getSuperclass().getName());
         System.out.println(provider.getName() + ":" + provider.getVersion() + ":" + provider.getInfo());

@@ -9,7 +9,7 @@ use std::{
     sync::{Arc, Weak},
 };
 
-use javawc::wasm::nio_file_abi as abi;
+use unjw::wasm::nio_file_abi as abi;
 use wasmtime::{
     Result,
     component::{Linker, Resource},
@@ -18,8 +18,8 @@ use wasmtime_wasi::filesystem::{Descriptor, File as WasiFile, OpenMode};
 
 use super::{Buffers, HostState, Memory};
 
-pub(in crate::runtime_cli) const CORE_MODULE: &str = "javawc:runtime/file-direct";
-pub(in crate::runtime_cli) const INTERFACE: &str = "javawc:runtime/file-direct@0.1.0";
+pub(in crate::runtime_cli) const CORE_MODULE: &str = "unjw:runtime/file-direct";
+pub(in crate::runtime_cli) const INTERFACE: &str = "unjw:runtime/file-direct@0.1.0";
 
 #[derive(Default)]
 pub(in crate::runtime_cli) struct Files {

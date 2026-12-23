@@ -2,7 +2,7 @@
 
 use crate::runtime_cli::archive::object::{Payload as _, PayloadAllocator};
 
-use javawc::wasm::archive_runtime::{self as abi, Import, crypto as jca};
+use unjw::wasm::archive_runtime::{self as abi, Import, crypto as jca};
 use wasmtime::{
     AnyRef, ArrayRef, ArrayRefPre, Caller, EqRef, Linker, Result, Rooted, StructRef, Val,
     error::Context,

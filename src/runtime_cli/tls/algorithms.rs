@@ -6,7 +6,7 @@ use std::{
 };
 
 use foreign_types::ForeignTypeRef;
-use javawc::wasm::archive_runtime::tls_algorithms::{FFDHE, GROUPS, LEGACY_SCHEMES, SCHEMES};
+use unjw::wasm::archive_runtime::tls_algorithms::{FFDHE, GROUPS, LEGACY_SCHEMES, SCHEMES};
 use openssl::{
     dh::Dh,
     error::ErrorStack,

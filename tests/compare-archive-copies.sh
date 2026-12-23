@@ -3,8 +3,8 @@
 set -euo pipefail
 loader=$(realpath "${1:?supply the path to spring-boot-loader.jar}")
 cd "$(dirname "$0")/.."
-cli=$(realpath "${JAVAWC_CLI:-target/debug/javawc-cli}")
-reference=${JAVAWC_REFERENCE_JAVA:-java}
+cli=$(realpath "${UNJW_CLI:-target/debug/unjw}")
+reference=${UNJW_REFERENCE_JAVA:-java}
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 cd "$work"

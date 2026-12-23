@@ -397,7 +397,7 @@ pub(super) fn checked_exceptions(
                 PROVIDER_MOVE
             )
             | (
-                "javawc/internal/WasiFileSystemProvider",
+                "unjw/internal/WasiFileSystemProvider",
                 "move" | "copy",
                 PROVIDER_MOVE
             )

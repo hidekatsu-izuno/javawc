@@ -1,6 +1,6 @@
 //! Principal requirements in a JAAS PrivateCredentialPermission.
 use super::http::{GuestArray, char_array, units};
-use javawc::wasm::archive_runtime::{Import, MODULE};
+use unjw::wasm::archive_runtime::{Import, MODULE};
 use wasmtime::{Caller, ExternRef, Linker, Result, error::Context};
 
 use crate::runtime_cli::archive::Handle;

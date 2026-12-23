@@ -3,7 +3,7 @@
 use std::{ffi::CString, io, net::IpAddr, ptr};
 
 use foreign_types::ForeignTypeRef;
-use javawc::wasm::archive_runtime::crypto as jca;
+use unjw::wasm::archive_runtime::crypto as jca;
 use openssl::{
     error::ErrorStack,
     ssl::{
@@ -413,7 +413,7 @@ pub(super) fn test_contexts_with(
 
     let key = PKey::from_rsa(Rsa::generate(2048).unwrap()).unwrap();
     let mut name = X509NameBuilder::new().unwrap();
-    name.append_entry_by_text("CN", "test.javawc").unwrap();
+    name.append_entry_by_text("CN", "test.unjw").unwrap();
     let name = name.build();
     let mut cert = X509::builder().unwrap();
     cert.set_version(2).unwrap();
@@ -425,7 +425,7 @@ pub(super) fn test_contexts_with(
     cert.set_not_after(&Asn1Time::days_from_now(1).unwrap())
         .unwrap();
     let san = SubjectAlternativeName::new()
-        .dns("test.javawc")
+        .dns("test.unjw")
         .ip("127.0.0.1")
         .build(&cert.x509v3_context(None, None))
         .unwrap();

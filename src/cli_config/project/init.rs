@@ -1,5 +1,5 @@
-use super::{FILE, LONG_FILE, component};
-use javawc::java::source_version::NameQuery;
+use super::{FILE, component};
+use unjw::java::source_version::NameQuery;
 use std::{
     env,
     ffi::OsString,
@@ -9,8 +9,8 @@ use std::{
     process::ExitCode,
 };
 
-const HELP: &str = "Usage: javawc-cli init [--package-name NAME] [--type jar|war]
-Create Maven source directories, jwc.config.json and missing .gitignore rules.
+const HELP: &str = "Usage: unjw init [--package-name NAME] [--type jar|war]
+Create Maven source directories, unjw.config.json and missing .gitignore rules.
 Use --type war to add src/main/webapp/WEB-INF.";
 
 const IGNORE: &[&str] = &[
@@ -26,7 +26,7 @@ const IGNORE: &[&str] = &[
     "/.gradle/",
     "/.kotlin/",
     "/build/",
-    "/.javawc-compile/",
+    "/.unjw-compile/",
     "/aot-cache/",
     "/*.wasm",
     "/*.libs/",
@@ -67,7 +67,7 @@ fn append_ignore(path: &Path) -> io::Result<()> {
             if !existing.is_empty() && !existing.ends_with('\n') {
                 additions.push_str(newline);
             }
-            additions.push_str("# Maven, Gradle and JavaWC");
+            additions.push_str("# Maven, Gradle and unjw");
             additions.push_str(newline);
         }
         additions.push_str(rule);
@@ -102,10 +102,8 @@ pub(super) fn create(dir: &Path, package: Option<&str>, war: bool) -> Result<(),
         "native": [],
         "build": { "outputDir": "build", "targets": ["aot"] }
     });
-    for file in [FILE, LONG_FILE] {
-        if dir.join(file).exists() {
-            return Err(format!("{file} already exists"));
-        }
+    if dir.join(FILE).exists() {
+        return Err(format!("{FILE} already exists"));
     }
     let mut directories = Vec::new();
     for root in ["src/main", "src/test"] {

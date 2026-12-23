@@ -64,7 +64,7 @@ public class GlyphVectorProbe {
         g.setGlyphTransform(0, AffineTransform.getScaleInstance(2, 1));
         check(!object.equals(copy));
         // OpenJDK 25.0.2 reads indices[5] when both vectors have a transform.
-        // Compare six glyphs on both runtimes and exercise the short case on JavaWC.
+        // Compare six glyphs on both runtimes and exercise the short case on unjw.
         GlyphVector left = font.createGlyphVector(context, "ABCDEF");
         GlyphVector right = font.createGlyphVector(context, "ABCDEF");
         left.setGlyphTransform(0, AffineTransform.getScaleInstance(2, 1));

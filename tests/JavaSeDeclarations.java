@@ -8,7 +8,7 @@ import java.util.*;
 
 import static java.lang.reflect.Modifier.*;
 
-// Runs only in the reference JDK. No reference classes are linked into javawc.
+// Runs only in the reference JDK. No reference classes are linked into unjw.
 public class JavaSeDeclarations {
     static final ClassFile parser = ClassFile.of();
     static final int KIND = INTERFACE | ClassFile.ACC_ENUM | ClassFile.ACC_ANNOTATION;
@@ -197,7 +197,7 @@ public class JavaSeDeclarations {
             Generated with OpenJDK %s by `bash tests/compare-java-se.sh`.
             Pass an optional output path to save missing types and members of matched types as TSV.
 
-            Each cell shows matching javawc declarations divided by OpenJDK declarations.
+            Each cell shows matching unjw declarations divided by OpenJDK declarations.
             The reference covers unqualified exports of the modules required by `java.se`.
             The counts and missing-declaration TSV omit preview types and members,
             including nested types of preview classes. Final APIs such as `java.lang.foreign`

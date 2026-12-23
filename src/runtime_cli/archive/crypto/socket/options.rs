@@ -2,7 +2,7 @@
 
 use std::{io, net::SocketAddr, sync::OnceLock, time::Duration};
 
-use javawc::wasm::archive_runtime::{nio_socket as standard, socket as op};
+use unjw::wasm::archive_runtime::{nio_socket as standard, socket as op};
 use socket2::{Domain, Protocol, SockRef, Socket, Type};
 use tokio::net::TcpSocket;
 

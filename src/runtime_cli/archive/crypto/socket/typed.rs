@@ -3,7 +3,7 @@
 use crate::runtime_cli::MutexExt;
 use super::*;
 use crate::runtime_cli::archive::{http::inet_address::from_octets, object::Payload};
-use javawc::wasm::archive_runtime::http_layout;
+use unjw::wasm::archive_runtime::http_layout;
 
 pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
     linker.func_wrap(

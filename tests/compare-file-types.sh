@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 set -euo pipefail
 cd "$(dirname "$0")/.."
-cli=${JAVAWC_CLI:-target/debug/javawc-cli}
-java=${JAVAWC_REFERENCE_JAVA:-java}
+cli=${UNJW_CLI:-target/debug/unjw}
+java=${UNJW_REFERENCE_JAVA:-java}
 version=$("$java" -XshowSettings:properties -version 2>&1 |
     awk '/java.specification.version =/ { sub(/^1\./, "", $3); print $3 }')
 work=$(mktemp -d)
@@ -26,12 +26,12 @@ if [[ $(uname -s) == Linux ]]; then
     printf '\0\1\2\3' >"$work/root/binary"
     printf 'こんにちは' >"$work/root/text"
     touch "$work/root/empty" "$work/root/empty.txt"
-    for suffix in txt custom javawc_probe_unregistered; do
+    for suffix in txt custom unjw_probe_unregistered; do
         cp "$work/root/nested.dir/picture" "$work/root/picture.$suffix"
     done
     ln -s nested.dir/picture "$work/root/link"
     ln -s missing "$work/root/dangling"
-    paths=(nested.dir nested.dir/picture picture.txt picture.custom picture.javawc_probe_unregistered
+    paths=(nested.dir nested.dir/picture picture.txt picture.custom picture.unjw_probe_unregistered
            pdf markup image jpeg archive compiled binary text empty empty.txt link dangling missing)
     (cd "$work/root" && "$java" -jar ../app.jar "${paths[@]}") >"$work/reference"
     "$cli" run --java-version "$version" --allow-dir "$work/root::." "$work/app.jar" -- "${paths[@]}" >"$work/actual"

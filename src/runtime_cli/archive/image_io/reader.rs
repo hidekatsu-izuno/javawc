@@ -4,7 +4,7 @@ use super::*;
 mod adam7;
 pub(super) use adam7::full_samples;
 mod bands;
-use javawc::wasm::archive_runtime::image_storage::{
+use unjw::wasm::archive_runtime::image_storage::{
     BAND_OPTIONS, PNG_HEADER, PNG_PIXELS_X, PNG_PIXELS_Y,
 };
 use std::sync::Arc;
@@ -35,7 +35,7 @@ impl Source {
     // Newer JDKs also compare palette entries. An explicit standard type
     // always supplies its own palette, even when Java 8 accepts a mismatch.
     fn sample_destination(&self, kind: i32, colors: &[i32], target: i32) -> Option<i32> {
-        use javawc::wasm::archive_runtime::image_storage::GRAY_INDEXED;
+        use unjw::wasm::archive_runtime::image_storage::GRAY_INDEXED;
         if target == 0 {
             return Some(kind);
         }
@@ -616,7 +616,7 @@ fn read<T>(
                         return Ok(failed());
                     }
                 }
-                use javawc::wasm::archive_runtime::image_storage::{
+                use unjw::wasm::archive_runtime::image_storage::{
                     BMP_LAYOUT, BMP_LAYOUT_REQUEST,
                 };
                 let mut marker = [0];
@@ -897,7 +897,7 @@ fn read<T>(
     };
     let kind = if sparse {
         result.copy_i32_range_from_slice(&mut c, (w * h) as u32, &mask)?;
-        javawc::wasm::archive_runtime::image_storage::SPARSE_SAMPLE
+        unjw::wasm::archive_runtime::image_storage::SPARSE_SAMPLE
     } else {
         kind
     };
@@ -982,12 +982,12 @@ fn read<T>(
         }
     }
     let kind = if destination.is_some() {
-        javawc::wasm::archive_runtime::image_storage::BANDS_WRITTEN
+        unjw::wasm::archive_runtime::image_storage::BANDS_WRITTEN
     } else {
         raster_kind.unwrap_or(kind)
     };
     let kind = if src.tiff && !existing && matches!(kind, 5..=7) {
-        kind | javawc::wasm::archive_runtime::image_storage::TIFF_LAYOUT
+        kind | unjw::wasm::archive_runtime::image_storage::TIFF_LAYOUT
     } else {
         kind
     };

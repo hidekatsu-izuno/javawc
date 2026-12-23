@@ -8,7 +8,7 @@ pub(super) use registration::RegisteredConfig;
 use std::io::{self, Read, Seek};
 
 use hyper::header;
-use javawc::wasm::archive_runtime::{
+use unjw::wasm::archive_runtime::{
     Import, MODULE, MultipartConfig, SERVLET_TEMP_MOUNT, servlet_multipart as abi,
 };
 use wasmtime::{
@@ -495,7 +495,7 @@ fn read(
     offset: i32,
     length: i32,
 ) -> Result<i32> {
-    use javawc::wasm::archive_runtime::SERVLET_BODY_ERROR as IO;
+    use unjw::wasm::archive_runtime::SERVLET_BODY_ERROR as IO;
     let target = array
         .as_ref()
         .map(|array| GuestBytes::new(&caller, array, offset, length))

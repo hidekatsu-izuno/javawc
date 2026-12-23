@@ -16,7 +16,7 @@ use std::{
 };
 
 use indexmap::IndexMap;
-use javawc::wasm::archive_runtime::{self as abi, Import, document as doc};
+use unjw::wasm::archive_runtime::{self as abi, Import, document as doc};
 use serde::{Serialize, Serializer};
 use sonic_rs::{JsonContainerTrait, JsonType, JsonValueTrait, RawNumber, Value};
 use wasmtime::{Caller, ExternRef, Linker, Result, bail, error::Context};

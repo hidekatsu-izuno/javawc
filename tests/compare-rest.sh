@@ -4,7 +4,7 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
-cli=${JAVAWC_CLI:-target/debug/javawc-cli}
+cli=${UNJW_CLI:-target/debug/unjw}
 mvn -q -B -f tests/rest/pom.xml org.apache.maven.plugins:maven-dependency-plugin:3.8.1:build-classpath -Dmdep.outputFile="$work/classpath"
 cp=$(cat "$work/classpath")
 classes="$work/app/WEB-INF/classes"

@@ -3,8 +3,8 @@
 set -euo pipefail
 loader=$(realpath "${1:?supply the path to spring-boot-loader.jar}")
 cd "$(dirname "$0")/.."
-cli=$(realpath "${JAVAWC_CLI:-target/debug/javawc-cli}")
-java=$(command -v "${JAVAWC_REFERENCE_JAVA:-java}")
+cli=$(realpath "${UNJW_CLI:-target/debug/unjw}")
+java=$(command -v "${UNJW_REFERENCE_JAVA:-java}")
 settings=$("$java" -XshowSettings:properties -version 2>&1)
 version=$(awk '/java.specification.version =/ {print $3}' <<<"$settings")
 arch=$(awk '/os.arch =/ {print $3}' <<<"$settings")
@@ -33,12 +33,12 @@ mv app.jar reference.jar
 "$cli" run app.wasm -- tail >actual
 diff -u expected actual
 echo "PASS PropertiesLauncher platform configuration (Java $version)"
-args='environment ${os.arch} ${java.io.tmpdir} ${jwc.label:default}'
-LOADER_ARGS="$args" JWC_LABEL=inherited "$java" -jar reference.jar tail >expected
-LOADER_ARGS="$args" JWC_LABEL=inherited "$cli" run app.wasm -- tail >actual
+args='environment ${os.arch} ${java.io.tmpdir} ${unjw.label:default}'
+LOADER_ARGS="$args" UNJW_LABEL=inherited "$java" -jar reference.jar tail >expected
+LOADER_ARGS="$args" UNJW_LABEL=inherited "$cli" run app.wasm -- tail >actual
 diff -u expected actual
 LOADER_ARGS="$args" "$java" "-Djava.io.tmpdir=$work" -jar reference.jar tail >expected
-LOADER_ARGS="$args" JWC_LABEL=hidden "$cli" run --allow-env LOADER_ARGS "-Djava.io.tmpdir=$work" app.wasm -- tail >actual
+LOADER_ARGS="$args" UNJW_LABEL=hidden "$cli" run --allow-env LOADER_ARGS "-Djava.io.tmpdir=$work" app.wasm -- tail >actual
 diff -u expected actual
 "$java" -jar reference.jar tail >expected
 LOADER_ARGS=hidden "$cli" run --allow-env "" app.wasm -- tail >actual

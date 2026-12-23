@@ -1,6 +1,6 @@
 // Fixed JSTL references only need the built-in scope, map and index resolvers.
 // Keep calls concrete so bean introspection stays out of the generated page.
-package javawc.pages;
+package unjw.pages;
 
 import jakarta.el.ArrayELResolver;
 import jakarta.el.ELContext;

@@ -94,7 +94,7 @@ pub(super) fn install<R: Read + Seek>(
         let t = l.classes.load(arg)?;
         c.extend([
             W::LocalGet(list),
-            W::Call(concat::word("JavaWC", l)),
+            W::Call(concat::word("unjw", l)),
             W::Call(concat::word("1.0", l)),
             W::Call(l.class_mirror(t).1),
             W::StructNew(l.builtin_instance(io(k))),

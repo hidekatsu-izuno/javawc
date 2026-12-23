@@ -2,7 +2,7 @@
 
 use std::sync::{Arc, Mutex};
 
-use javawc::wasm::archive_runtime::{self as abi, Import, filesystem::path_io};
+use unjw::wasm::archive_runtime::{self as abi, Import, filesystem::path_io};
 use wasmtime::{Caller, ExternRef, Linker, Result, error::Context};
 use wasmtime_wasi::p2::{FsError, bindings::filesystem::types::DirectoryEntryStream};
 

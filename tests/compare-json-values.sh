@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 cd "$(dirname "$0")/.."
-cli=${JAVAWC_CLI:-target/debug/javawc-cli}
+cli=${UNJW_CLI:-target/debug/unjw}
 repo=${MAVEN_REPO_LOCAL:-$HOME/.m2/repository}
 probe=JsonValuesProbe
 case ${1:-} in
@@ -50,7 +50,7 @@ for ns in jakarta javax; do
         cp="$repo/jakarta/json/jakarta.json-api/2.1.3/jakarta.json-api-2.1.3.jar"
         cp+=":$repo/org/eclipse/parsson/parsson/1.1.7/parsson-1.1.7.jar"
     else
-        cp=${JAVAWC_JAVAX_JSON:-$repo/org/glassfish/javax.json/1.1.4/javax.json-1.1.4.jar}
+        cp=${UNJW_JAVAX_JSON:-$repo/org/glassfish/javax.json/1.1.4/javax.json-1.1.4.jar}
     fi
     sed "s/^import jakarta\\./import $ns./" "tests/fixtures/$probe.java" >"$work/$probe.java"
     javac --release 17 -cp "$cp" -d "$work/$ns" "$work/$probe.java"

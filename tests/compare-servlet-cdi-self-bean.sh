@@ -2,9 +2,9 @@
 # Compare self bean against Weld SE.
 set -euo pipefail
 cd "$(dirname "$0")/.."
-cli=${JAVAWC_CLI:-target/debug/javawc-cli}
+cli=${UNJW_CLI:-target/debug/unjw}
 repo=${MAVEN_REPO_LOCAL:-$HOME/.m2/repository}
-weld=${JAVAWC_WELD:-$repo/org/jboss/weld/se/weld-se-shaded/6.0.3.Final/weld-se-shaded-6.0.3.Final.jar}
+weld=${UNJW_WELD:-$repo/org/jboss/weld/se/weld-se-shaded/6.0.3.Final/weld-se-shaded-6.0.3.Final.jar}
 tomcat="$repo/org/apache/tomcat/embed/tomcat-embed-core/11.0.27/tomcat-embed-core-11.0.27.jar"
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
@@ -35,7 +35,7 @@ diff -u - "$work/reference" <<'EXPECTED'
 self bean 1
 self bean 2
 EXPECTED
-legacy="${JAVAWC_CDI2:-$repo/javax/enterprise/cdi-api/2.0.SP1/cdi-api-2.0.SP1.jar}"
+legacy="${UNJW_CDI2:-$repo/javax/enterprise/cdi-api/2.0.SP1/cdi-api-2.0.SP1.jar}"
 legacy+=":$repo/javax/inject/javax.inject/1/javax.inject-1.jar"
 legacy+=":$repo/javax/annotation/javax.annotation-api/1.2/javax.annotation-api-1.2.jar"
 for namespace in jakarta javax; do
@@ -49,7 +49,7 @@ for namespace in jakarta javax; do
         cat "$work/compiler.log" >&2
         exit 1
     }
-    JAVAWC_STARTUP_TIMEOUT=${JAVAWC_STARTUP_TIMEOUT:-600} JAVAWC_REQUEST_TIMEOUT=${JAVAWC_REQUEST_TIMEOUT:-600} \
+    UNJW_STARTUP_TIMEOUT=${UNJW_STARTUP_TIMEOUT:-600} UNJW_REQUEST_TIMEOUT=${UNJW_REQUEST_TIMEOUT:-600} \
     python3 tests/fixtures/serve_injection.py "$cli" "$work/self-bean.wasm" >"$work/actual"
     diff -u "$work/reference" "$work/actual"
     echo "PASS $namespace CDI portable self bean"
@@ -73,7 +73,7 @@ for failure in raw wildcard wrong producer; do
     grep -q "$expected" "$work/weld.log" || { cat "$work/weld.log" >&2; exit 1; }
     jar cf "$work/invalid.war" -C "$work/app" .
     if "$cli" compile "$work/invalid.war" -o "$work/invalid.wasm" 2>"$work/compiler.log"; then
-        echo "javawc accepted invalid metadata $failure" >&2
+        echo "unjw accepted invalid metadata $failure" >&2
         exit 1
     fi
     grep -Fq 'Bean injection requires the exact declaring bean type' "$work/compiler.log" || { cat "$work/compiler.log" >&2; exit 1; }

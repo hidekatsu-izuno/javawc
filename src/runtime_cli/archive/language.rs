@@ -1,4 +1,4 @@
-use javawc::java::character_names;
+use unjw::java::character_names;
 mod distribution;
 mod fdlibm;
 pub(super) mod jaxp;
@@ -9,7 +9,7 @@ mod runtime_version;
 
 use std::collections::BTreeSet;
 
-use javawc::{
+use unjw::{
     java::{
         identifier::{character_property, identifier_flags},
         source_version::NameQuery,
@@ -23,7 +23,7 @@ use super::{
     http::{char_array, units},
 };
 
-pub(super) use javawc::java::properties::PLATFORM_LINE_SEPARATOR;
+pub(super) use unjw::java::properties::PLATFORM_LINE_SEPARATOR;
 
 pub(super) fn link<T: 'static>(
     linker: &mut Linker<T>,
@@ -157,14 +157,14 @@ pub(super) fn link<T: 'static>(
     linker.func_wrap(
         abi::MODULE,
         Import::AccessFlagQuery.name(),
-        javawc::java::access_flags::Query::run,
+        unjw::java::access_flags::Query::run,
     )?;
     linker.func_wrap(
         abi::MODULE,
         Import::ServiceProviderNameError.name(),
         |mut caller: Caller<'_, T>, input: super::http::GuestArray, release: i32| {
             let name = super::http::string(&mut caller, &input)?;
-            javawc::java::services::provider_name_error(&name, release)
+            unjw::java::services::provider_name_error(&name, release)
                 .map(|message| char_array(&mut caller, &input, message.encode_utf16()))
                 .transpose()
         },
@@ -196,7 +196,7 @@ pub(super) fn link<T: 'static>(
         Import::UnicodeBlockName.name(),
         |mut caller: Caller<'_, T>, text: Rooted<ArrayRef>, release: i32| -> Result<i32> {
             let name = units(&mut caller, &text)?;
-            Ok(javawc::java::identifier::block::for_name(&name, release as u16))
+            Ok(unjw::java::identifier::block::for_name(&name, release as u16))
         },
     )?;
     linker.func_wrap(
@@ -204,7 +204,7 @@ pub(super) fn link<T: 'static>(
         Import::UnicodeScriptName.name(),
         |mut caller: Caller<'_, T>, text: Rooted<ArrayRef>, release: i32| -> Result<i32> {
             let name = units(&mut caller, &text)?;
-            Ok(javawc::java::identifier::script::for_name(&name, release as u16))
+            Ok(unjw::java::identifier::script::for_name(&name, release as u16))
         },
     )?;
     linker.func_wrap(
@@ -233,7 +233,7 @@ pub(super) fn link<T: 'static>(
         Import::StartupProperty.name(),
         move |mut caller: Caller<'_, T>, key: Rooted<ArrayRef>| {
             let name = String::from_utf16(&units(&mut caller, &key)?)?;
-            let key_name = format!("{}{name}", javawc::wasm::SYSTEM_PROPERTY_ENV_PREFIX);
+            let key_name = format!("{}{name}", unjw::wasm::SYSTEM_PROPERTY_ENV_PREFIX);
             let value = runtime(caller.data_mut())
                 .environment
                 .get(&key_name)
@@ -308,7 +308,7 @@ pub(super) fn link<T: 'static>(
                     .environment
                     .iter()
                     .filter_map(|(name, value)| {
-                        name.strip_prefix(javawc::wasm::SYSTEM_PROPERTY_ENV_PREFIX)
+                        name.strip_prefix(unjw::wasm::SYSTEM_PROPERTY_ENV_PREFIX)
                             .map(|key| (key.to_owned(), value.clone()))
                     })
                     .collect();
@@ -332,7 +332,7 @@ pub(super) fn link<T: 'static>(
             let keys = STANDARD_PROPERTIES
                 .iter()
                 .copied()
-                .chain(javawc::java::properties::PROFILE_KEYS.iter().copied())
+                .chain(unjw::java::properties::PROFILE_KEYS.iter().copied())
                 .chain(state.properties.keys().map(String::as_str))
                 .map(|name| name.encode_utf16().collect::<Vec<_>>())
                 .chain(state.property_overrides.keys().cloned())
@@ -429,7 +429,7 @@ pub(super) fn link<T: 'static>(
 const STANDARD_PROPERTIES: &[&str] = &["java.class.path", "user.dir"];
 
 pub(in crate::runtime_cli) fn guest_environment_name(name: &str) -> bool {
-    use javawc::wasm::{LAUNCH_COMMAND_ENV, LAUNCH_VM_ARGUMENTS_ENV, SYSTEM_PROPERTY_ENV_PREFIX};
+    use unjw::wasm::{LAUNCH_COMMAND_ENV, LAUNCH_VM_ARGUMENTS_ENV, SYSTEM_PROPERTY_ENV_PREFIX};
 
     !name.starts_with(SYSTEM_PROPERTY_ENV_PREFIX)
         && !matches!(
@@ -458,7 +458,7 @@ impl Runtime {
     // The property imports carry the target release, unlike Runtime::new.
     fn initialize_encodings(&mut self, release: i32) {
         if !self.encodings_initialized {
-            javawc::java::properties::normalize_encodings(&mut self.properties, release);
+            unjw::java::properties::normalize_encodings(&mut self.properties, release);
             self.encodings_initialized = true;
         }
     }
@@ -509,7 +509,7 @@ fn system_property(name: &str, release: i32) -> Option<String> {
     Some(match name {
         "java.class.path" => String::new(),
         "user.dir" => abi::filesystem::ROOT.into(),
-        _ => return javawc::java::properties::profile_value(name, release),
+        _ => return unjw::java::properties::profile_value(name, release),
     })
 }
 

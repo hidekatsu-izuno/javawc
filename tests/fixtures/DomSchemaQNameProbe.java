@@ -25,13 +25,13 @@ public class DomSchemaQNameProbe extends DefaultHandler {
         DocumentBuilder b = f.newDocumentBuilder();
         b.setErrorHandler(new DomSchemaQNameProbe());
         String xml = "<r xmlns:xsi='urn:app' xmlns:i='http://www.w3.org/2001/XMLSchema-instance'"
-            + " xmlns:javawcXsi='urn:busy' name='xsi:A' label='missing:string'>"
+            + " xmlns:unjwXsi='urn:busy' name='xsi:A' label='missing:string'>"
             + "<q xmlns:xsi='urn:inner' i:type='s:QName' xmlns:s='" + XS + "'>xsi:Q</q>"
-            + "<code>xsi:C</code><list>xsi:L  javawcXsi:R xml:lang</list></r>";
+            + "<code>xsi:C</code><list>xsi:L  unjwXsi:R xml:lang</list></r>";
         for (String v : new String[]{xml, xml.replace("xsi:A", "unbound:A"),
                 xml.replace("xsi:Q", "unbound:Q"), xml.replace("xsi:L", "missing:L"),
-                xml.replace("xsi:Q", "javawcXsi_:Q"), xml.replace("xsi:Q", "local"),
-                xml.replace("xsi:C", "javawcXsi:C")}) {
+                xml.replace("xsi:Q", "unjwXsi_:Q"), xml.replace("xsi:Q", "local"),
+                xml.replace("xsi:C", "unjwXsi:C")}) {
             try {
                 Element e = b.parse(new InputSource(new StringReader(v))).getDocumentElement();
                 Element q = (Element)e.getFirstChild();

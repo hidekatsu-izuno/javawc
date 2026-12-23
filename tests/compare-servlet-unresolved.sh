@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 cd "$(dirname "$0")/.."
-cli=${JAVAWC_CLI:-target/debug/javawc-cli}
+cli=${UNJW_CLI:-target/debug/unjw}
 repo=${MAVEN_REPO_LOCAL:-$HOME/.m2/repository}
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
@@ -15,7 +15,7 @@ for ns in jakarta javax; do
     if [[ $ns == javax ]]; then version=9.0.118; fi
     cp="$repo/org/apache/tomcat/embed/tomcat-embed-core/$version/tomcat-embed-core-$version.jar"
     if [[ $ns == javax ]]; then
-        cp="${JAVAWC_TOMCAT9:-$cp}:$repo/javax/annotation/javax.annotation-api/1.2/javax.annotation-api-1.2.jar"
+        cp="${UNJW_TOMCAT9:-$cp}:$repo/javax/annotation/javax.annotation-api/1.2/javax.annotation-api-1.2.jar"
     else
         cp+=":$repo/jakarta/annotation/jakarta.annotation-api/3.0.0/jakarta.annotation-api-3.0.0.jar"
     fi

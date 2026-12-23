@@ -197,7 +197,7 @@ impl Class {
             Self::SignStyle => "java/time/format/SignStyle",
             Self::ResolverStyle => "java/time/format/ResolverStyle",
             Self::Formatter => "java/time/format/DateTimeFormatter",
-            Self::FormatAdapter => "javawc/internal/TemporalFormat",
+            Self::FormatAdapter => "unjw/internal/TemporalFormat",
             Self::FormatterBuilder => "java/time/format/DateTimeFormatterBuilder",
             Self::Parsed => "java/time/format/Parsed",
             Self::Queries => "java/time/temporal/TemporalQueries",
@@ -205,7 +205,7 @@ impl Class {
             Self::StampOrder => "java/time/chrono/ChronoLocalDateTime$TimeLineOrder",
             Self::OffsetOrder => "java/time/OffsetDateTime$TimeLineOrder",
             Self::ChronoOrder => "java/time/chrono/ChronoZonedDateTime$TimeLineOrder",
-            Self::QueryValue => "javawc/internal/TemporalQuery",
+            Self::QueryValue => "unjw/internal/TemporalQuery",
             Self::RulesError => "java/time/zone/ZoneRulesException",
             Self::UnsupportedField => "java/time/temporal/UnsupportedTemporalTypeException",
         }

@@ -2,9 +2,9 @@
 # Compare build-compatible bean registration against Weld SE.
 set -euo pipefail
 cd "$(dirname "$0")/.."
-cli=${JAVAWC_CLI:-target/debug/javawc-cli}
+cli=${UNJW_CLI:-target/debug/unjw}
 repo=${MAVEN_REPO_LOCAL:-$HOME/.m2/repository}
-weld=${JAVAWC_WELD:-$repo/org/jboss/weld/se/weld-se-shaded/6.0.3.Final/weld-se-shaded-6.0.3.Final.jar}
+weld=${UNJW_WELD:-$repo/org/jboss/weld/se/weld-se-shaded/6.0.3.Final/weld-se-shaded-6.0.3.Final.jar}
 tomcat="$repo/org/apache/tomcat/embed/tomcat-embed-core/11.0.27/tomcat-embed-core-11.0.27.jar"
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
@@ -63,7 +63,7 @@ if java -cp "$work/ref:$classes:$tomcat:$weld" Reference >"$work/reference" 2>"$
 fi
 jar cf "$work/rejected.war" -C "$work/app" .
 if "$cli" compile "$work/rejected.war" -o "$work/rejected.wasm" 2>"$work/rejected-cli.log"; then
-    echo "javawc accepted rejected registration" >&2
+    echo "unjw accepted rejected registration" >&2
     exit 1
 fi
 for log in "$work/rejected.log" "$work/rejected-cli.log"; do

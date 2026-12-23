@@ -35,7 +35,7 @@ impl Value {
                 }
                 code.indexed(
                     0xb8,
-                    pool.member(10, "javawc/internal/ElEval", "evalEmpty", "(Ljava/lang/Object;)Z")?,
+                    pool.member(10, "unjw/internal/ElEval", "evalEmpty", "(Ljava/lang/Object;)Z")?,
                     1,
                     1,
                 )?;

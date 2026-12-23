@@ -5,26 +5,26 @@ use wasm_encoder::{
     PrimitiveValType,
 };
 
-pub(super) const MODULE: &str = "javawc:runtime/network";
-const INTERFACE: &str = "javawc:runtime/network@0.1.0";
-const HOSTNAME_INTERFACE: &str = "javawc:runtime/network@0.2.0";
-const LOOKUP_INTERFACE: &str = "javawc:runtime/network@0.3.0";
-const REACHABILITY_INTERFACE: &str = "javawc:runtime/network@0.4.0";
-const INTERFACES_INTERFACE: &str = "javawc:runtime/network@0.5.0";
-const INTERFACE_PROPERTIES: &str = "javawc:runtime/network@0.6.0";
-const PORT_RANGE_INTERFACE: &str = "javawc:runtime/network@0.7.0";
-const DNS_CONFIGURATION_INTERFACE: &str = "javawc:runtime/network@0.8.0";
-const SYSTEM_PROXY_INTERFACE: &str = "javawc:runtime/network@0.9.0";
-const DATAGRAM_INTERFACE: &str = "javawc:runtime/network@0.10.0";
-const DATAGRAM_DISPATCH_INTERFACE: &str = "javawc:runtime/network@0.11.0";
-const SELECTOR_INTERFACE: &str = "javawc:runtime/network@0.12.0";
-const PIPE_INTERFACE: &str = "javawc:runtime/network@0.13.0";
-const INHERITED_INTERFACE: &str = "javawc:runtime/network@0.14.0";
-const TCP_INTERFACE: &str = "javawc:runtime/network@0.15.0";
-const SOCKET_OPTIONS_INTERFACE: &str = "javawc:runtime/network@0.16.0";
-const NATIVE_TCP_INTERFACE: &str = "javawc:runtime/network@0.17.0";
-const MULTICAST_INTERFACE: &str = "javawc:runtime/network@0.18.0";
-const UNIX_DOMAIN_INTERFACE: &str = "javawc:runtime/network@0.19.0";
+pub(super) const MODULE: &str = "unjw:runtime/network";
+const INTERFACE: &str = "unjw:runtime/network@0.1.0";
+const HOSTNAME_INTERFACE: &str = "unjw:runtime/network@0.2.0";
+const LOOKUP_INTERFACE: &str = "unjw:runtime/network@0.3.0";
+const REACHABILITY_INTERFACE: &str = "unjw:runtime/network@0.4.0";
+const INTERFACES_INTERFACE: &str = "unjw:runtime/network@0.5.0";
+const INTERFACE_PROPERTIES: &str = "unjw:runtime/network@0.6.0";
+const PORT_RANGE_INTERFACE: &str = "unjw:runtime/network@0.7.0";
+const DNS_CONFIGURATION_INTERFACE: &str = "unjw:runtime/network@0.8.0";
+const SYSTEM_PROXY_INTERFACE: &str = "unjw:runtime/network@0.9.0";
+const DATAGRAM_INTERFACE: &str = "unjw:runtime/network@0.10.0";
+const DATAGRAM_DISPATCH_INTERFACE: &str = "unjw:runtime/network@0.11.0";
+const SELECTOR_INTERFACE: &str = "unjw:runtime/network@0.12.0";
+const PIPE_INTERFACE: &str = "unjw:runtime/network@0.13.0";
+const INHERITED_INTERFACE: &str = "unjw:runtime/network@0.14.0";
+const TCP_INTERFACE: &str = "unjw:runtime/network@0.15.0";
+const SOCKET_OPTIONS_INTERFACE: &str = "unjw:runtime/network@0.16.0";
+const NATIVE_TCP_INTERFACE: &str = "unjw:runtime/network@0.17.0";
+const MULTICAST_INTERFACE: &str = "unjw:runtime/network@0.18.0";
+const UNIX_DOMAIN_INTERFACE: &str = "unjw:runtime/network@0.19.0";
 
 #[derive(Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord)]
 pub(super) enum Interface {

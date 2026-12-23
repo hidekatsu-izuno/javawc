@@ -203,10 +203,10 @@ impl Class {
             Self::ClientImpl => "jdk/internal/net/http/HttpClientFacade",
             Self::ClientBuilder => "java/net/http/HttpClient$Builder",
             Self::ClientBuilderImpl => "jdk/internal/net/http/HttpClientBuilderImpl",
-            Self::ExecutorContext => "javawc/internal/HttpExecutorContext",
-            Self::ExecutorAwaiter => "javawc/internal/HttpExecutorAwaiter",
-            Self::ExecutorStart => "javawc/internal/HttpExecutorStart",
-            Self::ExecutorCompletion => "javawc/internal/HttpExecutorCompletion",
+            Self::ExecutorContext => "unjw/internal/HttpExecutorContext",
+            Self::ExecutorAwaiter => "unjw/internal/HttpExecutorAwaiter",
+            Self::ExecutorStart => "unjw/internal/HttpExecutorStart",
+            Self::ExecutorCompletion => "unjw/internal/HttpExecutorCompletion",
             Self::CacheRequest => "java/net/CacheRequest",
             Self::CacheResponse => "java/net/CacheResponse",
             Self::SecureCacheResponse => "java/net/SecureCacheResponse",
@@ -226,8 +226,8 @@ impl Class {
             Self::LookupPolicy => "java/net/spi/InetAddressResolver$LookupPolicy",
             Self::ResolverProvider => "java/net/spi/InetAddressResolverProvider",
             Self::ResolverConfig => "java/net/spi/InetAddressResolverProvider$Configuration",
-            Self::BuiltinResolver => "javawc/internal/BuiltinResolver",
-            Self::ResolverConfigImpl => "javawc/internal/ResolverConfig",
+            Self::BuiltinResolver => "unjw/internal/BuiltinResolver",
+            Self::ResolverConfigImpl => "unjw/internal/ResolverConfig",
             Self::DatagramSocket => "java/net/DatagramSocket",
             Self::MulticastSocket => "java/net/MulticastSocket",
             Self::DatagramPacket => "java/net/DatagramPacket",
@@ -239,7 +239,7 @@ impl Class {
             Self::InterfaceAddress => "java/net/InterfaceAddress",
             Self::CookieManager => "java/net/CookieManager",
             Self::CookiePolicy => "java/net/CookiePolicy",
-            Self::CookiePolicyImpl => "javawc/internal/CookiePolicy",
+            Self::CookiePolicyImpl => "unjw/internal/CookiePolicy",
             Self::CookieStore => "java/net/CookieStore",
             Self::MemoryCookieStore => "java/net/InMemoryCookieStore",
             Self::HttpCookie => "java/net/HttpCookie",
@@ -254,9 +254,9 @@ impl Class {
             Self::BytePublisher => "jdk/internal/net/http/RequestPublishers$ByteArrayPublisher",
             Self::StringPublisher => "jdk/internal/net/http/RequestPublishers$StringPublisher",
             Self::EmptyPublisher => "jdk/internal/net/http/RequestPublishers$EmptyPublisher",
-            Self::ByteSubscription => "javawc/internal/HttpByteSubscription",
+            Self::ByteSubscription => "unjw/internal/HttpByteSubscription",
             Self::StreamPublisher => "jdk/internal/net/http/RequestPublishers$InputStreamPublisher",
-            Self::StreamSubscription => "javawc/internal/HttpStreamSubscription",
+            Self::StreamSubscription => "unjw/internal/HttpStreamSubscription",
             Self::AggregatePublisher => {
                 "jdk/internal/net/http/RequestPublishers$AggregatePublisher"
             }
@@ -264,32 +264,32 @@ impl Class {
                 "jdk/internal/net/http/RequestPublishers$AggregateSubscription"
             }
             Self::FilePublisher => "jdk/internal/net/http/RequestPublishers$FilePublisher",
-            Self::FileSubscription => "javawc/internal/HttpFileSubscription",
+            Self::FileSubscription => "unjw/internal/HttpFileSubscription",
             Self::IterablePublisher => "jdk/internal/net/http/RequestPublishers$IterablePublisher",
-            Self::IterableSubscription => "javawc/internal/HttpIterableSubscription",
+            Self::IterableSubscription => "unjw/internal/HttpIterableSubscription",
             Self::FlowAdapter => "jdk/internal/net/http/RequestPublishers$PublisherAdapter",
             Self::Flow => "java/util/concurrent/Flow",
             Self::FlowPublisher => "java/util/concurrent/Flow$Publisher",
             Self::FlowSubscriber => "java/util/concurrent/Flow$Subscriber",
             Self::FlowSubscription => "java/util/concurrent/Flow$Subscription",
             Self::FlowProcessor => "java/util/concurrent/Flow$Processor",
-            Self::UploadSubscriber => "javawc/internal/HttpUploadSubscriber",
-            Self::ResponsePublisher => "javawc/internal/HttpResponsePublisher",
-            Self::ResponseSubscription => "javawc/internal/HttpResponseSubscription",
+            Self::UploadSubscriber => "unjw/internal/HttpUploadSubscriber",
+            Self::ResponsePublisher => "unjw/internal/HttpResponsePublisher",
+            Self::ResponseSubscription => "unjw/internal/HttpResponseSubscription",
             Self::PublishingSubscriber => {
                 "jdk/internal/net/http/ResponseSubscribers$PublishingBodySubscriber"
             }
-            Self::PublishingHandler => "javawc/internal/HttpPublishingHandler",
-            Self::PublishedBody => "javawc/internal/HttpPublishedBody",
+            Self::PublishingHandler => "unjw/internal/HttpPublishingHandler",
+            Self::PublishedBody => "unjw/internal/HttpPublishedBody",
             Self::PublishedSubscription => {
                 "jdk/internal/net/http/ResponseSubscribers$PublishingBodySubscriber$SubscriptionRef"
             }
-            Self::Upload => "javawc/internal/HttpUpload",
+            Self::Upload => "unjw/internal/HttpUpload",
             Self::Handler => "java/net/http/HttpResponse$BodyHandler",
             Self::Handlers => "java/net/http/HttpResponse$BodyHandlers",
             Self::BodySubscriber => "java/net/http/HttpResponse$BodySubscriber",
             Self::BodySubscribers => "java/net/http/HttpResponse$BodySubscribers",
-            Self::PushAcceptor => "javawc/internal/HttpPushAcceptor",
+            Self::PushAcceptor => "unjw/internal/HttpPushAcceptor",
             Self::PushMap => {
                 "jdk/internal/net/http/ResponseBodyHandlers$PushPromisesHandlerWithMap"
             }
@@ -297,25 +297,25 @@ impl Class {
             Self::ResponseInfo => "java/net/http/HttpResponse$ResponseInfo",
             Self::ResponseInfoImpl => "jdk/internal/net/http/ResponseInfoImpl",
             Self::Version => "java/net/http/HttpClient$Version",
-            Self::ForwardingHandler => "javawc/internal/HttpForwardingHandler",
-            Self::ReplacementHandler => "javawc/internal/HttpReplacementHandler",
-            Self::ForwardingSubscriber => "javawc/internal/HttpForwardingSubscriber",
-            Self::ForwardingFinisher => "javawc/internal/HttpForwardingFinisher",
-            Self::ReplacementSubscriber => "javawc/internal/HttpReplacementSubscriber",
+            Self::ForwardingHandler => "unjw/internal/HttpForwardingHandler",
+            Self::ReplacementHandler => "unjw/internal/HttpReplacementHandler",
+            Self::ForwardingSubscriber => "unjw/internal/HttpForwardingSubscriber",
+            Self::ForwardingFinisher => "unjw/internal/HttpForwardingFinisher",
+            Self::ReplacementSubscriber => "unjw/internal/HttpReplacementSubscriber",
             Self::MappingSubscriber => {
                 "jdk/internal/net/http/ResponseSubscribers$MappingSubscriber"
             }
-            Self::BufferingHandler => "javawc/internal/HttpBufferingHandler",
+            Self::BufferingHandler => "unjw/internal/HttpBufferingHandler",
             Self::BufferingSubscriber => "jdk/internal/net/http/BufferingSubscriber",
             Self::BufferingSubscription => {
                 "jdk/internal/net/http/BufferingSubscriber$DownstreamSubscription"
             }
-            Self::LimitingHandler => "javawc/internal/HttpLimitingHandler",
+            Self::LimitingHandler => "unjw/internal/HttpLimitingHandler",
             Self::LimitingSubscriber => "jdk/internal/net/http/LimitingSubscriber",
-            Self::BufferedHandler => "javawc/internal/HttpBufferedHandler",
-            Self::CharsetHandler => "javawc/internal/HttpCharsetHandler",
-            Self::CollectingSubscriber => "javawc/internal/HttpCollectingSubscriber",
-            Self::ByteConsumerHandler => "javawc/internal/HttpByteConsumerHandler",
+            Self::BufferedHandler => "unjw/internal/HttpBufferedHandler",
+            Self::CharsetHandler => "unjw/internal/HttpCharsetHandler",
+            Self::CollectingSubscriber => "unjw/internal/HttpCollectingSubscriber",
+            Self::ByteConsumerHandler => "unjw/internal/HttpByteConsumerHandler",
             Self::ByteConsumerSubscriber => {
                 "jdk/internal/net/http/ResponseSubscribers$ConsumerSubscriber"
             }
@@ -328,15 +328,15 @@ impl Class {
             Self::ResponseFileSubscriber => {
                 "jdk/internal/net/http/ResponseSubscribers$PathSubscriber"
             }
-            Self::IncomingStream => "javawc/internal/HttpIncomingStream",
+            Self::IncomingStream => "unjw/internal/HttpIncomingStream",
             Self::SubscriberInputStream => {
                 "jdk/internal/net/http/ResponseSubscribers$HttpResponseInputStream"
             }
-            Self::InputStreamHandler => "javawc/internal/HttpInputStreamHandler",
-            Self::LineHandler => "javawc/internal/HttpLineHandler",
-            Self::LineSubscriber => "javawc/internal/HttpLineSubscriber",
-            Self::LineIterator => "javawc/internal/HttpLineIterator",
-            Self::LineAdapterHandler => "javawc/internal/HttpLineAdapterHandler",
+            Self::InputStreamHandler => "unjw/internal/HttpInputStreamHandler",
+            Self::LineHandler => "unjw/internal/HttpLineHandler",
+            Self::LineSubscriber => "unjw/internal/HttpLineSubscriber",
+            Self::LineIterator => "unjw/internal/HttpLineIterator",
+            Self::LineAdapterHandler => "unjw/internal/HttpLineAdapterHandler",
             Self::LineAdapter => "jdk/internal/net/http/LineSubscriberAdapter",
             Self::LineAdapterSubscription => {
                 "jdk/internal/net/http/LineSubscriberAdapter$LineSubscription"
@@ -344,18 +344,18 @@ impl Class {
             Self::Response => "java/net/http/HttpResponse",
             Self::ResponseImpl => "jdk/internal/net/http/HttpResponseImpl",
             Self::Headers => "java/net/http/HttpHeaders",
-            Self::HeaderMap => "javawc/internal/HttpHeaderMap",
-            Self::HeaderKeySet => "javawc/internal/HttpHeaderKeySet",
-            Self::HeaderEntrySet => "javawc/internal/HttpHeaderEntrySet",
+            Self::HeaderMap => "unjw/internal/HttpHeaderMap",
+            Self::HeaderKeySet => "unjw/internal/HttpHeaderKeySet",
+            Self::HeaderEntrySet => "unjw/internal/HttpHeaderEntrySet",
             Self::WebSocket => "java/net/http/WebSocket",
-            Self::WebSocketImpl => "javawc/internal/HttpWebSocket",
+            Self::WebSocketImpl => "unjw/internal/HttpWebSocket",
             Self::WebSocketBuilder => "java/net/http/WebSocket$Builder",
-            Self::WebSocketBuilderImpl => "javawc/internal/HttpWebSocketBuilder",
+            Self::WebSocketBuilderImpl => "unjw/internal/HttpWebSocketBuilder",
             Self::WebSocketListener => "java/net/http/WebSocket$Listener",
             Self::WebSocketHandshake => "java/net/http/WebSocketHandshakeException",
-            Self::WebSocketFuture => "javawc/internal/HttpWebSocketFuture",
-            Self::WebSocketSendFuture => "javawc/internal/HttpWebSocketSendFuture",
-            Self::WebSocketFrameCompletion => "javawc/internal/HttpWebSocketFrameCompletion",
+            Self::WebSocketFuture => "unjw/internal/HttpWebSocketFuture",
+            Self::WebSocketSendFuture => "unjw/internal/HttpWebSocketSendFuture",
+            Self::WebSocketFrameCompletion => "unjw/internal/HttpWebSocketFrameCompletion",
         }
     }
 

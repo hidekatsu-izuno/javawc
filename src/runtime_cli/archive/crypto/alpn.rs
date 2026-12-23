@@ -1,6 +1,6 @@
 //! Transfer the peer's ALPN list and selector result across the Java boundary.
 
-use javawc::wasm::archive_runtime::{self as abi, Import};
+use unjw::wasm::archive_runtime::{self as abi, Import};
 use wasmtime::{Caller, ExternRef, Linker, Result, Rooted, StructRef};
 
 use super::{GuestArray, Handle, engine};

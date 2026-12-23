@@ -88,13 +88,13 @@ mod tests {
     use super::*;
 
     #[test]
-    #[ignore = "set JAVAWC_MEASURE_DIR to a directory containing app.war"]
+    #[ignore = "set UNJW_MEASURE_DIR to a directory containing app.war"]
     fn measure_primitive_literal_war() -> anyhow::Result<()> {
         use crate::java::{JavaVersion, binary_archive::BinaryArchive};
         use crate::wasm::bytecode::link::compile_binary_web_archive;
         use flate2::{Compression, write::DeflateEncoder};
         use std::{fs::File, io::Write, path::PathBuf};
-        let path = PathBuf::from(std::env::var_os("JAVAWC_MEASURE_DIR").unwrap()).join("app.war");
+        let path = PathBuf::from(std::env::var_os("UNJW_MEASURE_DIR").unwrap()).join("app.war");
         let target = JavaVersion::Java25;
         for disabled in [true, false] {
             let archive = BinaryArchive::open(File::open(&path)?, target, true)?;

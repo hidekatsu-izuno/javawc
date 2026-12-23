@@ -15,7 +15,7 @@ use hyper::{
     upgrade::{OnUpgrade, Upgraded},
 };
 use hyper_util::rt::TokioIo;
-use javawc::wasm::archive_runtime as abi;
+use unjw::wasm::archive_runtime as abi;
 use tokio::{
     io::{self, AsyncRead, AsyncWriteExt, ReadBuf},
     sync::{Mutex, watch},

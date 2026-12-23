@@ -180,7 +180,7 @@ fn login_config(root: Node<'_>) -> Result<Option<(String, String)>> {
         .unwrap_or_default()
         .trim()
         .to_owned();
-    let realm = field(config, "realm-name")?.unwrap_or_else(|| "javawc".into());
+    let realm = field(config, "realm-name")?.unwrap_or_else(|| "unjw".into());
     if method == "BASIC" && realm.chars().any(char::is_control) {
         return Err(invalid("BASIC realm-name contains control characters"));
     }
@@ -671,7 +671,7 @@ pub(in crate::wasm) fn binary_registrations<R: Read + Seek>(
     pages::translate(archive, &libraries, &mut settings, &mut web, &mut generated)
         .map_err(|error| invalid(format!("translating JSP: {error:#}")))?;
     archive
-        .add_generated_classes("javawc-generated-pages.jar", generated)
+        .add_generated_classes("unjw-generated-pages.jar", generated)
         .map_err(|error| invalid(format!("adding generated servlets: {error:#}")))?;
     let descriptor_security = security_constraints::policies(
         &settings.security_constraints,

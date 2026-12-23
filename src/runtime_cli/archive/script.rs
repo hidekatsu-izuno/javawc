@@ -1,7 +1,7 @@
 //! JSR 223 core modules run in independent, fuel-metered stores. The outer
 //! application's Linker, WASI context and host functions never enter them.
 use super::http::{GuestArray, char_array, string, units};
-use javawc::wasm::archive_runtime::{Import, MODULE};
+use unjw::wasm::archive_runtime::{Import, MODULE};
 use std::sync::{Mutex, OnceLock};
 use wasmtime::{
     Caller, Config, Engine, Extern, ExternRef, ExternType, Global, Instance, Linker, Module,

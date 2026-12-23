@@ -2,7 +2,7 @@
 
 use std::collections::{BTreeSet, HashMap, HashSet};
 
-use javawc::wasm::{
+use unjw::wasm::{
     archive_runtime::MODULE,
     dynamic_class::{INTERFACE_ACCESS, THROW_VERIFY_ERROR, VirtualMethod, descriptor_classes},
 };

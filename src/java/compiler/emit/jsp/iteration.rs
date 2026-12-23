@@ -12,7 +12,7 @@ const INTEGER: &str = "java/lang/Integer";
 pub(super) const HAS: &str = "(Ljava/lang/Object;I)Z";
 pub(super) const ITEM: &str = "(Ljava/lang/Object;I)Ljava/lang/Object;";
 
-pub(super) const DEFERRED: &str = "javawc/pages/DeferredLoop";
+pub(super) const DEFERRED: &str = "unjw/pages/DeferredLoop";
 
 pub(crate) struct Iteration {
     pub deferred: Option<String>,
@@ -43,7 +43,7 @@ const FIRST: u16 = 6;
 const LAST: u16 = 7;
 const CURRENT: u16 = 8;
 const STATUS: u16 = 9;
-pub(super) const STATUS_IMPL: &str = "javawc/internal/LoopStatus";
+pub(super) const STATUS_IMPL: &str = "unjw/internal/LoopStatus";
 pub(super) const STATUS_API: &str = "jakarta/servlet/jsp/jstl/core/LoopTagStatus";
 
 fn box_int(pool: &mut Pool, code: &mut Code) -> Result<()> {

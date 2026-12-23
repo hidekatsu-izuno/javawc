@@ -121,14 +121,14 @@ impl Class {
             MidiFileReader => "javax/sound/midi/spi/MidiFileReader",
             MidiFileWriter => "javax/sound/midi/spi/MidiFileWriter",
             SoundbankReader => "javax/sound/midi/spi/SoundbankReader",
-            SoftwareSequencer => "javawc/internal/MidiSequencer",
-            SoftwareReceiver => "javawc/internal/MidiReceiver",
-            SoftwareTransmitter => "javawc/internal/MidiTransmitter",
-            SoftwareSynth => "javawc/internal/MidiSynth",
-            SfDrumPatch => "javawc/internal/SoundFontPercussion",
-            SfResource => "javawc/internal/SoundFontResource",
-            SfInstrument => "javawc/internal/SoundFontInstrument",
-            SfBank => "javawc/internal/SoundFont",
+            SoftwareSequencer => "unjw/internal/MidiSequencer",
+            SoftwareReceiver => "unjw/internal/MidiReceiver",
+            SoftwareTransmitter => "unjw/internal/MidiTransmitter",
+            SoftwareSynth => "unjw/internal/MidiSynth",
+            SfDrumPatch => "unjw/internal/SoundFontPercussion",
+            SfResource => "unjw/internal/SoundFontResource",
+            SfInstrument => "unjw/internal/SoundFontInstrument",
+            SfBank => "unjw/internal/SoundFont",
         }
     }
     pub(in crate::wasm::bytecode) fn access(self) -> u16 {

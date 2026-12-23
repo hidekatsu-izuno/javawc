@@ -27,7 +27,7 @@ const GET_PROPERTY: &str = "(Ljava/lang/String;)Ljava/lang/Object;";
 const SET_PROPERTY: &str = "(Ljava/lang/String;Ljava/lang/Object;)V";
 const INDEXED_STRING: &str = "(I)Ljava/lang/String;";
 const READ_CALLBACK: &str =
-    "(Ljavawc/internal/FastXmlStreamReader;Ljava/lang/Object;I)Ljava/lang/Throwable;";
+    "(Lunjw/internal/FastXmlStreamReader;Ljava/lang/Object;I)Ljava/lang/Throwable;";
 const ALLOCATOR: &str = "javax.xml.stream.allocator";
 const COALESCING: &str = "javax.xml.stream.isCoalescing";
 const NAMESPACE_AWARE: &str = "javax.xml.stream.isNamespaceAware";

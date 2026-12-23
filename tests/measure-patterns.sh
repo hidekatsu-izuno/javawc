@@ -1,11 +1,11 @@
 #!/usr/bin/env bash
-# Linux, JDK 25. Run via tools/low-load after building javawc-cli.
+# Linux, JDK 25. Run via tools/low-load after building unjw.
 set -euo pipefail
 cd "$(dirname "$0")/.."
-cli=target/debug/javawc-cli
+cli=target/debug/unjw
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
-export JAVAWC_MEASURE_DIR="$work"
+export UNJW_MEASURE_DIR="$work"
 classes="$work/web/WEB-INF/classes"
 javac --release 17 -d "$classes" tests/fixtures/PatternDeploymentProbe.java
 jar cfe "$work/app.war" PatternDeploymentProbe -C "$work/web" .
@@ -46,4 +46,4 @@ for name in ("base", "auto"):
             warm.append(median(samples[3:]))
         print(label, "first ns", median(first), "reuse ns", median(warm))
 PY
-cargo test --offline --locked --bin javawc-cli deployment_dfa_budget -- --nocapture
+cargo test --offline --locked --bin unjw deployment_dfa_budget -- --nocapture

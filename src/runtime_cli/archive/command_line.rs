@@ -1,6 +1,6 @@
 //! Argument-file and environment tokenization for OpenJDK's tool launcher.
 
-use javawc::wasm::archive_runtime::{self as abi, Import, command_line as protocol};
+use unjw::wasm::archive_runtime::{self as abi, Import, command_line as protocol};
 use wasmtime::{ArrayRef, ArrayRefPre, Caller, Linker, Result, Rooted, StructRef, Val};
 use wasmtime_wasi::p2::bindings::filesystem::types::ErrorCode;
 

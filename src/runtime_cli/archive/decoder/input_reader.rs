@@ -3,7 +3,7 @@
 use crate::runtime_cli::MutexExt;
 use std::sync::{Arc, Mutex};
 
-use javawc::wasm::archive_runtime::{
+use unjw::wasm::archive_runtime::{
     Import, MODULE, charset_decoder as action, input_stream_reader as abi,
 };
 use wasmtime::{Caller, ExternRef, Linker, Result, StorageType, ensure, error::Context};

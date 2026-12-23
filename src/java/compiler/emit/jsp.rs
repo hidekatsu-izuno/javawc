@@ -248,8 +248,8 @@ pub(crate) enum Value {
     ServletProperty(&'static servlet_properties::Getter),
 }
 
-const PAGE_WRITER: &str = "javawc/internal/PageWriter";
-const BASE: &str = "javawc/internal/HttpJspBase";
+const PAGE_WRITER: &str = "unjw/internal/PageWriter";
+const BASE: &str = "unjw/internal/HttpJspBase";
 const CONTEXT: &str = "jakarta/servlet/ServletContext";
 pub(crate) struct PageSettings<'a> {
     pub script_parent: Option<&'a str>,
@@ -678,7 +678,7 @@ fn render(
                     pool.member(
                         10,
                         &format!("{}Scripts", helpers.name),
-                        &format!("_jwcBlock{id}"),
+                        &format!("_unjwBlock{id}"),
                         &desc,
                     )?,
                     5 + bean_slots + u16::from(control)
@@ -965,7 +965,7 @@ fn render(
 fn el_string(pool: &mut Pool) -> Result<u16> {
     pool.member(
         10,
-        "javawc/internal/ElIndex",
+        "unjw/internal/ElIndex",
         "stringArgument",
         "(Ljava/lang/Object;)Ljava/lang/String;",
     )
@@ -1243,7 +1243,7 @@ impl Value {
                         code.op(&[0x01], 0, 1)?;
                     }
                 }
-                return code.indexed(0xb8, pool.member(10, "javawc/internal/JstlDataSource", "create",
+                return code.indexed(0xb8, pool.member(10, "unjw/internal/JstlDataSource", "create",
                     "(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;)Ljavax/sql/DataSource;")?, 4, 1);
             }
             Self::JavaExpression(_) => anyhow::bail!("untranslated JSP attribute expression"),

@@ -156,16 +156,16 @@ impl Kind {
                 "java/util/concurrent/ForkJoinPool$DefaultForkJoinWorkerThreadFactory"
             }
             ForkThread => "java/util/concurrent/ForkJoinWorkerThread",
-            ForkAdapter => "javawc/internal/ForkJoinThreadFactory",
+            ForkAdapter => "unjw/internal/ForkJoinThreadFactory",
             ForkTask => "java/util/concurrent/ForkJoinTask",
-            SubmittedTask => "javawc/internal/SubmittedForkJoinTask",
+            SubmittedTask => "unjw/internal/SubmittedForkJoinTask",
             RecursiveTask => "java/util/concurrent/RecursiveTask",
             RecursiveAction => "java/util/concurrent/RecursiveAction",
             CountedCompleter => "java/util/concurrent/CountedCompleter",
-            TaskComputation => "javawc/internal/ForkTaskComputation",
-            ForkSubmission => "javawc/internal/ForkSubmission",
-            ForkTimeout => "javawc/internal/ForkTimeout",
-            AdaptedCallable => "javawc/internal/ForkAdaptedCallable",
+            TaskComputation => "unjw/internal/ForkTaskComputation",
+            ForkSubmission => "unjw/internal/ForkSubmission",
+            ForkTimeout => "unjw/internal/ForkTimeout",
+            AdaptedCallable => "unjw/internal/ForkAdaptedCallable",
             Pool => "java/util/concurrent/ThreadPoolExecutor",
             Worker => "java/util/concurrent/ThreadPoolExecutor$Worker",
             Handler => "java/util/concurrent/RejectedExecutionHandler",
@@ -183,7 +183,7 @@ impl Kind {
             AutoShutdownSingle => {
                 "java/util/concurrent/Executors$AutoShutdownDelegatedExecutorService"
             }
-            AutoShutdownAction => "javawc/internal/ExecutorShutdownAction",
+            AutoShutdownAction => "unjw/internal/ExecutorShutdownAction",
             ScheduledService => "java/util/concurrent/ScheduledExecutorService",
             ScheduledFuture => "java/util/concurrent/ScheduledFuture",
             RunnableScheduled => "java/util/concurrent/RunnableScheduledFuture",

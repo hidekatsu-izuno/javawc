@@ -2,9 +2,9 @@
 # Compare portable extension bean attributes against Weld SE.
 set -euo pipefail
 cd "$(dirname "$0")/.."
-cli=${JAVAWC_CLI:-target/debug/javawc-cli}
+cli=${UNJW_CLI:-target/debug/unjw}
 repo=${MAVEN_REPO_LOCAL:-$HOME/.m2/repository}
-weld=${JAVAWC_WELD:-$repo/org/jboss/weld/se/weld-se-shaded/6.0.3.Final/weld-se-shaded-6.0.3.Final.jar}
+weld=${UNJW_WELD:-$repo/org/jboss/weld/se/weld-se-shaded/6.0.3.Final/weld-se-shaded-6.0.3.Final.jar}
 tomcat="$repo/org/apache/tomcat/embed/tomcat-embed-core/11.0.27/tomcat-embed-core-11.0.27.jar"
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
@@ -40,7 +40,7 @@ diff -u - "$work/reference" <<'EXPECTED'
 extension attributes 1
 extension attributes 2
 EXPECTED
-legacy="${JAVAWC_CDI2:-$repo/javax/enterprise/cdi-api/2.0.SP1/cdi-api-2.0.SP1.jar}"
+legacy="${UNJW_CDI2:-$repo/javax/enterprise/cdi-api/2.0.SP1/cdi-api-2.0.SP1.jar}"
 legacy+=":$repo/javax/inject/javax.inject/1/javax.inject-1.jar"
 for namespace in jakarta javax; do
     if [[ $namespace == javax ]]; then
@@ -54,7 +54,7 @@ for namespace in jakarta javax; do
         cat "$work/compiler.log" >&2
         exit 1
     }
-    JAVAWC_STARTUP_TIMEOUT=${JAVAWC_STARTUP_TIMEOUT:-600} JAVAWC_REQUEST_TIMEOUT=${JAVAWC_REQUEST_TIMEOUT:-600} \
+    UNJW_STARTUP_TIMEOUT=${UNJW_STARTUP_TIMEOUT:-600} UNJW_REQUEST_TIMEOUT=${UNJW_REQUEST_TIMEOUT:-600} \
     python3 tests/fixtures/serve_injection.py "$cli" "$work/extension-attributes.wasm" >"$work/actual"
     diff -u "$work/reference" "$work/actual"
     echo "PASS $namespace CDI portable extension attributes"

@@ -1,14 +1,14 @@
 #!/usr/bin/env bash
 set -euo pipefail
 cd "$(dirname "$0")/.."
-cli=$PWD/target/debug/javawc-cli
+cli=$PWD/target/debug/unjw
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 cd "$work"
 mkdir app
-echo '{}' >app/jwc.config.json
-"$cli" tree --config app/jwc.config.json --offline | grep -F '(no dependencies)'
-cat >app/jwc.config.json <<'JSON'
+echo '{}' >app/unjw.config.json
+"$cli" tree --config app/unjw.config.json --offline | grep -F '(no dependencies)'
+cat >app/unjw.config.json <<'JSON'
 {
   "project":{"name":"sample"},
   "build":{"repositories":["repo"]},
@@ -69,8 +69,8 @@ Tests
 Annotation processors
 └── demo:tool:1 (runtime)
 TREE
-sha256sum app/jwc.config.json >orig
-"$cli" --config app/jwc.config.json tree --offline >actual
+sha256sum app/unjw.config.json >orig
+"$cli" --config app/unjw.config.json tree --offline >actual
 diff -u expected actual
 sha256sum -c orig
 if compgen -G 'app/*.lock' >/dev/null; then exit 1; fi
@@ -80,7 +80,7 @@ if "$cli" tree demo:api 2>error; then exit 1; fi
 for pom in repo/demo/*/*/*.pom; do echo "$pom" >"${pom%.pom}.jar"; done
 mv repo/demo/impl/1/impl-1.jar repo/demo/impl/1/impl-1-jdk17.jar
 "$cli" install --offline
-sha256sum jwc.config.json *.lock >checksums
+sha256sum unjw.config.json *.lock >checksums
 echo '<metadata><versioning><release>2</release></versioning></metadata>' >repo/demo/api/maven-metadata.xml
 "$cli" tree --offline --locked >actual
 diff -u ../expected actual

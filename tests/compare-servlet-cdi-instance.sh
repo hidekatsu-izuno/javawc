@@ -2,11 +2,11 @@
 # Compare a servlet with Weld SE. Also exercise legacy CDI on a Jakarta servlet container.
 set -euo pipefail
 cd "$(dirname "$0")/.."
-cli=${JAVAWC_CLI:-target/debug/javawc-cli}
+cli=${UNJW_CLI:-target/debug/unjw}
 repo=${MAVEN_REPO_LOCAL:-$HOME/.m2/repository}
-weld=${JAVAWC_WELD:-$repo/org/jboss/weld/se/weld-se-shaded/6.0.3.Final/weld-se-shaded-6.0.3.Final.jar}
+weld=${UNJW_WELD:-$repo/org/jboss/weld/se/weld-se-shaded/6.0.3.Final/weld-se-shaded-6.0.3.Final.jar}
 tomcat="$repo/org/apache/tomcat/embed/tomcat-embed-core/11.0.27/tomcat-embed-core-11.0.27.jar"
-legacy="${JAVAWC_CDI2:-$repo/javax/enterprise/cdi-api/2.0.SP1/cdi-api-2.0.SP1.jar}"
+legacy="${UNJW_CDI2:-$repo/javax/enterprise/cdi-api/2.0.SP1/cdi-api-2.0.SP1.jar}"
 legacy+=":$repo/javax/annotation/javax.annotation-api/1.2/javax.annotation-api-1.2.jar"
 legacy+=":$repo/javax/inject/javax.inject/1/javax.inject-1.jar"
 work=$(mktemp -d)
@@ -43,8 +43,8 @@ for namespace in jakarta javax; do
     jar cf "$work/instance.war" -C "$work/$namespace" .
     "$cli" compile "$work/instance.war" -o "$work/instance.wasm"
     # Debug builds can compile the service and lazy stream adapters on first use.
-    JAVAWC_STARTUP_TIMEOUT=${JAVAWC_STARTUP_TIMEOUT:-240} \
-    JAVAWC_REQUEST_TIMEOUT=${JAVAWC_REQUEST_TIMEOUT:-300} \
+    UNJW_STARTUP_TIMEOUT=${UNJW_STARTUP_TIMEOUT:-240} \
+    UNJW_REQUEST_TIMEOUT=${UNJW_REQUEST_TIMEOUT:-300} \
         python3 tests/fixtures/serve_injection.py "$cli" "$work/instance.wasm" >"$work/actual"
     diff -u "$work/reference" "$work/actual"
     echo "PASS $namespace CDI instance"

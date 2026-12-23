@@ -353,7 +353,7 @@ fn construct<R: Read + Seek>(
         W::End,
         W::LocalGet(0),
         cast(class),
-        W::Call(concat::word("javawc", linker)),
+        W::Call(concat::word("unjw", linker)),
     ]);
     ordinary::optional_text(PROTOCOL, chars, string, code);
     let equals = virtual_call(Builtin::String, "equals", "(Ljava/lang/Object;)Z", linker)?;

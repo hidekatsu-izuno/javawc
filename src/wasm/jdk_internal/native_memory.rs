@@ -5,16 +5,16 @@ use wasm_encoder::{
     PrimitiveValType, ValType,
 };
 
-pub(in crate::wasm) const MODULE: &str = "javawc:runtime/native-memory";
-pub(in crate::wasm) const MAPPED_MODULE: &str = "javawc:runtime/mapped-memory";
-pub(in crate::wasm) const METRICS_MODULE: &str = "javawc:runtime/system-metrics";
-pub(in crate::wasm) const PERF_MODULE: &str = "javawc:runtime/perf-data";
-pub(in crate::wasm) const CGROUP_MODULE: &str = "javawc:runtime/container-metrics";
-const INTERFACE: &str = "javawc:runtime/native-memory@0.1.0";
-const MAPPED_INTERFACE: &str = "javawc:runtime/mapped-memory@0.1.0";
-const METRICS_INTERFACE: &str = "javawc:runtime/system-metrics@0.1.0";
-const PERF_INTERFACE: &str = "javawc:runtime/perf-data@0.1.0";
-const CGROUP_INTERFACE: &str = "javawc:runtime/container-metrics@0.1.0";
+pub(in crate::wasm) const MODULE: &str = "unjw:runtime/native-memory";
+pub(in crate::wasm) const MAPPED_MODULE: &str = "unjw:runtime/mapped-memory";
+pub(in crate::wasm) const METRICS_MODULE: &str = "unjw:runtime/system-metrics";
+pub(in crate::wasm) const PERF_MODULE: &str = "unjw:runtime/perf-data";
+pub(in crate::wasm) const CGROUP_MODULE: &str = "unjw:runtime/container-metrics";
+const INTERFACE: &str = "unjw:runtime/native-memory@0.1.0";
+const MAPPED_INTERFACE: &str = "unjw:runtime/mapped-memory@0.1.0";
+const METRICS_INTERFACE: &str = "unjw:runtime/system-metrics@0.1.0";
+const PERF_INTERFACE: &str = "unjw:runtime/perf-data@0.1.0";
+const CGROUP_INTERFACE: &str = "unjw:runtime/container-metrics@0.1.0";
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(in crate::wasm) enum Host {

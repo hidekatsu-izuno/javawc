@@ -9,10 +9,10 @@ use wasm_encoder::{
 
 use super::memory;
 
-pub(super) const MODULE: &str = "javawc:runtime/zip-stream";
-const INTERFACE: &str = "javawc:runtime/zip-stream@0.1.0";
+pub(super) const MODULE: &str = "unjw:runtime/zip-stream";
+const INTERFACE: &str = "unjw:runtime/zip-stream@0.1.0";
 pub(super) const MEMORY: &str = "memory";
-pub(super) const BUFFER: &str = "javawc-zip-stream-buffer";
+pub(super) const BUFFER: &str = "unjw-zip-stream-buffer";
 
 #[derive(Clone, Copy)]
 enum Host {

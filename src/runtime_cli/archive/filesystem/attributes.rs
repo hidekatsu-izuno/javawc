@@ -2,7 +2,7 @@
 
 mod user;
 
-use javawc::wasm::archive_runtime::{
+use unjw::wasm::archive_runtime::{
     Import, MODULE,
     filesystem::{path_attributes as abi, path_io},
 };

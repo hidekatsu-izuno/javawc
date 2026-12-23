@@ -30,7 +30,7 @@ interface stderr {
 }
 "#;
 const WORLD: &str = r#"
-package javawc:stdio;
+package unjw:stdio;
 
 world host {
     import wasi:cli/stdin@0.2.0;
@@ -39,10 +39,10 @@ world host {
     import wasi:io/streams@0.2.0;
     import wasi:io/error@0.2.0;
 
-    export javawc-stdio-read: func(arg0: s32) -> s32;
-    export javawc-stdio-read-byte: func(arg0: s32) -> s32;
-    export javawc-stdio-write: func(arg0: s32, arg1: s32) -> s32;
-    export javawc-stdio-write-byte: func(arg0: s32, arg1: s32);
+    export unjw-stdio-read: func(arg0: s32) -> s32;
+    export unjw-stdio-read-byte: func(arg0: s32) -> s32;
+    export unjw-stdio-write: func(arg0: s32, arg1: s32) -> s32;
+    export unjw-stdio-write-byte: func(arg0: s32, arg1: s32);
 }
 "#;
 const ARENA: u32 = 0;

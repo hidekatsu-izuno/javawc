@@ -1,6 +1,6 @@
 //! Java nominal descriptors. No class loader or runtime mirrors are involved.
 use super::http::{GuestArray, char_array, units};
-use javawc::wasm::archive_runtime::{Import, MODULE, symbol::*};
+use unjw::wasm::archive_runtime::{Import, MODULE, symbol::*};
 use wasmtime::{Caller, Linker, Result};
 
 pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {

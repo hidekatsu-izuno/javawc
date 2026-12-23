@@ -4,7 +4,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use anyhow::Result;
 
-pub const SECTION: &str = "javawc-archive-stack-trace";
+pub const SECTION: &str = "unjw-archive-stack-trace";
 
 pub struct Frame {
     pub class: String,

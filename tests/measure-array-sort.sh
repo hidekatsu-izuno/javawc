@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Compile once and compare runtime implementations on the exact same Wasm.
 set -euo pipefail
-if (( $# == 0 )); then set -- "${JAVAWC_CLI:-target/release/javawc-cli}"; fi
+if (( $# == 0 )); then set -- "${UNJW_CLI:-target/release/unjw}"; fi
 python3 - "$@" <<'PY'
 from pathlib import Path
 from statistics import median
@@ -41,8 +41,8 @@ public class Sort {
 """)
     run(['javac', '--release', '8', '-Xlint:-options', src], check=True)
     run(['jar', 'cfe', jar, 'Sort', '-C', base, 'Sort.class'], check=True)
-    ref = check_output([os.getenv('JAVAWC_REFERENCE_JAVA', 'java'), '-jar', jar], text=True).splitlines()
-    run([os.getenv('JAVAWC_CLI', runtimes[-1]), 'compile', '--java-version', '25', jar, '-o', wasm], check=True)
+    ref = check_output([os.getenv('UNJW_REFERENCE_JAVA', 'java'), '-jar', jar], text=True).splitlines()
+    run([os.getenv('UNJW_CLI', runtimes[-1]), 'compile', '--java-version', '25', jar, '-o', wasm], check=True)
     samples = [[] for _ in runtimes]
     for order in (range(len(runtimes)), reversed(range(len(runtimes)))):
         for i in order:

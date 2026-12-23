@@ -57,7 +57,7 @@ def exchange(sock, path, strict=False):
                 sock.sendall(b"\x01\x02a\xe3\x80\x01\x81")
                 expected = 1007
             # OpenJDK can close the transport before its asynchronous
-            # protocol reply reaches us. Require the reply on javawc TLS.
+            # protocol reply reaches us. Require the reply on unjw TLS.
             if not isinstance(sock, ssl.SSLSocket):
                 expect(stream.read(1), b"")
             elif strict or stream.peek(1):

@@ -5,7 +5,7 @@ mod index;
 mod legacy;
 use std::sync::{Arc, Mutex};
 
-use javawc::wasm::archive_runtime::{self as abi, Import, cookie::*};
+use unjw::wasm::archive_runtime::{self as abi, Import, cookie::*};
 use wasmtime::{
     Caller, ExternRef, Linker, OwnedRooted, Result, Rooted, StructRef, Val, error::Context,
 };

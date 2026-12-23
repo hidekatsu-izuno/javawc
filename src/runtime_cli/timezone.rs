@@ -6,8 +6,8 @@ use wasmtime_wasi::{cli::WasiCliView, p1::WasiP1Ctx, p2::bindings::cli::environm
 
 use super::{host_text, http_host::HostState};
 
-pub(super) const CORE_MODULE: &str = "javawc:runtime/time-zone";
-pub(super) const COMPONENT_INTERFACE: &str = "javawc:runtime/time-zone@0.1.0";
+pub(super) const CORE_MODULE: &str = "unjw:runtime/time-zone";
+pub(super) const COMPONENT_INTERFACE: &str = "unjw:runtime/time-zone@0.1.0";
 
 #[derive(Default)]
 pub(super) struct Output(Vec<u8>);

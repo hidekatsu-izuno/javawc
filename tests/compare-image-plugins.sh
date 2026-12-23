@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
 set -euo pipefail
 cd "$(dirname "$0")/.."
-cli=${JAVAWC_CLI:-target/debug/javawc-cli}
+cli=${UNJW_CLI:-target/debug/unjw}
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
-if (( $# == 0 )); then set -- "${JAVAWC_REFERENCE_JAVA:-java}"; fi
+if (( $# == 0 )); then set -- "${UNJW_REFERENCE_JAVA:-java}"; fi
 javac --release 8 -Xlint:-options -d "$work/classes" tests/fixtures/{ImagePluginProbe,ImageCodecOrderProbe}.java
 jar cfe "$work/order.jar" ImageCodecOrderProbe -C "$work/classes" .
 for mode in manual service; do

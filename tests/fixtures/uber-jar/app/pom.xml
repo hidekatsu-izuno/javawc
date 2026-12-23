@@ -1,9 +1,9 @@
 <project xmlns="http://maven.apache.org/POM/4.0.0">
   <modelVersion>4.0.0</modelVersion>
-  <parent><groupId>test.javawc</groupId><artifactId>uber-jar</artifactId><version>1</version></parent>
+  <parent><groupId>test.unjw</groupId><artifactId>uber-jar</artifactId><version>1</version></parent>
   <artifactId>app</artifactId>
   <dependencies>
-    <dependency><groupId>test.javawc</groupId><artifactId>library</artifactId><version>1</version></dependency>
+    <dependency><groupId>test.unjw</groupId><artifactId>library</artifactId><version>1</version></dependency>
   </dependencies>
   <build><plugins><plugin>
     <groupId>org.apache.maven.plugins</groupId>

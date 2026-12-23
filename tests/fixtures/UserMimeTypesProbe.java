@@ -8,7 +8,7 @@ public final class UserMimeTypesProbe {
 
     public static void main(String[] args) throws Exception {
         if (args.length != 0) {
-            probe("javawcprivate");
+            probe("unjwprivate");
             return;
         }
         String home = System.getProperty("user.home");

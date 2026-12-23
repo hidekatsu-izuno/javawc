@@ -1,4 +1,4 @@
-<jsp:root xmlns:jsp="http://java.sun.com/JSP/Page" xmlns:t="urn:javawc:script-classic"
+<jsp:root xmlns:jsp="http://java.sun.com/JSP/Page" xmlns:t="urn:unjw:script-classic"
           xmlns:b="urn:second" version="3.1">
   <jsp:directive.page contentType="text/plain;charset=UTF-8" session="false"/>
   <jsp:output omit-xml-declaration="true"/>

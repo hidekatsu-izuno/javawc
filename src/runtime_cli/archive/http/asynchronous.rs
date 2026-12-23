@@ -14,7 +14,7 @@ use std::{
     time::Duration,
 };
 
-use javawc::wasm::archive_runtime::{self as abi, Import, http_layout};
+use unjw::wasm::archive_runtime::{self as abi, Import, http_layout};
 use tokio::{
     sync::Notify,
     task::{AbortHandle, JoinHandle},

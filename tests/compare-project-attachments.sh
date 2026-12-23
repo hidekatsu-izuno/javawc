@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 cd "$(dirname "$0")/.."
-cli="$PWD/target/debug/jwc-cli"
+cli="$PWD/target/debug/unjw"
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 cd "$work"
@@ -17,7 +17,7 @@ JAVA
 echo 'private' >src/main/java/demo/ignored.txt
 echo 'ordinary resource' >src/main/resources/data.txt
 for mode in sources javadoc combined default; do
-    cat >jwc.config.json <<JSON
+    cat >unjw.config.json <<JSON
 {"project":{"name":"sample"},"compile":["--release","17"],"build":{"outputDir":"$mode"}}
 JSON
     flags=()

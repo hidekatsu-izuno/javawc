@@ -2,7 +2,7 @@
 //! binary transparency and incremental octree reduction before GIF LZW.
 use super::*;
 use gif::{Encoder, Frame};
-use javawc::wasm::archive_runtime::image_storage::{GRAY_INDEXED, GRAY2, GRAY4};
+use unjw::wasm::archive_runtime::image_storage::{GRAY_INDEXED, GRAY2, GRAY4};
 
 const fn gray_table<const N: usize>() -> [u8; N] {
     let mut table = [0; N];

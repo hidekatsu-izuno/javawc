@@ -2,9 +2,9 @@
 # Compare build-compatible bean synthesis against Weld SE.
 set -euo pipefail
 cd "$(dirname "$0")/.."
-cli=${JAVAWC_CLI:-target/debug/javawc-cli}
+cli=${UNJW_CLI:-target/debug/unjw}
 repo=${MAVEN_REPO_LOCAL:-$HOME/.m2/repository}
-weld=${JAVAWC_WELD:-$repo/org/jboss/weld/se/weld-se-shaded/6.0.3.Final/weld-se-shaded-6.0.3.Final.jar}
+weld=${UNJW_WELD:-$repo/org/jboss/weld/se/weld-se-shaded/6.0.3.Final/weld-se-shaded-6.0.3.Final.jar}
 tomcat="$repo/org/apache/tomcat/embed/tomcat-embed-core/11.0.27/tomcat-embed-core-11.0.27.jar"
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
@@ -54,7 +54,7 @@ jar cf "$work/synthesis.war" -C "$work/app" .
 }
 check_callbacks "$work/compiler.log"
 # Weld 6.0.3 reports false for isSynthetic() even though all three ordinary
-# bean kinds are false. Verify the synthetic flag separately for javawc.
+# bean kinds are false. Verify the synthetic flag separately for unjw.
 grep -Fq synthesis-synthetic "$work/compiler.log"
 python3 tests/fixtures/serve_injection.py "$cli" "$work/synthesis.wasm" >"$work/actual"
 diff -u "$work/reference" "$work/actual"

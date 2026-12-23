@@ -2,20 +2,20 @@
 //! document element uses these markers. Escape matching source targets,
 //! including those from expanded entities, before the parser sees them.
 use fastxml::event::XmlEvent;
-use javawc::wasm::archive_runtime::sax as abi;
+use unjw::wasm::archive_runtime::sax as abi;
 use std::io;
 
-const TARGET: &str = "jwc-sax";
-pub(crate) const SEPARATOR: &str = "<?jwc-sax?>";
-pub(crate) const PREFIX: &str = "<?jwc-sax";
+const TARGET: &str = "unjw-sax";
+pub(crate) const SEPARATOR: &str = "<?unjw-sax?>";
+pub(crate) const PREFIX: &str = "<?unjw-sax";
 pub(crate) fn reference(out: &mut String, name: &str, legacy: bool) {
     let numeric = name.starts_with('#');
     if numeric {
         out.push_str(SEPARATOR);
     } else {
-        out.push_str(&format!("<?jwc-sax +{name}?>"));
+        out.push_str(&format!("<?unjw-sax +{name}?>"));
         if legacy {
-            out.push_str(&format!("<?jwc-sax -{name}?>"));
+            out.push_str(&format!("<?unjw-sax -{name}?>"));
         }
     }
     out.push('&');
@@ -24,7 +24,7 @@ pub(crate) fn reference(out: &mut String, name: &str, legacy: bool) {
     if numeric || legacy {
         out.push_str(SEPARATOR);
     } else {
-        out.push_str(&format!("<?jwc-sax -{name}?>"));
+        out.push_str(&format!("<?unjw-sax -{name}?>"));
     }
 }
 
@@ -46,7 +46,7 @@ pub(super) fn dispatch(
         }
         return Ok(true);
     }
-    if let Some(rest) = target.strip_prefix("jwc-sax-") {
+    if let Some(rest) = target.strip_prefix("unjw-sax-") {
         send(
             abi::PROCESSING_INSTRUCTION,
             &[

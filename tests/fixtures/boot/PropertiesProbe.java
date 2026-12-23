@@ -1,5 +1,5 @@
 public class PropertiesProbe {
-    private static final String INITIAL = System.getProperty("jwc.probe");
+    private static final String INITIAL = System.getProperty("unjw.probe");
 
     public static void main(String[] args) {
         System.out.println("initial " + INITIAL);

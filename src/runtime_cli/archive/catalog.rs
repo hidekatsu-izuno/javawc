@@ -3,7 +3,7 @@
 use super::http::{GuestArray, char_array, string};
 use crate::runtime_cli::http_io::GuestBytes;
 use fastxml::{Parser, event::XmlEvent};
-use javawc::wasm::archive_runtime::{self as abi, Import};
+use unjw::wasm::archive_runtime::{self as abi, Import};
 use url::Url;
 use wasmtime::{Caller, ExternRef, Linker, Result, Rooted};
 

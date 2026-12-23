@@ -2,7 +2,7 @@
 pub(super) mod bidi;
 mod idn;
 
-use javawc::wasm::archive_runtime::{Import, MODULE};
+use unjw::wasm::archive_runtime::{Import, MODULE};
 use wasmtime::{Caller, Linker, Result};
 
 use super::http::{GuestArray, char_array, units};
@@ -79,7 +79,7 @@ pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
 /// Java release. They are inert boundaries, not replacement characters.
 fn normalize(input: &[u16], form: i32, test: bool, release: i32) -> Option<Vec<u16>> {
     use icu_normalizer::{ComposingNormalizer as Compose, DecomposingNormalizer as Decompose};
-    use javawc::java::identifier::{CharacterProperty, character_property};
+    use unjw::java::identifier::{CharacterProperty, character_property};
 
     let mut output = Vec::new();
     let mut start = 0;

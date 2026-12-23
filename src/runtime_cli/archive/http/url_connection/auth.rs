@@ -466,7 +466,7 @@ pub(super) fn link<T: 'static>(
                     if state.release == 8 {
                         route.set_user(
                             user.as_deref()
-                                .unwrap_or(javawc::java::properties::GUEST_USER),
+                                .unwrap_or(unjw::java::properties::GUEST_USER),
                         );
                     }
                 }

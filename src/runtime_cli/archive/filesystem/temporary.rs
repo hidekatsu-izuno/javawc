@@ -42,7 +42,7 @@ impl TemporaryDirectory {
     pub fn create_file(&self) -> io::Result<File> {
         let mut random = [0; 16];
         rand_bytes(&mut random).map_err(io::Error::other)?;
-        let path = format!(".javawc-{:032x}.tmp", u128::from_ne_bytes(random));
+        let path = format!(".unjw-{:032x}.tmp", u128::from_ne_bytes(random));
         let location = Location {
             dir: self.0.clone(),
             path,

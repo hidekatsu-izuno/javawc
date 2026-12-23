@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 cd "$(dirname "$0")/.."
-cli=${JAVAWC_CLI:-target/debug/javawc-cli}
+cli=${UNJW_CLI:-target/debug/unjw}
 repo=${MAVEN_REPO_LOCAL:-$HOME/.m2/repository}
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
@@ -60,7 +60,7 @@ for namespace in jakarta javax; do
     if [[ $namespace == javax ]]; then
         legacy="$repo/javax/inject/javax.inject/1/javax.inject-1.jar"
         legacy+=":$repo/javax/annotation/javax.annotation-api/1.2/javax.annotation-api-1.2.jar"
-        legacy+=":${JAVAWC_TOMCAT9:-$repo/org/apache/tomcat/embed/tomcat-embed-core/9.0.118/tomcat-embed-core-9.0.118.jar}"
+        legacy+=":${UNJW_TOMCAT9:-$repo/org/apache/tomcat/embed/tomcat-embed-core/9.0.118/tomcat-embed-core-9.0.118.jar}"
         sed 's/^import jakarta\./import javax./' tests/fixtures/ServletInjectionProbe.java >"$work/ServletInjectionProbe.java"
         javac --release 17 -cp "$legacy" -d "$classes" "$work/ServletInjectionProbe.java"
     fi

@@ -2,14 +2,14 @@
 # Exercise the platform provider and archive SPI with independent VM instances.
 set -euo pipefail
 cd "$(dirname "$0")/.."
-cli=${JAVAWC_CLI:-target/debug/javawc-cli}
+cli=${UNJW_CLI:-target/debug/unjw}
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 javac --release 8 -Xlint:-options -d "$work/classes" tests/fixtures/{RmiClassLoaderProbe,RmiProviderProbe}.java
 mkdir -p "$work/classes/META-INF/services"
 echo RmiProviderProbe >"$work/classes/META-INF/services/java.rmi.server.RMIClassLoaderSpi"
 jar cfe "$work/app.jar" RmiProviderProbe -C "$work/classes" .
-if (( $# == 0 )); then set -- "${JAVAWC_REFERENCE_JAVA:-java}"; fi
+if (( $# == 0 )); then set -- "${UNJW_REFERENCE_JAVA:-java}"; fi
 for java in "$@"; do
     version=$("$java" -XshowSettings:properties -version 2>&1 |
         awk '/java.specification.version =/ { sub(/^1\./, "", $3); print $3 }')

@@ -8,8 +8,8 @@ use wasmtime_wasi::filesystem::Dir;
 
 use super::http_host::HostState;
 
-pub(super) const CORE_MODULE: &str = "javawc:runtime/container-metrics";
-pub(super) const COMPONENT_INTERFACE: &str = "javawc:runtime/container-metrics@0.1.0";
+pub(super) const CORE_MODULE: &str = "unjw:runtime/container-metrics";
+pub(super) const COMPONENT_INTERFACE: &str = "unjw:runtime/container-metrics@0.1.0";
 
 #[derive(Clone, Copy, Default)]
 pub(super) struct Snapshot {

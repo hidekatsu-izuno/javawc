@@ -5,11 +5,11 @@ use std::{
     future::pending,
 };
 
-use javawc::wasm::datagram_address as abi;
+use unjw::wasm::datagram_address as abi;
 
 use super::{Caller, Datagrams, HostState, IoBuffer, LinkerInstance, Memory, Result, selector};
 
-pub(in crate::runtime_cli) const INTERFACE: &str = "javawc:runtime/network@0.13.0";
+pub(in crate::runtime_cli) const INTERFACE: &str = "unjw:runtime/network@0.13.0";
 
 const ATOMIC_WRITE: usize = 4096;
 const CAPACITY: usize = 16 * ATOMIC_WRITE;

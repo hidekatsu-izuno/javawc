@@ -20,14 +20,14 @@ echo 'keyUsage=critical,digitalSignature,keyEncipherment' >"$work/extensions"
 openssl x509 -req -in "$work/leaf.csr" -CA "$work/intermediate.pem" -CAkey "$work/ca.key" \
     -set_serial 2 -days 1 -sha256 -extfile "$work/extensions" -out "$work/leaf.pem"
 openssl pkcs12 -export -name server -inkey "$work/leaf.key" -in "$work/leaf.pem" -certfile "$work/intermediate.pem" \
-    -passout pass:javawc-fixture -out "$work/classes/cipher-order.p12"
+    -passout pass:unjw-fixture -out "$work/classes/cipher-order.p12"
 openssl pkcs12 -export -name server -inkey "$work/leaf.key" -in "$work/leaf.pem" \
-    -passout pass:javawc-fixture -out "$work/classes/leaf.p12"
+    -passout pass:unjw-fixture -out "$work/classes/leaf.p12"
 openssl x509 -req -in "$work/leaf.csr" -CA "$work/intermediate.pem" -CAkey "$work/ca.key" \
     -set_serial 4 -days 1 -sha256 -extfile "$work/extensions" -out "$work/pss.pem" \
     -sigopt rsa_padding_mode:pss -sigopt rsa_pss_saltlen:24 -sigopt rsa_mgf1_md:sha384
 openssl pkcs12 -export -name server -inkey "$work/leaf.key" -in "$work/pss.pem" -certfile "$work/intermediate.pem" \
-    -passout pass:javawc-fixture -out "$work/classes/pss.p12"
+    -passout pass:unjw-fixture -out "$work/classes/pss.p12"
 cp "$work/intermediate.pem" "$work/classes/"
 keytool -importcert -noprompt -alias root -file "$work/classes/ca.pem" \
     -keystore "$work/trust.p12" -storetype PKCS12 -storepass changeit
@@ -56,7 +56,7 @@ for java in "$@"; do
     release=${release#1.}
     for probe in "${probes[@]}"; do
         "$java" "-Djavax.net.ssl.trustStore=$work/trust.p12" -Djavax.net.ssl.trustStorePassword=changeit -jar "$work/$probe.jar" >"$work/expected"
-        SSL_CERT_FILE="$work/classes/ca.pem" target/debug/javawc-cli run --java-version "$release" "$work/$probe.jar" >"$work/actual"
+        SSL_CERT_FILE="$work/classes/ca.pem" target/debug/unjw run --java-version "$release" "$work/$probe.jar" >"$work/actual"
         diff -u "$work/expected" "$work/actual"
         echo "PASS $probe (Java $release)"
     done

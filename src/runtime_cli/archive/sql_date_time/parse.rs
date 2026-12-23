@@ -1,4 +1,4 @@
-use javawc::{java::identifier::digit_value, wasm::archive_runtime::sql_date_time as abi};
+use unjw::{java::identifier::digit_value, wasm::archive_runtime::sql_date_time as abi};
 
 use crate::runtime_cli::archive::integer_parse;
 

@@ -255,7 +255,7 @@ fn lock(
 )> {
     use crate::runtime_cli::file_locks::Locks;
     use abi::filesystem::output as flags;
-    use javawc::wasm::nio_file_abi;
+    use unjw::wasm::nio_file_abi;
 
     let opened = in_tokio(output::OpenedFile::open(
         path,

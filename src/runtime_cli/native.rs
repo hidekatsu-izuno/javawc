@@ -2,7 +2,7 @@
 //! out of the deployment. Both use the same archive service registry.
 
 use super::{archive, binary_servlet, core_host};
-use javawc::wasm::{
+use unjw::wasm::{
     archive_runtime::{Import, MODULE},
     foreign_upcalls,
 };

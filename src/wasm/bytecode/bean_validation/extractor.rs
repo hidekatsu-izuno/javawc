@@ -125,9 +125,9 @@ pub(super) fn receive<R: Read + Seek>(
     c.extend([W::I32Const(1), W::I32Add, store(ORDINAL)]);
     field(class, 0, 0, c);
     let (name, descriptor) = if exec {
-        ("javawcInvoke", INVOKE_SCAN)
+        ("unjwInvoke", INVOKE_SCAN)
     } else {
-        ("javawcCheck", SCAN)
+        ("unjwCheck", SCAN)
     };
     c.extend([
         W::RefNull(NULL_REF),

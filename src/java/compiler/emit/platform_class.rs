@@ -159,7 +159,7 @@ mod tests {
     #[test]
     #[ignore = "invoked by tests/compare-jakarta-api.sh with a temporary output directory"]
     fn export_jakarta_declarations() {
-        let root = std::path::PathBuf::from(std::env::var_os("JAVAWC_API_OUTPUT").unwrap());
+        let root = std::path::PathBuf::from(std::env::var_os("UNJW_API_OUTPUT").unwrap());
         for declaration in platform_classes(25).filter(|ty| ty.name.starts_with("jakarta/")) {
             assert!(declaration.application);
             let file = root.join(format!("{}.class", declaration.name));
@@ -173,7 +173,7 @@ mod tests {
     #[test]
     #[ignore = "invoked by tests/compare-java-se.sh with a temporary output directory"]
     fn export_java_se_declarations() {
-        let root = std::path::PathBuf::from(std::env::var_os("JAVAWC_API_OUTPUT").unwrap());
+        let root = std::path::PathBuf::from(std::env::var_os("UNJW_API_OUTPUT").unwrap());
         for declaration in platform_classes(25) {
             if declaration.application || declaration.module.is_empty() {
                 continue;

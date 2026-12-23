@@ -1,5 +1,5 @@
 //! java.lang.invoke.MethodHandleProxies backed by Proxy + a dedicated
-//! InvocationHandler (javawc/internal/MethodHandleProxyHandler).
+//! InvocationHandler (unjw/internal/MethodHandleProxyHandler).
 use std::io::{Read, Seek};
 
 use anyhow::Result;

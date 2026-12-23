@@ -1,8 +1,8 @@
 use crate::runtime_cli::MutexExt;
-use javawc::java::properties::{Entry, Lines};
+use unjw::java::properties::{Entry, Lines};
 use std::sync::Mutex;
 
-use javawc::wasm::archive_runtime::{self as abi, Import};
+use unjw::wasm::archive_runtime::{self as abi, Import};
 use wasmtime::{
     ArrayRef, ArrayRefPre, Caller, ExternRef, Linker, Result, Rooted, StructRef, ensure,
     error::Context,
@@ -61,7 +61,7 @@ pub(super) fn link<T: 'static>(
                 .unwrap_array(&caller)?;
             let name = units(&mut caller, &chars)?;
             let Some(value) = bytes.with_range(&mut caller, 0, bytes.len(), |data| {
-                javawc::java::properties::index::find(data, &name)
+                unjw::java::properties::index::find(data, &name)
             })?
             else {
                 return Ok(None);
@@ -96,7 +96,7 @@ pub(super) fn link<T: 'static>(
                     &mut caller,
                     0,
                     bytes.len(),
-                    javawc::java::properties::unpack_bundle,
+                    unjw::java::properties::unpack_bundle,
                 )?
                 .context("invalid packed property bundle")?;
             as_guest(&mut caller, &chars, &string, result, entries)

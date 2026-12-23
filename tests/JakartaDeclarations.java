@@ -9,7 +9,7 @@ class JakartaDeclarations extends JavaSeDeclarations {
         Path runtime = Path.of(args[0]);
         if (!Files.isDirectory(runtime.resolve("jakarta"))) throw new IOException("Missing Jakarta declarations");
         try (var missing = new PrintWriter(Files.newBufferedWriter(Path.of(args[1])))) {
-            boolean byPackage = Boolean.getBoolean("javawc.byPackage");
+            boolean byPackage = Boolean.getBoolean("unjw.byPackage");
             heading(byPackage ? "Package" : "API");
             for (int i = 2; i < args.length; i++) {
                 Path jar = Path.of(args[i]);

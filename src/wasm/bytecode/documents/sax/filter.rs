@@ -214,7 +214,7 @@ fn factory<R: Read + Seek>(
     c.push(W::End);
     for alias in [
         "com.sun.org.apache.xerces.internal.parsers.SAXParser",
-        "javawc.internal.FastSaxReader",
+        "unjw.internal.FastSaxReader",
     ] {
         c.extend([
             W::Call(concat::word(alias, l)),

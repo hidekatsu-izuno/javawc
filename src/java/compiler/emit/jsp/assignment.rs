@@ -3,7 +3,7 @@
 use super::*;
 use crate::java::classfile::{PRIVATE, STATIC};
 
-const ASSIGN: &str = "(Ljavawc/pages/PageScope;Ljakarta/servlet/http/HttpServletRequest;Ljava/lang/String;Ljava/lang/Object;)V";
+const ASSIGN: &str = "(Lunjw/pages/PageScope;Ljakarta/servlet/http/HttpServletRequest;Ljava/lang/String;Ljava/lang/Object;)V";
 const PUT: &str = "(Ljava/lang/Object;Ljava/lang/Object;)Ljava/lang/Object;";
 
 pub(super) fn emit(
@@ -181,7 +181,7 @@ fn assign_member(pool: &mut Pool, owner: &str) -> Result<Member> {
         0xb8,
         pool.member(
             10,
-            "javawc/internal/ElIndex",
+            "unjw/internal/ElIndex",
             "tryAssign",
             "(Ljava/lang/Object;Ljava/lang/Object;Ljava/lang/Object;)Z",
         )?,

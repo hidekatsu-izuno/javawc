@@ -165,7 +165,7 @@ pub(super) fn fragment(
     helpers.script_xml = xml;
     helpers.script_beans = saved;
     helpers.methods.push(closure::member(
-        &format!("_jwcRender{id}"),
+        &format!("_unjwRender{id}"),
         &descriptor,
         crate::java::classfile::PROTECTED | crate::java::classfile::FINAL,
         Some((code, max_locals)),
@@ -192,11 +192,11 @@ fn script_loop_methods(spec: &Iteration, pool: &mut Pool, helpers: &mut Helpers<
     use super::iteration::{HAS, ITEM, STATUS_IMPL};
     use crate::java::classfile::{FINAL, PROTECTED};
 
-    if spec.items.is_some() && !helpers.methods.iter().any(|m| m.name == "_jwcHas") {
+    if spec.items.is_some() && !helpers.methods.iter().any(|m| m.name == "_unjwHas") {
         for (bridge, name, desc, ret) in [
-            ("_jwcHas", "hasItem", HAS, 0xac),
-            ("_jwcTake", "takeItem", ITEM, 0xb0),
-            ("_jwcSkip", "discardItems", ITEM, 0xb0),
+            ("_unjwHas", "hasItem", HAS, 0xac),
+            ("_unjwTake", "takeItem", ITEM, 0xb0),
+            ("_unjwSkip", "discardItems", ITEM, 0xb0),
         ] {
             let mut code = Code::default();
             code.op(&[0x2b, 0x1c], 0, 2)?;
@@ -210,7 +210,7 @@ fn script_loop_methods(spec: &Iteration, pool: &mut Pool, helpers: &mut Helpers<
             )?);
         }
     }
-    if spec.status.is_some() && !helpers.methods.iter().any(|m| m.name == "_jwcNewStatus") {
+    if spec.status.is_some() && !helpers.methods.iter().any(|m| m.name == "_unjwNewStatus") {
         let mut code = Code::default();
         code.indexed(0xbb, pool.class(STATUS_IMPL)?, 0, 1)?;
         code.op(&[0x59, 0x2b, 0x2c, 0x2d], 1, 5)?;
@@ -227,7 +227,7 @@ fn script_loop_methods(spec: &Iteration, pool: &mut Pool, helpers: &mut Helpers<
         )?;
         code.op(&[0xb0], 1, 0)?;
         helpers.methods.push(closure::member(
-            "_jwcNewStatus",
+            "_unjwNewStatus",
             "(Ljava/lang/Integer;Ljava/lang/Integer;Ljava/lang/Integer;)Ljava/lang/Object;",
             PROTECTED | FINAL,
             Some((code, 4)),
@@ -247,7 +247,7 @@ fn script_loop_methods(spec: &Iteration, pool: &mut Pool, helpers: &mut Helpers<
         )?;
         code.op(&[0xb1], 0, 0)?;
         helpers.methods.push(closure::member(
-            "_jwcUpdate",
+            "_unjwUpdate",
             "(Ljava/lang/Object;Ljava/lang/Object;IIZZ)V",
             PROTECTED | FINAL,
             Some((code, 7)),

@@ -6,7 +6,7 @@ use super::{
 use crate::java::classfile::{FINAL, PRIVATE, PUBLIC, SYNTHETIC};
 use anyhow::{Result, bail, ensure};
 
-const BASE: &str = "javawc/internal/CompiledFragment";
+const BASE: &str = "unjw/internal/CompiledFragment";
 const WRITER: usize = 3;
 
 pub(super) fn create(
@@ -52,7 +52,7 @@ pub(super) fn create(
     init.local(0x19, h.page_map.expect("tag context") + 2, 0, 1)?;
     init.indexed(
         0xb7,
-        cp.member(10, BASE, "<init>", "(Ljavawc/internal/TagContext;)V")?,
+        cp.member(10, BASE, "<init>", "(Lunjw/internal/TagContext;)V")?,
         2,
         0,
     )?;

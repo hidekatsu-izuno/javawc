@@ -272,7 +272,7 @@ impl Registry {
         let cached = virtual_call_from(
             engine,
             B(Engine),
-            "javawcCachedValidator",
+            "unjwCachedValidator",
             CACHE_VALIDATOR,
             l,
         )?;

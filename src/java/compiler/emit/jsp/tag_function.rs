@@ -78,7 +78,7 @@ impl Kind {
                             0xb8,
                             pool.member(
                                 10,
-                                "javawc/internal/ElIndex",
+                                "unjw/internal/ElIndex",
                                 "coerce",
                                 "(Ljava/lang/Object;Ljava/lang/Class;)Ljava/lang/Object;",
                             )?,
@@ -92,7 +92,7 @@ impl Kind {
                     0xb8,
                     pool.member(
                         10,
-                        "javawc/internal/ElIndex",
+                        "unjw/internal/ElIndex",
                         method,
                         &format!("(Ljava/lang/Object;){d}"),
                     )?,
@@ -204,7 +204,7 @@ impl Kind {
     }
 }
 
-const CONTEXT: &str = "javawc/internal/TagContext";
+const CONTEXT: &str = "unjw/internal/TagContext";
 const SIMPLE: &str = "jakarta/servlet/jsp/tagext/SimpleTag";
 
 // Preserve the page's observable mapper state without evaluating the EL twice.
@@ -588,7 +588,7 @@ impl CustomTag {
             if let [super::Part::Text(text)] = self.body.as_slice()
                 && text.len() <= 30000
             {
-                const FRAGMENT: &str = "javawc/internal/TextFragment";
+                const FRAGMENT: &str = "unjw/internal/TextFragment";
                 code.indexed(0xbb, pool.class(FRAGMENT)?, 0, 1)?;
                 code.op(&[0x59], 1, 2)?;
                 code.local(0x19, h.page_map.expect("tag context") + 2, 0, 1)?;

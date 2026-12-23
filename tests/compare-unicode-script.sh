@@ -8,8 +8,8 @@ jar cfe "$work/app.jar" UnicodeScriptProbe -C "$work" UnicodeScriptProbe.class
 java -jar "$work/app.jar" > "$work/ref"
 if (( $# == 0 )); then set -- 25; fi
 for release in "$@"; do
-    target/debug/javawc-cli compile --java-version "$release" "$work/app.jar" -o "$work/app.wasm"
-    target/debug/javawc-cli run "$work/app.wasm" > "$work/out"
+    target/debug/unjw compile --java-version "$release" "$work/app.jar" -o "$work/app.wasm"
+    target/debug/unjw run "$work/app.wasm" > "$work/out"
     case "$release" in
         8) count=103 ;;
         11) count=142 ;;

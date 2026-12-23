@@ -144,7 +144,7 @@ fn parse(
     for member in trimmed.split(',') {
         let (range, weight) = if let Some((name, raw)) = member.split_once(";q=") {
             let text = raw.trim_matches(|c: char| c <= ' ');
-            let bits = javawc::java::floating::parse(text, true)
+            let bits = unjw::java::floating::parse(text, true)
                 .ok_or_else(|| format!("weight=\"{raw}\" for language range \"{name}\""))?;
             let weight = f64::from_bits(bits);
             if weight < 0.0 || weight > 1.0 {

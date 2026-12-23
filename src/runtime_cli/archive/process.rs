@@ -11,7 +11,7 @@ use std::{
     sync::{Arc, Condvar, Mutex},
 };
 
-use javawc::wasm::archive_runtime::{Import, MODULE, process as abi};
+use unjw::wasm::archive_runtime::{Import, MODULE, process as abi};
 use wasmtime::{AsContextMut, Caller, ExternRef, Linker, Result, Val, error::Context};
 
 use super::{
@@ -440,8 +440,8 @@ fn child_environment(runtime: &Runtime) -> HashMap<String, String> {
         .environment
         .iter()
         .filter(|(key, _)| {
-            !key.starts_with(javawc::wasm::SYSTEM_PROPERTY_ENV_PREFIX)
-                && key.as_str() != javawc::wasm::archive_runtime::ASSERTION_OPTIONS_ENV
+            !key.starts_with(unjw::wasm::SYSTEM_PROPERTY_ENV_PREFIX)
+                && key.as_str() != unjw::wasm::archive_runtime::ASSERTION_OPTIONS_ENV
         })
         .map(|(key, value)| (key.clone(), value.clone()))
         .collect()

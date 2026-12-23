@@ -16,7 +16,7 @@ for probe in "${probes[@]}"; do
     java -cp "$work/app.jar:$classpath" "$probe" >"$work/expected"
     args=()
     if [[ $probe == JakartaRestProbe ]]; then args=(-- javax.ws.rs.Path); fi
-    target/debug/javawc-cli run --java-version 25 "$work/app.jar" "${args[@]}" >"$work/actual"
+    target/debug/unjw run --java-version 25 "$work/app.jar" "${args[@]}" >"$work/actual"
     diff -u "$work/expected" "$work/actual"
     echo "PASS $probe"
     if [[ $probe == JakartaWebSocketProbe ]]; then
@@ -24,7 +24,7 @@ for probe in "${probes[@]}"; do
         echo 'JakartaWebSocketProbe$NullProvider' >"$work/$probe/META-INF/services/jakarta.websocket.ContainerProvider"
         jar uf "$work/app.jar" -C "$work/$probe" META-INF/services
         java -cp "$work/app.jar:$classpath" "$probe" >"$work/expected"
-        target/debug/javawc-cli run --java-version 25 "$work/app.jar" >"$work/actual"
+        target/debug/unjw run --java-version 25 "$work/app.jar" >"$work/actual"
         diff -u "$work/expected" "$work/actual"
         echo "PASS $probe (service provider)"
     fi

@@ -1,4 +1,4 @@
-import javawc.internal.HttpJspBase;
+import unjw.internal.HttpJspBase;
 import jakarta.servlet.ServletConfig;
 import jakarta.servlet.ServletContext;
 import jakarta.servlet.Servlet;

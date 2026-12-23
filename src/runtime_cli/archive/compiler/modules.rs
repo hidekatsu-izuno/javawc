@@ -10,7 +10,7 @@ use std::{
     sync::{Arc, Mutex},
 };
 
-use javawc::{
+use unjw::{
     java::{
         JavaVersion,
         binary_archive::BinaryArchive,

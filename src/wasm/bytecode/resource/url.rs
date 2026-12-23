@@ -812,7 +812,7 @@ fn jar_identity<R: Read + Seek>(
     ]);
     if matches!(method, UrlMethod::SameFile) {
         code.extend([
-            W::Call(concat::word("javawc", linker)),
+            W::Call(concat::word("unjw", linker)),
             W::LocalGet(0),
             W::Call(protocol),
             W::Call(equals),

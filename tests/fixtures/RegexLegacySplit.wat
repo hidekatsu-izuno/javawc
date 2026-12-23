@@ -3,7 +3,7 @@
   (type $chars (array (mut i16)))
   (type $string (struct (field (mut (ref null $chars)))))
   (type $strings (array (mut (ref null $string))))
-  (import "javawc:archive-runtime" "split-string" (func $split
+  (import "unjw:archive-runtime" "split-string" (func $split
     (param (ref array) (ref array) i32 (ref array) (ref struct)) (result arrayref)))
   (func $apply (param $pattern (ref $chars)) (result arrayref)
     (call $split

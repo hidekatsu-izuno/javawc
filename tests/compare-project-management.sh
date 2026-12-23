@@ -2,13 +2,13 @@
 # Requires Maven and a cached maven-dependency-plugin for the offline reference.
 set -euo pipefail
 cd "$(dirname "$0")/.."
-cli="$PWD/target/debug/jwc-cli"
+cli="$PWD/target/debug/unjw"
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 cd "$work"
 mkdir -p src/main/java
 echo 'public class Example {}' >src/main/java/Example.java
-cat >jwc.config.json <<'JSON'
+cat >unjw.config.json <<'JSON'
 {
   "project":{"name":"example"},
   "build":{"repositories":["repo"]},
@@ -54,20 +54,20 @@ cat expected
 "$cli" jar --offline
 python3 - <<'PY'
 import json, pathlib
-files = [x['path'].split('/')[-1] for x in json.load(open('jwc.lock'))['classpath'] if x['runtime']]
+files = [x['path'].split('/')[-1] for x in json.load(open('unjw.lock'))['classpath'] if x['runtime']]
 pathlib.Path('actual').write_text(''.join(f+'\n' for f in files))
 PY
 diff -u expected actual
-cp jwc.lock original
+cp unjw.lock original
 mkdir moved
-mv src repo jwc.config.json jwc.lock moved/
+mv src repo unjw.config.json unjw.lock moved/
 cd moved
 "$cli" jar --offline --locked
-cmp ../original jwc.lock
+cmp ../original unjw.lock
 mv repo/test/first/1/first-1.jar missing.jar
 mv repo/test/common/3/common-3.pom missing.pom
 if "$cli" jar --offline --locked 2>error; then exit 1; fi
 grep -Fq 'first-1.jar' error
 grep -Fq 'common-3.pom' error
-cmp ../original jwc.lock
+cmp ../original unjw.lock
 echo 'Maven BOM, managed overrides, exclusions, dependency order and portable lock passed'

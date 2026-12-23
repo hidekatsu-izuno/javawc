@@ -34,11 +34,11 @@ macro_rules! api {
             pub(in crate::wasm::bytecode) fn name(self)->&'static str {
                 match self {
                     $($class=>$path,)*
-                    MatchAll=>"javawc/internal/CdiMatchAll",
-                    MatchMethod=>"javawc/internal/CdiMatchMethod",
-                    MatchField=>"javawc/internal/CdiMatchField",
-                    MatchConstructor=>"javawc/internal/CdiMatchConstructor",
-                    MatchParameter=>"javawc/internal/CdiMatchParameter",
+                    MatchAll=>"unjw/internal/CdiMatchAll",
+                    MatchMethod=>"unjw/internal/CdiMatchMethod",
+                    MatchField=>"unjw/internal/CdiMatchField",
+                    MatchConstructor=>"unjw/internal/CdiMatchConstructor",
+                    MatchParameter=>"unjw/internal/CdiMatchParameter",
                 }
             }
             fn api(self)->&'static [Entry] {
@@ -52,7 +52,7 @@ macro_rules! api {
 }
 
 api! {
-    ProviderPriority => "javawc/internal/CdiProviderPriority" [
+    ProviderPriority => "unjw/internal/CdiProviderPriority" [
         ("compare", "(Ljava/lang/Object;Ljava/lang/Object;)I", PUBLIC),
     ],
     BceAnnotationBuilder => "jakarta/enterprise/inject/build/compatible/spi/AnnotationBuilder" [

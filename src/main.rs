@@ -1,6 +1,6 @@
 #![deny(unsafe_op_in_unsafe_fn)]
 
-use javawc::java::{
+use unjw::java::{
     JavaVersion,
     binary_archive::{
         BOOT_PROPERTIES, BinaryArchive, ENABLE_MULTI_RELEASE, JAR_VERSION, Kind, ModuleOptions,
@@ -10,7 +10,7 @@ use javawc::java::{
 mod cli_config;
 mod runtime_cli;
 
-use javawc::wasm::{
+use unjw::wasm::{
     archive_runtime::DisplayTarget, binary_servlet_component,
     compile_binary_command_with_namespace, compile_binary_entry, compile_binary_web_archive,
 };
@@ -80,7 +80,7 @@ fn native_command(mut args: impl Iterator<Item = OsString>) -> Result<ExitCode, 
 fn build_native(input: &Path, output: Option<PathBuf>) -> Result<PathBuf, String> {
     if archive_kind(input).is_some() {
         return Err(
-            "native requires Wasm input. Convert the archive with javawc-cli wasm first".into(),
+            "native requires Wasm input. Convert the archive with unjw wasm first".into(),
         );
     }
     let output = output.unwrap_or_else(|| input.with_extension(env::consts::EXE_EXTENSION));
@@ -339,7 +339,7 @@ fn compile_archive(
         return Err("--wasi-http-component requires a binary Servlet deployment".into());
     }
     if !keep_classes.is_empty() {
-        javawc::wasm::select_native_classes(&mut archive, &keep_classes, version, remap_javax)
+        unjw::wasm::select_native_classes(&mut archive, &keep_classes, version, remap_javax)
             .map_err(context)?;
     }
     let plan = if specs.is_empty() {
@@ -351,11 +351,11 @@ fn compile_archive(
         if wasi_http_component {
             return Err("--split-jar requires core Wasm output".into());
         }
-        Some(javawc::wasm::split::Plan::select(&archive, &specs).map_err(context)?)
+        Some(unjw::wasm::split::Plan::select(&archive, &specs).map_err(context)?)
     };
     let compile = || {
         if let (Some(target), Some(entry)) = (display, selection.as_deref()) {
-            javawc::wasm::compile_binary_display(
+            unjw::wasm::compile_binary_display(
                 archive,
                 version,
                 preview,
@@ -390,7 +390,7 @@ fn compile_archive(
     let mut lifetime_data = None;
     let compile = || {
         if lifetime_path.is_some() {
-            let (result, data) = javawc::wasm::lifetime::collect(compile);
+            let (result, data) = unjw::wasm::lifetime::collect(compile);
             lifetime_data = Some(data);
             result
         } else {
@@ -583,7 +583,7 @@ fn archive_kind(path: &Path) -> Option<bool> {
 fn write_wasm(output: &Path, wasm: &[u8]) -> io::Result<()> {
     let directory = output.parent().unwrap_or_else(|| Path::new("."));
     for attempt in 0.. {
-        let temporary = directory.join(format!(".javawc-{}-{attempt}.tmp", std::process::id()));
+        let temporary = directory.join(format!(".unjw-{}-{attempt}.tmp", std::process::id()));
         let mut file = match fs::File::create_new(&temporary) {
             Ok(file) => file,
             Err(error) if error.kind() == io::ErrorKind::AlreadyExists => continue,

@@ -278,7 +278,7 @@ mod tests {
 
     use super::*;
     use crate::runtime_cli::tls::{metadata, protocols, test_contexts};
-    use javawc::wasm::archive_runtime::crypto as jca;
+    use unjw::wasm::archive_runtime::crypto as jca;
 
     #[tokio::test]
     async fn tls_exporter_matches_openssl_across_versions_and_digests() {
@@ -314,7 +314,7 @@ mod tests {
             let client_keys = metadata::SessionMetadata::capture(client.ssl()).1.unwrap();
             let server_keys = metadata::SessionMetadata::capture(server.ssl()).1.unwrap();
             for context in [None, Some(&[][..]), Some(&[0, 1, 0xff, 2][..])] {
-                let label = "EXPERIMENTAL-javawc-export";
+                let label = "EXPERIMENTAL-unjw-export";
                 let mut expected = Zeroizing::new([0; 100]);
                 client
                     .ssl()

@@ -4,13 +4,13 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
-cli=target/debug/javawc-cli
+cli=target/debug/unjw
 modes=(literal dynamic)
 if [[ ${1-} == --literal || ${1-} == --dynamic ]]; then
     modes=("${1#--}")
     shift
 fi
-if (($# == 0)); then set -- "${JAVAWC_REFERENCE_JAVA:-java}"; fi
+if (($# == 0)); then set -- "${UNJW_REFERENCE_JAVA:-java}"; fi
 {
     cat <<'JAVA'
 public class Methods {

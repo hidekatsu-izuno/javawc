@@ -1,7 +1,7 @@
 <taglib xmlns="https://jakarta.ee/xml/ns/jakartaee" version="4.0">
   <tlib-version>1.0</tlib-version>
   <short-name>classic</short-name>
-  <uri>urn:javawc:script-raw</uri>
+  <uri>urn:unjw:script-raw</uri>
   <tag>
     <name>run</name>
     <tag-class>fixture.PageClassic</tag-class>

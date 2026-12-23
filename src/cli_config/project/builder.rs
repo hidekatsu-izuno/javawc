@@ -46,7 +46,7 @@ pub(crate) fn build(args: impl Iterator<Item = OsString>) -> Result<ExitCode, St
             locked = true
         } else if arg == "--help" || arg == "-h" {
             return crate::show_help(
-                "Usage: javawc-cli build [--config FILE] [--target compile|jar|wasm|aot|native]... [--with-sources] [--with-javadoc] [--offline] [--locked]",
+                "Usage: unjw build [--config FILE] [--target compile|jar|wasm|aot|native]... [--with-sources] [--with-javadoc] [--offline] [--locked]",
             );
         } else {
             return Err(format!(
@@ -154,7 +154,7 @@ fn execute(
             cfg.build.repositories.clone(),
             tools,
             &cfg.management,
-            "jwc.processors.lock",
+            "unjw.processors.lock",
             locked,
             offline,
         )?;
@@ -166,7 +166,7 @@ fn execute(
         cfg.build.repositories,
         application,
         &cfg.management,
-        "jwc.lock",
+        "unjw.lock",
         locked,
         offline,
     )?;
@@ -174,7 +174,7 @@ fn execute(
     fs::create_dir_all(&out)?;
     let work = tempfile::tempdir_in(&out)?;
     let compile_only = targets.iter().all(|t| *t == Target::Compile);
-    let cache = out.join(".javawc-compile");
+    let cache = out.join(".unjw-compile");
     let key = if compile_only || processor_path.is_some() {
         None
     } else {
@@ -248,13 +248,13 @@ fn execute(
         let destination = out.join("classes");
         if destination.exists() {
             ensure!(
-                destination.join(".javawc-classes").is_file(),
-                "{} already exists and was not created by JavaWC",
+                destination.join(".unjw-classes").is_file(),
+                "{} already exists and was not created by unjw",
                 destination.display()
             );
             fs::rename(&destination, work.path().join("old"))?;
         }
-        fs::write(classes.join(".javawc-classes"), b"")?;
+        fs::write(classes.join(".unjw-classes"), b"")?;
         fs::rename(&classes, &destination)?;
         println!("Classes {}", destination.display());
         return Ok(());
@@ -465,7 +465,7 @@ pub(crate) fn aot(args: impl Iterator<Item = OsString>) -> Result<ExitCode, Stri
     let mut directory = None;
     while let Some(arg) = args.next() {
         if arg == "--help" || arg == "-h" {
-            return crate::show_help("Usage: javawc-cli aot [--aot-cache-dir PATH] file.wasm");
+            return crate::show_help("Usage: unjw aot [--aot-cache-dir PATH] file.wasm");
         }
         if arg == "--aot-cache-dir" {
             directory = Some(PathBuf::from(args.next().ok_or("missing cache directory")?));

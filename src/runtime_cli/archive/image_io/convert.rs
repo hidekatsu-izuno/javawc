@@ -5,7 +5,7 @@ use super::*;
 mod photo_ycc;
 pub(super) mod plan;
 pub(super) mod profile;
-use javawc::wasm::archive_runtime::image_storage::{LINEAR8, RGB8, XYZ8};
+use unjw::wasm::archive_runtime::image_storage::{LINEAR8, RGB8, XYZ8};
 const SRGB: i32 = 1000;
 const XYZ: i32 = 1001;
 const PHOTO_YCC: i32 = 1002;

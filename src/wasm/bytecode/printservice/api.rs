@@ -81,8 +81,8 @@ impl Class {
             PrintJobAttributeListener => "javax/print/event/PrintJobAttributeListener",
             PrintJobAttributeEvent => "javax/print/event/PrintJobAttributeEvent",
             PrintServiceAttributeEvent => "javax/print/event/PrintServiceAttributeEvent",
-            Service => "javawc/internal/IppService",
-            Job => "javawc/internal/IppJob",
+            Service => "unjw/internal/IppService",
+            Job => "unjw/internal/IppJob",
         }
     }
     pub(in crate::wasm::bytecode) fn access(self) -> u16 {

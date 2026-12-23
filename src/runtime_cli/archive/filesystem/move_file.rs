@@ -1,6 +1,6 @@
 //! Files.copy and Files.move using the source and destination capabilities.
 
-use javawc::wasm::archive_runtime::filesystem::{move_file as mv, path_io};
+use unjw::wasm::archive_runtime::filesystem::{move_file as mv, path_io};
 use wasmtime_wasi::p2::FsError;
 
 use super::*;
@@ -320,7 +320,7 @@ async fn copy_entry(
 // confined descriptors and only expose the same namespace as the user view.
 #[cfg(target_os = "linux")]
 fn copy_user_attributes(input: &std::fs::File, output: &std::fs::File) {
-    use javawc::wasm::archive_runtime::filesystem::path_attributes::XATTR_MAX;
+    use unjw::wasm::archive_runtime::filesystem::path_attributes::XATTR_MAX;
     use rustix::fs::{XattrFlags, fgetxattr, flistxattr, fsetxattr};
     let mut names = vec![0; XATTR_MAX];
     let Ok(len) = flistxattr(input, &mut names[..]) else {

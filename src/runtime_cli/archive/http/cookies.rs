@@ -13,7 +13,7 @@ use hyper::{
     Method,
     header::{self, HeaderMap, HeaderValue},
 };
-use javawc::wasm::archive_runtime::{self as abi, http_layout};
+use unjw::wasm::archive_runtime::{self as abi, http_layout};
 use tokio::sync::{Notify, oneshot};
 use wasmtime::{
     AsContextMut, Caller, EqRef, Extern, OwnedRooted, Result, RootScope, Rooted, StoreContextMut,

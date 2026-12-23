@@ -2,7 +2,7 @@
 # Inheriting a marker should not add more concrete ref.test branches.
 set -euo pipefail
 cd "$(dirname "$0")/.."
-cli=${JAVAWC_CLI:-target/debug/javawc-cli}
+cli=${UNJW_CLI:-target/debug/unjw}
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 for count in 0 8 32; do

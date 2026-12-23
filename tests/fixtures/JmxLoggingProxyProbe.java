@@ -5,7 +5,7 @@ import javax.management.*;
 
 public class JmxLoggingProxyProbe {
     public static void main(String[] args) throws Exception {
-        Logger logger = Logger.getLogger("javawc.remote.log");
+        Logger logger = Logger.getLogger("unjw.remote.log");
         MBeanServer server = ManagementFactory.getPlatformMBeanServer();
         PlatformLoggingMXBean log = ManagementFactory.getPlatformMXBean(server, PlatformLoggingMXBean.class);
         MBeanInfo info = server.getMBeanInfo(log.getObjectName());

@@ -12,7 +12,7 @@ use std::{
 
 use anyhow::{Context, Result};
 use hyper::header::{HeaderMap, HeaderName, HeaderValue};
-use javawc::wasm::archive_runtime::{
+use unjw::wasm::archive_runtime::{
     self as abi, Import, SessionSettings,
     servlet_context_settings::{DEFAULT_TRACKING, TRACK_COOKIE, TRACK_URL},
 };

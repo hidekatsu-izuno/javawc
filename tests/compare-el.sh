@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 set -euo pipefail
 cd "$(dirname "$0")/.."
-cli=${JAVAWC_CLI:-target/debug/javawc-cli}
-api=${JAVAWC_EL_API:-$HOME/.m2/repository/org/apache/tomcat/embed/tomcat-embed-el/11.0.27/tomcat-embed-el-11.0.27.jar}
+cli=${UNJW_CLI:-target/debug/unjw}
+api=${UNJW_EL_API:-$HOME/.m2/repository/org/apache/tomcat/embed/tomcat-embed-el/11.0.27/tomcat-embed-el-11.0.27.jar}
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 probes=(ElManagerProbe ElProcessorProbe ElIdentifierProbe ElOperatorProbe ElEnumComparisonProbe ElFactoryProbe ElProviderProbe ElProviderPropertyProbe ElProviderMissingProbe ElMetadataProbe ElContextProbe ElResolverProbe ElIndexProbe ElLambdaProbe ElConverterProbe ElBeanNameProbe ElImportProbe ElImportConflictProbe ElStaticImportProbe ElImportModuleProbe ElOptionalProbe ElCoercionProbe ElArrayCoercionProbe ElNumericProbe ElBeanResolverProbe ElBeanPropertyProbe ElCustomBeanProbe ElBeanInvokeProbe ElStaticFieldProbe ElStaticInvokeProbe ElRecordProbe ElOverloadProbe)
@@ -14,7 +14,7 @@ for probe in "${probes[@]}"; do
         ElContextProbe|ElResolverProbe|ElIndexProbe|ElRecordProbe|ElOverloadProbe)
             # Reference the API's own implementations where Tomcat differs.
             repo=${MAVEN_REPO_LOCAL:-$HOME/.m2/repository}
-            classpath=${JAVAWC_EL_STANDALONE:-$repo/jakarta/el/jakarta.el-api/6.0.1/jakarta.el-api-6.0.1.jar}
+            classpath=${UNJW_EL_STANDALONE:-$repo/jakarta/el/jakarta.el-api/6.0.1/jakarta.el-api-6.0.1.jar}
             # Use API 6.0.1 for overload ranking, with an ExpressionFactory
             # provider for the trial and final conversions.
             if [[ $probe == ElOverloadProbe ]]; then classpath="$classpath:$api"; fi
@@ -34,7 +34,7 @@ for probe in "${probes[@]}"; do
     fi
     if [[ $probe == JspElResolverProbe ]]; then
         repo=${MAVEN_REPO_LOCAL:-$HOME/.m2/repository}
-        jsp=${JAVAWC_JSP4_API:-$repo/jakarta/servlet/jsp/jakarta.servlet.jsp-api/4.0.0/jakarta.servlet.jsp-api-4.0.0.jar}
+        jsp=${UNJW_JSP4_API:-$repo/jakarta/servlet/jsp/jakarta.servlet.jsp-api/4.0.0/jakarta.servlet.jsp-api-4.0.0.jar}
         servlet=$repo/jakarta/servlet/jakarta.servlet-api/6.1.0/jakarta.servlet-api-6.1.0.jar
         classpath="$jsp:$servlet:$api"
     fi
@@ -64,9 +64,9 @@ with ZipFile(sys.argv[1]) as source, ZipFile(sys.argv[2], "w") as target:
 PYTHON
     fi
     jar cfe "$work/probe.jar" "$main" -C "$work/$probe" .
-    "${JAVAWC_REFERENCE_JAVA:-java}" "${modules[@]}" -cp "$classpath:$work/$probe" "$main" >"$work/expected"
+    "${UNJW_REFERENCE_JAVA:-java}" "${modules[@]}" -cp "$classpath:$work/$probe" "$main" >"$work/expected"
     "$cli" compile --java-version 17 "${modules[@]}" "$work/probe.jar" -o "$work/probe.wasm"
-    if [[ ${JAVAWC_REPORT_SIZE:-0} == 1 ]]; then echo "$probe Wasm $(wc -c <"$work/probe.wasm") bytes"; fi
+    if [[ ${UNJW_REPORT_SIZE:-0} == 1 ]]; then echo "$probe Wasm $(wc -c <"$work/probe.wasm") bytes"; fi
     "$cli" run "$work/probe.wasm" >"$work/actual"
     diff -u "$work/expected" "$work/actual"
     if [[ $probe == ElEnumComparisonProbe ]]; then
@@ -92,7 +92,7 @@ PYTHON
                 invalid) echo 'unrelated=\uZZZZ' >"$config" ;;
                 denied) home="$work/empty"; guest="$work/home" ;; # invalid file outside the guest mount
             esac
-            "${JAVAWC_REFERENCE_JAVA:-java}" -cp "$classpath:$work/$probe" "$main" "$home" "$mode" >"$work/expected"
+            "${UNJW_REFERENCE_JAVA:-java}" -cp "$classpath:$work/$probe" "$main" "$home" "$mode" >"$work/expected"
             "$cli" run --allow-dir "$home::/jdk" "$work/probe.wasm" -- "$guest" "$mode" >"$work/actual"
             diff -u "$work/expected" "$work/actual"
             echo "PASS $probe $mode"

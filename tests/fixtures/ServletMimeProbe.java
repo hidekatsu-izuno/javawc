@@ -12,7 +12,7 @@ public final class ServletMimeProbe extends HttpServlet {
         response.setContentType("text/plain");
         PrintWriter out = response.getWriter();
         for (String path : new String[]{"code.java", "app.mjs", "a.tar.GZ", "no-extension", "file.", "a.jpg/file",
-                ".woff2", "test.WcDemo", "unknown.javawcUnknown", "logo.AVIF", "data.CsV"}) {
+                ".woff2", "test.WcDemo", "unknown.unjwUnknown", "logo.AVIF", "data.CsV"}) {
             out.println(path + "=" + getServletContext().getMimeType(path));
         }
     }

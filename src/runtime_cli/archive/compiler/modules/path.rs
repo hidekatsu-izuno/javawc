@@ -2,7 +2,7 @@
 //! resource names, leaving file reads to the normal URL handlers.
 use super::*;
 use crate::runtime_cli::archive::host_ref;
-use javawc::java::module_descriptor::ParsedModule;
+use unjw::java::module_descriptor::ParsedModule;
 use std::collections::{BTreeMap, BTreeSet};
 use url::Url;
 

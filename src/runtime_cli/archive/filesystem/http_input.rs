@@ -4,7 +4,7 @@ use crate::runtime_cli::MutexExt;
 use std::sync::Mutex;
 
 use hyper::body::Bytes;
-use javawc::wasm::archive_runtime::{Import, MODULE, http_file as abi};
+use unjw::wasm::archive_runtime::{Import, MODULE, http_file as abi};
 use wasmtime::{Caller, ExternRef, Linker, Result, error::Context};
 use wasmtime_wasi::p2::{DynInputStream, StreamError};
 

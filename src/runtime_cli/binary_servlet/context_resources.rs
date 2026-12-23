@@ -8,7 +8,7 @@ use std::{
     sync::Arc,
 };
 
-use javawc::wasm::archive_runtime::{self as abi, Import, web};
+use unjw::wasm::archive_runtime::{self as abi, Import, web};
 use wasmtime::{ArrayRef, ArrayRefPre, Caller, Linker, Rooted, StructRef, Val};
 
 use super::{GuestArray, Host, char_array, static_files::Validators, string};

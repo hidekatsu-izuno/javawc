@@ -89,7 +89,7 @@ impl Discovery {
             ),
             (
                 "MonitorPollTask receiver",
-                !self.seen[10] && allocated("javawc/internal/MonitorPollTask"),
+                !self.seen[10] && allocated("unjw/internal/MonitorPollTask"),
             ),
         ];
         for (seen, (name, active)) in self.seen.iter_mut().zip(events) {
@@ -155,7 +155,7 @@ pub(super) fn lookup_paths(
     sources[0].extend(roots.iter().map(|&(_, i)| i as usize));
     for (i, task) in tasks.iter().enumerate() {
         if let Task::Method(m) = task {
-            if m.class.starts_with("javawc/pages/") {
+            if m.class.starts_with("unjw/pages/") {
                 sources[1].push(i);
             } else if m.class == "ServletPageObjects" {
                 sources[2].push(i);
@@ -222,7 +222,7 @@ pub(super) fn lookup_paths(
 fn category(task: &Task) -> &'static str {
     use Task::*;
     match task {
-        Method(method) if method.class.starts_with("javawc/pages/") => "JSP methods",
+        Method(method) if method.class.starts_with("unjw/pages/") => "JSP methods",
         Method(method) if method.class.starts_with("org/eclipse/tags/") => "JSTL dependencies",
         Method(method) if method.class.starts_with("org/apache/taglibs/") => "JSTL methods",
         Method(method) if method.class.starts_with("java/beans/") => "JavaBeans methods",
@@ -333,7 +333,7 @@ pub(super) fn record(task: &Task, bytes: usize, frame: bool) {
 }
 
 #[test]
-#[ignore = "set JAVAWC_MEASURE_DIR to a directory containing app.war"]
+#[ignore = "set UNJW_MEASURE_DIR to a directory containing app.war"]
 fn servlet_code_sizes() -> anyhow::Result<()> {
     let mut before = 0;
     for control in [true, false] {
@@ -394,7 +394,7 @@ fn measure_target(jar: Option<&str>, target: crate::java::JavaVersion) -> anyhow
     use crate::java::binary_archive::BinaryArchive;
     use std::{fs::File, path::PathBuf};
     use wasmparser::{Parser, Payload};
-    let dir = PathBuf::from(std::env::var_os("JAVAWC_MEASURE_DIR").unwrap());
+    let dir = PathBuf::from(std::env::var_os("UNJW_MEASURE_DIR").unwrap());
     let archive = BinaryArchive::open(
         File::open(dir.join(jar.unwrap_or("app.war")))?,
         target,

@@ -15,9 +15,9 @@ use super::{
     native_memory::{self, Memory},
 };
 
-pub(super) const CORE_MODULE: &str = "javawc:runtime/zip-stream";
-pub(super) const COMPONENT_INTERFACE: &str = "javawc:runtime/zip-stream@0.1.0";
-const BUFFER: &str = "javawc-zip-stream-buffer";
+pub(super) const CORE_MODULE: &str = "unjw:runtime/zip-stream";
+pub(super) const COMPONENT_INTERFACE: &str = "unjw:runtime/zip-stream@0.1.0";
+const BUFFER: &str = "unjw-zip-stream-buffer";
 const OUTPUT_START: usize = 32;
 
 #[derive(Default)]

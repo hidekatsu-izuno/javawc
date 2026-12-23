@@ -36,8 +36,8 @@ for variant in client missing incompatible; do
     if [[ $variant != client ]]; then args+=("$variant"); fi
     timeout 30s java -jar "$work/$variant.jar" "${args[@]}" > "$work/ref"
     for release in "$@"; do
-        target/debug/javawc-cli compile --java-version "$release" "$work/$variant.jar" -o "$work/app.wasm"
-        target/debug/javawc-cli run "$work/app.wasm" -- "${args[@]}" > "$work/out" || { cat "$work/out"; exit 1; }
+        target/debug/unjw compile --java-version "$release" "$work/$variant.jar" -o "$work/app.wasm"
+        target/debug/unjw run "$work/app.wasm" -- "${args[@]}" > "$work/out" || { cat "$work/out"; exit 1; }
         diff -u "$work/ref" "$work/out"
         echo "PASS external JRMP static stub $variant (Java $release)"
     done

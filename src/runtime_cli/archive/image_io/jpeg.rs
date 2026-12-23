@@ -36,7 +36,7 @@ pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
             // The two pass-selection fields are unused by abbreviated JPEG.
             let n = if n == 16 { 14 } else { n };
             if !matches!(n, 14 | 17..=22)
-                && n != javawc::wasm::archive_runtime::image_storage::BAND_OPTIONS
+                && n != unjw::wasm::archive_runtime::image_storage::BAND_OPTIONS
             {
                 return Ok(None);
             }

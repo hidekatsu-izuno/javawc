@@ -5,7 +5,7 @@ use wasmtime::{
     AsContext, Caller, Linker, Result, Rooted, StructRef, WeakGcRef, bail, ensure, error::Context,
 };
 
-use javawc::wasm::archive_runtime::{Import, MODULE, zip_codec};
+use unjw::wasm::archive_runtime::{Import, MODULE, zip_codec};
 
 use super::{
     Runtime,

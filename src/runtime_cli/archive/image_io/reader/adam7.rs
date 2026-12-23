@@ -2,7 +2,7 @@
 //! Deflate stream across passes, so preceding pass rows must be consumed.
 use super::*;
 use gray_png::Samples;
-use javawc::wasm::archive_runtime::image_storage::{SPARSE_RGB, SPARSE_SAMPLE};
+use unjw::wasm::archive_runtime::image_storage::{SPARSE_RGB, SPARSE_SAMPLE};
 use png::ColorType;
 
 // Visit only headers before the first IDAT. Never scan compressed pixels
@@ -334,7 +334,7 @@ fn transfer<T>(
     let status = if !existing {
         kind
     } else if direct {
-        javawc::wasm::archive_runtime::image_storage::BANDS_WRITTEN
+        unjw::wasm::archive_runtime::image_storage::BANDS_WRITTEN
     } else if raw {
         SPARSE_SAMPLE
     } else {

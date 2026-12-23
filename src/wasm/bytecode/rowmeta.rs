@@ -55,7 +55,7 @@ impl Class {
     pub(super) fn name(self) -> &'static str {
         match self {
             Metadata => "javax/sql/rowset/RowSetMetaDataImpl",
-            Column => "javawc/internal/RowMetadataColumn",
+            Column => "unjw/internal/RowMetadataColumn",
             Event => "javax/sql/RowSetEvent",
             Warning => "javax/sql/rowset/RowSetWarning",
             Types => "java/sql/Types",

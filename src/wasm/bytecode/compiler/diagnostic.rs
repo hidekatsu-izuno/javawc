@@ -67,7 +67,7 @@ impl Method {
                 ]);
             }
             Self::Source => field(owner, 0, 0, code),
-            Self::Text(true) => code.push(W::Call(concat::word("javawc.compiler.error", linker))),
+            Self::Text(true) => code.push(W::Call(concat::word("unjw.compiler.error", linker))),
             Self::Text(false) => field(owner, 1, 0, code),
             Self::Position(index) => field(owner, index, 0, code),
             Self::Init => {

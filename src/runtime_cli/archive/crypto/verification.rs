@@ -1,6 +1,6 @@
 //! Transfer certificate verification requests and verdicts across the Java boundary.
 
-use javawc::wasm::archive_runtime::{self as abi, Import, crypto as jca};
+use unjw::wasm::archive_runtime::{self as abi, Import, crypto as jca};
 use wasmtime::{Caller, ExternRef, Linker, Result, Rooted, StructRef};
 
 use super::{

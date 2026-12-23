@@ -5,9 +5,9 @@ use wasm_encoder::{
     PrimitiveValType,
 };
 
-pub(super) const MODULE: &str = "javawc:runtime/gc";
-const INTERFACE: &str = "javawc:runtime/gc@0.1.0";
-const INTERFACE_WITH_MEMORY_LIMITS: &str = "javawc:runtime/gc@0.2.0";
+pub(super) const MODULE: &str = "unjw:runtime/gc";
+const INTERFACE: &str = "unjw:runtime/gc@0.1.0";
+const INTERFACE_WITH_MEMORY_LIMITS: &str = "unjw:runtime/gc@0.2.0";
 pub(super) const FREE_MEMORY: &str = "free-memory";
 pub(super) const MAX_MEMORY: &str = "max-memory";
 

@@ -2,8 +2,8 @@
 # The application sees the JARs for the first time through guest file mounts.
 set -euo pipefail
 cd "$(dirname "$0")/.."
-cli=${JAVAWC_CLI:-target/debug/javawc-cli}
-java=${JAVAWC_REFERENCE_JAVA:-java}
+cli=${UNJW_CLI:-target/debug/unjw}
+java=${UNJW_REFERENCE_JAVA:-java}
 release=$("$java" -XshowSettings:properties -version 2>&1 |
     awk '/java.specification.version =/ { sub(/^1\./, "", $3); print $3 }')
 work=$(mktemp -d)

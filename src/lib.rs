@@ -8,7 +8,7 @@ pub mod wasm;
 // Build the host once as an rlib. Each native application only recompiles
 // the launcher and selects its own subset of the host at link time.
 #[cfg(all(feature = "native-runtime", not(feature = "compiler")))]
-extern crate self as javawc;
+extern crate self as unjw;
 #[cfg(all(feature = "native-runtime", not(feature = "compiler")))]
 #[allow(dead_code, unused_imports)]
 mod runtime_cli;

@@ -1,15 +1,15 @@
 #!/usr/bin/env bash
-# Compare only the five platform providers implemented by javawc.
+# Compare only the five platform providers implemented by unjw.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
-cli=target/debug/javawc-cli
+cli=target/debug/unjw
 javac --release 8 -Xlint:-options -d "$work/classes" tests/fixtures/SecurityProviderOrderProbe.java
 jar cfe "$work/probe.jar" SecurityProviderOrderProbe -C "$work/classes" .
 mkdir "$work/config"
 file="$work/config/order"
-if (($# == 0)); then set -- "${JAVAWC_REFERENCE_JAVA:-java}"; fi
+if (($# == 0)); then set -- "${UNJW_REFERENCE_JAVA:-java}"; fi
 for java in "$@"; do
     version=$("$java" -XshowSettings:properties -version 2>&1 |
         awk '/java.specification.version =/ { sub(/^1\./, "", $3); print $3 }')

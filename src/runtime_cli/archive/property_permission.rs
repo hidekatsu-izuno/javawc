@@ -1,6 +1,6 @@
 //! Parse the action tokens of java.util.PropertyPermission.
 
-use javawc::wasm::archive_runtime::{Import, MODULE};
+use unjw::wasm::archive_runtime::{Import, MODULE};
 use wasmtime::{Caller, Linker, Result};
 
 use super::http::{GuestArray, units};

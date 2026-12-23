@@ -44,7 +44,7 @@ with HTTPServer(("127.0.0.1", 0), Handler) as server:
         expected = run([java, "-jar", root / "app.jar"], url)
         actual = run(guest, url)
         if expected != actual:
-            raise SystemExit(f"{host}\nOpenJDK {expected}\njavawc {actual}")
+            raise SystemExit(f"{host}\nOpenJDK {expected}\nunjw {actual}")
         print("PASS XSLT HTTP results and requests")
 
         # Wasm intentionally disallows remote JARs even when JAXP permits HTTP.

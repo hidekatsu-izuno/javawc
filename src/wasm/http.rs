@@ -41,15 +41,15 @@ const SERVLET_START: &str = "java-servlet-start";
 const SERVLET_STOP: &str = "java-servlet-stop";
 const SERVLET_EXPIRE: &str = "java-servlet-expire";
 const LIFECYCLE: [(&str, &str); 3] = [
-    (SERVLET_START, "javawc-servlet-start"),
-    (SERVLET_STOP, "javawc-servlet-stop"),
-    (SERVLET_EXPIRE, "javawc-servlet-expire"),
+    (SERVLET_START, "unjw-servlet-start"),
+    (SERVLET_STOP, "unjw-servlet-stop"),
+    (SERVLET_EXPIRE, "unjw-servlet-expire"),
 ];
 const STREAMS: &str = "wasi:io/streams@0.2.0";
 const STREAM_ERROR: &str = "wasi:io/error@0.2.0";
 const POLL: &str = "wasi:io/poll@0.2.0";
 const ARENA: u32 = 0;
-const SERVLET_DEPLOYMENT: &str = "javawc.servlet-deployment";
+const SERVLET_DEPLOYMENT: &str = "unjw.servlet-deployment";
 const HOST_SERVLET_TRANSPORT: &[u8] = b"host-transport-v1";
 // The marker is followed by the normalized Java entry class name.
 const HOST_SERVLET_RUNTIME_V2: &[u8] = b"host-runtime-v2\0";
@@ -85,7 +85,7 @@ fn servlet_deployment(bytes: &[u8]) -> Option<&[u8]> {
 }
 
 /// Connects a deployment to the HTTP handler and transport supplied by the
-/// `javawc-cli` runtime. Previously linked deployments can run as-is.
+/// `unjw` runtime. Previously linked deployments can run as-is.
 pub fn link_servlet_runtime(bytes: &[u8]) -> Result<Cow<'_, [u8]>> {
     match servlet_deployment(bytes) {
         None | Some([]) => return Ok(Cow::Borrowed(bytes)),
@@ -198,7 +198,7 @@ fn compose_http<'a>(
         if !host_runtime {
             let runtime = Component::from_bytes(
                 &mut validator,
-                "javawc-servlet-runtime",
+                "unjw-servlet-runtime",
                 servlet::runtime::component()?,
             )
             .map_err(http_error)?;
@@ -235,11 +235,11 @@ impl ServletTransport {
         static RESPONSE: OnceLock<Result<Vec<u8>>> = OnceLock::new();
         let request = REQUEST.get_or_init(servlet::request::component);
         let request = request.as_ref().map_err(Clone::clone)?.as_slice();
-        let request = Component::from_bytes(validator, "javawc-servlet-request", request)
+        let request = Component::from_bytes(validator, "unjw-servlet-request", request)
             .map_err(http_error)?;
         let response = RESPONSE.get_or_init(servlet::response::component);
         let response = response.as_ref().map_err(Clone::clone)?.as_slice();
-        let response = Component::from_bytes(validator, "javawc-servlet-response", response)
+        let response = Component::from_bytes(validator, "unjw-servlet-response", response)
             .map_err(http_error)?;
         let request = graph.add_component(request).map_err(http_error)?;
         let response = graph.add_component(response).map_err(http_error)?;

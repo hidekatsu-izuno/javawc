@@ -2,8 +2,8 @@
 # Compare the selected launch class, package attributes and JarFile's own lookup.
 set -euo pipefail
 cd "$(dirname "$0")/.."
-cli=$(realpath "${JAVAWC_CLI:-target/debug/javawc-cli}")
-java=$(command -v "${JAVAWC_REFERENCE_JAVA:-java}")
+cli=$(realpath "${UNJW_CLI:-target/debug/unjw}")
+java=$(command -v "${UNJW_REFERENCE_JAVA:-java}")
 release=$("$java" -XshowSettings:properties -version 2>&1 |
     awk '/java.specification.version =/ { sub(/^1\./, "", $3); print $3 }')
 work=$(mktemp -d)
@@ -46,7 +46,7 @@ diff -u expected actual
 for jar in field.jar section.jar long.jar unterminated.jar; do
     if "$java" -jar "$jar" >ref.log 2>&1; then echo "OpenJDK accepted $jar"; exit 1; fi
     if "$cli" compile --java-version "$release" "$jar" -o invalid.wasm >actual.log 2>&1; then
-        echo "javawc accepted $jar"; exit 1
+        echo "unjw accepted $jar"; exit 1
     fi
     if [[ $jar != unterminated.jar ]]; then grep -q 'invalid JAR manifest' actual.log || { cat actual.log; exit 1; }; fi
 done

@@ -2,13 +2,13 @@
 # Exercise the Linux CLI cache across processes using a single Java archive.
 set -euo pipefail
 cd "$(dirname "$0")/.."
-cli=${JAVAWC_CLI:-target/debug/javawc-cli}
+cli=${UNJW_CLI:-target/debug/unjw}
 work=$(mktemp -d)
-trap 'chmod u+w "$work/xdg/javawc/aot" 2>/dev/null || true; rm -rf "$work"' EXIT
+trap 'chmod u+w "$work/xdg/unjw/aot" 2>/dev/null || true; rm -rf "$work"' EXIT
 export TMPDIR="$work/tmp" XDG_CACHE_HOME="$work/xdg"
-mkdir -p "$TMPDIR" "$XDG_CACHE_HOME/javawc/aot"
-chmod 500 "$XDG_CACHE_HOME/javawc/aot"
-fallback="$TMPDIR/javawc-aot-$(id -u)"
+mkdir -p "$TMPDIR" "$XDG_CACHE_HOME/unjw/aot"
+chmod 500 "$XDG_CACHE_HOME/unjw/aot"
+fallback="$TMPDIR/unjw-aot-$(id -u)"
 
 javac --release 11 -d "$work/classes" tests/fixtures/FindSpecialProbe.java
 jar cfe "$work/app.jar" FindSpecialProbe -C "$work/classes" .
@@ -31,9 +31,9 @@ compare "$work/app.jar"
 after=("$fallback"/*.cwasm)
 test "${#after[@]}" -eq 1
 test "$entry" = "$(stat -c '%i %s %y' "${files[0]}")"
-test -z "$(ls -A "$XDG_CACHE_HOME/javawc/aot")"
+test -z "$(ls -A "$XDG_CACHE_HOME/unjw/aot")"
 
-printf '{"run":["--aot-cache-dir","%s"]}\n' "$work/off" >"$work/jwc.config.json"
-compare --config "$work/jwc.config.json" "$work/app.wasm"
+printf '{"run":["--aot-cache-dir","%s"]}\n' "$work/off" >"$work/unjw.config.json"
+compare --config "$work/unjw.config.json" "$work/app.wasm"
 test -f "$work/off/${files[0]##*/}"
 echo 'PASS Linux AOT cache'

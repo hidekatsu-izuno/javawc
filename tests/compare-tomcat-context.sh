@@ -6,7 +6,7 @@ trap 'rm -rf "$work"' EXIT
 repo=${MAVEN_REPO_LOCAL:-$HOME/.m2/repository}
 tomcat="$repo/org/apache/tomcat/embed/tomcat-embed-core/11.0.27/tomcat-embed-core-11.0.27.jar"
 annotations="$repo/jakarta/annotation/jakarta.annotation-api/3.0.0/jakarta.annotation-api-3.0.0.jar"
-cli=target/debug/javawc-cli
+cli=target/debug/unjw
 mkdir -p "$work/app/WEB-INF/classes" "$work/app/META-INF" "$work/server"
 javac --release 17 -cp "$tomcat" -d "$work/server" tests/fixtures/ServletReferenceServer.java
 javac --release 17 -cp "$tomcat" -d "$work/app/WEB-INF/classes" tests/fixtures/ServletTomcatContextProbe.java

@@ -3,7 +3,7 @@ with tempfile.TemporaryFile() as log:
     server = subprocess.Popen([sys.argv[1], "run", "--listen", "127.0.0.1:0", sys.argv[2]],
                               stdout=log, stderr=subprocess.STDOUT)
     try:
-        deadline = time.monotonic() + float(os.environ.get("JAVAWC_STARTUP_TIMEOUT", "30"))
+        deadline = time.monotonic() + float(os.environ.get("UNJW_STARTUP_TIMEOUT", "30"))
         while time.monotonic() < deadline:
             # Reading must not move the child process's shared write position.
             output = os.pread(log.fileno(), 1024 * 1024, 0)
@@ -22,7 +22,7 @@ with tempfile.TemporaryFile() as log:
             if path == "/expired":
                 time.sleep(1.25)
             headers = {"Cookie": cookies[client]} if client in cookies else {}
-            conn = http.client.HTTPConnection("127.0.0.1", int(match[1]), timeout=float(os.environ.get("JAVAWC_REQUEST_TIMEOUT", "10")))
+            conn = http.client.HTTPConnection("127.0.0.1", int(match[1]), timeout=float(os.environ.get("UNJW_REQUEST_TIMEOUT", "10")))
             if path.startswith("POST "):
                 _, path, form = path.split(" ", 2)
                 headers["Content-Type"] = "application/x-www-form-urlencoded"
@@ -53,7 +53,7 @@ with tempfile.TemporaryFile() as log:
             server.wait()
             raise RuntimeError(os.pread(log.fileno(), 8192, 0).decode(errors="replace"))
         log.seek(0)
-        expected_line = os.environ.get("JAVAWC_CAPTURE_LINE")
+        expected_line = os.environ.get("UNJW_CAPTURE_LINE")
         for line in log.read().splitlines():
             if expected_line and line.strip() == expected_line.encode():
                 print(expected_line)

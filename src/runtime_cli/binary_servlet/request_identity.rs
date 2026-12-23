@@ -3,7 +3,7 @@
 use std::sync::{Arc, OnceLock};
 
 use hyper::{Version, http::request::Parts};
-use javawc::wasm::archive_runtime::{
+use unjw::wasm::archive_runtime::{
     Import, MODULE, servlet_authentication, servlet_request_origin as abi,
 };
 use wasmtime::{Caller, EqRef, Linker, OwnedRooted, Result, Rooted};

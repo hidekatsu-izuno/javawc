@@ -57,7 +57,7 @@ impl Tls {
         // Stateless TLS 1.2 tickets leave the server-side session ID empty.
         // Keep IDs in this listener's bounded cache for Servlet attributes.
         acceptor.set_options(SslOptions::NO_TICKET);
-        acceptor.set_session_id_context(b"javawc-servlet")?;
+        acceptor.set_session_id_context(b"unjw-servlet")?;
         acceptor.set_session_cache_size(1024);
         acceptor
             .set_certificate_chain_file(certificate)

@@ -3,7 +3,7 @@
 use std::{borrow::Cow, collections::HashMap};
 
 use indexmap::IndexSet;
-use javawc::wasm::archive_runtime::{
+use unjw::wasm::archive_runtime::{
     DISPATCH_REQUEST, DISPATCH_TYPES, FilterMapping, FilterTarget, Import, MODULE,
     servlet_registration_mappings as abi, valid_url_pattern,
 };

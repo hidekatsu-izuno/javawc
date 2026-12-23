@@ -464,7 +464,7 @@ async function styles(page) {
     Array.from(el.getContext("2d").getImageData(x, x, 1, 1).data), x);
   assert.deepEqual(await ink(":scope > canvas.backdrop", 3), [255, 0, 0, 255]);
   assert.deepEqual(await ink(":scope > * > canvas.backdrop", 1), [0, 0, 255, 255]);
-  const sample = page.locator("main").getByText("JavaWC", { exact: true });
+  const sample = page.locator("main").getByText("unjw", { exact: true });
   const measure = page.getByRole("button", { name: "Measure" });
   const appearance = () => sample.evaluate(el => {
     const s = getComputedStyle(el);
@@ -482,7 +482,7 @@ async function styles(page) {
   assert.notEqual((await appearance())[4], "20px");
   const transform = page.getByRole("button", {name: "Transform"});
   const checkbox = page.getByRole("checkbox", {name: "Enabled"});
-  const label = page.locator("main span[id]").filter({hasText: "JavaWC"});
+  const label = page.locator("main span[id]").filter({hasText: "unjw"});
   await transform.click();
   await rendered(page.getByText(/^Scaled /));
   const metrics = (await page.getByText(/^Scaled /).textContent()).split(" ").slice(1).map(Number);
@@ -1174,7 +1174,7 @@ async function check(browser, kind, test) {
 }
 
 (async () => {
-  const browser = await chromium.launch({ executablePath: process.env.JAVAWC_CHROMIUM });
+  const browser = await chromium.launch({ executablePath: process.env.UNJW_CHROMIUM });
   try {
     if (process.argv[4] === "session") {
       await check(browser, "frames", frames);

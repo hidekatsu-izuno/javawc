@@ -5,7 +5,7 @@ mod simple;
 
 use std::sync::{Arc, Mutex};
 
-use javawc::wasm::archive_runtime::{
+use unjw::wasm::archive_runtime::{
     Import, MODULE, legacy_time_zone as abi, zoned_date_time::region_rules,
 };
 use jiff::{

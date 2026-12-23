@@ -1,4 +1,4 @@
-use javawc::wasm::archive_runtime::{self as abi, Import, filesystem::matcher as status};
+use unjw::wasm::archive_runtime::{self as abi, Import, filesystem::matcher as status};
 use wasmtime::{Caller, ExternRef, Linker, Result, Rooted};
 
 use super::{GuestArray, char_array, units};

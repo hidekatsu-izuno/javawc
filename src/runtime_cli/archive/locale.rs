@@ -1,4 +1,4 @@
-use javawc::wasm::archive_runtime::{self as abi, Import};
+use unjw::wasm::archive_runtime::{self as abi, Import};
 use wasmtime::{
     ArrayRef, ArrayRefPre, Caller, Linker, Result, Rooted, Val, error::Context,
 };
@@ -655,13 +655,13 @@ pub(super) fn pattern_names<T>(
     locale: &Object,
     release: i32,
     week_fields: bool,
-) -> Result<javawc::wasm::archive_runtime::zoned_date_time::pattern::Names<'static>> {
+) -> Result<unjw::wasm::archive_runtime::zoned_date_time::pattern::Names<'static>> {
     let locale = read_locale(caller, locale)?;
     let week = week_fields.then(|| week::first_week(&locale, release));
     let location = locale.fields().map(|part| String::from_utf16_lossy(&part));
     let mut names = super::date_format::symbols(release, &location).time_names();
     if let Some((first, min)) = week {
-        names.week = javawc::wasm::archive_runtime::chrono::week::Rule::new(first, min)
+        names.week = unjw::wasm::archive_runtime::chrono::week::Rule::new(first, min)
             .expect("valid week profile");
     }
     Ok(names)

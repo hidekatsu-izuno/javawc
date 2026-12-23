@@ -40,7 +40,7 @@ public class MidiBankProbe {
             chunk("LIST", text("INFO"),
                 chunk("ifil", new byte[]{2, 0, 4, 0}),
                 chunk("INAM", text("Tiny Bank\0")),
-                chunk("IENG", text("JavaWC\0\0")),
+                chunk("IENG", text("unjw\0\0")),
                 chunk("ICMT", text("Test\0\0"))),
             chunk("LIST", text("sdta"), chunk("smpl", pcm)),
             chunk("LIST", text("pdta"),

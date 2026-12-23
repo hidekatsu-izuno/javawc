@@ -2,7 +2,7 @@
 //! Template expressions remain verbatim until expansion, including regex quantifiers.
 use super::super::{Handle, crypto::strings, host_ref};
 use super::*;
-use javawc::wasm::archive_runtime::uri::rest::*;
+use unjw::wasm::archive_runtime::uri::rest::*;
 use std::{collections::HashMap, fmt::Write};
 use wasmtime::ExternRef;
 

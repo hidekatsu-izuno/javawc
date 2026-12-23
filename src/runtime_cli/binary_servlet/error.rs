@@ -1,7 +1,7 @@
 //! Container error reports and synchronous dispatch to configured error pages.
 
 use hyper::{Method, StatusCode, Version, header};
-use javawc::wasm::archive_runtime::{self as abi, Import};
+use unjw::wasm::archive_runtime::{self as abi, Import};
 use wasmtime::{Caller, Linker};
 
 use super::{Exchange, GuestArray, Host, active, string};

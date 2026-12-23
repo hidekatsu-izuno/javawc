@@ -49,12 +49,12 @@ public final class RuntimeExecOptionsProbe {
 
     public static void main(String[] args) throws Exception {
         Runtime runtime = Runtime.getRuntime();
-        String[] print = { "printenv", "JAVAWC_VALUE" };
+        String[] print = { "printenv", "UNJW_VALUE" };
         String[] pwd = { "pwd" };
         if (args[0].equals("restricted")) {
             restricted("program", () -> runtime.exec(new String[] { "ungranted" }, null, null));
-            restricted("environment", () -> runtime.exec(print, new String[] { "JAVAWC_VALUE=ungranted" }, null));
-            restricted("outside", () -> runtime.exec(pwd, null, new File("/outside-javawc")));
+            restricted("environment", () -> runtime.exec(print, new String[] { "UNJW_VALUE=ungranted" }, null));
+            restricted("outside", () -> runtime.exec(pwd, null, new File("/outside-unjw")));
             restricted("symlink", () -> runtime.exec(pwd, null, new File("escape")));
             return;
         }
@@ -62,11 +62,11 @@ public final class RuntimeExecOptionsProbe {
         probe("array", () -> runtime.exec(print));
         probe("text", () -> runtime.exec("printf\t%s\nliteral|argument"));
         probe("array-env", () -> runtime.exec(print,
-                new String[] { "ignored", "JAVAWC_VALUE=unapproved", "JAVAWC_VALUE=known" }));
-        probe("text-env", () -> runtime.exec("printenv JAVAWC_VALUE", new String[0]));
-        probe("env-nul", () -> runtime.exec(print, new String[] { "JAVAWC_VALUE=known\0ignored" }, null));
-        probe("env-newline", () -> runtime.exec("printenv JAVAWC_LINES",
-                new String[] { "JAVAWC_LINES=known\0ignored\nline" }, null));
+                new String[] { "ignored", "UNJW_VALUE=unapproved", "UNJW_VALUE=known" }));
+        probe("text-env", () -> runtime.exec("printenv UNJW_VALUE", new String[0]));
+        probe("env-nul", () -> runtime.exec(print, new String[] { "UNJW_VALUE=known\0ignored" }, null));
+        probe("env-newline", () -> runtime.exec("printenv UNJW_LINES",
+                new String[] { "UNJW_LINES=known\0ignored\nline" }, null));
 
         File nested = new File(args[0], "nested");
         Process arrayDirectory = runtime.exec(pwd, null, nested);
@@ -89,7 +89,7 @@ public final class RuntimeExecOptionsProbe {
         probe("null-order", () -> runtime.exec(new String[] { null }, new String[] { null }, null));
         probe("nul-command", () -> runtime.exec(new String[] { "bad\0name" }, null, new File("missing")));
         probe("invalid-env", () -> runtime.exec(new String[] { null }, new String[] { "X=a\0cut\n\0remain" }, null));
-        probe("missing-cwd", () -> runtime.exec(pwd, null, new File("absent-javawc-cwd")));
+        probe("missing-cwd", () -> runtime.exec(pwd, null, new File("absent-unjw-cwd")));
         probe("empty-cwd", () -> runtime.exec(pwd, null, new File("")));
         System.out.println("throws|" + Arrays.toString(Runtime.class
                 .getMethod("exec", String[].class, String[].class, File.class).getExceptionTypes()));

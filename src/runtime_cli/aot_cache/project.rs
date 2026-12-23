@@ -17,7 +17,7 @@ pub(crate) fn precompile(path: &Path, directory: Option<&Path>) -> Result<()> {
     let bytes = std::fs::read(path)?;
     let component = wasmparser::Parser::is_component(&bytes);
     let engine = archive_engine(
-        javawc::wasm::uses_thread_scheduler(&bytes),
+        unjw::wasm::uses_thread_scheduler(&bytes),
         !component && archive::stack_trace::section(&bytes).is_some(),
     )?;
     let populate = |name: &str, data: &[u8]| -> Result<()> {

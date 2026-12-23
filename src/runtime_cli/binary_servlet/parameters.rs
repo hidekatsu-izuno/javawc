@@ -7,7 +7,7 @@ use std::{
 
 use hyper::{Method, header};
 use indexmap::{IndexMap, IndexSet};
-use javawc::wasm::archive_runtime::{Import, MODULE, servlet_parameters as abi};
+use unjw::wasm::archive_runtime::{Import, MODULE, servlet_parameters as abi};
 use wasmtime::{ArrayRef, ArrayRefPre, Caller, EqRef, Linker, Result, Rooted, StructRef, Val};
 
 use super::{Exchange, GuestArray, Host, active, char_array, multipart, read_all, string};

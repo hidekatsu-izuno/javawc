@@ -11,7 +11,7 @@ use std::collections::BTreeSet;
 const FACTORY: Builtin = Builtin::Servlet(ElFactory);
 const ERROR: Builtin = Builtin::Servlet(ElException);
 const OPTIONS: &str = "(Ljava/util/Properties;)V";
-const DEFAULT: &str = "javawc.internal.ExpressionFactory";
+const DEFAULT: &str = "unjw.internal.ExpressionFactory";
 
 struct Cache {
     map: u32,

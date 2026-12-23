@@ -9,7 +9,7 @@ use std::{
 };
 
 use indexmap::IndexSet;
-use javawc::wasm::archive_runtime::{self as abi, Import, ServletMappings, web};
+use unjw::wasm::archive_runtime::{self as abi, Import, ServletMappings, web};
 use wasmtime::{ArrayRef, ArrayRefPre, Caller, EqRef, Linker, Rooted, StructRef, Val};
 
 use super::multipart::{Multipart, RegisteredConfig};

@@ -15,6 +15,6 @@ javac --release 25 -d "$work/provider" "$work/ToolTask.java"
 echo ToolTask >"$work/provider/META-INF/services/java.lang.Runnable"
 jar cf "$work/libs/plugin.jar" -C "$work/provider" .
 java -jar "$work/app.jar" "$work/libs" >"$work/ref"
-target/debug/javawc-cli run --java-version 25 --allow-dir "$work/libs::/libs" "$work/app.jar" -- /libs >"$work/out"
+target/debug/unjw run --java-version 25 --allow-dir "$work/libs::/libs" "$work/app.jar" -- /libs >"$work/out"
 diff -u "$work/ref" "$work/out"
 echo 'PASS ToolsServicesProbe'

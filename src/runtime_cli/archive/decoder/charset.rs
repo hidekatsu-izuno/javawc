@@ -1,8 +1,8 @@
 use encoding_rs::java::{host, iso2022 as iso};
-use javawc::wasm::archive_runtime::double_byte;
+use unjw::wasm::archive_runtime::double_byte;
 use std::borrow::Cow;
 
-use javawc::wasm::archive_runtime::charset_decoder as abi;
+use unjw::wasm::archive_runtime::charset_decoder as abi;
 use wasmtime::{Result, ensure, error::Context};
 
 use crate::runtime_cli::archive::structured::Encoding;
@@ -21,7 +21,7 @@ pub(super) enum Decoder {
     },
     Ascii,
     Latin1,
-    Single(&'static javawc::wasm::archive_runtime::single_byte::Mapping),
+    Single(&'static unjw::wasm::archive_runtime::single_byte::Mapping),
     Double(double_byte::View<'static>, Vec<u8>),
     Other(encoding_rs::Decoder),
 }
@@ -229,7 +229,7 @@ pub(super) fn decode_complete(
     unmappable: i32,
     out: &mut Vec<u16>,
 ) -> std::result::Result<(), Invalid> {
-    let table = javawc::wasm::archive_runtime::single_byte::codec(kind).map(|c| c.mapping());
+    let table = unjw::wasm::archive_runtime::single_byte::codec(kind).map(|c| c.mapping());
     if kind == abi::LATIN1
         || (kind >= abi::DOUBLE_BYTE && !double_byte::non_ascii(kind) && input.is_ascii())
         || (table.is_some_and(|t| t.ascii) && input.is_ascii())

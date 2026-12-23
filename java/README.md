@@ -10,9 +10,9 @@ tools/low-load bash java/build.sh remote-rmi swing
 
 | Argument | Output | Class file target |
 | --- | --- | --- |
-| `remote-rmi` | `target/java/javawc-remote-rmi.jar` | Java 11 |
-| `swing` | `target/java/javawc-swing.jar` | JDK 25 |
-| `swing-models` | `target/java/javawc-swing-models.jar` | Java 8 |
+| `remote-rmi` | `target/java/unjw-remote-rmi.jar` | Java 11 |
+| `swing` | `target/java/unjw-swing.jar` | JDK 25 |
+| `swing-models` | `target/java/unjw-swing-models.jar` | Java 8 |
 
 Use the selected JAR on the compilation class path. For an application JAR,
 put the dependency beside it and add its relative path to the manifest.
@@ -22,18 +22,18 @@ dependency into the application. No dependency JAR is needed at runtime.
 ```sh
 # From the checkout root after building remote-rmi
 mkdir -p target/java/app
-javac --release 11 -cp target/java/javawc-remote-rmi.jar \
+javac --release 11 -cp target/java/unjw-remote-rmi.jar \
     -d target/java/app tests/fixtures/OptionalJmxServer.java tests/fixtures/SslRmiHandshakeProbe.java
-printf 'Main-Class: OptionalJmxServer\nClass-Path: javawc-remote-rmi.jar\n\n' > target/java/app.mf
+printf 'Main-Class: OptionalJmxServer\nClass-Path: unjw-remote-rmi.jar\n\n' > target/java/app.mf
 jar cfm target/java/app.jar target/java/app.mf -C target/java/app .
-target/debug/javawc-cli wasm --java-version 25 target/java/app.jar -o target/java/app.wasm
+target/debug/unjw wasm --java-version 25 target/java/app.jar -o target/java/app.wasm
 ```
 
 ## JMX over RMI
 
 The built-in registry uses a Wasm-local namespace, including for loopback
 addresses. To accept connections, explicitly construct
-`org.javawc.management.RemoteJmxServer` with a concrete address, port,
+`org.unjw.management.RemoteJmxServer` with a concrete address, port,
 MBean server connection and JMX authenticator. The constructor opens the
 socket. Call `serve()` on an application-owned thread, or call `serveOnce()`
 in a loop. Close the server when finished. Merely adding the JAR opens no

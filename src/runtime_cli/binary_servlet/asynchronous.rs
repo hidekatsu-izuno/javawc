@@ -8,7 +8,7 @@ use std::{
 };
 
 use hyper::StatusCode;
-use javawc::wasm::archive_runtime as abi;
+use unjw::wasm::archive_runtime as abi;
 use tokio::time::{self, Instant};
 use wasmtime::{AsContextMut, Caller, EqRef, Linker, OwnedRooted, RootScope, Rooted, TypedFunc};
 

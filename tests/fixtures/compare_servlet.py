@@ -107,7 +107,7 @@ def server(command, env=None, *, startup_timeout=90):
                 process.wait()
             if jsp_hooks and sys.exc_info()[0] is None:
                 log.seek(0)
-                events = re.findall(rb"jwc-page-hook (init|service|destroy)", log.read())
+                events = re.findall(rb"unjw-page-hook (init|service|destroy)", log.read())
                 if events != [b"init"] + [b"service"] * jsp_hooks + [b"destroy"]:
                     raise RuntimeError(f"{command[0]} generated JSP lifecycle: {events}")
                 print(f"PASS {command[0]} JSP declaration lifecycle")
@@ -610,11 +610,11 @@ if options == ["--library-loader"]:
     cases = [("GET", "/loader")] * 2
 
 if options == ["--mime-types"]:
-    # JavaWC follows the target OpenJDK, supplemented by Web formats.
+    # unjw follows the target OpenJDK, supplemented by Web formats.
     static_types = {
         "font.WOFF2": "font/woff2", "data.CSV": "application/x-table",
         "site.wcdemo": "application/x-demo", "image.avif": "image/avif",
-        "movie.mp4": "video/mp4", "download.javawcUnknown": None,
+        "movie.mp4": "video/mp4", "download.unjwUnknown": None,
         "library.ico": "image/vnd.microsoft.icon", "archive.gz": "application/gzip",
         "app.mjs": "text/javascript", "README.md": "text/markdown",
         "guide.MARKDOWN": "text/markdown", "config.yml": "application/yaml",
@@ -956,7 +956,7 @@ if locale_limit is not None:
 if standard_locales:
     locale_properties = ["-Dorg.apache.tomcat.util.http.parser.StandardAcceptLanguageParser=true"]
     runtime_options.extend(locale_properties)
-if pages_probe and (language := os.environ.get("JAVAWC_JSP_LANGUAGE")):
+if pages_probe and (language := os.environ.get("UNJW_JSP_LANGUAGE")):
     locale_properties.append("-Duser.language=" + language)
     runtime_options.append("-Duser.language=" + language)
 if lifecycle_probe:
@@ -1070,7 +1070,7 @@ if context_listener_failure_probe and len(options) > 1 and options[1] != "shutdo
     sys.exit(0)
 
 # Keep the three baseline requests used to validate the reference page.
-if pages_probe and (pattern := os.environ.get("JAVAWC_JSP_CASES")):
+if pages_probe and (pattern := os.environ.get("UNJW_JSP_CASES")):
     selected = [case for case in cases[3:] if re.search(pattern, case[1])]
     if not selected:
         raise RuntimeError(f"No JSP cases match {pattern!r}")
@@ -1088,7 +1088,7 @@ with (contextlib.nullcontext() if options == ["--mime-types"] else reference) as
         expected = [(200, "text/plain;charset=ISO-8859-1",
                      b"code.java=text/plain\napp.mjs=text/javascript\na.tar.GZ=application/gzip\n"
                      b"no-extension=null\nfile.=null\na.jpg/file=null\n.woff2=font/woff2\n"
-                     b"test.WcDemo=application/x-demo\nunknown.javawcUnknown=null\n"
+                     b"test.WcDemo=application/x-demo\nunknown.unjwUnknown=null\n"
                      b"logo.AVIF=image/avif\ndata.CsV=application/x-table\n")]
         for method, path in cases[1:]:
             body = b"library\n" if path == "/library.ico" else b"content\n"
@@ -1310,9 +1310,9 @@ with (contextlib.nullcontext() if options == ["--mime-types"] else reference) as
         if expected != [(200, result)]:
             raise RuntimeError(f"Tomcat listener context probe failed: {expected}")
         if getter == b"restricted":
-            # The reference server implements Servlet 4 or 5. JavaWC uses the
+            # The reference server implements Servlet 4 or 5. unjw uses the
             # Servlet 6 getter rules even for those descriptors.
-            print("DIFFERENCE: javawc permits the nine Servlet 6 getters on legacy deployments")
+            print("DIFFERENCE: unjw permits the nine Servlet 6 getters on legacy deployments")
             old = b"getters:" + b":".join([b"restricted"] * 12) + b"\n"
             new = b"getters:restricted:restricted:restricted" + b":allowed" * 9 + b"\n"
             expected = [(200, result.replace(old, new, 1))]
@@ -1577,7 +1577,7 @@ for artifact in ("app.wasm", "app.component.wasm"):
             if pages_probe and case[1].startswith("/imports.jsp?path=importSample.txt&"):
                 # The repeated static include in Tags 3.0.1 can leak the bytes
                 # directly to the page. Check the original bytes, encoding and
-                # position independently. javawc must always populate var.
+                # position independently. unjw must always populate var.
                 sample = pathlib.Path(__file__).with_name("importSample.txt").read_bytes()
                 latin = sample.decode("latin-1").encode("utf-8")
                 captured = b"\ndynamic=false:[" + latin + b"]\n"
@@ -1598,7 +1598,7 @@ for artifact in ("app.wasm", "app.component.wasm"):
                     reference = (*reference[:2], reference[2].replace(advanced, first), reference[3])
             if pages_probe and case[1].startswith("/setTimeZone.jspx"):
                 # JSTL reflection cannot invoke ZoneInfo.setRawOffset on a
-                # stock modular JDK. javawc invokes the public TimeZone API.
+                # stock modular JDK. unjw invokes the public TimeZone API.
                 initial, _, update = reference[2].partition(b"|")
                 original = initial.split(b":")[-2]
                 if update not in (b"true:" + original, b"false:3600000"):
@@ -1616,7 +1616,7 @@ for artifact in ("app.wasm", "app.component.wasm"):
                 if reference != (302, "/next?from=A+B&prior=v", b""):
                     raise RuntimeError(f"unexpected reference redirect: {reference}")
             if reference != actual:
-                print(artifact, case, "expected", reference, "javawc", actual, sep="\n")
+                print(artifact, case, "expected", reference, "unjw", actual, sep="\n")
                 mismatches += 1
         if pages_probe:
             # JSP 5.6 requires the same encoding for named attributes.
@@ -1643,12 +1643,12 @@ for artifact in ("app.wasm", "app.component.wasm"):
                     raise RuntimeError(f"{artifact} suppressed JSP for {query}: {actual}")
             print(f"PASS {artifact} ordinary JSP rendering with jsp_precompile (7 requests)")
         if tempdir_probe:
-            live = list(temporary.glob("javawc-upload-*"))
+            live = list(temporary.glob("unjw-upload-*"))
             if len(live) != 1 or not (live[0] / "cleanup.bin").is_file():
                 raise RuntimeError(f"Missing deployment file in {temporary}")
             if os.name == "posix" and live[0].stat().st_mode & 0o077:
                 raise RuntimeError(f"Deployment directory permissions are too broad: {live[0]}")
-    if tempdir_probe and list(temporary.glob("javawc-upload-*")):
+    if tempdir_probe and list(temporary.glob("unjw-upload-*")):
         raise RuntimeError(f"Servlet temporary directory survived shutdown: {temporary}")
     if mismatches:
         failed = True

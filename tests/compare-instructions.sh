@@ -2,8 +2,8 @@
 # Compare instruction factories and classfile decoding against Java 25.
 set -euo pipefail
 cd "$(dirname "$0")/.."
-cli=${JAVAWC_CLI:-target/debug/javawc-cli}
-java=${JAVAWC_REFERENCE_JAVA:-java}
+cli=${UNJW_CLI:-target/debug/unjw}
+java=${UNJW_REFERENCE_JAVA:-java}
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 for probe in InstructionProbe CodeModelProbe InstructionMemberProbe SignatureArgumentProbe; do

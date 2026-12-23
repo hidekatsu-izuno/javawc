@@ -46,14 +46,14 @@ macro_rules! types {
             pub(super) fn name(self)->&'static str {
                 #[allow(unreachable_patterns)]
                 match self {
-                    Self::JaxbSourceReader => "javawc/internal/JaxbSourceReader",
-                    Self::JaxbResultHandler => "javawc/internal/JaxbResultHandler",
+                    Self::JaxbSourceReader => "unjw/internal/JaxbSourceReader",
+                    Self::JaxbResultHandler => "unjw/internal/JaxbResultHandler",
                     Self::DataHandler => "jakarta/activation/DataHandler",
-                    Self::BinderImpl => "javawc/internal/JAXBBinder",
-                    Self::ContextImpl => "javawc/internal/JAXBContext",
-                    Self::WriterImpl => "javawc/internal/JAXBMarshaller",
-                    Self::ReaderImpl => "javawc/internal/JAXBUnmarshaller",
-                    Self::IntrospectorImpl => "javawc/internal/JAXBIntrospector",
+                    Self::BinderImpl => "unjw/internal/JAXBBinder",
+                    Self::ContextImpl => "unjw/internal/JAXBContext",
+                    Self::WriterImpl => "unjw/internal/JAXBMarshaller",
+                    Self::ReaderImpl => "unjw/internal/JAXBUnmarshaller",
+                    Self::IntrospectorImpl => "unjw/internal/JAXBIntrospector",
                     $(Self::$class => concat!("jakarta/xml/bind/",$name)),+
                 }
             }

@@ -3,7 +3,7 @@
 mod bmp;
 mod cmyk;
 mod convert;
-use javawc::wasm::archive_runtime::image_storage::CMYK8;
+use unjw::wasm::archive_runtime::image_storage::CMYK8;
 mod gif_codec;
 mod gray_png;
 mod icc;
@@ -18,7 +18,7 @@ mod reader;
 mod tiff;
 use super::http::{GuestArray, string};
 use crate::runtime_cli::http_io::bytes_array;
-use javawc::wasm::archive_runtime::{Import, MODULE};
+use unjw::wasm::archive_runtime::{Import, MODULE};
 use skia_rs::core::{AlphaType, ColorType};
 use skia_rs_codec::{
     Image, ImageEncoder, ImageFormat, ImageInfo, PngEncoder, WbmpEncoder, decode_image,
@@ -249,7 +249,7 @@ fn decode<T>(
         offset += dst.len() as u32;
     }
     let kind = if tiff && matches!(kind, 5..=7) {
-        kind | javawc::wasm::archive_runtime::image_storage::TIFF_LAYOUT
+        kind | unjw::wasm::archive_runtime::image_storage::TIFF_LAYOUT
     } else {
         kind
     };
@@ -326,7 +326,7 @@ fn encode<T>(
         share_tables,
         compression_mode,
     ] = params;
-    use javawc::wasm::archive_runtime::image_storage::{GRAY_INDEXED, GRAY2, GRAY4};
+    use unjw::wasm::archive_runtime::image_storage::{GRAY_INDEXED, GRAY2, GRAY4};
     use jpeg_encoder::ColorType as Input;
     let gif_raw = format == Some(ImageFormat::Gif)
         && tile_width > 0

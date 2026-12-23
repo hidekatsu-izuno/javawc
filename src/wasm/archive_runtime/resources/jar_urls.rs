@@ -134,7 +134,7 @@ mod tests {
         let mut store = Store::default();
         store.register(&pack.finish()?.unwrap())?;
         let lookup = |url: &str| store.jar_url(index, &url.encode_utf16().collect::<Vec<_>>());
-        assert_eq!(lookup("javawc:/deployment")?, Some((1, false)));
+        assert_eq!(lookup("unjw:/deployment")?, Some((1, false)));
         assert_eq!(
             lookup(&web::nested_address("@external/a b.jar"))?,
             Some((3, false))

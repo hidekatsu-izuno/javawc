@@ -1,6 +1,6 @@
 <project xmlns="http://maven.apache.org/POM/4.0.0">
   <modelVersion>4.0.0</modelVersion>
-  <groupId>javawc.tests</groupId>
+  <groupId>unjw.tests</groupId>
   <artifactId>rest-reference</artifactId>
   <version>1</version>
   <properties>

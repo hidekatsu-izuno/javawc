@@ -115,7 +115,7 @@ pub(super) fn qualified(
     part: i32,
     release: i32,
 ) -> Result<Vec<u16>> {
-    use javawc::wasm::archive_runtime::locale_display as mode;
+    use unjw::wasm::archive_runtime::locale_display as mode;
     let fields = display.fields().map(|s| String::from_utf16_lossy(&s));
     let locale = fields.each_ref().map(String::as_str);
     let extras = Table::Qualifiers.load(release)?;

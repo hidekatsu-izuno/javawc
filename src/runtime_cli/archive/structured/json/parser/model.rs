@@ -2,7 +2,7 @@
 
 use std::sync::Arc;
 
-use javawc::wasm::archive_runtime::{document as doc, json_parser as abi};
+use unjw::wasm::archive_runtime::{document as doc, json_parser as abi};
 use wasmtime::{Caller, EqRef, Result, Rooted, error::Context};
 
 use super::{GuestArray, Json};

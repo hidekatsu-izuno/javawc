@@ -22,7 +22,7 @@ impl Builder {
         // The generated code needs a stable key before the linker knows which
         // helper functions survive. Keep this domain separate from Payload.
         let mut digest = openssl::sha::Sha256::new();
-        digest.update(b"javawc-resource-index-v1");
+        digest.update(b"unjw-resource-index-v1");
         digest.update(&bytes);
         let pending = Pending {
             hash: digest.finish(),

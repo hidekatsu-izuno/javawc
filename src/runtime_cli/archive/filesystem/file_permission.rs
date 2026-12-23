@@ -1,6 +1,6 @@
 //! FilePermission path normalization and pathname containment in the guest namespace.
 
-use javawc::wasm::archive_runtime::{Import, MODULE, filesystem::file_permission::*};
+use unjw::wasm::archive_runtime::{Import, MODULE, filesystem::file_permission::*};
 
 use super::{
     Caller, GuestArray, Linker, Result, Runtime, absolute, char_array, cwd, normalize, units,

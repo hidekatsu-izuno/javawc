@@ -1,6 +1,6 @@
 //! Host arithmetic for Java file timestamps.
 
-use javawc::wasm::archive_runtime::{MODULE, filesystem::file_time::FileTime};
+use unjw::wasm::archive_runtime::{MODULE, filesystem::file_time::FileTime};
 
 use super::{Caller, GuestArray, Import, Linker, Result, char_array};
 

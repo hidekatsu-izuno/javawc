@@ -1,7 +1,7 @@
 //! Enforce the TLS end-entity certificate usage after PKIX path validation.
 
 use foreign_types::ForeignType;
-use javawc::wasm::archive_runtime::{self as abi, Import};
+use unjw::wasm::archive_runtime::{self as abi, Import};
 use openssl_sys as ffi;
 use wasmtime::{Caller, Linker, Result};
 

@@ -27,7 +27,7 @@ struct Server<'a> {
 
 impl<'a> Parts<'a> {
     fn from_metadata(fields: &'a Fields<Vec<u16>>) -> Result<Self> {
-        use javawc::wasm::archive_runtime::uri as part;
+        use unjw::wasm::archive_runtime::uri as part;
         let field = |index: i32| fields[index as usize].as_deref();
         let server = field(part::HOST)
             .map(|host| {

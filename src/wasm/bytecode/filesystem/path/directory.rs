@@ -476,7 +476,7 @@ pub(in crate::wasm::bytecode) fn checked_exceptions(
         (
             "java/nio/file/Files"
             | "java/nio/file/spi/FileSystemProvider"
-            | "javawc/internal/WasiFileSystemProvider",
+            | "unjw/internal/WasiFileSystemProvider",
             "readSymbolicLink",
             READ_LINK,
         ) => Some(&["java/io/IOException"]),
@@ -518,7 +518,7 @@ fn create_directory<R: Read + Seek>(
             W::Call(crate::wasm::bytecode::documents::virtual_call_from(
                 zip,
                 Builtin::NioPath(ZipProvider),
-                "javawcCreateDirectories",
+                "unjwCreateDirectories",
                 PROVIDER_CREATE,
                 linker,
             )?),

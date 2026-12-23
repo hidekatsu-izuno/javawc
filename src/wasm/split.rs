@@ -10,10 +10,10 @@ use std::{
     io::{Read, Seek},
 };
 
-pub const SECTION: &str = "javawc.split.v1";
-pub const PACK: &str = "javawc.split.resources.v1";
-pub const HOST: &str = "javawc.split.host.v1";
-pub const TABLE: &str = "javawc.split.table.v1";
+pub const SECTION: &str = "unjw.split.v1";
+pub const PACK: &str = "unjw.split.resources.v1";
+pub const HOST: &str = "unjw.split.host.v1";
+pub const TABLE: &str = "unjw.split.table.v1";
 
 #[derive(Serialize, Deserialize, Debug)]
 pub struct Source {

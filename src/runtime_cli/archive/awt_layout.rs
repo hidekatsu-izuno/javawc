@@ -1,6 +1,6 @@
 //! Intrinsic AWT sizes, independent of the browser's current viewport.
 use super::{Object, http::GuestArray, object::Payload};
-use javawc::wasm::archive_runtime::{self as abi, Import, awt_layout::*};
+use unjw::wasm::archive_runtime::{self as abi, Import, awt_layout::*};
 use wasmtime::{Caller, Linker, Result, ensure, error::Context};
 
 mod baseline;

@@ -41,7 +41,7 @@ fn descriptor<R: Read + Seek>(
     let (site, annotations) = delegate(class, l)?;
     let global = l.global(Value::Ref(layout));
     let scope = l.classes.load(BeanScope::Dependent.name())?;
-    let key = format!("javawc:decorator:{}", l.classes.name(class));
+    let key = format!("unjw:decorator:{}", l.classes.name(class));
     let identifier = l.string_literal(&key.encode_utf16().collect::<Vec<_>>()).1;
     c.extend([
         W::GlobalGet(global),

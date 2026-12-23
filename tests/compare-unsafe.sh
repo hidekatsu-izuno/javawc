@@ -2,8 +2,8 @@
 # A single Java 8 classfile can exercise all supported guest releases.
 set -euo pipefail
 cd "$(dirname "$0")/.."
-cli=${JAVAWC_CLI:-target/debug/javawc-cli}
-java=${JAVAWC_REFERENCE_JAVA:-java}
+cli=${UNJW_CLI:-target/debug/unjw}
+java=${UNJW_REFERENCE_JAVA:-java}
 release=$("$java" -XX:-UsePerfData -XshowSettings:properties -version 2>&1 |
     awk '/java.specification.version =/ { sub(/^1\./, "", $3); print $3 }')
 work=$(mktemp -d)
@@ -42,11 +42,11 @@ for test in "$@"; do
         if ((release < 11)); then continue; fi
         flags=(--release 11)
     fi
-    "${JAVAWC_REFERENCE_JAVAC:-javac}" -J-XX:-UsePerfData "${flags[@]}" -d "$work/classes/$probe" "${sources[@]}" \
+    "${UNJW_REFERENCE_JAVAC:-javac}" -J-XX:-UsePerfData "${flags[@]}" -d "$work/classes/$probe" "${sources[@]}" \
         2>"$work/javac.log" || { cat "$work/javac.log" >&2; exit 1; }
     jar -J-XX:-UsePerfData cfe "$work/probe.jar" "$probe" -C "$work/classes/$probe" .
     "$java" -XX:-UsePerfData -jar "$work/probe.jar" >"$work/expected"
-    for target in ${JAVAWC_TEST_RELEASES:-$release}; do
+    for target in ${UNJW_TEST_RELEASES:-$release}; do
         if [[ $test == Initialize ]] && ((target >= 22)); then continue; fi
         if [[ $test == Runtime ]] && ((target < 11)); then continue; fi
         "$cli" compile --java-version "$target" "$work/probe.jar" -o "$work/probe.wasm"

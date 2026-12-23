@@ -8,7 +8,7 @@ pub(crate) const ISOLATION_LEVELS: [(&str, u8); 4] = [
     ("repeatable_read", 4),
     ("serializable", 8),
 ];
-const CONTROL: &str = "javawc/internal/JstlDataSource";
+const CONTROL: &str = "unjw/internal/JstlDataSource";
 const DS: &str = "javax/sql/DataSource";
 const CONNECTION: &str = "java/sql/Connection";
 const STATEMENT: &str = "java/sql/PreparedStatement";
@@ -20,7 +20,7 @@ pub(super) fn resolve(pool: &mut Pool, code: &mut Code) -> Result<()> {
         0xb8,
         pool.member(
             10,
-            "javawc/internal/JstlDataSource",
+            "unjw/internal/JstlDataSource",
             "resolve",
             "(Ljava/lang/Object;)Ljavax/sql/DataSource;",
         )?,
@@ -345,7 +345,7 @@ pub(super) fn execute(
             0xb8,
             pool.member(
                 10,
-                "javawc/internal/SqlResult",
+                "unjw/internal/SqlResult",
                 "read",
                 "(Ljava/sql/ResultSet;II)Ljakarta/servlet/jsp/jstl/sql/Result;",
             )?,
@@ -607,7 +607,7 @@ pub(super) fn transaction(
             0xb8,
             pool.member(
                 10,
-                "javawc/internal/JstlDataSource",
+                "unjw/internal/JstlDataSource",
                 "isolation",
                 "(Ljava/lang/String;)I",
             )?,

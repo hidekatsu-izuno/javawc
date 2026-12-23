@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 set -euo pipefail
 cd "$(dirname "$0")/.."
-cli=${JAVAWC_CLI:-target/debug/javawc-cli}
-java=${JAVAWC_REFERENCE_JAVA:-java}
+cli=${UNJW_CLI:-target/debug/unjw}
+java=${UNJW_REFERENCE_JAVA:-java}
 version=$("$java" -XshowSettings:properties -version 2>&1 |
     awk '/java.specification.version =/ { sub(/^1\./, "", $3); print $3 }')
 work=$(mktemp -d)
@@ -18,7 +18,7 @@ for mode in present absent; do
         vars=('APP_NAME=μ=青🙂' 'EMPTY_SETTING=')
         flags=(--allow-env "${vars[0]}" --allow-env "${vars[1]}")
     fi
-    env -u APP_NAME -u EMPTY_SETTING -u OPT_MISS -u JAVAWC_PROPERTY_sample "${vars[@]}" \
+    env -u APP_NAME -u EMPTY_SETTING -u OPT_MISS -u UNJW_PROPERTY_sample "${vars[@]}" \
         "$java" -jar "$work/app.jar" APP_NAME >"$work/reference"
     "$cli" run -Dsample=hidden "${flags[@]}" "$work/app.wasm" -- APP_NAME >"$work/actual"
     diff -u "$work/reference" "$work/actual"

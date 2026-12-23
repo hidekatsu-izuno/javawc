@@ -115,8 +115,8 @@ public class ServletCdiExtensionSerializationProbe extends HttpServlet {
         byte[] data = bytes.toByteArray();
         Item restored = read(data);
         if (checkWire) {
-            // Only the javawc HTTP runner uses this deployment-specific encoding.
-            String id = "javawc:class:probe/ServletCdiExtensionSerializationProbe$Service";
+            // Only the unjw HTTP runner uses this deployment-specific encoding.
+            String id = "unjw:class:probe/ServletCdiExtensionSerializationProbe$Service";
             int i = 0;
             search: for (; i <= data.length - id.length(); i++) {
                 for (int j = 0; j < id.length(); j++)

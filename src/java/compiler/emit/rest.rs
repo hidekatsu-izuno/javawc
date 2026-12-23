@@ -503,7 +503,7 @@ fn dispatch(
         0xb8,
         pool.member(
             10,
-            "javawc/internal/ArchiveServletRequest",
+            "unjw/internal/ArchiveServletRequest",
             "selectResource",
             "(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;)I",
         )?,
@@ -538,7 +538,7 @@ fn request_value(pool: &mut Pool, code: &mut Code, getter: &str, key: Option<&st
     }
     let method = pool.member(
         10,
-        "javawc/internal/ArchiveServletRequest",
+        "unjw/internal/ArchiveServletRequest",
         getter,
         "(Ljakarta/servlet/http/HttpServletRequest;Ljava/lang/String;)Ljava/lang/String;",
     )?;
@@ -682,7 +682,7 @@ fn invoke(
         0xb8,
         pool.member(
             10,
-            "javawc/internal/ArchiveServletRequest",
+            "unjw/internal/ArchiveServletRequest",
             "selectResponseMedia",
             "(Ljava/lang/String;Ljava/lang/String;)Ljava/lang/String;",
         )?,
@@ -883,7 +883,7 @@ fn write_response(pool: &mut Pool, code: &mut Code, selected: u16) -> Result<()>
     code.local(0x19, selected, 0, 1)?;
     let writer = pool.member(
         10,
-        "javawc/internal/ArchiveServletResponse",
+        "unjw/internal/ArchiveServletResponse",
         "writeRestResponse",
         "(Ljakarta/ws/rs/core/Response;Ljakarta/servlet/http/HttpServletResponse;Ljava/lang/String;)V",
     )?;

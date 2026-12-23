@@ -5,7 +5,7 @@ pub(super) mod linux;
 
 use super::{Caller, Datagrams, HostState, LinkerInstance, Result, abi};
 
-pub(in crate::runtime_cli) const INTERFACE: &str = "javawc:runtime/network@0.17.0";
+pub(in crate::runtime_cli) const INTERFACE: &str = "unjw:runtime/network@0.17.0";
 
 impl Datagrams {
     pub(super) async fn open_configured_socket(

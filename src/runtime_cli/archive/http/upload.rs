@@ -17,7 +17,7 @@ use std::{
 
 use http_body_util::BodyExt;
 use hyper::body::{Body, Bytes, Frame, SizeHint};
-use javawc::wasm::archive_runtime as abi;
+use unjw::wasm::archive_runtime as abi;
 use tokio::sync::{Notify, oneshot};
 use wasmtime::{
     AsContextMut, Caller, Extern, OwnedRooted, Result, RootScope, StoreContextMut,

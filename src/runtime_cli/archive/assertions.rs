@@ -2,7 +2,7 @@
 
 use std::collections::HashMap;
 
-use javawc::wasm::archive_runtime::{ASSERTION_OPTIONS_ENV, Import, MODULE, assertions as abi};
+use unjw::wasm::archive_runtime::{ASSERTION_OPTIONS_ENV, Import, MODULE, assertions as abi};
 use wasmtime::{Caller, ExternRef, Linker, Result, bail, error::Context};
 
 use super::{

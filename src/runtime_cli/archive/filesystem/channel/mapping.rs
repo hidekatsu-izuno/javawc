@@ -3,7 +3,7 @@
 use crate::runtime_cli::MutexExt;
 use std::{io, ops::Range, sync::Mutex};
 
-use javawc::wasm::archive_runtime::{
+use unjw::wasm::archive_runtime::{
     Import, MODULE,
     filesystem::{channel, mapping as abi},
 };

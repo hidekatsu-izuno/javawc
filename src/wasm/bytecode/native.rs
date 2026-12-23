@@ -65,7 +65,7 @@ pub fn select_native_classes<R: Read + Seek>(
             .filter(|b| b.enabled(archive.opentelemetry) && b.available(target.release()))
             .map(|b| b.name().to_owned());
         for name in names.into_iter().chain(builtins) {
-            if name == "module-info" || name.starts_with("javawc/internal/") {
+            if name == "module-info" || name.starts_with("unjw/internal/") {
                 continue;
             }
             let matches = set.matches(&name);

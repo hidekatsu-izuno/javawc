@@ -11,8 +11,8 @@ public class CertificateSelectorNamesProbe {
                 .generateCertificate(CertificateSelectorNamesProbe.class.getResourceAsStream("/actual.cer"));
         X509CertSelector selector = new X509CertSelector();
         System.out.println(selector.getSubjectAlternativeNames() == null);
-        selector.addSubjectAlternativeName(2, "JAVAWC.test");
-        selector.addSubjectAlternativeName(2, "JAVAWC.test");
+        selector.addSubjectAlternativeName(2, "UNJW.test");
+        selector.addSubjectAlternativeName(2, "UNJW.test");
         System.out.println(selector.getSubjectAlternativeNames().size() + ":" + selector.match(cert));
         X509CertSelector copy = (X509CertSelector) selector.clone();
         selector.addSubjectAlternativeName(2, "absent.test");

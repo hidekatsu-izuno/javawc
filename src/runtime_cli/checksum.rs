@@ -4,9 +4,9 @@ use wasmtime::{Caller, Result, bail, component::WasmList, error::Context};
 
 use super::{http_host::HostState, native_memory::Memory};
 
-pub(super) const CORE_MODULE: &str = "javawc:runtime/zip-checksum";
-pub(super) const COMPONENT_INTERFACE: &str = "javawc:runtime/zip-checksum@0.1.0";
-const BUFFER: &str = "javawc-checksum-buffer";
+pub(super) const CORE_MODULE: &str = "unjw:runtime/zip-checksum";
+pub(super) const COMPONENT_INTERFACE: &str = "unjw:runtime/zip-checksum@0.1.0";
+const BUFFER: &str = "unjw-checksum-buffer";
 
 fn update(algorithm: i32) -> Result<fn(u32, &[u8]) -> u32> {
     Ok(match algorithm {

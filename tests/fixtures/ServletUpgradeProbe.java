@@ -41,11 +41,11 @@ public class ServletUpgradeProbe extends HttpServlet {
             response.getWriter().write(Boolean.toString(bulkBlocked));
             return;
         }
-        if (!"javawc-test".equals(request.getHeader("Upgrade"))) {
+        if (!"unjw-test".equals(request.getHeader("Upgrade"))) {
             response.sendError(400);
             return;
         }
-        response.setHeader("Upgrade", "/bad-protocol".equals(path) ? "unoffered" : "javawc-test");
+        response.setHeader("Upgrade", "/bad-protocol".equals(path) ? "unoffered" : "unjw-test");
         response.setHeader("Connection", "Upgrade");
         if ("/blocking".equals(path)) {
             request.upgrade(Blocking.class);

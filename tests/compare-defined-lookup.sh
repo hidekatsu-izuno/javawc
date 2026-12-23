@@ -2,9 +2,9 @@
 # Keep runtime definitions out of the linked hierarchy.
 set -euo pipefail
 cd "$(dirname "$0")/.."
-cli=${JAVAWC_CLI:-target/debug/javawc-cli}
-java=${JAVAWC_REFERENCE_JAVA:-java}
-version=${JAVAWC_JAVA_VERSION:-25}
+cli=${UNJW_CLI:-target/debug/unjw}
+java=${UNJW_REFERENCE_JAVA:-java}
+version=${UNJW_JAVA_VERSION:-25}
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 compare() {
@@ -32,7 +32,7 @@ compare() {
     "$java" -jar "$work/app.jar" >"$work/ref"
     "$cli" compile --java-version "$version" "$work/app.jar" -o "$work/app.wasm"
     if [[ $probe == SharedBuiltinStateProbe ]]; then
-        grep -aFq 'javawc.virtual-dispatch' "$work/app.wasm"
+        grep -aFq 'unjw.virtual-dispatch' "$work/app.wasm"
     fi
     echo "$probe (Java $version) $(wc -c <"$work/app.wasm") bytes"
     "$cli" run "$work/app.wasm" >"$work/actual"

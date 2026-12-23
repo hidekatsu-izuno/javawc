@@ -17,7 +17,7 @@ use hyper::{
     body::{Body, Bytes, Frame},
     header::{self, HeaderMap, HeaderValue},
 };
-use javawc::wasm::archive_runtime::{self as abi, Import};
+use unjw::wasm::archive_runtime::{self as abi, Import};
 use tokio::sync::{mpsc, oneshot};
 use wasmtime::{
     AsContextMut, Caller, EqRef, Linker, OwnedRooted, RootScope, Rooted, StructRef, Val,
@@ -801,7 +801,7 @@ mod tests {
     };
     use http_body_util::Empty;
     use hyper::Request;
-    use javawc::wasm::archive_runtime::SessionSettings;
+    use unjw::wasm::archive_runtime::SessionSettings;
 
     #[tokio::test]
     async fn output_waits_for_capacity_and_preserves_pending_frames() {

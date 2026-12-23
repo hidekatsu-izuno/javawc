@@ -431,7 +431,7 @@ mod tests {
                 match section.name() {
                     resources::SECTION => store.register(section.data()).unwrap(),
                     web::SECTION => metadata = Some(section.data()),
-                    "javawc.archive-classes" | "javawc-class-bindings" => {
+                    "unjw.archive-classes" | "unjw-class-bindings" => {
                         panic!("raw class archive")
                     }
                     _ => {}
@@ -855,7 +855,7 @@ mod tests {
             "Probe.run(I)I",
         )
         .unwrap_err();
-        assert!(format!("{error:#}").contains("requires its linked JavaWC implementation"));
+        assert!(format!("{error:#}").contains("requires its linked unjw implementation"));
     }
 
     fn isolated_test_linker(module: &wasmtime::Module) -> wasmtime::Linker<()> {

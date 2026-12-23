@@ -13,7 +13,7 @@ const GET: &str = "()Ljava/nio/file/attribute/BasicFileAttributes;";
 const SET_TIMES: &str = "(Ljava/nio/file/attribute/FileTime;Ljava/nio/file/attribute/FileTime;Ljava/nio/file/attribute/FileTime;)V";
 const READ: &str =
     "(Ljava/nio/file/Path;Ljava/lang/String;[Ljava/nio/file/LinkOption;)Ljava/util/Map;";
-const SNAPSHOT: &str = "javawcZipAttributes";
+const SNAPSHOT: &str = "unjwZipAttributes";
 
 #[derive(Clone, Copy)]
 pub(in crate::wasm::bytecode) enum Operation {
@@ -42,9 +42,9 @@ impl Operation {
         (ZipProvider,"getFileAttributeView",VIEW)=>Self::Query(true),
         (ZipProvider,"readAttributes",QUERY)=>Self::Query(false),
         (ZipProvider,"readAttributes",READ)=>Self::Named,
-        (ZipPath,"javawcZipAttributes",GET)=>Self::Snapshot,
+        (ZipPath,"unjwZipAttributes",GET)=>Self::Snapshot,
         (ZipView,"readAttributes",GET)=>Self::ViewRead,
-        (ZipPath,"javawcZipPosix",POSIX_GET)=>Self::Posix,
+        (ZipPath,"unjwZipPosix",POSIX_GET)=>Self::Posix,
         (ZipPosixAttributes,"owner",OWNER_GET)=>Self::PosixValue(1),
         (ZipPosixAttributes,"group",GROUP_GET)=>Self::PosixValue(2),
         (ZipPosixAttributes,"permissions",SET)=>Self::PosixValue(3),

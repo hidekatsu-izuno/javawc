@@ -15,7 +15,7 @@ pub(super) fn standard_parser(environment: &[(String, String)]) -> bool {
         .iter()
         .rev()
         .find(|(name, _)| {
-            name.strip_prefix(javawc::wasm::SYSTEM_PROPERTY_ENV_PREFIX) == Some(PROPERTY)
+            name.strip_prefix(unjw::wasm::SYSTEM_PROPERTY_ENV_PREFIX) == Some(PROPERTY)
         })
         .is_some_and(|(_, value)| value.eq_ignore_ascii_case("true"))
 }

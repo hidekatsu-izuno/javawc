@@ -110,7 +110,7 @@ impl Op {
         (ZipProvider,"copy"|"move","(Ljava/nio/file/Path;Ljava/nio/file/Path;[Ljava/nio/file/CopyOption;)V")=>Self::Transfer(name=="move"),
         (JrtProvider,"copy"|"move","(Ljava/nio/file/Path;Ljava/nio/file/Path;[Ljava/nio/file/CopyOption;)V")=>Self::ReadOnly,
         (ZipSystem|ZipStore,"isReadOnly",BOOL)=>Self::ReadOnlyFlag(class),
-        (ZipProvider,"createDirectory"|"javawcCreateDirectories","(Ljava/nio/file/Path;[Ljava/nio/file/attribute/FileAttribute;)V")=>Self::Change(if name == "createDirectory" { abi::FS_MKDIR } else { abi::FS_MKDIRS }),
+        (ZipProvider,"createDirectory"|"unjwCreateDirectories","(Ljava/nio/file/Path;[Ljava/nio/file/attribute/FileAttribute;)V")=>Self::Change(if name == "createDirectory" { abi::FS_MKDIR } else { abi::FS_MKDIRS }),
         (ZipProvider,"delete","(Ljava/nio/file/Path;)V")=>Self::Change(abi::FS_DELETE),
         (JrtProvider,"createDirectory","(Ljava/nio/file/Path;[Ljava/nio/file/attribute/FileAttribute;)V")=>Self::ReadOnly,
         (JrtProvider,"delete","(Ljava/nio/file/Path;)V")=>Self::ReadOnly,

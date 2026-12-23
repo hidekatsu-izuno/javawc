@@ -3,7 +3,7 @@
 use crate::runtime_cli::MutexExt;
 use std::{collections::VecDeque, sync::Mutex};
 
-use javawc::wasm::archive_runtime::{self, Import, MODULE, document as doc, json_generator as abi};
+use unjw::wasm::archive_runtime::{self, Import, MODULE, document as doc, json_generator as abi};
 use wasmtime::{Caller, ExternRef, Linker, Result, bail, error::Context};
 
 use super::{GuestArray, Handle, Json, data, stored, string};

@@ -2,7 +2,7 @@
 
 use std::net::SocketAddr;
 
-use javawc::wasm::archive_runtime::{Import, MODULE, network_interface as abi};
+use unjw::wasm::archive_runtime::{Import, MODULE, network_interface as abi};
 use wasmtime::{Caller, Linker, Result, Rooted, StructRef, Val, error::Context};
 
 use super::{GuestArray, array, char_array, inet_address, payload, string, struct_like, structure};

@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
-# Use the post-11 JRT URI rules for every modular javawc profile.
+# Use the post-11 JRT URI rules for every modular unjw profile.
 set -euo pipefail
 cd "$(dirname "$0")/.."
-cli=${JAVAWC_CLI:-target/debug/javawc-cli}
-java=${JAVAWC_REFERENCE_JAVA:-java}
+cli=${UNJW_CLI:-target/debug/unjw}
+java=${UNJW_REFERENCE_JAVA:-java}
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 if (( $# == 0 )); then set -- 11 17 21 25; fi

@@ -5,8 +5,8 @@ use wasm_encoder::{
     PrimitiveValType,
 };
 
-pub const MODULE: &str = "javawc:runtime/signals";
-pub const INTERFACE: &str = "javawc:runtime/signals@0.1.0";
+pub const MODULE: &str = "unjw:runtime/signals";
+pub const INTERFACE: &str = "unjw:runtime/signals@0.1.0";
 
 /// The guest uses the same signal numbers on every host.
 pub const NAMES: &[&str] = &[

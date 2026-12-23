@@ -8,7 +8,7 @@ use wasmtime::{
 };
 
 use super::{Entry, Id, Kind, Location, Tree, Xml, abi, doc, xml};
-use javawc::wasm::archive_runtime::Import;
+use unjw::wasm::archive_runtime::Import;
 
 impl Xml {
     fn adopt(

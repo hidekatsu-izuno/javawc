@@ -1,6 +1,6 @@
 //! Signal dispositions owned by one Wasmtime store.
 
-use javawc::wasm::signals::{INTERFACE, MODULE, NAMES};
+use unjw::wasm::signals::{INTERFACE, MODULE, NAMES};
 use wasmtime::Caller;
 
 use super::http_host::HostState;

@@ -1,7 +1,7 @@
 //! DocFlavor MIME parsing. Normalize type and parameter names, sort parameters
 //! and retain case in values except for a text media type's charset.
 use super::http::{GuestArray, char_array, units};
-use javawc::wasm::archive_runtime::{Import, MODULE};
+use unjw::wasm::archive_runtime::{Import, MODULE};
 use wasmtime::{Caller, Linker, Result};
 fn skip(mut s: &str) -> Option<&str> {
     loop {

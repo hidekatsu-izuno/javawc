@@ -43,7 +43,7 @@ public final class ProbeContentType {
 
         for (String path : new String[] {"doc.txt", "data.json", "source.java", ".html",
                 "deep.dir/archive.tar.gz", "image.PnG", "web.wasm", "no_extension",
-                "unknown.javawc_probe_unregistered", "dir.with.ext/file", "test.pdf"}) {
+                "unknown.unjw_probe_unregistered", "dir.with.ext/file", "test.pdf"}) {
             System.out.println(path + "=" + Files.probeContentType(Paths.get(path)));
         }
         try { Files.probeContentType(null); }

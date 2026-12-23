@@ -7,7 +7,7 @@ work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 cd "$work"
 measure_archive() {
-    JAVAWC_MEASURE_ARCHIVE="$PWD/$1" JAVAWC_EXPECT_DEPENDENCIES="$2" \
+    UNJW_MEASURE_ARCHIVE="$PWD/$1" UNJW_EXPECT_DEPENDENCIES="$2" \
         cargo test --manifest-path "$manifest" --offline --locked --lib measure_archive_index -- --ignored --nocapture
 }
 if [[ ${1:-} == --entries ]]; then

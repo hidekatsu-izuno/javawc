@@ -22,7 +22,7 @@ use hyper::{
     upgrade::Upgraded,
 };
 use hyper_util::rt::TokioIo;
-use javawc::wasm::archive_runtime::{self as abi, Import, http_proxy, websocket as status};
+use unjw::wasm::archive_runtime::{self as abi, Import, http_proxy, websocket as status};
 use openssl::{base64, rand, sha};
 use tokio::{
     io::{AsyncRead, AsyncWrite},

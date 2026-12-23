@@ -2,9 +2,9 @@
 //! samples intact, even for regions that cover only a fraction of the file.
 mod rle;
 use super::*;
-use javawc::wasm::archive_runtime::image_storage::GRAY4;
+use unjw::wasm::archive_runtime::image_storage::GRAY4;
 
-pub(super) use javawc::wasm::archive_runtime::image_storage::PROFILE_EOF;
+pub(super) use unjw::wasm::archive_runtime::image_storage::PROFILE_EOF;
 
 pub(super) struct Raster<'a> {
     pixels: &'a [u8],
@@ -319,7 +319,7 @@ impl Output {
         pixels: GuestArray,
         palette: &[i32],
     ) -> Result<Vec<u8>> {
-        use javawc::wasm::archive_runtime::image_storage::{GRAY_INDEXED, GRAY2};
+        use unjw::wasm::archive_runtime::image_storage::{GRAY_INDEXED, GRAY2};
         let kind = self.kind;
         let (depth, entries): (usize, usize) = match kind {
             12 => (1, 2),

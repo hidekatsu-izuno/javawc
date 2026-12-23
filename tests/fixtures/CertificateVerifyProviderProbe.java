@@ -23,7 +23,7 @@ public class CertificateVerifyProviderProbe {
         cert.verify(key, (Provider) null);
         System.out.println("verified");
         System.out.println((x509.getIssuerUniqueID() == null) + ":" + (x509.getSubjectUniqueID() == null));
-        System.out.println(cert.toString().contains("javawc.test"));
+        System.out.println(cert.toString().contains("unjw.test"));
         try {
             cert.verify(key, "no-such-provider");
             throw new AssertionError("missing provider accepted");

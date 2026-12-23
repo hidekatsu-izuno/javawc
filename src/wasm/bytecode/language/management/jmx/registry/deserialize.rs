@@ -26,7 +26,7 @@ pub(super) fn open<R: Read + Seek>(
     l: &mut Linker<R>,
     c: &mut Vec<W<'static>>,
 ) -> Result<Vec<ValType>> {
-    // Only javawc's concrete MBeanServer supplies the implementation.
+    // Only unjw's concrete MBeanServer supplies the implementation.
     if l.classes.builtin(class) == Some(builtin(Server)) {
         exceptions::throw_new_with_message(
             l.exception(Builtin::UnsupportedOperationException),

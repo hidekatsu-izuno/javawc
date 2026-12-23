@@ -42,7 +42,7 @@ impl Sink {
             0xb8,
             pool.member(
                 10,
-                "javawc/internal/JstlFormat",
+                "unjw/internal/JstlFormat",
                 "writeOut",
                 "(Ljava/lang/Object;Ljava/lang/Object;Ljava/lang/String;Z)V",
             )?,

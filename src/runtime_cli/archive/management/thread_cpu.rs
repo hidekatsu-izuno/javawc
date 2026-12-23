@@ -7,7 +7,7 @@ use std::{
     thread::{self, ThreadId},
 };
 
-use javawc::wasm::archive_runtime::{self as abi, Import, management::*};
+use unjw::wasm::archive_runtime::{self as abi, Import, management::*};
 use wasmtime::{Caller, Linker, Result};
 
 use super::super::Runtime;

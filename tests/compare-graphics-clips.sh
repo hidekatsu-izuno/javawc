@@ -6,10 +6,10 @@ if [[ ${1:-} == --boot ]]; then
     shift 2
 fi
 cd "$(dirname "$0")/.."
-cli=${JAVAWC_CLI:-target/debug/javawc-cli}
+cli=${UNJW_CLI:-target/debug/unjw}
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
-if (( $# == 0 )); then set -- "${JAVAWC_REFERENCE_JAVA:-java}"; fi
+if (( $# == 0 )); then set -- "${UNJW_REFERENCE_JAVA:-java}"; fi
 probes=(HeadlessClipProbe HeadlessStrokeProbe GraphicsClipTransformProbe GraphicsFractionalProbe GraphicsPathProbe)
 if [[ -n "$loader" ]]; then
     probes=(GraphicsClipTransformProbe GraphicsFractionalProbe GraphicsPathProbe)

@@ -1,4 +1,4 @@
-use javawc::{
+use unjw::{
     java::{
         JavaVersion,
         module_descriptor::{

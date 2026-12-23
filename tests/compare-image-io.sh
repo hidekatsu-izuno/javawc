@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 cd "$(dirname "$0")/.."
-cli=${JAVAWC_CLI:-target/debug/javawc-cli}
+cli=${UNJW_CLI:-target/debug/unjw}
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 probe=ImageIoProbe
@@ -32,7 +32,7 @@ elif [[ ${1:-} == --resource ]]; then
     mkdir -p "$work/classes"
     printf %s 'R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAkwBADs=' | base64 -d >"$work/classes/pixel.gif"
 fi
-if (( $# == 0 )); then set -- "${JAVAWC_REFERENCE_JAVA:-java}"; fi
+if (( $# == 0 )); then set -- "${UNJW_REFERENCE_JAVA:-java}"; fi
 sources=("tests/fixtures/$probe.java")
 if [[ $probe == ImagePngMetadataProbe ]]; then sources+=(tests/fixtures/ImagePngWideProbe.java); fi
 javac --release 8 -Xlint:-options -d "$work/classes" "${sources[@]}"
@@ -45,7 +45,7 @@ for java in "$@"; do
     mkdir -p "$ref" "$runtime"
     reference_args=()
     if [[ $probe == ImagePngTextProbe && $version == 21 ]]; then
-        # OpenJDK 21.0.2 predates the 256 KiB limit used in all JavaWC releases.
+        # OpenJDK 21.0.2 predates the 256 KiB limit used in all unjw releases.
         reference_args+=(limit-reference)
     fi
     (cd "$ref"; "$java" -Djava.awt.headless=true -jar "$work/app.jar" "${reference_args[@]}") >"$work/expected"
@@ -54,7 +54,7 @@ for java in "$@"; do
     diff -u "$work/expected" "$work/actual"
     if [[ $probe == ImagePngMetadataProbe ]]; then
         # OpenJDK leaves a negative chunk length in this case (ISSUES_OpenJDK.md).
-        # JavaWC must omit the incompatible key and round-trip every pixel.
+        # unjw must omit the incompatible key and round-trip every pixel.
         "$cli" run --allow-dir "$runtime::." "$work/app.wasm" -- incompatible >"$work/incompatible"
         echo "PASS $probe (Java $version, including incompatible transparency)"
         continue

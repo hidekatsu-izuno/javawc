@@ -2,7 +2,7 @@
 # Exercise shared Java state, callbacks, exceptions, resources and split loading.
 set -euo pipefail
 cd "$(dirname "$0")/.."
-cli=$(realpath "${JAVAWC_CLI:-target/debug/javawc-cli}")
+cli=$(realpath "${UNJW_CLI:-target/debug/unjw}")
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 cd "$work"

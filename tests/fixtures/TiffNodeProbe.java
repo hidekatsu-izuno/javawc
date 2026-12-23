@@ -393,7 +393,7 @@ public class TiffNodeProbe {
         }
     }
     // OpenJDK rejects the standard tree it emits for this LONG-only tag.
-    // Compare javawc's restored field to the original explicitly typed field.
+    // Compare unjw's restored field to the original explicitly typed field.
     static void newSubfileType(boolean restore) throws Exception {
         var tags = BaselineTIFFTagSet.getInstance();
         int tag = BaselineTIFFTagSet.TAG_NEW_SUBFILE_TYPE;

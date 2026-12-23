@@ -2,7 +2,7 @@
 # Compare the public signatures emitted in virtual class resources with JDK 25.
 set -euo pipefail
 cd "$(dirname "$0")/.."
-cli=${JAVAWC_CLI:-target/debug/javawc-cli}
+cli=${UNJW_CLI:-target/debug/unjw}
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 cat >"$work/Export.java" <<'JAVA'

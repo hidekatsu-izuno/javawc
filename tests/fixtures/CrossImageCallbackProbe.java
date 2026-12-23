@@ -43,7 +43,7 @@ public class CrossImageCallbackProbe {
         boolean matched = filter.accept(directory, "sample");
         boolean absent = filter.accept(null, null);
         int sum = checksum.applyAsInt(bytes);
-        // Only javawc accounts for synchronously compiled Wasm modules here.
+        // Only unjw accounts for synchronously compiled Wasm modules here.
         if (args.length != 0 && compiler.getTotalCompilationTime() != before) {
             throw new AssertionError("recompiled an exported virtual method");
         }

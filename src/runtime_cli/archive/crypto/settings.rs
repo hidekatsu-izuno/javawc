@@ -2,7 +2,7 @@ use crate::runtime_cli::archive::object::Payload as _;
 
 use std::{io, sync::Arc};
 
-use javawc::wasm::archive_runtime::crypto as jca;
+use unjw::wasm::archive_runtime::crypto as jca;
 use openssl::{
     error::ErrorStack,
     ssl::{Ssl, SslContext, SslOptions, SslVerifyMode},

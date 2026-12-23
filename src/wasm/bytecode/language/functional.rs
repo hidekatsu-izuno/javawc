@@ -49,7 +49,7 @@ impl Kind {
             ($name:literal) => {
                 Interface {
                     name: concat!("java/util/function/", $name),
-                    adapter: concat!("javawc/internal/Composed", $name),
+                    adapter: concat!("unjw/internal/Composed", $name),
                     combine: concat!(
                         "(Ljava/util/function/",
                         $name,

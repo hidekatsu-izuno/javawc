@@ -6,7 +6,7 @@ use wasmtime::{Engine, Store};
 // Preserve only the records used by the Java host. Executable sections and
 // passive Wasm data are already present in the serialized Wasmtime module.
 fn metadata(wasm: &[u8]) -> Result<Vec<u8>> {
-    use javawc::wasm::{THREAD_SCHEDULER_MARKER, uses_thread_scheduler};
+    use unjw::wasm::{THREAD_SCHEDULER_MARKER, uses_thread_scheduler};
     let mut records = wasm_encoder::Module::new();
     let mut scheduler_marker = false;
     for payload in wasmparser::Parser::new(0).parse_all(wasm) {
@@ -46,10 +46,10 @@ fn select(module: &Module, servlet: bool, wasm: &[u8]) -> Result<Vec<u8>> {
     });
     plan[SYSTEM] = imports
         .iter()
-        .any(|(m, _)| !matches!(*m, MODULE | foreign_upcalls::MODULE) && !m.starts_with("javawc."))
+        .any(|(m, _)| !matches!(*m, MODULE | foreign_upcalls::MODULE) && !m.starts_with("unjw."))
         as u8;
     plan[COMMAND_HOST] = (!servlet && needs_command_host(plan[SYSTEM] != 0, &imports)) as u8;
-    plan[PROCESS_EXIT] = javawc::wasm::uses_core_process_exit(wasm) as u8;
+    plan[PROCESS_EXIT] = unjw::wasm::uses_core_process_exit(wasm) as u8;
 
     // No guest code is executed. Use the actual registrations, including ABI
     // aliases, to discover which groups implement the application's imports.
@@ -189,9 +189,9 @@ fn write_helpers(file: &mut fs::File, module: &Module, engine: &Engine) -> Resul
                 let (_, release) = name.split_once('/').unwrap();
                 let version = release.parse().map_err(anyhow::Error::msg)?;
                 if export == "step" {
-                    javawc::wasm::compile_array_list_step(version)?
+                    unjw::wasm::compile_array_list_step(version)?
                 } else {
-                    javawc::java::identifier::compile_loop_table(version)?
+                    unjw::java::identifier::compile_loop_table(version)?
                 }
             }
         };
@@ -201,7 +201,7 @@ fn write_helpers(file: &mut fs::File, module: &Module, engine: &Engine) -> Resul
 }
 
 pub(crate) fn build(wasm: &[u8], output: &Path) -> Result<()> {
-    use javawc::wasm::archive_runtime as abi;
+    use unjw::wasm::archive_runtime as abi;
     ensure!(
         wasmparser::Parser::is_core_wasm(wasm),
         "native requires a core Wasm module"
@@ -211,16 +211,16 @@ pub(crate) fn build(wasm: &[u8], output: &Path) -> Result<()> {
     let servlet = has(abi::SERVLET_SECTION);
     let desktop = has(abi::DESKTOP_SECTION);
     ensure!(
-        !has(javawc::wasm::split::SECTION),
+        !has(unjw::wasm::split::SECTION),
         "native requires an unsplit module"
     );
     ensure!(
         !has(abi::BROWSER_SECTION),
-        "Web AWT requires javawc-cli run"
+        "Web AWT requires unjw run"
     );
     ensure!(
         servlet || has(abi::COMMAND_SECTION),
-        "native requires a JavaWC command or Servlet"
+        "native requires a unjw command or Servlet"
     );
     ensure!(
         !(desktop && servlet),
@@ -229,18 +229,18 @@ pub(crate) fn build(wasm: &[u8], output: &Path) -> Result<()> {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
     ensure!(
         root.join("src/native_main.rs").is_file(),
-        "native builds require the matching JavaWC source tree at {}",
+        "native builds require the matching unjw source tree at {}",
         root.display()
     );
     let engine = super::super::archive_engine(
-        javawc::wasm::uses_thread_scheduler(&records_data),
+        unjw::wasm::uses_thread_scheduler(&records_data),
         archive::stack_trace::section(wasm).is_some(),
     )?;
     let module = Module::from_binary(&engine, wasm)
         .map_err(|e| anyhow::anyhow!("compiling native application: {e:#}"))?;
     let plan = select(&module, servlet, wasm)?;
     let temp = tempfile::Builder::new()
-        .prefix("javawc-native-")
+        .prefix("unjw-native-")
         .tempdir()?;
     let code = temp.path().join("app.aot");
     let records = temp.path().join("metadata.wasm");
@@ -261,7 +261,7 @@ pub(crate) fn build(wasm: &[u8], output: &Path) -> Result<()> {
         .filter(|p| !p.as_os_str().is_empty())
         .unwrap_or(Path::new("."));
     let staging = tempfile::Builder::new()
-        .prefix(".javawc-")
+        .prefix(".unjw-")
         .tempdir_in(parent)?;
     // rustc interprets commas in --emit paths as output separators. Keep
     // user-supplied paths out of that argument, including non-UTF-8 names.
@@ -286,9 +286,9 @@ pub(crate) fn build(wasm: &[u8], output: &Path) -> Result<()> {
     };
     cargo
         .current_dir(root)
-        .env("JAVAWC_NATIVE_CODE", &code)
-        .env("JAVAWC_NATIVE_METADATA", &records)
-        .env("JAVAWC_NATIVE_SELECTION", &selection)
+        .env("UNJW_NATIVE_CODE", &code)
+        .env("UNJW_NATIVE_METADATA", &records)
+        .env("UNJW_NATIVE_SELECTION", &selection)
         .args([
             "rustc",
             "--release",
@@ -298,15 +298,15 @@ pub(crate) fn build(wasm: &[u8], output: &Path) -> Result<()> {
             "--features",
             "native-runtime",
             "--bin",
-            "javawc-native",
+            "unjw-native",
             "--",
             "--cfg",
-            "javawc_image",
+            "unjw_image",
             "-Cstrip=symbols",
         ])
         .arg(format!("--emit=link={path}"));
     if desktop {
-        cargo.args(["--cfg", "javawc_desktop"]);
+        cargo.args(["--cfg", "unjw_desktop"]);
     }
     ensure!(
         cargo

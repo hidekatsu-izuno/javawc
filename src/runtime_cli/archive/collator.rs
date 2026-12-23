@@ -19,11 +19,11 @@
 mod cursor;
 
 use crate::runtime_cli::http_io::{GuestBytes, bytes_array};
-use javawc::java::{
+use unjw::java::{
     JavaVersion,
     collation::{self, Data, Table, compare, key},
 };
-use javawc::wasm::archive_runtime::{Import, MODULE};
+use unjw::wasm::archive_runtime::{Import, MODULE};
 use wasmtime::{Caller, Linker, Result, Rooted, error::Context};
 
 use super::{

@@ -23,7 +23,7 @@ date patterns, four time patterns, then sixteen combinations in date-major
 order. Each style runs from FULL to SHORT. The last column must match the
 short date and time pattern in the corresponding `date-format-*.tsv` table.
 
-The CLI embeds the data. Generating it is independent of building javawc
+The CLI embeds the data. Generating it is independent of building unjw
 and running compiled applications.
 
 The `time-styles` and `time-names` files record only the differences between

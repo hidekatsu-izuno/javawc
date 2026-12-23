@@ -35,7 +35,7 @@ pub(in crate::wasm::bytecode) enum Action {
 }
 
 fn global<R: Read + Seek>(l: &mut Linker<R>) -> u32 {
-    l.object_constant(MAP, "javawcLocalRmiRegistries").index
+    l.object_constant(MAP, "unjwLocalRmiRegistries").index
 }
 
 fn map<R: Read + Seek>(

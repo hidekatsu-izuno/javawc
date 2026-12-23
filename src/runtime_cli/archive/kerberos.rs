@@ -3,7 +3,7 @@
 mod keytab;
 use super::http::{GuestArray, char_array, string, units};
 use crate::runtime_cli::http_io::bytes_array;
-use javawc::wasm::archive_runtime::{self as abi, Import};
+use unjw::wasm::archive_runtime::{self as abi, Import};
 pub(super) use keytab::KeyTabConfig;
 use openssl::{
     hash::MessageDigest,

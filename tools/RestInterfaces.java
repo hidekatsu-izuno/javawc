@@ -1,4 +1,4 @@
-// Export public declarations only. No method bodies or JARs are linked into javawc.
+// Export public declarations only. No method bodies or JARs are linked into unjw.
 // tools/low-load java tools/RestInterfaces.java jakarta.ws.rs-api-4.0.0.jar src/runtime_data
 import java.io.*;
 import java.lang.classfile.*;

@@ -7,12 +7,12 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{ffi::OsString, fs, io::Write, path::Path, process::ExitCode};
 
-const HELP: &str = "Usage: javawc-cli install [--config FILE] [--offline] [--locked]
-       javawc-cli install [--config FILE] [--offline] [--dev | --peer] groupId:artifactId[:version]
-       javawc-cli tree [--config FILE] [--offline] [--locked]
-       javawc-cli uninstall [--config FILE] [--offline] [--dev | --peer] groupId:artifactId
-       javawc-cli update [--latest] [--config FILE] [--offline] [--dev | --peer] [groupId:artifactId]
-       javawc-cli outdated [--latest] [--config FILE] [--offline] [--dev | --peer] [groupId:artifactId]
+const HELP: &str = "Usage: unjw install [--config FILE] [--offline] [--locked]
+       unjw install [--config FILE] [--offline] [--dev | --peer] groupId:artifactId[:version]
+       unjw tree [--config FILE] [--offline] [--locked]
+       unjw uninstall [--config FILE] [--offline] [--dev | --peer] groupId:artifactId
+       unjw update [--latest] [--config FILE] [--offline] [--dev | --peer] [groupId:artifactId]
+       unjw outdated [--latest] [--config FILE] [--offline] [--dev | --peer] [groupId:artifactId]
 Use tree to display resolved dependencies without changing project files.
 Use outdated to preview updates without changing project files.
 Update saves versions to the project config and refreshes dependency locks.
@@ -224,10 +224,10 @@ fn execute(
     let mut updates = Vec::new();
     let has_processors = !processors.0.is_empty();
     for (name, label, deps, enabled) in [
-        ("jwc.lock", "Application", app, true),
-        ("jwc.test.lock", "Tests", tests, has_dev),
+        ("unjw.lock", "Application", app, true),
+        ("unjw.test.lock", "Tests", tests, has_dev),
         (
-            "jwc.processors.lock",
+            "unjw.processors.lock",
             "Annotation processors",
             processors,
             has_processors,
@@ -265,7 +265,7 @@ fn execute(
             plan.as_ref(),
         )
         .with_context(|| format!("resolving {name}"))?;
-        if name == "jwc.processors.lock" && enabled {
+        if name == "unjw.processors.lock" && enabled {
             ensure!(!paths.runtime.is_empty(), "empty annotation processor path");
         }
         if let Some(temp) = update {

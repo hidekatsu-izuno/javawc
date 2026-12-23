@@ -160,7 +160,7 @@ public class ForeignReinterpretProbe {
 
     // Outside allocation boundaries the host VM does not promise safe access.
     private static void guards() {
-        if (!"JavaWC".equals(System.getProperty("java.vm.name"))) throw new AssertionError();
+        if (!"unjw".equals(System.getProperty("java.vm.name"))) throw new AssertionError();
         try (Arena borrow = Arena.ofShared()) {
             MemorySegment raw;
             MemorySegment alias;

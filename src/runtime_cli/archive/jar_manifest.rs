@@ -3,7 +3,7 @@
 use crate::runtime_cli::MutexExt;
 use std::sync::Mutex;
 
-use javawc::wasm::archive_runtime::{Import, MODULE, jar_manifest as abi};
+use unjw::wasm::archive_runtime::{Import, MODULE, jar_manifest as abi};
 use wasmtime::{Caller, ExternRef, Linker, Result, Rooted};
 
 use super::http::{GuestArray, char_array, units};

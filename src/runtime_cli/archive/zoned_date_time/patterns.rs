@@ -6,12 +6,12 @@ use std::{
     sync::{Arc, Mutex, OnceLock},
 };
 
-use javawc::wasm::archive_runtime::zoned_date_time::pattern::{self, Pattern};
+use unjw::wasm::archive_runtime::zoned_date_time::pattern::{self, Pattern};
 use wasmtime::{ExternRef, error::Context};
 
 use super::*;
 use crate::runtime_cli::archive::locale;
-use javawc::wasm::archive_runtime::chrono::Field;
+use unjw::wasm::archive_runtime::chrono::Field;
 
 use crate::runtime_cli::archive::Handle;
 type TextEntries = Mutex<Vec<pattern::LookupEntry>>;
@@ -630,7 +630,7 @@ pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
             let mut names =
                 locale::pattern_names(&mut caller, &locale, release, pattern.has_week_fields())?;
             if pattern.iso_week {
-                names.week = javawc::wasm::archive_runtime::chrono::week::Rule::new(1, 4).unwrap();
+                names.week = unjw::wasm::archive_runtime::chrono::week::Rule::new(1, 4).unwrap();
             }
             // The preset and layout fast paths only understand ASCII.
             let mut pattern = (*pattern).clone();
@@ -683,7 +683,7 @@ pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
                 }
                 if pattern.iso_week {
                     names.week =
-                        javawc::wasm::archive_runtime::chrono::week::Rule::new(1, 4).unwrap();
+                        unjw::wasm::archive_runtime::chrono::week::Rule::new(1, 4).unwrap();
                 }
                 Program {
                     localized: None,

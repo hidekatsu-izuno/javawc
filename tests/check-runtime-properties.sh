@@ -2,7 +2,7 @@
 # Inspect the linked CLI and an application that uses every bundled settings file.
 set -euo pipefail
 cd "$(dirname "$0")/.."
-cli=target/debug/javawc-cli
+cli=target/debug/unjw
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 cat > "$work/Settings.java" <<'JAVA'

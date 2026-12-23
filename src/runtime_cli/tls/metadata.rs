@@ -220,7 +220,7 @@ pub(super) fn pending_cipher(ssl: &SslRef) -> Option<&SslCipherRef> {
 }
 
 fn early_negotiation(ssl: &SslRef, offer: &ClientOffer) -> Option<(&'static str, &'static str)> {
-    use javawc::wasm::archive_runtime::crypto as jca;
+    use unjw::wasm::archive_runtime::crypto as jca;
 
     const MIN_PROTOCOL: c_int = 130;
     const MAX_PROTOCOL: c_int = 131;
@@ -353,7 +353,7 @@ impl Handshake {
                 };
                 let mut schemes = None;
                 let mut requested = Vec::new();
-                let mut protocols = javawc::wasm::archive_runtime::crypto::TLS_1_2;
+                let mut protocols = unjw::wasm::archive_runtime::crypto::TLS_1_2;
                 while !extensions.0.is_empty() {
                     let Some((id, extension)) = extensions.extension() else {
                         return;
@@ -402,7 +402,7 @@ fn client_hello(bytes: &[u8]) -> Option<(&[[u8; 2]], Wire<'_>)> {
 }
 
 fn offered_protocols(bytes: &[u8]) -> i32 {
-    use javawc::wasm::archive_runtime::crypto as jca;
+    use unjw::wasm::archive_runtime::crypto as jca;
     let Some(versions) = Wire(bytes).vector8() else {
         return 0;
     };

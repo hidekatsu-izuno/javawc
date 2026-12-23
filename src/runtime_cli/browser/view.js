@@ -277,7 +277,7 @@ function bindDrag(node, id) {
       if (e.target !== node || node.inert) return;
       e.stopPropagation();
       localDrag = {source, id};
-      e.dataTransfer.setData("application/x-javawc-local", "1");
+      e.dataTransfer.setData("application/x-unjw-local", "1");
       e.dataTransfer.effectAllowed = ["none", "copy", "move", "copyMove"][source];
       notify(e, 1, choose(e, source));
     });
@@ -293,7 +293,7 @@ function bindDrag(node, id) {
     if (node.inert) return;
     if (e.type === "dragleave" && e.relatedTarget && node.contains(e.relatedTarget)) return;
     const types = e.dataTransfer.types;
-    const local = localDrag && types.includes("application/x-javawc-local");
+    const local = localDrag && types.includes("application/x-unjw-local");
     if (!local && (!types.includes("text/plain") || types.includes("Files"))) return;
     const action = choose(e, target & (local ? localDrag.source : 1));
     if (!action) return;
@@ -1128,8 +1128,8 @@ function update(message) {
   }
   if (kind === "frame") {
     node.classList.toggle("active", checked === "true");
-    node.querySelector("h2").textContent = name || value || "JavaWC";
-    if (checked === "true") document.title = value || "JavaWC";
+    node.querySelector("h2").textContent = name || value || "unjw";
+    if (checked === "true") document.title = value || "unjw";
   }
   if (kind === "menu") {
     if (node.firstChild.textContent !== value) node.firstChild.textContent = value;

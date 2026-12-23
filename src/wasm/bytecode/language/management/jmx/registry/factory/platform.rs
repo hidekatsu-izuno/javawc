@@ -61,7 +61,7 @@ fn beans(release: u16) -> [Bean; 9] {
         Bean {
             name: "BufferPool",
             implementation: Management::BufferPoolBean,
-            reported: "javawc.internal.BufferPoolMXBean",
+            reported: "unjw.internal.BufferPoolMXBean",
         },
         Bean {
             name: "MemoryPool",

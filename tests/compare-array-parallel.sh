@@ -5,10 +5,10 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
-cli=${JAVAWC_CLI:-target/debug/javawc-cli}
+cli=${UNJW_CLI:-target/debug/unjw}
 javac --release 8 -Xlint:-options -d "$work/classes" tests/fixtures/ArrayParallelProbe.java
 jar cfe "$work/probe.jar" ArrayParallelProbe -C "$work/classes" .
-if (( $# == 0 )); then set -- "${JAVAWC_REFERENCE_JAVA:-java}"; fi
+if (( $# == 0 )); then set -- "${UNJW_REFERENCE_JAVA:-java}"; fi
 for java in "$@"; do
     version=$("$java" -XshowSettings:properties -version 2>&1 |
         awk '/java.specification.version =/ { sub(/^1\./, "", $3); print $3 }')
@@ -21,7 +21,7 @@ for java in "$@"; do
             -jar "$work/probe.jar" reference >"$work/reference"
         grep '^result ' "$work/reference" >"$work/expected"
         diff -u "$work/expected" "$work/actual"
-        echo "Java $version (JDK parallelism $parallelism / javawc)"
+        echo "Java $version (JDK parallelism $parallelism / unjw)"
         paste "$work/reference" "$work/guest"
         # Some reference VMs stop making progress after a comparator throws.
         # Keep the diagnostic separate and never accept a timeout in the guest.

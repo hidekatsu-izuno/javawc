@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 set -euo pipefail
 cd "$(dirname "$0")/.."
-cli=${JAVAWC_CLI:-target/debug/javawc-cli}
-ref=${JAVAWC_REFERENCE_JAVA:-java}
+cli=${UNJW_CLI:-target/debug/unjw}
+ref=${UNJW_REFERENCE_JAVA:-java}
 version=$("$ref" -XshowSettings:properties -version 2>&1 |
     awk '/java.specification.version =/ {sub(/^1\./, "", $3); print $3}')
 dir=$(mktemp -d)

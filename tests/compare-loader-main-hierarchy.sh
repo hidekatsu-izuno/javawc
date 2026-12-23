@@ -2,8 +2,8 @@
 # A single deployment selects a different runtime-defined entry for each launch.
 set -euo pipefail
 cd "$(dirname "$0")/.."
-cli=${JAVAWC_CLI:-target/debug/javawc-cli}
-java=${JAVAWC_REFERENCE_JAVA:-java}
+cli=${UNJW_CLI:-target/debug/unjw}
+java=${UNJW_REFERENCE_JAVA:-java}
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 cat >"$work/Loader.java" <<'JAVA'

@@ -544,7 +544,7 @@ impl Resources {
                     (std::cmp::Reverse(e.tail.specificity()), e.tail.clone())
                 });
             }
-            let name = format!("javawc/rest/Resource{id}");
+            let name = format!("unjw/rest/Resource{id}");
             generated.insert(
                 name.clone(),
                 servlet(&name, release, path.ends_with("/*"), &endpoints)?,

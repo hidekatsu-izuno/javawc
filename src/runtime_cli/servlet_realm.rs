@@ -49,11 +49,11 @@ impl Realm {
 
     pub(super) fn link(linker: &mut Linker<HostState>) -> Result<()> {
         let mut root = linker.root();
-        root.func_wrap("javawc-servlet-realm-begin", |mut store, (len,): (i32,)| {
+        root.func_wrap("unjw-servlet-realm-begin", |mut store, (len,): (i32,)| {
             Ok((store.data_mut().realm.begin(len),))
         })?;
         root.func_wrap(
-            "javawc-servlet-realm-write-byte",
+            "unjw-servlet-realm-write-byte",
             |mut store, (index, byte): (i32, i32)| {
                 if let Some(slot) = store.data_mut().realm.input.get_mut(index as usize) {
                     *slot = byte as u8;
@@ -62,11 +62,11 @@ impl Realm {
             },
         )?;
         root.func_wrap(
-            "javawc-servlet-realm-verify",
+            "unjw-servlet-realm-verify",
             |mut store, (separator,): (i32,)| Ok((store.data_mut().realm.verify(separator),)),
         )?;
         root.func_wrap(
-            "javawc-servlet-realm-read-byte",
+            "unjw-servlet-realm-read-byte",
             |store, (index,): (i32,)| {
                 Ok((store
                     .data()

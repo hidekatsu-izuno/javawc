@@ -2,7 +2,7 @@
 
 use std::{collections::HashMap, mem};
 
-use javawc::wasm::archive_runtime::{
+use unjw::wasm::archive_runtime::{
     Import, MODULE,
     method_metadata::{INVOCATION_DETAILS, Query},
 };

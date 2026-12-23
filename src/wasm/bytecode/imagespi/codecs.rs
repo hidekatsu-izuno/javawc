@@ -161,7 +161,7 @@ pub(super) fn install<R: Read + Seek>(
         }
         c.extend([
             W::LocalGet(list),
-            W::Call(concat::word("JavaWC", l)),
+            W::Call(concat::word("unjw", l)),
             W::Call(concat::word("1.0", l)),
         ]);
         strings(f.names, l, c)?;
@@ -169,9 +169,9 @@ pub(super) fn install<R: Read + Seek>(
         strings(f.mime, l, c)?;
         c.push(W::Call(concat::word(
             if read {
-                "javawc.internal.CodecReader"
+                "unjw.internal.CodecReader"
             } else {
-                "javawc.internal.CodecWriter"
+                "unjw.internal.CodecWriter"
             },
             l,
         )));

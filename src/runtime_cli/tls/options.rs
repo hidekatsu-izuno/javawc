@@ -1,7 +1,7 @@
 use std::sync::LazyLock;
 
 use foreign_types::ForeignType;
-use javawc::wasm::archive_runtime::crypto as jca;
+use unjw::wasm::archive_runtime::crypto as jca;
 use openssl::{
     error::ErrorStack,
     ex_data::Index,

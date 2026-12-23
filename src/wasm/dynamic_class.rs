@@ -119,19 +119,19 @@ impl ClassMetadata {
         )
     }
 
-    pub const EXPORT: &str = "javawc.reflection/class";
+    pub const EXPORT: &str = "unjw.reflection/class";
 }
 
 pub fn reflection_export(owner: Owner, query: ReflectionQuery) -> String {
-    format!("javawc.reflection/{}/{}", owner.class(), query as i32)
+    format!("unjw.reflection/{}/{}", owner.class(), query as i32)
 }
 
 pub fn component_annotation_export(query: ReflectionQuery) -> String {
-    format!("javawc.reflection/record-component/{}", query as i32)
+    format!("unjw.reflection/record-component/{}", query as i32)
 }
 
 pub fn class_annotation_export(query: ReflectionQuery) -> String {
-    format!("javawc.reflection/class-annotation/{}", query as i32)
+    format!("unjw.reflection/class-annotation/{}", query as i32)
 }
 
 pub type LinkedFinalMethods = std::collections::BTreeMap<i32, FinalMethodClass>;
@@ -279,7 +279,7 @@ pub(crate) fn can_override(access: u16, name: &str) -> bool {
 pub const CLASS_ID_BASE: i32 = 1 << 30;
 pub const SHARED_MIRROR_BASE: i32 = 1 << 29;
 pub const PROXY_MIRROR_BASE: i32 = 1 << 28;
-pub const PROXY_NAMESPACE: &str = "javawc.proxy-namespace";
+pub const PROXY_NAMESPACE: &str = "unjw.proxy-namespace";
 pub const PROXY_ORIGIN: u32 = 1;
 pub const FIELD_ID_LIMIT: i32 = -(1 << 30);
 // A transient Field with this ID accesses storage in its originating Wasm image.
@@ -312,8 +312,8 @@ pub const THROWABLE_DETAIL: u32 = 2;
 pub const CLASS_LOADER_SCOPE: u32 = 0;
 pub const CLASS_LOADER_NAME: u32 = 3;
 
-pub const LAMBDA_PROXY_HANDLER: &str = "javawc/internal/LambdaProxyHandler";
-pub const HANDLE_PROXY_HANDLER: &str = "javawc/internal/MethodHandleProxyHandler";
+pub const LAMBDA_PROXY_HANDLER: &str = "unjw/internal/LambdaProxyHandler";
+pub const HANDLE_PROXY_HANDLER: &str = "unjw/internal/MethodHandleProxyHandler";
 pub const SYSTEM_LOADER_GLOBAL: &str = "java/lang/ClassLoader/system";
 pub const PLATFORM_LOADER_GLOBAL: &str = "java/lang/ClassLoader/platform";
 pub const ABSTRACT_ACCESS: u16 = crate::java::classfile::ABSTRACT;
@@ -327,17 +327,17 @@ pub const PUBLIC_DECLARING_CLASS: i32 = 1 << 16;
 pub const DECLARING_CLASS_MAJOR_SHIFT: i32 = 17;
 pub const PARAMETER_NAME_PRESENT: i32 = 1 << 16;
 pub const PRIMITIVE_DESCRIPTORS: &[u8] = b"ZBSCIJFD";
-pub const INITIALIZER: &str = "javawc.initialize-defined-class";
-pub const OBJECT_ALLOCATOR: &str = "javawc.allocate-defined-object";
-pub const CONSTRUCTOR_MODULE: &str = "javawc.defined-constructor";
-pub const CONSTRUCTOR_ACCESS: &str = "javawc.check-constructor-access";
+pub const INITIALIZER: &str = "unjw.initialize-defined-class";
+pub const OBJECT_ALLOCATOR: &str = "unjw.allocate-defined-object";
+pub const CONSTRUCTOR_MODULE: &str = "unjw.defined-constructor";
+pub const CONSTRUCTOR_ACCESS: &str = "unjw.check-constructor-access";
 pub const MISSING_CONSTRUCTOR: i32 = 1;
 pub const INACCESSIBLE_CONSTRUCTOR: i32 = 2;
 pub const CONSTRUCTOR_LOADER_CONSTRAINT: i32 = 3;
-pub const FIELD_MODULE: &str = "javawc.symbolic-field";
-pub const THROW_FIELD_LINKAGE: &str = "javawc.throw-field-linkage";
-pub const INVOCATION_MODULE: &str = "javawc.symbolic-invocation";
-pub const INVOCATION_ENTRY: &str = "javawc.invoke-symbolic-method";
+pub const FIELD_MODULE: &str = "unjw.symbolic-field";
+pub const THROW_FIELD_LINKAGE: &str = "unjw.throw-field-linkage";
+pub const INVOCATION_MODULE: &str = "unjw.symbolic-invocation";
+pub const INVOCATION_ENTRY: &str = "unjw.invoke-symbolic-method";
 
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 pub enum InvocationKind {
@@ -379,9 +379,9 @@ pub struct Invocation<'a> {
     pub interface: bool,
 }
 
-pub const RUNTIME_PROXY_FACTORY: &str = "javawc.runtime-proxy-factory";
-pub const RUNTIME_PROXY_TYPES: &str = "javawc.runtime-proxy-types";
-pub const PROXY_DEFAULT_ENTRY: &str = "javawc.proxy-default";
+pub const RUNTIME_PROXY_FACTORY: &str = "unjw.runtime-proxy-factory";
+pub const RUNTIME_PROXY_TYPES: &str = "unjw.runtime-proxy-types";
+pub const PROXY_DEFAULT_ENTRY: &str = "unjw.proxy-default";
 
 #[derive(Clone, Copy)]
 pub struct ProxyDefault<'a> {
@@ -485,32 +485,32 @@ impl FieldOperation {
 }
 
 pub fn constructor_export(descriptor: &str) -> String {
-    format!("javawc.construct/{descriptor}")
+    format!("unjw.construct/{descriptor}")
 }
 
-pub const RESOLVE_LINKAGE_CLASS: &str = "javawc.resolve-linkage-class";
-pub const RESOLVE_ARCHIVE_CLASS: &str = "javawc.resolve-archive-class";
-pub const ARCHIVE_CLASS_ANNOTATIONS: &str = "javawc.archive-class-annotations";
-pub const VERIFY_HANDLER_TYPE: &str = "javawc.verify-handler-type";
-pub const LOAD_VERIFICATION_CLASS: &str = "javawc.load-verification-class";
-pub const LOAD_SYMBOLIC_CLASS: &str = "javawc.load-symbolic-class";
-pub const RESOLUTION_THROWABLE: &str = "javawc.resolution-throwable";
-pub const THROW_VERIFY_ERROR: &str = "javawc.throw-verify-error";
-pub const CLASS_DATA_ELEMENT: &str = "javawc.class-data-element";
-pub const STATE_MODULE: &str = "javawc.defined-class-state";
-pub const BUILTIN_STATE_MODULE: &str = "javawc.builtin-state";
+pub const RESOLVE_LINKAGE_CLASS: &str = "unjw.resolve-linkage-class";
+pub const RESOLVE_ARCHIVE_CLASS: &str = "unjw.resolve-archive-class";
+pub const ARCHIVE_CLASS_ANNOTATIONS: &str = "unjw.archive-class-annotations";
+pub const VERIFY_HANDLER_TYPE: &str = "unjw.verify-handler-type";
+pub const LOAD_VERIFICATION_CLASS: &str = "unjw.load-verification-class";
+pub const LOAD_SYMBOLIC_CLASS: &str = "unjw.load-symbolic-class";
+pub const RESOLUTION_THROWABLE: &str = "unjw.resolution-throwable";
+pub const THROW_VERIFY_ERROR: &str = "unjw.throw-verify-error";
+pub const CLASS_DATA_ELEMENT: &str = "unjw.class-data-element";
+pub const STATE_MODULE: &str = "unjw.defined-class-state";
+pub const BUILTIN_STATE_MODULE: &str = "unjw.builtin-state";
 pub const SYNTHETIC_TRANSFERS: &str = "synthetic-transfers";
-pub const SYNTHETIC_PROBE_MODULE: &str = "javawc.synthetic-receiver";
-pub const SYNTHETIC_INVOKE_MODULE: &str = "javawc.synthetic-dispatch";
+pub const SYNTHETIC_PROBE_MODULE: &str = "unjw.synthetic-receiver";
+pub const SYNTHETIC_INVOKE_MODULE: &str = "unjw.synthetic-dispatch";
 pub const EXCEPTION_TAG: &str = "exception";
 pub const THREAD_CALLBACK: &str = "java/lang/Thread/callback";
 pub const THREAD_PAUSE_TAG: &str = "thread-pause";
-pub const DISPATCH_MODULE: &str = "javawc.defined-class-dispatch";
-pub const THROWABLE_NAME: &str = "javawc.defined-throwable-name";
-pub const OBJECT_CLASS: &str = "javawc.object-class";
-pub const PORTABLE_BUILTINS: &str = "javawc.portable-builtins";
-pub const SHARED_CLASS_MIRRORS: &str = "javawc.shared-class-mirrors-v1";
-pub const SHARED_BUILTIN_STATE: &str = "javawc.shared-builtin-state-v1";
+pub const DISPATCH_MODULE: &str = "unjw.defined-class-dispatch";
+pub const THROWABLE_NAME: &str = "unjw.defined-throwable-name";
+pub const OBJECT_CLASS: &str = "unjw.object-class";
+pub const PORTABLE_BUILTINS: &str = "unjw.portable-builtins";
+pub const SHARED_CLASS_MIRRORS: &str = "unjw.shared-class-mirrors-v1";
+pub const SHARED_BUILTIN_STATE: &str = "unjw.shared-builtin-state-v1";
 
 /// Objects whose operations depend on the originating archive's resource table.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -553,157 +553,157 @@ pub const LOADER_CALLBACKS: &[LoaderCallback] = {
             Loader,
             "getResourceAsStream",
             "(Ljava/lang/String;)Ljava/io/InputStream;",
-            "javawc.loader.stream",
+            "unjw.loader.stream",
             None,
         ),
         callback(
             Loader,
             "getResource",
             "(Ljava/lang/String;)Ljava/net/URL;",
-            "javawc.loader.resource",
+            "unjw.loader.resource",
             Some(Url),
         ),
         callback(
             Loader,
             "getResources",
             "(Ljava/lang/String;)Ljava/util/Enumeration;",
-            "javawc.loader.resources",
+            "unjw.loader.resources",
             Some(Enumeration),
         ),
         callback(
             Loader,
             "findResource",
             "(Ljava/lang/String;)Ljava/net/URL;",
-            "javawc.loader.find-resource",
+            "unjw.loader.find-resource",
             Some(Url),
         ),
         callback(
             Loader,
             "findResources",
             "(Ljava/lang/String;)Ljava/util/Enumeration;",
-            "javawc.loader.find-resources",
+            "unjw.loader.find-resources",
             Some(Enumeration),
         ),
         callback(
             Loader,
             "loadClass",
             "(Ljava/lang/String;)Ljava/lang/Class;",
-            "javawc.loader.load",
+            "unjw.loader.load",
             None,
         ),
         callback(
             Loader,
             "loadClass",
             "(Ljava/lang/String;Z)Ljava/lang/Class;",
-            "javawc.loader.resolve",
+            "unjw.loader.resolve",
             None,
         ),
         callback(
             Enumeration,
             "hasMoreElements",
             "()Z",
-            "javawc.loader.has-more",
+            "unjw.loader.has-more",
             None,
         ),
         callback(
             Enumeration,
             "nextElement",
             "()Ljava/lang/Object;",
-            "javawc.loader.next",
+            "unjw.loader.next",
             Some(Url),
         ),
         callback(
             Url,
             "openStream",
             "()Ljava/io/InputStream;",
-            "javawc.loader.url-stream",
+            "unjw.loader.url-stream",
             None,
         ),
         callback(
             Url,
             "openConnection",
             "()Ljava/net/URLConnection;",
-            "javawc.loader.url-connection",
+            "unjw.loader.url-connection",
             Some(Connection),
         ),
         callback(
             Url,
             "getPath",
             "()Ljava/lang/String;",
-            "javawc.loader.url-path",
+            "unjw.loader.url-path",
             None,
         ),
         callback(
             Url,
             "getFile",
             "()Ljava/lang/String;",
-            "javawc.loader.url-file",
+            "unjw.loader.url-file",
             None,
         ),
         callback(
             Url,
             "getProtocol",
             "()Ljava/lang/String;",
-            "javawc.loader.url-protocol",
+            "unjw.loader.url-protocol",
             None,
         ),
         callback(
             Url,
             "toExternalForm",
             "()Ljava/lang/String;",
-            "javawc.loader.url-external",
+            "unjw.loader.url-external",
             None,
         ),
         callback(
             Url,
             "toString",
             "()Ljava/lang/String;",
-            "javawc.loader.url-string",
+            "unjw.loader.url-string",
             None,
         ),
         callback(
             Connection,
             "getInputStream",
             "()Ljava/io/InputStream;",
-            "javawc.loader.connection-stream",
+            "unjw.loader.connection-stream",
             None,
         ),
         callback(
             Connection,
             "getContentLength",
             "()I",
-            "javawc.loader.connection-length",
+            "unjw.loader.connection-length",
             None,
         ),
         callback(
             Connection,
             "getContentLengthLong",
             "()J",
-            "javawc.loader.connection-long-length",
+            "unjw.loader.connection-long-length",
             None,
         ),
-        callback(Connection, "connect", "()V", "javawc.loader.connect", None),
+        callback(Connection, "connect", "()V", "unjw.loader.connect", None),
         callback(
             Connection,
             "getURL",
             "()Ljava/net/URL;",
-            "javawc.loader.connection-url",
+            "unjw.loader.connection-url",
             Some(Url),
         ),
     ]
 };
 
-pub const STANDARD_STREAM_DELEGATE: &str = "javawc.standard-stream-delegate";
-pub const BUILTIN_RECEIVER_MODULE: &str = "javawc.builtin-receiver";
-pub const VIRTUAL_RECEIVER_MODULE: &str = "javawc.virtual-builtin-receiver";
+pub const STANDARD_STREAM_DELEGATE: &str = "unjw.standard-stream-delegate";
+pub const BUILTIN_RECEIVER_MODULE: &str = "unjw.builtin-receiver";
+pub const VIRTUAL_RECEIVER_MODULE: &str = "unjw.virtual-builtin-receiver";
 pub const BUILTIN_RECEIVER_ID: i32 = -1;
-pub const BUILTIN_DISPATCH_MODULE: &str = "javawc.builtin-dispatch";
+pub const BUILTIN_DISPATCH_MODULE: &str = "unjw.builtin-dispatch";
 /// One host entry for an open virtual call. The registered mirror selects
 /// the portable implementation or the defining application image.
-pub const VIRTUAL_DISPATCH_MODULE: &str = "javawc.virtual-dispatch";
-pub const APPLICATION_BUILTIN_DISPATCH_MODULE: &str = "javawc.application-builtin-dispatch";
-pub const BUILTIN_DISPATCH_ENTRY: &str = "javawc.invoke-builtin";
-pub const UNBOX_ARGUMENT: &str = "javawc.unbox-defined-argument";
+pub const VIRTUAL_DISPATCH_MODULE: &str = "unjw.virtual-dispatch";
+pub const APPLICATION_BUILTIN_DISPATCH_MODULE: &str = "unjw.application-builtin-dispatch";
+pub const BUILTIN_DISPATCH_ENTRY: &str = "unjw.invoke-builtin";
+pub const UNBOX_ARGUMENT: &str = "unjw.unbox-defined-argument";
 pub const REMAP_SERVLET: i32 = 1;
 pub const INSTANCE_MEMBERS: i32 = 2;
 pub const HIDDEN: i32 = 4;
@@ -825,7 +825,7 @@ pub struct LinkedClass<'a> {
 }
 
 pub fn callback_export(key: &str) -> String {
-    format!("javawc.callback/{key}")
+    format!("unjw.callback/{key}")
 }
 
 #[derive(Clone)]
@@ -889,7 +889,7 @@ impl LinkedNames {
             } else if collisions.contains(name) {
                 // A dot is forbidden inside a JVM internal class name. The
                 // compiler's aliases stay private and retain the JVM package.
-                let qualified = format!("{name}.javawc.{id}");
+                let qualified = format!("{name}.unjw.{id}");
                 names.originals.insert(qualified.clone(), name.into());
                 names.qualified.insert(id, qualified);
             }
@@ -934,7 +934,7 @@ impl LinkedNames {
 }
 
 pub fn special_export(id: i32, name: &str, descriptor: &str) -> String {
-    format!("javawc.special/{id}/{name}{descriptor}")
+    format!("unjw.special/{id}/{name}{descriptor}")
 }
 
 pub fn method_export(id: i32, name: &str, descriptor: &str) -> String {
@@ -943,7 +943,7 @@ pub fn method_export(id: i32, name: &str, descriptor: &str) -> String {
 
 pub fn field_export(id: i32, index: usize, write: bool) -> String {
     format!(
-        "javawc.field/{id}/{index}/{}",
+        "unjw.field/{id}/{index}/{}",
         if write { "set" } else { "get" }
     )
 }
@@ -953,7 +953,7 @@ pub fn archive_method_export(key: &[u8; 32], name: &str, descriptor: &str) -> St
 }
 
 pub fn archive_global_export(key: &[u8; 32], field: &str) -> String {
-    format!("javawc.class-state/{}/{field}", binding_member(key))
+    format!("unjw.class-state/{}/{field}", binding_member(key))
 }
 
 /// The suffix identifies a definition, even when several share the same bytes.

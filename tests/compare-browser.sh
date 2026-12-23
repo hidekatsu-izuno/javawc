@@ -2,7 +2,7 @@
 # Compile separate CLI and Web AWT artifacts from the same classes.
 set -euo pipefail
 cd "$(dirname "$0")/.."
-cli=${JAVAWC_CLI:-target/debug/javawc-cli}
+cli=${UNJW_CLI:-target/debug/unjw}
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 mkdir "$work/classes"
@@ -89,7 +89,7 @@ if [[ ${1:-} != --widgets ]]; then
         diff -u "$work/expected" "$work/actual"
     done
     python3 tests/fixtures/serve_browser.py "$cli" "$work" frames input text actions menuaccess styles transfer keys provider applet focus pointer buffers windowstate events session paintwheel synclayout controls cards direction menus cardlayout gridbag menubar layouts counter counterApplet main
-    if [[ -n ${JAVAWC_CHROMIUM:-} ]]; then
+    if [[ -n ${UNJW_CHROMIUM:-} ]]; then
         node tests/fixtures/browser_dom.cjs "$cli" "$work" session
     fi
     exit 0
@@ -127,6 +127,6 @@ if "$cli" run "$work/applet.wasm" -- invalid > "$work/out" 2>&1; then
 fi
 grep -Fq 'Web deployments do not accept' "$work/out"
 python3 tests/fixtures/serve_browser.py "$cli" "$work"
-if [[ -n ${JAVAWC_CHROMIUM:-} ]]; then
+if [[ -n ${UNJW_CHROMIUM:-} ]]; then
     node tests/fixtures/browser_dom.cjs "$cli" "$work"
 fi

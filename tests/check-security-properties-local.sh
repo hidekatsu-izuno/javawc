@@ -14,7 +14,7 @@ import sys
 import threading
 
 work = Path(sys.argv[1])
-cli = 'target/debug/javawc-cli'
+cli = 'target/debug/unjw'
 inputs = work / 'config'
 inputs.mkdir()
 app = work / 'app.wasm'

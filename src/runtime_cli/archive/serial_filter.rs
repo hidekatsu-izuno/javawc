@@ -1,5 +1,5 @@
 //! Compile ObjectInputFilter rules once per Java filter instance.
-use javawc::wasm::archive_runtime::{self as abi, Import};
+use unjw::wasm::archive_runtime::{self as abi, Import};
 use wasmtime::{Caller, ExternRef, Linker, Result, Rooted, Val, error::Context};
 
 use super::{

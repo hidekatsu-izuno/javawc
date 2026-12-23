@@ -2,7 +2,7 @@
 
 use std::collections::HashMap;
 
-use javawc::wasm::archive_runtime::{self as abi, Import};
+use unjw::wasm::archive_runtime::{self as abi, Import};
 use wasmtime::error::Context;
 use wasmtime::{
     AsContextMut, Caller, EqRef, Extern, Global, Linker, OwnedRooted, Result, Rooted, StructRef,
@@ -11,8 +11,8 @@ use wasmtime::{
 
 use super::archive::Runtime;
 
-pub(super) const MODULE: &str = "javawc.vm.finalization";
-const OWNER: &str = "javawc.vm.finalizer-owner";
+pub(super) const MODULE: &str = "unjw.vm.finalization";
+const OWNER: &str = "unjw.vm.finalizer-owner";
 
 struct Registration {
     owner: i64,

@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 cd "$(dirname "$0")/.."
-cli=${JAVAWC_CLI:-target/debug/javawc-cli}
+cli=${UNJW_CLI:-target/debug/unjw}
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 probe=ImageReaderRegionProbe
@@ -36,7 +36,7 @@ elif [[ ${1:-} == --gray-key ]]; then
     shift
     probe=ImageGrayKeyProbe
 fi
-if (( $# == 0 )); then set -- "${JAVAWC_REFERENCE_JAVA:-java}"; fi
+if (( $# == 0 )); then set -- "${UNJW_REFERENCE_JAVA:-java}"; fi
 javac --release 8 -Xlint:-options -d "$work/classes" "tests/fixtures/$probe.java"
 jar cfe "$work/app.jar" "$probe" -C "$work/classes" .
 if [[ $probe == ImageBmpRasterProbe ]]; then
@@ -61,7 +61,7 @@ for java in "$@"; do
         "$cli" run --allow-dir "$ref::." "$work/app.wasm" -- read "${formats[@]}" >"$work/actual"
         diff -u "$work/expected" "$work/actual"
         # Some JDK writers use backing storage coordinates on wrapped images.
-        # Compare javawc with a dense copy of the same visible pixels instead.
+        # Compare unjw with a dense copy of the same visible pixels instead.
         "$java" -Djava.awt.headless=true -jar "$work/app.jar" normalized "${formats[@]}" >"$work/expected"
         "$cli" run "$work/app.wasm" -- wrapped "${formats[@]}" >"$work/actual"
         diff -u "$work/expected" "$work/actual"
@@ -100,7 +100,7 @@ for java in "$@"; do
             "$cli" run "$work/app.wasm" -- rle-basic >"$work/actual"
             diff -u "$work/expected" "$work/actual"
             # The Java 8 guest also accepts newer BMP headers and RLE streams.
-            reference=${JAVAWC_BMP_REFERENCE_JAVA:-$(dirname "$(readlink -f "$(command -v javac)")")/java}
+            reference=${UNJW_BMP_REFERENCE_JAVA:-$(dirname "$(readlink -f "$(command -v javac)")")/java}
         fi
         for test in rle extensions; do
             "$reference" -Djava.awt.headless=true -jar "$work/app.jar" "$test" >"$work/expected"
@@ -119,7 +119,7 @@ for java in "$@"; do
     fi
     reference_args=("${formats[@]}")
     if [[ $probe == ImageBmpDestinationProbe ]]; then
-        # The JDK BMP reader can corrupt unlike rasters. Compare javawc
+        # The JDK BMP reader can corrupt unlike rasters. Compare unjw
         # against an ordinary JDK decode followed by BufferedImage.setRGB.
         reference_args=(converted)
     fi

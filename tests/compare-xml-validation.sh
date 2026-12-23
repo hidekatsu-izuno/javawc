@@ -2,10 +2,10 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 source tests/xsd-reference.sh
-cli=${JAVAWC_CLI:-target/debug/javawc-cli}
+cli=${UNJW_CLI:-target/debug/unjw}
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
-if (( $# == 0 )); then set -- "${JAVAWC_REFERENCE_JAVA:-java}"; fi
+if (( $# == 0 )); then set -- "${UNJW_REFERENCE_JAVA:-java}"; fi
 for probe in XmlValidationProbe XmlValidationDomProbe XmlValidationSaxProbe XmlValidationReaderProbe XmlValidationEntityProbe XmlValidationLocationProbe XmlValidationStaxProbe XmlValidationResolverProbe XmlValidationRedefineProbe XmlValidationHttpResultProbe XmlValidationDynamicProbe XmlValidationChildProbe XmlValidationReuseProbe XmlValidationSettingsProbe XmlValidationHandlerProbe XmlValidationEventsProbe XmlValidationSequenceProbe XmlValidationAllProbe XmlValidationContentProbe XmlValidationBaseProbe XmlValidationNilProbe XmlValidationProviderProbe; do
     sources=("tests/fixtures/$probe.java")
     if [[ $probe == XmlValidationStaxProbe ]]; then

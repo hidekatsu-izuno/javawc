@@ -9,7 +9,7 @@ use std::{
 };
 
 use hyper::body::Bytes;
-use javawc::wasm::archive_runtime::{self as abi, Import};
+use unjw::wasm::archive_runtime::{self as abi, Import};
 use tokio::sync::{Notify, watch};
 use wasmtime::{
     ArrayRef, AsContextMut, Caller, EqRef, Extern, ExternRef, Linker, OwnedRooted, Result,

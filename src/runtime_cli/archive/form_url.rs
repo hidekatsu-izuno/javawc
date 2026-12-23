@@ -1,6 +1,6 @@
 //! Java form encoding and release-specific percent escape decoding.
 
-use javawc::{
+use unjw::{
     java::identifier::digit_value,
     wasm::archive_runtime::{Import, MODULE, form_url as abi},
 };
@@ -155,7 +155,7 @@ pub(super) fn link<T: 'static>(
 // explicit name. COMPAT selects the native UTF-8 encoding of the guest.
 fn default_encoding(runtime: &Runtime, release: i32) -> Option<Encoding> {
     if release == 21 && runtime.startup_charset.is_none() {
-        let key = format!("{}file.encoding", javawc::wasm::SYSTEM_PROPERTY_ENV_PREFIX);
+        let key = format!("{}file.encoding", unjw::wasm::SYSTEM_PROPERTY_ENV_PREFIX);
         if runtime
             .environment
             .get(&key)

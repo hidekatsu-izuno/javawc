@@ -12,7 +12,7 @@ use super::{
     WasiSocketsCtxView, abi, borrow,
 };
 
-pub(in crate::runtime_cli) const INTERFACE: &str = "javawc:runtime/network@0.16.0";
+pub(in crate::runtime_cli) const INTERFACE: &str = "unjw:runtime/network@0.16.0";
 
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub(super) enum Name {

@@ -66,7 +66,7 @@ impl Class {
     pub(super) fn name(self) -> &'static str {
         match self {
             Configuration => "javax/security/auth/login/Configuration",
-            ConfigImpl => "javawc/internal/LoginConfiguration",
+            ConfigImpl => "unjw/internal/LoginConfiguration",
             ConfigSpi => "javax/security/auth/login/ConfigurationSpi",
             Parameters => "javax/security/auth/login/Configuration$Parameters",
             Entry => "javax/security/auth/login/AppConfigurationEntry",

@@ -1,6 +1,6 @@
 use std::net::{Ipv4Addr, Ipv6Addr};
 
-use javawc::wasm::archive_runtime::{self as abi, Import, uri};
+use unjw::wasm::archive_runtime::{self as abi, Import, uri};
 use wasmtime::{Caller, Linker, Result, error::Context};
 
 use super::http::{GuestArray, char_array, units};

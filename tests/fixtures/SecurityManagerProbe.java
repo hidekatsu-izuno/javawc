@@ -33,7 +33,7 @@ public final class SecurityManagerProbe {
                 + " " + (direct.getSecurityContext() instanceof AccessControlContext)
                 + " " + (direct.getThreadGroup() == Thread.currentThread().getThreadGroup()));
 
-        RuntimePermission permission = new RuntimePermission("javawc.manager.explicit");
+        RuntimePermission permission = new RuntimePermission("unjw.manager.explicit");
         PermissionCollection collection = permission.newPermissionCollection();
         collection.add(permission);
         ProtectionDomain domain = new ProtectionDomain(null, collection);

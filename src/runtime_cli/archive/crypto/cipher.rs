@@ -3,7 +3,7 @@
 use crate::runtime_cli::MutexExt;
 mod parameters;
 
-use javawc::wasm::archive_runtime::{self as abi, Import, crypto::cipher as jce};
+use unjw::wasm::archive_runtime::{self as abi, Import, crypto::cipher as jce};
 use openssl::{
     cipher::{Cipher, CipherRef},
     cipher_ctx::{CipherCtx, CipherCtxRef},

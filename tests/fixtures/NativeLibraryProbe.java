@@ -38,7 +38,7 @@ public final class NativeLibraryProbe {
         System.out.println(Modifier.isNative(System.class
                 .getDeclaredMethod("mapLibraryName", String.class).getModifiers()));
 
-        String missing = "javawc_native_library_missing";
+        String missing = "unjw_native_library_missing";
         for (String name : new String[] { null, "", missing, "../" + missing, "name\\with\\backslash" }) {
             load("System.loadLibrary", name, System::loadLibrary);
             load("Runtime.loadLibrary", name, runtime::loadLibrary);
@@ -56,7 +56,7 @@ public final class NativeLibraryProbe {
         System.out.println("preserved code unit|" + (int) System.mapLibraryName("A\uD800B")
                 .charAt(System.mapLibraryName("A").indexOf('A') + 1));
 
-        System.setProperty("java.library.path", "/javawc-mutated");
+        System.setProperty("java.library.path", "/unjw-mutated");
         load("startup path", missing, System::loadLibrary);
 
         CRC32 crc = new CRC32();

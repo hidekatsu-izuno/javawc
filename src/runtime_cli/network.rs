@@ -22,16 +22,16 @@ pub(in crate::runtime_cli) use access::{
     permits_host, unrestricted,
 };
 
-pub(super) const CORE_MODULE: &str = "javawc:runtime/network";
-pub(super) const COMPONENT_INTERFACE: &str = "javawc:runtime/network@0.1.0";
-pub(super) const HOSTNAME_INTERFACE: &str = "javawc:runtime/network@0.2.0";
-pub(super) const LOOKUP_INTERFACE: &str = "javawc:runtime/network@0.3.0";
-pub(super) const REACHABILITY_INTERFACE: &str = "javawc:runtime/network@0.4.0";
-pub(super) const INTERFACES_INTERFACE: &str = "javawc:runtime/network@0.5.0";
-pub(super) const INTERFACE_PROPERTIES: &str = "javawc:runtime/network@0.6.0";
-pub(super) const PORT_RANGE_INTERFACE: &str = "javawc:runtime/network@0.7.0";
-pub(super) const DNS_CONFIGURATION_INTERFACE: &str = "javawc:runtime/network@0.8.0";
-pub(super) const SYSTEM_PROXY_INTERFACE: &str = "javawc:runtime/network@0.9.0";
+pub(super) const CORE_MODULE: &str = "unjw:runtime/network";
+pub(super) const COMPONENT_INTERFACE: &str = "unjw:runtime/network@0.1.0";
+pub(super) const HOSTNAME_INTERFACE: &str = "unjw:runtime/network@0.2.0";
+pub(super) const LOOKUP_INTERFACE: &str = "unjw:runtime/network@0.3.0";
+pub(super) const REACHABILITY_INTERFACE: &str = "unjw:runtime/network@0.4.0";
+pub(super) const INTERFACES_INTERFACE: &str = "unjw:runtime/network@0.5.0";
+pub(super) const INTERFACE_PROPERTIES: &str = "unjw:runtime/network@0.6.0";
+pub(super) const PORT_RANGE_INTERFACE: &str = "unjw:runtime/network@0.7.0";
+pub(super) const DNS_CONFIGURATION_INTERFACE: &str = "unjw:runtime/network@0.8.0";
+pub(super) const SYSTEM_PROXY_INTERFACE: &str = "unjw:runtime/network@0.9.0";
 const SUPPORTS_IP: &str = "supports-ip";
 const HOSTNAME_START: &str = "hostname-start";
 const HOSTNAME_WORD: &str = "hostname-word";

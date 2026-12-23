@@ -6,7 +6,7 @@ work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 repo="${MAVEN_REPO_LOCAL:-$HOME/.m2/repository}"
 api="$repo/jakarta/validation/jakarta.validation-api/3.1.1/jakarta.validation-api-3.1.1.jar"
-cli=target/debug/javawc-cli
+cli=target/debug/unjw
 for count in 1 128; do
     {
         cat <<'JAVA'

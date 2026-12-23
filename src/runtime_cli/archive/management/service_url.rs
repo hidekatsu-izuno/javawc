@@ -2,7 +2,7 @@
 //! contacts the named host or restricts the port to the TCP port range.
 use std::net::Ipv6Addr;
 
-use javawc::wasm::archive_runtime::{Import, MODULE};
+use unjw::wasm::archive_runtime::{Import, MODULE};
 use wasmtime::{Caller, Linker, Result};
 
 use crate::runtime_cli::archive::http::{GuestArray, char_array, string, units};

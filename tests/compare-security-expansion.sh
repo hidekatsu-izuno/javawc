@@ -4,7 +4,7 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
-cli=target/debug/javawc-cli
+cli=target/debug/unjw
 javac --release 8 -Xlint:-options -d "$work/classes" tests/fixtures/Security{Properties,IncludeKey}Probe.java tests/fixtures/DomainPropertiesProbe.java
 jar cfe "$work/probe.jar" SecurityPropertiesProbe -C "$work/classes" .
 jar cfe "$work/key.jar" SecurityIncludeKeyProbe -C "$work/classes" .
@@ -19,7 +19,7 @@ printf 'keystore.type=${file}\n' >"$work/input/value"
 printf 'include ${file}\n' >"$work/input/include"
 printf 'include ext${missing}ra\n' >"$work/input/include-missing"
 printf 'include ${base}${/}${file}\n' >"$work/input/include-absolute"
-if (($# == 0)); then set -- "${JAVAWC_REFERENCE_JAVA:-java}"; fi
+if (($# == 0)); then set -- "${UNJW_REFERENCE_JAVA:-java}"; fi
 for java in "$@"; do
     version=$("$java" -XshowSettings:properties -version 2>&1 |
         awk '/java.specification.version =/ { sub(/^1\./, "", $3); print $3 }')

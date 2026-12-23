@@ -2,7 +2,7 @@
 
 mod parse;
 
-use javawc::wasm::archive_runtime::{Import, MODULE, sql_date_time as abi};
+use unjw::wasm::archive_runtime::{Import, MODULE, sql_date_time as abi};
 use wasmtime::{Caller, Linker, Result};
 
 use super::{

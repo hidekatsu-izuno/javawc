@@ -1831,7 +1831,7 @@ mod tests {
     #[test]
     #[ignore = "requires a fixture from tests/measure-{archive-copies,boot-index}.sh"]
     fn measure_archive_index() -> anyhow::Result<()> {
-        let path = std::path::PathBuf::from(std::env::var("JAVAWC_MEASURE_ARCHIVE")?);
+        let path = std::path::PathBuf::from(std::env::var("UNJW_MEASURE_ARCHIVE")?);
         let archive = BinaryArchive::open_deployment(
             std::fs::File::open(&path)?,
             JavaVersion::default(),
@@ -1840,7 +1840,7 @@ mod tests {
             &Default::default(),
             Some(&path),
         )?;
-        if let Ok(count) = std::env::var("JAVAWC_EXPECT_DEPENDENCIES") {
+        if let Ok(count) = std::env::var("UNJW_EXPECT_DEPENDENCIES") {
             let dependencies = archive.units().iter().filter(|u| u.scope == Scope::Dependency);
             assert_eq!(dependencies.count(), count.parse::<usize>()?);
         }

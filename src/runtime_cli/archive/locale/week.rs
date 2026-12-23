@@ -1,6 +1,6 @@
 //! Locale-specific first weekdays and minimum days from the Java release profiles.
 
-use javawc::wasm::archive_runtime::{Import, MODULE};
+use unjw::wasm::archive_runtime::{Import, MODULE};
 use wasmtime::{Caller, Linker, Result};
 
 use super::{Locale, Object, read_locale, region_override, unicode_value};

@@ -31,7 +31,7 @@ pub(in crate::runtime_cli) use output::char_range;
 
 use std::sync::{Arc, Mutex};
 
-use javawc::wasm::archive_runtime::{self as abi, Import, document as doc};
+use unjw::wasm::archive_runtime::{self as abi, Import, document as doc};
 use wasmtime::{Caller, ExternRef, Linker, Result, Rooted, StorageType, ensure, error::Context};
 
 use self::{dom::Xml, json::Json};
@@ -133,7 +133,7 @@ fn datatype<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
          arg: i64| {
             let a = string(&mut caller, &a)?;
             let b = string(&mut caller, &b)?;
-            let (value, status) = javawc::wasm::xml_datatype_host(op, &a, &b, arg);
+            let (value, status) = unjw::wasm::xml_datatype_host(op, &a, &b, arg);
             Ok((
                 value
                     .map(|s| char_array(&mut caller, &template, s.encode_utf16()))

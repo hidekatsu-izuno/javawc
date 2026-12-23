@@ -2,7 +2,7 @@
 //! Check the actual full UTF-16 source again when dispatching a match.
 use std::collections::BTreeSet;
 
-pub const SECTION: &str = "javawc.regex.full-ascii.v1";
+pub const SECTION: &str = "unjw.regex.full-ascii.v1";
 pub const MAX_ENTRIES: usize = 32;
 pub const MAX_LEN: usize = 192;
 

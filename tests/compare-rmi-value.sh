@@ -10,9 +10,9 @@ for suppress in false true; do
 done
 if (( $# == 0 )); then set -- 25; fi
 for release in "$@"; do
-    target/debug/javawc-cli compile --java-version "$release" "$work/app.jar" -o "$work/app.wasm"
+    target/debug/unjw compile --java-version "$release" "$work/app.jar" -o "$work/app.wasm"
     for suppress in false true; do
-        target/debug/javawc-cli run "$work/app.wasm" -- "$suppress" > "$work/out"
+        target/debug/unjw run "$work/app.wasm" -- "$suppress" > "$work/out"
         diff -u "$work/ref-$suppress" "$work/out"
         echo "PASS RMI value transfer (Java $release, suppressStackTraces=$suppress)"
     done

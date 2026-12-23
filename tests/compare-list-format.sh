@@ -8,8 +8,8 @@ jar cfe "$work/app.jar" ListFormatProbe -C "$work/classes" .
 java -jar "$work/app.jar" > "$work/ref"
 if (( $# == 0 )); then set -- 25; fi
 for release in "$@"; do
-    target/debug/javawc-cli compile --java-version "$release" "$work/app.jar" -o "$work/app.wasm"
-    target/debug/javawc-cli run "$work/app.wasm" > "$work/out"
+    target/debug/unjw compile --java-version "$release" "$work/app.jar" -o "$work/app.wasm"
+    target/debug/unjw run "$work/app.wasm" > "$work/out"
     diff -u "$work/ref" "$work/out"
     echo "PASS java.text.ListFormat (Java $release)"
 done

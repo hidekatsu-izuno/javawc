@@ -267,8 +267,8 @@ pub(in crate::wasm::bytecode::language::management::jmx) const DELEGATE_TEXT: [(
     ("SpecificationName", "Java Management Extensions"),
     ("SpecificationVersion", "1.4"),
     ("SpecificationVendor", "Oracle Corporation"),
-    ("ImplementationName", "JavaWC JMX"),
-    ("ImplementationVendor", "JavaWC"),
+    ("ImplementationName", "unjw JMX"),
+    ("ImplementationVendor", "unjw"),
     ("ImplementationVersion", env!("CARGO_PKG_VERSION")),
 ];
 fn info<R: Read + Seek>(
@@ -414,7 +414,7 @@ pub(in crate::wasm::bytecode::language::management::jmx) fn new_id<R: Read + See
         W::I32Const(1),
         W::I32Add,
         W::GlobalSet(counter),
-        W::Call(word("javawc_", l)),
+        W::Call(word("unjw_", l)),
         W::GlobalGet(counter),
         W::Call(static_method(
             class,

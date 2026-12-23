@@ -236,11 +236,11 @@ fn text_word(text: &str, offset: i32) -> i64 {
 
 pub(super) fn link(linker: &mut Linker<HostState>) -> anyhow::Result<()> {
     let mut root = linker.root();
-    root.func_wrap("javawc-servlet-connection-current", |store, ()| {
+    root.func_wrap("unjw-servlet-connection-current", |store, ()| {
         Ok((store.data().servlet_connection.current(),))
     })?;
     root.func_wrap(
-        "javawc-servlet-connection-word",
+        "unjw-servlet-connection-word",
         |store, (generation, field, offset): (i64, i32, i32)| {
             Ok((store
                 .data()
@@ -248,7 +248,7 @@ pub(super) fn link(linker: &mut Linker<HostState>) -> anyhow::Result<()> {
                 .word(generation, field, offset),))
         },
     )?;
-    root.func_wrap("javawc-servlet-path-length", |store, ()| {
+    root.func_wrap("unjw-servlet-path-length", |store, ()| {
         let length = match store.data().servlet_connection.route_path() {
             RoutePath::Invalid => -1,
             RoutePath::RequestPath => -2,
@@ -256,7 +256,7 @@ pub(super) fn link(linker: &mut Linker<HostState>) -> anyhow::Result<()> {
         };
         Ok((length,))
     })?;
-    root.func_wrap("javawc-servlet-path-word", |store, (offset,): (i32,)| {
+    root.func_wrap("unjw-servlet-path-word", |store, (offset,): (i32,)| {
         let word = match store.data().servlet_connection.route_path() {
             RoutePath::Normalized(path) => text_word(path, offset),
             RoutePath::Invalid | RoutePath::RequestPath => 0,

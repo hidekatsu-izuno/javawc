@@ -3,7 +3,7 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 export LC_ALL=C
-cli=${JAVAWC_CLI:-target/debug/javawc-cli}
+cli=${UNJW_CLI:-target/debug/unjw}
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 mkdir -p "$work/web/WEB-INF"
@@ -18,7 +18,7 @@ jar cf "$work/empty.war" -C "$work/web" .
 for app in main.jar empty.war; do
     "$cli" compile --java-version 25 "$work/$app" -o "$work/$app.wasm"
     wasm-dis --all-features "$work/$app.wasm" -o "$work/$app.wat"
-    awk -F'"' '/^ *\(import "javawc:archive-runtime"/ {print $4}' "$work/$app.wat" |
+    awk -F'"' '/^ *\(import "unjw:archive-runtime"/ {print $4}' "$work/$app.wat" |
         sort -u >"$work/actual"
     test -s "$work/actual"
     awk -v app="$app" '$1 == app || $1 == "both" {print $2}' tests/fixtures/entry-imports.txt |
@@ -55,7 +55,7 @@ libc = ctypes.CDLL(None, use_errno=True)
 fd = libc.inotify_init1(os.O_NONBLOCK)
 if fd < 0 or libc.inotify_add_watch(fd, os.fsencode(dep), 0x30) < 0:
     raise OSError(ctypes.get_errno(), 'inotify')
-marker = b'javawc.vm-launch-properties'
+marker = b'unjw.vm-launch-properties'
 for extra in (b'', bytes([0, len(marker) + 1, len(marker)]) + marker):
     app = work / 'app.wasm'
     app.write_bytes(core + extra)

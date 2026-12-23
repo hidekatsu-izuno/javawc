@@ -4,7 +4,7 @@ mod number;
 
 use std::{collections::VecDeque, mem};
 
-use javawc::wasm::archive_runtime::{Import, MODULE, formatter as abi};
+use unjw::wasm::archive_runtime::{Import, MODULE, formatter as abi};
 use wasmtime::{Caller, ExternRef, Linker, Result, Rooted, StructRef, error::Context};
 
 use super::{

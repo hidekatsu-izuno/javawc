@@ -14,7 +14,7 @@ pub(super) const ADAM7: [(usize, usize, usize, usize); 7] = [
 ];
 
 pub(super) fn dimensions([marker, x, y]: [i32; 3]) -> Option<png::PixelDimensions> {
-    use javawc::wasm::archive_runtime::image_storage::{PNG_METER, PNG_UNKNOWN};
+    use unjw::wasm::archive_runtime::image_storage::{PNG_METER, PNG_UNKNOWN};
     let unit = match marker {
         PNG_METER => png::Unit::Meter,
         PNG_UNKNOWN => png::Unit::Unspecified,

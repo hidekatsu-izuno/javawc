@@ -335,7 +335,7 @@ fn accept_ticket(ssl: &mut SslRef, id: &[u8]) -> Option<SslSession> {
 mod tests {
     use super::*;
     use crate::runtime_cli::tls::{ServerName, SniMode, client_name, context_with_sessions};
-    use javawc::wasm::archive_runtime::crypto as jca;
+    use unjw::wasm::archive_runtime::crypto as jca;
 
     #[test]
     fn tls_resumption_separates_jsse_algorithm_preferences() {

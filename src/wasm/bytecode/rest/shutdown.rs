@@ -7,7 +7,7 @@ use crate::wasm::bytecode::{
     instant::static_call,
 };
 use W::*;
-pub(super) const HOOK: &str = "javawc/internal/RestShutdownHook";
+pub(super) const HOOK: &str = "unjw/internal/RestShutdownHook";
 pub(super) const INSTANCE: &str = "jakarta/ws/rs/SeBootstrap$Instance";
 
 pub(super) fn register(api: &mut Vec<Interface>) {

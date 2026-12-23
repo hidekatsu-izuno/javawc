@@ -616,7 +616,7 @@ impl<R: Read + Seek> Classes<R> {
 
     pub(super) fn generated_jsp(&self, owner: u32) -> bool {
         self.archive_unit(owner).is_some_and(|unit| {
-            self.archive.units()[unit].path == "javawc-generated-pages.jar"
+            self.archive.units()[unit].path == "unjw-generated-pages.jar"
         })
     }
 
@@ -1612,7 +1612,7 @@ impl<R: Read + Seek> Classes<R> {
         for builtin in Builtin::all() {
             if builtin.enabled(self.archive.opentelemetry)
                 && builtin.available(self.target.release())
-                && !builtin.name().starts_with("javawc/internal/")
+                && !builtin.name().starts_with("unjw/internal/")
             {
                 self.load_builtin(builtin);
             }
@@ -2486,7 +2486,7 @@ impl<R: Read + Seek> Classes<R> {
             superinterfaces: self.superinterfaces(object_array).clone(),
             fields: Vec::new(),
             array: Some((
-                "javawc/internal/DynamicReferenceArray".into(),
+                "unjw/internal/DynamicReferenceArray".into(),
                 Component::Reference(OBJECT),
             )),
         });
@@ -2575,7 +2575,7 @@ impl<R: Read + Seek> Classes<R> {
                 declarations
                     .iter()
                     .all(|declaration| declaration.matches_declaration(&parsed)),
-                "JavaWC implementation does not match the virtual class declaration for {class}"
+                "unjw implementation does not match the virtual class declaration for {class}"
             );
             if let Some(namespace) = self.archive_namespace {
                 let mut digest = openssl::sha::Sha256::new();
@@ -2621,7 +2621,7 @@ impl<R: Read + Seek> Classes<R> {
             return Err(failure.into());
         }
         anyhow::bail!(
-            "{class} is a virtual class declaration and requires its linked JavaWC implementation"
+            "{class} is a virtual class declaration and requires its linked unjw implementation"
         )
     }
 

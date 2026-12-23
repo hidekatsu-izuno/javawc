@@ -79,23 +79,23 @@ impl Class {
         match self {
             ResultType => "javax/xml/xpath/XPathEvaluationResult$XPathResultType",
             Evaluation => "javax/xml/xpath/XPathEvaluationResult",
-            EvaluationImpl => "javawc/internal/XPathEvaluationResult",
+            EvaluationImpl => "unjw/internal/XPathEvaluationResult",
             Nodes => "javax/xml/xpath/XPathNodes",
-            NodesImpl => "javawc/internal/XPathNodes",
-            Cursor => "javawc/internal/XPathIterator",
+            NodesImpl => "unjw/internal/XPathNodes",
+            Cursor => "unjw/internal/XPathIterator",
             Constants => "javax/xml/xpath/XPathConstants",
             Factory => "javax/xml/xpath/XPathFactory",
-            FactoryImpl => "javawc/internal/XPathFactory",
+            FactoryImpl => "unjw/internal/XPathFactory",
             Path => "javax/xml/xpath/XPath",
-            PathImpl => "javawc/internal/XPath",
+            PathImpl => "unjw/internal/XPath",
             Expression => "javax/xml/xpath/XPathExpression",
-            Compiled => "javawc/internal/XPathExpression",
+            Compiled => "unjw/internal/XPathExpression",
             Error => "javax/xml/xpath/XPathException",
             ExpressionError => "javax/xml/xpath/XPathExpressionException",
             FactoryError => "javax/xml/xpath/XPathFactoryConfigurationException",
             FunctionError => "javax/xml/xpath/XPathFunctionException",
-            JstlPath => "javawc/internal/JstlPath",
-            JstlNodes => "javawc/internal/JstlNodes",
+            JstlPath => "unjw/internal/JstlPath",
+            JstlNodes => "unjw/internal/JstlNodes",
             VariableResolver => "javax/xml/xpath/XPathVariableResolver",
             FunctionResolver => "javax/xml/xpath/XPathFunctionResolver",
             Function => "javax/xml/xpath/XPathFunction",
@@ -417,7 +417,7 @@ impl Method {
                         c.extend([W::LocalGet(1), W::RefIsNull, W::If(BlockType::Empty)]);
                         throw(Builtin::Xpath(FactoryError), l, c);
                         c.push(W::End);
-                        equals(1, "javawc.internal.XPathFactory", l, c);
+                        equals(1, "unjw.internal.XPathFactory", l, c);
                         equals(
                             1,
                             "com.sun.org.apache.xpath.internal.jaxp.XPathFactoryImpl",

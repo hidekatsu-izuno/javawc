@@ -21,7 +21,7 @@ use strike::Strike;
 
 use super::http::{GuestArray, char_array, string};
 use engine::{Face, Glyph};
-use javawc::wasm::archive_runtime::{self as abi, Import};
+use unjw::wasm::archive_runtime::{self as abi, Import};
 use std::sync::{Arc, OnceLock};
 use wasmtime::{Caller, ExternRef, Linker, Result, Rooted, error::Context};
 

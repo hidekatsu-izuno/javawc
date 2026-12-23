@@ -64,7 +64,7 @@ public class FontPropertiesProbe extends Font {
         System.out.println(a.equals(new Font(attrs)));
         attrs.put(TextAttribute.FONT, f);
         System.out.println(Font.getFont(attrs) == f);
-        System.out.println(Font.getFont("javawc.missing.font", f) == f);
+        System.out.println(Font.getFont("unjw.missing.font", f) == f);
         attrs.clear();
         attrs.put(TextAttribute.KERNING, TextAttribute.KERNING_ON);
         Font kerned = f.deriveFont(attrs);

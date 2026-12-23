@@ -31,7 +31,7 @@ macro_rules! classes {
  impl Class{
  pub(in crate::wasm::bytecode) const ALL:&'static [Self]=&[$(Self::$name),*];
  pub(in crate::wasm::bytecode) fn name(self)->&'static str{
- if self==Self::PollTask {return "javawc/internal/MonitorPollTask";} if self==Self::Reading{return "javawc/internal/MonitorReading";}
+ if self==Self::PollTask {return "unjw/internal/MonitorPollTask";} if self==Self::Reading{return "unjw/internal/MonitorReading";}
  match self {$(Self::$name=>concat!("javax/management/monitor/",stringify!($name))),*}
  }
  }

@@ -4,8 +4,8 @@ cd "$(dirname "$0")/.."
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 probe=MultiResolutionImageProbe
-cli=${JAVAWC_CLI:-target/debug/javawc-cli}
-java=${JAVAWC_REFERENCE_JAVA:-java}
+cli=${UNJW_CLI:-target/debug/unjw}
+java=${UNJW_REFERENCE_JAVA:-java}
 release=$("$java" -XshowSettings:properties -version 2>&1 | awk '/java.specification.version =/ { print $3 }')
 javac --release 11 -d "$work/classes" "tests/fixtures/$probe.java"
 jar cfe "$work/probe.jar" "$probe" -C "$work/classes" .

@@ -16,7 +16,7 @@ pub(crate) struct XmlParse {
     pub filter: Option<Value>,
 }
 
-const PATH: &str = "javawc/internal/JstlPath";
+const PATH: &str = "unjw/internal/JstlPath";
 const MAP: &str = "java/util/HashMap";
 const READER: &str = "java/io/Reader";
 const SOURCE: &str = "org/xml/sax/InputSource";

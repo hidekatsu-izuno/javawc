@@ -12,12 +12,12 @@ for probe in "$@"; do
     mkdir -p "$out"
     if [[ $probe == CertificateSelectorNamesProbe || $probe == CertificateSerializationProbe || $probe == CertificateVerifyProviderProbe ]]; then
         openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes \
-            -addext "subjectAltName=DNS:javawc.test,IP:127.0.0.1" -subj /CN=javawc.test -days 1 -keyout "$work/key.pem" -outform DER -out "$out/actual.cer"
+            -addext "subjectAltName=DNS:unjw.test,IP:127.0.0.1" -subj /CN=unjw.test -days 1 -keyout "$work/key.pem" -outform DER -out "$out/actual.cer"
     fi
     if javac --release 17 -sourcepath tests/fixtures -d "$out" "tests/fixtures/$probe.java" &&
        jar cfe "$out.jar" "$probe" -C "$out" . &&
-       "${JAVAWC_REFERENCE_JAVA:-java}" -jar "$out.jar" >"$out.expected" &&
-       timeout 360s target/debug/javawc-cli run --java-version 25 "$out.jar" >"$out.actual" &&
+       "${UNJW_REFERENCE_JAVA:-java}" -jar "$out.jar" >"$out.expected" &&
+       timeout 360s target/debug/unjw run --java-version 25 "$out.jar" >"$out.actual" &&
        diff -u "$out.expected" "$out.actual"; then
         echo "PASS $probe"
     else

@@ -1,6 +1,6 @@
 //! DER encoding of java.security.PKCS12Attribute values.
 
-use javawc::wasm::archive_runtime::{self as abi, Import};
+use unjw::wasm::archive_runtime::{self as abi, Import};
 use openssl::bn::BigNum;
 use wasmtime::{Caller, Linker, Result};
 

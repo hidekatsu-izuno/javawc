@@ -2,7 +2,7 @@
 
 use std::{collections::HashMap, mem};
 
-use javawc::wasm::archive_runtime::{Import, MODULE};
+use unjw::wasm::archive_runtime::{Import, MODULE};
 use wasmtime::{
     AnyRef, ArrayRef, ArrayRefPre, Caller, EqRef, Func, Linker, OwnedRooted, Result, RootScope,
     Rooted, StructRef, Val, WeakGcRef, error::Context,

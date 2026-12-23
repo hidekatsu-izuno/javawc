@@ -10,7 +10,7 @@ mod trace;
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use javawc::wasm::archive_runtime::{self as abi, Import, management::*};
+use unjw::wasm::archive_runtime::{self as abi, Import, management::*};
 use wasmtime::{
     ArrayRef, ArrayRefPre, AsContext, Caller, EqRef, Linker, Result, Rooted, Val, WeakGcRef, ensure,
 };

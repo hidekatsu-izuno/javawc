@@ -14,7 +14,7 @@ def inventories():
     # Both reports must describe the same build, even while sources are changing.
     # Java SE writes module directories and Jakarta writes the jakarta/ package.
     with TemporaryDirectory() as classes:
-        env = dict(os.environ, JAVAWC_API_OUTPUT=classes)
+        env = dict(os.environ, UNJW_API_OUTPUT=classes)
         subprocess.run(
             ["cargo", "test", "--locked", "--lib", "--", "--ignored",
              "export_java_se_declarations", "export_jakarta_declarations"],
@@ -24,7 +24,7 @@ def inventories():
 
 
 def compare(classes):
-    env = dict(os.environ, JAVAWC_API_CLASSES=classes)
+    env = dict(os.environ, UNJW_API_CLASSES=classes)
 
     def inventory(script, *args):
         return subprocess.check_output(

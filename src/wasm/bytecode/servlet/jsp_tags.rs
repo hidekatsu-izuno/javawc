@@ -64,7 +64,7 @@ runtime_methods! {
     (TryCatchFinally, "doCatch", "(Ljava/lang/Throwable;)V") => Op::Abstract,
     (TryCatchFinally, "doFinally", "()V") => Op::Abstract,
     (DynamicAttributes, "setDynamicAttribute", "(Ljava/lang/String;Ljava/lang/String;Ljava/lang/Object;)V") => Op::Abstract,
-    (CompiledFragment, "<init>", "(Ljavawc/internal/TagContext;)V") => Op::StoreFields {start:0,count:1},
+    (CompiledFragment, "<init>", "(Lunjw/internal/TagContext;)V") => Op::StoreFields {start:0,count:1},
     (CompiledFragment, "getJspContext", "()Ljakarta/servlet/jsp/JspContext;") => Op::Field(0),
     (CompiledFragment, "invoke", "(Ljava/io/Writer;)V") => Op::RenderFragment,
     (CompiledFragment, "render", "(Ljakarta/servlet/jsp/JspWriter;)V") => Op::Abstract,

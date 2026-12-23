@@ -325,7 +325,7 @@ def styles(ws, frames):
     ws.send(click)
     query = ws.recv().split("\t")
     assert query[:3] == ["metrics", "text", "1"] and float(query[3]) == 20
-    assert query[4:] == ["Monospaced", "JavaWC"]
+    assert query[4:] == ["Monospaced", "unjw"]
     # An action arriving while Java waits for metrics stays in the input queue.
     ws.send(click)
     ws.send(json.dumps([0, 13, [72, 18, 5]]))
@@ -340,7 +340,7 @@ def styles(ws, frames):
                      if isinstance(row, str) and row.startswith("button\t") and row.endswith("\tTransform"))
     ws.send(json.dumps([int(transform), 1, ""]))
     query = ws.recv().split("\t")
-    assert query[0:3] == ["metrics", "text64", "1,0.125,3328"] and query[4:] == ["Monospaced", "JavaWC"]
+    assert query[0:3] == ["metrics", "text64", "1,0.125,3328"] and query[4:] == ["Monospaced", "unjw"]
     # 72.75 and 12.75 must be halved before rounding to a whole pixel.
     ws.send(json.dumps([0, 13, [4656, 18 * 64, 5 * 64]]))
     assert ws.recv().startswith("metrics\twidths64\t1,0.125,3328\t")

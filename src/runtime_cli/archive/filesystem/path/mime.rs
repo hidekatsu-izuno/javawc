@@ -106,7 +106,7 @@ fn user_types(runtime: &Runtime, release: i32) -> Option<Types> {
     } else {
         runtime.environment.get(&format!(
             "{}user.home",
-            javawc::wasm::SYSTEM_PROPERTY_ENV_PREFIX
+            unjw::wasm::SYSTEM_PROPERTY_ENV_PREFIX
         ))?
     };
     let mut path: Vec<u16> = home.encode_utf16().collect();

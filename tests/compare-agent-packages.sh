@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 cd "$(dirname "$0")/.."
-cli=${JAVAWC_CLI:-target/debug/javawc-cli}
+cli=${UNJW_CLI:-target/debug/unjw}
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 mkdir "$work/data"
@@ -50,7 +50,7 @@ MF
 jar cfm "$work/data/first.jar" "$work/manifest" -C "$work/first" .
 printf 'Implementation-Title: second\n' >"$work/manifest"
 jar cfm "$work/data/second.jar" "$work/manifest" -C "$work/second" .
-if (( $# == 0 )); then set -- "${JAVAWC_REFERENCE_JAVA:-java}"; fi
+if (( $# == 0 )); then set -- "${UNJW_REFERENCE_JAVA:-java}"; fi
 for java in "$@"; do
     version=$("$java" -XshowSettings:properties -version 2>&1 | awk '/java.specification.version =/ {print $3}')
     "$java" -Xshare:off "-Dbase=$work/data" -jar "$work/app.jar" >"$work/expected"

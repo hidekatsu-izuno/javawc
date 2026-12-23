@@ -4,8 +4,8 @@ tools=$(realpath "${1:?specify spring-boot-loader-tools.jar}")
 cd "$(dirname "$0")/.."
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
-cli=${JAVAWC_CLI:-target/debug/javawc-cli}
-java=${JAVAWC_REFERENCE_JAVA:-java}
+cli=${UNJW_CLI:-target/debug/unjw}
+java=${UNJW_REFERENCE_JAVA:-java}
 version=$("$java" -XshowSettings:properties -version 2>&1 |
     awk '/java.specification.version =/ {print $3}')
 unzip -p "$tools" META-INF/loader/spring-boot-loader.jar >"$work/loader.jar"
@@ -22,7 +22,7 @@ for ext in jar war; do
     mkdir -p "$work/$prefix/classes"
     cp -r "$work/app/." "$work/$prefix/classes/"
     printf 'Main-Class: org.springframework.boot.loader.launch.%s\nStart-Class: SystemLoaderBootProbe\n' "$launcher" >"$work/manifest"
-    if [[ ${JAVAWC_TEST_LOADER_AGENT:-0} == 1 ]]; then
+    if [[ ${UNJW_TEST_LOADER_AGENT:-0} == 1 ]]; then
         echo 'Launcher-Agent-Class: SystemLoaderAgent' >>"$work/manifest"
     fi
     jar c0fm "$work/app.$ext" "$work/manifest" -C "$work/root" . -C "$work" "$prefix"

@@ -5,7 +5,7 @@ use std::sync::{
     atomic::{AtomicBool, Ordering},
 };
 
-use javawc::wasm::archive_runtime::{Import, MODULE};
+use unjw::wasm::archive_runtime::{Import, MODULE};
 use wasmtime::{
     AsContext, Caller, EqRef, ExternRef, Linker, Result, Rooted, WeakGcRef, error::Context,
 };

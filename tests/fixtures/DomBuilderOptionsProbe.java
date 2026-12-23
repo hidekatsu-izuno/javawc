@@ -40,7 +40,7 @@ public class DomBuilderOptionsProbe {
         File file = new File(location);
         System.out.println(builder.parse(file).getDocumentElement().getNodeName());
         System.out.println(builder.parse(file.toURI().toASCIIString()).getDocumentElement().getTextContent());
-        String xml = "<!DOCTYPE r [<!ENTITY a 'value'>]><r><?javawc-ref-0 test?>&a;&amp;</r>";
+        String xml = "<!DOCTYPE r [<!ENTITY a 'value'>]><r><?unjw-ref-0 test?>&a;&amp;</r>";
         NodeList children = builder.parse(new InputSource(new StringReader(xml)))
                 .getDocumentElement().getChildNodes();
         for (int i = 0; i < children.getLength(); i++) {

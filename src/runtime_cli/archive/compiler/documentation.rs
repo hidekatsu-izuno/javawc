@@ -1,7 +1,7 @@
 //! Documentation generation uses the same Java tokenizer, header parser and
 //! capability-checked paths as the compiler. No host doclet or JDK process.
 use super::*;
-use javawc::java::compiler::{
+use unjw::java::compiler::{
     syntax::{UnitDeclaration, parse_unit_headers},
     tokenize,
 };

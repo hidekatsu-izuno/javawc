@@ -2,9 +2,9 @@
 # Compare the same JAR across compilers, keeping the execution engine fixed.
 set -euo pipefail
 cd "$(dirname "$0")/.."
-runtime=${JAVAWC_CLI:-target/debug/javawc-cli}
+runtime=${UNJW_CLI:-target/debug/unjw}
 if (( $# == 0 )); then set -- "$runtime"; fi
-python3 - "${JAVAWC_REFERENCE_JAVA:-java}" "$runtime" "$@" <<'PY'
+python3 - "${UNJW_REFERENCE_JAVA:-java}" "$runtime" "$@" <<'PY'
 from pathlib import Path
 from random import Random
 from statistics import median
@@ -153,7 +153,7 @@ public class Measure {
 }'''
 print('case', 'compiler', 'Wasm bytes', 'median ns/op', 'checksum', sep='\t')
 available = [*cases, 'switch41', 'switch160', 'switch512', 'switch1024']
-selected = os.environ.get('JAVAWC_MEASURE_CASES', '').split() or available
+selected = os.environ.get('UNJW_MEASURE_CASES', '').split() or available
 for label in selected:
     name, _, size = label.partition('@')
     if name not in available or ('@' in label and (

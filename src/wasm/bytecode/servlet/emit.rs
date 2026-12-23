@@ -180,7 +180,7 @@ impl Method {
                     W::End,
                 ]);
             }
-            Op::VirtualServerName => code.push(W::Call(word("JavaWC/localhost", linker))),
+            Op::VirtualServerName => code.push(W::Call(word("unjw/localhost", linker))),
             Op::SensitiveHeader => sensitive_header(linker, &mut code)?,
             Op::EmptyString => code.push(W::Call(linker.string_literal(&[]).1)),
             Op::Init(owner) => {

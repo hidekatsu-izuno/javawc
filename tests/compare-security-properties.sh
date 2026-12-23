@@ -3,7 +3,7 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
-cli=target/debug/javawc-cli
+cli=target/debug/unjw
 javac --release 8 -Xlint:-options -d "$work/classes" tests/fixtures/{SecurityPropertiesProbe,SecuritySettingsUseProbe}.java
 jar cfe "$work/probe.jar" SecurityPropertiesProbe -C "$work/classes" .
 jar cfe "$work/use.jar" SecuritySettingsUseProbe -C "$work/classes" .
@@ -27,7 +27,7 @@ printf 'keystore.type=first\nbad=\\u00xx\nkeystore.type=last\n' >"$work/input/ba
 printf 'keystore.type=before\ninclude extra\nssl.KeyManagerFactory.algorithm=after\n' >"$work/input/nested"
 printf 'include ./cycle\n' >"$work/input/cycle"
 printf 'include missing\n' >"$work/input/unresolved"
-if (($# == 0)); then set -- "${JAVAWC_REFERENCE_JAVA:-java}"; fi
+if (($# == 0)); then set -- "${UNJW_REFERENCE_JAVA:-java}"; fi
 for java in "$@"; do
     settings=$("$java" -XshowSettings:properties -version 2>&1)
     version=$(awk '/java.specification.version =/ { sub(/^1\./, "", $3); print $3 }' <<<"$settings")
@@ -77,7 +77,7 @@ security.overridePropertiesFile=$allow
 PROPERTIES
         cp "$refhome/$subdir/security/java.security" "$guesthome/$subdir/security/"
         "$java" "-Djava.home=$refhome" "-Djava.security.properties=$work/input/extra" -jar "$work/probe.jar" >"$work/reference"
-        for mount in /jdk /home/javawc/.config/javawc; do
+        for mount in /jdk /home/unjw/.config/unjw; do
             args=()
             if [[ $mount == /jdk ]]; then args=(-Djava.home=/jdk); fi
             "$cli" run --allow-dir "$guesthome::$mount" --allow-dir "$work/input::/data" "${args[@]}" \

@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 cd "$(dirname "$0")/.."
-java=${JAVAWC_REFERENCE_JAVA:-java}
+java=${UNJW_REFERENCE_JAVA:-java}
 version=$("$java" -XshowSettings:properties -version 2>&1 | awk '/java.specification.version =/ {print $3}')
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
@@ -69,6 +69,6 @@ for mode in cycle hidden exported; do
 done
 cp -r "$work/hidden" "$work/libs/exploded/support"
 "$java" -jar "$work/app.jar" "$work/libs" >"$work/ref"
-target/debug/javawc-cli run --java-version "$version" --allow-dir "$work/libs::/libs" "$work/app.jar" -- /libs >"$work/out" || { cat "$work/ref" "$work/out"; exit 1; }
+target/debug/unjw run --java-version "$version" --allow-dir "$work/libs::/libs" "$work/app.jar" -- /libs >"$work/out" || { cat "$work/ref" "$work/out"; exit 1; }
 diff -u "$work/ref" "$work/out"
 echo "PASS ServiceErrors (Java $version)"

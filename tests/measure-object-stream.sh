@@ -7,7 +7,7 @@ trap 'rm -rf "$work"' EXIT
 probe=ObjectStreamRuntimeProxyProbe
 javac --release 8 -Xlint:-options -d "$work/classes" "tests/fixtures/$probe.java"
 jar cfe "$work/app.jar" "$probe" -C "$work/classes" .
-if (( $# == 0 )); then set -- "${JAVAWC_CLI:-target/debug/javawc-cli}"; fi
+if (( $# == 0 )); then set -- "${UNJW_CLI:-target/debug/unjw}"; fi
 printf 'CLI\tWasm bytes\timports\tfunctions\tcode bytes\tdata bytes\n'
 for cli in "$@"; do
     "$cli" compile --java-version 25 "$work/app.jar" -o "$work/app.wasm"

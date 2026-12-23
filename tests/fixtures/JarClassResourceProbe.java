@@ -36,7 +36,7 @@ public class JarClassResourceProbe extends ClassLoader {
         byte[] member = read(file.getInputStream(entry));
         if (signed != (entry.getCertificates() != null)) throw new AssertionError("signer");
         byte[] expected = read(loader.getResourceAsStream(path));
-        if (new String(expected, "ISO-8859-1").contains("JavawcRuntimeBinding") != virtual) {
+        if (new String(expected, "ISO-8859-1").contains("UnjwRuntimeBinding") != virtual) {
             throw new AssertionError("unexpected class representation");
         }
         CRC32 crc = new CRC32();

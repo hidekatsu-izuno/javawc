@@ -183,7 +183,7 @@ pub(super) fn read<R: Read + Seek>(l: &mut Linker<R>) -> Result<u32> {
     crate::wasm::bytecode::documents::virtual_call_from(
         caller,
         MEMBER,
-        "javawcZipPosix",
+        "unjwZipPosix",
         POSIX_GET,
         l,
     )

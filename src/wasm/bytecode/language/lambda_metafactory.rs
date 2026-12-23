@@ -1,5 +1,5 @@
 //! Runtime java.lang.invoke.LambdaMetafactory (metafactory & altMetafactory),
-//! backed by dynamic Proxy + javawc/internal/LambdaProxyHandler.
+//! backed by dynamic Proxy + unjw/internal/LambdaProxyHandler.
 use std::io::{Read, Seek};
 
 use anyhow::Result;

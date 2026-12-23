@@ -1,6 +1,6 @@
 //! A ChoiceFormat owns its immutable compiled alternatives until applyPattern.
 use super::{GuestArray, Handle, char_array, pattern::Choice, units};
-use javawc::wasm::archive_runtime::{Import, MODULE};
+use unjw::wasm::archive_runtime::{Import, MODULE};
 use wasmtime::{Caller, ExternRef, Linker, Result, error::Context};
 
 fn choice<'a, T>(caller: &'a Caller<'_, T>, handle: &'a Handle) -> Result<&'a Choice> {

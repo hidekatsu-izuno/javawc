@@ -8,7 +8,7 @@ pub(super) use reflective_methods::dispatch_metadata;
 
 use std::{collections::HashMap, hash::DefaultHasher, hash::Hasher, mem};
 
-use javawc::wasm::{
+use unjw::wasm::{
     archive_runtime::{Import, MODULE},
     dynamic_class::{
         CLASS_ID_BASE, LOADER_CALLBACKS, MIRROR_ID, MIRROR_KIND, OBJECT_CLASS,

@@ -7,7 +7,7 @@ public class EnvironmentPresenceProbe {
         System.out.println(System.getenv("APP_NAME") != null);
         System.out.println(System.getenv("EMPTY_SETTING") == null);
         System.out.println(System.getenv("OPT_MISS") == null);
-        System.out.println(System.getenv("JAVAWC_PROPERTY_sample") != null);
+        System.out.println(System.getenv("UNJW_PROPERTY_sample") != null);
         System.out.println(System.getenv("APP_NAME"));
         System.out.println(dynamic(args[0]));
         String value = System.getenv("EMPTY_SETTING");

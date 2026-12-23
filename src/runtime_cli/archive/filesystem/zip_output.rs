@@ -3,7 +3,7 @@
 use crate::runtime_cli::MutexExt;
 use std::{collections::HashSet, sync::Mutex};
 
-use javawc::wasm::archive_runtime::{Import, MODULE, zip_file as abi};
+use unjw::wasm::archive_runtime::{Import, MODULE, zip_file as abi};
 use jiff::{Timestamp, tz::TimeZone};
 use wasmtime::{Caller, ExternRef, Linker, Result};
 

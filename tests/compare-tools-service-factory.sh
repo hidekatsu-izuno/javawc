@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 cd "$(dirname "$0")/.."
-java=${JAVAWC_REFERENCE_JAVA:-java}
+java=${UNJW_REFERENCE_JAVA:-java}
 version=$("$java" -XshowSettings:properties -version 2>&1 | awk '/java.specification.version =/ {print $3}')
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
@@ -40,6 +40,6 @@ done
 echo plugin.Sample >"$work/auto/META-INF/services/java.util.spi.ResourceBundleProvider"
 jar cf "$work/libs/automatic/auto.jar" -C "$work/classes" plugin/Sample.class -C "$work/auto" .
 "$java" -jar "$work/app.jar" "$work/libs" >"$work/ref"
-target/debug/javawc-cli run --java-version "$version" --allow-dir "$work/libs::/libs" "$work/app.jar" -- /libs >"$work/out"
+target/debug/unjw run --java-version "$version" --allow-dir "$work/libs::/libs" "$work/app.jar" -- /libs >"$work/out"
 diff -u "$work/ref" "$work/out"
 echo "PASS ToolsServiceFactoryProbe (Java $version)"

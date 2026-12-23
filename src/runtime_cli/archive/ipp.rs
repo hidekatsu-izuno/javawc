@@ -3,7 +3,7 @@ use super::http::{GuestArray, char_array, string};
 use crate::runtime_cli::{http_host::Routing, http_io::GuestBytes};
 use http_body_util::{BodyExt, Full, Limited};
 use hyper::{Request, Uri, body::Bytes};
-use javawc::wasm::archive_runtime::{Import, MODULE};
+use unjw::wasm::archive_runtime::{Import, MODULE};
 use std::{
     sync::atomic::{AtomicU32, Ordering},
     time::Duration,

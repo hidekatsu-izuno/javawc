@@ -2,7 +2,7 @@
 mod pcm;
 use super::http::GuestArray;
 use crate::runtime_cli::http_io::{GuestBytes, bytes_array};
-use javawc::wasm::archive_runtime::{Import, MODULE};
+use unjw::wasm::archive_runtime::{Import, MODULE};
 use wasmtime::{Caller, Linker, Result};
 
 // type, encoding, rate, bit depth, channels, sample-data offset, frames, byte length

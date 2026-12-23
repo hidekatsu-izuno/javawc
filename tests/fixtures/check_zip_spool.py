@@ -29,7 +29,7 @@ try:
             offset += 16
             name = data[offset:offset + length].rstrip(b"\0")
             offset += length
-            if not name.startswith(b".javawc-") or not name.endswith(b".tmp"):
+            if not name.startswith(b".unjw-") or not name.endswith(b".tmp"):
                 continue
             if mask & CREATE:
                 active.add(name)

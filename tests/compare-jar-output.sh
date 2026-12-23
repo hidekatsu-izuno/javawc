@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 cd "$(dirname "$0")/.."
-cli=${JAVAWC_CLI:-target/debug/javawc-cli}
+cli=${UNJW_CLI:-target/debug/unjw}
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 javac -Xlint:-options --release 8 -d "$work/classes" tests/fixtures/JarOutputStreamProbe.java
@@ -20,4 +20,4 @@ java -jar "$work/generated.jar" >"$work/jvm"
 grep -qx 'generated 42' "$work/jvm"
 "$cli" run "$work/generated.jar" >"$work/wasm"
 diff -u "$work/jvm" "$work/wasm"
-echo "PASS generated executable JAR (OpenJDK and javawc)"
+echo "PASS generated executable JAR (OpenJDK and unjw)"

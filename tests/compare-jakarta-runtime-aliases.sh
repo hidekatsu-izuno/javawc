@@ -2,10 +2,10 @@
 # Use the declaration inventory only for names. No API classes go into the JAR.
 set -euo pipefail
 cd "$(dirname "$0")/.."
-cli=${JAVAWC_CLI:-target/debug/javawc-cli}
+cli=${UNJW_CLI:-target/debug/unjw}
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
-JAVAWC_API_OUTPUT="$work/classes" cargo test --locked --lib export_jakarta_declarations -- --ignored
+UNJW_API_OUTPUT="$work/classes" cargo test --locked --lib export_jakarta_declarations -- --ignored
 mapfile -t names < <(cd "$work/classes" && find jakarta -name '*.class' |
     sed 's/\.class$//;s|/|.|g' | LC_ALL=C sort)
 (( ${#names[@]} > 0 ))

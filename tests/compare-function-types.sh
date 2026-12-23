@@ -2,7 +2,7 @@
 # Exercise many separately linked Java methods with a single Wasm signature.
 set -euo pipefail
 cd "$(dirname "$0")/.."
-cli=${JAVAWC_CLI:-target/debug/javawc-cli}
+cli=${UNJW_CLI:-target/debug/unjw}
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 for count in 1 64; do
@@ -66,9 +66,9 @@ def sized(payload):
     out.append(n)
     return bytes(out) + payload
 work = pathlib.Path(sys.argv[1])
-metadata = sized(b"javawc.shared-core.v1") + b"\x01" + sized(b"Repeated.run") + b"\x01\x02\x02"
+metadata = sized(b"unjw.shared-core.v1") + b"\x01" + sized(b"Repeated.run") + b"\x01\x02\x02"
 def shared(core, metadata):
-    export = b"\x01\0" + sized(b"javawc-module") + b"\0\x11\0\0"
+    export = b"\x01\0" + sized(b"unjw-module") + b"\0\x11\0\0"
     return (b"\0asm\x0d\0\x01\0\x01" + sized(core) + b"\x0b" + sized(export)
             + b"\0" + sized(metadata))
 (work / "shared.wasm").write_bytes(shared((work / "64.wasm").read_bytes(), metadata))
@@ -79,7 +79,7 @@ stub += b"\x01" + sized(bytes.fromhex("01 60 03 6d 64 6b 7f 00"))
 stub += b"\x03" + sized(b"\x01\0")
 stub += b"\x07" + sized(b"\x01" + sized(b"register-loader-package-name") + b"\0\0")
 stub += b"\x0a" + sized(b"\x01\x02\0\x0b")
-(work / "runtime.wasm").write_bytes(shared(stub, sized(b"javawc.shared-core.v1") + b"\0"))
+(work / "runtime.wasm").write_bytes(shared(stub, sized(b"unjw.shared-core.v1") + b"\0"))
 PY
-"$cli" run --module "javawc:archive-runtime=$work/runtime.wasm" --invoke "repeated-run(73)" "$work/shared.wasm" > "$work/lifted"
+"$cli" run --module "unjw:archive-runtime=$work/runtime.wasm" --invoke "repeated-run(73)" "$work/shared.wasm" > "$work/lifted"
 diff -u "$work/expected" "$work/lifted"

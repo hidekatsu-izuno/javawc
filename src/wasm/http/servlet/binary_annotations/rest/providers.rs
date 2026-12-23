@@ -160,7 +160,7 @@ pub(super) fn discover(
         }
     }
     for (index, (error, (_, provider))) in chosen.into_iter().enumerate() {
-        let holder = format!("javawc/rest/ExceptionMapper{index}");
+        let holder = format!("unjw/rest/ExceptionMapper{index}");
         generated.insert(holder.clone(), mapper_holder(&holder, &provider, release)?);
         handlers.push(Mapper {
             error,

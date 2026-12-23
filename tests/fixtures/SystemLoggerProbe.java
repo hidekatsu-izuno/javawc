@@ -9,7 +9,7 @@ import java.util.logging.LogRecord;
 
 public class SystemLoggerProbe {
     public static void main(String[] args) {
-        String name = "javawc.system.logger.probe";
+        String name = "unjw.system.logger.probe";
         java.util.logging.Logger jul = java.util.logging.Logger.getLogger(name);
         jul.setUseParentHandlers(false);
         jul.setLevel(java.util.logging.Level.ALL);

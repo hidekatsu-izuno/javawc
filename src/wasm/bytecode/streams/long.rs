@@ -509,7 +509,7 @@ fn range_source<R: Read + Seek>(
     Ok(vec![ValType::I64])
 }
 
-// An application's stream may implement the interface without a javawc
+// An application's stream may implement the interface without a unjw
 // pipeline. Adapt its spliterator and propagate close to the original stream.
 fn default_source<R: Read + Seek>(
     owner: Class,

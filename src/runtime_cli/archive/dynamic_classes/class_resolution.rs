@@ -2,7 +2,7 @@
 
 use std::sync::Arc;
 
-use javawc::java::JavaVersion;
+use unjw::java::JavaVersion;
 use wasmtime::error::Context;
 
 use super::{

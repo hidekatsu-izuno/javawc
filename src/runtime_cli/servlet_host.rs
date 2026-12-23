@@ -79,7 +79,7 @@ pub(super) fn serve(
                 #[cfg(not(feature = "compiler"))]
                 anyhow::bail!("missing native Servlet routes");
                 #[cfg(feature = "compiler")]
-                if let Some(core) = javawc::wasm::binary_servlet_component_core(bytes) {
+                if let Some(core) = unjw::wasm::binary_servlet_component_core(bytes) {
                     let instance = binary_component::Deployment::instantiate(
                         bytes, core, context_path, max_locales, directories, environment, realm, https_redirect, cache,
                     ).await?;
@@ -370,7 +370,7 @@ struct Deployment {
 
 fn link_session_services(linker: &mut Linker<HostState>) -> Result<()> {
     let mut root = linker.root();
-    root.func_wrap("javawc-servlet-wall-millis", |mut store, ()| {
+    root.func_wrap("unjw-servlet-wall-millis", |mut store, ()| {
         let now = wall_clock::Host::now(&mut WasiClocksView::clocks(store.data_mut()))?;
         let millis = now
             .seconds
@@ -378,11 +378,11 @@ fn link_session_services(linker: &mut Linker<HostState>) -> Result<()> {
             .wrapping_add(u64::from(now.nanoseconds / 1_000_000));
         Ok((millis as i64,))
     })?;
-    root.func_wrap("javawc-servlet-monotonic-nanos", |mut store, ()| {
+    root.func_wrap("unjw-servlet-monotonic-nanos", |mut store, ()| {
         let now = monotonic_clock::Host::now(&mut WasiClocksView::clocks(store.data_mut()))?;
         Ok((now as i64,))
     })?;
-    root.func_wrap("javawc-servlet-random", |mut store, ()| {
+    root.func_wrap("unjw-servlet-random", |mut store, ()| {
         let random = RandomHost::get_random_u64(store.data_mut().ctx().ctx.random())?;
         Ok((random as i64,))
     })?;
@@ -396,7 +396,7 @@ impl ServletDirectory {
         let temporary = Self::create().context("creating the Servlet temporary directory")?;
         wasi.preopened_dir(
             &temporary.0,
-            javawc::wasm::archive_runtime::SERVLET_TEMP_MOUNT,
+            unjw::wasm::archive_runtime::SERVLET_TEMP_MOUNT,
             FsPerms::ReadWrite,
         )
         .map_err(|error| error.context("preopening the Servlet temporary directory"))?;
@@ -412,7 +412,7 @@ impl ServletDirectory {
         }
         for attempt in 0.. {
             let path = std::env::temp_dir()
-                .join(format!("javawc-upload-{}-{attempt}", std::process::id()));
+                .join(format!("unjw-upload-{}-{attempt}", std::process::id()));
             match builder.create(&path) {
                 Ok(()) => return Ok(Self(path)),
                 Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
@@ -451,8 +451,8 @@ impl Deployment {
         cache: Option<&super::aot_cache::Cache>,
     ) -> Result<Self> {
         let bytes =
-            javawc::wasm::link_servlet_runtime(bytes).context("linking the Servlet runtime")?;
-        let engine = super::engine(javawc::wasm::uses_thread_scheduler(&bytes))?;
+            unjw::wasm::link_servlet_runtime(bytes).context("linking the Servlet runtime")?;
+        let engine = super::engine(unjw::wasm::uses_thread_scheduler(&bytes))?;
         let component = super::aot_cache::component(&engine, &bytes, cache)?;
         let mut linker = Linker::new(&engine);
         HostState::link(&mut linker)?;
@@ -466,9 +466,9 @@ impl Deployment {
         let mut store = Store::new(&engine, host);
         let instance = linker.instantiate_async(&mut store, &component).await?;
         let proxy = Proxy::new(&mut store, &instance)?;
-        let start = lifecycle_hook(&instance, &mut store, "javawc-servlet-start")?;
-        let close = lifecycle_hook(&instance, &mut store, "javawc-servlet-stop")?;
-        let expire = lifecycle_hook(&instance, &mut store, "javawc-servlet-expire")?;
+        let start = lifecycle_hook(&instance, &mut store, "unjw-servlet-start")?;
+        let close = lifecycle_hook(&instance, &mut store, "unjw-servlet-stop")?;
+        let expire = lifecycle_hook(&instance, &mut store, "unjw-servlet-expire")?;
         if let Some(start) = start {
             start
                 .call_async(&mut store, ())

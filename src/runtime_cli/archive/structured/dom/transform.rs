@@ -4,7 +4,7 @@ use crate::runtime_cli::MutexExt;
 mod serializer;
 mod stylesheet;
 
-use javawc::wasm::archive_runtime::transform as tr;
+use unjw::wasm::archive_runtime::transform as tr;
 use std::collections::HashMap;
 
 use super::*;

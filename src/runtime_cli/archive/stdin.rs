@@ -1,6 +1,6 @@
 //! Archive access to the command's WASI standard input.
 
-use javawc::wasm::archive_runtime::{Import, MODULE};
+use unjw::wasm::archive_runtime::{Import, MODULE};
 use wasmtime::{Caller, Linker, Result, Val, ensure};
 use wasmtime_wasi::{
     cli::WasiCliView,

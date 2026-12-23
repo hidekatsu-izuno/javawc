@@ -3,8 +3,8 @@
 set -euo pipefail
 loader=$(realpath "${1:?supply spring-boot-loader.jar}")
 cd "$(dirname "$0")/.."
-cli=$(realpath "${JAVAWC_CLI:-target/debug/javawc-cli}")
-java=${JAVAWC_REFERENCE_JAVA:-java}
+cli=$(realpath "${UNJW_CLI:-target/debug/unjw}")
+java=${UNJW_REFERENCE_JAVA:-java}
 version=$("$java" -XshowSettings:properties -version 2>&1 |
     awk '/java.specification.version =/ {print $3}')
 work=$(mktemp -d)
@@ -27,7 +27,7 @@ with zipfile.ZipFile('settings +.jar', 'w', compression=zipfile.ZIP_DEFLATED) as
         prefix = '' if version == 8 else f'META-INF/versions/{version}/'
         z.writestr(prefix + 'cfg/choice +.properties',
                    'loader.main=PropertiesProbe$Override\nloader.system=true\n'
-                   'loader.args=config ${region:west}\njwc.probe=' + str(version) + '\n')
+                   'loader.args=config ${region:west}\nunjw.probe=' + str(version) + '\n')
 PY
 url="jar:file://$work/settings+%2B.jar!/cfg/choice+%2B.properties"
 compare() {
@@ -68,12 +68,12 @@ mkdir -p home/plugins
 echo 'loader.args=from-home' >home/selected.properties
 echo 'public class External { public static void main(String[] args) { System.out.println(args[0]); } }' >External.java
 javac --release 17 -d home/plugins External.java
-cat >jwc.config.json <<'JSON'
+cat >unjw.config.json <<'JSON'
 {"compile":["-Dloader.home=home","-Dloader.path=plugins","-Dloader.main=External","-Dloader.config.name=wrong"]}
 JSON
 "$java" -Dloader.home=home -Dloader.config.name=selected -Dloader.main=External -Dloader.path=plugins -jar app.jar >ref
 grep -Fxq from-home ref
-"$cli" --config jwc.config.json compile --java-version "$version" -Dloader.config.name=selected app.jar -o external.wasm
+"$cli" --config unjw.config.json compile --java-version "$version" -Dloader.config.name=selected app.jar -o external.wasm
 mv home saved
 "$cli" run external.wasm >out
 diff -u ref out

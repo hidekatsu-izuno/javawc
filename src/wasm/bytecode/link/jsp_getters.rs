@@ -11,7 +11,7 @@ use crate::wasm::bytecode::decode::{CallKind, Comparison, Op};
 pub(super) fn eligible<R: Read + Seek>(linker: &Linker<R>, method: &MethodRef) -> bool {
     method.name == "readProperty"
         && method.descriptor == "(Ljava/lang/Object;Ljava/lang/String;)Ljava/lang/Object;"
-        && method.class.starts_with("javawc/pages/Page")
+        && method.class.starts_with("unjw/pages/Page")
         && linker.servlet.is_some()
         && linker.agent_classes.is_none()
         && !linker.uses_runtime_modules()

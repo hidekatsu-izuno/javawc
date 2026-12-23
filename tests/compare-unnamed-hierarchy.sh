@@ -2,8 +2,8 @@
 # A class-path subclass needs a qualified export from the boot module.
 set -euo pipefail
 cd "$(dirname "$0")/.."
-cli=${JAVAWC_CLI:-target/debug/javawc-cli}
-java=${JAVAWC_REFERENCE_JAVA:-java}
+cli=${UNJW_CLI:-target/debug/unjw}
+java=${UNJW_REFERENCE_JAVA:-java}
 settings=$("$java" -XshowSettings:properties -version 2>&1)
 release=$(awk '/java.specification.version =/ {print $3}' <<<"$settings")
 jdk=$(sed -n 's/^[[:space:]]*java.home = //p' <<<"$settings")

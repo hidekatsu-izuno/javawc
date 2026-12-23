@@ -123,7 +123,7 @@ impl Resolver {
         let prior = self.previous.files.get(path);
         ensure!(
             !self.locked || prior.is_some(),
-            "{path} absent from jwc.lock"
+            "{path} absent from unjw.lock"
         );
         for source in &self.repositories {
             let location = format!("{source}/{path}");
@@ -393,7 +393,7 @@ fn open(
         .filter(|p| p.is_absolute())
         .or_else(|| env::home_dir().map(|p| p.join(".cache")))
         .context("missing cache directory")?
-        .join("javawc/maven");
+        .join("unjw/maven");
     let resolver = Resolver {
         root: root.to_owned(),
         repositories,
@@ -420,7 +420,7 @@ pub(super) fn default_version(
     key: &str,
     offline: bool,
 ) -> Result<Option<String>> {
-    let mut resolver = open(root, repositories, "jwc.lock", false, offline)?;
+    let mut resolver = open(root, repositories, "unjw.lock", false, offline)?;
     if resolver
         .management(management)?
         .contains_key(&Dependency::default().identity(key))

@@ -44,7 +44,7 @@ public class ProcessPipelineProbe {
         for (Process stage : input) System.out.println(stage.waitFor());
         invalid(List.of(cat().redirectOutput(Redirect.INHERIT), cat()));
         invalid(List.of(cat(), cat().redirectInput(Redirect.INHERIT)));
-        invalid(List.of(cat(), cat(), new ProcessBuilder("missing-javawc-test-program")));
+        invalid(List.of(cat(), cat(), new ProcessBuilder("missing-unjw-test-program")));
         System.out.println(ProcessHandle.current().children().count());
     }
 }

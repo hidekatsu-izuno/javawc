@@ -3,7 +3,7 @@
 use std::collections::HashMap;
 
 use hyper::header::{self, HeaderValue};
-use javawc::wasm::archive_runtime::{Import, MODULE};
+use unjw::wasm::archive_runtime::{Import, MODULE};
 use wasmtime::{Caller, EqRef, Linker, OwnedRooted, Result, Rooted};
 
 use super::{Exchange, GuestArray, Host, active, parameters::guest_units};

@@ -12,7 +12,7 @@ use wasmtime_wasi::WasiCtxBuilder;
 
 use super::{Caller, Datagrams, HostState, LinkerInstance, Result, abi};
 
-pub(in crate::runtime_cli) const INTERFACE: &str = "javawc:runtime/network@0.14.0";
+pub(in crate::runtime_cli) const INTERFACE: &str = "unjw:runtime/network@0.14.0";
 
 #[derive(Clone)]
 enum Descriptor {
@@ -237,7 +237,7 @@ impl Datagrams {
         }
         #[cfg(target_os = "linux")]
         {
-            use javawc::wasm::archive_runtime::nio_socket as channel;
+            use unjw::wasm::archive_runtime::nio_socket as channel;
 
             if let Some(socket) = self.native.command.socket()
                 && socket.is_stream()

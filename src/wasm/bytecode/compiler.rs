@@ -606,11 +606,11 @@ impl Class {
             Diagnostic => "javax/tools/Diagnostic",
             DiagnosticListener => "javax/tools/DiagnosticListener",
             DiagnosticCollector => "javax/tools/DiagnosticCollector",
-            CompilerDiagnostic => "javawc/internal/CompilerDiagnostic",
+            CompilerDiagnostic => "unjw/internal/CompilerDiagnostic",
             StandardJavaFileManager => "javax/tools/StandardJavaFileManager",
             JavacFileManager => "com/sun/tools/javac/file/JavacFileManager",
-            PathFileObject => "javawc/internal/CompilerPathFileObject",
-            ArchiveFileObject => "javawc/internal/CompilerArchiveFileObject",
+            PathFileObject => "unjw/internal/CompilerPathFileObject",
+            ArchiveFileObject => "unjw/internal/CompilerArchiveFileObject",
             ModuleFileLocation => "com/sun/tools/javac/file/Locations$ModuleLocationHandler",
         }
     }

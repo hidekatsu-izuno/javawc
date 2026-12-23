@@ -305,7 +305,7 @@ impl Compilation {
             });
         }
         let uri =
-            id.unwrap_or_else(|| format!("urn:javawc:source:{}", self.sources.namespaces.len()));
+            id.unwrap_or_else(|| format!("urn:unjw:source:{}", self.sources.namespaces.len()));
         self.sources.builder = std::mem::take(&mut self.sources.builder).add(uri, bytes);
         Some(())
     }

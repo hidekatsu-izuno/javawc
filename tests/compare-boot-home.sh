@@ -3,8 +3,8 @@
 set -euo pipefail
 loader=$(realpath "${1:?supply the path to spring-boot-loader.jar}")
 cd "$(dirname "$0")/.."
-cli=$(realpath "${JAVAWC_CLI:-target/debug/javawc-cli}")
-reference=${JAVAWC_REFERENCE_JAVA:-java}
+cli=$(realpath "${UNJW_CLI:-target/debug/unjw}")
+reference=${UNJW_REFERENCE_JAVA:-java}
 version=$("$reference" -XshowSettings:properties -version 2>&1 |
     awk '/java.specification.version =/ {print $3}')
 work=$(mktemp -d)
@@ -38,7 +38,7 @@ Loader-Args: home ${region:local}
 Loader-System: true
 
 MANIFEST
-echo 'jwc.probe=published' >home/custom.properties
+echo 'unjw.probe=published' >home/custom.properties
 compare home -Dloader.home=home
 compare user-dir "-Duser.dir=$work/home"
 compare expanded-home '-Dloader.home=${base}/home' "-Dbase=$work" -Dregion=west
@@ -68,7 +68,7 @@ Loader-Config-Location: classpath:home.properties
 Loader-System: true
 
 MANIFEST
-echo 'jwc.probe=compiled' >root/home.properties
+echo 'unjw.probe=compiled' >root/home.properties
 jar c0fm app.jar manifest -C root .
 compare external -Dloader.home=home
 (cd home && "$reference" -jar ../app.jar tail >../reference &&

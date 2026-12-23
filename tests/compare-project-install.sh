@@ -2,7 +2,7 @@
 # Resolve a local Maven repository without Java sources, a JDK or network access.
 set -euo pipefail
 cd "$(dirname "$0")/.."
-cli=$PWD/target/debug/javawc-cli
+cli=$PWD/target/debug/unjw
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 cd "$work"
@@ -26,7 +26,7 @@ artifact lib 2
 cat >repo/org/demo/lib/maven-metadata.xml <<'XML'
 <metadata><versioning><release>1.10</release><versions><version>1.10</version><version>2</version></versions></versioning></metadata>
 XML
-cat >jwc.config.json <<'JSON'
+cat >unjw.config.json <<'JSON'
 {
   "project": {"name":"demo"},
   "dependencies": {
@@ -38,7 +38,7 @@ cat >jwc.config.json <<'JSON'
   "build":{"repositories":["repo"]}
 }
 JSON
-cp jwc.config.json original
+cp unjw.config.json original
 reject() {
     if "$cli" "$@" >out 2>err; then
         echo "unexpected success: $*" >&2
@@ -47,35 +47,35 @@ reject() {
 }
 reject install --locked --offline
 "$cli" install --offline
-cmp original jwc.config.json
+cmp original unjw.config.json
 test ! -d build
-grep -q 'processor-1.jar' jwc.processors.lock
-grep -q 'scoped-1.jar' jwc.test.lock
-if grep -Eq '(scoped|processor)-1.jar' jwc.lock; then exit 1; fi
+grep -q 'processor-1.jar' unjw.processors.lock
+grep -q 'scoped-1.jar' unjw.test.lock
+if grep -Eq '(scoped|processor)-1.jar' unjw.lock; then exit 1; fi
 "$cli" install --offline --locked
 cd ..
-"$cli" --config app/jwc.config.json install --offline org.demo:managed
-"$cli" install --config=app/jwc.config.json org.demo:lib --offline
-test ! -f jwc.lock
+"$cli" --config app/unjw.config.json install --offline org.demo:managed
+"$cli" install --config=app/unjw.config.json org.demo:lib --offline
+test ! -f unjw.lock
 cd app
-grep -q 'extra-1.jar' jwc.lock
-grep -q 'managed-1.jar' jwc.lock
+grep -q 'extra-1.jar' unjw.lock
+grep -q 'managed-1.jar' unjw.lock
 "$cli" install --offline org.demo:core:2
 "$cli" install --offline --dev org.demo:check:1
-grep -q 'check-1.jar' jwc.test.lock
-if grep -q 'check-1.jar' jwc.lock; then exit 1; fi
+grep -q 'check-1.jar' unjw.test.lock
+if grep -q 'check-1.jar' unjw.lock; then exit 1; fi
 python3 - <<'PY'
 import json
-d = json.load(open("jwc.config.json"))["dependencies"]
+d = json.load(open("unjw.config.json"))["dependencies"]
 assert list(d) == ["org.demo:scoped", "org.demo:core", "org.demo:managed", "org.demo:lib"]
 assert d["org.demo:core"] == dict(version="2", scope="runtime", exclusions=["org.demo:ignored"])
 assert d["org.demo:managed"] == {}
 assert d["org.demo:lib"] == "1.10"
 PY
-cp jwc.config.json before
+cp unjw.config.json before
 "$cli" install --offline org.demo:lib
-cmp before jwc.config.json
-sha256sum jwc.config.json *.lock >before.sha
+cmp before unjw.config.json
+sha256sum unjw.config.json *.lock >before.sha
 reject install --offline missing
 reject install --offline org.demo:missing:1
 reject install --offline org.demo:missing
@@ -91,9 +91,9 @@ artifact processor 1
 "$cli" uninstall --offline --dev org.demo:check
 "$cli" uninstall --offline org.demo:lib
 "$cli" install --offline --locked
-if grep -Eq '(lib-1.10|extra-1|check-1).jar' jwc.lock jwc.test.lock; then exit 1; fi
+if grep -Eq '(lib-1.10|extra-1|check-1).jar' unjw.lock unjw.test.lock; then exit 1; fi
 test -f repo/org/demo/lib/1.10/lib-1.10.jar
 test -f repo/org/demo/extra/1/extra-1.jar
 "$cli" install --offline 'org.demo:lib:[1,2)'
-grep -q 'lib-1.10.jar' jwc.lock
+grep -q 'lib-1.10.jar' unjw.lock
 echo 'PASS Maven install, update, uninstall, dependency scopes and rollback'

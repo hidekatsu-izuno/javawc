@@ -2,7 +2,7 @@
 # Independent Wasmtime modules, using Binaryen's text format (tested with 130).
 set -euo pipefail
 cd "$(dirname "$0")/.."
-cli=${JAVAWC_CLI:-target/debug/javawc-cli}
+cli=${UNJW_CLI:-target/debug/unjw}
 dir=$(mktemp -d)
 trap 'rm -rf "$dir"' EXIT
 cat >"$dir/Pairs.java" <<'JAVA'
@@ -24,7 +24,7 @@ JAVA
 javac --release 8 -Xlint:-options "$dir/Pairs.java"
 jar cfe "$dir/pairs.jar" Pairs -C "$dir" Pairs.class
 for n in 0 1 2 3 4 1000; do
-    result=$("${JAVAWC_REFERENCE_JAVA:-java}" -jar "$dir/pairs.jar" "$n")
+    result=$("${UNJW_REFERENCE_JAVA:-java}" -jar "$dir/pairs.jar" "$n")
     printf '%s %s\n' "$n" "$result"
 done >"$dir/expected"
 "$cli" compile --java-version 25 --entry 'Pairs.run(I)I' "$dir/pairs.jar" -o "$dir/app.wasm"

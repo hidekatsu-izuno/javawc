@@ -19,7 +19,7 @@ impl Updates {
         offline: bool,
         latest: bool,
     ) -> Result<Self> {
-        let mut query = open(root, repositories, "jwc.lock", false, offline)?;
+        let mut query = open(root, repositories, "unjw.lock", false, offline)?;
         // Metadata lookups must ignore existing pins, while actual downloads
         // continue to verify immutable files against their original hashes.
         query.previous.versions.clear();
@@ -71,7 +71,7 @@ impl Updates {
         if self.floating.is_empty() {
             return Ok(());
         }
-        for name in ["jwc.lock", "jwc.test.lock", "jwc.processors.lock"] {
+        for name in ["unjw.lock", "unjw.test.lock", "unjw.processors.lock"] {
             let path = self.query.root.join(name);
             if !path.try_exists()? {
                 continue;

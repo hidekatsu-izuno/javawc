@@ -18,7 +18,7 @@ for java in "$@"; do
     else
         cp "$work/reference" "$work/expected"
     fi
-    target/debug/javawc-cli run --java-version "$version" "$work/probe.jar" >"$work/actual"
+    target/debug/unjw run --java-version "$version" "$work/probe.jar" >"$work/actual"
     diff -u "$work/expected" "$work/actual"
     echo "PASS RowSetResolverProbe (Java $version)"
 done

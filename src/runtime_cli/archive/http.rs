@@ -43,7 +43,7 @@ use hyper::{
     header::{self, HeaderMap, HeaderValue},
 };
 use incoming::{BodyReadError, IncomingBody, IncomingTransport};
-use javawc::wasm::archive_runtime::{self as abi, Import, crypto as jca, http_layout as layout};
+use unjw::wasm::archive_runtime::{self as abi, Import, crypto as jca, http_layout as layout};
 use local_address::SocketOptions;
 use wasmtime::{
     AnyRef, ArrayRef, ArrayRefPre, AsContextMut, Caller, ExternRef, Linker, Result, Rooted,

@@ -4,7 +4,7 @@ use super::{
     *,
 };
 use crate::runtime_cli::archive::date_format;
-use javawc::wasm::archive_runtime::{
+use unjw::wasm::archive_runtime::{
     instant::Instant,
     zoned_date_time::{
         self as time,
@@ -129,7 +129,7 @@ pub(super) fn render<T>(
 
 impl Temporal {
     pub(super) fn parse(&self, text: &[u16]) -> Option<(Option<fields::Resolved>, usize)> {
-        use javawc::wasm::archive_runtime::instant;
+        use unjw::wasm::archive_runtime::instant;
         match self {
             Self::Fixed(mode) => time::parse_temporal_prefix(text, *mode, 25).ok(),
             Self::Pattern(pattern, names) => pattern.parse_prefix(text, names, 25).ok(),

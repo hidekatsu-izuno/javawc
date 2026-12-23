@@ -1,9 +1,9 @@
 //! LDAP names are local values. Their RDNs are held root-first, while text is
 //! displayed leaf-first and the original spelling survives until mutation.
 mod controls;
-use javawc::wasm::archive_runtime::ldap_control;
+use unjw::wasm::archive_runtime::ldap_control;
 use super::http::{GuestArray, char_array, units};
-use javawc::wasm::archive_runtime::{Import, MODULE};
+use unjw::wasm::archive_runtime::{Import, MODULE};
 use wasmtime::{
     ArrayRef, ArrayRefPre, Caller, ExternRef, Linker, Result, StorageType,
 };

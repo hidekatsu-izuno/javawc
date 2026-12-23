@@ -28,7 +28,7 @@ public final class JulResetProbe {
         @Override public void close() {
             closed++;
             remaining = owner.getHandlers().length;
-            propertyCleared = LogManager.getLogManager().getProperty("javawc.reset.probe") == null;
+            propertyCleared = LogManager.getLogManager().getProperty("unjw.reset.probe") == null;
             if (failure instanceof RuntimeException) {
                 throw (RuntimeException) failure;
             }
@@ -42,8 +42,8 @@ public final class JulResetProbe {
         LogManager manager = LogManager.getLogManager();
         configure(manager, "first");
         Logger root = Logger.getLogger("");
-        Logger parent = Logger.getLogger("javawc.reset");
-        Logger child = Logger.getLogger("javawc.reset.child");
+        Logger parent = Logger.getLogger("unjw.reset");
+        Logger child = Logger.getLogger("unjw.reset.child");
         Logger anonymous = Logger.getAnonymousLogger();
         Sink rootSink = new Sink(root, null);
         Sink first = new Sink(parent, new IllegalStateException("handler close"));
@@ -65,22 +65,22 @@ public final class JulResetProbe {
         LogManager independent = new Independent();
         configure(independent, "separate");
         independent.reset();
-        System.out.println("isolated=" + independent.getProperty("javawc.reset.probe") + "|"
-                + manager.getProperty("javawc.reset.probe") + "|" + (rootSink.closed == 0));
+        System.out.println("isolated=" + independent.getProperty("unjw.reset.probe") + "|"
+                + manager.getProperty("unjw.reset.probe") + "|" + (rootSink.closed == 0));
 
         manager.reset();
-        System.out.println("properties=" + manager.getProperty("javawc.reset.probe") + "|" + manager.getProperty(".level"));
+        System.out.println("properties=" + manager.getProperty("unjw.reset.probe") + "|" + manager.getProperty(".level"));
         System.out.println("handlers=" + root.getHandlers().length + "|" + parent.getHandlers().length + "|"
                 + rootSink.closed + "|" + first.closed + "|" + second.closed + "|" + second.remaining
                 + "|" + second.propertyCleared);
         System.out.println("levels=" + root.getLevel() + "|" + parent.getLevel() + "|" + child.getLevel()
                 + "|" + child.isLoggable(Level.INFO) + "|" + child.isLoggable(Level.FINE));
         System.out.println("retained=" + (Logger.getLogger("") == root) + "|"
-                + (Logger.getLogger("javawc.reset.child") == child) + "|" + (child.getParent() == parent)
+                + (Logger.getLogger("unjw.reset.child") == child) + "|" + (child.getParent() == parent)
                 + "|" + !parent.getUseParentHandlers() + "|" + (parent.getFilter() == filter));
         System.out.println("anonymous=" + anonymous.getLevel() + "|" + anonymous.getHandlers().length + "|" + anonymousSink.closed);
 
-        Logger failed = Logger.getLogger("javawc.failed.reset");
+        Logger failed = Logger.getLogger("unjw.failed.reset");
         failed.setLevel(Level.WARNING);
         AssertionError error = new AssertionError("close interrupted reset");
         Sink fatal = new Sink(failed, error);
@@ -98,13 +98,13 @@ public final class JulResetProbe {
         retry.join(3000);
         System.out.println("retry=" + !retry.isAlive() + "|" + survivor.closed + "|" + failed.getLevel());
         configure(manager, "again");
-        System.out.println("reconfigure=" + manager.getProperty("javawc.reset.probe"));
+        System.out.println("reconfigure=" + manager.getProperty("unjw.reset.probe"));
         Class<?>[] declared = LogManager.class.getMethod("reset").getExceptionTypes();
         System.out.println("declared=" + (declared.length == 0 ? "none" : declared[0].getName()));
     }
 
     private static void configure(LogManager manager, String value) throws Exception {
-        byte[] bytes = ("javawc.reset.probe=" + value + "\n").getBytes(StandardCharsets.ISO_8859_1);
+        byte[] bytes = ("unjw.reset.probe=" + value + "\n").getBytes(StandardCharsets.ISO_8859_1);
         manager.readConfiguration(new ByteArrayInputStream(bytes));
     }
 }

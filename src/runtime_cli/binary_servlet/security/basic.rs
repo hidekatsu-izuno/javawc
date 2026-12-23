@@ -5,7 +5,7 @@ use hyper::{
     HeaderMap,
     header::{AUTHORIZATION, HeaderValue},
 };
-use javawc::wasm::archive_runtime::{Import, MODULE, ServletAccess, servlet_authentication as abi};
+use unjw::wasm::archive_runtime::{Import, MODULE, ServletAccess, servlet_authentication as abi};
 use wasmtime::{Caller, Linker};
 
 use crate::runtime_cli::servlet_realm::Realm;

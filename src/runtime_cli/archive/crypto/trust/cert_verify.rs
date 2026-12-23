@@ -5,7 +5,7 @@ use wasmtime::{Caller, Linker, Result};
 
 use super::{GuestArray, Handle, Import, abi, object};
 use super::super::read_bytes;
-use javawc::wasm::archive_runtime::crypto::certificate_verify as status;
+use unjw::wasm::archive_runtime::crypto::certificate_verify as status;
 
 pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
     linker.func_wrap(

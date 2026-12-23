@@ -5,7 +5,7 @@ use std::{
     sync::{Arc, Mutex},
 };
 
-use javawc::wasm::archive_runtime::regex as abi;
+use unjw::wasm::archive_runtime::regex as abi;
 use regex::bytes::{Regex, RegexBuilder};
 
 use super::{

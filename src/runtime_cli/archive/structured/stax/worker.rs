@@ -44,7 +44,7 @@ impl Worker {
         let (commands, input) = sync_channel(0);
         let (output, messages) = sync_channel(0);
         let thread = thread::Builder::new()
-            .name("javawc-stax".into())
+            .name("unjw-stax".into())
             .spawn(move || {
                 let tracker = Tracker::new();
                 if let Err(error) = parse(

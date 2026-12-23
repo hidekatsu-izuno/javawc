@@ -37,13 +37,13 @@ const GET_FEATURE: &str = "(Ljava/lang/String;)Z";
 const SET_FEATURE: &str = "(Ljava/lang/String;Z)V";
 const LEXICAL_PROPERTY: &str = "http://xml.org/sax/properties/lexical-handler";
 pub(super) const GUEST_READ: &str =
-    "(Ljavawc/internal/FastSaxContext;Ljava/lang/Object;I)Ljava/lang/Throwable;";
+    "(Lunjw/internal/FastSaxContext;Ljava/lang/Object;I)Ljava/lang/Throwable;";
 pub(super) const GUEST_RESOLVE: &str =
-    "(Ljavawc/internal/FastSaxContext;Ljava/lang/Object;[C[C[C[C)Ljava/lang/Throwable;";
+    "(Lunjw/internal/FastSaxContext;Ljava/lang/Object;[C[C[C[C)Ljava/lang/Throwable;";
 pub(super) const GUEST_DOM: &str =
-    "(Ljavawc/internal/FastSaxContext;II)Ljava/lang/Throwable;";
+    "(Lunjw/internal/FastSaxContext;II)Ljava/lang/Throwable;";
 const GUEST_EVENT: &str =
-    "(Ljavawc/internal/FastSaxContext;I[Ljava/lang/Object;II)Ljava/lang/Throwable;";
+    "(Lunjw/internal/FastSaxContext;I[Ljava/lang/Object;II)Ljava/lang/Throwable;";
 
 const CONTENT: u32 = 0;
 const ERRORS: u32 = 1;

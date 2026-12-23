@@ -83,8 +83,8 @@ impl Page<'_> {
                     let text = self.named_text(body)?;
                     let id = self.scripts.tag_count;
                     self.scripts.tag_count += 1;
-                    self.script("scriptlet", &format!("String _jwcNamed{id} = {text};"))?;
-                    format!("_jwcNamed{id}")
+                    self.script("scriptlet", &format!("String _unjwNamed{id} = {text};"))?;
+                    format!("_unjwNamed{id}")
                 }
                 attr => self.script_value(ScriptValue::Attribute(Box::new(attr)))?,
             };
@@ -149,12 +149,12 @@ impl Page<'_> {
             value: None,
         });
         let call = format!(
-            "_jwcRender{index}(request, response, out, _jwcScope, _jwcProperties, pageContext, _jwcInvocation{args})"
+            "_unjwRender{index}(request, response, out, _unjwScope, _unjwProperties, pageContext, _unjwInvocation{args})"
         );
         let block = &mut self.scripts.blocks[*id];
         if control {
             block.push_str(&format!(
-                "if ({call}) {{ _jwcStopped[0] = true; return; }}\n"
+                "if ({call}) {{ _unjwStopped[0] = true; return; }}\n"
             ));
         } else {
             block.push_str(&format!("{call};\n"));

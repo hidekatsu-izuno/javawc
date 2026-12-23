@@ -3,7 +3,7 @@
 //! virtual offsets or a second copy of the selected data.
 use crate::runtime_cli::MutexExt;
 use super::*;
-use javawc::wasm::archive_runtime::jar_manifest::{Parser, Record};
+use unjw::wasm::archive_runtime::jar_manifest::{Parser, Record};
 
 pub(super) struct View {
     selected: Arc<Aliases>,

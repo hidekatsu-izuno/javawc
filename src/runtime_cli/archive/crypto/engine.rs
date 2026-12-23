@@ -9,7 +9,7 @@ use std::{
     sync::{Arc, Mutex},
 };
 
-use javawc::wasm::archive_runtime::{self as abi, Import, crypto as jca};
+use unjw::wasm::archive_runtime::{self as abi, Import, crypto as jca};
 use openssl::{
     error::ErrorStack,
     pkey::{PKey, Public},
@@ -1145,7 +1145,7 @@ mod tests {
         let (client, server) = tls::test_contexts();
         for protocol in [jca::TLS_1_2, jca::TLS_1_3] {
             let (mut sender, mut receiver) =
-                pair(client.clone(), server.clone(), protocol, "test.javawc");
+                pair(client.clone(), server.clone(), protocol, "test.unjw");
             sender.settings.packet_size = 1024;
             assert_eq!(handshake(&mut sender, &mut receiver), jca::ENGINE_OK);
             let message = vec![0x73; 5000];
@@ -1188,7 +1188,7 @@ mod tests {
         });
         for protocol in [jca::TLS_1_2, jca::TLS_1_3] {
             let (mut client, mut server) =
-                pair(client.clone(), server.clone(), protocol, "test.javawc");
+                pair(client.clone(), server.clone(), protocol, "test.unjw");
             assert_eq!(handshake(&mut client, &mut server), jca::ENGINE_OK);
 
             let offered = client.session.signature_algorithms(false);
@@ -1199,7 +1199,7 @@ mod tests {
                 client.session.requested_names(),
                 server.session.requested_names()
             );
-            assert_eq!(client.session.requested_names()[0].wire, b"test.javawc");
+            assert_eq!(client.session.requested_names()[0].wire, b"test.unjw");
             assert_eq!(
                 client.session.status_responses(),
                 std::slice::from_ref(&der)
@@ -1271,7 +1271,7 @@ mod tests {
             ("TLS_AES_128_GCM_SHA256", "TLSv1.3"),
         ] {
             let mut client =
-                Engine::new(client_context.clone(), enabled, Some("test.javawc".into()));
+                Engine::new(client_context.clone(), enabled, Some("test.unjw".into()));
             let mut server = Engine::new(server_context.clone(), enabled, None);
             assert_eq!(client.control(jca::ENGINE_SET_CLIENT), jca::ENGINE_OK);
             assert_eq!(server.control(jca::ENGINE_SET_SERVER), jca::ENGINE_OK);
@@ -1376,7 +1376,7 @@ mod tests {
                 &sessions,
             )
             .unwrap();
-            let mut client = Engine::new(context.clone(), protocol, Some("test.javawc".into()));
+            let mut client = Engine::new(context.clone(), protocol, Some("test.unjw".into()));
             let mut server = Engine::new(context, protocol, None);
             client.control(jca::ENGINE_SET_CLIENT);
             server.control(jca::ENGINE_SET_SERVER);
@@ -1437,10 +1437,10 @@ mod tests {
         let leaf = servers.certificate().unwrap();
         for protocol in [jca::TLS_1_2, jca::TLS_1_3] {
             for (host, verdict, accepted) in [
-                ("test.javawc", verification::Verdict::Accept, true),
-                ("test.javawc", verification::Verdict::Reject, false),
-                ("other.javawc", verification::Verdict::Accept, false),
-                ("other.javawc", verification::Verdict::AcceptVerified, true),
+                ("test.unjw", verification::Verdict::Accept, true),
+                ("test.unjw", verification::Verdict::Reject, false),
+                ("other.unjw", verification::Verdict::Accept, false),
+                ("other.unjw", verification::Verdict::AcceptVerified, true),
             ] {
                 let sessions = tls::SessionContexts::default();
                 let context = tls::context_with_java_trust(
@@ -1547,9 +1547,9 @@ mod tests {
                     identities,
                 )
                 .unwrap();
-                let mut client = Engine::new(client, protocol, Some("test.javawc".into()));
+                let mut client = Engine::new(client, protocol, Some("test.unjw".into()));
                 let mut server =
-                    Engine::new(context.clone(), protocol, Some("client.javawc".into()));
+                    Engine::new(context.clone(), protocol, Some("client.unjw".into()));
                 client.control(jca::ENGINE_SET_CLIENT);
                 server.control(jca::ENGINE_SET_SERVER);
                 server.control(jca::ENGINE_SET_CLIENT_AUTH + auth);
@@ -1582,7 +1582,7 @@ mod tests {
                         assert_eq!(engine.application_protocol(true), Some(&b"h2"[..]));
                         let (phase, session) = engine.observe_session(true).unwrap().unwrap();
                         assert_eq!(phase, jca::SESSION_PENDING);
-                        assert_eq!(session.host.as_deref(), Some("client.javawc"));
+                        assert_eq!(session.host.as_deref(), Some("client.unjw"));
                         assert!(!session.cipher.is_empty());
                         observed = Some(session);
                         callbacks += 1;
@@ -1628,7 +1628,7 @@ mod tests {
             verification::Roles::Both,
         )
         .unwrap();
-        let mut client = Engine::new(client, protocol, Some("test.javawc".into()));
+        let mut client = Engine::new(client, protocol, Some("test.unjw".into()));
         let mut server = Engine::new(server, protocol, None);
         client.control(jca::ENGINE_SET_CLIENT);
         server.control(jca::ENGINE_SET_SERVER);
@@ -1684,7 +1684,7 @@ mod tests {
                 &[]
             };
             let context = tls::context_with_managers(protocol, Some(&roots), supplied).unwrap();
-            let mut client = Engine::new(context, protocol, Some("test.javawc".into()));
+            let mut client = Engine::new(context, protocol, Some("test.unjw".into()));
             let mut server = Engine::new(server.clone(), protocol, None);
             client.control(jca::ENGINE_SET_CLIENT);
             server.control(jca::ENGINE_SET_SERVER);
@@ -1710,7 +1710,7 @@ mod tests {
 
     fn exchange(client: SslContext, server: SslContext, protocol: i32, name: &str) {
         let (mut client_engine, mut server_engine) =
-            pair(client.clone(), server.clone(), protocol, "test.javawc");
+            pair(client.clone(), server.clone(), protocol, "test.unjw");
         let mut client_records = Vec::new();
         let mut server_records = Vec::new();
         let mut plaintext = [0; APPLICATION];
@@ -1774,7 +1774,7 @@ mod tests {
         );
         assert_eq!(server_engine.control(jca::ENGINE_INBOUND_DONE), 1);
 
-        let (mut client, mut server) = pair(client, server, protocol, "wrong.javawc");
+        let (mut client, mut server) = pair(client, server, protocol, "wrong.unjw");
         let failure = (0..20).find_map(|_| {
             let status = step(&mut client, &mut server_records, &mut client_records);
             if status < 0 {

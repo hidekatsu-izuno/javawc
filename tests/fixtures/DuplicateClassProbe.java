@@ -16,7 +16,7 @@ public final class DuplicateClassProbe extends ClassLoader {
             while ((n = in.read(buf)) != -1) bytes.write(buf, 0, n);
         }
         byte[] data = bytes.toByteArray();
-        if (new String(data, "ISO-8859-1").contains("JavawcRuntimeBinding") != virtual)
+        if (new String(data, "ISO-8859-1").contains("UnjwRuntimeBinding") != virtual)
             throw new AssertionError("unexpected class representation");
         Class<?> type = new DuplicateClassProbe().defineClass("Choice", data, 0, data.length);
         System.out.println(type.getMethod("value").invoke(null));

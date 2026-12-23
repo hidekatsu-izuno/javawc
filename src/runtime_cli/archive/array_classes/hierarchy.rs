@@ -2,7 +2,7 @@
 
 use std::{collections::HashMap, mem};
 
-use javawc::wasm::dynamic_class::{MIRROR_COMPONENT, MIRROR_ID, MIRROR_NAME, MIRROR_SUPERCLASS};
+use unjw::wasm::dynamic_class::{MIRROR_COMPONENT, MIRROR_ID, MIRROR_NAME, MIRROR_SUPERCLASS};
 use wasmtime::{
     Caller, Func, Result, RootScope, Rooted, StructRef, Val, WeakGcRef, error::Context,
 };

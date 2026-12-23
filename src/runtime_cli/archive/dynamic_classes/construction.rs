@@ -2,7 +2,7 @@
 
 use std::sync::Arc;
 
-use javawc::wasm::{
+use unjw::wasm::{
     archive_runtime::Import,
     dynamic_class::{
         self, CONSTRUCTOR_ACCESS, CONSTRUCTOR_LOADER_CONSTRAINT,

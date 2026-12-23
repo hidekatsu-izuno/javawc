@@ -2,15 +2,15 @@
 # Tomcat is used for javac and the OpenJDK reference process only.
 set -euo pipefail
 cd "$(dirname "$0")/.."
-cli=${JAVAWC_CLI:-target/debug/javawc-cli}
+cli=${UNJW_CLI:-target/debug/unjw}
 repo=${MAVEN_REPO_LOCAL:-$HOME/.m2/repository}/org/apache/tomcat/embed/tomcat-embed-core
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 for ns in jakarta javax; do
     if [[ $ns == jakarta ]]; then
-        api=${JAVAWC_TOMCAT11:-$repo/11.0.27/tomcat-embed-core-11.0.27.jar}
+        api=${UNJW_TOMCAT11:-$repo/11.0.27/tomcat-embed-core-11.0.27.jar}
     else
-        api=${JAVAWC_TOMCAT9:-$repo/9.0.118/tomcat-embed-core-9.0.118.jar}
+        api=${UNJW_TOMCAT9:-$repo/9.0.118/tomcat-embed-core-9.0.118.jar}
     fi
     for probe in ServletConstraintsProbe ServletAnnotationConstraintsProbe; do
         sed "s/^import jakarta\./import $ns./" "tests/fixtures/$probe.java" >"$work/$probe.java"

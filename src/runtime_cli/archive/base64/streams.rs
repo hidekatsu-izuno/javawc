@@ -3,7 +3,7 @@
 mod decoder;
 mod encoder;
 
-use javawc::wasm::archive_runtime::{Import, MODULE, base64::stream as abi};
+use unjw::wasm::archive_runtime::{Import, MODULE, base64::stream as abi};
 use wasmtime::{AsContextMut, EqRef, Func, Linker, Result, Rooted, StructRef, Val};
 
 use super::{GuestArray, char_array};

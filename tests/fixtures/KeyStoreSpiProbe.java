@@ -9,7 +9,7 @@ import javax.security.auth.callback.*;
 public class KeyStoreSpiProbe extends KeyStoreSpi {
     public static final class MemoryProvider extends Provider {
         public MemoryProvider() {
-            super("JavawcMemory", "1.0", "In-memory probe");
+            super("UnjwMemory", "1.0", "In-memory probe");
             put("KeyStore.MEMORY", KeyStoreSpiProbe.class.getName());
         }
     }
@@ -134,9 +134,9 @@ public class KeyStoreSpiProbe extends KeyStoreSpi {
         Security.addProvider(provider);
         try {
             if (KeyStore.getInstance("MEMORY").getProvider() != provider ||
-                    KeyStore.getInstance("MEMORY", "JavawcMemory").getProvider() != provider)
+                    KeyStore.getInstance("MEMORY", "UnjwMemory").getProvider() != provider)
                 throw new AssertionError();
-        } finally { Security.removeProvider("JavawcMemory"); }
+        } finally { Security.removeProvider("UnjwMemory"); }
         var builtIn = Builder.newInstance("PKCS12", null, p);
         if (builtIn.getKeyStore().size() != 0) throw new AssertionError();
         System.out.println("KeyStoreSpi");

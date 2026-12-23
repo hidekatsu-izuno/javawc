@@ -7,7 +7,7 @@ use wasm_encoder::{ComponentBuilder, ComponentTypeRef, MemArg, PrimitiveValType,
 
 use super::{Result, component};
 
-pub(super) const MODULE: &str = "javawc:runtime/stdio";
+pub(super) const MODULE: &str = "unjw:runtime/stdio";
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Host {
@@ -22,10 +22,10 @@ impl Host {
 
     pub fn name(self) -> &'static str {
         match self {
-            Self::Read => "javawc-stdio-read",
-            Self::ReadByte => "javawc-stdio-read-byte",
-            Self::Write => "javawc-stdio-write",
-            Self::WriteByte => "javawc-stdio-write-byte",
+            Self::Read => "unjw-stdio-read",
+            Self::ReadByte => "unjw-stdio-read-byte",
+            Self::Write => "unjw-stdio-write",
+            Self::WriteByte => "unjw-stdio-write-byte",
         }
     }
 
@@ -65,7 +65,7 @@ pub(super) fn link(app: Vec<u8>, enabled: bool) -> Result<Vec<u8>> {
     }
     component::link_adapter(
         app,
-        "javawc-stdio",
+        "unjw-stdio",
         adapter::build()?,
         Host::ALL.into_iter().map(Host::name),
     )

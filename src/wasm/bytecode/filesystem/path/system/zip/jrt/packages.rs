@@ -13,7 +13,7 @@ fn call<R: Read + Seek>(l: &mut Linker<R>) -> Result<u32> {
     crate::wasm::bytecode::documents::virtual_call_from(
         caller,
         SYSTEM,
-        "javawcJrtPackages",
+        "unjwJrtPackages",
         QUERY_PACKAGES,
         l,
     )

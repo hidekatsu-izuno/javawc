@@ -1,6 +1,6 @@
 //! Java floating-point strings, with direct rounding to the requested format.
 
-use javawc::{
+use unjw::{
     java::floating::parse,
     wasm::archive_runtime::{Import, MODULE},
 };

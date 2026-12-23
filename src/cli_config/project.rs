@@ -21,15 +21,10 @@ use std::{
     process::ExitCode,
 };
 
-const FILE: &str = "jwc.config.json";
-const LONG_FILE: &str = "javawc.config.json";
+const FILE: &str = "unjw.config.json";
 
 pub(super) fn default_config() -> PathBuf {
-    if !Path::new(FILE).exists() && Path::new(LONG_FILE).exists() {
-        LONG_FILE.into()
-    } else {
-        FILE.into()
-    }
+    FILE.into()
 }
 
 #[derive(Deserialize)]
@@ -322,7 +317,7 @@ impl TestLibraries {
             self.repositories,
             self.dependencies,
             &self.management,
-            "jwc.test.lock",
+            "unjw.test.lock",
             false,
             false,
         )?

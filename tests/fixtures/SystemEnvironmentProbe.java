@@ -19,9 +19,9 @@ public class SystemEnvironmentProbe {
                 + "|" + environment.getOrDefault("ABSENT", "fallback"));
         System.out.println("keys|" + environment.containsKey("EXAMPLE_B") + "|"
                 + environment.containsKey("ABSENT") + "|" + environment.containsValue("two words"));
-        System.out.println("hidden|" + environment.containsKey("JAVAWC_PROPERTY_sample")
-                + "|" + System.getenv("JAVAWC_RUNTIME_INPUT_ARGUMENTS")
-                + "|" + environment.containsKey("JAVAWC_ASSERTION_OPTIONS"));
+        System.out.println("hidden|" + environment.containsKey("UNJW_PROPERTY_sample")
+                + "|" + System.getenv("UNJW_RUNTIME_INPUT_ARGUMENTS")
+                + "|" + environment.containsKey("UNJW_ASSERTION_OPTIONS"));
 
         System.out.println("types|" + failure(() -> environment.get(null)) + "|"
                 + failure(() -> environment.containsKey(Integer.valueOf(1))) + "|"

@@ -2,7 +2,7 @@
 
 use std::collections::HashMap;
 
-use javawc::wasm::{datagram_address, nio_file_abi as abi};
+use unjw::wasm::{datagram_address, nio_file_abi as abi};
 use wasmtime::{AsContextMut, Caller, Extern, Linker, Result, bail};
 use wasmtime_wasi::{
     p1::{WasiP1Ctx, types::Errno, wasi_snapshot_preview1 as p1},

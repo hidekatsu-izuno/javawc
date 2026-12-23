@@ -15,7 +15,7 @@ if (( $# == 0 )); then
         ZoneCustomRulesProbe ZoneHistoryProbe ZoneProviderProbe ZoneSavingsProbe \
         ClassFileEnumsProbe DynamicBuildProbe MemberBuildProbe ClassBuildProbe CustomAttributeProbe ClassReaderProbe ClassFileDebugOptionsProbe ClassFileOptionsProbe ClassFilePoolProbe CryptoRemainingProbe EncryptedOidProbe \
         NullCipherProbe CipherStreamsProbe CryptoProviderProbe XmlDsigSpecProbe XmlKeyInfoProbe
-    if [[ ${JAVAWC_TEST_LOG_SOCKET:-0} == 1 ]]; then
+    if [[ ${UNJW_TEST_LOG_SOCKET:-0} == 1 ]]; then
         set -- "$@" SelectorCancellationProbe
     fi
 fi
@@ -77,12 +77,12 @@ PYTHON
         reference=("$work/reference")
         flags=(--allow-dir "$work/guest::/logs")
         args=(-- /logs)
-        if [[ ${JAVAWC_TEST_LOG_SOCKET:-0} == 1 ]]; then
+        if [[ ${UNJW_TEST_LOG_SOCKET:-0} == 1 ]]; then
             runner=(python3 tests/fixtures/log_socket.py)
         fi
     fi
     "${runner[@]}" java -jar "$classes.jar" "${reference[@]}" >"$work/expected"
-    if "${runner[@]}" target/debug/javawc-cli run --java-version 25 "${flags[@]}" "$classes.jar" "${args[@]}" >"$work/actual" &&
+    if "${runner[@]}" target/debug/unjw run --java-version 25 "${flags[@]}" "$classes.jar" "${args[@]}" >"$work/actual" &&
        diff -u "$work/expected" "$work/actual"; then
         echo "PASS $probe"
     else

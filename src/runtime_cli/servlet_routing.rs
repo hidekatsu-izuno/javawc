@@ -157,29 +157,29 @@ impl Routing {
 
 pub(super) fn link(linker: &mut Linker<HostState>) -> anyhow::Result<()> {
     let mut root = linker.root();
-    root.func_wrap("javawc-servlet-routes-reset", |mut store, ()| {
+    root.func_wrap("unjw-servlet-routes-reset", |mut store, ()| {
         store.data_mut().servlet_routing = Routing::default();
         Ok(())
     })?;
     root.func_wrap(
-        "javawc-servlet-routes-begin",
+        "unjw-servlet-routes-begin",
         |mut store, (length,): (i32,)| {
             store.data_mut().servlet_routing.begin(length);
             Ok(())
         },
     )?;
     root.func_wrap(
-        "javawc-servlet-routes-append",
+        "unjw-servlet-routes-append",
         |mut store, (word,): (i64,)| {
             store.data_mut().servlet_routing.append(word as u64);
             Ok(())
         },
     )?;
     root.func_wrap(
-        "javawc-servlet-routes-process",
+        "unjw-servlet-routes-process",
         |mut store, (slot,): (i32,)| Ok((store.data_mut().servlet_routing.process(slot),)),
     )?;
-    root.func_wrap("javawc-servlet-routes-incoming", |mut store, ()| {
+    root.func_wrap("unjw-servlet-routes-incoming", |mut store, ()| {
         let state = store.data_mut();
         let route = state
             .servlet_connection

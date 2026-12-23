@@ -1,6 +1,6 @@
 //! Link a Java method reference when its class becomes available at runtime.
 
-use javawc::wasm::dynamic_class::{self, CompileEntry, Invocation, InvocationKind};
+use unjw::wasm::dynamic_class::{self, CompileEntry, Invocation, InvocationKind};
 use wasmtime::{
     Caller, ExternType, Func, Instance, Linker, Result, StoreContextMut, error::Context,
 };

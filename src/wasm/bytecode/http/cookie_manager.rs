@@ -63,8 +63,8 @@ impl Method {
         (CookieHandler, "getDefault", "()Ljava/net/CookieHandler;") => Self::GetDefault,
         (CookieHandler, "setDefault", "(Ljava/net/CookieHandler;)V") => Self::SetDefault,
         (CookiePolicy | CookiePolicyImpl, "shouldAccept", POLICY_ARGS) => Self::Accept,
-        (CookieManager, "javawcPutHeader", HEADER_ARGS) => Self::PutHeader,
-        (CookieManager, "javawcCheckPolicy", POLICY_CHECK_ARGS) => Self::CheckPolicy,
+        (CookieManager, "unjwPutHeader", HEADER_ARGS) => Self::PutHeader,
+        (CookieManager, "unjwCheckPolicy", POLICY_CHECK_ARGS) => Self::CheckPolicy,
     }
 
     pub(super) fn is_static(self) -> bool {
@@ -309,7 +309,7 @@ fn manager_put<R: Read + Seek>(
     let header = static_call(
         class,
         CookieManager.name(),
-        "javawcPutHeader",
+        "unjwPutHeader",
         HEADER_ARGS,
         linker,
     )?;
@@ -374,7 +374,7 @@ fn put_header<R: Read + Seek>(
     let check = static_call(
         class,
         CookieManager.name(),
-        "javawcCheckPolicy",
+        "unjwCheckPolicy",
         POLICY_CHECK_ARGS,
         linker,
     )?;

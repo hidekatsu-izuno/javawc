@@ -46,10 +46,10 @@ impl Class {
         match self {
             Signal => "sun/misc/Signal",
             Handler => "sun/misc/SignalHandler",
-            SignalTask => "javawc/internal/SignalTask",
-            NativeHandler => "javawc/internal/NativeSignalHandler",
+            SignalTask => "unjw/internal/SignalTask",
+            NativeHandler => "unjw/internal/NativeSignalHandler",
             Unsafe => "sun/misc/Unsafe",
-            Allocation => "javawc/internal/UnsafeAllocation",
+            Allocation => "unjw/internal/UnsafeAllocation",
             Factory => "sun/reflect/ReflectionFactory",
         }
     }

@@ -3,7 +3,7 @@
 mod patterns;
 mod recurrence;
 
-use javawc::wasm::archive_runtime::{Import, MODULE, zoned_date_time as abi};
+use unjw::wasm::archive_runtime::{Import, MODULE, zoned_date_time as abi};
 use wasmtime::{Caller, Linker, Result, ensure};
 
 use super::{

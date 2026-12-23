@@ -1,7 +1,7 @@
 //! Java DatagramSocket bridges the guest packet window to the NIO UDP provider.
 use super::*;
 use crate::runtime_cli::{archive::http::GuestArray, http_io::bytes_array};
-use javawc::wasm::archive_runtime::{Import, MODULE};
+use unjw::wasm::archive_runtime::{Import, MODULE};
 use std::net::IpAddr;
 use wasmtime::Linker;
 use wasmtime_wasi::runtime::in_tokio;

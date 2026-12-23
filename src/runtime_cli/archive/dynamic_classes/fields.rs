@@ -2,7 +2,7 @@
 
 pub(super) mod bytecode;
 
-use javawc::wasm::{
+use unjw::wasm::{
     archive_runtime::{
         MODULE,
         method_metadata::{Owner as ReflectionOwner, Query},

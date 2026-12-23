@@ -3,7 +3,7 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
-cli=${JAVAWC_CLI:-target/debug/javawc-cli}
+cli=${UNJW_CLI:-target/debug/unjw}
 mkdir -p "$work/classes/data" "$work/mount"
 printf abc >"$work/classes/data/message.txt"
 javac --release 8 -Xlint:-options -d "$work/classes" tests/fixtures/JarHeaderProbe.java
@@ -18,7 +18,7 @@ touch -d @1000000000.123 "$work/first.jar"
 touch -d @1600000000.987 "$work/second.jar"
 printf 'Main-Class: JarHeaderProbe\nClass-Path: first.jar second.jar\n' >"$work/manifest"
 args=("file:$work/mount/other.jar" "file:$work/mount/epoch.jar")
-if (( $# == 0 )); then set -- "${JAVAWC_REFERENCE_JAVA:-java}"; fi
+if (( $# == 0 )); then set -- "${UNJW_REFERENCE_JAVA:-java}"; fi
 for java in "$@"; do
     version=$("$java" -XshowSettings:properties -version 2>&1 |
         awk '/java.specification.version =/ { sub(/^1\./, "", $3); print $3 }')

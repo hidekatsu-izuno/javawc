@@ -4,8 +4,8 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
-cli=${JAVAWC_CLI:-target/debug/javawc-cli}
-ref=${JAVAWC_REFERENCE_JAVA:-java}
+cli=${UNJW_CLI:-target/debug/unjw}
+ref=${UNJW_REFERENCE_JAVA:-java}
 version=$("$ref" -XshowSettings:properties -version 2>&1 |
     awk '/java.specification.version =/ { sub(/^1\./, "", $3); print $3 }')
 mkdir "$work/classes"

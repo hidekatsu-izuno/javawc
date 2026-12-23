@@ -55,14 +55,14 @@ public class RuntimeMxBeanProbe {
         System.out.println("time|" + (start > 0 && start <= wall) + "|" + (before >= 0)
                 + "|" + (after >= before + 10) + "|" + (Math.abs(wall - start - after) < 4000));
 
-        String key = "javawc.runtime.snapshot";
+        String key = "unjw.runtime.snapshot";
         System.setProperty(key, "initial");
-        System.getProperties().put("javawc.runtime.non-string", Integer.valueOf(17));
+        System.getProperties().put("unjw.runtime.non-string", Integer.valueOf(17));
         Map<String, String> snapshot = bean.getSystemProperties();
         System.setProperty(key, "changed");
         Map<String, String> later = bean.getSystemProperties();
         later.put(key, "copy");
         System.out.println("properties|" + snapshot.get(key) + "|" + System.getProperty(key)
-                + "|" + later.get(key) + "|" + snapshot.containsKey("javawc.runtime.non-string"));
+                + "|" + later.get(key) + "|" + snapshot.containsKey("unjw.runtime.non-string"));
     }
 }

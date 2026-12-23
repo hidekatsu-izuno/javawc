@@ -3,7 +3,7 @@
 use super::super::{Filesystem, copy, zip_output};
 use super::*;
 use indexmap::IndexMap;
-use javawc::wasm::archive_runtime::filesystem::attribute;
+use unjw::wasm::archive_runtime::filesystem::attribute;
 use wasmtime_wasi::p2::bindings::filesystem::types::{
     DescriptorFlags, DescriptorType, HostDescriptor, OpenFlags, PathFlags,
 };
@@ -256,7 +256,7 @@ fn commit(zip: &Archive) -> Result<()> {
         let mut fs = Filesystem::default();
         let (dir, path) = fs.location(location)?;
         let parent = path.rfind('/').map_or("", |i| &path[..=i]);
-        let tmp = format!("{parent}.javawc-{:032x}.tmp", u128::from_ne_bytes(random));
+        let tmp = format!("{parent}.unjw-{:032x}.tmp", u128::from_ne_bytes(random));
         let mut view = fs.view();
         let fd = view
             .open_at(

@@ -72,9 +72,9 @@ impl Class {
     ];
     pub(super) fn name(self) -> &'static str {
         match self {
-            WasmFactory => "javawc/internal/script/WasmFactory",
-            WasmEngine => "javawc/internal/script/WasmEngine",
-            WasmCompiled => "javawc/internal/script/WasmCompiled",
+            WasmFactory => "unjw/internal/script/WasmFactory",
+            WasmEngine => "unjw/internal/script/WasmEngine",
+            WasmCompiled => "unjw/internal/script/WasmCompiled",
             Compilable => "javax/script/Compilable",
             ScriptException => "javax/script/ScriptException",
             SimpleBindings => "javax/script/SimpleBindings",

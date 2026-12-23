@@ -51,9 +51,9 @@ public final class JmxDynamicServerProbe {
                 + "/" + server.getDefaultDomain());
         int initialCount = server.getMBeanCount();
         Bean bean = new Bean();
-        ObjectName beanName = new ObjectName("javawc.probe:name=first,type=Dynamic");
+        ObjectName beanName = new ObjectName("unjw.probe:name=first,type=Dynamic");
         ObjectInstance registered = server.registerMBean(bean, beanName);
-        ObjectName alias = new ObjectName("javawc.probe:type=Dynamic,name=first");
+        ObjectName alias = new ObjectName("unjw.probe:type=Dynamic,name=first");
         System.out.println("register=" + registered.equals(server.getObjectInstance(alias))
                 + "/" + registered.getClassName() + "/" + managedKeys(server, alias)
                 + "/" + (server.getMBeanCount() - initialCount) + "/" + bean.lifecycle);
@@ -68,7 +68,7 @@ public final class JmxDynamicServerProbe {
                 + ((Attribute) values.get(0)).getValue() + "/" + values.asList().size());
         System.out.println("invoke=" + server.invoke(alias, "increment", new Object[] {4},
                 new String[] {"int"}) + "/" + server.getMBeanInfo(alias).getAttributes().length);
-        ObjectName query = new ObjectName("javawc.probe:type=Dynamic,*");
+        ObjectName query = new ObjectName("unjw.probe:type=Dynamic,*");
         Set<ObjectName> matches = server.queryNames(query, new BoundQuery());
         System.out.println("query=" + matches.size() + "/" + matches.contains(beanName)
                 + "/" + server.queryMBeans(query, null).contains(registered));

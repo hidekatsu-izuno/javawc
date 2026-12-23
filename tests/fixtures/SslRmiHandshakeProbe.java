@@ -8,7 +8,7 @@ import javax.rmi.ssl.SslRMIServerSocketFactory;
 
 public final class SslRmiHandshakeProbe {
     static SSLContext context(String role, boolean anonymous) throws Exception {
-        char[] password = "javawc-fixture".toCharArray();
+        char[] password = "unjw-fixture".toCharArray();
         KeyStore keys = KeyStore.getInstance("PKCS12");
         try (InputStream input = SslRmiHandshakeProbe.class.getResourceAsStream("/" + role + ".p12")) {
             keys.load(input, password);

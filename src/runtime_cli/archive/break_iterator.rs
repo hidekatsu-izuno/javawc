@@ -1,11 +1,11 @@
 //! Text boundaries are calculated over UTF-16 with the archive's JDK rules.
 
 mod dictionary;
-pub(super) use javawc::java::grapheme;
+pub(super) use unjw::java::grapheme;
 pub(super) mod rules;
 mod window;
 
-use javawc::wasm::archive_runtime::{Import, MODULE, break_iterator as abi};
+use unjw::wasm::archive_runtime::{Import, MODULE, break_iterator as abi};
 use wasmtime::{
     Caller, ExternRef, Linker, Result, Rooted, StructRef, bail, ensure, error::Context,
 };

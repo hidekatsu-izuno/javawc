@@ -2,7 +2,7 @@
 # Pass compiler binaries in baseline-to-optimized order. The runtime stays fixed.
 set -euo pipefail
 cd "$(dirname "$0")/.."
-runtime=${JAVAWC_CLI:-target/debug/javawc-cli}
+runtime=${UNJW_CLI:-target/debug/unjw}
 if (( $# == 0 )); then set -- "$runtime"; fi
 dir=$(mktemp -d)
 trap 'rm -rf "$dir"' EXIT
@@ -49,7 +49,7 @@ import sys
 
 folder, runtime, *compilers = sys.argv[1:]
 jar = Path(folder) / 'plain.jar'
-ref = check_output([os.getenv('JAVAWC_REFERENCE_JAVA', 'java'), '-jar', jar], text=True).splitlines()
+ref = check_output([os.getenv('UNJW_REFERENCE_JAVA', 'java'), '-jar', jar], text=True).splitlines()
 counts = (8192, 8192, 8192, 128)
 samples = [[[] for _ in counts] for cli in compilers]
 files = [jar.with_suffix(f'.{i}.wasm') for i in range(len(compilers))]

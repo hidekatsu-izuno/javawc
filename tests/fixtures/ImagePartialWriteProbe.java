@@ -57,7 +57,7 @@ public class ImagePartialWriteProbe {
                 throw new AssertionError("missing partial write failure");
             } catch (IOException e) {
                 // The OpenJDK RGB TIFF writer seeks to BitsPerSample after
-                // byte 46. javawc transfers its encoded TIFF in one pass.
+                // byte 46. unjw transfers its encoded TIFF in one pass.
                 long position = !bulkTiff && format.equals("tiff") && limit >= 46 ? 160 : limit;
                 if (out.getStreamPosition() != position)
                     throw new AssertionError("unexpected position " + out.getStreamPosition());

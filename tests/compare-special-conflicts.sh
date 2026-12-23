@@ -2,7 +2,7 @@
 # Simulate an incompatible interface update without recompiling implementors.
 set -euo pipefail
 cd "$(dirname "$0")/.."
-cli=${JAVAWC_CLI:-target/debug/javawc-cli}
+cli=${UNJW_CLI:-target/debug/unjw}
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 classes="$work/classes"
@@ -17,7 +17,7 @@ for type in FirstDefault SecondDefault CombinedDefault ReversedDefault ConflictB
 done
 jar cfe "$work/defined.jar" DefinedConflictProbe -C "$classes" .
 
-if (( $# == 0 )); then set -- "${JAVAWC_REFERENCE_JAVA:-java}"; fi
+if (( $# == 0 )); then set -- "${UNJW_REFERENCE_JAVA:-java}"; fi
 for java in "$@"; do
     version=$("$java" -XshowSettings:properties -version 2>&1 |
         awk '/java.specification.version =/ { print $3 }')

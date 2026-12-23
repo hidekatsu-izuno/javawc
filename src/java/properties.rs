@@ -12,10 +12,10 @@ const BACKSLASH: u16 = 92;
 pub const PLATFORM_LINE_SEPARATOR: &str = if cfg!(windows) { "\r\n" } else { "\n" };
 // A virtual account keeps system properties and network authentication
 // independent of the account running the host process.
-pub const GUEST_USER: &str = "javawc";
+pub const GUEST_USER: &str = "unjw";
 // A guest path only. Keep it out of explicit startup overrides so Preferences
 // still distinguishes the profile default from a user-supplied java.home.
-pub const GUEST_JAVA_HOME: &str = "/home/javawc/.config/javawc";
+pub const GUEST_JAVA_HOME: &str = "/home/unjw/.config/unjw";
 pub const PROFILE_KEYS: &[&str] = &[
     "user.name",
     "java.home",
@@ -55,8 +55,8 @@ pub fn profile_value(name: &str, release: i32) -> Option<String> {
         }
         "java.version" | "java.specification.version" | "java.vm.specification.version" => release.to_string(),
         "java.class.version" => format!("{}.0", release + 44),
-        "java.vm.name" => "JavaWC".into(),
-        "java.vm.vendor" => "JavaWC".into(),
+        "java.vm.name" => "unjw".into(),
+        "java.vm.vendor" => "unjw".into(),
         "java.vm.version" => env!("CARGO_PKG_VERSION").into(),
         "java.vm.specification.name" => "Java Virtual Machine Specification".into(),
         "java.specification.name" => "Java Platform API Specification".into(),

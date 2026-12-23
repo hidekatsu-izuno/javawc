@@ -1,6 +1,6 @@
 //! Numeric shaping operates in place on UTF-16 code units, preserving indices.
 use super::*;
-use javawc::wasm::archive_runtime::numeric::NAMES;
+use unjw::wasm::archive_runtime::numeric::NAMES;
 use unicode_bidi::{
     BidiClass::{AL, L, R},
     bidi_class,

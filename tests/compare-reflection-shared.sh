@@ -65,7 +65,7 @@ JAVA
 } > "$work/SharedLookup.java"
 javac --release 8 -d "$work/classes" "$work/SharedLookup.java"
 jar cfe "$work/app.jar" SharedLookup -C "$work/classes" .
-cli=target/debug/javawc-cli
+cli=target/debug/unjw
 "$cli" compile --java-version 25 "$work/app.jar" -o "$work/app.wasm"
 for first in declared public; do
     args=()

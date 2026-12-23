@@ -169,7 +169,7 @@ fn message(pool: &mut Pool, code: &mut Code) -> Result<()> {
         0xb8,
         pool.member(
             10,
-            "javawc/internal/JstlFormat",
+            "unjw/internal/JstlFormat",
             "formatMessage",
             "(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;)Ljava/lang/String;",
         )?,

@@ -2,8 +2,8 @@
 # Use javac from PATH and optionally select a separate reference VM.
 set -euo pipefail
 cd "$(dirname "$0")/.."
-cli=${JAVAWC_CLI:-target/debug/javawc-cli}
-reference_java=${JAVAWC_REFERENCE_JAVA:-java}
+cli=${UNJW_CLI:-target/debug/unjw}
+reference_java=${UNJW_REFERENCE_JAVA:-java}
 version=$("$reference_java" -XshowSettings:properties -version 2>&1 |
     awk '/java.specification.version =/ { sub(/^1\./, "", $3); print $3 }')
 work=$(mktemp -d)
@@ -23,7 +23,7 @@ if [[ ${1:-} == --compact-launch || ${1:-} == --string-templates ]]; then
         *) echo "Compact launch needs JDK 21 or 25" >&2; exit 1 ;;
     esac
     # Preview classfiles require javac from the corresponding JDK.
-    compiler=${JAVAWC_REFERENCE_JAVAC:-$(dirname "$(command -v "$reference_java")")/javac}
+    compiler=${UNJW_REFERENCE_JAVAC:-$(dirname "$(command -v "$reference_java")")/javac}
     "$compiler" --release "$version" "${flags[@]}" -d "$work/classes" "tests/fixtures/$probe.java"
     jar cfe "$work/app.jar" "$probe" -C "$work/classes" .
     if (( version == 21 )); then
@@ -33,7 +33,7 @@ if [[ ${1:-} == --compact-launch || ${1:-} == --string-templates ]]; then
         fi
         grep -q 'UnsupportedClassVersionError' "$work/error"
         if "$cli" compile --java-version 21 "$work/app.jar" -o "$work/app.wasm" >"$work/error" 2>&1; then
-            echo "javawc unexpectedly compiled preview bytecode" >&2
+            echo "unjw unexpectedly compiled preview bytecode" >&2
             exit 1
         fi
         grep -q '65.65535 requires a matching release with preview enabled' "$work/error"
@@ -530,7 +530,7 @@ compare_probe() {
     elif [[ $name == GuardRestartProbe ]]; then
         local compiler=javac
         if (( release == 17 )); then
-            compiler=${JAVAWC_REFERENCE_JAVAC:-$(dirname "$(command -v "$reference_java")")/javac}
+            compiler=${UNJW_REFERENCE_JAVAC:-$(dirname "$(command -v "$reference_java")")/javac}
             vm_options+=(--enable-preview)
             compiler_options+=(--enable-preview)
         fi
@@ -556,7 +556,7 @@ compare_probe() {
         fi
         "$compiler" "${compiler_options[@]}" --release "$release" -d "$dir/classes" "$dir/$name.java"
     elif [[ $name == PatternSwitch17Probe || $name == StructuredScope21*Probe || ( $name == ScopedValue*Probe && $release == 21 ) ]]; then
-        local compiler=${JAVAWC_REFERENCE_JAVAC:-$(dirname "$(command -v "$reference_java")")/javac}
+        local compiler=${UNJW_REFERENCE_JAVAC:-$(dirname "$(command -v "$reference_java")")/javac}
         vm_options+=(--enable-preview)
         compiler_options+=(--enable-preview)
         "$compiler" --enable-preview --release "$release" -d "$dir/classes" "tests/fixtures/$name.java"
@@ -934,9 +934,9 @@ PYJMX
         FixedRegexProbe) grep -aq 'regex-compact-match' "$dir/app.wasm" ;;
         RegexDfaProbe)
             grep -aq "regex-dfa-match-v1" "$dir/app.wasm"
-            grep -aq "javawc.regex.full-ascii.v1" "$dir/app.wasm"
+            grep -aq "unjw.regex.full-ascii.v1" "$dir/app.wasm"
             # Simulate an unknown custom-section version without touching code.
-            LC_ALL=C sed "s/javawc[.]regex[.]full-ascii[.]v1/javawc.regex.full-ascii.v0/g" "$dir/app.wasm" >"$dir/older.wasm"
+            LC_ALL=C sed "s/unjw[.]regex[.]full-ascii[.]v1/unjw.regex.full-ascii.v0/g" "$dir/app.wasm" >"$dir/older.wasm"
             "$cli" run "$dir/older.wasm" >"$dir/fallback"
             diff -u "$dir/reference" "$dir/fallback" ;;
         DatePresetProbe) grep -aq 'zoned-pattern-preset' "$dir/app.wasm" ;;
@@ -3515,7 +3515,7 @@ if [[ ${1:-} == --provider-parse ]]; then
     compare_probe ProviderCallbackProbe
     # Keep the guest profile, but compare this parse failure to JDK 21+.
     if (( version < 21 )); then
-        reference_java=${JAVAWC_REFERENCE_JAVA21:-$(dirname "$(command -v javac)")/java}
+        reference_java=${UNJW_REFERENCE_JAVA21:-$(dirname "$(command -v javac)")/java}
     fi
     compare_probe OpenJdkNullCalendarType
     exit 0

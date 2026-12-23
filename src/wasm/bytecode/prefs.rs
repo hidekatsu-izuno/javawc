@@ -87,9 +87,9 @@ impl Class {
         match self {
             Preferences => "java/util/prefs/Preferences",
             AbstractPreferences => "java/util/prefs/AbstractPreferences",
-            MemoryPreferences => "javawc/internal/MemoryPreferences",
-            EventDispatcher => "javawc/internal/PreferencesDispatcher",
-            Delivery => "javawc/internal/PreferencesDelivery",
+            MemoryPreferences => "unjw/internal/MemoryPreferences",
+            EventDispatcher => "unjw/internal/PreferencesDispatcher",
+            Delivery => "unjw/internal/PreferencesDelivery",
             PreferencesFactory => "java/util/prefs/PreferencesFactory",
             NodeChangeEvent => "java/util/prefs/NodeChangeEvent",
             PreferenceChangeEvent => "java/util/prefs/PreferenceChangeEvent",

@@ -2,9 +2,9 @@
 # Run through tools/low-load with a JDK 21 reference.
 set -euo pipefail
 cd "$(dirname "$0")/.."
-cli=target/debug/javawc-cli
-java=${JAVAWC_REFERENCE_JAVA:-java}
-javac=${JAVAWC_REFERENCE_JAVAC:-$(dirname "$(command -v "$java")")/javac}
+cli=target/debug/unjw
+java=${UNJW_REFERENCE_JAVA:-java}
+javac=${UNJW_REFERENCE_JAVAC:-$(dirname "$(command -v "$java")")/javac}
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 # A custom Processor is legal, but a direct implementation of the sealed

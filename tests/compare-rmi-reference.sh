@@ -9,12 +9,12 @@ java -jar "$work/app.jar" write > "$work/java.ser"
 java -jar "$work/app.jar" read < "$work/java.ser" > "$work/expected"
 if (( $# == 0 )); then set -- 25; fi
 for release in "$@"; do
-    target/debug/javawc-cli compile --java-version "$release" "$work/app.jar" -o "$work/app.wasm"
-    target/debug/javawc-cli run "$work/app.wasm" -- write > "$work/wasm.ser"
+    target/debug/unjw compile --java-version "$release" "$work/app.jar" -o "$work/app.wasm"
+    target/debug/unjw run "$work/app.wasm" -- write > "$work/wasm.ser"
     cmp "$work/java.ser" "$work/wasm.ser"
     java -jar "$work/app.jar" read < "$work/wasm.ser" > "$work/out"
     diff -u "$work/expected" "$work/out"
-    target/debug/javawc-cli run "$work/app.wasm" -- read < "$work/java.ser" > "$work/out"
+    target/debug/unjw run "$work/app.wasm" -- read < "$work/java.ser" > "$work/out"
     diff -u "$work/expected" "$work/out"
     echo "PASS RMI application RemoteRef serialization (Java $release)"
 done

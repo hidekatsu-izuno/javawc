@@ -8,7 +8,7 @@ mod modules;
 use std::io::Cursor;
 use super::structured::Encoding;
 
-use javawc::{
+use unjw::{
     java::{
         JavaVersion,
         binary_archive::BinaryArchive,

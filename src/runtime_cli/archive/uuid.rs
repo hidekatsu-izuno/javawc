@@ -1,4 +1,4 @@
-use javawc::{
+use unjw::{
     java::identifier::digit_value,
     wasm::archive_runtime::{self as abi, Import, uuid as op},
 };

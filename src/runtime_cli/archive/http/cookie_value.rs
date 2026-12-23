@@ -2,7 +2,7 @@
 
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use javawc::wasm::archive_runtime::{self as abi, Import, cookie::*};
+use unjw::wasm::archive_runtime::{self as abi, Import, cookie::*};
 use wasmtime::{Caller, Linker, Result, Val, error::Context};
 
 use super::{GuestArray, array, array_field, char_array, string, struct_like, structure};

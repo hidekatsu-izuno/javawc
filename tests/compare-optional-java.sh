@@ -8,13 +8,13 @@ cleanup() {
     rm -rf "$work"
 }
 trap cleanup EXIT
-cli=target/debug/javawc-cli
+cli=target/debug/unjw
 make_app() {
     local name=$1 lib=$2
-    cp "target/java/javawc-$lib.jar" "$work/"
+    cp "target/java/unjw-$lib.jar" "$work/"
     shift 2
-    javac --release 11 -cp "$work/javawc-$lib.jar" -d "$work/$name" "tests/fixtures/$name.java" "$@"
-    printf 'Main-Class: %s\nClass-Path: javawc-%s.jar\n\n' "$name" "$lib" >"$work/manifest"
+    javac --release 11 -cp "$work/unjw-$lib.jar" -d "$work/$name" "tests/fixtures/$name.java" "$@"
+    printf 'Main-Class: %s\nClass-Path: unjw-%s.jar\n\n' "$name" "$lib" >"$work/manifest"
     jar cfm "$work/$name.jar" "$work/manifest" -C "$work/$name" .
 }
 client() {
@@ -33,8 +33,8 @@ client() {
 }
 if [[ ${1:-all} != swing ]]; then
     bash java/build.sh remote-rmi
-    javac --release 11 -cp target/java/javawc-remote-rmi.jar -d "$work/leases" tests/fixtures/OptionalJmxLeases.java
-    java -cp "$work/leases:target/java/javawc-remote-rmi.jar" org.javawc.management.OptionalJmxLeases
+    javac --release 11 -cp target/java/unjw-remote-rmi.jar -d "$work/leases" tests/fixtures/OptionalJmxLeases.java
+    java -cp "$work/leases:target/java/unjw-remote-rmi.jar" org.unjw.management.OptionalJmxLeases
     make_app OptionalJmxServer remote-rmi tests/fixtures/SslRmiHandshakeProbe.java
     mkdir "$work/classes"
     bash tests/rmi-test-keys.sh "$work"
@@ -44,7 +44,7 @@ if [[ ${1:-all} != swing ]]; then
     client java -jar "$work/OptionalJmxServer.jar"
     tls=tls client java -jar "$work/OptionalJmxServer.jar" tls
     "$cli" wasm --java-version 25 "$work/OptionalJmxServer.jar" -o "$work/server.wasm"
-    mv "$work/javawc-remote-rmi.jar" "$work/hidden.jar"
+    mv "$work/unjw-remote-rmi.jar" "$work/hidden.jar"
     client "$cli" run "$work/server.wasm"
     tls=tls client "$cli" run "$work/server.wasm" -- tls
 fi
@@ -52,15 +52,15 @@ if [[ ${1:-all} != remote-rmi ]]; then
     bash java/build.sh swing swing-models
     javac -d "$work/laf" tests/fixtures/{OptionalSwingLaf,OptionalSwingListeners}.java
     for lib in swing swing-models; do
-        java -Djava.awt.headless=true --patch-module java.desktop="target/java/javawc-$lib.jar" \
+        java -Djava.awt.headless=true --patch-module java.desktop="target/java/unjw-$lib.jar" \
             -cp "$work/laf" OptionalSwingListeners
     done
-    java -Djava.awt.headless=true --patch-module java.desktop=target/java/javawc-swing.jar \
-        -cp "$work/laf" OptionalSwingLaf target/java/javawc-swing.jar
+    java -Djava.awt.headless=true --patch-module java.desktop=target/java/unjw-swing.jar \
+        -cp "$work/laf" OptionalSwingLaf target/java/unjw-swing.jar
     make_app OptionalSwing swing-models
     java -jar "$work/OptionalSwing.jar" >"$work/reference"
     "$cli" wasm --java-version 25 "$work/OptionalSwing.jar" -o "$work/swing.wasm"
-    mv "$work/javawc-swing-models.jar" "$work/unused.jar"
+    mv "$work/unjw-swing-models.jar" "$work/unused.jar"
     "$cli" run "$work/swing.wasm" >"$work/guest"
     diff -u "$work/reference" "$work/guest"
     echo 'PASS Swing models'

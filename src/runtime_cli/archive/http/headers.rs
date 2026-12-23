@@ -4,7 +4,7 @@ use crate::runtime_cli::MutexExt;
 use std::borrow::Cow;
 use std::sync::Mutex;
 
-use javawc::wasm::archive_runtime::{Import, MODULE};
+use unjw::wasm::archive_runtime::{Import, MODULE};
 use wasmtime::{
     AsContext, Caller, ExternRef, Linker, Result, Rooted, StructRef, Val, error::Context,
 };

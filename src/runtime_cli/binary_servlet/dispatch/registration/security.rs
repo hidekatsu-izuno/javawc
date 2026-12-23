@@ -1,6 +1,6 @@
 //! Decode the full constraint snapshot before modifying the routing table.
 use super::{GuestArray, Host, mapping_text};
-use javawc::wasm::archive_runtime::{ServletAccess, ServletSecurityPolicy, ServletTransportPolicy};
+use unjw::wasm::archive_runtime::{ServletAccess, ServletSecurityPolicy, ServletTransportPolicy};
 use wasmtime::{Caller, Result, Val};
 
 fn array(caller: &Caller<'_, Host>, value: &Val) -> Result<Option<GuestArray>> {

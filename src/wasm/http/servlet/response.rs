@@ -15,16 +15,16 @@ use crate::wasm::Result;
 use super::super::{HTTP_TYPES, POLL, STREAM_ERROR, STREAMS, fields, http_error, mem, memory};
 use memory::emit;
 
-const ARM: &str = "javawc-response-arm";
-const COMPLETE: &str = "javawc-response-complete";
-const STAGE: &str = "javawc-response-stage";
-const START: &str = "javawc-response-start";
-const WRITE: &str = "javawc-response-write";
-const FINISH: &str = "javawc-response-finish";
-const PERMIT: &str = "javawc-response-permit";
-const OFFER: &str = "javawc-response-offer";
-const FLUSH: &str = "javawc-response-flush";
-const AWAIT_IO: &str = "javawc-servlet-await-io";
+const ARM: &str = "unjw-response-arm";
+const COMPLETE: &str = "unjw-response-complete";
+const STAGE: &str = "unjw-response-stage";
+const START: &str = "unjw-response-start";
+const WRITE: &str = "unjw-response-write";
+const FINISH: &str = "unjw-response-finish";
+const PERMIT: &str = "unjw-response-permit";
+const OFFER: &str = "unjw-response-offer";
+const FLUSH: &str = "unjw-response-flush";
+const AWAIT_IO: &str = "unjw-servlet-await-io";
 const CLOCK: &str = "wasi:clocks/monotonic-clock@0.2.0";
 
 pub(in crate::wasm::http) const BRIDGE_EXPORTS: [&str; 2] = [ARM, COMPLETE];

@@ -72,7 +72,7 @@ fn iterator<R: Read + Seek>(
 ) -> Result<()> {
     // Java 8 opens service descriptors with InputStreamReader(in, "utf-8").
     // The name lookup affects which two entries remain cached even though
-    // javawc has already parsed the descriptor while linking the archive.
+    // unjw has already parsed the descriptor while linking the archive.
     if linker.classes.target_release() == 8 {
         code.extend([
             W::Call(word("utf-8", linker)),

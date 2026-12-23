@@ -1,7 +1,7 @@
 //! Runtime grants are scoped to a store and retain neither application loaders
 //! nor service classes. They never alter the archived ModuleDescriptor.
 use super::*;
-use javawc::wasm::archive_runtime::module_access::{ILLEGAL_CALLER, UNKNOWN_PACKAGE, Update};
+use unjw::wasm::archive_runtime::module_access::{ILLEGAL_CALLER, UNKNOWN_PACKAGE, Update};
 
 pub(super) struct Grant {
     owner: ModuleKey,

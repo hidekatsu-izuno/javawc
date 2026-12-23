@@ -3,10 +3,10 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 repo="${MAVEN_REPO_LOCAL:-$HOME/.m2/repository}"
-weld="${JAVAWC_WELD:-$repo/org/jboss/weld/se/weld-se-shaded/6.0.3.Final/weld-se-shaded-6.0.3.Final.jar}"
+weld="${UNJW_WELD:-$repo/org/jboss/weld/se/weld-se-shaded/6.0.3.Final/weld-se-shaded-6.0.3.Final.jar}"
 version=9.1.6.Final
 hv="$repo/org/hibernate/validator"
-extension="${JAVAWC_HV_CDI:-$hv/hibernate-validator-cdi/$version/hibernate-validator-cdi-$version.jar}"
+extension="${UNJW_HV_CDI:-$hv/hibernate-validator-cdi/$version/hibernate-validator-cdi-$version.jar}"
 api="$repo/jakarta/validation/jakarta.validation-api/3.1.1/jakarta.validation-api-3.1.1.jar"
 tomcat="$repo/org/apache/tomcat/embed"
 compile="$weld:$api:$tomcat/tomcat-embed-core/11.0.27/tomcat-embed-core-11.0.27.jar"
@@ -69,7 +69,7 @@ fi
 java -cp "$work/ref:$classes:$deps" Reference >"$work/expected"
 cat "$work/expected"
 jar cf "$work/app.war" -C "$work/app" .
-cli=target/debug/javawc-cli
+cli=target/debug/unjw
 for mode in core component; do
     flags=()
     if [[ $mode == component ]]; then flags+=(--wasi-http-component); fi

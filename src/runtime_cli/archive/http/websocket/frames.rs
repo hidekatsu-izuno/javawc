@@ -11,7 +11,7 @@ use std::{
 
 use hyper::upgrade::Upgraded;
 use hyper_util::rt::TokioIo;
-use javawc::wasm::archive_runtime::{self as abi, Import, websocket as status};
+use unjw::wasm::archive_runtime::{self as abi, Import, websocket as status};
 use tokio::{
     io::{AsyncRead, AsyncWrite, AsyncWriteExt},
     sync::{Notify, mpsc, oneshot},

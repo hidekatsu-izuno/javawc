@@ -66,7 +66,7 @@ pub(super) fn begin<R: Read + Seek>(
 pub(super) fn end<R: Read + Seek>(id: Option<i32>, l: &mut Linker<R>, c: &mut Code) -> Result<()> {
     let Some(id) = id else { return Ok(()) };
     let engine = l.builtin_instance(B(Engine));
-    let merge = virtual_call_from(engine, B(Engine), "javawcEndVisit", END, l)?;
+    let merge = virtual_call_from(engine, B(Engine), "unjwEndVisit", END, l)?;
     c.extend([
         W::I32Const(id),
         W::End,

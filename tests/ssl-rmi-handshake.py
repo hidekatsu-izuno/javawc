@@ -34,8 +34,8 @@ for protocol in ["TLSv1.2", "TLSv1.3"]:
         result = exchange(server, client, protocol)
         if result != reference:
             raise AssertionError((reference, result))
-        src = "javawc" if client is guest else "OpenJDK"
-        dst = "javawc" if server is guest else "OpenJDK"
+        src = "unjw" if client is guest else "OpenJDK"
+        dst = "unjw" if server is guest else "OpenJDK"
         print(f"PASS Java {release} {protocol} {src} -> {dst} {result}", flush=True)
     for server in (jvm, guest):
         rejected = exchange(server, jvm, protocol, anonymous=True)

@@ -7,7 +7,7 @@ use crate::runtime_cli::archive::{
 
 use std::sync::{Arc, Weak, atomic::Ordering};
 
-use javawc::wasm::archive_runtime::{self as abi, Import};
+use unjw::wasm::archive_runtime::{self as abi, Import};
 use tokio::sync::oneshot;
 use wasmtime::{
     Caller, ExternRef, Linker, OwnedRooted, Result, Rooted, StructRef, TypedFunc, Val, bail,

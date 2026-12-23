@@ -5,7 +5,7 @@ mod coverage;
 use std::collections::{HashMap, HashSet};
 
 use anyhow::Result;
-use javawc::wasm::archive_runtime::{
+use unjw::wasm::archive_runtime::{
     ServletAccess, ServletDescriptorSecurity, ServletSecurityPolicy, ServletTransportPolicy,
 };
 

@@ -6,7 +6,7 @@ use std::{
 };
 
 use hyper::header::{self, HeaderMap, HeaderValue};
-use javawc::wasm::archive_runtime::{self as abi, Import};
+use unjw::wasm::archive_runtime::{self as abi, Import};
 use wasmtime::{ArrayRefPre, Caller, Linker, Result, Rooted, StructRef};
 
 use crate::runtime_cli::archive::{

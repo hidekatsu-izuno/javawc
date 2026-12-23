@@ -15,7 +15,7 @@ const LAMBDA: Builtin = Builtin::Servlet(ElLambdaExpression);
 const EL_CLASS: Builtin = Builtin::Servlet(ElClass);
 const STR: Builtin = Builtin::String;
 const SB: Builtin = Builtin::StringBuilder;
-const EVAL_DESC: &str = "(Ljavawc/internal/ElNode;Ljakarta/el/ELContext;)Ljava/lang/Object;";
+const EVAL_DESC: &str = "(Lunjw/internal/ElNode;Ljakarta/el/ELContext;)Ljava/lang/Object;";
 const CONVERT: &str = "(Ljava/lang/Object;Ljava/lang/Class;)Ljava/lang/Object;";
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -795,7 +795,7 @@ impl Action {
                     W::Call(call_eval(
                         class,
                         "setTarget",
-                        "(Ljavawc/internal/ElNode;Ljakarta/el/ELContext;Ljava/lang/Object;)V",
+                        "(Lunjw/internal/ElNode;Ljakarta/el/ELContext;Ljava/lang/Object;)V",
                         l,
                     )?),
                     W::LocalGet(4),

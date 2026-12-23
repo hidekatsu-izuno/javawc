@@ -2,7 +2,7 @@
 
 use std::collections::HashMap;
 
-use javawc::{java::JavaVersion, wasm::dynamic_class::BuiltinAbi};
+use unjw::{java::JavaVersion, wasm::dynamic_class::BuiltinAbi};
 use wasmtime::{ExnRef, ExnRefPre, ExnType, Instance, Tag, error::Context};
 
 use super::{

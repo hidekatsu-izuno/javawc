@@ -5,11 +5,11 @@ work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 javac --release 8 -d "$work/classes" tests/fixtures/BeanPersistenceProbe.java
 jar cfe "$work/app.jar" BeanPersistenceProbe -C "$work/classes" .
-"${JAVAWC_REFERENCE_JAVA:-java}" -jar "$work/app.jar" > "$work/ref"
+"${UNJW_REFERENCE_JAVA:-java}" -jar "$work/app.jar" > "$work/ref"
 if (( $# == 0 )); then set -- 25 8; fi
 for release in "$@"; do
-    target/debug/javawc-cli compile --java-version "$release" "$work/app.jar" -o "$work/app.wasm"
-    target/debug/javawc-cli run "$work/app.wasm" > "$work/out"
+    target/debug/unjw compile --java-version "$release" "$work/app.jar" -o "$work/app.wasm"
+    target/debug/unjw run "$work/app.wasm" > "$work/out"
     diff -u "$work/ref" "$work/out"
     echo "PASS DefaultPersistenceDelegate constructor properties (Java $release)"
 done

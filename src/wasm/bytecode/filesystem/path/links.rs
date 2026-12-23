@@ -139,7 +139,7 @@ pub(super) fn signature(owner: &str, name: &str, descriptor: &str) -> Option<&'s
             "(Ljava/nio/file/Path;Ljava/nio/file/Path;[Ljava/nio/file/attribute/FileAttribute<*>;)Ljava/nio/file/Path;",
         ),
         (
-            "java/nio/file/spi/FileSystemProvider" | "javawc/internal/WasiFileSystemProvider",
+            "java/nio/file/spi/FileSystemProvider" | "unjw/internal/WasiFileSystemProvider",
             "createSymbolicLink",
             PROVIDER_SYMBOLIC,
         ) => Some(
@@ -159,19 +159,19 @@ pub(super) fn checked_exceptions(
         ("java/nio/file/Files", "createSymbolicLink", CREATE_SYMBOLIC)
             | ("java/nio/file/Files", "createLink", CREATE_HARD)
             | (
-                "java/nio/file/spi/FileSystemProvider" | "javawc/internal/WasiFileSystemProvider",
+                "java/nio/file/spi/FileSystemProvider" | "unjw/internal/WasiFileSystemProvider",
                 "createSymbolicLink",
                 PROVIDER_SYMBOLIC,
             )
             | (
-                "java/nio/file/spi/FileSystemProvider" | "javawc/internal/WasiFileSystemProvider",
+                "java/nio/file/spi/FileSystemProvider" | "unjw/internal/WasiFileSystemProvider",
                 "createLink",
                 PROVIDER_HARD,
             )
             | (
                 "java/nio/file/Files"
                     | "java/nio/file/spi/FileSystemProvider"
-                    | "javawc/internal/WasiFileSystemProvider",
+                    | "unjw/internal/WasiFileSystemProvider",
                 "isSameFile",
                 SAME_FILE,
             )

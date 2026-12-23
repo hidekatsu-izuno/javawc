@@ -2,7 +2,7 @@
 
 use std::collections::HashSet;
 
-use javawc::wasm::dynamic_class::{
+use unjw::wasm::dynamic_class::{
     self, FINAL_ACCESS as FINAL, FieldError, FieldOperation, INTERFACE_ACCESS as INTERFACE,
     PRIVATE_ACCESS as PRIVATE, PROTECTED_ACCESS as PROTECTED, PUBLIC_ACCESS as PUBLIC,
     STATIC_ACCESS as STATIC,

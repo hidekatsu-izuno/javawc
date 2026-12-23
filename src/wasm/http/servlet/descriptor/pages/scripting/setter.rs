@@ -22,7 +22,7 @@ impl Page<'_> {
         let name = java_string(id);
         self.script(
             "scriptlet",
-            &format!("_jwcSet{method}(pageContext.findAttribute({name}), ({expression}\n));"),
+            &format!("_unjwSet{method}(pageContext.findAttribute({name}), ({expression}\n));"),
         )
     }
 }
@@ -46,7 +46,7 @@ impl Scripts {
             let owner = owner.replace('/', ".");
             let ty = parameter_type(descriptor)?;
             self.declarations.push_str(&format!(
-                "private void _jwcSet{index}(java.lang.Object bean, {ty} value) throws java.lang.Throwable {{ (({owner})bean).{setter}(value); }}\n"
+                "private void _unjwSet{index}(java.lang.Object bean, {ty} value) throws java.lang.Throwable {{ (({owner})bean).{setter}(value); }}\n"
             ));
         }
         Ok(())

@@ -11,7 +11,7 @@ use std::{
     sync::{Arc, Mutex},
 };
 
-use javawc::wasm::archive_runtime::{
+use unjw::wasm::archive_runtime::{
     self as abi, Import, charset_decoder, text_decoder::NEED_BYTES,
 };
 use wasmtime::{ArrayRef, Caller, ExternRef, Linker, Result, Rooted, ensure};

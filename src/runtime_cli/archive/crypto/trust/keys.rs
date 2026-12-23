@@ -3,7 +3,7 @@ use crate::runtime_cli::archive::object::{Payload as _, PayloadType as _};
 
 use std::collections::BTreeMap;
 
-use javawc::wasm::archive_runtime::{self as abi, Import, crypto as jca};
+use unjw::wasm::archive_runtime::{self as abi, Import, crypto as jca};
 use openssl::pkey::{PKey, Private};
 use wasmtime::{Caller, ExternRef, Linker, Result, Rooted, StructRef};
 use zeroize::Zeroizing;

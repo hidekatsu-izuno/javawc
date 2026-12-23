@@ -2,9 +2,9 @@
 # Pass --loopback to include real HTTP requests against a local server.
 set -euo pipefail
 cd "$(dirname "$0")/.."
-cli=${JAVAWC_CLI:-target/debug/javawc-cli}
-java=${JAVAWC_REFERENCE_JAVA:-java}
-version=${JAVAWC_JAVA_VERSION:-$("$java" -XshowSettings:properties -version 2>&1 |
+cli=${UNJW_CLI:-target/debug/unjw}
+java=${UNJW_REFERENCE_JAVA:-java}
+version=${UNJW_JAVA_VERSION:-$("$java" -XshowSettings:properties -version 2>&1 |
     awk '/java.specification.version =/ { sub(/^1\./, "", $3); print $3 }')}
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT

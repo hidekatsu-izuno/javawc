@@ -48,7 +48,7 @@ public class CharsetStreamSweep {
 
     public static void main(String[] args) {
         for (Charset cs : Charset.availableCharsets().values()) {
-            // The Java 8 X11 codec is not registered by javawc.
+            // The Java 8 X11 codec is not registered by unjw.
             if (cs.name().equals("x-COMPOUND_TEXT")) continue;
             for (CodingErrorAction a : new CodingErrorAction[]{CodingErrorAction.REPORT,
                     CodingErrorAction.IGNORE, CodingErrorAction.REPLACE}) {

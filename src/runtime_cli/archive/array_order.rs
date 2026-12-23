@@ -4,7 +4,7 @@ mod parallel;
 
 use std::{cmp::Ordering, ops::Range};
 
-use javawc::wasm::archive_runtime::{Import, MODULE};
+use unjw::wasm::archive_runtime::{Import, MODULE};
 use wasmtime::{ArrayRef, Caller, Linker, Result, Rooted, StorageType, ValType, bail, ensure};
 
 pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {

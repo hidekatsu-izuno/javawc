@@ -2,7 +2,7 @@
 
 use std::time::Instant;
 
-use javawc::wasm::archive_runtime::{Import, MODULE, management as abi};
+use unjw::wasm::archive_runtime::{Import, MODULE, management as abi};
 use wasmtime::{Caller, Linker, Result, Rooted, StructRef};
 
 use crate::runtime_cli::{current_time_millis, network};

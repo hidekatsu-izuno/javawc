@@ -11,9 +11,9 @@ public class AwtColorProbe {
             System.out.println(Color.HSBtoRGB(hsb[0],hsb[1],hsb[2]));
             System.out.println(Color.getHSBColor(hsb[0]-.25f,hsb[1],hsb[2]).getRGB());
         }
-        System.out.println(Color.getColor("javawc.missing.color"));
-        System.out.println(Color.getColor("javawc.missing.color",0x112233));
-        System.out.println(Color.getColor("javawc.missing.color",Color.RED)==Color.RED);
+        System.out.println(Color.getColor("unjw.missing.color"));
+        System.out.println(Color.getColor("unjw.missing.color",0x112233));
+        System.out.println(Color.getColor("unjw.missing.color",Color.RED)==Color.RED);
         ColorSpace s = ColorSpace.getInstance(ColorSpace.CS_sRGB);
         float[] a = {0.25f,0.75f,1};
         Color color = new Color(s,a,0.5f);

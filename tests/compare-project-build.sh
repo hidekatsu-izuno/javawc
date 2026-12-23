@@ -2,8 +2,7 @@
 # A self-contained repository. Never fetch from Maven Central in this test.
 set -euo pipefail
 cd "$(dirname "$0")/.."
-cli="$PWD/target/debug/javawc-cli"
-jwc="$PWD/target/debug/jwc-cli"
+cli="$PWD/target/debug/unjw"
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 mkdir -p "$work/demo" "$work/cache" "$work/conflict/src/test"
@@ -12,7 +11,7 @@ cd "$work/conflict"
 echo keep >src/test/java
 if "$cli" init 2>error; then exit 1; fi
 grep -q 'src/test/java' error
-test ! -e jwc.config.json
+test ! -e unjw.config.json
 grep -qx keep src/test/java
 mkdir "$work/web" "$work/invalid"
 cd "$work/invalid"
@@ -21,7 +20,7 @@ for package in 'com..app' 'com.class' '../outside' 'a/b' 'com.2foo'; do
 done
 if "$cli" init --type zip 2>error; then exit 1; fi
 if "$cli" init --war 2>error; then exit 1; fi
-test ! -e src && test ! -e .gitignore && test ! -e jwc.config.json
+test ! -e src && test ! -e .gitignore && test ! -e unjw.config.json
 cd "$work/web"
 printf '# keep\r\ntarget/\r\n**/build/\r\n.gradle\r\n!custom' >.gitignore
 "$cli" init --type war --package-name com.example.web
@@ -31,7 +30,7 @@ test -d src/main/webapp/WEB-INF
 test ! -e pom.xml
 python3 - <<'PY'
 import json, pathlib
-assert json.load(open('jwc.config.json'))['project']['mainClass'] == 'com.example.web.Main'
+assert json.load(open('unjw.config.json'))['project']['mainClass'] == 'com.example.web.Main'
 raw = pathlib.Path('.gitignore').read_bytes()
 assert raw.startswith(b'# keep\r\ntarget/\r\n**/build/\r\n.gradle\r\n!custom\r\n')
 assert b'\n' not in raw.replace(b'\r\n', b'')
@@ -58,11 +57,11 @@ grep -Fxq '/.gradle/' .gitignore
 grep -Fxq '/build/' .gitignore
 grep -Fxq '/*.wasm' .gitignore
 mkdir src/main/java/example
-cp jwc.config.json initial
-if "$jwc" init 2>error; then exit 1; fi
-cmp initial jwc.config.json
-"$cli" --config jwc.config.json compile --help >/dev/null
-cat >jwc.config.json <<'JSON'
+cp unjw.config.json initial
+if "$cli" init 2>error; then exit 1; fi
+cmp initial unjw.config.json
+"$cli" --config unjw.config.json compile --help >/dev/null
+cat >unjw.config.json <<'JSON'
 {
   "project": {"name":"demo","mainClass":"example.Main"},
   "dependencies": {"demo:api":"1","demo:extra":{"version":"1","scope":"runtime"}},
@@ -115,37 +114,37 @@ public class Main {
 }
 JAVA
 echo app-resource >src/main/resources/probe.txt
-"$jwc" compile --release 17 -d direct source/demo/Shared.java
+"$cli" compile --release 17 -d direct source/demo/Shared.java
 test -s direct/demo/Shared.class
-"$jwc" build --target compile --offline
+"$cli" build --target compile --offline
 test -s build/classes/example/Main.class
 test ! -e build/demo.jar
-"$jwc" jar --offline
+"$cli" jar --offline
 test -s build/demo.jar
 test ! -e build/demo.wasm
-"$jwc" build --target=wasm --offline
+"$cli" build --target=wasm --offline
 test -s build/demo.wasm
 cp build/demo.wasm previous.wasm
 cp build/demo.jar previous.jar
-"$jwc" build --offline >first
+"$cli" build --offline >first
 cmp previous.jar build/demo.jar
 cmp previous.wasm build/demo.wasm
 ! grep -q main-ran first
 test -s build/demo.jar && test -s build/demo.wasm
-test -s jwc.lock
+test -s unjw.lock
 jar tf build/demo.jar | grep '^probe.txt$'
 java -jar build/demo.jar >expected
 grep -qx main-ran-resolved expected
 "$cli" run --allow-dir "" build/demo.wasm >actual
 diff -u expected actual
-"$cli" --config jwc.config.json build --offline --locked >second
+"$cli" --config unjw.config.json build --offline --locked >second
 if [[ $(uname -s) == Linux ]]; then
     grep 'AOT created' first
     grep 'AOT reused' second
-    "$jwc" aot build/demo.wasm | grep 'AOT reused'
+    "$cli" aot build/demo.wasm | grep 'AOT reused'
 fi
-sed -i '/"compile":/a\  "wasm":["--split-jar","shared-1.jar"],' jwc.config.json
-"$jwc" build --target wasm --offline --locked
+sed -i '/"compile":/a\  "wasm":["--split-jar","shared-1.jar"],' unjw.config.json
+"$cli" build --target wasm --offline --locked
 test -s build/demo.libs/shared-1.wasm
 "$cli" run --allow-dir "" build/demo.wasm >actual
 diff -u expected actual

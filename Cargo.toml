@@ -1,9 +1,9 @@
 [package]
-name = "javawc"
+name = "unjw"
 version = "0.1.0"
 edition = "2024"
 license = "GPL-2.0-only WITH Classpath-exception-2.0"
-default-run = "javawc-cli"
+default-run = "unjw"
 autobins = false
 exclude = [
     "/third_party/openjdk",
@@ -13,18 +13,12 @@ exclude = [
 ]
 
 [[bin]]
-name = "javawc-cli"
+name = "unjw"
 path = "src/main.rs"
 required-features = ["compiler"]
 
 [[bin]]
-name = "jwc-cli"
-path = "src/jwc_cli.rs"
-required-features = ["compiler"]
-test = false
-
-[[bin]]
-name = "javawc-native"
+name = "unjw-native"
 path = "src/native_main.rs"
 required-features = ["native-runtime"]
 test = false

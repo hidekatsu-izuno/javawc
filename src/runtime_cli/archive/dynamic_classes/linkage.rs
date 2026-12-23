@@ -5,7 +5,7 @@ use std::{
     sync::Arc,
 };
 
-use javawc::wasm::dynamic_class::{
+use unjw::wasm::dynamic_class::{
     self, BuiltinAbi, Class, ClassBindings, CompileEntry, LinkedClass, TypeIdentity,
 };
 use wasmtime::{
@@ -858,7 +858,7 @@ impl<T: 'static> Binders<T> {
         if self.0.iter().all(Option::is_none) {
             return Ok(());
         }
-        use javawc::wasm::archive_runtime::MODULE;
+        use unjw::wasm::archive_runtime::MODULE;
         let mut spans = [Span::default(); GROUPS];
         for (index, import) in module.imports().enumerate() {
             if import.module() != MODULE {
@@ -876,7 +876,7 @@ impl<T: 'static> Binders<T> {
             // signatures and the launcher has installed the AOT functions.
             #[cfg(feature = "compiler")]
             {
-                use javawc::wasm::archive_runtime::Import;
+                use unjw::wasm::archive_runtime::Import;
                 let Some((name, release)) = import.name().split_once('/') else {
                     continue;
                 };
@@ -891,10 +891,10 @@ impl<T: 'static> Binders<T> {
                 }
                 let target = release.parse().map_err(anyhow::Error::msg)?;
                 let (bytes, export) = if name == Import::ArrayListStep.name() {
-                    (javawc::wasm::compile_array_list_step(target)?, "step")
+                    (unjw::wasm::compile_array_list_step(target)?, "step")
                 } else {
                     (
-                        javawc::java::identifier::compile_loop_table(target)?,
+                        unjw::java::identifier::compile_loop_table(target)?,
                         "property",
                     )
                 };

@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 set -euo pipefail
 cd "$(dirname "$0")/.."
-cli=${JAVAWC_CLI:-target/debug/javawc-cli}
-reference=${JAVAWC_REFERENCE_JAVA:-java}
+cli=${UNJW_CLI:-target/debug/unjw}
+reference=${UNJW_REFERENCE_JAVA:-java}
 release=${1:-25}
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT

@@ -34,15 +34,15 @@ pub(crate) enum RequestMap {
 impl RequestMap {
     pub(super) fn class(self) -> &'static str {
         match self {
-            Self::Request => "javawc/pages/RequestScope",
-            Self::Session => "javawc/pages/SessionScope",
-            Self::Sessionless => "javawc/pages/SessionlessScope",
-            Self::Application => "javawc/pages/ApplicationScope",
-            Self::Parameter => "javawc/pages/ParameterMap",
-            Self::ParameterValues => "javawc/pages/ParameterValuesMap",
-            Self::InitParameter => "javawc/pages/InitParameterMap",
-            Self::Header => "javawc/pages/HeaderMap",
-            Self::HeaderValues => "javawc/pages/HeaderValuesMap",
+            Self::Request => "unjw/pages/RequestScope",
+            Self::Session => "unjw/pages/SessionScope",
+            Self::Sessionless => "unjw/pages/SessionlessScope",
+            Self::Application => "unjw/pages/ApplicationScope",
+            Self::Parameter => "unjw/pages/ParameterMap",
+            Self::ParameterValues => "unjw/pages/ParameterValuesMap",
+            Self::InitParameter => "unjw/pages/InitParameterMap",
+            Self::Header => "unjw/pages/HeaderMap",
+            Self::HeaderValues => "unjw/pages/HeaderValuesMap",
         }
     }
     fn scope(self) -> Scope {

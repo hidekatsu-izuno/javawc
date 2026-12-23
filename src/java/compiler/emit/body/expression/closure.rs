@@ -20,7 +20,7 @@ impl BodyEmitter<'_, '_, '_> {
         let (capture_type, capture_slots, mut code) = captures;
         let mut methods = self.class.closure_methods.borrow_mut();
         // The hyphen avoids collisions with Java source identifiers.
-        let name = format!("closure-javawc${}", methods.len());
+        let name = format!("closure-unjw${}", methods.len());
         let descriptor = format!("({capture_type}{}", &function.instantiated[1..]);
         let interface = self
             .class

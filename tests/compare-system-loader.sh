@@ -1,18 +1,18 @@
 #!/usr/bin/env bash
 set -euo pipefail
 cd "$(dirname "$0")/.."
-cli=${JAVAWC_CLI:-target/debug/javawc-cli}
+cli=${UNJW_CLI:-target/debug/unjw}
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 javac --release 8 -Xlint:-options -d "$work/classes" tests/fixtures/SystemLoaderProbe.java tests/fixtures/SystemLoaderAgent.java
 printf 'A' >"$work/classes/data.bin"
 printf 'Main-Class: SystemLoaderProbe\n' >"$work/manifest"
-if [[ ${JAVAWC_TEST_LOADER_AGENT:-0} == 1 ]]; then
+if [[ ${UNJW_TEST_LOADER_AGENT:-0} == 1 ]]; then
     echo 'Launcher-Agent-Class: SystemLoaderAgent' >>"$work/manifest"
 fi
 jar cfm "$work/probe.jar" "$work/manifest" -C "$work/classes" .
 option='-Djava.system.class.loader=SystemLoaderProbe$Loader'
-if (( $# == 0 )); then set -- "${JAVAWC_REFERENCE_JAVA:-java}"; fi
+if (( $# == 0 )); then set -- "${UNJW_REFERENCE_JAVA:-java}"; fi
 for java in "$@"; do
     version=$("$java" -XshowSettings:properties -version 2>&1 |
         awk '/java.specification.version =/ { sub(/^1\./, "", $3); print $3 }')

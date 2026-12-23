@@ -11,8 +11,8 @@ use anyhow::{Context, Result, ensure};
 
 use crate::java::JavaVersion;
 
-pub const LEGACY_SECTION: &str = "javawc-archive-web";
-pub const SECTION: &str = "javawc-archive-web-data";
+pub const LEGACY_SECTION: &str = "unjw-archive-web";
+pub const SECTION: &str = "unjw-archive-web-data";
 pub const WEB_RESOURCES: &str = "META-INF/resources/";
 pub const DEFAULT_SERVLET: i32 = i32::MAX;
 pub const INVALID_PATH: i32 = -1;
@@ -62,7 +62,7 @@ pub fn nested_resource_address(archive: &str, member: &str) -> String {
 }
 
 pub fn deployment_address(archive: Option<&str>) -> String {
-    let mut address = String::from("javawc:/deployment");
+    let mut address = String::from("unjw:/deployment");
     if let Some(archive) = archive.filter(|archive| !matches!(*archive, "" | ".")) {
         address.push('/');
         encode_path(&mut address, archive);

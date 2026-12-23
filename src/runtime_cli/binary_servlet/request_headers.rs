@@ -1,7 +1,7 @@
 //! Repeated HTTP fields and date parsing for HttpServletRequest.
 
 use hyper::header::{self, HeaderMap};
-use javawc::wasm::archive_runtime::{Import, MODULE, SERVLET_INVALID_HEADER_DATE};
+use unjw::wasm::archive_runtime::{Import, MODULE, SERVLET_INVALID_HEADER_DATE};
 use wasmtime::{ArrayRefPre, Caller, Linker, Result, Rooted, StructRef};
 
 use crate::runtime_cli::archive::{http::units, object::PayloadAllocator, servlet_parse_http_date};

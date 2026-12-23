@@ -104,7 +104,7 @@ impl ClassEmitter<'_, '_> {
         let mut accessor = Accessor {
             owner,
             // A hyphen keeps these JVM names distinct from source declarations.
-            name: format!("access-javawc${}", requests.len()),
+            name: format!("access-unjw${}", requests.len()),
             descriptor: match kind {
                 Access::FieldRead => format!("({receiver}){descriptor}"),
                 Access::FieldWrite => format!("({receiver}{descriptor})V"),

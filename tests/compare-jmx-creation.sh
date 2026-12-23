@@ -5,8 +5,8 @@ work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 javac --release 25 -d "$work/classes" tests/fixtures/{JmxCreationProbe,JmxRmiServerProbe,JmxLoadingProbe}.java
 jar cfe "$work/app.jar" JmxCreationProbe -C "$work/classes" .
-"${JAVAWC_REFERENCE_JAVA:-java}" -jar "$work/app.jar" >"$work/expected"
-"${JAVAWC_CLI:-target/debug/javawc-cli}" run --java-version 25 "$work/app.jar" >"$work/actual" || {
+"${UNJW_REFERENCE_JAVA:-java}" -jar "$work/app.jar" >"$work/expected"
+"${UNJW_CLI:-target/debug/unjw}" run --java-version 25 "$work/app.jar" >"$work/actual" || {
     diff -u "$work/expected" "$work/actual" || true
     exit 1
 }

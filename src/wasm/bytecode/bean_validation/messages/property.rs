@@ -271,7 +271,7 @@ pub(super) fn read<R: Read + Seek>(path: Path, l: &mut Linker<R>, c: &mut Code) 
                     virtual_call(J(C::Map), "get", "(Ljava/lang/Object;)Ljava/lang/Object;", l)?
                 } else {
                     let engine = l.builtin_instance(B(Engine));
-                    static_call(engine, B(Engine), "javawcSubscript", SUBSCRIPT, l)?
+                    static_call(engine, B(Engine), "unjwSubscript", SUBSCRIPT, l)?
                 };
                 c.push(W::Call(get));
             }

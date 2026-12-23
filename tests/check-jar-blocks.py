@@ -22,7 +22,7 @@ def records(stream):
     while kind := stream.read(1):
         length = varint(stream)
         end = stream.tell() + length
-        if kind == b"\0" and stream.read(varint(stream)) == b"javawc.resources.lz4.v1":
+        if kind == b"\0" and stream.read(varint(stream)) == b"unjw.resources.lz4.v1":
             count, = struct.unpack("<I", stream.read(4))
             for _ in range(count):
                 tag, size, plan, stored, crc = struct.unpack("<BIIII", stream.read(17))

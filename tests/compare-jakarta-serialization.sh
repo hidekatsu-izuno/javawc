@@ -2,7 +2,7 @@
 # Read an OpenJDK stream containing legacy binary names with only Jakarta classes deployed.
 set -euo pipefail
 cd "$(dirname "$0")/.."
-cli=${JAVAWC_CLI:-target/debug/javawc-cli}
+cli=${UNJW_CLI:-target/debug/unjw}
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 repo=${MAVEN_REPO_LOCAL:-$HOME/.m2/repository}

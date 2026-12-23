@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 cd "$(dirname "$0")/.."
-cli=target/debug/javawc-cli
+cli=target/debug/unjw
 repo=${MAVEN_REPO_LOCAL:-$HOME/.m2/repository}
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
@@ -100,7 +100,7 @@ JAVA
 done
 rm "$app/WEB-INF/classes/probe/Invalid.class"
 # Common Annotations 1.2 uses the explicit container rather than @Repeatable.
-legacy="${JAVAWC_TOMCAT9:-$repo/org/apache/tomcat/embed/tomcat-embed-core/9.0.118/tomcat-embed-core-9.0.118.jar}"
+legacy="${UNJW_TOMCAT9:-$repo/org/apache/tomcat/embed/tomcat-embed-core/9.0.118/tomcat-embed-core-9.0.118.jar}"
 legacy+=":$repo/javax/annotation/javax.annotation-api/1.2/javax.annotation-api-1.2.jar"
 sed 's/jakarta\./javax./g' tests/fixtures/ServletDataSourceProbe.java >"$work/ServletDataSourceProbe.java"
 javac --release 17 -cp "$legacy" -d "$app/WEB-INF/classes" "$work/ServletDataSourceProbe.java"

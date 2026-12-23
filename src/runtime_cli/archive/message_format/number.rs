@@ -9,7 +9,7 @@ use std::{
 };
 
 use super::pattern::Error;
-use javawc::wasm::archive_runtime::{big_decimal::Rounding, decimal_format::Field};
+use unjw::wasm::archive_runtime::{big_decimal::Rounding, decimal_format::Field};
 
 // Keep one byte range during rendering. Only the selected field needs UTF-16
 // offsets, and only its first occurrence is reported by FieldPosition.
@@ -651,7 +651,7 @@ impl Decimal {
     }
 
     pub(super) fn setting(&self, key: i32) -> Option<i32> {
-        use javawc::wasm::archive_runtime::decimal_format as abi;
+        use unjw::wasm::archive_runtime::decimal_format as abi;
         Some(match key {
             abi::MULTIPLIER => self.multiplier,
             abi::STRICT => i32::from(self.strict),
@@ -668,7 +668,7 @@ impl Decimal {
     }
 
     pub(super) fn configure(&mut self, key: i32, value: i32) {
-        use javawc::wasm::archive_runtime::decimal_format as abi;
+        use unjw::wasm::archive_runtime::decimal_format as abi;
         let digits = value.max(0) as usize;
         match key {
             abi::MULTIPLIER => self.multiplier = value,
@@ -780,7 +780,7 @@ impl Decimal {
     }
 
     pub(super) fn equivalent(&self, other: &Self) -> bool {
-        use javawc::wasm::archive_runtime::decimal_format as abi;
+        use unjw::wasm::archive_runtime::decimal_format as abi;
         (abi::MIN_FRACTION..=abi::STRICT).all(|key| self.setting(key) == other.setting(key))
             && self.positive == other.positive
             && self.negative == other.negative

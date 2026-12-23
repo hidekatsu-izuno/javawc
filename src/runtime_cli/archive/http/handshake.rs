@@ -9,7 +9,7 @@ use std::{
     sync::{Arc, Mutex, Weak},
 };
 
-use javawc::wasm::archive_runtime::{self as abi, crypto as jca, http_layout};
+use unjw::wasm::archive_runtime::{self as abi, crypto as jca, http_layout};
 use tokio::sync::{Notify, oneshot};
 use wasmtime::{
     AsContextMut, Caller, Extern, OwnedRooted, Result, RootScope, StoreContextMut,

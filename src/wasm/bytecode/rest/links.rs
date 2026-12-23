@@ -11,8 +11,8 @@ use crate::wasm::bytecode::{
 use W::*;
 const LINK: &str = "jakarta/ws/rs/core/Link";
 const BUILDER: &str = "jakarta/ws/rs/core/Link$Builder";
-const VALUE: &str = "jakarta/ws/rs/core/Link$JavawcLink";
-const IMPL: &str = "jakarta/ws/rs/core/Link$JavawcBuilder";
+const VALUE: &str = "jakarta/ws/rs/core/Link$UnjwLink";
+const IMPL: &str = "jakarta/ws/rs/core/Link$UnjwBuilder";
 const URI: &str = "java/net/URI";
 const URI_BUILDER: &str = "jakarta/ws/rs/core/UriBuilder";
 const MAP: &str = "java/util/Map";

@@ -2,7 +2,7 @@
 # Compare TLS records, engine negotiation or loopback socket interoperability.
 set -euo pipefail
 cd "$(dirname "$0")/.."
-cli=${JAVAWC_CLI:-target/debug/javawc-cli}
+cli=${UNJW_CLI:-target/debug/unjw}
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 socket_options=()
@@ -32,23 +32,23 @@ elif [[ ${1:-} == --negotiation || ${1:-} == --sockets ]]; then
     release=21
 fi
 javac --release "$release" -Xlint:-options -d "$work/classes" "${sources[@]}"
-if [[ $probe == SslSocketNegotiationProbe && ${JAVAWC_TLS_CERTIFICATE:-pss} == pss ]]; then
+if [[ $probe == SslSocketNegotiationProbe && ${UNJW_TLS_CERTIFICATE:-pss} == pss ]]; then
     # Match the peer’s signature_algorithms_cert list.
     openssl req -x509 -newkey rsa:2048 -nodes -days 3 -subj /CN=localhost -sha256 \
         -sigopt rsa_padding_mode:pss -sigopt rsa_pss_saltlen:digest \
         -keyout "$work/key.pem" -out "$work/cert.pem" 2>"$work/keygen.log"
     openssl pkcs12 -export -name server -inkey "$work/key.pem" -in "$work/cert.pem" \
-        -passout pass:javawc-fixture -out "$work/classes/cipher-order.p12"
+        -passout pass:unjw-fixture -out "$work/classes/cipher-order.p12"
 else
     keytool -genkeypair -alias server -keyalg RSA -keysize 2048 -dname CN=localhost \
-        -storetype PKCS12 -storepass javawc-fixture -keystore "$work/classes/cipher-order.p12" \
+        -storetype PKCS12 -storepass unjw-fixture -keystore "$work/classes/cipher-order.p12" \
         -validity 3 -noprompt
 fi
 if [[ $probe == SslNegotiationProbe ]]; then
     java -cp "$work/classes" "$probe" generate >"$work/classes/hello.bin"
 fi
 jar cfe "$work/app.jar" "$probe" -C "$work/classes" .
-if (( $# == 0 )); then set -- "${JAVAWC_REFERENCE_JAVA:-java}"; fi
+if (( $# == 0 )); then set -- "${UNJW_REFERENCE_JAVA:-java}"; fi
 for java in "$@"; do
     release=$("$java" -XshowSettings:properties -version 2>&1 |
         awk '/java.specification.version =/ { print $3 }')

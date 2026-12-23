@@ -3,13 +3,13 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
-cli=target/debug/javawc-cli
+cli=target/debug/unjw
 javac --release 8 -Xlint:-options -d "$work/classes" tests/fixtures/LoggingConfigurationProbe.java
 jar cfe "$work/probe.jar" LoggingConfigurationProbe -C "$work/classes" .
 mkdir -p "$work/config/lib" "$work/config/conf"
 printf '%s\n' 'custom=explicit\u0021' '.level=WARNING' >"$work/config/explicit"
 : >"$work/config/empty"
-if (($# == 0)); then set -- "${JAVAWC_REFERENCE_JAVA:-java}"; fi
+if (($# == 0)); then set -- "${UNJW_REFERENCE_JAVA:-java}"; fi
 for java in "$@"; do
     version=$("$java" -XshowSettings:properties -version 2>&1 |
         awk '/java.specification.version =/ { sub(/^1\./, "", $3); print $3 }')
@@ -35,8 +35,8 @@ for java in "$@"; do
         if [[ $(uname) == Linux ]]; then
             profile="$work/profile-$version"
             if [[ $mode == home ]]; then
-                mkdir -p "$profile/javawc/$subdir"
-                cp "${reload[0]}" "$profile/javawc/$subdir/"
+                mkdir -p "$profile/unjw/$subdir"
+                cp "${reload[0]}" "$profile/unjw/$subdir/"
             fi
             XDG_CONFIG_HOME="$profile" "$cli" run --allow-dir "$work/config::/jdk" "${guest[@]}" \
                 "$work/probe.wasm" -- /jdk >"$work/guest"

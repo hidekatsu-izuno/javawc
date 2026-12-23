@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 cd "$(dirname "$0")/.."
-java=${JAVAWC_REFERENCE_JAVA:-java}
+java=${UNJW_REFERENCE_JAVA:-java}
 version=$("$java" -XshowSettings:properties -version 2>&1 |
     awk '/java.specification.version =/ { sub(/^1\./, "", $3); print $3 }')
 work=$(mktemp -d)
@@ -42,7 +42,7 @@ if [[ $version == 8 ]]; then
 fi
 cp -r "$work/ref" "$work/guest"
 "$java" -jar "$work/probe.jar" "$work/ref" >"$work/expected"
-target/debug/javawc-cli run --java-version "$version" --allow-dir "$work/guest::/work" "$work/probe.jar" -- /work >"$work/actual"
+target/debug/unjw run --java-version "$version" --allow-dir "$work/guest::/work" "$work/probe.jar" -- /work >"$work/actual"
 diff -u "$work/expected" "$work/actual"
 echo 'public class Main { public static void main(String[] args) { System.out.println(Answer.value()); } }' >"$work/Main.java"
 javac -Xlint:-options --release "$version" -cp "$work/ref/task" -d "$work/main" "$work/Main.java"
@@ -53,11 +53,11 @@ for mode in "${modes[@]}"; do
     done
     "$java" -jar "$work/ref/app.jar" >"$work/expected"
     grep -Fxq 42 "$work/expected"
-    target/debug/javawc-cli compile --java-version "$version" "$work/guest/app.jar" -o "$work/$mode.wasm"
+    target/debug/unjw compile --java-version "$version" "$work/guest/app.jar" -o "$work/$mode.wasm"
 done
 mv "$work/guest" "$work/moved"
 for mode in "${modes[@]}"; do
-    target/debug/javawc-cli run --allow-dir "" "$work/$mode.wasm" >"$work/actual"
+    target/debug/unjw run --allow-dir "" "$work/$mode.wasm" >"$work/actual"
     diff -u "$work/expected" "$work/actual"
 done
 echo "PASS $probe (Java $version)"

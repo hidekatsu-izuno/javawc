@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use lz4_flex::frame::{FrameDecoder, FrameEncoder, FrameInfo};
 use serde::{Deserialize, Serialize};
 
-pub const NATIVE_SECTION: &str = "javawc.module-native-access";
+pub const NATIVE_SECTION: &str = "unjw.module-native-access";
 pub const MODULE_NAME: usize = 0;
 pub const MODULE_LOADER: usize = 1;
 pub const MODULE_ID: usize = 2;
@@ -40,7 +40,7 @@ impl Targets {
 
 /// Only the relations needed by the application are materialized. Images
 /// defining classes at runtime retain all relations for future queries.
-pub const GRAPH_SECTION: &str = "javawc.module-graph.lz4.v1";
+pub const GRAPH_SECTION: &str = "unjw.module-graph.lz4.v1";
 
 #[derive(Default, Deserialize, Serialize)]
 pub struct Graph {

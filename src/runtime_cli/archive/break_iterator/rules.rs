@@ -1,7 +1,7 @@
 //! OpenJDK's rule tables for word, line, sentence, and legacy character breaks.
 
 use super::super::string_case::point_at;
-use javawc::wasm::archive_runtime::break_iterator as abi;
+use unjw::wasm::archive_runtime::break_iterator as abi;
 
 const BMP_BLOCK_BITS: usize = 7;
 const IGNORE: u8 = u8::MAX;

@@ -2,7 +2,7 @@
 # Some compilers use invokevirtual Object.clone even for array receivers.
 set -euo pipefail
 cd "$(dirname "$0")/.."
-cli=${JAVAWC_CLI:-target/debug/javawc-cli}
+cli=${UNJW_CLI:-target/debug/unjw}
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 mkdir "$work/classes"
@@ -59,7 +59,7 @@ assert count == 2
 path.write_bytes(data)
 PY
 jar cfe "$work/app.jar" ArrayObjectClone -C "$work/classes" .
-if (( $# == 0 )); then set -- "${JAVAWC_REFERENCE_JAVA:-java}"; fi
+if (( $# == 0 )); then set -- "${UNJW_REFERENCE_JAVA:-java}"; fi
 for java in "$@"; do
     version=$("$java" -XshowSettings:properties -version 2>&1 |
         awk '/java.specification.version =/ {sub(/^1\./, "", $3); print $3}')

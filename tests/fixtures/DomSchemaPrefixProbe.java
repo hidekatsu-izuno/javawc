@@ -21,12 +21,12 @@ public class DomSchemaPrefixProbe {
             public void error(SAXParseException e) throws SAXException { throw e; }
         });
         for (String attrs : new String[]{"i:type='xsi:Child' size='1'", "i:type='xsi:Child'", "i:type='xsi:Base'", "xsi:type='xsi:Base'"}) {
-            String xml = "<xsi:box xmlns:xsi='urn:app' xmlns:javawcXsi='urn:reserved' "
+            String xml = "<xsi:box xmlns:xsi='urn:app' xmlns:unjwXsi='urn:reserved' "
                 + "xmlns:i='http://www.w3.org/2001/XMLSchema-instance' " + attrs + "/>";
             try {
                 Element e = b.parse(new InputSource(new StringReader(xml))).getDocumentElement();
                 System.out.println(e.getTagName() + "/" + e.getSchemaTypeInfo().getTypeName() + "/"
-                    + e.getAttribute("i:type") + "/" + e.lookupNamespaceURI("xsi") + "/" + e.lookupNamespaceURI("javawcXsi"));
+                    + e.getAttribute("i:type") + "/" + e.lookupNamespaceURI("xsi") + "/" + e.lookupNamespaceURI("unjwXsi"));
             } catch (SAXException e) { System.out.println("error"); }
         }
     }

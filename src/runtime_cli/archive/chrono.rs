@@ -1,6 +1,6 @@
 //! Compact arithmetic for standard fields and units on Wasm GC local temporals.
 
-use javawc::wasm::archive_runtime::{Import, MODULE, chrono as abi, local_date};
+use unjw::wasm::archive_runtime::{Import, MODULE, chrono as abi, local_date};
 use wasmtime::{Caller, Linker, Result};
 
 use super::http::{GuestArray, char_array};

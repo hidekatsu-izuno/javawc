@@ -6,7 +6,7 @@ work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 javac --release 8 -Xlint:-options -d "$work/classes" tests/fixtures/BundleInternalProbe.java
 jar cfe "$work/probe.jar" BundleInternalProbe -C "$work/classes" .
-if (($# == 0)); then set -- "${JAVAWC_REFERENCE_JAVA:-java}"; fi
+if (($# == 0)); then set -- "${UNJW_REFERENCE_JAVA:-java}"; fi
 for java in "$@"; do
     version=$("$java" -XshowSettings:properties -version 2>&1 |
         awk '/java.specification.version =/ { sub(/^1\./, "", $3); print $3 }')
@@ -14,10 +14,10 @@ for java in "$@"; do
         echo "SKIP BundleInternalProbe (Java $version exposes internal bundles)"
         continue
     fi
-    target/debug/javawc-cli compile --java-version "$version" "$work/probe.jar" -o "$work/probe.wasm"
+    target/debug/unjw compile --java-version "$version" "$work/probe.jar" -o "$work/probe.wasm"
     for mode in default history locales; do
         "$java" -jar "$work/probe.jar" "$mode" >"$work/reference"
-        target/debug/javawc-cli run "$work/probe.wasm" -- "$mode" >"$work/guest"
+        target/debug/unjw run "$work/probe.wasm" -- "$mode" >"$work/guest"
         diff -u "$work/reference" "$work/guest"
         echo "PASS BundleInternalProbe (Java $version, $mode)"
     done

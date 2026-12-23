@@ -1,15 +1,15 @@
 #!/usr/bin/env bash
 set -euo pipefail
 cd "$(dirname "$0")/.."
-java=${JAVAWC_REFERENCE_JAVA:-java}
+java=${UNJW_REFERENCE_JAVA:-java}
 reference=$("$java" -XshowSettings:properties -version 2>&1 |
     awk '/java.specification.version =/ { sub(/^1\./, "", $3); print $3 }')
-version=${JAVAWC_JAVA_VERSION:-$reference}
+version=${UNJW_JAVA_VERSION:-$reference}
 if [[ $version != "$reference" ]]; then
     echo "Expected Java $version but $java reports Java $reference" >&2
     exit 2
 fi
-cli=target/debug/javawc-cli
+cli=target/debug/unjw
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 if (( $# == 0 )); then

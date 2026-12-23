@@ -122,9 +122,9 @@ impl Settings {
 
     fn load(runtime: &Runtime, release: i32) -> Self {
         let mut settings = Self::defaults(release);
-        let home_key = format!("{}java.home", javawc::wasm::SYSTEM_PROPERTY_ENV_PREFIX);
+        let home_key = format!("{}java.home", unjw::wasm::SYSTEM_PROPERTY_ENV_PREFIX);
         let explicit = runtime.environment.get(&home_key);
-        let home = explicit.map_or(javawc::java::properties::GUEST_JAVA_HOME, String::as_str);
+        let home = explicit.map_or(unjw::java::properties::GUEST_JAVA_HOME, String::as_str);
         if !home.is_empty() {
             let dir = if release == 8 { "lib" } else { "conf" };
             let path = format!("{home}/{dir}/security/java.security");

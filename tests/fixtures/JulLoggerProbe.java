@@ -54,15 +54,15 @@ public final class JulLoggerProbe {
             root.removeHandler(handler);
         }
 
-        Logger child = Logger.getLogger(new String("javawc.probe.inner"));
-        System.out.println("registry " + (child == Logger.getLogger("javawc.probe.inner")) + " "
+        Logger child = Logger.getLogger(new String("unjw.probe.inner"));
+        System.out.println("registry " + (child == Logger.getLogger("unjw.probe.inner")) + " "
                 + (child.getParent() == root) + " " + (Logger.getGlobal() == Logger.getLogger("global"))
                 + " " + (Logger.global == Logger.getGlobal()));
         Logger anonymous = Logger.getAnonymousLogger();
         System.out.println("anonymous " + (anonymous != Logger.getAnonymousLogger())
                 + " " + (anonymous.getName() == null) + " " + (anonymous.getParent() == root));
-        Logger parent = Logger.getLogger("javawc.probe");
-        Logger sibling = Logger.getLogger("javawc.probes");
+        Logger parent = Logger.getLogger("unjw.probe");
+        Logger sibling = Logger.getLogger("unjw.probes");
         System.out.println("parents " + (child.getParent() == parent) + " " + (sibling.getParent() == root)
                 + " " + (child.getLevel() == null));
         parent.setLevel(Level.WARNING);
@@ -144,11 +144,11 @@ public final class JulLoggerProbe {
         });
         child.logp(Level.SEVERE, "Explicit", "origin", "event-4", new Object[]{"many"});
 
-        Logger bundle = Logger.getLogger("javawc.localized", "JulProbeBundle");
+        Logger bundle = Logger.getLogger("unjw.localized", "JulProbeBundle");
         ResourceBundle resources = bundle.getResourceBundle();
         bundle.setResourceBundle(resources);
         System.out.println("bundle " + bundle.getResourceBundleName() + " " + resources.getString("key"));
-        Logger localized = Logger.getLogger("javawc.localized.child");
+        Logger localized = Logger.getLogger("unjw.localized.child");
         localized.setUseParentHandlers(false);
         localized.addHandler(new Handler() {
             @Override public void publish(LogRecord record) {

@@ -1,6 +1,6 @@
 //! Resolve Java paths within the guest's preopened filesystem namespace.
 
-use javawc::wasm::archive_runtime::{
+use unjw::wasm::archive_runtime::{
     MODULE,
     filesystem::{path_io, real_path},
 };

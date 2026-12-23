@@ -2,7 +2,7 @@
 
 use std::time::Duration;
 
-use javawc::wasm::archive_runtime::{self as abi, Import, management::*};
+use unjw::wasm::archive_runtime::{self as abi, Import, management::*};
 use wasmtime::{AsContext, AsContextMut, Caller, Linker, Module, Result, StoreContext};
 
 use super::super::Runtime;

@@ -8,7 +8,7 @@ use std::{
     time::Duration,
 };
 
-use javawc::wasm::nio_file_abi as abi;
+use unjw::wasm::nio_file_abi as abi;
 use wasmtime::{
     Result,
     component::{Linker, Resource},
@@ -17,8 +17,8 @@ use wasmtime_wasi::filesystem::{Descriptor, File as WasiFile, OpenMode};
 
 use super::http_host::HostState;
 
-pub(super) const CORE_MODULE: &str = "javawc:runtime/file-locks";
-pub(super) const INTERFACE: &str = "javawc:runtime/file-locks@0.1.0";
+pub(super) const CORE_MODULE: &str = "unjw:runtime/file-locks";
+pub(super) const INTERFACE: &str = "unjw:runtime/file-locks@0.1.0";
 
 #[derive(Default)]
 pub(super) struct Locks {

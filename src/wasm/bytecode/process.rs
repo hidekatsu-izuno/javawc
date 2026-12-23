@@ -74,17 +74,17 @@ impl Class {
         match self {
             Self::Builder => "java/lang/ProcessBuilder",
             Self::Redirect => "java/lang/ProcessBuilder$Redirect",
-            Self::Target => "javawc/internal/ProcessRedirect",
+            Self::Target => "unjw/internal/ProcessRedirect",
             Self::Kind => "java/lang/ProcessBuilder$Redirect$Type",
             Self::Process => "java/lang/Process",
             Self::Handle => "java/lang/ProcessHandle",
             Self::Info => "java/lang/ProcessHandle$Info",
-            Self::Native => "javawc/internal/ProcessHandle",
-            Self::Snapshot => "javawc/internal/ProcessInfo",
-            Self::ExitWaiter => "javawc/internal/ProcessExitWaiter",
-            Self::Child => "javawc/internal/ChildProcess",
-            Self::Input => "javawc/internal/ProcessInputStream",
-            Self::Output => "javawc/internal/ProcessOutputStream",
+            Self::Native => "unjw/internal/ProcessHandle",
+            Self::Snapshot => "unjw/internal/ProcessInfo",
+            Self::ExitWaiter => "unjw/internal/ProcessExitWaiter",
+            Self::Child => "unjw/internal/ChildProcess",
+            Self::Input => "unjw/internal/ProcessInputStream",
+            Self::Output => "unjw/internal/ProcessOutputStream",
         }
     }
 

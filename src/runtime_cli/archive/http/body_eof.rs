@@ -3,7 +3,7 @@
 use std::{error::Error as _, io};
 
 use hyper::{HeaderMap, header};
-use javawc::wasm::archive_runtime::{
+use unjw::wasm::archive_runtime::{
     self as abi, http_body_eof as code, http_chunk_control as control,
 };
 use wasmtime::{AsContextMut, Caller, EqRef, Extern, Result, Rooted, TypedFunc};

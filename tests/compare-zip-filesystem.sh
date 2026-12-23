@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Compare local ZipFS behavior and separately test javawc's mount restrictions.
+# Compare local ZipFS behavior and separately test unjw's mount restrictions.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 work=$(mktemp -d)
@@ -48,7 +48,7 @@ cp "$work/data/versions.jar" "$work/original.jar"
 for archive in plain.zip 'literal%20.zip' 'hash#name.zip'; do
     cp "$work/original.zip" "$work/data/$archive"
 done
-if (($# == 0)); then set -- "${JAVAWC_REFERENCE_JAVA:-java}"; fi
+if (($# == 0)); then set -- "${UNJW_REFERENCE_JAVA:-java}"; fi
 probes=(
     ZipCreateProbe ZipUpdateProbe ZipWriteProbe ZipSpoolProbe ZipOpenOptionsProbe ZipCopyProbe ZipTimeProbe ZipAccessModeProbe ZipInitialModeProbe ZipPrincipalProbe ZipPrincipalListingProbe ZipCompressionOptionProbe ZipPosixProbe ZipPermissionsProbe ZipReleaseProbe
     ZipEncodingProbe ZipEncodingWriteProbe ZipFileSystemProbe ZipDirectoryProbe ZipAttributesProbe
@@ -79,7 +79,7 @@ for main in "${probes[@]}"; do
         if [[ $main == ZipSpoolProbe && $(uname -s) == Linux ]]; then
             runner=(python3 tests/fixtures/check_zip_spool.py "$work/data")
         fi
-        "${runner[@]}" "${JAVAWC_CLI:-target/debug/javawc-cli}" run --java-version "$version" --allow-dir "$work/data::." "$work/app.jar" > "$work/actual"
+        "${runner[@]}" "${UNJW_CLI:-target/debug/unjw}" run --java-version "$version" --allow-dir "$work/data::." "$work/app.jar" > "$work/actual"
         diff -u "$work/expected" "$work/actual"
         cmp "$work/original.zip" "$work/data/sample files.zip"
         cmp "$work/original.jar" "$work/data/versions.jar"

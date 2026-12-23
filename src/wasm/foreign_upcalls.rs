@@ -6,7 +6,7 @@ use wasm_encoder::{
     RefType, StorageType, TypeSection, ValType,
 };
 
-pub const MODULE: &str = "javawc:runtime/foreign-upcalls";
+pub const MODULE: &str = "unjw:runtime/foreign-upcalls";
 
 /// Checks whether a core module or component imports the foreign callback registry.
 pub fn used(bytes: &[u8]) -> bool {

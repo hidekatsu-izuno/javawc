@@ -2,7 +2,7 @@
 
 use std::{borrow::Cow, fmt::Write as _, sync::Arc};
 
-use javawc::wasm::archive_runtime::uri as part;
+use unjw::wasm::archive_runtime::uri as part;
 use wasmtime::{Caller, Linker, Result, Val, error::Context};
 
 use super::super::http::array;

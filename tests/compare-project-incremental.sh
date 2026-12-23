@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 cd "$(dirname "$0")/.."
-cli="$PWD/target/debug/jwc-cli"
+cli="$PWD/target/debug/unjw"
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 cd "$work"
@@ -9,7 +9,7 @@ mkdir -p src/main/java src/main/resources
 echo 'public class App { public static void main(String[] args) { System.out.println(123); } }' >src/main/java/App.java
 echo 'class Removed {}' >src/main/java/Removed.java
 echo foo >src/main/resources/note
-echo '{"project":{"name":"app","mainClass":"App"},"compile":["--release","17"]}' >jwc.config.json
+echo '{"project":{"name":"app","mainClass":"App"},"compile":["--release","17"]}' >unjw.config.json
 recompile() {
     "$cli" jar --offline >log
     grep -qx 'Running java' log
@@ -34,10 +34,10 @@ recompile 456
 rm src/main/java/Removed.java
 recompile 456
 jar tf build/app.jar >entries
-if grep -Eq 'Removed.class|stamp|javawc-compile' entries; then exit 1; fi
-echo corrupted >build/.javawc-compile/classes/App.class
+if grep -Eq 'Removed.class|stamp|unjw-compile' entries; then exit 1; fi
+echo corrupted >build/.unjw-compile/classes/App.class
 recompile 456
-sed -i s/17/21/ jwc.config.json
+sed -i s/17/21/ unjw.config.json
 recompile 456
 reuse
 echo 'PASS javac reuse and invalidation on source, output and compiler option changes'

@@ -36,7 +36,7 @@ pub struct Application {
 impl Application {
     /// # Safety
     /// The code stream must contain only unmodified Wasmtime serializations
-    /// produced by the corresponding JavaWC packager.
+    /// produced by the corresponding unjw packager.
     pub const unsafe fn new(
         metadata: &'static [u8],
         code: &'static [u8],
@@ -184,17 +184,17 @@ fn command<const SYSTEM_HOST: bool>(app: &'static Application) -> Result<ExitCod
     let mut env = vec![(
         format!(
             "{}java.class.path",
-            javawc::wasm::SYSTEM_PROPERTY_ENV_PREFIX
+            unjw::wasm::SYSTEM_PROPERTY_ENV_PREFIX
         ),
         program.to_string_lossy().into_owned(),
     )];
     let desktop =
-        binary_servlet::section(app.metadata, javawc::wasm::archive_runtime::DESKTOP_SECTION)
+        binary_servlet::section(app.metadata, unjw::wasm::archive_runtime::DESKTOP_SECTION)
             .is_some();
     env.push((
         format!(
             "{}java.awt.headless",
-            javawc::wasm::SYSTEM_PROPERTY_ENV_PREFIX
+            unjw::wasm::SYSTEM_PROPERTY_ENV_PREFIX
         ),
         (!desktop).to_string(),
     ));
@@ -203,8 +203,8 @@ fn command<const SYSTEM_HOST: bool>(app: &'static Application) -> Result<ExitCod
         .map(|s| s.to_string_lossy())
         .collect::<Vec<_>>()
         .join(" ");
-    env.push((javawc::wasm::LAUNCH_COMMAND_ENV.into(), command));
-    env.push((javawc::wasm::LAUNCH_VM_ARGUMENTS_ENV.into(), String::new()));
+    env.push((unjw::wasm::LAUNCH_COMMAND_ENV.into(), command));
+    env.push((unjw::wasm::LAUNCH_VM_ARGUMENTS_ENV.into(), String::new()));
     runtime_cli::embedded_status(start::<SYSTEM_HOST>(app, &program, &args, &env))
 }
 
@@ -216,7 +216,7 @@ fn start<const SYSTEM_HOST: bool>(
 ) -> Result<()> {
     let cache = Cache(app);
     let engine = runtime_cli::archive_engine(
-        javawc::wasm::uses_thread_scheduler(app.metadata),
+        unjw::wasm::uses_thread_scheduler(app.metadata),
         archive::stack_trace::section(app.metadata).is_some(),
     )?;
     if SYSTEM_HOST {

@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 cd "$(dirname "$0")/.."
-cli=${JAVAWC_CLI:-target/debug/javawc-cli}
+cli=${UNJW_CLI:-target/debug/unjw}
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 probes=(OpenJdkXsltIssues XmlStylesheetAccessProbe XmlStylesheetModulesProbe XmlStylesheetDocumentProbe XmlDocumentSetProbe XmlImportProbe XmlLiteralStylesheetProbe XmlTransformAdaptersProbe XmlTransformStaxProbe XmlStylesheetProbe)
@@ -20,7 +20,7 @@ for probe in "${probes[@]}"; do
     javac --release "$target" -Xlint:-options -d "$work/$probe" "tests/fixtures/$probe.java"
     jar cfe "$work/$probe.jar" "$probe" -C "$work/$probe" .
 done
-if (( $# == 0 )); then set -- "${JAVAWC_REFERENCE_JAVA:-java}"; fi
+if (( $# == 0 )); then set -- "${UNJW_REFERENCE_JAVA:-java}"; fi
 for java in "$@"; do
     release=$("$java" -XshowSettings:properties -version 2>&1 |
         awk '/java.specification.version =/ { sub(/^1\./, "", $3); print $3 }')

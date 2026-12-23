@@ -11,5 +11,6 @@
         "**/target/**": true,
         "**/third_party/openjdk/**": true,
         "**/third_party/tomcat/**": true
-    }
+    },
+    "java.configuration.updateBuildConfiguration": "interactive"
 }

@@ -45,8 +45,8 @@ impl Class {
             Refreshable => "javax/security/auth/Refreshable",
             RefreshFailed => "javax/security/auth/RefreshFailedException",
             Credential => "javax/security/auth/x500/X500PrivateCredential",
-            SecureSet => "javawc/internal/SubjectSet",
-            Cursor => "javawc/internal/SubjectIterator",
+            SecureSet => "unjw/internal/SubjectSet",
+            Cursor => "unjw/internal/SubjectIterator",
         }
     }
     pub(super) fn since(self) -> u16 {

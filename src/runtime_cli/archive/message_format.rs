@@ -9,7 +9,7 @@ mod number;
 mod pattern;
 mod temporal;
 
-use javawc::wasm::archive_runtime::{Import, MODULE, message_format as abi};
+use unjw::wasm::archive_runtime::{Import, MODULE, message_format as abi};
 use wasmtime::{
     ArrayRef, ArrayRefPre, Caller, ExternRef, Linker, Result, Val,
     error::Context,
@@ -558,7 +558,7 @@ enum Parsed {
     Text(Vec<u16>),
     Number(Number),
     Date(i64),
-    Temporal(Box<javawc::wasm::archive_runtime::zoned_date_time::pattern::Resolved>),
+    Temporal(Box<unjw::wasm::archive_runtime::zoned_date_time::pattern::Resolved>),
 }
 
 fn parse<T>(

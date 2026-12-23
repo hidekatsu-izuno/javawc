@@ -1,6 +1,6 @@
 //! Versioned core Unicode casing. The host preserves the guest's UTF-16 units.
 
-use javawc::wasm::archive_runtime::{Import, MODULE, string_case as abi};
+use unjw::wasm::archive_runtime::{Import, MODULE, string_case as abi};
 use wasmtime::{Caller, Linker, Result, Rooted, StructRef, bail, ensure};
 
 use super::{
@@ -9,8 +9,8 @@ use super::{
     locale,
 };
 
-pub(super) use javawc::java::case_data::{CaseData, point_at, point_before, release_index};
-use javawc::java::case_data::Mapping;
+pub(super) use unjw::java::case_data::{CaseData, point_at, point_before, release_index};
+use unjw::java::case_data::Mapping;
 
 const DOT_ABOVE: u32 = 0x0307;
 const CAPITAL_SIGMA: u32 = 0x03a3;
@@ -196,7 +196,7 @@ fn special(
 fn final_sigmas(text: &[u16], data: &CaseData, thai: bool) -> Vec<usize> {
     let rules = Rules::load(
         data.release_index,
-        javawc::wasm::archive_runtime::break_iterator::WORD,
+        unjw::wasm::archive_runtime::break_iterator::WORD,
         thai,
     );
     let mut result = Vec::new();

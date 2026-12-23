@@ -29,7 +29,7 @@ use super::{
     servlet_realm::Realm, servlet_routing,
 };
 
-pub(super) const ROUTING: &str = "javawc:http-routing/proxy";
+pub(super) const ROUTING: &str = "unjw:http-routing/proxy";
 const DEFAULT_TIMEOUT: Duration = Duration::from_secs(600);
 
 type Mounts = Arc<[(String, wasmtime_wasi::filesystem::Dir)]>;

@@ -3,13 +3,13 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
-cli=target/debug/javawc-cli
+cli=target/debug/unjw
 mkdir -p "$work/classes"
 javac --release 8 -Xlint:-options -d "$work/classes" tests/fixtures/LauncherPropertiesProbe.java
 jar="$work/test file.jar"
 wasm="$work/renamed app.wasm"
 jar cfe "$jar" LauncherPropertiesProbe -C "$work/classes" .
-if (( $# == 0 )); then set -- "${JAVAWC_REFERENCE_JAVA:-java}"; fi
+if (( $# == 0 )); then set -- "${UNJW_REFERENCE_JAVA:-java}"; fi
 for java in "$@"; do
     version=$("$java" -XshowSettings:properties -version 2>&1 |
         awk '/java.specification.version =/ { sub(/^1\./, "", $3); print $3 }')

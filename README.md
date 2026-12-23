@@ -1,23 +1,23 @@
-# javawc
+# unjw
 
-JavaWC compiles Java applications packaged as JARs and WARs to WebAssembly
-with garbage collection (WasmGC). The `javawc-cli` command runs the resulting
+unjw compiles Java applications packaged as JARs and WARs to WebAssembly
+with garbage collection (WasmGC). The `unjw` command runs the resulting
 modules using embedded Wasmtime and a Java runtime implemented in Rust.
 
 You can keep your existing Maven or Gradle build and use its output as input
-to JavaWC. The deployment host needs the JavaWC runtime but no JVM or JDK.
+to unjw. The deployment host needs the unjw runtime but no JVM or JDK.
 
-**Wasm compatibility.** Use the same JavaWC build to compile and run your
+**Wasm compatibility.** Use the same unjw build to compile and run your
 application. After upgrading, regenerate Wasm from the original JAR or WAR.
-The runtime does not support older JavaWC binary formats.
+The runtime does not support older unjw binary formats.
 
 ## Features
 
 - Target Java **8, 11, 17, 21 or 25** when reading an archive.
 - Run executable JARs directly or compile them once for repeated use.
-- Resolve manifest dependencies, nested libraries and multi-release JARs. JavaWC
+- Resolve manifest dependencies, nested libraries and multi-release JARs. unjw
   recognizes Spring Boot executable JAR and WAR layouts.
-- Deploy Servlet applications and static resources from WARs. JavaWC compiles
+- Deploy Servlet applications and static resources from WARs. unjw compiles
   supported JSP pages when it builds the Wasm artifact.
 - [Export a public static Java method](docs/COMPATIBILITY.md#compile-a-static-method-from-a-binary-archive)
   and invoke it from the CLI.
@@ -35,18 +35,18 @@ The bundled Wasmtime and fiber crates use Rust's built-in assembly support
 and require no separate assembler or C compiler.
 
 HTTPS and JSSE use Windows certificate stores, macOS Keychain trust settings,
-or the system OpenSSL CA paths on Linux. JavaWC ships no root certificates.
+or the system OpenSSL CA paths on Linux. unjw ships no root certificates.
 See [TLS configuration and compatibility](docs/COMPATIBILITY.md#tls-trust)
 for overrides.
 
 ```sh
-git clone https://github.com/hidekatsu-izuno/javawc.git
-cd javawc
+git clone https://github.com/hidekatsu-izuno/unjw.git
+cd unjw
 cargo build --release --locked
 export PATH="$PWD/target/release:$PATH"
 ```
 
-This puts `javawc-cli` on the path for the current shell. To install it in
+This puts `unjw` on the path for the current shell. To install it in
 Cargo's binary directory instead, run `cargo install --path . --locked`
 from the repository root.
 
@@ -67,44 +67,44 @@ public class Hello {
 ```sh
 javac --release 17 -d classes Hello.java
 jar --create --file hello.jar --main-class Hello -C classes .
-javawc-cli wasm --java-version 17 hello.jar -o hello.wasm
-javawc-cli run hello.wasm -- JavaWC
+unjw wasm --java-version 17 hello.jar -o hello.wasm
+unjw run hello.wasm -- unjw
 ```
 
 The application prints the following greeting.
 
 ```text
-Hello, JavaWC!
+Hello, unjw!
 ```
 
-## javawc-cli arguments
+## unjw arguments
 
 ```text
-javawc-cli init [--package-name NAME] [--type jar|war]
-javawc-cli tree [--config FILE] [--offline] [--locked]
-javawc-cli install [--offline] [--locked]
-javawc-cli install [--offline] [--dev | --peer] groupId:artifactId[:version]
-javawc-cli uninstall [--offline] [--dev | --peer] groupId:artifactId
-javawc-cli outdated [--latest] [--offline] [--dev | --peer] [groupId:artifactId]
-javawc-cli update [--latest] [--offline] [--dev | --peer] [groupId:artifactId]
-javawc-cli build [--target compile|jar|wasm|aot|native]... [--locked] [--offline]
-javawc-cli compile [javac options] [source.java ...]
-javawc-cli jar [--with-javadoc] [--with-sources]
-javawc-cli wasm [options] [app.jar|app.war] [-o FILE]
-javawc-cli aot [--aot-cache-dir PATH] [app.wasm]
-javawc-cli test [run options] <app.jar|app.war|app.wasm> [-- args...]
-javawc-cli native [options] [app.wasm] [-o FILE]
-javawc-cli run [options] <app.jar|app.war|app.wasm> [-- args...]
+unjw init [--package-name NAME] [--type jar|war]
+unjw tree [--config FILE] [--offline] [--locked]
+unjw install [--offline] [--locked]
+unjw install [--offline] [--dev | --peer] groupId:artifactId[:version]
+unjw uninstall [--offline] [--dev | --peer] groupId:artifactId
+unjw outdated [--latest] [--offline] [--dev | --peer] [groupId:artifactId]
+unjw update [--latest] [--offline] [--dev | --peer] [groupId:artifactId]
+unjw build [--target compile|jar|wasm|aot|native]... [--locked] [--offline]
+unjw compile [javac options] [source.java ...]
+unjw jar [--with-javadoc] [--with-sources]
+unjw wasm [options] [app.jar|app.war] [-o FILE]
+unjw aot [--aot-cache-dir PATH] [app.wasm]
+unjw test [run options] <app.jar|app.war|app.wasm> [-- args...]
+unjw native [options] [app.wasm] [-o FILE]
+unjw run [options] <app.jar|app.war|app.wasm> [-- args...]
 ```
 
 With no input, the individual build stages use the current project.
 Options can precede or follow the file. Pass values as separate arguments
 unless an option shows an inline value. Use `-h` or `--help` for usage.
-Supply [`--config FILE`](#save-command-options-in-jwcconfigjson) or
+Supply [`--config FILE`](#save-command-options-in-unjwconfigjson) or
 `--config=FILE` once, before or after the command, to load defaults.
 
 For `run`, put all application arguments after `--`, including any that
-start with a dash. For example, `javawc-cli run app.jar -- --help` passes
+start with a dash. For example, `unjw run app.jar -- --help` passes
 `--help` to Java. Web deployments take no application arguments. For `wasm`
 and `native`, `--` ends option parsing so a filename can start
 with a dash.
@@ -132,28 +132,28 @@ targets. These five options also accept `--option=value`.
 
 ### Build options
 
-Choose the deployment type when building. `javawc-cli run app.wasm`
+Choose the deployment type when building. `unjw run app.wasm`
 uses the type stored in the artifact. There is no headless switch.
 
 | Build command | Behavior at launch |
 | --- | --- |
-| `javawc-cli wasm app.jar` | CLI with headless AWT |
-| `javawc-cli wasm app.war` | Web server for the Servlet application |
-| `javawc-cli wasm --command app.war` | Run the WAR's main method with headless AWT |
-| `javawc-cli wasm --web --main-class=example.Main app.jar` | Web AWT window |
-| `javawc-cli wasm --web --applet-class=example.CounterApplet app.jar` | Web AWT Applet |
-| `javawc-cli wasm --desktop --main-class=example.Main app.jar` | Desktop window entry for native packaging |
-| `javawc-cli wasm --desktop --applet-class=example.CounterApplet app.jar` | Desktop Applet entry for native packaging |
+| `unjw wasm app.jar` | CLI with headless AWT |
+| `unjw wasm app.war` | Web server for the Servlet application |
+| `unjw wasm --command app.war` | Run the WAR's main method with headless AWT |
+| `unjw wasm --web --main-class=example.Main app.jar` | Web AWT window |
+| `unjw wasm --web --applet-class=example.CounterApplet app.jar` | Web AWT Applet |
+| `unjw wasm --desktop --main-class=example.Main app.jar` | Desktop window entry for native packaging |
+| `unjw wasm --desktop --applet-class=example.CounterApplet app.jar` | Desktop Applet entry for native packaging |
 
 Both `--web` and `--desktop` default to the manifest's `Main-Class`.
 Desktop rendering is pending. `run` reports this limitation for desktop
 artifacts. See [Windows packaging](#build-a-single-native-executable).
 
-On Linux, `javawc-cli wasm --with-aot app.jar` writes `app.wasm` and
+On Linux, `unjw wasm --with-aot app.jar` writes `app.wasm` and
 precompiles it into the private AOT cache. Use `--aot-cache-dir PATH`
 on both `wasm` and `run` for a custom location. The default guest file
 permissions prevent cache reuse. For an application that needs no host
-files, use `javawc-cli run --allow-dir "" app.wasm` to enable reuse.
+files, use `unjw run --allow-dir "" app.wasm` to enable reuse.
 
 | Option | Commands | Effect |
 | --- | --- | --- |
@@ -188,7 +188,7 @@ Choose at most one of `--command`, `--entry`, `--servlet`, `--web` and `--deskto
 | `--aot-cache-dir PATH`, `--no-aot-cache` | Change the private Linux AOT cache directory or disable caching. |
 
 Use CLI options for network access, IPP printing and the AOT cache.
-JavaWC no longer reads the corresponding `JAVAWC_*` environment variables.
+unjw no longer reads the corresponding `UNJW_*` environment variables.
 
 Only `run` accepts `--allow-process NAME=ABSOLUTE_PATH` to authorize a host
 executable for an embedded Java command. Repeat with distinct names.
@@ -197,8 +197,8 @@ given an executable JAR with a public static `int twice(int)` method in
 `demo.Math`, run the following commands.
 
 ```sh
-javawc-cli wasm --entry 'demo.Math.twice(I)I' app.jar -o twice.wasm
-javawc-cli run --invoke demo.Math.twice twice.wasm -- 21
+unjw wasm --entry 'demo.Math.twice(I)I' app.jar -o twice.wasm
+unjw run --invoke demo.Math.twice twice.wasm -- 21
 ```
 
 ### Server options
@@ -221,16 +221,16 @@ javawc-cli run --invoke demo.Math.twice twice.wasm -- 21
 `--` go to the Java application.
 
 ```sh
-javawc-cli run --java-version 17 app.jar -- first "two words"
+unjw run --java-version 17 app.jar -- first "two words"
 ```
 
-For JAR input, `javawc-cli wasm` and `run` normally require a non-empty
+For JAR input, `unjw wasm` and `run` normally require a non-empty
 `Main-Class` in `META-INF/MANIFEST.MF`, including when using `--entry`.
 The [explicit browser entry option](#serve-a-browser-session)
 on `wasm` also accepts plain JARs without that attribute.
 The Rust compiler API applies the same rule to archives identified as JARs.
 Executable JARs produced by **Maven Shade** and **Gradle Shadow** use the
-regular JAR path. Pass the final shaded JAR to `javawc-cli wasm`. JavaWC uses
+regular JAR path. Pass the final shaded JAR to `unjw wasm`. unjw uses
 the final class names and resource paths, including relocated packages.
 Set `Main-Class` to the application entry point. If multiple dependencies
 provide the same service, merge their descriptors during packaging with
@@ -244,7 +244,7 @@ or running the archive. The compiled Wasm artifact retains that choice.
 `run` uses the embedded Wasmtime engine for core Wasm
 modules and components. No separate Wasmtime executable is required.
 
-JavaWC stores embedded JAR entries as individual resources. For example,
+unjw stores embedded JAR entries as individual resources. For example,
 `WEB-INF/lib/example.jar!/messages.properties` identifies a resource in a
 specific library. The runtime shares identical data blocks, uses LZ4 via `lz4_flex`
 when it saves at least 5% per block, and skips formats it recognizes as
@@ -253,14 +253,14 @@ virtual `.class` files on demand. Reading an embedded JAR as a stream can
 therefore return different ZIP metadata and bytes from the input archive.
 
 Spring Boot uses the same resource storage as WAR deployments. During
-conversion JavaWC indexes `BOOT-INF/classes` and nested libraries in
+conversion unjw indexes `BOOT-INF/classes` and nested libraries in
 `BOOT-INF/lib` and compiles reachable code to Wasm. The loader uses these
 indexes at runtime without extracting the input JAR. Public class resources
 omit method bodies. For dynamic class definition and linking, the Wasm can
 also contain private records that reconstruct bytecode and exception tables.
 Signature verification can require the original class content as well.
 
-Supported standard JSTL tags use JavaWC's built-in implementation. You can
+Supported standard JSTL tags use unjw's built-in implementation. You can
 omit the JSTL API and implementation JARs from a WAR that uses only those
 tags. Keep dependencies that your application accesses directly.
 
@@ -270,7 +270,7 @@ For example, the following command uses Java 25 and selects entries up to
 version 17. The chosen classes and resources are fixed in the Wasm output.
 
 ```sh
-javawc-cli wasm --java-version 25 -Djdk.util.jar.version=17 app.jar -o app.wasm
+unjw wasm --java-version 25 -Djdk.util.jar.version=17 app.jar -o app.wasm
 ```
 
 For the standard JAR loader, `-Djdk.util.jar.enableMultiRelease=false`
@@ -286,8 +286,8 @@ The wrapper can delegate to the Boot loader or define its own copy of the entry 
 For example, to load settings from a local JAR, use an absolute file URL.
 
 ```sh
-javawc-cli wasm '-Dloader.config.location=jar:file:///opt/app/settings.jar!/prod.properties' app.jar -o app.wasm
-javawc-cli run app.wasm
+unjw wasm '-Dloader.config.location=jar:file:///opt/app/settings.jar!/prod.properties' app.jar -o app.wasm
+unjw run app.wasm
 ```
 
 The Wasm artifact includes the selected properties and these explicit
@@ -309,28 +309,28 @@ JAR's `Launcher-Agent-Class` at startup. The runtime looks up `agentmain`
 on that class before loading the application entry point.
 
 ```sh
-javawc-cli wasm -Djava.system.class.loader=example.AppLoader app.jar -o app.wasm
-javawc-cli run app.wasm
+unjw wasm -Djava.system.class.loader=example.AppLoader app.jar -o app.wasm
+unjw run app.wasm
 ```
 
 ### Build a single native executable
 
-`native` takes a single JavaWC core Wasm file, compiles it ahead of time
+`native` takes a single unjw core Wasm file, compiles it ahead of time
 for the build host and links
-the application with a release build of the JavaWC runtime. Build from a
-trusted JavaWC checkout with the Rust toolchain, linker and cached Cargo
+the application with a release build of the unjw runtime. Build from a
+trusted unjw checkout with the Rust toolchain, linker and cached Cargo
 dependencies available. The CLI uses the source directory it was built from
 and runs Cargo offline. The first build compiles the runtime library.
 Subsequent builds reuse it while the sources and build settings stay the same.
 
 ```sh
-javawc-cli wasm --java-version 17 app.jar -o app.wasm \
+unjw wasm --java-version 17 app.jar -o app.wasm \
   --keep-class 'com.example.plugins.**' --keep-class 'com.example.Factory'
-javawc-cli native app.wasm -o app
+unjw native app.wasm -o app
 ./app first "two words"
 
-javawc-cli wasm --java-version 17 app.war -o web.wasm
-javawc-cli native web.wasm -o web
+unjw wasm --java-version 17 app.war -o web.wasm
+unjw native web.wasm -o web
 ./web --listen 127.0.0.1:8080 --context-path /demo
 ```
 
@@ -344,8 +344,8 @@ CLI and Servlet executables keep the console subsystem. Native window
 rendering and Applet interaction are still pending.
 
 ```sh
-javawc-cli wasm --desktop --main-class=example.Main app.jar -o desktop.wasm
-javawc-cli native desktop.wasm -o desktop.exe
+unjw wasm --desktop --main-class=example.Main app.jar -o desktop.wasm
+unjw native desktop.wasm -o desktop.exe
 ```
 
 Pass repeatable `--keep-class` options to `wasm` for classes looked up by name at run
@@ -355,9 +355,9 @@ can span subpackages. Quote patterns to prevent shell expansion. An invalid
 pattern or a pattern matching no class fails the build. A trusted
 `--config` file can supply class patterns in its `"wasm"` array. The `"native"` array accepts only the output path option.
 
-The executable embeds the AOT code and resources. It runs without JavaWC,
+The executable embeds the AOT code and resources. It runs without unjw,
 a JVM, the original archive, external Wasm files or an AOT cache. Use a
-compatible OS, CPU and system libraries. JavaWC selects groups of archive
+compatible OS, CPU and system libraries. unjw selects groups of archive
 and system functions from the application's imports, including indirect
 dependencies. The build reports the selected host and group counts. An `archive` command initializes just
 the Java archive runtime. It can use arguments, standard output and exit
@@ -371,18 +371,18 @@ are unsupported in this mode.
 ### Java 8 installed extensions
 
 Pass `-Djava.ext.dirs=PATHS` to `wasm` or to `run` with a Java 8 archive.
-Use the host path separator between directories. JavaWC searches the listed
+Use the host path separator between directories. unjw searches the listed
 directories in order, sorting archive filenames within each directory. The
 extension loader precedes the application loader. Only extension providers
 are visible to `ServiceLoader.loadInstalled`.
 
 ```sh
-javawc-cli wasm --java-version 8 -Djava.ext.dirs=./extensions app.jar -o app.wasm
-javawc-cli run app.wasm
+unjw wasm --java-version 8 -Djava.ext.dirs=./extensions app.jar -o app.wasm
+unjw run app.wasm
 ```
 
 The compiler includes the selected archives in the deployment. Running the
-compiled Wasm does not rescan these directories. JavaWC does not import
+compiled Wasm does not rescan these directories. unjw does not import
 extensions from the build host's JDK automatically.
 
 ### Java assertions
@@ -396,9 +396,9 @@ Use `--keep-assertions` to preserve the checks for runtime selection. This
 option alone leaves them disabled under the usual Java defaults.
 
 ```sh
-javawc-cli wasm --keep-assertions app.jar -o app.wasm
-javawc-cli run -ea app.wasm
-javawc-cli run -ea app.jar
+unjw wasm --keep-assertions app.jar -o app.wasm
+unjw run -ea app.wasm
+unjw run -ea app.jar
 ```
 
 Use `-ea:demo.Main` for one class or `-ea:demo...` for a package and its
@@ -407,7 +407,7 @@ subpackages. The long forms are `-enableassertions`, `-disableassertions`,
 
 When running an archive directly, an enabling switch such as `-ea` also
 preserves assertions. A Wasm file marked as stripped must be recompiled
-before assertions can be enabled. In `jwc.config.json`, add
+before assertions can be enabled. In `unjw.config.json`, add
 `"--keep-assertions"` to the `wasm` or `run` argument array.
 
 ### Optional Java libraries
@@ -420,16 +420,16 @@ supports a subset of management calls over plaintext TCP or mutual TLS.
 
 ### OpenTelemetry API selection
 
-JavaWC uses the application's OpenTelemetry classes by default. To give the
+unjw uses the application's OpenTelemetry classes by default. To give the
 [bundled API](docs/COMPATIBILITY.md#local-jmx-and-opentelemetry) priority
 for matching class names, enable it when converting a JAR or WAR.
 
 ```sh
-javawc-cli wasm --enable-opentelemetry app.war -o app.wasm
-javawc-cli run --enable-opentelemetry app.jar
+unjw wasm --enable-opentelemetry app.war -o app.wasm
+unjw run --enable-opentelemetry app.jar
 ```
 
-The same switches work in the `wasm` and `run` arrays of `jwc.config.json`.
+The same switches work in the `wasm` and `run` arrays of `unjw.config.json`.
 Use `--disable-opentelemetry` to override an enabled default. To change
 providers, regenerate the Wasm from the original JAR or WAR. Running an
 existing Wasm rejects either switch, including one supplied by the `run`
@@ -437,10 +437,10 @@ array. The bundled API does not export telemetry.
 
 ### Inspect allocation decisions
 
-Use `javawc-cli wasm --lifetime-report allocations.json app.jar -o app.wasm`
+Use `unjw wasm --lifetime-report allocations.json app.jar -o app.wasm`
 to record how the compiler handles temporary objects and arrays. The optional
 [JSON report](docs/COMPATIBILITY.md#allocation-decisions) contains bytecode
-offsets and source lines where available. In `jwc.config.json`, add
+offsets and source lines where available. In `unjw.config.json`, add
 `"--lifetime-report", "allocations.json"` to the `wasm` array.
 
 ### Run a WAR as a command
@@ -451,26 +451,26 @@ a manifest `Main-Class` on its application class path. The resulting Wasm
 retains the selected launch mode.
 
 ```sh
-javawc-cli run --command app.war -- arg1 arg2
-javawc-cli wasm --command app.war -o command.wasm
-javawc-cli run command.wasm -- arg1 arg2
+unjw run --command app.war -- arg1 arg2
+unjw wasm --command app.war -o command.wasm
+unjw run command.wasm -- arg1 arg2
 ```
 
 ### Serve a WAR
 
 ```sh
-javawc-cli wasm --java-version 17 app.war -o web.wasm
-javawc-cli run --listen 127.0.0.1:8080 web.wasm
+unjw wasm --java-version 17 app.war -o web.wasm
+unjw run --listen 127.0.0.1:8080 web.wasm
 ```
 
-Open <http://127.0.0.1:8080/>. JavaWC serves the application at the root
+Open <http://127.0.0.1:8080/>. unjw serves the application at the root
 context. Both `run` and native servers accept `--listen HOST:PORT` and
 `--listen=HOST:PORT`. Put server defaults in the `run` array in
-`jwc.config.json`.
+`unjw.config.json`.
 
 To package a [WASI HTTP component](docs/COMPATIBILITY.md#wasi-http),
 add `--wasi-http-component` to `wasm`. The component still imports the
-JavaWC Servlet runtime.
+unjw Servlet runtime.
 
 For a WAR, `run --max-locales 5 web.wasm` sets the request locale limit
 to five. The default is ten. Use `-1` to remove the limit. Both core Wasm
@@ -484,8 +484,8 @@ once per WebSocket connection. The browser displays HTML controls and
 sends input to the server. Standard output stays on the server.
 
 ```sh
-javawc-cli wasm --web app.jar -o app.wasm
-javawc-cli run --listen=127.0.0.1:8080 app.wasm
+unjw wasm --web app.jar -o app.wasm
+unjw run --listen=127.0.0.1:8080 app.wasm
 ```
 
 `--web` uses the manifest's `Main-Class` by default. Supply
@@ -664,12 +664,12 @@ filename or a dependency path. Quote patterns containing `*` to prevent
 shell expansion.
 
 ```sh
-javawc-cli wasm app.jar --split-jar codec.jar -o app.wasm
-javawc-cli run app.wasm
+unjw wasm app.jar --split-jar codec.jar -o app.wasm
+unjw run app.wasm
 
-javawc-cli wasm app.war --split-jar 'vendor=WEB-INF/lib/vendor-*.jar' \
+unjw wasm app.war --split-jar 'vendor=WEB-INF/lib/vendor-*.jar' \
   --split-report deps.json -o web.wasm
-javawc-cli run web.wasm
+unjw run web.wasm
 ```
 
 The first command writes `app.wasm` and `app.libs/codec.wasm`. The WAR example
@@ -681,10 +681,10 @@ block counts.
 
 Deploy the main file and its sibling `.libs` directory together. Both
 `run` loads the modules automatically. To relocate one, use
-`javawc-cli run --module codec=/opt/libs/codec.wasm app.wasm`. JavaWC
+`unjw run --module codec=/opt/libs/codec.wasm app.wasm`. unjw
 checks each module's SHA-256 digest before startup.
 
-JavaWC partitions the linked program's compiled methods and packed resources.
+unjw partitions the linked program's compiled methods and packed resources.
 The modules share Java state, type information and classpath resolution.
 Build and update them together. The main file retains linkage metadata,
 and constants already copied into callers by `javac` stay there. Splitting
@@ -693,14 +693,14 @@ This option is incompatible with `--wasi-http-component`.
 
 ### Configure the runtime
 
-**By default, `javawc-cli run` gives the deployment access to the
+**By default, `unjw run` gives the deployment access to the
 host environment, filesystem and network.** Only run trusted applications
 with these defaults. Each option restricts its own resource independently
 for the entire deployment, including its dependencies and Rust-backed APIs.
 
 | Resource | Omitted | Repeat to allow specific entries | Deny all |
 | --- | --- | --- | --- |
-| Environment | Inherit UTF-8 host variables except reserved JavaWC launch metadata | `--allow-env NAME` copies a host value and `--allow-env NAME=VALUE` sets it | `--allow-env ""` |
+| Environment | Inherit UTF-8 host variables except reserved unjw launch metadata | `--allow-env NAME` copies a host value and `--allow-env NAME=VALUE` sets it | `--allow-env ""` |
 | Files | Mount the host filesystem root read/write with the host working directory as `user.dir` | `--allow-dir HOST::GUEST` exposes one directory read/write | `--allow-dir ""` |
 | Network | Unrestricted guest networking | `--allow-net HOST[:PORT]` or `--allow-net CIDR` | `--allow-net ""` |
 
@@ -709,8 +709,8 @@ configuration defaults. Later entries build a new list. An empty value in
 `--allow-env NAME=` sets the variable to the empty string. Use `-D` for Java properties.
 
 ```sh
-javawc-cli run --allow-env "" --allow-dir "" --allow-net "" app.wasm
-javawc-cli run --allow-env LANG --allow-env APP_MODE=local \
+unjw run --allow-env "" --allow-dir "" --allow-net "" app.wasm
+unjw run --allow-env LANG --allow-env APP_MODE=local \
   --allow-dir "$PWD/data::/data" --allow-dir "$PWD/output::/output" \
   --allow-net 127.0.0.1:8080 --allow-net '[::1]:8080' app.wasm
 ```
@@ -735,9 +735,9 @@ to keep the cache isolated and reusable.
 
 ### Per-user Java settings
 
-On Linux and WSL, place optional overrides in `$XDG_CONFIG_HOME/javawc` or
-`$HOME/.config/javawc` when XDG_CONFIG_HOME is unset or relative. On macOS
-use `~/Library/Application Support/javawc`. On Windows use `%APPDATA%\javawc`.
+On Linux and WSL, place optional overrides in `$XDG_CONFIG_HOME/unjw` or
+`$HOME/.config/unjw` when XDG_CONFIG_HOME is unset or relative. On macOS
+use `~/Library/Application Support/unjw`. On Windows use `%APPDATA%\unjw`.
 Use the `lib/` subdirectory for
 Java 8 and `conf/` for later versions. The runtime reads `logging.properties`,
 `net.properties` and `jaxp.properties` for logging, proxy selection and JAXP
@@ -748,7 +748,7 @@ filesystem mount. Applications can query effective values, so keep secrets
 out of these files. Use regular files without symbolic or hard links.
 To skip the host profile, pass `-Djava.home=/jdk` at launch and optionally
 mount a directory at `/jdk`. A dedicated mount at the default guest home
-`/home/javawc/.config/javawc` also takes precedence over the host profile.
+`/home/unjw/.config/unjw` also takes precedence over the host profile.
 
 Security settings use guest files only. Mount a directory at `/jdk` and
 set `-Djava.home=/jdk` to read `conf/security/java.security` (`lib/security/java.security`
@@ -809,12 +809,12 @@ Use `--ipp-uri` with `run` to expose one printer to the application. Printing is
 allows the application to submit jobs to the specified printer.
 
 ```sh
-javawc-cli run --ipp-uri ipps://printer.example.org/ipp/print app.wasm
+unjw run --ipp-uri ipps://printer.example.org/ipp/print app.wasm
 ```
 
 Use `ipp://` or `ipps://` without credentials or a fragment. The default
 port is 631. A native servlet server accepts the same option at launch.
-To save the destination for `javawc-cli run`, use the following configuration.
+To save the destination for `unjw run`, use the following configuration.
 
 ```json
 {
@@ -827,19 +827,18 @@ for device and file format support.
 
 ### Build a Java project
 
-Build both commands with `cargo build --locked --bin javawc-cli --bin jwc-cli`.
-Keep the small `jwc-cli` launcher beside `javawc-cli`. Either name accepts
-the same commands. Use a JDK on PATH with `java`, `javax.tools.JavaCompiler` and a `jar`
-tool supporting `--date` (JDK 25 recommended).
+Build `unjw` with `cargo build --locked --bin unjw`. Use a JDK on PATH with
+`java`, `javax.tools.JavaCompiler` and a `jar` tool supporting `--date`
+(JDK 25 recommended).
 
 ```sh
-jwc-cli init
-# Edit jwc.config.json and put sources under src/main/java.
-jwc-cli build
-jwc-cli build --locked --offline
+unjw init
+# Edit unjw.config.json and put sources under src/main/java.
+unjw build
+unjw build --locked --offline
 ```
 
-`javawc-cli init` creates `jwc.config.json` and the standard Maven source
+`unjw init` creates `unjw.config.json` and the standard Maven source
 directories. It preserves existing files and does not generate a `pom.xml`.
 
 ```text
@@ -852,12 +851,12 @@ src/
     └── resources/
 ```
 
-`init` appends missing Maven, Gradle and JavaWC build rules to `.gitignore`,
+`init` appends missing Maven, Gradle and unjw build rules to `.gitignore`,
 preserving existing entries. Keep the project configuration and dependency
 locks in version control.
 
 ```sh
-javawc-cli init --package-name com.example.app --type war
+unjw init --package-name com.example.app --type war
 ```
 
 `--package-name` creates `com/example/app` under both Java source roots
@@ -893,11 +892,11 @@ replace that list for one invocation. Prerequisites run once per invocation.
 | `native` | Standalone executable using the native build toolchain |
 
 ```sh
-jwc-cli build --target jar
-jwc-cli build --target aot --target native
-jwc-cli compile --release 17 -d classes Hello.java
-jwc-cli wasm hello.jar -o hello.wasm
-jwc-cli aot hello.wasm
+unjw build --target jar
+unjw build --target aot --target native
+unjw compile --release 17 -d classes Hello.java
+unjw wasm hello.jar -o hello.wasm
+unjw aot hello.wasm
 ```
 
 `compile` passes Java compiler options to the host JDK's
@@ -907,7 +906,7 @@ conversion. Move legacy conversion flags such as `--java-version` into
 the `wasm` array. A project `compile` setting of `--release 17` also sets
 the Wasm target to Java 17 unless overridden.
 
-`build` reads `jwc.config.json` in the current directory or the file given
+`build` reads `unjw.config.json` in the current directory or the file given
 by `--config`. Maven Central is the default repository. Set `build.repositories`
 to an ordered array of HTTPS repository URLs or local directories to replace
 that default. Fixed releases, Maven version ranges such as `[1.5,2)` and
@@ -931,7 +930,7 @@ Management alone adds no JAR to the classpath. An explicit direct dependency
 version takes precedence over management. Explicit managed versions take
 precedence over imported versions, and the first imported BOM wins ties.
 
-Keep `jwc.lock` under version control. `--locked` requires an unchanged lock
+Keep `unjw.lock` under version control. `--locked` requires an unchanged lock
 and `--offline` disables downloads. The build packages `src/main/resources`,
 writes `build/hello.jar` with dependencies in `build/lib/`, creates
 `build/hello.wasm` and primes the private Linux AOT cache without running
@@ -939,16 +938,16 @@ the application. Set `build.targets` to `["jar"]` for a JAR-only build.
 Numbered subdirectories in `build/lib/` preserve dependency filenames for
 `--split-jar`. Deploy the JAR with its `lib/` directory.
 
-JAR and later stages can reuse compiled classes in `build/.javawc-compile/`.
+JAR and later stages can reuse compiled classes in `build/.unjw-compile/`.
 The build verifies sources, classpath, compiler settings, JDK properties and
 cached outputs. Builds with annotation processors always recompile.
 
 ### Inspect the Maven dependency tree
 
 ```sh
-javawc-cli tree
-javawc-cli tree --offline --locked
-javawc-cli tree --config path/to/jwc.config.json
+unjw tree
+unjw tree --offline --locked
+unjw tree --config path/to/unjw.config.json
 ```
 
 `tree` shows the selected versions and effective scopes in classpath order.
@@ -975,43 +974,43 @@ JARs. Use `--offline` to restrict lookups to local repositories and the cache.
 
 ### Install and remove Maven dependencies
 
-Run `javawc-cli install` in a project to fetch the dependencies declared in
-`jwc.config.json`, including transitive dependencies, test libraries and
+Run `unjw install` in a project to fetch the dependencies declared in
+`unjw.config.json`, including transitive dependencies, test libraries and
 annotation processors. This step does not compile sources or run processors.
 Use `--config FILE` to select another project. Relative repositories and
 lock files are resolved beside that file.
 
 ```sh
-javawc-cli install
-javawc-cli install org.slf4j:slf4j-api:2.0.17
-javawc-cli install --dev org.junit.jupiter:junit-jupiter-api:5.11.4
-javawc-cli install --peer jakarta.servlet:jakarta.servlet-api:6.1.0
-javawc-cli install --locked --offline
-javawc-cli uninstall --peer jakarta.servlet:jakarta.servlet-api
-javawc-cli uninstall --dev org.junit.jupiter:junit-jupiter-api
-javawc-cli uninstall org.slf4j:slf4j-api
+unjw install
+unjw install org.slf4j:slf4j-api:2.0.17
+unjw install --dev org.junit.jupiter:junit-jupiter-api:5.11.4
+unjw install --peer jakarta.servlet:jakarta.servlet-api:6.1.0
+unjw install --locked --offline
+unjw uninstall --peer jakarta.servlet:jakarta.servlet-api
+unjw uninstall --dev org.junit.jupiter:junit-jupiter-api
+unjw uninstall org.slf4j:slf4j-api
 ```
 
 A named install adds a direct dependency to `dependencies` by default.
 Use `--dev` for `devDependencies` or `--peer` for `peerDependencies`.
 An explicit version updates an existing
 declaration while preserving its scope and exclusions. Quote version ranges
-such as `'org.example:lib:[1,2)'`. When the version is omitted, JavaWC keeps
+such as `'org.example:lib:[1,2)'`. When the version is omitted, unjw keeps
 an existing declaration, uses a managed version if available, or saves the
 release from Maven repository metadata. If the repository has no release
-tag, JavaWC selects the highest listed non-SNAPSHOT version.
+tag, unjw selects the highest listed non-SNAPSHOT version.
 
 `uninstall` removes the direct declaration and resolves the remaining graph.
 A package required transitively stays on the classpath. Removing a coordinate
 removes all its configured variants from the selected section. To change a
 single classifier in a list of variants, edit the JSON and run `install`.
 
-JavaWC updates `jwc.lock` and, when applicable, `jwc.test.lock` and
-`jwc.processors.lock` after all dependency sets resolve successfully.
+unjw updates `unjw.lock` and, when applicable, `unjw.test.lock` and
+`unjw.processors.lock` after all dependency sets resolve successfully.
 `--locked` checks the existing locks without updating them and applies to
 `install` without a package. `--offline` uses local repositories and cached
 downloads only. HTTPS downloads are shared under
-`$XDG_CACHE_HOME/javawc/maven` (default `~/.cache/javawc/maven`).
+`$XDG_CACHE_HOME/unjw/maven` (default `~/.cache/unjw/maven`).
 Removing a dependency leaves the shared cache and repositories intact.
 
 ### Track releases or exclude a module
@@ -1020,8 +1019,8 @@ Use the lowercase version strings `latest` and `exclude` in the configuration
 or as the final part of a Maven coordinate.
 
 ```sh
-javawc-cli install org.slf4j:slf4j-api:latest
-javawc-cli install commons-logging:commons-logging:exclude
+unjw install org.slf4j:slf4j-api:latest
+unjw install commons-logging:commons-logging:exclude
 ```
 
 ```json
@@ -1041,7 +1040,7 @@ javawc-cli install commons-logging:commons-logging:exclude
 - `exclude` removes the matching group and artifact from every dependency
   path, including direct declarations, transitive dependencies, classifiers,
   tests and annotation processors. It takes precedence across configuration
-  sections. Remove the rule with `javawc-cli uninstall commons-logging:commons-logging`
+  sections. Remove the rule with `unjw uninstall commons-logging:commons-logging`
   to allow the module again. Use an individual dependency's `exclusions`
   list to restrict the exclusion to one path.
 
@@ -1060,7 +1059,7 @@ Declare APIs supplied by the host or container in `peerDependencies`.
 }
 ```
 
-Each entry has Maven `provided` scope. JavaWC includes it on the compiler
+Each entry has Maven `provided` scope. unjw includes it on the compiler
 and test classpaths and excludes it from the application's runtime libraries.
 The host must supply the API when the application runs. The same rules apply
 to `"scope": "provided"` in `dependencies`. A dependency with the same group,
@@ -1070,13 +1069,13 @@ Peer dependencies support managed versions, classifiers and exclusions.
 ### Check and update Maven dependencies
 
 ```sh
-javawc-cli outdated
-javawc-cli update org.slf4j:slf4j-api
-javawc-cli outdated --dev
-javawc-cli update --dev
-javawc-cli update
-javawc-cli outdated --latest
-javawc-cli update --latest
+unjw outdated
+unjw update org.slf4j:slf4j-api
+unjw outdated --dev
+unjw update --dev
+unjw update
+unjw outdated --latest
+unjw update --latest
 ```
 
 `outdated` lists the package, current version, candidate version and source
@@ -1085,13 +1084,12 @@ It does not download candidate JARs or change project files. A successful
 check exits with status zero even when updates are available.
 
 `update` writes updated versions back to the project JSON and refreshes
-the locks after dependency verification. JavaWC uses `jwc.config.json`
-when present and otherwise looks for `javawc.config.json`. To select a
-specific file, use `--config FILE`.
+the locks after dependency verification. unjw uses `unjw.config.json` by
+default. To select a specific file, use `--config FILE`.
 
-By default fixed versions advance within the same major version. JavaWC
+By default fixed versions advance within the same major version. unjw
 uses the first component before a dot, dash or underscore as the major
-version. For ranges and timestamped snapshots, JavaWC refreshes existing
+version. For ranges and timestamped snapshots, unjw refreshes existing
 locks and keeps the original range or `-SNAPSHOT` declaration. Run
 `install` first to create the initial locks.
 
@@ -1110,7 +1108,7 @@ pass one `groupId:artifactId` to select a package. Both commands accept
 ### Publish sources and Javadoc
 
 ```sh
-jwc-cli jar --with-javadoc --with-sources
+unjw jar --with-javadoc --with-sources
 ```
 
 For a project named `hello`, this produces `build/hello.jar`,
@@ -1142,7 +1140,7 @@ a library that supplies both annotations and a processor can use
 ```
 
 `processors` selects classes on a separate processor path, locked in
-`jwc.processors.lock`. Add `scope: "provided"` when Java sources also need
+`unjw.processors.lock`. Add `scope: "provided"` when Java sources also need
 the annotations during compilation. Only use trusted processors, which run
 on the build host. Without an explicit processor list the build disables
 annotation processing. The generated classes and resources are packaged.
@@ -1151,10 +1149,10 @@ declared as runtime dependencies.
 
 ### Run tests with development dependencies
 
-`jwc-cli test` uses the same launcher, guest arguments and exit status as
-`run`. Choose any test runner with a Java main method. JavaWC does not
+`unjw test` uses the same launcher, guest arguments and exit status as
+`run`. Choose any test runner with a Java main method. unjw does not
 discover tests or require a particular framework. Add these fields to
-`jwc.config.json` to provide a development-only dependency and test defaults.
+`unjw.config.json` to provide a development-only dependency and test defaults.
 
 ```json
 {
@@ -1164,8 +1162,8 @@ discover tests or require a particular framework. Add these fields to
 ```
 
 ```sh
-jwc-cli test checks.jar -- smoke
-jwc-cli test -Dstage=integration build/hello.wasm -- integration
+unjw test checks.jar -- smoke
+unjw test -Dstage=integration build/hello.wasm -- integration
 ```
 
 The `test` array takes the same options as `run` and is independent of its
@@ -1174,23 +1172,23 @@ a different project. Run `test` only in a trusted project, since these options
 can grant the guest access to host resources.
 
 For JAR and WAR inputs, `test` resolves `dependencies`, `peerDependencies`
-and `devDependencies` together, recording the result in `jwc.test.lock`. Regular builds exclude
+and `devDependencies` together, recording the result in `unjw.test.lock`. Regular builds exclude
 development dependencies. When tests need extra runtime libraries, testing
 `build/hello.wasm` recompiles `build/hello.jar` with the project's `wasm`
 options in a temporary directory. The original Wasm and its split libraries
 stay untouched. A missing matching JAR is an error.
 
-### Save command options in jwc.config.json
+### Save command options in unjw.config.json
 
 Pass `--config FILE` before or after the command to load a trusted file.
 `build`, `install`, `uninstall`, `update`, `outdated`, `tree` and `test` load a project file automatically. Each command section in the
-[example configuration](docs/jwc.config.json) holds an array of CLI arguments,
+[example configuration](docs/unjw.config.json) holds an array of CLI arguments,
 one string per argument. For example, `"run": ["--allow-env", "APP_MODE=local"]`
 sets a default environment variable for `run`.
 
 ```sh
-javawc-cli --config jwc.config.json compile app.jar -o app.wasm
-javawc-cli run --config jwc.config.json --allow-env APP_MODE=test app.wasm -- input.txt
+unjw --config unjw.config.json compile app.jar -o app.wasm
+unjw run --config unjw.config.json --allow-env APP_MODE=test app.wasm -- input.txt
 ```
 
 CLI values override single-value defaults and matching names for `-D`,
@@ -1211,7 +1209,7 @@ also require a JDK. Use JDK 25 for the declaration inventory.
 
 ```sh
 cargo test --locked
-cargo build --locked --bin javawc-cli
+cargo build --locked --bin unjw
 bash tests/compare-runtime.sh --checksums
 bash tests/compare-java-se.sh
 ```
@@ -1227,7 +1225,7 @@ and Rust tests use one test thread. Development and test builds omit debug
 information and incremental compilation in this mode.
 The wrapper checks free space before starting a command. It checks for 8 GiB
 on the build volume and checks for 16 GiB on the Windows volume hosting WSL
-(default `/mnt/c`, set `JAVAWC_WSL_HOST_DRIVE` for another mount). A failed
+(default `/mnt/c`, set `UNJW_WSL_HOST_DRIVE` for another mount). A failed
 check exits with status 75. Commands run outside the wrapper
 do not participate in the queue. The wrapper requires Python 3 and Linux
 util-linux tools. It appends start, five-second and exit samples to
@@ -1235,7 +1233,7 @@ util-linux tools. It appends start, five-second and exit samples to
 pressure metrics. The log omits command arguments except shell script names.
 
 ```sh
-tools/low-load cargo build --locked --bin javawc-cli
+tools/low-load cargo build --locked --bin unjw
 tools/low-load bash tests/compare-runtime.sh --checksums
 ```
 
@@ -1244,7 +1242,7 @@ and [Jakarta packages](docs/COMPATIBILITY.md#jakarta-packages), run
 `tools/low-load python3 tests/update-api-support.py` with JDK 25 and the reference API JARs
 in the [local Maven repository](tests/compare-jakarta-api.sh).
 The [additional reference JARs](tests/jakarta-extension-jars.sh) can also
-be placed directly in a directory named by `JAVAWC_JAKARTA_API_DIR`. Set `CDI_API_JAR`
+be placed directly in a directory named by `UNJW_JAKARTA_API_DIR`. Set `CDI_API_JAR`
 and `CDI_MODEL_JAR` to use local copies of the CDI 4.1.0 API and language model JARs. The script preserves runtime notes by package.
 
 ## Documentation
@@ -1254,7 +1252,7 @@ and `CDI_MODEL_JAR` to use local copies of the CDI 4.1.0 API and language model 
 
 ## License
 
-JavaWC is licensed under the **GNU General Public License, version 2 only,
+unjw is licensed under the **GNU General Public License, version 2 only,
 with the Classpath Exception**. See [LICENSE](LICENSE) for the full license
 and exception text.
 

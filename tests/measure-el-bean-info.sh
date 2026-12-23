@@ -2,8 +2,8 @@
 # Same classfiles and EL calls in both JARs. Only the explicit provider varies.
 set -euo pipefail
 cd "$(dirname "$0")/.."
-cli=target/debug/javawc-cli
-api=${JAVAWC_EL_API:-$HOME/.m2/repository/org/apache/tomcat/embed/tomcat-embed-el/11.0.27/tomcat-embed-el-11.0.27.jar}
+cli=target/debug/unjw
+api=${UNJW_EL_API:-$HOME/.m2/repository/org/apache/tomcat/embed/tomcat-embed-el/11.0.27/tomcat-embed-el-11.0.27.jar}
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 main=ElCustomBeanProbe
@@ -28,6 +28,6 @@ for mode in automatic explicit; do
     diff -u "$work/reference" "$work/actual"
 done
 if [[ ${1:-} == --profile ]]; then
-    JAVAWC_MEASURE_DIR="$work" cargo test --offline --locked --lib \
+    UNJW_MEASURE_DIR="$work" cargo test --offline --locked --lib \
         size_profile::bean_info_code_sizes -- --ignored --nocapture
 fi

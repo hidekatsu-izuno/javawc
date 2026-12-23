@@ -1,6 +1,6 @@
 //! Archive imports for immutable proleptic Gregorian dates.
 
-use javawc::wasm::archive_runtime::{Import, MODULE, local_date as abi};
+use unjw::wasm::archive_runtime::{Import, MODULE, local_date as abi};
 use wasmtime::{Caller, Linker, Result};
 
 use super::{
@@ -16,7 +16,7 @@ pub(super) fn link<T: 'static>(
         MODULE,
         Import::WeekYearDays.name(),
         |first, minimum, weekday, length, week, dow| {
-            javawc::wasm::archive_runtime::chrono::week::year_days(
+            unjw::wasm::archive_runtime::chrono::week::year_days(
                 first, minimum, weekday, length, week, dow,
             )
             .ok_or_else(|| wasmtime::Error::msg("invalid week definition"))
@@ -26,7 +26,7 @@ pub(super) fn link<T: 'static>(
         MODULE,
         Import::WeekProviderOp.name(),
         |operation, field, first, minimum, weekday, year, day, low, high| {
-            javawc::wasm::archive_runtime::chrono::week::provider_step(
+            unjw::wasm::archive_runtime::chrono::week::provider_step(
                 operation, field, first, minimum, weekday, year, day, low, high,
             )
             .ok_or_else(|| wasmtime::Error::msg("invalid provider week field"))
@@ -36,7 +36,7 @@ pub(super) fn link<T: 'static>(
         MODULE,
         Import::WeekFieldOp.name(),
         |operation, field, day, first, minimum, value| {
-            javawc::wasm::archive_runtime::chrono::week::execute(
+            unjw::wasm::archive_runtime::chrono::week::execute(
                 operation, field, day, first, minimum, value,
             )
             .ok_or_else(|| wasmtime::Error::msg("invalid week field operation"))

@@ -93,9 +93,9 @@ impl Configuration<'_> {
             Self::Network => "net.properties",
             Self::Xml => "jaxp.properties",
         };
-        let key = format!("{}java.home", javawc::wasm::SYSTEM_PROPERTY_ENV_PREFIX);
+        let key = format!("{}java.home", unjw::wasm::SYSTEM_PROPERTY_ENV_PREFIX);
         let explicit = runtime.environment.get(&key);
-        let home = explicit.map_or(javawc::java::properties::GUEST_JAVA_HOME, String::as_str);
+        let home = explicit.map_or(unjw::java::properties::GUEST_JAVA_HOME, String::as_str);
         if home.is_empty() {
             return Err(ErrorCode::NoEntry);
         }
@@ -160,7 +160,7 @@ fn open_user_file(base: &std::path::Path, dir: &str, name: &str) -> std::io::Res
     let flags = OFlags::RDONLY | OFlags::CLOEXEC | OFlags::NOFOLLOW | OFlags::NONBLOCK;
     let directory = flags | OFlags::DIRECTORY;
     let base = open(base, directory, Mode::empty())?;
-    let root = openat(&base, "javawc", directory, Mode::empty())?;
+    let root = openat(&base, "unjw", directory, Mode::empty())?;
     let parent = openat(&root, dir, directory, Mode::empty())?;
     let file = std::fs::File::from(openat(&parent, name, flags, Mode::empty())?);
     let meta = file.metadata()?;

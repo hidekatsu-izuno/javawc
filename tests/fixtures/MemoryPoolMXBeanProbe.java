@@ -115,7 +115,7 @@ public final class MemoryPoolMXBeanProbe {
             }
         }
         if (heap == null || images == null) {
-            throw new AssertionError("Missing JavaWC memory pools");
+            throw new AssertionError("Missing unjw memory pools");
         }
         MemoryMXBean memory = ManagementFactory.getMemoryMXBean();
         memory.gc();

@@ -1,4 +1,4 @@
-# javawc patch to h2
+# unjw patch to h2
 
 The source is the MIT-licensed h2 0.4.21 Cargo release, published from
 upstream commit ea0a5d529280a74f133f9b2ab7ca689f2e378820.

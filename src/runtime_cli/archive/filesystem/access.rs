@@ -1,6 +1,6 @@
 //! Checked access through a confined, pinned filesystem descriptor.
 
-use javawc::wasm::archive_runtime::{Import, MODULE, filesystem::path_io};
+use unjw::wasm::archive_runtime::{Import, MODULE, filesystem::path_io};
 use wasmtime::{Caller, Linker, Result};
 
 use super::{GuestArray, Location, Runtime, absolute, cwd, units};

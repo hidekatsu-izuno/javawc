@@ -59,12 +59,12 @@ impl Class {
             Error => "org/ietf/jgss/GSSException",
             Prop => "org/ietf/jgss/MessageProp",
             Name => "org/ietf/jgss/GSSName",
-            NameImpl => "javawc/internal/GssName",
+            NameImpl => "unjw/internal/GssName",
             Manager => "org/ietf/jgss/GSSManager",
-            ManagerImpl => "javawc/internal/GssManager",
+            ManagerImpl => "unjw/internal/GssManager",
             Credential => "org/ietf/jgss/GSSCredential",
             Context => "org/ietf/jgss/GSSContext",
-            ContextImpl => "javawc/internal/GssContext",
+            ContextImpl => "unjw/internal/GssContext",
         }
     }
     pub(super) fn access(self) -> u16 {

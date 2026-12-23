@@ -481,7 +481,7 @@ pub(super) fn checked_exceptions(
 ) -> Option<&'static [&'static str]> {
     (matches!(
         owner,
-        "java/nio/file/spi/FileSystemProvider" | "javawc/internal/WasiFileSystemProvider"
+        "java/nio/file/spi/FileSystemProvider" | "unjw/internal/WasiFileSystemProvider"
     ) && name == "checkAccess"
         && descriptor == CHECK)
         .then_some(&["java/io/IOException"])

@@ -3,7 +3,7 @@
 pub(super) mod copy;
 pub(super) mod direct;
 
-use javawc::wasm::{datagram_address::IOV_MAX, nio_file_abi as abi};
+use unjw::wasm::{datagram_address::IOV_MAX, nio_file_abi as abi};
 use wasmtime::{
     Caller, Extern, Linker, Result, bail,
     component::{Linker as ComponentLinker, Resource},
@@ -24,8 +24,8 @@ use wasmtime_wasi::{
 
 use super::{http_host::HostState, native_memory::Memory};
 
-pub(super) const CORE_MODULE: &str = "javawc:runtime/file-channel";
-pub(super) const INTERFACE: &str = "javawc:runtime/file-channel@0.1.0";
+pub(super) const CORE_MODULE: &str = "unjw:runtime/file-channel";
+pub(super) const INTERFACE: &str = "unjw:runtime/file-channel@0.1.0";
 
 #[derive(Clone, Copy)]
 struct Span {

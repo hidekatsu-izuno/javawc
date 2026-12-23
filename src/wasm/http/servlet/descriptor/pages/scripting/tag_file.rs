@@ -16,7 +16,7 @@ impl Page<'_> {
         self.script(
             "scriptlet",
             &format!(
-                "{{ java.lang.Object[] _jwcInputs{id} = new java.lang.Object[{}];",
+                "{{ java.lang.Object[] _unjwInputs{id} = new java.lang.Object[{}];",
                 inputs.len()
             ),
         )?;
@@ -25,8 +25,8 @@ impl Page<'_> {
                 ActionValue::Direct(Value::JavaExpression(source)) => {
                     if let Some(descriptor) = descriptor {
                         let ty = setter::parameter_type(&descriptor)?;
-                        self.script("scriptlet", &format!("{ty} _jwcArg{id}_{i} = ({source}\n);"))?;
-                        format!("_jwcArg{id}_{i}")
+                        self.script("scriptlet", &format!("{ty} _unjwArg{id}_{i} = ({source}\n);"))?;
+                        format!("_unjwArg{id}_{i}")
                     } else {
                         format!("({source}\n)")
                     }
@@ -36,9 +36,9 @@ impl Page<'_> {
                 }
                 ActionValue::Body(parts) => self.named_text(parts)?,
             };
-            self.script("scriptlet", &format!("_jwcInputs{id}[{i}] = {expr};"))?;
+            self.script("scriptlet", &format!("_unjwInputs{id}[{i}] = {expr};"))?;
         }
-        let args = format!("{}, _jwcInputs{id}", context.arguments());
+        let args = format!("{}, _unjwInputs{id}", context.arguments());
         self.emit_action(Part::TagFile(tag), context, args, true)?;
         self.script("scriptlet", "}")
     }

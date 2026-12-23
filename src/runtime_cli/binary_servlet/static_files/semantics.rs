@@ -10,7 +10,7 @@ use hyper::{
     Method, StatusCode,
     header::{self, HeaderMap},
 };
-use javawc::wasm::archive_runtime::web::File;
+use unjw::wasm::archive_runtime::web::File;
 use openssl::rand::rand_bytes;
 
 const MAX_RANGES: usize = 16;

@@ -3,8 +3,8 @@
 set -euo pipefail
 loader=$(realpath "${1:?supply the path to spring-boot-loader.jar}")
 cd "$(dirname "$0")/.."
-cli=$(realpath "${JAVAWC_CLI:-target/debug/javawc-cli}")
-reference=${JAVAWC_REFERENCE_JAVA:-java}
+cli=$(realpath "${UNJW_CLI:-target/debug/unjw}")
+reference=${UNJW_REFERENCE_JAVA:-java}
 version=$("$reference" -XshowSettings:properties -version 2>&1 |
     awk '/java.specification.version =/ {print $3}')
 work=$(mktemp -d)
@@ -60,7 +60,7 @@ while pos < len(wasm):
     end = start + length
     if wasm[pos] == 0:
         size, name = leb(start)
-        if wasm[name:name+size] == b'javawc.resources.lz4.v1':
+        if wasm[name:name+size] == b'unjw.resources.lz4.v1':
             pos = name + size
             break
     pos = end

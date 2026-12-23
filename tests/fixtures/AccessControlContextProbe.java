@@ -26,8 +26,8 @@ public final class AccessControlContextProbe {
     }
 
     public static void main(String[] args) {
-        RuntimePermission granted = new RuntimePermission("javawc.context.granted");
-        RuntimePermission denied = new RuntimePermission("javawc.context.denied");
+        RuntimePermission granted = new RuntimePermission("unjw.context.granted");
+        RuntimePermission denied = new RuntimePermission("unjw.context.denied");
         PermissionCollection permissions = granted.newPermissionCollection();
         permissions.add(granted);
         ProtectionDomain allow = new ProtectionDomain(null, permissions);

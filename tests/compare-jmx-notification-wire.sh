@@ -3,7 +3,7 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
-if (( $# == 0 )); then set -- "${JAVAWC_REFERENCE_JAVA:-java}"; fi
+if (( $# == 0 )); then set -- "${UNJW_REFERENCE_JAVA:-java}"; fi
 probe=JmxNotificationWireProbe
 javac --release 8 -Xlint:-options -d "$work/ref" tests/fixtures/JmxNotificationStreams.java
 javac --release 8 -Xlint:-options -d "$work/classes" "tests/fixtures/$probe.java"
@@ -20,8 +20,8 @@ for java in "$@"; do
     mapfile -t streams <"$work/streams"
     [[ ${#streams[@]} == 6 ]]
     "$java" -jar "$work/app.jar" "${streams[@]}" >"$work/reference"
-    target/debug/javawc-cli wasm --java-version "$version" "$work/app.jar" -o "$work/app.wasm"
-    target/debug/javawc-cli run "$work/app.wasm" -- "${streams[@]}" >"$work/guest"
+    target/debug/unjw wasm --java-version "$version" "$work/app.jar" -o "$work/app.wasm"
+    target/debug/unjw run "$work/app.wasm" -- "${streams[@]}" >"$work/guest"
     diff -u <(tail -n +2 "$work/reference") <(tail -n +2 "$work/guest")
     "$java" -jar "$work/app.jar" "$(head -n 1 "$work/guest")" >"$work/roundtrip"
     grep -Fxq PASS "$work/roundtrip"

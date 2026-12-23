@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 cd "$(dirname "$0")/.."
-cli=${JAVAWC_CLI:-target/debug/javawc-cli}
+cli=${UNJW_CLI:-target/debug/unjw}
 limit=$(cat /proc/sys/fs/inotify/max_queued_events)
 if (( limit < 1 || limit > 65536 )); then
     echo "SKIP kernel queue limit $limit outside bounded test range" >&2

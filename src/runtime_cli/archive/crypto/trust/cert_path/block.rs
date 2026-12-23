@@ -2,7 +2,7 @@
 
 use openssl::base64;
 
-use javawc::wasm::archive_runtime::crypto::certificate_block as status;
+use unjw::wasm::archive_runtime::crypto::certificate_block as status;
 
 enum State {
     Start,

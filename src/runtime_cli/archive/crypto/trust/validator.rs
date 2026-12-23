@@ -23,7 +23,7 @@ use openssl_sys as ffi;
 use wasmtime::{Caller, ExternRef, Linker, Result};
 
 use super::{GuestArray, Handle, Import, abi, cert_path, certificate};
-use javawc::wasm::archive_runtime::crypto::path_validation as status;
+use unjw::wasm::archive_runtime::crypto::path_validation as status;
 
 type Failure = (i32, i32);
 type Validation = std::result::Result<(i32, PKey<Public>), Failure>;

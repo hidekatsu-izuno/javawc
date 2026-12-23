@@ -1,15 +1,15 @@
 #!/usr/bin/env bash
 # OpenJDK validates geometry, API behavior and the rendered pages. Only the
-# javawc run submits jobs, always to the temporary local IPP fixture.
+# unjw run submits jobs, always to the temporary local IPP fixture.
 set -euo pipefail
 cd "$(dirname "$0")/.."
-cli=${JAVAWC_CLI:-target/debug/javawc-cli}
+cli=${UNJW_CLI:-target/debug/unjw}
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 for probe in AwtPrintProbe AwtRasterProbe; do
     javac --release 8 -Xlint:-options -d "$work/classes" "tests/fixtures/$probe.java"
     jar cfe "$work/$probe.jar" "$probe" -C "$work/classes" "$probe.class"
-    "$cli" compile --java-version "${JAVAWC_JAVA_VERSION:-25}" "$work/$probe.jar" -o "$work/$probe.wasm"
+    "$cli" compile --java-version "${UNJW_JAVA_VERSION:-25}" "$work/$probe.jar" -o "$work/$probe.wasm"
 done
 java -Djava.awt.headless=true -jar "$work/AwtPrintProbe.jar" >"$work/expected"
 "$cli" run "$work/AwtPrintProbe.wasm" >"$work/actual"

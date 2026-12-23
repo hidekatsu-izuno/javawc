@@ -1,4 +1,4 @@
-use javawc::wasm::archive_runtime::base64::{
+use unjw::wasm::archive_runtime::base64::{
     self,
     stream::{FINISH, WRITE, output as abi},
 };

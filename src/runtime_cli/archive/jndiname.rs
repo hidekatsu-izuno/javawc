@@ -1,7 +1,7 @@
 //! Immutable JNDI component snapshots. Edits return a new snapshot so clone,
 //! prefix and suffix views cannot accidentally mutate the original.
 use super::http::{GuestArray, char_array, units};
-use javawc::wasm::archive_runtime::{Import, MODULE};
+use unjw::wasm::archive_runtime::{Import, MODULE};
 use std::sync::Arc;
 use wasmtime::{Caller, ExternRef, Linker, Result};
 use crate::runtime_cli::archive::Handle;

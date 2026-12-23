@@ -1,8 +1,8 @@
 //! Parse fixed-width lowercase hexadecimal identifiers without copying an
 //! unbounded header into host memory. The guest retains the original String.
 use crate::runtime_cli::archive::http::{GuestArray, char_array, string};
-use javawc::wasm::archive_runtime::trace_state as state;
-use javawc::wasm::archive_runtime::{Import, MODULE};
+use unjw::wasm::archive_runtime::trace_state as state;
+use unjw::wasm::archive_runtime::{Import, MODULE};
 use wasmtime::{Caller, Linker, Result};
 
 fn digit(unit: u16) -> Option<u8> {

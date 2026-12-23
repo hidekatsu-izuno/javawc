@@ -5,10 +5,10 @@ use wasm_encoder::{
     ExportSection, InstanceType, MemorySection, MemoryType, Module, PrimitiveValType,
 };
 
-pub(super) const MODULE: &str = "javawc:runtime/zip-checksum";
-const INTERFACE: &str = "javawc:runtime/zip-checksum@0.1.0";
+pub(super) const MODULE: &str = "unjw:runtime/zip-checksum";
+const INTERFACE: &str = "unjw:runtime/zip-checksum@0.1.0";
 pub(super) const MEMORY: &str = "memory";
-pub(super) const BUFFER: &str = "javawc-checksum-buffer";
+pub(super) const BUFFER: &str = "unjw-checksum-buffer";
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Host {

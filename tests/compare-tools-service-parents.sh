@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 cd "$(dirname "$0")/.."
-java=${JAVAWC_REFERENCE_JAVA:-java}
+java=${UNJW_REFERENCE_JAVA:-java}
 version=$("$java" -XshowSettings:properties -version 2>&1 | awk '/java.specification.version =/ {print $3}')
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
@@ -96,6 +96,6 @@ javac --release 8 -Xlint:-options -d "$work/extra" "$src/api/Other.java" "$src/j
 jar cf "$work/libs/application/plugin.jar" -C "$work/qualified" . -C "$work/extra" api
 jar cf "$work/libs/platform/plugin.jar" -C "$work/qualified" . -C "$work/extra" javax
 "$java" --module-path "$work/app.jar" -m example.app "$work/libs" >"$work/ref"
-target/debug/javawc-cli run --java-version "$version" --module-path "$work/empty" --allow-dir "$work/libs::/libs" "$work/app.jar" -- /libs >"$work/out" || { cat "$work/ref" "$work/out"; exit 1; }
+target/debug/unjw run --java-version "$version" --module-path "$work/empty" --allow-dir "$work/libs::/libs" "$work/app.jar" -- /libs >"$work/out" || { cat "$work/ref" "$work/out"; exit 1; }
 diff -u "$work/ref" "$work/out"
 echo "PASS ServiceParents (Java $version)"

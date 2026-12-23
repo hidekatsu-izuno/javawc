@@ -1,6 +1,6 @@
 //! DecimalFormat uses the same decimal pattern engine as MessageFormat.
 
-use javawc::wasm::archive_runtime::{Import, MODULE};
+use unjw::wasm::archive_runtime::{Import, MODULE};
 use wasmtime::{Caller, ExternRef, Linker, Result, error::Context};
 
 use super::{
@@ -53,7 +53,7 @@ pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
             let default = Decimal::compile("#,##0.###").expect("number format defaults");
             let mut default = default;
             default.configure(
-                javawc::wasm::archive_runtime::decimal_format::MAX_INTEGER,
+                unjw::wasm::archive_runtime::decimal_format::MAX_INTEGER,
                 40,
             );
             let resolve = |r| {
@@ -144,7 +144,7 @@ pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
                 // User-defined NumberFormat subclasses start with the base defaults.
                 let mut base = Decimal::compile("#,##0.###").expect("base number pattern");
                 base.configure(
-                    javawc::wasm::archive_runtime::decimal_format::MAX_INTEGER,
+                    unjw::wasm::archive_runtime::decimal_format::MAX_INTEGER,
                     40,
                 );
                 ExternRef::new(&mut caller, base)?
@@ -167,7 +167,7 @@ pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
         MODULE,
         Import::DecimalFormatCompile.name(),
         |mut caller: Caller<'_, T>, input: GuestArray, symbols: Handle, style: i32| {
-            use javawc::wasm::archive_runtime::decimal_format::{
+            use unjw::wasm::archive_runtime::decimal_format::{
                 COMPACT_LONG, COMPACT_SHORT, LOCALIZED_PATTERN,
             };
             if matches!(style, COMPACT_SHORT | COMPACT_LONG) {

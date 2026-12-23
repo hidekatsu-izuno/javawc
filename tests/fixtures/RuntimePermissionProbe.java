@@ -47,15 +47,15 @@ public final class RuntimePermissionProbe {
     }
 
     public static void main(String[] args) {
-        RuntimePermission group = new RuntimePermission("javawc.*", "ignored");
-        RuntimePermission leaf = new RuntimePermission("javawc.compile");
+        RuntimePermission group = new RuntimePermission("unjw.*", "ignored");
+        RuntimePermission leaf = new RuntimePermission("unjw.compile");
         System.out.println("group " + group + " " + group.getName() + " " + group.getActions()
                 + " " + (group.getClass().getSuperclass() == BasicPermission.class));
         System.out.println("implies " + group.implies(leaf) + " " + leaf.implies(group)
-                + " " + group.implies(new RuntimePermission("javawc."))
-                + " " + group.implies(new Custom("javawc.compile")) + " " + group.implies(null));
-        System.out.println("literal " + new RuntimePermission("javawc**").implies(leaf)
-                + " " + group.implies(new RuntimePermission("javawc.tools.*"))
+                + " " + group.implies(new RuntimePermission("unjw."))
+                + " " + group.implies(new Custom("unjw.compile")) + " " + group.implies(null));
+        System.out.println("literal " + new RuntimePermission("unjw**").implies(leaf)
+                + " " + group.implies(new RuntimePermission("unjw.tools.*"))
                 + " " + new RuntimePermission("*").implies(leaf));
         RuntimePermission exit = new RuntimePermission("exitVM");
         System.out.println("exit " + exit.implies(new RuntimePermission("exitVM.9"))
@@ -82,10 +82,10 @@ public final class RuntimePermissionProbe {
         collection.add(new RuntimePermission("exitVM.*"));
         System.out.println("collection " + collection.implies(leaf)
                 + " " + collection.implies(new RuntimePermission("exitVM.9"))
-                + " " + collection.implies(new Custom("javawc.compile"))
+                + " " + collection.implies(new Custom("unjw.compile"))
                 + " " + Collections.list(collection.elements()).size());
         try {
-            collection.add(new Custom("javawc.compile"));
+            collection.add(new Custom("unjw.compile"));
             throw new AssertionError("accepted wrong permission type");
         } catch (IllegalArgumentException expected) {
             System.out.println("wrong " + expected.getMessage());

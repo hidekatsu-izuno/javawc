@@ -24,7 +24,7 @@ public final class UuidProbe {
             System.out.println(new UUID(0, bits).variant());
         }
 
-        UUID name = UUID.nameUUIDFromBytes("javawc日本語".getBytes(StandardCharsets.UTF_8));
+        UUID name = UUID.nameUUIDFromBytes("unjw日本語".getBytes(StandardCharsets.UTF_8));
         System.out.println(name + " " + name.version() + " " + name.variant());
         UUID random = UUID.randomUUID();
         System.out.println(random.version() + " " + random.variant() + " " + random.equals(UUID.fromString(random.toString())));

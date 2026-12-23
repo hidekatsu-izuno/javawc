@@ -28,7 +28,7 @@ cp -r "$work/ref" "$work/guest"
 javac --release 25 -d "$work/classes" tests/fixtures/ToolsModuleEncodingProbe.java
 jar cfe "$work/app.jar" ToolsModuleEncodingProbe -C "$work/classes" .
 java -jar "$work/app.jar" "$work/ref" >"$work/expected"
-target/debug/javawc-cli run --java-version 25 --allow-dir "$work/guest::/work" "$work/app.jar" -- /work >"$work/actual"
+target/debug/unjw run --java-version 25 --allow-dir "$work/guest::/work" "$work/app.jar" -- /work >"$work/actual"
 diff -u "$work/expected" "$work/actual"
 echo 'public class Invoke { public static void main(String[] args) { System.out.println(app.Answer.value()); } }' >"$work/Invoke.java"
 javac --release 25 --module-path "$work/ref/manager" --add-modules example.app -d "$work/runner" "$work/Invoke.java"

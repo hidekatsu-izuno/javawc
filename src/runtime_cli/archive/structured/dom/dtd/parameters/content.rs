@@ -248,7 +248,7 @@ impl Stream {
         });
         if lexical.is_some() {
             locations.entities.push_back(Cursor::default().at);
-            out.push_str(&format!("<?jwc-sax +{name}?>"));
+            out.push_str(&format!("<?unjw-sax +{name}?>"));
         }
 
         // Xerces can deliver the final run of text after endEntity. When
@@ -301,7 +301,7 @@ impl Stream {
             if lexical.is_some() {
                 frame.cursor.advance(rest.as_bytes());
                 locations.entities.push_back(frame.cursor.at);
-                out.insert_str(out.len() - pending, &format!("<?jwc-sax -{name}?>"));
+                out.insert_str(out.len() - pending, &format!("<?unjw-sax -{name}?>"));
             } else if pending == 0 {
                 out.push_str(lexical::SEPARATOR);
             }

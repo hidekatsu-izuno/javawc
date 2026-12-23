@@ -5,7 +5,7 @@ use super::{Code, Helpers, Pool, REQ, Value, VerificationType as Type, frame, in
 use crate::java::classfile::{FINAL, PRIVATE, PUBLIC, STATIC};
 use anyhow::Result;
 
-pub(super) const VIEW: &str = "javawc/pages/CookieMap";
+pub(super) const VIEW: &str = "unjw/pages/CookieMap";
 const FACTORY: &str = "([Ljakarta/servlet/http/Cookie;)Ljava/util/Map;";
 
 pub(super) const COOKIE: &str = "jakarta/servlet/http/Cookie";

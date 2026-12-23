@@ -1,7 +1,7 @@
 //! Response charset selection and encoding of character output.
 
 use hyper::header::{self, HeaderValue};
-use javawc::wasm::archive_runtime as abi;
+use unjw::wasm::archive_runtime as abi;
 use wasmtime::{Caller, Linker, Result};
 
 use crate::runtime_cli::archive::{TextEncoding, http::charset_parameter};

@@ -422,7 +422,7 @@ pub(super) fn emit<R: Read + Seek>(
                 W::Call(static_call(
                     l.builtin_instance(B(Engine)),
                     B(Engine),
-                    "javawcEmail",
+                    "unjwEmail",
                     EMAIL,
                     l,
                 )?),

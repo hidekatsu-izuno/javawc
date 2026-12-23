@@ -1,6 +1,6 @@
 //! Decode a bounded ByteBuffer window, leaving incomplete input with the caller.
 
-use javawc::wasm::archive_runtime::{charset_decoder as decoder, charset_encoder as coder};
+use unjw::wasm::archive_runtime::{charset_decoder as decoder, charset_encoder as coder};
 use wasmtime::{ArrayRef, Caller, Linker, Result, Rooted, ensure};
 
 use super::charset::{self, Order};
@@ -8,7 +8,7 @@ use crate::runtime_cli::archive::http::char_array;
 use encoding_rs::java::{host, iso2022 as iso};
 
 pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
-    use javawc::wasm::archive_runtime::{Import, MODULE};
+    use unjw::wasm::archive_runtime::{Import, MODULE};
 
     for (name, release) in Import::CharsetDecoderStep.named_decode_bindings() {
         linker.func_wrap(
@@ -150,11 +150,11 @@ fn decode(input: &[u8], mut order: Option<Order>, options: Options<'_>) -> Step 
     }
     let mut output = Vec::with_capacity(options.capacity.min(input.len()));
     let table =
-        javawc::wasm::archive_runtime::single_byte::codec(options.kind).map(|c| c.mapping());
+        unjw::wasm::archive_runtime::single_byte::codec(options.kind).map(|c| c.mapping());
     let double =
-        javawc::wasm::archive_runtime::double_byte::codec(options.kind).map(|c| c.decoder());
+        unjw::wasm::archive_runtime::double_byte::codec(options.kind).map(|c| c.decoder());
     let ascii_compatible = (double.is_some()
-        && !javawc::wasm::archive_runtime::double_byte::non_ascii(options.kind))
+        && !unjw::wasm::archive_runtime::double_byte::non_ascii(options.kind))
         || matches!(
             options.kind,
             decoder::UTF8 | decoder::ASCII | decoder::WINDOWS_1252
@@ -288,7 +288,7 @@ fn decode(input: &[u8], mut order: Option<Order>, options: Options<'_>) -> Step 
                 }
             }
             decoder::CESU8 => {
-                use javawc::wasm::archive_runtime::double_byte::Decoded;
+                use unjw::wasm::archive_runtime::double_byte::Decoded;
                 match encoding_rs::java::cesu8::next(bytes) {
                     Decoded::Unit(u, n) => Item::single(u, n),
                     Decoded::Malformed(n) => Item::malformed(n),
@@ -301,7 +301,7 @@ fn decode(input: &[u8], mut order: Option<Order>, options: Options<'_>) -> Step 
                 utf16(bytes, order.unwrap_or(Order::Big), options.release <= 11)
             }
             decoder::DOUBLE_BYTE.. => {
-                use javawc::wasm::archive_runtime::double_byte::Decoded;
+                use unjw::wasm::archive_runtime::double_byte::Decoded;
                 if remaining == 0 && options.kind < decoder::EUC_LINUX {
                     Item::Overflow
                 } else {

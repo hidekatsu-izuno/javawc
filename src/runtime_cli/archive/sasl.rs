@@ -1,7 +1,7 @@
 //! SASL wire encodings. Java callbacks and protocol state live in WasmGC.
 use super::http::{GuestArray, char_array, string, units};
 use crate::runtime_cli::http_io::bytes_array;
-use javawc::wasm::archive_runtime::{self as abi, Import};
+use unjw::wasm::archive_runtime::{self as abi, Import};
 use openssl::{hash::MessageDigest, memcmp, pkey::PKey, rand::rand_bytes, sign::Signer};
 use wasmtime::{Caller, Linker, Result};
 use zeroize::Zeroizing;

@@ -1,6 +1,6 @@
 //! Manual Servlet credentials and authentication attached to a live session.
 
-use javawc::wasm::archive_runtime::{Import, MODULE, servlet_credentials as abi};
+use unjw::wasm::archive_runtime::{Import, MODULE, servlet_credentials as abi};
 use wasmtime::{Caller, Linker, Result, Val};
 use zeroize::Zeroizing;
 

@@ -2,7 +2,7 @@
 # Compare output and report the size of the same probes with each CLI supplied.
 set -euo pipefail
 cd "$(dirname "$0")/.."
-if (( $# == 0 )); then set -- "${JAVAWC_CLI:-target/debug/javawc-cli}"; fi
+if (( $# == 0 )); then set -- "${UNJW_CLI:-target/debug/unjw}"; fi
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 javac --release 11 -d "$work" tests/fixtures/{AccessSize,ManifestAccessProbe}.java

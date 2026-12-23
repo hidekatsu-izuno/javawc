@@ -108,7 +108,7 @@ impl Class {
             Self::FileWriter => "java/io/FileWriter",
             Self::PrintWriter => "java/io/PrintWriter",
             Self::PipedWriter => "java/io/PipedWriter",
-            Self::ServletWriter => "javawc/internal/ResponseWriter",
+            Self::ServletWriter => "unjw/internal/ResponseWriter",
         }
     }
 

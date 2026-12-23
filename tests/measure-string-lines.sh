@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Peak RSS for a short-circuit read of a large String on Linux.
 set -euo pipefail
-runtime=${JAVAWC_CLI:-target/debug/javawc-cli}
+runtime=${UNJW_CLI:-target/debug/unjw}
 if (( $# == 0 )); then set -- "$runtime"; fi
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
@@ -15,7 +15,7 @@ public class First {
 JAVA
 javac --release 11 -d "$work" "$work/First.java"
 jar cfe "$work/app.jar" First -C "$work" First.class
-"${JAVAWC_REFERENCE_JAVA:-java}" -jar "$work/app.jar" >"$work/reference"
+"${UNJW_REFERENCE_JAVA:-java}" -jar "$work/app.jar" >"$work/reference"
 i=0
 for compiler in "$@"; do
     file="$work/$i.wasm"

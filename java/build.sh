@@ -31,7 +31,7 @@ for lib in "$@"; do
     fi
     mkdir -p "$work/$lib/META-INF"
     cp ../LICENSE "$work/$lib/META-INF/LICENSE"
-    jar cf "$work/javawc-$lib.jar" -C "$work/$lib" .
-    mv "$work/javawc-$lib.jar" "$out/"
-    echo "target/java/javawc-$lib.jar"
+    jar cf "$work/unjw-$lib.jar" -C "$work/$lib" .
+    mv "$work/unjw-$lib.jar" "$out/"
+    echo "target/java/unjw-$lib.jar"
 done

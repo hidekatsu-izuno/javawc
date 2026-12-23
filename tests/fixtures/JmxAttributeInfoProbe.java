@@ -123,7 +123,7 @@ public final class JmxAttributeInfoProbe {
                 .getDeclaringClass() == MBeanAttributeInfo.class));
 
         MBeanServer server = ManagementFactory.getPlatformMBeanServer();
-        ObjectName name = new ObjectName("javawc.fixture:type=AttributeInfo");
+        ObjectName name = new ObjectName("unjw.fixture:type=AttributeInfo");
         server.registerMBean(new Bean(new MBeanAttributeInfo[] { ready, write, new HiddenAttribute() }), name);
         MBeanInfo metadata = server.getMBeanInfo(name);
         MBeanAttributeInfo[] copy = metadata.getAttributes();

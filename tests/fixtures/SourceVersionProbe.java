@@ -15,7 +15,7 @@ public class SourceVersionProbe {
 
     @SuppressWarnings({"unchecked", "rawtypes"})
     public static void main(String[] args) {
-        System.out.println(System.getProperty("javawc.probe.key", "default"));
+        System.out.println(System.getProperty("unjw.probe.key", "default"));
         System.out.println(SourceVersion.latest());
         System.out.println(SourceVersion.latestSupported());
         System.out.println(SourceVersion.valueOf("RELEASE_8").ordinal());

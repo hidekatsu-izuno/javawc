@@ -48,7 +48,7 @@ impl Class {
             Self::ThreadLocal => "java/lang/ThreadLocal",
             Self::Inheritable => "java/lang/InheritableThreadLocal",
             Self::Supplied => "java/lang/ThreadLocal$SuppliedThreadLocal",
-            Self::Key => "javawc/internal/ThreadLocalKey",
+            Self::Key => "unjw/internal/ThreadLocalKey",
         }
     }
 

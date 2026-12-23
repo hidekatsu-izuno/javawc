@@ -19,7 +19,7 @@ pub(super) use trust::principal::validate_dn;
 
 use std::sync::{Arc, Mutex};
 
-use javawc::wasm::archive_runtime::{self as abi, Import, crypto as jca};
+use unjw::wasm::archive_runtime::{self as abi, Import, crypto as jca};
 use openssl::{
     error::ErrorStack,
     hash::{Hasher, MessageDigest},

@@ -40,7 +40,7 @@ public class PrincipalLookupProbe {
                     + value.equals(service.lookupPrincipalByName("GROUP@")));
         }
         try {
-            service.lookupPrincipalByGroupName("no-such-group-javawc");
+            service.lookupPrincipalByGroupName("no-such-group-unjw");
             throw new AssertionError();
         } catch (java.io.IOException e) {
             if (args.length != 0 && args[0].equals("group-io")) {

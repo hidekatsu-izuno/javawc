@@ -5,8 +5,8 @@ use wasm_encoder::{
     PrimitiveValType,
 };
 
-pub(in crate::wasm) const MODULE: &str = "javawc:runtime/terminal-echo";
-const INTERFACE: &str = "javawc:runtime/terminal-echo@0.1.0";
+pub(in crate::wasm) const MODULE: &str = "unjw:runtime/terminal-echo";
+const INTERFACE: &str = "unjw:runtime/terminal-echo@0.1.0";
 const ECHO: &str = "set-echo";
 
 pub(in crate::wasm) fn component_instance(builder: &mut ComponentBuilder) -> u32 {

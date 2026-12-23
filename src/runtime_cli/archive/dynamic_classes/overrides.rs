@@ -2,11 +2,11 @@
 
 use std::sync::Arc;
 
-use javawc::wasm::dynamic_class::{CLASS_ID_BASE, Class, FinalMethodClass, LinkedFinalMethods};
+use unjw::wasm::dynamic_class::{CLASS_ID_BASE, Class, FinalMethodClass, LinkedFinalMethods};
 use wasmtime::{ArrayRef, Caller, Linker, OwnedRooted, Result, Rooted, error::Context};
 
 use super::{GuestArray, Object, Payload, Prepared, Token, char_array};
-use javawc::wasm::archive_runtime::{Import, MODULE};
+use unjw::wasm::archive_runtime::{Import, MODULE};
 
 const LOADER_SCOPE: usize = 0;
 const CLASS_ID: usize = 3;
@@ -44,7 +44,7 @@ pub(super) fn link<T: 'static>(
                     if let Some(package_only) = owner.final_method(name, descriptor)
                         && (!package_only || *same_loader && package == self::package(owner.name()))
                     {
-                        let message = javawc::wasm::dynamic_class::final_override_message(
+                        let message = unjw::wasm::dynamic_class::final_override_message(
                             class.release(),
                             class.name(),
                             owner.name(),

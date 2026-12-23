@@ -73,7 +73,7 @@ public final class ProcessCapabilityProbe {
         reader.join();
         System.out.println("large=" + received[0] + "/" + large.waitFor());
 
-        String[] words = { "printenv", "JAVAWC_PROCESS_PROBE" };
+        String[] words = { "printenv", "UNJW_PROCESS_PROBE" };
         ProcessBuilder copy = new ProcessBuilder();
         System.out.println("builder=" + (copy.command(words) == copy));
         words[0] = "unused";
@@ -108,6 +108,6 @@ public final class ProcessCapabilityProbe {
         } catch (IndexOutOfBoundsException expected) {
             System.out.println("blank=" + expected.getClass().getName());
         }
-        unavailable("javawc-no-such-process");
+        unavailable("unjw-no-such-process");
     }
 }

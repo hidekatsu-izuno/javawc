@@ -5,7 +5,7 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
-cli=target/debug/javawc-cli
+cli=target/debug/unjw
 for mode in builtin split; do
     src=tests/fixtures/ArraySetAllCost.java
     if [[ $mode == builtin ]]; then

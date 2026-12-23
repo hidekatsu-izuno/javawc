@@ -5,7 +5,7 @@ pub(super) mod retained;
 use std::sync::Arc;
 
 use indexmap::IndexMap;
-use javawc::wasm::archive_runtime::document as doc;
+use unjw::wasm::archive_runtime::document as doc;
 use sonic_rs::Value;
 
 use super::super::{Json, comparison};

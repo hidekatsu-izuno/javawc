@@ -54,11 +54,11 @@ pub use http::{
 };
 pub use shared::{is_shared_component, link_shared_components};
 
-pub const SYSTEM_PROPERTY_ENV_PREFIX: &str = "JAVAWC_PROPERTY_";
-pub const LAUNCH_COMMAND_ENV: &str = "JAVAWC_LAUNCH_COMMAND";
-pub const LAUNCH_VM_ARGUMENTS_ENV: &str = "JAVAWC_LAUNCH_VM_ARGUMENTS";
-const LAUNCH_PROPERTIES_MARKER: &str = "javawc.vm-launch-properties";
-pub const THREAD_SCHEDULER_MARKER: &str = "javawc.thread-scheduler";
+pub const SYSTEM_PROPERTY_ENV_PREFIX: &str = "UNJW_PROPERTY_";
+pub const LAUNCH_COMMAND_ENV: &str = "UNJW_LAUNCH_COMMAND";
+pub const LAUNCH_VM_ARGUMENTS_ENV: &str = "UNJW_LAUNCH_VM_ARGUMENTS";
+const LAUNCH_PROPERTIES_MARKER: &str = "unjw.vm-launch-properties";
+pub const THREAD_SCHEDULER_MARKER: &str = "unjw.thread-scheduler";
 
 /// An error while inspecting or composing a WebAssembly artifact.
 #[derive(Debug, Clone, PartialEq, Eq)]

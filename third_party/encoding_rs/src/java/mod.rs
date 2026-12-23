@@ -1,5 +1,5 @@
-//! OpenJDK mappings shared by javawc and users of the encoding_rs API.
-//! The unversioned API targets JDK 25. javawc selects the application release.
+//! OpenJDK mappings shared by unjw and users of the encoding_rs API.
+//! The unversioned API targets JDK 25. unjw selects the application release.
 pub mod cesu8;
 pub mod charset_decoder;
 pub mod charsets;

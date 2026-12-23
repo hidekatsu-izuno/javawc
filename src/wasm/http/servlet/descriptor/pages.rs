@@ -76,7 +76,7 @@ pub(super) fn translate<R: Read + Seek>(
             .get_mut(&path)
             .with_context(|| format!("missing jsp-file {path}"))?
             .static_file = false;
-        let name = format!("javawc/pages/Page{id}");
+        let name = format!("unjw/pages/Page{id}");
         let mut page = Page::new(
             archive_runtime::charsets::registry(archive.target_release()),
             web,

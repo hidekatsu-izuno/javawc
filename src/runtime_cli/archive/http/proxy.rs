@@ -4,7 +4,7 @@ pub(in crate::runtime_cli) mod socks;
 
 use std::collections::HashMap;
 
-use javawc::wasm::archive_runtime::{Import, MODULE, http_proxy};
+use unjw::wasm::archive_runtime::{Import, MODULE, http_proxy};
 use tokio::net::TcpStream;
 use wasmtime::{AsContextMut, Caller, EqRef, Linker, Result, Rooted, error::Context};
 use wasmtime_wasi_http::Error;

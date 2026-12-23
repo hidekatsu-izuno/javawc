@@ -7,7 +7,7 @@ import java.security.ProtectionDomain;
 public final class SecurityPolicyProbe {
     @SuppressWarnings("removal")
     public static void main(String[] args) {
-        Permission requested = new RuntimePermission("javawc.example");
+        Permission requested = new RuntimePermission("unjw.example");
         Policy original = Policy.getPolicy();
         System.out.println(original == Policy.getPolicy());
         Policy supplied = new Policy() {

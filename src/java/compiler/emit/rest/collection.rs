@@ -62,7 +62,7 @@ pub(super) fn bind(
         literal(pool, code, key)?;
         let get = pool.member(
             10,
-            "javawc/internal/ArchiveServletRequest",
+            "unjw/internal/ArchiveServletRequest",
             getter,
             "(Ljakarta/servlet/http/HttpServletRequest;Ljava/lang/String;)[Ljava/lang/String;",
         )?;

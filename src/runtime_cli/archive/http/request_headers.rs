@@ -4,7 +4,7 @@ use hyper::{
     Request,
     header::{self, HeaderName, HeaderValue},
 };
-use javawc::wasm::archive_runtime::{Import, MODULE, http_layout as layout};
+use unjw::wasm::archive_runtime::{Import, MODULE, http_layout as layout};
 use wasmtime::{AsContextMut, Caller, Linker, Result, Rooted, StructRef, Val, error::Context};
 use wasmtime_wasi_http::Error;
 

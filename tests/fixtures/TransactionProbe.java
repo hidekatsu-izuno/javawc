@@ -2,7 +2,7 @@ import jakarta.transaction.*;
 import javax.naming.InitialContext;
 import javax.transaction.xa.*;
 
-// Run in javawc with the built-in local coordinator and no external JNDI provider.
+// Run in unjw with the built-in local coordinator and no external JNDI provider.
 public class TransactionProbe {
     static int events;
 

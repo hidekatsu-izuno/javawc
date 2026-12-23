@@ -736,8 +736,8 @@ struct Containment {
 fn containment(release: i32, name: &str) -> Option<&'static Containment> {
     use std::{collections::HashMap, sync::OnceLock};
     static TABLES: [OnceLock<HashMap<&str, Containment>>; 5] = [const { OnceLock::new() }; 5];
-    let index = javawc::java::JavaVersion::from_release_i32(release)
-        .map(javawc::java::JavaVersion::index)?;
+    let index = unjw::java::JavaVersion::from_release_i32(release)
+        .map(unjw::java::JavaVersion::index)?;
     TABLES[index].get_or_init(|| {
         static TEXT: OnceLock<String> = OnceLock::new();
         let text = TEXT.get_or_init(|| {

@@ -17,7 +17,7 @@ pub(in crate::wasm::bytecode) enum Op {
 }
 
 fn global<R: Read + Seek>(l: &mut Linker<R>) -> u32 {
-    l.object_constant(TABLE, "javawcLocalRmiExports").index
+    l.object_constant(TABLE, "unjwLocalRmiExports").index
 }
 
 pub(super) fn return_exported<R: Read + Seek>(

@@ -4,7 +4,7 @@ use std::ops::Deref;
 
 use hyper::header::{self, HeaderMap, HeaderName, HeaderValue};
 use indexmap::IndexSet;
-use javawc::wasm::archive_runtime::{Import, MODULE, SERVLET_HEADER_INTEGER};
+use unjw::wasm::archive_runtime::{Import, MODULE, SERVLET_HEADER_INTEGER};
 use wasmtime::{ArrayRefPre, Caller, Linker, Result, Rooted, StructRef};
 
 use crate::runtime_cli::archive::{object::PayloadAllocator, servlet_http_date};

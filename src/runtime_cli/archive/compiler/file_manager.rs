@@ -7,7 +7,7 @@ use std::{
     sync::{Arc, Mutex},
 };
 
-use javawc::{
+use unjw::{
     java::{
         JavaVersion, binary_archive::BinaryArchive, compiler::platform,
         identifier::identifier_flags,
@@ -403,8 +403,8 @@ fn resolve_services<T: 'static>(
     mut caller: Caller<'_, T>, runtime: fn(&mut T) -> &mut Runtime,
     paths: GuestArray, release: i32, chars: GuestArray, string: Rooted<StructRef>,
 ) -> Result<ServiceResult> {
-    use javawc::java::compiler::classpath::services::BindingFailure;
-    use javawc::wasm::archive_runtime::compiler_modules as modules;
+    use unjw::java::compiler::classpath::services::BindingFailure;
+    use unjw::wasm::archive_runtime::compiler_modules as modules;
     let roots = path_list(&mut caller, Some(paths))?;
     let service = read_string(&mut caller, &chars)?;
     match module_services(runtime(caller.data_mut()), release, &roots, &service) {
@@ -428,8 +428,8 @@ fn resolve_services<T: 'static>(
 
 fn module_services(
     runtime: &Runtime, release: i32, roots: &[String], service: &str,
-) -> anyhow::Result<javawc::java::compiler::classpath::services::Bindings> {
-    use javawc::java::compiler::classpath::services::ServiceModule;
+) -> anyhow::Result<unjw::java::compiler::classpath::services::Bindings> {
+    use unjw::java::compiler::classpath::services::ServiceModule;
     use super::super::filesystem::compiler_archive;
     let version = JavaVersion::from_release_i32(release)
         .ok_or_else(|| anyhow::anyhow!("unsupported compiler release {release}"))?;

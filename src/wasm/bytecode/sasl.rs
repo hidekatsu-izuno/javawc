@@ -217,10 +217,10 @@ impl Class {
             RealmChoiceCallback => "javax/security/sasl/RealmChoiceCallback",
             Sasl => "javax/security/sasl/Sasl",
             AuthorizeCallback => "javax/security/sasl/AuthorizeCallback",
-            ClientImpl => "javawc/internal/SaslClient",
-            FactoryImpl => "javawc/internal/SaslClientFactory",
-            ServerImpl => "javawc/internal/SaslServer",
-            ServerFactoryImpl => "javawc/internal/SaslServerFactory",
+            ClientImpl => "unjw/internal/SaslClient",
+            FactoryImpl => "unjw/internal/SaslClientFactory",
+            ServerImpl => "unjw/internal/SaslServer",
+            ServerFactoryImpl => "unjw/internal/SaslServerFactory",
         }
     }
     pub(super) fn access(self) -> u16 {

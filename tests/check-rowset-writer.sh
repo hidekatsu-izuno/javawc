@@ -19,7 +19,7 @@ build_writer_jar() {
 if [[ ${1:-} == --profile ]]; then
     build_writer_jar proxy --proxy
     build_writer_jar literal-proxy --literal-proxy
-    JAVAWC_MEASURE_DIR="$work" cargo test --offline --locked --lib \
+    UNJW_MEASURE_DIR="$work" cargo test --offline --locked --lib \
         size_profile::rowset_proxy_code_sizes -- --ignored --nocapture
     exit
 fi
@@ -27,9 +27,9 @@ build_writer_jar test "${options[@]}"
 if [[ -f $h2 ]]; then javac -encoding UTF-8 -d "$work" tests/fixtures/RowSetH2Replay.java; fi
 if (($# == 0)); then set -- 8 11 17 21 25; fi
 for version in "$@"; do
-    target/debug/javawc-cli wasm --java-version "$version" "$work/test.jar" -o "$work/test.wasm"
+    target/debug/unjw wasm --java-version "$version" "$work/test.jar" -o "$work/test.wasm"
     echo "Java $version ${options[0]:-adapters} Wasm $(wc -c < "$work/test.wasm") bytes"
-    target/debug/javawc-cli run "$work/test.wasm" >"$work/sql"
+    target/debug/unjw run "$work/test.wasm" >"$work/sql"
     grep -Fxq 'PASS RowSetWriterProbe' "$work/sql"
     if [[ -f $h2 ]]; then
         java -cp "$work:$h2" RowSetH2Replay "$work/sql"

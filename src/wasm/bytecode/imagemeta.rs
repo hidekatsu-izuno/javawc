@@ -74,8 +74,8 @@ impl Class {
             NodeList => "javax/imageio/metadata/IIONodeList",
             Attributes => "javax/imageio/metadata/IIONamedNodeMap",
             Standard => "com/sun/imageio/plugins/common/StandardMetadataFormat",
-            ElementSpec => "javawc/internal/ImageElementSpec",
-            ValueSpec => "javawc/internal/ImageValueSpec",
+            ElementSpec => "unjw/internal/ImageElementSpec",
+            ValueSpec => "unjw/internal/ImageValueSpec",
         }
     }
     pub(super) fn since(self) -> u16 {

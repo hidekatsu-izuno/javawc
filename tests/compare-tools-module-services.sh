@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 cd "$(dirname "$0")/.."
-java=${JAVAWC_REFERENCE_JAVA:-java}
+java=${UNJW_REFERENCE_JAVA:-java}
 version=$("$java" -XshowSettings:properties -version 2>&1 | awk '/java.specification.version =/ {print $3}')
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
@@ -34,6 +34,6 @@ jar cf "$work/libs/explicit/support.jar" -C "$work/libs/exploded/example.support
 echo plugin.Sample >"$work/auto/META-INF/services/java.util.spi.ResourceBundleProvider"
 jar cf "$work/libs/automatic/plugin.jar" -C "$classes" plugin -C "$work/auto" . -C "$work/libs/exploded/example.support" support
 "$java" -jar "$work/app.jar" "$work/libs" >"$work/ref"
-target/debug/javawc-cli run --java-version "$version" --allow-dir "$work/libs::/libs" "$work/app.jar" -- /libs >"$work/out"
+target/debug/unjw run --java-version "$version" --allow-dir "$work/libs::/libs" "$work/app.jar" -- /libs >"$work/out"
 diff -u "$work/ref" "$work/out"
 echo "PASS ToolsModuleServicesProbe (Java $version)"

@@ -54,13 +54,13 @@ impl Class {
     pub(super) fn name(self) -> &'static str {
         match self {
             Catalog => "javax/xml/catalog/Catalog",
-            CatalogImpl => "javawc/internal/XmlCatalog",
+            CatalogImpl => "unjw/internal/XmlCatalog",
             Features => "javax/xml/catalog/CatalogFeatures",
             Builder => "javax/xml/catalog/CatalogFeatures$Builder",
             Feature => "javax/xml/catalog/CatalogFeatures$Feature",
             Manager => "javax/xml/catalog/CatalogManager",
             Resolver => "javax/xml/catalog/CatalogResolver",
-            ResolverImpl => "javawc/internal/XmlCatalogResolver",
+            ResolverImpl => "unjw/internal/XmlCatalogResolver",
             Action => "javax/xml/catalog/CatalogResolver$NotFoundAction",
             Error => "javax/xml/catalog/CatalogException",
             XmlResolver => "javax/xml/stream/XMLResolver",

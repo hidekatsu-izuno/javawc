@@ -1,4 +1,4 @@
-package javawc:runtime@0.1.0;
+package unjw:runtime@0.1.0;
 
 interface unix-filesystem {
     use wasi:filesystem/types@0.2.0.{descriptor};

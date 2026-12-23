@@ -6,8 +6,8 @@ mod parts;
 
 use std::net::Ipv6Addr;
 
-use javawc::java::binary_archive::directory_entry;
-use javawc::wasm::archive_runtime::{Import, MODULE, url as abi};
+use unjw::java::binary_archive::directory_entry;
+use unjw::wasm::archive_runtime::{Import, MODULE, url as abi};
 use wasmtime::{Caller, Linker, Result, error::Context};
 
 use super::http::{GuestArray, char_array, string};
@@ -91,7 +91,7 @@ pub(super) fn link<T: 'static>(
             let Some(entry) = directory_entry("", &name) else {
                 return Ok(None);
             };
-            javawc::wasm::archive_runtime::web::encode_jar_entry(&mut address, &entry);
+            unjw::wasm::archive_runtime::web::encode_jar_entry(&mut address, &entry);
             let Some(path) = Url::parse(&address, release).ok().and_then(|url| url.local_path()) else {
                 return Ok(None);
             };
@@ -106,7 +106,7 @@ pub(super) fn link<T: 'static>(
         Import::MountedJarResource.name(),
         |mut caller: Caller<'_, T>, base: GuestArray, name: GuestArray| {
             let mut address = format!("jar:{}!/", string(&mut caller, &base)?);
-            javawc::wasm::archive_runtime::web::encode_jar_entry(&mut address, &string(&mut caller, &name)?);
+            unjw::wasm::archive_runtime::web::encode_jar_entry(&mut address, &string(&mut caller, &name)?);
             char_array(&mut caller, &base, address.encode_utf16())
         },
     )?;
@@ -136,8 +136,8 @@ pub(super) fn link<T: 'static>(
             else {
                 return Ok((None, None, None, None));
             };
-            let (scheme, path) = if let Some(path) = archive.strip_prefix("javawc:") {
-                ("javawc".to_owned(), path)
+            let (scheme, path) = if let Some(path) = archive.strip_prefix("unjw:") {
+                ("unjw".to_owned(), path)
             } else if let Some(path) = archive.strip_prefix("nested:") {
                 ("nested".to_owned(), path)
             } else if let Ok(url) = Url::parse(archive, release) {
@@ -224,7 +224,7 @@ pub(super) fn link<T: 'static>(
                     .filter(|name| !name.ends_with('/'))
                     .map(|name| {
                         let address =
-                            javawc::wasm::archive_runtime::web::resource_address(None, &name);
+                            unjw::wasm::archive_runtime::web::resource_address(None, &name);
                         char_array(&mut caller, &input, address.encode_utf16())
                     })
                     .transpose();
@@ -493,14 +493,14 @@ fn parse_authority(
 // to the compiler's class path keys without opening any host paths.
 fn web_loader_root(url: &Url<'_>, release: i32) -> String {
     if url.query.is_none()
-        && let Some(member) = url.path.strip_prefix("javawc:/deployment!/")
+        && let Some(member) = url.path.strip_prefix("unjw:/deployment!/")
         && let Some(path) = decode_path(member)
         && (path == "WEB-INF/classes/"
             || path
                 .strip_prefix("WEB-INF/lib/")
                 .is_some_and(|file| !file.contains('/') && file.ends_with(".jar")))
     {
-        return javawc::wasm::archive_runtime::web::deployment_address(Some(&path));
+        return unjw::wasm::archive_runtime::web::deployment_address(Some(&path));
     }
     loader_root(url, release)
 }
@@ -536,7 +536,7 @@ fn directory_address(url: &Url<'_>) -> Option<String> {
     let Some(entry) = decode_path(member).and_then(|name| directory_entry("", &name)) else {
         return Some(String::new());
     };
-    Some(javawc::wasm::archive_runtime::web::resource_address(
+    Some(unjw::wasm::archive_runtime::web::resource_address(
         Some(&archive),
         &entry,
     ))
@@ -544,7 +544,7 @@ fn directory_address(url: &Url<'_>) -> Option<String> {
 
 fn directory_origin(archive: &str) -> Option<&str> {
     archive
-        .strip_prefix("javawc:/deployment/")
+        .strip_prefix("unjw:/deployment/")
         .filter(|name| name.ends_with('/'))
 }
 
@@ -685,7 +685,7 @@ fn unescape_path(path: &str, jar_release: Option<i32>) -> std::result::Result<St
                         if ch.is_ascii() || ch.len_utf16() != 1 {
                             return None;
                         }
-                        javawc::java::identifier::digit_value(ch as i32, release, 16)
+                        unjw::java::identifier::digit_value(ch as i32, release, 16)
                     })
                     .ok_or(EscapeError::InvalidHex)
             };

@@ -6,7 +6,7 @@ use hyper::{
     Method, StatusCode,
     header::{self, HeaderValue},
 };
-use javawc::wasm::archive_runtime::{
+use unjw::wasm::archive_runtime::{
     self as abi, Import,
     web::{File, Resources},
 };

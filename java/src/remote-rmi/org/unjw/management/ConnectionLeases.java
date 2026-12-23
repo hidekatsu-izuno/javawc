@@ -1,4 +1,4 @@
-package org.javawc.management;
+package org.unjw.management;
 
 import java.rmi.dgc.VMID;
 import java.rmi.server.ObjID;

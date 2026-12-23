@@ -3,7 +3,7 @@
 # Arguments after the expected provider are forwarded to archive conversion.
 set -euo pipefail
 cd "$(dirname "$0")/.."
-cli=${JAVAWC_CLI:-target/debug/javawc-cli}
+cli=${UNJW_CLI:-target/debug/unjw}
 provider=${1:-matrix}
 if (( $# )); then shift; fi
 work=$(mktemp -d)
@@ -39,10 +39,10 @@ case "$provider" in
     *) echo "unknown provider: $provider" >&2; exit 2 ;;
 esac
 
-cat >"$work/jwc.config.json" <<'JSON'
+cat >"$work/unjw.config.json" <<'JSON'
 {"wasm":["--enable-opentelemetry"],"run":["--enable-opentelemetry"]}
 JSON
-config=(--config "$work/jwc.config.json")
+config=(--config "$work/unjw.config.json")
 "$cli" wasm --command --java-version 25 "$work/app.war" -o "$work/application.wasm"
 "$cli" wasm --command --java-version 25 "${config[@]}" "$work/app.war" -o "$work/runtime.wasm"
 for mode in application runtime; do

@@ -10,7 +10,7 @@ use indexmap::IndexMap;
 use memchr::memmem::Finder;
 
 use super::Failure;
-use javawc::wasm::archive_runtime::MultipartConfig;
+use unjw::wasm::archive_runtime::MultipartConfig;
 
 const HEADER_LIMIT: usize = 512;
 const PART_LIMIT: usize = 50;

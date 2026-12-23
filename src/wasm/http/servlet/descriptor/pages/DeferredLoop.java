@@ -1,5 +1,5 @@
 // Compiled once for a WAR containing deferred JSTL loop variables.
-package javawc.pages;
+package unjw.pages;
 
 import jakarta.el.ELContext;
 import jakarta.el.ExpressionFactory;

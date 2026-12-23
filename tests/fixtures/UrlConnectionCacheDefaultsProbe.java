@@ -47,7 +47,7 @@ public final class UrlConnectionCacheDefaultsProbe {
     }
 
     public static void main(String[] args) throws Exception {
-        URL file = new URL("file:/javawc-cache-defaults");
+        URL file = new URL("file:/unjw-cache-defaults");
         URL http = new URL("http://localhost:18080/cache-defaults");
         URL jar = UrlConnectionCacheDefaultsProbe.class.getResource("UrlConnectionCacheDefaultsProbe.class");
         URL custom = new URL("cache-test", "localhost", -1, "/test", new URLStreamHandler() {

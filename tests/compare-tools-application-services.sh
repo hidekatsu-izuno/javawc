@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 cd "$(dirname "$0")/.."
-java=${JAVAWC_REFERENCE_JAVA:-java}
+java=${UNJW_REFERENCE_JAVA:-java}
 version=$("$java" -XshowSettings:properties -version 2>&1 | awk '/java.specification.version =/ {print $3}')
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
@@ -55,6 +55,6 @@ for name in details plugin unused; do
     jar cf "$work/libs/$name.jar" -C "$work/classes/example.$name" .
 done
 "$java" --module-path "$work/app.jar" -m example.app "$work/libs" >"$work/ref"
-target/debug/javawc-cli run --java-version "$version" --module-path "$work/empty" --allow-dir "$work/libs::/libs" "$work/app.jar" -- /libs >"$work/out" || { cat "$work/out"; exit 1; }
+target/debug/unjw run --java-version "$version" --module-path "$work/empty" --allow-dir "$work/libs::/libs" "$work/app.jar" -- /libs >"$work/out" || { cat "$work/out"; exit 1; }
 diff -u "$work/ref" "$work/out"
 echo "PASS ToolsApplicationServices (Java $version)"

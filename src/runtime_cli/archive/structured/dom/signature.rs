@@ -5,7 +5,7 @@ mod imports;
 mod keys;
 
 use canonical::Canonical;
-use javawc::wasm::archive_runtime::xml_signature as ds;
+use unjw::wasm::archive_runtime::xml_signature as ds;
 use keys::KeyInfo;
 use openssl::{
     base64,

@@ -10,7 +10,7 @@ use std::{
 };
 
 use indexmap::{IndexMap, IndexSet};
-use javawc::wasm::archive_runtime::{self as abi, Import, document as doc};
+use unjw::wasm::archive_runtime::{self as abi, Import, document as doc};
 use wasmtime::{
     Caller, EqRef, ExternRef, Linker, Result, Rooted, StructRef, Val, ensure, error::Context,
 };

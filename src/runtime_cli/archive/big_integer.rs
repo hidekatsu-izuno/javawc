@@ -4,7 +4,7 @@ mod prime;
 
 use std::borrow::Cow;
 
-use javawc::wasm::archive_runtime::{self as abi, Import, big_integer as op};
+use unjw::wasm::archive_runtime::{self as abi, Import, big_integer as op};
 use openssl::bn::{BigNum, BigNumContext, BigNumRef};
 use wasmtime::{Caller, ExternRef, Linker, Result, error::Context};
 

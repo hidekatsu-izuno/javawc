@@ -20,7 +20,7 @@ pub(super) fn scratch(location: &Location) -> Result<File> {
         let mut fs = Filesystem::default();
         let (dir, path) = fs.location(location.clone())?;
         let parent = path.rfind('/').map_or("", |i| &path[..=i]);
-        let name = format!("{parent}.javawc-{:032x}.tmp", u128::from_ne_bytes(random));
+        let name = format!("{parent}.unjw-{:032x}.tmp", u128::from_ne_bytes(random));
         let mut view = fs.view();
         let fd = view
             .open_at(

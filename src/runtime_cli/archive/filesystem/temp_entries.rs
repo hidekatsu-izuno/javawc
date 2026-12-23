@@ -2,7 +2,7 @@
 
 mod classic;
 
-use javawc::wasm::{
+use unjw::wasm::{
     SYSTEM_PROPERTY_ENV_PREFIX,
     archive_runtime::{
         Import, MODULE,

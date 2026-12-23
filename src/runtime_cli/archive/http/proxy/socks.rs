@@ -11,7 +11,7 @@ use tokio::{
 use wasmtime_wasi_http::Error;
 
 use super::Endpoint;
-use javawc::wasm::archive_runtime::url_connection as op;
+use unjw::wasm::archive_runtime::url_connection as op;
 
 #[derive(Debug)]
 pub(in crate::runtime_cli::archive::http) struct Failure(

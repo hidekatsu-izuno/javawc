@@ -1,4 +1,4 @@
-//! One browser session owns one JavaWC store. Only the server chooses an entry.
+//! One browser session owns one unjw store. Only the server chooses an entry.
 mod canvas;
 mod gradient;
 use super::{
@@ -17,7 +17,7 @@ use hyper::{
     service::service_fn,
 };
 use hyper_util::rt::TokioIo;
-use javawc::wasm::archive_runtime as abi;
+use unjw::wasm::archive_runtime as abi;
 use openssl::{base64, sha};
 use std::{
     convert::Infallible,
@@ -76,7 +76,7 @@ pub(super) fn entry(bytes: &[u8]) -> Result<Option<String>> {
 pub(super) fn headless(environment: &mut Vec<(String, String)>, enabled: bool) {
     let property = format!(
         "{}java.awt.headless",
-        javawc::wasm::SYSTEM_PROPERTY_ENV_PREFIX
+        unjw::wasm::SYSTEM_PROPERTY_ENV_PREFIX
     );
     environment.retain(|(k, _)| k != &property);
     environment.push((property, enabled.to_string()));
@@ -239,7 +239,7 @@ async fn respond(
                 output,
             };
             let worker = std::thread::Builder::new()
-                .name("javawc-display".into())
+                .name("unjw-display".into())
                 .stack_size(8 * 1024 * 1024)
                 .spawn(move || {
                     let _permit = permit;

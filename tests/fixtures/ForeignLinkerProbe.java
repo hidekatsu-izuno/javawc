@@ -27,7 +27,7 @@ public class ForeignLinkerProbe implements SymbolLookup {
         System.out.println(chain.find("one").isPresent());
         System.out.println(chain.findOrThrow("two").address());
         try { chain.findOrThrow("other"); } catch (NoSuchElementException e) { System.out.println(e); }
-        System.out.println(SymbolLookup.loaderLookup().find("javawc_no_such_symbol").isEmpty());
-        System.out.println(linker.defaultLookup().find("javawc_no_such_symbol").isEmpty());
+        System.out.println(SymbolLookup.loaderLookup().find("unjw_no_such_symbol").isEmpty());
+        System.out.println(linker.defaultLookup().find("unjw_no_such_symbol").isEmpty());
     }
 }

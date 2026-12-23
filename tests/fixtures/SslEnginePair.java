@@ -13,7 +13,7 @@ public class SslEnginePair {
     }
 
     static SSLContext context(String resource) throws Exception {
-        char[] password = "javawc-fixture".toCharArray();
+        char[] password = "unjw-fixture".toCharArray();
         KeyStore keys = KeyStore.getInstance("PKCS12");
         try (InputStream input = SslEnginePair.class.getResourceAsStream(resource)) {
             keys.load(input, password);

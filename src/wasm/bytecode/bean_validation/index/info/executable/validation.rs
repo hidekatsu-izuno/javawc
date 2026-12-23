@@ -90,7 +90,7 @@ pub(in crate::wasm::bytecode::bean_validation) fn entry<R: Read + Seek>(
     c.push(W::Call(virtual_call_from(
         engine,
         B(Engine),
-        "javawcInvoke",
+        "unjwInvoke",
         INVOKE_SCAN,
         l,
     )?));

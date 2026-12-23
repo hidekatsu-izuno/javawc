@@ -11,7 +11,7 @@ import java.util.regex.PatternSyntaxException;
 
 public final class FileSystemsProbe {
     public static class ExtraProvider extends FileSystemProvider {
-        public String getScheme() { return "javawc-test"; }
+        public String getScheme() { return "unjw-test"; }
         public FileSystem newFileSystem(URI uri, Map<String, ?> env) { throw new UnsupportedOperationException(); }
         public FileSystem getFileSystem(URI uri) { return FileSystems.getDefault(); }
         public Path getPath(URI uri) { return Paths.get("extra"); }
@@ -38,7 +38,7 @@ public final class FileSystemsProbe {
     }
 
     public static final class DuplicateProvider extends ExtraProvider {
-        public String getScheme() { return "JAVAWC-TEST"; }
+        public String getScheme() { return "UNJW-TEST"; }
     }
 
     public static void main(String[] args) throws IOException {

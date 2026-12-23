@@ -84,10 +84,10 @@ impl Class {
             Provider => "javax/sql/rowset/spi/SyncProvider",
             FactoryError => "javax/sql/rowset/spi/SyncFactoryException",
             ProviderError => "javax/sql/rowset/spi/SyncProviderException",
-            ProviderImpl => "javawc/internal/SyncProvider",
-            ResolverImpl => "javawc/internal/SyncResolver",
-            Reader => "javawc/internal/RowSetReader",
-            Writer => "javawc/internal/RowSetWriter",
+            ProviderImpl => "unjw/internal/SyncProvider",
+            ResolverImpl => "unjw/internal/SyncResolver",
+            Reader => "unjw/internal/RowSetReader",
+            Writer => "unjw/internal/RowSetWriter",
         }
     }
     pub(super) fn parent(self) -> Builtin {

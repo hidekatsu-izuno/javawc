@@ -11,7 +11,7 @@ pub(super) struct Context<'a> {
     pub location: Option<&'a [String; 4]>,
 }
 use crate::runtime_cli::archive::big_integer::digit;
-use javawc::wasm::archive_runtime::message_format as abi;
+use unjw::wasm::archive_runtime::message_format as abi;
 
 const QUOTE: u16 = b'\'' as u16;
 const OPEN: u16 = b'{' as u16;
@@ -459,7 +459,7 @@ impl Choice {
             } else {
                 let inclusive = (bound - bound.round_ties_even()).abs()
                     < (lower - lower.round_ties_even()).abs();
-                let mut label = javawc::wasm::archive_runtime::floating_text_for_release(
+                let mut label = unjw::wasm::archive_runtime::floating_text_for_release(
                     (if inclusive { *bound } else { lower }).to_bits() as i64,
                     true,
                     release as u16,

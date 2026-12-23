@@ -14,7 +14,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use javawc::wasm::archive_runtime::{self as abi, Import, future::*, http_layout};
+use unjw::wasm::archive_runtime::{self as abi, Import, future::*, http_layout};
 use tokio::sync::Notify;
 use wasmtime::{
     AsContextMut, Caller, EqRef, Extern, ExternRef, Linker, OwnedRooted, Result, RootScope, Rooted,

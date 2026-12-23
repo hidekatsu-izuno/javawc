@@ -4,10 +4,10 @@ cd "$(dirname "$0")/.."
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 export LC_ALL=C.UTF-8
-cli=target/debug/javawc-cli
+cli=target/debug/unjw
 javac --release 8 -encoding UTF-8 -Xlint:-options -d "$work/classes" tests/fixtures/DefaultCodecProbe.java
 jar cfe "$work/app.jar" DefaultCodecProbe -C "$work/classes" .
-if (( $# == 0 )); then set -- "${JAVAWC_REFERENCE_JAVA:-java}"; fi
+if (( $# == 0 )); then set -- "${UNJW_REFERENCE_JAVA:-java}"; fi
 for java in "$@"; do
     version=$("$java" -XshowSettings:properties -version 2>&1 |
         awk '/java.specification.version =/ { sub(/^1\./, "", $3); print $3 }')

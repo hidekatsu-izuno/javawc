@@ -1,6 +1,6 @@
 //! Request-time lookup of a servlet's programmatically configured multipart options.
 
-use javawc::wasm::archive_runtime::{Import, MODULE, MultipartConfig};
+use unjw::wasm::archive_runtime::{Import, MODULE, MultipartConfig};
 use wasmtime::{Caller, EqRef, Func, Linker, OwnedRooted, Result, Rooted, TypedFunc};
 
 use super::{Host, string};

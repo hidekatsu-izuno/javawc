@@ -1,6 +1,6 @@
 //! Exclusive java.io.File temporary entries over the archive's preopened directories.
 
-use javawc::wasm::archive_runtime::{
+use unjw::wasm::archive_runtime::{
     Import, MODULE,
     filesystem::{path_io, temporary as abi},
 };
@@ -125,7 +125,7 @@ fn exclusive(location: Location) -> i32 {
 
 #[cfg(not(target_os = "linux"))]
 fn exclusive(location: Location) -> i32 {
-    use javawc::wasm::archive_runtime::filesystem::mutation;
+    use unjw::wasm::archive_runtime::filesystem::mutation;
     match location.mutate(None, 0, mutation::CREATE) {
         1 => path_io::OK,
         0 => path_io::ALREADY_EXISTS,

@@ -10,7 +10,7 @@ pub(super) fn initialize(runtime: &Runtime, release: i32) {
         let units: Vec<_> = path.encode_utf16().collect();
         let bytes = filesystem::read_bytes(runtime, &units, release).ok()?;
         let text: Vec<_> = bytes.into_iter().map(u16::from).collect();
-        let (entries, _) = javawc::java::properties::Lines::new(release >= 11).feed(&text, true);
+        let (entries, _) = unjw::java::properties::Lines::new(release >= 11).feed(&text, true);
         let mut types = HashMap::new();
         for (key, value) in entries
             .into_iter()
@@ -53,7 +53,7 @@ pub(super) fn name<'a>(runtime: &'a Runtime, path: &str, release: i32) -> Option
     if let Some(Some(table)) = runtime.url_mime_types.get() {
         return table.get(&ext).map(String::as_str);
     }
-    javawc::java::mime_types::lookup(&ext, release)
+    unjw::java::mime_types::lookup(&ext, release)
 }
 
 pub(super) fn prefix(units: &[u16], release: i32) -> Option<&'static str> {

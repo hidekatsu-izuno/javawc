@@ -1,6 +1,6 @@
 //! PNG source-band selection operates on raster samples before color conversion.
 use super::*;
-use javawc::wasm::archive_runtime::image_storage::{
+use unjw::wasm::archive_runtime::image_storage::{
     GRAY_ALPHA8, GRAY_ALPHA16, GRAY_INDEXED, GRAY2, GRAY4,
 };
 

@@ -215,7 +215,7 @@ fn table<const WIDTH: usize>(bytes: &mut &'static [u8]) -> &'static [[u8; WIDTH]
 #[cfg(test)]
 mod tests {
     use super::*;
-    use javawc::wasm::archive_runtime::break_iterator as abi;
+    use unjw::wasm::archive_runtime::break_iterator as abi;
 
     #[test]
     fn checkpoint_restores_only_the_discarded_suffix() {

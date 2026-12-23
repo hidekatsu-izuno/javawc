@@ -206,7 +206,7 @@ pub(super) fn invoke(
     max_locals: &mut u16,
 ) -> Result<()> {
     use super::Sink;
-    const INCLUDE: &str = "javawc/internal/PageIncludeResponse";
+    const INCLUDE: &str = "unjw/internal/PageIncludeResponse";
     const PRINT: &str = "java/io/PrintWriter";
     const CAPTURE: &str = "java/io/StringWriter";
     let captured = !matches!(sink, Sink::Response);

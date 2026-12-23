@@ -1,7 +1,7 @@
 <taglib xmlns="https://jakarta.ee/xml/ns/jakartaee" version="4.0">
   <tlib-version>1.0</tlib-version>
   <short-name>app</short-name>
-  <uri>urn:javawc:functions</uri>
+  <uri>urn:unjw:functions</uri>
   <tag>
     <name>greet</name>
     <tag-class>fixture.PageGreeting</tag-class>

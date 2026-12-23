@@ -1,5 +1,5 @@
 //! Arc2D uses positive counterclockwise angles in a y-down frame.
-use javawc::wasm::archive_runtime::arc::*;
+use unjw::wasm::archive_runtime::arc::*;
 
 fn normalized(a: f64) -> f64 {
     let r = a % 360.0;

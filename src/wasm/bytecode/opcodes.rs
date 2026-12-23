@@ -22,7 +22,7 @@ use wasm_encoder::{BlockType, Instruction as W, ValType};
 use crate::wasm::bytecode::Code;
 const I: ValType = ValType::I32;
 const R: ValType = PAYLOAD;
-const DECODE: &str = "$javawc$decodeOpcode";
+const DECODE: &str = "$unjw$decodeOpcode";
 const RAW: &str = "(I)Ljava/lang/classfile/Opcode;";
 
 #[derive(Clone, Copy, PartialEq, Eq)]

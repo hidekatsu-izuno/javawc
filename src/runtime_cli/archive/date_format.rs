@@ -5,7 +5,7 @@ mod parse;
 
 use std::{collections::HashMap, sync::OnceLock};
 
-use javawc::wasm::archive_runtime::{
+use unjw::wasm::archive_runtime::{
     Import, MODULE,
     zoned_date_time::pattern::{CalendarLabels, DayPeriods},
 };
@@ -65,7 +65,7 @@ pub(super) fn preferred_zone(
     zones: [Option<&'static str>; 2],
     matches: impl Fn(&str) -> bool,
 ) -> Option<(usize, &'static str, Option<i64>)> {
-    use javawc::wasm::archive_runtime::zoned_date_time::pattern::zone_names;
+    use unjw::wasm::archive_runtime::zoned_date_time::pattern::zone_names;
     let language = tag.split('-').next().unwrap_or(tag);
     for (index, zone) in zones.into_iter().enumerate() {
         let Some(zone) = zone else { continue };
@@ -219,7 +219,7 @@ pub(super) fn link<T: 'static>(
                     let mut runs = message_format::attributes::runs(&caller, &handle)?;
                     program.render_fields(value, field, Some(&live), |id, start, end| {
                         runs.add(
-                            javawc::wasm::archive_runtime::message_format::DATE_BASE + id as usize,
+                            unjw::wasm::archive_runtime::message_format::DATE_BASE + id as usize,
                             start,
                             end,
                             0,
@@ -744,16 +744,16 @@ pub(super) struct Symbols {
 impl Symbols {
     pub(super) fn time_names(
         &'static self,
-    ) -> javawc::wasm::archive_runtime::zoned_date_time::pattern::Names<'static> {
+    ) -> unjw::wasm::archive_runtime::zoned_date_time::pattern::Names<'static> {
         let names = |index: usize, base: &'static [&'static str]| {
             self.time_names
                 .as_ref()
                 .and_then(|data| data[index].as_deref())
                 .unwrap_or(base)
         };
-        javawc::wasm::archive_runtime::zoned_date_time::pattern::Names {
+        unjw::wasm::archive_runtime::zoned_date_time::pattern::Names {
             locale_tag: self.tag,
-            week: javawc::wasm::archive_runtime::chrono::week::Rule::new(
+            week: unjw::wasm::archive_runtime::chrono::week::Rule::new(
                 ((self.first_day + 5) % 7 + 1) as i32,
                 self.min_days as i32,
             )

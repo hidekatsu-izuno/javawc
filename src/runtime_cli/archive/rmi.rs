@@ -12,7 +12,7 @@ use super::{
     http::{GuestArray, char_array, units},
 };
 use crate::runtime_cli::http_io::{GuestBytes, bytes_array};
-use javawc::wasm::archive_runtime::{self as abi, Import};
+use unjw::wasm::archive_runtime::{self as abi, Import};
 use std::time::Duration;
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
@@ -406,7 +406,7 @@ fn write_stub(
         b"\x00\x0aUnicastRef".to_vec()
     };
     let mut encoded = Vec::new();
-    javawc::java::append_modified_utf8(&mut encoded, host);
+    unjw::java::append_modified_utf8(&mut encoded, host);
     data.extend(
         u16::try_from(encoded.len())
             .map_err(|_| MARSHAL)?
@@ -453,7 +453,7 @@ fn read_stub(bytes: &[u8]) -> Option<(Vec<u16>, i32, bool)> {
 fn static_stub(bytes: &[u8]) -> Option<(Vec<u16>, Option<Vec<u16>>)> {
     let mut desc = bytes.strip_prefix(b"\x73\x72")?;
     let length = u16::from_be_bytes(desc.split_off(..2)?.try_into().ok()?);
-    let name = javawc::java::modified_utf8(desc.split_off(..usize::from(length))?).ok()?;
+    let name = unjw::java::modified_utf8(desc.split_off(..usize::from(length))?).ok()?;
     if !String::from_utf16(&name).ok()?.ends_with("_Stub") {
         return None;
     }
@@ -510,7 +510,7 @@ fn reference_with_flag(mut bytes: &[u8], flag: u8) -> Option<(Vec<u16>, i32, [u8
             .or_else(|| data.strip_prefix(b"\x00\x0bUnicastRef2\x00"))?
     };
     let length = usize::from(u16::from_be_bytes(data.split_off(..2)?.try_into().ok()?));
-    let host = javawc::java::modified_utf8(data.split_off(..length)?).ok()?;
+    let host = unjw::java::modified_utf8(data.split_off(..length)?).ok()?;
     let port = i32::from_be_bytes(data.split_off(..4)?.try_into().ok()?);
     if host.is_empty()
         || host.contains(&0)
@@ -531,7 +531,7 @@ fn reference_with_flag(mut bytes: &[u8], flag: u8) -> Option<(Vec<u16>, i32, [u8
 fn encode_name(name: Vec<u16>) -> Vec<u8> {
     let mut args = Vec::new();
     let mut key = Vec::new();
-    javawc::java::append_modified_utf8(&mut key, name);
+    unjw::java::append_modified_utf8(&mut key, name);
     if let Ok(n) = u16::try_from(key.len()) {
         args.push(0x74);
         args.extend(n.to_be_bytes());
@@ -720,7 +720,7 @@ fn decode(mut bytes: &[u8]) -> Option<Vec<Vec<u16>>> {
             }
             _ => return None,
         };
-        values.push(javawc::java::modified_utf8(bytes.split_off(..length)?).ok()?);
+        values.push(unjw::java::modified_utf8(bytes.split_off(..length)?).ok()?);
     }
     bytes.is_empty().then_some(values)
 }
@@ -739,7 +739,7 @@ fn proxy_parts(bytes: &[u8]) -> Option<(Vec<Vec<u16>>, &[u8])> {
     let mut names = Vec::new();
     for _ in 0..count {
         let n = u16::from_be_bytes(bytes.split_off(..2)?.try_into().ok()?) as usize;
-        let interface = javawc::java::modified_utf8(bytes.split_off(..n)?).ok()?;
+        let interface = unjw::java::modified_utf8(bytes.split_off(..n)?).ok()?;
         if interface.is_empty() || names.contains(&interface) {
             return None;
         }
@@ -765,14 +765,14 @@ fn application_factory(mut bytes: &[u8]) -> Option<Vec<u16>> {
     }
     let mut endpoint = data.strip_prefix(b"\x00\x0bUnicastRef2\x01")?;
     let len = u16::from_be_bytes(endpoint.split_off(..2)?.try_into().ok()?);
-    let host = javawc::java::modified_utf8(endpoint.split_off(..usize::from(len))?).ok()?;
+    let host = unjw::java::modified_utf8(endpoint.split_off(..usize::from(len))?).ok()?;
     let port = i32::from_be_bytes(endpoint.try_into().ok()?);
     if host.is_empty() || host.contains(&0) || !(1..=65535).contains(&port) {
         return None;
     }
     let mut desc = bytes.strip_prefix(b"\x73\x72")?;
     let length = u16::from_be_bytes(desc.split_off(..2)?.try_into().ok()?);
-    javawc::java::modified_utf8(desc.split_off(..usize::from(length))?).ok()
+    unjw::java::modified_utf8(desc.split_off(..usize::from(length))?).ok()
 }
 
 fn ref_token(host: &[u16], port: i32, id: &[u8; 22]) -> Option<Vec<u8>> {

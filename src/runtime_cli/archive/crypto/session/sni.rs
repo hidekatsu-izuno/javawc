@@ -5,7 +5,7 @@ use crate::runtime_cli::archive::object::{Payload as _, PayloadAllocator};
 use std::fmt::Write;
 
 use crate::runtime_cli::archive::regex::CompleteMatch;
-use javawc::wasm::archive_runtime::{self as abi, Import, crypto as jca};
+use unjw::wasm::archive_runtime::{self as abi, Import, crypto as jca};
 use wasmtime::{
     ArrayRef, ArrayRefPre, Caller, ExternRef, Linker, Result, Rooted, StructRef, Val,
     error::Context,

@@ -12,8 +12,8 @@ use wasmtime_wasi::{
 
 use super::http_host::HostState;
 
-pub(super) const COMPONENT_INTERFACE: &str = "javawc:runtime/unix-filesystem@0.1.0";
-pub(super) const CORE_MODULE: &str = "javawc:runtime/unix-filesystem";
+pub(super) const COMPONENT_INTERFACE: &str = "unjw:runtime/unix-filesystem@0.1.0";
+pub(super) const CORE_MODULE: &str = "unjw:runtime/unix-filesystem";
 
 pub(super) fn mounts(wasi: &mut impl WasiFilesystemView) -> wasmtime::Result<Vec<(String, Dir)>> {
     let mut view = wasi.filesystem();

@@ -2,7 +2,7 @@
 # Only the generated code and resources should cross the javac boundary.
 set -euo pipefail
 cd "$(dirname "$0")/.."
-jwc="$PWD/target/debug/jwc-cli"
+unjw="$PWD/target/debug/unjw"
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 cd "$work"
@@ -51,7 +51,7 @@ public class Main {
     }
 }
 JAVA
-cat >jwc.config.json <<'JSON'
+cat >unjw.config.json <<'JSON'
 {
   "project": {"name":"app","mainClass":"Main"},
   "devDependencies": {
@@ -62,8 +62,8 @@ cat >jwc.config.json <<'JSON'
   "build":{"repositories":["repo"],"targets":["jar","wasm"]}
 }
 JSON
-"$jwc" build --offline
-test -s jwc.processors.lock
+"$unjw" build --offline
+test -s unjw.processors.lock
 test ! -d build/lib
 jar tf build/app.jar >entries
 grep '^Generated.class$' entries
@@ -71,9 +71,9 @@ grep '^generated.txt$' entries
 if grep -E 'demo/Tool|tool-only|Generated.java' entries; then exit 1; fi
 java -jar build/app.jar >expected
 grep -qx ok77 expected
-"$jwc" run --allow-dir "" build/app.wasm >actual
+"$unjw" run --allow-dir "" build/app.wasm >actual
 diff -u expected actual
-sed -i '/not-needed-at-build-time/d;s/\]},$/\]}/' jwc.config.json
-"$jwc" test --java-version 17 --allow-dir "" build/app.jar >actual
+sed -i '/not-needed-at-build-time/d;s/\]},$/\]}/' unjw.config.json
+"$unjw" test --java-version 17 --allow-dir "" build/app.jar >actual
 diff -u expected actual
 echo 'PASS annotation processing and runtime isolation'

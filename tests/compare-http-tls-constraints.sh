@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 cd "$(dirname "$0")/.."
-cli=${JAVAWC_CLI:-target/debug/javawc-cli}
+cli=${UNJW_CLI:-target/debug/unjw}
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 javac --release 11 -Xlint:-options -d "$work/classes" tests/fixtures/{SslEnginePair,SslConstraintsProbe,SslCertificateConstraintsProbe,HttpTlsConstraintsProbe}.java
@@ -16,7 +16,7 @@ keytool -importcert -noprompt -alias loopback -file "$work/classes/ca.pem" \
     -keystore "$work/trust.p12" -storetype PKCS12 -storepass changeit
 jar cfe "$work/probe.jar" HttpTlsConstraintsProbe -C "$work/classes" . -C "$work" cert.pem
 peer=(python3 tests/fixtures/http_route_pool.py --tls "$work/cert.pem" "$work/key.pem" --dh src/wasm/archive_runtime/ffdhe/2048.pem --)
-if (( $# == 0 )); then set -- "${JAVAWC_REFERENCE_JAVA:-java}"; fi
+if (( $# == 0 )); then set -- "${UNJW_REFERENCE_JAVA:-java}"; fi
 for java in "$@"; do
     version=$("$java" -XshowSettings:properties -version 2>&1 |
         awk '/java.specification.version =/ { print $3 }')

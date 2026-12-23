@@ -2,7 +2,7 @@ import java.util.Arrays;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
-// Run on javawc alone. The reference JVM may exhaust its call stack at these lengths.
+// Run on unjw alone. The reference JVM may exhaust its call stack at these lengths.
 public class RegexLinearBench {
     static void measure(Pattern p, String text, boolean expected) {
         Matcher m = p.matcher(text);

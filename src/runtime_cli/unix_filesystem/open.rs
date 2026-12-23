@@ -1,6 +1,6 @@
 //! POSIX opens relative to the filesystem capabilities granted by WASI.
 
-use javawc::wasm::nio_file_abi as abi;
+use unjw::wasm::nio_file_abi as abi;
 use wasmtime::component::Resource;
 use wasmtime_wasi::filesystem::{Descriptor, Dir};
 

@@ -15,7 +15,7 @@ pub(in crate::runtime_cli) use mapping::{
 
 use std::sync::{Arc, Mutex};
 
-use javawc::wasm::archive_runtime::{
+use unjw::wasm::archive_runtime::{
     Import, MODULE,
     filesystem::{
         channel as abi,

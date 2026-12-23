@@ -1,6 +1,6 @@
 //! Traverse the native pointer path while carrying the currently visible Java references.
 
-use javawc::wasm::archive_runtime::{Import, MODULE, document as doc, json_pointer as abi};
+use unjw::wasm::archive_runtime::{Import, MODULE, document as doc, json_pointer as abi};
 use wasmtime::{Caller, EqRef, ExternRef, Linker, Result, Rooted, StructRef, Val, error::Context};
 
 use super::super::{GuestArray, Handle, Json, Node, data, retained, stored};

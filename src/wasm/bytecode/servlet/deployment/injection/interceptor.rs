@@ -521,9 +521,9 @@ pub(in crate::wasm::bytecode) fn around_invoke<R: Read + Seek>(
     let position = position.unwrap_or(result.len());
     if constructor_checks != 0 {
         let name = [
-            "javawcBeforeConstruction",
-            "javawcAfterConstruction",
-            "javawcAroundConstruction",
+            "unjwBeforeConstruction",
+            "unjwAfterConstruction",
+            "unjwAroundConstruction",
         ][constructor_checks as usize - 1];
         let mut stage = validation::stage(name, vec![], linker)?;
         stage.lifecycle = Some(Lifecycle::AroundConstruct);
@@ -531,10 +531,10 @@ pub(in crate::wasm::bytecode) fn around_invoke<R: Read + Seek>(
         result.insert(position, stage);
     }
     for (name, targets) in [
-        "javawcBefore",
-        "javawcAfter",
-        "javawcAround",
-        "javawcInvalidOverride",
+        "unjwBefore",
+        "unjwAfter",
+        "unjwAround",
+        "unjwInvalidOverride",
     ]
     .into_iter()
     .zip(validated)

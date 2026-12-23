@@ -9,7 +9,7 @@ public class PlatformMappingProbe {
         MBeanServerConnection server = ManagementFactory.getPlatformMBeanServer();
         RuntimeMXBean runtime = ManagementFactory.getPlatformMXBean(server, RuntimeMXBean.class);
         System.out.println(runtime.getInputArguments().equals(ManagementFactory.getRuntimeMXBean().getInputArguments()));
-        String key = "javawc.mxbean.mapping";
+        String key = "unjw.mxbean.mapping";
         System.setProperty(key, "initial");
         Map<String,String> copy = runtime.getSystemProperties();
         System.setProperty(key, "changed");

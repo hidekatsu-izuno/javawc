@@ -2,9 +2,9 @@
 # No provider implementation is installed on the reference classpath.
 set -euo pipefail
 cd "$(dirname "$0")/.."
-cli=${JAVAWC_CLI:-target/debug/javawc-cli}
+cli=${UNJW_CLI:-target/debug/unjw}
 repo=${MAVEN_REPO_LOCAL:-$HOME/.m2/repository}
-api=${JAVAWC_VALIDATION_API:-$repo/jakarta/validation/jakarta.validation-api/3.1.1/jakarta.validation-api-3.1.1.jar}
+api=${UNJW_VALIDATION_API:-$repo/jakarta/validation/jakarta.validation-api/3.1.1/jakarta.validation-api-3.1.1.jar}
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 probe=ValidationSpiProbe
@@ -17,7 +17,7 @@ for mode in resolver service; do
         args=(service)
     fi
     jar cfe "$work/$mode.jar" "$probe" -C "$work/classes" .
-    "${JAVAWC_REFERENCE_JAVA:-java}" -cp "$api:$work/$mode.jar" "$probe" "${args[@]}" >"$work/expected"
+    "${UNJW_REFERENCE_JAVA:-java}" -cp "$api:$work/$mode.jar" "$probe" "${args[@]}" >"$work/expected"
     "$cli" compile --java-version 17 "$work/$mode.jar" -o "$work/$mode.wasm"
     "$cli" run "$work/$mode.wasm" -- "${args[@]}" >"$work/actual"
     diff -u "$work/expected" "$work/actual"

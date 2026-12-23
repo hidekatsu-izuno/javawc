@@ -4,7 +4,7 @@ use hyper::{
     Method, Uri,
     header::{self, HeaderMap},
 };
-use javawc::wasm::archive_runtime as abi;
+use unjw::wasm::archive_runtime as abi;
 use wasmtime_wasi_http::Error;
 
 use super::{super::Runtime, HeaderText, RequestData, http_uri, proxy, url_input};

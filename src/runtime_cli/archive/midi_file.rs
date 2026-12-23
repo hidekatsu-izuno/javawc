@@ -2,7 +2,7 @@
 //! byte array. Only the current message is copied into a new Java byte[].
 use super::http::GuestArray;
 use crate::runtime_cli::http_io::{GuestBytes, bytes_array};
-use javawc::wasm::archive_runtime::{Import, MODULE};
+use unjw::wasm::archive_runtime::{Import, MODULE};
 use wasmtime::{Caller, Linker, Result};
 
 type Header = (i32, i32, i32, i32, i32);

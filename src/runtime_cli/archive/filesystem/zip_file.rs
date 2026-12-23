@@ -7,7 +7,7 @@ use std::{
     sync::{Arc, Mutex, OnceLock},
 };
 
-use javawc::wasm::archive_runtime::{
+use unjw::wasm::archive_runtime::{
     Import, MODULE,
     filesystem::output::NATIVE_CHANNEL,
     jar_manifest::{BASE_FEATURE, BOOT_NESTED_LOOKUP, ManifestIndex, VersionedDirectories, overlay_feature},
@@ -920,7 +920,7 @@ impl Archive {
         }
         let mut original = Vec::new();
         archive.by_index(index)?.read_to_end(&mut original)?;
-        let bytes: Arc<[u8]> = javawc::java::bound_declaration_stub(&original)
+        let bytes: Arc<[u8]> = unjw::java::bound_declaration_stub(&original)
             .map_err(|error| wasmtime::format_err!("invalid embedded class: {error}"))?
             .into();
         let crc = zlib_rs::crc32::crc32(0, &bytes);

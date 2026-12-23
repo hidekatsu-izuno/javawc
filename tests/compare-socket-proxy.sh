@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 set -euo pipefail
 cd "$(dirname "$0")/.."
-cli=${JAVAWC_CLI:-target/debug/javawc-cli}
-java=${JAVAWC_REFERENCE_JAVA:-java}
+cli=${UNJW_CLI:-target/debug/unjw}
+java=${UNJW_REFERENCE_JAVA:-java}
 version=$("$java" -XshowSettings:properties -version 2>&1 |
     awk '/java.specification.version =/ { sub(/^1\./, "", $3); print $3 }')
 work=$(mktemp -d)
@@ -63,7 +63,7 @@ with socket.socket() as listener:
     expected = run(listener, [java, "-jar", work + "/app.jar"])
     actual = run(listener, [cli, "run", work + "/app.wasm", "--"])
     if expected != actual:
-        sys.exit("".join(difflib.unified_diff(expected, actual, "OpenJDK", "javawc")))
+        sys.exit("".join(difflib.unified_diff(expected, actual, "OpenJDK", "unjw")))
     assert run(listener, [cli, "run", work + "/app.wasm", "--"], True) == expected
 PY
 echo "PASS SocketProxyProbe (Java $version)"

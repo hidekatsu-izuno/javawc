@@ -14,6 +14,6 @@ printf '// override' >"$input/override/demo/Generated.java"
 javac --release 25 -d "$work/classes" tests/fixtures/ToolsSourcesProbe.java
 jar cfe "$work/app.jar" ToolsSourcesProbe -C "$work/classes" .
 java -jar "$work/app.jar" "$input" >"$work/expected"
-target/debug/javawc-cli run --java-version 25 --allow-dir "$input::/input" "$work/app.jar" -- /input >"$work/actual"
+target/debug/unjw run --java-version 25 --allow-dir "$input::/input" "$work/app.jar" -- /input >"$work/actual"
 diff -u "$work/expected" "$work/actual"
 echo 'PASS ToolsSourcesProbe'

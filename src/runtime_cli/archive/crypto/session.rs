@@ -12,7 +12,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use javawc::wasm::archive_runtime::{self as abi, Import, crypto as jca};
+use unjw::wasm::archive_runtime::{self as abi, Import, crypto as jca};
 use wasmtime::{
     ArrayRef, ArrayRefPre, Caller, ExternRef, GcHeapOutOfMemory, Linker, OwnedRooted, Result,
     Rooted, StructRef, Val, error::Context,

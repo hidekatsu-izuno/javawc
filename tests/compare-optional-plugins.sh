@@ -2,8 +2,8 @@
 # Optional provider names in a plain JAR class path and both executable Boot layouts.
 set -euo pipefail
 cd "$(dirname "$0")/.."
-cli=$(realpath "${JAVAWC_CLI:-target/debug/javawc-cli}")
-reference=${JAVAWC_REFERENCE_JAVA:-java}
+cli=$(realpath "${UNJW_CLI:-target/debug/unjw}")
+reference=${UNJW_REFERENCE_JAVA:-java}
 version=$("$reference" -XshowSettings:properties -version 2>&1 |
     awk '/java.specification.version =/ {sub(/^1\./, "", $3); print $3}')
 work=$(mktemp -d)
@@ -48,8 +48,8 @@ printf 'Main-Class: %s\nClass-Path: lib/First.jar lib/Second.jar\n' "$main" >man
 jar cfm plain.jar manifest -C app .
 compare plain.jar
 if [[ ${1:-} == --plain ]]; then exit 0; fi
-if [[ -n ${JAVAWC_BOOT_LOADER:-} ]]; then
-    jar xf "$JAVAWC_BOOT_LOADER"
+if [[ -n ${UNJW_BOOT_LOADER:-} ]]; then
+    jar xf "$UNJW_BOOT_LOADER"
 else
     repo=${MAVEN_REPO_LOCAL:-$HOME/.m2/repository}
     tools="$repo/org/springframework/boot/spring-boot-loader-tools/4.2.0/spring-boot-loader-tools-4.2.0.jar"

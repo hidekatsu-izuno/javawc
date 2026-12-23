@@ -26,7 +26,7 @@ use std::{
     sync::{Arc, Mutex},
 };
 
-use javawc::wasm::archive_runtime::{self as abi, Import, crypto as jca};
+use unjw::wasm::archive_runtime::{self as abi, Import, crypto as jca};
 use openssl::{
     pkey::{PKey, Private},
     stack::Stack,

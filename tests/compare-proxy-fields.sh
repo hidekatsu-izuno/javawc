@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 cd "$(dirname "$0")/.."
-cli=${JAVAWC_CLI:-target/debug/javawc-cli}
+cli=${UNJW_CLI:-target/debug/unjw}
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 probes=(ProxyCacheFieldProbe ProxyExecutableReflectionProbe ProxyMethodWriteProbe)
@@ -10,7 +10,7 @@ case ${1:-} in
     --linked) probes=(ProxyCacheFieldProbe); shift ;;
     --runtime) probes=(ProxyExecutableReflectionProbe); shift ;;
 esac
-if (( $# == 0 )); then set -- "${JAVAWC_REFERENCE_JAVA:-java}"; fi
+if (( $# == 0 )); then set -- "${UNJW_REFERENCE_JAVA:-java}"; fi
 for probe in "${probes[@]}"; do
     javac --release 8 -Xlint:-options -d "$work/$probe" "tests/fixtures/$probe.java"
     if [[ $probe == ProxyExecutableReflectionProbe ]]; then

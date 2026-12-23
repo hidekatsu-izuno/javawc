@@ -2,7 +2,7 @@
 
 pub(in crate::runtime_cli::archive::structured::json) mod retained;
 
-use javawc::wasm::archive_runtime::{Import, MODULE, document as doc, json_pointer as abi};
+use unjw::wasm::archive_runtime::{Import, MODULE, document as doc, json_pointer as abi};
 use wasmtime::{Caller, ExternRef, Linker, Result};
 
 use super::{Builder, GuestArray, Json, string};

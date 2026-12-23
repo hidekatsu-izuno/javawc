@@ -37,7 +37,7 @@ pub(super) use zip_file::JarUrlCache;
 
 use std::{borrow::Cow, time::Duration};
 
-use javawc::wasm::archive_runtime::{
+use unjw::wasm::archive_runtime::{
     self as abi, Import,
     filesystem::{ROOT, SEPARATOR, attribute, mutation, text},
 };
@@ -407,7 +407,7 @@ struct Location {
 }
 
 pub(super) fn url_metadata(runtime: &Runtime, path: Option<&[u16]>, operation: i32) -> i64 {
-    use javawc::wasm::archive_runtime::url_connection as op;
+    use unjw::wasm::archive_runtime::url_connection as op;
     let stat = path
         .and_then(|path| Location::resolve(runtime, path, 25))
         .and_then(|location| location.stat(true).ok());
@@ -453,9 +453,9 @@ pub(super) fn read_properties(
     runtime: &Runtime,
     source: Configuration<'_>,
     release: i32,
-    mut accept: impl FnMut(javawc::java::properties::Entry),
+    mut accept: impl FnMut(unjw::java::properties::Entry),
 ) -> std::result::Result<bool, ErrorCode> {
-    let mut lines = javawc::java::properties::Lines::new(release >= 11);
+    let mut lines = unjw::java::properties::Lines::new(release >= 11);
     let mut malformed = false;
     let mut parse = |chunk: Vec<u8>, eof| {
         if !malformed {

@@ -20,6 +20,6 @@ public class TextBlock {
 JAVA
 cp -r "$work/ref" "$work/guest"
 java -jar "$work/app.jar" "$work/ref" >"$work/expected"
-target/debug/javawc-cli run --java-version 25 --allow-dir "$work/guest::/work" "$work/app.jar" -- /work >"$work/actual"
+target/debug/unjw run --java-version 25 --allow-dir "$work/guest::/work" "$work/app.jar" -- /work >"$work/actual"
 diff -u "$work/expected" "$work/actual"
 echo 'PASS ToolsLevelsProbe'

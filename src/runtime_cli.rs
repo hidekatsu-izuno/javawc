@@ -50,7 +50,7 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use javawc::java::{
+use unjw::java::{
     JavaVersion,
     binary_archive::{BinaryArchive, ModuleOptions},
 };
@@ -258,7 +258,7 @@ pub fn run(
                 if key.is_empty() {
                     return Err("-D requires a nonempty property name".into());
                 }
-                let name = format!("{}{key}", javawc::wasm::SYSTEM_PROPERTY_ENV_PREFIX);
+                let name = format!("{}{key}", unjw::wasm::SYSTEM_PROPERTY_ENV_PREFIX);
                 environment.push((name, value.to_owned()));
                 // The launcher properties have their own entries in OpenJDK's startup data.
                 if !matches!(
@@ -343,7 +343,7 @@ pub fn run(
             .collect()
     }));
     let module = module.ok_or_else(crate::cli_config::runtime_help)?;
-    let runtime_arguments = javawc::wasm::archive_runtime::management::RUNTIME_ARGUMENTS_ENV;
+    let runtime_arguments = unjw::wasm::archive_runtime::management::RUNTIME_ARGUMENTS_ENV;
     environment.retain(|(name, _)| name != runtime_arguments);
     if !vm_arguments.is_empty() {
         let value = serde_json::to_string(&vm_arguments).expect("serialize VM input arguments");
@@ -351,14 +351,14 @@ pub fn run(
     }
     let class_path = format!(
         "{}java.class.path",
-        javawc::wasm::SYSTEM_PROPERTY_ENV_PREFIX
+        unjw::wasm::SYSTEM_PROPERTY_ENV_PREFIX
     );
     if !environment.iter().any(|(name, _)| *name == class_path) {
         environment.push((class_path, module.to_string_lossy().into_owned()));
     }
     if inherit_dirs {
         let cwd = std::env::current_dir().map_err(|error| error.to_string())?;
-        let user_dir = format!("{}user.dir", javawc::wasm::SYSTEM_PROPERTY_ENV_PREFIX);
+        let user_dir = format!("{}user.dir", unjw::wasm::SYSTEM_PROPERTY_ENV_PREFIX);
         if !environment.iter().any(|(key, _)| *key == user_dir) {
             environment.push((user_dir, cwd.to_string_lossy().into_owned()));
         }
@@ -371,7 +371,7 @@ pub fn run(
         processes.directory = directories.first().map(|(host, _)| host.clone());
     }
     if !assertion_arguments.is_empty() {
-        use javawc::wasm::archive_runtime::ASSERTION_OPTIONS_ENV;
+        use unjw::wasm::archive_runtime::ASSERTION_OPTIONS_ENV;
 
         let options =
             serde_json::to_string(&assertion_arguments).expect("serialize assertion switches");
@@ -441,7 +441,7 @@ pub fn run(
                 std::mem::take(&mut module_options),
             )?;
             if war && !command && !dev_test {
-                return javawc::wasm::compile_binary_web_archive(
+                return unjw::wasm::compile_binary_web_archive(
                     archive,
                     version,
                     preview,
@@ -449,7 +449,7 @@ pub fn run(
                     remap_javax,
                 );
             }
-            javawc::wasm::compile_binary_command_with_namespace(
+            unjw::wasm::compile_binary_command_with_namespace(
                 archive,
                 version,
                 preview,
@@ -488,7 +488,7 @@ pub fn run(
     let read = |path: &Path| -> Result<Vec<u8>, String> {
         let bytes = read(path)?;
         if keep_assertions {
-            use javawc::wasm::archive_runtime::STRIPPED_ASSERTIONS_SECTION;
+            use unjw::wasm::archive_runtime::STRIPPED_ASSERTIONS_SECTION;
             use wasmparser::{Parser, Payload};
             if Parser::new(0).parse_all(&bytes).any(|payload| {
                 matches!(payload, Ok(Payload::CustomSection(s)) if s.name() == STRIPPED_ASSERTIONS_SECTION)
@@ -502,7 +502,7 @@ pub fn run(
         Ok(bytes)
     };
     let launch_properties = |enabled: bool, environment: &mut Vec<(String, String)>| {
-        use javawc::wasm::{LAUNCH_COMMAND_ENV, LAUNCH_VM_ARGUMENTS_ENV};
+        use unjw::wasm::{LAUNCH_COMMAND_ENV, LAUNCH_VM_ARGUMENTS_ENV};
 
         if enabled {
             let guest_command = std::iter::once(module.as_os_str())
@@ -530,7 +530,7 @@ pub fn run(
         Some(bytes) => bytes,
         None => read(&module)?,
     };
-    let desktop = javawc::wasm::archive_runtime::DESKTOP_SECTION;
+    let desktop = unjw::wasm::archive_runtime::DESKTOP_SECTION;
     if memchr::memmem::find(&app, desktop.as_bytes()).is_some()
         && binary_servlet::section(&app, desktop).is_some()
     {
@@ -567,9 +567,9 @@ pub fn run(
             return Err("--realm requires a Servlet deployment".into());
         }
         let bytes =
-            javawc::wasm::http_component(&app, &handler).map_err(|error| error.to_string())?;
+            unjw::wasm::http_component(&app, &handler).map_err(|error| error.to_string())?;
         launch_properties(
-            javawc::wasm::uses_vm_launch_properties(&bytes),
+            unjw::wasm::uses_vm_launch_properties(&bytes),
             &mut environment,
         );
         return serve_embedded(
@@ -601,7 +601,7 @@ pub fn run(
                 );
             }
             launch_properties(
-                javawc::wasm::uses_vm_launch_properties(&bytes),
+                unjw::wasm::uses_vm_launch_properties(&bytes),
                 &mut environment,
             );
             let cache = open_cache();
@@ -622,9 +622,9 @@ pub fn run(
         if !preloads.is_empty() && libraries.is_empty() {
             return Err("--module for web execution requires a split deployment".into());
         }
-        let core = javawc::wasm::binary_servlet_component_core(&bytes);
+        let core = unjw::wasm::binary_servlet_component_core(&bytes);
         launch_properties(
-            javawc::wasm::uses_vm_launch_properties(core.unwrap_or(&bytes)),
+            unjw::wasm::uses_vm_launch_properties(core.unwrap_or(&bytes)),
             &mut environment,
         );
         let binary = core.is_some() || binary_servlet::routes(&bytes).is_some();
@@ -640,7 +640,7 @@ pub fn run(
         if !binary && https_redirect.is_some() {
             return Err("--https-redirect-origin requires a binary Servlet deployment".into());
         }
-        if realm.is_some() && !binary && !javawc::wasm::is_servlet_component(&bytes) {
+        if realm.is_some() && !binary && !unjw::wasm::is_servlet_component(&bytes) {
             return Err("--realm requires a Servlet deployment".into());
         }
         return serve_embedded(
@@ -663,7 +663,7 @@ pub fn run(
         if !processes.programs.is_empty() {
             return Err("--allow-process requires an embedded Java archive command".into());
         }
-        let shared = javawc::wasm::is_shared_component(&app);
+        let shared = unjw::wasm::is_shared_component(&app);
         let needs_linking = shared || !preloads.is_empty();
         if needs_linking {
             let dependencies = preloads
@@ -675,14 +675,14 @@ pub fn run(
                 .map(|(name, bytes)| (*name, bytes.as_slice()))
                 .collect();
             app = if shared {
-                javawc::wasm::link_shared_components(&app, &dependencies)
+                unjw::wasm::link_shared_components(&app, &dependencies)
             } else {
-                javawc::wasm::link_components(&app, &dependencies)
+                unjw::wasm::link_components(&app, &dependencies)
             }
             .map_err(|error| error.to_string())?;
         }
         launch_properties(
-            javawc::wasm::uses_vm_launch_properties(&app),
+            unjw::wasm::uses_vm_launch_properties(&app),
             &mut environment,
         );
         return embedded_status(component_host::run(
@@ -749,7 +749,7 @@ fn is_web_deployment(bytes: &[u8]) -> bool {
     if Parser::is_core_wasm(bytes) {
         return memchr::memmem::find(
             bytes,
-            javawc::wasm::archive_runtime::SERVLET_SECTION.as_bytes(),
+            unjw::wasm::archive_runtime::SERVLET_SECTION.as_bytes(),
         )
         .is_some()
             && binary_servlet::routes(bytes).is_some();
@@ -757,7 +757,7 @@ fn is_web_deployment(bytes: &[u8]) -> bool {
     if !Parser::is_component(bytes) {
         return false;
     }
-    if javawc::wasm::is_servlet_component(bytes) {
+    if unjw::wasm::is_servlet_component(bytes) {
         return true;
     }
     // Only public HTTP handlers select server mode, never nested components.
@@ -864,7 +864,7 @@ impl Temporary {
     fn create(bytes: &[u8]) -> std::io::Result<Self> {
         for attempt in 0.. {
             let path =
-                std::env::temp_dir().join(format!("javawc-{}-{attempt}.wasm", std::process::id()));
+                std::env::temp_dir().join(format!("unjw-{}-{attempt}.wasm", std::process::id()));
             let mut file = match fs::File::create_new(&path) {
                 Ok(file) => file,
                 Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,

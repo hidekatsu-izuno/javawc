@@ -1,5 +1,5 @@
-# Run from the checkout with a Windows build of javawc-cli.
-param([string]$Cli = "target\debug\javawc-cli.exe")
+# Run from the checkout with a Windows build of unjw.
+param([string]$Cli = "target\debug\unjw.exe")
 $ErrorActionPreference = "Stop"
 $work = New-Item -ItemType Directory -Path (Join-Path ([IO.Path]::GetTempPath()) ([guid]::NewGuid()))
 try {

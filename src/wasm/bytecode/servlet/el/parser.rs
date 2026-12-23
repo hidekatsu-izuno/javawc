@@ -6,7 +6,7 @@ const PARSER: Builtin = Builtin::Servlet(ElParser);
 const CHARACTER: Builtin = Builtin::Wrapper(Primitive::Char);
 const STR: Builtin = Builtin::String;
 const SB: Builtin = Builtin::StringBuilder;
-const NODE_DESC: &str = "()Ljavawc/internal/ElNode;";
+const NODE_DESC: &str = "()Lunjw/internal/ElNode;";
 const ARGS_DESC: &str = "()Ljava/util/ArrayList;";
 
 // ElParser fields: 0=src, 1=pos, 2=len, 3=fnMapper, 4=varMapper, 5=hasDynamic, 6=ternaryDepth

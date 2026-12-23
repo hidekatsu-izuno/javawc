@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
 set -euo pipefail
 cd "$(dirname "$0")/.."
-cli=${JAVAWC_CLI:-target/debug/javawc-cli}
+cli=${UNJW_CLI:-target/debug/unjw}
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
-if (( $# == 0 )); then set -- "${JAVAWC_REFERENCE_JAVA:-java}"; fi
+if (( $# == 0 )); then set -- "${UNJW_REFERENCE_JAVA:-java}"; fi
 probe=ImageIoTiffProbe
 javac --release 11 -d "$work/bands" tests/fixtures/ImageTiff{Bands,Destination,Gray,Lazy,Palette}Probe.java
 jar cfe "$work/lazy.jar" ImageTiffLazyProbe -C "$work/bands" ImageTiffLazyProbe.class

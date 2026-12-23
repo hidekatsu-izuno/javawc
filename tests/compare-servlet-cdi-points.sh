@@ -2,9 +2,9 @@
 # Instance.Handle is available from CDI 4. Keep Weld outside the application archive.
 set -euo pipefail
 cd "$(dirname "$0")/.."
-cli=${JAVAWC_CLI:-target/debug/javawc-cli}
+cli=${UNJW_CLI:-target/debug/unjw}
 repo=${MAVEN_REPO_LOCAL:-$HOME/.m2/repository}
-weld=${JAVAWC_WELD:-$repo/org/jboss/weld/se/weld-se-shaded/6.0.3.Final/weld-se-shaded-6.0.3.Final.jar}
+weld=${UNJW_WELD:-$repo/org/jboss/weld/se/weld-se-shaded/6.0.3.Final/weld-se-shaded-6.0.3.Final.jar}
 tomcat="$repo/org/apache/tomcat/embed/tomcat-embed-core/11.0.27/tomcat-embed-core-11.0.27.jar"
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
@@ -31,7 +31,7 @@ javac --release 17 -cp "$classes:$tomcat:$weld" -d "$work/ref" "$work/Reference.
 java -cp "$work/ref:$classes:$tomcat:$weld" Reference >"$work/reference"
 jar cf "$work/points.war" -C "$work/app" .
 "$cli" compile "$work/points.war" -o "$work/points.wasm"
-JAVAWC_STARTUP_TIMEOUT=${JAVAWC_STARTUP_TIMEOUT:-300} JAVAWC_REQUEST_TIMEOUT=${JAVAWC_REQUEST_TIMEOUT:-300} \
+UNJW_STARTUP_TIMEOUT=${UNJW_STARTUP_TIMEOUT:-300} UNJW_REQUEST_TIMEOUT=${UNJW_REQUEST_TIMEOUT:-300} \
 python3 tests/fixtures/serve_injection.py "$cli" "$work/points.wasm" >"$work/actual"
 diff -u "$work/reference" "$work/actual"
 echo "PASS CDI injection points"

@@ -25,7 +25,7 @@ pub(in crate::wasm::bytecode) enum Operation {
 impl Operation {
     runtime_methods! {
         [pub(super) fn] class,_name,_descriptor=>Self;
-        (ZipSystem,"javawcZipChildren",CHILDREN)=>Self::Index,
+        (ZipSystem,"unjwZipChildren",CHILDREN)=>Self::Index,
         (ZipProvider,"newDirectoryStream",OPEN_DIR)=>Self::Open,
         (ZipDirectory,"iterator",CURSOR)=>Self::Iterator,
         (ZipDirectory,"close","()V")=>Self::Close,
@@ -58,7 +58,7 @@ impl Operation {
 
 pub(super) fn children<R: Read + Seek>(l: &mut Linker<R>) -> Result<u32> {
     let caller = l.classes.load_builtin(FILE);
-    virtual_call_from(caller, FILE, "javawcZipChildren", CHILDREN, l)
+    virtual_call_from(caller, FILE, "unjwZipChildren", CHILDREN, l)
 }
 
 fn index<R: Read + Seek>(l: &mut Linker<R>, c: &mut Vec<W<'static>>) -> Result<Vec<ValType>> {

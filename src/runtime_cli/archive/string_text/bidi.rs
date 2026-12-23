@@ -1,6 +1,6 @@
 //! Resolve UTF-16 once per paragraph. Java exposes runs in logical order.
 use super::*;
-use javawc::wasm::archive_runtime::bidi as op;
+use unjw::wasm::archive_runtime::bidi as op;
 use std::fmt::Write;
 use unicode_bidi::{BidiClass::*, Level, bidi_class, utf16::ParagraphBidiInfo};
 use wasmtime::ExternRef;

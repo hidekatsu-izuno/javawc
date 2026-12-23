@@ -4,13 +4,13 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
-cli=target/debug/javawc-cli
+cli=target/debug/unjw
 sources=(tests/fixtures/JaxpFactorySelectionProbe.java)
 javac --release 8 -Xlint:-options -d "$work/base" "${sources[@]}"
 jar cfe "$work/base.jar" JaxpFactorySelectionProbe -C "$work/base" .
 javac --release 11 -Xlint:-options -d "$work/modern" "${sources[@]}" tests/fixtures/JaxpDefaultFactoryProbe.java
 jar cfe "$work/modern.jar" JaxpDefaultFactoryProbe -C "$work/modern" .
-if (($# == 0)); then set -- "${JAVAWC_REFERENCE_JAVA:-java}"; fi
+if (($# == 0)); then set -- "${UNJW_REFERENCE_JAVA:-java}"; fi
 for java in "$@"; do
     settings=$("$java" -XshowSettings:properties -version 2>&1)
     version=$(awk '/java.specification.version =/ { sub(/^1\./, "", $3); print $3 }' <<<"$settings")

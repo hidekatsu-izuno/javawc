@@ -85,7 +85,7 @@ if __name__ == "__main__":
             command = args.command
             options = ["--ipp-uri", url]
             if args.config:
-                config = args.output / "jwc.config.json"
+                config = args.output / "unjw.config.json"
                 config.write_text(json.dumps({command[1]: options}))
                 options = ["--config", str(config)]
             result = subprocess.run(command[:2] + options + command[2:])

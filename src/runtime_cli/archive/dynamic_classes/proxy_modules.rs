@@ -4,7 +4,7 @@ mod updates;
 
 use std::{collections::HashMap, mem};
 
-use javawc::{
+use unjw::{
     java::module_descriptor::ParsedModule,
     wasm::{
         archive_runtime::module_access::{Catalogue, MODULE_ID, MODULE_LOADER, MODULE_NAME},

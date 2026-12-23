@@ -20,6 +20,6 @@ for mode in standard custom lookup delegated; do
     esac
     javac --release 17 -cp "$api" -d "$work/$mode" "$work/$main.java"
     jar cfe "$work/$mode.jar" "$main" -C "$work/$mode" .
-    target/debug/javawc-cli wasm --java-version 25 "$work/$mode.jar" -o "$work/$mode.wasm"
+    target/debug/unjw wasm --java-version 25 "$work/$mode.jar" -o "$work/$mode.wasm"
     printf '%s %s bytes\n' "$mode" "$(wc -c <"$work/$mode.wasm")"
 done

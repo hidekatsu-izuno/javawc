@@ -95,7 +95,7 @@ impl Method {
         (TimerTask, "run", "()V") => Self::TaskRun,
         (TimerTask, "cancel", "()Z") => Self::TaskCancel,
         (TimerTask, "scheduledExecutionTime", "()J") => Self::TaskTime,
-        (TimerEntry, "compareTo", "(Ljava/lang/Object;)I" | "(Ljavawc/internal/TimerEntry;)I") => Self::EntryCompare(descriptor == "(Ljava/lang/Object;)I"),
+        (TimerEntry, "compareTo", "(Ljava/lang/Object;)I" | "(Lunjw/internal/TimerEntry;)I") => Self::EntryCompare(descriptor == "(Ljava/lang/Object;)I"),
         (TimerWorker, "enqueue", ENQUEUE) => Self::Enqueue,
         (TimerWorker, "cancel", "()V") => Self::WorkerCancel,
         (TimerWorker, "stopAccepting", "()V") => Self::WorkerStop,

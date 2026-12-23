@@ -12,15 +12,15 @@ use super::http_host::HostState;
 use mapping::{Mapping, PAGE_SIZE};
 use perf_data::CounterName;
 
-pub(super) const CORE_MODULE: &str = "javawc:runtime/native-memory";
-pub(super) const COMPONENT_INTERFACE: &str = "javawc:runtime/native-memory@0.1.0";
-pub(super) const MAPPED_MODULE: &str = "javawc:runtime/mapped-memory";
-pub(super) const MAPPED_INTERFACE: &str = "javawc:runtime/mapped-memory@0.1.0";
-pub(super) const METRICS_MODULE: &str = "javawc:runtime/system-metrics";
-pub(super) const METRICS_INTERFACE: &str = "javawc:runtime/system-metrics@0.1.0";
-pub(super) const FILE_MAPPING_INTERFACE: &str = "javawc:runtime/file-mapping@0.1.0";
-pub(super) const PERF_MODULE: &str = "javawc:runtime/perf-data";
-pub(super) const PERF_INTERFACE: &str = "javawc:runtime/perf-data@0.1.0";
+pub(super) const CORE_MODULE: &str = "unjw:runtime/native-memory";
+pub(super) const COMPONENT_INTERFACE: &str = "unjw:runtime/native-memory@0.1.0";
+pub(super) const MAPPED_MODULE: &str = "unjw:runtime/mapped-memory";
+pub(super) const MAPPED_INTERFACE: &str = "unjw:runtime/mapped-memory@0.1.0";
+pub(super) const METRICS_MODULE: &str = "unjw:runtime/system-metrics";
+pub(super) const METRICS_INTERFACE: &str = "unjw:runtime/system-metrics@0.1.0";
+pub(super) const FILE_MAPPING_INTERFACE: &str = "unjw:runtime/file-mapping@0.1.0";
+pub(super) const PERF_MODULE: &str = "unjw:runtime/perf-data";
+pub(super) const PERF_INTERFACE: &str = "unjw:runtime/perf-data@0.1.0";
 
 #[derive(Default)]
 pub(super) struct Memory {

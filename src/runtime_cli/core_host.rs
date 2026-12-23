@@ -11,7 +11,7 @@ use std::{
 };
 
 use anyhow::{Context, Result, bail};
-use javawc::wasm::foreign_upcalls;
+use unjw::wasm::foreign_upcalls;
 use wasmtime::{Caller, Extern, Linker, Store, Val, ValType};
 use wasmtime_wasi::{
     WasiCtx,
@@ -46,18 +46,18 @@ pub(super) struct Host {
 pub(super) fn requires_runtime(bytes: &[u8]) -> bool {
     use wasmparser::{Parser, Payload};
     Parser::is_core_wasm(bytes)
-        && (javawc::wasm::uses_thread_scheduler(bytes)
-            || javawc::wasm::uses_core_process_exit(bytes)
+        && (unjw::wasm::uses_thread_scheduler(bytes)
+            || unjw::wasm::uses_core_process_exit(bytes)
             || Parser::new(0)
                 .parse_all(bytes)
                 .map_while(std::result::Result::ok)
                 .any(|payload| match payload {
-                    Payload::CustomSection(s) if s.name() == javawc::wasm::split::SECTION => true,
+                    Payload::CustomSection(s) if s.name() == unjw::wasm::split::SECTION => true,
                     Payload::ImportSection(section) => {
                         section.into_imports().flatten().any(|item| {
                             matches!(
                                 item.module,
-                                javawc::wasm::archive_runtime::MODULE
+                                unjw::wasm::archive_runtime::MODULE
                                     | unix_filesystem::CORE_MODULE
                                     | heap::CORE_MODULE
                                     | finalization::MODULE
@@ -76,12 +76,12 @@ pub(super) fn requires_runtime(bytes: &[u8]) -> bool {
                                     | container_metrics::CORE_MODULE
                                     | foreign_upcalls::MODULE
                                     | terminal_echo::CORE_MODULE
-                                    | javawc::wasm::signals::MODULE
+                                    | unjw::wasm::signals::MODULE
                             )
                         })
                     }
                     Payload::CustomSection(section) => {
-                        section.name() == javawc::wasm::archive_runtime::COMMAND_SECTION
+                        section.name() == unjw::wasm::archive_runtime::COMMAND_SECTION
                     }
                     _ => false,
                 }))
@@ -106,11 +106,11 @@ impl<'a> Preloads<'a> {
     }
 
     pub fn inspect(&mut self, core: &[u8]) -> bool {
-        let mut properties = javawc::wasm::uses_vm_launch_properties(core);
+        let mut properties = unjw::wasm::uses_vm_launch_properties(core);
         for (name, path) in self.paths {
             // Leave read errors to the loader with its original context.
             if let Ok(bytes) = std::fs::read(path) {
-                properties = properties || javawc::wasm::uses_vm_launch_properties(&bytes);
+                properties = properties || unjw::wasm::uses_vm_launch_properties(&bytes);
                 self.inspected.insert(name, bytes);
             }
         }
@@ -221,7 +221,7 @@ pub(super) fn run(
     };
     let scheduler = std::iter::once(bytes)
         .chain(preloads.iter().map(|(_, bytes)| bytes.as_slice()))
-        .any(javawc::wasm::uses_thread_scheduler);
+        .any(unjw::wasm::uses_thread_scheduler);
     let java_traces = std::iter::once(bytes)
         .chain(preloads.iter().map(|(_, bytes)| bytes.as_slice()))
         .any(|bytes| super::archive::stack_trace::section(bytes).is_some());
@@ -233,8 +233,8 @@ pub(super) fn run(
         super::archive::link(&mut linker, runtime, Some(wasi))?;
         link_system(
             &mut linker,
-            javawc::wasm::uses_core_process_exit(bytes)
-                || preloads.iter().any(|(_, bytes)| javawc::wasm::uses_core_process_exit(bytes)),
+            unjw::wasm::uses_core_process_exit(bytes)
+                || preloads.iter().any(|(_, bytes)| unjw::wasm::uses_core_process_exit(bytes)),
         )?;
     }
     let host = host(path, arguments, directories, environment, processes, bytes, cache)?;
@@ -313,7 +313,7 @@ pub(super) fn invoke_entry<T: 'static>(
 ) -> Result<()> {
     let resolver = instance.get_func(
         &mut store,
-        javawc::wasm::dynamic_class::RESOLVE_ARCHIVE_CLASS,
+        unjw::wasm::dynamic_class::RESOLVE_ARCHIVE_CLASS,
     );
     runtime(store.data_mut()).archive_class_resolver = resolver;
     if invoke.is_some()

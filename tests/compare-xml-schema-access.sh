@@ -3,7 +3,7 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
-cli=target/debug/javawc-cli
+cli=target/debug/unjw
 mkdir "$work/data"
 echo '<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema"><xs:element name="n" type="xs:integer"/></xs:schema>' >"$work/data/child.xsd"
 sed 's/<xs:schema /<xs:schema targetNamespace="urn:child" /' "$work/data/child.xsd" >"$work/data/named.xsd"

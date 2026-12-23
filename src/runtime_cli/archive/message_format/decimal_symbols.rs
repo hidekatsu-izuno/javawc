@@ -3,7 +3,7 @@
 use crate::runtime_cli::MutexExt;
 use std::sync::Mutex;
 
-use javawc::wasm::archive_runtime::{Import, MODULE};
+use unjw::wasm::archive_runtime::{Import, MODULE};
 use wasmtime::{Caller, ExternRef, Linker, Result, error::Context};
 
 use super::{GuestArray, Handle, Object, char_array, locale, number, units};
@@ -131,7 +131,7 @@ pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
             let previous = {
                 let mut symbols = state(&caller, &reference)?.lock_unpoisoned();
                 if set != 0
-                    && key == javawc::wasm::archive_runtime::decimal_format::INTERNATIONAL_CURRENCY
+                    && key == unjw::wasm::archive_runtime::decimal_format::INTERNATIONAL_CURRENCY
                 {
                     let raw = value.as_ref().map(|code| String::from_utf16_lossy(code));
                     if let Some(code) = raw.as_deref()

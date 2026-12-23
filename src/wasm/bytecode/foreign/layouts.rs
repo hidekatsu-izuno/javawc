@@ -29,7 +29,7 @@ macro_rules! primitives{
         const TYPES:&[Info]=&[$(Info{
             p:$kind,name:$name,size:$size,
             interface:concat!("java/lang/foreign/ValueLayout$Of",stringify!($kind)),
-            implementation:concat!("javawc/internal/",stringify!($kind),"Layout"),
+            implementation:concat!("unjw/internal/",stringify!($kind),"Layout"),
             interfaces:&[Builtin::Foreign(Of($kind))],
             get:concat!("(Ljava/lang/foreign/ValueLayout$Of", stringify!($kind), ";J)",$desc),
             set:concat!("(Ljava/lang/foreign/ValueLayout$Of", stringify!($kind), ";J",$desc,")V"),

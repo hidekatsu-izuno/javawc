@@ -2,7 +2,7 @@
 
 mod mime;
 
-use javawc::wasm::archive_runtime::{
+use unjw::wasm::archive_runtime::{
     self as abi, Import,
     filesystem::{SEPARATOR, attribute, path},
 };
@@ -153,7 +153,7 @@ pub(super) fn link<T: 'static>(
 }
 
 fn attribute_mask(query: &str, write: bool) -> i32 {
-    use javawc::wasm::archive_runtime::filesystem::path_attributes::*;
+    use unjw::wasm::archive_runtime::filesystem::path_attributes::*;
     let (view, fields) = query.split_once(':').unwrap_or(("basic", query));
     let allowed = match view {
         "basic" => BASIC,

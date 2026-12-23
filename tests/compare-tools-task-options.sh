@@ -25,7 +25,7 @@ public class Answer {
 JAVA
 done
 java -jar "$work/app.jar" "$work/ref" >"$work/expected"
-target/debug/javawc-cli run --java-version 25 --allow-dir "$work/guest::/work" "$work/app.jar" -- /work >"$work/actual"
+target/debug/unjw run --java-version 25 --allow-dir "$work/guest::/work" "$work/app.jar" -- /work >"$work/actual"
 diff -u "$work/expected" "$work/actual"
 echo 'public class Invoke { public static void main(String[] a) { System.out.println(Answer.value()); } }' >"$work/Invoke.java"
 javac --release 25 -cp "$work/ref/out" -d "$work/runner" "$work/Invoke.java"
@@ -35,6 +35,6 @@ done
 java -jar "$work/ref.jar" >"$work/expected"
 java -jar "$work/guest.jar" >"$work/actual"
 diff -u "$work/expected" "$work/actual"
-target/debug/javawc-cli run --java-version 25 "$work/guest.jar" >"$work/actual"
+target/debug/unjw run --java-version 25 "$work/guest.jar" >"$work/actual"
 diff -u "$work/expected" "$work/actual"
 echo 'PASS ToolsTaskOptionsProbe'

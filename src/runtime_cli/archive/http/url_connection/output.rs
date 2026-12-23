@@ -5,7 +5,7 @@ mod streaming;
 
 use super::*;
 use crate::runtime_cli::http_tls::legacy::ReadGate;
-use javawc::wasm::archive_runtime::url_output as output;
+use unjw::wasm::archive_runtime::url_output as output;
 
 pub(in crate::runtime_cli::archive::http) use streaming::Source;
 pub(super) use streaming::{Framing, Job};

@@ -3,7 +3,7 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
-cli=target/debug/javawc-cli
+cli=target/debug/unjw
 javac --release 25 -g -d "$work/probe" tests/fixtures/{ClassTransformProbe,TransformInput}.java
 mv "$work/probe/TransformInput.class" "$work/probe/input.bin"
 jar cfe "$work/probe.jar" ClassTransformProbe -C "$work/probe" .

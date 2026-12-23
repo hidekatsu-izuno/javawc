@@ -11,14 +11,14 @@ import subprocess
 import sys
 
 cmd = sys.argv[1:]
-if "javawc_image" not in cmd or "javawc_native" not in cmd:
+if "unjw_image" not in cmd or "unjw_native" not in cmd:
     os.execvp(cmd[0], cmd)
 
 # Layout in native.rs and archive/services.rs. Keep the control strict if
 # the registries grow, since selecting the wrong slots invalidates the result.
 flags, system, shared, base = 5, 28, 73, 18
 subgroups = (13, 11, 9, 14)  # management, image I/O, regex, structured data
-source = Path(os.environ["JAVAWC_NATIVE_SELECTION"])
+source = Path(os.environ["UNJW_NATIVE_SELECTION"])
 plan = bytearray(source.read_bytes())
 if len(plan) != flags + system + shared + sum(subgroups) + base:
     sys.exit("native group layout changed: update the control in native-group-size.py")
@@ -34,7 +34,7 @@ plan[offset:] = bytes([1]) * base
 control = source.with_name("control.groups")
 control.write_bytes(plan)
 output = Path(next(a.removeprefix("--emit=link=") for a in cmd if a.startswith("--emit=link=")))
-subprocess.run(cmd, env=dict(os.environ, JAVAWC_NATIVE_SELECTION=str(control)), check=True)
+subprocess.run(cmd, env=dict(os.environ, UNJW_NATIVE_SELECTION=str(control)), check=True)
 before = output.stat().st_size
 subprocess.run(cmd, check=True)
 after = output.stat().st_size

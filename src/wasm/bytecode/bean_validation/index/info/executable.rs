@@ -443,7 +443,7 @@ pub(in crate::wasm::bytecode::bean_validation) fn emit<R: Read + Seek>(
     let lookup = static_call(
         class,
         B(DescriptorImpl),
-        "javawcExecutableDescriptor",
+        "unjwExecutableDescriptor",
         LOOKUP,
         l,
     )?;

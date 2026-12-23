@@ -279,10 +279,10 @@ pub(super) fn partition(bytes: &[u8], mut plan: Plan) -> Result<Output> {
     table_section.table(dispatch);
     exports.export(TABLE, e::ExportKind::Table, table);
     for n in 0..tables.len() as u32 {
-        exports.export(&format!("javawc.split.t{n}"), e::ExportKind::Table, n);
+        exports.export(&format!("unjw.split.t{n}"), e::ExportKind::Table, n);
     }
     for n in 0..tags.len() as u32 {
-        exports.export(&format!("javawc.split.e{n}"), e::ExportKind::Tag, n);
+        exports.export(&format!("unjw.split.e{n}"), e::ExportKind::Tag, n);
     }
     let mut exported = HashSet::new();
     let mut libraries = vec![];
@@ -298,7 +298,7 @@ pub(super) fn partition(bytes: &[u8], mut plan: Plan) -> Result<Output> {
         let mut imp = e::ImportSection::new();
         for (n, (&i, v)) in r.functions.iter_mut().enumerate() {
             *v = n as u32;
-            let name = format!("javawc.split.f{i}");
+            let name = format!("unjw.split.f{i}");
             if exported.insert(name.clone()) {
                 exports.export(&name, e::ExportKind::Func, i);
             }
@@ -306,17 +306,17 @@ pub(super) fn partition(bytes: &[u8], mut plan: Plan) -> Result<Output> {
         }
         for (n, (&i, v)) in r.globals.iter_mut().enumerate() {
             *v = n as u32;
-            let name = format!("javawc.split.g{i}");
+            let name = format!("unjw.split.g{i}");
             if exported.insert(name.clone()) {
                 exports.export(&name, e::ExportKind::Global, i);
             }
             imp.import(HOST, &name, globals[i as usize]);
         }
         for (n, &t) in tags.iter().enumerate() {
-            imp.import(HOST, &format!("javawc.split.e{n}"), t);
+            imp.import(HOST, &format!("unjw.split.e{n}"), t);
         }
         for (n, &t) in tables.iter().enumerate() {
-            imp.import(HOST, &format!("javawc.split.t{n}"), t);
+            imp.import(HOST, &format!("unjw.split.t{n}"), t);
         }
         imp.import(HOST, TABLE, dispatch);
         lib.section(&imp);

@@ -2,7 +2,7 @@
 
 use std::env::consts::{DLL_PREFIX, DLL_SUFFIX};
 
-use javawc::wasm::{
+use unjw::wasm::{
     SYSTEM_PROPERTY_ENV_PREFIX,
     archive_runtime::{Import, MODULE, filesystem, native_library as abi},
 };

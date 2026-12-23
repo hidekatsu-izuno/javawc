@@ -9,7 +9,7 @@ mod types;
 use std::{borrow::Cow, io};
 
 use fastxml::event::XmlEvent;
-use javawc::wasm::archive_runtime::sax as abi;
+use unjw::wasm::archive_runtime::sax as abi;
 
 use grammar::{Content, Grammar};
 

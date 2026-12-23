@@ -8,8 +8,8 @@ for probe in JmxOpenValueProbe JmxOpenRecordProbe; do
     if [[ $probe == JmxOpenRecordProbe && $release -lt 21 ]]; then continue; fi
     javac --release "$release" -Xlint:-options -d "$work/$probe" "tests/fixtures/$probe.java"
     jar cfe "$work/app.jar" "$probe" -C "$work/$probe" .
-    "${JAVAWC_REFERENCE_JAVA:-java}" -jar "$work/app.jar" >"$work/expected"
-    target/debug/javawc-cli run --java-version "$release" "$work/app.jar" >"$work/actual"
+    "${UNJW_REFERENCE_JAVA:-java}" -jar "$work/app.jar" >"$work/expected"
+    target/debug/unjw run --java-version "$release" "$work/app.jar" >"$work/actual"
     diff -u "$work/expected" "$work/actual"
     echo "PASS ${probe} (Java $release)"
 done

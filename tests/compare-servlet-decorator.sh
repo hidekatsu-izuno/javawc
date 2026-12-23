@@ -2,12 +2,12 @@
 # Compare Weld's enabled decorators with a WAR containing application classes only.
 set -euo pipefail
 cd "$(dirname "$0")/.."
-cli=${JAVAWC_CLI:-target/debug/javawc-cli}
+cli=${UNJW_CLI:-target/debug/unjw}
 repo=${MAVEN_REPO_LOCAL:-$HOME/.m2/repository}
-weld=${JAVAWC_WELD:-$repo/org/jboss/weld/se/weld-se-shaded/6.0.3.Final/weld-se-shaded-6.0.3.Final.jar}
+weld=${UNJW_WELD:-$repo/org/jboss/weld/se/weld-se-shaded/6.0.3.Final/weld-se-shaded-6.0.3.Final.jar}
 tomcat="$repo/org/apache/tomcat/embed/tomcat-embed-core/11.0.27/tomcat-embed-core-11.0.27.jar"
-legacy="${JAVAWC_TOMCAT9:-$repo/org/apache/tomcat/embed/tomcat-embed-core/9.0.118/tomcat-embed-core-9.0.118.jar}"
-legacy+=":${JAVAWC_CDI2:-$repo/javax/enterprise/cdi-api/2.0.SP1/cdi-api-2.0.SP1.jar}"
+legacy="${UNJW_TOMCAT9:-$repo/org/apache/tomcat/embed/tomcat-embed-core/9.0.118/tomcat-embed-core-9.0.118.jar}"
+legacy+=":${UNJW_CDI2:-$repo/javax/enterprise/cdi-api/2.0.SP1/cdi-api-2.0.SP1.jar}"
 legacy+=":$repo/javax/annotation/javax.annotation-api/1.2/javax.annotation-api-1.2.jar"
 legacy+=":$repo/javax/inject/javax.inject/1/javax.inject-1.jar"
 work=$(mktemp -d)
@@ -97,7 +97,7 @@ for mode in missing multiple unrelated finalmethod finalclass; do
     fi
     jar cf "$work/invalid.war" -C "$work/jakarta" .
     if "$cli" compile "$work/invalid.war" -o "$work/invalid.wasm" >"$work/compiler-error" 2>&1; then
-        echo "javawc accepted $mode decorator" >&2
+        echo "unjw accepted $mode decorator" >&2
         exit 1
     fi
     grep -Fq "$diagnostic" "$work/compiler-error"

@@ -44,7 +44,7 @@ printf 'true\ntrue\nZETA\nZETA-end\n' >>"$work/expected"
     done
 } >"$web/check.jsp"
 jar cf "$work/app.war" -C "$work/app" .
-cli=target/debug/javawc-cli
+cli=target/debug/unjw
 "$cli" wasm "$work/app.war" -o "$work/app.wasm"
 python3 tests/fixtures/serve_injection.py "$cli" "$work/app.wasm" /compare >"$work/actual"
 diff -u "$work/expected" "$work/actual"

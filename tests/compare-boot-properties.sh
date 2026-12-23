@@ -2,8 +2,8 @@
 set -euo pipefail
 loader=$(realpath "${1:?supply the path to spring-boot-loader.jar}")
 cd "$(dirname "$0")/.."
-cli=${JAVAWC_CLI:-target/debug/javawc-cli}
-reference=${JAVAWC_REFERENCE_JAVA:-java}
+cli=${UNJW_CLI:-target/debug/unjw}
+reference=${UNJW_REFERENCE_JAVA:-java}
 version=$("$reference" -XshowSettings:properties -version 2>&1 |
     awk '/java.specification.version =/ {print $3}')
 work=$(mktemp -d)
@@ -33,11 +33,11 @@ MANIFEST
 compare manifest "two words" ""
 cat >"$classes/loader.properties" <<'PROPERTIES'
 # Continuations and escapes are interpreted by Properties.load
-jwc.probe=PropertiesProbe
-loader.main=${jwc.probe}$Override
+unjw.probe=PropertiesProbe
+loader.main=${unjw.probe}$Override
 loader.args = replaced
-loader.args : hello  ${jwc.probe} \
-       \u65e5\u672c\t${jwc.missing:fallback}
+loader.args : hello  ${unjw.probe} \
+       \u65e5\u672c\t${unjw.missing:fallback}
 PROPERTIES
 compare classes arg "two words"
 # Reuse one Wasm artifact for each launch. The runtime must not retain
@@ -61,26 +61,26 @@ compare_overrides() {
 }
 compare_overrides env 'LOADER_ARGS=  env  args  '
 compare_overrides aliases 'LOADER_ARGS=upper' 'loader_args=underscore' 'loader.args=exact'
-compare_overrides property 'LOADER_ARGS=env' '-Dloader.args=flag ${jwc.probe} ${jwc.value:default}' JWC_VALUE=value
-compare_overrides nested '-Dloader.args=${jwc.unknown:${jwc.probe}} ${prefix.${jwc.key:k}:fallback}' -Dprefix.k=resolved
+compare_overrides property 'LOADER_ARGS=env' '-Dloader.args=flag ${unjw.probe} ${unjw.value:default}' UNJW_VALUE=value
+compare_overrides nested '-Dloader.args=${unjw.unknown:${unjw.probe}} ${prefix.${unjw.key:k}:fallback}' -Dprefix.k=resolved
 compare_overrides empty -Dloader.args=
 compare_overrides export -Dloader.system=true -Dloader.args=ignored
 compare_overrides reset
-compare_overrides literal '-Dloader.args=${jwc.key:default} ${jwc.key:${suffix}} ${jwc.key:other}' \
-    -Djwc.key=short -Djwc.key:default=literal -Dsuffix=env 'JWC_KEY:ENV=environment'
-compare_overrides expanded '-Dloader.args=${jwc.key} ${jwc.straße}' \
-    '-Djwc.key=${jwc.key:next}' -Djwc.key:next=done JWC_STRASSE=street
-cycle=('-Dloader.args=${jwc.key}' '-Djwc.key=${jwc.key:next}' '-Djwc.key:next=${jwc.key}')
+compare_overrides literal '-Dloader.args=${unjw.key:default} ${unjw.key:${suffix}} ${unjw.key:other}' \
+    -Dunjw.key=short -Dunjw.key:default=literal -Dsuffix=env 'UNJW_KEY:ENV=environment'
+compare_overrides expanded '-Dloader.args=${unjw.key} ${unjw.straße}' \
+    '-Dunjw.key=${unjw.key:next}' -Dunjw.key:next=done UNJW_STRASSE=street
+cycle=('-Dloader.args=${unjw.key}' '-Dunjw.key=${unjw.key:next}' '-Dunjw.key:next=${unjw.key}')
 if (cd "$work" && "$reference" "${cycle[@]}" -jar classes.jar) >"$work/reference" 2>&1; then
     echo 'Expected PropertiesLauncher to reject a circular placeholder' >&2
     exit 1
 fi
-grep -q 'IllegalArgumentException: .*jwc.key' "$work/reference"
+grep -q 'IllegalArgumentException: .*unjw.key' "$work/reference"
 if "$cli" run "${cycle[@]}" "$work/app.wasm" >"$work/actual" 2>&1; then
-    echo 'Expected javawc to reject a circular placeholder' >&2
+    echo 'Expected unjw to reject a circular placeholder' >&2
     exit 1
 fi
-grep -q 'recursive launcher property jwc.key' "$work/actual"
+grep -q 'recursive launcher property unjw.key' "$work/actual"
 echo "PASS PropertiesLauncher circular placeholder (Java $version)"
 
 # Direct JAR runs select the entry point and class path before linking.
@@ -95,30 +95,30 @@ compare_direct entry classes LOADER_MAIN=invalid -Dloader.main=PropertiesProbe
 compare_direct entry-env manifest 'LOADER_MAIN=PropertiesProbe$Override' -Dloader.args=one
 
 cat >"$root/loader.properties" <<'PROPERTIES'
-jwc.entry\:primary=PropertiesProbe$Override
-jwc.entry=PropertiesProbe
-loader.main=${jwc.entry:primary}
+unjw.entry\:primary=PropertiesProbe$Override
+unjw.entry=PropertiesProbe
+loader.main=${unjw.entry:primary}
 loader.system=true
-jwc.probe=${jwc.entry:primary}
-loader.args=${jwc.entry:primary} ${jwc.entry:secondary}
+unjw.probe=${unjw.entry:primary}
+loader.args=${unjw.entry:primary} ${unjw.entry:secondary}
 PROPERTIES
 compare literal-config
 cat >"$root/loader.properties" <<'PROPERTIES'
 loader.system=false
-jwc.unused=${jwc.other}
-jwc.other=${jwc.unused}
+unjw.unused=${unjw.other}
+unjw.other=${unjw.unused}
 PROPERTIES
 jar c0fm "$work/cycle.jar" "$work/manifest" -C "$root" .
 if (cd "$work" && "$reference" -jar cycle.jar) >"$work/reference" 2>&1; then
     echo 'Expected PropertiesLauncher to reject an unused circular property' >&2
     exit 1
 fi
-grep -Eq 'IllegalArgumentException: .*jwc\.(unused|other)' "$work/reference"
+grep -Eq 'IllegalArgumentException: .*unjw\.(unused|other)' "$work/reference"
 if "$cli" compile --java-version "$version" "$work/cycle.jar" -o "$work/cycle.wasm" >"$work/actual" 2>&1; then
-    echo 'Expected javawc to reject an unused circular property' >&2
+    echo 'Expected unjw to reject an unused circular property' >&2
     exit 1
 fi
-grep -Eq 'recursive launcher property jwc\.(unused|other)' "$work/actual"
+grep -Eq 'recursive launcher property unjw\.(unused|other)' "$work/actual"
 echo "PASS PropertiesLauncher unused circular property (Java $version)"
 printf 'loader.args=root\n' >"$root/loader.properties"
 compare root
@@ -157,9 +157,9 @@ MANIFEST
 printf 'loader.path=second,extras/*,extras/sub,second\n' >"$root/loader.properties"
 compare path
 cat >"$root/loader.properties" <<'PROPERTIES'
-jwc.path\:primary=second,extras
-jwc.path=extras,second
-loader.path=${jwc.path:primary}
+unjw.path\:primary=second,extras
+unjw.path=extras,second
+loader.path=${unjw.path:primary}
 PROPERTIES
 compare literal-path
 printf 'loader.path=/,extras\n' >"$root/loader.properties"

@@ -11,7 +11,7 @@ use crate::wasm::{CompileError, Result, component, launch::REALLOC, memory};
 
 use super::{byte, word};
 
-pub(in crate::wasm) const MODULE: &str = "javawc:runtime/environment";
+pub(in crate::wasm) const MODULE: &str = "unjw:runtime/environment";
 const INTERFACE: &str = "wasi:cli/environment@0.2.0";
 
 #[derive(Clone, Copy)]
@@ -26,9 +26,9 @@ impl Host {
 
     pub fn name(self) -> &'static str {
         match self {
-            Self::Count => "javawc-environment-count",
-            Self::Length => "javawc-environment-length",
-            Self::Word => "javawc-environment-word",
+            Self::Count => "unjw-environment-count",
+            Self::Length => "unjw-environment-length",
+            Self::Word => "unjw-environment-word",
         }
     }
 
@@ -72,7 +72,7 @@ pub(in crate::wasm) fn link(app: Vec<u8>, enabled: bool) -> Result<Vec<u8>> {
     }
     component::link_adapter(
         app,
-        "javawc-environment",
+        "unjw-environment",
         adapter()?,
         Host::ALL.into_iter().map(Host::name),
     )
@@ -92,12 +92,12 @@ fn adapter() -> Result<Vec<u8>> {
     let package = resolve
         .push_str(
             "host.wit",
-            "package javawc:runtime;
+            "package unjw:runtime;
              world process-environment {
                  import wasi:cli/environment@0.2.0;
-                 export javawc-environment-count: func() -> u32;
-                 export javawc-environment-length: func(slot: u32) -> u32;
-                 export javawc-environment-word: func(slot: u32, offset: u32) -> u64;
+                 export unjw-environment-count: func() -> u32;
+                 export unjw-environment-length: func(slot: u32) -> u32;
+                 export unjw-environment-word: func(slot: u32, offset: u32) -> u64;
              }",
         )
         .map_err(error)?;

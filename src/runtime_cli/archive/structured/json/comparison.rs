@@ -2,7 +2,7 @@
 
 pub(in crate::runtime_cli::archive::structured::json) mod retained;
 
-use javawc::wasm::archive_runtime::document as doc;
+use unjw::wasm::archive_runtime::document as doc;
 
 use super::{Json, number};
 

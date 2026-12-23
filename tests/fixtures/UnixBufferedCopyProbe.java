@@ -3,8 +3,8 @@ package sun.nio.fs;
 import java.io.IOException;
 import java.io.RandomAccessFile;
 import jdk.internal.misc.Unsafe;
-import javawc.internal.FileInputRuntime;
-import javawc.internal.WasiFilePaths;
+import unjw.internal.FileInputRuntime;
+import unjw.internal.WasiFilePaths;
 
 public class UnixBufferedCopyProbe {
     public static void exercise() throws IOException, UnixException {

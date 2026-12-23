@@ -147,9 +147,9 @@ public class ForeignAddressProbe {
     }
 
     // The JVM does not guarantee safe access after close or to an unmapped
-    // address. Exercise the additional WasmGC guards only inside JavaWC.
+    // address. Exercise the additional WasmGC guards only inside unjw.
     private static void guestGuards() {
-        if (!"JavaWC".equals(System.getProperty("java.vm.name"))) throw new AssertionError();
+        if (!"unjw".equals(System.getProperty("java.vm.name"))) throw new AssertionError();
         AddressLayout pointer = ADDRESS.withTargetLayout(JAVA_INT);
         try (Arena storage = Arena.ofConfined()) {
             MemorySegment slot = storage.allocate(ADDRESS);

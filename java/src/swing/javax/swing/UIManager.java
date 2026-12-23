@@ -372,7 +372,7 @@ public class UIManager implements Serializable
         iLAFs.add(new LookAndFeelInfo("CDE/Motif",
                   "com.sun.java.swing.plaf.motif.MotifLookAndFeel"));
 
-        // javawc packages only platform-independent look and feels.
+        // unjw packages only platform-independent look and feels.
         installedLAFs = iLAFs.toArray(new LookAndFeelInfo[iLAFs.size()]);
     }
 

@@ -2,7 +2,7 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 # Use an isolated checkout lock even when invoked through tools/low-load.
-unset JAVAWC_LOW_LOAD_ROOT
+unset UNJW_LOW_LOAD_ROOT
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 mkdir "$work/tools"

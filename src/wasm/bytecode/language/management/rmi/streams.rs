@@ -147,7 +147,7 @@ pub(super) fn resolve<R: Read + Seek>(
     Ok(vec![PAYLOAD, I32])
 }
 
-// The general ObjectInputStream lookup excludes javawc/internal classes.
+// The general ObjectInputStream lookup excludes unjw/internal classes.
 // Resolve this one private descriptor only on the paired RMI stream.
 pub(super) fn resolve_class<R: Read + Seek>(
     l: &mut Linker<R>,

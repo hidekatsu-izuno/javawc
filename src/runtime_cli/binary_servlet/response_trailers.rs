@@ -4,7 +4,7 @@ use hyper::{
     Version,
     header::{HeaderMap, HeaderName, HeaderValue},
 };
-use javawc::wasm::archive_runtime::{Import, MODULE};
+use unjw::wasm::archive_runtime::{Import, MODULE};
 use wasmtime::{
     AsContextMut, Caller, EqRef, Func, Linker, OwnedRooted, Result, RootScope, Rooted, TypedFunc,
 };

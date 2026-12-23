@@ -9,7 +9,7 @@ import java.util.logging.Level;
 import java.util.logging.Logger;
 
 public final class PlatformLoggingMXBeanProbe {
-    private static final String PARENT = "javawc.platform.fixture";
+    private static final String PARENT = "unjw.platform.fixture";
     private static final String CHILD = PARENT + ".child";
 
     interface Other extends PlatformManagedObject {}

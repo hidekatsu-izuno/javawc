@@ -2,8 +2,8 @@
 # and javac need these jars. The application contains no Jakarta API classes.
 jakarta_api() {
     local path=$1
-    if [[ -n ${JAVAWC_JAKARTA_API_DIR:-} && -f $JAVAWC_JAKARTA_API_DIR/${path##*/} ]]; then
-        printf '%s/%s' "$JAVAWC_JAKARTA_API_DIR" "${path##*/}"
+    if [[ -n ${UNJW_JAKARTA_API_DIR:-} && -f $UNJW_JAKARTA_API_DIR/${path##*/} ]]; then
+        printf '%s/%s' "$UNJW_JAKARTA_API_DIR" "${path##*/}"
     else
         printf '%s/%s' "$repo" "$path"
     fi

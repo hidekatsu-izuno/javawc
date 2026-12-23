@@ -67,7 +67,7 @@ with tempfile.TemporaryDirectory() as tmp:
     home = base / "home"
     home.mkdir(mode=0o555)
     profile = base / "profile"
-    conf = profile / "javawc" / ("lib" if version == "8" else "conf")
+    conf = profile / "unjw" / ("lib" if version == "8" else "conf")
     conf.mkdir(parents=True)
     for name, value in configs.items():
         data = bundled(name) if equivalent else (value + "\n").encode("ascii")
@@ -111,7 +111,7 @@ with tempfile.TemporaryDirectory() as tmp:
                 source = "absent"
             print(f"Java {version} {source} {api}: process_ms={elapsed/1e6:.3f} "
                   f"first_ns={first} repeat_ns={repeat}", flush=True)
-        if (home / ".config/javawc").exists():
+        if (home / ".config/unjw").exists():
             raise AssertionError("unexpected configuration directory")
     finally:
         if fd >= 0:

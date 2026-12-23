@@ -5,8 +5,8 @@ use wasm_encoder::{
     PrimitiveValType,
 };
 
-pub(super) const MODULE: &str = "javawc:runtime/time-zone";
-const INTERFACE: &str = "javawc:runtime/time-zone@0.1.0";
+pub(super) const MODULE: &str = "unjw:runtime/time-zone";
+const INTERFACE: &str = "unjw:runtime/time-zone@0.1.0";
 
 pub(super) fn component_instance(builder: &mut ComponentBuilder) -> u32 {
     use PrimitiveValType::{S32, U64};

@@ -5,7 +5,7 @@ use super::{
     string, structure,
 };
 use crate::runtime_cli::archive::object::Payload as _;
-use javawc::wasm::archive_runtime::{self as abi, Import};
+use unjw::wasm::archive_runtime::{self as abi, Import};
 use wasmtime::{Caller, Linker, Result, Val, error::Context};
 
 const DIRECTIVES: [&str; 8] = [

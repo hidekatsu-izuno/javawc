@@ -3,7 +3,7 @@ use std::{
     time::{SystemTime, UNIX_EPOCH},
 };
 
-use javawc::wasm::archive_runtime::{Import, MODULE, instant::*};
+use unjw::wasm::archive_runtime::{Import, MODULE, instant::*};
 use wasmtime::{Caller, Linker, Result, ensure};
 
 use super::http::{GuestArray, char_array, units};
@@ -154,7 +154,7 @@ pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
         MODULE,
         Import::InstantUntil.name(),
         |seconds: i64, nanos: i32, end_seconds: i64, end_nanos: i32, ordinal: i32, release: i32| {
-            use javawc::wasm::archive_runtime::chrono::Unit;
+            use unjw::wasm::archive_runtime::chrono::Unit;
             ensure!(
                 (0..=Unit::Days as i32).contains(&ordinal),
                 "invalid Instant difference unit"

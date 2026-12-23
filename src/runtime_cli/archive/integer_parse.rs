@@ -1,6 +1,6 @@
 //! Parsing and formatting of Java integers with release-specific digit rules.
 
-use javawc::{
+use unjw::{
     java::identifier::digit_value,
     wasm::archive_runtime::{Import, MODULE},
 };

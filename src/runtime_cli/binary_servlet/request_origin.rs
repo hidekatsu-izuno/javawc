@@ -2,7 +2,7 @@
 
 use std::{borrow::Cow, net::SocketAddr};
 
-use javawc::wasm::archive_runtime::{
+use unjw::wasm::archive_runtime::{
     Import, MODULE, servlet_request_origin as abi, servlet_request_tls,
 };
 use wasmtime::{Caller, Linker, Result};

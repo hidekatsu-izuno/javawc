@@ -1,6 +1,6 @@
 //! W3C baggage wire codec. The guest owns the context, map and callbacks.
 use crate::runtime_cli::archive::http::{GuestArray, array, char_array, string};
-use javawc::wasm::archive_runtime::{Import, MODULE};
+use unjw::wasm::archive_runtime::{Import, MODULE};
 use wasmtime::{Caller, Linker, Result, Val};
 
 fn metadata(text: &str) -> bool {

@@ -1,7 +1,7 @@
 //! CDI manual request scopes belong to a Java thread in an archive runtime.
 //! HTTP hosts supply the current exchange, which takes priority over manual scopes.
 use super::Runtime;
-use javawc::wasm::archive_runtime::{Import, MODULE, SERVLET_RELEASE_REQUEST_BEAN};
+use unjw::wasm::archive_runtime::{Import, MODULE, SERVLET_RELEASE_REQUEST_BEAN};
 use std::collections::HashMap;
 use wasmtime::AsContextMut;
 use wasmtime::{Caller, EqRef, Extern, Linker, OwnedRooted, Result, RootScope, Rooted, TypedFunc};
@@ -191,11 +191,11 @@ mod tests {
         let bytes = wat::parse_str(
             r#"
             (module
-                (import "javawc:archive-runtime" "servlet-request-active"
+                (import "unjw:archive-runtime" "servlet-request-active"
                     (func $active (result i32)))
-                (import "javawc:archive-runtime" "servlet-request-control"
+                (import "unjw:archive-runtime" "servlet-request-control"
                     (func $control (param i64 eqref i32) (result i32)))
-                (import "javawc:archive-runtime" "servlet-contextual-request-bean"
+                (import "unjw:archive-runtime" "servlet-contextual-request-bean"
                     (func $bean (param i64 i32 eqref) (result eqref)))
                 (func (export "active") (result i32) call $active)
                 (func (export "scope") (param i64 i32 i32) (result i32)

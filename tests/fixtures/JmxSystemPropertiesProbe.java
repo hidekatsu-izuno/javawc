@@ -5,7 +5,7 @@ import javax.management.openmbean.*;
 
 public class JmxSystemPropertiesProbe {
     public static void main(String[] args) throws Exception {
-        String key = "javawc.jmx.test";
+        String key = "unjw.jmx.test";
         System.setProperty(key, "first");
         MBeanServer server = ManagementFactory.getPlatformMBeanServer();
         ObjectName runtime = new ObjectName("java.lang:type=Runtime");

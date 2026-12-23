@@ -4,7 +4,7 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 work=${1:?provide a benchmark directory}
 mkdir -p "$work"
-cli=target/debug/javawc-cli
+cli=target/debug/unjw
 if [[ ! -e $work/bulk.wasm ]]; then
     javac --release 8 -Xlint:-options -d "$work" tests/fixtures/RegexBulkProbe.java
     jar cfe "$work/bulk.jar" RegexBulkProbe -C "$work" RegexBulkProbe.class

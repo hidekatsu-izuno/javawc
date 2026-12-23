@@ -176,10 +176,10 @@ pub(in crate::wasm::bytecode::bean_validation) fn emit<R: Read + Seek>(
     let (mut registry, name) = if executable {
         (
             index::info::executable::plan(l)?.0,
-            "javawcExecutableDescriptor",
+            "unjwExecutableDescriptor",
         )
     } else {
-        (index::plan(l)?.0, "javawcDescriptor")
+        (index::plan(l)?.0, "unjwDescriptor")
     };
     let lookup = static_call(class, B(DescriptorImpl), name, LOOKUP, l)?;
     let put = virtual_call(

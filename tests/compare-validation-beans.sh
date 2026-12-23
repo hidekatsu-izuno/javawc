@@ -11,7 +11,7 @@ deps="$api:$hv:$repo/com/fasterxml/classmate/1.8.0/classmate-1.8.0.jar:$repo/org
 deps="$deps:$repo/org/apache/tomcat/embed/tomcat-embed-el/11.0.27/tomcat-embed-el-11.0.27.jar"
 probes=(ValidationBeanProbe ValidationCascadeProbe ValidationConvertedSequenceProbe ValidationConversionErrorProbe ValidationContainerProbe ValidationTypeBoundProbe ValidationWildcardProbe ValidationEnclosingProbe ValidationViolationProbe ValidationLinkedProbe ValidationCompositionProbe ValidationPathProbe ValidationDefaultSequenceProbe ValidationIndependentGroupsProbe ValidationSharedSequenceProbe ValidationMixedGroupsProbe ValidationDescriptorProbe ValidationNumericTextProbe ValidationBeanInfoProbe ValidationMessagesProbe ValidationFinderProbe ValidationImplicitGroupProbe ValidationProviderProbe ValidationGenericProbe ValidationExecutableInfoProbe ValidationExecutableProbe ValidationArgumentProbe ValidationOverrideProbe ValidationBridgeProbe ValidationInheritedProbe ValidationOverrideErrorProbe ValidationTargetProbe ValidationLocaleProbe ValidationScriptProbe ValidationCallbackProbe ValidationEmailProbe ValidationExtractorProbe ValidationUnwrapProbe ValidationContextProbe ValidationClockProbe ValidationInterpolationProbe ValidationFormatProbe ValidationPropertyProbe ValidationExpressionProbe ValidationArithmeticProbe ValidationCalculationProbe ValidationConfigurationProbe ValidationConfigurationStateProbe ValidationStreamProbe ValidationExtractorStateProbe ValidationCascadeExtractorProbe ValidationTraversalProbe ValidationNamesProbe ValidationFactoryProbe ValidationServiceIdentity ValidationInterpolatorProbe ValidationDelegateProbe ValidationDynamicTemplateProbe ValidationDynamicElProbe ValidationConcatProbe ValidationEmptyProbe ValidationXmlProbe ValidationXmlErrorProbe ValidationXmlConstructorProbe ValidationMappingProbe ValidationMappingErrorProbe ValidationMappingMethodsProbe ValidationMappingContainerProbe ValidationMappingWildcardProbe ValidationMappingCustomProbe ValidationMappingDefinitionProbe ValidationMappingExtendProbe ValidationMappingScalarProbe ValidationMappingMismatchProbe ValidationValidatorTypeProbe ValidationDynamicPropertyProbe ValidationIndexedPropertyProbe ValidationComputedIndexProbe ValidationBigNumberProbe ValidationComparisonProbe ValidationLiteralPredicateProbe ValidationDynamicNumberProbe)
 if [[ -n ${VALIDATION_PROBE:-} ]]; then probes=("$VALIDATION_PROBE"); fi
-if (($# == 0)); then set -- "${JAVAWC_REFERENCE_JAVA:-java}"; fi
+if (($# == 0)); then set -- "${UNJW_REFERENCE_JAVA:-java}"; fi
 compare_probe() {
     local main=$1 flags=$2
     shift 2
@@ -35,15 +35,15 @@ compare_probe() {
             ValidationMixedGroupsProbe) cp tests/fixtures/ValidationMixedGroupsProbe.expected "$work/expected" ;;
             *) "$java" -cp "$deps:$work/app.jar" "$entry" > "$work/expected" ;;
         esac
-        "${JAVAWC_CLI:-target/debug/javawc-cli}" run --java-version "$version" "$work/app.jar" > "$work/actual"
+        "${UNJW_CLI:-target/debug/unjw}" run --java-version "$version" "$work/app.jar" > "$work/actual"
         if [[ "$main" == ValidationScriptProbe ]]; then
             # The parent of a script bundle can persist across region changes
             # in the reference VM. Test script-only requests in a fresh VM.
             "$java" -cp "$deps:$work/app.jar" "$entry" sr-Latn zh-Hans >> "$work/expected"
-            "${JAVAWC_CLI:-target/debug/javawc-cli}" run --java-version "$version" "$work/app.jar" -- sr-Latn zh-Hans >> "$work/actual"
+            "${UNJW_CLI:-target/debug/unjw}" run --java-version "$version" "$work/app.jar" -- sr-Latn zh-Hans >> "$work/actual"
         fi
         if [[ "$main" == ValidationConfigurationStateProbe ]]; then
-            "${JAVAWC_CLI:-target/debug/javawc-cli}" run --java-version "$version" "$work/app.jar" -- spec
+            "${UNJW_CLI:-target/debug/unjw}" run --java-version "$version" "$work/app.jar" -- spec
         fi
         diff -u "$work/expected" "$work/actual"
         echo "PASS $main${flags:+ $flags} Java $version"

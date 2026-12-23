@@ -37,16 +37,16 @@ if [[ ${1:-} == --jsp-sizes ]]; then
     measure_jsp=true
     set -- --jsp-tags
 fi
-cli=${JAVAWC_CLI:-target/debug/javawc-cli}
+cli=${UNJW_CLI:-target/debug/unjw}
 repo=${MAVEN_REPO_LOCAL:-$HOME/.m2/repository}
 tomcat="$repo/org/apache/tomcat/embed/tomcat-embed-core/11.0.27/tomcat-embed-core-11.0.27.jar"
 annotations="$repo/jakarta/annotation/jakarta.annotation-api/3.0.0/jakarta.annotation-api-3.0.0.jar"
-tomcat9=${JAVAWC_TOMCAT9:-$repo/org/apache/tomcat/embed/tomcat-embed-core/9.0.118/tomcat-embed-core-9.0.118.jar}
+tomcat9=${UNJW_TOMCAT9:-$repo/org/apache/tomcat/embed/tomcat-embed-core/9.0.118/tomcat-embed-core-9.0.118.jar}
 if [[ ${1:-} == --legacy-@(context-path|uploads|tempdir|ordered|api|security|listeners|listener-context|context-listener-failure|request-listener-failure|request-attribute-failure|scope-attribute-failure|session-binding-failure|filters|servlets|jsp-file|unavailable|async-access|tls-attributes|header-octets|date-headers|response-reset|writer-surrogates|session-cookie-order|fixed-length|default-mapping|event-source) ]]; then
     tomcat=$tomcat9
     annotations="$repo/javax/annotation/javax.annotation-api/1.2/javax.annotation-api-1.2.jar"
 elif [[ ${1:-} == --servlet5-listener-context ]]; then
-    tomcat=${JAVAWC_TOMCAT10_0:-$repo/org/apache/tomcat/embed/tomcat-embed-core/10.0.27/tomcat-embed-core-10.0.27.jar}
+    tomcat=${UNJW_TOMCAT10_0:-$repo/org/apache/tomcat/embed/tomcat-embed-core/10.0.27/tomcat-embed-core-10.0.27.jar}
 fi
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
@@ -232,7 +232,7 @@ elif [[ ${1:-} == --mime-types ]]; then
   <mime-mapping><extension>wcdemo</extension><mime-type>application/x-demo</mime-type></mime-mapping>
 </web-app>
 XML
-    for file in font.WOFF2 data.CSV site.wcdemo image.avif movie.mp4 download.javawcUnknown archive.gz app.mjs README.md guide.MARKDOWN config.yml photo.jxl; do
+    for file in font.WOFF2 data.CSV site.wcdemo image.avif movie.mp4 download.unjwUnknown archive.gz app.mjs README.md guide.MARKDOWN config.yml photo.jxl; do
         echo content >"$work/app/$file"
     done
     mkdir -p "$work/app/WEB-INF/lib" "$work/lib/META-INF/resources"
@@ -382,8 +382,8 @@ elif [[ ${1:-} == --declare-roles || ${1:-} == --legacy-roles ]]; then
     javac --release 17 -cp "$tomcat:$annotations" -d "$work/app/WEB-INF/classes" tests/fixtures/ServletDeclareRolesProbe.java
     cp tests/fixtures/ServletDeclareRolesProbe.web.xml "$work/app/WEB-INF/web.xml"
 elif [[ ${1:-} == --jsp-pages || ${1:-} == --jsp-script || ${1:-} == --jsp-tags || ${1:-} == --jsp-only || ${1:-} == --jsp-el || ${1:-} == --jsp-jstl-api ]]; then
-    jasper=${JAVAWC_JASPER:-$repo/org/apache/tomcat/embed/tomcat-embed-jasper/11.0.27/tomcat-embed-jasper-11.0.27.jar}
-    ecj=${JAVAWC_ECJ:-$repo/org/eclipse/jdt/ecj/3.46.100/ecj-3.46.100.jar}
+    jasper=${UNJW_JASPER:-$repo/org/apache/tomcat/embed/tomcat-embed-jasper/11.0.27/tomcat-embed-jasper-11.0.27.jar}
+    ecj=${UNJW_ECJ:-$repo/org/eclipse/jdt/ecj/3.46.100/ecj-3.46.100.jar}
     el="$repo/org/apache/tomcat/embed/tomcat-embed-el/11.0.27/tomcat-embed-el-11.0.27.jar"
     annotations="$annotations:$jasper:$el:$ecj"
     mkdir -p "$work/app/WEB-INF/parts"
@@ -421,8 +421,8 @@ JSP
     if [[ $1 == --jsp-tags || $1 == --jsp-script ]] || $getter_probe || $resolver_probe; then
         # The reference container supplies JSTL. Keep its API and implementation
         # off the application class path in the WAR consumed by both engines.
-        api=${JAVAWC_TAGS_API:-$repo/jakarta/servlet/jsp/jstl/jakarta.servlet.jsp.jstl-api/3.0.2/jakarta.servlet.jsp.jstl-api-3.0.2.jar}
-        tags=${JAVAWC_TAGS_IMPL:-$repo/org/glassfish/web/jakarta.servlet.jsp.jstl/3.0.1/jakarta.servlet.jsp.jstl-3.0.1.jar}
+        api=${UNJW_TAGS_API:-$repo/jakarta/servlet/jsp/jstl/jakarta.servlet.jsp.jstl-api/3.0.2/jakarta.servlet.jsp.jstl-api-3.0.2.jar}
+        tags=${UNJW_TAGS_IMPL:-$repo/org/glassfish/web/jakarta.servlet.jsp.jstl/3.0.1/jakarta.servlet.jsp.jstl-3.0.1.jar}
         annotations="$annotations:$api:$tags"
         if [[ $1 == --jsp-tags ]]; then
             # DriverManager checks driver visibility from its caller. Load the
@@ -483,14 +483,14 @@ XML
         cp tests/fixtures/pageFunctions.tld "$work/app/WEB-INF/"
         mkdir -p "$work/tags/META-INF" "$work/app/WEB-INF/lib"
         cp -R tests/fixtures/jsp-library/. "$work/tags/"
-        sed -e 's|urn:javawc:functions|urn:javawc:jar|' -e 's|<name>chip</name><path>/WEB-INF/tags/badge.tagx|<name>frame</name><path>/META-INF/tags/frame.tag|' tests/fixtures/pageFunctions.tld >"$work/tags/META-INF/taglib.tld"
+        sed -e 's|urn:unjw:functions|urn:unjw:jar|' -e 's|<name>chip</name><path>/WEB-INF/tags/badge.tagx|<name>frame</name><path>/META-INF/tags/frame.tag|' tests/fixtures/pageFunctions.tld >"$work/tags/META-INF/taglib.tld"
         jar cf "$work/app/WEB-INF/lib/page-tags.jar" -C "$work/tags" META-INF
         cp tests/fixtures/pageFunctions.jsp tests/fixtures/pageFunctions.jspx tests/fixtures/pageArchive.jsp tests/fixtures/pageTypes.jsp \
             tests/fixtures/pageTag.jsp tests/fixtures/pageTag.jspx tests/fixtures/pageRepeat.jsp \
             tests/fixtures/pageDynamic.jsp tests/fixtures/pageDynamic.jspx tests/fixtures/pageDynamicCapture.jsp \
             tests/fixtures/pageClassic.jsp tests/fixtures/pageFragmentError.jsp \
             tests/fixtures/pageNamed.jsp tests/fixtures/pageNamed.jspx "$work/app/"
-        sed -i 's|<jsp-config>|<jsp-config><taglib><taglib-uri>urn:javawc:mapped</taglib-uri><taglib-location>/WEB-INF/pageFunctions.tld</taglib-location></taglib>|' "$work/app/WEB-INF/web.xml"
+        sed -i 's|<jsp-config>|<jsp-config><taglib><taglib-uri>urn:unjw:mapped</taglib-uri><taglib-location>/WEB-INF/pageFunctions.tld</taglib-location></taglib>|' "$work/app/WEB-INF/web.xml"
         cp tests/fixtures/pageApi.jsp tests/fixtures/sqlSource.jsp tests/fixtures/xmlFilter.jsp tests/fixtures/sqlTransaction.jsp tests/fixtures/sqlQuery.jsp tests/fixtures/sqlUpdate.jsp tests/fixtures/objects.jsp tests/fixtures/loopStatus.jsp tests/fixtures/formatDate.jsp tests/fixtures/formatDate.jspx "$work/app/WEB-INF/"
         cat >>"$work/app/WEB-INF/web.xml" <<'XML'
   <servlet><servlet-name>objects</servlet-name><servlet-class>ServletPageObjects</servlet-class></servlet>
@@ -498,7 +498,7 @@ XML
 XML
     fi
     if [[ $1 == --jsp-jstl-api ]]; then
-        api=${JAVAWC_TAGS_API:-$repo/jakarta/servlet/jsp/jstl/jakarta.servlet.jsp.jstl-api/3.0.2/jakarta.servlet.jsp.jstl-api-3.0.2.jar}
+        api=${UNJW_TAGS_API:-$repo/jakarta/servlet/jsp/jstl/jakarta.servlet.jsp.jstl-api/3.0.2/jakarta.servlet.jsp.jstl-api-3.0.2.jar}
         # Only Tomcat and javac receive the API. The WAR contains user tags.
         annotations="$annotations:$api"
         javac --release 17 -encoding UTF-8 -cp "$tomcat:$api:$jasper:$el" -d "$work/app/WEB-INF/classes" tests/fixtures/JstlConfigProbe.java tests/fixtures/JstlLocaleProbe.java
@@ -508,13 +508,13 @@ XML
 XML
         cat >"$work/app/WEB-INF/jstl-api.tld" <<'XML'
 <taglib xmlns="https://jakarta.ee/xml/ns/jakartaee" version="3.0">
-  <tlib-version>1.0</tlib-version><short-name>app</short-name><uri>urn:javawc:jstl-api</uri>
+  <tlib-version>1.0</tlib-version><short-name>app</short-name><uri>urn:unjw:jstl-api</uri>
   <tag><name>config</name><tag-class>fixture.JstlConfigProbe</tag-class><body-content>empty</body-content></tag>
   <tag><name>locale</name><tag-class>fixture.JstlLocaleProbe</tag-class><body-content>empty</body-content></tag>
 </taglib>
 XML
         cat >"$work/app/jstlApi.jsp" <<'JSP'
-<%@ page contentType="text/plain;charset=UTF-8" %><%@ taglib prefix="app" uri="urn:javawc:jstl-api" %><app:config/>|<app:locale/>
+<%@ page contentType="text/plain;charset=UTF-8" %><%@ taglib prefix="app" uri="urn:unjw:jstl-api" %><app:config/>|<app:locale/>
 JSP
     fi
     if $resolver_probe; then
@@ -531,12 +531,12 @@ JSP
 XML
         cat >"$work/app/WEB-INF/page-el.tld" <<'XML'
 <taglib xmlns="https://jakarta.ee/xml/ns/jakartaee" version="3.0">
-  <tlib-version>1.0</tlib-version><short-name>pageel</short-name><uri>urn:javawc:page-el</uri>
+  <tlib-version>1.0</tlib-version><short-name>pageel</short-name><uri>urn:unjw:page-el</uri>
   <tag><name>inspect</name><tag-class>fixture.PageElTag</tag-class><body-content>empty</body-content></tag>
 </taglib>
 XML
         cat >"$work/app/pageEl.jsp" <<'JSP'
-<%@ page contentType="text/plain;charset=UTF-8" session="false" %><%@ taglib prefix="app" uri="urn:javawc:page-el" %>before<app:inspect/>${param.el}<app:inspect/>after
+<%@ page contentType="text/plain;charset=UTF-8" session="false" %><%@ taglib prefix="app" uri="urn:unjw:page-el" %>before<app:inspect/>${param.el}<app:inspect/>after
 JSP
     fi
     if $setter_probe; then
@@ -754,7 +754,7 @@ else
 fi
 jar cf "$work/app.war" -C "$work/app" .
 if $measure_jsp; then
-    JAVAWC_MEASURE_DIR="$work" cargo test --offline --locked --lib \
+    UNJW_MEASURE_DIR="$work" cargo test --offline --locked --lib \
         size_profile::servlet_code_sizes -- --ignored --nocapture
     exit
 fi
@@ -779,7 +779,7 @@ compare_war() {
         exit 1
     fi
     if [[ ${1:-} == --dynamic-servlets || ${1:-} == --legacy-servlets ]]; then
-        LC_ALL=C grep -aq $'javawc-archive-servletJWR\x01' "$work/app.wasm"
+        LC_ALL=C grep -aq $'unjw-archive-servletJWR\x01' "$work/app.wasm"
     fi
     "$cli" wasm "${flags[@]}" --wasi-http-component "$war" -o "$work/app.component.wasm"
     if [[ ${1:-} == --locale-limits ]]; then
@@ -809,7 +809,7 @@ fi
 
 if [[ ${1:-} == --mixed-ordered ]]; then
     # Tomcat uses its own API spelling. Exercise mixed keys against that same
-    # behavior in javawc without changing the WAR used by the reference server.
+    # behavior in unjw without changing the WAR used by the reference server.
     sed -i 's/WRITE_KEY = ServletContext.ORDERED_LIBS/WRITE_KEY = "javax.servlet.context.orderedLibs"/' "$work/$probe.java"
     javac --release 17 -cp "$tomcat" -d "$work/mixed" "$work/$probe.java"
     cp "$work/mixed/$probe.class" "$classes/"

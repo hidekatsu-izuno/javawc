@@ -12,11 +12,11 @@ use super::super::{http_error, memory::emit};
 use crate::wasm::time;
 
 pub(in crate::wasm::http) const EXPORTS: [&str; 5] = [
-    "javawc-servlet-wall-millis",
-    "javawc-servlet-monotonic-nanos",
-    "javawc-servlet-random",
-    "javawc-servlet-connection-current",
-    "javawc-servlet-connection-word",
+    "unjw-servlet-wall-millis",
+    "unjw-servlet-monotonic-nanos",
+    "unjw-servlet-random",
+    "unjw-servlet-connection-current",
+    "unjw-servlet-connection-word",
 ];
 
 pub(in crate::wasm::http) fn component() -> Result<Vec<u8>> {
@@ -40,16 +40,16 @@ pub(in crate::wasm::http) fn component() -> Result<Vec<u8>> {
         .push_str(
             "session.wit",
             "
-        package javawc:servlet-runtime;
+        package unjw:servlet-runtime;
         world sessions {
             import wasi:clocks/wall-clock@0.2.0;
             import wasi:clocks/monotonic-clock@0.2.0;
             import wasi:random/random@0.2.0;
-            export javawc-servlet-wall-millis: func() -> s64;
-            export javawc-servlet-monotonic-nanos: func() -> s64;
-            export javawc-servlet-random: func() -> s64;
-            export javawc-servlet-connection-current: func() -> s64;
-            export javawc-servlet-connection-word: func(arg0: s64, arg1: s32, arg2: s32) -> s64;
+            export unjw-servlet-wall-millis: func() -> s64;
+            export unjw-servlet-monotonic-nanos: func() -> s64;
+            export unjw-servlet-random: func() -> s64;
+            export unjw-servlet-connection-current: func() -> s64;
+            export unjw-servlet-connection-word: func(arg0: s64, arg1: s32, arg2: s32) -> s64;
         }
     ",
         )
@@ -91,7 +91,7 @@ pub(in crate::wasm::http) fn component() -> Result<Vec<u8>> {
     let mut functions = FunctionSection::new();
     let mut exports = ExportSection::new();
     for (index, name) in EXPORTS.into_iter().enumerate() {
-        let ty = if name == "javawc-servlet-connection-word" {
+        let ty = if name == "unjw-servlet-connection-word" {
             2
         } else {
             1

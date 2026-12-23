@@ -15,7 +15,7 @@ use std::{
     net::{Ipv4Addr, Ipv6Addr, SocketAddr, SocketAddrV6},
 };
 
-use javawc::wasm::datagram_address as abi;
+use unjw::wasm::datagram_address as abi;
 use wasmtime::{
     Caller, Result,
     component::{LinkerInstance, Resource},
@@ -42,8 +42,8 @@ use wasmtime_wasi::{
 
 use super::{http_host::HostState, native_memory::Memory};
 
-pub(super) const INTERFACE: &str = "javawc:runtime/network@0.10.0";
-pub(super) const DISPATCH_INTERFACE: &str = "javawc:runtime/network@0.11.0";
+pub(super) const INTERFACE: &str = "unjw:runtime/network@0.10.0";
+pub(super) const DISPATCH_INTERFACE: &str = "unjw:runtime/network@0.11.0";
 
 #[derive(Default)]
 pub(super) struct Datagrams {

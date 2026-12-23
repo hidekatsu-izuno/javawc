@@ -12,13 +12,13 @@ ref=("$work/ref")
 guest=(/data)
 dirs=(--allow-dir "$work/guest::/data")
 if [[ -w /dev/shm && $(stat -c %d /dev/shm) != $(stat -c %d "$work") ]]; then
-    other=$(mktemp -d /dev/shm/javawc-attributes.XXXXXXXX)
+    other=$(mktemp -d /dev/shm/unjw-attributes.XXXXXXXX)
     mkdir "$other/ref" "$other/guest"
     ref+=("$other/ref")
     guest+=(/other)
     dirs+=(--allow-dir "$other/guest::/other")
 fi
 java -jar "$work/app.jar" "${ref[@]}" >"$work/expected"
-target/debug/javawc-cli run --java-version 25 "${dirs[@]}" "$work/app.jar" -- "${guest[@]}" >"$work/actual"
+target/debug/unjw run --java-version 25 "${dirs[@]}" "$work/app.jar" -- "${guest[@]}" >"$work/actual"
 diff -u "$work/expected" "$work/actual"
 echo "PASS user attributes on copy (${#guest[@]} mounts)"

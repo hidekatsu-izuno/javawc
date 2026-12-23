@@ -580,7 +580,7 @@ impl Predicate {
                 c.push(W::Call(static_call(
                     engine,
                     B(Engine),
-                    "javawcEmptyValue",
+                    "unjwEmptyValue",
                     "(Ljava/lang/Object;)Z",
                     l,
                 )?));

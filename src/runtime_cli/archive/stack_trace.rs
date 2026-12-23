@@ -1,7 +1,7 @@
 use crate::runtime_cli::archive::object::{Payload, PayloadAllocator};
 
 use anyhow::Context;
-use javawc::wasm::archive_runtime::{self as abi, Import, stack_trace as metadata};
+use unjw::wasm::archive_runtime::{self as abi, Import, stack_trace as metadata};
 use wasmtime::{
     ArrayRef, ArrayRefPre, Caller, Linker, Module, Result, Rooted, StructRef, Val, WasmBacktrace,
 };

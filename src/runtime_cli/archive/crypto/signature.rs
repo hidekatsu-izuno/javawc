@@ -19,7 +19,7 @@ use zeroize::Zeroize;
 use super::trust::object;
 use super::*;
 use crate::runtime_cli::archive::http::char_array;
-use javawc::wasm::archive_runtime::crypto::signature as sig;
+use unjw::wasm::archive_runtime::crypto::signature as sig;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Family {

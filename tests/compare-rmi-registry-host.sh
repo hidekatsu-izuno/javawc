@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# javawc deliberately keeps the standard registry private to the Wasm instance.
+# unjw deliberately keeps the standard registry private to the Wasm instance.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 work=$(mktemp -d)
@@ -8,13 +8,13 @@ javac --release 8 -Xlint:-options -d "$work" tests/fixtures/RmiRegistryHost.java
 jar cfe "$work/app.jar" RmiRegistryHost -C "$work" RmiRegistryHost.class
 if (( $# == 0 )); then set -- 25; fi
 for release in "$@"; do
-    target/debug/javawc-cli wasm --java-version "$release" "$work/app.jar" -o "$work/app.wasm"
+    target/debug/unjw wasm --java-version "$release" "$work/app.jar" -o "$work/app.wasm"
     python3 - "$work/app.wasm" <<'PY'
 import socket, subprocess, sys
 with socket.socket() as probe:
     probe.bind(("127.0.0.1", 0))
     address = probe.getsockname()
-with subprocess.Popen(["target/debug/javawc-cli", "run", sys.argv[1], "--", str(address[1])],
+with subprocess.Popen(["target/debug/unjw", "run", sys.argv[1], "--", str(address[1])],
                       stdin=subprocess.PIPE, stdout=subprocess.PIPE) as guest:
     try:
         assert guest.stdout.readline().strip() == b"ready"

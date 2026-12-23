@@ -18,7 +18,7 @@ use std::{
     time::Duration,
 };
 
-use javawc::wasm::archive_runtime::{self as abi, Import, crypto as jca, socket as op};
+use unjw::wasm::archive_runtime::{self as abi, Import, crypto as jca, socket as op};
 use openssl::ssl::{Error, ErrorCode};
 use tokio::{
     io::{self as tio, AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt},
@@ -2038,7 +2038,7 @@ mod tests {
                 isolated_client.binding_origin()
             ));
 
-            let wrong_host = "unverified.javawc";
+            let wrong_host = "unverified.unjw";
             exchange_host(&listener, client.clone(), server.clone(), wrong_host)
                 .await
                 .unwrap();
@@ -2054,7 +2054,7 @@ mod tests {
     fn exported(session: &tls::Session) -> zeroize::Zeroizing<Vec<u8>> {
         let mut material = zeroize::Zeroizing::new(Vec::new());
         session
-            .export(b"EXPERIMENTAL-javawc-tls-resume", None, 32)
+            .export(b"EXPERIMENTAL-unjw-tls-resume", None, 32)
             .unwrap()
             .generate::<openssl::error::ErrorStack>(|bytes| {
                 material.extend_from_slice(bytes);
@@ -2069,7 +2069,7 @@ mod tests {
         client: Settings,
         server: Settings,
     ) -> SocketResult<(Arc<tls::Session>, Arc<tls::Session>)> {
-        exchange_host(listener, client, server, "test.javawc").await
+        exchange_host(listener, client, server, "test.unjw").await
     }
 
     async fn exchange_host(
@@ -2101,7 +2101,7 @@ mod tests {
         server.install(
             &mut *server.phase.lock().await,
             server_tcp.unwrap().0,
-            "test.javawc".into(),
+            "test.unjw".into(),
             None,
         )?;
         let (opened_client, opened_server) = tokio::join!(
@@ -2204,7 +2204,7 @@ mod tests {
             .install(
                 &mut *socket.phase.lock().await,
                 tcp,
-                "test.javawc".into(),
+                "test.unjw".into(),
                 None,
             )
             .unwrap();

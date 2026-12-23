@@ -32,7 +32,7 @@ public final class SharedServiceStateProbe {
             body = MethodHandles.lookup().defineClass(in.readAllBytes());
         }
         Access remote = (Access) body.getConstructor().newInstance();
-        Logger logger = Logger.getLogger("javawc.shared.service");
+        Logger logger = Logger.getLogger("unjw.shared.service");
         logger.setLevel(Level.WARNING);
         LogManager manager = LogManager.getLogManager();
         LocalDriver driver = new LocalDriver();
@@ -57,7 +57,7 @@ class SharedServiceBody implements SharedServiceStateProbe.Access {
     public SharedServiceBody() {}
 
     public Object[] update() throws Exception {
-        Logger logger = Logger.getLogger("javawc.shared.service");
+        Logger logger = Logger.getLogger("unjw.shared.service");
         Level before = logger.getLevel();
         logger.setLevel(Level.FINE);
         long sequence = new LogRecord(Level.INFO, "remote").getSequenceNumber();

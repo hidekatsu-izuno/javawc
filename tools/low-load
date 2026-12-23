@@ -6,10 +6,10 @@ if (( $# == 0 )); then
     exit 2
 fi
 root=$(cd "$(dirname "$0")/.." && pwd -P)
-if [[ ${JAVAWC_LOW_LOAD_ROOT:-} == "$root" ]]; then
+if [[ ${UNJW_LOW_LOAD_ROOT:-} == "$root" ]]; then
     exec "$@"
 fi
-export JAVAWC_LOW_LOAD_ROOT="$root"
+export UNJW_LOW_LOAD_ROOT="$root"
 export CARGO_INCREMENTAL=0 RUST_TEST_THREADS=1
 export CARGO_PROFILE_DEV_DEBUG=0 CARGO_PROFILE_TEST_DEBUG=0
 # Lock the checkout itself so separate sessions and target directories share

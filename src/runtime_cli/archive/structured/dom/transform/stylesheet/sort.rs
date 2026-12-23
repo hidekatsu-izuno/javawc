@@ -1,6 +1,6 @@
 //! Stable multi-column sorting in the context of the original node list.
 use super::*;
-use javawc::java::collation::{self, Profile, Table};
+use unjw::java::collation::{self, Profile, Table};
 use std::{cell::OnceCell, cmp::Ordering};
 
 pub(super) struct Locale {
@@ -155,7 +155,7 @@ impl Selection {
                                 .map(|v| {
                                     text.clear();
                                     text.extend(v?.to_string_value().encode_utf16());
-                                    Some(javawc::java::collation::key(
+                                    Some(unjw::java::collation::key(
                                         table,
                                         &text,
                                         profile.strength,

@@ -1,9 +1,9 @@
-# JavaWC changes to encoding_rs
+# unjw changes to encoding_rs
 
 This directory starts from the crates.io release of encoding_rs 0.8.44
 (SHA-256 `89253175e704ab869b04f9db224d38630e0211a53841a79181deae0889e169f5`).
 The original copyright and licenses are in COPYRIGHT and LICENSE-*.
-The JavaWC additions in src/java, build and data are part of JavaWC.
+The unjw additions in src/java, build and data are part of unjw.
 This fork requires the Rust standard library.
 
 The workspace uses a Cargo patch for both direct and transitive dependencies.
@@ -17,7 +17,7 @@ The patch applies to builds rooted in this workspace.
   `java::charsets::registry` for the release-specific Java names.
 * The original web mappings are the baseline for Java deltas. The generator
   and initializers use `for_label_base` and `base_decoder` to avoid recursion.
-  JavaWC re-exports the registry and codec modules from this package.
+  unjw re-exports the registry and codec modules from this package.
 * Java NIO retains its own buffer positions, malformed vs unmappable errors
   and replacement policy. Rust strings require Unicode scalars. The Rust API
   cannot preserve isolated surrogate code units in a string.
@@ -35,7 +35,7 @@ For double-byte data use the canonical names in data/double-byte.tsv in
 first-occurrence order. Pass the same ordered names to DoubleByteCharsets
 on OpenJDK 8, 11, 17, 21 and 25 and to double-byte-base.rs linked to this
 fork. Run double-byte-charsets.py with the baseline followed by those five
-dumps. JavaWC build.rs verifies both mapping directions before packaging.
+dumps. unjw build.rs verifies both mapping directions before packaging.
 
 For the HKSCS family the extractor verifies the supplementary plane
 against the original Big5 data, including the restricted 2001 repertoire.

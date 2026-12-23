@@ -202,7 +202,7 @@ struct Decimal {
 
 impl Decimal {
     fn from_float(value: f64, release: i32) -> Self {
-        let text = javawc::wasm::archive_runtime::formatter_floating_text(value, release);
+        let text = unjw::wasm::archive_runtime::formatter_floating_text(value, release);
         let (decimal, power) = text
             .split_once('E')
             .map_or((text.as_str(), 0), |(decimal, power)| {

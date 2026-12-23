@@ -2,7 +2,7 @@
 
 use std::collections::HashSet;
 
-use javawc::wasm::archive_runtime::{Import, MODULE, jmx_name as abi};
+use unjw::wasm::archive_runtime::{Import, MODULE, jmx_name as abi};
 use wasmtime::{Caller, ExternRef, Linker, Result, error::Context};
 
 use crate::runtime_cli::archive::http::{GuestArray, char_array, units};

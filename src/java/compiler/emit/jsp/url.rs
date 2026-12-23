@@ -2,7 +2,7 @@
 //! URL owns the parameter buffer, even inside a condition or iteration.
 use super::*;
 
-pub(super) const RUNTIME: &str = "javawc/internal/ArchiveDefaultServlet";
+pub(super) const RUNTIME: &str = "unjw/internal/ArchiveDefaultServlet";
 const STRING: &str = "java/lang/String";
 const BUILDER: &str = "java/lang/StringBuilder";
 pub(crate) const PARAM_DESC: &str =

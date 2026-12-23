@@ -34,7 +34,7 @@ use hyper::{
     http::uri::Authority,
 };
 use hyper_util::rt::TokioIo;
-use javawc::wasm::archive_runtime::crypto as jca;
+use unjw::wasm::archive_runtime::crypto as jca;
 use openssl::{
     error::ErrorStack,
     ssl::{Ssl, SslContext},
@@ -1170,14 +1170,14 @@ mod tests {
             server_names: None,
         };
         let stream = config
-            .connect(client_io, "test.javawc", 443, false)
+            .connect(client_io, "test.unjw", 443, false)
             .await
             .unwrap();
         assert_eq!(tls::session_names(stream.ssl()).0, "TLSv1.3");
         let (mut sender, connection) = http1::handshake(TokioIo::new(stream)).await.unwrap();
         let request = Request::builder()
             .uri("/stream")
-            .header(header::HOST, "test.javawc")
+            .header(header::HOST, "test.unjw")
             .body(
                 Empty::<Bytes>::new()
                     .map_err(|never| match never {})
@@ -1224,7 +1224,7 @@ mod tests {
                 let mut connection = h2::server::handshake(stream).await.unwrap();
                 let (_, mut parent) = connection.accept().await.unwrap().unwrap();
                 let request = Request::builder()
-                    .uri("https://test.javawc/style")
+                    .uri("https://test.unjw/style")
                     .body(())
                     .unwrap();
                 let mut child = parent.push_request(request).unwrap();
@@ -1240,12 +1240,12 @@ mod tests {
                 server_names: None,
             };
             let stream = config
-                .connect(client_io, "test.javawc", 443, true)
+                .connect(client_io, "test.unjw", 443, true)
                 .await
                 .unwrap();
             assert_eq!(stream.ssl().selected_alpn_protocol(), Some(&b"h2"[..]));
             let session =
-                tls::Session::capture(stream.ssl(), Some("test.javawc".into()), 443).unwrap();
+                tls::Session::capture(stream.ssl(), Some("test.unjw".into()), 443).unwrap();
             let (sender, driver) = native_h2::handshake(stream, true, None, None)
                 .await
                 .unwrap();
@@ -1256,7 +1256,7 @@ mod tests {
                 config,
             ));
             let mut request = Request::builder()
-                .uri("https://test.javawc/main")
+                .uri("https://test.unjw/main")
                 .body(
                     Empty::<Bytes>::new()
                         .map_err(|never| match never {})
@@ -1328,18 +1328,18 @@ mod tests {
             server_names: None,
         };
         let stream = config
-            .connect(client_io, "test.javawc", 443, true)
+            .connect(client_io, "test.unjw", 443, true)
             .await
             .unwrap();
         assert_eq!(stream.ssl().selected_alpn_protocol(), Some(&b"h2"[..]));
-        let session = tls::Session::capture(stream.ssl(), Some("test.javawc".into()), 443).unwrap();
+        let session = tls::Session::capture(stream.ssl(), Some("test.unjw".into()), 443).unwrap();
         let (sender, driver) = native_h2::handshake(stream, false, None, None)
             .await
             .unwrap();
         let shared = Arc::new(pool::Connection::new(sender, driver, session, config));
         let request = |path| {
             Request::builder()
-                .uri(format!("https://test.javawc{path}"))
+                .uri(format!("https://test.unjw{path}"))
                 .version(Version::HTTP_2)
                 .body(
                     Empty::<Bytes>::new()

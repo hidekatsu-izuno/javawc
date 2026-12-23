@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 cd "$(dirname "$0")/.."
-cli=${JAVAWC_CLI:-target/debug/javawc-cli}
+cli=${UNJW_CLI:-target/debug/unjw}
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 probes=(ProxyNullArgumentsProbe ProxyResultErrorsProbe ProxyRejectionProbe)
@@ -12,7 +12,7 @@ case ${1:-} in
     --loaders) probes=(ProxySignatureVisibilityProbe); shift ;;
     *) probes+=("${defaults[@]}" ProxySignatureVisibilityProbe) ;;
 esac
-if (( $# == 0 )); then set -- "${JAVAWC_REFERENCE_JAVA:-java}"; fi
+if (( $# == 0 )); then set -- "${UNJW_REFERENCE_JAVA:-java}"; fi
 for probe in "${probes[@]}"; do
     minimum=8
     if [[ $probe == ProxyDefault* ]]; then minimum=17; fi

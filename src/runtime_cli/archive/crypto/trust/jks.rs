@@ -123,7 +123,7 @@ impl<'a> Input<'a> {
 
     fn string(&mut self) -> Result<String, Failure> {
         let length = u16::from_be_bytes(self.take(2)?.try_into().unwrap()) as usize;
-        let units = javawc::java::modified_utf8(self.take(length)?).map_err(|_| Failure::Format)?;
+        let units = unjw::java::modified_utf8(self.take(length)?).map_err(|_| Failure::Format)?;
         Ok(String::from_utf16_lossy(&units))
     }
 

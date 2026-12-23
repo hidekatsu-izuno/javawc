@@ -53,7 +53,7 @@ pub(in crate::wasm::bytecode) enum Operation {
 impl Operation {
     runtime_methods! {
         [pub(super) fn] class,name,descriptor=>Self;
-        (JrtSystem,"javawcJrtPackages",QUERY_PACKAGES)=>Self::Packages,
+        (JrtSystem,"unjwJrtPackages",QUERY_PACKAGES)=>Self::Packages,
         (JrtProvider,"isSameFile","(Ljava/nio/file/Path;Ljava/nio/file/Path;)Z")=>Self::Same,
         (JrtProvider,"readSymbolicLink","(Ljava/nio/file/Path;)Ljava/nio/file/Path;")=>Self::Link,
         (JrtProvider,"getFileSystem",URI_FS)=>Self::Lookup(false,false),

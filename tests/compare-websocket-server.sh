@@ -10,7 +10,7 @@ trap 'rm -rf "$work"' EXIT
 javac --release 17 -cp "$classpath" -d "$work/classes" tests/fixtures/WebSocketServerProbe.java
 jar cfe "$work/app.jar" WebSocketServerProbe -C "$work/classes" .
 java -cp "$work/app.jar:$classpath" WebSocketServerProbe >"$work/expected"
-cli=target/debug/javawc-cli
+cli=target/debug/unjw
 "$cli" compile --java-version 25 "$work/app.jar" -o "$work/app.wasm"
 "$cli" run "$work/app.wasm" >"$work/actual"
 diff -u "$work/expected" "$work/actual"

@@ -1,14 +1,14 @@
 #!/usr/bin/env bash
-# Only application class files go into each JAR. javawc supplies the CDI interfaces.
+# Only application class files go into each JAR. unjw supplies the CDI interfaces.
 set -euo pipefail
 cd "$(dirname "$0")/.."
-cli=${JAVAWC_CLI:-target/debug/javawc-cli}
-java=${JAVAWC_REFERENCE_JAVA:-java}
+cli=${UNJW_CLI:-target/debug/unjw}
+java=${UNJW_REFERENCE_JAVA:-java}
 repo=${MAVEN_REPO_LOCAL:-$HOME/.m2/repository}
 api=${CDI_API_JAR:-$repo/jakarta/enterprise/jakarta.enterprise.cdi-api/4.1.0/jakarta.enterprise.cdi-api-4.1.0.jar}
 api+=":$repo/jakarta/inject/jakarta.inject-api/2.0.1/jakarta.inject-api-2.0.1.jar"
 api+=":$repo/jakarta/annotation/jakarta.annotation-api/3.0.0/jakarta.annotation-api-3.0.0.jar"
-legacy=${JAVAWC_CDI2:-$repo/javax/enterprise/cdi-api/2.0.SP1/cdi-api-2.0.SP1.jar}
+legacy=${UNJW_CDI2:-$repo/javax/enterprise/cdi-api/2.0.SP1/cdi-api-2.0.SP1.jar}
 legacy+=":$repo/javax/inject/javax.inject/1/javax.inject-1.jar"
 legacy+=":$repo/javax/annotation/javax.annotation-api/1.2/javax.annotation-api-1.2.jar"
 version=$("$java" -XshowSettings:properties -version 2>&1 |

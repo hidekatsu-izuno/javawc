@@ -12,7 +12,7 @@ macro_rules! kinds {
                 match self {$(Self::$kind=>concat!("java/lang/classfile/AnnotationValue$Of",stringify!($kind)),)+}
             }
             pub(super) fn implementation(self)->&'static str{
-                match self {$(Self::$kind=>concat!("javawc/internal/Annotation",stringify!($kind)),)+}
+                match self {$(Self::$kind=>concat!("unjw/internal/Annotation",stringify!($kind)),)+}
             }
             pub(super) fn tag(self)->u8{
                 match self {$(Self::$kind=>$tag,)+}

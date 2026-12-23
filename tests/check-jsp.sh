@@ -2,7 +2,7 @@
 # Build-time translation and diagnostics, with no Java or Servlet container.
 set -euo pipefail
 cd "$(dirname "$0")/.."
-cli=${JAVAWC_CLI:-target/debug/javawc-cli}
+cli=${UNJW_CLI:-target/debug/unjw}
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 mkdir -p "$work/app/WEB-INF"
@@ -49,12 +49,12 @@ fi
 for content in scriptless empty; do
     sed "s@<body-content>JSP</body-content>@<body-content>$content</body-content>@" \
         tests/fixtures/scriptClassic.tld > "$work/app/WEB-INF/restricted.tld"
-    echo '<%@ taglib prefix="app" uri="urn:javawc:script-classic" %><app:run mode="direct"><% int n = 1; %></app:run>' > "$work/app/index.jsp"
+    echo '<%@ taglib prefix="app" uri="urn:unjw:script-classic" %><app:run mode="direct"><% int n = 1; %></app:run>' > "$work/app/index.jsp"
     reject 'unsupported JSP scripting inside a tag'
 done
 rm "$work/app/index.jsp"
 dynamic_page() {
-    printf '<jsp:root xmlns:jsp="http://java.sun.com/JSP/Page" xmlns:t="urn:javawc:script-classic" xmlns:a="urn:a" xmlns:b="urn:a" version="3.1">%s</jsp:root>' "$1" > "$work/app/index.jspx"
+    printf '<jsp:root xmlns:jsp="http://java.sun.com/JSP/Page" xmlns:t="urn:unjw:script-classic" xmlns:a="urn:a" xmlns:b="urn:a" version="3.1">%s</jsp:root>' "$1" > "$work/app/index.jspx"
 }
 dynamic_page '<t:run a:mode="direct"/>'
 reject 'missing run attribute mode'

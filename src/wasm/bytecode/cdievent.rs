@@ -55,18 +55,18 @@ impl Class {
     pub(super) fn name(self) -> &'static str {
         match self {
             Event => "jakarta/enterprise/event/Event",
-            Emitter => "javawc/internal/CdiEmitter",
+            Emitter => "unjw/internal/CdiEmitter",
             NotificationOptions => "jakarta/enterprise/event/NotificationOptions",
             Builder => "jakarta/enterprise/event/NotificationOptions$Builder",
-            Options => "javawc/internal/CdiOptions",
-            OptionsBuilder => "javawc/internal/CdiOptionsBuilder",
+            Options => "unjw/internal/CdiOptions",
+            OptionsBuilder => "unjw/internal/CdiOptionsBuilder",
             ObserverException => "jakarta/enterprise/event/ObserverException",
             Reception => "jakarta/enterprise/event/Reception",
             TransactionPhase => "jakarta/enterprise/event/TransactionPhase",
             Startup => "jakarta/enterprise/event/Startup",
             Shutdown => "jakarta/enterprise/event/Shutdown",
-            AsyncTask => "javawc/internal/CdiNotification",
-            LocalExecutor => "javawc/internal/CdiLocalExecutor",
+            AsyncTask => "unjw/internal/CdiNotification",
+            LocalExecutor => "unjw/internal/CdiLocalExecutor",
         }
     }
     pub(super) fn since(self) -> u16 {

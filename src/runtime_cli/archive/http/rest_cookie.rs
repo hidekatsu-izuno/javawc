@@ -2,7 +2,7 @@
 use super::cookie_value::{Object, new_string, read_string, string_field};
 use super::{array_field, string, struct_like, structure};
 use crate::runtime_cli::archive::object::Payload as _;
-use javawc::wasm::archive_runtime::{self as abi, Import};
+use unjw::wasm::archive_runtime::{self as abi, Import};
 use std::time::Duration;
 use std::time::UNIX_EPOCH;
 use wasmtime::{Caller, Linker, Result, Val};

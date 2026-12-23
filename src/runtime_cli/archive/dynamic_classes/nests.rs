@@ -2,7 +2,7 @@
 
 use std::collections::HashMap;
 
-use javawc::wasm::{
+use unjw::wasm::{
     archive_runtime::MODULE,
     dynamic_class::{HIDDEN_NEST_HOST, MIRROR_CANONICAL_NAME, MIRROR_ID},
 };

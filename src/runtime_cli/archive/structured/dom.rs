@@ -7,7 +7,7 @@ use std::{
 };
 
 use fastxml::{Parser, event::XmlEvent};
-use javawc::wasm::archive_runtime::{self as abi, Import, document as doc};
+use unjw::wasm::archive_runtime::{self as abi, Import, document as doc};
 use wasmtime::{Caller, ExternRef, Linker, Result, ensure};
 
 use super::{GuestArray, Handle, Node, char_array, data, units};
@@ -1048,11 +1048,11 @@ fn parse_xml_with_subset(
     // this input so application instructions always round-trip unchanged.
     let reference_target = if flags & doc::PARSE_PRESERVE_ENTITIES != 0 {
         let text = std::str::from_utf8(bytes).ok()?;
-        let occupied: std::collections::HashSet<_> = text.split("<?javawc-ref-")
+        let occupied: std::collections::HashSet<_> = text.split("<?unjw-ref-")
             .skip(1).filter_map(|tail| tail.split([' ', '\t', '\r', '\n', '?']).next()?.parse::<usize>().ok())
             .collect();
         let id = (0..).find(|n| !occupied.contains(n))?;
-        Some(format!("javawc-ref-{id}"))
+        Some(format!("unjw-ref-{id}"))
     } else {
         None
     };

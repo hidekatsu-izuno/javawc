@@ -1,7 +1,7 @@
 //! Host entropy and the seeded Java SHA1PRNG sequence.
 
 use crate::runtime_cli::MutexExt;
-use javawc::wasm::archive_runtime::{Import, MODULE, crypto::cipher as jce};
+use unjw::wasm::archive_runtime::{Import, MODULE, crypto::cipher as jce};
 use openssl::{
     error::ErrorStack,
     rand::rand_bytes,

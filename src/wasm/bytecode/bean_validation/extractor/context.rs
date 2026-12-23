@@ -132,7 +132,7 @@ pub(in crate::wasm::bytecode::bean_validation) fn snapshot<R: Read + Seek>(
         c.push(W::Call(static_call(
             class,
             B(ConfigurationImpl),
-            "javawcBaseFactory",
+            "unjwBaseFactory",
             FACTORY,
             l,
         )?));

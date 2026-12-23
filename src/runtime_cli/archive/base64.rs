@@ -3,7 +3,7 @@
 mod codec;
 mod streams;
 
-use javawc::wasm::archive_runtime::{Import, MODULE, base64 as abi};
+use unjw::wasm::archive_runtime::{Import, MODULE, base64 as abi};
 use wasmtime::{AsContextMut, Caller, Linker, Result};
 
 use super::http::{GuestArray, char_array};

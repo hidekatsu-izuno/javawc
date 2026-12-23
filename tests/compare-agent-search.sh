@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 cd "$(dirname "$0")/.."
-cli=${JAVAWC_CLI:-target/debug/javawc-cli}
+cli=${UNJW_CLI:-target/debug/unjw}
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 mkdir "$work/data" "$work/classes"
@@ -31,8 +31,8 @@ compare() {
     mv "$work/removed" "$app"
     echo "PASS AgentSearchProbe (${app##*/}, Java $version)"
 }
-if [[ -n ${JAVAWC_BOOT_TOOLS:-} ]]; then
-    unzip -p "$JAVAWC_BOOT_TOOLS" META-INF/loader/spring-boot-loader.jar >"$work/loader.jar"
+if [[ -n ${UNJW_BOOT_TOOLS:-} ]]; then
+    unzip -p "$UNJW_BOOT_TOOLS" META-INF/loader/spring-boot-loader.jar >"$work/loader.jar"
     (cd "$work/classes" && jar xf "$work/loader.jar" org META-INF)
     javac --release 17 -d "$work/nested" tests/fixtures/boot/BootAgentSearchProbe.java
     # The system loader's appended JAR must win over this nested definition.
@@ -49,11 +49,11 @@ if [[ -n ${JAVAWC_BOOT_TOOLS:-} ]]; then
         jar c0fm "$work/boot.$ext" "$work/manifest" -C "$work/classes" . -C "$work" "$prefix"
     done
 fi
-if (( $# == 0 )); then set -- "${JAVAWC_REFERENCE_JAVA:-java}"; fi
+if (( $# == 0 )); then set -- "${UNJW_REFERENCE_JAVA:-java}"; fi
 for java in "$@"; do
     version=$("$java" -XshowSettings:properties -version 2>&1 | awk '/java.specification.version =/ {print $3}')
     compare "$work/app.jar"
-    if [[ -n ${JAVAWC_BOOT_TOOLS:-} && $version -ge 17 ]]; then
+    if [[ -n ${UNJW_BOOT_TOOLS:-} && $version -ge 17 ]]; then
         compare "$work/boot.jar"
         compare "$work/boot.war"
     fi

@@ -4,9 +4,9 @@ use wasmtime::{AsContext, Caller};
 
 use super::http_host::HostState;
 
-pub(super) const CORE_MODULE: &str = "javawc:runtime/gc";
-pub(super) const COMPONENT_INTERFACE: &str = "javawc:runtime/gc@0.1.0";
-pub(super) const COMPONENT_INTERFACE_WITH_MEMORY_LIMITS: &str = "javawc:runtime/gc@0.2.0";
+pub(super) const CORE_MODULE: &str = "unjw:runtime/gc";
+pub(super) const COMPONENT_INTERFACE: &str = "unjw:runtime/gc@0.1.0";
+pub(super) const COMPONENT_INTERFACE_WITH_MEMORY_LIMITS: &str = "unjw:runtime/gc@0.2.0";
 
 pub(super) fn capacity(store: impl AsContext) -> i64 {
     i64::try_from(store.as_context().gc_heap_capacity()).unwrap_or(i64::MAX)

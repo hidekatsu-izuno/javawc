@@ -100,7 +100,7 @@ pub(in super::super) fn preferred_locale(
     let mut preferences = Code::default();
     let choose = pool.member(
         10,
-        "javawc/internal/JstlFormat",
+        "unjw/internal/JstlFormat",
         if numeric {
             "numberLocale"
         } else {

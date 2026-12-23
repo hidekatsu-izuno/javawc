@@ -3,8 +3,8 @@
 set -euo pipefail
 loader=$(realpath "${1:?supply the path to spring-boot-loader.jar}")
 cd "$(dirname "$0")/.."
-cli=$(realpath "${JAVAWC_CLI:-target/debug/javawc-cli}")
-java=$(command -v "${JAVAWC_REFERENCE_JAVA:-java}")
+cli=$(realpath "${UNJW_CLI:-target/debug/unjw}")
+java=$(command -v "${UNJW_REFERENCE_JAVA:-java}")
 version=$("$java" -XshowSettings:properties -version 2>&1 |
     awk '/java.specification.version =/ {print $3}')
 work=$(mktemp -d)

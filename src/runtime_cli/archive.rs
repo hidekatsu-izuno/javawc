@@ -123,7 +123,7 @@ pub(super) use structured::Encoding as TextEncoding;
 pub(super) use structured::char_range;
 type WasiAccess<T> = Option<fn(&mut T) -> &mut wasmtime_wasi::p1::WasiP1Ctx>;
 
-use javawc::wasm::archive_runtime::{self as abi, Import};
+use unjw::wasm::archive_runtime::{self as abi, Import};
 use wasmtime::{
     Func, Global, GlobalType, Linker, Result, StorageType,
     StoreContextMut, Val, ensure, error::Context,
@@ -260,7 +260,7 @@ pub(super) fn launch_properties(environment: &[(String, String)]) -> HashMap<Str
     environment
         .iter()
         .filter_map(|(name, value)| {
-            name.strip_prefix(javawc::wasm::SYSTEM_PROPERTY_ENV_PREFIX)
+            name.strip_prefix(unjw::wasm::SYSTEM_PROPERTY_ENV_PREFIX)
                 .map(|key| (key.to_owned(), value.clone()))
         })
         .collect()
@@ -362,7 +362,7 @@ impl Runtime {
                     .map(|(name, _)| ("jdk.module.main".into(), name.clone()));
                 for (key, value) in startup.into_iter().chain(main) {
                     self.environment.insert(
-                        format!("{}{key}", javawc::wasm::SYSTEM_PROPERTY_ENV_PREFIX),
+                        format!("{}{key}", unjw::wasm::SYSTEM_PROPERTY_ENV_PREFIX),
                         value.clone(),
                     );
                     self.properties.insert(key, value);
@@ -372,14 +372,14 @@ impl Runtime {
                     self.properties
                         .insert("jdk.module.main.class".into(), class);
                 } else if !section.data().is_empty() {
-                    let (defaults, startup) = javawc::java::binary_archive::boot_launch(
+                    let (defaults, startup) = unjw::java::binary_archive::boot_launch(
                         section.data(),
                         &mut self.properties,
                         &self.environment,
                     )?;
                     for (key, value) in startup {
                         self.environment.insert(
-                            format!("{}{key}", javawc::wasm::SYSTEM_PROPERTY_ENV_PREFIX),
+                            format!("{}{key}", unjw::wasm::SYSTEM_PROPERTY_ENV_PREFIX),
                             value,
                         );
                     }
@@ -469,7 +469,7 @@ impl Runtime {
             return;
         }
         let setting = |key: &str| {
-            let key = format!("{}{key}", javawc::wasm::SYSTEM_PROPERTY_ENV_PREFIX);
+            let key = format!("{}{key}", unjw::wasm::SYSTEM_PROPERTY_ENV_PREFIX);
             self.environment.get(&key).map(String::as_str)
         };
         // On 11 and 17, constructing either standard stream with the default

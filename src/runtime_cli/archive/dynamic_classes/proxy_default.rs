@@ -2,7 +2,7 @@
 
 use std::collections::HashMap;
 
-use javawc::{
+use unjw::{
     java::JavaVersion,
     wasm::dynamic_class::{self, BuiltinAbi, CompileEntry, MIRROR_NAME, ProxyDefault},
 };

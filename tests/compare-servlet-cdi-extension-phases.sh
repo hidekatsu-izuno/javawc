@@ -2,9 +2,9 @@
 # Compare portable extension lifecycle callbacks against Weld SE.
 set -euo pipefail
 cd "$(dirname "$0")/.."
-cli=${JAVAWC_CLI:-target/debug/javawc-cli}
+cli=${UNJW_CLI:-target/debug/unjw}
 repo=${MAVEN_REPO_LOCAL:-$HOME/.m2/repository}
-weld=${JAVAWC_WELD:-$repo/org/jboss/weld/se/weld-se-shaded/6.0.3.Final/weld-se-shaded-6.0.3.Final.jar}
+weld=${UNJW_WELD:-$repo/org/jboss/weld/se/weld-se-shaded/6.0.3.Final/weld-se-shaded-6.0.3.Final.jar}
 tomcat="$repo/org/apache/tomcat/embed/tomcat-embed-core/11.0.27/tomcat-embed-core-11.0.27.jar"
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
@@ -41,7 +41,7 @@ extension phases 1
 extension phases 2
 extension shutdown
 EXPECTED
-legacy="${JAVAWC_CDI2:-$repo/javax/enterprise/cdi-api/2.0.SP1/cdi-api-2.0.SP1.jar}"
+legacy="${UNJW_CDI2:-$repo/javax/enterprise/cdi-api/2.0.SP1/cdi-api-2.0.SP1.jar}"
 legacy+=":$repo/javax/inject/javax.inject/1/javax.inject-1.jar"
 # The local javax.annotation 1.2 Priority cannot target parameters. Keep
 # Jakarta Priority from Weld while switching all CDI and injection types.
@@ -58,8 +58,8 @@ for namespace in jakarta javax; do
         cat "$work/compiler.log" >&2
         exit 1
     }
-    JAVAWC_STARTUP_TIMEOUT=${JAVAWC_STARTUP_TIMEOUT:-600} JAVAWC_REQUEST_TIMEOUT=${JAVAWC_REQUEST_TIMEOUT:-600} \
-    JAVAWC_CAPTURE_LINE="extension shutdown" python3 tests/fixtures/serve_injection.py "$cli" "$work/extension-phases.wasm" >"$work/actual"
+    UNJW_STARTUP_TIMEOUT=${UNJW_STARTUP_TIMEOUT:-600} UNJW_REQUEST_TIMEOUT=${UNJW_REQUEST_TIMEOUT:-600} \
+    UNJW_CAPTURE_LINE="extension shutdown" python3 tests/fixtures/serve_injection.py "$cli" "$work/extension-phases.wasm" >"$work/actual"
     diff -u "$work/reference" "$work/actual"
     echo "PASS $namespace CDI portable extension phases"
 done
@@ -91,8 +91,8 @@ grep -q 'invalid extension' "$work/rejected.err"
 grep -Fxq 'validation continued' "$work/rejected.out"
 jar cf "$work/rejected.war" -C "$work/app" .
 "$cli" compile "$work/rejected.war" -o "$work/rejected.wasm"
-if timeout "${JAVAWC_STARTUP_TIMEOUT:-600}" "$cli" run --listen 127.0.0.1:0 "$work/rejected.wasm" >"$work/start.log" 2>&1; then
-    echo "javawc started an invalid deployment" >&2
+if timeout "${UNJW_STARTUP_TIMEOUT:-600}" "$cli" run --listen 127.0.0.1:0 "$work/rejected.wasm" >"$work/start.log" 2>&1; then
+    echo "unjw started an invalid deployment" >&2
     exit 1
 fi
 grep -Fq 'starting binary Servlet deployment' "$work/start.log" &&

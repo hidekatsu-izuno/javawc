@@ -10,11 +10,11 @@ use wit_parser::Resolve;
 use super::{HANDLER, http_error, mark_servlet_deployment};
 use crate::wasm::{Result, archive_runtime::SERVLET_SECTION};
 
-const CORE_SECTION: &str = "javawc.servlet-wasmgc";
-pub const BINARY_SERVLET_RUNTIME: &str = "javawc:servlet-runtime/handler@0.1.0";
+const CORE_SECTION: &str = "unjw.servlet-wasmgc";
+pub const BINARY_SERVLET_RUNTIME: &str = "unjw:servlet-runtime/handler@0.1.0";
 
 /// Wraps a compiled binary WAR in a WASI HTTP 0.2 component. The component
-/// requires the JavaWC Rust runtime to execute its embedded WasmGC deployment.
+/// requires the unjw Rust runtime to execute its embedded WasmGC deployment.
 pub fn binary_servlet_component(core: &[u8]) -> Result<Vec<u8>> {
     if !Parser::is_core_wasm(core)
         || !Parser::new(0)

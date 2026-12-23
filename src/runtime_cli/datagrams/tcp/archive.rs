@@ -7,7 +7,7 @@ use std::{
     net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr},
 };
 
-use javawc::wasm::archive_runtime::{Import, MODULE, nio_socket as channel};
+use unjw::wasm::archive_runtime::{Import, MODULE, nio_socket as channel};
 use wasmtime::{Caller, Linker};
 
 use super::super::selector::{READ, WRITE};

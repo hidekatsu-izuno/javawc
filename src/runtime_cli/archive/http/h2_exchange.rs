@@ -381,10 +381,10 @@ mod tests {
                     body.send_data(Bytes::from_static(uri.as_bytes()), true)
                         .unwrap();
                 };
-                push(&mut parent, "https://test.javawc/early");
+                push(&mut parent, "https://test.unjw/early");
                 let mut body = parent.send_response(Response::new(()), false).unwrap();
                 resumed.await.unwrap();
-                push(&mut parent, "https://test.javawc/late");
+                push(&mut parent, "https://test.unjw/late");
                 body.send_data(Bytes::from_static(b"main"), true).unwrap();
                 driver.await.unwrap();
             });
@@ -393,7 +393,7 @@ mod tests {
                 events.send((request, response)).unwrap();
             });
             let mut request = Request::builder()
-                .uri("https://test.javawc/main")
+                .uri("https://test.unjw/main")
                 .body(
                     Empty::<Bytes>::new()
                         .map_err(|never| match never {})

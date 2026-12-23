@@ -37,7 +37,7 @@ public class RestResponseProbe {
         Response custom = Response.status(499, "Custom").allow("GET", "HEAD").build();
         System.out.println(custom.getStatus() + ":" + custom.getStatusInfo().getFamily() + ":" + custom.getStatusInfo().getReasonPhrase());
         System.out.println(custom.getAllowedMethods().contains("GET") + ":" + custom.getAllowedMethods().size());
-        // Jersey accepts 600. Exercise the Jakarta 100..599 contract on javawc.
+        // Jersey accepts 600. Exercise the Jakarta 100..599 contract on unjw.
         if (args.length > 0) try {
             Response.status(600);
             throw new AssertionError();

@@ -2,7 +2,7 @@
 # Run through tools/low-load with a Java 17, 21 or 25 reference VM.
 set -euo pipefail
 cd "$(dirname "$0")/.."
-java=${JAVAWC_REFERENCE_JAVA:-java}
+java=${UNJW_REFERENCE_JAVA:-java}
 version=$("$java" -XshowSettings:properties -version 2>&1 |
     awk '/java.specification.version =/ {print $3}')
 work=$(mktemp -d)
@@ -23,7 +23,7 @@ with zipfile.ZipFile("src/runtime_data/runtime-tables.zip") as zf:
 javac --release 17 -d "$work/classes" tests/fixtures/CompactLocaleProbe.java
 jar cfe "$work/app.jar" CompactLocaleProbe -C "$work/classes" .
 "$java" -jar "$work/app.jar" "${tags[@]}" >"$work/expected"
-cli=target/debug/javawc-cli
+cli=target/debug/unjw
 "$cli" compile --java-version "$version" "$work/app.jar" -o "$work/app.wasm"
 "$cli" run "$work/app.wasm" -- "${tags[@]}" >"$work/actual"
 diff -u "$work/expected" "$work/actual"

@@ -6,7 +6,7 @@ use std::{
     sync::{Arc, LazyLock, Mutex},
 };
 
-use javawc::wasm::archive_runtime::{crypto::TLS_1_3, tls_algorithms::FFDHE};
+use unjw::wasm::archive_runtime::{crypto::TLS_1_3, tls_algorithms::FFDHE};
 use openssl::{
     bn::BigNum,
     dh::Dh,

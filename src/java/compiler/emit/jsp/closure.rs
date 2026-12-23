@@ -9,15 +9,15 @@ use crate::java::classfile::{FINAL, PRIVATE, PUBLIC, STATIC, SYNTHETIC};
 use anyhow::{Result, ensure};
 
 const BASE: &str = "jakarta/el/LambdaExpression";
-pub(super) const CONTEXT: &str = "javawc/pages/InvocationContext";
-const VIEW: &str = "(Ljakarta/el/ELContext;)Ljavawc/pages/InvocationContext;";
+pub(super) const CONTEXT: &str = "unjw/pages/InvocationContext";
+const VIEW: &str = "(Ljakarta/el/ELContext;)Lunjw/pages/InvocationContext;";
 const FUNCTION: &str = "(Ljava/lang/Object;)Ljakarta/el/LambdaExpression;";
 const CTOR: &str =
-    "(Ljakarta/servlet/http/HttpServletRequest;Ljavawc/pages/PageScope;Ljava/lang/Object;)V";
+    "(Ljakarta/servlet/http/HttpServletRequest;Lunjw/pages/PageScope;Ljava/lang/Object;)V";
 const INVOKE: &str = "(Ljakarta/el/ELContext;[Ljava/lang/Object;)Ljava/lang/Object;";
 const OBJ: &str = "Ljava/lang/Object;";
 const REQUEST: &str = "Ljakarta/servlet/http/HttpServletRequest;";
-const SCOPE: &str = "Ljavawc/pages/PageScope;";
+const SCOPE: &str = "Lunjw/pages/PageScope;";
 const FIELDS: [(&str, &str); 3] = [("request", REQUEST), ("scope", SCOPE), ("pageContext", OBJ)];
 
 pub(super) fn member(

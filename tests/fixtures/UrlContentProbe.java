@@ -74,7 +74,7 @@ public class UrlContentProbe {
             byte[] buffer = new byte[128];
             int n;
             while ((n = data.read(buffer)) != -1) rest.write(buffer, 0, n);
-            if (rest.toString("ISO-8859-1").contains("JavawcRuntimeBinding") != (args.length > 0)) {
+            if (rest.toString("ISO-8859-1").contains("UnjwRuntimeBinding") != (args.length > 0)) {
                 throw new AssertionError("unexpected binding");
             }
             System.out.println(new Payload().value());
@@ -88,7 +88,7 @@ public class UrlContentProbe {
         Custom custom = new Custom(url);
         try { custom.getContent(); }
         catch (UnknownServiceException expected) { System.out.println(expected); }
-        custom.type = "application/x-javawc-probe";
+        custom.type = "application/x-unjw-probe";
         show(custom.getContent(allowed));
         System.out.println(custom.calls);
 

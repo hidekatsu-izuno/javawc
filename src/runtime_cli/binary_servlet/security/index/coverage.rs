@@ -1,6 +1,6 @@
 //! Report the method sets that a Servlet URL policy does not cover.
 
-use javawc::wasm::archive_runtime::{ServletDescriptorSecurity, ServletSecurityPolicy};
+use unjw::wasm::archive_runtime::{ServletDescriptorSecurity, ServletSecurityPolicy};
 
 pub(super) enum Uncovered<'a> {
     Except(Vec<&'a str>),

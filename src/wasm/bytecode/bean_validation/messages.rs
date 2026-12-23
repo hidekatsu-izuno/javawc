@@ -200,7 +200,7 @@ impl Messages {
                 W::Call(virtual_call_from(
                     owner,
                     B(Engine),
-                    "javawcInterpolate",
+                    "unjwInterpolate",
                     INTERPOLATE,
                     l,
                 )?),

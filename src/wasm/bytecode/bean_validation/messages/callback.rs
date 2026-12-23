@@ -24,7 +24,7 @@ pub(in crate::wasm::bytecode::bean_validation) fn choose<R: Read + Seek>(
         W::Call(virtual_call_from(
             engine,
             B(Engine),
-            "javawcCustomInterpolate",
+            "unjwCustomInterpolate",
             CUSTOM,
             l,
         )?),
@@ -110,7 +110,7 @@ pub(in crate::wasm::bytecode::bean_validation) fn delegate<R: Read + Seek>(
         W::Call(static_call(
             class,
             B(DefaultInterpolator),
-            "javawcBundle",
+            "unjwBundle",
             BUNDLE,
             l,
         )?),

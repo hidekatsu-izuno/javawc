@@ -18,7 +18,7 @@ use wasm_encoder::{BlockType, Instruction as W, ValType};
 const PAGE: Builtin = Builtin::Servlet(PageContext);
 const CONTEXT: Builtin = Builtin::Servlet(Context);
 const APP: Builtin = Builtin::Servlet(PageApplication);
-const KEY: &str = "javawc.internal.PageApplication";
+const KEY: &str = "unjw.internal.PageApplication";
 const GET: &str = "(Ljava/lang/String;)Ljava/lang/Object;";
 const LIST: Builtin = Builtin::Collections(collections::Class::ArrayList);
 const COMPOSITE: Builtin = Builtin::Servlet(ElCompositeResolver);

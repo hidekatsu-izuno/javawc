@@ -20,7 +20,7 @@ pub(crate) fn fetch(url: &str) -> Result<Option<Vec<u8>>> {
                 .map_err(|never| -> Error { match never {} })
                 .boxed_unsync();
             let request = Request::get(url)
-                .header("user-agent", "JavaWC")
+                .header("user-agent", "unjw")
                 .body(body)?;
             let (response, driver, _) = http_tls::send(
                 request,

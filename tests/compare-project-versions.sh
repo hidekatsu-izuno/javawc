@@ -1,13 +1,13 @@
 #!/usr/bin/env bash
 set -euo pipefail
 cd "$(dirname "$0")/.."
-cli="$PWD/target/debug/jwc-cli"
+cli="$PWD/target/debug/unjw"
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 cd "$work"
 mkdir -p src/main/java
 echo 'public class Example {}' >src/main/java/Example.java
-cat >jwc.config.json <<'JSON'
+cat >unjw.config.json <<'JSON'
 {
   "project":{"name":"versions"},
   "build":{"repositories":["repo"]},
@@ -52,17 +52,17 @@ cat >"$base/maven-metadata.xml" <<'XML'
 </snapshotVersions></versioning></metadata>
 XML
 "$cli" jar --offline
-grep -Fq 'lib-1.10.jar' jwc.lock
-if grep -Fq 'lib-1.11' jwc.lock; then exit 1; fi
-grep -Fq 'preview-2-20261201.080000-1.pom' jwc.lock
-grep -Fq 'preview-2-20261202.090000-2-tests.jar' jwc.lock
-cp jwc.lock original
+grep -Fq 'lib-1.10.jar' unjw.lock
+if grep -Fq 'lib-1.11' unjw.lock; then exit 1; fi
+grep -Fq 'preview-2-20261201.080000-1.pom' unjw.lock
+grep -Fq 'preview-2-20261202.090000-2-tests.jar' unjw.lock
+cp unjw.lock original
 mv repo/demo/lib/maven-metadata.xml metadata
 mv "$base/maven-metadata.xml" snapshot
 "$cli" jar --offline --locked
-cmp original jwc.lock
-sed -i 's/\[1\]/[2,1]/' jwc.config.json
+cmp original unjw.lock
+sed -i 's/\[1\]/[2,1]/' unjw.config.json
 if "$cli" jar --offline 2>err; then exit 1; fi
 grep -Fq 'reversed version range' err
-cmp original jwc.lock
+cmp original unjw.lock
 echo 'Maven version ranges, timestamped snapshots and offline pins passed'

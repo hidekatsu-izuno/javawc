@@ -3,7 +3,7 @@
 use std::sync::Arc;
 
 use indexmap::{IndexMap, map::IntoIter};
-use javawc::wasm::archive_runtime::{Import, MODULE, document as doc};
+use unjw::wasm::archive_runtime::{Import, MODULE, document as doc};
 use sonic_rs::Value;
 use wasmtime::{Caller, ExternRef, Func, Linker, Result, TypedFunc, error::Context};
 

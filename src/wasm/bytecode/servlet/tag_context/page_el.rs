@@ -345,7 +345,7 @@ pub(in crate::wasm::bytecode::servlet) fn implicit_value<R: Read + Seek>(
             let index = field as u32 - 1;
             c.extend(get(class, index, cache));
             c.extend([W::RefIsNull, W::If(BlockType::Empty)]);
-            let path = format!("javawc/pages/{view}");
+            let path = format!("unjw/pages/{view}");
             c.extend(get(class, 0, cache));
             let (method, owner) = match key {
                 "applicationScope" | "initParam" => {
@@ -395,7 +395,7 @@ pub(in crate::wasm::bytecode::servlet) fn implicit_value<R: Read + Seek>(
                     ]);
                     scope_view(
                         class,
-                        "javawc/pages/SessionlessScope",
+                        "unjw/pages/SessionlessScope",
                         "jakarta/servlet/http/HttpServletRequest",
                         local,
                         l,

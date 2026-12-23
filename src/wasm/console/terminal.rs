@@ -13,8 +13,8 @@ use crate::wasm::{CompileError, Result, component, memory};
 
 use super::mem;
 
-pub(in crate::wasm) const MODULE: &str = "javawc:runtime/terminal";
-pub(in crate::wasm) const QUERY: &str = "javawc-terminal-query";
+pub(in crate::wasm) const MODULE: &str = "unjw:runtime/terminal";
+pub(in crate::wasm) const QUERY: &str = "unjw-terminal-query";
 // An aligned Preview 1 fdstat occupies 24 bytes below the standard I/O arena.
 
 pub(in crate::wasm) fn component_import(builder: &mut ComponentBuilder) -> u32 {
@@ -30,7 +30,7 @@ pub(in crate::wasm) fn component_import(builder: &mut ComponentBuilder) -> u32 {
 
 pub(in crate::wasm) fn link(app: Vec<u8>, enabled: bool) -> Result<Vec<u8>> {
     if enabled {
-        component::link_adapter(app, "javawc-terminal", build()?, std::iter::once(QUERY))
+        component::link_adapter(app, "unjw-terminal", build()?, std::iter::once(QUERY))
     } else {
         Ok(app)
     }
@@ -57,7 +57,7 @@ interface terminal-stderr {
 "#;
 
 const WORLD: &str = r#"
-package javawc:terminal;
+package unjw:terminal;
 
 world host {
     import wasi:cli/terminal-input@0.2.0;
@@ -66,7 +66,7 @@ world host {
     import wasi:cli/terminal-stdout@0.2.0;
     import wasi:cli/terminal-stderr@0.2.0;
 
-    export javawc-terminal-query: func(arg0: s32) -> s32;
+    export unjw-terminal-query: func(arg0: s32) -> s32;
 }
 "#;
 

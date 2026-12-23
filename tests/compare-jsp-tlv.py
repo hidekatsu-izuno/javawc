@@ -9,8 +9,8 @@ import zipfile
 repo = Path(os.environ.get("MAVEN_REPO_LOCAL", Path.home() / ".m2/repository"))
 tomcat = repo / "org/apache/tomcat/embed"
 jars = [
-    Path(os.environ.get("JAVAWC_JASPER", tomcat / "tomcat-embed-jasper/11.0.27/tomcat-embed-jasper-11.0.27.jar")),
-    Path(os.environ.get("JAVAWC_TAGS_API", repo / "jakarta/servlet/jsp/jstl/jakarta.servlet.jsp.jstl-api/3.0.2/jakarta.servlet.jsp.jstl-api-3.0.2.jar")),
+    Path(os.environ.get("UNJW_JASPER", tomcat / "tomcat-embed-jasper/11.0.27/tomcat-embed-jasper-11.0.27.jar")),
+    Path(os.environ.get("UNJW_TAGS_API", repo / "jakarta/servlet/jsp/jstl/jakarta.servlet.jsp.jstl-api/3.0.2/jakarta.servlet.jsp.jstl-api-3.0.2.jar")),
     tomcat / "tomcat-embed-core/11.0.27/tomcat-embed-core-11.0.27.jar",
     tomcat / "tomcat-embed-el/11.0.27/tomcat-embed-el-11.0.27.jar",
     repo / "jakarta/annotation/jakarta.annotation-api/3.0.0/jakarta.annotation-api-3.0.0.jar",
@@ -18,7 +18,7 @@ jars = [
     repo / "org/apache/ant/ant-launcher/1.10.15/ant-launcher-1.10.15.jar",
     repo / "org/eclipse/jdt/ecj/3.45.0/ecj-3.45.0.jar",
 ]
-cli = os.environ.get("JAVAWC_CLI", "target/debug/javawc-cli")
+cli = os.environ.get("UNJW_CLI", "target/debug/unjw")
 directive = '<%@ taglib prefix="v" uri="urn:validator" %>'
 other = '<%@ taglib prefix="t" uri="urn:other" %>'
 root = '<jsp:root xmlns:jsp="http://java.sun.com/JSP/Page" xmlns:v="urn:validator" version="3.1">'
@@ -110,10 +110,10 @@ def check(work, name, accepted, source, options):
         "JspC": ["java", "-cp", os.pathsep.join(map(str, jars)), "org.apache.jasper.JspC",
                  "-uriroot", app, "-d", work / "out", "-die1", page,
                  *(["other.jsp"] if name == "independent" else [])],
-        "javawc": [cli, "compile", "--java-version", "25", work / "app.war", "-o", work / "app.wasm"],
+        "unjw": [cli, "compile", "--java-version", "25", work / "app.war", "-o", work / "app.wasm"],
     }
     for kind, cmd in commands.items():
-        if (kind == "javawc" and "--reference-only" in sys.argv) or (kind == "JspC" and "--guest-only" in sys.argv):
+        if (kind == "unjw" and "--reference-only" in sys.argv) or (kind == "JspC" and "--guest-only" in sys.argv):
             continue
         # Pages 4.0 identifies JSP elements by namespace URI. JspC with
         # JSTL 3.0.2 misses the disallowed scripting elements using "j:".

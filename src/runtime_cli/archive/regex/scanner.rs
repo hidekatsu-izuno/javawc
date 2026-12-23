@@ -1,6 +1,6 @@
 //! Find Java Scanner lines and tokens in a UTF-16 input window.
 
-use javawc::wasm::archive_runtime::{Import, MODULE, regex as abi};
+use unjw::wasm::archive_runtime::{Import, MODULE, regex as abi};
 use wasmtime::{Caller, ExternRef, Linker, Result, ensure, error::Context};
 
 use super::{GuestArray, Handle, Matcher, Program, program, units};

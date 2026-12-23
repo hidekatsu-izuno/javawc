@@ -1,6 +1,6 @@
 //! A palette is transferred once as an independently owned guest array.
 use super::*;
-use javawc::wasm::archive_runtime::image_storage::{
+use unjw::wasm::archive_runtime::image_storage::{
     PALETTE_GRAY, PALETTE_START, PALETTE_TRANSPARENCY, PALETTE_TRANSPARENT,
 };
 

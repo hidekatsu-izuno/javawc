@@ -7,8 +7,8 @@ trap 'rm -rf "$work"' EXIT
 repo="${MAVEN_REPO_LOCAL:-$HOME/.m2/repository}"
 mvn -q -B -f tests/rest/pom.xml org.apache.maven.plugins:maven-dependency-plugin:3.8.1:build-classpath -Dmdep.outputFile="$work/classpath"
 api="$repo/jakarta/validation/jakarta.validation-api/3.1.1/jakarta.validation-api-3.1.1.jar"
-jersey="${JAVAWC_JERSEY_VALIDATION:-$repo/org/glassfish/jersey/ext/jersey-bean-validation/4.0.0/jersey-bean-validation-4.0.0.jar}"
-if [[ ! -f $jersey && -z ${JAVAWC_JERSEY_VALIDATION:-} ]]; then
+jersey="${UNJW_JERSEY_VALIDATION:-$repo/org/glassfish/jersey/ext/jersey-bean-validation/4.0.0/jersey-bean-validation-4.0.0.jar}"
+if [[ ! -f $jersey && -z ${UNJW_JERSEY_VALIDATION:-} ]]; then
     mvn -q -B -f tests/rest/pom.xml -Dmaven.repo.local="$repo" \
         org.apache.maven.plugins:maven-dependency-plugin:3.8.1:get \
         -Dartifact=org.glassfish.jersey.ext:jersey-bean-validation:4.0.0 -Dtransitive=false
@@ -19,7 +19,7 @@ deps="$deps:$repo/org/apache/tomcat/embed/tomcat-embed-el/11.0.27/tomcat-embed-e
 classes="$work/app/WEB-INF/classes"
 javac --release 17 -cp "$deps" -d "$classes" tests/rest/{Api,Validated}.java
 javac --release 17 -cp "$classes:$deps" -d "$work" tests/rest/Reference.java
-cli=target/debug/javawc-cli
+cli=target/debug/unjw
 compare_validation() {
     local mode=$1 root=${2:-$work/app}
     jar cf "$work/app.war" -C "$root" .

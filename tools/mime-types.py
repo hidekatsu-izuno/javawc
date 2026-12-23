@@ -1,4 +1,4 @@
-"""Generate JavaWC's shared extension table from five OpenJDK java executables."""
+"""Generate unjw's shared extension table from five OpenJDK java executables."""
 from pathlib import Path
 import subprocess
 import sys

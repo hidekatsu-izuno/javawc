@@ -1,6 +1,6 @@
 //! Link creation through WASI descriptors for the selected guest paths.
 
-use javawc::wasm::archive_runtime::{self as abi, Import, filesystem::path_io};
+use unjw::wasm::archive_runtime::{self as abi, Import, filesystem::path_io};
 use wasmtime::{Caller, Linker, Result};
 
 use super::{

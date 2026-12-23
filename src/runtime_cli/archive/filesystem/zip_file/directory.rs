@@ -1,6 +1,6 @@
 //! ZipArchive indexes by raw name, whereas ZipFile enumerates physical records.
 use super::{BufReader, Source, ZipArchive};
-use javawc::java::binary_archive::BootMemberOrder;
+use unjw::java::binary_archive::BootMemberOrder;
 use zip::{
     ZipReadOptions,
     read::{OwnedZipFileEntry, ZipFile, ZipFileEntry},

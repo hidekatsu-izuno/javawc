@@ -26,7 +26,7 @@ use std::{
     sync::{Arc, Mutex},
 };
 
-pub const SECTION: &str = "javawc.resources.lz4.v1";
+pub const SECTION: &str = "unjw.resources.lz4.v1";
 const BLOCK: usize = 256 * 1024;
 const MAX_CLASS: usize = 64 * 1024 * 1024;
 const RAW: u8 = 0;
@@ -712,7 +712,7 @@ mod tests {
 
     #[test]
     fn lz4_is_shared_across_views_and_reads_cross_block_ranges() -> Result<()> {
-        let body = b"hello, JavaWC\n".repeat(40000);
+        let body = b"hello, unjw\n".repeat(40000);
         let mut builder = Builder::default();
         let mut a = Payload::default();
         let mut b = Payload::default();

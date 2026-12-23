@@ -13,8 +13,8 @@ use super::{
     url_input::{Legacy, Received, connect, fetch_async},
     *,
 };
-use javawc::wasm::archive_runtime::url_connection as op;
-use javawc::wasm::archive_runtime::url_output as modes;
+use unjw::wasm::archive_runtime::url_connection as op;
+use unjw::wasm::archive_runtime::url_output as modes;
 
 enum Receive {
     Request(Fetch),
@@ -631,11 +631,11 @@ pub(super) fn link<T: 'static>(
                 if matches!(import, Import::HttpUrlSocksProxy) {
                     let route = Box::<proxy::socks::Route>::default();
                     let state = runtime(caller.data_mut());
-                    let key = format!("{}user.name", javawc::wasm::SYSTEM_PROPERTY_ENV_PREFIX);
+                    let key = format!("{}user.name", unjw::wasm::SYSTEM_PROPERTY_ENV_PREFIX);
                     let user = state
                         .environment
                         .get(&key)
-                        .map_or(javawc::java::properties::GUEST_USER, String::as_str);
+                        .map_or(unjw::java::properties::GUEST_USER, String::as_str);
                     route.set_user(user);
                     endpoint.socks = Some(route);
                 }

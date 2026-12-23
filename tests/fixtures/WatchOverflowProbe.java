@@ -3,7 +3,7 @@ import java.util.List;
 import java.util.concurrent.TimeUnit;
 import static java.nio.file.StandardWatchEventKinds.*;
 
-// javawc pumps inotify synchronously. Fill the kernel queue before the
+// unjw pumps inotify synchronously. Fill the kernel queue before the
 // first poll and keep the Java event-list limit above the kernel limit.
 public class WatchOverflowProbe {
     static void overflow(WatchKey key) {

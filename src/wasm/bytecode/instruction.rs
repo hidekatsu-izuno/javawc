@@ -119,93 +119,93 @@ impl Class {
         match self {
             Self::Api(k) => k.name(),
             Self::Value(ArgumentConstantInstruction) => {
-                "jdk/internal/classfile/impl/Javawc$ArgumentConstantInstruction"
+                "jdk/internal/classfile/impl/Unjw$ArgumentConstantInstruction"
             }
             Self::Value(ArrayLoadInstruction) => {
-                "jdk/internal/classfile/impl/Javawc$ArrayLoadInstruction"
+                "jdk/internal/classfile/impl/Unjw$ArrayLoadInstruction"
             }
             Self::Value(ArrayStoreInstruction) => {
-                "jdk/internal/classfile/impl/Javawc$ArrayStoreInstruction"
+                "jdk/internal/classfile/impl/Unjw$ArrayStoreInstruction"
             }
             Self::Value(BranchInstruction) => {
-                "jdk/internal/classfile/impl/Javawc$BranchInstruction"
+                "jdk/internal/classfile/impl/Unjw$BranchInstruction"
             }
-            Self::Value(CharacterRange) => "jdk/internal/classfile/impl/Javawc$CharacterRange",
-            Self::Value(CodeElement) => "jdk/internal/classfile/impl/Javawc$CodeElement",
+            Self::Value(CharacterRange) => "jdk/internal/classfile/impl/Unjw$CharacterRange",
+            Self::Value(CodeElement) => "jdk/internal/classfile/impl/Unjw$CodeElement",
             Self::Value(ConstantInstruction) => {
-                "jdk/internal/classfile/impl/Javawc$ConstantInstruction"
+                "jdk/internal/classfile/impl/Unjw$ConstantInstruction"
             }
             Self::Value(ConvertInstruction) => {
-                "jdk/internal/classfile/impl/Javawc$ConvertInstruction"
+                "jdk/internal/classfile/impl/Unjw$ConvertInstruction"
             }
             Self::Value(DiscontinuedInstruction) => {
-                "jdk/internal/classfile/impl/Javawc$DiscontinuedInstruction"
+                "jdk/internal/classfile/impl/Unjw$DiscontinuedInstruction"
             }
-            Self::Value(ExceptionCatch) => "jdk/internal/classfile/impl/Javawc$ExceptionCatch",
-            Self::Value(FieldInstruction) => "jdk/internal/classfile/impl/Javawc$FieldInstruction",
+            Self::Value(ExceptionCatch) => "jdk/internal/classfile/impl/Unjw$ExceptionCatch",
+            Self::Value(FieldInstruction) => "jdk/internal/classfile/impl/Unjw$FieldInstruction",
             Self::Value(IncrementInstruction) => {
-                "jdk/internal/classfile/impl/Javawc$IncrementInstruction"
+                "jdk/internal/classfile/impl/Unjw$IncrementInstruction"
             }
-            Self::Value(Instruction) => "jdk/internal/classfile/impl/Javawc$Instruction",
+            Self::Value(Instruction) => "jdk/internal/classfile/impl/Unjw$Instruction",
             Self::Value(IntrinsicConstantInstruction) => {
-                "jdk/internal/classfile/impl/Javawc$IntrinsicConstantInstruction"
+                "jdk/internal/classfile/impl/Unjw$IntrinsicConstantInstruction"
             }
             Self::Value(InvokeDynamicInstruction) => {
-                "jdk/internal/classfile/impl/Javawc$InvokeDynamicInstruction"
+                "jdk/internal/classfile/impl/Unjw$InvokeDynamicInstruction"
             }
             Self::Value(InvokeInstruction) => {
-                "jdk/internal/classfile/impl/Javawc$InvokeInstruction"
+                "jdk/internal/classfile/impl/Unjw$InvokeInstruction"
             }
-            Self::Value(JsrInstruction) => "jdk/internal/classfile/impl/Javawc$JsrInstruction",
-            Self::Value(Label) => "jdk/internal/classfile/impl/Javawc$Label",
-            Self::Value(LabelTarget) => "jdk/internal/classfile/impl/Javawc$LabelTarget",
-            Self::Value(LineNumber) => "jdk/internal/classfile/impl/Javawc$LineNumber",
+            Self::Value(JsrInstruction) => "jdk/internal/classfile/impl/Unjw$JsrInstruction",
+            Self::Value(Label) => "jdk/internal/classfile/impl/Unjw$Label",
+            Self::Value(LabelTarget) => "jdk/internal/classfile/impl/Unjw$LabelTarget",
+            Self::Value(LineNumber) => "jdk/internal/classfile/impl/Unjw$LineNumber",
             Self::Value(LoadConstantInstruction) => {
-                "jdk/internal/classfile/impl/Javawc$LoadConstantInstruction"
+                "jdk/internal/classfile/impl/Unjw$LoadConstantInstruction"
             }
-            Self::Value(LoadInstruction) => "jdk/internal/classfile/impl/Javawc$LoadInstruction",
-            Self::Value(LocalVariable) => "jdk/internal/classfile/impl/Javawc$LocalVariable",
+            Self::Value(LoadInstruction) => "jdk/internal/classfile/impl/Unjw$LoadInstruction",
+            Self::Value(LocalVariable) => "jdk/internal/classfile/impl/Unjw$LocalVariable",
             Self::Value(LocalVariableType) => {
-                "jdk/internal/classfile/impl/Javawc$LocalVariableType"
+                "jdk/internal/classfile/impl/Unjw$LocalVariableType"
             }
             Self::Value(LookupSwitchInstruction) => {
-                "jdk/internal/classfile/impl/Javawc$LookupSwitchInstruction"
+                "jdk/internal/classfile/impl/Unjw$LookupSwitchInstruction"
             }
             Self::Value(MonitorInstruction) => {
-                "jdk/internal/classfile/impl/Javawc$MonitorInstruction"
+                "jdk/internal/classfile/impl/Unjw$MonitorInstruction"
             }
             Self::Value(NewMultiArrayInstruction) => {
-                "jdk/internal/classfile/impl/Javawc$NewMultiArrayInstruction"
+                "jdk/internal/classfile/impl/Unjw$NewMultiArrayInstruction"
             }
             Self::Value(NewObjectInstruction) => {
-                "jdk/internal/classfile/impl/Javawc$NewObjectInstruction"
+                "jdk/internal/classfile/impl/Unjw$NewObjectInstruction"
             }
             Self::Value(NewPrimitiveArrayInstruction) => {
-                "jdk/internal/classfile/impl/Javawc$NewPrimitiveArrayInstruction"
+                "jdk/internal/classfile/impl/Unjw$NewPrimitiveArrayInstruction"
             }
             Self::Value(NewReferenceArrayInstruction) => {
-                "jdk/internal/classfile/impl/Javawc$NewReferenceArrayInstruction"
+                "jdk/internal/classfile/impl/Unjw$NewReferenceArrayInstruction"
             }
-            Self::Value(NopInstruction) => "jdk/internal/classfile/impl/Javawc$NopInstruction",
+            Self::Value(NopInstruction) => "jdk/internal/classfile/impl/Unjw$NopInstruction",
             Self::Value(OperatorInstruction) => {
-                "jdk/internal/classfile/impl/Javawc$OperatorInstruction"
+                "jdk/internal/classfile/impl/Unjw$OperatorInstruction"
             }
             Self::Value(PseudoInstruction) => {
-                "jdk/internal/classfile/impl/Javawc$PseudoInstruction"
+                "jdk/internal/classfile/impl/Unjw$PseudoInstruction"
             }
-            Self::Value(RetInstruction) => "jdk/internal/classfile/impl/Javawc$RetInstruction",
+            Self::Value(RetInstruction) => "jdk/internal/classfile/impl/Unjw$RetInstruction",
             Self::Value(ReturnInstruction) => {
-                "jdk/internal/classfile/impl/Javawc$ReturnInstruction"
+                "jdk/internal/classfile/impl/Unjw$ReturnInstruction"
             }
-            Self::Value(StackInstruction) => "jdk/internal/classfile/impl/Javawc$StackInstruction",
-            Self::Value(StoreInstruction) => "jdk/internal/classfile/impl/Javawc$StoreInstruction",
-            Self::Value(SwitchCase) => "jdk/internal/classfile/impl/Javawc$SwitchCase",
+            Self::Value(StackInstruction) => "jdk/internal/classfile/impl/Unjw$StackInstruction",
+            Self::Value(StoreInstruction) => "jdk/internal/classfile/impl/Unjw$StoreInstruction",
+            Self::Value(SwitchCase) => "jdk/internal/classfile/impl/Unjw$SwitchCase",
             Self::Value(TableSwitchInstruction) => {
-                "jdk/internal/classfile/impl/Javawc$TableSwitchInstruction"
+                "jdk/internal/classfile/impl/Unjw$TableSwitchInstruction"
             }
-            Self::Value(ThrowInstruction) => "jdk/internal/classfile/impl/Javawc$ThrowInstruction",
+            Self::Value(ThrowInstruction) => "jdk/internal/classfile/impl/Unjw$ThrowInstruction",
             Self::Value(TypeCheckInstruction) => {
-                "jdk/internal/classfile/impl/Javawc$TypeCheckInstruction"
+                "jdk/internal/classfile/impl/Unjw$TypeCheckInstruction"
             }
         }
     }

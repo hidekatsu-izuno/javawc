@@ -82,7 +82,7 @@ public class ServletCdiMetadataSerializationProbe extends HttpServlet {
         return decode(encode(value));
     }
 
-    // The HTTP runner also checks javawc's deployment-specific encoding.
+    // The HTTP runner also checks unjw's deployment-specific encoding.
     void rejectUnknownManager() throws IOException {
         byte[] bytes = encode(access.manager);
         // The sole serial field is the archive selection, a big-endian int.
@@ -95,7 +95,7 @@ public class ServletCdiMetadataSerializationProbe extends HttpServlet {
 
     void rejectUnknownBean() throws IOException {
         byte[] bytes = encode(managed.self);
-        String id = "javawc:class:probe/ServletCdiMetadataSerializationProbe$Managed";
+        String id = "unjw:class:probe/ServletCdiMetadataSerializationProbe$Managed";
         search: for (int i = 0; i <= bytes.length - id.length(); ++i) {
             for (int j = 0; j < id.length(); ++j)
                 if (bytes[i + j] != id.charAt(j)) continue search;

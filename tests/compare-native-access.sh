@@ -2,11 +2,11 @@
 # Compare module flags only. This probe never loads a native library.
 set -euo pipefail
 cd "$(dirname "$0")/.."
-cli=$(realpath "${JAVAWC_CLI:-target/debug/javawc-cli}")
-reference=$(command -v "${JAVAWC_REFERENCE_JAVA:-java}")
+cli=$(realpath "${UNJW_CLI:-target/debug/unjw}")
+reference=$(command -v "${UNJW_REFERENCE_JAVA:-java}")
 version=$("$reference" -XshowSettings:properties -version 2>&1 |
     awk '/java.specification.version =/ {print $3}')
-compiler=${JAVAWC_REFERENCE_JAVAC:-$(dirname "$reference")/javac}
+compiler=${UNJW_REFERENCE_JAVAC:-$(dirname "$reference")/javac}
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 flags=()

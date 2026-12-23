@@ -1,6 +1,6 @@
 //! Array names accepted by Class.forName.
 
-use javawc::wasm::archive_runtime::{Import, MODULE, class_name_parts};
+use unjw::wasm::archive_runtime::{Import, MODULE, class_name_parts};
 use wasmtime::{Caller, Linker, Result};
 
 use super::http::{GuestArray, char_array, units};
@@ -13,7 +13,7 @@ pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
             let name = units(&mut caller, &text)?;
             String::from_utf16(&name)
                 .ok()
-                .and_then(|s| javawc::wasm::archive_runtime::jakarta_alias(&s, resource != 0))
+                .and_then(|s| unjw::wasm::archive_runtime::jakarta_alias(&s, resource != 0))
                 .map(|s| char_array(&mut caller, &text, s.encode_utf16()))
                 .transpose()
         },
@@ -36,7 +36,7 @@ pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
         |mut caller: Caller<'_, T>, text: GuestArray, release: i32| -> Result<i32> {
             let name = units(&mut caller, &text)?;
             Ok(i32::from(
-                javawc::wasm::archive_runtime::platform_class_exists(&name, release as u16),
+                unjw::wasm::archive_runtime::platform_class_exists(&name, release as u16),
             ))
         },
     )?;
@@ -85,7 +85,7 @@ fn parts<T: 'static>(
 }
 
 fn overflow_message(name: &[u16], size: usize, release: i32) -> Vec<u16> {
-    use javawc::java::append_modified_utf8;
+    use unjw::java::append_modified_utf8;
     let internal = |&unit: &u16| if unit == 46 { 47 } else { unit };
     let mut bytes = b"Class name exceeds maximum length of 65535: ".to_vec();
     if release >= 25 {

@@ -21,5 +21,5 @@ with zipfile.ZipFile("tools.jar", "w") as jar:
     jar.writestr("lib/", "")
     jar.write("lib.jar", "lib/inner.jar")
 PY
-JAVAWC_MEASURE_ARCHIVE="$PWD/app.jar" \
+UNJW_MEASURE_ARCHIVE="$PWD/app.jar" \
     cargo test --manifest-path "$manifest" --offline --locked --lib measure_archive_index -- --ignored --nocapture

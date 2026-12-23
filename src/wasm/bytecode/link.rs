@@ -4581,7 +4581,7 @@ impl<R: Read + Seek> Linker<R> {
         {
             return None;
         }
-        if name.starts_with("javawc/internal/") {
+        if name.starts_with("unjw/internal/") {
             return None;
         }
         let class = match self.classes.load(&name) {
@@ -5417,7 +5417,7 @@ impl<R: Read + Seek> Linker<R> {
         // marker interfaces, without linking unrelated proxy combinations.
         if self
             .classes
-            .loaded("javawc/internal/RmiLocalRef")
+            .loaded("unjw/internal/RmiLocalRef")
             .is_some_and(|id| self.allocated.contains(&id))
             && let Some(remote) = self.classes.loaded("java/rmi/Remote")
         {
@@ -5553,7 +5553,7 @@ impl<R: Read + Seek> Linker<R> {
                 // Only the browser stream reader can resolve the page's
                 // serializable FontMetrics implementation. Class.forName
                 // and ordinary class lookup still hide internal classes.
-                && (!self.classes.name(class).starts_with("javawc/internal/")
+                && (!self.classes.name(class).starts_with("unjw/internal/")
                     || (self.browser.is_some()
                         && self.classes.builtin(class)
                             == Some(Builtin::Desktop(super::desktop::Class::BrowserFontMetrics))))
@@ -5610,7 +5610,7 @@ impl<R: Read + Seek> Linker<R> {
             .collect();
         for target in mirrors {
             if let resource::serialization::Target::Linked(class) = target
-                && (self.classes.name(class).starts_with("javawc/internal/")
+                && (self.classes.name(class).starts_with("unjw/internal/")
                     || !output_graph::supports_descriptor(class, self))
             {
                 continue;
@@ -5743,7 +5743,7 @@ impl<R: Read + Seek> Linker<R> {
                     && self.classes.component(class).is_none()
                     && (self.classes.file(class).is_some() || self.classes.builtin(class).is_some())
                     && self.classes.system_type_available(class)
-                    && !self.classes.name(class).starts_with("javawc/internal/")
+                    && !self.classes.name(class).starts_with("unjw/internal/")
             })
             .collect();
         for class in classes {
@@ -7907,7 +7907,7 @@ impl<R: Read + Seek> Linker<R> {
             "missing method {}.{}{}",
             reference.class, reference.name, reference.descriptor
         );
-        // A runtime class can have API members that javawc has yet to implement.
+        // A runtime class can have API members that unjw has yet to implement.
         let object_method = matches!(
             (reference.name.as_str(), reference.descriptor.as_str()),
             ("clone", "()Ljava/lang/Object;")
@@ -16318,7 +16318,7 @@ fn emit_with_archive<R: Read + Seek>(
                         _ => unreachable!(),
                     };
                     let revisit_image = match requested.class.as_str() {
-                        "javawc/internal/CodecWriter" => requested.name == "encode",
+                        "unjw/internal/CodecWriter" => requested.name == "encode",
                         "javax/imageio/ImageIO" => {
                             matches!(requested.name.as_str(), "read" | "write" | "getImageWriters")
                                 || (!linker.image_registry_reachable()
@@ -18504,7 +18504,7 @@ fn emit_with_archive<R: Read + Seek>(
                     None
                 }
                 Task::Method(ref method)
-                    if method.class == "javawc/internal/RmiLocalRef"
+                    if method.class == "unjw/internal/RmiLocalRef"
                         && method.name == "dispatchSkeleton" =>
                 {
                     initialization.remote_calls.insert(target.direct());

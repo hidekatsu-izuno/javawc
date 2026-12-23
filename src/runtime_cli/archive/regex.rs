@@ -9,7 +9,7 @@ mod engine;
 mod input_memory;
 mod scanner;
 
-use javawc::java::regex::{canonical, classes, parse};
+use unjw::java::regex::{canonical, classes, parse};
 
 use regex::bytes::{CaptureLocations, Regex};
 use std::{
@@ -17,7 +17,7 @@ use std::{
     sync::{Arc, Weak},
 };
 
-use javawc::wasm::archive_runtime::{Import, MODULE, regex as abi};
+use unjw::wasm::archive_runtime::{Import, MODULE, regex as abi};
 use wasmtime::{
     ArrayRef, ArrayRefPre, Caller, ExternRef, Linker, Result, Rooted, StructRef, Val, bail,
     error::Context,

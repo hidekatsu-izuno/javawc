@@ -33,7 +33,7 @@ pub(super) fn open_user_file(base: &Path, dir: &str, name: &str) -> io::Result<F
     if !meta.is_dir() || meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
         return Err(Error::from(ErrorKind::PermissionDenied));
     }
-    let mut path: Vec<_> = format!(r"javawc\{dir}\{name}").encode_utf16().collect();
+    let mut path: Vec<_> = format!(r"unjw\{dir}\{name}").encode_utf16().collect();
     let length = u16::try_from(path.len() * 2).map_err(|_| ErrorKind::InvalidInput)?;
     let relative = UNICODE_STRING {
         Length: length,

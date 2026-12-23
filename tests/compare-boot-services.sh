@@ -2,10 +2,10 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 loader=$(realpath "${1:?supply spring-boot-loader.jar}")
-java=${JAVAWC_REFERENCE_JAVA:-java}
+java=${UNJW_REFERENCE_JAVA:-java}
 version=$("$java" -XshowSettings:properties -version 2>&1 |
     awk '/java.specification.version =/ {print $3}')
-cli=$(realpath target/debug/javawc-cli)
+cli=$(realpath target/debug/unjw)
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 javac --release 17 -d "$work/compiled" tests/fixtures/boot/BootServiceProbe.java

@@ -39,9 +39,9 @@ JAVA
     } > "$work/Modern.java"
     javac --release "$release" -Xlint:-options -d "$work/classes" tests/fixtures/MathRoundingProbe.java "$work/Modern.java"
     jar cfe "$work/app.jar" MathRoundingProbe -C "$work/classes" .
-    "${JAVAWC_REFERENCE_JAVA:-java}" -jar "$work/app.jar" > "$work/ref"
-    target/debug/javawc-cli compile --java-version "$release" "$work/app.jar" -o "$work/app.wasm"
-    target/debug/javawc-cli run "$work/app.wasm" > "$work/out"
+    "${UNJW_REFERENCE_JAVA:-java}" -jar "$work/app.jar" > "$work/ref"
+    target/debug/unjw compile --java-version "$release" "$work/app.jar" -o "$work/app.wasm"
+    target/debug/unjw run "$work/app.wasm" > "$work/out"
     # HotSpot can intrinsify Math.cbrt. Check its one-ulp contract by
     # cubing exact rational bounds. StrictMath still compares bit for bit.
     python3 - "$work/ref" "$work/out" <<'PY'

@@ -27,7 +27,7 @@ use std::{
     sync::{Arc, Mutex},
 };
 
-use javawc::{
+use unjw::{
     java::JavaVersion,
     wasm::{
         archive_runtime::{
@@ -130,7 +130,7 @@ impl DefinedClasses {
     ) -> (
         impl Iterator<Item = &str>,
         impl Iterator<Item = &str>,
-        &javawc::java::compiler::classpath::services::ParentModules,
+        &unjw::java::compiler::classpath::services::ParentModules,
     ) {
         let graph = &self.archive_classes;
         (
@@ -217,7 +217,7 @@ impl DefinedClasses {
         self.archive_classes.read(bytes)
     }
 
-    pub(super) fn resources(&mut self) -> &mut javawc::wasm::archive_runtime::resources::Store {
+    pub(super) fn resources(&mut self) -> &mut unjw::wasm::archive_runtime::resources::Store {
         &mut self.archive_classes.resources
     }
 
@@ -1997,10 +1997,10 @@ fn prepare(
     .map_err(|error| {
         let internal = requested.map(|name| name.replace('.', "/"));
         if let Some(version) =
-            error.downcast_ref::<javawc::java::binary_archive::UnsupportedVersion>()
+            error.downcast_ref::<unjw::java::binary_archive::UnsupportedVersion>()
         {
             (dynamic_class::VERSION, version.message(internal.as_deref()))
-        } else if let Some(format) = error.downcast_ref::<javawc::java::ClassFormatFailure>() {
+        } else if let Some(format) = error.downcast_ref::<unjw::java::ClassFormatFailure>() {
             (dynamic_class::FORMAT, format.message(internal.as_deref()))
         } else {
             (dynamic_class::FORMAT, error.to_string())

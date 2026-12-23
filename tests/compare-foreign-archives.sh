@@ -4,8 +4,8 @@ set -euo pipefail
 loader=
 if [[ $# -gt 0 && $1 != --multi-release ]]; then loader=$(realpath "$1"); fi
 cd "$(dirname "$0")/.."
-cli=${JAVAWC_CLI:-target/debug/javawc-cli}
-java=${JAVAWC_REFERENCE_JAVA:-java}
+cli=${UNJW_CLI:-target/debug/unjw}
+java=${UNJW_REFERENCE_JAVA:-java}
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 javac --release 25 -d "$work/classes" tests/fixtures/ForeignArchiveProbe.java

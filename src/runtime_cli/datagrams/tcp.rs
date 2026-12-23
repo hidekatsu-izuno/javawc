@@ -24,7 +24,7 @@ use super::{
     decode_endpoint, selector, status, wait,
 };
 
-pub(in crate::runtime_cli) const INTERFACE: &str = "javawc:runtime/network@0.15.0";
+pub(in crate::runtime_cli) const INTERFACE: &str = "unjw:runtime/network@0.15.0";
 
 pub(super) struct Socket {
     handle: Option<Resource<TcpSocket>>,

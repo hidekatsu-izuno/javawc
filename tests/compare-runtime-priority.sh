@@ -2,12 +2,12 @@
 # A class supplied by the selected runtime wins even when its JAR is split.
 set -euo pipefail
 cd "$(dirname "$0")/.."
-cli=${JAVAWC_CLI:-target/debug/javawc-cli}
+cli=${UNJW_CLI:-target/debug/unjw}
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 mkdir -m 700 "$work/cache"
-api=${JAVAWC_SERVLET_API:-$HOME/.m2/repository/jakarta/servlet/jakarta.servlet-api/5.0.0/jakarta.servlet-api-5.0.0.jar}
-test -s "$api" || { echo "Set JAVAWC_SERVLET_API to jakarta.servlet-api 5.0.0" >&2; exit 1; }
+api=${UNJW_SERVLET_API:-$HOME/.m2/repository/jakarta/servlet/jakarta.servlet-api/5.0.0/jakarta.servlet-api-5.0.0.jar}
+test -s "$api" || { echo "Set UNJW_SERVLET_API to jakarta.servlet-api 5.0.0" >&2; exit 1; }
 mkdir -p "$work"/{classes,lib,web/WEB-INF/lib}
 cat >"$work/Sibling.java" <<'JAVA'
 package jakarta.servlet.http;
@@ -85,7 +85,7 @@ cp -r "$work/classes/." "$work/lib/." "$work/direct/WEB-INF/classes/"
 jar cfe "$work/classes.war" PriorityProbe -C "$work/direct" .
 printf 'Main-Class: PriorityProbe\nClass-Path: provider.jar\n' >"$work/manifest"
 jar cfm "$work/external.jar" "$work/manifest" -C "$work/classes" .
-if (( $# == 0 )); then set -- "${JAVAWC_REFERENCE_JAVA:-java}"; fi
+if (( $# == 0 )); then set -- "${UNJW_REFERENCE_JAVA:-java}"; fi
 for java in "$@"; do
     version=$("$java" -XshowSettings:properties -version 2>&1 |
         awk '/java.specification.version =/ {sub(/^1\./, "", $3); print $3}')

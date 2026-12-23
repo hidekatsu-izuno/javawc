@@ -313,42 +313,42 @@ const OPTIONS: &[OptionSpec] = &[
     },
 ];
 
-const RUN_WASM_USAGE: &str = "javawc-cli run [--no-aot-cache] [-Dkey=value] [--allow-env NAME[=VALUE]] [--allow-dir HOST[::GUEST]] [--allow-net HOST[:PORT]|CIDR] [--allow-process NAME=ABSOLUTE_PATH] [--invoke EXPORT] [--module NAME=PATH] <file.wasm> [-- args...]";
-const RUN_ARCHIVE_USAGE: &str = "javawc-cli run [--no-aot-cache] [--allow-env NAME[=VALUE]] [--allow-dir HOST[::GUEST]] [--allow-net HOST[:PORT]|CIDR] [--java-version 8|11|17|21|25] [--enable-preview] [--keep-assertions] [--enable-opentelemetry | --disable-opentelemetry] [--disable-javax-to-jakarta] [--command] [--module-path PATHS] <app.jar|app.war> [-- args...]";
-const WEB_USAGE: &str = "javawc-cli run [--module NAME=PATH] [--no-aot-cache] [-Dkey=value] [--allow-env NAME[=VALUE]] [--allow-dir HOST[::GUEST]] [--allow-net HOST[:PORT]|CIDR] [--listen ADDRESS] [--handler EXPORT] [--context-path PATH] [--max-locales COUNT] [--realm PATH] [--https-redirect-origin https://HOST[:PORT]] [--tls-cert PEM_CHAIN --tls-key PEM_KEY] <deployment.wasm>";
+const RUN_WASM_USAGE: &str = "unjw run [--no-aot-cache] [-Dkey=value] [--allow-env NAME[=VALUE]] [--allow-dir HOST[::GUEST]] [--allow-net HOST[:PORT]|CIDR] [--allow-process NAME=ABSOLUTE_PATH] [--invoke EXPORT] [--module NAME=PATH] <file.wasm> [-- args...]";
+const RUN_ARCHIVE_USAGE: &str = "unjw run [--no-aot-cache] [--allow-env NAME[=VALUE]] [--allow-dir HOST[::GUEST]] [--allow-net HOST[:PORT]|CIDR] [--java-version 8|11|17|21|25] [--enable-preview] [--keep-assertions] [--enable-opentelemetry | --disable-opentelemetry] [--disable-javax-to-jakarta] [--command] [--module-path PATHS] <app.jar|app.war> [-- args...]";
+const WEB_USAGE: &str = "unjw run [--module NAME=PATH] [--no-aot-cache] [-Dkey=value] [--allow-env NAME[=VALUE]] [--allow-dir HOST[::GUEST]] [--allow-net HOST[:PORT]|CIDR] [--listen ADDRESS] [--handler EXPORT] [--context-path PATH] [--max-locales COUNT] [--realm PATH] [--https-redirect-origin https://HOST[:PORT]] [--tls-cert PEM_CHAIN --tls-key PEM_KEY] <deployment.wasm>";
 
 pub(crate) fn usage() -> String {
     format!(
         "\
-Usage: javawc-cli compile [javac options] [sources.java ...]
-       javawc-cli jar [--config FILE] [--with-javadoc] [--with-sources]
-       javawc-cli aot [--aot-cache-dir PATH] [app.wasm]
-       javawc-cli wasm [--keep-class PATTERN]... [--with-aot [--aot-cache-dir PATH]] [--java-version 8|11|17|21|25] [--enable-preview] [--keep-assertions] [--enable-opentelemetry | --disable-opentelemetry] [--disable-javax-to-jakarta] [--command [--module-path PATHS] | --module-path PATHS | --entry 'Class.method(I)I' | --servlet CLASS | (--web | --desktop) [--main-class=CLASS | --applet-class=CLASS]] [--cdi-xml-alternatives] [--wasi-http-component] [--split-jar [NAME=]PATTERN]... [--split-report FILE] [--lifetime-report FILE] <app.jar|app.war> [-o | --output <file.wasm>]
-       javawc-cli init [--package-name NAME] [--type jar|war]
-       javawc-cli install [--config FILE] [--offline] [--locked] [--dev | --peer] [groupId:artifactId[:version]]
-       javawc-cli tree [--config FILE] [--offline] [--locked]
-       javawc-cli uninstall [--config FILE] [--offline] [--dev | --peer] groupId:artifactId
-       javawc-cli update [--latest] [--config FILE] [--offline] [--dev | --peer] [groupId:artifactId]
-       javawc-cli outdated [--latest] [--config FILE] [--offline] [--dev | --peer] [groupId:artifactId]
-       javawc-cli build [--config FILE] [--target compile|jar|wasm|aot|native]... [--offline] [--locked]
-       javawc-cli native <app.wasm> [-o | --output <executable>]
+Usage: unjw compile [javac options] [sources.java ...]
+       unjw jar [--config FILE] [--with-javadoc] [--with-sources]
+       unjw aot [--aot-cache-dir PATH] [app.wasm]
+       unjw wasm [--keep-class PATTERN]... [--with-aot [--aot-cache-dir PATH]] [--java-version 8|11|17|21|25] [--enable-preview] [--keep-assertions] [--enable-opentelemetry | --disable-opentelemetry] [--disable-javax-to-jakarta] [--command [--module-path PATHS] | --module-path PATHS | --entry 'Class.method(I)I' | --servlet CLASS | (--web | --desktop) [--main-class=CLASS | --applet-class=CLASS]] [--cdi-xml-alternatives] [--wasi-http-component] [--split-jar [NAME=]PATTERN]... [--split-report FILE] [--lifetime-report FILE] <app.jar|app.war> [-o | --output <file.wasm>]
+       unjw init [--package-name NAME] [--type jar|war]
+       unjw install [--config FILE] [--offline] [--locked] [--dev | --peer] [groupId:artifactId[:version]]
+       unjw tree [--config FILE] [--offline] [--locked]
+       unjw uninstall [--config FILE] [--offline] [--dev | --peer] groupId:artifactId
+       unjw update [--latest] [--config FILE] [--offline] [--dev | --peer] [groupId:artifactId]
+       unjw outdated [--latest] [--config FILE] [--offline] [--dev | --peer] [groupId:artifactId]
+       unjw build [--config FILE] [--target compile|jar|wasm|aot|native]... [--offline] [--locked]
+       unjw native <app.wasm> [-o | --output <executable>]
        {RUN_WASM_USAGE}
        {RUN_ARCHIVE_USAGE}
-       javawc-cli test [run options] <app.jar|app.war|app.wasm> [-- args...]
+       unjw test [run options] <app.jar|app.war|app.wasm> [-- args...]
        {WEB_USAGE}
 
 Use -Djdk.util.jar.version=N or -Djdk.util.jar.enableMultiRelease=false to select a multi-release JAR view.
 Use -Dloader.config.location=LOCATION to select Spring Boot PropertiesLauncher settings.
 Use -Djava.system.class.loader=CLASS when compiling or directly running an executable JAR.
 For Java 8, -Djava.ext.dirs=PATHS includes extension archives when compiling or running a JAR or WAR.
-Use --config FILE to load command options from jwc.config.json.
+Use --config FILE to load command options from unjw.config.json.
 JARs default to CLI and WARs to Web. Use --command to launch an executable WAR through main. Use --web for browser display. Use --desktop for Windows GUI subsystem packaging. Desktop rendering is pending.
 Use --ipp-uri URI and --aot-cache-dir PATH with run.
 Use --keep-assertions to preserve Java assertions during archive conversion.
 For wasm, --keep-class matches Java binary names. Use * within a segment or ** across packages.
 Runtime assertion switches are -ea[:SELECTOR], -da[:SELECTOR], -esa, and -dsa.
 Module launch options are --add-modules, --add-reads, --add-exports, --add-opens, and --enable-native-access.
-Servlet components produced by --wasi-http-component require the JavaWC Servlet runtime.
+Servlet components produced by --wasi-http-component require the unjw Servlet runtime.
 Package JVM class files in a JAR or WAR before running archive commands."
     )
 }
@@ -358,9 +358,9 @@ pub(crate) fn runtime_help() -> String {
         "\
 Usage: {RUN_WASM_USAGE}
        {RUN_ARCHIVE_USAGE}
-       javawc-cli test [run options] <app.jar|app.war|app.wasm> [-- args...]
+       unjw test [run options] <app.jar|app.war|app.wasm> [-- args...]
        {WEB_USAGE}
-Use --config FILE to load command options from jwc.config.json.
+Use --config FILE to load command options from unjw.config.json.
 run selects command, Servlet or Web AWT execution from the compiled artifact.
 Use --command with an executable WAR to run its main method directly.
 
@@ -597,7 +597,7 @@ pub(super) fn expand_command(
         return Ok(result);
     }
     if action == "init" && path.is_some() {
-        return Err("init creates jwc.config.json in the current directory".into());
+        return Err("init creates unjw.config.json in the current directory".into());
     }
     let Some(action) = action.to_str().filter(|name| action_mask(name) != 0) else {
         return Ok(std::iter::once(action).chain(args).collect());

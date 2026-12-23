@@ -31,7 +31,7 @@ impl Site {
 #[test]
 #[ignore = "requires the fixture prepared by tests/measure-shared-aot.sh"]
 fn emit_variants() -> anyhow::Result<()> {
-    let dir = PathBuf::from(std::env::var_os("JAVAWC_MEASURE_DIR").unwrap());
+    let dir = PathBuf::from(std::env::var_os("UNJW_MEASURE_DIR").unwrap());
     let jar = fs::read(dir.join("app.jar"))?;
     let target = JavaVersion::Java25;
     for (name, mask) in [
@@ -62,7 +62,7 @@ thread_local! {
 #[test]
 #[ignore = "requires the WAR prepared by tests/measure-patterns.sh"]
 fn emit_pattern_variants() -> anyhow::Result<()> {
-    let dir = PathBuf::from(std::env::var_os("JAVAWC_MEASURE_DIR").unwrap());
+    let dir = PathBuf::from(std::env::var_os("UNJW_MEASURE_DIR").unwrap());
     let war = fs::read(dir.join("app.war"))?;
     let target = JavaVersion::Java25;
     for (name, baseline) in [("base", true), ("auto", false)] {
@@ -72,7 +72,7 @@ fn emit_pattern_variants() -> anyhow::Result<()> {
         BASELINE_PATTERNS.set(false);
         let bytes = result?;
         for marker in [
-            "javawc.regex.full-ascii.v1",
+            "unjw.regex.full-ascii.v1",
             "regex-dfa-match-v1",
             "zoned-pattern-layout-v1",
         ] {

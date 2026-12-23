@@ -3,7 +3,7 @@
 # duplicate colors, transparent entries and bit-packed row padding.
 set -euo pipefail
 cd "$(dirname "$0")/.."
-cli=${JAVAWC_CLI:-target/debug/javawc-cli}
+cli=${UNJW_CLI:-target/debug/unjw}
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 mkdir "$work/input"
@@ -101,7 +101,7 @@ if [[ ${1:-} == --repeat ]]; then force_repeat=true; shift; fi
 formats=()
 if [[ ${1:-} == --gif || ${1:-} == --tiff ]]; then formats=("${1#--}"); shift; fi
 if [[ ${1:-} == --bmp-band ]]; then formats=(bmpBand); shift; fi
-if (( $# == 0 )); then set -- "${JAVAWC_REFERENCE_JAVA:-java}"; fi
+if (( $# == 0 )); then set -- "${UNJW_REFERENCE_JAVA:-java}"; fi
 for java in "$@"; do
     version=$("$java" -XshowSettings:properties -version 2>&1 |
         awk '/java.specification.version =/ { sub(/^1\./, "", $3); print $3 }')
@@ -114,7 +114,7 @@ for java in "$@"; do
     "$cli" wasm --java-version "$version" "$work/app.jar" -o "$work/app.wasm"
     "$cli" run --allow-dir "$work/guest-$version::." "$work/app.wasm" -- "${formats[@]}" >"$work/actual"
     if [[ ${formats[0]:-} == bmpBand ]]; then
-        echo "BMP setSourceBands([0]) Java $version (OpenJDK / javawc)"
+        echo "BMP setSourceBands([0]) Java $version (OpenJDK / unjw)"
         paste "$work/expected" "$work/actual"
         continue
     fi

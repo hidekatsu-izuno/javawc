@@ -1,6 +1,6 @@
 import jakarta.servlet.jsp.JspWriter;
 import java.io.StringWriter;
-import javawc.internal.PageWriter;
+import unjw.internal.PageWriter;
 
 public class JspBufferProbe {
     static void clear(JspWriter writer, boolean buffer) {

@@ -2,7 +2,7 @@
 
 use std::collections::HashMap;
 
-use javawc::wasm::{archive_runtime::MODULE, dynamic_class::descriptor_classes};
+use unjw::wasm::{archive_runtime::MODULE, dynamic_class::descriptor_classes};
 use wasmtime::{AnyRef, Caller, Linker, Result, Rooted, WeakGcRef};
 
 use super::{super::Runtime, GuestArray, Import, Object, linkage, units};

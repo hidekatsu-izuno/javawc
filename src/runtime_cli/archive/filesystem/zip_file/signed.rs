@@ -1,6 +1,6 @@
 //! Runtime bindings for shared signed-JAR verification.
 
-pub(super) use javawc::java::jar_signing::{Error, Plan, Reader};
+pub(super) use unjw::java::jar_signing::{Error, Plan, Reader};
 
 mod stream;
 mod view;

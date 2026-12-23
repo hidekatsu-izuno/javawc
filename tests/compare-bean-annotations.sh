@@ -6,8 +6,8 @@ trap 'rm -rf "$work"' EXIT
 javac --release 11 -d "$work/classes" tests/fixtures/BeanAnnotationsProbe.java tests/fixtures/beanconstants/*.java
 jar cfe "$work/app.jar" BeanAnnotationsProbe -C "$work/classes" .
 release=${1:-25}
-"${JAVAWC_REFERENCE_JAVA:-java}" -Djava.awt.headless=true -jar "$work/app.jar" > "$work/ref"
-target/debug/javawc-cli compile --java-version "$release" "$work/app.jar" -o "$work/app.wasm"
-target/debug/javawc-cli run "$work/app.wasm" > "$work/out"
+"${UNJW_REFERENCE_JAVA:-java}" -Djava.awt.headless=true -jar "$work/app.jar" > "$work/ref"
+target/debug/unjw compile --java-version "$release" "$work/app.jar" -o "$work/app.wasm"
+target/debug/unjw run "$work/app.wasm" > "$work/out"
 diff -u "$work/ref" "$work/out"
 echo "PASS Bean annotations (Java $release)"

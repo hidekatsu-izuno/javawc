@@ -287,7 +287,7 @@ impl Class {
             HeapByteBuffer => "java/nio/HeapByteBuffer",
             HeapByteBufferR => "java/nio/HeapByteBufferR",
             MappedByteBuffer => "java/nio/MappedByteBuffer",
-            MappedStorage => "javawc/internal/MappedBufferStorage",
+            MappedStorage => "unjw/internal/MappedBufferStorage",
             DirectByteBuffer => "java/nio/DirectByteBuffer",
             DirectByteBufferR => "java/nio/DirectByteBufferR",
             CharBuffer => "java/nio/CharBuffer",

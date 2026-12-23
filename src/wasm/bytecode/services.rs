@@ -83,8 +83,8 @@ impl Class {
     pub fn name(self) -> &'static str {
         match self {
             Self::Loader => "java/util/ServiceLoader",
-            Self::Iterator => "javawc/internal/ServiceIterator",
-            Self::ProviderIterator => "javawc/internal/ServiceProviderIterator",
+            Self::Iterator => "unjw/internal/ServiceIterator",
+            Self::ProviderIterator => "unjw/internal/ServiceProviderIterator",
             Self::ProviderInterface => "java/util/ServiceLoader$Provider",
             Self::Provider => "java/util/ServiceLoader$ProviderImpl",
         }

@@ -339,7 +339,7 @@ fn peek<R: Read + Seek>(
     // URL for the code source of a directory, including a JAR subdirectory.
     code.extend([
         W::LocalGet(BASE_ADDRESS),
-        W::Call(concat::word("jar:javawc:/deployment", linker)),
+        W::Call(concat::word("jar:unjw:/deployment", linker)),
         W::Call(starts_with),
     ]);
     let url = linker.classes.load_builtin(Builtin::Url);
@@ -373,7 +373,7 @@ fn peek<R: Read + Seek>(
         // Keep the original ServletContext URL for ProtectionDomain.
         code.extend([
             W::LocalGet(BASE_ADDRESS),
-            W::Call(concat::word("javawc:/deployment/WEB-INF/", linker)),
+            W::Call(concat::word("unjw:/deployment/WEB-INF/", linker)),
             W::Call(starts_with),
             W::If(BlockType::Empty),
         ]);
@@ -519,7 +519,7 @@ fn peek<R: Read + Seek>(
         // it as an application unit. It has no library manifest.
         code.extend([
             W::LocalGet(BASE_ADDRESS),
-            W::Call(concat::word("javawc:/deployment/WEB-INF/classes/", linker)),
+            W::Call(concat::word("unjw:/deployment/WEB-INF/classes/", linker)),
             W::Call(linker.string_equals()),
             W::If(BlockType::Empty),
         ]);

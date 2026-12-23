@@ -2,7 +2,7 @@
 
 use std::{collections::HashMap, sync::Arc};
 
-use javawc::{
+use unjw::{
     java::JavaVersion,
     wasm::{
         archive_runtime::method_metadata::Owner,

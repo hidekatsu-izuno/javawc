@@ -5,7 +5,7 @@ use std::{
     io,
 };
 
-use javawc::wasm::nio_file_abi as abi;
+use unjw::wasm::nio_file_abi as abi;
 use wasmtime::{
     Result,
     component::{Linker, Resource},
@@ -14,8 +14,8 @@ use wasmtime_wasi::filesystem::{Descriptor, File as WasiFile, OpenMode};
 
 use super::HostState;
 
-pub(in crate::runtime_cli) const CORE_MODULE: &str = "javawc:runtime/file-copy";
-pub(in crate::runtime_cli) const INTERFACE: &str = "javawc:runtime/file-copy@0.1.0";
+pub(in crate::runtime_cli) const CORE_MODULE: &str = "unjw:runtime/file-copy";
+pub(in crate::runtime_cli) const INTERFACE: &str = "unjw:runtime/file-copy@0.1.0";
 
 pub(in crate::runtime_cli) fn identity(file: &WasiFile) -> Option<(u64, u64)> {
     file_key(&file.file, &file.file.metadata().ok()?)

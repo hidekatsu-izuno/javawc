@@ -2,7 +2,7 @@
 # The API jars are only present on the javac and reference JVM classpaths.
 set -euo pipefail
 cd "$(dirname "$0")/.."
-cli=${JAVAWC_CLI:-target/debug/javawc-cli}
+cli=${UNJW_CLI:-target/debug/unjw}
 repo=${MAVEN_REPO_LOCAL:-$HOME/.m2/repository}
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
@@ -10,11 +10,11 @@ if (( $# == 0 )); then set -- Jaxb{Element,Annotation,Adapter,Attachment,Mtom,He
 failed=0
 for namespace in jakarta javax; do
     if [[ $namespace == jakarta ]]; then
-        activation=${JAVAWC_JAXB_ACTIVATION_API:-$repo/jakarta/activation/jakarta.activation-api/2.1.4/jakarta.activation-api-2.1.4.jar}
-        api=${JAVAWC_JAXB_API:-$repo/jakarta/xml/bind/jakarta.xml.bind-api/4.0.5/jakarta.xml.bind-api-4.0.5.jar}
+        activation=${UNJW_JAXB_ACTIVATION_API:-$repo/jakarta/activation/jakarta.activation-api/2.1.4/jakarta.activation-api-2.1.4.jar}
+        api=${UNJW_JAXB_API:-$repo/jakarta/xml/bind/jakarta.xml.bind-api/4.0.5/jakarta.xml.bind-api-4.0.5.jar}
     else
-        activation=${JAVAWC_JAXB_LEGACY_ACTIVATION_API:-$repo/javax/activation/javax.activation-api/1.2.0/javax.activation-api-1.2.0.jar}
-        api=${JAVAWC_JAXB_LEGACY_API:-$repo/javax/xml/bind/jaxb-api/2.3.1/jaxb-api-2.3.1.jar}
+        activation=${UNJW_JAXB_LEGACY_ACTIVATION_API:-$repo/javax/activation/javax.activation-api/1.2.0/javax.activation-api-1.2.0.jar}
+        api=${UNJW_JAXB_LEGACY_API:-$repo/javax/xml/bind/jaxb-api/2.3.1/jaxb-api-2.3.1.jar}
     fi
     for probe in "$@"; do
         path=$work/$namespace-$probe
@@ -42,7 +42,7 @@ for namespace in jakarta javax; do
             cp tests/fixtures/jaxbfactory/jaxb.index "$path/jaxbfactory/"
         fi
         jar cfe "$path.jar" "$main" -C "$path" .
-        reference=${JAVAWC_REFERENCE_JAVA:-java}
+        reference=${UNJW_REFERENCE_JAVA:-java}
         runner=()
         ref_args=()
         run_args=("$path.wasm")
@@ -62,7 +62,7 @@ for namespace in jakarta javax; do
                 cp=$api:$ri/jaxb-runtime/4.0.9/jaxb-runtime-4.0.9.jar:$ri/jaxb-core/4.0.9/jaxb-core-4.0.9.jar
                 cp+=:$ri/txw2/4.0.9/txw2-4.0.9.jar:$repo/com/sun/istack/istack-commons-runtime/4.1.2/istack-commons-runtime-4.1.2.jar
                 cp+=:$activation
-                "${runner[@]}" "$reference" -cp "$path.jar:${JAVAWC_JAXB_RI:-$cp}" "$main" "${ref_args[@]}" >"$work/$probe.expected"
+                "${runner[@]}" "$reference" -cp "$path.jar:${UNJW_JAXB_RI:-$cp}" "$main" "${ref_args[@]}" >"$work/$probe.expected"
             fi
             cp "$work/$probe.expected" "$work/expected"
             if [[ $probe == JaxbHttpProbe && $namespace == jakarta ]]; then

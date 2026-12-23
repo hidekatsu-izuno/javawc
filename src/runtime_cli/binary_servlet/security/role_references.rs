@@ -2,7 +2,7 @@
 
 use std::collections::HashMap;
 
-use javawc::wasm::archive_runtime::ServletRoleReferences;
+use unjw::wasm::archive_runtime::ServletRoleReferences;
 
 use super::basic::Identity;
 

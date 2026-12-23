@@ -23,7 +23,7 @@ public final class NetworkInterfaceArchiveProbe {
                 System.out.println("index=" + index + "|" + e.getMessage());
             }
         }
-        System.out.println("absent=" + NetworkInterface.getByName("javawc-nonexistent-interface"));
+        System.out.println("absent=" + NetworkInterface.getByName("unjw-nonexistent-interface"));
         try {
             NetworkInterface.getByName(null);
         } catch (NullPointerException e) {

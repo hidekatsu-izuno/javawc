@@ -3,7 +3,7 @@
 use std::collections::HashSet;
 
 use indexmap::IndexMap;
-use javawc::wasm::{archive_runtime::MODULE, dynamic_class};
+use unjw::wasm::{archive_runtime::MODULE, dynamic_class};
 use wasmtime::{Caller, Func, Linker, TypedFunc, Val, error::Context};
 
 use super::{GuestArray, Import, Object, Payload, Result, array, units};

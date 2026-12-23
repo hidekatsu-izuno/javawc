@@ -134,9 +134,9 @@ impl Sequences {
         }
         let engine = l.builtin_instance(B(Engine));
         let (name, desc) = if executable {
-            ("javawcInvoke", INVOKE_SCAN)
+            ("unjwInvoke", INVOKE_SCAN)
         } else {
-            ("javawcCheck", SCAN)
+            ("unjwCheck", SCAN)
         };
         let scan = virtual_call_from(engine, B(Engine), name, desc, l)?;
         let empty = virtual_call(J(C::Set), "isEmpty", "()Z", l)?;

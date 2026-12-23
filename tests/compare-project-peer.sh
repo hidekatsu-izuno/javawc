@@ -2,14 +2,14 @@
 # Provided APIs must be available to javac and tests, and absent at runtime.
 set -euo pipefail
 cd "$(dirname "$0")/.."
-cli=$PWD/target/debug/javawc-cli
+cli=$PWD/target/debug/unjw
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 mkdir -p "$work/app/src/main/java"
 cd "$work/app"
 "$cli" init
-grep -q '"peerDependencies"' jwc.config.json
-cat >jwc.config.json <<'JSON'
+grep -q '"peerDependencies"' unjw.config.json
+cat >unjw.config.json <<'JSON'
 {
   "project":{"name":"app","mainClass":"Main"},
   "compile":["--release","17"],
@@ -41,8 +41,8 @@ echo '<metadata><versioning><release>1.1</release><versions><version>1.1</versio
 "$cli" jar --offline --locked
 python3 - <<'PY'
 import json, pathlib, zipfile
-app = json.load(open('jwc.lock'))['classpath']
-test = json.load(open('jwc.test.lock'))['classpath']
+app = json.load(open('unjw.lock'))['classpath']
+test = json.load(open('unjw.test.lock'))['classpath']
 assert len(app) == len(test) == 2
 assert all(d['compile'] and not d['runtime'] for d in app)
 assert [d['path'] for d in app] == [d['path'] for d in test if d['runtime']]
@@ -53,7 +53,7 @@ with zipfile.ZipFile('build/app.jar') as jar:
 PY
 "$cli" test --java-version 17 build/app.jar >actual
 grep -x provided actual
-sha256sum jwc.config.json *.lock >before
+sha256sum unjw.config.json *.lock >before
 if "$cli" install --offline demo:api:1.0 2>error; then exit 1; fi
 grep -q 'both dependencies and peerDependencies' error
 if "$cli" install --offline --dev --peer demo:api:1.0 2>error; then exit 1; fi
@@ -63,9 +63,9 @@ sha256sum -c before
 "$cli" update --offline --peer
 python3 - <<'PY'
 import json
-assert json.load(open('jwc.config.json'))['peerDependencies'] == {'demo:api':'1.1'}
-for lock in ('jwc.lock', 'jwc.test.lock'):
+assert json.load(open('unjw.config.json'))['peerDependencies'] == {'demo:api':'1.1'}
+for lock in ('unjw.lock', 'unjw.test.lock'):
     assert json.load(open(lock))['classpath'][0]['path'].endswith('api-1.1.jar')
 PY
 "$cli" uninstall --offline --peer demo:api
-if grep -q 'demo:api' jwc.config.json jwc.lock jwc.test.lock; then exit 1; fi
+if grep -q 'demo:api' unjw.config.json unjw.lock unjw.test.lock; then exit 1; fi

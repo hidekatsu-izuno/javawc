@@ -224,8 +224,8 @@ mod tests {
     async fn alpn_selector_resumes_openssl_with_the_selected_bytes_or_an_alert() {
         let (clients, servers) = super::super::test_contexts();
         for protocol in [
-            javawc::wasm::archive_runtime::crypto::TLS_1_2,
-            javawc::wasm::archive_runtime::crypto::TLS_1_3,
+            unjw::wasm::archive_runtime::crypto::TLS_1_2,
+            unjw::wasm::archive_runtime::crypto::TLS_1_3,
         ] {
             for (selected, expected, alert) in [
                 (Some("proto-é"), Some(&b"proto-\xe9"[..]), None),

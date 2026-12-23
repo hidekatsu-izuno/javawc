@@ -2,7 +2,7 @@
 # Compile and move each native image, then run it without its inputs or a cache.
 set -euo pipefail
 cd "$(dirname "$0")/.."
-cli=$PWD/target/debug/javawc-cli
+cli=$PWD/target/debug/unjw
 work=$(mktemp -d)
 pid=
 cleanup() {
@@ -57,13 +57,13 @@ JAVA
     mv hello.jar hidden.jar
     (
         cd bin
-        [[ $(./hello 'Java WC') == 'Hello Java WC' ]]
+        [[ $(./hello 'unjw') == 'Hello unjw' ]]
         [[ $(./hello --test) == 'Hello --test' ]]
         status=0
         ./hello x y >../result || status=$?
         [[ $status == 37 ]]
     )
-    test ! -e "$XDG_CACHE_HOME/javawc/aot"
+    test ! -e "$XDG_CACHE_HOME/unjw/aot"
     stat -c 'PASS %n %s bytes' bin/hello
 fi
 
@@ -84,7 +84,7 @@ JAVA
     printf A | bin/input >actual
     printf '%s\n' 65 -1 >expected
     diff -u expected actual
-    test ! -e "$XDG_CACHE_HOME/javawc/aot"
+    test ! -e "$XDG_CACHE_HOME/unjw/aot"
     stat -c 'PASS %n %s bytes' bin/input
 fi
 
@@ -121,7 +121,7 @@ JAVA
     ) >actual
     printf 'First\nSecond\nExact\nabsent\n' >expected
     diff -u expected actual
-    test ! -e "$XDG_CACHE_HOME/javawc/aot"
+    test ! -e "$XDG_CACHE_HOME/unjw/aot"
     stat -c 'PASS %n %s bytes' bin/inspect-classes
 fi
 
@@ -162,6 +162,6 @@ JAVA
     kill "$pid"
     wait "$pid" || true
     pid=
-    test ! -e "$XDG_CACHE_HOME/javawc/aot"
+    test ! -e "$XDG_CACHE_HOME/unjw/aot"
     stat -c 'PASS %n %s bytes' web
 fi

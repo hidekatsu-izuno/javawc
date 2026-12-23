@@ -10,7 +10,7 @@ import sys
 import tempfile
 from zipfile import ZipFile, ZIP_DEFLATED
 
-CLI = Path(__file__).resolve().parents[1] / "target/debug/javawc-cli"
+CLI = Path(__file__).resolve().parents[1] / "target/debug/unjw"
 SHADED = "org/eclipse/tags/shaded/"
 BRIDGES = {"org/apache/taglibs/standard/tag/common/xml/" + name + ".class"
            for name in ("JSTLXPathImpl", "JSTLXPathFactory")}

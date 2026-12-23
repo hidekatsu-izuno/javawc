@@ -28,7 +28,7 @@ pub(super) fn run(
         .enable_all()
         .build()?
         .block_on(async {
-            let engine = super::engine(javawc::wasm::uses_thread_scheduler(bytes))?;
+            let engine = super::engine(unjw::wasm::uses_thread_scheduler(bytes))?;
             let component = super::aot_cache::component(&engine, bytes, cache)?;
             let mut linker = Linker::new(&engine);
             HostState::link(&mut linker)?;

@@ -17,9 +17,9 @@ use super::{
     launch, network, process, time,
 };
 
-const METADATA: &str = "javawc.shared-core.v1";
-const LAUNCH_METADATA: &str = "javawc.launch.v1";
-const MODULE: &str = "javawc-module";
+const METADATA: &str = "unjw.shared-core.v1";
+const LAUNCH_METADATA: &str = "unjw.launch.v1";
+const MODULE: &str = "unjw-module";
 
 /// Checks whether an artifact carries a Java shared-core link interface.
 pub fn is_shared_component(bytes: &[u8]) -> bool {

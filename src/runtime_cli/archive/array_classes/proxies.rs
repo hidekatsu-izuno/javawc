@@ -6,7 +6,7 @@ use std::{
     mem,
 };
 
-use javawc::wasm::dynamic_class::{
+use unjw::wasm::dynamic_class::{
     MIRROR_ID, MIRROR_LOADER, PROXY_MIRROR_BASE, PROXY_NAMESPACE, SHARED_MIRROR_BASE,
 };
 use wasmtime::{

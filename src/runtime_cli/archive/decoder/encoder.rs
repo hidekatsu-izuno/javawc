@@ -1,6 +1,6 @@
 //! Host operations for a Java charset encoder's current buffer window.
 
-use javawc::wasm::archive_runtime::{
+use unjw::wasm::archive_runtime::{
     Import, MODULE, charset_decoder as decoder, charset_encoder as encoder,
 };
 use wasmtime::{ArrayRef, Caller, Linker, Result, Rooted, ensure};

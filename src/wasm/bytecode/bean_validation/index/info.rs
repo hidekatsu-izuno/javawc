@@ -90,7 +90,7 @@ fn describe<R: Read + Seek>(caller: u32, l: &mut Linker<R>, c: &mut Code) -> Res
         "(Ljava/lang/Class;)Z",
         l,
     )?;
-    let lookup = static_call(caller, B(DescriptorImpl), "javawcDescriptor", LOOKUP, l)?;
+    let lookup = static_call(caller, B(DescriptorImpl), "unjwDescriptor", LOOKUP, l)?;
     let add = virtual_call(J(C::Set), "add", "(Ljava/lang/Object;)Z", l)?;
     let get = virtual_call(J(C::Map), "get", GET, l)?;
     let put = virtual_call(

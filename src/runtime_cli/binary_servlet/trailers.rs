@@ -1,7 +1,7 @@
 //! Expose completed HTTP request trailers as detached Java map entries.
 
 use hyper::{Version, header, http::request::Parts};
-use javawc::wasm::archive_runtime::{Import, MODULE};
+use unjw::wasm::archive_runtime::{Import, MODULE};
 use wasmtime::{ArrayRef, ArrayRefPre, Caller, Linker, Result, Rooted, StructRef, Val};
 
 use crate::runtime_cli::archive::object::PayloadAllocator;

@@ -1,6 +1,6 @@
 //! One cursor per Java iterator. The table is shared with compare and key.
 use super::*;
-use javawc::wasm::archive_runtime::collation_cursor as op;
+use unjw::wasm::archive_runtime::collation_cursor as op;
 use std::sync::Mutex;
 use wasmtime::ExternRef;
 

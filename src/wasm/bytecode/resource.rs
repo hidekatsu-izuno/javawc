@@ -1434,7 +1434,7 @@ impl PlatformResource {
                 let address = if let Some(module) = self.module {
                     format!("jrt:/{}/{}.class", module.name, class.name)
                 } else {
-                    format!("jar:javawc:/runtime!/{}.class", class.name)
+                    format!("jar:unjw:/runtime!/{}.class", class.name)
                 };
                 let (module, name) = (class.module, class.name);
                 Ok((address, write_platform_class(class, release)?, module, name))

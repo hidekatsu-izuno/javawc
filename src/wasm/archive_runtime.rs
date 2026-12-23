@@ -466,74 +466,74 @@ pub mod compiler_modules {
     pub const IO_ERROR: i32 = 2;
 }
 
-pub const MODULE: &str = "javawc:archive-runtime";
-pub const STRIPPED_ASSERTIONS_SECTION: &str = "javawc-stripped-assertions";
-pub const ASSERTION_OPTIONS_ENV: &str = "JAVAWC_ASSERTION_OPTIONS";
-pub const DESKTOP_SECTION: &str = "javawc-desktop-v1";
+pub const MODULE: &str = "unjw:archive-runtime";
+pub const STRIPPED_ASSERTIONS_SECTION: &str = "unjw-stripped-assertions";
+pub const ASSERTION_OPTIONS_ENV: &str = "UNJW_ASSERTION_OPTIONS";
+pub const DESKTOP_SECTION: &str = "unjw-desktop-v1";
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum DisplayTarget {
     Web,
     Desktop,
 }
-pub const BROWSER_SECTION: &str = "javawc-browser-v1";
-pub const COMMAND_SECTION: &str = "javawc-archive-command";
+pub const BROWSER_SECTION: &str = "unjw-browser-v1";
+pub const COMMAND_SECTION: &str = "unjw-archive-command";
 /// Followed by a JSON pair of module and binary class names. Legacy commands
 /// have an empty payload or an unprefixed Boot configuration object.
 pub const MODULE_COMMAND_PREFIX: &[u8] = b"JWM1";
-pub const SERVLET_SECTION: &str = "javawc-archive-servlet";
-pub const SERVLET_START: &str = "javawc-servlet-start";
-pub const SERVLET_HANDLE: &str = "javawc-servlet-handle";
-pub const SERVLET_RELEASE_REQUEST_BEAN: &str = "javawc-servlet-release-request-bean";
-pub const SERVLET_STOP: &str = "javawc-servlet-stop";
-pub const SERVLET_ASYNC_RUN: &str = "javawc-servlet-async-run";
-pub const SERVLET_ASYNC_DISPATCH: &str = "javawc-servlet-async-dispatch";
-pub const SERVLET_ASYNC_FINISH: &str = "javawc-servlet-async-finish";
-pub const SERVLET_ASYNC_READ: &str = "javawc-servlet-async-read";
-pub const SERVLET_ASYNC_WRITE: &str = "javawc-servlet-async-write";
-pub const SERVLET_ASYNC_NOTIFY: &str = "javawc-servlet-async-notify";
-pub const SERVLET_ASYNC_ERROR: &str = "javawc-servlet-async-error";
-pub const SERVLET_ASYNC_ERROR_CAUSE: &str = "javawc-servlet-async-error-cause";
-pub const SERVLET_UPGRADE_INIT: &str = "javawc-servlet-upgrade-init";
-pub const SERVLET_UPGRADE_DESTROY: &str = "javawc-servlet-upgrade-destroy";
-pub const SERVLET_EXPIRE_SESSION: &str = "javawc-servlet-expire-session";
-pub const SERVLET_CONSUME_SESSION: &str = "javawc-servlet-consume-session";
-pub const FUTURE_POLL: &str = "javawc-future-poll";
-pub const WEB_SOCKET_EVENT: &str = "javawc-web-socket-event";
-pub const FUTURE_HTTP_EXECUTOR: &str = "javawc-future-http-executor";
-pub const FUTURE_WATCH: &str = "javawc-future-watch";
-pub const FUTURE_TIMER: &str = "javawc-future-timer";
-pub const FUTURE_ACTION: &str = "javawc-future-action";
-pub const FUTURE_WRAP: &str = "javawc-future-wrap";
-pub const FUTURE_CANCEL: &str = "javawc-future-cancel";
-pub const FUTURE_TICK: &str = "javawc-future-tick";
-pub const HTTP_UPLOAD_OPEN: &str = "javawc-http-upload-open";
-pub const HTTP_UPLOAD_READ: &str = "javawc-http-upload-read";
-pub const HTTP_UPLOAD_CLOSE: &str = "javawc-http-upload-close";
-pub const HTTP_UPLOAD_WRAP: &str = "javawc-http-upload-wrap";
-pub const HTTP_UPLOAD_KIND: &str = "javawc-http-upload-kind";
-pub const HTTP_TLS_ENGINE: &str = "javawc-http-tls-engine";
-pub const HTTP_TLS_CONSTRAINTS: &str = "javawc-http-tls-constraints";
-pub const HTTP_TLS_TASK: &str = "javawc-http-tls-task";
-pub const HTTP_PUSH_CALLBACK: &str = "javawc-http-push";
-pub const HTTP_COOKIE_CALLBACK: &str = "javawc-http-cookies";
-pub const HTTP_URL_COOKIE_CALLBACK: &str = "javawc-http-url-cookie-callback";
-pub const HTTP_URL_COOKIE_IO_ERROR: &str = "javawc-http-url-cookie-io-error";
-pub const HTTP_PROXY_CALLBACK: &str = "javawc-http-proxy";
-pub const HTTP_AUTH_CALLBACK: &str = "javawc-http-authenticator";
-pub const HTTP_PROXY_AUTH_CALLBACK: &str = "javawc-http-proxy-authenticator";
-pub const HTTP_FLOW_TEMPLATE: &str = "javawc-http-flow-template";
-pub const HTTP_FLOW_LENGTH: &str = "javawc-http-flow-length";
-pub const HTTP_FLOW_SUBSCRIBE: &str = "javawc-http-flow-subscribe";
-pub const HTTP_FLOW_REQUEST: &str = "javawc-http-flow-request";
-pub const HTTP_FLOW_CANCEL: &str = "javawc-http-flow-cancel";
-pub const HTTP_RESPONSE_SUBSCRIBED: &str = "javawc-http-response-subscribed";
-pub const HTTP_RESPONSE_NEXT: &str = "javawc-http-response-next";
-pub const HTTP_RESPONSE_END: &str = "javawc-http-response-end";
-pub const HTTP_RESPONSE_ERROR: &str = "javawc-http-response-error";
-pub const HTTP_RESPONSE_BODY_EOF: &str = "javawc-http-response-body-eof";
-pub const HTTP_RESPONSE_CHUNK_CONTROL: &str = "javawc-http-response-chunk-control";
-pub const HTTP_RESPONSE_FAIL: &str = "javawc-http-response-fail";
-pub const HTTP_RESPONSE_INVALID_REQUEST: &str = "javawc-http-response-invalid-request";
+pub const SERVLET_SECTION: &str = "unjw-archive-servlet";
+pub const SERVLET_START: &str = "unjw-servlet-start";
+pub const SERVLET_HANDLE: &str = "unjw-servlet-handle";
+pub const SERVLET_RELEASE_REQUEST_BEAN: &str = "unjw-servlet-release-request-bean";
+pub const SERVLET_STOP: &str = "unjw-servlet-stop";
+pub const SERVLET_ASYNC_RUN: &str = "unjw-servlet-async-run";
+pub const SERVLET_ASYNC_DISPATCH: &str = "unjw-servlet-async-dispatch";
+pub const SERVLET_ASYNC_FINISH: &str = "unjw-servlet-async-finish";
+pub const SERVLET_ASYNC_READ: &str = "unjw-servlet-async-read";
+pub const SERVLET_ASYNC_WRITE: &str = "unjw-servlet-async-write";
+pub const SERVLET_ASYNC_NOTIFY: &str = "unjw-servlet-async-notify";
+pub const SERVLET_ASYNC_ERROR: &str = "unjw-servlet-async-error";
+pub const SERVLET_ASYNC_ERROR_CAUSE: &str = "unjw-servlet-async-error-cause";
+pub const SERVLET_UPGRADE_INIT: &str = "unjw-servlet-upgrade-init";
+pub const SERVLET_UPGRADE_DESTROY: &str = "unjw-servlet-upgrade-destroy";
+pub const SERVLET_EXPIRE_SESSION: &str = "unjw-servlet-expire-session";
+pub const SERVLET_CONSUME_SESSION: &str = "unjw-servlet-consume-session";
+pub const FUTURE_POLL: &str = "unjw-future-poll";
+pub const WEB_SOCKET_EVENT: &str = "unjw-web-socket-event";
+pub const FUTURE_HTTP_EXECUTOR: &str = "unjw-future-http-executor";
+pub const FUTURE_WATCH: &str = "unjw-future-watch";
+pub const FUTURE_TIMER: &str = "unjw-future-timer";
+pub const FUTURE_ACTION: &str = "unjw-future-action";
+pub const FUTURE_WRAP: &str = "unjw-future-wrap";
+pub const FUTURE_CANCEL: &str = "unjw-future-cancel";
+pub const FUTURE_TICK: &str = "unjw-future-tick";
+pub const HTTP_UPLOAD_OPEN: &str = "unjw-http-upload-open";
+pub const HTTP_UPLOAD_READ: &str = "unjw-http-upload-read";
+pub const HTTP_UPLOAD_CLOSE: &str = "unjw-http-upload-close";
+pub const HTTP_UPLOAD_WRAP: &str = "unjw-http-upload-wrap";
+pub const HTTP_UPLOAD_KIND: &str = "unjw-http-upload-kind";
+pub const HTTP_TLS_ENGINE: &str = "unjw-http-tls-engine";
+pub const HTTP_TLS_CONSTRAINTS: &str = "unjw-http-tls-constraints";
+pub const HTTP_TLS_TASK: &str = "unjw-http-tls-task";
+pub const HTTP_PUSH_CALLBACK: &str = "unjw-http-push";
+pub const HTTP_COOKIE_CALLBACK: &str = "unjw-http-cookies";
+pub const HTTP_URL_COOKIE_CALLBACK: &str = "unjw-http-url-cookie-callback";
+pub const HTTP_URL_COOKIE_IO_ERROR: &str = "unjw-http-url-cookie-io-error";
+pub const HTTP_PROXY_CALLBACK: &str = "unjw-http-proxy";
+pub const HTTP_AUTH_CALLBACK: &str = "unjw-http-authenticator";
+pub const HTTP_PROXY_AUTH_CALLBACK: &str = "unjw-http-proxy-authenticator";
+pub const HTTP_FLOW_TEMPLATE: &str = "unjw-http-flow-template";
+pub const HTTP_FLOW_LENGTH: &str = "unjw-http-flow-length";
+pub const HTTP_FLOW_SUBSCRIBE: &str = "unjw-http-flow-subscribe";
+pub const HTTP_FLOW_REQUEST: &str = "unjw-http-flow-request";
+pub const HTTP_FLOW_CANCEL: &str = "unjw-http-flow-cancel";
+pub const HTTP_RESPONSE_SUBSCRIBED: &str = "unjw-http-response-subscribed";
+pub const HTTP_RESPONSE_NEXT: &str = "unjw-http-response-next";
+pub const HTTP_RESPONSE_END: &str = "unjw-http-response-end";
+pub const HTTP_RESPONSE_ERROR: &str = "unjw-http-response-error";
+pub const HTTP_RESPONSE_BODY_EOF: &str = "unjw-http-response-body-eof";
+pub const HTTP_RESPONSE_CHUNK_CONTROL: &str = "unjw-http-response-chunk-control";
+pub const HTTP_RESPONSE_FAIL: &str = "unjw-http-response-fail";
+pub const HTTP_RESPONSE_INVALID_REQUEST: &str = "unjw-http-response-invalid-request";
 
 pub mod transform {
     pub const NUMBER_BOUNDS: i32 = 2;
@@ -4102,7 +4102,7 @@ pub const SERVLET_STATIC_MULTIPART: i32 = 16;
 pub const SERVLET_STATIC_INCLUDE_MISSING: i32 = -1;
 pub const SERVLET_STATIC_ERROR_MESSAGE: i32 = -2;
 /// Guest path of the private, writable directory owned by a Servlet deployment.
-pub const SERVLET_TEMP_MOUNT: &str = "/.javawc-tmp";
+pub const SERVLET_TEMP_MOUNT: &str = "/.unjw-tmp";
 pub const SERVLET_TEMP_ATTRIBUTE: &str = "jakarta.servlet.context.tempdir";
 pub const SERVLET_ERROR_ATTRIBUTES: [&str; 8] = [
     "status_code",

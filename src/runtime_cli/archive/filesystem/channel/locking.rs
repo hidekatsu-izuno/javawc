@@ -6,7 +6,7 @@ use std::{
     sync::{Arc, Mutex},
 };
 
-use javawc::wasm::{archive_runtime::filesystem::channel as abi, nio_file_abi as native};
+use unjw::wasm::{archive_runtime::filesystem::channel as abi, nio_file_abi as native};
 use wasmtime::{Caller, Linker, Result};
 use wasmtime_wasi::filesystem::{Descriptor, File as WasiFile};
 
@@ -33,7 +33,7 @@ struct Entry {
 }
 
 pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
-    use javawc::wasm::archive_runtime::{Import, MODULE};
+    use unjw::wasm::archive_runtime::{Import, MODULE};
 
     linker.func_wrap(
         MODULE,

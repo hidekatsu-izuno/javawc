@@ -14,7 +14,7 @@ import jdk.internal.opt.CommandLine;
 
 // Compile and run with --add-exports jdk.internal.opt/jdk.internal.opt=ALL-UNNAMED.
 // Run in a directory containing args.txt, an invalid UTF-8 bad.txt, and subdirectory/.
-// Set JAVAWC_ARG_TEST to a quoted argument list and JAVAWC_BAD_QUOTE to an unmatched quote.
+// Set UNJW_ARG_TEST to a quoted argument list and UNJW_BAD_QUOTE to an unmatched quote.
 public class CommandLineProbe {
     static class ClosingStream extends ByteArrayInputStream {
         ClosingStream(String text) { super(text.getBytes(StandardCharsets.UTF_8)); }
@@ -73,7 +73,7 @@ public class CommandLineProbe {
     }
 
     public static void main(String[] args) throws Exception {
-        tokens(CommandLine.parse("JAVAWC_ARG_TEST", Arrays.asList("@@literal", "@", "runtime")));
+        tokens(CommandLine.parse("UNJW_ARG_TEST", Arrays.asList("@@literal", "@", "runtime")));
         tokens(CommandLine.parse(Arrays.asList("before", "@args.txt", "@@direct", "after")));
         String[] array = CommandLine.parse("head", "@args.txt", "tail");
         System.out.println(array.getClass().getName());
@@ -96,7 +96,7 @@ public class CommandLineProbe {
         } catch (IOException ex) {
             System.out.println(ex.getMessage());
         }
-        String key = "JAVAWC_BAD_QUOTE";
+        String key = "UNJW_BAD_QUOTE";
         try {
             CommandLine.parse(key, Arrays.asList("unused"));
         } catch (CommandLine.UnmatchedQuote ex) {

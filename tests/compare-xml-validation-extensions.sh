@@ -2,7 +2,7 @@
 # Intentional differences from the five tested OpenJDK releases.
 set -euo pipefail
 cd "$(dirname "$0")/.."
-cli=target/debug/javawc-cli
+cli=target/debug/unjw
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 javac --release 8 -Xlint:-options -d "$work/classes" tests/fixtures/{XmlValidationIdProbe,XmlValidationStaxProbe,XmlTransformStaxProbe}.java

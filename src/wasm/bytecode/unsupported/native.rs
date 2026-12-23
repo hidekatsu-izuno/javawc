@@ -48,7 +48,7 @@ pub(super) fn helper<R: Read + Seek>(
     match name {
         "head" => {
             let global =
-                l.builtin_global("javawc/internal/UnsafeAllocation/head", Value::Ref(block));
+                l.builtin_global("unjw/internal/UnsafeAllocation/head", Value::Ref(block));
             c.extend([
                 W::GlobalGet(global),
                 W::RefIsNull,
@@ -98,7 +98,7 @@ pub(super) fn helper<R: Read + Seek>(
                 field(heap, 0, 3, &mut c);
                 field(heap, 5, 3, &mut c);
             } else {
-                let next = l.builtin_global("javawc/internal/UnsafeAllocation/next", Value::Long);
+                let next = l.builtin_global("unjw/internal/UnsafeAllocation/next", Value::Long);
                 c.extend([
                     W::GlobalGet(next),
                     W::I64Const(1 << 32),

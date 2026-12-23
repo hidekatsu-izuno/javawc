@@ -17,7 +17,7 @@ import javax.accessibility.AccessibleComponent;
 
 public class BrowserStyles {
     private final Label status = new Label("Waiting");
-    private final Label sample = new Label("JavaWC");
+    private final Label sample = new Label("unjw");
     private final AccessibleComponent style = sample.getAccessibleContext().getAccessibleComponent();
     private final Font font = new Font("Monospaced", Font.BOLD, 20);
     private boolean measured;
@@ -730,7 +730,7 @@ public class BrowserStyles {
                 FontMetrics restored = (FontMetrics) in.readObject();
                 if (restored.getFont() != font || restored.getClass() != original.getClass()
                         || !restored.getFontRenderContext().equals(original.getFontRenderContext())
-                        || restored.stringWidth("JavaWC") != original.stringWidth("JavaWC")
+                        || restored.stringWidth("unjw") != original.stringWidth("unjw")
                         || restored.getAscent() != original.getAscent()
                         || restored.getDescent() != original.getDescent())
                     throw new AssertionError("restored metrics");
@@ -753,7 +753,7 @@ public class BrowserStyles {
             FontMetrics metrics = style.getFontMetrics(style.getFont());
             int width = metrics.stringWidth(sample.getText());
             if (metrics.getFont() != font || width <= 0 || metrics.stringWidth("") != 0 ||
-                    metrics.charsWidth(" JavaWC ".toCharArray(), 1, 6) != width ||
+                    metrics.charsWidth(" unjw ".toCharArray(), 1, 6) != width ||
                     metrics.getAscent() <= 0 || metrics.getHeight() != metrics.getAscent() + metrics.getDescent())
                 throw new AssertionError();
             int[] widths = metrics.getWidths();

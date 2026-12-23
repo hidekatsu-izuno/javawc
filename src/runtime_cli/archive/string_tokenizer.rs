@@ -1,7 +1,7 @@
 use crate::runtime_cli::MutexExt;
 use std::{collections::HashSet, sync::Mutex};
 
-use javawc::wasm::archive_runtime::{self as abi, Import, string_tokenizer as op};
+use unjw::wasm::archive_runtime::{self as abi, Import, string_tokenizer as op};
 use wasmtime::{Caller, ExternRef, Linker, Result, Rooted};
 
 use super::http::{GuestArray, units};

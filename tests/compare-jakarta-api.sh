@@ -7,7 +7,7 @@ options=()
 extra=()
 if [[ ${1:-} == --packages ]]; then
     shift
-    options+=(-Djavawc.byPackage=true)
+    options+=(-Dunjw.byPackage=true)
     source tests/jakarta-extension-jars.sh
     extra+=("${CDI_API_JAR:-$(jakarta_api enterprise/jakarta.enterprise.cdi-api/4.1.0/jakarta.enterprise.cdi-api-4.1.0.jar)}")
     extra+=("${CDI_MODEL_JAR:-$(jakarta_api enterprise/jakarta.enterprise.lang-model/4.1.0/jakarta.enterprise.lang-model-4.1.0.jar)}")
@@ -16,9 +16,9 @@ if [[ ${1:-} == --packages ]]; then
 fi
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
-classes=${JAVAWC_API_CLASSES:-$work/classes}
-if [[ -z ${JAVAWC_API_CLASSES:-} ]]; then
-    JAVAWC_API_OUTPUT="$work/classes" cargo test --locked --lib export_jakarta_declarations -- --ignored >&2
+classes=${UNJW_API_CLASSES:-$work/classes}
+if [[ -z ${UNJW_API_CLASSES:-} ]]; then
+    UNJW_API_OUTPUT="$work/classes" cargo test --locked --lib export_jakarta_declarations -- --ignored >&2
 fi
 java "${options[@]}" tests/JakartaDeclarations.java "$classes" "${1:-$work/missing.tsv}" \
     "$repo/servlet/jakarta.servlet-api/6.1.0/jakarta.servlet-api-6.1.0.jar" \

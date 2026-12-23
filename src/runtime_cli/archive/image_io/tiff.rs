@@ -1,7 +1,7 @@
 //! Classic TIFF adapter for Skia raster images. skia-rs-codec 0.6
 //! recognizes TIFF magic as camera RAW and has no general TIFF writer.
 use super::*;
-use javawc::wasm::archive_runtime::image_storage::{GRAY_INDEXED, GRAY2, GRAY4};
+use unjw::wasm::archive_runtime::image_storage::{GRAY_INDEXED, GRAY2, GRAY4};
 use std::borrow::Cow;
 
 pub(super) fn magic(b: &[u8]) -> bool {

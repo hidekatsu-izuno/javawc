@@ -1,7 +1,7 @@
 //! Host-side watch queues. Names are relative to the pinned preopened directory.
 use crate::runtime_cli::MutexExt;
 use super::{GuestArray, Location, Runtime, absolute, char_array, cwd, units};
-use javawc::wasm::archive_runtime::{
+use unjw::wasm::archive_runtime::{
     Import, MODULE,
     filesystem::{path_io, watch as op},
 };

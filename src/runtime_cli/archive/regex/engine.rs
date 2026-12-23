@@ -5,7 +5,7 @@ mod behind;
 mod measure;
 mod pike;
 mod text;
-use javawc::java::regex::linear::{self, Plan};
+use unjw::java::regex::linear::{self, Plan};
 use std::{
     cell::{OnceCell, RefCell},
     collections::HashMap,
@@ -13,7 +13,7 @@ use std::{
 use text::Prefix;
 pub(super) use text::Text;
 
-use javawc::{java::identifier::CharacterProperty as Query, wasm::archive_runtime::regex as abi};
+use unjw::{java::identifier::CharacterProperty as Query, wasm::archive_runtime::regex as abi};
 use memchr::memmem::Finder;
 
 use super::{

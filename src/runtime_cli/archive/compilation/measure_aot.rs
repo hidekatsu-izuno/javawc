@@ -41,7 +41,7 @@ pub(super) fn record(bytes: &[u8], module: &wasmtime::Module) {
 #[test]
 #[ignore = "requires tests/measure-shared-aot.sh"]
 fn compare_dynamic_bodies() -> anyhow::Result<()> {
-    let dir = PathBuf::from(std::env::var_os("JAVAWC_MEASURE_DIR").unwrap());
+    let dir = PathBuf::from(std::env::var_os("UNJW_MEASURE_DIR").unwrap());
     let path = dir.join("all.wasm");
     let bytes = std::fs::read(&path)?;
     let cache = Cache::open(&[], Some(&dir.join("all"))).unwrap();

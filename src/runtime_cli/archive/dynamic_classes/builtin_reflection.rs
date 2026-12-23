@@ -2,7 +2,7 @@
 
 use std::{collections::HashMap, sync::Arc};
 
-use javawc::{
+use unjw::{
     java::JavaVersion,
     wasm::{
         archive_runtime::MODULE,
@@ -68,7 +68,7 @@ pub(super) fn link<T: 'static>(
                 return Ok(0);
             }
             let owner = mirror_name(&mut caller, owner)?;
-            Ok(i32::from(javawc::wasm::declares_importable_static(
+            Ok(i32::from(unjw::wasm::declares_importable_static(
                 &owner, &name, release as u16,
             )))
         },

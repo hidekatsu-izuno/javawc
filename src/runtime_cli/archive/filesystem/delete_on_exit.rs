@@ -1,7 +1,7 @@
 //! Deferred pathname deletion during orderly Java command shutdown.
 
 use indexmap::IndexSet;
-use javawc::wasm::archive_runtime::{Import, MODULE, filesystem::mutation};
+use unjw::wasm::archive_runtime::{Import, MODULE, filesystem::mutation};
 use wasmtime::{Caller, Linker, Result};
 
 use super::{GuestArray, Location, Runtime, units};

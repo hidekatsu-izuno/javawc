@@ -1,6 +1,6 @@
 //! Ordered structural equality with Java comparisons for retained numbers.
 
-use javawc::wasm::archive_runtime::document as doc;
+use unjw::wasm::archive_runtime::document as doc;
 use wasmtime::{Caller, EqRef, ExternRef, Result, Rooted, Val};
 
 use super::super::{Node, pointer::retained::View};

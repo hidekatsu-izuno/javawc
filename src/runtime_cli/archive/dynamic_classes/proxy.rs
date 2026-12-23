@@ -1,6 +1,6 @@
 //! Define proxy classes for interface lists discovered after archive linking.
 
-use javawc::wasm::dynamic_class::{
+use unjw::wasm::dynamic_class::{
     self, CompileEntry, HIDDEN_CLASS_KIND, INTERFACE_ACCESS, LambdaShape, MIRROR_FLAGS, MIRROR_ID,
     MIRROR_KIND, MIRROR_LOADER, MIRROR_MODIFIERS, MIRROR_MODULE, MIRROR_NAME, PUBLIC_ACCESS,
     ProxyInterface, ProxyRejection as Reason, RuntimeProxy, SEALED_CLASS_KIND,

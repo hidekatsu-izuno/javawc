@@ -1,6 +1,6 @@
 //! Copy the selected locale’s legacy date symbols into the guest object.
 
-use javawc::wasm::archive_runtime::{Import, MODULE, zoned_date_time as abi};
+use unjw::wasm::archive_runtime::{Import, MODULE, zoned_date_time as abi};
 use wasmtime::{ArrayRef, ArrayRefPre, Caller, Linker, Result, Val};
 
 use super::{char_array, locale, symbols};
@@ -131,7 +131,7 @@ pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
             let mut rows = vec![];
             for id in super::legacy_time_zone::available_ids(
                 release,
-                javawc::wasm::archive_runtime::legacy_time_zone::ALL_IDS,
+                unjw::wasm::archive_runtime::legacy_time_zone::ALL_IDS,
                 0,
             ) {
                 let name = String::from_utf16_lossy(&id);
@@ -300,7 +300,7 @@ fn zone_name(
     style: usize,
     legacy: bool,
 ) -> Result<String> {
-    use javawc::wasm::archive_runtime::zoned_date_time::pattern::zone_names;
+    use unjw::wasm::archive_runtime::zoned_date_time::pattern::zone_names;
     if (legacy && (id.starts_with("GMT+") || id.starts_with("GMT-")))
         || (!legacy && (id.starts_with(['+', '-']) || id == "Z"))
     {
@@ -321,7 +321,7 @@ fn zone_name(
 // The table groups locale tags that share the same ChronoField labels.
 // An empty column denotes the enum's standard toString spelling.
 fn field_name(release: i32, locale: &[String; 4], index: i32) -> Result<&'static str> {
-    use javawc::wasm::archive_runtime::chrono::Field;
+    use unjw::wasm::archive_runtime::chrono::Field;
     use std::{collections::HashMap, sync::OnceLock};
     type Table = HashMap<&'static str, &'static str>;
     static TABLES: [OnceLock<Table>; 5] = [const { OnceLock::new() }; 5];

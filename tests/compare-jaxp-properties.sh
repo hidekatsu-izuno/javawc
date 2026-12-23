@@ -4,7 +4,7 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
-cli=target/debug/javawc-cli
+cli=target/debug/unjw
 probe=JaxpPropertiesProbe
 key=javax.xml.accessExternalStylesheet
 if [[ ${1-} == --schema ]]; then
@@ -14,7 +14,7 @@ if [[ ${1-} == --schema ]]; then
 fi
 javac --release 8 -Xlint:-options -d "$work/classes" "tests/fixtures/$probe.java"
 jar cfe "$work/probe.jar" "$probe" -C "$work/classes" .
-if (($# == 0)); then set -- "${JAVAWC_REFERENCE_JAVA:-java}"; fi
+if (($# == 0)); then set -- "${UNJW_REFERENCE_JAVA:-java}"; fi
 for java in "$@"; do
     settings=$("$java" -XshowSettings:properties -version 2>&1)
     version=$(awk '/java.specification.version =/ { sub(/^1\./, "", $3); print $3 }' <<<"$settings")
@@ -62,9 +62,9 @@ for java in "$@"; do
         diff -u "$work/reference" "$work/result"
         if [[ $(uname) == Linux ]]; then
             profile="$guest-profile"
-            mkdir -p "$profile/javawc/$dir"
+            mkdir -p "$profile/unjw/$dir"
             if [[ $mode != missing ]]; then
-                cp "$guest/$dir/jaxp.properties" "$profile/javawc/$dir/"
+                cp "$guest/$dir/jaxp.properties" "$profile/unjw/$dir/"
             fi
             XDG_CONFIG_HOME="$profile" "$cli" run --allow-dir "$guest::/jdk" "${options[@]}" "$work/probe.wasm" -- "${args[@]}" >"$work/result"
             diff -u "$work/reference" "$work/result"
@@ -72,7 +72,7 @@ for java in "$@"; do
         if [[ $mode == missing ]]; then
             cp "$work/reference" "$work/missing"
         elif [[ $mode == configured ]]; then
-            "$cli" run --allow-dir "$guest::/home/javawc/.config/javawc" "$work/probe.wasm" >"$work/result"
+            "$cli" run --allow-dir "$guest::/home/unjw/.config/unjw" "$work/probe.wasm" >"$work/result"
             diff -u "$work/reference" "$work/result"
             "$cli" run --allow-dir "" "-Djava.home=$guest" "$work/probe.wasm" >"$work/result"
             diff -u "$work/missing" "$work/result"

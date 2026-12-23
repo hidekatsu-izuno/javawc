@@ -1,5 +1,5 @@
 //! Java object-stream primitive arrays. The guest owns framing and handles.
-use javawc::wasm::archive_runtime::{Import, MODULE};
+use unjw::wasm::archive_runtime::{Import, MODULE};
 use wasmtime::{ArrayRef, Caller, Linker, Result, Rooted, StorageType, ValType, bail, ensure};
 
 const BLOCK: usize = 1024;

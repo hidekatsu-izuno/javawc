@@ -3,7 +3,7 @@ import java.util.*;
 import java.util.spi.*;
 
 public class UtilSpiProbe implements ToolProvider {
-    public String name() { return "javawc-util-spi-probe"; }
+    public String name() { return "unjw-util-spi-probe"; }
     public int run(PrintWriter out, PrintWriter err, String... args) {
         out.print("out:" + args.length);
         err.print("err:" + args[0]);
@@ -53,8 +53,8 @@ public class UtilSpiProbe implements ToolProvider {
         System.out.println(cal.isSupportedLocale(Locale.US));
         TimeZoneNameProvider zone = new Zone();
         System.out.println(zone.getGenericDisplayName("UTC", 0, Locale.US));
-        System.out.println(ToolProvider.findFirst("javawc-util-missing").isPresent());
-        ToolProvider tool = ToolProvider.findFirst("javawc-util-spi-probe").get();
+        System.out.println(ToolProvider.findFirst("unjw-util-missing").isPresent());
+        ToolProvider tool = ToolProvider.findFirst("unjw-util-spi-probe").get();
         System.out.println(tool.description().isPresent());
         System.out.println(tool.run(System.out,System.out,"x","y"));
         try { tool.run(System.out,System.out,"z"); }

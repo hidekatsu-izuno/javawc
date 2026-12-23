@@ -11,7 +11,7 @@ use crate::wasm::{
 use W::*;
 use wasm_encoder::RefType;
 const BASE: &str = "jakarta/ws/rs/core/UriBuilder";
-const IMPL: &str = "jakarta/ws/rs/core/UriBuilder$JavawcBuilder";
+const IMPL: &str = "jakarta/ws/rs/core/UriBuilder$UnjwBuilder";
 const INIT: &str = "()Ljakarta/ws/rs/core/UriBuilder;";
 const TEXT: &str = "()Ljava/lang/String;";
 const OBJECTS: &str = "[Ljava/lang/Object;";

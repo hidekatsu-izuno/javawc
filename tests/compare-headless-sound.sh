@@ -2,8 +2,8 @@
 # Reference machine must have no audio input or output devices.
 set -euo pipefail
 cd "$(dirname "$0")/.."
-cli=${JAVAWC_CLI:-target/debug/javawc-cli}
-release=${JAVAWC_JAVA_VERSION:-25}
+cli=${UNJW_CLI:-target/debug/unjw}
+release=${UNJW_JAVA_VERSION:-25}
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 mkdir "$work/input"

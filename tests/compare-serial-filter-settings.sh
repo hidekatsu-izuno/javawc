@@ -2,8 +2,8 @@
 # Reuse the same archive and Wasm to distinguish startup and runtime settings.
 set -euo pipefail
 cd "$(dirname "$0")/.."
-java=${JAVAWC_REFERENCE_JAVA:-java}
-cli=${JAVAWC_CLI:-target/debug/javawc-cli}
+java=${UNJW_REFERENCE_JAVA:-java}
+cli=${UNJW_CLI:-target/debug/unjw}
 release=$("$java" -XshowSettings:properties -version 2>&1 |
     awk '/java.specification.version =/ {print $3}')
 work=$(mktemp -d)

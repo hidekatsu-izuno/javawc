@@ -2,8 +2,8 @@
 # A shadowed API class must not contribute annotations to web deployment.
 set -euo pipefail
 cd "$(dirname "$0")/.."
-cli=${JAVAWC_CLI:-target/debug/javawc-cli}
-api=${JAVAWC_SERVLET_API:-$HOME/.m2/repository/jakarta/servlet/jakarta.servlet-api/5.0.0/jakarta.servlet-api-5.0.0.jar}
+cli=${UNJW_CLI:-target/debug/unjw}
+api=${UNJW_SERVLET_API:-$HOME/.m2/repository/jakarta/servlet/jakarta.servlet-api/5.0.0/jakarta.servlet-api-5.0.0.jar}
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 web="$work/web/WEB-INF"

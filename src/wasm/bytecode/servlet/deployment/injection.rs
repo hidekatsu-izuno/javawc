@@ -1084,13 +1084,13 @@ fn bean_id<R: Read + Seek>(
     // decorator chain, and the order in which factories are linked.
     let identifier = if let Some(member) = producer {
         format!(
-            "javawc:producer:{}#{}:{}",
+            "unjw:producer:{}#{}:{}",
             member.class, member.name, member.descriptor
         )
     } else if let Some(index) = synthetic {
-        format!("javawc:synthetic:{}:{index}", l.classes.name(class))
+        format!("unjw:synthetic:{}:{index}", l.classes.name(class))
     } else {
-        format!("javawc:class:{}", l.classes.name(class))
+        format!("unjw:class:{}", l.classes.name(class))
     };
     l.string_literal(&identifier.encode_utf16().collect::<Vec<_>>())
         .1

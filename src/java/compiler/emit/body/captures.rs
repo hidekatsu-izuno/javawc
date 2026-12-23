@@ -110,7 +110,7 @@ impl ClassEmitter<'_, '_> {
             .is_some_and(|first| first.variable != capture.variable);
         if another_capture || self.resolver.declares_field(Class::Source(owner), &name) {
             // A hyphen makes the name distinct from Java source declarations.
-            format!("val-javawc${}", capture.variable.position)
+            format!("val-unjw${}", capture.variable.position)
         } else {
             name
         }

@@ -41,8 +41,8 @@ impl Directory {
             .map(PathBuf::from)
             .filter(|path| path.is_absolute())
             .or_else(|| env::home_dir().map(|home| home.join(".cache")));
-        let primary = standard.map(|base| base.join("javawc/aot"));
-        let temporary = env::temp_dir().join(format!("javawc-aot-{uid}"));
+        let primary = standard.map(|base| base.join("unjw/aot"));
+        let temporary = env::temp_dir().join(format!("unjw-aot-{uid}"));
         Self::open_default(primary.as_deref(), &temporary, uid, &mounts)
     }
 
@@ -177,7 +177,7 @@ pub(super) fn descriptor_path(file: &impl AsRawFd) -> PathBuf {
 
 fn key(engine: &Engine, wasm: &[u8], kind: &[u8]) -> String {
     let mut hash = CacheHash(Sha256::new());
-    b"javawc-aot-v1".hash(&mut hash);
+    b"unjw-aot-v1".hash(&mut hash);
     env!("CARGO_PKG_VERSION").hash(&mut hash);
     kind.hash(&mut hash);
     engine.precompile_compatibility_hash().hash(&mut hash);

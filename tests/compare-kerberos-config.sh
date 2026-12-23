@@ -2,7 +2,7 @@
 # Exercise configuration precedence without using any host keytabs or keys.
 set -euo pipefail
 cd "$(dirname "$0")/.."
-cli=target/debug/javawc-cli
+cli=target/debug/unjw
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 mkdir -p "$work/etc" "$work/data" "$work/home"

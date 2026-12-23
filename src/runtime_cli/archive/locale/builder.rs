@@ -3,7 +3,7 @@ use super::{
     Array, Import, Locale, Object, Runtime, abi, char_array, language_tag as tag,
     old_language_codes, read_locale, read_string, write_locale,
 };
-use javawc::wasm::archive_runtime::locale_builder::*;
+use unjw::wasm::archive_runtime::locale_builder::*;
 use std::collections::BTreeMap;
 use wasmtime::{Caller, ExternRef, Linker, Result, Val, error::Context};
 

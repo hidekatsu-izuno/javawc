@@ -1,11 +1,11 @@
-# Wasmtime dependency for javawc
+# Wasmtime dependency for unjw
 
 This directory is based on the published `wasmtime` 51.0.2 crate. The upstream
 revision is `64d947f7a7e9d4f7e57514242653738f63d19dce`. The published archive has
 SHA-256 `165b619af78c258e1b1b33c3699ec415d04ca6ef99de1c917b624cb67192b21b`.
 The upstream license is in [LICENSE](LICENSE).
 
-The javawc changes expose `StoreContext::gc_heap_capacity()`,
+The unjw changes expose `StoreContext::gc_heap_capacity()`,
 `StoreContext::gc_heap_available_bytes()`, and
 `StoreContext::gc_heap_maximum_bytes()` for the Java runtime. The copying
 collector reports the distance from its allocation cursor to the end of the
@@ -42,7 +42,7 @@ including the original NaN payloads. No guest pointer leaves the copy.
 
 ## Native build dependencies
 
-JavaWC builds this crate and the sibling [fiber crate](../wasmtime-internal-fiber)
+unjw builds this crate and the sibling [fiber crate](../wasmtime-internal-fiber)
 without a C compiler or external assembler. On ELF hosts, Rust's `global_asm!`
 declares the same weak libunwind references as upstream's C helper. This keeps
 static linking and the distinction between libgcc and libunwind intact. macOS
@@ -50,7 +50,7 @@ still resolves the optional section APIs from the image providing
 `__register_frame`. Native unwind information remains enabled.
 
 The optional `debug-builtins` entry points use versioned Rust exports.
-JavaWC leaves this feature off. Windows executables enabling it separately
+unjw leaves this feature off. Windows executables enabling it separately
 may need linker export directives for native debuggers.
 
 The fiber crate comes from `wasmtime-internal-fiber` 51.0.2 at the same upstream

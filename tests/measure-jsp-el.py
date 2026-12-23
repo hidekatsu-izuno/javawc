@@ -1,7 +1,7 @@
 """Separate JSP lowering from the comparison servlet and its dependencies.
 
 Run under tools/low-load with the --jsp-tags app.war and an output directory.
-Use each subdirectory as JAVAWC_MEASURE_DIR for servlet_code_sizes.
+Use each subdirectory as UNJW_MEASURE_DIR for servlet_code_sizes.
 """
 from copy import copy
 from io import BytesIO

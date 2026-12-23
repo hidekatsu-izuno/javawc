@@ -4,7 +4,7 @@ mod context;
 
 use std::{cmp::Ordering, fmt::Write as _};
 
-use javawc::wasm::archive_runtime::{self as abi, Import, big_decimal as op, big_integer as int};
+use unjw::wasm::archive_runtime::{self as abi, Import, big_decimal as op, big_integer as int};
 use openssl::bn::{BigNum, BigNumContext, BigNumRef};
 use wasmtime::{Caller, ExternRef, Linker, Result};
 

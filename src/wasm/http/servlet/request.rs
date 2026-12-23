@@ -15,13 +15,13 @@ use crate::wasm::Result;
 use super::super::{HTTP_TYPES, POLL, STREAM_ERROR, STREAMS, fields, http_error, mem, memory};
 use memory::emit;
 
-const ARM: &str = "javawc-request-arm";
-const CLEANUP: &str = "javawc-request-cleanup";
-const READ: &str = "javawc-request-read";
-const WORD: &str = "javawc-request-word";
-const TRAILERS: &str = "javawc-request-trailers";
-const TRAILER_PART: &str = "javawc-request-trailer-part";
-pub(in crate::wasm::http) const SUBSCRIBE: &str = "javawc-request-subscribe";
+const ARM: &str = "unjw-request-arm";
+const CLEANUP: &str = "unjw-request-cleanup";
+const READ: &str = "unjw-request-read";
+const WORD: &str = "unjw-request-word";
+const TRAILERS: &str = "unjw-request-trailers";
+const TRAILER_PART: &str = "unjw-request-trailer-part";
+pub(in crate::wasm::http) const SUBSCRIBE: &str = "unjw-request-subscribe";
 
 pub(in crate::wasm::http) const BRIDGE_EXPORTS: [&str; 2] = [ARM, CLEANUP];
 pub(in crate::wasm::http) const JAVA_EXPORTS: [&str; 5] =

@@ -30,11 +30,11 @@ public final class JulConfigurationProbe {
         LogManager manager = LogManager.getLogManager();
         System.out.println((manager == LogManager.getLogManager()) + ":" + manager.getProperty(".level"));
         System.out.println(manager.getProperty("java.util.logging.ConsoleHandler.level"));
-        System.out.println(manager.getProperty("javawc.test.custom"));
-        String settings = "javawc.test.custom = shared\\ value\njavawc.test.escaped=\\u65e5\n";
+        System.out.println(manager.getProperty("unjw.test.custom"));
+        String settings = "unjw.test.custom = shared\\ value\nunjw.test.escaped=\\u65e5\n";
         manager.readConfiguration(new ByteArrayInputStream(settings.getBytes(StandardCharsets.ISO_8859_1)));
-        System.out.println(LogManager.getLogManager().getProperty("javawc.test.custom"));
-        System.out.println(manager.getProperty("javawc.test.escaped"));
+        System.out.println(LogManager.getLogManager().getProperty("unjw.test.custom"));
+        System.out.println(manager.getProperty("unjw.test.escaped"));
         System.out.println(manager.getProperty("java.util.logging.FileHandler.pattern"));
     }
 }

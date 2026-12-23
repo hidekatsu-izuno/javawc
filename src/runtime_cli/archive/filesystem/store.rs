@@ -1,6 +1,6 @@
 //! File-store metadata for a path resolved through a WASI preopen.
 
-use javawc::wasm::archive_runtime::{
+use unjw::wasm::archive_runtime::{
     Import, MODULE,
     filesystem::{path_io, store as abi},
 };

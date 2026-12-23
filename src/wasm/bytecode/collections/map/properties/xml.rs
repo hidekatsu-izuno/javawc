@@ -39,7 +39,7 @@ pub(super) fn load<R: Read + Seek>(
             class: builtin.name().into(),
             name: "read".into(),
             descriptor:
-                "(Ljavawc/internal/FastSaxContext;Ljava/lang/Object;I)Ljava/lang/Throwable;".into(),
+                "(Lunjw/internal/FastSaxContext;Ljava/lang/Object;I)Ljava/lang/Throwable;".into(),
         },
         false,
     )?;

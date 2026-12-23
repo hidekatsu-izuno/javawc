@@ -6,7 +6,7 @@ mod index;
 mod role_references;
 
 use hyper::{HeaderMap, Method, StatusCode, header::HeaderValue, http::uri::PathAndQuery};
-use javawc::wasm::archive_runtime::{
+use unjw::wasm::archive_runtime::{
     self as abi, Import, ServletAccess, ServletBasicConfig, ServletDescriptorSecurity,
     ServletRoleReferences, ServletSecurityPolicy, ServletTransportPolicy,
 };

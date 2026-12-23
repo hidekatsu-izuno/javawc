@@ -14,7 +14,7 @@ use hyper::{
     header::{self, HeaderValue},
     http::Extensions,
 };
-use javawc::wasm::BINARY_SERVLET_RUNTIME;
+use unjw::wasm::BINARY_SERVLET_RUNTIME;
 use tokio::sync::{Mutex, mpsc, oneshot};
 use wasmtime::{
     Store,

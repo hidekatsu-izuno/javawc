@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 cd "$(dirname "$0")/.."
-cli=${JAVAWC_CLI:-target/debug/javawc-cli}
+cli=${UNJW_CLI:-target/debug/unjw}
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 mkdir "$work/data"
@@ -74,7 +74,7 @@ javac --release 11 -cp "$work/app" -d "$work/app" tests/fixtures/AgentHierarchyP
 printf 'Main-Class: AgentHierarchyProbe\nLauncher-Agent-Class: AgentHierarchyProbe\n' >"$work/manifest"
 jar cfm "$work/app.jar" "$work/manifest" -C "$work/app" shadow -C "$work/app" AgentHierarchyProbe.class
 jar cf "$work/data/boot.jar" -C "$work/bootstrap" shadow
-if (( $# == 0 )); then set -- "${JAVAWC_REFERENCE_JAVA:-java}"; fi
+if (( $# == 0 )); then set -- "${UNJW_REFERENCE_JAVA:-java}"; fi
 for java in "$@"; do
     version=$("$java" -XshowSettings:properties -version 2>&1 | awk '/java.specification.version =/ {print $3}')
     "$java" -Xshare:off "-Dextra=$work/data/boot.jar" -jar "$work/app.jar" >"$work/expected"

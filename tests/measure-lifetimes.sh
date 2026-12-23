@@ -2,8 +2,8 @@
 # Compare outputs and heap use with a fresh Wasm instance for each case.
 set -euo pipefail
 cd "$(dirname "$0")/.."
-runtime=${JAVAWC_CLI:-target/debug/javawc-cli}
-java=${JAVAWC_REFERENCE_JAVA:-java}
+runtime=${UNJW_CLI:-target/debug/unjw}
+java=${UNJW_REFERENCE_JAVA:-java}
 if (( $# == 0 )); then set -- "$runtime"; fi
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
@@ -17,7 +17,7 @@ for i in "${!compilers[@]}"; do
     "${compilers[i]}" compile --java-version "$version" "$work/app.jar" -o "$work/$i.wasm"
 done
 # Keep the default output usable on systems without GNU time.
-measure_rss=${JAVAWC_MEASURE_RSS:-0}
+measure_rss=${UNJW_MEASURE_RSS:-0}
 if [[ $measure_rss == 1 ]]; then
     for i in "${!compilers[@]}"; do
         "$runtime" run "$work/$i.wasm" -- 0 0 >/dev/null

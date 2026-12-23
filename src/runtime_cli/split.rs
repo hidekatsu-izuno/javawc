@@ -1,5 +1,5 @@
 use anyhow::{Context, Result, ensure};
-use javawc::wasm::split::{self, HOST, Manifest, PACK, SECTION};
+use unjw::wasm::split::{self, HOST, Manifest, PACK, SECTION};
 use std::{
     collections::HashMap,
     path::{Path, PathBuf},

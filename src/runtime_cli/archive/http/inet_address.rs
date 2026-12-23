@@ -5,7 +5,7 @@ use std::{
     net::{Ipv4Addr, Ipv6Addr, SocketAddr, SocketAddrV4, SocketAddrV6},
 };
 
-use javawc::wasm::archive_runtime::{Import, MODULE, inet_address as abi};
+use unjw::wasm::archive_runtime::{Import, MODULE, inet_address as abi};
 use wasmtime::{Caller, ExternRef, Linker, Result, Rooted, error::Context};
 
 use crate::runtime_cli::{
@@ -16,7 +16,7 @@ use crate::runtime_cli::{
 
 use super::{GuestArray, array_field, char_array, payload, string};
 use crate::runtime_cli::archive::object::Payload as _;
-use javawc::wasm::archive_runtime::{http_layout as layout, network_interface};
+use unjw::wasm::archive_runtime::{http_layout as layout, network_interface};
 use wasmtime::StructRef;
 
 pub(super) fn link<T: 'static>(

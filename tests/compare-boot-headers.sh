@@ -56,9 +56,9 @@ PYZIP
         fi
         touch -d @1700000000.654 "$app"
         java -jar "$app" >"$work/ref"
-        target/debug/javawc-cli compile --java-version 25 "${options[@]}" "$app" -o "$work/app.wasm"
+        target/debug/unjw compile --java-version 25 "${options[@]}" "$app" -o "$work/app.wasm"
         mv "$app" "$app.saved"
-        target/debug/javawc-cli run "$work/app.wasm" -- >"$work/out"
+        target/debug/unjw run "$work/app.wasm" -- >"$work/out"
         diff -u "$work/ref" "$work/out"
         echo "PASS BootHeaderProbe ($layout, $mode, OpenJDK $launcher)"
     done

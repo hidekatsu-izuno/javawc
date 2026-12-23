@@ -6,7 +6,7 @@ trap 'rm -rf "$work"' EXIT
 javac --release 8 -Xlint:-options -d "$work" tests/fixtures/{RegexRegionPairProbe,ValidationBundleCache,OpenJdkXsltIssues,XmlValidationIdProbe,XmlValidationStaxProbe,XmlTransformStaxProbe,XmlLiteralStylesheetProbe,OpenJdkImageIssues,ImageBmpBandsProbe,ImageBmpDestinationProbe,ImageBmpRasterProbe,ImageJpegBandsProbe}.java
 javac --release 11 -d "$work" tests/fixtures/OpenJdkTiffIssues.java
 cp tests/fixtures/ValidationScriptProbe/ValidationMessages*.properties "$work/"
-if (( $# == 0 )); then set -- "${JAVAWC_REFERENCE_JAVA:-java}"; fi
+if (( $# == 0 )); then set -- "${UNJW_REFERENCE_JAVA:-java}"; fi
 for java in "$@"; do
     version=$("$java" -XshowSettings:properties -version 2>&1 |
         awk '/java.specification.version =/ {sub(/^1\./,"",$3);print $3}')

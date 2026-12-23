@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 set -euo pipefail
 cd "$(dirname "$0")/.."
-cli=${JAVAWC_CLI:-target/debug/javawc-cli}
-java=${JAVAWC_REFERENCE_JAVA:-java}
+cli=${UNJW_CLI:-target/debug/unjw}
+java=${UNJW_REFERENCE_JAVA:-java}
 version=$("$java" -XshowSettings:properties -version 2>&1 |
     awk '/java.specification.version =/ { sub(/^1\./, "", $3); print $3 }')
 work=$(mktemp -d)
@@ -28,11 +28,11 @@ cp -R "$work/reference" "$work/guest"
 "$java" -Duser.home="$work/reference" -jar "$work/app.jar" >"$work/expected"
 "$cli" run --java-version "$version" -Duser.home=/home/test --allow-dir "$work/guest::/home/test" "$work/app.jar" >"$work/actual"
 diff -u "$work/expected" "$work/actual"
-echo 'application/x-private javawcprivate' >"$work/private/.mime.types"
+echo 'application/x-private unjwprivate' >"$work/private/.mime.types"
 "$cli" run --java-version "$version" -Duser.home="$work/private" "$work/app.jar" -- private >"$work/actual"
-grep -qx 'javawcprivate=null' "$work/actual"
+grep -qx 'unjwprivate=null' "$work/actual"
 mkdir "$work/linked"
 ln -s ../private/.mime.types "$work/linked/.mime.types"
 "$cli" run --java-version "$version" -Duser.home=/home/test --allow-dir "$work/linked::/home/test" "$work/app.jar" -- private >"$work/actual"
-grep -qx 'javawcprivate=null' "$work/actual"
+grep -qx 'unjwprivate=null' "$work/actual"
 echo "PASS UserMimeTypesProbe (Java $version)"

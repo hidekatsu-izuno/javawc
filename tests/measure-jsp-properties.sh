@@ -2,7 +2,7 @@
 # Compare the same deployment with and without unrelated same-name getters.
 set -euo pipefail
 cd "$(dirname "$0")/.."
-cli=${JAVAWC_CLI:-target/debug/javawc-cli}
+cli=${UNJW_CLI:-target/debug/unjw}
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 classes="$work/app/WEB-INF/classes"

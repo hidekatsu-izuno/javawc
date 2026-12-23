@@ -43,7 +43,7 @@ impl Value {
             0xb8,
             pool.member(
                 10,
-                "javawc/internal/ElIndex",
+                "unjw/internal/ElIndex",
                 "integerArgument",
                 "(Ljava/lang/Object;)I",
             )?,
@@ -430,7 +430,7 @@ impl Helpers<'_> {
             0xb8,
             pool.member(
                 10,
-                "javawc/internal/JstlFormat",
+                "unjw/internal/JstlFormat",
                 "escapeXml",
                 "(Ljava/lang/String;Z)Ljava/lang/String;",
             )?,

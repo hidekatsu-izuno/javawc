@@ -2,10 +2,10 @@
 # No system keytabs. Both processes use a private guest home and config.
 set -euo pipefail
 cd "$(dirname "$0")/.."
-cli=${JAVAWC_CLI:-target/debug/javawc-cli}
+cli=${UNJW_CLI:-target/debug/unjw}
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
-if (( $# == 0 )); then set -- "${JAVAWC_REFERENCE_JAVA:-java}"; fi
+if (( $# == 0 )); then set -- "${UNJW_REFERENCE_JAVA:-java}"; fi
 probe=KerberosKeyTabProbe
 javac --release 8 -Xlint:-options -d "$work/classes" "tests/fixtures/$probe.java"
 jar cfe "$work/app.jar" "$probe" -C "$work/classes" .
@@ -26,7 +26,7 @@ for java in "$@"; do
         diff -u "$work/expected" "$work/actual"
         echo "PASS $probe (Java $version, $mode)"
     done
-    # javawc discards the old snapshot on corruption, even after a valid read.
+    # unjw discards the old snapshot on corruption, even after a valid read.
     mkdir "$work/update-$version"
     "$cli" run --allow-dir "$work/update-$version::." "$work/app.wasm" -- replace >"$work/actual"
     grep -Fxq fresh "$work/actual"

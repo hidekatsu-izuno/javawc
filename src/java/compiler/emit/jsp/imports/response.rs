@@ -5,8 +5,8 @@ use super::super::{Code, Member, Pool, VerificationType as Type, functions::skip
 use crate::java::classfile::{PRIVATE, PUBLIC};
 use anyhow::Result;
 
-pub(in super::super) const RESPONSE: &str = "javawc/pages/ImportResponse";
-pub(in super::super) const STREAM: &str = "javawc/pages/ImportStream";
+pub(in super::super) const RESPONSE: &str = "unjw/pages/ImportResponse";
+pub(in super::super) const STREAM: &str = "unjw/pages/ImportStream";
 pub(super) const CTOR: &str = "(Ljakarta/servlet/http/HttpServletResponse;)V";
 pub(super) const TEXT: &str = "(Ljava/lang/String;)Ljava/lang/String;";
 const WRAPPER: &str = "jakarta/servlet/http/HttpServletResponseWrapper";
@@ -101,7 +101,7 @@ pub(in super::super) fn response(release: u16) -> Result<Vec<u8>> {
     let mut pool = Pool::default();
     let fields = [
         field("chars", "Ljava/io/StringWriter;"),
-        field("stream", "Ljavawc/pages/ImportStream;"),
+        field("stream", "Lunjw/pages/ImportStream;"),
         field("status", "I"),
     ];
     let [chars, stream, status] = fields

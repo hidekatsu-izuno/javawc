@@ -11,8 +11,8 @@ for probe in NetIdnProbe NetCacheProbe; do
     java -jar "$work/app.jar" > "$work/ref"
     for release in "${@:-25}"; do
         if (( release < minimum )); then continue; fi
-        target/debug/javawc-cli compile --java-version "$release" "$work/app.jar" -o "$work/app.wasm"
-        target/debug/javawc-cli run "$work/app.wasm" > "$work/out"
+        target/debug/unjw compile --java-version "$release" "$work/app.jar" -o "$work/app.wasm"
+        target/debug/unjw run "$work/app.wasm" > "$work/out"
         diff -u "$work/ref" "$work/out"
         echo "PASS $probe (Java $release)"
     done

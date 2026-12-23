@@ -4,7 +4,7 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 work=${1:?provide a benchmark directory}
 mkdir -p "$work"
-cli=target/debug/javawc-cli
+cli=target/debug/unjw
 if [[ ! -e $work/transfer.wasm ]]; then
     javac --release 17 -d "$work" tests/fixtures/RegexTransferBench.java
     jar cfe "$work/transfer.jar" RegexTransferBench -C "$work" RegexTransferBench.class

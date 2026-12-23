@@ -19,12 +19,12 @@ for release in "$@"; do
             printf 'longer than expected' > "$work/$dir/output"
         done
         (cd "$work/ref" && PATH="$work/bin:$PATH" timeout 20s java -jar "$work/app.jar") > "$work/ref.log"
-        target/debug/javawc-cli compile --java-version "$release" "$work/app.jar" -o "$work/app.wasm"
-        timeout 180s target/debug/javawc-cli run "${opts[@]}" "$work/app.wasm" > "$work/out.log"
+        target/debug/unjw compile --java-version "$release" "$work/app.jar" -o "$work/app.wasm"
+        timeout 180s target/debug/unjw run "${opts[@]}" "$work/app.wasm" > "$work/out.log"
         diff -u "$work/ref.log" "$work/out.log"
         diff -ru "$work/ref" "$work/out"
         if [[ $main == ProcessRedirectProbe ]]; then
-            target/debug/javawc-cli run "${opts[@]}" "$work/app.wasm" -- ../outside | grep -Fx denied
+            target/debug/unjw run "${opts[@]}" "$work/app.wasm" -- ../outside | grep -Fx denied
             test ! -e "$work/outside"
         fi
         echo "PASS $main (Java $release)"

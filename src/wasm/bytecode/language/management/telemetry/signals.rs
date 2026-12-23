@@ -41,7 +41,7 @@ macro_rules! signal_types {
                 match self { $($(Self::$k=>concat!("io/opentelemetry/api/",stringify!($package),"/",stringify!($k)),)+)+ }
             }
             pub(super) fn implementation(self) -> &'static str {
-                match self { $($(Self::$k=>concat!("javawc/internal/Noop",stringify!($k)),)+)+ }
+                match self { $($(Self::$k=>concat!("unjw/internal/Noop",stringify!($k)),)+)+ }
             }
             pub(super) fn contract(self)->&'static [Builtin] {
                 match self { $($(Self::$k=>const { &[builtin(Signal(Kind::$k))] },)+)+ }

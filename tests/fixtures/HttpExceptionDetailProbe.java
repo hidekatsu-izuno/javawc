@@ -62,7 +62,7 @@ public class HttpExceptionDetailProbe {
         download();
         try {
             FileSystems.getDefault().getUserPrincipalLookupService()
-                    .lookupPrincipalByName("javawc-missing-account-82d1");
+                    .lookupPrincipalByName("unjw-missing-account-82d1");
             throw new AssertionError("unexpected account");
         } catch (UserPrincipalNotFoundException missing) {
             System.out.println("account=" + missing.getName());

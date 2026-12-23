@@ -685,7 +685,7 @@ pub(crate) fn platform_method_signature(
             return Some("()Ljava/util/List<+Ljava/security/cert/Certificate;>;");
         }
         (
-            "java/security/cert/X509Certificate" | "javawc/internal/OpenSslCertificate",
+            "java/security/cert/X509Certificate" | "unjw/internal/OpenSslCertificate",
             "getSubjectAlternativeNames" | "getIssuerAlternativeNames",
             "()Ljava/util/Collection;",
         ) => return Some("()Ljava/util/Collection<Ljava/util/List<*>;>;"),
@@ -1982,13 +1982,13 @@ pub(crate) fn platform_method_exceptions(
     if owner == "java/util/prefs/Preferences" && name == "importPreferences" {
         return &["java/io/IOException", "java/util/prefs/InvalidPreferencesFormatException"];
     }
-    if matches!(owner, "java/util/prefs/Preferences" | "java/util/prefs/AbstractPreferences" | "javawc/internal/MemoryPreferences")
+    if matches!(owner, "java/util/prefs/Preferences" | "java/util/prefs/AbstractPreferences" | "unjw/internal/MemoryPreferences")
         && matches!(name, "exportNode" | "exportSubtree") {
         return &["java/io/IOException", "java/util/prefs/BackingStoreException"];
     }
     if matches!(
         owner,
-        "java/util/prefs/Preferences" | "java/util/prefs/AbstractPreferences" | "javawc/internal/MemoryPreferences"
+        "java/util/prefs/Preferences" | "java/util/prefs/AbstractPreferences" | "unjw/internal/MemoryPreferences"
     ) && matches!(
         name,
         "clear" | "keys" | "childrenNames" | "nodeExists" | "removeNode" | "flush" | "sync"
@@ -2177,14 +2177,14 @@ pub(crate) fn platform_method_exceptions(
             &["java/security/DigestException"]
         }
         (
-            "java/lang/instrument/Instrumentation" | "javawc/internal/ArchiveInstrumentation",
+            "java/lang/instrument/Instrumentation" | "unjw/internal/ArchiveInstrumentation",
             "retransformClasses",
             _,
         ) => {
             &["java/lang/instrument/UnmodifiableClassException"]
         }
         (
-            "java/lang/instrument/Instrumentation" | "javawc/internal/ArchiveInstrumentation",
+            "java/lang/instrument/Instrumentation" | "unjw/internal/ArchiveInstrumentation",
             "redefineClasses",
             _,
         ) => &[
@@ -2528,7 +2528,7 @@ pub(crate) fn platform_method_exceptions(
             "()V",
         ) => &["javax/security/auth/DestroyFailedException"],
         (
-            "java/security/cert/X509Certificate" | "javawc/internal/OpenSslCertificate",
+            "java/security/cert/X509Certificate" | "unjw/internal/OpenSslCertificate",
             "checkValidity",
             _,
         ) => &[
@@ -2536,17 +2536,17 @@ pub(crate) fn platform_method_exceptions(
             "java/security/cert/CertificateNotYetValidException",
         ],
         (
-            "java/security/cert/X509Certificate" | "javawc/internal/OpenSslCertificate",
+            "java/security/cert/X509Certificate" | "unjw/internal/OpenSslCertificate",
             "getTBSCertificate",
             _,
         ) => &["java/security/cert/CertificateEncodingException"],
         (
-            "java/security/cert/X509Certificate" | "javawc/internal/OpenSslCertificate",
+            "java/security/cert/X509Certificate" | "unjw/internal/OpenSslCertificate",
             "getSubjectAlternativeNames" | "getIssuerAlternativeNames",
             "()Ljava/util/Collection;",
         ) => &["java/security/cert/CertificateParsingException"],
         (
-            "java/security/cert/Certificate" | "javawc/internal/OpenSslCertificate",
+            "java/security/cert/Certificate" | "unjw/internal/OpenSslCertificate",
             "verify",
             "(Ljava/security/PublicKey;)V",
         ) => &[

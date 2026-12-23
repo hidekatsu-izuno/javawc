@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 set -euo pipefail
 cd "$(dirname "$0")/.."
-cli=$(realpath target/debug/javawc-cli)
-java=${JAVAWC_REFERENCE_JAVA:-java}
+cli=$(realpath target/debug/unjw)
+java=${UNJW_REFERENCE_JAVA:-java}
 release=$("$java" -XshowSettings:properties -version 2>&1 |
     awk '/java.specification.version =/ { sub(/^1\./, "", $3); print $3 }')
 loader=${1:+$(realpath "$1")}

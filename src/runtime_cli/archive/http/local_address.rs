@@ -7,7 +7,7 @@ use std::{
 
 use crate::runtime_cli::network;
 use hyper::Request;
-use javawc::wasm::archive_runtime::http_layout;
+use unjw::wasm::archive_runtime::http_layout;
 use tokio::net::{TcpSocket, TcpStream};
 use wasmtime::{Caller, Result, Rooted, StructRef, error::Context};
 use wasmtime_wasi_http::Error;

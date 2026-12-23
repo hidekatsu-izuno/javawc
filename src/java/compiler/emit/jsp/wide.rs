@@ -10,7 +10,7 @@ use super::{
 use crate::java::classfile::STATIC;
 use anyhow::Result;
 
-pub(super) const CLASS: &str = "javawc/pages/Numbers";
+pub(super) const CLASS: &str = "unjw/pages/Numbers";
 const DEC: &str = "java/math/BigDecimal";
 const INT: &str = "java/math/BigInteger";
 const STRING: &str = "java/lang/String";

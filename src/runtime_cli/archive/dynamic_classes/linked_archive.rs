@@ -2,7 +2,7 @@
 
 use std::{collections::HashMap, sync::Arc};
 
-use javawc::{
+use unjw::{
     java::JavaVersion,
     wasm::{
         archive_runtime::{MODULE, module_access},
@@ -19,11 +19,11 @@ use super::{
 
 #[derive(Default)]
 pub(super) struct ArchiveClasses {
-    pub(super) resources: javawc::wasm::archive_runtime::resources::Store,
+    pub(super) resources: unjw::wasm::archive_runtime::resources::Store,
     mirrors: HashMap<i32, Vec<i32>>,
     issued: i32,
     pub(super) module_access: module_access::Catalogue,
-    pub(super) service_parents: javawc::java::compiler::classpath::services::ParentModules,
+    pub(super) service_parents: unjw::java::compiler::classpath::services::ParentModules,
     pub(super) module_uses: std::collections::BTreeMap<String, module_access::ServiceUses>,
     pub(super) native_access: Option<module_access::Targets>,
     pub(super) module_readability: module_access::Readability,
@@ -45,7 +45,7 @@ impl ArchiveClasses {
         for payload in wasmparser::Parser::new(0).parse_all(wasm) {
             if let wasmparser::Payload::CustomSection(section) = payload? {
                 match section.name() {
-                    javawc::wasm::archive_runtime::resources::SECTION => {
+                    unjw::wasm::archive_runtime::resources::SECTION => {
                         self.resources.register(section.data())?
                     }
                     module_access::GRAPH_SECTION => {

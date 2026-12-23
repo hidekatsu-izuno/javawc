@@ -359,7 +359,7 @@ fn expression<R: Read + Seek>(
         W::Call(virtual_call(
             S(ElParser),
             "parseTemplate",
-            "(Z)Ljavawc/internal/ElNode;",
+            "(Z)Lunjw/internal/ElNode;",
             l,
         )?),
         W::LocalGet(CTX),
@@ -367,7 +367,7 @@ fn expression<R: Read + Seek>(
             class,
             S(ElEval),
             "evalMessage",
-            "(Ljavawc/internal/ElNode;Ljakarta/el/ELContext;)Ljava/lang/Object;",
+            "(Lunjw/internal/ElNode;Ljakarta/el/ELContext;)Ljava/lang/Object;",
             l,
         )?),
         W::LocalTee(TMP),

@@ -105,7 +105,7 @@ public final class JmxOperationInfoProbe {
                 .getDeclaringClass() == MBeanFeatureInfo.class));
 
         MBeanServer server = ManagementFactory.getPlatformMBeanServer();
-        ObjectName name = new ObjectName("javawc.fixture:type=OperationInfo");
+        ObjectName name = new ObjectName("unjw.fixture:type=OperationInfo");
         server.registerMBean(new Bean(operation), name);
         MBeanOperationInfo[] operations = server.getMBeanInfo(name).getOperations();
         MBeanParameterInfo throughServer = operations[0].getSignature()[0];

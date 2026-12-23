@@ -1,7 +1,7 @@
 //! Servlet Cookie values used by commands and HTTP deployments.
 
 use hyper::header::HeaderName;
-use javawc::wasm::archive_runtime::{self as abi, Import};
+use unjw::wasm::archive_runtime::{self as abi, Import};
 use wasmtime::{ArrayRef, ArrayRefPre, Caller, Linker, Result, Rooted, StructRef, Val};
 
 use super::{

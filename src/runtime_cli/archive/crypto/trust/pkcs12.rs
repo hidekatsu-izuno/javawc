@@ -21,7 +21,7 @@ use zeroize::Zeroizing;
 
 use super::{Entry, EntryContents, now_millis};
 
-#[cfg(javawc_openssl3)]
+#[cfg(unjw_openssl3)]
 mod legacy;
 mod metadata;
 mod store;
@@ -385,7 +385,7 @@ fn encrypted_bags(safe: &SafeRef, password: Password<'_>) -> *mut ffi::OPENSSL_S
     let (pass, len) = password.parts();
     // SAFETY: The caller matched encrypted data and the password borrow covers len.
     let bags = unsafe { PKCS12_unpack_p7encdata(safe.as_ptr(), pass, len) };
-    #[cfg(javawc_openssl3)]
+    #[cfg(unjw_openssl3)]
     if bags.is_null()
         && let Some(legacy) = legacy::unpack_rc2(safe, password)
     {

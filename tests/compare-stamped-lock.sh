@@ -6,6 +6,6 @@ trap 'rm -rf "$work"' EXIT
 javac --release 11 -d "$work/classes" tests/fixtures/StampedLockProbe.java
 jar cfe "$work/app.jar" StampedLockProbe -C "$work/classes" .
 java -jar "$work/app.jar" >"$work/expected"
-target/debug/javawc-cli run --java-version 25 "$work/app.jar" >"$work/actual"
+target/debug/unjw run --java-version 25 "$work/app.jar" >"$work/actual"
 diff -u "$work/expected" "$work/actual"
 echo 'PASS StampedLockProbe'

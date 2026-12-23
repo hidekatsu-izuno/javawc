@@ -2,7 +2,7 @@
 # Validate allocation decisions, command defaults, and report isolation.
 set -euo pipefail
 cd "$(dirname "$0")/.."
-cli=${JAVAWC_CLI:-target/debug/javawc-cli}
+cli=${UNJW_CLI:-target/debug/unjw}
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 mkdir "$work/classes"
@@ -19,10 +19,10 @@ javac --release 8 -Xlint:-options -g -d "$work/classes" "$work/Main.java" \
     tests/fixtures/{ScalarPairProbe,ScalarArrayProbe,ArrayDimensionsProbe}.java
 jar cfe "$work/app.jar" Main -C "$work/classes" .
 cp "$work/app.jar" "$work/input.jar"
-printf '{"compile":["--lifetime-report","%s/default.json"]}\n' "$work" >"$work/jwc.config.json"
+printf '{"compile":["--lifetime-report","%s/default.json"]}\n' "$work" >"$work/unjw.config.json"
 "$cli" compile "$work/app.jar" -o "$work/base.wasm"
-"$cli" --config "$work/jwc.config.json" compile "$work/app.jar" -o "$work/config.wasm"
-"$cli" --config "$work/jwc.config.json" compile --lifetime-report "$work/cli.json" \
+"$cli" --config "$work/unjw.config.json" compile "$work/app.jar" -o "$work/config.wasm"
+"$cli" --config "$work/unjw.config.json" compile --lifetime-report "$work/cli.json" \
     "$work/app.jar" -o "$work/cli.wasm"
 cmp "$work/base.wasm" "$work/cli.wasm"
 cmp "$work/base.wasm" "$work/config.wasm"

@@ -7,7 +7,7 @@ work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 javac --release 8 -Xlint:-options -d "$work" tests/fixtures/ConfigurationAccessProbe.java
 jar cfe "$work/app.jar" ConfigurationAccessProbe -C "$work" ConfigurationAccessProbe.class
-cli=target/debug/javawc-cli
+cli=target/debug/unjw
 options=()
 if [[ ${1:-} == --equivalent ]]; then options+=(--equivalent); shift; fi
 if (($# == 0)); then set -- 8 11 17 21 25; fi

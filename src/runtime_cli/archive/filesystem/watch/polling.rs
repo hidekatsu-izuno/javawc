@@ -269,7 +269,7 @@ impl Service {
             let shared = self.shared.clone();
             self.worker = Some(
                 thread::Builder::new()
-                    .name("javawc-watch".into())
+                    .name("unjw-watch".into())
                     .spawn(move || shared.run())
                     .map_err(|_| path_io::FAILED)?,
             );

@@ -3,7 +3,7 @@
 use crate::runtime_cli::MutexExt;
 use std::sync::Arc;
 
-use javawc::wasm::archive_runtime::{Import, MODULE, filesystem::channel as abi};
+use unjw::wasm::archive_runtime::{Import, MODULE, filesystem::channel as abi};
 use wasmtime::{Caller, Linker, Result};
 use wasmtime_wasi::filesystem::Descriptor;
 

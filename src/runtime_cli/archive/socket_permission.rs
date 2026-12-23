@@ -6,7 +6,7 @@ use super::{
     http::{GuestArray, char_array, units},
     property_permission::action_mask,
 };
-use javawc::wasm::archive_runtime::{Import, MODULE};
+use unjw::wasm::archive_runtime::{Import, MODULE};
 use wasmtime::{Caller, ExternRef, Linker, Result};
 
 use crate::runtime_cli::archive::Handle;

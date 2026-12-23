@@ -33,7 +33,7 @@ use hyper::{
     header::{self, HeaderMap, HeaderName, HeaderValue},
     http::uri::{Authority, PathAndQuery},
 };
-use javawc::wasm::archive_runtime::{self as abi, Import, ServletMappings};
+use unjw::wasm::archive_runtime::{self as abi, Import, ServletMappings};
 use std::{cell::OnceCell, path::PathBuf, sync::Arc};
 use tokio::sync::oneshot;
 use wasmtime::{Caller, Linker, Store, TypedFunc};
@@ -234,7 +234,7 @@ impl Deployment {
         cache: Option<&super::aot_cache::Cache>,
     ) -> Result<Self> {
         let engine = super::archive_engine(
-            javawc::wasm::uses_thread_scheduler(bytes),
+            unjw::wasm::uses_thread_scheduler(bytes),
             archive::stack_trace::section(bytes).is_some(),
         )?;
         let (module, compilation) = archive::compile_module(&engine, bytes, cache);
@@ -288,7 +288,7 @@ impl Deployment {
         })?;
         let resolver = instance.get_func(
             &mut store,
-            javawc::wasm::dynamic_class::RESOLVE_ARCHIVE_CLASS,
+            unjw::wasm::dynamic_class::RESOLVE_ARCHIVE_CLASS,
         );
         store.data_mut().archive.archive_class_resolver = resolver;
         let asynchronous = asynchronous::Exports::from_instance(&mut store, &instance)?;
@@ -1216,7 +1216,7 @@ fn link(linker: &mut Linker<Host>) -> wasmtime::Result<()> {
                     caller.data().default_encodings.response.clone()
                 }
                 abi::SERVLET_CONTEXT_SERVER_INFO => Some(
-                    concat!("JavaWC/", env!("CARGO_PKG_VERSION"))
+                    concat!("unjw/", env!("CARGO_PKG_VERSION"))
                         .encode_utf16()
                         .collect(),
                 ),

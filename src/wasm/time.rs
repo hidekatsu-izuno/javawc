@@ -11,7 +11,7 @@ use wit_parser::Resolve;
 use super::{CompileError, Result};
 
 // Keep the interface used by shared-core artifacts that only use monitor waits.
-pub(super) const MODULE: &str = "javawc:runtime/wait";
+pub(super) const MODULE: &str = "unjw:runtime/wait";
 const MONOTONIC: &str = "wasi:clocks/monotonic-clock@0.2.0";
 const WALL: &str = "wasi:clocks/wall-clock@0.2.0";
 const POLL: &str = "wasi:io/poll@0.2.0";
@@ -46,11 +46,11 @@ impl Operation {
 
     fn component_name(self) -> &'static str {
         match self {
-            Self::Wait => "javawc-runtime-wait-nanos",
-            Self::WallMillis => "javawc-runtime-wall-millis",
-            Self::MonotonicNanos => "javawc-runtime-monotonic-nanos",
-            Self::NanoAdjustment => "javawc-runtime-nano-adjustment",
-            Self::ProcessStartMillis => "javawc-runtime-process-start-millis",
+            Self::Wait => "unjw-runtime-wait-nanos",
+            Self::WallMillis => "unjw-runtime-wall-millis",
+            Self::MonotonicNanos => "unjw-runtime-monotonic-nanos",
+            Self::NanoAdjustment => "unjw-runtime-nano-adjustment",
+            Self::ProcessStartMillis => "unjw-runtime-process-start-millis",
         }
     }
 
@@ -100,7 +100,7 @@ pub(super) fn link(app: Vec<u8>, operations: impl Iterator<Item = Operation>) ->
     }
     super::component::link_adapter(
         app,
-        "javawc-time",
+        "unjw-time",
         adapter(&operations)?,
         operations.into_iter().map(Operation::component_name),
     )
@@ -114,7 +114,7 @@ fn adapter(operations: &[Operation]) -> Result<Vec<u8>> {
     resolve
         .push_str("clock.wit", include_str!("http/clock.wit"))
         .map_err(error)?;
-    let mut world = "package javawc:runtime; world time-host {\n".to_owned();
+    let mut world = "package unjw:runtime; world time-host {\n".to_owned();
     if operations.contains(&Operation::Wait) || operations.contains(&Operation::MonotonicNanos) {
         world.push_str("import wasi:clocks/monotonic-clock@0.2.0;\n");
     }

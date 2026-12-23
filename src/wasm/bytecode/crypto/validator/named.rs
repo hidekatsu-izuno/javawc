@@ -3,7 +3,7 @@
 use super::*;
 
 pub(super) const ANCHORS_LOCAL: u32 = 17;
-pub(super) const ARRAY: &str = "[Ljavawc/internal/PkixNamedAnchor;";
+pub(super) const ARRAY: &str = "[Lunjw/internal/PkixNamedAnchor;";
 pub(in crate::wasm::bytecode::crypto) const FIELDS: &[ValType] = &[EXTERN, EXTERN, PAYLOAD];
 
 pub(super) fn append<R: Read + Seek>(

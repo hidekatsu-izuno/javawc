@@ -2,7 +2,7 @@
 //! The descriptor overrides shadow WASI functions and must follow the
 //! Preview 1 registrations. They form one ordered group with proc_exit.
 use super::*;
-use javawc::wasm::nio_file_abi;
+use unjw::wasm::nio_file_abi;
 use wasmtime_wasi::{I32Exit, p1};
 
 pub(in crate::runtime_cli) type System = fn(&mut Linker<Host>, bool) -> Result<()>;

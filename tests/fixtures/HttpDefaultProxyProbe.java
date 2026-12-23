@@ -95,7 +95,7 @@ public class HttpDefaultProxyProbe {
         } catch (IllegalArgumentException expected) {
             System.out.println("connectFailed " + expected.getMessage());
         }
-        String key = "javawc.property.probe";
+        String key = "unjw.property.probe";
         String units = String.valueOf((char) 0xd800);
         System.out.println("property UTF-16 " + (System.setProperty(key, units) == null)
                 + " " + System.getProperty(key).equals(units) + " " + System.clearProperty(key).equals(units)

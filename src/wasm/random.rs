@@ -10,10 +10,10 @@ use wit_parser::Resolve;
 
 use super::{CompileError, Result, component, memory};
 
-pub(super) const MODULE: &str = "javawc:runtime/random";
+pub(super) const MODULE: &str = "unjw:runtime/random";
 const WASI: &str = "wasi:random/random@0.2.0";
-const FILL: &str = "javawc-random-fill";
-const WORD: &str = "javawc-random-word";
+const FILL: &str = "unjw-random-fill";
+const WORD: &str = "unjw-random-word";
 
 pub(super) fn component_exports(
     builder: &mut ComponentBuilder,
@@ -34,7 +34,7 @@ pub(super) fn link(component: Vec<u8>, enabled: bool) -> Result<Vec<u8>> {
     }
     component::link_adapter(
         component,
-        "javawc-random",
+        "unjw-random",
         adapter()?,
         [FILL, WORD].into_iter(),
     )
@@ -57,11 +57,11 @@ fn adapter() -> Result<Vec<u8>> {
         .push_str(
             "host.wit",
             "
-        package javawc:runtime;
+        package unjw:runtime;
         world random-bytes {
             import wasi:random/random@0.2.0;
-            export javawc-random-fill: func(argument: u32) -> u32;
-            export javawc-random-word: func(argument: u32) -> u64;
+            export unjw-random-fill: func(argument: u32) -> u32;
+            export unjw-random-word: func(argument: u32) -> u64;
         }
     ",
         )

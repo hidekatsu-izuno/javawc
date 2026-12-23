@@ -32,7 +32,7 @@ done
 javac --release 25 -d "$work/classes" tests/fixtures/ToolsModuleTaskProbe.java
 jar cfe "$work/app.jar" ToolsModuleTaskProbe -C "$work/classes" .
 java -jar "$work/app.jar" "$work/ref" >"$work/expected"
-target/debug/javawc-cli run --java-version 25 --allow-dir "$work/guest::/work" "$work/app.jar" -- /work >"$work/actual"
+target/debug/unjw run --java-version 25 --allow-dir "$work/guest::/work" "$work/app.jar" -- /work >"$work/actual"
 diff -u "$work/expected" "$work/actual"
 echo 'public class Invoke { public static void main(String[] args) { System.out.println(app.Answer.value()); } }' >"$work/Invoke.java"
 javac --release 25 --module-path "$work/ref/task" --add-modules example.app -d "$work/runner" "$work/Invoke.java"
@@ -67,7 +67,7 @@ for side in ref guest; do
     touch -d 2020-01-03 "$base/src/example.app/app/Answer.java"
 done
 java -jar "$work/app.jar" "$work/ref" update >"$work/expected"
-target/debug/javawc-cli run --java-version 25 --allow-dir "$work/guest::/work" "$work/app.jar" -- /work update >"$work/actual"
+target/debug/unjw run --java-version 25 --allow-dir "$work/guest::/work" "$work/app.jar" -- /work update >"$work/actual"
 diff -u "$work/expected" "$work/actual"
 echo 43 >"$work/expected"
 for side in ref guest; do
@@ -89,7 +89,7 @@ for side in ref guest; do
     touch -d 2020-01-03 "$base/src/example.api/module-info.java"
 done
 java -jar "$work/app.jar" "$work/ref" update >"$work/expected"
-target/debug/javawc-cli run --java-version 25 --allow-dir "$work/guest::/work" "$work/app.jar" -- /work update >"$work/actual"
+target/debug/unjw run --java-version 25 --allow-dir "$work/guest::/work" "$work/app.jar" -- /work update >"$work/actual"
 diff -u "$work/expected" "$work/actual"
 for side in ref guest; do
     base="$work/$side"
@@ -108,8 +108,8 @@ jar --create --file "$work/api.jar" -C "$work/guest/selected/example.api" .
 jar --create --file "$work/app-module.jar" --main-class app.Main -C "$work/guest/selected/example.app" . -C "$work/main" app/Main.class
 java --module-path "$work/api.jar:$work/app-module.jar" -m example.app >"$work/actual"
 diff -u "$work/expected" "$work/actual"
-target/debug/javawc-cli compile --java-version 25 --module-path "$work/api.jar" "$work/app-module.jar" -o "$work/app.wasm"
-target/debug/javawc-cli run "$work/app.wasm" >"$work/actual"
+target/debug/unjw compile --java-version 25 --module-path "$work/api.jar" "$work/app-module.jar" -o "$work/app.wasm"
+target/debug/unjw run "$work/app.wasm" >"$work/actual"
 diff -u "$work/expected" "$work/actual"
 # Run the transitive dependency graph emitted by the forwarding manager.
 implicit="$work/guest/implicitForward"
@@ -119,7 +119,7 @@ for module in example.provider example.bridge; do
 done
 jar --create --file "$work/consumer.jar" --main-class app.Main -C "$implicit/example.consumer" . -C "$work/main" app/Main.class
 java --module-path "$work/deps:$work/consumer.jar" -m example.consumer >"$work/expected"
-target/debug/javawc-cli compile --java-version 25 --module-path "$work/deps" "$work/consumer.jar" -o "$work/consumer.wasm"
-target/debug/javawc-cli run "$work/consumer.wasm" >"$work/actual"
+target/debug/unjw compile --java-version 25 --module-path "$work/deps" "$work/consumer.jar" -o "$work/consumer.wasm"
+target/debug/unjw run "$work/consumer.wasm" >"$work/actual"
 diff -u "$work/expected" "$work/actual"
 echo 'PASS ToolsModuleTaskProbe'

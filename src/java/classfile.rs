@@ -42,7 +42,7 @@ pub(crate) const PROTECTED: u16 = 0x0004;
 pub(crate) const SYNTHETIC: u16 = 0x1000;
 pub(crate) const ANNOTATION: u16 = 0x2000;
 pub(crate) const ENUM: u16 = 0x4000;
-pub(super) const RUNTIME_BINDING: &str = "JavawcRuntimeBinding";
+pub(super) const RUNTIME_BINDING: &str = "UnjwRuntimeBinding";
 
 #[derive(Clone, Copy, Default)]
 struct AttributeStatus {
@@ -2895,15 +2895,15 @@ mod constant_pool_tests {
             aliases: None,
             linked_names: Some(Arc::new(HashMap::from([(
                 "test/Body".into(),
-                "test/Body.javawc.1".into(),
+                "test/Body.unjw.1".into(),
             )]))),
             hidden_this: Some((2, "test/Body.0x40000000".into())),
         };
         assert_eq!(pool.class(2).unwrap(), "test/Body.0x40000000");
-        assert_eq!(pool.class(3).unwrap(), "test/Body.javawc.1");
+        assert_eq!(pool.class(3).unwrap(), "test/Body.unjw.1");
         assert_eq!(
             pool.descriptor(4).unwrap(),
-            "([Ltest/Body.javawc.1;)Ltest/Body.javawc.1;",
+            "([Ltest/Body.unjw.1;)Ltest/Body.unjw.1;",
         );
         assert_eq!(pool.text(1).unwrap(), "test/Body");
     }

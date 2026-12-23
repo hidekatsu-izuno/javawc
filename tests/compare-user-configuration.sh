@@ -4,12 +4,12 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
-cli=target/debug/javawc-cli
+cli=target/debug/unjw
 javac --release 8 -Xlint:-options -d "$work/classes" tests/fixtures/UserConfigurationProbe.java
 jar cfe "$work/probe.jar" UserConfigurationProbe -C "$work/classes" .
 printf 'user\nuser.invalid\nfile\n' >"$work/user"
 mkdir "$work/empty"
-echo '{"run":["-Djava.home=/jdk"]}' >"$work/jwc.config.json"
+echo '{"run":["-Djava.home=/jdk"]}' >"$work/unjw.config.json"
 check() {
     local expected=$1
     shift
@@ -25,7 +25,7 @@ for version in "$@"; do
     xdg="$work/xdg-$version"
     base=$xdg
     if [[ $(uname) == Darwin ]]; then base="$home/Library/Application Support"; fi
-    root="$base/javawc"
+    root="$base/unjw"
     mkdir -p "$work/other/$dir"
     printf 'custom=other\n' >"$work/other/$dir/logging.properties"
     "$cli" wasm --java-version "$version" "$work/probe.jar" -o "$work/probe.wasm"
@@ -40,11 +40,11 @@ for version in "$@"; do
     check user
     HOME="$home" XDG_CONFIG_HOME="$xdg" "$cli" run "$work/probe.wasm" -- "$dir" /unmapped >"$work/result"
     diff -u "$work/user" "$work/result"
-    HOME="$home" XDG_CONFIG_HOME="$xdg" "$cli" --config "$work/jwc.config.json" run --allow-dir "" \
+    HOME="$home" XDG_CONFIG_HOME="$xdg" "$cli" --config "$work/unjw.config.json" run --allow-dir "" \
         "$work/probe.wasm" -- "$dir" "$root" >"$work/result"
     diff -u "$work/default" "$work/result"
-    check default -Djava.home=/home/javawc/.config/javawc
-    check default --allow-dir "$work/empty::/home/javawc/.config/javawc"
+    check default -Djava.home=/home/unjw/.config/unjw
+    check default --allow-dir "$work/empty::/home/unjw/.config/unjw"
     mv "$root/$dir/net.properties" "$work/net-$version"
     ln -s "$work/net-$version" "$root/$dir/net.properties"
     printf 'user\ndirect\nfile\n' >"$work/partial"
@@ -73,7 +73,7 @@ for version in "$@"; do
         mv "$root" "$home/.config/"
         check default
         xdg=relative
-        root="$home/.config/javawc"
+        root="$home/.config/unjw"
         check user
     fi
     echo "PASS UserConfigurationProbe Java $version"

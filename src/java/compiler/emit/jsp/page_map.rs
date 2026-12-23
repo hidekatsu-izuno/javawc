@@ -7,7 +7,7 @@ use super::{
 use crate::java::classfile::{FINAL, PRIVATE, PUBLIC};
 use anyhow::Result;
 
-pub(super) const VIEW: &str = "javawc/pages/PageScope";
+pub(super) const VIEW: &str = "unjw/pages/PageScope";
 const BASE: &str = "java/util/AbstractMap";
 const MAP: &str = "java/util/HashMap";
 const GET: &str = "(Ljava/lang/Object;)Ljava/lang/Object;";

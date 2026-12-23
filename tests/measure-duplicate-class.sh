@@ -2,7 +2,7 @@
 # A sparse launcher prefix changes the input size without changing any resource.
 set -euo pipefail
 cd "$(dirname "$0")/.."
-cli=$(realpath "${JAVAWC_CLI:-target/debug/javawc-cli}")
+cli=$(realpath "${UNJW_CLI:-target/debug/unjw}")
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 javac --release 8 -Xlint:-options -d "$work" tests/fixtures/JarClassResourceProbe.java
