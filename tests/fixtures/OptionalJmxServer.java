@@ -2,7 +2,7 @@ import java.net.InetAddress;
 import java.lang.management.ManagementFactory;
 import javax.management.*;
 import javax.security.auth.Subject;
-import org.unjw.management.RemoteJmxServer;
+import unjw.management.RemoteJmxServer;
 
 public class OptionalJmxServer {
     public interface SampleMBean { int getCount(); boolean isEnabled(); }

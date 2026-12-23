@@ -33,7 +33,7 @@ target/debug/unjw wasm --java-version 25 target/java/app.jar -o target/java/app.
 
 The built-in registry uses a Wasm-local namespace, including for loopback
 addresses. To accept connections, explicitly construct
-`org.unjw.management.RemoteJmxServer` with a concrete address, port,
+`unjw.management.RemoteJmxServer` with a concrete address, port,
 MBean server connection and JMX authenticator. The constructor opens the
 socket. Call `serve()` on an application-owned thread, or call `serveOnce()`
 in a loop. Close the server when finished. Merely adding the JAR opens no

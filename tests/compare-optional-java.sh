@@ -34,7 +34,7 @@ client() {
 if [[ ${1:-all} != swing ]]; then
     bash java/build.sh remote-rmi
     javac --release 11 -cp target/java/unjw-remote-rmi.jar -d "$work/leases" tests/fixtures/OptionalJmxLeases.java
-    java -cp "$work/leases:target/java/unjw-remote-rmi.jar" org.unjw.management.OptionalJmxLeases
+    java -cp "$work/leases:target/java/unjw-remote-rmi.jar" unjw.management.OptionalJmxLeases
     make_app OptionalJmxServer remote-rmi tests/fixtures/SslRmiHandshakeProbe.java
     mkdir "$work/classes"
     bash tests/rmi-test-keys.sh "$work"

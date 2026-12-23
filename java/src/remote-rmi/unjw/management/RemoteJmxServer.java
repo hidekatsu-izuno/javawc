@@ -1,4 +1,4 @@
-package org.unjw.management;
+package unjw.management;
 
 import java.io.*;
 import java.net.*;
