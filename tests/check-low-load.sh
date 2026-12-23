@@ -8,9 +8,10 @@ trap 'rm -rf "$work"' EXIT
 mkdir "$work/tools"
 cp tools/low-load tools/load-monitor.py "$work/tools/"
 cd "$work"
+export expected=$(python3 -c 'import os; print(min(4, len(os.sched_getaffinity(0))))')
 tools/low-load bash -ec '
-    [[ $CARGO_BUILD_JOBS == 1 && $RUST_TEST_THREADS == 1 && $RAYON_NUM_THREADS == 1 ]]
-    [[ $(nproc) -eq 1 ]]
+    [[ $CARGO_BUILD_JOBS == 1 && $RUST_TEST_THREADS == 1 && $RAYON_NUM_THREADS == "$expected" ]]
+    [[ $(nproc) -eq "$expected" ]]
     [[ $(ps -o ni= -p $$) -ge 15 ]]
     [[ $(LC_ALL=C ionice -p $$) == idle* ]]
     tools/low-load true
@@ -33,6 +34,14 @@ if flock -n "$PWD" true; then
 fi
 touch "$work/release"
 wait "$first"
+cpu=$(python3 -c 'import os; print(max(os.sched_getaffinity(0)))')
+taskset -c "$cpu" tools/low-load bash -ec '
+    [[ $(nproc) == 1 && $CARGO_BUILD_JOBS == 1 && $RAYON_NUM_THREADS == 1 ]]
+'
+printf 'exit 0\n' >probe.sh
+tools/low-load env TEST_VALUE=private-value bash probe.sh
+grep -q "cmd='probe.sh' start cpus=$expected" target/low-load.log
+if grep -q 'private-value' target/low-load.log; then exit 1; fi
 status=0
 tools/low-load bash -c 'exit 42' || status=$?
 [[ $status == 42 ]]

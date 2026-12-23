@@ -398,7 +398,10 @@ impl StoreOpaque {
         asyncness: Asyncness,
     ) -> Result<()> {
         log::trace!("collect_and_maybe_grow_gc_heap(bytes_needed = {bytes_needed:#x?})");
-        self.do_gc(asyncness, bytes_needed.is_some()).await?;
+        // With activations on another thread, collection can be skipped.
+        // The allocation may still be satisfied by growing the heap.
+        let _: Result<(), vm::ActivationsOnOtherThread> =
+            self.do_gc(asyncness, bytes_needed.is_some()).await?;
         if let Some(n) = bytes_needed
             && n > u64::try_from(self.gc_heap_capacity())?.saturating_sub(
                 self.gc_store.as_ref().map_or(0, |gc| {
@@ -439,7 +442,10 @@ impl StoreOpaque {
             .as_ref()
             .map_or(false, |gc| gc.gc_heap.needs_gc_before_next_growth())
         {
-            self.do_gc(asyncness, true).await?;
+            if let Err(vm::ActivationsOnOtherThread) = self.do_gc(asyncness, true).await? {
+                // The heap cannot grow until this collection completes.
+                return Err(GcHeapGrowthFailed.into());
+            }
             debug_assert!(
                 !self
                     .gc_store
@@ -768,10 +774,16 @@ impl StoreOpaque {
         }
     }
 
-    async fn do_gc(&mut self, asyncness: Asyncness, under_pressure: bool) -> Result<()> {
+    /// A collection skipped for another thread's activations must not
+    /// advance the collection counters or weak-reference generation.
+    async fn do_gc(
+        &mut self,
+        asyncness: Asyncness,
+        under_pressure: bool,
+    ) -> Result<Result<(), vm::ActivationsOnOtherThread>> {
         // If the GC heap hasn't been initialized, there is nothing to collect.
         if self.gc_store.is_none() {
-            return Ok(());
+            return Ok(Ok(()));
         }
 
         #[cfg(feature = "std")]
@@ -783,23 +795,32 @@ impl StoreOpaque {
             let mut elapsed = Duration::ZERO;
             {
                 let mut collection = pin!(self.run_gc(asyncness, under_pressure));
-                poll_fn(|cx| {
+                let result = poll_fn(|cx| {
                     let start = Instant::now();
                     let result = collection.as_mut().poll(cx);
                     elapsed = elapsed.saturating_add(start.elapsed());
                     result
                 })
                 .await?;
+                if let Err(skipped) = result {
+                    return Ok(Err(skipped));
+                }
             }
             self.gc_data.collection_time = self.gc_data.collection_time.saturating_add(elapsed);
         }
         #[cfg(not(feature = "std"))]
-        self.run_gc(asyncness, under_pressure).await?;
+        if let Err(skipped) = self.run_gc(asyncness, under_pressure).await? {
+            return Ok(Err(skipped));
+        }
         self.gc_data.completed_collections = self.gc_data.completed_collections.saturating_add(1);
-        Ok(())
+        Ok(Ok(()))
     }
 
-    async fn run_gc(&mut self, asyncness: Asyncness, under_pressure: bool) -> Result<()> {
+    async fn run_gc(
+        &mut self,
+        asyncness: Asyncness,
+        under_pressure: bool,
+    ) -> Result<Result<(), vm::ActivationsOnOtherThread>> {
         if log::log_enabled!(log::Level::Trace) {
             let gc_store = self.gc_store.as_ref().unwrap();
             let capacity = gc_store.gc_heap_capacity();
@@ -817,7 +838,14 @@ impl StoreOpaque {
         // call mutable methods on `self`.
         let mut roots = core::mem::take(&mut self.gc_data.gc_roots_list);
 
-        self.trace_roots(&mut roots, asyncness).await;
+        if let Err(vm::ActivationsOnOtherThread) = self.trace_roots(&mut roots, asyncness).await {
+            // Can't collect now, so reset roots for a later GC which will
+            // hopefully be run on the original thread and succeed.
+            log::trace!("============ Skipping GC: Wasm stack roots incomplete ===========");
+            roots.clear();
+            self.gc_data.gc_roots_list = roots;
+            return Ok(Err(vm::ActivationsOnOtherThread));
+        }
         let gc_store = self.gc_store.as_mut().unwrap();
         gc_store.gc_heap.set_gc_allocation_pressure(under_pressure);
         gc_store
@@ -850,16 +878,20 @@ impl StoreOpaque {
                  \t  GC heap utilization = {utilization:.02}%",
             );
         }
-        Ok(())
+        Ok(Ok(()))
     }
 
-    async fn trace_roots(&mut self, gc_roots_list: &mut GcRootsList, asyncness: Asyncness) {
+    async fn trace_roots(
+        &mut self,
+        gc_roots_list: &mut GcRootsList,
+        asyncness: Asyncness,
+    ) -> Result<(), vm::ActivationsOnOtherThread> {
         log::trace!("Begin trace GC roots");
 
         // We shouldn't have any leftover, stale GC roots.
         assert!(gc_roots_list.is_empty());
 
-        self.trace_wasm_stack_roots(gc_roots_list);
+        self.trace_wasm_stack_roots(gc_roots_list)?;
         if asyncness != Asyncness::No {
             self.yield_now().await;
         }
@@ -889,7 +921,8 @@ impl StoreOpaque {
 
         self.trace_pending_exception_roots(gc_roots_list);
 
-        log::trace!("End trace GC roots")
+        log::trace!("End trace GC roots");
+        Ok(())
     }
 
     pub(crate) fn trace_wasm_stack_frame(
@@ -951,13 +984,16 @@ impl StoreOpaque {
         }
     }
 
-    fn trace_wasm_stack_roots(&mut self, gc_roots_list: &mut GcRootsList) {
+    fn trace_wasm_stack_roots(
+        &mut self,
+        gc_roots_list: &mut GcRootsList,
+    ) -> Result<(), vm::ActivationsOnOtherThread> {
         log::trace!("Begin trace GC roots :: Wasm stack");
 
         Backtrace::trace(self, |frame| {
             Self::trace_wasm_stack_frame(self.modules(), gc_roots_list, frame);
             core::ops::ControlFlow::Continue(())
-        });
+        })?;
 
         #[cfg(feature = "component-model-async")]
         if self.concurrency_support() {
@@ -975,6 +1011,7 @@ impl StoreOpaque {
         }
 
         log::trace!("End trace GC roots :: Wasm stack");
+        Ok(())
     }
 
     #[cfg(feature = "stack-switching")]

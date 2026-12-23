@@ -2,7 +2,7 @@
 edition = "2024"
 rust-version = "1.97.0"
 name = "wasmtime-internal-fiber"
-version = "51.0.1"
+version = "51.0.2"
 authors = ["The Wasmtime Project Developers"]
 build = "build.rs"
 autolib = false
@@ -28,7 +28,7 @@ name = "wasmtime_internal_fiber"
 path = "src/lib.rs"
 
 [dependencies.wasmtime-environ]
-version = "=51.0.1"
+version = "=51.0.2"
 
 [dev-dependencies.backtrace]
 version = "0.3.68"

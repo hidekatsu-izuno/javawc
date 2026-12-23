@@ -9,12 +9,10 @@ root=$(cd "$(dirname "$0")/.." && pwd -P)
 if [[ ${JAVAWC_LOW_LOAD_ROOT:-} == "$root" ]]; then
     exec "$@"
 fi
-# Use one of the caller's permitted CPUs, even in a sparse cpuset.
-cpu=$(awk '/^Cpus_allowed_list:/ {split($2, ids, /[,-]/); print ids[1]}' /proc/self/status)
 export JAVAWC_LOW_LOAD_ROOT="$root"
-export CARGO_INCREMENTAL=0 CARGO_BUILD_JOBS=1 RUST_TEST_THREADS=1 RAYON_NUM_THREADS=1
+export CARGO_INCREMENTAL=0 RUST_TEST_THREADS=1
 export CARGO_PROFILE_DEV_DEBUG=0 CARGO_PROFILE_TEST_DEBUG=0
 # Lock the checkout itself so separate sessions and target directories share
 # the queue. Child processes cannot keep the lock after the command exits.
-exec flock --close "$root" nice -n 15 ionice -c 3 taskset -c "$cpu" \
+exec flock --close "$root" nice -n 15 ionice -c 3 \
     python3 "$root/tools/load-monitor.py" "$@"

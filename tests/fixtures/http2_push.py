@@ -77,9 +77,15 @@ class Handler(BaseHTTPRequestHandler):
             def field(length):
                 return b"\x00\x01x" + bytes([length]) + b"a" * length
             # :status 200 costs 42, each x field costs 33 + its value length.
-            headers = b"\x88" + field(74) + field(74)
+            def size_headers(stream, flags, last_length):
+                first = b"\x88" + field(74)
+                last = field(last_length)
+                if tls:
+                    # Keep the same limits across HEADERS and CONTINUATION.
+                    return frame(1, flags, stream, first) + frame(9, 4, stream, last)
+                return frame(1, flags | 4, stream, first + last)
             data = str(advertised.get(6)).encode()
-            self.wfile.write(frame(1, 4, 1, headers) + frame(0, 1, 1, data))
+            self.wfile.write(size_headers(1, 0, 74) + frame(0, 1, 1, data))
         elif self.path in ("/late", "/late-publisher"):
             self.wfile.write(frame(1, 4, 1, b"\x88"))
             if self.path == "/late-publisher":
@@ -101,8 +107,7 @@ class Handler(BaseHTTPRequestHandler):
                 self.rfile.read(int.from_bytes(head[:3], "big"))
                 if head[3] == 1 and int.from_bytes(head[5:], "big") == 3:
                     if self.path.startswith("/size/"):
-                        headers = b"\x88" + field(74) + field(75)
-                        self.wfile.write(frame(1, 5, 3, headers))
+                        self.wfile.write(size_headers(3, 1, 75))
                         continue
                     self.wfile.write(promise(6, b"/second", parent=3)
                                      + frame(1, 4, 6, b"\x88")

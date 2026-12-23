@@ -59,7 +59,10 @@ public class JmxQueryProbe {
         System.out.println(Query.minus(count, Query.plus(count, Query.value(3))).toString());
         System.out.println(Query.div(Query.times(count, count), Query.minus(count, count)).toString());
         System.out.println(Query.plus(count, Query.times(count, count)).toString());
-        System.out.println(s.queryNames(all, Query.eq(total, Query.value(15))).contains(b));
+        ValueExp fifteen = Query.value(15);
+        QueryExp matchesTotal = Query.eq(total, fifteen);
+        java.util.Set<ObjectName> selected = s.queryNames(all, matchesTotal);
+        System.out.println(selected.contains(b));
         System.out.println(s.queryNames(all, Query.leq(Query.div(Query.value(14.0), count), Query.value(2))).size());
         QueryExp missing = Query.eq(Query.attr("Missing"), Query.value(0));
         System.out.println(s.queryNames(all, missing).size());

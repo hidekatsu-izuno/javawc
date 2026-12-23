@@ -51,11 +51,26 @@ def main():
     except OSError as exc:
         print(f"low-load: {exc}", file=sys.stderr)
         return 75
+    # Select from the inherited mask, which may be sparse or contain just one CPU.
+    cpus = sorted(os.sched_getaffinity(0))[:4]
+    os.sched_setaffinity(0, cpus)
+    os.environ["CARGO_BUILD_JOBS"] = "1"
+    os.environ["RAYON_NUM_THREADS"] = str(len(cpus))
     log = root / "target" / "low-load.log"
     # Avoid storing arbitrary arguments, paths or environment variables.
-    command = Path(sys.argv[1]).name
-    if command in ("bash", "sh") and len(sys.argv) > 2 and sys.argv[2].endswith(".sh"):
-        command = Path(sys.argv[2]).name
+    args = sys.argv[1:]
+    if Path(args[0]).name == "env":
+        # Recognize env NAME=value ... bash tests/example.sh without logging values.
+        index = 1
+        while index < len(args) and "=" in args[index]:
+            index += 1
+        if index < len(args) and not args[index].startswith("-"):
+            args = args[index:]
+    command = Path(args[0]).name
+    if command in ("bash", "sh") and len(args) > 1 and args[1].endswith(".sh"):
+        command = Path(args[1]).name
+        if command == "check-native.sh" and os.environ.get("RUSTC_WRAPPER") == str(root / "tests/native-group-size.py"):
+            command = "measure-native-size"
     start = time.monotonic()
 
     previous = None
@@ -82,7 +97,7 @@ def main():
             # Diagnostics must not change the command's result.
             pass
 
-    record("start")
+    record(f"start cpus={len(cpus)}")
     try:
         child = subprocess.Popen(sys.argv[1:])
     except OSError as exc:

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Test-only rustc wrapper for check-native.sh --compare-groups.
+"""Test-only rustc wrapper for tools/measure-native-size.
 
 Link the same native launcher twice using the same serialized application,
 metadata, host library and rustc flags. The control retains all formerly

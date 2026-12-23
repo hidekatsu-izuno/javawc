@@ -1,8 +1,8 @@
 # Wasmtime dependency for javawc
 
-This directory contains the published `wasmtime` 51.0.1 crate. The upstream
-revision is `af889753ac9218cb98eb0ed3ffd5e26ee8650c3e`. The published archive has
-SHA-256 `4fe4d7f7bae504c067d5eaf3c990f706f416d9aba0c86fbd17f69aa1625514c9`.
+This directory is based on the published `wasmtime` 51.0.2 crate. The upstream
+revision is `64d947f7a7e9d4f7e57514242653738f63d19dce`. The published archive has
+SHA-256 `165b619af78c258e1b1b33c3699ec415d04ca6ef99de1c917b624cb67192b21b`.
 The upstream license is in [LICENSE](LICENSE).
 
 The javawc changes expose `StoreContext::gc_heap_capacity()`,
@@ -30,6 +30,9 @@ reject weak handle registration.
 The weak-collection generation exposed through `StoreContext` lets the
 archive runtime skip re-scanning each reference queue until GC has processed
 weak slots again.
+When Wasmtime skips a collection because another thread has active Wasm
+frames, the weak-reference generation, collection count and accumulated
+collection time stay unchanged.
 
 The `ArrayRef::copy_*_range_to_slice` and `copy_*_range_from_slice` methods
 transfer i8, i16, i32, i64, f32 and f64 arrays by element index. They check
@@ -50,8 +53,8 @@ The optional `debug-builtins` entry points use versioned Rust exports.
 JavaWC leaves this feature off. Windows executables enabling it separately
 may need linker export directives for native debuggers.
 
-The fiber crate comes from `wasmtime-internal-fiber` 51.0.1 at the same upstream
-revision (crate SHA-256 `a9ac783ac0c8a20cf1bf1a33599345ed62dc8e7bddfa2929cedb68aa0722ec2f`).
+The fiber crate comes from `wasmtime-internal-fiber` 51.0.2 at the same upstream
+revision (crate SHA-256 `98e4b3044447d281eee7c7525622b8ab0c8ca5e26dcd412238c3c3c5811ba782`).
 It retains upstream's stack switching. On Windows, inline Rust assembly reads
 `NT_TIB.FiberData` using the SDK's architecture-specific thread pointer.
 The build script still detects AddressSanitizer.

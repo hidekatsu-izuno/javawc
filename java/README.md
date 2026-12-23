@@ -89,6 +89,10 @@ needed for a full GUI on Wasm.
 
 Sources are from OpenJDK 25.0.2 `java.desktop` in `lib/src.zip`. Icons,
 sounds and text resources come from the same JDK's `java.desktop.jmod`.
+The sources include fixes from [OpenJDK 25.0.5.1](https://github.com/openjdk/jdk25u/tree/jdk-25.0.5.1-ga)
+for listener deserialization (JDK-8386013), menu layout and keyboard input
+(JDK-8365379, JDK-8361606), caret visibility (JDK-8377727) and Synth
+progress bar painting (JDK-8373946).
 The model subset omits `java.io.Serial` annotations for Java 8. UIManager
 omits OS-specific look and feel registration and selection. Source files
 retain their original headers. See [LICENSE](../LICENSE) for GPLv2 with

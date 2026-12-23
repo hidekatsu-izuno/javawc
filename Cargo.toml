@@ -56,7 +56,7 @@ bitflags = "2"
 bytemuck = { version = "1.25", features = ["extern_crate_alloc"] }
 bytes = "1"
 encoding_rs = "0.8"
-fastxml = { version = "0.12", default-features = false }
+fastxml = { version = "0.13", default-features = false }
 flate2 = { version = "1", default-features = false, features = ["zlib-rs"] }
 # OpenSSL's FFI wrappers implement the foreign-types 0.3 traits.
 foreign-types = "0.3"
@@ -103,10 +103,10 @@ wasm-encoder = { version = "0.264", features = ["wasmparser"] }
 wasmparser = { version = "0.264", default-features = false, features = ["std", "validate", "features", "component-model"] }
 wasm-compose = "0.264"
 wat = "1.264"
-wasmtime = { version = "51", default-features = false, features = ["anyhow", "async", "component-model", "gc", "gc-copying", "gc-drc", "runtime", "stack-switching", "std"] }
-wasmtime-wasi = { version = "51", default-features = false, features = ["p1", "p2"] }
-wasmtime-wasi-http = { version = "51", default-features = false, features = ["p2"] }
-wiggle = { version = "51", default-features = false }
+wasmtime = { version = "=51.0.2", default-features = false, features = ["anyhow", "async", "component-model", "gc", "gc-copying", "gc-drc", "runtime", "stack-switching", "std"] }
+wasmtime-wasi = { version = "51.0.2", default-features = false, features = ["p1", "p2"] }
+wasmtime-wasi-http = { version = "51.0.2", default-features = false, features = ["p2"] }
+wiggle = { version = "51.0.2", default-features = false }
 wit-component = "0.264"
 wit-parser = "0.264"
 zeroize = "1"

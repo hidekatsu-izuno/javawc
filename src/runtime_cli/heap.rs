@@ -63,9 +63,41 @@ mod tests {
     };
 
     use wasmtime::{
-        AsContextMut, ExternRef, FieldType, Mutability, RootScope, Store, StructRef, StructRefPre,
-        StructType, Val, ValType, WeakGcRef,
+        AsContext, AsContextMut, Caller, ExternRef, FieldType, Func, Instance, Module, Mutability,
+        RootScope, Store, StructRef, StructRefPre, StructType, Val, ValType, WeakGcRef,
     };
+
+    #[test]
+    fn skipped_collection_preserves_heap_statistics() {
+        let engine = super::super::engine(false).unwrap();
+        let mut store = Store::new(&engine, ());
+        ExternRef::new(&mut store, 42).unwrap();
+        let wasm = wat::parse_str(
+            r#"(module
+                (import "host" "collect" (func $collect))
+                (func (export "run") call $collect))"#,
+        )
+        .unwrap();
+        let module = Module::new(&engine, wasm).unwrap();
+        let collect = Func::wrap(&mut store, |mut caller: Caller<'_, ()>| {
+            // The calling thread still owns the active Wasm frames.
+            std::thread::scope(|scope| scope.spawn(move || caller.gc(None)).join().unwrap())
+        });
+        let instance = Instance::new(&mut store, &module, &[collect.into()]).unwrap();
+        let run = instance.get_typed_func::<(), ()>(&mut store, "run").unwrap();
+        let before = store.as_context();
+        let count = before.gc_collection_count();
+        let time = before.gc_collection_time();
+        let epoch = before.gc_weak_collection_epoch();
+        run.call(&mut store, ()).unwrap();
+        assert_eq!(store.as_context().gc_collection_count(), count);
+        assert_eq!(store.as_context().gc_collection_time(), time);
+        assert_eq!(store.as_context().gc_weak_collection_epoch(), epoch);
+
+        store.gc(None).unwrap();
+        assert_eq!(store.as_context().gc_collection_count(), count + 1);
+        assert_eq!(store.as_context().gc_weak_collection_epoch(), epoch + 1);
+    }
 
     #[test]
     fn traces_finalizable_cycles_until_delivery() {

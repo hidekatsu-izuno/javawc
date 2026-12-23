@@ -1201,6 +1201,11 @@ expansion. Keep the input file, `--` and application arguments on the CLI.
 
 ## Testing
 
+For a native smoke test, run `tools/low-load bash tests/check-native.sh hello`.
+Native size measurement is a separate, optional operation. Run
+`tools/measure-native-size hello` only when investigating binary size.
+It links each selected launcher twice and uses the shared low-load queue.
+
 Run the Rust tests from the repository root. The Java comparison scripts
 also require a JDK. Use JDK 25 for the declaration inventory.
 
@@ -1216,9 +1221,10 @@ The VS Code workspace limits rust-analyzer workers and disables cache
 priming and automatic checks on save. Run checks manually when needed.
 On shared Linux or WSL machines, prefix each heavy command with
 `tools/low-load`. It queues commands across sessions in the same checkout,
-uses one logical CPU at reduced CPU and idle I/O priority, and sets one
-Cargo job, one Rust test thread and one Rayon worker. Development and test
-builds omit debug information and incremental compilation in this mode.
+uses up to four permitted logical CPUs at reduced CPU and idle I/O priority,
+and sets the Rayon worker count to match. Cargo runs one build job at a time
+and Rust tests use one test thread. Development and test builds omit debug
+information and incremental compilation in this mode.
 The wrapper checks free space before starting a command. It checks for 8 GiB
 on the build volume and checks for 16 GiB on the Windows volume hosting WSL
 (default `/mnt/c`, set `JAVAWC_WSL_HOST_DRIVE` for another mount). A failed
