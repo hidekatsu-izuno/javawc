@@ -13,10 +13,8 @@ for java in "$@"; do
         awk '/java.specification.version =/ { sub(/^1\./, "", $3); print $3 }')
     "$java" -jar "$work/$probe.jar" >"$work/expected"
     "$cli" wasm --java-version "$version" "$work/$probe.jar" -o "$work/$probe.wasm"
-    "$cli" run "$work/$probe.wasm" >"$work/actual"
-    diff -u "$work/expected" "$work/actual"
-    # Verify the documented difference without masking failures in the
-    # ordinary cases or accepting a partially overwritten key array.
+    # The invalid mode also runs every ordinary case. Keep the reference
+    # output intact and add only the three expected atomic rejections.
     "$cli" run "$work/$probe.wasm" -- invalid >"$work/invalid"
     sed '/^output /a\
 [1, 4] java.sql.SQLException [3, 1]\
