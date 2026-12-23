@@ -34,6 +34,9 @@ pub(super) fn font<R: Read + Seek>(
         W::I32Const(0),
         W::Call(linker.import(Import::FontOpen)),
         W::I32Const(12), crate::wasm::bytecode::NIL, crate::wasm::bytecode::NIL, W::I32Const(0),
+        W::F32Const(0f32.into()), W::F32Const(0f32.into()),
+        W::I32Const(0),
+        W::I32Const(0),
         W::StructNew(linker.builtin_instance(Builtin::Desktop(Font))),
         W::StructSet {
             struct_type_index: class,

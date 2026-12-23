@@ -13,7 +13,7 @@ printf '[libdefaults]\n default_keytab_name = FILE:/test/present\n' >"$work/etc/
 mounts=(--allow-dir "$work/etc::/etc" --allow-dir "$work/home::/jdk" --allow-dir "$work/data::/test")
 for version in 8 11 17 21 25; do
     wasm="$work/config.wasm"
-    "$cli" compile --java-version "$version" "$work/app.jar" -o "$wasm"
+    "$cli" wasm --java-version "$version" "$work/app.jar" -o "$wasm"
     subdir=conf/security
     if [[ $version == 8 ]]; then subdir=lib/security; fi
     mkdir -p "$work/home/$subdir"

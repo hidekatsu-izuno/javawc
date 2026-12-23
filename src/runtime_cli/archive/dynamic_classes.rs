@@ -1902,6 +1902,24 @@ fn instantiate<T: 'static>(
     instantiate_image(caller, state, wasi, &wasm)
 }
 
+pub(super) fn trace_loader<T>(
+    caller: &mut Caller<'_, T>,
+    state: fn(&mut T) -> &mut super::Runtime,
+    id: i32,
+) -> Result<Option<(Option<String>, bool)>> {
+    // A trace must not keep a loader alive after its class is unloaded.
+    let Ok(loader) = linkage::loader_for(caller, state, id) else {
+        return Ok(None);
+    };
+    let loader = loader.unwrap_struct(&*caller)?;
+    let scope = loader
+        .payload_field(&mut *caller, dynamic_class::CLASS_LOADER_SCOPE as usize)?
+        .unwrap_i32();
+    let name = loader.payload_field(&mut *caller, dynamic_class::CLASS_LOADER_NAME as usize)?;
+    let name = string_units(caller, name)?.map(|units| String::from_utf16_lossy(&units));
+    Ok(Some((name, scope == 0)))
+}
+
 fn instantiate_image<T: 'static>(
     caller: &mut Caller<'_, T>,
     state: fn(&mut T) -> &mut super::Runtime,

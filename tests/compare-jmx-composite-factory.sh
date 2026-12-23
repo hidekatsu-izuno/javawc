@@ -4,9 +4,13 @@ cd "$(dirname "$0")/.."
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 release=${1:-25}
-javac --release "$release" -Xlint:-options -d "$work/classes" tests/fixtures/JmxCompositeFactoryProbe.java
-jar cfe "$work/app.jar" JmxCompositeFactoryProbe -C "$work/classes" .
-"${JAVAWC_REFERENCE_JAVA:-java}" -jar "$work/app.jar" >"$work/expected"
-target/debug/javawc-cli run --java-version "$release" "$work/app.jar" >"$work/actual"
-diff -u "$work/expected" "$work/actual"
-echo "PASS JmxCompositeFactoryProbe (Java $release)"
+probes=(JmxCompositeGenericProbe JmxCompositeBeanProbe JmxCompositeFactoryProbe)
+if (( release >= 17 )); then probes+=(JmxCompositeConstructorProbe); fi
+for probe in "${probes[@]}"; do
+    javac --release "$release" -Xlint:-options -d "$work/$probe" "tests/fixtures/$probe.java"
+    jar cfe "$work/app.jar" "$probe" -C "$work/$probe" .
+    "${JAVAWC_REFERENCE_JAVA:-java}" -jar "$work/app.jar" >"$work/expected"
+    target/debug/javawc-cli run --java-version "$release" "$work/app.jar" >"$work/actual"
+    diff -u "$work/expected" "$work/actual"
+    echo "PASS $probe (Java $release)"
+done

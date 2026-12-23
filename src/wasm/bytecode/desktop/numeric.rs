@@ -9,6 +9,15 @@ use crate::wasm::{
     },
 };
 use W::*;
+pub(in crate::wasm::bytecode) const CLASS: Builtin = Builtin::Desktop(NumericShaper);
+pub(super) const FIELDS: &[ValType] = &[
+    ValType::I64,
+    ValType::I32,
+    ValType::I32,
+    ValType::I32,
+    ValType::I32,
+    PAYLOAD,
+];
 const RANGE: Builtin = Builtin::Desktop(NumericRange);
 const SET: Builtin = Builtin::Collections(collections::Class::Set);
 const E: BlockType = BlockType::Empty;
@@ -17,6 +26,86 @@ const MASK: u32 = 0;
 const KEY: u32 = 1;
 const CONTEXT: u32 = 2;
 const LEGACY: u32 = 3;
+const JAVA_MASK: u32 = 4;
+const SHAPING_RANGE: u32 = 5;
+const LEGACY_COUNT: i32 = 19;
+const ALL_RANGES: i32 = (1 << LEGACY_COUNT) - 1;
+
+pub(in crate::wasm::bytecode) fn serial_slot(name: &str) -> Option<u32> {
+    match name {
+        "key" => Some(KEY),
+        "mask" => Some(JAVA_MASK),
+        "shapingRange" => Some(SHAPING_RANGE),
+        _ => None,
+    }
+}
+
+// writeObject updates the observable integer mask while preserving the live
+// EnumSet. Only the original 19 ranges have an integer representation.
+pub(in crate::wasm::bytecode) fn prepare_stream(
+    class: u32,
+    receiver: u32,
+    c: &mut Vec<W<'static>>,
+) {
+    c.extend([LocalGet(receiver), cast(class)]);
+    field(class, JAVA_MASK, receiver, c);
+    field(class, MASK, receiver, c);
+    c.extend([
+        I32WrapI64,
+        I32Const(ALL_RANGES),
+        I32And,
+        I32Or,
+        StructSet {
+            struct_type_index: class,
+            field_index: JAVA_MASK,
+        },
+    ]);
+}
+
+pub(in crate::wasm::bytecode) fn stream_key(class: u32, receiver: u32) -> Vec<W<'static>> {
+    let mut code = Vec::new();
+    field(class, KEY, receiver, &mut code);
+    code.push(I32Const(0));
+    field(class, KEY, receiver, &mut code);
+    code.extend([I32Const(LEGACY_COUNT), I32LtU, Select]);
+    code
+}
+
+// The enum set is transient. After a read, contextual shaping uses the
+// integer mask, but fixed shaping still honors a retained shapingRange.
+pub(in crate::wasm::bytecode) fn restore_mask(class: u32, receiver: u32, c: &mut Vec<W<'static>>) {
+    for slot in [MASK, CONTEXT, LEGACY] {
+        c.extend([LocalGet(receiver), cast(class)]);
+        if slot == LEGACY {
+            c.push(I32Const(1));
+        } else {
+            field(class, JAVA_MASK, receiver, c);
+            if slot == MASK {
+                c.extend([I32Const(i32::MAX), I32And, I64ExtendI32U]);
+            } else {
+                c.extend([I32Const(31), I32ShrU]);
+            }
+        }
+        c.push(StructSet {
+            struct_type_index: class,
+            field_index: slot,
+        });
+    }
+}
+
+fn range_or_key<R: Read + Seek>(
+    class: u32,
+    l: &mut Linker<R>,
+    c: &mut Vec<W<'static>>,
+) -> Result<()> {
+    field(class, SHAPING_RANGE, 0, c);
+    c.extend([RefIsNull, If(B)]);
+    field(class, KEY, 0, c);
+    c.push(Else);
+    field(class, SHAPING_RANGE, 0, c);
+    c.extend([Call(virtual_call(Builtin::Enum, "ordinal", "()I", l)?), End]);
+    Ok(())
+}
 
 #[derive(Clone, Copy)]
 pub(in crate::wasm::bytecode) enum Method {
@@ -98,6 +187,14 @@ impl Method {
                     ]);
                 } else {
                     nonnull(0, l, c);
+                    let copy = static_call(
+                        class,
+                        Builtin::Collections(collections::Class::EnumSet),
+                        "copyOf",
+                        "(Ljava/util/Collection;)Ljava/util/EnumSet;",
+                        l,
+                    )?;
+                    c.extend([LocalGet(0), Call(copy), LocalSet(0)]);
                     let contains = virtual_call(SET, "contains", "(Ljava/lang/Object;)Z", l)?;
                     let range = l.classes.load_builtin(RANGE);
                     c.push(Call(l.initialize(range)));
@@ -135,14 +232,25 @@ impl Method {
                     LocalGet(key),
                     I32Const(contextual.into()),
                     I32Const(legacy.into()),
-                    StructNew(l.builtin_instance(Builtin::Desktop(NumericShaper))),
+                    I32Const(if contextual { i32::MIN } else { 0 }),
                 ]);
+                if legacy {
+                    c.extend([
+                        LocalGet(bits),
+                        I32WrapI64,
+                        I32Or,
+                        crate::wasm::bytecode::NIL,
+                    ]);
+                } else if explicit || !contextual {
+                    c.push(LocalGet(u32::from(explicit)));
+                } else {
+                    c.push(GlobalGet(l.object_constant(RANGE, "EUROPEAN").index));
+                }
+                c.push(StructNew(l.builtin_instance(CLASS)));
             }
             Self::Ranges => {
-                field(class, LEGACY, 0, c);
-                c.push(If(B));
-                field(class, MASK, 0, c);
-                c.extend([I32WrapI64, Else, I32Const(0), End]);
+                field(class, JAVA_MASK, 0, c);
+                c.extend([I32Const(i32::MAX), I32And]);
             }
             Self::Context => field(class, CONTEXT, 0, c),
             Self::Set => {
@@ -163,6 +271,10 @@ impl Method {
                     LocalSet(1),
                 ]);
                 for (i, &name) in NAMES.iter().enumerate() {
+                    if i == LEGACY_COUNT as usize {
+                        field(class, LEGACY, 0, c);
+                        c.extend([If(E), LocalGet(1), Return, End]);
+                    }
                     field(class, MASK, 0, c);
                     c.extend([
                         I64Const(1 << i),
@@ -219,9 +331,10 @@ impl Method {
             Self::String => {
                 let chars = l.classes.load("[C")?;
                 c.extend([I32Const(0), ArrayNewDefault(chars)]);
-                for slot in 0..4 {
-                    field(class, slot, 0, c);
-                }
+                field(class, MASK, 0, c);
+                range_or_key(class, l, c)?;
+                field(class, CONTEXT, 0, c);
+                field(class, LEGACY, 0, c);
                 c.extend([
                     LocalGet(0),
                     Call(virtual_call(
@@ -252,16 +365,16 @@ impl Method {
                 }
                 c.extend([LocalGet(1), cast(chars), LocalGet(2), LocalGet(3)]);
                 field(class, MASK, 0, c);
+                field(class, CONTEXT, 0, c);
+                c.push(If(B));
                 if let Some(legacy) = context {
-                    field(class, CONTEXT, 0, c);
-                    c.push(If(B));
                     single(4, legacy, l, c)?;
-                    c.push(Else);
-                    field(class, KEY, 0, c);
-                    c.push(End);
                 } else {
                     field(class, KEY, 0, c);
                 }
+                c.push(Else);
+                range_or_key(class, l, c)?;
+                c.push(End);
                 field(class, CONTEXT, 0, c);
                 field(class, LEGACY, 0, c);
                 c.push(Call(l.import(Import::NumericShape)));

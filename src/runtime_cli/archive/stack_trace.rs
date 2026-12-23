@@ -200,9 +200,10 @@ pub(super) fn link<T: 'static>(
                             class.clone(),
                             origin.method.clone(),
                             origin.file.clone(),
-                            origin.loader.clone(),
+                            (origin.loader.clone(), None),
                             module.clone(),
                             origin.version.clone(),
+                            false,
                             origin.line,
                             None,
                             -1,
@@ -234,13 +235,25 @@ pub(super) fn link<T: 'static>(
                     } else {
                         (line, -1)
                     };
+                    let module = origin
+                        .class
+                        .rsplit_once('.')
+                        .and_then(|(package, _)| init.packages.get(package));
                     frames.push((
                         origin.class.clone(),
                         origin.method.clone(),
                         origin.file.clone(),
-                        locations.loader.clone(),
-                        None,
-                        None,
+                        (
+                            if origin.app_loader {
+                                Some("app".to_owned())
+                            } else {
+                                locations.loader.clone()
+                            },
+                            origin.definition,
+                        ),
+                        module.map(|(name, _)| name.clone()),
+                        module.and_then(|(_, version)| version.clone()),
+                        module.is_some(),
                         line,
                         walker.as_ref().map(|_| origin.descriptor.clone()),
                         bci,
@@ -258,10 +271,36 @@ pub(super) fn link<T: 'static>(
             let array_ty = array.ty(&caller)?;
             let array_allocator = ArrayRefPre::new(&mut caller, array_ty);
             let mut result = Vec::with_capacity(frames.len());
-            for (class, method, file, loader, module, version, line, descriptor, bci) in frames {
+            for (
+                class,
+                method,
+                file,
+                (mut loader, definition),
+                module,
+                version,
+                application,
+                line,
+                descriptor,
+                bci,
+            ) in frames
+            {
                 let name = text(Some(&class), &string_allocator, &chars, &mut caller)?;
                 let method = text(Some(&method), &string_allocator, &chars, &mut caller)?;
                 let file = text(file.as_deref(), &string_allocator, &chars, &mut caller)?;
+                let mut display = if application {
+                    metadata::SHOW_VERSION
+                } else {
+                    0
+                };
+                if let Some(id) = definition
+                    && let Some((name, custom)) =
+                        super::dynamic_classes::trace_loader(&mut caller, runtime, id)?
+                {
+                    loader = name;
+                    if custom {
+                        display |= metadata::SHOW_LOADER;
+                    }
+                }
                 let loader = text(loader.as_deref(), &string_allocator, &chars, &mut caller)?;
                 let version = text(version.as_deref(), &string_allocator, &chars, &mut caller)?;
                 let module = text(module.as_deref(), &string_allocator, &chars, &mut caller)?;
@@ -276,7 +315,7 @@ pub(super) fn link<T: 'static>(
                         loader,
                         module,
                         version,
-                        Val::I32(0),
+                        Val::I32(display),
                     ],
                 )?;
                 let value = Val::AnyRef(Some(element.to_anyref()));
@@ -287,11 +326,24 @@ pub(super) fn link<T: 'static>(
                         &chars,
                         &mut caller,
                     )?;
-                    let frame = PayloadAllocator::allocate(
-                        &mut caller,
-                        allocator,
-                        &[value, descriptor, Val::I32(bci), Val::I32(*flags)],
-                    )?;
+                    let mirror = if flags & metadata::RETAIN_CLASS_REFERENCE != 0
+                        && let Some(id) = definition
+                    {
+                        runtime(caller.data_mut())
+                            .defined_classes
+                            .mirror(id)?
+                            .upgrade(&mut caller)?
+                    } else {
+                        None
+                    };
+                    let fields = [
+                        value,
+                        descriptor,
+                        Val::I32(bci),
+                        Val::I32(*flags),
+                        Val::AnyRef(mirror),
+                    ];
+                    let frame = PayloadAllocator::allocate(&mut caller, allocator, &fields)?;
                     result.push(Val::AnyRef(Some(frame.to_anyref())));
                 } else {
                     result.push(value);

@@ -208,7 +208,19 @@ pub(super) fn entries(owner: Class) -> &'static [(&'static str, &'static str)] {
             ("getSyncResolver", "()Ljavax/sql/rowset/spi/SyncResolver;"),
             ("setSyncResolver", "(Ljavax/sql/rowset/spi/SyncResolver;)V"),
         ],
-        ResolverImpl => &[
+        ResolverImpl => resolver_entries(),
+        Reader => &[("readData", "(Ljavax/sql/RowSetInternal;)V")],
+        Writer => &[("writeData", "(Ljavax/sql/RowSetInternal;)Z")],
+    }
+}
+
+// The reference resolver exposes the RowSet interface but reserves ordinary
+// cursor operations for the underlying rowsets. Reuse the JDBC descriptors.
+fn resolver_entries() -> &'static [(&'static str, &'static str)] {
+    type Entries = Vec<(&'static str, &'static str)>;
+    static RESOLVER: std::sync::OnceLock<Entries> = std::sync::OnceLock::new();
+    RESOLVER.get_or_init(|| {
+        let mut methods = vec![
             ("getRow", "()I"),
             ("getStatus", "()I"),
             ("nextConflict", "()Z"),
@@ -220,8 +232,36 @@ pub(super) fn entries(owner: Class) -> &'static [(&'static str, &'static str)] {
                 "setResolvedValue",
                 "(Ljava/lang/String;Ljava/lang/Object;)V",
             ),
-        ],
-        Reader => &[("readData", "(Ljavax/sql/RowSetInternal;)V")],
-        Writer => &[("writeData", "(Ljavax/sql/RowSetInternal;)Z")],
-    }
+        ];
+        let Builtin::Sql(sql::Class::Contract(rs)) = contract("java/sql/ResultSet") else {
+            unreachable!()
+        };
+        methods.extend(rs.signatures().filter(|&(name, desc)| match name {
+            "next" | "previous" | "absolute" | "relative" | "first" | "last"
+            | "beforeFirst" | "afterLast" | "isBeforeFirst" | "isAfterLast"
+            | "isFirst" | "isLast" | "close" | "wasNull" | "getMetaData"
+            | "getStatement" | "getCursorName" | "clearWarnings" | "getWarnings"
+            | "findColumn" | "rowUpdated" | "rowDeleted" | "rowInserted"
+            | "insertRow" | "updateRow" | "deleteRow" | "cancelRowUpdates"
+            | "refreshRow" | "moveToInsertRow" | "moveToCurrentRow"
+            | "getBoolean" | "getByte" | "getShort" | "getInt" | "getLong"
+            | "getFloat" | "getDouble" | "getBigDecimal" | "getString" | "getBytes"
+            | "getTime" | "getDate" | "getTimestamp" | "getArray" | "getRef"
+            | "getBlob" | "getClob" | "getAsciiStream" | "getBinaryStream"
+            | "getCharacterStream" | "getUnicodeStream" | "getURL"
+            | "updateBoolean" | "updateByte" | "updateShort" | "updateInt" | "updateLong"
+            | "updateFloat" | "updateDouble" | "updateBigDecimal" | "updateString"
+            | "updateBytes" | "updateTime" | "updateDate" | "updateTimestamp"
+            | "updateArray" | "updateRef" | "updateNull" => true,
+            "getObject" => !desc.contains("Ljava/lang/Class;"),
+            "updateObject" => !desc.contains("Ljava/sql/SQLType;"),
+            "updateBlob" => desc.contains("Ljava/sql/Blob;"),
+            "updateClob" => desc.contains("Ljava/sql/Clob;"),
+            "updateAsciiStream" | "updateBinaryStream" | "updateCharacterStream" =>
+                desc.ends_with(";I)V"),
+            _=>false,
+        }));
+        methods.extend([("execute","()V"),("setCommand","(Ljava/lang/String;)V")]);
+        methods
+    })
 }

@@ -6,12 +6,60 @@ cli="$PWD/target/debug/javawc-cli"
 jwc="$PWD/target/debug/jwc-cli"
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
-mkdir -p "$work/demo/src/main/java/example" "$work/demo/src/main/resources" "$work/cache"
+mkdir -p "$work/demo" "$work/cache" "$work/conflict/src/test"
 export XDG_CACHE_HOME="$work/cache"
-cd "$work/demo"
-"$jwc" init
-cp jwc.config.json initial
+cd "$work/conflict"
+echo keep >src/test/java
 if "$cli" init 2>error; then exit 1; fi
+grep -q 'src/test/java' error
+test ! -e jwc.config.json
+grep -qx keep src/test/java
+mkdir "$work/web" "$work/invalid"
+cd "$work/invalid"
+for package in 'com..app' 'com.class' '../outside' 'a/b' 'com.2foo'; do
+    if "$cli" init --package-name "$package" 2>error; then exit 1; fi
+done
+if "$cli" init --type zip 2>error; then exit 1; fi
+if "$cli" init --war 2>error; then exit 1; fi
+test ! -e src && test ! -e .gitignore && test ! -e jwc.config.json
+cd "$work/web"
+printf '# keep\r\ntarget/\r\n**/build/\r\n.gradle\r\n!custom' >.gitignore
+"$cli" init --type war --package-name com.example.web
+test -d src/main/java/com/example/web
+test -d src/test/java/com/example/web
+test -d src/main/webapp/WEB-INF
+test ! -e pom.xml
+python3 - <<'PY'
+import json, pathlib
+assert json.load(open('jwc.config.json'))['project']['mainClass'] == 'com.example.web.Main'
+raw = pathlib.Path('.gitignore').read_bytes()
+assert raw.startswith(b'# keep\r\ntarget/\r\n**/build/\r\n.gradle\r\n!custom\r\n')
+assert b'\n' not in raw.replace(b'\r\n', b'')
+lines = raw.decode().splitlines()
+assert not {'/target/', '/build/', '/.gradle/'} & set(lines)
+assert {'/*.wasm', '*.class', '/pom.xml.tag'} <= set(lines)
+PY
+mkdir "$work/jar"
+cp .gitignore "$work/jar/"
+cd "$work/jar"
+"$cli" init --type=jar --package-name=org.sample
+test -d src/main/java/org/sample
+test ! -e src/main/webapp
+cmp .gitignore "$work/web/.gitignore"
+cd "$work/demo"
+"$cli" init
+for dir in src/{main,test}/{java,resources}; do
+    test -d "$dir"
+done
+test ! -e pom.xml
+test ! -e src/main/webapp
+grep -Fxq '/target/' .gitignore
+grep -Fxq '/.gradle/' .gitignore
+grep -Fxq '/build/' .gitignore
+grep -Fxq '/*.wasm' .gitignore
+mkdir src/main/java/example
+cp jwc.config.json initial
+if "$jwc" init 2>error; then exit 1; fi
 cmp initial jwc.config.json
 "$cli" --config jwc.config.json compile --help >/dev/null
 cat >jwc.config.json <<'JSON'

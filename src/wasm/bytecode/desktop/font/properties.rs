@@ -7,7 +7,7 @@ const FACE: Builtin = Builtin::Desktop(Font);
 const KEY: Builtin = Builtin::Text(text::Class::TextAttribute);
 const MAP: Builtin = Builtin::Collections(collections::Class::Map);
 const HASH: Builtin = Builtin::Collections(collections::Class::HashMap);
-const ATTRS: &[&str] = &[
+pub(super) const ATTRS: &[&str] = &[
     "FAMILY",
     "WEIGHT",
     "WIDTH",
@@ -145,24 +145,59 @@ impl Op {
             }
             Self::Derive(style, size, tx) => {
                 let arg = 1 + u32::from(style);
+                let name = arg + u32::from(tx || size);
+                let points = name + 1;
+                locals.extend([PAYLOAD, ValType::F32]);
                 if tx {
+                    materialize(class, 0, c);
                     c.extend([LocalGet(arg), RefIsNull]);
                     fail(Builtin::IllegalArgumentException, l, c);
                 }
-                let name = arg + u32::from(tx || size);
-                locals.push(PAYLOAD);
+                if style {
+                    // applyStyle reads the two low bits. The plain constructor
+                    // instead rejects a style with any other bit set.
+                    field(class, HAS_VALUES, 0, c);
+                    c.extend([
+                        If(BlockType::Result(ValType::I32)),
+                        LocalGet(1),
+                        I32Const(3),
+                        I32And,
+                        Else,
+                        LocalGet(1),
+                        I32Const(0),
+                        LocalGet(1),
+                        I32Const(3),
+                        I32LeU,
+                        Select,
+                        End,
+                        LocalSet(1),
+                    ]);
+                }
+                if size {
+                    c.push(LocalGet(arg));
+                } else if style && !tx {
+                    // The simple deriveFont(int) overload uses the rounded size.
+                    field(class, HAS_VALUES, 0, c);
+                    c.push(If(BlockType::Result(ValType::F32)));
+                    field(class, 2, 0, c);
+                    c.push(Else);
+                    field(class, 4, 0, c);
+                    c.extend([F32ConvertI32S, End]);
+                } else {
+                    field(class, 2, 0, c);
+                }
+                c.push(LocalSet(points));
+                normalize_size(class, 0, points, c);
                 field(class, 0, 0, c);
-                c.push(LocalTee(name));
+                c.push(LocalSet(name));
+                normalize_family(class, 0, name, l, c)?;
+                c.push(LocalGet(name));
                 if style {
                     c.push(LocalGet(1));
                 } else {
                     field(class, 1, 0, c);
                 }
-                if size {
-                    c.push(LocalGet(arg));
-                } else {
-                    field(class, 2, 0, c);
-                }
+                c.push(LocalGet(points));
                 if style {
                     field(class, 7, 0, c);
                     c.push(If(BlockType::Result(EXT)));
@@ -177,21 +212,35 @@ impl Op {
                 } else {
                     field(class, 3, 0, c);
                 }
-                if size {
-                    c.extend([LocalGet(arg), F32Const(0.5.into()), F32Add, I32TruncSatF32S]);
-                } else {
-                    field(class, 4, 0, c);
-                }
+                rounded_size(points, c);
                 if tx {
+                    c.extend([
+                        LocalGet(arg),
+                        Call(virtual_call(TX, "isIdentity", "()Z", l)?),
+                        If(BlockType::Result(PAYLOAD)),
+                        NIL,
+                        Else,
+                    ]);
                     copy_transform(arg, l, c);
+                    c.push(End);
                 } else {
                     field(class, 5, 0, c);
                 }
                 field(class, 6, 0, c);
                 field(class, 7, 0, c);
+                for slot in [WEIGHT, POSTURE] {
+                    if style {
+                        c.push(F32Const(0f32.into()));
+                    } else {
+                        field(class, slot, 0, c);
+                    }
+                }
+                field(class, SECONDARY, 0, c);
+                field(class, HAS_VALUES, 0, c);
                 c.push(StructNew(l.builtin_instance(FACE)));
             }
-            Self::Transform(check) => return transform(class, check, l, c),
+            Self::Transform(false) => return transform(class, l, c),
+            Self::Transform(true) => attribute_flag(class, 0, true, l, c)?,
             Self::Hash => {
                 field(class, 0, 0, c);
                 c.push(Call(virtual_call(Builtin::String, "hashCode", "()I", l)?));
@@ -212,6 +261,13 @@ impl Op {
             }
             Self::Equals => {
                 c.extend([
+                    LocalGet(0),
+                    LocalGet(1),
+                    RefEq,
+                    If(BlockType::Empty),
+                    I32Const(1),
+                    Return,
+                    End,
                     LocalGet(1),
                     RefTestNonNull(HeapType::Concrete(class)),
                     I32Eqz,
@@ -237,66 +293,68 @@ impl Op {
                         c.push(I32And);
                     }
                 }
-                for arg in [0, 1] {
-                    field(class, 6, arg, c);
+                field(class, 4, 0, c);
+                field(class, 4, 1, c);
+                c.extend([
+                    I32Eq,
+                    I32And,
+                    I32Eqz,
+                    If(BlockType::Empty),
+                    I32Const(0),
+                    Return,
+                    End,
+                ]);
+                for transformed in [true, false] {
+                    attribute_flag(class, 0, transformed, l, c)?;
+                    attribute_flag(class, 1, transformed, l, c)?;
+                    c.extend([I32Ne, If(BlockType::Empty), I32Const(0), Return, End]);
                 }
+                field(class, HAS_VALUES, 0, c);
+                field(class, HAS_VALUES, 1, c);
                 c.extend([
-                    Call(static_call(
-                        class,
-                        Builtin::Objects,
-                        "equals",
-                        "(Ljava/lang/Object;Ljava/lang/Object;)Z",
-                        l,
-                    )?),
-                    I32And,
+                    I32Or,
+                    I32Eqz,
+                    If(BlockType::Empty),
+                    I32Const(1),
+                    Return,
+                    End,
                 ]);
-                let tx =
-                    virtual_call(FACE, "getTransform", "()Ljava/awt/geom/AffineTransform;", l)?;
-                c.extend([
-                    LocalGet(0),
-                    Call(tx),
-                    LocalGet(1),
-                    Call(tx),
-                    Call(virtual_call(TX, "equals", "(Ljava/lang/Object;)Z", l)?),
-                    I32And,
-                ]);
+                materialize(class, 0, c);
+                materialize(class, 1, c);
+                field(class, SECONDARY, 0, c);
+                field(class, SECONDARY, 1, c);
+                c.push(I32Eq);
+                for slot in [WEIGHT, POSTURE] {
+                    field(class, slot, 0, c);
+                    field(class, slot, 1, c);
+                    c.extend([F32Eq, I32And]);
+                }
+                let equals = static_call(
+                    class,
+                    Builtin::Objects,
+                    "equals",
+                    "(Ljava/lang/Object;Ljava/lang/Object;)Z",
+                    l,
+                )?;
+                // Compare the requested transform separately from width and
+                // superscript, even when the composed matrices coincide.
+                for slot in [5, 6] {
+                    field(class, slot, 0, c);
+                    field(class, slot, 1, c);
+                    c.extend([Call(equals), I32And]);
+                }
             }
             Self::FromMap(factory, derive) => return from_map(class, factory, derive, l, c),
             Self::Attributes(keys) => return attributes(class, keys, l, c),
-            Self::Layout => {
-                // Width changes the matrix, but does not require text layout.
-                field(class, 6, 0, c);
-                c.extend([
-                    LocalTee(1),
-                    RefIsNull,
-                    If(BlockType::Result(ValType::I32)),
-                    I32Const(0),
-                    Else,
-                    LocalGet(1),
-                    Call(virtual_call(MAP, "size", "()I", l)?),
-                    LocalGet(1),
-                ]);
-                key("WIDTH", l, c);
-                c.extend([
-                    Call(virtual_call(
-                        MAP,
-                        "containsKey",
-                        "(Ljava/lang/Object;)Z",
-                        l,
-                    )?),
-                    I32GtS,
-                    End,
-                ]);
-                locals.push(PAYLOAD);
-            }
+            Self::Layout => attribute_flag(class, 0, false, l, c)?,
         }
         Ok(locals)
     }
 }
-fn key<R: Read + Seek>(name: &str, l: &mut Linker<R>, c: &mut Vec<W<'static>>) {
+pub(super) fn key<R: Read + Seek>(name: &str, l: &mut Linker<R>, c: &mut Vec<W<'static>>) {
     c.push(GlobalGet(l.object_constant(KEY, name).index));
 }
-fn init_keys<R: Read + Seek>(l: &mut Linker<R>, c: &mut Vec<W<'static>>) {
+pub(super) fn init_keys<R: Read + Seek>(l: &mut Linker<R>, c: &mut Vec<W<'static>>) {
     let ty = l.classes.load_builtin(KEY);
     c.push(Call(l.initialize(ty)));
 }
@@ -332,7 +390,14 @@ pub(in crate::wasm::bytecode::desktop) fn features<R: Read + Seek>(
     let boolean = l.classes.load_builtin(Builtin::Wrapper(Primitive::Boolean));
     field(class, 6, font, c);
     key("FOREGROUND", l, c);
-    c.extend([Call(get), RefIsNull, I32Eqz, I32Const(HAS_FOREGROUND), I32Mul, I32Or]);
+    c.extend([
+        Call(get),
+        RefIsNull,
+        I32Eqz,
+        I32Const(HAS_FOREGROUND),
+        I32Mul,
+        I32Or,
+    ]);
     field(class, 6, font, c);
     key("BACKGROUND", l, c);
     c.extend([Call(get), RefIsNull, I32Eqz]);
@@ -416,6 +481,94 @@ pub(in crate::wasm::bytecode::desktop) fn tracking<R: Read + Seek>(
     Ok(())
 }
 
+// Font flags describe the requested attributes. An explicit transform can
+// cancel a width adjustment while both still count toward isTransformed().
+fn attribute_flag<R: Read + Seek>(
+    class: u32,
+    font: u32,
+    transformed: bool,
+    l: &mut Linker<R>,
+    c: &mut Vec<W<'static>>,
+) -> Result<()> {
+    let contains = virtual_call(MAP, "containsKey", "(Ljava/lang/Object;)Z", l)?;
+    field(class, 6, font, c);
+    c.extend([
+        RefIsNull,
+        If(BlockType::Result(ValType::I32)),
+        I32Const(0),
+        Else,
+    ]);
+    field(class, 6, font, c);
+    if transformed {
+        key("SUPERSCRIPT", l, c);
+        c.push(Call(contains));
+    } else {
+        c.push(Call(virtual_call(MAP, "size", "()I", l)?));
+    }
+    field(class, 6, font, c);
+    key("WIDTH", l, c);
+    c.extend([
+        Call(contains),
+        if transformed { I32Or } else { I32GtS },
+        End,
+    ]);
+    if transformed {
+        field(class, 5, font, c);
+        c.extend([RefIsNull, I32Eqz, I32Or]);
+    }
+    Ok(())
+}
+
+fn materialize(class: u32, font: u32, c: &mut Vec<W<'static>>) {
+    c.extend([LocalGet(font), cast(class), I32Const(1)]);
+    set(class, HAS_VALUES, c);
+}
+
+fn normalize_family<R: Read + Seek>(
+    class: u32,
+    font: u32,
+    name: u32,
+    l: &mut Linker<R>,
+    c: &mut Vec<W<'static>>,
+) -> Result<()> {
+    field(class, HAS_VALUES, font, c);
+    c.extend([
+        LocalGet(name),
+        Call(virtual_call(Builtin::String, "isEmpty", "()Z", l)?),
+        I32And,
+        If(BlockType::Empty),
+        literal("Default", l),
+        LocalSet(name),
+        End,
+    ]);
+    Ok(())
+}
+
+fn normalize_size(class: u32, font: u32, points: u32, c: &mut Vec<W<'static>>) {
+    field(class, HAS_VALUES, font, c);
+    c.extend([
+        LocalGet(points),
+        F32Const(0f32.into()),
+        F32Ge,
+        I32Eqz,
+        I32And,
+        If(BlockType::Empty),
+        F32Const(12f32.into()),
+        LocalSet(points),
+        End,
+    ]);
+}
+
+fn rounded_size(points: u32, c: &mut Vec<W<'static>>) {
+    c.extend([
+        LocalGet(points),
+        F64PromoteF32,
+        F64Const(0.5f64.into()),
+        F64Add,
+        I32TruncSatF64S,
+    ]);
+}
+
 fn from_map<R: Read + Seek>(
     class: u32,
     factory: bool,
@@ -431,6 +584,11 @@ fn from_map<R: Read + Seek>(
     let tmp = obj + 4;
     let base = obj + 5;
     let attrs = obj + 6;
+    let weight = attrs + 3;
+    let posture = attrs + 4;
+    let defined = attrs + 5;
+    let contains = virtual_call(MAP, "containsKey", "(Ljava/lang/Object;)Z", l)?;
+    let remove = virtual_call(MAP, "remove", "(Ljava/lang/Object;)Ljava/lang/Object;", l)?;
     let (hash, hash_init) = collections::constructor(class, HASH, "()V", l)?;
     let put = virtual_call(
         MAP,
@@ -477,10 +635,20 @@ fn from_map<R: Read + Seek>(
     }
     c.extend([LocalGet(base), RefIsNull, I32Eqz, If(BlockType::Empty)]);
     {
-        for (slot, dest) in [(0, family), (1, style), (2, size)] {
+        materialize(class, base, c);
+        for (slot, dest) in [
+            (0, family),
+            (1, style),
+            (2, size),
+            (WEIGHT, weight),
+            (POSTURE, posture),
+            (SECONDARY, defined),
+        ] {
             field(class, slot, base, c);
             c.push(LocalSet(dest));
         }
+        normalize_size(class, base, size, c);
+        normalize_family(class, base, family, l, c)?;
     }
     c.extend([
         Else,
@@ -497,6 +665,28 @@ fn from_map<R: Read + Seek>(
     for k in ["FAMILY", "SIZE", "WEIGHT", "POSTURE"] {
         c.push(LocalGet(map));
         key(k, l, c);
+        c.extend([Call(contains), If(BlockType::Empty)]);
+        match k {
+            "FAMILY" => c.extend([literal("Default", l), LocalSet(family)]),
+            "SIZE" => c.extend([F32Const(12f32.into()), LocalSet(size)]),
+            _ => {
+                let (slot, bit) = if k == "WEIGHT" {
+                    (weight, 1)
+                } else {
+                    (posture, 2)
+                };
+                c.extend([
+                    F32Const(0f32.into()),
+                    LocalSet(slot),
+                    LocalGet(style),
+                    I32Const(!bit),
+                    I32And,
+                    LocalSet(style),
+                ]);
+            }
+        }
+        c.push(LocalGet(map));
+        key(k, l, c);
         let ty = if k == "FAMILY" {
             Builtin::String
         } else {
@@ -510,18 +700,61 @@ fn from_map<R: Read + Seek>(
             LocalGet(tmp),
         ]);
         if k == "FAMILY" {
-            c.push(LocalSet(family));
+            c.extend([
+                Call(virtual_call(
+                    Builtin::String,
+                    "trim",
+                    "()Ljava/lang/String;",
+                    l,
+                )?),
+                LocalTee(tmp),
+                Call(virtual_call(Builtin::String, "isEmpty", "()Z", l)?),
+                I32Eqz,
+                If(BlockType::Empty),
+                LocalGet(tmp),
+                LocalSet(family),
+                End,
+            ]);
         } else {
             c.push(Call(virtual_call(Builtin::Number, "floatValue", "()F", l)?));
             if k == "SIZE" {
-                c.push(LocalSet(size));
-            } else {
-                let (mask, limit) = if k == "WEIGHT" {
-                    (1, 2f32)
-                } else {
-                    (2, 0.2f32)
-                };
                 c.extend([
+                    LocalTee(attrs + 1),
+                    F32Const(0f32.into()),
+                    F32Ge,
+                    If(BlockType::Empty),
+                    LocalGet(attrs + 1),
+                    LocalSet(size),
+                    End,
+                ]);
+            } else {
+                let (mask, limit, slot, default) = if k == "WEIGHT" {
+                    (1, 2f32, weight, 1f32)
+                } else {
+                    (2, 0.2f32, posture, 0f32)
+                };
+                // AttributeValues accepts 0 < weight < 10 and -1 <= posture <= 1.
+                c.push(LocalSet(slot));
+                if k == "WEIGHT" {
+                    c.extend([
+                        LocalGet(slot),
+                        F32Const(0f32.into()),
+                        F32Gt,
+                        LocalGet(slot),
+                        F32Const(10f32.into()),
+                        F32Lt,
+                        I32And,
+                    ]);
+                } else {
+                    c.extend([LocalGet(slot), F32Abs, F32Const(1f32.into()), F32Le]);
+                }
+                c.extend([
+                    I32Eqz,
+                    If(BlockType::Empty),
+                    F32Const(default.into()),
+                    LocalSet(slot),
+                    End,
+                    LocalGet(slot),
                     F32Const(limit.into()),
                     F32Ge,
                     I32Const(mask),
@@ -531,10 +764,22 @@ fn from_map<R: Read + Seek>(
                     I32And,
                     I32Or,
                     LocalSet(style),
+                    // Zero is the sentinel for either canonical style value.
+                    LocalGet(slot),
+                    F32Const(limit.into()),
+                    F32Eq,
+                    LocalGet(slot),
+                    F32Const(default.into()),
+                    F32Eq,
+                    I32Or,
+                    If(BlockType::Empty),
+                    F32Const(0f32.into()),
+                    LocalSet(slot),
+                    End,
                 ]);
             }
         }
-        c.push(End);
+        c.extend([End, End]);
     }
     if factory {
         c.push(End);
@@ -550,16 +795,15 @@ fn from_map<R: Read + Seek>(
         LocalTee(obj),
         LocalGet(family),
         LocalGet(style),
-        LocalGet(size),
-        F32Const(0.5.into()),
-        F32Add,
-        I32TruncSatF32S,
-        Call(init),
-        LocalGet(obj),
-        cast(class),
-        LocalGet(size),
     ]);
+    rounded_size(size, c);
+    c.extend([Call(init), LocalGet(obj), cast(class), LocalGet(size)]);
     set(class, 2, c);
+    materialize(class, obj, c);
+    for (slot, source) in [(WEIGHT, weight), (POSTURE, posture)] {
+        c.extend([LocalGet(obj), cast(class), LocalGet(source)]);
+        set(class, slot, c);
+    }
     c.extend([
         StructNewDefault(hash),
         LocalTee(attrs),
@@ -608,6 +852,16 @@ fn from_map<R: Read + Seek>(
     }
     c.push(LocalGet(map));
     key("TRANSFORM", l, c);
+    c.extend([
+        Call(contains),
+        If(BlockType::Empty),
+        LocalGet(obj),
+        cast(class),
+        NIL,
+    ]);
+    set(class, 5, c);
+    c.push(LocalGet(map));
+    key("TRANSFORM", l, c);
     let ta = Builtin::Desktop(TransformAttribute);
     c.extend([
         Call(get),
@@ -626,100 +880,43 @@ fn from_map<R: Read + Seek>(
         LocalGet(tmp),
         RefTestNonNull(HeapType::Concrete(l.classes.load_builtin(TX))),
         If(BlockType::Empty),
+        LocalGet(tmp),
+        Call(virtual_call(TX, "isIdentity", "()Z", l)?),
+        I32Eqz,
+        If(BlockType::Empty),
         LocalGet(obj),
         cast(class),
     ]);
     copy_transform(tmp, l, c);
     set(class, 5, c);
-    c.push(End);
+    c.extend([End, End, End]);
     if factory {
         c.push(End);
     }
-    for k in std::iter::once(&"WIDTH").chain(&ATTRS[6..]) {
-        // An explicit FONT supplies primary attributes, including these features.
-        let primary = factory
-            && matches!(
-                *k,
-                "WIDTH" | "SUPERSCRIPT" | "KERNING" | "LIGATURES" | "TRACKING"
-            );
-        if primary {
-            c.extend([LocalGet(base), RefIsNull, If(BlockType::Empty)]);
+    for (index, &k) in ATTRS.iter().enumerate().filter(|(i, _)| *i == 2 || *i >= 6) {
+        let bit = 1 << (index + usize::from(index >= 7));
+        let primary = bit & SECONDARY_MASK == 0;
+        // Skip absent keys. A present null or invalid value resets an inherited
+        // value and still defines the key for getAttributes and serialization.
+        c.push(Block(BlockType::Empty));
+        if factory && primary {
+            c.extend([LocalGet(base), RefIsNull, I32Eqz, BrIf(0)]);
         }
         c.push(LocalGet(map));
         key(k, l, c);
-        c.extend([
-            Call(get),
-            LocalTee(tmp),
-            RefIsNull,
-            I32Eqz,
-            If(BlockType::Empty),
-        ]);
-        if matches!(*k, "WIDTH" | "SUPERSCRIPT") {
-            // Replacing a derived attribute with its default clears the inherited value.
-            c.push(LocalGet(attrs));
-            key(k, l, c);
-            c.extend([
-                Call(virtual_call(
-                    MAP,
-                    "remove",
-                    "(Ljava/lang/Object;)Ljava/lang/Object;",
-                    l,
-                )?),
-                Drop,
-                LocalGet(tmp),
-                RefTestNonNull(HeapType::Concrete(l.classes.load_builtin(Builtin::Number))),
-                If(BlockType::Empty),
-                LocalGet(tmp),
-            ]);
-            if *k == "WIDTH" {
-                let w = attrs + 1;
-                c.extend([
-                    Call(virtual_call(Builtin::Number, "floatValue", "()F", l)?),
-                    LocalTee(w),
-                    F32Const(0.5.into()),
-                    F32Ge,
-                    LocalGet(w),
-                    F32Const(10.0.into()),
-                    F32Lt,
-                    I32And,
-                    LocalGet(w),
-                    F32Const(1.0.into()),
-                    F32Ne,
-                    I32And,
-                    If(BlockType::Empty),
-                    LocalGet(w),
-                    Call(l.wrapper_factory(Primitive::Float)),
-                    LocalSet(tmp),
-                ]);
-            } else {
-                let level = attrs + 2;
-                c.extend([
-                    Call(virtual_call(Builtin::Number, "intValue", "()I", l)?),
-                    LocalTee(level),
-                    I32Const(7),
-                    I32Add,
-                    I32Const(14),
-                    I32LeU,
-                    LocalGet(level),
-                    I32Const(0),
-                    I32Ne,
-                    I32And,
-                    If(BlockType::Empty),
-                    LocalGet(level),
-                    Call(l.wrapper_factory(Primitive::Int)),
-                    LocalSet(tmp),
-                ]);
-            }
+        c.extend([Call(contains), I32Eqz, BrIf(0)]);
+        if !primary {
+            c.extend([LocalGet(defined), I32Const(bit), I32Or, LocalSet(defined)]);
         }
         c.push(LocalGet(attrs));
         key(k, l, c);
+        c.extend([Call(remove), Drop, LocalGet(map)]);
+        key(k, l, c);
+        c.extend([Call(get), LocalTee(tmp), RefIsNull, BrIf(0)]);
+        normalize(k, tmp, attrs + 1, attrs + 2, l, c)?;
+        c.push(LocalGet(attrs));
+        key(k, l, c);
         c.extend([LocalGet(tmp), Call(put), Drop, End]);
-        if matches!(*k, "WIDTH" | "SUPERSCRIPT") {
-            c.extend([End, End]);
-        }
-        if primary {
-            c.push(End);
-        }
     }
     c.extend([
         End,
@@ -731,7 +928,8 @@ fn from_map<R: Read + Seek>(
         LocalGet(attrs),
     ]);
     set(class, 6, c);
-    c.push(End);
+    c.extend([End, LocalGet(obj), cast(class), LocalGet(defined)]);
+    set(class, SECONDARY, c);
     if factory || derive {
         c.push(LocalGet(obj));
     }
@@ -743,6 +941,9 @@ fn from_map<R: Read + Seek>(
         PAYLOAD,
         PAYLOAD,
         PAYLOAD,
+        ValType::F32,
+        ValType::I32,
+        ValType::F32,
         ValType::F32,
         ValType::I32,
     ])
@@ -766,6 +967,7 @@ fn attributes<R: Read + Seek>(
         });
         return Ok(vec![]);
     }
+    materialize(class, 0, c);
     let (ty, init) = collections::constructor(class, HASH, "()V", l)?;
     c.extend([StructNewDefault(ty), LocalTee(1), Call(init)]);
     let put = virtual_call(
@@ -787,21 +989,48 @@ fn attributes<R: Read + Seek>(
         c.push(LocalGet(1));
         key(k, l, c);
         match k {
-            "FAMILY" => field(class, 0, 0, c),
+            "FAMILY" => {
+                c.push(NIL);
+                field(class, 0, 0, c);
+                field(class, 0, 0, c);
+                c.extend([literal("Default", l), Call(l.string_equals())]);
+                field(class, 0, 0, c);
+                c.extend([
+                    Call(virtual_call(Builtin::String, "isEmpty", "()Z", l)?),
+                    I32Or,
+                    TypedSelect(PAYLOAD),
+                ]);
+            }
             "SIZE" => {
                 field(class, 2, 0, c);
-                c.push(Call(l.wrapper_factory(Primitive::Float)));
+                c.extend([F32Const(12f32.into()), F32Eq]);
+                field(class, 2, 0, c);
+                c.extend([
+                    F32Const(0f32.into()),
+                    F32Ge,
+                    I32Eqz,
+                    I32Or,
+                    If(BlockType::Result(PAYLOAD)),
+                    NIL,
+                    Else,
+                ]);
+                field(class, 2, 0, c);
+                c.extend([Call(l.wrapper_factory(Primitive::Float)), End]);
             }
             "WEIGHT" | "POSTURE" => {
-                let (bit, name) = if k == "WEIGHT" {
-                    (1, "WEIGHT_BOLD")
+                let (bit, name, slot) = if k == "WEIGHT" {
+                    (1, "WEIGHT_BOLD", WEIGHT)
                 } else {
-                    (2, "POSTURE_OBLIQUE")
+                    (2, "POSTURE_OBLIQUE", POSTURE)
                 };
+                field(class, slot, 0, c);
+                c.extend([F32Const(0f32.into()), F32Ne, If(BlockType::Result(PAYLOAD))]);
+                field(class, slot, 0, c);
+                c.extend([Call(l.wrapper_factory(Primitive::Float)), Else]);
                 field(class, 1, 0, c);
                 c.extend([I32Const(bit), I32And, If(BlockType::Result(PAYLOAD))]);
                 key(name, l, c);
-                c.extend([Else, NIL, End]);
+                c.extend([Else, NIL, End, End]);
             }
             "TRANSFORM" => {
                 let (ty, init) = collections::constructor(
@@ -829,6 +1058,18 @@ fn attributes<R: Read + Seek>(
         }
         c.extend([Call(put), Drop]);
     }
+    // The public map includes null entries for explicitly defined defaults.
+    for (i, &name) in ATTRS.iter().enumerate().take(21).skip(7) {
+        field(class, SECONDARY, 0, c);
+        c.extend([
+            I32Const(1 << (i + 1)),
+            I32And,
+            If(BlockType::Empty),
+            LocalGet(1),
+        ]);
+        key(name, l, c);
+        c.extend([NIL, Call(put), Drop, End]);
+    }
     field(class, 6, 0, c);
     c.extend([
         LocalTee(2),
@@ -838,9 +1079,25 @@ fn attributes<R: Read + Seek>(
         LocalGet(1),
         LocalGet(2),
         Call(virtual_call(MAP, "putAll", "(Ljava/util/Map;)V", l)?),
-        End,
+        LocalGet(2),
+    ]);
+    // BIDI_DEFAULT_RIGHT_TO_LEFT affects layout but has no Boolean equivalent.
+    key("RUN_DIRECTION", l, c);
+    c.extend([
+        Call(virtual_call(
+            MAP,
+            "get",
+            "(Ljava/lang/Object;)Ljava/lang/Object;",
+            l,
+        )?),
+        RefTestNonNull(HeapType::Concrete(
+            l.classes.load_builtin(Builtin::Wrapper(Primitive::Int)),
+        )),
+        If(BlockType::Empty),
         LocalGet(1),
     ]);
+    key("RUN_DIRECTION", l, c);
+    c.extend([NIL, Call(put), Drop, End, End, LocalGet(1)]);
     Ok(vec![PAYLOAD, PAYLOAD, PAYLOAD])
 }
 
@@ -848,7 +1105,6 @@ fn attributes<R: Read + Seek>(
 // the baseline offset and getAttributes() can round-trip the original map.
 fn transform<R: Read + Seek>(
     class: u32,
-    check: bool,
     l: &mut Linker<R>,
     c: &mut Vec<W<'static>>,
 ) -> Result<Vec<ValType>> {
@@ -939,9 +1195,6 @@ fn transform<R: Read + Seek>(
         End,
         LocalGet(matrix),
     ]);
-    if check {
-        c.extend([Call(virtual_call(TX, "isIdentity", "()Z", l)?), I32Eqz]);
-    }
     Ok(vec![PAYLOAD, PAYLOAD, PAYLOAD, ValType::I32])
 }
 
@@ -1010,14 +1263,173 @@ pub(in crate::wasm::bytecode::desktop) fn matrix_fields<R: Read + Seek>(
     // includes script scaling, while underline and strike metrics do not.
     key("SUPERSCRIPT", l, c);
     c.extend([
-        Call(virtual_call(MAP, "get", "(Ljava/lang/Object;)Ljava/lang/Object;", l)?),
+        Call(virtual_call(
+            MAP,
+            "get",
+            "(Ljava/lang/Object;)Ljava/lang/Object;",
+            l,
+        )?),
         LocalTee(tmp),
         RefIsNull,
         If(BlockType::Result(ValType::I32)),
         I32Const(0),
         Else,
     ]);
-    field(l.classes.load_builtin(Builtin::Wrapper(Primitive::Int)), 0, tmp, c);
+    field(
+        l.classes.load_builtin(Builtin::Wrapper(Primitive::Int)),
+        0,
+        tmp,
+        c,
+    );
     c.extend([End, End]);
+    Ok(())
+}
+
+// Called inside one block per attribute. Branching out leaves the default
+// in place. The stored map contains only validated, non-default values.
+fn normalize<R: Read + Seek>(
+    name: &str,
+    value: u32,
+    float: u32,
+    integer: u32,
+    l: &mut Linker<R>,
+    c: &mut Vec<W<'static>>,
+) -> Result<()> {
+    let int = Builtin::Wrapper(Primitive::Int);
+    let boolean = Builtin::Wrapper(Primitive::Boolean);
+    let expected = match name {
+        "WIDTH" | "TRACKING" | "JUSTIFICATION" => Builtin::Number,
+        "CHAR_REPLACEMENT" => Builtin::Desktop(GraphicAttribute),
+        "FOREGROUND" | "BACKGROUND" => Builtin::Desktop(Paint),
+        "STRIKETHROUGH" | "SWAP_COLORS" => boolean,
+        "NUMERIC_SHAPING" => Builtin::Desktop(NumericShaper),
+        "INPUT_METHOD_HIGHLIGHT" => {
+            let annotation = Builtin::Text(text::Class::Annotation);
+            c.extend([
+                LocalGet(value),
+                RefTestNonNull(HeapType::Concrete(l.classes.load_builtin(annotation))),
+                If(BlockType::Empty),
+                LocalGet(value),
+                Call(virtual_call(
+                    annotation,
+                    "getValue",
+                    "()Ljava/lang/Object;",
+                    l,
+                )?),
+                LocalSet(value),
+                End,
+            ]);
+            Builtin::Desktop(InputMethodHighlight)
+        }
+        "RUN_DIRECTION" => {
+            let ty = l.classes.load_builtin(int);
+            c.extend([
+                LocalGet(value),
+                RefTestNonNull(HeapType::Concrete(ty)),
+                If(BlockType::Empty),
+            ]);
+            field(ty, 0, value, c);
+            c.extend([
+                I32Extend8S,
+                LocalTee(integer),
+                I32Const(-1),
+                I32Eq,
+                If(BlockType::Empty),
+                LocalGet(integer),
+                Call(l.wrapper_factory(Primitive::Int)),
+                LocalSet(value),
+                Else,
+                LocalGet(integer),
+                I32Const(1),
+                I32GtU,
+                BrIf(2),
+                LocalGet(integer),
+                Call(l.wrapper_factory(Primitive::Boolean)),
+                LocalSet(value),
+                End,
+                Else,
+                LocalGet(value),
+                RefTestNonNull(HeapType::Concrete(l.classes.load_builtin(boolean))),
+                I32Eqz,
+                BrIf(1),
+                End,
+            ]);
+            return Ok(());
+        }
+        _ => int,
+    };
+    let ty = l.classes.load_builtin(expected);
+    c.push(LocalGet(value));
+    l.type_test(ty, c);
+    c.extend([I32Eqz, BrIf(0)]);
+    if expected == Builtin::Number {
+        c.extend([
+            LocalGet(value),
+            Call(virtual_call(Builtin::Number, "floatValue", "()F", l)?),
+            LocalSet(float),
+        ]);
+        if name == "JUSTIFICATION" {
+            c.extend([
+                LocalGet(float),
+                F32Const(0f32.into()),
+                F32Max,
+                F32Const(1f32.into()),
+                F32Min,
+                LocalSet(float),
+            ]);
+        } else {
+            let width = name == "WIDTH";
+            c.extend([
+                LocalGet(float),
+                F32Const(if width { 0.5f32 } else { -1f32 }.into()),
+                F32Ge,
+                LocalGet(float),
+                F32Const(10f32.into()),
+                if width { F32Lt } else { F32Le },
+                I32And,
+                I32Eqz,
+                BrIf(0),
+            ]);
+        }
+        let default = if name == "TRACKING" { 0f32 } else { 1f32 };
+        c.extend([
+            LocalGet(float),
+            F32Const(default.into()),
+            F32Eq,
+            BrIf(0),
+            LocalGet(float),
+            Call(l.wrapper_factory(Primitive::Float)),
+            LocalSet(value),
+        ]);
+    } else if expected == int {
+        let (min, max) = match name {
+            "SUPERSCRIPT" => (-7, 7),
+            "BIDI_EMBEDDING" => (-61, 61),
+            "UNDERLINE" | "INPUT_METHOD_UNDERLINE" => (0, 5),
+            "KERNING" | "LIGATURES" => (1, 1),
+            _ => unreachable!(),
+        };
+        field(ty, 0, value, c);
+        c.extend([
+            I32Extend8S,
+            LocalTee(integer),
+            I32Const(min),
+            I32Sub,
+            I32Const(max - min),
+            I32GtU,
+            BrIf(0),
+        ]);
+        if min < 0 {
+            c.extend([LocalGet(integer), I32Eqz, BrIf(0)]);
+        }
+        c.extend([
+            LocalGet(integer),
+            Call(l.wrapper_factory(Primitive::Int)),
+            LocalSet(value),
+        ]);
+    } else if expected == boolean {
+        field(ty, 0, value, c);
+        c.extend([I32Eqz, BrIf(0)]);
+    }
     Ok(())
 }

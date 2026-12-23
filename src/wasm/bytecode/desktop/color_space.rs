@@ -2,10 +2,17 @@
 
 use super::*;
 mod profile;
+pub(in crate::wasm::bytecode) const ICC: Builtin = Builtin::Desktop(IccColorSpace);
+pub(super) const ICC_FIELDS: &[ValType] = &[PAYLOAD, ValType::I32, PAYLOAD, PAYLOAD, PAYLOAD, PAYLOAD];
 const PROFILE_REF: u32 = 3;
+const NEED_SCALE: u32 = 4;
+const MIN: u32 = 5;
+const MAX: u32 = 6;
+const DIFF: u32 = 7;
+const INVERSE: u32 = 8;
 pub(super) const PROFILE_DATA: u32 = profile::DATA;
 
-pub(super) const SPACE: Builtin = Builtin::Desktop(ColorSpace);
+pub(in crate::wasm::bytecode) const SPACE: Builtin = Builtin::Desktop(ColorSpace);
 pub(super) const LOOKUP: &str = "(I)Ljava/awt/color/ColorSpace;";
 pub(super) const SRGB: i32 = 1000;
 const XYZ: i32 = 1001;
@@ -251,6 +258,10 @@ impl Method {
                         struct_type_index: class,
                         field_index: PROFILE_REF,
                     },
+                    W::LocalGet(0),
+                    cast(class),
+                    W::I32Const(1),
+                    W::StructSet { struct_type_index: class, field_index: NEED_SCALE },
                 ]);
                 for field_index in [ID, KIND, COUNT] {
                     code.extend([W::LocalGet(0), cast(class)]);
@@ -394,6 +405,10 @@ fn instance<R: Read + Seek>(
         }
         // Lazy built-in profile data, or the optional profile reference of a space.
         code.push(W::RefNull(crate::wasm::bytecode::link::NULL_REF));
+        if !profile {
+            code.push(W::I32Const(1));
+            code.extend((0..4).map(|_| crate::wasm::bytecode::NIL));
+        }
         code.extend([
             W::StructNew(class),
             W::GlobalSet(cache),
@@ -517,7 +532,11 @@ fn convert<R: Read + Seek>(
     code.extend([I32LtU, If(BlockType::Empty)]);
     throw(Builtin::ArrayIndexOutOfBoundsException, linker, code);
     code.push(End);
-    code.push(LocalGet(0));
+    code.extend([
+        LocalGet(0), cast(class), I32Const(0),
+        StructSet { struct_type_index: class, field_index: NEED_SCALE },
+        LocalGet(0),
+    ]);
     profile_data(linker, code)?;
     if reverse {
         code.push(I32Const(endpoint));
@@ -599,6 +618,86 @@ pub(super) fn profile_data<R: Read + Seek>(
             field_index: profile::DATA,
         },
         RefCastNullable(HeapType::Concrete(bytes)),
+    ]);
+    Ok(())
+}
+
+pub(in crate::wasm::bytecode) fn serial_slot(name: &str) -> Option<u32> {
+    Some(match name {
+        "type" => KIND,
+        "numComponents" => COUNT,
+        "thisProfile" => PROFILE_REF,
+        "needScaleInit" => NEED_SCALE,
+        "minVal" => MIN,
+        "maxVal" => MAX,
+        "diffMinMax" => DIFF,
+        "invDiffMinMax" => INVERSE,
+        _ => return None,
+    })
+}
+
+// Built-in spaces normally keep only an ID. Materialize the same
+// scaling arrays as ICC_ColorSpace when an object stream needs those fields.
+pub(in crate::wasm::bytecode) fn prepare_stream<R: Read + Seek>(
+    class: u32,
+    receiver: u32,
+    linker: &mut Linker<R>,
+    code: &mut Vec<W<'static>>,
+) -> Result<()> {
+    use crate::wasm::bytecode::documents::cast;
+    use W::*;
+    let array = linker.classes.load("[F")?;
+    let get = |slot, code: &mut Vec<W<'static>>| rectangle::get(class, receiver, slot, code);
+    let store = |field_index| StructSet { struct_type_index: class, field_index };
+    for slot in [MIN, MAX, DIFF, INVERSE] {
+        get(slot, code);
+        code.push(RefIsNull);
+        if matches!(slot, DIFF | INVERSE) {
+            get(NEED_SCALE, code);
+            code.extend([I32Eqz, I32And]);
+        }
+        code.extend([If(BlockType::Empty), LocalGet(receiver), cast(class)]);
+        if slot == MIN {
+            code.push(F32Const(0.0f32.into()));
+        } else {
+            if slot == INVERSE {
+                code.push(F32Const(65535.0f32.into()));
+            }
+            code.extend([F32Const((65535.0f32 / 32768.0).into()), F32Const(1.0f32.into())]);
+            get(KIND, code);
+            code.extend([I32Eqz, Select]); // TYPE_XYZ has a larger range.
+            if slot == INVERSE {
+                code.push(F32Div);
+            }
+        }
+        get(COUNT, code);
+        code.extend([ArrayNew(array), store(slot), End]);
+    }
+    Ok(())
+}
+
+pub(in crate::wasm::bytecode) fn restore_profile<R: Read + Seek>(
+    class: u32,
+    receiver: u32,
+    linker: &mut Linker<R>,
+    code: &mut Vec<W<'static>>,
+) -> Result<()> {
+    use crate::wasm::bytecode::documents::{cast, field};
+    use W::*;
+    let profile = Builtin::Desktop(IccProfile);
+    let layout = linker.classes.load_builtin(profile);
+    field(class, PROFILE_REF, receiver, code);
+    code.extend([
+        RefIsNull, If(BlockType::Empty), LocalGet(receiver), cast(class), I32Const(SRGB),
+        Call(static_call(class, profile, "getInstance", "(I)Ljava/awt/color/ICC_Profile;", linker)?),
+        StructSet { struct_type_index: class, field_index: PROFILE_REF }, End,
+        LocalGet(receiver), cast(class),
+    ]);
+    field(class, PROFILE_REF, receiver, code);
+    code.extend([
+        cast(layout),
+        StructGet { struct_type_index: layout, field_index: ID },
+        StructSet { struct_type_index: class, field_index: ID },
     ]);
     Ok(())
 }

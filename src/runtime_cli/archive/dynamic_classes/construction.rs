@@ -5,12 +5,12 @@ use std::sync::Arc;
 use javawc::wasm::{
     archive_runtime::Import,
     dynamic_class::{
-        self, CONSTRUCTOR_ACCESS, CONSTRUCTOR_LOADER_CONSTRAINT, CONSTRUCTOR_MODULE,
+        self, CONSTRUCTOR_ACCESS, CONSTRUCTOR_LOADER_CONSTRAINT,
         INACCESSIBLE_CONSTRUCTOR, INITIALIZER, MISSING_CONSTRUCTOR, OBJECT_ALLOCATOR,
     },
 };
 use wasmtime::{
-    Caller, ExternType, Func, Instance, Linker, Module, Result, StoreContextMut, Val,
+    Caller, ExternType, Func, Instance, Linker, Result, StoreContextMut, Val,
     error::Context,
 };
 
@@ -53,17 +53,14 @@ pub(super) fn link<T: 'static>(
     Ok(())
 }
 
-pub(super) fn bind<T: 'static>(
+pub(super) fn bind<'m, T: 'static>(
     mut store: StoreContextMut<'_, T>,
     state: fn(&mut T) -> &mut Runtime,
     wasi: WasiAccess<T>,
     linker: &mut Linker<T>,
-    module: &Module,
+    imports: impl Iterator<Item = wasmtime::ImportType<'m>>,
 ) -> Result<()> {
-    for import in module
-        .imports()
-        .filter(|import| import.module() == CONSTRUCTOR_MODULE)
-    {
+    for import in imports {
         if linker.try_get_by_import(&mut store, &import)?.is_some() {
             continue;
         }

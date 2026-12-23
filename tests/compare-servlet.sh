@@ -700,6 +700,7 @@ elif [[ ${1:-} == --@(context-path|context-utf8|legacy-context-path|legacy-conte
   <servlet><servlet-name>mount</servlet-name><servlet-class>ServletMountProbe</servlet-class>
     <load-on-startup>1</load-on-startup><async-supported>true</async-supported></servlet>
   <servlet-mapping><servlet-name>mount</servlet-name><url-pattern>/api/*</url-pattern></servlet-mapping>
+  <servlet-mapping><servlet-name>mount</servlet-name><url-pattern>/other/*</url-pattern></servlet-mapping>
   <error-page><error-code>409</error-code><location>/api/failed</location></error-page>
 </web-app>
 XML

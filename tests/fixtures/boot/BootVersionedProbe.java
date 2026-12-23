@@ -37,7 +37,8 @@ public class BootVersionedProbe {
                 for (String key : new String[]{"choice.txt", "only.txt", "fallback.txt", "Choice.class",
                         "extra/", "extra", "shared/", "emptyOnly/"}) {
                     JarEntry direct = jar.getJarEntry(key);
-                    System.out.println("lookup " + key + " " + (direct == null ? "-" : direct.getRealName()));
+                    System.out.println("lookup " + key + " " + (direct == null ? "-" :
+                            direct.getName() + " " + direct.getRealName() + " " + direct.isDirectory()));
                 }
                 try (var stream = jar.versionedStream()) {
                     var members = stream.iterator();
@@ -81,7 +82,9 @@ public class BootVersionedProbe {
         }
         for (String name : new String[]{"choice.txt", "only.txt", "fallback.txt", "Choice.class",
                 "META-INF/versions/17/choice.txt", "META-INF/versions/25/Choice.class",
-                "META-INF/versions/25/only.txt", "extra/", "shared/", "emptyOnly/"}) {
+                "META-INF/versions/25/only.txt", "extra/", "shared/", "emptyOnly/",
+                "extra", "shared", "emptyOnly", "META-INF/versions/17/extra",
+                "META-INF/versions/17/shared", "META-INF/versions/19/emptyOnly"}) {
             inspect(loader, args[0], name);
         }
     }

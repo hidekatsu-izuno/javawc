@@ -13,7 +13,37 @@ pub(super) const ADAM7: [(usize, usize, usize, usize); 7] = [
     (0, 1, 1, 2),
 ];
 
+pub(super) fn dimensions([marker, x, y]: [i32; 3]) -> Option<png::PixelDimensions> {
+    use javawc::wasm::archive_runtime::image_storage::{PNG_METER, PNG_UNKNOWN};
+    let unit = match marker {
+        PNG_METER => png::Unit::Meter,
+        PNG_UNKNOWN => png::Unit::Unspecified,
+        _ => return None,
+    };
+    Some(png::PixelDimensions {
+        xppu: x as u32,
+        yppu: y as u32,
+        unit,
+    })
+}
+
+pub(super) enum ColorKey {
+    Gray(u16),
+    Rgb([u16; 3]),
+}
+
+pub(super) fn color_key(marker: i32, rg: i32, blue: i32) -> Option<ColorKey> {
+    let first = (rg as u32 >> 16) as u16;
+    match marker {
+        -1 => Some(ColorKey::Gray(first)),
+        -3 => Some(ColorKey::Rgb([first, rg as u16, blue as u16])),
+        _ => None,
+    }
+}
+
 pub(super) struct Output {
+    pub key: Option<ColorKey>,
+    pub dimensions: Option<png::PixelDimensions>,
     pub width: usize,
     pub height: usize,
     pub depth: png::BitDepth,
@@ -27,11 +57,13 @@ impl Output {
     pub fn encode(
         &self,
         colors: &[i32],
+        text: Option<&png_text::Text>,
         mut fill: impl FnMut(usize, usize, usize, usize, &mut [u8]) -> Result<()>,
     ) -> Result<Vec<u8>> {
         use flate2::{Compression, write::ZlibEncoder};
         let mut bytes = Vec::new();
         let mut info = png::Info::with_size(self.width as u32, self.height as u32);
+        info.pixel_dims = self.dimensions;
         info.bit_depth = self.depth;
         info.color_type = self.color;
         info.interlaced = self.interlaced;
@@ -53,7 +85,29 @@ impl Output {
         } else if self.color == png::ColorType::Indexed {
             info.palette = Some(std::borrow::Cow::Borrowed(&gray_png::DEFAULT_PALETTE[..]));
         }
+        // PNG stores even low-bit-depth color keys as big-endian u16 samples.
+        match (&self.key, self.color) {
+            (Some(ColorKey::Gray(g)), png::ColorType::Grayscale) => {
+                info.trns = Some(g.to_be_bytes().to_vec().into());
+            }
+            (Some(key), png::ColorType::Rgb) => {
+                let rgb = match key {
+                    ColorKey::Gray(g) => [*g; 3],
+                    ColorKey::Rgb(rgb) => *rgb,
+                };
+                info.trns = Some(
+                    rgb.into_iter()
+                        .flat_map(u16::to_be_bytes)
+                        .collect::<Vec<_>>()
+                        .into(),
+                );
+            }
+            _ => {}
+        }
         let mut writer = png::Encoder::with_info(&mut bytes, info)?.write_header()?;
+        if let Some(text) = text {
+            text.write(&mut writer)?;
+        }
         let bits = self.depth as usize * self.color.samples();
         if !self.interlaced && !matches!(self.compression, 0 | 2) {
             let mut stream = writer.stream_writer()?;
@@ -117,6 +171,8 @@ mod tests {
     fn empty_passes_and_multiple_idat_chunks() {
         for (width, height) in [(1, 1), (2, 1), (1, 3), (5, 7), (513, 389)] {
             let output = Output {
+                key: None,
+                dimensions: None,
                 width,
                 height,
                 depth: png::BitDepth::Eight,
@@ -127,7 +183,7 @@ mod tests {
             };
             let rgb = |x: usize, y: usize| [x as u8, y as u8, (x ^ y) as u8];
             let data = output
-                .encode(&[], |x, y, step, n, row| {
+                .encode(&[], None, |x, y, step, n, row| {
                     assert_eq!(n * 3, row.len());
                     for (i, pixel) in row.chunks_exact_mut(3).enumerate() {
                         pixel.copy_from_slice(&rgb(x + i * step, y));

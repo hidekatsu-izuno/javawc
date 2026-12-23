@@ -27,8 +27,8 @@ javac --release 8 -Xlint:-options -cp "$api" -d "$work/bundled" "$work/Cookie.ja
 jar cf "$web/lib/provider.jar" -C "$work/bundled" io
 cp -R "$work/bundled/jakarta" "$web/classes/"
 jar cf "$work/web.war" -C "$work/web" .
-"$cli" compile --java-version 25 --enable-opentelemetry "$work/web.war" -o "$work/web.wasm"
-if "$cli" compile --java-version 25 "$work/web.war" -o "$work/bad.wasm" 2>"$work/err"; then
+"$cli" wasm --java-version 25 --enable-opentelemetry "$work/web.war" -o "$work/web.wasm"
+if "$cli" wasm --java-version 25 "$work/web.war" -o "$work/bad.wasm" 2>"$work/err"; then
     echo "missing application annotation error" >&2
     exit 1
 fi

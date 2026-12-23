@@ -390,35 +390,6 @@ pub(super) fn send_error<R: Read + Seek>(
     Ok(Body::new([ValType::I32], code))
 }
 
-pub(super) fn canonical_attribute<R: Read + Seek>(
-    local: u32,
-    linker: &mut Linker<R>,
-    code: &mut Vec<W<'static>>,
-) {
-    let equals = linker.string_equals();
-    code.push(W::Block(BlockType::Empty));
-    let fields: &[&str] = if linker.has_servlet_error_pages() {
-        &ATTR
-    } else {
-        &["exception"]
-    };
-    for field in fields {
-        let legacy = concat::word(&format!("javax.servlet.error.{field}"), linker);
-        let current = concat::word(&format!("jakarta.servlet.error.{field}"), linker);
-        code.extend([
-            W::LocalGet(local),
-            W::Call(legacy),
-            W::Call(equals),
-            W::If(BlockType::Empty),
-            W::Call(current),
-            W::LocalSet(local),
-            W::Br(1),
-            W::End,
-        ]);
-    }
-    code.push(W::End);
-}
-
 fn optional_chars(local: u32, string: u32, chars: u32, code: &mut Vec<W<'static>>) {
     code.extend([
         W::LocalGet(local),

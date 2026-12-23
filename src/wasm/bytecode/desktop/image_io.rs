@@ -1,6 +1,7 @@
 //! ImageIO stream adapters over WasmGC BufferedImage and the preopened filesystem.
 pub(super) mod lookup;
 mod pairs;
+mod png_metadata;
 mod provider;
 mod reader;
 use provider::{FROM_IMAGE, Spec, WRITERS};
@@ -40,6 +41,10 @@ pub(in crate::wasm::bytecode) enum Method {
     WriteImageStream,
     Lookup(&'static str, bool),
     Reader(reader::Op),
+    PngTree,
+    PngReset,
+    MetadataFlag,
+    MetadataNull,
     View(reader::lazy::Op),
     Open,
     Spec(Spec),
@@ -127,6 +132,11 @@ impl Method {
         (TiffRenderedImage,"getTile","(II)Ljava/awt/image/Raster;")=>Self::View(reader::lazy::Op::Tile),
         (TiffRenderedImage,"getData","()Ljava/awt/image/Raster;")=>Self::View(reader::lazy::Op::All),
         (TiffRenderedImage,"getData","(Ljava/awt/Rectangle;)Ljava/awt/image/Raster;")=>Self::View(reader::lazy::Op::Region),
+        (CodecReader,"getImageMetadata","(I)Ljavax/imageio/metadata/IIOMetadata;")=>Self::Reader(reader::Op::Metadata),
+        (CodecReader,"getStreamMetadata","()Ljavax/imageio/metadata/IIOMetadata;")=>Self::MetadataNull,
+        (PngMetadata,"getAsTree","(Ljava/lang/String;)Lorg/w3c/dom/Node;")=>Self::PngTree,
+        (PngMetadata,"isReadOnly","()Z")=>Self::MetadataFlag,
+        (PngMetadata,"reset","()V")=>Self::PngReset,
         (CodecReader,"getWidth","(I)I")=>Self::Reader(reader::Op::Dimension(14)),
         (CodecReader,"getHeight","(I)I")=>Self::Reader(reader::Op::Dimension(15)),
         (CodecReader,"getNumImages","(Z)I")=>Self::Reader(reader::Op::Count),
@@ -162,6 +172,7 @@ impl Method {
                 | Self::TranscoderIter(_)
                 | Self::RemoveProvider
                 | Self::Reader(_)
+                | Self::PngTree | Self::MetadataFlag | Self::MetadataNull | Self::PngReset
                 | Self::View(_)
                 | Self::WriterWrite
                 | Self::WriterParams
@@ -260,6 +271,26 @@ impl Method {
             Self::Lookup(by, read) => lookup::lookup(class, by, read, linker, code),
             Self::View(op) => reader::lazy::emit(op, class, linker, code),
             Self::Reader(op) => reader::emit(op, class, linker, code),
+            Self::PngTree => png_metadata::tree(class, linker, code),
+            Self::PngReset => {
+                for slot in 7..=11 {
+                    super::super::threads::store(class, 0, slot, W::I32Const(0), code);
+                }
+                super::super::threads::store(class, 0, 12, W::RefNull(NULL_REF), code);
+                super::super::threads::store(class, 0, 13, W::RefNull(RefType::EXTERNREF.heap_type), code);
+                for slot in 14..=16 {
+                    super::super::threads::store(class, 0, slot, W::I32Const(0), code);
+                }
+                Ok(vec![])
+            }
+            Self::MetadataFlag => {
+                code.push(W::I32Const(0));
+                Ok(vec![])
+            }
+            Self::MetadataNull => {
+                code.push(W::RefNull(NULL_REF));
+                Ok(vec![])
+            }
             Self::Open => reader::open(class, linker, code),
             Self::Iter(next, read) => lookup::iter(class, next, read, linker, code),
             Self::WriterParams => writer::params(class, linker, code),
@@ -737,6 +768,7 @@ fn write<R: Read + Seek>(
     let image = linker.classes.load_builtin(IMAGE);
     let custom = linker.custom_rendered_image();
     let origin = (options && custom).then_some(cache + 1);
+    let text = cache + if origin.is_some() { 3 } else { 1 };
     code.extend([
         W::LocalGet(0),
         W::RefTestNonNull(HeapType::Concrete(image)),
@@ -760,6 +792,10 @@ fn write<R: Read + Seek>(
     // the host replaces it with the encoded byte array.
     let ints = HeapType::Concrete(linker.classes.load("[I")?);
     if options {
+        let png = linker.classes.load_builtin(Builtin::Desktop(PngMetadata));
+        code.extend([W::LocalGet(4), W::RefTestNonNull(HeapType::Concrete(png)), W::If(BlockType::Empty)]);
+        field(png, 13, 4, code);
+        code.extend([W::LocalSet(text), W::End]);
         writer::options(out, status, cache, linker, code)?;
         code.push(W::LocalSet(out));
         if let Some(origin) = origin {
@@ -819,11 +855,12 @@ fn write<R: Read + Seek>(
         W::ArrayNewDefault(linker.classes.load("[B")?),
     ]);
     image::color_model::indexed::image_table(image, linker, code)?;
-    code.extend([
-        W::Call(linker.import(Import::ImagePngSamples)),
-        W::LocalSet(status),
-        W::LocalSet(out),
-    ]);
+    if options {
+        code.extend([W::LocalGet(text), W::Call(linker.import(Import::ImagePngSamplesText))]);
+    } else {
+        code.push(W::Call(linker.import(Import::ImagePngSamples)));
+    }
+    code.extend([W::LocalSet(status), W::LocalSet(out)]);
     if options {
         code.extend([
             W::LocalGet(status),
@@ -1067,11 +1104,12 @@ fn write<R: Read + Seek>(
         code.extend([W::I32Const(0), W::ArrayNewDefault(bytes)]);
     }
     image::color_model::indexed::image_table(image, linker, code)?;
-    code.extend([
-        W::Call(linker.import(Import::ImageEncode)),
-        W::LocalSet(status),
-        W::LocalSet(out),
-    ]);
+    if options {
+        code.extend([W::LocalGet(text), W::Call(linker.import(Import::ImageEncodeText))]);
+    } else {
+        code.push(W::Call(linker.import(Import::ImageEncode)));
+    }
+    code.extend([W::LocalSet(status), W::LocalSet(out)]);
     if options {
         code.extend([
             W::LocalGet(status),
@@ -1204,6 +1242,9 @@ fn write<R: Read + Seek>(
     let mut locals = vec![ValType::I32, ValType::I32, PAYLOAD, ValType::I32, PAYLOAD];
     if origin.is_some() {
         locals.extend([ValType::I32; 2]);
+    }
+    if options {
+        locals.push(ValType::Ref(RefType::EXTERNREF));
     }
     Ok(locals)
 }

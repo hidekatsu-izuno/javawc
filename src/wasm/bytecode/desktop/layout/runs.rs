@@ -10,6 +10,41 @@ const STRIDE: i32 = 5;
 pub(super) const FOREGROUND: u32 = 13;
 const OBJECTS: &str = "[Ljava/lang/Object;";
 
+// TextLayout takes glyph shaping from an explicit FONT. Font.getFont(Map)
+// merges secondary attributes, so pass it a private copy without the run's
+// kerning and ligature overrides. Leave paint and decoration keys intact.
+pub(super) fn select_font<R: Read + Seek>(
+    class: u32,
+    map: u32,
+    tmp: u32,
+    font: u32,
+    l: &mut Linker<R>,
+    c: &mut Vec<W<'static>>,
+) -> Result<()> {
+    let owner = Builtin::Collections(collections::Class::Map);
+    let attr = Builtin::Text(TextClass::TextAttribute);
+    let get = virtual_call(owner, "get", "(Ljava/lang/Object;)Ljava/lang/Object;", l)?;
+    let contains = virtual_call(owner, "containsKey", "(Ljava/lang/Object;)Z", l)?;
+    let remove = virtual_call(owner, "remove", "(Ljava/lang/Object;)Ljava/lang/Object;", l)?;
+    let (hash, init) = collections::constructor(
+        class, Builtin::Collections(collections::Class::HashMap), "(Ljava/util/Map;)V", l,
+    )?;
+    let options = ["KERNING", "LIGATURES"];
+    c.extend([
+        LocalGet(map), LocalSet(tmp), Block(EMPTY),
+        LocalGet(map), GlobalGet(l.object_constant(attr, "FONT").index), Call(get), RefIsNull, BrIf(0),
+    ]);
+    for key in options {
+        c.extend([LocalGet(map), GlobalGet(l.object_constant(attr, key).index), Call(contains)]);
+    }
+    c.extend([I32Or, I32Eqz, BrIf(0), StructNewDefault(hash), LocalTee(tmp), LocalGet(map), Call(init)]);
+    for key in options {
+        c.extend([LocalGet(tmp), GlobalGet(l.object_constant(attr, key).index), Call(remove), Drop]);
+    }
+    c.extend([End, LocalGet(tmp), Call(font)]);
+    Ok(())
+}
+
 pub(super) fn collect<R: Read + Seek>(
     class: u32,
     font: u32,
@@ -113,8 +148,10 @@ pub(super) fn collect<R: Read + Seek>(
             c.extend([
                 LocalGet(1),
                 Call(attributes),
-                LocalTee(map),
-                Call(font),
+                LocalSet(map),
+            ]);
+            select_font(class, map, bounds, font, l, c)?;
+            c.extend([
                 LocalSet(run_font),
                 LocalGet(ends),
                 cast(ints),
@@ -286,12 +323,14 @@ pub(super) fn collect<R: Read + Seek>(
     Ok(())
 }
 
-// Resolve swap colors at draw time because the source paint may come
-// from the caller's Graphics2D. Keep the effective font's attributes intact.
-fn paints<R: Read + Seek>(
+// Resolve the font paints at draw time. A caption inherits the component
+// foreground, while TextLayout uses the current Graphics2D paint.
+pub(in crate::wasm::bytecode::desktop) fn paints<R: Read + Seek>(
     map: u32,
     tmp: u32,
+    fg: u32,
     bg: u32,
+    component_color: Option<u32>,
     l: &mut Linker<R>,
     c: &mut Vec<W<'static>>,
 ) -> Result<()> {
@@ -304,7 +343,7 @@ fn paints<R: Read + Seek>(
     )?;
     c.extend([
         NIL,
-        LocalSet(FOREGROUND),
+        LocalSet(fg),
         NIL,
         LocalSet(bg),
         LocalGet(map),
@@ -313,7 +352,7 @@ fn paints<R: Read + Seek>(
         If(EMPTY),
     ]);
     for (name, target) in [
-        ("FOREGROUND", FOREGROUND),
+        ("FOREGROUND", fg),
         ("BACKGROUND", bg),
         ("SWAP_COLORS", tmp),
     ] {
@@ -337,26 +376,41 @@ fn paints<R: Read + Seek>(
         If(EMPTY),
         LocalGet(bg),
         LocalSet(tmp),
-        LocalGet(FOREGROUND),
+        LocalGet(fg),
         RefIsNull,
         If(BlockType::Result(PAYLOAD)),
-        LocalGet(1),
-        Call(virtual_call(
-            Builtin::Desktop(Graphics2D),
-            "getPaint",
-            "()Ljava/awt/Paint;",
-            l,
-        )?),
+    ]);
+    let color = l.classes.load_builtin(color::CLASS);
+    if let Some(source) = component_color {
+        c.extend([
+            LocalGet(source),
+            RefIsNull,
+            If(BlockType::Result(PAYLOAD)),
+            Call(l.initialize(color)),
+            GlobalGet(l.object_constant(color::CLASS, "black").index),
+            Else,
+            LocalGet(source),
+            End,
+        ]);
+    } else {
+        c.extend([
+            LocalGet(1),
+            Call(virtual_call(
+                Builtin::Desktop(Graphics2D),
+                "getPaint",
+                "()Ljava/awt/Paint;",
+                l,
+            )?),
+        ]);
+    }
+    c.extend([
         Else,
-        LocalGet(FOREGROUND),
+        LocalGet(fg),
         End,
         LocalSet(bg),
         LocalGet(tmp),
         RefIsNull,
         If(BlockType::Result(PAYLOAD)),
-    ]);
-    let color = l.classes.load_builtin(color::CLASS);
-    c.extend([
         Call(l.initialize(color)),
         LocalGet(bg),
         RefTestNonNull(HeapType::Concrete(color)),
@@ -386,7 +440,7 @@ fn paints<R: Read + Seek>(
         Else,
         LocalGet(tmp),
         End,
-        LocalSet(FOREGROUND),
+        LocalSet(fg),
         End,
         End,
         End,
@@ -450,7 +504,7 @@ pub(super) fn draw<R: Read + Seek>(
         LocalSet(map),
         End,
     ]);
-    paints(map, temp, paint, l, c)?;
+    paints(map, temp, FOREGROUND, paint, None, l, c)?;
     let hints = l.classes.load_builtin(font::HINTS);
     c.extend([
         LocalGet(paint),

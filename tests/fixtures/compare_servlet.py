@@ -1038,6 +1038,12 @@ if mounted:
         prefix + ";jsessionid=abc?z=1", prefix + ";v=123/api/start", prefix + ";v=123/api/forward",
         prefix + ";v=123/api/resume", escaped + "/api/start", escaped + "/api/forward",
     )]
+    relative_paths = (
+        "/api/%73ub/relative", "/api/sub;v=1/relative", "/api/a//b/relative",
+        "/api/%E6%9D%B1%20%23%25%3F/relative", "/api/a+b!$&'()*,:=@~/relative",
+        "/api/dir/outer",
+    )
+    cases += [("GET", prefix + path) for path in relative_paths]
 
 if context_listener_failure_probe and len(options) > 1 and options[1] != "shutdown":
     phase = options[1]
@@ -1488,7 +1494,7 @@ with (contextlib.nullcontext() if options == ["--mime-types"] else reference) as
         if any(item[0] != 200 or any(m not in item[6] for m in markers) for item in expected):
             raise RuntimeError(f"Tomcat JSP descriptor probe failed: {expected}")
     if mounted:
-        if ([r[0] for r in expected] != [200]*5 + [302, 200, 302, 200, 409] + [404]*4 + [302] + [200]*5
+        if ([r[0] for r in expected] != [200]*5 + [302, 200, 302, 200, 409] + [404]*4 + [302] + [200]*(5 + len(relative_paths))
                 or f"source {prefix}/api/fail".encode() not in expected[9][3]
                 or expected[4][2] != prefix or f"{mount}|{mount}|{prefix}".encode() not in expected[0][3]
                 or expected[14][1] != prefix + "/;jsessionid=abc?z=1"

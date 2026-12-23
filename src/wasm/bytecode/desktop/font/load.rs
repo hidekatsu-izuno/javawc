@@ -15,6 +15,9 @@ fn face<R: Read + Seek>(slot: u32, l: &mut Linker<R>, c: &mut Vec<W<'static>>) -
         NIL,
         NIL,
         I32Const(1),
+        F32Const(0f32.into()), F32Const(0f32.into()),
+        I32Const(0),
+        I32Const(0),
         StructNew(l.builtin_instance(Builtin::Desktop(Font))),
     ]);
     Ok(())

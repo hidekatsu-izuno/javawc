@@ -13,10 +13,7 @@ fn input<T>(caller: &Caller<'_, T>, handle: &Handle) -> Result<Option<Vec<u8>>> 
     if let Some(Node::Xml(xml)) = crate::runtime_cli::archive::host_ref_opt::<Node, _>(caller, &handle)? {
         return Ok(xml.schema_source());
     }
-    let mut buffer = data::<Input, _>(caller, handle)?
-        .lock_unpoisoned();
-    let input = std::mem::replace(&mut *buffer, InputData::Bytes(Vec::new()));
-    drop(buffer);
+    let input = take_input(caller, handle)?;
     Ok(match input {
         InputData::Bytes(bytes) => xml_input::document_bytes(bytes).map(|v| v.0),
         InputData::Chars(chars) => String::from_utf16(&chars).ok().map(String::into_bytes),

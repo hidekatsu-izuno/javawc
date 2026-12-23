@@ -501,6 +501,60 @@ fn geometry<R: Read + Seek>(
     Ok(())
 }
 
+// Append the same geometry and immutable stop arrays used by the software
+// rasterizer. The browser host consumes the arrays directly, without
+// converting each color and fraction to a guest String.
+pub(super) fn caption<R: Read + Seek>(
+    paint: u32,
+    scratch: u32,
+    number: u32,
+    to_chars: u32,
+    l: &mut Linker<R>,
+    c: &mut Vec<W<'static>>,
+) -> Result<()> {
+    use crate::wasm::bytecode::arrays::ARRAY_HEAP;
+    let class = l.classes.load_builtin(BASE);
+    let matrix = l.classes.load_builtin(TX);
+    let coordinate = static_call(
+        class,
+        Builtin::String,
+        "valueOf",
+        "(D)Ljava/lang/String;",
+        l,
+    )?;
+    for slot in [CYCLE, SPACE] {
+        c.push(literal("\t", l));
+        field(class, slot, paint, c);
+        c.extend([
+            Call(virtual_call(Builtin::Enum, "ordinal", "()I", l)?),
+            Call(number),
+        ]);
+    }
+    field(class, MATRIX, paint, c);
+    c.push(LocalSet(scratch));
+    for slot in 0..6 {
+        c.push(literal("\t", l));
+        field(matrix, slot, scratch, c);
+        c.push(Call(coordinate));
+    }
+    for slot in START..=RADIUS {
+        c.push(literal("\t", l));
+        field(class, slot, paint, c);
+        c.push(Call(coordinate));
+    }
+    // One prefix, two enum values and eleven coordinates with separators.
+    c.extend([
+        Call(l.concatenate_strings(27)),
+        Call(to_chars),
+        RefCastNonNull(ARRAY_HEAP),
+    ]);
+    for slot in [FRACTIONS, ARGB] {
+        field(class, slot, paint, c);
+        c.push(RefCastNonNull(ARRAY_HEAP));
+    }
+    Ok(())
+}
+
 fn raster<R: Read + Seek>(
     class: u32,
     l: &mut Linker<R>,

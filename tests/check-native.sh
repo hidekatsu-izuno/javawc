@@ -3,6 +3,10 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 cli=$PWD/target/debug/javawc-cli
+if [[ ${1:-} == --compare-groups ]]; then
+    export RUSTC_WRAPPER="$PWD/tests/native-group-size.py"
+    shift
+fi
 work=$(mktemp -d)
 pid=
 cleanup() {
@@ -23,7 +27,7 @@ cd "$work"
 mode=${1:-all}
 case $mode in
     all|jar|init|hello|input|reflect|war) ;;
-    *) echo "usage: $0 [jar|init|hello|input|reflect|war]" >&2; exit 2 ;;
+    *) echo "usage: $0 [--compare-groups] [jar|init|hello|input|reflect|war]" >&2; exit 2 ;;
 esac
 build_command() {
     local host=$1

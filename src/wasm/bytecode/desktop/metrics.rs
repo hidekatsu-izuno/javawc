@@ -30,6 +30,7 @@ pub(in crate::wasm::bytecode) fn new_metrics<R: Read + Seek>(
     c.extend([
         LocalGet(font),
         StructNewDefault(l.builtin_instance(FRC)),
+        I32Const(1),
         StructNew(l.builtin_instance(DESIGN)),
     ]);
 }
@@ -147,6 +148,7 @@ impl Method {
                     End,
                     LocalGet(0),
                     Call(virtual_call(G2, "getFontRenderContext", GET_CONTEXT, l)?),
+                    I32Const(1),
                     StructNew(l.builtin_instance(DESIGN)),
                 ]);
             }
@@ -431,4 +433,54 @@ impl Method {
         }
         Ok(locals)
     }
+}
+
+// FontDesignMetrics writes the raw strike values for compatibility. Its
+// reader discards those values and measures again with the restored context.
+pub(in crate::wasm::bytecode) fn stream_value<R: Read + Seek>(
+    class: u32,
+    name: &str,
+    l: &mut Linker<R>,
+) -> Result<Vec<W<'static>>> {
+    let mut c = Vec::new();
+    match name {
+        "font" => field(class, 0, 1, &mut c),
+        "serVersion" => c.push(I32Const(1)),
+        "cache" => c.extend([I32Const(-1), I32Const(256), ArrayNew(l.classes.load("[I")?)]),
+        "matrix" => c.extend([I32Const(4), ArrayNewDefault(l.classes.load("[D")?)]),
+        "isAntiAliased" | "usesFractionalMetrics" | "frcTx" => {
+            field(class, 1, 1, &mut c);
+            let (method, signature) = if name == "frcTx" {
+                ("getTransform", "()Ljava/awt/geom/AffineTransform;")
+            } else {
+                (name, "()Z")
+            };
+            c.push(Call(virtual_call(FRC, method, signature, l)?));
+        }
+        "maxAdvance" => {
+            field(class, 0, 1, &mut c);
+            field(class, 1, 1, &mut c);
+            c.extend([
+                Call(virtual_call(FONT, "getMaxCharBounds", MAX_BOUNDS, l)?),
+                Call(virtual_call(Builtin::Desktop(Rectangle2D), "getWidth", "()D", l)?),
+                F32DemoteF64,
+            ]);
+        }
+        "ascent" | "descent" | "leading" => {
+            let method = match name {
+                "ascent" => "getAscent",
+                "descent" => "getDescent",
+                _ => "getLeading",
+            };
+            field(class, 0, 1, &mut c);
+            c.push(literal("", l));
+            field(class, 1, 1, &mut c);
+            c.extend([
+                Call(virtual_call(FONT, "getLineMetrics", LINE_STRING, l)?),
+                Call(virtual_call(LINE, method, "()F", l)?),
+            ]);
+        }
+        _ => unreachable!("unknown FontDesignMetrics field"),
+    }
+    Ok(c)
 }

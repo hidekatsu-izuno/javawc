@@ -2,11 +2,15 @@
 
 mod registration;
 
-use std::{borrow::Cow, collections::HashMap};
+use std::{
+    borrow::Cow,
+    collections::HashMap,
+    sync::{Arc, OnceLock},
+};
 
 use indexmap::IndexSet;
 use javawc::wasm::archive_runtime::{self as abi, Import, ServletMappings, web};
-use wasmtime::{ArrayRef, ArrayRefPre, Caller, Linker, Rooted, StructRef, Val};
+use wasmtime::{ArrayRef, ArrayRefPre, Caller, EqRef, Linker, Rooted, StructRef, Val};
 
 use super::multipart::{Multipart, RegisteredConfig};
 use super::{
@@ -18,7 +22,6 @@ use crate::runtime_cli::{
     servlet_routing::Mappings,
 };
 
-const ATTRIBUTE_SCOPES: [&str; 3] = ["include", "forward", "async"];
 const ATTRIBUTE_FIELDS: [&str; 6] = [
     "request_uri",
     "context_path",
@@ -125,7 +128,8 @@ impl Routing {
         let default_missing = match self.default_dispatch {
             DefaultServlet::ExistingFiles => false,
             DefaultServlet::Synchronous => matches!(
-                kind, abi::DISPATCH_REQUEST | abi::DISPATCH_FORWARD | abi::DISPATCH_INCLUDE
+                kind,
+                abi::DISPATCH_REQUEST | abi::DISPATCH_FORWARD | abi::DISPATCH_INCLUDE
             ),
             DefaultServlet::Redispatch => true,
         };
@@ -262,6 +266,8 @@ fn protected(path: &str) -> bool {
 
 #[derive(Clone)]
 pub(super) struct RequestPath {
+    // Clones retained by forward and async dispatch refer to the same Java object.
+    mapping_object: Arc<OnceLock<wasmtime::OwnedRooted<EqRef>>>,
     pub(super) context_path: String,
     pub(super) uri: String,
     pub(super) mapped: String,
@@ -301,6 +307,7 @@ impl RequestPath {
             (mapped.to_owned(), None)
         };
         Self {
+            mapping_object: Arc::default(),
             context_path: context_path.to_owned(),
             uri: uri.to_owned(),
             mapped: mapped.to_owned(),
@@ -433,13 +440,16 @@ impl Exchange {
         }
     }
 
-    fn dispatch_attribute_names(&self) -> IndexSet<String> {
+    fn dispatch_attribute_names(&self, remap: bool) -> IndexSet<String> {
         let mut names = IndexSet::new();
-        for scope in ATTRIBUTE_SCOPES {
+        for &scope in &abi::SERVLET_MAPPING_SCOPES[1..] {
             if let Some(path) = self.attribute_path(scope) {
                 for field in ATTRIBUTE_FIELDS {
                     if field == "mapping" || path.attribute(field).is_some() {
                         names.insert(format!("jakarta.servlet.{scope}.{field}"));
+                        if remap {
+                            names.insert(format!("javax.servlet.{scope}.{field}"));
+                        }
                     }
                 }
             }
@@ -447,12 +457,15 @@ impl Exchange {
         names
     }
 
-    pub(super) fn mapping_text(&self, field: i32, scope: &str) -> Option<&str> {
+    fn mapping_path(&self, scope: &str) -> Option<&RequestPath> {
         match scope {
             "current" => Some(self.request_path()),
             _ => self.attribute_path(scope),
-        }?
-        .mapping(field)
+        }
+    }
+
+    pub(super) fn mapping_text(&self, field: i32, scope: &str) -> Option<&str> {
+        self.mapping_path(scope)?.mapping(field)
     }
 
     pub(super) fn original_path(&self) -> Option<&RequestPath> {
@@ -556,6 +569,27 @@ pub(super) fn link(linker: &mut Linker<Host>) -> wasmtime::Result<()> {
     )?;
     linker.func_wrap(
         abi::MODULE,
+        Import::ServletMapping.name(),
+        |mut caller: Caller<'_, Host>,
+         token: i64,
+         scope: i32,
+         value: Option<Rooted<EqRef>>|
+         -> wasmtime::Result<Option<Rooted<EqRef>>> {
+            let Some(path) = abi::SERVLET_MAPPING_SCOPES
+                .get(scope as usize)
+                .and_then(|name| active(&mut caller, token)?.mapping_path(name))
+            else {
+                return Ok(None);
+            };
+            let object = path.mapping_object.clone();
+            if let Some(value) = value {
+                let _ = object.set(value.to_owned_rooted(&mut caller)?);
+            }
+            Ok(object.get().map(|root| root.to_rooted(&mut caller)))
+        },
+    )?;
+    linker.func_wrap(
+        abi::MODULE,
         Import::ServletDispatchType.name(),
         |mut caller: Caller<'_, Host>, token: i64| {
             active(&mut caller, token)
@@ -565,12 +599,17 @@ pub(super) fn link(linker: &mut Linker<Host>) -> wasmtime::Result<()> {
     linker.func_wrap(
         abi::MODULE,
         Import::ServletDispatchAttributeNames.name(),
-        attribute_names,
+        attribute_names::<false>,
+    )?;
+    linker.func_wrap(
+        abi::MODULE,
+        Import::ServletLegacyDispatchAttributeNames.name(),
+        attribute_names::<true>,
     )?;
     Ok(())
 }
 
-fn attribute_names(
+fn attribute_names<const REMAP: bool>(
     mut caller: Caller<'_, Host>,
     token: i64,
     existing: GuestArray,
@@ -580,7 +619,7 @@ fn attribute_names(
     let Some(exchange) = active(&mut caller, token) else {
         return Ok(existing);
     };
-    let mut names = exchange.dispatch_attribute_names();
+    let mut names = exchange.dispatch_attribute_names(REMAP);
     if names.is_empty() {
         return Ok(existing);
     }
@@ -639,12 +678,21 @@ fn target(
                 let Some(exchange) = active(&mut caller, token) else {
                     return Ok(None);
                 };
-                let current = exchange
-                    .included_path()
-                    .unwrap_or(&exchange.view)
-                    .relative_uri();
-                let prefix = current.rsplit_once('/').map_or("", |(prefix, _)| prefix);
-                Cow::Owned(format!("{prefix}/{path}"))
+                // The include supplies the servlet path, but getPathInfo()
+                // continues to describe the enclosing request. Both have
+                // already been mapped, unlike the raw request URI.
+                let current = exchange.request_path();
+                let base = if let Some(servlet) = exchange.attribute_path("include") {
+                    let mut base = servlet.servlet_path.clone();
+                    if let Some(info) = &current.path_info {
+                        base.push_str(info);
+                    }
+                    Cow::Owned(base)
+                } else {
+                    Cow::Borrowed(current.mapped.as_str())
+                };
+                let directory = base.rsplit_once('/').map_or("", |(prefix, _)| prefix);
+                Cow::Owned(servlet_path::join_directory(directory, path))
             }
         }
         _ => return Ok(None),

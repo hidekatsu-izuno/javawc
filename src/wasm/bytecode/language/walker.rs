@@ -13,7 +13,7 @@ use layer::factory;
 const OPTION: Builtin = Builtin::Language(WalkerOption);
 const TEXT: &str = "()Ljava/lang/String;";
 const TYPE: &str = "()Ljava/lang/Class;";
-const RETAIN: i32 = 1;
+use crate::wasm::archive_runtime::stack_trace::{FRAME_CLASS, RETAIN_CLASS_REFERENCE as RETAIN};
 const DROP: i32 = 2;
 
 #[derive(Clone, Copy)]
@@ -170,11 +170,38 @@ impl Method {
                         c.push(W::End);
                         field(class, 1, 0, c);
                         if name == "getMethodType" {
-                            c.extend([W::Call(loader(l)?),W::Call(factory(Builtin::Language(Class::MethodType),"fromMethodDescriptorString","(Ljava/lang/String;Ljava/lang/ClassLoader;)Ljava/lang/invoke/MethodType;",l)?)]);
+                            field(class, FRAME_CLASS, 0, c);
+                            c.extend([
+                                W::RefIsNull,
+                                W::If(BlockType::Result(PAYLOAD)),
+                                W::Call(loader(l)?),
+                                W::Else,
+                            ]);
+                            field(class, FRAME_CLASS, 0, c);
+                            c.extend([
+                                W::Call(virtual_call(
+                                    Builtin::Class,
+                                    "getClassLoader",
+                                    "()Ljava/lang/ClassLoader;",
+                                    l,
+                                )?),
+                                W::End,
+                                W::Call(factory(
+                                    Builtin::Language(Class::MethodType),
+                                    "fromMethodDescriptorString",
+                                    "(Ljava/lang/String;Ljava/lang/ClassLoader;)Ljava/lang/invoke/MethodType;",
+                                    l,
+                                )?),
+                            ]);
                         }
                     }
                     "toStackTraceElement" => field(class, 0, 0, c),
                     "getDeclaringClass" => {
+                        // A name alone cannot identify a runtime definition.
+                        field(class, FRAME_CLASS, 0, c);
+                        c.extend([W::RefIsNull, W::I32Eqz, W::If(BlockType::Empty)]);
+                        field(class, FRAME_CLASS, 0, c);
+                        c.extend([W::Return, W::End]);
                         field(class, 0, 0, c);
                         c.extend([
                             W::Call(virtual_call(
@@ -229,6 +256,7 @@ impl Method {
             field(class, 0, 0, c);
         }
         c.extend([
+            W::RefNull(NULL_REF),
             W::StructNew(frame),
             W::ArrayNewFixed {
                 array_type_index: array,

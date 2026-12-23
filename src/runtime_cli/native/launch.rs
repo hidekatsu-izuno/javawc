@@ -6,29 +6,12 @@ use anyhow::{Context, Result, ensure};
 use std::{ffi::OsString, path::PathBuf, process::ExitCode};
 use wasmtime::{Engine, Store};
 
-type Services<T> = [Option<archive::Service<T>>; archive::SERVICE_COUNT];
-type System = fn(&mut Linker<core_host::Host>, bool) -> Result<()>;
 type Entry = fn(&'static Application) -> Result<ExitCode, String>;
 
-// Evaluated in the tiny application-specific crate, before link-time garbage
-// collection. No registration for an unused group appears in the static table.
-const fn select<T: 'static>(selection: &[u8]) -> Services<T> {
-    let services = archive::services();
-    let mut selected = [None; archive::SERVICE_COUNT];
-    let mut i = 0;
-    while i < services.len() {
-        if selection[SERVICES + i] != 0 {
-            selected[i] = Some(services[i]);
-        }
-        i += 1;
-    }
-    selected
-}
-
 enum Bindings {
-    Archive(Services<archive::Runtime>),
-    Command(Services<core_host::Host>, Option<System>, bool),
-    Servlet(Services<binary_servlet::Host>),
+    Archive(archive::Selected<archive::Runtime>),
+    Command(archive::Selected<core_host::Host>, Systems, bool),
+    Servlet(archive::Selected<binary_servlet::Host>),
 }
 
 pub struct Application {
@@ -49,21 +32,23 @@ impl Application {
     ) -> Self {
         assert!(selection.len() == SERVICES + archive::SERVICE_COUNT);
         let (bindings, entry) = if selection[SERVLET] != 0 {
-            (Bindings::Servlet(select(selection)), serve as Entry)
+            (
+                Bindings::Servlet(archive::select(selection, SERVICES)),
+                serve as Entry,
+            )
         } else if selection[COMMAND_HOST] == 0 {
             // The selected entry never constructs or drops a core_host::Host.
             (
-                Bindings::Archive(select(selection)),
+                Bindings::Archive(archive::select(selection, SERVICES)),
                 command::<false> as Entry,
             )
         } else {
-            let system = if selection[SYSTEM] != 0 {
-                Some(core_host::link_system as System)
-            } else {
-                None
-            };
             (
-                Bindings::Command(select(selection), system, selection[PROCESS_EXIT] != 0),
+                Bindings::Command(
+                    archive::select(selection, SERVICES),
+                    systems(selection),
+                    selection[PROCESS_EXIT] != 0,
+                ),
                 command::<true> as Entry,
             )
         };
@@ -156,16 +141,7 @@ impl Cache {
         let Bindings::Servlet(services) = &self.0.bindings else {
             anyhow::bail!("expected a Servlet image");
         };
-        archive::link_base(linker, binary_servlet::runtime)?;
-        for register in services.iter().flatten() {
-            register(
-                linker,
-                binary_servlet::runtime,
-                None,
-                binary_servlet::exchange,
-            )?;
-        }
-        Ok(())
+        link_servlet_services(linker, services)
     }
 }
 
@@ -216,18 +192,7 @@ fn start<const SYSTEM_HOST: bool>(
             anyhow::bail!("expected a system command image");
         };
         let mut linker = Linker::new(&engine);
-        archive::link_base(&mut linker, core_host::runtime)?;
-        for register in services.iter().flatten() {
-            register(
-                &mut linker,
-                core_host::runtime,
-                Some(core_host::wasi),
-                |_| None,
-            )?;
-        }
-        if let Some(system) = system {
-            system(&mut linker, *exit)?;
-        }
+        link_command(&mut linker, services, system, *exit, true)?;
         let host = core_host::host(
             program,
             args,
@@ -249,10 +214,7 @@ fn start<const SYSTEM_HOST: bool>(
             anyhow::bail!("expected an archive command image");
         };
         let mut linker = Linker::new(&engine);
-        archive::link_base(&mut linker, |runtime| runtime)?;
-        for register in services.iter().flatten() {
-            register(&mut linker, |runtime| runtime, None, |_| None)?;
-        }
+        link_selected(&mut linker, services, |runtime| runtime, None, |_| None)?;
         let runtime =
             archive::Runtime::command(app.metadata, program, args, env, Vec::new(), Some(&cache))?;
         execute(cache, linker, runtime, |runtime| runtime, None)

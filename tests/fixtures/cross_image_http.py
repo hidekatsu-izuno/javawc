@@ -203,12 +203,28 @@ class Handler(BaseHTTPRequestHandler):
             "/redirect-target/see-other": ["/redirect-target/received"],
             "/redirect-target/temporary": ["/redirect-target/received"],
         }
+        # A 307 preserves the POST through a derived URI. A subsequent 303
+        # changes it to GET so a fragment-only redirect terminates naturally.
+        if self.command == "POST":
+            locations.update({
+                "/redirect-target/repeat": ["loop#anchor"],
+                "/redirect-target/loop": ["#anchor"],
+                "/redirect-target/reparse": [
+                    f"http://127.0.0.1:0{self.server.server_port}/redirect-target/reparse#anchor"
+                ],
+            })
         if self.command == "POST" and self.path == "/redirect-target/empty?keep":
             locations[self.path] = [""]
         if self.path in locations:
             self.rfile.read(int(self.headers.get("Content-Length", "0")))
-            self.send_response({"/redirect-target/see-other": 303,
+            self.send_response({"/redirect-target/repeat": 307,
+                                "/redirect-target/loop": 303,
+                                "/redirect-target/reparse": 303,
+                                "/redirect-target/see-other": 303,
                                 "/redirect-target/temporary": 307}.get(self.path, 302))
+            # This HTTP/1.0 handler closes each connection. Announce that
+            # before a redirect or a non-replayable POST can reuse the socket.
+            self.send_header("Connection", "close")
             for location in locations[self.path]:
                 self.send_header("Location", location)
             self.send_header("Content-Length", "0")
@@ -263,7 +279,7 @@ class Handler(BaseHTTPRequestHandler):
                 self.send_header("X-Received-Origin", self.headers.get("Origin", "absent"))
                 self.send_header("X-Received-Mixed", ",".join(self.headers.get_all("X-Mixed")))
             self.send_header("Connection", "close")
-        if self.path == "/bytes":
+        if self.path == "/bytes" or self.path.startswith(("/redirect-target/", "/received?", "/first", "/last")):
             self.send_header("Connection", "close")
         self.send_header("Content-Length", str(len(body)))
         self.end_headers()

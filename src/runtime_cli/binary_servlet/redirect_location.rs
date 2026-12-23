@@ -1,6 +1,6 @@
 //! Resolve Servlet redirect locations for HTTP versions requiring an absolute URI.
 
-use std::{borrow::Cow, fmt::Write};
+use std::borrow::Cow;
 
 use hyper::Version;
 
@@ -35,7 +35,7 @@ pub(super) fn resolve<'a>(exchange: &Exchange, location: &'a str) -> Option<Reso
     } else {
         let request_path = servlet_path::canonical(&exchange.view.uri)?;
         let (directory, _) = request_path.rsplit_once('/')?;
-        Cow::Owned(join_directory(directory, path))
+        Cow::Owned(servlet_path::join_directory(directory, path))
     };
     let mut absolute = request_origin::origin(exchange);
     if normalize_path(&path, &mut absolute).is_none() {
@@ -63,20 +63,6 @@ fn has_scheme(location: &str) -> bool {
                 .bytes()
                 .all(|byte| byte.is_ascii_alphanumeric() || b"+.-".contains(&byte))
     })
-}
-
-fn join_directory(directory: &str, path: &str) -> String {
-    let mut joined = String::with_capacity(directory.len() + path.len() + 1);
-    for byte in directory.bytes() {
-        if byte.is_ascii_alphanumeric() || b"-._~!$&'()*+,;=:@/".contains(&byte) {
-            joined.push(char::from(byte));
-        } else {
-            write!(joined, "%{byte:02X}").expect("writing to a String");
-        }
-    }
-    joined.push('/');
-    joined.push_str(path);
-    joined
 }
 
 fn normalize_path(path: &str, absolute: &mut String) -> Option<()> {

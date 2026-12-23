@@ -259,6 +259,20 @@ impl Method {
                 }
                 code.push(W::LocalSet(2));
                 if versioned {
+                    // NestedJarFile also keeps the lookup name when a base
+                    // directory matches without its trailing slash. Leave the
+                    // physical name and index intact for getRealName and reads.
+                    if linker.classes.separate_application_loader() {
+                        field(class, super::jar::URL_FILE, 0, code);
+                        code.extend([
+                            W::I32Const(1),
+                            W::I32GtU,
+                            W::If(BlockType::Empty),
+                            W::LocalGet(1),
+                            W::LocalSet(LOGICAL),
+                            W::End,
+                        ]);
+                    }
                     code.push(W::End);
                 }
                 if !stream && linker.classes.target_release() <= 11 {

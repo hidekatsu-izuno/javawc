@@ -452,7 +452,8 @@ inventory. See [JDK compatibility limits](#jdkunsupported).
 - `MBeanInfo`: JavaWC recomputes the `MBeanInfo` hash on each call.
 - JMX timers: remote delivery remains unsupported (local timers use the guest `java.util.Timer` scheduler).
 - Runtime class selection: direct calls, reflection, and Servlet discovery ignore application definitions shadowed by enabled runtime classes (including annotations on them), and the reserved `java.*` namespace remains unavailable for application definitions.
-- OpenTelemetry Java API: the runtime supplies only a non-recording subset (enabled via `--enable-opentelemetry`; application classes are used by default) and has no active Rust SDK or OTLP exporter yet. The default tracer creates no new trace IDs, recording measurements or emitting logs sends no data, and observable callbacks are neither retained nor invoked.
+- OpenTelemetry uses application classes by default. `--enable-opentelemetry` selects the bundled API during JAR or WAR conversion. To switch providers, regenerate the Wasm from the original archive. An existing Wasm rejects both provider flags, including flags in the `run` array of `jwc.config.json`.
+- The bundled OpenTelemetry API implements a non-recording subset and has no active Rust SDK or OTLP exporter yet. The default tracer creates no new trace IDs, recording measurements or emitting logs sends no data, and observable callbacks are neither retained nor invoked.
 - OpenTelemetry baggage and context diagnostics: on a null getter or a malformed percent escape in a baggage value, JavaWC returns the fallback context or skips the malformed entry without emitting the reference JVM's `stderr` warning.
 
 ## Browser display
@@ -498,6 +499,37 @@ defaults to loopback without authentication or TLS.
   are computed on the server for flow, grid, card, border and grid bag layouts.
   These queries include container insets and respect explicit sizes and custom
   layout manager overrides. Flow layout supports baseline measurements.
+  [Layout object streams](../tests/compare-awt-layout-serial.sh) preserve
+  `FlowLayout` alignment and baseline settings, `GridLayout` dimensions,
+  `BorderLayout` gaps and `GridBagConstraints` values. Cloning grid bag
+  constraints retains subclass fields and copies the insets independently.
+  [Canvas streams](../tests/compare-awt-canvas-serial.sh) preserve references
+  from multiple `BorderLayout` constraints to the same `Canvas`. They include
+  component bounds, explicit sizes, name, visibility, enabled and focus
+  settings, colors, font, orientation and serializable event listeners.
+  Restored canvases start detached from the display. The JDK 21 and 25
+  comparison covers custom canvas subclasses and listeners shared across
+  component, hierarchy and mouse wheel registrations. Attached popup menus
+  and peer fonts are omitted. Other component types and supporting objects
+  such as custom cursors can still require additional stream support.
+  [Control streams](../tests/compare-awt-control-serial.sh) preserve label
+  text and alignment, button action commands, checkbox state, shared groups
+  and serializable action and item listeners. Reading a `Label`, `Button`
+  or `Checkbox` in headless mode throws `HeadlessException`. The WebSocket
+  client displays `Label.LEFT`, `CENTER` and `RIGHT` using CSS text alignment.
+  [Browser controls](../tests/fixtures/BrowserControls.java) use native HTML
+  radio inputs for grouped checkboxes. The server assigns the group ID
+  during rendering, so restored groups and changes via `setCheckboxGroup`
+  use the current session's IDs.
+  [Container and panel streams](../tests/compare-awt-panel-serial.sh)
+  rebuild the parent and sibling links in child order without firing
+  addition events. Layout constraints keep references to the restored
+  children. Container listeners and serializable focus traversal policies
+  retain shared references. The stream records focus cycle roots, policy
+  providers and implicit down-cycle traversal. Native lightweight dispatchers
+  are omitted. Each child and layout manager needs its own stream support.
+  [Browser layout tests](../tests/fixtures/BrowserLayouts.java) exercise
+  the restored settings before display and after a change in orientation.
   Explicit `doLayout()` and `layoutContainer()` calls assign child bounds
   for flow, grid, border, card and grid bag layouts even before display and in
   headless mode. Grid bag placement records the origin, dimensions and weights
@@ -657,6 +689,34 @@ defaults to loopback without authentication or TLS.
   native CSS decorations, with a dotted fallback for gray. Line offsets
   can differ from Java2D. Native editors and lists share one CSS decoration
   style and prefer the input method underline when both are set.
+  For `TextAttribute.FOREGROUND` and `BACKGROUND`, HTML captions accept
+  `Color` values including alpha. They leave the control's colors intact.
+  Native editors and lists apply the colors to the entire control.
+  `SWAP_COLORS` uses the component foreground when the font omits it,
+  falling back to black when neither supplies a color. Without an explicit
+  font background, the server chooses black or white text using the same
+  brightness threshold as `TextLayout`.
+  Labels, buttons and checkboxes accept two-color `GradientPaint` for
+  foreground and background. Coordinates start at the upper left of the
+  caption before the font transform. Cyclic gradients reflect at both
+  endpoints. Coincident endpoints use the first color. Text remains
+  selectable where the control permits it. Forced colors use native text
+  colors. Native editors and lists use the first gradient color.
+  CSS interpolation of translucent colors and wrapped captions can differ
+  from Java2D.
+  `LinearGradientPaint` and `RadialGradientPaint` use SVG backgrounds
+  with the Java stops, opacity, color space, cycle method and transform.
+  Radial focus points are constrained inside the circle as in the software
+  renderer. The text remains in HTML. The browser interpolates between
+  stops and can round colors differently from the Java2D lookup table.
+  Gradients with non-finite geometry or more than 65,536 stops are skipped.
+  `TexturePaint` on labels, buttons and checkboxes repeats an ARGB image
+  over the text or its background. The browser uses the anchor rectangle
+  relative to the caption. Negative dimensions mirror the tile. Each render
+  samples the current image, including changes to a subimage. Tile images
+  are limited to 4096 pixels per side. Zero-size anchors and non-finite
+  coordinates skip the texture. Native editors, lists and forced colors
+  retain their ordinary colors.
   For transformed fonts the browser
   reports unscaled widths and line metrics in 1/64 CSS pixel units. The
   server applies the transform and superscript offset before rounding.
@@ -878,8 +938,33 @@ image priority, reversed image regions, area copies, XOR and screen queries.
   relative to the baseline. Superscripts and subscripts shift the lines
   while preserving their thickness. Inline graphics use their own ascent
   and descent for decoration metrics.
+- [Font object streams](../tests/compare-font-serial.sh) store the logical
+  name, style, integer size, point size and serializable text attributes.
+  Reading a font reopens the face on the server. Streams do not embed font
+  files. The JDK comparison checks plain font bytes and reads styled fonts
+  in both directions, including transforms, tracking, width, weight, posture,
+  kerning and color. The [browser test](../tests/fixtures/BrowserStyles.java)
+  compares text bounds before and after a round trip.
 - [Font properties](../tests/compare-font-properties.sh) include decoding, style and size derivation, transforms and text attributes. `Font.getTransform()` combines the explicit matrix with `TextAttribute.WIDTH` and up to seven levels of superscript or subscript. String bounds, line metrics, glyph vectors and `TextLayout` use the derived font transform. [Mixed-style text](../tests/compare-font-styled-runs.sh) preserves width and baseline shifts for each font run. Integer advances use font hints when available. [Software text rendering](../tests/compare-graphics-text.sh) applies the transform to glyph outlines. Rotated runs in mixed-style layouts and HTML control styling do not yet apply all font transforms. [Text measurement](../tests/compare-font-measure.sh) accepts strings, character arrays and character iterators. Font fallback, localized names and transformed metrics can differ from a desktop JVM.
   `Font.getStringBounds` measures a substring independently of surrounding text.
+  Fonts retain numeric `WEIGHT` and `POSTURE` values across size and transform
+  changes. Deriving an explicit style resets both values. Face selection and
+  browser controls use the resulting bold and italic flags.
+  [Font derivation](../tests/compare-font-derive.sh) treats an identity
+  transform as a reset. A reset font compares equal to its untransformed
+  counterpart and has the same hash code. When an explicit scale and a
+  width adjustment cancel, `isTransformed()` still returns true. As in
+  OpenJDK 21 and 25, `deriveFont(int)` uses the rounded point size of a
+  plain font until its attributes are initialized. After `getAttributes()`
+  it preserves the fractional size, including across serialization.
+  [Attribute replacement](../tests/compare-font-defaults.sh) distinguishes
+  an absent key from a supplied null or invalid value. Resetting an underline,
+  kerning or ligature setting clears its layout effect. The explicitly defined
+  key remains in `getAttributes()` with a null value, including after an object
+  stream round trip. When a map supplies `TextAttribute.FONT`, `Font.getFont`
+  merges secondary attributes such as kerning and ligatures. `TextLayout`
+  takes these shaping settings from the explicit font and still applies the
+  run's paint and decorations.
   `Font.canDisplayUpTo` scans a character iterator from the requested position
   and leaves it at the first unsupported character or after a surrogate lookahead.
   `Font.createGlyphVector` traverses the iterator from `first()` to `DONE`.
@@ -981,6 +1066,16 @@ image priority, reversed image regions, area copies, XOR and screen queries.
 - [Area copies](../tests/compare-graphics-copy-area.sh) handle overlapping rectangles. [XOR mode](../tests/compare-graphics-xor.sh) operates on RGB values. Exact behavior on indexed and translucent surfaces remains unverified.
 - [Multi-stop paints](../tests/compare-awt-gradient.sh) support linear and radial paint contexts, all three cycle methods, sRGB and linear RGB, transformed bounds and off-center focus. The rasterizer samples in gradient space. Pixel rounding can differ near stop boundaries. [`Graphics2D.setPaint`](../tests/compare-graphics-paint.sh) installs gradients, textures and custom paints for server-side and headless drawing. The renderer requests one raster per horizontal span and reads it from (0, 0). Custom contexts receive the image bounds as device bounds. For lines, paths, polygons and text, the image bounds also serve as approximate user bounds.
 - [`FontMetrics`](../tests/compare-font-metrics.sh) uses the software font backend. String and maximum character bounds delegate to the font with the supplied graphics context. The maximum advance uses the full server-side face, including for HTML controls.
+  [Object streams](../tests/compare-font-serial.sh) preserve the inherited
+  `font` field of application-defined `FontMetrics` subclasses, including
+  null and shared references. Metrics from `Graphics.getFontMetrics()`
+  use the OpenJDK `FontDesignMetrics` stream format. Reading the stream
+  restores the transform and the two boolean settings for antialiasing and
+  fractional metrics. More specific hints such as LCD modes reduce to a
+  boolean, as in OpenJDK. The reader measures the font again on the server.
+  [Displayed HTML controls](../tests/fixtures/BrowserStyles.java) use a
+  JavaWC-specific metrics class. Its streams retain the font and discard
+  measurements cached by the original page.
 - [`MediaTracker`](../tests/compare-media-tracker.sh) tracks image readiness, errors and removal by ID. A wait for pending asynchronous work from a custom provider throws `UnsupportedOperationException`.
 - [`Toolkit`](../tests/compare-awt-toolkit.sh) supports image loading, caching and font queries. Image preparation is synchronous. Property lookup covers common English key names with a caller-supplied fallback.
   [Desktop properties](../tests/fixtures/AwtDesktopPropertiesProbe.java)
@@ -991,10 +1086,19 @@ image priority, reversed image regions, area copies, XOR and screen queries.
   Unknown properties return null. Headless dynamic layout methods throw
   `HeadlessException` and the corresponding desktop property returns null.
 - [`Graphics2D.hit`](../tests/compare-graphics-shapes.sh) tests a device-space rectangle against a transformed path independently of the drawing clip. With `onStroke` enabled, it applies the current stroke in user space first. The same comparison covers `drawPolygon(Polygon)`, `fillPolygon(Polygon)` and raised and recessed rectangles drawn with `draw3DRect` and `fill3DRect`.
-- [`Polygon`](../tests/compare-awt-polygon.sh) supports mutable vertex arrays, bounds, containment, intersections and transformed paths. A path iterator captures the vertices when created.
+- [`Polygon`](../tests/compare-awt-polygon.sh) supports mutable vertex arrays, bounds, containment, intersections and transformed paths. Path iterators read the current vertices and transform on each step.
+  Point and rectangle queries use the cached bounds until `invalidate()`
+  is called after a direct edit to either vertex array.
+  [Shape streams](../tests/compare-awt-shape-serial.sh) preserve the cached
+  rectangle, shared vertex arrays and unused capacity. The comparison also
+  covers `Rectangle` and the float and double implementations of
+  `Rectangle2D`, `Ellipse2D` and `RoundRectangle2D`. The
+  [painting test](../tests/fixtures/BrowserPaintWheel.java) restores and
+  fills a polygon in both headless and browser modes.
 - [`GradientPaint` and `TexturePaint`](../tests/compare-awt-paint.sh) expose paint contexts for two-color gradients and repeated image tiles. The contexts produce packed ARGB rasters. Texture sampling uses nearest neighbors regardless of interpolation hints.
 - [`AlphaComposite`](../tests/compare-alpha-composite.sh) exposes all 12 Porter-Duff rules through `CompositeContext.compose`. Conversion through 8-bit ARGB can introduce rounding differences for premultiplied and custom color models. [`Graphics2D.setComposite`](../tests/compare-graphics-composite.sh) applies the same rules to shapes, text and images. `Graphics.setPaintMode()` restores `SrcOver`. `clearRect` uses the background independently of the composite. Installing a custom `Composite` throws `UnsupportedOperationException`.
-- [`SystemColor`](../tests/compare-system-color.sh) exposes the 26 headless palette colors. Native palette changes and its specialized serialization format are unsupported.
+- [`SystemColor`](../tests/compare-system-color.sh) exposes the 26 headless palette colors. Object streams store the palette index and restore the corresponding constant, even when several entries share the same RGB value. Native palette changes remain unsupported.
+- [Color serialization](../tests/compare-color-serial.sh) preserves packed ARGB values, floating-point components, alpha and shared color spaces. The JDK comparison covers all 26 system colors and the built-in sRGB, linear RGB, gray, CIEXYZ and Photo YCC spaces. The [browser test](../tests/fixtures/BrowserStyles.java) checks color precision, palette identity and gray components after a round trip.
 - [`JobAttributes`](../tests/compare-job-attributes.sh) and [`PageAttributes`](../tests/compare-page-attributes.sh) support their nested attribute constants, range and resolution validation, copying, and locale-dependent paper defaults.
 - [`BasicStroke`](../tests/compare-basic-stroke.sh) constructs solid and dashed outlines. [`Graphics2D.setStroke`](../tests/compare-graphics-stroke.sh) applies these outlines and custom `Stroke` implementations in user coordinates before transformation, clipping and painting. The default stroke and zero-width strokes use the thin-line renderer. Zero-width strokes ignore dash, cap and join settings. The software stroker approximates curves and round caps with polygons. Outlines exceeding its complexity limit throw `UnsupportedOperationException`.
 - [`Color.createContext`](../tests/compare-awt-contexts.sh) returns a solid ARGB paint context. Applications can supply their own `Composite`, `CompositeContext`, `PrintGraphics` and `PrintJob` implementations. This does not add a native print dialog or automatic installation of custom composites on `Graphics2D`.
@@ -1018,7 +1122,8 @@ image priority, reversed image regions, area copies, XOR and screen queries.
 - [Transformed baselines](../tests/compare-font-layout.sh) use the rotation and translation of each font in visual order. `TextLayout.getLayoutPath()` returns a cached path that maps advance and perpendicular offset to user coordinates and back. At a bend, `pathToPoint` uses the preceding flag to choose a segment. Hit testing, caret positions, selections, decorations and glyph placement share the same baseline. Each directional run applies the font translation separately. A component with zero advance contributes no segment. For an entirely zero-width line the first component's baseline transform maps coordinates directly. For folded baselines, `pointToPath` projects onto each transformed segment and chooses the nearest point. A distance tie favors the later segment. The [layout comparison](../tests/fixtures/FontLayoutProbe.java) covers overlapping and separated parallel runs on horizontal, vertical and oblique axes. The [browser test](../tests/fixtures/BrowserStyles.java) checks hit testing after a half turn and quarter turns with and without advance. As in OpenJDK 25, `TextLayout.isVertical()` returns false even for a rotated baseline.
 - [Horizontal text selection](../tests/compare-font-layout.sh) uses visual caret order to recover UTF-16 ranges, including distinct offsets at the same horizontal position. `TextLayout.hitTestChar` takes the point’s height, run size, slant and optional horizontal bounds into account. Carets and both logical and visual highlights return independent, mutable `GeneralPath` objects with even-odd winding. Highlights follow the visual order of the two carets in each directional span. They clip slanted edges to the supplied rectangle and extend to its edges at line ends. The [browser comparison](../tests/fixtures/BrowserStyles.java) checks these operations in the server-side layout engine.
 - `GraphicAttribute` supports custom subclasses, bounds, outlines and justification information. `ImageGraphicAttribute` draws an image relative to its origin. `ShapeGraphicAttribute` fills or strokes a shape, using its original bounds for layout. Drawing uses the existing `Graphics2D` shape support. [Inline graphics](../tests/compare-font-replacement.sh) use `TextAttribute.CHAR_REPLACEMENT` in a map or attributed iterator. Each replaced UTF-16 unit contributes its own advance, bounds, outline and draw callback. Text measurement and line breaking use the replacement width. The [browser drawing example](../tests/fixtures/BrowserPaintWheel.java) also checks repeated shape replacements in headless mode.
-- `TransformAttribute` copies affine transforms on construction and retrieval. A null or identity transform compares equal to `TransformAttribute.IDENTITY`. Its custom Java serialization format is unavailable.
+- `TransformAttribute` copies affine transforms on construction and retrieval. A null or identity transform initially compares equal to `TransformAttribute.IDENTITY`. As in the JDK, writing the attribute materializes an identity matrix on the original object, which can change its `isIdentity()` result. Reading an identity transform attribute returns `TransformAttribute.IDENTITY`. [Stream comparisons](../tests/compare-transform-serial.sh) check the serialized bytes and cross-read `AffineTransform`, `TransformAttribute`, `TextAttribute` and `AttributedCharacterIterator.Attribute` with the JDK. Attribute keys resolve to their canonical instances so lookups by identity still work.
+- [`NumericShaper`](../tests/compare-numeric-shaper.sh) supports fixed digit conversion for all 37 ranges. Contextual shapers copy the supplied ranges and use the JDK's selection order for overlapping scripts. The most recent range is cached within a shaping call. [Object streams](../tests/compare-numeric-serial.sh) retain the fixed shaping range and the legacy mask. As in the JDK, writing an enum-based shaper updates `getRanges()`. Restored contextual shapers use the 19 ranges representable in the integer API. A restored fixed shaper can still produce digits such as N’Ko even when `getRangeSet()` is empty.
 - `GlyphMetrics` stores horizontal or vertical advances, side bearings, glyph type and an independent copy of the supplied bounds. [Horizontal glyph vectors](../tests/compare-font-glyphs.sh) return physical glyph metrics and validate glyph indices. Per-glyph justification information is null.
 - `GlyphVector` supports reading glyph codes, character indices and positions in bulk, including the final position after the last glyph. `GlyphJustificationInfo` validates and stores grow and shrink limits. The built-in layout currently applies its own spacing rules.
 - `RectangularShape` exposes the frame, extrema and center. Rectangles support point and region tests, outcodes, expansion, and intersection and union with separate or shared destinations. `Rectangle2D.intersectsLine` accepts four coordinates or a `Line2D`. Built-in rectangles support cloning, equality and hashing.
@@ -1051,6 +1156,8 @@ image priority, reversed image regions, area copies, XOR and screen queries.
 - `ImageIO` recompilation requirements: older Wasm applications must be recompiled to use custom PNG/BMP palettes, and older Java 8 Wasm modules must be recompiled for explicit PNG readers to ignore RGB transparency keys.
 - Incomplete `ImageIO`, image, and BMP features: other destination type requests, cross-type transfers other than 24-bit uncompressed BMP, direct construction of sample models and their `DataBuffer` operations, embedded color profiles, out-of-range offsets in partial reads, two-component JPEG output, TIFF writes with fewer bands, integration of TIFF metadata with file codecs, BMP write bands, and progressive reads for JPEG and GIF remain incomplete.
 - GIF codec: writes single-frame GIFs only, treats alpha below 255 as transparent, reduces truecolor input to at most 256 palette entries, and may alter other GIF metadata; without image metadata or an explicit progressive mode, heights 2 through 4 use sequential rows to avoid pixel loss in OpenJDK readers; on reads with a positive start pass, JavaWC still reads all rows whereas OpenJDK leaves them untouched.
+- PNG metadata trees expose the image header, palette (`PLTE`), transparency (`tRNS`) and physical pixel dimensions (`pHYs`). Passing the reader's metadata to the PNG writer preserves the density and unit even when changing interlacing. The writer copies compatible grayscale and RGB color keys and uses the output image's palette for indexed color. It omits [incompatible color keys](ISSUES_OpenJDK.md#png-incompatible-trns) to keep the output readable. Editing via `mergeTree` remains unsupported.
+- PNG readers expose `tEXt`, `iTXt` and `zTXt` in both metadata trees and preserve them when writing with reader metadata. Java 8 reads text before the first `IDAT` only. Every target release limits each compressed text payload to [256 KiB after inflation](ISSUES_OpenJDK.md#png-text-limit), including Java 21. This is a per-entry limit. The total size of a metadata tree still depends on the number and size of its entries.
 - PNG codec: noninterlaced PNG (along with BMP, WBMP, and TIFF) ignores `setSourceProgressivePasses` ranges; selecting only the red band from RGB succeeds on Java 8 while Java 11, 17, 21, and 25 reproduce OpenJDK's `IIOException` (compatibility choice pending).
 - JPEG codec: four-component CMYK/YCCK JPEG input is accepted on Java 8 like OpenJDK 11 and later (unprofiled RGB access uses simple CMYK conversion); on 565/555 full-permutation band reads where a green sample exceeds 31 and moves to a five-bit slot, JavaWC keeps the source widths for that pixel unlike OpenJDK 25's inconsistent output for green set to 32.
 - BMP codec limits and compatibility: V5 `LINK` profiles do not open linked paths (using default sRGB) and direct-color numeric type 4 (`MBED`) images lack embedded ICC conversion; the BMP writer preserves sample depths only through 24 bits, emitting 24-bit BGR for opaque 32-bit RGB and BGR sources; and 52- and 56-byte header extensions and valid RLE4/RLE8 streams rejected by OpenJDK 8u514 are accepted on Java 8 like later JDKs.

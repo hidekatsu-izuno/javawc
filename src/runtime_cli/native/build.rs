@@ -74,20 +74,23 @@ fn select(module: &Module, servlet: bool, wasm: &[u8]) -> Result<Vec<u8>> {
             .iter(&mut store)
             .any(|(m, n, _)| imports.contains(&(m, n))) as u8;
     }
+    if !servlet && plan[SYSTEM] != 0 {
+        let exit = plan[PROCESS_EXIT] != 0;
+        for (slot, register) in plan[SYSTEM_START..SERVICES]
+            .iter_mut()
+            .zip(core_host::SYSTEM_GROUPS)
+        {
+            let mut group = Linker::new(engine);
+            register(&mut group, exit)?;
+            *slot = group
+                .iter(&mut store)
+                .any(|(m, n, _)| imports.contains(&(m, n))) as u8;
+        }
+    }
     // Check the selected imports before invoking the native linker.
     if servlet {
         let mut linker = Linker::new(engine);
-        archive::link_base(&mut linker, binary_servlet::runtime)?;
-        for (slot, register) in plan[SERVICES..].iter().zip(archive::services()) {
-            if *slot != 0 {
-                register(
-                    &mut linker,
-                    binary_servlet::runtime,
-                    None,
-                    binary_servlet::exchange,
-                )?;
-            }
-        }
+        link_servlet_services(&mut linker, &archive::select(&plan, SERVICES))?;
         binary_servlet::link_servlet(&mut linker)?;
         let (host, _) = binary_servlet::Host::prepare(
             archive::Runtime::new(&[], &[], Vec::new(), None),
@@ -110,20 +113,13 @@ fn select(module: &Module, servlet: bool, wasm: &[u8]) -> Result<Vec<u8>> {
         )?;
     } else {
         let mut linker = Linker::new(engine);
-        archive::link_base(&mut linker, core_host::runtime)?;
-        for (slot, register) in plan[SERVICES..].iter().zip(archive::services()) {
-            if *slot != 0 {
-                register(
-                    &mut linker,
-                    core_host::runtime,
-                    (plan[COMMAND_HOST] != 0).then_some(core_host::wasi),
-                    |_| None,
-                )?;
-            }
-        }
-        if plan[SYSTEM] != 0 {
-            core_host::link_system(&mut linker, plan[PROCESS_EXIT] != 0)?;
-        }
+        link_command(
+            &mut linker,
+            &archive::select(&plan, SERVICES),
+            &systems(&plan),
+            plan[PROCESS_EXIT] != 0,
+            plan[COMMAND_HOST] != 0,
+        )?;
         verify(
             linker,
             module,
@@ -142,33 +138,20 @@ fn verify<T: 'static>(
     runtime: fn(&mut T) -> &mut archive::Runtime,
     wasi: Option<fn(&mut T) -> &mut wasmtime_wasi::p1::WasiP1Ctx>,
 ) -> Result<()> {
-    for helper in helpers(module) {
-        match helper {
-            Helper::Registry => {
-                for import in module
-                    .imports()
-                    .filter(|i| i.module() == foreign_upcalls::MODULE)
-                {
-                    linker.func_new(
-                        import.module(),
-                        import.name(),
-                        import.ty().unwrap_func().clone(),
-                        |_, _, _| unreachable!(),
-                    )?;
-                }
-            }
-            Helper::Function { name, .. } => {
-                let import = module
-                    .imports()
-                    .find(|i| i.module() == MODULE && i.name() == name)
-                    .unwrap();
-                linker.func_new(
-                    MODULE,
-                    name,
-                    import.ty().unwrap_func().clone(),
-                    |_, _, _| unreachable!(),
-                )?;
-            }
+    // Each import already carries its exact signature. Avoid searching the
+    // entire module again for every helper or every registry function.
+    for import in module.imports() {
+        if import.module() == foreign_upcalls::MODULE
+            || (import.module() == MODULE && helper_export(import.name()).is_some())
+        {
+            let ty = import.ty();
+            let signature = ty.func().context("native helper must be a function")?;
+            linker.func_new(
+                import.module(),
+                import.name(),
+                signature.clone(),
+                |_, _, _| unreachable!(),
+            )?;
         }
     }
     // Ordinary Wasm uses per-store class state and dispatch imports.
@@ -324,11 +307,16 @@ pub(crate) fn build(wasm: &[u8], output: &Path) -> Result<()> {
     fs::copy(&executable, &staged).context("copying native executable")?;
     fs::rename(&staged, output).with_context(|| format!("publishing {}", output.display()))?;
     eprintln!(
-        "{}: {} bytes, {} of {} archive service groups, {} host",
+        "{}: {} bytes, {} of {} archive service groups, {} of {} system groups, {} host",
         output.display(),
         fs::metadata(output)?.len(),
         plan[SERVICES..].iter().filter(|v| **v != 0).count(),
         archive::SERVICE_COUNT,
+        plan[SYSTEM_START..SERVICES]
+            .iter()
+            .filter(|v| **v != 0)
+            .count(),
+        core_host::SYSTEM_GROUPS.len(),
         if servlet {
             "servlet"
         } else if plan[COMMAND_HOST] != 0 {

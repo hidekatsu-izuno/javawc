@@ -381,6 +381,16 @@ pub(super) fn partition(bytes: &[u8], mut plan: Plan) -> Result<Output> {
         if let Some(map) = &traces
             && !frames.is_empty()
         {
+            let mut initialization = stack_trace::InitializationFrames::default();
+            if !map.initialization.packages.is_empty() {
+                for package in stack_trace::traced_packages(&frames) {
+                    if let Some(module) = map.initialization.packages.get(package) {
+                        initialization
+                            .packages
+                            .insert(package.to_owned(), module.clone());
+                    }
+                }
+            }
             custom(
                 &mut lib,
                 stack_trace::SECTION,
@@ -388,7 +398,7 @@ pub(super) fn partition(bytes: &[u8], mut plan: Plan) -> Result<Output> {
                     &frames,
                     map.loader.as_deref(),
                     &Default::default(),
-                    &Default::default(),
+                    &initialization,
                 )?,
             );
         }
@@ -449,7 +459,13 @@ pub(super) fn partition(bytes: &[u8], mut plan: Plan) -> Result<Output> {
                 app.section(&passive);
             }
             Payload::CustomSection(s) if s.name() == stack_trace::SECTION => {
-                let map = traces.as_ref().unwrap();
+                let map = traces.as_mut().unwrap();
+                if !map.initialization.packages.is_empty() {
+                    let traced = stack_trace::traced_packages(&map.frames);
+                    map.initialization
+                        .packages
+                        .retain(|p, _| traced.contains(p.as_str()));
+                }
                 custom(
                     &mut app,
                     stack_trace::SECTION,

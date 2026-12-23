@@ -410,11 +410,22 @@ impl Matcher {
     }
 }
 
-pub(super) fn link<T: 'static>(
-    linker: &mut Linker<T>,
-    runtime: fn(&mut T) -> &mut super::Runtime,
-) -> Result<()> {
-    dfa::link(linker, runtime)?;
+pub(super) const fn services<T: 'static>() -> &'static [super::Service<T>] {
+    &[
+        |l, r, _, _| dfa::link(l, r),
+        |l, _, _, _| scanner::link(l),
+        |l, _, _, _| compact_match(l),
+        |l, _, _, _| split_string(l),
+        |l, _, _, _| pattern(l),
+        |l, _, _, _| matcher_ops(l),
+        |l, _, _, _| names_and_offsets(l),
+        |l, _, _, _| replace_ops(l),
+        |l, _, _, _| quote_op(l),
+        |l, _, _, _| split_op(l),
+    ]
+}
+
+fn compact_match<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
     linker.func_wrap(
         MODULE,
         Import::RegexCompactMatch.name(),
@@ -444,6 +455,10 @@ pub(super) fn link<T: 'static>(
     )?;
     // Old images have no Java release argument. As with SniRegexCompile,
     // use the latest supported Java tables. Keep the nullable error ABI.
+    Ok(())
+}
+
+fn split_string<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
     linker.func_wrap(
         MODULE,
         Import::SplitString.name(),
@@ -460,6 +475,10 @@ pub(super) fn link<T: 'static>(
             split_program(caller, &program, input, limit, false, result, string).map(Some)
         },
     )?;
+    Ok(())
+}
+
+fn pattern<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
     linker.func_wrap(MODULE, Import::RegexCompile.name(), compile::<T>)?;
     linker.func_wrap(
         MODULE,
@@ -473,6 +492,10 @@ pub(super) fn link<T: 'static>(
             }
         },
     )?;
+    Ok(())
+}
+
+fn matcher_ops<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
     linker.func_wrap(
         MODULE,
         Import::RegexState.name(),
@@ -601,6 +624,10 @@ pub(super) fn link<T: 'static>(
             })
         },
     )?;
+    Ok(())
+}
+
+fn names_and_offsets<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
     linker.func_wrap(
         MODULE,
         Import::RegexOffsets.name(),
@@ -621,10 +648,22 @@ pub(super) fn link<T: 'static>(
         },
     )?;
     linker.func_wrap(MODULE, Import::RegexNames.name(), names::<T>)?;
+    Ok(())
+}
+
+fn replace_ops<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
     linker.func_wrap(MODULE, Import::RegexReplace.name(), replace::<T>)?;
+    Ok(())
+}
+
+fn quote_op<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
     linker.func_wrap(MODULE, Import::RegexQuote.name(), quote::<T>)?;
+    Ok(())
+}
+
+fn split_op<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
     linker.func_wrap(MODULE, Import::RegexSplit.name(), split::<T>)?;
-    scanner::link(linker)
+    Ok(())
 }
 
 fn compile<T>(

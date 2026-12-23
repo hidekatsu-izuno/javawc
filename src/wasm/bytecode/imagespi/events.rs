@@ -112,6 +112,7 @@ pub(super) fn emit<R: Read + Seek>(
             c.extend([W::End, W::End]);
         }
         threads::store(codec, 0, 16, W::I32Const(0), c);
+        threads::store(codec, 0, 17, NIL, c);
         threads::store(codec, 0, 13, W::RefNull(RefType::EXTERNREF.heap_type), c);
         c.push(W::End);
     }

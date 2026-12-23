@@ -137,10 +137,38 @@ pub(super) fn bootstrap_site<R: Read + Seek>(
         result: Some(kind),
     };
     let mut resolution = Resolution::default();
-    let result = bootstrap::emit(caller, &file, &site, linker, &mut resolution, true).map(|_| true);
-    // finish converts a linkage failure to an unconditional cached throw.
-    // Other compilation errors still propagate to the caller.
-    let always_throws = result.is_err();
+    // Resolve static arguments before reporting a malformed metafactory
+    // call. Dynamic arguments must still use the actual bootstrap method.
+    use super::lambda::{self, Bootstrap};
+    let plan = if lambda::is_bootstrap(&site) {
+        lambda::bootstrap(&file, &site, linker.classes.target_release())?
+    } else {
+        Bootstrap::Dynamic
+    };
+    let fails = matches!(plan, Bootstrap::WrongArity | Bootstrap::Invalid(..));
+    let result = match plan {
+        Bootstrap::WrongArity => reject_arity(caller, &file, &site, linker, &mut resolution),
+        Bootstrap::Invalid(kind, message) => {
+            stage_arguments(caller, &file, site.arguments, linker, &mut resolution).map(|_| {
+                let class = linker.exception(kind);
+                if let Some(message) = message {
+                    exceptions::throw_new_with_message(
+                        class,
+                        W::Call(super::concat::word(&message, linker)),
+                        &mut resolution.code,
+                    );
+                } else {
+                    resolution.code.extend(exceptions::throw_new(class));
+                }
+                true
+            })
+        }
+        Bootstrap::Dynamic => {
+            bootstrap::emit(caller, &file, &site, linker, &mut resolution, true).map(|_| true)
+        }
+        Bootstrap::Direct => unreachable!("direct lambda has no bootstrap task"),
+    };
+    let always_throws = fails || result.is_err();
     let (signature, body) = finish(kind, signature, site, resolution, result, linker)?;
     Ok((signature, body, always_throws))
 }
@@ -160,6 +188,40 @@ fn require_concat_value<R: Read + Seek>(
     code.push(W::End);
 }
 
+fn reject_arity<R: Read + Seek>(
+    caller: u32,
+    file: &ClassFile,
+    site: &DynamicCall<'_>,
+    linker: &mut Linker<R>,
+    resolution: &mut Resolution,
+) -> Result<bool> {
+    stage_arguments(caller, file, site.arguments, linker, resolution)?;
+    let count = site.arguments.len();
+    let message = if site.bootstrap.name == "makeConcatWithConstants" {
+        "cannot build collector".to_owned()
+    } else {
+        let mut args = vec!["Object"; 3 + count];
+        if count <= 6 {
+            args[..3].copy_from_slice(&["Lookup", "String", "MethodType"]);
+        }
+        let params = if super::lambda::is_bootstrap(site) {
+            "Lookup,String,MethodType,MethodType,MethodHandle,MethodType"
+        } else {
+            "Lookup,String,MethodType"
+        };
+        format!(
+            "cannot convert MethodHandle({params})CallSite to ({})Object",
+            args.join(",")
+        )
+    };
+    exceptions::throw_new_with_message(
+        linker.exception(Builtin::WrongMethodTypeException),
+        W::Call(super::concat::word(&message, linker)),
+        &mut resolution.code,
+    );
+    Ok(true)
+}
+
 // Resolve every bootstrap argument before running user toString methods.
 // The cached value belongs to the instruction, while nested dynamic constants
 // retain the independent resolution state of their constant pool entries.
@@ -172,26 +234,7 @@ fn concat_constants<R: Read + Seek>(
     resolution: &mut Resolution,
 ) -> Result<bool> {
     if super::concat::wrong_arity(site) {
-        stage_arguments(caller, file, site.arguments, linker, resolution)?;
-        let count = site.arguments.len();
-        let message = if count == 0 {
-            "cannot build collector".to_owned()
-        } else {
-            let mut args = vec!["Object"; 3 + count];
-            if count <= 6 {
-                args[..3].copy_from_slice(&["Lookup", "String", "MethodType"]);
-            }
-            format!(
-                "cannot convert MethodHandle(Lookup,String,MethodType)CallSite to ({})Object",
-                args.join(",")
-            )
-        };
-        exceptions::throw_new_with_message(
-            linker.exception(Builtin::WrongMethodTypeException),
-            W::Call(super::concat::word(&message, linker)),
-            &mut resolution.code,
-        );
-        return Ok(true);
+        return reject_arity(caller, file, site, linker, resolution);
     }
     let signature = linker.signature(&site.descriptor)?;
     let params = signature.params.len();

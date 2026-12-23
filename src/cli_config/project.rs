@@ -1,6 +1,10 @@
 //! Project settings shared by init, dependency resolution and CLI defaults.
 mod builder;
 mod incremental;
+mod init;
+pub(crate) use init::init;
+mod install;
+pub(crate) use install::install;
 mod resolver;
 pub(crate) use builder::{aot, build, compile_sources};
 
@@ -13,13 +17,20 @@ use std::{
     env,
     ffi::OsString,
     fmt,
-    fs::OpenOptions,
-    io::Write,
     path::{Path, PathBuf},
     process::ExitCode,
 };
 
 const FILE: &str = "jwc.config.json";
+const LONG_FILE: &str = "javawc.config.json";
+
+pub(super) fn default_config() -> PathBuf {
+    if !Path::new(FILE).exists() && Path::new(LONG_FILE).exists() {
+        LONG_FILE.into()
+    } else {
+        FILE.into()
+    }
+}
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -75,8 +86,68 @@ pub(super) struct Dependency {
 
 // MapAccess preserves declaration order, including duplicate keys which a
 // round trip through serde_json::Value would otherwise silently overwrite.
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub(super) struct Dependencies(pub Vec<(String, Dependency)>);
+
+impl super::Config {
+    // Apply project-wide exclusions before separating the application, test
+    // and processor graphs. The resolver propagates root exclusions to children.
+    pub(super) fn apply_exclusions(&mut self) {
+        let mut sections = [
+            &mut self.dependencies,
+            &mut self.peer_dependencies,
+            &mut self.dev_dependencies,
+            &mut self.management,
+        ];
+        for section in &sections {
+            for (key, dep) in &section.0 {
+                if dep.version == "exclude" {
+                    self.excluded.insert(key.clone());
+                }
+            }
+        }
+        if self.excluded.is_empty() {
+            return;
+        }
+        for section in &mut sections {
+            section.0.retain(|(key, _)| !self.excluded.contains(key));
+        }
+        for section in [
+            &mut self.dependencies,
+            &mut self.peer_dependencies,
+            &mut self.dev_dependencies,
+        ] {
+            for (_, dep) in &mut section.0 {
+                dep.exclusions.extend(self.excluded.iter().cloned());
+            }
+        }
+    }
+}
+
+impl Dependencies {
+    pub(super) fn add_peers(&mut self, peers: Self) -> Result<(), String> {
+        if peers.0.is_empty() {
+            return Ok(());
+        }
+        let declared: HashSet<_> = self.0.iter().map(|(key, dep)| dep.identity(key)).collect();
+        for (key, mut dep) in peers.0 {
+            if declared.contains(&dep.identity(&key)) {
+                return Err(format!(
+                    "{key} appears in both dependencies and peerDependencies"
+                ));
+            }
+            if !matches!(dep.scope, Scope::Compile | Scope::Provided) || !dep.processors.is_empty()
+            {
+                return Err(format!(
+                    "peerDependencies requires provided scope and no processors for {key}"
+                ));
+            }
+            dep.scope = Scope::Provided;
+            self.0.push((key, dep));
+        }
+        Ok(())
+    }
+}
 
 fn component(s: &str) -> bool {
     !s.is_empty()
@@ -164,43 +235,51 @@ impl<'de> Deserialize<'de> for Dependencies {
     }
 }
 
-fn create(dir: &Path) -> Result<(), String> {
-    let name = dir
-        .file_name()
-        .and_then(|v| v.to_str())
-        .filter(|v| component(v))
-        .unwrap_or("app");
-    let template = serde_json::json!({
-        "project": { "name": name, "mainClass": "example.Main" },
-        "dependencies": {},
-        "devDependencies": {},
-        "test": [],
-        "compile": ["--release", "25", "-encoding", "UTF-8"],
-        "jar": [],
-        "wasm": [],
-        "aot": [],
-        "native": [],
-        "build": { "outputDir": "build", "targets": ["aot"] }
-    });
-    let path = dir.join(FILE);
-    let mut output = OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(&path)
-        .map_err(|e| format!("{}: {e}", path.display()))?;
-    writeln!(output, "{template:#}").map_err(|e| format!("{}: {e}", path.display()))
+fn build_dependencies(
+    mut application: Dependencies,
+    dev: Dependencies,
+) -> anyhow::Result<(Dependencies, Dependencies, Vec<String>)> {
+    anyhow::ensure!(
+        application.0.iter().all(|(_, d)| d.processors.is_empty()),
+        "declare annotation processors in devDependencies"
+    );
+    let mut processors = Vec::new();
+    let mut tools = Dependencies::default();
+    for (key, mut dep) in dev.0 {
+        // Combined annotation/processor libraries may need both paths. The
+        // provided scope is never added to the runtime manifest.
+        if dep.scope == Scope::Provided {
+            application.0.push((key.clone(), dep.clone()));
+        }
+        if !dep.processors.is_empty() {
+            processors.append(&mut dep.processors);
+            dep.scope = Scope::Runtime;
+            tools.0.push((key, dep));
+        }
+    }
+    Ok((application, tools, processors))
 }
 
-pub(crate) fn init(mut args: impl Iterator<Item = OsString>) -> Result<ExitCode, String> {
-    if let Some(arg) = args.next() {
-        if arg == "--help" || arg == "-h" {
-            return crate::show_help("Usage: javawc-cli init");
+fn test_dependencies(
+    mut dependencies: Dependencies,
+    mut dev: Dependencies,
+) -> (Dependencies, bool) {
+    // Annotation processors and compile-only annotations never participate
+    // in Java execution, including a regenerated test module.
+    dev.0
+        .retain(|(_, d)| d.processors.is_empty() && d.scope != Scope::Provided);
+    let mut has_dev = !dev.0.is_empty();
+    for (_, dep) in &mut dependencies.0 {
+        if matches!(dep.scope, Scope::Test | Scope::Provided) {
+            dep.scope = Scope::Runtime;
+            has_dev = true;
         }
-        return Err("init does not accept arguments".into());
     }
-    create(&env::current_dir().map_err(|e| e.to_string())?)?;
-    println!("Created {FILE}. Set project.mainClass and dependencies before building.");
-    Ok(ExitCode::SUCCESS)
+    for (_, dep) in &mut dev.0 {
+        dep.scope = Scope::Runtime;
+    }
+    dependencies.0.extend(dev.0);
+    (dependencies, has_dev)
 }
 
 pub(crate) struct TestLibraries {
@@ -215,8 +294,8 @@ pub(crate) struct TestLibraries {
 impl TestLibraries {
     pub(super) fn new(
         file: &Path,
-        mut dependencies: Dependencies,
-        mut dev: Dependencies,
+        dependencies: Dependencies,
+        dev: Dependencies,
         management: Dependencies,
         repositories: Option<Vec<String>>,
         compile: Vec<OsString>,
@@ -226,15 +305,7 @@ impl TestLibraries {
             .parent()
             .ok_or("missing project directory")?
             .to_path_buf();
-        // Annotation processors and compile-only annotations never participate
-        // in Java execution, including a regenerated test module.
-        dev.0
-            .retain(|(_, d)| d.processors.is_empty() && d.scope != Scope::Provided);
-        let has_dev = !dev.0.is_empty();
-        for (_, dep) in &mut dev.0 {
-            dep.scope = Scope::Runtime;
-        }
-        dependencies.0.extend(dev.0);
+        let (dependencies, has_dev) = test_dependencies(dependencies, dev);
         Ok(Self {
             root,
             dependencies,
@@ -268,7 +339,7 @@ impl TestLibraries {
         let jar = module.with_extension("jar");
         if !jar.is_file() {
             return Err(format!(
-                "test with devDependencies requires {}. Build the project first",
+                "test with additional dependencies requires {}. Build the project first",
                 jar.display()
             ));
         }
@@ -304,7 +375,7 @@ mod tests {
         let temp = tempfile::tempdir().unwrap();
         let root = temp.path().join("sample");
         std::fs::create_dir(&root).unwrap();
-        create(&root).unwrap();
+        init::create(&root, None, false).unwrap();
         let file = root.join(FILE);
         let cfg: super::super::Config =
             serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
@@ -312,7 +383,7 @@ mod tests {
         assert!(cfg.dependencies.0.is_empty());
         assert!(cfg.build.targets.unwrap() == [Target::Aot]);
         std::fs::write(&file, "keep").unwrap();
-        assert!(create(&root).is_err());
+        assert!(init::create(&root, None, false).is_err());
         assert_eq!(std::fs::read_to_string(file).unwrap(), "keep");
     }
 

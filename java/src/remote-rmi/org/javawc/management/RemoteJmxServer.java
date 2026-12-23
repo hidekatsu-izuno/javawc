@@ -5,7 +5,6 @@ import java.net.*;
 import java.rmi.*;
 import java.rmi.dgc.*;
 import java.rmi.server.*;
-import java.security.SecureRandom;
 import java.util.*;
 import javax.management.*;
 import javax.management.remote.*;
@@ -23,10 +22,13 @@ public final class RemoteJmxServer implements AutoCloseable {
     private final String host;
     private final JMXAuthenticator authenticator;
     private final MBeanServerConnection beans;
-    private final SecureRandom random = new SecureRandom();
-    private final Map<Long, String> clients = Collections.synchronizedMap(new HashMap<>());
+    private final ConnectionLeases clients = new ConnectionLeases();
+    private static final ObjID REGISTRY = new ObjID(ObjID.REGISTRY_ID);
+    private static final ObjID DGC = new ObjID(ObjID.DGC_ID);
+    private final ObjID server = new ObjID();
+    private long nextSweep;
+    private boolean pending;
     private final List<Socket> peers = new ArrayList<>();
-    private final long server;
     private volatile boolean closed;
 
     public RemoteJmxServer(InetAddress address, int port, MBeanServerConnection beans,
@@ -41,7 +43,6 @@ public final class RemoteJmxServer implements AutoCloseable {
         this.host = address.getHostAddress();
         this.beans = Objects.requireNonNull(beans);
         this.authenticator = Objects.requireNonNull(authenticator);
-        this.server = nextId();
         if (context == null) {
             this.listener = new ServerSocket(port, 32, address);
         } else {
@@ -59,12 +60,6 @@ public final class RemoteJmxServer implements AutoCloseable {
 
     public int getPort() { return listener.getLocalPort(); }
 
-    private long nextId() {
-        long id;
-        do { id = random.nextLong(); } while (id >= 0 && id <= 2 || id == server || clients.containsKey(id));
-        return id;
-    }
-
     /** Run on an application-owned thread. Closing the listener ends the loop. */
     public void serve() throws IOException {
         while (!closed) serveOnce();
@@ -75,7 +70,12 @@ public final class RemoteJmxServer implements AutoCloseable {
     public void serveOnce() throws IOException {
         Socket socket = null;
         try {
-            listener.setSoTimeout(peers.isEmpty() ? 0 : 20);
+            long now = System.nanoTime();
+            if (pending && now - nextSweep >= 0) {
+                pending = clients.sweep(now);
+                nextSweep = now + 1_000_000_000L;
+            }
+            listener.setSoTimeout(peers.isEmpty() ? (pending ? 1000 : 0) : 20);
             socket = listener.accept();
         } catch (SocketTimeoutException idle) {
             // A persistent connection can have another call waiting.
@@ -111,36 +111,37 @@ public final class RemoteJmxServer implements AutoCloseable {
         clients.clear();
     }
 
-    private Jrmp.Stub stub(long id) {
-        return new Jrmp.Stub(host, getPort(), id, id == server, listener instanceof SSLServerSocket);
+    private Jrmp.Stub stub(ObjID id) {
+        return new Jrmp.Stub(host, getPort(), id, server.equals(id), listener instanceof SSLServerSocket);
     }
 
     Object dispatch(ObjectInputStream in) throws Exception {
-        long id = in.readLong();
-        if (!UID.read(in).equals(new UID((short)0))) throw new NoSuchObjectException("Unknown object");
+        ObjID id = ObjID.read(in);
         int op = in.readInt();
         long method = in.readLong();
-        if (id == ObjID.REGISTRY_ID && method == 4905912898345647071L) {
+        if (REGISTRY.equals(id) && method == 4905912898345647071L) {
             if (op == 1) return new String[]{"jmxrmi"};
             if (op != 2) throw new AccessException("Read-only registry");
             if (!"jmxrmi".equals(in.readObject())) throw new NotBoundException();
             return stub(server);
         }
-        if (id == ObjID.DGC_ID && method == -669196253586618813L) {
+        if (DGC.equals(id) && method == -669196253586618813L) {
             ObjID[] targets = (ObjID[])in.readObject();
-            in.readLong();
+            long sequence = in.readLong();
             if (op == 1) {
                 Lease lease = (Lease)in.readObject();
-                return new Lease(lease.getVMID() == null ? new VMID() : lease.getVMID(), 600000);
+                VMID owner = lease.getVMID() == null ? new VMID() : lease.getVMID();
+                clients.dirty(targets, sequence, owner, System.nanoTime());
+                return new Lease(owner, ConnectionLeases.MILLIS);
             }
             if (op == 0) {
-                in.readObject();
-                in.readBoolean();
+                VMID owner = (VMID) in.readObject();
+                clients.clean(targets, sequence, Objects.requireNonNull(owner), in.readBoolean(), System.nanoTime());
                 return Jrmp.VOID;
             }
         }
         if (op != -1) throw new UnmarshalException("Unknown JRMP operation");
-        if (id == server) {
+        if (server.equals(id)) {
             if (method == -8081107751519807347L) return "1.0";
             if (method != -1089742558549201240L) throw new UnmarshalException("Unknown RMIServer method");
             Object credentials = in.readObject();
@@ -148,16 +149,16 @@ public final class RemoteJmxServer implements AutoCloseable {
             if (subject == null) throw new SecurityException("Authentication failed");
             synchronized (clients) {
                 if (closed) throw new IOException("Server closed");
-                long client = nextId();
-                clients.put(client, "rmi:  " + Long.toUnsignedString(client));
-                return stub(client);
+                pending = true;
+                nextSweep = System.nanoTime();
+                return stub(clients.open(nextSweep));
             }
         }
-        String client = clients.get(id);
+        String client = clients.lookup(id, System.nanoTime());
         if (client == null) throw new NoSuchObjectException("No such connection");
         if (method == -67907180346059933L) return client;
         if (method == -4742752445160157748L) {
-            clients.remove(id);
+            clients.close(id);
             return Jrmp.VOID;
         }
         if (method == 6047668923998658472L) { noSubject(in); return beans.getDefaultDomain(); }

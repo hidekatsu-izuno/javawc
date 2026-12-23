@@ -13,7 +13,7 @@ fallback="$TMPDIR/javawc-aot-$(id -u)"
 javac --release 11 -d "$work/classes" tests/fixtures/FindSpecialProbe.java
 jar cfe "$work/app.jar" FindSpecialProbe -C "$work/classes" .
 java -jar "$work/app.jar" >"$work/reference"
-"$cli" compile "$work/app.jar" -o "$work/app.wasm"
+"$cli" wasm "$work/app.jar" -o "$work/app.wasm"
 
 compare() {
     "$cli" run --allow-dir "" "$@" -- >"$work/actual"

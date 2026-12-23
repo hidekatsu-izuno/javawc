@@ -12,6 +12,7 @@ use crate::wasm::{
 mod graphic;
 mod load;
 mod properties;
+pub(in crate::wasm::bytecode) mod stream;
 pub(super) use properties::{features, matrix_fields, tracking};
 mod measure;
 use measure::{Op as MeasureFont,Input};
@@ -24,9 +25,20 @@ use graphic::Op as Graphic;
 use hints::MapOp;
 use wasm_encoder::RefType;
 const EXT: ValType = ValType::Ref(RefType::EXTERNREF);
-// Name, style, point size, physical face, integer size, transform, attributes, created.
 pub(super) const PATH: &[ValType] = &[EXT];
-pub(super) const FONT: &[ValType] = &[PAYLOAD, ValType::I32, ValType::F32, EXT, ValType::I32, PAYLOAD, PAYLOAD, ValType::I32];
+// Name, style, point size, physical face, integer size, transform, attributes,
+// created, optional weight/posture overrides, defined secondary attributes,
+// and whether the JDK's lazily initialized attribute values are in use.
+pub(super) const FONT: &[ValType] = &[
+    PAYLOAD, ValType::I32, ValType::F32, EXT, ValType::I32, PAYLOAD, PAYLOAD, ValType::I32,
+    ValType::F32, ValType::F32, ValType::I32, ValType::I32,
+];
+const WEIGHT: u32 = 8;
+const POSTURE: u32 = 9;
+const SECONDARY: u32 = 10;
+const HAS_VALUES: u32 = 11;
+// EAttribute bits 8 through 21, from CHAR_REPLACEMENT through LIGATURES.
+const SECONDARY_MASK: i32 = 0x003f_ff00;
 pub(super) const LAYOUT: &[ValType] = &[ValType::I32, EXT];
 // Font, rendering context, validated host run and optional caller-owned int[].
 pub(super) const RUN: &[ValType] = &[PAYLOAD, PAYLOAD, EXT, PAYLOAD];
@@ -68,6 +80,7 @@ pub(in crate::wasm::bytecode) enum Method {
     DefaultContext,
     AttributeNew,
     AttributeIdentity,
+    AttributeResolve,
     AttributeEquals,
     AttributeHash,
     Transform(u32),
@@ -278,6 +291,7 @@ impl Method {
         (FontRenderContext,"getFractionalMetricsHint","()Ljava/lang/Object;")=>Self::Hint(1),
         (TransformAttribute,"<init>","(Ljava/awt/geom/AffineTransform;)V")=>Self::AttributeNew,
         (TransformAttribute,"getTransform","()Ljava/awt/geom/AffineTransform;")=>Self::Transform(0),
+        (TransformAttribute,"readResolve","()Ljava/lang/Object;")=>Self::AttributeResolve,
         (TransformAttribute,"isIdentity","()Z")=>Self::AttributeIdentity,
         (TransformAttribute,"equals","(Ljava/lang/Object;)Z")=>Self::AttributeEquals,
         (TransformAttribute,"hashCode","()I")=>Self::AttributeHash,
@@ -322,6 +336,7 @@ impl Method {
     pub(super) fn access(self, owner: Class) -> u16 {
         match (owner, self) {
             (_, Self::MeasureFont(MeasureFont::Requires)) => PUBLIC | STATIC,
+            (_, Self::AttributeResolve) => crate::java::classfile::PRIVATE,
             (_, Self::Property(op)) => op.access(),
             (GraphicAttribute, Self::Get(0)) => PUBLIC | FINAL,
             (_, Self::Graphic(Graphic::Init)) => PROTECTED,
@@ -927,6 +942,22 @@ impl Method {
                 set(class, 0, code);
                 code.push(W::End);
             }
+            Self::AttributeResolve => {
+                let attribute = Builtin::Desktop(TransformAttribute);
+                field(class, 0, 0, code);
+                code.extend([W::RefIsNull, W::If(BlockType::Result(ValType::I32)), W::I32Const(1), W::Else]);
+                field(class, 0, 0, code);
+                code.extend([
+                    W::Call(virtual_call(TX, "isIdentity", "()Z", linker)?),
+                    W::End,
+                    W::If(BlockType::Result(PAYLOAD)),
+                    W::Call(linker.initialize(class)),
+                    W::GlobalGet(linker.object_constant(attribute, "IDENTITY").index),
+                    W::Else,
+                    W::LocalGet(0),
+                    W::End,
+                ]);
+            }
             Self::AttributeIdentity => {
                 field(class, 0, 0, code);
                 code.push(W::RefIsNull);
@@ -1212,7 +1243,7 @@ fn context_transform<R: Read + Seek>(
     ]);
     Ok(())
 }
-fn copy_transform<R: Read + Seek>(local: u32, linker: &mut Linker<R>, code: &mut Vec<W<'static>>) {
+pub(in crate::wasm::bytecode) fn copy_transform<R: Read + Seek>(local: u32, linker: &mut Linker<R>, code: &mut Vec<W<'static>>) {
     let tx = linker.builtin_instance(TX);
     for i in 0..6 {
         field(tx, i, local, code);

@@ -23,7 +23,6 @@ use super::{
     deployment::{Phase, remember_failure},
     dispatch,
     emit::{cast, get, set},
-    error,
     listeners::AttributeChange,
     parameters::empty_array,
     sessions,
@@ -131,7 +130,7 @@ fn namespace_aliases<R: Read + Seek>(owner: u32, linker: &mut Linker<R>) -> Vec<
         ],
         _ => &[],
     };
-    names
+    let mut aliases: Vec<_> = names
         .iter()
         .map(|field| {
             (
@@ -139,7 +138,21 @@ fn namespace_aliases<R: Read + Seek>(owner: u32, linker: &mut Linker<R>) -> Vec<
                 word(&format!("jakarta.{field}"), linker),
             )
         })
-        .collect()
+        .collect();
+    if linker.classes.builtin(owner) == Some(Builtin::Servlet(Class::RequestImpl)) {
+        let fields: &[&str] = if linker.has_servlet_error_pages() {
+            &abi::SERVLET_ERROR_ATTRIBUTES
+        } else {
+            &["exception"]
+        };
+        for field in fields {
+            aliases.push((
+                word(&format!("javax.servlet.error.{field}"), linker),
+                word(&format!("jakarta.servlet.error.{field}"), linker),
+            ));
+        }
+    }
+    aliases
 }
 
 impl Operation {
@@ -220,9 +233,6 @@ impl Operation {
             ]);
         }
         if linker.classes.builtin(owner) == Some(Builtin::Servlet(Class::RequestImpl)) {
-            if linker.classes.servlet_namespace_remapped() {
-                error::canonical_attribute(NAME, linker, &mut code);
-            }
             if self == Self::Get {
                 dispatch::get_attribute(owner, current, linker, &mut code)?;
             }

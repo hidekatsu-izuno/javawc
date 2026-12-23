@@ -3,6 +3,7 @@ mod carets;
 mod line_break;
 mod pixels;
 mod runs;
+pub(super) use runs::paints;
 use super::*;
 use crate::wasm::{
     archive_runtime::Import,
@@ -250,10 +251,10 @@ impl Method {
                             "()Ljava/util/Map;",
                             l,
                         )?),
-                        LocalTee(5),
-                        Call(font),
-                        LocalGet(2),
+                        LocalSet(5),
                     ]);
+                    runs::select_font(class, 5, 7, font, l, c)?;
+                    c.push(LocalGet(2));
                 }
                 c.push(Call(init));
                 runs::collect(class, font, l, c, &mut locals)?;

@@ -1,6 +1,6 @@
 //! Normalizes the HTTP request path used for Servlet and filter mapping.
 
-use std::borrow::Cow;
+use std::{borrow::Cow, fmt::Write};
 
 use hyper::http::uri::PathAndQuery;
 
@@ -133,6 +133,22 @@ pub(super) fn decode_segment(raw: &str) -> Result<Cow<'_, str>, InvalidTarget> {
 
 fn valid_segment(segment: &str) -> bool {
     !segment.contains(|unit: char| unit.is_control() || matches!(unit, '/' | '\\'))
+}
+
+// Encode only the decoded request directory. The caller-supplied relative
+// target may already contain escapes and a query string.
+pub(super) fn join_directory(directory: &str, path: &str) -> String {
+    let mut joined = String::with_capacity(directory.len() + path.len() + 1);
+    for byte in directory.bytes() {
+        if byte.is_ascii_alphanumeric() || b"-._~!$&'()*+,;=:@/".contains(&byte) {
+            joined.push(char::from(byte));
+        } else {
+            write!(joined, "%{byte:02X}").expect("writing to a String");
+        }
+    }
+    joined.push('/');
+    joined.push_str(path);
+    joined
 }
 
 // The CLI takes a decoded deployment name. Keep URI delimiters out of

@@ -10,7 +10,7 @@ use javawc::{
     },
 };
 use wasmtime::{
-    Caller, ExternType, Func, Instance, Linker, Module, Result, StoreContextMut, Val,
+    Caller, ExternType, Func, Instance, Linker, Result, StoreContextMut, Val,
     error::Context,
 };
 
@@ -183,23 +183,14 @@ fn instantiate_entry<T: 'static>(
     Ok((image, entry))
 }
 
-pub(super) fn bind<T: 'static>(
+pub(super) fn bind<'m, T: 'static>(
     mut store: StoreContextMut<'_, T>,
     state: fn(&mut T) -> &mut Runtime,
     wasi: WasiAccess<T>,
     linker: &mut Linker<T>,
-    module: &Module,
+    imports: impl Iterator<Item = wasmtime::ImportType<'m>>,
 ) -> Result<()> {
-    for import in module.imports().filter(|import| {
-        matches!(
-            import.module(),
-            dynamic_class::BUILTIN_RECEIVER_MODULE
-                | dynamic_class::VIRTUAL_RECEIVER_MODULE
-                | dynamic_class::BUILTIN_DISPATCH_MODULE
-                | dynamic_class::VIRTUAL_DISPATCH_MODULE
-                | dynamic_class::APPLICATION_BUILTIN_DISPATCH_MODULE
-        )
-    }) {
+    for import in imports {
         if linker.try_get_by_import(&mut store, &import)?.is_some() {
             continue;
         }

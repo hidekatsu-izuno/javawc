@@ -144,7 +144,17 @@ impl Kind {
                     && owner == class
                     && matches!(builtin, Some(Builtin::Cdi(BeanMetadata | CdiManager)));
                 if (owner == class && builtin == Some(open_wire::ARRAY_TYPE))
-                    || (self == Self::ReadResolve && builtin == Some(super::platform::ICC_PROFILE))
+                    || (owner == class && builtin == Some(crate::wasm::bytecode::desktop::color::SYSTEM))
+                    || (self == Self::ReadResolve
+                        && matches!(
+                            builtin,
+                            Some(
+                                super::platform::ICC_PROFILE
+                                    | super::platform::TRANSFORM_ATTRIBUTE
+                                    | super::platform::CHARACTER_ATTRIBUTE
+                                    | super::platform::TEXT_ATTRIBUTE
+                            )
+                        ))
                     || enum_set_replacement
                     || resolve
                     || certificate_hook

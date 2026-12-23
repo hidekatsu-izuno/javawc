@@ -18,7 +18,7 @@ for java in "$@"; do
     runtime="$work/wasm-$version"
     mkdir -p "$ref" "$runtime"
     (cd "$ref"; "$java" -Djava.awt.headless=true -jar "$work/app.jar") >"$work/expected"
-    "$cli" compile --java-version "$version" "$work/app.jar" -o "$work/app.wasm"
+    "$cli" wasm --java-version "$version" "$work/app.jar" -o "$work/app.wasm"
     "$cli" run --allow-dir "$runtime::." "$work/app.wasm" >"$work/actual"
     diff -u "$work/expected" "$work/actual"
     files=(mode0.gif mode1.gif mode3.gif clear.gif alpha.gif colors.gif full.gif black.gif)
@@ -27,7 +27,7 @@ for java in "$@"; do
     diff -u "$work/expected" "$work/actual"
     echo "PASS $probe (Java $version)"
     (cd "$ref"; "$java" -Djava.awt.headless=true -jar "$work/palette.jar") >"$work/expected"
-    "$cli" compile --java-version "$version" "$work/palette.jar" -o "$work/palette.wasm"
+    "$cli" wasm --java-version "$version" "$work/palette.jar" -o "$work/palette.wasm"
     "$cli" run --allow-dir "$runtime::." "$work/palette.wasm" >"$work/actual"
     diff -u "$work/expected" "$work/actual"
     (cd "$runtime"; "$java" -Djava.awt.headless=true -jar "$work/palette.jar" check) >"$work/actual"

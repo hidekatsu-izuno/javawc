@@ -5,7 +5,7 @@ use crate::wasm::bytecode::collections;
 use W::*;
 
 const SUPPORT: Builtin = Builtin::Beans(beans::Class::PropertyChangeSupport);
-const SLOT: u32 = 70;
+pub(super) const SLOT: u32 = 70;
 pub(super) const LOCALE: u32 = 85;
 pub(super) const GET_LOCALE: &str = "()Ljava/util/Locale;";
 

@@ -21,6 +21,7 @@ pub(in crate::wasm::bytecode) enum Op {
     Tile(i32),
     ReadTile,
     Count,
+    Metadata,
     Read,
     Rendered,
 }
@@ -130,6 +131,26 @@ pub(super) fn emit<R: Read + Seek>(
         }
         return Ok(vec![PAYLOAD]);
     }
+    if matches!(op, Op::Metadata) {
+        field(class, 12, 0, b);
+        b.extend([
+            literal("png", l),
+            W::Call(l.string_equals()),
+            W::I32Eqz,
+            W::If(BlockType::Empty),
+            W::RefNull(NULL_REF),
+            W::Return,
+            W::End,
+            W::LocalGet(1),
+            W::If(BlockType::Empty),
+        ]);
+        throw(
+            Builtin::by_name("java/lang/IndexOutOfBoundsException").unwrap(),
+            l,
+            b,
+        );
+        b.push(W::End);
+    }
     if matches!(op, Op::Count) {
         field(class, 1, 0, b);
         b.extend([W::RefIsNull, W::If(BlockType::Empty)]);
@@ -191,6 +212,13 @@ pub(super) fn emit<R: Read + Seek>(
             b.extend([W::Return, W::End]);
             slot as i32 - 14
         }
+        Op::Metadata => {
+            field(class, 17, 0, b);
+            b.extend([W::RefIsNull, W::I32Eqz, W::If(BlockType::Empty)]);
+            field(class, 17, 0, b);
+            b.extend([W::Return, W::End]);
+            crate::wasm::archive_runtime::image_storage::PNG_HEADER
+        }
         Op::Tile(axis) => axis,
         Op::Count => 0,
         Op::Read => return read(class, l, b),
@@ -209,6 +237,9 @@ pub(super) fn emit<R: Read + Seek>(
         W::LocalSet(1),
     ]);
     check_result(1, l, b);
+    if matches!(op, Op::Metadata) {
+        return png_metadata::wrap(class, l, b);
+    }
     if matches!(op, Op::Count) {
         store(class, 0, 16, W::LocalGet(1), b);
     }

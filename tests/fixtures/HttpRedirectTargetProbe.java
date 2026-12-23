@@ -35,6 +35,24 @@ public class HttpRedirectTargetProbe {
                         + " " + response.body());
             }
         }
+        // URI.resolve returns its base object for the same fragment. An
+        // absolute Location with identical text creates a new URI instead.
+        for (String key : new String[]{"repeat", "loop#anchor", "reparse#anchor"}) {
+            URI source = URI.create("http://" + padded + "/redirect-target/" + key);
+            HttpRequest request = HttpRequest.newBuilder(source).POST(HttpRequest.BodyPublishers.noBody()).build();
+            for (HttpResponse<String> response : java.util.List.of(
+                    client.send(request, HttpResponse.BodyHandlers.ofString()),
+                    client.sendAsync(request, HttpResponse.BodyHandlers.ofString()).join())) {
+                for (HttpResponse<?> hop = response; hop.previousResponse().isPresent();
+                        hop = hop.previousResponse().get()) {
+                    URI target = hop.uri();
+                    System.out.println(key + " " + (target == hop.previousResponse().get().uri())
+                            + " " + (target == hop.request().uri()) + " " + (target == source)
+                            + " " + target.getRawAuthority().equals(padded)
+                            + " " + target.toString().contains(padded));
+                }
+            }
+        }
         for (String key : new String[]{"see-other", "temporary"}) {
             var publisher = HttpRequest.BodyPublishers.ofString("payload");
             HttpRequest request = HttpRequest.newBuilder(URI.create(base + key))

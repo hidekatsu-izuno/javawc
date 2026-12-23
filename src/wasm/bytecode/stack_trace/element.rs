@@ -1,5 +1,6 @@
 use std::io::{Read, Seek};
 
+use crate::wasm::archive_runtime::stack_trace::{SHOW_LOADER, SHOW_VERSION};
 use anyhow::Result;
 use wasm_encoder::{BlockType, HeapType, Instruction as W, ValType};
 
@@ -19,7 +20,7 @@ const LINE: u32 = 3;
 const LOADER: u32 = 4;
 const MODULE: u32 = 5;
 const VERSION: u32 = 6;
-const EXPLICIT: u32 = 7;
+const DISPLAY: u32 = 7;
 pub(in crate::wasm::bytecode) const ELEMENT_FIELDS: &[ValType] = &[
     PAYLOAD,
     PAYLOAD,
@@ -141,8 +142,8 @@ impl Element {
                     code.extend([
                         W::LocalGet(0),
                         cast(class),
-                        W::I32Const(1),
-                        set(class, EXPLICIT),
+                        W::I32Const(SHOW_LOADER | SHOW_VERSION),
+                        set(class, DISPLAY),
                     ]);
                 }
             }
@@ -185,8 +186,8 @@ fn format_element<R: Read + Seek>(
     let string = linker.runtime_string();
     let chars = linker.classes.load("[C")?;
     code.extend([W::Call(empty), W::LocalSet(PREFIX)]);
-    code.extend(get(class, EXPLICIT, 0));
-    code.push(W::If(BlockType::Empty));
+    code.extend(get(class, DISPLAY, 0));
+    code.extend([W::I32Const(SHOW_LOADER), W::I32And, W::If(BlockType::Empty)]);
     nonempty(class, LOADER, string, chars, code);
     code.push(W::If(BlockType::Empty));
     code.extend(get(class, LOADER, 0));
@@ -204,7 +205,8 @@ fn format_element<R: Read + Seek>(
     code.push(W::LocalGet(PREFIX));
     code.extend(get(class, MODULE, 0));
     code.extend([W::Call(concat2), W::LocalSet(PREFIX)]);
-    code.extend(get(class, EXPLICIT, 0));
+    code.extend(get(class, DISPLAY, 0));
+    code.extend([W::I32Const(SHOW_VERSION), W::I32And]);
     nonempty(class, VERSION, string, chars, code);
     code.extend([W::I32Const(0), W::I32Ne, W::I32And]);
     code.push(W::If(BlockType::Empty));

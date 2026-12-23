@@ -97,14 +97,19 @@ final class Jrmp {
         out.flush();
     }
 
+    private static final class StubOutput extends DataOutputStream implements ObjectOutput {
+        StubOutput(OutputStream out) { super(out); }
+        public void writeObject(Object value) throws IOException { throw new NotSerializableException(); }
+    }
+
     // Emit the standard JDK stub descriptor without linking sun.rmi classes.
     static final class Stub {
         private final String host;
         private final int port;
-        private final long id;
+        private final ObjID id;
         private final boolean server;
         private final boolean tls;
-        Stub(String host, int port, long id, boolean server, boolean tls) {
+        Stub(String host, int port, ObjID id, boolean server, boolean tls) {
             this.host = host;
             this.port = port;
             this.id = id;
@@ -119,7 +124,7 @@ final class Jrmp {
             descriptor(out, "java.rmi.server.RemoteObject", 0xd361b4910c61331eL, 3);
             out.writeByte(0x70);
             ByteArrayOutputStream block = new ByteArrayOutputStream();
-            DataOutputStream data = new DataOutputStream(block);
+            StubOutput data = new StubOutput(block);
             data.writeUTF(tls ? "UnicastRef2" : "UnicastRef");
             if (tls) data.writeByte(1);
             data.writeUTF(host);
@@ -131,8 +136,7 @@ final class Jrmp {
                 descriptor(out, "javax.rmi.ssl.SslRMIClientSocketFactory", 0x8caab4bb8185250fL, 2);
                 out.writeByte(0x70);
             }
-            data.writeLong(id);
-            new UID((short)0).write(data);
+            id.write(data);
             data.writeBoolean(false);
             writeBlock(out, block);
             out.writeByte(0x78);

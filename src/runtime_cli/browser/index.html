@@ -20,6 +20,15 @@
   main * { box-sizing: border-box; position: relative; min-width: 0 }
   /* Match the Java2D dash periods. Forced colors retain the native underline. */
   @media (forced-colors: none) {
+    .caption-fill { background-image: var(--caption-paint) }
+    @supports (background-clip: text) {
+      .caption-ink {
+        background-image: var(--caption-paint);
+        background-clip: text;
+        color: transparent;
+      }
+      .caption-ink::selection { color: HighlightText; background: Highlight }
+    }
     span[data-underline] {
       text-decoration-color: transparent;
       --dash: 1px;

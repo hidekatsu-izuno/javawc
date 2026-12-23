@@ -24,7 +24,7 @@ for java in "$@"; do
     version=$("$java" -XshowSettings:properties -version 2>&1 |
         awk '/java.specification.version =/ { sub(/^1\./, "", $3); print $3 }')
     for name in probe key domain; do
-        "$cli" compile --java-version "$version" "$work/$name.jar" -o "$work/$name.wasm"
+        "$cli" wasm --java-version "$version" "$work/$name.jar" -o "$work/$name.wasm"
     done
     "$java" -jar "$work/key.jar" >"$work/reference"
     "$cli" run --allow-dir "" "$work/key.wasm" >"$work/actual"

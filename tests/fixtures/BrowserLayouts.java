@@ -1,8 +1,22 @@
 package demo;
 
 import java.awt.*;
+import java.io.*;
 
 public class BrowserLayouts {
+    static class Cell extends GridBagConstraints {
+        private static final long serialVersionUID = 1L;
+        int tag = 17;
+    }
+
+    static class Wheel implements java.awt.event.MouseWheelListener, Serializable {
+        private static final long serialVersionUID = 1L;
+        int turns;
+        public void mouseWheelMoved(java.awt.event.MouseWheelEvent event) {
+            turns += event.getWheelRotation();
+        }
+    }
+
     static class Steps implements LayoutManager {
         public void addLayoutComponent(String name, Component child) {}
         public void removeLayoutComponent(Component child) {}
@@ -19,10 +33,20 @@ public class BrowserLayouts {
         }
     }
 
-    public static void main(String[] args) {
-        GridLayout grid = new GridLayout(2, 5, 8, 6);
-        Panel cells = new Panel(grid);
-        if (cells.getLayout() != grid || grid.getRows() != 2 || grid.getColumns() != 5)
+    static <T> T restored(Class<T> type, T value) throws Exception {
+        ByteArrayOutputStream bytes = new ByteArrayOutputStream();
+        try (ObjectOutputStream out = new ObjectOutputStream(bytes)) {
+            out.writeObject(value);
+        }
+        try (ObjectInputStream in = new ObjectInputStream(new ByteArrayInputStream(bytes.toByteArray()))) {
+            return type.cast(in.readObject());
+        }
+    }
+
+    public static void main(String[] args) throws Exception {
+        Panel cells = restored(Panel.class, new Panel(new GridLayout(2, 5, 8, 6)));
+        GridLayout grid = (GridLayout) cells.getLayout();
+        if (grid.getRows() != 2 || grid.getColumns() != 5)
             throw new AssertionError();
         try {
             new GridLayout(0, 0);
@@ -40,9 +64,28 @@ public class BrowserLayouts {
         second.setPreferredSize(new Dimension(22, 24));
         first.setMinimumSize(new Dimension(10, 5));
         second.setMinimumSize(new Dimension(12, 4));
+        first.setComponentOrientation(ComponentOrientation.RIGHT_TO_LEFT);
+        first.addMouseWheelListener(new Wheel());
+        first.addMouseWheelListener(event -> {});
+        BorderLayout initial = new BorderLayout();
+        initial.addLayoutComponent(first, BorderLayout.CENTER);
+        BorderLayout loadedBorder = restored(BorderLayout.class, initial);
+        first = (Canvas) loadedBorder.getLayoutComponent(BorderLayout.CENTER);
+        if (first.getComponentOrientation().isLeftToRight() || first.getMouseWheelListeners().length != 1
+                || !first.getMinimumSize().equals(new Dimension(10, 5)))
+            throw new AssertionError("restored canvas");
+        first.dispatchEvent(new java.awt.event.MouseWheelEvent(first, 507, 1, 0, 7, 8, 1, false, 0, 3, -2));
+        if (((Wheel) first.getMouseWheelListeners()[0]).turns != -2)
+            throw new AssertionError("restored wheel listener");
         sizing.add(first);
         sizing.add(second);
         second.setVisible(false);
+        sizing = restored(Panel.class, sizing);
+        first = (Canvas) sizing.getComponent(0);
+        second = (Canvas) sizing.getComponent(1);
+        if (first.getParent() != sizing || second.getParent() != sizing || second.isVisible()
+                || ((Wheel) first.getMouseWheelListeners()[0]).turns != -2)
+            throw new AssertionError("restored panel");
         if (!sizing.getPreferredSize().equals(new Dimension(65, 24)) ||
                 !sizing.getMinimumSize().equals(new Dimension(27, 5))) throw new AssertionError();
         sizing.setSize(104, 50);
@@ -54,13 +97,26 @@ public class BrowserLayouts {
         sizing.doLayout();
         if (first.getX() != 2 || first.getY() != 3 || first.getWidth() != 31)
             throw new AssertionError();
+        GridBagLayout bag = new GridBagLayout();
+        sizing.setLayout(bag);
+        Cell cell = new Cell();
+        cell.fill = GridBagConstraints.HORIZONTAL;
+        cell.weightx = 1;
+        cell.insets = new Insets(0, 3, 0, 5);
+        Cell loaded = restored(Cell.class, cell);
+        bag.setConstraints(first, loaded);
+        loaded.insets.left = 10;
+        loaded.tag = 0;
+        sizing.doLayout();
+        if (first.getX() != 3 || first.getWidth() != 96 || ((Cell) bag.getConstraints(first)).tag != 17)
+            throw new AssertionError("restored constraints");
         if (GraphicsEnvironment.isHeadless()) {
             System.out.println(grid.getHgap() + "," + grid.getVgap());
             return;
         }
         Frame frame = new Frame("Layouts");
         if (!(frame.getLayout() instanceof BorderLayout)) throw new AssertionError();
-        BorderLayout border = new BorderLayout(4, 3);
+        BorderLayout border = restored(BorderLayout.class, new BorderLayout(4, 3));
         frame.setLayout(border);
         Label west = new Label("West edge");
         Label start = new Label("Start edge");
@@ -72,7 +128,7 @@ public class BrowserLayouts {
         cells.add(new Label("Fourth"));
         cells.add(new Label("Fifth"));
         frame.add(cells, BorderLayout.CENTER);
-        Panel footer = new Panel(new FlowLayout(FlowLayout.RIGHT, 7, 4));
+        Panel footer = new Panel(restored(FlowLayout.class, new FlowLayout(FlowLayout.RIGHT, 7, 4)));
         Button change = new Button("Two columns");
         change.addActionListener(e -> {
             if (cells.getLayout() == null) {

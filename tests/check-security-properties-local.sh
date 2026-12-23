@@ -45,7 +45,7 @@ with socket.socket() as listener:
         return result
 
     for version in ('8', '11', '17', '21', '25'):
-        subprocess.run([cli, 'compile', '--java-version', version, work / 'probe.jar', '-o', app], check=True)
+        subprocess.run([cli, 'wasm', '--java-version', version, work / 'probe.jar', '-o', app], check=True)
         expected = run()
         for scheme in ('http', 'HTTPS'):
             url = f'{scheme}://{endpoint}/extra'

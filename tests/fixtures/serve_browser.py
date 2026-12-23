@@ -1,5 +1,7 @@
 """Exercise browser events and lifecycle over a real WebSocket (websocket-client)."""
+import base64
 import json
+import xml.etree.ElementTree as ET
 from pathlib import Path
 import re
 import subprocess
@@ -329,6 +331,9 @@ def styles(ws, frames):
     ws.send(json.dumps([0, 13, [72, 18, 5]]))
     assert ws.recv().startswith("metrics\twidths\t")
     ws.send(json.dumps([0, 13, [12] * 256]))
+    # Restored HTML metrics must query the current page again.
+    assert ws.recv().split("\t") == query
+    ws.send(json.dumps([0, 13, [72, 18, 5]]))
     assert node(render(ws), "label")[-1] == "Width 72 height 23"
     assert node(render(ws), "label")[-1] == "Cleared"
     transform = next(row.split("\t")[1] for row in frames
@@ -344,7 +349,8 @@ def styles(ws, frames):
     assert node(scaled, "label")[-1] == "Scaled 36 6 20 -4", scaled
     spec = next(row.split("\t") for row in scaled if isinstance(row, str) and row.startswith("appearance\t" + transform + "\t"))
     assert spec[5] == "1,0.125,3328" and spec[7] == "Monospaced"
-    assert list(map(float, spec[8:])) == [0.5, 0, 0, 2 / 3, 0, -7.5], spec
+    assert list(map(float, spec[8:14])) == [0.5, 0, 0, 2 / 3, 0, -7.5], spec
+    assert spec[14:] == ["paint", "-16776961", "-256"], spec
     ws.send(json.dumps([int(transform), 1, ""]))
     assert node(render(ws), "label")[-1] == "Restored"
     shape = next(row.split("\t")[1] for row in frames
@@ -357,6 +363,22 @@ def styles(ws, frames):
         assert list(map(float, query[2].split(","))) == ([0, gap, min(3, mode) * 64] if mode else [0]), query
         ws.send(json.dumps([0, 13, [175, 30, 8]]))
         assert node(render(ws), "label")[-1] == f"Features {mode} width 175"
+
+    shades = next(row.split("\t")[1] for row in frames
+                  if isinstance(row, str) and row.startswith("button\t") and row.endswith("\tShades"))
+    for mode, spread in enumerate(["pad", "reflect", "repeat", "pad", "pad"], 1):
+        ws.send(json.dumps([int(shades), 1, ""]))
+        row = node(render(ws), "gradient")
+        assert row[2] == ("0" if mode == 5 else "1")
+        svg = ET.fromstring(base64.b64decode(row[4], validate=True))
+        paint = svg[0][0]
+        assert paint.tag.endswith("radialGradient" if mode == 4 else "linearGradient")
+        assert paint.attrib["spreadMethod"] == spread
+        assert paint.attrib["color-interpolation"] == ("linearRGB" if mode == 2 else "sRGB")
+        assert [stop.attrib["stop-color"] for stop in paint] == ["#ff0000", "#00ff00", "#0000ff"]
+        assert [float(stop.attrib["offset"]) for stop in paint] == [0, .5, 1]
+        if mode == 4:
+            assert abs(float(paint[1].attrib["stop-opacity"]) - 128 / 255) < .00001
 
 
 def transfer(ws, frames):
@@ -661,7 +683,8 @@ def menu_access(ws, frames):
 def probe(cli, work, name):
     log = work / (name + ".log")
     with log.open("w") as output:
-        process = subprocess.Popen([cli, "run", "--listen=127.0.0.1:0", work / (name + ".wasm")],
+        options = ["--allow-dir", str(work / "data") + "::/data"] if name == "controlserial" else []
+        process = subprocess.Popen([cli, "run", "--listen=127.0.0.1:0", *options, work / (name + ".wasm")],
                                    stdout=output, stderr=output)
         try:
             for _ in range(300):
@@ -679,6 +702,9 @@ def probe(cli, work, name):
                 addr += "?viewport=420x240"
             ws = websocket.create_connection(addr, timeout=180)
             try:
+                if name == "controlserial":
+                    assert ws.recv() == "finished"
+                    return
                 if name == "session":
                     assert ws.recv() == "finished"
                     assert "server 9 2" in log.read_text().splitlines()

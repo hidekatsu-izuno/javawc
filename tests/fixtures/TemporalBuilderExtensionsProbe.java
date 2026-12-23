@@ -49,6 +49,18 @@ public class TemporalBuilderExtensionsProbe {
             .appendLiteral('|').appendOffset("+HH:MM", "zero").appendLiteral('|').appendLocalizedOffset(TextStyle.FULL)
             .appendLiteral('|').appendChronologyId().toFormatter(Locale.US);
         System.out.println(zones.format(value));
+        DateTimeFormatter offsets = new DateTimeFormatterBuilder()
+            .appendOffset("+HH", "hours-zero").appendLiteral('|')
+            .appendOffset("+HH:MM", "minutes-zero").appendLiteral('|')
+            .appendOffset("+HH:mm:ss", "zero").toFormatter(Locale.US);
+        for (int seconds : new int[]{-59, 60, 3599, -3600}) {
+            System.out.println(offsets.format(ZoneOffset.ofTotalSeconds(seconds)));
+        }
+        DateTimeFormatter compact = new DateTimeFormatterBuilder()
+            .appendOffset("+HMMss", "Z").toFormatter(Locale.US);
+        for (String offset : new String[]{"+530", "-1030", "+53045", "-103045"}) {
+            System.out.println(compact.parse(offset).getLong(ChronoField.OFFSET_SECONDS));
+        }
         Set<ZoneId> preferred = Collections.singleton(ZoneId.of("Asia/Shanghai"));
         DateTimeFormatter named = new DateTimeFormatterBuilder().appendZoneText(TextStyle.SHORT, preferred).toFormatter(Locale.US);
         System.out.println(named.parse("CST", ZoneId::from).getId());

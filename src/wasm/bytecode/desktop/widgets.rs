@@ -55,6 +55,8 @@ mod sizing;
 mod custom;
 mod validation;
 mod layout;
+pub(in crate::wasm::bytecode) mod stream;
+pub(in crate::wasm::bytecode) mod layout_stream;
 mod border;
 mod card;
 mod measurement;
@@ -202,6 +204,7 @@ pub(in crate::wasm::bytecode) const FIELDS: &[ValType] = &[
 
 #[derive(Clone, Copy)]
 pub(in crate::wasm::bytecode) enum Method {
+    OrientationBit(i32),
     Init(bool, bool),
     TextInit(bool),
     Edit(Edit),
@@ -810,6 +813,7 @@ impl Method {
         (CheckboxGroup,"setSelectedCheckbox" | "setCurrent","(Ljava/awt/Checkbox;)V") => Self::Control(Control::SelectRadio),
         (Checkbox,"<init>","(Ljava/lang/String;Ljava/awt/CheckboxGroup;Z)V") => Self::Control(Control::Radio(2)),
         (Checkbox,"<init>","(Ljava/lang/String;ZLjava/awt/CheckboxGroup;)V") => Self::Control(Control::Radio(3)),
+        (Checkbox,"setCheckboxGroup","(Ljava/awt/CheckboxGroup;)V") => Self::Control(Control::Group),
         (Checkbox,"getCheckboxGroup","()Ljava/awt/CheckboxGroup;") => Self::Get(BASE),
         (Checkbox,"setState","(Z)V") => Self::Control(Control::Check),
         (TextArea,"<init>","()V") => Self::Control(Control::Area(false,0)),
@@ -990,6 +994,9 @@ impl Method {
         (Window, "getIconImages", "()Ljava/util/List;") => Self::Icons(icons::Op::Snapshot),
         (Window, "setIconImages", "(Ljava/util/List;)V") => Self::Icons(icons::Op::Replace),
         (Frame, "getTitle", STRING) => Self::Get(TEXT),
+        (Label, "<init>", "(Ljava/lang/String;I)V") => Self::Control(Control::Alignment(true)),
+        (Label, "setAlignment", "(I)V") => Self::Control(Control::Alignment(false)),
+        (Label, "getAlignment", "()I") => Self::Get(COLUMNS),
         (Label, "setText", "(Ljava/lang/String;)V") => Self::Set(TEXT, 1),
         (Label | TextComponent, "getText", STRING) => Self::Get(TEXT),
         (Button | Checkbox | MenuItem, "setLabel", "(Ljava/lang/String;)V") => Self::Set(TEXT, 1),
@@ -1127,8 +1134,8 @@ impl Method {
         (Component, "applyComponentOrientation", "(Ljava/awt/ComponentOrientation;)V") => Self::Geometry(Geo::Apply),
         (Component, "setComponentOrientation", "(Ljava/awt/ComponentOrientation;)V") => Self::Property(Property::Set(ORIENTATION, "componentOrientation")),
         (Component, "getComponentOrientation", "()Ljava/awt/ComponentOrientation;") => Self::Geometry(Geo::Orientation),
-        (ComponentOrientation, "isLeftToRight", "()Z") => Self::Get(0),
-        (ComponentOrientation, "isHorizontal", "()Z") => Self::Constant(1),
+        (ComponentOrientation, "isLeftToRight", "()Z") => Self::OrientationBit(4),
+        (ComponentOrientation, "isHorizontal", "()Z") => Self::OrientationBit(2),
         (GridBagLayout, "getLayoutOrigin", "()Ljava/awt/Point;") => Self::Measure(measurement::Query::Origin),
         (GridBagLayout, "getLayoutDimensions", "()[[I") => Self::Measure(measurement::Query::Axes(false)),
         (GridBagLayout, "getLayoutWeights", "()[[D") => Self::Measure(measurement::Query::Axes(true)),
@@ -1457,6 +1464,10 @@ impl Method {
                         return Ok(vec![PAYLOAD]);
                     }
                 }
+            }
+            Self::OrientationBit(bit) => {
+                field(class, 0, 0, c);
+                c.extend([W::I32Const(bit), W::I32And, W::I32Eqz, W::I32Eqz]);
             }
             Self::Get(index) => field(class, index, 0, c),
             Self::Set(index, count) => {

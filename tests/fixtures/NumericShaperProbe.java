@@ -2,6 +2,7 @@ import java.awt.font.NumericShaper;
 import java.awt.font.NumericShaper.Range;
 import java.awt.font.TextAttribute;
 import java.util.EnumSet;
+import java.util.Collections;
 
 public class NumericShaperProbe {
     static void check(boolean ok) {
@@ -12,6 +13,12 @@ public class NumericShaperProbe {
         int hash = 1;
         for (char ch : text) hash = 31 * hash + ch;
         System.out.println(hash);
+    }
+
+    static void context(NumericShaper shaper) {
+        char[] text = "က123 က45 શ67 ଅ89 A1".toCharArray();
+        shaper.shape(text, 0, text.length);
+        System.out.println(new String(text));
     }
 
     public static void main(String[] args) {
@@ -46,6 +53,15 @@ public class NumericShaperProbe {
         legacy.shape(chars, 0, 3, NumericShaper.DEVANAGARI);
         show(chars);
         check(TextAttribute.NUMERIC_SHAPING != null);
+        context(NumericShaper.getContextualShaper(EnumSet.of(Range.MYANMAR, Range.MYANMAR_SHAN)));
+        context(NumericShaper.getContextualShaper(EnumSet.of(Range.GUJARATI, Range.ORIYA)));
+        context(NumericShaper.getContextualShaper(NumericShaper.GUJARATI | NumericShaper.ORIYA));
+        context(NumericShaper.getContextualShaper(EnumSet.allOf(Range.class)));
+        context(NumericShaper.getContextualShaper(EnumSet.noneOf(Range.class)));
+        try {
+            NumericShaper.getContextualShaper(Collections.<Range>emptySet());
+            throw new AssertionError();
+        } catch (IllegalArgumentException expected) {}
         try {
             NumericShaper.getShaper(3);
             throw new AssertionError();

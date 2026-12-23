@@ -10,6 +10,7 @@ use super::{ArrayRef, Caller, Import, Linker, Result, Rooted, Runtime, abi, unit
 use std::collections::{HashMap, HashSet};
 
 const OVERRIDE: &str = "security.overridePropertiesFile";
+const EPKCS8: &str = "jdk.epkcs8.defaultAlgorithm";
 const DEFAULTS: [(&str, &str); 6] = [
     (OVERRIDE, "true"),
     ("keystore.type", "pkcs12"),
@@ -22,7 +23,17 @@ const DEFAULTS: [(&str, &str); 6] = [
 fn supported(name: &str) -> bool {
     providers::key(name)
         || DEFAULTS.iter().any(|&(key, _)| key == name)
-        || matches!(name, "jdk.serialFilter" | "jdk.serialFilterFactory")
+        || name == EPKCS8
+        // These keys have API-specific fallbacks, but no entry in the
+        // default properties file. Preserve null for Security.getProperty.
+        || matches!(
+            name,
+            "jdk.serialFilter"
+                | "jdk.serialFilterFactory"
+                | "certstore.type"
+                | "certpathbuilder.type"
+                | "certpathvalidator.type"
+        )
 }
 
 #[derive(Default)]
@@ -90,6 +101,12 @@ impl Settings {
     fn defaults(release: i32) -> Self {
         let mut settings = Self::default();
         providers::defaults(&mut settings, release);
+        if release >= 25 {
+            settings.values.insert(
+                EPKCS8.to_owned(),
+                "PBEWithHmacSHA256AndAES_128".encode_utf16().collect(),
+            );
+        }
         for (key, value) in DEFAULTS {
             let value = if release == 8 && key == "keystore.type" {
                 "jks"

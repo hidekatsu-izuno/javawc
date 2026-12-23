@@ -53,5 +53,24 @@ public class ImageFactoriesProbe {
         } catch (IllegalArgumentException expected) {
             System.out.println(expected.getMessage());
         }
+        // Multiple invalid arguments expose the different factory validation orders.
+        try {
+            ImageTypeSpecifier.createBanded(rgb, new int[]{0}, new int[]{0, 0},
+                DataBuffer.TYPE_UNDEFINED, false, false);
+        } catch (IllegalArgumentException expected) {
+            System.out.println(expected.getMessage());
+        }
+        try {
+            ImageTypeSpecifier.createBanded(rgb, new int[]{0}, new int[]{0},
+                DataBuffer.TYPE_UNDEFINED, false, false);
+        } catch (IllegalArgumentException expected) {
+            System.out.println(expected.getMessage());
+        }
+        try {
+            ImageTypeSpecifier.createInterleaved(rgb, new int[]{0},
+                DataBuffer.TYPE_UNDEFINED, false, false);
+        } catch (IllegalArgumentException expected) {
+            System.out.println(expected.getMessage());
+        }
     }
 }

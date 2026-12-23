@@ -2,8 +2,7 @@ use std::{
     collections::HashMap,
     ffi::OsString,
     io::{self, Write},
-    sync::LazyLock,
-    time::{Duration, Instant},
+    time::Duration,
 };
 use wasmtime_wasi::filesystem::Dir;
 
@@ -11,7 +10,10 @@ mod array_classes;
 mod array_order;
 mod array_wire;
 pub(super) mod assertions;
+mod base;
 mod base64;
+mod services;
+pub(super) use services::{SERVICE_COUNT, Selected, select, all as services};
 mod big_decimal;
 mod big_integer;
 #[cfg(test)]
@@ -122,10 +124,10 @@ type WasiAccess<T> = Option<fn(&mut T) -> &mut wasmtime_wasi::p1::WasiP1Ctx>;
 
 use javawc::wasm::archive_runtime::{self as abi, Import};
 use wasmtime::{
-    ArrayRef, Caller, Func, Global, GlobalType, Linker, Result, Rooted, StorageType,
-    StoreContextMut, StructRef, Val, bail, ensure, error::Context,
+    Func, Global, GlobalType, Linker, Result, StorageType,
+    StoreContextMut, Val, ensure, error::Context,
 };
-use wasmtime_wasi::I32Exit;
+
 
 #[derive(Default)]
 pub(super) struct Runtime {
@@ -235,13 +237,20 @@ pub(super) fn command_properties(
     arguments: &[OsString],
 ) -> [(String, String); 3] {
     let path = path.to_string_lossy().into_owned();
-    let mut command = path.clone();
+    launcher_properties(path.clone(), path, arguments)
+}
+
+fn launcher_properties(
+    mut command: String,
+    class_path: String,
+    arguments: &[OsString],
+) -> [(String, String); 3] {
     for arg in arguments {
         command.push(' ');
         command.push_str(&arg.to_string_lossy());
     }
     [
-        ("java.class.path".into(), path),
+        ("java.class.path".into(), class_path),
         ("sun.java.command".into(), command),
         ("sun.java.launcher".into(), "SUN_STANDARD".into()),
     ]
@@ -338,16 +347,33 @@ impl Runtime {
             if let Payload::CustomSection(section) = payload?
                 && section.name() == abi::COMMAND_SECTION
             {
+                let module = section
+                    .data()
+                    .strip_prefix(abi::MODULE_COMMAND_PREFIX)
+                    .map(serde_json::from_slice::<(String, String)>)
+                    .transpose()?;
+                let startup = if let Some((name, _)) = &module {
+                    launcher_properties(name.clone(), String::new(), arguments)
+                } else {
+                    command_properties(path, arguments)
+                };
                 // Keep the startup values for System.setProperties(null).
-                for (key, value) in command_properties(path, arguments) {
+                let main = module
+                    .as_ref()
+                    .map(|(name, _)| ("jdk.module.main".into(), name.clone()));
+                for (key, value) in startup.into_iter().chain(main) {
                     self.environment.insert(
                         format!("{}{key}", javawc::wasm::SYSTEM_PROPERTY_ENV_PREFIX),
                         value.clone(),
                     );
                     self.properties.insert(key, value);
                 }
-                // Older artifacts already prepend their defaults in Wasm.
-                if !section.data().is_empty() {
+                if let Some((_, class)) = module {
+                    // LauncherHelper sets this property after VM initialization.
+                    self.properties
+                        .insert("jdk.module.main.class".into(), class);
+                } else if !section.data().is_empty() {
+                    // Older artifacts already prepend their defaults in Wasm.
                     let (defaults, startup) = javawc::java::binary_archive::boot_launch(
                         section.data(),
                         &mut self.properties,
@@ -395,16 +421,18 @@ impl Runtime {
     ) -> anyhow::Result<()> {
         self.record_compilation(compilation);
         self.record_native_image(module);
-        if self.thread_cpu.is_none()
-            && module.imports().any(|import| {
-                import.module() == abi::MODULE && import.name() == Import::ThreadCpuMetric.name()
-            })
-        {
-            self.thread_cpu = Some(management::thread_cpu::Tracking::new());
+        // Inspect the imports once, including for late-loaded modules.
+        let mut needs_dfa = false;
+        for import in module.imports().filter(|i| i.module() == abi::MODULE) {
+            if self.thread_cpu.is_none() && import.name() == Import::ThreadCpuMetric.name() {
+                self.thread_cpu = Some(management::thread_cpu::Tracking::new());
+            }
+            needs_dfa |= import.name() == Import::RegexDfaMatch.name();
+            if needs_dfa && self.thread_cpu.is_some() {
+                break;
+            }
         }
-        if module.imports().any(|import| {
-            import.module() == abi::MODULE && import.name() == Import::RegexDfaMatch.name()
-        }) {
+        if needs_dfa {
             self.regex_tables.register(bytes);
         }
         self.defined_classes.register_bindings(bytes)?;
@@ -569,7 +597,7 @@ pub(super) fn link_with_exchange<T: 'static>(
         dynamic_classes::link(linker, runtime, wasi)?;
         script::link(linker)?;
     }
-    link_base(linker, runtime)
+    Ok(())
 }
 
 pub(super) type Service<T> = fn(
@@ -578,361 +606,3 @@ pub(super) type Service<T> = fn(
     WasiAccess<T>,
     request_context::Exchange<T>,
 ) -> Result<()>;
-
-// A native launcher evaluates its selection at compile time. The resulting
-// function-pointer table has no references to unneeded registration routines.
-pub(super) const SERVICE_COUNT: usize = services::<()>().len();
-pub(super) const fn services<T: 'static>() -> &'static [Service<T>] {
-    &[
-        |l, r, _, e| request_context::link(l, r, e),
-        |l, _, _, _| array_order::link(l),
-        |l, _, _, _| array_wire::link(l),
-        |l, r, _, _| http::link(l, r),
-        |l, _, _, _| servlet_cookie::link(l),
-        |l, r, _, _| language::link(l, r),
-        |l, _, _, _| credential_permission::link(l),
-        |l, _, _, _| property_permission::link(l),
-        |l, _, _, _| printdoc::link(l),
-        |l, _, _, _| jndildap::link(l),
-        |l, _, _, _| ipp::link(l),
-        |l, _, _, _| midi_file::link(l),
-        |l, _, _, _| sampled::link(l),
-        |l, _, _, _| jndiname::link(l),
-        |l, _, _, _| socket_permission::link(l),
-        |l, r, _, _| management::link(l, r),
-        |l, r, _, _| super::finalization::link_archive(l, r),
-        |l, r, _, _| zip_input::link(l, r),
-        |l, _, _, _| jar_manifest::link(l),
-        |l, _, _, _| module_descriptor::link(l),
-        |l, _, _, _| class_name::link(l),
-        |l, r, _, _| array_classes::link(l, r),
-        |l, r, w, _| stdin::link(l, r, w),
-        |l, r, _, _| assertions::link(l, r),
-        |l, _, _, _| uri::link(l),
-        |l, r, _, _| rmi::link(l, r),
-        |l, r, _, _| url::link(l, r),
-        |l, r, _, _| locale::link(l, r),
-        |l, _, _, _| string_case::link(l),
-        |l, _, _, _| string_text::link(l),
-        |l, r, _, _| string_intern::link(l, r),
-        |l, _, _, _| string_replace::link(l),
-        |l, _, _, _| string_tokenizer::link(l),
-        |l, _, _, _| uuid::link(l),
-        |l, _, _, _| break_iterator::link(l),
-        |l, _, _, _| collator::link(l),
-        |l, r, _, _| regex::link(l, r),
-        |l, r, _, _| message_format::link(l, r),
-        |l, r, _, _| formatter::link(l, r),
-        |l, r, _, _| date_format::link(l, r),
-        |l, r, _, _| sql_date_time::link(l, r),
-        |l, r, _, _| calendar::link(l, r),
-        |l, _, _, _| class_file::link(l),
-        |l, r, _, _| legacy_time_zone::link(l, r),
-        |l, _, _, _| chrono::link(l),
-        |l, r, _, _| local_date::link(l, r),
-        |l, r, _, _| properties::link(l, r),
-        |l, r, _, _| serial_filter::link(l, r),
-        |l, r, _, _| process::link(l, r),
-        |l, r, _, _| references::link(l, r),
-        |l, r, _, _| command_line::link(l, r),
-        |l, r, _, _| compiler::link(l, r),
-        |l, r, _, _| decoder::link(l, r),
-        |l, r, _, _| form_url::link(l, r),
-        |l, _, _, _| stream_tokenizer::link(l),
-        |l, r, w, _| filesystem::link(l, r, w),
-        |l, r, _, _| super::datagrams::archive::link(l, move |value| r(value).nio_sockets()),
-        |l, r, _, _| super::datagrams::tcp::archive::link(l, move |value| r(value).nio_sockets()),
-        |l, _, _, _| floating_parse::link(l),
-        |l, _, _, _| instant::link(l),
-        |l, r, _, _| zoned_date_time::link(l, r),
-        |l, _, _, _| integer_parse::link(l),
-        |l, r, _, _| stages::link(l, r),
-        |l, _, _, _| base64::link(l),
-        |l, r, _, _| kerberos::link(l, r),
-        |l, _, _, _| catalog::link(l),
-        |l, _, _, _| sasl::link(l),
-        |l, r, _, _| structured::link(l, r),
-        |l, r, _, _| fonts::link_hints(l, r),
-        |l, _, _, _| awt_layout::link(l),
-        |l, _, _, _| fonts::link(l),
-        |l, _, _, _| image_io::link(l),
-        |l, _, _, _| big_decimal::link(l),
-        |l, _, _, _| big_integer::link(l),
-        |l, r, _, _| crypto::link(l, r),
-        |l, r, _, _| stack_trace::link(l, r),
-        |l, r, _, _| dynamic_classes::link_shared(l, r),
-    ]
-}
-
-pub(super) fn link_base<T: 'static>(
-    linker: &mut Linker<T>,
-    runtime: fn(&mut T) -> &mut Runtime,
-) -> Result<()> {
-    // Application classes, proxies and other late images use separate
-    // linkers. Resolve their display against the same store as the entry.
-    #[cfg(feature = "compiler")]
-    super::browser::Display::link(runtime, linker)?;
-    #[cfg(not(feature = "compiler"))]
-    linker.func_wrap(
-        abi::MODULE,
-        Import::BrowserExchange.name(),
-        |_: Option<http::GuestArray>, _: Option<http::GuestArray>, _: Option<http::GuestArray>| -1i32,
-    )?;
-    linker.func_wrap(
-        abi::MODULE,
-        Import::ResolveArchiveClassName.name(),
-        move |mut caller: Caller<'_, T>, name: Rooted<StructRef>, scope: i32| {
-            let Some(resolve) = runtime(caller.data_mut()).archive_class_resolver else {
-                return Ok(None);
-            };
-            let mut result = [Val::AnyRef(None)];
-            resolve.call(
-                &mut caller,
-                &[Val::AnyRef(Some(name.to_anyref())), Val::I32(scope)],
-                &mut result,
-            )?;
-            result[0]
-                .unwrap_anyref()
-                .map(|class| class.as_struct(&caller))
-                .transpose()
-                .map(Option::flatten)
-        },
-    )?;
-    linker.func_wrap(
-        abi::MODULE,
-        Import::ProcessCharset.name(),
-        move |mut caller: Caller<'_, T>, template: Rooted<ArrayRef>| {
-            // Process character streams use the guest's native pipe encoding.
-            http::char_array(&mut caller, &template, "UTF-8".encode_utf16())
-        },
-    )?;
-    linker.func_wrap(
-        abi::MODULE,
-        Import::ConfigureConsole.name(),
-        move |mut caller: Caller<'_, T>, release: i32| {
-            runtime(caller.data_mut()).configure_console(release);
-        },
-    )?;
-    linker.func_wrap(
-        abi::MODULE,
-        Import::ConsoleCharset.name(),
-        move |mut caller: Caller<'_, T>, stream: i32, template: Rooted<ArrayRef>| {
-            ensure!(matches!(stream, 1 | 2), "invalid Java standard stream");
-            let name = runtime(caller.data_mut()).console_encoders.as_ref()
-                .and_then(|streams| streams[stream as usize - 1].as_ref())
-                .map_or("UTF-8", structured::StreamEncoder::console_name);
-            http::char_array(&mut caller, &template, name.encode_utf16())
-        },
-    )?;
-    linker.func_wrap(
-        abi::MODULE,
-        Import::TextDefaultCharset.name(),
-        move |mut caller: Caller<'_, T>, template: Rooted<ArrayRef>| {
-            let encoding = runtime(caller.data_mut()).default_charset();
-            http::char_array(&mut caller, &template, encoding.name().encode_utf16())
-        },
-    )?;
-    // Guest threads share a cooperative WasmGC store. Keep host memory
-    // ordering explicit without requiring WebAssembly shared linear memory.
-    use std::sync::atomic::{Ordering, fence};
-    for (operation, order) in [
-        (Import::FullFence, Ordering::SeqCst),
-        (Import::AcquireFence, Ordering::Acquire),
-        (Import::ReleaseFence, Ordering::Release),
-    ] {
-        linker.func_wrap(abi::MODULE, operation.name(), move || fence(order))?;
-    }
-    linker.func_wrap(abi::MODULE, Import::ThreadPark.name(), |nanos: i64| {
-        if nanos > 0 {
-            std::thread::sleep(std::time::Duration::from_nanos(nanos as u64));
-        }
-    })?;
-    linker.func_wrap(abi::MODULE, Import::SystemTime.name(), |monotonic: i32| {
-        static ORIGIN: LazyLock<Instant> = LazyLock::new(Instant::now);
-        if monotonic != 0 {
-            ORIGIN.elapsed().as_nanos() as i64
-        } else {
-            super::current_time_millis()
-        }
-    })?;
-    linker.func_wrap(
-        abi::MODULE,
-        Import::ArgumentCount.name(),
-        move |mut caller: Caller<'_, T>| -> Result<i32> {
-            Ok(i32::try_from(runtime(caller.data_mut()).arguments.len())?)
-        },
-    )?;
-    linker.func_wrap(
-        abi::MODULE,
-        Import::ArgumentLength.name(),
-        move |mut caller: Caller<'_, T>, index: i32| -> Result<i32> {
-            Ok(i32::try_from(
-                runtime(caller.data_mut()).argument(index)?.len(),
-            )?)
-        },
-    )?;
-    linker.func_wrap(
-        abi::MODULE,
-        Import::ReadArgument.name(),
-        move |mut caller: Caller<'_, T>, index: i32, array: Rooted<ArrayRef>| -> Result<()> {
-            let units = runtime(caller.data_mut()).argument(index)?.to_vec();
-            ensure!(
-                matches!(array.ty(&caller)?.element_type(), StorageType::I16)
-                    && array.len(&caller)? as usize == units.len(),
-                "argument destination must be a char array of the requested length"
-            );
-            array.copy_i16_range_from_slice(&mut caller, 0, &units)
-        },
-    )?;
-    linker.func_wrap(
-        abi::MODULE,
-        Import::SystemOutputClose.name(),
-        move |mut caller: Caller<'_, T>, stream: i32| -> Result<()> {
-            ensure!(matches!(stream, 1 | 2), "invalid Java standard stream");
-            runtime(caller.data_mut()).output_closed[stream as usize - 1] = true;
-            Ok(())
-        },
-    )?;
-    linker.func_wrap(
-        abi::MODULE,
-        Import::PrintBytes.name(),
-        move |mut caller: Caller<'_, T>,
-              stream: i32,
-              array: Option<Rooted<ArrayRef>>,
-              start: i32,
-              len: i32| {
-            ensure!(matches!(stream, 1 | 2), "invalid Java standard stream");
-            let state = runtime(caller.data_mut());
-            if state.output_closed[stream as usize - 1] {
-                state.print_error[stream as usize - 1] = true;
-                return Ok(());
-            }
-            if state.command_stream_detached(stream as usize) {
-                return Ok(());
-            }
-            let mut failed = false;
-            let mut stdout;
-            let mut stderr;
-            let output: &mut dyn Write = if stream == 1 {
-                stdout = io::stdout().lock();
-                &mut stdout
-            } else {
-                stderr = io::stderr().lock();
-                &mut stderr
-            };
-            if let Some(array) = array {
-                let input = super::http_io::GuestBytes::new(&caller, &array, start, len)?;
-                let mut buffer = [0; 16384];
-                let mut copied = 0;
-                while copied < input.len() {
-                    let size = (input.len() - copied).min(buffer.len());
-                    input.copy_to(&mut caller, copied, &mut buffer[..size])?;
-                    if output.write_all(&buffer[..size]).is_err() {
-                        failed = true;
-                        break;
-                    }
-                    copied += size;
-                }
-            } else {
-                failed = output.write_all(&[start as u8]).is_err();
-            }
-            failed |= output.flush().is_err();
-            runtime(caller.data_mut()).print_error[stream as usize - 1] |= failed;
-            Ok(())
-        },
-    )?;
-    linker.func_wrap(
-        abi::MODULE,
-        Import::PrintError.name(),
-        move |mut caller: Caller<'_, T>, stream: i32| {
-            ensure!(matches!(stream, 1 | 2), "invalid Java standard stream");
-            Ok(i32::from(
-                runtime(caller.data_mut()).print_error[stream as usize - 1],
-            ))
-        },
-    )?;
-    linker.func_wrap(
-        abi::MODULE,
-        Import::PrintText.name(),
-        move |mut caller: Caller<'_, T>,
-              stream: i32,
-              array: Option<Rooted<ArrayRef>>,
-              mode: i32|
-              -> Result<()> {
-            let units = if let Some(array) = array {
-                http::units(&mut caller, &array)?
-            } else if mode == abi::LINE {
-                Vec::new()
-            } else {
-                "null".encode_utf16().collect()
-            };
-            runtime(caller.data_mut()).print(stream, units, mode != abi::TEXT)
-        },
-    )?;
-    linker.func_wrap(
-        abi::MODULE,
-        Import::PrintInt.name(),
-        move |mut caller: Caller<'_, T>,
-              stream: i32,
-              value: i32,
-              kind: i32,
-              line: i32|
-              -> Result<()> {
-            let runtime = runtime(caller.data_mut());
-            match kind {
-                abi::CHARACTER => runtime.print(stream, [value as u16], line != 0),
-                abi::BOOLEAN => runtime.print(
-                    stream,
-                    if value == 0 { "false" } else { "true" }.encode_utf16(),
-                    line != 0,
-                ),
-                abi::INTEGER => runtime.print(stream, value.to_string().encode_utf16(), line != 0),
-                _ => bail!("invalid Java print value type"),
-            }
-        },
-    )?;
-    linker.func_wrap(
-        abi::MODULE,
-        Import::PrintLong.name(),
-        move |mut caller: Caller<'_, T>, stream: i32, value: i64, line: i32| -> Result<()> {
-            runtime(caller.data_mut()).print(stream, value.to_string().encode_utf16(), line != 0)
-        },
-    )?;
-    linker.func_wrap(
-        abi::MODULE,
-        Import::ConvertHalf.name(),
-        |bits: i32, to_half: i32| {
-            if to_half != 0 {
-                floating::to_half(bits as u32) as i16 as i32
-            } else {
-                floating::from_half(bits as u16) as i32
-            }
-        },
-    )?;
-    for (import, convert) in [
-        (
-            Import::FormatFloating,
-            abi::floating_text as fn(i64, bool) -> String,
-        ),
-        (Import::FormatLegacyFloating, abi::legacy_floating_text),
-        (Import::FormatHexFloating, floating::hex),
-    ] {
-        linker.func_wrap(
-            abi::MODULE,
-            import.name(),
-            move |mut caller: Caller<'_, T>, template: Rooted<ArrayRef>, bits: i64, double: i32| {
-                http::char_array(
-                    &mut caller,
-                    &template,
-                    convert(bits, double != 0).encode_utf16(),
-                )
-            },
-        )?;
-    }
-    linker.func_wrap(
-        abi::MODULE,
-        Import::Exit.name(),
-        |status: i32| -> Result<()> { Err(I32Exit(status & 255).into()) },
-    )?;
-    Ok(())
-}

@@ -15,7 +15,7 @@ pub(super) const FIELDS: &[ValType] = &[
     ValType::F64,
     ValType::I32,
 ];
-const CACHE: u32 = 6;
+pub(in crate::wasm::bytecode) const CACHE: u32 = 6;
 const TX: Builtin = Builtin::Desktop(AffineTransform);
 const POINT: &str = "(Ljava/awt/geom/Point2D;Ljava/awt/geom/Point2D;)Ljava/awt/geom/Point2D;";
 #[derive(Clone, Copy)]

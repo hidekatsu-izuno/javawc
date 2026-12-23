@@ -34,6 +34,7 @@ pub(super) use url_connection::UrlAuthCache;
 
 use std::{borrow::Cow, sync::Arc, time::Duration};
 
+use super::uri::RedirectView;
 use asynchronous::ClientTasks;
 use http_body_util::{BodyExt, Full};
 use hyper::{
@@ -699,28 +700,33 @@ fn finish_transfer<T>(
     } else {
         None
     };
+    let mut uri = uri_object;
     for (index, hop) in hops.into_iter().enumerate() {
         let request = if index == 0 {
             original
         } else {
-            let uri_fields = 1 + usize::from(uri_object.ty(&*caller)?.payload_field(1).is_some());
-            // Header pairs and URI component tables both use guest char[][].
-            let (text, metadata) = match hop.request.redirect_view.as_deref() {
-                Some(view) if uri_fields == 2 => (
-                    &view.text,
-                    entry(super::uri::guest_fields(
-                        caller,
-                        &address_chars,
-                        &fields,
-                        &view.fields,
-                    )?),
-                ),
-                _ => (&hop.request.address, Val::AnyRef(None)),
-            };
-            let chars = char_array(caller, &address_chars, text.encode_utf16())?;
-            let address = struct_like(caller, &uri_text, &[entry(chars)])?;
-            let uri_payload = [structure(address), metadata];
-            let uri = struct_like(caller, &uri_object, &uri_payload[..uri_fields])?;
+            // URI.resolve can return the previous URI itself. Reuse the guest
+            // object, including any derived spelling from an earlier hop.
+            if !matches!(hop.request.redirect_view, RedirectView::ReuseBase) {
+                let uri_fields = 1 + usize::from(uri_object.ty(&*caller)?.payload_field(1).is_some());
+                // Header pairs and URI component tables both use guest char[][].
+                let (text, metadata) = match &hop.request.redirect_view {
+                    RedirectView::Derived(view) if uri_fields == 2 => (
+                        &view.text,
+                        entry(super::uri::guest_fields(
+                            caller,
+                            &address_chars,
+                            &fields,
+                            &view.fields,
+                        )?),
+                    ),
+                    _ => (&hop.request.address, Val::AnyRef(None)),
+                };
+                let chars = char_array(caller, &address_chars, text.encode_utf16())?;
+                let address = struct_like(caller, &uri_text, &[entry(chars)])?;
+                let uri_payload = [structure(address), metadata];
+                uri = struct_like(caller, &uri_object, &uri_payload[..uri_fields])?;
+            }
             let chars = char_array(
                 caller,
                 &address_chars,
@@ -880,7 +886,7 @@ fn decode_policy(encoded: i32) -> Result<(i32, i32)> {
 #[derive(Clone)]
 struct RequestData {
     address: String,
-    redirect_view: Option<Arc<super::uri::RedirectView>>,
+    redirect_view: RedirectView,
     target_form: TargetForm,
     uri: Uri,
     method: Method,
@@ -928,7 +934,7 @@ impl RequestData {
         let method = method.parse::<Method>().ok()?;
         (method != Method::CONNECT).then_some(Self {
             address,
-            redirect_view: None,
+            redirect_view: RedirectView::Address,
             target_form,
             uri,
             method,

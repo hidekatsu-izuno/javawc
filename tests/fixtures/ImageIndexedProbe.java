@@ -142,6 +142,30 @@ public class ImageIndexedProbe {
         if (!suffix.equals("png")) roundTrip(view, file, suffix);
     }
 
+    static void indexedDestination(int bits, boolean interlaced) throws Exception {
+        // Deliberately different source and destination transparency. The
+        // reader must copy indices and leave the destination palette intact.
+        BufferedImage parent = ImageIO.read(new File("mask" + bits + ".png"));
+        ColorModel original = parent.getColorModel();
+        BufferedImage view = parent.getSubimage(1, 1, 11, 5);
+        File source = new File((interlaced ? "adam" : "alpha") + bits + ".png");
+        ImageReader reader = ImageIO.getImageReadersByFormatName("png").next();
+        try (ImageInputStream input = ImageIO.createImageInputStream(source)) {
+            reader.setInput(input);
+            ImageReadParam p = reader.getDefaultReadParam();
+            p.setDestination(view);
+            p.setSourceSubsampling(2, 2, 0, 0);
+            p.setDestinationOffset(new Point(2, 1));
+            if (interlaced) p.setSourceProgressivePasses(1, 4);
+            if (reader.read(0, p) != view || view.getColorModel() != original)
+                throw new AssertionError("replaced destination or palette");
+            System.out.println("destination " + source.getName());
+            show(parent);
+        } finally {
+            reader.dispose();
+        }
+    }
+
     public static void main(String[] args) throws Exception {
         ImageIO.setUseCache(false);
         check = Arrays.asList(args).contains("check");
@@ -172,6 +196,8 @@ public class ImageIndexedProbe {
             return;
         }
         for (int bits : new int[] {1, 2, 4, 8}) {
+            indexedDestination(bits, false);
+            indexedDestination(bits, true);
             if (bits != 2) probe(new File("full" + bits + ".bmp"));
             if (bits > 2) probe(new File("short" + bits + ".bmp"));
             for (String prefix : new String[]{"full", "short", "alpha", "mask", "adam"})

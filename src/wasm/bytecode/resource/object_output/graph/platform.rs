@@ -15,6 +15,7 @@ mod vectors;
 
 use super::*;
 use crate::wasm::bytecode::{
+    desktop::{color_space, font, metrics, numeric},
     collections::Class as Collection, exceptions, language::management::rmi::wire::Projection,
     resource::serialization::platform, stack_trace,
 };
@@ -32,6 +33,27 @@ pub(super) fn fields<R: Read + Seek>(
         .classes
         .builtin(target)
         .expect("platform stream class");
+    // TransformAttribute.writeObject materializes its null identity snapshot
+    // on the original object before writing the default field data.
+    if builtin == platform::TRANSFORM_ATTRIBUTE {
+        field(target, 0, 1, code);
+        code.extend([
+            W::RefIsNull,
+            W::If(BlockType::Empty),
+            W::LocalGet(1),
+            cast(target),
+            W::LocalGet(1),
+            W::Call(virtual_call(builtin, "getTransform", "()Ljava/awt/geom/AffineTransform;", linker)?),
+            W::StructSet { struct_type_index: target, field_index: 0 },
+            W::End,
+        ]);
+    }
+    if builtin == color_space::ICC {
+        color_space::prepare_stream(target, 1, linker, code)?;
+    }
+    if builtin == numeric::CLASS {
+        numeric::prepare_stream(target, 1, code);
+    }
     match builtin {
         platform::REENTRANT_LOCK => {
             use crate::wasm::bytecode::concurrent::{Class as Lock, locks};
@@ -109,7 +131,41 @@ pub(super) fn fields<R: Read + Seek>(
             let descriptor = platform::linked(target, linker).expect("platform wire descriptor");
             for &(name, signature) in descriptor.fields {
                 let kind = signature.as_bytes()[0];
-                let value = if let Some(slot) = platform::slot(builtin, name) {
+                let value = if builtin == platform::FONT && name == "fontSerializedDataVersion" {
+                    vec![W::I32Const(1)]
+                } else if builtin == platform::FONT && name == "fRequestedAttributes" {
+                    font::stream::attributes(target, linker, code)?;
+                    vec![W::LocalGet(2)]
+                } else if matches!((builtin, name),
+                    (platform::component::BUTTON, "buttonSerializedDataVersion")
+                    | (platform::component::CHECKBOX, "checkboxSerializedDataVersion")
+                    | (platform::component::CONTAINER, "containerSerializedDataVersion")) {
+                    vec![W::I32Const(1)]
+                } else if builtin == platform::component::CONTAINER && name == "component" {
+                    platform::component::children(target, linker)?
+                } else if builtin == platform::component::ORDER_POLICY && name != "implicitDownCycleTraversal" {
+                    // These are final instance fields in OpenJDK, not static constants.
+                    vec![W::I32Const(i32::from(name == "BACKWARD_TRAVERSAL"))]
+                } else if builtin == platform::component::ORDER_POLICY {
+                    let mut value = Vec::new();
+                    field(target, 0, 1, &mut value);
+                    value.push(W::I32Eqz);
+                    value
+                } else if builtin == platform::component::BASE_CLASS {
+                    platform::component::value(target, name, linker)?
+                } else if builtin == platform::layout::FLOW
+                    && matches!(name, "align" | "newAlign" | "serialVersionOnStream")
+                {
+                    platform::layout::flow_value(target, name)
+                } else if builtin == platform::DESIGN_METRICS {
+                    metrics::stream_value(target, name, linker)?
+                } else if builtin == numeric::CLASS && name == "key" {
+                    numeric::stream_key(target, 1)
+                } else if builtin == color_space::ICC && name == "thisProfile" {
+                    // Preserve the lazy profile reference used by fast_id.
+                    let profile = virtual_call(builtin, "getProfile", "()Ljava/awt/color/ICC_Profile;", linker)?;
+                    vec![W::LocalGet(1), W::Call(profile)]
+                } else if let Some(slot) = platform::slot(builtin, name) {
                     let mut value = Vec::new();
                     field(target, slot, 1, &mut value);
                     value
@@ -129,10 +185,18 @@ pub(super) fn fields<R: Read + Seek>(
             if let Some(locals) = jmx::descriptor(builtin, stream, target, linker, code)? {
                 return Ok(locals);
             }
+            if !platform::component::groups(builtin).is_empty() {
+                write_component(target, builtin, linker, code)?;
+                tag(stream, TC_ENDBLOCKDATA, linker, code)?;
+                return Ok(vec![PAYLOAD]);
+            }
             // A writeObject that only calls defaultWriteObject still
             // terminates its custom data, even when the block is empty.
             if descriptor.custom {
                 tag(stream, TC_ENDBLOCKDATA, linker, code)?;
+            }
+            if builtin == platform::FONT {
+                return Ok(font::stream::LOCALS.to_vec());
             }
             Ok(vec![])
         }
@@ -329,4 +393,54 @@ fn write_member<R: Read + Seek>(
         W::I32Const(0),
         W::Call(linker.object_output_graph(Helper::Value)),
     ]);
+}
+
+fn write_component<R: Read + Seek>(
+    class: u32,
+    owner: Builtin,
+    linker: &mut Linker<R>,
+    code: &mut Vec<W<'static>>,
+) -> Result<()> {
+    use platform::component;
+    use W::*;
+    let link = linker.classes.load_builtin(component::LINK_CLASS);
+    let serializable = linker.classes.load_builtin(Builtin::Serializable);
+    let groups = component::groups(owner);
+    for (index, group) in groups.iter().enumerate() {
+        for &(key, slot, _) in *group {
+            field(class, slot, 1, code);
+            code.extend([LocalSet(2), Block(BlockType::Empty), Loop(BlockType::Empty),
+                LocalGet(2), RefIsNull, BrIf(1)]);
+            field(link, 0, 2, code);
+            linker.type_test(serializable, code);
+            code.push(If(BlockType::Empty));
+            write_member([Call(crate::wasm::bytecode::concat::word(key, linker))], linker, code);
+            let mut listener = Vec::new();
+            field(link, 0, 2, &mut listener);
+            write_member(listener, linker, code);
+            code.push(End);
+            field(link, 1, 2, code);
+            code.extend([LocalSet(2), Br(0), End, End]);
+        }
+        write_member([crate::wasm::bytecode::NIL], linker, code);
+        if owner == component::CONTAINER {
+            let mut policy = Vec::new();
+            field(class, component::POLICY_SLOT, 1, &mut policy);
+            linker.type_test(serializable, &mut policy);
+            policy.push(If(BlockType::Result(PAYLOAD)));
+            field(class, component::POLICY_SLOT, 1, &mut policy);
+            policy.extend([Else, crate::wasm::bytecode::NIL, End]);
+            write_member(policy, linker, code);
+        } else if owner == component::BASE_CLASS && index == 0 {
+            let mut direction = Vec::new();
+            field(class, component::DIRECTION_SLOT, 1, &mut direction);
+            let ty = linker.classes.load_builtin(component::DIRECTION);
+            direction.extend([RefIsNull, If(BlockType::Result(PAYLOAD)),
+                Call(linker.initialize(ty)), GlobalGet(linker.object_constant(component::DIRECTION,"UNKNOWN").index), Else]);
+            field(class, component::DIRECTION_SLOT, 1, &mut direction);
+            direction.push(End);
+            write_member(direction, linker, code);
+        }
+    }
+    Ok(())
 }

@@ -13,6 +13,7 @@ mod jpeg_huffman;
 mod jpeg_tables;
 mod png_bands;
 mod png_output;
+mod png_text;
 mod reader;
 mod tiff;
 use super::http::{GuestArray, string};
@@ -44,18 +45,44 @@ fn samples(origin: i32, extent: i32, limit: i32, offset: i32, step: i32) -> Opti
     Some((origin + offset, 1 + (available - offset - 1) / step))
 }
 
-pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
-    linker.func_wrap(MODULE, Import::ImageConvertRow.name(), convert::row::<T>)?;
-    linker.func_wrap(MODULE, Import::ImageIccColor.name(), convert::profile::color::<T>)?;
-    linker.func_wrap(MODULE, Import::ImageConvertColor.name(), convert::color)?;
-    linker.func_wrap(MODULE, Import::ImageConvertPixel.name(), convert::pixel)?;
-    linker.func_wrap(MODULE, Import::ImageCmyk.name(), cmyk::convert)?;
-    icc::link(linker)?;
-    convert::plan::link(linker)?;
-    reader::link(linker)?;
-    jpeg::link(linker)?;
-    gray_png::link(linker)?;
+pub(super) const fn services<T: 'static>() -> &'static [super::Service<T>] {
+    &[
+        |l, _, _, _| {
+            l.func_wrap(MODULE, Import::ImageConvertRow.name(), convert::row::<T>)
+                .map(|_| ())
+        },
+        |l, _, _, _| {
+            l.func_wrap(
+                MODULE,
+                Import::ImageIccColor.name(),
+                convert::profile::color::<T>,
+            )
+            .map(|_| ())
+        },
+        |l, _, _, _| {
+            l.func_wrap(MODULE, Import::ImageConvertColor.name(), convert::color)
+                .map(|_| ())
+        },
+        |l, _, _, _| {
+            l.func_wrap(MODULE, Import::ImageConvertPixel.name(), convert::pixel)
+                .map(|_| ())
+        },
+        |l, _, _, _| {
+            l.func_wrap(MODULE, Import::ImageCmyk.name(), cmyk::convert)
+                .map(|_| ())
+        },
+        |l, _, _, _| icc::link(l),
+        |l, _, _, _| convert::plan::link(l),
+        |l, _, _, _| reader::link(l),
+        |l, _, _, _| png_text::link(l),
+        |l, _, _, _| jpeg::link(l),
+        |l, _, _, _| gray_png::link(l),
+        |l, _, _, _| link_decoders(l),
+        |l, _, _, _| link_encoders(l),
+    ]
+}
 
+fn link_decoders<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
     linker.func_wrap(
         MODULE,
         "image-decode",
@@ -77,10 +104,10 @@ pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
             MODULE,
             name,
             move |caller: Caller<'_, T>,
-             input: Rooted<ExternRef>,
-             release: i32,
-             template: GuestArray|
-             -> Result<_> {
+                  input: Rooted<ExternRef>,
+                  release: i32,
+                  template: GuestArray|
+                  -> Result<_> {
                 let mut palette = indexed::Output::default();
                 palette.layouts = layouts;
                 let (pixels, width, height, kind) =
@@ -90,6 +117,10 @@ pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
         )?;
     }
 
+    Ok(())
+}
+
+fn link_encoders<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
     linker.func_wrap(
         MODULE,
         "image-encode",
@@ -103,11 +134,30 @@ pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
          options: Option<GuestArray>,
          template: GuestArray| {
             encode(
-                caller, name, pixels, width, height, kind, release, options, template, None,
+                caller, name, pixels, width, height, kind, release, options, template, None, None,
             )
         },
     )?;
-    linker.func_wrap(MODULE, Import::ImageEncode.name(), encode::<T>)?;
+    linker.func_wrap(
+        MODULE,
+        Import::ImageEncode.name(),
+        |caller: Caller<'_, T>,
+         name: GuestArray,
+         pixels: GuestArray,
+         width: i32,
+         height: i32,
+         kind: i32,
+         release: i32,
+         options: Option<GuestArray>,
+         template: GuestArray,
+         palette: Option<GuestArray>| {
+            encode(
+                caller, name, pixels, width, height, kind, release, options, template, palette,
+                None,
+            )
+        },
+    )?;
+    linker.func_wrap(MODULE, Import::ImageEncodeText.name(), encode::<T>)?;
     Ok(())
 }
 fn decode<T>(
@@ -150,11 +200,11 @@ fn decode<T>(
         return Ok((template, 0, 0, 0));
     }
     if format == ImageFormat::Png
-        && let Some(samples) =
-            gray_png::Samples::decode(bytes, false, release != 8, palette.enabled())
+        && let Some((reader, layout, colors)) =
+            gray_png::Samples::reader(bytes, false, release != 8, palette.enabled())
     {
-        palette.set(&mut caller, template, &samples.colors)?;
-        return samples.into_guest(&mut caller, template);
+        palette.set(&mut caller, template, &colors)?;
+        return reader::full_samples(&mut caller, template, reader, layout);
     }
     let mut jpeg_frame = (format == ImageFormat::Jpeg)
         .then(|| jpeg::frame(bytes))
@@ -263,6 +313,7 @@ fn encode<T>(
     options: Option<GuestArray>,
     template: GuestArray,
     palette: Option<GuestArray>,
+    text: Option<Rooted<ExternRef>>,
 ) -> Result<(GuestArray, i32)> {
     let name = string(&mut caller, &name)?;
     let opaque = !matches!(kind, 2 | 3 | 6 | 7);
@@ -577,8 +628,19 @@ fn encode<T>(
         }
         return Ok((bytes_array(&mut caller, &template, &bytes)?, 1));
     }
-    if format == Some(ImageFormat::Png) && (progressive != 0 || matches!(compression_mode, 0 | 2)) {
+    let dimensions = png_output::dimensions([compression, tile_width, tile_height]);
+    let text = png_text::get(&caller, text)?;
+    let key = png_output::color_key(orientation, optimize, share_tables);
+    if format == Some(ImageFormat::Png)
+        && (dimensions.is_some()
+            || text.is_some()
+            || key.is_some()
+            || progressive != 0
+            || matches!(compression_mode, 0 | 2))
+    {
         let output = png_output::Output {
+            key,
+            dimensions,
             width: width as usize,
             height: height as usize,
             depth: png::BitDepth::Eight,
@@ -592,7 +654,7 @@ fn encode<T>(
             quality: quality.into(),
         };
         let channels = output.color.samples();
-        let bytes = output.encode(&[], |x, y, step, _, row| {
+        let bytes = output.encode(&[], text.as_deref(), |x, y, step, _, row| {
             let start = (y * output.width + x) * 4;
             for (dst, src) in row
                 .chunks_exact_mut(channels)

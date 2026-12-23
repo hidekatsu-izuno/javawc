@@ -1,14 +1,16 @@
 //! Wire descriptors and storage for supported platform classes.
 
 use super::*;
+pub(in crate::wasm::bytecode) use crate::wasm::bytecode::desktop::widgets::{layout_stream as layout, stream as component};
 use crate::wasm::bytecode::cdi::Class::{SerializedBean, SerializedManager};
 use crate::wasm::bytecode::{
     collections::enum_set::wire as enum_set,
     collections::{self, Class as Collection, uuid},
     concurrent::Class as Atomic,
     crypto::Class as CryptoClass,
-    desktop::point,
+    desktop::{Class as DesktopClass, color, color_space, numeric, point, rectangle},
     exceptions::io,
+    text::Class as TextClass,
     language::{
         Class as LanguageClass,
         comparator::order,
@@ -24,11 +26,28 @@ use crate::wasm::bytecode::{
 };
 
 pub(in crate::wasm::bytecode) type Fields = &'static [(&'static str, &'static str)];
+const FRAME_I: Fields = &[("height", "I"), ("width", "I"), ("x", "I"), ("y", "I")];
+const FRAME_F: Fields = &[("height", "F"), ("width", "F"), ("x", "F"), ("y", "F")];
+const FRAME_D: Fields = &[("height", "D"), ("width", "D"), ("x", "D"), ("y", "D")];
+const ROUND_F: Fields = &[("archeight", "F"), ("arcwidth", "F"), ("height", "F"), ("width", "F"), ("x", "F"), ("y", "F")];
+const ROUND_D: Fields = &[("archeight", "D"), ("arcwidth", "D"), ("height", "D"), ("width", "D"), ("x", "D"), ("y", "D")];
 pub(in crate::wasm::bytecode) const SEGMENTS: &str =
     "[Ljava/util/concurrent/ConcurrentHashMap$Segment;";
 pub(in crate::wasm::bytecode) const REENTRANT_LOCK: Builtin = Builtin::Concurrent(Atomic::ReentrantLock);
 pub(in crate::wasm::bytecode) const LIST_ELEMENTS: u32 = collections::ARRAY_LIST_ELEMENTS;
 pub(in crate::wasm::bytecode) const LIST_SIZE: u32 = collections::ARRAY_LIST_SIZE;
+
+pub(in crate::wasm::bytecode) const DESIGN_METRICS: Builtin = Builtin::Desktop(DesktopClass::FontDesignMetrics);
+pub(in crate::wasm::bytecode) const POLYGON: Builtin = Builtin::Desktop(DesktopClass::Polygon);
+pub(in crate::wasm::bytecode) const FONT_METRICS: Builtin = Builtin::Desktop(DesktopClass::FontMetrics);
+pub(in crate::wasm::bytecode) const FONT: Builtin = Builtin::Desktop(DesktopClass::Font);
+pub(in crate::wasm::bytecode) const AFFINE: Builtin = Builtin::Desktop(DesktopClass::AffineTransform);
+pub(in crate::wasm::bytecode) const TRANSFORM_ATTRIBUTE: Builtin =
+    Builtin::Desktop(DesktopClass::TransformAttribute);
+pub(in crate::wasm::bytecode) const CHARACTER_ATTRIBUTE: Builtin =
+    Builtin::Text(TextClass::CharacterAttribute);
+pub(in crate::wasm::bytecode) const TEXT_ATTRIBUTE: Builtin =
+    Builtin::Text(TextClass::TextAttribute);
 
 pub(in crate::wasm::bytecode) const ICC_PROFILE:Builtin=Builtin::Desktop(crate::wasm::bytecode::desktop::Class::IccProfile);
 pub(in crate::wasm::bytecode) const ICC_RESOLVED:u32=4;
@@ -95,6 +114,38 @@ pub(in crate::wasm::bytecode) fn slot(builtin: Builtin, name: &str) -> Option<u3
         (Builtin::Collections(Collection::Uuid), "leastSigBits") => uuid::LEAST,
         (Builtin::Collections(Collection::Uuid), "mostSigBits") => uuid::MOST,
         (owner @ (point::DIMENSION | point::INSETS), name) => return point::size_slot(owner, name),
+        (FONT_METRICS | DESIGN_METRICS, "font") => 0,
+        (FONT, "name") => 0,
+        (FONT, "style") => 1,
+        (FONT, "pointSize") => 2,
+        (FONT, "size") => 4,
+        (FONT, "fRequestedAttributes") => 6,
+        (TRANSFORM_ATTRIBUTE, "transform") => 0,
+        (color::CLASS, name) => return color::serial_slot(name),
+        (numeric::CLASS, name) => return numeric::serial_slot(name),
+        (color_space::SPACE | color_space::ICC, name) => return color_space::serial_slot(name),
+        (CHARACTER_ATTRIBUTE, "name") => 0,
+        // The stream orders fields by name, while Java2D stores columns.
+        (AFFINE, "m00") => 0,
+        (AFFINE, "m10") => 1,
+        (AFFINE, "m01") => 2,
+        (AFFINE, "m11") => 3,
+        (AFFINE, "m02") => 4,
+        (AFFINE, "m12") => 5,
+        (component::LABEL | component::BUTTON | component::CHECKBOX | component::GROUP, _) =>
+            return component::control_slot(builtin, name),
+        (component::CONTAINER, _) => return component::container_slot(name),
+        (component::ORDER_POLICY, "implicitDownCycleTraversal") => 0,
+        (component::BASE_CLASS, _) => return component::slot(name),
+        (component::DIRECTION, "orientation") => 0,
+        (layout::FLOW | layout::GRID | layout::BORDER | layout::CELL, _) => return layout::slot(builtin, name),
+        (POLYGON, "npoints") => 0,
+        (POLYGON, "xpoints") => 1,
+        (POLYGON, "ypoints") => 2,
+        (POLYGON, "bounds") => 3,
+        (rectangle::OWNER | rectangle::FLOAT | rectangle::DOUBLE
+            | rectangle::ELLIPSE_FLOAT | rectangle::ELLIPSE_DOUBLE, name) => return rectangle::slot(name),
+        (rectangle::ROUND_FLOAT | rectangle::ROUND_DOUBLE, name) => return rectangle::round_slot(name),
         (point::OWNER | point::FLOAT | point::DOUBLE, name) => return point::slot(name),
         (Builtin::Collections(Collection::UnmodifiableCollection), "c")
         | (Builtin::Collections(Collection::UnmodifiableList), "list")
@@ -311,12 +362,173 @@ pub(in crate::wasm::bytecode) fn descriptor(builtin: Builtin, release: u16) -> O
         ICC_PROFILE => (-3938515861990936766, &[("iccProfileSerializedDataVersion","I")],true),
         Desktop(crate::wasm::bytecode::desktop::Class::IccProfileRgb) => (8505067385152579334,&[],false),
         Desktop(crate::wasm::bytecode::desktop::Class::IccProfileGray) => (-1124721290732002649,&[],false),
+        // Browser measurement caches are tied to a live page. Only the
+        // inherited FontMetrics.font is persistent.
+        Desktop(DesktopClass::BrowserFontMetrics) => (1, &[], false),
+        DESIGN_METRICS => (
+            4480069578560887773,
+            &[
+                ("ascent", "F"),
+                ("descent", "F"),
+                ("isAntiAliased", "Z"),
+                ("leading", "F"),
+                ("maxAdvance", "F"),
+                ("serVersion", "I"),
+                ("usesFractionalMetrics", "Z"),
+                ("cache", "[I"),
+                ("font", "Ljava/awt/Font;"),
+                ("frcTx", "Ljava/awt/geom/AffineTransform;"),
+                ("matrix", "[D"),
+            ],
+            true,
+        ),
+        FONT_METRICS => (1681126225205050147, &[("font", "Ljava/awt/Font;")], false),
+        FONT => (
+            -4206021311591459213,
+            &[
+                ("fontSerializedDataVersion", "I"),
+                ("pointSize", "F"),
+                ("size", "I"),
+                ("style", "I"),
+                ("fRequestedAttributes", "Ljava/util/Hashtable;"),
+                ("name", "Ljava/lang/String;"),
+            ],
+            true,
+        ),
+        numeric::CLASS => (
+            -8022764705923730308,
+            &[
+                ("key", "I"),
+                ("mask", "I"),
+                ("shapingRange", "Ljava/awt/font/NumericShaper$Range;"),
+            ],
+            true,
+        ),
+        color::CLASS => (
+            118526816881161077,
+            &[
+                ("falpha", "F"),
+                ("value", "I"),
+                ("cs", "Ljava/awt/color/ColorSpace;"),
+                ("frgbvalue", "[F"),
+                ("fvalue", "[F"),
+            ],
+            false,
+        ),
+        color::SYSTEM => (4503142729533789064, &[], false),
+        color_space::SPACE => (
+            -409452704308689724,
+            &[("numComponents", "I"), ("type", "I")],
+            false,
+        ),
+        color_space::ICC => (
+            3455889114070431483,
+            &[
+                ("needScaleInit", "Z"),
+                ("diffMinMax", "[F"),
+                ("invDiffMinMax", "[F"),
+                ("maxVal", "[F"),
+                ("minVal", "[F"),
+                ("thisProfile", "Ljava/awt/color/ICC_Profile;"),
+            ],
+            false,
+        ),
+        AFFINE => (
+            1330973210523860834,
+            &[("m00", "D"), ("m01", "D"), ("m02", "D"), ("m10", "D"), ("m11", "D"), ("m12", "D")],
+            true,
+        ),
+        TRANSFORM_ATTRIBUTE => (
+            3356247357827709530,
+            &[("transform", "Ljava/awt/geom/AffineTransform;")],
+            true,
+        ),
+        CHARACTER_ATTRIBUTE => (-9142742483513960612, &[("name", "Ljava/lang/String;")], false),
+        TEXT_ATTRIBUTE => (7744112784117861702, &[], false),
         point::DIMENSION => (4723952579491349524, &[("height", "I"), ("width", "I")], false),
         point::INSETS => (
             -2272572637695466749,
             &[("bottom", "I"), ("left", "I"), ("right", "I"), ("top", "I")],
             false,
         ),
+        component::LABEL => (3094126758329070636, &[("alignment", "I"), ("text", "Ljava/lang/String;")], false),
+        component::BUTTON => (
+            -8774683716313001058,
+            &[("buttonSerializedDataVersion", "I"), ("actionCommand", "Ljava/lang/String;"),
+              ("label", "Ljava/lang/String;")],
+            true,
+        ),
+        component::CHECKBOX => (
+            7270714317450821763,
+            &[("checkboxSerializedDataVersion", "I"), ("state", "Z"),
+              ("group", "Ljava/awt/CheckboxGroup;"), ("label", "Ljava/lang/String;")],
+            true,
+        ),
+        component::GROUP => (3729780091441768983, &[("selectedCheckbox", "Ljava/awt/Checkbox;")], false),
+        component::CONTAINER => (4613797578919906343, component::CONTAINER_MEMBERS, true),
+        Beans(crate::wasm::bytecode::beans::Class::Panel) => (-2728009084054400034, &[], false),
+        component::ORDER_POLICY => (
+            486933713763926351,
+            &[("BACKWARD_TRAVERSAL", "I"), ("FORWARD_TRAVERSAL", "I"), ("implicitDownCycleTraversal", "Z")],
+            false,
+        ),
+        Desktop(DesktopClass::DefaultFocusTraversalPolicy) => (8876966522510157497, &[], false),
+        component::BASE_CLASS => (-7644114512714619750, component::MEMBERS, true),
+        component::DIRECTION => (-4113291392143563828, &[("orientation", "I")], false),
+        Desktop(DesktopClass::Canvas) => (-2284879212465893870, &[], false),
+        layout::GRID => (
+            -7411804673224730901,
+            &[("cols", "I"), ("hgap", "I"), ("rows", "I"), ("vgap", "I")],
+            false,
+        ),
+        layout::FLOW => (
+            -7262534875583282631,
+            &[
+                ("align", "I"), ("alignOnBaseline", "Z"), ("hgap", "I"),
+                ("newAlign", "I"), ("serialVersionOnStream", "I"), ("vgap", "I"),
+            ],
+            false,
+        ),
+        layout::BORDER => (
+            -8658291919501921765,
+            &[
+                ("hgap", "I"), ("vgap", "I"),
+                ("center", "Ljava/awt/Component;"), ("east", "Ljava/awt/Component;"),
+                ("firstItem", "Ljava/awt/Component;"), ("firstLine", "Ljava/awt/Component;"),
+                ("lastItem", "Ljava/awt/Component;"), ("lastLine", "Ljava/awt/Component;"),
+                ("north", "Ljava/awt/Component;"), ("south", "Ljava/awt/Component;"),
+                ("west", "Ljava/awt/Component;"),
+            ],
+            false,
+        ),
+        layout::CELL => (
+            -1000070633030801713,
+            &[
+                ("anchor", "I"), ("fill", "I"), ("gridheight", "I"), ("gridwidth", "I"),
+                ("gridx", "I"), ("gridy", "I"), ("ipadx", "I"), ("ipady", "I"),
+                ("minHeight", "I"), ("minWidth", "I"), ("tempHeight", "I"),
+                ("tempWidth", "I"), ("tempX", "I"), ("tempY", "I"),
+                ("weightx", "D"), ("weighty", "D"), ("insets", "Ljava/awt/Insets;"),
+            ],
+            false,
+        ),
+        POLYGON => (
+            -6460061437900069969,
+            &[
+                ("npoints", "I"),
+                ("bounds", "Ljava/awt/Rectangle;"),
+                ("xpoints", "[I"),
+                ("ypoints", "[I"),
+            ],
+            false,
+        ),
+        rectangle::OWNER => (-4345857070255674764, FRAME_I, false),
+        rectangle::FLOAT => (3798716824173675777, FRAME_F, false),
+        rectangle::DOUBLE => (7771313791441850493, FRAME_D, false),
+        rectangle::ELLIPSE_FLOAT => (-6633761252372475977, FRAME_F, false),
+        rectangle::ELLIPSE_DOUBLE => (5555464816372320683, FRAME_D, false),
+        rectangle::ROUND_FLOAT => (-3423150618393866922, ROUND_F, false),
+        rectangle::ROUND_DOUBLE => (1048939333485206117, ROUND_D, false),
         point::OWNER => (-5276940640259749850, &[("x", "I"), ("y", "I")], false),
         point::FLOAT => (-2870572449815403710, &[("x", "F"), ("y", "F")], false),
         point::DOUBLE => (6150783262733311327, &[("x", "D"), ("y", "D")], false),

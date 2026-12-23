@@ -18,7 +18,46 @@ public class AwtPolygonProbe extends Polygon {
         }
     }
 
+    private static void livePath() {
+        AwtPolygonProbe p = new AwtPolygonProbe();
+        p.addPoint(1, 2);
+        AffineTransform tx = new AffineTransform();
+        PathIterator it = p.getPathIterator(tx, 1);
+        p.translate(3, 4);
+        tx.translate(5, 6);
+        float[] f = new float[2];
+        System.out.println(it.currentSegment(f) + ":" + f[0] + "," + f[1]);
+        it.next();
+        System.out.println(it.currentSegment((double[])null));
+        p.addPoint(10, 11);
+        p.xpoints = new int[]{1, 15};
+        path(it);
+        System.out.println(it.currentSegment((float[])null));
+        p.reset();
+        it = p.getPathIterator(null);
+        p.addPoint(42, 4);
+        path(it);
+        it = p.getPathIterator(null);
+        try {
+            it.currentSegment(new double[1]);
+            throw new AssertionError();
+        } catch (ArrayIndexOutOfBoundsException expected) {}
+        p.reset();
+        System.out.println(it.isDone() + ":" + it.currentSegment((float[])null));
+        p.addPoint(0, 0);
+        p.addPoint(10, 0);
+        p.addPoint(0, 10);
+        for (int i = 0; i < 2; i++) {
+            System.out.println(p.contains(1, 1) + ":" + (p.bounds != null));
+            p.xpoints[1] = 100;
+            System.out.println(p.contains(new Point2D.Double(25, 1)) + ":"
+                + p.intersects(new Rectangle(25, 1, 2, 2)) + ":" + p.contains(25, 1, 2, 2));
+            p.invalidate();
+        }
+    }
+
     public static void main(String[] args) {
+        livePath();
         AwtPolygonProbe empty = new AwtPolygonProbe();
         bounds(empty.getBounds());
         path(empty.getPathIterator(null));

@@ -59,6 +59,13 @@ use super::{
 };
 
 mod batches;
+mod builtin_entries;
+pub(in crate::wasm) use builtin_entries::{
+    builtin_reflection_uses_caller, builtin_static_field, compile_builtin_dispatch,
+    compile_builtin_proxy, compile_builtin_proxy_default, compile_builtin_reflection,
+    compile_builtin_static_field, compile_resolution_throwable, inherited_builtin_field,
+};
+use builtin_entries::{emit_proxy_default, emit_runtime_proxy};
 #[cfg(test)]
 pub(super) mod size_profile;
 mod browser;
@@ -688,7 +695,7 @@ pub(super) struct Linker<R> {
     logging_registry: Option<super::logging::jul::logger::Registry>,
     system_policy: Option<u32>,
     pub(super) nio_providers: [Option<u32>; 2],
-    pub(super) nio_pool_metrics: [[Option<u32>; 2]; 2],
+    pub(super) nio_pool_metrics: [[Option<u32>; 3]; 2],
     log_record_sequence: Option<u32>,
     jmx_connection_sequence: Option<u32>,
     verification_failures: HashMap<u32, VerificationFailure>,
@@ -922,7 +929,7 @@ impl<R: Read + Seek> Linker<R> {
             logging_registry: None,
             system_policy: None,
             nio_providers: [None; 2],
-            nio_pool_metrics: [[None; 2]; 2],
+            nio_pool_metrics: [[None; 3]; 2],
             log_record_sequence: None,
             jmx_connection_sequence: None,
             verification_failures: HashMap::new(),
@@ -1553,8 +1560,12 @@ impl<R: Read + Seek> Linker<R> {
         // Specialize only exact bootstrap handles. Other overloads on the
         // same owner still need normal JVM resolution and a catchable error
         // at the individual instruction, even if the class is well known.
-        let needs_bootstrap = if lambda::is_bootstrap(&site)
-            || super::language::template::is_bootstrap(&site)
+        let needs_bootstrap = if lambda::is_bootstrap(&site) {
+            !matches!(
+                lambda::bootstrap(&file, &site, self.classes.target_release())?,
+                lambda::Bootstrap::Direct
+            )
+        } else if super::language::template::is_bootstrap(&site)
             || super::switch::is_bootstrap(&site, self.classes.target_release())
         {
             false
@@ -1570,13 +1581,17 @@ impl<R: Read + Seek> Linker<R> {
         // Distinct bytecode instructions can share a CONSTANT_InvokeDynamic.
         let resolve = needs_bootstrap
             .then(|| self.request(Task::BootstrapSite(owner, index, current.clone(), offset)));
-        // A lowered switch has no BootstrapSite task, but failed class
-        // arguments still have independent state per invokedynamic instruction.
-        let switch_site = super::switch::is_bootstrap(&site, self.classes.target_release())
+        // Lowered switches, lambdas and records have no BootstrapSite task, but
+        // failed class arguments still need per-instruction replay state.
+        let release = self.classes.target_release();
+        let instruction = (resolve.is_none()
+            && (super::switch::is_bootstrap(&site, release)
+                || lambda::is_bootstrap(&site)
+                || record::is_bootstrap(&site, release)))
             .then(|| Box::new((current.clone(), offset)));
         Ok((
             signature,
-            self.request(Task::Dynamic(owner, index, resolve, switch_site)),
+            self.request(Task::Dynamic(owner, index, resolve, instruction)),
         ))
     }
 
@@ -5535,7 +5550,13 @@ impl<R: Read + Seek> Linker<R> {
             (self.classes.file(class).is_some() || self.classes.builtin(class).is_some())
                 && self.classes.defining_class(class) == class
                 && self.classes.system_type_available(class)
-                && !self.classes.name(class).starts_with("javawc/internal/")
+                // Only the browser stream reader can resolve the page's
+                // serializable FontMetrics implementation. Class.forName
+                // and ordinary class lookup still hide internal classes.
+                && (!self.classes.name(class).starts_with("javawc/internal/")
+                    || (self.browser.is_some()
+                        && self.classes.builtin(class)
+                            == Some(Builtin::Desktop(super::desktop::Class::BrowserFontMetrics))))
         })
     }
 
@@ -10261,7 +10282,12 @@ impl<R: Read + Seek> Linker<R> {
                 } else if builtin == super::desktop::alpha::CLASS {
                     code.extend([W::I32Const(ordinal as i32 + 1), W::F32Const(1f32.into()), W::StructNew(self.builtin_instance(builtin))]);
                 } else if builtin == Builtin::Desktop(super::desktop::Class::ComponentOrientation) {
-                    code.extend([W::I32Const((name != "RIGHT_TO_LEFT") as i32), W::StructNew(self.builtin_instance(builtin))]);
+                    let bits = match name {
+                        "RIGHT_TO_LEFT" => 2,
+                        "LEFT_TO_RIGHT" => 6,
+                        _ => 7,
+                    };
+                    code.extend([W::I32Const(bits), W::StructNew(self.builtin_instance(builtin))]);
                 } else if builtin.name() == "jakarta/ws/rs/core/MediaType" {
                     super::rest::initialize_media_type(name, class, self, &mut code)?;
                 } else if builtin == Builtin::Process(super::process::Class::Redirect) {
@@ -11839,287 +11865,6 @@ pub fn compile_binary_entry<R: Read + Seek>(
     emit_archive(linker, &[(export, root)], &[])
 }
 
-pub(in crate::wasm) fn builtin_static_field(
-    target: JavaVersion,
-    base: &str,
-    name: &str,
-    descriptor: &str,
-) -> Option<dynamic_class::BuiltinStaticField> {
-    let mut pending = vec![Builtin::by_name(base)?];
-    let mut visited = HashSet::new();
-    let release = target.release();
-    while let Some(builtin) = pending.pop() {
-        if !visited.insert(builtin.name()) || !builtin.available(release) {
-            continue;
-        }
-        let flags = if object_constants(builtin, release).is_some_and(|names| names.contains(&name))
-            && descriptor == super::declarations::object_descriptor(builtin, name)
-        {
-            Some(object_constant_access(builtin))
-        } else {
-            super::declarations::literal_fields(builtin, release)
-                .find(|field| field.name == name && field.descriptor == descriptor)
-                .map(|field| field.access)
-        };
-        if let Some(flags) = flags {
-            return Some(dynamic_class::BuiltinStaticField {
-                declaring: builtin.name(),
-                flags,
-            });
-        }
-        pending.extend(builtin.parent());
-        pending.extend(
-            super::declarations::interfaces(builtin, release)
-                .into_iter()
-                .rev(),
-        );
-    }
-    None
-}
-
-pub(in crate::wasm) fn compile_builtin_static_field<R: Read + Seek>(
-    archive: BinaryArchive<R>,
-    target: JavaVersion,
-    reference: FieldRef,
-    abi: dynamic_class::BuiltinAbi,
-) -> Result<Vec<u8>> {
-    let mut linker = Linker::new(archive, target, false);
-    linker.classes.set_builtin_abi(abi);
-    linker.enable_runtime_class_definition()?;
-    let entry = linker.request(Task::BuiltinStaticField(reference));
-    emit_archive(
-        linker,
-        &[(dynamic_class::BUILTIN_DISPATCH_ENTRY, entry)],
-        &[],
-    )
-}
-
-pub(in crate::wasm) fn inherited_builtin_field<R: Read + Seek>(
-    archive: BinaryArchive<R>,
-    target: JavaVersion,
-    superclass: &str,
-    caller_superclass: Option<&str>,
-    name: &str,
-    descriptor: &str,
-) -> Result<Option<dynamic_class::BuiltinInstanceField>> {
-    let mut linker = Linker::new(archive, target, false);
-    let reference = FieldRef {
-        class: superclass.into(),
-        name: name.into(),
-        descriptor: descriptor.into(),
-    };
-    let mut current = Builtin::by_name(superclass);
-    while let Some(builtin) = current {
-        if !builtin.available(target.release()) {
-            break;
-        }
-        let owner = linker.classes.load_builtin(builtin);
-        if let Some((slot, flags)) = linker.builtin_instance_field(owner, &reference) {
-            let caller_is_subclass =
-                caller_superclass
-                    .and_then(Builtin::by_name)
-                    .is_some_and(|base| {
-                        let caller = linker.classes.load_builtin(base);
-                        linker.classes.is_assignable(caller, owner)
-                    });
-            return Ok(Some(dynamic_class::BuiltinInstanceField {
-                declaring: builtin.name(),
-                position: slot.index as usize,
-                flags,
-                caller_is_subclass,
-            }));
-        }
-        current = builtin.parent();
-    }
-    Ok(None)
-}
-
-pub(in crate::wasm) fn compile_builtin_dispatch<R: Read + Seek>(
-    archive: BinaryArchive<R>,
-    target: JavaVersion,
-    actual: &str,
-    owner: &str,
-    name: &str,
-    descriptor: &str,
-    interface: bool,
-    builtin_abi: dynamic_class::BuiltinAbi,
-) -> Result<Vec<u8>> {
-    let mut linker = Linker::new(archive, target, false);
-    linker.classes.set_builtin_abi(builtin_abi);
-    linker.enable_runtime_class_definition()?;
-    linker.allocated.extend(linker.classes.shared_receivers());
-    let class = linker.classes.load(actual)?;
-    // Builtin loaders use the ClassLoader layout even though the Java class is abstract.
-    // This entry dispatches an existing receiver and does not execute JVM `new`.
-    ensure!(
-        linker.classes.builtin(class).is_some(),
-        "invalid builtin dispatch receiver {actual}"
-    );
-    linker.allocated.insert(class);
-    let entry = linker.request(Task::DispatchEntry(
-        class,
-        DispatchEntryKind::Builtin(interface),
-        MethodRef {
-            class: owner.into(),
-            name: name.into(),
-            descriptor: descriptor.into(),
-        },
-    ));
-    emit_archive(
-        linker,
-        &[(dynamic_class::BUILTIN_DISPATCH_ENTRY, entry)],
-        &[],
-    )
-}
-
-pub(in crate::wasm) fn builtin_reflection_uses_caller(
-    method: &dynamic_class::BuiltinReflectiveMethod,
-    target: JavaVersion,
-) -> bool {
-    reflection::builtin_method_uses_caller(&method.reference(), target.release())
-}
-
-pub(in crate::wasm) fn compile_builtin_reflection<R: Read + Seek>(
-    archive: BinaryArchive<R>,
-    target: JavaVersion,
-    method: &dynamic_class::BuiltinReflectiveMethod,
-    caller: Option<&str>,
-    abi: dynamic_class::BuiltinAbi,
-) -> Result<Vec<u8>> {
-    let mut linker = Linker::new(archive, target, false);
-    linker.classes.set_builtin_abi(abi);
-    linker.enable_runtime_class_definition()?;
-    linker.allocated.extend(linker.classes.shared_receivers());
-    let caller = caller.map(|name| linker.classes.load(name)).transpose()?;
-    let entry = linker.request(Task::BuiltinReflectiveEntry(caller, method.reference()));
-    emit_archive(
-        linker,
-        &[(dynamic_class::BUILTIN_DISPATCH_ENTRY, entry)],
-        &[],
-    )
-}
-
-pub(in crate::wasm) fn compile_resolution_throwable<R: Read + Seek>(
-    archive: BinaryArchive<R>,
-    target: JavaVersion,
-    name: &str,
-    has_message: bool,
-    abi: dynamic_class::BuiltinAbi,
-) -> Result<Vec<u8>> {
-    let mut linker = Linker::new(archive, target, false);
-    linker.classes.set_builtin_abi(abi);
-    let entry = linker.request(Task::ConstructResolutionThrowable(name.into(), has_message));
-    let classifier = linker.object_class_function();
-    emit_archive(
-        linker,
-        &[
-            (dynamic_class::RESOLUTION_THROWABLE, entry),
-            (dynamic_class::OBJECT_CLASS, classifier),
-        ],
-        &[],
-    )
-}
-
-pub(in crate::wasm) fn compile_builtin_proxy<R: Read + Seek>(
-    archive: BinaryArchive<R>,
-    target: JavaVersion,
-    proxy: dynamic_class::RuntimeProxy<'_>,
-) -> Result<Vec<u8>> {
-    let mut linker = Linker::new(archive, target, false);
-    linker
-        .classes
-        .set_builtin_abi(dynamic_class::BuiltinAbi::SharedState);
-    emit_runtime_proxy(linker, proxy, &[], &dynamic_class::LinkedNames::default())
-}
-
-fn emit_runtime_proxy<R: Read + Seek>(
-    mut linker: Linker<R>,
-    proxy: dynamic_class::RuntimeProxy<'_>,
-    hierarchy: &[dynamic_class::LinkedClass<'_>],
-    names: &dynamic_class::LinkedNames,
-) -> Result<Vec<u8>> {
-    let mut interfaces = Vec::with_capacity(proxy.interfaces.len());
-    for interface in proxy.interfaces {
-        let name = match interface {
-            dynamic_class::ProxyInterface::Linked(id) => {
-                let entry = hierarchy
-                    .iter()
-                    .find(|entry| entry.identity.id == *id)
-                    .context("missing proxy interface in the linked hierarchy")?;
-                names.class(entry)
-            }
-            dynamic_class::ProxyInterface::Builtin(name) => name,
-        };
-        interfaces.push(linker.classes.load(name)?);
-    }
-    linker.enable_runtime_class_definition()?;
-    let mut plan = std::mem::take(&mut linker.proxies);
-    let class = plan.define_runtime(interfaces, proxy.ordinal, proxy.lambda, &mut linker)?;
-    linker.proxies = plan;
-    linker.runtime_proxy = Some(match class {
-        proxy::RuntimeDefinition::Class(class) => RuntimeProxyState::Ready {
-            class,
-            loader: linker.global(Value::Ref(OBJECT)),
-            module: linker.global(Value::Ref(OBJECT)),
-        },
-        proxy::RuntimeDefinition::Missing(missing) => RuntimeProxyState::Missing(missing),
-        proxy::RuntimeDefinition::Incompatible(message) => RuntimeProxyState::Incompatible(message),
-    });
-    let entry = linker.request(Task::RuntimeProxyCreate);
-    let mut exports = vec![(dynamic_class::RUNTIME_PROXY_FACTORY, entry)];
-    if let Some(RuntimeProxyState::Ready { class, .. }) = linker.runtime_proxy {
-        let interfaces = linker.proxy_interfaces(class).to_vec();
-        let mut types = proxy::signature_types(&interfaces, false, &mut linker)?;
-        for (_, descriptor) in proxy.lambda.into_iter().flat_map(|shape| &shape.bridges) {
-            anyhow::ensure!(dynamic_class::method_signature(descriptor).is_some(), "invalid bridge descriptor");
-            for name in dynamic_class::descriptor_classes(descriptor) {
-                types.push(linker.classes.load(name)?);
-            }
-        }
-        if !types.is_empty() {
-            exports.push((
-                dynamic_class::RUNTIME_PROXY_TYPES,
-                linker.request(Task::RuntimeProxyTypes(types)),
-            ));
-        }
-    }
-    emit_archive(linker, &exports, &[])
-}
-
-pub(in crate::wasm) fn compile_builtin_proxy_default<R: Read + Seek>(
-    archive: BinaryArchive<R>,
-    target: JavaVersion,
-    owner: &str,
-    method: dynamic_class::ProxyDefault<'_>,
-    abi: dynamic_class::BuiltinAbi,
-) -> Result<Vec<u8>> {
-    let mut linker = Linker::new(archive, target, false);
-    linker.classes.set_builtin_abi(abi);
-    let class = linker.classes.load(owner)?;
-    emit_proxy_default(linker, class, method)
-}
-
-fn emit_proxy_default<R: Read + Seek>(
-    mut linker: Linker<R>,
-    owner: u32,
-    method: dynamic_class::ProxyDefault<'_>,
-) -> Result<Vec<u8>> {
-    let reference = MethodRef {
-        class: linker.classes.name(owner).into(),
-        name: method.name.into(),
-        descriptor: method.descriptor.into(),
-    };
-    let declaration = linker.resolve_method(owner, &reference, false)?;
-    ensure!(
-        declaration.owner == owner
-            && linker.classes.is_interface(owner)
-            && declaration.access & (PUBLIC | STATIC | ABSTRACT) == PUBLIC,
-        "invalid proxy default method declaration"
-    );
-    let entry = linker.request(Task::ProxyDefaultEntry(owner, declaration.method));
-    emit_archive(linker, &[(dynamic_class::PROXY_DEFAULT_ENTRY, entry)], &[])
-}
-
 pub(in crate::wasm) fn compile_defined_class<'a, R: Read + Seek>(
     archive: BinaryArchive<R>,
     target: JavaVersion,
@@ -12127,6 +11872,7 @@ pub(in crate::wasm) fn compile_defined_class<'a, R: Read + Seek>(
     remap: bool,
     name: &str,
     id: Option<i32>,
+    bind_instance: bool,
     mut methods: impl Iterator<Item = dynamic_class::Method<'a>>,
     hierarchy: &[crate::wasm::dynamic_class::LinkedClass<'_>],
     names: &dynamic_class::LinkedNames,
@@ -12140,6 +11886,12 @@ pub(in crate::wasm) fn compile_defined_class<'a, R: Read + Seek>(
     linker.allocated.extend(linker.classes.shared_receivers());
     linker.classes.remap_servlet_namespace(remap);
     linker.classes.define_runtime_types(hierarchy, names);
+    // A static-only image has no linked hierarchy or instance binding, but
+    // its Java frames still belong to the registered class definition.
+    if hierarchy.is_empty() {
+        linker.classes.trace_root = id;
+    }
+    let id = id.filter(|_| bind_instance);
     linker.classes.track_linkage_requests(requests);
     // A throwable can escape to the defining loader even when none of the
     // methods in this image reads its stack trace.
@@ -12543,7 +12295,14 @@ pub fn compile_binary_command_with_namespace<R: Read + Seek>(
         "archive contains no compiled Java classes"
     );
     let class = match archive.kind() {
-        Kind::Jar => archive.require_jar_main()?,
+        Kind::Jar => {
+            let manifest = archive.require_jar_main()?;
+            archive
+                .named_modules()
+                .get(&0)
+                .and_then(|root| root.file.main_class.as_deref())
+                .unwrap_or(manifest)
+        }
         Kind::SpringBootJar | Kind::SpringBootWar => {
             if archive.kind() == Kind::SpringBootJar {
                 archive.require_jar_main()?;
@@ -12570,7 +12329,13 @@ pub fn compile_binary_command_with_namespace<R: Read + Seek>(
     let native_error = archive.native_access_manifest()
         .filter(|&value| value != "ALL-UNNAMED")
         .map(|value| format!("Error: illegal value \"{value}\" for Enable-Native-Access manifest attribute. Only ALL-UNNAMED is allowed\n"));
-    let command_metadata = archive.command_metadata().to_vec();
+    let command_metadata = if let Some(root) = archive.named_modules().get(&0) {
+        let mut metadata = archive_runtime::MODULE_COMMAND_PREFIX.to_vec();
+        serde_json::to_writer(&mut metadata, &(&root.name, class.replace('/', ".")))?;
+        metadata
+    } else {
+        archive.command_metadata().to_vec()
+    };
     let mut linker = Linker::deployment(archive, target, preview, remap);
     linker.configure_deployment()?;
     let class = linker.classes.canonical_archive_name(class);
@@ -13601,6 +13366,8 @@ fn emit_with_archive<R: Read + Seek>(
                             .file(class)
                             .and_then(|file| file.source_file.clone()),
                         hidden_at_capture: false,
+                        app_loader: linker.classes.trace_app_loader(linker.classes.name(class)),
+                        definition: linker.classes.trace_definition(linker.classes.name(class)),
                         entry: 0,
                         lines: Vec::new(),
                     });
@@ -19163,6 +18930,20 @@ fn emit_with_archive<R: Read + Seek>(
         let app_loader = linker.classes.target_release() >= 9
             && !linker.classes.separate_application_loader()
             && linker.servlet.is_none();
+        let modules = linker.classes.archive_modules();
+        if !modules.is_empty() {
+            let traced = archive_runtime::stack_trace::traced_packages(&trace_frames);
+            for descriptor in modules.values() {
+                for package in &descriptor.packages {
+                    if traced.contains(package.as_str()) {
+                        initialization.packages.insert(
+                            package.clone(),
+                            (descriptor.name.clone(), descriptor.file.version.clone()),
+                        );
+                    }
+                }
+            }
+        }
         let metadata = archive_runtime::stack_trace::encode(
             &trace_frames,
             app_loader.then_some("app"),
@@ -20326,6 +20107,8 @@ fn unresolved_native<R: Read + Seek>(
         descriptor: method.descriptor.clone(),
         file: file.source_file.clone(),
         hidden_at_capture: false,
+        app_loader: linker.classes.trace_app_loader(&file.name),
+        definition: linker.classes.trace_definition(&file.name),
         entry,
         lines: vec![(entry, -2)],
     });

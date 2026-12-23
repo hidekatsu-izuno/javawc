@@ -2,13 +2,14 @@
 
 pub(super) mod attributes;
 mod affine;
+pub(super) use affine::CACHE as AFFINE_TYPE_CACHE;
 mod image_op;
 mod volatile;
 mod path2d;
 pub(super) mod arc;
 pub(super) mod widgets;
 pub(super) mod color;
-mod color_space;
+pub(super) mod color_space;
 mod data_buffer;
 pub(super) mod font;
 mod graphics;
@@ -29,7 +30,7 @@ mod toolkit;
 mod stroke;
 mod paint;
 mod gradient;
-mod numeric;
+pub(super) mod numeric;
 pub(super) mod alpha;
 pub(super) mod rectangle;
 mod polygon;
@@ -290,6 +291,7 @@ pub(super) enum Class {
     ContainerEvent,
     ComponentListener,
     Container,
+    LightweightDispatcher,
     VolatileImage,
     SunVolatileImage,
     DisplayMode,
@@ -319,6 +321,7 @@ pub(super) enum Class {
     Point2DDouble,
     Rectangle,
     Polygon,
+    PolygonIterator,
     MediaTracker,
     MediaEntry,
     TiffTag,
@@ -382,6 +385,7 @@ pub(super) enum Class {
     AlphaContext,
     Image,
     ImageIo,
+    PngMetadata,
     CodecReader,
     ReaderIterator,
     TranscoderIterator,
@@ -674,6 +678,7 @@ impl Class {
         Self::ContainerEvent,
         Self::ComponentListener,
         Self::Container,
+        Self::LightweightDispatcher,
         Self::VolatileImage,
         Self::SunVolatileImage,
         Self::DisplayMode,
@@ -703,6 +708,7 @@ impl Class {
         Self::Point2DDouble,
         Self::Rectangle,
         Self::Polygon,
+        Self::PolygonIterator,
         Self::MediaTracker,
         Self::MediaEntry,
         Self::TiffTag,
@@ -766,6 +772,7 @@ impl Class {
         Self::AlphaContext,
         Self::Image,
         Self::ImageIo,
+        Self::PngMetadata,
         Self::CodecReader,
         Self::ReaderIterator,
         Self::TranscoderIterator,
@@ -1000,6 +1007,7 @@ impl Class {
             Self::AwtException => "java/awt/AWTException",
             Self::GraphicsConfiguration => "java/awt/GraphicsConfiguration",
             Self::Container => "java/awt/Container",
+            Self::LightweightDispatcher => "java/awt/LightweightDispatcher",
             Self::WindowType => "java/awt/Window$Type",
             Self::ModalityType => "java/awt/Dialog$ModalityType",
             Self::ModalExclusionType => "java/awt/Dialog$ModalExclusionType",
@@ -1090,6 +1098,7 @@ impl Class {
             Self::Point2DDouble => "java/awt/geom/Point2D$Double",
             Self::Rectangle => "java/awt/Rectangle",
             Self::Polygon => "java/awt/Polygon",
+            Self::PolygonIterator => "java/awt/Polygon$PolygonPathIterator",
             Self::MediaTracker => "java/awt/MediaTracker",
             Self::MediaEntry => "java/awt/ImageMediaEntry",
             Self::TiffTag => "javax/imageio/plugins/tiff/TIFFTag",
@@ -1155,6 +1164,7 @@ impl Class {
             Self::AlphaContext => "sun/java2d/SunCompositeContext",
             Self::Image => "java/awt/Image",
             Self::WriterIterator => "javawc/internal/WriterIterator",
+            Self::PngMetadata => "com/sun/imageio/plugins/png/PNGMetadata",
             Self::CodecReader => "javawc/internal/CodecReader",
             Self::TranscoderIterator => "javawc/internal/TranscoderIterator",
             Self::ReaderIterator => "javawc/internal/ReaderIterator",
@@ -1289,7 +1299,7 @@ impl Class {
             Self::ImageIoException => Builtin::IOException,
             Self::CodecReader => Builtin::ImageSpi(super::imagespi::Class::ImageReader),
             Self::CodecWriter => Builtin::ImageSpi(super::imagespi::Class::ImageWriter),
-            Self::TiffMetadata => Builtin::ImageMeta(super::imagemeta::Class::Metadata),
+            Self::PngMetadata | Self::TiffMetadata => Builtin::ImageMeta(super::imagemeta::Class::Metadata),
             Self::TiffWriteParam => Builtin::Desktop(Self::ImageWriteParam),
             Self::ImageReadParam | Self::ImageWriteParam => Builtin::Desktop(Self::IIOParam),
             Self::JPEGImageReadParam => Builtin::Desktop(Self::ImageReadParam),
@@ -1392,7 +1402,7 @@ impl Class {
             Self::WindowEvent => &[ValType::I32, ValType::I32, PAYLOAD],
             Self::MenuShortcut => &[ValType::I32;2],
             Self::ItemEvent => &[PAYLOAD, ValType::I32],
-            Self::FlowLayout => &[ValType::I32; 4],
+            Self::FlowLayout => &[ValType::I32; 5], // gaps, alignment, baseline, stream alignment
             Self::GridLayout => &[ValType::I32; 4],
             Self::BorderLayout => &[ValType::I32, ValType::I32, PAYLOAD, PAYLOAD, PAYLOAD, PAYLOAD, PAYLOAD, PAYLOAD, PAYLOAD, PAYLOAD, PAYLOAD],
             Self::CardLayout => &[ValType::I32, ValType::I32, PAYLOAD],
@@ -1412,7 +1422,12 @@ impl Class {
             Self::MouseWheelEvent => &[ValType::I32,ValType::I32,ValType::I32,ValType::F64],
             Self::CheckboxGroup => &[PAYLOAD,ValType::I32],
             Self::Choice | Self::AwtList => &[PAYLOAD,PAYLOAD,ValType::I32],
-            Self::GridBagConstraints => &[ValType::I32,ValType::I32,ValType::I32,ValType::I32,ValType::F64,ValType::F64,ValType::I32,ValType::I32,PAYLOAD,ValType::I32,ValType::I32, PAYLOAD, PAYLOAD],
+            Self::GridBagConstraints => &[
+                ValType::I32, ValType::I32, ValType::I32, ValType::I32, ValType::F64, ValType::F64,
+                ValType::I32, ValType::I32, PAYLOAD, ValType::I32, ValType::I32, PAYLOAD, PAYLOAD,
+                // Non-transient JDK grid positions and minimum sizes in object streams.
+                ValType::I32, ValType::I32, ValType::I32, ValType::I32, ValType::I32, ValType::I32,
+            ],
             Self::OldEvent => &[PAYLOAD, ValType::I64, ValType::I32, ValType::I32, ValType::I32, ValType::I32, ValType::I32, ValType::I32, PAYLOAD, PAYLOAD, ValType::I32],
             Self::AWTEvent => &[ValType::I32],
             Self::InputMethodEvent => &[ValType::I64, PAYLOAD, ValType::I32, PAYLOAD, PAYLOAD, ValType::I32],
@@ -1440,12 +1455,19 @@ impl Class {
             Self::ImageReadParam => image_params::READ,
             Self::ImageWriteParam => image_params::WRITE,
             Self::ImageTypeSpecifier => &[ValType::I32, PAYLOAD, PAYLOAD],
+            Self::PngMetadata => &[
+                ValType::I32, ValType::I32, ValType::I32, // size and packed IHDR with unit
+                ValType::I32, ValType::I32, PAYLOAD, // pHYs densities, PLTE/tRNS snapshot
+                ValType::Ref(wasm_encoder::RefType::EXTERNREF), // PNG text independent of the reader
+                ValType::I32, ValType::I32, ValType::I32, // tEXt, iTXt and zTXt counts
+            ],
             Self::CodecReader => &[
                 PAYLOAD,
                 ValType::Ref(wasm_encoder::RefType::EXTERNREF),
                 ValType::I32,
                 ValType::I32,
                 ValType::I32, // image count after a search
+                PAYLOAD, // lazily materialized PNG metadata
             ],
             Self::ReaderIterator | Self::WriterIterator | Self::CodecWriter => &[PAYLOAD],
             Self::TranscoderIterator => &[PAYLOAD; 4],
@@ -1459,7 +1481,8 @@ impl Class {
             Self::SunHintKey => &[PAYLOAD],
             Self::SunHintValue => &[ValType::I32, PAYLOAD],
             Self::BrowserFontMetrics => &[ValType::I32,ValType::I32,PAYLOAD,ValType::I32,PAYLOAD],
-            Self::FontMetrics | Self::FontDesignMetrics => &[PAYLOAD],
+            Self::FontMetrics => &[PAYLOAD],
+            Self::FontDesignMetrics => &[PAYLOAD, ValType::I32], // context, stream version
             Self::FontRenderContext => font::CONTEXT,
             Self::AffineTransform => affine::FIELDS,
             Self::TextHitInfo => &[ValType::I32; 2],
@@ -1529,7 +1552,7 @@ impl Class {
             Self::CubicIterator => &[PAYLOAD, PAYLOAD, ValType::I32],
             Self::CubicFloat => &[ValType::F32; 8],
             Self::CubicDouble => &[ValType::F64; 8],
-            Self::LineIterator => &[PAYLOAD, PAYLOAD, ValType::I32],
+            Self::PolygonIterator | Self::LineIterator => &[PAYLOAD, PAYLOAD, ValType::I32],
             Self::EllipseDouble | Self::LineDouble | Self::RectangleDouble => &[ValType::F64; 4],
             Self::EllipseFloat | Self::LineFloat | Self::RectangleFloat => &[ValType::F32; 4],
             Self::FlatteningPathIterator => graphics::clip::flatten::FIELDS,
@@ -1575,7 +1598,7 @@ impl Class {
             Self::Point | Self::Dimension => point::FIELDS,
             Self::Insets => &[ValType::I32; 4],
             Self::Point2DFloat => &[ValType::F32; 2],
-            Self::NumericShaper => &[ValType::I64, ValType::I32, ValType::I32, ValType::I32],
+            Self::NumericShaper => numeric::FIELDS,
             Self::BasicStroke => &[ValType::F32, ValType::I32, ValType::I32, ValType::F32, PAYLOAD, ValType::F32],
             Self::Point2DDouble => &[ValType::F64; 2],
             Self::DataBuffer => data_buffer::FIELDS,
@@ -1592,7 +1615,7 @@ impl Class {
             Self::ColorModel => &[ValType::I32, ValType::I32, ValType::I32, PAYLOAD, PAYLOAD, PAYLOAD, ValType::I32],
             Self::ColorSpace => &[ValType::I32; 3],
             Self::IccProfile => &[ValType::I32, ValType::I32, ValType::I32, PAYLOAD, PAYLOAD],
-            Self::IccColorSpace => &[PAYLOAD],
+            Self::IccColorSpace => color_space::ICC_FIELDS,
             Self::DirectColorModel => &[ValType::I32, PAYLOAD],
             Self::ComponentColorModel => &[ValType::I32],
             Self::IndexColorModel => &[PAYLOAD, PAYLOAD],
@@ -1601,6 +1624,7 @@ impl Class {
     }
 
     pub fn access(self) -> u16 {
+        if self == Self::LightweightDispatcher { return 0; }
         if self == Self::MediaEntry { return FINAL; }
         if self == Self::AttributeValue { return ABSTRACT; }
         if matches!(self, Self::WindowType | Self::ModalityType | Self::ModalExclusionType | Self::WindowTranslucency | Self::NumericRange | Self::BaselineResizeBehavior | Self::GradientCycle | Self::GradientSpace) {
@@ -1742,6 +1766,7 @@ impl Class {
             Self::KeyboardFocusManager => &[Builtin::Desktop(Self::KeyEventDispatcher), Builtin::Desktop(Self::KeyEventPostProcessor)],
             Self::KeyAdapter => &[Builtin::Desktop(Self::KeyListener)],
             Self::FocusAdapter => &[Builtin::Desktop(Self::FocusListener)],
+            Self::LightweightDispatcher => &[Builtin::Serializable, Builtin::Desktop(Self::AWTEventListener)],
             Self::AWTKeyStroke | Self::ContainerOrderFocusTraversalPolicy => &[Builtin::Serializable],
             Self::ComponentAdapter => &[Builtin::Desktop(Self::ComponentListener)],
             Self::WindowAdapter => &[Builtin::Desktop(Self::WindowListener), Builtin::Desktop(Self::WindowStateListener), Builtin::Desktop(Self::WindowFocusListener)],
@@ -1763,7 +1788,7 @@ impl Class {
             Self::ReaderIterator | Self::WriterIterator | Self::TranscoderIterator => {
                 &[Builtin::Collections(super::collections::Class::Iterator)]
             }
-            Self::FlatteningPathIterator | Self::ArcIterator | Self::RoundIterator | Self::EllipseIterator | Self::QuadIterator | Self::CubicIterator | Self::LineIterator | Self::PathCursor => &[Builtin::Desktop(Self::PathIterator)],
+            Self::FlatteningPathIterator | Self::ArcIterator | Self::RoundIterator | Self::EllipseIterator | Self::QuadIterator | Self::CubicIterator | Self::LineIterator | Self::PolygonIterator | Self::PathCursor => &[Builtin::Desktop(Self::PathIterator)],
             Self::ClipShape => &[Builtin::Desktop(Self::Shape)],
             Self::FontMetrics => &[Builtin::Serializable],
             Self::Polygon => &[Builtin::Desktop(Self::Shape), Builtin::Serializable],

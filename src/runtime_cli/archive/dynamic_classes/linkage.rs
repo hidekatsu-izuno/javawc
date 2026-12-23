@@ -62,17 +62,14 @@ pub(super) fn inherits(classes: &DefinedClasses, actual: i32, declaration: i32) 
     false
 }
 
-pub(super) fn bind_virtual_calls<T: 'static>(
+pub(super) fn bind_virtual_calls<'m, T: 'static>(
     mut caller: StoreContextMut<'_, T>,
     state: fn(&mut T) -> &mut Runtime,
     wasi: WasiAccess<T>,
     linker: &mut Linker<T>,
-    module: &Module,
+    imports: impl Iterator<Item = wasmtime::ImportType<'m>>,
 ) -> Result<()> {
-    for import in module
-        .imports()
-        .filter(|import| import.module() == dynamic_class::DISPATCH_MODULE)
-    {
+    for import in imports {
         if linker.try_get_by_import(&mut caller, &import)?.is_some() {
             continue;
         }
@@ -715,6 +712,40 @@ fn hierarchy<T>(
     Ok(classes)
 }
 
+// Each binding phase must retain its position relative to the other phases.
+// Record only the span occupied by each kind, not a copy of the imports.
+// Interleaved imports are filtered in module order within that span.
+#[derive(Clone, Copy, PartialEq)]
+enum Group {
+    Storage,
+    Virtual,
+    Constructor,
+    Field,
+    Invocation,
+    Builtin,
+    Synthetic,
+}
+
+impl Group {
+    fn of(module: &str) -> Option<Self> {
+        use dynamic_class::*;
+        Some(match module {
+            STATE_MODULE | BUILTIN_STATE_MODULE => Self::Storage,
+            DISPATCH_MODULE => Self::Virtual,
+            CONSTRUCTOR_MODULE => Self::Constructor,
+            FIELD_MODULE => Self::Field,
+            INVOCATION_MODULE => Self::Invocation,
+            BUILTIN_RECEIVER_MODULE
+            | VIRTUAL_RECEIVER_MODULE
+            | BUILTIN_DISPATCH_MODULE
+            | VIRTUAL_DISPATCH_MODULE
+            | APPLICATION_BUILTIN_DISPATCH_MODULE => Self::Builtin,
+            SYNTHETIC_PROBE_MODULE | SYNTHETIC_INVOKE_MODULE => Self::Synthetic,
+            _ => return None,
+        })
+    }
+}
+
 pub(in crate::runtime_cli) fn bind_module<T: 'static>(
     mut store: impl AsContextMut<Data = T>,
     state: fn(&mut T) -> &mut Runtime,
@@ -723,25 +754,44 @@ pub(in crate::runtime_cli) fn bind_module<T: 'static>(
     module: &Module,
 ) -> anyhow::Result<()> {
     use javawc::wasm::archive_runtime::{Import, MODULE};
-    for import in module.imports().filter(|i| i.module() == MODULE) {
+    let mut spans = [(0, 0, 0); Group::Synthetic as usize + 1];
+    for (index, import) in module.imports().enumerate() {
+        if import.module() != MODULE {
+            if let Some(group) = Group::of(import.module()) {
+                let (start, end, count) = &mut spans[group as usize];
+                if *end == 0 {
+                    *start = index;
+                }
+                *end = index + 1;
+                *count += 1;
+            }
+            continue;
+        }
         let Some((name, release)) = import.name().split_once('/') else {
             continue;
         };
         if name != Import::ArrayListStep.name() && name != Import::CharacterLoop.name() {
             continue;
         }
-        if linker.get(store.as_context_mut(), MODULE, import.name()).is_ok() {
+        if linker
+            .get(store.as_context_mut(), MODULE, import.name())
+            .is_ok()
+        {
             continue;
         }
         let target = release.parse().map_err(anyhow::Error::msg)?;
         let (bytes, export) = if name == Import::ArrayListStep.name() {
             (javawc::wasm::compile_array_list_step(target)?, "step")
         } else {
-            (javawc::java::identifier::compile_loop_table(target)?, "property")
+            (
+                javawc::java::identifier::compile_loop_table(target)?,
+                "property",
+            )
         };
         let mut context = store.as_context_mut();
         let cache = state(context.data_mut()).aot_cache.as_ref();
-        let (compiled, _) = super::super::compilation::compile_module(linker.engine(), &bytes, cache);
+        let (compiled, _) =
+            super::super::compilation::compile_module(linker.engine(), &bytes, cache);
         let compiled = compiled.map_err(|e| anyhow::anyhow!("{e:#}"))?;
         let instance = wasmtime::Instance::new(store.as_context_mut(), &compiled, &[])
             .map_err(|e| anyhow::anyhow!("{e:#}"))?;
@@ -752,34 +802,73 @@ pub(in crate::runtime_cli) fn bind_module<T: 'static>(
             .define(store.as_context_mut(), MODULE, import.name(), function)
             .map_err(|e| anyhow::anyhow!("{e:#}"))?;
     }
-    bind(store.as_context_mut(), state, linker, module)
-        .and_then(|()| bind_virtual_calls(store.as_context_mut(), state, wasi, linker, module))
-        .and_then(|()| {
-            super::construction::bind(store.as_context_mut(), state, wasi, linker, module)
-        })
-        .and_then(|()| {
-            super::fields::bytecode::bind(store.as_context_mut(), state, wasi, linker, module)
-        })
-        .and_then(|()| super::invocation::bind(store.as_context_mut(), state, wasi, linker, module))
-        .and_then(|()| builtin_dispatch::bind(store.as_context_mut(), state, wasi, linker, module))
-        .and_then(|()| {
-            array_classes::bind_synthetic_calls(store.as_context_mut(), state, linker, module)
-        })
-        .map_err(|error| anyhow::anyhow!("{error:#}"))
+    let imports = |group: Group| {
+        let (start, end, count) = spans[group as usize];
+        module
+            .imports()
+            .skip(start)
+            .take(end - start)
+            .filter(move |i| count == end - start || Group::of(i.module()) == Some(group))
+    };
+    let mut bind_all = || -> Result<()> {
+        bind(
+            store.as_context_mut(),
+            state,
+            linker,
+            imports(Group::Storage),
+        )?;
+        bind_virtual_calls(
+            store.as_context_mut(),
+            state,
+            wasi,
+            linker,
+            imports(Group::Virtual),
+        )?;
+        super::construction::bind(
+            store.as_context_mut(),
+            state,
+            wasi,
+            linker,
+            imports(Group::Constructor),
+        )?;
+        super::fields::bytecode::bind(
+            store.as_context_mut(),
+            state,
+            wasi,
+            linker,
+            imports(Group::Field),
+        )?;
+        super::invocation::bind(
+            store.as_context_mut(),
+            state,
+            wasi,
+            linker,
+            imports(Group::Invocation),
+        )?;
+        builtin_dispatch::bind(
+            store.as_context_mut(),
+            state,
+            wasi,
+            linker,
+            imports(Group::Builtin),
+        )?;
+        array_classes::bind_synthetic_calls(
+            store.as_context_mut(),
+            state,
+            linker,
+            imports(Group::Synthetic),
+        )
+    };
+    bind_all().map_err(|error| anyhow::anyhow!("{error:#}"))
 }
 
-fn bind<T: 'static>(
+fn bind<'m, T: 'static>(
     mut caller: StoreContextMut<'_, T>,
     state: fn(&mut T) -> &mut Runtime,
     linker: &mut Linker<T>,
-    module: &Module,
+    imports: impl Iterator<Item = wasmtime::ImportType<'m>>,
 ) -> Result<()> {
-    for import in module.imports().filter(|import| {
-        matches!(
-            import.module(),
-            dynamic_class::STATE_MODULE | dynamic_class::BUILTIN_STATE_MODULE
-        )
-    }) {
+    for import in imports {
         if linker.try_get_by_import(&mut caller, &import)?.is_some() {
             continue;
         }

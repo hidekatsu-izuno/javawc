@@ -5,6 +5,40 @@ use gray_png::Samples;
 use javawc::wasm::archive_runtime::image_storage::{SPARSE_RGB, SPARSE_SAMPLE};
 use png::ColorType;
 
+// Visit only headers before the first IDAT. Never scan compressed pixels
+// for chunk names or allocate a buffer based on a chunk's declared length.
+fn before_pixels<'a>(data: &'a [u8], name: &[u8; 4]) -> Option<&'a [u8]> {
+    let mut chunks = data.get(8..)?;
+    while let Some(header) = chunks.get(..8) {
+        let len = u32::from_be_bytes(header[..4].try_into().ok()?) as usize;
+        let rest = chunks[8..].get(len..)?.get(4..)?;
+        if &header[4..] == name {
+            return chunks[8..].get(..len);
+        }
+        if matches!(&header[4..], b"IDAT" | b"IEND") {
+            break;
+        }
+        chunks = rest;
+    }
+    None
+}
+
+pub(super) fn static_image(data: &[u8]) -> bool {
+    before_pixels(data, b"acTL").is_none()
+}
+
+pub(super) fn dimensions(data: &[u8]) -> Option<[i32; 3]> {
+    let bytes = before_pixels(data, b"pHYs")?;
+    if bytes.len() != 9 || bytes[8] > 1 {
+        return None;
+    }
+    Some([
+        i32::from_be_bytes(bytes[..4].try_into().ok()?),
+        i32::from_be_bytes(bytes[4..8].try_into().ok()?),
+        i32::from(bytes[8]) + 1,
+    ])
+}
+
 // In sampled coordinates the source Adam7 pattern still repeats every
 // eight rows and columns, including after cropping and subsampling.
 fn pass_mask(x: &Axis, y: &Axis, min: i32, count: i32) -> [i32; 8] {
@@ -42,7 +76,7 @@ pub(super) fn read<T>(
     let failed = || (template, 0, 0, 0, 0, -1);
     let existing = options[10] > 0;
     let target = options[12];
-    let (mut reader, layout) = if let Some((reader, kind, colors)) = Samples::reader(
+    let (reader, layout) = if let Some((reader, kind, colors)) = Samples::reader(
         &src.data,
         existing,
         gray_png::Layout::use_key(src.java8, target),
@@ -71,21 +105,11 @@ pub(super) fn read<T>(
     };
     let info = reader.info();
     let (width, height) = (src.width as usize, src.height as usize);
-    if info.size() != (width as u32, height as u32)
-        || (!info.interlaced && selection.is_none())
-        || info.animation_control.is_some()
-    {
+    if info.size() != (width as u32, height as u32) || info.animation_control.is_some() {
         return Ok(failed());
     }
-    let (color, depth) = reader.output_color_type();
-    let raw = layout.is_some();
-    let transparency = info.trns.as_deref().and_then(|key| match key {
-        [v] => Some(i32::from(*v)),
-        [hi, lo] => Some(i32::from(u16::from_be_bytes([*hi, *lo]))),
-        _ => None,
-    });
-    let interlaced = info.interlaced;
-    let kind = if selection.is_some() && existing {
+    let explicit = selection.is_some_and(|bands| bands[0] != -1 || bands[5] != -1);
+    let kind = if existing && selection.is_some() && (explicit || layout.is_none()) {
         target
     } else if let Some(gray) = layout {
         let kind = gray.kind;
@@ -98,17 +122,12 @@ pub(super) fn read<T>(
             Ok(kind) => kind,
             Err(status) => return Ok((template, 0, 0, 0, 0, status)),
         }
-    } else if matches!(color, ColorType::Rgb) {
+    } else if reader.output_color_type().0 == ColorType::Rgb {
         5
     } else {
         6
     };
-    let (w, h) = if existing {
-        (x.count, y.count)
-    } else {
-        (x.dst + x.count, y.dst + y.count)
-    };
-    let mapping = if let Some(extra) = selection {
+    let mapping = if let Some(extra) = selection.filter(|_| explicit || layout.is_none()) {
         match bands::Mapping::new(info, kind, extra, src.java8) {
             Ok(mapping) => Some(mapping),
             Err(status) => return Ok((template, 0, 0, 0, 0, status)),
@@ -116,11 +135,86 @@ pub(super) fn read<T>(
     } else {
         None
     };
-    let direct = mapping.is_some() && existing;
-    let (result, base, stride) = if direct {
-        let Some((base, stride)) =
-            bands::destination(options, selection.unwrap(), template.len(&*c)?)
-        else {
+    transfer(
+        c,
+        template,
+        reader,
+        layout,
+        kind,
+        options,
+        [min, count],
+        x,
+        y,
+        selection,
+        mapping,
+    )
+}
+
+// ImageIO.read has no selection or translated destination. Use the same row
+// transfer as ImageReader without cloning the compressed input into a Source.
+pub(in super::super) fn full_samples<T>(
+    c: &mut Caller<'_, T>,
+    template: GuestArray,
+    reader: png::Reader<std::io::Cursor<&[u8]>>,
+    layout: gray_png::Layout,
+) -> Result<(GuestArray, i32, i32, i32)> {
+    let (w, h) = reader.info().size();
+    let full = |size| Axis {
+        start: 0,
+        step: 1,
+        count: size as usize,
+        dst: 0,
+    };
+    let (pixels, _, _, width, height, kind) = transfer(
+        c,
+        template,
+        reader,
+        Some(layout),
+        layout.kind,
+        &[0; 14],
+        [0, 7],
+        &full(w),
+        &full(h),
+        None,
+        None,
+    )?;
+    Ok((pixels, width, height, kind))
+}
+
+fn transfer<T>(
+    c: &mut Caller<'_, T>,
+    template: GuestArray,
+    mut reader: png::Reader<std::io::Cursor<&[u8]>>,
+    layout: Option<gray_png::Layout>,
+    kind: i32,
+    options: &[i32; 14],
+    [min, count]: [i32; 2],
+    x: &Axis,
+    y: &Axis,
+    selection: Option<&[i32; 12]>,
+    mapping: Option<bands::Mapping>,
+) -> Result<ResultImage> {
+    let failed = || (template, 0, 0, 0, 0, -1);
+    let existing = options[10] > 0;
+    let target = options[12];
+    let info = reader.info();
+    let (width, height) = (info.width as usize, info.height as usize);
+    let (color, depth) = reader.output_color_type();
+    let raw = layout.is_some();
+    let transparency = info.trns.as_deref().and_then(|key| match key {
+        [v] => Some(i32::from(*v)),
+        [hi, lo] => Some(i32::from(u16::from_be_bytes([*hi, *lo]))),
+        _ => None,
+    });
+    let interlaced = info.interlaced;
+    let (w, h) = if existing {
+        (x.count, y.count)
+    } else {
+        (x.dst + x.count, y.dst + y.count)
+    };
+    let direct = existing && selection.is_some();
+    let (result, base, stride) = if let Some(extra) = selection.filter(|_| existing) {
+        let Some((base, stride)) = bands::destination(options, extra, template.len(&*c)?) else {
             return Ok(failed());
         };
         (template, base, stride)
@@ -186,7 +280,7 @@ pub(super) fn read<T>(
             for first in (column..x.count).step_by(chunk.len()) {
                 let len = chunk.len().min(x.count - first);
                 let dst = (offset + first) as u32;
-                if direct {
+                if direct && (mapping.is_some() || step > 1) {
                     result.copy_i32_range_to_slice(&mut *c, dst, &mut chunk[..len])?;
                 } else if step > 1 {
                     if pass as i32 == min || y0 != 0 {
@@ -232,6 +326,11 @@ pub(super) fn read<T>(
             }
         }
     }
+    // Finish the final IDAT just as next_frame does. A partial Adam7
+    // request must not force decoding of any later pass.
+    if (!interlaced || min.saturating_add(count) >= 7) && !matches!(reader.next_row(), Ok(None)) {
+        return Ok(failed());
+    }
     let status = if !existing {
         kind
     } else if direct {
@@ -249,4 +348,47 @@ pub(super) fn read<T>(
         h as i32,
         status,
     ))
+}
+
+// Metadata needs the original tRNS length, including explicit opaque entries.
+// The raster palette has already lost that information. Transfer one bounded
+// array: transparency count, three color-key samples, then padded ARGB entries.
+pub(super) fn metadata_colors(data: &[u8]) -> Option<Vec<i32>> {
+    let depth = *data.get(24)?;
+    let color = *data.get(25)?;
+    let key = before_pixels(data, b"tRNS").unwrap_or_default();
+    let palette = if matches!(color, 2 | 3 | 6) {
+        before_pixels(data, b"PLTE").unwrap_or_default()
+    } else {
+        &[]
+    };
+    let limit = if color == 3 { 1 << depth.min(8) } else { 256 };
+    let n = (palette.len() / 3).min(limit);
+    let count = if n == 0 {
+        0
+    } else {
+        gray_png::palette_entries(n)
+    };
+    let alpha = match color {
+        0 if key.len() == 2 => 1,
+        2 if key.len() == 6 => 3,
+        3 => key.len().min(count),
+        _ => 0,
+    };
+    if count == 0 && alpha == 0 {
+        return None;
+    }
+    let mut values = vec![0; 4 + count];
+    values[0] = alpha as i32;
+    if color != 3 {
+        for (dst, pair) in values[1..4].iter_mut().zip(key.chunks_exact(2).take(alpha)) {
+            *dst = i32::from(u16::from_be_bytes([pair[0], pair[1]]));
+        }
+    }
+    for (i, dst) in values[4..].iter_mut().enumerate() {
+        let rgb = palette.get(i * 3..i * 3 + 3).unwrap_or(&[0; 3]);
+        let a = if color == 3 && i < alpha { key[i] } else { 255 };
+        *dst = i32::from_be_bytes([a, rgb[0], rgb[1], rgb[2]]);
+    }
+    Some(values)
 }

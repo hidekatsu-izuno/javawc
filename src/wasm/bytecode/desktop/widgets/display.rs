@@ -215,7 +215,8 @@ impl Display {
         let focus_tmp = tracking + 1;
         locals.extend([ValType::I32, PAYLOAD, PAYLOAD, PAYLOAD, ValType::I32, ValType::I32]);
         let style_tmp = focus_tmp + 6;
-        locals.extend([PAYLOAD; 4]);
+        locals.extend([PAYLOAD; 6]);
+        locals.extend([ValType::I32; 2]);
 
         c.extend([
             W::LocalGet(1),
@@ -341,7 +342,7 @@ impl Display {
             event,
             c,
         );
-        c.extend([W::TypedSelect(PAYLOAD), W::Call(l.concatenate_strings(3))]);
+        c.extend([W::I32Const(4), W::I32And, W::TypedSelect(PAYLOAD), W::Call(l.concatenate_strings(3))]);
         send(to_chars, exchange, c);
         c.push(W::End);
         bag::Render {
@@ -993,7 +994,7 @@ fn render<R: Read + Seek>(
     layout::name(class, node, l, c);
     border::region(class, node, scratch, l, c)?;
     c.push(literal("\t", l));
-    field(class, COLUMNS, node, c);
+    controls::columns(class, node, scratch, l, c);
     c.push(W::Call(number));
     let context =
         Builtin::Accessibility(crate::wasm::bytecode::accessibility::Class::AccessibleContext);

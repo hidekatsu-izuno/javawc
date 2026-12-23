@@ -416,6 +416,31 @@ pub(super) fn slots<R: Read + Seek>(
         }
         code.push(W::End);
     }
+    use serialization::platform::component;
+    for owner in [component::BASE_CLASS, component::CONTAINER, component::LABEL,
+                  component::BUTTON, component::CHECKBOX] {
+        let Some(class) = linker.classes.loaded(owner.name()) else { continue };
+        field(wire, wire_values::MIRROR, 1, &mut code);
+        code.extend([
+            W::Call(linker.class_mirror(class).1), W::RefEq,
+            W::LocalGet(2), W::RefTestNonNull(HeapType::Concrete(class)), W::I32And,
+            W::If(BlockType::Empty),
+        ]);
+        if linker.classes.target_release() > 8 {
+            code.extend([W::LocalGet(3), W::I32Eqz, W::If(BlockType::Empty)]);
+            commit(slot_value, 2, linker, &mut code);
+            code.extend([null(), W::LocalSet(slot_value), W::End]);
+        }
+        if matches!(owner, component::LABEL | component::BUTTON | component::CHECKBOX) {
+            component::check_display(class, linker, &mut code)?;
+        }
+        if !component::groups(owner).is_empty() {
+            let key = 4 + locals.len() as u32;
+            locals.extend([PAYLOAD, PAYLOAD, PAYLOAD]);
+            component_data(class, owner, key, linker, &mut code)?;
+        }
+        code.push(W::End);
+    }
     jmx::descriptors(stream, wire, linker, &mut locals, &mut code)?;
     field(wire, wire_values::FLAGS, 1, &mut code);
     code.extend([
@@ -700,4 +725,49 @@ pub(super) fn read_external<R: Read + Seek>(
         },
         Body::new([PAYLOAD; 3], code),
     ))
+}
+
+// Component.writeObject appends keyed listeners in three null-terminated
+// groups. Reading through add...Listener also restores browser subscriptions.
+fn component_data<R: Read + Seek>(
+    class: u32, owner: Builtin, key: u32, linker: &mut Linker<R>, code: &mut Vec<W<'static>>,
+) -> Result<()> {
+    use serialization::platform::component;
+    use W::*;
+    let listener = key + 1;
+    let tmp = key + 2;
+    let read = linker.object_graph(Helper::Read);
+    let equals = linker.string_equals();
+    let string = linker.runtime_string();
+    let groups = component::groups(owner);
+    for (index, group) in groups.iter().enumerate() {
+        code.extend([Block(BlockType::Empty), Loop(BlockType::Empty), LocalGet(0), I32Const(0),
+            Call(read), LocalTee(key), RefIsNull, BrIf(1), LocalGet(key)]);
+        linker.checked_cast(string, tmp, code);
+        code.extend([LocalSet(key), LocalGet(0), I32Const(0), Call(read), LocalSet(listener)]);
+        for &(label, _, stem) in *group {
+            let listener_name = format!("java/awt/event/{stem}Listener");
+            let ty = linker.classes.load(&listener_name)?;
+            let add = virtual_call(owner, &format!("add{stem}Listener"), &format!("(L{listener_name};)V"), linker)?;
+            code.extend([LocalGet(key), Call(concat::word(label, linker)), Call(equals),
+                If(BlockType::Empty), LocalGet(2), LocalGet(listener)]);
+            linker.checked_cast(ty, tmp, code);
+            code.extend([Call(add), Br(1), End]);
+        }
+        code.extend([Br(0), End, End]);
+        if owner == component::CONTAINER {
+            let ty = linker.classes.load_builtin(component::POLICY_CLASS);
+            code.extend([LocalGet(0), I32Const(0), Call(read), LocalTee(tmp),
+                RefTestNonNull(HeapType::Concrete(ty)), If(BlockType::Empty)]);
+            put(class, component::POLICY_SLOT, 2, [LocalGet(tmp)], code);
+            code.push(End);
+        } else if owner == component::BASE_CLASS && index == 0 {
+            let ty = linker.classes.load_builtin(component::DIRECTION);
+            code.extend([LocalGet(0), I32Const(0), Call(read)]);
+            linker.checked_cast(ty, tmp, code);
+            code.push(LocalSet(tmp));
+            put(class, component::DIRECTION_SLOT, 2, [LocalGet(tmp)], code);
+        }
+    }
+    Ok(())
 }

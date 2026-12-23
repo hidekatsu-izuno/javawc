@@ -8,6 +8,12 @@ probe=ImageIoProbe
 if [[ ${1:-} == --bitmap ]]; then
     shift
     probe=ImageIoBitmapProbe
+elif [[ ${1:-} == --png-text ]]; then
+    shift
+    probe=ImagePngTextProbe
+elif [[ ${1:-} == --png-metadata ]]; then
+    shift
+    probe=ImagePngMetadataProbe
 elif [[ ${1:-} == --passes ]]; then
     shift
     probe=ImagePngPassProbe
@@ -27,7 +33,9 @@ elif [[ ${1:-} == --resource ]]; then
     printf %s 'R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAkwBADs=' | base64 -d >"$work/classes/pixel.gif"
 fi
 if (( $# == 0 )); then set -- "${JAVAWC_REFERENCE_JAVA:-java}"; fi
-javac --release 8 -Xlint:-options -d "$work/classes" "tests/fixtures/$probe.java"
+sources=("tests/fixtures/$probe.java")
+if [[ $probe == ImagePngMetadataProbe ]]; then sources+=(tests/fixtures/ImagePngWideProbe.java); fi
+javac --release 8 -Xlint:-options -d "$work/classes" "${sources[@]}"
 jar cfe "$work/app.jar" "$probe" -C "$work/classes" .
 for java in "$@"; do
     version=$("$java" -XshowSettings:properties -version 2>&1 |
@@ -35,11 +43,23 @@ for java in "$@"; do
     ref="$work/ref-$version"
     runtime="$work/wasm-$version"
     mkdir -p "$ref" "$runtime"
-    (cd "$ref"; "$java" -Djava.awt.headless=true -jar "$work/app.jar") >"$work/expected"
-    "$cli" compile --java-version "$version" "$work/app.jar" -o "$work/app.wasm"
+    reference_args=()
+    if [[ $probe == ImagePngTextProbe && $version == 21 ]]; then
+        # OpenJDK 21.0.2 predates the 256 KiB limit used in all JavaWC releases.
+        reference_args+=(limit-reference)
+    fi
+    (cd "$ref"; "$java" -Djava.awt.headless=true -jar "$work/app.jar" "${reference_args[@]}") >"$work/expected"
+    "$cli" wasm --java-version "$version" "$work/app.jar" -o "$work/app.wasm"
     "$cli" run --allow-dir "$runtime::." "$work/app.wasm" >"$work/actual"
     diff -u "$work/expected" "$work/actual"
-    if [[ $probe == ImagePngBandsProbe || $probe == ImageIoResourceProbe || $probe == ImageIoCacheProbe ]]; then
+    if [[ $probe == ImagePngMetadataProbe ]]; then
+        # OpenJDK leaves a negative chunk length in this case (ISSUES_OpenJDK.md).
+        # JavaWC must omit the incompatible key and round-trip every pixel.
+        "$cli" run --allow-dir "$runtime::." "$work/app.wasm" -- incompatible >"$work/incompatible"
+        echo "PASS $probe (Java $version, including incompatible transparency)"
+        continue
+    fi
+    if [[ $probe == ImagePngTextProbe || $probe == ImagePngBandsProbe || $probe == ImageIoResourceProbe || $probe == ImageIoCacheProbe ]]; then
         echo "PASS $probe (Java $version)"
         continue
     fi

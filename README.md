@@ -80,7 +80,13 @@ Hello, JavaWC!
 ## javawc-cli arguments
 
 ```text
-javawc-cli init
+javawc-cli init [--package-name NAME] [--type jar|war]
+javawc-cli tree [--config FILE] [--offline] [--locked]
+javawc-cli install [--offline] [--locked]
+javawc-cli install [--offline] [--dev | --peer] groupId:artifactId[:version]
+javawc-cli uninstall [--offline] [--dev | --peer] groupId:artifactId
+javawc-cli outdated [--latest] [--offline] [--dev | --peer] [groupId:artifactId]
+javawc-cli update [--latest] [--offline] [--dev | --peer] [groupId:artifactId]
 javawc-cli build [--target compile|jar|wasm|aot|native]... [--locked] [--offline]
 javawc-cli compile [javac options] [source.java ...]
 javawc-cli jar [--with-javadoc] [--with-sources]
@@ -112,7 +118,7 @@ with a dash.
 | `--keep-assertions` | wasm, run | Preserve [assertion checks](#java-assertions) during conversion. |
 | `--enable-opentelemetry`, `--disable-opentelemetry` | wasm, run | Prefer the bundled API or the application's classes (default). |
 | `--disable-javax-to-jakarta` | wasm, run | Disable the default [Jakarta namespace mapping](docs/COMPATIBILITY.md#jakarta-namespace-compatibility). |
-| `--module-path PATHS` | wasm, run | Search a platform-separated path list for a modular command. |
+| `--module-path PATHS` | wasm, run | Search a platform-separated path list for a modular command. The root module’s `ModuleMainClass` takes precedence over the required manifest `Main-Class` when present. |
 
 These options apply when reading a JAR or WAR. For archive selection via
 `-D`, see [JAR properties](#run-a-jar) and
@@ -351,9 +357,9 @@ pattern or a pattern matching no class fails the build. A trusted
 
 The executable embeds the AOT code and resources. It runs without JavaWC,
 a JVM, the original archive, external Wasm files or an AOT cache. Use a
-compatible OS, CPU and system libraries. JavaWC links the archive services
-needed by the application's imports as groups, along with shared host code.
-The build reports the selected host. An `archive` command initializes just
+compatible OS, CPU and system libraries. JavaWC selects groups of archive
+and system functions from the application's imports, including indirect
+dependencies. The build reports the selected host and group counts. An `archive` command initializes just
 the Java archive runtime. It can use arguments, standard output and exit
 codes without setting up WASI. Commands importing system functions, reading
 standard input or accessing an inherited socket use the `system` host.
@@ -424,9 +430,10 @@ javawc-cli run --enable-opentelemetry app.jar
 ```
 
 The same switches work in the `wasm` and `run` arrays of `jwc.config.json`.
-Use `--disable-opentelemetry` to override an enabled default. Recompile an
-existing Wasm artifact to change providers. The bundled API does not export
-telemetry.
+Use `--disable-opentelemetry` to override an enabled default. To change
+providers, regenerate the Wasm from the original JAR or WAR. Running an
+existing Wasm rejects either switch, including one supplied by the `run`
+array. The bundled API does not export telemetry.
 
 ### Inspect allocation decisions
 
@@ -536,6 +543,15 @@ in “AVAV ffi ffi”, first separately, then together with normal, wider and
 tighter spacing. The sixth click restores the default font settings.
 The example reports the width Java receives. Click **Underline** to cycle
 through dotted, gray and dashed lines, then clear the underline.
+**Colors** shows text and background colors, swaps them, and demonstrates
+automatic contrast and translucent text. Keep clicking to see a gradient
+across the letters, a reflected background, a diagonal background and
+a gradient with coincident endpoints. The next four clicks show an image
+tile, a translucent update, horizontal reflection and a textured caption.
+The fourteenth click clears the colors.
+**Shades** compares a three-color linear gradient, a scaled reflection
+in linear RGB, a repeating gradient, a radial gradient and a gradient
+clipped to the letters. Click again to restore the plain caption.
 Headless components use the software font backend. In both modes,
 `GlyphVector` and `TextLayout` account for horizontal and vertical LCD
 filter margins when measuring pixel bounds.
@@ -823,8 +839,33 @@ jwc-cli build
 jwc-cli build --locked --offline
 ```
 
-`init` creates a new file without replacing an existing one. Set
-`project.mainClass` to the fully qualified name of your entry point.
+`javawc-cli init` creates `jwc.config.json` and the standard Maven source
+directories. It preserves existing files and does not generate a `pom.xml`.
+
+```text
+src/
+├── main/
+│   ├── java/
+│   └── resources/
+└── test/
+    ├── java/
+    └── resources/
+```
+
+`init` appends missing Maven, Gradle and JavaWC build rules to `.gitignore`,
+preserving existing entries. Keep the project configuration and dependency
+locks in version control.
+
+```sh
+javawc-cli init --package-name com.example.app --type war
+```
+
+`--package-name` creates `com/example/app` under both Java source roots
+and sets `project.mainClass` to `com.example.app.Main` in this example.
+`--type war` adds `src/main/webapp/WEB-INF` for web resources. This option
+only selects the initial directory layout. The default is `--type jar`.
+
+Set `project.mainClass` to the fully qualified name of your entry point.
 For example, a project with `src/main/java/example/Main.java` can use
 
 ```json
@@ -902,6 +943,170 @@ JAR and later stages can reuse compiled classes in `build/.javawc-compile/`.
 The build verifies sources, classpath, compiler settings, JDK properties and
 cached outputs. Builds with annotation processors always recompile.
 
+### Inspect the Maven dependency tree
+
+```sh
+javawc-cli tree
+javawc-cli tree --offline --locked
+javawc-cli tree --config path/to/jwc.config.json
+```
+
+`tree` shows the selected versions and effective scopes in classpath order.
+For example, the indentation below shows that `demo:api` brings in
+`demo:common` transitively.
+
+```text
+sample
+Application
+├── demo:api:1.0 (compile)
+│   └── demo:common:2.0 (compile)
+└── demo:impl:1.0 (runtime)
+```
+
+The output includes separate trees for tests and annotation processors
+when applicable. Each tree shows only the winning path after Maven conflict
+resolution and exclusions. Peer dependencies appear as `provided` in the
+application tree and `runtime` in the test tree.
+
+The command reads existing version pins and leaves configuration and lock
+files unchanged. It can fetch missing POMs and metadata without downloading
+JARs. Use `--offline` to restrict lookups to local repositories and the cache.
+`--locked` also verifies the resolved artifacts against existing locks.
+
+### Install and remove Maven dependencies
+
+Run `javawc-cli install` in a project to fetch the dependencies declared in
+`jwc.config.json`, including transitive dependencies, test libraries and
+annotation processors. This step does not compile sources or run processors.
+Use `--config FILE` to select another project. Relative repositories and
+lock files are resolved beside that file.
+
+```sh
+javawc-cli install
+javawc-cli install org.slf4j:slf4j-api:2.0.17
+javawc-cli install --dev org.junit.jupiter:junit-jupiter-api:5.11.4
+javawc-cli install --peer jakarta.servlet:jakarta.servlet-api:6.1.0
+javawc-cli install --locked --offline
+javawc-cli uninstall --peer jakarta.servlet:jakarta.servlet-api
+javawc-cli uninstall --dev org.junit.jupiter:junit-jupiter-api
+javawc-cli uninstall org.slf4j:slf4j-api
+```
+
+A named install adds a direct dependency to `dependencies` by default.
+Use `--dev` for `devDependencies` or `--peer` for `peerDependencies`.
+An explicit version updates an existing
+declaration while preserving its scope and exclusions. Quote version ranges
+such as `'org.example:lib:[1,2)'`. When the version is omitted, JavaWC keeps
+an existing declaration, uses a managed version if available, or saves the
+release from Maven repository metadata. If the repository has no release
+tag, JavaWC selects the highest listed non-SNAPSHOT version.
+
+`uninstall` removes the direct declaration and resolves the remaining graph.
+A package required transitively stays on the classpath. Removing a coordinate
+removes all its configured variants from the selected section. To change a
+single classifier in a list of variants, edit the JSON and run `install`.
+
+JavaWC updates `jwc.lock` and, when applicable, `jwc.test.lock` and
+`jwc.processors.lock` after all dependency sets resolve successfully.
+`--locked` checks the existing locks without updating them and applies to
+`install` without a package. `--offline` uses local repositories and cached
+downloads only. HTTPS downloads are shared under
+`$XDG_CACHE_HOME/javawc/maven` (default `~/.cache/javawc/maven`).
+Removing a dependency leaves the shared cache and repositories intact.
+
+### Track releases or exclude a module
+
+Use the lowercase version strings `latest` and `exclude` in the configuration
+or as the final part of a Maven coordinate.
+
+```sh
+javawc-cli install org.slf4j:slf4j-api:latest
+javawc-cli install commons-logging:commons-logging:exclude
+```
+
+```json
+{
+  "dependencies": {
+    "org.slf4j:slf4j-api": "latest",
+    "commons-logging:commons-logging": "exclude"
+  }
+}
+```
+
+- `latest` selects the Maven release on first resolution and pins its concrete
+  version in the lock. Subsequent installs reuse that version. `outdated`
+  checks for a newer release and `update` advances the pin across major
+  versions. Both `update` and `update --latest` keep the string `latest` in
+  the configuration.
+- `exclude` removes the matching group and artifact from every dependency
+  path, including direct declarations, transitive dependencies, classifiers,
+  tests and annotation processors. It takes precedence across configuration
+  sections. Remove the rule with `javawc-cli uninstall commons-logging:commons-logging`
+  to allow the module again. Use an individual dependency's `exclusions`
+  list to restrict the exclusion to one path.
+
+These strings also work in the `version` field of a detailed declaration,
+including `peerDependencies`, `devDependencies` and `dependencyManagement`.
+
+### Dependencies provided by the runtime
+
+Declare APIs supplied by the host or container in `peerDependencies`.
+
+```json
+{
+  "peerDependencies": {
+    "jakarta.servlet:jakarta.servlet-api": "6.1.0"
+  }
+}
+```
+
+Each entry has Maven `provided` scope. JavaWC includes it on the compiler
+and test classpaths and excludes it from the application's runtime libraries.
+The host must supply the API when the application runs. The same rules apply
+to `"scope": "provided"` in `dependencies`. A dependency with the same group,
+artifact, type and classifier can appear in only one of these two sections.
+Peer dependencies support managed versions, classifiers and exclusions.
+
+### Check and update Maven dependencies
+
+```sh
+javawc-cli outdated
+javawc-cli update org.slf4j:slf4j-api
+javawc-cli outdated --dev
+javawc-cli update --dev
+javawc-cli update
+javawc-cli outdated --latest
+javawc-cli update --latest
+```
+
+`outdated` lists the package, current version, candidate version and source
+of each change. It reads Maven metadata and may refresh the metadata cache.
+It does not download candidate JARs or change project files. A successful
+check exits with status zero even when updates are available.
+
+`update` writes updated versions back to the project JSON and refreshes
+the locks after dependency verification. JavaWC uses `jwc.config.json`
+when present and otherwise looks for `javawc.config.json`. To select a
+specific file, use `--config FILE`.
+
+By default fixed versions advance within the same major version. JavaWC
+uses the first component before a dot, dash or underscore as the major
+version. For ranges and timestamped snapshots, JavaWC refreshes existing
+locks and keeps the original range or `-SNAPSHOT` declaration. Run
+`install` first to create the initial locks.
+
+Use `outdated --latest` to preview and `update --latest` to save the latest
+Maven releases, including major upgrades. This replaces ranges with fixed
+versions and can move snapshots to newer releases. A missing release is
+reported and skipped. Neither command runs the build.
+
+By default both commands check `dependencies`, `devDependencies`, `peerDependencies` and
+`dependencyManagement`, including imported BOMs. Versionless declarations
+remain managed. To update a version supplied by a BOM, specify the BOM's
+coordinate. Use `--dev` or `--peer` to select one of those sections, or
+pass one `groupId:artifactId` to select a package. Both commands accept
+`--config FILE` and `--offline`.
+
 ### Publish sources and Javadoc
 
 ```sh
@@ -968,9 +1173,9 @@ defaults. Command-line values take precedence. Use `--config FILE` to select
 a different project. Run `test` only in a trusted project, since these options
 can grant the guest access to host resources.
 
-For JAR and WAR inputs, `test` resolves `dependencies` and `devDependencies`
-together, recording the result in `jwc.test.lock`. Regular builds exclude
-development dependencies. When `devDependencies` is nonempty, testing
+For JAR and WAR inputs, `test` resolves `dependencies`, `peerDependencies`
+and `devDependencies` together, recording the result in `jwc.test.lock`. Regular builds exclude
+development dependencies. When tests need extra runtime libraries, testing
 `build/hello.wasm` recompiles `build/hello.jar` with the project's `wasm`
 options in a temporary directory. The original Wasm and its split libraries
 stay untouched. A missing matching JAR is an error.
@@ -978,7 +1183,7 @@ stay untouched. A missing matching JAR is an error.
 ### Save command options in jwc.config.json
 
 Pass `--config FILE` before or after the command to load a trusted file.
-Only `build` and `test` load a project file automatically. Each command section in the
+`build`, `install`, `uninstall`, `update`, `outdated`, `tree` and `test` load a project file automatically. Each command section in the
 [example configuration](docs/jwc.config.json) holds an array of CLI arguments,
 one string per argument. For example, `"run": ["--allow-env", "APP_MODE=local"]`
 sets a default environment variable for `run`.

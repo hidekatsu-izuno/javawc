@@ -72,6 +72,12 @@ impl InputData {
     }
 }
 
+// Move the buffer out once and release its lock before invoking a parser.
+fn take_input<T>(caller: &Caller<'_, T>, handle: &Handle) -> Result<InputData> {
+    let mut buffer = data::<Input, _>(caller, handle)?.lock_unpoisoned();
+    Ok(std::mem::replace(&mut *buffer, InputData::Bytes(Vec::new())))
+}
+
 pub(super) fn take_bytes<T>(caller: &Caller<'_, T>, handle: &Handle) -> Result<Vec<u8>> {
     let mut input = data::<Input, _>(caller, handle)?
         .lock_unpoisoned();
@@ -96,10 +102,26 @@ enum Node {
     XmlChildren(dom::List),
 }
 
-pub(super) fn link<T: 'static>(
-    linker: &mut Linker<T>,
-    runtime: fn(&mut T) -> &mut super::Runtime,
-) -> Result<()> {
+pub(super) const fn services<T: 'static>() -> &'static [super::Service<T>] {
+    &[
+        |l, _, _, _| property_xml::link(l),
+        |l, _, _, _| rowset::link(l),
+        |l, _, _, _| sax::link(l),
+        |l, _, _, _| stax::link(l),
+        |l, _, _, _| validation::link(l),
+        |l, _, _, _| dom::link(l),
+        |l, r, _, _| output::link(l, r),
+        |l, _, _, _| json::link(l),
+        |l, _, _, _| datatype(l),
+        |l, _, _, _| buffers(l),
+        |l, _, _, _| parse_document(l),
+        |l, _, _, _| parse_xml(l),
+        |l, _, _, _| inspect_node(l),
+        |l, _, _, _| json_values(l),
+    ]
+}
+
+fn datatype<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
     linker.func_wrap(
         abi::MODULE,
         Import::XmlDatatype.name(),
@@ -120,10 +142,10 @@ pub(super) fn link<T: 'static>(
             ))
         },
     )?;
-    property_xml::link(linker)?;
-    rowset::link(linker)?;
-    sax::link(linker)?;
-    stax::link(linker)?;
+    Ok(())
+}
+
+fn buffers<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
     linker.func_wrap(
         abi::MODULE,
         Import::DocumentBuffer.name(),
@@ -154,15 +176,15 @@ pub(super) fn link<T: 'static>(
             bytes_array(&mut caller, &template, &input)
         },
     )?;
+    Ok(())
+}
+
+fn parse_document<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
     linker.func_wrap(
         abi::MODULE,
         Import::DocumentParse.name(),
         |mut caller: Caller<'_, T>, buffer: Handle, kind: i32| {
-            let input = std::mem::replace(
-                &mut *data::<Input, _>(&caller, &buffer)?
-                    .lock_unpoisoned(),
-                InputData::Bytes(Vec::new()),
-            );
+            let input = take_input(&caller, &buffer)?;
             let node = match input {
                 InputData::Bytes(bytes) => parse(bytes, kind),
                 InputData::Chars(chars) => {
@@ -178,7 +200,10 @@ pub(super) fn link<T: 'static>(
             result(&mut caller, node)
         },
     )?;
-    validation::link(linker)?;
+    Ok(())
+}
+
+fn parse_xml<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
     linker.func_wrap(
         abi::MODULE,
         Import::XmlParseInput.name(),
@@ -191,11 +216,7 @@ pub(super) fn link<T: 'static>(
             let charset = charset
                 .map(|charset| string(&mut caller, &charset))
                 .transpose()?;
-            let input = std::mem::replace(
-                &mut *data::<Input, _>(&caller, &handle)?
-                    .lock_unpoisoned(),
-                InputData::Bytes(Vec::new()),
-            );
+            let input = take_input(&caller, &handle)?;
             let xml = match (input, charset) {
                 (InputData::Bytes(bytes), Some(label)) => {
                     output::Encoding::open(&label).and_then(|encoding| {
@@ -216,6 +237,10 @@ pub(super) fn link<T: 'static>(
             result(&mut caller, node)
         },
     )?;
+    Ok(())
+}
+
+fn inspect_node<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
     linker.func_wrap(
         abi::MODULE,
         Import::DocumentNode.name(),
@@ -251,6 +276,10 @@ pub(super) fn link<T: 'static>(
         Import::DocumentInt.name(),
         |caller: Caller<'_, T>, node: Handle, op: i32| Ok(data::<Node, _>(&caller, &node)?.int(op)),
     )?;
+    Ok(())
+}
+
+fn json_values<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
     linker.func_wrap(
         abi::MODULE,
         Import::DocumentNumber.name(),
@@ -275,9 +304,7 @@ pub(super) fn link<T: 'static>(
             bytes_array(&mut caller, &template, &serialized)
         },
     )?;
-    output::link(linker, runtime)?;
-    dom::link(linker)?;
-    json::link(linker)
+    Ok(())
 }
 
 fn data<'a, V: 'static, T>(caller: &'a Caller<'_, T>, handle: &Handle) -> Result<&'a V> {

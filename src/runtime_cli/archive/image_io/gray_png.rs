@@ -152,12 +152,7 @@ impl Samples {
                     // PNGImageReader rounds the PLTE to a supported table size
                     // with zeroes, then repeats its final RGB up to bit depth.
                     let n = (palette.len() / 3).min(count);
-                    let round = match n {
-                        1..=2 => 2,
-                        3..=4 => 4,
-                        5..=16 => 16,
-                        _ => 256,
-                    };
+                    let round = palette_entries(n);
                     let alpha = info.trns.as_deref().unwrap_or(&[]);
                     colors.reserve_exact(count);
                     for i in 0..count {
@@ -283,11 +278,29 @@ pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
          options: Option<GuestArray>,
          template: GuestArray| {
             encode(
-                c, pixels, width, height, kind, stride, base, options, template, None,
+                c, pixels, width, height, kind, stride, base, options, template, None, None,
             )
         },
     )?;
-    linker.func_wrap(MODULE, Import::ImagePngSamples.name(), encode::<T>)?;
+    linker.func_wrap(
+        MODULE,
+        Import::ImagePngSamples.name(),
+        |c: Caller<'_, T>,
+         pixels: GuestArray,
+         width: i32,
+         height: i32,
+         kind: i32,
+         stride: i32,
+         base: i32,
+         options: Option<GuestArray>,
+         template: GuestArray,
+         palette: Option<GuestArray>| {
+            encode(
+                c, pixels, width, height, kind, stride, base, options, template, palette, None,
+            )
+        },
+    )?;
+    linker.func_wrap(MODULE, Import::ImagePngSamplesText.name(), encode::<T>)?;
     Ok(())
 }
 fn encode<T>(
@@ -301,6 +314,7 @@ fn encode<T>(
     options: Option<GuestArray>,
     template: GuestArray,
     palette: Option<GuestArray>,
+    text: Option<Rooted<ExternRef>>,
 ) -> Result<(GuestArray, i32)> {
     let mut selection = None;
     if let Some(opts) = options
@@ -345,17 +359,22 @@ fn encode<T>(
         return Ok((template, -1));
     };
     let bits = depth as usize;
+    let mut density = [0; 3];
     let mut settings = [75, 0, 0, 0, 0, 3];
     if let Some(opts) = options {
+        opts.copy_i32_range_to_slice(&mut c, 0, &mut density)?;
         opts.copy_i32_range_to_slice(&mut c, 11, &mut settings)?;
     }
-    let colors = indexed::colors(&mut c, palette)?;
+    let mut colors = indexed::colors(&mut c, palette)?;
     if !colors.is_empty()
         && (!matches!(kind, 12 | 13 | GRAY2 | GRAY4) || colors.len() > (1 << bits))
     {
         return Ok((template, -1));
     }
+    let order = transparency_order(&mut colors);
     let output = png_output::Output {
+        key: png_output::color_key(settings[1], settings[3], settings[4]),
+        dimensions: png_output::dimensions(density),
         width: w as usize,
         height: h as usize,
         depth,
@@ -374,7 +393,8 @@ fn encode<T>(
     };
     let mut chunk = [0i32; 4096];
     let mut invalid = false;
-    let bytes = output.encode(&colors, |x0, j, pass_step, ncols, row| {
+    let text = png_text::get(&c, text)?;
+    let bytes = output.encode(&colors, text.as_deref(), |x0, j, pass_step, ncols, row| {
         let step = if ncols == 1 {
             1
         } else {
@@ -393,6 +413,13 @@ fn encode<T>(
                 (start + first * step) as u32,
                 &mut chunk[..span],
             )?;
+            if let Some(ref map) = order {
+                // Remap only sampled indices in the scratch buffer. The guest
+                // raster and its color model remain unchanged across writes.
+                for pixel in chunk[..span].iter_mut().step_by(step) {
+                    *pixel = i32::from(map[*pixel as u8 as usize]);
+                }
+            }
             for (i, &value) in chunk[..span].iter().step_by(step).enumerate() {
                 let col = first + i;
                 if let Some(ref bands) = selection {
@@ -427,6 +454,39 @@ fn encode<T>(
         return Ok((template, -2));
     }
     Ok((bytes_array(&mut c, &template, &bytes)?, 1))
+}
+
+// PNGImageReader pads PLTE to the next supported palette size with black.
+pub(super) fn palette_entries(n: usize) -> usize {
+    match n {
+        1..=2 => 2,
+        3..=4 => 4,
+        5..=16 => 16,
+        _ => 256,
+    }
+}
+
+// OpenJDK emits non-opaque entries first so tRNS ends at the last
+// non-opaque index. Preserve relative order within both groups.
+fn transparency_order(colors: &mut [i32]) -> Option<[u8; 256]> {
+    let opaque = |argb: i32| argb as u32 >> 24 == 255;
+    if !colors
+        .windows(2)
+        .any(|pair| opaque(pair[0]) && !opaque(pair[1]))
+    {
+        return None;
+    }
+    let mut order = std::array::from_fn(|i| i as u8);
+    let mut sorted = [0; 256];
+    let mut next = [0, colors.iter().filter(|&&c| !opaque(c)).count()];
+    for (i, &color) in colors.iter().enumerate() {
+        let slot = &mut next[usize::from(opaque(color))];
+        sorted[*slot] = color;
+        order[i] = *slot as u8;
+        *slot += 1;
+    }
+    colors.copy_from_slice(&sorted[..colors.len()]);
+    Some(order)
 }
 
 #[cfg(test)]

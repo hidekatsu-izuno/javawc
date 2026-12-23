@@ -304,7 +304,7 @@ impl<R: Read + Seek> BinaryArchive<R> {
         target: JavaVersion,
         preview: bool,
     ) -> Result<crate::java::module_descriptor::ParsedModule> {
-        use crate::java::module_descriptor::{ParsedModule, version::Version};
+        use crate::java::module_descriptor::ParsedModule;
 
         if let Ok(index) = self.units[0]
             .entries
@@ -316,8 +316,22 @@ impl<R: Read + Seek> BinaryArchive<R> {
             }
             return module.with_packages(module_packages(&self.units[0], target, false)?.0);
         }
+        self.automatic_module_from_jar(file, target, false)
+            .map(ParsedModule)
+    }
+
+    /// Keep the descriptor exposed by a linked module consistent with a JAR
+    /// discovered later through ModuleFinder, even after the file is gone.
+    fn automatic_module_from_jar(
+        &mut self,
+        file: &str,
+        target: JavaVersion,
+        remap: bool,
+    ) -> Result<ModuleDescriptor> {
+        use crate::java::module_descriptor::version::Version;
+
         let name = self.automatic_name(file, target)?;
-        let mut descriptor = self.read_automatic_module(name, target, false)?;
+        let mut descriptor = self.read_automatic_module(name, target, remap)?;
         // The filename supplies the version even with Automatic-Module-Name.
         if let (_, Some(version)) = automatic_parts(file)
             && Version::parse(&version.encode_utf16().collect::<Vec<_>>()).is_ok()
@@ -326,14 +340,15 @@ impl<R: Read + Seek> BinaryArchive<R> {
         }
         if let Some(main) = self.units[0].manifest.get("Main-Class") {
             let main = main.replace('/', ".");
-            if let Some((package, _)) = main.rsplit_once('.')
-                && descriptor.packages.contains(package)
+            let mapped = binary_name(&main, remap);
+            if let Some((package, _)) = mapped.rsplit_once('/')
+                && descriptor.packages.contains(&package.replace('/', "."))
                 && valid_name(&main, target)
             {
-                descriptor.file.main_class = Some(main.replace('.', "/"));
+                descriptor.file.main_class = Some(mapped);
             }
         }
-        Ok(ParsedModule(descriptor))
+        Ok(descriptor)
     }
 
     pub(crate) fn read_module(
@@ -347,11 +362,11 @@ impl<R: Read + Seek> BinaryArchive<R> {
             .entries
             .binary_search_by(|entry| entry.name.as_str().cmp("module-info.class"))
         else {
-            let name = self.automatic_name(
+            return self.automatic_module_from_jar(
                 file.context("named module requires module-info.class")?,
                 target,
-            )?;
-            return self.read_automatic_module(name, target, remap);
+                remap,
+            );
         };
         let bytes = self.read_entry(0, index)?;
         let mut descriptor =

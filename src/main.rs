@@ -39,12 +39,13 @@ fn run(args: impl Iterator<Item = OsString>) -> Result<ExitCode, String> {
             Some("javac") => return cli_config::project::compile_sources(args),
             Some("aot") => return cli_config::project::aot(args),
             Some("build") => return cli_config::project::build(args),
+            Some(action @ ("install" | "uninstall" | "update" | "outdated" | "tree")) => return cli_config::project::install(action, args),
             Some("init") => return cli_config::project::init(args),
             Some("test" | "run") => return runtime_cli::run(args, test),
             Some("native") => return native_command(args),
             Some("compile") => "wasm",
             _ => return Err(
-                "expected a subcommand: init, build, compile, jar, wasm, aot, native, run or test"
+                "expected a subcommand: init, install, uninstall, update, outdated, tree, build, compile, jar, wasm, aot, native, run or test"
                     .into(),
             ),
         };

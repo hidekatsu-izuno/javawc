@@ -20,9 +20,14 @@ pub(in crate::wasm::bytecode) enum Method {
     Add,
     Translate,
     Bounds,
+    ForwardBounds(&'static str),
     IntPoint(bool),
     Query(&'static str, &'static str, u32),
     Iterator(bool),
+    Winding,
+    Done,
+    Next,
+    Segment(bool),
 }
 fn store(class: u32, slot: u32) -> W<'static> {
     StructSet {
@@ -122,14 +127,19 @@ impl Method {
     (Polygon,"invalidate"|"reset","()V")=>Self::Reset(name=="reset"),
     (Polygon,"translate","(II)V")=>Self::Translate,
     (Polygon,"addPoint","(II)V")=>Self::Add,
-    (Polygon,"getBounds"|"getBoundingBox",RECT)=>Self::Bounds,
-    (Polygon,"getBounds2D","()Ljava/awt/geom/Rectangle2D;")=>Self::Bounds,
+    (Polygon,"getBoundingBox",RECT)=>Self::Bounds,
+    (Polygon,"getBounds",RECT)=>Self::ForwardBounds("getBoundingBox"),
+    (Polygon,"getBounds2D","()Ljava/awt/geom/Rectangle2D;")=>Self::ForwardBounds("getBounds"),
     (Polygon,"contains","(Ljava/awt/Point;)Z")=>Self::IntPoint(true),
     (Polygon,"contains"|"inside","(II)Z")=>Self::IntPoint(false),
     (Polygon,"contains","(DD)Z")=>Self::Query("contains","(DD)Z",2),
     (Polygon,"contains","(Ljava/awt/geom/Point2D;)Z")=>Self::Query("contains","(Ljava/awt/geom/Point2D;)Z",1),
     (Polygon,"contains"|"intersects","(DDDD)Z")=>Self::Query(if name=="contains"{"contains"}else{"intersects"},"(DDDD)Z",4),
     (Polygon,"contains"|"intersects","(Ljava/awt/geom/Rectangle2D;)Z")=>Self::Query(if name=="contains"{"contains"}else{"intersects"},"(Ljava/awt/geom/Rectangle2D;)Z",1),
+    (PolygonIterator,"getWindingRule","()I")=>Self::Winding,
+    (PolygonIterator,"isDone","()Z")=>Self::Done,
+    (PolygonIterator,"next","()V")=>Self::Next,
+    (PolygonIterator,"currentSegment","([F)I"|"([D)I")=>Self::Segment(descriptor=="([F)I"),
     (Polygon,"getPathIterator",ITER)=>Self::Iterator(false),
     (Polygon,"getPathIterator","(Ljava/awt/geom/AffineTransform;D)Ljava/awt/geom/PathIterator;")=>Self::Iterator(true),
     }
@@ -140,7 +150,6 @@ impl Method {
         c: &mut Vec<W<'static>>,
     ) -> Result<Vec<ValType>> {
         let ints = l.classes.load("[I")?;
-        let rect = l.classes.load_builtin(rectangle::OWNER);
         let mut locals = vec![];
         match self {
             Self::Init(copy) => {
@@ -222,22 +231,13 @@ impl Method {
                 next(3, c);
                 field(class, BOUNDS, 0, c);
                 c.extend([RefIsNull, I32Eqz, If(BlockType::Empty)]);
-                for axis in 0..2 {
-                    field(class, BOUNDS, 0, c);
-                    c.push(cast(rect));
-                    field(class, BOUNDS, 0, c);
-                    c.extend([
-                        cast(rect),
-                        StructGet {
-                            struct_type_index: rect,
-                            field_index: axis,
-                        },
-                        LocalGet(axis + 1),
-                        I32Add,
-                        store(rect, axis),
-                    ]);
-                }
-                c.push(End);
+                field(class, BOUNDS, 0, c);
+                c.extend([
+                    LocalGet(1),
+                    LocalGet(2),
+                    Call(virtual_call(rectangle::OWNER, "translate", "(II)V", l)?),
+                    End,
+                ]);
             }
             Self::Add => {
                 check_arrays(class, ints, l, c);
@@ -306,6 +306,9 @@ impl Method {
                     End,
                 ]);
             }
+            Self::ForwardBounds(name) => {
+                c.extend([LocalGet(0), Call(virtual_call(OWNER, name, RECT, l)?)])
+            }
             Self::Bounds => {
                 locals.extend([ValType::I32; 6]);
                 field(class, COUNT, 0, c);
@@ -361,36 +364,157 @@ impl Method {
                 field(class, BOUNDS, 0, c);
                 c.push(Call(virtual_call(rectangle::OWNER, "getBounds", RECT, l)?));
             }
-            Self::IntPoint(object) => {
+            Self::IntPoint(true) => {
+                nonnull(1, l, c);
                 c.push(LocalGet(0));
-                if object {
-                    nonnull(1, l, c);
-                }
                 for axis in 0..2 {
-                    if object {
-                        field(l.classes.load_builtin(point::OWNER), axis, 1, c);
-                    } else {
-                        c.push(LocalGet(axis + 1));
-                    }
-                    c.push(F64ConvertI32S);
+                    field(l.classes.load_builtin(point::OWNER), axis, 1, c);
                 }
-                c.push(Call(virtual_call(OWNER, "contains", "(DD)Z", l)?));
+                c.push(Call(virtual_call(OWNER, "contains", "(II)Z", l)?));
+            }
+            Self::IntPoint(false) => c.extend([
+                LocalGet(0),
+                LocalGet(1),
+                F64ConvertI32S,
+                LocalGet(2),
+                F64ConvertI32S,
+                Call(virtual_call(OWNER, "contains", "(DD)Z", l)?),
+            ]),
+            Self::Query(name, desc, 1) => {
+                nonnull(1, l, c);
+                c.push(LocalGet(0));
+                let point = desc.contains("Point2D");
+                let owner = Builtin::Desktop(if point { Point2D } else { Rectangle2D });
+                for getter in ["getX", "getY", "getWidth", "getHeight"]
+                    .into_iter()
+                    .take(if point { 2 } else { 4 })
+                {
+                    c.extend([LocalGet(1), Call(virtual_call(owner, getter, "()D", l)?)]);
+                }
+                c.push(Call(virtual_call(
+                    OWNER,
+                    name,
+                    if point { "(DD)Z" } else { "(DDDD)Z" },
+                    l,
+                )?));
             }
             Self::Query(name, desc, n) => {
+                // A direct edit to a public coordinate array does not update
+                // the cached bounding box until the caller invalidates it.
+                field(class, COUNT, 0, c);
+                c.extend([
+                    I32Const(if n == 2 { 2 } else { 0 }),
+                    I32LeS,
+                    If(BlockType::Empty),
+                    I32Const(0),
+                    Return,
+                    End,
+                ]);
+                c.extend([
+                    LocalGet(0),
+                    Call(virtual_call(OWNER, "getBoundingBox", RECT, l)?),
+                ]);
+                c.extend((1..=n).map(LocalGet));
+                let test = if n == 2 { "contains" } else { "intersects" };
+                c.extend([
+                    Call(virtual_call(rectangle::OWNER, test, desc, l)?),
+                    I32Eqz,
+                    If(BlockType::Empty),
+                    I32Const(0),
+                    Return,
+                    End,
+                ]);
                 locals.extend([PAYLOAD, ValType::I32]);
                 snapshot(class, ints, n + 1, l, c)?;
-                for i in 1..=n {
-                    c.push(LocalGet(i));
-                }
+                c.extend((1..=n).map(LocalGet));
                 c.push(Call(virtual_call(PATH, name, desc, l)?));
             }
-            Self::Iterator(flat) => {
-                locals.extend([PAYLOAD, ValType::I32]);
-                snapshot(class, ints, if flat { 3 } else { 2 }, l, c)?;
+            Self::Iterator(true) => c.extend([
+                LocalGet(0),
+                LocalGet(1),
+                Call(virtual_call(OWNER, "getPathIterator", ITER, l)?),
+            ]),
+            Self::Iterator(false) => {
+                c.extend([LocalGet(0), LocalGet(1)]);
+                field(class, COUNT, 0, c);
+                // Skip the closing segment when the polygon starts empty.
                 c.extend([
-                    LocalGet(1),
-                    Call(virtual_call(PATH, "getPathIterator", ITER, l)?),
+                    I32Eqz,
+                    StructNew(l.builtin_instance(Builtin::Desktop(PolygonIterator))),
                 ]);
+            }
+            Self::Winding => c.push(I32Const(0)),
+            Self::Next => {
+                target(class, c);
+                field(class, 2, 0, c);
+                c.extend([I32Const(1), I32Add, store(class, 2)]);
+            }
+            Self::Done => {
+                field(class, 2, 0, c);
+                field(class, 0, 0, c);
+                let poly = l.classes.load_builtin(OWNER);
+                c.extend([
+                    cast(poly),
+                    StructGet {
+                        struct_type_index: poly,
+                        field_index: COUNT,
+                    },
+                    I32GtS,
+                ]);
+            }
+            Self::Segment(float) => {
+                locals.extend([PAYLOAD, ValType::I32, PAYLOAD]);
+                let poly = l.classes.load_builtin(OWNER);
+                let coords = l.classes.load(if float { "[F" } else { "[D" })?;
+                field(class, 0, 0, c);
+                c.push(LocalSet(2));
+                field(class, 2, 0, c);
+                c.push(LocalTee(3));
+                field(poly, COUNT, 2, c);
+                c.extend([I32GeS, If(BlockType::Empty), I32Const(4), Return, End]);
+                for axis in 0..2 {
+                    field(poly, axis + 1, 2, c);
+                    c.push(LocalSet(4));
+                    nonnull(4, l, c);
+                    c.extend([
+                        LocalGet(3),
+                        LocalGet(4),
+                        cast(ints),
+                        ArrayLen,
+                        I32GeU,
+                        If(BlockType::Empty),
+                    ]);
+                    throw(Builtin::ArrayIndexOutOfBoundsException, l, c);
+                    c.push(End);
+                    nonnull(1, l, c);
+                    c.extend([
+                        LocalGet(1),
+                        cast(coords),
+                        ArrayLen,
+                        I32Const(axis as i32),
+                        I32LeU,
+                        If(BlockType::Empty),
+                    ]);
+                    throw(Builtin::ArrayIndexOutOfBoundsException, l, c);
+                    c.extend([
+                        End,
+                        LocalGet(1),
+                        cast(coords),
+                        I32Const(axis as i32),
+                        LocalGet(4),
+                        cast(ints),
+                        LocalGet(3),
+                        ArrayGet(ints),
+                        if float {
+                            F32ConvertI32S
+                        } else {
+                            F64ConvertI32S
+                        },
+                        ArraySet(coords),
+                    ]);
+                }
+                line::transform_pair(class, float, l, c)?;
+                c.extend([LocalGet(3), I32Const(0), I32Ne]);
             }
         }
         Ok(locals)

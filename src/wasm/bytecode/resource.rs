@@ -69,7 +69,7 @@ const SYSTEM_UNNAMED: u8 = 7;
 pub(super) const LOADER_SCOPE: u32 = crate::wasm::dynamic_class::CLASS_LOADER_SCOPE;
 const UNNAMED_MODULE: u32 = 1;
 pub(super) const LOADER_PARENT: u32 = 2;
-const LOADER_NAME: u32 = 3;
+const LOADER_NAME: u32 = crate::wasm::dynamic_class::CLASS_LOADER_NAME;
 const ASSERTION_STATE: u32 = 4;
 const LOADER_PARALLEL: u32 = 5;
 const LOADER_LOCKS: u32 = 6;
@@ -1943,7 +1943,18 @@ impl Table {
                                         linker.classes.read_resource(entry)?;
                                     (ResourceBody::Data(bytes), stored, member, archive)
                                 };
-                            let address = classpath_address(child, logical, archive, &member)?;
+                            // Boot's nested URLs preserve the spelling requested by
+                            // the child loader, even for multi-release directories.
+                            // The parent still uses the JDK URL for the same member.
+                            let url_member = if entry.directory_alias
+                                && child.is_some()
+                                && archive.is_none_or(crate::wasm::archive_runtime::web::boot_nested_archive)
+                            {
+                                member.strip_suffix('/').unwrap_or(&member)
+                            } else {
+                                &member
+                            };
+                            let address = classpath_address(child, logical, archive, url_member)?;
                             // Directory files behave like file streams after close.
                             // Only stored ZIP members use the ZIP EOF convention.
                             let mut flags = i32::from(zip && stored) | url_flag;

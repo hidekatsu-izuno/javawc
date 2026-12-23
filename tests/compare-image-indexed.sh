@@ -111,7 +111,7 @@ for java in "$@"; do
     cp "$work/input/"* "$work/ref-$version/"
     if [[ ${formats[0]:-} == tiff ]] && (( version < 9 )); then continue; fi
     (cd "$work/ref-$version"; "$java" -Djava.awt.headless=true -jar ../app.jar "${formats[@]}") >"$work/expected"
-    "$cli" compile --java-version "$version" "$work/app.jar" -o "$work/app.wasm"
+    "$cli" wasm --java-version "$version" "$work/app.jar" -o "$work/app.wasm"
     "$cli" run --allow-dir "$work/guest-$version::." "$work/app.wasm" -- "${formats[@]}" >"$work/actual"
     if [[ ${formats[0]:-} == bmpBand ]]; then
         echo "BMP setSourceBands([0]) Java $version (OpenJDK / javawc)"

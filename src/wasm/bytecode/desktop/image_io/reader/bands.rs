@@ -1,4 +1,4 @@
-//! Extend reader options for band selection and existing TIFF and BMP destinations.
+//! Extend reader options for band selection and caller-supplied destinations.
 //! The final two slots describe a translated destination raster.
 use super::*;
 use crate::wasm::archive_runtime::image_storage::{BAND_OPTIONS, BMP_LAYOUT, BMP_LAYOUT_REQUEST};
@@ -26,43 +26,16 @@ pub(super) fn arguments<R: Read + Seek>(
         W::RefIsNull,
         W::BrIf(0),
     ]);
-    // Packed BMP reads need the destination stride and base even without band selection.
-    // TIFF copies the file's bands even with no explicit mapping. Preserve
-    // extra channels (notably alpha) in a caller-supplied destination.
-    field(class, 12, 0, b);
-    b.extend([literal("tiff", l), W::Call(l.string_equals())]);
-    field(class, 12, 0, b);
-    b.extend([
-        literal("bmp", l),
-        W::Call(l.string_equals()),
-        W::I32Or,
-        W::If(BlockType::Result(ValType::I32)),
-        W::LocalGet(3),
-        W::RefIsNull,
-        W::Else,
-    ]);
-    field(class, 12, 0, b);
-    b.extend([literal("png", l), W::Call(l.string_equals())]);
-    field(class, 12, 0, b);
-    b.extend([
-        literal("jpeg", l),
-        W::Call(l.string_equals()),
-        W::I32Or,
-        W::I32Eqz,
-        W::BrIf(1),
-    ]);
-    // Four-component JPEGs copy raw samples into the supplied raster
-    // even without explicit band lists. Send its offset and stride.
-    field(class, 12, 0, b);
-    b.extend([
-        literal("jpeg", l),
-        W::Call(l.string_equals()),
-        W::I32Eqz,
-        W::LocalGet(3),
-        W::RefIsNull,
-        W::I32Or,
-        W::End,
-    ]);
+    // Raw raster transfers (including 16-bit PNG into a narrower raster)
+    // need the backing array, stride and base even without band selection.
+    for (index, format) in ["tiff", "bmp", "png", "jpeg"].into_iter().enumerate() {
+        field(class, 12, 0, b);
+        b.extend([literal(format, l), W::Call(l.string_equals())]);
+        if index != 0 {
+            b.push(W::I32Or);
+        }
+    }
+    b.extend([W::I32Eqz, W::BrIf(0), W::LocalGet(3), W::RefIsNull]);
     field(param, 5, 2, b);
     b.push(W::RefIsNull);
     field(param, 10, 2, b);

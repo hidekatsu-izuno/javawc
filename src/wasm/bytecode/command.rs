@@ -29,7 +29,10 @@ pub(super) const MAIN_DESCRIPTOR: &str = "([Ljava/lang/String;)V";
 #[derive(Clone, Copy, Eq, Hash, PartialEq)]
 pub(super) enum Launch {
     Run(Entry),
-    Dynamic { name: u32, boot: bool },
+    Dynamic {
+        name: u32,
+        boot: bool,
+    },
     Diagnostic(u32),
     InvalidBootName(u32),
     AbstractInstance {
@@ -165,6 +168,12 @@ impl Failure<'_> {
     pub(super) fn launch<R: Read + Seek>(self, class: &str, linker: &mut Linker<R>) -> Launch {
         let name = class.replace('/', ".");
         let signature = "define the main method as:\n   public static void main(String[] args)";
+        let module = linker.classes.archive_modules().get(&0).map(|m| &m.name);
+        let release = linker.classes.target_release();
+        let module_load_error = |module: &str, cause: &str| {
+            let prefix = if release >= 25 { "Caused by: " } else { "\t" };
+            format!("Unable to load main class {name} in module {module}\n{prefix}{cause}")
+        };
         let text = match self {
             Self::Signature(failure, depth) => {
                 let detail = &failure.detail;
@@ -176,7 +185,17 @@ impl Failure<'_> {
                     )
                     .name()
                     .replace('/', ".");
-                if linker.classes.target_release() == 8 {
+                if let Some(module) = module {
+                    // Java 25 uses the module load diagnostic for reflective
+                    // lookup, passing the exception class alone as its cause.
+                    if release >= 25 {
+                        module_load_error(module, &error)
+                    } else {
+                        format!(
+                            "Unable to initialize main class {name} in module {module}\nCaused by: {error}: {detail}"
+                        )
+                    }
+                } else if release == 8 {
                     let mut message = format!(
                         "A JNI error has occurred, please check your installation and try again\nException in thread \"main\" {error}: {detail}"
                     );
@@ -198,17 +217,9 @@ impl Failure<'_> {
             }
             Self::Definition(kind, detail, trace) => {
                 let error = kind.builtin().name().replace('/', ".");
-                if let Some(module) = linker.classes.archive_modules().get(&0) {
-                    let prefix = if linker.classes.target_release() >= 25 {
-                        "Caused by: "
-                    } else {
-                        "\t"
-                    };
-                    format!(
-                        "Unable to load main class {name} in module {}\n{prefix}{error}: {detail}",
-                        module.name
-                    )
-                } else if linker.classes.target_release() == 8 {
+                if let Some(module) = module {
+                    module_load_error(module, &format!("{error}: {detail}"))
+                } else if release == 8 {
                     let mut message = format!(
                         "A JNI error has occurred, please check your installation and try again\nException in thread \"main\" {error}: {detail}"
                     );
@@ -218,6 +229,16 @@ impl Failure<'_> {
                 } else {
                     format!(
                         "LinkageError occurred while loading main class {name}\n\t{error}: {detail}"
+                    )
+                }
+            }
+            Self::Load(missing) if let Some(module) = module => {
+                if missing == class {
+                    format!("Could not find or load main class {name} in module {module}")
+                } else {
+                    module_load_error(
+                        module,
+                        &format!("java.lang.NoClassDefFoundError: {missing}"),
                     )
                 }
             }
@@ -296,7 +317,14 @@ pub(super) fn emit<R: Read + Seek>(
         };
         if custom {
             let name = linker.classes.binary_name(entry.initial);
-            locals = alternate::dispatch(&name, entry.boot, Some(entry.initial), status, linker, &mut code)?;
+            locals = alternate::dispatch(
+                &name,
+                entry.boot,
+                Some(entry.initial),
+                status,
+                linker,
+                &mut code,
+            )?;
         }
         code.push(W::Call(initialize));
         if let Some((class, constructor)) = entry.receiver {

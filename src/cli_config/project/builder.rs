@@ -1,4 +1,4 @@
-use super::{FILE, Target, component, incremental, resolver};
+use super::{Target, component, incremental, resolver};
 use crate::cli_config::{Config, config_path, defaults};
 use anyhow::{Context, Result, ensure};
 use std::{
@@ -55,7 +55,7 @@ pub(crate) fn build(args: impl Iterator<Item = OsString>) -> Result<ExitCode, St
             ));
         }
     }
-    let file = path.unwrap_or_else(|| PathBuf::from(FILE));
+    let file = path.unwrap_or_else(super::default_config);
     execute(&file, locked, offline, targets, extras)
         .map_err(|e| format!("{}: {e:#}", file.display()))?;
     Ok(ExitCode::SUCCESS)
@@ -144,25 +144,8 @@ fn execute(
     sources(&root.join("src/main/java"), &mut files)?;
     files.sort();
     ensure!(!files.is_empty(), "no Java sources in src/main/java");
-    let mut application = cfg.dependencies;
-    ensure!(
-        application.0.iter().all(|(_, d)| d.processors.is_empty()),
-        "declare annotation processors in devDependencies"
-    );
-    let mut processors = Vec::new();
-    let mut tools = super::Dependencies::default();
-    for (key, mut dep) in cfg.dev_dependencies.0 {
-        // Combined annotation/processor libraries may need both paths. The
-        // provided scope is never added to the runtime manifest.
-        if dep.scope == super::Scope::Provided {
-            application.0.push((key.clone(), dep.clone()));
-        }
-        if !dep.processors.is_empty() {
-            processors.append(&mut dep.processors);
-            dep.scope = super::Scope::Runtime;
-            tools.0.push((key, dep));
-        }
-    }
+    let (application, tools, processors) =
+        super::build_dependencies(cfg.dependencies, cfg.dev_dependencies)?;
     let processor_path = if tools.0.is_empty() {
         None
     } else {

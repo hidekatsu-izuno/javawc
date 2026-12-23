@@ -11,12 +11,12 @@ use std::{
 };
 
 use anyhow::{Context, Result, bail};
-use javawc::wasm::{foreign_upcalls, nio_file_abi};
+use javawc::wasm::foreign_upcalls;
 use wasmtime::{Caller, Extern, Linker, Store, Val, ValType};
 use wasmtime_wasi::{
-    I32Exit, WasiCtx,
+    WasiCtx,
     filesystem::{Descriptor, WasiFilesystemView},
-    p1::{self, WasiP1Ctx},
+    p1::WasiP1Ctx,
 };
 
 use super::file_channel::{copy as file_copy, direct};
@@ -130,212 +130,14 @@ pub(super) fn wasi(host: &mut Host) -> &mut WasiP1Ctx {
     &mut host.wasi
 }
 
+mod system;
+pub(super) use system::{System, SYSTEM_GROUPS};
+
+#[cfg(feature = "compiler")]
 pub(super) fn link_system(linker: &mut Linker<Host>, process_exit: bool) -> Result<()> {
-    p1::add_to_linker_sync(linker, |host: &mut Host| &mut host.wasi)?;
-    descriptor_aliases::link(linker)?;
-    if process_exit {
-        // Wasmtime's Preview 1 shim otherwise rejects exit statuses from 126 to 255.
-        linker.allow_shadowing(true);
-        linker.func_wrap(
-            "wasi_snapshot_preview1",
-            "proc_exit",
-            |status: i32| -> wasmtime::Result<()> { Err(I32Exit(status & 255).into()) },
-        )?;
-        linker.allow_shadowing(false);
+    for register in SYSTEM_GROUPS {
+        register(linker, process_exit)?;
     }
-    linker.func_wrap(unix_filesystem::CORE_MODULE, "query-at", query_at)?;
-    linker.func_wrap(
-        container_metrics::CORE_MODULE,
-        "query",
-        |mut caller: Caller<'_, Host>, kind: i32| {
-            let host = caller.data_mut();
-            let snapshot = host
-                .container_metrics
-                .get_or_insert_with(|| container_metrics::Snapshot::capture(&host.archive.mounts));
-            snapshot.query(kind)
-        },
-    )?;
-    heap::link_core(linker)?;
-    finalization::link(linker, |host| &mut host.archive.finalizers)?;
-    network::link_core(linker, |host| &mut host.network)?;
-    network::link_core_proxies(linker, |host| (&mut host.network, &mut host.wasi))?;
-    super::datagrams::link_core(linker, |host| {
-        (&mut host.datagrams, &mut host.native_memory)
-    })?;
-    super::datagrams::selector::link_core(linker, |host| {
-        (&mut host.datagrams, &mut host.native_memory)
-    })?;
-    super::datagrams::pipe::link_core(linker, |host| &mut host.datagrams)?;
-    super::datagrams::inherited::link_core(linker, |host| &mut host.datagrams)?;
-    super::datagrams::tcp::link_core(linker, |host| &mut host.datagrams)?;
-    super::datagrams::options::link_core(linker, |host| &mut host.datagrams)?;
-    super::datagrams::native_tcp::link_core(linker, |host| &mut host.datagrams)?;
-    super::datagrams::multicast::link_core(linker, |host| &mut host.datagrams)?;
-    super::datagrams::unix_domain::link_core(linker, |host| {
-        (
-            &mut host.datagrams,
-            &mut host.native_memory,
-            &host.archive.mounts,
-        )
-    })?;
-    super::datagrams::selector::link_poll_core(linker, |host| {
-        (&mut host.datagrams, &mut host.native_memory)
-    })?;
-    timezone::link_core(linker, |host| (&mut host.timezone, &mut host.wasi))?;
-    native_memory::link_core(linker, |host| &mut host.native_memory)?;
-    super::file_channel::link_core(linker, |host| &host.native_memory)?;
-    checksum::link_core(linker, |host| &host.native_memory)?;
-    zip_stream::link_core(linker, |host| (&host.zip_streams, &host.native_memory))?;
-    terminal_echo::link_core(linker, |host| &mut host.terminal_echo)?;
-    signals::link_core(linker, |host| &mut host.signals)?;
-    linker.func_wrap(
-        native_memory::MAPPED_MODULE,
-        "track-file-open-start",
-        |mut caller: Caller<'_, Host>| {
-            let host = caller.data_mut();
-            host.files_before_open.clear();
-            host.files_before_open
-                .extend(host.wasi.filesystem().table.iter_mut().map(|(id, _)| id));
-        },
-    )?;
-    linker.func_wrap(
-        native_memory::MAPPED_MODULE,
-        "track-file-open-end",
-        |mut caller: Caller<'_, Host>, fd: i32| {
-            finish_file_open(caller.data_mut(), fd);
-        },
-    )?;
-    linker.func_wrap(native_memory::MAPPED_MODULE, "map-file", map_file)?;
-    linker.func_wrap(
-        file_locks::CORE_MODULE,
-        "lock",
-        |mut caller: Caller<'_, Host>,
-         fd: i32,
-         blocking: i32,
-         start: i64,
-         length: i64,
-         shared: i32| {
-            let host = caller.data_mut();
-            let Some(file) = opened_file(host, fd) else {
-                return nio_file_abi::LOCK_FAILED;
-            };
-            wasmtime_wasi::runtime::in_tokio(host.file_locks.lock(
-                &file,
-                blocking != 0,
-                start,
-                length,
-                shared != 0,
-            ))
-        },
-    )?;
-    linker.func_wrap(
-        file_locks::CORE_MODULE,
-        "unlock",
-        |mut caller: Caller<'_, Host>, fd: i32, start: i64, length: i64| {
-            let host = caller.data_mut();
-            let Some(file) = opened_file(host, fd) else {
-                return nio_file_abi::LOCK_FAILED;
-            };
-            host.file_locks.unlock(&file.file, start, length)
-        },
-    )?;
-    linker.func_wrap(
-        file_locks::CORE_MODULE,
-        "close",
-        |mut caller: Caller<'_, Host>, fd: i32| {
-            let host = caller.data_mut();
-            if host.descriptor_aliases.is_duplicated(fd) {
-                return 0;
-            }
-            release_tracked_file(host, fd)
-        },
-    )?;
-    linker.func_wrap(
-        direct::CORE_MODULE,
-        "enable",
-        |mut caller: Caller<'_, Host>, fd: i32, append: i32| {
-            let host = caller.data_mut();
-            let Some(file) = opened_file(host, fd) else {
-                return -1;
-            };
-            host.direct_files.enable(&file, append != 0)
-        },
-    )?;
-    linker.func_wrap(
-        direct::CORE_MODULE,
-        "active",
-        |mut caller: Caller<'_, Host>, fd: i32| {
-            let host = caller.data_mut();
-            i32::from(
-                !host.direct_files.is_empty()
-                    && opened_file(host, fd)
-                        .is_some_and(|file| host.direct_files.get(&file.file).is_some()),
-            )
-        },
-    )?;
-    linker.func_wrap(
-        direct::CORE_MODULE,
-        "transfer",
-        |mut caller: Caller<'_, Host>,
-         fd: i32,
-         address: i64,
-         count: i32,
-         offset: i64,
-         flags: i32| {
-            let host = caller.data_mut();
-            let Some(file) =
-                opened_file(host, fd).and_then(|file| host.direct_files.get(&file.file).cloned())
-            else {
-                return Ok(nio_file_abi::FAILED);
-            };
-            wasmtime_wasi::runtime::in_tokio(file.transfer(
-                &mut host.native_memory,
-                address,
-                count,
-                offset,
-                flags,
-            ))
-        },
-    )?;
-
-    linker.func_wrap(
-        file_copy::CORE_MODULE,
-        "copy-range",
-        |mut caller: Caller<'_, Host>,
-         source: i32,
-         target: i32,
-         read_at: i64,
-         write_at: i64,
-         count: i64| {
-            let host = caller.data_mut();
-            let (Some(source), Some(target)) =
-                (opened_file(host, source), opened_file(host, target))
-            else {
-                return Ok(nio_file_abi::UNSUPPORTED_CASE);
-            };
-            if host.direct_files.get(&source.file).is_some()
-                || host.direct_files.get(&target.file).is_some()
-            {
-                return Ok(nio_file_abi::UNSUPPORTED_CASE);
-            }
-            wasmtime_wasi::runtime::in_tokio(file_copy::transfer(
-                source, target, read_at, write_at, count,
-            ))
-        },
-    )?;
-    linker.func_wrap(
-        file_copy::CORE_MODULE,
-        "identity",
-        |mut caller: Caller<'_, Host>, fd: i32| {
-            opened_file(caller.data_mut(), fd)
-                .as_ref()
-                .and_then(file_copy::identity)
-                .map_or((1_i32, 0_i64, 0_i64), |(device, inode)| {
-                    (0, device as i64, inode as i64)
-                })
-        },
-    )?;
-
     Ok(())
 }
 

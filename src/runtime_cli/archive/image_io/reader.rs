@@ -2,8 +2,11 @@
 //! disposal. Bounds queries parse headers only. Each read owns its result.
 use super::*;
 mod adam7;
+pub(super) use adam7::full_samples;
 mod bands;
-use javawc::wasm::archive_runtime::image_storage::BAND_OPTIONS;
+use javawc::wasm::archive_runtime::image_storage::{
+    BAND_OPTIONS, PNG_HEADER, PNG_PIXELS_X, PNG_PIXELS_Y,
+};
 use std::sync::Arc;
 use wasmtime::error::Context;
 
@@ -295,6 +298,51 @@ pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
     }
     linker.func_wrap(
         MODULE,
+        Import::ImagePngTextOpen.name(),
+        |mut c: Caller<'_, T>, handle: Rooted<ExternRef>, ignore: i32, release: i32| -> Result<_> {
+            let src = handle
+                .data(&c)?
+                .and_then(|v| v.downcast_ref::<Arc<Source>>())
+                .context("PNG text input")?;
+            let Some(text) = png_text::Text::parse(&src.data, ignore != 0, release >= 11) else {
+                return Ok((None, -1, 0, 0));
+            };
+            let Some(text) = text else {
+                return Ok((None, 0, 0, 0));
+            };
+            let [plain, international, compressed] =
+                text.groups.each_ref().map(|entries| entries.len() as i32);
+            Ok((
+                Some(ExternRef::new(&mut c, text)?),
+                plain,
+                international,
+                compressed,
+            ))
+        },
+    )?;
+    linker.func_wrap(
+        MODULE,
+        Import::ImagePngColors.name(),
+        |mut c: Caller<'_, T>,
+         handle: Rooted<ExternRef>,
+         template: GuestArray|
+         -> Result<Option<GuestArray>> {
+            let src = handle
+                .data(&c)?
+                .and_then(|v| v.downcast_ref::<Arc<Source>>())
+                .context("PNG metadata input")?;
+            let Some(colors) = adam7::metadata_colors(&src.data) else {
+                return Ok(None);
+            };
+            let ty = template.ty(&c)?;
+            let pre = ArrayRefPre::new(&mut c, ty);
+            let table = ArrayRef::new(&mut c, &pre, &Val::I32(0), colors.len() as u32)?;
+            table.copy_i32_range_from_slice(&mut c, 0, &colors)?;
+            Ok(Some(table))
+        },
+    )?;
+    linker.func_wrap(
+        MODULE,
         Import::ImageReaderFrame.name(),
         |c: Caller<'_, T>, handle: Rooted<ExternRef>, index: i32, axis: i32| -> Result<i32> {
             let src = handle
@@ -310,6 +358,19 @@ pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
                 src.locate(index).map_or_else(
                     |err| err,
                     |(offset, w, h)| match axis {
+                        PNG_HEADER => match src.data.get(24..29) {
+                            Some(&[depth, color, 0, 0, interlace])
+                                if src.format == ImageFormat::Png =>
+                            {
+                                let unit = adam7::dimensions(&src.data).map_or(0, |d| d[2] as u8);
+                                i32::from_le_bytes([depth, color, interlace, unit])
+                            }
+                            _ => -1,
+                        },
+                        PNG_PIXELS_X | PNG_PIXELS_Y if src.format == ImageFormat::Png => {
+                            adam7::dimensions(&src.data)
+                                .map_or(0, |d| d[usize::from(axis == PNG_PIXELS_Y)])
+                        }
                         4 => {
                             if src.tiff {
                                 tiff::layout(&src.data, offset)
@@ -462,7 +523,8 @@ fn read<T>(
         } else if channels == 1 && !existing && matches!(options[12], 0 | 10) {
             raster_kind = Some(10);
         }
-        if options[12] != 10 && raster_mapping.is_none()
+        if options[12] != 10
+            && raster_mapping.is_none()
             && let Some(frame) = &mut jpeg_frame
             && frame.prepare_rgb(&src.data[offset..]).is_err()
         {
@@ -587,20 +649,47 @@ fn read<T>(
         }
     }
     if src.format == ImageFormat::Png {
+        let wide_rgb = matches!(src.data.get(24..26), Some([16, 2 | 6]));
+        // The 16-bit truecolor reader advertises no standard BufferedImage
+        // type. A caller-supplied raster can still receive scaled samples.
+        if !src.embedded && wide_rgb && !existing && options[12] != 0 {
+            return Ok(failed());
+        }
         let interlaced = src.data.get(28) == Some(&1);
         let mut passes = [0, 7];
         let len = opts.len(&c)? as usize;
         if !src.embedded && interlaced && (len == 16 || len == BAND_OPTIONS) {
             opts.copy_i32_range_to_slice(&mut c, 14, &mut passes)?;
         }
-        if len == BAND_OPTIONS || passes[0] != 0 || passes[1] < 7 {
-            let mut extra = [0; BAND_OPTIONS - 16];
-            let selection = if len == BAND_OPTIONS {
-                opts.copy_i32_range_to_slice(&mut c, 16, &mut extra)?;
-                Some(&extra)
-            } else {
-                None
-            };
+        let reduced = x.count < width as usize || y.count < height as usize;
+        let stream_rgb = !src.embedded
+            && (reduced || existing)
+            && matches!(src.data.get(24..26), Some([8, 2 | 6]))
+            && adam7::static_image(&src.data);
+        // Legacy imports cannot return a custom palette. Keep their
+        // fallback conversion for files with a nonstandard color table.
+        let stream_samples = !src.embedded
+            && (existing || palette.enabled())
+            && matches!(src.data.get(25), Some(0 | 3 | 4))
+            && adam7::static_image(&src.data);
+        let mut extra = [0; BAND_OPTIONS - 16];
+        let mut selection = None;
+        if len == BAND_OPTIONS {
+            opts.copy_i32_range_to_slice(&mut c, 16, &mut extra)?;
+            // Transfer raw samples directly to the supplied raster, including
+            // packed and premultiplied layouts, without a setRGB conversion.
+            if extra[0] != -1
+                || extra[5] != -1
+                || (existing && (wide_rgb || stream_rgb || stream_samples))
+            {
+                selection = Some(&extra);
+            }
+        }
+        if selection.is_some()
+            || passes[0] != 0
+            || passes[1] < 7
+            || ((stream_rgb || stream_samples) && !existing)
+        {
             return adam7::read(
                 &mut c, template, &src, &options, passes, &x, &y, selection, palette,
             );

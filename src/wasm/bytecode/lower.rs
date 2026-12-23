@@ -1221,6 +1221,8 @@ pub(super) fn compile<R: Read + Seek>(
         sites,
         file: class.source_file.clone(),
         entry: trace_entry,
+        app_loader: link.classes.trace_app_loader(link.classes.name(owner)),
+        definition: link.classes.trace_definition(link.classes.name(owner)),
         hidden_at_capture: matches!(current.name.as_str(), "<init>" | "fillInStackTrace")
             && link
                 .classes

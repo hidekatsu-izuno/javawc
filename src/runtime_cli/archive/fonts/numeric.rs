@@ -47,6 +47,60 @@ const DIGITS: [(u16, u16, u16); 37] = [
     (0xa9f0, 0xa9e0, 0xaa00),
 ];
 
+// Enum shapers inspect small sets in ordinal order. Larger sets are ordered
+// by digit base and searched by interval, which matters for overlapping scripts.
+struct ContextRanges {
+    ranges: Vec<usize>,
+    cached: usize,
+}
+
+impl ContextRanges {
+    fn new(mask: i64) -> Self {
+        let mut ranges: Vec<_> = (0..DIGITS.len())
+            .filter(|i| mask & (1i64 << i) != 0)
+            .collect();
+        if ranges.len() > 3 {
+            ranges.sort_unstable_by_key(|&i| DIGITS[i].0);
+        }
+        Self { ranges, cached: 0 }
+    }
+
+    fn lookup(&mut self, ch: u16) -> usize {
+        let interval = |index: usize| {
+            // OpenJDK's enum GUJARATI has the same context as ORIYA.
+            // The original integer API has distinct intervals.
+            let (_, start, end) = DIGITS[if index == 6 { 7 } else { index }];
+            start..end
+        };
+        if interval(self.cached).contains(&ch) {
+            return self.cached;
+        }
+        if self.ranges.len() <= 3 {
+            return self
+                .ranges
+                .iter()
+                .copied()
+                .find(|&i| interval(i).contains(&ch))
+                .unwrap_or(0);
+        }
+        let (mut start, mut end) = (0, self.ranges.len());
+        while start < end {
+            let mid = (start + end - 1) / 2;
+            let index = self.ranges[mid];
+            let range = interval(index);
+            if ch < range.start {
+                end = mid;
+            } else if ch >= range.end {
+                start = mid + 1;
+            } else {
+                self.cached = index;
+                return index;
+            }
+        }
+        0
+    }
+}
+
 pub(super) fn link<T: 'static>(l: &mut Linker<T>) -> Result<()> {
     l.func_wrap(
         abi::MODULE,
@@ -61,12 +115,14 @@ pub(super) fn link<T: 'static>(l: &mut Linker<T>) -> Result<()> {
          legacy: i32|
          -> Result<()> {
             let enabled = |i: usize| mask & (1i64 << i) != 0;
-            let mut current =
-                if (0..DIGITS.len() as i32).contains(&initial) && enabled(initial as usize) {
-                    initial as usize
-                } else {
-                    0
-                };
+            let mut current = if (0..DIGITS.len() as i32).contains(&initial)
+                && (contextual == 0 || enabled(initial as usize))
+            {
+                initial as usize
+            } else {
+                0
+            };
+            let mut ranges = (contextual != 0 && legacy == 0).then(|| ContextRanges::new(mask));
             let mut buf = [0u16; 1024];
             let mut pos = start as u32;
             let mut left = count.max(0) as usize;
@@ -83,11 +139,14 @@ pub(super) fn link<T: 'static>(l: &mut Linker<T>) -> Result<()> {
                         && char::from_u32(ch.into())
                             .is_some_and(|x| matches!(bidi_class(x), L | R | AL))
                     {
-                        let limit = if legacy != 0 { 19 } else { DIGITS.len() };
-                        current = (1..limit)
-                            .rev()
-                            .find(|&i| enabled(i) && (DIGITS[i].1..DIGITS[i].2).contains(&ch))
-                            .unwrap_or(0);
+                        current = if let Some(ranges) = &mut ranges {
+                            ranges.lookup(ch)
+                        } else {
+                            (1..19)
+                                .rev()
+                                .find(|&i| enabled(i) && (DIGITS[i].1..DIGITS[i].2).contains(&ch))
+                                .unwrap_or(0)
+                        };
                     }
                 }
                 text.copy_i16_range_from_slice(&mut c, pos, &buf[..n])?;
@@ -118,6 +177,7 @@ pub(super) fn link<T: 'static>(l: &mut Linker<T>) -> Result<()> {
             let ranges = NAMES
                 .iter()
                 .enumerate()
+                .take(if legacy != 0 { 19 } else { NAMES.len() })
                 .filter_map(|(i, &name)| (mask & (1i64 << i) != 0).then_some(name))
                 .collect::<Vec<_>>()
                 .join(", ");

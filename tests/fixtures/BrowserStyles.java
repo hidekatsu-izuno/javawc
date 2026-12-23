@@ -1,7 +1,15 @@
 package demo;
 
 import java.awt.*;
+import java.awt.color.ColorSpace;
+import java.awt.font.NumericShaper;
 import java.awt.font.TextAttribute;
+import java.awt.font.TransformAttribute;
+import java.awt.geom.AffineTransform;
+import java.io.ByteArrayInputStream;
+import java.io.ByteArrayOutputStream;
+import java.io.ObjectInputStream;
+import java.io.ObjectOutputStream;
 import java.util.HashMap;
 import java.awt.image.BufferedImage;
 import java.util.ArrayList;
@@ -15,8 +23,82 @@ public class BrowserStyles {
     private boolean measured;
     private int features;
     private int underline;
+    private int colorMode;
+    private int shadeMode;
 
-    public static void main(String[] args) { new BrowserStyles().open(); }
+    public static void main(String[] args) throws Exception {
+        checkStyleStream();
+        new BrowserStyles().open();
+    }
+
+    private static final class Metrics extends FontMetrics {
+        private static final long serialVersionUID = 1L;
+        Metrics(Font font) { super(font); }
+        public int getAscent() { return font.getSize() + 1; }
+    }
+
+    private static void checkStyleStream() throws Exception {
+        AffineTransform matrix = AffineTransform.getTranslateInstance(3, -2);
+        Font base = new Font("Monospaced", Font.PLAIN, 14);
+        Font reset = base.deriveFont(matrix).deriveFont(new AffineTransform());
+        if (!reset.equals(base) || reset.hashCode() != base.hashCode() || reset.isTransformed()
+                || reset.getAttributes().get(TextAttribute.TRANSFORM) != null)
+            throw new AssertionError("font transform reset");
+        Font scaled = base.deriveFont(AffineTransform.getScaleInstance(2, 1));
+        Font cancelled = scaled.deriveFont(java.util.Collections.singletonMap(TextAttribute.WIDTH, 0.5f));
+        if (!cancelled.getTransform().isIdentity() || !cancelled.isTransformed())
+            throw new AssertionError("font width and transform");
+        HashMap<TextAttribute, Object> attributes = new HashMap<>();
+        attributes.put(TextAttribute.TRACKING, 0.125f);
+        attributes.put(TextAttribute.WEIGHT, TextAttribute.WEIGHT_SEMIBOLD);
+        attributes.put(TextAttribute.POSTURE, -0.125f);
+        Font source = new Font("Monospaced", Font.BOLD, 14).deriveFont(14.5f).deriveFont(matrix).deriveFont(attributes);
+        ByteArrayOutputStream bytes = new ByteArrayOutputStream();
+        try (ObjectOutputStream out = new ObjectOutputStream(bytes)) {
+            out.writeObject(new TransformAttribute(matrix));
+            out.writeObject(new TransformAttribute(null));
+            out.writeObject(TextAttribute.TRANSFORM);
+            out.writeObject(new Color(0.123f, 0.456f, 0.789f, 0.222f));
+            out.writeObject(SystemColor.window);
+            out.writeObject(SystemColor.activeCaptionText);
+            out.writeObject(new Color(ColorSpace.getInstance(ColorSpace.CS_GRAY), new float[]{0.25f}, 0.75f));
+            out.writeObject(NumericShaper.getShaper(NumericShaper.Range.NKO));
+            out.writeObject(NumericShaper.getContextualShaper(NumericShaper.THAI, NumericShaper.THAI));
+            out.writeObject(source);
+            out.writeObject(new Metrics(source));
+        }
+        try (ObjectInputStream in = new ObjectInputStream(new ByteArrayInputStream(bytes.toByteArray()))) {
+            AffineTransform restored = ((TransformAttribute) in.readObject()).getTransform();
+            if (!restored.equals(matrix) || restored.getType() != AffineTransform.TYPE_TRANSLATION
+                    || in.readObject() != TransformAttribute.IDENTITY || in.readObject() != TextAttribute.TRANSFORM)
+                throw new AssertionError("transform stream");
+            float[] rgba = ((Color) in.readObject()).getRGBComponents(null);
+            if (rgba[0] != 0.123f || rgba[3] != 0.222f || in.readObject() != SystemColor.window
+                    || in.readObject() != SystemColor.activeCaptionText)
+                throw new AssertionError("color stream");
+            Color gray = (Color) in.readObject();
+            if (gray.getColorSpace().getType() != ColorSpace.TYPE_GRAY || gray.getComponents(null)[0] != 0.25f)
+                throw new AssertionError("gray stream");
+            NumericShaper fixed = (NumericShaper) in.readObject();
+            NumericShaper contextual = (NumericShaper) in.readObject();
+            char[] digits = "12 A3".toCharArray();
+            fixed.shape(digits, 0, 1);
+            contextual.shape(digits, 1, 4);
+            if (!new String(digits).equals("\u07c1\u0e52 A3") || !fixed.getRangeSet().isEmpty())
+                throw new AssertionError("numeric shaping stream");
+            Font restoredFont = (Font) in.readObject();
+            Metrics metrics = (Metrics) in.readObject();
+            if (metrics.getFont() != restoredFont || metrics.getAscent() != source.getSize() + 1)
+                throw new AssertionError("metrics stream");
+            java.awt.font.FontRenderContext context = new java.awt.font.FontRenderContext(null, true, true);
+            if (!source.equals(restoredFont) || restoredFont.getStyle() != Font.PLAIN
+                    || !TextAttribute.WEIGHT_SEMIBOLD.equals(restoredFont.getAttributes().get(TextAttribute.WEIGHT))
+                    || !Float.valueOf(-0.125f).equals(restoredFont.getAttributes().get(TextAttribute.POSTURE))
+                    || !source.getStringBounds("ABC", context)
+                    .equals(restoredFont.getStringBounds("ABC", context)))
+                throw new AssertionError("font stream");
+        }
+    }
 
     private static BufferedImage icon(int side, Color color) {
         BufferedImage image = new BufferedImage(side, side, BufferedImage.TYPE_INT_ARGB);
@@ -86,6 +168,13 @@ public class BrowserStyles {
             throw new AssertionError("sheared run bounds");
         HashMap<TextAttribute, Object> options = new HashMap<>();
         options.put(TextAttribute.KERNING, TextAttribute.KERNING_ON);
+        options.put(TextAttribute.FONT, plain);
+        float normalAV = new java.awt.font.TextLayout("AV", plain, context).getAdvance();
+        if (new java.awt.font.TextLayout("AV", options, context).getAdvance() != normalAV
+                || new java.awt.font.TextLayout("AV", Font.getFont(options), context).getAdvance() >= normalAV
+                || !options.containsKey(TextAttribute.KERNING))
+            throw new AssertionError("explicit font kerning");
+        options.remove(TextAttribute.FONT);
         options.put(TextAttribute.TRACKING, .125f);
         Font tracked = plain.deriveFont(options);
         java.awt.font.GlyphVector shaped = tracked.layoutGlyphVector(context, "AV".toCharArray(), 0, 2, 0);
@@ -472,6 +561,8 @@ public class BrowserStyles {
             }
             HashMap<TextAttribute, Object> captionStyle = new HashMap<>();
             captionStyle.put(TextAttribute.TRACKING, .125f);
+            captionStyle.put(TextAttribute.FOREGROUND, Color.BLUE);
+            captionStyle.put(TextAttribute.BACKGROUND, Color.YELLOW);
             captionStyle.put(TextAttribute.STRIKETHROUGH, TextAttribute.STRIKETHROUGH_ON);
             captionStyle.put(TextAttribute.UNDERLINE, TextAttribute.UNDERLINE_LOW_DASHED);
             Font spacedLabel = raised.deriveFont(captionStyle);
@@ -509,8 +600,9 @@ public class BrowserStyles {
         Label example = new Label("AVAV ffi ffi");
         Font serif = new Font("DejaVu Serif", Font.PLAIN, 32);
         example.setFont(serif);
+        example.setForeground(new Color(12, 34, 56));
         shape.addActionListener(e -> {
-            underline = 0;
+            shadeMode = colorMode = underline = 0;
             features = (features + 1) % 6;
             int flags = Math.min(3, features);
             HashMap<TextAttribute, Object> settings = new HashMap<>();
@@ -518,7 +610,17 @@ public class BrowserStyles {
             if ((flags & 2) != 0) settings.put(TextAttribute.LIGATURES, TextAttribute.LIGATURES_ON);
             if (features == 4) settings.put(TextAttribute.TRACKING, .125f);
             if (features == 5) settings.put(TextAttribute.TRACKING, -.0625f);
-            Font featureFont = features == 0 ? serif : serif.deriveFont(settings);
+            Font featureFont;
+            if (features == 0) {
+                settings.put(TextAttribute.KERNING, 0);
+                settings.put(TextAttribute.LIGATURES, 0);
+                settings.put(TextAttribute.TRACKING, null);
+                featureFont = example.getFont().deriveFont(settings);
+                if (featureFont.hasLayoutAttributes() || !featureFont.getAttributes().containsKey(TextAttribute.KERNING))
+                    throw new AssertionError("reset shaping");
+            } else {
+                featureFont = serif.deriveFont(settings);
+            }
             example.setFont(featureFont);
             int advance = example.getFontMetrics(featureFont).stringWidth(example.getText());
             status.setText("Features " + features + " width " + advance);
@@ -531,15 +633,111 @@ public class BrowserStyles {
             Font decorated = underline == 0 ? serif : serif.deriveFont(
                     java.util.Collections.singletonMap(TextAttribute.UNDERLINE, underline + 2));
             example.setFont(decorated);
-            features = 0;
+            shadeMode = colorMode = features = 0;
             status.setText("Underline " + underline);
         });
         frame.add(lines);
-        frame.setSize(520, 250);
+        BufferedImage tileImage = new BufferedImage(4, 4, BufferedImage.TYPE_INT_ARGB).getSubimage(1, 1, 2, 2);
+        tileImage.setRGB(1, 0, Color.BLUE.getRGB());
+        tileImage.setRGB(0, 1, Color.BLUE.getRGB());
+        tileImage.setRGB(1, 1, Color.RED.getRGB());
+        TexturePaint tile = new TexturePaint(tileImage, new Rectangle(8, 0, 64, 16));
+        Button colors = new Button("Colors");
+        colors.addActionListener(e -> {
+            shadeMode = features = underline = 0;
+            colorMode = (colorMode + 1) % 14;
+            HashMap<TextAttribute, Object> paints = new HashMap<>();
+            if (colorMode == 1 || colorMode == 2) {
+                paints.put(TextAttribute.FOREGROUND, Color.BLUE);
+                paints.put(TextAttribute.BACKGROUND, Color.YELLOW);
+            }
+            if (colorMode == 3) paints.put(TextAttribute.FOREGROUND, Color.YELLOW);
+            if (colorMode >= 2 && colorMode <= 4)
+                paints.put(TextAttribute.SWAP_COLORS, TextAttribute.SWAP_COLORS_ON);
+            if (colorMode == 5) paints.put(TextAttribute.FOREGROUND, new Color(40, 60, 80, 128));
+            if (colorMode == 6)
+                paints.put(TextAttribute.FOREGROUND, new GradientPaint(24, 0, Color.RED, 96, 0, Color.BLUE));
+            if (colorMode == 7) {
+                paints.put(TextAttribute.FOREGROUND, new GradientPaint(0, 0, Color.RED, 32, 0, Color.BLUE, true));
+                paints.put(TextAttribute.SWAP_COLORS, TextAttribute.SWAP_COLORS_ON);
+            }
+            if (colorMode == 8)
+                paints.put(TextAttribute.BACKGROUND, new GradientPaint(64, 0, Color.RED, 32, 32, Color.BLUE));
+            if (colorMode == 9)
+                paints.put(TextAttribute.BACKGROUND, new GradientPaint(5, 5, Color.YELLOW, 5, 5, Color.BLUE));
+            if (colorMode >= 10) {
+                if (colorMode == 10) tileImage.setRGB(0, 0, Color.RED.getRGB());
+                if (colorMode == 11) tileImage.setRGB(0, 0, new Color(255, 0, 0, 128).getRGB());
+                if (colorMode == 12) tileImage.setRGB(0, 0, Color.RED.getRGB());
+                paints.put(colorMode == 13 ? TextAttribute.FOREGROUND : TextAttribute.BACKGROUND,
+                        colorMode == 12 ? new TexturePaint(tileImage, new Rectangle(8, 0, -64, 16)) : tile);
+            }
+            example.setFont(colorMode == 0 ? serif : serif.deriveFont(paints));
+            if (!example.getForeground().equals(new Color(12, 34, 56))) throw new AssertionError();
+            status.setText("Colors " + colorMode);
+        });
+        frame.add(colors);
+        Button shades = new Button("Shades");
+        shades.addActionListener(e -> {
+            features = underline = colorMode = 0;
+            shadeMode = (shadeMode + 1) % 6;
+            example.setFont(shadedFont(serif));
+            status.setText("Shades " + shadeMode);
+        });
+        frame.add(shades);
+        frame.setSize(520, 280);
         frame.setVisible(true);
         if (frame.isLocationByPlatform() || frame.getX() != 0 || frame.getY() != 0)
             throw new AssertionError("first platform window");
         if (!sample.isOpaque() || sample.isDoubleBuffered()) throw new AssertionError("realized state");
+    }
+
+    private Font shadedFont(Font base) {
+        if (shadeMode == 0) return base;
+        float[] stops = {0, .5f, 1};
+        Color[] palette = {Color.RED, Color.GREEN, Color.BLUE};
+        Paint paint;
+        switch (shadeMode) {
+            case 2:
+                paint = new LinearGradientPaint(new java.awt.geom.Point2D.Float(0, 0),
+                        new java.awt.geom.Point2D.Float(32, 0), stops, palette,
+                        MultipleGradientPaint.CycleMethod.REFLECT, MultipleGradientPaint.ColorSpaceType.LINEAR_RGB,
+                        java.awt.geom.AffineTransform.getScaleInstance(2, 1));
+                break;
+            case 3:
+                paint = new LinearGradientPaint(0, 0, 64, 0, stops, palette, MultipleGradientPaint.CycleMethod.REPEAT);
+                break;
+            case 4:
+                palette[1] = new Color(0, 255, 0, 128);
+                paint = new RadialGradientPaint(32, 3, 32, stops, palette);
+                break;
+            default:
+                paint = new LinearGradientPaint(0, 0, 64, 0, stops, palette);
+        }
+        return base.deriveFont(java.util.Collections.singletonMap(
+                shadeMode == 5 ? TextAttribute.FOREGROUND : TextAttribute.BACKGROUND, paint));
+    }
+
+    private static void checkMetricsStream(FontMetrics original) {
+        try {
+            ByteArrayOutputStream bytes = new ByteArrayOutputStream();
+            try (ObjectOutputStream out = new ObjectOutputStream(bytes)) {
+                out.writeObject(original.getFont());
+                out.writeObject(original);
+            }
+            try (ObjectInputStream in = new ObjectInputStream(new ByteArrayInputStream(bytes.toByteArray()))) {
+                Font font = (Font) in.readObject();
+                FontMetrics restored = (FontMetrics) in.readObject();
+                if (restored.getFont() != font || restored.getClass() != original.getClass()
+                        || !restored.getFontRenderContext().equals(original.getFontRenderContext())
+                        || restored.stringWidth("JavaWC") != original.stringWidth("JavaWC")
+                        || restored.getAscent() != original.getAscent()
+                        || restored.getDescent() != original.getDescent())
+                    throw new AssertionError("restored metrics");
+            }
+        } catch (Exception e) {
+            throw new AssertionError(e);
+        }
     }
 
     private void change() {
@@ -563,6 +761,13 @@ public class BrowserStyles {
             widths['W'] = -1;
             if (w <= 0 || metrics.charWidth('W') != w || metrics.charWidth(87) != w)
                 throw new AssertionError();
+            checkMetricsStream(metrics);
+            Graphics2D g = new BufferedImage(4, 4, BufferedImage.TYPE_INT_ARGB).createGraphics();
+            g.scale(2, 2);
+            g.setRenderingHint(RenderingHints.KEY_TEXT_ANTIALIASING, RenderingHints.VALUE_TEXT_ANTIALIAS_ON);
+            g.setRenderingHint(RenderingHints.KEY_FRACTIONALMETRICS, RenderingHints.VALUE_FRACTIONALMETRICS_ON);
+            checkMetricsStream(g.getFontMetrics(font));
+            g.dispose();
             status.setText("Width " + width + " height " + metrics.getHeight());
         }
         measured = !measured;

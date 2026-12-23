@@ -4,7 +4,7 @@ import java.nio.ByteBuffer;
 import javax.management.MBeanServer;
 
 public class BufferPoolProbe {
-    static ByteBuffer live;
+    static ByteBuffer live, empty;
 
     public static void main(String[] args) throws Exception {
         System.out.println(ManagementFactory.getPlatformManagementInterfaces().contains(BufferPoolMXBean.class));
@@ -26,6 +26,17 @@ public class BufferPoolProbe {
         System.out.println(direct.getCount() == count + 1);
         System.out.println(direct.getTotalCapacity() == capacity + 4096);
         System.out.println(direct.getMemoryUsed() >= bytes + 4096);
+        bytes = direct.getMemoryUsed();
+        empty = ByteBuffer.allocateDirect(0);
+        empty.asReadOnlyBuffer();
+        live.asIntBuffer();
+        try {
+            ByteBuffer.allocateDirect(-1);
+            throw new AssertionError("negative capacity");
+        } catch (IllegalArgumentException expected) {}
+        System.out.println(direct.getCount() == count + 2);
+        System.out.println(direct.getTotalCapacity() == capacity + 4096);
+        System.out.println(direct.getMemoryUsed() == bytes + 1);
         MBeanServer server = ManagementFactory.getPlatformMBeanServer();
         System.out.println(server.isRegistered(direct.getObjectName()));
         System.out.println(server.getAttribute(direct.getObjectName(), "Name"));

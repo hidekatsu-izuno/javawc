@@ -103,6 +103,33 @@ public class RowSetJdbcProbe {
         r = conflicts(rows, db);
         check(r.nextConflict() && r.getRow() == 3 && r.getStatus() == SyncResolver.INSERT_ROW_CONFLICT);
         check(!r.nextConflict());
+        // A table without a key can contain indistinguishable rows. Both
+        // update and delete must stop before the later, unambiguous write.
+        adapter.exchange("no-key");
+        CachedRowSet duplicates = RowSetProvider.newFactory().createCachedRowSet();
+        duplicates.setMetaData(meta);
+        duplicates.setTableName("ITEMS");
+        append(duplicates, 1);
+        append(duplicates, 1);
+        append(duplicates, 2);
+        duplicates.acceptChanges(db);
+        check(duplicates.last());
+        duplicates.updateString(3, "later");
+        duplicates.updateRow();
+        check(duplicates.first());
+        duplicates.updateString(3, "ambiguous");
+        duplicates.updateRow();
+        r = conflicts(duplicates, db);
+        check(r.nextConflict() && r.getRow() == 1 && r.getStatus() == SyncResolver.UPDATE_ROW_CONFLICT);
+        check(!r.nextConflict());
+        adapter.exchange("after-update");
+        check(duplicates.first() && duplicates.rowUpdated());
+        duplicates.refreshRow();
+        duplicates.deleteRow();
+        r = conflicts(duplicates, db);
+        check(r.nextConflict() && r.getRow() == 1 && r.getStatus() == SyncResolver.DELETE_ROW_CONFLICT);
+        check(!r.nextConflict());
+        check(duplicates.last() && duplicates.rowUpdated() && "later".equals(duplicates.getString(3)));
         adapter.exchange("done");
     }
 }

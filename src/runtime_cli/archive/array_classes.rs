@@ -13,13 +13,13 @@ use javawc::wasm::{
     dynamic_class::{
         CLASS_ID_BASE, LOADER_CALLBACKS, MIRROR_ID, MIRROR_KIND, OBJECT_CLASS,
         PLATFORM_LOADER_GLOBAL, PROXY_CLASS_KIND, PROXY_MIRROR_BASE, PROXY_ORIGIN,
-        ResourceReceiver, SHARED_MIRROR_BASE, STANDARD_STREAM_DELEGATE, SYNTHETIC_INVOKE_MODULE,
+        ResourceReceiver, SHARED_MIRROR_BASE, STANDARD_STREAM_DELEGATE,
         SYNTHETIC_PROBE_MODULE, SYNTHETIC_TRANSFERS, SYSTEM_LOADER_GLOBAL, THREAD_CALLBACK,
     },
 };
 use wasmtime::{
     AnyRef, ArrayRef, ArrayRefPre, AsContext, AsContextMut, Caller, EqRef, Extern, ExternType,
-    Func, GlobalType, Instance, Linker, Module, Mutability, OwnedRooted, Result, RootScope, Rooted,
+    Func, GlobalType, Instance, Linker, Mutability, OwnedRooted, Result, RootScope, Rooted,
     StoreContextMut, StructRef, ThrownException, Val, ValType, WeakGcRef, error::Context,
 };
 
@@ -721,18 +721,13 @@ fn call_classified<T>(
     Ok(())
 }
 
-pub(super) fn bind_synthetic_calls<T: 'static>(
+pub(super) fn bind_synthetic_calls<'m, T: 'static>(
     mut store: StoreContextMut<'_, T>,
     runtime: Runtime<T>,
     linker: &mut Linker<T>,
-    module: &Module,
+    imports: impl Iterator<Item = wasmtime::ImportType<'m>>,
 ) -> Result<()> {
-    for import in module.imports().filter(|import| {
-        matches!(
-            import.module(),
-            SYNTHETIC_PROBE_MODULE | SYNTHETIC_INVOKE_MODULE
-        )
-    }) {
+    for import in imports {
         if linker.try_get_by_import(&mut store, &import)?.is_some() {
             continue;
         }

@@ -65,7 +65,15 @@ pub(crate) fn encode(
     for (&index, frame) in frames {
         (index - previous).encode(&mut buf);
         previous = index;
-        buf.push(u8::from(frame.hidden_at_capture) | (u8::from(frame.file.is_some()) << 1));
+        buf.push(
+            u8::from(frame.hidden_at_capture)
+                | (u8::from(frame.file.is_some()) << 1)
+                | (u8::from(frame.app_loader) << 2)
+                | (u8::from(frame.definition.is_some()) << 3),
+        );
+        if let Some(id) = frame.definition {
+            id.encode(&mut buf);
+        }
         frame.class.as_str().encode(&mut buf);
         frame.method.as_str().encode(&mut buf);
         frame.descriptor.as_str().encode(&mut buf);
@@ -116,7 +124,8 @@ fn pairs(input: &mut BinaryReader<'_>) -> Result<usize> {
 
 fn read_frame(input: &mut BinaryReader<'_>) -> Result<Frame> {
     let flags = input.read_u8()?;
-    ensure!(flags < 4, "invalid Java frame flags");
+    ensure!(flags < 16, "invalid Java frame flags");
+    let definition = (flags & 8 != 0).then(|| input.read_var_i32()).transpose()?;
     let class = text(input)?;
     let method = text(input)?;
     let descriptor = text(input)?;
@@ -144,6 +153,8 @@ fn read_frame(input: &mut BinaryReader<'_>) -> Result<Frame> {
         descriptor,
         file,
         hidden_at_capture: flags & 1 != 0,
+        app_loader: flags & 4 != 0,
+        definition,
         entry,
         lines,
         sites,
@@ -195,6 +206,8 @@ mod tests {
                     descriptor: "(J)V".into(),
                     file: (index != 0).then(|| "例.java".into()),
                     hidden_at_capture: index == 0,
+                    app_loader: index == 17,
+                    definition: (index == u32::MAX).then_some(123456),
                     entry: 81,
                     lines: vec![(1, -3), (11, -4), (11, -1), (2, -2)],
                     sites: vec![(25, 17), (4, 3)],
@@ -220,6 +233,8 @@ mod tests {
             assert_eq!(actual.descriptor, frame.descriptor);
             assert_eq!(actual.file, frame.file);
             assert_eq!(actual.hidden_at_capture, frame.hidden_at_capture);
+            assert_eq!(actual.app_loader, frame.app_loader);
+            assert_eq!(actual.definition, frame.definition);
             assert_eq!(actual.entry, frame.entry);
             assert_eq!(actual.lines, frame.lines);
             assert_eq!(actual.sites, frame.sites);

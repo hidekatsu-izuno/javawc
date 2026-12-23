@@ -5,15 +5,17 @@ use std::io::{Read, Seek};
 use anyhow::{Context, Result, bail, ensure};
 use wasm_encoder::{BlockType, HeapType, Instruction as W, ValType};
 
-use crate::java::classfile::{ClassFile, DynamicCall, Literal, MethodHandle, MethodRef};
+use crate::java::classfile::{
+    ClassFile, DynamicCall, Literal, MethodHandle, MethodRef, PRIVATE, STATIC,
+};
 
 use super::{
-    Body, Signature,
+    Body, Signature, Value,
     boxing::Primitive,
     concat::{self, Argument},
     documents::{nonnull, virtual_call},
-    exceptions::{Builtin, PAYLOAD},
-    link::{FieldSlot, Linker},
+    exceptions::{self, Builtin, LinkageFailure, PAYLOAD},
+    link::{FieldSlot, Linker, NULL_REF},
     reflection::Type,
 };
 
@@ -38,7 +40,8 @@ pub(super) fn requires_resolution(file: &ClassFile, site: &DynamicCall<'_>) -> b
     let [owner, labels, getters @ ..] = site.arguments else {
         return true;
     };
-    let (Ok(name), Ok(Literal::String(names))) = (file.class_ref(*owner), file.literal(*labels)) else {
+    let (Ok(name), Ok(Literal::String(names))) = (file.class_ref(*owner), file.literal(*labels))
+    else {
         return true;
     };
     let expected = match site.name.as_str() {
@@ -59,10 +62,15 @@ pub(super) fn requires_resolution(file: &ClassFile, site: &DynamicCall<'_>) -> b
         let target = &handle.target;
         match handle.kind {
             1 => target.class != name,
-            5 | 7 | 9 => target.class != name || !target.descriptor.starts_with("()")
-                || target.descriptor.ends_with('V'),
-            6 => !target.descriptor.starts_with(&format!("(L{name};)"))
-                || target.descriptor.ends_with('V'),
+            5 | 7 | 9 => {
+                target.class != name
+                    || !target.descriptor.starts_with("()")
+                    || target.descriptor.ends_with('V')
+            }
+            6 => {
+                !target.descriptor.starts_with(&format!("(L{name};)"))
+                    || target.descriptor.ends_with('V')
+            }
             _ => true,
         }
     })
@@ -94,14 +102,63 @@ pub(super) fn compile<R: Read + Seek>(
         name: site.name.clone(),
         descriptor: site.descriptor.clone(),
     };
-    let getters = site.arguments[2..]
-        .iter()
-        .map(|&constant| {
-            let handle = file.method_handle(constant)?;
-            Getter::link(caller, record, &caller_site, handle, linker)
-        })
-        .collect::<Result<Vec<_>>>()?;
-    let body = match site.name.as_str() {
+    let mut checks = Vec::new();
+    let mut getters = Vec::with_capacity(site.arguments.len() - 2);
+    for &constant in &site.arguments[2..] {
+        let (handle, class_index) = file.method_handle_with_class(constant)?;
+        linker.begin_module_reference(caller, class_index);
+        let linked = Getter::link(caller, record, &caller_site, &handle, linker);
+        checks.extend(linker.finish_module_operand().into_iter().map(W::Call));
+        match linked {
+            Ok(getter) => getters.push(getter),
+            Err(mut error) => {
+                use crate::wasm::dynamic_class::InvocationKind;
+                if handle.kind == 1
+                    && let Some(failure) = error.downcast_ref::<LinkageFailure>()
+                    && let Some(body) = field_access_error(
+                        caller,
+                        record,
+                        &handle.target,
+                        failure,
+                        &signature,
+                        linker,
+                        &mut checks,
+                    )?
+                {
+                    return Ok((signature, body));
+                }
+                let invocation = match handle.kind {
+                    5 => Some(InvocationKind::Virtual),
+                    6 => Some(InvocationKind::Static),
+                    7 => Some(InvocationKind::Special),
+                    9 => Some(InvocationKind::Interface),
+                    _ => None,
+                };
+                if let Some(kind) = invocation {
+                    linker.invocation_error_message(
+                        &handle.target,
+                        kind,
+                        handle.interface,
+                        &mut error,
+                    );
+                }
+                // A replaced dependency can invalidate a getter without
+                // preventing unrelated methods on the caller from running.
+                super::lower::emit_resolution_error(
+                    linker,
+                    error,
+                    Some((caller, &handle.target.class)),
+                    0,
+                    signature.result,
+                    true,
+                    &mut checks,
+                )?;
+                checks.push(W::End);
+                return Ok((signature, Body::new([], checks)));
+            }
+        }
+    }
+    let mut body = match site.name.as_str() {
         "equals" => equals(record, caller, &getters, linker)?,
         "hashCode" => hash_code(caller, &getters, linker)?,
         "toString" => {
@@ -113,7 +170,98 @@ pub(super) fn compile<R: Read + Seek>(
         }
         _ => unreachable!("checked ObjectMethods bootstrap name"),
     };
+    body.prepend(checks);
     Ok((signature, body))
+}
+
+// MethodHandles.Lookup rejects an inaccessible getter before the record
+// factory runs. The first resolution retains the checked exception as cause.
+fn field_access_error<R: Read + Seek>(
+    caller: u32,
+    owner: u32,
+    target: &MethodRef,
+    failure: &LinkageFailure,
+    signature: &Signature,
+    linker: &mut Linker<R>,
+    code: &mut Vec<W<'static>>,
+) -> Result<Option<Body>> {
+    let Some(file) = linker.classes.file(owner) else {
+        return Ok(None);
+    };
+    let Some(field) = file
+        .fields
+        .iter()
+        .find(|f| f.name == target.name && f.descriptor == target.descriptor)
+    else {
+        return Ok(None);
+    };
+    let reason = match failure.class {
+        Builtin::IncompatibleClassChangeError if field.access & STATIC != 0 => {
+            "expected a non-static field"
+        }
+        Builtin::IllegalAccessError if field.access & PRIVATE != 0 => "member is private",
+        _ => return Ok(None),
+    };
+    let operation = if field.access & STATIC != 0 {
+        "getStatic"
+    } else {
+        "getField"
+    };
+    let descriptor = linker.classes.original_descriptor(&target.descriptor);
+    let ty = if descriptor.starts_with('[') {
+        descriptor.replace('/', ".")
+    } else {
+        super::link::native_type_name(&mut descriptor.as_ref())?
+    };
+    let prefix = format!(
+        "{reason}: {}.{}/{ty}/{operation}, from class {} (",
+        linker.classes.binary_name(owner),
+        target.name,
+        linker.classes.binary_name(caller),
+    );
+    let detail = signature.params.len() as u32;
+    let cause = detail + 1;
+    let seen = linker.global(Value::Int);
+    let module = Builtin::Language(super::language::Class::Module);
+    code.extend([
+        W::Call(concat::word(&prefix, linker)),
+        W::Call(linker.class_mirror(caller).1),
+        W::Call(virtual_call(
+            Builtin::Class,
+            "getModule",
+            "()Ljava/lang/Module;",
+            linker,
+        )?),
+        W::Call(virtual_call(
+            module,
+            "toString",
+            "()Ljava/lang/String;",
+            linker,
+        )?),
+        W::Call(concat::word(")", linker)),
+        W::Call(linker.concatenate_strings(3)),
+        W::LocalSet(detail),
+        W::GlobalGet(seen),
+        W::I32Eqz,
+        W::If(BlockType::Empty),
+        W::I32Const(1),
+        W::GlobalSet(seen),
+    ]);
+    code.extend(exceptions::new_throwable(
+        linker.exception(Builtin::IllegalAccessException),
+        W::RefNull(NULL_REF),
+        W::LocalGet(detail),
+        false,
+    ));
+    code.extend([W::LocalSet(cause), W::End]);
+    code.extend(exceptions::new_throwable(
+        linker.exception(Builtin::IllegalAccessError),
+        W::LocalGet(cause),
+        W::LocalGet(detail),
+        true,
+    ));
+    code.extend([W::Throw(exceptions::TAG), W::End]);
+    Ok(Some(Body::new([PAYLOAD; 2], std::mem::take(code))))
 }
 
 enum Target {
@@ -131,7 +279,7 @@ impl Getter {
         caller: u32,
         record: u32,
         site: &MethodRef,
-        handle: MethodHandle,
+        handle: &MethodHandle,
         linker: &mut Linker<R>,
     ) -> Result<Self> {
         let target = &handle.target;

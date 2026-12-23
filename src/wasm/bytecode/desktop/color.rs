@@ -6,9 +6,21 @@ use crate::wasm::archive_runtime::Import;
 use crate::wasm::bytecode::{boxing::Primitive, documents::cast};
 
 pub(in crate::wasm::bytecode) const CLASS: Builtin = Builtin::Desktop(Color);
-pub(super) const FIELDS: &[ValType] = &[ValType::I32, PAYLOAD, PAYLOAD, PAYLOAD];
+pub(super) const FIELDS: &[ValType] = &[ValType::I32, PAYLOAD, PAYLOAD, PAYLOAD, ValType::F32];
 const VALUE: u32 = 0;
 const COMPONENTS: u32 = 1;
+const ALPHA: u32 = 4;
+
+pub(in crate::wasm::bytecode) fn serial_slot(name: &str) -> Option<u32> {
+    Some(match name {
+        "value" => VALUE,
+        "falpha" => ALPHA,
+        "frgbvalue" => COMPONENTS,
+        "fvalue" => space::NATIVE,
+        "cs" => space::SPACE,
+        _ => return None,
+    })
+}
 const ARGB: &str = "()I";
 const COLOR: &str = "()Ljava/awt/Color;";
 const FLOATS: &str = "([F)[F";
@@ -92,6 +104,7 @@ pub(in crate::wasm::bytecode) fn system_constant(
         W::RefNull(super::super::link::NULL_REF),
         crate::wasm::bytecode::NIL,
         crate::wasm::bytecode::NIL,
+        W::F32Const(0.0f32.into()),
         W::I32Const(index as i32),
         W::StructNew(class),
     ]);
@@ -157,6 +170,8 @@ pub(in crate::wasm::bytecode) enum Method {
     Equals,
     Text,
     SystemText,
+    SystemReplace,
+    SystemResolve,
     Brightness(bool),
     Decode,
     Transparency,
@@ -185,6 +200,8 @@ impl Method {
         (Color, "getAlpha", ARGB) => Self::Channel(24),
         (Color, "equals", "(Ljava/lang/Object;)Z") => Self::Equals,
         (Color, "toString", "()Ljava/lang/String;") => Self::Text,
+        (SystemColor, "writeReplace", "()Ljava/lang/Object;") => Self::SystemReplace,
+        (SystemColor, "readResolve", "()Ljava/lang/Object;") => Self::SystemResolve,
         (SystemColor, "toString", STRING) => Self::SystemText,
         (Color, "brighter", COLOR) => Self::Brightness(true),
         (Color, "darker", COLOR) => Self::Brightness(false),
@@ -204,6 +221,9 @@ impl Method {
     }
 
     pub(super) fn access(self) -> u16 {
+        if matches!(self, Self::SystemReplace | Self::SystemResolve) {
+            return crate::java::classfile::PRIVATE;
+        }
         PUBLIC
             | if matches!(
                 self,
@@ -267,6 +287,33 @@ impl Method {
                 ]);
             }
             Self::Text => text(class, linker, code)?,
+            Self::SystemReplace => {
+                // SystemColor stores the palette index in Color.value on the wire.
+                field(class, FIELDS.len() as u32, code);
+                code.extend([
+                    crate::wasm::bytecode::NIL,
+                    crate::wasm::bytecode::NIL,
+                    crate::wasm::bytecode::NIL,
+                    W::F32Const(0.0f32.into()),
+                    W::I32Const(0),
+                    W::StructNew(class),
+                ]);
+            }
+            Self::SystemResolve => {
+                code.push(W::Call(linker.initialize(class)));
+                for (index, name) in SYSTEM_NAMES.iter().enumerate() {
+                    field(class, VALUE, code);
+                    code.extend([
+                        W::I32Const(index as i32),
+                        W::I32Eq,
+                        W::If(BlockType::Empty),
+                        W::GlobalGet(linker.object_constant(SYSTEM, name).index),
+                        W::Return,
+                        W::End,
+                    ]);
+                }
+                crate::wasm::bytecode::documents::throw(Builtin::ArrayIndexOutOfBoundsException, linker, code);
+            }
             Self::SystemText => {
                 code.push(literal("java.awt.SystemColor[i=", linker));
                 field(class, FIELDS.len() as u32, code);
@@ -431,7 +478,14 @@ impl Method {
                     color_space::LOOKUP,
                     linker,
                 )?;
-                code.extend([W::I32Const(color_space::SRGB), W::Call(get)]);
+                code.extend([
+                    W::LocalGet(0),
+                    cast(class),
+                    W::I32Const(color_space::SRGB),
+                    W::Call(get),
+                    space::store(class, space::SPACE),
+                ]);
+                field(class, space::SPACE, code);
             }
         }
         Ok(Vec::new())
@@ -454,6 +508,7 @@ fn new_color(class: u32, code: &mut Vec<W<'static>>) {
         W::RefNull(super::super::link::NULL_REF),
         crate::wasm::bytecode::NIL,
         crate::wasm::bytecode::NIL,
+        W::F32Const(0.0f32.into()),
         W::StructNew(class),
     ]);
 }
@@ -507,19 +562,21 @@ fn construct<R: Read + Seek>(
     if floats {
         let array = linker.classes.load("[F")?;
         code.extend([W::LocalGet(0), cast(class)]);
-        code.extend((1..=channels).map(W::LocalGet));
-        if !alpha {
-            code.push(W::F32Const(1.0f32.into()));
-        }
+        code.extend((1..=3).map(W::LocalGet));
         code.extend([
-            W::ArrayNewFixed {
-                array_type_index: array,
-                array_size: 4,
-            },
-            W::StructSet {
-                struct_type_index: class,
-                field_index: COMPONENTS,
-            },
+            W::ArrayNewFixed { array_type_index: array, array_size: 3 },
+            space::store(class, COMPONENTS),
+            W::LocalGet(0),
+            cast(class),
+        ]);
+        // Float sRGB constructors share the RGB and native component arrays.
+        field(class, COMPONENTS, code);
+        code.extend([
+            space::store(class, space::NATIVE),
+            W::LocalGet(0),
+            cast(class),
+            if alpha { W::LocalGet(4) } else { W::F32Const(1.0f32.into()) },
+            space::store(class, ALPHA),
         ]);
     }
     let mut locals = vec![ValType::I32; if floats { channels as usize } else { 0 }];
@@ -743,13 +800,13 @@ fn components<R: Read + Seek>(
             W::F32Const(255.0f32.into()),
             W::F32Div,
             W::Else,
-            W::LocalGet(2),
-            cast(array),
-            W::LocalGet(4),
-            W::ArrayGet(array),
-            W::End,
-            W::ArraySet(array),
         ]);
+        if index == 3 {
+            field(class, ALPHA, code);
+        } else {
+            code.extend([W::LocalGet(2), cast(array), W::LocalGet(4), W::ArrayGet(array)]);
+        }
+        code.extend([W::End, W::ArraySet(array)]);
     }
     code.push(W::LocalGet(1));
     Ok(vec![PAYLOAD, ValType::I32, ValType::I32])

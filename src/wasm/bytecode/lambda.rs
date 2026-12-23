@@ -1,5 +1,7 @@
 //! Ahead-of-time LambdaMetafactory linkage and WasmGC capture objects.
 
+mod arguments;
+
 use std::io::{Read, Seek};
 
 use anyhow::{Context, Result, bail, ensure};
@@ -28,7 +30,11 @@ const VOID: Type = Type::Primitive(Primitive::Void);
 
 // OpenJDK 17 and 21 omit ACC_BRIDGE on additional lambda descriptors.
 pub(super) fn bridge_flag(release: u16) -> u16 {
-    if matches!(release, 17 | 21) { 0 } else { BRIDGE }
+    if matches!(release, 17 | 21) {
+        0
+    } else {
+        BRIDGE
+    }
 }
 
 pub(super) fn is_bootstrap(site: &DynamicCall<'_>) -> bool {
@@ -40,6 +46,45 @@ pub(super) fn is_bootstrap(site: &DynamicCall<'_>) -> bool {
             (bootstrap.name.as_str(), bootstrap.descriptor.as_str()),
             ("metafactory", METAFACTORY) | ("altMetafactory", ALT_METAFACTORY)
         )
+}
+
+pub(super) enum Bootstrap {
+    Direct,
+    Dynamic,
+    WrongArity,
+    Invalid(Builtin, Option<String>),
+}
+
+pub(super) fn bootstrap(
+    file: &ClassFile,
+    site: &DynamicCall<'_>,
+    release: u16,
+) -> Result<Bootstrap> {
+    if site.bootstrap.name == "metafactory" && site.arguments.len() != 3 {
+        return Ok(Bootstrap::WrongArity);
+    }
+    for &index in site.arguments {
+        if file.dynamic_constant(index)?.is_some() {
+            return Ok(Bootstrap::Dynamic);
+        }
+    }
+    if site.bootstrap.name == "altMetafactory" {
+        if let Err(error) = arguments::parse(file, site.arguments, release) {
+            let (kind, message) = error.cause(release)?;
+            return Ok(Bootstrap::Invalid(kind, message));
+        }
+    } else {
+        let [sam, target, instantiated] = site.arguments else {
+            unreachable!()
+        };
+        if file.method_type_constant(*sam)?.is_none()
+            || !file.is_method_handle_constant(*target)?
+            || file.method_type_constant(*instantiated)?.is_none()
+        {
+            return Ok(Bootstrap::Dynamic);
+        }
+    }
+    Ok(Bootstrap::Direct)
 }
 
 #[derive(Clone)]
@@ -74,6 +119,15 @@ impl MethodType {
             params,
             result: result_type,
         })
+    }
+
+    fn text<R>(&self, linker: &Linker<R>) -> String {
+        let simple = |ty: &Type| match ty {
+            Type::Reference(class) => linker.classes.simple_name(*class),
+            Type::Primitive(primitive) => primitive.name().to_owned(),
+        };
+        let args = self.params.iter().map(simple).collect::<Vec<_>>().join(",");
+        format!("({args}){}", simple(&self.result))
     }
 
     fn signature(&self) -> Signature {
@@ -381,15 +435,23 @@ pub(super) fn bean_provider<R: Read + Seek>(
         params: vec![Type::Reference(OBJECT); 2 - captured],
         result: Type::Reference(bean),
     };
-    let class = linker
-        .classes
-        .define_lambda(bean, vec![interface], &[Value::Ref(OBJECT); 2][..captured]);
+    let class =
+        linker
+            .classes
+            .define_lambda(bean, vec![interface], &[Value::Ref(OBJECT); 2][..captured]);
     linker.register_lambda(
         class,
         Lambda {
             serialized: None,
             name: if explicit_queue { "apply" } else { "get" }.into(),
-            descriptors: vec![if explicit_queue { "(Ljava/lang/Object;)Ljava/lang/Object;" } else { "()Ljava/lang/Object;" }.into()],
+            descriptors: vec![
+                if explicit_queue {
+                    "(Ljava/lang/Object;)Ljava/lang/Object;"
+                } else {
+                    "()Ljava/lang/Object;"
+                }
+                .into(),
+            ],
             captures: vec![Type::Reference(OBJECT); captured],
             instantiated: method_type.clone(),
             target: Target {
@@ -476,6 +538,20 @@ pub(super) fn compile<R: Read + Seek>(
     Ok((signature, body))
 }
 
+fn handle_operation(
+    kind: u8,
+) -> Result<(crate::wasm::dynamic_class::InvocationKind, &'static str)> {
+    use crate::wasm::dynamic_class::InvocationKind;
+    Ok(match kind {
+        5 => (InvocationKind::Virtual, "invokeVirtual"),
+        6 => (InvocationKind::Static, "invokeStatic"),
+        7 => (InvocationKind::Special, "invokeSpecial"),
+        8 => (InvocationKind::Special, "newInvokeSpecial"),
+        9 => (InvocationKind::Interface, "invokeInterface"),
+        _ => bail!("invalid lambda implementation kind {kind}"),
+    })
+}
+
 // Resolve failures of the implementation handle separately from failures
 // of its owner, the functional interface, and the instantiated method type.
 fn handle_failure<R: Read + Seek>(
@@ -497,15 +573,7 @@ fn handle_failure<R: Read + Seek>(
         return Err(error);
     }
     let mut cause = None;
-    use crate::wasm::dynamic_class::InvocationKind;
-    let (invocation, operation) = match handle.kind {
-        5 => (InvocationKind::Virtual, "invokeVirtual"),
-        6 => (InvocationKind::Static, "invokeStatic"),
-        7 => (InvocationKind::Special, "invokeSpecial"),
-        8 => (InvocationKind::Special, "newInvokeSpecial"),
-        9 => (InvocationKind::Interface, "invokeInterface"),
-        _ => return Err(error),
-    };
+    let (invocation, operation) = handle_operation(handle.kind)?;
     let target = &handle.target;
     linker.invocation_error_message(target, invocation, handle.interface, &mut error);
     let Some(message) = error
@@ -532,20 +600,10 @@ fn handle_failure<R: Read + Seek>(
         cause = Some((kind, message.clone()));
         kind = Builtin::IllegalAccessError;
         let shape = MethodType::read(&target.descriptor, linker)?;
-        let simple = |ty: &Type| match ty {
-            Type::Reference(class) => linker.classes.simple_name(*class),
-            Type::Primitive(primitive) => primitive.name().to_owned(),
-        };
-        let args = shape
-            .params
-            .iter()
-            .map(simple)
-            .collect::<Vec<_>>()
-            .join(",");
         format!(
-            "no such method: {owner}.{}({args}){}/{operation}",
+            "no such method: {owner}.{}{}/{operation}",
             target.name,
-            simple(&shape.result)
+            shape.text(linker)
         )
     } else {
         message.clone()
@@ -653,6 +711,32 @@ fn type_text<R>(ty: Type, linker: &Linker<R>) -> String {
     }
 }
 
+// Only the implementation return permits a downcast or discarding a value.
+fn adaptable<R: Read + Seek>(
+    actual: Type,
+    expected: Type,
+    strict: bool,
+    linker: &mut Linker<R>,
+) -> bool {
+    if actual == VOID || expected == VOID {
+        return expected == VOID && (!strict || actual == VOID);
+    }
+    match (actual, expected) {
+        (Type::Reference(_), Type::Reference(_)) => {
+            !strict || same_or_subtype(actual, expected, linker)
+        }
+        (Type::Primitive(from), Type::Primitive(to)) => from.widens_to(to),
+        (Type::Primitive(from), Type::Reference(to)) => {
+            let boxed = linker.classes.load_builtin(Builtin::Wrapper(from));
+            linker.classes.is_assignable(boxed, to)
+        }
+        (Type::Reference(from), Type::Primitive(to)) => {
+            Primitive::by_wrapper(linker.classes.name(from))
+                .map_or(!strict, |primitive| primitive.widens_to(to))
+        }
+    }
+}
+
 // A dependency can change its supertypes without changing any descriptor.
 // Resolve the implementation handle first, then validate the *current* types
 // before generating a proxy, even if its body is never called.
@@ -681,23 +765,11 @@ fn validate_target<R: Read + Seek>(
         if index < factory.params.len() {
             return Some(format!(
                 "Type mismatch in captured lambda parameter {index}: expecting {}, found {}",
-                type_text(expected, linker),
-                type_text(actual, linker)
+                type_text(actual, linker),
+                type_text(expected, linker)
             ));
         }
-        let convertible = match (actual, expected) {
-            (Type::Reference(_), Type::Reference(_)) => same_or_subtype(actual, expected, linker),
-            (Type::Primitive(from), Type::Primitive(to)) => from.widens_to(to),
-            (Type::Primitive(from), Type::Reference(to)) => {
-                let boxed = linker.classes.load_builtin(Builtin::Wrapper(from));
-                linker.classes.is_assignable(boxed, to)
-            }
-            (Type::Reference(from), Type::Primitive(to)) => {
-                Primitive::by_wrapper(linker.classes.name(from))
-                    .is_some_and(|primitive| primitive.widens_to(to))
-            }
-        };
-        if !convertible {
+        if !adaptable(actual, expected, true, linker) {
             // Java 8 indexes the member descriptor without the receiver.
             let position = index - usize::from(legacy && target.receiver);
             return Some(format!(
@@ -706,6 +778,14 @@ fn validate_target<R: Read + Seek>(
                 type_text(expected, linker)
             ));
         }
+    }
+    let result = target.method_type.result;
+    if !adaptable(result, instantiated.result, false, linker) {
+        return Some(format!(
+            "Type mismatch for lambda return: {} is not convertible to {}",
+            type_text(result, linker),
+            type_text(instantiated.result, linker)
+        ));
     }
     None
 }
@@ -722,30 +802,45 @@ fn compile_resolved<R: Read + Seek>(
     let Type::Reference(interface) = factory.result else {
         bail!("lambda factory must return an interface");
     };
-    let [sam, target, instantiated, extra @ ..] = site.arguments else {
+    let [sam, target, instantiated, ..] = site.arguments else {
         bail!("missing LambdaMetafactory arguments");
     };
     let sam = class.method_type(*sam)?;
     linker.check_class_access(owner, interface)?;
     let mut descriptors = vec![sam];
     let mut interfaces = vec![interface];
-    let serializable = if site.bootstrap.name == "altMetafactory" {
-        alternate(
-            owner,
-            class,
-            extra,
-            &mut interfaces,
-            &mut descriptors,
-            linker,
-        )?
+    let alternate = if site.bootstrap.name == "altMetafactory" {
+        arguments::parse(class, site.arguments, linker.classes.target_release())
+            .expect("only validated arguments are lowered directly")
     } else {
-        ensure!(extra.is_empty(), "unexpected LambdaMetafactory arguments");
-        false
+        arguments::Alternate::default()
     };
+    for &index in alternate.markers {
+        let marker = linker.classes.load(&class.class_ref(index)?)?;
+        linker.check_class_access(owner, marker)?;
+        if !interfaces.contains(&marker) {
+            interfaces.push(marker);
+        }
+    }
+    for &index in alternate.bridges {
+        let descriptor = class.method_type(index)?;
+        if !descriptors.contains(&descriptor) {
+            descriptors.push(descriptor);
+        }
+    }
+    if alternate.serializable {
+        let serializable = linker.classes.load_builtin(Builtin::Serializable);
+        if !interfaces
+            .iter()
+            .any(|&id| linker.classes.is_assignable(id, serializable))
+        {
+            interfaces.push(serializable);
+        }
+    }
     let instantiated_descriptor = class.method_type(*instantiated)?;
     let instantiated = MethodType::read(&instantiated_descriptor, linker)?;
     let (handle, class_index) = class.method_handle_with_class(*target)?;
-    let serialized = serializable.then(|| Serialized {
+    let serialized = alternate.serializable.then(|| Serialized {
         owner,
         interface,
         kind: handle.kind,
@@ -785,20 +880,62 @@ fn compile_resolved<R: Read + Seek>(
             ));
         }
     }
-    ensure!(
-        target.method_type.params.len() == factory.params.len() + instantiated.params.len(),
-        "lambda captures and invocation parameters do not match the implementation method arity"
-    );
+    let release = linker.classes.target_release();
+    let shapes = descriptors
+        .iter()
+        .map(|d| MethodType::read(d, linker))
+        .collect::<Result<Vec<_>>>()?;
+    let sam = &shapes[0];
+    let captures = factory.params.len();
+    let parameters = sam.params.len();
+    let implementation = target.method_type.params.len();
+    let dynamic = instantiated.params.len();
+    if implementation != captures + parameters || dynamic != parameters {
+        let kind = if target.receiver {
+            "instance"
+        } else {
+            "static"
+        };
+        let (_, operation) = handle_operation(handle.kind)?;
+        let member = &handle.target;
+        let owner = member.class.replace('/', ".");
+        let name = &member.name;
+        let descriptor = MethodType::read(&member.descriptor, linker)?.text(linker);
+        let counts = if implementation != captures + parameters {
+            // Java 8 reports the member descriptor count, excluding the receiver.
+            let implementation = implementation - usize::from(release == 8 && target.receiver);
+            format!(
+                "{captures} captured parameters, {parameters} functional interface method parameters, {implementation} implementation parameters"
+            )
+        } else {
+            let role = if release <= 11 {
+                "instantiated"
+            } else {
+                "dynamic"
+            };
+            format!(
+                "{dynamic} {role} parameters, {parameters} functional interface method parameters"
+            )
+        };
+        let detail = format!(
+            "Incorrect number of parameters for {kind} method {operation} {owner}.{name}:{descriptor}; {counts}"
+        );
+        return Ok(conversion_failure(&factory, detail, linker));
+    }
+    for bridge in &shapes[1..] {
+        if bridge.params.len() != parameters {
+            let detail = format!(
+                "Incorrect number of parameters for bridge signature {}; incompatible with {}",
+                bridge.text(linker),
+                sam.text(linker)
+            );
+            return Ok(conversion_failure(&factory, detail, linker));
+        }
+    }
     if let Some(detail) = validate_target(&factory, &instantiated, &target, linker) {
         return Ok(conversion_failure(&factory, detail, linker));
     }
-    let release = linker.classes.target_release();
-    for descriptor in &descriptors {
-        let shape = MethodType::read(descriptor, linker)?;
-        ensure!(
-            shape.params.len() == instantiated.params.len(),
-            "lambda interface and instantiated arity differ"
-        );
+    for shape in &shapes {
         // Java 8 defers erased argument casts to invocation of the proxy.
         if release > 8 {
             for (index, (&erased, &specialized)) in
@@ -819,7 +956,7 @@ fn compile_resolved<R: Read + Seek>(
                 }
             }
         }
-        if !same_or_subtype(instantiated.result, shape.result, linker) {
+        if !adaptable(instantiated.result, shape.result, true, linker) {
             let detail = format!(
                 "Type mismatch for lambda expected return: {} is not convertible to {}",
                 type_text(instantiated.result, linker),
@@ -930,65 +1067,6 @@ fn initialize_proxy<R: Read + Seek>(
     exceptions::wrap_cause(internal, cause, linker, code)?;
     code.extend([W::Throw(TAG), W::End]);
     Ok(())
-}
-
-fn alternate<R: Read + Seek>(
-    owner: u32,
-    class: &ClassFile,
-    arguments: &[u16],
-    interfaces: &mut Vec<u32>,
-    descriptors: &mut Vec<String>,
-    linker: &mut Linker<R>,
-) -> Result<bool> {
-    let mut indices = arguments.iter().copied();
-    let flags = integer(class, &mut indices)?;
-    ensure!(
-        flags & !(SERIALIZABLE | MARKERS | BRIDGES) == 0,
-        "unknown altMetafactory flags"
-    );
-    if flags & MARKERS != 0 {
-        let count = integer(class, &mut indices)?;
-        ensure!(count >= 0, "negative altMetafactory interface count");
-        for _ in 0..count {
-            let name =
-                class.class_ref(indices.next().context("missing altMetafactory interface")?)?;
-            let marker = linker.classes.load(&name)?;
-            linker.check_class_access(owner, marker)?;
-            if !interfaces.contains(&marker) {
-                interfaces.push(marker);
-            }
-        }
-    }
-    if flags & BRIDGES != 0 {
-        let count = integer(class, &mut indices)?;
-        ensure!(count >= 0, "negative altMetafactory bridge count");
-        for _ in 0..count {
-            let descriptor =
-                class.method_type(indices.next().context("missing altMetafactory bridge")?)?;
-            if !descriptors.contains(&descriptor) {
-                descriptors.push(descriptor);
-            }
-        }
-    }
-    if flags & SERIALIZABLE != 0 {
-        let serializable = linker.classes.load_builtin(Builtin::Serializable);
-        if !interfaces.contains(&serializable) {
-            interfaces.push(serializable);
-        }
-    }
-    ensure!(
-        indices.next().is_none(),
-        "unexpected altMetafactory arguments"
-    );
-    Ok(flags & SERIALIZABLE != 0)
-}
-
-fn integer(class: &ClassFile, indices: &mut impl Iterator<Item = u16>) -> Result<i32> {
-    let index = indices.next().context("missing altMetafactory integer")?;
-    let Literal::Number(Number::Int(value)) = class.literal(index)? else {
-        bail!("altMetafactory expected a constant integer");
-    };
-    Ok(value)
 }
 
 fn same_or_subtype<R>(actual: Type, expected: Type, linker: &Linker<R>) -> bool {

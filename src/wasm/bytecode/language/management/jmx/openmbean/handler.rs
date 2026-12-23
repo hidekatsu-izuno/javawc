@@ -1,5 +1,8 @@
 //! InvocationHandler for getter interfaces backed by CompositeData.
+mod constructor;
 mod factory;
+mod properties;
+mod type_names;
 use super::*;
 use crate::wasm::bytecode::{
     boxing::Primitive,
@@ -344,6 +347,7 @@ pub(in crate::wasm::bytecode) fn validate_type<R: Read + Seek>(
         Return,
         End,
     ]);
+    type_names::validate_getters(error, l, &mut c);
     if l.classes.target_release() >= 21 {
         for kind in [
             Coll::List,
@@ -738,6 +742,8 @@ pub(in crate::wasm::bytecode) fn convert<R: Read + Seek>(
         Return,
         End,
     ]);
+    factory::emit(id, l, c)?;
+    let arguments = constructor::emit(id, l, c)?;
     map_value(id, l, c)?;
     c.push(End);
     Ok(crate::wasm::bytecode::Body::new(
@@ -753,7 +759,9 @@ pub(in crate::wasm::bytecode) fn convert<R: Read + Seek>(
             ValType::I32,
             ValType::I32,
             PAYLOAD,
-        ],
+        ]
+        .into_iter()
+        .chain(std::iter::repeat_n(PAYLOAD, arguments)),
         code,
     ))
 }
@@ -837,7 +845,6 @@ fn map_table<R: Read + Seek>(id: u32, types: u32, l: &mut Linker<R>, c: &mut Cod
 // Convert a single open value in NAME to the Java type in PROP, leaving the
 // result on the stack for either an array element or the getter itself.
 fn map_value<R: Read + Seek>(id: u32, l: &mut Linker<R>, c: &mut Code) -> Result<()> {
-    factory::emit(id, l, c)?;
     let class = Builtin::Class;
     // Management snapshots use their public from(CompositeData) factories.
     // The same mapping applies recursively to array elements and map values.

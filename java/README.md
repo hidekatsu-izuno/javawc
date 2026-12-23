@@ -50,6 +50,11 @@ IDs, domain and MBean discovery, metadata and attribute reads. It does not
 implement the full OpenJDK management agent, remote writes, operation
 invocation, notification forwarding, arbitrary query objects, or JFR.
 
+The server tracks JRMP leases for its exported JMX connections. Explicit
+close and release of the last remote reference remove the connection.
+The accept loop also expires unregistered or unrenewed connections after
+ten minutes. Keep calling `serveOnce()` if managing the loop yourself.
+
 **Use only on a trusted test network.** The four-argument constructor uses
 plaintext TCP. Credentials and responses are unencrypted in this mode.
 Pass an initialized `SSLContext` as the fifth argument for mutual TLS on

@@ -28,7 +28,7 @@ for version in "$@"; do
     root="$base/javawc"
     mkdir -p "$work/other/$dir"
     printf 'custom=other\n' >"$work/other/$dir/logging.properties"
-    "$cli" compile --java-version "$version" "$work/probe.jar" -o "$work/probe.wasm"
+    "$cli" wasm --java-version "$version" "$work/probe.jar" -o "$work/probe.wasm"
     HOME="$home" XDG_CONFIG_HOME="$xdg" "$cli" run --allow-dir "" "$work/probe.wasm" -- "$dir" "$root" >"$work/default"
     grep -qx null "$work/default"
     grep -qx direct "$work/default"

@@ -117,9 +117,16 @@ fn resolver<R: Read + Seek>(
     l: &mut Linker<R>,
     c: &mut Vec<W<'static>>,
 ) -> Result<Vec<ValType>> {
-    if !matches!(name, "getStatus" | "getRow" | "nextConflict" | "previousConflict") {
-        fail(ERROR, "No current conflict", l, c);
-        return Ok(vec![]);
+    match name {
+        "getStatus" | "getRow" | "nextConflict" | "previousConflict" => {}
+        "getConflictValue" | "setResolvedValue" => {
+            fail(ERROR, "No current conflict", l, c);
+            return Ok(vec![]);
+        }
+        _ => {
+            throw(Builtin::UnsupportedOperationException, l, c);
+            return Ok(vec![]);
+        }
     }
     let bytes = l.classes.load("[B")?;
     let outside = if name == "getStatus" { 3 } else { 0 };

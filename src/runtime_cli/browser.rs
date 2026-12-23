@@ -1,5 +1,6 @@
 //! One browser session owns one JavaWC store. Only the server chooses an entry.
 mod canvas;
+mod gradient;
 use super::{
     aot_cache::Cache,
     archive::http::{self, GuestArray, websocket::wire},
@@ -367,6 +368,17 @@ impl Display {
                         "browser message too large"
                     );
                     let message = http::string(&mut caller, &text)?;
+                    if let Some(args) = message.strip_prefix("gradient\t") {
+                        let (Some(stops), Some(colors)) = (pixels, input) else {
+                            wasmtime::bail!("missing gradient arrays")
+                        };
+                        let row = gradient::caption(&mut caller, args, stops, colors)?;
+                        return Ok(if display.output.blocking_send((wire::TEXT, row.into_bytes())).is_err() {
+                            -1
+                        } else {
+                            0
+                        });
+                    }
                     if let Some(args) = message.strip_prefix("argb\t") {
                         let pixels =
                             pixels.ok_or_else(|| wasmtime::Error::msg("missing canvas pixels"))?;
@@ -438,6 +450,9 @@ impl Display {
                     let message = if let Some(id) = message.strip_prefix("icon\t") {
                         let pixels = pixels.ok_or_else(|| wasmtime::Error::msg("missing icon pixels"))?;
                         canvas::icon(&mut caller, id, pixels)?
+                    } else if let Some(args) = message.strip_prefix("tile\t") {
+                        let pixels = pixels.ok_or_else(|| wasmtime::Error::msg("missing tile pixels"))?;
+                        canvas::tile(&mut caller, args, pixels)?
                     } else {
                         message
                     };

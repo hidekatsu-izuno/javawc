@@ -7,9 +7,9 @@ use crate::wasm::bytecode::{
 use W::*;
 const CS: Builtin = color_space::SPACE;
 pub(super) const SPACE: u32 = 2;
-const NATIVE: u32 = 3;
+pub(super) const NATIVE: u32 = 3;
 
-fn store(class: u32, field_index: u32) -> W<'static> {
+pub(super) fn store(class: u32, field_index: u32) -> W<'static> {
     StructSet {
         struct_type_index: class,
         field_index,
@@ -113,23 +113,26 @@ pub(super) fn construct<R: Read + Seek>(
         c.extend([LocalGet(6), cast(arr), I32Const(i), ArrayGet(arr)]);
     }
     c.extend([
-        LocalGet(3),
         ArrayNewFixed {
             array_type_index: arr,
-            array_size: 4,
+            array_size: 3,
         },
-        LocalTee(6),
         store(class, COMPONENTS),
+        LocalGet(0),
+        cast(class),
+        LocalGet(3),
+        store(class, ALPHA),
         LocalGet(0),
         cast(class),
         I32Const(0),
     ]);
     for (i, (shift, _)) in CHANNELS.iter().enumerate() {
+        if i == 3 {
+            c.push(LocalGet(3));
+        } else {
+            c.extend([LocalGet(6), cast(arr), I32Const(i as i32), ArrayGet(arr)]);
+        }
         c.extend([
-            LocalGet(6),
-            cast(arr),
-            I32Const(i as i32),
-            ArrayGet(arr),
             F32Const(255f32.into()),
             F32Mul,
             I32TruncSatF32S,

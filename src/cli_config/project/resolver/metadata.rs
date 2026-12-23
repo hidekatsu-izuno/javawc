@@ -49,6 +49,44 @@ impl Resolver {
         Ok(result)
     }
 
+    pub(super) fn release(&mut self, key: &str) -> Result<Option<String>> {
+        self.release_for(key, None)
+    }
+
+    pub(super) fn release_for(
+        &mut self,
+        key: &str,
+        current: Option<&str>,
+    ) -> Result<Option<String>> {
+        fn major(version: &str) -> &str {
+            version.split(['.', '-', '_']).next().unwrap_or(version)
+        }
+        let (group, name) = key.split_once(':').context("expected groupId:artifactId")?;
+        let path = format!("{}/{name}/maven-metadata.xml", group.replace('.', "/"));
+        let versions = self.metadata(&path)?;
+        let valid = |v: &String| {
+            component(v)
+                && !matches!(v.as_str(), "latest" | "exclude")
+                && !v.ends_with("-SNAPSHOT")
+                && current.is_none_or(|old| major(v) == major(old))
+        };
+        let releases = versions
+            .iter()
+            .filter_map(|v| text(v, "release"))
+            .filter(valid);
+        Ok(releases.max_by(|a, b| version::compare(a, b)).or_else(|| {
+            versions
+                .iter()
+                .filter_map(|v| child(v, "versions"))
+                .flat_map(|v| v.get_child_elements())
+                .filter(|el| el.get_name() == "version")
+                .filter_map(|el| el.get_content())
+                .map(|v| v.trim().to_owned())
+                .filter(valid)
+                .max_by(|a, b| version::compare(a, b))
+        }))
+    }
+
     fn pin(&self, key: &str) -> Result<Option<String>> {
         let value = self.previous.versions.get(key);
         ensure!(
@@ -60,6 +98,23 @@ impl Resolver {
 
     pub(super) fn version(&mut self, key: &str, spec: &str) -> Result<String> {
         ensure!(coordinate(key), "invalid dependency {key}");
+        if spec == "latest" {
+            let pin = format!("{key}:latest");
+            let selected = match self.pin(&pin)? {
+                Some(version) => version,
+                None => self
+                    .release(key)?
+                    .with_context(|| format!("no release metadata for {key}"))?,
+            };
+            ensure!(
+                component(&selected)
+                    && !matches!(selected.as_str(), "latest" | "exclude")
+                    && !selected.ends_with("-SNAPSHOT"),
+                "invalid locked Maven version for {pin}"
+            );
+            self.next.versions.insert(pin, selected.clone());
+            return Ok(selected);
+        }
         if !spec.starts_with(['[', '(']) {
             ensure!(
                 component(spec) && !matches!(spec, "LATEST" | "RELEASE"),

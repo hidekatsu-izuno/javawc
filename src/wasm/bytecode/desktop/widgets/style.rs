@@ -245,6 +245,158 @@ impl Projection {
     }
 }
 
+// Solid paints retain the original signed ARGB encoding. A two-stop
+// gradient carries its endpoints in the caption's local user coordinates.
+fn caption_paint<R: Read + Seek>(
+    local: u32,
+    number: u32,
+    l: &mut Linker<R>,
+    c: &mut Vec<W<'static>>,
+) -> Result<()> {
+    let color = l.classes.load_builtin(Builtin::Desktop(Color));
+    let gradient = l.classes.load_builtin(Builtin::Desktop(GradientPaint));
+    let rgb = virtual_call(Builtin::Desktop(Color), "getRGB", "()I", l)?;
+    let coordinate = static_call(
+        gradient,
+        Builtin::String,
+        "valueOf",
+        "(D)Ljava/lang/String;",
+        l,
+    )?;
+    c.extend([
+        LocalGet(local),
+        RefTestNonNull(HeapType::Concrete(color)),
+        If(REF),
+        LocalGet(local),
+        Call(rgb),
+        Call(number),
+        Else,
+        LocalGet(local),
+        RefTestNonNull(HeapType::Concrete(gradient)),
+        If(REF),
+        literal("g", l),
+    ]);
+    for slot in 0..=6 {
+        c.push(literal(",", l));
+        field(gradient, slot, local, c);
+        match slot {
+            0..=3 => c.push(Call(coordinate)),
+            4 | 5 => c.extend([Call(rgb), Call(number)]),
+            _ => c.push(Call(number)),
+        }
+    }
+    c.extend([
+        Call(l.concatenate_strings(15)),
+        Else,
+        literal("", l),
+        End,
+        End,
+    ]);
+    Ok(())
+}
+
+// Send a snapshot before the appearance row. BufferedImage.getRGB converts
+// subimages, indexed colors and premultiplied pixels to packed ARGB.
+struct CaptionPaint {
+    node: u32,
+    image: u32,
+    width: u32,
+    number: u32,
+    to_chars: u32,
+    exchange: u32,
+}
+
+impl CaptionPaint {
+    fn send<R: Read + Seek>(
+        &self,
+        paint: u32,
+        role: i32,
+        l: &mut Linker<R>,
+        c: &mut Vec<W<'static>>,
+    ) -> Result<()> {
+        let multi = l
+            .classes
+            .load_builtin(Builtin::Desktop(MultipleGradientPaint));
+        c.extend([
+            LocalGet(paint),
+            RefTestNonNull(HeapType::Concrete(multi)),
+            If(E),
+            literal("gradient\t", l),
+        ]);
+        field(l.classes.load_builtin(COMPONENT), ID, self.node, c);
+        c.extend([
+            Call(self.number),
+            literal("\t", l),
+            I32Const(role),
+            Call(self.number),
+            Call(l.concatenate_strings(4)),
+        ]);
+        super::super::gradient::caption(paint, self.image, self.number, self.to_chars, l, c)?;
+        c.extend([Call(self.exchange), Drop, End]);
+
+        let texture = l.classes.load_builtin(Builtin::Desktop(TexturePaint));
+        let image = Builtin::Desktop(BufferedImage);
+        let coordinate = static_call(
+            texture,
+            Builtin::String,
+            "valueOf",
+            "(D)Ljava/lang/String;",
+            l,
+        )?;
+        let height = self.width + 1;
+        c.extend([
+            LocalGet(paint),
+            RefTestNonNull(HeapType::Concrete(texture)),
+            If(E),
+        ]);
+        field(texture, 4, paint, c);
+        c.push(LocalSet(self.image));
+        for (name, dim) in [("getWidth", self.width), ("getHeight", height)] {
+            c.extend([
+                LocalGet(self.image),
+                Call(virtual_call(image, name, "()I", l)?),
+                LocalSet(dim),
+            ]);
+        }
+        // Match the browser canvas limit before allocating the pixel copy.
+        for dim in [self.width, height] {
+            c.extend([LocalGet(dim), I32Const(1), I32Sub, I32Const(4096), I32LtU]);
+        }
+        c.extend([I32And, If(E), literal("tile\t", l)]);
+        field(l.classes.load_builtin(COMPONENT), ID, self.node, c);
+        c.push(Call(self.number));
+        for value in [I32Const(role), LocalGet(self.width), LocalGet(height)] {
+            c.extend([literal("\t", l), value, Call(self.number)]);
+        }
+        for slot in 0..4 {
+            c.push(literal("\t", l));
+            field(texture, slot, paint, c);
+            c.push(Call(coordinate));
+        }
+        c.extend([
+            Call(l.concatenate_strings(16)),
+            Call(self.to_chars),
+            RefCastNonNull(ARRAY_HEAP),
+            LocalGet(self.image),
+            I32Const(0),
+            I32Const(0),
+            LocalGet(self.width),
+            LocalGet(height),
+            NIL,
+            I32Const(0),
+            LocalGet(self.width),
+            Call(virtual_call(image, "getRGB", "(IIII[III)[I", l)?),
+            RefCastNonNull(ARRAY_HEAP),
+            RefNull(ARRAY_HEAP),
+            Call(self.exchange),
+            Drop,
+            End,
+            End,
+        ]);
+        Ok(())
+    }
+}
+
 pub(super) fn render<R: Read + Seek>(
     node: u32,
     tmp: u32,
@@ -291,8 +443,46 @@ pub(super) fn render<R: Read + Seek>(
         literal("0\t0\t", l),
         Else,
     ]);
-    spec(font, fg, number, l, c)?;
-    appearance_matrix(font, fg, l, c)?;
+    spec(font, cursor, number, l, c)?;
+    appearance_matrix(font, cursor, l, c)?;
+    // The component colors have already been serialized. Keep the original
+    // foreground for SWAP_COLORS and reuse the other locals for caption ink.
+    let (map, scratch) = (tmp + 4, tmp + 5);
+    field(l.classes.load_builtin(FACE), 6, font, c);
+    c.extend([LocalTee(map), RefIsNull, I32Eqz, If(REF)]);
+    super::super::layout::paints(map, scratch, cursor, bg, Some(fg), l, c)?;
+    c.extend([
+        LocalGet(cursor),
+        RefIsNull,
+        LocalGet(bg),
+        RefIsNull,
+        I32And,
+        If(REF),
+        literal("", l),
+        Else,
+        literal("\tpaint", l),
+    ]);
+    let caption = CaptionPaint {
+        node,
+        image: scratch,
+        width: tmp + 6,
+        number,
+        to_chars,
+        exchange,
+    };
+    for (role, local) in [(0, cursor), (1, bg)] {
+        caption.send(local, role, l, c)?;
+        c.push(literal("\t", l));
+        caption_paint(local, number, l, c)?;
+    }
+    c.extend([
+        Call(l.concatenate_strings(5)),
+        End,
+        Else,
+        literal("", l),
+        End,
+        Call(l.concatenate_strings(2)),
+    ]);
     c.extend([End, Call(l.concatenate_strings(10))]);
     display::send(to_chars, exchange, c);
     c.push(End);

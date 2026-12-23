@@ -12,6 +12,10 @@ cat >"$work/input/extra" <<'PROPERTIES'
 keystore.type=ignored
 keystore.type=\u006aKs\u0020
 keystore.type.compat=false
+certstore.type=Collection\u0020
+certpathbuilder.type=MyBuilder
+certpathvalidator.type=MyValidator
+jdk.epkcs8.defaultAlgorithm=PBEWithHmacSHA256AndAES_256
 ssl.KeyManagerFactory.algorithm=MyKeys
 ssl.TrustManagerFactory.algorithm=MyTrust
 jdk.sasl.disabledMechanisms=PLAIN,\
@@ -27,7 +31,7 @@ if (($# == 0)); then set -- "${JAVAWC_REFERENCE_JAVA:-java}"; fi
 for java in "$@"; do
     settings=$("$java" -XshowSettings:properties -version 2>&1)
     version=$(awk '/java.specification.version =/ { sub(/^1\./, "", $3); print $3 }' <<<"$settings")
-    "$cli" compile --java-version "$version" "$work/probe.jar" -o "$work/probe.wasm"
+    "$cli" wasm --java-version "$version" "$work/probe.jar" -o "$work/probe.wasm"
     for mode in default extra url replace empty missing replace-missing bad replace-bad nested cycle unresolved; do
         ref=()
         guest=()
@@ -64,7 +68,13 @@ for java in "$@"; do
         ln -s "$home/lib" "$refhome/lib"
     fi
     for allow in false true; do
-        printf 'keystore.type=master\nsecurity.overridePropertiesFile=%s\n' "$allow" >"$refhome/$subdir/security/java.security"
+        cat >"$refhome/$subdir/security/java.security" <<PROPERTIES
+keystore.type=master
+certstore.type=MasterStore
+certpathbuilder.type=MasterBuilder
+certpathvalidator.type=MasterValidator
+security.overridePropertiesFile=$allow
+PROPERTIES
         cp "$refhome/$subdir/security/java.security" "$guesthome/$subdir/security/"
         "$java" "-Djava.home=$refhome" "-Djava.security.properties=$work/input/extra" -jar "$work/probe.jar" >"$work/reference"
         for mount in /jdk /home/javawc/.config/javawc; do
@@ -76,7 +86,7 @@ for java in "$@"; do
         done
         echo "PASS SecurityPropertiesProbe Java $version (master override $allow)"
     done
-    "$cli" compile --java-version "$version" "$work/use.jar" -o "$work/use.wasm"
+    "$cli" wasm --java-version "$version" "$work/use.jar" -o "$work/use.wasm"
     for mode in empty extra; do
         "$java" "-Djava.security.properties=$work/input/$mode" -jar "$work/use.jar" >"$work/reference"
         "$cli" run --allow-dir "$work/input::/data" "-Djava.security.properties=/data/$mode" "$work/use.wasm" >"$work/actual"

@@ -628,11 +628,22 @@ fn shares_a_guest_reference_across_request_and_context_attribute_events() {
             },
         )
         .unwrap();
+    // No dispatch mapping exists on this direct request.
+    linker
+        .func_wrap(
+            abi::MODULE,
+            abi::Import::ServletMapping.name(),
+            |token: i64, _: i32, value: Option<wasmtime::Rooted<wasmtime::EqRef>>| {
+                assert_eq!(token, 42);
+                value
+            },
+        )
+        .unwrap();
     // A direct request adds no forward/include attributes to the guest list.
     linker
         .func_wrap(
             abi::MODULE,
-            abi::Import::ServletDispatchAttributeNames.name(),
+            abi::Import::ServletLegacyDispatchAttributeNames.name(),
             |token: i64,
              names: wasmtime::Rooted<wasmtime::ArrayRef>,
              _: wasmtime::Rooted<wasmtime::StructRef>,

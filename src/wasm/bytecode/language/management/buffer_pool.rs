@@ -9,7 +9,12 @@ const POOLS: [&str; 2] = ["direct", "mapped"];
 
 fn metric<R: Read + Seek>(pool: &str, kind: &str, l: &mut Linker<R>) -> u32 {
     let i = usize::from(pool == "mapped");
-    let j = usize::from(kind == "capacity");
+    let j = match kind {
+        "count" => 0,
+        "capacity" => 1,
+        "empty" => 2,
+        _ => unreachable!(),
+    };
     if let Some(slot) = l.nio_pool_metrics[i][j] {
         return slot;
     }
@@ -49,6 +54,20 @@ pub(in crate::wasm::bytecode) fn allocated<R: Read + Seek>(
     c.extend([W::I64Add, W::GlobalSet(capacity)]);
     if mapped {
         c.push(W::End);
+    } else {
+        // OpenJDK reserves at least one byte per direct allocation, even
+        // when the logical capacity is zero. No references are retained.
+        let empty = metric(pool, "empty", l);
+        c.extend([
+            W::LocalGet(size),
+            W::I32Eqz,
+            W::If(BlockType::Empty),
+            W::GlobalGet(empty),
+            W::I64Const(1),
+            W::I64Add,
+            W::GlobalSet(empty),
+            W::End,
+        ]);
     }
 }
 
@@ -100,7 +119,10 @@ pub(super) fn read<R: Read + Seek>(
             }
             "getCount" => c.push(W::GlobalGet(metric(pool, "count", l))),
             "getMemoryUsed" | "getTotalCapacity" => {
-                c.push(W::GlobalGet(metric(pool, "capacity", l)))
+                c.push(W::GlobalGet(metric(pool, "capacity", l)));
+                if pool == "direct" && name == "getMemoryUsed" {
+                    c.extend([W::GlobalGet(metric(pool, "empty", l)), W::I64Add]);
+                }
             }
             _ => unreachable!(),
         }

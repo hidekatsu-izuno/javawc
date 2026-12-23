@@ -393,7 +393,15 @@ impl Directive {
                 if *localized {
                     s.push_str(names.offset_prefix)
                 }
-                if magnitude == 0 {
+                // Zero is determined after dropping components omitted by the layout.
+                let precision = if layout.contains(['S', 's']) {
+                    1
+                } else if layout.contains(['M', 'm']) {
+                    60
+                } else {
+                    3600
+                };
+                if magnitude < precision {
                     s.push_str(zero)
                 } else {
                     s.push(if dt.offset < 0 { '-' } else { '+' });
@@ -552,7 +560,20 @@ impl Directive {
                 } else {
                     return Err(ParseError::syntax(start));
                 };
-                let mut n = parser.number(if layout.starts_with("+HH") { 2 } else { 1 }, 2)? * 3600;
+                let padded = layout.starts_with("+HH");
+                // For compact +HMM[ss] forms, leave pairs of digits for the
+                // minutes and seconds. The '+' accounts for the second hour digit.
+                let max_hour = if !padded && !layout.contains(':') {
+                    let digits = parser.text[parser.position..]
+                        .iter()
+                        .take(layout.len())
+                        .take_while(|&&unit| (48..=57).contains(&unit))
+                        .count();
+                    2 - digits % 2
+                } else {
+                    2
+                };
+                let mut n = parser.number(if padded { 2 } else { 1 }, max_hour)? * 3600;
                 for (letter, scale) in [('M', 60), ('S', 1)] {
                     let required = layout.contains(letter);
                     if !required && !layout.contains(letter.to_ascii_lowercase()) {

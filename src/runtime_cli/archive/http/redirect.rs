@@ -94,7 +94,7 @@ pub(super) fn next(
     let (address, redirect_view) = if url_connection {
         (
             resolve_url(&request.address, &location).ok_or(Error::HttpRequestUriInvalid)?,
-            None,
+            super::RedirectView::Address,
         )
     } else {
         super::super::uri::resolve_http(&request.address, &location, release)

@@ -124,6 +124,40 @@ public class FontStyledRunsProbe {
         }
     }
 
+    static void checkTexture(Font font) {
+        BufferedImage source = new BufferedImage(4, 4, BufferedImage.TYPE_INT_ARGB);
+        BufferedImage tile = source.getSubimage(1, 1, 2, 2);
+        tile.setRGB(1, 0, Color.BLUE.getRGB());
+        TexturePaint paint = new TexturePaint(tile, new Rectangle(8, 0, 64, 16));
+        Font decorated = font.deriveFont(java.util.Collections.singletonMap(TextAttribute.BACKGROUND, paint));
+        BufferedImage image = new BufferedImage(96, 48, BufferedImage.TYPE_INT_ARGB);
+        Graphics2D g = image.createGraphics();
+        TextLayout text = new TextLayout("        ", decorated, g.getFontRenderContext());
+        for (Color color : new Color[]{ Color.RED, Color.GREEN }) {
+            tile.setRGB(0, 0, color.getRGB());
+            text.draw(g, 0, 32);
+            if (image.getRGB(32, 19) != color.getRGB() || image.getRGB(64, 19) != Color.BLUE.getRGB())
+                throw new AssertionError("texture anchor or update");
+        }
+        g.dispose();
+    }
+
+    static void checkGradient(Font font) {
+        BufferedImage image = new BufferedImage(96, 48, BufferedImage.TYPE_INT_ARGB);
+        Graphics2D g = image.createGraphics();
+        java.util.Map<TextAttribute,Object> attrs = new java.util.HashMap<>();
+        attrs.put(TextAttribute.FOREGROUND, new GradientPaint(0, 0, Color.RED, 32, 0, Color.BLUE, true));
+        attrs.put(TextAttribute.SWAP_COLORS, TextAttribute.SWAP_COLORS_ON);
+        new TextLayout("        ", font.deriveFont(attrs), g.getFontRenderContext()).draw(g, 0, 32);
+        g.dispose();
+        for (int x : new int[]{1, 31, 63}) {
+            int rgb = image.getRGB(x, 20);
+            int red = (rgb >>> 16) & 255;
+            int blue = rgb & 255;
+            if ((x == 31 ? blue - red : red - blue) < 210) throw new AssertionError("gradient at " + x);
+        }
+    }
+
     static void checkSwap(Font big, Font small) {
         BufferedImage image = new BufferedImage(128, 100, BufferedImage.TYPE_INT_ARGB);
         Graphics2D pen = image.createGraphics();
@@ -323,6 +357,8 @@ public class FontStyledRunsProbe {
         checkSlants(big, small, frc);
         checkTransforms(big, new FontRenderContext(null, true, false));
         checkSwap(big, small);
+        checkGradient(big);
+        checkTexture(big);
         checkDecorations(big);
         checkDecorationUnion(big, frc);
         checkTracking(big, frc, .1f);

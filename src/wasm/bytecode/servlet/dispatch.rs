@@ -415,13 +415,18 @@ pub(super) fn attribute_names<R: Read + Seek>(
 ) -> Result<()> {
     let chars = linker.classes.load("[C")?;
     let string = linker.runtime_string();
+    let import = if linker.classes.servlet_namespace_remapped() {
+        Import::ServletLegacyDispatchAttributeNames
+    } else {
+        Import::ServletDispatchAttributeNames
+    };
     code.extend(get(request, 0, 0));
     code.extend([
         W::LocalGet(names),
         cast(array),
         W::StructNewDefault(string),
         empty_array(chars),
-        W::Call(linker.import(Import::ServletDispatchAttributeNames)),
+        W::Call(linker.import(import)),
         cast(array),
     ]);
     Ok(())
@@ -450,6 +455,20 @@ fn mapping<R: Read + Seek>(
     let string = linker.runtime_string();
     let chars = linker.classes.load("[C")?;
     let null = W::RefNull(super::super::link::NULL_REF);
+    let cache = linker.import(Import::ServletMapping);
+    let index = abi::SERVLET_MAPPING_SCOPES
+        .iter()
+        .position(|&s| s == scope)
+        .unwrap() as i32;
+    code.extend(get(request, 0, 0));
+    code.extend([
+        W::I32Const(index),
+        null.clone(),
+        W::Call(cache),
+        W::LocalTee(scratch),
+        W::RefIsNull,
+        W::If(BlockType::Result(PAYLOAD)),
+    ]);
     let scope = concat::word(scope, linker);
     let servlet_text = linker.import(Import::ServletText);
     let text = |field, code: &mut Vec<W<'static>>| {
@@ -469,6 +488,10 @@ fn mapping<R: Read + Seek>(
         W::If(BlockType::Result(PAYLOAD)),
         null.clone(),
         W::Else,
+    ]);
+    code.extend(get(request, 0, 0));
+    code.extend([
+        W::I32Const(index),
         W::LocalGet(scratch),
         W::StructNew(string),
     ]);
@@ -495,6 +518,10 @@ fn mapping<R: Read + Seek>(
         W::StructNew(string),
         W::Call(linker.call(request, &value_of, false)?),
         W::StructNew(implementation),
+        W::Call(cache),
+        W::End,
+        W::Else,
+        W::LocalGet(scratch),
         W::End,
     ]);
     Ok(())

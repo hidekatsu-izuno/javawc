@@ -107,6 +107,12 @@ pub(in crate::wasm::bytecode::desktop::image_io) fn emit<R: Read + Seek>(
                 require(1, "bankIndices == null!", l, b);
             }
             require(offsets, "bandOffsets == null!", l, b);
+            // Banded checks the transfer type before querying the color space.
+            // Interleaved checks the number of bands first.
+            let check_data_type = |l: &mut Linker<R>, b: &mut Vec<W<'static>>| {
+                b.extend([G(data), I(5), W::I32GtU]);
+                reject("Bad value for dataType!", l, b);
+            };
             if banded {
                 b.extend([
                     G(1),
@@ -118,6 +124,7 @@ pub(in crate::wasm::bytecode::desktop::image_io) fn emit<R: Read + Seek>(
                     W::I32Ne,
                 ]);
                 reject("bankIndices.length != bandOffsets.length!", l, b);
+                check_data_type(l, b);
             }
             b.extend([
                 G(0),
@@ -135,8 +142,9 @@ pub(in crate::wasm::bytecode::desktop::image_io) fn emit<R: Read + Seek>(
                 W::I32Ne,
             ]);
             reject("bandOffsets.length is wrong!", l, b);
-            b.extend([G(data), I(5), W::I32GtU]);
-            reject("Bad value for dataType!", l, b);
+            if !banded {
+                check_data_type(l, b);
+            }
             let init = new(ComponentColorModel, COMPONENT, cm, l, b)?;
             b.extend([
                 G(0),

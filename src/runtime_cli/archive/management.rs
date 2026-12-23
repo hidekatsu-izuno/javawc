@@ -2,11 +2,11 @@ mod baggage;
 pub(super) mod memory;
 mod object_name;
 mod permission;
-mod service_url;
 mod rmi;
-mod trace;
 pub(super) mod runtime;
+mod service_url;
 pub(super) mod thread_cpu;
+mod trace;
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -33,19 +33,28 @@ pub(super) struct Synchronizers {
     epoch: u64,
 }
 
-pub(super) fn link<T: 'static>(
+pub(super) const fn services<T: 'static>() -> &'static [super::Service<T>] {
+    &[
+        |l, _, _, _| object_name::link(l),
+        |l, _, _, _| permission::link(l),
+        |l, _, _, _| service_url::link(l),
+        |l, _, _, _| rmi::link(l),
+        |l, _, _, _| trace::link(l),
+        |l, _, _, _| baggage::link(l),
+        |l, r, _, _| memory::link(l, r),
+        |l, r, _, _| runtime::link(l, r),
+        |l, r, _, _| thread_cpu::link(l, r),
+        |l, r, _, _| operating_system(l, r),
+        |l, _, _, _| garbage_collection(l),
+        |l, _, _, _| deadlocks(l),
+        |l, r, _, _| synchronizers(l, r),
+    ]
+}
+
+fn operating_system<T: 'static>(
     linker: &mut Linker<T>,
     runtime: fn(&mut T) -> &mut Runtime,
 ) -> Result<()> {
-    object_name::link(linker)?;
-    permission::link(linker)?;
-    service_url::link(linker)?;
-    rmi::link(linker)?;
-    trace::link(linker)?;
-    baggage::link(linker)?;
-    memory::link(linker, runtime)?;
-    runtime::link(linker, runtime)?;
-    thread_cpu::link(linker, runtime)?;
     linker.func_wrap(
         abi::MODULE,
         Import::OperatingSystemMemory.name(),
@@ -65,6 +74,10 @@ pub(super) fn link<T: 'static>(
             runtime(caller.data_mut()).operating_system.load(which)
         },
     )?;
+    Ok(())
+}
+
+fn garbage_collection<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
     linker.func_wrap(
         abi::MODULE,
         Import::GarbageCollectorMetric.name(),
@@ -81,6 +94,10 @@ pub(super) fn link<T: 'static>(
             }
         },
     )?;
+    Ok(())
+}
+
+fn deadlocks<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
     for (import, legacy) in [
         (Import::FindDeadlockedThreads, false),
         (Import::FindLegacyDeadlockedThreads, true),
@@ -125,6 +142,13 @@ pub(super) fn link<T: 'static>(
             },
         )?;
     }
+    Ok(())
+}
+
+fn synchronizers<T: 'static>(
+    linker: &mut Linker<T>,
+    runtime: fn(&mut T) -> &mut Runtime,
+) -> Result<()> {
     linker.func_wrap(
         abi::MODULE,
         Import::TrackSynchronizer.name(),

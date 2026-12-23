@@ -313,6 +313,7 @@ pub const MIRROR_MODIFIERS: u32 = 17;
 pub const THROWABLE_CAUSE: u32 = 0;
 pub const THROWABLE_DETAIL: u32 = 2;
 pub const CLASS_LOADER_SCOPE: u32 = 0;
+pub const CLASS_LOADER_NAME: u32 = 3;
 
 pub const LAMBDA_PROXY_HANDLER: &str = "javawc/internal/LambdaProxyHandler";
 pub const HANDLE_PROXY_HANDLER: &str = "javawc/internal/MethodHandleProxyHandler";
@@ -1469,7 +1470,8 @@ impl Class {
             self.preview,
             self.remap,
             root,
-            id.filter(|_| self.instance_members || matches!(entry, CompileEntry::Virtual(_))),
+            id,
+            self.instance_members || matches!(entry, CompileEntry::Virtual(_)),
             self.methods(),
             hierarchy,
             names,

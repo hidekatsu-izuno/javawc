@@ -170,6 +170,7 @@ pub(super) struct Classes<R> {
     shared_prefix: usize,
     throwable_prefix: usize,
     defined: HashMap<String, TypeIdentity>,
+    pub(super) trace_root: Option<i32>,
     linked_names: LinkedNames,
     archive_namespace: Option<[u8; 32]>,
     archive_keys: BTreeMap<String, [u8; 32]>,
@@ -268,6 +269,7 @@ impl<R: Read + Seek> Classes<R> {
             shared_prefix: 0,
             throwable_prefix: 0,
             defined: HashMap::new(),
+            trace_root: None,
             linked_names: LinkedNames::default(),
             archive_namespace: None,
             archive_keys: BTreeMap::new(),
@@ -483,6 +485,17 @@ impl<R: Read + Seek> Classes<R> {
                 .origins
                 .get(name)
                 .is_some_and(|&(unit, _)| self.archive.units()[unit].scope == Scope::Extension)
+    }
+
+    pub(super) fn trace_definition(&self, name: &str) -> Option<i32> {
+        if self.target_release() < 9 {
+            return None;
+        }
+        self.defined.get(name).map(|identity| identity.id).or(self.trace_root)
+    }
+
+    pub(super) fn trace_app_loader(&self, name: &str) -> bool {
+        self.target_release() >= 9 && self.launcher_class(name)
     }
 
     pub fn launcher_class(&self, name: &str) -> bool {
@@ -2975,7 +2988,7 @@ impl<R> Classes<R> {
             }
             Builtin::Language(super::language::Class::Walker) => &[ValType::I32],
             Builtin::Language(super::language::Class::FrameImpl) => {
-                &[PAYLOAD, PAYLOAD, ValType::I32, ValType::I32]
+                &[PAYLOAD, PAYLOAD, ValType::I32, ValType::I32, PAYLOAD]
             }
             Builtin::Language(super::language::Class::ScopedValue) => &[ValType::I32; 2],
             Builtin::Language(super::language::Class::ScopedCarrier) => {

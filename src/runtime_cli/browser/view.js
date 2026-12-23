@@ -828,7 +828,7 @@ function transformCaption(node, matrix, font) {
   node.captionBox = box;
 }
 
-function appearance(node, foreground, background, cursor, style, size, name, matrix = []) {
+function appearance(node, foreground, background, cursor, style, size, name, matrix = [], paints = []) {
   node.style.color = cssColor(foreground);
   node.style.backgroundColor = cssColor(background);
   node.style.cursor = cursorNames[cursor] || "";
@@ -849,12 +849,60 @@ function appearance(node, foreground, background, cursor, style, size, name, mat
     node.decoration = null;
   }
   transformCaption(node, matrix, spec);
-  decorateCaption(node, spec);
+  decorateCaption(node, spec, node.captionPaints?.[0] || captionPaint(paints[0]),
+    node.captionPaints?.[1] || captionPaint(paints[1]));
+  node.captionPaints = null;
 }
 
-function decorateCaption(node, spec) {
+function captionPaint(value) {
+  if (!value) return null;
+  if (!value.startsWith("g,")) return {color: cssColor(value)};
+  const fields = value.split(",");
+  if (fields.length !== 8) return null;
+  const color = cssColor(fields[5]);
+  const end = cssColor(fields[6]);
+  const [x, y, x2, y2] = fields.slice(1, 5).map(Number);
+  const length = Math.hypot(x2 - x, y2 - y);
+  if (!(length > 0) || !Number.isFinite(length) || !color || !end) return {color};
+  const dx = (x2 - x) / length, dy = (y2 - y) / length;
+  const cyclic = fields[7] === "1";
+  return {color, gradient(spec, text) {
+    // CSS starts at the projection of the backmost corner of the box.
+    // Java uses the projection of the first endpoint, even outside the box.
+    let start = x * dx + y * dy;
+    if (dx < 0 || dy < 0) {
+      const ctx = measurementContext(spec);
+      if (dx < 0) start -= dx * textWidth(ctx, spec, text);
+      if (dy < 0) {
+        const metrics = ctx.measureText("Mg");
+        start -= dy * ((metrics.fontBoundingBoxAscent ?? metrics.actualBoundingBoxAscent) +
+                       (metrics.fontBoundingBoxDescent ?? metrics.actualBoundingBoxDescent));
+      }
+    }
+    const angle = Math.atan2(dx, -dy);
+    const stops = color + " " + start + "px, " + end + " " + (start + length) + "px";
+    // GradientPaint reflects at both endpoints, doubling the repeat period.
+    const reflected = cyclic ? ", " + color + " " + (start + 2 * length) + "px" : "";
+    return (cyclic ? "repeating-" : "") + "linear-gradient(" + angle + "rad, " + stops + reflected + ")";
+  }};
+}
+
+function paintSpan(span, paint, spec, text, className) {
+  span.className = className;
+  if (paint.tile) {
+    const {x, y, width, height, png} = paint.tile;
+    span.style.setProperty("--caption-paint", 'url("data:image/png;base64,' + png + '")');
+    span.style.backgroundPosition = x + "px " + y + "px";
+    span.style.backgroundSize = width + "px " + height + "px";
+    span.style.imageRendering = "pixelated";
+  } else {
+    span.style.setProperty("--caption-paint", paint.gradient(spec, text));
+  }
+}
+
+function decorateCaption(node, spec, ink, fill) {
   const flags = spec?.features;
-  if (!(flags & 0x7f00)) {
+  if (!ink && !fill && !(flags & 0x7f00)) {
     if (node.matches("input,textarea,select") && node.style.textDecorationLine) {
       node.style.textDecoration = node.style.textUnderlineOffset = node.style.textDecorationSkipInk = "";
     }
@@ -865,18 +913,36 @@ function decorateCaption(node, spec) {
   const inputLine = (flags >> 12) & 7;
   if (node.matches("input,textarea,select")) {
     // Native editors cannot contain inline decoration spans.
+    if (ink?.color) node.style.color = ink.color;
+    if (fill?.color) node.style.backgroundColor = fill.color;
     setDecoration(node, strike, inputLine || underline);
     return;
   }
   if (!node.matches("span,button,label")) return;
   const text = (node.captionBox?.firstChild || node).lastChild;
   if (text?.nodeType !== Node.TEXT_NODE || !text.data) return;
+  // Restrict font paints to the text run. Keep the control's own background,
+  // focus outline and checkbox indicator independent of the caption.
+  function wrap() {
+    const span = document.createElement("span");
+    span.style.pointerEvents = "none";
+    text.replaceWith(span);
+    span.append(text);
+    node.decoration ??= {outer: span, text};
+    return span;
+  }
+  if (ink || fill) {
+    const span = wrap();
+    if (ink?.color) span.style.color = ink.color;
+    if (fill?.gradient || fill?.tile) {
+      paintSpan(span, fill, spec, text.data, "caption-fill");
+    } else if (fill) span.style.backgroundColor = fill.color;
+  }
   // CSS assigns a single style to all lines on an element. Nest inline
   // spans so a dashed underline does not also dash the strikeout.
   for (const line of [strike ? -1 : 0, underline, inputLine]) {
     if (!line) continue;
-    const span = document.createElement("span");
-    span.style.pointerEvents = "none";
+    const span = wrap();
     setDecoration(span, line === -1, line > 0 ? line : 0);
     if (line >= 4 && line <= 6) {
       const metrics = measurementContext(spec).measureText("Mg");
@@ -885,10 +951,8 @@ function decorateCaption(node, spec) {
         span.style.setProperty("--baseline", Math.round(metrics.fontBoundingBoxAscent) + "px");
       }
     }
-    text.replaceWith(span);
-    span.append(text);
-    node.decoration ??= {outer: span, text};
   }
+  if (ink?.gradient || ink?.tile) paintSpan(wrap(), ink, spec, text.data, "caption-ink");
 }
 
 function setDecoration(el, strike, line) {
@@ -975,10 +1039,9 @@ function update(message) {
     node.anchorY = Number.isFinite(+y) ? +y : 0;
   }
   node.awtParent = parent !== "0" && !kind.startsWith("menu") && kind !== "popup" ? +parent : 0;
-  if (node.hasAppearance) {
-    appearance(node, "", "", -1, 0, 0, "");
-    node.hasAppearance = false;
-  }
+  // Component and appearance arrive in separate WebSocket messages. Keep
+  // the previous font until its replacement or the end of this render pass.
+  node.clearAppearance = node.hasAppearance;
   node.removeAttribute("dir");
   node.oncontextmenu = null;
   node.nextMask = 0;
@@ -1084,7 +1147,12 @@ function update(message) {
     node.textContent = "";
   } else if (kind === "menuitem" || kind === "button" || kind === "label") {
     node.removeAttribute("role");
-    if (node.textContent !== value) node.textContent = value;
+    if (kind === "label") node.style.textAlign = ["left", "center", "right"][+columns] || "left";
+    if (node.textContent !== value) {
+      const caption = node.decoration?.text || node.captionBox?.firstChild.firstChild;
+      if (caption) caption.data = value;
+      else node.textContent = value;
+    }
   } else if (kind === "text" || kind === "area") {
     if (!node.composing && !(node.lastEdit > received)) {
       if (node.value !== value && (node.editState || node.value === node.defaultValue ||
@@ -1100,7 +1168,8 @@ function update(message) {
     if (control.type !== type) control.type = type;
     if (control.name !== group) control.name = group;
     if (lastToggle <= received) control.checked = checked === "true";
-    node.lastChild.data = value;
+    const caption = node.decoration?.text || node.captionBox?.firstChild.firstChild || node.lastChild;
+    caption.data = value;
   } else if (["frame", "applet", "panel", "dialog"].includes(kind)) {
     if (kind === "dialog") {
       node.querySelector("h2").textContent = name || value;
@@ -1202,10 +1271,33 @@ function configure(data) {
       if (prior !== state && maximized && !minimized) target.scrollIntoView({block: "nearest"});
       break;
     }
+    case "gradient": {
+      if (!target || (a !== "0" && a !== "1") || !c || !/^[A-Za-z0-9+/]+=*$/.test(c)) break;
+      target.captionPaints ??= [];
+      target.captionPaints[+a] = {
+        color: cssColor(b),
+        gradient: () => 'url("data:image/svg+xml;base64,' + c + '")'
+      };
+      break;
+    }
+    case "tile": {
+      if (!target || (a !== "0" && a !== "1") || rest.length !== 3) break;
+      const [x, y, width, height] = [b, c, rest[0], rest[1]].map(Number);
+      const png = rest[2];
+      if (![x, y, width, height].every(Number.isFinite) || width <= 0 || height <= 0 ||
+          !/^[A-Za-z0-9+/]+=*$/.test(png)) break;
+      target.captionPaints ??= [];
+      target.captionPaints[+a] = {tile: {x, y, width, height, png}};
+      break;
+    }
     case "appearance": {
       if (!target) break;
-      appearance(target, a, b, +c, rest[0], +rest[1], rest[2], rest.slice(3));
+      const paint = rest.indexOf("paint", 3);
+      const matrix = rest.slice(3, paint < 0 ? undefined : paint);
+      appearance(target, a, b, +c, rest[0], +rest[1], rest[2], matrix,
+        paint < 0 ? [] : rest.slice(paint + 1));
       target.hasAppearance = true;
+      target.clearAppearance = false;
       break;
     }
     case "refresh":
@@ -1513,6 +1605,10 @@ async function render(data) {
         node.dragEvents?.abort();
         if (localDrag?.id === id) localDrag = null;
       } else {
+        if (node.clearAppearance) {
+          appearance(node, "", "", -1, 0, 0, "");
+          node.hasAppearance = node.clearAppearance = false;
+        }
         if (node.nextIcon !== node.icon) {
           const header = node.querySelector(":scope > header");
           let image = header.querySelector("img");

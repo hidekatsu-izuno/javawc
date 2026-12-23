@@ -437,6 +437,14 @@ OpenJDK 25 の `CachedRowSetWriter.insertNewRow` は検索結果の先頭行を�
 
 [再現用クラス](../tests/fixtures/RowSetCompositeKeyProbe.java) を H2 2.5.252 で実行した。OpenJDK 17・21・25 では列 A、B に対し、一方だけの一致による誤拒否は再現しなかった。既存行と同じ組のみが拒否された。javawc はこの事前照会を省略し、挿入時の一意性をデータベースに判定させる。
 
+<a id="rowset-empty-resolver"></a>
+
+## OpenJDK 8・11 で空の SyncResolver の参照が NullPointerException になる
+
+[再現用クラス](../tests/fixtures/RowSetResolverProbe.java) は引数なしで生成した `SyncProviderException` から `getSyncResolver()` を取得する。競合がない状態で `getStatus()`、`getConflictValue(1)`、`getConflictValue("ID")` を呼ぶと、OpenJDK 8・11 ではいずれも `NullPointerException` になった。
+
+OpenJDK 17・21・25 では `getStatus()` が `NO_ROW_CONFLICT`（3）を返し、列番号・列名による値の取得はどちらも `SQLException` になる。javawc は全版でこの挙動に統一する。[比較試験](../tests/compare-rowset-resolver.sh) は 8・11 の参照出力の該当 3 箇所だけを補正する。
+
 <a id="rowset-partial-key"></a>
 
 ## CachedRowSet.setKeyColumns が無効な列番号を拒否した後に不完全なキーを返す
@@ -458,3 +466,21 @@ OpenJDK 21 で既存行から `moveToInsertRow()` に移り、`deleteRow()` を�
 [JDBC の cancelRowUpdates](https://docs.oracle.com/en/java/javase/25/docs/api/java.sql/java/sql/ResultSet.html#cancelRowUpdates()) は、`updateRow()` より前の変更を取り消し、呼び出し後は変更しないと定める。
 
 [再現用クラス](../tests/fixtures/RowSetCancelProbe.java) に `timing` を渡すと、OpenJDK 8・11・17・21・25 のすべてで、初期値 10 を 20 に変更して取り消した直後も 20 が残り、列は更新済みだった。続いて 30 を設定し、`updateRow()` の後で取り消すと 10 に戻り、行と列の更新フラグが消えた。OpenJDK 25 の `CachedRowSetImpl` は行の更新フラグが立っているときだけ取り消す。
+
+<a id="png-incompatible-trns"></a>
+
+## PNG の透過色と出力先の色種別が合わないと再読込できない
+
+OpenJDK 8・11・17・21・25 で、グレーまたは RGB の透過色（`tRNS`）がある PNG から `getImageMetadata(0)` を取得し、別の `TYPE_INT_ARGB` 画像とともに `IIOImage` に渡して PNG に保存した。RGB の透過色を `TYPE_BYTE_GRAY` に渡した場合も同様に、書き込みは成功するが、長さが `ff ff ff ff` の `tRNS` ヘッダーの直後に `IDAT` が続く。保存結果を同じ JDK の `ImageIO.read` に渡すと `IIOException: Error skipping PNG metadata` になった。
+
+OpenJDK 25 の `PNGImageWriter.write_tRNS` は色種別を確認する前にチャンクの書き込みを始め、不一致の場合に長さと CRC を確定せずに戻る。グレーの透過色を RGB 画像に渡す場合は 3 成分に同じ値を使用するため、この問題は発生しない。
+
+javawc は出力先の色種別に合わない透過色だけを省略し、画像自体のアルファ値を保持する。[再現用クラス](../tests/fixtures/ImagePngMetadataProbe.java) を引数 `incompatible` で実行すると、不正なチャンク長や不適合な `tRNS` がないことを確認し、再読込後の画素とアルファの有無を検査する。
+
+<a id="png-text-limit"></a>
+
+## PNG の圧縮テキストの展開上限が JDK の更新版によって異なる
+
+[比較用画像](../tests/fixtures/ImagePngTextProbe.java) に、展開するとそれぞれ 262,145 バイトになる ASCII 本文を `zTXt` と圧縮 `iTXt` で格納した。比較した OpenJDK 8・11・17・25 では読み込み時も再保存後も各 262,144 文字、21.0.2+13 では各 262,145 文字になった。21 系の全更新版に共通する差とは限らない。
+
+javawc は Java 21 設定を含め、全版で圧縮本文 1 件につき展開後 256 KiB までを使用する。比較スクリプトの `--png-text` では、Java 21 の参照 JVM だけに `limit-reference` を渡してこの差を補正する。javawc の出力には補正を行わない。テストクラスを引数なしで直接実行すると各 JVM の実際の長さとハッシュ値を確認できる。

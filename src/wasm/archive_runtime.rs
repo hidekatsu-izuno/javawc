@@ -101,6 +101,15 @@ pub mod image_storage {
     // Returned in the image kind, or the width alongside a null reader handle.
     pub const PROFILE_EOF: i32 = -6;
     pub const BAND_OPTIONS: usize = 28;
+    // ImageReaderFrame selector. Low bytes hold depth, color type and interlace.
+    pub const PNG_HEADER: i32 = 5;
+    pub const PNG_PIXELS_X: i32 = 6;
+    pub const PNG_PIXELS_Y: i32 = 7;
+    // The high byte of PNG_HEADER stores 0 (absent), 1 (unknown), 2 (meter).
+    // Negative compression markers in PNG write options distinguish pHYs
+    // from the ordinary compression and tile settings of older modules.
+    pub const PNG_UNKNOWN: i32 = -1;
+    pub const PNG_METER: i32 = -2;
     // BMP readers advertising this marker in slot 14 can receive custom
     // byte offsets in the low three bytes of the result's format word.
     pub const BMP_LAYOUT_REQUEST: i32 = -2;
@@ -468,6 +477,9 @@ pub enum DisplayTarget {
 }
 pub const BROWSER_SECTION: &str = "javawc-browser-v1";
 pub const COMMAND_SECTION: &str = "javawc-archive-command";
+/// Followed by a JSON pair of module and binary class names. Legacy commands
+/// have an empty payload or an unprefixed Boot configuration object.
+pub const MODULE_COMMAND_PREFIX: &[u8] = b"JWM1";
 pub const SERVLET_SECTION: &str = "javawc-archive-servlet";
 pub const CLASS_BINDINGS_SECTION: &str = "javawc-class-bindings";
 pub const SERVLET_START: &str = "javawc-servlet-start";
@@ -3034,6 +3046,9 @@ mod import_table {
         GlyphPosition => "glyph-position" : [EXTERN_REF, I32] -> [F32, F32],
         ImageSniff => "image-sniff" : [ARRAY_REF, I32] -> [I32],
         ImageReaderOpen => "image-reader-open" : [EXTERN_REF, ARRAY_REF] -> [EXTERN, I32, I32],
+        ImagePngTextOpen => "image-png-text-open" : [EXTERN_REF, I32, I32] -> [EXTERN, I32, I32, I32],
+        ImagePngTextValue => "image-png-text-value" : [EXTERN_REF, I32, I32, I32, ARRAY_REF] -> [ARRAY_REF],
+        ImagePngColors => "image-png-metadata-colors" : [EXTERN_REF, ARRAY_REF] -> [NULLABLE_ARRAY],
         ImageReaderFrame => "image-reader-frame" : [EXTERN_REF, I32, I32] -> [I32],
         ImageReaderRead => "image-reader-read-layout" : [EXTERN_REF, ARRAY_REF, ARRAY_REF] -> [ARRAY_REF, I32, I32, I32, I32, I32, NULLABLE_ARRAY],
         ImageJpegOptions => "image-jpeg-options" : [ARRAY_REF, ARRAY_REF, ARRAY_REF, ARRAY_REF] -> [NULLABLE_ARRAY],
@@ -3049,7 +3064,9 @@ mod import_table {
         ImageConvertPixel => "image-convert-pixel" : [I32, I32, I32] -> [I32],
         ImageCmyk => "image-cmyk" : [I32, I32] -> [I32],
         ImageEncode => "image-encode-palette" : [ARRAY_REF, ARRAY_REF, I32, I32, I32, I32, NULLABLE_ARRAY, ARRAY_REF, NULLABLE_ARRAY] -> [ARRAY_REF, I32],
+        ImageEncodeText => "image-encode-text" : [ARRAY_REF, ARRAY_REF, I32, I32, I32, I32, NULLABLE_ARRAY, ARRAY_REF, NULLABLE_ARRAY, EXTERN] -> [ARRAY_REF, I32],
         ImagePngSamples => "image-png-samples-palette" : [ARRAY_REF, I32, I32, I32, I32, I32, NULLABLE_ARRAY, ARRAY_REF, NULLABLE_ARRAY] -> [ARRAY_REF, I32],
+        ImagePngSamplesText => "image-png-samples-text" : [ARRAY_REF, I32, I32, I32, I32, I32, NULLABLE_ARRAY, ARRAY_REF, NULLABLE_ARRAY, EXTERN] -> [ARRAY_REF, I32],
         CatalogOpen => "catalog-open" : [ARRAY_REF, ARRAY_REF, I32] -> [EXTERN],
         CatalogQuery => "catalog-query" : [EXTERN_REF, I32, ARRAY_REF, ARRAY_REF] -> [NULLABLE_ARRAY],
         XmlDatatype => "xml-datatype" : [ARRAY_REF, I32, ARRAY_REF, ARRAY_REF, I64] -> [NULLABLE_ARRAY, I32],
@@ -3419,8 +3436,10 @@ mod import_table {
         ServletDispatcherTarget => "servlet-dispatcher-target" : [I64, I32, ARRAY_REF] -> [NULLABLE_ARRAY],
         ServletDispatchBegin => "servlet-dispatch-begin" : [I64, ARRAY_REF, I32, I32] -> [I32],
         ServletDispatchEnd => "servlet-dispatch-end" : [I64, I32] -> [],
+        ServletMapping => "servlet-mapping" : [I64, I32, EQ] -> [EQ],
         ServletDispatchType => "servlet-dispatch-type" : [I64] -> [I32],
         ServletDispatchAttributeNames => "servlet-dispatch-attribute-names" : [I64, ARRAY_REF, STRUCT_REF, ARRAY_REF] -> [ARRAY_REF],
+        ServletLegacyDispatchAttributeNames => "servlet-legacy-dispatch-attribute-names" : [I64, ARRAY_REF, STRUCT_REF, ARRAY_REF] -> [ARRAY_REF],
         CdiScannedAdd => "cdi-scanned-add" : [ARRAY_REF] -> [],
         CdiMessage => "cdi-message" : [I32, ARRAY_REF] -> [],
         CdiEnhanceNext => "cdi-enhance-next" : [I32] -> [I32],
@@ -4178,6 +4197,7 @@ pub const REST_ENCODED_MATRIX: i32 = 104;
 pub const REST_ENCODED_QUERY: i32 = 105;
 pub const SERVLET_CONTEXT: i32 = 7;
 pub const SERVLET_DISPATCH_ATTRIBUTE: i32 = 8;
+pub const SERVLET_MAPPING_SCOPES: [&str; 4] = ["current", "include", "forward", "async"];
 pub const SERVLET_MAPPING_PATTERN: i32 = 9;
 pub const SERVLET_MAPPING_VALUE: i32 = 10;
 pub const SERVLET_MAPPING_NAME: i32 = 11;

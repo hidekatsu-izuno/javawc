@@ -10,6 +10,8 @@ const MAX: u32 = BASE + 4;
 
 #[derive(Clone, Copy)]
 pub(in crate::wasm::bytecode) enum Operation {
+    Alignment(bool),
+    Group,
     Radio(u32),
     Check,
     SelectRadio,
@@ -100,15 +102,36 @@ impl Operation {
             Self::Range(slot) => {
                 use W::*;
                 if slot == MAX {
-                    c.extend([LocalGet(1), I32Const(i32::MIN), I32Eq, If(BlockType::Empty),
-                        I32Const(i32::MIN + 1), LocalSet(1), End]);
+                    c.extend([
+                        LocalGet(1),
+                        I32Const(i32::MIN),
+                        I32Eq,
+                        If(BlockType::Empty),
+                        I32Const(i32::MIN + 1),
+                        LocalSet(1),
+                        End,
+                    ]);
                     field(class, MIN, 0, c);
-                    c.extend([LocalGet(1), I32GeS, If(BlockType::Empty), LocalGet(0), cast(class),
-                        LocalGet(1), I32Const(1), I32Sub, store(class, MIN), End]);
+                    c.extend([
+                        LocalGet(1),
+                        I32GeS,
+                        If(BlockType::Empty),
+                        LocalGet(0),
+                        cast(class),
+                        LocalGet(1),
+                        I32Const(1),
+                        I32Sub,
+                        store(class, MIN),
+                        End,
+                    ]);
                 }
                 c.push(LocalGet(0));
                 for key in [VALUE, EXTENT, MIN, MAX] {
-                    if key == slot { c.push(LocalGet(1)); } else { field(class, key, 0, c); }
+                    if key == slot {
+                        c.push(LocalGet(1));
+                    } else {
+                        field(class, key, 0, c);
+                    }
                 }
                 c.push(Call(virtual_call(BAR_CLASS, "setValues", "(IIII)V", l)?));
             }
@@ -224,31 +247,82 @@ impl Operation {
                     store(class, TEXT),
                 ]);
             }
+            Self::Alignment(init) => {
+                use W::*;
+                if init {
+                    Method::Init(false, true).emit(class, l, c)?;
+                    c.extend([
+                        LocalGet(0),
+                        LocalGet(2),
+                        Call(virtual_call(
+                            Builtin::Desktop(Label),
+                            "setAlignment",
+                            "(I)V",
+                            l,
+                        )?),
+                    ]);
+                } else {
+                    c.extend([LocalGet(1), I32Const(2), I32GtU, If(BlockType::Empty)]);
+                    let number = static_call(
+                        class,
+                        Builtin::String,
+                        "valueOf",
+                        "(I)Ljava/lang/String;",
+                        l,
+                    )?;
+                    exceptions::throw_new_with_detail(
+                        l.exception(Builtin::IllegalArgumentException),
+                        [
+                            literal("improper alignment: ", l),
+                            LocalGet(1),
+                            Call(number),
+                            Call(l.concatenate_strings(2)),
+                        ],
+                        c,
+                    );
+                    c.push(End);
+                    put(class, 0, COLUMNS, LocalGet(1), c);
+                }
+            }
+            Self::Group => {
+                use W::*;
+                let group = l.classes.load_builtin(GROUP);
+                field(class, BASE, 0, c);
+                c.extend([
+                    LocalTee(2),
+                    LocalGet(1),
+                    RefEq,
+                    If(BlockType::Empty),
+                    Return,
+                    End,
+                ]);
+                put(class, 0, BASE, LocalGet(1), c);
+                field(class, CHECKED, 0, c);
+                c.push(If(BlockType::Empty));
+                // Leaving a group keeps the check mark. Joining a group
+                // with an existing selection gives priority to that selection.
+                c.extend([LocalGet(2), RefIsNull, I32Eqz, If(BlockType::Empty)]);
+                put(group, 2, 0, NIL, c);
+                c.extend([
+                    End,
+                    LocalGet(1),
+                    RefIsNull,
+                    I32Eqz,
+                    If(BlockType::Empty),
+                    LocalGet(0),
+                ]);
+                field(group, 0, 1, c);
+                c.extend([
+                    RefIsNull,
+                    Call(virtual_call(CHECK, "setState", "(Z)V", l)?),
+                    End,
+                    End,
+                ]);
+                return Ok(vec![PAYLOAD]);
+            }
             Self::Radio(group) => {
                 Method::Init(false, true).emit(class, l, c)?;
-                let ty = l.classes.load_builtin(GROUP);
                 put(class, 0, BASE, W::LocalGet(group), c);
-                if let Some(display) = l.browser {
-                    c.extend([
-                        W::LocalGet(group),
-                        W::RefIsNull,
-                        W::I32Eqz,
-                        W::If(BlockType::Empty),
-                    ]);
-                    field(ty, 1, group, c);
-                    c.extend([
-                        W::I32Eqz,
-                        W::If(BlockType::Empty),
-                        W::GlobalGet(display.group_id),
-                        W::I32Const(1),
-                        W::I32Add,
-                        W::GlobalSet(display.group_id),
-                    ]);
-                    put(ty, group, 1, W::GlobalGet(display.group_id), c);
-                    c.extend([W::End, W::LocalGet(0), cast(class)]);
-                    field(ty, 1, group, c);
-                    c.extend([store(class, COLUMNS), W::End]);
-                }
                 c.extend([
                     W::LocalGet(0),
                     W::LocalGet(5 - group),
@@ -340,13 +414,58 @@ impl Operation {
     }
 }
 
+// Group IDs belong to a browser session. Derive them from the current
+// group, including after deserialization or setCheckboxGroup.
+pub(super) fn columns<R: Read + Seek>(
+    class: u32,
+    node: u32,
+    scratch: u32,
+    l: &mut Linker<R>,
+    c: &mut Vec<W<'static>>,
+) {
+    use W::*;
+    let check = l.classes.load_builtin(CHECK);
+    let group = l.classes.load_builtin(GROUP);
+    let id = l.browser.unwrap().group_id;
+    c.extend([
+        LocalGet(node),
+        RefTestNonNull(HeapType::Concrete(check)),
+        If(BlockType::Result(ValType::I32)),
+    ]);
+    field(check, BASE, node, c);
+    c.extend([
+        LocalTee(scratch),
+        RefIsNull,
+        If(BlockType::Result(ValType::I32)),
+        I32Const(0),
+        Else,
+    ]);
+    field(group, 1, scratch, c);
+    c.extend([
+        I32Eqz,
+        If(BlockType::Empty),
+        GlobalGet(id),
+        I32Const(1),
+        I32Add,
+        GlobalSet(id),
+    ]);
+    put(group, scratch, 1, GlobalGet(id), c);
+    c.push(End);
+    field(group, 1, scratch, c);
+    c.extend([End, Else]);
+    field(class, COLUMNS, node, c);
+    c.push(End);
+}
+
 pub(super) fn text_event<R: Read + Seek>(
     node: u32,
     l: &mut Linker<R>,
     c: &mut Vec<W<'static>>,
 ) -> Result<()> {
     c.extend([
-        W::LocalGet(node), W::LocalGet(node), W::I32Const(900),
+        W::LocalGet(node),
+        W::LocalGet(node),
+        W::I32Const(900),
         W::StructNew(l.builtin_instance(Builtin::Desktop(TextEvent))),
         W::Call(routing::send(l)?),
     ]);

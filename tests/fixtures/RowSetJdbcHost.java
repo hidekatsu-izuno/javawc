@@ -27,6 +27,18 @@ public class RowSetJdbcHost {
         }
     }
 
+    void verifyDuplicates(int failures) throws SQLException {
+        if (ps != null || !db.getAutoCommit() || commits != 3
+                || rollbacks != 2 + failures || writes != 13 + failures)
+            throw new AssertionError("ambiguous transaction: " + commits + "/" + rollbacks + "/" + writes);
+        try (ResultSet rs = peer.executeQuery("SELECT A, B, \"item label\" FROM ITEMS ORDER BY B")) {
+            for (int id : new int[]{1, 1, 2})
+                if (!rs.next() || rs.getInt(1) != 1 || rs.getInt(2) != id || rs.getString(3) != null)
+                    throw new AssertionError("ambiguous write was not rolled back");
+            if (rs.next()) throw new AssertionError("extra row");
+        }
+    }
+
     String handle(String request) throws SQLException {
         String[] parts = request.split(" ", 3);
         switch (parts[0]) {
@@ -67,8 +79,16 @@ public class RowSetJdbcHost {
                 verify(1, 1, 6, "peer", null, "peer");
                 peer.executeUpdate("UPDATE ITEMS SET \"item label\" = NULL WHERE B IN (1,3)");
                 break;
-            case "done":
+            case "no-key":
                 verify(2, 2, 10, "first", "O'Brien");
+                peer.execute("DROP TABLE ITEMS");
+                peer.execute("CREATE TABLE ITEMS (A INTEGER, B INTEGER, \"item label\" VARCHAR(100))");
+                break;
+            case "after-update":
+                verifyDuplicates(1);
+                break;
+            case "done":
+                verifyDuplicates(2);
                 done = true;
                 break;
             default: throw new AssertionError(request);

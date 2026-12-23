@@ -29,6 +29,9 @@ elif [[ ${1:-} == --codec-bands ]]; then
 elif [[ ${1:-} == --bands ]]; then
     shift
     probe=ImagePngReadBandsProbe
+elif [[ ${1:-} == --wide-png ]]; then
+    shift
+    probe=ImagePngWideProbe
 elif [[ ${1:-} == --gray-key ]]; then
     shift
     probe=ImageGrayKeyProbe
@@ -54,7 +57,7 @@ for java in "$@"; do
         formats=(png bmp gif wbmp jpeg)
         if (( version >= 9 )); then formats+=(tiff); fi
         (cd "$ref"; "$java" -Djava.awt.headless=true -jar "$work/app.jar" generate "${formats[@]}") >"$work/expected"
-        "$cli" compile --java-version "$version" "$work/app.jar" -o "$work/app.wasm"
+        "$cli" wasm --java-version "$version" "$work/app.jar" -o "$work/app.wasm"
         "$cli" run --allow-dir "$ref::." "$work/app.wasm" -- read "${formats[@]}" >"$work/actual"
         diff -u "$work/expected" "$work/actual"
         # Some JDK writers use backing storage coordinates on wrapped images.
@@ -69,7 +72,7 @@ for java in "$@"; do
         ref="$work/ref-$version"
         mkdir -p "$ref"
         (cd "$ref"; "$java" -Djava.awt.headless=true -jar "$work/app.jar" "$version") >"$work/expected"
-        "$cli" compile --java-version "$version" "$work/app.jar" -o "$work/app.wasm"
+        "$cli" wasm --java-version "$version" "$work/app.jar" -o "$work/app.wasm"
         "$cli" run --allow-dir "$ref::." "$work/app.wasm" -- "$version" check >"$work/actual"
         diff -u "$work/expected" "$work/actual"
         echo "PASS $probe (Java $version)"
@@ -80,7 +83,7 @@ for java in "$@"; do
         runtime="$work/wasm-$version"
         mkdir -p "$ref" "$runtime"
         (cd "$ref"; "$java" -Djava.awt.headless=true -jar "$work/app.jar") >"$work/expected"
-        "$cli" compile --java-version "$version" "$work/app.jar" -o "$work/app.wasm"
+        "$cli" wasm --java-version "$version" "$work/app.jar" -o "$work/app.wasm"
         "$cli" run --allow-dir "$runtime::." "$work/app.wasm" >"$work/actual"
         diff -u "$work/expected" "$work/actual"
         (cd "$runtime"; "$java" -Djava.awt.headless=true -jar "$work/app.jar" check) >"$work/actual"
@@ -121,8 +124,26 @@ for java in "$@"; do
         reference_args=(converted)
     fi
     "$java" -Djava.awt.headless=true -jar "$work/app.jar" "${reference_args[@]}" >"$work/expected"
-    "$cli" compile --java-version "$version" "$work/app.jar" -o "$work/app.wasm"
+    "$cli" wasm --java-version "$version" "$work/app.jar" -o "$work/app.wasm"
     "$cli" run "$work/app.wasm" -- "${formats[@]}" >"$work/actual"
-    diff -u "$work/expected" "$work/actual"
+    if [[ $probe == ImagePngWideProbe ]]; then
+        # Raster rows include all parent samples. Report the first
+        # differing component per case instead of printing the entire raster.
+        paste "$work/expected" "$work/actual" | awk -F '\t' '
+            $1 != $2 {
+                n = split($1, expected, " ")
+                m = split($2, actual, " ")
+                for (i = 1; i <= n || i <= m; i++) {
+                    if (expected[i] != actual[i]) {
+                        print expected[1], "sample", i-2, "expected", expected[i], "actual", actual[i]
+                        break
+                    }
+                }
+                failed = 1
+            }
+            END { exit (failed || NR != 194) }'
+    else
+        diff -u "$work/expected" "$work/actual"
+    fi
     echo "PASS $probe (Java $version)"
 done

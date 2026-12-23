@@ -2,7 +2,7 @@
 
 use javawc::wasm::dynamic_class::{self, CompileEntry, Invocation, InvocationKind};
 use wasmtime::{
-    Caller, ExternType, Func, Instance, Linker, Module, Result, StoreContextMut, error::Context,
+    Caller, ExternType, Func, Instance, Linker, Result, StoreContextMut, error::Context,
 };
 
 use super::{
@@ -19,17 +19,14 @@ pub(super) struct Key {
     synthetic: bool,
 }
 
-pub(super) fn bind<T: 'static>(
+pub(super) fn bind<'m, T: 'static>(
     mut store: StoreContextMut<'_, T>,
     state: fn(&mut T) -> &mut Runtime,
     wasi: WasiAccess<T>,
     linker: &mut Linker<T>,
-    module: &Module,
+    imports: impl Iterator<Item = wasmtime::ImportType<'m>>,
 ) -> Result<()> {
-    for import in module
-        .imports()
-        .filter(|import| import.module() == dynamic_class::INVOCATION_MODULE)
-    {
+    for import in imports {
         if linker.try_get_by_import(&mut store, &import)?.is_some() {
             continue;
         }

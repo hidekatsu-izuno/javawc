@@ -3,7 +3,7 @@
 use super::*;
 use W::*;
 
-const MASK: u32 = 82;
+pub(super) const MASK: u32 = 82;
 // As in MenuItem, this flag stays set after listeners or masks are removed.
 pub(super) const NEW_EVENTS: u32 = 83;
 const E: BlockType = BlockType::Empty;

@@ -24,6 +24,7 @@ pub(in crate::wasm::bytecode) fn init_panel<R: Read + Seek>(
             W::I32Const(5),
             W::I32Const(1),
             W::I32Const(0),
+            W::I32Const(0),
             W::StructNew(l.builtin_instance(Builtin::Desktop(FlowLayout))),
         ]);
     }

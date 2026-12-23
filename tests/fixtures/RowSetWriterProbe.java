@@ -13,7 +13,7 @@ public class RowSetWriterProbe implements InvocationHandler {
     String separator = ".";
     boolean prefix = true;
     String quote;
-    int metadataCalls, quoteCalls, prepares;
+    int metadataCalls, quoteCalls, prepares, reusedSql;
     int count = 1, commits, rollbacks, closes, writes;
     boolean autoCommit = true, fail, rollbackFails, commitFails;
     SQLException executionError;
@@ -40,6 +40,7 @@ public class RowSetWriterProbe implements InvocationHandler {
             case "prepareStatement":
                 prepares++;
                 check(!autoCommit);
+                if (sql == a[0]) reusedSql++;
                 sql = (String)a[0];
                 parameters.clear();
                 if (statement == null) statement = Drivers.create(PreparedStatement.class, this);
@@ -147,6 +148,7 @@ public class RowSetWriterProbe implements InvocationHandler {
             rows.moveToCurrentRow();
         }
         rows.acceptChanges(db);
+        check(calls.reusedSql == 3 && calls.prepares == 4 && calls.writes == 4 && calls.closes == 4);
         check(rows.next());
         rows.updateString(3, "first");
         rows.updateRow();
@@ -171,6 +173,12 @@ public class RowSetWriterProbe implements InvocationHandler {
         SyncResolver r = conflicts(rows, db, calls, 0, 1, 0);
         check(!r.previousConflict() && r.getRow() == 0 && r.getStatus() == SyncResolver.NO_ROW_CONFLICT);
         check(r.nextConflict() && r.getRow() == 1 && r.getStatus() == SyncResolver.UPDATE_ROW_CONFLICT);
+        // A ResultSet operation cannot move the resolver's conflict cursor.
+        try { r.next(); throw new AssertionError("ordinary next"); }
+        catch (UnsupportedOperationException expected) {}
+        try { r.getObject(1); throw new AssertionError("ordinary getObject"); }
+        catch (UnsupportedOperationException expected) {}
+        check(r.getRow() == 1 && r.getStatus() == SyncResolver.UPDATE_ROW_CONFLICT);
         check(r.nextConflict() && r.getRow() == 4 && r.getStatus() == SyncResolver.DELETE_ROW_CONFLICT);
         check(!r.nextConflict() && !r.nextConflict() && r.getRow() == 0);
         check(r.getStatus() == SyncResolver.NO_ROW_CONFLICT);

@@ -1,8 +1,52 @@
 package demo;
 
 import java.awt.*;
+import java.awt.event.*;
+import java.io.*;
 
 public class BrowserControls {
+    static class Handler implements Serializable, ActionListener, ItemListener {
+        private static final long serialVersionUID = 1L;
+        Label result = new Label("Waiting", Label.RIGHT);
+        CheckboxGroup group = new CheckboxGroup();
+        Checkbox a = new Checkbox("A", group, true);
+        Checkbox b = new Checkbox("B", group, false);
+        Button remove = new Button("Remove");
+        transient TextArea notes;
+
+        Handler() {
+            b.addItemListener(this);
+            remove.setActionCommand("remove-editor");
+            remove.addActionListener(this);
+        }
+
+        public void itemStateChanged(ItemEvent e) {
+            result.setAlignment(Label.CENTER);
+            result.setText(group.getSelectedCheckbox().getLabel() + " " + a.getState());
+        }
+
+        public void actionPerformed(ActionEvent e) {
+            if (!"remove-editor".equals(e.getActionCommand())) throw new AssertionError();
+            Container parent = remove.getParent();
+            parent.remove(notes);
+            result.setText("Remaining " + parent.getComponentCount());
+        }
+    }
+
+    static Handler restored() {
+        try {
+            ByteArrayOutputStream bytes = new ByteArrayOutputStream();
+            try (ObjectOutputStream out = new ObjectOutputStream(bytes)) {
+                out.writeObject(new Handler());
+            }
+            try (ObjectInputStream in = new ObjectInputStream(new ByteArrayInputStream(bytes.toByteArray()))) {
+                return (Handler) in.readObject();
+            }
+        } catch (Exception e) {
+            throw new AssertionError(e);
+        }
+    }
+
     public static void main(String[] args) {
         EventQueue.invokeLater(BrowserControls::open);
     }
@@ -10,7 +54,11 @@ public class BrowserControls {
         if (!EventQueue.isDispatchThread()) throw new AssertionError();
         Frame frame = new Frame("Controls");
         frame.setLayout(new GridLayout(0, 2, 6, 4));
-        Label result = new Label("Waiting");
+        Handler handler = restored();
+        Label result = handler.result;
+        if (result.getAlignment() != Label.RIGHT || handler.remove.getActionListeners()[0] != handler
+                || handler.b.getItemListeners()[0] != handler || handler.group.getSelectedCheckbox() != handler.a)
+            throw new AssertionError("restored controls");
         Choice color = new Choice();
         color.getAccessibleContext().setAccessibleName("Color");
         color.add("Red");
@@ -41,12 +89,8 @@ public class BrowserControls {
                 + " " + event.getModifiers() + " " + ++activations[0]));
         frame.add(list);
 
-        CheckboxGroup group = new CheckboxGroup();
-        Checkbox a = new Checkbox("A", group, true);
-        Checkbox b = new Checkbox("B", group, false);
-        b.addItemListener(e -> result.setText(group.getSelectedCheckbox().getLabel() + " " + a.getState()));
-        frame.add(a);
-        frame.add(b);
+        frame.add(handler.a);
+        frame.add(handler.b);
         TextArea notes = new TextArea("memo", 3, 18);
         notes.getAccessibleContext().setAccessibleName("Notes");
         notes.append("!");
@@ -88,12 +132,8 @@ public class BrowserControls {
         bar.getAccessibleContext().setAccessibleName("Volume");
         bar.addAdjustmentListener(e -> result.setText("Level " + e.getValue()));
         frame.add(bar);
-        Button remove = new Button("Remove");
-        remove.addActionListener(e -> {
-            frame.remove(notes);
-            result.setText("Remaining " + frame.getComponentCount());
-        });
-        frame.add(remove);
+        handler.notes = notes;
+        frame.add(handler.remove);
         frame.add(result);
         frame.addWindowListener(new java.awt.event.WindowAdapter() {
             public void windowOpened(java.awt.event.WindowEvent e) { System.out.println("opened"); }

@@ -73,7 +73,7 @@ icu_normalizer = { version = "2", default-features = false, features = ["compile
 i_overlay = "4.5.2"
 icu_segmenter = "2.4.0"
 idna = "1"
-indexmap = "2"
+indexmap = { version = "2", features = ["serde"] }
 jiff = { version = "1.1", features = ["tzdb-bundle-always"] }
 jiff-tzdb = "1"
 jpeg-decoder = { version = "0.3.2", default-features = false }

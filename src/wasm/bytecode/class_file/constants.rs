@@ -919,6 +919,9 @@ fn dynamic<R: Read + Seek>(
             I32Eqz,
             If(BlockType::Empty),
         ]);
+        // Canonicalization keys are nominal handles. A descriptor reconstructed
+        // from a class file need not be the singleton held by ConstantDescs.
+        let equals = virtual_call(Builtin::Object, "equals", "(Ljava/lang/Object;)Z", l)?;
         for key in [
             "BSM_NULL_CONSTANT",
             "BSM_ENUM_CONSTANT",
@@ -927,14 +930,57 @@ fn dynamic<R: Read + Seek>(
             c.extend([
                 LocalGet(0),
                 GlobalGet(l.object_constant(OWNER, key).index),
-                RefEq,
+                Call(equals),
                 If(BlockType::Empty),
             ]);
             match key {
-                "BSM_NULL_CONSTANT"=> c.extend([GlobalGet(l.object_constant(OWNER,"NULL").index),Return]),
-                "BSM_ENUM_CONSTANT"=> c.extend([LocalGet(2),LocalGet(1),Call(static_call(receiver,EnumDesc.builtin(),"of","(Ljava/lang/constant/ClassDesc;Ljava/lang/String;)Ljava/lang/Enum$EnumDesc;",l)?),Return]),
-                _=> {
-                    c.extend([LocalGet(2),GlobalGet(l.object_constant(OWNER,"CD_Class").index),Call(virtual_call(ClassDesc.builtin(),"equals","(Ljava/lang/Object;)Z",l)?),If(BlockType::Empty),LocalGet(1),Call(static_call(receiver,ClassDesc.builtin(),"ofDescriptor","(Ljava/lang/String;)Ljava/lang/constant/ClassDesc;",l)?),Return,End]);
+                "BSM_NULL_CONSTANT" => c.extend([
+                    GlobalGet(l.object_constant(OWNER, "NULL").index),
+                    Return,
+                ]),
+                "BSM_ENUM_CONSTANT" => c.extend([
+                    LocalGet(2),
+                    LocalGet(1),
+                    Call(static_call(
+                        receiver,
+                        EnumDesc.builtin(),
+                        "of",
+                        "(Ljava/lang/constant/ClassDesc;Ljava/lang/String;)Ljava/lang/Enum$EnumDesc;",
+                        l,
+                    )?),
+                    Return,
+                ]),
+                _ => {
+                    // A valid constant name need not be a valid type descriptor.
+                    // OpenJDK falls back to the original symbol if parsing fails.
+                    c.extend([
+                        LocalGet(2),
+                        GlobalGet(l.object_constant(OWNER, "CD_Class").index),
+                        Call(equals),
+                        If(BlockType::Empty),
+                        Block(BlockType::Result(PAYLOAD)),
+                        TryTable(
+                            BlockType::Empty,
+                            std::borrow::Cow::Borrowed(&[wasm_encoder::Catch::One {
+                                tag: exceptions::TAG,
+                                label: 0,
+                            }]),
+                        ),
+                        LocalGet(1),
+                        Call(static_call(
+                            receiver,
+                            ClassDesc.builtin(),
+                            "ofDescriptor",
+                            "(Ljava/lang/String;)Ljava/lang/constant/ClassDesc;",
+                            l,
+                        )?),
+                        Return,
+                        End,
+                        Unreachable,
+                        End,
+                        Drop,
+                        End,
+                    ]);
                 }
             }
             c.push(End);

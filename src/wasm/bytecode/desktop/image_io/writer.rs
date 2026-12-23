@@ -5,7 +5,7 @@ use super::*;
 use crate::wasm::bytecode::{collections, documents::field, imagespi::Class as Spi};
 const WRITER: Builtin = Builtin::Desktop(CodecWriter);
 
-pub(super) const ENCODE: &str = "(Ljava/awt/image/RenderedImage;Ljava/lang/String;Ljavax/imageio/stream/ImageOutputStream;Ljavax/imageio/ImageWriteParam;[BI)Z";
+pub(super) const ENCODE: &str = "(Ljava/awt/image/RenderedImage;Ljava/lang/String;Ljavax/imageio/stream/ImageOutputStream;Ljavax/imageio/ImageWriteParam;Ljava/lang/Object;I)Z";
 pub(super) const LOOKUP: &str = "(Ljava/lang/String;)Ljava/util/Iterator;";
 pub(super) const WRITE: &str = "(Ljavax/imageio/metadata/IIOMetadata;Ljavax/imageio/IIOImage;Ljavax/imageio/ImageWriteParam;)V";
 
@@ -81,6 +81,48 @@ pub(super) fn write<R: Read + Seek>(
     field(class, 8, 0, b);
     field(class, 1, 0, b);
     gif::hint(class, l, b)?;
+    // OpenJDK copies the PNG reader's metadata directly. It does not ask
+    // an application-defined IIOMetadata for a standard or native tree.
+    let png = l.classes.load_builtin(Builtin::Desktop(PngMetadata));
+    field(class, 8, 0, b);
+    b.extend([
+        literal("png", l),
+        W::Call(l.string_equals()),
+        W::If(BlockType::Empty),
+        W::LocalGet(2),
+        W::Call(virtual_call(
+            Builtin::ImageSpi(Spi::IIOImage),
+            "getMetadata",
+            "()Ljavax/imageio/metadata/IIOMetadata;",
+            l,
+        )?),
+        W::LocalTee(4),
+        W::RefTestNonNull(HeapType::Concrete(png)),
+        W::If(BlockType::Empty),
+    ]);
+    b.extend([W::LocalGet(4), W::LocalSet(5)]);
+    field(png, 9, 4, b);
+    b.extend([
+        W::I32Const(16),
+        W::I32ShrU,
+        W::I32Const(1),
+        W::I32And,
+        W::LocalSet(gif::MODE),
+        W::LocalGet(3),
+        W::RefIsNull,
+        W::If(BlockType::Empty),
+        W::LocalGet(0),
+        W::Call(virtual_call(
+            WRITER,
+            "getDefaultWriteParam",
+            "()Ljavax/imageio/ImageWriteParam;",
+            l,
+        )?),
+        W::LocalSet(3),
+        W::End,
+        W::End,
+        W::End,
+    ]);
     b.push(W::LocalGet(3));
     // Tag 347 is optional. An empty byte array requests encoder defaults,
     // whereas null keeps each JPEG strip or tile self-contained.
@@ -293,13 +335,26 @@ pub(super) fn options<R: Read + Seek>(
         W::I32Eq,
         W::If(BlockType::Result(ValType::I32)),
     ]);
-    // Slot 5 carries the GIF metadata hint, or 3 for absent metadata.
+    // Slot 5 carries the GIF or PNG interlace hint, or 3 if absent.
     b.push(W::LocalGet(5));
     field(common, 11, 3, b);
     field(common, 11, 3, b);
     b.extend([W::I32Const(3), W::I32Eq, W::Select, W::Else]);
     field(common, 11, 3, b);
-    b.extend([W::I32Const(1), W::I32Eq, W::End]);
+    b.extend([W::I32Const(1), W::I32Eq]);
+    // MODE_COPY_FROM_METADATA uses the reader hint. MODE_DEFAULT and
+    // MODE_DISABLED still take precedence, without modifying the parameter.
+    field(common, 11, 3, b);
+    b.extend([
+        W::I32Const(3),
+        W::I32Eq,
+        W::LocalGet(5),
+        W::I32Const(1),
+        W::I32Eq,
+        W::I32And,
+        W::I32Or,
+        W::End,
+    ]);
     field(common, CODEC_FLAG, 3, b);
     b.extend([W::LocalGet(4), W::RefIsNull, W::I32Eqz]);
     field(common, 12, 3, b);
@@ -308,6 +363,74 @@ pub(super) fn options<R: Read + Seek>(
         array_size: 17,
     });
     b.push(W::LocalSet(scratch));
+    // PNG does not use the TIFF compression ID or tile dimensions. Pass
+    // pHYs in those slots, preserving all source-band and quality options.
+    let png = l.classes.load_builtin(Builtin::Desktop(PngMetadata));
+    b.extend([
+        W::LocalGet(4),
+        W::RefTestNonNull(HeapType::Concrete(png)),
+        W::If(BlockType::Empty),
+    ]);
+    field(png, 9, 4, b);
+    b.extend([W::I32Const(24), W::I32ShrU, W::If(BlockType::Empty)]);
+    for index in 0..3 {
+        b.extend([W::LocalGet(scratch), cast(array), W::I32Const(index)]);
+        if index == 0 {
+            b.push(W::I32Const(0));
+            field(png, 9, 4, b);
+            b.extend([W::I32Const(24), W::I32ShrU, W::I32Sub]);
+        } else {
+            field(png, (9 + index) as u32, 4, b);
+        }
+        b.push(W::ArraySet(array));
+    }
+    b.push(W::End);
+    // Color keys use the PNG writer's unused orientation and JPEG options.
+    // A negative sample count distinguishes them from legacy flags. Never
+    // replace the output image's indexed palette with a metadata palette.
+    field(png, 12, 4, b);
+    b.extend([
+        W::LocalTee(temp),
+        W::RefIsNull,
+        W::I32Eqz,
+        W::If(BlockType::Empty),
+    ]);
+    field(png, 9, 4, b);
+    b.extend([
+        W::I32Const(0xff00),
+        W::I32And,
+        W::I32Const(3 << 8),
+        W::I32Ne,
+        W::If(BlockType::Empty),
+    ]);
+    let sample = |i| {
+        [
+            W::LocalGet(temp),
+            cast(array),
+            W::I32Const(i),
+            W::ArrayGet(array),
+        ]
+    };
+    for slot in [12, 14, 15] {
+        b.extend([W::LocalGet(scratch), cast(array), W::I32Const(slot)]);
+        match slot {
+            12 => {
+                b.push(W::I32Const(0));
+                b.extend(sample(0));
+                b.push(W::I32Sub);
+            }
+            14 => {
+                b.extend(sample(1));
+                b.extend([W::I32Const(16), W::I32Shl]);
+                b.extend(sample(2));
+                b.push(W::I32Or);
+            }
+            _ => b.extend(sample(3)),
+        }
+        b.push(W::ArraySet(array));
+    }
+    // Only TIFF passes a byte array as the encoder's result template.
+    b.extend([W::End, W::End, W::RefNull(NULL_REF), W::LocalSet(4), W::End]);
     write_bands(scratch, count, temp, l, b)?;
     b.push(W::LocalGet(scratch));
     jpeg_options(true, scratch, l, b)?;

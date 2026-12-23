@@ -141,7 +141,14 @@ fn transform<'a>(base: Uri<'a>, child: Option<Uri<'a>>, release: i32) -> Resolut
 
 // Redirect filtering and the next resolution use the raw authority. A
 // derived URI can display a different spelling, e.g. ":080" becomes ":80".
-pub(in crate::runtime_cli::archive) struct RedirectView {
+#[derive(Clone)]
+pub(in crate::runtime_cli::archive) enum RedirectView {
+    Address,
+    ReuseBase,
+    Derived(Arc<DerivedUri>),
+}
+
+pub(in crate::runtime_cli::archive) struct DerivedUri {
     pub text: String,
     pub fields: Fields<String>,
 }
@@ -150,13 +157,13 @@ pub(in crate::runtime_cli::archive) fn resolve_http(
     base: &str,
     location: &str,
     release: i32,
-) -> Option<(String, Option<Arc<RedirectView>>)> {
+) -> Option<(String, RedirectView)> {
     let base_uri = parse(base).ok()?;
     let child = parse(location).ok()?;
     let resolved = transform(base_uri, Some(child), release);
     let uri = match resolved {
-        Resolution::Base => return Some((base.to_owned(), None)),
-        Resolution::Child => return Some((location.to_owned(), None)),
+        Resolution::Base => return Some((base.to_owned(), RedirectView::ReuseBase)),
+        Resolution::Child => return Some((location.to_owned(), RedirectView::Address)),
         Resolution::Derived(uri) => uri,
     };
     let mut address = format!("{}://{}", uri.scheme?, uri.authority?);
@@ -181,10 +188,12 @@ pub(in crate::runtime_cli::archive) fn resolve_http(
             .authority?
             .rsplit_once(':')
             .is_some_and(|(_, port)| port.is_empty() || (port.starts_with('0') && port.len() > 1));
-    let view = needs_view.then(|| {
+    let view = if needs_view {
         let (text, fields) = uri.render(release);
-        Arc::new(RedirectView { text, fields })
-    });
+        RedirectView::Derived(Arc::new(DerivedUri { text, fields }))
+    } else {
+        RedirectView::Address
+    };
     Some((address, view))
 }
 

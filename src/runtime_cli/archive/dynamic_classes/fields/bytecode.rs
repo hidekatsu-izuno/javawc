@@ -8,7 +8,7 @@ use javawc::wasm::dynamic_class::{
     STATIC_ACCESS as STATIC,
 };
 use wasmtime::{
-    Caller, ExternType, Func, Instance, Linker, Module, Rooted, StoreContextMut, Val,
+    Caller, ExternType, Func, Instance, Linker, Rooted, StoreContextMut, Val,
     error::Context,
 };
 
@@ -47,17 +47,14 @@ pub(in crate::runtime_cli::archive::dynamic_classes) struct Failure {
     detail: Option<String>,
 }
 
-pub(in crate::runtime_cli::archive::dynamic_classes) fn bind<T: 'static>(
+pub(in crate::runtime_cli::archive::dynamic_classes) fn bind<'m, T: 'static>(
     mut store: StoreContextMut<'_, T>,
     state: fn(&mut T) -> &mut Runtime,
     wasi: WasiAccess<T>,
     linker: &mut Linker<T>,
-    module: &Module,
+    imports: impl Iterator<Item = wasmtime::ImportType<'m>>,
 ) -> Result<()> {
-    for import in module
-        .imports()
-        .filter(|import| import.module() == dynamic_class::FIELD_MODULE)
-    {
+    for import in imports {
         if linker.try_get_by_import(&mut store, &import)?.is_some() {
             continue;
         }

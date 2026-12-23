@@ -24,6 +24,7 @@ pub(super) use vectors::read as read_vector;
 
 use super::*;
 use crate::java::classfile::MethodRef;
+use crate::wasm::bytecode::desktop::{font, numeric};
 use crate::wasm::bytecode::language::management::rmi::wire::Projection;
 use crate::wasm::bytecode::{collections::Class as Collection, resource::serialization::platform};
 
@@ -79,6 +80,20 @@ pub(super) fn apply<R: Read + Seek>(class: u32, linker: &mut Linker<R>) -> Resul
         W::Return,
         W::End,
     ];
+    // AffineTransform.readObject rebuilds transient state from the matrix.
+    // Invalidate the type cache before installing the serialized coefficients.
+    if builtin == platform::AFFINE {
+        use crate::wasm::bytecode::desktop::AFFINE_TYPE_CACHE;
+        put(class, AFFINE_TYPE_CACHE, INSTANCE, [W::I32Const(-1)], &mut code);
+    }
+    if builtin == platform::DESIGN_METRICS {
+        // The stream contains the context settings, never the live strike.
+        let frc = linker.builtin_instance(Builtin::Desktop(crate::wasm::bytecode::desktop::Class::FontRenderContext));
+        field(class, 1, INSTANCE, &mut code);
+        code.extend([W::LocalTee(STATE), W::RefIsNull, W::If(BlockType::Empty)]);
+        put(class, 1, INSTANCE, [W::StructNewDefault(frc), W::LocalTee(STATE)], &mut code);
+        code.push(W::End);
+    }
     let equals = linker.string_equals();
     for &(name, shape) in descriptor.fields {
         code.extend([
@@ -128,7 +143,32 @@ pub(super) fn apply<R: Read + Seek>(class: u32, linker: &mut Linker<R>) -> Resul
                 [W::LocalGet(STATE)],
                 &mut code,
             );
+        } else if builtin == platform::component::CONTAINER && name == "component" {
+            platform::component::restore_children(INSTANCE, VALUE, STATE, linker, &mut code)?;
+        } else if builtin == platform::component::BASE_CLASS && platform::component::slot(name).is_none() {
+            component_field(class, name, linker, &mut code)?;
+        } else if builtin == platform::layout::FLOW && name == "serialVersionOnStream" {
+            platform::layout::restore_alignment(class, INSTANCE, PRIMITIVE, &mut code);
+        } else if builtin == platform::DESIGN_METRICS && name != "font" {
+            apply_design_metrics(class, name, linker, &mut code);
         } else if let Some(slot) = platform::slot(builtin, name) {
+            if matches!(builtin, platform::component::LABEL | platform::component::BUTTON
+                | platform::component::CHECKBOX | platform::component::GROUP
+                | platform::component::BASE_CLASS | platform::component::CONTAINER | platform::layout::CELL | platform::layout::BORDER
+                | platform::POLYGON | platform::FONT | platform::FONT_METRICS | platform::DESIGN_METRICS | platform::TRANSFORM_ATTRIBUTE | platform::CHARACTER_ATTRIBUTE | numeric::CLASS
+                | crate::wasm::bytecode::desktop::color::CLASS
+                | crate::wasm::bytecode::desktop::color_space::ICC)
+                && matches!(shape.as_bytes()[0], b'L' | b'[')
+            {
+                let target = linker.classes.load(if shape.starts_with('[') {
+                    shape
+                } else {
+                    &shape[1..shape.len() - 1]
+                })?;
+                code.push(W::LocalGet(VALUE));
+                linker.checked_cast(target, STATE, &mut code);
+                code.push(W::LocalSet(VALUE));
+            }
             let value = match shape.as_bytes()[0] {
                 b'L' | b'[' => vec![W::LocalGet(VALUE)],
                 b'Z' => vec![W::LocalGet(PRIMITIVE), W::I64Eqz, W::I32Eqz],
@@ -139,7 +179,32 @@ pub(super) fn apply<R: Read + Seek>(class: u32, linker: &mut Linker<R>) -> Resul
                 b'D' => vec![W::LocalGet(PRIMITIVE), W::F64ReinterpretI64],
                 _ => vec![W::LocalGet(PRIMITIVE), W::I32WrapI64],
             };
-            put(class, slot, INSTANCE, value, &mut code);
+            if builtin == platform::component::ORDER_POLICY
+                || (builtin == platform::component::BASE_CLASS && platform::component::inverted(name)) {
+                put(class, slot, INSTANCE, [W::LocalGet(PRIMITIVE), W::I64Eqz], &mut code);
+            } else if builtin == platform::component::CONTAINER && name == "maxSize" {
+                // New streams also carry maxSize in Component, which takes precedence.
+                field(class, slot, INSTANCE, &mut code);
+                code.extend([W::RefIsNull, W::If(BlockType::Empty)]);
+                put(class, slot, INSTANCE, value, &mut code);
+                code.push(W::End);
+            } else {
+                put(class, slot, INSTANCE, value, &mut code);
+            }
+            if builtin == platform::component::BASE_CLASS && name == "eventMask" {
+                put(class, platform::component::INPUT_DISABLED, INSTANCE,
+                    [W::LocalGet(PRIMITIVE), W::I64Const(4096), W::I64And, W::I64Eqz], &mut code);
+            }
+            // Reference fields follow primitives. The name is the final Font field.
+            if builtin == platform::FONT && name == "name" {
+                font::stream::restore(class, INSTANCE, STATE, linker, &mut code)?;
+            }
+            if builtin == numeric::CLASS && name == "mask" {
+                numeric::restore_mask(class, INSTANCE, &mut code);
+            }
+            if builtin == crate::wasm::bytecode::desktop::color_space::ICC && name == "thisProfile" {
+                crate::wasm::bytecode::desktop::color_space::restore_profile(class, INSTANCE, linker, &mut code)?;
+            }
             // Notification.readObject also restores the transient EventObject source.
             if builtin == platform::NOTIFICATION && name == "source" {
                 use crate::wasm::bytecode::language::management::jmx::notifications::SOURCE;
@@ -151,7 +216,56 @@ pub(super) fn apply<R: Read + Seek>(class: u32, linker: &mut Linker<R>) -> Resul
         code.extend([W::Return, W::End]);
     }
     code.push(W::End);
-    Ok(Body::new([PAYLOAD, ValType::I32, PAYLOAD], code))
+    let mut locals = vec![PAYLOAD, ValType::I32, PAYLOAD];
+    if builtin == platform::component::CONTAINER {
+        locals.extend([ValType::I32, PAYLOAD]);
+    }
+    Ok(Body::new(locals, code))
+}
+
+fn apply_design_metrics<R: Read + Seek>(
+    class: u32,
+    name: &str,
+    linker: &mut Linker<R>,
+    code: &mut Vec<W<'static>>,
+) {
+    use crate::wasm::bytecode::desktop::Class::FontRenderContext;
+    use W::*;
+    let frc = linker.builtin_instance(Builtin::Desktop(FontRenderContext));
+    let flag = [LocalGet(PRIMITIVE), I64Eqz, I32Eqz];
+    // Primitive fields arrive in name order. Older versions discard any
+    // previously read AA flag and retain the default rendering context.
+    match name {
+        "isAntiAliased" => put(frc, 0, STATE, flag, code),
+        "serVersion" => {
+            put(class, 2, INSTANCE, [LocalGet(PRIMITIVE), I32WrapI64], code);
+            field(class, 2, INSTANCE, code);
+            code.extend([I32Const(1), I32Ne, If(BlockType::Empty)]);
+            put(class, 1, INSTANCE, [StructNewDefault(frc)], code);
+            code.push(End);
+        }
+        "usesFractionalMetrics" | "frcTx" => {
+            field(class, 2, INSTANCE, code);
+            code.extend([I32Const(1), I32Eq, If(BlockType::Empty)]);
+            if name == "usesFractionalMetrics" {
+                put(frc, 1, STATE, flag, code);
+            } else {
+                code.extend([LocalGet(VALUE), RefIsNull, I32Eqz, If(BlockType::Empty)]);
+                let tx = linker.classes.load_builtin(platform::AFFINE);
+                code.push(LocalGet(VALUE));
+                linker.checked_cast(tx, STATE, code);
+                code.push(LocalSet(VALUE));
+                field(class, 1, INSTANCE, code);
+                code.push(LocalSet(STATE));
+                let mut transform = Vec::new();
+                font::copy_transform(VALUE, linker, &mut transform);
+                put(frc, 2, STATE, transform, code);
+                code.push(End);
+            }
+            code.push(End);
+        }
+        _ => {} // Strike metrics and caches are recomputed on demand.
+    }
 }
 
 fn apply_throwable<R: Read + Seek>(
@@ -490,4 +604,42 @@ pub(super) fn read_coll_ser<R: Read + Seek>(
         },
         Body::new([PAYLOAD, ValType::I32, PAYLOAD, ValType::I32], code),
     ))
+}
+
+fn component_field<R: Read + Seek>(
+    class: u32, name: &str, linker: &mut Linker<R>, code: &mut Vec<W<'static>>,
+) -> Result<()> {
+    use platform::component::FOCUS_MODE;
+    use W::*;
+    match name {
+        "focusable" => put(class, FOCUS_MODE, INSTANCE,
+            [I32Const(2), I32Const(0), LocalGet(PRIMITIVE), I64Eqz, Select], code),
+        "isFocusTraversableOverridden" => {
+            // Distinguish explicit setFocusable(true) from the default.
+            field(class, FOCUS_MODE, INSTANCE, code);
+            code.extend([I32Eqz, LocalGet(PRIMITIVE), I64Const(2), I64Eq, I32And, If(BlockType::Empty)]);
+            put(class, FOCUS_MODE, INSTANCE, [I32Const(1)], code);
+            code.push(End);
+        }
+        "focusTraversalKeys" => {
+            let sets = linker.classes.load("[Ljava/util/Set;")?;
+            code.extend([LocalGet(VALUE), RefIsNull, I32Eqz, If(BlockType::Empty), LocalGet(VALUE)]);
+            linker.checked_cast(sets, STATE, code);
+            code.push(LocalSet(VALUE));
+            let setter = virtual_call(platform::component::BASE_CLASS, "setFocusTraversalKeys","(ILjava/util/Set;)V", linker)?;
+            let container = linker.classes.load_builtin(platform::component::CONTAINER);
+            for i in 0..4 {
+                if i == 3 {
+                    code.extend([LocalGet(INSTANCE), RefTestNonNull(HeapType::Concrete(container)), If(BlockType::Empty)]);
+                }
+                code.extend([LocalGet(VALUE), cast(sets), ArrayLen, I32Const(i), I32GtU, If(BlockType::Empty),
+                    LocalGet(VALUE), cast(sets), I32Const(i), ArrayGet(sets), LocalTee(STATE), RefIsNull, I32Eqz,
+                    If(BlockType::Empty), LocalGet(INSTANCE), I32Const(i), LocalGet(STATE), Call(setter), End, End]);
+                if i == 3 { code.push(End); }
+            }
+            code.push(End);
+        }
+        _ => {}
+    }
+    Ok(())
 }

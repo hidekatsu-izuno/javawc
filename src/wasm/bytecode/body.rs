@@ -518,6 +518,8 @@ mod tests {
             descriptor: "()V".into(),
             file: None,
             hidden_at_capture: false,
+            app_loader: false,
+            definition: None,
             entry: 17,
             lines: vec![(1, 10), (17, 20), (30, 25), (52, 30), (52, 31), (72, 55)],
         });

@@ -1,5 +1,5 @@
 //! Each layout owns snapshots of constraints, including a private Insets copy.
-//! The final two slots of a stored snapshot link the component and next record.
+//! Internal links to the component and next record are excluded from clones.
 use super::*;
 
 pub(in crate::wasm::bytecode) const MANAGER: Builtin = Builtin::Desktop(GridBagLayout);
@@ -146,7 +146,7 @@ impl Operation {
         if matches!(self, Self::Lookup | Self::Set | Self::Get | Self::Remove) {
             crate::wasm::bytecode::documents::nonnull(1, l, c);
         }
-        let (src, dest) = match self {
+        match self {
             Self::Arrange => unreachable!("handled by the common layout emitter"),
             Self::Delegate(name) => {
                 c.extend([
@@ -205,11 +205,25 @@ impl Operation {
                 return Ok(vec![]);
             }
             Self::Clone => {
+                // Object.clone preserves application subclasses and their fields.
+                point::clone_shape(cell, l, c)?;
+                c.push(LocalSet(1));
+                for slot in [CHILD, LINK_NEXT] {
+                    put(cell, 1, slot, NIL, c);
+                }
+                field(cell, MARGIN, 0, c);
+                c.push(LocalSet(2));
+                crate::wasm::bytecode::documents::nonnull(2, l, c);
                 c.extend([
-                    W::StructNewDefault(l.builtin_instance(CELL)),
-                    W::LocalSet(1),
+                    LocalGet(2),
+                    Call(virtual_call(point::INSETS, "clone", "()Ljava/lang/Object;", l)?),
                 ]);
-                (0, 1)
+                let insets = l.classes.load_builtin(point::INSETS);
+                l.checked_cast(insets, 2, c);
+                c.push(LocalSet(2));
+                put(cell, 1, MARGIN, LocalGet(2), c);
+                c.push(LocalGet(1));
+                Ok(vec![PAYLOAD; 2])
             }
             Self::Set => {
                 crate::wasm::bytecode::documents::nonnull(2, l, c);
@@ -235,32 +249,7 @@ impl Operation {
                 ]);
                 return Ok(vec![PAYLOAD]);
             }
-        };
-        for i in 0..FIELDS.len() as u32 {
-            c.extend([W::LocalGet(dest), cast(cell)]);
-            field(cell, i, src, c);
-            if i == MARGIN {
-                c.extend([
-                    W::RefIsNull,
-                    W::If(BlockType::Result(PAYLOAD)),
-                    NIL,
-                    W::Else,
-                ]);
-                field(cell, i, src, c);
-                c.extend([
-                    W::Call(virtual_call(
-                        point::INSETS,
-                        "clone",
-                        "()Ljava/lang/Object;",
-                        l,
-                    )?),
-                    W::End,
-                ]);
-            }
-            c.push(store(cell, i));
         }
-        c.push(W::LocalGet(dest));
-        Ok(vec![PAYLOAD])
     }
 }
 

@@ -61,7 +61,7 @@ pub(super) fn paint<T>(
             return Ok(());
         }
     }
-    let png = encode(caller, pixels, w, [left, top, right, bottom])?;
+    let png = encode(caller, pixels, w, [left, top, right, bottom], [false; 2])?;
     if (left, top, right, bottom) != (0, 0, w, h) {
         let patch = format!("patch\t{id}\t{w}\t{h}\t{left}\t{top}");
         if output
@@ -82,8 +82,49 @@ pub(super) fn icon<T>(
 ) -> wasmtime::Result<String> {
     let id = id.parse::<u16>().map_err(wasmtime::Error::new)?;
     wasmtime::ensure!(pixels.len(&mut *caller)? == 256, "invalid icon buffer");
-    let png = encode(caller, pixels, 16, [0, 0, 16, 16])?;
+    let png = encode(caller, pixels, 16, [0, 0, 16, 16], [false; 2])?;
     Ok(format!("icon\t{id}\t{}", base64::encode_block(&png)))
+}
+
+pub(super) fn tile<T>(
+    caller: &mut Caller<'_, T>,
+    args: &str,
+    pixels: GuestArray,
+) -> wasmtime::Result<String> {
+    let fields: Vec<_> = args.splitn(9, '\t').collect();
+    let [id, role, width, height, x, y, dx, dy] = fields.as_slice() else {
+        wasmtime::bail!("invalid tile fields");
+    };
+    let id = id.parse::<u16>().map_err(wasmtime::Error::new)?;
+    let role = role.parse::<u8>().map_err(wasmtime::Error::new)?;
+    let (w, h) = (
+        width.parse::<i32>().map_err(wasmtime::Error::new)?,
+        height.parse::<i32>().map_err(wasmtime::Error::new)?,
+    );
+    wasmtime::ensure!(
+        id != 0
+            && role <= 1
+            && (1..=4096).contains(&w)
+            && (1..=4096).contains(&h)
+            && pixels.len(&mut *caller)? == (w * h) as u32,
+        "invalid tile dimensions"
+    );
+    let (x, y, dx, dy) = (
+        x.parse::<f64>().map_err(wasmtime::Error::new)?,
+        y.parse::<f64>().map_err(wasmtime::Error::new)?,
+        dx.parse::<f64>().map_err(wasmtime::Error::new)?,
+        dy.parse::<f64>().map_err(wasmtime::Error::new)?,
+    );
+    if ![x, y, dx, dy].into_iter().all(f64::is_finite) || dx == 0. || dy == 0. {
+        return Ok(format!("tile\t{id}\t{role}"));
+    }
+    let png = encode(caller, pixels, w, [0, 0, w, h], [dx < 0., dy < 0.])?;
+    Ok(format!(
+        "tile\t{id}\t{role}\t{x}\t{y}\t{}\t{}\t{}",
+        dx.abs(),
+        dy.abs(),
+        base64::encode_block(&png)
+    ))
 }
 
 fn encode<T>(
@@ -91,11 +132,20 @@ fn encode<T>(
     pixels: GuestArray,
     w: i32,
     [left, top, right, bottom]: [i32; 4],
+    [flip_x, flip_y]: [bool; 2],
 ) -> wasmtime::Result<Vec<u8>> {
     let mut rgba = Vec::with_capacity(((right - left) * (bottom - top) * 4) as usize);
     let mut line = vec![0; (right - left) as usize];
     for row in top..bottom {
+        let row = if flip_y {
+            bottom - 1 - (row - top)
+        } else {
+            row
+        };
         pixels.copy_i32_range_to_slice(&mut *caller, (row * w + left) as u32, &mut line)?;
+        if flip_x {
+            line.reverse();
+        }
         for pixel in &line {
             let [a, r, g, b] = pixel.to_be_bytes();
             rgba.extend_from_slice(&[r, g, b, a]);

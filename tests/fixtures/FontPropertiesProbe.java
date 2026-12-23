@@ -16,6 +16,11 @@ public class FontPropertiesProbe extends Font {
                 Math.round(tx.getTranslateY() * 1000000));
     }
 
+    static void style(Font f) {
+        System.out.println(f.getStyle() + " " + f.getAttributes().get(TextAttribute.WEIGHT)
+                + " " + f.getAttributes().get(TextAttribute.POSTURE) + " " + f.hasLayoutAttributes());
+    }
+
     public static void main(String[] args) {
         for (String spec : new String[]{null, "Dialog", "Dialog-BOLD-24", "Serif italic 18", "SansSerif-bolditalic-9", "Monospaced-15"}) {
             Font f = Font.decode(spec);
@@ -29,6 +34,17 @@ public class FontPropertiesProbe extends Font {
                     copy.pointSize != f.getSize2D() || !copy.name.equals(f.getName())) throw new AssertionError();
         }
         Font f = new Font("Dialog", Font.PLAIN, 12);
+        for (float value : new float[]{-2, -1, -0.5f, 0, 0.2f, 0.5f, 1, 1.25f, 2, 2.75f, 10, Float.NaN}) {
+            Map<TextAttribute, Object> selection = new HashMap<>();
+            selection.put(TextAttribute.WEIGHT, value);
+            selection.put(TextAttribute.POSTURE, value);
+            Font custom = f.deriveFont(selection);
+            style(custom);
+            style(custom.deriveFont(14f));
+            style(custom.deriveFont(Font.BOLD | Font.ITALIC));
+            style(custom.deriveFont(Collections.singletonMap(TextAttribute.WIDTH, TextAttribute.WIDTH_CONDENSED)));
+            System.out.println(custom.equals(f) + " " + custom.equals(new FontPropertiesProbe(custom)));
+        }
         System.out.println(f.deriveFont(Font.BOLD));
         System.out.println(f.deriveFont(Font.ITALIC, 14.5f).getSize());
         AffineTransform t = AffineTransform.getScaleInstance(2, 3);

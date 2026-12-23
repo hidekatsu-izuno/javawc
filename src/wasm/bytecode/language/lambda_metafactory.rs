@@ -145,6 +145,21 @@ fn emit_metafactory<R: Read + Seek>(
     Ok(vec![])
 }
 
+fn check_group_count<R: Read + Seek>(
+    count: u32,
+    linker: &mut Linker<R>,
+    code: &mut Vec<W<'static>>,
+) {
+    code.push(W::LocalSet(count));
+    if linker.classes.target_release() < 17 {
+        // Older metafactories created an array before copying the group.
+        arrays::check_length(count, linker.throw_negative_array_size(), code);
+    } else {
+        code.extend([W::LocalGet(count), W::I32Const(0), W::I32LtS]);
+        reject_iae("negative argument count", linker, code);
+    }
+}
+
 /// Extract `args[pos]` checking bounds and type `expected`, storing in `dest` and advancing `pos`.
 fn extract_arg<R: Read + Seek>(
     args: u32,
@@ -412,6 +427,12 @@ fn emit_alt_metafactory<R: Read + Seek>(
         W::LocalSet(IFACE_COUNT),
     ]);
 
+    let assignable = virtual_call(
+        Builtin::Class,
+        "isAssignableFrom",
+        "(Ljava/lang/Class;)Z",
+        linker,
+    )?;
     // Parse FLAG_MARKERS
     code.extend([
         W::LocalGet(FLAGS),
@@ -421,8 +442,7 @@ fn emit_alt_metafactory<R: Read + Seek>(
     ]);
     extract_arg(3, POS, LEN, int_cls, TEMP, storage, linker, code);
     field(int_cls, 0, TEMP, code);
-    code.extend([W::LocalTee(COUNT), W::I32Const(0), W::I32LtS]);
-    reject_iae("negative marker count", linker, code);
+    check_group_count(COUNT, linker, code);
     code.extend([
         W::I32Const(0),
         W::LocalSet(IDX),
@@ -437,7 +457,16 @@ fn emit_alt_metafactory<R: Read + Seek>(
     code.extend([W::LocalGet(TEMP), W::Call(is_iface), W::I32Eqz]);
     reject_lce("Marker is not an interface", linker, code);
     // Deduplicate against existing IFACES[0..IFACE_COUNT]
-    emit_append_unique_iface(IFACES, IFACE_COUNT, TEMP, J, DUP, class_array, code);
+    emit_append_unique_iface(
+        IFACES,
+        IFACE_COUNT,
+        TEMP,
+        J,
+        DUP,
+        class_array,
+        W::RefEq,
+        code,
+    );
     code.extend([
         W::LocalGet(IDX),
         W::I32Const(1),
@@ -458,7 +487,17 @@ fn emit_alt_metafactory<R: Read + Seek>(
         W::Call(linker.class_mirror(serializable).1),
         W::LocalSet(TEMP),
     ]);
-    emit_append_unique_iface(IFACES, IFACE_COUNT, TEMP, J, DUP, class_array, code);
+    // A marker or the functional interface may already extend Serializable.
+    emit_append_unique_iface(
+        IFACES,
+        IFACE_COUNT,
+        TEMP,
+        J,
+        DUP,
+        class_array,
+        W::Call(assignable),
+        code,
+    );
     code.push(W::End);
 
     // Keep the bridge slice for descriptor validation after parsing.
@@ -471,8 +510,7 @@ fn emit_alt_metafactory<R: Read + Seek>(
     ]);
     extract_arg(3, POS, LEN, int_cls, TEMP, storage, linker, code);
     field(int_cls, 0, TEMP, code);
-    code.extend([W::LocalTee(COUNT), W::I32Const(0), W::I32LtS]);
-    reject_iae("negative bridge count", linker, code);
+    check_group_count(COUNT, linker, code);
     code.extend([
         W::LocalGet(COUNT),
         W::LocalGet(LEN),
@@ -480,7 +518,7 @@ fn emit_alt_metafactory<R: Read + Seek>(
         W::I32Sub,
         W::I32GtU,
     ]);
-    reject_iae("missing bridge argument", linker, code);
+    reject_iae("missing argument", linker, code);
     code.extend([
         W::LocalGet(COUNT),
         W::If(BlockType::Empty),
@@ -524,8 +562,10 @@ fn emit_alt_metafactory<R: Read + Seek>(
         W::End,
     ]);
 
-    code.extend([W::LocalGet(POS), W::LocalGet(LEN), W::I32Ne]);
-    reject_iae("too many arguments", linker, code);
+    if linker.classes.target_release() >= 17 {
+        code.extend([W::LocalGet(POS), W::LocalGet(LEN), W::I32Ne]);
+        reject_iae("too many arguments", linker, code);
+    }
 
     let index_of = virtual_call(Builtin::String, "indexOf", "(I)I", linker)?;
     code.extend([
@@ -594,12 +634,6 @@ fn emit_alt_metafactory<R: Read + Seek>(
         method_type::BUILTIN,
         "parameterType",
         "(I)Ljava/lang/Class;",
-        linker,
-    )?;
-    let assignable = virtual_call(
-        Builtin::Class,
-        "isAssignableFrom",
-        "(Ljava/lang/Class;)Z",
         linker,
     )?;
     code.extend([
@@ -992,6 +1026,7 @@ fn emit_append_unique_iface(
     j: u32,
     dup: u32,
     class_array: u32,
+    matches: W<'static>,
     code: &mut Vec<W<'static>>,
 ) {
     code.extend([
@@ -1005,12 +1040,12 @@ fn emit_append_unique_iface(
         W::LocalGet(count),
         W::I32GeU,
         W::BrIf(1),
+        W::LocalGet(candidate),
         W::LocalGet(ifaces),
         cast(class_array),
         W::LocalGet(j),
         W::ArrayGet(class_array),
-        W::LocalGet(candidate),
-        W::RefEq,
+        matches,
         W::If(BlockType::Empty),
         W::I32Const(1),
         W::LocalSet(dup),

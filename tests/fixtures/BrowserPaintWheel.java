@@ -4,6 +4,8 @@ import java.awt.*;
 import java.awt.event.*;
 import java.awt.image.*;
 import java.awt.font.*;
+import java.awt.geom.PathIterator;
+import java.io.*;
 import java.text.AttributedString;
 
 public class BrowserPaintWheel {
@@ -157,7 +159,38 @@ public class BrowserPaintWheel {
         if (failure[0] != ImageObserver.ERROR) throw new AssertionError("decode error");
     }
 
-    public static void main(String[] args) throws java.io.IOException {
+    private static void checkPolygon() throws IOException, ClassNotFoundException {
+        Polygon triangle = new Polygon(new int[]{0, 4, 0}, new int[]{0, 0, 12}, 3);
+        triangle.getBounds();
+        triangle.xpoints[1] = 12;
+        ByteArrayOutputStream bytes = new ByteArrayOutputStream();
+        try (ObjectOutputStream out = new ObjectOutputStream(bytes)) {
+            out.writeObject(triangle);
+            out.writeObject(triangle.xpoints);
+        }
+        try (ObjectInputStream in = new ObjectInputStream(new ByteArrayInputStream(bytes.toByteArray()))) {
+            Polygon p = (Polygon) in.readObject();
+            if (p.xpoints != in.readObject() || p.contains(6, 2))
+                throw new AssertionError("polygon stream");
+            p.invalidate();
+            PathIterator it = p.getPathIterator(null);
+            p.translate(1, 2);
+            double[] xy = new double[2];
+            if (!p.contains(7, 4) || it.currentSegment(xy) != PathIterator.SEG_MOVETO
+                    || xy[0] != 1 || xy[1] != 2)
+                throw new AssertionError("polygon geometry");
+            BufferedImage image = new BufferedImage(16, 16, BufferedImage.TYPE_INT_ARGB);
+            Graphics2D g = image.createGraphics();
+            g.setColor(Color.RED);
+            g.fill(p);
+            g.dispose();
+            if (image.getRGB(7, 4) != Color.RED.getRGB() || image.getRGB(14, 14) != 0)
+                throw new AssertionError("polygon fill");
+        }
+    }
+
+    public static void main(String[] args) throws Exception {
+        checkPolygon();
         checkFirstFrame();
         checkDecodedImage();
         checkAnimatedImage();

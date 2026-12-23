@@ -11,7 +11,11 @@ use std::{
 };
 mod metadata;
 mod pom;
+mod tree;
+pub(super) use tree::tree;
+mod updates;
 mod version;
+pub(super) use updates::Updates;
 
 #[derive(Default, Serialize, Deserialize, PartialEq)]
 #[serde(deny_unknown_fields)]
@@ -74,7 +78,7 @@ impl Dependency {
         })
     }
 
-    fn identity(&self, key: &str) -> String {
+    pub(super) fn identity(&self, key: &str) -> String {
         format!(
             "{key}:{}:{}",
             self.kind.as_deref().unwrap_or("jar"),
@@ -199,7 +203,12 @@ impl Resolver {
         Ok(managed)
     }
 
-    fn resolve(&mut self, deps: Dependencies, management: &Dependencies) -> Result<Paths> {
+    fn resolve(
+        &mut self,
+        deps: Dependencies,
+        management: &Dependencies,
+        mut tree: Option<&mut tree::Tree>,
+    ) -> Result<Paths> {
         // A later path can impose a hard range on an earlier selection.
         // Rewalk the graph if it changes, discarding dependencies reachable
         // only from the superseded POM. Do not download JARs until stable.
@@ -210,6 +219,9 @@ impl Resolver {
                 visited.insert(known.clone()),
                 "inconsistent Maven dependency ranges"
             );
+            if let Some(nodes) = tree.as_deref_mut() {
+                nodes.clear();
+            }
             let managed = self.management(management)?;
             let mut pending = Vec::new();
             let mut queue = VecDeque::new();
@@ -259,7 +271,10 @@ impl Resolver {
                 let model = self
                     .model(&key, &version)
                     .with_context(|| via.join(" -> "))?;
-                if ext == "jar" {
+                if let Some(nodes) = tree.as_deref_mut() {
+                    nodes.push((order.clone(), tree::label(&key, &version, &dep)));
+                }
+                if ext == "jar" && (tree.is_none() || self.locked) {
                     pending.push((
                         order.clone(),
                         key,
@@ -322,6 +337,29 @@ pub(super) fn resolve(
     locked: bool,
     offline: bool,
 ) -> Result<Paths> {
+    let (paths, update) = prepare(
+        root,
+        repositories,
+        deps,
+        management,
+        lock_name,
+        locked,
+        offline,
+        None,
+    )?;
+    if let Some(file) = update {
+        file.persist(root.join(lock_name))?;
+    }
+    Ok(paths)
+}
+
+fn open(
+    root: &Path,
+    repositories: Option<Vec<String>>,
+    lock_name: &str,
+    locked: bool,
+    offline: bool,
+) -> Result<Resolver> {
     let lock = root.join(lock_name);
     let previous = match fs::read(&lock) {
         Ok(bytes) => {
@@ -356,7 +394,7 @@ pub(super) fn resolve(
         .or_else(|| env::home_dir().map(|p| p.join(".cache")))
         .context("missing cache directory")?
         .join("javawc/maven");
-    let mut resolver = Resolver {
+    let resolver = Resolver {
         root: root.to_owned(),
         repositories,
         cache,
@@ -371,13 +409,57 @@ pub(super) fn resolve(
     if offline && locked {
         resolver.check_offline_lock(lock_name)?;
     }
-    let paths = resolver.resolve(deps, management)?;
+    Ok(resolver)
+}
+
+// A bare coordinate follows dependencyManagement before consulting repository metadata.
+pub(super) fn default_version(
+    root: &Path,
+    repositories: Option<Vec<String>>,
+    management: &Dependencies,
+    key: &str,
+    offline: bool,
+) -> Result<Option<String>> {
+    let mut resolver = open(root, repositories, "jwc.lock", false, offline)?;
+    if resolver
+        .management(management)?
+        .contains_key(&Dependency::default().identity(key))
+    {
+        return Ok(None);
+    }
+    resolver
+        .release(key)?
+        .with_context(|| format!("no release metadata for {key}, specify {key}:version"))
+        .map(Some)
+}
+
+pub(super) fn prepare(
+    root: &Path,
+    repositories: Option<Vec<String>>,
+    deps: Dependencies,
+    management: &Dependencies,
+    lock_name: &str,
+    locked: bool,
+    offline: bool,
+    updates: Option<&Updates>,
+) -> Result<(Paths, Option<tempfile::NamedTempFile>)> {
+    let lock = root.join(lock_name);
+    let mut resolver = open(root, repositories, lock_name, locked, offline)?;
+    let original = updates.map(|plan| {
+        let original = resolver.previous.versions.clone();
+        plan.apply(lock_name, &mut resolver.previous.versions);
+        original
+    });
+    let paths = resolver.resolve(deps, management, None)?;
+    if let Some(original) = original {
+        resolver.previous.versions = original;
+    }
     if !lock.exists() || resolver.previous != resolver.next {
-        ensure!(!locked, "jwc.lock needs an update");
+        ensure!(!locked, "{lock_name} needs an update");
         let mut file = tempfile::NamedTempFile::new_in(root)?;
         serde_json::to_writer_pretty(&mut file, &resolver.next)?;
         writeln!(file)?;
-        file.persist(lock)?;
+        return Ok((paths, Some(file)));
     }
-    Ok(paths)
+    Ok((paths, None))
 }

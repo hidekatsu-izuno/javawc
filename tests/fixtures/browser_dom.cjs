@@ -11,6 +11,9 @@ const [, , cli, work] = process.argv;
 async function controls(page) {
   const role = (role, name) => page.getByRole(role, { name, exact: true });
   const expect = text => page.getByText(text, { exact: true }).waitFor();
+  const alignment = text => page.getByText(text, { exact: true }).evaluate(el => getComputedStyle(el).textAlign);
+  assert.equal(await alignment("Waiting"), "right");
+  assert.ok(await role("radio", "A").isChecked());
   await role("combobox", "Color").selectOption({ label: "Blue" });
   await expect("Blue 1");
   await role("listbox", "Items").selectOption([{ label: "First" }, { label: "Second" }]);
@@ -23,6 +26,8 @@ async function controls(page) {
   await expect("Activate Second 1 1");
   await role("radio", "B").check();
   await expect("B false");
+  assert.equal(await alignment("B false"), "center");
+  assert.ok(!(await role("radio", "A").isChecked()));
   const area = role("textbox", "Notes");
   assert.equal(await area.evaluate(e => e.cols), 18);
   assert.deepEqual(await area.evaluate(e => [e.selectionStart, e.selectionEnd, e.readOnly]), [1, 4, false]);
@@ -439,6 +444,12 @@ async function actions(page) {
 }
 
 async function styles(page) {
+  // The status label can precede the controls it describes in a snapshot.
+  // Wait for the client to reconcile the entire frame, including removals.
+  const rendered = async status => {
+    await status.waitFor();
+    await page.waitForFunction(() => ready && seen.size === 0);
+  };
   const icon = page.locator("section > header > img");
   const iconPixel = () => icon.evaluate(async img => {
     await img.decode();
@@ -462,10 +473,10 @@ async function styles(page) {
   assert.deepEqual(await appearance(), ["pointer", "rgb(12, 34, 56)", "rgb(210, 230, 250)", "monospace", "20px", "700"]);
   const width = Math.round((await sample.boundingBox()).width);
   await measure.click();
-  await page.getByText(new RegExp("^Width " + width + " height [1-9][0-9]*$")).waitFor();
+  await rendered(page.getByText(new RegExp("^Width " + width + " height [1-9][0-9]*$")));
   assert.deepEqual(await iconPixel(), ["", 16, 16, 255, 0, 0, 255]);
   await measure.click();
-  await page.getByText("Cleared").waitFor();
+  await rendered(page.getByText("Cleared"));
   await icon.waitFor({state: "detached"});
   assert.equal((await appearance())[0], "crosshair");
   assert.notEqual((await appearance())[4], "20px");
@@ -473,7 +484,7 @@ async function styles(page) {
   const checkbox = page.getByRole("checkbox", {name: "Enabled"});
   const label = page.locator("main span[id]").filter({hasText: "JavaWC"});
   await transform.click();
-  await page.getByText(/^Scaled /).waitFor();
+  await rendered(page.getByText(/^Scaled /));
   const metrics = (await page.getByText(/^Scaled /).textContent()).split(" ").slice(1).map(Number);
   assert.equal(metrics[0], Math.round((await label.boundingBox()).width));
   // Six characters at 20px gain 2.5px each before the horizontal scale.
@@ -488,6 +499,13 @@ async function styles(page) {
   assert.equal(matrix[0], 0.5);
   assert.ok(Math.abs(matrix[1] - 2 / 3) < 0.00001);
   assert.deepEqual(matrix.slice(2), [-7.5, "none"]);
+  const inkColors = el => {
+    const css = getComputedStyle(el);
+    return [css.color, css.backgroundColor];
+  };
+  const blue = "rgb(0, 0, 255)", yellow = "rgb(255, 255, 0)";
+  assert.deepEqual(await transform.locator("span > span > span").first().evaluate(inkColors), [blue, yellow]);
+  assert.notEqual((await transform.evaluate(inkColors))[1], yellow);
   const lines = () => transform.locator("span").evaluateAll(spans =>
     spans.map(el => getComputedStyle(el)).filter(css => css.textDecorationLine !== "none")
       .map(css => [css.textDecorationLine, css.textDecorationStyle]));
@@ -496,7 +514,7 @@ async function styles(page) {
   assert.ok(await checkbox.isChecked());
   assert.deepEqual(await lines(), [["line-through", "solid"], ["underline", "dashed"]]);
   await transform.click();
-  await page.getByText("Restored").waitFor();
+  await rendered(page.getByText("Restored"));
   assert.equal(await transform.locator("span").count(), 0);
   assert.equal(await transform.evaluate(el => getComputedStyle(el).letterSpacing), "normal");
   assert.equal(Math.round((await label.boundingBox()).width), width);
@@ -508,7 +526,7 @@ async function styles(page) {
   for (const mode of [1, 2, 3, 4, 5, 0]) {
     await shape.click();
     const status = page.getByText(new RegExp("^Features " + mode + " width "));
-    await status.waitFor();
+    await rendered(status);
     const [kerning, ligatures, advance] = await example.evaluate(el => {
       const css = getComputedStyle(el);
       return [css.fontKerning, css.fontVariantLigatures, el.getBoundingClientRect().width];
@@ -531,11 +549,22 @@ async function styles(page) {
   }
 
   const linesButton = page.getByRole("button", {name: "Underline", exact: true});
+  await example.evaluate(el => {
+    el.fontResets = 0;
+    el.fontObserver = new MutationObserver(records => {
+      for (const record of records) {
+        if (!record.oldValue?.includes("font-size: 32px")) el.fontResets++;
+      }
+    });
+    el.fontObserver.observe(el, {attributeFilter: ["style"], attributeOldValue: true});
+  });
   const patterns = [["10"], ["10", "01"], ["11110000"]];
   for (let index = 0; index < patterns.length; index++) {
     await linesButton.click();
-    await page.getByText("Underline " + (index + 1), {exact: true}).waitFor();
-    const run = example.locator("[data-underline]");
+    await rendered(page.getByText("Underline " + (index + 1), {exact: true}));
+    const pattern = ["dotted", "gray", "dashed"][index];
+    const run = example.locator(`[data-underline="${pattern}"]`);
+    await run.waitFor();
     assert.equal((await example.boundingBox()).width, widths[0]);
     // Inspect the actual painted rows, including the phase of the two
     // staggered rows of UNDERLINE_LOW_GRAY. Ignore fractional edge pixels.
@@ -570,7 +599,119 @@ async function styles(page) {
     }
   }
   await linesButton.click();
-  await page.getByText("Underline 0", {exact: true}).waitFor();
+  await rendered(page.getByText("Underline 0", {exact: true}));
+  await example.locator("[data-underline]").waitFor({state: "detached"});
+  assert.equal(await example.evaluate(el => {
+    el.fontObserver.disconnect();
+    return el.fontResets;
+  }), 0);
+  assert.equal(await example.locator("span").count(), 0);
+
+  const colors = page.getByRole("button", {name: "Colors", exact: true});
+  const original = await example.evaluate(inkColors);
+  const palette = [[blue, yellow], [yellow, blue], ["rgb(0, 0, 0)", yellow],
+    ["rgb(255, 255, 255)", "rgb(12, 34, 56)"], ["rgba(40, 60, 80, 0.5)", "rgba(0, 0, 0, 0)"]];
+  for (const [index, expected] of palette.entries()) {
+    await colors.click();
+    await rendered(page.getByText("Colors " + (index + 1), {exact: true}));
+    assert.deepEqual(await example.locator("span").evaluate(inkColors), expected);
+    assert.deepEqual(await example.evaluate(inkColors), original);
+    assert.equal((await example.boundingBox()).width, widths[0]);
+  }
+  async function captionPixels(mode) {
+    await colors.click();
+    await rendered(page.getByText("Colors " + mode, {exact: true}));
+    assert.equal((await example.boundingBox()).width, widths[0]);
+    const run = example.locator(mode === 6 || mode === 13 ? ".caption-ink" : ".caption-fill");
+    if (mode >= 10) await run.evaluate(async el => {
+      const image = new Image();
+      image.src = getComputedStyle(el).backgroundImage.slice(5, -2);
+      await image.decode();
+      if (image.width !== 2 || image.height !== 2) throw new Error("tile subimage");
+    });
+    return samplePaint(run);
+  }
+  async function samplePaint(run) {
+    const png = await run.screenshot({scale: "css"});
+    return page.evaluate(async data => {
+      const img = new Image();
+      img.src = "data:image/png;base64," + data;
+      await img.decode();
+      const canvas = document.createElement("canvas");
+      canvas.width = img.width;
+      canvas.height = img.height;
+      const ctx = canvas.getContext("2d");
+      ctx.drawImage(img, 0, 0);
+      const redMinusBlue = (x, y) => {
+        const pixel = ctx.getImageData(x, y, 1, 1).data;
+        return pixel[0] - pixel[2];
+      };
+      // Sample a background row and the strongest ink near each end.
+      let left = 0, right = 0;
+      for (let y = 0; y < img.height; y++) {
+        for (let x = 0; x < 24; x++) left = Math.max(left, redMinusBlue(x, y));
+        for (let x = 96; x < img.width; x++) right = Math.min(right, redMinusBlue(x, y));
+      }
+      const rgb = x => [...ctx.getImageData(x, 3, 1, 1).data].slice(0, 3);
+      return {left, right, row: [1, 32, 64, 96].map(x => redMinusBlue(x, 3)),
+        samples: [1, 16, 32, 66, 96].map(rgb)};
+    }, png.toString("base64"));
+  }
+  const gradientInk = await captionPixels(6);
+  assert.ok(gradientInk.left > 200 && gradientInk.right < -200, JSON.stringify(gradientInk));
+  const glyphs = example.locator(".caption-ink");
+  await page.emulateMedia({forcedColors: "active"});
+  assert.equal(await glyphs.evaluate(el => getComputedStyle(el).backgroundImage), "none");
+  assert.notEqual((await glyphs.evaluate(inkColors))[0], "rgba(0, 0, 0, 0)");
+  await page.emulateMedia({forcedColors: "none"});
+  const reflected = await captionPixels(7);
+  assert.ok(reflected.row.every((v, i) => (i % 2 ? -v : v) > 200), JSON.stringify(reflected));
+  const diagonal = await captionPixels(8);
+  assert.ok(diagonal.row[0] < -200 && diagonal.row[3] > 200, JSON.stringify(diagonal));
+  await colors.click();
+  await rendered(page.getByText("Colors 9", {exact: true}));
+  assert.equal((await example.locator("span").evaluate(inkColors))[1], yellow);
+  const tile = await captionPixels(10);
+  assert.ok(tile.row.every((v, i) => (i % 2 ? v : -v) > 200), JSON.stringify(tile));
+  const updated = await captionPixels(11);
+  assert.ok(updated.row[1] > 110 && updated.row[1] < 145, JSON.stringify(updated));
+  const reversed = await captionPixels(12);
+  assert.ok(reversed.row.every((v, i) => (i % 2 ? -v : v) > 200), JSON.stringify(reversed));
+  const tiledInk = await captionPixels(13);
+  assert.ok(tiledInk.left > 200 && tiledInk.right < -200, JSON.stringify(tiledInk));
+  await colors.click();
+  await rendered(page.getByText("Colors 0", {exact: true}));
+  assert.equal(await example.locator("span").count(), 0);
+  assert.deepEqual(await example.evaluate(inkColors), original);
+
+  const shades = page.getByRole("button", {name: "Shades"});
+  for (const mode of [1, 2, 3, 4, 5, 0]) {
+    await shades.click();
+    await rendered(page.getByText("Shades " + mode, {exact: true}));
+    assert.equal((await example.boundingBox()).width, widths[0]);
+    if (!mode) break;
+    const run = example.locator(mode === 5 ? ".caption-ink" : ".caption-fill");
+    await run.evaluate(async el => {
+      const image = new Image();
+      image.src = getComputedStyle(el).backgroundImage.slice(5, -2);
+      await image.decode();
+    });
+    const {left, right, samples} = await samplePaint(run);
+    if (mode === 5) {
+      assert.ok(left > 175 && right < -200);
+      continue;
+    }
+    const [start, middle, center, end, next] = samples;
+    const details = JSON.stringify(samples);
+    if (mode === 4) {
+      assert.ok(start[2] > 210 && center[0] > 210 && end[2] > 230, details);
+    } else {
+      assert.ok(start[0] > 210 && center[1] > 210, details);
+      assert.ok(mode === 3 ? end[0] > 210 : end[2] > 210, details);
+      assert.ok(mode === 1 ? next[2] > 230 : next[1] > 210, details);
+      if (mode === 2) assert.ok(middle[0] > 160 && middle[1] > 160, details);
+    }
+  }
   assert.equal(await example.locator("span").count(), 0);
 }
 

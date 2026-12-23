@@ -15,12 +15,25 @@ pub struct Frame {
     // table. This keeps both coordinates together across Wasm rewrites.
     pub sites: Vec<(i32, i32)>,
     pub hidden_at_capture: bool,
+    /// A parent-defined method in a deployment with an unnamed child loader.
+    pub app_loader: bool,
+    /// Runtime definition identity, including the defining loader.
+    pub definition: Option<i32>,
     /// The first offset after generated method entry checks.
     pub entry: usize,
     pub lines: Vec<(usize, i32)>,
 }
 
 pub type Frames = BTreeMap<u32, Frame>;
+
+/// A package may contribute methods to both the main image and a split library.
+pub(crate) fn traced_packages(frames: &Frames) -> BTreeSet<&str> {
+    frames
+        .values()
+        .filter_map(|frame| frame.class.rsplit_once('.').map(|(package, _)| package))
+        .collect()
+}
+
 /// One Wasm function can implement several Java frames, including a native
 /// entry point and its public overload. Keep these independent of the
 /// application class loader and bytecode line table.
@@ -42,6 +55,9 @@ pub type PlatformFrames = BTreeMap<u32, Vec<PlatformFrame>>;
 /// separately so ordinary target exceptions never acquire initializer frames.
 #[derive(Default, serde::Serialize, serde::Deserialize)]
 pub struct InitializationFrames {
+    /// Named application modules by package.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub packages: BTreeMap<String, (String, Option<String>)>,
     /// Stop at the server adapter when collecting an in-process RMI trace.
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     pub remote_calls: BTreeSet<u32>,
@@ -63,76 +79,26 @@ pub struct InitializationFrames {
     pub chains: Vec<Vec<PlatformFrame>>,
 }
 
+// Captured application frames show module versions but suppress the
+// built-in loader name. Explicitly constructed elements display both.
+pub const SHOW_VERSION: i32 = 1;
+pub const SHOW_LOADER: i32 = 2;
+pub const RETAIN_CLASS_REFERENCE: i32 = 1;
+pub const FRAME_CLASS: u32 = 4;
+
 pub struct TraceMap {
     pub initialization: InitializationFrames,
     pub platform: PlatformFrames,
     pub loader: Option<String>,
     pub frames: Frames,
 }
-#[derive(serde::Deserialize)]
-struct EncodedFrame(
-    String,
-    String,
-    Option<String>,
-    bool,
-    usize,
-    Vec<(usize, i32)>,
-    #[serde(default)] String,
-    #[serde(default)] Vec<(i32, i32)>,
-);
 
 mod packed;
 pub(crate) use packed::encode;
 
 pub fn decode(bytes: &[u8]) -> Result<TraceMap> {
-    if let Some(payload) = bytes.strip_prefix(packed::MAGIC) {
-        return packed::decode(payload);
-    }
-    // Older archives store the whole map as a JSON tuple.
-    #[derive(serde::Deserialize)]
-    struct EncodedMap(
-        Option<String>,
-        BTreeMap<u32, EncodedFrame>,
-        #[serde(default)] PlatformFrames,
-        #[serde(default)] InitializationFrames,
-    );
-    let EncodedMap(loader, entries, platform, initialization) = serde_json::from_slice(bytes)?;
-    let frames = entries
-        .into_iter()
-        .map(
-            |(
-                index,
-                EncodedFrame(
-                    class,
-                    method,
-                    file,
-                    hidden_at_capture,
-                    entry,
-                    lines,
-                    descriptor,
-                    sites,
-                ),
-            )| {
-                (
-                    index,
-                    Frame {
-                        class,
-                        method,
-                        file,
-                        descriptor,
-                        sites,
-                        hidden_at_capture,
-                        entry,
-                        lines,
-                    },
-                )
-            },
-        )
-        .collect();
-    Ok(TraceMap {
-        initialization,
-        loader,
-        frames,
-        platform,
-    })
+    let payload = bytes
+        .strip_prefix(packed::MAGIC)
+        .ok_or_else(|| anyhow::anyhow!("invalid Java stack trace section header"))?;
+    packed::decode(payload)
 }

@@ -26,6 +26,7 @@ const EXECUTING: u32 = 24;
 const METADATA: u32 = 25;
 const QUOTE: u32 = 26;
 const CONFLICTS: u32 = 27;
+const INSERT_SQL: u32 = 28;
 const DRIVER: &str = "java/sql/DatabaseMetaData";
 
 type Code = Vec<W<'static>>;
@@ -343,6 +344,19 @@ fn write<R: Read + Seek>(class: u32, array: u32, l: &mut Linker<R>, c: &mut Code
         W::I32Eqz,
         W::I32And,
         W::LocalSet(UPDATED),
+        // Every insert in this acceptChanges call supplies the same columns.
+        // Share only the immutable SQL, keeping statement lifetime per row.
+        W::Block(EMPTY),
+        W::LocalGet(FLAGS_NOW),
+        W::I32Const(1),
+        W::I32And,
+        W::If(EMPTY),
+        W::LocalGet(INSERT_SQL),
+        W::LocalTee(TEXT),
+        W::RefIsNull,
+        W::I32Eqz,
+        W::BrIf(1),
+        W::End,
         W::LocalGet(DELETED),
         W::If(BlockType::Result(PAYLOAD)),
         literal("DELETE FROM ", l),
@@ -420,6 +434,7 @@ fn write<R: Read + Seek>(class: u32, array: u32, l: &mut Linker<R>, c: &mut Code
         W::LocalGet(MARKERS),
         literal(")", l),
         W::Call(l.concatenate_strings(3)),
+        W::LocalTee(INSERT_SQL),
         W::LocalSet(TEXT),
         W::Else,
     ]);
@@ -449,6 +464,7 @@ fn write<R: Read + Seek>(class: u32, array: u32, l: &mut Linker<R>, c: &mut Code
     ]);
     end(COL, c);
     c.extend([
+        W::End,
         W::End,
         W::LocalGet(DB),
         W::LocalGet(TEXT),
@@ -769,6 +785,6 @@ pub(super) fn emit<R: Read + Seek>(
     cursor::notify(class, "notifyRowSetChanged", l, c)?;
     Ok(vec![
         PAYLOAD, PAYLOAD, PAYLOAD, PAYLOAD, PAYLOAD, I, I, PAYLOAD, PAYLOAD, PAYLOAD, PAYLOAD,
-        PAYLOAD, PAYLOAD, I, I, I, I, I, I, PAYLOAD, I, I, I, PAYLOAD, PAYLOAD, PAYLOAD,
+        PAYLOAD, PAYLOAD, I, I, I, I, I, I, PAYLOAD, I, I, I, PAYLOAD, PAYLOAD, PAYLOAD, PAYLOAD,
     ])
 }

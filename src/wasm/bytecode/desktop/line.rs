@@ -459,6 +459,18 @@ fn read<R: Read + Seek>(
         }
         c.push(W::ArraySet(array));
     }
+    transform_pair(class, float, l, c)?;
+    rectangle::get(class, 0, 2, c);
+    Ok(())
+}
+
+// Line and polygon iterators both retain their transform in slot 1.
+pub(super) fn transform_pair<R: Read + Seek>(
+    class: u32,
+    float: bool,
+    l: &mut Linker<R>,
+    c: &mut Vec<W<'static>>,
+) -> Result<()> {
     rectangle::get(class, 0, 1, c);
     c.extend([W::RefIsNull, W::I32Eqz, W::If(BlockType::Empty)]);
     rectangle::get(class, 0, 1, c);
@@ -477,6 +489,5 @@ fn read<R: Read + Seek>(
         )?),
         W::End,
     ]);
-    rectangle::get(class, 0, 2, c);
     Ok(())
 }

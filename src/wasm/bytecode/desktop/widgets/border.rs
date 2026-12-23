@@ -15,6 +15,21 @@ const FIRST_LINE: u32 = 7;
 const LAST_LINE: u32 = 8;
 const FIRST_ITEM: u32 = 9;
 const LAST_ITEM: u32 = 10;
+pub(super) fn serial_slot(name: &str) -> Option<u32> {
+    Some(match name {
+        "center" => CENTER,
+        "north" => NORTH,
+        "south" => SOUTH,
+        "west" => WEST,
+        "east" => EAST,
+        "firstLine" => FIRST_LINE,
+        "lastLine" => LAST_LINE,
+        "firstItem" => FIRST_ITEM,
+        "lastItem" => LAST_ITEM,
+        _ => return None,
+    })
+}
+
 const NAMES: [&str; 9] = [
     "Center", "North", "South", "West", "East", "First", "Last", "Before", "After",
 ];

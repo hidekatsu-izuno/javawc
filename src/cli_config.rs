@@ -14,11 +14,15 @@ use std::{
 #[serde(default, deny_unknown_fields)]
 struct Config {
     project: Option<project::Project>,
+    #[serde(skip)]
+    excluded: HashSet<String>,
     dependencies: project::Dependencies,
     #[serde(rename = "dependencyManagement")]
     management: project::Dependencies,
     #[serde(rename = "devDependencies")]
     dev_dependencies: project::Dependencies,
+    #[serde(rename = "peerDependencies")]
+    peer_dependencies: project::Dependencies,
     test: Vec<String>,
     build: project::Build,
     compile: Vec<String>,
@@ -35,6 +39,9 @@ impl Config {
             return Err("expected a JSON object".into());
         }
         let mut cfg: Self = serde_json::from_slice(bytes).map_err(|e| e.to_string())?;
+        cfg.apply_exclusions();
+        cfg.dependencies
+            .add_peers(std::mem::take(&mut cfg.peer_dependencies))?;
         // Recognize old archive options while leaving javac options untouched.
         if cfg.compile.iter().any(|s| {
             matches!(
@@ -317,7 +324,12 @@ Usage: javawc-cli compile [javac options] [sources.java ...]
        javawc-cli jar [--config FILE] [--with-javadoc] [--with-sources]
        javawc-cli aot [--aot-cache-dir PATH] [app.wasm]
        javawc-cli wasm [--keep-class PATTERN]... [--with-aot [--aot-cache-dir PATH]] [--java-version 8|11|17|21|25] [--enable-preview] [--keep-assertions] [--enable-opentelemetry | --disable-opentelemetry] [--disable-javax-to-jakarta] [--command [--module-path PATHS] | --module-path PATHS | --entry 'Class.method(I)I' | --servlet CLASS | (--web | --desktop) [--main-class=CLASS | --applet-class=CLASS]] [--cdi-xml-alternatives] [--wasi-http-component] [--split-jar [NAME=]PATTERN]... [--split-report FILE] [--lifetime-report FILE] <app.jar|app.war> [-o | --output <file.wasm>]
-       javawc-cli init
+       javawc-cli init [--package-name NAME] [--type jar|war]
+       javawc-cli install [--config FILE] [--offline] [--locked] [--dev | --peer] [groupId:artifactId[:version]]
+       javawc-cli tree [--config FILE] [--offline] [--locked]
+       javawc-cli uninstall [--config FILE] [--offline] [--dev | --peer] groupId:artifactId
+       javawc-cli update [--latest] [--config FILE] [--offline] [--dev | --peer] [groupId:artifactId]
+       javawc-cli outdated [--latest] [--config FILE] [--offline] [--dev | --peer] [groupId:artifactId]
        javawc-cli build [--config FILE] [--target compile|jar|wasm|aot|native]... [--offline] [--locked]
        javawc-cli native <app.wasm> [-o | --output <executable>]
        {RUN_WASM_USAGE}
@@ -573,7 +585,10 @@ pub(super) fn expand_command(
     if command == "wasm" {
         action = "compile".into();
     }
-    if action == "build" {
+    if matches!(
+        action.to_str(),
+        Some("build" | "install" | "uninstall" | "update" | "outdated" | "tree")
+    ) {
         let mut result = vec![action];
         if let Some(file) = path {
             result.extend([OsString::from("--config"), file.into_os_string()]);
@@ -619,7 +634,7 @@ pub(super) fn expand_command(
         }
     }
     if action == "test" && path.is_none() {
-        let local = PathBuf::from("jwc.config.json");
+        let local = project::default_config();
         if local.try_exists().map_err(|e| e.to_string())? {
             path = Some(local);
         }
