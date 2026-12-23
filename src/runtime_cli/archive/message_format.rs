@@ -267,14 +267,6 @@ pub(super) fn link<T: 'static>(
     )?;
     linker.func_wrap(
         MODULE,
-        Import::MessagePattern.name(),
-        |mut caller: Caller<'_, T>, handle: Handle, template: GuestArray| {
-            let text = program(&caller, &handle)?.pattern(&[]);
-            char_array(&mut caller, &template, text)
-        },
-    )?;
-    linker.func_wrap(
-        MODULE,
         Import::MessageRender.name(),
         move |caller: Caller<'_, T>, handle, template, index, integral, bits, locale, release| {
             render(

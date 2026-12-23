@@ -202,20 +202,6 @@ pub(super) fn link<T: 'static>(
     )?;
     linker.func_wrap(
         MODULE,
-        Import::DateRender.name(),
-        |mut caller: Caller<'_, T>,
-         handle: Handle,
-         template: GuestArray,
-         value: i64,
-         field: i32|
-         -> Result<(GuestArray, i32, i32)> {
-            let program = program(&caller, &handle)?;
-            let (text, begin, end) = program.render(value, field);
-            Ok((char_array(&mut caller, &template, text)?, begin, end))
-        },
-    )?;
-    linker.func_wrap(
-        MODULE,
         Import::DateFields.name(),
         |mut caller: Caller<'_, T>,
          handle: Handle,
@@ -242,24 +228,6 @@ pub(super) fn link<T: 'static>(
                 } else {
                     program.render_in(value, field, Some(&live))
                 }
-            };
-            Ok((char_array(&mut caller, &template, text)?, begin, end))
-        },
-    )?;
-    linker.func_wrap(
-        MODULE,
-        Import::DateRenderZone.name(),
-        |mut caller: Caller<'_, T>,
-         handle: Handle,
-         template: GuestArray,
-         value: i64,
-         field: i32,
-         zone: Handle|
-         -> Result<(GuestArray, i32, i32)> {
-            let live = legacy_time_zone::state(&caller, &zone)?;
-            let (text, begin, end) = {
-                let live = crate::runtime_cli::lock_unpoisoned(&live);
-                program(&caller, &handle)?.render_in(value, field, Some(&live))
             };
             Ok((char_array(&mut caller, &template, text)?, begin, end))
         },

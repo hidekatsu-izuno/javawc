@@ -1011,7 +1011,7 @@ impl Method {
                 // The host supplies a raw previous response or SSL session.
                 // Once delivered, only this getter reads the slot. Replace it
                 // with the Java Optional on first access, preserving the wire
-                // layout for response templates and older Wasm artifacts.
+                // layout for response templates.
                 let optional = instance(Class::Optional, linker);
                 locals.push(PAYLOAD);
                 code.extend(get(class, field, 0));
@@ -1759,7 +1759,7 @@ pub(in crate::wasm::bytecode) fn exchange_failure<R: Read + Seek>(
                 false,
             ));
         } else if status == abi::HTTP_MALFORMED_LOCATION {
-            // The host returned the original Location rejected by UriCheck.
+            // The host returned the original Location rejected by URI validation.
             // Reuse URI.create to retain the checked cause and UTF-16 index.
             let uri = Builtin::Http(Class::Uri);
             let caller = linker.classes.load_builtin(uri);

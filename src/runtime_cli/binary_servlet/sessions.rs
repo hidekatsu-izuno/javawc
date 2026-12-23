@@ -914,7 +914,7 @@ fn expire_one(
             eprintln!("error notifying binary Servlet session listeners: {error:#}");
         }
     }
-    // Older artifacts have no callback. Also release roots if a guest trap
+    // Release roots if a guest trap
     // prevented the callback from reaching its invalidation step.
     if let Some(object) = store.data_mut().sessions.remove(handle) {
         clear(&mut store, object)?;

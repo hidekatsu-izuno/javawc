@@ -48,20 +48,12 @@ fn samples(origin: i32, extent: i32, limit: i32, offset: i32, step: i32) -> Opti
 pub(super) const fn services<T: 'static>() -> &'static [super::Service<T>] {
     &[
         |l, _, _, _| {
-            l.func_wrap(MODULE, Import::ImageConvertRow.name(), convert::row::<T>)
-                .map(|_| ())
-        },
-        |l, _, _, _| {
             l.func_wrap(
                 MODULE,
                 Import::ImageIccColor.name(),
                 convert::profile::color::<T>,
             )
             .map(|_| ())
-        },
-        |l, _, _, _| {
-            l.func_wrap(MODULE, Import::ImageConvertColor.name(), convert::color)
-                .map(|_| ())
         },
         |l, _, _, _| {
             l.func_wrap(MODULE, Import::ImageConvertPixel.name(), convert::pixel)

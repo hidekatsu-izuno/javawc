@@ -95,27 +95,6 @@ pub(super) fn link<T: 'static>(
     )?;
     linker.func_wrap(
         MODULE,
-        Import::ZipLocalTime.name(),
-        move |mut caller: Caller<'_, T>,
-              header: GuestArray,
-              extra: Option<GuestArray>,
-              legacy: i32| {
-            if let Some(extra) = extra {
-                let length = extra.len(&caller)? as usize;
-                if let Some(millis) = extra.with_i8_range(&mut caller, 0, length, |bytes| {
-                    extra_time(bytes, legacy != 0)
-                })? {
-                    return Ok(millis);
-                }
-            }
-            let mut raw = [0; 4];
-            GuestBytes::new(&caller, &header, 10, 4)?.copy_to(&mut caller, 0, &mut raw)?;
-            let zone = super::date_format::default_zone(runtime(caller.data_mut())).zone;
-            Ok(dos_time(u32::from_le_bytes(raw), &zone, legacy != 0))
-        },
-    )?;
-    linker.func_wrap(
-        MODULE,
         Import::ZipLocalSizes.name(),
         |mut caller: Caller<'_, T>, array: GuestArray, size: i64, compressed: i64| {
             let length = array.len(&caller)? as usize;

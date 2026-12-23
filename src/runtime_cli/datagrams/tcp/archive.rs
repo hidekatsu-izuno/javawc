@@ -34,13 +34,6 @@ pub(in crate::runtime_cli) fn link<T: 'static>(
     )?;
     linker.func_wrap(
         MODULE,
-        Import::NioSocketOpen.name(),
-        move |mut caller: Caller<'_, T>| {
-            in_tokio(sockets(caller.data_mut()).open_socket(true, true))
-        },
-    )?;
-    linker.func_wrap(
-        MODULE,
         Import::NioSocketOpenForOptions.name(),
         move |mut caller: Caller<'_, T>, server: i32| {
             in_tokio(sockets(caller.data_mut()).open_configured_socket(true, true, server != 0))

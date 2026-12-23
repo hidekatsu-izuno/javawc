@@ -4,7 +4,7 @@ use std::{collections::HashMap, mem};
 
 use javawc::wasm::archive_runtime::{
     Import, MODULE,
-    method_metadata::{INVOCATION_DETAILS, LEGACY_QUERIES, Query},
+    method_metadata::{INVOCATION_DETAILS, Query},
 };
 use wasmtime::{
     AnyRef, ArrayRef, Caller, EqRef, Func, I31, Linker, Result, RootScope, Rooted, StructRef,
@@ -43,12 +43,9 @@ enum LinkedAdapter {
 }
 
 #[derive(Clone)]
-enum Metadata {
-    InvocationDetails(TypedFunc<Reference, Reference>),
-    Queries {
-        read: TypedFunc<(Reference, i32, Reference), Reference>,
-        supported: u64,
-    },
+struct Metadata {
+    read: TypedFunc<(Reference, i32, Reference), Reference>,
+    supported: u64,
 }
 
 impl Metadata {
@@ -58,10 +55,7 @@ impl Metadata {
         method: Rooted<StructRef>,
     ) -> Result<Reference> {
         let method = Some(method.to_eqref());
-        match self {
-            Self::InvocationDetails(read) => read.call(caller, method),
-            Self::Queries { read, .. } => read.call(caller, (method, INVOCATION_DETAILS, None)),
-        }
+        self.read.call(caller, (method, INVOCATION_DETAILS, None))
     }
 }
 
@@ -134,30 +128,6 @@ impl Methods {
 }
 
 pub(super) fn link<T: 'static>(linker: &mut Linker<T>, runtime: Runtime<T>) -> Result<()> {
-    for import in [
-        Import::RegisterLinkedMethod,
-        Import::RegisterLinkedMethodMetadata,
-    ] {
-        linker.func_wrap(
-            MODULE,
-            import.name(),
-            move |mut caller: Caller<'_, T>,
-                  method: Rooted<StructRef>,
-                  origin: Rooted<StructRef>,
-                  callback: Option<Func>| {
-                let callback = callback.context("missing linked method metadata callback")?;
-                let metadata = if import == Import::RegisterLinkedMethod {
-                    Metadata::InvocationDetails(callback.typed(&caller)?)
-                } else {
-                    Metadata::Queries {
-                        read: callback.typed(&caller)?,
-                        supported: LEGACY_QUERIES,
-                    }
-                };
-                register_linked(&mut caller, runtime, method, origin, metadata, None)
-            },
-        )?;
-    }
     linker.func_wrap(
         MODULE,
         Import::RegisterReflectionMetadata.name(),
@@ -166,7 +136,7 @@ pub(super) fn link<T: 'static>(linker: &mut Linker<T>, runtime: Runtime<T>) -> R
               origin: Rooted<StructRef>,
               supported: i64,
               callback: Option<Func>| {
-            let metadata = Metadata::Queries {
+            let metadata = Metadata {
                 read: callback
                     .context("missing reflection metadata callback")?
                     .typed(&caller)?,
@@ -186,7 +156,7 @@ pub(super) fn link<T: 'static>(linker: &mut Linker<T>, runtime: Runtime<T>) -> R
                   supported: i64,
                   callback: Option<Func>,
                   adapter: Option<Func>| {
-                let metadata = Metadata::Queries {
+                let metadata = Metadata {
                     read: callback
                         .context("missing linked member metadata callback")?
                         .typed(&caller)?,
@@ -218,10 +188,8 @@ pub(super) fn link<T: 'static>(linker: &mut Linker<T>, runtime: Runtime<T>) -> R
         )?;
     }
     for (import, member) in [
-        (Import::ResolveLinkedMethod, "method"),
         (Import::ResolveMethodInvocation, "method"),
         (Import::ResolveConstructorInvocation, "constructor"),
-        (Import::ResolveLinkedField, "field"),
         (Import::ResolveFieldStorage, "field"),
     ] {
         linker.func_wrap(
@@ -256,13 +224,11 @@ pub(super) fn link<T: 'static>(linker: &mut Linker<T>, runtime: Runtime<T>) -> R
                 };
                 let resolved = if matches!(
                     import,
-                    Import::ResolveLinkedMethod
-                        | Import::ResolveMethodInvocation
+                    Import::ResolveMethodInvocation
                         | Import::ResolveConstructorInvocation
                 ) {
                     let details = if import == Import::ResolveConstructorInvocation {
                         // Constructors have an implicit JVM name and void result.
-                        // Use ordinary queries so older origin images work too.
                         let mut read = |query| {
                             let value =
                                 read_query(&mut caller, runtime, method, None, query, None)?
@@ -290,9 +256,6 @@ pub(super) fn link<T: 'static>(linker: &mut Linker<T>, runtime: Runtime<T>) -> R
                         method,
                         details,
                         |caller| {
-                            if import == Import::ResolveLinkedMethod {
-                                return Ok(None);
-                            }
                             Ok(
                                 read_query(caller, runtime, method, None, Query::Modifiers, None)?
                                     .map(|(modifiers, _)| modifiers),
@@ -306,8 +269,7 @@ pub(super) fn link<T: 'static>(linker: &mut Linker<T>, runtime: Runtime<T>) -> R
                         runtime,
                         method,
                         details,
-                        import == Import::ResolveFieldStorage
-                            && matches!(adapter, Some(LinkedAdapter::Field { .. })),
+                        matches!(adapter, Some(LinkedAdapter::Field { .. })),
                     )?
                 };
                 // A foreign table index must never be used as a local index.
@@ -468,7 +430,7 @@ fn read_query<T>(
 ) -> Result<Option<(i32, Reference)>> {
     let Some(Target::Linked {
         origin: source,
-        metadata: Metadata::Queries { read, supported },
+        metadata: Metadata { read, supported },
         ..
     }) = with_classes(caller, runtime, |classes, caller| {
         classes.reflective_methods.target(caller, method)

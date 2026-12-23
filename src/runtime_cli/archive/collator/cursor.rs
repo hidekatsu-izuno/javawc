@@ -140,16 +140,6 @@ pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
     linker.func_wrap(MODULE, Import::CollationCursorWithRules.name(), cursor)?;
     linker.func_wrap(
         MODULE,
-        Import::CollationCursor.name(),
-        move |caller: Caller<'_, T>,
-              array: GuestArray,
-              begin: i32,
-              id: i32,
-              mode: i32,
-              release: i32| cursor(caller, array, begin, id, mode, release, None),
-    )?;
-    linker.func_wrap(
-        MODULE,
         Import::CollationMove.name(),
         |caller: Caller<'_, T>,
          handle: Rooted<ExternRef>,

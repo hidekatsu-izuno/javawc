@@ -160,13 +160,6 @@ pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
             },
         )?;
     }
-    linker.func_wrap(
-        abi::MODULE,
-        Import::FontShape.name(),
-        |c: Caller<'_, T>, h: Handle, text: GuestArray, start: i32, len: i32, size: f32, mode: i32, fractional: i32| {
-            shape_vector(c, h, text, start, len, size, mode, fractional, 0.)
-        },
-    )?;
     linker.func_wrap(abi::MODULE, Import::FontShapeTracked.name(), shape_vector::<T>)?;
     linker.func_wrap(
         abi::MODULE,

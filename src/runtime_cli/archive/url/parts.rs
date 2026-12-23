@@ -5,25 +5,6 @@ use super::*;
 pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
     linker.func_wrap(
         MODULE,
-        Import::UrlConstructParts.name(),
-        |caller: Caller<'_, T>,
-         protocol: Option<GuestArray>,
-         host: Option<GuestArray>,
-         port: i32,
-         file: Option<GuestArray>,
-         template: GuestArray,
-         release: i32| {
-            construct(
-                caller,
-                (protocol, host, port, file),
-                template,
-                release,
-                false,
-            )
-        },
-    )?;
-    linker.func_wrap(
-        MODULE,
         Import::UrlConstructPartsWithHandler.name(),
         |caller: Caller<'_, T>,
          protocol: Option<GuestArray>,

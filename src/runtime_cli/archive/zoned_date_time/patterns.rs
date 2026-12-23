@@ -11,7 +11,7 @@ use wasmtime::{ExternRef, error::Context};
 
 use super::*;
 use crate::runtime_cli::archive::locale;
-use javawc::wasm::archive_runtime::chrono::{ABSENT, Field};
+use javawc::wasm::archive_runtime::chrono::Field;
 
 use crate::runtime_cli::archive::Handle;
 type TextEntries = Mutex<Vec<pattern::LookupEntry>>;
@@ -696,35 +696,6 @@ pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
         },
     )?;
     // Existing archives omit the optional source parse result.
-    linker.func_wrap(
-        MODULE,
-        Import::ZonedPatternFormat.name(),
-        |caller: Caller<'_, T>,
-         out: GuestArray,
-         style: i32,
-         program: Option<Handle>,
-         seconds: i64,
-         nanos: i32,
-         offset: i32,
-         region: Option<GuestArray>,
-         available: i32| {
-            render(
-                caller, out, style, program, seconds, nanos, offset, region, available, None,
-            )
-        },
-    )?;
-    linker.func_wrap(
-        MODULE,
-        Import::ZonedStartFields.name(),
-        |caller: Caller<'_, T>,
-         seconds: i64,
-         nanos: i32,
-         offset: i32,
-         region: Option<GuestArray>,
-         available: i32| {
-            start_fields(caller, seconds, nanos, offset, region, available, None)
-        },
-    )?;
     linker.func_wrap(MODULE, Import::ZonedPatternFormatFrom.name(), render::<T>)?;
     linker.func_wrap(
         MODULE,
@@ -832,13 +803,6 @@ pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
     )?;
     linker.func_wrap(MODULE, Import::ZonedPatternParse.name(), parse::<T>)?;
     linker.func_wrap(MODULE, Import::ZonedTemporalParse.name(), temporal::<T>)?;
-    linker.func_wrap(
-        MODULE,
-        Import::ZonedTemporalField.name(),
-        |caller: Caller<'_, T>, value: Handle, field: i32, release: i32| {
-            Ok(parsed_field(&caller, &value, field, release)?.unwrap_or(ABSENT))
-        },
-    )?;
     linker.func_wrap(
         MODULE,
         Import::ZonedTemporalParts.name(),

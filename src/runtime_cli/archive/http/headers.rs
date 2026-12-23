@@ -10,7 +10,7 @@ use wasmtime::{
 };
 
 use super::{
-    GuestArray, array, array_field, char_array, entry, pair_arrays, struct_like, structure, units,
+    GuestArray, array, char_array, entry, pair_arrays, struct_like, structure, units,
 };
 use crate::runtime_cli::archive::string_case::{CaseData, change, insensitive_order};
 

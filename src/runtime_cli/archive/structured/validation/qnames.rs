@@ -35,9 +35,6 @@ fn expand(node: &XmlRoNode, word: &str) -> Option<NsName> {
 }
 
 impl Facets {
-    pub(super) fn merge(&mut self, other: Self) {
-        self.0.extend(other.0)
-    }
     pub(super) fn collect(&mut self, root: &XmlRoNode, ns: &str) {
         let mut todo = vec![(root.clone(), String::new())];
         while let Some((node, mut path)) = todo.pop() {

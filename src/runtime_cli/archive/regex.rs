@@ -415,7 +415,6 @@ pub(super) const fn services<T: 'static>() -> &'static [super::Service<T>] {
         |l, r, _, _| dfa::link(l, r),
         |l, _, _, _| scanner::link(l),
         |l, _, _, _| compact_match(l),
-        |l, _, _, _| split_string(l),
         |l, _, _, _| pattern(l),
         |l, _, _, _| matcher_ops(l),
         |l, _, _, _| names_and_offsets(l),
@@ -451,26 +450,6 @@ fn compact_match<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
                 offset += count;
             }
             Ok(i32::from(len != 0))
-        },
-    )?;
-    Ok(())
-}
-
-fn split_string<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
-    linker.func_wrap(
-        MODULE,
-        Import::SplitString.name(),
-        |mut caller: Caller<'_, T>,
-         input: GuestArray,
-         pattern: GuestArray,
-         limit: i32,
-         result: GuestArray,
-         string: Rooted<StructRef>| {
-            let source = units(&mut caller, &pattern)?;
-            let Ok(program) = Program::compile(&source, 0, 25) else {
-                return Ok(None);
-            };
-            split_program(caller, &program, input, limit, false, result, string).map(Some)
         },
     )?;
     Ok(())
@@ -1018,7 +997,7 @@ fn split_program<T>(
         owned = Some(text);
         ranges
     };
-    // Older Wasm and mutable CharSequences supply a default String with
+    // Mutable CharSequences supply a default String with
     // no backing array. Only reuse a String backed by this exact input.
     let mut results = Vec::with_capacity(ranges.len());
     if ranges.len() == 1

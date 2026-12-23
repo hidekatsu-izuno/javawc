@@ -73,6 +73,7 @@ struct Endpoint {
 
 #[derive(Clone, Copy)]
 pub(in crate::runtime_cli) enum Roles {
+    #[cfg(test)]
     Client,
     Both,
 }

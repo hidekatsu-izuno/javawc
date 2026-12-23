@@ -1874,29 +1874,6 @@ pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
     )?;
     linker.func_wrap(
         abi::MODULE,
-        Import::DomCopy.name(),
-        |mut caller: Caller<'_, T>, source: Handle, target: Option<Handle>, deep: i32| {
-            let target = target
-                .as_ref()
-                .map(|target| xml(&caller, target))
-                .transpose()?;
-            Ok(match xml(&caller, &source)?.copy(target, deep != 0) {
-                Ok(copy) => {
-                    let (kind, id) = copy.tag_and_id();
-                    let id = i32::try_from(id)?;
-                    let document = if kind == doc::DOCUMENT {
-                        Some(ExternRef::new(&mut caller, Node::Xml(copy))?)
-                    } else {
-                        None
-                    };
-                    (0, kind, id, document)
-                }
-                Err(code) => (code, 0, 0, None),
-            })
-        },
-    )?;
-    linker.func_wrap(
-        abi::MODULE,
         Import::DomText.name(),
         |mut caller: Caller<'_, T>,
          node: Handle,

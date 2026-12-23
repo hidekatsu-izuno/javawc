@@ -66,12 +66,12 @@ impl ArchiveClasses {
     }
 
     fn class_file(&mut self, key: &[u8; 32]) -> anyhow::Result<Vec<u8>> {
-        self.resources.class(key, false)?.with_context(|| {
+        Ok(self.resources.class(key, false)?.with_context(|| {
             format!(
                 "missing compiled archive class file {}",
                 dynamic_class::binding_member(key)
             )
-        })
+        })?)
     }
 }
 

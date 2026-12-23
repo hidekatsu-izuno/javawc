@@ -401,7 +401,6 @@ fn text_chunk(
     ))
 }
 
-// Compatibility for modules compiled before chunked writer output.
 fn missing_resource(web: &Resources, exchange: &mut Exchange) -> Option<(i32, Option<String>)> {
     if !matches!(
         *exchange.dispatch_method(),

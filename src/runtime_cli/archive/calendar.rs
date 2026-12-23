@@ -120,22 +120,6 @@ pub(super) fn link<T: 'static>(
     date_parse::link(linker, runtime)?;
     linker.func_wrap(
         MODULE,
-        Import::CalendarNew.name(),
-        move |mut caller: Caller<'_, T>,
-              location: Option<Rooted<StructRef>>,
-              release: i32,
-              kind: i32,
-              time: i64|
-              -> Result<Handle> {
-            let symbols = calendar_symbols(&mut caller, runtime, location, release)?;
-            let zone =
-                legacy_time_zone::shared(date_format::default_zone(runtime(caller.data_mut())));
-            let calendar = Calendar::new(zone, symbols, kind, time);
-            ExternRef::new(&mut caller, Mutex::new(calendar))
-        },
-    )?;
-    linker.func_wrap(
-        MODULE,
         Import::CalendarNewZone.name(),
         move |mut caller: Caller<'_, T>,
               location: Option<Rooted<StructRef>>,

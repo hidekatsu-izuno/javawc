@@ -689,13 +689,6 @@ impl Socket {
         }
     }
 
-    fn session_or_handshake(&self) -> Option<Arc<tls::Session>> {
-        self.session().or_else(|| {
-            in_tokio(self.common.waiting(self.common.timeout(), self.open())).ok()?;
-            self.session()
-        })
-    }
-
     fn available(&self) -> SocketResult<i32> {
         if self.common.is_closed() {
             return if self.secure() { Ok(0) } else { Err(op::CLOSED) };
@@ -1876,33 +1869,6 @@ pub(super) fn link<T: 'static>(
                     .suites(supported != 0)?
             };
             engine::java_names(&mut caller, &array, &empty, suites.names())
-        },
-    )?;
-    linker.func_wrap(
-        abi::MODULE,
-        Import::SocketSession.name(),
-        |mut caller: Caller<'_, T>, handle: Handle, template: GuestArray| {
-            let socket = endpoint(&caller, &handle)?.socket()?;
-            let session = socket.session_or_handshake();
-            let (protocol, cipher, host, port) = if let Some(session) = session.as_ref() {
-                (
-                    session.protocol,
-                    session.cipher,
-                    session.host.as_deref(),
-                    session.port,
-                )
-            } else {
-                ("NONE", "SSL_NULL_WITH_NULL_NULL", None, -1)
-            };
-            let host = host
-                .map(|value| char_array(&mut caller, &template, value.encode_utf16()))
-                .transpose()?;
-            Ok((
-                char_array(&mut caller, &template, protocol.encode_utf16())?,
-                char_array(&mut caller, &template, cipher.encode_utf16())?,
-                host,
-                port,
-            ))
         },
     )?;
     linker.func_wrap(

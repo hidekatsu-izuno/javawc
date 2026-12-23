@@ -127,15 +127,6 @@ pub(super) fn link<T: 'static>(
                 .unwrap_or(-1))
         },
     )?;
-    linker.func_wrap(
-        abi::MODULE,
-        Import::CharsetDecoderKind.name(),
-        |mut caller: Caller<'_, T>, label: Rooted<ArrayRef>| -> Result<i32> {
-            Ok(Encoding::open(&string(&mut caller, &label)?)
-                .and_then(charset::kind)
-                .unwrap_or(-1))
-        },
-    )?;
     for (name, legacy) in Import::CharsetDecoderDecode.utf16_bindings() {
         linker.func_wrap(
             abi::MODULE,

@@ -306,10 +306,7 @@ pub(in super::super) fn validation_input<'a>(
     prepare(bytes, false, None, Some(original), None).map(|(input, _)| input)
 }
 
-pub(super) enum External<'a> {
-    Supplied(&'a str),
-    Resolver(Option<Arc<str>>, &'a mut parameters::Resolve<'a>),
-}
+pub(super) struct External<'a>(Option<Arc<str>>, &'a mut parameters::Resolve<'a>);
 
 // The parser and metadata reader consume the same expanded declarations.
 // DocumentType.getInternalSubset retains the original internal subset.
@@ -322,14 +319,8 @@ pub(super) fn prepare<'a>(
 ) -> io::Result<(Cow<'a, [u8]>, Option<(Declaration, usize)>)> {
     let invalid = || io::Error::new(io::ErrorKind::InvalidData, "Invalid XML DTD subset");
     let Some((mut dt, before, offset)) = header(bytes, skip_comments) else {
-        if matches!(external, Some(External::Supplied(_))) {
-            return Err(invalid());
-        }
         return Ok((Cow::Borrowed(bytes), None));
     };
-    if matches!(external, Some(External::Supplied(_))) && dt.system.is_none() {
-        return Err(invalid());
-    }
     let mut input = Cow::Borrowed(bytes);
     let expand_subset = dt.subset.as_ref().is_some_and(|s| {
         s.contains("<!ENTITY") && (external.is_some() || original.is_some() || reference_target.is_some() || s.contains('%'))
@@ -344,15 +335,12 @@ pub(super) fn prepare<'a>(
             (map, cursor)
         });
         let expanded = match external {
-            Some(External::Resolver(base, resolve)) => {
+            Some(External(base, resolve)) => {
                 let tail = std::str::from_utf8(&bytes[end..]).map_err(|_| invalid())?;
                 let (expanded, body) =
                     parameters::resolved(&dt, base, resolve, tail, origin, reference_target).ok_or_else(invalid)?;
                 content = body;
                 Some(expanded)
-            }
-            Some(External::Supplied(text)) => {
-                parameters::declarations(dt.subset.as_deref(), Some(text))
             }
             None if origin.is_some() || reference_target.is_some() => {
                 let tail = std::str::from_utf8(&bytes[end..]).map_err(|_| invalid())?;

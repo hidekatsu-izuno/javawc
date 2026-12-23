@@ -1,7 +1,6 @@
 //! The transport requests one chunk at a time from the owning Wasmtime store.
 
 use crate::runtime_cli::MutexExt;
-use crate::runtime_cli::archive::object::PayloadType as _;
 
 pub(super) mod flow;
 
@@ -247,20 +246,8 @@ impl Body for NetworkBody {
 }
 
 pub(super) fn kind<T>(caller: &mut Caller<'_, T>, publisher: Object) -> Result<i32> {
-    if let Some(export) = caller
-        .get_export(abi::HTTP_UPLOAD_KIND)
-        .and_then(Extern::into_func)
-    {
-        return export
-            .typed::<Reference, i32>(&*caller)?
-            .call(caller, Some(publisher.to_eqref()));
-    }
-    // Artifacts compiled before the Flow ABI contain only these two layouts.
-    Ok(if publisher.ty(&*caller)?.payload_fields().len() == 1 {
-        abi::HTTP_UPLOAD_STREAM
-    } else {
-        abi::HTTP_UPLOAD_BYTES
-    })
+    export::<T, Reference, i32>(caller, abi::HTTP_UPLOAD_KIND)?
+        .call(caller, Some(publisher.to_eqref()))
 }
 
 fn export<T, P: wasmtime::WasmParams, R: wasmtime::WasmResults>(

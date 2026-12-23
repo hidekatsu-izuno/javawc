@@ -772,16 +772,6 @@ pub(super) fn link<T: 'static>(
             open_writer(caller, runtime, label, strict, release)
         },
     )?;
-    for (import, strict) in [
-        (Import::StreamWriterOpen, 0),
-        (Import::StreamWriterOpenStrict, 1),
-    ] {
-        linker.func_wrap(
-            abi::MODULE,
-            import.name(),
-            move |caller: Caller<'_, T>, label| open_writer(caller, runtime, label, strict, 25),
-        )?;
-    }
     linker.func_wrap(
         abi::MODULE,
         Import::StreamWriterEncoding.name(),
@@ -953,13 +943,6 @@ pub(super) fn link<T: 'static>(
             encode_for(caller, runtime, chars, charset, template, release)
         },
     )?;
-    linker.func_wrap(
-        abi::MODULE,
-        Import::TextEncode.name(),
-        move |caller: Caller<'_, T>, chars, charset, template| {
-            encode_for(caller, runtime, chars, charset, template, 25)
-        },
-    )?;
     for (name, legacy) in Import::TextDecodeKnown.utf16_bindings() {
         linker.func_wrap(
             abi::MODULE,
@@ -1012,52 +995,6 @@ pub(super) fn link<T: 'static>(
     }
     linker.func_wrap(
         abi::MODULE,
-        Import::StreamBufferWrite.name(),
-        |mut caller: Caller<'_, T>,
-         handle: Handle,
-         input: Option<GuestArray>,
-         offset: i32,
-         length: i32| {
-            let buffer = data::<Input, _>(&caller, &handle)?.clone();
-            let mut buffer = buffer.lock_unpoisoned();
-            if let Some(input) = input {
-                return buffer.append(&mut caller, &input, offset, length);
-            }
-            match &mut *buffer {
-                InputData::Bytes(bytes) => bytes.push(offset as u8),
-                InputData::Chars(chars) => chars.push(offset as u16),
-            }
-            Ok(())
-        },
-    )?;
-    linker.func_wrap(
-        abi::MODULE,
-        Import::StreamBufferLength.name(),
-        |caller: Caller<'_, T>, handle: Handle| {
-            let buffer = data::<Input, _>(&caller, &handle)?
-                .lock_unpoisoned();
-            let length = match &*buffer {
-                InputData::Bytes(bytes) => bytes.len(),
-                InputData::Chars(chars) => chars.len(),
-            };
-            Ok(i32::try_from(length)?)
-        },
-    )?;
-    linker.func_wrap(
-        abi::MODULE,
-        Import::StreamBufferClear.name(),
-        |caller: Caller<'_, T>, handle: Handle| {
-            let mut buffer = data::<Input, _>(&caller, &handle)?
-                .lock_unpoisoned();
-            match &mut *buffer {
-                InputData::Bytes(bytes) => bytes.clear(),
-                InputData::Chars(chars) => chars.clear(),
-            }
-            Ok(())
-        },
-    )?;
-    linker.func_wrap(
-        abi::MODULE,
         Import::StreamBufferBytes.name(),
         |mut caller: Caller<'_, T>, handle: Handle, template: GuestArray| {
             let buffer = data::<Input, _>(&caller, &handle)?.clone();
@@ -1068,34 +1005,6 @@ pub(super) fn link<T: 'static>(
             bytes_array(&mut caller, &template, bytes)
         },
     )?;
-    for (name, release) in Import::StreamBufferText.named_decode_bindings() {
-        let legacy = release <= 11;
-        linker.func_wrap(
-            abi::MODULE,
-            name,
-            move |mut caller: Caller<'_, T>,
-                  handle: Handle,
-                  charset: Option<GuestArray>,
-                  template: GuestArray| {
-                let Some(encoding) = encoding(&mut caller, charset, runtime)? else {
-                    return Ok(None);
-                };
-                let encoding = encoding.for_release(i32::from(release));
-                let buffer = data::<Input, _>(&caller, &handle)?.clone();
-                let lock = buffer.lock_unpoisoned();
-                let chars = match &*lock {
-                    InputData::Bytes(bytes) => {
-                        let chars = decode_chars(encoding, bytes, legacy)?;
-                        super::super::http::char_array_from_slice(&mut caller, &template, &chars)?
-                    }
-                    InputData::Chars(chars) => {
-                        super::super::http::char_array_from_slice(&mut caller, &template, chars)?
-                    }
-                };
-                Ok(Some(chars))
-            },
-        )?;
-    }
     Ok(())
 }
 

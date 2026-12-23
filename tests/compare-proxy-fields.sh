@@ -4,8 +4,9 @@ cd "$(dirname "$0")/.."
 cli=${JAVAWC_CLI:-target/debug/javawc-cli}
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
-probes=(ProxyCacheFieldProbe ProxyExecutableReflectionProbe)
+probes=(ProxyCacheFieldProbe ProxyExecutableReflectionProbe ProxyMethodWriteProbe)
 case ${1:-} in
+    --write) probes=(ProxyMethodWriteProbe); shift ;;
     --linked) probes=(ProxyCacheFieldProbe); shift ;;
     --runtime) probes=(ProxyExecutableReflectionProbe); shift ;;
 esac
@@ -22,6 +23,10 @@ for probe in "${probes[@]}"; do
         "$java" -jar "$work/app.jar" >"$work/expected"
         "$java" -Xshare:off -jar "$work/app.jar" >"$work/unshared"
         diff -u "$work/expected" "$work/unshared"
+        if [[ $probe == ProxyMethodWriteProbe && ( $version == 8 || $version == 11 ) ]]; then
+            printf 'changed second\nrestored first\n' | diff -u - "$work/expected"
+            printf 'read-only first\nrestored first\n' >"$work/expected"
+        fi
         "$cli" wasm --java-version "$version" "$work/app.jar" -o "$work/app.wasm"
         "$cli" run "$work/app.wasm" >"$work/actual"
         diff -u "$work/expected" "$work/actual"

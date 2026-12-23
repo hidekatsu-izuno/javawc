@@ -7,7 +7,7 @@ mod constraints;
 mod construction;
 mod fields;
 mod invocation;
-mod linkage;
+pub(in crate::runtime_cli) mod linkage;
 mod linked_archive;
 mod member_classes;
 mod resolution_errors;
@@ -970,54 +970,6 @@ pub(super) fn link<T: 'static>(
             Ok(i32::from(permitted))
         },
     )?;
-    linker.func_wrap(
-        MODULE,
-        Import::LookupDefinedMethod.name(),
-        move |mut caller: Caller<'_, T>,
-              id: i32,
-              name: GuestArray,
-              parameters: Option<GuestArray>,
-              public_only: i32| {
-            let (id, kind, flags, _) = lookup_method(
-                &mut caller,
-                state,
-                id,
-                &name,
-                parameters,
-                public_only != 0,
-                MemberLookup::ScalarStatic,
-            )?;
-            Ok((id, kind, flags))
-        },
-    )?;
-    for (operation, mode) in [
-        (Import::LookupDefinedTypedMethod, MemberLookup::TypedStatic),
-        (Import::LookupDefinedInstanceMember, MemberLookup::All),
-    ] {
-        linker.func_wrap(
-            MODULE,
-            operation.name(),
-            move |mut caller: Caller<'_, T>,
-                  id: i32,
-                  name: GuestArray,
-                  parameters: Option<GuestArray>,
-                  public_only: i32| {
-                let (id, kind, flags, result) = lookup_method(
-                    &mut caller,
-                    state,
-                    id,
-                    &name,
-                    parameters,
-                    public_only != 0,
-                    mode,
-                )?;
-                let result = result
-                    .map(|class_name| char_array(&mut caller, &name, class_name.encode_utf16()))
-                    .transpose()?;
-                Ok((id, kind, flags, result))
-            },
-        )?;
-    }
     for (operation, constructors) in [
         (Import::ReadDefinedConstructors, true),
         (Import::ReadDefinedMethods, false),
@@ -1027,11 +979,10 @@ pub(super) fn link<T: 'static>(
             operation.name(),
             move |mut caller: Caller<'_, T>,
                   id: i32,
-                  flags: i32,
+                  public_only: i32,
                   integers: GuestArray,
                   refs: GuestArray,
                   chars: GuestArray| {
-                let include_throws = flags & javawc::wasm::dynamic_class::INCLUDE_THROWS != 0;
                 let class;
                 let members: Vec<_> = {
                     let definition = state(caller.data_mut())
@@ -1043,7 +994,7 @@ pub(super) fn link<T: 'static>(
                         .zip(definition.method_ids.iter().copied())
                         .filter(|(method, _)| {
                             method.is_constructor() == constructors
-                                && (flags & 1 == 0 || method.is_public())
+                                && (public_only == 0 || method.is_public())
                         })
                         .collect()
                 };
@@ -1055,14 +1006,14 @@ pub(super) fn link<T: 'static>(
                     let mut signature = Vec::with_capacity(
                         method.parameters.len()
                             + 2 * usize::from(!constructors)
-                            + usize::from(include_throws),
+                            + 1,
                     );
                     if !constructors {
                         let name = char_array(&mut caller, &chars, method.name.encode_utf16())?;
                         signature.push(Val::AnyRef(Some(name.into())));
                         signature.push(encoded_type(&mut caller, &chars, method.result)?);
                     }
-                    if include_throws {
+                    {
                         let exceptions = if method.exception_indices.is_empty() {
                             None
                         } else {
@@ -1325,23 +1276,6 @@ pub(super) fn link<T: 'static>(
     )?;
     linker.func_wrap(
         MODULE,
-        Import::CallDefinedMethod.name(),
-        move |mut caller: Caller<'_, T>, id: i32, args: Option<GuestArray>, chars: GuestArray| {
-            let (bits, kind, status, message, _) = invoke(
-                &mut caller,
-                state,
-                wasi,
-                id,
-                None,
-                args,
-                chars,
-                Invocation::Legacy,
-            )?;
-            Ok((bits, kind, status, message))
-        },
-    )?;
-    linker.func_wrap(
-        MODULE,
         Import::CallDefinedTypedMethod.name(),
         move |mut caller: Caller<'_, T>, id: i32, args: Option<GuestArray>, chars: GuestArray| {
             invoke(
@@ -1374,54 +1308,6 @@ pub(super) fn link<T: 'static>(
     }
     public_methods::link(linker)?;
     Ok(())
-}
-
-#[derive(Clone, Copy)]
-enum MemberLookup {
-    ScalarStatic,
-    TypedStatic,
-    All,
-}
-
-fn lookup_method<T>(
-    caller: &mut Caller<'_, T>,
-    state: fn(&mut T) -> &mut super::Runtime,
-    id: i32,
-    name: &GuestArray,
-    parameters: Option<GuestArray>,
-    public_only: bool,
-    mode: MemberLookup,
-) -> Result<(i32, i32, i32, Option<String>)> {
-    let name = String::from_utf16_lossy(&units(caller, name)?);
-    let Some(parameters) = signature_parameters(caller, parameters)? else {
-        return Ok((0, 0, 0, None));
-    };
-    let Some(definition) = state(caller.data_mut()).defined_classes.classes.get(&id) else {
-        return Ok((0, 0, 0, None));
-    };
-    let matching = definition.class.methods().enumerate().find(|(_, method)| {
-        method.name == name
-            && method
-                .parameters
-                .iter()
-                .copied()
-                .eq(parameters.iter().map(String::as_str))
-            && (!public_only || method.is_public())
-            && match mode {
-                MemberLookup::ScalarStatic => method.is_static() && method.is_scalar(),
-                MemberLookup::TypedStatic => method.is_static(),
-                MemberLookup::All => true,
-            }
-    });
-    Ok(matching.map_or((0, 0, 0, None), |(index, method)| {
-        let result = method.result;
-        (
-            definition.method_ids[index],
-            i32::from(result.as_bytes()[0]),
-            definition.class.reflected_method_flags(method.access),
-            reference_name(result),
-        )
-    }))
 }
 
 fn reference_name(descriptor: &str) -> Option<String> {
@@ -1500,7 +1386,6 @@ type Outcome = (i64, i32, i32, Option<GuestArray>, Option<Rooted<EqRef>>);
 
 #[derive(Clone, Copy, PartialEq)]
 enum Invocation {
-    Legacy,
     Typed,
     Special,
 }
@@ -1642,7 +1527,7 @@ fn invoke<T: 'static>(
         &args,
         &mut results[..usize::from(kind != b'V')],
     ) {
-        if mode != Invocation::Legacy && error.is::<ThrownException>() {
+        if error.is::<ThrownException>() {
             let throwable = pending_throwable(caller)?
                 .as_eqref(&mut *caller)?
                 .context("invalid Java throwable reference")?;
@@ -1890,6 +1775,20 @@ pub(super) fn trace_loader<T>(
     Ok(Some((name, scope == 0)))
 }
 
+// Native images contain exactly one trusted application and its precompiled
+// helpers. Late Wasm previously failed the metadata identity check before
+// linking. Do not let the unreachable full linker retain every host service.
+#[cfg(not(feature = "compiler"))]
+fn instantiate_image<T: 'static>(
+    _: &mut Caller<'_, T>,
+    _: fn(&mut T) -> &mut super::Runtime,
+    _: super::WasiAccess<T>,
+    _: &[u8],
+) -> anyhow::Result<Instance> {
+    anyhow::bail!("runtime compilation is unavailable")
+}
+
+#[cfg(feature = "compiler")]
 fn instantiate_image<T: 'static>(
     caller: &mut Caller<'_, T>,
     state: fn(&mut T) -> &mut super::Runtime,

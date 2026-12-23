@@ -206,7 +206,7 @@ pub(super) fn render<R: Read + Seek>(
                 field(window, slot, node, c);
                 c.push(Call(number));
             }
-            // Older modules omit this optional desktop field.
+            // Send a trailing flag only when dynamic layout is enabled.
             c.extend([literal("\t1", l), literal("", l)]);
             toolkit::dynamic_layout(l, c);
             c.push(TypedSelect(PAYLOAD));

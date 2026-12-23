@@ -133,7 +133,7 @@ impl Catalogue {
             if let Some(slash) = suffix.find('/') {
                 // All descendants have the same byte prefix through '/'.
                 // Seek past it without skipping siblings like "lib0" or
-                // assuming legacy images have explicit directory entries.
+                // requiring explicit directory entries.
                 lower.truncate(prefix.len());
                 lower.push_str(&suffix[..slash]);
                 lower.push('0'); // ASCII successor of '/'

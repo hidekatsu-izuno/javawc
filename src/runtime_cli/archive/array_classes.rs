@@ -240,7 +240,7 @@ pub(super) fn register_loader<T>(
         }
     }
     // A later image may see the loader only through a Class mirror. Preserve
-    // custom subtypes even for older archives with no callback exports.
+    // custom subtypes even if no loader callbacks are exported.
     if custom || has_callbacks {
         record_transfer(caller, runtime, classifier, &Val::AnyRef(Some(object)))?;
     }
@@ -681,8 +681,7 @@ fn call_classified<T>(
     arguments: &[Val],
     results: &mut [Val],
 ) -> Result<()> {
-    // Older Wasm commands have no classifier. Their arguments may be passed
-    // back as results, so the destination cannot assume it owns those values.
+    // Only images with cross-image class support export a classifier.
     let Some(classify) = object_classifier(caller) else {
         return call_guest(caller, runtime, function, arguments, results);
     };

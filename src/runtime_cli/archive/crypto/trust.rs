@@ -326,17 +326,6 @@ pub(super) fn link<T: 'static>(
     )?;
     linker.func_wrap(
         abi::MODULE,
-        Import::KeyStoreOpenJks.name(),
-        |mut caller: Caller<'_, T>| {
-            let store = KeyStore {
-                requested_jks: true,
-                ..KeyStore::default()
-            };
-            ExternRef::new(&mut caller, Arc::new(Mutex::new(store)))
-        },
-    )?;
-    linker.func_wrap(
-        abi::MODULE,
         Import::KeyStoreOpenCompatible.name(),
         |mut caller: Caller<'_, T>, flags: i32| {
             let store = KeyStore {
@@ -770,18 +759,6 @@ pub(super) fn link<T: 'static>(
                 .serial_number()
                 .to_bn()?;
             ExternRef::new(&mut caller, serial)
-        },
-    )?;
-    linker.func_wrap(
-        abi::MODULE,
-        Import::CrlRead.name(),
-        |mut caller: Caller<'_, T>, stream: Handle| {
-            let bytes = take_bytes(&caller, &stream)?;
-            let crl = X509Crl::from_der(&bytes)
-                .or_else(|_| X509Crl::from_pem(&bytes))
-                .ok();
-            crl.map(|crl| ExternRef::new(&mut caller, Arc::new(crl)))
-                .transpose()
         },
     )?;
     linker.func_wrap(

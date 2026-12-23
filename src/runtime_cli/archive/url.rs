@@ -110,20 +110,13 @@ pub(super) fn link<T: 'static>(
             char_array(&mut caller, &base, address.encode_utf16())
         },
     )?;
-    for (import, resolve) in [
-        (
-            Import::JarLoaderResource,
-            loader_resource as fn(&str, &str) -> Option<(String, String)>,
-        ),
-        (Import::DirectoryLoaderResource, directory_resource),
-    ] {
-        linker.func_wrap(
-            MODULE,
-            import.name(),
+    linker.func_wrap(
+        MODULE,
+        Import::JarLoaderResource.name(),
             move |mut caller: Caller<'_, T>, base: GuestArray, name: GuestArray| {
                 let address = string(&mut caller, &base)?;
                 let name = string(&mut caller, &name)?;
-                let Some((prefix, entry)) = resolve(&address, &name) else {
+                let Some((prefix, entry)) = loader_resource(&address, &name) else {
                     return Ok((None, None));
                 };
                 Ok((
@@ -132,7 +125,6 @@ pub(super) fn link<T: 'static>(
                 ))
             },
         )?;
-    }
     linker.func_wrap(
         MODULE,
         Import::JarUrlParts.name(),

@@ -156,16 +156,6 @@ pub(super) fn link<T: 'static>(
     )?;
     linker.func_wrap(
         abi::MODULE,
-        Import::FloatRemainder.name(),
-        |left: f32, right: f32| left % right,
-    )?;
-    linker.func_wrap(
-        abi::MODULE,
-        Import::DoubleRemainder.name(),
-        |left: f64, right: f64| left % right,
-    )?;
-    linker.func_wrap(
-        abi::MODULE,
         Import::AccessFlagQuery.name(),
         javawc::java::access_flags::Query::run,
     )?;

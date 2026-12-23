@@ -746,120 +746,194 @@ impl Group {
     }
 }
 
+const GROUPS: usize = Group::Synthetic as usize + 1;
+
+#[derive(Default, Clone, Copy)]
+struct Span {
+    start: usize,
+    end: usize,
+    count: usize,
+}
+
+impl Span {
+    fn imports(
+        self,
+        module: &Module,
+        group: Group,
+    ) -> impl Iterator<Item = wasmtime::ImportType<'_>> {
+        let length = self.end - self.start;
+        module
+            .imports()
+            .skip(self.start)
+            .take(length)
+            .filter(move |i| self.count == length || Group::of(i.module()) == Some(group))
+    }
+}
+
+type Binder<T> = fn(
+    StoreContextMut<'_, T>,
+    fn(&mut T) -> &mut Runtime,
+    WasiAccess<T>,
+    &mut Linker<T>,
+    &Module,
+    Span,
+) -> Result<()>;
+
+pub(in crate::runtime_cli) struct Binders<T: 'static>([Option<Binder<T>>; GROUPS]);
+
+#[cfg(feature = "compiler")]
+pub(in crate::runtime_cli) fn mask(module: &str) -> u8 {
+    Group::of(module).map_or(0, |group| 1 << group as usize)
+}
+
+impl<T: 'static> Binders<T> {
+    pub(in crate::runtime_cli) const fn select(mask: u8) -> Self {
+        let mut entries: [Option<Binder<T>>; GROUPS] = [None; GROUPS];
+        macro_rules! register {
+            ($group:ident, $bind:expr) => {
+                if mask & (1 << Group::$group as usize) != 0 {
+                    entries[Group::$group as usize] = Some($bind);
+                }
+            };
+        }
+        register!(Storage, |s, r, _, l, m, span| bind(
+            s,
+            r,
+            l,
+            span.imports(m, Group::Storage)
+        ));
+        register!(Virtual, |s, r, w, l, m, span| bind_virtual_calls(
+            s,
+            r,
+            w,
+            l,
+            span.imports(m, Group::Virtual)
+        ));
+        register!(
+            Constructor,
+            |s, r, w, l, m, span| super::construction::bind(
+                s,
+                r,
+                w,
+                l,
+                span.imports(m, Group::Constructor)
+            )
+        );
+        register!(Field, |s, r, w, l, m, span| super::fields::bytecode::bind(
+            s,
+            r,
+            w,
+            l,
+            span.imports(m, Group::Field)
+        ));
+        register!(Invocation, |s, r, w, l, m, span| super::invocation::bind(
+            s,
+            r,
+            w,
+            l,
+            span.imports(m, Group::Invocation)
+        ));
+        register!(Builtin, |s, r, w, l, m, span| builtin_dispatch::bind(
+            s,
+            r,
+            w,
+            l,
+            span.imports(m, Group::Builtin)
+        ));
+        register!(Synthetic, |s, r, _, l, m, span| {
+            array_classes::bind_synthetic_calls(s, r, l, span.imports(m, Group::Synthetic))
+        });
+        Self(entries)
+    }
+
+    pub(in crate::runtime_cli) fn install(
+        &self,
+        mut store: impl AsContextMut<Data = T>,
+        state: fn(&mut T) -> &mut Runtime,
+        wasi: WasiAccess<T>,
+        linker: &mut Linker<T>,
+        module: &Module,
+    ) -> anyhow::Result<()> {
+        #[cfg(not(feature = "compiler"))]
+        if self.0.iter().all(Option::is_none) {
+            return Ok(());
+        }
+        use javawc::wasm::archive_runtime::MODULE;
+        let mut spans = [Span::default(); GROUPS];
+        for (index, import) in module.imports().enumerate() {
+            if import.module() != MODULE {
+                if let Some(group) = Group::of(import.module()) {
+                    let Span { start, end, count } = &mut spans[group as usize];
+                    if *end == 0 {
+                        *start = index;
+                    }
+                    *end = index + 1;
+                    *count += 1;
+                }
+                continue;
+            }
+            // For native images the packager has already verified the helper
+            // signatures and the launcher has installed the AOT functions.
+            #[cfg(feature = "compiler")]
+            {
+                use javawc::wasm::archive_runtime::Import;
+                let Some((name, release)) = import.name().split_once('/') else {
+                    continue;
+                };
+                if name != Import::ArrayListStep.name() && name != Import::CharacterLoop.name() {
+                    continue;
+                }
+                if linker
+                    .get(store.as_context_mut(), MODULE, import.name())
+                    .is_ok()
+                {
+                    continue;
+                }
+                let target = release.parse().map_err(anyhow::Error::msg)?;
+                let (bytes, export) = if name == Import::ArrayListStep.name() {
+                    (javawc::wasm::compile_array_list_step(target)?, "step")
+                } else {
+                    (
+                        javawc::java::identifier::compile_loop_table(target)?,
+                        "property",
+                    )
+                };
+                let mut context = store.as_context_mut();
+                let cache = state(context.data_mut()).aot_cache.as_ref();
+                let (compiled, _) =
+                    super::super::compilation::compile_module(linker.engine(), &bytes, cache);
+                let compiled = compiled.map_err(|e| anyhow::anyhow!("{e:#}"))?;
+                let instance = wasmtime::Instance::new(store.as_context_mut(), &compiled, &[])
+                    .map_err(|e| anyhow::anyhow!("{e:#}"))?;
+                let function = instance
+                    .get_func(store.as_context_mut(), export)
+                    .ok_or_else(|| anyhow::anyhow!("missing runtime export {export}"))?;
+                linker
+                    .define(store.as_context_mut(), MODULE, import.name(), function)
+                    .map_err(|e| anyhow::anyhow!("{e:#}"))?;
+            }
+        }
+
+        for (binder, span) in self.0.iter().zip(spans) {
+            if span.count != 0 {
+                let binder =
+                    binder.ok_or_else(|| anyhow::anyhow!("missing class linkage group"))?;
+                binder(store.as_context_mut(), state, wasi, linker, module, span)
+                    .map_err(|error| anyhow::anyhow!("{error:#}"))?;
+            }
+        }
+        Ok(())
+    }
+}
+
 pub(in crate::runtime_cli) fn bind_module<T: 'static>(
-    mut store: impl AsContextMut<Data = T>,
+    store: impl AsContextMut<Data = T>,
     state: fn(&mut T) -> &mut Runtime,
     wasi: WasiAccess<T>,
     linker: &mut Linker<T>,
     module: &Module,
 ) -> anyhow::Result<()> {
-    use javawc::wasm::archive_runtime::{Import, MODULE};
-    let mut spans = [(0, 0, 0); Group::Synthetic as usize + 1];
-    for (index, import) in module.imports().enumerate() {
-        if import.module() != MODULE {
-            if let Some(group) = Group::of(import.module()) {
-                let (start, end, count) = &mut spans[group as usize];
-                if *end == 0 {
-                    *start = index;
-                }
-                *end = index + 1;
-                *count += 1;
-            }
-            continue;
-        }
-        let Some((name, release)) = import.name().split_once('/') else {
-            continue;
-        };
-        if name != Import::ArrayListStep.name() && name != Import::CharacterLoop.name() {
-            continue;
-        }
-        if linker
-            .get(store.as_context_mut(), MODULE, import.name())
-            .is_ok()
-        {
-            continue;
-        }
-        let target = release.parse().map_err(anyhow::Error::msg)?;
-        let (bytes, export) = if name == Import::ArrayListStep.name() {
-            (javawc::wasm::compile_array_list_step(target)?, "step")
-        } else {
-            (
-                javawc::java::identifier::compile_loop_table(target)?,
-                "property",
-            )
-        };
-        let mut context = store.as_context_mut();
-        let cache = state(context.data_mut()).aot_cache.as_ref();
-        let (compiled, _) =
-            super::super::compilation::compile_module(linker.engine(), &bytes, cache);
-        let compiled = compiled.map_err(|e| anyhow::anyhow!("{e:#}"))?;
-        let instance = wasmtime::Instance::new(store.as_context_mut(), &compiled, &[])
-            .map_err(|e| anyhow::anyhow!("{e:#}"))?;
-        let function = instance
-            .get_func(store.as_context_mut(), export)
-            .ok_or_else(|| anyhow::anyhow!("missing runtime export {export}"))?;
-        linker
-            .define(store.as_context_mut(), MODULE, import.name(), function)
-            .map_err(|e| anyhow::anyhow!("{e:#}"))?;
-    }
-    let imports = |group: Group| {
-        let (start, end, count) = spans[group as usize];
-        module
-            .imports()
-            .skip(start)
-            .take(end - start)
-            .filter(move |i| count == end - start || Group::of(i.module()) == Some(group))
-    };
-    let mut bind_all = || -> Result<()> {
-        bind(
-            store.as_context_mut(),
-            state,
-            linker,
-            imports(Group::Storage),
-        )?;
-        bind_virtual_calls(
-            store.as_context_mut(),
-            state,
-            wasi,
-            linker,
-            imports(Group::Virtual),
-        )?;
-        super::construction::bind(
-            store.as_context_mut(),
-            state,
-            wasi,
-            linker,
-            imports(Group::Constructor),
-        )?;
-        super::fields::bytecode::bind(
-            store.as_context_mut(),
-            state,
-            wasi,
-            linker,
-            imports(Group::Field),
-        )?;
-        super::invocation::bind(
-            store.as_context_mut(),
-            state,
-            wasi,
-            linker,
-            imports(Group::Invocation),
-        )?;
-        builtin_dispatch::bind(
-            store.as_context_mut(),
-            state,
-            wasi,
-            linker,
-            imports(Group::Builtin),
-        )?;
-        array_classes::bind_synthetic_calls(
-            store.as_context_mut(),
-            state,
-            linker,
-            imports(Group::Synthetic),
-        )
-    };
-    bind_all().map_err(|error| anyhow::anyhow!("{error:#}"))
+    Binders::select(u8::MAX).install(store, state, wasi, linker, module)
 }
 
 fn bind<'m, T: 'static>(

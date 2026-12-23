@@ -270,13 +270,6 @@ enum Key {
 }
 
 impl Key {
-    fn direction(&self) -> i32 {
-        match self {
-            Self::Private(_) => sig::SIGN,
-            Self::Public(_) => sig::VERIFY,
-        }
-    }
-
     fn context(&self, algorithm: &Algorithm, pss: Option<Pss>) -> SignatureResult<Option<MdCtx>> {
         let id = match self {
             Self::Private(key) => key.id(),
@@ -358,12 +351,6 @@ impl State {
         }
         self.pss = Some(params);
         Ok(())
-    }
-
-    fn direction(&self) -> i32 {
-        self.active
-            .as_ref()
-            .map_or(0, |active| active.key.direction())
     }
 
     fn update(&mut self, data: &[u8]) -> SignatureResult<()> {
@@ -590,15 +577,6 @@ pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
             let state = state::<State, _>(&caller, &handle)?;
             let provider = state.lock_unpoisoned().algorithm.provider();
             Ok(match provider { "SunRsaSign" => 1, "SunEC" => 2, _ => 0 })
-        },
-    )?;
-    linker.func_wrap(
-        abi::MODULE,
-        Import::SignatureState.name(),
-        |caller: Caller<'_, T>, handle: Handle| {
-            let state = state::<State, _>(&caller, &handle)?;
-            let direction = state.lock_unpoisoned().direction();
-            Ok(direction)
         },
     )?;
     linker.func_wrap(

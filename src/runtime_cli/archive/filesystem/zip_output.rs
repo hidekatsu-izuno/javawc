@@ -85,39 +85,6 @@ pub(super) fn link<T: 'static>(
     )?;
     linker.func_wrap(
         MODULE,
-        Import::ZipOutputEntry.name(),
-        move |caller: Caller<'_, T>,
-              handle: Handle,
-              display: GuestArray,
-              name: GuestArray,
-              extra: Option<GuestArray>,
-              comment: Option<GuestArray>,
-              method_flags: i32,
-              size: i64,
-              compressed: i64,
-              crc: i64,
-              millis: i64,
-              template: GuestArray| {
-            begin(
-                caller,
-                runtime,
-                handle,
-                display,
-                name,
-                extra,
-                comment,
-                method_flags,
-                size,
-                compressed,
-                crc,
-                millis,
-                template,
-                None,
-            )
-        },
-    )?;
-    linker.func_wrap(
-        MODULE,
         Import::ZipOutputEntryTimed.name(),
         move |caller: Caller<'_, T>,
               handle: Handle,
@@ -185,17 +152,6 @@ pub(super) fn link<T: 'static>(
                 }
                 out.finish(&comment)
             };
-            bytes
-                .map(|bytes| bytes_array(&mut caller, &template, &bytes))
-                .transpose()
-        },
-    )?;
-    linker.func_wrap(
-        MODULE,
-        Import::ZipOutputFinish.name(),
-        |mut caller: Caller<'_, T>, handle: Handle, comment, template: GuestArray| {
-            let comment = read_bytes(&mut caller, comment)?;
-            let bytes = writer(&caller, &handle)?.lock_unpoisoned().finish(&comment);
             bytes
                 .map(|bytes| bytes_array(&mut caller, &template, &bytes))
                 .transpose()

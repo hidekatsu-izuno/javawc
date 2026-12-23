@@ -270,7 +270,8 @@ impl Deployment {
             .register_module_metadata(&module, bytes, compilation)?;
         let _java = store.data().archive.enter_java();
         #[cfg(not(feature = "compiler"))]
-        image.bind_helpers(&mut store, &mut linker, &module)?;
+        image.bind_servlet(&mut store, &mut linker, &module)?;
+        #[cfg(feature = "compiler")]
         archive::bind_class_linkage(
             &mut store,
             |host| &mut host.archive,

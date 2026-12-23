@@ -11,13 +11,6 @@ fn complex(unit: u16) -> bool {
 pub(super) fn link<T: 'static>(l: &mut Linker<T>) -> Result<()> {
     l.func_wrap(
         abi::MODULE,
-        Import::FontCodes.name(),
-        |c: Caller<'_, T>, h: Handle, array: GuestArray, size: f32, fractional: i32| {
-            font_codes(c, h, array, size, fractional, 0.)
-        },
-    )?;
-    l.func_wrap(
-        abi::MODULE,
         Import::FontCodesTracked.name(),
         font_codes::<T>,
     )?;
@@ -49,17 +42,6 @@ pub(super) fn link<T: 'static>(l: &mut Linker<T>) -> Result<()> {
             },
         )?;
     }
-    l.func_wrap(
-        abi::MODULE,
-        Import::FontBounds.name(),
-        |c: Caller<'_, T>,
-         h: Handle,
-         array: GuestArray,
-         start: i32,
-         len: i32,
-         size: f32,
-         fractional: i32| { font_bounds(c, h, array, start, len, size, fractional, 0.) },
-    )?;
     l.func_wrap(
         abi::MODULE,
         Import::FontBoundsTracked.name(),

@@ -65,17 +65,6 @@ unsafe extern "C" {
 pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
     linker.func_wrap(
         abi::MODULE,
-        Import::CertificatePathValidate.name(),
-        |mut caller: Caller<'_, T>,
-         path: GuestArray,
-         anchors: GuestArray,
-         millis: i64,
-         revocation: i32| {
-            validate_guest(&mut caller, &path, &anchors, None, millis, revocation != 0)
-        },
-    )?;
-    linker.func_wrap(
-        abi::MODULE,
         Import::CertificatePathValidateAnchors.name(),
         |mut caller: Caller<'_, T>,
          path: GuestArray,

@@ -264,7 +264,6 @@ pub(in crate::runtime_cli::archive::http) fn link<T: 'static>(
             Ok::<(), wasmtime::Error>(())
         },
     )?;
-    // Keep the array-only import for archives compiled before mapped uploads.
     linker.func_wrap(
         abi::MODULE,
         Import::HttpFlowBuffer.name(),

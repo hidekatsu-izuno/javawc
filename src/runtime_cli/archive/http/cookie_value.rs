@@ -63,7 +63,6 @@ fn operate<T>(
         }
         op if op & 0xff == PARSE => {
             let release = match op >> PROFILE_SHIFT {
-                0 => 25,
                 profile @ (8 | 11 | 17 | 21 | 25) => profile,
                 _ => wasmtime::bail!("invalid HttpCookie date profile"),
             };

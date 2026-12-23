@@ -221,18 +221,6 @@ pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
 
     linker.func_wrap(
         abi::MODULE,
-        Import::CertificatePolicyTree.name(),
-        |mut caller: Caller<'_, T>, path: GuestArray, reject: i32| {
-            let flags = if reject == 0 {
-                0
-            } else {
-                status::POLICY_REJECT_QUALIFIERS
-            };
-            build_guest(&mut caller, &path, &[], flags)
-        },
-    )?;
-    linker.func_wrap(
-        abi::MODULE,
         Import::CertificatePolicyTreeOptions.name(),
         |mut caller: Caller<'_, T>, path: GuestArray, requested: GuestArray, flags: i32| {
             let initial = super::super::super::strings(&mut caller, &requested)?;

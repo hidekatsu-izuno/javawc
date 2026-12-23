@@ -1145,59 +1145,10 @@ pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
     modules::link(linker)?;
     linker.func_wrap(
         abi::MODULE,
-        Import::XmlStylesheetCompile.name(),
-        |mut caller: Caller<'_, T>, input: Handle| {
-            Sheet::compile(xml(&caller, &input)?)
-                .map(|sheet| ExternRef::new(&mut caller, Instance::new(Arc::new(sheet))))
-                .transpose()
-        },
-    )?;
-    linker.func_wrap(
-        abi::MODULE,
         Import::XmlStylesheetInstance.name(),
         |mut caller: Caller<'_, T>, source: Handle| {
             let sheet = data::<Instance, _>(&caller, &source)?.sheet.clone();
             ExternRef::new(&mut caller, Instance::new(sheet))
-        },
-    )?;
-    linker.func_wrap(
-        abi::MODULE,
-        Import::XmlStylesheetApply.name(),
-        |mut caller: Caller<'_, T>, sheet: Handle, input: Handle| {
-            let instance = data::<Instance, _>(&caller, &sheet)?;
-            let result = instance.sheet.apply_localized(
-                xml(&caller, &input)?,
-                &instance.parameters.lock_unpoisoned(),
-                &sort::Locale {
-                    release: 25,
-                    parts: Default::default(),
-                },
-                &mut instance.state.lock_unpoisoned(),
-            );
-            result
-                .map(|result| ExternRef::new(&mut caller, Node::Xml(result)))
-                .transpose()
-        },
-    )?;
-    linker.func_wrap(
-        abi::MODULE,
-        Import::XmlStylesheetApplyLocalized.name(),
-        |mut caller: Caller<'_, T>,
-         sheet: Handle,
-         input: Handle,
-         locale: wasmtime::Rooted<wasmtime::StructRef>,
-         release: i32| {
-            let parts = crate::runtime_cli::archive::locale::decimal_locale(&mut caller, &locale)?;
-            let instance = data::<Instance, _>(&caller, &sheet)?;
-            let result = instance.sheet.apply_localized(
-                xml(&caller, &input)?,
-                &instance.parameters.lock_unpoisoned(),
-                &sort::Locale { release, parts },
-                &mut instance.state.lock_unpoisoned(),
-            );
-            result
-                .map(|result| ExternRef::new(&mut caller, Node::Xml(result)))
-                .transpose()
         },
     )?;
     linker.func_wrap(

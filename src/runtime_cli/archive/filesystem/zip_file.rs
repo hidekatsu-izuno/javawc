@@ -256,21 +256,6 @@ pub(super) fn link<T: 'static>(
     )?;
     linker.func_wrap(
         MODULE,
-        Import::ZipFileOpenBytes.name(),
-        |mut caller: Caller<'_, T>, data: GuestArray| {
-            let length = i32::try_from(data.len(&caller)?)?;
-            let source = GuestBytes::new(&caller, &data, 0, length)?;
-            let mut bytes = vec![0; source.len()];
-            source.copy_to(&mut caller, 0, &mut bytes)?;
-            match Archive::from_backing(Backing::Bytes(bytes), length as u64, Encoding::Utf8, false)
-            {
-                Ok((archive, count)) => Ok((Some(ExternRef::new(&mut caller, archive)?), count)),
-                Err(status) => Ok((None, status)),
-            }
-        },
-    )?;
-    linker.func_wrap(
-        MODULE,
         Import::ZipFileArchiveSize.name(),
         |caller: Caller<'_, T>, handle: Handle| {
             Ok(i64::try_from(archive(&caller, &handle)?.length)?)
@@ -468,18 +453,6 @@ pub(super) fn link<T: 'static>(
                 }
             }
             Ok(-1)
-        },
-    )?;
-    linker.func_wrap(
-        MODULE,
-        Import::ZipFileEntry.name(),
-        |mut caller: Caller<'_, T>,
-         handle: Handle,
-         index: i32,
-         chars: GuestArray,
-         bytes: GuestArray| {
-            let item = archive(&caller, &handle)?.metadata(usize::try_from(index)?)?;
-            entry_fields(&mut caller, &chars, &bytes, item)
         },
     )?;
     linker.func_wrap(

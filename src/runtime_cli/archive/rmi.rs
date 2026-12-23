@@ -250,15 +250,16 @@ pub(super) fn link<T: 'static>(
                 2,
                 &args,
             ));
-            let response = match result.as_deref().map_err(|e| *e).and_then(reply) {
+            let raw = match result {
+                Ok(raw) => raw,
+                Err(status) => return Ok((status, None, 0, None, None, 0)),
+            };
+            let response = match reply(&raw) {
                 Ok(body) => body,
                 Err(status) => return Ok((status, None, 0, None, None, 0)),
             };
-            // Older guests supply an empty array as the byte[] type template.
-            // Tracked lookups use it to retain the return UID until lease registration.
-            if let (14, Ok(raw)) = (bytes.len(&caller)?, result.as_deref()) {
-                GuestBytes::new(&caller, &bytes, 0, 14)?.copy_from(&mut caller, 0, &raw[8..22])?;
-            }
+            // Retain the return UID until lease registration.
+            GuestBytes::new(&caller, &bytes, 0, 14)?.copy_from(&mut caller, 0, &raw[8..22])?;
             if let Some((host, port, tls)) = read_stub(response) {
                 return Ok((
                     0,

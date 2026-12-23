@@ -122,19 +122,14 @@ function textState(node) {
     backward: node.selectionDirection === "backward"};
 }
 
-// New guests decide Enter actions after Java key dispatch. Older guests
-// still expect a separate action message from the control.
+// When key events are subscribed, Java dispatches Enter after key listeners.
 const ENTER_ACTION = 8192;
 
 function reportText(node, id, op) {
   if (node.composing || !node.isConnected) return;
   const previous = node.editState;
-  if (!previous) {
-    send(id, op, node.value);
-    return;
-  }
   const state = textState(node);
-  if (op === 2 && state.text === previous.text && state.start === previous.start &&
+  if (op === 2 && previous && state.text === previous.text && state.start === previous.start &&
       state.end === previous.end && state.backward === previous.backward) return;
   node.editState = state;
   send(id, op, state);
@@ -433,7 +428,6 @@ function create(kind, id) {
     node.setAttribute("aria-labelledby", heading.id);
     node.contentBox = document.createElement("div");
     if (kind === "frame") {
-      // Older modules do not advertise frame state controls.
       node.minimize = document.createElement("button");
       node.maximize = document.createElement("button");
       node.minimize.hidden = node.maximize.hidden = true;
@@ -1155,8 +1149,7 @@ function update(message) {
     }
   } else if (kind === "text" || kind === "area") {
     if (!node.composing && !(node.lastEdit > received)) {
-      if (node.value !== value && (node.editState || node.value === node.defaultValue ||
-          document.activeElement !== node)) node.value = value;
+      if (node.value !== value) node.value = value;
       node.defaultValue = value;
     }
     if (kind === "text") node.size = +columns || 20;
@@ -1338,8 +1331,7 @@ function configure(data) {
     case "edit":
       if (!node) break;
       node.readOnly = a !== "true";
-      // Older guests send no selection and still commit on change or Enter.
-      if (rest.length >= 3 && !node.composing && !(node.lastEdit > received)) {
+      if (!node.composing && !(node.lastEdit > received)) {
         const [start, end, caret] = rest.map(Number);
         const reverse = start !== end && caret === start;
         if (node.selectionStart !== start || node.selectionEnd !== end ||

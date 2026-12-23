@@ -5,7 +5,7 @@ pub(in crate::runtime_cli::archive::structured::json) mod retained;
 use javawc::wasm::archive_runtime::{Import, MODULE, document as doc, json_pointer as abi};
 use wasmtime::{Caller, ExternRef, Linker, Result};
 
-use super::{Builder, GuestArray, Handle, Json, Node, data, stored, string};
+use super::{Builder, GuestArray, Json, string};
 
 #[derive(PartialEq, Eq)]
 pub(super) struct Pointer(Vec<String>);
@@ -178,32 +178,6 @@ pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
             Pointer::parse(&path)
                 .map(|pointer| ExternRef::new(&mut caller, pointer))
                 .transpose()
-        },
-    )?;
-    linker.func_wrap(
-        MODULE,
-        Import::JsonPointerApply.name(),
-        |mut caller: Caller<'_, T>,
-         pointer: Handle,
-         target: Handle,
-         operation: i32,
-         value: Option<Handle>| {
-            let pointer = data::<Pointer, _>(&caller, &pointer)?;
-            let target = stored(&caller, &target)?;
-            let value = value
-                .as_ref()
-                .map(|value| stored(&caller, value))
-                .transpose()?;
-            Ok(match pointer.apply(target, operation, value) {
-                Some(Outcome::Target) => (abi::TARGET, None),
-                Some(Outcome::Replacement) => (abi::REPLACEMENT, None),
-                Some(Outcome::Contains(found)) => (i32::from(found), None),
-                Some(Outcome::Value(value)) => (
-                    value.kind(),
-                    Some(ExternRef::new(&mut caller, Node::Json(value))?),
-                ),
-                None => (abi::ERROR, None),
-            })
         },
     )?;
     Ok(())

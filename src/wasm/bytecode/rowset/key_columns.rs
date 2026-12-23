@@ -34,9 +34,37 @@ pub(super) fn emit<R: Read + Seek>(
             W::LocalGet(2),
         ]);
         count(class, l, c)?;
-        c.push(W::I32GtS);
+        c.extend([W::LocalTee(4), W::I32GtS]);
         reject(l, c);
-        c.push(W::End);
+        // Validate all one-based indices before publishing the new keys.
+        // Unsigned (key - 1) also rejects zero and negative keys.
+        c.extend([
+            W::Block(BlockType::Empty),
+            W::Loop(BlockType::Empty),
+            W::LocalGet(5),
+            W::LocalGet(2),
+            W::I32GeU,
+            W::BrIf(1),
+            W::LocalGet(1),
+            cast(ints),
+            W::LocalGet(5),
+            W::ArrayGet(ints),
+            W::I32Const(1),
+            W::I32Sub,
+            W::LocalGet(4),
+            W::I32GeU,
+        ]);
+        reject(l, c);
+        c.extend([
+            W::LocalGet(5),
+            W::I32Const(1),
+            W::I32Add,
+            W::LocalSet(5),
+            W::Br(0),
+            W::End,
+            W::End,
+            W::End,
+        ]);
     }
     c.extend([
         W::LocalGet(2),
@@ -58,6 +86,6 @@ pub(super) fn emit<R: Read + Seek>(
         Ok(vec![PAYLOAD, I, PAYLOAD])
     } else {
         threads::store(class, 0, KEYS, W::LocalGet(3), c);
-        Ok(vec![I, PAYLOAD])
+        Ok(vec![I, PAYLOAD, I, I])
     }
 }

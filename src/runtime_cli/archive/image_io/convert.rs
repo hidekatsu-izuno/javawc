@@ -182,53 +182,6 @@ impl Layout {
         }))
     }
 }
-#[allow(clippy::too_many_arguments)]
-pub(super) fn row<T>(
-    mut c: Caller<'_, T>,
-    input: GuestArray,
-    output: GuestArray,
-    src_sizes: GuestArray,
-    dst_sizes: GuestArray,
-    chain: GuestArray,
-    src: i32,
-    dst: i32,
-    flags: i32,
-) -> Result<i32> {
-    let Some(source) = Layout::read(&mut c, src_sizes, src, flags)? else {
-        return Ok(0);
-    };
-    let Some(target) = Layout::read(&mut c, dst_sizes, dst, flags >> 2)? else {
-        return Ok(0);
-    };
-    let valid = |id| matches!(id, GRAY | SRGB | LINEAR | XYZ);
-    if !valid(src) || !valid(dst) {
-        return Ok(0);
-    }
-    let mut path = Vec::new();
-    let mut last = src;
-    for i in 0..chain.len(&c)? {
-        let Val::I32(id) = chain.get(&mut c, i)? else {
-            return Ok(0);
-        };
-        if !valid(id) {
-            return Ok(0);
-        }
-        if id != last {
-            path.push((last, id));
-            last = id;
-        }
-    }
-    if last != dst {
-        path.push((last, dst));
-    }
-    apply(c, input, output, source, target, false, |mut rgb| {
-        for &(a, b) in &path {
-            rgb = convert(a, b, rgb);
-        }
-        Some(rgb)
-    })
-}
-
 fn apply<T>(
     mut c: Caller<'_, T>,
     input: GuestArray,

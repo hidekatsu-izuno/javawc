@@ -51,7 +51,7 @@ pub(in crate::wasm::bytecode) fn enumerate<R: Read + Seek>(
     ]);
     declaration_owner(class, LENGTH, linker, &mut code);
     code.extend([
-        W::I32Const(i32::from(public) | dynamic_class::INCLUDE_THROWS),
+        W::I32Const(i32::from(public)),
         W::I32Const(0),
         W::ArrayNewDefault(integers),
         W::I32Const(0),

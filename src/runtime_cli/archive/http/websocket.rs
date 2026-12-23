@@ -725,6 +725,7 @@ async fn open(opening: Opening) -> Outcome {
     let result = if let Some(deadline) = request_deadline {
         match time::timeout_at(deadline, upgrade).await {
             Ok(result) => result,
+            Err(_) => return Outcome::Failure(status::TIMEOUT, "request timed out".into()),
         }
     } else {
         upgrade.await

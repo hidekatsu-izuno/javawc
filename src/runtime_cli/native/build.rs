@@ -41,6 +41,9 @@ fn select(module: &Module, servlet: bool, wasm: &[u8]) -> Result<Vec<u8>> {
     let imports: HashSet<_> = module.imports().map(|i| (i.module(), i.name())).collect();
     let mut plan = vec![0; SERVICES + archive::SERVICE_COUNT];
     plan[SERVLET] = servlet as u8;
+    plan[CLASS_LINKAGE] = imports.iter().fold(0, |mask, (module, _)| {
+        mask | archive::class_linkage::mask(module)
+    });
     plan[SYSTEM] = imports
         .iter()
         .any(|(m, _)| !matches!(*m, MODULE | foreign_upcalls::MODULE) && !m.starts_with("javawc."))
@@ -107,6 +110,7 @@ fn select(module: &Module, servlet: bool, wasm: &[u8]) -> Result<Vec<u8>> {
         verify(
             linker,
             module,
+            plan[CLASS_LINKAGE],
             &mut servlet_store,
             binary_servlet::runtime,
             None,
@@ -123,6 +127,7 @@ fn select(module: &Module, servlet: bool, wasm: &[u8]) -> Result<Vec<u8>> {
         verify(
             linker,
             module,
+            plan[CLASS_LINKAGE],
             &mut store,
             core_host::runtime,
             (plan[COMMAND_HOST] != 0).then_some(core_host::wasi),
@@ -134,6 +139,7 @@ fn select(module: &Module, servlet: bool, wasm: &[u8]) -> Result<Vec<u8>> {
 fn verify<T: 'static>(
     mut linker: Linker<T>,
     module: &Module,
+    classes: u8,
     store: &mut Store<T>,
     runtime: fn(&mut T) -> &mut archive::Runtime,
     wasi: Option<fn(&mut T) -> &mut wasmtime_wasi::p1::WasiP1Ctx>,
@@ -156,7 +162,13 @@ fn verify<T: 'static>(
     }
     // Ordinary Wasm uses per-store class state and dispatch imports.
     // Register these after the helper stubs so validation needs no runtime compiler.
-    archive::bind_class_linkage(&mut *store, runtime, wasi, &mut linker, module)?;
+    archive::class_linkage::Binders::select(classes).install(
+        &mut *store,
+        runtime,
+        wasi,
+        &mut linker,
+        module,
+    )?;
     linker.instantiate_pre(module).map_err(|error| anyhow::anyhow!(
         "native application requires an unavailable host import or runtime code generation: {error:#}"
     ))?;

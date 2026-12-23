@@ -51,21 +51,7 @@ fn set_value(class: u32, arg: u32, c: &mut Vec<W<'static>>) {
     c.extend([W::I32Sub, W::I32GtS, W::Select, store(class, VALUE)]);
 }
 
-impl Operation {
-    pub(super) fn emit<R: Read + Seek>(
-        self,
-        class: u32,
-        l: &mut Linker<R>,
-        c: &mut Vec<W<'static>>,
-    ) -> Result<Vec<ValType>> {
-        match self {
-            Self::Bar(_) | Self::BarOrientation => {
-                let n = if let Self::Bar(n) = self { n } else { 1 };
-                let init = matches!(self, Self::Bar(_));
-                if init {
-                    Method::Init(false, false).emit(class, l, c)?;
-                }
-                if n != 0 {
+fn check_orientation<R: Read + Seek>(l: &mut Linker<R>, c: &mut Vec<W<'static>>) -> Result<()> {
                     c.extend([
                         W::LocalGet(1),
                         W::I32Const(1),
@@ -77,14 +63,30 @@ impl Operation {
                         [literal("illegal scrollbar orientation", l)], c,
                     );
                     c.push(W::End);
-                }
-                if !init {
+    Ok(())
+}
+
+impl Operation {
+    pub(super) fn emit<R: Read + Seek>(
+        self,
+        class: u32,
+        l: &mut Linker<R>,
+        c: &mut Vec<W<'static>>,
+    ) -> Result<Vec<ValType>> {
+        match self {
+            Self::BarOrientation => {
+                check_orientation(l, c)?;
                     field(class, BASE, 0, c);
                     c.extend([W::LocalTee(2), W::LocalGet(1), W::I32Eq, W::If(BlockType::Empty), W::Return, W::End]);
                     put(class, 0, BASE, W::LocalGet(1), c);
                     validation::if_valid(0, l, c)?;
                     access::actions::property(class, 0, BASE, 2, Some("VERTICAL"), l, c)?;
                     return Ok(vec![ValType::I32]);
+                }
+            Self::Bar(n) => {
+                Method::Init(false, false).emit(class, l, c)?;
+                if n != 0 {
+                    check_orientation(l, c)?;
                 }
                 put(
                     class,

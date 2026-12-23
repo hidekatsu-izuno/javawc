@@ -317,15 +317,6 @@ pub(super) fn link<T: 'static>(
     // Retain the original query for already compiled modules.
     linker.func_wrap(
         MODULE,
-        Import::ZipFsWritable.name(),
-        |caller: Caller<'_, T>, handle: Handle| {
-            let zip = archive(&caller, &handle)?;
-            let guard = zip.entries.lock_unpoisoned();
-            Ok(i32::from(guard.as_ref().is_some_and(|d| writable(zip, d))))
-        },
-    )?;
-    linker.func_wrap(
-        MODULE,
         Import::ZipFsChange.name(),
         move |mut caller: Caller<'_, T>, handle: Handle, path: GuestArray, op: i32| {
             let Ok(name) = String::from_utf16(&units(&mut caller, &path)?) else {

@@ -108,14 +108,6 @@ pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
     // Keep the original two-result import available for existing archives.
     linker.func_wrap(
         MODULE,
-        Import::ChoiceCompile.name(),
-        |caller: Caller<'_, T>, input: GuestArray, release: i32| -> Result<_> {
-            let (program, message, _) = compile(caller, input, release)?;
-            Ok((program, message))
-        },
-    )?;
-    linker.func_wrap(
-        MODULE,
         Import::ChoicePattern.name(),
         |mut caller: Caller<'_, T>, handle: Handle, template: GuestArray| {
             let pattern = choice(&caller, &handle)?.pattern.clone();

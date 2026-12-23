@@ -76,38 +76,6 @@ impl ServiceModule {
     }
 
     /// Bind against the parent configuration, including application modules.
-    /// Older images without a module graph use the platform defaults.
-    pub fn bind(
-        modules: &[(Self, String)],
-        service: &str,
-        version: JavaVersion,
-    ) -> Result<Bindings> {
-        Self::bind_with_parent(
-            modules,
-            service,
-            version,
-            std::iter::empty(),
-            std::iter::empty(),
-        )
-    }
-
-    pub fn bind_with_parent<'a>(
-        modules: &[(Self, String)],
-        service: &str,
-        version: JavaVersion,
-        parent_names: impl Iterator<Item = &'a str>,
-        parent_uses: impl Iterator<Item = &'a str>,
-    ) -> Result<Bindings> {
-        Self::bind_with_graph(
-            modules,
-            service,
-            version,
-            parent_names,
-            parent_uses,
-            &ParentModules::new(),
-        )
-    }
-
     pub fn bind_with_graph<'a>(
         modules: &[(Self, String)],
         service: &str,
@@ -265,7 +233,6 @@ fn validate_configuration(
                 .collect()
         };
         let mut optional: Vec<_> = module.static_requires.iter().map(String::as_str).collect();
-        let mut incomplete = false;
         while let Some(dep) = pending.pop() {
             if seen.contains(dep) {
                 continue;
@@ -303,8 +270,6 @@ fn validate_configuration(
                 }
                 &other.exports
             } else {
-                // Old images can identify parent modules without preserving exports.
-                incomplete |= parent.contains(dep);
                 continue;
             };
             seen.insert(dep);
@@ -327,7 +292,6 @@ fn validate_configuration(
             }
         }
         if module.automatic
-            || incomplete
             || (release >= 25 && optional.iter().any(|dependency| !seen.contains(dependency)))
         {
             continue;

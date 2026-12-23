@@ -5,19 +5,25 @@ import java.awt.event.*;
 import java.io.*;
 
 public class BrowserControls {
-    static class Handler implements Serializable, ActionListener, ItemListener {
+    static class Handler implements Serializable, ActionListener, ItemListener, AdjustmentListener {
         private static final long serialVersionUID = 1L;
         Label result = new Label("Waiting", Label.RIGHT);
         CheckboxGroup group = new CheckboxGroup();
         Checkbox a = new Checkbox("A", group, true);
         Checkbox b = new Checkbox("B", group, false);
         Button remove = new Button("Remove");
+        Scrollbar bar = new Scrollbar(Scrollbar.VERTICAL, 30, 10, 0, 100);
         transient TextArea notes;
 
         Handler() {
+            bar.addAdjustmentListener(this);
             b.addItemListener(this);
             remove.setActionCommand("remove-editor");
             remove.addActionListener(this);
+        }
+
+        public void adjustmentValueChanged(AdjustmentEvent event) {
+            result.setText("Level " + event.getValue());
         }
 
         public void itemStateChanged(ItemEvent e) {
@@ -114,7 +120,8 @@ public class BrowserControls {
         notes.addTextListener(e -> result.setText("Edit " + notes.getText().length()));
         frame.add(notes);
 
-        Scrollbar bar = new Scrollbar(Scrollbar.HORIZONTAL, 30, 10, 0, 100);
+        Scrollbar bar = handler.bar;
+        bar.setOrientation(Scrollbar.HORIZONTAL);
         Adjustable range = bar;
         range.setMaximum(Integer.MIN_VALUE);
         if (range.getMinimum() != Integer.MIN_VALUE || range.getMaximum() != Integer.MIN_VALUE + 1 ||
@@ -130,7 +137,6 @@ public class BrowserControls {
                 color.getItemCount() != 5 || !color.getSelectedItem().equals("Red") ||
                 list.getSelectedIndex() != 0 || !list.isMultipleMode()) throw new AssertionError();
         bar.getAccessibleContext().setAccessibleName("Volume");
-        bar.addAdjustmentListener(e -> result.setText("Level " + e.getValue()));
         frame.add(bar);
         handler.notes = notes;
         frame.add(handler.remove);

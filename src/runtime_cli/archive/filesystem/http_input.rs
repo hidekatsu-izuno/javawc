@@ -12,9 +12,8 @@ use super::{
     DescriptorFlags, ErrorCode, Filesystem, GuestArray, HostDescriptor, Location, OpenFlags,
     PathFlags, Runtime, in_tokio, units,
 };
-use crate::runtime_cli::http_io::{GuestBytes, bytes_array};
+use crate::runtime_cli::http_io::GuestBytes;
 
-const CHUNK: usize = 16 * 1024;
 use crate::runtime_cli::archive::Handle;
 
 pub(super) fn link<T: 'static>(
@@ -75,17 +74,6 @@ pub(super) fn link<T: 'static>(
         |caller: Caller<'_, T>, handle: Handle, amount: i64, initial: i32| -> Result<i32> {
             let mut input = input(&caller, &handle)?.lock_unpoisoned();
             Ok(i32::from(input.request(amount, initial != 0)))
-        },
-    )?;
-    linker.func_wrap(
-        MODULE,
-        Import::ReadHttpFile.name(),
-        |mut caller: Caller<'_, T>, handle: Handle, template: GuestArray| {
-            let (event, data) = input(&caller, &handle)?.lock_unpoisoned().next(CHUNK)?;
-            let data = data
-                .map(|data| bytes_array(&mut caller, &template, &data))
-                .transpose()?;
-            Ok((event, data))
         },
     )?;
     linker.func_wrap(

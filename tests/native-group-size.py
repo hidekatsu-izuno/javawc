@@ -16,12 +16,13 @@ if "javawc_image" not in cmd or "javawc_native" not in cmd:
 
 # Layout in native.rs and archive/services.rs. Keep the control strict if
 # the registries grow, since selecting the wrong slots invalidates the result.
-flags, system, shared, base = 4, 28, 73, 18
-subgroups = (13, 13, 10, 14)  # management, image I/O, regex, structured data
+flags, system, shared, base = 5, 28, 73, 18
+subgroups = (13, 11, 9, 14)  # management, image I/O, regex, structured data
 source = Path(os.environ["JAVAWC_NATIVE_SELECTION"])
 plan = bytearray(source.read_bytes())
 if len(plan) != flags + system + shared + sum(subgroups) + base:
     sys.exit("native group layout changed: update the control in native-group-size.py")
+plan[4] = 0x7f  # all seven class linkage handlers
 if plan[1] and not plan[0]:
     plan[flags:flags + system] = bytes([1]) * system
 offset = flags + system + shared

@@ -50,58 +50,6 @@ pub(super) fn link<T: 'static>(
     )?;
     linker.func_wrap(
         MODULE,
-        Import::ProcessStart.name(),
-        move |mut caller: Caller<'_, T>,
-              argv: GuestArray,
-              env: Option<GuestArray>,
-              chars: GuestArray| {
-            let arguments = strings(&mut caller, &argv)?;
-            let environment = env.map(|env| strings(&mut caller, &env)).transpose()?;
-            let name = arguments
-                .first()
-                .context("process command has no program")?;
-            match spawn(
-                runtime(caller.data_mut()),
-                name,
-                &arguments[1..],
-                environment,
-                None,
-                Redirects::default(),
-            ) {
-                Ok(child) => Ok((Some(ExternRef::new(&mut caller, child)?), None)),
-                Err(error) => {
-                    let message = format!("Cannot run program \"{name}\": {error}");
-                    Ok((
-                        None,
-                        Some(char_array(&mut caller, &chars, message.encode_utf16())?),
-                    ))
-                }
-            }
-        },
-    )?;
-    linker.func_wrap(
-        MODULE,
-        Import::ProcessStartWithDirectory.name(),
-        move |caller: Caller<'_, T>,
-              argv: GuestArray,
-              env: Option<GuestArray>,
-              directory: Option<GuestArray>,
-              chars: GuestArray,
-              release: i32| {
-            launch(
-                caller,
-                runtime,
-                argv,
-                env,
-                directory,
-                chars,
-                release,
-                Redirects::default(),
-            )
-        },
-    )?;
-    linker.func_wrap(
-        MODULE,
         Import::ProcessStartRedirected.name(),
         move |mut caller: Caller<'_, T>,
               argv: GuestArray,

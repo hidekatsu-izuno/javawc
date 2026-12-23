@@ -68,7 +68,7 @@ pub mod path {
     pub const RELATIVIZE: i32 = 9;
     pub const TO_URI: i32 = 10;
     pub const CONTENT_TYPE: i32 = 11;
-    // CONTENT_TYPE receives the basename by default, including for older Wasm.
+    // CONTENT_TYPE receives the basename by default.
     pub const FULL_PATH: i32 = 1;
 
     pub const IS_ABSOLUTE: i32 = 0;
@@ -175,7 +175,7 @@ pub mod path_attributes {
     pub const USER_SIZE: i32 = 0;
     pub const USER_READ: i32 = 1;
     pub const USER_DELETE: i32 = 2;
-    // FileUserValue keeps FAILED for older guests and distinguishes ENODATA
+    // FileUserValue reports FAILED and distinguishes ENODATA
     // from other failures in the otherwise unused length result.
     pub const USER_NO_DATA_LENGTH: i32 = -1;
 
@@ -332,11 +332,10 @@ pub mod channel {
 }
 
 pub mod watch {
-    // Preserve the original three-argument watch-register import. Low bits
-    // are event kinds. Old archives have no registration options set.
+    // Low bits select watch event kinds.
     pub const CONFIGURABLE_LIMIT: i32 = 1 << 16;
     // High bits select the interval only on polling hosts. Zero preserves
-    // the two-second default for older archives and Java 21+.
+    // the two-second default on Java 21+.
     pub const POLL_MEDIUM: i32 = 1 << 17;
     pub const POLL_LOW: i32 = 1 << 18;
     pub const FILE_TREE: i32 = 1 << 19;

@@ -136,22 +136,6 @@ pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
     )?;
     linker.func_wrap(
         MODULE,
-        Import::CollatorCompare.name(),
-        |mut caller: Caller<'_, T>,
-         left: GuestArray,
-         right: GuestArray,
-         id: i32,
-         strength: i32,
-         decomposition: i32,
-         release: i32| {
-            let left = units(&mut caller, &left)?;
-            let right = units(&mut caller, &right)?;
-            let table = table(id, release)?;
-            Ok(compare(table, &left, &right, strength, decomposition))
-        },
-    )?;
-    linker.func_wrap(
-        MODULE,
         Import::CollatorRules.name(),
         |mut caller: Caller<'_, T>, template: GuestArray, id: i32, release: i32| {
             char_array_from_slice(&mut caller, &template, &table(id, release)?.rules)

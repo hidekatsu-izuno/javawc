@@ -285,9 +285,6 @@ pub const FIELD_ID_LIMIT: i32 = -(1 << 30);
 // A transient Field with this ID accesses storage in its originating Wasm image.
 pub const BUILTIN_FIELD_ID: i32 = FIELD_ID_LIMIT;
 pub const BUILTIN_METHOD_ID: i32 = i32::MAX;
-// ReadDefinedMethods/Constructors flags. Older Wasm images request only
-// parameter and return types and use bit zero for the visibility filter.
-pub const INCLUDE_THROWS: i32 = 2;
 // QueryDefinedMethods uses bit zero for public lookup.
 pub const JAVA8_PUBLIC_LOOKUP: i32 = 2;
 /// Look up an exact JVM descriptor, including its result type.

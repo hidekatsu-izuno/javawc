@@ -11,13 +11,6 @@ use crate::runtime_cli::archive::Handle;
 pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
     super::symbol::link(linker)?;
     frame_locals::link(linker)?;
-    linker.func_wrap(
-        MODULE,
-        Import::ClassFileParse.name(),
-        |caller: Caller<'_, T>, input: GuestArray, template: GuestArray| {
-            parse(caller, input, template, 0)
-        },
-    )?;
     linker.func_wrap(MODULE, Import::ClassFileParseOptions.name(), parse::<T>)?;
     linker.func_wrap(
         MODULE,

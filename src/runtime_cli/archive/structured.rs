@@ -114,7 +114,7 @@ pub(super) const fn services<T: 'static>() -> &'static [super::Service<T>] {
         |l, _, _, _| json::link(l),
         |l, _, _, _| datatype(l),
         |l, _, _, _| buffers(l),
-        |l, _, _, _| parse_document(l),
+        |l, _, _, _| take_buffer(l),
         |l, _, _, _| parse_xml(l),
         |l, _, _, _| inspect_node(l),
         |l, _, _, _| json_values(l),
@@ -168,36 +168,16 @@ fn buffers<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
                 .append(&mut caller, &array, 0, length)
         },
     )?;
+    Ok(())
+}
+
+fn take_buffer<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
     linker.func_wrap(
         abi::MODULE,
         Import::InputBufferTake.name(),
         |mut caller: Caller<'_, T>, buffer: Handle, template: GuestArray| {
             let input = take_bytes(&caller, &buffer)?;
             bytes_array(&mut caller, &template, &input)
-        },
-    )?;
-    Ok(())
-}
-
-fn parse_document<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
-    linker.func_wrap(
-        abi::MODULE,
-        Import::DocumentParse.name(),
-        |mut caller: Caller<'_, T>, buffer: Handle, kind: i32| {
-            let input = take_input(&caller, &buffer)?;
-            let node = match input {
-                InputData::Bytes(bytes) => parse(bytes, kind),
-                InputData::Chars(chars) => {
-                    String::from_utf16(&chars).ok().and_then(|text| match kind {
-                        doc::XML | doc::XML_NAMESPACE_AWARE => {
-                            dom::parse_characters(&text, kind == doc::XML_NAMESPACE_AWARE)
-                                .map(Node::Xml)
-                        }
-                        _ => parse(text.into_bytes(), kind),
-                    })
-                }
-            };
-            result(&mut caller, node)
         },
     )?;
     Ok(())
@@ -293,17 +273,6 @@ fn json_values<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
             })
         },
     )?;
-    linker.func_wrap(
-        abi::MODULE,
-        Import::DocumentSerialize.name(),
-        |mut caller: Caller<'_, T>, node: Handle, template: GuestArray| {
-            let Node::Json(value) = data::<Node, _>(&caller, &node)? else {
-                wasmtime::bail!("expected a JSON value");
-            };
-            let serialized = sonic_rs::to_vec(value).context("serializing JSON value")?;
-            bytes_array(&mut caller, &template, &serialized)
-        },
-    )?;
     Ok(())
 }
 
@@ -319,6 +288,7 @@ fn result<T>(caller: &mut Caller<'_, T>, node: Option<Node>) -> Result<(i32, Opt
     }
 }
 
+#[cfg(test)]
 fn parse(bytes: impl Into<Vec<u8>>, kind: i32) -> Option<Node> {
     let bytes = bytes.into();
     match kind {

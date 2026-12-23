@@ -1,5 +1,4 @@
 //! Local JAXP schema compilation and validation. Never resolve external schema hints.
-use crate::runtime_cli::MutexExt;
 pub(super) mod locations;
 mod qnames;
 mod resolver;
@@ -20,52 +19,11 @@ fn input<T>(caller: &Caller<'_, T>, handle: &Handle) -> Result<Option<Vec<u8>>> 
     })
 }
 
-fn namespace(bytes: &[u8], facets: &mut qnames::Facets) -> Option<String> {
-    let tree = fastxml::Parser::from_reader(bytes).parse().ok()?;
-    let root = tree.get_root_element_ro().ok()?;
-    if root.get_name() != "schema"
-        || root.get_namespace_uri().as_deref() != Some("http://www.w3.org/2001/XMLSchema")
-    {
-        return None;
-    }
-    // Loading dependencies requires an application-supplied resolver.
-    if root.get_child_nodes().iter().any(|child| {
-        child.is_element() && matches!(child.get_name().as_str(), "include" | "import" | "redefine")
-    }) {
-        return None;
-    }
-    let ns = root.get_attribute("targetNamespace").unwrap_or_default();
-    if memchr::memmem::find(bytes, b"enumeration").is_some() {
-        facets.collect(&root, &ns);
-    }
-    Some(ns)
-}
-
-fn compile(bytes: Vec<u8>) -> Option<Grammar> {
-    let mut facets = qnames::Facets::default();
-    namespace(&bytes, &mut facets)?;
-    facets.finish(Schema::from_xsd(bytes).ok()?)
-}
-
 #[derive(Default)]
 struct Sources {
     facets: qnames::Facets,
     namespaces: std::collections::HashSet<String>,
     builder: fastxml::schema::SchemaBuilder,
-}
-
-impl Sources {
-    fn add(&mut self, bytes: Vec<u8>) -> Option<()> {
-        let mut facets = qnames::Facets::default();
-        let ns = namespace(&bytes, &mut facets)?;
-        // Xerces retains the first grammar per target namespace.
-        if self.namespaces.insert(ns) {
-            self.facets.merge(facets);
-            let uri = format!("urn:javawc:source:{}", self.namespaces.len());
-            self.builder = std::mem::take(&mut self.builder).add(uri, bytes);
-        }
-        Some(())
-    }
 }
 
 #[derive(Clone)]
@@ -318,91 +276,6 @@ pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
                 .message
                 .clone();
             char_array(&mut caller, &template, message.encode_utf16())
-        },
-    )?;
-    linker.func_wrap(
-        abi::MODULE,
-        Import::XmlSchemaCompile.name(),
-        |mut caller: Caller<'_, T>, handle: Handle| {
-            input(&caller, &handle)?
-                .and_then(compile)
-                .map(|schema| ExternRef::new(&mut caller, Arc::new(schema)))
-                .transpose()
-        },
-    )?;
-    linker.func_wrap(
-        abi::MODULE,
-        Import::XmlSchemaSources.name(),
-        |mut caller: Caller<'_, T>, prior: Option<Handle>, handle: Option<Handle>, last: i32| {
-            let mut sources = if let Some(prior) = prior {
-                std::mem::take(
-                    &mut *data::<Mutex<Sources>, _>(&caller, &prior)?
-                        .lock_unpoisoned(),
-                )
-            } else {
-                Sources::default()
-            };
-            if let Some(handle) = handle
-                && input(&caller, &handle)?
-                    .and_then(|bytes| sources.add(bytes))
-                    .is_none()
-            {
-                return Ok(None);
-            }
-            if last == 0 {
-                return Ok(Some(ExternRef::new(&mut caller, Mutex::new(sources))?));
-            }
-            let schema = if sources.namespaces.is_empty() {
-                Grammar::builtin()
-            } else if let Ok(schema) = sources.builder.resolve() {
-                let Some(grammar) = sources.facets.finish(schema) else {
-                    return Ok(None);
-                };
-                grammar
-            } else {
-                return Ok(None);
-            };
-            Ok(Some(ExternRef::new(&mut caller, Arc::new(schema))?))
-        },
-    )?;
-    linker.func_wrap(
-        abi::MODULE,
-        Import::XmlSchemaApply.name(),
-        |caller: Caller<'_, T>, handle: Handle, schema: Handle| -> Result<i32> {
-            let schema = data::<Arc<Grammar>, _>(&caller, &schema)?;
-            let Node::Xml(xml) = data::<Node, _>(&caller, &handle)? else {
-                return Ok(0);
-            };
-            Ok(i32::from(
-                xml.apply_schema(schema)
-                    .is_some_and(|errors| errors.is_empty()),
-            ))
-        },
-    )?;
-    linker.func_wrap(
-        abi::MODULE,
-        Import::XmlSchemaValidate.name(),
-        |caller: Caller<'_, T>, handle: Handle, schema: Handle| -> Result<i32> {
-            let schema = data::<Arc<Grammar>, _>(&caller, &schema)?;
-            let Some(bytes) = input(&caller, &handle)? else {
-                return Ok(-1);
-            };
-            if schema.has_checks() {
-                return Ok(
-                    validate_input(&bytes, schema, &[]).map_or(-1, |v| i32::from(v.is_empty()))
-                );
-            }
-            // An explicit schema prevents fastxml from using document-supplied locations.
-            Ok(
-                match Validator::from(bytes.as_slice())
-                    .schema(schema.schema.clone())
-                    .max_errors(1)
-                    .run()
-                {
-                    Ok(report) => i32::from(report.is_valid() && !schema.elements_ns.is_empty()),
-                    Err(_) => -1,
-                },
-            )
         },
     )?;
     Ok(())

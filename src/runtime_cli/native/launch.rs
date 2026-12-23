@@ -3,15 +3,27 @@
 use super::*;
 use crate::runtime_cli::{self, archive, binary_servlet, core_host};
 use anyhow::{Context, Result, ensure};
+use archive::class_linkage::Binders;
 use std::{ffi::OsString, path::PathBuf, process::ExitCode};
 use wasmtime::{Engine, Store};
 
 type Entry = fn(&'static Application) -> Result<ExitCode, String>;
 
 enum Bindings {
-    Archive(archive::Selected<archive::Runtime>),
-    Command(archive::Selected<core_host::Host>, Systems, bool),
-    Servlet(archive::Selected<binary_servlet::Host>),
+    Archive(
+        Binders<archive::Runtime>,
+        archive::Selected<archive::Runtime>,
+    ),
+    Command(
+        Binders<core_host::Host>,
+        archive::Selected<core_host::Host>,
+        Systems,
+        bool,
+    ),
+    Servlet(
+        Binders<binary_servlet::Host>,
+        archive::Selected<binary_servlet::Host>,
+    ),
 }
 
 pub struct Application {
@@ -33,18 +45,25 @@ impl Application {
         assert!(selection.len() == SERVICES + archive::SERVICE_COUNT);
         let (bindings, entry) = if selection[SERVLET] != 0 {
             (
-                Bindings::Servlet(archive::select(selection, SERVICES)),
+                Bindings::Servlet(
+                    Binders::select(selection[CLASS_LINKAGE]),
+                    archive::select(selection, SERVICES),
+                ),
                 serve as Entry,
             )
         } else if selection[COMMAND_HOST] == 0 {
             // The selected entry never constructs or drops a core_host::Host.
             (
-                Bindings::Archive(archive::select(selection, SERVICES)),
+                Bindings::Archive(
+                    Binders::select(selection[CLASS_LINKAGE]),
+                    archive::select(selection, SERVICES),
+                ),
                 command::<false> as Entry,
             )
         } else {
             (
                 Bindings::Command(
+                    Binders::select(selection[CLASS_LINKAGE]),
                     archive::select(selection, SERVICES),
                     systems(selection),
                     selection[PROCESS_EXIT] != 0,
@@ -134,11 +153,24 @@ impl Cache {
         Ok(())
     }
 
+    pub(in crate::runtime_cli) fn bind_servlet(
+        &self,
+        store: &mut Store<binary_servlet::Host>,
+        linker: &mut Linker<binary_servlet::Host>,
+        module: &Module,
+    ) -> Result<()> {
+        let Bindings::Servlet(classes, _) = &self.0.bindings else {
+            anyhow::bail!("expected a Servlet image");
+        };
+        self.bind_helpers(store, linker, module)?;
+        classes.install(store, binary_servlet::runtime, None, linker, module)
+    }
+
     pub(in crate::runtime_cli) fn link_servlet(
         &self,
         linker: &mut Linker<binary_servlet::Host>,
     ) -> Result<()> {
-        let Bindings::Servlet(services) = &self.0.bindings else {
+        let Bindings::Servlet(_, services) = &self.0.bindings else {
             anyhow::bail!("expected a Servlet image");
         };
         link_servlet_services(linker, services)
@@ -188,7 +220,7 @@ fn start<const SYSTEM_HOST: bool>(
         archive::stack_trace::section(app.metadata).is_some(),
     )?;
     if SYSTEM_HOST {
-        let Bindings::Command(services, system, exit) = &app.bindings else {
+        let Bindings::Command(classes, services, system, exit) = &app.bindings else {
             anyhow::bail!("expected a system command image");
         };
         let mut linker = Linker::new(&engine);
@@ -204,25 +236,27 @@ fn start<const SYSTEM_HOST: bool>(
         )?;
         execute(
             cache,
+            classes,
             linker,
             host,
             core_host::runtime,
             Some(core_host::wasi),
         )
     } else {
-        let Bindings::Archive(services) = &app.bindings else {
+        let Bindings::Archive(classes, services) = &app.bindings else {
             anyhow::bail!("expected an archive command image");
         };
         let mut linker = Linker::new(&engine);
         link_selected(&mut linker, services, |runtime| runtime, None, |_| None)?;
         let runtime =
             archive::Runtime::command(app.metadata, program, args, env, Vec::new(), Some(&cache))?;
-        execute(cache, linker, runtime, |runtime| runtime, None)
+        execute(cache, classes, linker, runtime, |runtime| runtime, None)
     }
 }
 
 fn execute<T: 'static>(
     cache: Cache,
+    classes: &Binders<T>,
     mut linker: Linker<T>,
     mut host: T,
     runtime: fn(&mut T) -> &mut archive::Runtime,
@@ -235,7 +269,7 @@ fn execute<T: 'static>(
     let _java = runtime(&mut host).enter_java();
     let mut store = Store::new(linker.engine(), host);
     cache.bind_helpers(&mut store, &mut linker, &module)?;
-    archive::bind_class_linkage(&mut store, runtime, wasi, &mut linker, &module)?;
+    classes.install(&mut store, runtime, wasi, &mut linker, &module)?;
     let instance = linker.instantiate(&mut store, &module)?;
     core_host::invoke_entry(store, instance, runtime, None, &[])
 }

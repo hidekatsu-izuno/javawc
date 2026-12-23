@@ -143,26 +143,7 @@ fn new_string<T>(caller: &mut Caller<'_, T>, template: Object, text: &[u16]) -> 
 
 pub(super) fn link<T: 'static>(
     linker: &mut Linker<T>,
-    runtime: fn(&mut T) -> &mut super::Runtime,
 ) -> Result<()> {
-    linker.func_wrap(
-        abi::MODULE,
-        Import::StartupSerialFilter.name(),
-        move |mut caller: Caller<'_, T>,
-              template: Object,
-              release: i32|
-              -> Result<(Option<Object>, Option<Handle>)> {
-            let Some(pattern) = runtime(caller.data_mut()).startup_serial_filter.clone() else {
-                return Ok((None, None));
-            };
-            let pattern: Vec<_> = pattern.encode_utf16().collect();
-            let Ok(Some(filter)) = Filter::parse(&pattern, release) else {
-                return Ok((None, None));
-            };
-            let text = new_string(&mut caller, template, &pattern)?;
-            Ok((Some(text), Some(ExternRef::new(&mut caller, filter)?)))
-        },
-    )?;
     linker.func_wrap(
         abi::MODULE,
         Import::ParseSerialFilter.name(),

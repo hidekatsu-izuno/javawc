@@ -55,17 +55,6 @@ pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
             char_array(&mut caller, &input, java_literal(&text))
         },
     )?;
-    // Keep the nullable result for archives compiled before diagnostics.
-    linker.func_wrap(
-        MODULE,
-        Import::StringEscapes.name(),
-        |mut caller: Caller<'_, T>, input: GuestArray| {
-            escapes(&units(&mut caller, &input)?)
-                .ok()
-                .map(|out| char_array(&mut caller, &input, out))
-                .transpose()
-        },
-    )?;
     linker.func_wrap(
         MODULE,
         Import::StringTranslateEscapes.name(),
@@ -81,18 +70,6 @@ pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
                 }
             };
             Ok((invalid, char_array(&mut caller, &input, output)?))
-        },
-    )?;
-    linker.func_wrap(
-        MODULE,
-        Import::StringLines.name(),
-        |mut caller: Caller<'_, T>,
-         input: GuestArray,
-         array: GuestArray,
-         string: wasmtime::Rooted<wasmtime::StructRef>| {
-            let text = units(&mut caller, &input)?;
-            let tokens = lines(&text).map(<[u16]>::to_vec).collect();
-            super::command_line::strings(&mut caller, input, array, string, tokens)
         },
     )?;
     Ok(())

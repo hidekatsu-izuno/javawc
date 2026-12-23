@@ -32,6 +32,7 @@ mod date_format;
 mod decoder;
 mod dynamic_classes;
 mod symbol;
+pub(super) use dynamic_classes::linkage as class_linkage;
 pub(super) use dynamic_classes::bind_module as bind_class_linkage;
 pub(super) mod filesystem;
 mod floating_parse;
@@ -144,7 +145,6 @@ pub(super) struct Runtime {
     legacy_range_suffixes: HashMap<&'static str, String>,
     property_overrides: HashMap<Vec<u16>, Option<Vec<u16>>>,
     system_properties: Option<wasmtime::OwnedRooted<wasmtime::EqRef>>,
-    startup_serial_filter: Option<String>,
     startup_charset: Option<structured::Encoding>,
     encodings_initialized: bool,
     defer_default_charset: bool,
@@ -313,7 +313,6 @@ impl Runtime {
             runtime_info: management::runtime::Info::from_environment(environment),
             #[cfg(any(unix, windows))]
             configuration_base: filesystem::configuration_base(),
-            startup_serial_filter: properties.get("jdk.serialFilter").cloned(),
             properties,
             startup_charset,
             startup_line_separator,

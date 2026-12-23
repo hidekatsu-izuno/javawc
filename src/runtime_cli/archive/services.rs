@@ -96,7 +96,7 @@ const fn shared<T: 'static>() -> &'static [Service<T>] {
         |l, _, _, _| chrono::link(l),
         |l, r, _, _| local_date::link(l, r),
         |l, r, _, _| properties::link(l, r),
-        |l, r, _, _| serial_filter::link(l, r),
+        |l, _, _, _| serial_filter::link(l),
         |l, r, _, _| process::link(l, r),
         |l, r, _, _| references::link(l, r),
         |l, r, _, _| command_line::link(l, r),

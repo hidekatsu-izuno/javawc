@@ -453,6 +453,8 @@ OpenJDK 8・11・17・21・25 で、列数 3、設定済みキー `[3, 1]` の�
 
 [再現用クラス](../tests/fixtures/RowSetKeysProbe.java) に引数 `invalid` を渡すと、例外の種類と直後の配列を表示する。OpenJDK 25 の実装では、長さを検査してから新しい配列をフィールドに設定し、各列番号を検査しながらコピーするため、失敗した位置以降は初期値のまま残る。
 
+javawc は全対象版で列番号の検査を完了してから配列を更新し、例外時は元のキーを保持する。
+
 <a id="rowset-insert-delete"></a>
 
 ## CachedRowSet の挿入行で deleteRow が ClassCastException を送出する

@@ -18,14 +18,15 @@ pub(super) mod launch;
 pub use launch::Application;
 
 // The first four bytes describe the entry point and optional core services.
-// System and archive group slots follow in the same order in both builds.
+// A class linkage mask, system and archive group slots follow in the same order in both builds.
 const SERVLET: usize = 0;
 const SYSTEM: usize = 1;
 const PROCESS_EXIT: usize = 2;
 // Some archive imports need the command's inherited streams even if
 // the module never imports a WASI function directly.
 const COMMAND_HOST: usize = 3;
-const SYSTEM_START: usize = 4;
+const CLASS_LINKAGE: usize = 4;
+const SYSTEM_START: usize = 5;
 const SERVICES: usize = SYSTEM_START + core_host::SYSTEM_GROUPS.len();
 type Systems = [Option<core_host::System>; core_host::SYSTEM_GROUPS.len()];
 

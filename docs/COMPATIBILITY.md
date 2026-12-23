@@ -513,9 +513,12 @@ defaults to loopback without authentication or TLS.
   and peer fonts are omitted. Other component types and supporting objects
   such as custom cursors can still require additional stream support.
   [Control streams](../tests/compare-awt-control-serial.sh) preserve label
-  text and alignment, button action commands, checkbox state, shared groups
-  and serializable action and item listeners. Reading a `Label`, `Button`
-  or `Checkbox` in headless mode throws `HeadlessException`. The WebSocket
+  text and alignment, button action commands, checkbox state, shared groups,
+  scrollbar orientation, range and increments, and serializable action, item
+  and adjustment listeners. A restored scrollbar starts with no drag in
+  progress. Changing its orientation updates the accessible state. Reading
+  a `Label`, `Button`, `Checkbox` or `Scrollbar` in headless mode throws
+  `HeadlessException`. The WebSocket
   client displays `Label.LEFT`, `CENTER` and `RIGHT` using CSS text alignment.
   [Browser controls](../tests/fixtures/BrowserControls.java) use native HTML
   radio inputs for grouped checkboxes. The server assigns the group ID
@@ -1388,7 +1391,8 @@ memory or the combined size of all instances.
 - `Class.getEnclosingMethod()` / `Class.getEnclosingConstructor()`: runtime-defined enclosing classes currently expose their primitive-signature static methods through this lookup.
 - Dynamic `Proxy` factory calls: for non-literal interface lists, the linker retains single-interface application candidates, and standalone images without the runtime factory retain platform candidates at compile time rather than creating them on demand.
 - `Field.hashCode()`: all target profiles follow OpenJDK 25 (XOR of the runtime declaring class name hash and field name hash, including for proxies created in another Wasm instance).
-- Dynamic `Proxy` cached `Method` fields: writes are currently rejected on Java 8 and 11 profiles as well as 17, 21, and 25.
+- Dynamic `Proxy` cached `Method` fields: all profiles reject reflective writes with `IllegalAccessException`, including after `setAccessible(true)`. OpenJDK 8 and 11 allow replacing the method passed to the invocation handler. JavaWC follows OpenJDK 17 and later.
+- `CachedRowSet.setKeyColumns` checks each column against the available metadata. An invalid index raises `SQLException` and preserves the preceding keys. [OpenJDK 8–25 can leave a partial array](ISSUES_OpenJDK.md#rowset-partial-key).
 - `XMLEncoder`: custom persistence delegates, explicit statement output, alternate encodings, and error recovery are incomplete; XML formatting and identifiers can differ from OpenJDK.
 - `EventHandler`: ambiguous overloads and exception details can differ from OpenJDK.
 - `PropertyEditorManager`: AWT-specific editors remain pending.

@@ -1,7 +1,6 @@
 //! Selects an operation in the Wasm image that owns a reflection table.
 
 pub const INVOCATION_DETAILS: i32 = 0;
-pub const LEGACY_QUERIES: u64 = (1 << (Query::Equals as u32 + 1)) - 1;
 
 #[repr(i32)]
 #[derive(Clone, Copy, Eq, PartialEq)]

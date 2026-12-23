@@ -19,30 +19,6 @@ use wasmtime::ExternRef;
 pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
     linker.func_wrap(
         abi::MODULE,
-        Import::CertificatePathBuild.name(),
-        |mut caller: Caller<'_, T>,
-         targets: GuestArray,
-         candidates: GuestArray,
-         anchors: GuestArray,
-         target_index: i32,
-         depth: i32,
-         time: i64,
-         template: GuestArray| {
-            find(
-                &mut caller,
-                targets,
-                candidates,
-                anchors,
-                target_index,
-                depth,
-                time,
-                template,
-                None,
-            )
-        },
-    )?;
-    linker.func_wrap(
-        abi::MODULE,
         Import::CertificatePathSearch.name(),
         |mut caller: Caller<'_, T>| {
             ExternRef::new(&mut caller, Arc::new(Mutex::new(Search::default())))

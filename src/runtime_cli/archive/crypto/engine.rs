@@ -420,6 +420,7 @@ impl Engine {
         }
     }
 
+    #[cfg(test)]
     fn configure(&mut self, protocols: i32, endpoint: Option<Option<&str>>) -> i32 {
         if self.started() {
             return jca::TLS_MODE_LOCKED;
@@ -782,6 +783,7 @@ impl Engine {
             .map(|session| (jca::SESSION_PENDING, session)))
     }
 
+    #[cfg(test)]
     fn session(&self) -> (&'static str, &'static str) {
         (self.session.protocol, self.session.cipher)
     }
@@ -924,42 +926,11 @@ pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
     )?;
     linker.func_wrap(
         abi::MODULE,
-        Import::TlsEngineSession.name(),
-        |mut caller: Caller<'_, T>, handle: Handle, template: GuestArray| {
-            let state = state::<Engine, _>(&caller, &handle)?;
-            let (protocol, cipher) = state.lock_unpoisoned().session();
-            Ok((
-                char_array(&mut caller, &template, protocol.encode_utf16())?,
-                char_array(&mut caller, &template, cipher.encode_utf16())?,
-            ))
-        },
-    )?;
-    linker.func_wrap(
-        abi::MODULE,
         Import::TlsEngineSessionCertificates.name(),
         |mut caller: Caller<'_, T>, handle: Handle| {
             let state = state::<Engine, _>(&caller, &handle)?;
             let session = Arc::clone(&state.lock_unpoisoned().session);
             ExternRef::new(&mut caller, session).map(Some)
-        },
-    )?;
-    linker.func_wrap(
-        abi::MODULE,
-        Import::TlsEngineConfigure.name(),
-        |mut caller: Caller<'_, T>,
-         handle: Handle,
-         protocols: i32,
-         set_endpoint: i32,
-         endpoint: Option<GuestArray>| {
-            let state = state::<Engine, _>(&caller, &handle)?;
-            let endpoint = endpoint
-                .map(|chars| string(&mut caller, &chars))
-                .transpose()?;
-            let result = state.lock_unpoisoned().configure(
-                protocols,
-                (set_endpoint != 0).then_some(endpoint.as_deref()),
-            );
-            Ok(result)
         },
     )?;
     linker.func_wrap(

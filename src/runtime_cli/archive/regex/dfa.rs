@@ -166,7 +166,7 @@ mod tests {
         let mut invalid = abi::dfa::Candidates::default();
         for text in [r"([ab]+)\1", "[a+", "(?=a)a+", "a{1000000}"] {
             assert!(!invalid.add(&key(text), 21));
-            // Old archives can still contain unfiltered hints.
+            // Reject invalid hints even when they bypass candidate filtering.
             let mut raw = vec![21, text.len() as u8];
             raw.extend_from_slice(text.as_bytes());
             tables.add(&raw);
