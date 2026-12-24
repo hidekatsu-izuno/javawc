@@ -7,6 +7,10 @@ use crate::runtime_cli::archive::object::Payload as _;
 use std::{
     collections::{BTreeSet, HashMap},
     fmt::Write,
+    sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    },
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
@@ -32,6 +36,7 @@ use super::{
 pub(super) struct Sessions {
     by_id: HashMap<String, i64>,
     entries: HashMap<i64, Session>,
+    active_count: Arc<AtomicUsize>,
     timeouts: BTreeSet<(Instant, i64)>,
     next_handle: i64,
     timeout: i32,
@@ -135,6 +140,7 @@ impl Sessions {
         Ok(Self {
             by_id: HashMap::new(),
             entries: HashMap::new(),
+            active_count: Arc::new(AtomicUsize::new(0)),
             timeouts: BTreeSet::new(),
             next_handle: 0,
             timeout: settings.timeout_seconds,
@@ -205,6 +211,24 @@ impl Sessions {
 
     fn cookie(&self) -> Option<&Cookie> {
         (self.tracking_modes & TRACK_COOKIE != 0).then_some(&self.cookie)
+    }
+
+    pub(super) fn cookie_name(&self) -> Option<&str> {
+        self.cookie().map(|cookie| cookie.name.as_str())
+    }
+
+    pub(super) fn url_tracking_clone(&self) -> Option<UrlTracking> {
+        self.url_tracking().cloned()
+    }
+
+    pub(super) fn active_count(&self) -> Arc<AtomicUsize> {
+        Arc::clone(&self.active_count)
+    }
+
+    pub(super) fn has_due_expiration(&self) -> bool {
+        self.timeouts
+            .first()
+            .is_some_and(|&(deadline, _)| deadline <= Instant::now())
     }
 
     fn url_tracking(&self) -> Option<&UrlTracking> {
@@ -329,6 +353,8 @@ impl Sessions {
 
     fn remove(&mut self, handle: i64) -> Option<OwnedRooted<StructRef>> {
         let session = self.entries.remove(&handle)?;
+        self.active_count
+            .store(self.entries.len(), Ordering::Relaxed);
         if let Some(deadline) = session.expires {
             self.timeouts.remove(&(deadline, handle));
         }
@@ -668,6 +694,9 @@ fn create(
             beans: Vec::new(),
         },
     );
+    sessions
+        .active_count
+        .store(sessions.entries.len(), Ordering::Relaxed);
     let exchange = host.exchange.as_mut().expect("active request");
     exchange.session.handle = Some(handle);
     if let Some(cookie) = cookie {

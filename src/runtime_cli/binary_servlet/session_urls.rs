@@ -7,6 +7,7 @@ use hyper::{header::HeaderName, http::uri::Authority};
 
 use crate::runtime_cli::servlet_path::canonical;
 
+#[derive(Clone)]
 pub(super) struct UrlTracking {
     name: String,
     encoded_name: String,

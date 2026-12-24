@@ -1,6 +1,9 @@
 //! Default Servlet for the deployment's embedded document root.
 
+mod fast_path;
 mod semantics;
+
+pub(in crate::runtime_cli) use fast_path::StaticFastPath;
 
 use hyper::{
     Method, StatusCode,

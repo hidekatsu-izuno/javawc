@@ -830,6 +830,7 @@ pub(in crate::wasm) fn binary_registrations<R: Read + Seek>(
                     declared_double_star,
                     session_authentication: true,
                 }),
+            request_listeners: false,
         },
         web,
     })

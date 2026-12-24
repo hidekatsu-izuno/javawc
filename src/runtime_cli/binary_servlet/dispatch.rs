@@ -211,6 +211,10 @@ impl Routing {
         self.deployment.error_page(status)
     }
 
+    pub(super) fn has_request_listeners(&self) -> bool {
+        self.deployment.request_listeners
+    }
+
     fn named(&self, name: &str) -> Option<i32> {
         self.deployment
             .names

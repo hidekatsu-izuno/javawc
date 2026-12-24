@@ -15,6 +15,7 @@ use openssl::rand::rand_bytes;
 
 const MAX_RANGES: usize = 16;
 
+#[derive(Clone)]
 pub(in crate::runtime_cli::binary_servlet) struct Validators {
     etag: String,
     modified: Option<u64>,
@@ -36,7 +37,15 @@ impl Validators {
         }
     }
 
-    fn modified(&self) -> Option<SystemTime> {
+    pub(super) fn etag(&self) -> &str {
+        &self.etag
+    }
+
+    pub(super) fn modified_seconds(&self) -> Option<u64> {
+        self.modified
+    }
+
+    pub(super) fn modified(&self) -> Option<SystemTime> {
         let now = SystemTime::now().duration_since(UNIX_EPOCH).ok()?.as_secs();
         // Last-Modified must not be later than the date of the response.
         UNIX_EPOCH.checked_add(Duration::from_secs(self.modified?.min(now)))
@@ -82,7 +91,24 @@ impl Plan {
         request: &HeaderMap,
         byte_output: bool,
     ) -> wasmtime::Result<Self> {
-        let length = file.len();
+        Self::select_metadata(
+            file.len(),
+            &file.content_type,
+            validators,
+            method,
+            request,
+            byte_output,
+        )
+    }
+
+    pub fn select_metadata(
+        length: usize,
+        content_type: &str,
+        validators: &Validators,
+        method: &Method,
+        request: &HeaderMap,
+        byte_output: bool,
+    ) -> wasmtime::Result<Self> {
         let mut plan = Self::full(length);
         let modified = validators.modified();
         if byte_output {
@@ -128,13 +154,18 @@ impl Plan {
                     .push(("Content-Range", content_range(&range, length)));
                 plan.parts.push(Part::File(range));
             } else {
-                plan.multipart(ranges, file)?;
+                plan.multipart(ranges, content_type, length)?;
             }
         }
         Ok(plan)
     }
 
-    fn multipart(&mut self, ranges: Vec<Range<usize>>, file: &File) -> wasmtime::Result<()> {
+    fn multipart(
+        &mut self,
+        ranges: Vec<Range<usize>>,
+        content_type: &str,
+        length: usize,
+    ) -> wasmtime::Result<()> {
         let mut random = [0; 16];
         rand_bytes(&mut random).map_err(|error| {
             wasmtime::Error::new(error).context("could not generate a MIME boundary")
@@ -146,15 +177,13 @@ impl Plan {
         self.multipart_type = Some(format!("multipart/byteranges; boundary={boundary}"));
         for range in ranges {
             let mut prefix = format!("--{boundary}\r\n");
-            if !file.content_type.is_empty()
-                && header::HeaderValue::from_str(&file.content_type).is_ok()
-            {
-                write!(prefix, "Content-Type: {}\r\n", file.content_type).unwrap();
+            if !content_type.is_empty() && header::HeaderValue::from_str(content_type).is_ok() {
+                write!(prefix, "Content-Type: {content_type}\r\n").unwrap();
             }
             write!(
                 prefix,
                 "Content-Range: {}\r\n\r\n",
-                content_range(&range, file.len())
+                content_range(&range, length)
             )
             .unwrap();
             self.parts.push(Part::Framing(prefix.into_bytes()));

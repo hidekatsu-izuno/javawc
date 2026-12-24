@@ -3,7 +3,6 @@
 use std::{
     future::{Future, pending, poll_fn},
     pin::Pin,
-    sync::Arc,
     task::{Context, Poll, ready},
 };
 
@@ -18,7 +17,7 @@ use hyper_util::rt::TokioIo;
 use unjw::wasm::archive_runtime as abi;
 use tokio::{
     io::{self, AsyncRead, AsyncWriteExt, ReadBuf},
-    sync::{Mutex, watch},
+    sync::watch,
 };
 use wasmtime::{Caller, EqRef, Linker, OwnedRooted, RootScope, Rooted, TypedFunc};
 use wasmtime_wasi_http::Error;
@@ -215,7 +214,7 @@ fn action(
 impl Handshake {
     pub(in crate::runtime_cli) async fn run(
         self,
-        instance: Arc<Mutex<Deployment>>,
+        worker: crate::runtime_cli::servlet_host::BinaryWorker,
         mut stopping: watch::Receiver<bool>,
     ) {
         let Self {
@@ -274,17 +273,19 @@ impl Handshake {
         exchange.committed = true;
         exchange.closed = false;
         exchange.upgrade = State::Active { closing: false };
-        let mut connection = {
-            let mut instance = instance.lock().await;
-            tokio::task::block_in_place(|| instance.start_upgrade(exchange, handler))
-        };
+        let mut connection = worker
+            .call(move |instance| instance.start_upgrade(exchange, handler))
+            .await
+            .flatten();
         while let Some(mut active) = connection {
             let event = tokio::select! {
                 event = active.wait() => event,
                 _ = stopped(&mut stopping) => Event::Close,
             };
-            let mut instance = instance.lock().await;
-            connection = tokio::task::block_in_place(|| instance.resume_upgrade(active, event));
+            connection = worker
+                .call(move |instance| instance.resume_upgrade(active, event))
+                .await
+                .flatten();
         }
         let _ = writer.await;
     }

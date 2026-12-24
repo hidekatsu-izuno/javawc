@@ -15,7 +15,7 @@ use hyper::{
     http::Extensions,
 };
 use unjw::wasm::BINARY_SERVLET_RUNTIME;
-use tokio::sync::{Mutex, mpsc, oneshot};
+use tokio::sync::{mpsc, oneshot};
 use wasmtime::{
     Store,
     component::{Linker, Resource},
@@ -34,7 +34,10 @@ use wasmtime_wasi_http::{
     },
 };
 
-use super::{HostState, binary_servlet, empty_response, serve_binary};
+use super::{
+    BinaryRunner, BinaryWorker, HostState, RequestBodyKind, binary_servlet, empty_response,
+    serve_binary,
+};
 use crate::runtime_cli::{
     aot_cache, engine, servlet_connection::SocketConnection, servlet_realm::Realm,
     servlet_transport::HttpsRedirect,
@@ -43,11 +46,12 @@ use crate::runtime_cli::{
 pub(super) struct Deployment {
     store: Store<Host>,
     proxy: Proxy,
+    runner: Option<BinaryRunner>,
 }
 
 struct Host {
     http: HostState,
-    servlet: Arc<Mutex<binary_servlet::Deployment>>,
+    servlet: BinaryWorker,
     transport: Option<Transport>,
 }
 
@@ -84,7 +88,12 @@ impl Deployment {
                     let host: &mut Host = store.data_mut();
                     let response = host.http.table.delete(response)?;
                     let request = host.request(request)?;
-                    let reply = serve_binary(host.servlet.clone(), request, None).await;
+                    let reply = serve_binary(
+                        host.servlet.clone(),
+                        request.map(RequestBodyKind::boxed),
+                        None,
+                    )
+                    .await;
                     (response.send)(reply.map_err(|_| ErrorCode::ConnectionTerminated));
                     Ok(())
                 })
@@ -107,29 +116,35 @@ impl Deployment {
                 cache,
             )
         })?;
+        let runner = BinaryRunner::spawn(servlet);
+        let worker = runner.worker();
         let mut store = Store::new(
             &engine,
             Host {
                 http: HostState::new(WasiCtx::builder().build()),
-                servlet: Arc::new(Mutex::new(servlet)),
+                servlet: worker,
                 transport: None,
             },
         );
         let instance = pre.instantiate_async(&mut store).await?;
         let proxy = Proxy::new(&mut store, &instance)?;
-        Ok(Self { store, proxy })
+        Ok(Self {
+            store,
+            proxy,
+            runner: Some(runner),
+        })
     }
 
     pub(super) async fn expire_sessions(&mut self) -> Result<()> {
-        if let Ok(mut servlet) = self.store.data().servlet.try_lock() {
-            tokio::task::block_in_place(|| servlet.expire_sessions())?;
-        }
+        self.store.data().servlet.expire_sessions();
         Ok(())
     }
 
     pub(super) async fn stop(&mut self) -> Result<()> {
-        let mut servlet = self.store.data().servlet.lock().await;
-        tokio::task::block_in_place(|| servlet.stop())
+        if let Some(runner) = self.runner.take() {
+            return runner.stop().await;
+        }
+        Ok(())
     }
 
     pub(super) async fn handle<B>(
@@ -142,7 +157,7 @@ impl Deployment {
     {
         let (send, receive) = oneshot::channel();
         tokio::spawn(async move {
-            let Self { store, proxy } = &mut *deployment;
+            let Self { store, proxy, .. } = &mut *deployment;
             let scheme = match request.extensions().get::<SocketConnection>() {
                 Some(sockets) if sockets.is_secure() => Scheme::Https,
                 _ => Scheme::Http,

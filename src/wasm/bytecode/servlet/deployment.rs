@@ -402,7 +402,7 @@ impl Plan {
     pub fn new<R: Read + Seek>(
         mut deployment: BinaryDeployment,
         linker: &mut Linker<R>,
-    ) -> Result<Self> {
+    ) -> Result<(Self, Vec<u8>)> {
         injection::resource::prepare(&mut deployment.context.environment, linker)?;
         linker.bean_discovery.environment = std::mem::take(&mut deployment.context.environment);
         let may_dispatch_async = deployment.may_dispatch_async();
@@ -455,6 +455,8 @@ impl Plan {
             .then_some(&deployment.lifecycle);
         let listeners =
             listeners::Plan::new(deployment.listeners, callbacks, has_initializers, linker)?;
+        deployment.mappings.request_listeners = listeners.has_request();
+        let encoded_mappings = deployment.mappings.encode()?;
         let request_callbacks = if listeners.has_request() {
             Some(RequestCallbacks {
                 initialize: linker.servlet_phase(Phase::RequestInitialize),
@@ -602,7 +604,7 @@ impl Plan {
             )?;
             errors = Some((linker.servlet_phase(Phase::Error), plan));
         }
-        Ok(Self {
+        Ok((Self {
             distributable: deployment.distributable,
             servlets: Components::new(
                 deployment.servlets,
@@ -650,7 +652,7 @@ impl Plan {
                 io_exception: linker.exception(Builtin::IOException),
             },
             upgrade: upgrade::Plan::new(linker)?,
-        })
+        }, encoded_mappings))
     }
 
     pub fn context_global(&self) -> u32 {

@@ -12630,7 +12630,6 @@ pub fn compile_binary_web_archive<R: Read + Seek>(
         linker.bean_discovery.include(class);
     }
     deployment::collect_security(&mut registrations, &mut linker)?;
-    let mappings = registrations.mappings.encode()?;
     let web_data = std::mem::take(&mut registrations.web);
     let (web, key) = web_data.encode_packed(&mut linker.resources)?;
     linker.web_payload = Some(key);
@@ -12638,7 +12637,8 @@ pub fn compile_binary_web_archive<R: Read + Seek>(
         .classes
         .bean_descriptors(|unit, bytes| linker.bean_discovery.descriptor(unit, bytes))?;
     let validation = pending.register(&mut linker)?;
-    linker.servlet = Some(deployment::Plan::new(registrations, &mut linker)?);
+    let (plan, mappings) = deployment::Plan::new(registrations, &mut linker)?;
+    linker.servlet = Some(plan);
     let mut exports = [
         (SERVLET_START, Phase::Start),
         (SERVLET_HANDLE, Phase::Handle),

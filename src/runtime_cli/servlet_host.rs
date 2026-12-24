@@ -3,7 +3,16 @@
 #[cfg(feature = "compiler")]
 mod binary_component;
 
-use std::{path::PathBuf, sync::Arc, time::Duration};
+use std::{
+    path::PathBuf,
+    pin::Pin,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
+    task::{Context as TaskContext, Poll},
+    time::Duration,
+};
 
 use super::{
     binary_servlet,
@@ -18,7 +27,7 @@ use anyhow::{Context, Result};
 use http_body_util::{BodyExt, Empty};
 use hyper::{
     Request, Response, StatusCode,
-    body::{Body, Bytes},
+    body::{Body, Bytes, Frame, SizeHint},
     server::conn::{http1, http2},
     service::service_fn,
 };
@@ -70,23 +79,53 @@ pub(super) fn serve(
             let listener = TcpListener::bind(addr)
                 .await
                 .context("binding HTTP listener")?;
-            let deployment = if let Some(routes) = binary_servlet::routes(bytes) {
+            let (deployment, mut binary_runner) = if let Some(routes) = binary_servlet::routes(bytes)
+            {
                 let instance = tokio::task::block_in_place(|| {
-                    binary_servlet::Deployment::instantiate(bytes, libraries, routes, context_path, max_locales, environment, directories, realm, https_redirect, cache)
+                    binary_servlet::Deployment::instantiate(
+                        bytes,
+                        libraries,
+                        routes,
+                        context_path,
+                        max_locales,
+                        environment,
+                        directories,
+                        realm,
+                        https_redirect,
+                        cache,
+                    )
                 })?;
-                Serving::Binary(Arc::new(Mutex::new(instance)))
+                let runner = BinaryRunner::spawn(instance);
+                let worker = runner.worker();
+                (Serving::Binary(worker), Some(runner))
             } else {
                 #[cfg(not(feature = "compiler"))]
                 anyhow::bail!("missing native Servlet routes");
                 #[cfg(feature = "compiler")]
                 if let Some(core) = unjw::wasm::binary_servlet_component_core(bytes) {
                     let instance = binary_component::Deployment::instantiate(
-                        bytes, core, context_path, max_locales, directories, environment, realm, https_redirect, cache,
-                    ).await?;
-                    Serving::BinaryComponent(Arc::new(Mutex::new(instance)))
+                        bytes,
+                        core,
+                        context_path,
+                        max_locales,
+                        directories,
+                        environment,
+                        realm,
+                        https_redirect,
+                        cache,
+                    )
+                    .await?;
+                    (Serving::BinaryComponent(Arc::new(Mutex::new(instance))), None)
                 } else {
-                    let instance = Deployment::instantiate_with_realm(bytes, directories, environment, realm, cache).await?;
-                    Serving::Component(Arc::new(Mutex::new(instance)))
+                    let instance = Deployment::instantiate_with_realm(
+                        bytes,
+                        directories,
+                        environment,
+                        realm,
+                        cache,
+                    )
+                    .await?;
+                    (Serving::Component(Arc::new(Mutex::new(instance))), None)
                 }
             };
             let (shutdown, _) = watch::channel(false);
@@ -116,6 +155,7 @@ pub(super) fn serve(
                             Ok(connection) => connection,
                             Err(error) => break Err(error).context("accepting HTTP connection"),
                         };
+                        let _ = stream.set_nodelay(true);
                         let local = stream.local_addr().ok();
                         let deployment = deployment.clone();
                         let tls = tls.clone();
@@ -154,9 +194,12 @@ pub(super) fn serve(
                 Serving::Component(instance) => instance.lock().await.stop().await,
                 #[cfg(feature = "compiler")]
                 Serving::BinaryComponent(instance) => instance.lock().await.stop().await,
-                Serving::Binary(instance) => {
-                    let mut instance = instance.lock().await;
-                    tokio::task::block_in_place(|| instance.stop())
+                Serving::Binary(worker) => {
+                    drop(worker);
+                    match binary_runner.take() {
+                        Some(runner) => runner.stop().await,
+                        None => Ok(()),
+                    }
                 }
             };
             result.and(stopped)
@@ -248,10 +291,183 @@ async fn serve_client<S>(
     }
     if let Some(upgrade) = upgraded.recv().await {
         match deployment {
-            Serving::Binary(instance) => upgrade.run(instance, stopping).await,
+            Serving::Binary(worker) => upgrade.run(worker, stopping).await,
             #[cfg(feature = "compiler")]
             _ => {}
         }
+    }
+}
+
+pub(super) enum RequestBodyKind {
+    Hyper(hyper::body::Incoming),
+    Boxed(WasiBody),
+}
+
+impl RequestBodyKind {
+    pub(super) fn boxed<B>(body: B) -> Self
+    where
+        B: Body<Data = Bytes> + Send + 'static,
+        B::Error: Into<HttpError>,
+    {
+        Self::Boxed(body.map_err(Into::into).boxed_unsync())
+    }
+}
+
+impl Body for RequestBodyKind {
+    type Data = Bytes;
+    type Error = HttpError;
+
+    fn poll_frame(
+        self: Pin<&mut Self>,
+        cx: &mut TaskContext<'_>,
+    ) -> Poll<Option<std::result::Result<Frame<Self::Data>, Self::Error>>> {
+        match self.get_mut() {
+            Self::Hyper(body) => Pin::new(body)
+                .poll_frame(cx)
+                .map(|opt| opt.map(|res| res.map_err(Into::into))),
+            Self::Boxed(body) => Pin::new(body).poll_frame(cx),
+        }
+    }
+
+    fn is_end_stream(&self) -> bool {
+        match self {
+            Self::Hyper(body) => body.is_end_stream(),
+            Self::Boxed(body) => body.is_end_stream(),
+        }
+    }
+
+    fn size_hint(&self) -> SizeHint {
+        match self {
+            Self::Hyper(body) => body.size_hint(),
+            Self::Boxed(body) => body.size_hint(),
+        }
+    }
+}
+
+enum WorkerCommand {
+    Handle {
+        request: Request<RequestBodyKind>,
+        reply: oneshot::Sender<std::io::Result<Response<WasiBody>>>,
+        upgrade: Option<mpsc::UnboundedSender<binary_servlet::Handshake>>,
+    },
+    Run(Box<dyn FnOnce(&mut binary_servlet::Deployment) + Send>),
+    ExpireSessions,
+    Stop(oneshot::Sender<Result<()>>),
+}
+
+#[derive(Clone)]
+pub(in crate::runtime_cli) struct BinaryWorker {
+    tx: mpsc::UnboundedSender<WorkerCommand>,
+    fast_static: Option<Arc<binary_servlet::StaticFastPath>>,
+    expire_pending: Arc<AtomicBool>,
+}
+
+impl BinaryWorker {
+    pub(in crate::runtime_cli) async fn call<R: Send + 'static>(
+        &self,
+        task: impl FnOnce(&mut binary_servlet::Deployment) -> R + Send + 'static,
+    ) -> Option<R> {
+        let (done_tx, done_rx) = oneshot::channel();
+        self.tx
+            .send(WorkerCommand::Run(Box::new(move |deployment| {
+                let _ = done_tx.send(task(deployment));
+            })))
+            .ok()?;
+        done_rx.await.ok()
+    }
+
+    pub(super) fn expire_sessions(&self) {
+        if self
+            .expire_pending
+            .compare_exchange(false, true, Ordering::AcqRel, Ordering::Relaxed)
+            .is_ok()
+            && self.tx.send(WorkerCommand::ExpireSessions).is_err()
+        {
+            self.expire_pending.store(false, Ordering::Release);
+        }
+    }
+
+    fn try_serve_static<B>(&self, request: &Request<B>) -> Option<std::io::Result<Response<WasiBody>>> {
+        self.fast_static.as_ref()?.try_serve(request)
+    }
+}
+
+pub(super) struct BinaryRunner {
+    worker: BinaryWorker,
+    join: tokio::task::JoinHandle<()>,
+}
+
+impl BinaryRunner {
+    pub(super) fn spawn(mut deployment: binary_servlet::Deployment) -> Self {
+        let fast_static = deployment.static_fast_path();
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        let expire_pending = Arc::new(AtomicBool::new(false));
+        let worker = BinaryWorker {
+            tx: tx.clone(),
+            fast_static,
+            expire_pending: Arc::clone(&expire_pending),
+        };
+        let worker_tx = tx;
+        let worker_expire = expire_pending;
+        let join = tokio::task::spawn_blocking(move || {
+            while let Some(command) = rx.blocking_recv() {
+                match command {
+                    WorkerCommand::Handle {
+                        request,
+                        reply,
+                        upgrade,
+                    } => match deployment.handle(request, reply) {
+                        Some(binary_servlet::Work::Upgrade(handshake)) => {
+                            if let Some(upgrade) = upgrade {
+                                let _ = upgrade.send(handshake);
+                            }
+                        }
+                        Some(binary_servlet::Work::Async(pending)) => {
+                            let tx = worker_tx.clone();
+                            tokio::spawn(async move {
+                                let mut pending = Some(pending);
+                                while let Some(mut exchange) = pending {
+                                    let event = exchange.wait().await;
+                                    let (done_tx, done_rx) = oneshot::channel();
+                                    let job = WorkerCommand::Run(Box::new(move |deployment| {
+                                        let _ = done_tx.send(deployment.resume(exchange, event));
+                                    }));
+                                    if tx.send(job).is_err() {
+                                        break;
+                                    }
+                                    pending = done_rx.await.ok().flatten();
+                                }
+                            });
+                        }
+                        None => {}
+                    },
+                    WorkerCommand::Run(task) => task(&mut deployment),
+                    WorkerCommand::ExpireSessions => {
+                        worker_expire.store(false, Ordering::Release);
+                        if let Err(error) = deployment.expire_sessions() {
+                            eprintln!("error expiring HTTP sessions: {error:#}");
+                        }
+                    }
+                    WorkerCommand::Stop(done) => {
+                        let _ = done.send(deployment.stop());
+                        break;
+                    }
+                }
+            }
+        });
+        Self { worker, join }
+    }
+
+    pub(super) fn worker(&self) -> BinaryWorker {
+        self.worker.clone()
+    }
+
+    pub(super) async fn stop(self) -> Result<()> {
+        let (done_tx, done_rx) = oneshot::channel();
+        let _ = self.worker.tx.send(WorkerCommand::Stop(done_tx));
+        let result = done_rx.await.unwrap_or(Ok(()));
+        let _ = self.join.await;
+        result
     }
 }
 
@@ -259,7 +475,7 @@ async fn serve_client<S>(
 enum Serving {
     #[cfg(feature = "compiler")]
     Component(Arc<Mutex<Deployment>>),
-    Binary(Arc<Mutex<binary_servlet::Deployment>>),
+    Binary(BinaryWorker),
     #[cfg(feature = "compiler")]
     BinaryComponent(Arc<Mutex<binary_component::Deployment>>),
 }
@@ -279,11 +495,8 @@ impl Serving {
                     instance.expire_sessions().await?;
                 }
             }
-            Self::Binary(instance) => {
-                if let Ok(mut instance) = instance.try_lock() {
-                    // The expiration callback can block in the embedded Java runtime.
-                    tokio::task::block_in_place(|| instance.expire_sessions())?;
-                }
+            Self::Binary(worker) => {
+                worker.expire_sessions();
             }
         }
         Ok(())
@@ -303,44 +516,33 @@ impl Serving {
                 request,
             )
             .await),
-            Self::Binary(instance) => serve_binary(instance, request, Some(upgrade)).await,
+            Self::Binary(worker) => {
+                serve_binary(worker, request.map(RequestBodyKind::Hyper), Some(upgrade)).await
+            }
         }
     }
 }
 
-async fn serve_binary<B>(
-    instance: Arc<Mutex<binary_servlet::Deployment>>,
-    request: Request<B>,
+async fn serve_binary(
+    worker: BinaryWorker,
+    request: Request<RequestBodyKind>,
     upgrade: Option<mpsc::UnboundedSender<binary_servlet::Handshake>>,
-) -> std::io::Result<Response<WasiBody>>
-where
-    B: Body<Data = Bytes> + Send + 'static,
-    B::Error: Into<HttpError>,
-{
+) -> std::io::Result<Response<WasiBody>> {
+    if let Some(response) = worker.try_serve_static(&request) {
+        return response;
+    }
     let (send, receive) = oneshot::channel();
-    // Hyper must poll the connection while Java reads or writes the body.
-    tokio::spawn(async move {
-        let work = {
-            let mut instance = instance.lock().await;
-            tokio::task::block_in_place(|| instance.handle(request, send))
-        };
-        let mut pending = match work {
-            Some(binary_servlet::Work::Upgrade(handshake)) => {
-                if let Some(upgrade) = upgrade {
-                    let _ = upgrade.send(handshake);
-                }
-                return;
-            }
-            Some(binary_servlet::Work::Async(exchange)) => Some(exchange),
-            None => None,
-        };
-        drop(upgrade);
-        while let Some(mut exchange) = pending {
-            let event = exchange.wait().await;
-            let mut instance = instance.lock().await;
-            pending = tokio::task::block_in_place(|| instance.resume(exchange, event));
-        }
-    });
+    if worker
+        .tx
+        .send(WorkerCommand::Handle {
+            request,
+            reply: send,
+            upgrade,
+        })
+        .is_err()
+    {
+        return Ok(empty_response(StatusCode::INTERNAL_SERVER_ERROR));
+    }
     receive
         .await
         .unwrap_or_else(|_| Ok(empty_response(StatusCode::INTERNAL_SERVER_ERROR)))
@@ -573,4 +775,15 @@ pub(super) fn empty_response(status: StatusCode) -> Response<WasiBody> {
 }
 
 #[cfg(test)]
-mod tests {}
+mod tests {
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn dedicated_blocking_thread_supports_in_tokio_and_spawn() {
+        let value = tokio::task::spawn_blocking(|| {
+            let spawned = tokio::spawn(async { 21usize });
+            wasmtime_wasi::runtime::in_tokio(async move { spawned.await.unwrap() * 2 })
+        })
+        .await
+        .unwrap();
+        assert_eq!(value, 42);
+    }
+}

@@ -57,6 +57,7 @@ use super::{
 };
 pub(super) use asynchronous::Pending;
 pub(super) use request_identity::ConnectionObject;
+pub(super) use static_files::StaticFastPath;
 pub(super) use upgrade::Handshake;
 
 pub(super) enum Work {
@@ -337,6 +338,10 @@ impl Deployment {
         })
     }
 
+    pub(super) fn static_fast_path(&mut self) -> Option<Arc<StaticFastPath>> {
+        StaticFastPath::from_host(self.store.data_mut()).map(Arc::new)
+    }
+
     pub(super) fn handle<B>(&mut self, request: Request<B>, reply: ResponseSender) -> Option<Work>
     where
         B: Body<Data = Bytes> + Send + 'static,
@@ -563,6 +568,9 @@ impl Deployment {
     }
 
     pub(super) fn expire_sessions(&mut self) -> Result<()> {
+        if self.future_tick.is_none() && !self.store.data().sessions.has_due_expiration() {
+            return Ok(());
+        }
         let _java = self.store.data().archive.enter_java();
         if let Some(tick) = &self.future_tick {
             tick.call(&mut self.store, ())?;

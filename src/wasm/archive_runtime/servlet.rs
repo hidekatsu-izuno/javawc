@@ -39,6 +39,7 @@ pub struct ServletMappings {
     pub deny_uncovered_methods: bool,
     pub role_references: ServletRoleReferences,
     pub basic: Option<ServletBasicConfig>,
+    pub request_listeners: bool,
 }
 
 #[derive(Default, serde::Serialize, serde::Deserialize)]
@@ -261,6 +262,7 @@ impl ServletMappings {
             && !self.deny_uncovered_methods
             && self.role_references.is_empty()
             && self.basic.is_none()
+            && !self.request_listeners
         {
             return Ok(serde_json::to_vec(routes)?);
         }
@@ -309,6 +311,9 @@ impl ServletMappings {
         });
         if self.tomcat != TomcatContext::default() {
             metadata["tomcat-context"] = serde_json::to_value(&self.tomcat)?;
+        }
+        if self.request_listeners {
+            metadata["request-listeners"] = Value::Bool(true);
         }
         Ok(serde_json::to_vec(&metadata)?)
     }
@@ -374,6 +379,7 @@ impl ServletMappings {
         let mut deny_uncovered_methods = false;
         let mut role_references = ServletRoleReferences::default();
         let mut basic: Option<ServletBasicConfig> = None;
+        let mut request_listeners = false;
         let (routes, filters) = if let Value::Object(mut fields) = value {
             if let Some(value) = fields.remove("tomcat-context") {
                 tomcat = serde_json::from_value(value)?;
@@ -436,6 +442,9 @@ impl ServletMappings {
                         .is_none_or(|config| !config.realm_name.chars().any(char::is_control)),
                     "invalid Servlet BASIC realm name"
                 );
+            }
+            if let Some(value) = fields.remove("request-listeners") {
+                request_listeners = serde_json::from_value(value)?;
             }
             if let Some(value) = fields.remove("security") {
                 security = serde_json::from_value(value)?;
@@ -589,6 +598,7 @@ impl ServletMappings {
             deny_uncovered_methods,
             role_references,
             basic,
+            request_listeners,
         })
     }
 
@@ -752,6 +762,7 @@ mod tests {
             deny_uncovered_methods: false,
             role_references: ServletRoleReferences::default(),
             basic: None,
+            request_listeners: false,
         };
         let mappings = ServletMappings::decode(&mappings.encode().unwrap()).unwrap();
         assert_eq!(mappings.names, ["example"]);
@@ -826,6 +837,7 @@ mod tests {
             deny_uncovered_methods: false,
             role_references: ServletRoleReferences::default(),
             basic: None,
+            request_listeners: false,
         };
         let decoded = ServletMappings::decode(&mappings.encode().unwrap()).unwrap();
         assert_eq!(decoded.routes, mappings.routes);

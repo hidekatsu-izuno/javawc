@@ -163,6 +163,16 @@ impl Policies {
     pub(super) fn matches_descriptor(&self, path: &str) -> bool {
         self.index.matches_descriptor(path)
     }
+
+    /// True when GET and HEAD requests to this path trigger no security rule
+    /// (neither access control, transport protection, nor `Cache-Control: private`).
+    pub(super) fn is_open_for(&self, path: &str, mapped: &str) -> bool {
+        let open = |candidate: &str| {
+            self.index.access(candidate, "GET").is_none()
+                && self.index.access(candidate, "HEAD").is_none()
+        };
+        open(path) && (mapped == path || open(mapped))
+    }
 }
 
 pub(super) fn link(linker: &mut Linker<Host>) -> wasmtime::Result<()> {
