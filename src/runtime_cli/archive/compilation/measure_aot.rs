@@ -49,6 +49,7 @@ fn compare_dynamic_bodies() -> anyhow::Result<()> {
     let result = core_host::run(
         &bytes,
         &path,
+        &path,
         None,
         &[],
         &[],

@@ -74,6 +74,17 @@ grep -qx ok77 expected
 "$unjw" run --allow-dir "" build/app.wasm >actual
 diff -u expected actual
 sed -i '/not-needed-at-build-time/d;s/\]},$/\]}/' unjw.config.json
-"$unjw" test --java-version 17 --allow-dir "" build/app.jar >actual
+mkdir -p src/test/java
+cat >src/test/java/MainTest.java <<'JAVA'
+@demo.Tool.Marker
+public class MainTest {
+    public static void main(String[] args) throws Exception {
+        if (MainTest.class.getResource("/tool-only.txt") != null) throw new AssertionError();
+        if (MainTest.class.getResource("/demo/Tool.class") != null) throw new AssertionError();
+        Main.main(args);
+    }
+}
+JAVA
+"$unjw" test --offline --launcher MainTest --allow-dir "" >actual
 diff -u expected actual
 echo 'PASS annotation processing and runtime isolation'

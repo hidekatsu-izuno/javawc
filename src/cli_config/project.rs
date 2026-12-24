@@ -6,20 +6,15 @@ pub(crate) use init::init;
 mod install;
 pub(crate) use install::install;
 mod resolver;
+mod tester;
 pub(crate) use builder::{aot, build, compile_sources};
+pub(crate) use tester::test;
 
 use serde::{
     Deserialize, Deserializer,
     de::{self, MapAccess, Visitor},
 };
-use std::{
-    collections::HashSet,
-    env,
-    ffi::OsString,
-    fmt,
-    path::{Path, PathBuf},
-    process::ExitCode,
-};
+use std::{collections::HashSet, fmt, path::PathBuf};
 
 const FILE: &str = "unjw.config.json";
 
@@ -259,106 +254,36 @@ fn test_dependencies(
     mut dependencies: Dependencies,
     mut dev: Dependencies,
 ) -> (Dependencies, bool) {
-    // Annotation processors and compile-only annotations never participate
-    // in Java execution, including a regenerated test module.
-    dev.0
-        .retain(|(_, d)| d.processors.is_empty() && d.scope != Scope::Provided);
+    // Annotation processors never participate in Java execution. Keep
+    // combined annotation/processor libraries as provided so test compilation
+    // can see their annotations without bundling them at runtime.
+    let mut provided_tools = Vec::new();
+    dev.0.retain(|(key, d)| {
+        if !d.processors.is_empty() {
+            if d.scope == Scope::Provided {
+                let mut compile_only = d.clone();
+                compile_only.processors.clear();
+                provided_tools.push((key.clone(), compile_only));
+            }
+            return false;
+        }
+        d.scope != Scope::Provided
+    });
     let mut has_dev = !dev.0.is_empty();
     for (_, dep) in &mut dependencies.0 {
         if matches!(dep.scope, Scope::Test | Scope::Provided) {
-            dep.scope = Scope::Runtime;
+            dep.scope = Scope::Compile;
             has_dev = true;
         }
     }
     for (_, dep) in &mut dev.0 {
-        dep.scope = Scope::Runtime;
+        if dep.scope != Scope::Runtime {
+            dep.scope = Scope::Compile;
+        }
     }
     dependencies.0.extend(dev.0);
+    dependencies.0.extend(provided_tools);
     (dependencies, has_dev)
-}
-
-pub(crate) struct TestLibraries {
-    root: PathBuf,
-    dependencies: Dependencies,
-    management: Dependencies,
-    repositories: Option<Vec<String>>,
-    compile: Vec<OsString>,
-    pub(crate) has_dev: bool,
-}
-
-impl TestLibraries {
-    pub(super) fn new(
-        file: &Path,
-        dependencies: Dependencies,
-        dev: Dependencies,
-        management: Dependencies,
-        repositories: Option<Vec<String>>,
-        compile: Vec<OsString>,
-    ) -> Result<Self, String> {
-        let config = env::current_dir().map_err(|e| e.to_string())?.join(file);
-        let root = config
-            .parent()
-            .ok_or("missing project directory")?
-            .to_path_buf();
-        let (dependencies, has_dev) = test_dependencies(dependencies, dev);
-        Ok(Self {
-            root,
-            dependencies,
-            management,
-            repositories,
-            compile,
-            has_dev,
-        })
-    }
-
-    pub(crate) fn resolve(self) -> anyhow::Result<Vec<PathBuf>> {
-        Ok(resolver::resolve(
-            &self.root,
-            self.repositories,
-            self.dependencies,
-            &self.management,
-            "unjw.test.lock",
-            false,
-            false,
-        )?
-        .runtime)
-    }
-
-    /// A prelinked module cannot gain new Java classes at run time. Regenerate
-    /// in a private directory, including any split modules, for this run only.
-    pub(crate) fn regenerate(
-        mut self,
-        module: &Path,
-        keep_assertions: bool,
-    ) -> Result<(tempfile::TempDir, PathBuf), String> {
-        let jar = module.with_extension("jar");
-        if !jar.is_file() {
-            return Err(format!(
-                "test with additional dependencies requires {}. Build the project first",
-                jar.display()
-            ));
-        }
-        let temp = tempfile::tempdir().map_err(|e| e.to_string())?;
-        let output = temp
-            .path()
-            .join(module.file_name().ok_or("missing Wasm filename")?);
-        let mut options = std::mem::take(&mut self.compile);
-        if keep_assertions && !options.iter().any(|s| s == "--keep-assertions") {
-            options.push("--keep-assertions".into());
-        }
-        options.extend([
-            OsString::from("-o"),
-            output.clone().into_os_string(),
-            OsString::from("--"),
-            jar.into_os_string(),
-        ]);
-        let libs = self.resolve().map_err(|e| format!("{e:#}"))?;
-        let status = crate::compile_archive("compile", options.into_iter(), &libs)?;
-        if status != ExitCode::SUCCESS {
-            return Err("test Wasm compilation failed".into());
-        }
-        Ok((temp, output))
-    }
 }
 
 #[cfg(test)]

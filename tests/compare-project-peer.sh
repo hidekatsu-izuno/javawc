@@ -51,8 +51,18 @@ with zipfile.ZipFile('build/app.jar') as jar:
     assert 'demo/Api.class' not in jar.namelist()
     assert b'Class-Path:' not in jar.read('META-INF/MANIFEST.MF')
 PY
-"$cli" test --java-version 17 build/app.jar >actual
-grep -x provided actual
+mkdir -p src/test/java
+cat >src/test/java/PeerTest.java <<'JAVA'
+public class PeerTest {
+    public static void main(String[] args) {
+        System.out.println(demo.Api.value());
+        Main.main(args);
+    }
+}
+JAVA
+"$cli" test --offline --locked --launcher PeerTest >actual
+printf 'provided\nprovided\n' >expected
+diff -u expected actual
 sha256sum unjw.config.json *.lock >before
 if "$cli" install --offline demo:api:1.0 2>error; then exit 1; fi
 grep -q 'both dependencies and peerDependencies' error

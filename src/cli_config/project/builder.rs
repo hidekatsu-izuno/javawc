@@ -3,7 +3,7 @@ use crate::cli_config::{Config, config_path, defaults};
 use anyhow::{Context, Result, ensure};
 use std::{
     env,
-    ffi::OsString,
+    ffi::{OsStr, OsString},
     fs,
     io::Write,
     path::{Path, PathBuf},
@@ -61,7 +61,7 @@ pub(crate) fn build(args: impl Iterator<Item = OsString>) -> Result<ExitCode, St
     Ok(ExitCode::SUCCESS)
 }
 
-fn sources(dir: &Path, files: &mut Vec<PathBuf>) -> Result<()> {
+pub(super) fn sources(dir: &Path, files: &mut Vec<PathBuf>) -> Result<()> {
     for child in fs::read_dir(dir).with_context(|| format!("reading {}", dir.display()))? {
         let child = child?;
         let kind = child.file_type()?;
@@ -74,9 +74,17 @@ fn sources(dir: &Path, files: &mut Vec<PathBuf>) -> Result<()> {
     Ok(())
 }
 
-fn tool(command: &mut Command) -> Result<()> {
+pub(super) fn tool(command: &mut Command) -> Result<()> {
+    run_tool(command, false)
+}
+
+fn run_tool(command: &mut Command, stderr: bool) -> Result<()> {
     let name = command.get_program().to_owned();
-    println!("Running {}", name.to_string_lossy());
+    if stderr {
+        eprintln!("Running {}", name.to_string_lossy());
+    } else {
+        println!("Running {}", name.to_string_lossy());
+    }
     let status = command
         .status()
         .with_context(|| format!("starting {} (a JDK is required)", name.to_string_lossy()))?;
@@ -86,6 +94,207 @@ fn tool(command: &mut Command) -> Result<()> {
         name.to_string_lossy()
     );
     Ok(())
+}
+
+pub(super) fn resolve_release(options: &[OsString]) -> Result<(String, bool)> {
+    let mut release = "25";
+    let mut preview = false;
+    let mut args = options.iter();
+    while let Some(option) = args.next() {
+        let flag = option.to_str().unwrap();
+        match flag {
+            "--java-version" => release = args.next().unwrap().to_str().unwrap(),
+            "--enable-preview" => preview = true,
+            "-o" | "--output" => {
+                anyhow::bail!("use build.outputDir to set the project output directory")
+            }
+            _ if super::super::kind("compile", flag).is_some_and(|k| k.takes_value(flag)) => {
+                args.next();
+            }
+            _ => {}
+        }
+    }
+    ensure!(
+        matches!(release, "8" | "11" | "17" | "21" | "25"),
+        "invalid Java release {release}"
+    );
+    Ok((release.to_owned(), preview))
+}
+
+pub(super) fn validate_compile_options(options: &[String]) -> Result<()> {
+    ensure!(
+        !options.iter().any(|s| matches!(
+            s.as_str(),
+            "-d" | "-s"
+                | "-classpath"
+                | "-cp"
+                | "--class-path"
+                | "-processor"
+                | "-processorpath"
+                | "--processor-path"
+                | "--processor-module-path"
+        ) || s.starts_with("-proc:")
+            || s.starts_with("--processor-path=")
+            || s.starts_with("--class-path=")),
+        "build manages compiler output, classpath and annotation processing"
+    );
+    Ok(())
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(super) fn compile_java(
+    files: &[PathBuf],
+    classpath: &[PathBuf],
+    compile_options: &[String],
+    processor_path: Option<&OsStr>,
+    processors: &[String],
+    release: &str,
+    preview: bool,
+    cache: Option<&Path>,
+    work: &Path,
+    classes_dir: PathBuf,
+    generated_dir: PathBuf,
+    stderr: bool,
+) -> Result<PathBuf> {
+    let key = match cache {
+        Some(_) if processor_path.is_none() => {
+            incremental::key(files, classpath, compile_options, release, preview)?
+        }
+        _ => None,
+    };
+    let mut classes = classes_dir;
+    fs::create_dir(&classes)?;
+    let mut javac = compiler(work)?;
+    if !compile_options.iter().any(|s| {
+        s == "--release"
+            || s.starts_with("--release=")
+            || matches!(s.as_str(), "-source" | "--source" | "-target" | "--target")
+    }) {
+        javac.args(["--release", release]);
+    }
+    if !compile_options.iter().any(|s| s == "-encoding") {
+        javac.args(["-encoding", "UTF-8"]);
+    }
+    validate_compile_options(compile_options)?;
+    javac.args(compile_options).arg("-d").arg(&classes);
+    if let Some(path) = processor_path {
+        fs::create_dir(&generated_dir)?;
+        javac
+            .arg("-processorpath")
+            .arg(path)
+            .arg("-processor")
+            .arg(processors.join(","))
+            .arg("-s")
+            .arg(&generated_dir);
+    } else {
+        javac.arg("-proc:none");
+    }
+    if preview && !compile_options.iter().any(|s| s == "--enable-preview") {
+        javac.arg("--enable-preview");
+    }
+    // An empty class path must not implicitly include the caller's directory.
+    javac.arg("-classpath").arg(if classpath.is_empty() {
+        classes.clone().into_os_string()
+    } else {
+        env::join_paths(classpath)?
+    });
+    if let (Some(cache), Some(key)) = (cache, key.as_deref())
+        && incremental::reuse(cache, key)
+    {
+        classes = cache.join("classes");
+        if stderr {
+            eprintln!("Reusing compiled classes {}", classes.display());
+        } else {
+            println!("Reusing compiled classes {}", classes.display());
+        }
+    } else {
+        run_tool(javac.args(files), stderr)?;
+        if let (Some(cache), Some(key)) = (cache, key.as_deref()) {
+            classes = incremental::save(cache, work, &classes, key)?;
+        }
+    }
+    Ok(classes)
+}
+
+pub(super) fn stage_runtime_libs(
+    deps: &[PathBuf],
+    lib_dir: &Path,
+    prefix: &str,
+) -> Result<Vec<String>> {
+    if deps.is_empty() {
+        return Ok(Vec::new());
+    }
+    fs::create_dir_all(lib_dir)?;
+    let mut entries = Vec::with_capacity(deps.len());
+    for (index, file) in deps.iter().enumerate() {
+        // Preserve the Maven filename for --split-jar selectors. Different
+        // groups may publish artifacts with the same basename.
+        let dir = lib_dir.join(index.to_string());
+        fs::create_dir_all(&dir)?;
+        let name = file.file_name().unwrap().to_string_lossy();
+        let mut staged = tempfile::NamedTempFile::new_in(&dir)?;
+        std::io::copy(&mut fs::File::open(file)?, &mut staged)?;
+        staged.persist(dir.join(name.as_ref()))?;
+        entries.push(format!("{prefix}/{index}/{name}"));
+    }
+    Ok(entries)
+}
+
+pub(super) fn write_manifest_classpath(manifest: &mut fs::File, entries: &[String]) -> Result<()> {
+    if entries.is_empty() {
+        return Ok(());
+    }
+    let mut full = String::from("Class-Path:");
+    for entry in entries {
+        full.push(' ');
+        full.push_str(entry);
+    }
+    let mut rest = full.as_str();
+    let mut limit = 70;
+    while rest.len() > limit {
+        let mut split = limit;
+        while !rest.is_char_boundary(split) {
+            split -= 1;
+        }
+        writeln!(manifest, "{}", &rest[..split])?;
+        write!(manifest, " ")?;
+        rest = &rest[split..];
+        limit = 69;
+    }
+    writeln!(manifest, "{rest}")?;
+    Ok(())
+}
+
+pub(super) fn pack_jar(
+    staged: &Path,
+    manifest: &Path,
+    jar_options: &[String],
+    classes: &Path,
+    resources: &Path,
+    stderr: bool,
+) -> Result<()> {
+    let mut pack = Command::new("jar");
+    pack.args(["--create", "--file"])
+        .arg(staged)
+        .arg("--manifest")
+        .arg(manifest)
+        .arg("--date=1980-01-01T00:00:02Z")
+        .args(jar_options)
+        .arg("-C")
+        .arg(classes)
+        .arg(".");
+    if resources.is_dir() {
+        pack.arg("-C").arg(resources).arg(".");
+    }
+    run_tool(&mut pack, stderr)
+}
+
+pub(super) fn aot_directory(options: &[String]) -> Result<Option<PathBuf>> {
+    match options {
+        [] => Ok(None),
+        [flag, path] if flag == "--aot-cache-dir" => Ok(Some(PathBuf::from(path))),
+        _ => anyhow::bail!("expected --aot-cache-dir PATH in aot"),
+    }
 }
 
 fn execute(
@@ -112,27 +321,8 @@ fn execute(
     let project = cfg.project.context("missing project")?;
     ensure!(component(&project.name), "invalid project name");
     let options = defaults("compile", cfg.wasm, &Default::default()).map_err(anyhow::Error::msg)?;
-    let mut release = "25";
-    let mut preview = false;
-    let mut args = options.iter();
-    while let Some(option) = args.next() {
-        let flag = option.to_str().unwrap();
-        match flag {
-            "--java-version" => release = args.next().unwrap().to_str().unwrap(),
-            "--enable-preview" => preview = true,
-            "-o" | "--output" => {
-                anyhow::bail!("use build.outputDir to set the project output directory")
-            }
-            _ if super::super::kind("compile", flag).is_some_and(|k| k.takes_value(flag)) => {
-                args.next();
-            }
-            _ => {}
-        }
-    }
-    ensure!(
-        matches!(release, "8" | "11" | "17" | "21" | "25"),
-        "invalid Java release {release}"
-    );
+    let (release, preview) = resolve_release(&options)?;
+    let release = release.as_str();
     let implicit = requested.is_empty() && cfg.build.targets.is_none();
     let targets = if requested.is_empty() {
         cfg.build.targets.unwrap_or_else(|| vec![Target::Aot])
@@ -175,75 +365,20 @@ fn execute(
     let work = tempfile::tempdir_in(&out)?;
     let compile_only = targets.iter().all(|t| *t == Target::Compile);
     let cache = out.join(".unjw-compile");
-    let key = if compile_only || processor_path.is_some() {
-        None
-    } else {
-        incremental::key(&files, &deps.compile, &cfg.compile, release, preview)?
-    };
-    let mut classes = work.path().join("classes");
-    fs::create_dir(&classes)?;
-    let mut javac = compiler(work.path())?;
-    if !cfg.compile.iter().any(|s| {
-        s == "--release"
-            || s.starts_with("--release=")
-            || matches!(s.as_str(), "-source" | "--source" | "-target" | "--target")
-    }) {
-        javac.args(["--release", release]);
-    }
-    if !cfg.compile.iter().any(|s| s == "-encoding") {
-        javac.args(["-encoding", "UTF-8"]);
-    }
-    ensure!(
-        !cfg.compile.iter().any(|s| matches!(
-            s.as_str(),
-            "-d" | "-s"
-                | "-classpath"
-                | "-cp"
-                | "--class-path"
-                | "-processor"
-                | "-processorpath"
-                | "--processor-path"
-                | "--processor-module-path"
-        ) || s.starts_with("-proc:")
-            || s.starts_with("--processor-path=")
-            || s.starts_with("--class-path=")),
-        "build manages compiler output, classpath and annotation processing"
-    );
-    javac.args(&cfg.compile).arg("-d").arg(&classes);
-    if let Some(path) = processor_path {
-        let generated = work.path().join("generated");
-        fs::create_dir(&generated)?;
-        javac
-            .arg("-processorpath")
-            .arg(path)
-            .arg("-processor")
-            .arg(processors.join(","))
-            .arg("-s")
-            .arg(generated);
-    } else {
-        javac.arg("-proc:none");
-    }
-    if preview && !cfg.compile.iter().any(|s| s == "--enable-preview") {
-        javac.arg("--enable-preview");
-    }
-    // An empty class path must not implicitly include the caller's directory.
-    javac.arg("-classpath").arg(if deps.compile.is_empty() {
-        classes.clone().into_os_string()
-    } else {
-        env::join_paths(&deps.compile)?
-    });
-    if key
-        .as_deref()
-        .is_some_and(|k| incremental::reuse(&cache, k))
-    {
-        classes = cache.join("classes");
-        println!("Reusing compiled classes {}", classes.display());
-    } else {
-        tool(javac.args(&files))?;
-        if let Some(key) = key {
-            classes = incremental::save(&cache, work.path(), &classes, &key)?;
-        }
-    }
+    let classes = compile_java(
+        &files,
+        &deps.compile,
+        &cfg.compile,
+        processor_path.as_deref(),
+        &processors,
+        release,
+        preview,
+        (!compile_only).then_some(cache.as_path()),
+        work.path(),
+        work.path().join("classes"),
+        work.path().join("generated"),
+        false,
+    )?;
     if compile_only {
         let destination = out.join("classes");
         if destination.exists() {
@@ -271,41 +406,19 @@ fn execute(
         );
         writeln!(manifest, "Main-Class: {main}")?;
     }
-    if !deps.runtime.is_empty() {
-        let lib = out.join("lib");
-        fs::create_dir_all(&lib)?;
-        write!(manifest, "Class-Path:")?;
-        for (index, file) in deps.runtime.iter().enumerate() {
-            // Preserve the Maven filename for --split-jar selectors. Different
-            // groups may publish artifacts with the same basename.
-            let dir = lib.join(index.to_string());
-            fs::create_dir_all(&dir)?;
-            let name = file.file_name().unwrap().to_string_lossy();
-            let mut staged = tempfile::NamedTempFile::new_in(&dir)?;
-            std::io::copy(&mut fs::File::open(file)?, &mut staged)?;
-            staged.persist(dir.join(name.as_ref()))?;
-            write!(manifest, " lib/{index}/{name}")?;
-        }
-        writeln!(manifest)?;
-    }
+    let entries = stage_runtime_libs(&deps.runtime, &out.join("lib"), "lib")?;
+    write_manifest_classpath(&mut manifest, &entries)?;
     drop(manifest);
     let jar = out.join(format!("{}.jar", project.name));
     let staged = work.path().join("app.jar");
-    let mut pack = Command::new("jar");
-    pack.args(["--create", "--file"])
-        .arg(&staged)
-        .arg("--manifest")
-        .arg(work.path().join("manifest"))
-        .arg("--date=1980-01-01T00:00:02Z")
-        .args(&cfg.jar)
-        .arg("-C")
-        .arg(&classes)
-        .arg(".");
-    let resources = root.join("src/main/resources");
-    if resources.is_dir() {
-        pack.arg("-C").arg(resources).arg(".");
-    }
-    tool(&mut pack)?;
+    pack_jar(
+        &staged,
+        &work.path().join("manifest"),
+        &cfg.jar,
+        &classes,
+        &root.join("src/main/resources"),
+        false,
+    )?;
     let mut attachments = Vec::new();
     if extras.sources || extras.javadoc {
         let generated = work.path().join("generated");
@@ -450,12 +563,8 @@ pub(crate) fn compile_sources(args: impl Iterator<Item = OsString>) -> Result<Ex
 }
 
 fn precompile(wasm: &Path, options: &[String]) -> Result<()> {
-    let directory = match options {
-        [] => None,
-        [flag, path] if flag == "--aot-cache-dir" => Some(Path::new(path)),
-        _ => anyhow::bail!("expected --aot-cache-dir PATH in aot"),
-    };
-    crate::runtime_cli::project::precompile(wasm, directory)
+    let directory = aot_directory(options)?;
+    crate::runtime_cli::project::precompile(wasm, directory.as_deref())
 }
 
 pub(crate) fn aot(args: impl Iterator<Item = OsString>) -> Result<ExitCode, String> {

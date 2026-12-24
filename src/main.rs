@@ -30,8 +30,7 @@ fn show_help(text: &str) -> Result<ExitCode, String> {
 }
 
 fn run(args: impl Iterator<Item = OsString>) -> Result<ExitCode, String> {
-    let mut test = None;
-    let mut args = cli_config::expand_command(args, &mut test)?.into_iter();
+    let mut args = cli_config::expand_command(args)?.into_iter();
     let command = args.next();
     let action =
         match command.as_deref().and_then(OsStr::to_str) {
@@ -39,9 +38,10 @@ fn run(args: impl Iterator<Item = OsString>) -> Result<ExitCode, String> {
             Some("javac") => return cli_config::project::compile_sources(args),
             Some("aot") => return cli_config::project::aot(args),
             Some("build") => return cli_config::project::build(args),
+            Some("test") => return cli_config::project::test(args),
             Some(action @ ("install" | "uninstall" | "update" | "outdated" | "tree")) => return cli_config::project::install(action, args),
             Some("init") => return cli_config::project::init(args),
-            Some("test" | "run") => return runtime_cli::run(args, test),
+            Some("run") => return runtime_cli::run(args),
             Some("native") => return native_command(args),
             Some("compile") => "wasm",
             _ => return Err(

@@ -101,9 +101,14 @@ pub(super) fn is_assertion_switch(option: &str) -> bool {
 }
 
 #[cfg(feature = "compiler")]
-pub fn run(
+pub fn run(args: impl Iterator<Item = OsString>) -> Result<ExitCode, String> {
+    run_with_launch_path(args, None)
+}
+
+#[cfg(feature = "compiler")]
+pub fn run_with_launch_path(
     mut args: impl Iterator<Item = OsString>,
-    mut test: Option<crate::cli_config::project::TestLibraries>,
+    launch_path: Option<&Path>,
 ) -> Result<ExitCode, String> {
     let mut cache_dir = None;
 
@@ -349,12 +354,13 @@ pub fn run(
         let value = serde_json::to_string(&vm_arguments).expect("serialize VM input arguments");
         environment.push((runtime_arguments.to_owned(), value));
     }
+    let command_path = launch_path.unwrap_or(&module);
     let class_path = format!(
         "{}java.class.path",
         unjw::wasm::SYSTEM_PROPERTY_ENV_PREFIX
     );
     if !environment.iter().any(|(name, _)| *name == class_path) {
-        environment.push((class_path, module.to_string_lossy().into_owned()));
+        environment.push((class_path, command_path.to_string_lossy().into_owned()));
     }
     if inherit_dirs {
         let cwd = std::env::current_dir().map_err(|error| error.to_string())?;
@@ -394,7 +400,6 @@ pub fn run(
     if command && handler.is_some() {
         return Err("--command cannot be combined with --handler".into());
     }
-    let dev_test = test.is_some();
     let compiled = if archive {
         if invoke.is_some() {
             return Err("--invoke requires a Wasm artifact compiled with --entry".into());
@@ -423,9 +428,6 @@ pub fn run(
             if !war {
                 archive.require_jar_main()?;
             }
-            if let Some(test) = test.take() {
-                archive.append_class_path(&test.resolve()?, version)?;
-            }
             if let Some(dirs) = extensions {
                 archive.install_extensions(&dirs)?;
             }
@@ -440,7 +442,7 @@ pub fn run(
                 remap_javax,
                 std::mem::take(&mut module_options),
             )?;
-            if war && !command && !dev_test {
+            if war && !command {
                 return unjw::wasm::compile_binary_web_archive(
                     archive,
                     version,
@@ -470,21 +472,6 @@ pub fn run(
         }
         None
     };
-    let regenerated = match test {
-        Some(test)
-            if test.has_dev
-                && module
-                    .extension()
-                    .is_some_and(|s| s.eq_ignore_ascii_case("wasm")) =>
-        {
-            Some(test.regenerate(&module, keep_assertions)?)
-        }
-        _ => None,
-    };
-    let module = regenerated
-        .as_ref()
-        .map(|(_, path)| path.clone())
-        .unwrap_or(module);
     let read = |path: &Path| -> Result<Vec<u8>, String> {
         let bytes = read(path)?;
         if keep_assertions {
@@ -505,7 +492,7 @@ pub fn run(
         use unjw::wasm::{LAUNCH_COMMAND_ENV, LAUNCH_VM_ARGUMENTS_ENV};
 
         if enabled {
-            let guest_command = std::iter::once(module.as_os_str())
+            let guest_command = std::iter::once(command_path.as_os_str())
                 .chain(trailing.iter().map(OsString::as_os_str))
                 .map(OsStr::to_string_lossy)
                 .collect::<Vec<_>>()
@@ -705,6 +692,7 @@ pub fn run(
     embedded_status(core_host::run(
         &app,
         &module,
+        command_path,
         invoke.as_deref(),
         &trailing,
         &directories,

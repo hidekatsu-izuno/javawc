@@ -105,7 +105,7 @@ unjw run build/hello.wasm
 | `unjw compile [javac options] [source.java ...]` | Compile Java sources using the host JDK |
 | `unjw jar [--with-javadoc] [--with-sources]` | Package the project JAR (optionally with sources and Javadoc JARs) |
 | `unjw build [--target compile\|jar\|wasm\|aot\|native]...` | Run project build stages up to the selected target(s) |
-| `unjw test [run options] <app.jar\|app.war\|app.wasm> [-- args...]` | Run tests with `devDependencies` and `test` config defaults |
+| `unjw test [--offline] [--locked] [--launcher CLASS] [run options] [-- args...]` | Compile `src/main/java` and `src/test/java` into two JARs and run the test launcher |
 
 Use `-h` / `--help` for full syntax. Pass `--config FILE` (or `--config=FILE`) before or after a command to load saved defaults from a configuration file. For `run` and `test`, put all application arguments after `--`.
 
@@ -256,10 +256,11 @@ unjw update                                            # Update versions and loc
 unjw build --target jar
 unjw build --target aot --target native --locked --offline
 unjw jar --with-sources --with-javadoc
-unjw test build/hello.wasm -- smoke
+unjw test
+unjw test -- --select-class=example.CalcTest
 ```
 
-`unjw test` runs any test runner main class with `dependencies`, `peerDependencies`, and `devDependencies` available, using options from the `"test"` array in `unjw.config.json`.
+`unjw test` compiles `src/main/java` and `src/test/java` into `<name>.jar` and `<name>-test.jar`, converts the test archive into a single Wasm module (`<name>-test.wasm`) with AOT caching, and invokes the test launcher's `main` method (default: `org.junit.platform.console.ConsoleLauncher` with `execute --scan-classpath` when no arguments follow `--`; override with `--launcher CLASS` or the `"test"` array in `unjw.config.json`).
 
 ### Configure the Runtime & Host Permissions
 

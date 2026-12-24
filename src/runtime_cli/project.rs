@@ -54,4 +54,4 @@ pub(crate) fn fetch(url: &str) -> Result<Option<Vec<u8>>> {
     })
 }
 
-pub(crate) use super::aot_cache::project::precompile;
+pub(crate) use super::aot_cache::project::{precompile, precompile_to_stderr};

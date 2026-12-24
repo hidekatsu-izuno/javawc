@@ -63,8 +63,8 @@ Tests
 │   └── demo:other:1 (compile)
 ├── demo:impl:1 [classifier=jdk17] (runtime)
 ├── demo:common:2 (compile)
-├── demo:host:1 (runtime)
-└── demo:checks:1 (runtime)
+├── demo:host:1 (compile)
+└── demo:checks:1 (compile)
 
 Annotation processors
 └── demo:tool:1 (runtime)

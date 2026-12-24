@@ -107,9 +107,11 @@ impl Config {
 const COMPILE: u8 = 1 << 0;
 const NATIVE: u8 = 1 << 1;
 const RUN: u8 = 1 << 2;
+const TEST: u8 = 1 << 3;
 
 const OUTPUT: u8 = COMPILE | NATIVE;
 const LAUNCHER: u8 = COMPILE | RUN;
+const EXECUTION: u8 = RUN | TEST;
 
 #[derive(Clone, Copy)]
 enum Kind {
@@ -163,7 +165,7 @@ const OPTIONS: &[OptionSpec] = &[
     },
     OptionSpec {
         name: "--keep-assertions",
-        actions: LAUNCHER,
+        actions: LAUNCHER | TEST,
         kind: Kind::Flag,
     },
     OptionSpec {
@@ -237,8 +239,13 @@ const OPTIONS: &[OptionSpec] = &[
         kind: Kind::Single("invoke"),
     },
     OptionSpec {
+        name: "--launcher",
+        actions: TEST,
+        kind: Kind::Single("launcher"),
+    },
+    OptionSpec {
         name: "--allow-process",
-        actions: RUN,
+        actions: EXECUTION,
         kind: Kind::Named("allow-process"),
     },
     OptionSpec {
@@ -248,32 +255,32 @@ const OPTIONS: &[OptionSpec] = &[
     },
     OptionSpec {
         name: "--allow-env",
-        actions: RUN,
+        actions: EXECUTION,
         kind: Kind::Named("env"),
     },
     OptionSpec {
         name: "--allow-net",
-        actions: RUN,
+        actions: EXECUTION,
         kind: Kind::Append,
     },
     OptionSpec {
         name: "--allow-dir",
-        actions: RUN,
+        actions: EXECUTION,
         kind: Kind::Named("dir"),
     },
     OptionSpec {
         name: "--ipp-uri",
-        actions: RUN,
+        actions: EXECUTION,
         kind: Kind::Single("ipp-uri"),
     },
     OptionSpec {
         name: "--aot-cache-dir",
-        actions: RUN | COMPILE,
+        actions: EXECUTION | COMPILE,
         kind: Kind::Single("aot-cache-dir"),
     },
     OptionSpec {
         name: "--no-aot-cache",
-        actions: RUN,
+        actions: EXECUTION,
         kind: Kind::Flag,
     },
     OptionSpec {
@@ -334,7 +341,7 @@ Usage: unjw compile [javac options] [sources.java ...]
        unjw native <app.wasm> [-o | --output <executable>]
        {RUN_WASM_USAGE}
        {RUN_ARCHIVE_USAGE}
-       unjw test [run options] <app.jar|app.war|app.wasm> [-- args...]
+       unjw test [--config FILE] [--offline] [--locked] [--launcher CLASS] [run options] [-- args...]
        {WEB_USAGE}
 
 Use -Djdk.util.jar.version=N or -Djdk.util.jar.enableMultiRelease=false to select a multi-release JAR view.
@@ -358,7 +365,7 @@ pub(crate) fn runtime_help() -> String {
         "\
 Usage: {RUN_WASM_USAGE}
        {RUN_ARCHIVE_USAGE}
-       unjw test [run options] <app.jar|app.war|app.wasm> [-- args...]
+       unjw test [--config FILE] [--offline] [--locked] [--launcher CLASS] [run options] [-- args...]
        {WEB_USAGE}
 Use --config FILE to load command options from unjw.config.json.
 run selects command, Servlet or Web AWT execution from the compiled artifact.
@@ -377,7 +384,8 @@ fn action_mask(action: &str) -> u8 {
     match action {
         "compile" => COMPILE,
         "native" => NATIVE,
-        "run" | "test" => RUN,
+        "run" => RUN,
+        "test" => TEST,
         _ => 0,
     }
 }
@@ -394,7 +402,7 @@ fn kind(action: &str, name: &str) -> Option<Kind> {
         return Some(spec.kind);
     }
     use Kind::*;
-    let runtime = (mask & RUN) != 0;
+    let runtime = (mask & (RUN | TEST)) != 0;
     let compiling = (mask & COMPILE) != 0;
     let launcher = (mask & LAUNCHER) != 0;
     Some(match name {
@@ -416,6 +424,7 @@ fn kind(action: &str, name: &str) -> Option<Kind> {
             Single("entrypoint")
         }
         s if runtime && (s.starts_with("-D") || crate::runtime_cli::is_assertion_switch(s)) => Flag,
+        s if mask == TEST && s.starts_with("--launcher=") => Single("launcher"),
         s if mask == RUN && crate::runtime_cli::is_listen_option(s) => Single("listen"),
         _ => return None,
     })
@@ -510,12 +519,11 @@ fn config_path(
 
 #[cfg(test)]
 fn expand(args: impl Iterator<Item = OsString>) -> Result<Vec<OsString>, String> {
-    expand_command(args, &mut None)
+    expand_command(args)
 }
 
 pub(super) fn expand_command(
     args: impl Iterator<Item = OsString>,
-    test: &mut Option<project::TestLibraries>,
 ) -> Result<Vec<OsString>, String> {
     let args: Vec<_> = args.collect();
     let is_config = |arg: &OsString| {
@@ -587,7 +595,7 @@ pub(super) fn expand_command(
     }
     if matches!(
         action.to_str(),
-        Some("build" | "install" | "uninstall" | "update" | "outdated" | "tree")
+        Some("build" | "install" | "uninstall" | "update" | "outdated" | "tree" | "test")
     ) {
         let mut result = vec![action];
         if let Some(file) = path {
@@ -633,32 +641,11 @@ pub(super) fn expand_command(
             cli.push(arg);
         }
     }
-    if action == "test" && path.is_none() {
-        let local = project::default_config();
-        if local.try_exists().map_err(|e| e.to_string())? {
-            path = Some(local);
-        }
-    }
     let mut result = vec![OsString::from(action)];
     if let Some(path) = path {
-        let mut load = || -> Result<Vec<OsString>, String> {
+        let load = || -> Result<Vec<OsString>, String> {
             let bytes = fs::read(&path).map_err(|e| e.to_string())?;
             let cfg = Config::parse(&bytes)?;
-            if action == "test"
-                && (!cfg.dev_dependencies.0.is_empty() || !cfg.dependencies.0.is_empty())
-            {
-                let omit =
-                    ["output", "lifetime-report", "split-report"].map(|k| (k, String::new()));
-                let compile = defaults("compile", cfg.wasm.clone(), &HashSet::from(omit))?;
-                *test = Some(project::TestLibraries::new(
-                    &path,
-                    cfg.dependencies,
-                    cfg.dev_dependencies,
-                    cfg.management,
-                    cfg.build.repositories,
-                    compile,
-                )?);
-            }
             let mut selected = Vec::new();
             for (command, tokens) in [
                 ("compile", cfg.wasm),
@@ -758,7 +745,12 @@ mod tests {
                     spec.name
                 );
             }
-            for (action, bit) in [("compile", COMPILE), ("native", NATIVE), ("run", RUN)] {
+            for (action, bit) in [
+                ("compile", COMPILE),
+                ("native", NATIVE),
+                ("run", RUN),
+                ("test", TEST),
+            ] {
                 assert_eq!(
                     kind(action, spec.name).is_some(),
                     (spec.actions & bit) != 0,

@@ -6,8 +6,23 @@ pub(crate) fn precompile(_: &Path, _: Option<&Path>) -> Result<()> {
     anyhow::bail!("persistent AOT cache is available on Linux only")
 }
 
+#[cfg(not(target_os = "linux"))]
+pub(crate) fn precompile_to_stderr(_: &Path, _: Option<&Path>) -> Result<()> {
+    anyhow::bail!("persistent AOT cache is available on Linux only")
+}
+
 #[cfg(target_os = "linux")]
 pub(crate) fn precompile(path: &Path, directory: Option<&Path>) -> Result<()> {
+    precompile_inner(path, directory, false)
+}
+
+#[cfg(target_os = "linux")]
+pub(crate) fn precompile_to_stderr(path: &Path, directory: Option<&Path>) -> Result<()> {
+    precompile_inner(path, directory, true)
+}
+
+#[cfg(target_os = "linux")]
+fn precompile_inner(path: &Path, directory: Option<&Path>, stderr: bool) -> Result<()> {
     use super::Cache;
     use crate::runtime_cli::{archive, archive_engine, split};
     use anyhow::Context;
@@ -55,10 +70,12 @@ pub(crate) fn precompile(path: &Path, directory: Option<&Path>) -> Result<()> {
                 ))
             },
         )?;
-        println!(
-            "AOT {} {name}",
-            if created.get() { "created" } else { "reused" }
-        );
+        let action = if created.get() { "created" } else { "reused" };
+        if stderr {
+            eprintln!("AOT {action} {name}");
+        } else {
+            println!("AOT {action} {name}");
+        }
         Ok(())
     };
     populate(&path.display().to_string(), &bytes)?;

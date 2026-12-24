@@ -188,6 +188,7 @@ pub(super) fn host(
 pub(super) fn run(
     bytes: &[u8],
     path: &Path,
+    launch_path: &Path,
     invoke: Option<&OsStr>,
     arguments: &[OsString],
     directories: &[(PathBuf, String)],
@@ -237,7 +238,15 @@ pub(super) fn run(
                 || preloads.iter().any(|(_, bytes)| unjw::wasm::uses_core_process_exit(bytes)),
         )?;
     }
-    let host = host(path, arguments, directories, environment, processes, bytes, cache)?;
+    let host = host(
+        launch_path,
+        arguments,
+        directories,
+        environment,
+        processes,
+        bytes,
+        cache,
+    )?;
     #[cfg(feature = "compiler")]
     let host = {
         let mut host = host;

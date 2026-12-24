@@ -248,6 +248,7 @@ async fn respond(
                     if let Err(error) = core_host::run(
                         &app.bytes,
                         &app.path,
+                        &app.path,
                         None,
                         &[],
                         &app.directories,
