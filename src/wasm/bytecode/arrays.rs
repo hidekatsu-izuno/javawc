@@ -78,7 +78,7 @@ pub(super) struct RuntimeArrayTypes<'a> {
     pub layout: DynamicArrays,
     pub mirror: &'a dyn Fn(u32) -> u32,
     pub allocator: &'a dyn Fn(u32) -> Option<u32>,
-    pub transferred_type: Option<u32>,
+    pub transferred_type: Option<(u32, u32)>,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -429,7 +429,7 @@ impl Helper {
             Self::Test(target) => {
                 let mut locals = Vec::new();
                 if let Some(runtime) = runtime
-                    && let Some(test) = runtime.transferred_type
+                    && let Some((test, registered)) = runtime.transferred_type
                 {
                     // A null instanceof operand must not resolve the target
                     // mirror or register its package in the defining loader.
@@ -440,6 +440,8 @@ impl Helper {
                         W::I32Const(0),
                         W::Return,
                         W::End,
+                        W::GlobalGet(registered),
+                        W::If(BlockType::Empty),
                         W::LocalGet(0),
                         W::Call((runtime.mirror)(target)),
                         W::RefCastNonNull(HeapType::Concrete(runtime.layout.mirror)),
@@ -450,6 +452,7 @@ impl Helper {
                         W::If(BlockType::Empty),
                         W::LocalGet(1),
                         W::Return,
+                        W::End,
                         W::End,
                     ]);
                     locals.push(ValType::I32);

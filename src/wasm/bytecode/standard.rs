@@ -1,7 +1,7 @@
 use std::io::{Read, Seek};
 
 use anyhow::Result;
-use wasm_encoder::{BlockType, HeapType, Instruction as W, ValType};
+use wasm_encoder::{BlockType, HeapType, Instruction as W, RefType, ValType};
 
 use crate::java::classfile::MethodRef;
 use crate::wasm::archive_runtime::Import;
@@ -1034,22 +1034,51 @@ impl StringMethod {
             }
             Self::Regex(operation) => operation.emit(string, linker, &mut code)?,
             Self::Equals => {
+                let char_ref = ValType::Ref(RefType {
+                    nullable: true,
+                    heap_type: HeapType::Concrete(chars),
+                });
                 equals(string, chars, &mut code);
-                locals.extend([PAYLOAD, PAYLOAD, ValType::I32, ValType::I32]);
+                locals.extend([char_ref, char_ref, ValType::I32, ValType::I32]);
             }
             Self::Compare { bridge } => {
+                let char_ref = ValType::Ref(RefType {
+                    nullable: true,
+                    heap_type: HeapType::Concrete(chars),
+                });
                 super::documents::nonnull(1, linker, &mut code);
                 if bridge {
-                    code.push(W::LocalGet(1));
-                    linker.checked_cast(string, 2, &mut code);
-                    code.push(W::Drop);
+                    code.extend([
+                        W::LocalGet(1),
+                        W::RefTestNonNull(HeapType::Concrete(string)),
+                        W::I32Eqz,
+                        W::If(BlockType::Empty),
+                        W::LocalGet(1),
+                    ]);
+                    linker.checked_cast(string, 9, &mut code);
+                    code.extend([W::Drop, W::End]);
                 }
                 compare(string, chars, &mut code);
-                locals.extend([PAYLOAD, PAYLOAD, ValType::I32, ValType::I32]);
+                locals.extend([
+                    char_ref,
+                    char_ref,
+                    ValType::I32,
+                    ValType::I32,
+                    ValType::I32,
+                    ValType::I32,
+                    ValType::I32,
+                ]);
+                if bridge {
+                    locals.push(PAYLOAD);
+                }
             }
             Self::HashCode => {
+                let char_ref = ValType::Ref(RefType {
+                    nullable: true,
+                    heap_type: HeapType::Concrete(chars),
+                });
                 hash_code(string, chars, &mut code);
-                locals.extend([PAYLOAD, ValType::I32, ValType::I32, ValType::I32]);
+                locals.extend([char_ref, ValType::I32, ValType::I32, ValType::I32]);
             }
             Self::ToString | Self::ResolveConstant(_) => code.push(W::LocalGet(0)),
             Self::DescribeConstable => {
@@ -1494,14 +1523,12 @@ fn equals(string: u32, chars: u32, code: &mut Vec<W<'static>>) {
     code.extend(text(0, string, chars));
     code.extend([
         W::LocalTee(left),
-        W::RefCastNonNull(HeapType::Concrete(chars)),
         W::ArrayLen,
         W::LocalTee(length),
     ]);
     code.extend(text(1, string, chars));
     code.extend([
         W::LocalTee(right),
-        W::RefCastNonNull(HeapType::Concrete(chars)),
         W::ArrayLen,
         W::I32Ne,
         W::If(BlockType::Empty),
@@ -1510,9 +1537,13 @@ fn equals(string: u32, chars: u32, code: &mut Vec<W<'static>>) {
         W::End,
     ]);
     begin_string_loop(length, index, code);
-    code.extend(unit(left, index, chars));
-    code.extend(unit(right, index, chars));
     code.extend([
+        W::LocalGet(left),
+        W::LocalGet(index),
+        W::ArrayGetU(chars),
+        W::LocalGet(right),
+        W::LocalGet(index),
+        W::ArrayGetU(chars),
         W::I32Ne,
         W::If(BlockType::Empty),
         W::I32Const(0),
@@ -1526,16 +1557,18 @@ fn equals(string: u32, chars: u32, code: &mut Vec<W<'static>>) {
 fn hash_code(string: u32, chars: u32, code: &mut Vec<W<'static>>) {
     let (value, length, index, hash) = (1, 2, 3, 4);
     code.extend(text(0, string, chars));
-    code.extend([
-        W::LocalTee(value),
-        W::RefCastNonNull(HeapType::Concrete(chars)),
-        W::ArrayLen,
-        W::LocalSet(length),
-    ]);
+    code.extend([W::LocalTee(value), W::ArrayLen, W::LocalSet(length)]);
     begin_string_loop(length, index, code);
-    code.extend([W::LocalGet(hash), W::I32Const(31), W::I32Mul]);
-    code.extend(unit(value, index, chars));
-    code.extend([W::I32Add, W::LocalSet(hash)]);
+    code.extend([
+        W::LocalGet(hash),
+        W::I32Const(31),
+        W::I32Mul,
+        W::LocalGet(value),
+        W::LocalGet(index),
+        W::ArrayGetU(chars),
+        W::I32Add,
+        W::LocalSet(hash),
+    ]);
     end_string_loop(index, code);
     code.push(W::LocalGet(hash));
 }
@@ -1577,32 +1610,40 @@ fn compare(string: u32, chars: u32, code: &mut Vec<W<'static>>) {
     const RIGHT: u32 = 3;
     const INDEX: u32 = 4;
     const DIFFERENCE: u32 = 5;
-    let cast = W::RefCastNonNull(HeapType::Concrete(chars));
+    const LEN1: u32 = 6;
+    const LEN2: u32 = 7;
+    const LIMIT: u32 = 8;
+    code.extend([
+        W::LocalGet(0),
+        W::LocalGet(1),
+        W::RefEq,
+        W::If(BlockType::Empty),
+        W::I32Const(0),
+        W::Return,
+        W::End,
+    ]);
     code.extend(text(0, string, chars));
-    code.push(W::LocalSet(LEFT));
+    code.extend([W::LocalTee(LEFT), W::ArrayLen, W::LocalTee(LEN1)]);
     code.extend(text(1, string, chars));
     code.extend([
-        W::LocalSet(RIGHT),
+        W::LocalTee(RIGHT),
+        W::ArrayLen,
+        W::LocalTee(LEN2),
+        W::LocalGet(LEN1),
+        W::LocalGet(LEN2),
+        W::I32LtU,
+        W::Select,
+        W::LocalSet(LIMIT),
         W::Block(BlockType::Empty),
         W::Loop(BlockType::Empty),
         W::LocalGet(INDEX),
-        W::LocalGet(LEFT),
-        cast.clone(),
-        W::ArrayLen,
-        W::I32GeU,
-        W::BrIf(1),
-        W::LocalGet(INDEX),
-        W::LocalGet(RIGHT),
-        cast.clone(),
-        W::ArrayLen,
+        W::LocalGet(LIMIT),
         W::I32GeU,
         W::BrIf(1),
         W::LocalGet(LEFT),
-        cast.clone(),
         W::LocalGet(INDEX),
         W::ArrayGetU(chars),
         W::LocalGet(RIGHT),
-        cast.clone(),
         W::LocalGet(INDEX),
         W::ArrayGetU(chars),
         W::I32Sub,
@@ -1618,12 +1659,8 @@ fn compare(string: u32, chars: u32, code: &mut Vec<W<'static>>) {
         W::Br(0),
         W::End,
         W::End,
-        W::LocalGet(LEFT),
-        cast.clone(),
-        W::ArrayLen,
-        W::LocalGet(RIGHT),
-        cast,
-        W::ArrayLen,
+        W::LocalGet(LEN1),
+        W::LocalGet(LEN2),
         W::I32Sub,
     ]);
 }

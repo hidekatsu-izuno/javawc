@@ -11099,10 +11099,11 @@ impl<R: Read + Seek> Linker<R> {
         &self,
         call: &VirtualCall,
         summaries: &simple_methods::Summaries,
-    ) -> impl Iterator<Item = (u32, DispatchTarget)> {
+    ) -> std::vec::IntoIter<(u32, DispatchTarget)> {
         // Class indices are assigned parent-first, so a subtype case must
         // be tried before a match for any of its supertypes.
-        self.implementations
+        let mut cases: Vec<_> = self
+            .implementations
             .get(call)
             .into_iter()
             .flat_map(move |targets| {
@@ -11119,6 +11120,17 @@ impl<R: Read + Seek> Linker<R> {
                     (!inherited).then_some((class, target))
                 })
             })
+            .collect();
+        // Final leaf builtins have no subclasses and cannot shadow any subtype.
+        // Testing common final types first avoids scanning dozens of unrelated
+        // classes in Object.hashCode / Object.equals / Comparable.compareTo.
+        cases.sort_by_key(|&(class, _)| match self.classes.builtin(class) {
+            Some(Builtin::String) => 0u8,
+            Some(Builtin::Wrapper(_)) => 1,
+            Some(Builtin::StringBuilder | Builtin::StringBuffer) => 2,
+            _ => 3,
+        });
+        cases.into_iter()
     }
 
     fn virtual_body(
@@ -17164,6 +17176,17 @@ fn emit_with_archive<R: Read + Seek>(
     let mut globals = GlobalSection::new();
     let mut exports = ExportSection::new();
     let mut code = CodeSection::new();
+    let transferred_type = linker
+        .dynamic_arrays
+        .is_some()
+        .then(|| {
+            linker
+                .indices
+                .get(&Task::Import(Import::TransferredObjectAssignable))
+                .copied()
+        })
+        .flatten()
+        .map(|test| (test, linker.registered_receivers()));
     let mut imported_globals = Vec::new();
     let mut global_indices = Vec::with_capacity(linker.globals.len());
     for (index, kind) in linker.globals.iter().enumerate() {
@@ -17246,10 +17269,7 @@ fn emit_with_archive<R: Read + Seek>(
         layout,
         mirror: &array_mirror,
         allocator: &array_allocator,
-        transferred_type: linker
-            .indices
-            .get(&Task::Import(Import::TransferredObjectAssignable))
-            .copied(),
+        transferred_type,
     });
     let type_tests = TypeTests::new(
         &linker.classes,

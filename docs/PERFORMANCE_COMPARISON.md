@@ -8,11 +8,11 @@
 
 | 観点 | OpenJDK 25 (+ Tomcat 11) | unjw (release, AOT キャッシュあり, 最適化後) | 比較（unjw 基準） |
 | --- | ---: | ---: | --- |
-| **CLI 最小起動時間** (`Hello`, 中央値) | 32.2 ms | **16.9 ms** | **約 1.9× 高速**（AOT なし時は 367.1 ms） |
-| **CLI 定常計算性能**（純粋 Java 5 種, 中央値） | 基準 (1.0×) | 3.5× 〜 40.4× 低速 | `sieve` は **4.1× 改善**（13.8× → 3.5×）、`matmul` は **2.9× 改善**（26.6× → 9.5×） |
-| **CLI ネイティブ委譲処理** (`SHA-256`, 定常) | 7.35 ms | 7.59 ms | ほぼ同等 (**1.03×**、初回コールドは **4.9× 高速**) |
-| **CLI ピークメモリ** (`CliBench`, MaxRSS) | 305.2 MiB | **133.9 MiB** | **56.1% 削減** |
-| **Servlet サーバー起動時間** (初回 200 OK, 中央値) | 677.0 ms | **58.7 ms** | **約 11.5× 高速**（AOT なし時は 2,315.9 ms） |
+| **CLI 最小起動時間** (`Hello`, 中央値) | 35.8 ms | **17.4 ms** | **約 2.1× 高速**（AOT なし時は 389.0 ms） |
+| **CLI 定常計算性能**（純粋 Java 5 種, 中央値） | 基準 (1.0×) | 3.2× 〜 24.6× 低速 | `sieve` **4.2×** / `collections` **4.0×** / `matmul` **2.8×** 改善（全体 **2.65×** 高速化） |
+| **CLI ネイティブ委譲処理** (`SHA-256`, 定常) | 7.31 ms | 7.70 ms | ほぼ同等 (**1.05×**、初回コールドは **3.8× 高速**) |
+| **CLI ピークメモリ** (`CliBench`, MaxRSS) | 315.9 MiB | **134.1 MiB** | **57.6% 削減** |
+| **Servlet サーバー起動時間** (初回 200 OK, 中央値) | 676.7 ms | **53.8 ms** | **約 12.6× 高速**（AOT なし時は 2,489.9 ms） |
 | **Servlet 初期コールド性能** (`/json`, 最初の 100 req) | 1,530 req/s (p99 1.77 ms) | **3,283 req/s (p99 0.63 ms)** | **unjw が 2.15× 高速・p99 約 64% 低減** |
 | **Servlet 定常・単一接続** (`c=1`, Keep-Alive) | 4,779 〜 5,965 req/s | 2,261 〜 **7,155 req/s** | 静的は **Tomcat の 1.25× 高速**、動的は 47〜62% |
 | **Servlet 定常・高並列** (`c=4 / c=16`, Keep-Alive) | 37,124 〜 83,497 req/s | 4,147 〜 **127,379 req/s** | 静的 (`c=16`) は **Tomcat の 1.73× 高速**、`/json` (`c=16`) は **コア単価で Tomcat 超え**（5.22× 改善） |
@@ -28,7 +28,7 @@
    - **`unjw`** は Wasm → ネイティブの AOT キャッシュ（`.cwasm`）の有無が最大の分岐点。キャッシュ未作成時は起動ごとの Cranelift コンパイルに数百 ms〜2.3 秒かかるが、キャッシュ済みであれば **プロセス内ウォームアップはほぼ不要** で初回から定常性能に近い速度が出る（`/json?n=20` 初回 100 req は Tomcat の **2.15 倍**、`sieve` 初回も OpenJDK を上回る）。
 3. **Servlet ホスト最適化＋コンパイラ最適化により定常スループットが劇的に改善**
    - **Servlet ホスト最適化**（静的応答の Rust ロックフリー直返し＋動的処理の 1 本専用スレッド化）に加え、**コンパイラ・ランタイム最適化**（不要なホスト呼び出しガード、構造化 Wasm ループ生成、配列アクセスの単一 `ref.cast` 化、`StringBuilder` ゼロアロケーション化、スレッドループセーフポイントのインラインガード）を実施した結果：
-     - **CLI**: `sieve` が **4.12× 高速化**（18.94 → **4.59 ms**、OpenJDK 比 3.45×）、`matmul` が **2.89× 高速化**（32.56 → **11.26 ms**、OpenJDK 比 9.45×）、`string_regex` が **1.81× 高速化**（35.65 → **19.74 ms**）。
+     - **CLI**: `sieve` が **4.15× 高速化**（18.94 → **4.56 ms**、OpenJDK 比 3.16×）、`collections` が **3.96× 高速化**（236.94 → **59.77 ms**、OpenJDK 比 44.4× → **10.15×**、単体計測では **20.6 ms**）、`matmul` が **2.82× 高速化**（32.56 → **11.55 ms**）、`string_regex` が **1.78× 高速化**（35.65 → **20.07 ms**）し、CLI 全 6 負荷合計の実行時間は **14.74 秒 → 5.57 秒（2.65× 高速化）** となった。
      - **Servlet**: `/static` (`c=16`) は **127,379 req/s**（Tomcat 73,466 req/s の **1.73×**）、`/json` (`c=16`) は初期比 **5.22× 改善**（5,263 → **27,470 req/s**、1 コアあたりでは 4 コア Tomcat の ~19,655 req/s/core を上回る）、`/compute` (`c=4`) は初期比 **2.96× 改善**（1,402 → **4,147 req/s**、単一コア差は約 2.2× まで縮小）を達成した。一方、厳密な単一 JVM セマンティクス維持のため動的 Servlet は 1 スレッド直列実行としており、4 コア並列の Tomcat との差の大半はコア数差（最大 4×）に起因する。
 
 ---
@@ -367,26 +367,31 @@
    - `src/wasm/bytecode/builder.rs`, `src/runtime_cli/archive/base.rs`
    - `append(char)` / `append(int)` / `append(long)` で一時 `char[]` を確保せず内部バッファへ直接書き込み（`int` は 32-bit `i32.div_u` / `i32.rem_u` で処理）。さらに全 `append` で `this` / `buffer` を具象参照ローカルにキャッシュし、バッファ拡張不要時の冗長な `VALUE` フィールド書き戻し（GC ライトバリア）を除去。
    - ホスト側の `FormatFloating` / `FormatLegacyFloating` で ASCII 文字列を `[u16; 32]` スタックバッファ経由で変換し、`Vec<u16>` ヒープ割当を削減。
-5. **追加発見の対応: スレッドスケジューラのループセーフポイント (`call $tick`) インラインガード**
+5. **追加対応 A: スレッドスケジューラのループセーフポイント (`call $tick`) インラインガード**
    - `src/wasm/bytecode/threads/scheduler.rs`, `src/wasm/bytecode/threads/stop.rs`, `src/wasm/bytecode/body.rs`, `src/wasm/bytecode/link.rs`
    - Java 17 以前などスレッドスケジューリングが有効化されたモジュールでは全ループ先頭に無条件で `(call $tick)` が挿入され、毎反復の関数呼び出しとレジスタ退避を引き起こしていた。実行待ちキュー非空（bit 0）または `Thread.stop` 要求（bit 1）を示す Wasm グローバル `java/lang/Thread/tickActive` で `(if (global.get $tickActive) (then (call $tick)))` とインラインガードし、通常時のループ内関数呼び出しを完全に排除。
+6. **追加対応 B: `checkcast`/`instanceof` ホスト呼び出しガード＋`String`/`sort`/`virtual_cases` 高速化**
+   - `src/wasm/bytecode/arrays.rs`, `src/wasm/bytecode/link.rs`, `src/wasm/bytecode/standard.rs`, `src/wasm/bytecode/streams/sort.rs`
+   - `ArrayHelper::Test` の `transferred-object-assignable` ホスト呼び出しも `registered-receivers` グローバルでガードし、`collections` で発生していた約 120 万回/反復の不要なホスト境界越えを撤廃。
+   - `virtual_cases` で `final` 組み込み型（`String`・ラッパー型・`StringBuilder`/`StringBuffer`）をディスパッチ先頭へ配置（`Object.hashCode` / `Object.equals` の 100+ 回走査を 1 回へ削減）。
+   - `String.compareTo` / `equals` / `hashCode` の文字配列ループから `ref.cast`・重複 `array.len` を除去し、`streams::sort` に具象配列ローカル化および `null` / `Comparator.naturalOrder()` 時の `String.compareTo(String)` 直接呼び出し高速パスを追加。
 
-> **正当性確認**: ユニットテスト（`structured`, `local_slots`, `body::tests`, `decimal_conversion`, `servlet_host`）、`unjw-native` ビルド確認、Servlet 比較テスト（`compare-servlet.sh` 66 req × `.wasm`/`.component.wasm`）、`StringBuilder`/`StringBuffer`（Java 8/11/25）・配列・スレッド・動的プロキシ・split JAR・`defineClass`・エージェント比較テストがすべて PASS。CLI 全 6 負荷チェックサムおよび Servlet 全 4 エンドポイントのレスポンスボディ完全一致を確認済み。
+> **正当性確認**: ユニットテスト（`structured`, `local_slots`, `body::tests`, `decimal_conversion`, `servlet_host`）、`unjw-native` ビルド確認、Servlet 比較テスト（`compare-servlet.sh` 66 req × `.wasm`/`.component.wasm`）、`StringBuilder`/`StringBuffer`（Java 8/11/25）・配列・`String.hashCode`・`ConcurrentHashMap`・`UnmodifiableCollectors`・スレッド・動的プロキシ・split JAR・`defineClass`・エージェント比較テストがすべて PASS。CLI 全 6 負荷チェックサムおよび Servlet 全 4 エンドポイントのレスポンスボディ完全一致を確認済み。
 
 ### 8-1. CLI (`CliBench`, Java 17) 最適化前後の比較
 
 | ワークロード | 最適化前 unjw 定常 (ms) | 最適化後 unjw 定常 (ms) | **改善倍率** | OpenJDK 定常 (ms) | 対 OpenJDK 比 (前 → 後) | 最適化後 初回 (unjw vs JDK) |
 | --- | ---: | ---: | ---: | ---: | --- | --- |
-| `sieve` | 18.94 | **4.59** | **4.12×** | 1.33 | 13.83× → **3.45×** | **5.11 ms** vs 5.81 ms (**unjw が 1.14× 高速**) |
-| `matmul` | 32.56 | **11.26** | **2.89×** | 1.19 | 26.64× → **9.45×** | 11.32 ms vs 6.64 ms (1.71×) |
-| `gc_tree` | 28.41 | **26.46** | **1.07×** | 1.02 | 26.14× → 25.99× | 31.75 ms vs 9.25 ms (3.43×) |
-| `collections` | 236.94 | **214.98** | **1.10×** | 5.32 | 44.44× → 40.42× | 228.37 ms vs 29.76 ms (7.67×) |
-| `string_regex` | 35.65 | **19.74** | **1.81×** | 1.76 | 20.81× → **11.21×** | 22.06 ms vs 15.81 ms (1.40×) |
-| `sha256` | 8.01 | **7.59** | **1.05×** | 7.35 | 1.06× → **1.03×** | **8.40 ms** vs 41.22 ms (**unjw が 4.91× 高速**) |
-| **全体実行時間** (40 反復計) | 14,739.7 ms | **11,839.6 ms** | **1.24×** | 1,122.7 ms | 13.0× → **10.5×** | MaxRSS: **133.9 MiB** vs 305.2 MiB (-56.1%) |
+| `sieve` | 18.94 | **4.56** | **4.15×** | 1.44 | 13.83× → **3.16×** | **5.30 ms** vs 5.96 ms (**unjw が 1.12× 高速**) |
+| `matmul` | 32.56 | **11.55** | **2.82×** | 1.24 | 26.64× → **9.31×** | 12.03 ms vs 8.82 ms (1.36×) |
+| `gc_tree` | 28.41 | **26.29** | **1.08×** | 1.07 | 26.14× → 24.59× | 29.70 ms vs 9.28 ms (3.20×) |
+| `collections` | 236.94 | **59.77** | **3.96×** | 5.89 | 44.44× → **10.15×** | 65.83 ms vs 38.22 ms (1.72×) |
+| `string_regex` | 35.65 | **20.07** | **1.78×** | 1.64 | 20.81× → **12.23×** | 23.41 ms vs 16.44 ms (1.42×) |
+| `sha256` | 8.01 | **7.70** | **1.04×** | 7.31 | 1.06× → **1.05×** | **9.10 ms** vs 34.28 ms (**unjw が 3.77× 高速**) |
+| **全体実行時間** (40 反復計) | 14,739.7 ms | **5,568.7 ms** | **2.65×** | 1,140.1 ms | 13.0× → **4.88×** | MaxRSS: **134.1 MiB** vs 315.9 MiB (-57.6%) |
 
-- 構造化ループ＋単一 `ref.cast`＋`tickActive` インラインガードにより、配列・数値計算ループ（`sieve` **4.12×**、`matmul` **2.89×**）が劇的に高速化し、`sieve` の初回実行は OpenJDK を上回る結果となった。
-- `StringBuilder` 最適化と不要ホスト呼び出し削減により `string_regex` も **1.81×** 高速化した。
+- 構造化ループ＋単一 `ref.cast`＋`tickActive` インラインガードにより、配列・数値計算ループ（`sieve` **4.15×**、`matmul` **2.82×**）が劇的に高速化し、`sieve` の初回実行は OpenJDK を上回った。
+- `collections` は `transferred-object-assignable` ガード＋`String`/`sort`/`virtual_cases` 最適化により **236.94 → 59.77 ms（3.96× 高速化、OpenJDK 比 44.4× → 10.15×）** へ大幅短縮。単体プロファイル（`put+add` / `sort` / `get` 分解）では `put+add` が **3.83 ms**（OpenJDK 3.41 ms とほぼ同等）、`sort` が **102.90 → 12.63 ms（8.15× 高速化）**、`get` が **5.96 → 3.41 ms**（合計 **20.6 ms**）まで短縮し、残る `CliBench` 内との差（約 39 ms）は直前の `gc_tree` 実行による WasmGC Copying GC ヒープ回収コストであることも確認された。
 
 ### 8-2. Servlet 最適化前後の比較（初期 → ホスト最適化後 → 今回最終）
 

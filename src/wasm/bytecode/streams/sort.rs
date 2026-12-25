@@ -2,7 +2,11 @@
 
 use super::*;
 
-use crate::wasm::bytecode::{Signature, Value};
+use wasm_encoder::RefType;
+
+use crate::wasm::bytecode::{
+    Signature, Value, language::comparator::order::NATURAL,
+};
 
 const INPUT: u32 = 0;
 const FROM: u32 = 1;
@@ -22,9 +26,16 @@ const RIGHT: u32 = 14;
 const INDEX: u32 = 15;
 const FIRST: u32 = 16;
 const SECOND: u32 = 17;
+const IS_NATURAL: u32 = 18;
 
 pub(super) fn emit<R: Read + Seek>(linker: &mut Linker<R>) -> Result<(Signature, Body)> {
     let array = references(linker)?;
+    let array_ref = ValType::Ref(RefType {
+        nullable: true,
+        heap_type: HeapType::Concrete(array),
+    });
+    let string = linker.runtime_string();
+    let natural_comparator = linker.classes.load_builtin(NATURAL);
     let ordering = linker.classes.load("java/util/Comparator")?;
     let comparable = linker.classes.load("java/lang/Comparable")?;
     let compare = call(
@@ -39,6 +50,15 @@ pub(super) fn emit<R: Read + Seek>(linker: &mut Linker<R>) -> Result<(Signature,
         "(Ljava/lang/Object;)I",
         linker,
     )?;
+    let (string_compare, _) = linker.special_call(
+        string,
+        &MethodRef {
+            class: Builtin::String.name().into(),
+            name: "compareTo".into(),
+            descriptor: "(Ljava/lang/String;)I".into(),
+        },
+        false,
+    )?;
     let mut code = vec![
         W::LocalGet(UNTIL),
         W::LocalGet(FROM),
@@ -49,7 +69,14 @@ pub(super) fn emit<R: Read + Seek>(linker: &mut Linker<R>) -> Result<(Signature,
         W::If(BlockType::Empty),
         W::Return,
         W::End,
+        W::LocalGet(COMPARATOR),
+        W::RefIsNull,
+        W::LocalGet(COMPARATOR),
+        W::RefTestNonNull(HeapType::Concrete(natural_comparator)),
+        W::I32Or,
+        W::LocalSet(IS_NATURAL),
         W::LocalGet(INPUT),
+        cast(array),
         W::LocalSet(SOURCE),
         W::LocalGet(FROM),
         W::LocalSet(SOURCE_OFFSET),
@@ -88,7 +115,6 @@ pub(super) fn emit<R: Read + Seek>(linker: &mut Linker<R>) -> Result<(Signature,
         W::I32GeU,
         W::BrIf(1),
         W::LocalGet(TARGET),
-        cast(array),
         W::LocalGet(INDEX),
         W::LocalGet(TARGET_OFFSET),
         W::I32Add,
@@ -112,6 +138,18 @@ pub(super) fn emit<R: Read + Seek>(linker: &mut Linker<R>) -> Result<(Signature,
     code.extend(element(array, RIGHT));
     code.push(W::LocalSet(SECOND));
     code.extend([
+        W::LocalGet(IS_NATURAL),
+        W::LocalGet(SECOND),
+        W::RefTestNonNull(HeapType::Concrete(string)),
+        W::I32And,
+        W::LocalGet(FIRST),
+        W::RefTestNonNull(HeapType::Concrete(string)),
+        W::I32And,
+        W::If(BlockType::Result(ValType::I32)),
+        W::LocalGet(SECOND),
+        W::LocalGet(FIRST),
+        W::Call(string_compare),
+        W::Else,
         W::LocalGet(COMPARATOR),
         W::RefIsNull,
         W::If(BlockType::Result(ValType::I32)),
@@ -127,14 +165,21 @@ pub(super) fn emit<R: Read + Seek>(linker: &mut Linker<R>) -> Result<(Signature,
         W::LocalGet(FIRST),
         W::Call(compare),
         W::End,
+        W::End,
         W::I32Const(0),
         W::I32GeS,
         W::If(BlockType::Result(PAYLOAD)),
-    ]);
-    take(array, LEFT, &mut code);
-    code.push(W::Else);
-    take(array, RIGHT, &mut code);
-    code.extend([
+        W::LocalGet(FIRST),
+        W::LocalGet(LEFT),
+        W::I32Const(1),
+        W::I32Add,
+        W::LocalSet(LEFT),
+        W::Else,
+        W::LocalGet(SECOND),
+        W::LocalGet(RIGHT),
+        W::I32Const(1),
+        W::I32Add,
+        W::LocalSet(RIGHT),
         W::End,
         W::End,
         W::End,
@@ -174,7 +219,6 @@ pub(super) fn emit<R: Read + Seek>(linker: &mut Linker<R>) -> Result<(Signature,
         cast(array),
         W::LocalGet(FROM),
         W::LocalGet(SOURCE),
-        cast(array),
         W::I32Const(0),
         W::LocalGet(LENGTH),
         W::ArrayCopy {
@@ -184,10 +228,10 @@ pub(super) fn emit<R: Read + Seek>(linker: &mut Linker<R>) -> Result<(Signature,
         W::End,
         W::End,
     ]);
-    let locals = [PAYLOAD, PAYLOAD]
+    let locals = [array_ref, array_ref]
         .into_iter()
         .chain([ValType::I32; 10])
-        .chain([PAYLOAD, PAYLOAD]);
+        .chain([PAYLOAD, PAYLOAD, ValType::I32]);
     Ok((
         Signature {
             params: vec![
@@ -217,10 +261,9 @@ fn bounded_end(start: u32, end: u32, code: &mut Vec<W<'static>>) {
     ]);
 }
 
-fn element(array: u32, cursor: u32) -> [W<'static>; 6] {
+fn element(array: u32, cursor: u32) -> [W<'static>; 5] {
     [
         W::LocalGet(SOURCE),
-        cast(array),
         W::LocalGet(cursor),
         W::LocalGet(SOURCE_OFFSET),
         W::I32Add,
