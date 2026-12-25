@@ -378,11 +378,17 @@ fn floating_text<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
             abi::MODULE,
             import.name(),
             move |mut caller: Caller<'_, T>, template: Rooted<ArrayRef>, bits: i64, double: i32| {
-                http::char_array(
-                    &mut caller,
-                    &template,
-                    convert(bits, double != 0).encode_utf16(),
-                )
+                let text = convert(bits, double != 0);
+                let bytes = text.as_bytes();
+                let mut stack = [0u16; 32];
+                if bytes.len() <= stack.len() && bytes.is_ascii() {
+                    for (dst, &byte) in stack.iter_mut().zip(bytes) {
+                        *dst = u16::from(byte);
+                    }
+                    http::char_array_from_slice(&mut caller, &template, &stack[..bytes.len()])
+                } else {
+                    http::char_array(&mut caller, &template, text.encode_utf16())
+                }
             },
         )?;
     }

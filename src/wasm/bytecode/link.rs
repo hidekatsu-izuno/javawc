@@ -778,6 +778,7 @@ pub(super) struct Linker<R> {
     defined_object: Option<(u32, i32)>,
     imported_globals: BTreeMap<u32, (&'static str, String)>,
     synthetic_transfers: Option<u32>,
+    registered_receivers: Option<u32>,
     proxy_origin_mirrors: BTreeMap<u32, u32>,
     proxy_namespace: Option<u32>,
     runtime_proxy: Option<RuntimeProxyState>,
@@ -1012,6 +1013,7 @@ impl<R: Read + Seek> Linker<R> {
             defined_object: None,
             imported_globals: BTreeMap::new(),
             synthetic_transfers: None,
+            registered_receivers: None,
             proxy_origin_mirrors: BTreeMap::new(),
             proxy_namespace: None,
             runtime_proxy: None,
@@ -2112,6 +2114,15 @@ impl<R: Read + Seek> Linker<R> {
         }
         let global = self.builtin_global(dynamic_class::SYNTHETIC_TRANSFERS, Value::Int);
         self.synthetic_transfers = Some(global);
+        global
+    }
+
+    fn registered_receivers(&mut self) -> u32 {
+        if let Some(global) = self.registered_receivers {
+            return global;
+        }
+        let global = self.builtin_global(dynamic_class::REGISTERED_RECEIVERS, Value::Int);
+        self.registered_receivers = Some(global);
         global
     }
 
@@ -11261,6 +11272,8 @@ impl<R: Read + Seek> Linker<R> {
                         Builtin::Concurrent(super::concurrent::Class::TimerWorker)
                             | Builtin::Reference(super::references::Class::CleanerState)
                             | Builtin::String
+                            | Builtin::StringBuilder
+                            | Builtin::StringBuffer
                             | Builtin::Wrapper(_)
                             | Builtin::Http(_)
                             | Builtin::ClassFileApi(
@@ -11285,6 +11298,9 @@ impl<R: Read + Seek> Linker<R> {
             }
         }
         if let Some(builtin) = builtin {
+            // Skip host receiver lookups altogether until at least one
+            // transferred or dynamically-defined receiver has been registered.
+            code.extend([W::GlobalGet(builtin.registered), W::If(BlockType::Empty)]);
             // A subtype allocated in another image may override a local case.
             // Check its registered class before testing superclass layouts.
             if builtin.open {
@@ -11441,7 +11457,7 @@ impl<R: Read + Seek> Linker<R> {
                 code.push(W::End);
             }
             code.extend((0..signature.params.len() as u32).map(W::LocalGet));
-            code.extend([W::Call(builtin.fallback), W::Return, W::End]);
+            code.extend([W::Call(builtin.fallback), W::Return, W::End, W::End]);
         }
         for (class, target) in self
             .virtual_cases(call, summaries)
@@ -11558,6 +11574,7 @@ impl<R: Read + Seek> Linker<R> {
 
 #[derive(Clone, Copy, Eq, Hash, PartialEq)]
 struct BuiltinDispatch {
+    registered: u32,
     assignable: u32,
     fallback: u32,
     open: bool,
@@ -13481,6 +13498,7 @@ fn emit_with_archive<R: Read + Seek>(
                                     dynamic_class::BUILTIN_DISPATCH_MODULE
                                 };
                                 Some(BuiltinDispatch {
+                                    registered: linker.registered_receivers(),
                                     assignable: linker
                                         .request(Task::BuiltinReceiver(receiver, open)),
                                     fallback: linker.request(Task::BuiltinVirtualImport(
@@ -17189,11 +17207,15 @@ fn emit_with_archive<R: Read + Seek>(
         .trace_layout
         .map(|_| linker.indices[&Task::StackCapture(stack_trace::Capture::Ensure)]);
     let imported_references = std::mem::take(&mut linker.imported_references);
+    let thread_tick_guard = linker.thread_globals.map(|globals| globals.tick_active);
     let emission = Emission {
         targets: &targets,
         globals: (!imported_globals.is_empty()).then_some(global_indices.as_slice()),
         imported_references: &imported_references,
-        ticks: [future_tick, thread_tick],
+        ticks: [
+            future_tick.map(|tick| (tick, None)),
+            thread_tick.map(|tick| (tick, thread_tick_guard)),
+        ],
         thread_types,
         local_mirror_index,
         trace_on_throw,

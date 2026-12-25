@@ -8,7 +8,7 @@ mod sequence;
 use std::io::{Read, Seek};
 
 use anyhow::{Context, Result};
-use wasm_encoder::{BlockType, HeapType, Instruction as W, ValType};
+use wasm_encoder::{BlockType, HeapType, Instruction as W, RefType, ValType};
 
 use crate::java::classfile::MethodRef;
 
@@ -535,6 +535,28 @@ impl Method {
             Self::FromSequence => {
                 locals.extend(sequence::construct(layout, string, linker, &mut code)?);
             }
+            Self::Append(Argument::Primitive(Primitive::Char)) => {
+                locals.extend(append_char(
+                    layout,
+                    linker.exception(Builtin::OutOfMemoryError),
+                    sequence::reads_after_inflating(linker.classes.target_release()),
+                    &mut code,
+                ));
+            }
+            Self::Append(Argument::Primitive(Primitive::Int)) => {
+                locals.extend(append_int(
+                    layout,
+                    linker.exception(Builtin::OutOfMemoryError),
+                    &mut code,
+                ));
+            }
+            Self::Append(Argument::Primitive(Primitive::Long)) => {
+                locals.extend(append_long(
+                    layout,
+                    linker.exception(Builtin::OutOfMemoryError),
+                    &mut code,
+                ));
+            }
             Self::Append(_) | Self::AppendChars => {
                 if let Self::Append(argument) = self {
                     concat::argument_chars(argument, 1, string, chars, linker, &mut code)?;
@@ -546,22 +568,13 @@ impl Method {
                         linker.exception(Builtin::NullPointerException),
                     );
                 }
-                append(
+                locals.extend(append(
                     layout,
                     linker.exception(Builtin::OutOfMemoryError),
                     sequence::reads_after_inflating(linker.classes.target_release())
                         && !matches!(self, Self::Append(Argument::Primitive(kind)) if kind != Primitive::Char),
                     &mut code,
-                );
-                locals.extend([
-                    PAYLOAD,
-                    PAYLOAD,
-                    ValType::I32,
-                    ValType::I32,
-                    ValType::I32,
-                    ValType::I32,
-                    PAYLOAD,
-                ]);
+                ));
             }
             Self::AppendCharRange => {
                 locals.extend(append_char_range(layout, string, linker, &mut code))
@@ -873,25 +886,350 @@ fn set_length<R: Read + Seek>(
     [ValType::I32, PAYLOAD, ValType::I32, PAYLOAD]
 }
 
-fn append(layout: Layout, oom: u32, track_encoding: bool, code: &mut Vec<W<'static>>) {
-    let (suffix, buffer, added, length, total, capacity, grown) = (2, 3, 4, 5, 6, 7, 8);
+fn concrete_ref(type_index: u32) -> ValType {
+    ValType::Ref(RefType {
+        nullable: true,
+        heap_type: HeapType::Concrete(type_index),
+    })
+}
+
+fn prepare_append_typed(
+    layout: Layout,
+    [receiver, buffer, length, total, capacity, grown]: [u32; 6],
+    code: &mut Vec<W<'static>>,
+) {
     code.extend([
-        W::LocalTee(suffix),
+        W::LocalGet(receiver),
+        layout.get(VALUE),
         layout.cast_chars(),
+        W::LocalTee(buffer),
+        W::ArrayLen,
+        W::LocalTee(capacity),
+        W::LocalGet(total),
+        W::I32LtS,
+        W::If(BlockType::Empty),
+        W::LocalGet(capacity),
+        W::I32Const(2),
+        W::I32Mul,
+        W::I32Const(2),
+        W::I32Add,
+        W::LocalTee(capacity),
+        W::LocalGet(total),
+        W::LocalGet(capacity),
+        W::LocalGet(total),
+        W::I32GtS,
+        W::Select,
+        W::ArrayNewDefault(layout.chars),
+        W::LocalTee(grown),
+        W::I32Const(0),
+        W::LocalGet(buffer),
+        W::I32Const(0),
+        W::LocalGet(length),
+        W::ArrayCopy {
+            array_type_index_dst: layout.chars,
+            array_type_index_src: layout.chars,
+        },
+        W::LocalGet(receiver),
+        W::LocalGet(grown),
+        layout.set(VALUE),
+        W::LocalGet(grown),
+        W::LocalSet(buffer),
+        W::End,
+    ]);
+}
+
+fn append_char(
+    layout: Layout,
+    oom: u32,
+    track_encoding: bool,
+    code: &mut Vec<W<'static>>,
+) -> [ValType; 6] {
+    let (receiver, buffer, grown, length, total, capacity) = (2, 3, 4, 5, 6, 7);
+    code.extend([
+        W::LocalGet(0),
+        W::RefCastNonNull(HeapType::Concrete(layout.class)),
+        W::LocalTee(receiver),
+        layout.get(LENGTH),
+        W::LocalTee(length),
+        W::I32Const(1),
+    ]);
+    checked_add(total, oom, code);
+    prepare_append_typed(
+        layout,
+        [receiver, buffer, length, total, capacity, grown],
+        code,
+    );
+    code.extend([
+        W::LocalGet(buffer),
+        W::LocalGet(length),
+        W::LocalGet(1),
+        W::ArraySet(layout.chars),
+        W::LocalGet(receiver),
+        W::LocalGet(total),
+        layout.set(LENGTH),
+    ]);
+    if track_encoding {
+        code.extend([
+            W::LocalGet(1),
+            W::I32Const(255),
+            W::I32GtU,
+            W::If(BlockType::Empty),
+            W::LocalGet(receiver),
+            W::I32Const(1),
+            layout.set(UTF16),
+            W::End,
+        ]);
+    }
+    code.push(W::LocalGet(0));
+    [
+        concrete_ref(layout.class),
+        concrete_ref(layout.chars),
+        concrete_ref(layout.chars),
+        ValType::I32,
+        ValType::I32,
+        ValType::I32,
+    ]
+}
+
+fn append_int(layout: Layout, oom: u32, code: &mut Vec<W<'static>>) -> [ValType; 10] {
+    let (receiver, buffer, grown, digits, magnitude, counting, length, total, capacity, index) =
+        (2, 3, 4, 5, 6, 7, 8, 9, 10, 11);
+    code.extend([
+        W::LocalGet(1),
+        W::I32Const(0),
+        W::I32LtS,
+        W::LocalTee(digits),
+        W::If(BlockType::Result(ValType::I32)),
+        W::I32Const(0),
+        W::LocalGet(1),
+        W::I32Sub,
+        W::Else,
+        W::LocalGet(1),
+        W::End,
+        W::LocalTee(magnitude),
+        W::LocalSet(counting),
+        W::Loop(BlockType::Empty),
+        W::LocalGet(digits),
+        W::I32Const(1),
+        W::I32Add,
+        W::LocalSet(digits),
+        W::LocalGet(counting),
+        W::I32Const(10),
+        W::I32DivU,
+        W::LocalTee(counting),
+        W::BrIf(0),
+        W::End,
+        W::LocalGet(0),
+        W::RefCastNonNull(HeapType::Concrete(layout.class)),
+        W::LocalTee(receiver),
+        layout.get(LENGTH),
+        W::LocalTee(length),
+        W::LocalGet(digits),
+    ]);
+    checked_add(total, oom, code);
+    prepare_append_typed(
+        layout,
+        [receiver, buffer, length, total, capacity, grown],
+        code,
+    );
+    code.extend([
+        W::LocalGet(1),
+        W::I32Const(0),
+        W::I32LtS,
+        W::If(BlockType::Empty),
+        W::LocalGet(buffer),
+        W::LocalGet(length),
+        W::I32Const(45),
+        W::ArraySet(layout.chars),
+        W::End,
+        W::LocalGet(total),
+        W::LocalSet(index),
+        W::Loop(BlockType::Empty),
+        W::LocalGet(buffer),
+        W::LocalGet(index),
+        W::I32Const(1),
+        W::I32Sub,
+        W::LocalTee(index),
+        W::LocalGet(magnitude),
+        W::I32Const(10),
+        W::I32RemU,
+        W::I32Const(48),
+        W::I32Add,
+        W::ArraySet(layout.chars),
+        W::LocalGet(magnitude),
+        W::I32Const(10),
+        W::I32DivU,
+        W::LocalTee(magnitude),
+        W::BrIf(0),
+        W::End,
+        W::LocalGet(receiver),
+        W::LocalGet(total),
+        layout.set(LENGTH),
+        W::LocalGet(0),
+    ]);
+    [
+        concrete_ref(layout.class),
+        concrete_ref(layout.chars),
+        concrete_ref(layout.chars),
+        ValType::I32,
+        ValType::I32,
+        ValType::I32,
+        ValType::I32,
+        ValType::I32,
+        ValType::I32,
+        ValType::I32,
+    ]
+}
+
+fn append_long(layout: Layout, oom: u32, code: &mut Vec<W<'static>>) -> [ValType; 10] {
+    let (receiver, buffer, grown, digits, magnitude, counting, length, total, capacity, index) =
+        (2, 3, 4, 5, 6, 7, 8, 9, 10, 11);
+    code.extend([
+        W::LocalGet(1),
+        W::I64Const(0),
+        W::I64LtS,
+        W::LocalTee(digits),
+        W::If(BlockType::Result(ValType::I64)),
+        W::I64Const(0),
+        W::LocalGet(1),
+        W::I64Sub,
+        W::Else,
+        W::LocalGet(1),
+        W::End,
+        W::LocalTee(magnitude),
+        W::LocalSet(counting),
+        W::Loop(BlockType::Empty),
+        W::LocalGet(digits),
+        W::I32Const(1),
+        W::I32Add,
+        W::LocalSet(digits),
+        W::LocalGet(counting),
+        W::I64Const(10),
+        W::I64DivU,
+        W::LocalTee(counting),
+        W::I64Const(0),
+        W::I64Ne,
+        W::BrIf(0),
+        W::End,
+        W::LocalGet(0),
+        W::RefCastNonNull(HeapType::Concrete(layout.class)),
+        W::LocalTee(receiver),
+        layout.get(LENGTH),
+        W::LocalTee(length),
+        W::LocalGet(digits),
+    ]);
+    checked_add(total, oom, code);
+    prepare_append_typed(
+        layout,
+        [receiver, buffer, length, total, capacity, grown],
+        code,
+    );
+    code.extend([
+        W::LocalGet(1),
+        W::I64Const(0),
+        W::I64LtS,
+        W::If(BlockType::Empty),
+        W::LocalGet(buffer),
+        W::LocalGet(length),
+        W::I32Const(45),
+        W::ArraySet(layout.chars),
+        W::End,
+        W::LocalGet(total),
+        W::LocalSet(index),
+        W::Loop(BlockType::Empty),
+        W::LocalGet(buffer),
+        W::LocalGet(index),
+        W::I32Const(1),
+        W::I32Sub,
+        W::LocalTee(index),
+        W::LocalGet(magnitude),
+        W::I64Const(10),
+        W::I64RemU,
+        W::I32WrapI64,
+        W::I32Const(48),
+        W::I32Add,
+        W::ArraySet(layout.chars),
+        W::LocalGet(magnitude),
+        W::I64Const(10),
+        W::I64DivU,
+        W::LocalTee(magnitude),
+        W::I64Const(0),
+        W::I64Ne,
+        W::BrIf(0),
+        W::End,
+        W::LocalGet(receiver),
+        W::LocalGet(total),
+        layout.set(LENGTH),
+        W::LocalGet(0),
+    ]);
+    [
+        concrete_ref(layout.class),
+        concrete_ref(layout.chars),
+        concrete_ref(layout.chars),
+        ValType::I32,
+        ValType::I64,
+        ValType::I64,
+        ValType::I32,
+        ValType::I32,
+        ValType::I32,
+        ValType::I32,
+    ]
+}
+
+fn append(
+    layout: Layout,
+    oom: u32,
+    track_encoding: bool,
+    code: &mut Vec<W<'static>>,
+) -> [ValType; 8] {
+    let (suffix, receiver, buffer, grown, added, length, total, capacity) =
+        (2, 3, 4, 5, 6, 7, 8, 9);
+    code.extend([
+        layout.cast_chars(),
+        W::LocalTee(suffix),
         W::ArrayLen,
         W::LocalSet(added),
+        W::LocalGet(0),
+        W::RefCastNonNull(HeapType::Concrete(layout.class)),
+        W::LocalTee(receiver),
+        layout.get(LENGTH),
+        W::LocalTee(length),
+        W::LocalGet(added),
     ]);
-    layout.receiver(code);
-    code.extend([layout.get(LENGTH), W::LocalTee(length), W::LocalGet(added)]);
     checked_add(total, oom, code);
-    prepare_append(layout, [buffer, length, total, capacity, grown], code);
-    layout.copy(buffer, W::LocalGet(length), suffix, added, code);
-    layout.store(VALUE, buffer, code);
-    layout.store(LENGTH, total, code);
+    prepare_append_typed(
+        layout,
+        [receiver, buffer, length, total, capacity, grown],
+        code,
+    );
+    code.extend([
+        W::LocalGet(buffer),
+        W::LocalGet(length),
+        W::LocalGet(suffix),
+        W::I32Const(0),
+        W::LocalGet(added),
+        W::ArrayCopy {
+            array_type_index_dst: layout.chars,
+            array_type_index_src: layout.chars,
+        },
+        W::LocalGet(receiver),
+        W::LocalGet(total),
+        layout.set(LENGTH),
+    ]);
     if track_encoding {
         sequence::track_encoding(layout, suffix, W::I32Const(0), added, capacity, code);
     }
     code.push(W::LocalGet(0));
+    [
+        concrete_ref(layout.chars),
+        concrete_ref(layout.class),
+        concrete_ref(layout.chars),
+        concrete_ref(layout.chars),
+        ValType::I32,
+        ValType::I32,
+        ValType::I32,
+        ValType::I32,
+    ]
 }
 
 fn append_char_range<R: Read + Seek>(

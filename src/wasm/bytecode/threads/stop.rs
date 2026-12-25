@@ -55,6 +55,13 @@ pub(super) fn request<R: Read + Seek>(
         W::I32Or,
         set(class, STOP_REQUEST),
     ]);
+    let tick_active = linker.thread_globals().tick_active;
+    code.extend([
+        W::GlobalGet(tick_active),
+        W::I32Const(2),
+        W::I32Or,
+        W::GlobalSet(tick_active),
+    ]);
     vec![ValType::I32]
 }
 

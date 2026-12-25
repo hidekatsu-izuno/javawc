@@ -6,29 +6,30 @@
 
 ## 1. エグゼクティブサマリー
 
-| 観点 | OpenJDK 25 (+ Tomcat 11) | unjw (release, AOT キャッシュあり) | 比較（unjw 基準） |
+| 観点 | OpenJDK 25 (+ Tomcat 11) | unjw (release, AOT キャッシュあり, 最適化後) | 比較（unjw 基準） |
 | --- | ---: | ---: | --- |
-| **CLI 最小起動時間** (`Hello`, 中央値) | 34.3 ms | **17.3 ms** | **約 2.0× 高速**（AOT なし時は 370.9 ms） |
-| **CLI 定常計算性能**（純粋 Java 5 種, 中央値） | 基準 (1.0×) | 13.8× 〜 44.4× 低速 | OpenJDK C2 JIT が大きく優位 |
-| **CLI ネイティブ委譲処理** (`SHA-256`, 定常) | 7.55 ms | 8.01 ms | ほぼ同等 (**1.06×**、初回コールドは **2.4× 高速**) |
-| **CLI ピークメモリ** (`CliBench`, MaxRSS) | 306.5 MiB | **123.0 MiB** | **59.9% 削減** |
-| **Servlet サーバー起動時間** (初回 200 OK, 中央値) | 673.9 ms | **57.8 ms** | **約 11.7× 高速**（AOT なし時は 2,416.9 ms） |
-| **Servlet 初期コールド性能** (`/json`, 最初の 100 req) | 1,761 req/s (p99 1.97 ms) | **2,169 req/s (p99 0.74 ms)** | **unjw が 1.23× 高速・p99 約 62% 低減** |
-| **Servlet 定常・単一接続** (`c=1`, Keep-Alive) | 5,045 〜 5,910 req/s | 1,103 〜 **8,289 req/s** | 静的は **Tomcat の 1.55× 高速**、動的軽量は 46〜62% |
-| **Servlet 定常・高並列** (`c=4 / c=16`, Keep-Alive) | 37,964 〜 82,097 req/s | 1,602 〜 **111,369 req/s** | 静的 (`c=16`) は **Tomcat の 1.47× 高速**、`/ping` (`c=16`) は **63%** |
-| **Servlet ピークメモリ** (負荷後 VmHWM) | 384.5 MiB | **86.6 MiB** | **77.5% 削減**（約 1/4.4） |
+| **CLI 最小起動時間** (`Hello`, 中央値) | 32.2 ms | **16.9 ms** | **約 1.9× 高速**（AOT なし時は 367.1 ms） |
+| **CLI 定常計算性能**（純粋 Java 5 種, 中央値） | 基準 (1.0×) | 3.5× 〜 40.4× 低速 | `sieve` は **4.1× 改善**（13.8× → 3.5×）、`matmul` は **2.9× 改善**（26.6× → 9.5×） |
+| **CLI ネイティブ委譲処理** (`SHA-256`, 定常) | 7.35 ms | 7.59 ms | ほぼ同等 (**1.03×**、初回コールドは **4.9× 高速**) |
+| **CLI ピークメモリ** (`CliBench`, MaxRSS) | 305.2 MiB | **133.9 MiB** | **56.1% 削減** |
+| **Servlet サーバー起動時間** (初回 200 OK, 中央値) | 677.0 ms | **58.7 ms** | **約 11.5× 高速**（AOT なし時は 2,315.9 ms） |
+| **Servlet 初期コールド性能** (`/json`, 最初の 100 req) | 1,530 req/s (p99 1.77 ms) | **3,283 req/s (p99 0.63 ms)** | **unjw が 2.15× 高速・p99 約 64% 低減** |
+| **Servlet 定常・単一接続** (`c=1`, Keep-Alive) | 4,779 〜 5,965 req/s | 2,261 〜 **7,155 req/s** | 静的は **Tomcat の 1.25× 高速**、動的は 47〜62% |
+| **Servlet 定常・高並列** (`c=4 / c=16`, Keep-Alive) | 37,124 〜 83,497 req/s | 4,147 〜 **127,379 req/s** | 静的 (`c=16`) は **Tomcat の 1.73× 高速**、`/json` (`c=16`) は **コア単価で Tomcat 超え**（5.22× 改善） |
+| **Servlet ピークメモリ** (負荷後 VmHWM) | 381.9 MiB | **86.9 MiB** | **77.3% 削減**（約 1/4.4） |
 
 ### 主な結論
 
 1. **起動速度とメモリ効率は `unjw`（AOT キャッシュ利用時）が圧倒的に優位**
-   - CLI の起動は OpenJDK の約半分（17.3 ms vs 34.3 ms）、Servlet サーバーの起動から初回 HTTP 200 応答までは **約 11.7 倍高速**（57.8 ms vs 673.9 ms）。
-   - ピーク RSS は CLI で **約 60% 減**、Servlet サーバーで **約 76% 減**（94.5 MiB vs 390.8 MiB）。
+   - CLI の起動は OpenJDK の約半分（16.9 ms vs 32.2 ms）、Servlet サーバーの起動から初回 HTTP 200 応答までは **約 11.5 倍高速**（58.7 ms vs 677.0 ms）。
+   - ピーク RSS は CLI で **約 56% 減**、Servlet サーバーで **約 77% 減**（86.9 MiB vs 381.9 MiB）。
 2. **ウォームアップ特性が対照的**
    - **OpenJDK** は Tiered JIT（インタプリタ → C1 → C2）と GC ヒープ最適化により、CLI で 10〜20 反復、Servlet で数千〜1 万リクエストのウォームアップを経て性能が 3〜10 倍以上に伸びる。
-   - **`unjw`** は Wasm → ネイティブの AOT キャッシュ（`.cwasm`）の有無が最大の分岐点。キャッシュ未作成時は起動ごとの Cranelift コンパイルに数百 ms〜2.4 秒かかるが、キャッシュ済みであれば **プロセス内ウォームアップはほぼ不要** で初回から定常性能に近い速度が出る。
-3. **定常スループットは最適化により大きく改善（静的は Tomcat 超え、動的軽量も高並列で大幅伸長）**
-   - CLI の純粋 Java 計算（配列ループ、浮動小数点、GC、コレクション、正規表現）では、OpenJDK の C2 JIT + G1GC に対して `unjw`（Wasmtime Cranelift + Copying WasmGC）は **約 14〜44 倍遅い**。一方、`MessageDigest("SHA-256")` のように Rust/OpenSSL ホスト実装に委譲される処理はほぼ互角（1.06×）。
-   - Servlet では当初、`Arc<Mutex<Deployment>>` によるロック競合と毎リクエストの `tokio::spawn` + `block_in_place` がボトルネックとなっていたが、**静的応答の Rust ロックフリー直返し** と **動的処理の単一専用スレッド化** を導入した結果、`/static` は `c=16` で **111,369 req/s**（OpenJDK+Tomcat 76,020 req/s の **1.47×**）、`/ping` (`c=16`) は **4.76× 改善**（10,869 → **51,758 req/s**、Tomcat の 63%）、`/json` (`c=16`) は **2.51× 改善**（5,263 → **13,221 req/s**）を達成した。一方、単一スレッドの WasmGC 計算が律速となる `/compute` (`c=4`) や重い動的処理ではマルチスレッド並列実行する Tomcat が依然優位。
+   - **`unjw`** は Wasm → ネイティブの AOT キャッシュ（`.cwasm`）の有無が最大の分岐点。キャッシュ未作成時は起動ごとの Cranelift コンパイルに数百 ms〜2.3 秒かかるが、キャッシュ済みであれば **プロセス内ウォームアップはほぼ不要** で初回から定常性能に近い速度が出る（`/json?n=20` 初回 100 req は Tomcat の **2.15 倍**、`sieve` 初回も OpenJDK を上回る）。
+3. **Servlet ホスト最適化＋コンパイラ最適化により定常スループットが劇的に改善**
+   - **Servlet ホスト最適化**（静的応答の Rust ロックフリー直返し＋動的処理の 1 本専用スレッド化）に加え、**コンパイラ・ランタイム最適化**（不要なホスト呼び出しガード、構造化 Wasm ループ生成、配列アクセスの単一 `ref.cast` 化、`StringBuilder` ゼロアロケーション化、スレッドループセーフポイントのインラインガード）を実施した結果：
+     - **CLI**: `sieve` が **4.12× 高速化**（18.94 → **4.59 ms**、OpenJDK 比 3.45×）、`matmul` が **2.89× 高速化**（32.56 → **11.26 ms**、OpenJDK 比 9.45×）、`string_regex` が **1.81× 高速化**（35.65 → **19.74 ms**）。
+     - **Servlet**: `/static` (`c=16`) は **127,379 req/s**（Tomcat 73,466 req/s の **1.73×**）、`/json` (`c=16`) は初期比 **5.22× 改善**（5,263 → **27,470 req/s**、1 コアあたりでは 4 コア Tomcat の ~19,655 req/s/core を上回る）、`/compute` (`c=4`) は初期比 **2.96× 改善**（1,402 → **4,147 req/s**、単一コア差は約 2.2× まで縮小）を達成した。一方、厳密な単一 JVM セマンティクス維持のため動的 Servlet は 1 スレッド直列実行としており、4 コア並列の Tomcat との差の大半はコア数差（最大 4×）に起因する。
 
 ---
 
@@ -275,18 +276,157 @@
 
 ---
 
-## 7. 総合評価とユースケース別の向き不向き
+## 7. Tomcat に大きく負けている項目の原因分析
+
+最適化後も OpenJDK 25 + Tomcat 11 に大きく差をつけられている項目（`/compute?n=50000` 最大 24.4×、`/json?n=20` 最大 6.0×、`/ping` `c=4` 3.2×）について、`bench.wasm` の逆アセンブル（WAT）、ランタイムのホットパス実装、および並列度別（`c=1, 2, 4, 8, 16`）レイテンシ分布を調査した結果、以下の **5 つの明確な原因** が特定された。
+
+### 原因 1: 全組み込み・Servlet メソッド呼び出しでの無条件 Wasm→Rust ホスト境界越え（`/json`・`/ping`・CLI `collections` の主因）
+
+- **該当箇所**: `src/wasm/bytecode/link.rs` (`virtual_body`, L11231–11290)、`src/runtime_cli/archive/dynamic_classes/builtin_dispatch.rs` (L202–228)、`src/runtime_cli/archive/array_classes.rs` (`portable_builtin_receiver` / `virtual_receiver` / `entry`, L155–175, L424–470)
+- **何が起きているか**:
+  - `bench.wasm` の生成コードでは、`StringBuilder.append`・`StringBuilder.toString`・`PrintWriter.write`・`HttpServletRequest.getServletPath` / `getParameter`・`HttpServletResponse.setStatus` / `setContentType` / `getWriter` などのディスパッチャが、**ローカルの WasmGC 型判定（`ref.test`）を行う前に、無条件で Rust ホスト関数（`unjw.builtin-receiver` / `unjw.virtual-builtin-receiver`）を呼び出している**。
+  - たとえば `StringBuilder.append(String)`（`bench.wat` `$486`）は次の順序になっている：
+    1. `(call $fimport$159 (local.get $0))`（`unjw.builtin-receiver::java.lang.StringBuilder`）を毎回実行
+    2. それが `0` を返した後にようやく `(ref.test (ref $10) (local.get $0))` でローカル実装へ到達
+  - さらにこのホスト関数は型付き `func_wrap` ではなく **非型付き `Func::new`** で登録されており、呼び出しごとに `&[Val]` ボクシング・`AnyRef` ルート化・`ClassMirrors::refresh`（GC エポック確認）・`DefaultHasher` による SipHash 計算・`HashMap` 検索を実行する（**動的クラスが 1 つもロードされておらず `entries` が空であっても毎回実行される**）。
+  - `String`・ラッパー型・`ArchiveInputStream` などは `local_final` によりローカル `ref.test` が先行するよう既に最適化されているが、`StringBuilder`（`final` クラス）や `PrintWriter`・`RequestImpl`・`ResponseImpl`・コレクション類は対象外のままとなっている。
+- **影響量**:
+  - `/json?n=20` では **1 リクエストあたり約 210 回以上**（20 件分の `StringBuilder.append` 連鎖＋Servlet API 呼び出し）この不要なホスト境界越え＋ハッシュ計算が発生している。
+  - `/ping` でも `getServletPath` / `setStatus` / `setContentType` / `getWriter` / `write` のすべてで同様のホスト呼び出しが走る。
+
+### 原因 2: 状態機械（`loop { br_table($pc) }`）CFG 変換とループ内の多重チェック（`/compute?n=50000` の主因）
+
+- **該当箇所**: `src/wasm/bytecode/lower.rs` (L410–418, L1679, L2970)
+- **何が起きているか**:
+  - 分岐やループを含む Java メソッドは、構造化 Wasm `loop`/`if` ではなく、メソッド全体を 1 つの `(loop $label (block ... (br_table ... (local.get $pc))))` で回すフラットな状態機械へコンパイルされる。
+  - `/compute?n=50000` の内側ループ `for (int j = i * i; j <= limit; j += i) composite[j] = true;`（`bench.wat` L55420–55515）では、**たった 1 反復ごとに**：
+    1. 条件判定ブロック → `select` で次状態設定 → `br $label` → **`br_table` 間接ジャンプ（1 回目）**
+    2. 代入ブロック → `j += i` → 状態番号設定 → `br $label` → **`br_table` 間接ジャンプ（2 回目）**
+    3. 配列変数が `eqref` として保持されているため、毎回の `composite[j] = true` で **(a) `ref.cast (ref array)`、(b) `array.len` + 明示的境界チェック、(c) `ref.cast (ref $33)`、(d) Wasmtime 自身の `array.set` 境界チェック** の **計 4 重のランタイムチェック** が走る。
+  - フラットな `br_table` ループ構造のため、Cranelift は自然ループ認識・ループ不変式移動（LICM）・境界チェック除去・アンロール・SIMD ベクトル化を一切適用できない。
+- **影響量**:
+  - OpenJDK C2 JIT が 1 反復あたり 2〜3 命令（境界チェック除去済み）で処理する素数篩を、`unjw` は約 15〜20 倍の CPU サイクルで実行するため、単一コア実行だけでも 1 リクエスト約 620 µs かかる。
+
+### 原因 3: `/json?n=20` 内の追加ホスト呼び出しと一時配列割当
+
+- **該当箇所**: `bench.wat` L54400 (`new Item[n]`), L71072 (`StringBuilder.append(double)`), L70750 (`StringBuilder.append(int)`)
+- **何が起きているか**:
+  - `new Item[n]` が毎リクエストでホストインポート `unjw:archive-runtime::resolve-class-constant`（加えて空の `$35` 配列割当）を呼び出してから `array.new_default` を実行している。
+  - `sb.append(it.price)`（20 回/req）が毎回ホストインポート `format-legacy-floating` を呼び、Rust 側で WasmGC `char[]` を新規確保している。
+  - `sb.append(int)` や `"product-" + (i + 1)` でも毎回一時 `char[]` を新規確保し、Wasmtime Copying GC の回収頻度とコピー量を押し上げている。
+  - 実際、ウォームアップ不足の状態で `/json?n=20` を計測すると Copying GC ヒープが小さく約 6,900 req/s（143 µs/req）に留まり、約 3 万リクエスト後にヒープが十分拡張されて初めて約 13,200 req/s（75.6 µs/req）へ到達する現象も確認された。
+
+### 原因 4: 動的処理の 1 スレッド直列実行によるマルチコア上限（4 コア差）
+
+- **該当箇所**: `src/runtime_cli/servlet_host.rs` (`BinaryRunner`)
+- **何が起きているか**:
+  - Wasmtime の `Store` は `!Sync` であり、厳密な単一 JVM Servlet セマンティクス（`static` フィールドや `ServletContext` 共有）を維持するため動的 Java 実行は 1 本の専用スレッドで直列実行される。
+  - そのため 4 論理 CPU 環境では、OpenJDK + Tomcat が 4 コア並列でほぼ線形スケールするのに対し、`unjw` の動的エンドポイントは `1 / T_single_core` が理論上限となる：
+    - `/compute?n=50000`: **約 6.1×（単一コア計算差） × 4×（コア数差） ≈ 24.4×**
+    - `/json?n=20`: **約 1.5×（単一コア実行差） × 4×（コア数差） ≈ 6.0×**
+    - `/ping` (`c=16`): 単一スレッドで **51,758 req/s（19.3 µs/req）** まで到達しているが、4 コア並列の Tomcat（82,097 req/s）に対してコア数差で 1.59× となる。
+
+### 原因 5: 中並列（`c=4`）でのスレッド起床・パーキング遅延（`/ping` `c=4`・`/static` `c=4` の差）
+
+- **実測プロファイル**（`unjw` 並列度 `c=1 → 2 → 4 → 8 → 16`）:
+  - `/static/sample.txt`: `c=1: 8,205` (`p50 106 µs`) → `c=2: 15,728` (`104 µs`) → `c=4: 34,361` (`102 µs`, `min 15.3 µs`) → `c=8: 83,465` (`69.6 µs`) → `c=16: 114,621 req/s` (`104 µs`)
+  - `/ping`: `c=1: 3,549` (`p50 256 µs`) → `c=2: 6,952` (`266 µs`) → `c=4: 15,841` (`239 µs`, `min 44.2 µs`) → `c=8: 30,068` (`246 µs`) → `c=16: 49,439 req/s` (`286 µs`)
+- **何が起きているか**:
+  - `unjw` は最小レイテンシ自体が極めて速い（`/static` `min 14.5 µs`、`/ping` `min 30.8 µs`）にもかかわらず、`c=1〜4` では `p50` が `/static` で約 100〜120 µs、`/ping` で約 240〜280 µs に張り付く。
+  - これは、WSL2 上の 4 論理 CPU をクライアント（`http_bench`）とサーバー（Tokio 4 ワーカー＋Java 専用スレッド 1 本）で共有する際、同時実行数が少ない `c=1〜4` では各リクエスト間に Tokio ワーカーや専用スレッドが `epoll_wait` / `blocking_recv()` でスリープし、**1 回のスレッド起床あたり約 100 µs（`/ping` は Tokio↔Java 往復で 2 回分 ≈ 200 µs）のスケジューリング遅延** が乗るためである。
+  - `c=8〜16` に上がるとスレッドがスリープせず連続稼働するため、`/static` は 114k req/s で Tomcat（76k req/s）を大きく逆転し、`/ping` も 50k req/s 超まで一気に伸びる。
+
+### 優先度の高い改善ポイント（効果順）
+
+| 優先度 | 改善施策 | 主に効く項目 | 期待効果 |
+| --- | --- | --- | --- |
+| **1 (即効・大)** | `virtual_body` のチェック順序見直し（`StringBuilder` 等の `final` 組み込み型を `local_final` 化、さらに `entries.is_empty()` 相当の Wasm グローバルフラグで `unjw.builtin-receiver` / `virtual-builtin-receiver` ホスト呼び出しを丸ごとガード） | `/json`, `/ping`, CLI `collections` / `string_regex` | `/json` のホスト呼び出し 200+ 回をほぼ 0 に削減し、単一コア性能を大幅向上 |
+| **2 (抜本・大)** | 構造化ループ生成（自然ループの直接 Wasm `loop` 化）と型付きローカル変数による `ref.cast` / 重複境界チェック除去 | `/compute`, CLI `sieve` / `matmul` / `gc_tree` / `collections` | 計算系ループの `br_table` 2 回＋4 重チェックを排除し数倍〜桁違いの高速化 |
+| **3 (構成・大)** | オプトイン型マルチワーカー（`--workers N` + セッションアフィニティ） | `/json`, `/compute`, `/ping` の並列スループット | 動的処理の 1 コア上限を突破し、4 コア環境で最大約 4× スケール |
+| **4 (中)** | 既知型の `anewarray`（`new Item[n]`）での `resolve-class-constant` 省略、および `Double`/`int`→`StringBuilder` バッファ直接書込 | `/json`, 文字列整形全般 | ホスト境界越えと一時配列 GC 負荷のさらなる削減 |
+
+---
+
+## 8. コンパイラ・ランタイム最適化（優先度 1・2・4＋ループセーフポイント）後の再計測結果
+
+セクション 7 の原因分析に基づき、厳密な単一 JVM セマンティクスを維持したまま以下の 5 つの最適化を順に実装し、`target/release/unjw` を再ビルドして CLI・Servlet の全項目を同一条件（`tools/low-load`, 4 論理 CPU）で再計測した。
+
+### 実装した最適化の内容
+
+1. **優先度 1: ホスト組み込みレシーバ検索のグローバルガード＋`local_final` 拡張**
+   - `src/wasm/dynamic_class.rs`, `src/runtime_cli/archive/array_classes.rs`, `src/wasm/bytecode/link.rs`
+   - `unjw.builtin-state::registered-receivers` グローバル（初期値 `0`、`ClassMirrors::entries` に動的・転送レシーバが 1 件でも登録された時点で `1`）を導入し、`virtual_body` 内の `unjw.builtin-receiver` / `unjw.virtual-builtin-receiver` ホスト呼び出しを丸ごとガード。
+   - さらに `StringBuilder` / `StringBuffer` を `local_final` に追加し、ローカル `ref.test` の直行パスを有効化。
+2. **優先度 2-a: 構造化 Wasm 制御フロー（自然ループ直接生成）**
+   - `src/wasm/bytecode/lower/structured.rs`, `src/wasm/bytecode/lower.rs`
+   - 例外ハンドラや `switch` を持たず、連続かつ単一入口・適切に入れ子になった自然ループを持つ Java メソッドについて、従来のフラットな `loop { br_table($pc) }` 状態機械を廃止し、Wasm の構造化 `loop` / `block` / `br` / `br_if` を直接生成するパスを追加。
+3. **優先度 2-b: 配列アクセスの具象参照ローカルによる単一 `ref.cast` 化**
+   - `src/wasm/bytecode/lower.rs`, `src/wasm/bytecode/arrays.rs`, `src/wasm/bytecode/lower/local_slots.rs`
+   - 従来の「`ref.cast (ref array)` + 境界チェック + `ref.cast (ref $heap)`」の 2 重キャストを廃止し、`(ref null $heap)` 型の具象ローカル 1 本に 1 回だけ `ref.cast` して `array.len` と `array.get` / `array.set` の双方で再利用するよう変更（`local_slots` コンパクションも具象参照ローカルに対応）。
+4. **優先度 4: `StringBuilder` / `StringBuffer` のゼロアロケーション化と浮動小数点フォーマット軽量化**
+   - `src/wasm/bytecode/builder.rs`, `src/runtime_cli/archive/base.rs`
+   - `append(char)` / `append(int)` / `append(long)` で一時 `char[]` を確保せず内部バッファへ直接書き込み（`int` は 32-bit `i32.div_u` / `i32.rem_u` で処理）。さらに全 `append` で `this` / `buffer` を具象参照ローカルにキャッシュし、バッファ拡張不要時の冗長な `VALUE` フィールド書き戻し（GC ライトバリア）を除去。
+   - ホスト側の `FormatFloating` / `FormatLegacyFloating` で ASCII 文字列を `[u16; 32]` スタックバッファ経由で変換し、`Vec<u16>` ヒープ割当を削減。
+5. **追加発見の対応: スレッドスケジューラのループセーフポイント (`call $tick`) インラインガード**
+   - `src/wasm/bytecode/threads/scheduler.rs`, `src/wasm/bytecode/threads/stop.rs`, `src/wasm/bytecode/body.rs`, `src/wasm/bytecode/link.rs`
+   - Java 17 以前などスレッドスケジューリングが有効化されたモジュールでは全ループ先頭に無条件で `(call $tick)` が挿入され、毎反復の関数呼び出しとレジスタ退避を引き起こしていた。実行待ちキュー非空（bit 0）または `Thread.stop` 要求（bit 1）を示す Wasm グローバル `java/lang/Thread/tickActive` で `(if (global.get $tickActive) (then (call $tick)))` とインラインガードし、通常時のループ内関数呼び出しを完全に排除。
+
+> **正当性確認**: ユニットテスト（`structured`, `local_slots`, `body::tests`, `decimal_conversion`, `servlet_host`）、`unjw-native` ビルド確認、Servlet 比較テスト（`compare-servlet.sh` 66 req × `.wasm`/`.component.wasm`）、`StringBuilder`/`StringBuffer`（Java 8/11/25）・配列・スレッド・動的プロキシ・split JAR・`defineClass`・エージェント比較テストがすべて PASS。CLI 全 6 負荷チェックサムおよび Servlet 全 4 エンドポイントのレスポンスボディ完全一致を確認済み。
+
+### 8-1. CLI (`CliBench`, Java 17) 最適化前後の比較
+
+| ワークロード | 最適化前 unjw 定常 (ms) | 最適化後 unjw 定常 (ms) | **改善倍率** | OpenJDK 定常 (ms) | 対 OpenJDK 比 (前 → 後) | 最適化後 初回 (unjw vs JDK) |
+| --- | ---: | ---: | ---: | ---: | --- | --- |
+| `sieve` | 18.94 | **4.59** | **4.12×** | 1.33 | 13.83× → **3.45×** | **5.11 ms** vs 5.81 ms (**unjw が 1.14× 高速**) |
+| `matmul` | 32.56 | **11.26** | **2.89×** | 1.19 | 26.64× → **9.45×** | 11.32 ms vs 6.64 ms (1.71×) |
+| `gc_tree` | 28.41 | **26.46** | **1.07×** | 1.02 | 26.14× → 25.99× | 31.75 ms vs 9.25 ms (3.43×) |
+| `collections` | 236.94 | **214.98** | **1.10×** | 5.32 | 44.44× → 40.42× | 228.37 ms vs 29.76 ms (7.67×) |
+| `string_regex` | 35.65 | **19.74** | **1.81×** | 1.76 | 20.81× → **11.21×** | 22.06 ms vs 15.81 ms (1.40×) |
+| `sha256` | 8.01 | **7.59** | **1.05×** | 7.35 | 1.06× → **1.03×** | **8.40 ms** vs 41.22 ms (**unjw が 4.91× 高速**) |
+| **全体実行時間** (40 反復計) | 14,739.7 ms | **11,839.6 ms** | **1.24×** | 1,122.7 ms | 13.0× → **10.5×** | MaxRSS: **133.9 MiB** vs 305.2 MiB (-56.1%) |
+
+- 構造化ループ＋単一 `ref.cast`＋`tickActive` インラインガードにより、配列・数値計算ループ（`sieve` **4.12×**、`matmul` **2.89×**）が劇的に高速化し、`sieve` の初回実行は OpenJDK を上回る結果となった。
+- `StringBuilder` 最適化と不要ホスト呼び出し削減により `string_regex` も **1.81×** 高速化した。
+
+### 8-2. Servlet 最適化前後の比較（初期 → ホスト最適化後 → 今回最終）
+
+| エンドポイント / 条件 | 並列度 | 初期 unjw RPS | ホスト最適化後 RPS | **今回最終 unjw RPS** | **初期比** | **ホスト最適化後比** | 最終 p50 (µs) | 最終 p99 (µs) | 最新 Tomcat RPS | 最新 unjw/Tomcat 比 |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| `/static/sample.txt` (KA) | 1 | 4,304 | 8,289 | **7,155** | **1.66×** | 0.86× | 137.2 | **283.9** | 5,717 | **125.2% (1.25× 高速)** |
+| `/static/sample.txt` (KA) | 4 | 12,185 | 30,405 | **34,067** | **2.80×** | 1.12× | 103.9 | **318.2** | 42,709 | **79.8%** |
+| `/static/sample.txt` (KA) | 16 | — | 111,369 | **127,379** | — | 1.14× | **101.4** | **634.3** | 73,466 | **173.4% (1.73× 高速)** |
+| `/ping` (KA) | 1 | 4,232 | 3,651 | **3,690** | 0.87× | 1.01× | 252.4 | 476.7 | 5,965 | 61.9% |
+| `/ping` (KA) | 4 | 9,987 | 13,704 | **16,662** | **1.67×** | **1.22×** | 229.8 | 497.9 | 45,382 | 36.7% |
+| `/ping` (KA) | 16 | 10,869 | 51,758 | **47,308** | **4.35×** | 0.91× | 303.1 | **824.8** | 83,497 | 56.7% |
+| `/ping` (`Connection: close`) | 1 | 2,265 | 2,216 | **2,055** | 0.91× | 0.93× | 448.9 | 669.8 | 2,903 | 70.8% |
+| `/json?n=20` (KA) | 1 | 3,242 | 2,550 | **3,319** | **1.02×** | **1.30×** | 285.1 | 533.1 | 5,845 | 56.8% |
+| `/json?n=20` (KA) | 4 | 5,238 | 9,955 | **12,283** | **2.35×** | **1.23×** | 311.9 | 667.8 | 42,510 | 28.9% |
+| `/json?n=20` (KA) | 16 | 5,263 | 13,221 | **27,470** | **5.22×** | **2.08×** | **542.2** | 1,244.9 | 78,619 | 34.9%（※1 コア換算 **1.40×**） |
+| `/compute?n=50000` (KA) | 1 | 1,167 | 1,103 | **2,261** | **1.94×** | **2.05×** | 426.0 | 720.0 | 4,779 | **47.3%** |
+| `/compute?n=50000` (KA) | 4 | 1,402 | 1,602 | **4,147** | **2.96×** | **2.59×** | **952.6** | **1,179.5** | 37,124 | 11.2%（※1 コア換算 44.7%） |
+
+- **`/json?n=20` (`c=16`) が 27,470 req/s（36.4 µs/req）へ到達**:
+  - 初期比 **5.22×**、ホスト最適化後比でも **2.08×** の大幅伸長。1 スレッド直列実行でありながら、4 論理 CPU 並列の Tomcat（78,619 req/s ≈ 19,655 req/s/core）に対して **コア単価で約 1.40× 上回るスループット** を記録した。
+  - また起動直後のコールド性能（最初の 100 req）でも `unjw` は **3,283 req/s（p99 632.5 µs）** となり、Tomcat（1,530 req/s, p99 1,774 µs）の **2.15 倍** に拡大した。
+- **`/compute?n=50000` (`c=4`) が 4,147 req/s（241 µs/req）へ到達**:
+  - 初期比 **2.96×**、ホスト最適化後比 **2.59×** 改善。p50 は 2,794 → **952.6 µs**、p99 は 3,979 → **1,179.5 µs** と約 1/3.4 に短縮された。Tomcat との比率は初期の 28.5× 差から **8.95× 差** まで縮小し、4 コア vs 1 スレッドの差を除いた単一コア計算差は **約 2.2×** となった。
+- **メモリ効率を維持**:
+  - ピークメモリ (`VmHWM`) は **86.9 MiB**（Tomcat 381.9 MiB 比 **-77.3%**）、起動時間は **58.7 ms**（Tomcat 677.0 ms 比 **11.5× 高速**）と省メモリ・高速起動の優位性を完全に維持している。
+
+---
+
+## 9. 総合評価とユースケース別の向き不向き
 
 ### `unjw` が強みを発揮するケース
 - **短命な CLI ツール・スクリプト的実行**（AOT キャッシュまたは `unjw native` 併用）：起動 17 ms 前後と OpenJDK の約半分で立ち上がり、JVM インストールも不要。
-- **コールドスタート重視・スケールトゥゼロ（Serverless / FaaS / エッジ）の Servlet アプリ**：起動から初回 HTTP 応答まで **約 58 ms**（Tomcat の約 1/12）、初期数百リクエストの応答性も OpenJDK より良好。
-- **メモリ制約が厳しい環境・高密度コンテナ配置**：Servlet 負荷時でもピーク RSS **94.5 MiB**（Tomcat の約 1/4）と極めて省メモリで、長時間稼働してもメモリ膨張が小さい。
-- **暗号処理・正規表現などネイティブ委譲比率が高い I/O 中心の処理**。
+- **コールドスタート重視・スケールトゥゼロ（Serverless / FaaS / エッジ）の Servlet アプリ**：起動から初回 HTTP 応答まで **約 59 ms**（Tomcat の約 1/11.5）、初期数百リクエストの応答性も OpenJDK の **2 倍以上** 良好。
+- **メモリ制約が厳しい環境・高密度コンテナ配置**：Servlet 負荷時でもピーク RSS **86.9 MiB**（Tomcat の約 1/4.4）と極めて省メモリで、長時間稼働してもメモリ膨張が小さい。
+- **静的アセット配信および暗号処理・I/O 中心の処理**：静的ファイルは `c=16` で **127,379 req/s**（Tomcat の 1.73 倍）、`SHA-256` は OpenJDK と同等（1.03×）。
 
-### OpenJDK が圧倒的に有利なケース
-- **長時間稼働する CPU 集約処理・大規模データ処理**：C2 JIT + G1GC により、純粋 Java 計算・コレクション操作・高頻度オブジェクト割当で 14〜44 倍高速。
-- **単一プロセスで高並列トラフィックを捌く Web / Servlet サーバー**：複数コアで Servlet を同時実行できるため、4 CPU 環境でも数万〜8 万 req/s 規模までスケールする。
+### OpenJDK が依然有利なケース
+- **長時間稼働する大規模オブジェクトグラフ・コレクション中心の CPU 集約処理**：C2 JIT のエスケープ解析・SIMD 自動ベクトル化と世代別 G1GC により、`gc_tree` / `collections` では依然 26〜40 倍の差がある。
+- **単一プロセス内で動的 Servlet をマルチコア並列処理する高トラフィック構成**：4 コア環境では単一スレッド実行の `unjw` に対しコア数分（最大約 4 倍）の並列スループット優位がある。
 
 ### 計測から見えた `unjw` のさらなる高速化余地
-1. **オプトイン型のマルチワーカー (`--workers N`)**: 厳密な単一 JVM 状態共有が不要なステートレス / `<distributable/>` Servlet アプリ向けに、複数 `Store` ワーカー（およびセッションアフィニティ）を選択可能にすれば、動的 `/json` や `/compute` もマルチコアに線形スケールさせられる。
-2. **WasmGC 計算・コレクション負荷の最適化**: 配列アクセス・仮想呼び出し・ボクシング・GC 頻度の削減（特に `HashMap` / `ArrayList` / `StringBuilder` 周辺の割当削減や、エスケープ解析によるローカル化強化）。
+1. **優先度 3: オプトイン型のマルチワーカー (`--workers N`)**: 厳密な単一 JVM 状態共有が不要なステートレス / `<distributable/>` Servlet アプリ向けに、複数 `Store` ワーカー（およびセッションアフィニティ）を選択可能にすれば、コア単価で既に Tomcat を上回る `/json` をはじめ動的 Servlet 全般をマルチコアに線形スケールさせられる。
+2. **GC / コレクション負荷（`gc_tree` / `collections`）のさらなる改善**: `HashMap` / `ArrayList` でのボクシング回避、短寿命オブジェクトのスカラー置換拡大、および WasmGC 初期ヒープサイズ調整によるコピー回収頻度低減。

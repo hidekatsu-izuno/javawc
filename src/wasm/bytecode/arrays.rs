@@ -251,6 +251,17 @@ pub(super) fn check_index(array: u32, index: u32, bounds: u32, code: &mut Vec<W<
     code.push(W::End);
 }
 
+pub(super) fn check_index_on_stack(index: u32, bounds: u32, code: &mut Vec<W<'static>>) {
+    code.extend([
+        W::ArrayLen,
+        W::LocalGet(index),
+        W::I32LeU,
+        W::If(BlockType::Empty),
+    ]);
+    code.extend(exceptions::throw_new(bounds));
+    code.push(W::End);
+}
+
 pub(super) struct TypeTests {
     implementors: Vec<Vec<u32>>,
     reference_arrays: Vec<u32>,

@@ -151,6 +151,7 @@ fn compact(locals: &mut Locals, code: &mut [W<'static>]) -> bool {
         }
     }
     let mut free: [Vec<u32>; 5] = Default::default();
+    let mut free_concrete = std::collections::HashMap::<wasm_encoder::RefType, Vec<u32>>::new();
     let mut slots = Vec::with_capacity(locals.extra.len());
     for (pos, op) in code.iter_mut().enumerate() {
         let (W::LocalGet(i) | W::LocalSet(i) | W::LocalTee(i)) = op else {
@@ -172,14 +173,15 @@ fn compact(locals: &mut Locals, code: &mut [W<'static>]) -> bool {
             continue;
         }
         let ty = locals.extra[index as usize];
-        let available = &mut free[match ty {
-            ValType::I32 => 0,
-            ValType::I64 => 1,
-            ValType::F32 => 2,
-            ValType::F64 => 3,
-            ValType::Ref(wasm_encoder::RefType::EQREF) => 4,
+        let available = match ty {
+            ValType::I32 => &mut free[0],
+            ValType::I64 => &mut free[1],
+            ValType::F32 => &mut free[2],
+            ValType::F64 => &mut free[3],
+            ValType::Ref(wasm_encoder::RefType::EQREF) => &mut free[4],
+            ValType::Ref(reftype) => free_concrete.entry(reftype).or_default(),
             _ => unreachable!("unexpected Java local type"),
-        }];
+        };
         *i = *range.slot.get_or_insert_with(|| {
             if range.region.is_some()
                 && let Some(slot) = available.pop()
@@ -207,6 +209,7 @@ mod tests {
     fn forwards_values_and_moves_debug_and_loop_positions() {
         let mut locals = Locals {
             indices: Default::default(),
+            typed_refs: Default::default(),
             extra: vec![ValType::I32; 2],
             params: 0,
         };
@@ -246,6 +249,7 @@ mod tests {
     fn erases_folded_calls_even_without_extra_locals() {
         let mut locals = Locals {
             indices: Default::default(),
+            typed_refs: Default::default(),
             extra: Vec::new(),
             params: 1,
         };
@@ -268,6 +272,7 @@ mod tests {
     fn discards_overwritten_values_only_within_one_region() {
         let mut locals = Locals {
             indices: Default::default(),
+            typed_refs: Default::default(),
             extra: vec![ValType::I32; 2],
             params: 0,
         };
@@ -298,6 +303,7 @@ mod tests {
     fn only_disjoint_initialized_ranges_reuse_slots() {
         let mut locals = Locals {
             indices: Default::default(),
+            typed_refs: Default::default(),
             extra: vec![ValType::I32; 6],
             params: 1,
         };

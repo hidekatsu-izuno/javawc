@@ -500,6 +500,7 @@ pub const CLASS_DATA_ELEMENT: &str = "unjw.class-data-element";
 pub const STATE_MODULE: &str = "unjw.defined-class-state";
 pub const BUILTIN_STATE_MODULE: &str = "unjw.builtin-state";
 pub const SYNTHETIC_TRANSFERS: &str = "synthetic-transfers";
+pub const REGISTERED_RECEIVERS: &str = "registered-receivers";
 pub const SYNTHETIC_PROBE_MODULE: &str = "unjw.synthetic-receiver";
 pub const SYNTHETIC_INVOKE_MODULE: &str = "unjw.synthetic-dispatch";
 pub const EXCEPTION_TAG: &str = "exception";

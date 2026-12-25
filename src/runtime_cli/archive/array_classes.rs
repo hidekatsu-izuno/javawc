@@ -13,7 +13,7 @@ use unjw::wasm::{
     dynamic_class::{
         CLASS_ID_BASE, LOADER_CALLBACKS, MIRROR_ID, MIRROR_KIND, OBJECT_CLASS,
         PLATFORM_LOADER_GLOBAL, PROXY_CLASS_KIND, PROXY_MIRROR_BASE, PROXY_ORIGIN,
-        ResourceReceiver, SHARED_MIRROR_BASE, STANDARD_STREAM_DELEGATE,
+        REGISTERED_RECEIVERS, ResourceReceiver, SHARED_MIRROR_BASE, STANDARD_STREAM_DELEGATE,
         SYNTHETIC_PROBE_MODULE, SYNTHETIC_TRANSFERS, SYSTEM_LOADER_GLOBAL, THREAD_CALLBACK,
     },
 };
@@ -48,6 +48,7 @@ pub(super) struct ClassMirrors {
     hierarchies: hierarchy::Hierarchies,
     module_packages: module_packages::Packages,
     epoch: u64,
+    registered_receivers_active: bool,
 }
 
 impl ClassMirrors {
@@ -623,6 +624,16 @@ fn enable_synthetic_dispatch<T>(caller: &mut Caller<'_, T>, runtime: Runtime<T>)
     global.set(&mut *caller, Val::I32(1))
 }
 
+fn enable_registered_receivers<T>(caller: &mut Caller<'_, T>, runtime: Runtime<T>) -> Result<()> {
+    let global = super::builtin_global(
+        caller.as_context_mut(),
+        runtime,
+        REGISTERED_RECEIVERS,
+        GlobalType::new(ValType::I32, Mutability::Var),
+    )?;
+    global.set(&mut *caller, Val::I32(1))
+}
+
 pub(super) fn object_classifier<T>(caller: &mut Caller<'_, T>) -> Option<Func> {
     caller.get_export(OBJECT_CLASS).and_then(Extern::into_func)
 }
@@ -1187,6 +1198,13 @@ fn with_classes<T, R>(
     let result = classes
         .refresh(caller)
         .and_then(|()| operation(&mut classes, caller));
+    let activate = !classes.entries.is_empty() && !classes.registered_receivers_active;
+    if activate {
+        classes.registered_receivers_active = true;
+    }
     runtime(caller.data_mut()).class_mirrors = classes;
+    if activate {
+        enable_registered_receivers(caller, runtime)?;
+    }
     result
 }

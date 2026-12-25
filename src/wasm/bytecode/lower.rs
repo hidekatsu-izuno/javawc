@@ -28,6 +28,7 @@ mod null_detail;
 mod primitive_literal;
 mod scalar_pair;
 mod string_hash;
+mod structured;
 mod subroutines;
 mod verification;
 
@@ -404,8 +405,19 @@ pub(super) fn compile<R: Read + Seek>(
         }
         _ => None,
     };
-    let pc = dispatch.then(|| locals.index(Location::ProgramCounter, Value::Int));
-    if let Some(pc) = pc {
+    let mut structured = (dispatch
+        && handlers.is_empty()
+        && expanded.is_none()
+        && !legacy
+        && sum.is_none())
+    .then(|| structured::Plan::analyze(instructions, &starts, &leaders, &labels))
+    .flatten()
+    .map(structured::Plan::into_emitter);
+    let pc = (dispatch && structured.is_none())
+        .then(|| locals.index(Location::ProgramCounter, Value::Int));
+    if let Some(structured) = &mut structured {
+        structured.open_root(&mut code);
+    } else if let Some(pc) = pc {
         code.push(W::Loop(BlockType::Empty));
         code.push(W::Block(BlockType::Empty));
         code.extend((0..leaders.len()).map(|_| W::Block(BlockType::Empty)));
@@ -498,7 +510,15 @@ pub(super) fn compile<R: Read + Seek>(
         {
             frame.facts.locals.insert(0);
         }
-        if pc.is_some() {
+        if let Some(structured) = &mut structured {
+            structured.enter_block(block, &mut code);
+            if loop_headers.contains(&offset) {
+                loop_entries.push(code.len());
+            }
+            for (depth, &ty) in frame.stack.iter().enumerate() {
+                code.push(W::LocalGet(locals.index(Location::Operand(depth), ty)));
+            }
+        } else if pc.is_some() {
             code.push(W::End);
             if protected {
                 catches.push(code.len());
@@ -1050,7 +1070,9 @@ pub(super) fn compile<R: Read + Seek>(
             );
         }
         if matches!(flow, Flow::Return) {
-            if protected {
+            if let Some(structured) = &mut structured {
+                structured.close_loops_at(block, &mut code);
+            } else if protected {
                 catches.push(code.len());
                 catch_block(
                     &active,
@@ -1065,8 +1087,7 @@ pub(super) fn compile<R: Read + Seek>(
             }
             continue;
         }
-        ensure!(pc.is_some(), "method falls through end of Code");
-        let pc = pc.unwrap();
+        ensure!(dispatch, "method falls through end of Code");
         let fallthrough = if matches!(flow, Flow::Jump(_) | Flow::Switch(_)) {
             None
         } else {
@@ -1087,33 +1108,69 @@ pub(super) fn compile<R: Read + Seek>(
             }
             Ok::<_, anyhow::Error>(labels[&target] as i32)
         };
-        let selector = matches!(flow, Flow::Conditional(_) | Flow::Switch(_)).then(|| {
-            let selector = locals.index(Location::Condition, Value::Int);
-            code.push(W::LocalSet(selector));
-            selector
-        });
-        for (depth, &ty) in frame.stack.iter().enumerate().rev() {
-            code.push(W::LocalSet(locals.index(Location::Operand(depth), ty)));
-        }
-        let next = fallthrough.map(|offset| labels[&offset] as i32);
-        match flow {
-            Flow::Next => code.push(W::I32Const(next.unwrap())),
-            Flow::Jump(target) => code.push(W::I32Const(branch(target, link)?)),
-            Flow::Conditional(target) => code.extend([
-                W::I32Const(branch(target, link)?),
-                W::I32Const(next.unwrap()),
-                W::LocalGet(selector.unwrap()),
-                W::Select,
-            ]),
-            Flow::Switch(switch) => {
-                lower_switch(switch, selector.unwrap(), branch, link, &mut code)?
+        if let Some(structured) = &mut structured {
+            let selector = (matches!(flow, Flow::Conditional(_)) && !frame.stack.is_empty())
+                .then(|| {
+                    let selector = locals.index(Location::Condition, Value::Int);
+                    code.push(W::LocalSet(selector));
+                    selector
+                });
+            for (depth, &ty) in frame.stack.iter().enumerate().rev() {
+                code.push(W::LocalSet(locals.index(Location::Operand(depth), ty)));
             }
-            Flow::Return => unreachable!("return handled before dispatch"),
+            match flow {
+                Flow::Next => {}
+                Flow::Jump(target) => {
+                    let target_block = branch(target, link)? as usize;
+                    if target_block != block + 1 {
+                        code.push(W::Br(structured.depth(block, target_block)));
+                    }
+                }
+                Flow::Conditional(target) => {
+                    let target_block = branch(target, link)? as usize;
+                    if let Some(selector) = selector {
+                        code.push(W::LocalGet(selector));
+                    }
+                    if target_block == block + 1 {
+                        code.push(W::Drop);
+                    } else {
+                        code.push(W::BrIf(structured.depth(block, target_block)));
+                    }
+                }
+                Flow::Switch(_) => unreachable!("switches use pc dispatch"),
+                Flow::Return => unreachable!("return handled before dispatch"),
+            }
+            structured.close_loops_at(block, &mut code);
+        } else {
+            let pc = pc.unwrap();
+            let selector = matches!(flow, Flow::Conditional(_) | Flow::Switch(_)).then(|| {
+                let selector = locals.index(Location::Condition, Value::Int);
+                code.push(W::LocalSet(selector));
+                selector
+            });
+            for (depth, &ty) in frame.stack.iter().enumerate().rev() {
+                code.push(W::LocalSet(locals.index(Location::Operand(depth), ty)));
+            }
+            let next = fallthrough.map(|offset| labels[&offset] as i32);
+            match flow {
+                Flow::Next => code.push(W::I32Const(next.unwrap())),
+                Flow::Jump(target) => code.push(W::I32Const(branch(target, link)?)),
+                Flow::Conditional(target) => code.extend([
+                    W::I32Const(branch(target, link)?),
+                    W::I32Const(next.unwrap()),
+                    W::LocalGet(selector.unwrap()),
+                    W::Select,
+                ]),
+                Flow::Switch(switch) => {
+                    lower_switch(switch, selector.unwrap(), branch, link, &mut code)?
+                }
+                Flow::Return => unreachable!("return handled before dispatch"),
+            }
+            code.extend([
+                W::LocalSet(pc),
+                W::Br(depth + if protected { 2 } else { 0 }),
+            ]);
         }
-        code.extend([
-            W::LocalSet(pc),
-            W::Br(depth + if protected { 2 } else { 0 }),
-        ]);
         // A handler can be entered before a check succeeds, and a loop
         // header has predecessors that have not been emitted yet.
         if expanded.is_none() {
@@ -1166,11 +1223,13 @@ pub(super) fn compile<R: Read + Seek>(
         }
         if protected {
             catches.push(code.len());
-            catch_block(&active, &labels, &mut locals, pc, depth, link, &mut code);
+            catch_block(&active, &labels, &mut locals, pc.unwrap(), depth, link, &mut code);
             catches.push(code.len());
         }
     }
-    if pc.is_some() {
+    if let Some(structured) = structured {
+        structured.finish();
+    } else if pc.is_some() {
         code.extend([W::End, W::Unreachable, W::End]);
     }
     code.extend([W::Unreachable, W::End]);
@@ -2911,8 +2970,11 @@ fn array_access<R: Read + Seek>(
     } else {
         class
     };
-    let (array, index, value) = (
-        locals.index(Location::Temporary(0), Ref(OBJECT)),
+    let needs_store_check = write
+        && reference
+        && proof != Some(ArrayProof::Assignable)
+        && !store_proven(owner, component, stored, array_hint, link);
+    let (index, value) = (
         locals.index(Location::Temporary(1), Int),
         locals.index(Location::Temporary(2), kind),
     );
@@ -2920,48 +2982,57 @@ fn array_access<R: Read + Seek>(
         code.push(W::LocalSet(value));
     }
     code.push(W::LocalSet(index));
-    if known || checked {
-        code.push(W::LocalSet(array));
-    } else {
-        null_detail::check(
-            code,
-            array,
-            link,
-            || {
-                let action = if write { "store to" } else { "load from" };
-                format!(
-                    "Cannot {action} {} array",
-                    null_detail::element_name(element)
-                )
-            },
-            source.clone(),
-        );
-        code.push(W::Drop);
-    }
     if !checked {
-        arrays::check_index(
-            array,
+        let typed = locals.typed_ref(heap);
+        if !known {
+            let array = locals.index(Location::Temporary(0), Ref(OBJECT));
+            null_detail::check(
+                code,
+                array,
+                link,
+                || {
+                    let action = if write { "store to" } else { "load from" };
+                    format!(
+                        "Cannot {action} {} array",
+                        null_detail::element_name(element)
+                    )
+                },
+                source.clone(),
+            );
+        }
+        code.extend([
+            W::RefCastNonNull(HeapType::Concrete(heap)),
+            W::LocalTee(typed),
+        ]);
+        arrays::check_index_on_stack(
             index,
             link.exception(Builtin::ArrayIndexOutOfBoundsException),
             code,
         );
-    }
-    if write
-        && reference
-        && proof != Some(ArrayProof::Assignable)
-        && !store_proven(owner, component, stored, array_hint, link)
-    {
+        if needs_store_check {
+            code.extend([
+                W::LocalGet(typed),
+                W::LocalGet(value),
+                W::Call(link.array_helper(ArrayHelper::Store)),
+            ]);
+        }
+        code.extend([W::LocalGet(typed), W::LocalGet(index)]);
+    } else {
+        let array = locals.index(Location::Temporary(0), Ref(OBJECT));
+        code.push(W::LocalSet(array));
+        if needs_store_check {
+            code.extend([
+                W::LocalGet(array),
+                W::LocalGet(value),
+                W::Call(link.array_helper(ArrayHelper::Store)),
+            ]);
+        }
         code.extend([
             W::LocalGet(array),
-            W::LocalGet(value),
-            W::Call(link.array_helper(ArrayHelper::Store)),
+            W::RefCastNonNull(HeapType::Concrete(heap)),
+            W::LocalGet(index),
         ]);
     }
-    code.extend([
-        W::LocalGet(array),
-        W::RefCastNonNull(HeapType::Concrete(heap)),
-        W::LocalGet(index),
-    ]);
     if write {
         code.push(W::LocalGet(value));
         if component == Component::Primitive(b'Z') {
@@ -3516,6 +3587,7 @@ enum Location {
 
 struct Locals {
     indices: HashMap<(Location, Value), u32>,
+    typed_refs: HashMap<u32, u32>,
     extra: Vec<ValType>,
     params: u32,
 }
@@ -3530,6 +3602,7 @@ impl Locals {
         }
         Self {
             indices,
+            typed_refs: HashMap::new(),
             extra: Vec::new(),
             params: signature.params.len() as u32,
         }
@@ -3544,6 +3617,17 @@ impl Locals {
                 self.extra.push(kind.wasm());
                 index
             })
+    }
+
+    fn typed_ref(&mut self, heap: u32) -> u32 {
+        *self.typed_refs.entry(heap).or_insert_with(|| {
+            let index = self.params + self.extra.len() as u32;
+            self.extra.push(ValType::Ref(wasm_encoder::RefType {
+                nullable: true,
+                heap_type: HeapType::Concrete(heap),
+            }));
+            index
+        })
     }
 }
 

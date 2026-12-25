@@ -56,7 +56,7 @@ pub(super) struct Emission<'a> {
     pub targets: &'a [FunctionTarget],
     pub globals: Option<&'a [u32]>,
     pub imported_references: &'a std::collections::BTreeMap<u32, (i32, u32)>,
-    pub ticks: [Option<u32>; 2],
+    pub ticks: [Option<(u32, Option<u32>)>; 2],
     pub thread_types: Option<u32>,
     pub local_mirror_index: Option<(u32, u32)>,
     pub trace_on_throw: Option<u32>,
@@ -378,9 +378,21 @@ impl Writer<'_> {
             self.lines.push((self.function.byte_len(), line));
         }
         if mark.loop_entry {
-            for tick in self.emission.ticks.into_iter().flatten() {
-                self.function
-                    .instruction(&W::Call(self.emission.targets[tick as usize].direct()));
+            for (tick, guard) in self.emission.ticks.into_iter().flatten() {
+                if let Some(guard) = guard {
+                    let global = self
+                        .emission
+                        .globals
+                        .map_or(guard, |indices| indices[guard as usize]);
+                    self.function.instruction(&W::GlobalGet(global));
+                    self.function.instruction(&W::If(BlockType::Empty));
+                    self.function
+                        .instruction(&W::Call(self.emission.targets[tick as usize].direct()));
+                    self.function.instruction(&W::End);
+                } else {
+                    self.function
+                        .instruction(&W::Call(self.emission.targets[tick as usize].direct()));
+                }
             }
         }
     }
@@ -554,7 +566,10 @@ mod tests {
                 targets: &targets,
                 globals: None,
                 imported_references: &Default::default(),
-                ticks: [enabled.then_some(3), enabled.then_some(4)],
+                ticks: [
+                    enabled.then_some((3, None)),
+                    enabled.then_some((4, Some(0))),
+                ],
                 thread_types: enabled.then_some(1024),
                 local_mirror_index: enabled.then_some((1, 100)),
                 trace_on_throw: enabled.then_some(5),
