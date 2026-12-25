@@ -1,5 +1,6 @@
 //! Records package definitions and the origin of named module descriptors.
 
+use crate::runtime_cli::archive::object::RootedGcExt as _;
 use std::{collections::HashMap, mem};
 
 use unjw::wasm::archive_runtime::{Import, MODULE};
@@ -75,7 +76,7 @@ fn register_package<T>(
     name: Rooted<StructRef>,
     unnamed: bool,
 ) -> Result<()> {
-    let units = string_units(caller, Val::AnyRef(Some(name.to_anyref())))?
+    let units = string_units(caller, Val::AnyRef(Some(name.to_anyref().into())))?
         .context("missing package name")?;
     with_classes(caller, runtime, |classes, caller| {
         let packages = &mut classes.module_packages;
@@ -155,7 +156,7 @@ pub(super) fn link<T: 'static>(linker: &mut Linker<T>, runtime: Runtime<T>) -> R
                 .context("missing named module descriptor")?;
             Ok(Some(
                 descriptor
-                    .as_struct(&caller)?
+                    .rooted_struct(&mut caller)?
                     .context("invalid named module descriptor")?,
             ))
         },
@@ -199,7 +200,7 @@ pub(super) fn link<T: 'static>(linker: &mut Linker<T>, runtime: Runtime<T>) -> R
                     .flat_map(Names::values)
                     .filter(|package| unnamed_only == 0 || package.unnamed)
                     .map(|package| {
-                        Val::AnyRef(Some(package.name.to_rooted(&mut *caller).to_anyref()))
+                        Val::AnyRef(Some(package.name.to_rooted(&mut *caller).to_anyref().into()))
                     })
                     .collect::<Vec<_>>())
             })?;

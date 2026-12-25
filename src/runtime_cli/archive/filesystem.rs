@@ -269,9 +269,9 @@ pub(super) fn link<T: 'static>(
             let mut entries = Vec::with_capacity(names.len());
             for name in names {
                 let chars = char_array(&mut caller, &path, name.encode_utf16())?;
-                let fields = [Val::AnyRef(Some(chars.to_anyref()))];
+                let fields = [Val::AnyRef(Some(chars.to_anyref().into()))];
                 let string = PayloadAllocator::allocate(&mut caller, &allocator, &fields)?;
-                entries.push(Val::AnyRef(Some(string.to_anyref())));
+                entries.push(Val::AnyRef(Some(string.to_anyref().into())));
             }
             let array_type = result.ty(&caller)?;
             let allocator = ArrayRefPre::new(&mut caller, array_type);

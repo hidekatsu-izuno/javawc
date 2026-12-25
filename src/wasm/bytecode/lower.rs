@@ -27,12 +27,14 @@ mod non_null;
 mod null_detail;
 mod primitive_literal;
 mod scalar_pair;
+mod simd;
 mod string_hash;
 mod structured;
 mod subroutines;
 mod verification;
 
 pub(super) use indexed_helper::needs_array_entry;
+pub(super) use simd::MAX_STAGE_PAGES;
 pub(in crate::wasm) use verification::{verification_errors, verify_class};
 pub(super) use verification::verify_with_loads;
 
@@ -457,6 +459,7 @@ pub(super) fn compile<R: Read + Seek>(
     let mut reference_reads = None;
     let mut materialize = Vec::<scalar_pair::Materialize>::new();
     let mut hoisted_arrays = BTreeMap::<u16, (structured::HoistedArray, usize)>::new();
+    let mut staged_loop: Option<simd::StagedLoop> = None;
     for (block, &start) in starts.iter().enumerate() {
         let offset = leaders[block];
         if inferred && !frames.contains_key(&offset) {
@@ -521,78 +524,119 @@ pub(super) fn compile<R: Read + Seek>(
             frame.facts.locals.insert(0);
         }
         if let Some(structured) = &mut structured {
-            structured.enter_block(block, &mut code, |tail, code| {
-                let loop_end = starts.get(tail + 1).copied().unwrap_or(instructions.len());
-                let loop_ops = &instructions[start..loop_end];
-                if !loop_ops
-                    .iter()
-                    .any(|(_, op)| matches!(op, Op::ArrayAccess { .. } | Op::ArrayLength))
-                {
-                    return;
-                }
-                let mut modified = BTreeSet::new();
-                let mut loaded = BTreeSet::new();
-                for (_, op) in loop_ops {
-                    match *op {
-                        Op::Store(kind, slot) => {
-                            modified.insert(slot);
-                            if kind.slots() == 2 {
-                                modified.insert(slot.saturating_add(1));
-                            }
-                        }
-                        Op::Increment(slot, _) => {
-                            modified.insert(slot);
-                        }
-                        Op::Load(Value::Ref(_), slot) => {
-                            loaded.insert(slot);
-                        }
-                        _ => {}
-                    }
-                }
-                for slot in loaded {
-                    if hoisted_arrays.contains_key(&slot)
-                        || modified.contains(&slot)
-                        || !frame.facts.locals.contains(&slot)
+            structured.close_block_entry(block, &mut code);
+            if staged_loop
+                .as_ref()
+                .is_some_and(|staged| staged.exit_block == block)
+            {
+                let staged = staged_loop.take().unwrap();
+                staged.emit_flush(link, &mut code);
+            }
+            structured.enter_loop_if_header(block, &mut code, |tail, code, structured_ref| {
+                    let loop_end = starts.get(tail + 1).copied().unwrap_or(instructions.len());
+                    let loop_ops = &instructions[start..loop_end];
+                    if !loop_ops
+                        .iter()
+                        .any(|(_, op)| matches!(op, Op::ArrayAccess { .. } | Op::ArrayLength))
                     {
-                        continue;
+                        return;
                     }
-                    let Some(Some(Value::Ref(class))) = frame.locals.get(usize::from(slot)) else {
-                        continue;
-                    };
-                    let Some(component) = link.classes.component(*class) else {
-                        continue;
-                    };
-                    let heap = if matches!(component, Component::Reference(_)) {
-                        let Some(refs) = link.classes.reference_array() else {
+                    let mut modified = BTreeSet::new();
+                    let mut loaded = BTreeSet::new();
+                    for (_, op) in loop_ops {
+                        match *op {
+                            Op::Store(kind, slot) => {
+                                modified.insert(slot);
+                                if kind.slots() == 2 {
+                                    modified.insert(slot.saturating_add(1));
+                                }
+                            }
+                            Op::Increment(slot, _) => {
+                                modified.insert(slot);
+                            }
+                            Op::Load(Value::Ref(_), slot) => {
+                                loaded.insert(slot);
+                            }
+                            _ => {}
+                        }
+                    }
+                    for slot in loaded {
+                        if hoisted_arrays.contains_key(&slot)
+                            || modified.contains(&slot)
+                            || !frame.facts.locals.contains(&slot)
+                        {
+                            continue;
+                        }
+                        let Some(Some(Value::Ref(class))) = frame.locals.get(usize::from(slot))
+                        else {
                             continue;
                         };
-                        refs
-                    } else {
-                        *class
-                    };
-                    let java_local = locals.index(Location::Java(slot), Value::Ref(OBJECT));
-                    let ref_local = locals.fresh_typed_ref(heap);
-                    let len_local = locals.fresh_i32();
-                    code.extend([
-                        W::LocalGet(java_local),
-                        W::RefCastNonNull(HeapType::Concrete(heap)),
-                        W::LocalTee(ref_local),
-                        W::ArrayLen,
-                        W::LocalSet(len_local),
-                    ]);
-                    hoisted_arrays.insert(
-                        slot,
-                        (
-                            structured::HoistedArray {
-                                heap,
-                                ref_local,
-                                len_local,
-                            },
+                        let Some(component) = link.classes.component(*class) else {
+                            continue;
+                        };
+                        let heap = if matches!(component, Component::Reference(_)) {
+                            let Some(refs) = link.classes.reference_array() else {
+                                continue;
+                            };
+                            refs
+                        } else {
+                            *class
+                        };
+                        let java_local = locals.index(Location::Java(slot), Value::Ref(OBJECT));
+                        let ref_local = locals.fresh_typed_ref(heap);
+                        let len_local = locals.fresh_i32();
+                        code.extend([
+                            W::LocalGet(java_local),
+                            W::RefCastNonNull(HeapType::Concrete(heap)),
+                            W::LocalTee(ref_local),
+                            W::ArrayLen,
+                            W::LocalSet(len_local),
+                        ]);
+                        hoisted_arrays.insert(
+                            slot,
+                            (
+                                structured::HoistedArray {
+                                    heap,
+                                    ref_local,
+                                    len_local,
+                                },
+                                tail,
+                            ),
+                        );
+                    }
+                    if staged_loop.is_none() {
+                        staged_loop = simd::try_stage_outer_loop(
+                            block,
                             tail,
-                        ),
+                            instructions,
+                            &starts,
+                            &leaders,
+                            &labels,
+                            &frames,
+                            &frame,
+                            structured_ref,
+                            &hoisted_arrays,
+                            &mut locals,
+                            link,
+                            code,
+                        );
+                    }
+                    simd::try_emit_inner_kernel(
+                        block,
+                        tail,
+                        instructions,
+                        &starts,
+                        &leaders,
+                        &labels,
+                        &frame,
+                        &hoisted_arrays,
+                        staged_loop.as_ref(),
+                        &mut locals,
+                        link,
+                        code,
                     );
-                }
-            });
+                },
+            );
             if loop_headers.contains(&offset) {
                 loop_entries.push(code.len());
             }
@@ -783,6 +827,7 @@ pub(super) fn compile<R: Read + Seek>(
                 (owner, current, signature, link),
                 &allocations,
                 &hoisted_arrays,
+                staged_loop.as_ref(),
                 &mut code,
             )
             .with_context(|| format!("bytecode offset {origin}"));
@@ -1656,6 +1701,7 @@ fn emit<'a, R: Read + Seek>(
     (owner, current, signature, link): (u32, &MethodRef, &Signature, &mut Linker<R>),
     allocations: &BTreeMap<usize, Allocation>,
     hoisted_arrays: &BTreeMap<u16, (structured::HoistedArray, usize)>,
+    staged_loop: Option<&simd::StagedLoop>,
     code: &mut Instructions,
 ) -> Result<Flow<'a>> {
     use Value::Int;
@@ -1840,6 +1886,7 @@ fn emit<'a, R: Read + Seek>(
             locals,
             link,
             hoisted_arrays,
+            staged_loop,
             code,
         )?,
         Op::Constant(number) => {
@@ -3030,6 +3077,7 @@ fn array_access<R: Read + Seek>(
     locals: &mut Locals,
     link: &mut Linker<R>,
     hoisted_arrays: &BTreeMap<u16, (structured::HoistedArray, usize)>,
+    staged_loop: Option<&simd::StagedLoop>,
     code: &mut Instructions,
 ) -> Result<()> {
     use Value::{Int, Null, Ref};
@@ -3089,11 +3137,11 @@ fn array_access<R: Read + Seek>(
     let hoisted = match receiver_origin {
         Some(Origin::Local(slot) | Origin::NonNullLocal(slot)) => hoisted_arrays
             .get(&slot)
-            .map(|&(h, _)| h)
-            .filter(|h| h.heap == heap),
+            .map(|&(h, _)| (slot, h))
+            .filter(|(_, h)| h.heap == heap),
         _ => None,
     };
-    if let Some(hoisted) = hoisted {
+    if let Some((slot, hoisted)) = hoisted {
         code.push(W::Drop);
         if !checked {
             code.extend([
@@ -3102,10 +3150,57 @@ fn array_access<R: Read + Seek>(
                 W::I32LeU,
                 W::If(BlockType::Empty),
             ]);
+            if let Some(staged) = staged_loop {
+                staged.emit_flush(link, code);
+            }
             code.extend(exceptions::throw_new(
                 link.exception(Builtin::ArrayIndexOutOfBoundsException),
             ));
             code.push(W::End);
+        }
+        if let Some(staged) = staged_loop
+            && let Some(staged_arr) = staged.find(slot)
+        {
+            if write {
+                code.extend([
+                    W::LocalGet(staged.active_local),
+                    W::If(BlockType::Empty),
+                    W::LocalGet(staged_arr.mem_base_local),
+                    W::LocalGet(index),
+                    W::I32Const(staged_arr.elem.shift()),
+                    W::I32Shl,
+                    W::I32Add,
+                    W::LocalGet(value),
+                    staged_arr.elem.scalar_store(0),
+                    W::Else,
+                    W::LocalGet(hoisted.ref_local),
+                    W::LocalGet(index),
+                    W::LocalGet(value),
+                    W::ArraySet(heap),
+                    W::End,
+                ]);
+            } else {
+                frame.push(kind)?;
+                if kind == Int && frame.producer.is_some() {
+                    frame.describe(Source::array(source, subscript));
+                }
+                code.extend([
+                    W::LocalGet(staged.active_local),
+                    W::If(BlockType::Result(staged_arr.elem.val_type())),
+                    W::LocalGet(staged_arr.mem_base_local),
+                    W::LocalGet(index),
+                    W::I32Const(staged_arr.elem.shift()),
+                    W::I32Shl,
+                    W::I32Add,
+                    staged_arr.elem.scalar_load(0),
+                    W::Else,
+                    W::LocalGet(hoisted.ref_local),
+                    W::LocalGet(index),
+                    component.get(heap),
+                    W::End,
+                ]);
+            }
+            return Ok(());
         }
         if needs_store_check {
             code.extend([
@@ -3778,6 +3873,12 @@ impl Locals {
     fn fresh_i32(&mut self) -> u32 {
         let index = self.params + self.extra.len() as u32;
         self.extra.push(ValType::I32);
+        index
+    }
+
+    fn fresh_v128(&mut self) -> u32 {
+        let index = self.params + self.extra.len() as u32;
+        self.extra.push(ValType::V128);
         index
     }
 }

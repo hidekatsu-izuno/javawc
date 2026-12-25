@@ -1,5 +1,6 @@
 //! The option vector has a fixed prefix and, only for abbreviated JPEG,
 //! a tables-only stream. It lives for a single read or write.
+use crate::runtime_cli::archive::object::RootedGcExt as _;
 use super::super::object::Payload;
 use super::*;
 
@@ -53,12 +54,12 @@ pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
                     let Some(table) = value.unwrap_anyref() else {
                         return Ok(None);
                     };
-                    let table = table.unwrap_struct(&c)?;
+                    let table = table.unwrap_rooted_struct(&mut c)?;
                     let value = table.payload_field(&mut c, 0)?;
                     let Some(a) = value.unwrap_anyref() else {
                         return Ok(None);
                     };
-                    let a = a.unwrap_array(&c)?;
+                    let a = a.unwrap_rooted_array(&mut c)?;
                     if kind == 0 {
                         if a.len(&c)? != 64 {
                             return Ok(None);
@@ -84,7 +85,7 @@ pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
                         let Some(symbols) = value.unwrap_anyref() else {
                             return Ok(None);
                         };
-                        let symbols = symbols.unwrap_array(&c)?;
+                        let symbols = symbols.unwrap_rooted_array(&mut c)?;
                         let len = a.len(&c)? as usize;
                         let num = symbols.len(&c)? as usize;
                         if len > 16 || num > 256 {

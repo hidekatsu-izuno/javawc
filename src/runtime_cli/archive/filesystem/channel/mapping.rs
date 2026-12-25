@@ -1,5 +1,6 @@
 //! Checked, capability-backed mapped byte buffers.
 
+use crate::runtime_cli::archive::object::RootedGcExt as _;
 use crate::runtime_cli::MutexExt;
 use std::{io, ops::Range, sync::Mutex};
 
@@ -231,18 +232,19 @@ impl Endpoint {
         value: Backing,
     ) -> Result<Self> {
         let value = value.context("null byte buffer backing")?;
-        if let Some(array) = value.as_array(&*caller)? {
+        if let Some(array) = value.rooted_array(&mut *caller)? {
             return Ok(Self::Array(array));
         }
         let object = value
-            .as_struct(&*caller)?
+            .rooted_struct(&mut *caller)?
             .context("invalid byte buffer backing")?;
-        let field = object.payload_field(caller, 0)?;
+        let field = object.payload_field(&mut *caller, 0)?;
         let handle = field
             .externref()
             .flatten()
-            .context("missing mapped buffer handle")?;
-        Ok(Self::Mapped(handle.clone()))
+            .context("missing mapped buffer handle")?
+            .to_rooted(&mut *caller)?;
+        Ok(Self::Mapped(handle))
     }
 
     /// Snapshot a range into an owned transport buffer before leaving the store.

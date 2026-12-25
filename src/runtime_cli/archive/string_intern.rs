@@ -1,5 +1,6 @@
 //! The archive runtime's weak table of canonical Java strings.
 
+use crate::runtime_cli::archive::object::RootedGcExt as _;
 use std::collections::HashMap;
 
 use unjw::wasm::archive_runtime::{Import, MODULE};
@@ -39,7 +40,7 @@ pub(super) fn link<T: 'static>(
                 && let Some(object) = known.upgrade(&mut caller)?
             {
                 return object
-                    .as_struct(&caller)?
+                    .rooted_struct(&mut caller)?
                     .context("invalid interned Java string");
             }
             let weak = WeakGcRef::new(&mut caller, string.to_anyref())?;

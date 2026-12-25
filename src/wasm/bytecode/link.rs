@@ -10,7 +10,8 @@ use anyhow::{Context, Result, bail, ensure};
 use wasm_encoder::{
     AbstractHeapType, BlockType, CodeSection, ConstExpr, CustomSection, DataCountSection,
     ElementSection, Elements, EntityType, ExportKind, ExportSection, FunctionSection,
-    GlobalSection, GlobalType, HeapType, ImportSection, Instruction as W, Module, RefType,
+    GlobalSection, GlobalType, HeapType, ImportSection, Instruction as W, MemorySection,
+    MemoryType, Module, RefType,
     TableSection, TableType, TagKind, TagSection, TagType, TypeSection, ValType,
 };
 
@@ -775,6 +776,7 @@ pub(super) struct Linker<R> {
     reflection_executable: Option<(u32, u32)>,
     owns_module_graph: bool,
     shared_type_layout: bool,
+    uses_scratch_memory: bool,
     defined_object: Option<(u32, i32)>,
     imported_globals: BTreeMap<u32, (&'static str, String)>,
     synthetic_transfers: Option<u32>,
@@ -1010,6 +1012,7 @@ impl<R: Read + Seek> Linker<R> {
             reflection_executable: None,
             owns_module_graph: false,
             shared_type_layout: false,
+            uses_scratch_memory: false,
             defined_object: None,
             imported_globals: BTreeMap::new(),
             synthetic_transfers: None,
@@ -6890,6 +6893,14 @@ impl<R: Read + Seek> Linker<R> {
             self.constrained_call(index, &target.descriptor, Some(symbolic), check),
             if interface { OBJECT } else { receiver },
         ))
+    }
+
+    pub(super) fn request_scratch_memory(&mut self) -> bool {
+        if crate::wasm::split::enabled() {
+            return false;
+        }
+        self.uses_scratch_memory = true;
+        true
     }
 
     pub(super) fn reduction(&self, function: u32) -> Option<lower::Reduction> {
@@ -19035,6 +19046,18 @@ fn emit_with_archive<R: Read + Seek>(
             shared: false,
         });
         module.section(&tables);
+    }
+    if linker.uses_scratch_memory {
+        let mut memories = MemorySection::new();
+        memories.memory(MemoryType {
+            minimum: 1,
+            maximum: Some(lower::MAX_STAGE_PAGES),
+            memory64: false,
+            shared: false,
+            page_size_log2: None,
+        });
+        module.section(&memories);
+        exports.export("unjw.scratch", ExportKind::Memory, 0);
     }
     if !tags.is_empty() {
         module.section(&tags);

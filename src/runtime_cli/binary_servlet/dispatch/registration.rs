@@ -1,5 +1,6 @@
 //! Startup updates to the servlet deployment's routing and filter mappings.
 
+use crate::runtime_cli::archive::object::RootedGcExt as _;
 use std::{borrow::Cow, collections::HashMap};
 
 use indexmap::IndexSet;
@@ -122,7 +123,7 @@ fn registration_mappings(
                 .map_err(|error| wasmtime::Error::msg(error.to_string()))?
         }
         abi::ADD => {
-            let values: Vec<_> = input.elems(&mut caller)?.collect();
+            let values: Vec<_> = crate::runtime_cli::archive::object::rooted_elems(&input, &mut caller)?;
             if values.is_empty() {
                 return Ok((abi::INVALID, None));
             }
@@ -171,7 +172,7 @@ fn add_filter_mapping(
         return Ok(abi::INVALID);
     }
     let named = named != 0;
-    let values: Vec<_> = input.elems(&mut caller)?.collect();
+    let values: Vec<_> = crate::runtime_cli::archive::object::rooted_elems(&input, &mut caller)?;
     if values.is_empty() {
         return Ok(abi::INVALID);
     }
@@ -287,12 +288,12 @@ fn mapping_text(caller: &mut Caller<'_, Host>, value: &Val) -> Result<Option<Str
     let Some(Some(value)) = value.anyref() else {
         return Ok(None);
     };
-    let object = value.unwrap_struct(&*caller)?;
+    let object = value.unwrap_rooted_struct(&mut *caller)?;
     let contents = object.payload_field(&mut *caller, 0)?;
     let Some(Some(contents)) = contents.anyref() else {
         return Ok(None);
     };
-    let chars = contents.unwrap_array(&*caller)?;
+    let chars = contents.unwrap_rooted_array(&mut *caller)?;
     if !matches!(chars.ty(&*caller)?.element_type(), StorageType::I16) {
         return Ok(None);
     }

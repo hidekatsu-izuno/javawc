@@ -1,5 +1,6 @@
 //! JMX object names preserve spelling, canonical key order and pattern semantics.
 
+use crate::runtime_cli::archive::object::RootedGcExt as _;
 use std::collections::HashSet;
 
 use unjw::wasm::archive_runtime::{Import, MODULE, jmx_name as abi};
@@ -292,7 +293,7 @@ pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
                             .anyref()
                             .flatten()
                             .context("missing JMX name property text")?
-                            .as_array(&caller)?
+                            .rooted_array(&mut caller)?
                             .context("invalid JMX name property text")?;
                         units(&mut caller, &chars)
                     };

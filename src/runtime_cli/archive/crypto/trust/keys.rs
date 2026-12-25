@@ -1,3 +1,4 @@
+use crate::runtime_cli::archive::object::RootedGcExt as _;
 use crate::runtime_cli::MutexExt;
 use crate::runtime_cli::archive::object::{Payload as _, PayloadType as _};
 
@@ -49,17 +50,18 @@ pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
                     let Some(value) = value.anyref().flatten() else {
                         continue;
                     };
-                    let Some(value) = value.as_struct(&caller)? else {
+                    let Some(value) = value.rooted_struct(&mut caller)? else {
                         continue;
                     };
                     if value.ty(&caller)?.payload_field(0).is_none() {
                         continue;
                     }
                     let field = value.payload_field(&mut caller, 0)?;
-                    if let Some(handle) = field.externref().flatten()
-                        && let Some(name) = super::principal::from_handle(&caller, handle)?
-                    {
-                        authorities.push(name);
+                    if let Some(handle) = field.externref().flatten() {
+                        let handle = handle.to_rooted(&mut caller)?;
+                        if let Some(name) = super::principal::from_handle(&caller, &handle)? {
+                            authorities.push(name);
+                        }
                     }
                 }
             }

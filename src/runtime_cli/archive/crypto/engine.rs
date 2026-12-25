@@ -1,5 +1,6 @@
 //! Nonblocking TLS records over Java NIO buffers.
 
+use crate::runtime_cli::archive::object::RootedGcExt as _;
 use crate::runtime_cli::MutexExt;
 use crate::runtime_cli::archive::object::{Payload as _, PayloadAllocator};
 
@@ -1110,7 +1111,7 @@ pub(super) fn java_names<'a, T>(
         .anyref()
         .flatten()
         .context("Java string characters")?
-        .as_array(&*caller)?
+        .rooted_array(&mut *caller)?
         .context("Java character array")?;
     let ty = empty.ty(&*caller)?;
     let string_allocator = PayloadAllocator::new(&mut *caller, ty);
@@ -1120,9 +1121,9 @@ pub(super) fn java_names<'a, T>(
         let value = PayloadAllocator::allocate(
             &mut *caller,
             &string_allocator,
-            &[Val::AnyRef(Some(chars.to_anyref()))],
+            &[Val::AnyRef(Some(chars.to_anyref().into()))],
         )?;
-        result.push(Val::AnyRef(Some(value.to_anyref())));
+        result.push(Val::AnyRef(Some(value.to_anyref().into())));
     }
     let ty = array.ty(&*caller)?;
     let array_allocator = ArrayRefPre::new(&mut *caller, ty);

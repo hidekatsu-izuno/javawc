@@ -1,5 +1,6 @@
 //! Resolve calls to builtin declarations for receivers crossing Wasm images.
 
+use crate::runtime_cli::archive::object::RootedGcExt as _;
 use std::{collections::HashMap, sync::Arc};
 
 use unjw::{
@@ -203,6 +204,7 @@ pub(super) fn bind<'m, T: 'static>(
             let guard = Func::new(&mut store, ty, move |mut caller, args, results| {
                 let mut receiver = 0;
                 if let Some(&object) = args[0].unwrap_anyref() {
+                    let object = object.to_rooted(&mut caller)?;
                     receiver = if open {
                         match array_classes::virtual_receiver(&mut caller, state, object, &key)? {
                             array_classes::VirtualReceiver::Unknown => 0,
@@ -241,9 +243,10 @@ pub(super) fn bind<'m, T: 'static>(
             call.dispatch.name == op.name && call.dispatch.descriptor == op.descriptor
         });
         let func = Func::new(&mut store, ty, move |mut caller, args, results| {
-            let object = *args[0]
+            let object = args[0]
                 .unwrap_anyref()
-                .context("missing builtin receiver")?;
+                .context("missing builtin receiver")?
+                .to_rooted(&mut caller)?;
             if let Some(slot) = loader_slot
                 && array_classes::call_loader(&mut caller, state, object, slot, args, results)?
             {
@@ -251,7 +254,7 @@ pub(super) fn bind<'m, T: 'static>(
             }
             if application {
                 let receiver = object
-                    .as_struct(&caller)?
+                    .rooted_struct(&mut caller)?
                     .context("invalid application receiver")?;
                 let id = linkage::receiver_id(&mut caller, state, receiver)?
                     .context("missing application receiver class")?;

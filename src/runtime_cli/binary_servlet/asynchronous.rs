@@ -1,5 +1,6 @@
 //! Parks asynchronous exchanges outside the Wasmtime store between callbacks.
 
+use crate::runtime_cli::archive::object::RootedGcExt as _;
 use std::{
     collections::VecDeque,
     future,
@@ -797,7 +798,7 @@ pub(super) fn take_throwable(
     let failure = field
         .anyref()
         .flatten()
-        .map(|failure| failure.as_eqref(&mut scope))
+        .map(|failure| failure.rooted_eqref(&mut scope))
         .transpose()?
         .flatten()
         .ok_or_else(|| wasmtime::Error::msg("missing Servlet throwable"))?;
@@ -1181,7 +1182,7 @@ fn dispatch_target(
 ) -> wasmtime::Result<i64> {
     let path = argument
         .map(|argument| {
-            let path = argument.to_anyref().unwrap_array(&*caller)?;
+            let path = argument.to_anyref().unwrap_rooted_array(&mut *caller)?;
             string(caller, &path)
         })
         .transpose()?;

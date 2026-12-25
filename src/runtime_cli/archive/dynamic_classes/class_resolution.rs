@@ -1,5 +1,6 @@
 //! Runtime resolution of class entries in an owner's constant pool.
 
+use crate::runtime_cli::archive::object::RootedGcExt as _;
 use std::sync::Arc;
 
 use unjw::java::JavaVersion;
@@ -117,7 +118,8 @@ impl<T: 'static> Query<T> {
                 if let Some(class) = self.cached(caller, id, index, release)? {
                     return Ok(class);
                 }
-                let throwable = exception.field(&mut *caller, 0)?;
+                let mut throwable = exception.field(&*caller, 0)?;
+                throwable.ensure_rooted(&mut *caller)?;
                 let mut classified = [Val::AnyRef(None)];
                 self.classify_error.call(
                     &mut *caller,
@@ -159,20 +161,21 @@ impl<T: 'static> Query<T> {
         load.call(
             &mut *caller,
             &[
-                Val::AnyRef(loader.map(|loader| loader.to_anyref())),
-                Val::AnyRef(Some(name.to_anyref())),
+                Val::AnyRef(loader.map(|loader| loader.to_anyref()).map(Into::into)),
+                Val::AnyRef(Some(name.to_anyref().into())),
             ],
             &mut found,
         )?;
+        found[0].ensure_rooted(&mut *caller)?;
         self.access.call(
             &mut *caller,
-            &[Val::AnyRef(Some(self.owner.to_anyref())), found[0]],
+            &[Val::AnyRef(Some(self.owner.to_anyref().into())), found[0]],
             &mut [],
         )?;
         found[0]
             .unwrap_anyref()
             .context("missing resolved class mirror")?
-            .as_struct(caller)?
+            .rooted_struct(caller)?
             .context("invalid resolved class mirror")
     }
 
@@ -192,7 +195,7 @@ impl<T: 'static> Query<T> {
                 .upgrade(&mut *caller)?
                 .map(|mirror| {
                     mirror
-                        .as_struct(&*caller)?
+                        .rooted_struct(&mut *caller)?
                         .context("invalid cached class mirror")
                 })
                 .transpose(),

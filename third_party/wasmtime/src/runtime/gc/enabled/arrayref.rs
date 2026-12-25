@@ -10,7 +10,7 @@ use crate::{
     ArrayType, AsContext, AsContextMut, EqRef, GcHeapOutOfMemory, GcRefImpl, GcRootIndex, HeapType,
     OwnedRooted, RefType, Rooted, Val, ValRaw, ValType, WasmTy, bail_bug,
     prelude::*,
-    store::{AutoAssertNoGc, StoreContextMut, StoreOpaque},
+    store::{AutoAssertNoGc, StoreContext, StoreOpaque},
 };
 use core::mem::{self, MaybeUninit};
 use wasmtime_environ::{GcArrayLayout, VMGcKind, VMSharedTypeIndex};
@@ -320,7 +320,7 @@ macro_rules! numeric_range {
                 self.numeric_range(&store, start, src.len(), true, $storage)?;
             let bytes = store
                 .require_gc_store_mut()?
-                .gc_object_data(array.as_gc_ref())?
+                .gc_object_data_mut(array.as_gc_ref())?
                 .slice_mut(offset, size)?;
             let (words, tail) = bytes.as_chunks_mut::<{ mem::size_of::<$ty>() }>();
             debug_assert!(tail.is_empty() && words.len() == src.len());
@@ -351,6 +351,10 @@ impl ArrayRef {
     ///
     /// If the given `elem` value's type does not match the `allocator`'s array
     /// type's element type, an error is returned.
+    ///
+    /// If the `elem` value holds a GC reference that is not rooted, an error is
+    /// returned, since allocating may collect garbage; see
+    /// [`Val::ensure_rooted`].
     ///
     /// If the allocation cannot be satisfied because the GC heap is currently
     /// out of memory, then a [`GcHeapOutOfMemory<()>`][crate::GcHeapOutOfMemory]
@@ -404,6 +408,10 @@ impl ArrayRef {
     /// If the given `elem` value's type does not match the `allocator`'s array
     /// type's element type, an error is returned.
     ///
+    /// If the `elem` value holds a GC reference that is not rooted, an error is
+    /// returned, since allocating may collect garbage; see
+    /// [`Val::ensure_rooted`].
+    ///
     /// If the allocation cannot be satisfied because the GC heap is currently
     /// out of memory, then a [`GcHeapOutOfMemory<()>`][crate::GcHeapOutOfMemory]
     /// error is returned. The allocation might succeed on a second attempt if
@@ -444,6 +452,8 @@ impl ArrayRef {
         len: u32,
         asyncness: Asyncness,
     ) -> Result<Rooted<ArrayRef>> {
+        // Allocation may collect garbage, so the element must be rooted.
+        elem.validate_rooted().context("unrooted element value")?;
         store
             .retry_after_gc_async(limiter, (), asyncness, |store, ()| {
                 // Packed i8 fields store the low byte of an i32. A repeated
@@ -537,6 +547,10 @@ impl ArrayRef {
     /// If any of the `elems` values' type does not match the `allocator`'s
     /// array type's element type, an error is returned.
     ///
+    /// If any of the `elems` values holds a GC reference that is not rooted, an error is
+    /// returned, since allocating may collect garbage; see
+    /// [`Val::ensure_rooted`].
+    ///
     /// If the allocation cannot be satisfied because the GC heap is currently
     /// out of memory, then a [`GcHeapOutOfMemory<()>`][crate::GcHeapOutOfMemory]
     /// error is returned. The allocation might succeed on a second attempt if
@@ -591,6 +605,10 @@ impl ArrayRef {
     /// If any of the `elems` values' type does not match the `allocator`'s
     /// array type's element type, an error is returned.
     ///
+    /// If any of the `elems` values holds a GC reference that is not rooted, an error is
+    /// returned, since allocating may collect garbage; see
+    /// [`Val::ensure_rooted`].
+    ///
     /// If the allocation cannot be satisfied because the GC heap is currently
     /// out of memory, then a [`GcHeapOutOfMemory<()>`][crate::GcHeapOutOfMemory]
     /// error is returned. The allocation might succeed on a second attempt if
@@ -621,6 +639,10 @@ impl ArrayRef {
         elems: &[Val],
         asyncness: Asyncness,
     ) -> Result<Rooted<ArrayRef>> {
+        // Allocation may collect garbage, so the elements must be rooted.
+        for elem in elems {
+            elem.validate_rooted().context("unrooted element value")?;
+        }
         store
             .retry_after_gc_async(limiter, (), asyncness, |store, ()| {
                 Self::new_from_iter(store, allocator, elems.iter())
@@ -834,7 +856,7 @@ impl ArrayRef {
         match (|| {
             let dst = store
                 .require_gc_store_mut()?
-                .gc_object_data(arrayref.as_gc_ref())?
+                .gc_object_data_mut(arrayref.as_gc_ref())?
                 .slice_mut(layout.base_size, size)?;
             match elems {
                 PackedSlice::I8(bytes) | PackedSlice::IndexLe(bytes) => dst.copy_from_slice(bytes),
@@ -946,6 +968,111 @@ impl ArrayRef {
         Ok(read(&units))
     }
 
+    /// Read a packed numeric array range as raw little-endian bytes without
+    /// copying it. The store stays exclusively borrowed and GC is disabled for
+    /// the duration of the callback.
+    ///
+    /// Returns an error for an unrooted reference, mismatched element storage
+    /// type, or an out-of-bounds range. Panics for a reference associated with
+    /// another store.
+    pub fn with_numeric_bytes<R>(
+        &self,
+        mut store: impl AsContextMut,
+        start: u32,
+        len: usize,
+        expected: StorageType,
+        read: impl FnOnce(&[u8]) -> R,
+    ) -> Result<R> {
+        let store = AutoAssertNoGc::new(store.as_context_mut().0);
+        let (array, offset, size) = self.numeric_range(&store, start, len, false, expected)?;
+        let data = store
+            .require_gc_store()?
+            .gc_object_data(array.as_gc_ref())?;
+        Ok(read(data.slice(offset, size)?))
+    }
+
+    /// Read two packed numeric array ranges of the same storage type as raw
+    /// little-endian bytes simultaneously without copying either array.
+    /// The store stays exclusively borrowed and GC is disabled for the
+    /// duration of the callback.
+    ///
+    /// Returns an error for an unrooted reference, mismatched element storage
+    /// type, or an out-of-bounds range. Panics for a reference associated with
+    /// another store.
+    pub fn with_two_numeric_ranges<R>(
+        left: &Self,
+        left_start: u32,
+        left_len: usize,
+        right: &Self,
+        right_start: u32,
+        right_len: usize,
+        expected: StorageType,
+        mut store: impl AsContextMut,
+        read: impl FnOnce(&[u8], &[u8]) -> R,
+    ) -> Result<R> {
+        let store = AutoAssertNoGc::new(store.as_context_mut().0);
+        let (left_array, left_offset, left_size) =
+            left.numeric_range(&store, left_start, left_len, false, expected.clone())?;
+        let (right_array, right_offset, right_size) =
+            right.numeric_range(&store, right_start, right_len, false, expected)?;
+        let gc_store = store.require_gc_store()?;
+        let left_bytes = gc_store
+            .gc_object_data(left_array.as_gc_ref())?
+            .slice(left_offset, left_size)?;
+        let right_bytes = gc_store
+            .gc_object_data(right_array.as_gc_ref())?
+            .slice(right_offset, right_size)?;
+        Ok(read(left_bytes, right_bytes))
+    }
+
+    /// Copy raw little-endian bytes from a numeric array range into `dst`.
+    /// Checks the exact storage type, root, and bounds before copying.
+    pub fn copy_numeric_bytes_to_slice(
+        &self,
+        mut store: impl AsContextMut,
+        start: u32,
+        count: usize,
+        expected: StorageType,
+        dst: &mut [u8],
+    ) -> Result<()> {
+        let store = AutoAssertNoGc::new(store.as_context_mut().0);
+        let (array, offset, size) = self.numeric_range(&store, start, count, false, expected)?;
+        ensure!(
+            dst.len() == size as usize,
+            "destination byte slice length {} does not match range byte length {size}",
+            dst.len()
+        );
+        let bytes = store
+            .require_gc_store()?
+            .gc_object_data(array.as_gc_ref())?
+            .slice(offset, size)?;
+        dst.copy_from_slice(bytes);
+        Ok(())
+    }
+
+    /// Copy raw little-endian bytes from `src` into a mutable numeric array range.
+    /// Checks the exact storage type, root, mutability, and bounds before copying.
+    pub fn copy_numeric_bytes_from_slice(
+        &self,
+        mut store: impl AsContextMut,
+        start: u32,
+        count: usize,
+        expected: StorageType,
+        src: &[u8],
+    ) -> Result<()> {
+        let mut store = AutoAssertNoGc::new(store.as_context_mut().0);
+        let (array, offset, size) = self.numeric_range(&store, start, count, true, expected)?;
+        ensure!(
+            src.len() == size as usize,
+            "source byte slice length {} does not match range byte length {size}",
+            src.len()
+        );
+        store
+            .require_gc_store_mut()?
+            .gc_object_data_mut(array.as_gc_ref())?
+            .copy_from_slice(offset, src)
+    }
+
     /// Copy `src` into a mutable `i8` array range, starting at `start`.
     ///
     /// Returns an error for an unrooted reference, immutable or non-`i8`
@@ -961,7 +1088,7 @@ impl ArrayRef {
         let (array, offset, _) = self.numeric_range(&store, start, src.len(), true, StorageType::I8)?;
         store
             .require_gc_store_mut()?
-            .gc_object_data(array.as_gc_ref())?
+            .gc_object_data_mut(array.as_gc_ref())?
             .copy_from_slice(offset, src)
     }
 
@@ -1135,6 +1262,12 @@ impl ArrayRef {
     /// Note that `i8` and `i16` element values are zero-extended into
     /// `Val::I32(_)`s.
     ///
+    /// GC references are returned as unrooted references
+    /// ([`MaybeRooted::Unrooted`](crate::MaybeRooted::Unrooted)), valid until
+    /// the store's GC heap next changes; root them with
+    /// [`Val::ensure_rooted`] or [`Val::ensure_all_rooted`] to keep them for
+    /// longer.
+    ///
     /// # Errors
     ///
     /// Return an error if this reference has been unrooted.
@@ -1144,23 +1277,22 @@ impl ArrayRef {
     /// Panics if this reference is associated with a different store.
     pub fn elems<'a, T: 'static>(
         &'a self,
-        store: impl Into<StoreContextMut<'a, T>>,
+        store: impl Into<StoreContext<'a, T>>,
     ) -> Result<impl ExactSizeIterator<Item = Val> + 'a> {
         self._elems(store.into().0)
     }
 
     pub(crate) fn _elems<'a>(
         &'a self,
-        store: &'a mut StoreOpaque,
+        store: &'a StoreOpaque,
     ) -> Result<impl ExactSizeIterator<Item = Val> + 'a> {
         assert!(self.comes_from_same_store(store));
-        let store = AutoAssertNoGc::new(store);
 
-        let gc_ref = self.inner.try_gc_ref(&store)?;
+        let gc_ref = self.inner.try_gc_ref(store)?;
         let header = store.require_gc_store()?.header(gc_ref)?;
         debug_assert!(header.matches_kind(VMGcKind::ArrayRef));
 
-        let len = self._len(&store)?;
+        let len = self._len(store)?;
 
         return Ok(Elems {
             arrayref: self,
@@ -1169,14 +1301,14 @@ impl ArrayRef {
             len,
         });
 
-        struct Elems<'a, 'b> {
+        struct Elems<'a> {
             arrayref: &'a ArrayRef,
-            store: AutoAssertNoGc<'b>,
+            store: &'a StoreOpaque,
             index: u32,
             len: u32,
         }
 
-        impl Iterator for Elems<'_, '_> {
+        impl Iterator for Elems<'_> {
             type Item = Val;
 
             #[inline]
@@ -1187,7 +1319,7 @@ impl ArrayRef {
                     return None;
                 }
                 self.index += 1;
-                self.arrayref._get(&mut self.store, i).ok()
+                self.arrayref._get(self.store, i).ok()
             }
 
             #[inline]
@@ -1198,7 +1330,7 @@ impl ArrayRef {
             }
         }
 
-        impl ExactSizeIterator for Elems<'_, '_> {
+        impl ExactSizeIterator for Elems<'_> {
             #[inline]
             fn len(&self) -> usize {
                 let len = self.len - self.index;
@@ -1207,20 +1339,20 @@ impl ArrayRef {
         }
     }
 
-    fn header<'a>(&self, store: &'a AutoAssertNoGc<'_>) -> Result<&'a VMGcHeader> {
+    fn header<'a>(&self, store: &'a StoreOpaque) -> Result<&'a VMGcHeader> {
         assert!(self.comes_from_same_store(&store));
         let gc_ref = self.inner.try_gc_ref(store)?;
         Ok(store.require_gc_store()?.header(gc_ref)?)
     }
 
-    fn arrayref<'a>(&self, store: &'a AutoAssertNoGc<'_>) -> Result<&'a VMArrayRef> {
+    fn arrayref<'a>(&self, store: &'a StoreOpaque) -> Result<&'a VMArrayRef> {
         assert!(self.comes_from_same_store(&store));
         let gc_ref = self.inner.try_gc_ref(store)?;
         debug_assert!(self.header(store)?.matches_kind(VMGcKind::ArrayRef));
         Ok(gc_ref.as_arrayref_unchecked())
     }
 
-    pub(crate) fn layout(&self, store: &AutoAssertNoGc<'_>) -> Result<GcArrayLayout> {
+    pub(crate) fn layout(&self, store: &StoreOpaque) -> Result<GcArrayLayout> {
         assert!(self.comes_from_same_store(&store));
         let type_index = self.type_index(store)?;
         super::gc_array_layout(store.engine(), type_index)
@@ -1236,6 +1368,12 @@ impl ArrayRef {
     /// Note that `i8` and `i16` field values are zero-extended into
     /// `Val::I32(_)`s.
     ///
+    /// GC references are returned as unrooted references
+    /// ([`MaybeRooted::Unrooted`](crate::MaybeRooted::Unrooted)), valid until
+    /// the store's GC heap next changes; root them with
+    /// [`Val::ensure_rooted`] or [`Val::ensure_all_rooted`] to keep them for
+    /// longer.
+    ///
     /// # Errors
     ///
     /// Returns an `Err(_)` if the index is out of bounds or this reference has
@@ -1244,17 +1382,16 @@ impl ArrayRef {
     /// # Panics
     ///
     /// Panics if this reference is associated with a different store.
-    pub fn get(&self, mut store: impl AsContextMut, index: u32) -> Result<Val> {
-        let mut store = AutoAssertNoGc::new(store.as_context_mut().0);
-        self._get(&mut store, index)
+    pub fn get(&self, store: impl AsContext, index: u32) -> Result<Val> {
+        self._get(store.as_context().0, index)
     }
 
-    pub(crate) fn _get(&self, store: &mut AutoAssertNoGc<'_>, index: u32) -> Result<Val> {
+    pub(crate) fn _get(&self, store: &StoreOpaque, index: u32) -> Result<Val> {
         assert!(
             self.comes_from_same_store(store),
             "attempted to use an array with the wrong store",
         );
-        let arrayref = self.arrayref(store)?.unchecked_copy();
+        let arrayref = self.arrayref(store)?;
         let field_ty = self.field_ty(store)?;
         let layout = self.layout(store)?;
         let len = arrayref.len(store)?;
@@ -1297,6 +1434,9 @@ impl ArrayRef {
             value.comes_from_same_store(store),
             "attempted to use a value with the wrong store",
         );
+        value
+            .validate_rooted()
+            .with_context(|| format!("cannot set element {index}: unrooted value"))?;
 
         let mut store = AutoAssertNoGc::new(store);
 
@@ -1341,7 +1481,7 @@ impl ArrayRef {
         store: &mut AutoAssertNoGc<'_>,
         gc_ref: VMGcRef,
     ) -> Rooted<Self> {
-        debug_assert!(gc_ref.is_arrayref(&*store.unwrap_gc_store().gc_heap));
+        debug_assert!(gc_ref.is_arrayref(&**store.unwrap_gc_store().gc_heap.get()));
         Rooted::new(store, gc_ref)
     }
 }
@@ -1392,7 +1532,7 @@ unsafe impl WasmTy for Rooted<ArrayRef> {
         self.wasm_ty_store(store, ptr, ValRaw::anyref)
     }
 
-    unsafe fn load(store: &mut AutoAssertNoGc<'_>, ptr: &ValRaw) -> Self {
+    unsafe fn load(store: &mut AutoAssertNoGc<'_>, ptr: &ValRaw) -> Result<Self> {
         Self::wasm_ty_load(store, ptr.get_anyref(), ArrayRef::from_cloned_gc_ref)
     }
 }
@@ -1436,7 +1576,7 @@ unsafe impl WasmTy for Option<Rooted<ArrayRef>> {
         <Rooted<ArrayRef>>::wasm_ty_option_store(self, store, ptr, ValRaw::anyref)
     }
 
-    unsafe fn load(store: &mut AutoAssertNoGc<'_>, ptr: &ValRaw) -> Self {
+    unsafe fn load(store: &mut AutoAssertNoGc<'_>, ptr: &ValRaw) -> Result<Self> {
         <Rooted<ArrayRef>>::wasm_ty_option_load(
             store,
             ptr.get_anyref(),
@@ -1491,7 +1631,7 @@ unsafe impl WasmTy for OwnedRooted<ArrayRef> {
         self.wasm_ty_store(store, ptr, ValRaw::anyref)
     }
 
-    unsafe fn load(store: &mut AutoAssertNoGc<'_>, ptr: &ValRaw) -> Self {
+    unsafe fn load(store: &mut AutoAssertNoGc<'_>, ptr: &ValRaw) -> Result<Self> {
         Self::wasm_ty_load(store, ptr.get_anyref(), ArrayRef::from_cloned_gc_ref)
     }
 }
@@ -1536,7 +1676,7 @@ unsafe impl WasmTy for Option<OwnedRooted<ArrayRef>> {
         <OwnedRooted<ArrayRef>>::wasm_ty_option_store(self, store, ptr, ValRaw::anyref)
     }
 
-    unsafe fn load(store: &mut AutoAssertNoGc<'_>, ptr: &ValRaw) -> Self {
+    unsafe fn load(store: &mut AutoAssertNoGc<'_>, ptr: &ValRaw) -> Result<Self> {
         <OwnedRooted<ArrayRef>>::wasm_ty_option_load(
             store,
             ptr.get_anyref(),

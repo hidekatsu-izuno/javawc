@@ -379,7 +379,7 @@ fn finish_file_open(host: &mut Host, fd: i32) {
         if host.files_before_open.contains(&id) {
             return None;
         }
-        let Descriptor::File(file) = value.downcast_ref::<Descriptor>()? else {
+        let Descriptor::File(file) = value.entry().downcast_ref::<Descriptor>()? else {
             return None;
         };
         Some((id, Arc::downgrade(&file.file)))

@@ -1,5 +1,6 @@
 //! Class mirrors for runtime-defined Java objects and arrays.
 
+use crate::runtime_cli::archive::object::RootedGcExt as _;
 mod hierarchy;
 mod module_packages;
 mod proxies;
@@ -232,10 +233,12 @@ pub(super) fn register_loader<T>(
                     .copied();
                 if let Some(global) = global
                     && let Some(&shared) = global.get(&mut *caller).unwrap_anyref()
-                    && !Rooted::ref_eq(&*caller, &object, &shared)?
                 {
-                    record_transfer(caller, runtime, classifier, &Val::AnyRef(Some(shared)))?;
-                    attach_loader(caller, runtime, shared, ResourceReceiver::Loader, image)?;
+                    let shared = shared.to_rooted(&mut *caller)?;
+                    if !Rooted::ref_eq(&*caller, &object, &shared)? {
+                        record_transfer(caller, runtime, classifier, &Val::from(shared))?;
+                        attach_loader(caller, runtime, shared, ResourceReceiver::Loader, image)?;
+                    }
                 }
             }
         }
@@ -243,7 +246,7 @@ pub(super) fn register_loader<T>(
     // A later image may see the loader only through a Class mirror. Preserve
     // custom subtypes even if no loader callbacks are exported.
     if custom || has_callbacks {
-        record_transfer(caller, runtime, classifier, &Val::AnyRef(Some(object)))?;
+        record_transfer(caller, runtime, classifier, &Val::AnyRef(Some(object.into())))?;
     }
     // Lookup.defineClass and defineHiddenClass use the anchor's existing
     // loader, which may be the system or Spring Boot application loader.
@@ -311,6 +314,7 @@ pub(super) fn call_loader<T>(
     if let Some(receiver) = LOADER_CALLBACKS[slot].result
         && let Some(&value) = results[0].unwrap_anyref()
     {
+        let value = value.to_rooted(&mut *caller)?;
         attach_loader(caller, runtime, value, receiver, image)?;
     }
     Ok(true)
@@ -479,12 +483,12 @@ fn classify_object<T>(
 ) -> Result<Rooted<StructRef>> {
     let mut result = [Val::AnyRef(None)];
     classify
-        .call(&mut *caller, &[Val::AnyRef(Some(value))], &mut result)
+        .call(&mut *caller, &[Val::AnyRef(Some(value.into()))], &mut result)
         .context("resolving a transferred object's Java class")?;
     result[0]
         .unwrap_anyref()
         .context("missing transferred object's class mirror")?
-        .as_struct(&*caller)?
+        .rooted_struct(&mut *caller)?
         .context("invalid transferred object's class mirror")
 }
 
@@ -512,7 +516,7 @@ fn classify_transfer<T>(
         .classifiers
         .entry(key)
         .or_insert(classify);
-    let Some(object) = value.as_struct(&*caller)? else {
+    let Some(object) = value.rooted_struct(&mut *caller)? else {
         return Ok(local);
     };
     let ty = object.ty(&*caller)?;
@@ -558,7 +562,11 @@ pub(super) fn record_transfer<T>(
     classify: Func,
     value: &Val,
 ) -> Result<()> {
-    let mut reference = value.anyref().flatten().copied();
+    let mut reference = value
+        .anyref()
+        .flatten()
+        .map(|r| r.to_rooted(&mut *caller))
+        .transpose()?;
     while let Some(value) = reference {
         if with_classes(caller, runtime, |classes, caller| {
             classes.lookup(caller, value)
@@ -573,7 +581,7 @@ pub(super) fn record_transfer<T>(
             .unwrap_i32();
         let origin = if (PROXY_MIRROR_BASE..SHARED_MIRROR_BASE).contains(&id) {
             let proxy = value
-                .as_struct(&*caller)?
+                .rooted_struct(&mut *caller)?
                 .context("invalid transferred proxy")?;
             let origin = proxy.payload_field(&mut *caller, PROXY_ORIGIN as usize)?;
             Some(
@@ -581,7 +589,7 @@ pub(super) fn record_transfer<T>(
                     .anyref()
                     .flatten()
                     .context("missing proxy dispatch origin")?
-                    .as_struct(&*caller)?
+                    .rooted_struct(&mut *caller)?
                     .context("invalid proxy dispatch origin")?,
             )
         } else {
@@ -606,10 +614,14 @@ pub(super) fn record_transfer<T>(
         // The receiving image can retrieve the handler through the Proxy API.
         // Record its origin while the source image can still classify it.
         let proxy = value
-            .as_struct(&*caller)?
+            .rooted_struct(&mut *caller)?
             .context("invalid transferred proxy")?;
         let handler = proxy.payload_field(&mut *caller, 0)?;
-        reference = handler.anyref().flatten().copied();
+        reference = handler
+            .anyref()
+            .flatten()
+            .map(|r| r.to_rooted(&mut *caller))
+            .transpose()?;
     }
     Ok(())
 }
@@ -674,14 +686,25 @@ fn call_guest<T>(
     arguments: &[Val],
     results: &mut [Val],
 ) -> Result<()> {
-    let Some(&flag) = runtime(caller.data_mut()).builtin_globals.get(THREAD_CALLBACK) else {
-        return function.call(&mut *caller, arguments, results);
-    };
-    let previous = flag.get(&mut *caller);
-    flag.set(&mut *caller, Val::I32(1))?;
-    let outcome = function.call(&mut *caller, arguments, results);
-    flag.set(&mut *caller, previous)?;
-    outcome
+    if let Some(&flag) = runtime(caller.data_mut())
+        .builtin_globals
+        .get(THREAD_CALLBACK)
+    {
+        let previous = flag.get(&mut *caller);
+        flag.set(&mut *caller, Val::I32(1))?;
+        let outcome = function.call(&mut *caller, arguments, results);
+        let rooted = if outcome.is_ok() {
+            Val::ensure_all_rooted(&mut *caller, results)
+        } else {
+            Ok(())
+        };
+        flag.set(&mut *caller, previous)?;
+        outcome?;
+        rooted
+    } else {
+        function.call(&mut *caller, arguments, results)?;
+        Val::ensure_all_rooted(&mut *caller, results)
+    }
 }
 
 fn call_classified<T>(
@@ -716,7 +739,8 @@ fn call_classified<T>(
                 .as_context_mut()
                 .take_pending_exception()
                 .context("missing exception from a Java call")?;
-            if let Ok(value) = exception.field(&mut *caller, 0) {
+            if let Ok(mut value) = exception.field(&*caller, 0) {
+                value.ensure_rooted(&mut *caller)?;
                 record_transfer(caller, runtime, classify, &value)?;
             }
             return caller.as_context_mut().throw(exception);
@@ -748,6 +772,7 @@ pub(super) fn bind_synthetic_calls<'m, T: 'static>(
         let probe = import.module() == SYNTHETIC_PROBE_MODULE;
         let function = Func::new(&mut store, ty, move |mut caller, args, results| {
             let method = if let Some(&object) = args[0].unwrap_anyref() {
+                let object = object.to_rooted(&mut caller)?;
                 with_classes(&mut caller, runtime, |classes, caller| {
                     let Some(entry) = classes.entry(caller, object)? else {
                         return Ok(None);
@@ -835,7 +860,7 @@ pub(super) fn link<T: 'static>(
               function: Option<Func>| {
             let label = super::dynamic_classes::string_units(
                 &mut caller,
-                Val::AnyRef(label.map(|value| value.to_anyref())),
+                Val::AnyRef(label.map(|value| value.to_anyref()).map(Into::into)),
             )?
             .context("missing synthetic method name")?;
             let label = String::from_utf16(&label).context("invalid synthetic method name")?;
@@ -864,7 +889,7 @@ pub(super) fn link<T: 'static>(
                 &mut caller,
                 runtime,
                 classify,
-                &Val::AnyRef(Some(object.to_anyref())),
+                &Val::AnyRef(Some(object.to_anyref().into())),
             )
         },
     )?;
@@ -892,7 +917,7 @@ pub(super) fn link<T: 'static>(
                     &mut caller,
                     runtime,
                     classify,
-                    &Val::AnyRef(Some(current.to_anyref())),
+                    &Val::AnyRef(Some(current.to_anyref().into())),
                 )?;
                 seen.push(current);
                 stream = delegate.call(&mut caller, Some(current))?;
@@ -933,7 +958,7 @@ pub(super) fn link<T: 'static>(
                         && Rooted::ref_eq(&*caller, &map, &candidate)?
                         && let Some(value) = view.upgrade(&mut *caller)?
                     {
-                        return value.as_struct(&*caller);
+                        return value.rooted_struct(&mut *caller);
                     }
                 }
                 if let Some(view) = new {
@@ -975,7 +1000,7 @@ pub(super) fn link<T: 'static>(
                 .upgrade(&mut caller)?
                 .context("missing defining class mirror")?;
             let mirror = mirror
-                .as_struct(&caller)?
+                .rooted_struct(&mut caller)?
                 .context("invalid defining class mirror")?;
             with_classes(&mut caller, runtime, |classes, caller| {
                 classes.register(caller, object.to_anyref(), mirror, None)
@@ -1008,13 +1033,14 @@ pub(super) fn link<T: 'static>(
               class: Rooted<StructRef>,
               interfaces: Rooted<ArrayRef>,
               flags: i32| {
-            let interfaces: Vec<_> = interfaces.elems(&mut caller)?.collect();
+            let interfaces = super::object::rooted_elems(&interfaces, &mut caller)?;
             let mut parents = Vec::with_capacity(interfaces.len());
             for interface in interfaces {
                 let interface = interface
                     .unwrap_anyref()
-                    .context("missing class interface")?;
-                parents.push(WeakGcRef::new(&mut caller, *interface)?);
+                    .context("missing class interface")?
+                    .to_rooted(&mut caller)?;
+                parents.push(WeakGcRef::new(&mut caller, interface)?);
             }
             register_hierarchy(&mut caller, runtime, class, parents, flags)
         },
@@ -1034,8 +1060,8 @@ pub(super) fn link<T: 'static>(
                         .map(|value| {
                             value
                                 .unwrap_anyref()
-                                .copied()
-                                .context("missing proxy interface")
+                                .context("missing proxy interface")?
+                                .to_rooted(&mut *caller)
                         })
                         .collect::<Result<Vec<_>>>()?;
                     classes.proxies.intern(
@@ -1105,7 +1131,7 @@ pub(super) fn link<T: 'static>(
                         .context("missing proxy declarations array")?;
                     Ok(Some(
                         result
-                            .as_array(&caller)?
+                            .rooted_array(&mut caller)?
                             .context("invalid proxy declarations array")?,
                     ))
                 }

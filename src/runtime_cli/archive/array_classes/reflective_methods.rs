@@ -1,5 +1,6 @@
 //! Finds the origin of Java reflection objects sent between Wasm instances.
 
+use crate::runtime_cli::archive::object::RootedGcExt as _;
 use std::{collections::HashMap, mem};
 
 use unjw::wasm::archive_runtime::{
@@ -219,7 +220,7 @@ pub(super) fn link<T: 'static>(linker: &mut Linker<T>, runtime: Runtime<T>) -> R
                     metadata
                         .invocation_details(caller, method)?
                         .with_context(|| format!("missing linked {member} metadata"))?
-                        .as_array(caller)?
+                        .rooted_array(caller)?
                         .with_context(|| format!("invalid linked {member} metadata"))
                 };
                 let resolved = if matches!(
@@ -234,7 +235,7 @@ pub(super) fn link<T: 'static>(linker: &mut Linker<T>, runtime: Runtime<T>) -> R
                                 read_query(&mut caller, runtime, method, None, query, None)?
                                     .and_then(|(_, value)| value)
                                     .context("missing linked constructor metadata")?;
-                            Ok::<_, wasmtime::Error>(Val::AnyRef(Some(value.to_anyref())))
+                            Ok::<_, wasmtime::Error>(Val::AnyRef(Some(value.to_anyref().into())))
                         };
                         [
                             Val::AnyRef(None),
@@ -243,9 +244,8 @@ pub(super) fn link<T: 'static>(linker: &mut Linker<T>, runtime: Runtime<T>) -> R
                             read(Query::Owner)?,
                         ]
                     } else {
-                        details(&mut caller)?
-                            .elems(&mut caller)?
-                            .collect::<Vec<_>>()
+                        let details = details(&mut caller)?;
+                        crate::runtime_cli::archive::object::rooted_elems(&details, &mut caller)?
                             .try_into()
                             .ok()
                             .context("invalid linked method details")?
@@ -277,7 +277,7 @@ pub(super) fn link<T: 'static>(linker: &mut Linker<T>, runtime: Runtime<T>) -> R
                     || AnyRef::from_i31(&mut caller, I31::wrapping_u32(0)),
                     |method| method.to_anyref(),
                 );
-                resolved.as_eqref(&mut caller)
+                resolved.rooted_eqref(&mut caller)
             },
         )?;
     }
@@ -326,15 +326,15 @@ pub(super) fn link<T: 'static>(linker: &mut Linker<T>, runtime: Runtime<T>) -> R
                 classifier,
                 function,
                 &[
-                    Val::AnyRef(Some(field.to_anyref())),
-                    Val::AnyRef(receiver.map(|receiver| receiver.to_anyref())),
+                    Val::AnyRef(Some(field.to_anyref().into())),
+                    Val::AnyRef(receiver.map(|receiver| receiver.to_anyref()).map(Into::into)),
                     Val::I32(operation),
-                    Val::AnyRef(value.map(|value| value.to_anyref())),
+                    Val::AnyRef(value.map(|value| value.to_anyref()).map(Into::into)),
                 ],
                 &mut result,
             )?;
             match result[0].anyref().flatten() {
-                Some(value) => value.as_eqref(&mut caller),
+                Some(value) => value.rooted_eqref(&mut caller),
                 None => Ok(None),
             }
         },
@@ -376,13 +376,13 @@ pub(super) fn link<T: 'static>(linker: &mut Linker<T>, runtime: Runtime<T>) -> R
                 ) => adapter,
                 _ => return Ok((0, None)),
             };
-            let receiver = Val::AnyRef(receiver.map(|receiver| receiver.to_anyref()));
+            let receiver = Val::AnyRef(receiver.map(|receiver| receiver.to_anyref()).map(Into::into));
             let check = check.context("missing proxy reflection access check")?;
             check.call(
                 &mut caller,
                 &[
-                    Val::AnyRef(Some(method.to_anyref())),
-                    Val::AnyRef(Some(source.to_anyref())),
+                    Val::AnyRef(Some(method.to_anyref().into())),
+                    Val::AnyRef(Some(source.to_anyref().into())),
                     receiver,
                 ],
                 &mut [],
@@ -390,7 +390,7 @@ pub(super) fn link<T: 'static>(linker: &mut Linker<T>, runtime: Runtime<T>) -> R
             if let Some(classify) = object_classifier(&mut caller) {
                 record_transfer(&mut caller, runtime, classify, &receiver)?;
                 if let Some(arguments) = arguments {
-                    let elements: Vec<_> = arguments.elems(&mut caller)?.collect();
+                    let elements: Vec<_> = crate::runtime_cli::archive::object::rooted_elems(&arguments, &mut caller)?;
                     for value in elements {
                         record_transfer(&mut caller, runtime, classify, &value)?;
                     }
@@ -404,14 +404,14 @@ pub(super) fn link<T: 'static>(linker: &mut Linker<T>, runtime: Runtime<T>) -> R
                 adapter.function,
                 &[
                     receiver,
-                    Val::AnyRef(arguments.map(|arguments| arguments.to_anyref())),
+                    Val::AnyRef(arguments.map(|arguments| arguments.to_anyref()).map(Into::into)),
                 ],
                 &mut result,
             )?;
             let value = result[0]
                 .anyref()
                 .flatten()
-                .map(|value| value.as_eqref(&mut caller))
+                .map(|value| value.rooted_eqref(&mut caller))
                 .transpose()?
                 .flatten();
             Ok((1, value))
@@ -456,7 +456,7 @@ fn read_query<T>(
     if query.scalar() {
         let carrier = value
             .context("missing method metadata number")?
-            .as_array(&mut *caller)?
+            .rooted_array(&mut *caller)?
             .context("invalid method metadata number")?;
         Ok(Some((carrier.get(&mut *caller, 0)?.unwrap_i32(), None)))
     } else {
@@ -473,13 +473,13 @@ pub(in crate::runtime_cli::archive) fn dispatch_metadata<T>(
     results: &mut [Val],
 ) -> Result<bool> {
     let method = object
-        .as_struct(&*caller)?
+        .rooted_struct(&mut *caller)?
         .context("invalid linked method receiver")?;
     let operand = if query.has_operand() {
         args[1]
             .anyref()
             .flatten()
-            .map(|value| value.as_eqref(&mut *caller))
+            .map(|value| value.rooted_eqref(&mut *caller))
             .transpose()?
             .flatten()
     } else {
@@ -492,7 +492,7 @@ pub(in crate::runtime_cli::archive) fn dispatch_metadata<T>(
     results[0] = if query.scalar() {
         Val::I32(number)
     } else {
-        Val::AnyRef(reference.map(|value| value.to_anyref()))
+        Val::AnyRef(reference.map(|value| value.to_anyref()).map(Into::into))
     };
     Ok(true)
 }

@@ -1,5 +1,6 @@
 //! TLS callbacks dispatched on the Wasmtime store that owns the Java managers.
 
+use crate::runtime_cli::archive::object::RootedGcExt as _;
 use crate::runtime_cli::MutexExt;
 use crate::runtime_cli::archive::object::Payload as _;
 
@@ -287,10 +288,10 @@ fn run<T: 'static>(
                 (Some(client.to_eqref()), Some(chars.to_eqref()), port),
             )?
             .context("missing HTTP TLS engine")?
-            .as_struct(&*store)?
+            .rooted_struct(&mut *store)?
             .context("invalid HTTP TLS engine")?;
         let handle = engine.reference(&mut *store)?;
-        object.set_payload_field(&mut *store, 0, Val::ExternRef(Some(handle)))?;
+        object.set_payload_field(&mut *store, 0, Val::ExternRef(Some(handle.into())))?;
         let root = object.to_owned_rooted(&mut *store)?;
         if let Some(request) = runtime(store.data_mut()).handshakes.requests.get_mut(&id) {
             request.engine = Some((engine.identity(), root));
@@ -319,7 +320,7 @@ fn run<T: 'static>(
                 .anyref()
                 .flatten()
                 .context("missing HTTP TLS throwable")?
-                .as_struct(&*store)?
+                .rooted_struct(&mut *store)?
                 .context("invalid HTTP TLS throwable")?
                 .to_owned_rooted(&mut *store)?;
             if let Some(request) = runtime(store.data_mut()).handshakes.requests.get_mut(&id) {

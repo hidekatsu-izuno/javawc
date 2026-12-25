@@ -1,5 +1,6 @@
 //! A live HTTP response whose subscriber runs on the owning Wasmtime store.
 
+use crate::runtime_cli::archive::object::RootedGcExt as _;
 use crate::runtime_cli::MutexExt;
 use crate::runtime_cli::archive::object::Payload as _;
 
@@ -684,7 +685,7 @@ fn callback_error<T>(store: &mut StoreContextMut<'_, T>, result: Result<()>) -> 
                 .anyref()
                 .flatten()
                 .context("missing Java response throwable")?
-                .as_eqref(store)
+                .rooted_eqref(store)
         }
         Err(error) => Err(error),
     }

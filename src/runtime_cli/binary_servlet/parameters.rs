@@ -1,5 +1,6 @@
 //! Lazy request parameter parsing over the active Servlet body stream.
 
+use crate::runtime_cli::archive::object::RootedGcExt as _;
 use std::{
     borrow::Cow,
     sync::{Arc, OnceLock},
@@ -755,8 +756,11 @@ fn map_pairs(
                     let previous = old
                         .unwrap_anyref()
                         .expect("parameter array")
-                        .unwrap_array(&*caller)?;
-                    data.extend(previous.elems(&mut *caller)?);
+                        .unwrap_rooted_array(&mut *caller)?;
+                    data.extend(crate::runtime_cli::archive::object::rooted_elems(
+                        &previous,
+                        &mut *caller,
+                    )?);
                     (
                         entries[pos].clone(),
                         ArrayRef::new_fixed(&mut *caller, strings, &data)?,
@@ -777,7 +781,8 @@ fn map_pairs(
         if layers.len() == 1 {
             return Ok(array);
         }
-        let mut fields = array.elems(&mut *caller)?;
+        let mut fields =
+            crate::runtime_cli::archive::object::rooted_elems(&array, &mut *caller)?.into_iter();
         for name in parsed.values.keys() {
             let key = fields.next().expect("cached parameter key");
             let array = fields.next().expect("cached parameter values");

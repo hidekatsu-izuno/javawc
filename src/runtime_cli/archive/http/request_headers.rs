@@ -1,5 +1,6 @@
 //! Validation and wire formatting for Java HttpRequest headers.
 
+use crate::runtime_cli::archive::object::RootedGcExt as _;
 use hyper::{
     Request,
     header::{self, HeaderName, HeaderValue},
@@ -123,10 +124,10 @@ pub(super) fn copy_headers(
     };
     // Before map() the cache contains the sorted snapshot itself.
     // Afterwards the same array is held by the read-only map's delegate.
-    let entries = if let Some(entries) = view.as_array(caller.as_context())? {
+    let entries = if let Some(entries) = view.rooted_array(caller.as_context_mut())? {
         entries
     } else {
-        let map = view.as_struct(caller.as_context())?.context("invalid header map")?;
+        let map = view.rooted_struct(caller.as_context_mut())?.context("invalid header map")?;
         let delegate = super::struct_field(caller, &map, 0)?;
         array_field(&mut *caller, &delegate, 1)?
     };
@@ -175,11 +176,11 @@ fn string_pairs(
     caller: &mut impl AsContextMut,
     fields: &GuestArray,
 ) -> Result<Vec<(Rooted<StructRef>, Rooted<StructRef>)>> {
-    let entries: Vec<_> = fields.elems(caller.as_context_mut())?.collect();
+    let entries = crate::runtime_cli::archive::object::rooted_elems(fields, caller.as_context_mut())?;
     wasmtime::ensure!(entries.len() % 2 == 0, "incomplete request header");
-    let object = |value: &Val| {
+    let mut object = |value: &Val| {
         value.anyref().flatten().context("missing request header")?
-            .as_struct(caller.as_context())?.context("invalid request header")
+            .rooted_struct(caller.as_context_mut())?.context("invalid request header")
     };
     entries.chunks_exact(2).map(|pair| Ok((object(&pair[0])?, object(&pair[1])?))).collect()
 }

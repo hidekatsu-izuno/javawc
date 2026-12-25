@@ -1,5 +1,6 @@
 //! Platform OpenSSL state owned by guest Java cryptography objects.
 
+use crate::runtime_cli::archive::object::RootedGcExt as _;
 use crate::runtime_cli::MutexExt;
 use crate::runtime_cli::archive::object::Payload as _;
 
@@ -52,14 +53,14 @@ pub(super) fn strings<T>(
                 return Ok(None);
             };
             let value = value
-                .as_struct(&*caller)?
+                .rooted_struct(&mut *caller)?
                 .context("expected a Java string")?;
             let field = value.payload_field(&mut *caller, 0)?;
             let units = field
                 .anyref()
                 .flatten()
                 .context("Java string storage")?
-                .as_array(&*caller)?
+                .rooted_array(&mut *caller)?
                 .context("Java string character array")?;
             string(caller, &units).map(Some)
         })

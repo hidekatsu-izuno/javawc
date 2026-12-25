@@ -83,13 +83,13 @@ pub(super) fn link<T: 'static>(
         MODULE,
         Import::RunJavadoc.name(),
         move |mut c: Caller<'_, T>, args: GuestArray, release: i32, chars: GuestArray| {
-            let entries = args.elems(&mut c)?.collect::<Vec<_>>();
+            let entries = crate::runtime_cli::archive::object::rooted_elems(&args, &mut c)?;
             let mut options = Vec::new();
             for arg in entries {
                 let text = arg
                     .unwrap_anyref()
                     .context("missing documentation option")?
-                    .unwrap_array(&c)?;
+                    .unwrap_rooted_array(&mut c)?;
                 options.push(String::from_utf16_lossy(&units(&mut c, &text)?));
             }
             match generate(

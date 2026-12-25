@@ -1,5 +1,6 @@
 //! Copy the selected locale’s legacy date symbols into the guest object.
 
+use crate::runtime_cli::archive::object::RootedGcExt as _;
 use unjw::wasm::archive_runtime::{Import, MODULE, zoned_date_time as abi};
 use wasmtime::{ArrayRef, ArrayRefPre, Caller, Linker, Result, Val};
 
@@ -20,7 +21,7 @@ fn strings<T>(c: &mut Caller<'_, T>, row: Val) -> Result<Vec<String>> {
     let Some(row) = row.anyref().flatten() else {
         return Ok(vec![]);
     };
-    let row = row.as_array(&*c)?.expect("symbol array");
+    let row = row.rooted_array(&mut *c)?.expect("symbol array");
     let mut labels = Vec::new();
     for i in 0..row.len(&*c)? {
         let text = row.get(&mut *c, i)?;
@@ -100,7 +101,7 @@ pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
             }
             let table = symbols.payload_field(&mut caller, 7)?;
             if let Some(table) = table.anyref().flatten() {
-                let rows = table.as_array(&caller)?.expect("zone rows");
+                let rows = table.rooted_array(&mut caller)?.expect("zone rows");
                 for i in 0..rows.len(&caller)? {
                     let row = rows.get(&mut caller, i)?;
                     custom.zones.push(strings(&mut caller, row)?);
@@ -147,7 +148,7 @@ pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
                     )?);
                 }
                 let row = ArrayRef::new_fixed(&mut caller, &row, &cells)?;
-                rows.push(Val::AnyRef(Some(row.to_anyref())));
+                rows.push(Val::AnyRef(Some(row.to_anyref().into())));
             }
             ArrayRef::new_fixed(&mut caller, &table, &rows)
         },
@@ -224,15 +225,15 @@ pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
                     let text = PayloadAllocator::allocate(
                         &mut caller,
                         &string,
-                        &[Val::AnyRef(Some(characters.to_anyref()))],
+                        &[Val::AnyRef(Some(characters.to_anyref().into()))],
                     )?;
-                    values.push(Val::AnyRef(Some(text.to_anyref())));
+                    values.push(Val::AnyRef(Some(text.to_anyref().into())));
                 }
                 let names = ArrayRef::new_fixed(&mut caller, &array, &values)?;
                 target.set_payload_field(
                     &mut caller,
                     index,
-                    Val::AnyRef(Some(names.to_anyref())),
+                    Val::AnyRef(Some(names.to_anyref().into())),
                 )?;
             }
             Ok(())

@@ -1,5 +1,6 @@
 //! Nest attributes and their resolution against the defining loader.
 
+use crate::runtime_cli::archive::object::RootedGcExt as _;
 use std::collections::HashMap;
 
 use unjw::wasm::{
@@ -63,12 +64,12 @@ pub(super) fn link<T: 'static>(linker: &mut Linker<T>, state: State<T>) -> Resul
               members: GuestArray| {
             let host = host.map(|name| text(&mut caller, name)).transpose()?;
             let mut names = Vec::new();
-            let members: Vec<_> = members.elems(&mut caller)?.collect();
+            let members: Vec<_> = crate::runtime_cli::archive::object::rooted_elems(&members, &mut caller)?;
             for member in members {
                 let name = member
                     .unwrap_anyref()
                     .context("missing nest member name")?
-                    .as_array(&caller)?
+                    .rooted_array(&mut caller)?
                     .context("invalid nest member name")?;
                 names.push(text(&mut caller, name)?);
             }
@@ -118,7 +119,7 @@ pub(super) fn link<T: 'static>(linker: &mut Linker<T>, state: State<T>) -> Resul
               strict: i32| {
             let load = load.context("missing nest loader")?;
             let host = nest_host(&mut caller, state, class, load, &chars)?;
-            let mut members = vec![Val::AnyRef(Some(host.to_anyref()))];
+            let mut members = vec![Val::AnyRef(Some(host.to_anyref().into()))];
             if let Some(attributes) = attributes(&mut caller, state, host, load)? {
                 for name in &attributes.members {
                     let member = match load_type(&mut caller, &attributes, name, &chars) {
@@ -131,7 +132,7 @@ pub(super) fn link<T: 'static>(linker: &mut Linker<T>, state: State<T>) -> Resul
                     };
                     let member_host = nest_host(&mut caller, state, member, load, &chars)?;
                     if Rooted::ref_eq(&caller, &host, &member_host)? {
-                        members.push(Val::AnyRef(Some(member.to_anyref())));
+                        members.push(Val::AnyRef(Some(member.to_anyref().into())));
                     } else if strict != 0 {
                         return Ok(None);
                     }
@@ -167,7 +168,7 @@ fn nest_host<T>(
         return match &hosts[index].1 {
             Some(host) => Ok(host
                 .upgrade(&mut *caller)?
-                .map(|host| host.as_struct(&*caller))
+                .map(|host| host.rooted_struct(&mut *caller))
                 .transpose()?
                 .flatten()
                 .unwrap_or(class)),
@@ -294,7 +295,7 @@ fn attributes<T>(
             loader
                 .upgrade(&mut *caller)?
                 .context("unloaded nest class loader")?
-                .as_struct(&*caller)?
+                .rooted_struct(&mut *caller)?
                 .context("invalid nest class loader")
         })
         .transpose()?;
@@ -323,15 +324,15 @@ pub(super) fn hidden_nest_host<T>(
     let Some(metadata) = metadata.unwrap_anyref() else {
         return Ok(None);
     };
-    if let Some(data) = metadata.as_array(&*caller)? {
+    if let Some(data) = metadata.rooted_array(&mut *caller)? {
         let host = data.get(&mut *caller, HIDDEN_NEST_HOST)?;
         return host
             .unwrap_anyref()
-            .map(|host| host.as_struct(&*caller))
+            .map(|host| host.rooted_struct(&mut *caller))
             .transpose()
             .map(Option::flatten);
     }
-    metadata.as_struct(&*caller)
+    metadata.rooted_struct(&mut *caller)
 }
 
 fn load_type<T>(
@@ -345,15 +346,15 @@ fn load_type<T>(
     attributes.load.call(
         &mut *caller,
         &[
-            Val::AnyRef(attributes.loader.map(|loader| loader.to_anyref())),
-            Val::AnyRef(Some(name.to_anyref())),
+            Val::AnyRef(attributes.loader.map(|loader| loader.to_anyref()).map(Into::into)),
+            Val::AnyRef(Some(name.to_anyref().into())),
         ],
         &mut result,
     )?;
     result[0]
         .unwrap_anyref()
         .context("nest class resolver returned null")?
-        .as_struct(&*caller)?
+        .rooted_struct(&mut *caller)?
         .context("invalid resolved nest class")
 }
 

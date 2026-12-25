@@ -1,5 +1,6 @@
 //! Parsing and value semantics of java.net.HttpCookie.
 
+use crate::runtime_cli::archive::object::RootedGcExt as _;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use unjw::wasm::archive_runtime::{self as abi, Import, cookie::*};
@@ -209,7 +210,7 @@ pub(super) fn string_field<T>(
     super::reference_field(&mut *caller, object, field)?
         .map(|value| {
             value
-                .as_struct(&*caller)?
+                .rooted_struct(&mut *caller)?
                 .context("invalid HttpCookie string")
         })
         .transpose()

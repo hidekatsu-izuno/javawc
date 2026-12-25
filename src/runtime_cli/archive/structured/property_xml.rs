@@ -154,7 +154,7 @@ fn store<T>(
     .expect("write XML declaration to a String");
     output.push_str(DOCTYPE);
     output.push('\n');
-    let fields = pairs.elems(&mut caller)?.collect::<Vec<_>>();
+    let fields = crate::runtime_cli::archive::object::rooted_elems(&pairs, &mut caller)?;
     if release == 8 && comment.is_none() && fields.is_empty() {
         output.push_str("<properties/>\n");
         return bytes_array(&mut caller, &template, &encoding.encode(&output)).map(Some);

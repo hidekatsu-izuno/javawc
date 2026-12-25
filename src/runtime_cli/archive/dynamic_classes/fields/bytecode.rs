@@ -1,5 +1,6 @@
 //! JVM field resolution and access for symbols linked at runtime.
 
+use crate::runtime_cli::archive::object::RootedGcExt as _;
 use std::collections::HashSet;
 
 use unjw::wasm::dynamic_class::{
@@ -70,9 +71,9 @@ pub(in crate::runtime_cli::archive::dynamic_classes) fn bind<'m, T: 'static>(
             let (args, [source, symbolic, index, initializer, chars]) = args
                 .split_last_chunk()
                 .context("missing symbolic field operands")?;
-            let source = structure(&caller, *source)?.context("missing field caller mirror")?;
+            let source = structure(&mut caller, *source)?.context("missing field caller mirror")?;
             let symbolic =
-                structure(&caller, *symbolic)?.context("missing symbolic field class")?;
+                structure(&mut caller, *symbolic)?.context("missing symbolic field class")?;
             let index = u16::try_from(index.unwrap_i32())
                 .ok()
                 .filter(|&index| index != 0)
@@ -185,7 +186,7 @@ pub(in crate::runtime_cli::archive::dynamic_classes) fn bind<'m, T: 'static>(
                             },
                         );
                     }
-                    let object = structure(&caller, receiver)?
+                    let object = structure(&mut caller, receiver)?
                         .context("missing inherited field receiver")?;
                     if operation.write() {
                         object.set_payload_field(&mut caller, field.position, args[1])?;
@@ -373,8 +374,8 @@ fn resolve<T: 'static>(
         access.call(
             &mut *caller,
             &[
-                Val::AnyRef(Some(source.to_anyref())),
-                Val::AnyRef(Some(mirror)),
+                Val::AnyRef(Some(source.to_anyref().into())),
+                Val::AnyRef(Some(mirror.into())),
                 Val::I32(to.reflected_method_flags(flags)),
                 Val::AnyRef(None),
             ],
@@ -546,7 +547,7 @@ fn throw<T>(caller: &mut Caller<'_, T>, chars: Val, failure: Failure) -> Result<
         let template: GuestArray = chars
             .unwrap_anyref()
             .context("missing field message template")?
-            .as_array(&*caller)?
+            .rooted_array(&mut *caller)?
             .context("invalid field message template")?;
         Some(char_array(caller, &template, detail.encode_utf16())?.to_anyref())
     } else {
@@ -554,7 +555,7 @@ fn throw<T>(caller: &mut Caller<'_, T>, chars: Val, failure: Failure) -> Result<
     };
     throw.call(
         &mut *caller,
-        &[Val::I32(failure.kind as i32), Val::AnyRef(detail)],
+        &[Val::I32(failure.kind as i32), Val::AnyRef(detail.map(Into::into))],
         &mut [],
     )?;
     Err(wasmtime::format_err!(

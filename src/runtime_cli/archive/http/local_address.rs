@@ -1,5 +1,6 @@
 //! Source binding and TCP buffers for new HttpClient connections.
 
+use crate::runtime_cli::archive::object::RootedGcExt as _;
 use std::{
     fmt, io,
     net::{IpAddr, SocketAddr},
@@ -64,7 +65,7 @@ impl SocketOptions {
             return Ok(None);
         };
         let object = address
-            .as_struct(&*caller)?
+            .rooted_struct(&mut *caller)?
             .context("invalid HTTP local address")?;
         let octets = array_field(&mut *caller, &object, http_layout::INET_ADDRESS_BYTES)?;
         let size = octets.len(&*caller)? as i32;

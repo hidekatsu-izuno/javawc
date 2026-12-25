@@ -1,3 +1,4 @@
+use crate::runtime_cli::archive::object::RootedGcExt as _;
 use crate::runtime_cli::MutexExt;
 use crate::runtime_cli::archive::object::Payload as _;
 
@@ -151,14 +152,16 @@ pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
             let target_handle = target_handle
                 .externref()
                 .flatten()
-                .context("DOM document handle")?;
+                .context("DOM document handle")?
+                .to_rooted(&mut caller)?;
             let source_handle = source.payload_field(&mut caller, doc::DOM_HANDLE_FIELD)?;
             let source_handle = source_handle
                 .externref()
                 .flatten()
-                .context("DOM node handle")?;
-            let destination = xml(&caller, target_handle)?.clone();
-            let node = xml(&caller, source_handle)?.clone();
+                .context("DOM node handle")?
+                .to_rooted(&mut caller)?;
+            let destination = xml(&caller, &target_handle)?.clone();
+            let node = xml(&caller, &source_handle)?.clone();
             if adopt_provisional(&mut caller, &node, &source, &target)? {
                 return Ok(0);
             }
@@ -176,7 +179,7 @@ fn cache<T>(caller: &mut Caller<'_, T>, document: &Rooted<StructRef>) -> Result<
         .anyref()
         .flatten()
         .context("DOM wrapper cache")?
-        .as_array(caller)?
+        .rooted_array(caller)?
         .context("DOM wrapper cache array")
 }
 
@@ -201,7 +204,7 @@ fn adopt_provisional<T>(
             .anyref()
             .flatten()
             .context("clone document")?
-            .as_struct(&*caller)?
+            .rooted_struct(&mut *caller)?
             .context("clone document struct")?;
         let slot = if Rooted::ref_eq(&*caller, &owner, target)? {
             0
@@ -236,7 +239,7 @@ fn owner_slot<T>(
     let existing = field
         .anyref()
         .flatten()
-        .map(|r| r.as_array(&*caller))
+        .map(|r| r.rooted_array(&mut *caller))
         .transpose()?
         .flatten();
     let length = if let Some(array) = &existing {
@@ -244,12 +247,16 @@ fn owner_slot<T>(
         for index in 0..len {
             let slot = i32::try_from(index + 1)?;
             if !tree.copy_owners.values().any(|&v| v == slot) {
-                array.set(&mut *caller, index, Val::AnyRef(Some(target.to_anyref())))?;
+                array.set(&mut *caller, index, Val::AnyRef(Some(target.to_anyref().into())))?;
                 return Ok(slot);
             }
             let value = array.get(&mut *caller, index)?;
             if let Some(doc) = value.anyref().flatten()
-                && Rooted::ref_eq(&*caller, doc, &target.to_anyref())?
+                && crate::runtime_cli::archive::object::ref_eq(
+                    &*caller,
+                    doc,
+                    &target.to_anyref().into(),
+                )?
             {
                 return Ok(slot);
             }
@@ -267,11 +274,11 @@ fn owner_slot<T>(
             array.set(&mut *caller, index, value)?;
         }
     }
-    array.set(&mut *caller, length, Val::AnyRef(Some(target.to_anyref())))?;
+    array.set(&mut *caller, length, Val::AnyRef(Some(target.to_anyref().into())))?;
     owner.set_payload_field(
         &mut *caller,
         doc::DOM_COPY_OWNERS_FIELD,
-        Val::AnyRef(Some(array.to_anyref())),
+        Val::AnyRef(Some(array.to_anyref().into())),
     )?;
     Ok(i32::try_from(length + 1)?)
 }
@@ -287,7 +294,7 @@ fn relocate<T>(
         .anyref()
         .flatten()
         .context("source DOM document")?
-        .as_struct(&*caller)?
+        .rooted_struct(&mut *caller)?
         .context("source DOM document struct")?;
     let old_cache = cache(caller, &old_owner)?;
     let capacity = old_cache.len(&*caller)? as usize;
@@ -297,7 +304,7 @@ fn relocate<T>(
         if old < capacity {
             let field = old_cache.get(&mut *caller, old as u32)?;
             if let Some(wrapper) = field.anyref().flatten() {
-                let node = wrapper.as_struct(&*caller)?.context("cached DOM node")?;
+                let node = wrapper.rooted_struct(&mut *caller)?.context("cached DOM node")?;
                 let new = i32::try_from(new)? as u32;
                 required = required.max(new + 1);
                 wrappers.push((old as u32, new, node));
@@ -318,7 +325,7 @@ fn relocate<T>(
         target.set_payload_field(
             &mut *caller,
             doc::DOM_CACHE_FIELD,
-            Val::AnyRef(Some(new_cache.to_anyref())),
+            Val::AnyRef(Some(new_cache.to_anyref().into())),
         )?;
         new_cache
     } else {
@@ -328,9 +335,9 @@ fn relocate<T>(
         node.set_payload_field(
             &mut *caller,
             doc::DOM_OWNER_FIELD,
-            Val::AnyRef(Some(target.to_anyref())),
+            Val::AnyRef(Some(target.to_anyref().into())),
         )?;
-        target_cache.set(&mut *caller, new, Val::AnyRef(Some(node.to_anyref())))?;
+        target_cache.set(&mut *caller, new, Val::AnyRef(Some(node.to_anyref().into())))?;
         old_cache.set(&mut *caller, old, Val::AnyRef(None))?;
     }
     Ok(())

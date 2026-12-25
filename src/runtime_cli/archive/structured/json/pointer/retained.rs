@@ -1,5 +1,6 @@
 //! Traverse the native pointer path while carrying the currently visible Java references.
 
+use crate::runtime_cli::archive::object::RootedGcExt as _;
 use unjw::wasm::archive_runtime::{Import, MODULE, document as doc, json_pointer as abi};
 use wasmtime::{Caller, EqRef, ExternRef, Linker, Result, Rooted, StructRef, Val, error::Context};
 
@@ -42,19 +43,20 @@ impl View {
             && let Some(original) = self.alias(caller)?
         {
             let wrapper = original
-                .as_struct(&*caller)?
+                .rooted_struct(&mut *caller)?
                 .context("retained JSON container")?;
             let native = wrapper.payload_field(&mut *caller, 0)?;
             let native = native
                 .externref()
                 .flatten()
-                .context("retained JSON document")?;
-            let native = stored(&*caller, native)?.clone();
+                .context("retained JSON document")?
+                .to_rooted(&mut *caller)?;
+            let native = stored(&*caller, &native)?.clone();
             let refs = wrapper.payload_field(&mut *caller, 1)?;
             let refs = refs.anyref().context("retained JSON references")?;
             let cells = refs
                 .map(|refs| {
-                    refs.as_array(&*caller)?
+                    refs.rooted_array(&mut *caller)?
                         .context("retained JSON reference array")
                 })
                 .transpose()?;
@@ -101,7 +103,7 @@ impl Templates {
         let value = refs.get(&mut *caller, index)?;
         let value = value.anyref().flatten().context("missing JSON template")?;
         let value = value
-            .as_struct(&*caller)?
+            .rooted_struct(&mut *caller)?
             .context("invalid JSON template")?;
         let ty = value.ty(&*caller)?;
         Ok(PayloadAllocator::new(&mut *caller, ty))
@@ -119,8 +121,8 @@ impl Templates {
             &mut *caller,
             layout,
             &[
-                Val::ExternRef(Some(handle)),
-                Val::AnyRef(view.cells.map(|cells| cells.to_anyref())),
+                Val::ExternRef(Some(handle.into())),
+                Val::AnyRef(view.cells.map(|cells| cells.to_anyref()).map(Into::into)),
             ],
         )
     }
@@ -137,12 +139,12 @@ impl Templates {
             &mut *caller,
             &self.cell,
             &[
-                Val::ExternRef(Some(handle)),
-                Val::AnyRef(Some(original.to_anyref())),
+                Val::ExternRef(Some(handle.into())),
+                Val::AnyRef(Some(original.to_anyref().into())),
                 Val::ExternRef(None),
             ],
         )?;
-        let cells = array(caller, &self.refs, &[Val::AnyRef(Some(cell.to_anyref()))])?;
+        let cells = array(caller, &self.refs, &[Val::AnyRef(Some(cell.to_anyref().into()))])?;
         Ok(View {
             native,
             cells: Some(cells),

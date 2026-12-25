@@ -26,6 +26,28 @@ pub(super) fn link(linker: &mut Linker<Host>) -> Result<()> {
          field: i32,
          value: Option<GuestArray>|
          -> Result<i32> {
+            if field == abi::SERVLET_RESPONSE_MEDIA_TYPE
+                && let Some(array) = value
+            {
+                let len = array.len(&caller)? as usize;
+                if len <= 128 {
+                    let mut ascii = [0u8; 128];
+                    let is_ascii = array.with_i16_range(&mut caller, 0, len, |units| {
+                        for (dst, &u) in ascii[..len].iter_mut().zip(units) {
+                            if u >= 0x80 {
+                                return false;
+                            }
+                            *dst = u as u8;
+                        }
+                        true
+                    })?;
+                    if is_ascii {
+                        let text = std::str::from_utf8(&ascii[..len]).expect("ASCII media type");
+                        return Ok(active(&mut caller, token)
+                            .map_or(0, |exchange| i32::from(exchange.set_content_type(Some(text)))));
+                    }
+                }
+            }
             let value = guest_units(&mut caller, value)?;
             let Some(exchange) = active(&mut caller, token) else {
                 return Ok(0);
@@ -86,18 +108,116 @@ impl ResponseEncoding {
         self.pending_high.is_some()
     }
 
+    pub(super) fn can_encode_fast_ascii(&self) -> bool {
+        self.pending_high.is_none()
+            && matches!(
+                self.writer.unwrap_or(TextEncoding::Latin1),
+                TextEncoding::Utf8 | TextEncoding::Ascii | TextEncoding::Latin1
+            )
+    }
+
     pub(super) fn encode(&mut self, units: &[u16]) -> Vec<u8> {
         let Some((&last, rest)) = units.split_last() else {
             return Vec::new();
         };
         let previous = self.pending_high.take();
+        let encoding = self.writer.unwrap_or(TextEncoding::Latin1);
+        // Fast path for UTF-8, US-ASCII, and ISO-8859-1: avoid intermediate
+        // String allocation by narrowing ASCII chunks directly into the output
+        // byte buffer and encoding any non-ASCII code points directly.
+        if previous.is_none()
+            && matches!(
+                encoding,
+                TextEncoding::Utf8 | TextEncoding::Ascii | TextEncoding::Latin1
+            )
+        {
+            let units = if (0xd800..=0xdbff).contains(&last) {
+                self.pending_high = Some(last);
+                rest
+            } else {
+                units
+            };
+            let mut out = Vec::with_capacity(units.len());
+            let mut off = 0usize;
+            while off + 16 <= units.len() {
+                let s = &units[off..off + 16];
+                let or = s[0]
+                    | s[1]
+                    | s[2]
+                    | s[3]
+                    | s[4]
+                    | s[5]
+                    | s[6]
+                    | s[7]
+                    | s[8]
+                    | s[9]
+                    | s[10]
+                    | s[11]
+                    | s[12]
+                    | s[13]
+                    | s[14]
+                    | s[15];
+                if or < 0x80 {
+                    out.extend_from_slice(&[
+                        s[0] as u8,
+                        s[1] as u8,
+                        s[2] as u8,
+                        s[3] as u8,
+                        s[4] as u8,
+                        s[5] as u8,
+                        s[6] as u8,
+                        s[7] as u8,
+                        s[8] as u8,
+                        s[9] as u8,
+                        s[10] as u8,
+                        s[11] as u8,
+                        s[12] as u8,
+                        s[13] as u8,
+                        s[14] as u8,
+                        s[15] as u8,
+                    ]);
+                    off += 16;
+                } else {
+                    break;
+                }
+            }
+            while off < units.len() && units[off] < 0x80 {
+                out.push(units[off] as u8);
+                off += 1;
+            }
+            if off == units.len() {
+                return out;
+            }
+            match encoding {
+                TextEncoding::Utf8 => {
+                    let mut buf = [0u8; 4];
+                    for decoded in char::decode_utf16(units[off..].iter().copied()) {
+                        let ch = decoded.unwrap_or('?');
+                        out.extend_from_slice(ch.encode_utf8(&mut buf).as_bytes());
+                    }
+                    return out;
+                }
+                TextEncoding::Ascii | TextEncoding::Latin1 => {
+                    let max = if matches!(encoding, TextEncoding::Latin1) {
+                        255
+                    } else {
+                        127
+                    };
+                    for decoded in char::decode_utf16(units[off..].iter().copied()) {
+                        let ch = decoded.unwrap_or('?');
+                        out.push(if u32::from(ch) <= max { ch as u8 } else { b'?' });
+                    }
+                    return out;
+                }
+                _ => unreachable!(),
+            }
+        }
         let units = if (0xd800..=0xdbff).contains(&last) {
             self.pending_high = Some(last);
             rest
         } else {
             units
         };
-        let encoding = self.writer.unwrap_or(TextEncoding::Latin1);
         let replacement = match encoding {
             TextEncoding::Utf16
             | TextEncoding::Utf16Be

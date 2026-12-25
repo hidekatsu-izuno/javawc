@@ -1,5 +1,6 @@
 //! Endpoints selected by Java ProxySelector callbacks and the default selector.
 
+use crate::runtime_cli::archive::object::RootedGcExt as _;
 pub(in crate::runtime_cli) mod socks;
 
 use std::collections::HashMap;
@@ -253,11 +254,11 @@ impl Endpoint {
 
     pub(super) fn decode(store: &mut impl AsContextMut, address: Rooted<EqRef>) -> Result<Self> {
         let address = address
-            .as_struct(store.as_context())?
+            .rooted_struct(store.as_context_mut())?
             .context("invalid HTTP proxy address")?;
         let text = reference_field(store.as_context_mut(), &address, 0)?
             .context("missing HTTP proxy host")?
-            .as_struct(store.as_context())?
+            .rooted_struct(store.as_context_mut())?
             .context("invalid HTTP proxy host")?;
         let chars = array_field(store.as_context_mut(), &text, 0)?;
         let host = string(store, &chars)?;

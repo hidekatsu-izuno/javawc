@@ -213,7 +213,7 @@ fn synchronizers<T: 'static>(
             let mut objects = Vec::with_capacity(held.len());
             for item in held {
                 if let Some(object) = item.upgrade(&mut caller)? {
-                    objects.push(Val::AnyRef(Some(object)));
+                    objects.push(Val::AnyRef(Some(object.into())));
                 }
             }
             let ty = shape.ty(&caller)?;

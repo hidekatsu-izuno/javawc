@@ -1,3 +1,4 @@
+use crate::runtime_cli::archive::object::RootedGcExt as _;
 use crate::runtime_cli::archive::object::{Payload, PayloadAllocator};
 
 use anyhow::Context;
@@ -91,7 +92,7 @@ pub(super) fn link<T: 'static>(
                     .get(&mut caller, 0)?
                     .unwrap_anyref()
                     .ok_or_else(|| wasmtime::Error::msg("missing StackFrame template"))?
-                    .unwrap_struct(&caller)?;
+                    .unwrap_rooted_struct(&mut caller)?;
                 let flags = prototype.payload_field(&mut caller, 3)?.unwrap_i32();
                 let ty = prototype.ty(&caller)?;
                 Some((PayloadAllocator::new(&mut caller, ty), flags))
@@ -318,7 +319,7 @@ pub(super) fn link<T: 'static>(
                         Val::I32(display),
                     ],
                 )?;
-                let value = Val::AnyRef(Some(element.to_anyref()));
+                let value = Val::AnyRef(Some(element.to_anyref().into()));
                 if let Some((allocator, flags)) = &walker {
                     let descriptor = text(
                         descriptor.as_deref(),
@@ -341,10 +342,10 @@ pub(super) fn link<T: 'static>(
                         descriptor,
                         Val::I32(bci),
                         Val::I32(*flags),
-                        Val::AnyRef(mirror),
+                        Val::AnyRef(mirror.map(Into::into)),
                     ];
                     let frame = PayloadAllocator::allocate(&mut caller, allocator, &fields)?;
-                    result.push(Val::AnyRef(Some(frame.to_anyref())));
+                    result.push(Val::AnyRef(Some(frame.to_anyref().into())));
                 } else {
                     result.push(value);
                 }
@@ -366,6 +367,6 @@ fn text<T>(
     };
     let chars = char_array(caller, template, value.encode_utf16())?;
     let string =
-        PayloadAllocator::allocate(caller, allocator, &[Val::AnyRef(Some(chars.to_anyref()))])?;
-    Ok(Val::AnyRef(Some(string.to_anyref())))
+        PayloadAllocator::allocate(caller, allocator, &[Val::AnyRef(Some(chars.to_anyref().into()))])?;
+    Ok(Val::AnyRef(Some(string.to_anyref().into())))
 }

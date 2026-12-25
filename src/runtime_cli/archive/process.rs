@@ -1,5 +1,6 @@
 //! Native subprocess capabilities for embedded CLI launches.
 
+use crate::runtime_cli::archive::object::RootedGcExt as _;
 use crate::runtime_cli::MutexExt;
 mod exec_options;
 
@@ -421,14 +422,14 @@ fn redirect(
 }
 
 fn strings(caller: &mut impl AsContextMut, input: &GuestArray) -> Result<Vec<String>> {
-    let entries = input.elems(caller.as_context_mut())?.collect::<Vec<_>>();
+    let entries = crate::runtime_cli::archive::object::rooted_elems(input, caller.as_context_mut())?;
     entries
         .iter()
         .map(|entry| {
             let chars = entry
                 .unwrap_anyref()
                 .context("null child process argument")?
-                .as_array(caller.as_context())?
+                .rooted_array(caller.as_context_mut())?
                 .context("expected process text")?;
             string(caller, &chars)
         })

@@ -1,5 +1,6 @@
 //! Lexical operations on the default filesystem's Unix-style paths.
 
+use crate::runtime_cli::archive::object::RootedGcExt as _;
 mod mime;
 
 use unjw::wasm::archive_runtime::{
@@ -32,9 +33,9 @@ pub(super) fn link<T: 'static>(
                     let Some(name) = name.unwrap_anyref() else {
                         return Ok((path::NULL, first));
                     };
-                    let name = name.unwrap_struct(&caller)?;
+                    let name = name.unwrap_rooted_struct(&mut caller)?;
                     let chars = name.payload_field(&mut caller, 0)?;
-                    let chars = chars.unwrap_anyref().unwrap().unwrap_array(&caller)?;
+                    let chars = chars.unwrap_anyref().unwrap().unwrap_rooted_array(&mut caller)?;
                     let part = units(&mut caller, &chars)?;
                     if !part.is_empty() {
                         if !input.is_empty() {

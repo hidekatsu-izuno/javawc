@@ -45,7 +45,7 @@ pub(super) fn materialize<T>(
     let mut values = Vec::with_capacity(signers.len());
     for signer in signers {
         let chain = certificate_array(caller, inner, certificate, signer)?;
-        values.push(Val::AnyRef(Some(chain.to_anyref())));
+        values.push(Val::AnyRef(Some(chain.to_anyref().into())));
     }
     ArrayRef::new_fixed(caller, &array, &values)
 }

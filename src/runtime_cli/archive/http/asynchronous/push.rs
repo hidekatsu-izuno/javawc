@@ -206,7 +206,7 @@ impl Dispatch {
                 },
             )?;
             let fields = [
-                Val::ExternRef(Some(token)),
+                Val::ExternRef(Some(token.into())),
                 structure(promised),
                 executor,
             ];

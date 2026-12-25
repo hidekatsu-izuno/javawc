@@ -105,7 +105,7 @@ pub(super) fn link<T: 'static>(
                         .get(&mut caller, index)?
                         .unwrap_anyref()
                         .context("null formatting locale")?
-                        .unwrap_struct(&caller)?;
+                        .unwrap_rooted_struct(&mut caller)?;
                     if consider(&requested, read_locale(&mut caller, &candidate)?, &mut best) {
                         return Ok(Some(locale));
                     }
@@ -259,7 +259,7 @@ fn merge<T>(
             let obj = val
                 .unwrap_anyref()
                 .context("null provider locale")?
-                .unwrap_struct(&caller)?;
+                .unwrap_rooted_struct(&mut caller)?;
             let mut item = read_locale(&mut caller, &obj)?;
             if provider {
                 item.extensions = item.compatibility_extensions();
@@ -279,12 +279,13 @@ fn merge<T>(
     let string = allocator(&mut caller, &string)?;
     let mut values = Vec::new();
     for i in 0..base.len(&caller)? {
-        values.push(base.get(&mut caller, i)?);
+        values.push(base.get(&caller, i)?);
     }
+    Val::ensure_all_rooted(&mut caller, &mut values)?;
     for item in additions {
         let fields = field_values(&mut caller, &string, &chars, item, extended)?;
         let instance = PayloadAllocator::allocate(&mut caller, &locale, &fields)?;
-        values.push(Val::AnyRef(Some(instance.to_anyref())));
+        values.push(Val::AnyRef(Some(instance.to_anyref().into())));
     }
     let ty = base.ty(&caller)?;
     let pre = ArrayRefPre::new(&mut caller, ty);

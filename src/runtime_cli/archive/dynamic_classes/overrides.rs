@@ -1,5 +1,6 @@
 //! Final-method checks for classes prepared by a Java class loader.
 
+use crate::runtime_cli::archive::object::RootedGcExt as _;
 use std::sync::Arc;
 
 use unjw::wasm::dynamic_class::{CLASS_ID_BASE, Class, FinalMethodClass, LinkedFinalMethods};
@@ -119,7 +120,11 @@ fn superclasses<'a, T: 'static>(
         if let Some(owner) = owner {
             let defining = mirror.payload_field(&mut *caller, DEFINING_LOADER)?;
             let same_loader = if let Some(defining) = defining.anyref().flatten() {
-                Rooted::ref_eq(&*caller, defining, &loader.to_anyref())?
+                crate::runtime_cli::archive::object::ref_eq(
+                    &*caller,
+                    defining,
+                    &loader.to_anyref().into(),
+                )?
             } else {
                 // Linked mirrors carry their canonical archive loader scope in place
                 // of a direct reference. Scope zero denotes the bootstrap loader.
@@ -136,7 +141,7 @@ fn superclasses<'a, T: 'static>(
             .flatten()
             .map(|parent| {
                 parent
-                    .as_struct(&*caller)
+                    .rooted_struct(&mut *caller)
                     .and_then(|class| class.context("invalid superclass"))
             })
             .transpose()?;

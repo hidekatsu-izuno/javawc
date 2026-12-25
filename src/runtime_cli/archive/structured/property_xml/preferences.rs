@@ -183,7 +183,7 @@ pub(super) fn store<T>(
     user: i32,
     template: GuestArray,
 ) -> Result<GuestArray> {
-    let fields = data.elems(&mut caller)?.collect::<Vec<_>>();
+    let fields = crate::runtime_cli::archive::object::rooted_elems(&data, &mut caller)?;
     let mut iter = fields.iter();
     let mut next = || {
         string_units(

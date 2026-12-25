@@ -1,5 +1,6 @@
 //! Host-side parsing and formatting for Java MessageFormat.
 
+use crate::runtime_cli::archive::object::RootedGcExt as _;
 pub(super) mod attributes;
 mod choice;
 mod decimal_format;
@@ -239,7 +240,7 @@ pub(super) fn link<T: 'static>(
                     let entry = table.get(&mut caller, i)?;
                     let value = if let Some(format) = entry.anyref().flatten() {
                         let object = format
-                            .as_struct(&caller)?
+                            .rooted_struct(&mut caller)?
                             .context("invalid format object")?;
                         Some(slot_pattern(
                             &mut caller,
@@ -398,6 +399,7 @@ fn slot_pattern<T>(
         return Ok(Vec::new());
     };
     let first = object.payload_field(&mut *caller, 0)?;
+    let reference = reference.to_unrooted(&*caller)?;
     let Some(data) = reference.data(&*caller)? else {
         return Ok(Vec::new());
     };
@@ -658,14 +660,14 @@ fn parse<T>(
                 let object = PayloadAllocator::allocate(
                     &mut caller,
                     &list,
-                    &[Val::I32(0), Val::AnyRef(Some(array.to_anyref()))],
+                    &[Val::I32(0), Val::AnyRef(Some(array.to_anyref().into()))],
                 )?;
-                Val::AnyRef(Some(object.to_anyref()))
+                Val::AnyRef(Some(object.to_anyref().into()))
             }
             Some(Parsed::Date(value)) => {
                 let date = allocator(&mut caller, &date_template)?;
                 let object = PayloadAllocator::allocate(&mut caller, &date, &[Val::I64(value)])?;
-                Val::AnyRef(Some(object.to_anyref()))
+                Val::AnyRef(Some(object.to_anyref().into()))
             }
             Some(Parsed::Text(text)) => {
                 locale::java_string(&mut caller, &string, &chars_template, text)?
@@ -676,7 +678,7 @@ fn parse<T>(
                     Number::Float(value) => (&double, Val::F64(value.to_bits())),
                 };
                 let object = PayloadAllocator::allocate(&mut caller, allocator, &[value])?;
-                Val::AnyRef(Some(object.to_anyref()))
+                Val::AnyRef(Some(object.to_anyref().into()))
             }
             None => Val::AnyRef(None),
         };
@@ -704,7 +706,7 @@ fn layout<T>(
         .get(&mut *caller, index)?
         .unwrap_anyref()
         .context("missing message result template")?
-        .as_struct(&*caller)?
+        .rooted_struct(&mut *caller)?
         .context("invalid message result template")?;
     allocator(caller, &template)
 }

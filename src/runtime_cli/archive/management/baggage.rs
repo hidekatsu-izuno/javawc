@@ -112,7 +112,7 @@ pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
                 {
                     for s in [key, value.as_str(), meta] {
                         fields.push(Val::AnyRef(Some(
-                            char_array(&mut caller, &header, s.encode_utf16())?.to_anyref(),
+                            char_array(&mut caller, &header, s.encode_utf16())?.to_anyref().into(),
                         )));
                     }
                 }

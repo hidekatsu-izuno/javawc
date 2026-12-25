@@ -1,5 +1,6 @@
 //! Stream fastxml events into the owning Java SAX reader.
 
+use crate::runtime_cli::archive::object::RootedGcExt as _;
 mod bindings;
 mod external;
 pub(super) mod lexical;
@@ -83,7 +84,7 @@ fn parse_input<T: 'static>(
         .anyref()
         .flatten()
         .context("missing SAX reader")?
-        .as_struct(&caller)?
+        .rooted_struct(&mut caller)?
         .context("invalid SAX reader")?;
     let bridge = RefCell::new(Bridge {
         caller,

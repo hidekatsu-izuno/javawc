@@ -1,3 +1,4 @@
+use crate::runtime_cli::archive::object::RootedGcExt as _;
 use unjw::wasm::archive_runtime::{self as abi, Import};
 use wasmtime::{
     ArrayRef, ArrayRefPre, Caller, Linker, Result, Rooted, Val, error::Context,
@@ -334,7 +335,7 @@ pub(super) fn link<T: 'static>(
                     values.push(alias);
                     let fields = field_values(&mut caller, &string, &base, parts, extended)?;
                     let instance = PayloadAllocator::allocate(&mut caller, &locale, &fields)?;
-                    values.push(Val::AnyRef(Some(instance.to_anyref())));
+                    values.push(Val::AnyRef(Some(instance.to_anyref().into())));
                 }
                 let ty = array.ty(&caller)?;
                 let array = ArrayRefPre::new(&mut caller, ty);
@@ -412,7 +413,7 @@ pub(in crate::runtime_cli) fn allocate_locales<T>(
     for parts in locales {
         let fields = field_values(&mut caller, &string, &chars, parts?, extended)?;
         let instance = PayloadAllocator::allocate(&mut caller, &locale, &fields)?;
-        values.push(Val::AnyRef(Some(instance.to_anyref())));
+        values.push(Val::AnyRef(Some(instance.to_anyref().into())));
     }
     let ty = array.ty(&caller)?;
     let array = ArrayRefPre::new(&mut caller, ty);
@@ -493,9 +494,9 @@ pub(super) fn java_string<T>(
     text: Characters,
 ) -> Result<Val> {
     let chars = char_array(caller, chars, text)?;
-    let payload = Val::AnyRef(Some(chars.to_anyref()));
+    let payload = Val::AnyRef(Some(chars.to_anyref().into()));
     let string = PayloadAllocator::allocate(caller, string, &[payload])?;
-    Ok(Val::AnyRef(Some(string.to_anyref())))
+    Ok(Val::AnyRef(Some(string.to_anyref().into())))
 }
 
 fn optional_chars<T>(caller: &mut Caller<'_, T>, array: Option<Array>) -> Result<Characters> {
@@ -586,14 +587,14 @@ pub(super) fn read_string<T>(caller: &mut Caller<'_, T>, field: Val) -> Result<C
         .anyref()
         .flatten()
         .context("missing locale component")?
-        .as_struct(&*caller)?
+        .rooted_struct(&mut *caller)?
         .context("locale component must be a String")?;
     let field = string.payload_field(&mut *caller, 0)?;
     let chars = field
         .anyref()
         .flatten()
         .context("missing locale text")?
-        .as_array(&*caller)?
+        .rooted_array(&mut *caller)?
         .context("locale component must contain a char array")?;
     units(caller, &chars)
 }

@@ -1,5 +1,6 @@
 //! Module membership and qualified access for generated Java proxies.
 
+use crate::runtime_cli::archive::object::RootedGcExt as _;
 mod updates;
 
 use std::{collections::HashMap, mem};
@@ -164,7 +165,7 @@ pub(super) fn link<T: 'static>(
             let Some(name) = text(&mut caller, owner, MODULE_NAME)? else {
                 return Ok(1);
             };
-            let service = string_units(&mut caller, Val::AnyRef(Some(service.to_anyref())))?
+            let service = string_units(&mut caller, Val::AnyRef(Some(service.to_anyref().into())))?
                 .context("missing service name")?;
             let service = String::from_utf16_lossy(&service);
             let classes = &state(caller.data_mut()).defined_classes.archive_classes;
@@ -244,7 +245,7 @@ pub(super) fn link<T: 'static>(
                         Val::I32(i32::from(flags)),
                         Val::AnyRef(None), // packages
                         Val::AnyRef(None), // uses
-                        Val::ExternRef(Some(parsed)),
+                        Val::ExternRef(Some(parsed.into())),
                         Val::AnyRef(None), // raw version
                         Val::AnyRef(None), // main class
                         Val::AnyRef(None), // requires
@@ -276,7 +277,7 @@ pub(super) fn link<T: 'static>(
         MODULE,
         Import::CheckProxyInterfacesAccess.name(),
         move |mut caller: Caller<'_, T>, owner: Object, interfaces: GuestArray, release: i32| {
-            let mirrors = interfaces.elems(&mut caller)?.collect::<Vec<_>>();
+            let mirrors = crate::runtime_cli::archive::object::rooted_elems(&interfaces, &mut caller)?;
             let denied = denied_interface(&mut caller, state, owner, mirrors, release)?;
             Ok(denied.map_or(-1, |index| index as i32))
         },
@@ -365,7 +366,7 @@ pub(super) fn package_access<T>(
     let accessor = accessor
         .map(|module| Module::read(caller, module))
         .transpose()?;
-    let Some(package) = string_units(caller, Val::AnyRef(Some(package.to_anyref())))? else {
+    let Some(package) = string_units(caller, Val::AnyRef(Some(package.to_anyref().into())))? else {
         return Ok(Some(false));
     };
     let package = String::from_utf16_lossy(&package);
@@ -482,7 +483,7 @@ fn configure<T>(
         };
         (module, "com.sun.proxy".to_owned())
     } else {
-        let values = types.elems(&mut *caller)?.collect::<Vec<_>>();
+        let values = crate::runtime_cli::archive::object::rooted_elems(&types, &mut *caller)?;
         let signatures = members(caller, values)?;
         with_modules(caller, state, |modules, caller| {
             let (id, module) = modules.module(caller, loader, template, base, legacy)?;
@@ -511,13 +512,13 @@ fn configure<T>(
         class.set_payload_field(
             &mut *caller,
             field as usize,
-            Val::AnyRef(Some(value.to_anyref())),
+            Val::AnyRef(Some(value.to_anyref().into())),
         )?;
     }
     class.set_payload_field(
         &mut *caller,
         MIRROR_MODULE as usize,
-        Val::AnyRef(Some(module.to_anyref())),
+        Val::AnyRef(Some(module.to_anyref().into())),
     )?;
     copy_membership(caller, class, origin)
 }
@@ -582,7 +583,7 @@ impl ProxyModules {
             if same_loader(caller, &module.loader, loader)? {
                 let mirror = match module.mirror.upgrade(&mut *caller)? {
                     Some(mirror) => mirror
-                        .as_struct(&*caller)?
+                        .rooted_struct(&mut *caller)?
                         .context("invalid proxy module")?,
                     None => {
                         let mirror = new_module(caller, id, loader, template, base)?;
@@ -692,8 +693,8 @@ fn new_module<T>(
     let ty = base.ty(&*caller)?;
     let allocate = PayloadAllocator::new(&mut *caller, ty);
     let fields = [
-        Val::AnyRef(name.map(|name| name.to_anyref())),
-        Val::AnyRef(loader),
+        Val::AnyRef(name.map(|name| name.to_anyref()).map(Into::into)),
+        Val::AnyRef(loader.map(Into::into)),
         Val::I32(id),
         Val::AnyRef(None),
         Val::AnyRef(None),
@@ -708,7 +709,7 @@ fn new_module<T>(
 fn new_string<T>(caller: &mut Caller<'_, T>, template: Object, value: &str) -> Result<Object> {
     let text = reference(caller, template, 0)?.context("missing string contents template")?;
     let text = text
-        .as_array(&*caller)?
+        .rooted_array(&mut *caller)?
         .context("invalid string contents template")?;
     let chars = char_array(&mut *caller, &text, value.encode_utf16())?;
     let ty = template.ty(&*caller)?;
@@ -729,10 +730,11 @@ fn module_id<T>(caller: &mut Caller<'_, T>, module: Object) -> Result<i32> {
 }
 
 fn reference<T>(caller: &mut Caller<'_, T>, object: Object, field: usize) -> Result<Reference> {
-    Ok(object
-        .payload_field(caller, field)?
+    object
+        .payload_field(&mut *caller, field)?
         .unwrap_anyref()
-        .copied())
+        .map(|r| r.to_rooted(&mut *caller))
+        .transpose()
 }
 
 fn text<T>(caller: &mut Caller<'_, T>, object: Object, field: usize) -> Result<Option<String>> {

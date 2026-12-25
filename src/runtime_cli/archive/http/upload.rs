@@ -1,5 +1,6 @@
 //! The transport requests one chunk at a time from the owning Wasmtime store.
 
+use crate::runtime_cli::archive::object::RootedGcExt as _;
 use crate::runtime_cli::MutexExt;
 
 pub(super) mod flow;
@@ -425,7 +426,7 @@ impl<T: 'static> Driver<'_, '_, T> {
                 };
                 stream
                     .to_anyref()
-                    .as_struct(&self.store)?
+                    .rooted_struct(&mut self.store)?
                     .context("invalid HTTP upload stream")?
                     .to_owned_rooted(&mut self.store)?
             }
@@ -495,7 +496,7 @@ impl<T: 'static> Driver<'_, '_, T> {
                     .anyref()
                     .flatten()
                     .context("missing upload failure")?
-                    .as_eqref(&mut self.store)?
+                    .rooted_eqref(&mut self.store)?
                     .context("invalid upload failure")?;
                 let cause = if matches!(callback, Callback::Open) {
                     cause
@@ -507,7 +508,7 @@ impl<T: 'static> Driver<'_, '_, T> {
                 };
                 let cause = cause
                     .to_anyref()
-                    .as_struct(&self.store)?
+                    .rooted_struct(&mut self.store)?
                     .context("invalid upload throwable")?
                     .to_owned_rooted(&mut self.store)?;
                 let failure = &mut self.publisher(attempt)?.failure;

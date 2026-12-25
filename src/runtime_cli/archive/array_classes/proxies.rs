@@ -1,5 +1,6 @@
 //! Canonical proxy classes, keyed by the defining loader and ordered interfaces.
 
+use crate::runtime_cli::archive::object::RootedGcExt as _;
 use std::{
     collections::HashMap,
     hash::{DefaultHasher, Hasher},
@@ -94,7 +95,7 @@ impl ProxyClasses {
             {
                 entry.locals.insert(namespace, local);
                 return mirror
-                    .as_struct(&*caller)?
+                    .rooted_struct(&mut *caller)?
                     .context("invalid proxy class mirror");
             }
         }
@@ -112,7 +113,7 @@ impl ProxyClasses {
             .map(|&interface| WeakGcRef::new(&mut *caller, interface))
             .collect::<Result<Vec<_>>>()?;
         candidate.set_payload_field(&mut *caller, MIRROR_ID as usize, Val::I32(id))?;
-        candidate.set_payload_field(&mut *caller, MIRROR_LOADER as usize, Val::AnyRef(loader))?;
+        candidate.set_payload_field(&mut *caller, MIRROR_LOADER as usize, Val::AnyRef(loader.map(Into::into)))?;
         self.issued_classes += 1;
         self.classes.insert(
             id,

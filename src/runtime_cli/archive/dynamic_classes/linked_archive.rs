@@ -1,5 +1,6 @@
 //! Class files, mirrors, and storage retained by a compiled application archive.
 
+use crate::runtime_cli::archive::object::RootedGcExt as _;
 use std::{collections::HashMap, sync::Arc};
 
 use unjw::{
@@ -119,7 +120,7 @@ pub(in crate::runtime_cli::archive) fn resolve_linked_method<T>(
         .anyref()
         .flatten()
         .context("missing method's declaring class")?
-        .as_struct(&*caller)?
+        .rooted_struct(&mut *caller)?
         .context("invalid method's declaring class")?;
     let (id, flags) = if let Some(class_id) = linkage::linkage_id(caller, state, owner_mirror)? {
         let Some(member) =
@@ -193,7 +194,7 @@ fn resolve_archive_method<T>(
         .anyref()
         .flatten()
         .context("missing linked method parameters")?
-        .as_array(&mut *caller)?
+        .rooted_array(&mut *caller)?
         .context("invalid linked method parameters")?;
     let params =
         signature_parameters(caller, Some(params))?.context("invalid parameter descriptor")?;
@@ -224,7 +225,7 @@ pub(in crate::runtime_cli::archive) fn resolve_linked_field<T>(
     details: GuestArray,
     allow_builtin: bool,
 ) -> Result<Option<Object>> {
-    let details: Vec<_> = details.elems(&mut *caller)?.collect();
+    let details: Vec<_> = crate::runtime_cli::archive::object::rooted_elems(&details, &mut *caller)?;
     let &[owner, name, ty, ref rest @ ..] = details.as_slice() else {
         return Err(wasmtime::format_err!("invalid linked field details"));
     };
@@ -232,7 +233,7 @@ pub(in crate::runtime_cli::archive) fn resolve_linked_field<T>(
         .anyref()
         .flatten()
         .context("missing field's declaring class")?
-        .as_struct(&*caller)?
+        .rooted_struct(&mut *caller)?
         .context("invalid field's declaring class")?;
     let (id, flags) = if let Some(class_id) = linkage::linkage_id(caller, state, mirror)? {
         resolve_archive_field(caller, state, class_id, name, ty)?
@@ -249,6 +250,7 @@ pub(in crate::runtime_cli::archive) fn resolve_linked_field<T>(
             .anyref()
             .flatten()
             .context("missing built-in field modifiers")?
+            .to_unrooted(&*caller)?
             .as_i31(&*caller)?
             .context("invalid built-in field modifiers")?
             .get_u32() as i32;
@@ -366,7 +368,7 @@ pub(super) fn link<T: 'static>(
                     &mut caller,
                     state,
                     classifier,
-                    &Val::AnyRef(Some(object.to_anyref())),
+                    &Val::AnyRef(Some(object.to_anyref().into())),
                 )?;
             }
             Ok(value)
@@ -420,12 +422,12 @@ pub(super) fn link<T: 'static>(
                 .map_err(|error| wasmtime::format_err!("{error:#}"))?;
             class.enable_instance_members();
             let mut dependencies = Vec::new();
-            let parents: Vec<_> = parents.elems(&mut caller)?.collect();
+            let parents: Vec<_> = crate::runtime_cli::archive::object::rooted_elems(&parents, &mut caller)?;
             for parent in parents {
                 let parent = parent
                     .unwrap_anyref()
                     .context("missing archive superclass or interface")?
-                    .as_struct(&caller)?
+                    .rooted_struct(&mut caller)?
                     .context("invalid archive superclass or interface")?;
                 let id = linkage::linkage_id(&mut caller, state, parent)?
                     .context("unregistered archive superclass or interface")?;

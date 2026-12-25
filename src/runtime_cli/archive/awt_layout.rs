@@ -1,4 +1,5 @@
 //! Intrinsic AWT sizes, independent of the browser's current viewport.
+use crate::runtime_cli::archive::object::RootedGcExt as _;
 use super::{Object, http::GuestArray, object::Payload};
 use unjw::wasm::archive_runtime::{self as abi, Import, awt_layout::*};
 use wasmtime::{Caller, Linker, Result, ensure, error::Context};
@@ -26,7 +27,7 @@ fn object<T>(c: &mut Caller<'_, T>, a: &GuestArray, i: u32) -> Result<Option<Obj
     let Some(v) = value.anyref().flatten() else {
         return Ok(None);
     };
-    v.as_struct(&*c)
+    v.rooted_struct(&mut *c)
 }
 
 fn measure<T>(
@@ -157,7 +158,7 @@ impl Cell {
             .anyref()
             .flatten()
             .context("GridBag insets")?
-            .as_struct(&*c)?
+            .rooted_struct(&mut *c)?
             .context("GridBag insets")?;
         let mut weight = [0.; 2];
         for a in 0..2 {
@@ -260,7 +261,7 @@ fn grid_bag<T>(c: &mut Caller<'_, T>, manager: &Object, cells: &mut [Cell]) -> R
     let mut tracks = [Vec::new(), Vec::new()];
     for a in 0..2 {
         if let Some(v) = manager.payload_field(&mut *c, a)?.anyref().flatten() {
-            let arr = v.as_array(&*c)?.context("GridBag track sizes")?;
+            let arr = v.rooted_array(&mut *c)?.context("GridBag track sizes")?;
             let n = arr.len(&*c)?;
             ensure!(n <= LIMIT as u32, "GridBagLayout exceeds {LIMIT} tracks");
             for i in 0..n {
@@ -278,7 +279,7 @@ fn grid_bag<T>(c: &mut Caller<'_, T>, manager: &Object, cells: &mut [Cell]) -> R
         pixels.resize(n, 0);
         let mut weights = vec![0.; n];
         if let Some(v) = manager.payload_field(&mut *c, a + 2)?.anyref().flatten() {
-            let arr = v.as_array(&*c)?.context("GridBag weights")?;
+            let arr = v.rooted_array(&mut *c)?.context("GridBag weights")?;
             for i in 0..arr.len(&*c)?.min(n as u32) {
                 weights[i as usize] = arr.get(&mut *c, i)?.f64().context("track weight")?;
             }

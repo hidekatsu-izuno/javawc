@@ -267,14 +267,14 @@ pub(super) fn link<T: 'static>(
                     &mut caller,
                     &allocator,
                     &[
-                        Val::AnyRef(Some(data.to_anyref())),
+                        Val::AnyRef(Some(data.to_anyref().into())),
                         Val::I32(0),
                         Val::I32(k.kind),
-                        Val::AnyRef(Some(principal.to_anyref())),
+                        Val::AnyRef(Some(principal.to_anyref().into())),
                         Val::I32(k.version),
                     ],
                 )?;
-                output.set(&mut caller, i as u32, Val::AnyRef(Some(item.to_anyref())))?;
+                output.set(&mut caller, i as u32, Val::AnyRef(Some(item.to_anyref().into())))?;
             }
             Ok((output, 1))
         },

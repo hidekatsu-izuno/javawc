@@ -319,9 +319,9 @@ fn paths(
         let value = PayloadAllocator::allocate(
             &mut caller,
             &strings,
-            &[Val::AnyRef(Some(text.to_anyref()))],
+            &[Val::AnyRef(Some(text.to_anyref().into()))],
         )?;
-        values.push(Val::AnyRef(Some(value.to_anyref())));
+        values.push(Val::AnyRef(Some(value.to_anyref().into())));
     }
     Ok((
         web::NO_RESOURCE,

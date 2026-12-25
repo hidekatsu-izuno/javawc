@@ -114,7 +114,7 @@ impl Component {
     }
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Eq, PartialEq)]
 pub(super) enum Element {
     Primitive(u8),
     Reference,

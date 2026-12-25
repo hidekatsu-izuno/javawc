@@ -228,8 +228,9 @@ fn view<T>(
     let value = value
         .externref()
         .flatten()
-        .context("missing JSON diff document")?;
-    let kind = stored(&*caller, value)?.kind();
+        .context("missing JSON diff document")?
+        .to_rooted(&mut *caller)?;
+    let kind = stored(&*caller, &value)?.kind();
     templates.reference(caller, kind, wrapper.to_eqref())
 }
 

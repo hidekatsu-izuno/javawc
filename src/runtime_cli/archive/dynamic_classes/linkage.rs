@@ -1,5 +1,6 @@
 //! Class identities and static storage shared by runtime-compiled Wasm modules.
 
+use crate::runtime_cli::archive::object::RootedGcExt as _;
 use std::{
     collections::{HashMap, HashSet},
     sync::Arc,
@@ -81,7 +82,7 @@ pub(super) fn bind_virtual_calls<'m, T: 'static>(
             let receiver = args[0]
                 .unwrap_anyref()
                 .context("missing virtual receiver")?
-                .as_struct(&caller)?
+                .rooted_struct(&mut caller)?
                 .context("invalid virtual receiver")?;
             let id = receiver_id(&mut caller, state, receiver)?
                 .context("unknown virtual receiver class")?;
@@ -265,7 +266,7 @@ pub(super) fn reflection_loader<T>(
         .as_ref()
         .and_then(|resolver| resolver.load_verification_class);
     let loader = loader_for(caller, state, id)?
-        .as_struct(&*caller)?
+        .rooted_struct(&mut *caller)?
         .context("invalid defining loader for class reflection")?;
     Ok((loader, load))
 }
@@ -365,9 +366,9 @@ pub(super) fn verify_handlers<T>(
         let binary = name_array(&mut scope, &constructor, &catch.replace('/', "."))?;
         let internal = name_array(&mut scope, &constructor, name)?;
         let args = [
-            Val::AnyRef(Some(loader)),
-            Val::AnyRef(Some(binary.to_anyref())),
-            Val::AnyRef(Some(internal.to_anyref())),
+            Val::AnyRef(Some(loader.into())),
+            Val::AnyRef(Some(binary.to_anyref().into())),
+            Val::AnyRef(Some(internal.to_anyref().into())),
         ];
         if let Err(error) = verify.call(&mut scope, &args, &mut []) {
             if !error.is::<ThrownException>() {
@@ -420,7 +421,7 @@ pub(super) fn verify_code<T>(
         .upgrade(&mut *caller)?
         .context("unloaded class under verification")?;
     let owner = owner
-        .as_struct(&*caller)?
+        .rooted_struct(&mut *caller)?
         .context("invalid class under verification")?;
     let loader = loader_for(caller, state, id)?;
     let resolver = VerificationClasses {
@@ -473,15 +474,15 @@ impl VerificationClasses<'_> {
         }
         let chars = name_array(&mut *store, &self.chars, name)?;
         let args = [
-            Val::AnyRef(Some(self.loader)),
-            Val::AnyRef(Some(chars.to_anyref())),
+            Val::AnyRef(Some(self.loader.into())),
+            Val::AnyRef(Some(chars.to_anyref().into())),
         ];
         let mut result = [Val::AnyRef(None)];
         self.load.call(&mut *store, &args, &mut result)?;
         result[0]
             .unwrap_anyref()
             .context("missing verification class")?
-            .as_struct(&*store)?
+            .rooted_struct(&mut *store)?
             .context("invalid verification class")
     }
 
@@ -520,7 +521,7 @@ impl VerificationClasses<'_> {
                 return Ok(false);
             };
             source = parent
-                .as_struct(&*store)?
+                .rooted_struct(&mut *store)?
                 .context("invalid verification superclass")?;
         }
     }
@@ -569,8 +570,8 @@ fn resolve<T>(
     let resolved = resolve.call(
         &mut *caller,
         &[
-            Val::AnyRef(Some(loader)),
-            Val::AnyRef(Some(name.to_anyref())),
+            Val::AnyRef(Some(loader.into())),
+            Val::AnyRef(Some(name.to_anyref().into())),
         ],
         &mut result,
     );
@@ -582,7 +583,7 @@ fn resolve<T>(
         let storage = Global::new(
             &mut *caller,
             GlobalType::new(ValType::EQREF, Mutability::Var),
-            Val::AnyRef(Some(throwable)),
+            Val::AnyRef(Some(throwable.into())),
         )?;
         state(caller.data_mut())
             .defined_classes
@@ -597,7 +598,7 @@ fn resolve<T>(
         return Ok(Resolution::Missing);
     };
     let class = class
-        .as_struct(&*caller)?
+        .rooted_struct(&mut *caller)?
         .context("invalid resolved symbolic class")?;
     Ok(linkage_id(caller, state, class)?.map_or(Resolution::Missing, Resolution::Linked))
 }
@@ -615,13 +616,13 @@ fn defining_loader<T>(
     let mirror = mirror
         .upgrade(&mut *caller)?
         .context("unloaded class dependency")?
-        .as_struct(&*caller)?
+        .rooted_struct(&mut *caller)?
         .context("invalid defining class mirror")?;
     mirror
         .payload_field(&mut *caller, dynamic_class::MIRROR_LOADER as usize)?
         .unwrap_anyref()
-        .copied()
-        .context("missing defining class loader")
+        .context("missing defining class loader")?
+        .to_rooted(&mut *caller)
 }
 
 pub(super) fn loader_for<T>(
@@ -677,7 +678,7 @@ fn hierarchy<T>(
             let mirror = mirror
                 .upgrade(&mut *caller)?
                 .context("hidden class mirror has been collected")?
-                .as_struct(&*caller)?
+                .rooted_struct(&mut *caller)?
                 .context("invalid hidden class mirror")?;
             match super::nests::hidden_nest_host(caller, mirror)? {
                 Some(host) => linkage_id(caller, state, host)?,

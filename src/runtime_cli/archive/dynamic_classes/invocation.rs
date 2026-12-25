@@ -43,8 +43,9 @@ pub(super) fn bind<'m, T: 'static>(
                 .split_last_chunk()
                 .context("missing symbolic invocation operands")?;
             let source =
-                structure(&caller, *source)?.context("missing invocation caller mirror")?;
-            let symbol = structure(&caller, *symbol)?.context("missing symbolic method class")?;
+                structure(&mut caller, *source)?.context("missing invocation caller mirror")?;
+            let symbol =
+                structure(&mut caller, *symbol)?.context("missing symbolic method class")?;
             let index = u16::try_from(index.unwrap_i32())
                 .ok()
                 .filter(|&index| index != 0)
@@ -57,7 +58,7 @@ pub(super) fn bind<'m, T: 'static>(
                 (None, false)
             } else {
                 let operand = *operands.first().context("missing invocation receiver")?;
-                if let Some(object) = structure(&caller, operand)? {
+                if let Some(object) = structure(&mut caller, operand)? {
                     if let Some(classify) = array_classes::object_classifier(&mut caller) {
                         array_classes::record_transfer(&mut caller, state, classify, &operand)?;
                     }

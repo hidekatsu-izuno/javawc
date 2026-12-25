@@ -1,3 +1,4 @@
+use crate::runtime_cli::archive::object::RootedGcExt as _;
 use crate::runtime_cli::MutexExt;
 use unjw::java::properties::{Entry, Lines};
 use std::sync::Mutex;
@@ -58,7 +59,7 @@ pub(super) fn link<T: 'static>(
                 .payload_field(&mut caller, 0)?
                 .unwrap_anyref()
                 .context("missing property key contents")?
-                .unwrap_array(&caller)?;
+                .unwrap_rooted_array(&mut caller)?;
             let name = units(&mut caller, &chars)?;
             let Some(value) = bytes.with_range(&mut caller, 0, bytes.len(), |data| {
                 unjw::java::properties::index::find(data, &name)
@@ -72,7 +73,7 @@ pub(super) fn link<T: 'static>(
             PayloadAllocator::allocate(
                 &mut caller,
                 &string,
-                &[wasmtime::Val::AnyRef(Some(contents.to_anyref()))],
+                &[wasmtime::Val::AnyRef(Some(contents.to_anyref().into()))],
             )
             .map(Some)
         },
@@ -177,7 +178,7 @@ pub(super) fn link<T: 'static>(
          chars: Rooted<ArrayRef>,
          sorted: i32,
          unicode: i32| {
-            let entries = pairs.elems(&mut caller)?.collect::<Vec<_>>();
+            let entries = crate::runtime_cli::archive::object::rooted_elems(&pairs, &mut caller)?;
             let mut decoded = Vec::with_capacity(entries.len() / 2);
             for pair in entries.chunks_exact(2) {
                 let key = string_units(&mut caller, &pair[0])?;
@@ -255,12 +256,12 @@ pub(super) fn string_units<T>(
     let string = value
         .unwrap_anyref()
         .context("null stored property")?
-        .unwrap_struct(&*caller)?;
+        .unwrap_rooted_struct(&mut *caller)?;
     let text = string
         .payload_field(&mut *caller, 0)?
         .unwrap_anyref()
         .context("missing property contents")?
-        .unwrap_array(&*caller)?;
+        .unwrap_rooted_array(&mut *caller)?;
     units(caller, &text)
 }
 

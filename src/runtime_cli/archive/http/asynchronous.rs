@@ -840,7 +840,7 @@ pub(super) fn get_or_create<T>(
     client.set_payload_field(
         caller,
         http_layout::CLIENT_TASKS as usize,
-        Val::ExternRef(Some(reference)),
+        Val::ExternRef(Some(reference.into())),
     )?;
     Ok(tasks)
 }
@@ -853,7 +853,10 @@ fn tasks<T>(
     value
         .externref()
         .context("invalid HTTP client tasks field")?
-        .map(|reference| host_data::<Arc<ClientTasks>, T>(caller, reference).cloned())
+        .map(|reference| {
+            let reference = reference.to_rooted(&mut *caller)?;
+            Ok(host_data::<Arc<ClientTasks>, T>(caller, &reference)?.clone())
+        })
         .transpose()
 }
 

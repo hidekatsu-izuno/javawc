@@ -1,5 +1,6 @@
 //! CookieHandler and ProxySelector calls dispatched on the owning Wasmtime store.
 
+use crate::runtime_cli::archive::object::RootedGcExt as _;
 use crate::runtime_cli::MutexExt;
 #[path = "cookies_legacy.rs"]
 mod legacy;
@@ -485,7 +486,7 @@ fn receiver<T>(
         return Ok(None);
     };
     let receiver = receiver
-        .as_eqref(&mut *caller)?
+        .rooted_eqref(&mut *caller)?
         .context("invalid HTTP callback receiver")?;
     Ok(Some((receiver.to_owned_rooted(caller)?, callback)))
 }
@@ -645,7 +646,7 @@ fn call<T: 'static>(
             let mut headers = HeaderMap::new();
             if let Some(result) = result {
                 let pairs = result
-                    .as_array(&*store)?
+                    .rooted_array(&mut *store)?
                     .context("invalid HTTP cookie fields")?;
                 for (name, value) in pair_arrays(&mut *store, &pairs)? {
                     if let Some((name, value)) = header_value_pair(&mut *store, &name, &value)? {
@@ -773,7 +774,7 @@ fn save_failure<T>(
         .anyref()
         .flatten()
         .context("missing HTTP callback throwable")?
-        .as_struct(&*store)?
+        .rooted_struct(&mut *store)?
         .context("invalid HTTP callback throwable")?;
     let saved = failure.to_owned_rooted(&mut *store)?;
     if let Some(request) = runtime(store.data_mut()).cookies.requests.get_mut(&id) {

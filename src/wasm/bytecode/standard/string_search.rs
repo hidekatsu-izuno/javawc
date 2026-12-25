@@ -172,6 +172,48 @@ impl Search {
             clamp_upper(cursor, end, code);
             code.extend([W::LocalGet(cursor), W::Return, W::End]);
         }
+        let search_chars = linker.import(crate::wasm::archive_runtime::Import::SearchChars);
+        if self.backwards {
+            code.extend([W::LocalGet(cursor), W::I32Const(64), W::I32GeS]);
+        } else {
+            code.extend([
+                W::LocalGet(end),
+                W::LocalGet(cursor),
+                W::I32Sub,
+                W::I32Const(64),
+                W::I32GeS,
+            ]);
+        }
+        code.extend([
+            W::If(BlockType::Empty),
+            W::LocalGet(haystack),
+            cast.clone(),
+            W::LocalGet(cursor),
+            W::LocalGet(end),
+        ]);
+        if self.substring {
+            code.extend([W::LocalGet(needle), cast.clone()]);
+        } else {
+            code.push(W::RefNull(HeapType::Abstract {
+                shared: false,
+                ty: wasm_encoder::AbstractHeapType::Array,
+            }));
+        }
+        code.extend([W::LocalGet(component), W::LocalGet(tail)]);
+        if self.substring {
+            code.push(W::I32Const(2 | i32::from(self.backwards)));
+        } else {
+            code.extend([
+                W::LocalGet(width),
+                W::I32Const(2),
+                W::I32Eq,
+                W::I32Const(4),
+                W::I32Mul,
+                W::I32Const(i32::from(self.backwards)),
+                W::I32Or,
+            ]);
+        }
+        code.extend([W::Call(search_chars), W::Return, W::End]);
         code.extend([
             W::Block(BlockType::Empty),
             W::Loop(BlockType::Empty),

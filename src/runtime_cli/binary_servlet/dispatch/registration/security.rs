@@ -1,11 +1,12 @@
 //! Decode the full constraint snapshot before modifying the routing table.
+use crate::runtime_cli::archive::object::RootedGcExt as _;
 use super::{GuestArray, Host, mapping_text};
 use unjw::wasm::archive_runtime::{ServletAccess, ServletSecurityPolicy, ServletTransportPolicy};
 use wasmtime::{Caller, Result, Val};
 
-fn array(caller: &Caller<'_, Host>, value: &Val) -> Result<Option<GuestArray>> {
+fn array(caller: &mut Caller<'_, Host>, value: &Val) -> Result<Option<GuestArray>> {
     match value.anyref() {
-        Some(Some(reference)) => reference.as_array(caller),
+        Some(Some(reference)) => reference.rooted_array(caller),
         _ => Ok(None),
     }
 }
@@ -14,7 +15,7 @@ pub(super) fn decode(
     caller: &mut Caller<'_, Host>,
     input: GuestArray,
 ) -> Result<Option<(ServletSecurityPolicy, ServletTransportPolicy)>> {
-    let rows: Vec<_> = input.elems(&mut *caller)?.collect();
+    let rows = crate::runtime_cli::archive::object::rooted_elems(&input, &mut *caller)?;
     if rows.is_empty() {
         return Ok(None);
     }
@@ -30,7 +31,7 @@ pub(super) fn decode(
         let Some(row) = array(caller, row)? else {
             return Ok(None);
         };
-        let fields: Vec<_> = row.elems(&mut *caller)?.collect();
+        let fields: Vec<_> = crate::runtime_cli::archive::object::rooted_elems(&row, &mut *caller)?;
         let [method, semantic, guarantee, allowed] = fields.as_slice() else {
             return Ok(None);
         };
@@ -46,7 +47,7 @@ pub(super) fn decode(
         };
         let mut roles = Vec::new();
         if let Some(allowed) = array(caller, allowed)? {
-            let values: Vec<_> = allowed.elems(&mut *caller)?.collect();
+            let values: Vec<_> = crate::runtime_cli::archive::object::rooted_elems(&allowed, &mut *caller)?;
             for value in values {
                 let Some(role) = mapping_text(caller, &value)? else {
                     return Ok(None);

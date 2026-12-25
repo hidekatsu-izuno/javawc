@@ -293,8 +293,8 @@ impl Method {
         (PrintWriter, "<init>", AUTO_CHARSET) => Op::PrintInit { charset: Some(CharsetArg::Object), auto: true },
         (Writer | FilterWriter | PrintWriter | OutputStreamWriter | BufferedWriter, "write", CHAR) => Op::Write(Input::Unit),
         (Writer | PrintWriter, "write", CHARS) => Op::Write(Input::Chars),
-        (Writer | PrintWriter, "write", TEXT) => Op::Write(Input::Text),
-        (Writer | FilterWriter | PrintWriter | OutputStreamWriter | BufferedWriter, "write", TEXT_RANGE) => Op::Write(Input::TextRange),
+        (Writer | PrintWriter | ServletWriter, "write", TEXT) => Op::Write(Input::Text),
+        (Writer | FilterWriter | PrintWriter | OutputStreamWriter | BufferedWriter | ServletWriter, "write", TEXT_RANGE) => Op::Write(Input::TextRange),
         (Writer, "write", CHAR_RANGE) => Op::Abstract,
         (FilterWriter | PrintWriter | BufferedWriter | OutputStreamWriter | ServletWriter, "write", CHAR_RANGE) => Op::Write(Input::CharRange),
         (Writer, "flush" | "close", "()V") => Op::Abstract,
@@ -463,6 +463,9 @@ impl Method {
                     buffered::write(class, matches!(input, Input::TextRange), linker, &mut code)?
                 }
                 (ServletWriter, Input::CharRange) => servlet_write(class, linker, &mut code)?,
+                (ServletWriter, Input::Text | Input::TextRange) => {
+                    servlet_write_text(class, matches!(input, Input::TextRange), linker, &mut code)?
+                }
                 _ => forward(class, self.owner, input, linker, &mut code)?,
             },
             Op::Change(change) => match self.owner {
@@ -1134,4 +1137,64 @@ fn servlet_write<R: Read + Seek>(
     ]);
     java_io_result(linker, code);
     Ok(Vec::new())
+}
+
+fn servlet_write_text<R: Read + Seek>(
+    class: u32,
+    range: bool,
+    linker: &mut Linker<R>,
+    code: &mut Vec<W<'static>>,
+) -> Result<Vec<ValType>> {
+    let chars = linker.classes.load("[C")?;
+    let buf = if range { 4 } else { 2 };
+    if range {
+        check_nonnull(
+            1,
+            r#"Cannot invoke "String.getChars(int, int, char[], int)""#,
+            "str",
+            linker,
+            code,
+        );
+    } else {
+        documents::nonnull(1, linker, code);
+    }
+    code.extend(standard::text(1, linker.runtime_string(), chars));
+    code.push(W::LocalSet(buf));
+    if range {
+        code.extend([
+            W::LocalGet(buf),
+            cast(chars),
+            W::ArrayLen,
+            W::LocalGet(2),
+            W::I32LtU,
+            W::LocalGet(buf),
+            cast(chars),
+            W::ArrayLen,
+            W::LocalGet(2),
+            W::I32Sub,
+            W::LocalGet(3),
+            W::I32LtU,
+            W::I32Or,
+            W::If(BlockType::Empty),
+        ]);
+        code.extend(exceptions::throw_new(
+            linker.exception(Builtin::StringIndexOutOfBoundsException),
+        ));
+        code.push(W::End);
+    }
+    code.extend(get(class, OUT, 0));
+    code.extend([W::LocalGet(buf), cast(chars)]);
+    if range {
+        code.extend([W::LocalGet(2), W::LocalGet(3)]);
+    } else {
+        code.extend([
+            W::I32Const(0),
+            W::LocalGet(buf),
+            cast(chars),
+            W::ArrayLen,
+        ]);
+    }
+    code.push(W::Call(linker.import(Import::ServletWriteChars)));
+    java_io_result(linker, code);
+    Ok(vec![PAYLOAD])
 }

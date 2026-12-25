@@ -1,5 +1,6 @@
 //! Completion-stage execution on the owning Wasmtime store.
 
+use crate::runtime_cli::archive::object::RootedGcExt as _;
 mod deadlines;
 
 use crate::runtime_cli::archive::object::Payload as _;
@@ -439,7 +440,7 @@ impl<T: 'static> Machine<'_, '_, T> {
             .context("invalid future reference")?
             .map(|reference| {
                 reference
-                    .as_eqref(&mut self.store)
+                    .rooted_eqref(&mut self.store)
                     .and_then(|r| r.context("invalid future reference"))
             })
             .transpose()
@@ -450,7 +451,7 @@ impl<T: 'static> Machine<'_, '_, T> {
             .map(|reference| {
                 reference
                     .to_anyref()
-                    .as_struct(&self.store)?
+                    .rooted_struct(&mut self.store)?
                     .context("invalid future link")
             })
             .transpose()
@@ -460,7 +461,7 @@ impl<T: 'static> Machine<'_, '_, T> {
         object.set_payload_field(
             &mut self.store,
             field as usize,
-            Val::AnyRef(value.map(|reference| reference.to_anyref())),
+            Val::AnyRef(value.map(|reference| reference.to_anyref()).map(Into::into)),
         )
     }
 
@@ -705,7 +706,7 @@ impl<T: 'static> Machine<'_, '_, T> {
             .reference(node, ACTION)?
             .context("missing anyOf inputs")?
             .to_anyref()
-            .as_array(&self.store)?
+            .rooted_array(&mut self.store)?
             .context("invalid anyOf array")?;
         for index in 0..inputs.len(&self.store)? {
             let input = inputs
@@ -713,7 +714,7 @@ impl<T: 'static> Machine<'_, '_, T> {
                 .anyref()
                 .flatten()
                 .context("missing anyOf input")?
-                .as_struct(&self.store)?
+                .rooted_struct(&mut self.store)?
                 .context("invalid anyOf input")?;
             if self.state(input)? == PENDING {
                 self.unlink(input, target)?;
@@ -843,7 +844,7 @@ impl<T: 'static> Machine<'_, '_, T> {
                 let returned = result
                     .context("missing composed stage")?
                     .to_anyref()
-                    .as_struct(&self.store)?
+                    .rooted_struct(&mut self.store)?
                     .context("invalid composed stage")?;
                 node.set_payload_field(&mut self.store, KIND as usize, Val::I32(RELAY))?;
                 self.put(node, ACTION, None)?;
@@ -969,7 +970,7 @@ impl<T: 'static> Machine<'_, '_, T> {
     ) -> Result<()> {
         let raw = response
             .to_anyref()
-            .as_struct(&self.store)?
+            .rooted_struct(&mut self.store)?
             .context("invalid HTTP exchange response")?;
         let Some(publisher) = self.reference(raw, http_layout::RESPONSE_BODY)? else {
             // A failed HTTPS CONNECT returns a synthetic 407 without a body.
@@ -1014,7 +1015,7 @@ impl<T: 'static> Machine<'_, '_, T> {
         };
         let body = body
             .to_anyref()
-            .as_struct(&self.store)?
+            .rooted_struct(&mut self.store)?
             .context("invalid HTTP body stage")?;
         // Immediate bodies already run on the headers callback. A later
         // body completion must re-enter the supplied application executor.
@@ -1071,7 +1072,7 @@ impl<T: 'static> Machine<'_, '_, T> {
                 let value = thrown.field(&mut self.store, 0)?;
                 let value = value.anyref().flatten().context("missing Java throwable")?;
                 Ok(Err(value
-                    .as_eqref(&mut self.store)?
+                    .rooted_eqref(&mut self.store)?
                     .context("invalid Java throwable")?))
             }
             Err(error) => Err(error),

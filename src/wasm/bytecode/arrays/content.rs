@@ -392,6 +392,66 @@ fn compare<R: Read + Seek>(
     ]);
     let (heap, component) = array.layout(linker)?;
     let primitive = array.primitive.expect("primitive array comparison");
+    let bulk_compare = linker.import(crate::wasm::archive_runtime::Import::ComparePrimitiveArrays);
+    code.extend([
+        W::LocalGet(common),
+        W::I32Const(32),
+        W::I32GeU,
+        W::If(BlockType::Empty),
+        W::LocalGet(0),
+        W::RefCastNonNull(HeapType::Concrete(heap)),
+        if range {
+            W::LocalGet(1)
+        } else {
+            W::I32Const(0)
+        },
+        W::LocalGet(right),
+        W::RefCastNonNull(HeapType::Concrete(heap)),
+        if range {
+            W::LocalGet(4)
+        } else {
+            W::I32Const(0)
+        },
+        W::LocalGet(common),
+        W::I32Const(i32::from(primitive.descriptor().as_bytes()[0])),
+        W::I32Const(match mode {
+            Comparison::Mismatch => 0,
+            Comparison::Signed => 1,
+            Comparison::Unsigned => 2,
+        }),
+        W::Call(bulk_compare),
+        W::LocalTee(result),
+    ]);
+    if mismatch {
+        code.extend([
+            W::I32Const(-1),
+            W::I32Ne,
+            W::If(BlockType::Empty),
+            W::LocalGet(result),
+            W::Return,
+            W::End,
+            W::LocalGet(common),
+            W::I32Const(-1),
+            W::LocalGet(left_length),
+            W::LocalGet(right_length),
+            W::I32Ne,
+            W::Select,
+            W::Return,
+            W::End,
+        ]);
+    } else {
+        code.extend([
+            W::If(BlockType::Empty),
+            W::LocalGet(result),
+            W::Return,
+            W::End,
+            W::LocalGet(left_length),
+            W::LocalGet(right_length),
+            W::I32Sub,
+            W::Return,
+            W::End,
+        ]);
+    }
     loop_start(index, common, code);
     for local in [0, right] {
         code.extend([
@@ -595,6 +655,39 @@ fn equal<R: Read + Seek>(
     code.push(W::I32Ne);
     return_if(0, code);
 
+    if let Some(primitive) = array.primitive {
+        let bulk_compare =
+            linker.import(crate::wasm::archive_runtime::Import::ComparePrimitiveArrays);
+        code.extend([
+            W::LocalGet(length),
+            W::I32Const(32),
+            W::I32GeU,
+            W::If(BlockType::Empty),
+            W::LocalGet(0),
+            W::RefCastNonNull(HeapType::Concrete(heap)),
+            if range {
+                W::LocalGet(1)
+            } else {
+                W::I32Const(0)
+            },
+            W::LocalGet(right),
+            W::RefCastNonNull(HeapType::Concrete(heap)),
+            if range {
+                W::LocalGet(4)
+            } else {
+                W::I32Const(0)
+            },
+            W::LocalGet(length),
+            W::I32Const(i32::from(primitive.descriptor().as_bytes()[0])),
+            W::I32Const(0),
+            W::Call(bulk_compare),
+            W::I32Const(-1),
+            W::I32Eq,
+            W::Return,
+            W::End,
+        ]);
+    }
+
     let float_conversion = match array.primitive {
         Some(primitive @ (Primitive::Float | Primitive::Double)) => {
             let (name, descriptor) = if primitive == Primitive::Float {
@@ -693,6 +786,21 @@ fn hash<R: Read + Seek>(
     return_if(0, code);
     array_length(0, code);
     code.extend([W::LocalSet(LENGTH), W::I32Const(1), W::LocalSet(HASH_CODE)]);
+    if let Some(primitive) = array.primitive {
+        let bulk_hash = linker.import(crate::wasm::archive_runtime::Import::HashPrimitiveArray);
+        code.extend([
+            W::LocalGet(LENGTH),
+            W::I32Const(32),
+            W::I32GeU,
+            W::If(BlockType::Empty),
+            W::LocalGet(0),
+            W::RefCastNonNull(HeapType::Concrete(heap)),
+            W::I32Const(i32::from(primitive.descriptor().as_bytes()[0])),
+            W::Call(bulk_hash),
+            W::Return,
+            W::End,
+        ]);
+    }
     loop_start(INDEX, LENGTH, code);
     code.extend([
         W::LocalGet(HASH_CODE),

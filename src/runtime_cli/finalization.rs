@@ -1,5 +1,6 @@
 //! Delivery of the copying collector's pending Java finalizers.
 
+use crate::runtime_cli::archive::object::RootedGcExt as _;
 use std::collections::HashMap;
 
 use unjw::wasm::archive_runtime::{self as abi, Import};
@@ -142,12 +143,13 @@ fn register<T>(
 ) -> Result<()> {
     let reference = reference
         .context("null Finalizer")?
-        .as_struct(&caller)?
+        .rooted_struct(&mut caller)?
         .context("Finalizer must be a struct")?;
     let field = usize::try_from(field)?;
     let Val::AnyRef(Some(object)) = reference.field(&mut caller, field)? else {
         bail!("Finalizer must hold a referent");
     };
+    let object = object.to_rooted(&mut caller)?;
     let (global, mut owner) = self::owner(&mut caller)?;
     if owner == 0 {
         owner = state(caller.data_mut()).owner()?;
@@ -160,7 +162,7 @@ fn register<T>(
     reference.set_field(&mut caller, field, Val::AnyRef(None))?;
     let registered = caller.as_context_mut().gc_register_finalizer(object, token);
     if !matches!(registered, Ok(true)) {
-        reference.set_field(&mut caller, field, Val::AnyRef(Some(object)))?;
+        reference.set_field(&mut caller, field, Val::AnyRef(Some(object.into())))?;
         ensure!(registered?, "referent already registered for finalization");
     }
     let finalizers = state(caller.data_mut());
@@ -196,7 +198,7 @@ fn poll<T>(
         reference.set_field(
             &mut caller,
             field,
-            Val::AnyRef(head.map(|entry| entry.to_anyref())),
+            Val::AnyRef(head.map(|entry| entry.to_anyref()).map(Into::into)),
         )?;
         let reference = reference.to_rooted(&mut caller).to_eqref();
         tail.get_or_insert(reference);
@@ -215,7 +217,7 @@ fn collect_pending<T>(
             .remove(&token)
             .context("unknown finalization registration")?;
         if let Some((reference, field)) = record.wrapper {
-            reference.set_field(&mut *caller, field, Val::AnyRef(Some(object)))?;
+            reference.set_field(&mut *caller, field, Val::AnyRef(Some(object.into())))?;
             state(caller.data_mut())
                 .ready
                 .entry(record.owner)
@@ -223,7 +225,7 @@ fn collect_pending<T>(
                 .push(reference);
         } else {
             let object = object
-                .as_eqref(&mut *caller)?
+                .rooted_eqref(&mut *caller)?
                 .context("invalid archive finalizer")?;
             let object = object.to_owned_rooted(&mut *caller)?;
             state(caller.data_mut())

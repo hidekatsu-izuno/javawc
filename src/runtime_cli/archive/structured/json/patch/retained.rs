@@ -1,5 +1,6 @@
 //! Apply patch operations to native views with GC-traced reference carriers.
 
+use crate::runtime_cli::archive::object::RootedGcExt as _;
 use unjw::wasm::archive_runtime::{Import, MODULE, json_patch as abi, json_pointer};
 use wasmtime::{
     Caller, EqRef, ExternRef, Func, Linker, Result, Rooted, TypedFunc, Val, error::Context,
@@ -29,7 +30,7 @@ impl Test {
             .flatten()
             .context("missing JSON character template")?;
         let chars = chars
-            .as_array(&*caller)?
+            .rooted_array(&mut *caller)?
             .context("invalid JSON character template")?;
         Ok(Self {
             callback: callback.typed(&*caller)?,

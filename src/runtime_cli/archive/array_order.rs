@@ -1,6 +1,7 @@
 //! Java primitive ordering over a range of a guest WasmGC array.
 
 mod parallel;
+mod simd;
 
 use std::{cmp::Ordering, ops::Range};
 
@@ -44,6 +45,7 @@ pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
             },
         )?;
     }
+    simd::link(linker)?;
     Ok(())
 }
 
@@ -276,5 +278,6 @@ fn numeric_ranges_preserve_bits_and_check_before_writing() -> Result<()> {
         };
         assert_eq!(result.map(f32::to_bits), expected);
     }
+    simd::link(linker)?;
     Ok(())
 }

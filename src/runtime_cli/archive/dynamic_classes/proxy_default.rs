@@ -1,12 +1,13 @@
 //! Resolve and cache direct calls to the default methods of proxy interfaces.
 
+use crate::runtime_cli::archive::object::RootedGcExt as _;
 use std::collections::HashMap;
 
 use unjw::{
     java::JavaVersion,
     wasm::dynamic_class::{self, BuiltinAbi, CompileEntry, MIRROR_NAME, ProxyDefault},
 };
-use wasmtime::{Caller, Func, Instance, Linker, Result, Rooted, Val, error::Context};
+use wasmtime::{Caller, Func, Instance, Linker, Result, Val, error::Context};
 
 use super::{
     super::{Runtime, WasiAccess, array_classes},
@@ -36,10 +37,9 @@ pub(super) type BuiltinImages = HashMap<BuiltinSignature, Adapter>;
 
 impl Signature {
     fn read<T>(caller: &mut Caller<'_, T>, metadata: GuestArray) -> Result<Self> {
-        let [name, parameters, result, _] = metadata
-            .elems(&mut *caller)?
-            .collect::<Vec<_>>()
-            .try_into()
+        let [name, parameters, result, _] =
+            crate::runtime_cli::archive::object::rooted_elems(&metadata, &mut *caller)?
+                .try_into()
             .ok()
             .context("invalid proxy default method metadata")?;
         let name = guest_array(caller, name)?.context("missing proxy default method name")?;
@@ -103,14 +103,14 @@ pub(super) fn link<T: 'static>(
                 image,
                 entry,
                 &[
-                    Val::AnyRef(Some(proxy.to_anyref())),
-                    Val::AnyRef(arguments.map(|array| array.to_anyref())),
+                    Val::AnyRef(Some(proxy.to_anyref().into())),
+                    Val::AnyRef(arguments.map(|array| array.to_anyref()).map(Into::into)),
                 ],
                 &mut result,
             )?;
             let result = result[0]
                 .unwrap_anyref()
-                .map(|value| value.as_eqref(&mut caller))
+                .map(|value| value.rooted_eqref(&mut caller))
                 .transpose()?
                 .flatten();
             Ok((result, 1))
@@ -130,7 +130,11 @@ fn eligible<T>(
     let values = array_classes::proxy_interfaces(caller, state, proxy)?;
     for value in &values {
         let interface = value.unwrap_anyref().context("missing proxy interface")?;
-        if Rooted::ref_eq(&*caller, interface, &owner.to_anyref())? {
+        if crate::runtime_cli::archive::object::ref_eq(
+            &*caller,
+            interface,
+            &owner.to_anyref().into(),
+        )? {
             return Ok(true);
         }
     }
@@ -139,7 +143,7 @@ fn eligible<T>(
     for interface in values {
         inherited.call(
             &mut *caller,
-            &[interface, Val::AnyRef(Some(method.to_anyref()))],
+            &[interface, Val::AnyRef(Some(method.to_anyref().into()))],
             &mut result,
         )?;
         if result[0].unwrap_i32() != 0 {

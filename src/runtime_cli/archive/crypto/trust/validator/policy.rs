@@ -312,7 +312,7 @@ fn read_node<T>(
         .iter()
         .map(|qualifier| {
             let info = bytes_array(&mut caller, &bytes, qualifier)?;
-            Ok(Val::AnyRef(Some(info.to_anyref())))
+            Ok(Val::AnyRef(Some(info.to_anyref().into())))
         })
         .collect::<Result<Vec<_>>>()?;
     let qualifiers = ArrayRef::new_fixed(&mut caller, &allocator, &values)?;

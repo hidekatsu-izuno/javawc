@@ -1,4 +1,5 @@
 //! Immutable results for TextLayout. Level indices address UTF-16 units.
+use crate::runtime_cli::archive::object::RootedGcExt as _;
 use super::*;
 mod baseline;
 use baseline::Basis;
@@ -1101,19 +1102,23 @@ fn styled<T>(
             .anyref()
             .flatten()
             .context("run font")?
-            .as_struct(&*c)?
+            .rooted_struct(&mut *c)?
             .context("font instance")?;
         let size = font.payload_field(&mut *c, 2)?.f32().context("font size")?;
         let field = font.payload_field(&mut *c, 3)?;
-        let handle = field.externref().flatten().context("font face")?;
-        let face = get::<Arc<Face>, _>(c, handle)?.clone();
+        let handle = field
+            .externref()
+            .flatten()
+            .context("font face")?
+            .to_rooted(&mut *c)?;
+        let face = get::<Arc<Face>, _>(c, &handle)?.clone();
         let mut matrix = [0.; 6];
         let options = attrs
             .get(&mut *c, STRIDE * i + 4)?
             .anyref()
             .flatten()
             .context("layout options")?
-            .as_array(&*c)?
+            .rooted_array(&mut *c)?
             .context("layout options array")?;
         let mut read = |slot| options.get(&mut *c, slot)?.i32().context("layout option");
         if i == 0 {
@@ -1136,7 +1141,7 @@ fn styled<T>(
             embeddings[previous..end].fill(level as u8);
         }
         let graphic = if let Some(data) = attrs.get(&mut *c, STRIDE * i + 3)?.anyref().flatten() {
-            let values = data.as_array(&*c)?.context("graphic metrics")?;
+            let values = data.rooted_array(&mut *c)?.context("graphic metrics")?;
             let mut read = |n| values.get(&mut *c, n)?.f32().context("graphic metric");
             Some(Graphic {
                 advance: read(0)?,

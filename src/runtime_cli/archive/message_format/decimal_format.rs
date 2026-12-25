@@ -1,5 +1,6 @@
 //! DecimalFormat uses the same decimal pattern engine as MessageFormat.
 
+use crate::runtime_cli::archive::object::RootedGcExt as _;
 use unjw::wasm::archive_runtime::{Import, MODULE};
 use wasmtime::{Caller, ExternRef, Linker, Result, error::Context};
 
@@ -106,14 +107,14 @@ pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
                     ));
                 };
                 let string = value
-                    .as_struct(&caller)?
+                    .rooted_struct(&mut caller)?
                     .context("invalid compact pattern")?;
                 let field = string.payload_field(&mut caller, 0)?;
                 let chars = field
                     .anyref()
                     .flatten()
                     .context("missing compact pattern")?
-                    .as_array(&caller)?
+                    .rooted_array(&mut caller)?
                     .context("invalid pattern text")?;
                 inputs.push(String::from_utf16_lossy(&units(&mut caller, &chars)?));
             }

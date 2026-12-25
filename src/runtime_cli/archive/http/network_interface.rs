@@ -225,7 +225,7 @@ fn snapshot<T>(
             node.set_payload_field(
                 &mut *caller,
                 field as usize,
-                Val::AnyRef(Some(values.to_anyref())),
+                Val::AnyRef(Some(values.to_anyref().into())),
             )?;
         }
         if let Some(parent) = parents[index] {
@@ -252,7 +252,7 @@ fn java_string<T>(
     struct_like(
         caller,
         &templates.text,
-        &[Val::AnyRef(Some(characters.to_anyref()))],
+        &[Val::AnyRef(Some(characters.to_anyref().into()))],
     )
     .map(structure)
 }
@@ -272,7 +272,7 @@ fn address<T>(
                 caller,
                 &templates.v6,
                 &[
-                    Val::AnyRef(Some(octets.to_anyref())),
+                    Val::AnyRef(Some(octets.to_anyref().into())),
                     NULL,
                     Val::I32(scoped_id(interface, address.scope_id()) as i32),
                     NULL,
@@ -291,7 +291,7 @@ fn v4<T>(caller: &mut Caller<'_, T>, templates: &Templates, address: [u8; 4]) ->
         caller,
         &templates.v4,
         &[
-            Val::AnyRef(Some(octets.to_anyref())),
+            Val::AnyRef(Some(octets.to_anyref().into())),
             NULL,
             Val::I32(0),
             NULL,

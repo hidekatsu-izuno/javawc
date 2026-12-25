@@ -164,11 +164,11 @@ pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
                         name,
                         Val::I32(i32::from(directive.flags)),
                         version,
-                        Val::AnyRef(Some(members.to_anyref())),
+                        Val::AnyRef(Some(members.to_anyref().into())),
                         Val::AnyRef(None),
                     ],
                 )?;
-                values.push(Val::AnyRef(Some(value.to_anyref())));
+                values.push(Val::AnyRef(Some(value.to_anyref().into())));
             }
             ArrayRef::new_fixed(&mut caller, &array, &values)
         },
@@ -184,8 +184,8 @@ fn java_string<T>(
 ) -> Result<Val> {
     let chars = char_array(&mut *caller, chars, text.encode_utf16())?;
     let string =
-        PayloadAllocator::allocate(caller, allocator, &[Val::AnyRef(Some(chars.to_anyref()))])?;
-    Ok(Val::AnyRef(Some(string.to_anyref())))
+        PayloadAllocator::allocate(caller, allocator, &[Val::AnyRef(Some(chars.to_anyref().into()))])?;
+    Ok(Val::AnyRef(Some(string.to_anyref().into())))
 }
 
 fn descriptor<'a, T>(

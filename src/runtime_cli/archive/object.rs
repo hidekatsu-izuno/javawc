@@ -1,8 +1,8 @@
 //! Logical Java fields of WasmGC objects crossing the archive runtime ABI.
 
 use wasmtime::{
-    AsContextMut, FieldType, HeapType, Result, Rooted, StorageType, StructRef, StructRefPre,
-    StructType, Val, ValType,
+    AnyRef, ArrayRef, AsContext, AsContextMut, EqRef, FieldType, HeapType, MaybeRooted, Result,
+    Rooted, StorageType, StructRef, StructRefPre, StructType, Unrooted, Val, ValType,
 };
 
 // WasmGC roots are reusable only by modules with matching concrete types.
@@ -49,7 +49,9 @@ pub(in crate::runtime_cli) trait Payload {
 impl Payload for StructRef {
     fn payload_field(&self, mut store: impl AsContextMut, index: usize) -> Result<Val> {
         let offset = header(&self.ty(store.as_context())?);
-        self.field(store.as_context_mut(), index + offset)
+        let mut value = self.field(store.as_context(), index + offset)?;
+        value.ensure_rooted(store.as_context_mut())?;
+        Ok(value)
     }
 
     fn set_payload_field(
@@ -61,6 +63,163 @@ impl Payload for StructRef {
         let offset = header(&self.ty(store.as_context())?);
         self.set_field(store.as_context_mut(), index + offset, value)
     }
+}
+
+pub(in crate::runtime_cli) trait RootedGcExt {
+    fn rooted_struct(&self, store: impl AsContextMut) -> Result<Option<Rooted<StructRef>>>;
+    fn rooted_array(&self, store: impl AsContextMut) -> Result<Option<Rooted<ArrayRef>>>;
+    fn rooted_eqref(&self, store: impl AsContextMut) -> Result<Option<Rooted<EqRef>>>;
+    fn unwrap_rooted_struct(&self, store: impl AsContextMut) -> Result<Rooted<StructRef>>;
+    fn unwrap_rooted_array(&self, store: impl AsContextMut) -> Result<Rooted<ArrayRef>>;
+}
+
+impl RootedGcExt for MaybeRooted<AnyRef> {
+    fn rooted_struct(&self, mut store: impl AsContextMut) -> Result<Option<Rooted<StructRef>>> {
+        let unrooted = self.to_unrooted(store.as_context())?;
+        unrooted
+            .as_struct(store.as_context())?
+            .map(|s| s.to_rooted(store.as_context_mut()))
+            .transpose()
+    }
+
+    fn rooted_array(&self, mut store: impl AsContextMut) -> Result<Option<Rooted<ArrayRef>>> {
+        let unrooted = self.to_unrooted(store.as_context())?;
+        unrooted
+            .as_array(store.as_context())?
+            .map(|a| a.to_rooted(store.as_context_mut()))
+            .transpose()
+    }
+
+    fn rooted_eqref(&self, mut store: impl AsContextMut) -> Result<Option<Rooted<EqRef>>> {
+        let unrooted = self.to_unrooted(store.as_context())?;
+        unrooted
+            .as_eqref(store.as_context())?
+            .map(|e| e.to_rooted(store.as_context_mut()))
+            .transpose()
+    }
+
+    fn unwrap_rooted_struct(&self, mut store: impl AsContextMut) -> Result<Rooted<StructRef>> {
+        let rooted = self.to_rooted(store.as_context_mut())?;
+        rooted
+            .unwrap_struct(store.as_context())?
+            .to_rooted(store.as_context_mut())
+    }
+
+    fn unwrap_rooted_array(&self, mut store: impl AsContextMut) -> Result<Rooted<ArrayRef>> {
+        let rooted = self.to_rooted(store.as_context_mut())?;
+        rooted
+            .unwrap_array(store.as_context())?
+            .to_rooted(store.as_context_mut())
+    }
+}
+
+impl RootedGcExt for Rooted<AnyRef> {
+    fn rooted_struct(&self, mut store: impl AsContextMut) -> Result<Option<Rooted<StructRef>>> {
+        self.as_struct(store.as_context())?
+            .map(|s| s.to_rooted(store.as_context_mut()))
+            .transpose()
+    }
+
+    fn rooted_array(&self, mut store: impl AsContextMut) -> Result<Option<Rooted<ArrayRef>>> {
+        self.as_array(store.as_context())?
+            .map(|a| a.to_rooted(store.as_context_mut()))
+            .transpose()
+    }
+
+    fn rooted_eqref(&self, mut store: impl AsContextMut) -> Result<Option<Rooted<EqRef>>> {
+        self.as_eqref(store.as_context())?
+            .map(|e| e.to_rooted(store.as_context_mut()))
+            .transpose()
+    }
+
+    fn unwrap_rooted_struct(&self, mut store: impl AsContextMut) -> Result<Rooted<StructRef>> {
+        self.unwrap_struct(store.as_context())?
+            .to_rooted(store.as_context_mut())
+    }
+
+    fn unwrap_rooted_array(&self, mut store: impl AsContextMut) -> Result<Rooted<ArrayRef>> {
+        self.unwrap_array(store.as_context())?
+            .to_rooted(store.as_context_mut())
+    }
+}
+
+impl RootedGcExt for Rooted<EqRef> {
+    fn rooted_struct(&self, mut store: impl AsContextMut) -> Result<Option<Rooted<StructRef>>> {
+        self.as_struct(store.as_context())?
+            .map(|s| s.to_rooted(store.as_context_mut()))
+            .transpose()
+    }
+
+    fn rooted_array(&self, mut store: impl AsContextMut) -> Result<Option<Rooted<ArrayRef>>> {
+        self.as_array(store.as_context())?
+            .map(|a| a.to_rooted(store.as_context_mut()))
+            .transpose()
+    }
+
+    fn rooted_eqref(&self, _store: impl AsContextMut) -> Result<Option<Rooted<EqRef>>> {
+        Ok(Some(*self))
+    }
+
+    fn unwrap_rooted_struct(&self, mut store: impl AsContextMut) -> Result<Rooted<StructRef>> {
+        self.unwrap_struct(store.as_context())?
+            .to_rooted(store.as_context_mut())
+    }
+
+    fn unwrap_rooted_array(&self, mut store: impl AsContextMut) -> Result<Rooted<ArrayRef>> {
+        self.unwrap_array(store.as_context())?
+            .to_rooted(store.as_context_mut())
+    }
+}
+
+impl RootedGcExt for Unrooted<AnyRef> {
+    fn rooted_struct(&self, mut store: impl AsContextMut) -> Result<Option<Rooted<StructRef>>> {
+        self.as_struct(store.as_context())?
+            .map(|s| s.to_rooted(store.as_context_mut()))
+            .transpose()
+    }
+
+    fn rooted_array(&self, mut store: impl AsContextMut) -> Result<Option<Rooted<ArrayRef>>> {
+        self.as_array(store.as_context())?
+            .map(|a| a.to_rooted(store.as_context_mut()))
+            .transpose()
+    }
+
+    fn rooted_eqref(&self, mut store: impl AsContextMut) -> Result<Option<Rooted<EqRef>>> {
+        self.as_eqref(store.as_context())?
+            .map(|e| e.to_rooted(store.as_context_mut()))
+            .transpose()
+    }
+
+    fn unwrap_rooted_struct(&self, mut store: impl AsContextMut) -> Result<Rooted<StructRef>> {
+        self.to_rooted(store.as_context_mut())?
+            .unwrap_struct(store.as_context())?
+            .to_rooted(store.as_context_mut())
+    }
+
+    fn unwrap_rooted_array(&self, mut store: impl AsContextMut) -> Result<Rooted<ArrayRef>> {
+        self.to_rooted(store.as_context_mut())?
+            .unwrap_array(store.as_context())?
+            .to_rooted(store.as_context_mut())
+    }
+}
+
+pub(in crate::runtime_cli) fn rooted_elems(
+    array: &ArrayRef,
+    mut store: impl AsContextMut,
+) -> Result<Vec<Val>> {
+    let mut vals: Vec<Val> = array.elems(store.as_context())?.collect();
+    Val::ensure_all_rooted(store.as_context_mut(), &mut vals)?;
+    Ok(vals)
+}
+
+pub(in crate::runtime_cli) fn ref_eq(
+    store: impl AsContext,
+    a: &MaybeRooted<AnyRef>,
+    b: &MaybeRooted<AnyRef>,
+) -> Result<bool> {
+    let a = a.to_unrooted(store.as_context())?;
+    let b = b.to_unrooted(store.as_context())?;
+    Unrooted::ref_eq(store.as_context(), &a, &b)
 }
 
 pub(in crate::runtime_cli) struct PayloadAllocator {

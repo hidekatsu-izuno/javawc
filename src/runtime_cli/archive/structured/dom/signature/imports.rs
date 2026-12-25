@@ -1,5 +1,6 @@
 //! Java archive bindings for the DOM signature model.
 
+use crate::runtime_cli::archive::object::RootedGcExt as _;
 use crate::runtime_cli::MutexExt;
 use crate::runtime_cli::archive::object::{Payload as _, PayloadType as _};
 
@@ -58,7 +59,7 @@ fn algorithms<T>(
         let Some(item) = field.anyref().flatten() else {
             return Ok(None);
         };
-        let Some(item) = item.as_struct(&*caller)? else {
+        let Some(item) = item.rooted_struct(&mut *caller)? else {
             return Ok(None);
         };
         if item.ty(&*caller)?.payload_fields().len() == 0 {
@@ -78,7 +79,7 @@ fn algorithms<T>(
         let Some(name) = field.anyref().flatten() else {
             return Ok(None);
         };
-        let Some(name) = name.as_struct(&*caller)? else {
+        let Some(name) = name.rooted_struct(&mut *caller)? else {
             return Ok(None);
         };
         if name.ty(&*caller)?.payload_fields().len() == 0 {
@@ -88,7 +89,7 @@ fn algorithms<T>(
         let Some(text) = field.anyref().flatten() else {
             return Ok(None);
         };
-        let Some(text) = text.as_array(&*caller)? else {
+        let Some(text) = text.rooted_array(&mut *caller)? else {
             return Ok(None);
         };
         let name = string(caller, &text)?;
@@ -104,17 +105,17 @@ fn handle_field<T>(caller: &mut Caller<'_, T>, value: &Val) -> Result<Option<Han
     let Some(item) = value.anyref().flatten() else {
         return Ok(None);
     };
-    let Some(item) = item.as_struct(&*caller)? else {
+    let Some(item) = item.rooted_struct(&mut *caller)? else {
         return Ok(None);
     };
     if item.ty(&*caller)?.payload_fields().len() == 0 {
         return Ok(None);
     }
-    Ok(item
-        .payload_field(&mut *caller, 0)?
+    item.payload_field(&mut *caller, 0)?
         .externref()
         .flatten()
-        .cloned())
+        .map(|h| h.to_rooted(&mut *caller))
+        .transpose()
 }
 
 fn key_items<T>(caller: &mut Caller<'_, T>, array: &GuestArray) -> Result<Option<Vec<KeyItem>>> {
@@ -148,7 +149,7 @@ fn x509_entry<T>(
     let Some(value) = item.anyref().flatten() else {
         return Ok(Err(ds::UNSUPPORTED));
     };
-    if let Some(array) = value.as_array(&*caller)? {
+    if let Some(array) = value.rooted_array(&mut *caller)? {
         if !matches!(array.ty(&*caller)?.element_type(), StorageType::I8) {
             return Ok(Err(ds::UNSUPPORTED));
         }
@@ -165,13 +166,13 @@ fn x509_entry<T>(
             return Ok(Ok(X509Entry::Issuer(issuer.clone())));
         }
     }
-    let Some(object) = value.as_struct(&*caller)? else {
+    let Some(object) = value.rooted_struct(&mut *caller)? else {
         return Ok(Err(ds::UNSUPPORTED));
     };
     if object.ty(&*caller)?.payload_fields().len() == 1 {
         let field = object.payload_field(&mut *caller, 0)?;
         if let Some(text) = field.anyref().flatten()
-            && let Some(chars) = text.as_array(&*caller)?
+            && let Some(chars) = text.rooted_array(&mut *caller)?
             && matches!(chars.ty(&*caller)?.element_type(), StorageType::I16)
         {
             let subject = string(caller, &chars)?;

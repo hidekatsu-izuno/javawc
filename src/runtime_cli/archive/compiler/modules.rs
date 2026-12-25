@@ -1,5 +1,6 @@
 //! Module locations in the Rust standard Java file manager.
 
+use crate::runtime_cli::archive::object::RootedGcExt as _;
 mod source;
 mod path;
 
@@ -473,9 +474,9 @@ impl Templates {
         let value = PayloadAllocator::allocate(
             caller,
             &self.string,
-            &[Val::AnyRef(Some(chars.to_anyref()))],
+            &[Val::AnyRef(Some(chars.to_anyref().into()))],
         )?;
-        Ok(Val::AnyRef(Some(value.to_anyref())))
+        Ok(Val::AnyRef(Some(value.to_anyref().into())))
     }
 
     fn paths<T>(&self, caller: &mut Caller<'_, T>, module: &Module) -> Result<Val> {
@@ -488,7 +489,7 @@ impl Templates {
             .map(|path| self.string(caller, path))
             .collect::<Result<Vec<_>>>()?;
         let paths = ArrayRef::new_fixed(caller, &self.array, &paths)?;
-        Ok(Val::AnyRef(Some(paths.to_anyref())))
+        Ok(Val::AnyRef(Some(paths.to_anyref().into())))
     }
 
     fn existing<T>(
@@ -502,7 +503,7 @@ impl Templates {
         let Some(object) = weak.upgrade(&mut *caller)? else {
             return Ok(None);
         };
-        Ok(Some(object.unwrap_struct(caller)?))
+        Ok(Some(object.unwrap_rooted_struct(caller)?))
     }
 
     fn location<T>(
@@ -512,7 +513,7 @@ impl Templates {
         index: Index,
     ) -> Result<Val> {
         if let Some(object) = self.existing(caller, scope.at(index))? {
-            return Ok(Val::AnyRef(Some(object.to_anyref())));
+            return Ok(Val::AnyRef(Some(object.to_anyref().into())));
         }
         let output = i32::from(scope.output);
         let module = scope.at_mut(index);
@@ -524,7 +525,7 @@ impl Templates {
         ];
         let object = PayloadAllocator::allocate(&mut *caller, &self.location, &fields)?.to_anyref();
         module.object = Some(WeakGcRef::new(caller, object)?);
-        Ok(Val::AnyRef(Some(object)))
+        Ok(Val::AnyRef(Some(object.into())))
     }
 
     fn render<T>(

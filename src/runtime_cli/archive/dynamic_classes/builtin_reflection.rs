@@ -1,5 +1,6 @@
 //! On-demand invocation adapters for standard-library Method objects.
 
+use crate::runtime_cli::archive::object::RootedGcExt as _;
 use std::{collections::HashMap, sync::Arc};
 
 use unjw::{
@@ -113,7 +114,7 @@ pub(super) fn link<T: 'static>(
             if let Some(arguments) = arguments
                 && let Some(classify) = array_classes::object_classifier(&mut caller)
             {
-                let values: Vec<_> = arguments.elems(&mut caller)?.collect();
+                let values: Vec<_> = crate::runtime_cli::archive::object::rooted_elems(&arguments, &mut caller)?;
                 for value in values {
                     array_classes::record_transfer(&mut caller, state, classify, &value)?;
                 }
@@ -125,14 +126,14 @@ pub(super) fn link<T: 'static>(
                 image,
                 adapter,
                 &[
-                    Val::AnyRef(receiver.map(|value| value.to_anyref())),
-                    Val::AnyRef(arguments.map(|value| value.to_anyref())),
+                    Val::AnyRef(receiver.map(|value| value.to_anyref()).map(Into::into)),
+                    Val::AnyRef(arguments.map(|value| value.to_anyref()).map(Into::into)),
                     Val::I32(0),
                 ],
                 &mut result,
             )?;
             match result[0].anyref().flatten() {
-                Some(value) => value.as_eqref(&mut caller),
+                Some(value) => value.rooted_eqref(&mut caller),
                 None => Ok(None),
             }
         },
@@ -193,7 +194,7 @@ fn declaration<T>(caller: &mut Caller<'_, T>, method: Object) -> Result<BuiltinR
         .anyref()
         .flatten()
         .context("missing declaring class")?
-        .as_struct(&*caller)?
+        .rooted_struct(&mut *caller)?
         .context("invalid declaring class")?;
     let owner = mirror_name(caller, owner)?;
     let name = method.payload_field(&mut *caller, dynamic_class::METHOD_NAME as usize)?;
@@ -204,7 +205,7 @@ fn declaration<T>(caller: &mut Caller<'_, T>, method: Object) -> Result<BuiltinR
         .anyref()
         .flatten()
         .context("missing reflected method parameters")?
-        .as_array(&mut *caller)?
+        .rooted_array(&mut *caller)?
         .context("invalid reflected method parameters")?;
     let parameters = signature_parameters(caller, Some(parameters))?
         .context("invalid reflected method parameter types")?;

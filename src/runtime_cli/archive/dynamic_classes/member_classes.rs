@@ -1,5 +1,6 @@
 //! Member classes declared in class files and reachable through Java loaders.
 
+use crate::runtime_cli::archive::object::RootedGcExt as _;
 use wasmtime::error::Context;
 
 use super::{
@@ -34,15 +35,15 @@ pub(super) fn link<T: 'static>(
                     .clone();
                 for (index, name) in class.declared_member_classes() {
                     let member = query.resolve(&mut caller, id, *index, name, class.target())?;
-                    members.push(Val::AnyRef(Some(member.to_anyref())));
+                    members.push(Val::AnyRef(Some(member.to_anyref().into())));
                 }
             } else {
-                let names: Vec<_> = fallback.elems(&mut caller)?.collect();
+                let names: Vec<_> = crate::runtime_cli::archive::object::rooted_elems(&fallback, &mut caller)?;
                 for name in names {
                     let name =
                         string_units(&mut caller, name)?.context("missing member class name")?;
                     let member = query.lookup(&mut caller, loader, name)?;
-                    members.push(Val::AnyRef(Some(member.to_anyref())));
+                    members.push(Val::AnyRef(Some(member.to_anyref().into())));
                 }
             }
             array(&mut caller, &result, &members)
@@ -61,17 +62,17 @@ pub(super) fn link<T: 'static>(
                 let mut members = [Val::AnyRef(None)];
                 declared.call(
                     &mut caller,
-                    &[Val::AnyRef(Some(owner.to_anyref()))],
+                    &[Val::AnyRef(Some(owner.to_anyref().into()))],
                     &mut members,
                 )?;
                 let members = members[0]
                     .unwrap_anyref()
                     .context("missing member class array")?
-                    .as_array(&caller)?
+                    .rooted_array(&mut caller)?
                     .context("invalid member class array")?;
-                let members: Vec<_> = members.elems(&mut caller)?.collect();
+                let members: Vec<_> = crate::runtime_cli::archive::object::rooted_elems(&members, &mut caller)?;
                 for member in members {
-                    let flags = as_class(&caller, member)?
+                    let flags = as_class(&mut caller, member)?
                         .payload_field(&mut caller, dynamic_class::MIRROR_MODIFIERS as usize)?
                         .unwrap_i32();
                     if flags & i32::from(dynamic_class::PUBLIC_ACCESS) != 0 {
@@ -83,7 +84,7 @@ pub(super) fn link<T: 'static>(
                 if parent.anyref().flatten().is_none() {
                     break;
                 }
-                owner = as_class(&caller, parent)?;
+                owner = as_class(&mut caller, parent)?;
             }
             array(&mut caller, &result, &public)
         },
@@ -91,10 +92,10 @@ pub(super) fn link<T: 'static>(
     Ok(())
 }
 
-fn as_class<T>(caller: &Caller<'_, T>, value: Val) -> Result<Object> {
+fn as_class<T>(caller: &mut Caller<'_, T>, value: Val) -> Result<Object> {
     value
         .unwrap_anyref()
         .context("missing member class mirror")?
-        .as_struct(caller)?
+        .rooted_struct(caller)?
         .context("invalid member class mirror")
 }

@@ -1,5 +1,6 @@
 //! Document markers contain only IDs. The corresponding Java objects live in guest arrays.
 
+use crate::runtime_cli::archive::object::RootedGcExt as _;
 use crate::runtime_cli::MutexExt;
 use std::{
     collections::HashMap,
@@ -47,14 +48,15 @@ fn cell_at<T>(
         .flatten()
         .context("missing JSON retention cell")?;
     let cell = cell
-        .as_struct(&*caller)?
+        .rooted_struct(&mut *caller)?
         .context("invalid JSON retention cell")?;
     let marker = cell.payload_field(&mut *caller, MARKER)?;
     let marker = marker
         .externref()
         .flatten()
-        .context("missing JSON retention marker")?;
-    let Json::Retained(id, _) = stored(&*caller, marker)? else {
+        .context("missing JSON retention marker")?
+        .to_rooted(&mut *caller)?;
+    let Json::Retained(id, _) = stored(&*caller, &marker)? else {
         wasmtime::bail!("invalid JSON retention marker");
     };
     Ok((*id, cell))
@@ -77,7 +79,7 @@ pub(super) fn original<T>(
                 .anyref()
                 .flatten()
                 .context("missing original JSON value")?;
-            return value.as_eqref(caller);
+            return value.rooted_eqref(caller);
         }
     }
     wasmtime::bail!("missing Java object for retained JSON value")
@@ -166,7 +168,7 @@ fn project<T>(
         .into_iter()
         .map(|id| {
             let cell = cells.get(&id).context("missing retained JSON cell")?;
-            Ok(Val::AnyRef(Some(cell.to_anyref())))
+            Ok(Val::AnyRef(Some(cell.to_anyref().into())))
         })
         .collect::<Result<Vec<_>>>()?;
     array(caller, &template, &ordered).map(Some)
@@ -229,8 +231,8 @@ pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
                     .payload_field(&mut caller, RESOLVED)?
                     .externref()
                     .flatten()
-                    .copied()
-                    .context("missing materialized JSON value")?;
+                    .context("missing materialized JSON value")?
+                    .to_rooted(&mut caller)?;
                 resolved.insert(id, stored(&caller, &handle)?.clone());
             }
             let value = resolve(stored(&caller, &source)?, &resolved)?;

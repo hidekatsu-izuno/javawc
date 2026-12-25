@@ -1,5 +1,6 @@
 //! Common archive imports. Only functions that must be installed together
 //! share a registration routine. Runtime state is supplied by the store.
+use crate::runtime_cli::archive::object::RootedGcExt as _;
 use super::*;
 use std::{sync::LazyLock, time::Instant};
 use wasmtime::{ArrayRef, Caller, Rooted, StructRef, bail};
@@ -58,12 +59,12 @@ fn class_lookup<T: 'static>(
             let mut result = [Val::AnyRef(None)];
             resolve.call(
                 &mut caller,
-                &[Val::AnyRef(Some(name.to_anyref())), Val::I32(scope)],
+                &[Val::AnyRef(Some(name.to_anyref().into())), Val::I32(scope)],
                 &mut result,
             )?;
             result[0]
                 .unwrap_anyref()
-                .map(|class| class.as_struct(&caller))
+                .map(|class| class.rooted_struct(&mut caller))
                 .transpose()
                 .map(Option::flatten)
         },

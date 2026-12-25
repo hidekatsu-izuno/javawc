@@ -552,7 +552,11 @@ fn access_session(
     };
     // ID rotation installs a fresh char array. The accessor holds this identity
     // and its original handle, so reused ID text cannot revive a stale accessor.
-    if !Rooted::ref_eq(&caller, &current_id, &id.to_anyref())? {
+    if !crate::runtime_cli::archive::object::ref_eq(
+        &caller,
+        &current_id,
+        &id.to_anyref().into(),
+    )? {
         return Ok(0);
     }
     if due {

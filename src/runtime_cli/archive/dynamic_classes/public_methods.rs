@@ -1,5 +1,6 @@
 //! Select reflective methods across a hierarchy that can span Wasm modules.
 
+use crate::runtime_cli::archive::object::RootedGcExt as _;
 use std::collections::HashSet;
 
 use indexmap::IndexMap;
@@ -94,7 +95,7 @@ pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
             let values: Vec<_> = methods
                 .into_values()
                 .flatten()
-                .map(|method| Val::AnyRef(Some(method.object.to_anyref())))
+                .map(|method| Val::AnyRef(Some(method.object.to_anyref().into())))
                 .collect();
             Ok((Some(array(&mut caller, &template, &values)?), None))
         },
@@ -168,22 +169,22 @@ impl Callbacks {
                 Declarations::Matching(read, descriptor) => read
                     .call(&mut *caller, (owner_ref, Some(descriptor.to_eqref())))?
                     .context("missing special method candidates")?
-                    .as_array(&*caller)?
+                    .rooted_array(&mut *caller)?
                     .context("invalid special method candidates")?,
             };
             let mut matched = false;
             for object in elements(caller, &declarations)? {
                 let object = structure(caller, object)?.context("missing reflected method")?;
                 let details = read_array(caller, &self.metadata, Some(object.to_eqref()))?;
-                let [name, parameters, result, access] = details
-                    .elems(&mut *caller)?
-                    .collect::<Vec<_>>()
-                    .try_into()
-                    .ok()
-                    .context("invalid reflected method metadata")?;
+                let [name, parameters, result, access] =
+                    crate::runtime_cli::archive::object::rooted_elems(&details, &mut *caller)?
+                        .try_into()
+                        .ok()
+                        .context("invalid reflected method metadata")?;
                 let access = access
                     .unwrap_anyref()
                     .context("missing method modifiers")?
+                    .to_unrooted(&*caller)?
                     .as_i31(&*caller)?
                     .context("invalid method modifiers")?
                     .get_i32();
@@ -249,7 +250,7 @@ impl Callbacks {
             }
             if let Some(superclass) = self.superclass.call(&mut *caller, owner_ref)? {
                 let superclass = superclass
-                    .as_struct(&*caller)?
+                    .rooted_struct(&mut *caller)?
                     .context("invalid superclass mirror")?;
                 if self.java8_lookup && search.is_none() {
                     // The Java 8 enumeration visits all direct superinterfaces first.
@@ -335,7 +336,7 @@ pub(super) fn read_array<T>(
 ) -> Result<GuestArray> {
     read.call(&mut *caller, owner)?
         .context("reflection callback returned null")?
-        .as_array(&*caller)?
+        .rooted_array(&mut *caller)?
         .context("reflection callback did not return an array")
 }
 
@@ -375,21 +376,21 @@ fn type_key<T>(caller: &mut Caller<'_, T>, mut class: Object) -> Result<TypeKey>
 }
 
 pub(super) fn elements<T>(caller: &mut Caller<'_, T>, array: &GuestArray) -> Result<Vec<Val>> {
-    Ok(array.elems(caller)?.collect())
+    crate::runtime_cli::archive::object::rooted_elems(array, caller)
 }
 
-pub(super) fn structure<T>(caller: &Caller<'_, T>, value: Val) -> Result<Option<Object>> {
+pub(super) fn structure<T>(caller: &mut Caller<'_, T>, value: Val) -> Result<Option<Object>> {
     value
         .unwrap_anyref()
-        .map(|reference| reference.as_struct(caller))
+        .map(|reference| reference.rooted_struct(&mut *caller))
         .transpose()
         .map(Option::flatten)
 }
 
-pub(super) fn guest_array<T>(caller: &Caller<'_, T>, value: Val) -> Result<Option<GuestArray>> {
+pub(super) fn guest_array<T>(caller: &mut Caller<'_, T>, value: Val) -> Result<Option<GuestArray>> {
     value
         .unwrap_anyref()
-        .map(|reference| reference.as_array(caller))
+        .map(|reference| reference.rooted_array(&mut *caller))
         .transpose()
         .map(Option::flatten)
 }

@@ -1,5 +1,6 @@
 //! Allocation and constructor invocation for late-linked Java classes.
 
+use crate::runtime_cli::archive::object::RootedGcExt as _;
 use std::sync::Arc;
 
 use unjw::wasm::{
@@ -47,7 +48,7 @@ pub(super) fn link<T: 'static>(
                 .context("missing object allocator")?;
             let mut result = [Val::AnyRef(None)];
             array_classes::call(&mut caller, state, image, allocate, &[], &mut result)?;
-            object(&caller, &result[0])
+            object(&mut caller, &result[0])
         },
     )?;
     Ok(())
@@ -78,7 +79,7 @@ pub(super) fn bind<'m, T: 'static>(
                 .filter(|&index| index != 0)
                 .context("invalid constructor constant index")?;
             let (source, args) = args.split_last().context("missing constructor caller")?;
-            let source = object(&caller, source)?;
+            let source = object(&mut caller, source)?;
             let owner = linkage::linkage_id(&mut caller, state, source)?
                 .context("missing constructor caller class")?;
             let cached = state(caller.data_mut()).defined_classes.classes[&owner]
@@ -157,8 +158,8 @@ fn resolve<T: 'static>(
     access.call(
         &mut *caller,
         &[
-            Val::AnyRef(Some(source.to_anyref())),
-            Val::AnyRef(Some(class.to_anyref())),
+            Val::AnyRef(Some(source.to_anyref().into())),
+            Val::AnyRef(Some(class.to_anyref().into())),
             Val::I32(flags),
             *receiver,
         ],
@@ -182,10 +183,10 @@ fn resolve<T: 'static>(
     Ok(Resolution::Linked(image, method))
 }
 
-fn object<T>(caller: &Caller<'_, T>, value: &Val) -> Result<Object> {
+fn object<T>(caller: &mut Caller<'_, T>, value: &Val) -> Result<Object> {
     value
         .unwrap_anyref()
         .context("missing object reference")?
-        .as_struct(caller)?
+        .rooted_struct(caller)?
         .context("invalid object reference")
 }

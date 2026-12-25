@@ -1,5 +1,6 @@
 //! Address records used by the archive InetAddress factories.
 
+use crate::runtime_cli::archive::object::RootedGcExt as _;
 use std::{
     fmt::Write,
     net::{Ipv4Addr, Ipv6Addr, SocketAddr, SocketAddrV4, SocketAddrV6},
@@ -241,7 +242,7 @@ fn reachable<T>(
                 .anyref()
                 .flatten()
                 .context("missing interface address")?
-                .as_struct(&caller)?
+                .rooted_struct(&mut caller)?
                 .context("invalid interface address")?;
             let address = probe_address(&mut caller, &item)?;
             if address.is_ipv4() == destination.is_ipv4() {

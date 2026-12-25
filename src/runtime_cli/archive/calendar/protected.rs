@@ -1,5 +1,6 @@
 //! Synchronize protected Calendar storage without keeping WasmGC roots
 //! inside native state. Java code can retain both arrays across calls.
+use crate::runtime_cli::archive::object::RootedGcExt as _;
 use crate::runtime_cli::MutexExt;
 use super::super::object::Payload;
 use super::*;
@@ -31,8 +32,8 @@ fn sync<T>(
     let valid = slot(abi::TIME_SET)?.unwrap_i32() != 0;
     let partial = slot(abi::FIELDS_SET)?.unwrap_i32() != 0;
     let all = slot(abi::ALL_FIELDS)?.unwrap_i32() != 0;
-    let values = values.as_array(&caller)?.context("expected int[]")?;
-    let flags = flags.as_array(&caller)?.context("expected boolean[]")?;
+    let values = values.rooted_array(&mut caller)?.context("expected int[]")?;
+    let flags = flags.rooted_array(&mut caller)?.context("expected boolean[]")?;
     let n = FIELD_COUNT.min(values.len(&caller)? as usize);
     if input != 0 {
         let mut fields = [0; FIELD_COUNT];

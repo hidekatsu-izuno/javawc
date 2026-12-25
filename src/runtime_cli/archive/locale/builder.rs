@@ -63,7 +63,7 @@ fn update<T>(
         (Some(source), Vec::new(), None)
     } else {
         let mut text =
-            |object: Object| read_string(&mut caller, Val::AnyRef(Some(object.to_anyref())));
+            |object: Object| read_string(&mut caller, Val::AnyRef(Some(object.to_anyref().into())));
         (
             None,
             first.map(&mut text).transpose()?.unwrap_or_default(),

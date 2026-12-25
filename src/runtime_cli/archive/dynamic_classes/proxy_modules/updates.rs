@@ -131,7 +131,7 @@ pub(super) fn link<T: 'static>(
                 });
             }
             let (package, target) = if package {
-                let units = string_units(&mut caller, Val::AnyRef(Some(arg.to_anyref())))?
+                let units = string_units(&mut caller, Val::AnyRef(Some(arg.to_anyref().into())))?
                     .context("missing package name")?;
                 let package = String::from_utf16_lossy(&units);
                 let archives = &state(caller.data_mut()).defined_classes.archive_classes;

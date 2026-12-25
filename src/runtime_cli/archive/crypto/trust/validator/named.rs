@@ -1,5 +1,6 @@
 //! Decode a Java TrustAnchor supplied as an issuer name and public key.
 
+use crate::runtime_cli::archive::object::RootedGcExt as _;
 use openssl::pkey::{PKey, Public};
 use wasmtime::{Caller, Result};
 
@@ -15,18 +16,20 @@ pub(super) fn read<T>(
     let Some(value) = value.anyref().flatten() else {
         return Ok(None);
     };
-    let Some(anchor) = value.as_struct(&*caller)? else {
+    let Some(anchor) = value.rooted_struct(&mut *caller)? else {
         return Ok(None);
     };
     let name = anchor.payload_field(&mut *caller, 0)?;
     let Some(name) = name.externref().flatten() else {
         return Ok(None);
     };
+    let name = name.to_rooted(&mut *caller)?;
     let Some(name) = super::super::principal::from_handle(&*caller, &name)? else {
         return Ok(None);
     };
     let native_key = anchor.payload_field(&mut *caller, 1)?;
     if let Some(key) = native_key.externref().flatten() {
+        let key = key.to_rooted(&mut *caller)?;
         if let Some(key) = crate::runtime_cli::archive::host_ref_opt::<PKey<Public>, _>(&*caller, &key)?
         {
             return Ok(Some(Anchor::NameKey(name, key.clone())));
@@ -36,7 +39,7 @@ pub(super) fn read<T>(
     let Some(encoded) = encoded.anyref().flatten() else {
         return Ok(None);
     };
-    let Some(encoded) = encoded.as_array(&*caller)? else {
+    let Some(encoded) = encoded.rooted_array(&mut *caller)? else {
         return Ok(None);
     };
     let length = encoded.len(&*caller)? as i32;

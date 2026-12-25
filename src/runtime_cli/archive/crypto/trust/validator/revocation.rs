@@ -1,5 +1,6 @@
 //! Verify direct, complete CRLs supplied by Java CertStores.
 
+use crate::runtime_cli::archive::object::RootedGcExt as _;
 use std::sync::Arc;
 
 use openssl::x509::{CrlStatus, ReasonCode, X509Crl, X509CrlRef, X509KeyUsage};
@@ -61,11 +62,11 @@ pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
                 let Some(value) = value.anyref().flatten() else {
                     continue;
                 };
-                if let Some(native) = value.as_struct(&caller)? {
+                if let Some(native) = value.rooted_struct(&mut caller)? {
                     if let Some(crl) = from_struct(&mut caller, &native)? {
                         crls.push(crl);
                     }
-                } else if let Some(array) = value.as_array(&caller)? {
+                } else if let Some(array) = value.rooted_array(&mut caller)? {
                     let length = array.len(&caller)? as i32;
                     let bytes = read_bytes(&mut caller, &array, 0, length)?;
                     if let Ok(crl) = X509Crl::from_der(&bytes) {
@@ -185,6 +186,7 @@ fn from_struct<T>(
     let Some(handle) = handle.externref().flatten() else {
         return Ok(None);
     };
+    let handle = handle.to_rooted(&mut *caller)?;
     Ok(crate::runtime_cli::archive::host_ref_opt::<Arc<X509Crl>, _>(&*caller, &handle)?
         .cloned())
 }

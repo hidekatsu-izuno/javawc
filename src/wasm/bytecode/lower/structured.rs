@@ -205,19 +205,26 @@ impl Emitter {
         }
     }
 
-    pub(super) fn enter_block(
-        &mut self,
-        block: usize,
-        code: &mut Vec<W<'static>>,
-        preheader: impl FnOnce(usize, &mut Vec<W<'static>>),
-    ) {
+    pub(super) fn loop_tail(&self, block: usize) -> Option<usize> {
+        self.plan.loop_tail.get(block).copied().flatten()
+    }
+
+    pub(super) fn close_block_entry(&mut self, block: usize, code: &mut Vec<W<'static>>) {
         if block > 0 {
             let top = self.scope.pop();
             debug_assert_eq!(top, Some(Scope::Block { target: block }));
             code.push(W::End);
         }
+    }
+
+    pub(super) fn enter_loop_if_header(
+        &mut self,
+        block: usize,
+        code: &mut Vec<W<'static>>,
+        preheader: impl FnOnce(usize, &mut Vec<W<'static>>, &Self),
+    ) {
         if let Some(tail) = self.plan.loop_tail[block] {
-            preheader(tail, code);
+            preheader(tail, code, self);
             code.push(W::Loop(BlockType::Empty));
             self.scope.push(Scope::Loop {
                 header: block,
@@ -303,7 +310,8 @@ mod tests {
         let mut code = Vec::new();
         emitter.open_root(&mut code);
         for b in 0..6 {
-            emitter.enter_block(b, &mut code, |_, _| {});
+            emitter.close_block_entry(b, &mut code);
+            emitter.enter_loop_if_header(b, &mut code, |_, _, _| {});
             match b {
                 1 => {
                     let d = emitter.depth(1, 5);

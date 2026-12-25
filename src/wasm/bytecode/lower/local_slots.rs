@@ -150,7 +150,7 @@ fn compact(locals: &mut Locals, code: &mut [W<'static>]) -> bool {
             };
         }
     }
-    let mut free: [Vec<u32>; 5] = Default::default();
+    let mut free: [Vec<u32>; 6] = Default::default();
     let mut free_concrete = std::collections::HashMap::<wasm_encoder::RefType, Vec<u32>>::new();
     let mut slots = Vec::with_capacity(locals.extra.len());
     for (pos, op) in code.iter_mut().enumerate() {
@@ -179,8 +179,8 @@ fn compact(locals: &mut Locals, code: &mut [W<'static>]) -> bool {
             ValType::F32 => &mut free[2],
             ValType::F64 => &mut free[3],
             ValType::Ref(wasm_encoder::RefType::EQREF) => &mut free[4],
+            ValType::V128 => &mut free[5],
             ValType::Ref(reftype) => free_concrete.entry(reftype).or_default(),
-            _ => unreachable!("unexpected Java local type"),
         };
         *i = *range.slot.get_or_insert_with(|| {
             if range.region.is_some()

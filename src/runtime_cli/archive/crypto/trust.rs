@@ -1,5 +1,6 @@
 //! Certificate trust material for Java KeyStore and JSSE.
 
+use crate::runtime_cli::archive::object::RootedGcExt as _;
 use crate::runtime_cli::MutexExt;
 use crate::runtime_cli::archive::object::{Payload as _, PayloadAllocator, PayloadType as _};
 
@@ -565,7 +566,7 @@ pub(super) fn link<T: 'static>(
                 .iter()
                 .map(|encoded| {
                     let value = bytes_array(&mut caller, &bytes, encoded)?;
-                    Ok(Val::AnyRef(Some(value.to_anyref())))
+                    Ok(Val::AnyRef(Some(value.to_anyref().into())))
                 })
                 .collect::<Result<Vec<_>>>()?;
             ArrayRef::new_fixed(&mut caller, &array, &values)
@@ -807,8 +808,8 @@ pub(in crate::runtime_cli::archive) fn certificate_array<T, Cert: Send + Sync + 
     for certificate in certificates {
         let certificate = ExternRef::new(&mut *caller, certificate)?;
         let certificate =
-            PayloadAllocator::allocate(&mut *caller, &cert, &[Val::ExternRef(Some(certificate))])?;
-        values.push(Val::AnyRef(Some(certificate.to_anyref())));
+            PayloadAllocator::allocate(&mut *caller, &cert, &[Val::ExternRef(Some(certificate.into()))])?;
+        values.push(Val::AnyRef(Some(certificate.to_anyref().into())));
     }
     ArrayRef::new_fixed(caller, &array, &values)
 }
@@ -858,7 +859,7 @@ fn certificate<T>(
     let Some(value) = value.anyref().flatten() else {
         return Ok(None);
     };
-    let Some(value) = value.as_struct(&*caller)? else {
+    let Some(value) = value.rooted_struct(&mut *caller)? else {
         return Ok(None);
     };
     if value.ty(&*caller)?.payload_field(0).is_none() {
@@ -868,6 +869,7 @@ fn certificate<T>(
     let Some(handle) = field.externref().flatten() else {
         return Ok(None);
     };
+    let handle = handle.to_rooted(&mut *caller)?;
     Ok(crate::runtime_cli::archive::host_ref_opt::<X509, _>(&*caller, &handle)?
         .cloned())
 }
@@ -878,7 +880,7 @@ fn requested_hostname<T>(caller: &mut Caller<'_, T>, names: &GuestArray) -> Resu
         let Some(name) = name.anyref().flatten() else {
             continue;
         };
-        let Some(name) = name.as_struct(&*caller)? else {
+        let Some(name) = name.rooted_struct(&mut *caller)? else {
             continue;
         };
         if name.ty(&*caller)?.payload_field(1).is_none()
@@ -888,7 +890,7 @@ fn requested_hostname<T>(caller: &mut Caller<'_, T>, names: &GuestArray) -> Resu
         }
         let encoded = name.payload_field(&mut *caller, 1)?;
         if let Some(encoded) = encoded.anyref().flatten()
-            && let Some(encoded) = encoded.as_array(&*caller)?
+            && let Some(encoded) = encoded.rooted_array(&mut *caller)?
         {
             let bytes = super::session::sni::byte_values(caller, &encoded)?;
             if let Some(host) = std::str::from_utf8(&bytes).ok().and_then(tls::ascii_host) {

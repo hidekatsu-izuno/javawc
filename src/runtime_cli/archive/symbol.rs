@@ -1,4 +1,5 @@
 //! Java nominal descriptors. No class loader or runtime mirrors are involved.
+use crate::runtime_cli::archive::object::RootedGcExt as _;
 use super::http::{GuestArray, char_array, units};
 use unjw::wasm::archive_runtime::{Import, MODULE, symbol::*};
 use wasmtime::{Caller, Linker, Result};
@@ -89,7 +90,7 @@ pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
                     let Some(item) = value.anyref().flatten() else {
                         return Ok((INVALID, None));
                     };
-                    let Some(array) = item.as_array(&caller)? else {
+                    let Some(array) = item.rooted_array(&mut caller)? else {
                         return Ok((INVALID, None));
                     };
                     let Ok(s) = String::from_utf16(&units(&mut caller, &array)?) else {

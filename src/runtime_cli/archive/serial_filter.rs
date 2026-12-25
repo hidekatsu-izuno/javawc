@@ -1,4 +1,5 @@
 //! Compile ObjectInputFilter rules once per Java filter instance.
+use crate::runtime_cli::archive::object::RootedGcExt as _;
 use unjw::wasm::archive_runtime::{self as abi, Import};
 use wasmtime::{Caller, ExternRef, Linker, Result, Rooted, Val, error::Context};
 
@@ -125,7 +126,7 @@ fn contents<T>(caller: &mut Caller<'_, T>, object: &Object) -> Result<Rooted<was
         .payload_field(&mut *caller, 0)?
         .unwrap_anyref()
         .context("missing string contents")?
-        .unwrap_array(&*caller)
+        .unwrap_rooted_array(&mut *caller)
 }
 
 fn text<T>(caller: &mut Caller<'_, T>, object: &Object) -> Result<Vec<u16>> {
@@ -138,7 +139,7 @@ fn new_string<T>(caller: &mut Caller<'_, T>, template: Object, text: &[u16]) -> 
     let chars = char_array(caller, &chars, text.iter().copied())?;
     let ty = template.ty(&*caller)?;
     let allocator = PayloadAllocator::new(&mut *caller, ty);
-    PayloadAllocator::allocate(caller, &allocator, &[Val::AnyRef(Some(chars.to_anyref()))])
+    PayloadAllocator::allocate(caller, &allocator, &[Val::AnyRef(Some(chars.to_anyref().into()))])
 }
 
 pub(super) fn link<T: 'static>(

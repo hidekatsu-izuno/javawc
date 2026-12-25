@@ -60,6 +60,7 @@ pub(super) fn infer<R: Read + Seek>(
                 (owner, current, signature, link),
                 allocations,
                 &BTreeMap::new(),
+                None,
                 &mut scratch_code,
             )
             .with_context(|| format!("inferring frame from bytecode offset {offset}"))?;

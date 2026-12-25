@@ -19,7 +19,7 @@ fn number<T>(
         caller,
         layout,
         &[
-            Val::ExternRef(Some(value)),
+            Val::ExternRef(Some(value.into())),
             Val::AnyRef(None),
             Val::AnyRef(None),
             Val::I32(0),

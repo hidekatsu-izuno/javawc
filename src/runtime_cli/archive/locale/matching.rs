@@ -184,7 +184,7 @@ pub(super) fn link<T: 'static>(
                     .get(&mut caller, i)?
                     .unwrap_anyref()
                     .context("missing range")?
-                    .as_struct(&caller)?
+                    .rooted_struct(&mut caller)?
                     .context("invalid range")?;
                 let field = entry.payload_field(&mut caller, 0)?;
                 let name = String::from_utf16_lossy(&read_string(&mut caller, field)?);
@@ -203,7 +203,7 @@ pub(super) fn link<T: 'static>(
                     let entry = value
                         .unwrap_anyref()
                         .context("missing locale")?
-                        .as_struct(&caller)?
+                        .rooted_struct(&mut caller)?
                         .context("invalid locale")?;
                     language_tag::render(read_locale(&mut caller, &entry)?)
                 } else {
@@ -245,10 +245,11 @@ pub(super) fn link<T: 'static>(
                         .collect(),
                 )?
             } else {
-                let values = indices
+                let mut values = indices
                     .into_iter()
-                    .map(|i| candidates.get(&mut caller, i as u32))
+                    .map(|i| candidates.get(&caller, i as u32))
                     .collect::<Result<Vec<_>>>()?;
+                Val::ensure_all_rooted(&mut caller, &mut values)?;
                 let ty = output.ty(&caller)?;
                 let allocator = ArrayRefPre::new(&mut caller, ty);
                 ArrayRef::new_fixed(&mut caller, &allocator, &values)?

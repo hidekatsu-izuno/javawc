@@ -106,9 +106,9 @@ pub(super) fn strings<T>(
         let string = PayloadAllocator::allocate(
             &mut *caller,
             &constructor,
-            &[Val::AnyRef(Some(chars.to_anyref()))],
+            &[Val::AnyRef(Some(chars.to_anyref().into()))],
         )?;
-        result.push(Val::AnyRef(Some(string.to_anyref())));
+        result.push(Val::AnyRef(Some(string.to_anyref().into())));
     }
     let array_type = array.ty(&*caller)?;
     let constructor = ArrayRefPre::new(&mut *caller, array_type);

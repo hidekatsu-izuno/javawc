@@ -203,7 +203,7 @@ fn priority_list<T>(
             &range,
             &[text, Val::F64(weight.to_bits()), Val::I32(0)],
         )?;
-        values.push(Val::AnyRef(Some(entry.to_anyref())));
+        values.push(Val::AnyRef(Some(entry.to_anyref().into())));
     }
     let ty = array.ty(&caller)?;
     let template = ArrayRefPre::new(&mut caller, ty);
@@ -229,7 +229,7 @@ fn equivalent_keys<T>(
             .get(&mut caller, i)?
             .unwrap_anyref()
             .context("missing language range")?
-            .as_struct(&caller)?
+            .rooted_struct(&mut caller)?
             .context("invalid language range")?;
         let name = entry.payload_field(&mut caller, 0)?;
         let text = String::from_utf16_lossy(&read_string(&mut caller, name)?);

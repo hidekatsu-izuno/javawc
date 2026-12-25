@@ -1,5 +1,6 @@
 //! Servlet Cookie values used by commands and HTTP deployments.
 
+use crate::runtime_cli::archive::object::RootedGcExt as _;
 use hyper::header::HeaderName;
 use unjw::wasm::archive_runtime::{self as abi, Import};
 use wasmtime::{ArrayRef, ArrayRefPre, Caller, Linker, Result, Rooted, StructRef, Val};
@@ -56,7 +57,7 @@ fn attribute<T>(
     let name = java_text(&mut caller, &name)?;
     for pair in entries(&mut caller, &cookie)?.chunks_exact(2) {
         if text(&mut caller, &pair[0])?.eq_ignore_ascii_case(&name) {
-            return as_string(&caller, &pair[1]);
+            return as_string(&mut caller, &pair[1]);
         }
     }
     Ok(None)
@@ -121,14 +122,14 @@ fn keys_equal<T>(
     previous: GuestArray,
 ) -> Result<i32> {
     let current = entries(&mut caller, &cookie)?;
-    let previous: Vec<_> = previous.elems(&mut caller)?.collect();
+    let previous = crate::runtime_cli::archive::object::rooted_elems(&previous, &mut caller)?;
     if current.len() != previous.len() {
         return Ok(0);
     }
     for (current, previous) in current.iter().zip(&previous).step_by(2) {
         let current = current.unwrap_anyref().expect("cookie attribute key");
         let previous = previous.unwrap_anyref().expect("cookie attribute key");
-        if !Rooted::ref_eq(&caller, current, previous)? {
+        if !crate::runtime_cli::archive::object::ref_eq(&caller, current, previous)? {
             return Ok(0);
         }
     }
@@ -217,14 +218,17 @@ fn attribute_entries<T>(
     let Some(attributes) = attributes.unwrap_anyref() else {
         return Ok(None);
     };
-    let attributes = attributes.unwrap_array(&*caller)?;
-    Ok(Some(attributes.elems(caller)?.collect()))
+    let attributes = attributes.unwrap_rooted_array(&mut *caller)?;
+    Ok(Some(crate::runtime_cli::archive::object::rooted_elems(
+        &attributes,
+        caller,
+    )?))
 }
 
-fn as_string<T>(caller: &Caller<'_, T>, value: &Val) -> Result<Option<Rooted<StructRef>>> {
+fn as_string<T>(caller: &mut Caller<'_, T>, value: &Val) -> Result<Option<Rooted<StructRef>>> {
     value
         .unwrap_anyref()
-        .map(|value| value.unwrap_struct(caller))
+        .map(|value| value.unwrap_rooted_struct(&mut *caller))
         .transpose()
 }
 
@@ -252,5 +256,5 @@ fn chars<T>(caller: &mut Caller<'_, T>, text: &Rooted<StructRef>) -> Result<Gues
     chars
         .unwrap_anyref()
         .expect("Java String contents")
-        .unwrap_array(&*caller)
+        .unwrap_rooted_array(&mut *caller)
 }

@@ -1,5 +1,6 @@
 //! Request-time lookup of a servlet's programmatically configured multipart options.
 
+use crate::runtime_cli::archive::object::RootedGcExt as _;
 use unjw::wasm::archive_runtime::{Import, MODULE, MultipartConfig};
 use wasmtime::{Caller, EqRef, Func, Linker, OwnedRooted, Result, Rooted, TypedFunc};
 
@@ -60,12 +61,12 @@ impl RegisteredConfig {
     pub(super) fn resolve(&self, caller: &mut Caller<'_, Host>) -> Result<MultipartConfig> {
         let object = Some(self.object.to_rooted(&mut *caller));
         let location = if let Some(location) = self.location.call(&mut *caller, object)? {
-            let location = location.unwrap_struct(&*caller)?;
+            let location = location.unwrap_rooted_struct(&mut *caller)?;
             let contents = location.payload_field(&mut *caller, 0)?;
             let chars = contents
                 .unwrap_anyref()
                 .ok_or_else(|| wasmtime::Error::msg("invalid multipart location String"))?;
-            let chars = chars.unwrap_array(&*caller)?;
+            let chars = chars.unwrap_rooted_array(&mut *caller)?;
             string(caller, &chars)?
         } else {
             String::new()

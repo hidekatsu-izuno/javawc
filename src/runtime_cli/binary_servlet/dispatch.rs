@@ -1,5 +1,6 @@
 //! Synchronous redispatch of an active Servlet request.
 
+use crate::runtime_cli::archive::object::RootedGcExt as _;
 mod registration;
 
 use std::{
@@ -623,17 +624,17 @@ fn attribute_names<const REMAP: bool>(
         return Ok(existing);
     }
 
-    let mut entries: Vec<_> = existing.elems(&mut caller)?.collect();
+    let mut entries: Vec<_> = crate::runtime_cli::archive::object::rooted_elems(&existing, &mut caller)?;
     for entry in &entries {
         let name = entry
             .unwrap_anyref()
             .ok_or_else(|| wasmtime::Error::msg("missing request attribute name"))?
-            .unwrap_struct(&caller)?;
+            .unwrap_rooted_struct(&mut caller)?;
         let name = name
             .payload_field(&mut caller, 0)?
             .unwrap_anyref()
             .ok_or_else(|| wasmtime::Error::msg("missing request attribute name contents"))?
-            .unwrap_array(&caller)?;
+            .unwrap_rooted_array(&mut caller)?;
         names.shift_remove(&string(&mut caller, &name)?);
     }
     if names.is_empty() {

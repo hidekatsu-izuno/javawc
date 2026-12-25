@@ -1,5 +1,6 @@
 //! The CookieManager default store and its URI-based cookie selection.
 
+use crate::runtime_cli::archive::object::RootedGcExt as _;
 use crate::runtime_cli::MutexExt;
 mod index;
 mod legacy;
@@ -217,7 +218,7 @@ fn select<T>(
     text: &Object,
     legacy_order: bool,
 ) -> Result<Outcome> {
-    let elements: Vec<_> = list.elems(&mut *caller)?.collect();
+    let elements: Vec<_> = crate::runtime_cli::archive::object::rooted_elems(&list, &mut *caller)?;
     let mut cookies = Vec::<Cookie>::new();
     let mut selected = Vec::new();
     let path = target
@@ -230,7 +231,7 @@ fn select<T>(
             .anyref()
             .flatten()
             .context("missing selected cookie")?
-            .as_struct(&*caller)?
+            .rooted_struct(&mut *caller)?
             .context("invalid selected cookie")?;
         let cookie = read_cookie(caller, &object)?;
         if !cookie

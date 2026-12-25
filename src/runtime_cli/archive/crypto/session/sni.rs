@@ -1,5 +1,6 @@
 //! Java representations of the SNI extension captured by OpenSSL.
 
+use crate::runtime_cli::archive::object::RootedGcExt as _;
 use crate::runtime_cli::archive::object::{Payload as _, PayloadAllocator};
 
 use std::fmt::Write;
@@ -58,8 +59,8 @@ pub(in crate::runtime_cli::archive::crypto) fn default_name<T>(
         &pre,
         &[
             Val::I32(0),
-            Val::AnyRef(Some(encoded.to_anyref())),
-            Val::AnyRef(Some(text.to_anyref())),
+            Val::AnyRef(Some(encoded.to_anyref().into())),
+            Val::AnyRef(Some(text.to_anyref().into())),
         ],
     )
     .map(Some)
@@ -249,7 +250,7 @@ fn project_names<T>(
         let encoded = bytes_array(&mut *caller, &byte_template, &name.wire)?;
         let fields = [
             Val::I32(i32::from(name.kind)),
-            Val::AnyRef(Some(encoded.to_anyref())),
+            Val::AnyRef(Some(encoded.to_anyref().into())),
         ];
         let ascii = (name.kind == 0)
             .then(|| std::str::from_utf8(&name.wire).ok().and_then(ascii_host))
@@ -260,12 +261,12 @@ fn project_names<T>(
             PayloadAllocator::allocate(
                 &mut *caller,
                 &host,
-                &[kind, encoded, Val::AnyRef(Some(ascii.to_anyref()))],
+                &[kind, encoded, Val::AnyRef(Some(ascii.to_anyref().into()))],
             )?
         } else {
             PayloadAllocator::allocate(&mut *caller, &raw, &fields)?
         };
-        entries.push(Val::AnyRef(Some(entry.to_anyref())));
+        entries.push(Val::AnyRef(Some(entry.to_anyref().into())));
     }
     let ty = objects.ty(&*caller)?;
     let pre = ArrayRefPre::new(&mut *caller, ty);
@@ -301,7 +302,7 @@ fn array_field<T>(
         .anyref()
         .flatten()
         .context("missing SNI array witness")?
-        .as_array(&*caller)?
+        .rooted_array(&mut *caller)?
         .context("invalid SNI array witness")
 }
 
@@ -315,7 +316,7 @@ fn struct_field<T>(
         .anyref()
         .flatten()
         .context("missing SNI struct witness")?
-        .as_struct(&*caller)?
+        .rooted_struct(&mut *caller)?
         .context("invalid SNI struct witness")
 }
 
@@ -346,7 +347,7 @@ impl StringWitness {
         PayloadAllocator::allocate(
             caller,
             &self.string,
-            &[Val::AnyRef(Some(chars.to_anyref()))],
+            &[Val::AnyRef(Some(chars.to_anyref().into()))],
         )
     }
 }

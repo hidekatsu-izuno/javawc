@@ -1,5 +1,6 @@
 //! The HTTP subscriber's demand lives on the Wasmtime store with its Java producer.
 
+use crate::runtime_cli::archive::object::RootedGcExt as _;
 use crate::runtime_cli::archive::{
     filesystem::{BufferBacking, BufferEndpoint},
     object::PayloadAllocator,
@@ -143,7 +144,7 @@ impl<T: 'static> Driver<'_, '_, T> {
             .context("missing Flow subscriber template")?;
         let template = template
             .to_anyref()
-            .as_struct(&self.store)?
+            .rooted_struct(&mut self.store)?
             .context("invalid Flow subscriber template")?;
         let ty = template.ty(&self.store)?;
         let allocator = PayloadAllocator::new(&mut self.store, ty);
@@ -152,7 +153,7 @@ impl<T: 'static> Driver<'_, '_, T> {
         let subscriber = PayloadAllocator::allocate(
             &mut self.store,
             &allocator,
-            &[Val::ExternRef(Some(token)), Val::AnyRef(None), Val::I32(0)],
+            &[Val::ExternRef(Some(token.into())), Val::AnyRef(None), Val::I32(0)],
         )?;
         let root = subscriber.to_owned_rooted(&mut self.store)?;
         let state = Upload {
@@ -232,7 +233,7 @@ pub(in crate::runtime_cli::archive::http) fn link<T: 'static>(
                 let throwable = value
                     .context("missing Java Flow failure")?
                     .to_anyref()
-                    .as_struct(&caller)?
+                    .rooted_struct(&mut caller)?
                     .context("invalid Java Flow failure")?;
                 Some(throwable.to_owned_rooted(&mut caller)?)
             } else {

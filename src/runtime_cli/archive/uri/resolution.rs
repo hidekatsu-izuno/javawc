@@ -1,5 +1,6 @@
 //! Resolve URI paths while retaining the raw components of derived URIs.
 
+use crate::runtime_cli::archive::object::RootedGcExt as _;
 use std::{borrow::Cow, fmt::Write as _, sync::Arc};
 
 use unjw::wasm::archive_runtime::uri as part;
@@ -344,7 +345,7 @@ fn slot<T>(caller: &mut Caller<'_, T>, entry: Val) -> Result<Option<GuestArray>>
         .flatten()
         .map(|value| {
             value
-                .as_array(&*caller)?
+                .rooted_array(&mut *caller)?
                 .context("URI metadata must contain character arrays")
         })
         .transpose()
@@ -357,7 +358,7 @@ pub(super) fn read_metadata<T>(
     let Some(metadata) = metadata else {
         return Ok(None);
     };
-    let entries: Vec<_> = metadata.elems(&mut *caller)?.collect();
+    let entries: Vec<_> = crate::runtime_cli::archive::object::rooted_elems(&metadata, &mut *caller)?;
     wasmtime::ensure!(entries.len() == COUNT, "invalid URI metadata layout");
     let mut fields = [const { None }; COUNT];
     for (field, stored) in fields.iter_mut().zip(entries) {

@@ -1,5 +1,6 @@
 //! Discover fields by declaring class and access the compiled class's storage.
 
+use crate::runtime_cli::archive::object::RootedGcExt as _;
 pub(super) mod bytecode;
 
 use unjw::wasm::{
@@ -218,7 +219,7 @@ impl Callbacks {
                 if let Some(name) = name {
                     let field = structure(caller, value)?.context("missing reflected field")?;
                     let field_name = self.name.call(&mut *caller, Some(field.to_eqref()))?;
-                    let value = Val::AnyRef(field_name.map(|name| name.to_anyref()));
+                    let value = Val::AnyRef(field_name.map(|name| name.to_anyref()).map(Into::into));
                     if string_units(caller, value)?.as_deref() == Some(name) {
                         return Ok((fields, Some(field)));
                     }
@@ -230,7 +231,7 @@ impl Callbacks {
                 if let Some(superclass) = self.superclass.call(&mut *caller, owner_ref)? {
                     pending.push(
                         superclass
-                            .as_struct(&*caller)?
+                            .rooted_struct(&mut *caller)?
                             .context("invalid superclass mirror")?,
                     );
                 }
@@ -272,14 +273,14 @@ fn access<T: 'static>(
     let mut args = Vec::new();
     if !static_field {
         let receiver = receiver.context("missing runtime-defined field receiver")?;
-        args.push(Val::AnyRef(Some(receiver.to_anyref())));
+        args.push(Val::AnyRef(Some(receiver.to_anyref().into())));
     }
     if write {
         args.push(match descriptor.as_bytes()[0] {
             b'J' => Val::I64(bits),
             b'F' => Val::F32(bits as u32),
             b'D' => Val::F64(bits as u64),
-            b'L' | b'[' => Val::AnyRef(value.map(|value| value.to_anyref())),
+            b'L' | b'[' => Val::AnyRef(value.map(|value| value.to_anyref()).map(Into::into)),
             _ => Val::I32(bits as i32),
         });
     }
@@ -301,7 +302,7 @@ fn access<T: 'static>(
         Val::AnyRef(value) => (
             0,
             value
-                .map(|value| value.as_eqref(&mut *caller))
+                .map(|value| value.rooted_eqref(&mut *caller))
                 .transpose()?
                 .flatten(),
         ),

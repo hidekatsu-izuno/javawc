@@ -41,9 +41,9 @@ pub(super) fn guest_task<T>(
                 let issuer = PayloadAllocator::allocate(
                     &mut *caller,
                     &principal,
-                    &[Val::ExternRef(Some(issuer))],
+                    &[Val::ExternRef(Some(issuer.into()))],
                 )?;
-                values.push(Val::AnyRef(Some(issuer.to_anyref())));
+                values.push(Val::AnyRef(Some(issuer.to_anyref().into())));
             }
             Some(ArrayRef::new_fixed(&mut *caller, &array, &values)?)
         };

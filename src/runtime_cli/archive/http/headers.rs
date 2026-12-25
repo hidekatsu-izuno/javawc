@@ -1,5 +1,6 @@
 //! Immutable Java HTTP header lookups and value semantics.
 
+use crate::runtime_cli::archive::object::RootedGcExt as _;
 use crate::runtime_cli::MutexExt;
 use std::borrow::Cow;
 use std::sync::Mutex;
@@ -168,7 +169,7 @@ fn link_factory<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
          name: GuestArray,
          values: GuestArray| {
             let name = units(&mut caller, &name)?;
-            let elements = values.elems(&mut caller)?.collect::<Vec<Val>>();
+            let elements = crate::runtime_cli::archive::object::rooted_elems(&values, &mut caller)?;
             let values = elements
                 .into_iter()
                 .map(|value| {
@@ -176,7 +177,7 @@ fn link_factory<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
                         .anyref()
                         .flatten()
                         .context("missing header value")?
-                        .as_array(&caller)?
+                        .rooted_array(&mut caller)?
                         .context("expected a header value character array")?;
                     units(&mut caller, &value)
                 })
@@ -194,7 +195,7 @@ fn link_factory<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
         MODULE,
         Import::HttpHeaderSnapshot.name(),
         |mut caller: Caller<'_, T>, state: Rooted<ExternRef>, source: GuestArray| {
-            let input = source.elems(&mut caller)?.collect::<Vec<Val>>();
+            let input = crate::runtime_cli::archive::object::rooted_elems(&source, &mut caller)?;
             let mut sorted = Vec::with_capacity(input.len());
             {
                 let builder = state_ref(&caller, &state)?.lock_unpoisoned();

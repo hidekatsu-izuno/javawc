@@ -1,5 +1,6 @@
 //! ColorConvertOp snapshot. Resolve profile identity and parse edited
 //! matrix/TRC data once per filter call, outside the scanline loop.
+use crate::runtime_cli::archive::object::RootedGcExt as _;
 use super::*;
 use profile::Profile;
 use std::sync::Arc;
@@ -81,7 +82,7 @@ fn prepare<T>(
             return Ok(None);
         };
         let data = match reference {
-            Some(r) => Some(r.unwrap_array(&c)?),
+            Some(r) => Some(r.unwrap_rooted_array(&mut c)?),
             None => None,
         };
         // An auto-created image and the last explicit profile normally

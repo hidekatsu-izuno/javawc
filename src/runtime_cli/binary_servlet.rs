@@ -1325,6 +1325,12 @@ fn link(linker: &mut Linker<Host>) -> wasmtime::Result<()> {
                     return Ok(status);
                 }
             }
+            if mode >= 0
+                && let Some(array) = text
+            {
+                let len = array.len(&caller)?;
+                return write_guest_chars(&mut caller, token, &array, 0, len, mode).map(i32::from);
+            }
             let text = text
                 .map(|text| archive::http::units(&mut caller, &text))
                 .transpose()?
@@ -1336,8 +1342,14 @@ fn link(linker: &mut Linker<Host>) -> wasmtime::Result<()> {
         abi::MODULE,
         Import::ServletWriteChars.name(),
         |mut caller: Caller<'_, Host>, token: i64, text: GuestArray, offset: i32, length: i32| {
-            let units = archive::char_range(&mut caller, &text, offset, length)?;
-            write_text(&mut caller, token, &units, 0).map(i32::from)
+            let offset = u32::try_from(offset)?;
+            let length = u32::try_from(length)?;
+            let total = text.len(&caller)?;
+            wasmtime::ensure!(
+                offset.checked_add(length).is_some_and(|end| end <= total),
+                "invalid Servlet character slice"
+            );
+            write_guest_chars(&mut caller, token, &text, offset, length, 0).map(i32::from)
         },
     )?;
     linker.func_wrap(abi::MODULE, Import::ServletReadBody.name(), read_body)?;
@@ -1392,6 +1404,127 @@ fn link(linker: &mut Linker<Host>) -> wasmtime::Result<()> {
         },
     )?;
     Ok(())
+}
+
+fn try_narrow_ascii(units: &[u16], dst: &mut [u8]) -> bool {
+    debug_assert_eq!(units.len(), dst.len());
+    let mut off = 0usize;
+    let n = units.len();
+    while off + 16 <= n {
+        let s = &units[off..off + 16];
+        let or = s[0]
+            | s[1]
+            | s[2]
+            | s[3]
+            | s[4]
+            | s[5]
+            | s[6]
+            | s[7]
+            | s[8]
+            | s[9]
+            | s[10]
+            | s[11]
+            | s[12]
+            | s[13]
+            | s[14]
+            | s[15];
+        if or >= 0x80 {
+            return false;
+        }
+        let d = &mut dst[off..off + 16];
+        d[0] = s[0] as u8;
+        d[1] = s[1] as u8;
+        d[2] = s[2] as u8;
+        d[3] = s[3] as u8;
+        d[4] = s[4] as u8;
+        d[5] = s[5] as u8;
+        d[6] = s[6] as u8;
+        d[7] = s[7] as u8;
+        d[8] = s[8] as u8;
+        d[9] = s[9] as u8;
+        d[10] = s[10] as u8;
+        d[11] = s[11] as u8;
+        d[12] = s[12] as u8;
+        d[13] = s[13] as u8;
+        d[14] = s[14] as u8;
+        d[15] = s[15] as u8;
+        off += 16;
+    }
+    while off < n {
+        let u = units[off];
+        if u >= 0x80 {
+            return false;
+        }
+        dst[off] = u as u8;
+        off += 1;
+    }
+    true
+}
+
+fn write_guest_chars(
+    caller: &mut Caller<'_, Host>,
+    token: i64,
+    array: &GuestArray,
+    offset: u32,
+    length: u32,
+    mode: i32,
+) -> wasmtime::Result<bool> {
+    let fast_ascii = active(caller, token).is_some_and(|exchange| {
+        exchange.pending_error.is_none()
+            && !exchange.closed
+            && exchange.encoding.can_encode_fast_ascii()
+    });
+    let mut start = 0usize;
+    let total = length as usize;
+    if fast_ascii {
+        let mut ascii = [0u8; COPY_SIZE];
+        while start < total {
+            let count = (total - start).min(COPY_SIZE);
+            let is_ascii =
+                array.with_i16_range(&mut *caller, offset + start as u32, count, |units| {
+                    try_narrow_ascii(units, &mut ascii[..count])
+                })?;
+            if !is_ascii {
+                // Fall back to full charset encoding for the remaining slice.
+                let mut units = vec![0u16; total - start];
+                array.copy_i16_range_to_slice(&mut *caller, offset + start as u32, &mut units)?;
+                return write_text(caller, token, &units, mode);
+            }
+            let accepted = active(caller, token)
+                .is_some_and(|exchange| exchange.write_bytes(&ascii[..count]));
+            if !accepted || !flush_pending(caller, token)? {
+                return Ok(false);
+            }
+            start += count;
+        }
+        if mode == 1 {
+            let newline: &[u8] = if cfg!(windows) { b"\r\n" } else { b"\n" };
+            let accepted =
+                active(caller, token).is_some_and(|exchange| exchange.write_bytes(newline));
+            return Ok(accepted && flush_pending(caller, token)?);
+        }
+        return Ok(true);
+    }
+    if total == 0 {
+        return write_text(caller, token, &[], mode);
+    }
+    let mut chunk = [0u16; COPY_SIZE];
+    while start < total {
+        let count = (total - start).min(COPY_SIZE);
+        array.copy_i16_range_to_slice(&mut *caller, offset + start as u32, &mut chunk[..count])?;
+        let accepted =
+            active(caller, token).is_some_and(|exchange| exchange.write(&chunk[..count], mode));
+        if !accepted || !flush_pending(caller, token)? {
+            return Ok(false);
+        }
+        start += count;
+    }
+    if mode == 1 {
+        let newline: &[u16] = if cfg!(windows) { &[13, 10] } else { &[10] };
+        let accepted = active(caller, token).is_some_and(|exchange| exchange.write(newline, 0));
+        return Ok(accepted && flush_pending(caller, token)?);
+    }
+    Ok(true)
 }
 
 fn write_text(

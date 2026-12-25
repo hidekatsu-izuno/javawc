@@ -1,8 +1,8 @@
 # Wasmtime dependency for unjw
 
-This directory is based on the published `wasmtime` 51.0.2 crate. The upstream
-revision is `64d947f7a7e9d4f7e57514242653738f63d19dce`. The published archive has
-SHA-256 `165b619af78c258e1b1b33c3699ec415d04ca6ef99de1c917b624cb67192b21b`.
+This directory is based on the published `wasmtime` 52.0.1 crate. The upstream
+revision is `f2806c6e85233af950703a0b7df4a804458563ed`. The published archive has
+SHA-256 `296bb4d7374beecfc4894d5be5ff247ffe2f2c596eacff6c5845a69f10b3bd02`.
 The upstream license is in [LICENSE](LICENSE).
 
 The unjw changes expose `StoreContext::gc_heap_capacity()`,
@@ -34,11 +34,14 @@ When Wasmtime skips a collection because another thread has active Wasm
 frames, the weak-reference generation, collection count and accumulated
 collection time stay unchanged.
 
-The `ArrayRef::copy_*_range_to_slice` and `copy_*_range_from_slice` methods
-transfer i8, i16, i32, i64, f32 and f64 arrays by element index. They check
-the exact storage type, bounds and write permission before accessing the
-range under a no-GC guard. Numeric values use little-endian encoding,
-including the original NaN payloads. No guest pointer leaves the copy.
+The `ArrayRef::copy_*_range_to_slice`, `copy_*_range_from_slice`,
+`with_i8_range`, `with_i16_range`, `with_numeric_bytes`,
+`with_two_numeric_ranges`, `copy_numeric_bytes_to_slice`, and
+`copy_numeric_bytes_from_slice` methods transfer or borrow i8, i16, i32, i64,
+f32 and f64 arrays by element index. They check the exact storage type, bounds
+and write permission before accessing the range under a no-GC guard. Numeric
+values use little-endian encoding, including the original NaN payloads. No
+guest pointer leaves the callback or copy.
 
 ## Native build dependencies
 
@@ -53,8 +56,8 @@ The optional `debug-builtins` entry points use versioned Rust exports.
 unjw leaves this feature off. Windows executables enabling it separately
 may need linker export directives for native debuggers.
 
-The fiber crate comes from `wasmtime-internal-fiber` 51.0.2 at the same upstream
-revision (crate SHA-256 `98e4b3044447d281eee7c7525622b8ab0c8ca5e26dcd412238c3c3c5811ba782`).
+The fiber crate comes from `wasmtime-internal-fiber` 52.0.1 at the same upstream
+revision (crate SHA-256 `2eee0c732dda218cc37262219ae6fa0e0cf2e6dc5a0dfce70125b265e27a8d69`).
 It retains upstream's stack switching. On Windows, inline Rust assembly reads
 `NT_TIB.FiberData` using the SDK's architecture-specific thread pointer.
 The build script still detects AddressSanitizer.

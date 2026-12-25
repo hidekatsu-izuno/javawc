@@ -1,15 +1,18 @@
 //! JSON-P generator context and incremental UTF-16 output.
 
 use crate::runtime_cli::MutexExt;
-use std::{collections::VecDeque, sync::Mutex};
+use std::sync::Mutex;
 
 use unjw::wasm::archive_runtime::{self, Import, MODULE, document as doc, json_generator as abi};
 use wasmtime::{Caller, ExternRef, Linker, Result, bail, error::Context};
 
 use super::{GuestArray, Handle, Json, data, stored, string};
-use crate::runtime_cli::archive::http::{char_array, units};
+use crate::runtime_cli::archive::http::char_array;
 
 const BUFFER_SIZE: usize = 4096;
+const TRUE_U16: [u16; 4] = [b't' as u16, b'r' as u16, b'u' as u16, b'e' as u16];
+const FALSE_U16: [u16; 5] = [b'f' as u16, b'a' as u16, b'l' as u16, b's' as u16, b'e' as u16];
+const NULL_U16: [u16; 4] = [b'n' as u16, b'u' as u16, b'l' as u16, b'l' as u16];
 
 enum Scope {
     Array,
@@ -23,7 +26,8 @@ struct Frame {
 
 #[derive(Default)]
 struct Generator {
-    output: VecDeque<u16>,
+    output: Vec<u16>,
+    cursor: usize,
     stack: Vec<Frame>,
     root_written: bool,
     closed: bool,
@@ -31,6 +35,10 @@ struct Generator {
 }
 
 impl Generator {
+    fn unread_len(&self) -> usize {
+        self.output.len() - self.cursor
+    }
+
     fn allows_value(&self, named: bool) -> bool {
         match self.stack.last().map(|frame| &frame.scope) {
             None => !self.root_written && !named,
@@ -41,17 +49,17 @@ impl Generator {
 
     fn named_prefix(&mut self, name: &[u16]) {
         self.separator();
-        quote(name, &mut self.output);
-        self.output.push_back(u16::from(b':'));
+        quote_into(name, &mut self.output);
+        self.output.push(u16::from(b':'));
         if self.pretty {
-            self.output.push_back(u16::from(b' '));
+            self.output.push(u16::from(b' '));
         }
     }
 
     fn separator(&mut self) {
         let frame = self.stack.last_mut().expect("nested JSON generator scope");
         if frame.written {
-            self.output.push_back(u16::from(b','));
+            self.output.push(u16::from(b','));
         }
         frame.written = true;
         self.line_break();
@@ -76,7 +84,7 @@ impl Generator {
         }
     }
 
-    fn step(&mut self, operation: i32, name: Option<&[u16]>, value: Option<Vec<u16>>) -> i32 {
+    fn step_control(&mut self, operation: i32, name: Option<&[u16]>) -> i32 {
         match operation {
             abi::CHECK_CLOSE | abi::CHECK_WRITER_CLOSE => {
                 return if self.closed {
@@ -105,23 +113,16 @@ impl Generator {
                 Some(Scope::Array) => {
                     self.stack.pop();
                     self.line_break();
-                    self.output.push_back(u16::from(b']'));
+                    self.output.push(u16::from(b']'));
                 }
                 Some(Scope::Object { pending_key: false }) => {
                     self.stack.pop();
                     self.line_break();
-                    self.output.push_back(u16::from(b'}'));
+                    self.output.push(u16::from(b'}'));
                 }
                 _ => return abi::INVALID,
             },
             _ if !self.allows_value(name.is_some()) => return abi::INVALID,
-            abi::VALUE => {
-                let Some(value) = value else {
-                    return abi::BAD_NUMBER;
-                };
-                self.begin_value(name);
-                self.output.extend(value);
-            }
             abi::START_OBJECT | abi::START_ARRAY => {
                 self.begin_value(name);
                 let (scope, delimiter) = if operation == abi::START_OBJECT {
@@ -133,17 +134,50 @@ impl Generator {
                     scope,
                     written: false,
                 });
-                self.output.push_back(u16::from(delimiter));
+                self.output.push(u16::from(delimiter));
             }
             _ => return abi::INVALID,
         }
         abi::OK
     }
+
+    fn step_value_with(
+        &mut self,
+        name: Option<&[u16]>,
+        write: impl FnOnce(&mut Vec<u16>),
+    ) -> i32 {
+        if self.closed || !self.allows_value(name.is_some()) {
+            return abi::INVALID;
+        }
+        self.begin_value(name);
+        write(&mut self.output);
+        abi::OK
+    }
 }
 
-fn indent(depth: usize, output: &mut impl Extend<u16>) {
-    output.extend([u16::from(b'\n')]);
-    output.extend(std::iter::repeat_n(u16::from(b' '), depth * 4));
+fn indent(depth: usize, output: &mut Vec<u16>) {
+    output.push(u16::from(b'\n'));
+    output.resize(output.len() + depth * 4, u16::from(b' '));
+}
+
+fn push_i64_u16(value: i64, output: &mut Vec<u16>) {
+    let mut buf = [0u16; 20];
+    let mut pos = buf.len();
+    let negative = value < 0;
+    let mut n = value.unsigned_abs();
+    loop {
+        pos -= 1;
+        buf[pos] = u16::from(b'0' + (n % 10) as u8);
+        n /= 10;
+        if n == 0 {
+            break;
+        }
+    }
+    if negative {
+        pos -= 1;
+        buf[pos] = u16::from(b'-');
+    }
+    output.extend_from_slice(&buf[pos..]);
 }
 
 fn format_value(value: &Json, depth: usize, target: &mut Vec<u16>) -> Result<()> {
@@ -155,8 +189,8 @@ fn format_value(value: &Json, depth: usize, target: &mut Vec<u16>) -> Result<()>
                     target.push(u16::from(b','));
                 }
                 indent(depth + 1, target);
-                quote(&key.encode_utf16().collect::<Vec<_>>(), target);
-                target.extend([u16::from(b':'), u16::from(b' ')]);
+                quote_str_into(&key, target);
+                target.extend_from_slice(&[u16::from(b':'), u16::from(b' ')]);
                 format_value(&value, depth + 1, target)?;
             }
             indent(depth, target);
@@ -182,90 +216,66 @@ fn format_value(value: &Json, depth: usize, target: &mut Vec<u16>) -> Result<()>
     Ok(())
 }
 
-fn quote(output: &[u16], target: &mut impl Extend<u16>) {
-    target.extend([u16::from(b'"')]);
-    for &unit in output {
-        let escape = match unit {
-            0x08 => b'b',
-            0x09 => b't',
-            0x0a => b'n',
-            0x0c => b'f',
-            0x0d => b'r',
-            0x22 => b'"',
-            0x5c => b'\\',
-            0..=0x1f => {
-                let digits = b"0123456789abcdef";
-                target.extend(
-                    [
-                        b'\\',
-                        b'u',
-                        b'0',
-                        b'0',
-                        digits[(unit >> 4) as usize],
-                        digits[(unit & 15) as usize],
-                    ]
-                    .map(u16::from),
-                );
-                continue;
-            }
-            _ => {
-                target.extend([unit]);
-                continue;
-            }
-        };
-        target.extend([u16::from(b'\\'), u16::from(escape)]);
+fn quote_str_into(text: &str, target: &mut Vec<u16>) {
+    target.push(u16::from(b'"'));
+    for unit in text.encode_utf16() {
+        push_quoted_unit(unit, target);
     }
-    target.extend([u16::from(b'"')]);
+    target.push(u16::from(b'"'));
 }
 
-fn render<T: 'static>(
-    caller: &mut Caller<'_, T>,
-    kind: i32,
-    bits: i64,
-    text: Option<GuestArray>,
-    value: Option<Handle>,
-    indent: Option<usize>,
-) -> Result<Option<Vec<u16>>> {
-    let rendered = match kind {
-        doc::JSON_REFERENCE => {
-            let value = if let Some(value) = value {
-                stored(caller, &value)?.clone()
-            } else {
-                let text = string(caller, &text.context("missing JSON value text")?)?;
-                Json::Parsed(sonic_rs::from_str(&text)?)
-            };
-            if let Some(depth) = indent {
-                let mut result = Vec::new();
-                format_value(&value, depth, &mut result)?;
-                return Ok(Some(result));
-            }
-            sonic_rs::to_string(&value)?
+#[inline]
+fn needs_json_escape(unit: u16) -> bool {
+    unit < 0x20 || unit == u16::from(b'"') || unit == u16::from(b'\\')
+}
+
+#[inline]
+fn push_quoted_unit(unit: u16, target: &mut Vec<u16>) {
+    let escape = match unit {
+        0x08 => b'b',
+        0x09 => b't',
+        0x0a => b'n',
+        0x0c => b'f',
+        0x0d => b'r',
+        0x22 => b'"',
+        0x5c => b'\\',
+        0..=0x1f => {
+            const DIGITS: &[u8; 16] = b"0123456789abcdef";
+            target.extend_from_slice(&[
+                u16::from(b'\\'),
+                u16::from(b'u'),
+                u16::from(b'0'),
+                u16::from(b'0'),
+                u16::from(DIGITS[(unit >> 4) as usize]),
+                u16::from(DIGITS[(unit & 15) as usize]),
+            ]);
+            return;
         }
-        doc::JSON_STRING => {
-            let value = units(caller, &text.context("missing JSON generator string")?)?;
-            let mut quoted = Vec::new();
-            quote(&value, &mut quoted);
-            return Ok(Some(quoted));
+        _ => {
+            target.push(unit);
+            return;
         }
-        doc::JSON_INTEGER => bits.to_string(),
-        doc::JSON_ARBITRARY_PRECISION => {
-            string(caller, &text.context("missing JSON generator number")?)?
-        }
-        doc::JSON_DOUBLE | doc::JSON_LEGACY_DOUBLE => {
-            if !f64::from_bits(bits as u64).is_finite() {
-                return Ok(None);
-            }
-            if kind == doc::JSON_LEGACY_DOUBLE {
-                archive_runtime::legacy_floating_text(bits, true)
-            } else {
-                archive_runtime::floating_text(bits, true)
-            }
-        }
-        doc::JSON_BOOLEAN => (bits != 0).to_string(),
-        doc::JSON_NULL => String::from("null"),
-        _ => bail!("invalid JSON generator value kind"),
     };
-    Ok(Some(rendered.encode_utf16().collect()))
+    target.extend_from_slice(&[u16::from(b'\\'), u16::from(escape)]);
+}
+
+fn quote_into(input: &[u16], target: &mut Vec<u16>) {
+    target.reserve(input.len() + 2);
+    target.push(u16::from(b'"'));
+    let mut start = 0usize;
+    for (i, &unit) in input.iter().enumerate() {
+        if needs_json_escape(unit) {
+            if start < i {
+                target.extend_from_slice(&input[start..i]);
+            }
+            push_quoted_unit(unit, target);
+            start = i + 1;
+        }
+    }
+    if start < input.len() {
+        target.extend_from_slice(&input[start..]);
+    }
+    target.push(u16::from(b'"'));
 }
 
 pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
@@ -273,9 +283,12 @@ pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
         MODULE,
         Import::JsonQuote.name(),
         |mut caller: Caller<'_, T>, text: GuestArray| -> Result<GuestArray> {
-            let input = units(&mut caller, &text)?;
-            let mut output = Vec::with_capacity(input.len() + 2);
-            quote(&input, &mut output);
+            let len = text.len(&caller)? as usize;
+            let output = text.with_i16_range(&mut caller, 0, len, |input| {
+                let mut output = Vec::with_capacity(input.len() + 2);
+                quote_into(input, &mut output);
+                output
+            })?;
             char_array(&mut caller, &text, output)
         },
     )?;
@@ -307,21 +320,122 @@ pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
          kind: i32,
          bits: i64,
          text: Option<GuestArray>,
-         value: Option<Handle>| {
-            let name = name.map(|name| units(&mut caller, &name)).transpose()?;
-            let value = if operation == abi::VALUE {
-                let indent = {
-                    let generator = data::<Mutex<Generator>, _>(&caller, &state)?
-                        .lock_unpoisoned();
-                    generator.pretty.then_some(generator.stack.len())
-                };
-                render(&mut caller, kind, bits, text, value, indent)?
+         value: Option<Handle>|
+         -> Result<i32> {
+            // Read optional key name into a small stack buffer when short, avoiding heap allocation.
+            let mut name_stack = [0u16; 128];
+            let mut name_vec = Vec::new();
+            let name_slice: Option<&[u16]> = if let Some(ref arr) = name {
+                let len = arr.len(&caller)? as usize;
+                if len <= name_stack.len() {
+                    arr.copy_i16_range_to_slice(&mut caller, 0, &mut name_stack[..len])?;
+                    Some(&name_stack[..len])
+                } else {
+                    name_vec.resize(len, 0);
+                    arr.copy_i16_range_to_slice(&mut caller, 0, &mut name_vec)?;
+                    Some(&name_vec[..])
+                }
             } else {
                 None
             };
-            Ok(data::<Mutex<Generator>, _>(&caller, &state)?
-                .lock_unpoisoned()
-                .step(operation, name.as_deref(), value))
+
+            if operation != abi::VALUE {
+                return Ok(data::<Mutex<Generator>, _>(&caller, &state)?
+                    .lock_unpoisoned()
+                    .step_control(operation, name_slice));
+            }
+
+            match kind {
+                doc::JSON_INTEGER => Ok(data::<Mutex<Generator>, _>(&caller, &state)?
+                    .lock_unpoisoned()
+                    .step_value_with(name_slice, |out| push_i64_u16(bits, out))),
+                doc::JSON_BOOLEAN => Ok(data::<Mutex<Generator>, _>(&caller, &state)?
+                    .lock_unpoisoned()
+                    .step_value_with(name_slice, |out| {
+                        out.extend_from_slice(if bits != 0 { &TRUE_U16 } else { &FALSE_U16 });
+                    })),
+                doc::JSON_NULL => Ok(data::<Mutex<Generator>, _>(&caller, &state)?
+                    .lock_unpoisoned()
+                    .step_value_with(name_slice, |out| out.extend_from_slice(&NULL_U16))),
+                doc::JSON_DOUBLE | doc::JSON_LEGACY_DOUBLE => {
+                    if !f64::from_bits(bits as u64).is_finite() {
+                        let generator = data::<Mutex<Generator>, _>(&caller, &state)?
+                            .lock_unpoisoned();
+                        return Ok(if generator.closed || !generator.allows_value(name_slice.is_some()) {
+                            abi::INVALID
+                        } else {
+                            abi::BAD_NUMBER
+                        });
+                    }
+                    let rendered = if kind == doc::JSON_LEGACY_DOUBLE {
+                        archive_runtime::legacy_floating_text(bits, true)
+                    } else {
+                        archive_runtime::floating_text(bits, true)
+                    };
+                    Ok(data::<Mutex<Generator>, _>(&caller, &state)?
+                        .lock_unpoisoned()
+                        .step_value_with(name_slice, |out| {
+                            out.extend(rendered.bytes().map(u16::from));
+                        }))
+                }
+                doc::JSON_STRING => {
+                    let arr = text.context("missing JSON generator string")?;
+                    let len = arr.len(&caller)? as usize;
+                    let mut val_stack = [0u16; 256];
+                    let mut val_vec = Vec::new();
+                    let val_slice: &[u16] = if len <= val_stack.len() {
+                        arr.copy_i16_range_to_slice(&mut caller, 0, &mut val_stack[..len])?;
+                        &val_stack[..len]
+                    } else {
+                        val_vec.resize(len, 0);
+                        arr.copy_i16_range_to_slice(&mut caller, 0, &mut val_vec)?;
+                        &val_vec[..]
+                    };
+                    Ok(data::<Mutex<Generator>, _>(&caller, &state)?
+                        .lock_unpoisoned()
+                        .step_value_with(name_slice, |out| quote_into(val_slice, out)))
+                }
+                doc::JSON_ARBITRARY_PRECISION => {
+                    let arr = text.context("missing JSON generator number")?;
+                    let len = arr.len(&caller)? as usize;
+                    let mut val_stack = [0u16; 128];
+                    let mut val_vec = Vec::new();
+                    let val_slice: &[u16] = if len <= val_stack.len() {
+                        arr.copy_i16_range_to_slice(&mut caller, 0, &mut val_stack[..len])?;
+                        &val_stack[..len]
+                    } else {
+                        val_vec.resize(len, 0);
+                        arr.copy_i16_range_to_slice(&mut caller, 0, &mut val_vec)?;
+                        &val_vec[..]
+                    };
+                    Ok(data::<Mutex<Generator>, _>(&caller, &state)?
+                        .lock_unpoisoned()
+                        .step_value_with(name_slice, |out| out.extend_from_slice(val_slice)))
+                }
+                doc::JSON_REFERENCE => {
+                    let indent = {
+                        let generator = data::<Mutex<Generator>, _>(&caller, &state)?
+                            .lock_unpoisoned();
+                        generator.pretty.then_some(generator.stack.len())
+                    };
+                    let json = if let Some(value) = value {
+                        stored(&caller, &value)?.clone()
+                    } else {
+                        let text = string(&mut caller, &text.context("missing JSON value text")?)?;
+                        Json::Parsed(sonic_rs::from_str(&text)?)
+                    };
+                    let mut rendered = Vec::new();
+                    if let Some(depth) = indent {
+                        format_value(&json, depth, &mut rendered)?;
+                    } else {
+                        rendered.extend(sonic_rs::to_string(&json)?.encode_utf16());
+                    }
+                    Ok(data::<Mutex<Generator>, _>(&caller, &state)?
+                        .lock_unpoisoned()
+                        .step_value_with(name_slice, |out| out.extend_from_slice(&rendered)))
+                }
+                _ => bail!("invalid JSON generator value kind"),
+            }
         },
     )?;
     linker.func_wrap(
@@ -337,25 +451,26 @@ pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
             let units = {
                 let mut generator = data::<Mutex<Generator>, _>(&caller, &state)?
                     .lock_unpoisoned();
-                if consumed > generator.output.len() {
+                if consumed > generator.unread_len() {
                     bail!("invalid JSON generator output count");
                 }
-                generator.output.drain(..consumed);
-                let amount = generator.output.len().min(BUFFER_SIZE);
-                if generator.output.len() <= BUFFER_SIZE
-                    && generator.output.capacity() > 2 * BUFFER_SIZE
-                {
-                    generator.output.shrink_to(BUFFER_SIZE);
+                generator.cursor += consumed;
+                if generator.cursor == generator.output.len() {
+                    generator.output.clear();
+                    generator.cursor = 0;
+                    if generator.output.capacity() > 2 * BUFFER_SIZE {
+                        generator.output.shrink_to(BUFFER_SIZE);
+                    }
+                } else if generator.cursor >= BUFFER_SIZE {
+                    let cursor = generator.cursor;
+                    generator.output.drain(..cursor);
+                    generator.cursor = 0;
                 }
-                if amount == 0 || amount < BUFFER_SIZE && flush == 0 {
+                let amount = generator.unread_len().min(BUFFER_SIZE);
+                if amount == 0 || (amount < BUFFER_SIZE && flush == 0) {
                     return Ok(None);
                 }
-                generator
-                    .output
-                    .iter()
-                    .take(amount)
-                    .copied()
-                    .collect::<Vec<_>>()
+                generator.output[generator.cursor..generator.cursor + amount].to_vec()
             };
             char_array(&mut caller, &template, units).map(Some)
         },

@@ -464,7 +464,7 @@ pub(super) fn link<T: 'static>(
               chars: GuestArray,
               result: GuestArray|
               -> Result<(GuestArray, i32)> {
-            let name = string_units(&mut caller, &Val::AnyRef(Some(name.to_anyref())))?;
+            let name = string_units(&mut caller, &Val::AnyRef(Some(name.to_anyref().into())))?;
             let r = runtime(caller.data_mut());
             let Some(dir) = path(r, user, name) else {
                 return Ok((result, 0));
@@ -496,7 +496,7 @@ pub(super) fn link<T: 'static>(
               value: Option<Rooted<StructRef>>|
               -> Result<i32> {
             let mut text =
-                |s: Rooted<StructRef>| string_units(&mut caller, &Val::AnyRef(Some(s.to_anyref())));
+                |s: Rooted<StructRef>| string_units(&mut caller, &Val::AnyRef(Some(s.to_anyref().into())));
             let name = text(name)?;
             let key = key.map(&mut text).transpose()?;
             let value = value.map(text).transpose()?;

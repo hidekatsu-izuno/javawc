@@ -931,9 +931,9 @@ fn names<T>(
         let string = PayloadAllocator::allocate(
             &mut caller,
             &allocator,
-            &[Val::AnyRef(Some(units.to_anyref()))],
+            &[Val::AnyRef(Some(units.to_anyref().into()))],
         )?;
-        results[*index] = Val::AnyRef(Some(string.to_anyref()));
+        results[*index] = Val::AnyRef(Some(string.to_anyref().into()));
     }
     let template = array.ty(&caller)?;
     let array = ArrayRefPre::new(&mut caller, template);
@@ -1003,9 +1003,13 @@ fn split_program<T>(
     if ranges.len() == 1
         && ranges[0] == (0..length)
         && let Val::AnyRef(Some(backing)) = string.payload_field(&mut caller, 0)?
-        && Rooted::ref_eq(&caller, &backing, &input.to_anyref())?
+        && crate::runtime_cli::archive::object::ref_eq(
+            &caller,
+            &backing,
+            &input.to_anyref().into(),
+        )?
     {
-        results.push(Val::AnyRef(Some(string.to_anyref())));
+        results.push(Val::AnyRef(Some(string.to_anyref().into())));
     } else if !ranges.is_empty() {
         let text = match owned {
             Some(text) => text,
@@ -1020,9 +1024,9 @@ fn split_program<T>(
             let string = PayloadAllocator::allocate(
                 &mut caller,
                 &allocator,
-                &[Val::AnyRef(Some(units.to_anyref()))],
+                &[Val::AnyRef(Some(units.to_anyref().into()))],
             )?;
-            results.push(Val::AnyRef(Some(string.to_anyref())));
+            results.push(Val::AnyRef(Some(string.to_anyref().into())));
         }
     }
     let template = array.ty(&caller)?;

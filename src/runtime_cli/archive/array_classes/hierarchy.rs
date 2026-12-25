@@ -1,5 +1,6 @@
 //! Java class relations shared by the Wasm instances in a store.
 
+use crate::runtime_cli::archive::object::RootedGcExt as _;
 use std::{collections::HashMap, mem};
 
 use unjw::wasm::dynamic_class::{MIRROR_COMPONENT, MIRROR_ID, MIRROR_NAME, MIRROR_SUPERCLASS};
@@ -105,7 +106,7 @@ impl Hierarchies {
                 let interface = interface
                     .upgrade(&mut *caller)?
                     .context("unloaded proxy interface")?;
-                Ok(Val::AnyRef(Some(interface)))
+                Ok(Val::AnyRef(Some(interface.into())))
             })
             .collect()
     }
@@ -253,7 +254,7 @@ impl Hierarchies {
                 if let Some(parent) = parent.upgrade(&mut *caller)? {
                     pending.push(
                         parent
-                            .as_struct(&*caller)?
+                            .rooted_struct(&mut *caller)?
                             .context("invalid class supertype")?,
                     );
                 } else {
@@ -311,6 +312,6 @@ fn read_mirror<T>(
         return Ok(None);
     };
     Ok(Some(
-        value.as_struct(&*caller)?.context("invalid class mirror")?,
+        value.rooted_struct(&mut *caller)?.context("invalid class mirror")?,
     ))
 }

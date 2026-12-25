@@ -223,9 +223,9 @@ pub(super) fn link<T: 'static>(
                 let value = PayloadAllocator::allocate(
                     &mut caller,
                     &strings,
-                    &[Val::AnyRef(Some(data.to_anyref()))],
+                    &[Val::AnyRef(Some(data.to_anyref().into()))],
                 )?;
-                values.push(Val::AnyRef(Some(value.to_anyref())));
+                values.push(Val::AnyRef(Some(value.to_anyref().into())));
             }
             let ty = array.ty(&caller)?;
             let pre = ArrayRefPre::new(&mut caller, ty);

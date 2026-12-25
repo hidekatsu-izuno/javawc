@@ -1,4 +1,5 @@
 //! Resolver callbacks run outside input buffer and DOM locks.
+use crate::runtime_cli::archive::object::RootedGcExt as _;
 use crate::runtime_cli::MutexExt;
 use super::super::super::{Input, InputData, result, string, xml_input};
 use super::parameters::{Request, Resource};
@@ -91,7 +92,7 @@ impl Bridge {
             let Some(value) = field.anyref().flatten() else {
                 return Ok(None);
             };
-            let chars = value.as_array(&scope)?.context("DTD string")?;
+            let chars = value.rooted_array(&mut scope)?.context("DTD string")?;
             Ok(Some(string(&mut scope, &chars)?))
         };
         let encoding = metadata(0)?;

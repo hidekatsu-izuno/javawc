@@ -1,5 +1,6 @@
 //! Connections made with a Java InetAddress and an optional local binding.
 
+use crate::runtime_cli::archive::object::RootedGcExt as _;
 use crate::runtime_cli::MutexExt;
 use super::*;
 use crate::runtime_cli::archive::{http::inet_address::from_octets, object::Payload};
@@ -130,13 +131,13 @@ pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
                 .anyref()
                 .flatten()
                 .map(|value| -> Result<String> {
-                    let text = value.as_struct(&caller)?.context("invalid address name")?;
+                    let text = value.rooted_struct(&mut caller)?.context("invalid address name")?;
                     let units = text
                         .payload_field(&mut caller, 0)?
                         .anyref()
                         .flatten()
                         .context("missing address name characters")?
-                        .as_array(&caller)?
+                        .rooted_array(&mut caller)?
                         .context("invalid address name characters")?;
                     string(&mut caller, &units)
                 })
@@ -198,7 +199,7 @@ pub(super) fn socket_address<T>(
         .anyref()
         .flatten()
         .context("missing address bytes")?
-        .as_array(&*caller)?
+        .rooted_array(&mut *caller)?
         .context("invalid address bytes")?;
     let length = bytes.len(&*caller)? as i32;
     let range = GuestBytes::new(&*caller, &bytes, 0, length)?;

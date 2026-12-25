@@ -300,7 +300,7 @@ fn bag<T>(
             .anyref()
             .flatten()
             .context("GridBag insets")?
-            .as_struct(&*c)?
+            .rooted_struct(&mut *c)?
             .context("GridBag insets")?;
         let anchor = int(c, &obj, 6)?;
         let fill = int(c, &obj, 7)?;

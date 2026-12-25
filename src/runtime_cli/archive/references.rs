@@ -1,5 +1,6 @@
 //! Host handles used by Java references and reference queues.
 
+use crate::runtime_cli::archive::object::RootedGcExt as _;
 use std::sync::{
     Arc, Mutex, Weak,
     atomic::{AtomicBool, Ordering},
@@ -128,7 +129,7 @@ pub(super) fn link<T: 'static>(
             let Some(reference) = referent.upgrade(&mut caller)? else {
                 return Ok(None);
             };
-            reference.as_eqref(&mut caller)
+            reference.rooted_eqref(&mut caller)
         },
     )?;
     linker.func_wrap(
@@ -193,7 +194,7 @@ fn take<T: 'static>(mut caller: Caller<'_, T>, handle: Handle) -> Result<Option<
                 .expect("registered references have an owner")
                 .upgrade(&mut caller)?
             {
-                return owner.as_eqref(&mut caller);
+                return owner.rooted_eqref(&mut caller);
             }
         } else {
             entries.cursor += 1;

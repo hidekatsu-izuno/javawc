@@ -1,3 +1,4 @@
+use crate::runtime_cli::archive::object::RootedGcExt as _;
 use crate::runtime_cli::archive::object::Payload as _;
 
 use std::{io, sync::Arc};
@@ -301,7 +302,7 @@ impl Update {
             .flatten()
             .map(|value| {
                 value
-                    .as_struct(&*caller)?
+                    .rooted_struct(&mut *caller)?
                     .context("invalid TLS endpoint setting")
             })
             .transpose()?;
@@ -332,7 +333,7 @@ impl Update {
             let value = parameters.payload_field(&mut *caller, jca::PARAMETERS_SNI_MATCHERS)?;
             if let Some(value) = value.anyref().flatten() {
                 let list = value
-                    .as_struct(&*caller)?
+                    .rooted_struct(&mut *caller)?
                     .context("invalid SNI matchers collection")?;
                 let elements =
                     array_field(caller, &list, 1)?.context("missing SNI matchers snapshot")?;
@@ -416,7 +417,7 @@ pub(in crate::runtime_cli::archive) fn server_names<T>(
         return Ok(None);
     };
     let list = list
-        .as_struct(&*caller)?
+        .rooted_struct(&mut *caller)?
         .context("invalid server names list")?;
     let elements = array_field(caller, &list, 1)?.context("missing server names snapshot")?;
     let count = elements.len(&*caller)?;
@@ -427,7 +428,7 @@ pub(in crate::runtime_cli::archive) fn server_names<T>(
             .anyref()
             .flatten()
             .context("missing SNI name")?
-            .as_struct(&*caller)?
+            .rooted_struct(&mut *caller)?
             .context("invalid SNI name")?;
         let kind = name
             .payload_field(&mut *caller, 0)?
@@ -453,7 +454,7 @@ fn array_field<T>(
         .flatten()
         .map(|value| {
             value
-                .as_array(&*caller)?
+                .rooted_array(&mut *caller)?
                 .context("invalid TLS parameter array")
         })
         .transpose()

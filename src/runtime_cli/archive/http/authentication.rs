@@ -1,5 +1,6 @@
 //! Challenge-driven HTTP Basic authentication for origin servers and HTTP proxies.
 
+use crate::runtime_cli::archive::object::RootedGcExt as _;
 use crate::runtime_cli::MutexExt;
 use std::sync::Mutex;
 
@@ -322,12 +323,12 @@ pub(super) struct Password(Vec<u16>, usize);
 impl Password {
     pub(super) fn decode(store: &mut impl AsContextMut, value: Rooted<EqRef>) -> Result<Self> {
         let authentication = value
-            .as_struct(store.as_context())?
+            .rooted_struct(store.as_context_mut())?
             .context("invalid password authentication")?;
         let username =
             if let Some(username) = reference_field(store.as_context_mut(), &authentication, 0)? {
                 let username = username
-                    .as_struct(store.as_context())?
+                    .rooted_struct(store.as_context_mut())?
                     .context("invalid authentication username")?;
                 let chars = array_field(store.as_context_mut(), &username, 0)?;
                 units(store, &chars)?

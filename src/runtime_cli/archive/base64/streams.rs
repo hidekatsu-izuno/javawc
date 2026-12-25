@@ -1,5 +1,6 @@
 //! Incremental Base64 calls into guest stream implementations.
 
+use crate::runtime_cli::archive::object::RootedGcExt as _;
 mod decoder;
 mod encoder;
 
@@ -67,7 +68,7 @@ fn source(mut store: impl AsContextMut, wrapper: &Rooted<StructRef>) -> Result<G
     reference
         .unwrap_anyref()
         .ok_or_else(|| wasmtime::Error::msg("missing Base64 stream"))?
-        .as_eqref(store)
+        .rooted_eqref(store)
 }
 
 fn array(
@@ -78,7 +79,7 @@ fn array(
     let reference = wrapper.payload_field(&mut store, field as usize)?;
     reference
         .unwrap_anyref()
-        .map(|value| value.unwrap_array(store))
+        .map(|value| value.unwrap_rooted_array(store))
         .transpose()
 }
 

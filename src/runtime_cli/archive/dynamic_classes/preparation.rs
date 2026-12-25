@@ -56,7 +56,7 @@ pub(super) fn link<T: 'static>(
                     .context("missing VerifyError callback")?;
                 throw.call(
                     &mut caller,
-                    &[Val::AnyRef(Some(message.to_anyref()))],
+                    &[Val::AnyRef(Some(message.to_anyref().into()))],
                     &mut [],
                 )?;
                 wasmtime::bail!("VerifyError callback returned")

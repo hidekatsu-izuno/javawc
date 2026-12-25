@@ -1,4 +1,5 @@
 //! Cache-Control header conversion for Jakarta REST.
+use crate::runtime_cli::archive::object::RootedGcExt as _;
 use super::{
     GuestArray, array, array_field,
     cookie_value::{Object, new_string, read_string},
@@ -135,14 +136,14 @@ fn render(values: [i32; 8], lists: Lists) -> Option<String> {
 }
 
 fn strings<T>(caller: &mut Caller<'_, T>, array: GuestArray) -> Result<Vec<String>> {
-    let entries: Vec<_> = array.elems(&mut *caller)?.collect();
+    let entries: Vec<_> = crate::runtime_cli::archive::object::rooted_elems(&array, &mut *caller)?;
     entries
         .into_iter()
         .map(|e| {
             let s = e
                 .anyref()
                 .flatten()
-                .map(|r| r.as_struct(&*caller))
+                .map(|r| r.rooted_struct(&mut *caller))
                 .transpose()?
                 .flatten();
             Ok(read_string(caller, s)?.unwrap_or_default())

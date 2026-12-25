@@ -1,4 +1,5 @@
 //! Explicit proxy routes for java.net.Socket.
+use crate::runtime_cli::archive::object::RootedGcExt as _;
 use super::*;
 use crate::runtime_cli::{
     archive::{Runtime, http::proxy::socks, object::Payload},
@@ -28,7 +29,7 @@ pub(super) fn link<T: 'static>(
             let port = address.payload_field(&mut caller, 1)?.unwrap_i32() as u16;
             let host = if let Some(inet) = address.payload_field(&mut caller, 2)?.anyref().flatten()
             {
-                let record = inet.as_struct(&caller)?.context("invalid proxy address")?;
+                let record = inet.rooted_struct(&mut caller)?.context("invalid proxy address")?;
                 typed::socket_address(&mut caller, &record)?
                     .ip()
                     .to_string()
@@ -38,14 +39,14 @@ pub(super) fn link<T: 'static>(
                     .anyref()
                     .flatten()
                     .context("missing proxy host")?
-                    .as_struct(&caller)?
+                    .rooted_struct(&mut caller)?
                     .context("invalid proxy host")?;
                 let units = name
                     .payload_field(&mut caller, 0)?
                     .anyref()
                     .flatten()
                     .context("missing proxy name")?
-                    .as_array(&caller)?
+                    .rooted_array(&mut caller)?
                     .context("invalid proxy name")?;
                 string(&mut caller, &units)?
             };

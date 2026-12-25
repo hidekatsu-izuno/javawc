@@ -1,5 +1,6 @@
 //! Save the constructor inputs for a JVM symbolic resolution failure.
 
+use crate::runtime_cli::archive::object::RootedGcExt as _;
 use std::collections::HashMap;
 
 use unjw::{java::JavaVersion, wasm::dynamic_class::BuiltinAbi};
@@ -91,7 +92,7 @@ impl Throwable {
         let mut mirror = [Val::AnyRef(None)];
         classify.call(
             &mut *caller,
-            &[Val::AnyRef(Some(object.to_anyref()))],
+            &[Val::AnyRef(Some(object.to_anyref().into()))],
             &mut mirror,
         )?;
         let mirror = throwable_object(caller, mirror[0])?;
@@ -157,16 +158,16 @@ impl Throwable {
             .map(|message| char_array(caller, chars, message.iter().copied()))
             .transpose()?;
         let mut value = [Val::AnyRef(None)];
-        let args = [Val::AnyRef(message.map(|chars| chars.to_anyref())), cause];
+        let args = [Val::AnyRef(message.map(|chars| chars.to_anyref()).map(Into::into)), cause];
         array_classes::call(caller, state, image, create, &args, &mut value)?;
         Ok(value[0])
     }
 }
 
-fn throwable_object<T>(caller: &Caller<'_, T>, value: Val) -> Result<Object> {
+fn throwable_object<T>(caller: &mut Caller<'_, T>, value: Val) -> Result<Object> {
     value
         .unwrap_anyref()
         .context("missing resolution exception object")?
-        .as_struct(caller)?
+        .rooted_struct(caller)?
         .context("invalid resolution exception object")
 }

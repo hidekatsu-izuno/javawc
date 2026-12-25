@@ -1,5 +1,6 @@
 //! Define proxy classes for interface lists discovered after archive linking.
 
+use crate::runtime_cli::archive::object::RootedGcExt as _;
 use unjw::wasm::dynamic_class::{
     self, CompileEntry, HIDDEN_CLASS_KIND, INTERFACE_ACCESS, LambdaShape, MIRROR_FLAGS, MIRROR_ID,
     MIRROR_KIND, MIRROR_LOADER, MIRROR_MODIFIERS, MIRROR_MODULE, MIRROR_NAME, PUBLIC_ACCESS,
@@ -46,8 +47,8 @@ pub(super) fn link<T: 'static>(
             // Each factory retains its own exact-sized interface array across captures.
             let site = (create == 2).then(|| interfaces.to_anyref());
             let create = i32::from(create != 0);
-            let interfaces = interfaces.elems(&mut caller)?.collect::<Vec<_>>();
-            let Some((interfaces, mirrors)) = interface_mirrors(&caller, &interfaces)? else {
+            let interfaces = crate::runtime_cli::archive::object::rooted_elems(&interfaces, &mut caller)?;
+            let Some((interfaces, mirrors)) = interface_mirrors(&mut caller, &interfaces)? else {
                 return reject(&mut caller, invalid, Rejection::Argument);
             };
             if let Some((image, factory)) =
@@ -79,12 +80,16 @@ pub(super) fn link<T: 'static>(
                 owner
                     .payload_field(&mut caller, MIRROR_MODULE as usize)?
                     .unwrap_anyref()
-                    .copied()
+                    .map(|r| r.to_rooted(&mut caller))
+                    .transpose()?
             } else {
                 let check = module.context("missing proxy loader module lookup")?;
                 let mut result = [Val::AnyRef(None)];
-                check.call(&mut caller, &[Val::AnyRef(loader)], &mut result)?;
-                result[0].unwrap_anyref().copied()
+                check.call(&mut caller, &[Val::AnyRef(loader.map(Into::into))], &mut result)?;
+                result[0]
+                    .unwrap_anyref()
+                    .map(|r| r.to_rooted(&mut caller))
+                    .transpose()?
             };
             let ordinal = array_classes::runtime_proxy_ordinal(&mut caller, state)?;
             let proxy = RuntimeProxy {
@@ -107,7 +112,7 @@ pub(super) fn link<T: 'static>(
                     private,
                     mirrors
                         .iter()
-                        .map(|mirror| Val::AnyRef(Some(mirror.to_anyref())))
+                        .map(|mirror| Val::AnyRef(Some(mirror.to_anyref().into())))
                         .collect(),
                     release,
                 )?
@@ -139,7 +144,7 @@ fn lambda_shape<T>(
     caller: &mut Caller<'_, T>,
     handler: Reference,
 ) -> Result<(LambdaShape, Object)> {
-    let handler = structure(caller, Val::AnyRef(handler))?.context("missing lambda handler")?;
+    let handler = structure(caller, Val::AnyRef(handler.map(Into::into)))?.context("missing lambda handler")?;
     let serializable = handler
         .payload_field(&mut *caller, 3)?
         .unwrap_anyref()
@@ -160,12 +165,12 @@ fn lambda_shape<T>(
         return Ok((shape, class));
     };
     let descriptors = descriptors
-        .as_array(&*caller)?
+        .rooted_array(&mut *caller)?
         .context("invalid lambda bridges")?;
     let name = handler.payload_field(&mut *caller, 0)?;
     let name =
         String::from_utf16_lossy(&string_units(caller, name)?.context("missing lambda name")?);
-    let values = descriptors.elems(&mut *caller)?.collect::<Vec<_>>();
+    let values = crate::runtime_cli::archive::object::rooted_elems(&descriptors, &mut *caller)?;
     shape.bridges = values
         .into_iter()
         .map(|value| {
@@ -190,11 +195,11 @@ fn invisible_signature_type<T>(
     let types = result[0]
         .unwrap_anyref()
         .context("missing proxy signature types")?
-        .as_array(&*caller)?
+        .rooted_array(&mut *caller)?
         .context("invalid proxy signature types")?;
-    let types: Vec<_> = types.elems(&mut *caller)?.collect();
+    let types = crate::runtime_cli::archive::object::rooted_elems(&types, &mut *caller)?;
     for class in types {
-        visible.call(&mut *caller, &[Val::AnyRef(loader), class], &mut result)?;
+        visible.call(&mut *caller, &[Val::AnyRef(loader.map(Into::into)), class], &mut result)?;
         if result[0].unwrap_i32() == 0 {
             return Ok(Some(
                 structure(caller, class)?.context("invalid proxy signature mirror")?,
@@ -205,7 +210,7 @@ fn invisible_signature_type<T>(
 }
 
 fn interface_mirrors<T>(
-    caller: &Caller<'_, T>,
+    caller: &mut Caller<'_, T>,
     values: &[Val],
 ) -> Result<Option<(Vec<Rooted<AnyRef>>, Vec<Object>)>> {
     if values.len() > u16::MAX as usize {
@@ -263,7 +268,7 @@ fn validate<T>(
         let mut allowed = [Val::I32(0)];
         visible.call(
             &mut *caller,
-            &[Val::AnyRef(loader), Val::AnyRef(Some(mirror.to_anyref()))],
+            &[Val::AnyRef(loader.map(Into::into)), Val::AnyRef(Some(mirror.to_anyref().into()))],
             &mut allowed,
         )?;
         if allowed[0].unwrap_i32() == 0 {
@@ -287,7 +292,8 @@ fn validate<T>(
             let defining_loader = mirror
                 .payload_field(&mut *caller, MIRROR_LOADER as usize)?
                 .unwrap_anyref()
-                .copied();
+                .map(|r| r.to_rooted(&mut *caller))
+                .transpose()?;
             if !same(caller, loader, defining_loader)? {
                 if release >= 9 {
                     return reject_interface(Reason::PrivateLoader);
@@ -380,9 +386,9 @@ fn manufacture<T>(
         image,
         factory,
         &[
-            Val::AnyRef(loader),
-            Val::AnyRef(module),
-            Val::AnyRef(handler),
+            Val::AnyRef(loader.map(Into::into)),
+            Val::AnyRef(module.map(Into::into)),
+            Val::AnyRef(handler.map(Into::into)),
             Val::I32(create),
         ],
         &mut result,
@@ -408,8 +414,8 @@ fn reject<T>(
             caller,
             &[
                 Val::I32(reason as i32),
-                Val::AnyRef(class),
-                Val::AnyRef(loader),
+                Val::AnyRef(class.map(Into::into)),
+                Val::AnyRef(loader.map(Into::into)),
             ],
             &mut [],
         )?;

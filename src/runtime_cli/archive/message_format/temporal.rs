@@ -166,13 +166,13 @@ pub(super) fn allocate<T>(
             let name = locale::java_string(caller, string, chars, id.encode_utf16().collect())?;
             PayloadAllocator::allocate(&mut *caller, &allocator, &[name, Val::AnyRef(None)])?
         };
-        Val::AnyRef(Some(object.to_anyref()))
+        Val::AnyRef(Some(object.to_anyref().into()))
     } else {
         Val::AnyRef(None)
     };
     let parsed = layout(caller, templates, 0)?;
     let handle = ExternRef::new(&mut *caller, value)?;
     let object =
-        PayloadAllocator::allocate(caller, &parsed, &[Val::ExternRef(Some(handle)), zone])?;
-    Ok(Val::AnyRef(Some(object.to_anyref())))
+        PayloadAllocator::allocate(caller, &parsed, &[Val::ExternRef(Some(handle.into())), zone])?;
+    Ok(Val::AnyRef(Some(object.to_anyref().into())))
 }

@@ -1,5 +1,6 @@
 //! Java class definitions whose bytes arrive after the archive has been linked.
 
+use crate::runtime_cli::archive::object::RootedGcExt as _;
 mod builtin_dispatch;
 mod builtin_reflection;
 mod class_resolution;
@@ -625,7 +626,7 @@ pub(super) fn link<T: 'static>(
             mirror
                 .upgrade(&mut caller)?
                 .context("missing defining class mirror")?
-                .as_struct(&caller)?
+                .rooted_struct(&mut caller)?
                 .context("invalid defining class mirror")
         },
     )?;
@@ -684,7 +685,7 @@ pub(super) fn link<T: 'static>(
                         dynamic_class::MIRROR_CANONICAL_NAME as usize,
                     )?;
                     if let Some(value) = metadata.unwrap_anyref()
-                        && let Some(data) = value.as_array(&caller)?
+                        && let Some(data) = value.rooted_array(&mut caller)?
                     {
                         let data = data.get(&mut caller, dynamic_class::HIDDEN_CLASS_DATA)?;
                         array_classes::record_transfer(&mut caller, state, classify, &data)?;
@@ -699,7 +700,7 @@ pub(super) fn link<T: 'static>(
                 .unwrap_anyref()
             {
                 let parent = parent
-                    .as_struct(&caller)?
+                    .rooted_struct(&mut caller)?
                     .context("invalid superclass mirror")?;
                 let parent_id = parent
                     .payload_field(&mut caller, dynamic_class::MIRROR_ID as usize)?
@@ -776,7 +777,7 @@ pub(super) fn link<T: 'static>(
                     &mut caller,
                     state,
                     classify,
-                    &Val::AnyRef(data.map(|data| data.to_anyref())),
+                    &Val::AnyRef(data.map(|data| data.to_anyref()).map(Into::into)),
                 )?;
             }
             Ok(data)
@@ -1123,7 +1124,7 @@ pub(super) fn link<T: 'static>(
             if let Some(read) = definition.archive_key.and_then(|_| definition.resolver.as_ref()?.class_annotations) {
                 let mirror = definition.mirror.clone();
                 let mirror = mirror.upgrade(&mut caller)?.context("missing archive class mirror")?;
-                let mirror = mirror.as_eqref(&mut caller)?;
+                let mirror = mirror.rooted_eqref(&mut caller)?;
                 let function = read.typed::<(Option<Rooted<EqRef>>, i32, Option<Rooted<EqRef>>), Option<Rooted<EqRef>>>(&caller)?;
                 return function.call(&mut caller, (mirror, query as i32, operand));
             }
@@ -1331,7 +1332,7 @@ fn encoded_type<T>(
             I31::wrapping_u32(u32::from(descriptor.as_bytes()[0])),
         ),
     };
-    Ok(Val::AnyRef(Some(value)))
+    Ok(Val::AnyRef(Some(value.into())))
 }
 
 fn signature_parameters<T>(
@@ -1341,7 +1342,7 @@ fn signature_parameters<T>(
     let Some(parameters) = parameters else {
         return Ok(Some(Vec::new()));
     };
-    let fields: Vec<_> = parameters.elems(&mut *caller)?.collect();
+    let fields: Vec<_> = crate::runtime_cli::archive::object::rooted_elems(&parameters, &mut *caller)?;
     let mut result = Vec::with_capacity(fields.len());
     for value in fields {
         let Some(descriptor) = signature_descriptor(caller, value)? else {
@@ -1356,7 +1357,7 @@ fn signature_descriptor<T>(caller: &mut Caller<'_, T>, value: Val) -> Result<Opt
     let Some(class) = value.anyref().flatten() else {
         return Ok(None);
     };
-    let Some(class) = class.as_struct(&*caller)? else {
+    let Some(class) = class.rooted_struct(&mut *caller)? else {
         return Ok(None);
     };
     let id = class
@@ -1446,7 +1447,7 @@ fn invoke<T: 'static>(
             caller,
             state,
             classify,
-            &Val::AnyRef(Some(receiver.to_anyref())),
+            &Val::AnyRef(Some(receiver.to_anyref().into())),
         )?;
     }
     let image_id = if let Some(method) = &method
@@ -1454,7 +1455,7 @@ fn invoke<T: 'static>(
         && !method.is_constructor()
         && !method.is_private()
         && let Some(receiver) = &receiver
-        && let Some(receiver) = receiver.as_struct(&*caller)?
+        && let Some(receiver) = receiver.rooted_struct(&mut *caller)?
         && let Some(actual) = linkage::receiver_id(caller, state, receiver)?
     {
         actual
@@ -1476,7 +1477,7 @@ fn invoke<T: 'static>(
             let Some(receiver) = receiver else {
                 return Ok((0, 0, dynamic_class::BAD_ARGUMENT, None, None));
             };
-            args.insert(0, Val::AnyRef(Some(receiver.to_anyref())));
+            args.insert(0, Val::AnyRef(Some(receiver.to_anyref().into())));
         }
         args
     } else {
@@ -1529,7 +1530,7 @@ fn invoke<T: 'static>(
     ) {
         if error.is::<ThrownException>() {
             let throwable = pending_throwable(caller)?
-                .as_eqref(&mut *caller)?
+                .rooted_eqref(&mut *caller)?
                 .context("invalid Java throwable reference")?;
             return Ok((0, 0, dynamic_class::BODY_EXCEPTION, None, Some(throwable)));
         }
@@ -1543,7 +1544,7 @@ fn invoke<T: 'static>(
         Val::F64(value) => value as i64,
         Val::AnyRef(reference) => {
             let reference = reference
-                .map(|value| value.as_eqref(&mut *caller))
+                .map(|value| value.rooted_eqref(&mut *caller))
                 .transpose()?
                 .flatten();
             return Ok((0, kind, 0, None, reference));
@@ -1617,7 +1618,7 @@ fn merge_class_annotations<T>(
             break;
         };
         current = parent
-            .as_struct(&caller)?
+            .rooted_struct(&mut caller)?
             .context("invalid superclass mirror")?;
         lineage.push(current);
     }
@@ -1630,15 +1631,15 @@ fn merge_class_annotations<T>(
             .call(&mut caller, Some(owner.to_eqref()))?
             .context("missing class declaration annotations")?;
         let row = row
-            .as_array(&caller)?
+            .rooted_array(&mut caller)?
             .context("invalid class declaration annotations")?;
-        let items = row.elems(&mut caller)?.collect::<Vec<_>>();
+        let items = crate::runtime_cli::archive::object::rooted_elems(&row, &mut caller)?;
         for item in items {
             let value = item
                 .unwrap_anyref()
                 .context("missing declaration annotation")?;
             let value = value
-                .as_eqref(&mut caller)?
+                .rooted_eqref(&mut caller)?
                 .context("invalid declaration annotation")?;
             let ty = annotation_type
                 .call(&mut caller, Some(value))?
@@ -1766,7 +1767,7 @@ pub(super) fn trace_loader<T>(
     let Ok(loader) = linkage::loader_for(caller, state, id) else {
         return Ok(None);
     };
-    let loader = loader.unwrap_struct(&*caller)?;
+    let loader = loader.unwrap_rooted_struct(&mut *caller)?;
     let scope = loader
         .payload_field(&mut *caller, dynamic_class::CLASS_LOADER_SCOPE as usize)?
         .unwrap_i32();
@@ -1836,7 +1837,7 @@ fn invocation_failure<T>(
     }
     let value = pending_throwable(caller)?;
     let object = value
-        .as_struct(&*caller)?
+        .rooted_struct(&mut *caller)?
         .context("invalid Java throwable")?;
     let detail = object.payload_field(&mut *caller, 2)?;
     let detail = string_units(caller, detail)?
@@ -1844,12 +1845,12 @@ fn invocation_failure<T>(
         .transpose()?;
     let classify: TypedFunc<Option<Rooted<EqRef>>, Option<Rooted<EqRef>>> =
         image.get_typed_func(&mut *caller, dynamic_class::THROWABLE_NAME)?;
-    let value = value.as_eqref(&mut *caller)?;
+    let value = value.rooted_eqref(&mut *caller)?;
     let name = classify
         .call(&mut *caller, value)?
         .context("missing throwable class")?;
     let name = name
-        .as_struct(&*caller)?
+        .rooted_struct(&mut *caller)?
         .context("invalid throwable class")?
         .payload_field(&mut *caller, 2)?;
     let name = string_units(caller, name)?.map(|name| String::from_utf16_lossy(&name));
@@ -1866,25 +1867,25 @@ fn pending_throwable<T>(caller: &mut Caller<'_, T>) -> Result<Rooted<AnyRef>> {
         .take_pending_exception()
         .context("missing runtime-defined Java exception")?;
     thrown
-        .field(&mut *caller, 0)?
+        .field(&*caller, 0)?
         .anyref()
         .flatten()
-        .copied()
-        .context("missing runtime-defined Java throwable")
+        .context("missing runtime-defined Java throwable")?
+        .to_rooted(&mut *caller)
 }
 
 pub(super) fn string_units<T>(caller: &mut Caller<'_, T>, value: Val) -> Result<Option<Vec<u16>>> {
     let Some(value) = value.anyref().flatten() else {
         return Ok(None);
     };
-    let value = value.as_struct(&*caller)?.context("invalid Java string")?;
+    let value = value.rooted_struct(&mut *caller)?.context("invalid Java string")?;
     let value = value.payload_field(&mut *caller, 0)?;
     let value = value
         .anyref()
         .flatten()
         .context("missing Java string contents")?;
     let value = value
-        .as_array(&*caller)?
+        .rooted_array(&mut *caller)?
         .context("invalid Java string contents")?;
     Ok(Some(units(caller, &value)?))
 }
@@ -1895,7 +1896,7 @@ fn arguments<T>(
     parameters: &[&str],
 ) -> Result<Option<Vec<Val>>> {
     let args: Vec<_> = match args {
-        Some(args) => args.elems(&mut *caller)?.collect(),
+        Some(args) => crate::runtime_cli::archive::object::rooted_elems(&args, &mut *caller)?,
         None => Vec::new(),
     };
     if args.len() != parameters.len() {
@@ -1919,9 +1920,9 @@ fn arguments<T>(
         let Some(value) = value.anyref().flatten() else {
             return Ok(None);
         };
-        let reference = value.as_eqref(&mut *caller)?;
+        let reference = value.rooted_eqref(&mut *caller)?;
         let source = unbox.call(&mut *caller, reference)? as u8;
-        let Some(value) = value.as_struct(&*caller)? else {
+        let Some(value) = value.rooted_struct(&mut *caller)? else {
             return Ok(None);
         };
         if source == 0 {

@@ -97,15 +97,15 @@ wasm-encoder = { version = "0.264", features = ["wasmparser"] }
 wasmparser = { version = "0.264", default-features = false, features = ["std", "validate", "features", "component-model"] }
 wasm-compose = "0.264"
 wat = "1.264"
-wasmtime = { version = "=51.0.2", default-features = false, features = ["anyhow", "async", "component-model", "gc", "gc-copying", "gc-drc", "runtime", "stack-switching", "std"] }
-wasmtime-wasi = { version = "51.0.2", default-features = false, features = ["p1", "p2"] }
-wasmtime-wasi-http = { version = "51.0.2", default-features = false, features = ["p2"] }
-wiggle = { version = "51.0.2", default-features = false }
+wasmtime = { version = "=52.0.1", default-features = false, features = ["anyhow", "async", "component-model", "gc", "gc-copying", "gc-drc", "runtime", "stack-switching", "std"] }
+wasmtime-wasi = { version = "52.0.1", default-features = false, features = ["p1", "p2"] }
+wasmtime-wasi-http = { version = "52.0.1", default-features = false, features = ["p2"] }
+wiggle = { version = "52.0.1", default-features = false }
 wit-component = "0.264"
 wit-parser = "0.264"
 zeroize = "1"
 weezl = "0.1.12"
-zip = { version = "9.9", default-features = false, features = ["deflate-flate2-zlib-rs"] }
+zip = { version = "9.10", default-features = false, features = ["deflate-flate2-zlib-rs"] }
 zlib-rs = { version = "=0.6.9", default-features = false, features = ["std", "__internal-api"] }
 
 [target.'cfg(unix)'.dependencies]

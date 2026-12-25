@@ -290,9 +290,10 @@ pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
                 return Ok(1);
             };
             let order = ParagraphBidiInfo::reorder_visual(&levels);
-            let values = (0..count as u32)
-                .map(|i| objects.get(&mut caller, offset + i))
+            let mut values = (0..count as u32)
+                .map(|i| objects.get(&caller, offset + i))
                 .collect::<Result<Vec<_>>>()?;
+            wasmtime::Val::ensure_all_rooted(&mut caller, &mut values)?;
             for (i, index) in order.into_iter().enumerate() {
                 objects.set(&mut caller, offset + i as u32, values[index])?;
             }

@@ -1,5 +1,6 @@
 //! Java session views over the TLS connection's native metadata.
 
+use crate::runtime_cli::archive::object::RootedGcExt as _;
 use crate::runtime_cli::MutexExt;
 use crate::runtime_cli::archive::object::{Payload as _, PayloadAllocator, PayloadType as _};
 
@@ -125,7 +126,7 @@ pub(in crate::runtime_cli) fn guest<T>(
             .anyref()
             .flatten()
             .context("missing SSLSession bindings template")?
-            .as_struct(&*caller)?
+            .rooted_struct(&mut *caller)?
             .context("invalid SSLSession bindings template")?;
         Some(if let Some(runtime) = runtime {
             let roots = &mut runtime(caller.data_mut()).tls_bindings;
@@ -163,10 +164,10 @@ pub(in crate::runtime_cli) fn guest<T>(
     };
     let mut fields = session_fields(caller, &session, text, chars)?;
     if object_type.payload_field(4).is_some() {
-        fields.push(Val::ExternRef(Some(ExternRef::new(&mut *caller, session)?)));
+        fields.push(Val::ExternRef(Some(ExternRef::new(&mut *caller, session)?.into())));
     }
     if let Some(bindings) = bindings {
-        fields.push(Val::AnyRef(Some(bindings.to_anyref())));
+        fields.push(Val::AnyRef(Some(bindings.to_anyref().into())));
     }
     let object = PayloadAllocator::new(&mut *caller, object_type);
     let object = PayloadAllocator::allocate(&mut *caller, &object, &fields)?;
@@ -213,13 +214,13 @@ fn session_fields<T>(
         let value = value
             .map(|value| {
                 let chars = char_array(caller, chars, value.encode_utf16())?;
-                let payload = Val::AnyRef(Some(chars.to_anyref()));
+                let payload = Val::AnyRef(Some(chars.to_anyref().into()));
                 Ok::<_, wasmtime::Error>(
                     PayloadAllocator::allocate(&mut *caller, &string, &[payload])?.to_anyref(),
                 )
             })
             .transpose()?;
-        fields.push(Val::AnyRef(value));
+        fields.push(Val::AnyRef(value.map(Into::into)));
     }
     fields.push(Val::I32(session.port));
     Ok(fields)
@@ -234,7 +235,12 @@ fn update_handshake_view<T>(
 ) -> Result<()> {
     let session = Arc::clone(data::<Arc<tls::Session>, _>(caller, &handle)?);
     let old = object.payload_field(&mut *caller, 4)?;
-    let old = session_ref(caller, old.externref().flatten())?;
+    let old_rooted = old
+        .externref()
+        .flatten()
+        .map(|h| h.to_rooted(&mut *caller))
+        .transpose()?;
+    let old = session_ref(caller, old_rooted.as_ref())?;
     if old.is_none_or(|old| !Arc::ptr_eq(old, &session)) {
         let text = component(caller, &object, 0)?;
         let chars = text.payload_field(&mut *caller, 0)?;
@@ -242,13 +248,13 @@ fn update_handshake_view<T>(
             .anyref()
             .flatten()
             .context("missing SSLSession character data")?
-            .as_array(&*caller)?
+            .rooted_array(&mut *caller)?
             .context("invalid SSLSession character data")?;
         let fields = session_fields(caller, &session, &text, &chars)?;
         for (index, value) in fields.into_iter().enumerate() {
             object.set_payload_field(&mut *caller, index, value)?;
         }
-        object.set_payload_field(&mut *caller, 4, Val::ExternRef(Some(handle)))?;
+        object.set_payload_field(&mut *caller, 4, Val::ExternRef(Some(handle.into())))?;
     }
     if stage == jca::SESSION_ESTABLISHED && session.is_cached() {
         let origin = session.binding_origin();
@@ -258,7 +264,7 @@ fn update_handshake_view<T>(
         let old = roots.roots.get(&origin_key).map(|root| root.object.clone());
         let bindings = if let Some(old) = old {
             let rooted = old.to_rooted(&mut *caller);
-            object.set_payload_field(&mut *caller, 5, Val::AnyRef(Some(rooted.to_anyref())))?;
+            object.set_payload_field(&mut *caller, 5, Val::AnyRef(Some(rooted.to_anyref().into())))?;
             old
         } else {
             component(caller, &object, 5)?.to_owned_rooted(&mut *caller)?
@@ -294,7 +300,7 @@ fn component<T>(
         .anyref()
         .flatten()
         .context("missing SSLSession component")?
-        .as_struct(&*caller)?
+        .rooted_struct(&mut *caller)?
         .context("invalid SSLSession component")
 }
 
@@ -335,7 +341,7 @@ pub(super) fn link<T: 'static>(linker: &mut Linker<T>, runtime: RuntimeAccessor<
             let mut values = Vec::with_capacity(statuses.len());
             for status in statuses {
                 values.push(Val::AnyRef(Some(
-                    bytes_array(&mut caller, &bytes, status)?.to_anyref(),
+                    bytes_array(&mut caller, &bytes, status)?.to_anyref().into(),
                 )));
             }
             let ty = objects.ty(&caller)?;
@@ -503,7 +509,7 @@ pub(super) fn link<T: 'static>(linker: &mut Linker<T>, runtime: RuntimeAccessor<
             let mut values = Vec::with_capacity(ids.len());
             for id in ids {
                 values.push(Val::AnyRef(Some(
-                    bytes_array(&mut caller, &bytes, &id)?.to_anyref(),
+                    bytes_array(&mut caller, &bytes, &id)?.to_anyref().into(),
                 )));
             }
             let ty = array.ty(&caller)?;

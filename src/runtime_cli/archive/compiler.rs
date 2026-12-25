@@ -1,5 +1,6 @@
 //! Runtime entry point for the Rust Java source-to-classfile compiler.
 
+use crate::runtime_cli::archive::object::RootedGcExt as _;
 mod file_manager;
 mod documentation;
 mod implicit;
@@ -69,8 +70,8 @@ pub(super) fn link<T: 'static>(
         Import::RunJavaCompiler.name(),
         move |mut caller: Caller<'_, T>, args: GuestArray, release: i32, chars: GuestArray| {
             let release = java_version(release)?;
-            let arguments = args
-                .elems(&mut caller)?
+            let arguments = crate::runtime_cli::archive::object::rooted_elems(&args, &mut caller)?
+                .into_iter()
                 .map(|entry| {
                     entry
                         .unwrap_anyref()
@@ -81,7 +82,7 @@ pub(super) fn link<T: 'static>(
             let arguments = arguments
                 .into_iter()
                 .map(|entry| {
-                    let text = entry.unwrap_array(&caller)?;
+                    let text = entry.unwrap_rooted_array(&mut caller)?;
                     Ok(String::from_utf16(&units(&mut caller, &text)?))
                 })
                 .collect::<Result<std::result::Result<Vec<_>, _>>>()?;
@@ -395,19 +396,19 @@ fn java_version(release: i32) -> Result<JavaVersion> {
 }
 
 fn guest_strings<T>(caller: &mut Caller<'_, T>, array: &GuestArray) -> Result<Vec<Vec<u16>>> {
-    let entries: Vec<_> = array.elems(&mut *caller)?.collect();
+    let entries: Vec<_> = crate::runtime_cli::archive::object::rooted_elems(&array, &mut *caller)?;
     entries
         .into_iter()
         .map(|entry| {
             let string = entry
                 .unwrap_anyref()
                 .context("missing Java compiler text")?
-                .unwrap_struct(&*caller)?;
+                .unwrap_rooted_struct(&mut *caller)?;
             let value = string.payload_field(&mut *caller, 0)?;
             let text = value
                 .unwrap_anyref()
                 .context("missing Java String value")?
-                .unwrap_array(&*caller)?;
+                .unwrap_rooted_array(&mut *caller)?;
             units(caller, &text)
         })
         .collect()

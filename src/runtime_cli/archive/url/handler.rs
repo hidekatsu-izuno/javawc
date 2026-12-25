@@ -1,5 +1,6 @@
 //! Parsing used by Java-defined URLStreamHandler subclasses.
 
+use crate::runtime_cli::archive::object::RootedGcExt as _;
 use wasmtime::{Caller, Rooted, StructRef, Val};
 
 use super::{
@@ -298,10 +299,10 @@ fn find(text: &[u16], unit: u8) -> Option<usize> {
         .position(|&candidate| candidate == u16::from(unit))
 }
 
-fn object<T>(caller: &Caller<T>, val: Val) -> Result<Option<Rooted<StructRef>>> {
+fn object<T>(caller: &mut Caller<T>, val: Val) -> Result<Option<Rooted<StructRef>>> {
     val.anyref()
         .flatten()
-        .map(|object| object.as_struct(caller))
+        .map(|object| object.rooted_struct(&mut *caller))
         .transpose()
         .map(Option::flatten)
 }
@@ -320,7 +321,7 @@ fn string_field<T>(
         return Ok(None);
     };
     chars
-        .as_array(&*caller)?
+        .rooted_array(&mut *caller)?
         .map(|chars| units(caller, &chars))
         .transpose()
 }

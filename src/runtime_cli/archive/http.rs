@@ -1,5 +1,6 @@
 //! Core Wasm bindings to the transport used by Wasmtime's WASI HTTP host.
 
+use crate::runtime_cli::archive::object::RootedGcExt as _;
 use crate::runtime_cli::archive::object::{Payload as _, PayloadAllocator};
 
 pub(super) mod asynchronous;
@@ -335,7 +336,7 @@ impl RequestLayout {
         let uri_text = struct_field(caller, &uri_object, 0)?;
         let address_chars = array_field(&mut *caller, &uri_text, 0)?;
         let metadata = reference_field(&mut *caller, &uri_object, 1)?
-            .map(|reference| reference.as_array(&*caller))
+            .map(|reference| reference.rooted_array(&mut *caller))
             .transpose()?
             .flatten();
         let address_chars = super::uri::request_address(caller, address_chars, metadata)?;
@@ -360,7 +361,7 @@ impl RequestLayout {
         };
         let body = if let Some(publisher) = self.publisher {
             let publisher = publisher
-                .as_struct(&*caller)?
+                .rooted_struct(&mut *caller)?
                 .context("invalid HTTP body publisher layout")?;
             let kind = upload::kind(caller, publisher)?;
             if matches!(kind, abi::HTTP_UPLOAD_STREAM | abi::HTTP_UPLOAD_FLOW) {
@@ -422,7 +423,7 @@ fn finish_transfer<T>(
                 && let Some(factory) = body_eof::Failure::factory(caller)?
                 && let Some(java) = failure.java(&factory, &mut *caller)?
             {
-                return Ok((abi::HTTP_UPLOAD_FAILURE, java.as_struct(&*caller)?));
+                return Ok((abi::HTTP_UPLOAD_FAILURE, java.rooted_struct(&mut *caller)?));
             }
             let detail = match &error {
                 TransferError::MalformedLocation(location) => Some((
@@ -481,7 +482,7 @@ fn finish_transfer<T>(
     let mut sent = fields;
     let mut views = if last > 0 {
         reference_field(&mut *caller, &original, layout::REQUEST_HEADERS_VIEW)?
-            .map(|value| value.as_array(&*caller))
+            .map(|value| value.rooted_array(&mut *caller))
             .transpose()?
             .flatten()
     } else {
@@ -533,7 +534,7 @@ fn finish_transfer<T>(
                 }
                 sent = array(&mut *caller, &sent, &forwarded)?;
                 if let Some(cache) = views {
-                    let mut slots: Vec<_> = cache.elems(&mut *caller)?.collect();
+                    let mut slots: Vec<_> = crate::runtime_cli::archive::object::rooted_elems(&cache, &mut *caller)?;
                     let header_slot =
                         (layout::REQUEST_HEADERS - layout::REQUEST_PUBLISHER) as usize;
                     let slot = slots
@@ -541,7 +542,7 @@ fn finish_transfer<T>(
                         .context("invalid request views")?;
                     *slot = if !forwarded.is_empty()
                         && let Some(value) = slot.anyref().flatten()
-                        && let Some(headers) = value.as_struct(&*caller)?
+                        && let Some(headers) = value.rooted_struct(&mut *caller)?
                     {
                         structure(request_headers::copy_headers(caller, headers, sent, true)?)
                     } else {
@@ -554,9 +555,9 @@ fn finish_transfer<T>(
             let fields = [
                 structure(uri),
                 structure(method),
-                Val::AnyRef(publisher),
+                Val::AnyRef(publisher.map(Into::into)),
                 entry(sent),
-                Val::AnyRef(timeout),
+                Val::AnyRef(timeout.map(Into::into)),
                 Val::I32(hop.request.version),
                 Val::I32(hop.request.expect_continue),
                 views.map_or(Val::AnyRef(None), entry),
@@ -573,7 +574,7 @@ fn finish_transfer<T>(
                     structure(struct_like(
                         caller,
                         &template,
-                        &[Val::ExternRef(Some(reference))],
+                        &[Val::ExternRef(Some(reference.into()))],
                     )?)
                 }
                 (abi::HTTP_PUBLISH, TransferBody::Publisher(body)) => {
@@ -582,7 +583,7 @@ fn finish_transfer<T>(
                     structure(struct_like(
                         caller,
                         &template,
-                        &[Val::ExternRef(Some(reference))],
+                        &[Val::ExternRef(Some(reference.into()))],
                     )?)
                 }
                 (abi::HTTP_TEXT, TransferBody::Buffered(body)) => {
@@ -627,7 +628,7 @@ fn finish_transfer<T>(
             response_body,
             structure(request),
             structure(headers),
-            Val::AnyRef(previous.map(|response: Rooted<StructRef>| response.to_anyref())),
+            Val::AnyRef(previous.map(|response: Rooted<StructRef>| response.to_anyref()).map(Into::into)),
             session,
             Val::I32(hop.version),
             Val::I64(hop.label.map_or(0, ConnectionLabel::token)),
@@ -1766,14 +1767,15 @@ fn tls_settings<T>(caller: &mut Caller<'_, T>, client: &Rooted<StructRef>) -> Re
     let handle = handle
         .externref()
         .flatten()
-        .context("missing SSLContext state")?;
-    let context = super::crypto::ssl_context(caller, handle)?;
+        .context("missing SSLContext state")?
+        .to_rooted(&mut *caller)?;
+    let context = super::crypto::ssl_context(caller, &handle)?;
 
     let parameters = struct_field(caller, client, layout::CLIENT_SSL_PARAMETERS)?;
     let protocols = reference_field(&mut *caller, &parameters, 0)?
         .map(|array| {
             array
-                .as_array(&*caller)?
+                .rooted_array(&mut *caller)?
                 .context("invalid TLS protocol array")
         })
         .transpose()?;
@@ -1784,7 +1786,7 @@ fn tls_settings<T>(caller: &mut Caller<'_, T>, client: &Rooted<StructRef>) -> Re
         let ciphers = reference_field(&mut *caller, &parameters, jca::PARAMETERS_CIPHERS as u32)?;
         if let Some(ciphers) = ciphers {
             let ciphers = ciphers
-                .as_array(&*caller)?
+                .rooted_array(&mut *caller)?
                 .context("invalid TLS cipher suite array")?;
             let names = super::crypto::strings(caller, &ciphers)?;
             Some(
@@ -1823,7 +1825,7 @@ fn protocol_mask<T>(caller: &mut Caller<'_, T>, protocols: &GuestArray) -> Resul
             return Ok(0);
         };
         let value = value
-            .as_struct(&*caller)?
+            .rooted_struct(&mut *caller)?
             .context("invalid TLS protocol string")?;
         let chars = array_field(&mut *caller, &value, 0)?;
         enabled |= match string(caller, &chars)?.as_str() {
@@ -1892,15 +1894,16 @@ fn decoded_header_arrays(
 }
 
 fn reference_field(
-    caller: impl AsContextMut,
+    mut caller: impl AsContextMut,
     object: &Rooted<StructRef>,
     index: u32,
 ) -> Result<Option<Rooted<AnyRef>>> {
-    let value = object.payload_field(caller, index as usize)?;
-    Ok(value
+    let value = object.payload_field(caller.as_context_mut(), index as usize)?;
+    value
         .anyref()
         .context("invalid HTTP object field")?
-        .copied())
+        .map(|r| r.to_rooted(caller.as_context_mut()))
+        .transpose()
 }
 
 fn struct_field(
@@ -1910,7 +1913,7 @@ fn struct_field(
 ) -> Result<Rooted<StructRef>> {
     reference_field(&mut *caller, object, index)?
         .context("missing HTTP object field")?
-        .as_struct(caller)?
+        .rooted_struct(caller)?
         .context("invalid HTTP object layout")
 }
 
@@ -1921,7 +1924,7 @@ fn array_field(
 ) -> Result<GuestArray> {
     reference_field(caller.as_context_mut(), object, index)?
         .context("missing HTTP array field")?
-        .as_array(caller.as_context())?
+        .rooted_array(caller.as_context_mut())?
         .context("invalid HTTP array field")
 }
 
@@ -1936,7 +1939,7 @@ fn struct_like(
 }
 
 fn structure(reference: Rooted<StructRef>) -> Val {
-    Val::AnyRef(Some(reference.to_anyref()))
+    Val::AnyRef(Some(reference.to_anyref().into()))
 }
 
 fn client_uri(text: &str) -> Option<(Uri, TargetForm)> {
@@ -2097,17 +2100,17 @@ fn pair_arrays(
         ),
         "HTTP headers must be a reference array"
     );
-    let entries: Vec<_> = pairs.elems(caller.as_context_mut())?.collect();
+    let entries = crate::runtime_cli::archive::object::rooted_elems(pairs, caller.as_context_mut())?;
     ensure!(
         entries.len() % 2 == 0,
         "HTTP header pairs must contain names and values"
     );
-    let as_array = |entry: &Val| -> Result<GuestArray> {
+    let mut as_array = |entry: &Val| -> Result<GuestArray> {
         entry
             .anyref()
             .flatten()
             .context("HTTP header must be a non-null character array")?
-            .as_array(caller.as_context())?
+            .rooted_array(caller.as_context_mut())?
             .context("HTTP header must be a character array")
     };
     entries
