@@ -6,6 +6,7 @@ use super::*;
 pub(super) enum Origin {
     Local(u16),
     NonNull,
+    NonNullLocal(u16),
     Guard { slot: u16, when_true: bool },
 }
 
@@ -30,6 +31,10 @@ impl FlowFacts {
         self.locals.remove(&written);
         self.divisors.remove(&written);
         self.stack.retain(|_, origin| {
+            if *origin == Origin::NonNullLocal(written) {
+                *origin = Origin::NonNull;
+                return true;
+            }
             !matches!(
                 *origin, Origin::Local(slot) | Origin::Guard { slot, .. } if slot == written
             )
@@ -38,7 +43,7 @@ impl FlowFacts {
 
     pub(super) fn known(&self, height: usize) -> bool {
         match self.stack.get(&height) {
-            Some(Origin::NonNull) => true,
+            Some(Origin::NonNull | Origin::NonNullLocal(_)) => true,
             Some(Origin::Local(slot)) => self.locals.contains(slot),
             _ => false,
         }
@@ -290,10 +295,10 @@ impl FlowFacts {
             prior.minus_one |= proof.minus_one;
         }
         for origin in edge.stack.values_mut() {
-            if let Origin::Local(slot) = origin
-                && edge.locals.contains(slot)
-            {
-                *origin = Origin::NonNull;
+            match origin {
+                Origin::Local(slot) if edge.locals.contains(slot) => *origin = Origin::NonNull,
+                Origin::NonNullLocal(_) => *origin = Origin::NonNull,
+                _ => {}
             }
         }
         incoming
@@ -485,12 +490,13 @@ impl Loops {
         &mut self,
         header: usize,
         facts: &mut FlowFacts,
+        local_hints: &mut BTreeMap<u16, Hint>,
         ops: &[(usize, Op)],
         starts: &[usize],
     ) {
         // A back edge may supply a different value at the same stack depth.
         facts.stack.clear();
-        if facts.locals.is_empty() && facts.divisors.is_empty() {
+        if facts.locals.is_empty() && facts.divisors.is_empty() && local_hints.is_empty() {
             return;
         }
         let mut pending = vec![header];
@@ -501,6 +507,7 @@ impl Loops {
             let cost = body.len() + self.predecessors[block].len();
             if cost > self.budget {
                 *facts = FlowFacts::default();
+                local_hints.clear();
                 return;
             }
             self.budget -= cost;
@@ -508,11 +515,17 @@ impl Loops {
                 match op {
                     Op::Store(kind, slot) => {
                         facts.invalidate(*slot);
+                        local_hints.remove(slot);
                         if kind.slots() == 2 {
-                            facts.invalidate(slot.saturating_add(1));
+                            let next = slot.saturating_add(1);
+                            facts.invalidate(next);
+                            local_hints.remove(&next);
                         }
                     }
-                    Op::Increment(slot, _) => facts.invalidate(*slot),
+                    Op::Increment(slot, _) => {
+                        facts.invalidate(*slot);
+                        local_hints.remove(slot);
+                    }
                     _ => {}
                 }
             }
@@ -520,6 +533,7 @@ impl Loops {
                 if from < header {
                     if block != header {
                         *facts = FlowFacts::default();
+                        local_hints.clear();
                         return;
                     }
                 } else if seen.insert(from) {
@@ -744,8 +758,14 @@ mod tests {
         let starts = [0, 1, 2];
         let labels = BTreeMap::from([(0, 0), (1, 1), (2, 2)]);
         let mut facts = guarded();
-        Loops::new(&ops, &starts, &labels).enter(1, &mut facts, &ops, &starts);
-        assert!(facts.locals.is_empty() && facts.divisors.is_empty() && facts.stack.is_empty());
+        let mut hints = BTreeMap::from([(0, Hint::ExactClass(7))]);
+        Loops::new(&ops, &starts, &labels).enter(1, &mut facts, &mut hints, &ops, &starts);
+        assert!(
+            facts.locals.is_empty()
+                && facts.divisors.is_empty()
+                && facts.stack.is_empty()
+                && hints.is_empty()
+        );
     }
 
     #[test]
@@ -760,12 +780,25 @@ mod tests {
         let labels = BTreeMap::from([(0, 0), (1, 1), (2, 2)]);
         let mut loops = Loops::new(&ops, &starts, &labels);
         let mut facts = guarded();
-        loops.enter(1, &mut facts, &ops, &starts);
+        let mut hints = BTreeMap::from([
+            (0, Hint::ExactClass(7)),
+            (1, Hint::ExactClass(8)),
+            (2, Hint::ExactClass(9)),
+            (4, Hint::ExactClass(10)),
+        ]);
+        loops.enter(1, &mut facts, &mut hints, &ops, &starts);
         assert_eq!(facts.locals, BTreeSet::from([0]));
+        assert!(hints == BTreeMap::from([(0, Hint::ExactClass(7))]));
         assert!(facts.divisors.is_empty() && facts.stack.is_empty());
         loops.budget = 1;
         let mut facts = guarded();
-        loops.enter(1, &mut facts, &ops, &starts);
-        assert!(facts.locals.is_empty() && facts.divisors.is_empty() && facts.stack.is_empty());
+        let mut hints = BTreeMap::from([(0, Hint::ExactClass(7))]);
+        loops.enter(1, &mut facts, &mut hints, &ops, &starts);
+        assert!(
+            facts.locals.is_empty()
+                && facts.divisors.is_empty()
+                && facts.stack.is_empty()
+                && hints.is_empty()
+        );
     }
 }

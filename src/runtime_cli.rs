@@ -720,7 +720,12 @@ fn engine(scheduler: bool) -> anyhow::Result<wasmtime::Engine> {
 fn archive_engine(scheduler: bool, java_traces: bool) -> anyhow::Result<wasmtime::Engine> {
     let mut config = wasmtime::Config::new();
     config.wasm_gc(true);
+    // Weak references in the runtime require the copying collector. Starting
+    // with a 32 MiB virtual GC heap avoids repeated small-heap copy thrashing
+    // on allocating workloads while keeping RSS compact and leaving
+    // short-lived / low-allocation apps unaffected via OS demand paging.
     config.collector(wasmtime::Collector::Copying);
+    config.gc_heap_initial_size(32 * 1024 * 1024);
     if scheduler {
         config.wasm_stack_switching(true);
     }

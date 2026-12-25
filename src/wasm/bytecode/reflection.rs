@@ -58,6 +58,7 @@ pub(super) const CLASS_ID: u32 = crate::wasm::dynamic_class::MIRROR_ID;
 #[derive(Clone, Copy, Eq, Hash, PartialEq)]
 pub(super) enum Hint {
     ExactArray(u32),
+    ExactClass(u32),
     IntZero,
     StringLiteral(u32),
     StringSet(u32),

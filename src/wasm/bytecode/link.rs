@@ -6864,14 +6864,26 @@ impl<R: Read + Seek> Linker<R> {
             }
         }
         let check = self.member_constraint(from, method.owner, &target.descriptor);
+        let origin = if interface && self.classes.file(symbolic).is_some() {
+            VirtualOrigin::Interface(from)
+        } else {
+            VirtualOrigin::Bytecode
+        };
+        if let Some(Hint::ExactClass(exact)) = receiver_hint
+            && !self.classes.is_interface(exact)
+            && self.classes.is_assignable(exact, symbolic)
+            && let Ok(DispatchTarget::Method(direct)) =
+                self.virtual_target_from(exact, method.owner, interface, &method.method, origin)
+        {
+            return Ok((
+                self.constrained_call(direct, &target.descriptor, Some(symbolic), check),
+                if interface { OBJECT } else { receiver },
+            ));
+        }
         let index = self.request(Task::Virtual(VirtualCall {
             receiver: symbolic,
             method: method.method,
-            origin: if interface && self.classes.file(symbolic).is_some() {
-                VirtualOrigin::Interface(from)
-            } else {
-                VirtualOrigin::Bytecode
-            },
+            origin,
         }));
         // The verifier accepts any reference for invokeinterface's receiver.
         Ok((

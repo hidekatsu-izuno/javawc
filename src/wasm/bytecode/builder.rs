@@ -557,6 +557,14 @@ impl Method {
                     &mut code,
                 ));
             }
+            Self::Append(Argument::Primitive(primitive @ (Primitive::Float | Primitive::Double))) => {
+                locals.extend(append_floating(
+                    layout,
+                    primitive == Primitive::Double,
+                    linker,
+                    &mut code,
+                ));
+            }
             Self::Append(_) | Self::AppendChars => {
                 if let Self::Append(argument) = self {
                     concat::argument_chars(argument, 1, string, chars, linker, &mut code)?;
@@ -1169,6 +1177,86 @@ fn append_long(layout: Layout, oom: u32, code: &mut Vec<W<'static>>) -> [ValType
         ValType::I32,
         ValType::I64,
         ValType::I64,
+        ValType::I32,
+        ValType::I32,
+        ValType::I32,
+        ValType::I32,
+    ]
+}
+
+fn append_floating<R: Read + Seek>(
+    layout: Layout,
+    is_double: bool,
+    linker: &mut Linker<R>,
+    code: &mut Vec<W<'static>>,
+) -> [ValType; 7] {
+    let (receiver, buffer, grown, length, written, total, capacity) = (2, 3, 4, 5, 6, 7, 8);
+    let oom = linker.exception(Builtin::OutOfMemoryError);
+    let is_legacy = i32::from(linker.classes.target_release() <= 17);
+    let write_fn = linker.import(crate::wasm::archive_runtime::Import::WriteFloatingToChars);
+    let push_bits = |code: &mut Vec<W<'static>>| {
+        code.push(W::LocalGet(1));
+        if is_double {
+            code.push(W::I64ReinterpretF64);
+        } else {
+            code.extend([W::I32ReinterpretF32, W::I64ExtendI32U]);
+        }
+    };
+    code.extend([
+        W::LocalGet(0),
+        W::RefCastNonNull(HeapType::Concrete(layout.class)),
+        W::LocalTee(receiver),
+        layout.get(LENGTH),
+        W::LocalSet(length),
+        W::LocalGet(receiver),
+        layout.get(VALUE),
+        layout.cast_chars(),
+        W::LocalTee(buffer),
+        W::RefAsNonNull,
+        W::LocalGet(length),
+    ]);
+    push_bits(code);
+    code.extend([
+        W::I32Const(i32::from(is_double)),
+        W::I32Const(is_legacy),
+        W::Call(write_fn),
+        W::LocalTee(written),
+        W::I32Const(0),
+        W::I32LtS,
+        W::If(BlockType::Empty),
+        W::LocalGet(length),
+        W::I32Const(0),
+        W::LocalGet(written),
+        W::I32Sub,
+    ]);
+    checked_add(total, oom, code);
+    prepare_append_typed(
+        layout,
+        [receiver, buffer, length, total, capacity, grown],
+        code,
+    );
+    code.extend([W::LocalGet(buffer), W::RefAsNonNull, W::LocalGet(length)]);
+    push_bits(code);
+    code.extend([
+        W::I32Const(i32::from(is_double)),
+        W::I32Const(is_legacy),
+        W::Call(write_fn),
+        W::Drop,
+        W::Else,
+        W::LocalGet(length),
+        W::LocalGet(written),
+        W::I32Add,
+        W::LocalSet(total),
+        W::End,
+        W::LocalGet(receiver),
+        W::LocalGet(total),
+        layout.set(LENGTH),
+        W::LocalGet(0),
+    ]);
+    [
+        concrete_ref(layout.class),
+        concrete_ref(layout.chars),
+        concrete_ref(layout.chars),
         ValType::I32,
         ValType::I32,
         ValType::I32,

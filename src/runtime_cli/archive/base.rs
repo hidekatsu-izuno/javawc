@@ -392,6 +392,45 @@ fn floating_text<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
             },
         )?;
     }
+    linker.func_wrap(
+        abi::MODULE,
+        Import::WriteFloatingToChars.name(),
+        move |mut caller: Caller<'_, T>,
+              buffer: Rooted<ArrayRef>,
+              offset: i32,
+              bits: i64,
+              double: i32,
+              legacy: i32|
+              -> Result<i32> {
+            let text = if legacy != 0 {
+                abi::legacy_floating_text(bits, double != 0)
+            } else {
+                abi::floating_text(bits, double != 0)
+            };
+            let bytes = text.as_bytes();
+            let len = bytes.len();
+            let start = usize::try_from(offset)?;
+            let cap = buffer.len(&caller)? as usize;
+            if start.saturating_add(len) > cap {
+                return Ok(-(len as i32));
+            }
+            let mut stack = [0u16; 32];
+            if len <= stack.len() && bytes.is_ascii() {
+                for (dst, &byte) in stack.iter_mut().zip(bytes) {
+                    *dst = u16::from(byte);
+                }
+                buffer.copy_i16_range_from_slice(&mut caller, offset as u32, &stack[..len])?;
+            } else {
+                let units: Vec<u16> = text.encode_utf16().collect();
+                if start.saturating_add(units.len()) > cap {
+                    return Ok(-(units.len() as i32));
+                }
+                buffer.copy_i16_range_from_slice(&mut caller, offset as u32, &units)?;
+                return Ok(units.len() as i32);
+            }
+            Ok(len as i32)
+        },
+    )?;
     Ok(())
 }
 

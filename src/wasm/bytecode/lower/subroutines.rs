@@ -331,6 +331,7 @@ pub(super) fn expand<R: Read + Seek>(
                         &mut locals,
                         (owner, current, signature, link),
                         allocations,
+                        &BTreeMap::new(),
                         &mut scratch,
                     )
                     .with_context(|| format!("inferring frame from bytecode offset {offset}"))?;

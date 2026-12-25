@@ -1928,6 +1928,7 @@ mod import_table {
         PrintLong => "print-long" : [I32, I64, I32] -> [],
         FormatFloating => "format-floating" : [ARRAY_REF, I64, I32] -> [ARRAY_REF],
         FormatLegacyFloating => "format-legacy-floating" : [ARRAY_REF, I64, I32] -> [ARRAY_REF],
+        WriteFloatingToChars => "write-floating-to-chars" : [ARRAY_REF, I32, I64, I32, I32] -> [I32],
         FormatHexFloating => "format-hex-floating" : [ARRAY_REF, I64, I32] -> [ARRAY_REF],
         ConvertHalf => "convert-half" : [I32, I32] -> [I32],
         ParseFloating => "parse-floating" : [ARRAY_REF, I32, I32] -> [I64, NULLABLE_ARRAY],

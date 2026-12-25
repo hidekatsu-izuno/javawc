@@ -19,6 +19,13 @@ pub(super) struct Plan {
     loop_blocks: Vec<Vec<usize>>,
 }
 
+#[derive(Clone, Copy, Debug)]
+pub(super) struct HoistedArray {
+    pub heap: u32,
+    pub ref_local: u32,
+    pub len_local: u32,
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum Scope {
     Block { target: usize },
@@ -198,13 +205,19 @@ impl Emitter {
         }
     }
 
-    pub(super) fn enter_block(&mut self, block: usize, code: &mut Vec<W<'static>>) {
+    pub(super) fn enter_block(
+        &mut self,
+        block: usize,
+        code: &mut Vec<W<'static>>,
+        preheader: impl FnOnce(usize, &mut Vec<W<'static>>),
+    ) {
         if block > 0 {
             let top = self.scope.pop();
             debug_assert_eq!(top, Some(Scope::Block { target: block }));
             code.push(W::End);
         }
         if let Some(tail) = self.plan.loop_tail[block] {
+            preheader(tail, code);
             code.push(W::Loop(BlockType::Empty));
             self.scope.push(Scope::Loop {
                 header: block,
@@ -232,14 +245,17 @@ impl Emitter {
         (self.scope.len() - 1 - pos) as u32
     }
 
-    pub(super) fn close_loops_at(&mut self, block: usize, code: &mut Vec<W<'static>>) {
+    pub(super) fn close_loops_at(&mut self, block: usize, code: &mut Vec<W<'static>>) -> bool {
+        let mut closed = false;
         while let Some(Scope::Loop { tail, .. }) = self.scope.last().copied() {
             if tail != block {
                 break;
             }
             self.scope.pop();
             code.push(W::End);
+            closed = true;
         }
+        closed
     }
 
     pub(super) fn finish(self) {
@@ -287,7 +303,7 @@ mod tests {
         let mut code = Vec::new();
         emitter.open_root(&mut code);
         for b in 0..6 {
-            emitter.enter_block(b, &mut code);
+            emitter.enter_block(b, &mut code, |_, _| {});
             match b {
                 1 => {
                     let d = emitter.depth(1, 5);
