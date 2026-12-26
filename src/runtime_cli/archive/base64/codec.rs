@@ -191,6 +191,9 @@ impl Decoder {
             match self.padding {
                 Padding::SecondRequired => {
                     if byte != b'=' {
+                        if mime && digit(byte, url).is_none() {
+                            continue;
+                        }
                         return Err(DecodeError::Padding);
                     }
                     self.finish(output)?;

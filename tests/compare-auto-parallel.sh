@@ -51,6 +51,11 @@ for limit in 1 2 auto; do
         /^unjw sample / { if (--pending[$3,$4] < 0 || $5 !~ /^total_us=[0-9]+$/) exit 1 }
         END { for (key in pending) if (pending[key]) exit 1 }
     ' "$work/trace"
+    if [[ $limit == 1 ]]; then
+        if grep -q '^unjw transfer ' "$work/trace"; then exit 1; fi
+    elif grep -Eq '^unjw compute (int-array|int-map|matrix) lanes=[2-9]' "$work/trace"; then
+        grep -Eq '^unjw transfer kind=out bytes=[1-9][0-9]* transfer_us=[0-9]+$' "$work/trace"
+    fi
     if [[ $limit != auto ]]; then
         awk -v cap="$limit" '/^unjw compute / {split($4, a, "="); if (a[2] > cap) exit 1}' "$work/trace"
     fi
@@ -125,6 +130,11 @@ with (work / "server.log").open("w") as log:
                 if other is None:
                     other = cookie.split(";")[0]
                     assert other != headers["Cookie"]
+            same = [clients.submit(request, "/compute", headers["Cookie"]) for _ in range(3)]
+            assert sorted(job.result()[0] for job in same) == [f"{expected}/{n}" for n in (5, 6, 7)]
+    except Exception:
+        print((work / "server.log").read_text()[-4000:], file=sys.stderr)
+        raise
     finally:
         server.terminate()
         try:
@@ -134,15 +144,16 @@ with (work / "server.log").open("w") as log:
             server.wait()
 trace = (work / "server.log").read_text()
 print(trace)
-assert len(re.findall(r"unjw servlet queue_us=\d+ prepare_us=\d+ admission_us=\d+", trace)) == 9
-assert trace.count("compute int-array lanes=") == 9
-assert trace.count("compute int-map lanes=") == 18
-assert trace.count("compute int-sum lanes=") == 9
-assert trace.count("compute int-range lanes=") == 9
+assert len(re.findall(r"unjw servlet queue_us=\d+ prepare_us=\d+ admission_us=\d+", trace)) == 12
+assert trace.count("compute int-array lanes=") == 12
+assert trace.count("compute int-map lanes=") == 24
+# A parked operation does not also take the ordinary in-request dispatch.
+normal = sum(trace.count(f"compute {name} lanes=") for name in ("int-dot", "int-sum", "int-range"))
 parked = re.findall(r"unjw servlet compute=park token=(\d+)", trace)
 resumed = re.findall(r"unjw servlet compute=resume token=(\d+)", trace)
 assert parked == resumed and len(parked) == len(set(parked)), (parked, resumed)
-assert trace.count("compute int-dot lanes=") + len(parked) == 9
+assert normal + len(parked) == 36
+assert all(int(token) <= 9 for token in parked), "same-session queue must remain serial"
 if "compute int-dot lanes=2" in trace:
     assert parked, "no synchronous handoff observed"
 print("PASS Servlet and REST shared computation")

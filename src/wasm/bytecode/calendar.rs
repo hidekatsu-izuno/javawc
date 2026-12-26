@@ -379,16 +379,33 @@ impl Method {
                 let zone = u32::from(locale) + u32::from(explicit);
                 locals.push(PAYLOAD);
                 select_zone(class, explicit.then_some(0), zone, false, linker, &mut code)?;
-                let target = linker.builtin_instance(Class::Gregorian.builtin());
-                initialize(
+                let state = zone + 1;
+                locals.push(ValType::Ref(RefType::EXTERNREF));
+                initialize_as(
                     locale.then_some(u32::from(explicit)),
                     zone,
-                    false,
+                    abi::FACTORY,
                     linker,
                     &mut code,
                 );
-                code.push(W::LocalGet(zone));
-                protected::new_instance(target, &mut code);
+                // Keep the Java subtype and the native year numbering in sync.
+                code.extend([
+                    W::LocalTee(state),
+                    W::RefAsNonNull,
+                    W::I32Const(abi::KIND),
+                    W::I32Const(0),
+                    W::I64Const(0),
+                    W::Call(linker.import(Import::CalendarOp)),
+                    W::Drop,
+                    W::I64Const(i64::from(abi::builder::BUDDHIST)),
+                    W::I64Eq,
+                    W::If(BlockType::Empty),
+                    W::LocalGet(state),
+                    W::LocalGet(zone),
+                ]);
+                protected::new_instance(linker.builtin_instance(Class::Buddhist.builtin()), &mut code);
+                code.extend([W::Return, W::End, W::LocalGet(state), W::LocalGet(zone)]);
+                protected::new_instance(linker.builtin_instance(Class::Gregorian.builtin()), &mut code);
             }
             Self::Init(locale, _) | Self::ZoneInit(locale) => {
                 let count = if let Self::Init(_, count) = self {
@@ -824,6 +841,21 @@ fn initialize<R: Read + Seek>(
     linker: &mut Linker<R>,
     code: &mut Vec<W<'static>>,
 ) {
+    let kind = if empty {
+        abi::EMPTY_GREGORIAN
+    } else {
+        abi::GREGORIAN
+    };
+    initialize_as(locale, zone, kind, linker, code);
+}
+
+fn initialize_as<R: Read + Seek>(
+    locale: Option<u32>,
+    zone: u32,
+    kind: i32,
+    linker: &mut Linker<R>,
+    code: &mut Vec<W<'static>>,
+) {
     if let Some(locale) = locale {
         nonnull(locale, linker, code);
         code.extend([W::LocalGet(locale), W::RefCastNonNull(STRUCT)]);
@@ -831,16 +863,11 @@ fn initialize<R: Read + Seek>(
         code.push(W::RefNull(STRUCT));
     }
     legacy_time_zone::handle(zone, linker, code);
-    let kind = if empty {
-        abi::EMPTY_GREGORIAN
-    } else {
-        abi::GREGORIAN
-    };
     code.extend([
         W::I32Const(i32::from(linker.classes.target_release())),
         W::I32Const(kind),
     ]);
-    if empty {
+    if kind == abi::EMPTY_GREGORIAN {
         code.push(W::I64Const(0));
     } else {
         code.extend([W::I32Const(0), W::Call(linker.import(Import::SystemTime))]);

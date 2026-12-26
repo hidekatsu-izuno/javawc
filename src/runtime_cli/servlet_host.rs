@@ -387,18 +387,29 @@ impl WorkerInbox {
         }
     }
 
-    fn can_pair(&self, first: &Request<RequestBodyKind>, deployment: &binary_servlet::Deployment) -> bool {
-        let Some(WorkerCommand::Handle { request: second, .. }) = self.waiting.front() else {
+    fn can_pair(
+        &self,
+        first: &Request<RequestBodyKind>,
+        deployment: &binary_servlet::Deployment,
+    ) -> bool {
+        let Some(WorkerCommand::Handle {
+            request: second, ..
+        }) = self.waiting.front()
+        else {
             return false;
         };
         use hyper::header::UPGRADE;
-        let socket = |req: &Request<RequestBodyKind>| req.extensions().get::<SocketConnection>().map(|s| s.id());
+        let socket = |req: &Request<RequestBodyKind>| {
+            req.extensions().get::<SocketConnection>().map(|s| s.id())
+        };
         if !matches!((socket(first), socket(second)), (Some(a), Some(b)) if a != b) {
             return false;
         }
         [first, second].into_iter().all(|req| {
-            req.method() == hyper::Method::GET && req.body().is_end_stream()
-                && !req.headers().contains_key(UPGRADE) && !req.uri().path().contains(';')
+            req.method() == hyper::Method::GET
+                && req.body().is_end_stream()
+                && !req.headers().contains_key(UPGRADE)
+                && !req.uri().path().contains(';')
         }) && deployment.can_pair(first.headers(), second.headers())
     }
 
@@ -486,35 +497,39 @@ impl BinaryRunner {
         let worker_expire = expire_pending;
         let join = tokio::task::spawn_blocking(move || {
             let mut inbox = WorkerInbox::new(rx);
-            let deliver = |work, upgrade: Option<mpsc::UnboundedSender<binary_servlet::Handshake>>| {
-                match work {
-                        Some(binary_servlet::Work::Upgrade(handshake)) => {
-                            if let Some(upgrade) = upgrade {
-                                let _ = upgrade.send(handshake);
-                            }
+            let deliver =
+                |work, upgrade: Option<mpsc::UnboundedSender<binary_servlet::Handshake>>| match work
+                {
+                    Some(binary_servlet::Work::Upgrade(handshake)) => {
+                        if let Some(upgrade) = upgrade {
+                            let _ = upgrade.send(handshake);
                         }
-                        Some(binary_servlet::Work::Async(pending)) => {
-                            let tx = worker_tx.clone();
-                            tokio::spawn(async move {
-                                let mut pending = Some(pending);
-                                while let Some(mut exchange) = pending {
-                                    let event = exchange.wait().await;
-                                    let (done_tx, done_rx) = oneshot::channel();
-                                    let job = WorkerCommand::Run(Box::new(move |deployment| {
-                                        let _ = done_tx.send(deployment.resume(exchange, event));
-                                    }));
-                                    if tx.send(job).is_err() {
-                                        break;
-                                    }
-                                    pending = done_rx.await.ok().flatten();
+                    }
+                    Some(binary_servlet::Work::Async(pending)) => {
+                        let tx = worker_tx.clone();
+                        tokio::spawn(async move {
+                            let mut pending = Some(pending);
+                            while let Some(mut exchange) = pending {
+                                let event = exchange.wait().await;
+                                let (done_tx, done_rx) = oneshot::channel();
+                                let job = WorkerCommand::Run(Box::new(move |deployment| {
+                                    let _ = done_tx.send(deployment.resume(exchange, event));
+                                }));
+                                if tx.send(job).is_err() {
+                                    break;
                                 }
-                            });
-                        }
+                                pending = done_rx.await.ok().flatten();
+                            }
+                        });
+                    }
                     None => {}
-                }
-            };
+                };
             let mut resume = false;
-            while let Some(command) = if resume { inbox.waiting.pop_front() } else { inbox.recv() } {
+            while let Some(command) = if resume {
+                inbox.waiting.pop_front()
+            } else {
+                inbox.recv()
+            } {
                 match command {
                     WorkerCommand::Handle {
                         permit,
@@ -526,10 +541,12 @@ impl BinaryRunner {
                     } => {
                         drop(permit);
                         if let Some(t) = timing {
-                            eprintln!("unjw servlet queue_us={} prepare_us={} admission_us={}",
+                            eprintln!(
+                                "unjw servlet queue_us={} prepare_us={} admission_us={}",
                                 t.admitted.elapsed().as_micros(),
                                 (t.prepared - t.start).as_micros(),
-                                (t.admitted - t.prepared).as_micros());
+                                (t.admitted - t.prepared).as_micros()
+                            );
                         }
                         // Only pair adjacent queued requests. Resumption precedes
                         // maintenance, callbacks, shutdown and any further work.

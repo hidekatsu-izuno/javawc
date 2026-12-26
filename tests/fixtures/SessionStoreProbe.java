@@ -12,6 +12,7 @@ import java.io.*;
 import java.util.Optional;
 
 // Test-only provider persists one row between server processes. No container API.
+@jakarta.annotation.security.DeclareRoles("reader")
 @WebServlet("/")
 public class SessionStoreProbe extends HttpServlet {
     @Dependent
@@ -66,10 +67,16 @@ public class SessionStoreProbe extends HttpServlet {
         }
     }
 
-    protected void doGet(HttpServletRequest req, HttpServletResponse res) throws IOException {
+    protected void doGet(HttpServletRequest req, HttpServletResponse res) throws IOException, jakarta.servlet.ServletException {
         String path = req.getRequestURI();
         HttpSession s = req.getSession("/set".equals(path) || "/scalars".equals(path));
         if (s == null) { res.getWriter().print("missing"); return; }
+        if ("/login".equals(path) || "/identity".equals(path)) {
+            if ("/login".equals(path)) req.login("session-user", "fixture");
+            res.getWriter().print(req.getRemoteUser() + "/" + (req.getUserPrincipal() != null)
+                + "/" + req.isUserInRole("reader") + "/" + s.getAttribute("n"));
+            return;
+        }
         if ("/scalars".equals(path) || "/check-scalars".equals(path)) {
             Object[] values = {"", "a:b;\0\n\uD83C\uDF0D", Long.MIN_VALUE, Integer.MAX_VALUE,
                     Short.MIN_VALUE, Byte.MAX_VALUE, '\u3042', Boolean.FALSE,

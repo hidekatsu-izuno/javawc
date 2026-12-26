@@ -7,7 +7,7 @@ use wasmtime::{ArrayRef, Rooted};
 #[derive(Default)]
 pub(super) struct Handoff {
     pub(super) armed: bool,
-    job: Option<std::sync::mpsc::Receiver<i32>>,
+    job: Option<std::sync::mpsc::Receiver<Option<i32>>>,
     subtotal: Option<i32>,
 }
 
@@ -69,7 +69,9 @@ fn snapshot(
         return Ok(None);
     }
     values.resize(count, 0);
-    array.copy_i32_range_to_slice(caller, 0, &mut values)?;
+    compute::transfer("snapshot", count * 4, || {
+        array.copy_i32_range_to_slice(caller, 0, &mut values)
+    })?;
     Ok(Some(values))
 }
 
@@ -100,11 +102,7 @@ fn submit_range(
     }
     let job = compute::submit(
         || -> wasmtime::Result<_> { Ok(compute::range::Kernel::get(program)) },
-        move |kernel| {
-            kernel
-                .sum(0, count, [a, b, c, d])
-                .expect("validated isolated expression")
-        },
+        move |kernel| kernel.sum(0, count, [a, b, c, d]),
     )?;
     let Some(job) = job else { return Ok(0) };
     caller.data_mut().compute.job = Some(job);
@@ -143,13 +141,15 @@ fn submit(
             };
             Ok(Some((a, b)))
         },
-        |(a, b)| match b {
-            Some(b) => a
-                .into_iter()
-                .zip(b)
-                .map(|(x, y)| x.wrapping_mul(y))
-                .fold(0i32, i32::wrapping_add),
-            None => a.into_iter().fold(0i32, i32::wrapping_add),
+        |(a, b)| {
+            Some(match b {
+                Some(b) => a
+                    .into_iter()
+                    .zip(b)
+                    .map(|(x, y)| x.wrapping_mul(y))
+                    .fold(0i32, i32::wrapping_add),
+                None => a.into_iter().fold(0i32, i32::wrapping_add),
+            })
         },
     )?;
     let Some(job) = job else { return Ok(0) };
@@ -167,7 +167,10 @@ impl Deployment {
             return false;
         }
         let sessions = &self.store.data().sessions;
-        match (sessions.requested_cookie(first), sessions.requested_cookie(second)) {
+        match (
+            sessions.requested_cookie(first),
+            sessions.requested_cookie(second),
+        ) {
             (Some(a), Some(b)) => a != b,
             _ => true,
         }
@@ -207,10 +210,11 @@ impl Deployment {
             .take()
             .expect("parked reduction");
         let result = match job.recv() {
-            Ok(value) => {
+            Ok(Some(value)) => {
                 self.store.data_mut().compute.subtotal = Some(value);
                 self.drive_compute(0, token, true).map(|_| ())
             }
+            Ok(None) => Err(wasmtime::Error::msg("isolated reduction failed")),
             Err(_) => Err(wasmtime::Error::msg("reduction helper stopped")),
         };
         if *compute::TRACE {

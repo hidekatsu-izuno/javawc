@@ -308,6 +308,21 @@ pub(super) fn begin_io(code: &mut Vec<W<'static>>) {
     exceptions::open_catch(code);
 }
 
+// A locale-specific Formattable callback may use a temporary Formatter.
+// Its most recent failed append belongs to the original sink as well.
+pub(super) fn copy_io_error(class: u32, formatter: u32, code: &mut Vec<W<'static>>) {
+    get(class, EXCEPTION, formatter, code);
+    code.extend([
+        W::RefIsNull,
+        W::I32Eqz,
+        W::If(BlockType::Empty),
+        W::LocalGet(0),
+        cast(class),
+    ]);
+    get(class, EXCEPTION, formatter, code);
+    code.extend([set(class, EXCEPTION), W::End]);
+}
+
 pub(super) fn finish_io<R: Read + Seek>(
     class: u32,
     error: u32,

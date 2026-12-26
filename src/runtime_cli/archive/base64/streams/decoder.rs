@@ -121,9 +121,22 @@ impl Decoder {
                 break;
             }
             if byte == i32::from(b'=') {
-                if self.digits < 2
-                    || self.digits == 2 && next.call(&mut *caller, input)? != i32::from(b'=')
-                {
+                let valid = match self.digits {
+                    3 => true,
+                    2 => loop {
+                        let byte = next.call(&mut *caller, input)?;
+                        if byte == i32::from(b'=') {
+                            break true;
+                        }
+                        if byte < 0 || self.dialect != base64::MIME
+                            || codec::digit(byte as u8, false).is_some()
+                        {
+                            break false;
+                        }
+                    },
+                    _ => false,
+                };
+                if !valid {
                     let total = if self.legacy() { 18 } else { 24 };
                     return Ok(Outcome::Io(format!(
                         "Illegal base64 ending sequence:{}",

@@ -31,6 +31,7 @@ const WINDOW: u32 = 16;
 const SOURCE_CLOSED: u32 = 17;
 const NEED_INPUT: u32 = 18;
 const SKIPPED: u32 = 19;
+const EMPTY_HORIZON: u32 = 20;
 pub(super) const STREAM_FIELDS: &[ValType] = &[PAYLOAD, PAYLOAD, ValType::I32, ValType::I32];
 use numeric::{Kind, Number};
 
@@ -86,6 +87,7 @@ pub(super) const FIELDS: &[ValType] = &[
     ValType::I32,
     ValType::I32,
     ValType::I32,
+    PAYLOAD,
 ];
 
 #[derive(Clone, Copy)]
@@ -443,6 +445,11 @@ impl Method {
 }
 
 fn modified(class: u32, code: &mut Vec<W<'static>>) {
+    set_field(class, EMPTY_HORIZON, code, |code| code.push(W::RefNull(NULL_REF)));
+    increment_version(class, code);
+}
+
+fn increment_version(class: u32, code: &mut Vec<W<'static>>) {
     set_field(class, MOD_COUNT, code, |code| {
         field(class, MOD_COUNT, 0, code);
         code.extend([W::I32Const(1), W::I32Add]);
@@ -511,7 +518,37 @@ fn search<R: Read + Seek>(
             code,
         );
     }
-    modified(class, code);
+    if matches!(mode, Search::Horizon) {
+        // The String overload compiles a new Pattern on each call. Compare
+        // source and flags so a different search still starts at the cursor.
+        let source = virtual_call(PATTERN, "pattern", STRING, linker)?;
+        let flags = virtual_call(PATTERN, "flags", "()I", linker)?;
+        field(class, EMPTY_HORIZON, 0, code);
+        code.extend([
+            W::LocalTee(MATCH),
+            W::RefIsNull,
+            W::I32Eqz,
+            W::If(BlockType::Empty),
+            W::LocalGet(MATCH),
+            W::Call(flags),
+            W::LocalGet(1),
+            W::Call(flags),
+            W::I32Ne,
+            W::LocalGet(MATCH),
+            W::Call(source),
+            W::LocalGet(1),
+            W::Call(source),
+            W::Call(linker.string_equals()),
+            W::I32Eqz,
+            W::I32Or,
+            W::If(BlockType::Empty),
+        ]);
+        set_field(class, EMPTY_HORIZON, code, |code| code.push(W::RefNull(NULL_REF)));
+        code.extend([W::End, W::End]);
+        increment_version(class, code);
+    } else {
+        modified(class, code);
+    }
     set_field(class, LAST_MATCH, code, |code| {
         code.push(W::RefNull(NULL_REF))
     });
@@ -592,11 +629,32 @@ fn search<R: Read + Seek>(
     code.push(W::LocalGet(1));
     region_matcher(class, BEGIN, END, linker, code)?;
     let method = if skip { "lookingAt" } else { "find" };
-    code.extend([
-        W::LocalTee(MATCH),
-        W::Call(virtual_call(MATCHER, method, "()Z", linker)?),
-        W::If(BlockType::Empty),
-    ]);
+    let find = virtual_call(MATCHER, method, "()Z", linker)?;
+    code.extend([W::LocalTee(MATCH), W::Call(find)]);
+    if matches!(mode, Search::Horizon) {
+        // Let Matcher.find advance past its own empty match. This keeps
+        // the region and horizon intact and does not consume a failed search.
+        code.push(W::If(BlockType::Result(ValType::I32)));
+        field(class, EMPTY_HORIZON, 0, code);
+        code.extend([
+            W::RefIsNull,
+            W::LocalGet(MATCH),
+            W::Call(virtual_call(MATCHER, "end", "()I", linker)?),
+            W::LocalGet(BEGIN),
+            W::I32Ne,
+            W::I32Or,
+            W::If(BlockType::Result(ValType::I32)),
+            W::I32Const(1),
+            W::Else,
+            W::LocalGet(MATCH),
+            W::Call(find),
+            W::End,
+            W::Else,
+            W::I32Const(0),
+            W::End,
+        ]);
+    }
+    code.push(W::If(BlockType::Empty));
     code.extend([
         W::LocalGet(MATCH),
         W::Call(virtual_call(MATCHER, "hitEnd", "()Z", linker)?),
@@ -657,6 +715,23 @@ fn search<R: Read + Seek>(
         W::End,
     ]);
     let end = virtual_call(MATCHER, "end", "()I", linker)?;
+    if matches!(mode, Search::Horizon) {
+        let start = virtual_call(MATCHER, "start", "()I", linker)?;
+        set_field(class, EMPTY_HORIZON, code, |code| {
+            code.extend([
+                W::LocalGet(MATCH),
+                W::Call(start),
+                W::LocalGet(MATCH),
+                W::Call(end),
+                W::I32Eq,
+                W::If(BlockType::Result(PAYLOAD)),
+                W::LocalGet(1),
+                W::Else,
+                W::RefNull(NULL_REF),
+                W::End,
+            ]);
+        });
+    }
     set_field(class, POSITION, code, |code| {
         code.extend([W::LocalGet(MATCH), W::Call(end)])
     });

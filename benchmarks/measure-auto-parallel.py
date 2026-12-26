@@ -25,7 +25,7 @@ bench = Path("benchmarks")
 def compile_app(work, web):
     classes = work / ("web/WEB-INF/classes" if web else "classes")
     app = work / ("app.war" if web else "app.jar")
-    sources = ["AutoParallelProbe", "ComputeBenchServlet"] if web else [
+    sources = ["AutoParallelProbe", "BenchServlet", "ComputeBenchServlet"] if web else [
         "AutoParallelProbe", "CompilerLeafProbe", "AutoParallelBench"]
     sp.run(["javac", "--release", "17", "-cp", tomcat, "-d", classes,
             *((fixtures if name.endswith("Probe") else bench) / (name + ".java") for name in sources)], check=True)
@@ -72,15 +72,27 @@ def measure_cli(work):
 
 def request(conn, path):
     before = time.perf_counter_ns()
-    conn.request("GET", path)
+    if path == "/io":
+        conn.putrequest("POST", path)
+        conn.putheader("Content-Length", "1")
+        conn.endheaders()
+        time.sleep(.005)
+        conn.send(b"A")
+    else:
+        conn.request("GET", path)
     response = conn.getresponse()
     data = response.read()
     assert response.status == 200, (path, response.status, data)
     return data, (time.perf_counter_ns() - before) / 1e6
 
 
-def load(port, clients, rounds, mixed, expected):
-    barrier = Barrier(clients + 1, timeout=90)
+def load(port, clients, rounds, mode, expected):
+    def begin():
+        nonlocal start
+        start = time.perf_counter()
+
+    start = None
+    barrier = Barrier(clients + 1, action=begin, timeout=90)
 
     def session(offset):
         conn = http.client.HTTPConnection("127.0.0.1", port, timeout=60)
@@ -89,22 +101,33 @@ def load(port, clients, rounds, mixed, expected):
             samples = []
             barrier.wait()
             for i in range(rounds):
-                ping = mixed and (i + offset) % 2 == 0
-                path = "/ping" if ping else "/compute?n=" + str(3 + (i + offset) % 4)
+                index = i + offset
+                if mode == "json":
+                    path = "/json?n=500"
+                elif mode == "ping" or (mode == "mixed" and index % 2 == 0):
+                    path = "/ping"
+                elif mode == "io" and index % 3 != 0:
+                    path = "/ping" if index % 3 == 1 else "/io"
+                else:
+                    path = "/compute?n=" + str(3 + index % 4)
                 answer, elapsed = request(conn, path)
                 assert answer == expected[path], (path, answer)
-                samples.append((ping, elapsed))
+                samples.append((path.split("?")[0], elapsed))
             return samples
         finally:
             conn.close()
 
     with ThreadPoolExecutor(max_workers=clients) as pool:
         jobs = [pool.submit(session, i) for i in range(clients)]
-        start = time.perf_counter()
         barrier.wait()
         samples = [pair for job in jobs for pair in job.result()]
         seconds = time.perf_counter() - start
     return len(samples) / seconds, samples
+
+
+def cpu_ticks(pid):
+    fields = Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()
+    return int(fields[11]) + int(fields[12])
 
 
 def serve(work, name, args, expected, measure=True):
@@ -130,17 +153,23 @@ def serve(work, name, args, expected, measure=True):
                 path = "/compute?n=" + str(n)
                 body = request(conn, path)[0]
                 assert body == expected.setdefault(path, body)
+            path = "/json?n=500"
+            body = request(conn, path)[0]
+            assert body == expected.setdefault(path, body)
+            assert request(conn, "/io")[0] == b"ok"
             conn.close()
-            load(port, 4, 12, True, expected)
+            load(port, 4, 12, "mixed", expected)
             for c in [1, 4, 16]:
-                for mixed in [False, True]:
+                for mode in ["ping", "compute", "mixed", "io", "json", "ping"]:
+                    ticks = cpu_ticks(server.pid)
                     rates, timings = [], defaultdict(list)
                     for _ in range(2):
-                        rate, samples = load(port, c, max(12, 128 // c), mixed, expected)
+                        rate, samples = load(port, c, max(12, 128 // c), mode, expected)
                         rates.append(round(rate, 1))
-                        for ping, ms in samples:
-                            timings["ping" if ping else "compute"].append(ms)
-                    print(name, c, "mixed" if mixed else "compute", "rps", *rates,
+                        for route, ms in samples:
+                            timings[route].append(ms)
+                    print(name, c, mode, "rps", *rates,
+                          "cpu_s", round((cpu_ticks(server.pid) - ticks) / os.sysconf("SC_CLK_TCK"), 3),
                           "p99_ms", {key: round(sorted(v)[math.ceil(.99 * len(v)) - 1], 3)
                                      for key, v in timings.items()}, flush=True)
             status = Path(f"/proc/{server.pid}/status").read_text()
@@ -162,7 +191,7 @@ def measure_servlet(work):
     sp.run(["javac", "--release", "17", "-cp", tomcat, "-d", work,
             bench / "BenchTomcatServer.java"], check=True)
     (work / "base/webapps").mkdir(parents=True)
-    expected = {"/ping": b"ok"}
+    expected = {"/ping": b"ok", "/io": b"ok"}
     serve(work, "tomcat", [java, "-cp", f"{work}:{tomcat}:{annotations}",
           "BenchTomcatServer", work / "base", app], expected)
     for name, args in commands(work, wasm, True):

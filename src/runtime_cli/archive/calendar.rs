@@ -128,12 +128,22 @@ pub(super) fn link<T: 'static>(
               kind: i32,
               time: i64|
               -> Result<Handle> {
-            let symbols = calendar_symbols(&mut caller, runtime, location, release)?;
+            let parts = location.as_ref()
+                .map(|value| locale::decimal_locale(&mut caller, value))
+                .transpose()?
+                .unwrap_or_else(|| locale::default_format_locale(runtime(caller.data_mut()), true));
+            let symbols = date_format::symbols(release, &parts);
             let zone = legacy_time_zone::state(&caller, &zone)?;
-            ExternRef::new(
-                &mut caller,
-                Mutex::new(Calendar::new(zone, symbols, kind, time)),
-            )
+            let mut calendar = Calendar::new(zone, symbols, kind, time);
+            if kind == abi::FACTORY {
+                let extension = location.as_ref()
+                    .map(|value| locale::calendar_type(&mut caller, value))
+                    .transpose()?.flatten();
+                if extension.as_deref().map_or(parts[0] == "th" && parts[2] == "TH", |ca| ca == "buddhist") {
+                    calendar.kind = abi::builder::BUDDHIST;
+                }
+            }
+            ExternRef::new(&mut caller, Mutex::new(calendar))
         },
     )?;
     linker.func_wrap(
@@ -211,19 +221,6 @@ pub(super) fn link<T: 'static>(
         },
     )?;
     Ok(())
-}
-
-fn calendar_symbols<T>(
-    caller: &mut Caller<'_, T>,
-    runtime: fn(&mut T) -> &mut Runtime,
-    location: Option<Rooted<StructRef>>,
-    release: i32,
-) -> Result<&'static date_format::Symbols> {
-    let location = location
-        .map(|value| locale::decimal_locale(caller, &value))
-        .transpose()?
-        .unwrap_or_else(|| locale::default_format_locale(runtime(caller.data_mut()), true));
-    Ok(date_format::symbols(release, &location))
 }
 
 fn state<'a, T>(caller: &'a Caller<'_, T>, handle: &Handle) -> Result<&'a Mutex<Calendar>> {
@@ -332,6 +329,7 @@ impl Calendar {
 
     fn operation(&mut self, op: i32, field: i32, value: i64) -> CalendarResult<i64> {
         match op {
+            abi::KIND => return Ok(i64::from(self.kind)),
             abi::COMPLETE => self.complete()?,
             abi::COMPUTE_TIME => {
                 self.invalidate();
@@ -480,6 +478,11 @@ impl Calendar {
             abi::LEAST_MAXIMUM => LEAST_MAXIMUM[field],
             _ => MINIMUM[field],
         };
+        if self.kind == abi::builder::BUDDHIST && field == YEAR
+            && matches!(op, abi::MAXIMUM | abi::LEAST_MAXIMUM | abi::ACTUAL_MAXIMUM)
+        {
+            return Ok(value + 543);
+        }
         Ok(value)
     }
 

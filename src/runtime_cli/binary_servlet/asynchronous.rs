@@ -220,14 +220,27 @@ impl Pending {
         let notify_write = active && self.0.notify_write();
         let nonblocking = self.0.write_listener.is_some();
         let deadline = cycle.deadline.filter(|_| active);
-        tokio::select! {
+        let start = crate::runtime_cli::compute::TRACE.then(std::time::Instant::now);
+        let wake = tokio::select! {
             event = self.0.delivery.wait_output(nonblocking, notify_write) => match event {
                 OutputEvent::Writable | OutputEvent::Drained => Wake::Output,
                 OutputEvent::Disconnected => Wake::Disconnected,
             },
             _ = wait_deadline(deadline) => Wake::Timeout,
             _ = self.0.request_body.wait_for_read(), if active => Wake::Read,
+        };
+        if let Some(start) = start {
+            let event = match wake {
+                Wake::Read => "read",
+                Wake::Output => "output",
+                Wake::Timeout => "timeout",
+                Wake::Disconnected => "disconnect",
+                Wake::Ready => "ready",
+            };
+            eprintln!("unjw servlet token={} event={event} io_wait_us={}",
+                self.0.token, start.elapsed().as_micros());
         }
+        wake
     }
 }
 

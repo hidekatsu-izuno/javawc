@@ -886,6 +886,14 @@ fn write<R: Read + Seek>(
         }
     }
     code.push(W::If(BlockType::Empty));
+    if !options {
+        // Keep the convenience path in sync with PNG writer SPI selection.
+        field(image, 2, 0, code);
+        code.extend([
+            W::I32Const(crate::wasm::archive_runtime::image_storage::CMYK8),
+            W::I32Eq, W::If(BlockType::Empty), W::I32Const(0), W::Return, W::End,
+        ]);
+    }
     field(image, 3, 0, code);
     code.extend([
         cast(linker.classes.load("[I")?),

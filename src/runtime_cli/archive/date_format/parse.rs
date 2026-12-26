@@ -177,8 +177,13 @@ impl Parser<'_> {
                 }
                 Part::Field(letter, count) => (*letter, *count),
             };
-            let adjacent = matches!(program.parts.get(index + 1), Some(Part::Field(next, width))
-                if numeric(*next, *width));
+            // A quoted digit also starts a numeric run. Do not let the
+            // preceding field consume the literal that follows it.
+            let adjacent = match program.parts.get(index + 1) {
+                Some(Part::Field(next, width)) => numeric(*next, *width),
+                Some(Part::Literal(text)) => text.first().is_some_and(|&u| digit(u, 10).is_some()),
+                None => false,
+            };
             self.parse_field(letter, count, adjacent, standalone, symbols, custom.as_ref())?;
         }
         Ok(())

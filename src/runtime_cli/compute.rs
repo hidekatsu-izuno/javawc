@@ -51,14 +51,31 @@ struct Usage {
 }
 
 #[cfg(target_os = "linux")]
+fn process_cpu() -> Duration {
+    use rustix::time::{ClockId, clock_gettime};
+    let time = clock_gettime(ClockId::ProcessCPUTime);
+    Duration::new(time.tv_sec as u64, time.tv_nsec as u32)
+}
+
+pub(super) fn transfer<R>(kind: &str, bytes: usize, copy: impl FnOnce() -> R) -> R {
+    let start = TRACE.then(Instant::now);
+    let result = copy();
+    if let Some(start) = start {
+        eprintln!(
+            "unjw transfer kind={kind} bytes={bytes} transfer_us={}",
+            start.elapsed().as_micros()
+        );
+    }
+    result
+}
+
+#[cfg(target_os = "linux")]
 impl Usage {
     // Count only CPUs in our affinity mask, including sparse masks.
     fn sample() -> Option<Self> {
         let set = rustix::thread::sched_getaffinity(None).ok()?;
-        use rustix::time::{ClockId, clock_gettime};
-        let time = clock_gettime(ClockId::ProcessCPUTime);
         let mut sum = Self {
-            process: Duration::new(time.tv_sec as u64, time.tv_nsec as u32),
+            process: process_cpu(),
             wall: Instant::now(),
             idle: 0,
             total: 0,
@@ -131,6 +148,13 @@ impl Executor {
                 } else if let Some(free) = new.available(old, active) {
                     capacity = capacity.min(free);
                 }
+            }
+            if *TRACE && let (Some(a), Some(b)) = (self.previous, sample) {
+                eprintln!(
+                    "unjw usage interval_us={} process_cpu_us={}",
+                    b.wall.saturating_duration_since(a.wall).as_micros(),
+                    b.process.saturating_sub(a.process).as_micros()
+                );
             }
             self.previous = sample;
             let available = capacity;
@@ -309,7 +333,9 @@ pub(super) fn can_submit() -> bool {
     if LIMIT.load(Ordering::Relaxed) < 2 || DETACHED.load(Ordering::Acquire) {
         return false;
     }
-    let Ok(mut executor) = EXECUTOR.try_lock() else { return false };
+    let Ok(mut executor) = EXECUTOR.try_lock() else {
+        return false;
+    };
     executor.refresh(Instant::now());
     executor.capacity >= 2
 }

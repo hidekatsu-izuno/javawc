@@ -111,6 +111,8 @@ pub mod image_storage {
     pub const GRAY_INDEXED: i32 = 18;
     // TYPE_CUSTOM, packed K:C:M:Y. The high byte is black, not alpha.
     pub const CMYK8: i32 = 19;
+    // Packed ARGB with a single alpha bit at position 24.
+    pub const BITMASK: i32 = 20;
     // ComponentColorModel destinations, with optional trailing alpha.
     pub const RGB8: i32 = 21;
     pub const LINEAR8: i32 = 23;

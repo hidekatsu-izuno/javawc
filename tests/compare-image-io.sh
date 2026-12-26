@@ -17,6 +17,15 @@ elif [[ ${1:-} == --png-metadata ]]; then
 elif [[ ${1:-} == --passes ]]; then
     shift
     probe=ImagePngPassProbe
+elif [[ ${1:-} == --png-spi ]]; then
+    shift
+    probe=ImagePngWriterSpiProbe
+elif [[ ${1:-} == --png-components ]]; then
+    shift
+    probe=ImagePngComponentsProbe
+elif [[ ${1:-} == --png-associated ]]; then
+    shift
+    probe=ImagePngAssociatedProbe
 elif [[ ${1:-} == --bands ]]; then
     shift
     probe=ImagePngBandsProbe
@@ -34,6 +43,9 @@ elif [[ ${1:-} == --resource ]]; then
 fi
 if (( $# == 0 )); then set -- "${UNJW_REFERENCE_JAVA:-java}"; fi
 sources=("tests/fixtures/$probe.java")
+if [[ $probe == ImagePngComponentsProbe ]]; then
+    sources+=(tests/fixtures/ImagePngAssociatedProbe.java tests/fixtures/ImageJpegCmykProbe.java)
+fi
 if [[ $probe == ImagePngMetadataProbe ]]; then sources+=(tests/fixtures/ImagePngWideProbe.java); fi
 javac --release 8 -Xlint:-options -d "$work/classes" "${sources[@]}"
 jar cfe "$work/app.jar" "$probe" -C "$work/classes" .
@@ -59,7 +71,7 @@ for java in "$@"; do
         echo "PASS $probe (Java $version, including incompatible transparency)"
         continue
     fi
-    if [[ $probe == ImagePngTextProbe || $probe == ImagePngBandsProbe || $probe == ImageIoResourceProbe || $probe == ImageIoCacheProbe ]]; then
+    if [[ $probe == ImagePngWriterSpiProbe || $probe == ImagePngTextProbe || $probe == ImagePngBandsProbe || $probe == ImageIoResourceProbe || $probe == ImageIoCacheProbe ]]; then
         echo "PASS $probe (Java $version)"
         continue
     fi
@@ -70,7 +82,8 @@ for java in "$@"; do
         echo "PASS $probe (Java $version)"
         continue
     fi
-    if [[ $probe == GrayPngWriterProbe || $probe == ImagePngPassProbe ]]; then
+    if [[ $probe == GrayPngWriterProbe || $probe == ImagePngPassProbe ||
+          $probe == ImagePngComponentsProbe || $probe == ImagePngAssociatedProbe ]]; then
         (cd "$runtime"; "$java" -Djava.awt.headless=true -jar "$work/app.jar" check) >"$work/actual"
         diff -u "$work/expected" "$work/actual"
         "$cli" run --allow-dir "$ref::." "$work/app.wasm" -- check >"$work/actual"

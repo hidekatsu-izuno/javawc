@@ -1,7 +1,7 @@
 //! PNG source-band selection operates on raster samples before color conversion.
 use super::*;
 use unjw::wasm::archive_runtime::image_storage::{
-    GRAY_ALPHA8, GRAY_ALPHA16, GRAY_AUX8, GRAY_ALPHA_PRE8, GRAY_AUX16, GRAY_ALPHA_PRE16, GRAY_INDEXED, GRAY2, GRAY4,
+    BITMASK, GRAY_ALPHA8, GRAY_ALPHA16, GRAY_AUX8, GRAY_ALPHA_PRE8, GRAY_AUX16, GRAY_ALPHA_PRE16, GRAY_INDEXED, GRAY2, GRAY4,
 };
 
 pub(super) struct Selection {
@@ -49,7 +49,11 @@ impl Selection {
             10..=15 | GRAY_INDEXED => return Err(-2),
             _ => {}
         }
-        let layout = wide_channels(kind).unwrap_or_else(|| channels(kind));
+        let layout = if kind == BITMASK {
+            &[(16, 255), (8, 255), (0, 255), (24, 1)][..]
+        } else {
+            wide_channels(kind).unwrap_or_else(|| channels(kind))
+        };
         let count = indices.len();
         if count == 0 {
             return Err(-3);
@@ -90,26 +94,30 @@ impl Selection {
         for (v, &(shift, mask)) in values.iter_mut().zip(&self.channels[..self.count]) {
             *v = (pixel as u32 >> shift) & mask;
         }
-        if self.kind == GRAY_ALPHA16 {
+        // The selected child raster treats its last component as alpha.
+        // A single selected band is already the raw output. Java narrows
+        // float to signed int before storing the low 8 or 16 bits.
+        if matches!(self.kind, 3 | 7 | GRAY_ALPHA_PRE8 | GRAY_ALPHA_PRE16) && self.count > 1 {
+            let alpha = values[self.count - 1];
+            if alpha != 0 {
+                let max = if self.kind == GRAY_ALPHA_PRE16 { 65535 } else { 255 };
+                let inv = 1.0f32 / (alpha as f32 * (1.0 / max as f32));
+                for v in &mut values[..self.count - 1] {
+                    *v = (*v as f32 * inv + 0.5) as i32 as u32 & max;
+                }
+            }
+        }
+        if matches!(self.kind, GRAY_ALPHA16 | GRAY_ALPHA_PRE16) {
             let start = col * self.count * 2;
             for (pair, v) in row[start..].chunks_exact_mut(2).zip(&values[..self.count]) {
                 pair.copy_from_slice(&(*v as u16).to_be_bytes());
             }
             return true;
         }
-        // OpenJDK unpremultiplies the selected child raster using its last component.
-        if matches!(self.kind, 3 | 7) {
-            let alpha = values[self.count - 1];
-            if alpha != 0 {
-                let inv = 1.0f32 / (alpha as f32 * (1.0 / 255.0));
-                for v in &mut values[..self.count - 1] {
-                    *v = (*v as f32 * inv + 0.5) as u32 & 255;
-                }
-            }
-        }
         for (i, &value) in values[..self.count].iter().enumerate() {
             // The scale table is indexed by output position, even for a reordered 565 raster.
             let max = match self.kind {
+                BITMASK if i == 3 => 1,
                 8 if i == 1 => 63,
                 8 | 9 => 31,
                 _ => 255,

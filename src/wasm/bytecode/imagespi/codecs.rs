@@ -243,7 +243,7 @@ pub(super) fn emit<R: Read + Seek>(
         "isFormatLossless" => c.push(W::I32Const(i32::from(f.key != "jpeg"))),
         "canEncodeImage" => {
             c.push(W::I32Const(1));
-            desktop::can_encode(f.key, 1, l, c)?;
+            return desktop::can_encode(f.key, 1, l, c);
         }
         "canDecodeInput" => {
             let input = api("javax/imageio/stream/ImageInputStream");

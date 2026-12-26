@@ -12,12 +12,10 @@ struct Cursor {
     begin: i32,
     position: usize,
     offset: usize,
-    reverse_marker: bool,
 }
 
 impl Cursor {
     fn seek(&mut self, offset: usize) {
-        self.reverse_marker = false;
         self.position = if offset == 0 {
             0
         } else {
@@ -31,11 +29,6 @@ impl Cursor {
             self.orders = collation::ordered_offsets(&self.table, &self.source, mode);
             self.mode = mode;
             self.seek(self.offset);
-        }
-        if self.reverse_marker && matches!(operation, op::NEXT | op::PREVIOUS) {
-            self.reverse_marker = false;
-            // OpenJDK shifts the pending UNMAPPEDCHARVALUE left by 16.
-            return 0;
         }
         let mask = match strength {
             0 => 0xffff0000,
@@ -67,18 +60,6 @@ impl Cursor {
                         start -= 1;
                     }
                     self.offset = start.checked_sub(1).map_or(0, |i| self.orders[i].1);
-                    // Backward traversal emits an unmapped scalar followed by
-                    // a marker, unlike the forward UTF-16 weight sequence.
-                    if self.orders[start].0 == 0x7fff0000 && start < self.position {
-                        let high = self.orders[start + 1].0 >> 16;
-                        let low = self.orders[self.position].0 >> 16;
-                        self.position = start;
-                        self.reverse_marker = true;
-                        if (0xd800..=0xdbff).contains(&high) && (0xdc00..=0xdfff).contains(&low) {
-                            return (0x10000 + ((high - 0xd800) << 10) + (low - 0xdc00)) as i32;
-                        }
-                        return high as i32;
-                    }
                 }
                 (weight & mask) as i32
             }
@@ -133,7 +114,6 @@ pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
                 begin,
                 position: 0,
                 offset: 0,
-                reverse_marker: false,
             }),
         )
     };

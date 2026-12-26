@@ -321,6 +321,23 @@ fn encode<T>(
     palette: Option<GuestArray>,
     text: Option<Rooted<ExternRef>>,
 ) -> Result<(GuestArray, i32)> {
+    use unjw::wasm::archive_runtime::image_storage::{BITMASK, RGB8, XYZ_ALPHA8};
+    // Use the equivalent packed sample layout for PNG only. The source
+    // raster and TIFF ExtraSamples metadata remain unchanged.
+    let (kind, implicit_bands) = match kind {
+        // The auxiliary sample becomes unassociated alpha.
+        GRAY_AUX8 => (GRAY_ALPHA8, 0),
+        GRAY_AUX16 => (GRAY_ALPHA16, 0),
+        // These need unpremultiplication even without setSourceBands.
+        GRAY_ALPHA_PRE8 | GRAY_ALPHA_PRE16 => (kind, 2),
+        // OpenJDK copies the raw components without an sRGB conversion.
+        // The fourth CMYK sample therefore occupies the PNG alpha channel.
+        CMYK8 => (6, 4),
+        BITMASK => (kind, 4),
+        RGB8..=XYZ_ALPHA8 if (kind - RGB8) & 1 == 0 => (5, 3),
+        RGB8..=XYZ_ALPHA8 => (6, 4),
+        _ => (kind, 0),
+    };
     let mut selection = None;
     if let Some(opts) = options
         && opts.len(&c)? >= 18
@@ -337,19 +354,22 @@ fn encode<T>(
         };
     }
     let wide = png_bands::wide_channels(kind);
-    if let Some(layout) = wide && selection.is_none() {
-        selection = png_bands::Selection::new(kind, &[0, 1, 2, 3][..layout.len()])
-            .expect("identity selection");
+    if selection.is_none() {
+        let count = wide.map_or(implicit_bands, |layout| layout.len());
+        if count != 0 {
+            selection = png_bands::Selection::new(kind, &[0, 1, 2, 3][..count])
+                .expect("identity selection");
+        }
     }
     let words = if wide.is_some() { 2 } else { 1 };
     let depth = match kind {
         _ if wide.is_some() => png::BitDepth::Sixteen,
-        1..=9 if selection.is_some() => png::BitDepth::Eight,
+        1..=9 | BITMASK if selection.is_some() => png::BitDepth::Eight,
         12 => png::BitDepth::One,
         GRAY2 => png::BitDepth::Two,
         GRAY4 => png::BitDepth::Four,
-        10 | 13 | GRAY_INDEXED | GRAY_ALPHA8 => png::BitDepth::Eight,
-        11 | GRAY_ALPHA16 => png::BitDepth::Sixteen,
+        10 | 13 | GRAY_INDEXED | GRAY_ALPHA8 | GRAY_ALPHA_PRE8 => png::BitDepth::Eight,
+        11 | GRAY_ALPHA16 | GRAY_ALPHA_PRE16 => png::BitDepth::Sixteen,
         _ => return Ok((template, -1)),
     };
     if !valid_size(width, height)

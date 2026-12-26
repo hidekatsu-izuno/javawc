@@ -224,6 +224,16 @@ fn advance<R: Read + Seek>(
             W::I32Eq,
         ])
     });
+    // The stream handles its own empty-match advancement.
+    code.extend([
+        W::LocalGet(SOURCE_LOCAL),
+        cast(scanner),
+        W::RefNull(NULL_REF),
+        W::StructSet {
+            struct_type_index: scanner,
+            field_index: EMPTY_HORIZON,
+        },
+    ]);
     // Match results belong to the stream and must not replace Scanner.match().
     code.extend([
         W::LocalGet(SOURCE_LOCAL),

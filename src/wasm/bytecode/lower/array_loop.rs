@@ -632,7 +632,7 @@ impl IntLoop {
         } else {
             2
         };
-        let operands = code.len();
+        // Keep guard branches outside both result-producing paths.
         for param in 0..arrays {
             if self.count.is_some() || param != 0 {
                 code.extend([
@@ -642,6 +642,9 @@ impl IntLoop {
                     W::BrIf(0),
                 ]);
             }
+        }
+        let operands = code.len();
+        for param in 0..arrays {
             code.extend([W::LocalGet(param), W::RefCastNonNull(heap)]);
         }
         code.push(W::LocalGet(count));

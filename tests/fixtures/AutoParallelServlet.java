@@ -18,14 +18,26 @@ public class AutoParallelServlet extends HttpServlet {
         return answer;
     }
 
+    private static final class Counter {
+        int calls;
+    }
+
     @Override
     protected void doGet(HttpServletRequest request, HttpServletResponse response) throws IOException {
         HttpSession session = request.getSession();
-        Integer previous = (Integer) session.getAttribute("calls");
-        int count = previous == null ? 1 : previous + 1;
-        session.setAttribute("calls", count);
+        Counter counter = (Counter) session.getAttribute("calls");
+        if (counter == null) {
+            counter = new Counter();
+            session.setAttribute("calls", counter);
+            session.setAttribute("alias", counter);
+        }
+        int count;
+        synchronized (counter) {
+            count = ++counter.calls;
+        }
         String answer = checked();
-        if (request.isAsyncStarted() || request.getSession() != session)
+        if (request.isAsyncStarted() || request.getSession() != session
+                || session.getAttribute("alias") != counter)
             throw new AssertionError("wrong exchange after computation");
         response.getWriter().write(answer + "/" + count);
     }

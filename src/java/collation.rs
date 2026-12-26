@@ -220,94 +220,27 @@ fn sign(order: Ordering) -> i32 {
     }
 }
 
-// This follows RuleBasedCollator.compare. Ignorable elements have to be
-// aligned before inspecting secondary and tertiary weights.
+// Compare the most significant level lazily. For primary ties use the
+// same level ordering as CollationKey, including ignorable elements and
+// French secondary weights which cannot be compared pairwise.
 pub fn compare(table: &Table, left: &[u16], right: &[u16], strength: i32, mode: i32) -> i32 {
     if left == right {
         return 0;
     }
     let left = normalize(left, mode);
     let right = normalize(right, mode);
-    let mut left_orders = elements(table, &left, strength).peekable();
-    let mut right_orders = elements(table, &right, strength).peekable();
-    let mut result = 0;
-    let mut check_secondary = strength >= SECONDARY;
-    let mut check_tertiary = strength >= TERTIARY;
-    while let (Some(&x), Some(&y)) = (left_orders.peek(), right_orders.peek()) {
-        let px = primary(x);
-        let py = primary(y);
-        if x == y {
-            if table.french && px != 0 && !check_secondary {
-                check_secondary = strength >= SECONDARY;
-                check_tertiary = false;
-            }
-        } else if px != py {
-            match (x, y, px, py) {
-                (0, _, _, _) => {
-                    left_orders.next();
-                }
-                (_, 0, _, _) => {
-                    right_orders.next();
-                }
-                (_, _, 0, _) => {
-                    if check_secondary {
-                        result = 1;
-                        check_secondary = false;
-                    }
-                    left_orders.next();
-                }
-                (_, _, _, 0) => {
-                    if check_secondary {
-                        result = -1;
-                        check_secondary = false;
-                    }
-                    right_orders.next();
-                }
-                _ => return sign(px.cmp(&py)),
-            }
-            continue;
-        } else if check_secondary {
-            let secondary_result = secondary(x).cmp(&secondary(y));
-            if secondary_result != Ordering::Equal {
-                result = sign(secondary_result);
-                check_secondary = false;
-            } else if check_tertiary {
-                let tertiary_result = tertiary(x).cmp(&tertiary(y));
-                if tertiary_result != Ordering::Equal {
-                    result = sign(tertiary_result);
-                    check_tertiary = false;
-                }
-            }
-        }
-        left_orders.next();
-        right_orders.next();
-    }
-    let (remaining, difference) = if left_orders.peek().is_some() {
-        (left_orders, 1)
-    } else {
-        (right_orders, -1)
+    let primaries = |order| {
+        let weight = primary(order);
+        (weight != 0).then_some(weight.wrapping_add(1))
     };
-    for order in remaining {
-        if primary(order) != 0 {
-            return difference;
-        }
-        if check_secondary && secondary(order) != 0 {
-            result = difference;
-            check_secondary = false;
-        }
+    let order = elements(table, &left, PRIMARY)
+        .filter_map(primaries)
+        .cmp(elements(table, &right, PRIMARY).filter_map(primaries));
+    if order != Ordering::Equal || strength == PRIMARY {
+        return sign(order);
     }
-    if result == 0 && strength == IDENTICAL {
-        utf16_compare(&left, &right)
-    } else {
-        result
-    }
-}
-
-fn utf16_compare(left: &[u16], right: &[u16]) -> i32 {
-    left.iter()
-        .zip(right)
-        .find_map(|(&a, &b)| (a != b).then_some(i32::from(a) - i32::from(b)))
-        .unwrap_or_else(|| left.len() as i32 - right.len() as i32)
+    // Both inputs are normalized already.
+    sign(key(table, &left, strength, 0).cmp(&key(table, &right, strength, 0)))
 }
 
 pub fn key(table: &Table, text: &[u16], strength: i32, mode: i32) -> Vec<u16> {

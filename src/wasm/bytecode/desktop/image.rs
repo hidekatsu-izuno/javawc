@@ -89,7 +89,7 @@ const SET_COLOR: &str = "(III)V";
 const SET_COLORS: &str = "(IIII[III)V";
 // BufferedImageGraphicsConfig uses a 25-bit DirectColorModel for BITMASK.
 // This storage code is private. BufferedImage.getType() returns TYPE_CUSTOM.
-pub(super) const BITMASK: i32 = 20;
+pub(super) const BITMASK: i32 = storage::BITMASK;
 use crate::wasm::archive_runtime::image_storage as storage;
 const PACKED_RGB: i32 = 1;
 const PACKED_ARGB: i32 = 2;

@@ -408,11 +408,13 @@ impl Callback {
         java::make(self.class, code);
         code.extend([
             W::End,
+            W::LocalTee(self.io_error),
             W::LocalGet(self.flags),
             W::LocalGet(self.width),
             W::LocalGet(self.precision),
             W::Call(callback),
         ]);
+        java::copy_io_error(self.class, self.io_error, code);
         java::finish_io(self.class, self.io_error, false, linker, code);
         code.extend([W::Br(2), W::End, W::End]);
         Ok(())

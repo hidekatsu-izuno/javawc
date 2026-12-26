@@ -82,7 +82,9 @@ fn run<T, const TIMED: bool>(
         },
     )??
     .map_or(Ok(ticket.min(0)), |output| {
-        dst.copy_i32_range_from_slice(&mut caller, start, &output)?;
+        compute::transfer("out", len * 4, || {
+            dst.copy_i32_range_from_slice(&mut caller, start, &output)
+        })?;
         Ok(ticket.max(1))
     })
 }
@@ -238,9 +240,13 @@ fn map<T, const TIMED: bool>(
                 return Ok(0);
             }
             data.resize(len, 0);
-            src.copy_i32_range_to_slice(&mut caller, 0, &mut data)?;
+            compute::transfer("in", len * 4, || {
+                src.copy_i32_range_to_slice(&mut caller, 0, &mut data)
+            })?;
             transform(pool, n, &mut data, scale, bias);
-            dst.copy_i32_range_from_slice(&mut caller, 0, &data)?;
+            compute::transfer("out", len * 4, || {
+                dst.copy_i32_range_from_slice(&mut caller, 0, &data)
+            })?;
             Ok(1)
         },
     )
@@ -296,11 +302,15 @@ fn matrix<T, const TIMED: bool>(
             storage.resize(3 * len, 0.0);
             let (left, rest) = storage.split_at_mut(len);
             let (right, out) = rest.split_at_mut(len);
-            a.copy_f64_range_to_slice(&mut caller, 0, left)?;
-            b.copy_f64_range_to_slice(&mut caller, 0, right)?;
-            c.copy_f64_range_to_slice(&mut caller, 0, out)?;
+            compute::transfer("in", len * 24, || {
+                a.copy_f64_range_to_slice(&mut caller, 0, left)?;
+                b.copy_f64_range_to_slice(&mut caller, 0, right)?;
+                c.copy_f64_range_to_slice(&mut caller, 0, out)
+            })?;
             product(pool, lanes, n, left, right, out);
-            c.copy_f64_range_from_slice(&mut caller, 0, out)?;
+            compute::transfer("out", len * 8, || {
+                c.copy_f64_range_from_slice(&mut caller, 0, out)
+            })?;
             Ok(1)
         },
     )
