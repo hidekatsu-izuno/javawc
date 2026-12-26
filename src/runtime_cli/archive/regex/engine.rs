@@ -895,7 +895,19 @@ impl Context<'_> {
                 &mut ends.hit,
             ),
             Atom::Composed(_) => unreachable!(),
-            Atom::Rune(set) => set.contains(point, self.case).then_some(position + width),
+            Atom::Rune(set) => {
+                let matched = set.contains(point, self.case);
+                if position + 1 == self.bounds.to && (0xd800..=0xdbff).contains(&point) {
+                    // A following low surrogate replaces this standalone unit with
+                    // one of 1024 code points. Only flag a change in membership.
+                    let base = 0x10000 + ((point - 0xd800) << 10);
+                    if (base..base + 1024).any(|cp| set.contains(cp, self.case) != matched) {
+                        ends.hit = true;
+                        ends.required |= matched;
+                    }
+                }
+                matched.then_some(position + width)
+            }
             Atom::Dot(flags) => (*flags & abi::DOTALL != 0
                 || !parse::line_terminator(point, *flags))
             .then_some(position + width),
@@ -933,6 +945,7 @@ impl Context<'_> {
             Anchor::LastEnd => position == self.bounds.previous,
             Anchor::End => {
                 ends.hit |= at_end;
+                ends.required |= at_end;
                 at_end
             }
             Anchor::LineStart => {

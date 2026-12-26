@@ -6036,7 +6036,9 @@ JPEG の浮動小数点変換表 `D2B0`（`mpet`）を追加した。RGB 3 成�
 
 **✅ PNG の読込バンド選択（版差維持で方針確定）**　`ImageReadParam.setSourceBands` と `setDestinationBands` で成分の順序を指定できる。順次読込と Adam7 のいずれも行単位で復号し、既存の画像では部分画像の開始位置と行間隔に従って選択した成分だけを更新する。未選択の成分や未読パスの画素を保持し、全画面分の中間配列を省く。[バンド指定の比較](../tests/fixtures/ImagePngReadBandsProbe.java)（`tests/compare-image-readers.sh --bands`）で OpenJDK 8・11・17・21・25 と各 2,116 ケースの画像型、画素値のハッシュ、例外の型を照合した。RGB から赤だけを選ぶ場合は OpenJDK 8 が成功し、11・17・21・25 は内部の配列範囲エラーを `IIOException` に包む。方針として、現行どおり Java 8 は成功・Java 11 以降は `IIOException` として版差を維持する。
 
-**✅ PNG の書込バンド選択**　`ImageWriteParam.setSourceBands` の順序で元のラスターから成分を取り出し、指定された領域と間引きに従って順次または Adam7 で出力する。画像全体の `getRGB` と RGBA 中間配列を省く。RGB・RGBA などから 1 成分を選ぶとグレー、2 成分を選ぶとグレーとアルファになる。グレーとアルファが各 16 ビットの画像でも精度を保つ。[バンド指定の比較](../tests/fixtures/ImagePngBandsProbe.java)（`tests/compare-image-io.sh --bands`）は標準 13 型とグレー・アルファ 2 型を使い、部分画像の出力深度、色種別、インターレース、復号した全成分、無効な指定での例外を OpenJDK 8・11・17・21・25 と各 195 ケース照合した。
+**✅ PNG の書込バンド選択**　`ImageWriteParam.setSourceBands` の順序で元のラスターから成分を取り出し、指定された領域と間引きに従って順次または Adam7 で出力する。標準の配列では画像全体の `getRGB` と RGBA 中間配列を省く。独自の並びを持つ非乗算の 8 ビット sRGB は `getRGB` で成分順をそろえる。RGB・RGBA などから 1 成分を選ぶとグレー、2 成分を選ぶとグレーとアルファになる。グレーとアルファが各 16 ビットの画像でも精度を保つ。[バンド指定の比較](../tests/fixtures/ImagePngBandsProbe.java)（`tests/compare-image-io.sh --bands`）は標準 13 型とグレー・アルファ 2 型を使い、部分画像の出力深度、色種別、インターレース、復号した全成分、無効な指定での例外を OpenJDK 8・11・17・21・25 と各 195 ケース照合した。
+
+**PNG の成分と出力可否**　TIFF のグレーと補助サンプルを PNG に保存する場合は、`ExtraSamples=0` でも第 2 成分を透明度に使う。TIFF 読込時の色モデルは維持する。乗算済みグレーは元の精度で非乗算に戻す。[比較スクリプト](../tests/compare-image-io.sh) の `--png-associated` で 8・16 ビットの 44 ケースを OpenJDK 21・25 と相互に読み込んだ。`--png-spi` は成分数・精度とアルファの有無によるライター選択、`--png-components` は sRGB・線形 RGB・XYZ・ビットマスク・CMYK の出力を検査する。CMYK は自動選択では拒否し、PNG ライターを直接指定した場合は K を透明度に使う。
 
 **書き込み設定の反映**　[領域指定の比較](../tests/fixtures/ImageWriterRegionProbe.java) では、画像外まで広がる指定領域と元画像の交差を求め、開始位置をずらして間引く。PNG・BMP および Java 11 以降の TIFF の復号結果を元画像の該当画素と比較し、JPEG は品質 0.1 と 0.95 で出力サイズの大小を確認する。BMP は `setTopDown(true)` の場合に転送する行を逆順にして高さを負にする。ヘッダーの高さの符号と間引き後の画素を比較した。PNG・BMP・GIF・TIFF のパレット画像はラスターの色番号を直接取得する。色変換のためにゲストの `getRGB` を使う場合は元画像全体を取得し、ホストの RGBA バッファーには選択された画素のみを転送する。[残課題「画像コーデック」](#todo-images)。
 

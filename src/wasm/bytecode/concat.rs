@@ -20,6 +20,7 @@ use super::{
 };
 
 pub(super) mod pattern;
+mod integer;
 
 const FACTORY: &str = "java/lang/invoke/StringConcatFactory";
 const CONCAT: &str = "(Ljava/lang/invoke/MethodHandles$Lookup;Ljava/lang/String;Ljava/lang/invoke/MethodType;)Ljava/lang/invoke/CallSite;";
@@ -178,6 +179,13 @@ pub(super) fn compile<R: Read + Seek>(
         && runtime_pattern(class, site, arguments.len())?
     {
         let body = pattern::compile(arguments, site.arguments.len() - 1, resolve, string, linker)?;
+        return Ok((signature, body));
+    }
+    if resolve.is_none()
+        && (1..=4).contains(&arguments.len())
+        && arguments.iter().all(|a| matches!(a, Argument::Primitive(Primitive::Int)))
+        && let Some(body) = integer::compile(class, site, arguments.len() as u32, string, linker)?
+    {
         return Ok((signature, body));
     }
     let (parts, literal_length) = recipe(class, site, arguments.len(), resolve.is_some(), linker)?;

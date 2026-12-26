@@ -13,11 +13,15 @@ public class JmxExternalServer {
         void setCount(int count);
         int add(int delta);
     }
-    public static class Counter implements CounterMBean {
+    public static class Counter extends NotificationBroadcasterSupport implements CounterMBean {
         private int count;
         public int getCount() { return count; }
         public void setCount(int value) { count = value; }
-        public int add(int delta) { return count += delta; }
+        public int add(int delta) {
+            count += delta;
+            sendNotification(new Notification("counter.add", this, 1L, Integer.toString(count)));
+            return count;
+        }
     }
     public static void main(String[] args) throws Exception {
         RmiListServer directory = new RmiListServer(), endpoint = new RmiListServer();
@@ -35,6 +39,20 @@ public class JmxExternalServer {
         RMIJRMPServerImpl stub = new RMIJRMPServerImpl(0, null, endpoint, env);
         RMIConnectorServer server = new RMIConnectorServer(
                 new JMXServiceURL("service:jmx:rmi://127.0.0.1"), env, stub, beans);
+        // Deny a single operation on the server side after successful login.
+        MBeanServerForwarder guard = (MBeanServerForwarder) java.lang.reflect.Proxy.newProxyInstance(
+                JmxExternalServer.class.getClassLoader(), new Class<?>[]{MBeanServerForwarder.class},
+                (proxy, method, arguments) -> {
+                    if ("setMBeanServer".equals(method.getName())) return null;
+                    if ("getMBeanServer".equals(method.getName())) return beans;
+                    if ("unregisterMBean".equals(method.getName())) throw new SecurityException("denied");
+                    try {
+                        return method.invoke(beans, arguments);
+                    } catch (java.lang.reflect.InvocationTargetException ex) {
+                        throw ex.getCause();
+                    }
+                });
+        server.setMBeanServerForwarder(guard);
         server.start();
         registry.bind("jmxrmi", stub.toStub());
         System.out.println(directory.port);

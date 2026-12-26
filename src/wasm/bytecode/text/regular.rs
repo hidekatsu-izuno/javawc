@@ -6,6 +6,7 @@ use crate::wasm::archive_runtime::regex as abi;
 
 pub(super) const PATTERN_FIELDS: &[ValType] = &[EXTERN, PAYLOAD, ValType::I32, ValType::I32];
 mod names;
+pub(in crate::wasm::bytecode) mod straight;
 mod pipeline;
 const GROUP_MAP: &str = "()Ljava/util/Map;";
 pub(super) const ITERATOR_FIELDS: &[ValType] = pipeline::FIELDS;
@@ -539,6 +540,9 @@ fn step<R: Read + Seek>(
             W::End,
             W::End,
         ]);
+        if operation == abi::MATCHES {
+            straight::emit(class, pattern, string, chars, ints, linker, code);
+        }
         read(class, 0, PATTERN, code);
         code.extend([
             cast(pattern),
@@ -868,8 +872,13 @@ fn offsets<R: Read + Seek>(
     } else {
         code.push(W::RefNull(HeapType::Concrete(chars)));
     }
+    code.push(W::I32Const(kind));
+    if argument && kind == abi::GROUP && result != 2 {
+        // start(0) and end(0) retain the match position after usePattern,
+        // while group(0) still reads the cleared capture.
+        code.extend([W::I32Const(abi::WHOLE_MATCH), W::LocalGet(1), W::Select]);
+    }
     code.extend([
-        W::I32Const(kind),
         if argument && kind == abi::GROUP {
             W::LocalGet(1)
         } else {

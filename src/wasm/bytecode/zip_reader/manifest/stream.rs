@@ -195,7 +195,21 @@ pub(super) fn write<R: Read + Seek>(
             code.extend([W::Drop, W::End]);
         }
     }
+    // Supply a version only on output, leaving the caller's attributes intact.
     code.extend([
+        W::LocalGet(VERSION_VALUE),
+        W::RefIsNull,
+        W::If(BlockType::Empty),
+        W::LocalGet(ATTR),
+        W::Call(virtual_call(ATTRIBUTES, "isEmpty", "()Z", linker)?),
+        W::I32Eqz,
+        W::If(BlockType::Empty),
+        W::Call(concat::word(VERSION_HEADER, linker)),
+        W::LocalSet(VERSION_KEY),
+        W::Call(concat::word("1.0", linker)),
+        W::LocalSet(VERSION_VALUE),
+        W::End,
+        W::End,
         W::LocalGet(VERSION_VALUE),
         W::RefIsNull,
         W::I32Eqz,

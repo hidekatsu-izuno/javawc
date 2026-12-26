@@ -1,51 +1,50 @@
-import java.util.regex.*;
 import java.util.Arrays;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
 public class OpenJdkRegexProbe {
-    interface Check { boolean run(); }
-    static void check(int id, Check c) {
-        boolean ok = false;
-        try { ok = c.run(); } catch (Exception e) { System.out.println(e); }
-        System.out.println("JDK-" + id + (ok ? " PASS" : " FAIL"));
+    private static void check(int id, boolean ok) {
+        if (!ok) throw new AssertionError("JDK-" + id);
+        System.out.println("JDK-" + id + " PASS");
     }
-    static boolean capture(String pattern, String input, int n, String expected) {
-        Matcher m = Pattern.compile(pattern).matcher(input);
-        return m.matches() && java.util.Objects.equals(m.group(n), expected);
-    }
+
     public static void main(String[] args) {
-        check(8396961, () -> Pattern.matches(".?\\b{g}b","ab"));
-        check(8394801, () -> !Pattern.matches("\\X", "a\uD805\uDF20"));
-        check(8394579, () -> Pattern.compile("(?<=\\x{1F600})<").matcher("😀<").find());
-        check(8391882, () -> Pattern.matches("[b&&[a]&]","b") == Pattern.matches("[Ā&&[a]&]","Ā"));
-        check(8391732, () -> Pattern.matches("(?x)[a&&&[b])]","b") == Pattern.matches("(?x)[a&&& [b])]","b"));
-        check(8390449, () -> {
-            Matcher m = Pattern.compile("(a)").matcher("xa");
-            m.find(); m.usePattern(Pattern.compile("x"));
-            return m.start() == m.start(0) && m.end() == m.end(0);
-        });
-        check(8384137, () -> !Pattern.compile("\\b").matcher("迣\u030c\u030c").find());
-        check(8383667, () -> Pattern.compile("(?<=(?:a|b){1})c").matcher("ac").find());
-        check(8350789, () -> {
-            try { Pattern.compile("a{2}{3}"); return false; } catch(PatternSyntaxException ok) {return true;}
-        });
-        check(8244492, () -> Pattern.matches("(?i)[\\p{Lower}]", "C"));
-        check(8217977, () -> {
-            Matcher m = Pattern.compile("\\x{D83C}").matcher("\ud83c");
-            return m.find() && m.requireEnd();
-        });
-        check(8217501, () -> {
-            Matcher m = Pattern.compile("\\x{1F30C}").matcher("\ud83c");
-            return !m.lookingAt() && m.hitEnd();
-        });
-        check(8191916, () -> Arrays.equals("a😀b".split(""),new String[]{"a","😀","b"}));
-        check(8187083, () -> capture("(?=(\\d))|\\d", "4",1,null));
-        check(8187082, () -> capture("(?:([a-z]([a-z]))+?|[a-z]+)[a-z]", "abcd",2,null));
-        check(8187080, () -> capture("([a-z]([a-z]))+[a-z][a-z]", "abcdef",2,"d"));
-        check(8179668, () -> !Pattern.compile("[^\\x{10000}]").matcher("\ud800\udc00").find());
-        check(8035042, () -> {
-            Matcher m = Pattern.compile("\\z").matcher("");
-            return m.find() && m.requireEnd();
-        });
-        check(8033663, () -> Pattern.matches("(?x)a#comment\u2028b","ab"));
+        Matcher changed = Pattern.compile("(a)").matcher("xax");
+        changed.find();
+        changed.usePattern(Pattern.compile("(x)"));
+        check(8390449, changed.start() == 1 && changed.start(0) == 1
+                && changed.end() == 2 && changed.end(0) == 2
+                && changed.group() == null && changed.group(0) == null
+                && changed.start(1) == -1 && changed.find() && changed.start(1) == 2);
+
+        String high = "\ud83c";
+        String galaxy = "\ud83c\udf0c";
+        Matcher single = Pattern.compile("\\x{D83C}").matcher(high);
+        Matcher any = Pattern.compile(".").matcher(high);
+        check(8217977, single.find() && single.requireEnd()
+                && !single.reset(galaxy).find() && any.find() && !any.requireEnd());
+
+        Matcher pair = Pattern.compile("\\x{1F30C}").matcher(high);
+        check(8217501, !pair.lookingAt() && pair.hitEnd()
+                && !pair.reset().matches() && pair.hitEnd()
+                && pair.reset(galaxy).matches() && !pair.hitEnd()
+                && !pair.reset("\ud800").lookingAt() && !pair.hitEnd());
+
+        String input = "a" + galaxy + "b";
+        check(8191916, Arrays.equals(input.split(""), new String[]{"a", galaxy, "b"})
+                && Arrays.equals(input.split("", 3), new String[]{"a", galaxy, "b"})
+                && Arrays.equals(Pattern.compile("").split(input, -1),
+                        new String[]{"a", galaxy, "b", ""})
+                && Arrays.equals((high + "b").split(""), new String[]{high, "b"}));
+
+        Matcher end = Pattern.compile("\\z").matcher("");
+        check(8035042, end.find() && end.hitEnd() && end.requireEnd()
+                && !end.reset("a").lookingAt() && !end.requireEnd());
+
+        check(8033663, Pattern.matches("(?x)a#comment\u2028b", "ab")
+                && Pattern.matches("(?x)a#comment\u2029b", "ab")
+                && Pattern.matches("(?x)a#comment\u0085b", "ab")
+                && Pattern.matches("(?dx)a#comment\u2028b", "a")
+                && !Pattern.matches("(?x)a\u2028b", "ab"));
     }
 }

@@ -5,6 +5,12 @@ import javax.management.remote.*;
 import javax.management.remote.rmi.*;
 
 public class JmxExternalProbe {
+    static class Listener implements NotificationListener {
+        volatile String value;
+        public void handleNotification(Notification n, Object handback) {
+            if (handback == this) value = n.getType() + "/" + n.getMessage();
+        }
+    }
     public static void main(String[] args) throws Exception {
         JMXConnector client;
         if ("registry".equals(args[1])) {
@@ -30,10 +36,22 @@ public class JmxExternalProbe {
             ObjectName name = new ObjectName("remote:type=Counter");
             System.out.println(remote.getDefaultDomain());
             System.out.println(remote.isRegistered(name));
+            try {
+                remote.unregisterMBean(name);
+                throw new AssertionError("unauthorized operation accepted");
+            } catch (SecurityException expected) {
+                System.out.println("permission denied");
+            }
             remote.setAttribute(name, new Attribute("Count", 37));
             System.out.println(remote.getAttribute(name, "Count"));
+            Listener listener = new Listener();
+            remote.addNotificationListener(name, listener, null, listener);
             System.out.println(remote.invoke(name, "add", new Object[]{5}, new String[]{"int"}));
             System.out.println(remote.getAttribute(name, "Count"));
+            for (int i = 0; listener.value == null && i < 200; i++) Thread.sleep(25);
+            if (!"counter.add/42".equals(listener.value)) throw new AssertionError(listener.value);
+            System.out.println(listener.value);
+            remote.removeNotificationListener(name, listener);
         } finally {
             client.close();
         }

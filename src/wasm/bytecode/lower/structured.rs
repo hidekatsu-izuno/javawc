@@ -237,6 +237,10 @@ impl Emitter {
         }
     }
 
+    pub(super) fn outer_depth(&self) -> u32 {
+        self.scope.len() as u32
+    }
+
     pub(super) fn depth(&self, block: usize, target: usize) -> u32 {
         let pos = if target > block {
             self.scope

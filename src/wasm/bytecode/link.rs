@@ -640,6 +640,7 @@ pub(super) struct Linker<R> {
     pub(super) consumed_results: HashMap<u32, Option<HashSet<MethodRef>>>,
     // Literal tasks use a separate index so hits can borrow UTF-16 slices.
     literal_indices: HashMap<Rc<[u16]>, u32>,
+    pub(super) match_literals: BTreeMap<Vec<u16>, u32>,
     implicit_npe_sites: u8,
     regex_candidates: archive_runtime::regex::dfa::Candidates,
     hint_sets: Vec<Vec<u32>>,
@@ -882,6 +883,7 @@ impl<R: Read + Seek> Linker<R> {
             forwarded_handles: indexmap::IndexSet::new(),
             consumed_results: HashMap::new(),
             literal_indices: HashMap::new(),
+            match_literals: BTreeMap::new(),
             implicit_npe_sites: 0,
             regex_candidates: Default::default(),
             hint_sets: Vec::new(),

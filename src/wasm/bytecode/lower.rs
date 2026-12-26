@@ -33,6 +33,7 @@ mod null_detail;
 mod primitive_literal;
 mod scalar_pair;
 mod simd;
+mod local_collections;
 mod string_hash;
 mod structured;
 mod trivial_ctor;
@@ -125,6 +126,10 @@ pub(super) fn compile<R: Read + Seek>(
     entry: MethodEntry,
 ) -> Result<Body> {
     let mut decoded = decode::instructions(class, &method.bytes)?;
+    if decoded.iter().any(|(_, op)| matches!(op, Op::Call { method, .. }
+        if method.class == "java/util/regex/Matcher" && method.name == "matches")) {
+        super::text::regular::straight::collect(class, link);
+    }
     if let Some(pending) = &mut link.pending_jsp_getters {
         super::link::jsp_getters::defer(&link.classes, &mut decoded, pending);
     }
@@ -395,6 +400,12 @@ pub(super) fn compile<R: Read + Seek>(
         && method.handlers.is_empty()
         && expanded.is_none()
     {
+        if link.classes.defined_identity(owner).is_none() {
+            local_collections::emit(
+                class, instructions, signature, (&starts, &leaders, &labels),
+                &mut locals, link, &mut code, &mut loop_entries,
+            );
+        }
         if matches!(instructions.len(), 28 | 29 | 47)
             && link.classes.defined_identity(owner).is_none()
         {

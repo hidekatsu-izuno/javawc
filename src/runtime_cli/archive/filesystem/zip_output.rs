@@ -535,13 +535,16 @@ impl Entry {
         if times.iter().all(Option::is_none) {
             return out;
         }
-        // Java 8 stores unsigned Unix seconds even beyond the signed 2038 limit.
-        if !self.legacy
-            && times
-                .iter()
-                .flatten()
-                .any(|t| t / 1_000_000 > i64::from(i32::MAX))
-        {
+        // Only use extended timestamps when the reader can recover the seconds.
+        // Java 8 reads unsigned seconds, later releases read signed seconds.
+        if times.iter().flatten().any(|t| {
+            let seconds = t.div_euclid(1_000_000);
+            if self.legacy {
+                u32::try_from(seconds).is_err()
+            } else {
+                i32::try_from(seconds).is_err()
+            }
+        }) {
             u16le(&mut out, 10);
             u16le(&mut out, 32);
             u32le(&mut out, 0);

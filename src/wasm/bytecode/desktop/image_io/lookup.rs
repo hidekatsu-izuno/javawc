@@ -308,7 +308,7 @@ pub(in crate::wasm::bytecode) fn can_encode<R: Read + Seek>(
         ]);
     }
     match format {
-        "png" => return png_candidate(ty, candidate, l, b),
+        "png" => return png_candidate(candidate, l, b),
         "wbmp" => {
             field(ty, 0, candidate, b);
             b.extend([W::I32Const(12), W::I32Eq, W::I32And]);
@@ -334,13 +334,14 @@ pub(in crate::wasm::bytecode) fn can_encode<R: Read + Seek>(
 // The candidate is the last occupied local in both the built-in SPI and
 // the fast ImageIO lookup. Only run these checks for a matching format.
 fn png_candidate<R: Read + Seek>(
-    ty: u32,
     candidate: u32,
     l: &mut Linker<R>,
     b: &mut Vec<W<'static>>,
 ) -> Result<Vec<ValType>> {
     use crate::wasm::archive_runtime::image_storage::{GRAY_AUX8, GRAY_AUX16};
-    let sizes = candidate + 1;
+    let sample = candidate + 1;
+    let color = sample + 1;
+    let sizes = color + 1;
     let position = sizes + 1;
     let depth = position + 1;
     let bands = depth + 1;
@@ -348,8 +349,15 @@ fn png_candidate<R: Read + Seek>(
     let model = l.classes.load_builtin(Builtin::Desktop(ColorModel));
     let result = BlockType::Result(ValType::I32);
     b.push(W::If(result));
-    field(ty, 2, candidate, b);
+    let spec = Builtin::Desktop(ImageTypeSpecifier);
     b.extend([
+        W::LocalGet(candidate),
+        W::Call(virtual_call(spec, "getSampleModel", "()Ljava/awt/image/SampleModel;", l)?),
+        W::LocalSet(sample),
+        W::LocalGet(candidate),
+        W::Call(virtual_call(spec, "getColorModel", "()Ljava/awt/image/ColorModel;", l)?),
+        W::LocalSet(color),
+        W::LocalGet(sample),
         W::Call(virtual_call(Builtin::Desktop(SampleModel), "getSampleSize", "()[I", l)?),
         W::LocalTee(sizes), cast(array), W::ArrayLen, W::LocalSet(position),
         W::I32Const(0), W::LocalSet(depth),
@@ -362,7 +370,7 @@ fn png_candidate<R: Read + Seek>(
         W::Br(0), W::End, W::End,
         W::LocalGet(depth), W::I32Const(1), W::I32Sub, W::I32Const(16), W::I32LtU,
     ]);
-    field(ty, 2, candidate, b);
+    b.push(W::LocalGet(sample));
     b.extend([
         W::Call(virtual_call(Builtin::Desktop(SampleModel), "getNumBands", "()I", l)?),
         W::LocalTee(bands), W::I32Const(1), W::I32Sub, W::I32Const(4), W::I32LtU,
@@ -370,22 +378,22 @@ fn png_candidate<R: Read + Seek>(
     ]);
     // Indexed transparency lives in the palette. A TIFF auxiliary channel
     // is treated as alpha for PNG output even though the source is opaque.
-    field(ty, 1, candidate, b);
+    b.push(W::LocalGet(color));
     let indexed = l.classes.load_builtin(Builtin::Desktop(IndexColorModel));
     l.type_test(indexed, b);
-    field(ty, 1, candidate, b);
+    b.push(W::LocalGet(color));
     b.extend([
         cast(model), W::StructGet { struct_type_index: model, field_index: 0 },
         W::LocalTee(position), W::I32Const(GRAY_AUX8), W::I32Eq,
         W::LocalGet(position), W::I32Const(GRAY_AUX16), W::I32Eq, W::I32Or,
         W::LocalGet(bands), W::I32Const(2), W::I32Eq, W::I32And, W::I32Or,
     ]);
-    field(ty, 1, candidate, b);
+    b.push(W::LocalGet(color));
     b.extend([
         W::Call(virtual_call(Builtin::Desktop(ColorModel), "hasAlpha", "()Z", l)?),
         W::LocalGet(bands), W::I32Const(1), W::I32And, W::I32Ne, W::I32Or,
         W::Else, W::I32Const(0), W::End,
         W::Else, W::I32Const(0), W::End,
     ]);
-    Ok(vec![PAYLOAD, ValType::I32, ValType::I32, ValType::I32])
+    Ok(vec![PAYLOAD, PAYLOAD, PAYLOAD, ValType::I32, ValType::I32, ValType::I32])
 }

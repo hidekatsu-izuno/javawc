@@ -1085,6 +1085,14 @@ fn split_program<T>(
             (matcher.search(regex, &text, abi::FIND, 0) == 1)
                 .then(|| matcher.first as usize..matcher.last)
         });
+        // A zero-width separator must not split a supplementary character.
+        let matches = matches.filter(|m| {
+            !m.is_empty()
+                || m.start == 0
+                || m.start == length
+                || !(0xd800..=0xdbff).contains(&text[m.start - 1])
+                || !(0xdc00..=0xdfff).contains(&text[m.start])
+        });
         let ranges = split_ranges(length, matches, limit, delimiters);
         owned = Some(text);
         ranges

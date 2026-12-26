@@ -303,6 +303,10 @@ impl Parser<'_> {
                     {
                         self.cursor += 1;
                     }
+                    // The comment consumes its terminator, including NEL, LS and PS.
+                    if self.cursor < self.tokens.len() {
+                        self.cursor += 1;
+                    }
                 }
                 _ => return Some(token),
             }

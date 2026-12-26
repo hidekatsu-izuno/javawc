@@ -570,7 +570,19 @@ fn read_range<R: Read + Seek>(
     code.extend([W::LocalTee(LEFT), W::I64Eqz, W::If(BlockType::Empty)]);
     set(class, 0, CURRENT, [W::RefNull(NULL_REF)], code);
     set(class, 0, END_OF_ENTRY, [W::I32Const(1)], code);
-    code.extend([W::I32Const(-1), W::Return, W::End]);
+    // An empty STORED entry never reaches the last-block CRC check below.
+    field(entry, entry::SIZE, READ_ACTIVE, code);
+    code.extend([W::I64Eqz, W::If(BlockType::Empty)]);
+    check_value(
+        READ_BUILDER,
+        "invalid entry CRC (expected 0x",
+        get_field(entry, entry::CRC, READ_ACTIVE),
+        vec![W::I64Const(0)],
+        true,
+        linker,
+        code,
+    )?;
+    code.extend([W::End, W::I32Const(-1), W::Return, W::End]);
     let read = virtual_call(SOURCE, "read", RANGE, linker)?;
     field(class, IN, 0, code);
     code.extend([

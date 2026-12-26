@@ -851,14 +851,37 @@ fn write<R: Read + Seek>(
     let emit_options = |code: &mut Vec<W<'static>>| {
         code.extend([W::LocalGet(out), W::RefCastNullable(ints)]);
     };
-    // Gray, gray-alpha and indexed PNGs can use the raster directly, even for a translated view.
-    // Skip the name check and host call for other storage formats.
+    // getRGB handles translated subimages, packed formats and premultiplication.
+    let rgb = virtual_call(IMAGE, "getRGB", "(IIII[III)[I", linker)?;
+    let read_rgb = |b: &mut Vec<W<'static>>| {
+        b.extend([
+            W::LocalGet(0),
+            W::I32Const(0),
+            W::I32Const(0),
+            W::LocalGet(width),
+            W::LocalGet(height),
+            W::RefNull(NULL_REF),
+            W::I32Const(0),
+            W::LocalGet(width),
+            W::Call(rgb),
+        ]);
+    };
+    // A custom sRGB ComponentSampleModel can use forward RGB offsets,
+    // padding or separate banks. Its backing words are not packed BGR.
+    let custom_rgb = |b: &mut Vec<W<'static>>| {
+        field(image, image::ORIGINAL, 0, b);
+        b.extend([W::I32Const(-2), W::I32Eq]);
+        field(image, 2, 0, b);
+        b.extend([W::I32Const(5), W::I32Sub, W::I32Const(2), W::I32LtU, W::I32And]);
+    };
     use crate::wasm::bytecode::documents::field;
     let chars = linker.classes.load("[C")?;
     let name = standard::text(1, linker.runtime_string(), chars);
     code.push(W::Block(BlockType::Empty));
     field(image, 2, 0, code);
     code.extend([W::I32Const(10), W::I32GeU]);
+    custom_rgb(code);
+    code.push(W::I32Or);
     if options {
         // write_bands leaves a flag in the status local until the host call.
         code.extend([W::LocalGet(status), W::I32Or]);
@@ -894,15 +917,29 @@ fn write<R: Read + Seek>(
             W::I32Eq, W::If(BlockType::Empty), W::I32Const(0), W::Return, W::End,
         ]);
     }
+    // Only unassociated byte sRGB can use getRGB losslessly. Reuse
+    // the packed component encoder with a zero-based contiguous view.
+    custom_rgb(code);
+    code.extend([
+        W::LocalTee(status), W::If(BlockType::Result(PAYLOAD)),
+    ]);
+    read_rgb(code);
+    code.push(W::Else);
     field(image, 3, 0, code);
     code.extend([
-        cast(linker.classes.load("[I")?),
-        W::LocalGet(width),
-        W::LocalGet(height),
+        W::End, cast(linker.classes.load("[I")?),
+        W::LocalGet(width), W::LocalGet(height),
     ]);
-    for slot in [2, 4, 5] {
-        field(image, slot, 0, code);
-    }
+    field(image, 2, 0, code);
+    code.extend([
+        W::I32Const(crate::wasm::archive_runtime::image_storage::RGB8 - 5),
+        W::LocalGet(status), W::I32Mul, W::I32Add,
+        W::LocalGet(width),
+    ]);
+    field(image, 4, 0, code);
+    code.extend([W::LocalGet(status), W::Select, W::I32Const(0)]);
+    field(image, 5, 0, code);
+    code.extend([W::LocalGet(status), W::Select]);
     emit_options(code);
     code.extend([
         W::I32Const(0),
@@ -1110,17 +1147,8 @@ fn write<R: Read + Seek>(
     code.extend([W::LocalGet(status), W::If(BlockType::Result(PAYLOAD))]);
     field(image, 3, 0, code);
     code.push(W::Else);
-    // getRGB handles translated subimages, packed formats and premultiplication.
+    read_rgb(code);
     code.extend([
-        W::LocalGet(0),
-        W::I32Const(0),
-        W::I32Const(0),
-        W::LocalGet(width),
-        W::LocalGet(height),
-        W::RefNull(NULL_REF),
-        W::I32Const(0),
-        W::LocalGet(width),
-        W::Call(virtual_call(IMAGE, "getRGB", "(IIII[III)[I", linker)?),
         W::End,
         cast(array),
         W::LocalGet(width),

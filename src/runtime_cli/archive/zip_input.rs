@@ -294,7 +294,7 @@ pub(super) fn extra_times(mut extra: &[u8], legacy: bool) -> [Option<i64>; 3] {
                 if ntfs[..4] == [1, 0, 24, 0] {
                     for (time, raw) in times.iter_mut().zip(ntfs[4..].chunks_exact(8)) {
                         let ticks = i64::from_le_bytes(raw.try_into().unwrap());
-                        if ticks != i64::MIN || legacy {
+                        if ticks != i64::MIN {
                             *time = Some(ticks / 10 - WINDOWS_EPOCH_MICROS);
                         }
                     }
