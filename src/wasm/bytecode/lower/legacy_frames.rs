@@ -61,6 +61,7 @@ pub(super) fn infer<R: Read + Seek>(
                 allocations,
                 &BTreeMap::new(),
                 None,
+                None,
                 &mut scratch_code,
             )
             .with_context(|| format!("inferring frame from bytecode offset {offset}"))?;

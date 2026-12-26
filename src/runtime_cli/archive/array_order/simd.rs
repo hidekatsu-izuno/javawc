@@ -58,7 +58,7 @@ fn storage_for_kind(code: u8) -> Result<(StorageType, usize)> {
 #[inline]
 fn first_diff_byte(a: &[u8], b: &[u8]) -> Option<usize> {
     debug_assert_eq!(a.len(), b.len());
-    const BLOCK: usize = 256;
+    const BLOCK: usize = 4096;
     let n = a.len();
     let mut off = 0usize;
     while off + BLOCK <= n {

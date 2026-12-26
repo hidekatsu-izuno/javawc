@@ -4,18 +4,22 @@ use super::super::{documents::virtual_call as call_virtual, filesystem::path, la
 use super::*;
 use crate::wasm::archive_runtime::regex as abi;
 
-pub(super) const PATTERN_FIELDS: &[ValType] = &[EXTERN, PAYLOAD, ValType::I32];
+pub(super) const PATTERN_FIELDS: &[ValType] = &[EXTERN, PAYLOAD, ValType::I32, ValType::I32];
 mod names;
 mod pipeline;
 const GROUP_MAP: &str = "()Ljava/util/Map;";
 pub(super) const ITERATOR_FIELDS: &[ValType] = pipeline::FIELDS;
 pub(super) const SNAPSHOT_FIELDS: &[ValType] = &[PAYLOAD, PAYLOAD, EXTERN];
-pub(super) const MATCHER_FIELDS: &[ValType] = &[PAYLOAD, PAYLOAD, EXTERN, ValType::I32];
+pub(super) const MATCHER_FIELDS: &[ValType] =
+    &[PAYLOAD, PAYLOAD, EXTERN, ValType::I32, PAYLOAD, ValType::I32];
 const VERSION: u32 = 3;
+const GROUPS: u32 = 4;
+const FAST_MODE: u32 = 5;
 
 pub(in crate::wasm::bytecode) const PROGRAM: u32 = 0;
 const SOURCE: u32 = 1;
 const FLAGS: u32 = 2;
+const GROUP_COUNT: u32 = 3;
 const PATTERN: u32 = 0;
 const INPUT: u32 = 1;
 const STATE: u32 = 2;
@@ -206,7 +210,7 @@ impl Method {
             Self::Control(operation, new_input) => {
                 control(class, operation, new_input, linker, code)?
             }
-            Self::Property(operation) => query(class, operation, linker, code),
+            Self::Property(operation) => query(class, operation, linker, code)?,
             Self::Offsets(kind, result, argument) => {
                 return offsets(class, kind, result, argument, linker, code);
             }
@@ -300,6 +304,7 @@ fn compile<R: Read + Seek>(
         W::LocalGet(handle),
         W::LocalGet(0),
         W::LocalGet(flags),
+        W::LocalGet(index),
         W::StructNew(pattern),
     ]);
     Ok(vec![EXTERN, PAYLOAD, ValType::I32, ValType::I32, PAYLOAD])
@@ -308,13 +313,12 @@ fn compile<R: Read + Seek>(
 fn new_matcher<R: Read + Seek>(linker: &mut Linker<R>, code: &mut Vec<W<'static>>) -> Result<()> {
     nonnull(1, linker, code);
     let matcher = linker.builtin_instance(RegexMatcher.builtin());
-    let length = call_virtual(CHAR_SEQUENCE, "length", INT, linker)?;
     code.extend([
         W::LocalGet(0),
         W::LocalGet(1),
-        W::LocalGet(1),
-        W::Call(length),
-        W::Call(linker.import(Import::RegexState)),
+        W::RefNull(HeapType::EXTERN),
+        W::I32Const(0),
+        W::RefNull(NULL_REF),
         W::I32Const(0),
         W::StructNew(matcher),
     ]);
@@ -455,15 +459,108 @@ fn step<R: Read + Seek>(
 ) -> Result<Vec<ValType>> {
     let input = if operation == abi::FIND_AT { 2 } else { 1 };
     let status = input + 4;
+    let groups_local = status + 1;
+    let slots_local = status + 2;
+    let chars = linker.classes.load("[C")?;
+    let ints = linker.classes.load("[I")?;
+    let string = linker.classes.load_builtin(Builtin::String);
+    let pattern = linker.classes.load_builtin(RegexPattern.builtin());
+    if operation == abi::MATCHES || operation == abi::FIND {
+        // Stateless fast path: avoid ExternRef allocation and Rust heap copies
+        // for ASCII/Latin-1 String inputs on a pristine Matcher.
+        read(class, 0, STATE, code);
+        code.push(W::RefIsNull);
+        read(class, 0, FAST_MODE, code);
+        code.extend([W::I32Eqz, W::I32And]);
+        read(class, 0, INPUT, code);
+        code.extend([
+            W::LocalTee(input),
+            W::RefTestNonNull(HeapType::Concrete(string)),
+            W::I32And,
+            W::If(BlockType::Empty),
+        ]);
+        read(class, 0, PATTERN, code);
+        code.extend([
+            cast(pattern),
+            W::StructGet {
+                struct_type_index: pattern,
+                field_index: GROUP_COUNT,
+            },
+            W::I32Const(1),
+            W::I32Add,
+            W::I32Const(1),
+            W::I32Shl,
+            W::LocalSet(slots_local),
+        ]);
+        read(class, 0, GROUPS, code);
+        code.extend([
+            W::LocalTee(groups_local),
+            W::RefIsNull,
+            W::If(BlockType::Empty),
+            W::LocalGet(slots_local),
+            W::ArrayNewDefault(ints),
+            W::LocalTee(groups_local),
+            W::Drop,
+            W::LocalGet(0),
+            cast(class),
+            W::LocalGet(groups_local),
+            write(class, GROUPS),
+            W::Else,
+            W::LocalGet(groups_local),
+            cast(ints),
+            W::ArrayLen,
+            W::LocalGet(slots_local),
+            W::I32Ne,
+            W::If(BlockType::Empty),
+            W::LocalGet(slots_local),
+            W::ArrayNewDefault(ints),
+            W::LocalSet(groups_local),
+            W::LocalGet(0),
+            cast(class),
+            W::LocalGet(groups_local),
+            write(class, GROUPS),
+            W::End,
+            W::End,
+        ]);
+        read(class, 0, PATTERN, code);
+        code.extend([
+            cast(pattern),
+            W::StructGet {
+                struct_type_index: pattern,
+                field_index: PROGRAM,
+            },
+            W::RefAsNonNull,
+        ]);
+        code.extend(standard::text(input, string, chars));
+        code.extend([
+            cast(chars),
+            W::LocalGet(groups_local),
+            cast(ints),
+            W::I32Const(operation),
+            W::Call(linker.import(Import::RegexFastMatch)),
+            W::LocalTee(status),
+            W::I32Const(0),
+            W::I32GeS,
+            W::If(BlockType::Empty),
+            W::LocalGet(0),
+            cast(class),
+            W::I32Const((operation + 1) << 1),
+            W::LocalGet(status),
+            W::I32Or,
+            write(class, FAST_MODE),
+            W::LocalGet(status),
+            W::Return,
+            W::End,
+            W::End,
+        ]);
+    }
+    ensure_state(class, linker, code)?;
     handles(class, linker, code);
     input_chars(class, input, input + 1, linker, code)?;
-    let chars = linker.classes.load("[C")?;
     code.extend([
         cast(chars),
         W::LocalGet(input),
-        W::RefTestNonNull(HeapType::Concrete(
-            linker.classes.load_builtin(Builtin::String),
-        )),
+        W::RefTestNonNull(HeapType::Concrete(string)),
         W::I32Const(abi::STRING_INPUT),
         W::I32Mul,
         W::I32Const(operation),
@@ -481,7 +578,7 @@ fn step<R: Read + Seek>(
     Ok([PAYLOAD]
         .into_iter()
         .chain(sequence_locals())
-        .chain([ValType::I32])
+        .chain([ValType::I32, PAYLOAD, ValType::I32])
         .collect())
 }
 
@@ -492,6 +589,30 @@ fn control<R: Read + Seek>(
     linker: &mut Linker<R>,
     code: &mut Vec<W<'static>>,
 ) -> Result<()> {
+    if operation == abi::RESET {
+        if new_input {
+            nonnull(1, linker, code);
+            put(class, 0, INPUT, W::LocalGet(1), code);
+        }
+        read(class, 0, STATE, code);
+        code.extend([W::RefIsNull, W::If(BlockType::Empty)]);
+        put(class, 0, FAST_MODE, W::I32Const(0), code);
+        code.extend([W::LocalGet(0), W::Return, W::End]);
+        state(class, code);
+        code.extend([
+            W::I32Const(abi::RESET),
+            W::I32Const(i32::from(new_input)),
+            W::I32Const(0),
+        ]);
+        read(class, 0, INPUT, code);
+        code.extend([
+            W::Call(call_virtual(CHAR_SEQUENCE, "length", INT, linker)?),
+            W::Call(linker.import(Import::RegexControl)),
+            W::Drop,
+            W::LocalGet(0),
+        ]);
+        return Ok(());
+    }
     if operation == abi::USE_PATTERN {
         code.extend([W::LocalGet(1), W::RefIsNull, W::If(BlockType::Empty)]);
         raise(
@@ -501,7 +622,10 @@ fn control<R: Read + Seek>(
             code,
         );
         code.push(W::End);
+        ensure_state(class, linker, code)?;
         put(class, 0, PATTERN, W::LocalGet(1), code);
+    } else {
+        ensure_state(class, linker, code)?;
     }
     if new_input {
         nonnull(1, linker, code);
@@ -550,12 +674,42 @@ fn query<R: Read + Seek>(
     operation: i32,
     linker: &mut Linker<R>,
     code: &mut Vec<W<'static>>,
-) {
+) -> Result<()> {
+    if operation == abi::GROUP_COUNT {
+        let pattern = linker.classes.load_builtin(RegexPattern.builtin());
+        read(class, 0, PATTERN, code);
+        code.extend([
+            cast(pattern),
+            W::StructGet {
+                struct_type_index: pattern,
+                field_index: GROUP_COUNT,
+            },
+        ]);
+        return Ok(());
+    }
+    let is_matcher = class == linker.builtin_instance(RegexMatcher.builtin());
+    if is_matcher && operation == abi::HAS_MATCH {
+        read(class, 0, STATE, code);
+        code.extend([W::RefIsNull, W::If(BlockType::Result(ValType::I32))]);
+        read(class, 0, FAST_MODE, code);
+        code.extend([W::I32Const(1), W::I32And, W::Else]);
+        handles(class, linker, code);
+        code.extend([
+            W::I32Const(operation),
+            W::Call(linker.import(Import::RegexProperty)),
+            W::End,
+        ]);
+        return Ok(());
+    }
+    if is_matcher {
+        ensure_state(class, linker, code)?;
+    }
     handles(class, linker, code);
     code.extend([
         W::I32Const(operation),
         W::Call(linker.import(Import::RegexProperty)),
     ]);
+    Ok(())
 }
 
 fn matcher_text<R: Read + Seek>(
@@ -577,11 +731,11 @@ fn matcher_text<R: Read + Seek>(
     code.push(W::Call(call_virtual(RegexPattern.builtin(), "pattern", STRING, linker)?));
     for (label, property) in [(" region=", abi::REGION_START), (",", abi::REGION_END)] {
         code.push(W::Call(concat::word(label, linker)));
-        query(class, property, linker, code);
+        query(class, property, linker, code)?;
         code.push(W::Call(number));
     }
     code.push(W::Call(concat::word(" lastmatch=", linker)));
-    query(class, abi::HAS_MATCH, linker, code);
+    query(class, abi::HAS_MATCH, linker, code)?;
     // usePattern clears the groups but can leave the last match position.
     // The two group reads are observable for user-defined CharSequences.
     code.extend([
@@ -614,11 +768,74 @@ fn offsets<R: Read + Seek>(
 ) -> Result<Vec<ValType>> {
     let start = if argument { 2 } else { 1 };
     let end = start + 1;
+    let input_local = end + 1;
+    let dst_local = input_local + 1;
     let chars = linker.classes.load("[C")?;
+    let ints = linker.classes.load("[I")?;
+    let string = linker.runtime_string();
+    let is_matcher = class == linker.builtin_instance(RegexMatcher.builtin());
+    if is_matcher && kind != abi::NAME {
+        read(class, 0, STATE, code);
+        code.extend([W::RefIsNull, W::If(BlockType::Empty)]);
+        // Pure-Wasm fast path from the cached int[] group offsets.
+        read(class, 0, FAST_MODE, code);
+        code.extend([W::I32Const(1), W::I32And, W::I32Eqz, W::If(BlockType::Empty)]);
+        raise(Builtin::IllegalStateException, "No match found", linker, code);
+        code.push(W::End);
+        if argument && kind == abi::GROUP {
+            let pattern = linker.classes.load_builtin(RegexPattern.builtin());
+            code.push(W::LocalGet(1));
+            read(class, 0, PATTERN, code);
+            code.extend([
+                cast(pattern),
+                W::StructGet {
+                    struct_type_index: pattern,
+                    field_index: GROUP_COUNT,
+                },
+                W::I32GtU,
+                W::If(BlockType::Empty),
+            ]);
+            raise(
+                Builtin::IndexOutOfBoundsException,
+                "Illegal regex index",
+                linker,
+                code,
+            );
+            code.push(W::End);
+            read(class, 0, GROUPS, code);
+            code.extend([
+                cast(ints),
+                W::LocalGet(1),
+                W::I32Const(1),
+                W::I32Shl,
+                W::ArrayGet(ints),
+                W::LocalSet(start),
+            ]);
+            read(class, 0, GROUPS, code);
+            code.extend([
+                cast(ints),
+                W::LocalGet(1),
+                W::I32Const(1),
+                W::I32Shl,
+                W::I32Const(1),
+                W::I32Add,
+                W::ArrayGet(ints),
+                W::LocalSet(end),
+            ]);
+        } else {
+            read(class, 0, GROUPS, code);
+            code.extend([cast(ints), W::I32Const(0), W::ArrayGet(ints), W::LocalSet(start)]);
+            read(class, 0, GROUPS, code);
+            code.extend([cast(ints), W::I32Const(1), W::ArrayGet(ints), W::LocalSet(end)]);
+        }
+        code.push(W::Else);
+    } else if is_matcher {
+        ensure_state(class, linker, code)?;
+    }
     handles(class, linker, code);
     if kind == abi::NAME {
         nonnull(1, linker, code);
-        code.extend(standard::text(1, linker.runtime_string(), chars));
+        code.extend(standard::text(1, string, chars));
     } else {
         code.push(W::RefNull(HeapType::Concrete(chars)));
     }
@@ -634,7 +851,10 @@ fn offsets<R: Read + Seek>(
         W::LocalSet(start),
     ]);
     check_status(start, linker, code);
-    let locals = vec![ValType::I32; 2];
+    if is_matcher && kind != abi::NAME {
+        code.push(W::End);
+    }
+    let locals = vec![ValType::I32, ValType::I32, PAYLOAD, PAYLOAD];
     if result == 2 {
         code.extend([
             W::LocalGet(start),
@@ -645,14 +865,41 @@ fn offsets<R: Read + Seek>(
             W::Return,
             W::End,
         ]);
-        // Use the live input's subsequence implementation. Snapshots already
-        // hold an immutable String and use the same CharSequence contract.
+        // Fast path for String input: slice the backing char[] directly in Wasm.
         read(class, 0, INPUT, code);
         code.extend([
+            W::LocalTee(input_local),
+            W::RefTestNonNull(HeapType::Concrete(string)),
+            W::If(BlockType::Result(PAYLOAD)),
+            W::LocalGet(end),
+            W::LocalGet(start),
+            W::I32Sub,
+            W::ArrayNewDefault(chars),
+            W::LocalTee(dst_local),
+            cast(chars),
+            W::I32Const(0),
+        ]);
+        code.extend(standard::text(input_local, string, chars));
+        code.extend([
+            cast(chars),
+            W::LocalGet(start),
+            W::LocalGet(end),
+            W::LocalGet(start),
+            W::I32Sub,
+            W::ArrayCopy {
+                array_type_index_dst: chars,
+                array_type_index_src: chars,
+            },
+            W::LocalGet(dst_local),
+            cast(chars),
+            W::StructNew(string),
+            W::Else,
+            W::LocalGet(input_local),
             W::LocalGet(start),
             W::LocalGet(end),
             W::Call(call_virtual(CHAR_SEQUENCE, "subSequence", "(II)Ljava/lang/CharSequence;", linker)?),
             W::Call(call_virtual(CHAR_SEQUENCE, "toString", STRING, linker)?),
+            W::End,
         ]);
     } else {
         code.push(W::LocalGet(if result == 0 { start } else { end }));
@@ -753,6 +1000,7 @@ fn replace<R: Read + Seek>(
     const STATUS: u32 = 7;
     let string = linker.runtime_string();
     let chars = linker.classes.load("[C")?;
+    ensure_state(class, linker, code)?;
     handles(class, linker, code);
     input_chars(class, INPUT_LOCAL, 3, linker, code)?;
     code.push(cast(chars));
@@ -797,6 +1045,7 @@ fn append<R: Read + Seek>(
     let string = linker.runtime_string();
     let chars = linker.classes.load("[C")?;
     nonnull(1, linker, code);
+    ensure_state(class, linker, code)?;
     handles(class, linker, code);
     input_chars(class, input, input + 1, linker, code)?;
     code.push(cast(chars));
@@ -853,6 +1102,7 @@ fn snapshot<R: Read + Seek>(
     linker: &mut Linker<R>,
     code: &mut Vec<W<'static>>,
 ) -> Result<Vec<ValType>> {
+    ensure_state(class, linker, code)?;
     let snapshot = linker.builtin_instance(ImmutableMatchResult.builtin());
     let string = linker.runtime_string();
     let chars = linker.classes.load("[C")?;
@@ -865,6 +1115,62 @@ fn snapshot<R: Read + Seek>(
         W::StructNew(snapshot),
     ]);
     Ok([PAYLOAD].into_iter().chain(sequence_locals()).collect())
+}
+
+fn ensure_state<R: Read + Seek>(
+    class: u32,
+    linker: &mut Linker<R>,
+    code: &mut Vec<W<'static>>,
+) -> Result<()> {
+    let length = call_virtual(CHAR_SEQUENCE, "length", INT, linker)?;
+    let pattern = linker.classes.load_builtin(RegexPattern.builtin());
+    let string = linker.runtime_string();
+    let chars = linker.classes.load("[C")?;
+    read(class, 0, STATE, code);
+    code.extend([W::RefIsNull, W::If(BlockType::Empty)]);
+    code.extend([W::LocalGet(0), cast(class)]);
+    read(class, 0, INPUT, code);
+    code.extend([
+        W::Call(length),
+        W::Call(linker.import(Import::RegexState)),
+        write(class, STATE),
+    ]);
+    read(class, 0, FAST_MODE, code);
+    code.extend([W::If(BlockType::Empty)]);
+    read(class, 0, PATTERN, code);
+    code.extend([
+        cast(pattern),
+        W::StructGet {
+            struct_type_index: pattern,
+            field_index: PROGRAM,
+        },
+        W::RefAsNonNull,
+    ]);
+    state(class, code);
+    read(class, 0, INPUT, code);
+    code.extend([
+        cast(string),
+        W::StructGet {
+            struct_type_index: string,
+            field_index: 0,
+        },
+        cast(chars),
+    ]);
+    read(class, 0, FAST_MODE, code);
+    code.extend([
+        W::I32Const(1),
+        W::I32ShrU,
+        W::I32Const(1),
+        W::I32Sub,
+        W::I32Const(abi::STRING_INPUT),
+        W::I32Or,
+        W::I32Const(0),
+        W::Call(linker.import(Import::RegexStep)),
+        W::Drop,
+    ]);
+    put(class, 0, FAST_MODE, W::I32Const(0), code);
+    code.extend([W::End, W::End]);
+    Ok(())
 }
 
 fn handles<R: Read + Seek>(class: u32, linker: &mut Linker<R>, code: &mut Vec<W<'static>>) {

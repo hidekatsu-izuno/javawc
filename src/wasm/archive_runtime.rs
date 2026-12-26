@@ -1914,6 +1914,7 @@ mod import_table {
         RegexState => "regex-state" : [I32] -> [EXTERN_REF],
         RegexSnapshot => "regex-snapshot" : [EXTERN_REF] -> [EXTERN_REF],
         RegexStep => "regex-step" : [EXTERN_REF, EXTERN_REF, ARRAY_REF, I32, I32] -> [I32],
+        RegexFastMatch => "regex-fast-match" : [EXTERN_REF, ARRAY_REF, ARRAY_REF, I32] -> [I32],
         RegexControl => "regex-control" : [EXTERN_REF, I32, I32, I32, I32] -> [I32],
         RegexProperty => "regex-property" : [EXTERN_REF, EXTERN_REF, I32] -> [I32],
         RegexOffsets => "regex-offsets" : [EXTERN_REF, EXTERN_REF, NULLABLE_ARRAY, I32, I32] -> [I32, I32],

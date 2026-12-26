@@ -173,6 +173,8 @@ enum Task {
     LockQueue(super::concurrent::locks::queue::Operation),
     Reference(super::references::Helper),
     Initialize(u32),
+    ArenaGrow,
+    ArenaAlloc(u32),
     RegisterFinalizable,
     SaveInitializationError,
     DrainTaskScopes,
@@ -777,6 +779,10 @@ pub(super) struct Linker<R> {
     owns_module_graph: bool,
     shared_type_layout: bool,
     uses_scratch_memory: bool,
+    uses_arena_memory: bool,
+    arena: lower::arena::Plan,
+    arena_ptr_global: Option<u32>,
+    arena_cap_global: Option<u32>,
     defined_object: Option<(u32, i32)>,
     imported_globals: BTreeMap<u32, (&'static str, String)>,
     synthetic_transfers: Option<u32>,
@@ -1013,6 +1019,10 @@ impl<R: Read + Seek> Linker<R> {
             owns_module_graph: false,
             shared_type_layout: false,
             uses_scratch_memory: false,
+            uses_arena_memory: false,
+            arena: lower::arena::Plan::default(),
+            arena_ptr_global: None,
+            arena_cap_global: None,
             defined_object: None,
             imported_globals: BTreeMap::new(),
             synthetic_transfers: None,
@@ -6901,6 +6911,88 @@ impl<R: Read + Seek> Linker<R> {
         }
         self.uses_scratch_memory = true;
         true
+    }
+
+    pub(super) fn configure_arena(&mut self) {
+        if crate::wasm::split::enabled()
+            || self.agent_classes.is_some()
+            || self.runtime_class_definition
+            || self.classes.system_loader().is_some()
+        {
+            return;
+        }
+        self.arena = lower::arena::Plan::analyze(&mut self.classes);
+    }
+
+    pub(super) fn arena_plan_is_empty(&self) -> bool {
+        self.arena.is_empty()
+    }
+
+    pub(super) fn arena_class(&self, class: u32) -> Option<&lower::arena::ClassLayout> {
+        if self.arena.is_empty() || self.classes.defined_identity(class).is_some() {
+            return None;
+        }
+        self.arena.class(self.classes.name(class))
+    }
+
+    pub(super) fn arena_class_by_name(&self, name: &str) -> Option<&lower::arena::ClassLayout> {
+        self.arena.class(name)
+    }
+
+    pub(super) fn arena_method_allocs(
+        &self,
+        class: &str,
+        name: &str,
+        descriptor: &str,
+    ) -> Option<&std::collections::BTreeSet<String>> {
+        self.arena.method_allocates(class, name, descriptor)
+    }
+
+    pub(super) fn arena_method_is_root(&self, owner: u32, current: &MethodRef) -> bool {
+        if self.arena.is_empty() || self.classes.defined_identity(owner).is_some() {
+            return false;
+        }
+        let owner_name = self.classes.name(owner);
+        if self.arena.class(owner_name).is_some() {
+            return false;
+        }
+        if self.arena.descriptor_mentions_arena(&current.descriptor) {
+            return false;
+        }
+        self.arena
+            .method_allocates(owner_name, &current.name, &current.descriptor)
+            .is_some()
+    }
+
+    pub(super) fn arena_method_returns_arena(&self, descriptor: &str) -> bool {
+        self.arena.return_mentions_arena(descriptor)
+    }
+
+    pub(super) fn arena_ptr_global(&mut self) -> u32 {
+        self.uses_arena_memory = true;
+        if let Some(g) = self.arena_ptr_global {
+            return g;
+        }
+        let g = self.global(Value::Int);
+        self.arena_ptr_global = Some(g);
+        g
+    }
+
+    fn arena_cap_global(&mut self) -> u32 {
+        self.uses_arena_memory = true;
+        if let Some(g) = self.arena_cap_global {
+            return g;
+        }
+        let g = self.global(Value::Int);
+        self.arena_cap_global = Some(g);
+        g
+    }
+
+    pub(super) fn arena_alloc_fn(&mut self, class: u32) -> u32 {
+        self.uses_arena_memory = true;
+        let _ = self.arena_ptr_global();
+        let _ = self.arena_cap_global();
+        self.request(Task::ArenaAlloc(class))
     }
 
     pub(super) fn reduction(&self, function: u32) -> Option<lower::Reduction> {
@@ -12830,6 +12922,7 @@ fn emit_with_archive<R: Read + Seek>(
         .classes
         .shared_builtin_state()
         .then(|| linker.import(Import::ReadLocalProxyIndex));
+    linker.configure_arena();
     let object_classifier = if linker.cross_image_classes() {
         linker.import(Import::ReadTransferredObjectClass);
         linker.import(Import::TransferredObjectAssignable);
@@ -12903,6 +12996,24 @@ fn emit_with_archive<R: Read + Seek>(
                     Definition::Method(signature, body)
                 }
                 Task::SingleThreadedScan => Definition::SingleThreadedScan,
+                Task::ArenaGrow => {
+                    let cap_global = linker.arena_cap_global();
+                    let oom = linker.exception(Builtin::OutOfMemoryError);
+                    let (signature, body) = lower::arena::emit_grow(cap_global, oom);
+                    Definition::Method(signature, body)
+                }
+                Task::ArenaAlloc(class) => {
+                    let ptr_global = linker.arena_ptr_global();
+                    let cap_global = linker.arena_cap_global();
+                    let grow_fn = linker.request(Task::ArenaGrow);
+                    let layout = linker
+                        .arena_class(class)
+                        .expect("arena class layout missing")
+                        .clone();
+                    let (signature, body) =
+                        lower::arena::emit_alloc(&layout, ptr_global, cap_global, grow_fn);
+                    Definition::Method(signature, body)
+                }
                 Task::CheckedLongRemainder => {
                     let error = linker.exception(Builtin::ArithmeticException);
                     let (signature, body) = remainder::checked_long(error);
@@ -17233,6 +17344,12 @@ fn emit_with_archive<R: Read + Seek>(
             ValType::I32 if tracks_synchronizers => ConstExpr::i32_const(i32::from(
                 linker.indices.contains_key(&Task::ManagementThreadSnapshot),
             )),
+            ValType::I32 if linker.arena_ptr_global == Some(index as u32) => {
+                ConstExpr::i32_const(lower::arena::INITIAL_PTR)
+            }
+            ValType::I32 if linker.arena_cap_global == Some(index as u32) => {
+                ConstExpr::i32_const(lower::arena::INITIAL_CAP)
+            }
             ValType::I32 => ConstExpr::i32_const(0),
             ValType::I64 => ConstExpr::i64_const(0),
             ValType::F32 => ConstExpr::f32_const(0.0.into()),
@@ -19047,17 +19164,36 @@ fn emit_with_archive<R: Read + Seek>(
         });
         module.section(&tables);
     }
-    if linker.uses_scratch_memory {
+    if linker.uses_scratch_memory || linker.uses_arena_memory {
         let mut memories = MemorySection::new();
-        memories.memory(MemoryType {
-            minimum: 1,
-            maximum: Some(lower::MAX_STAGE_PAGES),
-            memory64: false,
-            shared: false,
-            page_size_log2: None,
-        });
+        if linker.uses_scratch_memory {
+            memories.memory(MemoryType {
+                minimum: 1,
+                maximum: Some(lower::MAX_STAGE_PAGES),
+                memory64: false,
+                shared: false,
+                page_size_log2: None,
+            });
+            exports.export("unjw.scratch", ExportKind::Memory, 0);
+        } else {
+            memories.memory(MemoryType {
+                minimum: 0,
+                maximum: Some(0),
+                memory64: false,
+                shared: false,
+                page_size_log2: None,
+            });
+        }
+        if linker.uses_arena_memory {
+            memories.memory(MemoryType {
+                minimum: 1,
+                maximum: Some(lower::arena::MAX_ARENA_PAGES),
+                memory64: false,
+                shared: false,
+                page_size_log2: None,
+            });
+        }
         module.section(&memories);
-        exports.export("unjw.scratch", ExportKind::Memory, 0);
     }
     if !tags.is_empty() {
         module.section(&tags);

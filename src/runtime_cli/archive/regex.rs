@@ -13,9 +13,14 @@ use unjw::java::regex::{canonical, classes, parse};
 
 use regex::bytes::{CaptureLocations, Regex};
 use std::{
+    cell::RefCell,
     ops::Range,
     sync::{Arc, Weak},
 };
+
+thread_local! {
+    static FAST_CAPTURES: RefCell<Option<(Weak<Regex>, CaptureLocations)>> = const { RefCell::new(None) };
+}
 
 use unjw::wasm::archive_runtime::{Import, MODULE, regex as abi};
 use wasmtime::{
@@ -545,6 +550,93 @@ fn matcher_ops<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
     )?;
     linker.func_wrap(
         MODULE,
+        Import::RegexFastMatch.name(),
+        |mut caller: Caller<'_, T>,
+         pattern: Handle,
+         input: GuestArray,
+         groups: GuestArray,
+         operation: i32|
+         -> Result<i32> {
+            let mode = match operation {
+                abi::MATCHES => ascii::Mode::Full,
+                abi::FIND => ascii::Mode::Search,
+                _ => return Ok(-1),
+            };
+            let len = input.len(&caller)? as usize;
+            if len > 1024 {
+                return Ok(-1);
+            }
+            let program = program(&caller, &pattern)?;
+            let Some(regex) = program.ascii.as_ref().and_then(|key| key.get(mode, len)) else {
+                return Ok(-1);
+            };
+            let mut latin1 = [0u8; 1024];
+            let is_latin1 = input.with_i16_range(&mut caller, 0, len, |units| {
+                for (dst, &u) in latin1[..len].iter_mut().zip(units) {
+                    if u > 0xff {
+                        return false;
+                    }
+                    *dst = u as u8;
+                }
+                true
+            })?;
+            if !is_latin1 {
+                return Ok(-1);
+            }
+            let bytes = &latin1[..len];
+            let group_count = program.groups;
+            if group_count == 0 {
+                let hit = if operation == abi::FIND {
+                    regex.find(bytes).map(|m| (m.start() as i32, m.end() as i32))
+                } else if regex.is_match(bytes) {
+                    Some((0, len as i32))
+                } else {
+                    None
+                };
+                return if let Some((s, e)) = hit {
+                    groups.copy_i32_range_from_slice(&mut caller, 0, &[s, e])?;
+                    Ok(1)
+                } else {
+                    Ok(0)
+                };
+            }
+            let slots = (group_count + 1) * 2;
+            let mut stack_out = [0i32; 64];
+            let mut vec_out = Vec::new();
+            let out: &mut [i32] = if slots <= stack_out.len() {
+                &mut stack_out[..slots]
+            } else {
+                vec_out.resize(slots, -1);
+                &mut vec_out[..]
+            };
+            let matched = FAST_CAPTURES.with(|cell| {
+                let mut slot = cell.borrow_mut();
+                let key = Arc::downgrade(&regex);
+                if slot.as_ref().is_none_or(|(old, _)| !old.ptr_eq(&key)) {
+                    *slot = Some((key, regex.capture_locations()));
+                }
+                let (_, locs) = slot.as_mut().unwrap();
+                if regex.captures_read_at(locs, bytes, 0).is_some() {
+                    for i in 0..=group_count {
+                        let (s, e) = locs.get(i).map_or((-1, -1), |(a, b)| (a as i32, b as i32));
+                        out[i * 2] = s;
+                        out[i * 2 + 1] = e;
+                    }
+                    true
+                } else {
+                    false
+                }
+            });
+            if matched {
+                groups.copy_i32_range_from_slice(&mut caller, 0, out)?;
+                Ok(1)
+            } else {
+                Ok(0)
+            }
+        },
+    )?;
+    linker.func_wrap(
+        MODULE,
         Import::RegexControl.name(),
         |mut caller: Caller<'_, T>,
          state: Handle,
@@ -653,10 +745,11 @@ fn compile<T>(
     match Program::compile(&source, flags, release) {
         Ok(program) => {
             let effective = program.flags;
+            let groups = program.groups as i32;
             Ok((
                 Some(ExternRef::new(&mut caller, Arc::new(program))?),
                 None,
-                -1,
+                groups,
                 effective,
             ))
         }

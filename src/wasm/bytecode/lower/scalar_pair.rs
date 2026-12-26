@@ -243,6 +243,9 @@ fn replace_site<R: Read + Seek>(
     let [W::Call(_), W::StructNewDefault(class)] = at(0) else {
         return None;
     };
+    if link.arena_class(*class).is_some() {
+        return None;
+    }
     if block.len() < 8
         || !matches!(at(1),
         [W::LocalSet(a), W::LocalGet(b), W::LocalGet(c)] if a == b && b == c)
@@ -339,7 +342,8 @@ fn replace_site<R: Read + Seek>(
                         },
                         [W::Call(target)],
                     ) if method.class == name
-                        && link.exact_virtual_method(*target, *class, method) =>
+                        && (link.exact_virtual_method(*target, *class, method)
+                            || link.direct_method(*target, method)) =>
                     {
                         getter(&file, method, &fields)?
                     }

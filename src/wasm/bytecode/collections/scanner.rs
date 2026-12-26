@@ -1017,6 +1017,7 @@ fn match_result<R: Read + Seek>(
         W::LocalSet(4),
         W::Call(word("", linker)),
         W::I32Const(0),
+        W::I32Const(0),
         W::StructNew(linker.builtin_instance(PATTERN)),
     ]);
     field(class, SOURCE, 0, code);

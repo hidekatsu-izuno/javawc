@@ -1,3 +1,4 @@
+pub(super) mod arena;
 mod array_loop;
 mod array_temporary;
 mod assertions;
@@ -30,6 +31,7 @@ mod scalar_pair;
 mod simd;
 mod string_hash;
 mod structured;
+mod trivial_ctor;
 mod subroutines;
 mod verification;
 
@@ -359,13 +361,25 @@ pub(super) fn compile<R: Read + Seek>(
         MethodEntry::Instance => {}
     }
     let mut trace_entry = code.len();
+    let arena_restore = (expanded.is_none() && link.arena_method_is_root(owner, current)).then(
+        || {
+            let saved = locals.fresh_i32();
+            let ptr_global = link.arena_ptr_global();
+            (saved, ptr_global)
+        },
+    );
+    let method_returns_arena = link.arena_method_returns_arena(&current.descriptor);
     let dispatch = leaders.len() > 1
         || instructions
             .iter()
             .any(|(_, operation)| operation.targets().next().is_some());
     let mut loop_entries = Vec::new();
     let mut catches = Vec::new();
-    if matches!(entry, MethodEntry::Static(_)) && method.handlers.is_empty() && expanded.is_none() {
+    if arena_restore.is_none()
+        && matches!(entry, MethodEntry::Static(_))
+        && method.handlers.is_empty()
+        && expanded.is_none()
+    {
         if matches!(instructions.len(), 28 | 29 | 47)
             && link.classes.defined_identity(owner).is_none()
         {
@@ -383,14 +397,16 @@ pub(super) fn compile<R: Read + Seek>(
             &mut code,
         );
     }
-    if matches!(entry, MethodEntry::Static(_))
+    if arena_restore.is_none()
+        && matches!(entry, MethodEntry::Static(_))
         && method.handlers.is_empty()
         && expanded.is_none()
         && instructions.len() == 10
     {
         minimum::emit(instructions, signature, &mut locals, link, &mut code);
     }
-    let mut sum = if matches!(entry, MethodEntry::Static(_))
+    let mut sum = if arena_restore.is_none()
+        && matches!(entry, MethodEntry::Static(_))
         && method.handlers.is_empty()
         && expanded.is_none()
         && matches!(instructions.len(), 25 | 26 | 33)
@@ -399,6 +415,17 @@ pub(super) fn compile<R: Read + Seek>(
     } else {
         None
     };
+    if let Some((saved, ptr_global)) = arena_restore {
+        code.extend([
+            W::GlobalGet(ptr_global),
+            W::LocalSet(saved),
+            W::Block(BlockType::Result(exceptions::PAYLOAD)),
+            W::TryTable(
+                BlockType::Empty,
+                Cow::Borrowed(&[wasm_encoder::Catch::One { tag: TAG, label: 0 }]),
+            ),
+        ]);
+    }
     let array_proof = match entry {
         MethodEntry::Array(_, proof)
             if expanded.is_none() && indexed_helper::stable_parameters(instructions, proof) =>
@@ -532,7 +559,25 @@ pub(super) fn compile<R: Read + Seek>(
                 let staged = staged_loop.take().unwrap();
                 staged.emit_flush(link, &mut code);
             }
+            let mut arena_loop_mark: Option<u32> = None;
             structured.enter_loop_if_header(block, &mut code, |tail, code, structured_ref| {
+                    if arena::can_reset_loop(
+                        block,
+                        tail,
+                        instructions,
+                        &starts,
+                        &leaders,
+                        &labels,
+                        &frames,
+                        &frame,
+                        method_returns_arena,
+                        link,
+                    ) {
+                        let mark = locals.fresh_i32();
+                        let ptr_global = link.arena_ptr_global();
+                        code.extend([W::GlobalGet(ptr_global), W::LocalSet(mark)]);
+                        arena_loop_mark = Some(mark);
+                    }
                     let loop_end = starts.get(tail + 1).copied().unwrap_or(instructions.len());
                     let loop_ops = &instructions[start..loop_end];
                     if !loop_ops
@@ -637,6 +682,10 @@ pub(super) fn compile<R: Read + Seek>(
                     );
                 },
             );
+            if let Some(mark) = arena_loop_mark {
+                let ptr_global = link.arena_ptr_global();
+                code.extend([W::LocalGet(mark), W::GlobalSet(ptr_global)]);
+            }
             if loop_headers.contains(&offset) {
                 loop_entries.push(code.len());
             }
@@ -666,7 +715,9 @@ pub(super) fn compile<R: Read + Seek>(
         let loop_read = indexed
             .as_ref()
             .filter(|_| {
-                !crate::wasm::split::enabled() && !link.verifies_references_at_runtime(owner)
+                !crate::wasm::split::enabled()
+                    && !link.verifies_references_at_runtime(owner)
+                    && link.arena_class(owner).is_none()
             })
             .and_then(|pair| {
                 loop_field::Invariant::recognize(class, &instructions[start..end], pair.index)
@@ -690,12 +741,19 @@ pub(super) fn compile<R: Read + Seek>(
         let mut op_offsets = Vec::new();
         let mut duplicated_pair = false;
         let mut array_site = 0;
+        let track_ctors = expanded.is_none()
+            && !crate::wasm::split::enabled()
+            && instructions[start..end]
+                .iter()
+                .any(|(_, op)| matches!(op, Op::New { .. }));
+        let mut pending_ctors: Vec<(usize, usize, u32, usize)> = Vec::new();
+        let mut ctor_candidates: Vec<trivial_ctor::Candidate> = Vec::new();
         let mut temporary = None;
         let mut stored = None;
         let mut join = Join::default();
         let mut literal_end = 0;
         for (position, (offset, operation)) in instructions[start..end].iter().enumerate() {
-            if track_pairs || track_arrays {
+            if track_pairs || track_arrays || track_ctors {
                 op_offsets.push(code.len());
             }
             if position < literal_end {
@@ -828,6 +886,7 @@ pub(super) fn compile<R: Read + Seek>(
                 &allocations,
                 &hoisted_arrays,
                 staged_loop.as_ref(),
+                arena_restore,
                 &mut code,
             )
             .with_context(|| format!("bytecode offset {origin}"));
@@ -1171,8 +1230,68 @@ pub(super) fn compile<R: Read + Seek>(
             {
                 frame.set_top_hint(hint);
             }
+            if track_ctors {
+                if matches!(operation, Op::New { .. })
+                    && position + 1 < end - start
+                    && matches!(
+                        instructions[start + position + 1].1,
+                        Op::Duplicate {
+                            width: 1,
+                            beneath: 0
+                        }
+                    )
+                    && let Some(Value::Uninitialized {
+                        class,
+                        allocation: Some(alloc_pc),
+                    }) = frame.stack.last().copied()
+                {
+                    pending_ctors.push((position, alloc_pc, class, frame.stack.len() - 1));
+                } else if matches!(
+                    operation,
+                    Op::Duplicate {
+                        width: 1,
+                        beneath: 0
+                    }
+                ) && pending_ctors
+                    .last()
+                    .is_some_and(|&(site_pos, ..)| site_pos + 1 == position)
+                {
+                    // Duplicate paired with the pending Op::New above.
+                } else {
+                    if let Op::Call {
+                        kind: CallKind::Special,
+                        method: ctor_method,
+                        interface: false,
+                        ..
+                    } = operation
+                        && ctor_method.name == CONSTRUCTOR
+                        && let Some(&(site_pos, _, class, base_depth)) = pending_ctors.last()
+                        && frame.stack.len() == base_depth + 1
+                        && frame.stack.get(base_depth) == Some(&Value::Ref(class))
+                        && let [W::Call(target)] = &code[before..]
+                    {
+                        pending_ctors.pop();
+                        ctor_candidates.push(trivial_ctor::Candidate {
+                            site_pos,
+                            call_pos: position,
+                            class,
+                            method: ctor_method.clone(),
+                            target: *target,
+                        });
+                    }
+                    pending_ctors.retain(|&(_, alloc_pc, class, base_depth)| {
+                        let expected = Value::Uninitialized {
+                            class,
+                            allocation: Some(alloc_pc),
+                        };
+                        frame.stack.len() >= base_depth + 2
+                            && frame.stack[base_depth] == expected
+                            && frame.stack[base_depth + 1] == expected
+                    });
+                }
+            }
         }
-        if track_pairs || track_arrays {
+        if track_pairs || track_arrays || track_ctors {
             op_offsets.push(code.len());
         }
         if track_arrays {
@@ -1195,6 +1314,10 @@ pub(super) fn compile<R: Read + Seek>(
                 &mut locals,
                 &mut code,
             );
+        }
+        if !ctor_candidates.is_empty() {
+            arena::replace_allocations(&ctor_candidates, &op_offsets, link, &mut code);
+            trivial_ctor::replace(&ctor_candidates, &op_offsets, link, &mut code);
         }
         if matches!(flow, Flow::Return) {
             if let Some(structured) = &mut structured {
@@ -1364,7 +1487,20 @@ pub(super) fn compile<R: Read + Seek>(
     } else if pc.is_some() {
         code.extend([W::End, W::Unreachable, W::End]);
     }
-    code.extend([W::Unreachable, W::End]);
+    if let Some((saved, ptr_global)) = arena_restore {
+        code.extend([
+            W::Unreachable,
+            W::End,
+            W::Unreachable,
+            W::End,
+            W::LocalGet(saved),
+            W::GlobalSet(ptr_global),
+            W::Throw(TAG),
+            W::End,
+        ]);
+    } else {
+        code.extend([W::Unreachable, W::End]);
+    }
     if let Some(plan) = sequences {
         plan.apply(
             link,
@@ -1702,6 +1838,7 @@ fn emit<'a, R: Read + Seek>(
     allocations: &BTreeMap<usize, Allocation>,
     hoisted_arrays: &BTreeMap<u16, (structured::HoistedArray, usize)>,
     staged_loop: Option<&simd::StagedLoop>,
+    arena_restore: Option<(u32, u32)>,
     code: &mut Instructions,
 ) -> Result<Flow<'a>> {
     use Value::Int;
@@ -2654,7 +2791,9 @@ fn emit<'a, R: Read + Seek>(
                         source,
                     );
                 }
-                if let Some(temporary) = value {
+                if let Some(layout) = link.arena_class(slot.owner).cloned() {
+                    arena::emit_field_access(&layout, slot.index, value, locals, code);
+                } else if let Some(temporary) = value {
                     code.extend([
                         W::RefCastNonNull(heap),
                         W::LocalGet(temporary),
@@ -2815,6 +2954,9 @@ fn emit<'a, R: Read + Seek>(
                     frame.pop_verified(owner, wanted, link)?;
                 }
                 _ => bail!("return opcode does not match method descriptor"),
+            }
+            if let Some((saved, ptr_global)) = arena_restore {
+                code.extend([W::LocalGet(saved), W::GlobalSet(ptr_global)]);
             }
             code.push(W::Return);
             return Ok(Flow::Return);
