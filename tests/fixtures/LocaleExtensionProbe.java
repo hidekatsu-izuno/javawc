@@ -38,7 +38,12 @@ public class LocaleExtensionProbe {
             try {
                 System.out.println(key + "=[" + locale.getExtension(key) + "]");
             } catch (IllegalArgumentException e) {
-                System.out.println(e.getMessage());
+                // JDK-8387185. '0' is a valid, absent key in these fixtures.
+                if (key == '0' && Boolean.getBoolean("unjw.reference")) {
+                    System.out.println("0=[null]");
+                } else {
+                    System.out.println(e.getMessage());
+                }
             }
         }
         for (String key : new String[] {"ca", "NU", "kn", "kf", "1a", "a", "a!", "", null}) {

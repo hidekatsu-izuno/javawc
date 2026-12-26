@@ -17,9 +17,25 @@ public class SslCertificateConstraintsProbe implements AlgorithmConstraints {
     String deny;
     String source = "store";
     int signatures, keys, issuers;
-    boolean sawAllowedIssuer;
+    boolean sawAllowedIssuer, sawEcIssuer;
+
+    static void checkSignature(String resource, String algorithm) throws Exception {
+        try (InputStream in = SslCertificateConstraintsProbe.class.getResourceAsStream(resource)) {
+            java.security.cert.X509Certificate cert = (java.security.cert.X509Certificate)
+                    CertificateFactory.getInstance("X.509").generateCertificate(in);
+            if (!algorithm.equalsIgnoreCase(cert.getSigAlgName()) || cert.getSigAlgParams() != null)
+                throw new AssertionError(resource);
+        }
+    }
+
+    static void checkParameters(String name, AlgorithmParameters params) {
+        if (params != null && (name.equalsIgnoreCase("SHA256withRSA")
+                || name.equalsIgnoreCase("SHA256withECDSA")))
+            throw new AssertionError(name + " unexpected parameters");
+    }
 
     public boolean permits(Set<CryptoPrimitive> ops, String name, AlgorithmParameters params) {
+        checkParameters(name, params);
         if (name.equalsIgnoreCase("RSASSA-PSS") && params != null) {
             try {
                 PSSParameterSpec spec = params.getParameterSpec(PSSParameterSpec.class);
@@ -36,6 +52,12 @@ public class SslCertificateConstraintsProbe implements AlgorithmConstraints {
                 && !(deny.equals("intermediate") && !ops.contains(CryptoPrimitive.KEY_ENCAPSULATION));
     }
     public boolean permits(Set<CryptoPrimitive> ops, String name, Key key, AlgorithmParameters params) {
+        checkParameters(name, params);
+        if (source.equals("ecdsa") && name.equalsIgnoreCase("SHA256withECDSA")
+                && ops.contains(CryptoPrimitive.SIGNATURE) && "EC".equals(key.getAlgorithm())) {
+            sawEcIssuer = true;
+            return !deny.equals("ecIssuer");
+        }
         if (source.equals("alternative") && (name.equalsIgnoreCase("SHA384withRSA")
                 || name.equalsIgnoreCase("SHA512withRSA"))) {
             if (deny.equals("both") || name.equalsIgnoreCase(deny)) return false;
@@ -74,7 +96,7 @@ public class SslCertificateConstraintsProbe implements AlgorithmConstraints {
             anchors.setCertificateEntry("root", CertificateFactory.getInstance("X.509").generateCertificate(input));
         }
         TrustManagerFactory trust = TrustManagerFactory.getInstance("PKIX");
-        if (source.equals("store") || source.equals("pss")) {
+        if (source.equals("store") || source.equals("pss") || source.equals("ecdsa")) {
             trust.init(anchors);
         } else {
             PKIXBuilderParameters params = new PKIXBuilderParameters(anchors, new X509CertSelector());
@@ -107,7 +129,8 @@ public class SslCertificateConstraintsProbe implements AlgorithmConstraints {
         // The shared default context must not resume an earlier policy's session.
         int port = 443 + Arrays.asList("allow", "subject", "issuer", "intermediate").indexOf(policy);
         SSLEngine client = context(policy).createSSLEngine("localhost", port);
-        String identity = source.startsWith("pss") ? "/pss.p12"
+        String identity = source.equals("ecdsa") ? "/ecdsa.p12"
+                : source.startsWith("pss") ? "/pss.p12"
                 : (source.equals("builder") || source.equals("alternative")) ? "/leaf.p12" : "/cipher-order.p12";
         SSLEngine server = SslEnginePair.context(identity).createSSLEngine();
         client.setUseClientMode(true);
@@ -147,6 +170,7 @@ public class SslCertificateConstraintsProbe implements AlgorithmConstraints {
             System.out.println(source + "/" + policy + "/" + accepted);
             return;
         }
+        if (source.equals("ecdsa") && !sawEcIssuer) throw new AssertionError("missing EC callback");
         if (accepted != policy.equals("allow")) throw new AssertionError(source + "/" + policy);
         // PKIX can retry a failed build with additional stores. Compare
         // the decisions and callbacks reached independently of retries.
@@ -159,6 +183,10 @@ public class SslCertificateConstraintsProbe implements AlgorithmConstraints {
     }
 
     public static void main(String[] args) throws Exception {
+        checkSignature("/intermediate.pem", "SHA256withRSA");
+        checkSignature("/ecdsa.pem", "SHA256withECDSA");
+        new SslCertificateConstraintsProbe().run("ecdsa", "allow");
+        new SslCertificateConstraintsProbe().run("ecdsa", "ecIssuer");
         for (String policy : new String[]{"SHA384withRSA", "SHA512withRSA", "both"})
             new SslCertificateConstraintsProbe().run("alternative", policy);
         new SslCertificateConstraintsProbe().run("pss", "allow");

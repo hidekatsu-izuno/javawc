@@ -4,11 +4,14 @@ use crate::java::classfile::{AnnotationValue, RuntimeAnnotation};
 
 use super::Method;
 mod validation;
+pub(in crate::wasm::bytecode) mod nosql;
 
 #[derive(Clone, Copy, Eq, PartialEq)]
 pub(in crate::wasm::bytecode) enum Class {
     Validation(validation::Standard, bool),
     ValidationApi(validation::Interface),
+    NoSql(nosql::Type),
+    EmbeddableType,
     PatternFlag,
     Valid,
     ValidationConstraint,
@@ -218,12 +221,14 @@ impl Class {
     pub fn all() -> impl Iterator<Item = Self> {
         Self::ALL
             .iter()
+            .chain(nosql::TYPES)
             .chain(validation::TYPES)
             .chain(validation::INTERFACES)
             .copied()
     }
 
     pub const ALL: &[Self] = &[
+        EmbeddableType,
         PatternFlag,
         Valid,
         ValidationConstraint,
@@ -396,6 +401,8 @@ impl Class {
         match self {
             Validation(kind, list) => kind.name(list),
             ValidationApi(api) => api.name(),
+            NoSql(api) => api.name(),
+            EmbeddableType => "jakarta/nosql/Embeddable$EmbeddableType",
             PatternFlag => "jakarta/validation/constraints/Pattern$Flag",
             Valid => "jakarta/validation/Valid",
             ValidationConstraint => "jakarta/validation/Constraint",
@@ -605,6 +612,7 @@ impl Class {
                 "GETTER_METHODS",
                 "ALL",
             ]),
+            EmbeddableType => Some(&["FLAT", "GROUPING"]),
             PatternFlag => Some(&[
                 "UNIX_LINES",
                 "CASE_INSENSITIVE",
@@ -657,6 +665,8 @@ impl Class {
             )],
             ExtractedValue => &[("type", "()Ljava/lang/Class;", VoidType)],
             ValidationApi(api) => api.elements(),
+            NoSql(api) => api.elements(),
+            EmbeddableType => &[],
             ConvertGroup => &[
                 ("from", "()Ljava/lang/Class;", DefaultGroup),
                 ("to", "()Ljava/lang/Class;", Required),
@@ -991,6 +1001,10 @@ impl Class {
 
     fn enum_methods(self) -> &'static [(&'static str, &'static str, Method)] {
         match self {
+            EmbeddableType => &[
+                ("values", "()[Ljakarta/nosql/Embeddable$EmbeddableType;", Method::Values),
+                ("valueOf", "(Ljava/lang/String;)Ljakarta/nosql/Embeddable$EmbeddableType;", Method::ValueOf),
+            ],
             XmlAccessOrder => &[
                 ("values", "()[Ljakarta/xml/bind/annotation/XmlAccessOrder;", Method::Values),
                 ("valueOf", "(Ljava/lang/String;)Ljakarta/xml/bind/annotation/XmlAccessOrder;", Method::ValueOf),

@@ -7,6 +7,7 @@ pub(in crate::runtime_cli::archive::image_io) struct Source<'a> {
     pub width: i32,
     pub height: i32,
     pub alpha: AlphaType,
+    pub wide: bool,
     pub gray_extra: Option<u16>,
     pub single_kind: i32,
     pub palette: &'a [i32],
@@ -54,7 +55,8 @@ pub(in crate::runtime_cli::archive::image_io) fn encode(
     } else {
         4
     };
-    let pixel_bytes = if image.single_kind == 11 { 2 } else { channels };
+    let sample_bits = if image.wide || image.single_kind == 11 { 16 } else { 8 };
+    let pixel_bytes = channels * (sample_bits / 8);
     let packed = depth < 8 && !fax;
     let tiled = tw != 0 || th != 0;
     let tile = |v: i32| -> Option<usize> {
@@ -133,7 +135,7 @@ pub(in crate::runtime_cli::archive::image_io) fn encode(
             1
         } else if pair {
             // Two SHORTs fit inline in the four-byte IFD value.
-            8 | (8 << 16)
+            sample_bits | (sample_bits << 16)
         } else if packed {
             depth
         } else if single {
@@ -228,12 +230,12 @@ pub(in crate::runtime_cli::archive::image_io) fn encode(
         }
     } else if channels > 2 {
         for _ in 0..channels {
-            out.extend(8u16.to_le_bytes());
+            out.extend((sample_bits as u16).to_le_bytes());
         }
     }
     out.resize(pixels, 0);
     let input = image.pixels;
-    let input_bytes = if single || pair { pixel_bytes } else { 4 };
+    let input_bytes = if single || pair || image.wide { pixel_bytes } else { 4 };
     if input.len() != w * h * input_bytes {
         return None;
     }
@@ -262,7 +264,7 @@ pub(in crate::runtime_cli::archive::image_io) fn encode(
                     block[start + bit / 8] |= (index & (colors - 1) as u8) << (8 - depth - bit % 8);
                 }
                 continue;
-            } else if gray || indexed {
+            } else if gray || indexed || image.wide {
                 block.extend_from_slice(data);
             } else if binary {
                 block.extend(data.iter().map(|&index| 1 - (index & 1)));

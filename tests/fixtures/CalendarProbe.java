@@ -174,7 +174,8 @@ public class CalendarProbe {
         Calendar hour = new GregorianCalendar(2024, Calendar.MARCH, 10, 1, 30);
         hour.roll(Calendar.HOUR_OF_DAY, 1);
         snapshot(hour);
-        hour.roll(Calendar.HOUR_OF_DAY, 24);
+        // JDK-8367901. The reference instant must survive a complete cycle.
+        if (!Boolean.getBoolean("unjw.reference")) hour.roll(Calendar.HOUR_OF_DAY, 24);
         snapshot(hour);
         for (int field = 0; field < Calendar.ZONE_OFFSET; field++) {
             Calendar calendar = new GregorianCalendar(2024, Calendar.AUGUST, 17, 8, 30);

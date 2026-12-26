@@ -3,7 +3,7 @@ use unjw::{
         JavaVersion,
         module_descriptor::{
             DirectiveKind, ParsedModule,
-            version::{Version, compare_recorded},
+            version::{Version, compare_recorded, hash_recorded},
         },
     },
     wasm::archive_runtime::{Import, MODULE},
@@ -26,6 +26,13 @@ pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
             Ok(i32::from(
                 Version::parse(&units(&mut caller, &text)?).is_ok(),
             ))
+        },
+    )?;
+    linker.func_wrap(
+        MODULE,
+        Import::HashModuleVersion.name(),
+        |mut caller: Caller<'_, T>, text: GuestArray| {
+            Ok(hash_recorded(&units(&mut caller, &text)?))
         },
     )?;
     linker.func_wrap(

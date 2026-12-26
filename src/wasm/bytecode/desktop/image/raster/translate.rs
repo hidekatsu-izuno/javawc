@@ -261,6 +261,18 @@ pub(in crate::wasm::bytecode::desktop::image) fn fresh<R: Read + Seek>(
 ) -> Result<()> {
     use crate::wasm::bytecode::link::NULL_REF;
     let ints = l.classes.load("[I")?;
+    // Wide rasters expose three or four consecutive ushort samples per
+    // pixel. Check the Java element count before sizing the backing array.
+    c.extend([
+        W::LocalGet(3), W::I32Const(storage::RGB16), W::I32Sub, W::I32Const(2), W::I32LtU,
+        W::If(BlockType::Empty),
+        W::LocalGet(1), W::LocalGet(2), W::I32Mul,
+        W::I32Const(i32::MAX / 3), W::I32Const(i32::MAX / 4),
+        W::LocalGet(3), W::I32Const(storage::RGB16), W::I32Eq, W::Select,
+        W::I32GtU, W::If(BlockType::Empty),
+    ]);
+    crate::wasm::bytecode::documents::throw(Builtin::IllegalArgumentException, l, c);
+    c.extend([W::End, W::End]);
     allocate(3, l, c, |c| {
         c.extend([
             W::LocalGet(1),
@@ -269,6 +281,8 @@ pub(in crate::wasm::bytecode::desktop::image) fn fresh<R: Read + Seek>(
             W::LocalGet(1),
             W::LocalGet(2),
             W::I32Mul,
+            W::LocalGet(3), W::I32Const(storage::RGB16), W::I32Sub, W::I32Const(2), W::I32LtU,
+            W::I32Shl,
             W::ArrayNewDefault(ints),
             W::LocalGet(1),
             W::I32Const(0),

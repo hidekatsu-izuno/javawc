@@ -29,6 +29,9 @@ elif [[ ${1:-} == --codec-bands ]]; then
 elif [[ ${1:-} == --bands ]]; then
     shift
     probe=ImagePngReadBandsProbe
+elif [[ ${1:-} == --wide-writers ]]; then
+    shift
+    probe=ImageWideWriterProbe
 elif [[ ${1:-} == --wide-png ]]; then
     shift
     probe=ImagePngWideProbe
@@ -37,10 +40,14 @@ elif [[ ${1:-} == --gray-key ]]; then
     probe=ImageGrayKeyProbe
 fi
 if (( $# == 0 )); then set -- "${UNJW_REFERENCE_JAVA:-java}"; fi
-javac --release 8 -Xlint:-options -d "$work/classes" "tests/fixtures/$probe.java"
+sources=("tests/fixtures/$probe.java")
+if [[ $probe == ImageWideWriterProbe ]]; then
+    sources+=(tests/fixtures/Image{PngWide,CodecBands}Probe.java)
+fi
+javac --release 8 -Xlint:-options -d "$work/classes" "${sources[@]}"
 jar cfe "$work/app.jar" "$probe" -C "$work/classes" .
 if [[ $probe == ImageBmpRasterProbe ]]; then
-    javac --release 8 -Xlint:-options -d "$work/generator" tests/fixtures/ImageBmpProfileWriter.java
+    javac --release 8 -Xlint:-options -d "$work/generator" tests/fixtures/ImageBmpProfileWriter.java tests/fixtures/ImageJpegIccWriter.java
 fi
 for java in "$@"; do
     version=$("$java" -XshowSettings:properties -version 2>&1 |
@@ -111,9 +118,35 @@ for java in "$@"; do
         "$cli" run --allow-dir "$ref::." "$work/app.wasm" -- embedded >"$work/actual"
         diff -u "$work/expected" "$work/actual"
         (cd "$ref"; "$java" -Djava.awt.headless=true -cp "$work/generator" ImageBmpProfileWriter)
-        (cd "$ref"; "$java" -Djava.awt.headless=true -jar "$work/app.jar" profiles) >"$work/expected"
-        "$cli" run --allow-dir "$ref::." "$work/app.wasm" -- profiles >"$work/actual"
-        diff -u "$work/expected" "$work/actual"
+        (cd "$ref"; "$java" -Djava.awt.headless=true -jar "$work/app.jar" profiles numeric) >"$work/expected"
+        "$cli" run --allow-dir "$ref::." "$work/app.wasm" -- profiles numeric >"$work/actual"
+        # Require exact layout, raw raster hashes and alpha. Only sRGB
+        # components converted from an embedded profile allow one unit.
+        paste "$work/expected" "$work/actual" | awk -F '\t' '
+            {
+                if ($1 ~ /^encoded /) {
+                    encoded++
+                    if (split($1,e," ") != 4 || split($2,a," ") != 4 || a[1] != "encoded") bad=1
+                    for (i=2; i<=4; ++i)
+                        if (a[i]-e[i]>1 || e[i]-a[i]>1) { print NR, $1, $2; bad=1 }
+                    next
+                }
+                if ($1 !~ /^profiled /) {
+                    if ($1 != $2) { print NR, $1, $2; bad=1 }
+                    next
+                }
+                cases++
+                n=split($1,e," ")
+                if (split($2,a," ") != n || n != 6+4*e[3]*e[4]) { bad=1; next }
+                for (i=1; i<=n; ++i) {
+                    if (a[i] == e[i]) continue
+                    if (i>6 && (i-7)%4 && a[i]-e[i]<=1 && e[i]-a[i]<=1) continue
+                    print NR, "field", i, "expected", e[i], "actual", a[i]
+                    bad=1
+                    break
+                }
+            }
+            END { exit (bad || cases != 90 || encoded != 54) }'
         echo "PASS $probe (Java $version, RLE4, RLE8, embedded PNG and JPEG, V5 profiles)"
         continue
     fi
@@ -132,19 +165,25 @@ for java in "$@"; do
     if [[ $probe == ImagePngWideProbe ]]; then
         # Raster rows include all parent samples. Report the first
         # differing component per case instead of printing the entire raster.
-        paste "$work/expected" "$work/actual" | awk -F '\t' '
-            $1 != $2 {
-                n = split($1, expected, " ")
-                m = split($2, actual, " ")
-                for (i = 1; i <= n || i <= m; i++) {
-                    if (expected[i] != actual[i]) {
-                        print expected[1], "sample", i-2, "expected", expected[i], "actual", actual[i]
-                        break
+        compare_samples() {
+            paste "$work/expected" "$work/actual" | awk -v rows="$1" -F '\t' '
+                $1 != $2 {
+                    n = split($1, expected, " ")
+                    m = split($2, actual, " ")
+                    for (i = 1; i <= n || i <= m; i++) {
+                        if (expected[i] != actual[i]) {
+                            print expected[1], "sample", i-2, "expected", expected[i], "actual", actual[i]
+                            break
+                        }
                     }
+                    failed = 1
                 }
-                failed = 1
-            }
-            END { exit (failed || NR != 194) }'
+                END { exit (failed || NR != rows) }'
+        }
+        compare_samples 194
+        "$java" -Djava.awt.headless=true -jar "$work/app.jar" native >"$work/expected"
+        "$cli" run "$work/app.wasm" -- native >"$work/actual"
+        compare_samples 30
     else
         diff -u "$work/expected" "$work/actual"
     fi

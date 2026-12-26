@@ -58,7 +58,7 @@ public class ForeignLayoutCopyProbe {
         check(a, LE32, 0, b, BE32, 21, 1);
         check(a, LE32, 0, b, BE32, Long.MAX_VALUE, 0);
         check(a, LE32, 0, b, BE32, 0, Long.MAX_VALUE);
-        check(a, LE32, 0, b, BE32, 0, 1L << 62);
+        // JDK-8389627 is checked independently in ForeignOverflowProbe.
         check(a, LE32, 0, b, BE16, 0, 1);
         check(a, LE32.withByteAlignment(8), 0, b, BE32, 0, 0);
         check(a, JAVA_INT, 0, b, BE32, 0, 0);

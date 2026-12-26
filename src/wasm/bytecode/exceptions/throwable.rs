@@ -82,6 +82,9 @@ impl Constructor {
     fn find(class: Builtin, descriptor: &str) -> Option<Self> {
         use Builtin::*;
 
+        if class == NoSqlMappingException && descriptor == EMPTY {
+            return None;
+        }
         if let FormatError(kind) = class {
             return format_error::constructor(kind, descriptor);
         }
@@ -256,6 +259,7 @@ impl Constructor {
                 | Exception
                 | RuntimeException
                 | ConcurrentModificationException
+                | NoSqlException | NoSqlMappingException
                 | NoSuchElementException
                 | DateTimeException
                 | ZonedDateTime(super::super::zoned_date_time::Class::UnsupportedField | super::super::zoned_date_time::Class::RulesError)

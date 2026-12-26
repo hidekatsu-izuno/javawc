@@ -176,7 +176,7 @@ fn rank_for<R: Read + Seek>(
         return Ok(None);
     }
     member_rank(
-        class,
+        InjectionType { class, unbox: None },
         ty,
         &annotations,
         &meta.annotations,
@@ -185,8 +185,48 @@ fn rank_for<R: Read + Seek>(
     )
 }
 
-pub(super) fn member_rank<R: Read + Seek>(
+// CDI 4.1 sections 2.2.2 and 3.2.1. Primitive and array products
+// have no bean supertypes other than Object. Use the boxed ID for matching
+// primitive injection points, but keep the primitive mirror in Bean.getTypes.
+pub(super) fn typed_class<R: Read + Seek>(
     class: u32,
+    primitive: Option<Primitive>,
+    descriptor: &str,
+    linker: &mut Linker<R>,
+) -> Result<u32> {
+    if descriptor == "Ljava/lang/Object;" {
+        return Ok(OBJECT);
+    }
+    if let Some(kind) = primitive {
+        ensure!(
+            descriptor == kind.descriptor(),
+            "invalid @Typed type {descriptor} for {kind:?}"
+        );
+        return Ok(class);
+    }
+    let actual = linker.classes.name(class);
+    if actual.starts_with('[') {
+        ensure!(
+            descriptor == actual,
+            "invalid @Typed type {descriptor} on {actual}"
+        );
+        return Ok(class);
+    }
+    let name = descriptor
+        .strip_prefix('L')
+        .and_then(|s| s.strip_suffix(';'))
+        .context("invalid @Typed type")?;
+    let declared = linker.classes.load(name)?;
+    ensure!(
+        linker.classes.is_assignable(class, declared),
+        "invalid @Typed type {name} on {}",
+        linker.classes.name(class)
+    );
+    Ok(declared)
+}
+
+pub(super) fn member_rank<R: Read + Seek>(
+    product: InjectionType,
     ty: u32,
     annotations: &[RuntimeAnnotation],
     meta: &[RuntimeAnnotation],
@@ -200,16 +240,7 @@ pub(super) fn member_rank<R: Read + Seek>(
                 let AnnotationValue::Class(descriptor) = value else {
                     bail!("invalid @Typed element")
                 };
-                let name = descriptor
-                    .strip_prefix('L')
-                    .and_then(|s| s.strip_suffix(';'))
-                    .context("invalid @Typed type")?;
-                let declared = linker.classes.load(name)?;
-                ensure!(
-                    linker.classes.is_assignable(class, declared),
-                    "invalid @Typed type {name} on {}",
-                    linker.classes.name(class)
-                );
+                let declared = typed_class(product.class, product.unbox, descriptor, linker)?;
                 exposed |= ty == declared;
             }
         }

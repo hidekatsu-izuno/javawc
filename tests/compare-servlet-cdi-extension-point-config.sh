@@ -52,7 +52,7 @@ for namespace in jakarta javax; do
         javac --release 17 -cp "$tomcat:$legacy" -d "$classes" "$work/ServletCdiExtensionPointConfigProbe.java"
     fi
     jar cf "$work/extension-point-config.war" -C "$work/app" .
-    "$cli" compile "$work/extension-point-config.war" -o "$work/extension-point-config.wasm" 2>"$work/compiler.log" || {
+    "$cli" wasm "$work/extension-point-config.war" -o "$work/extension-point-config.wasm" 2>"$work/compiler.log" || {
         cat "$work/compiler.log" >&2
         exit 1
     }

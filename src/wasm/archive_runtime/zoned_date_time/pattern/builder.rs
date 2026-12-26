@@ -480,6 +480,12 @@ impl Pattern {
                     part
                 }));
             self.custom_count += source.custom_count;
+        } else if style == BASIC_ISO_DATE {
+            // Require minutes in the optional basic offset, so a following
+            // literal '-' and a time such as 17:45 cannot consume it as -17.
+            self.case_insensitive(true);
+            self.append_pattern(&"uuuuMMdd[XXXX]".encode_utf16().collect::<Vec<_>>())
+                .expect("basic ISO date pattern");
         } else if style == RFC_1123 {
             self.case_insensitive(true);
             self.parts.push(Part::Rfc1123);

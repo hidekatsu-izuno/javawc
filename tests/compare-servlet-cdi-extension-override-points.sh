@@ -51,7 +51,7 @@ for namespace in jakarta javax; do
         javac --release 17 -cp "$tomcat:$legacy" -d "$classes" "$work/ServletCdiExtensionOverridePointsProbe.java"
     fi
     jar cf "$work/extension-override-points.war" -C "$work/app" .
-    "$cli" compile "$work/extension-override-points.war" -o "$work/extension-override-points.wasm" 2>"$work/compiler.log" || {
+    "$cli" wasm "$work/extension-override-points.war" -o "$work/extension-override-points.wasm" 2>"$work/compiler.log" || {
         cat "$work/compiler.log" >&2
         exit 1
     }

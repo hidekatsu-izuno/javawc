@@ -72,6 +72,9 @@ impl Components<'_> {
             _ => {}
         }
         if let Some(path) = self.path {
+            if text.is_empty() && super::needs_dot_prefix(path) {
+                text.push_str("./");
+            }
             quote(&mut text, path, path_char);
         }
         if let Some(query) = self.query {

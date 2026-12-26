@@ -1,5 +1,6 @@
 //! Java primitive ordering over a range of a guest WasmGC array.
 
+mod kernel;
 mod parallel;
 mod simd;
 
@@ -45,6 +46,7 @@ pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
             },
         )?;
     }
+    kernel::link(linker)?;
     simd::link(linker)?;
     Ok(())
 }

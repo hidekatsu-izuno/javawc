@@ -243,7 +243,7 @@ impl Sessions {
         }
     }
 
-    fn requested_cookie(&self, headers: &HeaderMap) -> Option<String> {
+    pub(super) fn requested_cookie(&self, headers: &HeaderMap) -> Option<String> {
         let cookie = self.cookie()?;
         // Cookies for different paths can share a name. Like Tomcat, keep
         // the first live session, or expose the last ID if all are stale.
@@ -457,6 +457,7 @@ impl Cookie {
 pub(super) fn link(linker: &mut Linker<Host>) -> wasmtime::Result<()> {
     linker.func_wrap(abi::MODULE, Import::ServletGetSession.name(), get)?;
     linker.func_wrap(abi::MODULE, Import::ServletNewSession.name(), create)?;
+    linker.func_wrap(abi::MODULE, Import::ServletRestoreSession.name(), restore)?;
     linker.func_wrap(
         abi::MODULE,
         Import::ServletCurrentToken.name(),
@@ -642,17 +643,49 @@ fn get(mut caller: Caller<'_, Host>, token: i64) -> Option<Rooted<StructRef>> {
     Some(session.to_rooted(&mut caller))
 }
 
+struct Restored {
+    created: i64,
+    accessed: i64,
+    interval: i32,
+}
+
+fn restore(
+    caller: Caller<'_, Host>, token: i64, object: Rooted<StructRef>, template: GuestArray,
+    created: i64, accessed: i64, interval: i32,
+) -> wasmtime::Result<i32> {
+    register(caller, token, object, template, Some(Restored { created, accessed, interval }))
+}
+
 fn create(
+    caller: Caller<'_, Host>,
+    token: i64,
+    object: Rooted<StructRef>,
+    template: GuestArray,
+) -> wasmtime::Result<i32> {
+    register(caller, token, object, template, None)
+}
+
+fn register(
     mut caller: Caller<'_, Host>,
     token: i64,
     object: Rooted<StructRef>,
     template: GuestArray,
+    restored: Option<Restored>,
 ) -> wasmtime::Result<i32> {
     let Some(exchange) = active(&mut caller, token) else {
         return Ok(0);
     };
     let (committed, now) = (exchange.is_committed(), exchange.session.accessed);
     let secure = exchange.is_secure();
+    if restored.is_some() && exchange.session.handle.is_some() { return Ok(0); }
+    let previous_id = if let Some(row) = &restored {
+        let Some(requested) = exchange.session.requested.as_ref() else { return Ok(0) };
+        if requested.value.len() != 32 || !requested.value.bytes().all(|c| c.is_ascii_hexdigit())
+            || row.created < 0 || row.accessed < row.created || row.accessed > epoch_millis() {
+            return Ok(0);
+        }
+        Some(requested.value.clone())
+    } else { None };
     let sessions = &caller.data().sessions;
     if committed && sessions.cookie().is_some() {
         return Ok(0);
@@ -661,8 +694,14 @@ fn create(
         .next_handle
         .checked_add(1)
         .ok_or_else(|| wasmtime::Error::msg("too many Servlet sessions"))?;
-    let id = sessions.make_id()?;
-    let cookie = sessions.header(&id, secure)?;
+    let (id, cookie) = if let Some(id) = previous_id {
+        if sessions.by_id.contains_key(&id) { return Ok(0); }
+        (id, None)
+    } else {
+        let id = sessions.make_id()?;
+        let cookie = sessions.header(&id, secure)?;
+        (id, cookie)
+    };
     let chars = char_array(&mut caller, &template, id.encode_utf16())?;
     object.set_payload_field(
         &mut caller,
@@ -684,14 +723,14 @@ fn create(
         Session {
             id,
             object,
-            created: now,
-            last_accessed: now,
+            created: restored.as_ref().map_or(now, |row| row.created),
+            last_accessed: restored.as_ref().map_or(now, |row| row.accessed),
             access_started: now,
             active_accesses: 1,
             last_seen: Instant::now(),
-            interval: sessions.timeout,
+            interval: restored.as_ref().map_or(sessions.timeout, |row| row.interval),
             expires: None,
-            new: true,
+            new: restored.is_none(),
             invalidating: false,
             authentication: None,
             conversations: Default::default(),

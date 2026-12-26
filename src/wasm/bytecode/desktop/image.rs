@@ -333,6 +333,7 @@ impl Method {
                     BYTE_ABGR,
                     gray::GRAY_ALPHA8,
                     gray::GRAY_ALPHA16,
+                    storage::RGBA16,
                 ] {
                     read(class, KIND, code);
                     code.extend([W::I32Const(kind), W::I32Eq, W::I32Or]);
@@ -506,6 +507,8 @@ fn premultiplied(format: FormatField, code: &mut Vec<W<'static>>) {
     code.extend([W::I32Const(BYTE_ABGR_PRE), W::I32Eq, W::I32Or]);
     format.read(code);
     code.extend([W::I32Const(storage::GRAY_ALPHA_PRE8), W::I32Eq, W::I32Or]);
+    format.read(code);
+    code.extend([W::I32Const(storage::GRAY_ALPHA_PRE16), W::I32Eq, W::I32Or]);
 }
 
 fn pixel_offset<R: Read + Seek>(
@@ -548,6 +551,40 @@ fn pixel<R: Read + Seek>(
     let alpha = 4;
     let conversions = conversions(class, set, linker)?;
     let array = linker.classes.load("[I")?;
+    read(class, KIND, code);
+    code.extend([W::I32Const(storage::RGB16), W::I32Sub, W::I32Const(2), W::I32LtU, W::If(BlockType::Empty)]);
+    pixel_offset(class, 1, 2, linker, code);
+    code.extend([W::I32Const(1), W::I32Shl, W::LocalSet(alpha)]);
+    if !set { code.push(W::I32Const(0)); }
+    for word in 0..2 {
+        read(class, PIXELS, code);
+        code.extend([W::RefCastNonNull(HeapType::Concrete(array)),
+                     W::LocalGet(alpha), W::I32Const(word), W::I32Add]);
+        if set {
+            for half in 0..2 {
+                let shift = [16, 8, 0, 24][(word * 2 + half) as usize];
+                channel(color, shift, code);
+                code.extend([W::I32Const(257), W::I32Mul]);
+                if half == 1 { code.extend([W::I32Const(16), W::I32Shl, W::I32Or]); }
+            }
+            code.push(W::ArraySet(array));
+        } else {
+            code.extend([W::ArrayGet(array), W::LocalSet(color)]);
+            for half in 0..2 {
+                let shift = [16, 8, 0, 24][(word * 2 + half) as usize];
+                code.extend([
+                    W::LocalGet(color), W::I32Const(half * 16), W::I32ShrU,
+                    W::I32Const(65535), W::I32And, W::I32Const(128), W::I32Add,
+                    W::I32Const(257), W::I32DivU, W::I32Const(shift), W::I32Shl, W::I32Or,
+                ]);
+            }
+        }
+    }
+    if !set {
+        read(class, KIND, code);
+        code.extend([W::I32Const(storage::RGB16), W::I32Eq, W::I32Const(-16777216), W::I32Mul, W::I32Or]);
+    }
+    code.extend([W::Return, W::End]);
     read(class, PIXELS, code);
     code.push(W::RefCastNonNull(HeapType::Concrete(array)));
     pixel_offset(class, 1, 2, linker, code);
@@ -578,6 +615,9 @@ fn pixel<R: Read + Seek>(
 
 #[derive(Clone, Copy)]
 struct Conversions {
+    icc: u32,
+    bmp_pixel: u32,
+    model: u32,
     adjust:u32,
     convert: u32,
     indexed: u32,
@@ -596,12 +636,31 @@ fn conversions<R: Read + Seek>(
         (gray::READ, palette::READ)
     };
     Ok(Conversions {
+        icc: linker.classes.load_builtin(color_space::ICC),
+        bmp_pixel: linker.import(crate::wasm::archive_runtime::Import::ImageBmpPixel),
+        model: linker.classes.load_builtin(Builtin::Desktop(ColorModel)),
         adjust:static_call(class,gray::CONVERSIONS,"adjustAlpha","(IILjava/awt/image/ColorModel;Z)I",linker)?,
         convert: linker.import(crate::wasm::archive_runtime::Import::ImageConvertPixel),
         indexed: linker.builtin_instance(Builtin::Desktop(IndexColorModel)),
         gray: static_call(class, gray::CONVERSIONS, gray, CONVERT, linker)?,
         palette: static_call(class, gray::CONVERSIONS, palette, PALETTE_CONVERT, linker)?,
     })
+}
+
+fn linear_bmp(format: FormatField, model: u32, code: &mut Vec<W<'static>>) {
+    if format.index == KIND {
+        read(format.class, color_model::MODEL, code);
+        code.extend([W::RefIsNull, W::If(BlockType::Result(ValType::I32)), W::I32Const(0), W::Else]);
+        read(format.class, color_model::MODEL, code);
+        code.extend([
+            W::RefCastNonNull(HeapType::Concrete(model)),
+            W::StructGet { struct_type_index: model, field_index: color_model::base::FLAGS },
+            W::End,
+        ]);
+    } else {
+        read(format.class, color_model::base::FLAGS, code);
+    }
+    code.extend([W::I32Const(storage::BMP_LINEAR), W::I32Eq]);
 }
 
 fn components(
@@ -612,6 +671,22 @@ fn components(
     conversions: Conversions,
     code: &mut Vec<W<'static>>,
 ) {
+    linear_bmp(format, conversions.model, code);
+    code.extend([W::If(BlockType::Result(ValType::I32)), W::LocalGet(color)]);
+    format.read(code);
+    code.push(W::I32Const(i32::from(set)));
+    if format.index == KIND {
+        read(format.class, color_model::MODEL, code);
+    } else {
+        code.push(W::LocalGet(0));
+    }
+    code.extend([
+        W::RefCastNonNull(HeapType::Concrete(conversions.model)),
+        W::StructGet { struct_type_index: conversions.model, field_index: color_model::base::SPACE },
+        W::RefCastNonNull(HeapType::Concrete(conversions.icc)),
+        W::StructGet { struct_type_index: conversions.icc, field_index: color_space::BMP_PLAN },
+        W::Call(conversions.bmp_pixel), W::Else,
+    ]);
     let adjust=|slot, code:&mut Vec<W<'static>>|{
         format.read(code);
         code.extend([W::I32Const(gray::GRAY_ALPHA8),W::I32GeU,W::If(BlockType::Empty),W::LocalGet(slot)]);
@@ -623,13 +698,34 @@ fn components(
     format.read(code);
     code.extend([
         W::I32Const(storage::GRAY_AUX8), W::I32Sub, W::I32Const(2), W::I32LtU,
-        W::If(BlockType::Result(ValType::I32)),
-        W::LocalGet(color), W::I32Const(gray::BYTE_GRAY), W::I32Const(gray::GRAY_ALPHA8),
     ]);
     format.read(code);
     code.extend([
-        W::I32Const(storage::GRAY_AUX8), W::I32Eq, W::Select,
+        W::I32Const(storage::GRAY_AUX16), W::I32Sub, W::I32Const(2), W::I32LtU, W::I32Or,
+        W::If(BlockType::Result(ValType::I32)),
+        W::LocalGet(color), W::I32Const(gray::SHORT_GRAY), W::I32Const(gray::GRAY_ALPHA16),
+    ]);
+    format.read(code);
+    code.extend([
+        W::I32Const(storage::GRAY_AUX16), W::I32Eq, W::Select,
+        W::I32Const(gray::BYTE_GRAY), W::I32Const(gray::GRAY_ALPHA8),
+    ]);
+    format.read(code);
+    code.extend([W::I32Const(storage::GRAY_AUX8), W::I32Eq, W::Select]);
+    format.read(code);
+    code.extend([
+        W::I32Const(storage::GRAY_AUX16), W::I32GeU, W::Select,
         W::Call(conversions.gray), W::Else,
+    ]);
+    format.read(code);
+    code.extend([
+        W::I32Const(storage::RGB16), W::I32Sub, W::I32Const(2), W::I32LtU, W::If(BlockType::Result(ValType::I32)),
+        W::LocalGet(color),
+    ]);
+    format.read(code);
+    code.extend([
+        W::I32Const(storage::RGB16), W::I32Eq, W::I32Const(-16777216), W::I32Mul,
+        W::I32Or, W::Else,
     ]);
     format.read(code);
     code.extend([
@@ -795,8 +891,9 @@ fn components(
             W::I32Or,
         ]);
     }
-    code.extend([W::End, W::End, W::End, W::End]);
+    code.extend([W::End, W::End, W::End, W::End, W::End]);
     if set {code.push(W::LocalSet(alpha));adjust(alpha,code);code.push(W::LocalGet(alpha));}
+    code.push(W::End);
 }
 
 fn packed_components(format: FormatField, color: u32, set: bool, code: &mut Vec<W<'static>>) {
@@ -930,7 +1027,9 @@ fn region<R: Read + Seek>(
     }
     let format = FormatField::image(class);
     format.read(code);
-    code.extend([W::I32Const(PACKED_RGB), W::I32Eq, W::If(BlockType::Empty)]);
+    code.extend([W::I32Const(PACKED_RGB), W::I32Eq]);
+    linear_bmp(format, conversions.model, code);
+    code.extend([W::I32Eqz, W::I32And, W::If(BlockType::Empty)]);
     for (packed_rgb, end) in [(true, W::Else), (false, W::End)] {
         let color = |code: &mut Vec<W<'static>>| {
             if packed_rgb {
@@ -987,18 +1086,30 @@ fn region<R: Read + Seek>(
                 W::ArrayGet(array),
                 W::LocalSet(DATA),
             ]);
+            read(class, KIND, code);
+            code.extend([W::I32Const(storage::RGB16), W::I32Sub, W::I32Const(2), W::I32LtU, W::If(BlockType::Empty),
+                W::LocalGet(0), W::LocalGet(X), W::LocalGet(Y)]);
+            code.push(W::LocalGet(DATA));
+            code.push(W::Call(virtual_call(Builtin::Desktop(BufferedImage), "setRGB", "(III)V", linker)?));
+            code.push(W::Else);
             read(class, attached::ORIGINAL, code);
-            code.push(W::If(BlockType::Empty));
+            code.extend([W::If(BlockType::Empty)]);
             attached::transfer(class, X, Y, Some(DATA), linker, code)?;
             code.push(W::Else);
             read(class, PIXELS, code);
             code.push(W::RefCastNonNull(HeapType::Concrete(array)));
             pixel_offset(class, X, Y, linker, code);
             color(code);
-            code.extend([W::ArraySet(array), W::End]);
+            code.extend([W::ArraySet(array), W::End, W::End]);
         } else {
+            read(class, KIND, code);
+            code.extend([W::I32Const(storage::RGB16), W::I32Sub, W::I32Const(2), W::I32LtU, W::If(BlockType::Empty),
+                W::LocalGet(0), W::LocalGet(X), W::LocalGet(Y)]);
+            code.push(W::Call(virtual_call(Builtin::Desktop(BufferedImage), "getRGB", "(II)I", linker)?));
+            code.push(W::LocalSet(DATA));
+            code.push(W::Else);
             read(class, attached::ORIGINAL, code);
-            code.push(W::If(BlockType::Empty));
+            code.extend([W::If(BlockType::Empty)]);
             attached::transfer(class, X, Y, None, linker, code)?;
             code.extend([W::LocalSet(DATA), W::Else]);
             read(class, PIXELS, code);
@@ -1006,7 +1117,7 @@ fn region<R: Read + Seek>(
             pixel_offset(class, X, Y, linker, code);
             code.extend([W::ArrayGet(array), W::LocalSet(DATA)]);
             color(code);
-            code.extend([W::LocalSet(DATA), W::End]);
+            code.extend([W::LocalSet(DATA), W::End, W::End]);
             check_caller_array(ARRAY, INDEX, linker, code);
             code.extend([
                 W::LocalGet(ARRAY),

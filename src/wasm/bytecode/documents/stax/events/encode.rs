@@ -39,7 +39,8 @@ pub(super) fn emit<R: Read + Seek>(
         };
     }
     macro_rules! value {
-        ($slot:expr) => {{
+        ($slot:expr) => { value!($slot, false) };
+        ($slot:expr, $attribute:expr) => {{
             code.push(W::LocalGet(1));
             field(class, $slot, 0, code);
             code.extend([
@@ -49,9 +50,11 @@ pub(super) fn emit<R: Read + Seek>(
                 W::Call(concat::word("null", linker)),
                 W::Else,
                 W::LocalGet(TEMP),
-                W::End,
-                W::Call(write),
             ]);
+            if $attribute {
+                escaped(true, replace, linker, code);
+            }
+            code.extend([W::End, W::Call(write)]);
         }};
     }
     exceptions::open_catch(code);
@@ -103,18 +106,7 @@ pub(super) fn emit<R: Read + Seek>(
                 code.push(W::Else);
                 code.push(W::LocalGet(1));
                 field(class, TEXT, 0, code);
-                for (from, to) in [
-                    ("&", "&amp;"),
-                    ("<", "&lt;"),
-                    (">", "&gt;"),
-                    ("\"", "&quot;"),
-                ] {
-                    code.extend([
-                        W::Call(concat::word(from, linker)),
-                        W::Call(concat::word(to, linker)),
-                        W::Call(replace),
-                    ]);
-                }
+                escaped(false, replace, linker, code);
                 code.extend([W::Call(write), W::End]);
             }
             abi::COMMENT => {
@@ -204,7 +196,7 @@ pub(super) fn emit<R: Read + Seek>(
                 }
                 if kind == 10 || kind == 13 {
                     literal!("='");
-                    value!(TEXT);
+                    value!(TEXT, true);
                     literal!("'");
                 } else {
                     literal!(">");
@@ -228,4 +220,31 @@ pub(super) fn emit<R: Read + Seek>(
     let error = error_fields(W::LocalGet(TEMP), NO_REF, linker, code);
     code.extend([NO_REF, W::LocalGet(TEMP), W::StructNew(error), W::Throw(exceptions::TAG)]);
     Ok(vec![PAYLOAD, ValType::I32])
+}
+
+// Escape ampersands first so the subsequent character references survive.
+// Attribute whitespace must survive the parser's normalization on re-read.
+fn escaped<R: Read + Seek>(
+    attribute: bool,
+    replace: u32,
+    linker: &mut Linker<R>,
+    code: &mut Vec<W<'static>>,
+) {
+    let mut substitute = |from: &str, to: &str| {
+        code.extend([
+            W::Call(concat::word(from, linker)),
+            W::Call(concat::word(to, linker)),
+            W::Call(replace),
+        ]);
+    };
+    substitute("&", "&amp;");
+    substitute("<", "&lt;");
+    substitute(">", "&gt;");
+    substitute("\"", "&quot;");
+    if attribute {
+        substitute("'", "&apos;");
+        substitute("\t", "&#x9;");
+        substitute("\n", "&#xA;");
+        substitute("\r", "&#xD;");
+    }
 }

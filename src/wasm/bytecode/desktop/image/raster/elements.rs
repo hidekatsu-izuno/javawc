@@ -34,7 +34,8 @@ pub(super) fn emit<R: Read + Seek>(
         code,
         emit_number,
     );
-    code.extend([W::I32And, W::If(BlockType::Empty)]);
+    code.extend([W::I32And, W::LocalGet(IMAGE_KIND), W::I32Const(storage::RGB16),
+        W::I32GeU, W::I32Or, W::If(BlockType::Empty)]);
     component_transfer(class, false, set, linker, code)?;
     code.extend([W::Return, W::End]);
 
@@ -78,7 +79,15 @@ pub(super) fn emit<R: Read + Seek>(
     by_kind(
         IMAGE_KIND,
         BlockType::Result(PAYLOAD),
-        FORMATS.map(|format| (format.transfer_type, format.elements)),
+        // Wide RGB uses the component loop above rather than a packed word.
+        FORMATS.map(|format| {
+            let count = if format.transfer_type == 1 {
+                format.elements.min(2)
+            } else {
+                format.elements
+            };
+            (format.transfer_type, count)
+        }),
         code,
         |shape, code| {
             code.extend(

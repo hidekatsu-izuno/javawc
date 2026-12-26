@@ -159,6 +159,20 @@ unjw run --listen 0.0.0.0:8443 \
 - **CDI XML alternatives**: Pass `--cdi-xml-alternatives` to `wasm` to honor alternative selections in `beans.xml`.
 - **WASI HTTP component**: Pass `--wasi-http-component` to `wasm` to package a Servlet deployment as a [WASI HTTP component](docs/COMPATIBILITY.md#wasi-http).
 
+#### Optional HTTP session storage
+
+On Java 17 and later, unjw supplies the [Jakarta NoSQL 1.0 API](https://jakarta.ee/specifications/nosql/1.0/). Package the database provider and its dependencies in your WAR and inject `jakarta.nosql.Template` using CDI. The provider handles mapping, queries and persistence. See [compatibility and testing](docs/COMPATIBILITY.md#jakarta-nosql) before choosing a provider.
+
+Sessions stay in memory by default. To enable external storage with a compatible CDI provider, select a session store during WAR conversion. The application uses ordinary `HttpSession` methods.
+
+```sh
+unjw run --session-store nosql:shop shop.war
+unjw wasm --session-store nosql:shop:redis shop.war -o shop.wasm
+unjw run shop.wasm
+```
+
+Use a unique, stable namespace for each deployment (`shop`). The optional last component selects a CDI bean by name (`@Named("redis")`). Omit it to use the default bean. Configure the database and credentials through the provider. Recompile the WAR to change the selection. See [session limitations](docs/COMPATIBILITY.md#http-session-storage) before enabling persistence.
+
 ### Build a Standalone Native Executable
 
 `unjw native` ahead-of-time compiles a Wasm module for the build host and links it with a release build of the Rust runtime, including only the runtime subsystems the application actually uses. The resulting binary runs with no `unjw` CLI, no JVM, and no external `.wasm` files.
@@ -344,6 +358,7 @@ See [Wasm scripts](docs/COMPATIBILITY.md#wasm-scripts) for binary `.wasm` input,
 | `--keep-assertions` | `wasm`, `run` | Keep `javac` assertion checks for runtime `-ea`/`-da` |
 | `--disable-javax-to-jakarta` | `wasm`, `run` | Disable automatic `javax.*` → `jakarta.*` mapping |
 | `--enable-opentelemetry`, `--disable-opentelemetry` | `wasm`, `run` | Select bundled OpenTelemetry API or application classes (default) |
+| `--session-store nosql:NAMESPACE[:BEAN]` | `wasm`, `run` | Enable Jakarta NoSQL HTTP session storage during WAR conversion |
 | `--module-path PATHS` | `wasm`, `run` | Module path for JPMS launches (also supports `--add-modules`, `--add-reads`, `--add-exports`, `--add-opens`, `--enable-native-access`) |
 | `-o FILE`, `--output FILE` | `wasm`, `native` | Output file path |
 | `--command` | `wasm`, `run` | Launch an executable WAR through its `main` method |
@@ -367,6 +382,7 @@ See [Wasm scripts](docs/COMPATIBILITY.md#wasm-scripts) for binary `.wasm` input,
 | `--module NAME=PATH` | Override the path of a split Wasm module |
 | `--invoke EXPORT` | Invoke an exported Wasm function created with `--entry` |
 | `--aot-cache-dir PATH`, `--no-aot-cache` | Set or disable the private Linux AOT cache |
+| `--max-cpus COUNT` | Cap parallel array computations, including the caller (automatic by default, `1` disables helpers). This does not set OS affinity or limit I/O threads. |
 | `--ipp-uri URI` | Expose an IPP/IPPS printer to `javax.print` |
 | `--listen HOST:PORT` | HTTP server bind address (default `0.0.0.0:8080` for WARs, `127.0.0.1:8080` for `--web`) |
 | `--context-path PATH` | Mount a Servlet app at a context path such as `/demo` (default `/`) |
@@ -375,6 +391,10 @@ See [Wasm scripts](docs/COMPATIBILITY.md#wasm-scripts) for binary `.wasm` input,
 | `--realm FILE` | Load Servlet users and roles from a JSON file |
 | `--max-locales COUNT` | Limit request locales (default 10; `-1` for unlimited) |
 | `--handler EXPORT` | Select a WASI HTTP component export |
+
+On Linux, the compute pool also watches visible cgroup v2 CPU throttling and local memory pressure events. It reduces parallelism after throttling, falls back to one lane under memory pressure and restores capacity gradually. No additional configuration is required.
+
+Set `UNJW_TRACE_COMPUTE=1` on the host to log array dispatch decisions, participating thread counts and binary Servlet request timings to stderr. For queued requests, `prepare_us` measures request preparation, `admission_us` measures time waiting for a queue slot, and `queue_us` measures the wait after admission. For example, `UNJW_TRACE_COMPUTE=1 unjw run --max-cpus 2 app.jar` allows the caller and one helper. Repeated same-size computations can use fewer lanes when an extra lane offers little benefit. The trace reports `feedback` for reduced parallelism, `serial` for a single-lane sort and `wasm` for a single-lane Wasm loop selected by timing. For recompiled kernels, `unjw sample` reports `total_us` through result writeback or completion of the original Wasm loop. Recompile existing Wasm files to enable automatic splitting of eligible Java `int[]` loops, including integer sums and dot products, and square `double[]` matrix accumulations.
 
 ## Testing
 

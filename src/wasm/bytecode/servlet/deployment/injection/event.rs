@@ -791,7 +791,7 @@ fn invoke<R: Read + Seek>(
                 owner,
                 target,
                 obs.signature.as_deref(),
-                &generics::Bindings::for_owner(owner, &[], obs.declaration, l)?,
+                ArgumentScope::Injection(&generics::Bindings::for_owner(owner, &[], obs.declaration, l)?),
                 None,
                 &obs.metadata_positions,
                 l,

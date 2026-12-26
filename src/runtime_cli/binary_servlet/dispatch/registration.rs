@@ -274,9 +274,13 @@ impl Routing {
             start.saturating_add(new_patterns.len()) <= i32::MAX as usize,
             "too many Servlet URL mappings"
         );
+        // Registrations are confined to startup, before the connection
+        // tasks receive a shared reference to this index.
+        let paths = std::sync::Arc::get_mut(&mut self.paths)
+            .ok_or_else(|| wasmtime::Error::msg("Servlet route index already published"))?;
         for (offset, pattern) in new_patterns.into_iter().enumerate() {
             let units: Vec<_> = pattern.encode_utf16().collect();
-            self.paths.insert(pattern.as_bytes(), (start + offset) as i32);
+            paths.insert(pattern.as_bytes(), (start + offset) as i32);
             self.security.add_mapping(slot, &units);
             self.deployment.routes.push((slot, pattern));
         }

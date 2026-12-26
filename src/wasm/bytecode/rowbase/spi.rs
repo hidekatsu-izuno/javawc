@@ -145,9 +145,11 @@ fn conflict_value<R: Read + Seek>(
     c: &mut Vec<W<'static>>,
 ) -> Result<Vec<ValType>> {
     let array = l.classes.load("[Ljava/lang/Object;")?;
-    current_snapshot(class, array, 2, 3, l, c);
-    // Snapshot slot zero contains only the outstanding differences.
-    c.extend([W::LocalGet(2), cast(array), W::I32Const(0), W::ArrayGet(array), W::LocalSet(2)]);
+    // Insert failures have column metadata but no writable DB snapshot.
+    // Validate the column before returning the reference provider's null.
+    field(class, LABELS, 0, c);
+    c.extend([W::LocalTee(2), W::RefIsNull]);
+    reject("No current conflict", l, c);
     if indexed {
         c.extend([W::LocalGet(1), W::I32Const(1), W::I32Sub, W::LocalSet(4)]);
     } else {
@@ -158,8 +160,7 @@ fn conflict_value<R: Read + Seek>(
     c.extend([W::LocalGet(4), W::LocalGet(2), cast(array), W::ArrayLen, W::I32GeU]);
     reject("Invalid column", l, c);
     if !indexed {
-        c.push(W::LocalGet(1));
-        field(class, LABELS, 0, c);
+        c.extend([W::LocalGet(1), W::LocalGet(2)]);
         c.extend([
             cast(array), W::LocalGet(4), W::ArrayGet(array),
             W::Call(virtual_call(Builtin::String, "equalsIgnoreCase", "(Ljava/lang/String;)Z", l)?),
@@ -168,7 +169,17 @@ fn conflict_value<R: Read + Seek>(
             W::Br(1), W::End, W::End,
         ]);
     }
-    c.extend([W::LocalGet(2), cast(array), W::LocalGet(4), W::ArrayGet(array)]);
+    c.extend([
+        W::LocalGet(0),
+        W::Call(virtual_call(contract("javax/sql/rowset/spi/SyncResolver"), "getStatus", "()I", l)?),
+        W::I32Const(2), // SyncResolver.INSERT_ROW_CONFLICT
+        W::I32Eq, W::If(BlockType::Empty), NIL, W::Return, W::End,
+    ]);
+    current_snapshot(class, array, 2, 3, l, c);
+    c.extend([
+        W::LocalGet(2), cast(array), W::I32Const(0), W::ArrayGet(array),
+        cast(array), W::LocalGet(4), W::ArrayGet(array),
+    ]);
     Ok(vec![PAYLOAD, INT, INT])
 }
 

@@ -442,6 +442,7 @@ impl Op {
                 }
             }
             Self::Access { write, indexed, .. } => {
+                let pos = if write { 4 } else { 3 };
                 nonnull(1, l, c);
                 if indexed {
                     field(layout, 0, 1, c);
@@ -452,7 +453,13 @@ impl Op {
                         l,
                         c,
                     );
+                    // Keep the byte offset for diagnostics, but reject overflow
+                    // even when the wrapped offset would be in bounds.
                     c.extend([
+                        W::LocalGet(2),
+                        W::I64Const(i64::MAX / width),
+                        W::I64GtU,
+                        W::LocalSet(pos),
                         W::LocalGet(2),
                         W::I64Const(width),
                         W::I64Mul,
@@ -468,7 +475,6 @@ impl Op {
                         c,
                     );
                 }
-                let pos = if write { 4 } else { 3 };
                 locals.extend([ValType::I32, PAYLOAD]);
                 // Reject undersized segments even if size - width wraps.
                 field(heap, SIZE, 0, c);
@@ -481,6 +487,9 @@ impl Op {
                     W::I64GtU,
                     W::I32Or,
                 ]);
+                if indexed {
+                    c.extend([W::LocalGet(pos), W::I32Or]);
+                }
                 reject_layout(Error::Bounds(width), heap, pos + 1, l, c)?;
                 check_alignment(heap, layout, Some(pos + 1), l, c)?;
                 check_segment(heap, 0, l, c)?;

@@ -75,12 +75,17 @@ fn convert(src: i32, dst: i32, v: Triple) -> Triple {
 // Explicit XYZ inputs are already in the profile connection space.
 fn connect(src: i32, dst: i32, xyz: Triple) -> Triple {
     if dst == PHOTO_YCC && matches!(src, SRGB | LINEAR | GRAY) {
-        const BLACK: Triple = [0.00336, 0.0034731, 0.00287];
-        const WHITE: Triple = [0.9642, 1., 0.8249];
-        return std::array::from_fn(|i| xyz[i] * (1. - BLACK[i] / WHITE[i]) + BLACK[i]);
+        return perceptual_xyz(xyz);
     }
     xyz
 }
+
+fn perceptual_xyz(xyz: Triple) -> Triple {
+    const BLACK: Triple = [0.00336, 0.0034731, 0.00287];
+    const WHITE: Triple = [0.9642, 1., 0.8249];
+    std::array::from_fn(|i| xyz[i] * (1. - BLACK[i] / WHITE[i]) + BLACK[i])
+}
+
 fn to_xyz(src: i32, v: Triple) -> Triple {
     match src {
         SRGB => multiply(RGB_MATRIX, v.map(decode)),
@@ -122,6 +127,10 @@ pub(super) fn color(src: i32, dst: i32, a: f32, b: f32, c: f32) -> (f32, f32, f3
 }
 
 pub(super) fn pixel(value: i32, kind: i32, store: i32) -> i32 {
+    use unjw::wasm::archive_runtime::image_storage::BMP_LINEAR;
+    if kind & BMP_LINEAR != 0 {
+        return linear_bmp(value, kind & !BMP_LINEAR, store != 0);
+    }
     let [alpha, r, g, b] = value.to_be_bytes();
     let space = match kind {
         XYZ8.. => XYZ,
@@ -143,6 +152,37 @@ pub(super) fn pixel(value: i32, kind: i32, store: i32) -> i32 {
         255
     };
     i32::from_be_bytes([a, r, g, b])
+}
+
+// Work in the source sample precision. Rounding a 5-bit channel to
+// eight bits before converting it to sRGB changes dark colors.
+fn linear_bmp(value: i32, kind: i32, store: bool) -> i32 {
+    bmp_samples(value, kind, store, |v| if store { v.map(decode) } else { v.map(encode) })
+}
+
+fn bmp_samples(value: i32, kind: i32, store: bool, transform: impl FnOnce(Triple) -> Triple) -> i32 {
+    let shifts = match kind {
+        4 => [0, 8, 16],
+        8 => [11, 5, 0],
+        9 => [10, 5, 0],
+        _ => [16, 8, 0],
+    };
+    let mut result = if kind == 2 { value & !0xffffff } else if store { 0 } else { !0xffffff };
+    let rgb = [16, 8, 0];
+    let max = match kind {
+        8 => [31, 63, 31],
+        9 => [31; 3],
+        _ => [255; 3],
+    };
+    let samples = transform(std::array::from_fn(|i| {
+        let (shift, mask) = if store { (rgb[i], 255) } else { (shifts[i], max[i]) };
+        ((value >> shift) & mask) as f64 / mask as f64
+    }));
+    for i in 0..3 {
+        let (shift, mask) = if store { (shifts[i], max[i]) } else { (rgb[i], 255) };
+        result |= ((samples[i].clamp(0., 1.) * mask as f64).round() as i32) << shift;
+    }
+    result
 }
 
 #[derive(Clone, Copy)]
@@ -250,4 +290,34 @@ fn apply<T>(
         }
     }
     Ok(1)
+}
+
+// Order the fractional coordinates to select one of the six tetrahedra
+// in a cell. The four vertices follow the ordered axis steps.
+pub(super) fn interpolate(side: [usize; 3], v: Triple, sample: impl Fn(usize) -> f64) -> Triple {
+    let mut steps = [(0., side[1] * side[2]), (0., side[2]), (0., 1)];
+    let mut origin = 0;
+    for i in 0..3 {
+        let pos = v[i].clamp(0., 1.) * (side[i] - 1) as f64;
+        let base = (pos as usize).min(side[i] - 2);
+        origin += base * steps[i].1;
+        steps[i].0 = pos - base as f64;
+    }
+    steps.sort_unstable_by(|a, b| b.0.total_cmp(&a.0));
+    std::array::from_fn(|channel| {
+        let mut index = origin * 3 + channel;
+        let mut prev = sample(index);
+        let mut result = prev;
+        for (weight, stride) in steps {
+            index += stride * 3;
+            let next = sample(index);
+            result += weight * (next - prev);
+            prev = next;
+        }
+        result
+    })
+}
+
+pub(super) fn srgb_bytes(xyz: Triple) -> [u8; 3] {
+    encode_xyz(SRGB, xyz).map(|x| (x * 255.).round() as u8)
 }

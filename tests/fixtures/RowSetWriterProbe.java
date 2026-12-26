@@ -17,7 +17,8 @@ public class RowSetWriterProbe implements InvocationHandler {
     String separator = ".";
     boolean prefix = true;
     String quote;
-    int metadataCalls, quoteCalls, prepares, reusedSql;
+    int metadataCalls, keywordCalls, quoteCalls, prepares, reusedSql;
+    String keywords = "";
     int count = 1, commits, rollbacks, closes, writes;
     boolean autoCommit = true, fail, rollbackFails, commitFails;
     SQLException executionError;
@@ -38,6 +39,7 @@ public class RowSetWriterProbe implements InvocationHandler {
                 metadataCalls++;
                 if (metadata == null) metadata = Drivers.create(DatabaseMetaData.class, this);
                 return metadata;
+            case "getSQLKeywords": keywordCalls++; return keywords;
             case "getIdentifierQuoteString": quoteCalls++; return quote;
             case "getCatalogSeparator": return separator;
             case "isCatalogAtStart": return prefix;
@@ -117,10 +119,21 @@ public class RowSetWriterProbe implements InvocationHandler {
 
     static void conflict(CachedRowSet rows, Connection db, int operation) throws Exception {
         try { rows.acceptChanges(db); throw new AssertionError("accepted"); }
-        catch (SyncProviderException expected) {
-            SyncResolver resolver = expected.getSyncResolver();
+        catch (SyncProviderException failure) {
+            SyncResolver resolver = failure.getSyncResolver();
             check(resolver.nextConflict());
             check(resolver.getRow() == 1 && resolver.getStatus() == operation);
+            if (operation == SyncResolver.INSERT_ROW_CONFLICT) {
+                check(resolver.getConflictValue(1) == null && resolver.getConflictValue("label") == null);
+                try { resolver.getConflictValue(0); throw new AssertionError(); }
+                catch (SQLException expected) {}
+                try { resolver.getConflictValue(4); throw new AssertionError(); }
+                catch (SQLException expected) {}
+                try { resolver.getConflictValue("absent"); throw new AssertionError(); }
+                catch (SQLException expected) {}
+                try { resolver.setResolvedValue(1, 1); throw new AssertionError(); }
+                catch (SQLException expected) {}
+            }
             check(!resolver.nextConflict());
             check(resolver.previousConflict() && resolver.getStatus() == operation);
             check(!resolver.previousConflict());
@@ -156,6 +169,35 @@ public class RowSetWriterProbe implements InvocationHandler {
             rows.moveToCurrentRow();
         }
         return rows;
+    }
+
+    static void reservedNames() throws Exception {
+        RowSetWriterProbe calls = new RowSetWriterProbe();
+        Connection db = (Connection)Drivers.create(Connection.class, calls);
+        RowSetMetaDataImpl meta = new RowSetMetaDataImpl();
+        meta.setColumnCount(3);
+        meta.setColumnName(1, "vendorKey");
+        meta.setColumnName(2, "KeySuffix");
+        meta.setColumnName(3, "from");
+        meta.setSchemaName(1, "group");
+        meta.setCatalogName(1, "vendorDB");
+        for (int i = 1; i <= 3; i++) meta.setColumnType(i, i == 3 ? Types.VARCHAR : Types.INTEGER);
+        CachedRowSet rows = item(meta, 2);
+        rows.setTableName("order");
+        calls.keywords = " vendorDB , \tVENDORKEY,KeySuffixExt ,XKeySuffix ";
+        calls.quote = "\"";
+        rows.acceptChanges(db);
+        check(calls.metadataCalls == 1 && calls.keywordCalls == 1 && calls.quoteCalls == 1);
+        check(calls.writes == 2 && calls.sql.equals(
+                "INSERT INTO \"vendorDB\".\"group\".\"order\" (\"vendorKey\", KeySuffix, \"from\") VALUES (?, ?, ?)"));
+        calls.keywords = "KEYSUFFIX";
+        calls.quote = "`";
+        check(rows.first());
+        rows.updateString(3, "local");
+        rows.updateRow();
+        rows.acceptChanges(db);
+        check(calls.keywordCalls == 2 && calls.quoteCalls == 2);
+        check(calls.sql.startsWith("UPDATE vendorDB.`group`.`order` SET `from` = ? WHERE vendorKey = ? AND `KeySuffix` = ?"));
     }
 
     static void conflictValues(RowSetMetaDataImpl meta) throws Exception {
@@ -354,6 +396,7 @@ public class RowSetWriterProbe implements InvocationHandler {
             meta.setColumnName(i, i == 1 ? "A" : i == 2 ? "B" : "LABEL");
             meta.setColumnType(i, i == 3 ? Types.VARCHAR : Types.INTEGER);
         }
+        reservedNames();
         conflictValues(meta);
         borrowedConnection(meta);
         multipleConflicts(meta);
@@ -398,7 +441,7 @@ public class RowSetWriterProbe implements InvocationHandler {
         check(calls.parameters.equals(Arrays.asList(1,3,"O'Brien")));
         check(rows.size() == 0 && calls.commits == 3 && calls.autoCommit);
         check(calls.writes == 7 && calls.closes == 7);
-        check(calls.metadataCalls == 0);
+        check(calls.metadataCalls == calls.keywordCalls && calls.quoteCalls == 0);
         meta.setSchemaName(1, " sales ");
         meta.setCatalogName(1, " retail ");
         rows.moveToInsertRow();

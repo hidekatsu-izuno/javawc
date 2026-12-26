@@ -170,7 +170,7 @@ impl Program {
                     } else {
                         format.write_pattern(&mut result);
                     }
-                    if self.quote_braces {
+                    if self.quote_braces && !matches!(format, Format::Choice(_)) {
                         quote_subpattern(&mut result, start);
                     }
                     result.push(CLOSE);
@@ -376,11 +376,14 @@ fn format(name: &[u16], style: &[u16], ctx: &Context) -> Result<Format, Error> {
 pub(super) struct Choice {
     pub pattern: Vec<u16>,
     pub arms: Vec<(f64, Vec<u16>)>,
+    // Keep literal opening braces separate from nested argument starts.
+    quoted_opens: Vec<(usize, usize)>,
 }
 
 impl Choice {
     pub fn compile(pattern: &[u16], release: i32) -> Result<Self, Error> {
         let mut arms = Vec::new();
+        let mut quoted_opens = Vec::new();
         let mut limit = None;
         let mut text = Vec::new();
         let mut quoted = false;
@@ -392,6 +395,10 @@ impl Choice {
                     text.push(QUOTE);
                 }
                 QUOTE => quoted = !quoted,
+                OPEN if quoted && limit.is_some() => {
+                    quoted_opens.push((arms.len(), text.len()));
+                    text.push(OPEN);
+                }
                 // In JDK 25 the first relation starts the format portion.
                 // Any further relations before the next '|' are label text.
                 0x0023 | 0x003c | 0x2264 if !quoted && (release < 25 || limit.is_none()) => {
@@ -439,7 +446,12 @@ impl Choice {
         if let Some(bound) = limit {
             arms.push((bound, text));
         }
-        Ok(Self::from_arms(arms, release))
+        let mut choice = Self::from_arms(arms, release);
+        if !quoted_opens.is_empty() {
+            choice.pattern = pattern.to_vec();
+            choice.quoted_opens = quoted_opens;
+        }
+        Ok(choice)
     }
 
     pub fn from_arms(arms: Vec<(f64, Vec<u16>)>, release: i32) -> Self {
@@ -484,18 +496,41 @@ impl Choice {
                 pattern.push(QUOTE);
             }
         }
-        Self { pattern, arms }
+        Self {
+            pattern,
+            arms,
+            quoted_opens: Vec::new(),
+        }
+    }
+
+    fn index(&self, value: f64) -> usize {
+        self.arms
+            .iter()
+            .take_while(|(limit, _)| value >= *limit)
+            .count()
+            .saturating_sub(1)
     }
 
     pub fn select(&self, value: f64) -> Option<&[u16]> {
-        let position = self
-            .arms
-            .iter()
-            .take_while(|(limit, _)| value >= *limit)
-            .count();
         self.arms
-            .get(position.saturating_sub(1))
+            .get(self.index(value))
             .map(|(_, text)| text.as_slice())
+    }
+
+    pub fn message(&self, value: f64) -> Option<Vec<u16>> {
+        let index = self.index(value);
+        let (_, text) = self.arms.get(index)?;
+        let mut result = Vec::with_capacity(text.len());
+        let mut from = 0;
+        for &(arm, offset) in &self.quoted_opens {
+            if arm == index {
+                result.extend_from_slice(&text[from..offset]);
+                result.extend([QUOTE, OPEN, QUOTE]);
+                from = offset + 1;
+            }
+        }
+        result.extend_from_slice(&text[from..]);
+        Some(result)
     }
 
     pub fn parse(&self, value: &[u16]) -> Option<(f64, usize)> {

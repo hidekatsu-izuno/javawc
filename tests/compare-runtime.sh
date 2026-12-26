@@ -828,6 +828,11 @@ PYZIP
         mkdir -p "$dir/mounted"
         reference_args=("file:$dir/reference.xml")
     fi
+    # Only the reference JVM needs workarounds for known OpenJDK bugs.
+    case "$name" in
+        CalendarProbe|HttpCookieParseProbe|InstantUntilProbe|LocaleExtensionProbe)
+            vm_options+=(-Dunjw.reference=true) ;;
+    esac
     local file_encoding=UTF-8
     # HTTP text defaults must remain UTF-8 under a different JVM default.
     if [[ $name == HttpContentTypeProbe || $name == HttpByteUploadProbe ]]; then file_encoding=ISO-8859-1; fi

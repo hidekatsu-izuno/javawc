@@ -144,16 +144,16 @@ pub(super) fn arguments<R: Read + Seek>(
 // Both ImageIO.read and ImageReader.read expose TIFF RGB(A) byte order
 // through the sample model while retaining the usual packed pixel cells.
 pub(in crate::wasm::bytecode::desktop::image_io) fn new_image<R: Read + Seek>(
-    [width, height, kind, pixels, table, result]: [u32; 6],
+    [width, height, kind, pixels, table, result, plan]: [u32; 7],
     l: &mut Linker<R>,
     b: &mut Vec<W<'static>>,
 ) -> Result<()> {
-    use crate::wasm::archive_runtime::image_storage::TIFF_LAYOUT;
+    use crate::wasm::archive_runtime::image_storage::{BMP_LINEAR, BMP_LUT, TIFF_LAYOUT};
     let raster = l.classes.load_builtin(Builtin::Desktop(Raster));
     let storage = [
         W::I32Const(5),
         W::LocalGet(kind),
-        W::I32Const(!TIFF_LAYOUT),
+        W::I32Const(!(TIFF_LAYOUT | BMP_LINEAR | BMP_LUT)),
         W::I32And,
         W::LocalGet(kind),
         W::I32Const(BMP_LAYOUT),
@@ -169,7 +169,27 @@ pub(in crate::wasm::bytecode::desktop::image_io) fn new_image<R: Read + Seek>(
         W::I32Const(0),
         W::RefNull(NULL_REF),
     ]);
+    b.extend([
+        W::LocalGet(kind), W::I32Const(BMP_LINEAR), W::I32And,
+        W::If(BlockType::Result(PAYLOAD)),
+        W::LocalGet(table), W::RefIsNull, W::If(BlockType::Empty),
+        W::RefNull(wasm_encoder::RefType::EXTERNREF.heap_type), W::LocalSet(plan),
+        W::Else,
+        W::LocalGet(table), cast(l.classes.load("[I")?),
+        W::I32Const(0), W::ArrayNewDefault(l.classes.load("[B")?),
+        W::Call(l.import(Import::ImageBmpProfile)),
+        W::LocalSet(plan), W::LocalSet(table), W::End,
+    ]);
+    b.extend(storage.clone());
+    b.extend([W::I32Const(5), W::I32Eq, W::If(BlockType::Result(PAYLOAD))]);
+    for class in [ComponentColorModel, DirectColorModel] {
+        b.extend(storage.clone());
+        image::color_model::profiled_bmp(class, kind, table, plan, l, b);
+        b.push(if class == ComponentColorModel { W::Else } else { W::End });
+    }
+    b.push(W::Else);
     image::color_model::indexed::from_table(kind, table, l, b);
+    b.push(W::End);
     b.extend([
         W::RefNull(crate::wasm::bytecode::link::NULL_REF),
         W::RefNull(crate::wasm::bytecode::link::NULL_REF),

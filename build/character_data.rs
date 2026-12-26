@@ -150,6 +150,11 @@ fn generate_graphemes() {
                 group[offset..offset + count].fill(entry[3]);
                 cursor += count;
                 if cursor % group.len() == 0 {
+                    // JDK-8394801: Ahom vowel signs A and AA have GCB=Other
+                    // in the Unicode versions used by Java 21 and later.
+                    if release >= 21 && cursor == 0x12000 {
+                        group[0x720..=0x721].fill(0);
+                    }
                     roots.push(index.intern(&group));
                 }
             }

@@ -201,7 +201,7 @@ pub(super) struct Frame {
 impl Frame {
     // Explicit band transfers and luma reads bypass the RGB color conversion.
     // Keep the common case on the existing decoder without a second header scan.
-    pub fn prepare_rgb(&mut self, bytes: &[u8]) -> std::result::Result<(), ()> {
+    pub fn prepare_rgb(&mut self, bytes: &[u8]) -> std::result::Result<(), i32> {
         use skia_rs::core::{IccColorSpace, IccProfile};
         if self.channels != 3 || !self.has_icc {
             return Ok(());
@@ -224,9 +224,10 @@ impl Frame {
             return Ok(());
         };
         match profile.color_space {
-            IccColorSpace::Gray | IccColorSpace::Cmyk => return Err(()),
+            IccColorSpace::Gray | IccColorSpace::Cmyk => return Err(-2),
             IccColorSpace::Rgb => {
-                self.conversion = icc::Transform::from_profile(data);
+                self.conversion = icc::Transform::from_profile(data)
+                    .map_err(|()| unjw::wasm::archive_runtime::image_storage::PROFILE_CONVERSION_ERROR)?;
             }
             _ => {}
         }

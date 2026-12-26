@@ -82,7 +82,7 @@ const RGBA: &[i32] = &[8, 8, 8, 8];
 const RGB_MASKS: [i32; 4] = [0x00ff_0000, 0x0000_ff00, 0x0000_00ff, 0];
 const RGBA_MASKS: [i32; 4] = [0x00ff_0000, 0x0000_ff00, 0x0000_00ff, 0xff00_0000u32 as i32];
 
-const FORMATS: [Format; storage::GRAY_ALPHA_PRE8 as usize] = [
+const FORMATS: [Format; storage::GRAY_ALPHA_PRE16 as usize] = [
     Format::direct(24, 3, RGB, RGB_MASKS, false),
     Format::direct(32, 3, RGBA, RGBA_MASKS, false),
     Format::direct(32, 3, RGBA, RGBA_MASKS, true),
@@ -117,6 +117,13 @@ const FORMATS: [Format; storage::GRAY_ALPHA_PRE8 as usize] = [
         ..Format::other(ComponentColorModel, 16, 0, &[8, 8], false)
     },
     Format::other(ComponentColorModel, 16, 0, &[8, 8], true),
+    Format::other(ComponentColorModel, 48, 1, &[16,16,16], false),
+    Format::other(ComponentColorModel, 64, 1, &[16,16,16,16], false),
+    Format {
+        extra_is_color: true,
+        ..Format::other(ComponentColorModel, 32, 1, &[16,16], false)
+    },
+    Format::other(ComponentColorModel, 32, 1, &[16,16], true),
 ];
 
 #[derive(Clone, Copy)]
@@ -400,6 +407,10 @@ impl Method {
                 return Ok(locals);
             }
             Self::Space => {
+                read(class, base::FLAGS, code);
+                code.extend([W::I32Const(storage::BMP_LINEAR), W::I32Eq, W::If(BlockType::Empty)]);
+                read(class, base::SPACE, code);
+                code.extend([W::Return, W::End]);
                 let get_instance = static_call(
                     class,
                     color_space::SPACE,
@@ -437,6 +448,8 @@ impl Method {
                     W::I32LtU,
                     W::I32Or,
                 ]);
+                read(class, FORMAT, code);
+                code.extend([W::I32Const(storage::GRAY_AUX16), W::I32GeU, W::I32Or]);
                 read(class, FORMAT, code);
                 code.extend([
                     W::I32Const(storage::GRAY_AUX8), W::I32Sub, W::I32Const(2), W::I32LtU,
@@ -476,6 +489,33 @@ impl Method {
         }
         Ok(Vec::new())
     }
+}
+
+// Keep the decoder's actual storage type. This color space and its
+// profile belong to the image and are shared by its subimages only.
+pub(in crate::wasm::bytecode::desktop) fn profiled_bmp<R: Read + Seek>(
+    owner: Class, kind: u32, table: u32, plan: u32, l: &mut Linker<R>, c: &mut Vec<W<'static>>,
+) {
+    use crate::wasm::bytecode::NIL;
+    use W::*;
+    c.extend([I32Const(0), I32Const(0)]);
+    let rgb = [I32Const(1004), I32Const(5), I32Const(3)];
+    c.extend(rgb.clone());
+    c.extend([LocalGet(kind), I32Const(storage::BMP_LUT), I32And, If(BlockType::Result(PAYLOAD))]);
+    for profile in [IccProfile, IccProfileRgb] {
+        c.extend(rgb.clone());
+        c.extend([LocalGet(table), NIL, StructNew(l.builtin_instance(Builtin::Desktop(profile)))]);
+        c.push(if profile == IccProfile { Else } else { End });
+    }
+    c.extend([
+        I32Const(1), NIL, NIL, NIL, NIL, LocalGet(plan),
+        StructNew(l.builtin_instance(Builtin::Desktop(IccColorSpace))),
+        NIL, NIL, I32Const(storage::BMP_LINEAR), I32Const(0),
+    ]);
+    if owner == DirectColorModel {
+        c.push(NIL);
+    }
+    c.push(StructNew(l.builtin_instance(Builtin::Desktop(owner))));
 }
 
 fn default_model<R: Read + Seek>(linker: &mut Linker<R>, code: &mut Vec<W<'static>>) {

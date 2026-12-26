@@ -530,3 +530,45 @@ fn write_bands<R: Read + Seek>(
     ]);
     Ok(())
 }
+
+/// Explicit writers validate source bands before reporting unsupported depth.
+/// JPEG rejects an oversized list before indexing the individual bands.
+pub(super) fn reject_wide<R: Read + Seek>(
+    image: u32,
+    bands: u32,
+    bmp: u32,
+    channels: u32,
+    index: u32,
+    l: &mut Linker<R>,
+    b: &mut Vec<W<'static>>,
+) -> Result<()> {
+    use crate::wasm::archive_runtime::image_storage::RGBA16;
+    let array = l.classes.load("[I")?;
+    b.extend([W::Block(BlockType::Empty), W::LocalGet(3), W::RefIsNull, W::BrIf(0)]);
+    field(l.classes.load_builtin(Builtin::Desktop(ImageWriteParam)), 5, 3, b);
+    b.extend([W::LocalTee(bands), W::RefIsNull, W::BrIf(0)]);
+    field(image, 2, 0, b);
+    b.extend([
+        W::I32Const(RGBA16), W::I32Eq, W::I32Const(3), W::I32Add, W::LocalSet(channels),
+        W::LocalGet(bands), cast(array), W::ArrayLen, W::LocalSet(index),
+        W::LocalGet(bmp), W::I32Eqz, W::If(BlockType::Empty),
+        W::LocalGet(index), W::I32Eqz, W::If(BlockType::Empty),
+    ]);
+    throw(Builtin::ArrayIndexOutOfBoundsException, l, b);
+    b.extend([
+        W::End, W::LocalGet(index), W::LocalGet(channels), W::I32GtU, W::BrIf(1), W::End,
+        W::Block(BlockType::Empty), W::Loop(BlockType::Empty),
+        W::LocalGet(index), W::I32Eqz, W::BrIf(1),
+        W::LocalGet(bands), cast(array),
+        W::LocalGet(index), W::I32Const(1), W::I32Sub, W::LocalTee(index),
+        W::ArrayGet(array), W::LocalGet(channels), W::I32LtU, W::BrIf(0),
+    ]);
+    throw(Builtin::ArrayIndexOutOfBoundsException, l, b);
+    b.extend([W::End, W::End, W::LocalGet(bmp), W::If(BlockType::Empty)]);
+    throw(Builtin::IllegalArgumentException, l, b);
+    b.extend([W::End, W::End, W::LocalGet(bmp), W::If(BlockType::Empty)]);
+    throw(Builtin::IOException, l, b);
+    b.push(W::End);
+    throw(IO_ERROR, l, b);
+    Ok(())
+}

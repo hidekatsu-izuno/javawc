@@ -194,6 +194,9 @@ impl Class {
 
     pub fn interfaces(self) -> Option<Builtin> {
         match self {
+            Jakarta(jakarta::Class::NoSql(api)) if api.targets().is_none() => {
+                api.parent().map(|parent| Builtin::Annotation(Jakarta(jakarta::Class::NoSql(parent))))
+            }
             ExceptionProxy => Some(Builtin::Serializable),
             GenericDeclaration => Some(Builtin::Annotation(AnnotatedElement)),
             class if class.access() & ANNOTATION != 0 => Some(Builtin::Annotation(Annotation)),
@@ -203,6 +206,7 @@ impl Class {
 
     pub fn access(self) -> u16 {
         match self {
+            Jakarta(jakarta::Class::NoSql(api)) if api.targets().is_none() => PUBLIC | INTERFACE | ABSTRACT,
             Annotation
             | AnnotatedElement
             | GenericDeclaration

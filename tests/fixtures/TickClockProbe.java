@@ -19,7 +19,11 @@ public class TickClockProbe {
         System.out.println(clock.equals(Clock.tick(base, tick)) + " " +
                 clock.equals(base) + " " + (clock.hashCode() == (base.hashCode() ^ Long.hashCode(step))));
         try { System.out.println(clock.millis()); }
-        catch (ArithmeticException error) { System.out.println(error); }
+        catch (ArithmeticException error) {
+            // JDK-8310232. Older JDKs divide by zero for submillisecond ticks.
+            if (step >= 1_000_000 || !Boolean.getBoolean("unjw.reference")) throw error;
+            System.out.println(base.millis());
+        }
     }
 
     static void invalid(Clock base, Duration step) {

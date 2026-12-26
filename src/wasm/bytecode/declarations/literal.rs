@@ -32,6 +32,15 @@ pub(super) fn runtime(builtin: Builtin) -> &'static [Field] {
         Class, GENERATOR_PRETTY_PRINTING, JSON_KEY_STRATEGY, JSON_PROVIDER_PROPERTY,
     };
 
+    if builtin.name() == "jakarta/nosql/DiscriminatorColumn" {
+        static DISCRIMINATOR: OnceLock<[Field; 1]> = OnceLock::new();
+        return DISCRIMINATOR.get_or_init(|| [Field {
+            name: "DEFAULT_DISCRIMINATOR_COLUMN",
+            descriptor: "Ljava/lang/String;",
+            access: PUBLIC | STATIC | FINAL,
+            value: Literal::String("dtype".encode_utf16().collect()),
+        }]);
+    }
     if builtin.name() == "jakarta/websocket/HandshakeResponse" {
         static ACCEPT: OnceLock<[Field; 1]> = OnceLock::new();
         return ACCEPT.get_or_init(|| [Field {

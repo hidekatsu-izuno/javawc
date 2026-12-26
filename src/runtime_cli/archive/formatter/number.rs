@@ -86,16 +86,16 @@ pub(super) fn floating(spec: &Spec, style: &Style, value: f64) -> Result<Vec<u16
     let mut digits = Decimal::from_float(value, style.release);
     let text = match spec.conversion {
         b'e' => {
-            digits.round(precision as i32 + 1);
+            digits.round(value, precision as i32 + 1);
             digits.scientific(precision, alternate)
         }
         b'f' => {
-            digits.round(digits.exponent + 1 + precision as i32);
+            digits.round(value, digits.exponent + 1 + precision as i32);
             digits.fixed(precision, alternate)
         }
         b'g' => {
             let precision = precision.max(1);
-            digits.round(precision as i32);
+            digits.round(value, precision as i32);
             if digits.exponent < -4 || digits.exponent >= precision as i32 {
                 digits.scientific(precision - 1, false)
             } else {
@@ -223,7 +223,7 @@ impl Decimal {
         }
     }
 
-    fn round(&mut self, wanted: i32) {
+    fn round(&mut self, value: f64, wanted: i32) {
         if wanted < 0 || (wanted == 0 && self.digits[0] < b'5') {
             self.digits = vec![b'0'];
             self.exponent = 0;
@@ -233,7 +233,11 @@ impl Decimal {
         if wanted >= self.digits.len() {
             return;
         }
-        let round_up = self.digits[wanted] >= b'5';
+        let tie = self.digits[wanted] == b'5' && wanted + 1 == self.digits.len();
+        let round_up = self.digits[wanted] >= b'5'
+            && !(tie
+                && super::super::big_decimal::below_decimal_half(value, self.exponent, wanted)
+                    .unwrap_or(false));
         self.digits.truncate(wanted);
         if round_up {
             for digit in self.digits.iter_mut().rev() {

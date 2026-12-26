@@ -1,5 +1,6 @@
 //! CDI programmatic lookup. Views retain every match for further selection.
 //! Only the leading group at the highest priority is visible to get and iteration.
+pub(in crate::wasm::bytecode) mod annotated;
 pub(in crate::wasm::bytecode) mod bindings;
 pub(super) mod configuration;
 mod context;
@@ -111,6 +112,7 @@ impl Class {
         FactoryBinding,
         PhaseEvent(spi::Class::BeforeBeanDiscovery),
         PhaseEvent(spi::Class::ProcessAnnotatedType),
+        PhaseEvent(spi::Class::ProcessSyntheticAnnotatedType),
         PhaseEvent(spi::Class::AfterTypeDiscovery),
         PhaseEvent(spi::Class::ProcessBeanAttributes),
         PhaseEvent(spi::Class::ProcessInjectionTarget),
@@ -194,6 +196,7 @@ impl Class {
             FactoryBinding => "unjw/internal/CdiFactoryBinding",
             PhaseEvent(phase) => match phase {
                 spi::Class::ProcessAnnotatedType => "unjw/internal/CdiProcessAnnotatedType",
+                spi::Class::ProcessSyntheticAnnotatedType => "unjw/internal/CdiProcessSyntheticAnnotatedType",
                 spi::Class::BeforeBeanDiscovery => "unjw/internal/CdiBeforeBeanDiscovery",
                 spi::Class::ProcessBeanAttributes => "unjw/internal/CdiProcessBeanAttributes",
                 spi::Class::ProcessInjectionTarget => "unjw/internal/CdiProcessInjectionTarget",
@@ -436,6 +439,7 @@ impl Class {
             ProducerConfig | ConfiguredProducer => &[PAYLOAD; 4],
             PhaseEvent(spi::Class::ProcessInjectionPoint) => &[PAYLOAD, I, PAYLOAD, PAYLOAD, I],
             PointConfig => &[PAYLOAD, PAYLOAD, PAYLOAD, PAYLOAD, PAYLOAD, I, I],
+            PhaseEvent(spi::Class::ProcessSyntheticAnnotatedType) => &[PAYLOAD, I, PAYLOAD],
             PhaseEvent(_) => &[PAYLOAD, I],
             FactoryBinding => &[PAYLOAD],
             CreatedBean => &[PAYLOAD, PAYLOAD, PAYLOAD, I],
@@ -856,6 +860,9 @@ impl Method {
                     )
                 }),
             )
+            .chain(spi::Method::signatures(spi::Class::ProcessAnnotatedType).filter(move |_| {
+                class == PhaseEvent(spi::Class::ProcessSyntheticAnnotatedType)
+            }))
             .chain(spi::Method::signatures(spi::Class::Bean).filter(move |_| class == CreatedBean))
             .chain(
                 spi::Method::signatures(spi::Class::BceInterceptorInfo).filter(
@@ -950,8 +957,19 @@ impl Method {
                 c.push(W::If(E));
                 throw(Builtin::IllegalStateException, l, c);
                 c.push(W::End);
-                if n == "getAnnotatedType" && owner == PhaseEvent(spi::Class::ProcessAnnotatedType)
+                if n == "addAnnotatedType"
+                    && descriptor.starts_with("(Ljakarta/enterprise/inject/spi/AnnotatedType;")
                 {
+                    locals = annotated::register(array, l, c)?;
+                } else if owner == PhaseEvent(spi::Class::AfterBeanDiscovery) && n == "getAnnotatedType" {
+                    locals = annotated::lookup(array, l, c)?;
+                } else if owner == PhaseEvent(spi::Class::AfterBeanDiscovery) && n == "getAnnotatedTypes" {
+                    locals = annotated::list(owner, class, array, l, c)?;
+                } else if n == "getSource" && owner == PhaseEvent(spi::Class::ProcessSyntheticAnnotatedType) {
+                    field(class, 2, 0, c);
+                } else if n == "getAnnotatedType" && matches!(owner, PhaseEvent(
+                    spi::Class::ProcessAnnotatedType | spi::Class::ProcessSyntheticAnnotatedType
+                )) {
                     field(class, 0, 0, c);
                 } else if matches!(
                     n,

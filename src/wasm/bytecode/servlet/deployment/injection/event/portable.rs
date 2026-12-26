@@ -4,7 +4,7 @@ mod beans;
 mod scopes;
 use super::*;
 use crate::java::classfile::SYNTHETIC;
-use cdi::spi::Class as S;
+use cdi::{annotated, spi::Class as S};
 
 const PHASES: [S; 7] = [
     S::BeforeBeanDiscovery,
@@ -17,6 +17,8 @@ const PHASES: [S; 7] = [
 ];
 
 struct Callback {
+    extension: u32,
+    synthetic_only: bool,
     bean: Option<beans::Filter>,
     filter: Option<(String, bool, Vec<String>)>,
     priority: i32,
@@ -176,7 +178,8 @@ pub(in crate::wasm::bytecode) fn prepare<R: Read + Seek>(l: &mut Linker<R>) -> R
                 let bean = beans::Filter::parse(name, m.signature.as_deref(), index);
                 let Some(phase) = PHASES
                     .iter()
-                    .position(|p| p.name() == name || (*p == S::ProcessBean && bean.is_some()))
+                    .position(|p| p.name() == name || (*p == S::ProcessBean && bean.is_some())
+                        || (*p == S::ProcessAnnotatedType && name == S::ProcessSyntheticAnnotatedType.name()))
                 else {
                     continue;
                 };
@@ -231,6 +234,8 @@ pub(in crate::wasm::bytecode) fn prepare<R: Read + Seek>(l: &mut Linker<R>) -> R
                     None
                 };
                 phases[phase].push(Callback {
+                    extension: global,
+                    synthetic_only: name == S::ProcessSyntheticAnnotatedType.name(),
                     bean,
                     filter,
                     priority: selection::priority(&annotations[index])?.unwrap_or(2500),
@@ -282,8 +287,11 @@ pub(super) fn link<R: Read + Seek>(l: &mut Linker<R>, start: &mut Code) -> Resul
         let ty = l.builtin_instance(Builtin::Cdi(cdi::Class::PhaseEvent(phase)));
         let event = l.global(Value::Ref(ty));
         if phase == S::ProcessAnnotatedType {
-            let filters = callbacks
-                .iter()
+            let ordinary: Vec<_> = callbacks.iter().filter(|cb| !cb.synthetic_only).collect();
+            if ordinary.is_empty() {
+                continue;
+            }
+            let filters = ordinary.iter()
                 .map(|cb| cb.filter.clone().expect("type observer filter"))
                 .collect();
             for (name, indices) in l.annotated_targets(filters)? {
@@ -296,7 +304,7 @@ pub(super) fn link<R: Read + Seek>(l: &mut Linker<R>, start: &mut Code) -> Resul
                     W::GlobalSet(event),
                 ]);
                 for i in indices {
-                    callbacks[i].emit(event, code);
+                    ordinary[i].emit(event, code);
                 }
                 seal(ty, event, code);
             }
@@ -304,11 +312,35 @@ pub(super) fn link<R: Read + Seek>(l: &mut Linker<R>, start: &mut Code) -> Resul
             continue;
         }
         code.extend([W::StructNewDefault(ty), W::GlobalSet(event)]);
+        let registering = matches!(phase, S::BeforeBeanDiscovery | S::AfterTypeDiscovery);
+        let type_observers = &observers.0[PHASES.iter().position(|p| *p == S::ProcessAnnotatedType).unwrap()];
+        if registering {
+            // Reserve the list before the observer bodies are linked so that
+            // even deployments without type observers release it at startup.
+            annotated::slot(l, annotated::HEAD);
+        }
+        let previous = if registering && !type_observers.is_empty() {
+            let saved = l.global(Value::Ref(crate::wasm::bytecode::classes::OBJECT));
+            code.extend([W::GlobalGet(annotated::slot(l, annotated::HEAD)), W::GlobalSet(saved)]);
+            Some(saved)
+        } else {
+            None
+        };
         for callback in callbacks {
+            if registering {
+                code.extend([W::GlobalGet(callback.extension),
+                    W::GlobalSet(annotated::slot(l, annotated::EXTENSION))]);
+            }
             callback.emit(event, code);
+        }
+        if registering {
+            code.extend([NIL, W::GlobalSet(annotated::slot(l, annotated::EXTENSION))]);
         }
         // Report deferred problems only after all observers have run.
         seal(ty, event, code);
+        if let Some(previous) = previous {
+            synthetic_types(previous, type_observers, l, code)?;
+        }
         if matches!(phase, S::AfterBeanDiscovery | S::AfterDeploymentValidation) {
             let error = if phase == S::AfterBeanDiscovery {
                 S::DefinitionException
@@ -319,7 +351,84 @@ pub(super) fn link<R: Read + Seek>(l: &mut Linker<R>, start: &mut Code) -> Resul
         }
         code.extend([NIL, W::GlobalSet(event)]);
     }
+    if let Some(&head) = l.cdi_contexts.get(annotated::HEAD) {
+        start.extend([NIL, W::GlobalSet(head)]);
+    }
     Ok(shutdown)
+}
+
+// Each registration phase contributes only the nodes added since it began.
+// Synthetic types may be outside implicit bean discovery, and both ordinary
+// ProcessAnnotatedType and synthetic-only observers see the same event.
+fn synthetic_types<R: Read + Seek>(
+    previous: u32,
+    callbacks: &[Callback],
+    l: &mut Linker<R>,
+    code: &mut Code,
+) -> Result<()> {
+    let ty = l.builtin_instance(Builtin::Cdi(cdi::Class::PhaseEvent(S::ProcessSyntheticAnnotatedType)));
+    let event = l.global(Value::Ref(ty));
+    let array = l.classes.load("[Ljava/lang/Object;")?;
+    let cursor = l.global(Value::Ref(array));
+    let head = annotated::slot(l, annotated::HEAD);
+    code.extend([
+        W::GlobalGet(head), W::GlobalSet(cursor), W::Block(E), W::Loop(E),
+        W::GlobalGet(cursor), W::GlobalGet(previous), W::RefEq, W::BrIf(1),
+    ]);
+    annotated::read(array, W::GlobalGet(cursor), annotated::TYPE, code);
+    code.push(W::I32Const(0));
+    annotated::read(array, W::GlobalGet(cursor), annotated::SOURCE, code);
+    code.extend([W::StructNew(ty), W::GlobalSet(event)]);
+    // Avoid retaining every application class for an unbounded observer.
+    // Only @WithAnnotations needs a classpath scan for member annotations.
+    let marked: Vec<_> = callbacks.iter().filter_map(|cb| cb.filter.as_ref())
+        .filter(|(_, _, markers)| !markers.is_empty()).cloned().collect();
+    let candidates = if marked.is_empty() {
+        Default::default()
+    } else {
+        l.annotated_candidates(marked, true)?
+    };
+    let mut marker_index = 0;
+    for callback in callbacks {
+        let (root, subtypes, markers) = callback.filter.as_ref().unwrap();
+        if !markers.is_empty() {
+            code.extend([W::Block(E), W::Block(E)]);
+            for (name, indices) in &candidates {
+                if !indices.contains(&marker_index) { continue; }
+                let class = l.classes.load(name)?;
+                annotated::read(array, W::GlobalGet(cursor), annotated::CLASS, code);
+                code.extend([W::Call(l.class_mirror(class).1), W::RefEq, W::BrIf(0)]);
+            }
+            marker_index += 1;
+            // The outer block skips a non-match. The inner block jumps to
+            // the callback on the first matching class.
+            code.push(W::Br(1));
+            code.push(W::End);
+            callback.emit(event, code);
+            code.push(W::End);
+        } else if *subtypes && root == "java/lang/Object" {
+            callback.emit(event, code);
+        } else {
+            let class = l.classes.load(root)?;
+            code.push(W::Call(l.class_mirror(class).1));
+            annotated::read(array, W::GlobalGet(cursor), annotated::CLASS, code);
+            code.push(if *subtypes {
+                W::Call(virtual_call(Builtin::Class, "isAssignableFrom", "(Ljava/lang/Class;)Z", l)?)
+            } else {
+                W::RefEq
+            });
+            code.push(W::If(E));
+            callback.emit(event, code);
+            code.push(W::End);
+        }
+    }
+    seal(ty, event, code);
+    annotated::read(array, W::GlobalGet(cursor), annotated::NEXT, code);
+    code.extend([
+        W::GlobalSet(cursor), W::Br(0), W::End, W::End,
+        NIL, W::GlobalSet(cursor), NIL, W::GlobalSet(previous), NIL, W::GlobalSet(event),
+    ]);
+    Ok(())
 }
 
 fn check_problem<R: Read + Seek>(

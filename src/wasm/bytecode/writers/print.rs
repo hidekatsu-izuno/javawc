@@ -362,11 +362,9 @@ pub(super) fn error<R: Read + Seek>(
             W::If(BlockType::Empty),
         ]);
         code.extend(get(class, field, 0));
-        code.extend([
-            W::Call(call(class, owner, "checkError", "()Z", linker)?),
-            W::Return,
-            W::End,
-        ]);
+        code.push(W::Call(call(class, owner, "checkError", "()Z", linker)?));
+        code.extend(get(class, ERROR, 0));
+        code.extend([W::I32Or, W::Return, W::End]);
     }
     code.extend(get(class, ERROR, 0));
     Ok(Vec::new())

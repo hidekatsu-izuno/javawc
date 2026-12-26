@@ -93,21 +93,19 @@ impl Configuration<'_> {
             Self::Network => "net.properties",
             Self::Xml => "jaxp.properties",
         };
-        let key = format!("{}java.home", unjw::wasm::SYSTEM_PROPERTY_ENV_PREFIX);
-        let explicit = runtime.environment.get(&key);
-        let home = explicit.map_or(unjw::java::properties::GUEST_JAVA_HOME, String::as_str);
+        let (home, explicit) = runtime.startup_java_home();
         if home.is_empty() {
             return Err(ErrorCode::NoEntry);
         }
         let dir = if release == 8 { "lib" } else { "conf" };
         let path = format!("{home}/{dir}/{name}");
-        if explicit.is_some() {
+        if explicit {
             let path: Vec<_> = path.encode_utf16().collect();
             let location = Location::resolve(runtime, &path, release).ok_or(ErrorCode::NoEntry)?;
             return read_chunks(location, consume);
         }
-        // The CLI mounts / by default. Do not mistake a virtual account
-        // name for a real user's home under that catch-all mount.
+        // Dedicated mounts override user settings. The default root mount
+        // must not bypass the checked, fixed-name user file reader.
         if let Ok((prefix, dir, suffix)) = resolve_mount_entry(&runtime.mounts, path.as_bytes())
             && !prefix.is_empty()
         {
@@ -118,7 +116,7 @@ impl Configuration<'_> {
             return read_chunks(location, consume);
         }
         #[cfg(any(unix, windows))]
-        if let Some(base) = &runtime.configuration_base {
+        if let Some(base) = runtime.configuration_home.as_deref().and_then(std::path::Path::parent) {
             return user_file(base, dir, name, consume).map_err(|err| match err.kind() {
                 std::io::ErrorKind::NotFound => ErrorCode::NoEntry,
                 _ => ErrorCode::Access,

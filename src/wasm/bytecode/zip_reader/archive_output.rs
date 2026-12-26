@@ -444,6 +444,8 @@ fn start_entry<R: Read + Seek>(
     code.extend(template(l.bytes));
     code.push(W::Call(linker.import(Import::ZipOutputEntryTimed)));
     check_frame(l, HEADER, EXPLANATION, linker, code);
+    // Publish the entry only after the destination accepts its local header.
+    write_chunk(l, HEADER, linker, code)?;
     field(l.class, ENTRIES, 0, code);
     code.extend([
         W::LocalGet(1),
@@ -456,7 +458,6 @@ fn start_entry<R: Read + Seek>(
     ]);
     set(l.class, 0, CURRENT, [W::LocalGet(1)], code);
     set(l.class, 0, WRITTEN, [W::I64Const(0)], code);
-    write_chunk(l, HEADER, linker, code)?;
     Ok(vec![ValType::I32, ValType::I32, PAYLOAD, PAYLOAD, PAYLOAD])
 }
 

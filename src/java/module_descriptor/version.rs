@@ -122,6 +122,35 @@ fn compare_tokens(left: &[Token<'_>], right: &[Token<'_>]) -> Ordering {
     }
 }
 
+/// Hash the same token sequences as compare_recorded, ignoring leading
+/// zeroes during parsing and trailing zero tokens within each component.
+pub fn hash_recorded(raw: &[u16]) -> i32 {
+    fn mix(hash: i32, value: i32) -> i32 {
+        hash.wrapping_mul(31).wrapping_add(value)
+    }
+    fn text_hash(text: &[u16]) -> i32 {
+        text.iter().fold(0, |hash, &ch| mix(hash, i32::from(ch)))
+    }
+    let Ok(version) = Version::parse(raw) else {
+        return text_hash(raw);
+    };
+    let mut hash = i32::from(version.prerelease.is_empty());
+    for mut tokens in [version.sequence, version.prerelease, version.build] {
+        while matches!(tokens.last(), Some(Token::Number(0))) {
+            tokens.pop();
+        }
+        hash = mix(hash, tokens.len() as i32);
+        for token in tokens {
+            let value = match token {
+                Token::Number(number) => number,
+                Token::Text(text) => text_hash(text),
+            };
+            hash = mix(hash, value);
+        }
+    }
+    hash
+}
+
 pub fn compare_recorded(left: Option<&[u16]>, right: Option<&[u16]>) -> Ordering {
     let parsed_left = left.and_then(|raw| Version::parse(raw).ok());
     let parsed_right = right.and_then(|raw| Version::parse(raw).ok());

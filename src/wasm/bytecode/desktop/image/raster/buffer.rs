@@ -26,8 +26,10 @@ pub(super) fn get<R: Read + Seek>(
     read(class, KIND, &mut init);
     init.extend([
         W::LocalTee(1),
-        W::I32Const(15),
-        W::I32GtU,
+        W::I32Const(16),
+        W::I32Sub,
+        W::I32Const(storage::RGB16 - 16),
+        W::I32LtU,
         W::If(BlockType::Empty),
     ]);
     throw(Builtin::UnsupportedOperationException, l, &mut init);
@@ -82,7 +84,12 @@ pub(super) fn get<R: Read + Seek>(
                 c.push(W::I32Mul);
             } else {
                 read(class, PIXELS, c);
-                c.extend([cast(ints), W::ArrayLen, W::I32Const(count), W::I32Mul]);
+                c.extend([cast(ints), W::ArrayLen]);
+                if ty == 1 && count >= 3 {
+                    // Wide RGB(A) uses two internal words for each Java pixel.
+                    c.extend([W::I32Const(1), W::I32ShrU]);
+                }
+                c.extend([W::I32Const(count), W::I32Mul]);
             }
             c.extend([W::I32Const(1), W::I32Const(1), W::ArrayNewDefault(ints)]);
             let buffer = match ty {
@@ -214,7 +221,21 @@ pub(in crate::wasm::bytecode::desktop) fn element<R: Read + Seek>(
             W::End,
         ]);
     } else {
-        c.extend([W::LocalGet(index), W::LocalSet(pos)]);
+        // Java exposes consecutive unsigned shorts. Skip the unused fourth
+        // half-word after each RGB pixel, keeping RGBA contiguous.
+        c.extend([
+            W::LocalGet(index), W::LocalSet(pos),
+            W::LocalGet(kind), W::I32Const(storage::RGB16), W::I32GeU,
+            W::If(BlockType::Empty),
+            W::LocalGet(kind), W::I32Const(storage::RGB16), W::I32Eq,
+            W::If(BlockType::Empty),
+            W::LocalGet(pos), W::LocalGet(pos), W::I32Const(3), W::I32DivU,
+            W::I32Add, W::LocalSet(pos), W::End,
+            W::LocalGet(pos), W::I32Const(1), W::I32And,
+            W::I32Const(4), W::I32Shl, W::LocalSet(shift),
+            W::LocalGet(pos), W::I32Const(1), W::I32ShrU, W::LocalSet(pos),
+            W::End,
+        ]);
     }
     if store {
         field(raster, PIXELS, root, c);

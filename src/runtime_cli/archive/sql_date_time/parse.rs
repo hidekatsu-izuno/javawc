@@ -19,6 +19,14 @@ pub(super) fn value(input: &[u16], kind: i32, release: i32) -> Parsed<([i32; 6],
         }
         _ => (date(input, release)?, None),
     };
+    if kind == abi::DATE {
+        // The legacy JDBC calendar switches from Julian to Gregorian in
+        // October 1582. Both calendars have the same month lengths that year.
+        let length = super::calendar::civil::month_length(year.into(), month.into(), year >= 1582);
+        if year == 0 || i64::from(day) > length {
+            return Err(Error::Format);
+        }
+    }
     let ([hour, minute, second], nanos) = match time {
         Some(time) => clock(time, kind == abi::TIMESTAMP, release)?,
         None => ([0; 3], 0),

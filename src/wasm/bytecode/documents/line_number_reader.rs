@@ -7,8 +7,10 @@ const NUMBERED: Builtin = Builtin::Document(LineNumberReader);
 const READ: &str = "([CII)I";
 const COUNT: u32 = READER_FIELDS + buffered_reader::FIELDS.len() as u32;
 const MARKED_COUNT: u32 = COUNT + 1;
-const SKIP_LF: u32 = COUNT + 2;
-const MARKED_SKIP_LF: u32 = COUNT + 3;
+// A bulk read exposes CR verbatim. Count a following LF only once, but
+// leave it visible to the next read. Only single reads compress CRLF.
+const BULK_CR: u32 = COUNT + 2;
+const MARKED_BULK_CR: u32 = COUNT + 3;
 const PREVIOUS: u32 = COUNT + 4;
 const SKIP_BUFFER: u32 = COUNT + 5;
 const NONE: i32 = 0;
@@ -102,10 +104,10 @@ impl Method {
             Self::Skip => (2, Some(ValType::I64), line.skip(linker, code)?),
             Self::Mark => {
                 code.extend([W::LocalGet(0), W::LocalGet(1)]);
-                line.get(SKIP_LF, code);
+                line.get(buffered_reader::SKIP_LF, code);
                 code.extend([W::I32Add, W::Call(line.parent("mark", "(I)V", linker)?)]);
                 line.copy(COUNT, MARKED_COUNT, code);
-                line.copy(SKIP_LF, MARKED_SKIP_LF, code);
+                line.copy(BULK_CR, MARKED_BULK_CR, code);
                 (2, None, Vec::new())
             }
             Self::Reset => {
@@ -114,7 +116,7 @@ impl Method {
                     W::Call(line.parent("reset", "()V", linker)?),
                 ]);
                 line.copy(MARKED_COUNT, COUNT, code);
-                line.copy(MARKED_SKIP_LF, SKIP_LF, code);
+                line.copy(MARKED_BULK_CR, BULK_CR, code);
                 (1, None, Vec::new())
             }
             _ => unreachable!("line counter operation"),
@@ -212,27 +214,25 @@ impl State {
         const CURRENT: u32 = 1;
         let read = self.parent("read", "()I", linker)?;
         code.extend([W::LocalGet(0), W::Call(read), W::LocalSet(CURRENT)]);
-        self.get(SKIP_LF, code);
+        self.get(BULK_CR, code);
+        self.set(BULK_CR, [W::I32Const(0)], code);
         code.extend([
-            W::If(BlockType::Empty),
             W::LocalGet(CURRENT),
             W::I32Const(LF),
             W::I32Eq,
+            W::I32And,
             W::If(BlockType::Empty),
-            W::LocalGet(0),
-            W::Call(read),
-            W::LocalSet(CURRENT),
-            W::End,
-        ]);
-        self.set(SKIP_LF, [W::I32Const(0)], code);
-        code.extend([
+            W::LocalGet(CURRENT),
+            W::Return,
             W::End,
             W::LocalGet(CURRENT),
             W::I32Const(CR),
             W::I32Eq,
             W::If(BlockType::Empty),
         ]);
-        self.set(SKIP_LF, [W::I32Const(1)], code);
+        // Let BufferedReader consume the LF for all access paths, including
+        // ready(), bulk reads, skip(), and reads across a buffer refill.
+        self.set(buffered_reader::SKIP_LF, [W::I32Const(1)], code);
         code.extend([W::I32Const(LF), W::LocalSet(CURRENT), W::End]);
         code.extend([
             W::LocalGet(CURRENT),
@@ -266,7 +266,7 @@ impl State {
     ) -> Result<Vec<ValType>> {
         const EXTRA_SKIP: u32 = 1;
         const RESULT: u32 = 2;
-        self.get(SKIP_LF, code);
+        self.get(BULK_CR, code);
         code.push(W::LocalSet(EXTRA_SKIP));
         let mut locals = vec![ValType::I32, PAYLOAD];
         locals.extend(buffered_reader::tracked_line(
@@ -274,7 +274,7 @@ impl State {
             EXTRA_SKIP,
             |terminated, code| {
                 code.push(W::LocalSet(RESULT));
-                self.set(SKIP_LF, [W::I32Const(0)], code);
+                self.set(BULK_CR, [W::I32Const(0)], code);
                 code.extend([W::LocalGet(RESULT), W::RefIsNull, W::If(BlockType::Empty)]);
                 self.eof(code);
                 code.push(W::Else);
@@ -336,7 +336,7 @@ impl State {
             W::ArrayGetU(chars),
             W::LocalSet(CURRENT),
         ]);
-        self.get(SKIP_LF, code);
+        self.get(BULK_CR, code);
         code.extend([
             W::LocalGet(CURRENT),
             W::I32Const(LF),
@@ -350,7 +350,7 @@ impl State {
         self.increment(code);
         code.extend([W::End, W::End]);
         self.set(
-            SKIP_LF,
+            BULK_CR,
             [W::LocalGet(CURRENT), W::I32Const(CR), W::I32Eq],
             code,
         );

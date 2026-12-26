@@ -1,9 +1,34 @@
 import java.sql.*;
 import javax.sql.rowset.*;
 import javax.sql.rowset.spi.SyncProviderException;
+import javax.sql.rowset.spi.SyncResolver;
 
-// Reference-only probe. H2 accepts a repeated component of a composite key.
+// Reference-only probe for the OpenJDK provider with a real composite key.
 public class RowSetCompositeKeyProbe {
+    static void inspect(SyncResolver resolver) throws SQLException {
+        while (resolver.nextConflict()) {
+            System.out.println("row " + resolver.getRow() + " status " + resolver.getStatus());
+            for (int column = 1; column <= 2; column++) {
+                try {
+                    System.out.println("column " + column + " " + resolver.getConflictValue(column));
+                } catch (SQLException failure) {
+                    System.out.println("column " + column + " " + failure.getClass().getName());
+                }
+                String name = column == 1 ? "A" : "B";
+                try {
+                    System.out.println(name + " " + resolver.getConflictValue(name));
+                } catch (SQLException failure) {
+                    System.out.println(name + " " + failure.getClass().getName());
+                }
+            }
+            try {
+                resolver.setResolvedValue(1, 1);
+                System.out.println("resolved");
+            } catch (SQLException failure) {
+                System.out.println("resolution " + failure.getClass().getName());
+            }
+        }
+    }
     static void insert(Connection db, int a, int b) throws Exception {
         try (CachedRowSet rows = RowSetProvider.newFactory().createCachedRowSet()) {
             rows.setCommand("SELECT A, B FROM ITEMS");
@@ -20,11 +45,12 @@ public class RowSetCompositeKeyProbe {
                 System.out.println(a + "," + b + " accepted");
             } catch (SyncProviderException ex) {
                 System.out.println(a + "," + b + " conflict");
+                inspect(ex.getSyncResolver());
             }
         }
     }
     public static void main(String[] args) throws Exception {
-        try (Connection db = DriverManager.getConnection("jdbc:h2:mem:keys");
+        try (Connection db = DriverManager.getConnection(args.length == 0 ? "jdbc:h2:mem:keys" : args[0], "SA", "");
              Statement st = db.createStatement()) {
             st.execute("CREATE TABLE ITEMS (A INT, B INT, PRIMARY KEY (A,B))");
             st.executeUpdate("INSERT INTO ITEMS VALUES (1,2)");

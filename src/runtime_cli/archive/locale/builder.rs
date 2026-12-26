@@ -115,13 +115,14 @@ impl Builder {
         let language = String::from_utf16_lossy(&source.language);
         let country = String::from_utf16_lossy(&source.country);
         let variant = String::from_utf16_lossy(&source.variant);
-        match (language.as_ref(), country.as_ref(), variant.as_ref()) {
-            ("ja", "JP", "JP") | ("th", "TH", "TH") => source.variant.clear(),
-            ("no", "NO", "NY") => {
-                source.language = "nn".encode_utf16().collect();
-                source.variant.clear();
-            }
-            _ => {}
+        if source.extensions.is_some() && source.extensions == source.compatibility_extensions() {
+            source.variant.clear();
+        } else if source.script.is_empty()
+            && source.extensions.is_none()
+            && (language.as_ref(), country.as_ref(), variant.as_ref()) == ("no", "NO", "NY")
+        {
+            source.language = "nn".encode_utf16().collect();
+            source.variant.clear();
         }
         for (op, field) in [
             (LANGUAGE, &source.language),
@@ -143,9 +144,9 @@ impl Builder {
         let extensions = source.extensions.as_deref();
         let mut mask = super::extension_keys(extensions);
         while mask != 0 {
-            let key = b'a' + mask.trailing_zeros() as u8;
-            if let Some(value) = super::extension_value(extensions, &char::from(key).to_string()) {
-                replacement.extensions.insert(key, value.to_owned());
+            let key = char::from_digit(mask.trailing_zeros(), 36).unwrap();
+            if let Some(value) = super::extension_value(extensions, &key.to_string()) {
+                replacement.extensions.insert(key as u8, value.to_owned());
             }
             mask &= mask - 1;
         }
@@ -181,7 +182,7 @@ impl Builder {
                 (self.base, self.extensions) = tag::parse_parts(&text);
             }
             EXTENSION => {
-                if !u8::try_from(key).is_ok_and(|k| k.is_ascii_alphabetic()) {
+                if !u8::try_from(key).is_ok_and(|k| k.is_ascii_alphanumeric()) {
                     return invalid("extension key", &[key], 0);
                 }
                 let key = (key as u8).to_ascii_lowercase();

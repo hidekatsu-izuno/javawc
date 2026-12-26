@@ -4,6 +4,8 @@ cd "$(dirname "$0")/.."
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 cli=target/debug/unjw
+default_home="$work/xdg/unjw"
+if [[ $(uname) == Darwin ]]; then default_home="$work/home/Library/Application Support/unjw"; fi
 javac --release 8 -Xlint:-options -d "$work/classes" tests/fixtures/{SecurityPropertiesProbe,SecuritySettingsUseProbe}.java
 jar cfe "$work/probe.jar" SecurityPropertiesProbe -C "$work/classes" .
 jar cfe "$work/use.jar" SecuritySettingsUseProbe -C "$work/classes" .
@@ -77,10 +79,10 @@ security.overridePropertiesFile=$allow
 PROPERTIES
         cp "$refhome/$subdir/security/java.security" "$guesthome/$subdir/security/"
         "$java" "-Djava.home=$refhome" "-Djava.security.properties=$work/input/extra" -jar "$work/probe.jar" >"$work/reference"
-        for mount in /jdk /home/unjw/.config/unjw; do
+        for mount in /jdk "$default_home"; do
             args=()
             if [[ $mount == /jdk ]]; then args=(-Djava.home=/jdk); fi
-            "$cli" run --allow-dir "$guesthome::$mount" --allow-dir "$work/input::/data" "${args[@]}" \
+            HOME="$work/home" XDG_CONFIG_HOME="$work/xdg" "$cli" run --allow-dir "$guesthome::$mount" --allow-dir "$work/input::/data" "${args[@]}" \
                 -Djava.security.properties=/data/extra "$work/probe.wasm" >"$work/actual"
             diff -u "$work/reference" "$work/actual"
         done

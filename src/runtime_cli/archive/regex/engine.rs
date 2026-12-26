@@ -76,7 +76,6 @@ pub(super) struct Bounds {
     pub anchoring: bool,
     pub transparent: bool,
     pub previous: usize,
-    pub last: usize,
 }
 
 #[derive(Clone, Default)]
@@ -150,13 +149,11 @@ impl Program {
         previous_groups: Option<&mut Vec<i32>>,
     ) -> Option<Vec<i32>> {
         let anchored_end = require_end.then_some(bounds.to);
-        let grapheme_end = OnceCell::new();
         let nested = RefCell::new(None);
         let context = Context {
             nested: &nested,
             canonical_units: &OnceCell::new(),
             failures: &RefCell::default(),
-            grapheme_end: &grapheme_end,
             text,
             bounds,
             release: self.release,
@@ -569,7 +566,6 @@ struct Attempt {
 struct Context<'a> {
     nested: &'a RefCell<Option<Box<State>>>,
     failures: &'a RefCell<HashMap<Attempt, (Vec<i32>, EndState)>>,
-    grapheme_end: &'a OnceCell<usize>,
     text: Text<'a>,
     canonical_units: &'a OnceCell<Vec<u16>>,
     bounds: Bounds,
@@ -997,19 +993,27 @@ impl Context<'_> {
         {
             return false;
         }
-        if self.release == 11 {
-            let (left, _) = previous(self.text, position, 0);
-            let (right, _) = self.text.point(position, self.text.len());
-            return Grapheme::new(self.release).pair_boundary(left, right);
+        let rules = Grapheme::new(self.release);
+        let (left, mut at) = previous(self.text, position, begin);
+        let (right, _) = self.text.point(position, end);
+        if self.release == 11 || !rules.needs_context(left, right) {
+            return rules.pair_boundary(left, right);
         }
-        // Matcher.last starts at zero even for a region or find(index).
-        // Reuse the same cluster end across search attempts and backtracking.
-        let last = self.bounds.last;
-        last < end
-            && position
-                >= *self
-                    .grapheme_end
-                    .get_or_init(|| self.text.next_cluster(self.release, last, end))
+        // For flags, emoji and Indic conjuncts, restart at a guaranteed
+        // boundary inside the visible region, even after backtracking.
+        let mut current = left;
+        while at > begin {
+            let (prior, offset) = previous(self.text, at, begin);
+            if !rules.needs_context(prior, current) && rules.pair_boundary(prior, current) {
+                break;
+            }
+            current = prior;
+            at = offset;
+        }
+        while at < position {
+            at = self.text.next_cluster(self.release, at, end);
+        }
+        at == position
     }
 
     fn word_boundary(self, flags: i32, position: usize, ends: &mut EndState) -> bool {
@@ -1067,7 +1071,11 @@ fn base_character(text: Text<'_>, mut position: usize, begin: usize, release: i3
     while position > begin {
         let (point, at) = previous(text, position, begin);
         if classes::query(point, release, Query::Type) != 6 {
-            return classes::query(point, release, Query::IsLetterOrDigit) != 0;
+            return if release >= 21 {
+                classes::ascii_word(point)
+            } else {
+                classes::query(point, release, Query::IsLetterOrDigit) != 0
+            };
         }
         position = at;
     }

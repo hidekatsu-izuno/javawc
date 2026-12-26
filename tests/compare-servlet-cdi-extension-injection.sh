@@ -50,7 +50,7 @@ for namespace in jakarta javax; do
         javac --release 17 -cp "$tomcat:$legacy" -d "$classes" "$work/ServletCdiExtensionInjectionProbe.java"
     fi
     jar cf "$work/extension-injection.war" -C "$work/app" .
-    "$cli" compile "$work/extension-injection.war" -o "$work/extension-injection.wasm" 2>"$work/compiler.log" || {
+    "$cli" wasm "$work/extension-injection.war" -o "$work/extension-injection.wasm" 2>"$work/compiler.log" || {
         cat "$work/compiler.log" >&2
         exit 1
     }

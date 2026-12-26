@@ -22,7 +22,9 @@ struct Writer {
     names: HashSet<Vec<u16>>,
     offset: u64,
     central: Option<CentralDirectory>,
-    current: Option<Entry>,
+    // A local header may fail to reach the Java output stream. Commit its
+    // name and offset only when the guest closes a successfully opened entry.
+    current: Option<(Vec<u16>, Entry, u64)>,
 }
 
 struct CentralDirectory {
@@ -196,7 +198,6 @@ impl Writer {
                 String::from_utf16_lossy(&name)
             ));
         }
-        self.names.insert(name);
         entry.comment.truncate(u16::MAX as usize);
         if 46
             + entry.name.len()
@@ -216,8 +217,7 @@ impl Writer {
         }
         entry.offset = self.offset;
         let bytes = entry.local_header();
-        self.offset += bytes.len() as u64;
-        self.current = Some(entry);
+        self.current = Some((name, entry, bytes.len() as u64));
         Ok(bytes)
     }
 
@@ -227,7 +227,7 @@ impl Writer {
         compressed: u64,
         crc: u32,
     ) -> std::result::Result<Vec<u8>, String> {
-        let Some(entry) = self.current.as_mut() else {
+        let Some((_, entry, _)) = self.current.as_mut() else {
             return Ok(Vec::new());
         };
         let mut bytes = Vec::new();
@@ -269,9 +269,10 @@ impl Writer {
                 ));
             }
         }
-        self.offset += compressed + bytes.len() as u64;
-        self.entries
-            .push(self.current.take().expect("open zip entry"));
+        let (name, entry, header_size) = self.current.take().expect("open zip entry");
+        self.offset += header_size + compressed + bytes.len() as u64;
+        self.names.insert(name);
+        self.entries.push(entry);
         Ok(bytes)
     }
 

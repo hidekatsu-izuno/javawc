@@ -39,11 +39,7 @@ pub(super) fn initialize(runtime: &Runtime, release: i32) {
 }
 
 pub(super) fn name<'a>(runtime: &'a Runtime, path: &str, release: i32) -> Option<&'a str> {
-    let path = if release >= 21 {
-        path.split_once('#').map_or(path, |(file, _)| file)
-    } else {
-        path
-    };
+    let path = path.split(['?', '#']).next()?;
     let ext = path
         .rsplit('/')
         .next()?

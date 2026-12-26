@@ -328,6 +328,8 @@ pub(super) enum Builtin {
     BufferOverflowException,
     BufferUnderflowException,
     InvalidMarkException,
+    NoSqlException,
+    NoSqlMappingException,
     NoSuchElementException,
     InputMismatchException,
     EmptyStackException,
@@ -774,6 +776,8 @@ impl Builtin {
             Self::BufferOverflowException => "java/nio/BufferOverflowException",
             Self::BufferUnderflowException => "java/nio/BufferUnderflowException",
             Self::InvalidMarkException => "java/nio/InvalidMarkException",
+            Self::NoSqlException => "jakarta/nosql/NoSQLException",
+            Self::NoSqlMappingException => "jakarta/nosql/MappingException",
             Self::NoSuchElementException => "java/util/NoSuchElementException",
             Self::InputMismatchException => "java/util/InputMismatchException",
             Self::EmptyStackException => "java/util/EmptyStackException",
@@ -996,6 +1000,8 @@ impl Builtin {
         Self::BufferOverflowException,
         Self::BufferUnderflowException,
         Self::InvalidMarkException,
+        Self::NoSqlException,
+        Self::NoSqlMappingException,
         Self::NoSuchElementException,
         Self::InputMismatchException,
         Self::EmptyStackException,
@@ -1147,6 +1153,11 @@ impl Builtin {
         )
     }
     pub fn since(self) -> u16 {
+        if matches!(self, Self::NoSqlException | Self::NoSqlMappingException
+            | Self::Annotation(annotation::Class::Jakarta(annotation::jakarta::Class::NoSql(_)
+                | annotation::jakarta::Class::EmbeddableType))) {
+            return 17;
+        }
         if self == super::filesystem::path::channel::socket::provider::SELECTOR_HOLDER {
             return 17;
         }
@@ -1661,6 +1672,8 @@ impl Builtin {
             Self::UnmodifiableSetException => Some(Self::RuntimeException),
             Self::IllegalProductException => Some(Self::InjectionException),
             Self::InvalidMarkException => Some(Self::IllegalStateException),
+            Self::NoSqlMappingException => Some(Self::NoSqlException),
+            Self::NoSqlException => Some(Self::RuntimeException),
             Self::InputMismatchException => Some(Self::NoSuchElementException),
             Self::BufferOverflowException | Self::BufferUnderflowException => {
                 Some(Self::RuntimeException)

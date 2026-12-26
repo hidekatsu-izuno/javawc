@@ -2,6 +2,53 @@
 //! All tag slices borrow the WasmGC array for the duration of one host call.
 use super::*;
 
+pub(in crate::runtime_cli::archive::image_io) fn bmp_transform(data: &[u8]) -> Option<Profile<&[u8]>> {
+    if data.get(16..20)? != b"RGB " || data.len() % 4 != 0
+        || u32::from_be_bytes(data.get(..4)?.try_into().ok()?) as usize != data.len()
+    {
+        return None;
+    }
+    let profile = Profile::parse(data, LINEAR)?;
+    profile.encode_xyz(profile.to_xyz([0.5; 3])?)?;
+    Some(profile)
+}
+
+pub(in crate::runtime_cli::archive::image_io) fn bmp_profile<T: 'static>(
+    mut c: Caller<'_, T>, packed: GuestArray, template: GuestArray,
+) -> Result<(GuestArray, Rooted<ExternRef>)> {
+    let len = packed.len(&mut c)? as usize;
+    wasmtime::ensure!(len <= 4 * 1024 * 1024, "oversized BMP profile");
+    let mut data = Vec::with_capacity(len * 4);
+    let mut words = [0; 1024];
+    for start in (0..len).step_by(1024) {
+        let chunk = &mut words[..(len-start).min(1024)];
+        packed.copy_i32_range_to_slice(&mut c, start as u32, chunk)?;
+        data.extend(chunk.iter().flat_map(|word| word.to_be_bytes()));
+    }
+    let profile = bmp_transform(&data).ok_or_else(|| wasmtime::format_err!("invalid BMP profile"))?.owned();
+    let perceptual = data[8] == 4 && data[64..68] == [0; 4] && matches!(profile, Profile::Tables(_));
+    if data[8] == 4 {
+        icc::normalize_bmp_curves(&mut data);
+    }
+    Ok((bytes_array(&mut c, &template, &data)?, ExternRef::new(&mut c, (profile, perceptual))?))
+}
+
+pub(in crate::runtime_cli::archive::image_io) fn bmp_pixel<T>(
+    c: Caller<'_, T>, value: i32, kind: i32, store: i32, handle: Option<Rooted<ExternRef>>,
+) -> Result<i32> {
+    let Some(handle) = handle else { return Ok(linear_bmp(value, kind, store != 0)) };
+    let (profile, perceptual) = handle.data(&c)?.and_then(|d| d.downcast_ref::<(Profile<Vec<u8>>, bool)>())
+        .ok_or_else(|| wasmtime::format_err!("invalid BMP transform"))?;
+    Ok(bmp_samples(value, kind, store != 0, |v| {
+        if store != 0 {
+            let xyz = to_xyz(SRGB, v);
+            profile.encode_xyz(if *perceptual { perceptual_xyz(xyz) } else { xyz }).unwrap_or(v)
+        } else {
+            profile.to_xyz(v).map(|xyz| encode_xyz(SRGB, xyz)).unwrap_or(v)
+        }
+    }))
+}
+
 fn sample(table: &[u8], i: usize) -> f64 {
     u16::from_be_bytes([table[2 * i], table[2 * i + 1]]) as f64
 }
@@ -53,11 +100,68 @@ fn curve(data: &[u8], x: f64, reverse: bool) -> Option<f64> {
     }
 }
 
+pub(in crate::runtime_cli::archive::image_io) enum Curve<B> {
+    Table(B),
+    Formula(icc::Parametric),
+}
+
+impl<'a> Curve<&'a [u8]> {
+    fn parse(data: &'a [u8]) -> Option<Self> {
+        if data.starts_with(b"para") {
+            return Some(Self::Formula(icc::Parametric::parse(data)?));
+        }
+        Some(Self::Table(data))
+    }
+
+    fn owned(self) -> Curve<Vec<u8>> {
+        match self {
+            Self::Table(bytes) => Curve::Table(bytes.to_vec()),
+            Self::Formula(formula) => Curve::Formula(formula),
+        }
+    }
+}
+
+impl<B: AsRef<[u8]>> Curve<B> {
+    fn apply(&self, x: f64, reverse: bool) -> Option<f64> {
+        match self {
+            Self::Table(bytes) => curve(bytes.as_ref(), x, reverse),
+            Self::Formula(formula) => {
+                let y = formula.apply(x.clamp(0., 1.) as f32, reverse)?;
+                Some(f64::from(y.clamp(0., 1.)))
+            }
+        }
+    }
+}
+
+pub(in crate::runtime_cli::archive::image_io) enum Table<B> {
+    Legacy(icc::Lut<B>),
+    MultiStage(Box<icc::Mab<B>>),
+    Floating(icc::Mpet),
+}
+
+impl<'a> Table<&'a [u8]> {
+    fn parse(bytes: &'a [u8], lab: bool, reverse: bool) -> Option<Self> {
+        if bytes.starts_with(if reverse { b"mBA " } else { b"mAB " }) {
+            return Some(Self::MultiStage(Box::new(icc::Mab::read(bytes, lab)?)));
+        }
+        Some(Self::Legacy(icc::Lut::parse(bytes, lab, reverse)?))
+    }
+
+    fn owned(self) -> Table<Vec<u8>> {
+        match self {
+            Self::Legacy(table) => Table::Legacy(table.owned()),
+            Self::MultiStage(table) => Table::MultiStage(Box::new(table.owned())),
+            Self::Floating(table) => Table::Floating(table),
+        }
+    }
+}
+
 // A scalar call borrows the WasmGC data. A row plan owns only the curves
 // and matrix it needs, so the same arithmetic serves both call paths.
-pub(super) enum Profile<B> {
-    Gray(B),
-    Rgb { matrix: Matrix, curves: [B; 3] },
+pub(in crate::runtime_cli::archive::image_io) enum Profile<B> {
+    Gray(Curve<B>),
+    Tables(Box<[Table<B>; 2]>),
+    Rgb { matrix: Matrix, curves: [Curve<B>; 3] },
 }
 
 impl<'a> Profile<&'a [u8]> {
@@ -65,8 +169,27 @@ impl<'a> Profile<&'a [u8]> {
         let tags = icc::directory(data)?;
         let get = |key: &[u8; 4]| tags.iter().find(|(k, _)| k == key).map(|(_, body)| *body);
         if id == GRAY {
-            return Some(Self::Gray(get(b"kTRC")?));
+            return Some(Self::Gray(Curve::parse(get(b"kTRC")?)?));
         }
+        let lab = match data.get(20..24)? {
+            b"Lab " => true,
+            b"XYZ " => false,
+            _ => return None,
+        };
+        if tags.iter().any(|(key, _)| matches!(&key[..3], b"A2B" | b"B2A" | b"D2B" | b"B2D")) {
+            let direction = |floating: &[u8; 4], integer: &[u8; 4], reverse| {
+                if let Some(bytes) = get(floating) {
+                    Some(Table::Floating(icc::Mpet::profile(bytes, lab)?))
+                } else {
+                    Table::parse(get(integer)?, lab, reverse)
+                }
+            };
+            return Some(Self::Tables(Box::new([
+                direction(b"D2B0", b"A2B0", false)?,
+                direction(b"B2D0", b"B2A0", true)?,
+            ])));
+        }
+        if lab { return None; }
         let mut matrix = [[0.; 3]; 3];
         for (j, key) in [b"rXYZ", b"gXYZ", b"bXYZ"].into_iter().enumerate() {
             let column = get(key)?;
@@ -79,16 +202,17 @@ impl<'a> Profile<&'a [u8]> {
         }
         Some(Self::Rgb {
             matrix,
-            curves: [get(b"rTRC")?, get(b"gTRC")?, get(b"bTRC")?],
+            curves: [Curve::parse(get(b"rTRC")?)?, Curve::parse(get(b"gTRC")?)?, Curve::parse(get(b"bTRC")?)?],
         })
     }
 
     pub(super) fn owned(self) -> Profile<Vec<u8>> {
         match self {
-            Self::Gray(trc) => Profile::Gray(trc.to_vec()),
+            Self::Tables(pair) => Profile::Tables(Box::new((*pair).map(Table::owned))),
+            Self::Gray(trc) => Profile::Gray(trc.owned()),
             Self::Rgb { matrix, curves } => Profile::Rgb {
                 matrix,
-                curves: curves.map(<[u8]>::to_vec),
+                curves: curves.map(Curve::owned),
             },
         }
     }
@@ -96,14 +220,19 @@ impl<'a> Profile<&'a [u8]> {
 impl<B: AsRef<[u8]>> Profile<B> {
     pub(super) fn to_xyz(&self, v: Triple) -> Option<Triple> {
         match self {
+            Self::Tables(pair) => Some(match &pair[0] {
+                Table::Legacy(t) => t.to_xyz(v),
+                Table::MultiStage(t) => t.to_xyz(v),
+                Table::Floating(t) => t.to_xyz(v),
+            }),
             Self::Gray(trc) => {
-                let y = curve(trc.as_ref(), v[0], false)?;
+                let y = trc.apply(v[0], false)?;
                 Some([0.9642 * y, y, 0.8249 * y])
             }
             Self::Rgb { matrix, curves } => {
                 let mut rgb = v;
                 for i in 0..3 {
-                    rgb[i] = curve(curves[i].as_ref(), rgb[i], false)?;
+                    rgb[i] = curves[i].apply(rgb[i], false)?;
                 }
                 Some(multiply(*matrix, rgb))
             }
@@ -111,7 +240,12 @@ impl<B: AsRef<[u8]>> Profile<B> {
     }
     pub(super) fn encode_xyz(&self, xyz: Triple) -> Option<Triple> {
         match self {
-            Self::Gray(trc) => Some([curve(trc.as_ref(), xyz[1], true)?; 3]),
+            Self::Tables(pair) => Some(match &pair[1] {
+                Table::Legacy(t) => t.encode_xyz(xyz),
+                Table::MultiStage(t) => t.encode_xyz(xyz),
+                Table::Floating(t) => t.encode_xyz(xyz),
+            }),
+            Self::Gray(trc) => Some([trc.apply(xyz[1], true)?; 3]),
             Self::Rgb { matrix, curves } => {
                 let inv = inverse(*matrix);
                 if !inv.iter().flatten().all(|x| x.is_finite()) {
@@ -119,7 +253,7 @@ impl<B: AsRef<[u8]>> Profile<B> {
                 }
                 let mut rgb = multiply(inv, xyz);
                 for i in 0..3 {
-                    rgb[i] = curve(curves[i].as_ref(), rgb[i], true)?;
+                    rgb[i] = curves[i].apply(rgb[i], true)?;
                 }
                 Some(rgb)
             }

@@ -1,4 +1,8 @@
 import java.awt.Point;
+import java.awt.color.ICC_ColorSpace;
+import java.awt.color.ICC_Profile;
+import java.awt.color.ICC_ProfileRGB;
+import java.awt.color.ProfileDataException;
 import java.awt.Rectangle;
 import java.awt.image.BufferedImage;
 import java.io.ByteArrayInputStream;
@@ -101,6 +105,8 @@ public class ImageBmpRasterProbe {
         return b.array();
     }
 
+    static boolean checkProfile;
+    static byte[] expectedRed;
     static void show(BufferedImage image) {
         int w = image.getWidth(), h = image.getHeight();
         int bands = image.getRaster().getNumBands();
@@ -108,6 +114,47 @@ public class ImageBmpRasterProbe {
         for (int y = 0; y < h; y++) for (int x = 0; x < w; x++)
             for (int i = 0; i < bands; i++)
                 hash = 31 * hash + image.getRaster().getSample(x, y, i);
+        if (checkProfile) {
+            if (image.getColorModel().getColorSpace().isCS_sRGB()) throw new AssertionError("missing ICC");
+            ICC_Profile embedded = ((ICC_ColorSpace) image.getColorModel().getColorSpace()).getProfile();
+            if (!Arrays.equals(expectedRed, embedded.getData(ICC_Profile.icSigRedColorantTag)))
+                throw new AssertionError("wrong red colorant");
+            int[] pixels = image.getRGB(0, 0, w, h, null, 0, w);
+            StringBuilder line = new StringBuilder("profiled");
+            line.append(' ').append(image.getType()).append(' ').append(w).append(' ').append(h)
+                    .append(' ').append(bands).append(' ').append(hash);
+            BufferedImage child = image.getSubimage(1, 1, w-1, h-1);
+            for (int y = 0; y < h; y++) for (int x = 0; x < w; x++) {
+                int argb = pixels[y*w+x];
+                if (image.getRGB(x,y) != argb || (x > 0 && y > 0 && child.getRGB(x-1,y-1) != argb)
+                        || image.getColorModel().getRGB(image.getRaster().getDataElements(x,y,null)) != argb)
+                    throw new AssertionError("inconsistent color at " + x + "," + y);
+                for (int shift = 24; shift >= 0; shift -= 8) line.append(' ').append((argb >>> shift) & 255);
+            }
+            System.out.println(line);
+            if (!(embedded instanceof ICC_ProfileRGB)) {
+                System.out.println("lut " + Arrays.hashCode(embedded.getData(ICC_Profile.icSigAToB0Tag)));
+                if (image.getType() == BufferedImage.TYPE_3BYTE_BGR) {
+                    for (int color : new int[]{0xff124ca7, 0xffdaa530, 0xff82bbd3}) {
+                        image.setRGB(0, 0, color);
+                        StringBuilder converted = new StringBuilder("encoded");
+                        for (int band = 0; band < 3; band++)
+                            converted.append(' ').append(image.getRaster().getSample(0, 0, band));
+                        System.out.println(converted);
+                    }
+                }
+                return;
+            }
+            ICC_ProfileRGB rgb = (ICC_ProfileRGB) embedded;
+            for (int channel = 0; channel < 3; channel++) {
+                try { System.out.println("gamma " + rgb.getGamma(channel)); }
+                catch (ProfileDataException e) { System.out.println("no gamma"); }
+                try { System.out.println("samples " + rgb.getTRC(channel).length); }
+                catch (ProfileDataException e) { System.out.println("not a table"); }
+                catch (ArrayIndexOutOfBoundsException e) { System.out.println("invalid table size"); }
+            }
+            return;
+        }
         System.out.println(image.getType() + " " + w + "x" + h + " " + bands + " " + hash
             + " " + Arrays.hashCode(image.getRGB(0, 0, w, h, null, 0, w)));
     }
@@ -295,22 +342,31 @@ public class ImageBmpRasterProbe {
     static void profiles(boolean numericIcc) throws Exception {
         byte[] linear = Files.readAllBytes(new File("linear.icc").toPath());
         for (int tag : new int[]{0x4c494e4b, 0x4d424544, 3, 4}) {
-            byte[] profile = tag == 0x4c494e4b || tag == 3 ? "missing.icc\0".getBytes("US-ASCII") : linear;
-            for (int depth : new int[]{1, 4, 8, 16, 24, 32}) {
-                // Numeric 4 uses actual ICC conversion for direct color.
-                if (tag == 4 && depth > 8 && !numericIcc) continue;
-                byte[] src = extended(124, depth, 0, true);
-                ByteBuffer b = ByteBuffer.allocate(src.length + profile.length).order(ByteOrder.LITTLE_ENDIAN);
-                b.put(src).put(profile);
-                b.putInt(2, b.capacity()).putInt(70, tag);
-                b.putInt(126, src.length - 14).putInt(130, profile.length);
-                System.out.println("profile " + tag + "/" + depth);
-                for (int mode = 0; mode < 3; mode++) {
-                    try {
-                        if (mode == 0) show(ImageIO.read(new ByteArrayInputStream(b.array())));
-                        else read(b.array(), mode == 2);
-                    } catch (Exception e) { System.out.println(e.getClass().getName()); }
-                }
+            profileCases(tag, linear, numericIcc);
+        }
+        if (numericIcc) for (String name : new String[]{"swapped.icc", "param0.icc", "param1.icc", "lut8.icc", "lut16.icc", "mixed.icc", "paired.icc", "float-xyz.icc", "float-lab.icc"})
+            profileCases(4, Files.readAllBytes(new File(name).toPath()), true);
+    }
+
+    static void profileCases(int tag, byte[] linear, boolean numericIcc) throws Exception {
+        byte[] profile = tag == 0x4c494e4b || tag == 3 ? "missing.icc\0".getBytes("US-ASCII") : linear;
+        for (int depth : new int[]{1, 4, 8, 16, 24, 32}) {
+            // Numeric 4 uses actual ICC conversion for direct color.
+            checkProfile = tag == 4 && depth > 8;
+            if (checkProfile && !numericIcc) continue;
+            if (checkProfile) expectedRed = ByteBuffer.wrap(profile).getInt(12) == 0x73636e72
+                    ? null : ICC_Profile.getInstance(profile).getData(ICC_Profile.icSigRedColorantTag);
+            byte[] src = extended(124, depth, 0, true);
+            ByteBuffer b = ByteBuffer.allocate(src.length + profile.length).order(ByteOrder.LITTLE_ENDIAN);
+            b.put(src).put(profile);
+            b.putInt(2, b.capacity()).putInt(70, tag);
+            b.putInt(126, src.length - 14).putInt(130, profile.length);
+            System.out.println("profile " + tag + "/" + depth);
+            for (int mode = 0; mode < 3; mode++) {
+                try {
+                    if (mode == 0) show(ImageIO.read(new ByteArrayInputStream(b.array())));
+                    else read(b.array(), mode == 2);
+                } catch (Exception e) { System.out.println(e.getClass().getName()); }
             }
         }
     }

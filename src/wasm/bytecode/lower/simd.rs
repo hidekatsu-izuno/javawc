@@ -928,6 +928,43 @@ pub(super) fn try_stage_outer_loop<R: Read + Seek>(
     })
 }
 
+/// Leave a success flag on the stack. Only called after bounds and alias checks.
+pub(super) fn parallel_int<R: Read + Seek>(
+    link: &mut Linker<R>,
+    code: &mut Vec<W<'static>>,
+    ticket: u32,
+    count: u32,
+    op: BinOp,
+    operands: impl FnOnce(&mut Vec<W<'static>>),
+) {
+    use crate::wasm::archive_runtime::parallel_int as abi;
+    code.extend([
+        W::LocalGet(count),
+        W::I32Const((2 * abi::GRAIN) as i32),
+        W::I32GeU,
+        W::If(BlockType::Result(ValType::I32)),
+        W::Call(link.single_threaded_scan()),
+        W::If(BlockType::Result(ValType::I32)),
+    ]);
+    operands(code);
+    code.extend([
+        W::LocalGet(count),
+        W::I32Const(match op {
+            BinOp::Add => abi::ADD,
+            BinOp::Sub => abi::SUB,
+            BinOp::Mul => abi::MUL,
+        }),
+        W::Call(link.import(Import::TimedParallelIntArray)),
+        W::Else,
+        W::I32Const(0),
+        W::End,
+        W::Else,
+        W::I32Const(0),
+        W::End,
+    ]);
+    super::array_loop::committed(ticket, code);
+}
+
 /// Emit a preheader `v128` SIMD fast path for an `InnerKernel` right before its `W::Loop`.
 /// When the fast path runs, it advances `idx_slot` to `end_excl` so the immediately
 /// following scalar loop header exits in a single check. If any precondition fails
@@ -994,7 +1031,9 @@ pub(super) fn try_emit_inner_kernel<R: Read + Seek>(
     // Compute `end_excl` and check `j < end_excl`.
     match kernel.limit {
         Limit::Const(n) => code.push(W::I32Const(n)),
-        Limit::Local(slot) => code.push(W::LocalGet(locals.index(Location::Java(slot), Value::Int))),
+        Limit::Local(slot) => {
+            code.push(W::LocalGet(locals.index(Location::Java(slot), Value::Int)))
+        }
         Limit::ArrayLen(arr_slot) => {
             let h = hoisted_arrays[&arr_slot].0;
             code.push(W::LocalGet(h.len_local));
@@ -1292,6 +1331,20 @@ pub(super) fn try_emit_inner_kernel<R: Read + Seek>(
                 ]);
                 emit_v128_bin(elem, op, dst_ptr, dst_ptr, src_ptr, rem, true, code);
             } else {
+                let ticket = (elem == ElemKind::Int).then(|| locals.fresh_i32());
+                if let Some(ticket) = ticket {
+                    parallel_int(link, code, ticket, count_local, op, |code| {
+                        for (array, start) in [
+                            (dst_h.ref_local, dst_start),
+                            (dst_h.ref_local, dst_start),
+                            (src_h.ref_local, src_start),
+                        ] {
+                            code.extend([W::LocalGet(array), W::RefAsNonNull, W::LocalGet(start)]);
+                        }
+                    });
+                    // Keep the existing tiled kernel if the host declined.
+                    code.extend([W::I32Eqz, W::If(BlockType::Empty)]);
+                }
                 let stage_in = link.import(Import::StageArrayToMemory);
                 let stage_out = link.import(Import::StageArrayFromMemory);
                 let done = locals.fresh_i32();
@@ -1360,6 +1413,10 @@ pub(super) fn try_emit_inner_kernel<R: Read + Seek>(
                     W::End,
                     W::End,
                 ]);
+                if let Some(ticket) = ticket {
+                    code.push(W::End);
+                    super::array_loop::finish(link, ticket, code);
+                }
             }
             code.extend([W::LocalGet(end_local), W::LocalSet(j_local), W::End]);
         }
@@ -1506,6 +1563,20 @@ pub(super) fn try_emit_inner_kernel<R: Read + Seek>(
                 ]);
                 emit_v128_bin(elem, op, dst_ptr, lhs_ptr, rhs_ptr, rem, false, code);
             } else {
+                let ticket = (elem == ElemKind::Int).then(|| locals.fresh_i32());
+                if let Some(ticket) = ticket {
+                    parallel_int(link, code, ticket, count_local, op, |code| {
+                        for (array, start) in [
+                            (dst_h.ref_local, dst_start),
+                            (lhs_h.ref_local, lhs_start),
+                            (rhs_h.ref_local, rhs_start),
+                        ] {
+                            code.extend([W::LocalGet(array), W::RefAsNonNull, W::LocalGet(start)]);
+                        }
+                    });
+                    // Keep the existing tiled kernel if the host declined.
+                    code.extend([W::I32Eqz, W::If(BlockType::Empty)]);
+                }
                 let stage_in = link.import(Import::StageArrayToMemory);
                 let stage_out = link.import(Import::StageArrayFromMemory);
                 let done = locals.fresh_i32();
@@ -1576,6 +1647,10 @@ pub(super) fn try_emit_inner_kernel<R: Read + Seek>(
                     W::End,
                     W::End,
                 ]);
+                if let Some(ticket) = ticket {
+                    code.push(W::End);
+                    super::array_loop::finish(link, ticket, code);
+                }
             }
             code.extend([W::LocalGet(end_local), W::LocalSet(j_local), W::End]);
         }

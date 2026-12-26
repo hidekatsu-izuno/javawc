@@ -60,6 +60,7 @@ use super::{
 };
 
 mod batches;
+mod compute;
 mod builtin_entries;
 pub(in crate::wasm) use builtin_entries::{
     builtin_reflection_uses_caller, builtin_static_field, compile_builtin_dispatch,
@@ -114,6 +115,7 @@ use deployment::injection::Bean;
 
 #[derive(Clone, Eq, Hash, PartialEq)]
 enum Task {
+    Compute(compute::Phase),
     Method(MethodRef),
     ResolvedAccessError,
     ThrowingDefault {
@@ -689,6 +691,7 @@ pub(super) struct Linker<R> {
     thread_globals: Option<scheduler::Globals>,
     scoped_slot_mask: Option<u32>,
     shutdown_globals: Option<shutdown::Globals>,
+    compute: Option<compute::State>,
     thread_scheduling: bool,
     pub(super) browser: Option<super::desktop::widgets::Display>,
     command_status: Option<u32>,
@@ -929,6 +932,7 @@ impl<R: Read + Seek> Linker<R> {
             thread_globals: None,
             scoped_slot_mask: None,
             shutdown_globals: None,
+            compute: None,
             thread_scheduling: false,
             browser: None,
             command_status: None,
@@ -1550,6 +1554,10 @@ impl<R: Read + Seek> Linker<R> {
 
     pub fn distributable_sessions(&self) -> bool {
         self.servlet.as_ref().is_some_and(|plan| plan.distributable)
+    }
+
+    pub fn session_store_removal(&self) -> Option<(u32, u32)> {
+        self.servlet.as_ref().and_then(|plan| plan.session_store_removal())
     }
 
     pub fn session_event(&mut self, phase: deployment::Phase) -> Option<u32> {
@@ -2735,6 +2743,16 @@ impl<R: Read + Seek> Linker<R> {
         owner: u32,
         target: &MethodRef,
         code: &mut Vec<W<'static>>,
+    ) -> Result<u32> {
+        self.injection_member_id(owner, target, Some(code))
+    }
+
+    // Type variables need the declaration ID without emitting a Method object.
+    pub(super) fn injection_member_id(
+        &mut self,
+        owner: u32,
+        target: &MethodRef,
+        code: Option<&mut Vec<W<'static>>>,
     ) -> Result<u32> {
         self.enable_reflection()?;
         let mut registry = std::mem::take(&mut self.reflection);
@@ -5408,6 +5426,60 @@ impl<R: Read + Seek> Linker<R> {
         }
     }
 
+    // A runtime proxy may live in a different image. A freshly linked
+    // invoke() there cannot identify objects reachable only through fields
+    // of the application handler (e.g. ClassGraph's anonymous Callable).
+    fn expand_proxy_handlers(&mut self) -> Result<()> {
+        let handler = self.classes.load_builtin(proxy::HANDLER);
+        let method = MethodRef {
+            class: proxy::HANDLER.name().into(),
+            name: "invoke".into(),
+            descriptor: proxy::INVOKE.into(),
+        };
+        let candidates: Vec<_> = self.allocated.iter().copied().filter(|&id| {
+            !self.proxies.application_handlers.contains(&id)
+                && self.classes.file(id).is_some()
+                && self.classes.defined_identity(id).is_none()
+                && self.classes.is_assignable(id, handler)
+        }).collect();
+        for id in candidates {
+            self.proxies.application_handlers.insert(id);
+            let Ok(selected) = self.select_virtual(id, handler, &method)? else {
+                continue;
+            };
+            if selected.access & (PUBLIC | STATIC | ABSTRACT) != PUBLIC
+                || self.classes.file(selected.owner).is_none()
+            {
+                continue;
+            }
+            let entry = self.request(Task::Method(selected.method));
+            let classify = self.object_class_function();
+            let mirror = self.class_mirror(id).1;
+            let class = self.classes.load_builtin(Builtin::Class);
+            let register = self.import(Import::RegisterHandleProxy);
+            self.proxies.application_registration.extend([
+                W::LocalGet(2),
+                W::RefTestNonNull(HeapType::Concrete(id)),
+                W::If(BlockType::Empty),
+                W::LocalGet(2),
+                W::Call(classify),
+                W::Call(mirror),
+                W::RefEq,
+                W::If(BlockType::Empty),
+                W::LocalGet(2),
+                W::RefCastNonNull(HeapType::Concrete(id)),
+                W::Call(mirror),
+                W::RefCastNonNull(HeapType::Concrete(class)),
+                W::RefFunc(entry),
+                W::RefFunc(classify),
+                W::Call(register),
+                W::End,
+                W::End,
+            ]);
+        }
+        Ok(())
+    }
+
     fn expand_proxies(&mut self) -> Result<()> {
         if !self.proxies.needed {
             return Ok(());
@@ -5416,6 +5488,9 @@ impl<R: Read + Seek> Linker<R> {
         // interfaces in the archive so their package and loader are available
         // even when the caller supplies a mutable array of Class objects.
         let runtime_factory = self.classes.shared_builtin_state();
+        if runtime_factory && self.proxies.dynamic_interfaces {
+            self.expand_proxy_handlers()?;
+        }
         let candidates = if self.proxies.dynamic_interfaces {
             self.queue.as_slice()
         } else {
@@ -6989,7 +7064,7 @@ impl<R: Read + Seek> Linker<R> {
         g
     }
 
-    fn arena_cap_global(&mut self) -> u32 {
+    pub(super) fn arena_cap_global(&mut self) -> u32 {
         self.uses_arena_memory = true;
         if let Some(g) = self.arena_cap_global {
             return g;
@@ -6997,6 +7072,17 @@ impl<R: Read + Seek> Linker<R> {
         let g = self.global(Value::Int);
         self.arena_cap_global = Some(g);
         g
+    }
+
+    pub(super) fn small_allocator(&self, function: u32) -> Option<u32> {
+        let Task::ArenaAlloc(class) = self.queue.get(function as usize)? else {
+            return None;
+        };
+        (self.arena_class(*class)?.fields.len() <= 4).then_some(*class)
+    }
+
+    pub(super) fn arena_grow_fn(&mut self) -> u32 {
+        self.request(Task::ArenaGrow)
     }
 
     pub(super) fn arena_alloc_fn(&mut self, class: u32) -> u32 {
@@ -11174,7 +11260,13 @@ impl<R: Read + Seek> Linker<R> {
             if failure.is_some() {
                 exceptions::open_catch(&mut code);
             }
+            if let Some(state) = self.compute {
+                code.extend([W::GlobalGet(state.initializing), W::I32Const(1), W::I32Add, W::GlobalSet(state.initializing)]);
+            }
             code.extend(prerequisites.into_iter().chain(body).map(W::Call));
+            if let Some(state) = self.compute {
+                code.extend([W::GlobalGet(state.initializing), W::I32Const(1), W::I32Sub, W::GlobalSet(state.initializing)]);
+            }
             code.extend([W::I32Const(INITIALIZED), W::GlobalSet(state)]);
             if let Some((_, exit)) = &monitor {
                 code.extend(exit.iter().cloned());
@@ -11183,6 +11275,9 @@ impl<R: Read + Seek> Linker<R> {
                 code.push(W::Return);
                 exceptions::close_catch(&mut code);
                 code.push(W::LocalSet(0));
+                if let Some(state) = self.compute {
+                    code.extend([W::GlobalGet(state.initializing), W::I32Const(1), W::I32Sub, W::GlobalSet(state.initializing)]);
+                }
                 if let Some(saved_error) = failure.saved_error {
                     code.extend([
                         W::LocalGet(0),
@@ -11408,7 +11503,13 @@ impl<R: Read + Seek> Linker<R> {
                         // A worker that can suspend indefinitely must stay on
                         // its scheduler. A nested host callback would keep the
                         // scheduler alive even after the last user thread exits.
-                        Builtin::Concurrent(super::concurrent::Class::TimerWorker)
+                        Builtin::Concurrent(
+                            concurrent::Class::TimerWorker
+                                | concurrent::Class::Pool(
+                                    concurrent::thread_pool::Kind::Worker
+                                        | concurrent::thread_pool::Kind::ScheduledTask
+                                )
+                        )
                             | Builtin::Reference(super::references::Class::CleanerState)
                             | Builtin::String
                             | Builtin::StringBuilder
@@ -11493,6 +11594,10 @@ impl<R: Read + Seek> Linker<R> {
                                 // (Charset.lookup). Publishing the value also publishes
                                 // the receiver of subsequent get/set/remove calls.
                                 Builtin::ThreadLocal(super::threads::local::Class::ThreadLocal)
+                                    // A pool publishes its worker and task. Keep completion
+                                    // and notification on the waiting scheduler for an exact
+                                    // FutureTask, preserving application overrides.
+                                    | Builtin::Concurrent(concurrent::Class::FutureTask)
                                     | Builtin::PrintStream
                                     // A shared filter can call a local predicate or
                                     // another filter that still belongs to this image.
@@ -14248,6 +14353,7 @@ fn emit_with_archive<R: Read + Seek>(
                     Definition::Method(command::signature(), Body::new([PAYLOAD], code))
                 }
 
+                Task::Compute(phase) => compute::emit(phase, &mut linker),
                 Task::Servlet(Phase::Start) => Definition::ServletStart,
                 // The dynamic servlet factory is discovered while linking startup code.
                 Task::Servlet(Phase::Dispatch) => Definition::ServletDispatch,
@@ -17076,6 +17182,10 @@ fn emit_with_archive<R: Read + Seek>(
 
     // Reachable session methods register host callbacks while compiling servlet bytecode.
     let mut entry_points = entry_points.to_vec();
+    if linker.compute.is_some() && !linker.thread_scheduling {
+        entry_points.push((archive_runtime::SERVLET_COMPUTE, linker.indices[&Task::Compute(compute::Phase::Drive)]));
+        entry_points.push((archive_runtime::SERVLET_LEAVE, linker.indices[&Task::Compute(compute::Phase::Leave)]));
+    }
     entry_points.extend(loader_callbacks);
     if let Some(classifier) = object_classifier {
         entry_points.push((dynamic_class::OBJECT_CLASS, classifier));
@@ -17246,7 +17356,7 @@ fn emit_with_archive<R: Read + Seek>(
         || linker.classes.portable_builtins();
     let mut types = TypeSection::new();
     linker.classes.emit(&mut types, identity_layout);
-    let thread_types = linker.thread_scheduling.then_some(linker.classes.count());
+    let thread_types = (linker.thread_scheduling || linker.compute.is_some()).then_some(linker.classes.count());
     if let Some(base) = thread_types {
         scheduler::emit_types(&mut types, base);
     }
@@ -20268,6 +20378,11 @@ fn compile_method<R: Read + Seek>(
         return Ok(Definition::Method(signature, body));
     }
     if method.access & NATIVE != 0 {
+        if linker.servlet.as_ref().is_some_and(|plan| plan.session_store_removal().is_some())
+            && let Some(body) = deployment::session_store::native(requested, class, linker)?
+        {
+            return Ok(Definition::Method(signature, body));
+        }
         let body = unresolved_native(linker, requested, &file, method.access, initializer)?;
         return Ok(Definition::Method(signature, body));
     }

@@ -54,7 +54,7 @@ for namespace in jakarta javax; do
         javac --release 17 -cp "$tomcat:$legacy" -d "$classes" "$work/ServletCdiExtensionPhasesProbe.java"
     fi
     jar cf "$work/extension-phases.war" -C "$work/app" .
-    "$cli" compile "$work/extension-phases.war" -o "$work/extension-phases.wasm" 2>"$work/compiler.log" || {
+    "$cli" wasm "$work/extension-phases.war" -o "$work/extension-phases.wasm" 2>"$work/compiler.log" || {
         cat "$work/compiler.log" >&2
         exit 1
     }
@@ -90,7 +90,7 @@ fi
 grep -q 'invalid extension' "$work/rejected.err"
 grep -Fxq 'validation continued' "$work/rejected.out"
 jar cf "$work/rejected.war" -C "$work/app" .
-"$cli" compile "$work/rejected.war" -o "$work/rejected.wasm"
+"$cli" wasm "$work/rejected.war" -o "$work/rejected.wasm"
 if timeout "${UNJW_STARTUP_TIMEOUT:-600}" "$cli" run --listen 127.0.0.1:0 "$work/rejected.wasm" >"$work/start.log" 2>&1; then
     echo "unjw started an invalid deployment" >&2
     exit 1

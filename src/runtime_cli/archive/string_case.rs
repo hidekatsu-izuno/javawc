@@ -278,29 +278,33 @@ fn compare_case(
     let mut first = 0;
     let mut second = 0;
     let mut supplementary = None;
+    // Decode from the start of each point, even when the high units match.
+    // Looking backwards from a mismatch can reuse an already consumed unit.
+    let mut next = |text: &[u16], index: usize| {
+        if release >= 17
+            && (0xd800..=0xdbff).contains(&text[index])
+            && *supplementary.get_or_insert_with(|| {
+                originals
+                    .iter()
+                    .all(|text| text.iter().any(|&unit| unit > 0xff))
+            })
+        {
+            point_at(text, index)
+        } else {
+            (u32::from(text[index]), 1)
+        }
+    };
     while first < left.len() && second < right.len() {
-        let (a, b) = (u32::from(left[first]), u32::from(right[second]));
-        if a != b && folded(a) != folded(b) {
-            let includes_surrogate =
-                (0xd800..=0xdfff).contains(&a) || (0xd800..=0xdfff).contains(&b);
-            let (a, b) = if release >= 17
-                && includes_surrogate
-                && *supplementary.get_or_insert_with(|| {
-                    originals
-                        .iter()
-                        .all(|text| text.iter().any(|&unit| unit > 0xff))
-                }) {
-                (including(left, &mut first), including(right, &mut second))
-            } else {
-                (a, b)
-            };
+        let (a, left_width) = next(left, first);
+        let (b, right_width) = next(right, second);
+        if a != b {
             let difference = folded(a) as i32 - folded(b) as i32;
             if difference != 0 {
                 return difference;
             }
         }
-        first += 1;
-        second += 1;
+        first += left_width;
+        second += right_width;
     }
     left.len() as i32 - right.len() as i32
 }
@@ -312,15 +316,6 @@ pub(super) fn insensitive_order(
     release: i32,
 ) -> std::cmp::Ordering {
     compare_case(left, right, data, release, [left, right]).cmp(&0)
-}
-
-fn including(text: &[u16], index: &mut usize) -> u32 {
-    if (0xdc00..=0xdfff).contains(&text[*index]) {
-        return point_before(text, *index + 1).0;
-    }
-    let (code, width) = point_at(text, *index);
-    *index += width - 1;
-    code
 }
 
 #[cfg(test)]

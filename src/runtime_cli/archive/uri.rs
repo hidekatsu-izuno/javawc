@@ -157,9 +157,7 @@ pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
             };
             raw.map(|value| {
                 let value = if decoded != 0 {
-                    let preserve_brackets = decoded == uri::DECODE_PRESERVE_BRACKETS
-                        || matches!(component, uri::AUTHORITY | uri::SPECIFIC);
-                    decode(value, preserve_brackets)
+                    decode_component(value, component, decoded)
                 } else {
                     value.to_owned()
                 };
@@ -183,7 +181,7 @@ pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
         |mut caller: Caller<'_, T>, input: GuestArray, root_only: i32| {
             let text = read(&mut caller, &input)?;
             let parsed = parse(&text).ok().context("invalid stored URI")?;
-            let (status, value) = match file_path(&text, parsed, root_only != 0) {
+            let (status, value) = match file_path(parsed, root_only != 0) {
                 Ok(path) => (uri::FILE_OK, path),
                 Err(message) if message.is_empty() => (uri::FILE_NULL_SCHEME, String::new()),
                 Err(message) => (uri::FILE_ARGUMENT, message.to_owned()),
@@ -626,7 +624,7 @@ fn server(authority: &str) -> Option<Server<'_>> {
 }
 
 fn scope_char(byte: u8) -> bool {
-    byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'.')
+    byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'.' | b'-')
 }
 
 fn parse_ipv4(host: &str) -> Option<Ipv4Addr> {
@@ -673,6 +671,27 @@ pub(super) fn escape(bytes: &[u8], literal: impl Fn(u8) -> bool) -> String {
     text
 }
 
+fn needs_dot_prefix(path: &str) -> bool {
+    path.split('/')
+        .next()
+        .is_some_and(|first| first.contains(':'))
+}
+
+fn decode_component(text: &str, component: i32, decoded: i32) -> String {
+    if component == uri::SPECIFIC {
+        // A literal scope delimiter is possible only inside the authority.
+        // Brackets in the query or an opaque part must not hide escapes.
+        if let Some(rest) = text.strip_prefix("//") {
+            let end = rest.find(['/', '?']).unwrap_or(rest.len()) + 2;
+            let mut value = decode(&text[..end], true);
+            value.push_str(&decode(&text[end..], false));
+            return value;
+        }
+        return decode(text, false);
+    }
+    decode(text, component == uri::AUTHORITY || decoded == uri::DECODE_PRESERVE_BRACKETS)
+}
+
 fn decode(text: &str, preserve_brackets: bool) -> String {
     let mut result = Vec::with_capacity(text.len());
     let mut rest = text.as_bytes();
@@ -702,11 +721,7 @@ fn decode(text: &str, preserve_brackets: bool) -> String {
     })
 }
 
-fn file_path(
-    text: &str,
-    uri: Uri<'_>,
-    root_only: bool,
-) -> std::result::Result<String, &'static str> {
+fn file_path(uri: Uri<'_>, root_only: bool) -> std::result::Result<String, &'static str> {
     let Some(scheme) = uri.scheme else {
         return Err(if root_only { "" } else { "URI is not absolute" });
     };
@@ -747,9 +762,7 @@ fn file_path(
     if path.is_empty() {
         return Err("URI path component is empty");
     }
-    if text.starts_with("file:///") && !path.is_ascii() {
-        return Err("Bad escape");
-    }
+    // Literal UTF-8 and percent-encoded bytes can coexist in a URI path.
     let path = decode(path, false);
     if path.contains('\0') {
         return Err("Nul character not allowed");

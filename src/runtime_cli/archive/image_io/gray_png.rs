@@ -1,7 +1,7 @@
 //! Preserve grayscale precision and palette indices in PNG rasters.
 use super::*;
 use unjw::wasm::archive_runtime::image_storage::{
-    GRAY_ALPHA8, GRAY_ALPHA16, GRAY_AUX8, GRAY_ALPHA_PRE8, GRAY_INDEXED, GRAY2, GRAY4,
+    GRAY_ALPHA8, GRAY_ALPHA16, GRAY_AUX8, GRAY_ALPHA_PRE8, GRAY_AUX16, GRAY_ALPHA_PRE16, RGB16, RGBA16, GRAY_INDEXED, GRAY2, GRAY4,
 };
 
 pub(super) static GRAYS: std::sync::LazyLock<[u8; 768]> =
@@ -60,7 +60,7 @@ impl Layout {
         }
         let value = match self.kind {
             GRAY_ALPHA8 | GRAY_AUX8 | GRAY_ALPHA_PRE8 => i32::from(row[2 * x]) | (i32::from(row[2 * x + 1]) << 16),
-            GRAY_ALPHA16 => {
+            GRAY_ALPHA16 | GRAY_AUX16 | GRAY_ALPHA_PRE16 => {
                 let [a, b, c, d] = row[4 * x..][..4] else {
                     unreachable!()
                 };
@@ -96,6 +96,9 @@ impl Samples {
             colors: Vec::new(),
             data,
             stride: match kind {
+                GRAY_ALPHA16 | GRAY_AUX16 | GRAY_ALPHA_PRE16 => width as usize * 4,
+                RGB16 => width as usize * 6,
+                RGBA16 => width as usize * 8,
                 11 | GRAY_ALPHA8 | GRAY_AUX8 | GRAY_ALPHA_PRE8 => width as usize * 2,
                 12 => (width as usize).div_ceil(8),
                 GRAY2 => (width as usize).div_ceil(4),
@@ -233,7 +236,7 @@ impl Samples {
             return value;
         }
         let max = |kind| match kind {
-            11 | GRAY_ALPHA16 => 65535u32,
+            11 | GRAY_ALPHA16 | GRAY_AUX16 | GRAY_ALPHA_PRE16 => 65535u32,
             12 => 1,
             GRAY2 => 3,
             GRAY4 => 15,
@@ -242,6 +245,13 @@ impl Samples {
         let from = max(kind);
         ((value as u32 * max(target) + from / 2) / from) as i32
     }
+    pub fn wide_sample(&self, index: usize) -> u64 {
+        let bytes = if self.layout.kind == RGB16 { 6 } else { 8 };
+        self.data[index * bytes..][..bytes].chunks_exact(2).enumerate().fold(0, |pixel, (i, b)| {
+            pixel | (u64::from(u16::from_be_bytes([b[0], b[1]])) << (16 * i))
+        })
+    }
+
     pub fn into_guest<T>(
         self,
         c: &mut Caller<'_, T>,
@@ -250,8 +260,20 @@ impl Samples {
         let ty = template.ty(&*c)?;
         let pre = ArrayRefPre::new(&mut *c, ty);
         let count = (self.width * self.height) as usize;
-        let result = ArrayRef::new(&mut *c, &pre, &Val::I32(0), count as u32)?;
+        let wide = matches!(self.layout.kind, RGB16 | RGBA16);
+        let result = ArrayRef::new(&mut *c, &pre, &Val::I32(0), (count << usize::from(wide)) as u32)?;
         let mut packed = [0i32; 4096];
+        if wide {
+            for start in (0..count).step_by(packed.len() / 2) {
+                let n = (packed.len() / 2).min(count - start);
+                for (i, pair) in packed[..2 * n].chunks_exact_mut(2).enumerate() {
+                    let pixel = self.wide_sample(start + i);
+                    pair.copy_from_slice(&[pixel as i32, (pixel >> 32) as i32]);
+                }
+                result.copy_i32_range_from_slice(&mut *c, (2 * start) as u32, &packed[..2 * n])?;
+            }
+            return Ok((result, self.width, self.height, self.layout.kind));
+        }
         for start in (0..count).step_by(packed.len()) {
             let n = packed.len().min(count - start);
             for (index, px) in packed[..n].iter_mut().enumerate() {
@@ -314,7 +336,14 @@ fn encode<T>(
             Err(status) => return Ok((template, status)),
         };
     }
+    let wide = png_bands::wide_channels(kind);
+    if let Some(layout) = wide && selection.is_none() {
+        selection = png_bands::Selection::new(kind, &[0, 1, 2, 3][..layout.len()])
+            .expect("identity selection");
+    }
+    let words = if wide.is_some() { 2 } else { 1 };
     let depth = match kind {
+        _ if wide.is_some() => png::BitDepth::Sixteen,
         1..=9 if selection.is_some() => png::BitDepth::Eight,
         12 => png::BitDepth::One,
         GRAY2 => png::BitDepth::Two,
@@ -327,7 +356,7 @@ fn encode<T>(
         || stride < width
         || base < 0
         || i64::from(base) + i64::from(height - 1) * i64::from(stride) + i64::from(width)
-            > i64::from(pixels.len(&c)?)
+            > i64::from(pixels.len(&c)?) / words as i64
     {
         return Ok((template, -1));
     }
@@ -383,7 +412,7 @@ fn encode<T>(
         } else {
             dx as usize * pass_step
         };
-        let capacity = 1 + (chunk.len() - 1) / step;
+        let capacity = 1 + (chunk.len() / words - 1) / step;
         let start = base as usize
             + (y as usize + j * dy as usize) * stride as usize
             + x as usize
@@ -393,9 +422,16 @@ fn encode<T>(
             let span = (n - 1) * step + 1;
             pixels.copy_i32_range_to_slice(
                 &mut c,
-                (start + first * step) as u32,
-                &mut chunk[..span],
+                ((start + first * step) * words) as u32,
+                &mut chunk[..span * words],
             )?;
+            if words == 2 {
+                let bands = selection.as_ref().expect("wide raster bands");
+                for (i, pair) in chunk[..span * 2].chunks_exact(2).step_by(step).enumerate() {
+                    bands.write_wide(pair, first + i, row);
+                }
+                continue;
+            }
             if let Some(ref map) = order {
                 // Remap only sampled indices in the scratch buffer. The guest
                 // raster and its color model remain unchanged across writes.

@@ -13,16 +13,16 @@ pub(super) const SNAPSHOT_FIELDS: &[ValType] = &[PAYLOAD, PAYLOAD, EXTERN];
 pub(super) const MATCHER_FIELDS: &[ValType] =
     &[PAYLOAD, PAYLOAD, EXTERN, ValType::I32, PAYLOAD, ValType::I32];
 const VERSION: u32 = 3;
-const GROUPS: u32 = 4;
-const FAST_MODE: u32 = 5;
+pub(in crate::wasm::bytecode) const GROUPS: u32 = 4;
+pub(in crate::wasm::bytecode) const FAST_MODE: u32 = 5;
 
 pub(in crate::wasm::bytecode) const PROGRAM: u32 = 0;
 const SOURCE: u32 = 1;
 const FLAGS: u32 = 2;
 const GROUP_COUNT: u32 = 3;
 const PATTERN: u32 = 0;
-const INPUT: u32 = 1;
-const STATE: u32 = 2;
+pub(in crate::wasm::bytecode) const INPUT: u32 = 1;
+pub(in crate::wasm::bytecode) const STATE: u32 = 2;
 const INT: &str = "()I";
 const BOOL: &str = "()Z";
 const INT_BOOL: &str = "(I)Z";

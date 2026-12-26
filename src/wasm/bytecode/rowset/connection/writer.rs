@@ -34,6 +34,7 @@ const KEY_COUNT: u32 = 32;
 const KEY_INDEX: u32 = 33;
 const DATA: u32 = 34;
 const CURRENT: u32 = 35;
+const KEYWORDS: u32 = 38;
 const DRIVER: &str = "java/sql/DatabaseMetaData";
 
 type Code = Vec<W<'static>>;
@@ -48,8 +49,7 @@ fn require<R: Read + Seek>(l: &mut Linker<R>, c: &mut Code) {
     c.push(W::End);
 }
 
-// Driver metadata is optional on the common unqualified ASCII path.
-// Share it across schema, catalog and all columns in one write-back.
+// Share driver metadata across schema, catalog and all columns in one write-back.
 fn driver_metadata<R: Read + Seek>(l: &mut Linker<R>, c: &mut Code) -> Result<()> {
     c.extend([
         W::LocalGet(METADATA),
@@ -66,6 +66,77 @@ fn driver_metadata<R: Read + Seek>(l: &mut Linker<R>, c: &mut Code) -> Result<()
     Ok(())
 }
 
+// JDBC getSQLKeywords excludes SQL:2003. Use the SQL:2003 reserved
+// column of https://www.postgresql.org/docs/8.3/sql-keywords-appendix.html
+// Delimit both ends so a keyword never matches part of another identifier.
+const STANDARD_WORDS: &str = concat!(
+    ",",
+    "ABS,ALL,ALLOCATE,ALTER,AND,ANY,ARE,ARRAY,AS,ASENSITIVE,ASYMMETRIC,AT,ATOMIC,AUTHORIZATION,",
+    "AVG,BEGIN,BETWEEN,BIGINT,BINARY,BLOB,BOOLEAN,BOTH,BY,CALL,CALLED,CARDINALITY,CASCADED,CASE,",
+    "CAST,CEIL,CEILING,CHAR,CHARACTER,CHARACTER_LENGTH,CHAR_LENGTH,CHECK,CLOB,CLOSE,COALESCE,",
+    "COLLATE,COLLECT,COLUMN,COMMIT,CONDITION,CONNECT,CONSTRAINT,CONVERT,CORR,CORRESPONDING,COUNT,",
+    "COVAR_POP,COVAR_SAMP,CREATE,CROSS,CUBE,CUME_DIST,CURRENT,CURRENT_DATE,",
+    "CURRENT_DEFAULT_TRANSFORM_GROUP,CURRENT_PATH,CURRENT_ROLE,CURRENT_TIME,CURRENT_TIMESTAMP,",
+    "CURRENT_TRANSFORM_GROUP_FOR_TYPE,CURRENT_USER,CURSOR,CYCLE,DATE,DAY,DEALLOCATE,DEC,DECIMAL,",
+    "DECLARE,DEFAULT,DELETE,DENSE_RANK,DEREF,DESCRIBE,DETERMINISTIC,DISCONNECT,DISTINCT,DOUBLE,",
+    "DROP,DYNAMIC,EACH,ELEMENT,ELSE,END,END-EXEC,ESCAPE,EVERY,EXCEPT,EXEC,EXECUTE,EXISTS,EXP,",
+    "EXTERNAL,EXTRACT,FALSE,FETCH,FILTER,FLOAT,FLOOR,FOR,FOREIGN,FREE,FROM,FULL,FUNCTION,FUSION,",
+    "GET,GLOBAL,GRANT,GROUP,GROUPING,HAVING,HOLD,HOUR,IDENTITY,IN,INDICATOR,INNER,INOUT,",
+    "INSENSITIVE,INSERT,INT,INTEGER,INTERSECT,INTERSECTION,INTERVAL,INTO,IS,JOIN,LANGUAGE,LARGE,",
+    "LATERAL,LEADING,LEFT,LIKE,LN,LOCAL,LOCALTIME,LOCALTIMESTAMP,LOWER,MATCH,MAX,MEMBER,MERGE,",
+    "METHOD,MIN,MINUTE,MOD,MODIFIES,MODULE,MONTH,MULTISET,NATIONAL,NATURAL,NCHAR,NCLOB,NEW,NO,",
+    "NONE,NORMALIZE,NOT,NULL,NULLIF,NUMERIC,OCTET_LENGTH,OF,OLD,ON,ONLY,OPEN,OR,ORDER,OUT,OUTER,",
+    "OVER,OVERLAPS,OVERLAY,PARAMETER,PARTITION,PERCENTILE_CONT,PERCENTILE_DISC,PERCENT_RANK,",
+    "POSITION,POWER,PRECISION,PREPARE,PRIMARY,PROCEDURE,RANGE,RANK,READS,REAL,RECURSIVE,REF,",
+    "REFERENCES,REFERENCING,REGR_AVGX,REGR_AVGY,REGR_COUNT,REGR_INTERCEPT,REGR_R2,REGR_SLOPE,",
+    "REGR_SXX,REGR_SXY,REGR_SYY,RELEASE,RESULT,RETURN,RETURNS,REVOKE,RIGHT,ROLLBACK,ROLLUP,ROW,",
+    "ROWS,ROW_NUMBER,SAVEPOINT,SCOPE,SCROLL,SEARCH,SECOND,SELECT,SENSITIVE,SESSION_USER,SET,",
+    "SIMILAR,SMALLINT,SOME,SPECIFIC,SPECIFICTYPE,SQL,SQLEXCEPTION,SQLSTATE,SQLWARNING,SQRT,START,",
+    "STATIC,STDDEV_POP,STDDEV_SAMP,SUBMULTISET,SUBSTRING,SUM,SYMMETRIC,SYSTEM,SYSTEM_USER,TABLE,",
+    "TABLESAMPLE,THEN,TIME,TIMESTAMP,TIMEZONE_HOUR,TIMEZONE_MINUTE,TO,TRAILING,TRANSLATE,",
+    "TRANSLATION,TREAT,TRIGGER,TRIM,TRUE,UESCAPE,UNION,UNIQUE,UNKNOWN,UNNEST,UPDATE,UPPER,USER,",
+    "USING,VALUE,VALUES,VARCHAR,VARYING,VAR_POP,VAR_SAMP,WHEN,WHENEVER,WHERE,WIDTH_BUCKET,WINDOW,",
+    "WITH,WITHIN,WITHOUT,XML,XMLAGG,XMLATTRIBUTES,XMLBINARY,XMLCOMMENT,XMLCONCAT,XMLELEMENT,",
+    "XMLFOREST,XMLNAMESPACES,XMLPARSE,XMLPI,XMLROOT,XMLSERIALIZE,YEAR,",
+);
+
+fn uppercase<R: Read + Seek>(l: &mut Linker<R>, c: &mut Code) -> Result<()> {
+    let root = l.object_constant(Builtin::Collections(Coll::Locale), "ROOT");
+    c.extend([
+        W::Call(l.initialize(root.owner)),
+        W::GlobalGet(root.index),
+        W::Call(virtual_call(Builtin::String, "toUpperCase", "(Ljava/util/Locale;)Ljava/lang/String;", l)?),
+    ]);
+    Ok(())
+}
+
+fn keywords<R: Read + Seek>(l: &mut Linker<R>, c: &mut Code) -> Result<()> {
+    driver_metadata(l, c)?;
+    c.extend([
+        literal(STANDARD_WORDS, l),
+        W::LocalGet(METADATA),
+        call(DRIVER, "getSQLKeywords", "()Ljava/lang/String;", l)?,
+        W::LocalTee(KEYWORDS),
+        W::RefIsNull,
+        W::If(BlockType::Result(PAYLOAD)),
+        literal("", l),
+        W::Else,
+        W::LocalGet(KEYWORDS),
+        W::Call(virtual_call(Builtin::String, "trim", "()Ljava/lang/String;", l)?),
+        literal(r"\s*,\s*", l),
+        literal(",", l),
+        W::Call(virtual_call(Builtin::String, "replaceAll", "(Ljava/lang/String;Ljava/lang/String;)Ljava/lang/String;", l)?),
+    ]);
+    uppercase(l,c)?;
+    c.extend([
+        W::End,
+        literal(",", l),
+        W::Call(l.concatenate_strings(3)),
+        W::LocalSet(KEYWORDS),
+    ]);
+    Ok(())
+}
+
 fn identifier<R: Read + Seek>(local: u32, l: &mut Linker<R>, c: &mut Code) -> Result<()> {
     let matches = virtual_call(Builtin::String, "matches", "(Ljava/lang/String;)Z", l)?;
     c.extend([W::LocalGet(local), W::RefIsNull, W::If(EMPTY)]);
@@ -76,7 +147,20 @@ fn identifier<R: Read + Seek>(local: u32, l: &mut Linker<R>, c: &mut Code) -> Re
         W::LocalGet(local),
         literal("[A-Za-z_][A-Za-z_0-9]*", l),
         W::Call(matches),
-        W::BrIf(0),
+        W::If(EMPTY),
+        W::LocalGet(KEYWORDS),
+        literal(",", l),
+        W::LocalGet(local),
+    ]);
+    uppercase(l, c)?;
+    c.extend([
+        literal(",", l),
+        W::Call(l.concatenate_strings(3)),
+        W::Call(virtual_call(Builtin::String, "indexOf", "(Ljava/lang/String;)I", l)?),
+        W::I32Const(-1),
+        W::I32Eq,
+        W::BrIf(1),
+        W::Else,
         // Only quote a single name. Reject delimiters, pre-quoted SQL,
         // comments outside quotes, controls and qualified expressions.
         W::LocalGet(local),
@@ -84,8 +168,7 @@ fn identifier<R: Read + Seek>(local: u32, l: &mut Linker<R>, c: &mut Code) -> Re
         W::Call(matches),
     ]);
     require(l, c);
-    c.extend([W::LocalGet(QUOTE), W::RefIsNull, W::If(EMPTY)]);
-    driver_metadata(l, c)?;
+    c.extend([W::End, W::LocalGet(QUOTE), W::RefIsNull, W::If(EMPTY)]);
     c.extend([
         W::LocalGet(METADATA),
         call(
@@ -249,6 +332,7 @@ fn sql<R: Read + Seek>(class: u32, array: u32, l: &mut Linker<R>, c: &mut Code) 
         W::LocalSet(TABLE_NAME),
         W::End,
     ]);
+    keywords(l, c)?;
     qualify(class, l, c)?;
     c.extend([
         W::LocalGet(WIDTH),
@@ -260,10 +344,44 @@ fn sql<R: Read + Seek>(class: u32, array: u32, l: &mut Linker<R>, c: &mut Code) 
     column(c);
     c.extend([
         call(META_API, "getColumnName", "(I)Ljava/lang/String;", l)?,
-        W::LocalSet(NAME),
+        W::LocalTee(NAME),
+        W::LocalSet(VALUE),
     ]);
     identifier(NAME, l, c)?;
+    // Most columns need no quoting. Share the SQL names with the resolver
+    // until the first quoted column, then preserve the JDBC names separately.
     c.extend([
+        W::LocalGet(LABELS),
+        W::RefIsNull,
+        W::If(EMPTY),
+        W::LocalGet(NAME),
+        W::LocalGet(VALUE),
+        W::RefEq,
+        W::I32Eqz,
+        W::If(EMPTY),
+        W::LocalGet(WIDTH),
+        W::ArrayNewDefault(array),
+        W::LocalSet(LABELS),
+        W::LocalGet(LABELS),
+        cast(array),
+        W::I32Const(0),
+        W::LocalGet(NAMES),
+        cast(array),
+        W::I32Const(0),
+        W::LocalGet(COL),
+        W::ArrayCopy { array_type_index_src: array, array_type_index_dst: array },
+        W::End,
+        W::End,
+        W::LocalGet(LABELS),
+        W::RefIsNull,
+        W::I32Eqz,
+        W::If(EMPTY),
+        W::LocalGet(LABELS),
+        cast(array),
+        W::LocalGet(COL),
+        W::LocalGet(VALUE),
+        W::ArraySet(array),
+        W::End,
         W::LocalGet(NAMES),
         cast(array),
         W::LocalGet(COL),
@@ -766,6 +884,12 @@ pub(super) fn emit<R: Read + Seek>(
         W::LocalGet(VALUE),
         cast(resolver),
         W::LocalGet(LABELS),
+        W::RefIsNull,
+        W::If(BlockType::Result(PAYLOAD)),
+        W::LocalGet(NAMES),
+        W::Else,
+        W::LocalGet(LABELS),
+        W::End,
         set(resolver, rowbase::LABELS),
         W::LocalGet(SNAPSHOTS), W::RefIsNull, W::I32Eqz, W::If(EMPTY),
         W::LocalGet(VALUE), cast(resolver),
@@ -835,6 +959,6 @@ pub(super) fn emit<R: Read + Seek>(
     Ok(vec![
         PAYLOAD, PAYLOAD, PAYLOAD, PAYLOAD, PAYLOAD, I, I, PAYLOAD, PAYLOAD, PAYLOAD, PAYLOAD,
         PAYLOAD, PAYLOAD, I, I, I, I, I, I, PAYLOAD, I, I, I, PAYLOAD, PAYLOAD, PAYLOAD, PAYLOAD,
-        PAYLOAD, PAYLOAD, PAYLOAD, I, I, PAYLOAD, PAYLOAD, PAYLOAD, PAYLOAD,
+        PAYLOAD, PAYLOAD, PAYLOAD, I, I, PAYLOAD, PAYLOAD, PAYLOAD, PAYLOAD, PAYLOAD,
     ])
 }

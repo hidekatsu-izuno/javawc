@@ -30,14 +30,16 @@ enum Resolution<'a> {
     Derived(Hierarchical<'a>),
 }
 
-fn normalize(path: &str) -> Cow<'_, str> {
+fn normalize(path: &str, has_authority: bool) -> Cow<'_, str> {
     let absolute = path.starts_with('/');
     let mut segments = Vec::new();
-    for segment in path.split_inclusive('/') {
+    // Only the leading slash denotes the root. Subsequent empty segments
+    // are significant, including when followed by "..".
+    for segment in path.strip_prefix('/').unwrap_or(path).split_inclusive('/') {
         let terminated = segment.ends_with('/');
         let word = segment.strip_suffix('/').unwrap_or(segment);
         match word {
-            "" | "." => {}
+            "." => {}
             ".." if segments
                 .last()
                 .is_some_and(|&(previous, _)| previous != "..") =>
@@ -62,6 +64,11 @@ fn normalize(path: &str) -> Cow<'_, str> {
             normalized.push('/');
         }
     }
+    if (!absolute && normalized.starts_with('/'))
+        || (!has_authority && normalized.starts_with("//"))
+    {
+        normalized.insert_str(0, if absolute { "/." } else { "./" });
+    }
     if normalized == path {
         Cow::Borrowed(path)
     } else {
@@ -74,7 +81,7 @@ fn transform<'a>(base: Uri<'a>, child: Option<Uri<'a>>, release: i32) -> Resolut
         let Some(path) = base.path else {
             return Resolution::Base;
         };
-        let normalized = normalize(path);
+        let normalized = normalize(path, base.authority.is_some());
         return if matches!(normalized, Cow::Borrowed(_)) {
             Resolution::Base
         } else {
@@ -96,19 +103,16 @@ fn transform<'a>(base: Uri<'a>, child: Option<Uri<'a>>, release: i32) -> Resolut
     if child.scheme.is_some() {
         return Resolution::Child;
     }
-    if child_path.is_empty()
-        && child.authority.is_none()
-        && child.query.is_none()
-        && child.fragment.is_some()
-    {
-        return if child.fragment == base.fragment {
+    if child_path.is_empty() && child.authority.is_none() {
+        let query = child.query.or(base.query);
+        return if child.fragment == base.fragment && query == base.query {
             Resolution::Base
         } else {
             Resolution::Derived(Hierarchical {
                 scheme: base.scheme,
                 authority: base.authority,
                 path: Cow::Borrowed(base_path),
-                query: base.query,
+                query,
                 fragment: child.fragment,
             })
         };
@@ -129,7 +133,7 @@ fn transform<'a>(base: Uri<'a>, child: Option<Uri<'a>>, release: i32) -> Resolut
             directory
         };
         let joined = format!("{directory}{child_path}");
-        Cow::Owned(normalize(&joined).into_owned())
+        Cow::Owned(normalize(&joined, base.authority.is_some()).into_owned())
     };
     Resolution::Derived(Hierarchical {
         scheme: base.scheme,
@@ -237,21 +241,54 @@ fn relativize<'a>(base: Uri<'a>, child: Uri<'a>) -> Resolution<'a> {
     if !same_scheme || !same_authority {
         return Resolution::Child;
     }
-    let base_path = normalize(base_path);
-    let child_path = normalize(child_path);
-    let Some(mut tail) = child_path.strip_prefix(base_path.as_ref()) else {
+    let base_path = normalize(base_path, base.authority.is_some());
+    let child_path = normalize(child_path, child.authority.is_some());
+    let Some(prefix) = child_path.get(..base_path.len()) else {
         return Resolution::Child;
     };
-    if !tail.is_empty() && !base_path.ends_with('/') {
-        let Some(relative) = tail.strip_prefix('/') else {
-            return Resolution::Child;
-        };
-        tail = relative;
+    if prefix != base_path
+        && !value::equal_raw(
+            &prefix.encode_utf16().collect::<Vec<_>>(),
+            &base_path.encode_utf16().collect::<Vec<_>>(),
+        )
+    {
+        return Resolution::Child;
     }
+    let suffix = &child_path[base_path.len()..];
+    if !suffix.is_empty() && !base_path.ends_with('/') && !suffix.starts_with('/') {
+        return Resolution::Child;
+    }
+    // resolve() replaces the last segment of a non-directory base.
+    // An empty reference also inherits the base query.
+    let clear_query = base.query.is_some() && child.query.is_none();
+    let tail = if suffix.is_empty() && !clear_query {
+        ""
+    } else if base_path.is_empty() {
+        if base.authority.is_none() && suffix.starts_with('/') {
+            return Resolution::Child;
+        }
+        if suffix == "/" {
+            "./"
+        } else {
+            suffix.strip_prefix('/').unwrap_or(suffix)
+        }
+    } else {
+        &child_path[base_path.rfind('/').map_or(0, |slash| slash + 1)..]
+    };
+    let tail = if tail.is_empty() && clear_query {
+        if base_path.is_empty() {
+            return Resolution::Child;
+        }
+        "./".to_owned()
+    } else if tail.starts_with('/') || super::needs_dot_prefix(tail) {
+        format!("./{tail}")
+    } else {
+        tail.to_owned()
+    };
     Resolution::Derived(Hierarchical {
         scheme: None,
         authority: None,
-        path: Cow::Owned(tail.to_owned()),
+        path: Cow::Owned(tail),
         query: child.query,
         fragment: child.fragment,
     })
@@ -528,9 +565,8 @@ pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
                 return Ok(Some(raw));
             }
             let text = super::read(&mut caller, &raw)?;
-            let preserve = decoded == part::DECODE_PRESERVE_BRACKETS
-                || matches!(component, part::AUTHORITY | part::SPECIFIC);
-            char_array(&mut caller, &raw, decode(&text, preserve).encode_utf16()).map(Some)
+            let value = super::decode_component(&text, component, decoded);
+            char_array(&mut caller, &raw, value.encode_utf16()).map(Some)
         },
     )?;
     linker.func_wrap(

@@ -6,41 +6,45 @@ pub(super) fn lookup<R: Read + Seek>(
 ) -> Result<Vec<ValType>> {
     nonnull(1, l, c);
     count(class, l, c)?;
-    c.extend([
-        W::LocalSet(2),
-        W::Loop(BlockType::Empty),
-        W::LocalGet(3),
-        W::LocalGet(2),
-        W::I32GeU,
-    ]);
+    c.push(W::LocalSet(2));
+    // JDBC labels take precedence even if an earlier column has that name.
+    // Keep the name fallback for metadata with no labels.
+    for method in ["getColumnLabel", "getColumnName"] {
+        c.extend([
+            W::I32Const(0),
+            W::LocalSet(3),
+            W::Block(BlockType::Empty),
+            W::Loop(BlockType::Empty),
+            W::LocalGet(3),
+            W::LocalGet(2),
+            W::I32GeU,
+            W::BrIf(1),
+            W::LocalGet(1),
+        ]);
+        field(class, META, 0, c);
+        c.extend([
+            W::LocalGet(3),
+            W::I32Const(1),
+            W::I32Add,
+            W::LocalTee(3),
+            W::Call(virtual_call(api(META_API), method, "(I)Ljava/lang/String;", l)?),
+            W::Call(virtual_call(
+                Builtin::String,
+                "equalsIgnoreCase",
+                "(Ljava/lang/String;)Z",
+                l,
+            )?),
+            W::I32Eqz,
+            W::BrIf(0),
+            W::LocalGet(3),
+            W::Return,
+            W::End,
+            W::End,
+        ]);
+    }
+    c.push(W::I32Const(1));
     reject(l, c);
-    c.extend([
-        W::LocalGet(3),
-        W::I32Const(1),
-        W::I32Add,
-        W::LocalSet(3),
-        W::LocalGet(1),
-    ]);
-    field(class, META, 0, c);
-    c.extend([
-        W::LocalGet(3),
-        W::Call(virtual_call(
-            api(META_API),
-            "getColumnName",
-            "(I)Ljava/lang/String;",
-            l,
-        )?),
-        W::Call(virtual_call(
-            Builtin::String,
-            "equalsIgnoreCase",
-            "(Ljava/lang/String;)Z",
-            l,
-        )?),
-        W::I32Eqz,
-        W::BrIf(0),
-        W::End,
-        W::LocalGet(3),
-    ]);
+    c.push(W::Unreachable);
     Ok(vec![I, I])
 }
 
@@ -118,6 +122,34 @@ pub(super) fn access<R: Read + Seek>(
     count(class, l, c)?;
     c.extend([W::LocalTee(width), W::I32GeU]);
     reject(l, c);
+    if name == "updateObject" && args == "Ljava/lang/Object;I" {
+        // Scale before mutating the edit buffer. BigDecimal is immutable.
+        let decimal = api("java/math/BigDecimal");
+        let ty = l.classes.load_builtin(decimal);
+        c.extend([
+            W::LocalGet(2),
+            W::RefTestNonNull(HeapType::Concrete(ty)),
+            W::If(BlockType::Empty),
+        ]);
+        field(class, META, 0, c);
+        c.extend([
+            W::LocalGet(col),
+            W::I32Const(1),
+            W::I32Add,
+            W::Call(virtual_call(api(META_API), "getColumnType", "(I)I", l)?),
+            W::I32Const(2), // Types.NUMERIC and Types.DECIMAL
+            W::I32Sub,
+            W::I32Const(1),
+            W::I32LeU,
+            W::If(BlockType::Empty),
+            W::LocalGet(2),
+            W::LocalGet(3),
+            W::Call(virtual_call(decimal, "setScale", "(I)Ljava/math/BigDecimal;", l)?),
+            W::LocalSet(2),
+            W::End,
+            W::End,
+        ]);
+    }
     let array = l.classes.load(ROW)?;
     if name == "columnUpdated" {
         field(class, INSERT, 0, c);

@@ -8,7 +8,7 @@ use wasm_encoder::{BlockType, Instruction as W, ValType};
 use crate::wasm::bytecode::{arrays::Helper as ArrayHelper, documents::nonnull};
 
 use super::{
-    ADD_ALL, ADD_ALL_AT, ADD_AT, ArrayList, ArrayListSubList, ArrayListSubListIterator, Body,
+    ADD, ADD_ALL, ADD_ALL_AT, ADD_AT, ArrayList, ArrayListSubList, ArrayListSubListIterator, Body,
     Builtin, Class, Collection, GET, Helper, ITERATOR, LIST_ITERATOR_AT, Layout, Linker, MOD_COUNT,
     NULL_REF, PAYLOAD, QUERY, REMOVE_IF, REPLACE_ALL, SET, SORT, TO_ARRAY, TYPED_ARRAY,
     abstract_iterator, arraycopy, arrays, bulk, call, cast, concat, decimal, exceptions, get,
@@ -30,6 +30,7 @@ pub(in crate::wasm::bytecode) enum Method {
     Add,
     Remove,
     AddAll(bool),
+    Equals,
     Clear,
     Bulk(bulk::Operation),
     RemoveIf,
@@ -45,6 +46,7 @@ impl Method {
         [pub(super) fn] class, name, descriptor => Self;
         (ArrayList, "subList", SUB_LIST) => Self::Create(false),
         (ArrayListSubList, "subList", SUB_LIST) => Self::Create(true),
+        (ArrayListSubList, "equals", ADD) => Self::Equals,
         (ArrayListSubList, "size", "()I") => Self::Size,
         (ArrayListSubList, "get", GET) => Self::Get,
         (ArrayListSubList, "set", SET) => Self::Set,
@@ -99,6 +101,11 @@ impl Method {
         };
         let locals = match self {
             Self::Create(nested) => create(class, nested, linker, &mut code)?,
+            Self::Equals => {
+                check_modification(class, backing.class, linker, &mut code);
+                super::abstract_methods::Method::Equals
+                    .emit_instructions(class, linker, &mut code)?
+            }
             Self::Size => {
                 check_modification(class, backing.class, linker, &mut code);
                 code.extend(get(class, SIZE, 0));
@@ -112,9 +119,7 @@ impl Method {
             }
             Self::Clear => clear(class, backing, linker, &mut code),
             Self::Bulk(operation) => {
-                if operation == bulk::Operation::Sort {
-                    check_modification(class, backing.class, linker, &mut code);
-                }
+                check_modification(class, backing.class, linker, &mut code);
                 emit_range_call(class, Helper::Range(operation), linker, &mut code);
                 if operation == bulk::Operation::Sort {
                     update(class, backing.class, W::I32Const(0), 2, &mut code);
@@ -254,6 +259,10 @@ fn create<R: Read + Seek>(
         linker,
         code,
     )?;
+    if nested {
+        let root = linker.classes.load_builtin(Builtin::Collections(ArrayList));
+        check_modification(class, root, linker, code);
+    }
     code.extend(get(class, MOD_COUNT, 0));
     if nested {
         code.extend(get(class, ROOT, 0));
@@ -441,26 +450,35 @@ pub(super) fn add_all<R: Read + Seek>(
         code.extend(get(class, SIZE, 0));
         code.push(W::LocalSet(index));
     }
+    check_modification(class, root, linker, code);
     code.extend([
         W::LocalGet(argument),
         W::Call(call(linker, Collection, "size", "()I")?),
-        W::LocalTee(count),
         W::I32Eqz,
         W::If(BlockType::Empty),
         W::I32Const(0),
         W::Return,
         W::End,
     ]);
-    check_modification(class, root, linker, code);
+    // A concurrent source may change between size() and the root's addAll.
+    // Update every enclosing view by the actual change in the root.
+    let size = call(linker, owner, "size", "()I")?;
+    code.extend(get(class, ROOT, 0));
+    code.extend([W::Call(size), W::LocalSet(count)]);
     code.extend(get(class, ROOT, 0));
     absolute_index(class, W::LocalGet(index), code);
     code.extend([
         W::LocalGet(argument),
         W::Call(call(linker, owner, "addAll", ADD_ALL_AT)?),
-        W::Drop,
+    ]);
+    code.extend(get(class, ROOT, 0));
+    code.extend([
+        W::Call(size),
+        W::LocalGet(count),
+        W::I32Sub,
+        W::LocalSet(count),
     ]);
     update(class, root, W::LocalGet(count), view, code);
-    code.push(W::I32Const(1));
     let mut locals = vec![ValType::I32, PAYLOAD];
     if !indexed {
         locals.insert(0, ValType::I32);

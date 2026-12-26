@@ -1,8 +1,153 @@
 # OpenJDK で再現した不具合と互換性上の注意点
 
-unjw の開発中に見つけた現象を、OpenJDK 単体で再現した結果とともに記録する。ここに記載した項目はプロジェクト内での観測であり、OpenJDK 側での不具合認定や修正状況は未確認。unjw 側の残課題と判断待ちの項目は [PLAN.md](PLAN.md) で管理する。
+unjw の開発中に見つけた現象を、OpenJDK 単体で再現した結果とともに記録する。報告番号を記載していない項目はプロジェクト内での観測であり、OpenJDK 側での不具合認定や修正状況は未確認。unjw 側の残課題と判断待ちの項目は [PLAN.md](PLAN.md) で管理する。
 
 末尾の[Tomcat の互換性メモ](#tomcat-jsp-param)は JSP コンテナでの観測であり、OpenJDK 単体の再現試験には含めない。
+
+## OpenJDK で未解決の報告を基にした追加修正
+
+2026-12-26 の調査時に JDK Bug System で `issuetype = Bug AND resolution is EMPTY` に該当した報告から、OpenJDK 25 と修正前の unjw の Java 25 設定で実行結果を確認した。以下は両方で期待値と異なった 65 項目。報告が重複するものや、報告と同じ処理で入力を変えて再現したものを含む。標準ライブラリ全体の調査完了を示す一覧ではない。
+
+| 報告 | 再現条件と修正前の現象 | unjw の修正後の動作 |
+| --- | --- | --- |
+| [JDK-8389631](https://bugs.openjdk.org/browse/JDK-8389631) | `MemorySegment` の 8 バイト要素で添字 ±2⁶¹ が先頭要素を指す。 | `getAtIndex` と `setAtIndex` は `IndexOutOfBoundsException` を送出し、先頭の値を変更しない。 |
+| [JDK-8389627](https://bugs.openjdk.org/browse/JDK-8389627) | `MemorySegment.copy` の件数をバイト数に変換した結果が 0 や 8 にあふれ、コピーが成功する。 | 乗算前に上限を判定し、コピー先を変更せずに `IndexOutOfBoundsException` を送出する。 |
+| [JDK-8389633](https://bugs.openjdk.org/browse/JDK-8389633) | `SegmentAllocator.allocateFrom` に 8 バイト要素を 2⁶¹ 個指定すると、空の領域を返す。 | 領域確保前に `IllegalArgumentException` を送出する。 |
+| [JDK-8165199](https://bugs.openjdk.org/browse/JDK-8165199)、[JDK-8216407](https://bugs.openjdk.org/browse/JDK-8216407)、[JDK-8257635](https://bugs.openjdk.org/browse/JDK-8257635) | `UUID.fromString` が区切りのずれ、短縮形、正符号や全角数字を許し、入力の一部が失われることがある。 | ASCII の十六進数を 8-4-4-4-12 桁で指定する。大文字と小文字を受理し、形式違反は `IllegalArgumentException` とする。以前通っていた `1-2-3-4-5` などは拒否する。 |
+| [JDK-8199396](https://bugs.openjdk.org/browse/JDK-8199396) | IPv6 のスコープ ID にハイフンを含む `http://[fe80::1%p2p-p2p-24]/` を `URI.create` が拒否する。 | ハイフンを含むホスト名を保持する。 |
+| [JDK-8199095](https://bugs.openjdk.org/browse/JDK-8199095) | `Instant.until` の最終的なマイクロ秒数が long に収まっても、途中の乗算で例外が起こる。 | 秒以下の差を含めて広い整数で計算し、指定単位に変換してから範囲を検査する。 |
+| [JDK-8390157](https://bugs.openjdk.org/browse/JDK-8390157) | 自然順序の `PriorityQueue` に、比較できない要素を 1 個だけ持つコレクションを渡すと構築できてしまう。 | 要素が 1 個でも `Comparable` を検査し、実装していなければ `ClassCastException` を送出する。 |
+| [JDK-8394579](https://bugs.openjdk.org/browse/JDK-8394579) | 後読み `(?<=\x{1F600})<` が絵文字直後の `<` に一致しない。 | エスケープを解釈した後の補助文字も 1 コードポイントとして数える。 |
+| [JDK-8396961](https://bugs.openjdk.org/browse/JDK-8396961)、[JDK-8394894](https://bugs.openjdk.org/browse/JDK-8394894) | `ab\u0301` の b と結合記号の間を `\b{g}` が境界と判定する。検索領域を b から始めても起きる。 | Java 17 以降で、検索位置と可視範囲に基づいて書記素境界を判定する。 |
+| [JDK-8394801](https://bugs.openjdk.org/browse/JDK-8394801) | `\X` が U+11720、U+11721 を直前の a と同じ書記素にまとめる。 | Java 21・25 の書記素データで両文字を Other として扱う。 |
+| [JDK-8384137](https://bugs.openjdk.org/browse/JDK-8384137) | Java 21 以降の既定の `\b` が漢字と結合記号の間に単語境界を作る。 | 結合記号の基底文字にも同じ ASCII 単語判定を適用する。 |
+| [JDK-6920138](https://bugs.openjdk.org/browse/JDK-6920138) | `http://h/path/to?q#frag` に対し `resolve("")` が末尾のファイル名とクエリーを失う。 | 空参照ではパスとクエリーを保持し、フラグメントを除く。`?new` だけを指定した場合もパスを保持する。 |
+| [JDK-6523089](https://bugs.openjdk.org/browse/JDK-6523089) | `/path/to` から `/path/to/next` を相対化すると `next` になり、再解決で `/path/next` に変わる。 | 末尾がスラッシュでない基準パスの最終要素を相対参照に残し、`to/next` を返す。 |
+| [JDK-8051632](https://bugs.openjdk.org/browse/JDK-8051632) | `%4A` と `%4a` の表記の違いで共通パスの検出に失敗する。 | エスケープ内の十六進数字のみ大文字と小文字を同一視し、エスケープされた区切りを保持する。 |
+| [JDK-8022748](https://bugs.openjdk.org/browse/JDK-8022748)、[JDK-8149517](https://bugs.openjdk.org/browse/JDK-8149517) | 先頭要素にコロンを含む相対パス `a:b` が、組み立て時や相対化後の再読込で絶対 URI に変わる。 | パスとして与えた場合と相対化の結果には `./` を補う。文字列 `a:b` を直接解析した場合は従来どおりスキームを認識する。 |
+| [JDK-8140634](https://bugs.openjdk.org/browse/JDK-8140634) | `getSchemeSpecificPart()` が `custom:a%20[b%20c]%20d` の角括弧内の空白を復元しない。 | IPv6 ホストのスコープを保護する範囲を限定し、他の角括弧内はデコードする。 |
+| [JDK-6587780](https://bugs.openjdk.org/browse/JDK-6587780) | `normalize()` が `http://h/a//b` の空のパス要素を削除し、異なるリソースを指す。 | 連続するスラッシュを保持し、`..` は直前の空要素も 1 要素として取り除く。 |
+| [JDK-8401039](https://bugs.openjdk.org/browse/JDK-8401039) | `ArrayList.subList().addAll()` が追加元の事前の件数を使い、追加中に件数が変わるとビューの範囲がずれる。 | 追加前後の元のリストのサイズ差を親ビューまで反映し、実際の変更有無を返す。試験では `size()` と `toArray()` の間の件数変化を模擬した。 |
+| [JDK-8292689](https://bugs.openjdk.org/browse/JDK-8292689) | StAX の `XMLEvent.writeAsEncodedUnicode` が属性値の `&`、`<`、引用符をそのまま出力し、XML を読み直せなくなる。 | [属性と名前空間宣言](../tests/fixtures/StaxAttributeEscapeProbe.java)の値をエスケープする。タブ、改行、復帰は再読込時の空白の正規化を避けるため文字参照にする。 |
+| [JDK-8401065](https://bugs.openjdk.org/browse/JDK-8401065) | 元の `ArrayList` を変更した後、古い部分リストの `replaceAll` が対象外の要素まで上書きする。 | 書き換え前に変更を検出する。空の `addAll`、自分自身との `equals`、入れ子の `subList` でも `ConcurrentModificationException` を送出する。 |
+| [JDK-8392476](https://bugs.openjdk.org/browse/JDK-8392476) | 補助文字と単独の上位サロゲートが混在すると `String.CASE_INSENSITIVE_ORDER` で比較結果の推移律が崩れる。 | Java 17 以降の補助文字比較では、両方の文字列をそれぞれコードポイントの先頭から読み、消費済みの上位サロゲートを再利用しない。 |
+| [JDK-8324779](https://bugs.openjdk.org/browse/JDK-8324779) | `MessageFormat` の choice パターンで引用した `'{0}'` が引数に置換され、引用した `'{'` が構文エラーになる。 | 入れ子の書式の解析時にも引用された開き波括弧をリテラルとして扱う。 |
+| [JDK-8057170](https://bugs.openjdk.org/browse/JDK-8057170) | `DecimalFormat` が短い十進表記で計算を打ち切り、`double` の 1.26 を小数 2 桁に切り上げても 1.26 になる。 | 方向を指定した丸めと `UNNECESSARY` で実際の浮動小数点値の端数を調べる。切り上げの例は 1.27 になる。 |
+| [JDK-8066560](https://bugs.openjdk.org/browse/JDK-8066560) | `String.format(Locale.US, "%.2f", 12.225)` が短い十進表記に丸めた後にもう一度丸めて 12.23 になる。 | `%f`、`%e`、`%g` でちょうど中間に見える場合は元の値も調べる。例の値は境界を下回るため 12.22 になる。 |
+| [JDK-8400249](https://bugs.openjdk.org/browse/JDK-8400249) | `SortedMap.reversed()` のキー・値・エントリーのビューが走査順を報告しない。 | 通常とシーケンス付きの各ビューの `Spliterator` に `ORDERED` を設定する。 |
+| [JDK-8399750](https://bugs.openjdk.org/browse/JDK-8399750) | `LinkedHashSet.reversed()` が `ORDERED` を報告せず、並列ストリームで先頭要素が保証されない。 | `ORDERED` と `DISTINCT` を報告し、逆順の先頭を保持する。 |
+| [JDK-8380952](https://bugs.openjdk.org/browse/JDK-8380952) | `List.of(...).reversed().subList(...)` で `RandomAccess` が失われる。 | 元の部分リストがランダムアクセスに対応していれば逆順ビューにも反映する。 |
+| [JDK-8328821](https://bugs.openjdk.org/browse/JDK-8328821) | `Map.of().entrySet().clear()` がそのまま終了する。 | 不変マップの各ビューで、変更が発生しない場合も変更操作を `UnsupportedOperationException` で拒否する。 |
+| [JDK-8051860](https://bugs.openjdk.org/browse/JDK-8051860) | `PrintWriter` が出力先のエラー状態だけを返し、自身の `setError()` を無視する。 | 自身と出力先のいずれかにエラーがあれば `checkError()` が真を返す。 |
+| [JDK-4799358](https://bugs.openjdk.org/browse/JDK-4799358) | 閉じた `BufferedOutputStream` への少量の書き込みが成功し、データが失われる。 | 1 バイトでも配列でも `IOException` を送出する。 |
+| [JDK-8350647](https://bugs.openjdk.org/browse/JDK-8350647) | ZIP のヘッダー書き込みに失敗した後もエントリーに書き込める。 | ヘッダーの出力成功後にエントリーを有効にする。先頭バイトの出力に失敗した場合は同名で再試行できる。 |
+| [JDK-8366032](https://bugs.openjdk.org/browse/JDK-8366032) | `DeflaterOutputStream.finish()` が出力に失敗すると内部の圧縮器を解放してしまう。 | 内部で生成した圧縮器は `close()` で解放する。 |
+| [JDK-8364755](https://bugs.openjdk.org/browse/JDK-8364755) | `DeflaterOutputStream.close()` が失敗すると以後の書き込みで `IllegalStateException` が発生する。 | 閉じたストリームへの書き込みは `IOException` で拒否する。 |
+| [JDK-8230343](https://bugs.openjdk.org/browse/JDK-8230343) | `LineNumberReader` の一括読みが CR で終わると、続く 1 文字読みが LF を飛ばす。 | LF を返し、CRLF を 1 行として数える。 |
+| [JDK-8230344](https://bugs.openjdk.org/browse/JDK-8230344) | 1 文字読みで CR を改行に変換した後、一括読みや `skip()` が続く LF を 1 文字として扱う。 | 変換済みの改行に属する LF を読み飛ばす。 |
+| [JDK-8230345](https://bugs.openjdk.org/browse/JDK-8230345) | 読み飛ばす LF しかバッファーに残っておらず、入力元も準備できていないのに `ready()` が真になる。 | 読み飛ばしを考慮して偽を返す。 |
+| [JDK-8398017](https://bugs.openjdk.org/browse/JDK-8398017) | `glob:**.csv` が改行を含むファイル名に一致しない。 | glob の `**` は改行も含めて照合する。 |
+| [JDK-8199412](https://bugs.openjdk.org/browse/JDK-8199412) | `BASIC_ISO_DATE`、ハイフン、`ISO_LOCAL_TIME` を連結した書式で `20180302-17:45:21` を解析できない。 | 連結時も日付を 8 桁で扱い、区切りと負のオフセットを区別する。 |
+| [JDK-8298117](https://bugs.openjdk.org/browse/JDK-8298117) | `CachedRowSet` が列ラベルで検索できず、別の列の名前と同じ場合は誤った列を返す。 | 大文字小文字を区別せず列ラベルを先に検索し、該当しなければ列名で検索する。 |
+| [JDK-8263453](https://bugs.openjdk.org/browse/JDK-8263453) | `updateObject` で DECIMAL 列に指定した小数桁数が反映されない。 | `BigDecimal.setScale` の戻り値を保存する。 |
+| [JDK-8200790](https://bugs.openjdk.org/browse/JDK-8200790) | 同じ問題で NUMERIC 列の末尾の 0 を減らせない。 | 同じ修正で指定した桁数に合わせる。 |
+| [JDK-8139944](https://bugs.openjdk.org/browse/JDK-8139944) | 長さ 0 の `SerialBlob` に `getBytes(1, 0)` を呼ぶと例外になる。 | 先頭からの読み出しには空の配列を返す。不正な位置と解放後のアクセスは拒否する。 |
+| [JDK-8222249](https://bugs.openjdk.org/browse/JDK-8222249) | `java.sql.Date.valueOf("2019-02-30")` が 3 月に繰り上がる。 | ユリウス暦とグレゴリオ暦のうるう年を考慮して月の日数を検査し、不正な日付に `IllegalArgumentException` を送出する。 |
+| [JDK-6995236](https://bugs.openjdk.org/browse/JDK-6995236) | `java.sql.Date.valueOf("0000-01-01")` が成功する。 | JDBC の日付文字列の年が 0000 なら拒否する。 |
+| [JDK-8186879](https://bugs.openjdk.org/browse/JDK-8186879) | `java.sql.Date` の 5 桁の年が文字列化で欠落する。 | 年を最低 4 桁とし、上位の桁も表示する。 |
+| [JDK-8269590](https://bugs.openjdk.org/browse/JDK-8269590) | 紀元前の `LocalDate` から生成した `java.sql.Date` の文字列で年が正しく表示されない。 | 負の年は符号と絶対値を分け、年 −1 を `-0001` と表示する。 |
+| [JDK-8068957](https://bugs.openjdk.org/browse/JDK-8068957) | `java.sql.Date.valueOf(LocalDate.MIN)` などでミリ秒があふれ、別の年になる。 | 表現範囲を超える変換に `IllegalArgumentException` を送出する。 |
+| [JDK-8068959](https://bugs.openjdk.org/browse/JDK-8068959) | `Timestamp.valueOf(LocalDateTime.MIN)` などでも同じ問題が起きる。 | `Timestamp` でも変換後の年を検査してオーバーフローを拒否する。 |
+| [JDK-6531667](https://bugs.openjdk.org/browse/JDK-6531667) | `Point2D` の座標が +0.0 と −0.0 の場合、等しい点のハッシュ値が異なる。 | 両方のゼロを同じ値として比較し、同じハッシュ値を返す。 |
+| [JDK-6180814](https://bugs.openjdk.org/browse/JDK-6180814) | NaN を含む `Point2D` が自分自身と等しくならない。 | 同じ座標の NaN 同士を等しく扱い、もう一方の座標も比較する。 |
+| [JDK-4896124](https://bugs.openjdk.org/browse/JDK-4896124) | 異なる位置にある長さ 0 の線分同士を `Line2D.linesIntersect` が交差と判定する。 | 座標の範囲が離れていれば偽を返し、同一点なら真を返す。 |
+| [JDK-6457965](https://bugs.openjdk.org/browse/JDK-6457965) | 離れた 2 線分でも浮動小数点の丸めにより向きの判定が 0 になり、交差と判定する。 | 向きを調べる前に X 軸と Y 軸への投影範囲が重なるかを確認する。 |
+| [JDK-8332319](https://bugs.openjdk.org/browse/JDK-8332319) | `AffineTransform.toString()` の丸め処理で `Double.MAX_VALUE` が `Infinity` になる。 | 丸める精度よりも浮動小数点の刻み幅が大きい値は直接文字列化する。 |
+| [JDK-8217944](https://bugs.openjdk.org/browse/JDK-8217944) | `URLConnection.getFileNameMap()` が `test.html?key=value.txt` のクエリを拡張子判定に使う。 | 最初の `?` または `#` より前のファイル名から MIME タイプを判定する。 |
+| [JDK-7146402](https://bugs.openjdk.org/browse/JDK-7146402) | `URL` の複数引数のコンストラクターで `/x?a?b` のパスが `/x?a` になる。 | 最初の `?` で分割し、クエリ内の `?` を保持する。旧形式の `URLStreamHandler.setURL` でも同様に扱う。 |
+| [JDK-8162518](https://bugs.openjdk.org/browse/JDK-8162518) | `Paths.get` に非 ASCII 文字を直接含む `file:///` URI を渡すと `Bad escape` になる。 | Unicode とパーセント符号化が混在したパスを一度だけ復号する。NUL、クエリ、フラグメントは引き続き拒否する。 |
+| [JDK-8386704](https://bugs.openjdk.org/browse/JDK-8386704) | 空白とアクセント付き文字を含む ZIP ファイル名で、マウント後の `Path.toUri()` からパスを復元できない。 | 同じファイル URI の修正により、ルートと各エントリーの URI から元のマウントのパスを取得できる。 |
+| [JDK-8314561](https://bugs.openjdk.org/browse/JDK-8314561) | ZIP 内のパスと通常のファイルのパスを `compareTo` で比較すると `ProviderMismatchException` になる。 | プロバイダーが異なる比較では `ClassCastException` を送出する。`resolve` の例外は変更しない。 |
+| [JDK-8311079](https://bugs.openjdk.org/browse/JDK-8311079) | ZIP 内の名前に含まれるバックスラッシュを `getPath` が区切りとして扱い、元のファイルを読み出せない。 | ZIP の区切りを `/` とし、バックスラッシュを名前の一部として保持する。 |
+| [JDK-8241949](https://bugs.openjdk.org/browse/JDK-8241949) | ZIP 内の既存ファイルを `WRITE` で開くだけでサイズが 0 になり、内容が失われる。 | `TRUNCATE_EXISTING` がなければ内容を保持する。通常は先頭、`APPEND` なら末尾から書き込む。 |
+| [JDK-8398573](https://bugs.openjdk.org/browse/JDK-8398573) | 同じパスがファイルとディレクトリを兼ねる ZIP をマウントできる。 | 子エントリーから暗黙に生じるディレクトリも含めて衝突を検査し、マウント時に `ZipException` を送出する。`ZipFile` による読み出しには影響しない。 |
+
+[回帰試験](../tests/check-unresolved-openjdk.sh)は `tools/low-load bash tests/check-unresolved-openjdk.sh` で実行する。[URL とファイル URI](../tests/fixtures/OpenJdkNetworkProbe.java)、[ZIP ファイルシステム](../tests/fixtures/OpenJdkZipFsProbe.java)、[Java 2D の幾何計算](../tests/fixtures/OpenJdkGeometryProbe.java)、[JDBC と RowSet](../tests/fixtures/OpenJdkSqlProbe.java)、[入出力・パス・日時](../tests/fixtures/OpenJdkIoProbe.java)、[一般のケース](../tests/fixtures/OpenJdkUnresolvedProbe.java)、[文字列・数値・部分リスト](../tests/fixtures/OpenJdkTextCollectionsProbe.java)、[Java 21 以降のビュー](../tests/fixtures/OpenJdkViewsProbe.java)、[URI とリストの試験](../tests/fixtures/OpenJdkLibraryProbe.java)、[StAX の再読込](../tests/fixtures/StaxAttributeEscapeProbe.java)、[Java 25 のメモリー操作](../tests/fixtures/ForeignOverflowProbe.java)で、期待する値や例外を直接検査する。[JDK-8394795](https://bugs.openjdk.org/browse/JDK-8394795)、[JDK-8399586](https://bugs.openjdk.org/browse/JDK-8399586)、[JDK-8381696](https://bugs.openjdk.org/browse/JDK-8381696)、[JDK-8223933](https://bugs.openjdk.org/browse/JDK-8223933)、[JDK-8383625](https://bugs.openjdk.org/browse/JDK-8383625) の各試験は修正前の unjw でも成功したので修正件数に含めていない。
+
+### 調査範囲と残件の読み方
+
+2026-12-26 に [JDK Bug System](https://bugs.openjdk.org/) で次の条件により公開報告を取得した。表の件数は一覧を取得した件数で、本文の確認済み件数や unjw で修正が必要な件数ではない。
+
+```text
+project = JDK AND issuetype = Bug AND resolution is EMPTY
+AND component in (core-libs, client-libs, security-libs, xml, other-libs, core-svc, globalization)
+```
+
+| コンポーネント | 未解決報告数 |
+| --- | ---: |
+| client-libs | 4,284 |
+| core-libs | 1,865 |
+| security-libs | 246 |
+| core-svc | 214 |
+| xml | 149 |
+| globalization | 16 |
+| other-libs | 14 |
+| 重複を除いた合計 | 6,788 |
+
+例えば `client-libs` だけで AWT 1,533 件、Swing 1,135 件、2D 1,056 件がある。`core-svc` は管理 API の調査のために含めたが、デバッガー関連の報告も含む。テスト・文書のみの問題、特定 OS やネイティブ実装に依存する問題、同じ原因の重複報告、unjw で再現しないものを個別に判定する必要がある。上の修正表にない報告の調査は完了していない。例えば [JDK-7057226](https://bugs.openjdk.org/browse/JDK-7057226) は楕円の外接矩形の左上を中心と見なした報告であり、修正対象から除外した。
+
+### 日時書式の未実装により異なる例外が発生した報告
+
+[JDK-8193877](https://bugs.openjdk.org/browse/JDK-8193877) の `DateTimeFormatter.ofPattern("pdQ")` は OpenJDK 25 で書式を作成するときに `ClassCastException` になる。変更前の unjw は書式文字が未対応で `IllegalArgumentException` になっていたため、上記の 65 項目と分けて記録する。
+
+unjw は `p` の個数で次のフィールドの幅を指定し、`Q` と `q` で四半期を扱う。例えば 4 月 7 日を `pdQ` で書式化すると `72` になる。解析すると日は 7、四半期は 2 となる。幅を超える 2 桁の日には `DateTimeException` を送出する。四半期の長い名称は日本語・英語・ドイツ語・フランス語に対応し、ほかの言語では `Q1` などの略称を使う。[日時書式の回帰試験](../tests/fixtures/OpenJdkPaddingProbe.java)も上記のスクリプトで実行する。
+
+
+## OpenJDK の報告を基に修正した標準ライブラリの不具合
+
+以下の 15 件は unjw で現象を確認し、標準ライブラリの実装を修正した。OpenJDK 側での修正状況は各報告を参照。
+
+| 報告 | 再現条件と修正前の現象 | unjw の修正後の動作 |
+| --- | --- | --- |
+| [JDK-8393499](https://bugs.openjdk.org/browse/JDK-8393499) | `URI.compareTo` でポート省略と `2147483647` を比較すると、引数を入れ替えても負になる。 | 差の計算でオーバーフローを防ぎ、ポート省略を小さい方とする。 |
+| [JDK-8351983](https://bugs.openjdk.org/browse/JDK-8351983) | `HttpCookie.parse` で Expires が先にあると、後続の Max-Age を無視する。 | 属性の順序によらず Max-Age を優先する。 |
+| [JDK-8380549](https://bugs.openjdk.org/browse/JDK-8380549) | 解釈できない Expires を持つ Cookie が即座に期限切れになる。 | 不正な属性を無視する。Max-Age もなければセッション Cookie とし、正しく解釈できる過去の日付は期限切れとする。 |
+| [JDK-8394316](https://bugs.openjdk.org/browse/JDK-8394316) | `Channels.newInputStream` でファイル末尾より先から `skip(1)` すると、位置が戻り負の値を返す。 | 位置を保って 0 を返す。 |
+| [JDK-8394544](https://bugs.openjdk.org/browse/JDK-8394544) | `Collections.rotate` に長さ 100 の連結リストと `Integer.MIN_VALUE` を渡すと回転方向を誤る。 | 距離をリスト長で正規化してから分割位置を求める。元の添字 48 の要素が先頭になる。 |
+| [JDK-8367901](https://bugs.openjdk.org/browse/JDK-8367901) | `Calendar.roll` で時を一周させると、さらに 1 時間ずれる。 | `HOUR` の 12 の倍数と `HOUR_OF_DAY` の 24 の倍数では時刻を変えない。 |
+| [JDK-8310232](https://bugs.openjdk.org/browse/JDK-8310232) | Java 8～21 設定でマイクロ秒刻みの `Clock` の `millis()` がゼロ除算を起こす。 | Java 25 設定と同様に元の時計のミリ秒値を返す。 |
+| [JDK-8387253](https://bugs.openjdk.org/browse/JDK-8387253) | `Locale` が 4～8 文字の言語の直後にも拡張言語を認める。 | `abcd-abc-US` を `forLanguageTag` では `abcd` まで読み、`Builder.setLanguageTag` では位置 5 で拒否する。 |
+| [JDK-8387185](https://bugs.openjdk.org/browse/JDK-8387185) | 数字の拡張キーを持つ言語タグが途中で切れ、`Builder.setExtension` も失敗する。 | 英字と数字の両方を解析、コピー、列挙、再出力できる。私用部分の数字はキーとして扱わない。 |
+| [JDK-8387455](https://bugs.openjdk.org/browse/JDK-8387455) | `Locale.Builder.setLocale` が、互換用の拡張を取り除いた `ja_JP_JP` などの不正なバリアントを黙って捨てる。 | 旧形式の互換条件をすべて満たすときだけ特別扱いする。 |
+| [JDK-8387261](https://bugs.openjdk.org/browse/JDK-8387261) | `Locale.LanguageRange` が重みとして NaN を受け入れる。 | 0 以上 1 以下の値に限定し、NaN は `IllegalArgumentException` とする。 |
+| [JDK-8393247](https://bugs.openjdk.org/browse/JDK-8393247) | Java 17 以降の `Pattern` で、絵文字の間にゼロ幅接合子が二つ続いても一つの書記素になる。 | Unicode の境界規則 GB11 に従い、`\X` と `\b{g}` で正しい連結と接合子の重複を区別する。 |
+| [JDK-8369181](https://bugs.openjdk.org/browse/JDK-8369181) | `InflaterOutputStream.finish()` の後に書き込むと、終了済みの `Inflater` にアクセスして実行時例外が起こる。 | 内部で生成した `Inflater` の終了後は `IOException` を送出する。呼び出し元が渡したものは引き続き使える。 |
+| [JDK-8394567](https://bugs.openjdk.org/browse/JDK-8394567) | `Properties` の XML 保存と再読込で空白、タブ、改行だけが異なるキーが同一になり、値の CR も変わる。 | XML の正規化で変わる文字を文字参照で保存し、[5 個のキーと値](../tests/fixtures/PropertiesXmlWhitespaceProbe.java)を UTF-8、UTF-16、US-ASCII で保持する。 |
+| [JDK-8362427](https://bugs.openjdk.org/browse/JDK-8362427) | Java 11 以降の `ModuleDescriptor.Version` で `1` と `1.0.0` が等しくてもハッシュ値が異なり、`HashSet` で検索に失敗する。 | [バージョンと requires 指令](../tests/fixtures/ModuleVersionHashProbe.java)のハッシュ計算でも数値の先頭のゼロと各部分の末尾のゼロ要素を無視する。 |
+
+[回帰試験](../tests/check-core-library-bugs.sh)は JDK 25 の `javac` でコンパイルし、unjw の Java 8・11・17・21・25 設定のうち各試験に該当する版で実行する。[共通の試験クラス](../tests/fixtures/CoreLibraryBugsProbe.java)では同じファイル位置での [JDK-8392974](https://bugs.openjdk.org/browse/JDK-8392974) も検査する。こちらは修正前から `available()` が 0 を返していたため、修正件数には含めていない。
+
+```sh
+tools/low-load cargo build --offline --locked --bin unjw
+tools/low-load bash tests/check-core-library-bugs.sh
+```
+
+上記の 5 設定で、修正した不具合の検査 72 件と `available()` の確認 5 件がすべて成功した。既存の JVM 比較では `-Dunjw.reference=true` を参照 JVM だけに渡し、上記の既知の差をカレンダー、時計、ロケール、Cookie の該当箇所で補正する。回帰試験は unjw の戻り値、例外、保存前後の同一性を直接検査する。
+
+## 同梱の Swing ライブラリで修正した不具合
+
+OpenJDK 25.0.2 を基にした `unjw-swing.jar` で次の 4 件を再現した。[回帰試験](../tests/fixtures/OptionalSwingRegressions.java)は JDK 25 の `java.desktop` にビルドした JAR を適用し、ヘッドレスで実行した。修正後は 4 件すべてが成功した。
+
+| 報告 | 再現条件と修正前の現象 | 修正後の動作 |
+| --- | --- | --- |
+| [JDK-8380790](https://bugs.openjdk.org/browse/JDK-8380790) | HTML 表示中の `JEditorPane` で `getAccessibleText()` を呼ぶたびに文書リスナーが増える。 | 同じ文書では支援機能用のオブジェクトを再利用し、文書の差し替え後は古い文書からリスナーを外す。 |
+| [JDK-8390296](https://bugs.openjdk.org/browse/JDK-8390296) | Look and Feel が登録したキーが `UIManager.getDefaults().keySet()` にあっても `containsKey` は偽を返す。 | 遅延初期化する値を読み出さず、登録先の表も検索する。 |
+| [JDK-8391985](https://bugs.openjdk.org/browse/JDK-8391985) | コンポーネントから外れた `View` で上下の移動先を求めると `NullPointerException` が発生する。 | 移動先がないことを示す `-1` を返す。 |
+| [JDK-8393918](https://bugs.openjdk.org/browse/JDK-8393918) | `JList` の通常の文字列に含まれるタグが、コピー先で HTML として解釈される。 | HTML 形式のコピーでは通常の文字列をエスケープし、明示的な HTML とプレーンテキスト形式の内容は保持する。 |
+
+```sh
+tools/low-load bash tests/compare-optional-java.sh swing
+```
 
 ## 再現方法
 
@@ -193,6 +338,8 @@ OpenJDK 25 の AnyNodeCounter はノード番号を減らしながら from に�
 ## TIFF で書き込む成分を減らすと読み戻せない
 
 OpenJDK 11・17・21・25 の TIFF ライターで 9×7 の 8 ビット RGB 画像に対し、`ImageWriteParam.setSourceBands` で `[0]` または `[2,0]` を指定すると、`SamplesPerPixel`（277）が 3 のまま残る。`StripByteCounts`（279）は選択後の 63 または 126 バイトになり、同じ JDK で読み込むと `EOFException` が発生する。RGBA から 3 成分に減らす場合も同様。RGB の全成分を `[2,1,0]` と並べ替える場合は 189 バイトを正常に読み戻せる。
+
+OpenJDK 25 では [16 ビット RGB・RGBA の部分画像](../tests/fixtures/ImageTiffWideProbe.java)でも再現した。バンド数を減らした 24 件のうち、非圧縮ストリップの 12 件は再読込時に `EOFException`、間引き付き Deflate タイルの 12 件は画像の寸法またはバンド数が期待値と一致しなかった。バンド数を維持した 16 件は全サンプルが一致した。
 
 unjw は選択後の成分数でタグと画素を出力する。2 成分では RGB の `[2,0]` は青と赤をグレーと補助サンプルとして、RGBA の `[0,3]` は赤とアルファをグレーと透過として保存する。OpenJDK 25 の `TIFFDecompressor` は各 8 ビットの 2 成分をグレーとアルファとして読み込む。補助サンプル（`ExtraSamples=0`）の値が 0 の場合、OpenJDK では透明、unjw では不透明となる。[読戻し試験](../tests/fixtures/ImageTiffBandsProbe.java)では元画像のラスターにある各成分を期待値にする。
 
@@ -444,6 +591,8 @@ JSPX では本文の `${param.q}` は文字列として出力される。一方�
 OpenJDK 25 の `CachedRowSetWriter.insertNewRow` は検索結果の先頭行を調べる。`isPKNameValid` は主キー列名と `getColumnClassName` の戻り値を比較するため、通常の列名では事前検査が働かない。また判定対象になっても複合主キー全体の一致を調べていない。
 
 [再現用クラス](../tests/fixtures/RowSetCompositeKeyProbe.java) を H2 2.5.252 で実行した。OpenJDK 17・21・25 では列 A、B に対し、一方だけの一致による誤拒否は再現しなかった。既存行と同じ組のみが拒否された。unjw はこの事前照会を省略し、挿入時の一意性をデータベースに判定させる。
+
+OpenJDK 21・25 と H2 2.5.252・HSQLDB 2.7.4 の 4 通りで、重複した組の挿入失敗後に `SyncResolver` を調べた。状態は `INSERT_ROW_CONFLICT` で、主キー 2 列の `getConflictValue` は列番号でも列名でも `null`、`setResolvedValue` は `SQLException` となる。unjw でもこの結果を採用し、既存行の値を推測しない。
 
 <a id="rowset-empty-resolver"></a>
 

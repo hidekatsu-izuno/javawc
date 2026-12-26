@@ -109,28 +109,17 @@ impl Instant {
             .checked_sub(self.seconds)
             .ok_or(MathError::Overflow)?;
         let nanos = i64::from(end.nanos) - i64::from(self.nanos);
-        let nanos_until = || {
-            seconds
-                .checked_mul(NANOS_PER_SECOND)
-                .and_then(|whole| whole.checked_add(nanos))
-                .ok_or(MathError::Overflow)
-        };
         match unit {
-            Unit::Nanos => nanos_until(),
-            // Older releases convert at different points, affecting both
-            // overflow and rounding at millisecond boundaries.
-            Unit::Micros if release < 21 => Ok(nanos_until()? / 1_000),
+            // Older releases truncate the two endpoints independently.
             Unit::Millis if release < 21 => end
                 .epoch_milli()?
                 .checked_sub(self.epoch_milli()?)
                 .ok_or(MathError::Overflow),
-            Unit::Micros | Unit::Millis => {
-                let fraction = i64::from(unit.duration().1);
-                let scale = NANOS_PER_SECOND / fraction;
-                let whole = seconds.checked_mul(scale).ok_or(MathError::Overflow)?;
-                let result = (i128::from(whole) * i128::from(fraction) + i128::from(nanos))
-                    / i128::from(fraction);
-                i64::try_from(result).map_err(|_| MathError::Overflow)
+            Unit::Nanos | Unit::Micros | Unit::Millis => {
+                // A fractional second can bring the result back into range.
+                let total = i128::from(seconds) * i128::from(NANOS_PER_SECOND) + i128::from(nanos);
+                i64::try_from(total / i128::from(unit.duration().1))
+                    .map_err(|_| MathError::Overflow)
             }
             _ => {
                 // Round towards zero before converting to larger whole units.

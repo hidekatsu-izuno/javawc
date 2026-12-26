@@ -56,6 +56,8 @@ pub(super) const fn services<T: 'static>() -> &'static [super::Service<T>] {
             .map(|_| ())
         },
         |l, _, _, _| {
+            l.func_wrap(MODULE, Import::ImageBmpProfile.name(), convert::profile::bmp_profile::<T>)?;
+            l.func_wrap(MODULE, Import::ImageBmpPixel.name(), convert::profile::bmp_pixel::<T>)?;
             l.func_wrap(MODULE, Import::ImageConvertPixel.name(), convert::pixel)
                 .map(|_| ())
         },
@@ -132,7 +134,7 @@ fn decode<T>(
     if format == ImageFormat::Bmp
         && let Some(raster) = bmp::Raster::open(bytes)
     {
-        palette.set(&mut caller, template, &raster.colors)?;
+        raster.metadata(&mut caller, template, palette)?;
         return raster.into_guest(&mut caller, template);
     }
     let (format, bytes) = if format == ImageFormat::Bmp
@@ -153,6 +155,9 @@ fn decode<T>(
     {
         return Ok((template, 0, 0, 0));
     }
+    if format == ImageFormat::Png && matches!(bytes.get(24..26), Some([16, 2 | 6])) {
+        return reader::full_wide(&mut caller, template, bytes, release == 8);
+    }
     if format == ImageFormat::Png
         && let Some((reader, layout, colors)) =
             gray_png::Samples::reader(bytes, false, release != 8, true)
@@ -164,9 +169,9 @@ fn decode<T>(
         .then(|| jpeg::frame(bytes))
         .flatten();
     if let Some(frame) = &mut jpeg_frame
-        && frame.prepare_rgb(bytes).is_err()
+        && let Err(status) = frame.prepare_rgb(bytes)
     {
-        return Ok((template, 0, 0, if release < 17 { -2 } else { -1 }));
+        return Ok((template, 0, 0, if release < 17 { status } else { -1 }));
     }
     let jpeg_channels = jpeg_frame.as_ref().map(|frame| frame.channels);
     let image;
@@ -270,7 +275,11 @@ fn encode<T>(
     text: Option<Rooted<ExternRef>>,
 ) -> Result<(GuestArray, i32)> {
     let name = string(&mut caller, &name)?;
-    let opaque = !matches!(kind, 2 | 3 | 6 | 7);
+    use unjw::wasm::archive_runtime::image_storage::{
+        RGB16, RGBA16, GRAY_ALPHA8, GRAY_ALPHA16, GRAY_AUX8, GRAY_AUX16,
+        GRAY_ALPHA_PRE8, GRAY_ALPHA_PRE16,
+    };
+    let opaque = !matches!(kind, 2 | 3 | 6 | 7 | RGBA16);
     let tiff = release >= 9 && matches!(name.as_str(), "tiff" | "TIFF" | "TIF" | "tif");
     let jpeg_name = matches!(name.as_str(), "jpeg" | "jpg" | "JPEG" | "JPG");
     let (bands, table_base) = if jpeg_name || tiff {
@@ -338,9 +347,16 @@ fn encode<T>(
     } else {
         0
     };
-    let tiff_raw = tiff && single_kind != 0
+    let pair_input = tiff && orientation > 0 && matches!(kind,
+        GRAY_ALPHA8 | GRAY_ALPHA16 | GRAY_AUX8 | GRAY_AUX16 | GRAY_ALPHA_PRE8 | GRAY_ALPHA_PRE16);
+    let wide_rgb = tiff && matches!(kind, RGB16 | RGBA16) && orientation > 0;
+    let wide = wide_rgb || (pair_input && matches!(kind, GRAY_ALPHA16 | GRAY_AUX16 | GRAY_ALPHA_PRE16));
+    if (wide || pair_input) && compression == 7 {
+        return Ok((template, -1));
+    }
+    let tiff_raw = wide_rgb || pair_input || tiff && single_kind != 0
         || (tiff && matches!(kind, 1..=7) && bands.is_some() && orientation > 0);
-    let associated = tiff_raw && matches!(kind, 3 | 7);
+    let associated = tiff_raw && matches!(kind, 3 | 7 | GRAY_ALPHA_PRE8 | GRAY_ALPHA_PRE16);
     let bmp_raw = format == Some(ImageFormat::Bmp) && tile_width > 0;
     let raw =
         bmp_raw || gif_raw || tiff_raw || (jpeg_name && matches!(kind, 1..=10) && tile_width > 0);
@@ -354,7 +370,8 @@ fn encode<T>(
         (width, 0)
     };
     let end = i64::from(base) + i64::from(height - 1) * i64::from(stride) + i64::from(width);
-    let len = pixels.len(&caller)?;
+    let words = if wide_rgb { 2 } else { 1 };
+    let len = pixels.len(&caller)? / words;
     if stride < width
         || base < 0
         || end > i64::from(len.min(i32::MAX as u32))
@@ -365,7 +382,7 @@ fn encode<T>(
     let mut order = [0, 1, 2];
     let mut color = if gray { Input::Luma } else { Input::Rgba };
     let mut tiff_order = [0, 1, 2, 3];
-    let mut tiff_channels = if opaque { 3 } else { 4 };
+    let mut tiff_channels = if pair_input { 2 } else if opaque { 3 } else { 4 };
     if single_kind != 0 {
         if bands.as_deref().is_some_and(|list| list != [0]) {
             return Ok((template, -2));
@@ -450,6 +467,7 @@ fn encode<T>(
         return Ok((bytes_array(&mut caller, &template, &bytes)?, 1));
     }
     let components = match color {
+        _ if wide => 2 * tiff_channels as i32,
         _ if single_kind == 11 || (tiff && tiff_channels == 2) => 2,
         _ if single_kind != 0 => 1,
         Input::Luma => 1,
@@ -460,52 +478,66 @@ fn encode<T>(
     let mut packed = [0i32; 4096];
     let mut copy = |mut offset: i32, mut count: i32| -> Result<()> {
         while count > 0 {
-            let n = count.min(1 + (packed.len() as i32 - 1) / dx);
+            let capacity = (packed.len() / words as usize) as i32;
+            let n = count.min(1 + (capacity - 1) / dx);
             let span = ((n - 1) * dx + 1) as usize;
             pixels.copy_i32_range_to_slice(
                 &mut caller,
-                (base + offset) as u32,
-                &mut packed[..span],
+                (base + offset) as u32 * words,
+                &mut packed[..span * words as usize],
             )?;
-            for pixel in packed[..span].iter().step_by(dx as usize) {
-                if single_kind != 0 {
-                    if single_kind == 11 {
-                        rgba.extend((*pixel as u16).to_le_bytes());
-                    } else {
-                        rgba.push(*pixel as u8);
-                    }
-                    continue;
-                }
-                if packed_jpeg {
-                    jpeg::push_packed(&mut rgba, *pixel, kind, order, matches!(color, Input::Luma));
-                    continue;
-                }
-                let [a, r, g, b] = pixel.to_be_bytes();
-                let samples = if raw && kind == 4 {
-                    [b, g, r, a]
-                } else {
-                    [r, g, b, a]
-                };
-                match color {
-                    Input::Luma => rgba.push(if gray { b } else { samples[order[0]] }),
-                    Input::Ycbcr if raw && kind == 7 => {
-                        let mut child = order.map(|i| samples[i]);
-                        // coerceData treats the child's last band as alpha.
-                        if child[2] != 0 {
-                            let inv = 1.0f32 / (child[2] as f32 * (1.0 / 255.0));
-                            for v in &mut child[..2] {
-                                *v = (*v as f32 * inv + 0.5) as u32 as u8;
-                            }
+            if pair_input || wide_rgb {
+                for pair in packed[..span * words as usize].chunks_exact(words as usize).step_by(dx as usize) {
+                    for &band in &tiff_order[..tiff_channels] {
+                        let sample = pair[band / 2] >> ((band % 2) * 16);
+                        if wide {
+                            rgba.extend((sample as u16).to_le_bytes());
+                        } else {
+                            rgba.push(sample as u8);
                         }
-                        rgba.extend(order.map(|i| child[i]));
                     }
-                    Input::Ycbcr => rgba.extend(order.map(|i| samples[i])),
-                    _ if tiff_raw && tiff_channels == 2 => {
-                        rgba.extend([samples[tiff_order[0]], samples[tiff_order[1]]]);
+                }
+            } else {
+                for pixel in packed[..span].iter().step_by(dx as usize) {
+                    if single_kind != 0 {
+                        if single_kind == 11 {
+                            rgba.extend((*pixel as u16).to_le_bytes());
+                        } else {
+                            rgba.push(*pixel as u8);
+                        }
+                        continue;
                     }
-                    _ if tiff_raw => rgba.extend(tiff_order.map(|i| samples[i])),
-                    _ if order == [0, 1, 2] => rgba.extend(samples),
-                    _ => rgba.extend([samples[order[0]], samples[order[1]], samples[order[2]], a]),
+                    if packed_jpeg {
+                        jpeg::push_packed(&mut rgba, *pixel, kind, order, matches!(color, Input::Luma));
+                        continue;
+                    }
+                    let [a, r, g, b] = pixel.to_be_bytes();
+                    let samples = if raw && kind == 4 {
+                        [b, g, r, a]
+                    } else {
+                        [r, g, b, a]
+                    };
+                    match color {
+                        Input::Luma => rgba.push(if gray { b } else { samples[order[0]] }),
+                        Input::Ycbcr if raw && kind == 7 => {
+                            let mut child = order.map(|i| samples[i]);
+                            // coerceData treats the child's last band as alpha.
+                            if child[2] != 0 {
+                                let inv = 1.0f32 / (child[2] as f32 * (1.0 / 255.0));
+                                for v in &mut child[..2] {
+                                    *v = (*v as f32 * inv + 0.5) as u32 as u8;
+                                }
+                            }
+                            rgba.extend(order.map(|i| child[i]));
+                        }
+                        Input::Ycbcr => rgba.extend(order.map(|i| samples[i])),
+                        _ if tiff_raw && tiff_channels == 2 => {
+                            rgba.extend([samples[tiff_order[0]], samples[tiff_order[1]]]);
+                        }
+                        _ if tiff_raw => rgba.extend(tiff_order.map(|i| samples[i])),
+                        _ if order == [0, 1, 2] => rgba.extend(samples),
+                        _ => rgba.extend([samples[order[0]], samples[order[1]], samples[order[2]], a]),
+                    }
                 }
             }
             count -= n;
@@ -649,13 +681,15 @@ fn encode<T>(
                 width,
                 height,
                 pixels: &rgba,
+                wide,
                 alpha,
-                gray_extra: (tiff_channels == 2).then_some(if tiff_order[1] != 3 {
+                gray_extra: (tiff_channels == 2).then_some(if tiff_order[1] != (if pair_input { 1 } else { 3 })
+                    || matches!(kind, GRAY_AUX8 | GRAY_AUX16) {
                     0 // Unspecified sample, even when the original had an alpha band.
                 } else if associated { 1 } else { 2 }),
-                // A single selected byte is a gray sample, even when the
+                // A single selected component is a gray sample, even when the
                 // source raster is RGB or RGBA. It has no source palette.
-                single_kind: if tiff_channels == 1 { 10 } else { single_kind },
+                single_kind: if tiff_channels == 1 { if wide { 11 } else { 10 } } else { single_kind },
                 palette: &indexed::colors(&mut caller, palette.filter(|_| single_kind != 0))?,
             },
             compression,

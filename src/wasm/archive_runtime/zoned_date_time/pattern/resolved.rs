@@ -7,13 +7,14 @@ use chrono::{ABSENT, Field, NANOS_PER_SECOND};
 // Keep its extra storage off the common path for complete dates.
 #[derive(Clone, Default)]
 pub struct Remaining {
+    pub(super) quarter: Option<i64>,
     pub(super) chrono: Vec<(Field, i64)>,
     pub(super) week: Option<Box<localized_week::Input>>,
 }
 
 impl Remaining {
     pub fn is_empty(&self) -> bool {
-        self.chrono.is_empty() && self.week.is_none()
+        self.chrono.is_empty() && self.week.is_none() && self.quarter.is_none()
     }
 }
 
@@ -49,6 +50,7 @@ impl Resolved {
             later_offset: false,
             custom: Vec::new(),
             remaining: Remaining {
+                quarter: None,
                 week: None,
                 chrono: vec![
                     (Field::NanoOfSecond, nanos),
@@ -242,6 +244,10 @@ impl Resolved {
         &self.remaining
     }
 
+    pub fn parsed_quarter(&self) -> Option<i64> {
+        self.remaining.quarter
+    }
+
     pub fn week_value(&self, key: i32) -> Option<i64> {
         let field = week::Field::at(key & 7)?;
         let rule = week::Rule::new((key >> 3) & 7, (key >> 6) & 7)?;
@@ -262,6 +268,7 @@ impl Resolved {
     ) -> Result<Self, ParseError> {
         let mut pending = Parsed {
             leap_second: self.leap_second,
+            quarter: self.remaining.quarter,
             // Provider weeks are resolved as canonical WeekFields keys in
             // the guest. Replaying them here would apply ISO arithmetic.
             week: if self.calendar == APPLICATION {
@@ -422,6 +429,7 @@ impl Parsed {
                 .zone
                 .or_else(|| override_zone.and_then(|id| zone(id, false).ok())),
             remaining: Remaining {
+                quarter: self.quarter,
                 chrono: self.remaining,
                 week: self.week.map(Box::new),
             },
@@ -455,6 +463,15 @@ impl Parsed {
         };
         if let Some(input) = &week {
             date = input.resolve(&self, date, release, resolver)?;
+        }
+        if let (Some(day), Some(quarter)) = (date, self.quarter) {
+            let actual = (i64::from(civil_date(day).1) + 2) / 3;
+            if actual != quarter {
+                return Err(ParseError::invalid(format!(
+                    "Conflict found: QuarterOfYear {quarter} differs from QuarterOfYear {actual}"
+                )));
+            }
+            self.quarter = None;
         }
         let (time, next_day) = self.time(resolver)?;
         if let Some(time) = time {
@@ -528,6 +545,7 @@ impl Parsed {
                 .zone
                 .or_else(|| override_zone.and_then(|id| zone(id, false).ok())),
             remaining: Remaining {
+                quarter: self.quarter,
                 chrono: remaining,
                 week: week
                     .filter(|input| date.is_none() && input.has_unresolved())

@@ -3,7 +3,8 @@
 use super::*;
 mod profile;
 pub(in crate::wasm::bytecode) const ICC: Builtin = Builtin::Desktop(IccColorSpace);
-pub(super) const ICC_FIELDS: &[ValType] = &[PAYLOAD, ValType::I32, PAYLOAD, PAYLOAD, PAYLOAD, PAYLOAD];
+pub(super) const ICC_FIELDS: &[ValType] = &[PAYLOAD, ValType::I32, PAYLOAD, PAYLOAD, PAYLOAD, PAYLOAD, ValType::Ref(wasm_encoder::RefType::EXTERNREF)];
+pub(super) const BMP_PLAN: u32 = 9;
 const PROFILE_REF: u32 = 3;
 const NEED_SCALE: u32 = 4;
 const MIN: u32 = 5;
@@ -408,6 +409,7 @@ fn instance<R: Read + Seek>(
         if !profile {
             code.push(W::I32Const(1));
             code.extend((0..4).map(|_| crate::wasm::bytecode::NIL));
+            code.push(W::RefNull(wasm_encoder::RefType::EXTERNREF.heap_type));
         }
         code.extend([
             W::StructNew(class),

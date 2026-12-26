@@ -167,6 +167,19 @@ fn controller_path<'a>(
         .max_by_key(|(mount, _)| mount.root.components().count())
 }
 
+// Share only the path parser with the host scheduler. Guest queries still
+// resolve and read their own metadata exclusively through read_guest.
+pub(in crate::runtime_cli) fn unified_paths(entries: &str, mounts: &str) -> Option<Vec<PathBuf>> {
+    let mounts = mounts.lines().filter_map(Mount::parse).collect::<Vec<_>>();
+    let (mount, path) = controller_path(entries, &mounts, None)?;
+    Some(
+        path.ancestors()
+            .take_while(|p| p.starts_with(&mount.point))
+            .map(Path::to_owned)
+            .collect(),
+    )
+}
+
 fn mount_path(field: &str) -> Option<PathBuf> {
     let path = PathBuf::from(
         field

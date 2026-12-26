@@ -648,6 +648,13 @@ fn read<R: Read + Seek>(
     if linker.classes.target_release() < 17 {
         code.extend([
             W::LocalGet(KIND),
+            W::I32Const(crate::wasm::archive_runtime::image_storage::PROFILE_CONVERSION_ERROR),
+            W::I32Eq, W::If(BlockType::Empty),
+        ]);
+        throw(Builtin::Desktop(CmmException), linker, code);
+        code.extend([
+            W::End,
+            W::LocalGet(KIND),
             W::I32Const(-2),
             W::I32Eq,
             W::If(BlockType::Empty),
@@ -671,7 +678,7 @@ fn read<R: Read + Seek>(
         W::Return,
         W::End,
     ]);
-    reader::bands::new_image([WIDTH, HEIGHT, KIND, DATA, SINK, DATA], linker, code)?;
+    reader::bands::new_image([WIDTH, HEIGHT, KIND, DATA, SINK, DATA, BUFFER], linker, code)?;
     Ok(vec![
         PAYLOAD,
         ValType::Ref(RefType::EXTERNREF),
@@ -781,6 +788,45 @@ fn write<R: Read + Seek>(
         code.extend([W::I32Const(0), W::Return]);
     }
     code.push(W::End);
+    let named = |names: &[&str], l: &mut Linker<R>, b: &mut Vec<W<'static>>| {
+        for (i, format) in names.iter().enumerate() {
+            b.extend([
+                W::LocalGet(1),
+                literal(format, l),
+                W::Call(l.string_equals()),
+            ]);
+            if i > 0 {
+                b.push(W::I32Or);
+            }
+        }
+    };
+    // Check the original depth before getRGB can turn a rejected image
+    // into an apparently writable 8-bit one. GIF performs palette conversion.
+    use crate::wasm::archive_runtime::image_storage::RGB16;
+    field(image, 2, 0, code);
+    code.extend([
+        W::I32Const(RGB16), W::I32Sub, W::I32Const(2), W::I32LtU,
+        W::If(BlockType::Empty),
+    ]);
+    named(&["bmp", "BMP"], linker, code);
+    if options {
+        code.push(W::LocalTee(status));
+    }
+    named(&["jpeg", "jpg", "JPEG", "JPG"], linker, code);
+    code.extend([W::I32Or, W::If(BlockType::Empty)]);
+    if options {
+        writer::reject_wide(image, out, status, width, height, linker, code)?;
+    } else {
+        code.extend([W::I32Const(0), W::Return]);
+    }
+    code.push(W::End);
+    if options {
+        named(&["wbmp", "WBMP"], linker, code);
+        code.push(W::If(BlockType::Empty));
+        throw(Builtin::IllegalArgumentException, linker, code);
+        code.push(W::End);
+    }
+    code.push(W::End);
     for (slot, method) in [(width, "getWidth"), (height, "getHeight")] {
         code.extend([
             W::LocalGet(0),
@@ -888,18 +934,6 @@ fn write<R: Read + Seek>(
     // Read JPEG and TIFF raster samples directly. getRGB would apply a
     // transfer curve to gray, lose 16-bit precision and unpremultiply colors.
     let array = linker.classes.load("[I")?;
-    let named = |names: &[&str], l: &mut Linker<R>, b: &mut Vec<W<'static>>| {
-        for (i, format) in names.iter().enumerate() {
-            b.extend([
-                W::LocalGet(1),
-                literal(format, l),
-                W::Call(l.string_equals()),
-            ]);
-            if i > 0 {
-                b.push(W::I32Or);
-            }
-        }
-    };
     let color = |b: &mut Vec<W<'static>>| {
         field(image, 2, 0, b);
         b.extend([W::I32Const(1), W::I32Sub, W::I32Const(7), W::I32LtU]);
@@ -924,6 +958,18 @@ fn write<R: Read + Seek>(
         ]);
         field(image, 2, 0, code);
         code.extend([W::I32Const(GRAY_INDEXED), W::I32Eq, W::I32Or]);
+        // TIFF accepts the original unsigned shorts. Going through
+        // BufferedImage.getRGB would reduce each channel to eight bits.
+        field(image, 2, 0, code);
+        code.extend([
+            W::I32Const(crate::wasm::archive_runtime::image_storage::GRAY_AUX8),
+            W::I32Sub, W::I32Const(6), W::I32LtU, W::I32Or,
+        ]);
+        field(image, 2, 0, code);
+        code.extend([
+            W::I32Const(crate::wasm::archive_runtime::image_storage::GRAY_ALPHA8),
+            W::I32Sub, W::I32Const(2), W::I32LtU, W::I32Or,
+        ]);
         if options {
             color(code);
             code.extend([

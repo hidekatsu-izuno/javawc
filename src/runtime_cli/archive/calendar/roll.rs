@@ -77,6 +77,10 @@ impl Calendar {
 
     fn roll_hour(&mut self, day: i64, field: usize, amount: i64) {
         let max = MAXIMUM[field];
+        // A full cycle leaves the instant unchanged, even in a DST overlap.
+        if amount % (max + 1) == 0 {
+            return;
+        }
         let current = self.fields[HOUR_OF_DAY];
         let half_day = if field == HOUR {
             12 * self.fields[AM_PM]

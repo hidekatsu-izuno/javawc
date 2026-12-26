@@ -187,6 +187,27 @@ pub(super) fn emit<R: Read + Seek>(
     match name {
         "length" => c.extend([W::LocalGet(total), W::I64ExtendI32U]),
         "getBytes" | "getSubString" => {
+            if !chars {
+                // An empty Blob still has a valid read origin at position one.
+                c.extend([
+                    W::LocalGet(total),
+                    W::I32Eqz,
+                    W::LocalGet(1),
+                    W::I64Const(1),
+                    W::I64Eq,
+                    W::I32And,
+                    W::If(BlockType::Empty),
+                    W::LocalGet(2),
+                    W::I32Const(0),
+                    W::I32GeS,
+                    W::If(BlockType::Empty),
+                    W::I32Const(0),
+                    W::ArrayNewDefault(a),
+                    W::Return,
+                    W::End,
+                    W::End,
+                ]);
+            }
             position_check(1, total, false, l, c);
             c.extend([
                 W::LocalGet(1),

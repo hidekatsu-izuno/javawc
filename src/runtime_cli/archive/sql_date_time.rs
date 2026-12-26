@@ -80,18 +80,11 @@ fn render([year, month, day, hour, minute, second]: [i32; 6], nanos: i32, kind: 
     if kind == abi::TIME {
         return format!("{hour:02}:{minute:02}:{second:02}");
     }
-    let digits = if kind == abi::DATE {
-        4
+    let year = if year < 0 {
+        format!("-{:04}", year.unsigned_abs())
     } else {
-        year.max(0).to_string().len().max(4)
+        format!("{year:04}")
     };
-    let mut year = year;
-    let mut output = vec![b'0'; digits];
-    for position in output.iter_mut().rev() {
-        *position = (i32::from(b'0') + year % 10) as u8;
-        year /= 10;
-    }
-    let year = std::str::from_utf8(&output).expect("SQL year contains decimal characters");
     if kind == abi::DATE {
         return format!("{year}-{month:02}-{day:02}");
     }

@@ -35,6 +35,29 @@ fn initial_mode(flags: i32) -> Option<u32> {
         .then(|| (encoded - 1) as u32)
 }
 
+// Files cannot also be directories, even implicit parents. Sort slash-
+// terminated keys so a file always precedes its directory or first child.
+// Keep this check specific to mounting, not ordinary ZipFile access.
+fn conflicting_paths(entries: &Directory, encoding: Encoding) -> Result<bool> {
+    let mut paths = Vec::with_capacity(entries.len());
+    for index in 0..entries.len() {
+        let entry = entries.by_index_data(index)?;
+        let codec = entry_encoding(entry.flags().as_u16(), encoding);
+        let name = codec.decode_strict(entry.name_raw()).context("invalid entry name")?;
+        let mut key = String::with_capacity(name.len() + 1);
+        for part in name.split('/').filter(|part| !part.is_empty()) {
+            key.push_str(part);
+            key.push('/');
+        }
+        paths.push((key, name.ends_with('/')));
+    }
+    paths.sort_unstable();
+    Ok(paths.windows(2).any(|pair| {
+        let (path, directory) = &pair[0];
+        !directory && pair[1].0.starts_with(path.as_str())
+    }))
+}
+
 impl Changes {
     fn ensure(entries: &mut Directory, encoding: Encoding) -> std::result::Result<&mut Self, i32> {
         if entries.edits.is_none() {
@@ -304,6 +327,11 @@ pub(super) fn link<T: 'static>(
             let zip = archive(&caller, &handle)?;
             let mut guard = zip.entries.lock_unpoisoned();
             let dir = guard.as_mut().context("closed ZipFS")?;
+            match conflicting_paths(dir, zip.encoding) {
+                Ok(true) => return Ok(abi::FS_EXISTS),
+                Err(_) => return Ok(abi::FS_IO),
+                Ok(false) => {}
+            }
             dir.mount_options |=
                 options & (abi::MOUNT_ZIP64 | abi::MOUNT_READ_ONLY | abi::MOUNT_TEMP_FILE);
             let writable = writable(zip, dir);

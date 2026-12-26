@@ -578,6 +578,18 @@ pub(super) fn access<R: Read + Seek>(
             W::LocalGet(HANDLE),
             W::Call(virtual_call(ZIP, "close", "()V", l)?),
         ]);
+        c.extend([
+            W::LocalGet(INDEX),
+            W::I32Const(abi::FS_EXISTS),
+            W::I32Eq,
+            W::If(BlockType::Empty),
+        ]);
+        exceptions::throw_new_with_message(
+            invalid,
+            W::Call(concat::word("Conflicting ZIP entry paths", l)),
+            c,
+        );
+        c.push(W::End);
         throw(Builtin::IOException, l, c);
         c.extend([W::End, W::LocalGet(INDEX), W::I32Eqz]);
         // An explicit compressionMethod takes precedence over noCompression.

@@ -6,17 +6,22 @@ pub(super) fn make<R: Read + Seek>(
     c: &mut Vec<W<'static>>,
 ) -> Result<Vec<ValType>> {
     nonnull(1, l, c);
+    c.push(W::LocalGet(1));
+    // ZIP names use '/' as their only separator. Keep literal backslashes.
+    if member == jrt::PATH_TYPE {
+        c.extend([
+            W::I32Const(92),
+            W::I32Const(47),
+            W::Call(virtual_call(
+                Builtin::String,
+                "replace",
+                "(CC)Ljava/lang/String;",
+                l,
+            )?),
+            W::LocalTee(1),
+        ]);
+    }
     c.extend([
-        W::LocalGet(1),
-        W::I32Const(92),
-        W::I32Const(47),
-        W::Call(virtual_call(
-            Builtin::String,
-            "replace",
-            "(CC)Ljava/lang/String;",
-            l,
-        )?),
-        W::LocalTee(1),
         W::LocalGet(2),
         W::Call(static_call(
             Builtin::NioPath(Paths),
@@ -107,10 +112,14 @@ pub(super) fn lexical<R: Read + Seek>(
         c.push(W::If(BlockType::Result(ValType::I32)));
         field(ty, MOUNT, 0, c);
         field(ty, MOUNT, 1, c);
+        c.extend([W::RefEq, W::Else]);
+        if name == "compareTo" {
+            // Comparable requires ClassCastException across providers.
+            throw(Builtin::ClassCastException, l, c);
+        } else {
+            c.push(W::I32Const(0));
+        }
         c.extend([
-            W::RefEq,
-            W::Else,
-            W::I32Const(0),
             W::End,
             W::I32Eqz,
             W::If(BlockType::Empty),

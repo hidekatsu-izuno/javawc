@@ -56,7 +56,7 @@ const fn format(
     }
 }
 
-const FORMATS: [Format; storage::GRAY_ALPHA_PRE8 as usize] = [
+const FORMATS: [Format; storage::GRAY_ALPHA_PRE16 as usize] = [
     format(IntegerInterleavedRaster, 3, 1, RGB),
     format(IntegerInterleavedRaster, 3, 1, RGBA),
     format(IntegerInterleavedRaster, 3, 1, RGBA),
@@ -85,6 +85,10 @@ const FORMATS: [Format; storage::GRAY_ALPHA_PRE8 as usize] = [
     format(ByteInterleavedRaster, 0, 4, RGBA),
     format(ByteInterleavedRaster, 0, 2, &[(0, 8), (16, 8)]),
     format(ByteInterleavedRaster, 0, 2, &[(0, 8), (16, 8)]),
+    format(ShortInterleavedRaster, 1, 3, &[(0,16),(16,16),(0,16)]),
+    format(ShortInterleavedRaster, 1, 4, &[(0,16),(16,16),(0,16),(16,16)]),
+    format(ShortInterleavedRaster, 1, 2, &[(0,16),(16,16)]),
+    format(ShortInterleavedRaster, 1, 2, &[(0,16),(16,16)]),
 ];
 
 #[derive(Clone, Copy)]
@@ -552,6 +556,14 @@ fn sample<R: Read + Seek>(
     raster_offset(class, linker, code);
     code.push(W::LocalSet(offset));
     sample_layout(class, kind, count, shift, mask, linker, code)?;
+    // Band remapping in sample_layout has already selected the source band.
+    code.extend([
+        W::LocalGet(kind), W::I32Const(storage::RGB16), W::I32Sub, W::I32Const(2), W::I32LtU,
+        W::If(BlockType::Empty),
+        W::LocalGet(offset), W::I32Const(1), W::I32Shl,
+        W::LocalGet(3), W::I32Const(1), W::I32ShrU, W::I32Add, W::LocalSet(offset),
+        W::End,
+    ]);
     if set {
         read(class, PIXELS, code);
         code.extend([
@@ -653,8 +665,12 @@ fn snapshot<R: Read + Seek>(
     ]);
     read_at(model, 5, WIDTH, code);
     read_at(model, 5, HEIGHT, code);
+    let scale = |c: &mut Vec<W<'static>>| {
+        c.extend([W::LocalGet(1), W::I32Const(storage::RGB16), W::I32Sub, W::I32Const(2), W::I32LtU, W::I32Shl]);
+    };
+    code.push(W::I32Mul);
+    scale(code);
     code.extend([
-        W::I32Mul,
         W::ArrayNewDefault(array),
         W::LocalSet(2),
         W::Block(BlockType::Empty),
@@ -673,13 +689,16 @@ fn snapshot<R: Read + Seek>(
     code.push(W::I32Mul);
     read(class, PIXEL_BASE, code);
     code.push(W::I32Add);
+    scale(code);
     read(class, PIXELS, code);
     code.extend([cast, W::LocalGet(3)]);
     read(class, SCANLINE, code);
     code.push(W::I32Mul);
     read(class, PIXEL_BASE, code);
     code.push(W::I32Add);
+    scale(code);
     read(class, WIDTH, code);
+    scale(code);
     code.extend([
         W::ArrayCopy {
             array_type_index_src: array,

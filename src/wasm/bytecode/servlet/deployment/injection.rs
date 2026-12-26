@@ -330,7 +330,9 @@ fn injection_call<R: Read + Seek>(
     linker: &mut Linker<R>,
 ) -> Result<Vec<W<'static>>> {
     let (mut code, temporary, result) =
-        injection_arguments(class, method, generic, bindings, passivating, &[], linker)?;
+        injection_arguments(
+            class, method, generic, ArgumentScope::Injection(bindings), passivating, &[], linker,
+        )?;
     code.push(W::Call(call));
     if result {
         code.push(W::Drop);
@@ -372,11 +374,16 @@ fn injection_call<R: Read + Seek>(
     Ok(vec![W::LocalGet(0), lookup, W::Call(invoke)])
 }
 
+enum ArgumentScope<'a> {
+    Injection(&'a generics::Bindings),
+    Producer,
+}
+
 fn injection_arguments<R: Read + Seek>(
     class: u32,
     method: &MethodRef,
     generic: Option<&str>,
-    bindings: &generics::Bindings,
+    scope: ArgumentScope<'_>,
     passivating: Option<&'static str>,
     metadata_positions: &[usize],
     linker: &mut Linker<R>,
@@ -385,12 +392,24 @@ fn injection_arguments<R: Read + Seek>(
     let mut temporary = false;
     let mut generics = generic.and_then(signatures::method);
     if let Some(sig) = &mut generics {
-        ensure!(
-            sig.parameters.is_empty(),
-            "generic injection methods are unsupported"
-        );
-        for ty in &mut sig.formals {
-            bindings.apply(ty)?;
+        match scope {
+            ArgumentScope::Producer => {
+                // A producer's own type variables may occur only in its
+                // result. Do not erase unresolved injection point types.
+                ensure!(
+                    sig.parameters.is_empty() || sig.formals.iter().all(generics::concrete),
+                    "unresolved generic producer parameter"
+                );
+            }
+            ArgumentScope::Injection(bindings) => {
+                ensure!(
+                    sig.parameters.is_empty(),
+                    "generic injection methods are unsupported"
+                );
+                for ty in &mut sig.formals {
+                    bindings.apply(ty)?;
+                }
+            }
         }
     }
     let (mut parameters, result) = method

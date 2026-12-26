@@ -39,12 +39,14 @@ pub(in crate::wasm::bytecode::desktop::image::color_model) fn emit<R: Read + See
         Transfer::Rgba,
         Transfer::GrayAlpha8,
         Transfer::GrayAlpha16,
+        Transfer::Rgb16,
+        Transfer::Rgba16,
     ] {
         let array = linker.classes.load(transfer.descriptor())?;
         let shifts: &[i32] = match transfer {
             Transfer::GrayAlpha8 | Transfer::GrayAlpha16 => &[0, 16],
-            Transfer::Rgb => &[16, 8, 0],
-            Transfer::Rgba => &[16, 8, 0, 24],
+            Transfer::Rgb | Transfer::Rgb16 => &[16, 8, 0],
+            Transfer::Rgba | Transfer::Rgba16 => &[16, 8, 0, 24],
             _ => &[0],
         };
         let mut body = vec![
@@ -81,6 +83,9 @@ pub(in crate::wasm::bytecode::desktop::image::color_model) fn emit<R: Read + See
             ]);
             if shift > 0 {
                 body.extend([W::I32Const(shift), W::I32ShrU]);
+            }
+            if matches!(transfer, Transfer::Rgb16 | Transfer::Rgba16) {
+                body.extend([W::I32Const(255), W::I32And, W::I32Const(257), W::I32Mul]);
             }
             body.push(W::ArraySet(array));
         }

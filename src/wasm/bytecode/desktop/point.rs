@@ -302,14 +302,10 @@ fn equals<R: Read + Seek>(
         W::End,
     ]);
     for coordinate in ["getX", "getY"] {
-        let getter = virtual_call(point, coordinate, "()D", linker)?;
-        code.extend([
-            W::LocalGet(0),
-            W::Call(getter),
-            W::LocalGet(1),
-            W::Call(getter),
-            W::F64Eq,
-        ]);
+        for local in [0, 1] {
+            coordinate_bits(class, coordinate, local, linker, code)?;
+        }
+        code.push(W::I64Eq);
         if coordinate == "getX" {
             code.extend([
                 W::I32Eqz,
@@ -323,11 +319,15 @@ fn equals<R: Read + Seek>(
     Ok(())
 }
 
-fn hash<R: Read + Seek>(
+// Use the same equivalence for equals and hashCode. Adding positive
+// zero merges both signed zeros, and doubleToLongBits canonicalizes NaNs.
+fn coordinate_bits<R: Read + Seek>(
     class: u32,
+    coordinate: &str,
+    local: u32,
     linker: &mut Linker<R>,
     code: &mut Vec<W<'static>>,
-) -> Result<Vec<ValType>> {
+) -> Result<()> {
     let bits = static_call(
         class,
         Builtin::Wrapper(Primitive::Double),
@@ -335,9 +335,24 @@ fn hash<R: Read + Seek>(
         "(D)J",
         linker,
     )?;
+    let getter = virtual_call(Builtin::Desktop(Point2D), coordinate, "()D", linker)?;
+    code.extend([
+        W::LocalGet(local),
+        W::Call(getter),
+        W::F64Const(0.0.into()),
+        W::F64Add,
+        W::Call(bits),
+    ]);
+    Ok(())
+}
+
+fn hash<R: Read + Seek>(
+    class: u32,
+    linker: &mut Linker<R>,
+    code: &mut Vec<W<'static>>,
+) -> Result<Vec<ValType>> {
     for coordinate in ["getX", "getY"] {
-        let getter = virtual_call(Builtin::Desktop(Point2D), coordinate, "()D", linker)?;
-        code.extend([W::LocalGet(0), W::Call(getter), W::Call(bits)]);
+        coordinate_bits(class, coordinate, 0, linker, code)?;
     }
     code.extend([
         W::I64Const(31),

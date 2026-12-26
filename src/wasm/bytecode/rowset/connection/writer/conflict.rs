@@ -77,25 +77,11 @@ pub(super) fn read<R: Read + Seek>(
     let ints = l.classes.load("[I")?;
     c.extend([
         W::Block(EMPTY),
-        W::LocalGet(LABELS),
+        W::LocalGet(KEY_LIST),
         W::RefIsNull,
         W::If(EMPTY),
     ]);
     keys(class, ints, l, c)?;
-    c.extend([
-        W::LocalGet(WIDTH),
-        W::ArrayNewDefault(array),
-        W::LocalSet(LABELS),
-    ]);
-    begin(COL, WIDTH, c);
-    c.extend([W::LocalGet(LABELS), cast(array), W::LocalGet(COL)]);
-    field(class, META, 0, c);
-    column(c);
-    c.extend([
-        call(META_API, "getColumnName", "(I)Ljava/lang/String;", l)?,
-        W::ArraySet(array),
-    ]);
-    end(COL, c);
     c.extend([
         W::End,
         W::LocalGet(KEY_COUNT),

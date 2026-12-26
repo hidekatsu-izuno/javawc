@@ -20,6 +20,8 @@ enum Transfer {
     Rgba,
     GrayAlpha8,
     GrayAlpha16,
+    Rgb16,
+    Rgba16,
 }
 
 impl Transfer {
@@ -28,6 +30,8 @@ impl Transfer {
             (3, _, _) => Self::Int,
             (0, ComponentColorModel, 2) => Self::GrayAlpha8,
             (1, ComponentColorModel, 2) => Self::GrayAlpha16,
+            (1, ComponentColorModel, 3) => Self::Rgb16,
+            (1, ComponentColorModel, 4) => Self::Rgba16,
             (1, _, _) => Self::Short,
             (_, ComponentColorModel, 3) => Self::Rgb,
             (_, ComponentColorModel, 4) => Self::Rgba,
@@ -38,7 +42,7 @@ impl Transfer {
     fn descriptor(self) -> &'static str {
         match self {
             Self::Int => "[I",
-            Self::Short | Self::GrayAlpha16 => "[S",
+            Self::Short | Self::GrayAlpha16 | Self::Rgb16 | Self::Rgba16 => "[S",
             _ => "[B",
         }
     }
@@ -46,8 +50,8 @@ impl Transfer {
     fn channels(self) -> &'static [(i32, i32)] {
         match self {
             Self::GrayAlpha8 | Self::GrayAlpha16 => &[(0, 0), (1, 16)],
-            Self::Rgb => &[(0, 16), (1, 8), (2, 0)],
-            Self::Rgba => &[(3, 24), (0, 16), (1, 8), (2, 0)],
+            Self::Rgb | Self::Rgb16 => &[(0, 16), (1, 8), (2, 0)],
+            Self::Rgba | Self::Rgba16 => &[(3, 24), (0, 16), (1, 8), (2, 0)],
             _ => &[(0, 0)],
         }
     }
@@ -125,7 +129,7 @@ pub(super) fn rgb<R: Read + Seek>(
             W::I32LtU,
             W::I32Or,
             W::LocalGet(KIND),
-            W::I32Const(storage::GRAY_AUX8), W::I32Sub, W::I32Const(2), W::I32LtU, W::I32Or,
+            W::I32Const(storage::GRAY_AUX8), W::I32Sub, W::I32Const(6), W::I32LtU, W::I32Or,
             W::LocalGet(KIND),
             W::I32Const(crate::wasm::archive_runtime::image_storage::CMYK8),
             W::I32Eq,
@@ -188,6 +192,8 @@ fn transfer_value<R: Read + Seek>(
         Transfer::Rgba,
         Transfer::GrayAlpha8,
         Transfer::GrayAlpha16,
+        Transfer::Rgb16,
+        Transfer::Rgba16,
     ] {
         let array = linker.classes.load(transfer.descriptor())?;
         let mut body = vec![W::LocalGet(INPUT)];
@@ -217,6 +223,9 @@ fn transfer_value<R: Read + Seek>(
                     W::ArrayGetU(array)
                 },
             ]);
+            if matches!(transfer, Transfer::Rgb16 | Transfer::Rgba16) {
+                body.extend([W::I32Const(128), W::I32Add, W::I32Const(257), W::I32DivU]);
+            }
             if shift > 0 {
                 body.extend([W::I32Const(shift), W::I32Shl]);
             }

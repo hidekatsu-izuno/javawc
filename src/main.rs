@@ -106,6 +106,7 @@ fn compile_archive(
     let mut preview = false;
     let mut keep_assertions = false;
     let mut opentelemetry = None;
+    let mut session_store = None;
     let mut cdi_xml_alternatives = false;
     let mut remap_javax = true;
     let mut output = None;
@@ -232,6 +233,11 @@ fn compile_archive(
             (true, Some(option)) if is_module_option(option) => {
                 read_module_option(option, &mut module_options, &mut args)?;
             }
+            (true, Some("--session-store")) => {
+                if session_store.is_some() { return Err("duplicate --session-store".into()); }
+                session_store = Some(args.next().and_then(|v| v.into_string().ok())
+                    .ok_or("--session-store requires nosql:NAMESPACE[:BEAN]")?);
+            }
             (true, Some("--cdi-xml-alternatives")) => cdi_xml_alternatives = true,
             (true, Some("--enable-opentelemetry")) => opentelemetry = Some(true),
             (true, Some("--disable-opentelemetry")) => opentelemetry = Some(false),
@@ -334,6 +340,10 @@ fn compile_archive(
     if cdi_xml_alternatives && !binary_servlet {
         return Err("--cdi-xml-alternatives requires a binary Servlet deployment".into());
     }
+    if session_store.is_some() && !binary_servlet {
+        return Err("--session-store requires a binary Servlet deployment".into());
+    }
+    archive.session_store = session_store;
     archive.cdi_xml_alternatives = cdi_xml_alternatives;
     if wasi_http_component && !binary_servlet {
         return Err("--wasi-http-component requires a binary Servlet deployment".into());

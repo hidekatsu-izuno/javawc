@@ -112,6 +112,16 @@ impl Method {
         linker: &mut Linker<R>,
         mut code: Vec<W<'static>>,
     ) -> Result<Body> {
+        if matches!(self, Self::BufferByte | Self::BufferRange) {
+            field(class, CLOSED, 0, &mut code);
+            code.push(W::If(BlockType::Empty));
+            exceptions::throw_new_with_message(
+                linker.exception(Builtin::IOException),
+                W::Call(concat::word("Stream closed", linker)),
+                &mut code,
+            );
+            code.push(W::End);
+        }
         let locals = match self {
             Self::DigestInit => {
                 store(class, OUT, [W::LocalGet(1)], &mut code);
@@ -555,6 +565,7 @@ fn close<R: Read + Seek>(
     if legacy {
         field(class, OUT, 0, code);
         code.push(W::LocalSet(destination));
+        store(class, CLOSED, [W::I32Const(1)], code);
     } else {
         field(class, CLOSED, 0, code);
         code.extend([W::If(BlockType::Empty), W::Return, W::End]);

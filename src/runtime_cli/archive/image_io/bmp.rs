@@ -14,6 +14,8 @@ pub(super) struct Raster<'a> {
     pub width: i32,
     pub height: i32,
     pub kind: i32,
+    pub profile_flags: i32,
+    profile: Option<&'a [u8]>,
     pub colors: Vec<i32>,
 }
 
@@ -83,8 +85,10 @@ impl<'a> Raster<'a> {
         }
         // OpenJDK treats the Windows LINK and MBED signatures as sRGB.
         // Numeric 3 uses the same default when linked profiles are disabled.
-        // Numeric 4 is an embedded ICC profile and needs color conversion.
-        if dib >= 108
+        // A V5 numeric profile is relative to the end of the palette,
+        // as in profile_eof. Never interpret linked names as host paths.
+        let embedded = dib == 124 && word(70) == 4 && short(28) > 8;
+        if dib >= 108 && !embedded
             && !matches!(
                 word(70),
                 0..=3 | 0x73524742 | 0x57696e20 | 0x4c494e4b | 0x4d424544
@@ -109,6 +113,21 @@ impl<'a> Raster<'a> {
         };
         if core && !matches!(depth, 1 | 4 | 8 | 24) {
             return None;
+        }
+        let mut profile = None;
+        use unjw::wasm::archive_runtime::image_storage::{BMP_LINEAR, BMP_LUT};
+        let mut profile_flags = 0;
+        if embedded {
+            profile_flags = BMP_LINEAR;
+            let start = 138 + (offset.saturating_sub(138) & !3);
+            let skip = (word(126) as i32).saturating_sub(124).max(0) as usize;
+            let data = bytes.get(start.checked_add(skip)?..)?.get(..word(130) as usize)?;
+            if !icc::linear_rgb(data) {
+                if matches!(convert::profile::bmp_transform(data)?, convert::profile::Profile::Tables(_)) {
+                    profile_flags |= BMP_LUT;
+                }
+                profile = Some(data);
+            }
         }
         let alpha = if dib >= 56 { word(66) } else { 0 };
         let height = rows.checked_abs()?;
@@ -182,6 +201,8 @@ impl<'a> Raster<'a> {
         Some(Self {
             pixels,
             colors: table,
+            profile_flags,
+            profile,
             decoder,
             stride,
             bottom_up: rows > 0,
@@ -189,6 +210,24 @@ impl<'a> Raster<'a> {
             height,
             kind,
         })
+    }
+
+    // Direct color never has an index palette. Reuse that result slot to
+    // transport the profile once, independently of the number of pixels.
+    pub fn metadata<T>(&self, c: &mut Caller<'_, T>, template: GuestArray, out: &mut indexed::Output) -> Result<()> {
+        let Some(data) = self.profile else { return out.set(c, template, &self.colors) };
+        let ty = template.ty(&*c)?;
+        let pre = ArrayRefPre::new(&mut *c, ty);
+        let array = ArrayRef::new(&mut *c, &pre, &Val::I32(0), (data.len() / 4) as u32)?;
+        let mut words = [0; 1024];
+        for (i, chunk) in data.chunks(4096).enumerate() {
+            for (word, bytes) in words.iter_mut().zip(chunk.chunks_exact(4)) {
+                *word = i32::from_be_bytes(bytes.try_into().unwrap());
+            }
+            array.copy_i32_range_from_slice(&mut *c, (i * 1024) as u32, &words[..chunk.len()/4])?;
+        }
+        out.table = Some(array);
+        Ok(())
     }
 
     // A new raster is built with a subset sample model only when both
@@ -295,7 +334,7 @@ impl<'a> Raster<'a> {
                 result.copy_i32_range_from_slice(&mut *c, (y * width + x) as u32, &chunk[..n])?;
             }
         }
-        Ok((result, self.width, self.height, self.kind))
+        Ok((result, self.width, self.height, self.kind | self.profile_flags))
     }
 }
 

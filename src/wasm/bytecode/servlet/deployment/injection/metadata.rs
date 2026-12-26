@@ -79,17 +79,27 @@ pub(super) fn attributes<R: Read + Seek>(
     let mut types = BTreeSet::from([OBJECT]);
     let mut actual = Vec::new();
     let mut owner = class;
+    let mut executable = None;
     let mut primitive = None;
     if let Some(member) = producer {
         owner = l.classes.load(&member.class)?;
         let (_, signature) = producer::metadata(owner, member, l)?;
-        let ty = signature.as_deref().and_then(|sig| {
-            if member.descriptor.starts_with('(') {
-                signatures::method(sig).map(|m| m.result)
+        let ty = if member.descriptor.starts_with('(') {
+            if let Some(method) = signature.as_deref().and_then(signatures::method) {
+                // A producer can declare its own T. Use the same declaration as
+                // AnnotatedMethod, including for projected generic supertypes.
+                if !method.parameters.is_empty() {
+                    let id = l.injection_member_id(owner, member, None)?;
+                    l.generic_queries.site_parameters(id, &method.parameters);
+                    executable = Some((id, false));
+                }
+                Some(method.result)
             } else {
-                signatures::field(sig)
+                None
             }
-        });
+        } else {
+            signature.as_deref().and_then(signatures::field)
+        };
         if let Some(Type::Class { arguments, .. }) = ty {
             actual = arguments;
         }
@@ -102,17 +112,22 @@ pub(super) fn attributes<R: Read + Seek>(
         .iter()
         .find(|a| a.descriptor == "Ljakarta/enterprise/inject/Typed;");
     if let Some(typed) = typed {
+        let mut include_product = false;
         if let Some(AnnotationValue::Array(values)) = typed.elements.get("value") {
             for value in values {
                 let AnnotationValue::Class(desc) = value else {
                     bail!("invalid @Typed member")
                 };
-                let name = desc
-                    .strip_prefix('L')
-                    .and_then(|s| s.strip_suffix(';'))
-                    .context("invalid @Typed member")?;
-                types.insert(l.classes.load(name)?);
+                let declared = selection::typed_class(class, primitive, desc, l)?;
+                if primitive.is_some() && declared == class {
+                    include_product = true;
+                } else {
+                    types.insert(declared);
+                }
             }
+        }
+        if !include_product {
+            primitive = None;
         }
     } else if primitive.is_none() && !l.classes.name(class).starts_with('[') {
         let mut current = Some(class);
@@ -122,7 +137,7 @@ pub(super) fn attributes<R: Read + Seek>(
             current = l.classes.parent(owner);
         }
     }
-    if primitive.is_none() && l.classes.name(class).starts_with('[') {
+    if typed.is_none() && primitive.is_none() && l.classes.name(class).starts_with('[') {
         types.insert(class);
     }
     let mut exposed = Vec::with_capacity(types.len());
@@ -138,9 +153,15 @@ pub(super) fn attributes<R: Read + Seek>(
                 owner: None,
             };
             let mut plan = std::mem::take(&mut l.generic_queries);
-            let result = plan.bean_type(&signature, owner, l);
+            let result = plan.site_type(&signature, owner, executable, l);
             l.generic_queries = plan;
-            code.extend(result?);
+            code.extend(result.with_context(|| {
+                format!(
+                    "invalid CDI bean type {signature:?} for {}.{}",
+                    l.classes.name(owner),
+                    producer.map_or("<class>", |m| m.name.as_str())
+                )
+            })?);
         }
     }
     if let Some(kind) = primitive {

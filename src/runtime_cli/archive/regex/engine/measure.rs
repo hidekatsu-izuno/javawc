@@ -60,7 +60,6 @@ fn run(
         anchoring: true,
         transparent: false,
         previous: 0,
-        last: 0,
     };
     let mut ends = EndState::default();
     let result = p.find(

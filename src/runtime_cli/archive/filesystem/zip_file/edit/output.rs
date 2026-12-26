@@ -57,7 +57,7 @@ impl Output {
                 if file.system() == zip::System::Unix {
                     mode = Some((file.external_attributes() >> 16) & 0o777);
                 }
-                if append {
+                if flags & abi::FS_TRUNCATE == 0 {
                     data.append_from(&mut file)?;
                 }
                 Ok(())
@@ -86,7 +86,7 @@ impl Output {
             source: zip.file.clone(),
             name: name.to_owned(),
             compression,
-            pos: data.len(),
+            pos: if append { data.len() } else { 0 },
             failed: false,
             mode,
             data,

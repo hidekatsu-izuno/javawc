@@ -1,5 +1,6 @@
 import java.awt.Point;
 import java.awt.image.BufferedImage;
+import java.awt.image.DataBuffer;
 import java.awt.image.Raster;
 import java.io.ByteArrayInputStream;
 import java.util.Base64;
@@ -70,8 +71,90 @@ public class ImagePngWideProbe {
         } finally { reader.dispose(); }
     }
 
+    static void nativeRaster(String name, BufferedImage image) {
+        Raster r = image.getRaster();
+        StringBuilder line = new StringBuilder(name);
+        line.append(' ').append(image.getType()).append(' ').append(r.getTransferType())
+            .append(' ').append(r.getNumBands()).append(' ').append(image.getColorModel().getPixelSize())
+            .append(' ').append(image.getColorModel().hasAlpha())
+            .append(' ').append(image.getWidth()).append(' ').append(image.getHeight());
+        for (int b = 0; b < r.getNumBands(); b++)
+            line.append(' ').append(r.getSampleModel().getSampleSize(b));
+        for (int y = 0; y < image.getHeight(); y++) for (int x = 0; x < image.getWidth(); x++) {
+            for (int b = 0; b < r.getNumBands(); b++)
+                line.append(' ').append(r.getSample(x, y, b));
+            line.append(' ').append(image.getRGB(x, y));
+        }
+        System.out.println(line);
+    }
+
+    static void nativeRead(byte[] data) throws Exception {
+        String name = data[25] + "/" + data[28];
+        BufferedImage image = ImageIO.read(new ByteArrayInputStream(data));
+        nativeRaster(name + "/full", image);
+        Raster raster = image.getRaster();
+        DataBuffer buffer = raster.getDataBuffer();
+        int bands = raster.getNumBands();
+        if (buffer.getSize() != image.getWidth() * image.getHeight() * bands)
+            throw new AssertionError("buffer size");
+        for (int i = 0; i < buffer.getSize(); i++) {
+            int px = i / bands;
+            if (buffer.getElem(i) != raster.getSample(px % image.getWidth(), px / image.getWidth(), i % bands))
+                throw new AssertionError("buffer index " + i);
+        }
+        buffer.setElem(bands + 2, 0x8877);
+        if (raster.getSample(1, 0, 2) != 0x8877) throw new AssertionError("buffer write");
+        ImageReader reader = ImageIO.getImageReadersByFormatName("png").next();
+        try (ImageInputStream in = ImageIO.createImageInputStream(new ByteArrayInputStream(data))) {
+            reader.setInput(in);
+            ImageReadParam p = reader.getDefaultReadParam();
+            p.setSourceSubsampling(2, 2, 1, 0);
+            p.setDestinationOffset(new Point(1, 2));
+            nativeRaster(name + "/region", reader.read(0, p));
+        } finally { reader.dispose(); }
+        BufferedImage view = image.getSubimage(1, 1, 7, 5);
+        view.getRaster().setSample(2, 1, 2, 4369);
+        view.setRGB(5, 2, 0x932765ab);
+        nativeRaster(name + "/edited", image);
+        Raster snapshot = view.getData();
+        java.awt.image.WritableRaster copy = view.copyData(null);
+        java.awt.image.WritableRaster compatible = image.getColorModel().createCompatibleWritableRaster(7, 5);
+        compatible.setRect(view.getRaster());
+        for (int y = 0; y < 5; y++) for (int x = 0; x < 7; x++) {
+            short[] pixel = (short[])view.getRaster().getDataElements(x, y, null);
+            if (pixel.length != bands || image.getColorModel().getRGB(pixel) != view.getRGB(x, y))
+                throw new AssertionError("color conversion " + name);
+            for (int b = 0; b < bands; b++) {
+                int sample = pixel[b] & 65535;
+                if (snapshot.getSample(x, y, b) != sample || copy.getSample(x, y, b) != sample
+                        || compatible.getSample(x, y, b) != sample)
+                    throw new AssertionError("raster copy " + name + "/" + x + "/" + y + "/" + b);
+            }
+        }
+        int[][] orders = data[25] == 2 ? new int[][]{null,{2,1,0},{2,0},{1}}
+                : new int[][]{null,{1,2,0,3},{2,1,0},{1,3},{3}};
+        for (int[] order : orders) {
+            java.io.ByteArrayOutputStream bytes = new java.io.ByteArrayOutputStream();
+            ImageWriter writer = ImageIO.getImageWritersByFormatName("png").next();
+            try (javax.imageio.stream.ImageOutputStream out = ImageIO.createImageOutputStream(bytes)) {
+                writer.setOutput(out);
+                ImageWriteParam p = writer.getDefaultWriteParam();
+                p.setSourceBands(order);
+                p.setProgressiveMode(data[28] == 1 ? ImageWriteParam.MODE_DEFAULT : ImageWriteParam.MODE_DISABLED);
+                writer.write(null, new IIOImage(view, null, null), p);
+            } finally { writer.dispose(); }
+            byte[] output = bytes.toByteArray();
+            nativeRaster(name + "/encoded/" + output[24] + "/" + output[25] + "/" + output[28],
+                    ImageIO.read(new ByteArrayInputStream(output)));
+        }
+    }
+
     public static void main(String[] args) throws Exception {
         ImageIO.setUseCache(false);
+        if (args.length > 0 && args[0].equals("native")) {
+            for (int i = 0; i < 4; i++) nativeRead(Base64.getDecoder().decode(DATA[i]));
+            return;
+        }
         for (String data : DATA) {
             byte[] bytes = Base64.getDecoder().decode(data);
             for (int type = 1; type <= 13; type++) requestedType(bytes, type);

@@ -89,7 +89,9 @@ pub(super) fn configure(
 /// With a single server identity, use OpenSSL's normal fixed-certificate
 /// negotiation. SSL_check_chain is for choosing among candidate chains and
 /// can exclude an RSA key for TLS 1.2 when the certificate's own signature
-/// differs from the requested ServerKeyExchange signature.
+/// differs from the requested ServerKeyExchange signature. OpenSSL still
+/// enforces the peer's explicit signature_algorithms_cert list during
+/// negotiation, even for a single self-signed certificate.
 pub(in crate::runtime_cli) fn prepare_server(ssl: &mut SslRef) -> Result<(), ErrorStack> {
     let index = *IDENTITIES.as_ref().map_err(Clone::clone)?;
     if let Some(credentials) = ssl.ssl_context().ex_data(index).cloned()

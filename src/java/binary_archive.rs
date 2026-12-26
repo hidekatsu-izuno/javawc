@@ -6,6 +6,7 @@ mod class_index;
 mod class_path;
 mod modules;
 mod signatures;
+pub(crate) mod session_store;
 mod version;
 
 #[doc(hidden)]
@@ -255,6 +256,8 @@ pub struct BinaryArchive<R> {
     pub opentelemetry: bool,
     /// Honor archive-local CDI Full alternative declarations in beans.xml.
     pub cdi_xml_alternatives: bool,
+    /// Explicit external Servlet session adapter. Never inferred from dependencies.
+    pub session_store: Option<String>,
     release: u16,
     jar_view: JarView,
     signing: HashMap<Option<usize>, Option<super::jar_signing::Plan>>,
@@ -358,6 +361,7 @@ impl<R: Read + Seek> BinaryArchive<R> {
             keep_assertions: false,
             native_classes: None,
             opentelemetry: false,
+            session_store: None,
             cdi_xml_alternatives: false,
             module_options: ModuleOptions::default(),
         })
@@ -634,6 +638,7 @@ impl<R: Read + Seek> BinaryArchive<R> {
             keep_assertions: false,
             native_classes: None,
             opentelemetry: false,
+            session_store: None,
             cdi_xml_alternatives: false,
             module_options: ModuleOptions::default(),
         };

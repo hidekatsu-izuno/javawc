@@ -13,9 +13,6 @@ pub const PLATFORM_LINE_SEPARATOR: &str = if cfg!(windows) { "\r\n" } else { "\n
 // A virtual account keeps system properties and network authentication
 // independent of the account running the host process.
 pub const GUEST_USER: &str = "unjw";
-// A guest path only. Keep it out of explicit startup overrides so Preferences
-// still distinguishes the profile default from a user-supplied java.home.
-pub const GUEST_JAVA_HOME: &str = "/home/unjw/.config/unjw";
 pub const PROFILE_KEYS: &[&str] = &[
     "user.name",
     "java.home",
@@ -49,7 +46,6 @@ pub const PROFILE_KEYS: &[&str] = &[
 pub fn profile_value(name: &str, release: i32) -> Option<String> {
     Some(match name {
         "user.name" => GUEST_USER.into(),
-        "java.home" => GUEST_JAVA_HOME.into(),
         "java.version" | "java.specification.version" | "java.vm.specification.version" if release == 8 => {
             "1.8".into()
         }

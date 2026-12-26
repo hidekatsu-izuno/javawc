@@ -359,6 +359,9 @@ fn parse_one(
         created: now(),
         ..Cookie::default()
     };
+    // Defer Expires so Max-Age takes precedence in either order.
+    let mut expires = None;
+    let mut has_max_age = false;
     for field in fields {
         let (name, value) = field
             .split_once('=')
@@ -381,15 +384,10 @@ fn parse_one(
                 let age = value.and_then(decimal).ok_or(INVALID_AGE)?;
                 if cookie.max_age == -1 {
                     cookie.max_age = age;
+                    has_max_age = true;
                 }
             }
-            "expires" if cookie.max_age == -1 => {
-                cookie.max_age = value
-                    .and_then(|text| expiry(text, release, runtime))
-                    .map_or(0, |expires| {
-                        expires.saturating_sub(cookie.created).max(0) / 1000
-                    });
-            }
+            "expires" if expires.is_none() => expires = value,
             "version" => {
                 if matches!(value.and_then(decimal).and_then(|number| i32::try_from(number).ok()), Some(number) if !matches!(number, 0 | 1))
                 {
@@ -398,6 +396,10 @@ fn parse_one(
             }
             _ => {}
         }
+    }
+    if !has_max_age && let Some(deadline) = expires.and_then(|text| expiry(text, release, runtime))
+    {
+        cookie.max_age = deadline.saturating_sub(cookie.created).max(0) / 1000;
     }
     Ok(cookie)
 }

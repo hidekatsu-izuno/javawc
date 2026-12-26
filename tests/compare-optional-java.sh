@@ -50,13 +50,15 @@ if [[ ${1:-all} != swing ]]; then
 fi
 if [[ ${1:-all} != remote-rmi ]]; then
     bash java/build.sh swing swing-models
-    javac -d "$work/laf" tests/fixtures/{OptionalSwingLaf,OptionalSwingListeners}.java
+    javac -d "$work/laf" tests/fixtures/{OptionalSwingLaf,OptionalSwingListeners,OptionalSwingRegressions}.java
     for lib in swing swing-models; do
         java -Djava.awt.headless=true --patch-module java.desktop="target/java/unjw-$lib.jar" \
             -cp "$work/laf" OptionalSwingListeners
     done
     java -Djava.awt.headless=true --patch-module java.desktop=target/java/unjw-swing.jar \
         -cp "$work/laf" OptionalSwingLaf target/java/unjw-swing.jar
+    java -Djava.awt.headless=true --patch-module java.desktop=target/java/unjw-swing.jar \
+        -cp "$work/laf" OptionalSwingRegressions
     make_app OptionalSwing swing-models
     java -jar "$work/OptionalSwing.jar" >"$work/reference"
     "$cli" wasm --java-version 25 "$work/OptionalSwing.jar" -o "$work/swing.wasm"

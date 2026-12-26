@@ -28,7 +28,7 @@ for probe in "$@"; do
     fi
     javac --release "$release" -Xlint:-options -d "$work/$probe" "tests/fixtures/$probe.java"
     jar cfe "$work/$probe.jar" "$probe" -C "$work/$probe" .
-    "${server[@]}" "$java" -jar "$work/$probe.jar" >"$work/jdk"
+    "${server[@]}" "$java" -Dunjw.reference=true -jar "$work/$probe.jar" >"$work/jdk"
     "${server[@]}" "$cli" run --java-version "$version" "$work/$probe.jar" "${args[@]}" >"$work/wc"
     diff -u "$work/jdk" "$work/wc"
     echo "PASS $probe ($version)"

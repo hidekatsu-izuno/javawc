@@ -28,6 +28,7 @@ public class RowSetJdbcProbe {
             case "getAutoCommit": return Boolean.valueOf(exchange(name));
             case "setAutoCommit": exchange(name + " " + a[0]); break;
             case "getMetaData": return Drivers.create(DatabaseMetaData.class, this);
+            case "getSQLKeywords": return exchange(name);
             case "getIdentifierQuoteString": return exchange(name);
             case "prepareStatement":
                 exchange(name + " " + a[0]);
@@ -128,7 +129,13 @@ public class RowSetJdbcProbe {
         append(rows, 2);
         r = conflicts(rows, db);
         check(r.nextConflict() && r.getRow() == 3 && r.getStatus() == SyncResolver.INSERT_ROW_CONFLICT);
+        check(r.getConflictValue(1) == null && r.getConflictValue("b") == null);
+        check(r.getConflictValue(3) == null && r.getConflictValue("item label") == null);
+        try { r.setResolvedValue(2, 2); throw new AssertionError("resolved insert"); }
+        catch (SQLException expected) {}
         check(!r.nextConflict());
+        try { r.getConflictValue(1); throw new AssertionError("past last conflict"); }
+        catch (SQLException expected) {}
         // A table without a key can contain indistinguishable rows. Both
         // update and delete must stop before the later, unambiguous write.
         adapter.exchange("no-key");
@@ -173,6 +180,13 @@ public class RowSetJdbcProbe {
         adapter.exchange("unique");
         r.setResolvedValue(3, "resolved");
         check(r.getConflictValue(3) == null);
+        adapter.exchange("reserved");
+        CachedRowSet reserved = RowSetProvider.newFactory().createCachedRowSet();
+        meta.setColumnName(3, "from");
+        reserved.setMetaData(meta);
+        reserved.setTableName("order");
+        append(reserved, 42);
+        reserved.acceptChanges(db);
         adapter.exchange("done");
     }
 }

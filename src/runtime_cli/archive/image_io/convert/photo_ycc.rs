@@ -75,31 +75,8 @@ impl Pipeline {
         })
     }
 
-    // Order the fractional coordinates to select one of the six tetrahedra
-    // in a cell. The four vertices follow the ordered axis steps.
     fn interpolate(&self, v: Triple) -> Triple {
-        let last = self.side - 1;
-        let pos = v.map(|x| x.clamp(0., 1.) * last as f64);
-        let base = pos.map(|x| (x as usize).min(last - 1));
-        let mut steps = [(0., self.side * self.side), (0., self.side), (0., 1)];
-        let mut origin = 0;
-        for i in 0..3 {
-            origin += base[i] * steps[i].1;
-            steps[i].0 = pos[i] - base[i] as f64;
-        }
-        steps.sort_unstable_by(|a, b| b.0.total_cmp(&a.0));
-        std::array::from_fn(|channel| {
-            let mut index = origin * 3 + channel;
-            let mut prev = sample(self.grid, index);
-            let mut result = prev;
-            for (weight, stride) in steps {
-                index += stride * 3;
-                let next = sample(self.grid, index);
-                result += weight * (next - prev);
-                prev = next;
-            }
-            result
-        })
+        super::interpolate([self.side; 3], v, |i| sample(self.grid, i))
     }
 }
 

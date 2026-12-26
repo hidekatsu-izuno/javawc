@@ -250,6 +250,8 @@ pub(super) fn emit<R: Read + Seek>(
 fn check_result<R: Read + Seek>(local: u32, l: &mut Linker<R>, b: &mut Vec<W<'static>>) {
     for (status, exception) in [
         (-1, IO_ERROR),
+        (crate::wasm::archive_runtime::image_storage::PROFILE_CONVERSION_ERROR,
+            Builtin::Desktop(CmmException)),
         (-2, Builtin::IllegalArgumentException),
         (-4, Builtin::ArrayIndexOutOfBoundsException),
         (-5, Builtin::Desktop(RasterFormatException)),
@@ -382,7 +384,7 @@ fn read<R: Read + Seek>(
         W::RefIsNull,
         W::If(BlockType::Result(PAYLOAD)),
     ]);
-    bands::new_image([9, 10, 11, 6, 4, 3], l, b)?;
+    bands::new_image([9, 10, 11, 6, 4, 3, 15], l, b)?;
     b.extend([
         W::Else,
         W::LocalGet(11),
@@ -526,5 +528,6 @@ fn read<R: Read + Seek>(
     ]);
     Ok(vec![
         PAYLOAD, PAYLOAD, PAYLOAD, PAYLOAD, INT, INT, INT, INT, INT, INT, INT, INT,
+        EXT,
     ])
 }

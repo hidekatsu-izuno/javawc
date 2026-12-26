@@ -1,5 +1,6 @@
 pub(super) mod arena;
 mod array_loop;
+mod range;
 mod array_temporary;
 mod assertions;
 mod character_loop;
@@ -8,6 +9,7 @@ mod direct_lookup;
 mod empty_close;
 pub(super) mod fixed_properties;
 mod frequency;
+mod group_int;
 mod indexed_helper;
 mod internal;
 mod iterator_step;
@@ -16,6 +18,7 @@ mod value_array;
 mod varargs_sum;
 pub(super) use direct_lookup::Forward;
 pub(super) use internal::Reduction;
+mod leaf;
 mod legacy_frames;
 pub mod lifetime;
 mod literal_arrays;
@@ -23,6 +26,7 @@ pub(super) use literal_arrays::forwards_proxy_interface;
 mod local_slots;
 pub(super) use local_slots::remove_nops;
 mod loop_field;
+mod matrix;
 mod minimum;
 mod non_null;
 mod null_detail;
@@ -70,6 +74,14 @@ use super::{
 };
 
 type Instructions = Vec<W<'static>>;
+
+fn trace_optimization(kind: &str) {
+    static TRACE: std::sync::LazyLock<bool> =
+        std::sync::LazyLock::new(|| std::env::var_os("UNJW_TRACE_OPTIMIZATIONS").is_some());
+    if *TRACE {
+        eprintln!("unjw optimize {kind}");
+    }
+}
 
 #[derive(Clone, Copy)]
 struct Allocation {
@@ -375,6 +387,9 @@ pub(super) fn compile<R: Read + Seek>(
             .any(|(_, operation)| operation.targets().next().is_some());
     let mut loop_entries = Vec::new();
     let mut catches = Vec::new();
+    let mut int_loop = None;
+    let mut range_loop = None;
+    let mut compute_ticket = None;
     if arena_restore.is_none()
         && matches!(entry, MethodEntry::Static(_))
         && method.handlers.is_empty()
@@ -388,14 +403,20 @@ pub(super) fn compile<R: Read + Seek>(
         if class.version.major >= 51 && current.descriptor == "(Ljava/util/Properties;)V" {
             fixed_properties::shared(owner, instructions, link, &mut code);
         }
+        matrix::emit(instructions, signature, link, &mut locals, &mut compute_ticket, &mut code);
         array_loop::emit(
             instructions,
             signature,
             link,
             &mut locals,
             &mut loop_entries,
+            &mut int_loop,
             &mut code,
         );
+        range_loop = range::Plan::recognize(instructions, signature);
+        if int_loop.is_some() || range_loop.is_some() {
+            compute_ticket = Some(locals.fresh_i32());
+        }
     }
     if arena_restore.is_none()
         && matches!(entry, MethodEntry::Static(_))
@@ -793,6 +814,11 @@ pub(super) fn compile<R: Read + Seek>(
             if let Op::Branch { comparison, .. } = operation {
                 guard = frame.facts.guard(frame.stack.len(), comparison);
             }
+            if let Some(ticket) = compute_ticket
+                && matches!(operation, Op::Return(_))
+            {
+                array_loop::finish(link, ticket, &mut code);
+            }
             frame.producer = diagnostics.then_some(origin);
             let before = code.len();
             let previous = temporary.take();
@@ -892,6 +918,12 @@ pub(super) fn compile<R: Read + Seek>(
             .with_context(|| format!("bytecode offset {origin}"));
             let guard = link.finish_module_operand();
             flow = emitted?;
+            if let Some(plan) = &mut range_loop {
+                plan.observe(start + position, guard.is_empty(), &code[before..]);
+            }
+            if let Some(plan) = &mut int_loop {
+                plan.observe(start + position, guard.is_empty(), &code[before..]);
+            }
             if matches!(operation, Op::NewArray(_))
                 && !legacy
                 && method.handlers.is_empty()
@@ -1008,6 +1040,19 @@ pub(super) fn compile<R: Read + Seek>(
                         code.truncate(before);
                         code.extend(super::standard::backing(string, chars));
                         code.push(W::Call(link.import(Import::SystemEnvironmentPresent)));
+                    }
+                    (
+                        Op::Call { kind: CallKind::Static, interface: false, method, .. },
+                        [W::Call(_)],
+                    ) if position > 0 && method.class == "java/lang/Integer"
+                        && method.name == "parseInt"
+                        && method.descriptor == "(Ljava/lang/String;)I" =>
+                    {
+                        group_int::inline(
+                            &instructions[start + position - 1].1,
+                            link, &mut locals, &mut code, &mut lines,
+                        );
+                        temporary = None;
                     }
                     (
                         Op::Call {
@@ -1520,8 +1565,13 @@ pub(super) fn compile<R: Read + Seek>(
             },
         )?;
     }
-    if let Some(sum) = sum {
-        let prefix = sum.emit(&mut locals, link, &labels);
+    let prefix = if let Some(sum) = sum {
+        Some(sum.emit(&mut locals, link, &labels))
+    } else {
+        int_loop.and_then(|plan| plan.emit(link, &mut locals, compute_ticket?))
+            .or_else(|| range_loop.and_then(|plan| plan.emit(link, &mut locals, compute_ticket?)))
+    };
+    if let Some(prefix) = prefix {
         for offset in &mut loop_entries {
             *offset += prefix.len();
         }
@@ -1530,6 +1580,15 @@ pub(super) fn compile<R: Read + Seek>(
         }
         code.splice(trace_entry..trace_entry, prefix);
     }
+    arena::inline_allocations(
+        link,
+        &mut locals,
+        &mut code,
+        &mut trace_entry,
+        &mut loop_entries,
+        &mut lines,
+        &mut catches,
+    );
     local_slots::optimize(
         &mut locals,
         &mut code,
@@ -2591,6 +2650,11 @@ fn emit<'a, R: Read + Seek>(
                     if let Some(reduction) = link.reduction(function) {
                         reduction.arguments(&call.params, locals, code);
                         code.push(W::Call(function));
+                        return Ok(Flow::Next);
+                    }
+                    if matches!(kind, CallKind::Static)
+                        && leaf::inline(owner, method, function, link, locals, code).is_some()
+                    {
                         return Ok(Flow::Next);
                     }
                     if matches!(kind, CallKind::Static)
@@ -3951,6 +4015,7 @@ enum Location {
     Temporary(usize),
     LoopField,
     Presence(u16),
+    GroupMatcher,
     IteratorStep,
     StringHash,
     ProgramCounter,

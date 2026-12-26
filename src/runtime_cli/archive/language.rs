@@ -449,6 +449,9 @@ fn property(runtime: &Runtime, key: &[u16], release: i32) -> Option<Vec<u16>> {
     if let Some(value) = runtime.properties.get(&key) {
         return Some(value.encode_utf16().collect());
     }
+    if key == "java.home" {
+        return runtime.default_java_home().map(|home| home.encode_utf16().collect());
+    }
     system_property(&key, release).map(|value| value.encode_utf16().collect())
 }
 
@@ -500,7 +503,7 @@ fn replace_property(runtime: &mut Runtime, key: Vec<u16>, value: Option<Vec<u16>
     }
     // Keep the original UTF-16 when it cannot be represented by a Rust string,
     // and remember when a property supplied by the runtime was removed.
-    if value.is_some() || system_property(&name, release).is_some() {
+    if value.is_some() || name == "java.home" || system_property(&name, release).is_some() {
         runtime.property_overrides.insert(key, value);
     }
 }

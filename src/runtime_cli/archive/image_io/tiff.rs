@@ -203,6 +203,7 @@ pub(super) struct Layout {
     pub indexed: bool,
     pub palette_bits: u32,
     pub gray16: bool,
+    pub wide: bool,
     pub jpeg: bool,
 }
 
@@ -226,6 +227,7 @@ pub(super) fn layout(data: &[u8], offset: usize) -> Option<Layout> {
         channels,
         indexed: palette || bits == 1,
         gray16: !palette && bits == 16,
+        wide: channels > 1 && d.values(258, 4, 1)?.eq(std::iter::repeat_n(16, channels)),
         jpeg: d.scalar(259, 1)? == 7,
         palette_bits: if palette { bits } else { 0 },
     })
@@ -294,12 +296,14 @@ pub(super) fn decode_for(
         }
         (bits, Vec::new())
     } else if photo <= 1 && channels == 2 {
-        if fill != 1 || !d.values(258, 2, 1)?.eq([8, 8])
+        let mut depths = d.values(258, 2, 1)?;
+        let depth = depths.next()?;
+        if fill != 1 || !matches!(depth, 8 | 16) || !depths.eq([depth]) || compression == 7
             || d.values(339, 2, 1)?.any(|format| format != 1)
         {
             return None;
         }
-        (8, Vec::new())
+        (depth as usize, Vec::new())
     } else if (photo, channels) == (3, 1) {
         // Palette TIFF stores planar 16-bit tables and packed indices.
         let bits = d.scalar(258, 1)? as usize;
@@ -324,6 +328,15 @@ pub(super) fn decode_for(
             }
         }
         (bits, palette)
+    } else if photo == 2 && matches!(channels, 3 | 4)
+        && d.values(258, 4, 1)?.eq(std::iter::repeat_n(16, channels))
+    {
+        if fill != 1 || compression == 7 || d.values(339, 4, 1)?.any(|v| v != 1)
+            || (channels == 4 && d.scalar(338, 0)? != 2)
+        {
+            return None;
+        }
+        (16, Vec::new())
     } else {
         if !(matches!((photo, channels), (2, 3 | 4) | (0 | 1, 1))
             || (compression == 7 && photo == 6 && channels == 3))
@@ -452,17 +465,24 @@ pub(super) fn decode_for(
     let indexed = palette_kind.is_some();
     let packed = binary || (indexed && bits < 8);
     let pair = if channels == 2 {
-        use unjw::wasm::archive_runtime::image_storage::{GRAY_ALPHA8, GRAY_ALPHA_PRE8, GRAY_AUX8};
-        Some(match d.scalar(338, 0)? {
-            0 => GRAY_AUX8,
-            1 => GRAY_ALPHA_PRE8,
-            2 => GRAY_ALPHA8,
+        use unjw::wasm::archive_runtime::image_storage::{
+            GRAY_ALPHA8, GRAY_ALPHA_PRE8, GRAY_AUX8, GRAY_ALPHA16, GRAY_ALPHA_PRE16, GRAY_AUX16,
+        };
+        Some(match (bits, d.scalar(338, 0)?) {
+            (8, 0) => GRAY_AUX8,
+            (8, 1) => GRAY_ALPHA_PRE8,
+            (8, 2) => GRAY_ALPHA8,
+            (16, 0) => GRAY_AUX16,
+            (16, 1) => GRAY_ALPHA_PRE16,
+            (16, 2) => GRAY_ALPHA16,
             _ => return None,
         })
     } else {
         None
     };
-    let pixel_bytes = if pair.is_some() {
+    let pixel_bytes = if bits == 16 {
+        channels * 2
+    } else if pair.is_some() {
         2
     } else if gray {
         bits / 8
@@ -585,22 +605,24 @@ pub(super) fn decode_for(
                 target.copy_from_slice(row);
                 continue;
             }
+            if bits == 16 {
+                // Predict each component independently, resetting at each tile row.
+                let mut previous = [0u16; 4];
+                for (i, (src, dst)) in row.chunks_exact(2).zip(target.chunks_exact_mut(2)).enumerate() {
+                    let band = i % channels;
+                    let value = d.short(src);
+                    previous[band] = if predictor == 2 {
+                        previous[band].wrapping_add(value)
+                    } else {
+                        value
+                    };
+                    let sample = if photo == 0 && band == 0 { !previous[band] } else { previous[band] };
+                    dst.copy_from_slice(&sample.to_be_bytes());
+                }
+                continue;
+            }
             if gray {
-                if bits == 16 {
-                    // Reverse horizontal differencing before WhiteIsZero inversion.
-                    // Each row of each tile starts a new predictor sequence.
-                    let mut previous = 0u16;
-                    for (src, dst) in row.chunks_exact(2).zip(target.chunks_exact_mut(2)) {
-                        let value = d.short(src);
-                        previous = if predictor == 2 {
-                            previous.wrapping_add(value)
-                        } else {
-                            value
-                        };
-                        let sample = if photo == 0 { !previous } else { previous };
-                        dst.copy_from_slice(&sample.to_be_bytes());
-                    }
-                } else if photo == 0 {
+                if photo == 0 {
                     for (dst, src) in target.iter_mut().zip(row) {
                         *dst = !*src;
                     }
@@ -642,6 +664,11 @@ pub(super) fn decode_for(
                 dst.copy_from_slice(&color)
             }
         }
+    }
+    if channels >= 3 && bits == 16 {
+        use unjw::wasm::archive_runtime::image_storage::{RGB16, RGBA16};
+        let kind = if channels == 3 { RGB16 } else { RGBA16 };
+        return Some(Decoded::Samples(gray_png::Samples::single(w, h, kind, rgba)));
     }
     if let Some(kind) = pair {
         return Some(Decoded::Samples(gray_png::Samples::single(w, h, kind, rgba)));

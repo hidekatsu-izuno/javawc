@@ -11,7 +11,7 @@ compare() {
     local main=$1 release=$2
     javac --release "$release" -Xlint:-options -d "$work/$main" "tests/fixtures/$main.java"
     jar cfe "$work/app.jar" "$main" -C "$work/$main" .
-    "$java" -jar "$work/app.jar" >"$work/ref"
+    "$java" -Dunjw.reference=true -jar "$work/app.jar" >"$work/ref"
     "$cli" compile --java-version "$version" "$work/app.jar" -o "$work/app.wasm"
     mv "$work/app.jar" "$work/saved.jar"
     "$cli" run "$work/app.wasm" >"$work/out"

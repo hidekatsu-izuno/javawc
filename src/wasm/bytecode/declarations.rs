@@ -95,6 +95,11 @@ pub(crate) struct PlatformField {
 pub(super) use literal::Field as LiteralField;
 
 pub(crate) fn platform_class_signature(owner: &str, release: u16) -> Option<&'static str> {
+    match owner {
+        "jakarta/nosql/AttributeConverter" => return Some("<X:Ljava/lang/Object;Y:Ljava/lang/Object;>Ljava/lang/Object;"),
+        "jakarta/nosql/Embeddable$EmbeddableType" => return Some("Ljava/lang/Enum<Ljakarta/nosql/Embeddable$EmbeddableType;>;"),
+        _ => {}
+    }
     if let Some(class) = super::rest::lookup(owner) { return class.signature(); }
     if let Some(sig) = super::jaxb::signatures::class(owner) { return Some(sig); }
     if owner.starts_with("jakarta/enterprise/") && let Some(sig)=super::cdiliteral::class_signature(owner){return Some(sig);}
@@ -193,6 +198,9 @@ pub(crate) fn platform_method_signature(
 ) -> Option<&'static str> {
     if let Some(class) = super::rest::lookup(owner) { return class.find(name, descriptor)?.signature(); }
     if let Some(sig) = super::jaxb::signatures::method(owner, name, descriptor) { return Some(sig); }
+    if let Some(owner) = owner.strip_prefix("jakarta/nosql/") {
+        return super::annotation::jakarta::nosql::signature(owner, name, descriptor);
+    }
     if let Some(owner) = owner.strip_prefix("jakarta/validation/")
         && let Some(signature) = validation::method(owner, name, descriptor)
     {

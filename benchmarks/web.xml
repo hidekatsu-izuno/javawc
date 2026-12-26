@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<web-app xmlns="https://jakarta.ee/xml/ns/jakartaee" version="6.1">
+  <servlet>
+    <servlet-name>bench</servlet-name>
+    <servlet-class>BenchServlet</servlet-class>
+    <load-on-startup>1</load-on-startup>
+  </servlet>
+  <servlet-mapping>
+    <servlet-name>bench</servlet-name>
+    <url-pattern>/ping</url-pattern>
+    <url-pattern>/json</url-pattern>
+    <url-pattern>/compute</url-pattern>
+  </servlet-mapping>
+</web-app>

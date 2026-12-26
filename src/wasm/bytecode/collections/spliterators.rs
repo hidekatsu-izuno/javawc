@@ -112,7 +112,9 @@ impl Method {
         (AbstractIntSpliterator | AbstractLongSpliterator | AbstractDoubleSpliterator, "trySplit", "()Ljava/util/Spliterator$OfPrimitive;" | SPLIT) => Self::AbstractSplitBridge(class),
         (Iterable, "spliterator", SPLIT) => Self::DefaultIterator,
         (Collection, "spliterator", SPLIT) => Self::DefaultCollection(0),
-        (Set, "spliterator", SPLIT) => Self::DefaultCollection(1),
+        (Set, "spliterator", SPLIT) => Self::DefaultCollection(DISTINCT),
+        (ReversedLinkedSet | ReverseSortedMapKeys | ReverseSortedMapEntries | SequencedKeys | SequencedEntries, "spliterator", SPLIT) => Self::DefaultCollection(ORDERED | DISTINCT),
+        (ReverseSortedMapValues | SequencedValues, "spliterator", SPLIT) => Self::DefaultCollection(ORDERED),
         (ConcurrentKeySet, "spliterator", SPLIT) => Self::DefaultCollection(CONCURRENT | DISTINCT | 0x100), // NONNULL
         (List | ReversedDeque, "spliterator", SPLIT) => Self::DefaultCollection(ORDERED),
         (SortedSet, "spliterator", SPLIT) => Self::DefaultSortedSet(SIZED),

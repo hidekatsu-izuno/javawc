@@ -159,8 +159,8 @@ pub(super) struct Runtime {
     pub mounts: Vec<(String, Dir)>,
     channel_locks: filesystem::ChannelLocks,
     watch_event_limit: std::sync::OnceLock<usize>,
-    #[cfg(any(unix, windows))]
-    configuration_base: Option<std::path::PathBuf>,
+    // Runtime only. Never embed the build user's home in a Wasm archive.
+    configuration_home: Option<std::path::PathBuf>,
     net_properties: std::sync::OnceLock<HashMap<String, String>>,
     security_settings: std::sync::OnceLock<language::security::Settings>,
     jaxp_access: Option<language::jaxp::Defaults>,
@@ -312,7 +312,7 @@ impl Runtime {
             assertions: assertions::Launch::from_environment(environment),
             runtime_info: management::runtime::Info::from_environment(environment),
             #[cfg(any(unix, windows))]
-            configuration_base: filesystem::configuration_base(),
+            configuration_home: filesystem::configuration_base().map(|base| base.join("unjw")),
             properties,
             startup_charset,
             startup_line_separator,
@@ -462,6 +462,18 @@ impl Runtime {
         self.startup_line_separator
             .as_deref()
             .unwrap_or(language::PLATFORM_LINE_SEPARATOR)
+    }
+
+    fn default_java_home(&self) -> Option<&str> {
+        self.configuration_home.as_deref()?.to_str()
+    }
+
+    fn startup_java_home(&self) -> (&str, bool) {
+        let key = format!("{}java.home", unjw::wasm::SYSTEM_PROPERTY_ENV_PREFIX);
+        match self.environment.get(&key) {
+            Some(value) => (value, true),
+            None => (self.default_java_home().unwrap_or_default(), false),
+        }
     }
 
     fn configure_console(&mut self, release: i32) {

@@ -4,6 +4,7 @@
 mod binary_component;
 
 use std::{
+    collections::VecDeque,
     path::PathBuf,
     pin::Pin,
     sync::{
@@ -38,7 +39,7 @@ use hyper_util::{
 use tokio::{
     io::{AsyncRead, AsyncWrite},
     net::TcpListener,
-    sync::{Mutex, mpsc, oneshot, watch},
+    sync::{Mutex, OwnedSemaphorePermit, Semaphore, mpsc, oneshot, watch},
     task::JoinSet,
     time::{self, MissedTickBehavior},
 };
@@ -344,9 +345,22 @@ impl Body for RequestBodyKind {
     }
 }
 
+// Bound only queued inbound work. Resumptions, expiration and shutdown
+// must still reach the owner when the request queue is saturated.
+const MAX_QUEUED_REQUESTS: usize = 256;
+
+struct RequestTiming {
+    start: std::time::Instant,
+    prepared: std::time::Instant,
+    admitted: std::time::Instant,
+}
+
 enum WorkerCommand {
     Handle {
+        permit: OwnedSemaphorePermit,
+        timing: Option<RequestTiming>,
         request: Request<RequestBodyKind>,
+        prepared: binary_servlet::Prepared,
         reply: oneshot::Sender<std::io::Result<Response<WasiBody>>>,
         upgrade: Option<mpsc::UnboundedSender<binary_servlet::Handshake>>,
     },
@@ -355,10 +369,74 @@ enum WorkerCommand {
     Stop(oneshot::Sender<Result<()>>),
 }
 
+// Keep the single channel's shutdown and expiry ordering. An already
+// running exchange can resume ahead of queued requests, but after one
+// such promotion the oldest waiting request gets the next turn.
+struct WorkerInbox {
+    rx: mpsc::UnboundedReceiver<WorkerCommand>,
+    waiting: VecDeque<WorkerCommand>,
+    promoted: bool,
+}
+
+impl WorkerInbox {
+    fn new(rx: mpsc::UnboundedReceiver<WorkerCommand>) -> Self {
+        Self {
+            rx,
+            waiting: VecDeque::new(),
+            promoted: false,
+        }
+    }
+
+    fn can_pair(&self, first: &Request<RequestBodyKind>, deployment: &binary_servlet::Deployment) -> bool {
+        let Some(WorkerCommand::Handle { request: second, .. }) = self.waiting.front() else {
+            return false;
+        };
+        use hyper::header::UPGRADE;
+        let socket = |req: &Request<RequestBodyKind>| req.extensions().get::<SocketConnection>().map(|s| s.id());
+        if !matches!((socket(first), socket(second)), (Some(a), Some(b)) if a != b) {
+            return false;
+        }
+        [first, second].into_iter().all(|req| {
+            req.method() == hyper::Method::GET && req.body().is_end_stream()
+                && !req.headers().contains_key(UPGRADE) && !req.uri().path().contains(';')
+        }) && deployment.can_pair(first.headers(), second.headers())
+    }
+
+    fn recv(&mut self) -> Option<WorkerCommand> {
+        if self.waiting.is_empty() {
+            let next = self.rx.blocking_recv()?;
+            if !matches!(next, WorkerCommand::Handle { .. }) || self.rx.is_empty() {
+                return Some(next);
+            }
+            self.waiting.push_back(next);
+        }
+        // Every deferred Handle keeps its permit, bounding lookahead to
+        // MAX_QUEUED_REQUESTS plus at most one ordering barrier.
+        if !self.promoted && matches!(self.waiting.back(), Some(WorkerCommand::Handle { .. })) {
+            while let Ok(command) = self.rx.try_recv() {
+                match command {
+                    WorkerCommand::Run(_) => {
+                        self.promoted = true;
+                        return Some(command);
+                    }
+                    WorkerCommand::Handle { .. } => self.waiting.push_back(command),
+                    WorkerCommand::ExpireSessions | WorkerCommand::Stop(_) => {
+                        self.waiting.push_back(command);
+                        break;
+                    }
+                }
+            }
+        }
+        self.promoted = false;
+        self.waiting.pop_front()
+    }
+}
+
 #[derive(Clone)]
 pub(in crate::runtime_cli) struct BinaryWorker {
     tx: mpsc::UnboundedSender<WorkerCommand>,
-    fast_static: Option<Arc<binary_servlet::StaticFastPath>>,
+    admission: Arc<Semaphore>,
+    ingress: Arc<binary_servlet::Ingress>,
     expire_pending: Arc<AtomicBool>,
 }
 
@@ -386,10 +464,6 @@ impl BinaryWorker {
             self.expire_pending.store(false, Ordering::Release);
         }
     }
-
-    fn try_serve_static<B>(&self, request: &Request<B>) -> Option<std::io::Result<Response<WasiBody>>> {
-        self.fast_static.as_ref()?.try_serve(request)
-    }
 }
 
 pub(super) struct BinaryRunner {
@@ -399,24 +473,21 @@ pub(super) struct BinaryRunner {
 
 impl BinaryRunner {
     pub(super) fn spawn(mut deployment: binary_servlet::Deployment) -> Self {
-        let fast_static = deployment.static_fast_path();
-        let (tx, mut rx) = mpsc::unbounded_channel();
+        let ingress = Arc::new(deployment.ingress());
+        let (tx, rx) = mpsc::unbounded_channel();
         let expire_pending = Arc::new(AtomicBool::new(false));
         let worker = BinaryWorker {
+            admission: Arc::new(Semaphore::new(MAX_QUEUED_REQUESTS)),
             tx: tx.clone(),
-            fast_static,
+            ingress,
             expire_pending: Arc::clone(&expire_pending),
         };
         let worker_tx = tx;
         let worker_expire = expire_pending;
         let join = tokio::task::spawn_blocking(move || {
-            while let Some(command) = rx.blocking_recv() {
-                match command {
-                    WorkerCommand::Handle {
-                        request,
-                        reply,
-                        upgrade,
-                    } => match deployment.handle(request, reply) {
+            let mut inbox = WorkerInbox::new(rx);
+            let deliver = |work, upgrade: Option<mpsc::UnboundedSender<binary_servlet::Handshake>>| {
+                match work {
                         Some(binary_servlet::Work::Upgrade(handshake)) => {
                             if let Some(upgrade) = upgrade {
                                 let _ = upgrade.send(handshake);
@@ -439,8 +510,39 @@ impl BinaryRunner {
                                 }
                             });
                         }
-                        None => {}
-                    },
+                    None => {}
+                }
+            };
+            let mut resume = false;
+            while let Some(command) = if resume { inbox.waiting.pop_front() } else { inbox.recv() } {
+                match command {
+                    WorkerCommand::Handle {
+                        permit,
+                        timing,
+                        request,
+                        prepared,
+                        reply,
+                        upgrade,
+                    } => {
+                        drop(permit);
+                        if let Some(t) = timing {
+                            eprintln!("unjw servlet queue_us={} prepare_us={} admission_us={}",
+                                t.admitted.elapsed().as_micros(),
+                                (t.prepared - t.start).as_micros(),
+                                (t.admitted - t.prepared).as_micros());
+                        }
+                        // Only pair adjacent queued requests. Resumption precedes
+                        // maintenance, callbacks, shutdown and any further work.
+                        let pair = !resume && inbox.can_pair(&request, &deployment);
+                        let work = deployment.handle(request, prepared, pair, reply);
+                        deliver(work, upgrade);
+                        if resume {
+                            deliver(deployment.resume_compute(), None);
+                            resume = false;
+                        } else {
+                            resume = deployment.has_parked_compute();
+                        }
+                    }
                     WorkerCommand::Run(task) => task(&mut deployment),
                     WorkerCommand::ExpireSessions => {
                         worker_expire.store(false, Ordering::Release);
@@ -528,14 +630,25 @@ async fn serve_binary(
     request: Request<RequestBodyKind>,
     upgrade: Option<mpsc::UnboundedSender<binary_servlet::Handshake>>,
 ) -> std::io::Result<Response<WasiBody>> {
-    if let Some(response) = worker.try_serve_static(&request) {
-        return response;
-    }
+    let start = super::compute::TRACE.then(std::time::Instant::now);
+    let prepared = match worker.ingress.prepare(&request) {
+        std::ops::ControlFlow::Continue(prepared) => prepared,
+        std::ops::ControlFlow::Break(response) => return response,
+    };
+    let ready = start.map(|start| (start, std::time::Instant::now()));
+    let Ok(permit) = worker.admission.acquire_owned().await else {
+        return Ok(empty_response(StatusCode::SERVICE_UNAVAILABLE));
+    };
     let (send, receive) = oneshot::channel();
     if worker
         .tx
         .send(WorkerCommand::Handle {
+            permit,
+            timing: ready.map(|(start, prepared)| RequestTiming {
+                start, prepared, admitted: std::time::Instant::now(),
+            }),
             request,
+            prepared,
             reply: send,
             upgrade,
         })
@@ -776,6 +889,58 @@ pub(super) fn empty_response(status: StatusCode) -> Response<WasiBody> {
 
 #[cfg(test)]
 mod tests {
+    use super::*;
+
+    fn queued(admission: &Arc<Semaphore>) -> WorkerCommand {
+        WorkerCommand::Handle {
+            permit: admission.clone().try_acquire_owned().unwrap(),
+            timing: None,
+            request: Request::new(RequestBodyKind::Boxed(
+                empty_response(StatusCode::OK).into_body(),
+            )),
+            prepared: binary_servlet::Prepared::Redirect,
+            reply: oneshot::channel().0,
+            upgrade: None,
+        }
+    }
+
+    #[test]
+    fn resumptions_share_turns_under_saturation() {
+        let admission = Arc::new(Semaphore::new(MAX_QUEUED_REQUESTS));
+        let (tx, rx) = mpsc::unbounded_channel();
+        let mut inbox = WorkerInbox::new(rx);
+        for _ in 0..MAX_QUEUED_REQUESTS {
+            tx.send(queued(&admission)).unwrap();
+        }
+        for _ in 0..2 {
+            tx.send(WorkerCommand::Run(Box::new(|_| {}))).unwrap();
+        }
+        assert!(matches!(inbox.recv(), Some(WorkerCommand::Run(_))));
+        assert_eq!(admission.available_permits(), 0);
+        assert!(matches!(inbox.recv(), Some(WorkerCommand::Handle { .. })));
+        assert_eq!(admission.available_permits(), 1);
+        assert!(matches!(inbox.recv(), Some(WorkerCommand::Run(_))));
+        drop(inbox);
+        assert_eq!(admission.available_permits(), MAX_QUEUED_REQUESTS);
+    }
+
+    #[test]
+    fn maintenance_and_shutdown_are_ordering_barriers() {
+        let admission = Arc::new(Semaphore::new(2));
+        let (tx, rx) = mpsc::unbounded_channel();
+        let mut inbox = WorkerInbox::new(rx);
+        tx.send(queued(&admission)).unwrap();
+        tx.send(WorkerCommand::ExpireSessions).unwrap();
+        tx.send(queued(&admission)).unwrap();
+        tx.send(WorkerCommand::Stop(oneshot::channel().0)).unwrap();
+        tx.send(WorkerCommand::Run(Box::new(|_| {}))).unwrap();
+        drop(tx);
+        assert!(matches!(inbox.recv(), Some(WorkerCommand::Handle { .. })));
+        assert!(matches!(inbox.recv(), Some(WorkerCommand::ExpireSessions)));
+        assert!(matches!(inbox.recv(), Some(WorkerCommand::Handle { .. })));
+        assert!(matches!(inbox.recv(), Some(WorkerCommand::Stop(_))));
+    }
+
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn dedicated_blocking_thread_supports_in_tokio_and_spawn() {
         let value = tokio::task::spawn_blocking(|| {

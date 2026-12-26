@@ -28,8 +28,15 @@ const OUT_SIZE: &str = "(Ljava/io/OutputStream;Ljava/util/zip/Inflater;I)V";
 const SINGLE: u32 = output::BUFFER + 1;
 const OWNED: u32 = SINGLE + 1;
 const CLOSED: u32 = OWNED + 1;
-pub(super) const OUTPUT_FIELDS: &[ValType] =
-    &[PAYLOAD, PAYLOAD, PAYLOAD, ValType::I32, ValType::I32];
+const INFLATER_CLOSED: u32 = CLOSED + 1;
+pub(super) const OUTPUT_FIELDS: &[ValType] = &[
+    PAYLOAD,
+    PAYLOAD,
+    PAYLOAD,
+    ValType::I32,
+    ValType::I32,
+    ValType::I32,
+];
 
 #[derive(Clone, Copy)]
 pub(in crate::wasm::bytecode) enum Method {
@@ -219,6 +226,10 @@ impl Method {
                 } else {
                     let flush = matches!(self, Self::Flush);
                     if !flush {
+                        field(class, INFLATER_CLOSED, 0, code);
+                        code.push(W::If(BlockType::Empty));
+                        raise(Builtin::IOException, "Inflater closed", linker, code);
+                        code.push(W::End);
                         range(bytes, false, linker, code);
                     }
                     return inflate(class, bytes, flush, linker, code);
@@ -457,7 +468,12 @@ fn end_owned<R: Read + Seek>(
     field(class, owned, 0, code);
     code.push(W::If(BlockType::Empty));
     field(class, slot, 0, code);
-    code.extend([W::Call(virtual_call(owner, "end", "()V", linker)?), W::End]);
+    code.push(W::Call(virtual_call(owner, "end", "()V", linker)?));
+    if !input {
+        // finish() ends only an owned inflater. The output still needs close().
+        set(class, 0, INFLATER_CLOSED, [W::I32Const(1)], code);
+    }
+    code.push(W::End);
     Ok(())
 }
 

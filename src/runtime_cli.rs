@@ -13,6 +13,7 @@ pub(super) mod browser;
 mod checksum;
 mod component_host;
 mod container_metrics;
+mod compute;
 mod core_host;
 mod datagrams;
 mod file_channel;
@@ -122,6 +123,7 @@ pub fn run_with_launch_path(
     let mut preview = false;
     let mut command = false;
     let mut keep_assertions = false;
+    let mut session_store = None;
     let mut opentelemetry = None;
     let mut remap_javax = true;
     let mut addr = None;
@@ -130,6 +132,7 @@ pub fn run_with_launch_path(
     let mut context_path = None;
     let mut https_redirect = None;
     let mut max_locales = None;
+    let mut max_cpus = None;
     let mut tls_cert = None;
     let mut tls_key = None;
     let mut network = network::Access::default();
@@ -183,6 +186,11 @@ pub fn run_with_launch_path(
                         .ok_or("--java-version requires a release number")?
                         .parse::<JavaVersion>()?,
                 );
+            }
+            Some("--session-store") => {
+                if session_store.is_some() { return Err("duplicate --session-store".into()); }
+                session_store = Some(args.next().and_then(|v| v.into_string().ok())
+                    .ok_or("--session-store requires nosql:NAMESPACE[:BEAN]")?);
             }
             Some("--enable-opentelemetry") => opentelemetry = Some(true),
             Some("--disable-opentelemetry") => opentelemetry = Some(false),
@@ -299,6 +307,13 @@ pub fn run_with_launch_path(
                 }
                 context_path = Some(path);
             }
+            Some("--max-cpus") if max_cpus.is_none() => {
+                max_cpus = Some(
+                    args.next()
+                        .and_then(|v| v.to_str()?.parse::<std::num::NonZeroUsize>().ok())
+                        .ok_or("--max-cpus requires a positive integer")?,
+                );
+            }
             Some("--max-locales") if max_locales.is_none() => {
                 max_locales = Some(parse_max_locales(args.next())?);
             }
@@ -335,6 +350,7 @@ pub fn run_with_launch_path(
         }
     }
 
+    compute::configure(max_cpus);
     network.install()?;
     environment.extend(guest_env.unwrap_or_else(|| {
         std::env::vars_os()
@@ -394,6 +410,9 @@ pub fn run_with_launch_path(
     let archive = module
         .extension()
         .is_some_and(|ext| ext.eq_ignore_ascii_case("jar") || ext.eq_ignore_ascii_case("war"));
+    if session_store.is_some() && (command || !module.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("war"))) {
+        return Err("--session-store requires a WAR input. For Wasm, select the store during conversion".into());
+    }
     if command && !archive {
         return Err("--command requires a JAR or WAR input".into());
     }
@@ -432,6 +451,7 @@ pub fn run_with_launch_path(
                 archive.install_extensions(&dirs)?;
             }
             archive.keep_assertions = keep_assertions;
+            archive.session_store = session_store;
             archive.opentelemetry = opentelemetry.unwrap_or(false);
             crate::configure_modules(
                 &mut archive,

@@ -2,6 +2,8 @@
 
 #[cfg(target_os = "linux")]
 mod linux;
+#[cfg(target_os = "linux")]
+pub(super) use linux::unified_paths;
 
 use wasmtime::component::Linker;
 use wasmtime_wasi::filesystem::Dir;

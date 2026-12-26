@@ -118,7 +118,7 @@ fn assemble(
         .split_once('#')
         .map_or((file.as_str(), None), |(file, value)| (file, Some(value)));
     let (path, query) = file
-        .rsplit_once('?')
+        .split_once('?')
         .map_or((file, None), |(path, value)| (path, Some(value)));
     if !custom_handler
         && !matches!(

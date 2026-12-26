@@ -10,6 +10,7 @@ mod enum_class;
 pub(crate) mod jsp;
 pub(crate) mod rest;
 mod servlet;
+pub(crate) mod session;
 mod module_class;
 mod nesting;
 mod platform_class;

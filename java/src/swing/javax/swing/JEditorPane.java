@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 1997, 2024, Oracle and/or its affiliates. All rights reserved.
+ * Copyright (c) 1997, 2026, Oracle and/or its affiliates. All rights reserved.
  * DO NOT ALTER OR REMOVE COPYRIGHT NOTICES OR THIS FILE HEADER.
  *
  * This code is free software; you can redistribute it and/or modify it
@@ -66,7 +66,6 @@ import javax.accessibility.AccessibleState;
 import javax.accessibility.AccessibleStateSet;
 import javax.accessibility.AccessibleText;
 import javax.swing.event.DocumentEvent;
-import javax.swing.event.DocumentListener;
 import javax.swing.event.EventListenerList;
 import javax.swing.event.HyperlinkEvent;
 import javax.swing.event.HyperlinkListener;
@@ -1771,7 +1770,16 @@ public class JEditorPane extends JTextComponent {
          * @return the accessible text
          */
         public AccessibleText getAccessibleText() {
-            return new JEditorPaneAccessibleHypertextSupport();
+            JEditorPaneAccessibleHypertextSupport axText = (JEditorPaneAccessibleHypertextSupport) getClientProperty("JEditorPaneAccessibleHypertextSupport");
+            if (axText != null && axText.doc != getDocument()) {
+                axText.doc.removeDocumentListener(axText);
+                axText = null;
+            }
+            if (axText == null) {
+                axText = new JEditorPaneAccessibleHypertextSupport();
+                putClientProperty("JEditorPaneAccessibleHypertextSupport", axText);
+            }
+            return axText;
         }
 
         /**
@@ -2049,25 +2057,32 @@ public class JEditorPane extends JTextComponent {
             linksValid = true;
         }
 
+        private final Document doc;
+
         /**
          * Constructs a {@code JEditorPaneAccessibleHypertextSupport}.
          */
         public JEditorPaneAccessibleHypertextSupport() {
             hyperlinks = new LinkVector();
-            Document d = JEditorPane.this.getDocument();
-            if (d != null) {
-                d.addDocumentListener(new DocumentListener() {
-                    public void changedUpdate(DocumentEvent theEvent) {
-                        linksValid = false;
-                    }
-                    public void insertUpdate(DocumentEvent theEvent) {
-                        linksValid = false;
-                    }
-                    public void removeUpdate(DocumentEvent theEvent) {
-                        linksValid = false;
-                    }
-                });
-            }
+            doc = JEditorPane.this.getDocument();
+        }
+
+        @Override
+        public void changedUpdate(DocumentEvent theEvent) {
+            linksValid = false;
+            super.changedUpdate(theEvent);
+        }
+
+        @Override
+        public void insertUpdate(DocumentEvent theEvent) {
+            linksValid = false;
+            super.insertUpdate(theEvent);
+        }
+
+        @Override
+        public void removeUpdate(DocumentEvent theEvent) {
+            linksValid = false;
+            super.removeUpdate(theEvent);
         }
 
         /**

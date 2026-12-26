@@ -38,13 +38,13 @@ for version in "$@"; do
     printf 'http.proxyHost=user.invalid\n' >"$root/$dir/net.properties"
     printf 'javax.xml.accessExternalStylesheet=file\n' >"$root/$dir/jaxp.properties"
     check user
-    HOME="$home" XDG_CONFIG_HOME="$xdg" "$cli" run "$work/probe.wasm" -- "$dir" /unmapped >"$work/result"
+    HOME="$home" XDG_CONFIG_HOME="$xdg" "$cli" run "$work/probe.wasm" -- "$dir" /unmapped visible >"$work/result"
     diff -u "$work/user" "$work/result"
     HOME="$home" XDG_CONFIG_HOME="$xdg" "$cli" --config "$work/unjw.config.json" run --allow-dir "" \
         "$work/probe.wasm" -- "$dir" "$root" >"$work/result"
     diff -u "$work/default" "$work/result"
-    check default -Djava.home=/home/unjw/.config/unjw
-    check default --allow-dir "$work/empty::/home/unjw/.config/unjw"
+    check default "-Djava.home=$root"
+    check default --allow-dir "$work/empty::$root"
     mv "$root/$dir/net.properties" "$work/net-$version"
     ln -s "$work/net-$version" "$root/$dir/net.properties"
     printf 'user\ndirect\nfile\n' >"$work/partial"

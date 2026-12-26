@@ -646,8 +646,21 @@ impl Pattern {
     pub fn description(&self) -> String {
         use std::fmt::Write;
         let mut text = String::new();
+        let mut padding = None;
         for part in &self.parts {
+            if let Part::Extra(Directive::Pad(width, pad)) = part {
+                padding = Some((*width, *pad));
+                text.push_str("Pad(");
+                continue;
+            }
             match part {
+                Part::Quarter(1, _) => text.push_str("Value(QuarterOfYear)"),
+                Part::Quarter(2, _) => text.push_str("Value(QuarterOfYear,2)"),
+                Part::Quarter(width, standalone) => {
+                    let style = match width { 3 => "SHORT", 4 => "FULL", _ => "NARROW" };
+                    let suffix = if *standalone { "_STANDALONE" } else { "" };
+                    let _ = write!(text, "Text(QuarterOfYear,{style}{suffix})");
+                }
                 Part::Literal(v) => {
                     let _ = write!(
                         text,
@@ -732,6 +745,13 @@ impl Pattern {
                 Part::Rfc1123 => text.push_str("RFC_1123_DATE_TIME"),
                 Part::Lookup(..) => text.push_str("Text(TemporalField)"),
                 Part::Week(..) => text.push_str("Localized(Week)"),
+            }
+            if let Some((width, pad)) = padding.take() {
+                let _ = write!(text, ",{width}");
+                if pad != 32 {
+                    let _ = write!(text, ",'{}'", String::from_utf16_lossy(&[pad]));
+                }
+                text.push(')');
             }
         }
         text

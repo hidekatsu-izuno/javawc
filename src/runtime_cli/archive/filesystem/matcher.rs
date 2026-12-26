@@ -106,7 +106,7 @@ fn glob(pattern: &str) -> Result<String, PatternError> {
                     .ok_or_else(|| error(pattern, "No character to escape", offset))?;
                 regex.push_str(&regex::escape(&escaped.to_string()));
             }
-            '*' if chars.next_if(|&(_, next)| next == '*').is_some() => regex.push_str(".*"),
+            '*' if chars.next_if(|&(_, next)| next == '*').is_some() => regex.push_str("(?s:.*)"),
             '*' => regex.push_str("[^/]*"),
             '?' => regex.push_str("[^/]"),
             '[' => {

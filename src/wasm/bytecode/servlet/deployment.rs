@@ -6,6 +6,7 @@ pub(super) use dynamic::prepare_components;
 pub(in crate::wasm::bytecode) mod injection;
 mod lifecycle;
 mod security;
+pub(in crate::wasm::bytecode) mod session_store;
 
 pub(in crate::wasm::bytecode) use security::collect as collect_security;
 
@@ -173,6 +174,7 @@ pub(in crate::wasm::bytecode) struct Plan {
     initializers: initializers::Plan,
     pub(super) listeners: listeners::Plan,
     pub(super) listener_callbacks: Option<std::rc::Rc<LifecycleMethods>>,
+    session_store: Option<session_store::Adapter>,
     request_callbacks: Option<RequestCallbacks>,
     request_attribute_report: Option<RequestAttributeReport>,
     request: u32,
@@ -454,7 +456,10 @@ impl Plan {
             .deployment_annotations
             .then_some(&deployment.lifecycle);
         let listeners =
-            listeners::Plan::new(deployment.listeners, callbacks, has_initializers, linker)?;
+            listeners::Plan::new(deployment.listeners, callbacks, deployment.session_store, has_initializers, linker)?;
+        let session_store = deployment.session_store
+            .then(|| session_store::Adapter::link(listeners.first_global(), linker))
+            .transpose()?;
         deployment.mappings.request_listeners = listeners.has_request();
         let encoded_mappings = deployment.mappings.encode()?;
         let request_callbacks = if listeners.has_request() {
@@ -630,6 +635,7 @@ impl Plan {
             listener_callbacks: deployment
                 .deployment_annotations
                 .then(|| std::rc::Rc::new(deployment.lifecycle)),
+            session_store,
             request_callbacks,
             request_attribute_report,
             request,
@@ -669,6 +675,10 @@ impl Plan {
 
     pub fn has_attribute_listeners(&self, scope: ListenerScope) -> bool {
         self.listeners.has_attributes(scope)
+    }
+
+    pub fn session_store_removal(&self) -> Option<(u32, u32)> {
+        self.session_store.as_ref().map(session_store::Adapter::removal)
     }
 
     pub fn has_session_event(&self, phase: Phase) -> bool {
@@ -1002,6 +1012,9 @@ impl Plan {
             filters.components.stop_dynamic(&self.context, &mut code);
             filters.components.destroy(&mut code);
         }
+        if let Some(adapter) = &self.session_store {
+            adapter.stopping(&mut code);
+        }
         if let Some(close) = close_sessions {
             code.push(W::Call(close));
         }
@@ -1062,6 +1075,9 @@ impl Plan {
             W::LocalSet(REQUEST),
         ]);
         code.extend_from_slice(&self.initial_request_attributes);
+        if let Some(adapter) = &self.session_store {
+            adapter.restore(self.context.global, code);
+        }
         let dispatch = [
             W::LocalGet(0),
             W::LocalGet(1),

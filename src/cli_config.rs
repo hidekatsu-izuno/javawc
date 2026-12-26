@@ -61,6 +61,7 @@ impl Config {
                     | "--desktop"
                     | "--with-aot"
                     | "--wasi-http-component"
+                    | "--session-store"
                     | "--cdi-xml-alternatives"
                     | "--output"
                     | "-o"
@@ -132,6 +133,11 @@ const OPTIONS: &[OptionSpec] = &[
         name: "--keep-class",
         actions: COMPILE,
         kind: Kind::Append,
+    },
+    OptionSpec {
+        name: "--session-store",
+        actions: LAUNCHER,
+        kind: Kind::Single("session-store"),
     },
     OptionSpec {
         name: "--cdi-xml-alternatives",
@@ -289,6 +295,11 @@ const OPTIONS: &[OptionSpec] = &[
         kind: Kind::Single("handler"),
     },
     OptionSpec {
+        name: "--max-cpus",
+        actions: EXECUTION,
+        kind: Kind::Single("max-cpus"),
+    },
+    OptionSpec {
         name: "--max-locales",
         actions: RUN,
         kind: Kind::Single("max-locales"),
@@ -320,9 +331,9 @@ const OPTIONS: &[OptionSpec] = &[
     },
 ];
 
-const RUN_WASM_USAGE: &str = "unjw run [--no-aot-cache] [-Dkey=value] [--allow-env NAME[=VALUE]] [--allow-dir HOST[::GUEST]] [--allow-net HOST[:PORT]|CIDR] [--allow-process NAME=ABSOLUTE_PATH] [--invoke EXPORT] [--module NAME=PATH] <file.wasm> [-- args...]";
-const RUN_ARCHIVE_USAGE: &str = "unjw run [--no-aot-cache] [--allow-env NAME[=VALUE]] [--allow-dir HOST[::GUEST]] [--allow-net HOST[:PORT]|CIDR] [--java-version 8|11|17|21|25] [--enable-preview] [--keep-assertions] [--enable-opentelemetry | --disable-opentelemetry] [--disable-javax-to-jakarta] [--command] [--module-path PATHS] <app.jar|app.war> [-- args...]";
-const WEB_USAGE: &str = "unjw run [--module NAME=PATH] [--no-aot-cache] [-Dkey=value] [--allow-env NAME[=VALUE]] [--allow-dir HOST[::GUEST]] [--allow-net HOST[:PORT]|CIDR] [--listen ADDRESS] [--handler EXPORT] [--context-path PATH] [--max-locales COUNT] [--realm PATH] [--https-redirect-origin https://HOST[:PORT]] [--tls-cert PEM_CHAIN --tls-key PEM_KEY] <deployment.wasm>";
+const RUN_WASM_USAGE: &str = "unjw run [--max-cpus COUNT] [--no-aot-cache] [-Dkey=value] [--allow-env NAME[=VALUE]] [--allow-dir HOST[::GUEST]] [--allow-net HOST[:PORT]|CIDR] [--allow-process NAME=ABSOLUTE_PATH] [--invoke EXPORT] [--module NAME=PATH] <file.wasm> [-- args...]";
+const RUN_ARCHIVE_USAGE: &str = "unjw run [--max-cpus COUNT] [--no-aot-cache] [--allow-env NAME[=VALUE]] [--allow-dir HOST[::GUEST]] [--allow-net HOST[:PORT]|CIDR] [--java-version 8|11|17|21|25] [--enable-preview] [--keep-assertions] [--enable-opentelemetry | --disable-opentelemetry] [--disable-javax-to-jakarta] [--command] [--session-store nosql:NAMESPACE[:BEAN]] [--module-path PATHS] <app.jar|app.war> [-- args...]";
+const WEB_USAGE: &str = "unjw run [--max-cpus COUNT] [--module NAME=PATH] [--no-aot-cache] [-Dkey=value] [--allow-env NAME[=VALUE]] [--allow-dir HOST[::GUEST]] [--allow-net HOST[:PORT]|CIDR] [--listen ADDRESS] [--handler EXPORT] [--context-path PATH] [--max-locales COUNT] [--realm PATH] [--https-redirect-origin https://HOST[:PORT]] [--tls-cert PEM_CHAIN --tls-key PEM_KEY] <deployment.wasm>";
 
 pub(crate) fn usage() -> String {
     format!(
@@ -330,7 +341,7 @@ pub(crate) fn usage() -> String {
 Usage: unjw compile [javac options] [sources.java ...]
        unjw jar [--config FILE] [--with-javadoc] [--with-sources]
        unjw aot [--aot-cache-dir PATH] [app.wasm]
-       unjw wasm [--keep-class PATTERN]... [--with-aot [--aot-cache-dir PATH]] [--java-version 8|11|17|21|25] [--enable-preview] [--keep-assertions] [--enable-opentelemetry | --disable-opentelemetry] [--disable-javax-to-jakarta] [--command [--module-path PATHS] | --module-path PATHS | --entry 'Class.method(I)I' | --servlet CLASS | (--web | --desktop) [--main-class=CLASS | --applet-class=CLASS]] [--cdi-xml-alternatives] [--wasi-http-component] [--split-jar [NAME=]PATTERN]... [--split-report FILE] [--lifetime-report FILE] <app.jar|app.war> [-o | --output <file.wasm>]
+       unjw wasm [--keep-class PATTERN]... [--with-aot [--aot-cache-dir PATH]] [--java-version 8|11|17|21|25] [--enable-preview] [--keep-assertions] [--enable-opentelemetry | --disable-opentelemetry] [--disable-javax-to-jakarta] [--command [--module-path PATHS] | --module-path PATHS | --entry 'Class.method(I)I' | --servlet CLASS | (--web | --desktop) [--main-class=CLASS | --applet-class=CLASS]] [--session-store nosql:NAMESPACE[:BEAN]] [--cdi-xml-alternatives] [--wasi-http-component] [--split-jar [NAME=]PATTERN]... [--split-report FILE] [--lifetime-report FILE] <app.jar|app.war> [-o | --output <file.wasm>]
        unjw init [--package-name NAME] [--type jar|war]
        unjw install [--config FILE] [--offline] [--locked] [--dev | --peer] [groupId:artifactId[:version]]
        unjw tree [--config FILE] [--offline] [--locked]

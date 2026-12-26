@@ -45,12 +45,14 @@ public class RowSetJdbcHost {
         switch (parts[0]) {
             case "getAutoCommit": return Boolean.toString(db.getAutoCommit());
             case "setAutoCommit": db.setAutoCommit(Boolean.parseBoolean(parts[1])); break;
+            case "getSQLKeywords": return db.getMetaData().getSQLKeywords();
             case "getIdentifierQuoteString": return db.getMetaData().getIdentifierQuoteString();
             case "prepareStatement":
                 if (ps != null || db.getAutoCommit()) throw new AssertionError(request);
                 String sql = parts[1] + " " + parts[2];
                 switch (sql) {
                     case "SELECT A, B, \"item label\" FROM ITEMS WHERE A = ? AND B = ?":
+                    case "INSERT INTO \"order\" (A, B, \"from\") VALUES (?, ?, ?)":
                     case "INSERT INTO ITEMS (A, B, \"item label\") VALUES (?, ?, ?)":
                     case "UPDATE ITEMS SET \"item label\" = ? WHERE A = ? AND B = ? AND \"item label\" IS NULL":
                     case "UPDATE ITEMS SET \"item label\" = ? WHERE A = ? AND B = ? AND \"item label\" = ?":
@@ -81,8 +83,15 @@ public class RowSetJdbcHost {
             case "close": ps.close(); ps = null; break;
             case "setSavepoint": point = db.setSavepoint(); break;
             case "releaseSavepoint":
-                db.releaseSavepoint(point);
-                point = null;
+                // HSQLDB invalidates the point on rollback. Relay the JDBC
+                // exception to the guest so its cleanup path handles it.
+                try {
+                    db.releaseSavepoint(point);
+                } catch (SQLException failure) {
+                    return "!" + failure.getSQLState();
+                } finally {
+                    point = null;
+                }
                 break;
             case "rollbackTo": db.rollback(point); rollbacks++; break;
             case "commit": db.commit(); commits++; break;
@@ -132,8 +141,15 @@ public class RowSetJdbcHost {
                 peer.executeUpdate("INSERT INTO ITEMS VALUES (1,2,'peer')");
                 verify(3, 7, 18, "caller", "peer");
                 break;
-            case "done":
+            case "reserved":
                 verify(4, 7, 19, "caller", "resolved");
+                peer.execute("CREATE TABLE \"order\" (A INTEGER, B INTEGER, \"from\" VARCHAR(100))");
+                break;
+            case "done":
+                try (ResultSet result = peer.executeQuery("SELECT B FROM \"order\"")) {
+                    if (!result.next() || result.getInt(1) != 42 || result.next())
+                        throw new AssertionError("quoted reserved word");
+                }
                 done = true;
                 break;
             default: throw new AssertionError(request);

@@ -1,7 +1,7 @@
 //! PNG source-band selection operates on raster samples before color conversion.
 use super::*;
 use unjw::wasm::archive_runtime::image_storage::{
-    GRAY_ALPHA8, GRAY_ALPHA16, GRAY_AUX8, GRAY_ALPHA_PRE8, GRAY_INDEXED, GRAY2, GRAY4,
+    GRAY_ALPHA8, GRAY_ALPHA16, GRAY_AUX8, GRAY_ALPHA_PRE8, GRAY_AUX16, GRAY_ALPHA_PRE16, GRAY_INDEXED, GRAY2, GRAY4,
 };
 
 pub(super) struct Selection {
@@ -9,6 +9,16 @@ pub(super) struct Selection {
     count: usize,
     // Shift and mask in the shared BufferedImage pixel representation.
     channels: [(u32, u32); 4],
+}
+
+pub(super) fn wide_channels(kind: i32) -> Option<&'static [(u32, u32)]> {
+    use unjw::wasm::archive_runtime::image_storage::{RGB16, RGBA16};
+    const PAIRS: [(u32, u32); 4] = [(0, 65535), (16, 65535), (32, 65535), (48, 65535)];
+    match kind {
+        RGB16 => Some(&PAIRS[..3]),
+        RGBA16 => Some(&PAIRS),
+        _ => None,
+    }
 }
 
 pub(super) fn channels(kind: i32) -> &'static [(u32, u32)] {
@@ -19,7 +29,7 @@ pub(super) fn channels(kind: i32) -> &'static [(u32, u32)] {
         8 => &[(11, 31), (5, 63), (0, 31)],
         9 => &[(10, 31), (5, 31), (0, 31)],
         GRAY_ALPHA8 | GRAY_AUX8 | GRAY_ALPHA_PRE8 => &[(0, 255), (16, 255)],
-        GRAY_ALPHA16 => &[(0, 65535), (16, 65535)],
+        GRAY_ALPHA16 | GRAY_AUX16 | GRAY_ALPHA_PRE16 => &[(0, 65535), (16, 65535)],
         10 | 13 | GRAY_INDEXED => &[(0, 255)],
         11 => &[(0, 65535)],
         12 => &[(0, 1)],
@@ -39,7 +49,7 @@ impl Selection {
             10..=15 | GRAY_INDEXED => return Err(-2),
             _ => {}
         }
-        let layout = channels(kind);
+        let layout = wide_channels(kind).unwrap_or_else(|| channels(kind));
         let count = indices.len();
         if count == 0 {
             return Err(-3);
@@ -64,6 +74,14 @@ impl Selection {
             2 => png::ColorType::GrayscaleAlpha,
             3 => png::ColorType::Rgb,
             _ => png::ColorType::Rgba,
+        }
+    }
+
+    pub fn write_wide(&self, pair: &[i32], col: usize, row: &mut [u8]) {
+        let dst = &mut row[col * self.count * 2..];
+        for (out, &(shift, _)) in dst.chunks_exact_mut(2).zip(&self.channels[..self.count]) {
+            let sample = pair[(shift / 32) as usize] >> (shift % 32);
+            out.copy_from_slice(&(sample as u16).to_be_bytes());
         }
     }
 

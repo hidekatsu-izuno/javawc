@@ -95,7 +95,7 @@ pub(super) fn read<T>(
         (reader, Some(layout))
     } else {
         let mut decoder = png::Decoder::new(std::io::Cursor::new(src.data.as_slice()));
-        if selection.is_none() && src.data[25] != 0 {
+        if selection.is_none() && src.data[25] != 0 && src.data[24] != 16 {
             decoder.set_transformations(png::Transformations::normalize_to_color8());
         }
         let Ok(reader) = decoder.read_info() else {
@@ -117,6 +117,8 @@ pub(super) fn read<T>(
             return Ok((template, 0, 0, 0, 0, -2));
         }
         kind
+    } else if !existing && matches!(src.data.get(24..26), Some([16, 2 | 6])) {
+        wide_kind(info, src.java8)
     } else if src.data[24] == 8 && matches!(src.data[25], 2 | 6) {
         match src.png_destination(info.trns.is_some(), existing, target) {
             Ok(kind) => kind,
@@ -127,7 +129,8 @@ pub(super) fn read<T>(
     } else {
         6
     };
-    let mapping = if let Some(extra) = selection.filter(|_| explicit || layout.is_none()) {
+    let mapping = if png_bands::wide_channels(kind).is_some() || selection.is_some() && (explicit || layout.is_none()) {
+        let extra = selection.unwrap_or(&[-1; 12]);
         match bands::Mapping::new(info, kind, extra, src.java8) {
             Ok(mapping) => Some(mapping),
             Err(status) => return Ok((template, 0, 0, 0, 0, status)),
@@ -148,6 +151,37 @@ pub(super) fn read<T>(
         selection,
         mapping,
     )
+}
+
+fn wide_kind(info: &png::Info<'_>, legacy: bool) -> i32 {
+    use unjw::wasm::archive_runtime::image_storage::{RGB16, RGBA16};
+    if info.color_type == ColorType::Rgba || (!legacy && info.trns.is_some()) {
+        RGBA16
+    } else {
+        RGB16
+    }
+}
+
+pub(in super::super) fn full_wide<T>(
+    c: &mut Caller<'_, T>, template: GuestArray, data: &[u8], legacy: bool,
+) -> Result<(GuestArray, i32, i32, i32)> {
+    let Ok(reader) = png::Decoder::new(std::io::Cursor::new(data)).read_info() else {
+        return Ok((template, 0, 0, -1));
+    };
+    let info = reader.info();
+    let (w, h) = info.size();
+    if !valid_size(w as i32, h as i32) || info.animation_control.is_some() {
+        return Ok((template, 0, 0, -1));
+    }
+    let kind = wide_kind(info, legacy);
+    let Ok(mapping) = bands::Mapping::new(info, kind, &[-1; 12], legacy) else {
+        return Ok((template, 0, 0, -1));
+    };
+    let axis = |n| Axis { start: 0, step: 1, count: n as usize, dst: 0 };
+    let (pixels, _, _, width, height, kind) = transfer(
+        c, template, reader, None, kind, &[0;14], [0,7], &axis(w), &axis(h), None, Some(mapping),
+    )?;
+    Ok((pixels, width, height, kind))
 }
 
 // ImageIO.read has no selection or translated destination. Use the same row
@@ -212,9 +246,10 @@ fn transfer<T>(
     } else {
         (x.dst + x.count, y.dst + y.count)
     };
+    let words = if png_bands::wide_channels(kind).is_some() { 2 } else { 1 };
     let direct = existing && selection.is_some();
     let (result, base, stride) = if let Some(extra) = selection.filter(|_| existing) {
-        let Some((base, stride)) = bands::destination(options, extra, template.len(&*c)?) else {
+        let Some((base, stride)) = bands::destination(options, extra, template.len(&*c)? / words as u32) else {
             return Ok(failed());
         };
         (template, base, stride)
@@ -225,7 +260,7 @@ fn transfer<T>(
             &mut *c,
             &pre,
             &Val::I32(0),
-            (w * h) as u32 + if existing { 8 } else { 0 },
+            (w * h * words) as u32 + if existing { 8 } else { 0 },
         )?;
         if existing {
             result.copy_i32_range_from_slice(
@@ -277,9 +312,26 @@ fn transfer<T>(
             };
             // Preserve samples from previous passes in the guest output.
             // At most one short row segment is copied back at a time.
-            for first in (column..x.count).step_by(chunk.len()) {
-                let len = chunk.len().min(x.count - first);
-                let dst = (offset + first) as u32;
+            let capacity = chunk.len() / words;
+            for first in (column..x.count).step_by(capacity) {
+                let len = capacity.min(x.count - first);
+                let dst = ((offset + first) * words) as u32;
+                if words == 2 {
+                    let Some(mapping) = &mapping else { return Ok(failed()) };
+                    let pairs = &mut chunk[..len * 2];
+                    if direct || step > 1 {
+                        result.copy_i32_range_to_slice(&mut *c, dst, pairs)?;
+                    }
+                    for (i, pair) in pairs.chunks_exact_mut(2).enumerate().step_by(step) {
+                        let sx = x.start + (first + i) * x.step;
+                        let old = if direct { pair[0] as u32 as u64 | ((pair[1] as u64) << 32) } else { 0 };
+                        let pixel = mapping.transfer_bits(data, sx / dx, old);
+                        pair[0] = pixel as i32;
+                        pair[1] = (pixel >> 32) as i32;
+                    }
+                    result.copy_i32_range_from_slice(&mut *c, dst, pairs)?;
+                    continue;
+                }
                 if direct && (mapping.is_some() || step > 1) {
                     result.copy_i32_range_to_slice(&mut *c, dst, &mut chunk[..len])?;
                 } else if step > 1 {

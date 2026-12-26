@@ -93,6 +93,15 @@ The sources include fixes from [OpenJDK 25.0.5.1](https://github.com/openjdk/jdk
 for listener deserialization (JDK-8386013), menu layout and keyboard input
 (JDK-8365379, JDK-8361606), caret visibility (JDK-8377727) and Synth
 progress bar painting (JDK-8373946).
+
+Additional OpenJDK fixes cover
+[HTML accessibility listeners](https://bugs.openjdk.org/browse/JDK-8380790),
+[look and feel key lookup](https://bugs.openjdk.org/browse/JDK-8390296),
+[vertical navigation in detached views](https://bugs.openjdk.org/browse/JDK-8391985)
+and [literal text in HTML clipboard data](https://bugs.openjdk.org/browse/JDK-8393918).
+The [headless regression tests](../tests/fixtures/OptionalSwingRegressions.java)
+run against the full Swing JAR.
+
 The model subset omits `java.io.Serial` annotations for Java 8. UIManager
 omits OS-specific look and feel registration and selection. Source files
 retain their original headers. See [LICENSE](../LICENSE) for GPLv2 with

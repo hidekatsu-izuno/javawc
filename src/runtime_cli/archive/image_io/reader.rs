@@ -2,10 +2,10 @@
 //! disposal. Bounds queries parse headers only. Each read owns its result.
 use super::*;
 mod adam7;
-pub(super) use adam7::full_samples;
+pub(super) use adam7::{full_samples, full_wide};
 mod bands;
 use unjw::wasm::archive_runtime::image_storage::{
-    BAND_OPTIONS, PNG_HEADER, PNG_PIXELS_X, PNG_PIXELS_Y,
+    BAND_OPTIONS, RGB16, RGBA16, GRAY_ALPHA16, PNG_HEADER, PNG_PIXELS_X, PNG_PIXELS_Y,
 };
 use std::sync::Arc;
 use wasmtime::error::Context;
@@ -513,9 +513,9 @@ fn read<T>(
         if options[12] != 10
             && raster_mapping.is_none()
             && let Some(frame) = &mut jpeg_frame
-            && frame.prepare_rgb(&src.data[offset..]).is_err()
+            && let Err(status) = frame.prepare_rgb(&src.data[offset..])
         {
-            return Ok(invalid());
+            return Ok((template, 0, 0, 0, 0, status));
         }
     }
     if src.tiff {
@@ -535,6 +535,9 @@ fn read<T>(
                 options[12]
             } else {
                 match channels {
+                    4 if layout.wide => RGBA16,
+                    3 if layout.wide => RGB16,
+                    2 if layout.wide => GRAY_ALPHA16,
                     2 => unjw::wasm::archive_runtime::image_storage::GRAY_ALPHA8,
                     1 if layout.gray16 => 11,
                     1 => 10,
@@ -553,7 +556,8 @@ fn read<T>(
             // A new indexed image keeps its own palette and sample depth.
             if !layout.indexed || existing {
                 if existing {
-                    destination = bands::destination(&options, &extra, template.len(&c)?);
+                    let words = if matches!(target, RGB16 | RGBA16) { 2 } else { 1 };
+                    destination = bands::destination(&options, &extra, template.len(&c)? / words);
                     if destination.is_none() {
                         return Ok(failed());
                     }
@@ -673,7 +677,7 @@ fn read<T>(
         if selection.is_some()
             || passes[0] != 0
             || passes[1] < 7
-            || ((stream_rgb || stream_samples) && !existing)
+            || ((stream_rgb || stream_samples || (wide_rgb && !src.embedded)) && !existing)
         {
             return adam7::read(
                 &mut c, template, &src, &options, passes, &x, &y, selection, palette,
@@ -786,7 +790,7 @@ fn read<T>(
         rgba = &planes;
     } else if let Some(ref raster) = bmp {
         if !existing {
-            palette.set(&mut c, template, &raster.colors)?;
+            raster.metadata(&mut c, template, palette)?;
         }
         kind = raster.kind;
         gif = None;
@@ -890,7 +894,9 @@ fn read<T>(
     } else {
         0
     };
-    let size = w * h + if sparse { mask.len() } else { 0 };
+    let wide = src.tiff && matches!(if existing { options[12] } else { kind }, RGB16 | RGBA16);
+    let words = if wide { 2 } else { 1 };
+    let size = w * h * words + if sparse { mask.len() } else { 0 };
     let result = if destination.is_some() {
         template
     } else {
@@ -925,8 +931,33 @@ fn read<T>(
         } else {
             (row + y.dst) * w + x.dst
         };
-        for first in (0..x.count).step_by(chunk.len()) {
-            let len = chunk.len().min(x.count - first);
+        for first in (0..x.count).step_by(chunk.len() / words) {
+            let len = (chunk.len() / words).min(x.count - first);
+            if wide {
+                let offset = (2 * (dst + first)) as u32;
+                let out = &mut chunk[..2 * len];
+                if destination.is_some() {
+                    result.copy_i32_range_to_slice(&mut c, offset, out)?;
+                }
+                for (i, pair) in out.chunks_exact_mut(2).enumerate() {
+                    let index = sy * width as usize + x.start + (first + i) * x.step;
+                    let pixel = if let Some(mapping) = &raster_mapping {
+                        let old = if existing {
+                            u64::from(pair[0] as u32) | ((pair[1] as u64) << 32)
+                        } else {
+                            0
+                        };
+                        mapping.transfer_bits(rgba, index, old)
+                    } else if let Some(source) = &samples {
+                        source.wide_sample(index)
+                    } else {
+                        return Ok(failed());
+                    };
+                    pair.copy_from_slice(&[pixel as i32, (pixel >> 32) as i32]);
+                }
+                result.copy_i32_range_from_slice(&mut c, offset, out)?;
+                continue;
+            }
             if destination.is_some() && (bmp.is_none() || merge_packed || raster_mapping.is_some())
             {
                 result.copy_i32_range_to_slice(&mut c, (dst + first) as u32, &mut chunk[..len])?;
@@ -987,7 +1018,9 @@ fn read<T>(
     } else {
         raster_kind.unwrap_or(kind)
     };
-    let kind = if src.tiff && !existing && matches!(kind, 5..=7) {
+    let kind = if !existing && let Some(raster) = &bmp {
+        kind | raster.profile_flags
+    } else if src.tiff && !existing && matches!(kind, 5..=7) {
         kind | unjw::wasm::archive_runtime::image_storage::TIFF_LAYOUT
     } else {
         kind

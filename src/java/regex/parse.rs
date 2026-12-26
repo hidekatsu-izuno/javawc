@@ -187,6 +187,7 @@ fn parse_tokens(source: &[u16], flags: i32, release: i32, canonical: bool) -> Re
         canonical: canonical.then_some(source),
         // OpenJDK chooses BehindS if the remaining source contains a
         // supplementary point or an unpaired surrogate, including the suffix.
+        escaped_supplementary: 0,
         last_supplementary: tokens
             .iter()
             .rposition(|t| t.point > 0xffff || (0xd800..=0xdfff).contains(&t.point)),
@@ -254,6 +255,7 @@ struct Parser<'a> {
     canonical: Option<&'a [u16]>,
     tokens: Vec<Token>,
     last_supplementary: Option<usize>,
+    escaped_supplementary: usize,
     cursor: usize,
     length: usize,
     flags: i32,
@@ -522,7 +524,12 @@ impl Parser<'_> {
             self.groups += 1;
             capture = Some(self.groups);
         }
+        let start = self.cursor;
         let body = self.nested(|parser| parser.choice())?;
+        // Escapes can decode to a supplementary point even in ASCII source.
+        if let Some(Assertion::Behind { points, .. }) = &mut assertion {
+            *points |= self.escaped_supplementary > start;
+        }
         if !self.take(b')') {
             return Err(self.error("Unclosed group"));
         }
@@ -741,6 +748,9 @@ impl Parser<'_> {
             }
             point => point,
         };
+        if point > 0xffff {
+            self.escaped_supplementary = self.cursor;
+        }
         Ok(Atom::Rune(Set::literal(point, self.flags)))
     }
 

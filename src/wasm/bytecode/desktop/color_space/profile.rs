@@ -182,7 +182,14 @@ pub(super) fn emit<R: Read + Seek>(
                 return Ok(vec![PAYLOAD, ValType::I32]);
             }
             let shorts = l.classes.load("[S")?;
-            c.extend([LocalGet(count), ArrayNewDefault(shorts), LocalSet(result)]);
+            // OpenJDK reads the function number of a parametric curve as
+            // part of a table length. Reject impossible lengths before allocation.
+            c.extend([
+                LocalGet(count), LocalGet(data), cast(bytes), ArrayLen,
+                I32Const(12), I32Sub, I32Const(1), I32ShrU, I32GtU, If(E),
+            ]);
+            crate::wasm::bytecode::documents::throw(Builtin::ArrayIndexOutOfBoundsException, l, c);
+            c.extend([End, LocalGet(count), ArrayNewDefault(shorts), LocalSet(result)]);
             image_op::begin(i, count, c);
             c.extend([LocalGet(result), cast(shorts), LocalGet(i)]);
             for offset in [12, 13] {

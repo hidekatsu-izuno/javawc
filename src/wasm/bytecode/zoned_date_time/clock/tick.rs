@@ -71,13 +71,8 @@ pub(super) fn millis<R: Read + Seek>(
         W::I64Eqz,
         W::If(BlockType::Empty),
     ]);
-    // Submillisecond ticks no longer divide by zero on Java 25.
-    if linker.classes.target_release() >= 25 {
-        code.extend([W::LocalGet(1), W::Return]);
-    } else {
-        let message = concat::word("/ by zero", linker);
-        throw_message(Builtin::ArithmeticException, message, linker, code);
-    }
+    // A submillisecond tick has no whole milliseconds to divide by.
+    code.extend([W::LocalGet(1), W::Return]);
     // floorMod for negative epoch times. The divisor is at most MAX_LONG / 1_000_000.
     code.extend([
         W::End,

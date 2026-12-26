@@ -1073,7 +1073,7 @@ impl Registry {
         owner: u32,
         target: &MethodRef,
         linker: &mut Linker<R>,
-        code: &mut Vec<W<'static>>,
+        code: Option<&mut Vec<W<'static>>>,
     ) -> Result<u32> {
         let kind = if target.name == "<init>" {
             Kind::Constructor
@@ -1089,8 +1089,10 @@ impl Registry {
             .find(|(_, (_, item))| item == target)
             .context("missing injection point declaration")?;
         let id = self.insert_member(owner, kind, position, access, declaration, linker)?;
-        let class = linker.builtin_instance(kind.builtin());
-        method_object(kind, class, id, linker.linked_member_factory(kind), code);
+        if let Some(code) = code {
+            let class = linker.builtin_instance(kind.builtin());
+            method_object(kind, class, id, linker.linked_member_factory(kind), code);
+        }
         Ok(id)
     }
 

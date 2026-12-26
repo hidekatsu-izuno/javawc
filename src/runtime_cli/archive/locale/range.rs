@@ -48,8 +48,7 @@ fn normalize<T>(
     release: i32,
 ) -> Result<(Array, i32)> {
     let range = String::from_utf16_lossy(&units(&mut caller, &input)?).to_lowercase();
-    // Java's comparisons intentionally allow a NaN constructor argument.
-    let (text, error) = if weight < 0.0 || weight > 1.0 {
+    let (text, error) = if !(0.0..=1.0).contains(&weight) {
         (format!("weight={}", weight_text(weight, release)), 1)
     } else if !valid(&range) {
         (format!("range={range}"), 1)
@@ -147,7 +146,7 @@ fn parse(
             let bits = unjw::java::floating::parse(text, true)
                 .ok_or_else(|| format!("weight=\"{raw}\" for language range \"{name}\""))?;
             let weight = f64::from_bits(bits);
-            if weight < 0.0 || weight > 1.0 {
+            if !(0.0..=1.0).contains(&weight) {
                 return Err(format!(
                     "weight={} for language range \"{name}\". It must be between 0.0 and 1.0.",
                     weight_text(weight, release)

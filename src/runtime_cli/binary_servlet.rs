@@ -3,6 +3,7 @@
 mod asynchronous;
 mod context_resources;
 mod cookies;
+mod compute;
 mod dispatch;
 mod error;
 mod multipart;
@@ -53,12 +54,84 @@ use super::{
     servlet_connection::{CloseConnection, SocketConnection},
     servlet_host::empty_response,
     servlet_path::RoutePath,
+    servlet_routing::Mappings,
     servlet_tls,
 };
 pub(super) use asynchronous::Pending;
 pub(super) use request_identity::ConnectionObject;
-pub(super) use static_files::StaticFastPath;
+use static_files::StaticFastPath;
 pub(super) use upgrade::Handshake;
+
+// Published after startup. Connection tasks never borrow the Store or
+// mutable deployment state while preparing another request.
+pub(super) struct Ingress {
+    context: String,
+    paths: Arc<Mappings<u8>>,
+    fast_static: Option<StaticFastPath>,
+}
+
+pub(super) enum Prepared {
+    Redirect,
+    Dispatch {
+        prefix_len: usize,
+        path: String,
+        index: Option<i32>,
+    },
+}
+
+impl Ingress {
+    pub(super) fn prepare<B>(
+        &self,
+        request: &Request<B>,
+    ) -> std::ops::ControlFlow<std::io::Result<Response<WasiBody>>, Prepared> {
+        use std::ops::ControlFlow::{Break, Continue};
+        if request
+            .extensions()
+            .get::<CloseConnection>()
+            .is_some_and(CloseConnection::requested)
+        {
+            return Break(Err(std::io::ErrorKind::ConnectionAborted.into()));
+        }
+        let raw = request.uri().path();
+        let normalized = RoutePath::from_target(request.uri().path_and_query());
+        let path = match &normalized {
+            RoutePath::Invalid => return Break(Ok(empty_response(StatusCode::BAD_REQUEST))),
+            RoutePath::RequestPath => raw,
+            RoutePath::Normalized(path) => path.as_str(),
+        };
+        let Some(prefix) = super::servlet_path::context_prefix(raw, &self.context) else {
+            return Break(Ok(empty_response(StatusCode::NOT_FOUND)));
+        };
+        let relative = if self.context.is_empty() {
+            path
+        } else if prefix == raw {
+            // Session URL rewriting belongs to the owner.
+            return Continue(Prepared::Redirect);
+        } else {
+            // A decoded or normalized path must remain inside this context.
+            let Some(relative) = path
+                .strip_prefix(self.context.as_str())
+                .filter(|p| p.starts_with('/'))
+            else {
+                return Break(Ok(empty_response(StatusCode::NOT_FOUND)));
+            };
+            relative
+        };
+        if let Some(response) = self
+            .fast_static
+            .as_ref()
+            .and_then(|s| s.try_serve(request, relative))
+        {
+            return Break(response);
+        }
+        let index = self.paths.select(relative.as_bytes());
+        Continue(Prepared::Dispatch {
+            prefix_len: prefix.len(),
+            path: relative.to_owned(),
+            index,
+        })
+    }
+}
 
 pub(super) enum Work {
     Async(Pending),
@@ -86,6 +159,8 @@ pub(super) fn section<'a>(bytes: &'a [u8], name: &str) -> Option<&'a [u8]> {
 pub(super) struct Deployment {
     store: Store<Host>,
     handle: TypedFunc<(i32, i64), ()>,
+    compute_exports: Option<compute::Exports>,
+    parked: Option<Exchange>,
     stop: TypedFunc<(), ()>,
     release_request_bean: Option<request_beans::Release>,
     expire_session: Option<sessions::Expire>,
@@ -99,6 +174,7 @@ pub(super) struct Deployment {
 }
 
 pub(super) struct Host {
+    compute: compute::Handoff,
     archive: archive::Runtime,
     exchange: Option<Exchange>,
     sessions: sessions::Sessions,
@@ -200,6 +276,7 @@ impl Host {
             default_dispatch,
         )?;
         let host = Host {
+            compute: compute::Handoff::default(),
             archive,
             exchange: None,
             sessions,
@@ -297,6 +374,7 @@ impl Deployment {
         let upgrade = upgrade::Exports::from_instance(&mut store, &instance)?;
         let start = instance.get_typed_func::<(), ()>(&mut store, abi::SERVLET_START)?;
         let handle = instance.get_typed_func(&mut store, abi::SERVLET_HANDLE)?;
+        let compute_exports = compute::Exports::load(instance, &mut store)?;
         let stop = instance.get_typed_func(&mut store, abi::SERVLET_STOP)?;
         let release_request_bean = instance
             .get_func(&mut store, abi::SERVLET_RELEASE_REQUEST_BEAN)
@@ -326,6 +404,8 @@ impl Deployment {
         Ok(Self {
             store,
             handle,
+            compute_exports,
+            parked: None,
             stop,
             release_request_bean,
             expire_session,
@@ -338,11 +418,22 @@ impl Deployment {
         })
     }
 
-    pub(super) fn static_fast_path(&mut self) -> Option<Arc<StaticFastPath>> {
-        StaticFastPath::from_host(self.store.data_mut()).map(Arc::new)
+    pub(super) fn ingress(&mut self) -> Ingress {
+        let host = self.store.data_mut();
+        Ingress {
+            context: host.routing.context_path.clone(),
+            paths: Arc::clone(&host.routing.paths),
+            fast_static: StaticFastPath::from_host(host),
+        }
     }
 
-    pub(super) fn handle<B>(&mut self, request: Request<B>, reply: ResponseSender) -> Option<Work>
+    pub(super) fn handle<B>(
+        &mut self,
+        request: Request<B>,
+        prepared: Prepared,
+        pair: bool,
+        reply: ResponseSender,
+    ) -> Option<Work>
     where
         B: Body<Data = Bytes> + Send + 'static,
         B::Error: Into<Error>,
@@ -358,7 +449,7 @@ impl Deployment {
             return None;
         }
         let mut reply = Some(reply);
-        match self.dispatch(request, &mut reply) {
+        match self.dispatch(request, prepared, pair, &mut reply) {
             Ok(pending) => pending,
             Err(status) => {
                 if let Some(reply) = reply {
@@ -372,47 +463,33 @@ impl Deployment {
     fn dispatch<B>(
         &mut self,
         mut request: Request<B>,
+        prepared: Prepared,
+        pair: bool,
         reply: &mut Option<ResponseSender>,
     ) -> std::result::Result<Option<Work>, StatusCode>
     where
         B: Body<Data = Bytes> + Send + 'static,
         B::Error: Into<Error>,
     {
-        let path = match RoutePath::from_target(request.uri().path_and_query()) {
-            RoutePath::Invalid => return Err(StatusCode::BAD_REQUEST),
-            RoutePath::RequestPath => request.uri().path().to_owned(),
-            RoutePath::Normalized(path) => path,
-        };
-        let host = self.store.data();
-        let context = &host.routing.context_path;
         let raw = request.uri().path();
-        let prefix =
-            super::servlet_path::context_prefix(raw, context).ok_or(StatusCode::NOT_FOUND)?;
-        let path = if context.is_empty() {
-            path
-        } else {
-            if prefix == raw {
-                let mut location = format!("{}/", host.routing.encoded_context);
-                host.sessions
-                    .append_redirect_id(request.headers(), raw, &mut location);
-                if let Some(query) = request.uri().query() {
-                    location.push('?');
-                    location.push_str(query);
-                }
-                let mut response = empty_response(StatusCode::FOUND);
-                response.headers_mut().insert(
-                    header::LOCATION,
-                    HeaderValue::from_str(&location).map_err(|_| StatusCode::BAD_REQUEST)?,
-                );
-                let _ = reply.take().expect("response sender").send(Ok(response));
-                return Ok(None);
+        let Prepared::Dispatch { prefix_len, path, index } = prepared else {
+            let host = self.store.data();
+            let mut location = format!("{}/", host.routing.encoded_context);
+            host.sessions
+                .append_redirect_id(request.headers(), raw, &mut location);
+            if let Some(query) = request.uri().query() {
+                location.push('?');
+                location.push_str(query);
             }
-            // The canonical path must also stay within this deployment.
-            path.strip_prefix(context)
-                .filter(|s| s.starts_with('/'))
-                .ok_or(StatusCode::NOT_FOUND)?
-                .to_owned()
+            let mut response = empty_response(StatusCode::FOUND);
+            response.headers_mut().insert(
+                header::LOCATION,
+                HeaderValue::from_str(&location).map_err(|_| StatusCode::BAD_REQUEST)?,
+            );
+            let _ = reply.take().expect("response sender").send(Ok(response));
+            return Ok(None);
         };
+        let prefix = &raw[..prefix_len];
         if let Err(error) = self.expire_sessions() {
             eprintln!("error expiring binary Servlet sessions: {error:#}");
             return Err(StatusCode::INTERNAL_SERVER_ERROR);
@@ -420,7 +497,7 @@ impl Deployment {
         let host = self.store.data_mut();
         let routing = &host.routing;
         let secures_missing = routing.secures_missing_resource(&path);
-        let (servlet, pattern, mapped) = match routing.select(&path, abi::DISPATCH_REQUEST) {
+        let (servlet, pattern, mapped) = match routing.select_indexed(&path, abi::DISPATCH_REQUEST, index) {
             Some(route) => route,
             None if secures_missing || routing.error_page(404).is_some() => {
                 (-1, "/", std::borrow::Cow::Borrowed(path.as_str()))
@@ -508,7 +585,24 @@ impl Deployment {
         self.store.data_mut().exchange = Some(exchange);
         let _java = self.store.data().archive.enter_java();
         let selected = if denied { -1 } else { servlet };
-        let result = self.handle.call(&mut self.store, (selected, token));
+        let result = if pair && self.compute_exports.is_some() && self.parked.is_none() {
+            match self.drive_compute(selected, token, false) {
+                Ok(1) => {
+                    self.parked = self.store.data_mut().exchange.take();
+                    if *super::compute::TRACE {
+                        eprintln!("unjw servlet compute=park token={token}");
+                    }
+                    return Ok(None);
+                }
+                result => result.map(|_| ()),
+            }
+        } else {
+            self.handle.call(&mut self.store, (selected, token))
+        };
+        Ok(self.finish_dispatch(token, result))
+    }
+
+    fn finish_dispatch(&mut self, token: i64, result: wasmtime::Result<()>) -> Option<Work> {
         let java_failure = result
             .as_ref()
             .is_err_and(|error| error.is::<wasmtime::ThrownException>());
@@ -531,7 +625,7 @@ impl Deployment {
             .expect("active Servlet exchange");
         if result.is_ok() && exchange.async_cycle.is_some() {
             exchange.arm_async_timeout();
-            return Ok(Some(Work::Async(self.park(exchange))));
+            return Some(Work::Async(self.park(exchange)));
         }
         self.store.data_mut().sessions.finish(&exchange.session);
         if let Err(error) = &result {
@@ -543,12 +637,12 @@ impl Deployment {
             && (java_failure || exchange.committed_error_close.is_some())
         {
             exchange.finish_committed_error();
-            return Ok(None);
+            return None;
         }
         if java_failure && !exchange.committed {
             exchange.report_uncaught_exception();
         }
-        Ok(upgrade::finish_http(exchange, result.is_ok()).map(Work::Upgrade))
+        upgrade::finish_http(exchange, result.is_ok()).map(Work::Upgrade)
     }
 
     fn active_exchange(&mut self) -> &mut Exchange {
@@ -1124,6 +1218,7 @@ impl RequestBody {
 }
 
 fn link(linker: &mut Linker<Host>) -> wasmtime::Result<()> {
+    compute::link(linker)?;
     parameters::link(linker)?;
     request_headers::link(linker)?;
     request_origin::link(linker)?;

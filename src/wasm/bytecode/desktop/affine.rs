@@ -139,12 +139,24 @@ impl Method {
                 ] {
                     code.push(literal(separator, linker));
                     field(class, index, 0, code);
+                    // Beyond this magnitude even one ulp exceeds the
+                    // rounding precision. Scaling up could overflow.
+                    code.extend([
+                        W::F64Abs,
+                        W::F64Const(16.0.into()),
+                        W::F64Ge,
+                        W::If(BlockType::Result(ValType::F64)),
+                    ]);
+                    field(class, index, 0, code);
+                    code.push(W::Else);
+                    field(class, index, 0, code);
                     code.extend([
                         W::F64Const(1e15.into()),
                         W::F64Mul,
                         W::F64Nearest,
                         W::F64Const(1e15.into()),
                         W::F64Div,
+                        W::End,
                         W::Call(number),
                     ]);
                 }

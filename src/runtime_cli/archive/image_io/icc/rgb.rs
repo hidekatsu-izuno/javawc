@@ -1,5 +1,12 @@
-//! ICC.1:2022 matrix/TRC input profiles. Both matrices use the same XYZ
-//! connection space. Derive the destination from the bundled sRGB profile.
+//! ICC.1:2022 RGB matrix/TRC and AToB input profiles. LUT profiles
+//! may use Lab or XYZ. Matrix profiles use XYZ connection space.
+mod lut;
+pub(in crate::runtime_cli::archive::image_io) use lut::Lut;
+mod mab;
+pub(super) use mab::normalize_curves;
+pub(in crate::runtime_cli::archive::image_io) use mab::Pipeline as Mab;
+mod mpet;
+pub(in crate::runtime_cli::archive::image_io) use mpet::Pipeline as Mpet;
 use super::{Entry, PROFILES, directory, word};
 
 type Matrix = [[f32; 3]; 3];
@@ -7,6 +14,9 @@ type Curves = [[f32; 256]; 3];
 
 pub(in crate::runtime_cli::archive::image_io) enum Transform {
     Linear,
+    Lut(Box<lut::Lut>),
+    Mab(Box<mab::Pipeline>),
+    Mpet(Box<mpet::Pipeline>),
     Independent(Box<[[u8; 256]; 3]>),
     Matrix(Matrix, Box<Curves>),
 }
@@ -15,51 +25,77 @@ fn fixed(data: &[u8], offset: usize) -> Option<f32> {
     Some(i32::from_be_bytes(data.get(offset..offset + 4)?.try_into().ok()?) as f32 / 65536.)
 }
 
-fn curve(data: &[u8]) -> Option<[f32; 256]> {
-    let mut table = [0.; 256];
+const PARAMETERS: [usize; 5] = [1, 3, 4, 5, 7];
+
+// ICC parametricCurveType. Decode fixed-point coefficients once per
+// profile. JPEG samples only the forward direction; BMP also needs setRGB.
+pub(in crate::runtime_cli::archive::image_io) struct Parametric {
+    kind: usize,
+    params: [f32; 7],
+}
+
+impl Parametric {
+    pub(in crate::runtime_cli::archive::image_io) fn parse(data: &[u8]) -> Option<Self> {
+        if !data.starts_with(b"para") { return None; }
+        let kind = u16::from_be_bytes(data.get(8..10)?.try_into().ok()?) as usize;
+        let count = *PARAMETERS.get(kind)?;
+        let mut params = [0., 1., 0., 0., 0., 0., 0.];
+        for (i, slot) in params[..count].iter_mut().enumerate() {
+            *slot = fixed(data, 12 + 4 * i)?;
+        }
+        if params[0] <= 0. || (kind < 3 && params[1] == 0.) { return None; }
+        Some(Self { kind, params })
+    }
+
+    pub(in crate::runtime_cli::archive::image_io) fn apply(&self, x: f32, reverse: bool) -> Option<f32> {
+        let [g, a, b, c, d, e, f] = self.params;
+        let y = if reverse {
+            if a <= 0. { return None; }
+            if self.kind < 3 {
+                ((x - c).max(0.).powf(1. / g) - b) / a
+            } else if x < c * d + f {
+                if c > 0. { (x - f) / c } else { 0. }
+            } else {
+                ((x - e).max(0.).powf(1. / g) - b) / a
+            }
+        } else if self.kind < 3 {
+            (a * x + b).max(0.).powf(g) + c
+        } else if x >= d {
+            (a * x + b).powf(g) + e
+        } else {
+            c * x + f
+        };
+        y.is_finite().then_some(y)
+    }
+}
+
+fn curve<const N: usize>(data: &[u8]) -> Option<[f32; N]> {
+    let mut table = [0.; N];
     match data.get(..4)? {
         b"curv" => {
             let n = word(data, 8)?;
             let values = data.get(12..)?.get(..n.checked_mul(2)?)?;
             let value = |i: usize| u16::from_be_bytes([values[i * 2], values[i * 2 + 1]]) as f32;
             for (i, sample) in table.iter_mut().enumerate() {
-                let x = i as f32 / 255.;
+                let x = i as f32 / (N - 1) as f32;
                 *sample = match n {
                     0 => x,
                     1 => x.powf(value(0) / 256.),
                     _ => {
-                        let pos = i * (n - 1);
-                        let lo = pos / 255;
+                        let pos = i as u64 * (n - 1) as u64;
+                        let steps = (N - 1) as u64;
+                        let lo = (pos / steps) as usize;
                         let a = value(lo);
                         let b = value((lo + 1).min(n - 1));
-                        (a + (b - a) * ((pos % 255) as f32 / 255.)) / 65535.
+                        (a + (b - a) * ((pos % steps) as f32 / steps as f32)) / 65535.
                     }
                 };
             }
         }
         b"para" => {
-            let typ = u16::from_be_bytes(data.get(8..10)?.try_into().ok()?) as usize;
-            let count = *[1, 3, 4, 5, 7].get(typ)?;
-            let mut params = [0., 1., 0., 0., 0., 0., 0.];
-            for (i, slot) in params[..count].iter_mut().enumerate() {
-                *slot = fixed(data, 12 + 4 * i)?;
-            }
-            let [g, a, b, c, d, e, f] = params;
-            if g <= 0. || (typ < 3 && a == 0.) {
-                return None;
-            }
+            let formula = Parametric::parse(data)?;
             for (i, sample) in table.iter_mut().enumerate() {
-                let x = i as f32 / 255.;
-                *sample = if typ < 3 {
-                    (a * x + b).max(0.).powf(g) + c
-                } else if x >= d {
-                    (a * x + b).powf(g) + e
-                } else {
-                    c * x + f
-                };
-                if !sample.is_finite() {
-                    return None;
-                }
+                *sample = formula.apply(i as f32 / (N - 1) as f32, false)?;
             }
         }
         _ => return None,
@@ -101,34 +137,73 @@ fn encode(x: f32) -> u8 {
 }
 
 impl Transform {
-    pub(in crate::runtime_cli::archive::image_io) fn from_profile(data: &[u8]) -> Option<Self> {
+    pub(in crate::runtime_cli::archive::image_io) fn from_profile(
+        data: &[u8],
+    ) -> Result<Option<Self>, ()> {
         // Common profiles need neither curve resampling nor a heap table.
         if data == PROFILES[0] {
-            return None;
+            return Ok(None);
         }
         if data == PROFILES[4] {
-            return Some(Self::Linear);
+            return Ok(Some(Self::Linear));
         }
-        if data.get(16..24)? != b"RGB XYZ " {
-            return None;
+        if data.get(16..20) != Some(b"RGB ") {
+            return Ok(None);
         }
-        let tags = directory(data)?;
+        let lab = match data.get(20..24) {
+            Some(b"Lab ") => true,
+            Some(b"XYZ ") => false,
+            _ => return Ok(None),
+        };
+        let Some(tags) = directory(data) else {
+            return Ok(None);
+        };
+        let floating = tag(&tags, b"D2B0");
+        if let Some(bytes) = floating.or_else(|| tag(&tags, b"A2B0")) {
+            // JPEGImageReader tests the reverse path when accepting an ICC profile.
+            if tag(&tags, b"B2A0").is_none()
+                && tag(&tags, b"B2D0").is_none()
+                && (lab
+                    || primaries(&tags).is_none()
+                    || [b"rTRC", b"gTRC", b"bTRC"]
+                        .iter()
+                        .any(|sig| tag(&tags, sig).is_none()))
+            {
+                return Ok(None);
+            }
+            if floating.is_some() {
+                return Ok(mpet::Pipeline::read(bytes, lab)?.map(|v| Self::Mpet(Box::new(v))));
+            }
+            if bytes.starts_with(b"mAB ") {
+                return mab::Pipeline::read(bytes, lab)
+                    .map(|v| Some(Self::Mab(Box::new(v.owned()))))
+                    .ok_or(());
+            }
+            return lut::Lut::read(&tags, lab)
+                .map(|v| Some(Self::Lut(Box::new(v))))
+                .ok_or(());
+        }
         // LUT-based profiles can carry fallback matrix tags. Their A-to-B
         // table has priority and cannot be replaced by the fallback matrix.
-        if tags
-            .iter()
-            .any(|(sig, _)| matches!(&sig[..3], b"A2B" | b"D2B"))
+        if lab
+            || tags
+                .iter()
+                .any(|(sig, _)| matches!(&sig[..3], b"A2B" | b"D2B"))
         {
-            return None;
+            return Ok(None);
         }
-        let source = primaries(&tags)?;
+        Ok(Self::matrix(&tags))
+    }
+
+    fn matrix(tags: &[Entry<'_>]) -> Option<Self> {
+        let source = primaries(tags)?;
         static DEST: std::sync::LazyLock<Matrix> = std::sync::LazyLock::new(|| {
             primaries(&directory(PROFILES[0]).expect("sRGB directory")).expect("sRGB primaries")
         });
-        let channels = [
-            curve(tag(&tags, b"rTRC")?)?,
-            curve(tag(&tags, b"gTRC")?)?,
-            curve(tag(&tags, b"bTRC")?)?,
+        let channels: Curves = [
+            curve(tag(tags, b"rTRC")?)?,
+            curve(tag(tags, b"gTRC")?)?,
+            curve(tag(tags, b"bTRC")?)?,
         ];
         // The JDK's linear RGB and sRGB colorants differ by a few fixed-point
         // units. Use the byte lookup path for these equivalent primaries.
@@ -154,6 +229,9 @@ impl Transform {
 
     pub(in crate::runtime_cli::archive::image_io) fn apply(&self, bytes: &mut [u8]) {
         match self {
+            Self::Lut(table) => table.apply(bytes),
+            Self::Mab(table) => table.apply(bytes),
+            Self::Mpet(table) => table.apply(bytes),
             Self::Linear => {
                 static TABLE: std::sync::LazyLock<[u8; 256]> =
                     std::sync::LazyLock::new(|| std::array::from_fn(|i| encode(i as f32 / 255.)));

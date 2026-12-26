@@ -566,6 +566,7 @@ pub(in crate::wasm) struct BinaryRegistration {
 }
 
 pub(in crate::wasm) struct BinaryDeployment {
+    pub session_store: bool,
     pub distributable: bool,
     pub servlets: Vec<BinaryRegistration>,
     pub annotated_servlets: Vec<String>,
@@ -783,7 +784,13 @@ pub(in crate::wasm) fn binary_registrations<R: Read + Seek>(
             ErrorMatch::Exception(class) => exception_pages.push((class, location)),
         }
     }
+    let session_store = archive.session_store.take();
+    if let Some(option) = &session_store {
+        archive.add_session_store(option).map_err(|error| invalid(error.to_string()))?;
+        settings.listeners.insert(0, crate::java::binary_archive::session_store::LISTENER.replace('/', "."));
+    }
     Ok(BinaryDeployment {
+        session_store: session_store.is_some(),
         distributable: settings.distributable,
         servlets: settings.servlets.into_iter().map(registration).collect(),
         annotated_servlets,

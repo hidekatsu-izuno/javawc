@@ -171,7 +171,7 @@ pub(in crate::wasm::bytecode) fn dispose<R: Read + Seek>(
         owner,
         target,
         generic.as_deref(),
-        &generics::Bindings::default(),
+        ArgumentScope::Injection(&generics::Bindings::default()),
         None,
         &[],
         linker,

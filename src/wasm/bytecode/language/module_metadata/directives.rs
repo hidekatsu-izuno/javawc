@@ -564,7 +564,8 @@ fn hash_directive<R: Read + Seek>(
             W::Else,
         ]);
         field(class, VERSION, 0, c);
-        c.extend([W::Call(str_hash), W::End, W::I32Add]);
+        super::version::hash(l, c)?;
+        c.extend([W::End, W::I32Add]);
     } else {
         let (name, desc) = if kind == Provides {
             ("providers", "()Ljava/util/List;")

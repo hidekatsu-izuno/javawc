@@ -5,6 +5,8 @@ cd "$(dirname "$0")/.."
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 cli=target/debug/unjw
+default_home="$work/xdg/unjw"
+if [[ $(uname) == Darwin ]]; then default_home="$work/home/Library/Application Support/unjw"; fi
 probe=JaxpPropertiesProbe
 key=javax.xml.accessExternalStylesheet
 if [[ ${1-} == --schema ]]; then
@@ -72,7 +74,7 @@ for java in "$@"; do
         if [[ $mode == missing ]]; then
             cp "$work/reference" "$work/missing"
         elif [[ $mode == configured ]]; then
-            "$cli" run --allow-dir "$guest::/home/unjw/.config/unjw" "$work/probe.wasm" >"$work/result"
+            HOME="$work/home" XDG_CONFIG_HOME="$work/xdg" "$cli" run --allow-dir "$guest::$default_home" "$work/probe.wasm" >"$work/result"
             diff -u "$work/reference" "$work/result"
             "$cli" run --allow-dir "" "-Djava.home=$guest" "$work/probe.wasm" >"$work/result"
             diff -u "$work/missing" "$work/result"

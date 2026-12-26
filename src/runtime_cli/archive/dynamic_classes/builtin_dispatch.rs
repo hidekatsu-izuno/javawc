@@ -252,6 +252,14 @@ pub(super) fn bind<'m, T: 'static>(
             {
                 return Ok(());
             }
+            // Runtime proxies must call application handlers in their
+            // original image, including when the receiver is shared.
+            if call.dispatch.name == "invoke"
+                && call.dispatch.descriptor == "(Ljava/lang/Object;Ljava/lang/reflect/Method;[Ljava/lang/Object;)Ljava/lang/Object;"
+                && array_classes::call_registered_proxy(&mut caller, state, object, args, results)?
+            {
+                return Ok(());
+            }
             if application {
                 let receiver = object
                     .rooted_struct(&mut caller)?
@@ -279,9 +287,6 @@ pub(super) fn bind<'m, T: 'static>(
                 && call.dispatch.name == "invoke"
                 && call.dispatch.descriptor == "(Ljava/lang/Object;Ljava/lang/reflect/Method;[Ljava/lang/Object;)Ljava/lang/Object;"
             {
-                if array_classes::call_registered_proxy(&mut caller, state, object, args, results)? {
-                    return Ok(());
-                }
                 wasmtime::bail!("missing proxy origin");
             }
             if let Some(owner) = Owner::of(&class)

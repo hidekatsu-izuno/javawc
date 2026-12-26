@@ -1419,9 +1419,27 @@ pub(in crate::wasm::bytecode) fn emit_alloc(
     grow_fn: u32,
 ) -> (Signature, Body) {
     let params: Vec<Value> = layout.fields.iter().map(|f| f.kind.value_kind()).collect();
-    let ptr = params.len() as u32;
+    let mut code = Vec::new();
+    allocation(layout, ptr_global, cap_global, grow_fn, 0, &mut code);
+    code.push(W::End);
+    let sig = Signature {
+        params,
+        result: Some(Value::Ref(OBJECT)),
+    };
+    (sig, Body::new([ValType::I32, ValType::I32], code))
+}
+
+fn allocation(
+    layout: &ClassLayout,
+    ptr_global: u32,
+    cap_global: u32,
+    grow_fn: u32,
+    base: u32,
+    code: &mut Instructions,
+) {
+    let ptr = base + layout.fields.len() as u32;
     let next = ptr + 1;
-    let mut code = vec![
+    code.extend([
         W::GlobalGet(ptr_global),
         W::LocalTee(ptr),
         W::I32Const(layout.size as i32),
@@ -1435,18 +1453,72 @@ pub(in crate::wasm::bytecode) fn emit_alloc(
         W::End,
         W::LocalGet(next),
         W::GlobalSet(ptr_global),
-    ];
+    ]);
     for (idx, field) in layout.fields.iter().enumerate() {
-        let param_local = idx as u32;
+        let param_local = base + idx as u32;
         code.push(W::LocalGet(ptr));
-        emit_field_store_value(param_local, field, &mut code);
+        emit_field_store_value(param_local, field, code);
     }
-    code.extend([W::LocalGet(ptr), W::RefI31, W::End]);
-    let sig = Signature {
-        params,
-        result: Some(Value::Ref(OBJECT)),
-    };
-    (sig, Body::new([ValType::I32, ValType::I32], code))
+    code.extend([W::LocalGet(ptr), W::RefI31]);
+}
+
+// Expand only synthetic allocation calls, after the bytecode-indexed rewrites.
+// Keep the uncommon memory growth and OOM path out of line. Bound code growth
+// even for a method containing hundreds of allocation sites.
+pub(super) fn inline_allocations<R: Read + Seek>(
+    link: &mut Linker<R>,
+    locals: &mut Locals,
+    code: &mut Instructions,
+    entry: &mut usize,
+    loops: &mut [usize],
+    lines: &mut [(usize, i32)],
+    catches: &mut [usize],
+) {
+    if link.arena_plan_is_empty() {
+        return;
+    }
+    let mut sites = Vec::new();
+    for (pc, op) in code.iter().enumerate() {
+        if let W::Call(function) = op
+            && let Some(class) = link.small_allocator(*function)
+        {
+            sites.push((pc, class));
+            if sites.len() == 8 {
+                break;
+            }
+        }
+    }
+    if sites.is_empty() {
+        return;
+    }
+    let ptr = link.arena_ptr_global();
+    let cap = link.arena_cap_global();
+    let grow = link.arena_grow_fn();
+    for (pc, class) in sites.into_iter().rev() {
+        let layout = link.arena_class(class).unwrap();
+        let base = locals.params + locals.extra.len() as u32;
+        locals
+            .extra
+            .extend(layout.fields.iter().map(|f| f.kind.value_kind().wasm()));
+        locals.extra.extend([ValType::I32, ValType::I32]);
+        // All arguments have already been evaluated in Java order.
+        let mut body: Instructions = (0..layout.fields.len() as u32)
+            .rev()
+            .map(|i| W::LocalSet(base + i))
+            .collect();
+        allocation(layout, ptr, cap, grow, base, &mut body);
+        for offset in std::iter::once(&mut *entry)
+            .chain(loops.iter_mut())
+            .chain(lines.iter_mut().map(|l| &mut l.0))
+            .chain(catches.iter_mut())
+        {
+            if *offset > pc {
+                *offset += body.len() - 1;
+            }
+        }
+        code.splice(pc..=pc, body);
+        trace_optimization("arena-alloc");
+    }
 }
 
 fn emit_field_store_value(val_local: u32, field: &FieldLayout, code: &mut Vec<W<'static>>) {

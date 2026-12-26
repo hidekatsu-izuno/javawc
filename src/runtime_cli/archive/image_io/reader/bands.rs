@@ -141,8 +141,9 @@ impl Mapping {
     }
 
     pub fn gray_input(&mut self, kind: i32) {
-        self.input = png_bands::channels(kind).len().max(1);
-        self.depth = if kind == 11 {
+        let layout = png_bands::wide_channels(kind).unwrap_or_else(|| png_bands::channels(kind));
+        self.input = layout.len().max(1);
+        self.depth = if layout.first().is_some_and(|&(_, max)| max == 65535) {
             png::BitDepth::Sixteen
         } else {
             png::BitDepth::Eight
@@ -161,7 +162,7 @@ impl Mapping {
         if n != count || count == 0 {
             return Err(-2);
         }
-        let layout = png_bands::channels(kind);
+        let layout = png_bands::wide_channels(kind).unwrap_or_else(|| png_bands::channels(kind));
         let mut output = [(0, 0); 4];
         for i in 0..count {
             output[i] = *layout.get(dest[i]).ok_or(-4)?;
@@ -186,7 +187,7 @@ impl Mapping {
         legacy: bool,
     ) -> Result<Self, i32> {
         let input = info.color_type.samples();
-        let layout = png_bands::channels(kind);
+        let layout = png_bands::wide_channels(kind).unwrap_or_else(|| png_bands::channels(kind));
         let depth = info.bit_depth;
         let mut key = None;
         if !legacy
@@ -240,8 +241,12 @@ impl Mapping {
     }
 
     pub fn transfer(&self, row: &[u8], x: usize, old: i32) -> i32 {
+        self.transfer_bits(row, x, old as u32 as u64) as i32
+    }
+
+    pub fn transfer_bits(&self, row: &[u8], x: usize, old: u64) -> u64 {
         let max = (1u32 << (self.depth as u8)) - 1;
-        let mut result = old as u32;
+        let mut result = old;
         let mut transparent = self.key.is_some();
         for i in 0..self.count {
             let (shift, mask) = self.output[i];
@@ -269,8 +274,8 @@ impl Mapping {
                 }
                 value
             };
-            result = (result & !(mask << shift)) | ((value & mask) << shift);
+            result = (result & !(u64::from(mask) << shift)) | (u64::from(value & mask) << shift);
         }
-        result as i32
+        result
     }
 }

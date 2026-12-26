@@ -3,6 +3,30 @@
 pub mod tls_algorithms;
 pub mod numeric;
 
+pub const MATRIX_MIN: u32 = 128;
+
+pub mod parallel_int {
+    // A postfix expression packed into sixteen nibbles, low nibble first.
+    pub mod range {
+        pub const INDEX:u64=1;
+        pub const FIRST:u64=2;
+        pub const LAST:u64=5;
+        pub const ADD:u64=6;
+        pub const SUB:u64=7;
+        pub const MUL:u64=8;
+        pub const AND:u64=9;
+        pub const OR:u64=10;
+        pub const XOR:u64=11;
+        pub const SHL:u64=12;
+        pub const SHR:u64=13;
+        pub const USHR:u64=14;
+    }
+    pub const GRAIN: usize = 1 << 18;
+    pub const ADD: i32 = 0;
+    pub const SUB: i32 = 1;
+    pub const MUL: i32 = 2;
+}
+
 pub mod rmi {
     // Only used by RmiRegistryCall. The flag describes the bound reference,
     // independent of the connection used to send the registry update.
@@ -95,6 +119,12 @@ pub mod image_storage {
     // TIFF grayscale with an unspecified extra sample or associated alpha.
     pub const GRAY_AUX8: i32 = 27;
     pub const GRAY_ALPHA_PRE8: i32 = 28;
+    // Two consecutive int words per pixel, each holding two unsigned shorts.
+    // Word 0 stores R then G, word 1 stores B then optional A (low half first).
+    pub const RGB16: i32 = 29;
+    pub const RGBA16: i32 = 30;
+    pub const GRAY_AUX16: i32 = 31;
+    pub const GRAY_ALPHA_PRE16: i32 = 32;
     // Only for reads into an existing destination. Eight trailing row
     // masks select the pixels to update in the repeating Adam7 grid.
     pub const SPARSE_RGB:i32=256;
@@ -103,6 +133,7 @@ pub mod image_storage {
     pub const BANDS_WRITTEN: i32 = 258;
     // Returned in the image kind, or the width alongside a null reader handle.
     pub const PROFILE_EOF: i32 = -6;
+    pub const PROFILE_CONVERSION_ERROR: i32 = -7;
     pub const BAND_OPTIONS: usize = 28;
     // ImageReaderFrame selector. Low bytes hold depth, color type and interlace.
     pub const PNG_HEADER: i32 = 5;
@@ -119,6 +150,11 @@ pub mod image_storage {
     pub const BMP_LAYOUT: i32 = 1 << 24;
     // Low byte contains the internal RGB, RGBA or associated RGBA kind.
     pub const TIFF_LAYOUT: i32 = 1 << 25;
+    // Decoder result only. Keep the raster format and attach the profile
+    // to the ColorModel so direct Raster reads retain the source samples.
+    pub const BMP_LINEAR: i32 = 1 << 26;
+    // Profiles without matrix colorants expose ICC_Profile, not ICC_ProfileRGB.
+    pub const BMP_LUT: i32 = 1 << 27;
     // Header words before the ARGB entries of a custom IndexColorModel.
     pub const PALETTE_TRANSPARENCY: i32 = 0;
     pub const PALETTE_TRANSPARENT: i32 = 1;
@@ -485,6 +521,8 @@ pub const COMMAND_SECTION: &str = "unjw-archive-command";
 pub const MODULE_COMMAND_PREFIX: &[u8] = b"JWM1";
 pub const SERVLET_SECTION: &str = "unjw-archive-servlet";
 pub const SERVLET_START: &str = "unjw-servlet-start";
+pub const SERVLET_COMPUTE: &str = "unjw-servlet-compute";
+pub const SERVLET_LEAVE: &str = "unjw-servlet-leave";
 pub const SERVLET_HANDLE: &str = "unjw-servlet-handle";
 pub const SERVLET_RELEASE_REQUEST_BEAN: &str = "unjw-servlet-release-request-bean";
 pub const SERVLET_STOP: &str = "unjw-servlet-stop";
@@ -2301,6 +2339,7 @@ mod import_table {
         ModuleDescriptorNames => "module-descriptor-names" : [EXTERN_REF, I32, ARRAY_REF, STRUCT_REF, ARRAY_REF] -> [ARRAY_REF],
         ModuleDescriptorDirectives => "module-descriptor-directives" : [EXTERN_REF, I32, ARRAY_REF, STRUCT_REF, ARRAY_REF, STRUCT_REF] -> [ARRAY_REF],
         IsModuleVersion => "is-module-version" : [ARRAY_REF] -> [I32],
+        HashModuleVersion => "hash-module-version" : [ARRAY_REF] -> [I32],
         CompareModuleVersions => "compare-module-versions" : [NULLABLE_ARRAY, NULLABLE_ARRAY] -> [I32],
         AccessFlagQuery => "access-flag-query" : [I32, I32, I32, I32, I32] -> [I32],
         CommandLineTokens => "command-line-tokens" : [ARRAY_REF, ARRAY_REF, STRUCT_REF] -> [NULLABLE_ARRAY],
@@ -2519,6 +2558,7 @@ mod import_table {
         LocaleTimeZone => "locale-time-zone" : [STRUCT_REF, ARRAY_REF, I32] -> [NULLABLE_ARRAY],
         LocaleExtensionValue => "locale-extension-value" : [STRUCT_REF, ARRAY_REF, I32] -> [NULLABLE_ARRAY, I32],
         LocaleExtensionKeys => "locale-extension-keys" : [STRUCT_REF] -> [I32],
+        LocaleExtensionKeyMask => "locale-extension-key-mask" : [STRUCT_REF] -> [I64],
         LocaleUnicodeNames => "locale-unicode-names" : [STRUCT_REF, I32, ARRAY_REF, ARRAY_REF, STRUCT_REF] -> [ARRAY_REF],
         LocaleRangeNew => "locale-range-new" : [ARRAY_REF, F64, I32] -> [ARRAY_REF, I32],
         LocaleRangeParse => "locale-range-parse" : [ARRAY_REF, STRUCT_REF, STRUCT_REF, ARRAY_REF, I32] -> [ARRAY_REF, NULLABLE_ARRAY],
@@ -2639,6 +2679,18 @@ mod import_table {
         ComparePrimitiveArrays => "compare-primitive-arrays" : [ARRAY_REF, I32, ARRAY_REF, I32, I32, I32, I32] -> [I32],
         HashPrimitiveArray => "hash-primitive-array" : [ARRAY_REF, I32] -> [I32],
         SearchChars => "search-chars" : [ARRAY_REF, I32, I32, NULLABLE_ARRAY, I32, I32, I32] -> [I32],
+        ParallelIntArray => "parallel-int-array" : [ARRAY_REF, I32, ARRAY_REF, I32, ARRAY_REF, I32, I32, I32] -> [I32],
+        ParallelIntDot => "parallel-int-dot" : [ARRAY_REF, ARRAY_REF, I32] -> [I32, I32],
+        ParallelIntSum => "parallel-int-sum" : [ARRAY_REF, I32] -> [I32, I32],
+        ParallelIntMap => "parallel-int-map" : [ARRAY_REF, ARRAY_REF, I32, I32, I32] -> [I32],
+        ParallelMatrix => "parallel-matrix" : [ARRAY_REF, ARRAY_REF, ARRAY_REF, I32] -> [I32],
+        TimedIntRange => "int-range-timed" : [I64, I32, I32, I32, I32, I32] -> [I32, I32],
+        TimedParallelIntArray => "parallel-int-array-timed" : [ARRAY_REF, I32, ARRAY_REF, I32, ARRAY_REF, I32, I32, I32] -> [I32],
+        TimedParallelIntDot => "parallel-int-dot-timed" : [ARRAY_REF, ARRAY_REF, I32] -> [I32, I32],
+        TimedParallelIntSum => "parallel-int-sum-timed" : [ARRAY_REF, I32] -> [I32, I32],
+        TimedParallelIntMap => "parallel-int-map-timed" : [ARRAY_REF, ARRAY_REF, I32, I32, I32] -> [I32],
+        TimedParallelMatrix => "parallel-matrix-timed" : [ARRAY_REF, ARRAY_REF, ARRAY_REF, I32] -> [I32],
+        ComputeFinish => "compute-finish" : [I32] -> [],
         StageArrayToMemory => "stage-array-to-memory" : [ARRAY_REF, I32, I32, I32, I32] -> [],
         StageArrayFromMemory => "stage-array-from-memory" : [ARRAY_REF, I32, I32, I32, I32] -> [],
         EncodeObjectArrayBlock => "encode-object-array-block" : [ARRAY_REF, I32, I32, ARRAY_REF] -> [],
@@ -2972,6 +3024,8 @@ mod import_table {
         ImageIccEdit => "image-icc-edit" : [ARRAY_REF, I32, ARRAY_REF] -> [NULLABLE_ARRAY],
         ImageIccIdentify => "image-icc-identify" : [ARRAY_REF] -> [I32],
         ImageIccColor => "image-icc-color" : [NULLABLE_ARRAY, I32, I32, I32, F32, F32, F32] -> [F32, F32, F32, I32],
+        ImageBmpProfile => "image-bmp-profile" : [ARRAY_REF, ARRAY_REF] -> [ARRAY_REF, EXTERN_REF],
+        ImageBmpPixel => "image-bmp-pixel" : [I32, I32, I32, EXTERN] -> [I32],
         ImageConvertPixel => "image-convert-pixel" : [I32, I32, I32] -> [I32],
         ImageCmyk => "image-cmyk" : [I32, I32] -> [I32],
         ImageEncode => "image-encode-palette" : [ARRAY_REF, ARRAY_REF, I32, I32, I32, I32, NULLABLE_ARRAY, ARRAY_REF, NULLABLE_ARRAY] -> [ARRAY_REF, I32],
@@ -3246,6 +3300,9 @@ mod import_table {
         X500Equal => "x500-equal" : [EXTERN_REF, EXTERN_REF] -> [I32],
         X500Hash => "x500-hash" : [EXTERN_REF] -> [I32],
         SocketAlpn => "socket-alpn" : [EXTERN_REF, ARRAY_REF] -> [NULLABLE_ARRAY],
+        ServletRange => "servlet-range" : [I64, I32, I32, I32, I32, I32] -> [I32],
+        ServletReduce => "servlet-reduce" : [ARRAY_REF, NULLABLE_ARRAY, I32] -> [I32],
+        ServletSubtotal => "servlet-subtotal" : [] -> [I32],
         ServletText => "servlet-text" : [I64, I32, NULLABLE_ARRAY, ARRAY_REF] -> [NULLABLE_ARRAY],
         RestResponseMedia => "rest-response-media" : [ARRAY_REF, ARRAY_REF] -> [NULLABLE_ARRAY],
         RestResourceIndex => "rest-resource-index" : [ARRAY_REF, ARRAY_REF, ARRAY_REF] -> [I32],
@@ -3353,6 +3410,7 @@ mod import_table {
         ServletAsyncListen => "servlet-async-listen" : [I64, I64, EQ, EQ, EQ, I32] -> [I32],
         ServletUpgrade => "servlet-upgrade" : [I64, I32, EQ] -> [I32],
         ServletGetSession => "servlet-get-session" : [I64] -> [NULLABLE_STRUCT],
+        ServletRestoreSession => "servlet-restore-session" : [I64, STRUCT_REF, ARRAY_REF, I64, I64, I32] -> [I32],
         ServletNewSession => "servlet-new-session" : [I64, STRUCT_REF, ARRAY_REF] -> [I32],
         ServletSessionText => "servlet-session-text" : [I64, I32, ARRAY_REF] -> [NULLABLE_ARRAY],
         ServletSessionState => "servlet-session-state" : [I64, I32, I32] -> [I64],
@@ -4406,7 +4464,7 @@ mod tests {
 
     #[test]
     fn import_table_names_are_unique_and_signatures_valid() {
-        assert_eq!(Import::ALL.len(), 1642);
+        assert_eq!(Import::ALL.len(), 1668);
         let mut seen = HashSet::with_capacity(Import::ALL.len());
         for &import in Import::ALL {
             let name = import.name();

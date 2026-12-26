@@ -74,6 +74,14 @@ impl<R: Read + Seek> Linker<R> {
         &mut self,
         queries: Vec<(String, bool, Vec<String>)>,
     ) -> Result<BTreeMap<String, Vec<usize>>> {
+        self.annotated_candidates(queries, false)
+    }
+
+    pub(in crate::wasm::bytecode) fn annotated_candidates(
+        &mut self,
+        queries: Vec<(String, bool, Vec<String>)>,
+        include_unscanned: bool,
+    ) -> Result<BTreeMap<String, Vec<usize>>> {
         let filters: Vec<_> = queries
             .into_iter()
             .map(|(root, subtypes, annotations)| Filter {
@@ -86,7 +94,7 @@ impl<R: Read + Seek> Linker<R> {
         let mut selected = BTreeMap::<String, Vec<usize>>::new();
         for (index, targets) in scan(self, &filters, true)?.into_iter().enumerate() {
             for (target, scanned) in targets {
-                if scanned {
+                if scanned || include_unscanned {
                     selected
                         .entry(target.class.replace('.', "/"))
                         .or_default()
@@ -189,6 +197,13 @@ fn scan<R: Read + Seek>(
     for filter in filters {
         let mut stack = filter.types.clone();
         let mut selected = BTreeSet::new();
+        // The classpath index omits edges between runtime classes, e.g.
+        // HttpServlet -> GenericServlet -> Object. Every candidate is an
+        // Object even if its superclass is provided by the runtime.
+        if filter.subtypes && stack.iter().any(|root| root == "java/lang/Object") {
+            selected.extend(candidates.keys().cloned());
+            stack.clear();
+        }
         while let Some(name) = stack.pop() {
             if selected.insert(name.clone())
                 && filter.subtypes

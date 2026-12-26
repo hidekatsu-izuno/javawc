@@ -47,6 +47,9 @@ impl Operation {
             Self::Text(abi::SESSION_ROTATE_ID) => linker.session_event(Phase::SessionIdChange),
             _ => None,
         };
+        let store = linker.session_store_removal();
+        let rotate = matches!(self, Self::Text(abi::SESSION_ROTATE_ID))
+            && (store.is_some() || id_listener.is_some());
         let locals = match self {
             Self::Get => {
                 get_or_create(
@@ -104,7 +107,7 @@ impl Operation {
                 let chars = linker.classes.load("[C")?;
                 let current = scratch + 1;
                 let old_id = scratch + 2;
-                if id_listener.is_some() {
+                if rotate {
                     let session = linker
                         .classes
                         .load_builtin(Builtin::Servlet(Class::SessionImpl));
@@ -117,8 +120,13 @@ impl Operation {
                     ]);
                     code.extend(illegal_state(linker));
                     code.push(W::End);
-                    code.extend(get(session, abi::SESSION_ID_FIELD, current));
-                    code.extend([W::StructNew(string), W::LocalSet(old_id)]);
+                    if let Some(adapter) = store {
+                        remove_saved(adapter, session, current, false, linker, &mut code);
+                    }
+                    if id_listener.is_some() {
+                        code.extend(get(session, abi::SESSION_ID_FIELD, current));
+                        code.extend([W::StructNew(string), W::LocalSet(old_id)]);
+                    }
                 }
                 code.extend(get(class, 0, 0));
                 code.extend([
@@ -144,6 +152,9 @@ impl Operation {
             Self::State(abi::SESSION_INVALIDATE)
                 if let Some(expire) = linker.session_event(Phase::SessionExpire) =>
             {
+                if let Some(adapter) = store {
+                    remove_saved(adapter, class, 0, true, linker, &mut code);
+                }
                 code.extend([W::LocalGet(0), W::Call(expire)]);
                 None
             }
@@ -211,10 +222,52 @@ impl Operation {
         Ok(Body::new(
             locals
                 .into_iter()
-                .chain(id_listener.into_iter().flat_map(|_| [PAYLOAD; 2])),
+                .chain(rotate.then_some(PAYLOAD))
+                .chain(id_listener.map(|_| PAYLOAD)),
             code,
         ))
     }
+}
+
+// Delete before changing the local identity. A failed store operation may
+// have reached the server, so discard the cached copy without another DEL
+// or a request-end save. The next request must resolve its cookie afresh.
+fn remove_saved<R: Read + Seek>(
+    (listener, remove): (u32, u32),
+    class: u32,
+    current: u32,
+    invalidating: bool,
+    linker: &mut Linker<R>,
+    code: &mut Vec<W<'static>>,
+) {
+    let state = linker.import(Import::ServletSessionState);
+    let handle = || get(class, abi::SESSION_HANDLE_FIELD, current);
+    code.extend(handle());
+    code.extend([
+        W::I32Const(abi::SESSION_ACCESSIBLE),
+        W::I32Const(0),
+        W::Call(state),
+        W::I64Eqz,
+        W::If(BlockType::Empty),
+    ]);
+    code.extend(illegal_state(linker));
+    code.push(W::End);
+    run_and_catch(
+        [
+            W::GlobalGet(listener),
+            W::LocalGet(current),
+            W::I32Const(i32::from(invalidating)),
+            W::Call(remove),
+        ],
+        handle().into_iter().chain([
+            W::I32Const(abi::SESSION_INVALIDATE),
+            W::I32Const(0),
+            W::Call(state),
+            W::Drop,
+            W::Throw(exceptions::TAG),
+        ]),
+        code,
+    );
 }
 
 pub(in crate::wasm::bytecode) fn consume<R: Read + Seek>(

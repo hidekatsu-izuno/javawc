@@ -505,10 +505,10 @@ fn render<T>(
             format: Format::Choice(choice),
             ..
         } => {
-            let Some(choice) = choice.select(number.as_float()) else {
+            let Some(choice) = choice.message(number.as_float()) else {
                 return Ok(None);
             };
-            choice.to_vec()
+            choice
         }
         Part::Argument {
             format: Format::Date(date),

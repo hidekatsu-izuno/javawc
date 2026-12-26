@@ -44,7 +44,7 @@ for namespace in jakarta javax; do
         javac --release 17 -cp "$tomcat:$legacy" -d "$classes" "$work/ServletCdiManagerAttributesProbe.java"
     fi
     jar cf "$work/manager-attributes.war" -C "$work/app" .
-    "$cli" compile "$work/manager-attributes.war" -o "$work/manager-attributes.wasm" 2>"$work/compiler.log" || {
+    "$cli" wasm "$work/manager-attributes.war" -o "$work/manager-attributes.wasm" 2>"$work/compiler.log" || {
         cat "$work/compiler.log" >&2
         exit 1
     }

@@ -13,7 +13,8 @@ public class UserConfigurationProbe {
         for (String root : new String[] {System.getProperty("java.home"), args[1]}) {
             for (String name : new String[] {"logging", "net", "jaxp"}) {
                 File path = new File(root + "/" + dir + "/" + name + ".properties");
-                if (path.exists()) throw new AssertionError(path);
+                boolean visible = args.length > 2 && root.equals(System.getProperty("java.home"));
+                if (path.exists() != visible) throw new AssertionError(path);
             }
         }
         System.setProperty("java.home", "/other");

@@ -356,7 +356,18 @@ fn initialize_collection<R: Read + Seek>(
     element(layout.array, COPY_STORAGE, COPY_INDEX, code);
     code.extend([W::RefIsNull, W::If(BlockType::Empty)]);
     throw(Builtin::NullPointerException, linker, code);
+    code.push(W::End);
+    // Only singletons reach this loop with natural ordering. Heapifying
+    // them performs no comparison, so validate the element here.
+    read(layout.queue, ORDERING, 0, code);
+    code.extend([W::RefIsNull, W::If(BlockType::Empty)]);
+    element(layout.array, COPY_STORAGE, COPY_INDEX, code);
+    let comparable = linker.classes.load_builtin(Builtin::Sam(COMPARABLE));
+    linker.type_test(comparable, code);
+    code.extend([W::I32Eqz, W::If(BlockType::Empty)]);
+    throw(Builtin::ClassCastException, linker, code);
     code.extend([
+        W::End,
         W::End,
         W::LocalGet(COPY_INDEX),
         W::I32Const(1),

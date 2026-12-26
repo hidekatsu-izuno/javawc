@@ -9,6 +9,11 @@ public class JavaHomeProbe {
     }
 
     public static void main(String[] args) throws Exception {
+        if ("no-home".equals(args[0])) {
+            if (System.getProperty("java.home") != null || System.getProperties().containsKey("java.home"))
+                throw new AssertionError("unexpected home");
+            return;
+        }
         check(args[0]);
         if (args.length > 1) {
             Preferences prefs = Preferences.systemRoot();

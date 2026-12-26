@@ -28,6 +28,15 @@ openssl x509 -req -in "$work/leaf.csr" -CA "$work/intermediate.pem" -CAkey "$wor
     -sigopt rsa_padding_mode:pss -sigopt rsa_pss_saltlen:24 -sigopt rsa_mgf1_md:sha384
 openssl pkcs12 -export -name server -inkey "$work/leaf.key" -in "$work/pss.pem" -certfile "$work/intermediate.pem" \
     -passout pass:unjw-fixture -out "$work/classes/pss.p12"
+# Keep the same RSA leaf key and cipher suite. Only the issuer signs with ECDSA.
+openssl req -new -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes -subj /CN=EcIssuer \
+    -out "$work/ec.csr" -keyout "$work/ec.key" 2>>"$work/keygen.log"
+openssl x509 -req -in "$work/ec.csr" -CA "$work/classes/ca.pem" -CAkey "$work/root.key" \
+    -set_serial 6 -days 2 -sha256 -extfile "$work/ca-ext" -out "$work/ec.pem"
+openssl x509 -req -in "$work/leaf.csr" -CA "$work/ec.pem" -CAkey "$work/ec.key" \
+    -set_serial 7 -days 1 -sha256 -extfile "$work/extensions" -out "$work/classes/ecdsa.pem"
+openssl pkcs12 -export -name server -inkey "$work/leaf.key" -in "$work/classes/ecdsa.pem" \
+    -certfile "$work/ec.pem" -passout pass:unjw-fixture -out "$work/classes/ecdsa.p12"
 cp "$work/intermediate.pem" "$work/classes/"
 keytool -importcert -noprompt -alias root -file "$work/classes/ca.pem" \
     -keystore "$work/trust.p12" -storetype PKCS12 -storepass changeit

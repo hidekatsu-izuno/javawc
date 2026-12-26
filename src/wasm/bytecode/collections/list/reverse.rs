@@ -195,25 +195,35 @@ pub(super) fn emit_create<R: Read + Seek>(
     linker: &mut Linker<R>,
     code: &mut Vec<W<'static>>,
 ) {
+    wrap_view(0, W::I32Const(i32::from(modifiable)), linker, code);
+}
+
+fn wrap_view<R: Read + Seek>(
+    base: u32,
+    modifiable: W<'static>,
+    linker: &mut Linker<R>,
+    code: &mut Vec<W<'static>>,
+) {
     let marker = linker
         .classes
         .load_builtin(Builtin::Collections(RandomAccess));
-    code.push(W::LocalGet(0));
+    code.push(W::LocalGet(base));
     linker.type_test(marker, code);
     code.push(W::If(BlockType::Result(PAYLOAD)));
-    create_view(W::I32Const(i32::from(modifiable)), true, linker, code);
+    create_view(base, modifiable.clone(), true, linker, code);
     code.push(W::Else);
-    create_view(W::I32Const(i32::from(modifiable)), false, linker, code);
+    create_view(base, modifiable, false, linker, code);
     code.push(W::End);
 }
 
 fn create_view<R: Read + Seek>(
+    base: u32,
     modifiable: W<'static>,
     random: bool,
     linker: &mut Linker<R>,
     code: &mut Vec<W<'static>>,
 ) {
-    code.push(W::LocalGet(0));
+    code.push(W::LocalGet(base));
     let kind = if random {
         ReversedRandomAccessList
     } else {
@@ -334,11 +344,11 @@ fn sub_list<R: Read + Seek>(
         W::I32Sub,
         W::Call(call(linker, List, "subList", SUB_LIST)?),
     ]);
+    code.push(W::LocalSet(4));
     code.extend(get(class, MODIFIABLE, 0));
-    code.push(W::StructNew(
-        linker.builtin_instance(Builtin::Collections(ReversedList)),
-    ));
-    Ok(vec![ValType::I32])
+    code.push(W::LocalSet(3));
+    wrap_view(4, W::LocalGet(3), linker, code);
+    Ok(vec![ValType::I32, PAYLOAD])
 }
 
 fn compare<R: Read + Seek>(

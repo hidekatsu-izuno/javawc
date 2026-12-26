@@ -2567,6 +2567,7 @@ dependencies = [
  "openssl",
  "openssl-sys",
  "png",
+ "rayon-core",
  "regex",
  "regex-automata",
  "rustix",

@@ -209,6 +209,7 @@ impl Plan {
     pub fn new<R: Read + Seek>(
         registrations: Vec<String>,
         callbacks: Option<&crate::wasm::http::LifecycleMethods>,
+        session_store: bool,
         has_initializers: bool,
         linker: &mut Linker<R>,
     ) -> Result<Self> {
@@ -222,7 +223,13 @@ impl Plan {
         let attribute_interfaces = Scope::ALL.map(|scope| builtin(scope.attribute_listener()));
         let id_interface = builtin(Class::SessionIdListener);
         for name in registrations {
-            let instance = GuestInstance::new(&name, callbacks, linker)?;
+            let adapter_callbacks = crate::wasm::http::LifecycleMethods::default();
+            let methods = if session_store && plan.entries.is_empty() {
+                Some(&adapter_callbacks)
+            } else {
+                callbacks
+            };
+            let instance = GuestInstance::new(&name, methods, linker)?;
             let implements = |api| linker.classes.is_assignable(instance.class, api);
             let lifecycle = lifecycle_interfaces.map(implements);
             let attributes = attribute_interfaces.map(implements);
@@ -286,6 +293,10 @@ impl Plan {
             ));
         }
         Ok(plan)
+    }
+
+    pub(super) fn first_global(&self) -> u32 {
+        self.entries[0].instance.global
     }
 
     pub fn has_request(&self) -> bool {

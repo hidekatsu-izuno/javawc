@@ -90,7 +90,55 @@ public class ServletCdiManagerAttributesProbe extends HttpServlet {
         }
     }
 
+    @Dependent
+    public static class GenericFactory {
+        @Produces @Named @Dependent public <T> java.util.List<T> elements() {
+            throw new AssertionError("invoked generic producer");
+        }
+    }
+
+    @Dependent public static class TypedFactory {
+        @Produces @Named @Typed(int.class) int quantity = 7;
+        @Produces @Named @Typed(String[].class) String[] labels = { "ok" };
+        @Produces @Named @Typed(long[].class) long[] ids = { 42 };
+    }
+
+    @Inject @Named("quantity") Integer boxed;
+    @Inject @Named("labels") String[] labels;
+    @Inject @Named("ids") long[] ids;
+
     private void validation() {
+        if (boxed != 7 || !"ok".equals(labels[0]) || ids[0] != 42)
+            throw new AssertionError("typed injection");
+        int fields = 0;
+        for (var field : manager.createAnnotatedType(TypedFactory.class).getFields()) {
+            var declared = manager.createBeanAttributes(field).getTypes();
+            var registeredTypes = manager.getBeans(field.getJavaMember().getName())
+                    .iterator().next().getTypes();
+            if (!declared.equals(registeredTypes) || declared.size() != 2
+                    || !declared.contains(Object.class)
+                    || !declared.contains(field.getJavaMember().getType()))
+                throw new AssertionError("typed product " + field.getJavaMember().getName());
+            fields++;
+        }
+        if (fields != 3) throw new AssertionError("typed fields");
+        var method = manager.createAnnotatedType(GenericFactory.class).getMethods().iterator().next();
+        var produced = manager.createBeanAttributes(method).getTypes();
+        var registered = manager.getBeans("elements").iterator().next().getTypes();
+        if (!registered.equals(produced) || !produced.contains(method.getJavaMember().getGenericReturnType())
+                || !produced.contains(Object.class))
+            throw new AssertionError("producer method type variable");
+        // Both Collection<T> and Iterable<T> must retain the producer's T.
+        int projected = 0;
+        for (var type : registered) {
+            if (type instanceof java.lang.reflect.ParameterizedType p
+                    && (p.getRawType() == Iterable.class || p.getRawType() == java.util.Collection.class)) {
+                if (!p.getActualTypeArguments()[0].equals(method.getJavaMember().getTypeParameters()[0]))
+                    throw new AssertionError("inherited producer type variable");
+                projected++;
+            }
+        }
+        if (projected != 2) throw new AssertionError("missing producer supertypes");
         var generic = manager.createBeanAttributes(manager.createAnnotatedType(StringBox.class)).getTypes();
         boolean found = false;
         for (var type : generic) {

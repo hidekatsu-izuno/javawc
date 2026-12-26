@@ -308,7 +308,6 @@ impl Matcher {
                 anchoring: true,
                 transparent: false,
                 previous: replay.at,
-                last: replay.at,
             };
             replay.program.find(
                 replay.input.view(),
@@ -364,7 +363,6 @@ impl Matcher {
             anchoring: self.anchoring,
             transparent: self.transparent,
             previous: self.previous.unwrap_or(at),
-            last: self.last,
         };
         let search = matches!(operation, abi::FIND | abi::FIND_AT);
         let result = program.find(

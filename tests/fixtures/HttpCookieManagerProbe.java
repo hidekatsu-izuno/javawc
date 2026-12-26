@@ -153,9 +153,11 @@ public class HttpCookieManagerProbe {
                 + expiresAt("Sun, 01-Jan-40 12:30:45 GMT", utc) + " "
                 + expiresAt("Sun Jan 01 40 12:30:45 GMT-0500", 2209051845L) + " "
                 + expiresAt("Tue, 01 Jan 69 12:30:45 GMT", 3124269045L));
+        // JDK-8380549. Ignore an invalid Expires attribute.
+        boolean reference = Boolean.getBoolean("unjw.reference");
         System.out.println("expired invalid dates "
-                + HttpCookie.parse("bad=day; Expires=Fri, 01-Jan-2040 12:30:45 GMT").get(0).hasExpired() + " "
-                + HttpCookie.parse("bad=date; Expires=Sun, 32-Jan-2040 12:30:45 GMT").get(0).hasExpired());
+                + HttpCookie.parse(reference ? "bad=day" : "bad=day; Expires=Fri, 01-Jan-2040 12:30:45 GMT").get(0).hasExpired() + " "
+                + HttpCookie.parse(reference ? "bad=date" : "bad=date; Expires=Sun, 32-Jan-2040 12:30:45 GMT").get(0).hasExpired());
         HttpCookie session = HttpCookie.parse("session=value; Max-Age=-2").get(0);
         System.out.println("negative age " + session.getMaxAge() + " " + session.hasExpired());
     }

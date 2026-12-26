@@ -344,6 +344,43 @@ fn get<R: Read + Seek>(
     ]);
     if owner == Parsed && matches!(access, Access::Long | Access::Supports) {
         custom_fields::read(class, matches!(access, Access::Supports), linker, code)?;
+    }
+    if owner == Parsed && !matches!(access, Access::Int) {
+        // A parsed Q can exist without a month. Otherwise let IsoFields
+        // derive the quarter from the resolved date as usual.
+        let iso = linker.classes.load_builtin(Builtin::IsoField);
+        code.extend([
+            W::LocalGet(1),
+            W::RefTestNonNull(HeapType::Concrete(iso)),
+            W::If(BlockType::Empty),
+        ]);
+        field(iso, 1, 1, code);
+        code.extend([W::I32Const(1), W::I32Eq, W::If(BlockType::Empty)]);
+        if matches!(access, Access::Long) {
+            code.push(W::Block(BlockType::Result(ValType::I64)));
+        }
+        field(class, 0, 0, code);
+        code.extend([
+            W::RefAsNonNull,
+            W::I32Const(abi::pattern::QUARTER_KEY),
+            W::I32Const(i32::from(linker.classes.target_release())),
+            W::Call(linker.import(Import::ZonedTemporalFieldValue)),
+        ]);
+        if matches!(access, Access::Long) {
+            code.extend([W::BrIf(0), W::Drop, W::Br(1), W::End, W::Return]);
+        } else {
+            code.push(W::If(BlockType::Empty));
+            if matches!(access, Access::Range) {
+                let range = virtual_call(TEMPORAL_FIELD, "range", "()Ljava/time/temporal/ValueRange;", linker)?;
+                code.extend([W::LocalGet(1), W::Call(range)]);
+            } else {
+                code.push(W::I32Const(1));
+            }
+            code.extend([W::Return, W::End, W::Drop]);
+        }
+        code.extend([W::End, W::End]);
+    }
+    if owner == Parsed && matches!(access, Access::Long | Access::Supports) {
         crate::wasm::bytecode::chrono::week_field::read_parsed(
             class,
             matches!(access, Access::Supports),

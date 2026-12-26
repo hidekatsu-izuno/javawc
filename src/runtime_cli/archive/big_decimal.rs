@@ -136,15 +136,25 @@ pub(super) fn rounded_magnitude(
     places: usize,
     mode: op::Rounding,
 ) -> Option<String> {
-    let shortest = magnitude.to_string();
-    if shortest
-        .split_once('.')
-        .is_none_or(|(_, fraction)| fraction.len() <= places)
-    {
-        return Some(shortest);
+    if magnitude.fract() == 0.0 {
+        return Some(magnitude.to_string());
     }
-    if matches!(mode, op::Rounding::HalfEven) {
-        return Some(format!("{magnitude:.places$}"));
+    // A short spelling can hide a non-zero remainder for directed modes
+    // and UNNECESSARY. Only nearest rounding can use the spelling here.
+    if matches!(
+        mode,
+        op::Rounding::HalfEven | op::Rounding::HalfUp | op::Rounding::HalfDown
+    ) {
+        let shortest = magnitude.to_string();
+        if shortest
+            .split_once('.')
+            .is_none_or(|(_, fraction)| fraction.len() <= places)
+        {
+            return Some(shortest);
+        }
+        if matches!(mode, op::Rounding::HalfEven) {
+            return Some(format!("{magnitude:.places$}"));
+        }
     }
     let signed = if negative { -magnitude } else { magnitude };
     let (coefficient, scale) = exact_double(signed.to_bits())?;
@@ -157,6 +167,19 @@ pub(super) fn rounded_magnitude(
     let mut text = format!("{magnitude:0>width$}", width = places + 1);
     text.insert(text.len() - places, '.');
     Some(text)
+}
+
+// Formatter's shortest decimal can end in 5 even though the actual
+// magnitude is just below the rounding boundary.
+pub(super) fn below_decimal_half(value: f64, exponent: i32, position: usize) -> Option<bool> {
+    let (coefficient, scale) = exact_double(value.to_bits())?;
+    let digits = digits(&coefficient).ok()?;
+    let actual = digits.len() as i32 - scale - 1;
+    Some(
+        actual < exponent
+            || (actual == exponent
+                && digits.as_bytes().get(position).copied().unwrap_or(b'0') < b'5'),
+    )
 }
 
 fn exact_double(bits: u64) -> Option<Decimal> {

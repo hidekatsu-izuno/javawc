@@ -148,6 +148,15 @@ pub(super) fn link<T: 'static>(
         Import::LocaleExtensionKeys.name(),
         |mut caller: Caller<'_, T>, locale: Object| -> Result<i32> {
             let extensions = read_extensions(&mut caller, &locale)?;
+            // Older archives expect a bitmap starting at 'a'.
+            Ok((extension_keys(extensions.as_deref()) >> 10) as i32)
+        },
+    )?;
+    linker.func_wrap(
+        abi::MODULE,
+        Import::LocaleExtensionKeyMask.name(),
+        |mut caller: Caller<'_, T>, locale: Object| -> Result<i64> {
+            let extensions = read_extensions(&mut caller, &locale)?;
             Ok(extension_keys(extensions.as_deref()))
         },
     )?;
@@ -536,7 +545,7 @@ fn lookup_extension<T>(
                 .iter()
                 .all(|&unit| u8::try_from(unit).is_ok_and(|b| b.is_ascii_alphanumeric()))
     } else {
-        matches!(raw.as_slice(), [unit] if u8::try_from(*unit).is_ok_and(|b| b.is_ascii_alphabetic()))
+        matches!(raw.as_slice(), [unit] if u8::try_from(*unit).is_ok_and(|b| b.is_ascii_alphanumeric()))
     };
     if !valid {
         let message = if unicode != 0 {
@@ -718,13 +727,15 @@ fn extension_value<'a>(extensions: Option<&'a str>, key: &str) -> Option<&'a str
     start.map(|begin| &input[begin..])
 }
 
-// Singleton keys are ASCII letters. A bit per letter preserves sorted set
-// order even when the canonical language tag places private use after 'z'.
-fn extension_keys(extensions: Option<&str>) -> i32 {
+// Base-36 digit values keep singleton keys in ASCII order, including 'x'
+// which appears last in a language tag regardless of sort order.
+fn extension_keys(extensions: Option<&str>) -> i64 {
     let mut keys = 0;
     for tag in extensions.unwrap_or_default().split('-') {
-        if let [key @ b'a'..=b'z'] = tag.as_bytes() {
-            keys |= 1 << (*key - b'a');
+        if let [key] = tag.as_bytes()
+            && let Some(index) = char::from(*key).to_digit(36)
+        {
+            keys |= 1 << index;
             if *key == b'x' {
                 break;
             }
@@ -1039,7 +1050,7 @@ mod extension_tests {
             false,
         );
         let text = locale.extensions.as_deref();
-        assert_eq!(extension_keys(text), (1 << 20) | (1 << 23) | (1 << 25));
+        assert_eq!(extension_keys(text), (1 << 30) | (1 << 33) | (1 << 35));
         assert_eq!(extension_value(text, "X"), Some("a-u-ca-gregory"));
         assert_eq!(extension_value(text, "a"), None);
         assert_eq!(

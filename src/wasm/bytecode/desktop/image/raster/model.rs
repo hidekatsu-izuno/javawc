@@ -98,7 +98,7 @@ pub(super) fn model_type(f: Format) -> Class {
     match f.view {
         BytePackedRaster => MultiPixelPackedSampleModel,
         IntegerInterleavedRaster => SinglePixelPackedSampleModel,
-        ShortInterleavedRaster if f.bands.len() == 3 => SinglePixelPackedSampleModel,
+        ShortInterleavedRaster if f.elements == 1 && f.bands.len() == 3 => SinglePixelPackedSampleModel,
         _ => PixelInterleavedSampleModel,
     }
 }

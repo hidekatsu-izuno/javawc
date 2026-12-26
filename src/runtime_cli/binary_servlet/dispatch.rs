@@ -42,7 +42,7 @@ pub(super) struct Routing {
     pub(super) context_path: String,
     pub(super) encoded_context: String,
     pub(super) mapper_ready: bool,
-    paths: Mappings<u8>,
+    pub(super) paths: Arc<Mappings<u8>>,
     pub(super) security: security::Policies,
     deployment: ServletMappings,
     before_filter_count: usize,
@@ -77,7 +77,7 @@ impl Routing {
             context_path: context_path.into(),
             encoded_context: web::context_path(context_path),
             mapper_ready: false,
-            paths,
+            paths: Arc::new(paths),
             security,
             deployment,
             before_filter_count: 0,
@@ -121,6 +121,17 @@ impl Routing {
         path: &'a str,
         kind: i32,
     ) -> Option<(i32, &'a str, Cow<'a, str>)> {
+        self.select_indexed(path, kind, self.paths.select(path.as_bytes()))
+    }
+
+    // Incoming HTTP requests already searched the read-only deployment
+    // index. Internal dispatches and welcome files use their own target.
+    pub(super) fn select_indexed<'a>(
+        &'a self,
+        path: &'a str,
+        kind: i32,
+        index: Option<i32>,
+    ) -> Option<(i32, &'a str, Cow<'a, str>)> {
         let internal = kind != abi::DISPATCH_REQUEST;
         if !internal && protected(path) {
             return None;
@@ -129,7 +140,10 @@ impl Routing {
             DefaultServlet::ExistingFiles => false,
             DefaultServlet::Redispatch => true,
         };
-        let application = self.application(path);
+        let application = index.map(|i| {
+            let (servlet, pattern) = &self.deployment.routes[i as usize];
+            (*servlet, pattern.as_str())
+        });
         let default = (web::DEFAULT_SERVLET, "/");
         if let Some(web) = self.web.as_ref()
             && application.is_none_or(|(_, pattern)| pattern == "/")

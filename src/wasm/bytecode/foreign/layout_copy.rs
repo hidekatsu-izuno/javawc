@@ -17,11 +17,25 @@ pub(super) fn emit<R: Read + Seek>(
     let size = virtual_call(Builtin::Foreign(Layout), "byteSize", "()J", l)?;
     let align = virtual_call(Builtin::Foreign(Layout), "byteAlignment", "()J", l)?;
     if allocate {
-        // The default SegmentAllocator implementation allocates first, then
-        // uses MemorySegment.copy for validation and any endian conversion.
         for arg in [2, 3, 1] {
             nonnull(arg, l, c);
         }
+        // Validate both layouts before reserving any storage.
+        c.extend([
+            W::LocalGet(1),
+            W::Call(size),
+            W::LocalTee(7),
+            W::LocalGet(3),
+            W::Call(size),
+            W::I64Ne,
+            W::LocalGet(5),
+            W::I64Const(i64::MAX),
+            W::LocalGet(7),
+            W::I64DivU,
+            W::I64GtU,
+            W::I32Or,
+        ]);
+        reject(Builtin::IllegalArgumentException, l, c);
         let alloc = virtual_call(
             Builtin::Foreign(Allocator),
             "allocate",
@@ -31,8 +45,7 @@ pub(super) fn emit<R: Read + Seek>(
         let copy = static_call(class, Builtin::Foreign(Segment), "copy", COPY, l)?;
         c.extend([
             W::LocalGet(0),
-            W::LocalGet(1),
-            W::Call(size),
+            W::LocalGet(7),
             W::LocalGet(5),
             W::I64Mul,
             W::LocalGet(1),
@@ -49,7 +62,7 @@ pub(super) fn emit<R: Read + Seek>(
             W::Call(copy),
             W::LocalGet(6),
         ]);
-        return Ok(vec![PAYLOAD]);
+        return Ok(vec![PAYLOAD, ValType::I64]);
     }
 
     const SRC: u32 = 0;
@@ -104,8 +117,14 @@ pub(super) fn emit<R: Read + Seek>(
         ]);
         reject(Builtin::IllegalArgumentException, l, c);
     }
-    // Follow Java long multiplication and check the resulting byte extent
-    // before narrowing any offsets and lengths to Wasm array indices.
+    c.extend([
+        W::LocalGet(COUNT),
+        W::I64Const(i64::MAX),
+        W::LocalGet(WIDTH),
+        W::I64DivU,
+        W::I64GtU,
+    ]);
+    reject(Builtin::IndexOutOfBoundsException, l, c);
     c.extend([
         W::LocalGet(COUNT),
         W::LocalGet(WIDTH),

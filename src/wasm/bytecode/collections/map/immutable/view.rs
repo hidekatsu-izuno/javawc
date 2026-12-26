@@ -18,7 +18,6 @@ pub(in crate::wasm::bytecode) enum Method {
     Iterator(Projection),
     HasNext,
     Next,
-    ClearEntries,
     Reject,
 }
 
@@ -34,11 +33,10 @@ impl Method {
         (ImmutableMapEntries | ImmutableMapSingleEntry, "iterator", ITERATOR) => Self::Iterator(Projection::Entry),
         (ImmutableMapIterator, "hasNext", HAS_NEXT) => Self::HasNext,
         (ImmutableMapIterator, "next", NEXT) => Self::Next,
-        (ImmutableMapEntries, "clear", "()V") => Self::ClearEntries,
-        (ImmutableMapKeys | ImmutableMapValues | ImmutableMapSingleEntry, "clear", "()V") => Self::Reject,
-        (ImmutableMapSingleEntry, "add" | "remove", HAS) => Self::Reject,
-        (ImmutableMapSingleEntry, "addAll" | "removeAll" | "retainAll", BULK) => Self::Reject,
-        (ImmutableMapSingleEntry, "removeIf", REMOVE_IF) => Self::Reject,
+        (ImmutableMapKeys | ImmutableMapValues | ImmutableMapEntries | ImmutableMapSingleEntry, "clear", "()V") => Self::Reject,
+        (ImmutableMapKeys | ImmutableMapValues | ImmutableMapEntries | ImmutableMapSingleEntry, "add" | "remove", HAS) => Self::Reject,
+        (ImmutableMapKeys | ImmutableMapValues | ImmutableMapEntries | ImmutableMapSingleEntry, "addAll" | "removeAll" | "retainAll", BULK) => Self::Reject,
+        (ImmutableMapKeys | ImmutableMapValues | ImmutableMapEntries | ImmutableMapSingleEntry, "removeIf", REMOVE_IF) => Self::Reject,
     }
 
     pub(super) fn emit<R: Read + Seek>(
@@ -48,12 +46,9 @@ impl Method {
         mut code: Vec<W<'static>>,
     ) -> Result<Body> {
         let locals = match self {
-            Self::Size | Self::ClearEntries => {
+            Self::Size => {
                 read(class, OWNER, 0, &mut code);
                 code.push(W::Call(virtual_method(class, Map, "size", "()I", linker)?));
-                if matches!(self, Self::ClearEntries) {
-                    when_reject(linker, &mut code);
-                }
                 vec![]
             }
             Self::Contains(projection) => {

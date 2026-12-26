@@ -293,9 +293,16 @@ pub(in crate::wasm::bytecode) fn can_encode<R: Read + Seek>(
 ) -> Result<()> {
     let ty = l.classes.load_builtin(Builtin::Desktop(ImageTypeSpecifier));
     if matches!(format, "jpeg" | "bmp") {
-        // Neither codec accepts 16-bit grayscale.
-        field(ty, 0, candidate, b);
-        b.extend([W::I32Const(11), W::I32Ne, W::I32And]);
+        // TYPE_CUSTOM covers both ordinary 8-bit layouts and unsigned
+        // 16-bit RGB. Check the sample size, not the packed pixel size.
+        b.push(W::If(BlockType::Result(ValType::I32)));
+        field(ty, 2, candidate, b);
+        b.extend([
+            W::I32Const(0),
+            W::Call(virtual_call(Builtin::Desktop(SampleModel), "getSampleSize", "(I)I", l)?),
+            W::I32Const(8), W::I32LeU,
+            W::Else, W::I32Const(0), W::End,
+        ]);
     }
     match format {
         "wbmp" => {

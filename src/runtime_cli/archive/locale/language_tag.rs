@@ -15,7 +15,7 @@ pub(super) fn parse_parts(input: &str) -> (Locale, BTreeMap<u8, String>) {
     let mut language = take(&mut subtags, is_language).unwrap_or_default();
     let has_language = !language.is_empty();
     if has_language {
-        for index in 0..3 {
+        for index in 0..extlang_limit(language) {
             let Some(extlang) = take(&mut subtags, |text| text.len() == 3 && alphabetic(text))
             else {
                 break;
@@ -214,6 +214,11 @@ pub(super) fn is_language(text: &str) -> bool {
     (2..=8).contains(&text.len()) && alphabetic(text)
 }
 
+// RFC 5646 allows up to three extlangs only after a 2-3 letter language.
+fn extlang_limit(language: &str) -> usize {
+    if language.len() <= 3 { 3 } else { 0 }
+}
+
 pub(super) fn is_script(text: &str) -> bool {
     text.len() == 4 && alphabetic(text)
 }
@@ -228,7 +233,7 @@ pub(super) fn is_variant(text: &str) -> bool {
 }
 
 fn is_extension(text: &str) -> bool {
-    text.len() == 1 && alphabetic(text) && !text.eq_ignore_ascii_case("x")
+    text.len() == 1 && valid(text, 1) && !text.eq_ignore_ascii_case("x")
 }
 
 pub(super) fn valid(text: &str, minimum: usize) -> bool {
@@ -284,7 +289,7 @@ pub(super) fn case_fold(units: &[u16]) -> Result<String, (usize, Vec<u16>)> {
     let mut preserve = false;
     if let Some(language) = take(&mut parts, is_language) {
         output.push_str(&language.to_ascii_lowercase());
-        for _ in 0..3 {
+        for _ in 0..extlang_limit(language) {
             let Some(tag) = take(&mut parts, |tag| tag.len() == 3 && alphabetic(tag)) else {
                 break;
             };

@@ -17,11 +17,11 @@ const RANGE: Builtin = Builtin::ArrayIndexOutOfBoundsException;
 const UNSUPPORTED: Builtin = Builtin::UnsupportedOperationException;
 pub(super) const PIXEL_BITS: u32 = 1;
 pub(super) const TRANSFER: u32 = 2;
-pub(super) const SPACE: u32 = 3;
+pub(in crate::wasm::bytecode::desktop::image) const SPACE: u32 = 3;
 pub(super) const SIZES: u32 = 4;
 const MASKS: u32 = 5;
 // Low bits hold alpha and premultiplication, then transparency and color count.
-pub(super) const FLAGS: u32 = 6;
+pub(in crate::wasm::bytecode::desktop::image) const FLAGS: u32 = 6;
 pub(in crate::wasm::bytecode::desktop) fn defaults(c: &mut Code) {
     c.extend([
         I32Const(0),

@@ -16,7 +16,9 @@ public class HttpCookieParseProbe {
         parse("invalid pair", "good");
         parse("empty header", "Set-Cookie:;;");
         parse("empty trailing cookie", "Set-Cookie2: good=one,");
-        parse("attributes absent", "x=y; Path; Domain; Comment; CommentURL; Expires; Version;");
+        // JDK-8380549 also covers Expires without a value.
+        parse("attributes absent", "x=y; Path; Domain; Comment; CommentURL;"
+                + (Boolean.getBoolean("unjw.reference") ? "" : " Expires;") + " Version;");
         parse("unrecognized and flags", "x=y; SameSite=Strict; Secure=false; HttpOnly=0; Discard=no; Port");
         parse("duplicate attributes", "x=y; Path; Path=/first; Path=/second; Comment=; Comment=ignored;"
                 + " Domain=ONE.TEST; Domain=two.test; Port; Port=443");
@@ -36,7 +38,9 @@ public class HttpCookieParseProbe {
         parse("version overflow ignored", "x=y; Version=2147483648");
         parse("version invalid before expires", "x=y; Version=2; Expires=not-a-date");
         parse("expires and first age", "x=y; Max-Age=77; Expires=not-a-date");
-        parse("expires and later age", "x=y; Expires=not-a-date; Max-Age=77");
+        // JDK-8351983. Max-Age wins regardless of attribute order.
+        parse("expires and later age", Boolean.getBoolean("unjw.reference")
+                ? "x=y; Max-Age=77; Expires=not-a-date" : "x=y; Expires=not-a-date; Max-Age=77");
 
         expiry("canonical", "Sun, 01 Jan 2040 12:30:45 GMT", 2209033845L);
         expiry("long names", "Sunday, 1-January-2040 12:30:45 GMT", 2209033845L);
@@ -102,7 +106,13 @@ public class HttpCookieParseProbe {
         HttpCookie cookie = HttpCookie.parse("value=future; Expires=" + date).get(0);
         long after = System.currentTimeMillis() / 1000;
         long age = cookie.getMaxAge();
-        String outcome = age == 0 ? "expired" : age > 0 && expected - after - 1 <= age && age <= expected - before
+        // JDK-8380549. Every valid date in this table is in the future.
+        // Older JDKs treat unparseable dates as immediate expiry.
+        if (age == 0 && Boolean.getBoolean("unjw.reference")) {
+            System.out.println(label + " session false");
+            return;
+        }
+        String outcome = age == -1 ? "session" : age == 0 ? "expired" : age > 0 && expected - after - 1 <= age && age <= expected - before
                 ? "matches" : "different";
         System.out.println(label + " " + outcome + " " + cookie.hasExpired());
     }

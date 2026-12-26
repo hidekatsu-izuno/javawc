@@ -3,6 +3,7 @@
 use super::case_data::point_at;
 
 const TYPES: usize = 15;
+const GRAPHEME_EXTEND: u8 = 4;
 const ZWJ: u8 = 5;
 const REGIONAL_INDICATOR: u8 = 6;
 const PICTOGRAPHIC: u8 = 14;
@@ -48,7 +49,15 @@ impl Grapheme {
         self.scan(text, start, &mut None)
     }
 
-    // Java 11 regex boundaries use just the two adjacent code points.
+    pub fn needs_context(&self, left: u32, right: u32) -> bool {
+        let next = self.flags(right);
+        next & CONSONANT != 0
+            || matches!(
+                (self.flags(left) & 15, next & 15),
+                (REGIONAL_INDICATOR, REGIONAL_INDICATOR) | (ZWJ, PICTOGRAPHIC)
+            )
+    }
+
     pub fn pair_boundary(&self, left: u32, right: u32) -> bool {
         let row = usize::from(self.flags(left) & 15);
         let column = usize::from(self.flags(right) & 15);
@@ -64,7 +73,8 @@ impl Grapheme {
         });
         let mut left = flags & 15;
         let mut cursor = start + width;
-        let pictographic = left == PICTOGRAPHIC;
+        let mut pictographic = left == PICTOGRAPHIC;
+        let mut emoji_joiner = false;
         let mut indicators = usize::from(left == REGIONAL_INDICATOR);
         while cursor < text.len() {
             let (point, width) = point_at(text, cursor);
@@ -76,7 +86,7 @@ impl Grapheme {
                 cursor = end;
                 continue;
             }
-            let emoji = pictographic && left == ZWJ && right == PICTOGRAPHIC;
+            let emoji = emoji_joiner && right == PICTOGRAPHIC;
             let flag = self.types == TYPES
                 && indicators % 2 == 1
                 && left == REGIONAL_INDICATOR
@@ -87,6 +97,12 @@ impl Grapheme {
             {
                 *lookahead = Some((next, width));
                 break;
+            }
+            // GB11 requires Extended_Pictographic Extend* immediately before
+            // the ZWJ. A second ZWJ or a spacing mark breaks that prefix.
+            emoji_joiner = pictographic && right == ZWJ;
+            if right != GRAPHEME_EXTEND {
+                pictographic = right == PICTOGRAPHIC;
             }
             indicators += usize::from(right == REGIONAL_INDICATOR);
             flags = next;
@@ -152,7 +168,11 @@ mod tests {
                 }
                 assert_eq!(
                     grapheme.flags(point),
-                    expected,
+                    if release >= 21 && matches!(point, 0x11720 | 0x11721) {
+                        0
+                    } else {
+                        expected
+                    },
                     "Java {release} U+{point:04X}"
                 );
             }

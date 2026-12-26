@@ -9,7 +9,7 @@ public class SslSocketNegotiationProbe {
         p.setCipherSuites(new String[]{version.equals("TLSv1.3") ? "TLS_AES_128_GCM_SHA256"
                 : "TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256"});
         p.setNamedGroups(new String[]{group});
-        p.setSignatureSchemes(new String[]{scheme});
+        p.setSignatureSchemes(scheme.split(","));
         return p;
     }
 

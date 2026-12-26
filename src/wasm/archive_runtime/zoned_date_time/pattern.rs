@@ -26,6 +26,9 @@ pub use preset::Preset;
 pub use builder::{LookupEntry, Selector};
 pub use resolved::{Remaining, Resolved};
 
+// Negative field keys are separate from ChronoField ordinals and packed week keys.
+pub const QUARTER_KEY: i32 = -1;
+
 pub const DATE: i32 = 1;
 pub const TIME: i32 = 2;
 pub const ZONE: i32 = 4;
@@ -141,6 +144,7 @@ enum Part {
     Insensitive(bool),
     Field(Field, usize),
     Week(week::Field, usize),
+    Quarter(usize, bool),
     Boundary,
     Number(Selector, builder::Number),
     Lookup(Selector, std::sync::Arc<builder::TextLookup>),
@@ -208,7 +212,7 @@ impl Part {
     fn numeric(&self) -> bool {
         match self {
             Part::Number(..) | Part::IsoTime | Part::Week(..) => true,
-            Part::Field(Field::Month(_), n) => *n <= 2,
+            Part::Quarter(n, _) | Part::Field(Field::Month(_), n) => *n <= 2,
             Part::Field(
                 Field::Zone(_)
                 | Field::Offset(_)
@@ -309,6 +313,20 @@ impl Pattern {
                 let count = repeated + 1;
                 self.append_literal(std::mem::take(&mut literal));
                 let field = match letter {
+                    b'p' => {
+                        if !input.first().is_some_and(|&u| {
+                            u8::try_from(u).is_ok_and(|b| b.is_ascii_alphabetic())
+                        }) {
+                            return Err(format!("Pad letter 'p' must be followed by valid pad pattern: {}",
+                                String::from_utf16_lossy(pattern)));
+                        }
+                        self.parts.push(Part::Extra(Directive::Pad(count, 32)));
+                        continue;
+                    }
+                    b'Q' | b'q' if count <= 5 => {
+                        self.parts.push(Part::Quarter(count, letter == b'q'));
+                        continue;
+                    }
                     b'Y' if count <= 19 => {
                         self.parts
                             .push(Part::Week(week::Field::WeekBasedYear, count));
@@ -367,7 +385,7 @@ impl Pattern {
                     },
                     b'V' if count == 2 => Field::Zone(letter),
                     b'X' | b'x' | b'Z' if count <= 5 => Field::Offset(letter),
-                    b'Y' | b'w' | b'W' | b'e' | b'c' | b'F' | b'G' | b'y' | b'u' | b'M' | b'L'
+                    b'Q' | b'q' | b'Y' | b'w' | b'W' | b'e' | b'c' | b'F' | b'G' | b'y' | b'u' | b'M' | b'L'
                     | b'd' | b'D' | b'E' | b'H' | b'k' | b'h' | b'K' | b'a' | b'm' | b's'
                     | b'S' | b'z' | b'X' | b'x' | b'Z' => {
                         return Err(format!("Too many pattern letters: {}", char::from(letter)));
@@ -685,14 +703,35 @@ impl Pattern {
                     } else {
                         text
                     };
-                    if let Err(error) = part.read(
-                        &mut parser,
-                        &mut state.fields,
-                        &self.parts[state.index + 1..],
-                        names,
-                        &mut state.insensitive,
-                        release,
-                    ) {
+                    // A padded field parses its own bounded slice. Adjacent
+                    // numeric fields outside it cannot reserve any of its digits.
+                    let result = (|| {
+                        let mut following = &self.parts[state.index + 1..];
+                        let end = state.pad_end.take();
+                        if let Some(end) = end {
+                            if !state.fields.lenient && end > text.len() {
+                                return Err(ParseError::syntax(parser.position));
+                            }
+                            parser.text = &parser.text[..end.min(text.len())];
+                            following = &[];
+                        }
+                        if let Part::Extra(Directive::Pad(width, _)) = part {
+                            state.pad_end = Some(parser.position + width);
+                        }
+                        part.read(
+                            &mut parser,
+                            &mut state.fields,
+                            following,
+                            names,
+                            &mut state.insensitive,
+                            release,
+                        )?;
+                        if end.is_some_and(|end| !state.fields.lenient && parser.position != end) {
+                            return Err(ParseError::syntax(parser.position));
+                        }
+                        Ok(())
+                    })();
+                    if let Err(error) = result {
                         // Case directives are parser settings, not parsed field values.
                         if error.cause.is_none()
                             && let Some((end, position, previous)) = state.checkpoints.pop()
@@ -714,6 +753,7 @@ impl Pattern {
 }
 
 struct ParseCursor {
+    pad_end: Option<usize>,
     index: usize,
     position: usize,
     insensitive: bool,
@@ -724,6 +764,7 @@ struct ParseCursor {
 impl ParseCursor {
     fn new(insensitive: bool, calendar: i32) -> Self {
         Self {
+            pad_end: None,
             index: 0,
             position: 0,
             insensitive,
@@ -818,6 +859,28 @@ impl Part {
             Part::Invalid(message) => return Err((message.clone(), false)),
             Part::Literal(text) => {
                 output.extend_from_slice(text);
+                return Ok(());
+            }
+            Part::Quarter(width, _) => {
+                let quarter = remaining.quarter.or_else(|| {
+                    if available & (CALENDAR | APPLICATION | YEAR_ONLY) != 0 {
+                        return None;
+                    }
+                    let month = if available & DATE != 0 {
+                        value.field(MONTH)
+                    } else {
+                        remaining_value(&remaining.chrono, ChronoField::MonthOfYear)?
+                    };
+                    Some((month + 2) / 3)
+                }).ok_or_else(|| ("Unsupported field: QuarterOfYear".to_string(), true))?;
+                if *width >= 3 && (1..=4).contains(&quarter) {
+                    output.extend(names.quarters(*width)[quarter as usize - 1].encode_utf16());
+                } else {
+                    if *width == 2 && (0..10).contains(&quarter) {
+                        output.push(u16::from(b'0'));
+                    }
+                    output.extend(quarter.to_string().encode_utf16());
+                }
                 return Ok(());
             }
             Part::Extra(d) => return d.render(output,value,available,remaining,zone,names,release),
@@ -1112,6 +1175,16 @@ impl Part {
                 return Ok(());
             }
             Part::Invalid(message) => return Err(ParseError::invalid(message.clone())),
+            Part::Quarter(width, _) => {
+                let quarter = if *width >= 3 {
+                    parse_name(parser, names.quarters(*width), insensitive)? as i64 + 1
+                } else {
+                    let max = if *width == 2 { 2 } else { 19 };
+                    let limit = reserved_width(parser, following, *width, max, release);
+                    year_digits(parser, *width, limit).ok_or_else(|| ParseError::syntax(first))?
+                };
+                return set(&mut fields.quarter, quarter, first);
+            }
             Part::Extra(d) => return d.read(parser,fields,names,case_insensitive,release),
             Part::Boundary => return Ok(()),
             Part::Lookup(field, table) => {
@@ -1448,6 +1521,7 @@ fn reserved_width(
                 | Field::Second,
                 2,
             ) => Some(2),
+            Part::Quarter(2, _) => Some(2),
             // JDK 8 treated localized fields as independent parsers.
             Part::Week(..) if release == 8 => None,
             Part::Week(_, 2) => Some(2),
@@ -1565,6 +1639,19 @@ impl<'a> Names<'a> {
         self.eras[Self::era_style(standalone, width)]
     }
 
+    fn quarters(&self, width: usize) -> &'static [&'static str; 4] {
+        let language = self.locale_tag.split(['-', '_']).next().unwrap_or("");
+        match (language, width) {
+            (_, 5) => &["1", "2", "3", "4"],
+            ("ja", 4) => &["第1四半期", "第2四半期", "第3四半期", "第4四半期"],
+            ("en", 4) => &["1st quarter", "2nd quarter", "3rd quarter", "4th quarter"],
+            ("de", 4) => &["1. Quartal", "2. Quartal", "3. Quartal", "4. Quartal"],
+            ("fr", 4) => &["1er trimestre", "2e trimestre", "3e trimestre", "4e trimestre"],
+            ("fr", 3) => &["T1", "T2", "T3", "T4"],
+            _ => &["Q1", "Q2", "Q3", "Q4"],
+        }
+    }
+
     pub fn months(&self, standalone: bool, width: usize) -> &'a [&'a str] {
         match (standalone, width) {
             (_, 5) => self.narrow_months[usize::from(standalone)],
@@ -1652,6 +1739,7 @@ struct Parsed {
     era: Option<i64>,
     year_of_era: Option<i64>,
     month: Option<i64>,
+    quarter: Option<i64>,
     day: Option<i64>,
     ordinal: Option<i64>,
     weekday: Option<i64>,

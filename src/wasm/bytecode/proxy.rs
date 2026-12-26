@@ -37,7 +37,7 @@ use super::{
 
 pub(super) const FIELDS: &[ValType] = &[PAYLOAD];
 pub(super) const HANDLER: Builtin = Builtin::Sam(super::sam::INVOCATION_HANDLER);
-const INVOKE: &str =
+pub(super) const INVOKE: &str =
     "(Ljava/lang/Object;Ljava/lang/reflect/Method;[Ljava/lang/Object;)Ljava/lang/Object;";
 const OBJECT_METHODS: &[(&str, &str)] = &[
     ("hashCode", "()I"),
@@ -154,6 +154,8 @@ pub(super) struct Plan {
     pub needed: bool,
     pub dynamic_interfaces: bool,
     pub event_handler_registration: Vec<W<'static>>,
+    pub application_handlers: BTreeSet<u32>,
+    pub application_registration: Vec<W<'static>>,
     lists: BTreeSet<Vec<u32>>,
     read_metadata: bool,
     shapes: BTreeMap<(Vec<u32>, u8), Shape>,
@@ -1114,6 +1116,7 @@ impl Layout {
                 if let Some(factory) = self.runtime {
                     if create {
                         code.extend_from_slice(&plan.event_handler_registration);
+                        code.extend_from_slice(&plan.application_registration);
                     }
                     code.extend([
                         W::LocalGet(0),

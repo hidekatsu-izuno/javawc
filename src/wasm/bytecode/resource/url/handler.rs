@@ -769,7 +769,7 @@ fn set_file<R: Read + Seek>(
         W::If(BlockType::Empty),
         W::LocalGet(5),
         W::I32Const(i32::from(b'?')),
-        W::Call(last),
+        W::Call(virtual_call(Builtin::String, "indexOf", "(I)I", linker)?),
         W::LocalTee(INDEX),
         W::I32Const(-1),
         W::I32Ne,

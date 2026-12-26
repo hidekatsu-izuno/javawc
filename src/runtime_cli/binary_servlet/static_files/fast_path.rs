@@ -1,7 +1,6 @@
 //! Lock-free host fast path for embedded static Servlet resources.
 
 use std::{
-    borrow::Cow,
     collections::HashMap,
     sync::{
         Arc,
@@ -21,18 +20,12 @@ use unjw::wasm::archive_runtime::{self as abi, web};
 use wasmtime_wasi_http::WasiBody;
 
 use super::semantics::{Part, Plan, Validators};
-use crate::runtime_cli::{
-    binary_servlet::{Host, cookies, session_urls::UrlTracking},
-    servlet_connection::CloseConnection,
-    servlet_host::empty_response,
-    servlet_path::{self, RoutePath},
-};
+use crate::runtime_cli::binary_servlet::{Host, cookies, session_urls::UrlTracking};
 
 const MAX_FAST_FILE_BYTES: usize = 1024 * 1024;
 const MAX_FAST_TOTAL_BYTES: usize = 32 * 1024 * 1024;
 
 pub(in crate::runtime_cli) struct StaticFastPath {
-    context_path: String,
     assets: HashMap<String, Arc<StaticAsset>>,
     session_cookie: Option<String>,
     session_url: Option<UrlTracking>,
@@ -202,7 +195,6 @@ impl StaticFastPath {
         }
 
         Some(Self {
-            context_path: host.routing.context_path.clone(),
             assets,
             session_cookie: host.sessions.cookie_name().map(str::to_owned),
             session_url: host.sessions.url_tracking_clone(),
@@ -213,14 +205,8 @@ impl StaticFastPath {
     pub(in crate::runtime_cli) fn try_serve<B>(
         &self,
         request: &Request<B>,
+        rel_path: &str,
     ) -> Option<std::io::Result<Response<WasiBody>>> {
-        if request
-            .extensions()
-            .get::<CloseConnection>()
-            .is_some_and(CloseConnection::requested)
-        {
-            return Some(Err(std::io::ErrorKind::ConnectionAborted.into()));
-        }
         let method = request.method();
         if !matches!(*method, Method::GET | Method::HEAD) {
             return None;
@@ -230,28 +216,6 @@ impl StaticFastPath {
             return None;
         }
         let raw = request.uri().path();
-        let path = match RoutePath::from_target(request.uri().path_and_query()) {
-            RoutePath::Invalid => return Some(Ok(empty_response(StatusCode::BAD_REQUEST))),
-            RoutePath::RequestPath => Cow::Borrowed(raw),
-            RoutePath::Normalized(normalized) => Cow::Owned(normalized),
-        };
-        let Some(prefix) = servlet_path::context_prefix(raw, &self.context_path) else {
-            return Some(Ok(empty_response(StatusCode::NOT_FOUND)));
-        };
-        let rel_path: &str = if self.context_path.is_empty() {
-            path.as_ref()
-        } else {
-            if prefix == raw {
-                return None;
-            }
-            let Some(stripped) = path
-                .strip_prefix(self.context_path.as_str())
-                .filter(|s| s.starts_with('/'))
-            else {
-                return Some(Ok(empty_response(StatusCode::NOT_FOUND)));
-            };
-            stripped
-        };
         let asset = self.assets.get(rel_path)?;
         if self.active_sessions.load(Ordering::Relaxed) > 0 && self.has_session_id(headers, raw) {
             return None;

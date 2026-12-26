@@ -839,6 +839,9 @@ fn parsed_field<T>(
     release: i32,
 ) -> Result<Option<i64>> {
     let value = parsed(caller, value)?;
+    if field == pattern::QUARTER_KEY {
+        return Ok(value.parsed_quarter());
+    }
     if field < 0 {
         return Ok(value.week_value(field));
     }

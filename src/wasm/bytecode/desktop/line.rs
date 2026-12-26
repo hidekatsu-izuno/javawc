@@ -234,6 +234,25 @@ impl Method {
                 return Ok(vec![ValType::F64]);
             }
             Self::Cross => {
+                // Disjoint projections rule out intersection even when the
+                // orientation products round to zero or both segments are points.
+                for axis in [0, 1] {
+                    for (a, b) in [(axis, axis + 4), (axis + 4, axis)] {
+                        c.extend([
+                            W::LocalGet(a),
+                            W::LocalGet(a + 2),
+                            W::F64Max,
+                            W::LocalGet(b),
+                            W::LocalGet(b + 2),
+                            W::F64Min,
+                            W::F64Lt,
+                            W::If(BlockType::Empty),
+                            W::I32Const(0),
+                            W::Return,
+                            W::End,
+                        ]);
+                    }
+                }
                 let orient = static_call(class, LINE, "relativeCCW", SIDE, l)?;
                 for (base, other) in [(0, 4), (4, 0)] {
                     for p in [other, other + 2] {

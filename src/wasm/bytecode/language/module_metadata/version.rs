@@ -8,7 +8,7 @@ use crate::{
     wasm::{
         archive_runtime::Import,
         bytecode::{
-            documents::{field, nonnull, nonnull_with, virtual_call},
+            documents::{field, nonnull, nonnull_with},
             exceptions::{self, Builtin, PAYLOAD},
             http,
             link::{Linker, NULL_REF},
@@ -72,12 +72,7 @@ impl VersionMethod {
             Self::ToString => field(class, 0, 0, code),
             Self::Hash => {
                 field(class, 0, 0, code);
-                code.push(W::Call(virtual_call(
-                    Builtin::String,
-                    "hashCode",
-                    "()I",
-                    linker,
-                )?));
+                hash(linker, code)?;
             }
             Self::Compare | Self::CompareBridge | Self::Equals => {
                 check_other(class, matches!(self, Self::Equals), linker, code);
@@ -116,6 +111,16 @@ pub(super) fn check_other<R: Read + Seek>(
         ));
     }
     code.push(W::End);
+}
+
+pub(super) fn hash<R: Read + Seek>(
+    linker: &mut Linker<R>,
+    code: &mut Vec<W<'static>>,
+) -> Result<()> {
+    let chars = linker.classes.load("[C")?;
+    code.extend(standard::backing(linker.runtime_string(), chars));
+    code.push(W::Call(linker.import(Import::HashModuleVersion)));
+    Ok(())
 }
 
 pub(super) fn compare<R: Read + Seek>(

@@ -27,7 +27,9 @@ const RANGE: &str = "([BII)V";
 const CHECKSUM: Builtin = checksum::CRC;
 pub(in crate::wasm::bytecode) const DEF: u32 = FILTER_FIELDS.len() as u32;
 pub(in crate::wasm::bytecode) const BUFFER: u32 = DEF + 1;
-const CLOSED: u32 = DEF + 2;
+const STATE: u32 = DEF + 2;
+const CLOSED: i32 = 1;
+const FINISH_FAILED: i32 = 2;
 const SYNC: u32 = DEF + 3;
 pub(super) const OWNED: u32 = DEF + 4;
 pub(in crate::wasm::bytecode) const CRC: u32 = DEF + 5;
@@ -136,6 +138,8 @@ impl Method {
                 Ok(vec![])
             }
             Self::WriteRange(false) => {
+                field(base, STATE, 0, code);
+                fail_if(Builtin::IOException, "Stream closed", linker, code);
                 def_call(base, "finished", "()Z", linker, code)?;
                 fail_if(
                     Builtin::IOException,
@@ -440,20 +444,13 @@ fn finish<R: Read + Seek>(
     linker: &mut Linker<R>,
     code: &mut Vec<W<'static>>,
 ) -> Result<Vec<ValType>> {
-    let guard = linker.classes.target_release() >= 25;
-    if guard {
-        exceptions::open_catch(code);
-    }
+    exceptions::open_catch(code);
     def_call(base, "finished", "()Z", linker, code)?;
     code.extend([W::If(BlockType::Empty), W::Return, W::End]);
     def_call(base, "finish", "()V", linker, code)?;
     drain(base, "finished", linker, code)?;
-    let mut locals = vec![];
-    if guard {
-        finish_cleanup(base, 1, linker, code)?;
-        locals.push(PAYLOAD);
-    }
-    Ok(locals)
+    finish_cleanup(base, 1, linker, code)?;
+    Ok(vec![PAYLOAD])
 }
 
 fn finish_gzip<R: Read + Seek>(
@@ -466,10 +463,7 @@ fn finish_gzip<R: Read + Seek>(
     const SCRATCH: u32 = 1;
     const COUNT: u32 = 2;
     const VALUE: u32 = 3;
-    let guard = linker.classes.target_release() >= 25;
-    if guard {
-        exceptions::open_catch(code);
-    }
+    exceptions::open_catch(code);
     def_call(base, "finished", "()Z", linker, code)?;
     code.extend([W::If(BlockType::Empty), W::Return, W::End]);
     def_call(base, "finish", "()V", linker, code)?;
@@ -520,12 +514,8 @@ fn finish_gzip<R: Read + Seek>(
         W::LocalGet(SCRATCH),
         W::Call(virtual_call(OUTPUT, "write", "([B)V", linker)?),
     ]);
-    let mut locals = vec![PAYLOAD, ValType::I32, ValType::I32];
-    if guard {
-        finish_cleanup(base, 4, linker, code)?;
-        locals.push(PAYLOAD);
-    }
-    Ok(locals)
+    finish_cleanup(base, 4, linker, code)?;
+    Ok(vec![PAYLOAD, ValType::I32, ValType::I32, PAYLOAD])
 }
 
 fn finish_cleanup<R: Read + Seek>(
@@ -539,8 +529,11 @@ fn finish_cleanup<R: Read + Seek>(
     code.push(W::LocalTee(failure));
     let io = linker.classes.load_builtin(Builtin::IOException);
     linker.type_test(io, code);
-    code.push(W::If(BlockType::Empty));
-    end_owned(base, linker, code)?;
+    // Data may already have left the deflater. Reject more input, but
+    // leave resource ownership with close(), including after a failed finish.
+    field(base, STATE, 0, code);
+    code.extend([W::I32Eqz, W::I32And, W::If(BlockType::Empty)]);
+    set(base, STATE, [W::I32Const(FINISH_FAILED)], code);
     code.extend([W::End, W::LocalGet(failure), W::Throw(TAG)]);
     Ok(())
 }
@@ -583,20 +576,20 @@ fn close<R: Read + Seek>(
     linker: &mut Linker<R>,
     code: &mut Vec<W<'static>>,
 ) -> Result<Vec<ValType>> {
-    field(base, CLOSED, 0, code);
-    code.extend([W::If(BlockType::Empty), W::Return, W::End]);
+    const PREVIOUS: u32 = 3;
+    field(base, STATE, 0, code);
+    code.extend([
+        W::LocalTee(PREVIOUS),
+        W::I32Const(CLOSED),
+        W::I32Eq,
+        W::If(BlockType::Empty),
+        W::Return,
+        W::End,
+    ]);
     let finish = virtual_call(STREAM, "finish", "()V", linker)?;
     let close = virtual_call(OUTPUT, "close", "()V", linker)?;
-    if linker.classes.target_release() < 25 {
-        code.extend([W::LocalGet(0), W::Call(finish)]);
-        end_owned(base, linker, code)?;
-        field(base, OUT, 0, code);
-        code.push(W::Call(close));
-        set(base, CLOSED, [W::I32Const(1)], code);
-        return Ok(vec![]);
-    }
-    set(base, CLOSED, [W::I32Const(1)], code);
-    code.push(W::Block(BlockType::Empty));
+    set(base, STATE, [W::I32Const(CLOSED)], code);
+    code.extend([W::Block(BlockType::Empty), W::LocalGet(PREVIOUS), W::BrIf(0)]);
     exceptions::open_catch(code);
     code.extend([W::LocalGet(0), W::Call(finish), W::Br(2)]);
     exceptions::close_catch(code);
@@ -643,7 +636,7 @@ fn close<R: Read + Seek>(
         W::Throw(TAG),
         W::End,
     ]);
-    Ok(vec![PAYLOAD, PAYLOAD])
+    Ok(vec![PAYLOAD, PAYLOAD, ValType::I32])
 }
 
 fn end_owned<R: Read + Seek>(

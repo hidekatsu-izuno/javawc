@@ -1,7 +1,7 @@
 //! ICC data exported by tools/IccProfiles.java. Only the runtime carries
 //! these tables, irrespective of how many applications need profiles.
 mod rgb;
-pub(super) use rgb::Transform;
+pub(super) use rgb::{Lut, Mab, Mpet, Parametric, Transform};
 use super::*;
 
 const PROFILES: [&[u8]; 5] = [
@@ -47,6 +47,10 @@ pub(super) fn directory(data: &[u8]) -> Option<Vec<Entry<'_>>> {
     Some(entries)
 }
 
+pub(super) fn linear_rgb(data: &[u8]) -> bool {
+    data == PROFILES[4]
+}
+
 fn tag(data: &[u8], signature: i32) -> Option<&[u8]> {
     if signature.to_be_bytes() == *b"head" {
         return data.get(..128);
@@ -67,8 +71,9 @@ fn valid_value(sig: &[u8; 4], value: &[u8]) -> bool {
             value.starts_with(b"XYZ ") && value.len() >= 20
         }
         b"rTRC" | b"gTRC" | b"bTRC" | b"kTRC" => {
-            value.starts_with(b"curv")
-                && word(value, 8).is_some_and(|n| n <= (value.len() - 12) / 2)
+            (value.starts_with(b"curv")
+                && word(value, 8).is_some_and(|n| n <= (value.len() - 12) / 2))
+                || Parametric::parse(value).is_some()
         }
         b"cprt" => value.len() >= 8 && (value.starts_with(b"text") || value.starts_with(b"mluc")),
         _ => value.len() >= 8,
@@ -116,6 +121,27 @@ fn identify(data: &[u8]) -> Option<i32> {
     None
 }
 
+// A loaded v4 transform exposes each curve stage independently, even
+// when several stages in the original tag shared the same offset.
+pub(super) fn normalize_bmp_curves(data: &mut Vec<u8>) {
+    let Some(mut entries) = directory(data) else { return };
+    let normalized = entries.iter().map(|(key, body)| match key {
+        b"A2B0" | b"B2A0" => rgb::normalize_curves(body),
+        _ => None,
+    }).collect::<Vec<_>>();
+    if normalized.iter().all(Option::is_none) {
+        return;
+    }
+    for ((_, body), replacement) in entries.iter_mut().zip(&normalized) {
+        if let Some(value) = replacement {
+            *body = value;
+        }
+    }
+    if let Some(profile) = serialize(data, entries) {
+        *data = profile;
+    }
+}
+
 fn edit(data: &[u8], signature: i32, value: &[u8]) -> Option<Vec<u8>> {
     let mut entries = directory(data)?;
     let sig = signature.to_be_bytes();
@@ -142,6 +168,14 @@ fn edit(data: &[u8], signature: i32, value: &[u8]) -> Option<Vec<u8>> {
     } else {
         return None;
     }
+    let result = serialize(data, entries)?;
+    identify(&result)?;
+    Some(result)
+}
+
+// Embedded device profiles need the same bounded directory writer as
+// edited built-in profiles, but do not have a built-in profile identity.
+fn serialize(data: &[u8], entries: Vec<Entry<'_>>) -> Option<Vec<u8>> {
     let mut result = data[..128].to_vec();
     result.extend_from_slice(&(entries.len() as u32).to_be_bytes());
     result.resize(132 + entries.len() * 12, 0);
@@ -159,7 +193,6 @@ fn edit(data: &[u8], signature: i32, value: &[u8]) -> Option<Vec<u8>> {
     }
     let size = result.len() as u32;
     result[..4].copy_from_slice(&size.to_be_bytes());
-    identify(&result)?;
     Some(result)
 }
 pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {

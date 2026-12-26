@@ -8,8 +8,11 @@ version=$("$java" -XshowSettings:properties -version 2>&1 |
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 javac --release 8 -Xlint:-options -d "$work/classes" tests/fixtures/ProxyFactoryScopeProbe.java
-for probe in ProxyFactoryScopeProbe 'ProxyFactoryScopeProbe$Mixed'; do
-    jar cfe "$work/app.jar" "$probe" -C "$work/classes" .
+javac --release 8 -Xlint:-options -d "$work/handler" tests/fixtures/ProxyHandlerOriginProbe.java
+for probe in ProxyFactoryScopeProbe 'ProxyFactoryScopeProbe$Mixed' ProxyHandlerOriginProbe; do
+    classes="$work/classes"
+    if [[ $probe == ProxyHandlerOriginProbe ]]; then classes="$work/handler"; fi
+    jar cfe "$work/app.jar" "$probe" -C "$classes" .
     "$java" -jar "$work/app.jar" >"$work/expected"
     "$cli" wasm --java-version "$version" "$work/app.jar" -o "$work/app.wasm"
     "$cli" run "$work/app.wasm" >"$work/actual"

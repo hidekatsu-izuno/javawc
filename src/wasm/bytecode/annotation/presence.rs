@@ -347,6 +347,7 @@ pub(in crate::wasm::bytecode) fn platform_annotations(
                         vec![targets, runtime, repeatable, documented, constraint]
                     });
                 }
+                NoSql(api) => return Some(vec![runtime, target(api.targets()?)]),
                 ValidationApi(_) | ValidationPayload | ValidationDefault => return None,
                 SupportedValidationTarget => {
                     return Some(vec![documented, target(&["TYPE"]), runtime]);

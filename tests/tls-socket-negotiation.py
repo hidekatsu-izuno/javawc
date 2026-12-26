@@ -39,6 +39,20 @@ def run_pair(server, client, client_args):
                 peer.kill()
 
 
+if options == ["--certificate-signatures"]:
+    # Check the certificate signature independently of TLS 1.3 key-share selection.
+    for scheme in ("rsa_pss_rsae_sha256", "rsa_pss_rsae_sha384", "rsa_pss_rsae_sha256,rsa_pkcs1_sha384"):
+        for server, client in ((jdk, jdk), (guest, jdk), (jdk, guest)):
+            result = exchange(server, client, "TLSv1.2", "x25519", scheme)
+            # See COMPATIBILITY.md for the single-credential server difference.
+            common = scheme.startswith("rsa_pss_rsae_sha256")
+            cert_allowed = server == jdk or "rsa_pkcs1_sha384" in scheme
+            expected = "TLSv1.2" if common and cert_allowed else "rejected"
+            if result != (expected, expected):
+                raise AssertionError((server, client, scheme, result))
+        print("PASS TLSv1.2 SHA384withRSA", scheme, flush=True)
+    sys.exit(0)
+
 if options == ["--available"]:
     for version in ("TLSv1.2", "TLSv1.3"):
         cases = ((jdk, jdk, []), (guest, jdk, []), (jdk, guest, []),

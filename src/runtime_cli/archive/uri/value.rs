@@ -272,7 +272,7 @@ pub(super) fn compare(
                         result = compare_part(Some(left.host), Some(right.host), true, false);
                     }
                     if result == 0 {
-                        result = left.port.wrapping_sub(right.port);
+                        result = left.port.saturating_sub(right.port);
                     }
                     result
                 }

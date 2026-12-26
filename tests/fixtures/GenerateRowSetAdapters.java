@@ -6,7 +6,7 @@ import java.util.*;
 
 public class GenerateRowSetAdapters {
     static final Set<String> USED = new HashSet<>(Arrays.asList(
-            "getMetaData", "getIdentifierQuoteString", "getCatalogSeparator",
+            "getMetaData", "getSQLKeywords", "getIdentifierQuoteString", "getCatalogSeparator",
             "isCatalogAtStart", "getAutoCommit", "setAutoCommit", "prepareStatement",
             "setObject", "setNull", "executeUpdate", "executeQuery", "commit", "setSavepoint", "releaseSavepoint", "rollback", "close"));
 

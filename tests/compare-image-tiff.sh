@@ -4,6 +4,55 @@ cd "$(dirname "$0")/.."
 cli=${UNJW_CLI:-target/debug/unjw}
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
+check_pair_tags() {
+    python3 - "$1" "$2" <<'PYTIFF'
+import pathlib, struct, sys
+directory, depth = pathlib.Path(sys.argv[1]), int(sys.argv[2])
+pairs = 0
+for path in directory.glob("*.tif"):
+    if depth == 8:
+        _, kind, order, *_ = path.stem.split("-")
+        if len(order) != 2:
+            continue
+        extra = 0 if order[1] != "3" else (1 if kind in ("3", "7") else 2)
+    else:
+        _, sample, order, _ = path.stem.removeprefix("copy-").split("-")
+        if order not in (("2",) if int(sample) < 2 else ("3", "4")):
+            continue
+        extra = 2 if order == "3" else 0
+    data = path.read_bytes()
+    assert data[:4] == b"II*\x00", path
+    start, = struct.unpack_from("<I", data, 4)
+    count, = struct.unpack_from("<H", data, start)
+    tags = {tag: (ty, n, value) for tag, ty, n, value in
+            struct.iter_unpack("<HHII", data[start+2:start+2+12*count])}
+    assert tags[258] == (3, 2, depth * 0x10001), path
+    assert tags[277] == (3, 1, 2) and tags[262] == (3, 1, 1), path
+    assert tags[338] == (3, 1, extra), path
+    pairs += 1
+assert pairs == (30 if depth == 8 else 24), pairs
+print("PASS TIFF two-band tags", depth, pairs)
+PYTIFF
+}
+
+if [[ ${1:-} == --wide ]]; then
+    shift
+    if (( $# == 0 )); then set -- "${UNJW_REFERENCE_JAVA:-java}"; fi
+    javac --release 11 -Xlint:-options -d "$work/wide" tests/fixtures/Image{Png,Tiff}WideProbe.java
+    jar cfe "$work/wide.jar" ImageTiffWideProbe -C "$work/wide" .
+    for java in "$@"; do
+        version=$("$java" -XshowSettings:properties -version 2>&1 |
+            awk '/java.specification.version =/ { sub(/^1\./, "", $3); print $3 }')
+        runtime="$work/wasm-$version"
+        mkdir "$runtime"
+        "$cli" wasm --java-version "$version" "$work/wide.jar" -o "$work/wide.wasm"
+        "$cli" run --allow-dir "$runtime::." "$work/wide.wasm" -- write
+        (cd "$runtime"; "$java" -Djava.awt.headless=true -jar "$work/wide.jar" check)
+        "$cli" run --allow-dir "$runtime::." "$work/wide.wasm" -- roundtrip
+        check_pair_tags "$runtime" 16
+    done
+    exit 0
+fi
 reduced=false
 if [[ ${1:-} == --reduced ]]; then reduced=true; shift; fi
 if (( $# == 0 )); then set -- "${UNJW_REFERENCE_JAVA:-java}"; fi
@@ -28,27 +77,7 @@ for java in "$@"; do
     if $reduced; then
         "$cli" wasm --java-version "$version" "$work/bands.jar" -o "$work/bands.wasm"
         "$cli" run --allow-dir "$runtime::." "$work/bands.wasm" -- reduced-write
-        python3 - "$runtime" <<'PYTIFF'
-import pathlib, struct, sys
-pairs = 0
-for path in pathlib.Path(sys.argv[1]).glob("reduced-*.tif"):
-    _, kind, order, *_ = path.stem.split("-")
-    if len(order) != 2:
-        continue
-    data = path.read_bytes()
-    assert data[:4] == b"II*\x00", path
-    start, = struct.unpack_from("<I", data, 4)
-    count, = struct.unpack_from("<H", data, start)
-    tags = {tag: (ty, n, value) for tag, ty, n, value in
-            struct.iter_unpack("<HHII", data[start+2:start+2+12*count])}
-    assert tags[258] == (3, 2, 0x00080008) and tags[277] == (3, 1, 2), path
-    assert tags[262] == (3, 1, 1), path
-    extra = 0 if order[1] != "3" else (1 if kind in ("3", "7") else 2)
-    assert tags[338] == (3, 1, extra), path
-    pairs += 1
-assert pairs == 30, pairs
-print("PASS TIFF two-band tags", pairs)
-PYTIFF
+        check_pair_tags "$runtime" 8
         (cd "$runtime"; "$java" -Djava.awt.headless=true -jar "$work/bands.jar" reduced-check)
         continue
     fi

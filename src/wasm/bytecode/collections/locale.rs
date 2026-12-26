@@ -506,7 +506,7 @@ impl Method {
                     vec![PAYLOAD]
                 } else {
                     extension_characters(array, linker, &mut code);
-                    vec![PAYLOAD, ValType::I32, ValType::I32]
+                    vec![PAYLOAD, ValType::I64, ValType::I32, ValType::I32]
                 };
                 code.extend([
                     W::LocalGet(1),
@@ -917,23 +917,32 @@ fn extension_characters<R: Read + Seek>(
     const VALUES: u32 = 1;
     const MASK: u32 = 2;
     const INDEX: u32 = 3;
+    const DIGIT: u32 = 4;
     code.extend([
-        W::Call(linker.import(Import::LocaleExtensionKeys)),
+        W::Call(linker.import(Import::LocaleExtensionKeyMask)),
         W::LocalTee(MASK),
-        W::I32Popcnt,
+        W::I64Popcnt,
+        W::I32WrapI64,
         W::ArrayNewDefault(array),
         W::LocalSet(VALUES),
         W::Block(BlockType::Empty),
         W::Loop(BlockType::Empty),
         W::LocalGet(MASK),
-        W::I32Eqz,
+        W::I64Eqz,
         W::BrIf(1),
         W::LocalGet(VALUES),
         cast(array),
         W::LocalGet(INDEX),
         W::LocalGet(MASK),
-        W::I32Ctz,
-        W::I32Const(i32::from(b'a')),
+        W::I64Ctz,
+        W::I32WrapI64,
+        W::LocalTee(DIGIT),
+        W::I32Const(i32::from(b'0')),
+        W::I32Const(i32::from(b'a') - 10),
+        W::LocalGet(DIGIT),
+        W::I32Const(10),
+        W::I32LtU,
+        W::Select,
         W::I32Add,
         W::Call(linker.wrapper_factory(Primitive::Char)),
         W::ArraySet(array),
@@ -943,9 +952,9 @@ fn extension_characters<R: Read + Seek>(
         W::LocalSet(INDEX),
         W::LocalGet(MASK),
         W::LocalGet(MASK),
-        W::I32Const(1),
-        W::I32Sub,
-        W::I32And,
+        W::I64Const(1),
+        W::I64Sub,
+        W::I64And,
         W::LocalSet(MASK),
         W::Br(0),
         W::End,

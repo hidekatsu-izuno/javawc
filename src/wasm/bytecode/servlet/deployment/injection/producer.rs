@@ -48,13 +48,16 @@ pub(super) fn candidate<R: Read + Seek>(
 ) -> Result<Option<(Rank, u32)>> {
     let field = !target.descriptor.starts_with('(');
     let mut descriptor = product_descriptor(target);
-    let Ok(product) = InjectionType::read(&mut descriptor, linker) else {
+    let Ok(injection_type) = InjectionType::read(&mut descriptor, linker) else {
         return Ok(None);
     };
-    let class = product.class;
+    let class = injection_type.class;
     // Primitive bean types include the corresponding wrapper and Object,
     // without widening to the wrapper's other supertypes (such as Number).
-    if product.unbox.is_some() && !matches!(request.ty, OBJECT) && request.ty != class {
+    if (injection_type.unbox.is_some() || linker.classes.name(class).starts_with('['))
+        && request.ty != OBJECT
+        && request.ty != class
+    {
         return Ok(None);
     }
     if !linker.classes.is_assignable(class, request.ty) {
@@ -134,10 +137,15 @@ pub(super) fn candidate<R: Read + Seek>(
         }
     }
     annotations.retain(|a| a.descriptor != "Ljakarta/enterprise/inject/Produces;");
-    Ok(
-        selection::member_rank(class, request.ty, &annotations, &product_meta, xml, linker)?
-            .map(|rank| (rank, class)),
-    )
+    Ok(selection::member_rank(
+        injection_type,
+        request.ty,
+        &annotations,
+        &product_meta,
+        xml,
+        linker,
+    )?
+    .map(|rank| (rank, class)))
 }
 
 pub(super) fn scope<R: Read + Seek>(
@@ -309,7 +317,7 @@ pub(super) fn factory<R: Read + Seek>(
             owner,
             target,
             generic.as_deref(),
-            &generics::Bindings::default(),
+            ArgumentScope::Producer,
             None,
             &[],
             linker,

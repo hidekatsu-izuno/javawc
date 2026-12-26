@@ -201,8 +201,10 @@ fn escape(output: &mut String, units: &[u16], attribute: bool, encoding: Encodin
             Ok('<') => output.push_str("&lt;"),
             Ok('>') => output.push_str("&gt;"),
             Ok('"') if attribute => output.push_str("&quot;"),
-            Ok('\r') if release == 8 => escape_number(output, 13, release),
-            Ok(ch) if attribute && release == 8 && matches!(ch, '\t' | '\n') => {
+            // XML normalizes literal CR in text and whitespace in attributes.
+            // Character references preserve these units through loadFromXML.
+            Ok('\r') => escape_number(output, 13, release),
+            Ok(ch) if attribute && matches!(ch, '\t' | '\n') => {
                 escape_number(output, ch.into(), release)
             }
             Ok(ch) if encoding.can_encode(ch) => output.push(ch),

@@ -149,7 +149,7 @@ impl Method {
             Self::Components(kind) => components(class, kind, linker, code),
             Self::Display(kind) => display(class, kind, linker, code)?,
             Self::Parse(kind) => return parse_value(kind, linker, code),
-            Self::FromLocal(kind) => from_local(kind, linker, code)?,
+            Self::FromLocal(kind) => return from_local(kind, linker, code),
             Self::ToLocal(kind) => return to_local(class, kind, linker, code),
             Self::Equals(_) | Self::CompareTimestamp => {
                 return compare_values(self, class, linker, code);
@@ -372,7 +372,7 @@ fn from_local<R: Read + Seek>(
     kind: i32,
     linker: &mut Linker<R>,
     code: &mut Vec<W<'static>>,
-) -> Result<()> {
+) -> Result<Vec<ValType>> {
     let class = linker.builtin_instance(sql_type(kind));
     crate::wasm::bytecode::documents::nonnull(0, linker, code);
     let local = local_type(kind);
@@ -396,10 +396,32 @@ fn from_local<R: Read + Seek>(
             ]);
         }
     }
-    code.extend([
-        W::Call(linker.import(Import::SqlDateTimeCompose)),
-        date::EMPTY_PENDING,
-    ]);
+    code.push(W::Call(linker.import(Import::SqlDateTimeCompose)));
+    if kind != abi::TIME {
+        // Near the limits of long milliseconds, a wrapped conversion can
+        // look like a valid date. Check the year in the same default zone.
+        let year = virtual_call(local, "getYear", "()I", linker)?;
+        code.extend([
+            W::LocalSet(1),
+            W::LocalGet(0),
+            W::Call(year),
+            W::I32Const(292_000_000),
+            W::I32Add,
+            W::I32Const(584_000_000),
+            W::I32GtU,
+            W::If(BlockType::Empty),
+            W::LocalGet(1),
+            W::Call(linker.import(Import::SqlDateTimeParts)),
+            W::Drop, W::Drop, W::Drop, W::Drop, W::Drop,
+            W::LocalGet(0),
+            W::Call(year),
+            W::I32Ne,
+            W::If(BlockType::Empty),
+        ]);
+        code.extend(exceptions::throw_new(linker.exception(Builtin::IllegalArgumentException)));
+        code.extend([W::End, W::End, W::LocalGet(1)]);
+    }
+    code.push(date::EMPTY_PENDING);
     if kind == abi::TIMESTAMP {
         code.extend([
             W::LocalGet(0),
@@ -407,7 +429,7 @@ fn from_local<R: Read + Seek>(
         ]);
     }
     code.push(W::StructNew(class));
-    Ok(())
+    Ok(if kind == abi::TIME { vec![] } else { vec![ValType::I64] })
 }
 
 fn to_local<R: Read + Seek>(
