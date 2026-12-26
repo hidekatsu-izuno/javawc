@@ -71,6 +71,15 @@ pub(super) fn emit<R: Read + Seek>(
                 set(class, RESOLVER, W::LocalGet(1), c);
             }
         }
+        ResolverImpl if name == "getConflictValue" => {
+            return conflict_value(desc.starts_with("(I"), class, l, c);
+        }
+        ResolverImpl if name == "setResolvedValue" => {
+            if desc.starts_with("(I") {
+                return super::super::rowset::resolve_conflict(class, l, c);
+            }
+            fail(ERROR, "Method not supported", l, c);
+        }
         ResolverImpl => return resolver(name, class, l, c),
         ProviderImpl => match name {
             "getProviderID" => field(class, 0, 0, c),
@@ -108,6 +117,61 @@ pub(super) fn emit<R: Read + Seek>(
     Ok(vec![])
 }
 
+pub(in crate::wasm::bytecode) fn current_snapshot<R: Read + Seek>(
+    class: u32, array: u32, state: u32, index: u32, l: &mut Linker<R>, c: &mut Vec<W<'static>>,
+) {
+    field(class, SNAPSHOTS, 0, c);
+    c.extend([W::LocalTee(state), W::RefIsNull]);
+    reject("No current conflict", l, c);
+    field(class, CONFLICT_CURSOR, 0, c);
+    c.extend([
+        W::I32Const(1), W::I32Sub, W::LocalTee(index),
+        W::LocalGet(state), cast(array), W::ArrayLen, W::I32GeU,
+    ]);
+    reject("No current conflict", l, c);
+    c.extend([
+        W::LocalGet(state), cast(array), W::LocalGet(index), W::ArrayGet(array),
+        W::LocalTee(state), W::RefIsNull,
+    ]);
+    reject("No unique matching row", l, c);
+}
+
+// Resolve against the captured column names and row numbers. The source
+// CachedRowSet may already have been retried, reordered or closed.
+fn conflict_value<R: Read + Seek>(
+    indexed: bool,
+    class: u32,
+    l: &mut Linker<R>,
+    c: &mut Vec<W<'static>>,
+) -> Result<Vec<ValType>> {
+    let array = l.classes.load("[Ljava/lang/Object;")?;
+    current_snapshot(class, array, 2, 3, l, c);
+    // Snapshot slot zero contains only the outstanding differences.
+    c.extend([W::LocalGet(2), cast(array), W::I32Const(0), W::ArrayGet(array), W::LocalSet(2)]);
+    if indexed {
+        c.extend([W::LocalGet(1), W::I32Const(1), W::I32Sub, W::LocalSet(4)]);
+    } else {
+        c.extend([W::LocalGet(1), W::RefIsNull]);
+        reject("Invalid column name", l, c);
+        c.push(W::Loop(BlockType::Empty));
+    }
+    c.extend([W::LocalGet(4), W::LocalGet(2), cast(array), W::ArrayLen, W::I32GeU]);
+    reject("Invalid column", l, c);
+    if !indexed {
+        c.push(W::LocalGet(1));
+        field(class, LABELS, 0, c);
+        c.extend([
+            cast(array), W::LocalGet(4), W::ArrayGet(array),
+            W::Call(virtual_call(Builtin::String, "equalsIgnoreCase", "(Ljava/lang/String;)Z", l)?),
+            W::I32Eqz, W::If(BlockType::Empty),
+            W::LocalGet(4), W::I32Const(1), W::I32Add, W::LocalSet(4),
+            W::Br(1), W::End, W::End,
+        ]);
+    }
+    c.extend([W::LocalGet(2), cast(array), W::LocalGet(4), W::ArrayGet(array)]);
+    Ok(vec![PAYLOAD, INT, INT])
+}
+
 // The one-based cursor is 0 before the first row and length + 1 after the
 // last. A zero byte skips unchanged rows and successful writes. Nonzero
 // entries encode the SyncResolver status plus one.
@@ -119,10 +183,6 @@ fn resolver<R: Read + Seek>(
 ) -> Result<Vec<ValType>> {
     match name {
         "getStatus" | "getRow" | "nextConflict" | "previousConflict" => {}
-        "getConflictValue" | "setResolvedValue" => {
-            fail(ERROR, "No current conflict", l, c);
-            return Ok(vec![]);
-        }
         _ => {
             throw(Builtin::UnsupportedOperationException, l, c);
             return Ok(vec![]);

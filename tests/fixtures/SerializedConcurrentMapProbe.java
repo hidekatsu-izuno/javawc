@@ -47,7 +47,11 @@ public class SerializedConcurrentMapProbe {
     }
 
     public static void main(String[] args) throws Exception {
-        if (args[0].equals("emit") || args[0].equals("compact")) {
+        if (args[0].equals("empty")) {
+            ObjectOutputStream out = new ObjectOutputStream(System.out);
+            out.writeObject(new ConcurrentHashMap<String, Object>());
+            out.flush();
+        } else if (args[0].equals("emit") || args[0].equals("compact")) {
             ObjectOutputStream out = args[0].equals("compact")
                     ? new CompactOutput(System.out) : new ObjectOutputStream(System.out);
             Tagged map = new Tagged();

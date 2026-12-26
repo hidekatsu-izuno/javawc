@@ -2,7 +2,7 @@
 use std::{
     collections::VecDeque,
     fmt::Write,
-    sync::{Arc, Mutex},
+    sync::{Arc, Mutex, OnceLock},
 };
 
 use unjw::wasm::archive_runtime::regex as abi;
@@ -10,7 +10,7 @@ use regex::bytes::{Regex, RegexBuilder};
 
 use super::{
     classes::{Property, Set},
-    parse::{self, Atom, Node},
+    parse::{self, Anchor, Atom, Node},
 };
 
 #[derive(Clone, Copy, PartialEq)]
@@ -23,6 +23,8 @@ pub(super) struct Key {
     source: Box<[u16]>,
     flags: i32,
     release: i32,
+    full_fast: OnceLock<Option<Arc<Regex>>>,
+    search_fast: OnceLock<Option<Arc<Regex>>>,
 }
 
 struct Entry {
@@ -43,11 +45,33 @@ impl Key {
                 source: source.into(),
                 flags,
                 release,
+                full_fast: OnceLock::new(),
+                search_fast: OnceLock::new(),
             })
         })
     }
 
+    pub fn get_fast(self: &Arc<Self>, mode: Mode, len: usize) -> Option<&Arc<Regex>> {
+        let slot = match mode {
+            Mode::Full => &self.full_fast,
+            Mode::Search => &self.search_fast,
+        };
+        if let Some(cached) = slot.get() {
+            return cached.as_ref();
+        }
+        let compiled = self.get(mode, len)?;
+        let _ = slot.set(Some(compiled));
+        slot.get().and_then(|v| v.as_ref())
+    }
+
     pub fn get(self: &Arc<Self>, mode: Mode, len: usize) -> Option<Arc<Regex>> {
+        let slot = match mode {
+            Mode::Full => &self.full_fast,
+            Mode::Search => &self.search_fast,
+        };
+        if let Some(cached) = slot.get() {
+            return cached.clone();
+        }
         let mut cache = CACHE.lock().ok()?;
         let same = |e: &Entry| {
             e.mode == mode
@@ -81,6 +105,7 @@ impl Key {
         {
             entry.compiled = Some(regex.clone());
         }
+        let _ = slot.set(regex.clone());
         regex
     }
 
@@ -90,7 +115,7 @@ impl Key {
         if mode == Mode::Full {
             pattern.push_str(r"\A(?:");
         }
-        emit(&parsed.node, &mut pattern, false)?;
+        emit(&parsed.node, &mut pattern, false, mode == Mode::Full)?;
         if mode == Mode::Full {
             pattern.push_str(r")\z");
         }
@@ -124,21 +149,40 @@ pub(super) fn project(text: &[u16]) -> Vec<u8> {
 pub(super) fn full_pattern(source: &[u16], release: i32) -> Option<String> {
     let parsed = parse::parse(source, 0, release).ok()?;
     let mut pattern = String::from(r"\A(?:");
-    emit(&parsed.node, &mut pattern, false)?;
+    emit(&parsed.node, &mut pattern, false, true)?;
     pattern.push_str(r")\z");
     Some(pattern)
 }
 
-fn emit(node: &Node, out: &mut String, repeated: bool) -> Option<()> {
+fn emit(node: &Node, out: &mut String, repeated: bool, at_full_end: bool) -> Option<()> {
     match node {
         Node::Atom(Atom::Rune(set)) => {
             out.push('[');
             ranges(set, out)?;
             out.push(']');
         }
+        Node::Atom(Atom::Anchor(Anchor::Start, _)) => {
+            out.push_str(r"\A");
+        }
+        Node::Atom(Atom::Anchor(Anchor::LineStart, flags))
+            if flags & abi::MULTILINE == 0 =>
+        {
+            out.push_str(r"\A");
+        }
+        Node::Atom(Atom::Anchor(Anchor::FinalEnd, _)) => {
+            out.push_str(r"\z");
+        }
+        Node::Atom(Atom::Anchor(Anchor::LineEnd, flags))
+            if at_full_end && flags & abi::MULTILINE == 0 =>
+        {
+            // In Mode::Full (\A(?:...)\z), a trailing non-multiline `$` immediately
+            // preceding `\z` can only match at `\z` (never before a trailing newline).
+            out.push_str(r"\z");
+        }
         Node::Sequence(nodes) if !nodes.is_empty() => {
-            for node in nodes {
-                emit(node, out, repeated)?;
+            let last = nodes.len() - 1;
+            for (i, node) in nodes.iter().enumerate() {
+                emit(node, out, repeated, at_full_end && i == last)?;
             }
         }
         Node::Choice(nodes) if !nodes.is_empty() => {
@@ -147,13 +191,13 @@ fn emit(node: &Node, out: &mut String, repeated: bool) -> Option<()> {
                 if i != 0 {
                     out.push('|');
                 }
-                emit(node, out, repeated)?;
+                emit(node, out, repeated, at_full_end)?;
             }
             out.push(')');
         }
         Node::Group(_, node) if !repeated => {
             out.push('(');
-            emit(node, out, false)?;
+            emit(node, out, false, at_full_end)?;
             out.push(')');
         }
         Node::Repeat {
@@ -164,7 +208,7 @@ fn emit(node: &Node, out: &mut String, repeated: bool) -> Option<()> {
             ..
         } if *min > 0 => {
             out.push_str("(?:");
-            emit(node, out, true)?;
+            emit(node, out, true, false)?;
             out.push(')');
             if *max == usize::MAX {
                 write!(out, "{{{min},}}").ok()?;

@@ -8,6 +8,7 @@ public class RowSetJdbcHost {
     private PreparedStatement ps;
     private int commits, rollbacks, writes;
     private boolean done;
+    private Savepoint point;
 
     RowSetJdbcHost(Connection db, Statement peer) {
         this.db = db;
@@ -49,8 +50,10 @@ public class RowSetJdbcHost {
                 if (ps != null || db.getAutoCommit()) throw new AssertionError(request);
                 String sql = parts[1] + " " + parts[2];
                 switch (sql) {
+                    case "SELECT A, B, \"item label\" FROM ITEMS WHERE A = ? AND B = ?":
                     case "INSERT INTO ITEMS (A, B, \"item label\") VALUES (?, ?, ?)":
                     case "UPDATE ITEMS SET \"item label\" = ? WHERE A = ? AND B = ? AND \"item label\" IS NULL":
+                    case "UPDATE ITEMS SET \"item label\" = ? WHERE A = ? AND B = ? AND \"item label\" = ?":
                     case "DELETE FROM ITEMS WHERE A = ? AND B = ? AND \"item label\" IS NULL":
                         ps = db.prepareStatement(sql);
                         break;
@@ -60,6 +63,13 @@ public class RowSetJdbcHost {
             case "text": ps.setObject(Integer.parseInt(parts[1]), parts[2]); break;
             case "int": ps.setObject(Integer.parseInt(parts[1]), Integer.valueOf(parts[2])); break;
             case "null": ps.setNull(Integer.parseInt(parts[1]), Integer.parseInt(parts[2])); break;
+            case "executeQuery":
+                try (ResultSet rs = ps.executeQuery()) {
+                    if (!rs.next()) throw new AssertionError("missing peer row");
+                    String result = rs.getInt(1) + " " + rs.getInt(2) + " " + rs.getString(3);
+                    if (rs.next()) throw new AssertionError("duplicate peer row");
+                    return result;
+                }
             case "executeUpdate":
                 writes++;
                 try {
@@ -69,6 +79,12 @@ public class RowSetJdbcHost {
                     return "!" + e.getSQLState();
                 }
             case "close": ps.close(); ps = null; break;
+            case "setSavepoint": point = db.setSavepoint(); break;
+            case "releaseSavepoint":
+                db.releaseSavepoint(point);
+                point = null;
+                break;
+            case "rollbackTo": db.rollback(point); rollbacks++; break;
             case "commit": db.commit(); commits++; break;
             case "rollback": db.rollback(); rollbacks++; break;
             case "concurrent":
@@ -87,8 +103,37 @@ public class RowSetJdbcHost {
             case "after-update":
                 verifyDuplicates(1);
                 break;
-            case "done":
+            case "resolution":
                 verifyDuplicates(2);
+                peer.executeUpdate("DELETE FROM ITEMS WHERE B = 1");
+                peer.executeUpdate("INSERT INTO ITEMS VALUES (1,1,NULL)");
+                peer.executeUpdate("UPDATE ITEMS SET \"item label\" = 'peer' WHERE B = 2");
+                break;
+            case "stale":
+                verify(3, 5, 16, null, "peer");
+                peer.executeUpdate("UPDATE ITEMS SET \"item label\" = 'newer' WHERE B = 2");
+                break;
+            case "duplicate":
+                verify(3, 6, 17, null, "newer");
+                peer.executeUpdate("UPDATE ITEMS SET \"item label\" = 'peer' WHERE B = 2");
+                peer.executeUpdate("INSERT INTO ITEMS VALUES (1,2,'peer')");
+                // Unrelated work by the caller must survive an ambiguous resolution.
+                db.setAutoCommit(false);
+                try (Statement tx = db.createStatement()) {
+                    tx.executeUpdate("UPDATE ITEMS SET \"item label\" = 'caller' WHERE B = 1");
+                }
+                break;
+            case "unique":
+                if (db.getAutoCommit()) throw new AssertionError("caller transaction ended");
+                db.commit();
+                db.setAutoCommit(true);
+                if (peer.executeUpdate("DELETE FROM ITEMS WHERE B = 2 AND \"item label\" = 'peer'") != 2)
+                    throw new AssertionError("duplicate update was not rolled back");
+                peer.executeUpdate("INSERT INTO ITEMS VALUES (1,2,'peer')");
+                verify(3, 7, 18, "caller", "peer");
+                break;
+            case "done":
+                verify(4, 7, 19, "caller", "resolved");
                 done = true;
                 break;
             default: throw new AssertionError(request);

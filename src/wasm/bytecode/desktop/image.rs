@@ -504,6 +504,8 @@ fn premultiplied(format: FormatField, code: &mut Vec<W<'static>>) {
     code.extend([W::I32Const(PACKED_PREMULTIPLIED), W::I32Eq]);
     format.read(code);
     code.extend([W::I32Const(BYTE_ABGR_PRE), W::I32Eq, W::I32Or]);
+    format.read(code);
+    code.extend([W::I32Const(storage::GRAY_ALPHA_PRE8), W::I32Eq, W::I32Or]);
 }
 
 fn pixel_offset<R: Read + Seek>(
@@ -618,6 +620,17 @@ fn components(
         code.extend([W::I32Const(i32::from(set)),W::Call(conversions.adjust),W::LocalSet(slot),W::End]);
     };
     if !set {adjust(color,code);}
+    format.read(code);
+    code.extend([
+        W::I32Const(storage::GRAY_AUX8), W::I32Sub, W::I32Const(2), W::I32LtU,
+        W::If(BlockType::Result(ValType::I32)),
+        W::LocalGet(color), W::I32Const(gray::BYTE_GRAY), W::I32Const(gray::GRAY_ALPHA8),
+    ]);
+    format.read(code);
+    code.extend([
+        W::I32Const(storage::GRAY_AUX8), W::I32Eq, W::Select,
+        W::Call(conversions.gray), W::Else,
+    ]);
     format.read(code);
     code.extend([
         W::I32Const(storage::RGB8), W::I32GeU, W::If(BlockType::Result(ValType::I32)),
@@ -782,7 +795,7 @@ fn components(
             W::I32Or,
         ]);
     }
-    code.extend([W::End, W::End, W::End]);
+    code.extend([W::End, W::End, W::End, W::End]);
     if set {code.push(W::LocalSet(alpha));adjust(alpha,code);code.push(W::LocalGet(alpha));}
 }
 

@@ -136,20 +136,19 @@ fn execute(
     let config_test = defaults("test", cfg.test, &overrides).map_err(anyhow::Error::msg)?;
     let mut config_launcher = None;
     let mut run_args = Vec::new();
-    let mut iter = config_test.into_iter();
-    while let Some(arg) = iter.next() {
-        if arg == "--launcher" {
-            let value = iter
-                .next()
-                .and_then(|v| v.into_string().ok())
+    for (arg, value) in test_options(&config_test) {
+        if arg == "--launcher" || arg.starts_with("--launcher=") {
+            let launcher = arg.strip_prefix("--launcher=")
+                .or_else(|| value.and_then(OsStr::to_str))
                 .filter(|s| !s.is_empty())
                 .context("test: --launcher requires a Java class name")?;
-            config_launcher = Some(value);
-        } else if let Some(v) = arg.to_str().and_then(|s| s.strip_prefix("--launcher=")) {
-            ensure!(!v.is_empty(), "test: --launcher requires a Java class name");
-            config_launcher = Some(v.to_owned());
+            ensure!(
+                config_launcher.replace(launcher.to_owned()).is_none(),
+                "specify --launcher only once"
+            );
         } else {
-            run_args.push(arg);
+            run_args.push(OsString::from(arg));
+            run_args.extend(value.map(OsStr::to_owned));
         }
     }
     run_args.extend(cli_run_args);
@@ -385,7 +384,7 @@ fn execute(
     }
 
     // 4. Populate AOT cache unless disabled.
-    let no_aot_cache = run_args.iter().any(|s| s == "--no-aot-cache");
+    let no_aot_cache = test_options(&run_args).any(|(name, _)| name == "--no-aot-cache");
     let cli_aot_dir = find_option_value(&run_args, "--aot-cache-dir");
     let cfg_aot_dir = builder::aot_directory(&cfg.aot)?;
     let effective_aot_dir = cli_aot_dir
@@ -410,7 +409,7 @@ fn execute(
         final_args.push(OsString::from("--aot-cache-dir"));
         final_args.push(dir.into_os_string());
     }
-    let has_allow_dir = run_args.iter().any(|s| s == "--allow-dir");
+    let has_allow_dir = test_options(&run_args).any(|(name, _)| name == "--allow-dir");
     if !has_allow_dir {
         let root_str = root.to_string_lossy();
         final_args.push(OsString::from("--allow-dir"));
@@ -426,9 +425,8 @@ fn execute(
         }
     }
     let test_jar_abs = fs::canonicalize(&test_jar).unwrap_or_else(|_| test_jar.clone());
-    let has_assertion_switch = run_args
-        .iter()
-        .any(|s| s.to_str().is_some_and(crate::runtime_cli::is_assertion_switch));
+    let has_assertion_switch = test_options(&run_args)
+        .any(|(name, _)| crate::runtime_cli::is_assertion_switch(name));
     if !has_assertion_switch {
         final_args.push(OsString::from("-ea"));
     }
@@ -545,24 +543,32 @@ fn jar_contains_class(jar: &Path, entry: &str) -> Result<bool> {
     Ok(false)
 }
 
-fn find_option_value(args: &[OsString], flag: &str) -> Option<PathBuf> {
+// Both config defaults and CLI options have already been validated. Keep
+// each value with its option, even when a path or environment name looks
+// like a flag. Launcher arguments after "--" are handled separately.
+fn test_options(args: &[OsString]) -> impl Iterator<Item = (&str, Option<&OsStr>)> {
     let mut iter = args.iter();
-    while let Some(arg) = iter.next() {
-        if arg == flag {
-            return iter.next().map(PathBuf::from);
-        }
-    }
-    None
+    std::iter::from_fn(move || {
+        let name = iter.next()?.to_str()?;
+        let value = if kind("test", name).is_some_and(|spec| spec.takes_value(name)) {
+            iter.next().map(OsString::as_os_str)
+        } else {
+            None
+        };
+        Some((name, value))
+    })
+}
+
+fn find_option_value(args: &[OsString], flag: &str) -> Option<PathBuf> {
+    test_options(args)
+        .find(|(name, _)| *name == flag)
+        .and_then(|(_, value)| value.map(PathBuf::from))
 }
 
 fn has_system_property(args: &[OsString], key: &str) -> bool {
     let prefix = format!("-D{key}");
-    args.iter().any(|arg| {
-        arg.to_str().is_some_and(|s| {
-            s == prefix
-                || s.strip_prefix(&prefix)
-                    .is_some_and(|rest| rest.starts_with('='))
-        })
+    test_options(args).any(|(name, _)| {
+        name == prefix || name.strip_prefix(&prefix).is_some_and(|rest| rest.starts_with('='))
     })
 }
 

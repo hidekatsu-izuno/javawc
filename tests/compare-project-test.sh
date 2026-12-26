@@ -117,7 +117,7 @@ cat >unjw.config.json <<'JSON'
   "devDependencies": {"org.junit.platform:junit-platform-console": "1"},
   "compile": ["--release", "17"],
   "wasm": ["--split-jar", "helper-1.jar"],
-  "test": ["-Dstage=test"],
+  "test": ["-Dstage=test", "--allow-env", "--launcher=NOT_A_LAUNCHER"],
   "build": {"repositories": ["repo"]}
 }
 JSON

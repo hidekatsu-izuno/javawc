@@ -560,18 +560,21 @@ fn search_chars<T>(
         if nlen == 0 {
             return Ok(cursor);
         }
+        if nlen > hay_len {
+            return Ok(-1);
+        }
         let (lo, hi) = if backwards {
             if cursor < 0 {
                 return Ok(-1);
             }
-            let max_start = (cursor as usize).min(hay_len.saturating_sub(nlen));
+            let max_start = (cursor as usize).min(hay_len - nlen);
             (0usize, max_start + nlen)
         } else {
             if cursor > end || cursor < 0 {
                 return Ok(-1);
             }
             let lo = cursor as usize;
-            let max_start = (end as usize).min(hay_len.saturating_sub(nlen));
+            let max_start = (end as usize).min(hay_len - nlen);
             if lo > max_start {
                 return Ok(-1);
             }

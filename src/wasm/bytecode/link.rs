@@ -6935,6 +6935,17 @@ impl<R: Read + Seek> Linker<R> {
         self.arena.class(self.classes.name(class))
     }
 
+    // A field access can survive even when no allocation site is reachable.
+    // Every load/store in that method still needs a declared memory at validation.
+    pub(super) fn arena_field_layout(&mut self, owner: u32) -> Option<&lower::arena::ClassLayout> {
+        if self.arena.is_empty() || self.classes.defined_identity(owner).is_some() {
+            return None;
+        }
+        let layout = self.arena.class(self.classes.name(owner))?;
+        self.uses_arena_memory = true;
+        Some(layout)
+    }
+
     pub(super) fn arena_class_by_name(&self, name: &str) -> Option<&lower::arena::ClassLayout> {
         self.arena.class(name)
     }
@@ -11388,6 +11399,7 @@ impl<R: Read + Seek> Linker<R> {
         // An archive stream carries its own immutable payload key, including
         // when passed from a different image. Its final type lets read() avoid
         // a host receiver lookup on every byte.
+        use super::language::management::{Class::Jmx, jmx::Class as JmxClass};
         let local_final = |class| {
             builtin.is_some()
                 && matches!(
@@ -11410,6 +11422,12 @@ impl<R: Read + Seek> Linker<R> {
                             | Builtin::Language(
                                 super::language::Class::MethodType
                                     | super::language::Class::MethodHandlesLookup
+                                    // QueryEval publishes the server through an inheritable
+                                    // thread local. The archive owns the MBean contracts;
+                                    // a standalone dispatch image cannot rediscover them.
+                                    | super::language::Class::Management(Jmx(
+                                        JmxClass::ServerImpl | JmxClass::StandardAdapter
+                                    ))
                             )
                             | Builtin::ArchiveInputStream
                     )

@@ -56,7 +56,7 @@ const fn format(
     }
 }
 
-const FORMATS: [Format; storage::XYZ_ALPHA8 as usize] = [
+const FORMATS: [Format; storage::GRAY_ALPHA_PRE8 as usize] = [
     format(IntegerInterleavedRaster, 3, 1, RGB),
     format(IntegerInterleavedRaster, 3, 1, RGBA),
     format(IntegerInterleavedRaster, 3, 1, RGBA),
@@ -83,6 +83,8 @@ const FORMATS: [Format; storage::XYZ_ALPHA8 as usize] = [
     format(ByteInterleavedRaster, 0, 4, RGBA),
     format(ByteInterleavedRaster, 0, 3, RGB),
     format(ByteInterleavedRaster, 0, 4, RGBA),
+    format(ByteInterleavedRaster, 0, 2, &[(0, 8), (16, 8)]),
+    format(ByteInterleavedRaster, 0, 2, &[(0, 8), (16, 8)]),
 ];
 
 #[derive(Clone, Copy)]

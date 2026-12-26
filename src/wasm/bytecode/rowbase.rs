@@ -16,7 +16,7 @@ use super::{
 use crate::java::classfile::{ABSTRACT, FINAL, MethodRef, PROTECTED, PUBLIC, STATIC, SYNCHRONIZED};
 use Class::*;
 use anyhow::Result;
-pub(super) use spi::Globals;
+pub(super) use spi::{Globals, current_snapshot};
 use std::io::{Read, Seek};
 use wasm_encoder::{BlockType, Instruction as W, ValType};
 use crate::wasm::bytecode::NIL;
@@ -47,7 +47,10 @@ pub(super) const TYPE_MAP: u32 = 20;
 pub(super) const LISTENERS: u32 = 21;
 pub(super) const PARAMS: u32 = 22;
 pub(super) const CONFLICTS: u32 = BASE_FIELDS.len() as u32;
-const CONFLICT_CURSOR: u32 = CONFLICTS + 1;
+pub(super) const CONFLICT_CURSOR: u32 = CONFLICTS + 1;
+pub(super) const SNAPSHOTS: u32 = CONFLICTS + 2;
+pub(super) const WRITE_CONTEXT: u32 = CONFLICTS + 4;
+pub(super) const LABELS: u32 = CONFLICTS + 3;
 pub(super) const BASE_FIELDS: &[ValType] = &[
     PAYLOAD, PAYLOAD, PAYLOAD, PAYLOAD, PAYLOAD, PAYLOAD, PAYLOAD, PAYLOAD, PAYLOAD, INT, INT, INT,
     INT, INT, INT, INT, INT, INT, INT, INT, PAYLOAD, PAYLOAD, PAYLOAD,
@@ -122,7 +125,7 @@ impl Class {
             Base => BASE_FIELDS,
             ProviderImpl => &[PAYLOAD, INT, PAYLOAD, PAYLOAD],
             ProviderError => &[PAYLOAD],
-            ResolverImpl => &[PAYLOAD, INT],
+            ResolverImpl => &[PAYLOAD, INT, PAYLOAD, PAYLOAD, PAYLOAD],
             _ => &[],
         }
     }
@@ -244,7 +247,7 @@ fn finish_error<R: Read + Seek>(kind: Builtin, l: &mut Linker<R>, c: &mut Vec<W<
     }
     c.extend([W::StructNew(l.exception(kind)), W::Throw(exceptions::TAG)])
 }
-fn reject<R: Read + Seek>(msg: &str, l: &mut Linker<R>, c: &mut Vec<W<'static>>) {
+pub(super) fn reject<R: Read + Seek>(msg: &str, l: &mut Linker<R>, c: &mut Vec<W<'static>>) {
     c.push(W::If(BlockType::Empty));
     fail(ERROR, msg, l, c);
     c.push(W::End)

@@ -1,7 +1,7 @@
 //! PNG source-band selection operates on raster samples before color conversion.
 use super::*;
 use unjw::wasm::archive_runtime::image_storage::{
-    GRAY_ALPHA8, GRAY_ALPHA16, GRAY_INDEXED, GRAY2, GRAY4,
+    GRAY_ALPHA8, GRAY_ALPHA16, GRAY_AUX8, GRAY_ALPHA_PRE8, GRAY_INDEXED, GRAY2, GRAY4,
 };
 
 pub(super) struct Selection {
@@ -18,7 +18,7 @@ pub(super) fn channels(kind: i32) -> &'static [(u32, u32)] {
         4 => &[(0, 255), (8, 255), (16, 255)],
         8 => &[(11, 31), (5, 63), (0, 31)],
         9 => &[(10, 31), (5, 31), (0, 31)],
-        GRAY_ALPHA8 => &[(0, 255), (16, 255)],
+        GRAY_ALPHA8 | GRAY_AUX8 | GRAY_ALPHA_PRE8 => &[(0, 255), (16, 255)],
         GRAY_ALPHA16 => &[(0, 65535), (16, 65535)],
         10 | 13 | GRAY_INDEXED => &[(0, 255)],
         11 => &[(0, 65535)],

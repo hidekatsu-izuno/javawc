@@ -44,6 +44,9 @@ public class JmxQueryProbe {
         System.out.println(Query.value("it's here").toString());
         System.out.println(Query.value("raw").getValue());
         System.out.println(s.queryNames(all, Query.gt(count, Query.value(5))).contains(b));
+        // The first query publishes the server through QueryEval. A subsequent
+        // attribute read must still use the registered application's contract.
+        System.out.println(s.getAttribute(b, "Count"));
         System.out.println(s.queryMBeans(all, Query.between(count, Query.value(3), Query.value(6))).size());
         QueryExp range = Query.and(Query.geq(count, Query.value(3L)), Query.lt(count, Query.value(8)));
         System.out.println(s.queryNames(all, range).size());

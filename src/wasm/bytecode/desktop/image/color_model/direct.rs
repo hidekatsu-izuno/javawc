@@ -10,7 +10,7 @@ use W::*;
 type Code = Vec<W<'static>>;
 const E: BlockType = BlockType::Empty;
 const I: ValType = ValType::I32;
-pub(in crate::wasm::bytecode::desktop::image) const CUSTOM: i32 = storage::XYZ_ALPHA8 + 1;
+pub(in crate::wasm::bytecode::desktop::image) const CUSTOM: i32 = storage::GRAY_ALPHA_PRE8 + 1;
 const PRE: u32 = 7;
 pub(super) const DETAIL: u32 = 8;
 // Four masks, pixel depth, transfer type, color space ID.

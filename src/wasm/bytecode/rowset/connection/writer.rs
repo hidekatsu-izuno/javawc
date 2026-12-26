@@ -27,6 +27,13 @@ const METADATA: u32 = 25;
 const QUOTE: u32 = 26;
 const CONFLICTS: u32 = 27;
 const INSERT_SQL: u32 = 28;
+const SNAPSHOTS: u32 = 29;
+const LABELS: u32 = 30;
+const KEY_LIST: u32 = 31;
+const KEY_COUNT: u32 = 32;
+const KEY_INDEX: u32 = 33;
+const DATA: u32 = 34;
+const CURRENT: u32 = 35;
 const DRIVER: &str = "java/sql/DatabaseMetaData";
 
 type Code = Vec<W<'static>>;
@@ -325,6 +332,38 @@ fn record_conflict<R: Read + Seek>(l: &mut Linker<R>, c: &mut Code) -> Result<()
     Ok(())
 }
 
+fn predicate<R: Read + Seek>(index: u32, array: u32, l: &mut Linker<R>, c: &mut Code) {
+    cell(OLD, array, c);
+    c.extend([
+        W::LocalGet(TEXT),
+        W::LocalGet(index),
+        W::If(BlockType::Result(PAYLOAD)),
+        literal(" AND ", l),
+        W::Else,
+        literal(" WHERE ", l),
+        W::End,
+        W::LocalGet(NAMES),
+        cast(array),
+        W::LocalGet(COL),
+        W::ArrayGet(array),
+        W::LocalGet(VALUE),
+        W::RefIsNull,
+        W::If(BlockType::Result(PAYLOAD)),
+        literal(" IS NULL", l),
+        W::Else,
+        literal(" = ?", l),
+        W::End,
+        W::Call(l.concatenate_strings(4)),
+        W::LocalSet(TEXT),
+    ]);
+}
+
+mod conflict;
+mod resolve;
+pub(in crate::wasm::bytecode) use resolve::resolve_conflict;
+const SAVED: u32 = 36;
+const LOCAL_COPY: u32 = 37;
+
 fn write<R: Read + Seek>(class: u32, array: u32, l: &mut Linker<R>, c: &mut Code) -> Result<()> {
     let get = virtual_call(LIST, "get", "(I)Ljava/lang/Object;", l)?;
     for (slot, dest) in [(ROWS, VALUES), (ORIGINALS, OLD)] {
@@ -439,29 +478,7 @@ fn write<R: Read + Seek>(class: u32, array: u32, l: &mut Linker<R>, c: &mut Code
         W::Else,
     ]);
     begin(COL, WIDTH, c);
-    cell(OLD, array, c);
-    c.extend([
-        W::LocalGet(TEXT),
-        W::LocalGet(COL),
-        W::If(BlockType::Result(PAYLOAD)),
-        literal(" AND ", l),
-        W::Else,
-        literal(" WHERE ", l),
-        W::End,
-        W::LocalGet(NAMES),
-        cast(array),
-        W::LocalGet(COL),
-        W::ArrayGet(array),
-        W::LocalGet(VALUE),
-        W::RefIsNull,
-        W::If(BlockType::Result(PAYLOAD)),
-        literal(" IS NULL", l),
-        W::Else,
-        literal(" = ?", l),
-        W::End,
-        W::Call(l.concatenate_strings(4)),
-        W::LocalSet(TEXT),
-    ]);
+    predicate(COL, array, l, c);
     end(COL, c);
     c.extend([
         W::End,
@@ -529,7 +546,17 @@ fn write<R: Read + Seek>(class: u32, array: u32, l: &mut Linker<R>, c: &mut Code
         NIL,
         W::LocalSet(STATEMENT),
         call(STMT, "close", "()V", l)?,
+        W::LocalGet(PARAM_INDEX),
+        W::I32Eqz,
+        W::LocalGet(FLAGS_NOW),
+        W::I32Const(1),
+        W::I32And,
+        W::I32Eqz,
+        W::I32And,
+        W::If(EMPTY),
     ]);
+    conflict::read(class, array, l, c)?;
+    c.push(W::End);
     Ok(())
 }
 
@@ -732,6 +759,28 @@ pub(super) fn emit<R: Read + Seek>(
         cast(resolver),
         W::LocalGet(CONFLICTS),
         set(resolver, rowbase::CONFLICTS),
+        W::LocalGet(VALUE),
+        cast(resolver),
+        W::LocalGet(SNAPSHOTS),
+        set(resolver, rowbase::SNAPSHOTS),
+        W::LocalGet(VALUE),
+        cast(resolver),
+        W::LocalGet(LABELS),
+        set(resolver, rowbase::LABELS),
+        W::LocalGet(SNAPSHOTS), W::RefIsNull, W::I32Eqz, W::If(EMPTY),
+        W::LocalGet(VALUE), cast(resolver),
+        W::LocalGet(TABLE_NAME), W::LocalGet(NAMES), W::LocalGet(1),
+        W::LocalGet(1), W::RefIsNull, W::If(BlockType::Result(PAYLOAD)),
+    ]);
+    for slot in [rowbase::URL, rowbase::USER, rowbase::PASSWORD] {
+        field(class, slot, 0, c);
+    }
+    c.extend([
+        W::ArrayNewFixed { array_type_index: array, array_size: 3 },
+        W::Else, NIL, W::End,
+        W::ArrayNewFixed { array_type_index: array, array_size: 4 },
+        set(resolver, rowbase::WRITE_CONTEXT),
+        W::End,
         W::Else,
         NIL,
         W::LocalSet(VALUE),
@@ -786,5 +835,6 @@ pub(super) fn emit<R: Read + Seek>(
     Ok(vec![
         PAYLOAD, PAYLOAD, PAYLOAD, PAYLOAD, PAYLOAD, I, I, PAYLOAD, PAYLOAD, PAYLOAD, PAYLOAD,
         PAYLOAD, PAYLOAD, I, I, I, I, I, I, PAYLOAD, I, I, I, PAYLOAD, PAYLOAD, PAYLOAD, PAYLOAD,
+        PAYLOAD, PAYLOAD, PAYLOAD, I, I, PAYLOAD, PAYLOAD, PAYLOAD, PAYLOAD,
     ])
 }

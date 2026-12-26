@@ -43,48 +43,95 @@ pub(super) struct Host {
     descriptor_aliases: descriptor_aliases::Aliases,
 }
 
+#[cfg(feature = "compiler")]
+#[derive(Default)]
+pub(super) struct ModuleFlags {
+    pub scheduler: bool,
+    pub process_exit: bool,
+    pub traces: bool,
+}
+
+#[cfg(feature = "compiler")]
+impl ModuleFlags {
+    pub fn observe(&mut self, payload: &wasmparser::Payload<'_>, core: bool) {
+        use unjw::wasm;
+        use wasmparser::Payload;
+        match payload {
+            Payload::ImportSection(section) if !self.scheduler => {
+                self.scheduler = section
+                    .clone()
+                    .into_imports()
+                    .flatten()
+                    .any(|item| wasm::scheduler_import(item.module));
+            }
+            Payload::CustomSection(section) => match section.name() {
+                wasm::THREAD_SCHEDULER_MARKER => self.scheduler = true,
+                wasm::CORE_EXIT_MARKER if core => self.process_exit = true,
+                wasm::archive_runtime::stack_trace::SECTION if core => self.traces = true,
+                _ => {}
+            },
+            _ => {}
+        }
+    }
+
+    fn include(&mut self, bytes: &[u8]) {
+        let core = wasmparser::Parser::is_core_wasm(bytes);
+        for payload in wasmparser::Parser::new(0)
+            .parse_all(bytes)
+            .map_while(std::result::Result::ok)
+        {
+            self.observe(&payload, core);
+            if self.scheduler && self.process_exit && self.traces {
+                break;
+            }
+        }
+    }
+}
+
 pub(super) fn requires_runtime(bytes: &[u8]) -> bool {
     use wasmparser::{Parser, Payload};
     Parser::is_core_wasm(bytes)
-        && (unjw::wasm::uses_thread_scheduler(bytes)
-            || unjw::wasm::uses_core_process_exit(bytes)
-            || Parser::new(0)
-                .parse_all(bytes)
-                .map_while(std::result::Result::ok)
-                .any(|payload| match payload {
-                    Payload::CustomSection(s) if s.name() == unjw::wasm::split::SECTION => true,
-                    Payload::ImportSection(section) => {
-                        section.into_imports().flatten().any(|item| {
-                            matches!(
-                                item.module,
-                                unjw::wasm::archive_runtime::MODULE
-                                    | unix_filesystem::CORE_MODULE
-                                    | heap::CORE_MODULE
-                                    | finalization::MODULE
-                                    | network::CORE_MODULE
-                                    | timezone::CORE_MODULE
-                                    | checksum::CORE_MODULE
-                                    | zip_stream::CORE_MODULE
-                                    | native_memory::CORE_MODULE
-                                    | super::file_channel::CORE_MODULE
-                                    | direct::CORE_MODULE
-                                    | file_copy::CORE_MODULE
-                                    | file_locks::CORE_MODULE
-                                    | native_memory::MAPPED_MODULE
-                                    | native_memory::METRICS_MODULE
-                                    | native_memory::PERF_MODULE
-                                    | container_metrics::CORE_MODULE
-                                    | foreign_upcalls::MODULE
-                                    | terminal_echo::CORE_MODULE
-                                    | unjw::wasm::signals::MODULE
-                            )
-                        })
-                    }
-                    Payload::CustomSection(section) => {
-                        section.name() == unjw::wasm::archive_runtime::COMMAND_SECTION
-                    }
-                    _ => false,
-                }))
+        && Parser::new(0)
+            .parse_all(bytes)
+            .map_while(std::result::Result::ok)
+            .any(|payload| match payload {
+                Payload::ImportSection(section) => section.into_imports().flatten().any(|item| {
+                    unjw::wasm::scheduler_import(item.module)
+                        || matches!(
+                            item.module,
+                            unjw::wasm::archive_runtime::MODULE
+                                | unix_filesystem::CORE_MODULE
+                                | heap::CORE_MODULE
+                                | finalization::MODULE
+                                | network::CORE_MODULE
+                                | timezone::CORE_MODULE
+                                | checksum::CORE_MODULE
+                                | zip_stream::CORE_MODULE
+                                | native_memory::CORE_MODULE
+                                | super::file_channel::CORE_MODULE
+                                | direct::CORE_MODULE
+                                | file_copy::CORE_MODULE
+                                | file_locks::CORE_MODULE
+                                | native_memory::MAPPED_MODULE
+                                | native_memory::METRICS_MODULE
+                                | native_memory::PERF_MODULE
+                                | container_metrics::CORE_MODULE
+                                | foreign_upcalls::MODULE
+                                | terminal_echo::CORE_MODULE
+                                | unjw::wasm::signals::MODULE
+                        )
+                }),
+                Payload::CustomSection(section) => {
+                    matches!(
+                        section.name(),
+                        unjw::wasm::archive_runtime::COMMAND_SECTION
+                            | unjw::wasm::split::SECTION
+                            | unjw::wasm::THREAD_SCHEDULER_MARKER
+                            | unjw::wasm::CORE_EXIT_MARKER
+                    )
+                }
+                _ => false,
+            })
 }
 
 // Reuse the bytes inspected for launch properties when linking preloads.
@@ -220,23 +267,18 @@ pub(super) fn run(
             .collect::<Result<Vec<_>>>()?;
         (libraries, preloads)
     };
-    let scheduler = std::iter::once(bytes)
-        .chain(preloads.iter().map(|(_, bytes)| bytes.as_slice()))
-        .any(unjw::wasm::uses_thread_scheduler);
-    let java_traces = std::iter::once(bytes)
-        .chain(preloads.iter().map(|(_, bytes)| bytes.as_slice()))
-        .any(|bytes| super::archive::stack_trace::section(bytes).is_some());
-    let engine = super::archive_engine(scheduler, java_traces)?;
+    let mut flags = ModuleFlags::default();
+    flags.include(bytes);
+    for (_, preload) in &preloads {
+        flags.include(preload);
+    }
+    let engine = super::archive_engine(flags.scheduler, flags.traces)?;
     let (module, compilation) = super::archive::compile_module(&engine, bytes, cache);
     let module = module?;
     let mut linker = Linker::new(&engine);
     {
         super::archive::link(&mut linker, runtime, Some(wasi))?;
-        link_system(
-            &mut linker,
-            unjw::wasm::uses_core_process_exit(bytes)
-                || preloads.iter().any(|(_, bytes)| unjw::wasm::uses_core_process_exit(bytes)),
-        )?;
+        link_system(&mut linker, flags.process_exit)?;
     }
     let host = host(
         launch_path,

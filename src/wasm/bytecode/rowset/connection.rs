@@ -1,6 +1,7 @@
 //! CachedRowSetReader: execute through guest JDBC interfaces. Only a
 //! connection acquired by the reader is owned by this operation.
 mod writer;
+pub(in crate::wasm::bytecode) use writer::resolve_conflict;
 use super::*;
 use crate::wasm::bytecode::exceptions;
 

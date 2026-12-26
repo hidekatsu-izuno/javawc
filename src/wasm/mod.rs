@@ -78,6 +78,22 @@ impl std::error::Error for CompileError {}
 
 type Result<T> = std::result::Result<T, CompileError>;
 
+// Shared with the CLI when it is already visiting the module sections.
+#[doc(hidden)]
+pub const CORE_EXIT_MARKER: &str = process::CORE_EXIT_MARKER;
+
+#[doc(hidden)]
+pub fn scheduler_import(module: &str) -> bool {
+    matches!(
+        module,
+        dynamic_class::BUILTIN_DISPATCH_MODULE
+            | dynamic_class::VIRTUAL_DISPATCH_MODULE
+            | dynamic_class::APPLICATION_BUILTIN_DISPATCH_MODULE
+            | dynamic_class::DISPATCH_MODULE
+            | dynamic_class::INVOCATION_MODULE
+    )
+}
+
 /// Reports whether the engine needs stack switching. A lazily linked
 /// dispatch module can use continuations even if the entry module does not.
 pub fn uses_thread_scheduler(bytes: &[u8]) -> bool {
@@ -88,16 +104,10 @@ pub fn uses_thread_scheduler(bytes: &[u8]) -> bool {
         .map_while(std::result::Result::ok)
         .any(|payload| match payload {
             Payload::CustomSection(section) => section.name() == THREAD_SCHEDULER_MARKER,
-            Payload::ImportSection(section) => section.into_imports().flatten().any(|import| {
-                matches!(
-                    import.module,
-                    dynamic_class::BUILTIN_DISPATCH_MODULE
-                        | dynamic_class::VIRTUAL_DISPATCH_MODULE
-                        | dynamic_class::APPLICATION_BUILTIN_DISPATCH_MODULE
-                        | dynamic_class::DISPATCH_MODULE
-                        | dynamic_class::INVOCATION_MODULE
-                )
-            }),
+            Payload::ImportSection(section) => section
+                .into_imports()
+                .flatten()
+                .any(|import| scheduler_import(import.module)),
             _ => false,
         })
 }

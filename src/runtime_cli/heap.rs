@@ -127,17 +127,17 @@ mod tests {
             let child = StructRef::new(
                 &mut scope,
                 &allocator,
-                &[Val::AnyRef(None), Val::ExternRef(Some(witness))],
+                &[Val::AnyRef(None), Val::ExternRef(Some(witness.into()))],
             )
             .unwrap();
             let parent = StructRef::new(
                 &mut scope,
                 &allocator,
-                &[Val::AnyRef(Some(child.to_anyref())), Val::ExternRef(None)],
+                &[Val::AnyRef(Some(child.to_anyref().into())), Val::ExternRef(None)],
             )
             .unwrap();
             child
-                .set_field(&mut scope, 0, Val::AnyRef(Some(parent.to_anyref())))
+                .set_field(&mut scope, 0, Val::AnyRef(Some(parent.to_anyref().into())))
                 .unwrap();
             weak = WeakGcRef::new(&mut scope, parent.to_anyref()).unwrap();
             assert!(

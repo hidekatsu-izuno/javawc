@@ -432,7 +432,15 @@ pub(super) fn lookup<R: Read + Seek>(
 ) -> Result<()> {
     // A client archive may contain the service contract without the server
     // implementation. Follow classfile edges without linking unrelated types.
-    let mut children = l.classes.bean_subtypes(|_| {});
+    use super::super::jmx::wire::Class::{ConnectionStub, RMIConnector, ServerStub};
+    let mut jmx = l.classes.loaded(RMIConnector.name()).is_some();
+    let mut children = l.classes.bean_subtypes(|file| {
+        // A registry call may be linked before the client's RMIConnector
+        // constructor. Look at archive references during the existing scan.
+        if !jmx {
+            jmx = file.referenced_classes().any(|name| name.starts_with("javax/management/remote/"));
+        }
+    });
     // A non-null host slot identifies a full stream. Its value is
     // the static stub name or an empty string for a dynamic proxy.
     let mut pending = vec![
@@ -448,9 +456,16 @@ pub(super) fn lookup<R: Read + Seek>(
             }
         }
     }
-    let stubs = children
+    let mut stubs = children
         .remove("java/rmi/server/RemoteStub")
         .unwrap_or_default();
+    if jmx {
+        // These two final JDK stubs have no application class file. Only
+        // RMIServer is a registry result. newClient returns RMIConnection.
+        stubs.push(ServerStub.name().to_owned());
+        let connection = l.classes.load(ConnectionStub.name())?;
+        l.reflect_allocate(connection)?;
+    }
     c.extend([
         W::LocalGet(host),
         W::RefIsNull,

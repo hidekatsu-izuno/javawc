@@ -92,6 +92,9 @@ pub mod image_storage {
     pub const LINEAR8: i32 = 23;
     pub const XYZ8: i32 = 25;
     pub const XYZ_ALPHA8: i32 = 26;
+    // TIFF grayscale with an unspecified extra sample or associated alpha.
+    pub const GRAY_AUX8: i32 = 27;
+    pub const GRAY_ALPHA_PRE8: i32 = 28;
     // Only for reads into an existing destination. Eight trailing row
     // masks select the pixels to update in the repeating Adam7 grid.
     pub const SPARSE_RGB:i32=256;

@@ -6,6 +6,7 @@ import java.io.ByteArrayOutputStream;
 import java.io.DataOutputStream;
 import java.io.FileOutputStream;
 import javax.imageio.ImageIO;
+import java.nio.ByteBuffer;
 
 public class ImageJpegIccWriter {
     static void part(DataOutputStream out, byte[] bytes, int start, int length,
@@ -17,6 +18,38 @@ public class ImageJpegIccWriter {
         out.writeByte(number);
         out.writeByte(count);
         out.write(bytes, start, length);
+    }
+
+    static int find(ByteBuffer profile, int tag) {
+        for (int i = 0; i < profile.getInt(128); i++) {
+            int pos = 132 + i * 12;
+            if (profile.getInt(pos) == tag) return pos;
+        }
+        throw new AssertionError(tag);
+    }
+
+    static void custom(byte[] jpeg, int offset, byte[] profile, boolean swap) throws Exception {
+        // Give the red channel an independent gamma of two. Allocate its own
+        // tag body since the JDK may share identical TRC data across channels.
+        int start = (profile.length + 3) & ~3;
+        ByteBuffer b = ByteBuffer.allocate(start + 16);
+        b.put(profile);
+        b.putInt(0, b.capacity());
+        int red = find(b, ICC_Profile.icSigRedTRCTag);
+        b.putInt(red + 4, start).putInt(red + 8, 16);
+        b.putInt(start, 0x63757276).putInt(start + 8, 1).putShort(start + 12, (short)512);
+        if (swap) {
+            int r = find(b, ICC_Profile.icSigRedColorantTag) + 4;
+            int g = find(b, ICC_Profile.icSigGreenColorantTag) + 4;
+            int tmp = b.getInt(r);
+            b.putInt(r, b.getInt(g)).putInt(g, tmp);
+        }
+        try (DataOutputStream file = new DataOutputStream(
+                new FileOutputStream(swap ? "matrix.jpg" : "curves.jpg"))) {
+            file.write(jpeg, 0, offset);
+            part(file, b.array(), 0, b.capacity(), 1, 1);
+            file.write(jpeg, offset, jpeg.length - offset);
+        }
     }
 
     public static void main(String[] args) throws Exception {
@@ -39,6 +72,8 @@ public class ImageJpegIccWriter {
                 file.write(jpeg, offset, jpeg.length - offset);
             }
             if (space == ColorSpace.CS_LINEAR_RGB) {
+                custom(jpeg, offset, profile, false);
+                custom(jpeg, offset, profile, true);
                 try (DataOutputStream file = new DataOutputStream(new FileOutputStream("split.jpg"))) {
                     file.write(jpeg, 0, offset);
                     part(file, profile, 0, 137, 1, 2);

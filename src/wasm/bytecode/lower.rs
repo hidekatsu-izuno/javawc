@@ -2791,8 +2791,8 @@ fn emit<'a, R: Read + Seek>(
                         source,
                     );
                 }
-                if let Some(layout) = link.arena_class(slot.owner).cloned() {
-                    arena::emit_field_access(&layout, slot.index, value, locals, code);
+                if let Some(layout) = link.arena_field_layout(slot.owner) {
+                    arena::emit_field_access(layout, slot.index, value, locals, code);
                 } else if let Some(temporary) = value {
                     code.extend([
                         W::RefCastNonNull(heap),

@@ -1,5 +1,7 @@
 //! ICC data exported by tools/IccProfiles.java. Only the runtime carries
 //! these tables, irrespective of how many applications need profiles.
+mod rgb;
+pub(super) use rgb::Transform;
 use super::*;
 
 const PROFILES: [&[u8]; 5] = [

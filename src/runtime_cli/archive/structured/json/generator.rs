@@ -461,7 +461,11 @@ pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
                     if generator.output.capacity() > 2 * BUFFER_SIZE {
                         generator.output.shrink_to(BUFFER_SIZE);
                     }
-                } else if generator.cursor >= BUFFER_SIZE {
+                } else if generator.cursor >= BUFFER_SIZE
+                    && generator.cursor >= generator.unread_len()
+                {
+                    // Move at most as many units as we consumed. Draining the
+                    // entire tail for every chunk is quadratic for large values.
                     let cursor = generator.cursor;
                     generator.output.drain(..cursor);
                     generator.cursor = 0;

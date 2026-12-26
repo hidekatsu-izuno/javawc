@@ -8,7 +8,11 @@ import javax.sql.rowset.spi.SyncResolver;
 // Check the actual JDBC calls, without needing a host database in the guest.
 public class RowSetWriterProbe implements InvocationHandler {
     final List<Object> parameters = new ArrayList<>();
-    String sql;
+    String sql, query;
+    final List<Object> keys = new ArrayList<>();
+    boolean selecting;
+    int queryCloses;
+    CachedRowSet matches;
     Object metadata, statement;
     String separator = ".";
     boolean prefix = true;
@@ -19,6 +23,8 @@ public class RowSetWriterProbe implements InvocationHandler {
     SQLException executionError;
     int[] counts;
     int position;
+    int releases, partialRollbacks;
+    Savepoint point;
 
     static void check(boolean ok) {
         if (!ok) throw new AssertionError();
@@ -40,15 +46,31 @@ public class RowSetWriterProbe implements InvocationHandler {
             case "prepareStatement":
                 prepares++;
                 check(!autoCommit);
+                selecting = ((String)a[0]).startsWith("SELECT ");
+                if (selecting) {
+                    query = (String)a[0];
+                    keys.clear();
+                    return statement;
+                }
                 if (sql == a[0]) reusedSql++;
                 sql = (String)a[0];
                 parameters.clear();
                 if (statement == null) statement = Drivers.create(PreparedStatement.class, this);
                 return statement;
             case "setObject": case "setNull":
+                if (selecting) {
+                    check((Integer)a[0] == keys.size()+1);
+                    keys.add(a[1]);
+                    return null;
+                }
                 check((Integer)a[0] == parameters.size()+1);
                 parameters.add(name.equals("setNull") ? null : a[1]);
                 return null;
+            case "executeQuery":
+                check(selecting);
+                if (matches == null) return RowSetProvider.newFactory().createCachedRowSet();
+                matches.beforeFirst();
+                return matches;
             case "executeUpdate":
                 writes++;
                 if (counts != null) {
@@ -64,11 +86,31 @@ public class RowSetWriterProbe implements InvocationHandler {
                 if (commitFails) throw new SQLException("commit rejected", "40001");
                 commits++;
                 return null;
+            case "setSavepoint":
+                check(!autoCommit && point == null);
+                return point = new Savepoint() {
+                    public int getSavepointId() { return 1; }
+                    public String getSavepointName() { return "resolution"; }
+                };
+            case "releaseSavepoint":
+                check(point != null && a[0] == point);
+                releases++;
+                point = null;
+                return null;
             case "rollback":
+                if (a != null && a.length == 1) {
+                    check(point != null && a[0] == point);
+                    partialRollbacks++;
+                    return null;
+                }
                 rollbacks++;
                 if (rollbackFails) throw new SQLException("lost connection");
                 return null;
-            case "close": check(!(p instanceof Connection)); closes++; return null;
+            case "close":
+                check(!(p instanceof Connection));
+                if (selecting) queryCloses++;
+                else closes++;
+                return null;
             default: throw new AssertionError(name);
         }
     }
@@ -98,6 +140,108 @@ public class RowSetWriterProbe implements InvocationHandler {
         } finally {
             calls.counts = null;
         }
+    }
+
+    static CachedRowSet item(RowSetMetaDataImpl meta, int n) throws Exception {
+        CachedRowSet rows = RowSetProvider.newFactory().createCachedRowSet();
+        rows.setMetaData(meta);
+        rows.setTableName("ITEMS");
+        for (int i = 0; i < n; i++) {
+            rows.moveToInsertRow();
+            rows.updateInt(1, 1);
+            rows.updateInt(2, 3);
+            if (i == 0) rows.updateNull(3);
+            else rows.updateString(3, "remote");
+            rows.insertRow();
+            rows.moveToCurrentRow();
+        }
+        return rows;
+    }
+
+    static void conflictValues(RowSetMetaDataImpl meta) throws Exception {
+        RowSetWriterProbe calls = new RowSetWriterProbe();
+        Connection db = (Connection)Drivers.create(Connection.class, calls);
+        CachedRowSet rows = item(meta, 1);
+        rows.acceptChanges(db);
+        check(rows.next() && calls.query == null);
+        rows.updateString(3, "local");
+        rows.updateRow();
+        SyncResolver missing = conflicts(rows, db, calls, 0);
+        check(calls.query.equals("SELECT A, B, LABEL FROM ITEMS WHERE A = ? AND B = ? AND LABEL IS NULL"));
+        check(calls.keys.equals(Arrays.asList(1, 3)) && missing.nextConflict());
+        try { missing.getConflictValue(3); throw new AssertionError(); }
+        catch (SQLException expected) {}
+        rows.setKeyColumns(new int[]{2, 1});
+        calls.matches = item(meta, 2);
+        SyncResolver ambiguous = conflicts(rows, db, calls, 0);
+        check(calls.query.equals("SELECT A, B, LABEL FROM ITEMS WHERE B = ? AND A = ?"));
+        check(calls.keys.equals(Arrays.asList(3, 1)) && ambiguous.nextConflict());
+        try { ambiguous.getConflictValue(3); throw new AssertionError(); }
+        catch (SQLException expected) {}
+        calls.matches = item(meta, 1);
+        check(calls.matches.first());
+        calls.matches.updateString(3, "remote");
+        calls.matches.updateRow();
+        SyncResolver unique = conflicts(rows, db, calls, 0);
+        check(unique.nextConflict() && calls.queryCloses == 3);
+        check(unique.getConflictValue(1) == null);
+        check("remote".equals(unique.getConflictValue("label")));
+        try { unique.getConflictValue(4); throw new AssertionError(); }
+        catch (SQLException expected) {}
+        try { unique.getConflictValue("unknown"); throw new AssertionError(); }
+        catch (SQLException expected) {}
+        rows.acceptChanges(db);
+        check("remote".equals(unique.getConflictValue(3)) && calls.queryCloses == 3);
+        int writes = calls.writes;
+        for (SyncResolver invalid : new SyncResolver[]{missing, ambiguous}) {
+            try { invalid.setResolvedValue(3, "local"); throw new AssertionError(); }
+            catch (SQLException expected) {}
+        }
+        try { unique.setResolvedValue(3, "other"); throw new AssertionError(); }
+        catch (SQLException expected) {}
+        check(calls.writes == writes);
+        int commits = calls.commits, rollbacks = calls.rollbacks;
+        calls.autoCommit = false;
+        calls.count = 2;
+        try { unique.setResolvedValue(3, "local"); throw new AssertionError(); }
+        catch (SQLException expected) {}
+        check(!calls.autoCommit && calls.releases == 1 && calls.partialRollbacks == 1);
+        check("remote".equals(unique.getConflictValue(3)));
+        calls.count = 1;
+        unique.setResolvedValue(3, "local");
+        check(unique.getConflictValue(3) == null && !calls.autoCommit && calls.releases == 2);
+        check(calls.commits == commits && calls.rollbacks == rollbacks);
+        check(calls.sql.equals("UPDATE ITEMS SET LABEL = ? WHERE A = ? AND B = ? AND LABEL = ?"));
+        check(calls.parameters.equals(Arrays.asList("local", 1, 3, "remote")));
+        try { unique.setResolvedValue(3, "remote"); throw new AssertionError(); }
+        catch (SQLException expected) {}
+        calls.autoCommit = true;
+        rows.setKeyColumns(new int[]{1});
+        check(rows.first());
+        rows.updateInt(2, 7);
+        rows.updateRow();
+        calls.matches = item(meta, 1);
+        check(calls.matches.first());
+        calls.matches.updateInt(2, 9);
+        calls.matches.updateString(3, "peer");
+        calls.matches.updateRow();
+        SyncResolver multi = conflicts(rows, db, calls, 0);
+        check(multi.nextConflict());
+        writes = calls.writes;
+        multi.setResolvedValue(2, 7);
+        check(calls.writes == writes && multi.getConflictValue(2) == null);
+        calls.count = 0;
+        calls.rollbackFails = true;
+        try { multi.setResolvedValue(3, "peer"); throw new AssertionError(); }
+        catch (SQLException expected) {}
+        check(!calls.autoCommit && "peer".equals(multi.getConflictValue(3)));
+        calls.rollbackFails = false;
+        db.rollback();
+        db.setAutoCommit(true);
+        calls.count = 1;
+        multi.setResolvedValue(3, "peer");
+        check(calls.commits == commits + 1 && calls.autoCommit);
+        check(calls.parameters.equals(Arrays.asList(7, "peer", 1, 9, "peer")));
     }
 
     static void borrowedConnection(RowSetMetaDataImpl meta) throws Exception {
@@ -210,6 +354,7 @@ public class RowSetWriterProbe implements InvocationHandler {
             meta.setColumnName(i, i == 1 ? "A" : i == 2 ? "B" : "LABEL");
             meta.setColumnType(i, i == 3 ? Types.VARCHAR : Types.INTEGER);
         }
+        conflictValues(meta);
         borrowedConnection(meta);
         multipleConflicts(meta);
         rows.setMetaData(meta);

@@ -114,7 +114,9 @@ pub(super) fn fields<R: Read + Seek>(
         Builtin::Collections(Collection::LinkedList) => lists::linked(stream, target, linker, code),
         Builtin::Collections(Collection::TreeMap) => trees::write(stream, target, true, linker, code),
         Builtin::Collections(Collection::TreeSet) => trees::write(stream, target, false, linker, code),
-        Builtin::Collections(Collection::HashMap) => hash_maps::write(stream, target, linker, code),
+        Builtin::Collections(Collection::HashMap | Collection::ConcurrentHashMap) => {
+            hash_maps::write(stream, target, linker, code)
+        }
         Builtin::Collections(Collection::Hashtable) => hashtables::write(stream, target, linker, code),
         Builtin::Collections(Collection::IdentityHashMap) => {
             identity_maps::write(stream, target, linker, code)

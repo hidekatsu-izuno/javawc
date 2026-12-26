@@ -310,13 +310,30 @@ fn compile<R: Read + Seek>(
     Ok(vec![EXTERN, PAYLOAD, ValType::I32, ValType::I32, PAYLOAD])
 }
 
+// Only String can safely defer recording the initial region. A mutable
+// CharSequence can change length before the first matcher operation.
+fn initial_state<R: Read + Seek>(linker: &mut Linker<R>, code: &mut Vec<W<'static>>) -> Result<()> {
+    let string = linker.classes.load_builtin(Builtin::String);
+    code.extend([
+        W::LocalGet(1),
+        W::RefTestNonNull(HeapType::Concrete(string)),
+        W::If(BlockType::Result(EXTERN)),
+        W::RefNull(HeapType::EXTERN),
+        W::Else,
+        W::LocalGet(1),
+        W::Call(call_virtual(CHAR_SEQUENCE, "length", INT, linker)?),
+        W::Call(linker.import(Import::RegexState)),
+        W::End,
+    ]);
+    Ok(())
+}
+
 fn new_matcher<R: Read + Seek>(linker: &mut Linker<R>, code: &mut Vec<W<'static>>) -> Result<()> {
     nonnull(1, linker, code);
     let matcher = linker.builtin_instance(RegexMatcher.builtin());
+    code.extend([W::LocalGet(0), W::LocalGet(1)]);
+    initial_state(linker, code)?;
     code.extend([
-        W::LocalGet(0),
-        W::LocalGet(1),
-        W::RefNull(HeapType::EXTERN),
         W::I32Const(0),
         W::RefNull(NULL_REF),
         W::I32Const(0),
@@ -592,11 +609,23 @@ fn control<R: Read + Seek>(
     if operation == abi::RESET {
         if new_input {
             nonnull(1, linker, code);
+        }
+        // reset clears groups but preserves hitEnd/requireEnd. Replay a cached
+        // match while the original input is still available.
+        read(class, 0, FAST_MODE, code);
+        code.push(W::If(BlockType::Empty));
+        ensure_state(class, linker, code)?;
+        code.push(W::End);
+        if new_input {
             put(class, 0, INPUT, W::LocalGet(1), code);
         }
         read(class, 0, STATE, code);
         code.extend([W::RefIsNull, W::If(BlockType::Empty)]);
-        put(class, 0, FAST_MODE, W::I32Const(0), code);
+        if new_input {
+            code.extend([W::LocalGet(0), cast(class)]);
+            initial_state(linker, code)?;
+            code.push(write(class, STATE));
+        }
         code.extend([W::LocalGet(0), W::Return, W::End]);
         state(class, code);
         code.extend([

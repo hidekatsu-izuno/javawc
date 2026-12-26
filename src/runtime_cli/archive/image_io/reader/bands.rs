@@ -104,20 +104,16 @@ impl Mapping {
             n
         } else {
             // Partial copies address bytes in the on-disk BGR order.
-            if extra[5] > extra[0] {
+            // Validate both lists before touching the destination. A bad
+            // offset must not silently turn a partial copy into a full one.
+            let (src, available) = indices(&extra[..5], 3)?;
+            let (dst, n) = indices(&extra[5..10], 3)?;
+            if n > available {
                 return Err(-4);
             }
-            let n = extra[5] as usize;
-            if n > 3 {
-                return Ok(None);
-            }
             for i in 0..n {
-                let (s, d) = (extra[1 + i] as usize, extra[6 + i] as usize);
-                if s >= 3 || d >= 3 {
-                    return Ok(None);
-                }
-                source[i] = 2 - s;
-                output[i] = rgb[2 - d];
+                source[i] = 2 - src[i];
+                output[i] = rgb[2 - dst[i]];
             }
             n
         };
@@ -145,7 +141,7 @@ impl Mapping {
     }
 
     pub fn gray_input(&mut self, kind: i32) {
-        self.input = 1;
+        self.input = png_bands::channels(kind).len().max(1);
         self.depth = if kind == 11 {
             png::BitDepth::Sixteen
         } else {
@@ -157,7 +153,7 @@ impl Mapping {
         let channels = layout_info.channels;
         // TIFFImageReader validates both lists against the advertised
         // image type before constructing a child of the actual raster.
-        if !matches!(channels, 1 | 3 | 4) {
+        if !matches!(channels, 1..=4) {
             return Err(-1);
         }
         let (source, count) = indices(&extra[..5], channels)?;

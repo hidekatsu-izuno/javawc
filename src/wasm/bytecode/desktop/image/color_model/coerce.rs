@@ -350,6 +350,7 @@ pub(in crate::wasm::bytecode::desktop::image) fn adjust<R: Read + Seek>(
         I32Const(0),
         End,
         End,
+        LocalGet(1), I32Const(storage::GRAY_ALPHA_PRE8), I32Eq, I32Or,
         I32Eqz,
         If(E),
         LocalGet(0),
@@ -387,6 +388,7 @@ pub(in crate::wasm::bytecode::desktop::image) fn adjust<R: Read + Seek>(
                 LocalGet(1),
                 I32Const(storage::RGB8),
                 I32LtU,
+                LocalGet(1), I32Const(storage::GRAY_ALPHA_PRE8), I32Eq, I32Or,
                 If(BlockType::Result(INT)),
             ]);
         } else {

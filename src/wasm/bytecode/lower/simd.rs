@@ -694,6 +694,16 @@ pub(super) fn try_stage_outer_loop<R: Read + Seek>(
         return None;
     }
 
+    // At a merge, a reference carried on the operand stack can lose its
+    // local origin. A scalar access would then bypass the staged copy.
+    if leaders[block..=tail].iter().any(|pc| {
+        frames.get(pc).is_some_and(|f| {
+            f.stack.iter().any(|v| matches!(v, Value::Ref(_) | Value::Null))
+        })
+    }) {
+        return None;
+    }
+
     // Must contain at least one inner `InnerKernel` strictly inside `(block + 1)..=tail`.
     let mut has_inner_kernel = false;
     for sub in (block + 1)..=tail {
@@ -731,6 +741,8 @@ pub(super) fn try_stage_outer_loop<R: Read + Seek>(
             | Op::MultiArray { .. }
             | Op::Field { .. }
             | Op::Cast { .. }
+            // Division and remainder can throw before the normal write-back.
+            | Op::Divide { .. }
             | Op::Throw
             | Op::Monitor(_)
             | Op::Return(_)
@@ -779,9 +791,9 @@ pub(super) fn try_stage_outer_loop<R: Read + Seek>(
 
     let mut staged_arrays = Vec::new();
     for slot in read_slots {
-        let Some(&(hoisted, _)) = hoisted_arrays.get(&slot) else {
-            continue;
-        };
+        // An unstaged reference might alias a staged array or throw on
+        // null before the writes from earlier iterations have been flushed.
+        let &(hoisted, _) = hoisted_arrays.get(&slot)?;
         let Some(Some(Value::Ref(class))) = frame.locals.get(usize::from(slot)) else {
             continue;
         };
@@ -947,13 +959,22 @@ pub(super) fn try_emit_inner_kernel<R: Read + Seek>(
         return;
     }
 
-    let use_outer_stage = staged_loop.is_some_and(|s| {
-        kernel.array_slots().iter().all(|slot| match kernel.limit {
-            Limit::ArrayLen(lim_slot) if *slot == lim_slot => true,
-            _ => s.find(*slot).is_some(),
-        })
-    });
-    if !use_outer_stage && !link.request_scratch_memory() {
+    // Never overwrite an outer loop's scratch memory with a standalone
+    // kernel. The limit array is read only for its length.
+    let use_outer_stage = staged_loop.is_some();
+    if let Some(stage) = staged_loop {
+        let in_stage = |idx: ArrayIdx| stage.find(idx.array_slot).is_some();
+        let complete = match kernel.op {
+            KernelOp::Axpy { dst, src, .. } | KernelOp::InPlaceBin { dst, src, .. } => {
+                in_stage(dst) && in_stage(src)
+            }
+            KernelOp::InPlaceScalar { dst, .. } => in_stage(dst),
+            KernelOp::Bin { dst, lhs, rhs, .. } => in_stage(dst) && in_stage(lhs) && in_stage(rhs),
+        };
+        if !complete {
+            return;
+        }
+    } else if !link.request_scratch_memory() {
         return;
     }
 
@@ -1077,7 +1098,8 @@ pub(super) fn try_emit_inner_kernel<R: Read + Seek>(
         start_local
     };
 
-    // Helper for standalone alias check: safe if distinct refs, exact same start, or disjoint ranges.
+    // Staging checks distinct slots only. Two ranges of the same slot may
+    // overlap with a displacement, so check those even in a staged loop.
     let emit_alias_check = |dst_ref: u32,
                             dst_start: u32,
                             other_ref: u32,
@@ -1122,7 +1144,7 @@ pub(super) fn try_emit_inner_kernel<R: Read + Seek>(
             let src_start = emit_range_check(src, code);
             let dst_h = hoisted_arrays[&dst.array_slot].0;
             let src_h = hoisted_arrays[&src.array_slot].0;
-            if !use_outer_stage {
+            if !use_outer_stage || dst.array_slot == src.array_slot {
                 emit_alias_check(dst_h.ref_local, dst_start, src_h.ref_local, src_start, code);
             }
             let alpha_local = locals.index(Location::Java(alpha_slot), elem.value());
@@ -1241,7 +1263,7 @@ pub(super) fn try_emit_inner_kernel<R: Read + Seek>(
             let src_start = emit_range_check(src, code);
             let dst_h = hoisted_arrays[&dst.array_slot].0;
             let src_h = hoisted_arrays[&src.array_slot].0;
-            if !use_outer_stage {
+            if !use_outer_stage || dst.array_slot == src.array_slot {
                 emit_alias_check(dst_h.ref_local, dst_start, src_h.ref_local, src_start, code);
             }
             let dst_ptr = locals.fresh_i32();
@@ -1444,8 +1466,10 @@ pub(super) fn try_emit_inner_kernel<R: Read + Seek>(
             let dst_h = hoisted_arrays[&dst.array_slot].0;
             let lhs_h = hoisted_arrays[&lhs.array_slot].0;
             let rhs_h = hoisted_arrays[&rhs.array_slot].0;
-            if !use_outer_stage {
+            if !use_outer_stage || dst.array_slot == lhs.array_slot {
                 emit_alias_check(dst_h.ref_local, dst_start, lhs_h.ref_local, lhs_start, code);
+            }
+            if !use_outer_stage || dst.array_slot == rhs.array_slot {
                 emit_alias_check(dst_h.ref_local, dst_start, rhs_h.ref_local, rhs_start, code);
             }
             let dst_ptr = locals.fresh_i32();

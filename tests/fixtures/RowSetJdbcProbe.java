@@ -21,6 +21,8 @@ public class RowSetJdbcProbe {
         }
     }
 
+    RowSetMetaDataImpl columns;
+
     Object dispatch(Object receiver, String name, Object[] a) throws SQLException {
         switch (name) {
             case "getAutoCommit": return Boolean.valueOf(exchange(name));
@@ -34,12 +36,33 @@ public class RowSetJdbcProbe {
                 exchange((a[1] instanceof Integer ? "int " : "text ") + a[0] + " " + a[1]);
                 break;
             case "setNull": exchange("null " + a[0] + " " + a[1]); break;
+            case "executeQuery":
+                String[] fields = exchange(name).split(" ", 3);
+                CachedRowSet result = RowSetProvider.newFactory().createCachedRowSet();
+                result.setMetaData(columns);
+                result.moveToInsertRow();
+                result.updateInt(1, Integer.parseInt(fields[0]));
+                result.updateInt(2, Integer.parseInt(fields[1]));
+                result.updateString(3, fields[2]);
+                result.insertRow();
+                result.moveToCurrentRow();
+                result.beforeFirst();
+                return result;
             case "executeUpdate": return Integer.valueOf(exchange(name));
             case "close":
                 if (receiver instanceof Connection) throw new AssertionError("borrowed connection");
                 exchange(name);
                 break;
-            case "commit": case "rollback": exchange(name); break;
+            case "setSavepoint":
+                exchange(name);
+                return new Savepoint() {
+                    public int getSavepointId() { return 1; }
+                    public String getSavepointName() { return "resolution"; }
+                };
+            case "releaseSavepoint": case "commit": exchange(name); break;
+            case "rollback":
+                exchange(a.length == 0 ? name : "rollbackTo");
+                break;
             default: throw new AssertionError(name);
         }
         return null;
@@ -78,6 +101,7 @@ public class RowSetJdbcProbe {
             meta.setColumnName(i, i == 1 ? "A" : i == 2 ? "B" : "item label");
             meta.setColumnType(i, i == 3 ? Types.VARCHAR : Types.INTEGER);
         }
+        adapter.columns = meta;
         rows.setMetaData(meta);
         rows.setTableName("ITEMS");
         rows.setKeyColumns(new int[]{1, 2});
@@ -94,7 +118,9 @@ public class RowSetJdbcProbe {
         rows.deleteRow();
         SyncResolver r = conflicts(rows, db);
         check(r.nextConflict() && r.getRow() == 1 && r.getStatus() == SyncResolver.UPDATE_ROW_CONFLICT);
+        check("peer".equals(r.getConflictValue("item label")) && r.getConflictValue(1) == null);
         check(r.nextConflict() && r.getRow() == 3 && r.getStatus() == SyncResolver.DELETE_ROW_CONFLICT);
+        check("peer".equals(r.getConflictValue(3)) && r.getConflictValue(2) == null);
         check(!r.nextConflict());
         adapter.exchange("restore");
         rows.acceptChanges(db);
@@ -130,6 +156,23 @@ public class RowSetJdbcProbe {
         check(r.nextConflict() && r.getRow() == 1 && r.getStatus() == SyncResolver.DELETE_ROW_CONFLICT);
         check(!r.nextConflict());
         check(duplicates.last() && duplicates.rowUpdated() && "later".equals(duplicates.getString(3)));
+        adapter.exchange("resolution");
+        duplicates.restoreOriginal();
+        duplicates.setKeyColumns(new int[]{1, 2});
+        check(duplicates.last());
+        duplicates.updateString(3, "resolved");
+        duplicates.updateRow();
+        r = conflicts(duplicates, db);
+        check(r.nextConflict() && "peer".equals(r.getConflictValue(3)));
+        for (String stage : new String[]{"stale", "duplicate"}) {
+            adapter.exchange(stage);
+            try { r.setResolvedValue(3, "resolved"); throw new AssertionError(stage); }
+            catch (SQLException expected) {}
+            check("peer".equals(r.getConflictValue(3)));
+        }
+        adapter.exchange("unique");
+        r.setResolvedValue(3, "resolved");
+        check(r.getConflictValue(3) == null);
         adapter.exchange("done");
     }
 }

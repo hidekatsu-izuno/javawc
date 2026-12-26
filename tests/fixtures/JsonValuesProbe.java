@@ -3,12 +3,20 @@ import jakarta.json.JsonArray;
 import jakarta.json.JsonObject;
 import jakarta.json.JsonString;
 import jakarta.json.JsonValue;
+import jakarta.json.stream.JsonGenerator;
 import java.io.StringReader;
+import java.io.StringWriter;
 import java.util.List;
 import java.util.function.Function;
 
 public class JsonValuesProbe {
     public static void main(String[] args) {
+        StringWriter text = new StringWriter();
+        String payload = "abc玉".repeat(8193);
+        try (JsonGenerator generator = Json.createGenerator(text)) {
+            generator.writeStartArray().write(payload).write(42).writeEnd();
+        }
+        System.out.println(text.toString().equals("[\"" + payload + "\",42]"));
         JsonObject root = Json.createReader(new StringReader("{\"a/b\":[\"玉\",\"sky\"]}")).readObject();
         JsonArray values = root.getJsonArray("a/b");
         JsonString first = (JsonString) root.getValue("/a~1b/0");

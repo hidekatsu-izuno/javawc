@@ -168,7 +168,7 @@ fn decode<T>(
     {
         return Ok((template, 0, 0, if release < 17 { -2 } else { -1 }));
     }
-    let jpeg_channels = jpeg_frame.map(|frame| frame.channels);
+    let jpeg_channels = jpeg_frame.as_ref().map(|frame| frame.channels);
     let image;
     let planes;
     let (rgba, width, height, kind) = if jpeg_channels == Some(4) {
@@ -365,18 +365,27 @@ fn encode<T>(
     let mut order = [0, 1, 2];
     let mut color = if gray { Input::Luma } else { Input::Rgba };
     let mut tiff_order = [0, 1, 2, 3];
+    let mut tiff_channels = if opaque { 3 } else { 4 };
     if single_kind != 0 {
         if bands.as_deref().is_some_and(|list| list != [0]) {
             return Ok((template, -2));
         }
     } else if tiff_raw {
-        let channels = if opaque { 3 } else { 4 };
-        if let Some(order) = bands.filter(|v| v.len() == channels) {
-            for (slot, index) in tiff_order.iter_mut().zip(order) {
-                if index as usize >= channels {
-                    return Ok((template, -2));
-                }
+        if let Some(selection) = bands {
+            if selection.is_empty() || selection.len() > tiff_channels {
+                return Ok((template, -2));
+            }
+            let input_channels = tiff_channels;
+            if selection.iter().any(|&index| index as usize >= input_channels) {
+                return Ok((template, -2));
+            }
+            tiff_channels = selection.len();
+            for (slot, index) in tiff_order.iter_mut().zip(selection) {
                 *slot = index as usize;
+            }
+            if tiff_channels == 1 {
+                color = Input::Luma;
+                order[0] = tiff_order[0];
             }
         }
     } else if let Some(bands) = bands.filter(|_| jpeg_name && !matches!(kind, 12 | 13)) {
@@ -441,7 +450,7 @@ fn encode<T>(
         return Ok((bytes_array(&mut caller, &template, &bytes)?, 1));
     }
     let components = match color {
-        _ if single_kind == 11 => 2,
+        _ if single_kind == 11 || (tiff && tiff_channels == 2) => 2,
         _ if single_kind != 0 => 1,
         Input::Luma => 1,
         Input::Ycbcr => 3,
@@ -491,6 +500,9 @@ fn encode<T>(
                         rgba.extend(order.map(|i| child[i]));
                     }
                     Input::Ycbcr => rgba.extend(order.map(|i| samples[i])),
+                    _ if tiff_raw && tiff_channels == 2 => {
+                        rgba.extend([samples[tiff_order[0]], samples[tiff_order[1]]]);
+                    }
                     _ if tiff_raw => rgba.extend(tiff_order.map(|i| samples[i])),
                     _ if order == [0, 1, 2] => rgba.extend(samples),
                     _ => rgba.extend([samples[order[0]], samples[order[1]], samples[order[2]], a]),
@@ -617,7 +629,7 @@ fn encode<T>(
         })?;
         return Ok((bytes_array(&mut caller, &template, &bytes)?, 1));
     }
-    let alpha = if opaque {
+    let alpha = if opaque || (tiff && tiff_channels < 4) {
         AlphaType::Opaque
     } else if associated {
         AlphaType::Premul
@@ -638,7 +650,12 @@ fn encode<T>(
                 height,
                 pixels: &rgba,
                 alpha,
-                single_kind,
+                gray_extra: (tiff_channels == 2).then_some(if tiff_order[1] != 3 {
+                    0 // Unspecified sample, even when the original had an alpha band.
+                } else if associated { 1 } else { 2 }),
+                // A single selected byte is a gray sample, even when the
+                // source raster is RGB or RGBA. It has no source palette.
+                single_kind: if tiff_channels == 1 { 10 } else { single_kind },
                 palette: &indexed::colors(&mut caller, palette.filter(|_| single_kind != 0))?,
             },
             compression,

@@ -1,6 +1,7 @@
 //! JDBC RowSet factories and disconnected rows in the guest GC heap.
 mod columns;
 mod connection;
+pub(super) use connection::resolve_conflict;
 mod cursor;
 mod join;
 mod key_columns;

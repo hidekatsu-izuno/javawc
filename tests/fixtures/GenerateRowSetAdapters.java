@@ -8,7 +8,7 @@ public class GenerateRowSetAdapters {
     static final Set<String> USED = new HashSet<>(Arrays.asList(
             "getMetaData", "getIdentifierQuoteString", "getCatalogSeparator",
             "isCatalogAtStart", "getAutoCommit", "setAutoCommit", "prepareStatement",
-            "setObject", "setNull", "executeUpdate", "commit", "rollback", "close"));
+            "setObject", "setNull", "executeUpdate", "executeQuery", "commit", "setSavepoint", "releaseSavepoint", "rollback", "close"));
 
     public static void main(String[] args) {
         boolean jdbc = args.length > 0 && args[0].equals("--jdbc");

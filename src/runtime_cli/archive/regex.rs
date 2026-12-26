@@ -567,20 +567,18 @@ fn matcher_ops<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
                 return Ok(-1);
             }
             let program = program(&caller, &pattern)?;
-            let Some(regex) = program.ascii.as_ref().and_then(|key| key.get(mode, len)) else {
+            let Some(regex) = program.ascii.as_ref().and_then(|key| key.get_fast(mode, len)) else {
                 return Ok(-1);
             };
             let mut latin1 = [0u8; 1024];
-            let is_latin1 = input.with_i16_range(&mut caller, 0, len, |units| {
-                for (dst, &u) in latin1[..len].iter_mut().zip(units) {
-                    if u > 0xff {
-                        return false;
-                    }
-                    *dst = u as u8;
+            let is_ascii = input.with_i16_range(&mut caller, 0, len, |units| {
+                if !encoding_rs::mem::is_basic_latin(units) {
+                    return false;
                 }
+                encoding_rs::mem::convert_utf16_to_latin1_lossy(units, &mut latin1[..len]);
                 true
             })?;
-            if !is_latin1 {
+            if !is_ascii {
                 return Ok(-1);
             }
             let bytes = &latin1[..len];
@@ -611,9 +609,12 @@ fn matcher_ops<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
             };
             let matched = FAST_CAPTURES.with(|cell| {
                 let mut slot = cell.borrow_mut();
-                let key = Arc::downgrade(&regex);
-                if slot.as_ref().is_none_or(|(old, _)| !old.ptr_eq(&key)) {
-                    *slot = Some((key, regex.capture_locations()));
+                let ptr = Arc::as_ptr(regex);
+                if slot
+                    .as_ref()
+                    .is_none_or(|(old, _)| !std::ptr::eq(old.as_ptr(), ptr) || old.strong_count() == 0)
+                {
+                    *slot = Some((Arc::downgrade(regex), regex.capture_locations()));
                 }
                 let (_, locs) = slot.as_mut().unwrap();
                 if regex.captures_read_at(locs, bytes, 0).is_some() {

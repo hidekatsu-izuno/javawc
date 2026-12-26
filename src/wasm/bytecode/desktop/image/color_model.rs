@@ -22,7 +22,7 @@ const MODEL_RESULT: &str = "()Ljava/awt/image/ColorModel;";
 
 #[derive(Clone, Copy, PartialEq)]
 struct Format {
-    cmyk: bool,
+    extra_is_color: bool,
     class: Class,
     size: i32,
     transfer: i32,
@@ -40,7 +40,7 @@ impl Format {
         premultiplied: bool,
     ) -> Self {
         Self {
-            cmyk: false,
+            extra_is_color: false,
             class: DirectColorModel,
             size,
             transfer,
@@ -58,7 +58,7 @@ impl Format {
         premultiplied: bool,
     ) -> Self {
         Self {
-            cmyk: false,
+            extra_is_color: false,
             class,
             size,
             transfer,
@@ -73,7 +73,7 @@ impl Format {
     }
 
     fn has_alpha(self) -> bool {
-        !self.cmyk && matches!(self.sizes.len(), 2 | 4)
+        !self.extra_is_color && matches!(self.sizes.len(), 2 | 4)
     }
 }
 
@@ -82,7 +82,7 @@ const RGBA: &[i32] = &[8, 8, 8, 8];
 const RGB_MASKS: [i32; 4] = [0x00ff_0000, 0x0000_ff00, 0x0000_00ff, 0];
 const RGBA_MASKS: [i32; 4] = [0x00ff_0000, 0x0000_ff00, 0x0000_00ff, 0xff00_0000u32 as i32];
 
-const FORMATS: [Format; storage::XYZ_ALPHA8 as usize] = [
+const FORMATS: [Format; storage::GRAY_ALPHA_PRE8 as usize] = [
     Format::direct(24, 3, RGB, RGB_MASKS, false),
     Format::direct(32, 3, RGBA, RGBA_MASKS, false),
     Format::direct(32, 3, RGBA, RGBA_MASKS, true),
@@ -102,7 +102,7 @@ const FORMATS: [Format; storage::XYZ_ALPHA8 as usize] = [
     Format::other(ComponentColorModel, 32, 1, &[16, 16], false),
     Format::other(IndexColorModel, 8, 0, RGB, false),
     Format {
-        cmyk: true,
+        extra_is_color: true,
         ..Format::other(ComponentColorModel, 32, 0, RGBA, false)
     },
     Format::direct(25, 3, &[8, 8, 8, 1], [0xff0000, 0xff00, 0xff, 0x01000000], false),
@@ -112,6 +112,11 @@ const FORMATS: [Format; storage::XYZ_ALPHA8 as usize] = [
     Format::other(ComponentColorModel, 32, 0, RGBA, false),
     Format::other(ComponentColorModel, 24, 0, RGB, false),
     Format::other(ComponentColorModel, 32, 0, RGBA, false),
+    Format {
+        extra_is_color: true,
+        ..Format::other(ComponentColorModel, 16, 0, &[8, 8], false)
+    },
+    Format::other(ComponentColorModel, 16, 0, &[8, 8], true),
 ];
 
 #[derive(Clone, Copy)]
@@ -430,6 +435,11 @@ impl Method {
                     W::I32Sub,
                     W::I32Const(2),
                     W::I32LtU,
+                    W::I32Or,
+                ]);
+                read(class, FORMAT, code);
+                code.extend([
+                    W::I32Const(storage::GRAY_AUX8), W::I32Sub, W::I32Const(2), W::I32LtU,
                     W::I32Or,
                     W::Select,
                     W::Call(get_instance),

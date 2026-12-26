@@ -67,7 +67,33 @@ pub(super) fn resolve<R: Read + Seek>(
         LocalSet(NAME),
         End,
     ]);
+    // The default JNDI RMI URL provider uses a Registry. Keep custom
+    // contexts and socket factories on their own path. In particular a
+    // requested TLS registry must never fall back to a plain connection.
+    c.extend([LocalGet(NAME), Call(word("rmi://", l)), Call(starts)]);
+    for key in [
+        "java.naming.factory.initial",
+        "java.naming.factory.url.pkgs",
+        "com.sun.jndi.rmi.factory.socket",
+    ] {
+        setting(class, key, l, c)?;
+        c.extend([RefIsNull, I32And]);
+    }
+    c.extend([
+        If(E),
+        LocalGet(NAME),
+        Call(static_call(
+            class,
+            rmi::builtin(rmi::Class::Naming),
+            "lookup",
+            "(Ljava/lang/String;)Ljava/rmi/Remote;",
+            l,
+        )?),
+        LocalSet(TARGET),
+        Else,
+    ]);
     directory::perform(class, ENV, directory::Action::Lookup, l, c)?;
+    c.push(End);
     directory::check_server(TARGET, l, c);
     c.push(End);
     Ok(())

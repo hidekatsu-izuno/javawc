@@ -293,6 +293,13 @@ pub(super) fn decode_for(
             return None;
         }
         (bits, Vec::new())
+    } else if photo <= 1 && channels == 2 {
+        if fill != 1 || !d.values(258, 2, 1)?.eq([8, 8])
+            || d.values(339, 2, 1)?.any(|format| format != 1)
+        {
+            return None;
+        }
+        (8, Vec::new())
     } else if (photo, channels) == (3, 1) {
         // Palette TIFF stores planar 16-bit tables and packed indices.
         let bits = d.scalar(258, 1)? as usize;
@@ -444,7 +451,20 @@ pub(super) fn decode_for(
     };
     let indexed = palette_kind.is_some();
     let packed = binary || (indexed && bits < 8);
-    let pixel_bytes = if gray {
+    let pair = if channels == 2 {
+        use unjw::wasm::archive_runtime::image_storage::{GRAY_ALPHA8, GRAY_ALPHA_PRE8, GRAY_AUX8};
+        Some(match d.scalar(338, 0)? {
+            0 => GRAY_AUX8,
+            1 => GRAY_ALPHA_PRE8,
+            2 => GRAY_ALPHA8,
+            _ => return None,
+        })
+    } else {
+        None
+    };
+    let pixel_bytes = if pair.is_some() {
+        2
+    } else if gray {
         bits / 8
     } else if indexed {
         1
@@ -589,6 +609,15 @@ pub(super) fn decode_for(
                 }
                 continue;
             }
+            if channels == 2 {
+                target.copy_from_slice(row);
+                if photo == 0 {
+                    for sample in target.iter_mut().step_by(2) {
+                        *sample = !*sample;
+                    }
+                }
+                continue;
+            }
             if channels == 4 {
                 target.copy_from_slice(row);
                 continue;
@@ -613,6 +642,9 @@ pub(super) fn decode_for(
                 dst.copy_from_slice(&color)
             }
         }
+    }
+    if let Some(kind) = pair {
+        return Some(Decoded::Samples(gray_png::Samples::single(w, h, kind, rgba)));
     }
     if gray || binary || indexed {
         let kind = if binary {

@@ -16,6 +16,8 @@ pub(in crate::wasm::bytecode) const REMOTE_NOTIFICATIONS: [Builtin; 2] =
 
 pub(in crate::wasm::bytecode) fn descriptor(k: Class) -> Option<Descriptor> {
     let (uid, fields): (i64, Fields) = match k {
+        // The endpoint is serialized by the inherited RemoteObject slot.
+        Wire(super::wire::Class::ServerStub | super::wire::Class::ConnectionStub) => (2, &[]),
         Instance => (
             -4099952623687795850,
             &[

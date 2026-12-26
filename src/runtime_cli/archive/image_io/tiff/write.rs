@@ -7,6 +7,7 @@ pub(in crate::runtime_cli::archive::image_io) struct Source<'a> {
     pub width: i32,
     pub height: i32,
     pub alpha: AlphaType,
+    pub gray_extra: Option<u16>,
     pub single_kind: i32,
     pub palette: &'a [i32],
 }
@@ -21,7 +22,8 @@ pub(in crate::runtime_cli::archive::image_io) fn encode(
 ) -> Option<Vec<u8>> {
     let (w, h) = (image.width, image.height);
     let opaque = image.alpha == AlphaType::Opaque;
-    let gray = matches!(image.single_kind, 10 | 11);
+    let pair = image.gray_extra.is_some();
+    let gray = pair || matches!(image.single_kind, 10 | 11);
     let binary = image.single_kind == 12 && image.palette.is_empty();
     let indexed =
         !image.palette.is_empty() || matches!(image.single_kind, 13 | GRAY2 | GRAY4 | GRAY_INDEXED);
@@ -40,10 +42,12 @@ pub(in crate::runtime_cli::archive::image_io) fn encode(
     let mut shared = Vec::new();
     let mut recode = None;
     let fax = matches!(compression, 2..=4);
-    if (fax && (!opaque || gray || indexed)) || (jpeg && (!opaque || image.single_kind > 10)) {
+    if (pair && jpeg) || (fax && (!opaque || gray || indexed)) || (jpeg && (!opaque || image.single_kind > 10)) {
         return None;
     }
-    let channels = if fax || single {
+    let channels = if pair {
+        2
+    } else if fax || single {
         1
     } else if opaque {
         3usize
@@ -83,14 +87,14 @@ pub(in crate::runtime_cli::archive::image_io) fn encode(
         + u16::from(tables.is_some())
         + u16::from(compression == 3)
         + u16::from(jpeg && !gray)
-        + u16::from(!opaque)
+        + u16::from(!opaque || pair)
         + u16::from(indexed)
         + u16::from(tiled);
     let bits = 8 + 2 + 12 * usize::from(count) + 4;
     let table = bits
         + if indexed {
             colors * 3 * 2
-        } else if channels == 1 {
+        } else if channels <= 2 {
             0
         } else {
             2 * channels
@@ -127,6 +131,9 @@ pub(in crate::runtime_cli::archive::image_io) fn encode(
         channels,
         if fax {
             1
+        } else if pair {
+            // Two SHORTs fit inline in the four-byte IFD value.
+            8 | (8 << 16)
         } else if packed {
             depth
         } else if single {
@@ -181,7 +188,9 @@ pub(in crate::runtime_cli::archive::image_io) fn encode(
         }
         (offsets, sizes)
     };
-    if !opaque {
+    if let Some(extra) = image.gray_extra {
+        entry(338, 3, 1, usize::from(extra));
+    } else if !opaque {
         entry(
             338,
             3,
@@ -217,14 +226,14 @@ pub(in crate::runtime_cli::archive::image_io) fn encode(
                 out.extend((u16::from(value) * 257).to_le_bytes());
             }
         }
-    } else if channels > 1 {
+    } else if channels > 2 {
         for _ in 0..channels {
             out.extend(8u16.to_le_bytes());
         }
     }
     out.resize(pixels, 0);
     let input = image.pixels;
-    let input_bytes = if single { pixel_bytes } else { 4 };
+    let input_bytes = if single || pair { pixel_bytes } else { 4 };
     if input.len() != w * h * input_bytes {
         return None;
     }

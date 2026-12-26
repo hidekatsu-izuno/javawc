@@ -1,7 +1,7 @@
 //! Preserve grayscale precision and palette indices in PNG rasters.
 use super::*;
 use unjw::wasm::archive_runtime::image_storage::{
-    GRAY_ALPHA8, GRAY_ALPHA16, GRAY_INDEXED, GRAY2, GRAY4,
+    GRAY_ALPHA8, GRAY_ALPHA16, GRAY_AUX8, GRAY_ALPHA_PRE8, GRAY_INDEXED, GRAY2, GRAY4,
 };
 
 pub(super) static GRAYS: std::sync::LazyLock<[u8; 768]> =
@@ -59,7 +59,7 @@ impl Layout {
             return gray | (alpha << 16);
         }
         let value = match self.kind {
-            GRAY_ALPHA8 => i32::from(row[2 * x]) | (i32::from(row[2 * x + 1]) << 16),
+            GRAY_ALPHA8 | GRAY_AUX8 | GRAY_ALPHA_PRE8 => i32::from(row[2 * x]) | (i32::from(row[2 * x + 1]) << 16),
             GRAY_ALPHA16 => {
                 let [a, b, c, d] = row[4 * x..][..4] else {
                     unreachable!()
@@ -96,7 +96,7 @@ impl Samples {
             colors: Vec::new(),
             data,
             stride: match kind {
-                11 => width as usize * 2,
+                11 | GRAY_ALPHA8 | GRAY_AUX8 | GRAY_ALPHA_PRE8 => width as usize * 2,
                 12 => (width as usize).div_ceil(8),
                 GRAY2 => (width as usize).div_ceil(4),
                 GRAY4 => (width as usize).div_ceil(2),

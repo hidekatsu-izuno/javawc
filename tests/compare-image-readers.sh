@@ -118,7 +118,10 @@ for java in "$@"; do
         continue
     fi
     reference_args=("${formats[@]}")
-    if [[ $probe == ImageBmpDestinationProbe ]]; then
+    if [[ $probe == ImageBmpBandsProbe ]]; then
+        reference_args=()
+        formats=(strict)
+    elif [[ $probe == ImageBmpDestinationProbe ]]; then
         # The JDK BMP reader can corrupt unlike rasters. Compare unjw
         # against an ordinary JDK decode followed by BufferedImage.setRGB.
         reference_args=(converted)

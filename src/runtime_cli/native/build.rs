@@ -3,15 +3,36 @@ use anyhow::{Context, Result, ensure};
 use std::{collections::HashSet, fs, io::Write, path::Path, process::Command};
 use wasmtime::{Engine, Store};
 
+#[derive(Default)]
+struct Entries {
+    servlet: bool,
+    desktop: bool,
+    command: bool,
+    browser: bool,
+    split: bool,
+}
+
 // Preserve only the records used by the Java host. Executable sections and
 // passive Wasm data are already present in the serialized Wasmtime module.
-fn metadata(wasm: &[u8]) -> Result<Vec<u8>> {
-    use unjw::wasm::{THREAD_SCHEDULER_MARKER, uses_thread_scheduler};
+fn metadata(wasm: &[u8]) -> Result<(Vec<u8>, core_host::ModuleFlags, Entries)> {
+    use unjw::wasm::{THREAD_SCHEDULER_MARKER, archive_runtime as abi};
+    let mut entries = Entries::default();
+    let mut flags = core_host::ModuleFlags::default();
     let mut records = wasm_encoder::Module::new();
     let mut scheduler_marker = false;
     for payload in wasmparser::Parser::new(0).parse_all(wasm) {
-        if let wasmparser::Payload::CustomSection(section) = payload? {
-            scheduler_marker |= section.name() == THREAD_SCHEDULER_MARKER;
+        let payload = payload?;
+        flags.observe(&payload, true);
+        if let wasmparser::Payload::CustomSection(section) = payload {
+            match section.name() {
+                THREAD_SCHEDULER_MARKER => scheduler_marker = true,
+                abi::SERVLET_SECTION => entries.servlet = true,
+                abi::DESKTOP_SECTION => entries.desktop = true,
+                abi::COMMAND_SECTION => entries.command = true,
+                abi::BROWSER_SECTION => entries.browser = true,
+                unjw::wasm::split::SECTION => entries.split = true,
+                _ => {}
+            }
             records.section(&wasm_encoder::CustomSection {
                 name: section.name().into(),
                 data: section.data().into(),
@@ -20,13 +41,13 @@ fn metadata(wasm: &[u8]) -> Result<Vec<u8>> {
     }
     // The host sees only custom sections. Preserve the engine requirement
     // inferred from class dispatch imports before dropping the import table.
-    if !scheduler_marker && uses_thread_scheduler(wasm) {
+    if !scheduler_marker && flags.scheduler {
         records.section(&wasm_encoder::CustomSection {
             name: THREAD_SCHEDULER_MARKER.into(),
             data: (&[][..]).into(),
         });
     }
-    Ok(records.finish())
+    Ok((records.finish(), flags, entries))
 }
 
 fn needs_command_host(system: bool, imports: &HashSet<(&str, &str)>) -> bool {
@@ -36,7 +57,7 @@ fn needs_command_host(system: bool, imports: &HashSet<(&str, &str)>) -> bool {
             .any(|import| imports.contains(&(MODULE, import.name())))
 }
 
-fn select(module: &Module, servlet: bool, wasm: &[u8]) -> Result<Vec<u8>> {
+fn select(module: &Module, servlet: bool, wasm: &[u8], process_exit: bool) -> Result<Vec<u8>> {
     let engine = module.engine();
     let imports: HashSet<_> = module.imports().map(|i| (i.module(), i.name())).collect();
     let mut plan = vec![0; SERVICES + archive::SERVICE_COUNT];
@@ -49,7 +70,7 @@ fn select(module: &Module, servlet: bool, wasm: &[u8]) -> Result<Vec<u8>> {
         .any(|(m, _)| !matches!(*m, MODULE | foreign_upcalls::MODULE) && !m.starts_with("unjw."))
         as u8;
     plan[COMMAND_HOST] = (!servlet && needs_command_host(plan[SYSTEM] != 0, &imports)) as u8;
-    plan[PROCESS_EXIT] = unjw::wasm::uses_core_process_exit(wasm) as u8;
+    plan[PROCESS_EXIT] = process_exit as u8;
 
     // No guest code is executed. Use the actual registrations, including ABI
     // aliases, to discover which groups implement the application's imports.
@@ -201,25 +222,18 @@ fn write_helpers(file: &mut fs::File, module: &Module, engine: &Engine) -> Resul
 }
 
 pub(crate) fn build(wasm: &[u8], output: &Path) -> Result<()> {
-    use unjw::wasm::archive_runtime as abi;
     ensure!(
         wasmparser::Parser::is_core_wasm(wasm),
         "native requires a core Wasm module"
     );
-    let records_data = metadata(wasm)?;
-    let has = |name| binary_servlet::section(&records_data, name).is_some();
-    let servlet = has(abi::SERVLET_SECTION);
-    let desktop = has(abi::DESKTOP_SECTION);
+    let (records_data, flags, entries) = metadata(wasm)?;
+    let Entries {
+        servlet, desktop, ..
+    } = entries;
+    ensure!(!entries.split, "native requires an unsplit module");
+    ensure!(!entries.browser, "Web AWT requires unjw run");
     ensure!(
-        !has(unjw::wasm::split::SECTION),
-        "native requires an unsplit module"
-    );
-    ensure!(
-        !has(abi::BROWSER_SECTION),
-        "Web AWT requires unjw run"
-    );
-    ensure!(
-        servlet || has(abi::COMMAND_SECTION),
+        servlet || entries.command,
         "native requires a unjw command or Servlet"
     );
     ensure!(
@@ -232,16 +246,11 @@ pub(crate) fn build(wasm: &[u8], output: &Path) -> Result<()> {
         "native builds require the matching unjw source tree at {}",
         root.display()
     );
-    let engine = super::super::archive_engine(
-        unjw::wasm::uses_thread_scheduler(&records_data),
-        archive::stack_trace::section(wasm).is_some(),
-    )?;
+    let engine = super::super::archive_engine(flags.scheduler, flags.traces)?;
     let module = Module::from_binary(&engine, wasm)
         .map_err(|e| anyhow::anyhow!("compiling native application: {e:#}"))?;
-    let plan = select(&module, servlet, wasm)?;
-    let temp = tempfile::Builder::new()
-        .prefix("unjw-native-")
-        .tempdir()?;
+    let plan = select(&module, servlet, wasm, flags.process_exit)?;
+    let temp = tempfile::Builder::new().prefix("unjw-native-").tempdir()?;
     let code = temp.path().join("app.aot");
     let records = temp.path().join("metadata.wasm");
     let selection = temp.path().join("selection");
@@ -343,6 +352,47 @@ pub(crate) fn build(wasm: &[u8], output: &Path) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn native_metadata_preserves_engine_requirements() {
+        use unjw::wasm::{self, archive_runtime as abi};
+        let mut module = wasm_encoder::Module::new();
+        let mut types = wasm_encoder::TypeSection::new();
+        types.ty().function([], []);
+        module.section(&types);
+        let mut imports = wasm_encoder::ImportSection::new();
+        imports.import(
+            wasm::dynamic_class::INVOCATION_MODULE,
+            "invoke",
+            wasm_encoder::EntityType::Function(0),
+        );
+        module.section(&imports);
+        for name in [
+            abi::COMMAND_SECTION,
+            wasm::CORE_EXIT_MARKER,
+            abi::stack_trace::SECTION,
+        ] {
+            module.section(&wasm_encoder::CustomSection {
+                name: name.into(),
+                data: (&[][..]).into(),
+            });
+        }
+        let (records, flags, entries) = metadata(&module.finish()).unwrap();
+        assert!(
+            entries.command
+                && !entries.servlet
+                && !entries.desktop
+                && !entries.browser
+                && !entries.split
+        );
+        assert!(flags.scheduler && flags.traces && flags.process_exit);
+        assert!(wasm::uses_thread_scheduler(&records));
+        assert!(wasm::uses_core_process_exit(&records));
+        assert!(archive::stack_trace::section(&records).is_some());
+        assert_eq!(metadata(&records).unwrap().0, records);
+        let (_, empty, _) = metadata(&wasm_encoder::Module::new().finish()).unwrap();
+        assert!(!empty.scheduler && !empty.traces && !empty.process_exit);
+    }
 
     #[test]
     fn command_host_dependencies() {

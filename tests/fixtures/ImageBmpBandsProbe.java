@@ -67,9 +67,40 @@ public class ImageBmpBandsProbe {
             show(result);
         } finally { reader.dispose(); }
     }
+    // The JDK can address a neighbouring pixel for an invalid byte offset.
+    // Check the guest's stricter policy separately from the differential cases.
+    static void invalidPartialRead(byte[] data) throws Exception {
+        int[][][] invalid = {
+            {{3}, R}, {R, {3}}, {{0,3}, R}, {{0,1}, {0,3}},
+            {{0,1,2,3}, RGB}, {{0,1,2,3}, {0,1,2,3}},
+            {{Integer.MAX_VALUE}, R}, {R, {Integer.MAX_VALUE}}
+        };
+        for (int[][] pair : invalid) {
+            BufferedImage dest = image(BufferedImage.TYPE_3BYTE_BGR);
+            int[] before = dest.getRGB(0, 0, 9, 7, null, 0, 9);
+            ImageReader reader = ImageIO.getImageReadersByFormatName("bmp").next();
+            try (ImageInputStream in = ImageIO.createImageInputStream(new ByteArrayInputStream(data))) {
+                reader.setInput(in);
+                ImageReadParam param = reader.getDefaultReadParam();
+                param.setDestination(dest);
+                param.setSourceRegion(new Rectangle(1, 1, 7, 5));
+                param.setSourceSubsampling(2, 2, 0, 0);
+                param.setSourceBands(pair[0]);
+                param.setDestinationBands(pair[1]);
+                try {
+                    reader.read(0, param);
+                    throw new AssertionError("invalid band accepted");
+                } catch (IllegalArgumentException expected) {
+                    if (!Arrays.equals(before, dest.getRGB(0, 0, 9, 7, null, 0, 9)))
+                        throw new AssertionError("destination changed");
+                }
+            } finally { reader.dispose(); }
+        }
+    }
+
     public static void main(String[] args) throws Exception {
         ImageIO.setUseCache(false);
-        // Reference-only cases pending a decision on invalid band selections.
+        // Reference-only diagnostic for the documented OpenJDK differences.
         boolean diagnostic = args.length > 0 && "diagnostic".equals(args[0]);
         if (diagnostic) for (int kind : new int[]{1,5,4}) {
             BufferedImage src = image(kind);
@@ -85,6 +116,7 @@ public class ImageBmpBandsProbe {
             }
         }
         byte[] data = encode(image(1),null,false);
+        if (args.length > 0 && "strict".equals(args[0])) invalidPartialRead(data);
         for (int mode=0; mode<3; mode++) for (int[][] pair : MAPS) {
             if (mode == 2 && !diagnostic && (Arrays.equals(pair[0],new int[]{3})
                     || Arrays.equals(pair[1],new int[]{3}))) continue;

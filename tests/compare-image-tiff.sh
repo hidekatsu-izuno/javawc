@@ -4,6 +4,8 @@ cd "$(dirname "$0")/.."
 cli=${UNJW_CLI:-target/debug/unjw}
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
+reduced=false
+if [[ ${1:-} == --reduced ]]; then reduced=true; shift; fi
 if (( $# == 0 )); then set -- "${UNJW_REFERENCE_JAVA:-java}"; fi
 probe=ImageIoTiffProbe
 javac --release 11 -d "$work/bands" tests/fixtures/ImageTiff{Bands,Destination,Gray,Lazy,Palette}Probe.java
@@ -23,6 +25,33 @@ for java in "$@"; do
     ref="$work/ref-$version"
     runtime="$work/wasm-$version"
     mkdir -p "$ref" "$runtime"
+    if $reduced; then
+        "$cli" wasm --java-version "$version" "$work/bands.jar" -o "$work/bands.wasm"
+        "$cli" run --allow-dir "$runtime::." "$work/bands.wasm" -- reduced-write
+        python3 - "$runtime" <<'PYTIFF'
+import pathlib, struct, sys
+pairs = 0
+for path in pathlib.Path(sys.argv[1]).glob("reduced-*.tif"):
+    _, kind, order, *_ = path.stem.split("-")
+    if len(order) != 2:
+        continue
+    data = path.read_bytes()
+    assert data[:4] == b"II*\x00", path
+    start, = struct.unpack_from("<I", data, 4)
+    count, = struct.unpack_from("<H", data, start)
+    tags = {tag: (ty, n, value) for tag, ty, n, value in
+            struct.iter_unpack("<HHII", data[start+2:start+2+12*count])}
+    assert tags[258] == (3, 2, 0x00080008) and tags[277] == (3, 1, 2), path
+    assert tags[262] == (3, 1, 1), path
+    extra = 0 if order[1] != "3" else (1 if kind in ("3", "7") else 2)
+    assert tags[338] == (3, 1, extra), path
+    pairs += 1
+assert pairs == 30, pairs
+print("PASS TIFF two-band tags", pairs)
+PYTIFF
+        (cd "$runtime"; "$java" -Djava.awt.headless=true -jar "$work/bands.jar" reduced-check)
+        continue
+    fi
     (cd "$ref"; "$java" -Djava.awt.headless=true -jar "$work/$probe.jar") >"$work/expected"
     "$cli" compile --java-version "$version" "$work/$probe.jar" -o "$work/app.wasm"
     "$cli" run --allow-dir "$runtime::." "$work/app.wasm" >"$work/actual"
@@ -66,6 +95,10 @@ for java in "$@"; do
         diff -u "$work/expected" "$work/actual"
         "$cli" run --allow-dir "$ref::." "$work/$suite.wasm" -- check >"$work/actual"
         diff -u "$work/expected" "$work/actual"
+        if [[ $suite == bands ]]; then
+            "$cli" run --allow-dir "$runtime::." "$work/bands.wasm" -- reduced-write
+            (cd "$runtime"; "$java" -Djava.awt.headless=true -jar "$work/bands.jar" reduced-check)
+        fi
         echo "PASS ImageTiff${suite^}Probe (Java $version)"
     done
     palettes=({,Tile}Ramp{2,4,8} {,Tile}Palette{1,2,4,8})

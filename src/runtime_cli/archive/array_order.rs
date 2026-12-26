@@ -278,6 +278,5 @@ fn numeric_ranges_preserve_bits_and_check_before_writing() -> Result<()> {
         };
         assert_eq!(result.map(f32::to_bits), expected);
     }
-    simd::link(linker)?;
     Ok(())
 }

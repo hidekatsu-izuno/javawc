@@ -125,6 +125,8 @@ pub(super) fn rgb<R: Read + Seek>(
             W::I32LtU,
             W::I32Or,
             W::LocalGet(KIND),
+            W::I32Const(storage::GRAY_AUX8), W::I32Sub, W::I32Const(2), W::I32LtU, W::I32Or,
+            W::LocalGet(KIND),
             W::I32Const(crate::wasm::archive_runtime::image_storage::CMYK8),
             W::I32Eq,
             W::I32Or,

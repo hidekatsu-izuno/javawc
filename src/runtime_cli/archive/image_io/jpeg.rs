@@ -190,35 +190,19 @@ pub(super) fn luma(bytes: &[u8], width: i32, height: i32) -> Option<gray_png::Sa
     Some(gray_png::Samples::single(width, height, 10, pixels))
 }
 
-#[derive(Clone, Copy)]
 pub(super) struct Frame {
     pub channels: usize,
     pub rgb: bool,
     override_transform: Option<ColorTransform>,
     has_icc: bool,
-    linear_rgb: bool,
-}
-
-// Skia classifies the transfer function from rTRC alone. A single lookup
-// table is valid only if the other two channels have the same curve.
-fn shared_curve(profile: &[u8]) -> Option<bool> {
-    let word = |b: &[u8]| u32::from_be_bytes(b.try_into().unwrap()) as usize;
-    let count = word(profile.get(128..132)?);
-    let tags = profile.get(132..132usize.checked_add(count.checked_mul(12)?)?)?;
-    let curve = |name: &[u8]| {
-        let tag = tags.chunks_exact(12).find(|t| &t[..4] == name)?;
-        let start = word(&tag[4..8]);
-        profile.get(start..start.checked_add(word(&tag[8..]))?)
-    };
-    let red = curve(b"rTRC")?;
-    Some(red == curve(b"gTRC")? && red == curve(b"bTRC")?)
+    conversion: Option<icc::Transform>,
 }
 
 impl Frame {
     // Explicit band transfers and luma reads bypass the RGB color conversion.
     // Keep the common case on the existing decoder without a second header scan.
     pub fn prepare_rgb(&mut self, bytes: &[u8]) -> std::result::Result<(), ()> {
-        use skia_rs::core::{ColorGamut, IccColorSpace, IccProfile};
+        use skia_rs::core::{IccColorSpace, IccProfile};
         if self.channels != 3 || !self.has_icc {
             return Ok(());
         }
@@ -242,10 +226,7 @@ impl Frame {
         match profile.color_space {
             IccColorSpace::Gray | IccColorSpace::Cmyk => return Err(()),
             IccColorSpace::Rgb => {
-                let space = profile.color_space();
-                self.linear_rgb = space.gamut == ColorGamut::Srgb
-                    && space.is_linear()
-                    && shared_curve(data) == Some(true);
+                self.conversion = icc::Transform::from_profile(data);
             }
             _ => {}
         }
@@ -253,7 +234,7 @@ impl Frame {
     }
 
     pub fn decode(self, bytes: &[u8], width: i32, height: i32) -> Option<Image> {
-        let transform = if self.linear_rgb {
+        let transform = if self.conversion.is_some() {
             if self.rgb {
                 ColorTransform::RGB
             } else {
@@ -265,16 +246,8 @@ impl Frame {
             return decode_image(bytes).ok();
         };
         let mut data = triples(bytes, width, height, transform)?;
-        if self.linear_rgb {
-            static SRGB: std::sync::LazyLock<[u8; 256]> = std::sync::LazyLock::new(|| {
-                std::array::from_fn(|i| {
-                    (skia_rs::core::linear_to_srgb(i as f32 / 255.0) * 255.0).round() as u8
-                })
-            });
-            let table = &*SRGB;
-            for sample in &mut data {
-                *sample = table[usize::from(*sample)];
-            }
+        if let Some(conversion) = self.conversion {
+            conversion.apply(&mut data);
         }
         let count = data.len() / 3;
         data.resize(count * 4, 255);
@@ -333,7 +306,7 @@ pub(super) fn frame(bytes: &[u8]) -> Option<Frame> {
                 rgb: false,
                 override_transform: None,
                 has_icc,
-                linear_rgb: false,
+                conversion: None,
             };
             if count == 3 {
                 let ids = [segment[8], segment[11], segment[14]];

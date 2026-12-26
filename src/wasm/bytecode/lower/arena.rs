@@ -210,8 +210,29 @@ impl Plan {
 
         for name in &names {
             let Some(file) = classes.bean_file(name) else {
-                continue;
+                // An unreadable class prevents a closed-world proof.
+                return Self::default();
             };
+            // A method handle (including a lambda bootstrap argument) can
+            // construct a real GC struct or access its fields outside the
+            // bytecode allocation rewrite. Keep such classes on the GC heap.
+            for index in 1..file.pool_size() {
+                if !matches!(file.is_method_handle_constant(index as u16), Ok(true)) {
+                    continue;
+                }
+                let Ok(handle) = file.method_handle(index as u16) else {
+                    return Self::default();
+                };
+                let target = handle.target;
+                if candidates.contains_key(&target.class) {
+                    rejected.insert(target.class);
+                }
+                for name in referenced_classes(&target.descriptor) {
+                    if candidates.contains_key(name) {
+                        rejected.insert(name.to_owned());
+                    }
+                }
+            }
             // Reject any candidate referenced in another class's field or a static field.
             for field in &file.fields {
                 let is_self_instance =
@@ -246,12 +267,9 @@ impl Plan {
                     continue;
                 };
                 let Ok(ops) = decode::instructions(&file, &code.bytes) else {
-                    for mentioned in referenced_classes(&method.descriptor) {
-                        if candidates.contains_key(mentioned) {
-                            rejected.insert(mentioned.to_owned());
-                        }
-                    }
-                    continue;
+                    // Even a method with a primitive-only signature can store
+                    // candidate instances into Object fields or start threads.
+                    return Self::default();
                 };
                 // Disable arena if the archive starts Java threads (fibers would interleave globals)
                 // or defines classes dynamically at runtime.

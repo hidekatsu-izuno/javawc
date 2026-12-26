@@ -188,6 +188,14 @@ OpenJDK 25 の AnyNodeCounter はノード番号を減らしながら from に�
 
 [再現コード](../tests/fixtures/OpenJdkXsltIssues.java) で、属性 v が順に a、b、a の 3 要素に対し、検索値を含むノード集合を `key('k',r/find)` に渡す。検索値が b、a の場合も b、a、b の場合も、xsl:for-each は文書順に 1、2、3 の 3 要素を出力する。同じ式を count() に渡すと、入力に存在する i 要素の総数を超える 4 が返る。上記 5 版で再現した。OpenJDK 25 の KeyIndexIterator は複数回ヒットした場合にヒープを使う。getLast が reset 後に数えると、先頭の初期値も 1 件に含まれる。unjw では直接の count(key(...)) だけにこの差を反映する。反復時は文書順に重複を除いた結果を返す。
 
+<a id="tiff-reduced"></a>
+
+## TIFF で書き込む成分を減らすと読み戻せない
+
+OpenJDK 11・17・21・25 の TIFF ライターで 9×7 の 8 ビット RGB 画像に対し、`ImageWriteParam.setSourceBands` で `[0]` または `[2,0]` を指定すると、`SamplesPerPixel`（277）が 3 のまま残る。`StripByteCounts`（279）は選択後の 63 または 126 バイトになり、同じ JDK で読み込むと `EOFException` が発生する。RGBA から 3 成分に減らす場合も同様。RGB の全成分を `[2,1,0]` と並べ替える場合は 189 バイトを正常に読み戻せる。
+
+unjw は選択後の成分数でタグと画素を出力する。2 成分では RGB の `[2,0]` は青と赤をグレーと補助サンプルとして、RGBA の `[0,3]` は赤とアルファをグレーと透過として保存する。OpenJDK 25 の `TIFFDecompressor` は各 8 ビットの 2 成分をグレーとアルファとして読み込む。補助サンプル（`ExtraSamples=0`）の値が 0 の場合、OpenJDK では透明、unjw では不透明となる。[読戻し試験](../tests/fixtures/ImageTiffBandsProbe.java)では元画像のラスターにある各成分を期待値にする。
+
 ## TIFF の標準メタデータ
 
 [再現コード](../tests/fixtures/OpenJdkTiffIssues.java) は `TIFFDirectory` と標準ツリー `javax_imageio_1.0` の変換だけを行う。
@@ -263,7 +271,7 @@ unjw でも1・4ビットの部分転送でこの挙動を維持する。全行�
 
 1・4・8 ビットの独自パレット画像でも、唯一のバンドを `setSourceBands(new int[]{0})` で指定すると OpenJDK 8・11・17・21・25 はすべて `IllegalArgumentException` を返す。バンド指定を省くと同じ部分画像と間引き設定で保存できる。unjw はどちらでも色を保って保存できる。[比較スクリプト](../tests/compare-image-indexed.sh) の `--bmp-band` で各版の結果を並べて確認できる。
 
-また、既存の3成分画像に一部を読み込む際、範囲外のバンド番号 3 を指定すると隣接する画素に影響する場合がある。これは無効な引数を渡す診断用の例であり、利用可能なバンドとして扱わない。どちらも unjw での再現方針は確認待ち。
+また、既存の3成分画像に一部を読み込む際、範囲外のバンド番号 3 を指定すると隣接する画素に影響する場合がある。unjw は全成分を指定した保存を許可する。24 ビット BMP の既存の `TYPE_3BYTE_BGR` への部分読込では、両方のバンド配列が指定されているとき、範囲外の番号を画素転送前に `IllegalArgumentException` で拒否する。
 
 <a id="bmp-repeat"></a>
 
@@ -444,6 +452,12 @@ OpenJDK 25 の `CachedRowSetWriter.insertNewRow` は検索結果の先頭行を�
 [再現用クラス](../tests/fixtures/RowSetResolverProbe.java) は引数なしで生成した `SyncProviderException` から `getSyncResolver()` を取得する。競合がない状態で `getStatus()`、`getConflictValue(1)`、`getConflictValue("ID")` を呼ぶと、OpenJDK 8・11 ではいずれも `NullPointerException` になった。
 
 OpenJDK 17・21・25 では `getStatus()` が `NO_ROW_CONFLICT`（3）を返し、列番号・列名による値の取得はどちらも `SQLException` になる。unjw は全版でこの挙動に統一する。[比較試験](../tests/compare-rowset-resolver.sh) は 8・11 の参照出力の該当 3 箇所だけを補正する。
+
+## RowSet の競合解決時に更新件数を検査しない
+
+OpenJDK 25 の `CachedRowSetWriter.updateResolvedConflictToDB` は、競合解決時にキーで更新し、`executeUpdate()` の戻り値を検査しない。解決を待つ間に同じキーの値が変わると上書きし得る。行が消えても 0 件の更新を検出できず、一意でないキーでは複数行を更新し得る。
+
+unjw の[解決処理](../src/wasm/bytecode/rowset/connection/writer/resolve.rs)は検索時の全列を条件に含め、1 件だけの更新を要求する。[JDBC 試験](../tests/fixtures/RowSetJdbcHost.java)では別接続での変更と行の複製を扱う。[トランザクションの扱い](COMPATIBILITY.md#disconnected-row-sets)。
 
 <a id="rowset-partial-key"></a>
 

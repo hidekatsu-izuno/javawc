@@ -21,7 +21,7 @@ for probe in "${probes[@]}"; do
         runtime="$work/$probe-wasm-$version"
         mkdir -p "$ref" "$runtime"
         if [[ $probe == ImageJpegIccProbe ]]; then
-            files=(1000.jpg 1003.jpg 1004.jpg split.jpg)
+            files=(1000.jpg 1003.jpg 1004.jpg split.jpg curves.jpg matrix.jpg)
             (cd "$ref"; "$java" -Djava.awt.headless=true -cp "$work/generator" ImageJpegIccWriter)
             (cd "$ref"; "$java" -Djava.awt.headless=true -jar "$work/app.jar" "${files[@]}") >"$work/expected"
             "$cli" compile --java-version "$version" "$work/app.jar" -o "$work/app.wasm"

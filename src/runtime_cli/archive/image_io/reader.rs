@@ -456,14 +456,14 @@ fn read<T>(
     let mut jpeg_frame = None;
     if src.format == ImageFormat::Jpeg {
         jpeg_frame = jpeg::frame(&src.data[offset..]);
-        let channels = jpeg_frame.map_or(3, |frame| frame.channels);
+        let channels = jpeg_frame.as_ref().map_or(3, |frame| frame.channels);
         four_components = channels == 4;
         if !existing && !src.embedded && options[12] != 0 {
             if !matches!((channels, options[12]), (1 | 3, 5 | 10) | (4, CMYK8)) {
                 return Ok(failed());
             }
             jpeg_luma = channels == 3 && options[12] == 10;
-            if jpeg_luma && jpeg_frame.is_some_and(|frame| frame.rgb) {
+            if jpeg_luma && jpeg_frame.as_ref().is_some_and(|frame| frame.rgb) {
                 return Ok(invalid());
             }
         }
@@ -535,6 +535,7 @@ fn read<T>(
                 options[12]
             } else {
                 match channels {
+                    2 => unjw::wasm::archive_runtime::image_storage::GRAY_ALPHA8,
                     1 if layout.gray16 => 11,
                     1 => 10,
                     4 => 6,

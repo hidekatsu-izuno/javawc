@@ -107,10 +107,13 @@ pub(in crate::wasm::bytecode) fn write_entries<R: Read + Seek>(
     code: &mut Vec<W<'static>>,
 ) -> Result<Vec<ValType>> {
     let (bucket, array_ref, entry) = (2, 3, 4);
-    let node = linker.classes.load_builtin(Builtin::Collections(HashNode));
-    let linked = linked::map_type(linker);
-    let linked_entry = linked::entry_type(linker);
-    let array = nodes(linker)?;
+    let shape = if linker.classes.builtin(class) == Some(Builtin::Collections(ConcurrentHashMap)) {
+        table::Shape::Concurrent
+    } else {
+        table::Shape::Hash
+    };
+    let node = linker.classes.load_builtin(Builtin::Collections(shape.node()));
+    let array = shape.array(linker)?;
     let member = |field_index| {
         [
             W::LocalGet(entry),
@@ -122,15 +125,19 @@ pub(in crate::wasm::bytecode) fn write_entries<R: Read + Seek>(
         ]
     };
 
-    linked::test(linked, owner, code);
-    code.push(W::If(BlockType::Empty));
-    linked::edge(linked, owner, false, code);
-    code.push(W::LocalSet(entry));
-    loop_entries(entry, code);
-    write_pair(member(NODE_KEY), member(NODE_VALUE), linker, code);
-    read(linked_entry, linked::AFTER, entry, code);
-    end_entries(entry, code);
-    code.push(W::Else);
+    if shape == table::Shape::Hash {
+        let linked = linked::map_type(linker);
+        let linked_entry = linked::entry_type(linker);
+        linked::test(linked, owner, code);
+        code.push(W::If(BlockType::Empty));
+        linked::edge(linked, owner, false, code);
+        code.push(W::LocalSet(entry));
+        loop_entries(entry, code);
+        write_pair(member(NODE_KEY), member(NODE_VALUE), linker, code);
+        read(linked_entry, linked::AFTER, entry, code);
+        end_entries(entry, code);
+        code.push(W::Else);
+    }
 
     read(class, TABLE, owner, code);
     code.extend([
@@ -159,8 +166,10 @@ pub(in crate::wasm::bytecode) fn write_entries<R: Read + Seek>(
         W::End,
         W::End,
         W::End,
-        W::End,
     ]);
+    if shape == table::Shape::Hash {
+        code.push(W::End);
+    }
     Ok(vec![ValType::I32, PAYLOAD, PAYLOAD])
 }
 
